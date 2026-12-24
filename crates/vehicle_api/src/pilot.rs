@@ -10,6 +10,10 @@ use crate::VehicleDef;
 use crate::handling::ModelKey;
 use crate::squad::Orders;
 
+/// The pilot record that carries out an order for the helm when the record of the vehicle
+/// names no other one.
+pub const HELMSMAN: &str = "kjk.vehicles:pilot/helmsman";
+
 /// A craft as an AI pilot sees it.
 #[derive(Debug, Clone, Copy)]
 pub struct SeenCraft<'a> {

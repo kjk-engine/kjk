@@ -666,7 +666,7 @@ const HABITS: [(&str, f32); 4] = [
 /// The first player fights `enemy`. The player aims like the AI pilot that comes
 /// with kjk, but sees everything late. The ship stands still and turns towards the
 /// enemy, because two ships that fly at each other are past each other too soon.
-struct Fighting {
+pub struct Fighting {
     enemy: SimId,
     mind: CraftPilot,
     dice: SimRng,
@@ -674,7 +674,7 @@ struct Fighting {
 }
 
 impl Fighting {
-    fn new(enemy: SimId, catalog: &VehicleCatalog) -> Result<Self, String> {
+    pub fn new(enemy: SimId, catalog: &VehicleCatalog) -> Result<Self, String> {
         let skill = (catalog.pilot(InternId::of(REGULAR))).ok_or("no such pilot")?;
         let mut numbers = skill.numbers.to_vec();
         for (name, value) in HABITS {
@@ -690,7 +690,7 @@ impl Fighting {
         })
     }
 
-    fn next(&mut self, crew: &Crew) -> Result<Doing, String> {
+    pub fn next(&mut self, crew: &Crew) -> Result<Doing, String> {
         let Some(space) = crew.sees(PILOT, SPACE) else {
             return Ok(Doing::default());
         };

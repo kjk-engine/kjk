@@ -10,6 +10,7 @@ mod course;
 #[cfg(feature = "probes")]
 pub mod probes;
 mod rules;
+mod stand_in;
 #[cfg(feature = "probes")]
 pub mod swoop_probes;
 #[cfg(feature = "probes")]
@@ -21,6 +22,7 @@ pub use course::{
     Raised, Still, Voice,
 };
 pub use rules::{Bank, Follower, Hook, Hooks, Kind, Obstacle, Path, Rules, targets};
+pub use stand_in::{Score, ShipFight};
 
 /// The object id of the minigame's thing `n` (the player, the enemies, then
 /// the obstacles) in run 0: a block of its own beside the module's and the

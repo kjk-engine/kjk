@@ -372,13 +372,17 @@ fn overcharge() -> Result<String, String> {
 fn cloak() -> Result<String, String> {
     let (catalog, rules) = (vehicles()?, rules());
     let (vehicle, mut systems) = craft_of(&catalog, SCOUT)?;
-    let before = catalog.senses(vehicle, Some(&systems), &rules).signature;
+    let signature = |systems: &CraftSystems| {
+        let supply = catalog.supply(systems, &rules);
+        (catalog.senses(vehicle, Some((systems, &supply)), &rules)).signature
+    };
+    let before = signature(&systems);
     let pressed = ControlFrame {
         buttons: vehicle_buttons::SPECIAL,
         ..ControlFrame::default()
     };
     let ran = catalog.run_parts(&mut systems, &pressed, (TICK_MS.into(), TICK_MS), &rules);
-    let hidden = catalog.senses(vehicle, Some(&systems), &rules).signature;
+    let hidden = signature(&systems);
     let mut ticks = 0;
     while catalog.has_effect(&systems, Effect::SensorCloak) && ticks < 10_000 {
         ticks += 1;
@@ -390,7 +394,7 @@ fn cloak() -> Result<String, String> {
             &rules,
         );
     }
-    let after = catalog.senses(vehicle, Some(&systems), &rules).signature;
+    let after = signature(&systems);
     let seconds = ticks as f32 / TICKS_A_SECOND as f32;
     check(
         ran.started.contains(&Effect::SensorCloak)

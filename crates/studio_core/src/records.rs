@@ -21,7 +21,8 @@ use sim_core::{InternId, Medium, PartInstanceId};
 use sim_world::craft::RigidState;
 use toml_edit::{Array, DocumentMut, InlineTable, Item, Table, Value};
 use vehicle_api::records::{
-    DAMAGE_TYPE, GUIDANCE, HANDLING, LOADOUT, PART, PATH, PILOT, SHOT, VEHICLE, schemas,
+    DAMAGE_TYPE, ENCOUNTER, FORMATION, GUIDANCE, GUNNER, HANDLING, LOADOUT, PART, PATH, PILOT,
+    SHOT, VEHICLE, schemas,
 };
 use vehicle_api::{PartRules, VehicleCatalog, VehicleModels};
 use vfs::Game;
@@ -677,6 +678,18 @@ impl ContentMod {
             (VEHICLE, ["tuning", _]) => ids(HANDLING),
             (VEHICLE, ["path"]) => ids(PATH),
             (VEHICLE, ["loadout", hardpoint]) => self.fitting(&entry.id, hardpoint),
+            (VEHICLE, ["autopilot"]) => ids(PILOT),
+            (VEHICLE, ["seats", _, "crew"]) => ids(GUNNER),
+            (GUNNER, ["policy"]) => self.models.policies.ids().map(str::to_string).collect(),
+            (ENCOUNTER, ["ship", "ship"] | ["groups", _, "ship"]) => {
+                [ids(VEHICLE), ids(LOADOUT)].concat()
+            }
+            (ENCOUNTER, ["ship", "seat"]) => {
+                let ship = self.get(entry, "ship.ship").and_then(Json::as_str);
+                self.seats_of(ship.unwrap_or_default())
+            }
+            (ENCOUNTER, ["groups", _, "pilot"]) => ids(PILOT),
+            (ENCOUNTER, ["groups", _, "formation"]) => ids(FORMATION),
             (LOADOUT, ["vehicle"]) => ids(VEHICLE),
             (LOADOUT, ["parts", hardpoint]) => {
                 let vehicle = self.get(entry, "vehicle").and_then(Json::as_str);
@@ -689,6 +702,19 @@ impl ContentMod {
             (PILOT, ["model"]) => self.models.pilots.ids().map(str::to_string).collect(),
             _ => Vec::new(),
         }
+    }
+
+    /// The names of the seats of `ship`, which is a vehicle or a set of parts for one.
+    fn seats_of(&self, ship: &str) -> Vec<String> {
+        let fields = self.checked.fields_of(ship);
+        let vehicle = (fields.as_ref())
+            .and_then(|fields| fields.get("vehicle")?.as_str())
+            .and_then(|vehicle| self.checked.fields_of(vehicle));
+        let seats = (vehicle.or(fields)).and_then(|fields| fields.get("seats").cloned());
+        seats
+            .as_ref()
+            .and_then(Json::as_object)
+            .map_or_else(Vec::new, |seats| seats.keys().cloned().collect())
     }
 
     /// The parts that fit a hardpoint of `vehicle`.

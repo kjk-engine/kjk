@@ -7,6 +7,10 @@ use vehicle_api::{HandlingStep, Touch, VehicleDef};
 /// How many surfaces a craft can run along in one tick.
 const BUMPS: usize = 4;
 
+/// Room around the way of a craft that has to be free as well before the craft goes
+/// without any sweep, in metres.
+const ROOM: f32 = 1.0;
+
 /// How much of the speed into a wall comes back.
 const BOUNCE: f32 = 0.1;
 
@@ -18,8 +22,14 @@ const CLEAR: f32 = 0.001;
 /// into and loses the speed that it had against it. The answer is the fastest
 /// speed into a wall, in metres per second.
 pub(crate) fn slide(body: &mut RigidState, step: &HandlingStep<'_>) -> f32 {
-    push_out(body, step);
     let mut left = step.seconds();
+    let long = dot(body.vel, body.vel).sqrt() * left;
+    let room = step.vehicle.reach + long + ROOM;
+    if (step.around).is_clear(body.pos.metres_f32(), room) {
+        go(body, scale(body.vel, left));
+        return 0.0;
+    }
+    push_out(body, step);
     let mut hardest = 0.0_f32;
     for _ in 0..BUMPS {
         let way = scale(body.vel, left);

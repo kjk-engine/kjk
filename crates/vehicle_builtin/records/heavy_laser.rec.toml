@@ -1,0 +1,15 @@
+schema = 1
+record = "kjk.vehicles:shot/heavy_laser"
+
+# It reaches 4,500 m. A fighter can fly out of its way, and a large ship cannot.
+[fields]
+speed_m_s = 900.0
+life_ms = 5000
+radius_m = 0.4
+damage = 160
+damage_type = "kjk.vehicles:damage_type/energy"
+color = [0.15, 1.0, 0.25]
+length_m = 22.0
+width_m = 0.8
+sound = "mgs_sith_fire"
+hit_sound = "mgs_sith_hit"

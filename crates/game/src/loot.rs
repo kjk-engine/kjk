@@ -878,6 +878,7 @@ pub fn words(notice: &Notice, ui: Option<&mut Ui>) -> String {
         }
         Notice::CannotRevive => "That one cannot be revived now.".into(),
         Notice::CannotUse => "That cannot be used now.".into(),
+        Notice::CannotTravel(why) => cannot_travel(*why).into(),
         Notice::CannotUpgrade => "That upgrade does not fit there.".into(),
         // Screens open and sounds play; they are not words
         // (`script_screens`, `ambience`).
@@ -1025,4 +1026,21 @@ fn level_refused(why: sim::levels::Refusal, ui: Option<&mut Ui>) -> String {
         }
     };
     format!("{LEVEL_REFUSED} {reason}")
+}
+
+/// Why a ship cannot fly to another place of the star systems.
+fn cannot_travel(why: sim::travel::Refusal) -> &'static str {
+    use sim::travel::Refusal;
+    match why {
+        Refusal::NoSuchPlace => "The ship cannot fly there, or it is there already.",
+        Refusal::TooClose(_) => {
+            "The ship is too close to a planet, a moon, a star or a station. Fly farther away first."
+        }
+        Refusal::TooFar(_) => {
+            "The ship is too far away to land there. Fly to the planet or to the station first."
+        }
+        Refusal::NoWay => "No way leads there from here.",
+        Refusal::NoDrive => "The ship has no hyperdrive that works.",
+        Refusal::NotNow => "The ship cannot leave now.",
+    }
 }

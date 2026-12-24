@@ -1,8 +1,9 @@
 schema = 1
 record = "kjk.vehicles:vehicle/freighter"
 
-# A freighter with a pilot, a copilot and two gun turrets. Each turret has a seat. While
-# nobody sits there, a member of the crew without a body fires it. The model is that of
+# A freighter with a pilot, a copilot, two gun turrets and an engineer. Each turret has a
+# seat. While nobody sits there, a member of the crew without a body fires it. The
+# engineer repairs the damaged parts in flight. The model is that of
 # the Ebon Hawk, which both games have. It stands on its landing gear.
 [fields]
 name = "Light freighter"
@@ -63,6 +64,15 @@ crew = "kjk.vehicles:gunner/regular"
 camera = "turret"
 exits = [[1.5, 1.5, -1.0], [1.5, -1.5, -1.0]]
 
+[fields.seats.engineer]
+order = 4
+kind = "engineer"
+at = [-6.0, 2.0, 0.0]
+facing_deg = 180.0
+channels = ["power", "repair"]
+camera = "chase"
+exits = [[-4.8, 2.0, -1.0], [-4.8, 0.0, -1.0]]
+
 # The airlock on the left side.
 [fields.hardpoints.airlock]
 order = 0
@@ -104,6 +114,7 @@ kinds = ["shield"]
 size = 2
 at = [-9.0, 0.0, 0.0]
 half = [1.0, 1.0, 1.0]
+repair_at = [-7.4, -1.0, -1.0]
 
 [fields.hardpoints.engine]
 order = 5
@@ -111,11 +122,22 @@ kinds = ["engine"]
 size = 3
 at = [-19.0, 0.0, 0.5]
 half = [1.5, 2.0, 1.5]
+repair_at = [-14.0, 0.0, -1.0]
 required = true
+
+# The drive for jumps to other star systems, in front of the engine.
+[fields.hardpoints.hyperdrive]
+order = 6
+kinds = ["hyperdrive"]
+size = 2
+at = [-14.5, 0.0, 0.5]
+half = [1.2, 1.2, 1.0]
+repair_at = [-12.0, 0.0, -1.0]
 
 [fields.loadout]
 gun_front = "kjk.vehicles:part/light_laser_cannon"
 turret_top = "kjk.vehicles:part/twin_laser_turret"
 turret_bottom = "kjk.vehicles:part/twin_laser_turret"
 shield = "kjk.vehicles:part/light_shield"
+hyperdrive = "kjk.vehicles:part/hyperdrive"
 engine = "kjk.vehicles:part/ion_engine"

@@ -28,7 +28,12 @@ const BOTTOM_GUN: u8 = 2;
 /// The player in the seat `seat` of a freighter in open space. The freighter is turned
 /// to the left by `yaw` degrees.
 pub(crate) fn aboard(seat: u8, yaw: f32) -> Result<Fight, String> {
-    let mut drive = Drive::on_foot(collision::BoxWorld::new(), vehicles()?, true)?;
+    let drive = Drive::on_foot(collision::BoxWorld::new(), vehicles()?, true)?;
+    aboard_of(drive, seat, yaw)
+}
+
+/// The same for a player who is alone in a level already.
+pub(crate) fn aboard_of(mut drive: Drive, seat: u8, yaw: f32) -> Result<Fight, String> {
     let soles = crate::soles(&drive.character()?);
     let at = {
         let vehicle = (drive.catalog().vehicle(InternId::of(FREIGHTER))).ok_or("no freighter")?;
@@ -48,7 +53,7 @@ pub(crate) fn aboard(seat: u8, yaw: f32) -> Result<Fight, String> {
 }
 
 /// A courier that an enemy flies, `at` metres from the player's ship.
-fn enemy(fight: &mut Fight, at: [f32; 3], yaw: f32) -> Result<SimId, String> {
+pub(crate) fn enemy(fight: &mut Fight, at: [f32; 3], yaw: f32) -> Result<SimId, String> {
     let middle = fight.middle()?;
     let at = std::array::from_fn(|axis| middle[axis] + at[axis]);
     let pilot = CraftPilot::new(InternId::of(REGULAR), factions::HOSTILE_1);
@@ -218,7 +223,7 @@ fn player_keeps_turret() -> Result<String, String> {
             && pilot.stands_in
             && pilot.party
             && moved > 100.0
-            && players == [false, false, true, false],
+            && players == [false, false, true, false, false],
         format!(
             "the player's turret fired {} shots, and the other one {}. The ship flew {moved:.0} m by itself",
             did.fired[0], did.fired[1]

@@ -10,27 +10,27 @@ use std::collections::BTreeMap;
 use collision::UNIT;
 use sim_core::universe::{CellFrame, CellKind, FrameMotion, Portal, PortalSpec, RigidXform};
 use sim_core::{CellId, SimId};
-use vehicle_api::DockPort;
+use sim_world::craft::RigidState;
 
 use crate::universe::Universe;
 use crate::world::craft_docks::{Joined, joined};
 
-/// Marks the number of a portal as that of a doorway. The other bits are the
-/// number of the craft that is held. A craft has only one port in use when it is
-/// held, and numbers of entities never have this bit.
-const DOORWAY: u32 = 0x8000_0000;
+/// The two highest bits in the number of a doorway. The others are the number of
+/// the craft that is held. A craft has only one port in use when it is held, and the
+/// number of an entity has neither of the two bits.
+const DOORWAY: u32 = 0b10 << 30;
 
 /// Where the box of a doorway begins and ends in front of the port, in metres.
 /// Who goes through comes out as far behind the other port as the box begins, so
 /// nobody goes back in the next tick.
-const BOX_M: [f32; 2] = [0.1, 1.1];
+pub(crate) const BOX_M: [f32; 2] = [0.1, 1.1];
 
 /// How far the seam of a doorway reaches, in metres.
-const BAND_M: f32 = 4.0;
+pub(crate) const BAND_M: f32 = 4.0;
 
 /// Whether `portal` is a doorway between two docked crafts.
 const fn is_doorway(portal: &Portal) -> bool {
-    portal.spec.id & DOORWAY != 0
+    portal.spec.id >> 30 == DOORWAY >> 30
 }
 
 impl Universe {
@@ -98,15 +98,15 @@ fn doorway(pair: &Joined, craft: CellId, parent: CellId) -> Option<Portal> {
         open: true,
     });
     portal.rest = [
-        port_in_cell(craft, &pair.port)?,
-        port_in_cell(parent, &pair.parent_port)?,
+        way_in(craft, &pair.port.at)?,
+        way_in(parent, &pair.parent_port.at)?,
     ];
     Some(portal)
 }
 
-/// The way from the axes of `port` to those of the cell inside of its craft. The
-/// middle of that cell is the middle of the craft.
-fn port_in_cell(cell: CellId, port: &DockPort) -> Option<RigidXform> {
-    let there = CellFrame::root(cell).at_craft(port.at.pos, port.at.rot)?;
+/// The way from the axes of the doorway `at` to those of the cell inside of its craft.
+/// The middle of that cell is the middle of the craft.
+pub(crate) fn way_in(cell: CellId, at: &RigidState) -> Option<RigidXform> {
+    let there = CellFrame::root(cell).at_craft(at.pos, at.rot)?;
     Some(there.way_to_parent())
 }

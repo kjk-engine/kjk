@@ -136,6 +136,8 @@ record = "kjk.space:site/dantooine_courtyard"
 [records.fields]
 name = { strref = 7470 }
 module = "danm14aa"
+# The grass in front of the enclave.
+landings = [{ at = [172, 134, 2.6], facing_deg = 180 }]
 
 [[records]]
 record = "kjk.space:system/tatooine"

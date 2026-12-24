@@ -1,12 +1,12 @@
 //! What a host needs to know of its universe after a tick, apart from the
 //! snapshots. The worker thread reads it, because it has the universe.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use sim::interest::{AddedInterest, Doors, SeatInterest};
 use sim::notice::Notice;
-use sim::{CellFrame, CellId, CellWorld, Portal, Seat, Snapshot, Universe};
+use sim::{CellFrame, CellId, CellKind, CellWorld, InternId, Portal, Seat, Snapshot, Universe};
 
 /// Whom a host asks about.
 #[derive(Debug, Clone, Default)]
@@ -39,6 +39,11 @@ pub struct UniverseView {
     /// The active cells that the universe itself makes, stores and ends, each with
     /// the cell of the game that it is like (`Universe::living_cells`).
     pub living: BTreeMap<CellId, CellId>,
+    /// Those of them that are like an area, because a ship took off from there. They are
+    /// open space with the vehicles and the star systems of that area.
+    pub over_areas: BTreeSet<CellId>,
+    /// The areas that ships fly down to and that do not run (`Universe::wanted_sites`).
+    pub wanted_sites: Vec<InternId>,
     /// The portals that each player's character can go through now.
     pub gates: BTreeMap<Seat, Vec<u32>>,
     /// The cells of each player, when they were wanted.
@@ -73,8 +78,14 @@ impl Viewer {
             let told = told.into_iter().flatten();
             notices.extend(told.map(|(seat, notice)| (*cell, seat, notice)));
         }
+        let wanted_sites = universe.wanted_sites();
         let universe = &*universe;
         self.keep_portals(universe);
+        let living = universe.living_cells();
+        let is_area = |cell: &CellId| {
+            let frame = universe.frames().get(cell);
+            frame.is_some_and(|frame| frame.kind != CellKind::Space)
+        };
         let doors = Doors::of(universe);
         let interest = asks.interest || crossed;
         let of_seat = |seat: &Seat| doors.interest(*seat, snapshots, &asks.added);
@@ -83,7 +94,12 @@ impl Viewer {
                 .filter_map(|cell| Some((*cell, *universe.frames().get(cell)?)))
                 .collect(),
             portals: self.portals.clone(),
-            living: universe.living_cells(),
+            over_areas: (living.iter())
+                .filter(|(_, like)| is_area(like))
+                .map(|(cell, _)| *cell)
+                .collect(),
+            living,
+            wanted_sites,
             gates: (asks.seats.iter())
                 .map(|seat| (*seat, doors.gates(*seat, snapshots)))
                 .collect(),

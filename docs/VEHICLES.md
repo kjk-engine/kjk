@@ -3,7 +3,7 @@
 A vehicle is a record, like an item or a Force power that a mod adds. The record
 has the hull, the seats and the name of a handling record. The handling record
 has the numbers for speed and turning. kjk comes with the speeder bike, the
-courier ship and a small station, and all three are such records
+courier, the freighter, the frigate and a small station, and all of them are such records
 (`crates/vehicle_builtin/records/`). A mount is a creature that characters ride.
 It has a record of its own kind.
 
@@ -17,8 +17,9 @@ beside the pad, and a waystation is about 600 m away. Press the use key near the
 ship to sit down in the pilot's seat. The view then turns to where the ship points.
 In any other area the console command `vehicle speeder_bike` puts a speeder bike in
 front of the character. The display for a character on foot, with the action bar and
-the portraits, is hidden while the character sits in a vehicle. The console refuses a vehicle that cannot move in the area.
-Ground vehicles need ground. A ship flies in space, and also in air when it has a
+the portraits, is hidden while the character sits in a vehicle. The console refuses a
+vehicle that cannot move in the area. A character can get into a vehicle from any side
+of its hull. Ground vehicles need ground. A ship flies in space, and also in air when it has a
 handling record for air, as the courier does.
 
 | Key | Ground vehicle | Ship |
@@ -38,6 +39,12 @@ handling record for air, as the courier does.
 | Use | Leave the seat | Leave the seat |
 | Action bar 1 to 6 | Change to the seat with this number | Change to the seat with this number |
 | Action bar 7 to 10 | Give more power to the engines, the shields, the weapons or the systems | Give more power to the engines, the shields, the weapons or the systems |
+| Form | | Order your squad to attack |
+| Switch Weapons | | Let every ship of your squad choose its own enemy |
+| Left Hand | | Order your squad to follow you |
+| Right Hand | | Order your squad to stay where it is |
+| Power Wheel | | Let the ship fly on by itself to where you look, or end its order |
+| Saber Style | | Let the ship keep one of its sides to the target. Each further press takes the next side. |
 
 In a vehicle with more than six seats the keys 7 to 10 change to those seats first. The
 lines at the bottom of the screen show the keys of the parts, when each part is ready
@@ -48,6 +55,42 @@ pilot. The command `refit courier_scout` gives the courier that you sit in other
 It then has ion cannons, a sensor cloak and a shield overcharger. `refit courier` brings
 the usual parts back. A ship with no hull points left is out of action. It no longer steers or
 fires. In space it drifts on, and in air it falls down.
+
+The command `wingman courier regular 2` calls two friends who fly with you as a squad.
+`wing follow`, `wing attack`, `wing free` and `wing hold` give them orders, and so do
+the keys in the table. With `wing attack` the squad attacks the target of your missile
+lock. Without a lock it attacks the enemy that is closest to the direction of your nose.
+
+The command `vehicle freighter` calls a freighter with two gun turrets. While nobody
+sits in a turret's seat, a member of the crew fires it. Change to the seats 3 and 4 to
+fire the turrets yourself. A turret turns to where you look.
+
+The command `vehicle frigate` calls a capital ship in open space. It is 190 m long and
+has three heavy turrets on each side. Its crew fires them. Such a ship turns slowly, so
+its captain gives it orders. With the key "Saber Style" the ship keeps its left side to
+the target and stays as far away as it is now. The target is the ship that your missiles
+are locked on. Without a lock it is the ship that is closest to the direction of your
+nose. The console command `helm left 50 3000` does the same with half of the top speed
+and 3,000 m between the two. `helm course` lets the ship fly on to where you look, and
+`helm off` ends the order. While the ship has an order you can look around, change your
+seat or get up. The order ends when somebody presses a key that moves the ship.
+
+### Repairs
+
+A damaged part works worse, and a broken part does not work at all. There are three ways
+to repair a part.
+
+- A character walks to the place for the part and holds the use key. The screen says so
+  when the character is close enough. The place is outside of a small ship, or in the
+  engine room of a ship that characters can walk in.
+- A crew member in an engineer's seat repairs the part that is damaged the most. This
+  needs no key. The freighter and the frigate have such a seat. In the frigate a member of
+  the ship's own crew works there while the seat is empty.
+- A station with a workshop repairs everything of a docked ship. The waystation is one.
+
+A crew can repair a part up to 75% of its strength, and it cannot repair the hull. Only a
+station can do that. The skill Repair makes a character faster. The chapter "Repairs" of
+[`RULEBOOK.md`](RULEBOOK.md) has the numbers.
 
 ### Joysticks
 
@@ -139,6 +182,9 @@ forward, the second is to the left and the third is up.
 | `path` | The ID of the path that the vehicle follows. Only vehicles with the handling model `rail` have one. |
 | `hardpoints` | The places for parts, each under its own name. |
 | `loadout` | The part that a new vehicle has in each hardpoint. |
+| `autopilot`, `on_disconnect` | The AI pilot of the vehicle and when it takes over. See "AI pilots". |
+| `helmsman` | The record of the kind `pilot` that carries out the orders of a player. Without this field it is `kjk.vehicles:pilot/helmsman`. See "Orders for a ship". |
+| `repairs_docked` | Whether the vehicle repairs the ships that are docked at it. |
 
 ### The shape of a large ship
 
@@ -169,6 +215,9 @@ collision = ["my_mod:collision/station"]
 - Bake the file again after every change of the model. The game does not notice a
   file that is out of date.
 
+A ship that flies does not stop at the walls that keep a character on the ground of an
+area. A ground vehicle stops there.
+
 Shots and other vehicles meet the baked shape in place of the boxes in `hull`. The
 record still needs `hull`. A character on foot runs into those boxes, and the ship's
 own movement uses them when it flies into something. A server does not need the model,
@@ -183,7 +232,10 @@ because it reads only the baked file.
 | `at`, `facing_deg` | Where the character sits, and which way the character looks. |
 | `pose` | The animation in the seat. It is the name of a row of `animations.2da`, and the row should be a loop. A character whose model lacks it sits as on a chair. |
 | `exits` | Where a character can stand after leaving. The first place that is not blocked is used. |
-| `channels` | What the seat controls. A seat with `flight` steers. A seat with `weapon.0` fires the guns of group 0. The first weapon channel is on the attack key and the second one is on the alternate attack key. A seat with `power` shares the power, and a seat with `systems` can use the special part and the countermeasures. The character who steers can do both when nobody sits in such a seat. |
+| `channels` | What the seat controls. A seat with `flight` steers. A seat with `weapon.0` fires the guns of group 0. The first weapon channel is on the attack key and the second one is on the alternate attack key. A seat with `power` shares the power, and a seat with `systems` can use the special part and the countermeasures. The character who steers can do both when nobody sits in such a seat. A seat with `helm` gives orders to the ship, and so does one with `flight`. A character in a seat with `repair` repairs the part that is damaged the most. |
+| `camera` | Where the camera is. `chase` is behind the vehicle and above it. `chase_low` is closer and lower. `turret` is behind the first turret of the seat, on the outside of the hull. A player who uses first person looks out from the seat. |
+| `crew` | The record of the kind `gunner` for the member of the crew who fires the turrets of the seat while nobody sits there. A companion in the seat fires like this gunner too. Without this field the turrets of an empty seat do not fire. |
+| `crew_skill` | A member of the ship's own crew without a body works in the seat while nobody sits there. The number is the skill of this crew member: the points of Repair of an engineer, and the points of Awareness of a gunner. |
 | `locked`, `faction`, `check` | Limits on who can enter. For now a seat with one of them is shut for everybody. |
 
 The first seat in the order that has `flight` and somebody in it steers the
@@ -213,6 +265,8 @@ A hardpoint is a place for a part. These are its fields.
 | `at`, `turn_deg` | Where the hardpoint is, and which way it looks. |
 | `half` | Half the size of the part's box. A shot that hits this box damages the part. For a dock port it is half the depth, the width and the height of the doorway. |
 | `group` | The group of guns that fire together. It is 0 when the record does not say. |
+| `arc` | How far a turret here can turn. See "Turrets". |
+| `repair_at` | Where a character stands to repair the part. Without this field only an engineer and a station can repair it. |
 | `required` | Whether the vehicle must have a part here. A vehicle with `disabled_by = "parts"` is out of action when it has lost all of these parts. |
 | `socket` | The node of the vehicle's model at which the part is drawn. Without it, or when the model has no such node, the part is drawn at `at`. |
 
@@ -245,6 +299,30 @@ length_m = 9.0
 width_m = 0.25
 ```
 
+### Turrets
+
+A gun in a hardpoint with the field `arc` is a turret. `yaw_deg` is how far it turns to
+the right and to the left, `pitch_deg` is how far it turns down and up, and `turn_deg_s`
+is how fast it turns. The degrees count from the direction in which the hardpoint looks.
+
+```toml
+[fields.hardpoints.turret_top]
+kinds = ["weapon"]
+at = [1.5, 0.0, 4.4]
+arc = { yaw_deg = [-180.0, 180.0], pitch_deg = [-5.0, 85.0], turn_deg_s = 100.0 }
+group = 1
+```
+
+The seat with the channels `turret` and `weapon.1` aims and fires this turret. All
+turrets of a seat look the same way, and they turn as fast as the slowest of them. A gun
+does not fire while the player looks to a place outside of its arc.
+
+A record of the kind `gunner` describes a member of the crew who fires turrets. The
+gunner picks the enemy with the most points. `near` is the points for an enemy that is
+close, `attacker` those for an enemy that attacks the ship, and `weak` those for an enemy
+with a damaged hull. `aim_error_deg` is how far the gunner aims past the enemy at most,
+and `reaction_ms` is how long the gunner keeps the same mistake.
+
 ### Parts
 
 A part is a record of the kind `part`. Every part has these fields.
@@ -260,6 +338,7 @@ A part is a record of the kind `part`. Every part has these fields.
 | `heat_per_s` | How hot the part gets in a second of work, as a percentage of what it can take. |
 | `tuning_deltas` | How the part changes the numbers of the vehicle. |
 | `active` | What the part does when its key is pressed. |
+| `jump_drive` | A ship with this part can jump to other star systems. The number says how many times as long as usual its jumps take ([`STAR-SYSTEMS.md`](STAR-SYSTEMS.md)). |
 | `model`, `fallback_model` | The model of the part. The second one is drawn when the game does not have the first one. |
 | `model_at`, `model_turn_deg`, `model_scale` | Where the model is, seen from the hardpoint, how it is turned, and how many times as large as usual it is. |
 
@@ -424,6 +503,107 @@ away when it gets too close, flies around other ships, and comes back. Its numbe
 say how far the pilot sees, how quickly the pilot notices a turn, and how well the
 pilot aims.
 
+The model `captain` commands a large ship. The captain keeps one side of the ship to the
+nearest enemy, so that the turrets on that side can fire. These are its numbers.
+
+| Field of a `pilot` with the model `captain` | Meaning |
+|---|---|
+| `sight_m` | How far away the captain sees an enemy. |
+| `keep_m` | How far away from the enemy the ship stays. |
+| `side` | The side that points to the enemy: `front`, `left`, `right` or `rear`. With `broadside` it is the left or the right one, whichever is closer. |
+| `speed_share` | How fast the ship flies in a fight, as a share of its top speed. |
+| `turn_share` | How much of its turning speed the ship uses. |
+| `settle_s` | How many seconds the ship takes to get back to its distance. A larger number makes it calmer. |
+| `avoid_s` | How many seconds before a collision the ship turns away. |
+| `chaff_m` | How close a missile has to be until the captain uses the countermeasures. |
+
+### Orders for a ship
+
+A player in a seat with the channel `helm` or `flight` can give the ship an order. The
+ship then flies on in one direction, or it keeps one side to another ship at a distance.
+Such an order works in every ship, also in a small one. The order belongs to the ship. It
+goes on when the player gets up, and a saved game keeps it. It ends when somebody moves
+the ship by hand, and also when the other ship is out of action.
+
+A `pilot` with the model `helm` carries out these orders. It has the numbers
+`turn_share`, `settle_s` and `avoid_s` from the table above. A mod can write such a
+record for its own ship and name it in the field `helmsman`.
+
+`on_disconnect` in the record of a vehicle says what happens when its pilot loses the
+connection. With `wait` the vehicle goes on under its flight assist until the player is
+back. With `ai` the pilot in the field `autopilot` takes over. With `despawn` the vehicle
+is removed after `despawn_after_s` seconds.
+
+### Squads
+
+Several ships that come together form a squad. One of them is the leader. The others keep
+their places behind the leader, as a record of the kind `formation` says. When the leader
+is out of action, the next ship leads.
+
+| Field of a formation | Meaning |
+|---|---|
+| `places` | The place of each ship behind the leader, in metres forward, to the left and up. |
+| `row_m` | How far the next row is behind the last ship when there are more ships than places. |
+| `attackers` | How many ships attack the same enemy while there are other enemies. |
+| `engage_m` | How far from the leader an enemy can be at most for the squad to attack it. |
+
+Every ship of a squad knows the enemies that the sensors of the others have found.
+
+### Ship fights in the place of the turret fights
+
+KOTOR has a turret fight in the module `m12ab`, and TSL has two in `421dxn` and
+`505ond`. A mod can put a fight with ships that fly freely in the place of one. This
+command makes such a mod.
+
+```sh
+kjk mod new my_fight --template encounter --game k1
+```
+
+The fight is a record of the kind `encounter`.
+
+| Field | Meaning |
+|---|---|
+| `replaces` | The modules whose turret fight this fight takes the place of. Two mods cannot replace the same one. A fight that waits on a lane between two star systems has neither this field nor `ship`. |
+| `ship.ship` | The ship of the players: a record of the kind `vehicle` or `loadout`. |
+| `ship.at_m`, `ship.facing_deg` | Where the ship is at the beginning, in metres in the area of the module, and where it looks. |
+| `ship.seat` | The seat of the first player. Without this field it is the seat that steers. |
+| `groups` | The other ships. Each group has a name of its own. |
+
+These are the fields of a group.
+
+| Field | Meaning |
+|---|---|
+| `ship`, `pilot`, `count` | The ship, its AI pilot, and how many of them come. A group can have 32 ships at most. |
+| `side` | `enemy` or `ally`. Allies come behind the ship of the players and fly with it. |
+| `at_m`, `facing_deg` | Where the first ship comes, in metres forward, to the left and up from the ship of the players, and where it looks. |
+| `after_s` | How many seconds after the beginning of the fight the group comes. |
+| `formation` | How the ships of the group fly together. |
+
+The first player gets the seat in `seat`. The other players and the companions who
+follow get the other seats, and seats with turrets come first. A companion never gets a
+seat that steers. Players for whom the ship has no seat do not take part.
+
+The story goes on as in the usual fight. The scripts of the module belong to the
+enemies of KOTOR's own fight, and there can be more or fewer of those than of the ships
+of the mod. kjk therefore reports the enemies in proportion. With 12 ships in the
+place of 6 fighters, the script of one fighter runs for every second ship. When all enemy
+ships are out of action, all scripts have run. When the ship of the players is out of
+action, the script for the loss runs. The game can be saved during the fight, which
+KOTOR does not allow in its own.
+
+This command plays the fight five times without a player and without the game. It shows
+how hard the fight is.
+
+```sh
+kjk mod fight my_fight
+```
+
+The ship of the players flies by itself in it, as when its pilot has lost the
+connection, and its crew fires the turrets. For each time the command prints whether the
+fight was won, how long it took, how much of the hull was left and when the first enemy
+was out of action. A player who flies well does better than the pilot of the test. With
+`--runs 20` it plays the fight 20 times.
+
 ### Handling models
 
 The field `model` of a handling record names the handling model. kjk has six.
@@ -548,17 +728,20 @@ The game writes these values for layouts and view mods. On foot only
 |---|---|
 | `vehicle_api` | The typed records, the checked catalogue (`VehicleCatalog`), the trait `HandlingModel`, the paces of mounts (`mount`), paths (`path`) and the test drive (`trial`). |
 | `vehicle_handling` | The models `hover`, `wheeled`, `walker`, `rail`, `atmosphere` and `space`. |
-| `vehicle_ai` | The AI pilot `fighter`. |
+| `vehicle_ai` | The AI pilots `fighter` and `captain`, and `helm`, which carries out orders. |
 | `vehicle_builtin` | The vehicles of kjk as records, and the registration of the models with `EngineBuilder`. |
 | `game_vehicles` | The models of vehicles and their parts, their riders, the shots of their guns, the lines and marks on the screen, and the values above. |
-| `vehicle_probes` | The checks `seats`, `hover`, `wheels and legs`, `mounts`, `dunes`, `ships`, `ships in air`, `docks`, `baked shapes`, `voyage`, `vehicle guns`, `fair hits`, `shields and armour`, `sensors`, `missiles`, `parts and power`, `vehicle pilots`, `space cells`, `vehicle network`, `vehicle crew`, `docking as a group` and `six pilots` of `kjk sim probes`. |
+| `vehicle_probes` | The checks `seats`, `hover`, `wheels and legs`, `mounts`, `dunes`, `ships`, `ships in air`, `docks`, `baked shapes`, `voyage`, `vehicle guns`, `fair hits`, `shields and armour`, `sensors`, `missiles`, `parts and power`, `vehicle editor`, `vehicle pilots`, `turrets`, `crews and repairs`, `helm`, `squads`, `ship fights`, `space cells`, `vehicle network`, `vehicle crew`, `a crew in a fight`, `docking as a group` and `six pilots` of `kjk sim probes`. |
 
 `crates/sim` has the seats (`world/craft_seats.rs`), the stages
 (`world/craft_stages.rs`), the guns (`world/craft_guns.rs`), what a shot can meet
 (`world/craft_range.rs`), the missiles and their locks (`world/craft_missiles.rs`), the
 sensors (`world/craft_sensors.rs`), the parts with their power and heat
 (`world/craft_systems.rs`), docking (`world/craft_docks.rs`), the AI pilots
-(`world/craft_pilots.rs`), the mounts (`world/craft_mounts.rs`) and what a vehicle can
+and the orders for a ship (`world/craft_pilots.rs`), the repairs
+(`world/craft_repairs.rs`), the turrets and their gunners (`world/craft_turrets.rs`), the
+squads (`world/craft_squads.rs`), the ship fights that take the place of turret fights
+(`world/ship_fight.rs`), the mounts (`world/craft_mounts.rs`) and what a vehicle can
 run into (`world/craft_around.rs`). It also has the doorways between docked ships (`universe_docks.rs`) and the seats inside a ship
 (`universe_aboard.rs`). `docs/SIM.md` describes these two.
 `crates/sim/src/universe_space.rs` makes, joins and parts the cells of open space.
@@ -691,19 +874,15 @@ records whose IDs give the same number are refused when the game loads.
 
 ## What is not built yet
 
-- Turrets that turn, and repairs.
 - A screen that changes the parts of a vehicle. The console command `refit` does it.
 - The destruction of a ship. A ship without hull points stays where it is or drifts on.
 - Events of damage for scripts and mods.
-- Orders for AI pilots, squads, and companions in seats.
+- A screen for the orders to a squad, and companions who get into a seat when they are told to.
 - Walking through a ship in the game. The simulation has it, but the game draws only
   one cell with ships in it.
-- The camera names of the records. The distance of the camera comes from the
-  size of the hull.
+- A cockpit around the view from a seat, and cameras on rails.
 - Hands and feet that hold on to the vehicle (`ik`), and the animations of
   entering and leaving.
 - Damage to a character that a vehicle runs over.
 - Vehicles that follow a path from one cell into the next.
 - Mounts that come along with the party into another area.
-- The disconnect policies. The field `on_disconnect` is read and checked, but nothing
-  follows it yet.

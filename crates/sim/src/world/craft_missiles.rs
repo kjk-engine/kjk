@@ -148,7 +148,7 @@ pub(super) struct Gunner {
 
 /// The seats of all crafts lock their launchers on what is in front of these.
 /// `gunner` says who is in a seat, and `marks` what the sensors of a craft have
-/// found.
+/// found. With a second craft it says only whether that one is among it.
 ///
 /// A lock holds for as long as the target stays in front of the launcher. Then it
 /// gets weaker, `loss` times as fast as it got stronger. Without a target the seat takes an
@@ -162,7 +162,7 @@ pub(super) fn lock<'c>(
     (rules, loss): (&PartRules, u16),
     mut crafts: Locking<'_, '_>,
     gunner: impl Fn(SimId, &VehicleDef, (usize, &SeatState)) -> Option<Gunner>,
-    marks: impl Fn(SimId) -> Vec<Mark>,
+    marks: impl Fn(SimId, Option<SimId>) -> Vec<Mark>,
 ) {
     for (id, craft, mut seats, systems) in &mut crafts {
         let Some(vehicle) = catalog.vehicle(craft.class) else {
@@ -171,7 +171,6 @@ pub(super) fn lock<'c>(
         let is_disabled = vehicle.is_disabled(Some(systems));
         let steering = vehicle.steering(&seats);
         let supply = catalog.supply(systems, rules);
-        let mut known: Option<Vec<Mark>> = None;
         for nth in 0..seats.0.len() {
             let seat = seats.0[nth];
             let launcher = catalog.launcher(vehicle, (systems, &supply), (nth, seat.aim));
@@ -184,15 +183,13 @@ pub(super) fn lock<'c>(
                     true => craft.body,
                     false => late(id.0).flatten().unwrap_or(craft.body),
                 };
-                let known = known.get_or_insert_with(|| marks(id.0));
                 let seen = |mark: &Mark| {
                     let there = late(mark.id).unwrap_or(Some(mark.body))?;
                     let from = CraftPos::from_metres(own.point(launcher.at))?;
                     launcher.sees(own.rot, there.pos.minus(from))
                 };
-                let marks = (known.iter())
-                    .filter(|mark| gunner.only.is_none_or(|only| only == mark.id))
-                    .filter_map(|mark| Some((*mark, seen(mark)?)))
+                let marks = (marks(id.0, gunner.only).into_iter())
+                    .filter_map(|mark| Some((mark, seen(&mark)?)))
                     .collect();
                 Some(next_lock(&launcher, &seat, marks, (clock.msec, loss)))
             });

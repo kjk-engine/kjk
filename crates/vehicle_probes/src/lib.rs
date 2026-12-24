@@ -3,25 +3,32 @@
 
 pub mod air;
 pub mod baked;
+pub mod battle;
 pub mod boarding;
 pub mod crew;
 pub mod docks;
 pub mod dunes;
 pub mod editor;
+pub mod encounters;
 pub mod fair;
 pub mod guns;
+pub mod hawk;
+pub mod helm;
+pub mod landing;
 pub mod missiles;
 pub mod mounts;
 pub mod network;
 pub mod parts;
 pub mod pilots;
 pub mod regions;
+pub mod repairs;
 pub mod rolling;
 pub mod sensors;
 pub mod shields;
 pub mod squadron;
 pub mod squads;
 pub mod systems;
+pub mod travel;
 pub mod turrets;
 pub mod voyage;
 
@@ -195,11 +202,16 @@ impl Drive {
 
     /// `seats` players in `level`, whose cell has the frame `frame`.
     fn in_frame(level: Level, frame: CellFrame, seats: u8) -> Result<Self, String> {
+        Self::among_cells(3, level, frame, seats)
+    }
+
+    /// The same in a universe with at most `most` active cells.
+    fn among_cells(most: u8, level: Level, frame: CellFrame, seats: u8) -> Result<Self, String> {
         let config = WorldConfig {
             seats,
             ..WorldConfig::one_seat()
         };
-        let mut universe = Universe::new_multi_cell(3, CELL, frame, config, level.clone())
+        let mut universe = Universe::new_multi_cell(most, CELL, frame, config, level.clone())
             .map_err(|error| format!("{error:?}"))?;
         let player = (universe.cell_mut(CELL))
             .and_then(|cell| Some(cell.snapshot().body(PLAYER)?.id))

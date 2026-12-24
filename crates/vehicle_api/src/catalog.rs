@@ -14,25 +14,34 @@ use sim_world::craft::{
     Seats,
 };
 
+use crate::by_id::ById;
+use crate::docking::MOST_RAMPS;
+use crate::encounter::EncounterDef;
 use crate::fitting::{LoadoutDef, Misfit, PartNames, fitted};
 use crate::handling::{HandlingModel, ModelKey, Moving, VehicleModels};
 use crate::hull::HitBox;
 use crate::mount::MountDef;
 use crate::path::PathDef;
 use crate::pilot::PilotModel;
-use crate::power::{ActiveDef, BALANCED, DELTAS, PartRules};
+use crate::power::{ActiveDef, BALANCED, Channel, DELTAS, PartRules};
 use crate::records::{
-    DAMAGE_TYPE, DamageTypeRecord, DisabledBy, DisconnectPolicy, FORMATION, FormationRecord,
-    GUIDANCE, GUNNER, GuidanceRecord, HANDLING, HardpointRecord, LOADOUT, MOUNT, ModelRecord, PART,
-    PATH, PILOT, PartRecord, SHOT, SeatKind, SeatRecord, ShotRecord, TURRET, VEHICLE,
-    VehicleRecord,
+    DAMAGE_TYPE, DamageTypeRecord, DisabledBy, DisconnectPolicy, ENCOUNTER, FORMATION,
+    FormationRecord, GUIDANCE, GUNNER, GuidanceRecord, HANDLING, HardpointRecord, LOADOUT, MOUNT,
+    ModelRecord, PART, PATH, PILOT, PartRecord, SHOT, SeatKind, SeatRecord, ShotRecord, TURRET,
+    VEHICLE, VehicleRecord,
 };
 use crate::sensors::{PlainSensors, SensorRules};
-use crate::turret::GunnerDef;
+use crate::turret::{GunnerDef, REGULAR_GUNNER};
 use crate::wheels::{WheelDef, in_line, wheels};
 
 /// The channel that steers a craft.
 const FLIGHT: &str = "flight";
+
+/// The channel of a seat that gives orders to a ship which steers itself.
+const HELM: &str = "helm";
+
+/// The channel of a seat that repairs the parts of the vehicle.
+const REPAIR: &str = "repair";
 
 /// The channel that fires the guns of a craft. Its number is the group of guns.
 const WEAPON: &str = "weapon";
@@ -62,6 +71,10 @@ const MOST_POWER: i32 = 10_000;
 /// many times larger.
 const LEAST_SCALE: f32 = 0.01;
 
+/// How much faster and how much slower than usual a jump drive can be.
+const LEAST_JUMP: f32 = 0.05;
+const MOST_JUMP: f32 = 20.0;
+
 /// The most heat that one part can make in a second, in percent of what it can take.
 const MOST_HEAT_PER_S: f32 = 1_000.0;
 
@@ -74,9 +87,39 @@ pub struct SeatDef {
     /// The name of the seat in the record.
     pub name: String,
     pub record: SeatRecord,
+    /// Whether it has the channel `flight`, and whether it has the channel `turret`.
+    steers: bool,
+    turns: bool,
+    /// Whether it has the channel `repair`.
+    repairs: bool,
+    /// Whether it has the channel `helm` or `flight`.
+    commands: bool,
+    /// The numbers of its channels `weapon`.
+    guns: Vec<u8>,
+    /// Who fires the guns when an AI gunner does.
+    pub(crate) gunner: InternId,
 }
 
 impl SeatDef {
+    /// The names in the record are read only once, because every craft asks for them in
+    /// every tick.
+    pub(crate) fn new(name: String, record: SeatRecord) -> Self {
+        let channels = || record.channels.iter().map(|own| named(own));
+        let has = |channel: &str| channels().any(|(own, _)| own == channel);
+        Self {
+            name,
+            steers: has(FLIGHT),
+            turns: has(TURRET),
+            repairs: has(REPAIR),
+            commands: has(HELM) || has(FLIGHT),
+            guns: (channels().filter(|(own, _)| *own == WEAPON))
+                .map(|(_, group)| group)
+                .collect(),
+            gunner: InternId::of(record.crew.as_deref().unwrap_or(REGULAR_GUNNER)),
+            record,
+        }
+    }
+
     /// Whether the seat controls `channel`, such as `flight`. A channel can have
     /// a number, as in `weapon.0`.
     pub fn controls(&self, channel: &str) -> bool {
@@ -86,15 +129,33 @@ impl SeatDef {
     /// The groups of guns that the seat fires. The attack button is for the first
     /// one, and the button of the other attack is for the second one.
     pub fn guns(&self) -> impl Iterator<Item = u8> {
-        (self.record.channels.iter())
-            .map(|own| named(own))
-            .filter(|(own, _)| *own == WEAPON)
-            .map(|(_, group)| group)
+        self.guns.iter().copied()
     }
 
     /// Whether a character in the seat can steer the vehicle.
     pub fn steers(&self) -> bool {
-        self.controls(FLIGHT)
+        self.steers
+    }
+
+    /// Whether the seat turns the turrets that it fires.
+    pub fn turns(&self) -> bool {
+        self.turns
+    }
+
+    /// Whether somebody in the seat repairs the parts of the vehicle.
+    pub fn repairs(&self) -> bool {
+        self.repairs
+    }
+
+    /// Whether somebody in the seat can give an order to the ship, such as to keep one
+    /// side to an enemy (`sim_world::craft::Helm`).
+    pub fn commands(&self) -> bool {
+        self.commands
+    }
+
+    /// Whether a crew member without a body works in the seat while nobody sits there.
+    pub fn has_crew(&self) -> bool {
+        self.record.crew.is_some() || self.record.crew_skill.is_some()
     }
 
     /// Whether nobody can enter the seat. The simulation does not know yet who
@@ -185,12 +246,12 @@ impl VehicleDef {
     /// leaves.
     pub fn steering(&self, seats: &Seats) -> Option<usize> {
         (self.seats.iter().zip(&seats.0))
-            .position(|(seat, state)| seat.controls(FLIGHT) && state.occupant.is_some())
+            .position(|(seat, state)| seat.steers() && state.occupant.is_some())
     }
 
     /// The seat that an AI pilot flies from: the first one that steers.
     pub fn pilot_seat(&self) -> Option<usize> {
-        self.seats.iter().position(|seat| seat.controls(FLIGHT))
+        self.seats.iter().position(SeatDef::steers)
     }
 
     /// Where a character can stand after it left the seat `nth`, in metres from
@@ -230,17 +291,40 @@ impl VehicleDef {
             return true;
         }
         let seat = self.seats.get(nth).map(|seat| seat.record.at);
-        seat.into_iter().chain(self.exits(nth)).any(|place| {
-            let place = body.point(place);
-            let way: [f32; 3] = std::array::from_fn(|axis| place[axis] as f32 - from[axis]);
-            way.iter().map(|part| part * part).sum::<f32>() <= reach * reach
-        })
+        let places = seat.into_iter().chain(self.exits(nth));
+        is_close(places, body, from, reach)
+    }
+
+    /// The same for a character that is inside of the vehicle. Only the seat and
+    /// its exits count there.
+    pub fn in_reach_inside(
+        &self,
+        nth: usize,
+        body: &RigidState,
+        from: [f32; 3],
+        reach: f32,
+    ) -> bool {
+        is_close(self.exits_inside(nth), body, from, reach)
     }
 
     /// The first seat of `kind`.
     pub fn seat_of(&self, kind: SeatKind) -> Option<usize> {
         self.seats.iter().position(|seat| seat.record.kind == kind)
     }
+}
+
+/// Whether one of `places` of a craft at `body` is within `reach` metres of `from`.
+fn is_close(
+    places: impl IntoIterator<Item = [f32; 3]>,
+    body: &RigidState,
+    from: [f32; 3],
+    reach: f32,
+) -> bool {
+    places.into_iter().any(|place| {
+        let place = body.point(place);
+        let way: [f32; 3] = std::array::from_fn(|axis| place[axis] as f32 - from[axis]);
+        way.iter().map(|part| part * part).sum::<f32>() <= reach * reach
+    })
 }
 
 /// A checked part.
@@ -255,6 +339,12 @@ pub struct PartDef {
     /// How hot the part gets in a second of work, in thousandths of what it can
     /// take.
     pub(crate) heat_per_s: u32,
+    /// What it shares the power with.
+    pub(crate) channel: Channel,
+    /// How much power it makes when it is whole.
+    pub(crate) output: u32,
+    /// What it fires, if it is a gun.
+    fires: Option<InternId>,
 }
 
 /// A checked record of what a gun fires.
@@ -264,6 +354,8 @@ pub struct ShotDef {
     /// The id of the record as a text.
     pub name: String,
     pub record: ShotRecord,
+    damage_type: Option<InternId>,
+    guidance: Option<InternId>,
 }
 
 /// What a gun does, with everything that its records name.
@@ -346,16 +438,20 @@ pub fn shapes<'a>(
 /// Every vehicle, part and tuning, by the number of its record.
 #[derive(Debug, Clone, Default)]
 pub struct VehicleCatalog {
-    vehicles: BTreeMap<InternId, VehicleDef>,
-    tunings: BTreeMap<InternId, Tuning>,
-    parts: BTreeMap<InternId, PartDef>,
+    vehicles: ById<VehicleDef>,
+    tunings: ById<Tuning>,
+    parts: ById<PartDef>,
     loadouts: BTreeMap<InternId, LoadoutDef>,
-    shots: BTreeMap<InternId, ShotDef>,
+    shots: ById<ShotDef>,
     damage_types: BTreeMap<InternId, DamageTypeRecord>,
     guidances: BTreeMap<InternId, GuidanceRecord>,
     pilots: BTreeMap<InternId, PilotDef>,
     gunners: BTreeMap<InternId, GunnerDef>,
     formations: BTreeMap<InternId, FormationRecord>,
+    encounters: BTreeMap<InternId, EncounterDef>,
+    /// The fight for each module that has one, by the name of the module in small
+    /// letters.
+    fought: BTreeMap<String, InternId>,
     paths: BTreeMap<InternId, PathDef>,
     mounts: BTreeMap<InternId, MountDef>,
     /// The mount for each creature, by the name of the creature's template in
@@ -430,6 +526,9 @@ impl VehicleCatalog {
                 FORMATION => FormationRecord::checked(value).map(|formation| {
                     catalog.formations.insert(id, formation);
                 }),
+                ENCOUNTER => EncounterDef::read(id, name, value).map(|encounter| {
+                    catalog.encounters.insert(id, encounter);
+                }),
                 SHOT => shot(id, name, value).map(|shot| {
                     catalog.shots.insert(id, shot);
                 }),
@@ -458,6 +557,10 @@ impl VehicleCatalog {
                 });
             }
         }
+        catalog.vehicles.settle();
+        catalog.tunings.settle();
+        catalog.parts.settle();
+        catalog.shots.settle();
         if catalog.damage_types.len() > MOST_DAMAGE_TYPES {
             let last = (names.iter())
                 .filter(|(id, _)| catalog.damage_types.contains_key(id))
@@ -475,6 +578,7 @@ impl VehicleCatalog {
             });
         }
         errors.extend(catalog.name_the_ridden());
+        errors.extend(catalog.name_the_fought());
         errors.extend(catalog.loose_ends(&wrong));
         if errors.is_empty() {
             catalog.find_rest_heights();
@@ -487,7 +591,7 @@ impl VehicleCatalog {
 
     fn find_rest_heights(&mut self) {
         for vehicle in self.vehicles.values_mut() {
-            let tuning = self.tunings.get(&vehicle.tuning(Medium::Air));
+            let tuning = self.tunings.get(vehicle.tuning(Medium::Air));
             let height =
                 tuning.and_then(|tuning| tuning.model.rest_height(&tuning.numbers, vehicle));
             vehicle.rest_height = height.unwrap_or(0.0);
@@ -515,6 +619,28 @@ impl VehicleCatalog {
         errors
     }
 
+    /// Finds the fight of each module. A module can have only one.
+    fn name_the_fought(&mut self) -> Vec<CatalogError> {
+        let mut errors = Vec::new();
+        for (id, encounter) in &self.encounters {
+            for module in &encounter.record.replaces {
+                let module = module.trim().to_ascii_lowercase();
+                let before = self.fought.insert(module.clone(), *id);
+                let other = before.filter(|other| other != id);
+                if let Some(other) = other.and_then(|other| self.encounters.get(&other)) {
+                    errors.push(CatalogError {
+                        record: encounter.name.clone(),
+                        field: FieldError::new(
+                            "replaces",
+                            format!("`{module}` is in `{}` already", other.name),
+                        ),
+                    });
+                }
+            }
+        }
+        errors
+    }
+
     /// The names in vehicles that lead to no record, and the parts that do not
     /// fit. The records in `faulty` exist and are left out, because each of them
     /// has a message of its own already.
@@ -531,7 +657,7 @@ impl VehicleCatalog {
                 continue;
             };
             let id = InternId::of(&gun.shot);
-            if !there(id, self.shots.contains_key(&id)) {
+            if !there(id, self.shots.contains_key(id)) {
                 errors.push(CatalogError {
                     record: part.name.clone(),
                     field: FieldError::new(
@@ -577,7 +703,7 @@ impl VehicleCatalog {
             for (_, medium, name) in vehicle.record.tuning.of_media() {
                 let Some(name) = name else { continue };
                 let id = InternId::of(name);
-                match self.tunings.get(&id) {
+                match self.tunings.get(id) {
                     None if faulty.contains(&id) => {}
                     None => wrong(
                         format!("tuning.{medium}"),
@@ -595,13 +721,15 @@ impl VehicleCatalog {
             {
                 wrong("path".into(), format!("there is no path record `{name}`"));
             }
-            if let Some(name) = &vehicle.record.autopilot {
+            let pilots = [
+                ("autopilot", &vehicle.record.autopilot),
+                ("helmsman", &vehicle.record.helmsman),
+            ];
+            for (field, name) in pilots {
+                let Some(name) = name else { continue };
                 let id = InternId::of(name);
                 if !there(id, self.pilots.contains_key(&id)) {
-                    wrong(
-                        "autopilot".into(),
-                        format!("there is no pilot record `{name}`"),
-                    );
+                    wrong(field.into(), format!("there is no pilot record `{name}`"));
                 }
             }
             for seat in &vehicle.seats {
@@ -622,6 +750,13 @@ impl VehicleCatalog {
                 }
             }
         }
+        for encounter in self.encounters.values() {
+            let loose = encounter.loose_ends(self, |id| faulty.contains(&id));
+            errors.extend(loose.into_iter().map(|field| CatalogError {
+                record: encounter.name.clone(),
+                field,
+            }));
+        }
         for loadout in self.loadouts.values() {
             let mut wrong = |path: String, says: String| {
                 errors.push(CatalogError {
@@ -629,7 +764,7 @@ impl VehicleCatalog {
                     field: FieldError::new(path, says),
                 });
             };
-            let Some(vehicle) = self.vehicles.get(&loadout.vehicle) else {
+            let Some(vehicle) = self.vehicles.get(loadout.vehicle) else {
                 if !faulty.contains(&loadout.vehicle) {
                     let name = &loadout.record.vehicle;
                     wrong(
@@ -680,12 +815,17 @@ impl VehicleCatalog {
             || (self.tuning(body.tuning)).is_some_and(|tuning| tuning.model.side_keys_turn())
     }
 
+    /// Whether a craft with this body flies, so that it can steer itself.
+    pub fn flies(&self, body: &CraftBody) -> bool {
+        (self.tuning(body.tuning)).is_some_and(|tuning| tuning.model.flies())
+    }
+
     /// What the part `id` fires, if it is a gun.
     pub fn gun(&self, id: InternId) -> Option<Gun<'_>> {
-        let gun = self.part(id)?.record.gun.as_ref()?;
+        let part = self.part(id)?;
         Some(Gun {
-            interval_ms: gun.interval_ms,
-            shot: self.shot(InternId::of(&gun.shot))?,
+            interval_ms: part.record.gun.as_ref()?.interval_ms,
+            shot: self.shot(part.fires?)?,
         })
     }
 
@@ -706,38 +846,59 @@ impl VehicleCatalog {
         self.gunners.get(&id)
     }
 
+    /// The gunner who fires the guns of the seat `nth` when no player does.
+    pub fn gunner_in(&self, vehicle: &VehicleDef, nth: usize) -> Option<&GunnerDef> {
+        self.gunner(vehicle.seats.get(nth)?.gunner)
+    }
+
     pub fn formation(&self, id: InternId) -> Option<&FormationRecord> {
         self.formations.get(&id)
     }
 
+    /// The fights between ships, by rising id.
+    pub fn encounters(&self) -> impl Iterator<Item = &EncounterDef> {
+        self.encounters.values()
+    }
+
+    pub fn encounter(&self, id: InternId) -> Option<&EncounterDef> {
+        self.encounters.get(&id)
+    }
+
+    /// The fight between ships that takes the place of the turret fight of `module`.
+    pub fn encounter_in(&self, module: &str) -> Option<&EncounterDef> {
+        if self.fought.is_empty() {
+            return None;
+        }
+        self.encounters
+            .get(self.fought.get(&module.to_ascii_lowercase())?)
+    }
+
     pub fn shot(&self, id: InternId) -> Option<&ShotDef> {
-        self.shots.get(&id)
+        self.shots.get(id)
     }
 
     /// The kind of damage that `shot` does.
     pub fn damage_type(&self, shot: &ShotDef) -> Option<&DamageTypeRecord> {
-        let name = shot.record.damage_type.as_ref()?;
-        self.damage_types.get(&InternId::of(name))
+        self.damage_types.get(&shot.damage_type?)
     }
 
     /// How `shot` follows a target, if it is a guided missile.
     pub fn guidance(&self, shot: &ShotDef) -> Option<&GuidanceRecord> {
-        let name = shot.record.guidance.as_ref()?;
-        self.guidances.get(&InternId::of(name))
+        self.guidances.get(&shot.guidance?)
     }
 
     /// The vehicle with the record `id`. A mount is one too, with seats and
     /// without a hull.
     pub fn vehicle(&self, id: InternId) -> Option<&VehicleDef> {
-        (self.vehicles.get(&id)).or_else(|| self.mount(id).map(|mount| &mount.seats))
+        (self.vehicles.get(id)).or_else(|| self.mount(id).map(|mount| &mount.seats))
     }
 
     pub fn tuning(&self, id: InternId) -> Option<&Tuning> {
-        self.tunings.get(&id)
+        self.tunings.get(id)
     }
 
     pub fn part(&self, id: InternId) -> Option<&PartDef> {
-        self.parts.get(&id)
+        self.parts.get(id)
     }
 
     /// Every part, by the number of its record.
@@ -812,6 +973,8 @@ impl VehicleCatalog {
             attached: None,
             pilot: None,
             missile: None,
+            helm: None,
+            travel: None,
         };
         let body = state.body.as_ref();
         state.stats =
@@ -923,10 +1086,7 @@ pub(crate) fn with_seats(
         ));
     }
     let mut seats: Vec<SeatDef> = (record.seats.iter())
-        .map(|(name, seat)| SeatDef {
-            name: name.clone(),
-            record: seat.clone(),
-        })
+        .map(|(name, seat)| SeatDef::new(name.clone(), seat.clone()))
         .collect();
     seats.sort_by(|a, b| (a.record.order, &a.name).cmp(&(b.record.order, &b.name)));
     if seats.len() > MAX_SEATS {
@@ -967,6 +1127,19 @@ pub(crate) fn with_seats(
                 "the hardpoint takes no part, because the list is empty",
             ));
         }
+        if hardpoint.record.door_at.is_some() && !hardpoint.is_ramp() {
+            return Err(FieldError::new(
+                join(&path, "door_at"),
+                "only a hardpoint of the kind `ramp` has a door inside of the vehicle",
+            ));
+        }
+    }
+    let ramps = hardpoints.iter().filter(|h| h.is_ramp()).count();
+    if ramps > MOST_RAMPS {
+        return Err(FieldError::new(
+            "hardpoints",
+            format!("the vehicle has {ramps} ramps, and it can have {MOST_RAMPS}"),
+        ));
     }
     for hardpoint in &hardpoints {
         if let Some(arc) = &hardpoint.record.arc {
@@ -998,6 +1171,13 @@ pub(crate) fn with_seats(
                 "the seat has the channel `flight`, and an AI pilot fires the guns of such a seat",
             ));
         }
+        let has_work = seat.repairs() || !groups.is_empty() && !seat.steers();
+        if seat.record.crew_skill.is_some() && !has_work {
+            return Err(FieldError::new(
+                join(&path, "crew_skill"),
+                "a crew member without a body can fire guns and repair. The seat needs the channel `repair`, or a channel such as `weapon.0` without the channel `flight`",
+            ));
+        }
     }
     if record.on_disconnect == DisconnectPolicy::Ai && record.autopilot.is_none() {
         return Err(FieldError::new(
@@ -1006,7 +1186,7 @@ pub(crate) fn with_seats(
         ));
     }
     let can_break = |hardpoint: &HardpointDef| {
-        hardpoint.record.required && hardpoint.record.half.is_some() && !hardpoint.is_dock()
+        hardpoint.record.required && hardpoint.record.half.is_some() && !hardpoint.is_way()
     };
     let needed = hardpoints.iter().filter(|h| h.record.required);
     if record.disabled_by == DisabledBy::Parts
@@ -1026,7 +1206,7 @@ pub(crate) fn with_seats(
         .map(|hull| HitBox::new(hull.at, hull.half, hull.turn_deg))
         .collect();
     let targets: Vec<(usize, HitBox)> = (hardpoints.iter().enumerate())
-        .filter(|(_, hardpoint)| !hardpoint.is_dock())
+        .filter(|(_, hardpoint)| !hardpoint.is_way())
         .filter_map(|(nth, hardpoint)| {
             let HardpointRecord { at, turn_deg, .. } = hardpoint.record;
             Some((nth, HitBox::new(at, hardpoint.record.half?, turn_deg)))
@@ -1230,6 +1410,14 @@ fn part(id: InternId, name: &str, value: &Value) -> Result<PartDef, FieldError> 
             ));
         }
     }
+    if let Some(times) = record.jump_drive
+        && !(LEAST_JUMP..=MOST_JUMP).contains(&times)
+    {
+        return Err(FieldError::new(
+            "jump_drive",
+            format!("it is {times}, and it goes from {LEAST_JUMP} to {MOST_JUMP}"),
+        ));
+    }
     if !(LEAST_SCALE..=1.0 / LEAST_SCALE).contains(&record.model_scale) {
         return Err(FieldError::new(
             "model_scale",
@@ -1268,6 +1456,9 @@ fn part(id: InternId, name: &str, value: &Value) -> Result<PartDef, FieldError> 
         active,
         // From percent to thousandths.
         heat_per_s: (record.heat_per_s * 10.0) as u32,
+        channel: Channel::of(&record.kind),
+        output: u32::try_from(record.power_output).unwrap_or(0),
+        fires: record.gun.as_ref().map(|gun| InternId::of(&gun.shot)),
         record,
     })
 }
@@ -1286,9 +1477,12 @@ fn shot(id: InternId, name: &str, value: &Value) -> Result<ShotDef, FieldError> 
             ));
         }
     }
+    let named = |name: &Option<String>| name.as_ref().map(|name| InternId::of(name));
     Ok(ShotDef {
         id,
         name: name.to_string(),
+        damage_type: named(&record.damage_type),
+        guidance: named(&record.guidance),
         record,
     })
 }
@@ -1342,8 +1536,9 @@ fn no_model(kind: &str, record: &ModelRecord, ids: Vec<&str>) -> FieldError {
     )
 }
 
-/// The numbers of `record`, in the order of `keys`.
-fn numbers(record: &ModelRecord, keys: &[ModelKey]) -> Result<Vec<f32>, FieldError> {
+/// The numbers of `record`, in the order of `keys`. A number that is missing, has another
+/// name or is out of its range is an error.
+pub fn numbers(record: &ModelRecord, keys: &[ModelKey]) -> Result<Vec<f32>, FieldError> {
     let known: Vec<&str> = keys.iter().map(|key| key.name).collect();
     let table = record.numbers.clone().into_iter().collect();
     record_types::only(&table, &known, "")?;

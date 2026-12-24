@@ -13,6 +13,8 @@ use sim_core::{
     CraftPos, DetQuat, GravityField, InternId, Medium, PartInstanceId, Rebase, RigidXform, SimId,
 };
 
+use crate::travel::Travel;
+
 /// How many seats a vehicle has at most.
 pub const MAX_SEATS: usize = 64;
 
@@ -901,6 +903,111 @@ impl Rebase for CraftPilot {
     }
 }
 
+/// Which side of a ship points at something.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum HelmSide {
+    #[default]
+    Front = 0,
+    Left = 1,
+    Right = 2,
+    Rear = 3,
+}
+
+impl HelmSide {
+    pub const ALL: [Self; 4] = [Self::Front, Self::Left, Self::Right, Self::Rear];
+
+    pub fn encode(self, out: &mut Writer) {
+        out.u8(self as u8);
+    }
+
+    pub fn decode(input: &mut ByteReader<'_>) -> Result<Self, DecodeError> {
+        let at = input.at();
+        let code = usize::from(input.u8()?);
+        (Self::ALL.get(code).copied()).ok_or_else(|| input.invalid("side of a ship", at))
+    }
+}
+
+/// Where a ship flies that has an order for its helm.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Course {
+    /// It turns like this and flies on.
+    Heading(DetQuat),
+    /// It stays `far_m` metres away from the craft `to`, and `side` points there.
+    Keep {
+        to: SimId,
+        side: HelmSide,
+        far_m: u16,
+    },
+}
+
+/// The order that a ship carries out by itself. Somebody at the helm gave it, and it
+/// holds until somebody steers by hand again.
+#[derive(Debug, Clone, Copy, PartialEq, Component)]
+pub struct Helm {
+    pub course: Course,
+    /// How fast the ship flies, as a share of its top speed. 255 is all of it.
+    pub speed: u8,
+    /// Whether nobody touched the controls for a moment since the order came. Only then
+    /// moving them ends the order. A player who is far away from the host still steered for
+    /// a while after giving it.
+    pub is_let_go: bool,
+}
+
+impl Helm {
+    /// The craft that the order is about.
+    pub fn target(&self) -> Option<SimId> {
+        match self.course {
+            Course::Heading(_) => None,
+            Course::Keep { to, .. } => Some(to),
+        }
+    }
+
+    fn encode(&self, out: &mut Writer) {
+        match self.course {
+            Course::Heading(turn) => {
+                out.u8(0);
+                turn.encode(out);
+            }
+            Course::Keep { to, side, far_m } => {
+                out.u8(1);
+                out.u32(to.0);
+                side.encode(out);
+                out.u16(far_m);
+            }
+        }
+        out.u8(self.speed);
+        out.u8(u8::from(self.is_let_go));
+    }
+
+    fn decode(input: &mut ByteReader<'_>) -> Result<Self, DecodeError> {
+        let at = input.at();
+        let course = match input.u8()? {
+            0 => Course::Heading(DetQuat::decode(input)?),
+            1 => Course::Keep {
+                to: SimId(input.u32()?),
+                side: HelmSide::decode(input)?,
+                far_m: input.u16()?,
+            },
+            _ => return Err(input.invalid("order for a helm", at)),
+        };
+        Ok(Self {
+            course,
+            speed: input.u8()?,
+            is_let_go: input.u8()? != 0,
+        })
+    }
+}
+
+impl Rebase for Helm {
+    fn rebase(&mut self, way: RigidXform) {
+        if let Course::Heading(turn) = &mut self.course
+            && way.turns()
+        {
+            *turn = way.rotation().after(*turn);
+        }
+    }
+}
+
 /// A guided missile. It is an entity with a [`CraftBody`] whose class is the record
 /// of the shot. It turns on its way, so nobody can work out from its start where it
 /// is, as with a [`CraftShot`].
@@ -948,6 +1055,8 @@ pub struct CraftState {
     pub attached: Option<Attached>,
     pub pilot: Option<CraftPilot>,
     pub missile: Option<CraftMissile>,
+    pub helm: Option<Helm>,
+    pub travel: Option<Travel>,
 }
 
 impl CraftState {
@@ -994,8 +1103,10 @@ impl CraftState {
             self.attached.is_some(),
             self.pilot.is_some(),
             self.missile.is_some(),
+            self.helm.is_some(),
+            self.travel.is_some(),
         ];
-        out.u8((has.iter().enumerate()).fold(0, |mask, (bit, has)| mask | u8::from(*has) << bit));
+        out.u16((has.iter().enumerate()).fold(0, |mask, (bit, has)| mask | u16::from(*has) << bit));
         if let Some(body) = &self.body {
             body.encode(out);
         }
@@ -1017,12 +1128,18 @@ impl CraftState {
         if let Some(missile) = &self.missile {
             missile.encode(out);
         }
+        if let Some(helm) = &self.helm {
+            helm.encode(out);
+        }
+        if let Some(travel) = &self.travel {
+            travel.encode(out);
+        }
     }
 
     fn decode(input: &mut ByteReader<'_>) -> Result<Self, DecodeError> {
         let at = input.at();
-        let mask = input.u8()?;
-        if mask == 0 || mask >= 1 << 7 {
+        let mask = input.u16()?;
+        if mask == 0 || mask >> 9 != 0 {
             return Err(input.invalid("parts of a craft", at));
         }
         let has = |bit: u8| mask & 1 << bit != 0;
@@ -1034,6 +1151,8 @@ impl CraftState {
             attached: has(4).then(|| Attached::decode(input)).transpose()?,
             pilot: has(5).then(|| CraftPilot::decode(input)).transpose()?,
             missile: has(6).then(|| CraftMissile::decode(input)).transpose()?,
+            helm: has(7).then(|| Helm::decode(input)).transpose()?,
+            travel: has(8).then(|| Travel::decode(input)).transpose()?,
         })
     }
 }
@@ -1043,6 +1162,7 @@ impl Rebase for CraftState {
     fn rebase(&mut self, way: RigidXform) {
         self.body.rebase(way);
         self.pilot.rebase(way);
+        self.helm.rebase(way);
     }
 }
 

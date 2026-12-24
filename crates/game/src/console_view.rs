@@ -1466,6 +1466,13 @@ fn facts(
     facts.vehicles = Some(vehicles.chain(loadouts).collect());
     let pilots = swap.level.vehicles().pilots();
     facts.pilots = Some(pilots.map(|pilot| pilot.name.clone()).collect());
+    let universe = swap.level.universe();
+    let places = universe
+        .places()
+        .filter(|place| universe.arrival_at(place.id).is_some());
+    let sites = universe.landable().map(|site| site.name.clone());
+    let places = places.map(|place| place.name.clone());
+    facts.places = Some(places.chain(sites).collect());
     facts.scripts = library.map(|library| library.names().map(str::to_ascii_lowercase).collect());
     if let Some(assets) = assets {
         let classes = (0..assets.rows("classes"))

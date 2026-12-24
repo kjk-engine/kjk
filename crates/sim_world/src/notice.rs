@@ -955,6 +955,8 @@ pub enum Notice {
     /// Not used (`Action::UseItem`): no such item, none of its uses left,
     /// not for this character, or not on that target.
     CannotUse,
+    /// The player's ship cannot travel there now (`Action::OrderTravel`).
+    CannotTravel(crate::travel::Refusal),
     /// Not fitted or taken out (`Action::Fit`, `Unfit`): the item does not
     /// take that upgrade, its kind is full, or the upgrade is not there.
     CannotUpgrade,

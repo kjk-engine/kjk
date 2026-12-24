@@ -1,0 +1,9 @@
+schema = 1
+record = "kjk.vehicles:pilot/helmsman"
+
+# Carries out the orders that a player gives to a ship.
+[fields]
+model = "helm"
+turn_share = 1.0
+settle_s = 3.0
+avoid_s = 8.0

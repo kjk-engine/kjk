@@ -12,6 +12,8 @@ hull = [
 ]
 hull_points = 60000
 sensors_m = 8000.0
+# The workshop of the station repairs every ship that is docked.
+repairs_docked = true
 # A station is easy to find.
 signature = 3.0
 

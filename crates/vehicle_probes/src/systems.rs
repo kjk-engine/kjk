@@ -10,7 +10,7 @@ use sim::probe::Checks;
 use sim_core::InternId;
 use sim_world::engine::EngineBuilder;
 use space_api::{
-    GeneratedGalaxies, GeneratedRecord, GeneratorRegistry, ShownText, SpaceEngine, SystemGenerator,
+    GeneratedGalaxies, GeneratedRecord, ShownText, SpaceEngine, SpacePlugins, SystemGenerator,
     UniverseCatalog, sector_of,
 };
 use space_builtin::FrontierV1;
@@ -234,17 +234,17 @@ pub fn probes() -> Checks {
 }
 
 fn catalog(records: &ContentRecords) -> Result<UniverseCatalog, String> {
-    grown(records, &generators()?, &GeneratedGalaxies::default())
+    grown(records, &plugins()?, &GeneratedGalaxies::default())
 }
 
-/// The star systems of `records` with those that `generators` make for a game that
+/// The star systems of `records` with those that `plugins` make for a game that
 /// keeps `kept`.
 fn grown(
     records: &ContentRecords,
-    generators: &GeneratorRegistry,
+    plugins: &SpacePlugins,
     kept: &GeneratedGalaxies,
 ) -> Result<UniverseCatalog, String> {
-    space_builtin::catalog(records, &vehicles()?, generators, kept)
+    space_builtin::catalog(records, &vehicles()?, plugins, kept)
         .map_err(|problems| list_problems(&problems))
 }
 
@@ -546,13 +546,13 @@ fn wrong() -> Result<String, String> {
     ))
 }
 
-fn generators() -> Result<GeneratorRegistry, String> {
+fn plugins() -> Result<SpacePlugins, String> {
     let mut engine = EngineBuilder::new();
     space_builtin::register(&mut engine).map_err(|error| error.to_string())?;
     engine
         .system_generator(FrontierV2)
         .map_err(|error| error.to_string())?;
-    Ok(std::mem::take(engine.registry()))
+    Ok(SpacePlugins::of(&engine.build()))
 }
 
 /// The records of kjk with a mod's galaxy. The mod asks for the generator's version
@@ -621,10 +621,10 @@ fn generated() -> Result<String, String> {
     }
     let kept = visited(&grown(
         &far(1)?,
-        &generators()?,
+        &plugins()?,
         &GeneratedGalaxies::default(),
     )?);
-    let catalog = grown(&far(1)?, &generators()?, &kept)?;
+    let catalog = grown(&far(1)?, &plugins()?, &kept)?;
     let mut counts = Vec::new();
     for sector in SECTORS {
         let systems: Vec<_> = (catalog.systems())
@@ -679,7 +679,7 @@ impl SystemGenerator for FrontierV2 {
 /// The first version of the generator still writes what it wrote when kjk was
 /// released with it.
 fn versions() -> Result<String, String> {
-    let generators = generators()?;
+    let generators = plugins()?.generators;
     if generators.versions(FRONTIER) != [1, 2] {
         return Err("the engine has not both versions".into());
     }
@@ -705,16 +705,16 @@ fn versions() -> Result<String, String> {
 /// its own galaxy, and a new game has the other one.
 fn old_save() -> Result<String, String> {
     let nothing = GeneratedGalaxies::default();
-    let first = grown(&far(1)?, &generators()?, &nothing)?;
-    let later = grown(&far(2)?, &generators()?, &nothing)?;
+    let first = grown(&far(1)?, &plugins()?, &nothing)?;
+    let later = grown(&far(2)?, &plugins()?, &nothing)?;
     let sectors = SECTORS.map(|sector| (InternId::of(FAR), sector));
-    let before = grown(&far(1)?, &generators()?, &visited(&first))?;
+    let before = grown(&far(1)?, &plugins()?, &visited(&first))?;
     let kept = galaxies_after_a_load(Arc::new(first), sectors, Arc::new(later.clone()))?;
-    let after = grown(&far(2)?, &generators()?, &kept)?;
+    let after = grown(&far(2)?, &plugins()?, &kept)?;
     if after != before {
         return Err(format!("the saved game has another galaxy now: {kept:?}"));
     }
-    let new_game = grown(&far(2)?, &generators()?, &visited(&later))?;
+    let new_game = grown(&far(2)?, &plugins()?, &visited(&later))?;
     if new_game == before {
         return Err("a new game has the galaxy of the old version".into());
     }
@@ -728,7 +728,7 @@ fn old_save() -> Result<String, String> {
         other => return Err(format!("without the old generator: {other:?}")),
     }
     // The mod is gone, and the game keeps its galaxy for when the mod comes back.
-    let gone = grown(&space_builtin::records()?, &generators()?, &kept)?;
+    let gone = grown(&space_builtin::records()?, &plugins()?, &kept)?;
     if gone.galaxies().next().is_some() {
         return Err("the galaxy of a mod that is gone is still there".into());
     }

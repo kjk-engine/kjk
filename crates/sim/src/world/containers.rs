@@ -372,7 +372,9 @@ pub(super) fn containers(
             | Action::CellReady { .. }
             | Action::EnterSeat { .. }
             | Action::MakeCharacter(_)
-            | Action::OrderWing(_) => continue,
+            | Action::OrderWing(_)
+            | Action::OrderHelm(_)
+            | Action::OrderTravel(_) => continue,
         };
         if count == Some(0) {
             refuse(&mut notices, Notice::CannotUse);

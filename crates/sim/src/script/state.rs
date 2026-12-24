@@ -397,6 +397,8 @@ pub struct State {
     /// Whether this cell never stops for a conversation (`TimeRule::Shared`;
     /// not saved, because the cell's frame says it).
     pub time_runs_on: bool,
+    /// How the fight between ships in this area goes on (`Level::ship_fight`).
+    pub ship_fight: Option<crate::minigame::ShipFight>,
 }
 
 /// Universe-global campaign partition of [`State`] (`PR 4.0a`).
@@ -508,6 +510,8 @@ pub struct CellScriptState {
     pub current_cell: crate::CellId,
     /// [`State::time_runs_on`].
     pub time_runs_on: bool,
+    /// [`State::ship_fight`].
+    pub ship_fight: Option<crate::minigame::ShipFight>,
     /// This cell's own `next`, `next_item` and `next_effect`. In a universe of
     /// several cells each counts through its own numbers, so what is kept of a
     /// cell must keep them too.
@@ -543,6 +547,7 @@ impl CellScriptState {
         self.talk.barks.clear();
         self.talk.picked = None;
         self.trades.clear();
+        self.ship_fight = None;
         left
     }
 }
@@ -641,6 +646,7 @@ impl State {
             load_from_save,
             current_cell,
             time_runs_on,
+            ship_fight,
         } = self;
         let (talk_campaign, talk_cell) = talk.split_campaign_cell();
         (
@@ -738,6 +744,7 @@ impl State {
                 floor,
                 current_cell,
                 time_runs_on,
+                ship_fight,
                 next,
                 next_item,
                 next_effect,
@@ -842,6 +849,7 @@ impl State {
             floor,
             current_cell,
             time_runs_on,
+            ship_fight,
             next,
             next_item,
             next_effect,
@@ -937,6 +945,7 @@ impl State {
             load_from_save,
             current_cell,
             time_runs_on,
+            ship_fight,
         }
     }
 }
@@ -1869,6 +1878,10 @@ impl State {
             out.u32(cell.0);
         }
         encode_galaxies(out, &self.galaxy.generated);
+        out.u8(u8::from(self.ship_fight.is_some()));
+        if let Some(fight) = &self.ship_fight {
+            fight.encode(out);
+        }
     }
 
     /// An item template's facts in play (`inventory::facts_in_play`).
@@ -2280,6 +2293,9 @@ impl State {
         }
         if input.since(crate::since::save::M5_SPACE_VEHICLES_SHIPS) {
             state.galaxy.generated = decode_galaxies(input)?;
+            if input.u8()? != 0 {
+                state.ship_fight = Some(crate::minigame::ShipFight::decode(input)?);
+            }
         }
         Ok(state)
     }

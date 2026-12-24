@@ -1,0 +1,229 @@
+schema = 1
+record = "kjk.vehicles:vehicle/frigate"
+
+# A small warship, 190 m long. Whoever sits on the bridge gives orders to the ship, and it
+# carries them out by itself. Three heavy turrets on each side fire to the left and to the
+# right, so the ship fights with one side to its enemy. The gunners and the engineer are
+# members of the crew without a body. Neither game has a model of such a ship, so it is
+# drawn as the boxes of its hull.
+[fields]
+name = "Frigate"
+mass_kg = 1900000
+hull = [
+    { at = [-10.0, 0.0, 0.0], half = [60.0, 12.0, 9.0] },
+    { at = [70.0, 0.0, 0.0], half = [25.0, 7.0, 6.0] },
+    { at = [-40.0, 0.0, 14.0], half = [10.0, 6.0, 6.0] },
+    { at = [-80.0, 0.0, 0.0], half = [14.0, 16.0, 11.0] },
+]
+tuning = { vacuum = "kjk.vehicles:handling/frigate_space" }
+hull_points = 30000
+armour = "capital"
+shield_sides = "quadrants"
+# The ship fights on until its engines and its reactor are destroyed.
+disabled_by = "parts"
+sensors_m = 12000.0
+signature = 2.5
+on_disconnect = "ai"
+autopilot = "kjk.vehicles:pilot/captain"
+
+[fields.seats.captain]
+order = 0
+kind = "pilot"
+at = [-32.0, 1.2, 15.0]
+channels = ["flight"]
+camera = "chase"
+exits = [[-34.0, 1.2, 14.0], [-34.0, -1.2, 14.0]]
+
+[fields.seats.helm]
+order = 1
+kind = "copilot"
+at = [-32.0, -1.2, 15.0]
+channels = ["helm", "power", "systems"]
+camera = "chase"
+exits = [[-34.0, -1.2, 14.0], [-34.0, 1.2, 14.0]]
+
+[fields.seats.gunner_left]
+order = 2
+kind = "gunner"
+at = [0.0, 10.0, 0.0]
+facing_deg = 90.0
+channels = ["turret", "weapon.1"]
+crew_skill = 8
+camera = "turret"
+exits = [[0.0, 8.0, -1.0]]
+
+[fields.seats.gunner_right]
+order = 3
+kind = "gunner"
+at = [0.0, -10.0, 0.0]
+facing_deg = -90.0
+channels = ["turret", "weapon.2"]
+crew_skill = 8
+camera = "turret"
+exits = [[0.0, -8.0, -1.0]]
+
+[fields.seats.gunner_top]
+order = 4
+kind = "gunner"
+at = [-20.0, 0.0, 7.0]
+channels = ["turret", "weapon.3"]
+crew_skill = 8
+camera = "turret"
+exits = [[-22.0, 0.0, 6.0]]
+
+[fields.seats.engineer]
+order = 5
+kind = "engineer"
+at = [-62.0, 0.0, 0.0]
+facing_deg = 180.0
+channels = ["power", "repair"]
+crew_skill = 8
+camera = "chase"
+exits = [[-60.0, 0.0, -1.0]]
+
+# The airlock on the left side.
+[fields.hardpoints.airlock]
+order = 0
+kinds = ["dock"]
+size = 3
+at = [40.0, 12.5, 0.25]
+turn_deg = [90.0, 0.0, 0.0]
+half = [0.5, 0.8, 1.25]
+
+[fields.hardpoints.left_front]
+order = 1
+kinds = ["weapon"]
+size = 4
+at = [26.0, 12.8, 1.0]
+turn_deg = [90.0, 0.0, 0.0]
+half = [2.0, 2.0, 1.6]
+arc = { yaw_deg = [-75.0, 75.0], pitch_deg = [-40.0, 70.0], turn_deg_s = 40.0 }
+group = 1
+
+[fields.hardpoints.left_middle]
+order = 2
+kinds = ["weapon"]
+size = 4
+at = [-6.0, 12.8, 1.0]
+turn_deg = [90.0, 0.0, 0.0]
+half = [2.0, 2.0, 1.6]
+arc = { yaw_deg = [-75.0, 75.0], pitch_deg = [-40.0, 70.0], turn_deg_s = 40.0 }
+group = 1
+
+[fields.hardpoints.left_rear]
+order = 3
+kinds = ["weapon"]
+size = 4
+at = [-38.0, 12.8, 1.0]
+turn_deg = [90.0, 0.0, 0.0]
+half = [2.0, 2.0, 1.6]
+arc = { yaw_deg = [-75.0, 75.0], pitch_deg = [-40.0, 70.0], turn_deg_s = 40.0 }
+group = 1
+
+[fields.hardpoints.right_front]
+order = 4
+kinds = ["weapon"]
+size = 4
+at = [26.0, -12.8, 1.0]
+turn_deg = [-90.0, 0.0, 0.0]
+half = [2.0, 2.0, 1.6]
+arc = { yaw_deg = [-75.0, 75.0], pitch_deg = [-40.0, 70.0], turn_deg_s = 40.0 }
+group = 2
+
+[fields.hardpoints.right_middle]
+order = 5
+kinds = ["weapon"]
+size = 4
+at = [-6.0, -12.8, 1.0]
+turn_deg = [-90.0, 0.0, 0.0]
+half = [2.0, 2.0, 1.6]
+arc = { yaw_deg = [-75.0, 75.0], pitch_deg = [-40.0, 70.0], turn_deg_s = 40.0 }
+group = 2
+
+[fields.hardpoints.right_rear]
+order = 6
+kinds = ["weapon"]
+size = 4
+at = [-38.0, -12.8, 1.0]
+turn_deg = [-90.0, 0.0, 0.0]
+half = [2.0, 2.0, 1.6]
+arc = { yaw_deg = [-75.0, 75.0], pitch_deg = [-40.0, 70.0], turn_deg_s = 40.0 }
+group = 2
+
+# Two light turrets against fighters and missiles.
+[fields.hardpoints.turret_top]
+order = 7
+kinds = ["weapon"]
+size = 2
+at = [10.0, 0.0, 9.8]
+half = [1.2, 1.2, 0.8]
+arc = { yaw_deg = [-180.0, 180.0], pitch_deg = [-5.0, 85.0], turn_deg_s = 100.0 }
+group = 3
+
+[fields.hardpoints.turret_bottom]
+order = 8
+kinds = ["weapon"]
+size = 2
+at = [-20.0, 0.0, -9.8]
+half = [1.2, 1.2, 0.8]
+arc = { yaw_deg = [-180.0, 180.0], pitch_deg = [-85.0, 5.0], turn_deg_s = 100.0 }
+group = 3
+
+[fields.hardpoints.shield]
+order = 9
+kinds = ["shield"]
+size = 4
+at = [-50.0, 0.0, -7.0]
+half = [4.0, 4.0, 3.0]
+repair_at = [-44.0, 0.0, -1.0]
+
+[fields.hardpoints.reactor]
+order = 10
+kinds = ["reactor"]
+size = 5
+at = [-66.0, 0.0, 0.0]
+half = [5.0, 6.0, 5.0]
+repair_at = [-60.0, 3.0, -1.0]
+required = true
+
+[fields.hardpoints.engine_left]
+order = 11
+kinds = ["engine"]
+size = 5
+at = [-92.0, 9.0, 0.0]
+half = [4.0, 5.0, 6.0]
+repair_at = [-86.0, 9.0, -1.0]
+required = true
+
+[fields.hardpoints.engine_right]
+order = 12
+kinds = ["engine"]
+size = 5
+at = [-92.0, -9.0, 0.0]
+half = [4.0, 5.0, 6.0]
+repair_at = [-86.0, -9.0, -1.0]
+required = true
+
+# The drive for jumps to other star systems.
+[fields.hardpoints.hyperdrive]
+order = 13
+kinds = ["hyperdrive"]
+size = 5
+at = [-72.0, 0.0, 0.0]
+half = [4.0, 4.0, 4.0]
+repair_at = [-66.0, 0.0, -1.0]
+
+[fields.loadout]
+left_front = "kjk.vehicles:part/heavy_laser_turret"
+left_middle = "kjk.vehicles:part/heavy_laser_turret"
+left_rear = "kjk.vehicles:part/heavy_laser_turret"
+right_front = "kjk.vehicles:part/heavy_laser_turret"
+right_middle = "kjk.vehicles:part/heavy_laser_turret"
+right_rear = "kjk.vehicles:part/heavy_laser_turret"
+turret_top = "kjk.vehicles:part/twin_laser_turret"
+turret_bottom = "kjk.vehicles:part/twin_laser_turret"
+shield = "kjk.vehicles:part/heavy_shield"
+reactor = "kjk.vehicles:part/large_reactor"
+hyperdrive = "kjk.vehicles:part/large_hyperdrive"
+engine_left = "kjk.vehicles:part/heavy_engine"
+engine_right = "kjk.vehicles:part/heavy_engine"

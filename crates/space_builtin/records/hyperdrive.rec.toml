@@ -1,0 +1,10 @@
+# How ships travel in every galaxy that names no other rules. A mod can change each of the
+# numbers. Those that are not here have their usual values.
+schema = 1
+record = "kjk.space:travel/hyperdrive"
+
+[fields]
+model = "hyperdrive"
+charge_s = 6
+light_years_per_s = 600
+cruise_charge_s = 4

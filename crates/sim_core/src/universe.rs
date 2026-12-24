@@ -927,6 +927,13 @@ impl Portal {
         (0..3).all(inside).then_some(side.other)
     }
 
+    /// Whether the two boxes are the same doorway, so that people on one side see and
+    /// fight those on the other. A portal whose band has no depth leads to a door at
+    /// another place, such as the ramp of a ship that is not in its inside.
+    pub fn is_seamless(&self) -> bool {
+        self.spec.band_half_depth_units > 0.0
+    }
+
     /// Whether the portal leads into and out of `cell`.
     pub fn joins(&self, cell: CellId) -> bool {
         [self.spec.cell_a, self.spec.cell_b].contains(&cell)

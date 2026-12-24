@@ -18,10 +18,10 @@ use bevy_ecs::prelude::{Entity, Resource, World};
 use collision::{CollisionWorld, Contents, Extents, Shape, UNIT};
 use script_ncs::vm::ObjectId;
 use sim_core::math::{Vec3, add, scale, sub};
-use sim_core::{CraftPos, SimId};
+use sim_core::{Medium, SimId};
 use sim_world::Id;
 use sim_world::craft::{AttachSlot, Attached, CraftBody, MAX_SEATS, Presence, RigidState, Seats};
-use vehicle_api::{VehicleDef, turned};
+use vehicle_api::VehicleDef;
 
 use super::craft_around::Hull;
 use super::scripts::Scripts;
@@ -281,28 +281,23 @@ fn seat_for(
         Some(_) => return Err(Notice::CannotUse),
         None => {
             let from = scale(person.origin, UNIT);
-            let own = body.is_none() && world.resource::<Insides>().0.contains(&vehicle.id);
-            let body = body.unwrap_or(&vehicle.craft.body);
-            let near = match own {
+            let has_inside = world.resource::<Insides>().0.contains(&vehicle.id);
+            let near = match body {
+                Some(body) => def.in_reach_inside(usize::from(nth), body, from, reach),
                 // Nobody gets in from outside. Who comes from inside is at the
                 // seat already.
-                true => {
-                    let way = sub(from, point(body, seat.record.at));
+                None if has_inside => {
+                    let way = sub(from, point(&vehicle.craft.body, seat.record.at));
                     way.iter().all(|part| part.abs() < AT_SEAT_M)
                 }
-                false => def.in_reach(usize::from(nth), body, from, reach),
+                None => def.in_reach(usize::from(nth), &vehicle.craft.body, from, reach),
             };
             if !near {
                 return Err(Notice::OutOfReach);
             }
         }
     }
-    let pos = (CraftPos::from_metres(seat.record.at.map(f64::from))).ok_or(Notice::CannotUse)?;
-    let on = Attached {
-        parent: vehicle.id,
-        slot: AttachSlot::Seat(nth),
-        local: RigidState::at(pos, turned([seat.record.facing_deg, 0.0, 0.0])),
-    };
+    let on = super::ship_fight::seated(vehicle.id, nth, seat).ok_or(Notice::CannotUse)?;
     Ok((which, on))
 }
 
@@ -369,7 +364,15 @@ fn leave(
     let craft = &vehicles[which].craft;
     let place = (catalog.vehicle(craft.class)).and_then(|def| {
         let (exits, body) = (def.exits(usize::from(nth)), &craft.body);
-        way_out(world, people, person.id, vehicles, (on.local, body), &exits)
+        let seat = point(body, on.local.pos.metres_f32());
+        way_out(
+            world,
+            people,
+            person.id,
+            vehicles,
+            (Some(seat), body),
+            &exits,
+        )
     });
     if place.is_none() && !falls {
         return;
@@ -399,15 +402,15 @@ fn leave(
 }
 
 /// The first of `exits` where the character `who` has room to stand, as its
-/// origin in units, with the exit itself. The character comes from `seat` in a
-/// vehicle that is at `body`. `people` and `vehicles` are those of the cell that
-/// the exits are in.
+/// origin in units, with the exit itself. The exits are those of a vehicle that is at
+/// `body`. Nothing is in the way from the place `from`, if there is one. `people` and
+/// `vehicles` are those of the cell that the exits are in.
 fn way_out(
     world: &mut World,
     people: &[Person],
     who: SimId,
     vehicles: &[Vehicle],
-    (seat, body): (RigidState, &RigidState),
+    (from, body): (Option<Vec3>, &RigidState),
     exits: &[Vec3],
 ) -> Option<(Vec3, Vec3)> {
     let level = world.resource::<Static>().0.clone();
@@ -423,12 +426,16 @@ fn way_out(
             .iter(world)
             .map(|object| (object.index, &object.state)),
     );
-    let from = point(body, seat.pos.metres_f32());
     let half = motion::HALF_WIDTH * UNIT;
+    // In space nobody steps out where there is nothing to stand on.
+    let floats = level.kind().medium() == Medium::Vacuum;
     level.with(states.as_deref(), |collision| {
         exits.iter().find_map(|&exit| {
             let soles = point(body, exit);
-            let origin = stand(collision, from, soles)?;
+            let (origin, on_ground) = stand(collision, from, soles)?;
+            if floats && !on_ground {
+                return None;
+            }
             let (low, high) = standing_at(origin);
             let clear = !hulls.iter().any(|hull| hull.is_in(low, high))
                 && !people.iter().any(|person| {
@@ -451,14 +458,15 @@ pub(super) fn standing_at(origin: Vec3) -> (Vec3, Vec3) {
     (add(origin, body.mins), add(origin, body.maxs))
 }
 
-/// Where a character that comes from `from` stands when its soles are at
-/// `soles`, all in metres. It goes down to the ground when that is close. There is
-/// no place when a wall is in the way or around it.
-fn stand(world: &dyn CollisionWorld, from: Vec3, soles: Vec3) -> Option<Vec3> {
+/// Where a character stands when its soles are at `soles`, all in metres, and whether
+/// there is ground. It goes down to the ground when that is close. There is no place
+/// when a wall is around it, or in the way from the place `from` that it comes from.
+fn stand(world: &dyn CollisionWorld, from: Option<Vec3>, soles: Vec3) -> Option<(Vec3, bool)> {
     let mask = Contents::PLAYER_SOLID;
     let body = motion::body_box(motion::STAND_HEIGHT);
     let origin = [soles[0], soles[1], soles[2] - motion::SOLE_Z * UNIT];
-    if world.trace(from, origin, &Extents::POINT, mask).fraction < 1.0 {
+    let is_barred = |from: Vec3| world.trace(from, origin, &Extents::POINT, mask).fraction < 1.0;
+    if from.is_some_and(is_barred) {
         return None;
     }
     // The ground can be a little higher at the exit than under the vehicle.
@@ -469,10 +477,9 @@ fn stand(world: &dyn CollisionWorld, from: Vec3, soles: Vec3) -> Option<Vec3> {
     }
     let below = [origin[0], origin[1], origin[2] - DROP_M];
     let ground = world.sweep(lifted, below, &body, mask);
-    Some(if ground.fraction < 1.0 {
-        ground.end
-    } else {
-        origin
+    Some(match ground.fraction < 1.0 {
+        true => (ground.end, true),
+        false => (origin, false),
     })
 }
 
@@ -542,7 +549,7 @@ pub(crate) fn rising(
 /// up, as its origin in units. `world` is the cell inside of the craft.
 pub(crate) fn way_inside(world: &mut World, def: &VehicleDef, one: &Rising) -> Option<Vec3> {
     let (people, vehicles) = (people(world), vehicles(world));
-    let place = (one.at, &RigidState::default());
+    let place = (Some(one.at.pos.metres_f32()), &RigidState::default());
     let exits = def.exits_inside(usize::from(one.nth));
     Some(way_out(world, &people, one.id, &vehicles, place, &exits)?.0)
 }
@@ -576,6 +583,47 @@ pub(crate) fn put_down(world: &mut World, who: SimId, origin: Vec3) {
             player.0.ground = None;
             // The key that let the character out opens no door next to it.
             player.0.flags |= motion::motion_flags::USE_SPENT;
+        }
+    }
+}
+
+/// Whether a character has room with its origin at `origin`, in metres, in this cell.
+/// Only what does not move counts.
+pub(crate) fn fits(world: &mut World, origin: Vec3) -> bool {
+    let level = world.resource::<Static>().0.clone();
+    let mut objects = world.query::<&Object>();
+    let states = level.states(
+        objects
+            .iter(world)
+            .map(|object| (object.index, &object.state)),
+    );
+    let body = Shape::Upright(motion::body_box(motion::STAND_HEIGHT));
+    level.with(states.as_deref(), |collision| {
+        let hit = collision.sweep(origin, origin, &body, Contents::PLAYER_SOLID);
+        !hit.start_solid
+    })
+}
+
+/// Where the character `who`, who comes into this cell, stands: at the first of
+/// `origins` where there is room, on the ground under it. The origins are in metres, and
+/// the answer is in units.
+pub(crate) fn room_at(world: &mut World, who: SimId, origins: &[Vec3]) -> Option<Vec3> {
+    let (people, vehicles) = (people(world), vehicles(world));
+    let soles: Vec<Vec3> = (origins.iter())
+        .map(|&[x, y, z]| [x, y, z + motion::SOLE_Z * UNIT])
+        .collect();
+    let here = (None, &RigidState::default());
+    Some(way_out(world, &people, who, &vehicles, here, &soles)?.0)
+}
+
+/// Puts the character `who`, who has just come into this cell, at `origin`, in units. It
+/// walks on from there.
+pub(crate) fn put_beside(world: &mut World, who: SimId, origin: Vec3) {
+    let mut all = world.query::<(&Id, &mut Player)>();
+    for (id, mut player) in all.iter_mut(world) {
+        if id.0 == who {
+            player.0.origin = origin;
+            player.0.ground = None;
         }
     }
 }

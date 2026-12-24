@@ -1,4 +1,5 @@
-//! How a crew gets into the seats of a ship with an inside, and out of them.
+//! How a crew gets into the seats of a ship with an inside, and out of them, and how it
+//! repairs the ship from there.
 //!
 //! The inside of such a ship is a cell of its own, and the ship itself flies in
 //! another one. Who sits in a seat steers the ship, so the character is in the
@@ -9,12 +10,14 @@
 
 use sim_core::math::Vec3;
 use sim_core::universe::CrossingEntry;
-use sim_core::{CellId, SimId};
+use sim_core::{CellId, CraftPos, DetQuat, SimId};
+use sim_world::craft::RigidState;
 
 use crate::action::Action;
 use crate::input::{Seat, TickInput, buttons};
 use crate::notice::{Notice, Notices};
 use crate::universe::Universe;
+use crate::world::craft_repairs::{self, Work};
 use crate::world::craft_seats;
 
 /// The number that a crossing over a seat has in the place of a portal's.
@@ -124,6 +127,40 @@ impl Universe {
         let place = craft_seats::sits_down(cell.peek(), &person, (craft, nth))?;
         self.carry_over(person.id, (inside, home), place)
             .ok_or(Notice::CannotUse)
+    }
+
+    /// What the characters inside of ships repair in this tick. Each of them holds the use
+    /// key at the repair spot of a damaged part.
+    pub(crate) fn repairs_inside(&mut self, input: &TickInput) -> Vec<Work> {
+        let holding = craft_repairs::holding(input);
+        if holding.is_empty() {
+            return Vec::new();
+        }
+        let mut found = Vec::new();
+        for (craft, inside) in self.insides() {
+            let home = self.entity_cell(craft).filter(|home| *home != inside);
+            let Some(cell) = home.and_then(|home| self.cell_mut(home)) else {
+                continue;
+            };
+            let catalog = std::sync::Arc::clone(cell.sim().level().vehicles());
+            let Some((class, needs)) = craft_repairs::needs(cell.peek(), craft) else {
+                continue;
+            };
+            let (Some(vehicle), Some(cell)) = (catalog.vehicle(class), self.cell_mut(inside))
+            else {
+                continue;
+            };
+            // The middle of the inside is the middle of the ship.
+            let body = RigidState::at(CraftPos::ORIGIN, DetQuat::IDENTITY);
+            found.extend(craft_repairs::by_hand(
+                cell.peek(),
+                vehicle,
+                (craft, &body),
+                &needs,
+                &holding,
+            ));
+        }
+        found
     }
 
     /// Whether the client of the player `seat` does not have the cell `to` yet. A

@@ -63,6 +63,7 @@ kinds = ["shield"]
 size = 2
 at = [-5.0, 0.0, 0.0]
 half = [1.0, 0.8, 0.8]
+repair_at = [-3.6, 0.8, -1.0]
 
 # The missile launcher under the hull. The button of the other attack fires it.
 [fields.hardpoints.launcher]
@@ -80,6 +81,7 @@ kinds = ["reactor"]
 size = 2
 at = [-1.5, 0.0, -0.6]
 half = [0.8, 0.8, 0.6]
+repair_at = [-0.3, 0.8, -1.0]
 required = true
 
 [fields.hardpoints.engine_left]
@@ -88,6 +90,7 @@ kinds = ["engine"]
 size = 2
 at = [-7.8, 1.5, 0.0]
 half = [1.2, 0.7, 0.7]
+repair_at = [-6.2, 1.5, -1.0]
 required = true
 
 [fields.hardpoints.engine_right]
@@ -96,6 +99,7 @@ kinds = ["engine"]
 size = 2
 at = [-7.8, -1.5, 0.0]
 half = [1.2, 0.7, 0.7]
+repair_at = [-6.2, -1.5, -1.0]
 required = true
 
 [fields.hardpoints.booster]
@@ -120,6 +124,15 @@ size = 1
 at = [-3.0, 0.0, -2.0]
 half = [0.5, 0.4, 0.3]
 
+# The drive for jumps to other star systems, over the engines.
+[fields.hardpoints.hyperdrive]
+order = 11
+kinds = ["hyperdrive"]
+size = 2
+at = [-7.0, 0.0, -0.6]
+half = [0.8, 0.6, 0.4]
+repair_at = [-6.2, 0.0, -1.0]
+
 [fields.loadout]
 reactor = "kjk.vehicles:part/small_reactor"
 engine_left = "kjk.vehicles:part/ion_engine"
@@ -130,3 +143,4 @@ launcher = "kjk.vehicles:part/missile_launcher"
 gun_left = "kjk.vehicles:part/light_laser_cannon"
 gun_right = "kjk.vehicles:part/light_laser_cannon"
 shield = "kjk.vehicles:part/light_shield"
+hyperdrive = "kjk.vehicles:part/hyperdrive"

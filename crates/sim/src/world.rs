@@ -69,6 +69,7 @@ mod craft_missiles;
 mod craft_mounts;
 mod craft_pilots;
 mod craft_range;
+pub(crate) mod craft_repairs;
 pub(crate) mod craft_seats;
 mod craft_sensors;
 mod craft_sky;
@@ -76,6 +77,7 @@ pub(crate) mod craft_spawn;
 mod craft_squads;
 pub(crate) mod craft_stages;
 pub(crate) mod craft_systems;
+pub(crate) mod craft_travel;
 mod craft_turrets;
 pub(crate) mod crafts;
 mod cutscene_combat;
@@ -177,6 +179,7 @@ pub mod rows_by_label_probes;
 mod scene;
 #[cfg(feature = "probes")]
 pub mod scream_probes;
+pub(crate) mod ship_fight;
 #[cfg(feature = "probes")]
 pub mod speaker_probes;
 #[cfg(feature = "probes")]
@@ -312,7 +315,8 @@ pub fn seen_cuts_with_rules(
     }
     Vec::new()
 }
-pub(crate) use crafts::level_crafts;
+pub(crate) use crafts::{craft_entity, level_crafts};
+pub(crate) use ship_fight::OwnShip;
 pub use sim_v7::ModSettings;
 pub use sim_world::SHOT;
 pub use sim_world::muzzle::{hand_muzzle, muzzle, shot_muzzle};

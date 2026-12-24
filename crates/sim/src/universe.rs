@@ -42,7 +42,7 @@ use sim_world::{
     PlayerSheet, SharedSections, Streams,
 };
 
-use crate::action::{Action, ActionRoute};
+use crate::action::{Action, ActionRoute, TravelOrder};
 use crate::anchor::{self, Moving};
 use crate::campaign::CampaignState;
 use crate::campaign_merge::{self, Changes, Taken};
@@ -63,11 +63,14 @@ use crate::snapshot::{Kind, ModPause, Snapshot, Spawned, Stash};
 use crate::universe_band::{Band, Candidate};
 use crate::universe_crossing::{Baggage, speed_up};
 use crate::universe_io::{UniverseHead, encode_portal, encode_transitions};
+use crate::universe_ramps::{is_ramp, lets_over};
 use crate::universe_riders::{Riders, is_measured_from};
 use crate::universe_space::SpaceLife;
 use crate::universe_stash::encode_cell_frame;
+use crate::universe_travel::TravelEvent;
 use crate::universe_waits::{PortalWaits, Waiting, locked_with, with_partners};
 use crate::wire::Writer;
+use crate::world::craft_repairs::FromInside;
 use crate::world::craft_seats::Insides;
 use crate::world::crafts;
 use crate::world::falls::Lost;
@@ -131,6 +134,8 @@ pub struct Universe {
     redone_ticks: u64,
     pub(crate) waits: PortalWaits,
     pub(crate) space: SpaceLife,
+    /// What happened to travelling ships in the last tick.
+    pub(crate) travels: Vec<TravelEvent>,
 }
 
 /// Each cell as it was before the tick, except for the first one, which never
@@ -159,6 +164,8 @@ struct TickPlan {
     physics: BTreeMap<CellId, CellPhysics>,
     /// The crafts that have an inside of their own.
     insides: Insides,
+    /// What characters in there repair.
+    repairs: FromInside,
 }
 
 impl TickPlan {
@@ -195,6 +202,7 @@ impl TickPlan {
             *world.resource_mut::<CellPhysics>() = *physics;
         }
         *world.resource_mut::<Insides>() = self.insides.clone();
+        *world.resource_mut::<FromInside>() = self.repairs.clone();
 
         // B4 (Opus review): a paused cell takes its step too, as a paused world
         // alone does. Its time stands still, and only the actions a pause lets
@@ -393,6 +401,7 @@ impl Universe {
             redone_ticks: 0,
             waits: PortalWaits::default(),
             space: SpaceLife::default(),
+            travels: Vec::new(),
         };
         universe.rebuild_entity_index();
         universe
@@ -1193,6 +1202,7 @@ impl Universe {
         reverse_step2_order: bool,
     ) -> UniverseStep {
         self.last_crossings.clear();
+        self.travels.clear();
 
         if !self.mode.is_multi_cell() && self.cells.len() == 1 {
             let cell_id = self.primary_cell;
@@ -1272,8 +1282,9 @@ impl Universe {
         }
 
         // Evaluate Step 1 universe pause decision ONCE (`B1` / `S12`).
+        let mut journeys: Vec<(Seat, TravelOrder)> = Vec::new();
         for (seat, act) in &universe_actions {
-            match act {
+            match act.bare() {
                 Action::Break => {
                     if self.campaign.paused_by.is_none() {
                         self.campaign.paused_by = Some(*seat);
@@ -1287,6 +1298,7 @@ impl Universe {
                     self.campaign.scripts.party.solo = *on;
                 }
                 Action::CellReady { cell, ready } => self.note_ready(*seat, *cell, *ready),
+                Action::OrderTravel(order) => journeys.push((*seat, *order)),
                 _ => {
                     // Forward remaining universe actions to primary cell's Step 2.
                     if let Some(ci) = cell_inputs.get_mut(&self.primary_cell) {
@@ -1385,6 +1397,7 @@ impl Universe {
                 })
                 .collect(),
             insides: Insides(Arc::new(self.insides().into_keys().collect())),
+            repairs: FromInside(Arc::new(self.repairs_inside(input))),
         });
         if let Some(applied) = &mut self.applied {
             plan.settle(Arc::make_mut(applied));
@@ -1419,6 +1432,7 @@ impl Universe {
         // anybody goes through a portal.
         self.follow_anchors();
         self.dock_doors();
+        self.let_down_ramps();
 
         // =====================================================================
         // STEP 4: Deterministic Entity Crossings (Avatars, NPCs & Bolts, sorted)
@@ -1426,6 +1440,9 @@ impl Universe {
         let mut crossings = band_crossings;
         if !universe_paused {
             crossings.extend(self.collect_and_apply_crossings(&band_pinned));
+        }
+        crossings.extend(self.travel(&journeys));
+        if !universe_paused {
             crossings.extend(self.live_of_space());
         }
         self.last_crossings = crossings;
@@ -1534,7 +1551,8 @@ impl Universe {
             );
         }
 
-        for portal in self.portals.iter().filter(|portal| portal.spec.open) {
+        let seams = |portal: &&Portal| portal.spec.open && portal.is_seamless();
+        for portal in self.portals.iter().filter(seams) {
             let (one, other) = (portal.spec.cell_a, portal.spec.cell_b);
             for (src, dst) in [(one, other), (other, one)] {
                 let (Some(dst_cache), Some(to_neighbor), Some(portal_entry_units)) = (
@@ -1915,7 +1933,7 @@ impl Universe {
 
         for portal in &portals {
             let spec = &portal.spec;
-            if !spec.open {
+            if !spec.open || !portal.is_seamless() {
                 continue;
             }
             let Some(cell) = self.cells.get_mut(&spec.band_owner()) else {
@@ -2308,6 +2326,9 @@ impl Universe {
                     continue;
                 };
                 for portal in &self.portals {
+                    if !lets_over(portal, player.is_some(), craft.is_some()) {
+                        continue;
+                    }
                     let reached = portal.crossing_target(src_cell, pos_units);
                     let is_past = reached.is_none();
                     let passed = || portal.passed(&self.frames, src_cell, pos_units);
@@ -2352,9 +2373,13 @@ impl Universe {
             if self.crossing_cooldown.contains_key(&entry.sim_id) {
                 continue;
             }
-            for sim_id in
-                self.rehome_with_riders(entry.sim_id, entry.source_cell, entry.target_cell)
-            {
+            let went = match is_ramp(entry.portal_id) {
+                true => self.walk_over(&entry),
+                false => {
+                    self.rehome_with_riders(entry.sim_id, entry.source_cell, entry.target_cell)
+                }
+            };
+            for sim_id in went {
                 self.crossing_cooldown
                     .insert(sim_id, cur_tick.saturating_add(4));
                 applied.push(CrossingEntry { sim_id, ..entry });

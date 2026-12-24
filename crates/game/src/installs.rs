@@ -651,11 +651,10 @@ fn catalogue(records: &record::ContentRecords) -> Result<Content, String> {
         (engine().registry()).map_or_else(vehicle_api::VehicleModels::default, Clone::clone);
     let says = |problems: Vec<record::RecordProblem>| record::list_problems(&problems);
     let vehicles = vehicle_builtin::catalog(records, &models).map_err(says)?;
-    let generators =
-        (engine().registry()).map_or_else(space_api::GeneratorRegistry::default, Clone::clone);
+    let plugins = space_api::SpacePlugins::of(engine());
     // Nobody can visit a generated system yet, so no sector is in it.
     let kept = space_api::GeneratedGalaxies::default();
-    let universe = space_builtin::catalog(records, &vehicles, &generators, &kept).map_err(says)?;
+    let universe = space_builtin::catalog(records, &vehicles, &plugins, &kept).map_err(says)?;
     Ok(Content {
         vehicles: Arc::new(vehicles),
         universe: Arc::new(universe),

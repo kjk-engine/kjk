@@ -113,8 +113,15 @@ pub(super) fn seat_actions(
             // The seats of vehicles are `world::craft_seats`', and a guest's own
             // character is `own_character`'s.
             Action::EnterSeat { .. } | Action::MakeCharacter(_) => continue,
-            // The orders for a squad are `world::craft_pilots`'.
-            Action::OrderWing(_) => continue,
+            // The orders for a squad and for a helm are `world::craft_pilots`'.
+            Action::OrderWing(_) | Action::OrderHelm(_) => continue,
+            // The universe carries this one out. It gets here only in a game that has one
+            // cell, and no ship can leave that.
+            Action::OrderTravel(_) => {
+                let why = sim_world::travel::Refusal::NotNow;
+                notices.push((Some(player), crate::notice::Notice::CannotTravel(why)));
+                continue;
+            }
             // A revive is `world::falls`'.
             // Traps' (`world::traps`), which also runs a bash.
             Action::Revive(_)

@@ -1,0 +1,35 @@
+# The fight. It takes the place of the turret fight in these modules of the game.
+schema = 1
+record = "{{ID}}:encounter/my_fight"
+
+[fields]
+replaces = [{{FIGHT_MODULES}}]
+
+# The ship of the players. The model of kjk's freighter is the Ebon Hawk.
+[fields.ship]
+ship = "kjk.vehicles:vehicle/freighter"
+# Where the ship is when the fight begins, in metres.
+at_m = [0.0, 0.0, 0.0]
+facing_deg = 0.0
+# The first player steers the ship. With "gunner_top" the first player has the upper
+# turret, and the ship flies by itself.
+seat = "pilot"
+
+# The enemies come in two groups. A group has a name of its own, and you can add more.
+[fields.groups.first]
+ship = "{{ID}}:vehicle/my_fighter"
+pilot = "{{ID}}:pilot/my_pilot"
+count = 4
+# Metres forward, to the left and up from the ship of the players.
+at_m = [2500.0, 0.0, 200.0]
+# 180 degrees means that the fighters fly towards the players.
+facing_deg = 180.0
+
+[fields.groups.second]
+ship = "{{ID}}:vehicle/my_fighter"
+pilot = "{{ID}}:pilot/my_pilot"
+count = 4
+at_m = [-1500.0, 1500.0, -200.0]
+facing_deg = -45.0
+# This group comes 40 seconds after the beginning of the fight.
+after_s = 40.0

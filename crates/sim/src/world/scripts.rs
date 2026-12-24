@@ -1309,6 +1309,10 @@ pub(super) fn scripts(
     };
     // The last step's, which this step's scripts replace.
     let intents = std::mem::take(&mut scripts.state.intents);
+    // The scripts of an area where ships fight see the turret fight that was there.
+    let stand_in = (scripts.state.ship_fight.as_ref())
+        .zip(level.minigame())
+        .map(|(fight, rules)| fight.course(rules));
     let active_party_view = party_view.as_deref().filter(|pv| !pv.entities.is_empty());
     let cell_id = active_party_view
         .map(|pv| pv.local_cell)
@@ -1341,7 +1345,8 @@ pub(super) fn scripts(
         floor: &floor,
         spot: &spot,
         walks: &walks,
-        minigame: game.0.as_ref().zip(level.minigame().map(|rules| &**rules)),
+        minigame: (game.0.as_ref().or(stand_in.as_ref()))
+            .zip(level.minigame().map(|rules| &**rules)),
         held: held.world,
         combat_ai_replaced: modes.combat_ai_replaced_now(held.world),
         has_nav_links: level.nav().is_some_and(|nav| !nav.links.is_empty()),
@@ -2092,7 +2097,10 @@ pub(super) fn scripts(
         scripts.new_module = out.new_module;
         scripts.lost |= out.lost;
         if let Some(course) = out.minigame {
-            game.0 = Some(course);
+            match &mut scripts.state.ship_fight {
+                Some(fight) => fight.keep(&course),
+                None => game.0 = Some(course),
+            }
         }
         let told = scripts.state.talk.told();
         if talking.0 != told {
@@ -2878,6 +2886,8 @@ impl SimWorld {
         carried.state = State::join_campaign_cell(campaign, cell);
         let state = &mut carried.state;
         state.leave_matches();
+        state.ship_fight = (self.level().ship_fight())
+            .and_then(|_| Some(crate::minigame::ShipFight::new(self.level().minigame()?)));
         // A module come back to: what it left waiting goes on.
         if let Some(module) = self.level().module() {
             let now = self.world.resource::<super::Clock>().time_ms;

@@ -37,6 +37,7 @@ pub mod skeleton;
 pub mod stages;
 pub mod stances;
 pub mod step;
+pub mod travel;
 pub mod universe_views;
 pub mod walk;
 pub mod world;

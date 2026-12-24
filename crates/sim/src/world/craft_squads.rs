@@ -11,7 +11,7 @@ use sim_world::craft::{CraftPilot, Order, Wing};
 use vehicle_api::{Foe, Member, Orders, Place, Targets, VehicleCatalog, apart, share_out};
 
 use super::craft_missiles::Mark;
-use super::craft_sky::{Flight, Flown};
+use super::craft_sky::{Flight, Flown, Known};
 use crate::action::WingOrder;
 
 /// A squad whose leader is gone or out of action gets the craft with the first place as
@@ -145,6 +145,7 @@ pub(super) fn standing_orders(
         targets: target.map_or(Targets::Nobody, Targets::Only),
         place: place(flight, catalog, own),
         slot: slot(own),
+        helm: own.helm,
     }
 }
 
@@ -169,6 +170,7 @@ pub(super) fn new_orders(
         targets,
         place: place(flight, catalog, own),
         slot: slot(own),
+        helm: own.helm,
     }
 }
 
@@ -179,7 +181,7 @@ fn shared(
     catalog: &VehicleCatalog,
     own: &Flown<'_>,
 ) -> Targets {
-    let wing_of = |craft: &Flown<'_>| craft.pilot.and_then(|pilot| pilot.wing);
+    let wing_of = |craft: &Flown<'_>| craft.pilot.as_ref().and_then(|pilot| pilot.wing);
     let (own_id, own_wing) = (own.seen.id, wing_of(own));
     let head = own_wing.map_or(own_id, |wing| wing.leader);
     let followers = || {
@@ -202,15 +204,19 @@ fn shared(
         .collect();
     squad.sort_by_key(|(slot, craft)| (*slot, craft.seen.id));
     let near = formation.engage_m * formation.engage_m;
-    let foes: Vec<Foe> = (flight.list.iter())
+    // What one of them has found all of them know.
+    let (mut known, mut of_one) = (vec![false; flight.list.len()], Vec::new());
+    for (_, craft) in &squad {
+        Known::by(contacts, craft).all(flight, &mut of_one);
+        (known.iter_mut().zip(&of_one)).for_each(|(all, one)| *all |= one);
+    }
+    let foes: Vec<Foe> = (flight.list.iter().zip(known))
+        .filter(|(_, is_known)| *is_known)
+        .map(|(other, _)| other)
         .filter(|other| !other.seen.is_disabled && flight.attacks(own, other))
         .filter(|other| {
             let way = other.seen.body.pos.minus(leader.seen.body.pos);
             dot(way, way) <= near
-        })
-        // What one of them has found all of them know.
-        .filter(|other| {
-            (squad.iter()).any(|(_, craft)| Flight::knows(contacts, craft, other.seen.id))
         })
         .map(|other| Foe {
             id: other.seen.id,

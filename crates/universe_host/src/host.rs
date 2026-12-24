@@ -22,14 +22,15 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 
 use net::NetTime;
+use net::session::cells_msg::CellPlace;
 use net::session::msg::Message;
 use net::session::server::{CellAbout, CellsStep, GroupMove, MAX_WAITING_ACTIONS, Server};
 use sim::action::Action;
 use sim::interest::{AddedInterest, SeatInterest};
 use sim::notice::Notice;
 use sim::{
-    CellFrame, CellId, CrossingEntry, Level, Seat, Snapshot, StepReason, TickInput, TickRate,
-    Universe, WorldConfig,
+    CellFrame, CellId, CrossingEntry, InternId, Level, Seat, Snapshot, StepReason, TickInput,
+    TickRate, Universe, WorldConfig,
 };
 
 use crate::stepper::{UniverseSlot, UniverseStepped, UniverseStepper};
@@ -86,6 +87,13 @@ pub trait Cells: Send {
         used: &BTreeMap<CellId, Used>,
         active: &BTreeSet<CellId>,
     ) -> Vec<CellChange>;
+
+    /// Ships fly down to these areas, which are records of the kind `site`. The game loads
+    /// them when it can. A ship waits above an area until then. This is said before each
+    /// `choose` as long as such a ship is there.
+    fn sites_wanted(&mut self, sites: &[InternId]) {
+        let _ = sites;
+    }
 
     /// `cell` did not become active, or was not stored.
     fn failed(&mut self, cell: CellId, error: &str);
@@ -175,6 +183,8 @@ pub struct UniverseHost {
     /// The active cells that the universe itself makes and stores, each with the
     /// cell of the game that it is like.
     living: BTreeMap<CellId, CellId>,
+    /// Those of them that are like an area but are open space.
+    over_areas: BTreeSet<CellId>,
     refused: Vec<Leaving>,
     events: VecDeque<HostEvent>,
 }
@@ -229,6 +239,7 @@ impl UniverseHost {
             described: BTreeSet::new(),
             active: BTreeSet::new(),
             living: BTreeMap::new(),
+            over_areas: BTreeSet::new(),
             refused: Vec::new(),
             events: VecDeque::new(),
         };
@@ -474,6 +485,7 @@ impl UniverseHost {
     ) -> BTreeMap<CellId, CellFrame> {
         self.active = moment.snapshots.keys().copied().collect();
         self.living = view.living;
+        self.over_areas = view.over_areas;
         if let Some(interest) = &view.interest {
             self.need(server, interest);
         }
@@ -494,6 +506,9 @@ impl UniverseHost {
         }
         self.note_leaving(server, view.leaving);
         self.note_break(now, server, view.paused_by);
+        if !view.wanted_sites.is_empty() {
+            self.cells.sites_wanted(&view.wanted_sites);
+        }
         self.change_cells(server, moment.tick);
         view.frames
     }
@@ -509,9 +524,14 @@ impl UniverseHost {
             }
         }
         for cell in self.needed.keys() {
-            if !self.described.contains(cell)
-                && let Some(about) = self.cells.about(*self.living.get(cell).unwrap_or(cell))
-            {
+            if self.described.contains(cell) {
+                continue;
+            }
+            let about = match self.over_areas.contains(cell) {
+                true => Some(open_space()),
+                false => (self.cells).about(*self.living.get(cell).unwrap_or(cell)),
+            };
+            if let Some(about) = about {
                 self.described.insert(*cell);
                 server.describe_cell(*cell, about);
             }
@@ -614,6 +634,18 @@ impl UniverseHost {
                 }
             }
         }
+    }
+}
+
+/// What players are told of a cell in space above an area. Their computers know the vehicles
+/// and the star systems already.
+fn open_space() -> CellAbout {
+    CellAbout {
+        place: CellPlace::Space {
+            system: String::new(),
+            sector: [0; 3],
+        },
+        level: None,
     }
 }
 

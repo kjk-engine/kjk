@@ -12,10 +12,12 @@ covers what holds for every vehicle.
 title = "Seats"
 summary = """
 A character can enter a vehicle within {vehicles.seats.reach_m} of its hull, of
-the seat or of one of the seat's exits. A character that leaves a seat steps to
-the first exit of the seat that is not blocked. If every exit is blocked, the
-character stays in the seat. A character that is knocked out or dies in a seat
-falls out of it.
+the seat or of one of the seat's exits. A character that is inside of a ship has
+to be within {vehicles.seats.reach_m} of the seat or of one of its exits. A
+character that leaves a seat steps to the first exit of the seat that is not
+blocked. In space an exit without ground under it is blocked too. If every exit is
+blocked, the character stays in the seat. A character that is knocked out or dies
+in a seat falls out of it.
 """
 
 [seats.reach_m]
@@ -37,6 +39,10 @@ close to a free dock port of another craft. The two ports have to be within
 {vehicles.dock.speed_m_s} relative to the other craft. The other craft then
 draws the ship to its port. The ship leaves the port when its pilot asks again.
 A port that is larger than the port of the other craft does not fit.
+
+A ship with an inside can have a ramp. People walk over it between the inside and
+the ground. The ramp is down while the ship stands on the ground and is not faster
+than {vehicles.dock.ramp_m_s}. It goes up when the ship gets ready to take off.
 """
 
 [dock.reach_m]
@@ -92,6 +98,15 @@ range = [0.0, 20.0]
 summary = "A ship that leaves a dock port is pushed away with {vehicles.dock.push_m_s}."
 source = "ours"
 see = "sim::world::craft_docks::docks"
+
+[dock.ramp_m_s]
+name = "Ramp Speed"
+value = 0.5
+unit = "m/s"
+range = [0.05, 5.0]
+summary = "A ship lets down its ramp when it stands on the ground and is not faster than {vehicles.dock.ramp_m_s}."
+source = "ours"
+see = "sim::world::craft_docks::ramps_down"
 
 [guns]
 title = "Guns and Damage"
@@ -334,6 +349,94 @@ range = [0.0, 1.0]
 summary = "Sensors find a cloaked vehicle only within {vehicles.effects.cloaked} of the distance from which they usually find it."
 source = "ours"
 see = "vehicle_api::power::VehicleCatalog::senses"
+
+[crew]
+title = "Crews"
+summary = """
+A companion in a gunner's seat fires at enemies. Such a companion aims past the
+target by a little. The more Dexterity and Awareness the companion has, the smaller
+this mistake is. The points are the Dexterity modifier and the ranks in Awareness
+together. Each point makes the mistake smaller by {vehicles.crew.aim_per_point} of
+what it is without any, up to {vehicles.crew.aim_most}. A crew member without a body
+has points in the vehicle's own record.
+"""
+
+[crew.aim_per_point]
+name = "Aim of a Companion"
+value = 0.04
+range = [0.0, 1.0]
+summary = "Each point of Dexterity modifier and each rank in Awareness makes the mistake in a companion's aim smaller by {vehicles.crew.aim_per_point} of its usual size."
+source = "ours"
+see = "sim::world::craft_sky::gunners"
+
+[crew.aim_most]
+name = "Best Aim of a Companion"
+value = 0.6
+range = [0.0, 1.0]
+summary = "Dexterity and Awareness take away at most {vehicles.crew.aim_most} of the mistake in a companion's aim."
+source = "ours"
+see = "sim::world::craft_sky::gunners"
+
+[repair]
+title = "Repairs"
+summary = """
+A character repairs a damaged part of a ship at the repair spot of the part, while
+the use key is held within {vehicles.repair.reach_m} of the spot. A crew member in an
+engineer's seat repairs the part that is damaged the most and needs no key. Every part
+has 1000‰ of its strength when it is whole. A character gives back
+{vehicles.repair.per_s} in a second, and {vehicles.repair.per_rank} more for each
+point of Repair. In flight a part can be repaired up to {vehicles.repair.field_most}.
+A station with a workshop repairs a docked ship completely, its hull too.
+"""
+
+[repair.reach_m]
+name = "Repair Reach"
+value = 1.5
+unit = "m"
+range = [0.2, 20.0]
+summary = "A character has to be within {vehicles.repair.reach_m} of a repair spot to repair the part."
+source = "ours"
+see = "sim::world::craft_repairs::by_hand"
+
+[repair.per_s]
+name = "Repair Speed"
+value = 10
+type = "u32"
+unit = "‰"
+range = [0, 1000]
+summary = "A character without the Repair skill gives a part {vehicles.repair.per_s} of its strength back in a second."
+source = "ours"
+see = "sim::world::craft_repairs::speed"
+
+[repair.per_rank]
+name = "Repair Speed of a Rank"
+value = 2
+type = "u32"
+unit = "‰"
+range = [0, 1000]
+summary = "Each point of Repair, with the Intelligence modifier, adds {vehicles.repair.per_rank} in a second."
+source = "ours"
+see = "sim::world::craft_repairs::speed"
+
+[repair.field_most]
+name = "Limit of Repairs in Flight"
+value = 750
+type = "u16"
+unit = "‰"
+range = [1, 1000]
+summary = "A crew can repair a part up to {vehicles.repair.field_most} of its strength. The rest needs a station."
+source = "ours"
+see = "sim::world::craft_repairs::run"
+
+[repair.station_per_s]
+name = "Repair Speed of a Station"
+value = 25
+type = "u32"
+unit = "‰"
+range = [1, 1000]
+summary = "A station gives the hull and each part of a docked ship {vehicles.repair.station_per_s} of their strength back in a second."
+source = "ours"
+see = "sim::world::craft_repairs::run"
 
 [console]
 title = "Vehicles from the Console"
