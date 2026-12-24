@@ -2,26 +2,26 @@
 //! eyes of another. Each point of the head belongs to the five regions in
 //! soft shares that add up to 1, so there is no edge between two regions.
 
-use super::bank::{Bank, Side};
-use super::shape::Bound;
+use crate::bank::{Bank, Side};
+use crate::shape::Bound;
 
-pub(crate) const REGIONS: [&str; 5] = ["eyes", "nose", "mouth", "jaw", "skull"];
+pub const REGIONS: [&str; 5] = ["eyes", "nose", "mouth", "jaw", "skull"];
 
 /// The guards look at the eyes, so they take a face's weight there.
-pub(crate) const EYES: usize = 0;
+pub const EYES: usize = 0;
 
 /// How much of a place belongs to each region.
-pub(crate) type Share = [f32; REGIONS.len()];
+pub type Share = [f32; REGIONS.len()];
 
 /// The shares of the points, bones and face rows of a head.
 #[derive(Debug, Default)]
-pub(crate) struct Regions {
+pub struct Regions {
     /// By the bank's mesh and vertex. A mesh of the body has no points here.
-    pub(crate) points: Vec<Vec<Share>>,
+    pub points: Vec<Vec<Share>>,
     /// By the number of the bone in `Bank::nodes`.
-    pub(crate) nodes: Vec<Share>,
+    pub nodes: Vec<Share>,
     /// By the row of the face file's matrices, which have six rows a bone.
-    pub(crate) bones: Vec<Share>,
+    pub bones: Vec<Share>,
 }
 
 /// Where the face's parts are on a head, in the head model's metres: X to the
@@ -98,7 +98,7 @@ impl Marks {
 impl Regions {
     /// Works out the shares for a head. A head without eye and mouth bones has
     /// none, and then its faces are only mixed as a whole.
-    pub(crate) fn new(bank: &Bank, head: &Bound) -> Self {
+    pub fn new(bank: &Bank, head: &Bound) -> Self {
         let marks = match Marks::find(head) {
             Some(marks) if !bank.shapes.is_empty() => marks,
             _ => return Self::default(),
@@ -148,11 +148,11 @@ impl Regions {
     }
 
     /// Whether faces can be mixed by region.
-    pub(crate) fn is_empty(&self) -> bool {
+    pub fn is_empty(&self) -> bool {
         self.points.is_empty()
     }
 
-    pub(crate) fn bytes(&self) -> usize {
+    pub fn bytes(&self) -> usize {
         self.points
             .iter()
             .map(|points| points.len() * size_of::<Share>())

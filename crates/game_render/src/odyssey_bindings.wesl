@@ -417,7 +417,7 @@ struct WaterSdfParams {
 // xyz what the skin's stored colour is multiplied by, w how much light passes
 // through skin that the `_rm` map's green marks as thin. kind_a to kind_d
 // are read by the surface's kind alone (`odyssey_eye.wesl`,
-// `odyssey_hair.wesl`), and on skin kind_a x is how many metres the white of
+// `odyssey_hair.wesl`, `odyssey_fine.wesl`), and on skin kind_a x is how many metres the white of
 // `wrinkle_texture` stands above its black, 0 without wrinkles.
 struct MapParams {
     glow: vec4<f32>,
@@ -452,6 +452,10 @@ struct MapParams {
 // body's number (`mesh_owner`): x to w the picture's four channels, each with
 // the character's left side in its low half and the right side in its high one.
 @group(constants::MATERIAL_BIND_GROUP) @binding(44) var<storage, read> face_wrinkles: array<vec4<u32>, 1024>;
+// The small repeating pictures of a fine surface, one layer for each material
+// (`fine_surface::FINE_SURFACE`): R and G the slopes, B the light and dark,
+// A how much the slopes vary within the texel.
+@group(constants::MATERIAL_BIND_GROUP) @binding(45) var fine_texture: texture_2d_array<f32>;
 }
 // The area's weather (`material::WeatherBound`), bound only for a material
 // of an area whose look file sets its fog or its rain.

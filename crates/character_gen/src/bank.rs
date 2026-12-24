@@ -12,7 +12,7 @@ use std::sync::Arc;
 use asset_odyssey::face::{FaceFile, PARTS};
 use serde::Deserialize;
 
-use super::regions::{EYES, REGIONS, Regions};
+use crate::regions::{EYES, REGIONS, Regions};
 
 const MAGIC_1: &[u8; 8] = b"MPFBM001";
 const MAGIC_2: &[u8; 8] = b"MPFBM002";
@@ -26,53 +26,52 @@ const REBUILD_AFTER: usize = 4096;
 
 /// Which of the two models a mesh or a bone belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub(crate) enum Side {
+pub enum Side {
     Body,
     Head,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct MeshSpec {
-    pub(crate) is_head: bool,
-    pub(crate) node_name: String,
-    pub(crate) vert_count: u32,
+pub struct MeshSpec {
+    pub is_head: bool,
+    pub node_name: String,
+    pub vert_count: u32,
 }
 
 /// How one channel moves the points of one mesh.
 #[derive(Debug, Clone)]
-pub(crate) struct MeshDelta {
-    pub(crate) mesh_idx: u16,
-    pub(crate) pos_scale: f32,
-    pub(crate) indices: Vec<u32>,
-    pub(crate) dpos: Vec<[i16; 3]>,
-    pub(crate) dnrm: Vec<[i8; 3]>,
+pub struct MeshDelta {
+    pub mesh_idx: u16,
+    pub pos_scale: f32,
+    pub indices: Vec<u32>,
+    pub dpos: Vec<[i16; 3]>,
+    pub dnrm: Vec<[i8; 3]>,
 }
 
 #[derive(Debug, Clone)]
-pub(crate) struct Channel {
+pub struct Channel {
     /// Only messages and tests read it.
-    #[allow(dead_code)]
-    pub(crate) name: String,
-    pub(crate) deltas: Vec<MeshDelta>,
+    pub name: String,
+    pub deltas: Vec<MeshDelta>,
 }
 
 /// One row of the slider panel.
 #[derive(Debug, Clone, Deserialize)]
-pub(crate) struct Slider {
-    pub(crate) id: String,
-    pub(crate) label: String,
-    pub(crate) tab: String,
-    pub(crate) group: String,
+pub struct Slider {
+    pub id: String,
+    pub label: String,
+    pub tab: String,
+    pub group: String,
     #[serde(default)]
-    pub(crate) neg: Option<String>,
+    pub neg: Option<String>,
     #[serde(default)]
-    pub(crate) pos: Option<String>,
+    pub pos: Option<String>,
     #[serde(default = "minus_one")]
-    pub(crate) min: f32,
+    pub min: f32,
     #[serde(default = "one")]
-    pub(crate) max: f32,
+    pub max: f32,
     #[serde(default)]
-    pub(crate) default: f32,
+    pub default: f32,
 }
 
 fn minus_one() -> f32 {
@@ -85,29 +84,29 @@ fn one() -> f32 {
 
 /// A complete face that a character can start from.
 #[derive(Debug, Clone, Deserialize)]
-pub(crate) struct Shape {
-    pub(crate) id: String,
-    pub(crate) label: String,
-    pub(crate) channel: String,
+pub struct Shape {
+    pub id: String,
+    pub label: String,
+    pub channel: String,
     #[serde(default)]
-    pub(crate) group: String,
+    pub group: String,
 }
 
 /// A ready character of the bank: sliders, faces and a look.
 #[derive(Debug, Clone, Deserialize)]
-pub(crate) struct Preset {
-    pub(crate) id: String,
-    pub(crate) label: String,
+pub struct Preset {
+    pub id: String,
+    pub label: String,
     #[serde(default)]
-    pub(crate) group: String,
+    pub group: String,
     #[serde(default)]
-    pub(crate) values: BTreeMap<String, f32>,
+    pub values: BTreeMap<String, f32>,
     #[serde(default)]
-    pub(crate) shapes: BTreeMap<String, f32>,
+    pub shapes: BTreeMap<String, f32>,
     #[serde(default)]
-    pub(crate) look: serde_json::Map<String, serde_json::Value>,
+    pub look: serde_json::Map<String, serde_json::Value>,
     #[serde(default)]
-    pub(crate) skin: Option<serde_json::Value>,
+    pub skin: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -144,17 +143,16 @@ struct GuardRowText {
 /// is below 0. The distance of the lowest row below 0, times the factors in
 /// `add`, is then added to the weights of the channels in `add`.
 #[derive(Debug, Clone)]
-pub(crate) struct Guard {
+pub struct Guard {
     /// What the guard prevents. Only messages and tests read it.
-    #[allow(dead_code)]
-    pub(crate) label: String,
+    pub label: String,
     rows: Vec<(f32, Vec<(usize, f32)>)>,
     add: Vec<(usize, f32)>,
 }
 
 impl Guard {
     /// How strongly the guard acts at the weights `weights`. 0 is not at all.
-    pub(crate) fn strength(&self, weights: &[f32]) -> f32 {
+    pub fn strength(&self, weights: &[f32]) -> f32 {
         let lowest = (self.rows.iter())
             .map(|(base, of)| base + of.iter().map(|&(ci, x)| x * weights[ci]).sum::<f32>())
             .fold(0.0, f32::min);
@@ -195,31 +193,31 @@ struct ChannelExtra {
 
 /// A slider bank in memory.
 #[derive(Debug)]
-pub(crate) struct Bank {
-    pub(crate) version: u8,
-    pub(crate) prefix: String,
-    pub(crate) baked_macro: [f32; 8],
-    pub(crate) meshes: Vec<MeshSpec>,
-    pub(crate) channels: BTreeMap<String, usize>,
-    pub(crate) channel_list: Vec<Channel>,
-    pub(crate) sliders: Vec<Slider>,
-    pub(crate) shapes: Vec<Shape>,
+pub struct Bank {
+    pub version: u8,
+    pub prefix: String,
+    pub baked_macro: [f32; 8],
+    pub meshes: Vec<MeshSpec>,
+    pub channels: BTreeMap<String, usize>,
+    pub channel_list: Vec<Channel>,
+    pub sliders: Vec<Slider>,
+    pub shapes: Vec<Shape>,
     /// The channel of each face in `shapes`.
     faces: Vec<usize>,
-    pub(crate) presets: Vec<Preset>,
+    pub presets: Vec<Preset>,
     /// Channel, and the two channels whose weights are multiplied for it.
     corrections: Vec<(usize, usize, usize)>,
-    pub(crate) guards: Vec<Guard>,
+    pub guards: Vec<Guard>,
     /// The bones that some channel moves.
-    pub(crate) nodes: Vec<(Side, String)>,
+    pub nodes: Vec<(Side, String)>,
     extras: Vec<ChannelExtra>,
     /// The numbers that turn face controls into drivers: a control, a column
     /// of `follow`, and the value.
-    pub(crate) driver_mix: Vec<(u16, u16, f32)>,
+    pub driver_mix: Vec<(u16, u16, f32)>,
     /// Where a point of the head model lies: the bank's mesh and its vertex.
-    pub(crate) skin_points: HashMap<u32, (u16, u32)>,
+    pub skin_points: HashMap<u32, (u16, u32)>,
     /// The place of the head model's root on the body, in metres.
-    pub(crate) hook: Option<[f32; 3]>,
+    pub hook: Option<[f32; 3]>,
 }
 
 struct Cursor<'a> {
@@ -277,7 +275,7 @@ impl<'a> Cursor<'a> {
 }
 
 impl Bank {
-    pub(crate) fn from_bytes(bytes: &[u8]) -> Result<Self, String> {
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, String> {
         let mut cur = Cursor { bytes, pos: 0 };
         let magic = cur.take(8)?;
         let version = match magic {
@@ -444,11 +442,11 @@ impl Bank {
         Ok(())
     }
 
-    pub(crate) fn slider(&self, id: &str) -> Option<&Slider> {
+    pub fn slider(&self, id: &str) -> Option<&Slider> {
         self.sliders.iter().find(|s| s.id.eq_ignore_ascii_case(id))
     }
 
-    pub(crate) fn shape(&self, id: &str) -> Option<&Shape> {
+    pub fn shape(&self, id: &str) -> Option<&Shape> {
         self.shapes.iter().find(|s| s.id.eq_ignore_ascii_case(id))
     }
 
@@ -457,7 +455,7 @@ impl Bank {
     /// `regions` (region, then face and weight), and `named` channels. After
     /// the channels, `out` has one number for each region of each face: how
     /// much more of the face the region has than the rest of the head.
-    pub(crate) fn weights(
+    pub fn weights(
         &self,
         values: &BTreeMap<String, f32>,
         shapes: &BTreeMap<String, f32>,
@@ -545,7 +543,7 @@ impl Bank {
     }
 
     /// The bytes of memory that the bank's numbers take.
-    pub(crate) fn bytes(&self) -> usize {
+    pub fn bytes(&self) -> usize {
         self.channel_list
             .iter()
             .flat_map(|c| &c.deltas)
@@ -601,34 +599,34 @@ fn read_delta(cur: &mut Cursor, channel: &str, meshes: &[MeshSpec]) -> Result<Me
 
 /// The sum of a bank's channels at their present weights.
 #[derive(Debug, Default)]
-pub(crate) struct BankSum {
+pub struct BankSum {
     weights: Vec<f32>,
     regions: Arc<Regions>,
     /// For each mesh of the bank, how far each point and each normal moved.
-    pub(crate) pos: Vec<Vec<[f32; 3]>>,
-    pub(crate) nrm: Vec<Vec<[f32; 3]>>,
+    pub pos: Vec<Vec<[f32; 3]>>,
+    pub nrm: Vec<Vec<[f32; 3]>>,
     /// Whether a mesh changed since `take_changes`.
     changed: Vec<bool>,
     nodes_changed: bool,
     /// For each bone in `Bank::nodes`, the sum of its moves.
-    pub(crate) bones: Vec<[f32; 3]>,
-    pub(crate) binds: Vec<[f32; 3]>,
+    pub bones: Vec<[f32; 3]>,
+    pub binds: Vec<[f32; 3]>,
     /// How many channels were added since the sum was made anew.
     added: usize,
 }
 
 /// What a change of weights touched.
 #[derive(Debug, Default, Clone)]
-pub(crate) struct Changes {
-    pub(crate) meshes: Vec<bool>,
-    pub(crate) nodes: bool,
+pub struct Changes {
+    pub meshes: Vec<bool>,
+    pub nodes: bool,
     /// How many channels were added again.
-    pub(crate) channels: usize,
+    pub channels: usize,
 }
 
 impl Changes {
     /// Everything counts as changed.
-    pub(crate) fn all(bank: &Bank) -> Self {
+    pub fn all(bank: &Bank) -> Self {
         Self {
             meshes: vec![true; bank.meshes.len()],
             nodes: true,
@@ -638,7 +636,7 @@ impl Changes {
 }
 
 impl BankSum {
-    pub(crate) fn new(bank: &Bank, regions: Arc<Regions>) -> Self {
+    pub fn new(bank: &Bank, regions: Arc<Regions>) -> Self {
         let empty = |_: &MeshSpec| Vec::new();
         Self {
             weights: vec![0.0; bank.weight_count()],
@@ -654,7 +652,7 @@ impl BankSum {
     }
 
     /// Moves the sum to the weights `next` by adding only what differs.
-    pub(crate) fn set(&mut self, bank: &Bank, next: &[f32]) -> Changes {
+    pub fn set(&mut self, bank: &Bank, next: &[f32]) -> Changes {
         let mut channels = 0;
         if self.added > REBUILD_AFTER {
             self.zero(bank);
@@ -770,7 +768,7 @@ impl BankSum {
 
     /// The face file `base` as the changed face needs it, so that the lids
     /// still close and the eyes still turn in their place.
-    pub(crate) fn face_file(&self, bank: &Bank, base: &FaceFile) -> FaceFile {
+    pub fn face_file(&self, bank: &Bank, base: &FaceFile) -> FaceFile {
         let mut file = base.clone();
         let (rows, scale) = self.face(bank);
         let count = file.rows();
@@ -805,7 +803,7 @@ impl BankSum {
 
     /// The move of a point of the head model, or none for a point that the
     /// packed head does not have.
-    pub(crate) fn point(&self, bank: &Bank, id: u32) -> Option<[f32; 3]> {
+    pub fn point(&self, bank: &Bank, id: u32) -> Option<[f32; 3]> {
         let &(mesh, vertex) = bank.skin_points.get(&id)?;
         Some(
             self.pos[usize::from(mesh)]
@@ -815,7 +813,7 @@ impl BankSum {
         )
     }
 
-    pub(crate) fn bytes(&self) -> usize {
+    pub fn bytes(&self) -> usize {
         self.pos.iter().map(|rows| rows.len() * 24).sum::<usize>() + self.regions.bytes()
     }
 }

@@ -12,6 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
+use asset_odyssey::model::ModelIr;
 use asset_odyssey::texture::{Encoding, TextureFacts, TextureIr};
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::RenderTarget;
@@ -44,11 +45,6 @@ use kjk_game::scene::{
 };
 use kjk_game::surface::Surface;
 use kjk_game::viewer::Placed;
-
-/// How far from 1 a skinned vertex's weights may add up and still count as
-/// whole. A vertex whose weights do not add up is drawn pulled towards the
-/// world's origin, outside any box its model's size can give it.
-const WHOLE_WEIGHT: f32 = 0.01;
 
 /// The tag a mesh of room `room` carries. It is the room's index plus 1,
 /// so a mesh with no tag (0) is in no room (`odyssey_light_list.wesl` `mesh_room`).
@@ -119,6 +115,11 @@ impl Plugin for ScenePlugin {
                 crate::weather::WeatherPlugin,
                 kjk_game::shadows::ShadowsPlugin,
                 crate::shadow_tiles::ShadowTilesPlugin,
+                (
+                    crate::body_levels::BodyLevelsPlugin,
+                    crate::weapon_levels::WeaponLevelsPlugin,
+                ),
+                crate::soft_movement::SoftMovementPlugin,
             ))
             .add_plugins((
                 kjk_game::light_probes::LightProbesPlugin,
@@ -469,6 +470,18 @@ struct MeshCacheKey {
     verts: u32,
     indices: u32,
     flags: u8,
+}
+
+impl MeshCacheKey {
+    /// The key as `SharedImages::body_meshes` takes it.
+    fn bytes(&self) -> [u8; 32] {
+        let mut bytes = [0; 32];
+        bytes[..16].copy_from_slice(&self.digest);
+        bytes[16..20].copy_from_slice(&self.verts.to_le_bytes());
+        bytes[20..24].copy_from_slice(&self.indices.to_le_bytes());
+        bytes[24] = self.flags;
+        bytes
+    }
 }
 
 /// Merge bucket key for static rigid sub-meshes within a room or placeable model.
@@ -1062,6 +1075,18 @@ pub(crate) struct Spawner<'t> {
     pub stunt_nodes: std::collections::HashSet<String>,
     /// Deduplicated immutable `Mesh` assets shared across identical instances (`(handle, whole_skin_bounds)`).
     mesh_cache: std::collections::HashMap<MeshCacheKey, (Handle<Mesh>, bool)>,
+    /// Whether the model being spawned is a dressed body or its head
+    /// (`kjk_game::remade`). Its meshes are also looked up among those that
+    /// earlier spawns made (`SharedImages::body_meshes`), so soldiers in the
+    /// same armour share them, whenever each of them came.
+    dressed: bool,
+    /// The skin tone of the model that is spawned now, when the file of its
+    /// person gives one (`kjk_game::remade::skin_tone`).
+    skin_tone: Option<[f32; 3]>,
+    /// The models spawned now came in portions (`kjk_game::arrival`). All their
+    /// skinned meshes are looked up there too, and their shadow meshes are made
+    /// off the frame.
+    pub arrived: bool,
     rest_box: Option<(Vec3, Vec3)>,
     /// The glow maps, height maps and paint coats of its materials.
     pub(crate) maps: kjk_game::material_maps::AreaMaps,
@@ -1220,6 +1245,9 @@ impl<'t> Spawner<'t> {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .share();
+        let counted = (shared.counted.lock()).unwrap_or_else(std::sync::PoisonError::into_inner);
+        spawner.maps.know(counted.clone());
+        drop(counted);
         spawner.look = shared
             .look
             .lock()
@@ -1269,6 +1297,9 @@ impl<'t> Spawner<'t> {
             room_referenced: false,
             stunt_nodes: std::collections::HashSet::new(),
             mesh_cache: std::collections::HashMap::new(),
+            dressed: false,
+            skin_tone: None,
+            arrived: false,
             rest_box: None,
             maps: kjk_game::material_maps::AreaMaps::default(),
             look: None,
@@ -1344,12 +1375,22 @@ impl<'t> Spawner<'t> {
                 self.tally.mesh_cache_hits += 1;
                 return (handle.clone(), *culled);
             }
+            let bodies = (self.shared.filter(|_| self.dressed)).map(|shared| &shared.body_meshes);
+            if let Some(found) = bodies.and_then(|bodies| bodies.find(&key.bytes(), stores.meshes))
+            {
+                self.tally.mesh_cache_hits += 1;
+                self.mesh_cache.insert(key, found.clone());
+                return found;
+            }
             let culled = if whole_skin {
                 mesh.generate_skinned_mesh_bounds().is_ok()
             } else {
                 false
             };
             let handle = stores.meshes.add(mesh);
+            if let Some(bodies) = bodies {
+                bodies.remember(key.bytes(), (handle.id(), culled), stores.meshes);
+            }
             self.mesh_cache.insert(key, (handle.clone(), culled));
             (handle, culled)
         } else {
@@ -1372,9 +1413,14 @@ impl<'t> Spawner<'t> {
         (placed, index, is_room): (&Placed, usize, bool),
         (parent, transform): (Entity, Transform),
     ) -> (Entity, Vec<Entity>) {
+        self.dressed = kjk_game::remade::is_shared(&placed.ir.name);
+        self.skin_tone = kjk_game::remade::skin_tone(&placed.ir.name);
         self.rest_box = (placed.ir.meshes.iter().any(|mesh| mesh.skin.is_some())
             && !kjk_game::fixed_bounds::root_bone_nodes(&placed.ir).is_empty())
-        .then(|| local_bounds(placed))
+        .then(|| match self.arrived_model(&placed.ir) {
+            Some((_, corners)) => corners,
+            None => local_bounds(placed),
+        })
         .flatten();
         self.owner = (!is_room && index != usize::MAX).then(|| {
             let root = match placed.hook {
@@ -1511,7 +1557,7 @@ impl<'t> Spawner<'t> {
             for (entity, mesh, material, skinned) in self.mesh(
                 commands,
                 stores,
-                (placed, part, is_room),
+                (placed, &placed.ir, part, is_room),
                 (model_root, &nodes, &rest_xforms),
                 light,
                 merge,
@@ -1599,15 +1645,117 @@ impl<'t> Spawner<'t> {
                 skinned: false,
             });
         }
+        // A dressed body also gets the meshes of its smaller models, which
+        // are shown farther away (`body_levels`).
+        let mut models = vec![(&placed.ir, parts)];
+        let smaller = (self.bakes && self.owner.is_some() && placed.hook.is_none())
+            .then(|| crate::body_levels::smaller(placed))
+            .flatten();
+        // So does a remade weapon (`weapon_levels`). The screens of the menus
+        // number their models down from the largest number, and a weapon there
+        // stays whole, because no camera of the scene looks at it.
+        let in_scene = self.unowned || index < usize::MAX / 2;
+        let weapons = match !is_room && in_scene && smaller.is_none() {
+            true => crate::weapon_levels::smaller(placed),
+            false => Vec::new(),
+        };
+        for placed in &weapons {
+            let at = (model_root, &nodes[..], &rest_xforms[..]);
+            let parts = self.hidden(commands, stores, (placed, &placed.ir), at);
+            models.push((&placed.ir, parts));
+        }
+        if !weapons.is_empty() {
+            let meshes = (models.iter())
+                .map(|(_, parts)| parts.iter().map(|part| part.entity).collect())
+                .collect();
+            commands
+                .entity(model_root)
+                .insert(crate::weapon_levels::WeaponLevels::new(placed, meshes));
+        }
+        // A thread cannot keep the smaller models of a weapon.
+        let mut kept = match weapons.is_empty() {
+            true => self.kept_models(&placed.ir),
+            false => None,
+        };
+        if let Some((body, own)) = &smaller {
+            for (level, dressed) in body.levels.iter().enumerate().skip(own + 1) {
+                let at = (model_root, &nodes[..], &rest_xforms[..]);
+                let parts = self.hidden(commands, stores, (placed, &dressed.ir), at);
+                models.push((&dressed.ir, parts));
+                if let Some(kept) = &mut kept {
+                    kept.push(crate::shadow_tiles::KeptModel::Level(body.clone(), level));
+                }
+            }
+            let meshes = (models.iter())
+                .map(|(_, parts)| parts.iter().map(|part| (part.part, part.entity)).collect())
+                .collect();
+            commands
+                .entity(model_root)
+                .insert(crate::body_levels::BodyLevels::new(
+                    (body.clone(), *own),
+                    meshes,
+                ));
+            if *own == 0
+                && let Some(swinging) = crate::soft_movement::Swinging::new(body, &nodes)
+            {
+                commands.entity(model_root).insert(swinging);
+            }
+        }
         if self.bakes && self.owner.is_some() && self.area.shadowed {
             crate::shadow_tiles::bake(
                 commands,
                 (&mut *stores.meshes, &*stores.materials),
-                (&placed.ir, &nodes, model_root),
-                &parts,
+                (&nodes, model_root),
+                &models,
+                (self.shared.filter(|_| self.dressed)).map(|shared| &shared.body_shadows),
+                kept,
             );
         }
         (model_root, nodes)
+    }
+
+    /// The model `ir` for a thread, when it is one of a character that came in
+    /// portions.
+    fn kept_models(&self, ir: &ModelIr) -> Option<Vec<crate::shadow_tiles::KeptModel>> {
+        let (own, _) = self.arrived_model(ir)?;
+        Some(vec![crate::shadow_tiles::KeptModel::Own(own)])
+    }
+
+    /// The model `ir` and its corners at rest as the reading thread left them,
+    /// when it is one of a character that came in portions.
+    fn arrived_model(&self, ir: &ModelIr) -> Option<(Arc<ModelIr>, Option<(Vec3, Vec3)>)> {
+        let shared = self.shared.filter(|_| self.arrived)?;
+        let arrived = (shared.arrived.lock()).unwrap_or_else(std::sync::PoisonError::into_inner);
+        (arrived.iter())
+            .find(|own| own.ir.name == ir.name && own.ir.meshes.len() == ir.meshes.len())
+            .map(|own| (own.ir.clone(), own.corners))
+    }
+
+    /// The meshes of a smaller model `ir`, hidden, on the nodes of the full
+    /// model `placed`.
+    fn hidden(
+        &mut self,
+        commands: &mut Commands,
+        stores: &mut Stores,
+        (placed, ir): (&Placed, &ModelIr),
+        at: (Entity, &[Entity], &[Mat4]),
+    ) -> Vec<crate::shadow_tiles::SpawnedPart> {
+        let mut parts = Vec::new();
+        for (part_index, part) in ir.meshes.iter().enumerate() {
+            for (entity, mesh, material, skinned) in
+                self.mesh(commands, stores, (placed, ir, part, false), at, None, None)
+            {
+                commands.entity(entity).insert(Visibility::Hidden);
+                parts.push(crate::shadow_tiles::SpawnedPart {
+                    part: part_index,
+                    entity,
+                    mesh,
+                    material,
+                    skinned,
+                });
+            }
+        }
+        parts
     }
 
     /// A scene's model (`index`, `is_room` lit as a room) where it is
@@ -1667,7 +1815,7 @@ impl<'t> Spawner<'t> {
         &mut self,
         commands: &mut Commands,
         stores: &mut Stores,
-        (placed, part, is_room): (&Placed, &asset_odyssey::model::MeshIr, bool),
+        (placed, ir, part, is_room): (&Placed, &ModelIr, &asset_odyssey::model::MeshIr, bool),
         (model_root, nodes, rest_xforms): (Entity, &[Entity], &[Mat4]),
         light: Option<Vec<[f32; 3]>>,
         merge: Option<StaticMerge>,
@@ -1699,11 +1847,36 @@ impl<'t> Spawner<'t> {
             tally.hidden += 1;
             return Vec::new();
         }
-        let facts_of = |name: Option<&str>| self.irs.get(name?).map(|texture| &texture.facts);
-        let (kind, soft_hair, flesh) = texture.map_or((SurfaceKind::Plain, false, false), |name| {
-            let look = self.maps.look_of(name, self.irs);
-            (look.kind(), look.hair_soft > 0.5, look.is_flesh())
-        });
+        let (kind, soft_hair, flesh, solid) =
+            texture.map_or((SurfaceKind::Plain, false, false, false), |name| {
+                let look = self.maps.look_of(name, self.irs);
+                (
+                    look.kind(),
+                    look.hair_soft > 0.5,
+                    look.is_flesh(),
+                    look.has_gaps_in_alpha(),
+                )
+            });
+        // The alpha of such a texture holds distances, so the texture has no
+        // alpha to draw by.
+        let solid = texture
+            .filter(|_| solid)
+            .and_then(|name| self.irs.get(name))
+            .map(|texture| TextureFacts {
+                alpha: false,
+                all_transparent: false,
+                binary_alpha: false,
+                ..texture.facts.clone()
+            });
+        let facts_of = |name: Option<&str>| {
+            let name = name?;
+            match &solid {
+                Some(facts) if texture.is_some_and(|own| own.eq_ignore_ascii_case(name)) => {
+                    Some(facts)
+                }
+                _ => self.irs.get(name).map(|texture| &texture.facts),
+            }
+        };
         // The object's own env map (a creature's body and head,
         // `creature::EnvMap`) is drawn as one its diffuse's TXI names, where
         // that names none: KOTOR's executable draws a mesh env-mapped when
@@ -1718,7 +1891,12 @@ impl<'t> Spawner<'t> {
         let own = (facts_of(part.texture.as_deref()))
             .filter(|facts| allows_worn_envmap(facts, part.transparency_hint))
             // The alpha of hair and of the wet line is coverage too.
-            .filter(|_| matches!(kind, SurfaceKind::Plain | SurfaceKind::Eye))
+            .filter(|_| {
+                matches!(
+                    kind,
+                    SurfaceKind::Plain | SurfaceKind::Eye | SurfaceKind::Fine
+                )
+            })
             .zip(
                 kjk_game::viewer::WornEnvMap::name(placed.envmap.as_ref())
                     .filter(|name| self.irs.contains_key(*name)),
@@ -1751,7 +1929,7 @@ impl<'t> Spawner<'t> {
                     enhanced,
                 ),
                 &facts,
-                kjk_game::surface::is_weapon_model(&placed.ir.name),
+                kjk_game::surface::is_weapon_model(&ir.name),
             );
             let worn = kjk_game::surface::worn_surface(
                 base,
@@ -1825,8 +2003,12 @@ impl<'t> Spawner<'t> {
         // both sides, a JA shader's `cull none`), and a mesh whose textures
         // say nothing is drawn from both sides. Hair is seen from both sides of
         // its cards.
-        let culled =
-            kind != SurfaceKind::Hair && !facts.iter().all(|facts| facts.decal || facts.two_sided);
+        // The smallest model of a remade garment has plates without an inner
+        // side, so it is seen from both sides too.
+        let open_garment = ir.name.contains("_lod2") && ir.nodes[part.node].name.starts_with("of_");
+        let culled = kind != SurfaceKind::Hair
+            && !open_garment
+            && !facts.iter().all(|facts| facts.decal || facts.two_sided);
         // A model hung under a room's reference node (a palm tree, a shrub,
         // a vine) is an object of its own in the games, lit as a placeable
         // is lit: by the area's ambient light and its lamps.
@@ -1834,8 +2016,7 @@ impl<'t> Spawner<'t> {
         // object too. That node is the child named after the room's model
         // with an "a" added, and a room's palm trees and fountain water hang
         // under it.
-        let lit_as_object =
-            part.referenced || (lightmap.is_none() && placed.ir.in_room_object(part));
+        let lit_as_object = part.referenced || (lightmap.is_none() && ir.in_room_object(part));
         let hung = is_room && lit_as_object;
         // A room's own mesh without a lightmap that has a self-illumination
         // is lit as the games light their rooms (`Lighting::room_flat`).
@@ -1867,8 +2048,8 @@ impl<'t> Spawner<'t> {
                 )
         });
         let flat_lit = is_room && light.is_some();
-        let tint =
-            kjk_game::surface::garment_tint(&placed.ir.nodes[part.node].name, part.diffuse);
+        let tint = kjk_game::surface::garment_tint(&ir.nodes[part.node].name, part.diffuse);
+        let skin_tone = self.skin_tone.filter(|_| tint.is_none());
         let lighting = Lighting {
             self_illum: if switched > 0.0 {
                 [switched * crate::fitted_lights::SWITCHED_GLOW; 3]
@@ -1892,7 +2073,7 @@ impl<'t> Spawner<'t> {
             // of a room, it would show plain white.
             is_room: is_room && !hung && !facts.is_empty(),
             room_flat,
-            fogged: placed.ir.affected_by_fog,
+            fogged: ir.affected_by_fog,
         };
         // The env map named by any of the mesh's textures (xoreos takes
         // the last one that names one): a cube map, else a flat texture
@@ -1928,8 +2109,9 @@ impl<'t> Spawner<'t> {
         // A mesh with baked light draws with a material of its own, which
         // reads the light from its vertex colours.
         let mut bits = Lighting {
-            // Garments of two colours take two materials.
-            diffuse: part.diffuse,
+            // Garments of two colours take two materials, and so does the skin
+            // of two persons.
+            diffuse: skin_tone.unwrap_or(part.diffuse),
             ..lighting
         }
         .bits();
@@ -1980,9 +2162,7 @@ impl<'t> Spawner<'t> {
                 });
                 // A missing diffuse leaves its texture stage empty, so the
                 // lightmap alone shows (xoreos).
-                let opaque = texture
-                    .and_then(|name| self.irs.get(name))
-                    .is_some_and(|texture| !texture.facts.alpha);
+                let opaque = facts_of(texture).is_some_and(|facts| !facts.alpha);
                 let made_with = |surface: Surface,
                                  water_opt: Option<(f32, Option<&str>)>,
                                  enhanced: bool| {
@@ -2058,6 +2238,13 @@ impl<'t> Spawner<'t> {
                             |companion| textures.get(companion).cloned(),
                             self.irs,
                         )
+                    });
+                    let maps = maps.map(|mut maps| {
+                        let own = &mut maps.params.tone;
+                        if let Some(tone) = skin_tone.filter(|_| own.x > 0.0) {
+                            *own = Vec3::from_array(tone).extend(own.w);
+                        }
+                        maps
                     });
                     let diffuse_handle = if enhanced && surface == Surface::Cutout {
                         cutout_diffuse.clone().or_else(|| handle(texture))
@@ -2213,10 +2400,7 @@ impl<'t> Spawner<'t> {
             self.scrolling
                 .push((material.clone(), Vec2::from_array(dir)));
         }
-        let skinned = part.skin.as_ref().filter(|skin| {
-            skin.vertex_joints.len() == part.positions.len()
-                && skin.vertex_weights.len() == part.positions.len()
-        });
+        let skinned = kjk_game::arrival::skin_of(part);
         if let Some(merge) = merge
             && kind == SurfaceKind::Plain
             && !merge.dynamic.get(part.node).copied().unwrap_or(true)
@@ -2373,12 +2557,31 @@ impl<'t> Spawner<'t> {
         // (e.g. Twi'lek `*hair*` lekku) is unnecessary and would duplicate the
         // mesh across two entities.
         let split_head = (!is_room && placed.hook.is_none() && skinned.is_some())
-            .then(|| kjk_game::first_person::split_mixed_head_mesh(&placed.ir, part))
+            .then(|| kjk_game::first_person::split_mixed_head_mesh(ir, part))
             .flatten();
-        let mut base_mesh = odyssey_mesh(part, usage, lightmap.is_some(), None);
-        if let Some(tangents) = kjk_game::surface_frames::tangents(part, kind) {
-            base_mesh.insert_attribute(Mesh::ATTRIBUTE_TANGENT, tangents);
-        }
+        // Another character may wear the same body. Its name then tells what the
+        // mesh holds, and the mesh need not be built again.
+        let purpose = kjk_game::arrival::Purpose {
+            usage,
+            lightmapped: lightmap.is_some(),
+            flesh,
+            kind,
+        };
+        let made = ir.name.contains(asset_odyssey::model::MADE);
+        let shelf = (self.shared)
+            .filter(|_| {
+                (made && self.dressed || self.arrived && skinned.is_some())
+                    && (split_head.is_none() && light.is_none() && part.dangly.is_none())
+            })
+            .map(|shared| {
+                let key = kjk_game::arrival::key(ir, part, purpose);
+                (&shared.body_meshes, key)
+            });
+        let ready = shelf.and_then(|(shelf, key)| shelf.find(&key, stores.meshes));
+        let mut base_mesh = match ready {
+            Some(_) => Mesh::new(PrimitiveTopology::TriangleList, usage),
+            None => kjk_game::arrival::mesh_of(ir, part, purpose),
+        };
         if let Some(light) = &light {
             let colours: Vec<[f32; 4]> = light.iter().map(|[r, g, b]| [*r, *g, *b, 1.0]).collect();
             base_mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colours);
@@ -2386,29 +2589,22 @@ impl<'t> Spawner<'t> {
         }
         let mut whole_skin = false;
         if let Some(skin) = skinned {
-            base_mesh.insert_attribute(
-                Mesh::ATTRIBUTE_JOINT_INDEX,
-                VertexAttributeValues::Uint16x4(skin.vertex_joints.clone()),
-            );
-            base_mesh.insert_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT, skin.vertex_weights.clone());
-            if flesh && let Some(slopes) = kjk_game::skin_slopes::slopes(&placed.ir, part) {
-                slopes.put(&mut base_mesh);
-            }
-            whole_skin = skin
-                .vertex_weights
-                .iter()
-                .all(|w| (w.iter().sum::<f32>() - 1.0).abs() < WHOLE_WEIGHT);
+            // A mesh that is there already and has bounds for its bones has a
+            // whole skin (`arrival::Cargo`).
+            whole_skin = (ready.as_ref()).is_some_and(|(_, culled)| *culled)
+                || kjk_game::arrival::is_whole(skin);
             tally.skinned_meshes += 1;
-            let unweighted = skin
-                .vertex_weights
-                .iter()
-                .filter(|w| w.iter().sum::<f32>() < 0.5)
-                .count();
+            let unweighted = match whole_skin {
+                true => 0,
+                false => (skin.vertex_weights.iter())
+                    .filter(|w| w.iter().sum::<f32>() < 0.5)
+                    .count(),
+            };
             if unweighted > 0 {
                 tally.unweighted_skins.push(format!(
                     "{}/{}: {unweighted} of {}",
-                    placed.ir.name,
-                    placed.ir.nodes[part.node].name,
+                    ir.name,
+                    ir.nodes[part.node].name,
                     skin.vertex_weights.len()
                 ));
             }
@@ -2439,14 +2635,23 @@ impl<'t> Spawner<'t> {
                 .as_ref()
                 .filter(|_| skinned.is_none())
                 .and_then(|_| kjk_game::dangly::slot(&mut mesh, stores.sway));
-            let (mesh, culled) = self.add_cached_mesh(
-                stores,
-                mesh,
-                usage,
-                whole_skin,
-                is_split_head,
-                cacheable_base && slotted.is_none(),
-            );
+            let (mesh, culled) = if let Some(ready) = &ready {
+                self.tally.mesh_cache_hits += 1;
+                ready.clone()
+            } else {
+                let made = self.add_cached_mesh(
+                    stores,
+                    mesh,
+                    usage,
+                    whole_skin,
+                    is_split_head,
+                    cacheable_base && slotted.is_none(),
+                );
+                if let Some((shelf, key)) = shelf {
+                    shelf.remember(key, (made.0.id(), made.1), stores.meshes);
+                }
+                made
+            };
             if let Some(slotted) = &mut slotted {
                 stores.sway.hold(mesh.id(), slotted);
             }
@@ -2526,7 +2731,7 @@ impl<'t> Spawner<'t> {
                     inverse_bindposes: binds.clone(),
                     joints: skin.joints.iter().map(|&node| nodes[node]).collect(),
                 });
-                let node_world = to_mat4(&placed.ir.nodes[part.node].world);
+                let node_world = to_mat4(&ir.nodes[part.node].world);
                 match self.rest_box.filter(|_| culled) {
                     Some(rest) => {
                         let fixed_box = kjk_game::fixed_bounds::skinned(rest, node_world);

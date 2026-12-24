@@ -38,7 +38,7 @@ pub const COMBO: &str =
 
 /// The JA body whose `*r_hand` bolt holds the hilt (every `_humanoid`
 /// model shares the skeleton).
-const JA_BODY: &str = "models/players/kyle/model.glm";
+pub(crate) const JA_BODY: &str = "models/players/kyle/model.glm";
 
 pub struct Options<'a> {
     /// The game whose files the body and head are read from.

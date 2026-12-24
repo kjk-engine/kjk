@@ -1647,7 +1647,23 @@ pub fn bind(
     clips: &[(u16, Arc<AnimationIr>)],
     nodes: &[Entity],
 ) -> Bound {
-    let root = throw_root(&placed.ir);
+    bound(&matched(&placed.ir, clips), nodes)
+}
+
+/// The clips that `matched` gave, bound to a body's nodes.
+pub(crate) fn bound(clips: &[(u16, crate::scene::Unbound)], nodes: &[Entity]) -> Bound {
+    let nodes: Arc<[Entity]> = nodes.into();
+    (clips.iter())
+        .filter_map(|(animation, clip)| Some((*animation, clip.bind_to(&nodes)?)))
+        .collect()
+}
+
+/// What `bind` binds, before the body `ir` is spawned.
+pub(crate) fn matched(
+    ir: &asset_odyssey::model::ModelIr,
+    clips: &[(u16, Arc<AnimationIr>)],
+) -> Vec<(u16, crate::scene::Unbound)> {
+    let root = throw_root(ir);
     let upper = |clip: &Arc<AnimationIr>| {
         root.as_ref().map(|root| {
             Arc::new(AnimationIr {
@@ -1671,11 +1687,10 @@ pub fn bind(
         let thrown = upper_only.then(|| upper(&clip)).flatten();
         (*animation, thrown.unwrap_or_else(|| clip.clone()))
     });
+    let mut matcher = crate::scene::matcher(ir);
     whole
         .chain(attacks_upper)
-        .filter_map(|(animation, clip)| {
-            Some((animation, crate::scene::animator(placed, &clip, nodes)?))
-        })
+        .filter_map(|(animation, clip)| Some((animation, matcher(&clip)?)))
         .collect()
 }
 

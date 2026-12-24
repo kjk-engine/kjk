@@ -87,7 +87,7 @@ let model: Option<loose_wear::Model> = loose_wear::Model::dressed(&ir, &guides, 
 |---|---|
 | `ir` | The dressed `ModelIr`. `hide` takes only triangles away, so its points still belong to `surface` afterwards. |
 | `WornGuide` | One entry of `cloth` with its points after the sliders, in the space of the body's meshes, and the meshes of `ir` that follow it. A smaller model finds its links by place. |
-| `BodySurface` | What the cloth collides with. It is the skin with the triangles that clothes hide, and the garments that lie below the cloth. It also keeps everything that does not depend on the sliders, so that the last call is quick. |
+| `BodySurface` | What the cloth collides with. It is the skin with the triangles that clothes hide, and the garments that lie below the cloth. It also keeps everything that does not depend on the sliders, so that the last call is quick. A hero body ends at the collar, so `of` adds a smooth neck and skull of the usual size at the bone `headhook`. Hoods and collars lie on them. `BodySurface::with_head(&ir, skull, &worn, &guides)` takes the size from `Skull::of(&head)` in place of the usual one. |
 | `Model::dressed` | Returns `None` when no worn outfit has a guide. |
 
 A `loose_wear::Wearing` made from the model is stepped as before, with `step`, `reset`, `blow` and `rise`. `Wearing::drape()` gives the points and the normals of the fine meshes in the world after the step.
@@ -96,6 +96,8 @@ These functions change a model or its cloth later.
 
 | Function | Use |
 |---|---|
+| `Wearing::ticks(seconds)`, `Wearing::pose_between(ago, model, nodes, local)` | Call them before `step` when the pose of the body is known between two frames. The cloth moves in steps of 1/120 s. `ticks` lists the steps that a frame of this length has, each as the time from the step to the end of the frame. `pose_between` gives the cloth the pose of one of these times. Without them, the cloth uses a mix of the poses of the two frames. |
+| `Wearing::watch()`, `Wearing::spent()` | Measures how long the parts of a step take, in milliseconds. |
 | `Wearing::reshape(&model)` | Gives cloth in motion the pattern of a new body shape. The cloth goes on from where it is. |
 | `Wearing::set_props(&props)` | Tells the cloth which stiff objects hang on the body or lie in its hands. Each one is a capsule on a node. |
 | `Wearing::set_weight(weight)` | Call it before `step`. At 0 the next step shows the shape that the bones alone give the clothes, and at 1 it shows the cloth. A body that appears in the game starts at 1, so its cloth hangs already in the first frame. A body that was seen without simulated cloth takes 0.25 seconds from 0 to 1. This happens when a character comes closer than 25 metres, or when the player turns on the option Cloth Physics. |
@@ -104,16 +106,27 @@ These functions change a model or its cloth later.
 | `Model::with_level(&full, level, &ir)` | Lets a smaller model show the same cloth. Each of its points shows the point of the full model at the same place, up to 2.5 mm away. |
 | `Garments::meshes`, `Garments::smaller` | Tell which points of which meshes the cloth moves. All other points stay with the bones. |
 
-`Model::dressed` and `Wearing::reshape` are meant for each frame in which a slider moves. `BodySurface::of` takes 140 to 270 ms, so it runs only when the clothes change.
+`Model::dressed` and `Wearing::reshape` are meant for each frame in which a slider moves. The two together take 23 to 39 ms on the owner's PC. `BodySurface::of` takes 100 to 470 ms there, so it runs only when the clothes change.
 
 ### What a good guide looks like
 
 - The points lie 6 to 12 cm apart. A sleeve needs at least 8 points around the arm.
 - The first row is held. The other rows are free, with `held` 0.
 - The weights of `links` change evenly between the guide points. A point halfway between two guide points has half of its weight on each one. Weights that change in jumps show as edges, and weights that favour the nearest guide point show as bumps.
+- The held row lies on a part of the body that keeps its length. Where the bones pull the held points apart by more than about 20%, the free row below them cannot keep its length. `cloth-check` writes the largest growth of a held row to the numbers as `held_stretch`.
 - `share` goes from 0 to 1 over 3 to 5 cm at the seam. A point in between lies between the place that the bones give it and the place that the guide gives it.
 - The guide lies in the middle of the cloth. The lining and the outer side follow the same guide points with the same weights, so they keep their distance.
 - The guide has its folds only as width. Small folds belong into the fine mesh.
+- A point with a `share` of 0 needs no links. If its links are missing, the engine takes those of the nearest loose point of the same mesh, so that the seam stays closed.
+
+### How the cloth finds the body
+
+- The engine knows the skin and the garments below the cloth as a smooth surface through about 1200 points. Each arm and each leg is one part of it, and the trunk with the neck and the head is another part.
+- This surface is fitted to the body at rest and in three other poses, with bent elbows, hips and knees and with turned and raised arms. In all of them it covers the true skin.
+- Each guide has test points about 42 mm apart. Each of them keeps its distance from the surface, from weapons, from the floor and from the cloth below it.
+- The engine also knows a line through the middle of each arm and each leg. A skirt remembers on which side of its cloth a leg belongs. When the leg gets to the other side, the cloth goes back past it.
+- A gust or a fast turn can throw a skirt up over the waist. When most of the skirt has been above the waist of an upright body for 0.5 seconds, it falls back to its pose at up to 2.5 metres per second.
+- No edge of a guide grows by more than 4.5% in a step. Where the cloth has no room at all, for example between a kneeling thigh and the belly, the edges keep their length and the cloth goes a little into the body.
 
 ### Cloth in Studio
 
@@ -147,6 +160,14 @@ target/cloth/release/cloth-check.exe --mod <mod folder> --body female --outfit <
 | `--slider weight=1` | Sets a slider. `--sliders` lists the names. |
 | `--pictures <folder>` | Draws the worst frames of each clip from four sides. |
 | `--frames 6` | Also draws six frames of each clip, evenly over its time. |
+| `--span 1.0,1.5` | Takes these frames only from this part of the clip, in seconds. |
+| `--size 420` | Sets the height of a picture in pixels. |
+| `--rest 3` | Sets how long the last pose is held after the clip, in seconds. |
+| `--head <file.mdl>` | Gives the head the shape of this model. |
+| `--bare` | Leaves out the weapons. Without it, the body holds a lit lightsaber in the right hand and has a hilt on the left side of its belt. This hilt is stiff, and a raised thigh goes through it. In the game the hilt moves out of the way of the thigh. |
+| `--mix` | Gives the cloth only the poses of the frames, as the game does. Without it, each step of the cloth gets the pose of its own time. |
+| `--wool damping=2` | Tries another value of the cloth. |
+| `--no-time` | Leaves out the time of the simulation, so the numbers come sooner. |
 | `--time` | Measures only the time of the simulation, without other work beside it. |
 | `--record <file>` | Plays a record of the game on the dressed body in place of the clips. The game writes a record when the variable `KJK_LOOSE_RECORD` holds the name of a file. The program prints one line for each frame with the highest point of the guide, the speed of the fastest point and the stretch of the longest edge. |
 | `--until 2` | How many seconds of the record the program plays. |
@@ -157,6 +178,9 @@ The table has these columns.
 
 | Column | Meaning |
 |---|---|
+| `seen%`, `mean` | What a player sees of a fault. The program draws each frame from four sides and from two raised places, about 256 dots high, with the triangles that the game draws, the floor and the weapons. A dot has a fault when something from below shows through the cloth there. `seen%` is the share of these dots in the garment's picture in the worst frame, and `mean` is the mean of all frames. The limit is 0.1%. |
+| `cm2` | The largest connected spot with a fault, in square centimetres. |
+| `over%`, `for s` | The share of the frames above the limit, and the longest time without a frame below it, in seconds. |
 | `guide%`, `99.9` | The largest growth of an edge of the guide, and the growth that 99.9% of all edges in all frames stay below. |
 | `fine%`, `99.9` | The same for the edges of the fine meshes. These edges are only a few millimetres long, so a sharp bend gives large numbers. |
 | `body`, `share%`, `worst%` | The deepest point inside the body in millimetres, the share of points that lie more than 1 mm inside, and this share in the worst frame. |
@@ -167,6 +191,10 @@ The table has these columns.
 | `differ`, `most` | The mean and the largest difference to the highest frame rate of the run, in millimetres. |
 | `ms`, `p99` | The mean time of a frame, and the time that 99% of the frames stay below. |
 | `cape`, `share%`, `worst%` | The points of a skirt that lie outside of the cape above it. A cape that is twisted gives large numbers here without a fault. |
+
+The end of a row names what shows in the worst frame and when. In the pictures, the last view of each clip has these dots in red. Some faults have no answer, because the body itself is in an impossible pose. An example is a hand that lies in the hip, or a hilt that a raised thigh goes through. The cloth cannot lie between the two then.
+
+The lines at the end tell the time of a frame for each frame rate. `pose` is the movement of the bones and the free fall of the cloth. `skin` is the movement of the body's surface. `contacts` is the search for everything that the cloth touches. `passes` is the work on the lengths and the contacts, and `drawing` is the fine mesh.
 
 `tools/equipment/cloth_test.py` makes two plain test outfits, a robe with cape and sleeves and a coat with tails.
 
@@ -199,6 +227,22 @@ The table has these columns.
 A character in this table always gets its body from `character_gen::person`. Without armour it wears its underwear. The file of a hero body also has the bare skin, and the game does not show it.
 
 Several mods can have the two tables. The game reads the table of the latest mod in the load order first. The first entry that fits counts. The texture number of an item must be the same as in the table. An item that no table has keeps the body that the game builds today, and the log says so once.
+
+## Colours of a person
+
+The game takes three things from `characters/<id>.json` besides the sliders.
+
+| Key | What it does |
+|---|---|
+| `skin.tone` | Three numbers that multiply the colour of the packed skin of the head and the body. `[1, 1, 1]` keeps the packed colour. |
+| `look.underwear` | The colour of the underwear: `charcoal`, `navy`, `burgundy`, `olive` or `sand`. An empty text and `charcoal` are the packed colour. |
+| `look.skin_keys` and `look.body_keys` | A `skin_tone` in one of them takes the place of the packed one, which is `1 0.98 0.965`. The one in `look.body_keys` counts for the body alone and is used as it is. |
+
+People share the textures of the skin, so the game gives the tone to the material and not to the texture. Two people with another tone therefore need no other texture. All colours of the underwear use the normal map and the roughness map of the packed underwear.
+
+A body or a head that Studio baked has textures of its own. They are painted in the tone of the person already, so the game does not apply the tone a second time.
+
+When the texture of the named underwear is missing, the person wears the packed colour, and the log says so.
 
 ## Tests
 
@@ -238,15 +282,24 @@ A head that no slider moves keeps the name of its file.
 |---|---|---|
 | Tables, files and bodies in memory | `kjk_game::remade` | `dressed` gives the body for a character and its item, `head` the head, and `of` finds the body of a model by its name. |
 | Detail levels | `game_render::body_levels` | The full model is shown up to about 6 metres, the first smaller one up to about 25 metres, and the last one beyond that. These distances are for a picture with a height of 1080 pixels. All levels hang on one skeleton. |
-| Appearing during play | `kjk_game::arrival` | The thread that loads a character also builds its meshes, fits its ragdoll and measures its hips for a hilt on the belt. It also finds the bones that each of the character's animations moves (`kjk_game::clips_ahead`), because a humanoid has more than 300 of them. The frames after that hand the meshes and textures to the graphics card in portions of 8 MB. The character appears once all of them are there, and one frame shows one new character at most. |
+| Appearing during play | `kjk_game::arrival` | The thread that loads a character also builds its meshes, fits its ragdoll and measures its hips for a hilt on the belt. It also finds the bones that each of the character's animations moves (`kjk_game::clips_ahead`), because a humanoid has more than 300 of them. The frames after that hand the meshes and textures to the graphics card in portions of 8 MB. The character appears once all of them are there, and one frame shows one new character at most. When another character brought the same texture before, another thread frees the second copy. |
 | Loose cloth | `kjk_game::remade::loose` | It gives the solver of the outfit's cloth together with the solver of the hair. |
 | Soft movement | `character_gen::swing`, `game_render::soft_movement` | The chest and the buttocks have four bones of their own. The points take their share from `soft_<gender>.kjkphys` and `<outfit>.kjkphys`. |
-| Things on the belt, the thighs and the back | `kjk_game::weapons` | They move out by the outfit's `lift`. |
+| A lightsaber on the belt | `kjk_game::hilt_stow` | The hilt hangs from the belt of the outfit, wherever that belt is on this body. It swings, and it stays clear of the hips and the legs. A thigh that comes up, for example in a roll, can still bring a plate of the armor to the hilt. The hilt then moves straight out from the hip until it is clear of the clothes, by up to 7 cm (`stow_fit::StandOff`). |
+| A pistol on the thigh, a rifle or a blade on the back | `kjk_game::stow_fit` | The outer surface of the dressed body is measured once, in its rest pose. The weapon is moved in or out and tilted by up to 14 degrees until it lies on that surface. It may sink into it by 2 mm. The hips move against the upper back as a person moves. In each frame, a weapon on the back therefore rests on two points of the clothes, as a strap would pull it against the back (`stow_fit::Follow`). Its lower end turns by up to 12 degrees toward the body and by up to 25 degrees away from it. A body that is not dressed carries these weapons at the places that KOTOR's bodies have. |
+| Colours of a person | `character_gen::person::Figure` | The tone of the skin and the colour of the underwear come from the file of the person. The section "Colours of a person" describes them. |
 | Cuts | `game_effects::severing` | Every layer gets an end of its own. RAGDOLLS.md describes them. |
 
 In KOTOR 1, `kjk play --body p_bastilabb --head p_bastilah` shows the player as Bastila in the first texture of the item with the letter `b`. The last letter of the body's name is the letter of the item, and `p_bastilaba` is the body in underwear.
 
 A `dump` lists all dressed bodies in `facts.dressed`, the nearest one first. Each entry has the name of the body, its distance from the camera in metres, the detail level that is shown, and whether the camera sees it. `facts.characters.frame_ms` lists the times of the last 240 frames in milliseconds, the newest one last.
+
+Two commands measure weapons without a window. Both need a build with the feature `probes`.
+
+| Command | What it prints |
+|---|---|
+| `kjk --profile <file> stow-check p_carthbh pmbam:h` | How deep a hilt, a pistol, a rifle, a sword and a staff lie in the clothes of each body, in millimetres, while it stands, walks, runs, sits, kneels and rolls. It also prints how far each weapon stands off, and how far the half of it stands off that is farther away. For the body of a player, the letter of the item stands behind a colon. `--clips` names other animations. `--fixed` leaves the weapons at the places of KOTOR's bodies, for a comparison. |
+| `kjk --profile <file> weapon-starts w_lghtsbr_001` | Where the blades or the shots of a weapon start, in the model of the game, and how many millimetres the model of the mod moves each of these points. The model of the game comes from the game's archives, so weapons in the Override folder do not change the numbers. |
 
 `KJK_BODY_LEVEL=0`, `1` or `2` shows one detail level at every distance. `KJK_SOFT_BODY=off` stops the soft movement. Both are for comparisons.
 

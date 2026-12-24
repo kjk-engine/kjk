@@ -69,7 +69,7 @@ use std::num::NonZero;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Instant;
 
-use asset_odyssey::model::ModelIr;
+use asset_odyssey::model::{MADE, ModelIr};
 
 use bevy::asset::RenderAssetUsages;
 use bevy::asset::uuid_handle;
@@ -119,6 +119,11 @@ use kjk_game::shadows::{
     PLACE_3, PlannedTile, ShadowAtlasConfig, TilePlan, slot_rect_for,
 };
 use kjk_game::surface::Surface;
+
+mod joining;
+
+use joining::Joining;
+pub(crate) use joining::KeptModel;
 
 const SHADER: Handle<Shader> = crate::shaders::SHADOW_TILES.handle();
 
@@ -382,59 +387,131 @@ pub(crate) struct SpawnedPart {
     pub skinned: bool,
 }
 
-/// Makes the shadow meshes of the model `ir` spawned at `root`, whose
-/// nodes are `nodes` and whose meshes are `parts`. The meshes that cast are
+/// Meshes of a model that one shadow mesh stands for: the number of the model
+/// (`bake`), the texture that cuts them, and them.
+struct Group {
+    model: usize,
+    cut: Option<AssetId<Image>>,
+    parts: Vec<Piece>,
+}
+
+/// One mesh of a `Group`: `SpawnedPart` without its material.
+#[derive(Clone, Copy)]
+struct Piece {
+    part: usize,
+    entity: Entity,
+    mesh: AssetId<Mesh>,
+    /// How many joints its skin has, 0 with no skin.
+    joints: usize,
+}
+
+/// Makes the shadow meshes of the model spawned at `root`, whose nodes are
+/// `nodes`. `models` has its meshes. A dressed body has several models on the
+/// same nodes, of which one is shown at a time (`body_levels`), and each of
+/// them gets shadow meshes of its own. The meshes that cast are
 /// grouped by the texture that cuts them, and each group of `LEAST_BAKED`
 /// or more becomes one shadow mesh. A danglymesh is left out, because its
 /// vertices move. So is a cut mesh with no texture coordinates.
+///
+/// A dressed body has `shelf`, where the shadow meshes of the other characters
+/// with the same body are. When `kept` has the same models for a thread, the
+/// shadow meshes that are not there are made off the frame (`joining`).
 pub(crate) fn bake(
     commands: &mut Commands,
     (meshes, materials): (&mut Assets<Mesh>, &Assets<OdysseyMaterial>),
-    (ir, nodes, root): (&ModelIr, &[Entity], Entity),
-    parts: &[SpawnedPart],
+    (nodes, root): (&[Entity], Entity),
+    models: &[(&ModelIr, Vec<SpawnedPart>)],
+    shelf: Option<&kjk_game::scene::MeshShelf<Vec<usize>>>,
+    kept: Option<Vec<KeptModel>>,
 ) {
-    let mut groups: Vec<(Option<AssetId<Image>>, Vec<&SpawnedPart>)> = Vec::new();
-    for part in parts {
-        let Some(cut) = materials.get(&part.material).and_then(casts) else {
-            continue;
-        };
-        let source = &ir.meshes[part.part];
-        if source.dangly.is_some() || (cut.is_some() && source.uv1.len() != source.positions.len())
-        {
-            continue;
-        }
-        match groups.iter_mut().find(|(of, _)| *of == cut) {
-            Some((_, group)) => group.push(part),
-            None => groups.push((cut, vec![part])),
-        }
-    }
-    let mut palette: Vec<usize> = Vec::new();
-    let mut baked = Vec::new();
-    for (cut, group) in groups {
-        if group.len() < LEAST_BAKED {
-            continue;
-        }
-        let Some(mesh) = shadow_mesh(ir, &group, cut.is_some(), &mut palette) else {
-            continue;
-        };
-        for part in &group {
-            let joints = ir.meshes[part.part]
-                .skin
-                .as_ref()
+    let mut groups: Vec<Group> = Vec::new();
+    for (number, (ir, parts)) in models.iter().enumerate() {
+        for part in parts {
+            let Some(cut) = materials.get(&part.material).and_then(casts) else {
+                continue;
+            };
+            let source = &ir.meshes[part.part];
+            if source.dangly.is_some()
+                || (cut.is_some() && source.uv1.len() != source.positions.len())
+            {
+                continue;
+            }
+            let joints = (source.skin.as_ref())
                 .filter(|_| part.skinned)
                 .map_or(0, |skin| skin.joints.len());
-            commands.entity(part.entity).insert(Baked {
-                root,
-                group: baked.len() as u32,
+            let piece = Piece {
+                part: part.part,
+                entity: part.entity,
                 mesh: part.mesh,
-                joints: joints as u32,
-                cut,
-            });
+                joints,
+            };
+            match (groups.iter_mut()).find(|group| (group.model, group.cut) == (number, cut)) {
+                Some(group) => group.parts.push(piece),
+                None => groups.push(Group {
+                    model: number,
+                    cut,
+                    parts: vec![piece],
+                }),
+            }
+        }
+    }
+    groups.retain(|group| group.parts.len() >= LEAST_BAKED);
+    let mut groups = std::collections::VecDeque::from(groups);
+    let mut palette: Vec<usize> = Vec::new();
+    let mut done = Vec::new();
+    while let Some(group) = groups.pop_front() {
+        let ir = models[group.model].0;
+        let key = shelf.map(|_| shelf_key(ir, &group, &palette));
+        let found = (shelf.zip(key)).and_then(|(shelf, key)| shelf.find(&key, meshes));
+        if let Some((mesh, nodes)) = found {
+            palette = nodes;
+            done.push((group, mesh));
+            continue;
+        }
+        if let Some(kept) = kept {
+            groups.push_front(group);
+            let joining = Joining::start(nodes, kept, groups, (done, palette));
+            commands.entity(root).insert(joining);
+            return;
+        }
+        let Some(mesh) = shadow_mesh(ir, &group, &mut palette) else {
+            continue;
+        };
+        let mesh = meshes.add(mesh);
+        if let Some((shelf, key)) = shelf.zip(key) {
+            shelf.remember(key, (mesh.id(), palette.clone()), meshes);
+        }
+        done.push((group, mesh));
+    }
+    stand_in(commands, root, (nodes, &palette), done);
+}
+
+/// Lets the shadow meshes `done` stand for the meshes of their groups. They
+/// name the nodes `palette` among `nodes`.
+fn stand_in(
+    commands: &mut Commands,
+    root: Entity,
+    (nodes, palette): (&[Entity], &[usize]),
+    done: Vec<(Group, Handle<Mesh>)>,
+) {
+    let mut baked = Vec::new();
+    for (group, mesh) in done {
+        for part in &group.parts {
+            // A blade may have cut the mesh since, and then it is gone.
+            if let Ok(mut entity) = commands.get_entity(part.entity) {
+                entity.try_insert(Baked {
+                    root,
+                    group: baked.len() as u32,
+                    mesh: part.mesh,
+                    joints: part.joints as u32,
+                    cut: group.cut,
+                });
+            }
         }
         baked.push(ShadowGroup {
-            mesh: meshes.add(mesh),
-            cut,
-            parts: group.len() as u32,
+            mesh,
+            cut: group.cut,
+            parts: group.parts.len() as u32,
         });
     }
     if !baked.is_empty() {
@@ -445,7 +522,32 @@ pub(crate) fn bake(
     }
 }
 
-/// The meshes `parts` of the model `ir` joined into one shadow mesh. Each
+/// What the shadow mesh of `group` depends on: the model, the places of the
+/// points of its meshes, and the nodes that the shadow meshes before this one
+/// named. The name of a dressed body says where its points are.
+fn shelf_key(ir: &ModelIr, group: &Group, palette: &[usize]) -> [u8; 32] {
+    use std::hash::{BuildHasher, Hash, Hasher};
+
+    use bevy::platform::hash::FixedHasher;
+
+    let parts: Vec<_> = (group.parts.iter())
+        .map(|part| {
+            let mesh = &ir.meshes[part.part];
+            let mut places = FixedHasher.build_hasher();
+            if !ir.name.contains(MADE) {
+                for place in &mesh.positions {
+                    place.map(f32::to_bits).hash(&mut places);
+                }
+            }
+            let places = (mesh.positions.len(), places.finish());
+            (part.part, part.joints > 0, mesh.indices.len(), places)
+        })
+        .collect();
+    let facts = format!("{} {:?} {parts:?} {palette:?}", ir.name, group.cut);
+    *blake3::hash(facts.as_bytes()).as_bytes()
+}
+
+/// The meshes of `group` of the model `ir` joined into one shadow mesh. Each
 /// vertex names up to four of the model's nodes by their places in
 /// `palette`, which grows as nodes are first named, and has a weight for
 /// each. It also has its place as each of the four nodes sees it: a
@@ -456,12 +558,8 @@ pub(crate) fn bake(
 /// shadow matches the body. None when a mesh's skin cannot be joined so: an
 /// inverse bind pose that is not a plain placement, or a weighted joint the
 /// skin does not have.
-fn shadow_mesh(
-    ir: &ModelIr,
-    parts: &[&SpawnedPart],
-    cut: bool,
-    palette: &mut Vec<usize>,
-) -> Option<Mesh> {
+fn shadow_mesh(ir: &ModelIr, group: &Group, palette: &mut Vec<usize>) -> Option<Mesh> {
+    let cut = group.cut.is_some();
     let mut slot = |node: usize| -> u16 {
         let at = palette
             .iter()
@@ -477,11 +575,11 @@ fn shadow_mesh(
     let mut weights: Vec<[f32; 4]> = Vec::new();
     let mut uvs: Vec<[f32; 2]> = Vec::new();
     let mut indices: Vec<u32> = Vec::new();
-    for part in parts {
+    for part in &group.parts {
         let source = &ir.meshes[part.part];
         let first = places[0].len() as u32;
         let count = source.positions.len() as u32;
-        match source.skin.as_ref().filter(|_| part.skinned) {
+        match source.skin.as_ref().filter(|_| part.joints > 0) {
             Some(skin) => {
                 let binds: Vec<Mat4> = skin.inverse_binds.iter().map(to_mat4).collect();
                 // The main pass gives a skin a matrix for each joint that
@@ -640,6 +738,10 @@ impl Plugin for ShadowTilesPlugin {
             .init_resource::<KeptJobs>()
             .init_resource::<ModelMeshes>()
             .init_resource::<HeldReach>()
+            .add_systems(
+                Update,
+                joining::take_over.run_if(any_with_component::<Joining>),
+            )
             .add_systems(
                 PostUpdate,
                 (

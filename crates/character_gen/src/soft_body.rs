@@ -260,9 +260,9 @@ impl RegionOscillator {
 /// for pendulum rotation of `[BreastL, BreastR, GluteL, GluteR]`.
 pub const REGION_PIVOTS_KOTOR: [[f32; 3]; 4] = [
     [-0.068, 0.088, 1.268], // BreastL (chest-wall attachment, matched to canonical Stage A MHR female bust)
-    [0.068, 0.088, 1.268],  // BreastR (chest-wall attachment, matched to canonical Stage A MHR female bust)
+    [0.068, 0.088, 1.268], // BreastR (chest-wall attachment, matched to canonical Stage A MHR female bust)
     [-0.068, -0.072, 0.910], // GluteL (pelvic attachment)
-    [0.068, -0.072, 0.910],  // GluteR (pelvic attachment)
+    [0.068, -0.072, 0.910], // GluteR (pelvic attachment)
 ];
 
 /// Asymmetric ellipsoidal displacement limits `[rx, ry_pos, ry_neg, rz]` in metres.
@@ -412,7 +412,9 @@ impl SoftBodySolver {
                 }
                 let vel_w = scale3(dp, 1.0 / dt_step);
                 let raw_acc = match osc.prev_vel_world {
-                    Some(prev_v) => clamp_len3(scale3(sub3(vel_w, prev_v), 1.0 / dt_step), MAX_ACCEL_MPS2),
+                    Some(prev_v) => {
+                        clamp_len3(scale3(sub3(vel_w, prev_v), 1.0 / dt_step), MAX_ACCEL_MPS2)
+                    }
                     None => [0.0; 3],
                 };
                 osc.prev_pos_world = Some(samp.attach_world);
@@ -509,6 +511,19 @@ impl SoftBodySolver {
             }
             out_pos[vi] = [p[0] + dx, p[1] + dy, p[2] + dz];
         }
+    }
+
+    /// The movement of a region as one matrix in the space of the meshes, for a bone that
+    /// moves its points (`crate::swing`). A point with the weight 1 goes where `apply_to_mesh`
+    /// puts it.
+    pub fn bone(&self, region: usize) -> glam::Affine3A {
+        let (pitch, yaw) = self.turns();
+        let pivot = glam::Vec3::from_array(REGION_PIVOTS_KOTOR[region]);
+        let shift = glam::Vec3::from_array(self.displacements()[region]);
+        let turn = glam::Quat::from_scaled_axis(glam::Vec3::new(pitch[region], 0.0, -yaw[region]));
+        glam::Affine3A::from_translation(pivot + shift)
+            * glam::Affine3A::from_quat(turn)
+            * glam::Affine3A::from_translation(-pivot)
     }
 
     /// Per-region pendulum pitch/yaw angles (radians) around root chest/pelvis pivots.
@@ -696,8 +711,9 @@ fn region_spring_spec(
             SoftBodyChestFit::Compressed => 0.90,
         };
         let cup_amp = 0.62 + 0.76 * cup;
-        let lim_scale = (fit_scale * cup_amp * settings.intensity.min(1.35) * settings.breast_scale.min(1.35))
-            .clamp(0.0, 1.8);
+        let lim_scale =
+            (fit_scale * cup_amp * settings.intensity.min(1.35) * settings.breast_scale.min(1.35))
+                .clamp(0.0, 1.8);
         RegionSpringSpec {
             active: true,
             omega: std::f32::consts::TAU * base_hz.clamp(2.4, 9.0),
@@ -851,7 +867,10 @@ mod tests {
             let y = 1.24 + 0.045 * (t * std::f32::consts::TAU * 2.0).sin();
             solver.step(1.0 / 60.0, &identity_samples([0.0, y, 0.0]), g, &nat);
         }
-        assert!(solver.displacements_mm()[0] > 1.0, "expected active bare bounce");
+        assert!(
+            solver.displacements_mm()[0] > 1.0,
+            "expected active bare bounce"
+        );
 
         // Switch to Compressed (armor): immediately zeros displacement & velocity!
         let arm = SoftBodyBodyParams {

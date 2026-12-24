@@ -126,12 +126,17 @@ impl HipRig {
     pub fn cached(ir: &ModelIr) -> Option<&'static HipRig> {
         let vertices = ir.meshes.iter().map(|mesh| mesh.positions.len()).sum();
         let key = (ir.name.to_ascii_lowercase(), vertices);
-        let mut measured = MEASURED
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        *measured
-            .entry(key)
-            .or_insert_with(|| HipRig::of(ir).map(|rig| &*Box::leak(Box::new(rig))))
+        let measured = || {
+            MEASURED
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        };
+        let known = measured().get(&key).copied();
+        // Other threads can look up their bodies while this one is measured.
+        known.unwrap_or_else(|| {
+            let rig = HipRig::of(ir).map(|rig| &*Box::leak(Box::new(rig)));
+            *measured().entry(key).or_insert(rig)
+        })
     }
 
     /// The rig of body model `ir`, or `None` for a body without a pelvis,

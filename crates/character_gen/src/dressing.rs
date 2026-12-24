@@ -138,7 +138,10 @@ fn take(
     for mesh in &mut ir.meshes[meshes] {
         let name = &ir.nodes[mesh.node].name;
         let map = maps.and_then(|maps| maps.iter().find(|m| m.mesh.eq_ignore_ascii_case(name)));
-        let Some(map) = map else { continue };
+        // A mesh without triangles was taken out before, such as the bare body.
+        let Some(map) = map.filter(|_| !mesh.indices.is_empty()) else {
+            continue;
+        };
         let Some(hidden) = hidden.on(map.surface, outfit) else {
             continue;
         };

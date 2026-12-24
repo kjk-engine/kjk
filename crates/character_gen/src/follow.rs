@@ -7,25 +7,25 @@
 use std::collections::HashMap;
 
 use asset_odyssey::model::ModelIr;
-use bevy::math::{Quat, Vec3};
+use glam::{Quat, Vec3};
 
-use super::shape::whole_name;
+use crate::shape::whole_name;
 
 /// For each mesh of a smaller model, the mesh and the point of the full model
 /// that each of its points was. A mesh that the full model does not have has
 /// an empty list.
 #[derive(Debug, Clone)]
-pub(super) struct Follow {
+pub struct Follow {
     points: Vec<Vec<(u32, u32)>>,
     /// How many points are not points of the full model. They follow the
     /// nearest one.
-    pub(super) lost: usize,
+    pub lost: usize,
 }
 
 impl Follow {
     /// Finds the points of `lower` in `full`. Both are models as their files
     /// have them.
-    pub(super) fn find(full: &ModelIr, lower: &ModelIr) -> Self {
+    pub fn find(full: &ModelIr, lower: &ModelIr) -> Self {
         /// The side of the boxes that sort the points, in metres.
         const BOX: f32 = 0.002;
         /// A point of the full model: its mesh and its number there.
@@ -102,7 +102,7 @@ impl Follow {
     /// points of the full model moved from `old` to `new`. `moved` names the
     /// meshes of the full model that changed, or none for all of them.
     /// Returns the meshes of `now` that changed.
-    pub(super) fn apply(
+    pub fn apply(
         &self,
         (old, new): (&ModelIr, &ModelIr),
         base: &ModelIr,

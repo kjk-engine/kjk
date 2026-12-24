@@ -615,6 +615,9 @@ pub struct CreatureClips {
     /// The solver of a humanoid body's robe skirts and capes, where the
     /// solver moves them (`loose_parts::worn`).
     pub(crate) loose: Option<Arc<crate::loose_parts::Model>>,
+    /// The clips matched to the nodes of the body and its head, for a creature
+    /// that is made in play.
+    pub matched: Option<Arc<crate::clips_ahead::Matched>>,
 }
 
 /// Effects the scene draws each frame, facing the camera: JA's FX
@@ -3319,6 +3322,17 @@ pub fn textures<'m>(
             diffuse.insert(name.to_ascii_lowercase());
             characters.note(placed, name);
         }
+        // The smaller models of a dressed body, which are shown farther away.
+        for name in crate::remade::other_textures(&placed.ir) {
+            diffuse.insert(name.to_ascii_lowercase());
+            characters.note(placed, &name);
+            names.push(name);
+        }
+        // The smaller models of a weapon, which are shown farther away.
+        for name in crate::weapon_levels::note(resolver, &placed.ir) {
+            diffuse.insert(name.to_ascii_lowercase());
+            names.push(name);
+        }
     }
     load_many(
         names,
@@ -3382,6 +3396,28 @@ pub fn textures<'m>(
     characters.cap(&mut textures);
     crate::material_maps::settle_rm_maps(&mut textures);
     (textures, missing)
+}
+
+/// Makes what the frame that shows `models` needs for their skin
+/// (`skin_slopes::prepare`). The thread that loads them calls this.
+pub(crate) fn prepare_skin(models: &[Placed], textures: &BTreeMap<String, TextureIr>) {
+    let maps = crate::material_maps::AreaMaps::default();
+    let prepare = |ir: &ModelIr| {
+        for mesh in ir.meshes.iter().filter(|mesh| mesh.skin.is_some()) {
+            if (mesh.texture.as_deref()).is_some_and(|name| maps.look_of(name, textures).is_flesh())
+            {
+                crate::skin_slopes::prepare(ir, mesh);
+            }
+        }
+    };
+    for placed in models {
+        prepare(&placed.ir);
+        if let Some(body) = crate::remade::of(&placed.ir.name) {
+            let smaller = |level: &&character_gen::person::Dressed| level.ir.name != placed.ir.name;
+            let smaller = body.levels.iter().skip_while(smaller).skip(1);
+            smaller.for_each(|level| prepare(&level.ir));
+        }
+    }
 }
 
 /// Incrementally loads into `textures` only the textures referenced by `models`
@@ -3473,6 +3509,10 @@ pub fn textures_incremental<'m>(
         {
             diffuse.insert(name.to_ascii_lowercase());
             characters.note(placed, name);
+        }
+        for name in crate::weapon_levels::note(resolver, &placed.ir) {
+            diffuse.insert(name.to_ascii_lowercase());
+            names.push(name);
         }
     }
     load_many(
@@ -4862,6 +4902,8 @@ impl CreatureLoad {
                         death_sound: None,
                         letter: 'a',
                         armoured: false,
+                        plain_body: None,
+                        variation: 1,
                         good_evil: None,
                         hologram: false,
                     }
@@ -4874,12 +4916,14 @@ impl CreatureLoad {
             && armor_uti.is_none()
         {
             look.body = armor.to_ascii_lowercase();
+            look.plain_body = None;
             if spec.body_tex.is_none() {
                 look.body_texture = None;
             }
         }
         if let Some(body) = spec.body.as_deref() {
             look.body = body.to_ascii_lowercase();
+            look.plain_body = None;
             if spec.body_tex.is_none() {
                 look.body_texture = None;
             }
@@ -5196,8 +5240,17 @@ impl CreatureLoad {
         );
         let detail = crate::scene::character_detail();
         let loaded = &mut self.models;
-        let (resolved_body_name, loaded_body) =
-            load_lod_model(loaded, resolver, &look.body, detail)?;
+        // A hero body comes dressed in the outfit for its item, or in its
+        // underwear with the sliders of its person.
+        let asked = crate::remade::Asked::of(&look);
+        let remade = (asked.as_ref()).and_then(|asked| crate::remade::dressed(resolver, asked));
+        let (resolved_body_name, loaded_body) = match &remade {
+            Some(made) => {
+                let ir = &made.levels[made.at(detail)].ir;
+                (ir.name.clone(), Some(ir.clone()))
+            }
+            None => load_lod_model(loaded, resolver, &look.body, detail)?,
+        };
         let mut body = match loaded_body {
             Some(body) => {
                 look.body = resolved_body_name;
@@ -5287,8 +5340,11 @@ impl CreatureLoad {
                 }
             }
         };
-        retexture(&mut body, look.body_texture.as_deref());
+        if remade.is_none() {
+            retexture(&mut body, look.body_texture.as_deref());
+        }
         if let Some(texture) = &look.missing_body_texture
+            && remade.is_none()
             && !self.missing_body_textures.contains(texture)
         {
             self.missing_body_textures.push(texture.clone());
@@ -5300,7 +5356,12 @@ impl CreatureLoad {
         // LOD (or base fallback if a LOD file is corrupt).
         let loaded_head =
             if let (Some(head_base), Some(_), Some(_)) = (look.head.as_deref(), hook, hook_node) {
-                let (resolved_head, ir) = load_lod_model(loaded, resolver, head_base, detail)?;
+                let shaped = (asked.as_ref().filter(|_| remade.is_some()))
+                    .and_then(|asked| crate::remade::head(resolver, asked, head_base, detail));
+                let (resolved_head, ir) = match shaped {
+                    Some(ir) => (ir.name.clone(), Some(ir)),
+                    None => load_lod_model(loaded, resolver, head_base, detail)?,
+                };
                 look.head = Some(resolved_head);
                 ir
             } else {
@@ -5380,7 +5441,7 @@ impl CreatureLoad {
                 acted,
                 strides,
                 creature: creature_type,
-                loose: crate::loose_parts::worn(
+                loose: crate::remade::loose(
                     (loaded, &mut self.loose),
                     resolver,
                     (&body, look.head.as_deref()),
@@ -5399,6 +5460,7 @@ impl CreatureLoad {
                 strides,
                 creature: creature_type,
                 loose: None,
+                matched: None,
             }
         };
         let body_index = models.len();

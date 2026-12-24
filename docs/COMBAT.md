@@ -1292,7 +1292,9 @@ carries a player character's weapon not in hand on its body
 a lightsaber clipped to the belt at its side's hip (`pelvis_g`), a pistol
 in a holster on its side's thigh (`rthigh_g`, `lthigh_g`; any gun of a
 pair), going there as a put-away ends and back to the hand as a draw
-starts; others are hidden (`weapons::armed`). A holstered pistol is drawn
+starts; others are hidden (`weapons::armed`). On a dressed hero body
+these places follow the clothes (`stow_fit`, and `hilt_stow` for a
+lightsaber; `EQUIPMENT-BUILD.md`). A holstered pistol is drawn
 and holstered by hand (`draw_anim`, view only): the hand reaches its
 holster, takes the gun and brings it up to aim over the raise's 250 ms,
 and carries it down into the holster over 600 ms, the torso holding its

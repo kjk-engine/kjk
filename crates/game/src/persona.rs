@@ -246,6 +246,7 @@ pub fn wear(
     let strides = creature::strides(&source, u32::from(appearance), tables);
     let head_arc_v = creature::head_arc_v(&source, u32::from(appearance), tables);
     Some(crate::play::Wear {
+        asked: crate::remade::Asked::of(&look),
         body: look.body,
         head: look.head?,
         head_texture: look.head_texture,

@@ -10,8 +10,8 @@ use bevy::mesh::{Mesh, VertexAttributeValues};
 use bevy::prelude::{Assets, GlobalTransform, Query};
 use character_gen::dressing::{level_of, to_mat4};
 use character_gen::soft_body::{
-    SoftBodyBodyParams, SoftBodyChestFit, SoftBodyMeshWeights, SoftBodySettings, SoftBodySolver,
-    SoftBodyWeightBank, slopes_of,
+    SoftBodyBodyParams, SoftBodyMeshWeights, SoftBodySettings, SoftBodySolver, SoftBodyWeightBank,
+    slopes_of,
 };
 use kjk_game::scene::SceneContent;
 
@@ -145,21 +145,8 @@ impl Creator {
             rig.and_then(|rig| Some(rig.weights[*rig.bank.channels.get(channel)?]))
                 .unwrap_or(0.0)
         };
-        // A slider goes from the value at rest to 0 or to 1.
-        let share = |rest: f32, name: &str| {
-            let more = weight(&format!("macro:{name}:max")) * (1.0 - rest);
-            (rest + more - weight(&format!("macro:{name}:min")) * rest).clamp(0.0, 1.0)
-        };
-        SoftBodyBodyParams {
-            is_female: person.gender == super::Gender::Female,
-            cupsize: share(0.65, "cupsize"),
-            firmness: share(0.85, "firmness"),
-            glute_volume: weight("bipolar:glute_volume:pos") - weight("bipolar:glute_volume:neg"),
-            chest_fit: SoftBodyChestFit::from_str_lossy(&person.look.fit),
-            // Only stiff armour would stop the buttocks, and there is none.
-            lower_armored: false,
-            settings,
-        }
+        let female = person.gender == super::Gender::Female;
+        character_gen::swing::params(female, &person.look.fit, weight, settings)
     }
 
     /// Prepares the solver so that nothing sags on a person who stands.

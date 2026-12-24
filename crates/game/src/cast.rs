@@ -426,6 +426,8 @@ struct HeadHolds {
     rigid: crate::viewer::HeadRigid,
     /// The body's dead clip, which shuts the lids.
     dead: Option<Arc<AnimationIr>>,
+    /// The body's clips, where they are matched already.
+    matched: Option<Arc<crate::clips_ahead::Matched>>,
 }
 
 /// A KOTOR body lined up with JA's skeleton, and its nodes' rest pose.
@@ -441,6 +443,9 @@ pub struct BodyRig {
     /// A seat's body's scripted clips (`acting::clips`), by constant: what
     /// the engine plays on a player (a mine's disarm).
     pub acted: Vec<(u16, Arc<AnimationIr>)>,
+    /// Those clips matched to the nodes of the body and its head, for a seat
+    /// that is dressed again in play.
+    pub(crate) matched: Option<Arc<crate::clips_ahead::Matched>>,
     /// The nodes left as the last clip put them (`held_nodes`).
     pub held: Vec<bool>,
     /// The solver of its robe skirts and capes, where the solver moves them
@@ -474,7 +479,8 @@ impl BodyRig {
     /// `hold`: rotations held on nodes JA does not move (the fingers).
     pub fn new(ir: &ModelIr, rig: &Rig, hold: Vec<(String, [f32; 4])>) -> BodyRig {
         // The retargeter borrows the model for as long as the run lasts.
-        BodyRig::with_grips(Box::leak(Box::new(ir.clone())), rig, hold, &[])
+        let ir = crate::body_ahead::model(ir).unwrap_or_else(|| Box::leak(Box::new(ir.clone())));
+        BodyRig::with_grips(ir, rig, hold, &[])
     }
 
     fn with_grips(
@@ -521,6 +527,7 @@ impl BodyRig {
             animation_scale: ir.animation_scale,
             gait: crate::gait::GaitClips::default(),
             acted: Vec::new(),
+            matched: None,
             held: Vec::new(),
             loose: None,
             head_arc_v: None,
@@ -530,6 +537,11 @@ impl BodyRig {
             weapon_hook,
             fingers: BTreeMap::new(),
         }
+    }
+
+    /// The body with its scripted clips matched to its nodes already.
+    pub(crate) fn matching(self, matched: Option<Arc<crate::clips_ahead::Matched>>) -> BodyRig {
+        BodyRig { matched, ..self }
     }
 
     pub(crate) fn wearing(self, loose: Option<Arc<crate::loose_parts::Model>>) -> BodyRig {
@@ -4693,14 +4705,15 @@ impl Cast {
                 let head = HeadHolds {
                     rigid: (rig.as_ref())
                         .map_or_else(Default::default, |rig| rig.head_rigid.clone()),
+                    matched: rig.as_ref().and_then(|rig| rig.matched.clone()),
                     ..HeadHolds::default()
                 };
                 let gait = rig.as_ref().map(|rig| rig.gait.clone());
                 let look = rig.map_or(Look::Ja, |rig| {
                     let acted = match (scene.models.get(model), models.get(model)) {
-                        (Some(placed), Some(Some((_, nodes)))) => {
-                            acting::bind(placed, &rig.acted, nodes)
-                        }
+                        (Some(placed), Some(Some((_, nodes)))) => (rig.matched.as_ref())
+                            .and_then(|matched| matched.bound(&placed.ir, nodes))
+                            .unwrap_or_else(|| acting::bind(placed, &rig.acted, nodes)),
                         _ => Vec::new(),
                     };
                     Look::retargeted(rig, acted)
@@ -4731,6 +4744,11 @@ impl Cast {
     ) -> Option<Body> {
         let placed = scene.models.get(view.body)?;
         let nodes = &models.get(view.body)?.as_ref()?.1;
+        let acted = || {
+            (view.clips.matched.as_ref())
+                .and_then(|matched| matched.bound(&placed.ir, nodes))
+                .unwrap_or_else(|| acting::bind(placed, &view.clips.acted, nodes))
+        };
         let look = if view.humanoid {
             let rig = self
                 .rigs
@@ -4741,7 +4759,7 @@ impl Cast {
                     let rig = rig.with_acted(view.clips.acted.clone());
                     Arc::new(rig.wearing(view.clips.loose.clone()))
                 });
-            Look::retargeted(rig.clone(), acting::bind(placed, &view.clips.acted, nodes))
+            Look::retargeted(rig.clone(), acted())
         } else {
             let bind = |clip: &Option<Arc<AnimationIr>>| {
                 clip.as_ref()
@@ -4754,7 +4772,6 @@ impl Cast {
                 die,
                 dead,
                 getup,
-                acted,
                 strides,
                 creature,
                 ..
@@ -4764,7 +4781,7 @@ impl Cast {
                 creature: *creature,
                 shown: None,
                 fading: None,
-                acted: acting::bind(placed, acted, nodes),
+                acted: acted(),
                 shows: acting::Shows::default(),
                 flinch: acting::Flinch::default(),
                 attack: acting::Attack::default(),
@@ -4784,6 +4801,7 @@ impl Cast {
         let head = HeadHolds {
             rigid: view.head_rigid.clone(),
             dead: view.clips.dead.clone(),
+            matched: view.clips.matched.clone(),
         };
         let mut body = self.embodied(
             (view.body, look, Some(gait), droid),
@@ -4959,7 +4977,7 @@ impl Cast {
             (placed, nodes),
             clips,
             [standing, holds.dead.as_ref()],
-            &holds.rigid,
+            (&holds.rigid, holds.matched.as_deref()),
             crate::stance::phase(root),
         )
     }
@@ -5031,6 +5049,9 @@ impl Cast {
                     .and_then(|(node, place)| Some((*body.nodes.get(node)?, place)))
             })
         };
+        let rests = (carries && !ja)
+            .then(|| crate::stow_fit::Rests::cached(ir))
+            .flatten();
         Hands {
             carries,
             held: weapons::hand_nodes(ir, ja_hands).map(|hand| {
@@ -5051,6 +5072,9 @@ impl Cast {
                 .then(|| crate::hilt_stow::HipRig::cached(ir))
                 .flatten()
                 .and_then(|rig| crate::hilt_stow::HipMount::of(rig, &body.nodes)),
+            rests,
+            back: rests.and_then(|rests| rests.mount(&body.nodes)),
+            beside: [0, 1].map(|side| rests?.hip(side, &body.nodes)),
         }
     }
 
@@ -6006,9 +6030,13 @@ impl Cast {
                 && let Some(wearer) = &member.body.loose
             {
                 let soles_z = soles(at.origin).z;
+                let weapons = (wearer.model.garments.as_ref())
+                    .and_then(|_| self.holdings.wielded(id))
+                    .map_or_else(Vec::new, weapons::Wielded::weapon_capsules);
                 self.worn.push(crate::loose_parts::Worn {
                     root: member.body.root,
                     wearer: wearer.clone(),
+                    weapons,
                     ms,
                     shared_ms,
                     floor: (member.floor.as_ref())

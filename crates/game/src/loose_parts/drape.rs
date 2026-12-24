@@ -1,4 +1,6 @@
-//! The robe skirts that are cloth sheets (`loose::Cloth`), drawn in play.
+//! The cloth of the bodies, drawn in play: the robe skirts that are cloth
+//! sheets (`loose::Cloth`), and the loose cloth of remade outfits
+//! (`loose::drape`).
 //!
 //! The first time a body's sheet is drawn, each of its skinned meshes with
 //! a drawn vertex is replaced by a copy that gives each vertex a slot in the
@@ -14,16 +16,21 @@
 //! transforms, puts the drawn vertices in Bevy's world, and writes them to
 //! their slots. A body whose sheet is no longer stepped, or that is gone,
 //! shows its own meshes again.
+//!
+//! A remade body has smaller models for the distance, which show the same
+//! cloth. Only the model that is shown writes its slots.
 
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 
 use bevy::camera::visibility::NoFrustumCulling;
+use bevy::math::Affine3;
 use bevy::mesh::VertexAttributeValues;
 use bevy::mesh::skinning::SkinnedMesh;
 use bevy::prelude::*;
 
-use super::{Skirt, Solving};
+use super::Solving;
+use super::sewn::Sewn;
 use crate::dangly::{NO_SLOT, SLOT, SwaySlots};
 
 /// A skinned mesh (or split body/head sibling pair) of a body replaced by
@@ -82,28 +89,29 @@ impl Draping {
         None
     }
 
-    /// Detaches a body's draped cloth entries for planar severing without
-    /// calling `undrape` (which would overwrite the freshly sliced meshes on
-    /// the same frame). Returns `(mesh_entity, original_whole_handle,
+    /// The draped cloth of a body as `(mesh_entity, original_whole_handle,
     /// first_sway_slot, latest_bevy_world_positions)` for each draped mesh.
-    pub fn detach_for_sever(
-        &mut self,
-        root: Entity,
-    ) -> Vec<(Entity, Handle<Mesh>, u32, Vec<Vec3>)> {
-        let Some(draped) = self.draped.remove(&root) else {
-            return Vec::new();
-        };
+    pub fn cloth_of(&self, root: Entity) -> Vec<(Entity, Handle<Mesh>, u32, Vec<Vec3>)> {
         let mut out = Vec::new();
-        for (sheet, swapped) in draped.swapped.into_iter().enumerate() {
-            let Some(swapped) = swapped else {
-                continue;
-            };
-            let world_pos = draped.was.get(sheet).cloned().unwrap_or_else(Vec::new);
-            for (entity, own, _) in swapped.entities {
-                out.push((entity, own, swapped.first, world_pos.clone()));
+        if let Some(draped) = self.draped.get(&root) {
+            for (sheet, swapped) in draped.swapped.iter().enumerate() {
+                let Some(swapped) = swapped else {
+                    continue;
+                };
+                let world_pos = draped.was.get(sheet).cloned().unwrap_or_default();
+                for (entity, own, _) in &swapped.entities {
+                    out.push((*entity, own.clone(), swapped.first, world_pos.clone()));
+                }
             }
         }
         out
+    }
+
+    /// Detaches a body's draped cloth entries for planar severing without
+    /// calling `undrape` (which would overwrite the freshly sliced meshes on
+    /// the same frame).
+    pub fn detach_for_sever(&mut self, root: Entity) {
+        self.draped.remove(&root);
     }
 
     /// Whether `entity` is currently draped with swapped mesh asset `mesh_id`.
@@ -122,23 +130,25 @@ impl Draping {
 /// The skinned meshes of a body that its skirt draws, each replaced by a
 /// copy with a slot for each vertex. A mesh is the skinned child of the
 /// sheet's node with the sheet's number of vertices. `None`, and nothing
-/// replaced, when a mesh is missing or the slots do not fit in the sway
-/// list.
+/// replaced, when a mesh is missing that the body cannot be drawn without
+/// (`Sewn::may_lack`), when no mesh is found at all, or when the slots do not
+/// fit in the sway list.
 fn attach(
-    (skirt, nodes): (&Skirt, &[Entity]),
+    (sewn, nodes): (Sewn, &[Entity]),
     children: &Query<(Entity, &Mesh3d, &ChildOf), With<SkinnedMesh>>,
     meshes: &mut Assets<Mesh>,
     slots: &mut SwaySlots,
     commands: &mut Commands,
 ) -> Option<Vec<Option<Swapped>>> {
-    let mut found = Vec::with_capacity(skirt.sheets.len());
-    for (sheet, &(node, count)) in skirt.sheets.iter().enumerate() {
-        let drawn = skirt.pattern.drawn_of(sheet);
+    let sheets = sewn.sheets();
+    let mut found = Vec::with_capacity(sheets.len());
+    for sheet in sheets {
+        let (drawn, count) = (sheet.points, sheet.count);
         if drawn.is_empty() {
             found.push(None);
             continue;
         }
-        let parent = *nodes.get(node)?;
+        let parent = *nodes.get(sheet.node)?;
         let matching: Vec<(Entity, Handle<Mesh>, Mesh)> = children
             .iter()
             .filter_map(|(entity, mesh, child_of)| {
@@ -151,9 +161,16 @@ fn attach(
             })
             .collect();
         if matching.is_empty() {
+            if sewn.may_lack() {
+                found.push(None);
+                continue;
+            }
             return None;
         }
         found.push(Some((matching, drawn)));
+    }
+    if sewn.may_lack() && found.iter().all(Option::is_none) {
+        return None;
     }
     let wanted: u32 = (found.iter().flatten())
         .map(|(_, drawn)| 2 * drawn.len() as u32)
@@ -169,7 +186,9 @@ fn attach(
         let vcount = matching[0].2.count_vertices();
         let mut slot_of = vec![NO_SLOT; vcount];
         for (k, &vertex) in drawn.iter().enumerate() {
-            slot_of[vertex as usize] = next + 2 * k as u32;
+            if let Some(slot) = slot_of.get_mut(vertex as usize) {
+                *slot = next + 2 * k as u32;
+            }
         }
         let count = 2 * drawn.len() as u32;
         let mut entities = Vec::with_capacity(matching.len());
@@ -201,6 +220,7 @@ pub(crate) fn drape(
     mut draping: ResMut<Draping>,
     solving: Res<Solving>,
     transforms: Query<(&Transform, &GlobalTransform)>,
+    shown: Query<&Visibility>,
     children: Query<(Entity, &Mesh3d, &ChildOf), With<SkinnedMesh>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut slots: ResMut<SwaySlots>,
@@ -209,9 +229,8 @@ pub(crate) fn drape(
     let draping = &mut *draping;
     let stale: Vec<Entity> = (draping.draped.iter())
         .filter(|&(root, draped)| {
-            solving.sheet_of(*root).is_none_or(|(skirt, nodes)| {
-                std::sync::Arc::as_ptr(&skirt.pattern) as usize != draped.pattern
-                    || nodes.as_ptr() as usize != draped.nodes
+            solving.sheet_of(*root).is_none_or(|(sewn, nodes)| {
+                sewn.key() != draped.pattern || nodes.as_ptr() as usize != draped.nodes
             })
         })
         .map(|(&root, _)| root)
@@ -224,7 +243,7 @@ pub(crate) fn drape(
     // A body undraped this frame is draped again from the next. Its meshes
     // get their own buffers back only when the commands run, and a new
     // copy made now would take the old copy for the mesh's own.
-    for (root, skirt, nodes, cloth, (stepped, moved)) in solving.sheets() {
+    for (root, sewn, nodes, (stepped, moved)) in solving.sheets() {
         if stale.contains(&root) {
             continue;
         }
@@ -238,7 +257,7 @@ pub(crate) fn drape(
             Entry::Occupied(entry) => entry.into_mut(),
             Entry::Vacant(entry) => {
                 let Some(swapped) = attach(
-                    (skirt, nodes),
+                    (sewn, nodes),
                     &children,
                     &mut meshes,
                     &mut slots,
@@ -250,22 +269,24 @@ pub(crate) fn drape(
                     was: vec![Vec::new(); swapped.len()],
                     swapped,
                     now: Vec::new(),
-                    pattern: std::sync::Arc::as_ptr(&skirt.pattern) as usize,
+                    pattern: sewn.key(),
                     nodes: nodes.as_ptr() as usize,
                 })
             }
         };
-        let parent = global.affine() * local.compute_affine().inverse();
+        let parent = Affine3::from(global.affine() * local.compute_affine().inverse());
         for (sheet, swapped) in draped.swapped.iter().enumerate() {
+            // The model for another distance is shown.
+            let hidden = swapped.as_ref().is_none_or(|swapped| {
+                (swapped.entities.iter())
+                    .all(|&(entity, ..)| shown.get(entity) == Ok(&Visibility::Hidden))
+            });
+            if hidden && sewn.may_lack() {
+                draped.was[sheet].clear();
+                continue;
+            }
             draped.now.clear();
-            draped
-                .now
-                .extend((cloth.drawn_of(sheet).iter()).map(|&(at, normal)| {
-                    (
-                        parent.transform_point3(at),
-                        parent.transform_vector3(normal).normalize_or_zero(),
-                    )
-                }));
+            sewn.places(sheet, &parent, &mut draped.now);
             let was = &mut draped.was[sheet];
             if was.len() != draped.now.len() || !moved {
                 was.clear();

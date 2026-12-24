@@ -72,6 +72,12 @@ pub(crate) struct Window<'w, 's> {
     camera_request: ResMut<'w, console::CameraRequest>,
 }
 
+impl Standing {
+    pub(super) fn root(&self) -> Entity {
+        self.root
+    }
+}
+
 impl Window<'_, '_> {
     /// Finds the entities of the model `index` of the scene. None until it
     /// has been spawned.
@@ -386,9 +392,10 @@ pub(crate) fn hold_equipment(
         let (Some(node), Some((_, place))) = (node, place) else {
             return Mat4::IDENTITY;
         };
-        let bind = binds.get(&node).copied().unwrap_or_else(|| {
-            character_gen::dressing::to_mat4(&ir.nodes[node].world).inverse()
-        });
+        let bind = binds
+            .get(&node)
+            .copied()
+            .unwrap_or_else(|| character_gen::dressing::to_mat4(&ir.nodes[node].world).inverse());
         place.to_matrix() * bind
     };
     let moves: Vec<(Entity, Mat4)> = (rig.dressed.gear.iter())
@@ -500,6 +507,9 @@ impl Creator {
             count += moved.len();
             let ir = &scene.models[parts.body.index].ir;
             window.write_meshes(&parts.body, ir, &moved, scene);
+            if let Some(loose) = &mut rig.loose {
+                loose.shape(&rig.bank, &rig.weights, ir);
+            }
         }
         let ir = &mut scene.models[parts.head.index].ir;
         let mut moved = rig.head.apply(&rig.bank, sum, &changes, false, ir);
@@ -576,7 +586,9 @@ impl Creator {
             return;
         }
         let outfit = self.person().outfit.as_ref();
-        let tints = outfit.map(|outfit| outfit.tints.clone()).unwrap_or_default();
+        let tints = outfit
+            .map(|outfit| outfit.tints.clone())
+            .unwrap_or_default();
         let Some(rig) = &mut self.rig else { return };
         let Some(parts) = &mut rig.parts else { return };
         rig.dressed.asked.tints = tints;

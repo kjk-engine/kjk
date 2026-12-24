@@ -1,6 +1,7 @@
 //! One body's solvers between frames, stepped on its animated skeleton.
 
 use glam::Vec3;
+use loose::drape::{Drape, Prop, Spent};
 use loose::{Cloth, Frame, Gusts, Puff, Settings, Solver, Tress};
 
 use crate::model::{KEYS_FAKE, Model};
@@ -11,6 +12,8 @@ pub struct Wearing {
     pub solver: Option<Solver>,
     pub cloth: Option<Cloth>,
     pub tress: Option<Tress>,
+    /// The loose cloth of remade garments.
+    drape: Option<Drape>,
     /// The body model's number of nodes, which its solvers read. The
     /// tress also reads the head's after them.
     nodes: usize,
@@ -36,6 +39,8 @@ impl Wearing {
             cloth: (model.sheet.as_ref())
                 .map(|sheet| Cloth::new(sheet.pattern.clone(), sheet.fabric, Settings::default())),
             tress: (model.hair.as_ref()).map(|hair| Tress::new(hair.tresses.clone())),
+            drape: (model.garments.as_ref())
+                .map(|garments| Drape::new(garments.pattern.clone(), garments.wool)),
             nodes: model.nodes,
             head_rest: (model.hair.as_ref()).map_or(Vec::new(), |hair| hair.head_rest.clone()),
             bones: model.bones.clone(),
@@ -47,6 +52,28 @@ impl Wearing {
             reset: false,
             wind: Vec3::ZERO,
             gusts: Gusts::default(),
+        }
+    }
+
+    /// The times at which the loose cloth of remade garments wants the pose of the body
+    /// in the next frame (`Drape::ticks`), in seconds before the end of the frame.
+    pub fn ticks(&self, seconds: f32) -> Vec<f32> {
+        (self.drape.as_ref()).map_or(Vec::new(), |drape| drape.ticks(seconds).collect())
+    }
+
+    /// Gives the loose cloth of remade garments the pose of the body `ago` seconds before
+    /// the end of the next frame (`Drape::pose_between`). `step` comes after it.
+    pub fn pose_between<N: Copy>(
+        &mut self,
+        ago: f32,
+        model: Frame,
+        nodes: &[N],
+        local: impl Fn(N) -> Option<Frame>,
+    ) {
+        self.read(nodes, local);
+        let body = &self.locals[..self.nodes.min(self.locals.len())];
+        if let Some(drape) = &mut self.drape {
+            drape.pose_between(ago, model, body);
         }
     }
 
@@ -68,6 +95,19 @@ impl Wearing {
         nodes: &[N],
         local: impl Fn(N) -> Option<Frame>,
     ) {
+        self.read(nodes, local);
+        self.solve(seconds, (model, floor, risen));
+        self.turns.clear();
+        let locals = &self.locals;
+        self.turns.extend(
+            (self.bones.iter())
+                .filter(|&&(node, _)| node < nodes.len())
+                .filter_map(|&(node, _)| Some((node, *locals.get(node)?))),
+        );
+    }
+
+    /// Reads the animated frame of each node, and puts the loose bones at rest.
+    fn read<N: Copy>(&mut self, nodes: &[N], local: impl Fn(N) -> Option<Frame>) {
         self.locals.clear();
         (self.locals).extend(
             nodes
@@ -96,14 +136,6 @@ impl Wearing {
                 );
             }
         }
-        self.solve(seconds, (model, floor, risen));
-        self.turns.clear();
-        let locals = &self.locals;
-        self.turns.extend(
-            (self.bones.iter())
-                .filter(|&&(node, _)| node < nodes.len())
-                .filter_map(|&(node, _)| Some((node, *locals.get(node)?))),
-        );
     }
 
     /// The area's wind at the body after `seconds` more of game time (metres
@@ -131,9 +163,13 @@ impl Wearing {
         if let Some(tress) = &mut self.tress {
             tress.set_gusts(self.gusts);
         }
+        if let Some(drape) = &mut self.drape {
+            drape.set_gusts(self.gusts);
+        }
         let longest = (self.solver.as_ref().map(Solver::longest))
             .or(self.cloth.as_ref().map(Cloth::longest))
             .or(self.tress.as_ref().map(Tress::longest))
+            .or(self.drape.as_ref().map(Drape::longest))
             .unwrap_or(f32::MAX);
         self.gusts
             .advance(eased, seconds.unwrap_or(0.0).clamp(0.0, longest));
@@ -170,6 +206,9 @@ impl Wearing {
         if let Some(tress) = &mut self.tress {
             tress.set_wind(wind);
         }
+        if let Some(drape) = &mut self.drape {
+            drape.set_wind(wind);
+        }
     }
 
     /// The puffs of air near the body for the next steps (game space), as
@@ -183,6 +222,9 @@ impl Wearing {
         }
         if let Some(tress) = &mut self.tress {
             tress.set_puffs(puffs);
+        }
+        if let Some(drape) = &mut self.drape {
+            drape.set_puffs(puffs);
         }
     }
 
@@ -224,6 +266,56 @@ impl Wearing {
             self.substeps = self.substeps.max(substeps);
             self.reset |= reset;
         }
+        if let Some(drape) = &mut self.drape {
+            if seconds.is_none() {
+                drape.reset();
+            }
+            drape.rise(risen);
+            let body = &self.locals[..self.nodes.min(self.locals.len())];
+            let step = drape.step(seconds.unwrap_or(0.0), model, body, floor);
+            self.substeps = self.substeps.max(step.substeps);
+            self.reset |= step.reset;
+        }
+    }
+
+    /// The loose cloth of remade garments after the last step. It has the
+    /// places and the normals of the drawn points in the world, in the order
+    /// of `dressed::ClothMesh::points`.
+    pub fn drape(&self) -> Option<&Drape> {
+        self.drape.as_ref()
+    }
+
+    /// Starts to measure how long each part of the work on the cloth takes.
+    pub fn watch(&mut self) {
+        if let Some(drape) = &mut self.drape {
+            drape.watch(true);
+        }
+    }
+
+    /// How long each part of the work on the cloth took since `watch`.
+    pub fn spent(&self) -> Spent {
+        self.drape.as_ref().map(Drape::spent).unwrap_or_default()
+    }
+
+    /// The weapons and other stiff objects that the loose cloth of remade
+    /// garments keeps off.
+    pub fn set_props(&mut self, props: &[Prop]) {
+        if let Some(drape) = &mut self.drape {
+            drape.set_props(props);
+        }
+    }
+
+    /// Takes the cloth of the same garments on a changed body, as after a
+    /// move of a slider. The cloth goes on from where it is.
+    pub fn reshape(&mut self, model: &Model) {
+        self.nodes = model.nodes;
+        match (&mut self.drape, &model.garments) {
+            (Some(drape), Some(garments)) => drape.reshape(garments.pattern.clone()),
+            (drape, garments) => {
+                *drape = (garments.as_ref())
+                    .map(|garments| Drape::new(garments.pattern.clone(), garments.wool));
+            }
+        }
     }
 
     /// One step as `step`, on `locals` already read, for the replay. The
@@ -240,8 +332,27 @@ impl Wearing {
         std::mem::swap(&mut self.locals, locals);
     }
 
+    /// Lets the loose cloth of remade garments go along with the body in the next
+    /// step (`Drape::go_along`).
+    pub fn go_along(&mut self) {
+        if let Some(drape) = &mut self.drape {
+            drape.go_along();
+        }
+    }
+
+    /// How much the next step shows the loose cloth of remade garments, from 0
+    /// for the shape that the bones alone give it to 1 for the cloth.
+    pub fn set_weight(&mut self, weight: f32) {
+        if let Some(drape) = &mut self.drape {
+            drape.set_weight(weight);
+        }
+    }
+
     /// The sheet's drawn vertices `weight` of the way from the clips' skin
     /// to the cloth, for a body that blends between them.
+    ///
+    /// The loose cloth of remade garments takes its weight before the step
+    /// (`set_weight`).
     pub fn blend_drawn(&mut self, model: Frame, weight: f32) {
         if let Some(cloth) = &mut self.cloth {
             cloth.blend_drawn(model, &self.clip[..self.nodes.min(self.clip.len())], weight);
@@ -262,6 +373,10 @@ impl Wearing {
                 .cloth
                 .as_ref()
                 .map_or(0, |cloth| cloth.pattern().particles())
+            + self
+                .drape
+                .as_ref()
+                .map_or(0, |drape| drape.pattern().points())
     }
 
     pub fn substeps(&self) -> u32 {

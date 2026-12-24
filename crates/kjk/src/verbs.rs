@@ -23,6 +23,34 @@ pub(crate) enum Verb {
         /// k1 or tsl
         game: String,
     },
+    /// Measure how deep the hilts, the pistol and the rifle that a dressed
+    /// body carries lie in its clothes, through whole clips. `--profile` names
+    /// the mod with the clothes.
+    #[cfg(feature = "probes")]
+    StowCheck {
+        /// The names of dressed bodies, such as p_carthbh, or pmbam:h for the
+        /// body of a player
+        #[arg(required = true)]
+        bodies: Vec<String>,
+        /// Clips of KOTOR, and with ja: before the name of Jedi Academy
+        #[arg(
+            long,
+            value_delimiter = ',',
+            default_value = "pause1,walk,run,sitdown,kneel,ja:BOTH_ROLL_F"
+        )]
+        clips: Vec<String>,
+        /// Leave the weapons where the bodies of KOTOR carry them
+        #[arg(long)]
+        fixed: bool,
+    },
+    /// Say where the blades and the shots of weapon models start, in the game
+    /// and with the mods that `--profile` names.
+    #[cfg(feature = "probes")]
+    WeaponStarts {
+        /// The names of the models, such as w_lghtsbr_001
+        #[arg(required = true)]
+        names: Vec<String>,
+    },
     /// Render a tour of viewpoints headless into a contact sheet and compare
     /// with its previous run (default size 800x600).
     Tour {
@@ -345,6 +373,23 @@ pub(crate) fn run(
         Verb::Check { game } => check::run(&discover(), &game),
         Verb::Formats { game } => formats::run(&discover(), &game),
         Verb::Materials { game } => materials::run(&discover(), &game),
+        #[cfg(feature = "probes")]
+        Verb::StowCheck {
+            bodies,
+            clips,
+            fixed,
+        } => with_mods(profile_flag, |discovery, resolver| {
+            let order = kjk_game::stow_sweep::Order {
+                bodies: &bodies,
+                clips: &clips,
+                fixed,
+            };
+            kjk_game::stow_sweep::run(discovery, resolver, &order)
+        }),
+        #[cfg(feature = "probes")]
+        Verb::WeaponStarts { names } => with_mods(profile_flag, |discovery, resolver| {
+            kjk_game::stow_sweep::starts(discovery, resolver, &names)
+        }),
         Verb::RoomLights { game, out } => room_lights::run(&discover(), &game, &out),
         Verb::LightKinds { game, out } => light_kinds::run(&discover(), &game, &out),
         Verb::RoomLightFit {
@@ -2149,6 +2194,38 @@ pub(crate) fn verb_asked(verb: Verb) -> Result<crate::Asked, String> {
         } => crate::Asked::Walk(walk_points(from, to)?),
         _ => crate::Asked::Other,
     })
+}
+
+/// Prints the table that `make` makes of the files of the profile's mods
+/// (`kjk_game::stow_sweep`).
+#[cfg(feature = "probes")]
+fn with_mods(
+    profile_flag: Option<&std::path::Path>,
+    make: impl FnOnce(&vfs::Discovery, &vfs::resolver::Resolver) -> Result<String, String>,
+) -> ExitCode {
+    let profile = match crate::cli_profile::load_flag(profile_flag) {
+        Ok(Some(loaded)) => loaded,
+        Ok(None) => {
+            eprintln!("--profile must name a profile with the mods to measure");
+            return ExitCode::from(2);
+        }
+        Err(code) => return code,
+    };
+    let discovery = discover();
+    let game = profile.profile.game;
+    let table = kjk_game::installs::open_with_profile(&discovery, game, &profile, None)
+        .and_then(|install| install.resolver(None))
+        .and_then(|resolver| make(&discovery, &resolver));
+    match table {
+        Ok(table) => {
+            println!("{table}");
+            ExitCode::SUCCESS
+        }
+        Err(why) => {
+            eprintln!("{why}");
+            ExitCode::FAILURE
+        }
+    }
 }
 
 fn collision(verb: CollisionVerb, profile_flag: Option<&std::path::Path>) -> ExitCode {

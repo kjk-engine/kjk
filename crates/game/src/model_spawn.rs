@@ -47,6 +47,9 @@ pub struct Batch {
     /// Weapons armed during play, outside the scene's models
     /// (`Spawner::unowned`).
     pub unowned: bool,
+    /// A character that came in portions (`crate::arrival`). All its skinned
+    /// meshes are among the shared ones (`SharedImages::body_meshes`).
+    pub arrived: bool,
 }
 
 /// Spawns models: their meshes, materials and images made, their entities
@@ -63,6 +66,8 @@ pub trait SpawnModels {
     /// The images. A system that spawns models holds the only access to
     /// them, so a view adds the images of its own textures here.
     fn images(&mut self) -> &mut Assets<Image>;
+    /// The images and the meshes, for a character that comes in portions.
+    fn stores(&mut self) -> (&mut Assets<Image>, &mut Assets<Mesh>);
     /// Spawns under `parent` the mesh of a GUI scene's emitter, hidden and
     /// with no quads yet, drawn unlit with `texture` as `surface`, `rank`th
     /// in the emitters' order (`OdysseyMaterial::emitted`): the entity and

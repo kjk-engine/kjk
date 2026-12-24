@@ -9,9 +9,10 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use asset_odyssey::model::{Matrix, ModelIr, matrix};
-use bevy::math::{Quat, Vec3};
+use glam::{Quat, Vec3};
 
-use super::bank::{Bank, BankSum, Changes, Side};
+use crate::bank::{Bank, BankSum, Changes, Side};
+pub use crate::dressing::whole_name;
 
 /// One mesh of the model that the bank moves.
 #[derive(Debug, Clone)]
@@ -25,25 +26,12 @@ struct Part {
 /// A model with the bank's meshes and bones found in it. `base` is the model
 /// as its file has it.
 #[derive(Debug, Clone)]
-pub(crate) struct Bound {
-    pub(crate) base: Arc<ModelIr>,
+pub struct Bound {
+    pub base: Arc<ModelIr>,
     parts: Vec<Part>,
     /// For each bone in `Bank::nodes`, its node in the model.
     nodes: Vec<Option<usize>>,
     surfaces: Vec<Surface>,
-}
-
-/// The name of a mesh without the ending that the packer gives the pieces of
-/// a mesh with more than 16 bones: `hd_face` for `hd_face_p12`.
-pub(crate) fn whole_name(node: &str) -> &str {
-    match node.rsplit_once("_p") {
-        Some((name, number))
-            if !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()) =>
-        {
-            name
-        }
-        _ => node,
-    }
 }
 
 /// Whether a mesh is skin or underwear, whose normals follow its shape. The
@@ -52,7 +40,7 @@ pub(crate) fn whole_name(node: &str) -> &str {
 fn is_surface(name: &str) -> bool {
     let name = whole_name(name);
     name == "hd_face"
-        || (!name.starts_with(super::model::GARMENT)
+        || (!name.starts_with(crate::wardrobe::GARMENT)
             && (name.contains("body") || name.contains("underwear")))
 }
 
@@ -60,7 +48,7 @@ impl Bound {
     /// Finds the bank's meshes in `base` by name and size, and its bones by
     /// name. None when the model has none of them. Several banks can share a
     /// model, such as a body with clothes on it.
-    pub(crate) fn on(bank: &Bank, side: Side, base: Arc<ModelIr>) -> Option<Self> {
+    pub fn on(bank: &Bank, side: Side, base: Arc<ModelIr>) -> Option<Self> {
         let ir = &*base;
         let parts: Vec<Part> = ir
             .meshes
@@ -104,7 +92,7 @@ impl Bound {
 
     /// Where a point of the bank's mesh `bank` lies in the model as its file
     /// has it.
-    pub(crate) fn point(&self, bank: usize, vertex: usize) -> Option<[f32; 3]> {
+    pub fn point(&self, bank: usize, vertex: usize) -> Option<[f32; 3]> {
         let part = self.parts.iter().find(|part| part.bank == bank)?;
         let mesh = &self.base.meshes[part.mesh];
         mesh.positions.get(vertex).copied()
@@ -113,7 +101,7 @@ impl Bound {
     /// Writes the present sum into `ir`, a copy of `base`, where `changes`
     /// says that something moved. Returns the meshes of `ir` whose points
     /// changed.
-    pub(crate) fn apply(
+    pub fn apply(
         &self,
         bank: &Bank,
         sum: &BankSum,
@@ -150,7 +138,7 @@ impl Bound {
 }
 
 /// For each bone in `Bank::nodes`, its node in a model.
-pub(crate) fn bones_of(bank: &Bank, side: Side, ir: &ModelIr) -> Vec<Option<usize>> {
+pub fn bones_of(bank: &Bank, side: Side, ir: &ModelIr) -> Vec<Option<usize>> {
     (bank.nodes.iter())
         .map(|(on, name)| {
             (*on == side).then_some(())?;
@@ -161,12 +149,7 @@ pub(crate) fn bones_of(bank: &Bank, side: Side, ir: &ModelIr) -> Vec<Option<usiz
 
 /// Moves the bones at rest and the bind matrices of `ir`, a copy of `base`.
 /// Both must change together, or the limbs come loose from their joints.
-pub(crate) fn place_bones(
-    bones: &[Option<usize>],
-    sum: &BankSum,
-    base: &ModelIr,
-    ir: &mut ModelIr,
-) {
+pub fn place_bones(bones: &[Option<usize>], sum: &BankSum, base: &ModelIr, ir: &mut ModelIr) {
     let mut binds: HashMap<usize, [f32; 3]> = HashMap::new();
     for (bone, node) in bones.iter().enumerate() {
         let Some(node) = *node else { continue };
@@ -193,7 +176,7 @@ pub(crate) fn place_bones(
 }
 
 /// `m` after a move by `d`: `m * translation(d)`.
-pub(crate) fn moved_before(m: &Matrix, d: [f32; 3]) -> Matrix {
+pub fn moved_before(m: &Matrix, d: [f32; 3]) -> Matrix {
     let mut out = *m;
     for row in &mut out {
         row[3] += row[0] * d[0] + row[1] * d[1] + row[2] * d[2];
@@ -202,7 +185,7 @@ pub(crate) fn moved_before(m: &Matrix, d: [f32; 3]) -> Matrix {
 }
 
 /// Works out every node's place in the model from its parents.
-pub(crate) fn settle_worlds(ir: &mut ModelIr) {
+pub fn settle_worlds(ir: &mut ModelIr) {
     fn world(at: usize, ir: &ModelIr, done: &mut [Option<Matrix>]) -> Matrix {
         if let Some(m) = done[at] {
             return m;
@@ -227,7 +210,7 @@ pub(crate) fn settle_worlds(ir: &mut ModelIr) {
     }
 }
 
-pub(crate) fn product(a: &Matrix, b: &Matrix) -> Matrix {
+pub fn product(a: &Matrix, b: &Matrix) -> Matrix {
     let mut out = [[0.0; 4]; 4];
     for (row, a) in out.iter_mut().zip(a) {
         for (column, value) in row.iter_mut().enumerate() {
@@ -238,7 +221,7 @@ pub(crate) fn product(a: &Matrix, b: &Matrix) -> Matrix {
 }
 
 /// The inverse of a matrix that only turns and moves.
-pub(crate) fn rigid_inverse(m: &Matrix) -> Matrix {
+pub fn rigid_inverse(m: &Matrix) -> Matrix {
     let mut out = [[0.0; 4]; 4];
     for (row, values) in out.iter_mut().enumerate().take(3) {
         for column in 0..3 {

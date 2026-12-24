@@ -13,6 +13,7 @@ use std::time::SystemTime;
 use asset_odyssey::model::ModelIr;
 use bevy::log::warn;
 use bevy::math::{Mat4, Vec3};
+use character_gen::cloth::{WornGuide, worn_guides};
 use character_gen::dressing::{self, Tuck, WornHat};
 use character_gen::soft_body::SoftBodyWeightBank;
 use character_gen::wardrobe::{self, BodyFile, Hat, OutfitFile, OutfitInfo, Preset, SlotFile};
@@ -427,6 +428,8 @@ pub(super) struct Dressed {
     /// Each outfit from the inside out, with the places of its meshes in the
     /// shown body.
     pub(super) outfits: Vec<(Arc<Loaded>, Range<usize>)>,
+    /// The guides of the loose cloth, until `cloth::Loose` takes them.
+    pub(super) guides: Vec<WornGuide>,
     /// The file of the body that the hide lists count on.
     pub(super) body: Option<Arc<BodyFile>>,
     pub(super) hat: Option<(Arc<Hat>, WornHat)>,
@@ -482,6 +485,20 @@ impl Dressed {
                 gear.points = slot.shaped(weight);
             }
         }
+    }
+
+    /// The bone that carries most of the slot of an object.
+    pub(super) fn bone_of(&self, gear: &Gear) -> Option<&str> {
+        let slots = self.slots.as_ref()?;
+        let slot = slots.slots.get(&gear.slot)?;
+        let mut sums = vec![0.0; slots.bones.len()];
+        for (bones, weights) in slot.bones.iter().zip(&slot.weights) {
+            for (bone, weight) in bones.iter().zip(weights) {
+                sums[usize::from(*bone)] += *weight;
+            }
+        }
+        let most = (0..sums.len()).max_by(|a, b| sums[*a].total_cmp(&sums[*b]))?;
+        Some(&slots.bones[most])
     }
 
     /// The place of an object in the space of `bone`, which gives the matrix
@@ -751,13 +768,22 @@ impl Creator {
                 // Both models are read before either body changes.
                 let (own, far) = (model(level)?, full.is_some().then(|| model(0)).transpose()?);
                 let at = dressing::add_outfit(shown, &own)?;
-                if let (Some(full), Some(far)) = (&mut full, far) {
-                    dressing::add_outfit(full, &far)?;
+                if let (Some(full), Some(far)) = (&mut full, &far) {
+                    dressing::add_outfit(full, far)?;
                 }
-                Ok((loaded, at))
+                // The guides know the full model of the clothes.
+                let whole = far.as_ref().unwrap_or(&own);
+                let guides = worn_guides(shown, &[(&loaded.file, whole, at.clone())]);
+                Ok(((loaded, at), guides))
             };
             match put() {
-                Ok(outfit) => dressed.outfits.push(outfit),
+                Ok((outfit, guides)) => {
+                    dressed.outfits.push(outfit);
+                    match guides {
+                        Ok(guides) => dressed.guides.extend(guides),
+                        Err(why) => self.problem = Some(why),
+                    }
+                }
                 Err(why) => self.problem = Some(why),
             }
         }

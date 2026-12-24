@@ -226,6 +226,62 @@ deterministic and costs the sim nothing. Rapier, 120 steps a second.
   under the whole mesh, for even a frame, stretches it. A world started
   over in the same scene puts the whole meshes back (`severing::uncut`).
 
+### Dressed hero bodies
+
+A hero body in remade equipment (`kjk_game::remade`) has the skin, the
+underwear and the garments as layers of their own. The skin below the clothes
+is not among the meshes, so a plain cut would show a hollow limb.
+
+- The cut takes the full model, also when a smaller one was shown. The
+  smaller models of a body that was cut are removed.
+- The whole skin of the body is cut once more, beside the meshes
+  (`severing::core_ends`). It is never drawn, but both ends of the wound take
+  their shape from it. The wound is therefore closed below any clothes. Each
+  end also carries the skin up to 12 cm from the cut (`severing::with_skin`),
+  because loose cloth leaves a gap through which one sees the side of the limb.
+- The end of a garment covers everything inside its outer outline
+  (`ragdoll::slice::slice_garment`). The turned-in part of a hem and the inner
+  side of a lined sleeve leave no hole in it, because the limb goes through
+  there.
+- A dressed body has many large meshes, and slicing them is 10 to 20 ms of
+  work. The frame of the blow only notes how the body hangs and chooses the
+  plane. Other threads then make the slices (`severing::Slicing`), and the next
+  frame puts them in place (`severing::Cuttings`). The body is drawn whole until
+  then. A body that waited for 3 frames gets its slices in any case, and that
+  frame helps to make them. A plain body is still cut in the frame of the blow.
+- The ragdoll of a dressed body is fitted to more than 50,000 points. The thread
+  that reads the character does it, before the character appears
+  (`kjk_game::body_ahead`).
+- A ragdoll that starts to fall collects the walls and floors around it
+  (`kjk_game::ragdolls`). The physics world keeps those that it already has.
+  Several threads work out the faces of the others.
+- A sword cuts one limb and leaves the rest of the body whole. A plane that
+  crosses the armpit or the crotch also crosses the trunk, and the end of the
+  limb would then be bent. So the cut looks for the nearest plane that crosses
+  only the limb on every layer (`ragdoll::slice::plane_through_limb`). It may
+  move up to 12 cm down the bone, and it may turn until it lies at a right angle
+  to the bone. A move of 1 cm counts as much as a turn of 10 degrees. A suit
+  with a low armpit needed 7 cm in a test, and a cut through the forearm needs
+  no move. The ragdoll itself is still split at the plane of the sword. A cut
+  that takes the head keeps the plane of the sword too.
+- Sometimes no such plane exists, for example in a robe whose skirt hangs on
+  both legs. The plane that gives the most layers a flat end is used then. On
+  the other layers the cut leaves the plane, and it follows the line where the
+  bones of the limb stop moving the cloth more than the rest of the body does
+  (`ragdoll::slice::scope_of`). Both lines go right through the triangles, so
+  the border is smooth and closed.
+- Every garment gets an end of its own at the cut. The largest end lies lowest,
+  each smaller one 0.3 mm above it, and the flesh on top. The ends of the
+  garments are flat. The end of the limb has a raised rim and small bumps.
+- Heavy armor is no closed body, because its cloth is left out below the plates.
+  A plane therefore meets 10 to 15 separate lines on it. The cut joins the ends
+  of these lines to closed outlines, and then it takes the outline of the whole
+  area that they enclose together (`ragdoll::slice::common_outlines`). The dark
+  end of the armor therefore has no gaps between a plate and the cloth.
+- The end of a garment has its own look (`odyssey_wound.wesl`, the kinds 4 and
+  5). The metal map of the outfit says for each point whether it is metal. The
+  edge of a lightsaber's cut glows longer on metal than on cloth.
+
 ## Filming deaths
 `kjk play --aim TAG` turns the scripted player's view each tick to the
 chest of the nearest creature with that tag (the living first, then the

@@ -1540,6 +1540,7 @@ fn run_tier2_character_respawn(
             Batch {
                 bakes: true,
                 unowned: false,
+                arrived: false,
             },
         );
         let (_, _) = spawner.model(
@@ -1727,6 +1728,7 @@ fn run_tier2_character_respawn(
         Batch {
             bakes: true,
             unowned: false,
+            arrived: false,
         },
     );
     let mut spawned_nodes: Vec<Vec<Entity>> = Vec::with_capacity(scene.models.len() - stage_base);
@@ -2761,8 +2763,8 @@ pub(crate) fn sync_character_lookdev(
     }
 }
 
-/// Updates the default gizmo depth bias so `Bones` and `Dangly` overlays draw
-/// x-ray on top of geometry while `Wireframe` respects depth. Kept separate
+/// Updates the default gizmo depth bias so `Bones`, `Dangly` and the guide of
+/// the loose cloth draw on top of geometry while `Wireframe` respects depth. Kept separate
 /// from `draw_character_debug` because `Gizmos` internally reads
 /// `Res<GizmoConfigStore>`.
 pub(crate) fn sync_debug_gizmo_config(
@@ -2770,7 +2772,8 @@ pub(crate) fn sync_debug_gizmo_config(
     mut gizmo_config: ResMut<GizmoConfigStore>,
 ) {
     let (config, _) = gizmo_config.config_mut::<DefaultGizmoConfigGroup>();
-    let want_xray = matches!(cs.debug, DebugMode::Bones | DebugMode::Dangly);
+    let want_xray =
+        matches!(cs.debug, DebugMode::Bones | DebugMode::Dangly) || cs.creator.shows_cloth_guide();
     let target_bias = if want_xray { -1.0 } else { 0.0 };
     if (config.depth_bias - target_bias).abs() > 1e-4 {
         config.depth_bias = target_bias;
@@ -4188,8 +4191,8 @@ pub(crate) fn run_pending_commands(
     if state.pending_char_commands.is_empty() {
         return;
     }
-    let queued = std::mem::take(&mut state.pending_char_commands);
-    for owned in queued {
+    let mut queued = std::mem::take(&mut state.pending_char_commands).into_iter();
+    while let Some(owned) = queued.next() {
         let words: Vec<&str> = owned.iter().map(String::as_str).collect();
         if let Some(reply) = handle_command(
             &words,
@@ -4204,6 +4207,12 @@ pub(crate) fn run_pending_commands(
             &mut images,
         ) {
             state.say(reply);
+        }
+        // The next command may change the pose, and the cloth moves only at
+        // the end of the frame.
+        if cs.creator.cloth_waits() {
+            state.pending_char_commands.splice(0..0, queued);
+            return;
         }
     }
 }

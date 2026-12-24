@@ -349,6 +349,9 @@ pub mod fit;
 pub mod hang;
 mod rig;
 mod skin;
+pub(crate) use skin::{BodySkin, Bound};
+#[cfg(feature = "probes")]
+pub(crate) use {probes::plain_sabers, skin::Gridded};
 pub mod swing;
 pub use rig::HipRig;
 

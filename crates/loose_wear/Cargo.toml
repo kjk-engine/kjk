@@ -14,9 +14,12 @@ loose.workspace = true
 ragdoll.workspace = true
 asset_odyssey.workspace = true
 asset_ja.workspace = true
+character_gen.workspace = true
+fmt_ja.workspace = true
 fmt_odyssey.workspace = true
 vfs.workspace = true
 glam.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 image.workspace = true
 clap.workspace = true
@@ -29,6 +32,10 @@ tracing-subscriber.workspace = true
 [[bin]]
 name = "loose-replay"
 path = "src/bin/loose-replay.rs"
+
+[[bin]]
+name = "cloth-check"
+path = "src/bin/cloth-check/main.rs"
 
 [lints]
 workspace = true

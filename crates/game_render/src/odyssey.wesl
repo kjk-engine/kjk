@@ -68,6 +68,7 @@ import kjk::odyssey_fitted_lights::{FITTED_BOUNCE};
     fitted_lights, fitted_room_scale, fitted_visibility
 };
 import kjk::odyssey_brdf::{ggx_spec, pbr_specular_scale};
+@if(HAS_PBR_RM_TEX) import kjk::odyssey_brdf::{metal_matt_share, metal_mirror, metal_probe_turn, metal_way};
 @if(HAS_PAINT_COAT || WET_SURFACE) import kjk::odyssey_brdf::{COAT_SSR, coat};
 @if(HAS_PAINT_COAT) import kjk::odyssey_skin::{
     MICRO_SCALE, skin_apply_micro, skin_wrinkle_slope, skin_wrinkled, skin_curv, skin_diffuse_n, skin_diffuse_weight, skin_geom_n,
@@ -83,6 +84,7 @@ import kjk::odyssey_brdf::{ggx_spec, pbr_specular_scale};
     hair_ambient_mirror, hair_direct, hair_look, hair_shaded, kind_diffuse_weight
 };
 @if(HAIR_SURFACE) import kjk::odyssey_hair_cut::{hair_alpha, hair_kept, hair_samples};
+@if(FINE_SURFACE) import kjk::odyssey_fine::{cloth, cloth_around, fine_painted, fine_surface};
 @if(HAS_HEIGHT_MAP) import kjk::odyssey_parallax::{
     parallax_can_shadow, parallax_hit, parallax_lamp_share, parallax_occlusion, parallax_shadow,
     parallax_uv, parallax_wall, parallax_wall_colour, parallax_wall_level
@@ -782,6 +784,9 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
 @if(HAS_PAINT_COAT) {
     need_surface_derivs = need_surface_derivs || maps.skin.y > 0.0;
 }
+@if(FINE_SURFACE) {
+    need_surface_derivs = true;
+}
     if need_surface_derivs {
         dp1 = dpdx(in.world_position.xyz);
         dp2 = dpdy(in.world_position.xyz);
@@ -940,7 +945,12 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                 skin_micro_sample = skin_micro_twice(skin_micro_sample, m_far, m_share);
             }
         }
+@if(FINE_SURFACE) {
+        // The alpha names the material here, and paint has the coat.
+        let coat_share = fine_painted(rm_texel.a, pbr.metalness);
+} @else {
         let coat_share = 1.0 - rm_texel.a;
+}
         skin_mask = 0.0;
         skin_params = vec2<f32>(0.0);
         skin_curv = raw_curv;
@@ -1000,6 +1010,15 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                 skin_thin = maps.tone.w * rm_texel.g * s_mask;
                 skin_open = mix(1.0, skin_mirror_open(max(dot(shade_normal, view_dir), 0.0), pbr.cavity, pbr.roughness), s_mask);
             }
+        }
+}
+@if(FINE_SURFACE) {
+        if raw_has_normal {
+            let fine = fine_surface(rm_texel.a, uv, geom_normal, shade_normal, dp1, dp2, duv1, duv2, pbr.roughness, base.rgb);
+            shade_normal = fine.normal;
+            pbr.roughness = fine.roughness;
+            pbr.cavity = pbr.cavity * fine.open;
+            base = vec4<f32>(base.rgb * fine.light, base.a);
         }
 }
 @if(WET_SURFACE) {
@@ -2150,7 +2169,24 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             lighting + flash(in.world_position.xyz, lights.flash_at, lights.flash_colour.rgb)
         );
     }
-    let diffuse_scale = select(1.0, (1.0 - pbr.metalness * 0.72) * pbr.cavity, pbr_on);
+    var diffuse_scale = select(1.0, (1.0 - pbr.metalness * 0.72) * pbr.cavity, pbr_on);
+    // How much of its light a metal with a map of its own mirrors from around
+    // it (`metal_mirror`). Only the rest of it is lit as other surfaces are.
+    // Studio lights a metal that has an env map with its own studio picture.
+    var mirror_share = 0.0;
+@if(HAS_PBR_RM_TEX) {
+    // Compressed maps of cloth hold a trace of green, which is no metal.
+    var bare = clamp((pbr.metalness - 0.02) / 0.98, 0.0, 1.0);
+@if(HAS_PAINT_COAT) {
+    // Living skin is no metal either, whatever its map says.
+    bare = bare * (1.0 - clamp(skin_mask, 0.0, 1.0));
+}
+    if pbr_on && (params.flags & HAS_PBR_RM) != 0u && bare > 0.0
+        && !(studio_ibl && (params.flags & ENVMAP) != 0u) {
+        mirror_share = (1.0 - metal_matt_share(pbr.roughness)) * bare * pbr.cavity;
+        diffuse_scale = (1.0 - (pbr.metalness - bare) * 0.72) * pbr.cavity - mirror_share;
+    }
+}
     var colour = lighting * base.rgb;
     var env_shine = vec3<f32>(0.0);
     var has_env_shine = false;
@@ -2471,6 +2507,10 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                 f_ibl = rough_edge_mirror(pbr.f0, pbr.roughness, ndotv);
             }
 }
+@if(FINE_SURFACE) {
+            // Cloth mirrors no surroundings. It has its soft shine (`cloth_around`).
+            f_ibl = f_ibl * (1.0 - cloth.w);
+}
 @if(EYE_SURFACE || WET_LINE) {
             // The lids, the lashes and the nose hide what a glancing look would mirror.
             f_ibl = pbr.f0 + (f_ibl - pbr.f0) * FILM_EDGE;
@@ -2516,6 +2556,23 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
 }
             extra = extra + ibl_contrib;
         }
+@if(HAS_PBR_RM_TEX) {
+        // Metal mirrors the light of the place it is in, with an env map or
+        // without one. An env map's own picture covers what lies behind it.
+        if mirror_share > 0.0 {
+            var here = decode_22(lighting) + hdr_over;
+            if baked_room {
+                here = decode_22(min(baked, vec3<f32>(1.0)) * (unshadowed * fitted_kept)) + baked_over;
+            }
+            let way = metal_way(view_dir, shade_normal, pbr.roughness);
+            let owner = select(PROBE_SLOTS, mesh_owner(in.instance_index), (params.flags & PROBED) != 0u && raw_has_normal);
+            let turned = metal_probe_turn(owner, way, shade_normal, room_kept, select(1.0, BAKED_GAIN_PROBES, baked_trial));
+            let around = metal_mirror(here, turned, owner, way, max(dot(shade_normal, view_dir), 0.0), pbr.roughness, pbr.f0) * mirror_share;
+            let covered = clamp(max3(ibl_contrib) * 2.0, 0.0, 1.0);
+            ibl_contrib = ibl_contrib + around * (1.0 - covered);
+            extra = extra + around * (1.0 - covered);
+        }
+}
 @if(EYE_SURFACE || WET_LINE) {
         // Without an env map, the film mirrors the room's light as the light
         // probes hold it, or the area's own ambient light.
@@ -2693,6 +2750,12 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                 rt_ibl = decode_22(env_shine) * f_ibl * (env_vis * ibl_mask * 0.65);
 }
             }
+@if(HAS_PBR_RM_TEX) {
+            if mirror_share > 0.0 {
+                let way = metal_way(view_dir, shade_normal, pbr.roughness);
+                rt_ibl = rt_ibl + metal_mirror(rt_irrad * rt_vis + gi_lin, vec3<f32>(0.0), PROBE_SLOTS, way, max(dot(shade_normal, view_dir), 0.0), pbr.roughness, pbr.f0) * mirror_share;
+            }
+}
 @if(HAS_HEIGHT_MAP) {
             rt_spec = rt_spec * height_spec_occ;
             var rt_lit = (rt_irrad * rt_dir_mod * rt_vis + gi_lin) * height_occ;
@@ -2741,6 +2804,12 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                             pbr.cavity,
                             skin_params.y,
                         );
+                        extra = extra + sheen_lin;
+                    }
+}
+@if(FINE_SURFACE) {
+                    if cloth.w > 0.005 {
+                        sheen_lin = cloth_around(view_dir, decode_22(lighting) + hdr_over, pbr.cavity);
                         extra = extra + sheen_lin;
                     }
 }

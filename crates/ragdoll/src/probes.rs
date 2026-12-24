@@ -743,6 +743,316 @@ fn planar_slice_probe() -> Probe {
     }
 }
 
+/// A cut of one arm alone close to the shoulder. The plane is so oblique that
+/// it leaves the arm on one side and runs into the shoulder. The line of the
+/// cut has to be smooth there, and the closed ends have to meet it. The plane
+/// that `plane_through_limb` finds has to give flat ends. `all` does not hold
+/// this probe. `kjk sim probes "dressed bodies"` runs it.
+pub fn limb_cut() -> Probe {
+    use crate::slice::{
+        LimbBone, MeshData, Side, SliceArgs, SlicePlane, limb_edges, plane_through_limb, slice_mesh,
+    };
+
+    const AROUND: usize = 24;
+    const ALONG: usize = 51;
+    const RADIUS: f32 = 0.06;
+    const ENDS: [f32; 2] = [-0.2, 0.3];
+    let mut mesh = MeshData::default();
+    for ring in 0..ALONG {
+        for spoke in 0..AROUND {
+            let turn = spoke as f32 / AROUND as f32 * std::f32::consts::TAU;
+            // The rings are not straight, as in a real body. The line of the cut
+            // then never runs along the edges of the mesh.
+            let is_end = ring == 0 || ring + 1 == ALONG;
+            let wave = if is_end {
+                0.0
+            } else {
+                0.004 * (turn * 3.0 + ring as f32).sin()
+            };
+            let along = ring as f32 / (ALONG - 1) as f32;
+            let x = ENDS[0] + (ENDS[1] - ENDS[0]) * along + wave;
+            let share = ((x + 0.02 * turn.cos() + 0.07) / 0.14).clamp(0.0, 1.0);
+            let share = share * share * (3.0 - 2.0 * share);
+            (mesh.positions).push([x, RADIUS * turn.cos(), RADIUS * turn.sin()]);
+            mesh.normals.push([0.0, turn.cos(), turn.sin()]);
+            mesh.uvs.push([along, turn]);
+            mesh.joints.push([0, 1, 0, 0]);
+            mesh.weights.push([1.0 - share, share, 0.0, 0.0]);
+        }
+    }
+    let at = |ring: usize, spoke: usize| (ring * AROUND + spoke % AROUND) as u32;
+    for ring in 0..ALONG - 1 {
+        for spoke in 0..AROUND {
+            let [a, b] = [at(ring, spoke), at(ring, spoke + 1)];
+            let [c, d] = [at(ring + 1, spoke), at(ring + 1, spoke + 1)];
+            mesh.indices.extend([a, b, d, a, d, c]);
+        }
+    }
+    let still = [glam::Mat4::IDENTITY; 2];
+    let limb = [false, true];
+    let cut = |plane: SlicePlane| {
+        slice_mesh(
+            &mesh,
+            &SliceArgs {
+                plane,
+                skin_matrices: &still,
+                slot_side: &|slot| match slot {
+                    0 => Some(Side::Neg),
+                    _ => None,
+                },
+                slot_positions: &[Vec3::new(-0.1, 0.0, 0.0), Vec3::new(0.1, 0.0, 0.0)],
+                slot_neg_island: &[1, 1],
+                slot_pos_island: &[0, 1],
+                fallback_slot: (0, 1),
+                open_sheet: false,
+                open_verts: None,
+                allow_pos_slots: Some(&limb),
+                cut_seed: 0.4,
+                collar_width: 0.0,
+            },
+        )
+    };
+    let plane = SlicePlane::new(Vec3::new(0.0, 0.0, 0.0), Vec3::new(1.0, 1.6, 0.0));
+    let out = cut(plane);
+    // The open edges that the cut made, and the outer edges of a closed end.
+    let rim_of = |positions: &[[f32; 3]], indices: &[u32]| -> Vec<[Vec3; 2]> {
+        let mut edges = std::collections::BTreeMap::new();
+        for corners in indices.as_chunks::<3>().0 {
+            for side in 0..3 {
+                let (a, b) = (corners[side], corners[(side + 1) % 3]);
+                *edges.entry((a.min(b), a.max(b))).or_insert(0) += 1;
+            }
+        }
+        (edges.into_iter())
+            .filter(|(_, uses)| *uses == 1)
+            .map(|((a, b), _)| [a, b].map(|at| Vec3::from_array(positions[at as usize])))
+            .filter(|ends| (ends.iter()).all(|at| ENDS.iter().all(|end| (at.x - end).abs() > 1e-4)))
+            .collect()
+    };
+    let mut widest_gap = 0.0f32;
+    let mut off_plane = 0.0f32;
+    let mut sharpest = 0.0f32;
+    let mut edges = 0;
+    for (half, cap) in [(&out.neg, &out.neg_cap), (&out.pos, &out.pos_cap)] {
+        let rim = rim_of(&half.positions, &half.indices);
+        let end = rim_of(&cap.positions, &cap.indices);
+        edges += rim.len();
+        for &[a, b] in &rim {
+            let gap = (end.iter())
+                .map(|&[c, d]| {
+                    let along = d - c;
+                    let part = (a - c).dot(along) / along.length_squared().max(1e-12);
+                    a.distance(c + along * part.clamp(0.0, 1.0))
+                })
+                .fold(f32::INFINITY, f32::min);
+            widest_gap = widest_gap.max(gap);
+            off_plane = off_plane.max(plane.signed_distance(a).abs());
+            // The turn from this edge to the ones that follow it. Very short
+            // edges have no clear direction.
+            for &[c, d] in &rim {
+                let onward = match (c.distance(b) < 1e-5, d.distance(b) < 1e-5) {
+                    (true, false) => d - b,
+                    (false, true) => c - b,
+                    _ => continue,
+                };
+                let back = onward.distance(a - b) < 1e-5;
+                if !back && onward.length() > 2e-3 && a.distance(b) > 2e-3 {
+                    sharpest = sharpest.max((b - a).angle_between(onward).to_degrees());
+                }
+            }
+        }
+    }
+    let bone = LimbBone {
+        joint: Vec3::new(-0.07, 0.0, 0.0),
+        along: Vec3::X,
+        length: 0.3,
+    };
+    let layers = [limb_edges(&mesh, &still, &limb, None)];
+    let clear = plane_through_limb(plane, bone, &layers);
+    let flat = cut(clear);
+    let bent = [&flat.neg, &flat.pos]
+        .into_iter()
+        .flat_map(|half| rim_of(&half.positions, &half.indices))
+        .map(|[a, _]| clear.signed_distance(a).abs())
+        .fold(0.0, f32::max);
+    let moved = clear.point.distance(plane.point);
+    Probe {
+        name: "limb_cut",
+        expect: "an oblique cut of one arm next to the shoulder leaves the plane where the shoulder begins, runs on without a turn of more than 60 degrees, and its closed ends meet the open edges within 1 mm. The plane that goes through the arm alone lies at most 12 cm away, and its ends are flat within 1 mm",
+        measured: format!(
+            "straddled={}, open edges {edges}, farthest from the plane {off_plane:.4} m, widest gap {widest_gap:.5} m, sharpest turn {sharpest:.0} degrees. The plane through the arm alone moved {moved:.3} m, and its ends leave it by {bent:.5} m",
+            out.straddled
+        ),
+        pass: out.straddled
+            && edges > 40
+            && off_plane > 0.01
+            && widest_gap < 1e-3
+            && sharpest < 60.0
+            && flat.straddled
+            && moved < 0.121
+            && bent < 1.1e-3,
+    }
+}
+
+/// A cut of a limb in heavy armor. The cloth of its sleeve is open below the
+/// plates, and the plates dip into the cloth. No part of the armor is a closed
+/// body, but the armor has to get one closed end over the whole limb. `all`
+/// does not hold this probe. `kjk sim probes "dressed bodies"` runs it.
+pub fn armor_cut() -> Probe {
+    use crate::slice::{MeshData, SliceArgs, SlicePlane, slice_mesh};
+
+    const RADIUS: f32 = 0.06;
+    const LENGTH: f32 = 0.3;
+    let mut mesh = MeshData::default();
+    // A bent sheet from one angle to another. `dip` says how far its two long
+    // edges lie below its middle.
+    let mut sheet = |(from, to): (f32, f32), radius: f32, dip: f32| {
+        let around = ((to - from) / 7.0).ceil() as usize;
+        let along = 30;
+        let first = mesh.positions.len();
+        for ring in 0..=along {
+            for spoke in 0..=around {
+                let share = spoke as f32 / around as f32;
+                let turn = (from + (to - from) * share).to_radians();
+                let radius = radius - dip * (2.0 * share - 1.0).powi(2);
+                let x = LENGTH * (ring as f32 / along as f32 - 0.5);
+                (mesh.positions).push([x, radius * turn.cos(), radius * turn.sin()]);
+                mesh.normals.push([0.0, turn.cos(), turn.sin()]);
+                mesh.uvs.push([x, share]);
+                mesh.joints.push([0; 4]);
+                mesh.weights.push([1.0, 0.0, 0.0, 0.0]);
+            }
+        }
+        let at = |ring: usize, spoke: usize| (first + ring * (around + 1) + spoke) as u32;
+        for ring in 0..along {
+            for spoke in 0..around {
+                let [a, b] = [at(ring, spoke), at(ring, spoke + 1)];
+                let [c, d] = [at(ring + 1, spoke), at(ring + 1, spoke + 1)];
+                mesh.indices.extend([a, b, d, a, d, c]);
+            }
+        }
+    };
+    for (cloth, plate) in [
+        ((35.0, 105.0), (-50.0, 48.0)),
+        ((150.0, 230.0), (92.0, 166.0)),
+        ((262.0, 328.0), (214.0, 280.0)),
+    ] {
+        sheet(cloth, RADIUS, 0.0);
+        sheet(plate, RADIUS + 0.007, 0.012);
+    }
+    let still = [glam::Mat4::IDENTITY];
+    let mut shares = Vec::new();
+    for step in 0..60 {
+        let tilt = (step % 6) as f32 * 7.0;
+        let (turn, tilt) = ((step as f32 * 37.0).to_radians(), tilt.to_radians());
+        let normal = Vec3::new(tilt.cos(), tilt.sin() * turn.cos(), tilt.sin() * turn.sin());
+        let out = slice_mesh(
+            &mesh,
+            &SliceArgs {
+                plane: SlicePlane::new(Vec3::new(step as f32 * 5e-4, 0.0, 0.0), normal),
+                skin_matrices: &still,
+                slot_side: &|_| None,
+                slot_positions: &[Vec3::ZERO],
+                slot_neg_island: &[1],
+                slot_pos_island: &[1],
+                fallback_slot: (0, 0),
+                open_sheet: false,
+                open_verts: None,
+                allow_pos_slots: None,
+                cut_seed: 0.4,
+                collar_width: 0.0,
+            },
+        );
+        let limb = std::f32::consts::PI * RADIUS * RADIUS / tilt.cos();
+        shares.extend([&out.neg_cap, &out.pos_cap].map(|cap| cap.area / limb));
+    }
+    let least = shares.iter().copied().fold(f32::INFINITY, f32::min);
+    let most = shares.iter().copied().fold(0.0, f32::max);
+    let gaps = shares.iter().filter(|share| **share < 0.9).count();
+    Probe {
+        name: "armor_cut",
+        expect: "each of 60 planes through a limb in armor of six open sheets gives both halves an end that is 0.9 to 1.3 times as large as the cross-section of the limb",
+        measured: format!(
+            "the ends are {least:.2} to {most:.2} times as large, and {gaps} of {} are too small",
+            shares.len()
+        ),
+        pass: least > 0.9 && most < 1.3,
+    }
+}
+
+/// A cut through the hem of a trouser leg. The hem is folded in, and its inner
+/// edge lies before the plane on one side of the leg and behind it on the other
+/// side. The end has to cover the whole leg. `all` does not hold this probe.
+/// `kjk sim probes "dressed bodies"` runs it.
+pub fn hem_cut() -> Probe {
+    use crate::slice::{MeshData, SliceArgs, SlicePlane, slice_garment};
+
+    const AROUND: usize = 24;
+    const ALONG: usize = 30;
+    const RADIUS: f32 = 0.06;
+    let mut mesh = MeshData::default();
+    // From the knee down the outer side, around the hem, and up the inner side.
+    for ring in 0..=2 * ALONG {
+        for spoke in 0..AROUND {
+            let turn = spoke as f32 / AROUND as f32 * std::f32::consts::TAU;
+            let is_inner = ring > ALONG;
+            let (x, radius) = if is_inner {
+                let up = (ring - ALONG) as f32 / ALONG as f32;
+                (0.03 - up * (0.03 + 0.02 * turn.cos()), RADIUS - 0.004)
+            } else {
+                (0.03 - 0.2 * (1.0 - ring as f32 / ALONG as f32), RADIUS)
+            };
+            let way = if is_inner { -1.0 } else { 1.0 };
+            (mesh.positions).push([x, radius * turn.cos(), radius * turn.sin()]);
+            (mesh.normals).push([0.0, way * turn.cos(), way * turn.sin()]);
+            mesh.uvs.push([x, turn]);
+            mesh.joints.push([0; 4]);
+            mesh.weights.push([1.0, 0.0, 0.0, 0.0]);
+        }
+    }
+    let at = |ring: usize, spoke: usize| (ring * AROUND + spoke % AROUND) as u32;
+    for ring in 0..2 * ALONG {
+        for spoke in 0..AROUND {
+            let [a, b] = [at(ring, spoke), at(ring, spoke + 1)];
+            let [c, d] = [at(ring + 1, spoke), at(ring + 1, spoke + 1)];
+            mesh.indices.extend([a, b, d, a, d, c]);
+        }
+    }
+    let still = [glam::Mat4::IDENTITY];
+    let mut shares = Vec::new();
+    for step in 0..40 {
+        // From above the whole hem to 5 mm before its lowest edge.
+        let place = Vec3::new(-0.03 + step as f32 * 1.4e-3, 0.0, 0.0);
+        let out = slice_garment(
+            &mesh,
+            &SliceArgs {
+                plane: SlicePlane::new(place, Vec3::X),
+                skin_matrices: &still,
+                slot_side: &|_| None,
+                slot_positions: &[Vec3::ZERO],
+                slot_neg_island: &[1],
+                slot_pos_island: &[1],
+                fallback_slot: (0, 0),
+                open_sheet: false,
+                open_verts: None,
+                allow_pos_slots: None,
+                cut_seed: 0.4,
+                collar_width: 0.0,
+            },
+        );
+        let leg = std::f32::consts::PI * RADIUS * RADIUS;
+        shares.extend([&out.neg_cap, &out.pos_cap].map(|cap| cap.area / leg));
+    }
+    let least = shares.iter().copied().fold(f32::INFINITY, f32::min);
+    let most = shares.iter().copied().fold(0.0, f32::max);
+    Probe {
+        name: "hem_cut",
+        expect: "each of 40 planes through and above a folded hem gives both halves an end that is 0.95 to 1.01 times as large as the cross-section of the leg",
+        measured: format!("the ends are {least:.2} to {most:.2} times as large"),
+        pass: least > 0.95 && most < 1.01,
+    }
+}
+
 /// Diagonal torso bisection on a humanoid ragdoll: splits straddling parts,
 /// keeps both halves articulated, reports `separated_pelvis_from_chest`,
 /// separates islands cleanly, and sleeps within 8 s without exploding.

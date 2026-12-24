@@ -55,7 +55,7 @@
 //! Each loader keeps the solvers it made once per model name
 //! (`Wearables`), beside the models it read.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
@@ -65,12 +65,14 @@ use asset_odyssey::model::ModelIr;
 use bevy::prelude::*;
 use bevy::tasks::ComputeTaskPool;
 use console::{DumpDue, DumpFacts};
-use loose::{Cloth, Frame, Puff, Tress};
-pub(crate) use loose_wear::model::{Model, Skirt};
+use loose::drape::Prop;
+use loose::{Frame, Puff, Tress};
+pub(crate) use loose_wear::model::Model;
 use loose_wear::model::{Trace, traced, tune};
 pub(crate) use loose_wear::wearing::{FULL_RATE, Wearing};
 use vfs::resolver::Resolver;
 
+use self::sewn::Sewn;
 use crate::blasts::Blasts;
 use crate::loose_view::Loose;
 use crate::scene::DrawnBlades;
@@ -80,6 +82,7 @@ mod comb;
 mod drape;
 #[cfg(feature = "probes")]
 pub mod probes;
+mod sewn;
 pub use drape::Draping;
 
 pub(crate) fn wanted() -> bool {
@@ -143,6 +146,12 @@ pub enum Tier {
 /// about 4 degrees a frame, which reads as the robe settling, not as a
 /// jump.
 const BLEND_SECONDS: f32 = 0.25;
+
+/// How long remade cloth goes along with a body that has just appeared (ms of
+/// game time). The game sets a character down, turns it to where it has to
+/// look and turns its twisted trunk back. A turn of 90 degrees takes 125 ms
+/// and would throw a cape far to the side in the first pictures.
+const GOES_ALONG_MS: f64 = 250.0;
 
 /// At Medium, a body this close to the camera (metres) is stepped at the
 /// full rate. At the game's view angle of 55 degrees, a body of 1.8 m is
@@ -287,6 +296,20 @@ pub(crate) struct Seen {
     pub(crate) sees: Option<bevy::camera::primitives::Frustum>,
 }
 
+impl Seen {
+    /// Whether the camera saw a body that stands at `at` (game space), with
+    /// `margin` metres more around the body.
+    fn shows(&self, at: Vec3, margin: f32) -> bool {
+        self.sees.is_none_or(|sees| {
+            let sphere = bevy::camera::primitives::Sphere {
+                center: (crate::scene::game_to_bevy() * (at + Vec3::Z)).into(),
+                radius: IN_VIEW_RADIUS + margin,
+            };
+            sees.intersects_sphere(&sphere, true)
+        })
+    }
+}
+
 /// The tier of a body at `level`, standing at `at` (game space, metres).
 /// `was` is its tier last frame, and `seen` the camera.
 fn tier(level: ClothPhysics, (player, at): (bool, Vec3), seen: Option<&Seen>, was: Tier) -> Tier {
@@ -300,13 +323,7 @@ fn tier(level: ClothPhysics, (player, at): (bool, Vec3), seen: Option<&Seen>, wa
                 return Tier::Full;
             };
             let kept = |tier: Tier| if was <= tier { TIER_MARGIN } else { 0.0 };
-            let in_view = seen.sees.is_none_or(|sees| {
-                let sphere = bevy::camera::primitives::Sphere {
-                    center: (crate::scene::game_to_bevy() * (at + Vec3::Z)).into(),
-                    radius: IN_VIEW_RADIUS + kept(Tier::Reduced),
-                };
-                sees.intersects_sphere(&sphere, true)
-            });
+            let in_view = seen.shows(at, kept(Tier::Reduced));
             let distance = at.distance(seen.eye);
             if !in_view {
                 Tier::Animated
@@ -450,6 +467,9 @@ pub(crate) struct Worn {
     /// character's blast is timed by this one, so that it leaves the caster
     /// as the cast is drawn.
     pub(crate) shared_ms: f64,
+    /// The weapons that the loose cloth of a remade outfit keeps off
+    /// (`weapons::Wielded::weapon_capsules`).
+    pub(crate) weapons: Vec<(Entity, [Vec3; 2], f32)>,
     /// The height of the floor last found under the body (metres).
     pub(crate) floor: Option<f32>,
     /// Whether the body is a player's own character.
@@ -465,6 +485,8 @@ struct State {
     wearer: Wearer,
     wearing: Wearing,
     last: Option<(u64, f64)>,
+    /// The game time of the body's first step (ms).
+    first: Option<f64>,
     /// How much the solver's turns weigh against the clips', from 0 to 1.
     weight: f32,
     tier: Tier,
@@ -568,6 +590,7 @@ impl State {
             wearing: Wearing::new(&wearer.model),
             wearer: wearer.clone(),
             last: None,
+            first: None,
             weight: 0.0,
             tier: Tier::Animated,
             posed: None,
@@ -642,6 +665,20 @@ impl State {
             &mut self.puffs,
         );
         self.wearing.set_puffs(&self.puffs);
+        if self.wearer.model.garments.is_some() {
+            let nodes = &self.wearer.nodes;
+            let props: Vec<Prop> = (worn.weapons.iter())
+                .filter_map(|&(node, ends, radius)| {
+                    let node = nodes.iter().position(|own| *own == node)?;
+                    Some(Prop { node, ends, radius })
+                })
+                .collect();
+            self.wearing.set_props(&props);
+        }
+        self.wearing.set_weight(self.weight);
+        if worn.ms - *self.first.get_or_insert(worn.ms) <= GOES_ALONG_MS {
+            self.wearing.go_along();
+        }
         self.wearing
             .step(seconds, ground, &self.wearer.nodes, |node| {
                 let t = transforms.get(node).ok()?;
@@ -774,6 +811,9 @@ pub struct Solving {
     /// waist dismemberment can build `open_verts` from the model's skirt mask
     /// even when no live GPU drape is active.
     skirt_wearers: HashMap<Entity, Wearer>,
+    /// The bodies in view whose remade clothes the bones alone carried in the
+    /// last frame, because no solver stepped them (`Tier::Animated`).
+    stiff: HashSet<Entity>,
     frame: u64,
     totals: Totals,
     /// The character whose posed time timed the blades' moves last frame
@@ -822,22 +862,18 @@ impl Solving {
         vertex_count: usize,
     ) -> Option<Vec<bool>> {
         let wearer = self.skirt_wearers.get(&body_root)?;
-        let skirt = wearer.model.sheet()?;
-        for (sheet, &(node, count)) in skirt.sheets.iter().enumerate() {
-            if count == vertex_count && wearer.nodes.get(node).copied() == Some(mesh_parent) {
-                let drawn = skirt.pattern.drawn_of(sheet);
-                if !drawn.is_empty() {
-                    let mut mask = vec![false; vertex_count];
-                    for &v in drawn {
-                        if let Some(slot) = mask.get_mut(v as usize) {
-                            *slot = true;
-                        }
-                    }
-                    return Some(mask);
-                }
+        let sheet = sewn::sheets(&wearer.model).find(|sheet| {
+            sheet.count == vertex_count
+                && wearer.nodes.get(sheet.node).copied() == Some(mesh_parent)
+                && !sheet.points.is_empty()
+        })?;
+        let mut mask = vec![false; vertex_count];
+        for &v in sheet.points {
+            if let Some(slot) = mask.get_mut(v as usize) {
+                *slot = true;
             }
         }
-        None
+        Some(mask)
     }
 
     pub fn freeze_severed(&mut self, root: Entity) {
@@ -845,16 +881,14 @@ impl Solving {
         self.worn.retain(|w| w.root != root);
     }
 
-    /// Each body with a cloth sheet that the solvers keep: its root, its
-    /// skirt, its node entities, its cloth, whether the solvers stepped it
-    /// this frame, and whether it moved without going back to its target
-    /// pose.
-    fn sheets(&self) -> impl Iterator<Item = (Entity, &Skirt, &[Entity], &Cloth, (bool, bool))> {
+    /// Each body with cloth that the solvers keep: its root, its cloth, its
+    /// node entities, whether the solvers stepped it this frame, and whether
+    /// it moved without going back to its target pose.
+    fn sheets(&self) -> impl Iterator<Item = (Entity, Sewn<'_>, &[Entity], (bool, bool))> {
         self.states.iter().filter_map(|(&root, state)| {
-            let skirt = state.wearer.model.sheet()?;
-            let cloth = state.wearing.cloth.as_ref()?;
+            let sewn = Sewn::of(&state.wearer.model, &state.wearing)?;
             let flags = (state.stepped, state.moved);
-            Some((root, skirt, &*state.wearer.nodes, cloth, flags))
+            Some((root, sewn, &*state.wearer.nodes, flags))
         })
     }
 
@@ -877,12 +911,12 @@ impl Solving {
         Some((state.wearer.model.hair.as_ref()?, &*state.wearer.nodes))
     }
 
-    /// The skirt and the node entities of body `root`, when it has a cloth
-    /// sheet that the solvers keep.
-    fn sheet_of(&self, root: Entity) -> Option<(&Skirt, &[Entity])> {
+    /// The cloth and the node entities of body `root`, when it has cloth that
+    /// the solvers keep.
+    fn sheet_of(&self, root: Entity) -> Option<(Sewn<'_>, &[Entity])> {
         let state = self.states.get(&root)?;
-        state.wearing.cloth.as_ref()?;
-        Some((state.wearer.model.sheet()?, &*state.wearer.nodes))
+        let sewn = Sewn::of(&state.wearer.model, &state.wearing)?;
+        Some((sewn, &*state.wearer.nodes))
     }
 }
 
@@ -976,11 +1010,12 @@ pub(crate) fn solve(
     }
     let states = &mut solving.states;
     let skirt_wearers = &mut solving.skirt_wearers;
+    let stiff = &mut solving.stiff;
     states.retain(|&root, _| transforms.contains(root));
     skirt_wearers.retain(|&root, _| transforms.contains(root));
     let mut candidates: Vec<(usize, CrowdCandidate)> = Vec::with_capacity(worn.len());
     for (wi, one) in worn.iter().enumerate() {
-        if one.wearer.model.sheet().is_some() {
+        if one.wearer.model.sheet().is_some() || one.wearer.model.garments.is_some() {
             skirt_wearers.insert(one.root, one.wearer.clone());
         }
         let Ok(placed) = transforms.get(one.root) else {
@@ -1023,6 +1058,25 @@ pub(crate) fn solve(
             || !Arc::ptr_eq(&state.wearer.nodes, &one.wearer.nodes)
         {
             *state = State::new(&one.wearer);
+        }
+        // The clips pose a KOTOR robe as if it hung, so it can blend from
+        // them. Remade clothes have only the shape that they were sewn in, and
+        // nobody may see that shape fall down when a body appears.
+        let remade = one.wearer.model.garments.is_some();
+        let starts = state.tier == Tier::Animated && tier != Tier::Animated;
+        if remade && starts && (cut || !stiff.contains(&one.root)) {
+            state.weight = 1.0;
+        }
+    }
+    stiff.clear();
+    for ((wi, _), cand) in candidates.iter().zip(flat.iter()) {
+        let one = &worn[*wi];
+        let shown = || {
+            let at = transforms.get(one.root).map(|placed| placed.translation);
+            (seen.as_ref()).is_none_or(|seen| at.is_ok_and(|at| seen.shows(at, 0.0)))
+        };
+        if cand.tier == Tier::Animated && one.wearer.model.garments.is_some() && shown() {
+            stiff.insert(one.root);
         }
     }
     for state in states.values_mut() {

@@ -35,6 +35,7 @@ ui.workspace = true
 perf_job.workspace = true
 fmt_ja.workspace = true
 asset_odyssey.workspace = true
+character_gen.workspace = true
 asset_ja.workspace = true
 map_build.workspace = true
 blake3.workspace = true

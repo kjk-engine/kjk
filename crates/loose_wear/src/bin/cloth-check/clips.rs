@@ -1,0 +1,210 @@
+//! The clips of KOTOR and of Jedi Academy on a body, as Studio plays them.
+
+use asset_ja::rig::{MoveStyle, Options, retarget_with};
+use asset_odyssey::anim::{AnimationIr, sample_orientation};
+use asset_odyssey::model::ModelIr;
+use fmt_ja::animation_cfg::{AnimationConfig, Sequence};
+use fmt_ja::ghoul2::{Gla, Glm};
+use glam::{Quat, Vec3};
+use loose::Frame;
+use loose_wear::load::Models;
+use vfs::Game;
+
+/// The body whose skeleton the clips of Jedi Academy are for.
+const KYLE: &str = "models/players/kyle/model.glm";
+
+/// A clip on the body.
+pub struct Clip {
+    pub name: String,
+    pub ir: AnimationIr,
+    bound: Vec<Option<usize>>,
+    scale: f32,
+    /// How fast the character walks through the world meanwhile, in metres
+    /// per second.
+    pub speed: f32,
+    /// How often the clip is played one after the other.
+    pub times: u32,
+}
+
+impl Clip {
+    fn new(name: &str, ir: AnimationIr, body: &ModelIr) -> Clip {
+        let (speed, times) = match name {
+            "walk" => (1.75, 3),
+            "run" => (5.4, 4),
+            _ => (0.0, 1),
+        };
+        Clip {
+            name: name.into(),
+            bound: ir.bind(body),
+            scale: body.animation_scale,
+            ir,
+            speed,
+            times,
+        }
+    }
+
+    /// The time that the clip plays, in seconds.
+    pub fn length(&self) -> f32 {
+        self.ir.length * self.times as f32
+    }
+
+    /// The place of the model at `time`.
+    pub fn place(&self, time: f32) -> Frame {
+        Frame::new(
+            Vec3::Y * (self.speed * time.min(self.length())),
+            Quat::IDENTITY,
+        )
+    }
+
+    /// The pose at `time`, each node in its parent's space. After its end,
+    /// the last pose stays.
+    pub fn pose(&self, body: &ModelIr, time: f32) -> Vec<Frame> {
+        let at = if time >= self.length() {
+            self.ir.length
+        } else {
+            time % self.ir.length.max(1e-3)
+        };
+        (body.nodes.iter().zip(&self.bound))
+            .map(|(node, track)| {
+                let (place, turn) =
+                    self.ir
+                        .local(*track, (node.translation, node.rotation), self.scale, at);
+                Frame::new(place.into(), Quat::from_array(turn).normalize())
+            })
+            .collect()
+    }
+}
+
+/// Reads the clips `names` for the body. `ja:` before a name means Jedi
+/// Academy.
+pub fn load(body: &ModelIr, names: &[String], game: Game) -> Result<Vec<Clip>, String> {
+    let discovery = vfs::discover(|name| std::env::var(name).ok());
+    let mut models = Models::open(&discovery, game)?;
+    let kotor = models.chain_clips(body)?;
+    let find = |name: &str| {
+        kotor
+            .iter()
+            .find(|clip| clip.name.eq_ignore_ascii_case(name))
+    };
+    let mut academy = None;
+    let mut out = Vec::new();
+    for name in names {
+        let ir = match name.strip_prefix("ja:") {
+            None => find(name)
+                .cloned()
+                .ok_or_else(|| format!("there is no clip {name}"))?,
+            Some(sequence) => {
+                if academy.is_none() {
+                    academy = Some(Academy::open(&discovery)?);
+                }
+                let academy = academy.as_ref().ok_or("no Jedi Academy")?;
+                academy.clip(body, sequence, &find)?
+            }
+        };
+        out.push(Clip::new(name, ir, body));
+    }
+    Ok(out)
+}
+
+struct Academy {
+    gla: Gla,
+    cfg: AnimationConfig,
+    sole: f32,
+}
+
+impl Academy {
+    fn open(discovery: &vfs::Discovery) -> Result<Academy, String> {
+        let install = discovery
+            .get(Game::JediAcademy)
+            .ok_or("Jedi Academy was not found")?;
+        let index = vfs::DirIndex::of_install(install).map_err(|why| why.to_string())?;
+        let stack = vfs::ja::JaStack::open(&index);
+        let all = stack.base();
+        let read = |name: &str| {
+            let name = fmt_ja::game_path(name);
+            let found = all
+                .get(name.as_str())
+                .ok_or_else(|| format!("{name}: not found"))?;
+            stack.read(&name, found.source)
+        };
+        let glm = Glm::parse(&read(KYLE)?).map_err(|why| format!("{KYLE}: {why:?}"))?;
+        let path = format!("{}.gla", fmt_ja::game_path(&glm.animation));
+        let gla = Gla::parse(&read(&path)?).map_err(|why| format!("{path}: {why:?}"))?;
+        let folder = path.rsplit_once('/').map_or("", |x| x.0);
+        let cfg = AnimationConfig::parse(&read(&format!("{folder}/animation.cfg"))?);
+        let low = (glm.lods.first().into_iter().flatten())
+            .flat_map(|surface| surface.positions.iter().map(|p| p[2]))
+            .fold(f32::MAX, f32::min);
+        Ok(Academy {
+            gla,
+            cfg,
+            sole: if low == f32::MAX {
+                0.0
+            } else {
+                low * asset_ja::UNIT
+            },
+        })
+    }
+
+    fn sequence(&self, name: &str) -> Result<&Sequence, String> {
+        (self
+            .cfg
+            .sequences
+            .iter()
+            .find(|s| s.name.eq_ignore_ascii_case(name)))
+        .ok_or_else(|| format!("there is no sequence {name}"))
+    }
+
+    /// The clip `name` on the body, as `kjk_studio::anim_catalog` makes it.
+    fn clip<'a>(
+        &self,
+        body: &ModelIr,
+        name: &str,
+        kotor: &dyn Fn(&str) -> Option<&'a AnimationIr>,
+    ) -> Result<AnimationIr, String> {
+        // Studio plays this cut with the moves before and after it.
+        let parts: &[&str] = match name {
+            "BOTH_A3_T__B_" => &["BOTH_S3_S1_T_", "BOTH_A3_T__B_", "BOTH_R3_B__S1"],
+            _ => &[name],
+        };
+        let mut moves = Vec::new();
+        for (at, part) in parts.iter().enumerate() {
+            let blend = match at {
+                0 => 0.0,
+                _ => asset_ja::blend_ms(Some(parts[at - 1]), part, false),
+            };
+            moves.push((self.sequence(part)?, blend));
+        }
+        let (cues, length) = asset_ja::chain(&self.gla, &moves).ok_or("frames past the end")?;
+        let baked = asset_ja::g2::bake(&self.gla, &cues, length.max(40.0), 10.0, name);
+        let stance = match name {
+            "BOTH_BUTTERFLY_LEFT" => "g4r1",
+            n if n.contains("KICK") || n.contains("FORCE") => "pause1",
+            _ => "g2r1",
+        };
+        let finger = |node: &str| {
+            let node = node.to_ascii_lowercase();
+            node.ends_with("_g") && (node.contains("fngr") || node.contains("thumb"))
+        };
+        let hold = (kotor(stance).iter().flat_map(|clip| &clip.tracks))
+            .filter(|track| finger(&track.node))
+            .filter_map(|track| {
+                Some((
+                    track.node.clone(),
+                    sample_orientation(&track.orientations, 0.0)?,
+                ))
+            })
+            .collect();
+        Ok(retarget_with(
+            body,
+            &self.gla,
+            &baked,
+            &Options {
+                hold,
+                ja_sole: self.sole,
+                style: MoveStyle::Auto,
+                ..Options::default()
+            },
+        ))
+    }
+}

@@ -372,6 +372,11 @@ impl World {
         }
     }
 
+    /// Whether an earlier call of `add_faces` took in faces under `key`.
+    pub fn has_faces(&self, key: u32) -> bool {
+        self.faces.contains(&key)
+    }
+
     /// Takes in the level's faces (world space), each with a key (its
     /// brush): faces under a key taken in by an earlier call are skipped.
     /// One fixed mesh of them.

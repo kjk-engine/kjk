@@ -435,6 +435,8 @@ pub(crate) fn register_systems(app: &mut App) {
                 crate::mpfb::tick_soft_body_physics,
                 crate::creator::hold_equipment
                     .run_if(resource_exists::<crate::character::CharacterState>),
+                crate::creator::move_cloth,
+                crate::creator::draw_guide,
                 crate::creator::check_clothes,
                 crate::character::sync_character_lookdev,
                 crate::character::sync_debug_gizmo_config,

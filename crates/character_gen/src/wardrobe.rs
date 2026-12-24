@@ -14,6 +14,8 @@ use std::path::Path;
 use glam::{Mat3, Mat4, Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 
+use crate::cloth::{Guide, GuideHead, guides};
+
 const MAGIC: &[u8; 8] = b"KJKGEAR1";
 
 /// The version of the files that this module reads.
@@ -31,25 +33,44 @@ const NOWHERE: u32 = u32::MAX;
 
 /// Where an array lies in the file, counted from the end of the text block.
 #[derive(Debug, Clone, Deserialize)]
-struct ArrayAt {
+pub(crate) struct ArrayAt {
     at: usize,
     #[serde(rename = "type")]
     kind: String,
-    shape: Vec<usize>,
+    pub(crate) shape: Vec<usize>,
 }
 
 impl ArrayAt {
-    fn read(&self, data: &[u8]) -> Result<Vec<u32>, String> {
-        if self.kind != "u4" {
-            return Err(format!("it has numbers of the unknown type {}", self.kind));
+    /// The bytes of the array, which must hold numbers of the type `kind`.
+    fn numbers<'a>(&self, data: &'a [u8], kind: &str) -> Result<&'a [[u8; 4]], String> {
+        if self.kind != kind {
+            return Err(match self.kind.as_str() {
+                "u4" | "f4" => format!("it has numbers of the type {} for {kind}", self.kind),
+                other => format!("it has numbers of the unknown type {other}"),
+            });
         }
-        let count: usize = self.shape.iter().product();
-        let bytes = (count.checked_mul(4))
+        let bytes = (self.shape.iter())
+            .try_fold(4usize, |size, side| size.checked_mul(*side))
             .and_then(|size| data.get(self.at..self.at.checked_add(size)?))
             .ok_or("it is cut short")?;
-        Ok((bytes.as_chunks::<4>().0.iter())
-            .map(|b| u32::from_le_bytes(*b))
-            .collect())
+        Ok(bytes.as_chunks::<4>().0)
+    }
+
+    /// The whole numbers of an array of the type `u4`.
+    pub(crate) fn read(&self, data: &[u8]) -> Result<Vec<u32>, String> {
+        let bytes = self.numbers(data, "u4")?;
+        Ok(bytes.iter().map(|b| u32::from_le_bytes(*b)).collect())
+    }
+
+    /// The numbers of an array of the type `f4`. All of them are finite.
+    pub(crate) fn floats(&self, data: &[u8]) -> Result<Vec<f32>, String> {
+        let bytes = self.numbers(data, "f4")?;
+        let out: Vec<f32> = bytes.iter().map(|b| f32::from_le_bytes(*b)).collect();
+        if out.iter().all(|x| x.is_finite()) {
+            Ok(out)
+        } else {
+            Err("it has a number that is not finite".into())
+        }
     }
 }
 
@@ -392,7 +413,22 @@ struct OutfitHead {
     author: String,
     #[serde(default)]
     licence: String,
+    #[serde(default)]
+    looks: Vec<Look>,
+    #[serde(default)]
+    cloth: Vec<GuideHead>,
     levels: Vec<Vec<MapHead>>,
+}
+
+/// A set of textures for an outfit. All looks of an outfit share its model.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct Look {
+    pub name: String,
+    pub label: String,
+    /// For each texture that the outfit's model names, the texture that this
+    /// look has in its place.
+    pub textures: BTreeMap<String, String>,
 }
 
 /// The facts about an outfit that a list of clothes shows.
@@ -419,6 +455,9 @@ pub struct OutfitInfo {
     pub lift: BTreeMap<String, f32>,
     pub author: String,
     pub licence: String,
+    /// The first look is the usual one. An outfit without looks has the
+    /// textures of its model.
+    pub looks: Vec<Look>,
 }
 
 impl OutfitInfo {
@@ -440,7 +479,15 @@ impl OutfitInfo {
             lift: head.lift.clone(),
             author: head.author.clone(),
             licence: head.licence.clone(),
+            looks: head.looks.clone(),
         }
+    }
+
+    /// The look with this name, or the usual one when no look has it.
+    pub fn look(&self, name: &str) -> Option<&Look> {
+        (self.looks.iter())
+            .find(|look| look.name.eq_ignore_ascii_case(name))
+            .or(self.looks.first())
     }
 
     /// Reads only the facts of an outfit file. None when the file holds
@@ -495,6 +542,9 @@ pub struct OutfitFile {
     lower: BTreeMap<String, TriangleSet>,
     triangles: usize,
     pub levels: Vec<Vec<TriangleMap>>,
+    /// The guides of the parts that hang loose. Empty for clothes that only
+    /// follow the body.
+    pub cloth: Vec<Guide>,
 }
 
 impl OutfitFile {
@@ -517,6 +567,7 @@ impl OutfitFile {
                 })
                 .collect::<Result<_, String>>()?,
             triangles: own,
+            cloth: guides(&head.cloth, data)?,
             levels: levels(&head.levels, data, |surface| match surface {
                 Surface::Own => own,
                 Surface::Skin | Surface::Underwear => 0,

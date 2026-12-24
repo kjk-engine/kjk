@@ -93,6 +93,11 @@ pub struct CreatureLook {
     /// wears armour, for its dark side body texture (`align`).
     pub letter: char,
     pub armoured: bool,
+    /// The body that its row names for a character without armour
+    /// (`modela`), and the texture variation of the armour (`TextureVar`).
+    /// Together with `letter` they tell which remade outfit it wears.
+    pub plain_body: Option<String>,
+    pub variation: i64,
     /// Its template's alignment (`GoodEvil`), when it came from one.
     pub good_evil: Option<u8>,
     /// Its template's `Hologram` byte: it is drawn as a hologram (KOTOR 2's
@@ -1140,6 +1145,8 @@ fn resolve_row(
         head_texture: None,
         letter,
         armoured: item.is_some(),
+        plain_body: appearances.resref(row, "modela"),
+        variation: texture_variation,
         good_evil: None,
         hologram: false,
         headgear: None,

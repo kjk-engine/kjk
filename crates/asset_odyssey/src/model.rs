@@ -18,8 +18,22 @@ pub const IDENTITY: Matrix = [
     [0.0, 0.0, 0.0, 1.0],
 ];
 
+/// Ends the name of the file in the name of a model that was put together from
+/// several files while the program runs, such as a body in its clothes. What
+/// follows is a key for its parts: `p_bastilaba_lod1#5f0c91d2`. Two models
+/// with the same name are therefore always the same model.
+pub const MADE: char = '#';
+
+/// The name of the file that the model `name` was made from (`MADE`). A
+/// model that comes from one file has the name of that file.
+pub fn file_name(name: &str) -> &str {
+    name.split_once(MADE).map_or(name, |(file, _)| file)
+}
+
 #[derive(Debug, Clone)]
 pub struct ModelIr {
+    /// The name of its file. A model that was put together from several files
+    /// has a key behind it (`MADE`).
     pub name: String,
     pub supermodel: Option<String>,
     pub nodes: Vec<NodeIr>,

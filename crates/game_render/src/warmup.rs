@@ -353,6 +353,7 @@ fn kind_word(kind: SurfaceKind) -> &'static str {
         SurfaceKind::Eye => "+eye",
         SurfaceKind::WetLine => "+wet_line",
         SurfaceKind::Hair => "+hair",
+        SurfaceKind::Fine => "+fine",
     }
 }
 

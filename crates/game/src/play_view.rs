@@ -2763,6 +2763,7 @@ fn draw(
         let rig = cast::BodyRig::new(ir, &view.cast.rig, redress.hold)
             .walking(redress.gait)
             .with_acted(redress.acted)
+            .matching(redress.matched)
             .wearing(redress.loose)
             .with_head_arc_v(redress.head_arc_v)
             .holding_head(redress.head_rigid);
@@ -3532,6 +3533,12 @@ fn draw(
                 "frame_ms_mean": view.frames.iter().sum::<f32>() / frames,
                 "frame_ms_worst": view.frames.iter().copied().fold(0.0, f32::max),
                 "frames": view.frames.len(),
+                // Only for a dump: the time of each of these frames, the
+                // newest last.
+                "frame_ms": dump_due.0.then(|| {
+                    let tenths = |ms: &f32| (f64::from(*ms) * 10.0).round() / 10.0;
+                    view.frames.iter().map(tenths).collect::<Vec<_>>()
+                }),
                 // Only for a dump: one row per character.
                 "roster": dump_due.0.then(|| view.cast.roster(&view.history, ms, &view.level)),
             }),

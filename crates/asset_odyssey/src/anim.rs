@@ -146,20 +146,29 @@ impl AnimationIr {
     /// `p_kreiastunt` names its clips' root `p_kreiastunt01`, and Kreia
     /// gets up from the morgue's slab on them (`101kreia`).
     pub fn bind(&self, model: &ModelIr) -> Vec<Option<usize>> {
-        let mut bound = vec![None; model.nodes.len()];
-        let root = self
-            .root
-            .as_deref()
-            .filter(|root| model.node_index(root).is_some());
-        for (track, keys) in self.tracks.iter().enumerate() {
-            let Some(node) = model.node_index(&keys.node) else {
+        self.bind_by(&mut Names::of(model))
+    }
+
+    /// `bind` for the model that `names` was made of. A character binds more
+    /// than 300 clips to its body and to its head, so one table for all of
+    /// them saves most of the time.
+    pub fn bind_by(&self, names: &mut Names) -> Vec<Option<usize>> {
+        let nodes = &names.model.nodes;
+        let mut bound = vec![None; nodes.len()];
+        let root = (self.root.as_deref()).filter(|root| names.find(root).is_some());
+        let found: Vec<Option<usize>> = (self.tracks.iter().enumerate())
+            .map(|(at, keys)| names.find_near(at, &keys.node))
+            .collect();
+        let under = root.map(|root| names.under(root));
+        for (track, node) in found.iter().enumerate() {
+            let Some(node) = *node else {
                 continue;
             };
-            let under_root = root.is_none_or(|root| model.under(node, root));
-            if model.nodes[node].animated && under_root {
+            if nodes[node].animated && under.is_none_or(|under| under[node]) {
                 bound[node] = Some(track);
             }
         }
+        names.last = found;
         bound
     }
 
@@ -184,6 +193,76 @@ impl AnimationIr {
             .and_then(|track| sample_orientation(&track.orientations, at))
             .unwrap_or(rest_turn);
         (place, turn)
+    }
+}
+
+/// The nodes of a model by their names, for many clips in a row
+/// (`AnimationIr::bind_by`). It answers as `ModelIr::node_index` and
+/// `ModelIr::under` do.
+pub struct Names<'a> {
+    model: &'a ModelIr,
+    /// Every node by the sum of its name (`name_sum`), then by its number.
+    sums: Vec<(u64, usize)>,
+    /// The nodes of the last clip's tracks. The clips of one model mostly
+    /// list the same nodes in the same order.
+    last: Vec<Option<usize>>,
+    /// For each root that a clip asked for, whether a node is at or under it.
+    under: Vec<(String, Vec<bool>)>,
+}
+
+/// A sum of the letters of `name`, the same for capital and small letters.
+fn name_sum(name: &str) -> u64 {
+    name.bytes().fold(0xcbf2_9ce4_8422_2325, |sum, letter| {
+        (sum ^ u64::from(letter.to_ascii_lowercase())).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
+impl<'a> Names<'a> {
+    pub fn of(model: &'a ModelIr) -> Names<'a> {
+        let mut sums: Vec<(u64, usize)> = (model.nodes.iter().enumerate())
+            .map(|(index, node)| (name_sum(&node.name), index))
+            .collect();
+        sums.sort_unstable();
+        Names {
+            model,
+            sums,
+            last: Vec::new(),
+            under: Vec::new(),
+        }
+    }
+
+    fn is(&self, node: usize, name: &str) -> bool {
+        self.model.nodes[node].name.eq_ignore_ascii_case(name)
+    }
+
+    /// The first node named `name`.
+    fn find(&self, name: &str) -> Option<usize> {
+        let sum = name_sum(name);
+        let first = self.sums.partition_point(|&(own, _)| own < sum);
+        (self.sums[first..].iter())
+            .take_while(|&&(own, _)| own == sum)
+            .map(|&(_, node)| node)
+            .find(|&node| self.is(node, name))
+    }
+
+    /// `find`, which looks first at the node that track `at` of the last clip
+    /// had. That node was the first one of its name.
+    fn find_near(&self, at: usize, name: &str) -> Option<usize> {
+        let near = self.last.get(at).copied().flatten();
+        near.filter(|&node| self.is(node, name))
+            .or_else(|| self.find(name))
+    }
+
+    /// Whether each node is at or under a node named `root`.
+    fn under(&mut self, root: &str) -> &[bool] {
+        let known = self.under.iter().position(|(name, _)| name == root);
+        let at = known.unwrap_or_else(|| {
+            let nodes = 0..self.model.nodes.len();
+            let under = nodes.map(|node| self.model.under(node, root)).collect();
+            self.under.push((root.to_string(), under));
+            self.under.len() - 1
+        });
+        &self.under[at].1
     }
 }
 

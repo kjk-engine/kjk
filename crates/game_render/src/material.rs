@@ -535,6 +535,10 @@ impl Plugin for OdysseyMaterialPlugin {
             kjk_game::skin_micro::load_or_build_skin_micro_image(),
         );
         let _ = app.world_mut().resource_mut::<Assets<Image>>().insert(
+            &kjk_game::fine_surface::FINE_SURFACE,
+            kjk_game::fine_surface::load_or_build(),
+        );
+        let _ = app.world_mut().resource_mut::<Assets<Image>>().insert(
             &kjk_game::water_sdf::WATER_FOAM,
             kjk_game::water_sdf::load_or_build_cellular_foam_image(),
         );
@@ -927,6 +931,8 @@ pub struct MapsBound {
     wrinkles: Option<Handle<Image>>,
     #[storage(44, read_only)]
     face_wrinkles: Handle<ShaderBuffer>,
+    #[texture(45, dimension = "2d_array")]
+    fine: Handle<Image>,
 }
 
 /// What a material of an area whose look file sets its fog or its rain
@@ -1004,17 +1010,18 @@ fn extended(
 }
 
 /// `MapsBound`'s bindings, read by the fragment stage alone.
-fn maps_entries() -> [BindGroupLayoutEntry; 7] {
-    let texture = |binding| BindGroupLayoutEntry {
+fn maps_entries() -> [BindGroupLayoutEntry; 8] {
+    let picture = |binding, view_dimension| BindGroupLayoutEntry {
         binding,
         visibility: ShaderStages::FRAGMENT,
         ty: BindingType::Texture {
             sample_type: TextureSampleType::Float { filterable: true },
-            view_dimension: TextureViewDimension::D2,
+            view_dimension,
             multisampled: false,
         },
         count: None,
     };
+    let texture = |binding| picture(binding, TextureViewDimension::D2);
     [
         BindGroupLayoutEntry {
             binding: 32,
@@ -1041,6 +1048,7 @@ fn maps_entries() -> [BindGroupLayoutEntry; 7] {
             },
             count: None,
         },
+        picture(45, TextureViewDimension::D2Array),
     ]
 }
 
@@ -1208,6 +1216,7 @@ impl OdysseyMaterial {
             skin_detail: kjk_game::skin_micro::SKIN_MICRO,
             wrinkles: maps.wrinkles.clone(),
             face_wrinkles: kjk_game::face_rig::wrinkles::FACE_WRINKLES,
+            fine: kjk_game::fine_surface::FINE_SURFACE,
         })
     }
 
@@ -1871,7 +1880,8 @@ impl OdysseyMaterial {
     /// Marks this bare material as a procedural planar wound cross-section cap
     /// (`WOUND_CAP` in `odyssey.wesl`): `age_s` is elapsed seconds since cut
     /// (`< 0.0` for cold blade cuts), `kind` in `0=SaberFlesh, 1=SaberMetal,
-    /// 2=BladeFlesh, 3=BladeMetal`, `noise_lut` is the shared 256×256 dual-channel
+    /// 2=BladeFlesh, 3=BladeMetal, 4=SaberGarment, 5=BladeGarment`. A garment's
+    /// vertex alpha is 1 where it is metal and 0 where it is cloth. `noise_lut` is the shared 256×256 dual-channel
     /// 3D smooth noise LUT bound to `base_texture`.
     pub fn wound_cap(
         mut self,
@@ -3465,9 +3475,9 @@ pub struct OdysseyKey {
     /// Its tint is multiplied by its `ANIMATED` slot's colour
     /// (`OdysseyMaterial::slot_tint`, `SLOT_TINT`).
     slot_tint: bool,
-    /// What the surface is made of. An eye, the wet line and hair each have
-    /// a switch of their own (`SurfaceKind::def`), so no other surface holds
-    /// any of their code.
+    /// What the surface is made of. An eye, the wet line, hair and a garment
+    /// with a fine surface each have a switch of their own
+    /// (`SurfaceKind::def`), so no other surface holds any of their code.
     kind: SurfaceKind,
 }
 

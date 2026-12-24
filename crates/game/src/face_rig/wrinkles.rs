@@ -6,6 +6,8 @@
 //! bones that a clip moves. The skin shader reads these strengths
 //! (`odyssey_skin.wesl`).
 
+use std::sync::{Arc, Mutex, PoisonError, Weak};
+
 use asset_odyssey::face::{FaceFile, PARTS};
 use bevy::asset::uuid_handle;
 use bevy::prelude::*;
@@ -47,20 +49,50 @@ const MADE_BY: [&[(&str, f32)]; GROUPS / 2] = [
 ];
 
 /// How a head's controls and drivers make its wrinkles.
-#[derive(Default)]
 pub struct Wrinkles {
+    by: Arc<Causes>,
+    /// How deep each group is now, from 0 to 1.
+    pub now: [f32; GROUPS],
+}
+
+/// What makes the wrinkles of the heads with one face file.
+#[derive(Default)]
+struct Causes {
     /// The controls of each group, and how much of it each makes.
     controls: [Vec<(usize, f32)>; GROUPS],
     /// The numbers of the drivers that make each group, and how much of it
     /// one unit makes.
     drivers: [Vec<(usize, f32)>; GROUPS],
-    /// How deep each group is now, from 0 to 1.
-    pub now: [f32; GROUPS],
 }
 
-impl Wrinkles {
-    pub fn new(file: &FaceFile) -> Self {
-        let mut made = Wrinkles::default();
+/// The causes for each face file that something still uses. To find them takes
+/// 7 ms, so the thread that reads a head does it (`prepare`).
+static CAUSES: Mutex<Vec<(Weak<FaceFile>, Arc<Causes>)>> = Mutex::new(Vec::new());
+
+/// Finds what makes the wrinkles of a head with the face `file`, so that the
+/// frame that spawns it does not have to.
+pub fn prepare(file: &Arc<FaceFile>) {
+    causes(file);
+}
+
+fn causes(file: &Arc<FaceFile>) -> Arc<Causes> {
+    let known = || CAUSES.lock().unwrap_or_else(PoisonError::into_inner);
+    let own = Arc::downgrade(file);
+    let found = (known().iter())
+        .find(|(of, _)| of.ptr_eq(&own))
+        .map(|(_, causes)| causes.clone());
+    found.unwrap_or_else(|| {
+        let causes = Arc::new(Causes::new(file));
+        let mut known = known();
+        known.retain(|(of, _)| of.strong_count() > 0);
+        known.push((own, causes.clone()));
+        causes
+    })
+}
+
+impl Causes {
+    fn new(file: &FaceFile) -> Self {
+        let mut made = Causes::default();
         for (group, (controls, drivers)) in
             (made.controls.iter_mut().zip(&mut made.drivers)).enumerate()
         {
@@ -83,12 +115,21 @@ impl Wrinkles {
         }
         made
     }
+}
+
+impl Wrinkles {
+    pub fn new(file: &Arc<FaceFile>) -> Self {
+        Wrinkles {
+            by: causes(file),
+            now: [0.0; GROUPS],
+        }
+    }
 
     /// Finds how deep the wrinkles are for the controls' `weights` and the
     /// drivers' `state`.
     pub fn follow(&mut self, weights: &[f32], state: &[f32]) {
         for ((now, controls), drivers) in
-            (self.now.iter_mut().zip(&self.controls)).zip(&self.drivers)
+            (self.now.iter_mut().zip(&self.by.controls)).zip(&self.by.drivers)
         {
             let by_clip: f32 = (drivers.iter())
                 .map(|(number, share)| state[*number] * share)

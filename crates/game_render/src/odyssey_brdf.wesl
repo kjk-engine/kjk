@@ -1,11 +1,14 @@
 // The specular light: GGX and the clear coat of paint and rain. It is split out
 // of the main surface shader, `odyssey.wesl`, which imports it.
 
-import kjk::odyssey_bindings::{PBR_SPEC_CAP, PI, lights};
+import kjk::odyssey_bindings::{PBR_SPEC_CAP, PI, PROBE_SLOTS, lights, probe_list};
+@if(HAS_PBR_RM_TEX) import kjk::odyssey_probes::{probe_indirect_linear, probe_is_hybrid, probe_light};
+@if(HAS_PBR_RM_TEX) import kjk::tone::{decode_22};
 @if(HAS_PAINT_COAT) import kjk::odyssey_skin::{skin_dual_lobe_spec, skin_mask, skin_oil};
 @if(EYE_SURFACE) import kjk::odyssey_eye::{eye_spec};
 @if(WET_LINE) import kjk::odyssey_eye::{wet_spec};
 @if(HAIR_SURFACE) import kjk::odyssey_hair::{hair_spec};
+@if(FINE_SURFACE) import kjk::odyssey_fine::{cloth, cloth_spec};
 
 fn pbr_specular_scale() -> f32 {
     let raw = lights.visual_scales & 0xffffu;
@@ -26,6 +29,11 @@ fn ggx_spec(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, roughness: f32, f0: vec3<f
     return hair_spec(v, l);
 }
 @if(!EYE_SURFACE && !WET_LINE && !HAIR_SURFACE) {
+@if(FINE_SURFACE) {
+    if cloth.w > 0.995 {
+        return cloth_spec(n, v, l);
+    }
+}
     let ndotl = max(dot(n, l), 0.0);
     if ndotl <= 1e-4 {
         return vec3<f32>(0.0);
@@ -51,6 +59,11 @@ fn ggx_spec(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, roughness: f32, f0: vec3<f
     let omv2 = omv * omv;
     let fresnel = f0 + (vec3<f32>(1.0) - f0) * (omv2 * omv2 * omv);
     let spec = min((d * vis * ndotl) * fresnel, vec3<f32>(PBR_SPEC_CAP));
+@if(FINE_SURFACE) {
+    if cloth.w > 0.005 {
+        return spec * (1.0 - cloth.w) + cloth_spec(n, v, l);
+    }
+}
 @if(HAS_PAINT_COAT) {
     if skin_mask > 0.001 {
         let skin_s = skin_dual_lobe_spec(n, v, l, roughness, skin_oil.x, skin_oil.y);
@@ -97,5 +110,81 @@ fn coat_spec(spec: vec3<f32>, ndotv: f32, ndotl: f32, ndoth: f32, omh5: f32) -> 
     let cfres = COAT_F0 + (1.0 - COAT_F0) * omh5;
     let lobe = min(vec3<f32>((cd * cvis * ndotl) * cfres), vec3<f32>(PBR_SPEC_CAP));
     return spec * (1.0 - coat.x * coat_f) + lobe * (coat.x * coat.z);
+}
+}
+
+@if(HAS_PBR_RM_TEX) {
+// What bare metal mirrors.
+//
+// Metal has no matt colour of its own. All that it shows is mirrored light, so
+// it needs surroundings. An area's cube map is rarely there, so the light
+// around the surface stands for them: `here`, the light that a matt surface
+// takes at this place, turned to the way the metal looks (`metal_probe_turn`)
+// and given the light and dark of a room (`room_contrast`). In even light a
+// metal is then as bright as a matt surface of the same colour.
+
+// The share of a metal's light that comes from a cone as wide as a matt
+// surface's. The rougher the metal, the more of it.
+fn metal_matt_share(roughness: f32) -> f32 {
+    return mix(0.10, 0.62, smoothstep(0.12, 0.9, roughness));
+}
+
+// The way a metal of this roughness mirrors along. A rough one leans toward
+// its normal.
+fn metal_way(view_dir: vec3<f32>, n: vec3<f32>, roughness: f32) -> vec3<f32> {
+    return normalize(mix(reflect(-view_dir, n), n, roughness * roughness * 0.7));
+}
+
+// How much more light model `owner`'s probe holds toward `way` than toward its
+// normal `n`, linear, and at the level the surface is lit at: `kept` is the
+// ambient occlusion and `gain` the level of the bake.
+fn metal_probe_turn(owner: u32, way: vec3<f32>, n: vec3<f32>, kept: vec3<f32>, gain: f32) -> vec3<f32> {
+    if owner >= PROBE_SLOTS {
+        return vec3<f32>(0.0);
+    }
+    if gain > 1.0 && probe_is_hybrid(owner) {
+        return (probe_indirect_linear(owner, way) - probe_indirect_linear(owner, n)) * decode_22(kept);
+    }
+    let there = probe_light(owner, way);
+    if there.w < 0.5 {
+        return vec3<f32>(0.0);
+    }
+    return decode_22(there.rgb * kept * gain) - decode_22(probe_light(owner, n).rgb * kept * gain);
+}
+
+// The light and dark of a room, as a share of its mean light. The upper part
+// is bright, the walls at the height of the eyes are dark, and the floor gives
+// some light back. The side toward `lamp` is brighter than the others. A rough
+// metal blurs it all.
+fn room_contrast(way: vec3<f32>, lamp: vec2<f32>, roughness: f32) -> f32 {
+    let blur = 0.06 + 0.7 * roughness;
+    let above = smoothstep(0.24 - blur, 0.24 + blur, way.y);
+    let floor_part = smoothstep(0.0, 0.5 + blur, -way.y);
+    let level = max(length(way.xz), 1e-3);
+    let across = way.xz / level;
+    let toward = dot(across, lamp);
+    let beside = dot(across, vec2<f32>(-lamp.y, lamp.x));
+    let window = smoothstep(0.62 - blur, 0.80 + blur, toward) + 0.55 * smoothstep(0.70 - blur, 0.86 + blur, -0.45 * toward + 0.89 * beside);
+    let sides = window * level * level;
+    let sharp = 0.14 + 1.1 * above + 0.3 * floor_part + 1.55 * sides * (1.0 - 0.6 * above);
+    return mix(sharp, 1.0, smoothstep(0.4, 1.0, roughness));
+}
+
+// The light that metal mirrors, linear, before the share of it
+// (`metal_matt_share`). `turned` is `metal_probe_turn`.
+fn metal_mirror(here: vec3<f32>, turned: vec3<f32>, owner: u32, way: vec3<f32>, ndotv: f32, roughness: f32, f0: vec3<f32>) -> vec3<f32> {
+    var lamp = vec2<f32>(0.6, 0.8);
+    if owner < PROBE_SLOTS {
+        let light = probe_list.room_lights[owner];
+        let flat_len = length(light.xz);
+        if light.w > 0.0 && flat_len > 0.05 {
+            lamp = light.xz / flat_len;
+        }
+    }
+    let around = max(here + turned * mix(1.4, 0.6, roughness), here * 0.25);
+    let glance = 1.0 - ndotv;
+    let glance2 = glance * glance;
+    let edge = f0 + (max(vec3<f32>(1.0 - roughness), f0) - f0) * (glance2 * glance2 * glance);
+    return around * edge * room_contrast(way, lamp, roughness);
 }
 }

@@ -256,6 +256,7 @@ impl Bench {
             power: None,
             lay: [Transform::IDENTITY; 2],
             stow: None,
+            outline: std::sync::Arc::default(),
         }
     }
 

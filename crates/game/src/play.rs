@@ -226,6 +226,10 @@ pub fn bodies(body: &str, head: &str) -> Result<Vec<(String, String)>, String> {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Wear {
     pub body: String,
+    /// What it wears as the tables of the game name it, for a character with
+    /// a hero body (`remade`). The name of a body that `--body` gives tells
+    /// what it wears.
+    pub asked: Option<crate::remade::Asked>,
     pub head: String,
     /// The texture its head wears for its alignment (`creature::align`).
     pub head_texture: Option<String>,
@@ -261,6 +265,7 @@ fn wears(
             .map(|(body, head)| Wear {
                 body: body.clone(),
                 head: head.clone(),
+                asked: crate::remade::Asked::named(body),
                 head_texture: None,
                 texture: None,
                 headgear: None,
@@ -289,6 +294,7 @@ fn wears(
                 Wear {
                     body: body.into(),
                     head: head.into(),
+                    asked: crate::remade::Asked::named(body),
                     head_texture: None,
                     texture: None,
                     headgear: None,
@@ -1747,14 +1753,31 @@ pub(crate) fn dress(
     (at, area_envmap): ([f32; 3], Option<&str>),
 ) -> Result<Dressed, String> {
     let detail = crate::scene::character_detail();
-    let (body_name, body_opt) = viewer::load_lod_model(cache, resolver, &wear.body, detail)?;
-    let mut body = body_opt.ok_or_else(|| format!("{body_name}.mdl: not found"))?;
-    viewer::retexture(&mut body, wear.texture.as_deref());
+    // A hero body comes dressed in the outfit for its item, or in its underwear
+    // with the sliders of its person.
+    let asked = wear.asked.as_ref();
+    let remade = asked.and_then(|asked| crate::remade::dressed(resolver, asked));
+    let (body_name, body) = match &remade {
+        Some(made) => {
+            let ir = &made.levels[made.at(detail)].ir;
+            (ir.name.clone(), ir.clone())
+        }
+        None => {
+            let (name, body) = viewer::load_lod_model(cache, resolver, &wear.body, detail)?;
+            let mut body = body.ok_or_else(|| format!("{name}.mdl: not found"))?;
+            viewer::retexture(&mut body, wear.texture.as_deref());
+            (name, body)
+        }
+    };
     let (resolved_head_name, head) = match wear.head.eq_ignore_ascii_case("none") {
         true => (wear.head.clone(), None),
         false => {
-            let (head_name, head_opt) =
-                viewer::load_lod_model(cache, resolver, &wear.head, detail)?;
+            let shaped = (asked.filter(|_| remade.is_some()))
+                .and_then(|asked| crate::remade::head(resolver, asked, &wear.head, detail));
+            let (head_name, head_opt) = match shaped {
+                Some(ir) => (ir.name.clone(), Some(ir)),
+                None => viewer::load_lod_model(cache, resolver, &wear.head, detail)?,
+            };
             let mut head = head_opt.ok_or_else(|| format!("{head_name}.mdl: not found"))?;
             viewer::retexture_head(&mut head, wear.head_texture.as_deref());
             let hook_node = body
@@ -1780,7 +1803,7 @@ pub(crate) fn dress(
     }
     // What the engine plays on a player (`acting::clips`: a mine's disarm).
     let acted = viewer::scripted_clips(cache, resolver, (Game::Kotor1, false), &body)?;
-    let loose = crate::loose_parts::worn(
+    let loose = crate::remade::loose(
         (cache, made),
         resolver,
         (&body, Some(resolved_head_name.as_str())),

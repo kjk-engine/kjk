@@ -70,6 +70,11 @@ impl SpawnModels for ModelSpawning<'_> {
         self.assets.split().0
     }
 
+    fn stores(&mut self) -> (&mut Assets<Image>, &mut Assets<Mesh>) {
+        let (images, stores) = self.assets.split();
+        (images, stores.meshes)
+    }
+
     fn emitter_mesh(
         &mut self,
         commands: &mut Commands,
@@ -131,6 +136,7 @@ pub(crate) fn batch_spawner<'a>(
     };
     spawner.bakes = batch.bakes;
     spawner.unowned = batch.unowned;
+    spawner.arrived = batch.arrived;
     Box::new(BatchSpawner {
         spawner,
         stores,

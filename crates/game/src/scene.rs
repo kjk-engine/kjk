@@ -969,6 +969,17 @@ pub fn flipbook_images(
     Some((handles, fps))
 }
 
+/// The images of the large textures among `textures`. To make one is to copy
+/// its pixels, and the many textures of a hero character took up to 60 ms of
+/// the frame that shows it. The thread that loads the character calls this.
+pub fn images_ahead(textures: &BTreeMap<String, TextureIr>) -> BTreeMap<String, Image> {
+    const LARGE: u32 = 1024 * 1024;
+    (textures.iter())
+        .filter(|(_, texture)| texture.width * texture.height >= LARGE)
+        .map(|(name, texture)| (name.clone(), material_image(texture)))
+        .collect()
+}
+
 /// The image of one of a flip-book texture's frames, its levels `mips`.
 fn frame_image(texture: &TextureIr, mips: &[Vec<u8>]) -> Image {
     material_image(&TextureIr {
@@ -1129,6 +1140,22 @@ pub struct SharedImages {
     /// A texture that takes the pixels of another one (`TextureFacts::shares`)
     /// has an entry of its own with the other's image, so both draw one image.
     images: std::sync::Mutex<BTreeMap<ImageKey, SharedImage>>,
+    /// Stock images that a loading thread made of large textures
+    /// (`images_ahead`), by the texture's name. The next spawn takes them.
+    pub ahead: std::sync::Mutex<BTreeMap<String, Image>>,
+    /// The models of the character that is spawned now, when it came in
+    /// portions (`crate::arrival`). Its shadow meshes are made of them off the
+    /// frame, and their corners are known.
+    pub arrived: std::sync::Mutex<Vec<crate::arrival::Arrived>>,
+    /// What was counted in the textures of that character before.
+    pub counted: std::sync::Mutex<crate::material_maps::Counted>,
+    /// The meshes of the dressed bodies in the scene (`crate::remade`), each
+    /// with whether it has bounds for its bones. A character that spawns later
+    /// with the same body takes them again.
+    pub body_meshes: MeshShelf<bool>,
+    /// The shadow meshes of the dressed bodies in the scene, each with the
+    /// nodes that move it.
+    pub body_shadows: MeshShelf<Vec<usize>>,
     /// One copy of each stock texture that a cut-out material keeps for a
     /// change of lighting mode (`ModeSwapped::rescaled_diffuse`).
     textures: std::sync::Mutex<BTreeMap<String, std::sync::Weak<TextureIr>>>,
@@ -1142,6 +1169,40 @@ pub struct SharedImages {
     /// The area's look file. Everything spawned in the area later takes its
     /// weather too.
     pub look: std::sync::Mutex<Option<Arc<crate::look_file::Look>>>,
+}
+
+/// Meshes by a hash of what they hold, each with a fact about it. An entry
+/// keeps no mesh alive.
+pub struct MeshShelf<T>(std::sync::Mutex<BTreeMap<[u8; 32], (AssetId<Mesh>, T)>>);
+
+impl<T> Default for MeshShelf<T> {
+    fn default() -> Self {
+        Self(std::sync::Mutex::default())
+    }
+}
+
+impl<T: Clone> MeshShelf<T> {
+    /// The mesh of `key`, while something in the scene still uses it.
+    pub fn find(&self, key: &[u8; 32], meshes: &mut Assets<Mesh>) -> Option<(Handle<Mesh>, T)> {
+        let (id, fact) = self.entries().get(key)?.clone();
+        Some((meshes.get_strong_handle(id)?, fact))
+    }
+
+    /// Remembers `mesh` and forgets the meshes that nothing uses any more.
+    pub fn remember(
+        &self,
+        key: [u8; 32],
+        (mesh, fact): (AssetId<Mesh>, T),
+        meshes: &mut Assets<Mesh>,
+    ) {
+        let mut entries = self.entries();
+        entries.retain(|_, (id, _)| meshes.get_strong_handle(*id).is_some());
+        entries.insert(key, (mesh, fact));
+    }
+
+    fn entries(&self) -> std::sync::MutexGuard<'_, BTreeMap<[u8; 32], (AssetId<Mesh>, T)>> {
+        (self.0.lock()).unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
 }
 
 /// A texture's name, its variant and its frame (`SharedImages::images`).
@@ -1264,7 +1325,10 @@ impl SharedImages {
         if let Some(handle) = self.loaded_for(&key, texture, images) {
             return handle;
         }
-        let handle = images.add(material_image(texture));
+        let ahead = (self.ahead.lock())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(name);
+        let handle = images.add(ahead.unwrap_or_else(|| material_image(texture)));
         self.remember(key, texture, handle.id());
         handle
     }
@@ -1504,9 +1568,14 @@ pub fn animation_seconds(time: &Time, held: &AnimationTime) -> f32 {
 pub struct Animator {
     clip: std::sync::Arc<asset_odyssey::anim::AnimationIr>,
     scale: f32,
-    /// (node entity, rest translation, rest rotation, track index).
-    bindings: Vec<(Entity, Vec3, Quat, usize)>,
+    tracks: Tracks,
+    /// The entity of each node of the model.
+    nodes: std::sync::Arc<[Entity]>,
 }
+
+/// (node index, rest translation, rest rotation, track index) for each node
+/// that a clip poses. Every character with the same clip shares them.
+type Tracks = std::sync::Arc<[(usize, Vec3, Quat, usize)]>;
 
 /// A clip's tracks matched to a model's nodes by index, before the model is
 /// spawned (`Unbound::bind` takes its node entities).
@@ -1514,8 +1583,7 @@ pub struct Animator {
 pub struct Unbound {
     clip: std::sync::Arc<asset_odyssey::anim::AnimationIr>,
     scale: f32,
-    /// (node index, rest translation, rest rotation, track index).
-    tracks: Vec<(usize, Vec3, Quat, usize)>,
+    tracks: Tracks,
 }
 
 /// A clip's tracks matched to `ir`'s nodes (by name, animated nodes at or
@@ -1525,8 +1593,16 @@ pub fn unbound(
     ir: &asset_odyssey::model::ModelIr,
     clip: &std::sync::Arc<asset_odyssey::anim::AnimationIr>,
 ) -> Option<Unbound> {
-    let tracks: Vec<(usize, Vec3, Quat, usize)> = clip
-        .bind(ir)
+    unbound_from(ir, clip, clip.bind(ir))
+}
+
+/// `unbound` with the track of each node (`bound`, `AnimationIr::bind`).
+fn unbound_from(
+    ir: &asset_odyssey::model::ModelIr,
+    clip: &std::sync::Arc<asset_odyssey::anim::AnimationIr>,
+    bound: Vec<Option<usize>>,
+) -> Option<Unbound> {
+    let tracks: Tracks = bound
         .into_iter()
         .enumerate()
         .filter_map(|(index, track)| {
@@ -1547,20 +1623,39 @@ pub fn unbound(
     })
 }
 
+/// `unbound` for many clips that last a while, on the same model
+/// (`asset_odyssey::anim::Names`).
+pub(crate) fn matcher(
+    ir: &asset_odyssey::model::ModelIr,
+) -> impl FnMut(&std::sync::Arc<asset_odyssey::anim::AnimationIr>) -> Option<Unbound> + '_ {
+    let mut names = asset_odyssey::anim::Names::of(ir);
+    move |clip| {
+        if clip.length <= 0.0 {
+            return None;
+        }
+        unbound_from(ir, clip, clip.bind_by(&mut names))
+    }
+}
+
 impl Unbound {
+    /// The clip.
+    pub(crate) fn clip(&self) -> &std::sync::Arc<asset_odyssey::anim::AnimationIr> {
+        &self.clip
+    }
+
     /// Its tracks bound to the spawned model's node entities.
     pub fn bind(&self, nodes: &[Entity]) -> Option<Animator> {
-        let bindings: Vec<(Entity, Vec3, Quat, usize)> = self
-            .tracks
-            .iter()
-            .filter_map(|&(index, rest_t, rest_r, track)| {
-                Some((*nodes.get(index)?, rest_t, rest_r, track))
-            })
-            .collect();
-        (!bindings.is_empty()).then(|| Animator {
+        self.bind_to(&nodes.into())
+    }
+
+    /// `bind` for many clips on the same nodes.
+    pub(crate) fn bind_to(&self, nodes: &std::sync::Arc<[Entity]>) -> Option<Animator> {
+        let mut found = self.tracks.iter().filter(|&&(node, ..)| node < nodes.len());
+        found.next().map(|_| Animator {
             clip: self.clip.clone(),
             scale: self.scale,
-            bindings,
+            tracks: self.tracks.clone(),
+            nodes: nodes.clone(),
         })
     }
 }
@@ -1571,10 +1666,7 @@ pub fn animator(
     clip: &std::sync::Arc<asset_odyssey::anim::AnimationIr>,
     nodes: &[Entity],
 ) -> Option<Animator> {
-    if clip.length <= 0.0 {
-        return None;
-    }
-    unbound(&placed.ir, clip)?.bind(nodes)
+    matcher(&placed.ir)(clip)?.bind(nodes)
 }
 
 /// A clip's pose, as reone computes it: position = rest + scale × key, the
@@ -1599,6 +1691,14 @@ impl Animator {
         Animator { scale, ..self }
     }
 
+    /// (node entity, rest translation, rest rotation, track index) for each
+    /// node that the clip poses.
+    fn bindings(&self) -> impl Iterator<Item = (Entity, Vec3, Quat, usize)> + '_ {
+        (self.tracks.iter()).filter_map(|&(node, rest_t, rest_r, track)| {
+            Some((*self.nodes.get(node)?, rest_t, rest_r, track))
+        })
+    }
+
     /// The clip's name.
     pub(crate) fn name(&self) -> &str {
         &self.clip.name
@@ -1612,7 +1712,7 @@ impl Animator {
     /// Whether the clip poses node `node`.
     #[cfg(feature = "probes")]
     pub(crate) fn poses(&self, node: Entity) -> bool {
-        self.bindings.iter().any(|(entity, ..)| *entity == node)
+        self.bindings().any(|(entity, ..)| entity == node)
     }
 
     /// The clip it plays.
@@ -1649,7 +1749,7 @@ impl Animator {
 
     /// Poses the bound nodes as the clip has them `at` seconds in.
     pub fn pose(&self, at: f32, transforms: &mut impl Transforms) {
-        for &(entity, rest_t, rest_r, track) in &self.bindings {
+        for (entity, rest_t, rest_r, track) in self.bindings() {
             let (translation, rotation) = self.local(at, (rest_t, rest_r, track));
             transforms.set(entity, |now| Transform {
                 translation,
@@ -1673,7 +1773,7 @@ impl Animator {
         let mut mixed: std::collections::BTreeMap<Entity, [(Vec3, Quat); 2]> =
             std::collections::BTreeMap::new();
         for (k, (animator, time)) in [(from, from_at), (self, at)].into_iter().enumerate() {
-            for &(entity, rest_t, rest_r, track) in &animator.bindings {
+            for (entity, rest_t, rest_r, track) in animator.bindings() {
                 mixed.entry(entity).or_insert([(rest_t, rest_r); 2])[k] =
                     animator.local(time, (rest_t, rest_r, track));
             }
@@ -1695,7 +1795,7 @@ impl Animator {
         if weight >= 1.0 {
             return self.pose(at, transforms);
         }
-        for &(entity, rest_t, rest_r, track) in &self.bindings {
+        for (entity, rest_t, rest_r, track) in self.bindings() {
             let (translation, rotation) = self.local(at, (rest_t, rest_r, track));
             if let Some(transform) = transforms.write(entity) {
                 transform.translation = transform.translation.lerp(translation, weight);
@@ -1716,7 +1816,7 @@ impl Animator {
         turned: &[Entity],
         transforms: &mut impl Transforms,
     ) {
-        for &(entity, rest_t, rest_r, track) in &self.bindings {
+        for (entity, rest_t, rest_r, track) in self.bindings() {
             if !turned.contains(&entity) {
                 continue;
             }
@@ -1731,7 +1831,7 @@ impl Animator {
 
     /// Puts the bound nodes back in their rest pose.
     pub fn rest(&self, transforms: &mut impl Transforms) {
-        for &(entity, rest_t, rest_r, _) in &self.bindings {
+        for (entity, rest_t, rest_r, _) in self.bindings() {
             transforms.set(entity, |now| Transform {
                 translation: rest_t,
                 rotation: rest_r,

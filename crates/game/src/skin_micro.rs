@@ -64,7 +64,7 @@ fn hash_u32(ix: i32, iy: i32, seed: u32) -> u32 {
 }
 
 #[inline]
-fn hash2(ix: i32, iy: i32, seed: u32) -> (f32, f32) {
+pub(crate) fn hash2(ix: i32, iy: i32, seed: u32) -> (f32, f32) {
     let h1 = hash_u32(ix, iy, seed);
     let mut h2 = h1.wrapping_add(0x9e37_79b9);
     h2 ^= h2 >> 15;
@@ -79,7 +79,7 @@ fn hash2(ix: i32, iy: i32, seed: u32) -> (f32, f32) {
 }
 
 #[inline]
-fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
+pub(crate) fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
     let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }
@@ -97,7 +97,7 @@ fn grad_dot(ix: i32, iy: i32, dx: f32, dy: f32, seed: u32) -> f32 {
 
 /// Seamless C² periodic 2D gradient noise on `[0, 1)^2` with integer lattice
 /// periods `(period_x, period_y)`. Output is zero-mean in roughly `[-0.71, 0.71]`.
-fn periodic_grad_noise(u: f32, v: f32, period_x: i32, period_y: i32, seed: u32) -> f32 {
+pub(crate) fn periodic_grad_noise(u: f32, v: f32, period_x: i32, period_y: i32, seed: u32) -> f32 {
     let fx = u * period_x as f32;
     let fy = v * period_y as f32;
     let x0 = fx.floor() as i32;

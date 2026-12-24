@@ -185,9 +185,12 @@ impl SwaySlots {
     pub(crate) fn write(&mut self, first: u32, places: impl Iterator<Item = (Vec3, Vec3)>) {
         let from = self.bytes.len();
         for (now, was) in places {
-            for value in now.to_array().into_iter().chain(was.to_array()) {
-                self.bytes.extend_from_slice(&value.to_ne_bytes());
+            let mut slot = [0; SLOT_BYTES];
+            let values = now.to_array().into_iter().chain(was.to_array());
+            for (bytes, value) in slot.as_chunks_mut::<4>().0.iter_mut().zip(values) {
+                *bytes = value.to_ne_bytes();
             }
+            self.bytes.extend_from_slice(&slot);
         }
         let count = ((self.bytes.len() - from) / SLOT_BYTES) as u32;
         match self.runs.last_mut() {
