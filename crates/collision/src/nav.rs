@@ -2947,8 +2947,23 @@ impl NavMesh {
 
     /// What shuts in the faces a walker at `from` reaches (`JaBox`).
     pub fn frontier(&self, from: Vec3, passable: &dyn Fn(u32) -> bool) -> Vec<(Vec3, Option<u32>)> {
+        self.flood(from, passable).1
+    }
+
+    /// The faces a walker at `from` reaches (`JaBox`), a flag for each face
+    /// of the mesh. Empty with no face under `from`.
+    pub fn reached(&self, from: Vec3, passable: &dyn Fn(u32) -> bool) -> Vec<bool> {
+        self.flood(from, passable).0
+    }
+
+    /// `reached`, and what shuts those faces in (`frontier`).
+    fn flood(
+        &self,
+        from: Vec3,
+        passable: &dyn Fn(u32) -> bool,
+    ) -> (Vec<bool>, Vec<(Vec3, Option<u32>)>) {
         let Some(start) = self.locate(from, 1.0, 0.5) else {
-            return Vec::new();
+            return Default::default();
         };
         let blocked = |face: &Face| face.covered || face.entity.is_some_and(|e| !passable(e));
         let mut seen = vec![false; self.faces.len()];
@@ -2969,7 +2984,7 @@ impl NavMesh {
                 }
             }
         }
-        shut.into_values().collect()
+        (seen, shut.into_values().collect())
     }
 
     fn pull_profile(

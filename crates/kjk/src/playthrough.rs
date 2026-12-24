@@ -3998,7 +3998,10 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                     // steps let T3-M4 up as a corridor too narrow for its box
                     // turned its walk across the bed, and the Exile lying
                     // there held it): down off it on the goal's side, at
-                    // once (no way leads from there to the goal). Off the
+                    // once (no way leads from there to the goal), onto floor
+                    // from which a way leads to the goal when there is some.
+                    // Between the dung heaps in Dantooine's Enclave sublevel
+                    // there is floor that they shut in on every side. Off the
                     // mesh, only with no walk, or one stalled again and
                     // again (a walk under way goes its way). Where the
                     // nearest floor cannot be walked to and dropped onto,
@@ -4006,10 +4009,15 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                     let stranded = || walker.as_ref().is_none_or(|w| w.stalls > 2);
                     let lifted = || {
                         walker.as_ref().and_then(|w| {
-                            let spot = sim::walk::down_to(&level, player.origin, w.goal)?;
+                            sim::walk::down_to(&level, player.origin, w.goal)?;
+                            let leading = sim::walk::leading_to(&level, w.goal, &|i| here.to_try(i));
+                            let leads = |at: [f32; 3]| sim::walk::on_faces(&level, at, &leading);
+                            let spot = sim::walk::down_to_leading(&level, player.origin, w.goal, &leading)?;
+                            let some_leads = leads(spot);
                             let on_goal_island = |rest: [f32; 3]| {
                                 sim::walk::on_mesh(&level, rest)
                                     && sim::walk::down_to(&level, rest, w.goal).is_none()
+                                    && (!some_leads || leads(rest))
                             };
                             let found = if drops_matching(&level, player.origin, spot, on_goal_island) {
                                 spot
