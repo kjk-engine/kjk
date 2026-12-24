@@ -218,6 +218,8 @@ The copies are `bevy_render` 0.20.1 and `bevy_shader` 0.20.1 from crates.io
    creation, and the frame that first drew them. On macOS the driver's
    time holds naga's Metal output, Metal's library compile and Metal's
    pipeline state together, because wgpu-hal times none of them apart.
+   `KJK_SHADER_DUMP=folder` also writes the final text of every shader
+   there (`load_module`).
 8. `bevy_render/src/render_resource/pipeline_cache.rs`: a shader reload
    that never stops the frames or the program.
    - A pipeline that a reload queues again keeps its last pipeline

@@ -308,7 +308,7 @@ fn ground_weights_at(game: vec2<f32>, lit: f32) -> vec4<f32> {
     for (var i = 0u; i < 4u; i++) {
         let s = ground.shade[i];
         if s.z > 0.5 {
-            w[i] *= 1.0 - smoothstep(s.x, s.y, lit);
+            w = with_part(w, i, w[i] * (1.0 - smoothstep(s.x, s.y, lit)));
         }
     }
     return w;
@@ -512,6 +512,13 @@ fn ground_split_height(height: f32, game: vec2<f32>, width: f32, dusty: f32) -> 
     let worn = (0.05 + 0.08 * max(dusty, split.y)) * exp(-max(split.z, 0.0) / mix(0.014, 0.035, split.y)) * min(line.share, 1.0);
     return clamp(mix(lifted - worn, bottom, split.x), 0.0, 1.0);
 }
+// `v` with `value` as its part `i`. A loop whose count is only known while the
+// shader runs must write a vector this way: Direct3D's older compiler refuses
+// `v[i] = value` there (docs/MAIN-SHADER.md, "Under D3D12").
+fn with_part(v: vec4<f32>, i: u32, value: f32) -> vec4<f32> {
+    return select(v, vec4<f32>(value), vec4<u32>(0u, 1u, 2u, 3u) == vec4<u32>(i));
+}
+
 // The ground's blended height at `game`, from 0 (its deepest) to 1 (its
 // top), with the layers' weights `w` of the pixel and its footprint.
 fn ground_height(game: vec2<f32>, w: vec4<f32>, across: vec2<f32>, along: vec2<f32>) -> f32 {
@@ -522,9 +529,11 @@ fn ground_height(game: vec2<f32>, w: vec4<f32>, across: vec2<f32>, along: vec2<f
     for (var i = 0u; i < count; i++) {
         if ground.colours[i].w < 0.5 && w[i] > GROUND_LAYER_COUNTS {
             let t = ground.tiles[i];
-            height[i] = ground_layer_texel(game * t, i, across * t, along * t, false).colour.a;
-            stand[i] = min(w[i], 1.0) + height[i] * ground.blend.x;
-            highest = max(highest, stand[i]);
+            let tall = ground_layer_texel(game * t, i, across * t, along * t, false).colour.a;
+            let top = min(w[i], 1.0) + tall * ground.blend.x;
+            height = with_part(height, i, tall);
+            stand = with_part(stand, i, top);
+            highest = max(highest, top);
         }
     }
     var sum = 0.0;

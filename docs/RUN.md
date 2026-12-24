@@ -18,6 +18,7 @@ KJK_DEPTH_PREPASS=none kjk …          # sets the depth prepass's coverage for 
 KJK_SHADOW_TILES=off kjk …            # Shadows at High without shadow tiles: capsules and boxes only
 KJK_CHECKED_SHADERS=1 kjk …           # kjk's own shaders compiled with wgpu's runtime checks: every array index clamped and every loop bounded (`game::shader_checks`); 0 turns them off
 KJK_SHADER_DIR=crates/game_render/src kjk …  # the shaders in that folder read from it instead of the copies built in, and compiled again while kjk runs when a file changes (`game::shader_checks`). The main shader and the rendering hub's shaders are in crates/game_render/src. `src` names this checkout's crates/game/src, which holds the game's own shaders; kjk warns when that folder is named, since it holds none of the hub's
+KJK_SHADER_DUMP=folder kjk …  # the final text of every shader that kjk makes is written into that folder, which must exist
 KJK_WEATHER=rain kjk …                # forces the weather of an area whose look file has a weather profile (rain, snow, clear; roll by default), for pictures and films (docs/WEATHER-AND-FOG.md)
 KJK_WEATHER_ROLL_S=30 kjk …           # rolls the weather of an area whose look file has a weather profile every 30 s instead of every 300, to watch it change
 KJK_FOG_GRID=off kjk …                # no fog grid in any area: the volumetrics pass draws the lamps, so a benchmark measures what the grid costs; the perf server can change it while kjk runs (`game_render::fog_grid`)

@@ -34,6 +34,13 @@ On a first start, the graphics driver compiles every variant that the area needs
 - Call a long function from one place in a loop, instead of once for each value. `ground_line_noises` and the steps of `ground_parallax` do this.
 - Put code that only some areas need behind a switch. `SAND_WIND` holds the code of windy sand. A material has it when its area's ground file sets `sand_wind`.
 
+## Under D3D12
+
+On Windows kjk uses Vulkan when the driver offers it, and D3D12 otherwise. Under D3D12, wgpu compiles the shaders with FXC, Microsoft's older compiler. FXC refuses some code that every other compiler takes, and kjk stops at the first shader that is refused.
+
+- FXC cannot write a part of a vector that is chosen while the shader runs, such as `height[i] = value`. It unrolls the loop around it instead. It refuses the shader when the loop's count is only known while the shader runs. Write `height = with_part(height, i, value)` there (`ground_compose.wesl`). A part of an array may be written with an index.
+- `KJK_SHADER_DUMP=folder` writes the final text of every shader that kjk makes into the folder, which must exist. These texts can be put through FXC outside the game.
+
 ## Adding to the shader
 
 A new system writes its shader code in a module of its own, not in `odyssey.wesl`. It does these things:
