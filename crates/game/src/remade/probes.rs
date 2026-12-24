@@ -101,8 +101,12 @@ pub fn probes() -> Checks {
         ("limb_cut_is_a_clean_and_closed_line", limb_cut()),
         ("armor_cut_has_one_closed_end", armor_cut()),
         ("hem_cut_covers_the_whole_leg", hem_cut()),
+        ("shared_sleeve_cut_has_one_closed_end", shared_sleeve_cut()),
+        ("sleeve_cut_closes_along_the_plate", plate_over_sleeve()),
         ("meshes_built_ahead_have_keys_of_their_own", keys()),
         ("a_person_has_colours_of_its_own", colours()),
+        ("companions_keep_clothing_of_their_own", companions()),
+        ("players_wear_the_remade_clothing", players()),
     ];
     checks.extend(crate::stow_fit::probes());
     checks
@@ -144,6 +148,138 @@ fn colours() -> Result<String, String> {
             "packed {packed:?}, darker {darkened:?}, with keys {own:?}, underwear {worn:?}, \
              other textures {others:?}, wrong tones refused {refused:?}"
         ),
+    )
+}
+
+/// The tables of a small game. Each of `rows` has the bodies without an item, in
+/// clothing and in light armor. The item `clothes` is clothing, and the item
+/// `armor` is light armor.
+fn small_game(rows: &[[&str; 3]]) -> asset_odyssey::made::Files {
+    use asset_odyssey::made::gff;
+    use fmt_odyssey::gff::GffValue;
+    use fmt_odyssey::twoda::TwoDa;
+    let table = |columns: &[&str], rows: Vec<Vec<&str>>| {
+        let bytes = |text: &&str| text.as_bytes().to_vec();
+        TwoDa {
+            columns: columns.iter().map(bytes).collect(),
+            row_labels: (0..rows.len())
+                .map(|row| row.to_string().into_bytes())
+                .collect(),
+            cells: (rows.iter())
+                .map(|row| row.iter().map(bytes).collect())
+                .collect(),
+            column_separator: b'\t',
+            row_separator: b'\t',
+        }
+        .write()
+    };
+    let bodies = (rows.iter())
+        .map(|[plain, clothing, armor]| vec!["B", *plain, *clothing, *armor])
+        .collect();
+    let item = |base| {
+        let fields = vec![
+            ("BaseItem", GffValue::Int(base)),
+            ("TextureVar", GffValue::Byte(1)),
+        ];
+        gff(b"UTI ", fields)
+    };
+    asset_odyssey::made::Files(BTreeMap::from([
+        (
+            "appearance.2da".into(),
+            table(&["modeltype", "modela", "modelb", "modelc"], bodies),
+        ),
+        (
+            "baseitems.2da".into(),
+            table(&["bodyvar"], vec![vec!["B"], vec!["C"]]),
+        ),
+        ("clothes.uti".into(), item(0)),
+        ("armor.uti".into(), item(1)),
+    ]))
+}
+
+/// What the character in each row of `small_game` shows of its own: without an
+/// item, in clothing and in light armor. The letter tells that the item was
+/// understood.
+type OwnClothes = [(char, Option<String>); 3];
+
+fn shown_by(rows: &[[&str; 3]]) -> Result<Vec<OwnClothes>, String> {
+    use asset_odyssey::creature::resolve_appearance;
+    let source = small_game(rows);
+    let mut tables = asset_odyssey::tables::Tables::default();
+    let mut wears = |row: usize, item: Option<&str>| {
+        let item = item.map(str::to_string);
+        let look = resolve_appearance(&source, row as u32, item, &mut tables)
+            .map_err(|why| format!("row {row}: {why:?}"))?;
+        let asked = Asked::of(&look).ok_or("no plain body")?;
+        Ok::<_, String>((asked.letter, asked.own_clothes().map(str::to_string)))
+    };
+    (0..rows.len())
+        .map(|row| {
+            Ok([
+                wears(row, None)?,
+                wears(row, Some("clothes"))?,
+                wears(row, Some("armor"))?,
+            ])
+        })
+        .collect()
+}
+
+/// Bastila and Atton have clothing of their own, and no outfit replaces it. The
+/// plain body of Atton is one that a player can choose. Both wear the light
+/// armor that everybody shares.
+fn companions() -> Result<String, String> {
+    let found = shown_by(&[
+        ["P_BastilaBA", "P_BastilaBB", "PFBCM"],
+        ["PMBAM", "P_AttonBB", "PMBCM"],
+    ])?;
+    let own = |name: &str| {
+        [
+            ('a', None),
+            ('b', Some(name.to_ascii_lowercase())),
+            ('c', None),
+        ]
+    };
+    let lower: Vec<OwnClothes> = (found.iter())
+        .map(|row| {
+            let small = |(letter, name): &(char, Option<String>)| {
+                (*letter, name.as_deref().map(str::to_ascii_lowercase))
+            };
+            [small(&row[0]), small(&row[1]), small(&row[2])]
+        })
+        .collect();
+    check(
+        lower == [own("p_bastilabb"), own("p_attonbb")],
+        format!("without an item, in clothing and in armor {lower:?}"),
+    )
+}
+
+/// The bodies that a player can choose have no clothing of their own. In KOTOR 1
+/// each class has a cut, and in KOTOR 2 the players wear the clothes of the
+/// commoners. All of them get the outfit.
+fn players() -> Result<String, String> {
+    let bodies = [
+        ["PMBAS", "PMBBS", "PMBCS"],
+        ["PFBAL", "PFBBL", "PFBCL"],
+        ["PMBAM", "N_CommM", "PMBCM"],
+        ["PFBAM", "N_CommF", "PFBCM"],
+    ];
+    let found = shown_by(&bodies)?;
+    let shared = (found.iter()).all(|row| *row == [('a', None), ('b', None), ('c', None)]);
+    // Names that only look like the shared ones.
+    let others = [
+        ('b', "pmbcm"),
+        ('b', "pmbbx"),
+        ('b', "pmbbm02"),
+        ('c', "n_commm"),
+        ('i', "k1_pfbim"),
+        ('b', ""),
+    ]
+    .map(|(letter, model)| people::is_common(letter, model));
+    // A test body without a model in the game asks for the outfit by its name.
+    let tested = Asked::named("p_carthbh").map(|asked| (asked.letter, asked.shown));
+    check(
+        shared && others == [false; 6] && tested == Some(('h', Some("p_carthbh".into()))),
+        format!("own clothes {found:?}, other names shared {others:?}, a test body {tested:?}"),
     )
 }
 
@@ -292,6 +428,18 @@ fn armor_cut() -> Result<String, String> {
 /// A cut through the folded hem of a trouser leg gets one closed end.
 fn hem_cut() -> Result<String, String> {
     let probe = ragdoll::probes::hem_cut();
+    check(probe.pass, probe.measured)
+}
+
+/// The end of a sleeve that two meshes share covers the whole arm.
+fn shared_sleeve_cut() -> Result<String, String> {
+    let probe = ragdoll::probes::shared_sleeve_cut();
+    check(probe.pass, probe.measured)
+}
+
+/// The end of a sleeve that is open below a plate follows the plate.
+fn plate_over_sleeve() -> Result<String, String> {
+    let probe = ragdoll::probes::plate_over_sleeve();
     check(probe.pass, probe.measured)
 }
 

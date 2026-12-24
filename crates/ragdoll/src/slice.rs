@@ -11,6 +11,8 @@ use std::hash::{BuildHasherDefault, Hasher};
 
 use glam::{Mat3, Mat4, Vec2, Vec3};
 
+use crate::outline::Outline;
+
 /// A quick hash for the small whole numbers that the tables of a cut have as
 /// keys. A cut looks up tens of thousands of them within one frame. The order
 /// of such a table is the same in every run, and so is the cut.
@@ -979,6 +981,7 @@ const PLANE_EPS: f32 = 1.0e-5;
 const WELD_SCALE: f32 = 2000.0; // 0.5 mm spatial weld grid
 const MAX_BRIDGE_GAP: f32 = 0.022; // 2.2 cm KOTOR seam bridge tolerance
 const MIN_LOOP_AREA: f32 = 1.5e-4; // 1.5 cm^2 minimum cappable cross-section
+const MIN_GARMENT_AREA: f32 = 1.0e-5; // 0.1 cm^2, for a strap or a buckle beside a limb
 const COLLAR_PUSH_M: f32 = 0.0016; // 1.6 mm outward push against Z-fighting
 /// A cap vertex whose rim distance (the cap colour's red) is below this lies
 /// on the cut's seam with the body and stays on the cut plane.
@@ -997,6 +1000,8 @@ struct CutVert {
     color: [f32; 4],
     joints: [u16; 4],
     weights: [f32; 4],
+    /// The point of the whole mesh that lies next to it.
+    near: u32,
 }
 
 /// An oriented cut-plane segment `(a -> b)` in CCW order as seen from `+normal`
@@ -1005,6 +1010,56 @@ struct CutVert {
 struct CutSeg {
     a: usize,
     b: usize,
+}
+
+/// The edge that a cut leaves on one garment, before it is closed
+/// (`close_garments`).
+#[derive(Default)]
+pub struct Rim {
+    verts: Vec<CutVert>,
+    segs: Vec<CutSeg>,
+    /// The island of each point on the `-` and on the `+` side.
+    islands: [Vec<u8>; 2],
+}
+
+impl Rim {
+    /// Gives the points the bone slots of another model. `slot_of` has the slot
+    /// that a bone has there. A weight on a bone without one is left out.
+    pub fn rebind(&mut self, slot_of: &dyn Fn(u16) -> Option<u16>) {
+        for vert in &mut self.verts {
+            for (joint, weight) in vert.joints.iter_mut().zip(&mut vert.weights) {
+                match slot_of(*joint).filter(|_| *weight > 0.0) {
+                    Some(slot) => *joint = slot,
+                    None => (*joint, *weight) = (0, 0.0),
+                }
+            }
+            let all: f32 = vert.weights.iter().sum();
+            if all > 0.0 {
+                vert.weights = vert.weights.map(|weight| weight / all);
+            }
+        }
+    }
+
+    /// Where each point lies in `plane`, as in `CapMesh::uvs`, and the number of
+    /// the point of the whole mesh next to it.
+    pub fn points(&self, plane: SlicePlane) -> impl Iterator<Item = (Vec2, u32)> + '_ {
+        let (u_axis, v_axis) = plane.basis();
+        self.verts.iter().map(move |vert| {
+            let from = vert.world_pos - plane.point;
+            (Vec2::new(from.dot(u_axis), from.dot(v_axis)), vert.near)
+        })
+    }
+}
+
+/// What `slice` does with the edge that the cut leaves.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Ends {
+    /// Closes it. A hole in the mesh stays a hole in the end.
+    Closed,
+    /// Closes it, and the holes inside of it too.
+    Covered,
+    /// Leaves it open and gives it back.
+    Open,
 }
 
 #[inline]
@@ -1280,30 +1335,93 @@ fn lerp4(a: [f32; 4], b: [f32; 4], t: f32) -> [f32; 4] {
 /// Slices a skinned or rigid mesh along `args.plane`, emitting `-` and `+`
 /// meshes, watertight caps (unless `open_sheet`), and exterior scorch collars.
 pub fn slice_mesh(mesh: &MeshData, args: &SliceArgs<'_>) -> SliceOutput {
-    slice(mesh, args, [true, false])
+    slice(mesh, args, true, Ends::Closed).0
 }
 
 /// Slices a garment that a limb goes through, as `slice_mesh` does. The limb
 /// fills what the inner side of the garment leaves open, for example inside a
 /// hem that is folded in, so the ends of the garment have no holes.
 pub fn slice_garment(mesh: &MeshData, args: &SliceArgs<'_>) -> SliceOutput {
-    slice(mesh, args, [true, true])
+    slice(mesh, args, true, Ends::Covered).0
+}
+
+/// Slices one mesh of an outfit and leaves its ends open. The outline of a
+/// sleeve can run through several meshes, so no single mesh has the whole of
+/// it. `close_garments` closes the ends of all of them together.
+pub fn slice_open_garment(mesh: &MeshData, args: &SliceArgs<'_>) -> (SliceOutput, Rim) {
+    slice(mesh, args, true, Ends::Open)
+}
+
+/// The two closed ends of a limb's clothes, on the `-` and on the `+` side.
+/// `rims` has the edges of all meshes of the outfit. `args` belongs to the
+/// model that moves the ends, and `Rim::rebind` gave the edges its bone slots.
+/// The ends have no holes, as those of `slice_garment`.
+pub fn close_garments(rims: Vec<Rim>, args: &SliceArgs<'_>) -> [CapMesh; 2] {
+    let mut all = Rim::default();
+    for rim in rims {
+        let first = all.verts.len();
+        all.segs.extend(rim.segs.iter().map(|seg| CutSeg {
+            a: first + seg.a,
+            b: first + seg.b,
+        }));
+        all.verts.extend(rim.verts);
+        for (all, own) in all.islands.iter_mut().zip(rim.islands) {
+            all.extend(own);
+        }
+    }
+    let [mut neg_cap, mut pos_cap] = [CapMesh::default(), CapMesh::default()];
+    if all.segs.is_empty() || args.plane.normal.length_squared() < 0.5 {
+        return [neg_cap, pos_cap];
+    }
+    let rules = SlotRules { args };
+    let inverse: Vec<Mat4> = args.skin_matrices.iter().map(inverse_of).collect();
+    let (u_axis, v_axis) = args.plane.basis();
+    let project = |at: Vec3| {
+        let from = at - args.plane.point;
+        Vec2::new(from.dot(u_axis), from.dot(v_axis))
+    };
+    build_caps(
+        rules,
+        (
+            &SideFallbacks::new(rules, Side::Neg),
+            &SideFallbacks::new(rules, Side::Pos),
+        ),
+        &inverse,
+        true,
+        (u_axis, v_axis),
+        &all.verts,
+        &all.segs,
+        &project,
+        (&all.islands[0], &all.islands[1]),
+        (&mut neg_cap, &mut pos_cap),
+        true,
+    );
+    [neg_cap, pos_cap]
+}
+
+/// The inverse of a skin matrix, or no change for a matrix without one.
+fn inverse_of(matrix: &Mat4) -> Mat4 {
+    match matrix.determinant().abs() > 1.0e-8 {
+        true => matrix.inverse(),
+        false => Mat4::IDENTITY,
+    }
 }
 
 /// The closed ends and the bands around them that `slice_mesh` would make,
 /// without the two halves of the mesh.
 pub fn slice_ends(mesh: &MeshData, args: &SliceArgs<'_>) -> SliceOutput {
-    slice(mesh, args, [false, false])
+    slice(mesh, args, false, Ends::Closed).0
 }
 
 fn slice(
     mesh: &MeshData,
     args: &SliceArgs<'_>,
-    [wants_halves, covers_holes]: [bool; 2],
-) -> SliceOutput {
+    wants_halves: bool,
+    ends: Ends,
+) -> (SliceOutput, Rim) {
     let n_verts = mesh.positions.len();
     if n_verts == 0 || mesh.indices.len() < 3 || args.plane.normal.length_squared() < 0.5 {
-        return SliceOutput::default();
+        return Default::default();
     }
     let skinned = mesh.is_skinned();
     let has_normals = mesh.normals.len() == n_verts;
@@ -1312,10 +1430,13 @@ fn slice(
     let has_colors = mesh.colors.len() == n_verts;
 
     let rules = SlotRules { args };
-    let whole = |side: Side| SliceOutput {
-        straddled: false,
-        whole_side: Some(side),
-        ..SliceOutput::default()
+    let whole = |side: Side| {
+        let out = SliceOutput {
+            straddled: false,
+            whole_side: Some(side),
+            ..SliceOutput::default()
+        };
+        (out, Rim::default())
     };
     // Only vertices that some triangle uses decide where the mesh goes. A mesh
     // puts geometry only on a side where a bone its used vertices weight is
@@ -1424,17 +1545,7 @@ fn slice(
     }
 
     // Precompute inverse skin matrices ONCE per cut instead of inverting per vertex.
-    let inv_skin_matrices: Vec<Mat4> = args
-        .skin_matrices
-        .iter()
-        .map(|&m| {
-            if m.determinant().abs() > 1.0e-8 {
-                m.inverse()
-            } else {
-                Mat4::IDENTITY
-            }
-        })
-        .collect();
+    let inv_skin_matrices: Vec<Mat4> = args.skin_matrices.iter().map(inverse_of).collect();
     let inv_rigid_mat = inv_skin_matrices.first().copied().unwrap_or(Mat4::IDENTITY);
     let rigid_rot_t = rigid_rot.transpose();
 
@@ -1527,6 +1638,7 @@ fn slice(
             color,
             joints,
             weights,
+            near: if t < 0.5 { a } else { b },
         });
         edge_cache.insert(key, idx);
         idx
@@ -1700,7 +1812,7 @@ fn slice(
     let mut neg_cap = CapMesh::default();
     let mut pos_cap = CapMesh::default();
 
-    if !args.open_sheet && !cut_segs.is_empty() {
+    if ends != Ends::Open && !args.open_sheet && !cut_segs.is_empty() {
         build_caps(
             rules,
             (&neg_fallbacks, &pos_fallbacks),
@@ -1712,7 +1824,7 @@ fn slice(
             &project,
             (&cut_vert_island_neg, &cut_vert_island_pos),
             (&mut neg_cap, &mut pos_cap),
-            covers_holes,
+            ends == Ends::Covered,
         );
     }
 
@@ -1982,7 +2094,7 @@ fn slice(
         (CollarMesh::default(), CollarMesh::default())
     };
 
-    SliceOutput {
+    let out = SliceOutput {
         neg,
         pos,
         neg_cap,
@@ -1991,7 +2103,16 @@ fn slice(
         pos_collar,
         straddled: true,
         whole_side: None,
-    }
+    };
+    let rim = match ends == Ends::Open && !args.open_sheet {
+        true => Rim {
+            verts: cut_verts,
+            segs: cut_segs,
+            islands: [cut_vert_island_neg, cut_vert_island_pos],
+        },
+        false => Rim::default(),
+    };
+    (out, rim)
 }
 
 /// Extracts welded 2D loops and builds locally-skinned inset rim rings +
@@ -2059,221 +2180,34 @@ fn build_caps(
         }
     }
 
-    // 2. Deduplicate / cancel opposite double-sided segments.
-    let mut edge_counts: HashMap<(usize, usize), i32> = HashMap::default();
-    for seg in cut_segs {
-        let a = vert_to_weld[seg.a];
-        let b = vert_to_weld[seg.b];
-        if a == b {
-            continue;
-        }
-        if let Some(rev) = edge_counts.get_mut(&(b, a))
-            && *rev > 0
-        {
-            *rev -= 1;
-            continue;
-        }
-        *edge_counts.entry((a, b)).or_insert(0) += 1;
-    }
-
-    let mut adj: HashMap<usize, Vec<usize>> = HashMap::default();
-    let mut total_edges = 0usize;
-    for (&(a, b), &count) in &edge_counts {
-        for _ in 0..count {
-            adj.entry(a).or_default().push(b);
-            total_edges += 1;
-        }
-    }
-    if total_edges < 3 {
-        return;
-    }
-
-    // 3. Walk directed half-edges into closed loops and open chains (non-manifold safe).
-    let mut closed_loops: Vec<Vec<usize>> = Vec::new();
-    let mut open_chains: Vec<Vec<usize>> = Vec::new();
-
-    let take_next =
-        |adj: &mut HashMap<usize, Vec<usize>>, at: usize, prev: Option<usize>| -> Option<usize> {
-            let outs = adj.get_mut(&at)?;
-            if outs.is_empty() {
-                adj.remove(&at);
-                return None;
-            }
-            let pick_idx = match prev {
-                None => outs.len() - 1,
-                Some(_) if outs.len() == 1 => 0,
-                Some(prev_wi) => {
-                    let p_prev = welded_2d[prev_wi];
-                    let p_at = welded_2d[at];
-                    let incoming = (p_at - p_prev).normalize_or_zero();
-                    // Pick outgoing edge with tightest right-most turn for consistent CCW outer tracing.
-                    let mut best_i = 0;
-                    let mut best_angle = f32::MAX;
-                    for (i, &cand) in outs.iter().enumerate() {
-                        let dir = (welded_2d[cand] - p_at).normalize_or_zero();
-                        let cross = incoming.x * dir.y - incoming.y * dir.x;
-                        let dot = incoming.dot(dir);
-                        let mut angle = cross.atan2(dot); // (-pi, pi]
-                        if angle <= -std::f32::consts::PI + 1.0e-5 {
-                            angle = std::f32::consts::PI;
-                        }
-                        if angle < best_angle {
-                            best_angle = angle;
-                            best_i = i;
-                        }
-                    }
-                    best_i
-                }
-            };
-            let to = outs.swap_remove(pick_idx);
-            if outs.is_empty() {
-                adj.remove(&at);
-            }
-            Some(to)
-        };
-
-    let max_steps = total_edges + 4;
-    let mut steps = 0usize;
-    while let Some(&start) = adj.keys().next() {
-        if steps > max_steps {
-            break;
-        }
-        let mut chain = vec![start];
-        while let Some(to) = {
-            let cur = *chain.last().unwrap();
-            let prev = (chain.len() >= 2).then(|| chain[chain.len() - 2]);
-            take_next(&mut adj, cur, prev)
-        } {
-            steps += 1;
-            if steps > max_steps {
-                break;
-            }
-            if let Some(back) = chain.iter().position(|&v| v == to) {
-                let closed = chain.split_off(back);
-                if closed.len() >= 3 {
-                    closed_loops.push(closed);
-                }
-                if chain.is_empty() {
-                    break;
-                }
-                // The walk goes on from the point where that loop closed.
-                chain.push(to);
-            } else {
-                chain.push(to);
-            }
-        }
-        if chain.len() >= 2 {
-            open_chains.push(chain);
+    // 2. Find the outlines of the area to close.
+    let edges: Vec<[usize; 2]> = (cut_segs.iter())
+        .map(|seg| [vert_to_weld[seg.a], vert_to_weld[seg.b]])
+        .collect();
+    let (closed_loops, crossings) = if covers_holes {
+        let outline = Outline::of(&edges, &welded_2d);
+        (outline.loops, outline.added)
+    } else {
+        // The sheets of a mesh may cross themselves and each other. Then the
+        // cap covers what all of them enclose together.
+        let loops = joined_loops(&edges, &welded_2d);
+        common_outlines(&loops, &welded_2d).unwrap_or((loops, Vec::new()))
+    };
+    for (at, near) in crossings {
+        welded_2d.push(at);
+        welded_sources.push(welded_sources[near].clone());
+        if !lifts.is_empty() {
+            lifts.push(lifts[near]);
         }
     }
 
-    // 4. Greedily stitch tiny modeling gaps (<= MAX_BRIDGE_GAP) in open chains.
-    // Open chains wider than MAX_BRIDGE_GAP (single-sided cloth flaps) are dropped.
-    let mut changed = true;
-    while changed && !open_chains.is_empty() {
-        changed = false;
-        // First try self-closing any chain whose start and end are close.
-        let mut i = 0;
-        while i < open_chains.len() {
-            let chain = &open_chains[i];
-            let d = welded_2d[*chain.first().unwrap()].distance(welded_2d[*chain.last().unwrap()]);
-            if chain.len() >= 3 && d <= MAX_BRIDGE_GAP {
-                closed_loops.push(open_chains.swap_remove(i));
-                changed = true;
-            } else {
-                i += 1;
-            }
-        }
-        // Try connecting tail of chain A to head of chain B within MAX_BRIDGE_GAP.
-        let mut best: Option<(usize, usize, f32)> = None;
-        for a in 0..open_chains.len() {
-            let tail = welded_2d[*open_chains[a].last().unwrap()];
-            for b in 0..open_chains.len() {
-                if a == b {
-                    continue;
-                }
-                let head = welded_2d[*open_chains[b].first().unwrap()];
-                let d = tail.distance(head);
-                if d <= MAX_BRIDGE_GAP && best.is_none_or(|(_, _, bd)| d < bd) {
-                    best = Some((a, b, d));
-                }
-            }
-        }
-        if let Some((a, b, _)) = best {
-            let mut chain_b = open_chains.remove(b);
-            let target_a = if b < a { a - 1 } else { a };
-            open_chains[target_a].append(&mut chain_b);
-            changed = true;
-        }
-    }
+    let least_area = if covers_holes {
+        MIN_GARMENT_AREA
+    } else {
+        MIN_LOOP_AREA
+    };
 
-    // 4b. Bridge wider armor/droid shell seams (<= 8 cm) between open chains, then
-    // close substantial solid U-shaped open chains (e.g. vertical overhead cleave
-    // slicing down a robed torso or low-poly droid arm/pelvis plate) so solid
-    // cross-sections always receive molten wound caps instead of hollow shells.
-    const SHELL_BRIDGE_GAP: f32 = 0.085;
-    let mut bridged = true;
-    while bridged && open_chains.len() >= 2 {
-        bridged = false;
-        let mut best: Option<(usize, usize, f32)> = None;
-        for a in 0..open_chains.len() {
-            let tail = welded_2d[*open_chains[a].last().unwrap()];
-            for b in 0..open_chains.len() {
-                if a == b {
-                    continue;
-                }
-                let head = welded_2d[*open_chains[b].first().unwrap()];
-                let d = tail.distance(head);
-                if d <= SHELL_BRIDGE_GAP && best.is_none_or(|(_, _, bd)| d < bd) {
-                    best = Some((a, b, d));
-                }
-            }
-        }
-        if let Some((a, b, _)) = best {
-            let mut chain_b = open_chains.remove(b);
-            let target_a = if b < a { a - 1 } else { a };
-            open_chains[target_a].append(&mut chain_b);
-            bridged = true;
-        }
-    }
-    for chain in open_chains {
-        if chain.len() < 3 {
-            continue;
-        }
-        let first = welded_2d[*chain.first().unwrap()];
-        let last = welded_2d[*chain.last().unwrap()];
-        let gap = first.distance(last);
-        if gap > 0.42 {
-            continue;
-        }
-        let area = signed_area_2d(&chain, &welded_2d).abs();
-        if area < 4.0e-4 {
-            continue;
-        }
-        closed_loops.push(chain);
-    }
-
-    // An outline that runs to the right belongs to the inner side of the mesh.
-    let is_inner = |lp: &[usize]| signed_area_2d(lp, &welded_2d) <= 0.0;
-    if covers_holes && !closed_loops.iter().all(|lp| is_inner(lp)) {
-        closed_loops.retain(|lp| !is_inner(lp));
-    }
-
-    // The plates of an armor and the cloth between them are many open sheets.
-    // Their joined outlines may cross themselves and each other. Then the cap
-    // covers what all of them enclose together.
-    if let Some((outlines, crossings)) = common_outlines(&closed_loops, &welded_2d) {
-        for (at, near) in crossings {
-            welded_2d.push(at);
-            welded_sources.push(welded_sources[near].clone());
-            if !lifts.is_empty() {
-                lifts.push(lifts[near]);
-            }
-        }
-        closed_loops = outlines;
-    }
-
-    // 5. Filter loops by area and classify outer (CCW, area > 0) vs holes (CW, area < 0).
+    // 3. Filter loops by area and classify outer (CCW, area > 0) vs holes (CW, area < 0).
     let mut outers: Vec<(Vec<usize>, f32)> = Vec::new();
     let mut holes: Vec<(Vec<usize>, f32)> = Vec::new();
     for mut lp in closed_loops {
@@ -2282,7 +2216,7 @@ fn build_caps(
             continue;
         }
         let area = signed_area_2d(&lp, &welded_2d);
-        if area.abs() < MIN_LOOP_AREA {
+        if area.abs() < least_area {
             continue;
         }
         if area > 0.0 {
@@ -2425,7 +2359,7 @@ fn build_caps(
             .map(|h| signed_area_2d(h, &welded_2d))
             .sum();
         let net_area = (*area + holes_area).max(0.0);
-        if net_area < MIN_LOOP_AREA {
+        if net_area < least_area {
             continue;
         }
         let c2: Vec2 = poly_pts.iter().copied().sum::<Vec2>() / poly_pts.len() as f32;
@@ -2672,6 +2606,203 @@ fn build_caps(
         pos_cap.area = total_area;
         pos_cap.chord = best_chord;
     }
+}
+
+/// The closed lines that the directed `edges` between `welded_2d` form, with
+/// small gaps bridged.
+fn joined_loops(edges: &[[usize; 2]], welded_2d: &[Vec2]) -> Vec<Vec<usize>> {
+    // Deduplicate / cancel opposite double-sided segments.
+    let mut edge_counts: HashMap<(usize, usize), i32> = HashMap::default();
+    for &[a, b] in edges {
+        if a == b {
+            continue;
+        }
+        if let Some(rev) = edge_counts.get_mut(&(b, a))
+            && *rev > 0
+        {
+            *rev -= 1;
+            continue;
+        }
+        *edge_counts.entry((a, b)).or_insert(0) += 1;
+    }
+
+    let mut adj: HashMap<usize, Vec<usize>> = HashMap::default();
+    let mut total_edges = 0usize;
+    for (&(a, b), &count) in &edge_counts {
+        for _ in 0..count {
+            adj.entry(a).or_default().push(b);
+            total_edges += 1;
+        }
+    }
+    if total_edges < 3 {
+        return Vec::new();
+    }
+
+    // Walk directed half-edges into closed loops and open chains (non-manifold safe).
+    let mut closed_loops: Vec<Vec<usize>> = Vec::new();
+    let mut open_chains: Vec<Vec<usize>> = Vec::new();
+
+    let take_next =
+        |adj: &mut HashMap<usize, Vec<usize>>, at: usize, prev: Option<usize>| -> Option<usize> {
+            let outs = adj.get_mut(&at)?;
+            if outs.is_empty() {
+                adj.remove(&at);
+                return None;
+            }
+            let pick_idx = match prev {
+                None => outs.len() - 1,
+                Some(_) if outs.len() == 1 => 0,
+                Some(prev_wi) => {
+                    let p_prev = welded_2d[prev_wi];
+                    let p_at = welded_2d[at];
+                    let incoming = (p_at - p_prev).normalize_or_zero();
+                    // Pick outgoing edge with tightest right-most turn for consistent CCW outer tracing.
+                    let mut best_i = 0;
+                    let mut best_angle = f32::MAX;
+                    for (i, &cand) in outs.iter().enumerate() {
+                        let dir = (welded_2d[cand] - p_at).normalize_or_zero();
+                        let cross = incoming.x * dir.y - incoming.y * dir.x;
+                        let dot = incoming.dot(dir);
+                        let mut angle = cross.atan2(dot); // (-pi, pi]
+                        if angle <= -std::f32::consts::PI + 1.0e-5 {
+                            angle = std::f32::consts::PI;
+                        }
+                        if angle < best_angle {
+                            best_angle = angle;
+                            best_i = i;
+                        }
+                    }
+                    best_i
+                }
+            };
+            let to = outs.swap_remove(pick_idx);
+            if outs.is_empty() {
+                adj.remove(&at);
+            }
+            Some(to)
+        };
+
+    let max_steps = total_edges + 4;
+    let mut steps = 0usize;
+    while let Some(&start) = adj.keys().next() {
+        if steps > max_steps {
+            break;
+        }
+        let mut chain = vec![start];
+        while let Some(to) = {
+            let cur = *chain.last().unwrap();
+            let prev = (chain.len() >= 2).then(|| chain[chain.len() - 2]);
+            take_next(&mut adj, cur, prev)
+        } {
+            steps += 1;
+            if steps > max_steps {
+                break;
+            }
+            if let Some(back) = chain.iter().position(|&v| v == to) {
+                let closed = chain.split_off(back);
+                if closed.len() >= 3 {
+                    closed_loops.push(closed);
+                }
+                if chain.is_empty() {
+                    break;
+                }
+                // The walk goes on from the point where that loop closed.
+                chain.push(to);
+            } else {
+                chain.push(to);
+            }
+        }
+        if chain.len() >= 2 {
+            open_chains.push(chain);
+        }
+    }
+
+    // Greedily stitch tiny modeling gaps (<= MAX_BRIDGE_GAP) in open chains.
+    // Open chains wider than MAX_BRIDGE_GAP (single-sided cloth flaps) are dropped.
+    let mut changed = true;
+    while changed && !open_chains.is_empty() {
+        changed = false;
+        // First try self-closing any chain whose start and end are close.
+        let mut i = 0;
+        while i < open_chains.len() {
+            let chain = &open_chains[i];
+            let d = welded_2d[*chain.first().unwrap()].distance(welded_2d[*chain.last().unwrap()]);
+            if chain.len() >= 3 && d <= MAX_BRIDGE_GAP {
+                closed_loops.push(open_chains.swap_remove(i));
+                changed = true;
+            } else {
+                i += 1;
+            }
+        }
+        // Try connecting tail of chain A to head of chain B within MAX_BRIDGE_GAP.
+        let mut best: Option<(usize, usize, f32)> = None;
+        for a in 0..open_chains.len() {
+            let tail = welded_2d[*open_chains[a].last().unwrap()];
+            for b in 0..open_chains.len() {
+                if a == b {
+                    continue;
+                }
+                let head = welded_2d[*open_chains[b].first().unwrap()];
+                let d = tail.distance(head);
+                if d <= MAX_BRIDGE_GAP && best.is_none_or(|(_, _, bd)| d < bd) {
+                    best = Some((a, b, d));
+                }
+            }
+        }
+        if let Some((a, b, _)) = best {
+            let mut chain_b = open_chains.remove(b);
+            let target_a = if b < a { a - 1 } else { a };
+            open_chains[target_a].append(&mut chain_b);
+            changed = true;
+        }
+    }
+
+    // Bridge wider armor/droid shell seams (<= 8 cm) between open chains, then
+    // close substantial solid U-shaped open chains (e.g. vertical overhead cleave
+    // slicing down a robed torso or low-poly droid arm/pelvis plate) so solid
+    // cross-sections always receive molten wound caps instead of hollow shells.
+    const SHELL_BRIDGE_GAP: f32 = 0.085;
+    let mut bridged = true;
+    while bridged && open_chains.len() >= 2 {
+        bridged = false;
+        let mut best: Option<(usize, usize, f32)> = None;
+        for a in 0..open_chains.len() {
+            let tail = welded_2d[*open_chains[a].last().unwrap()];
+            for b in 0..open_chains.len() {
+                if a == b {
+                    continue;
+                }
+                let head = welded_2d[*open_chains[b].first().unwrap()];
+                let d = tail.distance(head);
+                if d <= SHELL_BRIDGE_GAP && best.is_none_or(|(_, _, bd)| d < bd) {
+                    best = Some((a, b, d));
+                }
+            }
+        }
+        if let Some((a, b, _)) = best {
+            let mut chain_b = open_chains.remove(b);
+            let target_a = if b < a { a - 1 } else { a };
+            open_chains[target_a].append(&mut chain_b);
+            bridged = true;
+        }
+    }
+    for chain in open_chains {
+        if chain.len() < 3 {
+            continue;
+        }
+        let first = welded_2d[*chain.first().unwrap()];
+        let last = welded_2d[*chain.last().unwrap()];
+        let gap = first.distance(last);
+        if gap > 0.42 {
+            continue;
+        }
+        let area = signed_area_2d(&chain, welded_2d).abs();
+        if area < 4.0e-4 {
+            continue;
+        }
+        closed_loops.push(chain);
+    }
+    closed_loops
 }
 
 /// How near a point lies to a line that counts as going through it.

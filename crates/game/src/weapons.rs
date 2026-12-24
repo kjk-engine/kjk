@@ -1876,6 +1876,35 @@ fn outline(ir: &ModelIr) -> Arc<[Vec3]> {
     crate::stow_fit::outline(points.into_iter()).into()
 }
 
+/// The radius of the rod that stands for a weapon without a blade of light
+/// (`rod`), in metres.
+pub(crate) const ROD: f32 = 0.02;
+
+/// The ends of a rod through a sword, a staff or another weapon without a blade
+/// of light, from the outermost points of its model (`Held::outline`). Loose
+/// cloth keeps off the rod. A sword reaches from its grip in one direction, and
+/// a staff reaches from its middle in both. None for a model without points.
+pub(crate) fn rod(outline: &[Vec3]) -> Option<[Vec3; 2]> {
+    /// The points this near to an end of the weapon say where that end is, in
+    /// metres.
+    const TIP: f32 = 0.03;
+    let low = outline.iter().copied().reduce(Vec3::min)?;
+    let high = outline.iter().copied().reduce(Vec3::max)?;
+    let axis = (high - low).max_position();
+    // The round ends of the rod reach as far as the weapon.
+    let inside = ROD.min((high[axis] - low[axis]) / 2.0);
+    let end = |at: f32, inward: f32| {
+        let tip = outline
+            .iter()
+            .filter(|point| (point[axis] - at).abs() <= TIP);
+        let count = tip.clone().count().max(1) as f32;
+        let mut end = tip.sum::<Vec3>() / count;
+        end[axis] = at + inward;
+        end
+    };
+    Some([end(low[axis], inside), end(high[axis], -inside)])
+}
+
 /// Whether each of `sheet`'s two hands holds a lightsaber, for `arm`. A
 /// hand that holds a melee weapon, blaster, or stun baton holds none. For a
 /// hand with no weapon equipped, it is not known (`None`).
@@ -2348,6 +2377,9 @@ struct Wield {
     lay: [Transform; 2],
     /// The outermost points of the model (`Held::outline`).
     outline: Arc<[Vec3]>,
+    /// For a weapon without a blade of light, the ends of the rod that stands
+    /// for it (`rod`).
+    rod: Option<[Vec3; 2]>,
     /// For a weapon on the back of a dressed body, how it follows the clothes
     /// under it.
     follow: Option<Follow>,
@@ -2624,8 +2656,8 @@ impl Wielded {
             };
             if let Some(gun) = &wield.gun {
                 add([gun.butt, gun.muzzle], 0.03);
-            } else if wield.blades.is_empty() {
-                add([Vec3::Z * -0.14, Vec3::Z * 0.85], 0.02);
+            } else if let Some(rod) = wield.rod {
+                add(rod, ROD);
             } else {
                 add([Vec3::Z * -0.12, Vec3::Z * 0.12], 0.022);
                 if self.drawn.lit > 0 && wield.hung == Hung::Hand {
@@ -2753,6 +2785,7 @@ impl Wielded {
                 rest,
                 hung: Hung::Hand,
                 lay: armed.lay,
+                rod: rod(&armed.outline).filter(|_| armed.stow.is_none()),
                 outline: armed.outline,
                 follow,
                 stow: armed.stow,
@@ -3365,6 +3398,10 @@ pub fn view_probes() -> sim::probe::Checks {
         thrown_saber_returning_to_belt_stays_on_pelvis(),
     ));
     checks.push((
+        "loose cloth keeps off both ends of a staff",
+        cloth_keeps_off_a_staff(),
+    ));
+    checks.push((
         "procedural blade textures cover every saber shader",
         procedural_blade_textures_cover_every_saber_shader(),
     ));
@@ -3854,6 +3891,57 @@ fn back_lays() -> Result<String, String> {
     sim::probe::check(
         rifle_ok && sword_ok && bowcaster_ok && heavy_ok,
         format!("rifle {rifle:?}, sword {sword:?}, bowcaster {bowcaster:?}, heavy {heavy:?}"),
+    )
+}
+
+/// Loose cloth keeps off a rod in each weapon (`Wielded::weapon_capsules`). The
+/// rod of a staff that is held at its middle reaches to both of its ends. The rod
+/// of a sword goes from its pommel to its tip. A blade that leaves a trail when it
+/// is swung changes nothing about that.
+#[cfg(feature = "probes")]
+fn cloth_keeps_off_a_staff() -> Result<String, String> {
+    use bevy::ecs::system::SystemState;
+
+    let mut world = World::new();
+    let [root, hand] = [(); 2].map(|()| world.spawn(Transform::IDENTITY).id());
+    let mut state = SystemState::<Commands>::new(&mut world);
+    let sheet = Sheet::dev_jedi();
+    let hands = Hands {
+        held: [Some((hand, Transform::IDENTITY)), None],
+        ..Hands::default()
+    };
+    let mut rod_of = |low: f32, high: f32, blades: Vec<usize>| -> Result<[f32; 2], String> {
+        let points = (0..=100).flat_map(|step| {
+            let along = low + (high - low) * step as f32 / 100.0;
+            [-0.01, 0.01].map(|side| Vec3::new(side, 0.0, along))
+        });
+        let armed = Armed {
+            root,
+            name: "weapon".into(),
+            follows: blades.clone(),
+            ends: blades.iter().map(|_| (Vec3::ZERO, Vec3::Z)).collect(),
+            blades,
+            gun: None,
+            power: None,
+            lay: [Transform::IDENTITY; 2],
+            stow: None,
+            outline: points.collect(),
+        };
+        let commands = &mut state.get_mut(&mut world).map_err(|why| why.to_string())?;
+        let wielded = Wielded::new(&sheet, [Some(armed), None], &hands, commands);
+        match wielded.weapon_capsules().as_slice() {
+            [(_, [a, b], radius)] => Ok([a.z - radius, b.z + radius]),
+            other => Err(format!("{} rods in one weapon", other.len())),
+        }
+    };
+    let staff = rod_of(-0.9, 0.9, Vec::new())?;
+    let sword = rod_of(-0.14, 0.85, Vec::new())?;
+    let trail = rod_of(-0.14, 0.85, vec![0])?;
+    let near =
+        |got: [f32; 2], want: [f32; 2]| (0..2).all(|end| (got[end] - want[end]).abs() < 1e-3);
+    sim::probe::check(
+        near(staff, [-0.9, 0.9]) && near(sword, [-0.14, 0.85]) && near(trail, [-0.14, 0.85]),
+        format!("staff {staff:?}, sword {sword:?}, sword with a trail {trail:?}"),
     )
 }
 

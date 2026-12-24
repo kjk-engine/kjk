@@ -1791,6 +1791,47 @@ pub(crate) fn bind_initial_entities(
     }
 }
 
+/// System: builds the stage again when another area, light set or side by side
+/// view was asked for. It runs before `Update`, where the scene's models are
+/// spawned, so no system sees the new scene beside the models of the old one.
+/// Such a system pairs models with their effects by number. It gave the
+/// effects of the new area to the nodes of the old one, and Studio closed.
+pub(crate) fn change_stage(
+    mut commands: Commands,
+    mut state: ResMut<EditorState>,
+    mut char_state: ResMut<CharacterState>,
+) {
+    if !matches!(char_state.pending_reload, Some(PendingAction::FullStage)) {
+        return;
+    }
+    let Some(install) = state.setup.install.clone() else {
+        return;
+    };
+    let cs = &mut *char_state;
+    cs.pending_reload = None;
+    let started = Instant::now();
+    if let Ok(fresh) = install.remount_resolver(&state.setup.resolver, true) {
+        state.setup.resolver = fresh;
+    }
+    match build_character_scene(&state.setup.resolver, &install, cs, state.light_view) {
+        Ok(new_scene) => {
+            commands.insert_resource(SceneContent(Box::new(new_scene)));
+            let ms = started.elapsed().as_secs_f64() * 1000.0;
+            state.reload_generation += 1;
+            state.last_reload_ms = ms;
+            state.last_reload_tier = "tier3_full_stage".into();
+            state.reload_error = None;
+            cs.reload_history_ms
+                .push((state.reload_generation, "tier3_full_stage", ms));
+            info!(target: "studio", "hot-reload [tier3_full_stage] in {:.1} ms", ms);
+        }
+        Err(why) => {
+            state.reload_error = Some(why.clone());
+            state.say(format!("Stage rebuild failed: {why}"));
+        }
+    }
+}
+
 /// System: polls the live asset watcher and executes Tier-0 / Tier-1 / Tier-2
 /// hot-reload (or full stage rebuild when stage/lights changed) with exact
 /// millisecond timing and safe error retention.
@@ -1807,6 +1848,12 @@ pub(crate) fn tick_hot_reload(
     scene_models: Query<(Entity, &SceneModel)>,
     mut animators: Query<&mut Animator>,
 ) {
+    // `change_stage` builds a new stage at the start of the next frame.
+    if (char_state.as_deref())
+        .is_some_and(|cs| matches!(cs.pending_reload, Some(PendingAction::FullStage)))
+    {
+        return;
+    }
     // Poll filesystem watcher (non-blocking).
     let watched_change = watcher.as_deref_mut().and_then(AssetWatcher::poll);
 
@@ -1904,28 +1951,8 @@ pub(crate) fn tick_hot_reload(
     };
 
     match action {
-        PendingAction::FullStage => {
-            if let Ok(fresh) = install.remount_resolver(&state.setup.resolver, true) {
-                state.setup.resolver = fresh;
-            }
-            match build_character_scene(&state.setup.resolver, &install, cs, state.light_view) {
-                Ok(new_scene) => {
-                    commands.insert_resource(SceneContent(Box::new(new_scene)));
-                    let ms = started.elapsed().as_secs_f64() * 1000.0;
-                    state.reload_generation += 1;
-                    state.last_reload_ms = ms;
-                    state.last_reload_tier = "tier3_full_stage".into();
-                    state.reload_error = None;
-                    cs.reload_history_ms
-                        .push((state.reload_generation, "tier3_full_stage", ms));
-                    info!(target: "studio", "hot-reload [tier3_full_stage] in {:.1} ms", ms);
-                }
-                Err(why) => {
-                    state.reload_error = Some(why.clone());
-                    state.say(format!("Stage rebuild failed: {why}"));
-                }
-            }
-        }
+        // `change_stage` takes it.
+        PendingAction::FullStage => {}
         PendingAction::CharacterLod => {
             let Some(scene_root) = roots.iter().next() else {
                 return;

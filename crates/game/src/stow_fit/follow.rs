@@ -36,6 +36,11 @@ const TURN_HALVINGS: usize = 14;
 /// by as much more as it lies beside the weapon.
 const BESIDE: f32 = 0.08;
 
+/// The strap holds the weapon against the trunk. Clothes farther below the
+/// weapon's node than this do not count for the middle of the part that lies
+/// over the body, in metres.
+const TRUNK: f32 = 0.60;
+
 /// The height of a slice of the weapon, in metres.
 const SLICE: f32 = 0.02;
 
@@ -98,12 +103,13 @@ impl Underside {
     }
 
     /// How far a point of the clothes stands out over the side of the weapon that
-    /// faces the body. A point beside the weapon counts for less.
+    /// faces the body. A point beside the weapon or below its end counts for less.
     fn over(&self, point: Vec3, (out, across): (Vec3, Vec3)) -> Option<f32> {
-        let [left, right, height] = self.at(point.z)?;
+        let [left, right, height] = self.at(point.z.max(self.low))?;
         let beside = point.dot(across);
         let beside = (left - beside).max(beside - right).max(0.0);
-        (beside <= BESIDE).then(|| point.dot(out) - beside - height)
+        let apart = beside.hypot((self.low - point.z).max(0.0));
+        (apart <= BESIDE).then(|| point.dot(out) - apart - height)
     }
 }
 
@@ -134,7 +140,7 @@ impl Follow {
             .collect();
         let under = Underside::new(&points, ways)?;
         let covered = (clothes.points.iter())
-            .filter(|(at, _)| under.over(*at, ways).is_some())
+            .filter(|(at, _)| at.z > -TRUNK && under.over(*at, ways).is_some())
             .map(|(at, _)| at.z);
         let ends = covered.fold(None, |ends: Option<(f32, f32)>, z| {
             let (low, high) = ends.unwrap_or((z, z));

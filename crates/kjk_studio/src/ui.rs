@@ -386,13 +386,20 @@ impl Default for UiState {
 pub(crate) fn register_systems(app: &mut App) {
     app.add_systems(
         PreUpdate,
-        state::redraw.run_if(resource_exists::<EditorState>),
+        (
+            state::redraw,
+            crate::character::change_stage
+                .run_if(resource_exists::<crate::character::CharacterState>),
+        )
+            .run_if(resource_exists::<EditorState>),
     )
     .add_systems(
         Update,
         (
             state::commands_from_console.after(ConsoleQueue),
+            // Not before a new stage's models stand, or it takes the old ones.
             crate::character::bind_initial_entities
+                .after(kjk_game::scene::SceneSpawn)
                 .run_if(resource_exists::<crate::character::CharacterState>),
             crate::character::run_pending_commands
                 .run_if(resource_exists::<crate::character::CharacterState>),

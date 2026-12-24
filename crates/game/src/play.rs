@@ -1774,12 +1774,15 @@ pub(crate) fn dress(
         false => {
             let shaped = (asked.filter(|_| remade.is_some()))
                 .and_then(|asked| crate::remade::head(resolver, asked, &wear.head, detail));
-            let (head_name, head_opt) = match shaped {
+            let (mut head_name, head_opt) = match shaped {
                 Some(ir) => (ir.name.clone(), Some(ir)),
                 None => viewer::load_lod_model(cache, resolver, &wear.head, detail)?,
             };
             let mut head = head_opt.ok_or_else(|| format!("{head_name}.mdl: not found"))?;
             viewer::retexture_head(&mut head, wear.head_texture.as_deref());
+            if crate::mask_fit::wear(cache, resolver, &mut head, wear.headgear.as_deref())? {
+                head_name.clone_from(&head.name);
+            }
             let hook_node = body
                 .node_index(hooks::HEAD_HOOK)
                 .ok_or("headhook: not in the body")?;

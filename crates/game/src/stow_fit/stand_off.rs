@@ -16,7 +16,7 @@ use crate::hilt_stow::{HiltStowShape, HipRig, fit};
 /// (`HipRig`): how far to the front and the back, down and up, and the side of a
 /// cell, in metres.
 const SIZE: (f32, f32, f32) = (0.30, 0.70, 0.20);
-const CELL: f32 = 0.025;
+pub(super) const CELL: f32 = 0.025;
 
 /// A point of the clothes that lies up to this far from the hilt's place in the
 /// rest pose can come under the hilt, in metres.
@@ -49,6 +49,7 @@ pub(super) fn clothes(
         across: Vec3::Y,
         size: SIZE,
         cell: CELL,
+        around: None,
     };
     let to_map = into * pelvis.inverse();
     Clothes::new(parents, points, rig.pelvis, (to_map, into), part)
@@ -130,6 +131,7 @@ pub(super) fn stands_off() -> Result<String, String> {
         across: Vec3::Y,
         size: SIZE,
         cell: CELL,
+        around: None,
     };
     let same = Mat4::IDENTITY;
     let clothes = Clothes::new(&[None, Some(0)], &points, 0, (same, same), part)

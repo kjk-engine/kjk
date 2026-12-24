@@ -15,7 +15,7 @@
 mod work;
 
 use std::collections::{BTreeMap, HashMap};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use bevy::asset::RenderAssetUsages;
 use bevy::ecs::system::SystemParam;
@@ -25,9 +25,9 @@ use bevy::prelude::*;
 use bevy::tasks::ComputeTaskPool;
 use ragdoll::slice::{
     CAP_DOME_M, CAP_RELIEF_M, CapMesh, CollarMesh, LimbBone, LimbEdge, MeshData, NodeDriver,
-    RigidCut, Side, SkinSlots, SliceArgs, SliceOutput, SlicePlane, SlotNode, limb_edges,
-    node_drivers, plane_through_limb, rigid_cut, scope_of, settle_whole_side, skin_slots,
-    slice_ends, slice_garment, slice_mesh,
+    RigidCut, Rim, Side, SkinSlots, SliceArgs, SliceOutput, SlicePlane, SlotNode, close_garments,
+    limb_edges, node_drivers, plane_through_limb, rigid_cut, scope_of, settle_whole_side,
+    skin_slots, slice_ends, slice_mesh, slice_open_garment,
 };
 use ragdoll::{Frame, Group, Material};
 use sim::SimId;
@@ -43,6 +43,7 @@ use kjk_game::dismemberment::{
     Cuts, CutsUndone, DismemberPunch, Edge, SMOULDER, Sever, Severed, roll,
 };
 use kjk_game::lights::{GpuLight, fight_kind};
+pub use kjk_game::ragdolls::classify_scoped_nodes;
 use kjk_game::ragdolls::{Doll, blade_part_frame};
 use kjk_game::remade::{Core, Layer, Remade};
 use kjk_game::sim_host::DismemberSlowRequest;
@@ -491,13 +492,10 @@ fn garment_kind(edge: Edge) -> f32 {
     }
 }
 
-/// How far the cap of an inner layer lies over the cap of the next outer one,
-/// in metres. All of them lie in the plane of the cut, and without the step
-/// they would flicker.
+/// How far the cap of the limb lies over the cap of the clothes around it, in
+/// metres. Both lie in the plane of the cut, and without the step they would
+/// flicker.
 const LAYER_STEP: f32 = 0.0003;
-
-/// How far around a cap the points of its garment are looked for, in metres.
-const NEAR_CAP: f32 = 0.05;
 
 /// How far from the cut the skin below the clothes is drawn, in metres. Cloth
 /// that stands away from the body leaves a gap at the cut, and through the gap
@@ -530,52 +528,65 @@ fn with_skin(mut cap: CapMesh, skin: CollarMesh) -> CapMesh {
     cap
 }
 
-/// A closed end of a layer of a dressed body. It is spawned when all layers
-/// are cut, because the order of the layers is known only then.
+/// A closed end of a dressed body. It is spawned when all meshes of the body are
+/// cut.
 struct OwedCap {
     cap: CapMesh,
     skin: Skin,
     is_pos: bool,
 }
 
-/// Writes into the vertex alpha of a garment's cap whether the garment is
-/// metal there: 1 for metal and 0 for cloth. `metal` has an entry for each
-/// point of the garment, or none when nothing of it is metal.
-fn mark_metal(cap: &mut CapMesh, points: &[[f32; 3]], metal: &[bool]) {
-    let mut near: Vec<(Vec3, bool)> = Vec::new();
-    if metal.len() == points.len() && !cap.positions.is_empty() {
-        let places = || cap.positions.iter().map(|at| Vec3::from_array(*at));
-        let low = places().fold(Vec3::INFINITY, Vec3::min) - NEAR_CAP;
-        let high = places().fold(Vec3::NEG_INFINITY, Vec3::max) + NEAR_CAP;
-        near = (points.iter().zip(metal))
-            .map(|(at, metal)| (Vec3::from_array(*at), *metal))
-            .filter(|(at, _)| at.cmpge(low).all() && at.cmple(high).all())
-            .collect();
+/// The open edge of a garment, and for each of its points the place in the plane
+/// of the cut and whether the garment is metal there.
+type OpenEdge = (Rim, Vec<(Vec2, bool)>);
+
+/// The edges of the garments of one body while their slices are made. The
+/// outline of a sleeve can run through several meshes, so the last slice closes
+/// the edges of all of them together.
+struct OpenEdges {
+    /// How many garments are still without a slice.
+    left: usize,
+    edges: Vec<OpenEdge>,
+}
+
+/// Closes the edges of the garments of a body. The bones of the limb inside
+/// them, which `args` has, move the closed ends.
+fn garment_ends(edges: Vec<OpenEdge>, args: &SliceArgs<'_>) -> [CapMesh; 2] {
+    let (rims, metal): (Vec<Rim>, Vec<_>) = edges.into_iter().unzip();
+    let metal = metal.concat();
+    let mut ends = close_garments(rims, args);
+    for cap in &mut ends {
+        mark_metal(cap, &metal);
     }
-    for (at, color) in cap.positions.iter().zip(&mut cap.colors) {
-        let at = Vec3::from_array(*at);
-        let nearest = (near.iter())
-            .min_by(|(a, _), (b, _)| a.distance_squared(at).total_cmp(&b.distance_squared(at)));
+    ends
+}
+
+/// Writes into the vertex alpha of a garment's cap whether the garment is
+/// metal there: 1 for metal and 0 for cloth. `rim` has the points of the edge
+/// in the plane of the cut, and the nearest one decides.
+fn mark_metal(cap: &mut CapMesh, rim: &[(Vec2, bool)]) {
+    let mixed = rim.iter().any(|(_, metal)| *metal);
+    for (at, color) in cap.uvs.iter().zip(&mut cap.colors) {
+        let away = |point: Vec2| point.distance_squared(Vec2::from_array(*at));
+        let nearest =
+            (rim.iter().filter(|_| mixed)).min_by(|(a, _), (b, _)| away(*a).total_cmp(&away(*b)));
         color[3] = match nearest {
             Some((_, true)) => 1.0,
             _ => 0.0,
         };
     }
 }
-/// The two closed ends of the limb itself, cut through the whole skin of a
-/// dressed body. The drawn skin has holes where clothes cover it, so its own
-/// cut would be open. Each end also has the skin around the cut.
-#[allow(clippy::too_many_arguments)]
-fn core_ends(
+
+/// The bones that move the two closed ends of the limb of a dressed body, and
+/// those of its garments: the bones of the body, and those of the piece that is
+/// cut off.
+fn core_skins(
     core: &Core,
-    (cut, out): CoreSlice,
+    cut: &SkinCut,
     binds: &mut Assets<SkinnedMeshInverseBindposes>,
     nodes: &[Entity],
     pos_nodes: &[Option<Entity>],
-) -> Option<[OwedCap; 2]> {
-    if !out.straddled {
-        return None;
-    }
+) -> Option<[Skin; 2]> {
     let own: Vec<Entity> = (core.joints.iter())
         .map(|&node| nodes.get(node).copied())
         .collect::<Option<_>>()?;
@@ -590,18 +601,19 @@ fn core_ends(
         })
         .collect();
     let inverse_bindposes = binds.add(SkinnedMeshInverseBindposes::from(core.binds.clone()));
-    let end = |cap, joints, is_pos| OwedCap {
+    Some([own, gone].map(|joints| Skin {
+        inverse_bindposes: inverse_bindposes.clone(),
+        joints,
+    }))
+}
+
+/// The closed ends `caps` with the bones that move them.
+fn owed([kept, gone]: [CapMesh; 2], [own, other]: &[Skin; 2]) -> [OwedCap; 2] {
+    [(kept, own, false), (gone, other, true)].map(|(cap, skin, is_pos)| OwedCap {
         cap,
-        skin: Skin {
-            inverse_bindposes: inverse_bindposes.clone(),
-            joints,
-        },
+        skin: skin.clone(),
         is_pos,
-    };
-    Some([
-        end(with_skin(out.neg_cap, out.neg_collar), own, false),
-        end(with_skin(out.pos_cap, out.pos_collar), gone, true),
-    ])
+    })
 }
 
 /// What a cut knows of the body it goes through.
@@ -661,6 +673,12 @@ impl SkinCut {
     /// The side that the bone `slot` is posed on. None for both sides.
     fn side(&self, slot: u16) -> Option<Side> {
         (self.slots.sides.get(usize::from(slot)).copied()).flatten()
+    }
+
+    /// The slot of the body node `node`.
+    fn slot_of(&self, node: usize) -> Option<u16> {
+        let slot = (self.body_nodes.iter()).position(|own| *own == Some(node))?;
+        u16::try_from(slot).ok()
     }
 
     fn args<'a>(
@@ -870,25 +888,53 @@ impl Wounded<'_> {
 
         // Then the slices.
         let stroke = self.stroke;
+        let core = core.map(|(_, cut)| Arc::new(cut));
+        let open = Arc::new(Mutex::new(OpenEdges {
+            left: 0,
+            edges: Vec::new(),
+        }));
         let mut jobs: Vec<Job<Slice>> = Vec::new();
         for (hung, &(entity, ..)) in hung.into_iter().zip(&skinned) {
             let Some((mut hanging, cut)) = hung else {
                 continue;
             };
+            let Some(cut) = cut else {
+                jobs.push(Box::new(move || Slice::Mesh(entity, (hanging, None), None)));
+                continue;
+            };
             let metal = match (self.levels).and_then(|levels| levels.layer(entity)) {
-                Some(Layer::Garment(metal)) => Some(metal.to_vec()),
+                Some(Layer::Garment(metal)) => core.clone().map(|limb| (metal.to_vec(), limb)),
                 _ => None,
             };
+            let open = open.clone();
+            if metal.is_some() {
+                open.lock().expect("no slice failed").left += 1;
+            }
             jobs.push(Box::new(move || {
-                let Some(cut) = cut else {
-                    return Slice::Mesh(entity, (hanging, None));
-                };
                 let side = |slot: u16| cut.side(slot);
                 let sheet = (hanging.is_open_sheet, hanging.open_verts.as_deref());
                 let args = cut.args(stroke, plane, sheet, &side);
-                let mut done = match metal.is_some() {
-                    true => slice_garment(&hanging.data, &args),
-                    false => slice_mesh(&hanging.data, &args),
+                let mut ends = None;
+                let mut done = match &metal {
+                    Some((metal, limb)) => {
+                        let (done, mut rim) = slice_open_garment(&hanging.data, &args);
+                        let points = (rim.points(plane))
+                            .map(|(at, near)| (at, metal.get(near as usize) == Some(&true)))
+                            .collect();
+                        rim.rebind(&|slot| limb.slot_of(cut.body_nodes[usize::from(slot)]?));
+                        let mut open = open.lock().expect("no slice failed");
+                        open.left -= 1;
+                        open.edges.push((rim, points));
+                        if open.left == 0 {
+                            let edges = std::mem::take(&mut open.edges);
+                            drop(open);
+                            let side = |slot: u16| limb.side(slot);
+                            let args = limb.args(stroke, plane, (false, None), &side);
+                            ends = Some(garment_ends(edges, &args));
+                        }
+                        done
+                    }
+                    None => slice_mesh(&hanging.data, &args),
                 };
                 let mut settled = false;
                 if !done.straddled {
@@ -896,15 +942,11 @@ impl Wounded<'_> {
                     let (side, changed) = settle_whole_side(&mut hanging.data, side, &args);
                     done.whole_side = Some(side);
                     settled = changed;
-                } else if let Some(metal) = &metal {
-                    for cap in [&mut done.neg_cap, &mut done.pos_cap] {
-                        mark_metal(cap, &hanging.data.positions, metal);
-                    }
                 }
-                Slice::Mesh(entity, (hanging, Some((cut, done, settled))))
+                Slice::Mesh(entity, (hanging, Some((cut, done, settled))), ends)
             }));
         }
-        if let Some(((_, cut), body)) = core.zip(body.cloned()) {
+        if let Some((cut, body)) = core.zip(body.cloned()) {
             jobs.push(Box::new(move || {
                 let side = |slot: u16| cut.side(slot);
                 let args = SliceArgs {
@@ -1019,7 +1061,7 @@ impl Wounded<'_> {
 }
 
 /// The slice of the limb inside a dressed body, and the tables for it.
-type CoreSlice = (SkinCut, SliceOutput);
+type CoreSlice = (Arc<SkinCut>, SliceOutput);
 
 /// Makes the picture of noise that every wound uses. It takes about 1 ms, so it
 /// is made when the game starts and not at the first cut.
@@ -1031,8 +1073,9 @@ fn make_wound_noise(mut fx: ResMut<SeverFx>, mut images: ResMut<Assets<Image>>) 
 enum Slice {
     /// That of the limb inside a dressed body.
     Limb(CoreSlice),
-    /// That of a skinned mesh.
-    Mesh(Entity, Sliced),
+    /// That of a skinned mesh. The garment that was cut last also has the
+    /// closed ends of all garments.
+    Mesh(Entity, Sliced, Option<[CapMesh; 2]>),
 }
 
 /// A mesh as it hangs, and its slice when bones move it. The last value says
@@ -1111,55 +1154,6 @@ fn wound_kind(edge: Edge, material: Material) -> f32 {
         (Edge::Blade, Material::Flesh) => 2.0,
         (Edge::Blade, Material::Metal) => 3.0,
     }
-}
-
-/// Maps every skeleton node `0..rest.len()` to whether it belongs to the
-/// allowed subtree of a scoped (`part_mask`) limb/head cut.
-pub fn classify_scoped_nodes(doll: &Doll, part_mask: &[bool]) -> Vec<bool> {
-    let n = doll.rest.len();
-    let mut part_by_node: Vec<Option<usize>> = vec![None; n];
-    for (pi, part) in doll.template.parts.iter().enumerate() {
-        if part.node < n {
-            part_by_node[part.node] = Some(pi);
-        }
-    }
-    for rider in &doll.template.riders {
-        if rider.node < n && part_by_node[rider.node].is_none() {
-            part_by_node[rider.node] = Some(rider.part);
-        }
-    }
-    let mut in_scope: Vec<bool> = (0..n)
-        .map(|node| {
-            let mut cur = Some(node);
-            while let Some(ni) = cur {
-                if let Some(pi) = part_by_node[ni] {
-                    return part_mask.get(pi).copied().unwrap_or(false);
-                }
-                cur = doll.rest[ni].0;
-            }
-            false
-        })
-        .collect();
-    // For integrated-head models (Type A: `torsoupr_g` -> `neck_g` -> `head_g`),
-    // include intermediate non-part neck bones directly above a scoped `Head`
-    // part so neck-level decapitations slice cleanly without pinching. Note
-    // that `ragdoll::slice::node_drivers` still places `neck_g` on `Side::Neg` (inherited
-    // from `chest`), so neck vertices above the cut plane are rebound onto
-    // `head_g` by `filter_skin_for_side`, while sibling children of `neck_g`
-    // (e.g. hood/hair bones) stay out of scope.
-    for (pi, part) in doll.template.parts.iter().enumerate() {
-        if part_mask.get(pi).copied().unwrap_or(false) && part.group == ragdoll::Group::Head {
-            let mut cur = doll.rest.get(part.node).and_then(|r| r.0);
-            while let Some(ni) = cur {
-                if part_by_node[ni].is_some() {
-                    break;
-                }
-                in_scope[ni] = true;
-                cur = doll.rest[ni].0;
-            }
-        }
-    }
-    in_scope
 }
 
 /// The frame of every node relative to its parent at the moment of the cut.
@@ -1560,12 +1554,14 @@ pub fn apply(
             is_saber,
         } = stroke;
         let mut core_slice = None;
+        let mut closed_garments = None;
         let mut sliced: HashMap<Entity, Sliced> = HashMap::new();
         for slice in work.finish() {
             match slice {
                 Slice::Limb(slice) => core_slice = Some(slice),
-                Slice::Mesh(entity, slice) => {
+                Slice::Mesh(entity, slice, ends) => {
                     sliced.insert(entity, slice);
+                    closed_garments = closed_garments.or(ends);
                 }
             }
         }
@@ -1612,7 +1608,6 @@ pub fn apply(
 
         // The closed ends of a dressed body: those of its garments, and those
         // of the limb inside them.
-        let mut garment_caps: Vec<OwedCap> = Vec::new();
         let mut garment_cap_mat: Option<Handle<OdysseyMaterial>> = None;
         let mut body_tag: Option<MeshTag> = None;
         let body = dressed.map(BodyLevels::body);
@@ -1630,9 +1625,23 @@ pub fn apply(
             stroke,
         };
         let mut cut_centroid = plane.point;
-        let limb_caps = core
-            .zip(core_slice)
-            .and_then(|(core, slice)| core_ends(core, slice, &mut binds, &nodes, &pos_nodes));
+        let mut garment_caps = None;
+        let mut limb_caps = None;
+        if let Some((core, (cut, out))) = core.zip(core_slice)
+            && let Some(skins) = core_skins(core, &cut, &mut binds, &nodes, &pos_nodes)
+        {
+            garment_caps = closed_garments.map(|ends| owed(ends, &skins));
+            // The drawn skin has holes where clothes cover it, so its own cut
+            // would be open. The ends of the limb go through the whole skin, and
+            // each also has the skin around the cut.
+            limb_caps = out.straddled.then(|| {
+                let ends = [
+                    with_skin(out.neg_cap, out.neg_collar),
+                    with_skin(out.pos_cap, out.pos_collar),
+                ];
+                owed(ends, &skins)
+            });
+        }
         let mut limb_area = None;
         if let Some([kept, gone]) = &limb_caps
             && !kept.cap.indices.is_empty()
@@ -2392,23 +2401,12 @@ pub fn apply(
                         (out.pos_cap, pos_skin.clone(), true),
                     ] {
                         // The limb of a dressed body has its closed ends
-                        // already. Those of its garments wait for the others.
+                        // already, and so have the garments.
                         if layer.is_some() {
                             body_tag = body_tag.or_else(|| tag.cloned());
                         }
-                        match layer {
-                            Some(Layer::Body) if limb_caps.is_some() => continue,
-                            Some(Layer::Garment(_)) if !cap_data.indices.is_empty() => {
-                                garment_caps.push(OwedCap {
-                                    cap: cap_data,
-                                    skin: cap_skin,
-                                    is_pos,
-                                });
-                                continue;
-                            }
-                            _ => {}
-                        }
-                        if cap_data.indices.is_empty() {
+                        let is_limb = layer == Some(Layer::Body) && limb_caps.is_some();
+                        if is_limb || cap_data.indices.is_empty() {
                             continue;
                         }
                         debug_assert!(
@@ -2728,13 +2726,10 @@ pub fn apply(
             }
         }
 
-        // The outermost layer has the largest cut. Each inner layer lies a
-        // little over it, and the limb lies over them all. The ends of the
-        // garments are flat, because the bumps of an outer end would come
-        // through an inner one.
-        garment_caps.sort_by(|a, b| b.cap.area.total_cmp(&a.cap.area));
+        // The end of the limb lies a little over that of the garments. The ends
+        // of the garments are flat, because their bumps would come through it.
         let mut lifts = [0.0f32; 2];
-        let layers = (garment_caps.into_iter())
+        let layers = (garment_caps.into_iter().flatten())
             .map(|end| (end, garment_cap_mat.clone(), true))
             .chain(
                 (limb_caps.into_iter().flatten()).map(|end| (end, shared_cap_mat.clone(), false)),

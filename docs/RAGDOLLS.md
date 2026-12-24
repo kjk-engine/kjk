@@ -239,10 +239,21 @@ is not among the meshes, so a plain cut would show a hollow limb.
   their shape from it. The wound is therefore closed below any clothes. Each
   end also carries the skin up to 12 cm from the cut (`severing::with_skin`),
   because loose cloth leaves a gap through which one sees the side of the limb.
-- The end of a garment covers everything inside its outer outline
-  (`ragdoll::slice::slice_garment`). The turned-in part of a hem and the inner
-  side of a lined sleeve leave no hole in it, because the limb goes through
-  there.
+- An outfit can have several meshes, and the outline of one sleeve can run
+  through two of them. So each mesh is cut without an end
+  (`ragdoll::slice::slice_open_garment`). The last mesh to be cut then closes the
+  edges of all of them together (`ragdoll::slice::close_garments`). The bones of
+  the limb move this common end.
+- The common end covers everything inside the outer outline of the clothes. The
+  turned-in part of a hem and the inner side of a lined sleeve leave no hole in
+  it, because the limb goes through there.
+- Garments leave out the cloth below a plate, because nobody sees it. The edge of
+  a cut sleeve is therefore often open there. So the outline is found for all
+  edges together (`crates/ragdoll/src/outline.rs`). The edges are split where they
+  cross. An open end on the outside is joined to the nearest edge within 22 mm. A
+  walk around the outside of all of them then gives the outline. It follows the
+  outer side of the plate, and loose ends inside of it do not matter. This takes
+  less than 1 ms for one cut.
 - A dressed body has many large meshes, and slicing them is 10 to 20 ms of
   work. The frame of the blow only notes how the body hangs and chooses the
   plane. Other threads then make the slices (`severing::Slicing`), and the next
@@ -270,17 +281,18 @@ is not among the meshes, so a plain cut would show a hollow limb.
   bones of the limb stop moving the cloth more than the rest of the body does
   (`ragdoll::slice::scope_of`). Both lines go right through the triangles, so
   the border is smooth and closed.
-- Every garment gets an end of its own at the cut. The largest end lies lowest,
-  each smaller one 0.3 mm above it, and the flesh on top. The ends of the
-  garments are flat. The end of the limb has a raised rim and small bumps.
+- The end of the limb lies 0.3 mm above the common end of the clothes. The end of
+  the clothes is flat. The end of the limb has a raised rim and small bumps.
 - Heavy armor is no closed body, because its cloth is left out below the plates.
-  A plane therefore meets 10 to 15 separate lines on it. The cut joins the ends
-  of these lines to closed outlines, and then it takes the outline of the whole
-  area that they enclose together (`ragdoll::slice::common_outlines`). The dark
-  end of the armor therefore has no gaps between a plate and the cloth.
+  A plane therefore meets 10 to 15 separate lines on it. The common end covers
+  what all of these lines enclose together, so the dark end of the armor has no
+  gaps between a plate and the cloth. A model that is no garment, such as an
+  original suit of armor, has its lines joined to closed outlines first
+  (`ragdoll::slice::common_outlines`).
 - The end of a garment has its own look (`odyssey_wound.wesl`, the kinds 4 and
-  5). The metal map of the outfit says for each point whether it is metal. The
-  edge of a lightsaber's cut glows longer on metal than on cloth.
+  5). The metal map of the outfit says for each point of the edge whether it is
+  metal, and the end takes this from the nearest point. The edge of a
+  lightsaber's cut glows longer on metal than on cloth.
 
 ## Filming deaths
 `kjk play --aim TAG` turns the scripted player's view each tick to the

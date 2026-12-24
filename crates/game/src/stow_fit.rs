@@ -18,7 +18,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Mutex, PoisonError};
 
-use asset_odyssey::model::ModelIr;
+use asset_odyssey::model::{Matrix, ModelIr};
 use bevy::prelude::*;
 
 use crate::hilt_stow::{BodySkin, HipRig};
@@ -41,13 +41,15 @@ const CELL: f32 = 0.005;
 const THIGH: (f32, f32, f32) = (0.20, 0.55, 0.20);
 const BACK: (f32, f32, f32) = (0.40, 0.40, 0.75);
 
-/// The back as `Follow` keeps it. It reaches down to the thighs, because the lower
-/// end of a sword or a staff meets them when a person sits.
+/// The back as `Follow` keeps it. It reaches down to the feet. The lower end of a
+/// sword meets the thighs when a person sits, and the lower end of a staff meets
+/// the feet when a person kneels.
 const BACK_PART: clothes::Part = clothes::Part {
     out: Vec3::NEG_Y,
     across: Vec3::X,
-    size: (BACK.0, 0.60, BACK.2),
+    size: (BACK.0, 1.30, BACK.2),
     cell: 0.02,
+    around: Some((0.0, 0.03)),
 };
 
 /// A weapon may sink this far into the clothes, in metres. It then touches them
@@ -252,6 +254,33 @@ struct Rest {
     into: Mat4,
 }
 
+/// The places `worlds` of the nodes of `ir` in the rest pose, but with both legs
+/// straight down, as in a person who stands. The rest pose has spread legs.
+fn standing(ir: &ModelIr, worlds: &[Matrix]) -> Vec<Matrix> {
+    let place = |node: usize| to_mat4(&worlds[node]).w_axis.truncate();
+    let mut turns: Vec<Mat4> = vec![Mat4::IDENTITY; worlds.len()];
+    for (node, own) in ir.nodes.iter().enumerate() {
+        let thigh = Stow::Thigh
+            .nodes()
+            .contains(&own.name.to_ascii_lowercase().as_str());
+        let mut below = (0..worlds.len()).filter(|&other| ir.nodes[other].parent == Some(node));
+        if thigh && let Some(first) = below.next() {
+            let far = |other: usize| place(other).distance(place(node));
+            let knee = below.fold(first, |a, b| if far(b) > far(a) { b } else { a });
+            let along = (place(knee) - place(node)).normalize_or(Vec3::NEG_Z);
+            let turn = Quat::from_rotation_arc(along, Vec3::NEG_Z);
+            turns[node] = Mat4::from_translation(place(node))
+                * Mat4::from_quat(turn)
+                * Mat4::from_translation(-place(node));
+        } else if let Some(parent) = own.parent {
+            turns[node] = turns[parent];
+        }
+    }
+    (worlds.iter().zip(turns))
+        .map(|(world, turn)| (turn * to_mat4(world)).transpose().to_cols_array_2d())
+        .collect()
+}
+
 /// The bodies measured so far, by the names of their models. They stay for as
 /// long as the game runs, as `hilt_stow::HipRig` does.
 static KNOWN: Mutex<BTreeMap<String, &'static Rests>> = Mutex::new(BTreeMap::new());
@@ -270,15 +299,24 @@ impl Rests {
     }
 
     pub(crate) fn of(ir: &ModelIr) -> Self {
-        let worlds: Vec<_> = ir.nodes.iter().map(|node| node.world).collect();
+        let worlds: Vec<Matrix> = ir.nodes.iter().map(|node| node.world).collect();
         let body = BodySkin::new(ir);
-        let skin = body.surface(&worlds);
+        let poses = [worlds.clone(), standing(ir, &worlds)].map(|worlds| {
+            let skin = body.surface(&worlds);
+            (worlds, skin)
+        });
         let rest = |stow: Stow, side: usize, (out, across), size| {
-            let from = to_mat4(&ir.nodes[ir.node_index(stow.nodes()[side])?].world);
+            let from = ir.node_index(stow.nodes()[side])?;
             let (on, _) = stow_nodes(ir, false, stow)[side]?;
-            let to = from.inverse();
-            let triangles = (skin.triangles().iter())
-                .map(|corners| corners.map(|corner| to.transform_point3(corner)));
+            // The clothes at the hip stand out farther over a thigh that hangs
+            // straight down, so a pistol lies on those of both poses.
+            let count = if stow == Stow::Thigh { 2 } else { 1 };
+            let triangles = poses[..count].iter().flat_map(|(worlds, skin)| {
+                let to = to_mat4(&worlds[from]).inverse();
+                (skin.triangles().iter())
+                    .map(move |corners| corners.map(|corner| to.transform_point3(corner)))
+            });
+            let to = to_mat4(&worlds[from]).inverse();
             Some(Rest {
                 heights: Heights::new(triangles, (out, across), size),
                 into: to * to_mat4(&ir.nodes[on].world),
@@ -293,6 +331,10 @@ impl Rests {
             clothes::Clothes::new(&parents, &points, on, (to_map, back.into), BACK_PART)
         });
         let rig = HipRig::cached(ir);
+        let mut points = points;
+        if rig.is_some() {
+            points.extend(body.bound_inside(stand_off::CELL));
+        }
         let hips = [0, 1].map(|side| {
             let rig = rig?;
             let pelvis = to_mat4(&ir.nodes[rig.pelvis].world);

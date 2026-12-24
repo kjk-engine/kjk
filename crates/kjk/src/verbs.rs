@@ -42,6 +42,9 @@ pub(crate) enum Verb {
         /// Leave the weapons where the bodies of KOTOR carry them
         #[arg(long)]
         fixed: bool,
+        /// Also measure the weapons on the back in loose cloth that moves
+        #[arg(long)]
+        cloth: bool,
     },
     /// Say where the blades and the shots of weapon models start, in the game
     /// and with the mods that `--profile` names.
@@ -50,6 +53,25 @@ pub(crate) enum Verb {
         /// The names of the models, such as w_lghtsbr_001
         #[arg(required = true)]
         names: Vec<String>,
+    },
+    /// Check every row of the list of equipment with the mods that `--profile`
+    /// names: the remade model, its textures and triangles, how it is held and
+    /// carried, and the ends of cut limbs. The game of the profile decides which
+    /// rows are checked.
+    #[cfg(feature = "probes")]
+    EquipmentCheck {
+        /// Only these rows or designs, such as h_01, h or w_lghtsbr_001, or a
+        /// whole kind, such as hilt
+        only: Vec<String>,
+        /// The list with one row for each look of each item
+        #[arg(long)]
+        list: std::path::PathBuf,
+        /// The file with the results. The rows that are not checked keep theirs
+        #[arg(long)]
+        out: std::path::PathBuf,
+        /// How many threads work at once
+        #[arg(long, default_value_t = 6)]
+        threads: usize,
     },
     /// Render a tour of viewpoints headless into a contact sheet and compare
     /// with its previous run (default size 800x600).
@@ -378,17 +400,34 @@ pub(crate) fn run(
             bodies,
             clips,
             fixed,
+            cloth,
         } => with_mods(profile_flag, |discovery, resolver| {
             let order = kjk_game::stow_sweep::Order {
                 bodies: &bodies,
                 clips: &clips,
                 fixed,
+                cloth,
             };
             kjk_game::stow_sweep::run(discovery, resolver, &order)
         }),
         #[cfg(feature = "probes")]
         Verb::WeaponStarts { names } => with_mods(profile_flag, |discovery, resolver| {
             kjk_game::stow_sweep::starts(discovery, resolver, &names)
+        }),
+        #[cfg(feature = "probes")]
+        Verb::EquipmentCheck {
+            only,
+            list,
+            out,
+            threads,
+        } => with_mods(profile_flag, |discovery, resolver| {
+            let order = kjk_game::item_check::Order {
+                list: &list,
+                out: &out,
+                only: &only,
+                threads,
+            };
+            kjk_game::item_check::run(discovery, resolver, &order)
         }),
         Verb::RoomLights { game, out } => room_lights::run(&discover(), &game, &out),
         Verb::LightKinds { game, out } => light_kinds::run(&discover(), &game, &out),

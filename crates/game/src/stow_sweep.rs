@@ -1,9 +1,10 @@
 //! `kjk stow-check`: how deep the weapons that a dressed body carries lie in
 //! its clothes, through whole clips and without a window (`run`).
 //!
-//! The clothes are the posed triangles of the dressed body. Loose cloth hangs
-//! as the bones move it here. In the game it also gives way to the weapons
-//! (`loose_parts`).
+//! The clothes are the posed triangles of the dressed body. Loose cloth does not
+//! move in `sweep`. In the game it gives way to the weapons (`loose_parts`), so a
+//! weapon does not count as sunk in it (`firm`). `in_moving_cloth` moves the cloth
+//! as the game does, and measures whether it gives way to a weapon on the back.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -12,21 +13,25 @@ use asset_ja::rig::{Options, retarget_with};
 use asset_odyssey::anim::AnimationIr;
 use asset_odyssey::model::{Matrix, ModelIr};
 use bevy::prelude::*;
+use loose::Frame;
+use loose::drape::Prop;
+use loose_wear::model::Model;
+use loose_wear::wearing::Wearing;
 use vfs::resolver::{Resolver, TextureQuality};
 
 use crate::hilt_stow::hang::{Around, rest_pose};
 use crate::hilt_stow::swing::{Moment, Swing};
 use crate::hilt_stow::{BodySkin, Gridded, HipRig};
-use crate::remade::{Asked, dressed};
+use crate::remade::{Asked, Remade, dressed};
 use crate::scene::to_mat4;
 use crate::stow_fit::{Follow, Rests, StandOff};
-use crate::viewer::{self, Placed};
+use crate::viewer::{self, BladeSpec, Placed};
 use crate::viewer_ja::{self, Files};
-use crate::weapons::{Held, Stow, arm, stow_nodes};
+use crate::weapons::{Held, ROD, Stow, arm, rod, stow_nodes};
 
 /// The weapons that are measured: the model, whether it is a lightsaber, how it
 /// is carried, and the side (0 is the right one).
-const WEAPONS: [(&str, bool, Stow, usize); 8] = [
+pub(crate) const WEAPONS: [(&str, bool, Stow, usize); 8] = [
     ("w_lghtsbr_001", true, Stow::Hip, 0),
     ("w_lghtsbr_001", true, Stow::Hip, 1),
     ("w_dblsbr_001", true, Stow::Hip, 0),
@@ -40,7 +45,7 @@ const WEAPONS: [(&str, bool, Stow, usize); 8] = [
 /// Frames a second that the hilts swing at, and every how many frames are
 /// measured.
 const RATE: f32 = 60.0;
-const EVERY: usize = 3;
+pub(crate) const EVERY: usize = 3;
 
 /// Each looping clip is played this often before it is measured, so that the
 /// hilts swing as they do while it goes on.
@@ -49,18 +54,21 @@ const LEAD_IN: f32 = 1.5;
 /// A point deeper than this counts as sunk, in metres.
 const SUNK: f32 = 0.005;
 
-/// The weapon model `name` as the game arms a character with it.
-struct Weapon {
-    label: String,
-    held: Held,
+/// Two gaps count as the same one when they differ by less than this, in metres.
+const SAME: f32 = 0.0005;
+
+/// A weapon model as the game arms a character with it.
+pub(crate) struct Weapon {
+    pub(crate) label: String,
+    pub(crate) held: Held,
     points: Vec<Vec3>,
     middle: Vec3,
-    stow: Stow,
+    pub(crate) stow: Stow,
     side: usize,
 }
 
 impl Weapon {
-    fn read(
+    pub(crate) fn read(
         resolver: &Resolver,
         (name, saber, stow, side): (&str, bool, Stow, usize),
     ) -> Result<Option<Self>, String> {
@@ -77,19 +85,24 @@ impl Weapon {
             &mut Vec::new(),
         );
         let held = held.ok_or(format!("{name} cannot be held"))?;
+        Ok(Some(Self::carried(name, held, stow, side)))
+    }
+
+    /// The weapon `name`, carried as `stow` says on the side `side`.
+    pub(crate) fn carried(name: &str, held: Held, stow: Stow, side: usize) -> Self {
         let middle = match held.ends.as_slice() {
             [(first, _), (second, _), ..] => (*first + *second) / 2.0,
             _ => Vec3::ZERO,
         };
         let side_name = ["right", "left"][side];
-        Ok(Some(Self {
+        Self {
             label: format!("{name} {stow:?} {side_name}"),
             points: held.outline.to_vec(),
             held,
             middle,
             stow,
             side,
-        }))
+        }
     }
 
     /// The node that carries it and its place there, for all but a hilt on the
@@ -134,7 +147,7 @@ impl Weapon {
 
 /// Where the blades or the shots of the weapon `name` start, how it is held, and
 /// how it lies on the back, as named points and directions in its own space.
-fn marks(resolver: &Resolver, name: &str) -> Result<Vec<(String, Vec3)>, String> {
+pub(crate) fn marks(resolver: &Resolver, name: &str) -> Result<Vec<(String, Vec3)>, String> {
     let ir = viewer::model(resolver, name)?.ok_or(format!("{name} is no model"))?;
     let mut models = vec![Placed::at(ir, [0.0; 3])];
     let mut blades = Vec::new();
@@ -147,8 +160,13 @@ fn marks(resolver: &Resolver, name: &str) -> Result<Vec<(String, Vec3)>, String>
         &mut Vec::new(),
     );
     let held = held.ok_or(format!("{name} cannot be held"))?;
+    Ok(marks_of(&held, &blades))
+}
+
+/// `marks` of a weapon that `arm` readied together with its blades.
+pub(crate) fn marks_of(held: &Held, blades: &[BladeSpec]) -> Vec<(String, Vec3)> {
     let mut all = Vec::new();
-    for (n, ((start, way), blade)) in held.ends.iter().zip(&blades).enumerate() {
+    for (n, ((start, way), blade)) in held.ends.iter().zip(blades).enumerate() {
         all.push((format!("blade {n} starts at"), *start));
         all.push((format!("blade {n} points along"), *way));
         let size = Vec3::new(blade.length, blade.radius, 0.0) * asset_ja::UNIT;
@@ -170,7 +188,7 @@ fn marks(resolver: &Resolver, name: &str) -> Result<Vec<(String, Vec3)>, String>
     for (side, lay) in ["right", "left"].iter().zip(&held.lay) {
         all.push((format!("on the back, {side}"), lay.translation));
     }
-    Ok(all)
+    all
 }
 
 /// Says for each weapon of `names` where its blades or its shots start in the
@@ -223,8 +241,8 @@ pub fn starts(
     Ok(out)
 }
 
-struct Clip {
-    name: String,
+pub(crate) struct Clip {
+    pub(crate) name: String,
     ir: AnimationIr,
     bound: Vec<Option<usize>>,
     loops: bool,
@@ -240,8 +258,14 @@ impl Clip {
         }
     }
 
+    /// Every how many frames `sweep` has to measure to look at about `moments`
+    /// moments of the clip.
+    pub(crate) fn every(&self, moments: usize) -> usize {
+        ((self.ir.length * RATE) as usize / moments.max(1)).max(1)
+    }
+
     /// Every node's place under its parent, and in the model.
-    fn pose(&self, body: &ModelIr, seconds: f32) -> (Vec<Transform>, Vec<Mat4>) {
+    pub(crate) fn pose(&self, body: &ModelIr, seconds: f32) -> (Vec<Transform>, Vec<Mat4>) {
         let length = self.ir.length.max(1e-3);
         let at = match self.loops {
             true => seconds % length,
@@ -265,7 +289,7 @@ impl Clip {
 }
 
 /// The clips `names` on the body `ir`. `ja:` before a name means Jedi Academy.
-fn clips(
+pub(crate) fn clips(
     discovery: &vfs::Discovery,
     resolver: &Resolver,
     ir: &ModelIr,
@@ -304,13 +328,13 @@ fn clips(
 
 /// What was measured of one weapon through a clip, in metres.
 #[derive(Clone, Copy)]
-struct Seen {
-    deepest: f32,
-    at: f32,
+pub(crate) struct Seen {
+    pub(crate) deepest: f32,
+    pub(crate) at: f32,
     /// The largest share of its points that were sunk in one frame.
     sunk: f32,
     /// How far its nearest point stood off the clothes, at the most.
-    off: f32,
+    pub(crate) off: f32,
     /// The same for the half of the weapon that stood off farther. A weapon that
     /// lies against the clothes at one end alone has a large number here.
     end: f32,
@@ -405,15 +429,55 @@ pub struct Order<'a> {
     pub clips: &'a [String],
     /// Leave the weapons at the fixed places of the bodies of KOTOR.
     pub fixed: bool,
+    /// Also measure the weapons on the back in loose cloth that moves
+    /// (`in_moving_cloth`).
+    pub cloth: bool,
 }
 
-fn sweep(
-    ir: &ModelIr,
+/// The model of `body` without its loose cloth. None when all of its clothes are
+/// firm.
+pub(crate) fn firm(body: &Remade) -> Option<ModelIr> {
+    let mut ir = body.levels[0].ir.clone();
+    let mut is_loose = false;
+    for mesh in &mut ir.meshes {
+        let count = mesh.positions.len();
+        let Some(loose) = loose_points(body.cloth(), mesh.node, count) else {
+            continue;
+        };
+        let corners = mesh.indices.as_chunks::<3>().0.iter();
+        let kept = corners.filter(|corners| !corners.iter().all(|&at| loose[at as usize]));
+        let kept: Vec<u32> = kept.flatten().copied().collect();
+        is_loose |= kept.len() < mesh.indices.len();
+        mesh.indices = kept;
+    }
+    is_loose.then_some(ir)
+}
+
+/// The points of the mesh on the node `node` that loose cloth moves.
+pub(crate) fn loose_points(cloth: Option<&Model>, node: usize, count: usize) -> Option<Vec<bool>> {
+    let garments = cloth?.garments.as_ref()?;
+    let sheet = (garments.meshes.iter()).find(|mesh| mesh.node == node && mesh.count == count)?;
+    let mut open = vec![false; count];
+    for &point in &sheet.points {
+        if let Some(open) = open.get_mut(point as usize) {
+            *open = true;
+        }
+    }
+    open.contains(&true).then_some(open)
+}
+
+/// Carries `weapons` on the body `ir` through `clip`, and measures them in
+/// every frame whose number is a multiple of `every`. `firm` is the same body
+/// without its loose cloth, when it has some.
+pub(crate) fn sweep(
+    (ir, firm): (&ModelIr, Option<&ModelIr>),
     weapons: &[Weapon],
     clip: &Clip,
     rests: Option<&'static Rests>,
+    every: usize,
 ) -> Vec<Option<Seen>> {
     let skin = BodySkin::new(ir);
+    let firm = firm.map(BodySkin::new);
     let rig = HipRig::cached(ir);
     // The entities are not used here: the place of a node goes by its number.
     let nodes = vec![Entity::PLACEHOLDER; ir.nodes.len()];
@@ -444,11 +508,13 @@ fn sweep(
     for frame in 0..=frames {
         let seconds = frame as f32 / RATE;
         let (locals, worlds) = clip.pose(ir, seconds);
-        let measured = seconds >= lead && frame % EVERY == 0;
+        let measured = seconds >= lead && frame % every == 0;
         let posed: Vec<Matrix> = (worlds.iter())
             .map(|world| world.transpose().to_cols_array_2d())
             .collect();
         let surface = measured.then(|| Gridded::new(skin.surface(&posed)));
+        let firm = (firm.as_ref().filter(|_| measured)).map(|skin| skin.surface(&posed));
+        let firm = firm.map(Gridded::new);
         for (number, weapon) in weapons.iter().enumerate() {
             let hung = match (&mut belt, weapon.stow) {
                 (Some(belt), Stow::Hip) => belt
@@ -475,13 +541,21 @@ fn sweep(
                 let Some(way) = way_out(ir, &worlds, weapon.stow, weapon.side, *point) else {
                     continue;
                 };
-                let depth = surface.depth_along(*point, way);
+                let depth = (firm.as_ref().unwrap_or(surface)).depth_along(*point, way);
                 deepest = deepest.max(depth);
                 sunk += usize::from(depth > SUNK);
                 let off = &mut off[*half];
-                if depth > 0.0 {
+                // Loose cloth moves to the weapon or away from it, so a weapon
+                // over it does not count as one that stands off.
+                let gap = surface.gap_along(*point, way);
+                let is_over = |firm: &Gridded| {
+                    let own = firm.gap_along(*point, way);
+                    surface.depth_along(*point, way) > 0.0
+                        || gap.is_some_and(|gap| own.is_none_or(|own| own > gap + SAME))
+                };
+                if depth > 0.0 || firm.as_ref().is_some_and(is_over) {
                     *off = 0.0;
-                } else if let Some(gap) = surface.gap_along(*point, way) {
+                } else if let Some(gap) = gap {
                     *off = off.min(gap);
                 }
             }
@@ -511,6 +585,166 @@ fn sweep(
     seen
 }
 
+/// How fast a character moves through the world in the clip `name`, in metres
+/// per second. The air pushes loose cloth back while they move.
+fn speed(name: &str) -> f32 {
+    match name {
+        "walk" => 1.75,
+        "run" => 5.4,
+        _ => 0.0,
+    }
+}
+
+/// What was measured of one weapon in loose cloth that moves.
+#[derive(Clone, Copy, Default)]
+struct InCloth {
+    /// The deepest point of the weapon in the clothes, in metres, and the time of
+    /// it in seconds.
+    deepest: f32,
+    at: f32,
+    /// The largest share of its points that were sunk in one frame.
+    sunk: f32,
+    /// The share of the time in which a point was deeper than `SHOWS`.
+    shown: f32,
+}
+
+/// Cloth this deep over a weapon can be seen, in metres.
+const SHOWS: f32 = 0.01;
+
+/// How deep `weapon` lies in the clothes of `body` through `clip`. The loose cloth
+/// moves as in the game. It keeps off a rod with the ends `rod` in the weapon's
+/// space, or it does not know the weapon. None for a weapon that is not on the
+/// back, and for a body without loose cloth.
+fn in_moving_cloth(
+    body: &Remade,
+    weapon: &Weapon,
+    clip: &Clip,
+    rests: Option<&'static Rests>,
+    rod: Option<[Vec3; 2]>,
+) -> Option<InCloth> {
+    if !matches!(weapon.stow, Stow::Back | Stow::Staff) {
+        return None;
+    }
+    let ir = &body.levels[0].ir;
+    let model = body.cloth()?;
+    let sheets = &model.garments.as_ref()?.meshes;
+    let skin = BodySkin::new(ir);
+    let (node, laid) = weapon.place(ir, rests)?;
+    let follow = weapon.follow(ir, rests);
+    let nodes: Vec<usize> = (0..ir.nodes.len()).collect();
+    let mut wearing = Wearing::new(model);
+    let lead = if clip.loops { LEAD_IN } else { 0.0 };
+    let frames = ((lead + clip.ir.length) * RATE).ceil() as usize;
+    let mut most = InCloth::default();
+    let (mut shown, mut measured) = (0, 0);
+    for frame in 0..=frames {
+        let seconds = frame as f32 / RATE;
+        let (locals, worlds) = clip.pose(ir, seconds);
+        let place = (follow.as_ref())
+            .and_then(|follow| follow.place(|_, node| locals.get(node).copied()))
+            .unwrap_or(laid);
+        let props = rod.map(|ends| Prop {
+            node,
+            ends: ends.map(|end| place.transform_point(end)),
+            radius: ROD,
+        });
+        wearing.set_props(props.as_slice());
+        let way = Vec3::Y * (speed(&clip.name) * seconds);
+        let time = (frame > 0).then_some(1.0 / RATE);
+        let ground = (Frame::new(way, Quat::IDENTITY), Some(0.0), 0.0);
+        wearing.step(time, ground, &nodes, |node| {
+            let local = locals.get(node)?;
+            Some(Frame::new(local.translation, local.rotation))
+        });
+        if seconds < lead || frame % EVERY != 0 {
+            continue;
+        }
+        let drape = wearing.drape()?;
+        let posed: Vec<Matrix> = (worlds.iter())
+            .map(|world| world.transpose().to_cols_array_2d())
+            .collect();
+        let surface = Gridded::new(skin.surface_with(&posed, |mesh, points| {
+            let node = ir.meshes[mesh].node;
+            let own = |sheet: &(usize, &loose_wear::dressed::ClothMesh)| {
+                sheet.1.node == node && sheet.1.count == points.len()
+            };
+            let Some((number, sheet)) = sheets.iter().enumerate().find(own) else {
+                return;
+            };
+            for (&point, (at, _)) in sheet.points.iter().zip(drape.drawn(number)) {
+                if let Some(point) = points.get_mut(point as usize) {
+                    *point = *at - way;
+                }
+            }
+        }));
+        let world = worlds[node] * place.to_matrix();
+        let (mut sunk, mut deepest) = (0, 0.0_f32);
+        for point in &weapon.points {
+            let point = world.transform_point3(*point);
+            let Some(out) = way_out(ir, &worlds, weapon.stow, weapon.side, point) else {
+                continue;
+            };
+            let depth = surface.depth_along(point, out);
+            sunk += usize::from(depth > SUNK);
+            deepest = deepest.max(depth);
+        }
+        if deepest > most.deepest {
+            (most.deepest, most.at) = (deepest, seconds - lead);
+        }
+        most.sunk = (most.sunk).max(sunk as f32 / weapon.points.len().max(1) as f32);
+        shown += usize::from(deepest > SHOWS);
+        measured += 1;
+    }
+    most.shown = shown as f32 / measured.max(1) as f32;
+    Some(most)
+}
+
+/// The part of the table of `run` about loose cloth that moves.
+fn moving_cloth(
+    body: &Remade,
+    weapons: &[Weapon],
+    clips: &[Clip],
+    rests: Option<&'static Rests>,
+) -> Result<String, String> {
+    let mut out = String::new();
+    let is_loose = body.cloth().is_some_and(|model| model.garments.is_some());
+    if !is_loose {
+        return Ok("  no loose cloth\n".into());
+    }
+    let on_back = |weapon: &&Weapon| matches!(weapon.stow, Stow::Back | Stow::Staff);
+    for weapon in weapons.iter().filter(on_back) {
+        let known = match &weapon.held.gun {
+            Some(gun) => Some([gun.butt, gun.muzzle]),
+            None => rod(&weapon.held.outline),
+        };
+        for (what, rod) in [("unknown", None), ("known", known)] {
+            let seen: Vec<_> = std::thread::scope(|scope| {
+                let jobs: Vec<_> = (clips.iter())
+                    .map(|clip| {
+                        scope.spawn(move || in_moving_cloth(body, weapon, clip, rests, rod))
+                    })
+                    .collect();
+                (jobs.into_iter())
+                    .map(|job| job.join().map_err(|_| "a thread failed".to_string()))
+                    .collect::<Result<_, _>>()
+            })?;
+            let _ = write!(out, "  {:<28}", format!("{} {what}", weapon.label));
+            for seen in seen.into_iter().map(Option::unwrap_or_default) {
+                let text = format!(
+                    "{:.0} @{:.2} {:.0}% shown {:.0}%",
+                    seen.deepest * 1000.0,
+                    seen.at,
+                    seen.sunk * 100.0,
+                    seen.shown * 100.0
+                );
+                let _ = write!(out, " {text:>34}");
+            }
+            out.push('\n');
+        }
+    }
+    Ok(out)
+}
+
 /// Measures every weapon on every body of `order` through every clip, and says
 /// what came out as a table.
 pub fn run(
@@ -533,6 +767,7 @@ pub fn run(
                 letter: letter.chars().next().unwrap_or('a'),
                 variation: 1,
                 armoured: letter != "a",
+                shown: None,
             },
             None => Asked::named(name).ok_or(format!("{name} is no name of a body"))?,
         };
@@ -573,10 +808,12 @@ pub fn run(
             }
         }
         let clips = clips(discovery, resolver, ir, order.clips)?;
+        let firm = firm(&body);
+        let bodies = (ir, firm.as_ref());
         let all: Vec<Vec<Option<Seen>>> = std::thread::scope(|scope| {
             let weapons = &weapons;
             let jobs: Vec<_> = (clips.iter())
-                .map(|clip| scope.spawn(move || sweep(ir, weapons, clip, rests)))
+                .map(|clip| scope.spawn(move || sweep(bodies, weapons, clip, rests, EVERY)))
                 .collect();
             (jobs.into_iter())
                 .map(|job| job.join().map_err(|_| "a thread failed".to_string()))
@@ -603,6 +840,13 @@ pub fn run(
                 let _ = write!(out, " {text:>34}");
             }
             out.push('\n');
+        }
+        if order.cloth {
+            out.push_str(
+                "  In loose cloth that moves, which knows the weapon or does not know it: deepest point (mm) @ time (s), \
+                 share of the points deeper than 5 mm, share of the time with a point deeper than 10 mm\n",
+            );
+            out.push_str(&moving_cloth(&body, &weapons, &clips, rests)?);
         }
     }
     Ok(out)

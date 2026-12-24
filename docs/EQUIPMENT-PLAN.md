@@ -482,7 +482,7 @@ These entries are proposals. They were not written into the checklist, because o
 - [ ] The simulated sheet has at most 250 points, however fine the visible mesh is
 - [ ] Skin and undersuit below a plate are hidden, and the plate is not pushed outward by them
 - [ ] No plate grows by more than 25% along one axis. Larger ones are split.
-- [ ] Pouches, holsters and hilts move out when a thicker garment is worn
+- [x] Pouches, holsters and hilts move out when a thicker garment is worn
 
 **Textures**
 - [ ] All looks of one design use the same mesh, the same texture layout and the same normal map

@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use glam::{Quat, Vec3};
+use glam::{Quat, Vec2, Vec3};
 
 use crate::cut::{Cut, SkinnedMesh, Wound};
 use crate::{Frame, Material, Muscles, Node, Skeleton, Template, Vertex, World, humanoid};
@@ -1050,6 +1050,135 @@ pub fn hem_cut() -> Probe {
         expect: "each of 40 planes through and above a folded hem gives both halves an end that is 0.95 to 1.01 times as large as the cross-section of the leg",
         measured: format!("the ends are {least:.2} to {most:.2} times as large"),
         pass: least > 0.95 && most < 1.01,
+    }
+}
+
+/// A cut through a sleeve that two meshes share. Each mesh has one half of the
+/// outline, and they have different bone slots for the same bone. The two edges
+/// closed together have to cover the whole arm. `all` does not hold this probe.
+/// `kjk sim probes "dressed bodies"` runs it.
+pub fn shared_sleeve_cut() -> Probe {
+    use crate::slice::{MeshData, SliceArgs, SlicePlane, close_garments, slice_open_garment};
+
+    const AROUND: u32 = 24;
+    const RADIUS: f32 = 0.05;
+    // One half of the sleeve, from 10 cm before the plane to 10 cm behind it.
+    let half = |first: u32, slot: u16| {
+        let mut mesh = MeshData::default();
+        for x in [-0.1, 0.1] {
+            for spoke in 0..=AROUND / 2 {
+                let turn = (first + spoke) as f32 / AROUND as f32 * std::f32::consts::TAU;
+                let (up, side) = turn.sin_cos();
+                (mesh.positions).push([x, RADIUS * side, RADIUS * up]);
+                mesh.normals.push([0.0, side, up]);
+                mesh.joints.push([slot, 0, 0, 0]);
+                mesh.weights.push([1.0, 0.0, 0.0, 0.0]);
+            }
+        }
+        let row = AROUND / 2 + 1;
+        for spoke in 0..AROUND / 2 {
+            let [a, b, c, d] = [spoke, spoke + 1, row + spoke, row + spoke + 1];
+            mesh.indices.extend([a, b, d, a, d, c]);
+        }
+        mesh
+    };
+    let still = [glam::Mat4::IDENTITY; 3];
+    let args = |count: usize| SliceArgs {
+        plane: SlicePlane::new(Vec3::ZERO, Vec3::X),
+        skin_matrices: &still[..count],
+        slot_side: &|_| None,
+        slot_positions: &[Vec3::ZERO; 3][..count],
+        slot_neg_island: &[1; 3][..count],
+        slot_pos_island: &[1; 3][..count],
+        fallback_slot: (0, 0),
+        open_sheet: false,
+        open_verts: None,
+        allow_pos_slots: None,
+        cut_seed: 0.4,
+        collar_width: 0.0,
+    };
+    let mut rims = Vec::new();
+    for (first, slot) in [(0, 2), (AROUND / 2, 1)] {
+        let (_, mut rim) = slice_open_garment(&half(first, slot), &args(3));
+        // The arm has one bone.
+        rim.rebind(&|own| (own == slot).then_some(0));
+        rims.push(rim);
+    }
+    let ends = close_garments(rims, &args(1));
+    let arm = std::f32::consts::PI * RADIUS * RADIUS;
+    let shares = [0, 1].map(|side| ends[side].area / arm);
+    let bones = (ends.iter().flat_map(|end| &end.joints)).all(|joints| *joints == [0; 4]);
+    Probe {
+        name: "shared_sleeve_cut",
+        expect: "both ends are 0.95 to 1.01 times as large as the cross-section of the arm, and they move with its bone",
+        measured: format!(
+            "the ends are {:.2} and {:.2} times as large, with the bone of the arm: {bones}",
+            shares[0], shares[1]
+        ),
+        pass: shares.iter().all(|share| (0.95..1.01).contains(share)) && bones,
+    }
+}
+
+/// The outline of a sleeve that is open below a plate, because nobody sees the
+/// cloth there. The plate is a thin shell with an open inner side, and its ends
+/// stay 3 mm short of the cloth. The outline has to follow the outer side of
+/// the plate and not a straight line below it. `all` does not hold this probe.
+/// `kjk sim probes "dressed bodies"` runs it.
+pub fn plate_over_sleeve() -> Probe {
+    use crate::outline::Outline;
+
+    const CLOTH: f32 = 0.050;
+    const PLATE: [f32; 2] = [0.058, 0.064];
+    let mut points: Vec<Vec2> = Vec::new();
+    let mut edges: Vec<[usize; 2]> = Vec::new();
+    let mut line = |places: &[(f32, f32)]| {
+        for (number, &(degrees, far)) in places.iter().enumerate() {
+            points.push(Vec2::from_angle(degrees.to_radians()) * far);
+            if number > 0 {
+                edges.push([points.len() - 2, points.len() - 1]);
+            }
+        }
+    };
+    let arc = |from: i32, to: i32, far: f32| -> Vec<(f32, f32)> {
+        let steps = (to - from).abs() / 5;
+        (0..=steps)
+            .map(|step| ((from + step * (to - from).signum() * 5) as f32, far))
+            .collect()
+    };
+    // The cloth is open for 80 degrees, and the plate covers 120 degrees.
+    line(&arc(40, 320, CLOTH));
+    let mut plate = vec![(-60.0, CLOTH + 0.003)];
+    plate.extend(arc(-60, 60, PLATE[1]));
+    plate.push((60.0, CLOTH + 0.003));
+    line(&plate);
+    // The inner side of the plate ends in the middle of it.
+    line(&arc(-55, 10, PLATE[0]));
+    // A sheet far away from the others encloses nothing.
+    line(&[(120.0, 0.12), (130.0, 0.12), (140.0, 0.12)]);
+    let found = Outline::of(&edges, &points);
+    let place = |number: usize| match points.get(number) {
+        Some(at) => *at,
+        None => found.added[number - points.len()].0,
+    };
+    let area = |lp: &Vec<usize>| -> f32 {
+        let next = lp.iter().cycle().skip(1);
+        (lp.iter().zip(next))
+            .map(|(&a, &b)| place(a).perp_dot(place(b)) / 2.0)
+            .sum()
+    };
+    // Both arcs have a corner every 5 degrees.
+    let part = |degrees: f32, far: f32| {
+        let steps = degrees / 5.0;
+        steps * 5f32.to_radians().sin() * far * far / 2.0
+    };
+    let wanted = part(240.0, CLOTH) + part(120.0, PLATE[1]);
+    let areas: Vec<f32> = found.loops.iter().map(area).collect();
+    let share = areas.iter().sum::<f32>() / wanted;
+    Probe {
+        name: "plate_over_sleeve",
+        expect: "one outline, 0.995 to 1.005 times as large as the sleeve and the plate over it",
+        measured: format!("{} outlines, {share:.3} times as large", areas.len()),
+        pass: areas.len() == 1 && (0.995..1.005).contains(&share),
     }
 }
 

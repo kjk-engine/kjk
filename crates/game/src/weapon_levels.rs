@@ -1,4 +1,4 @@
-//! The smaller models of a weapon, which the game shows when the weapon is
+//! The smaller models of a weapon or a mask, which the game shows when it is
 //! small on the screen.
 //!
 //! The settings file `models/<weapon>.toml` of a mod names up to two of them
@@ -10,7 +10,8 @@
 //! Every weapon in play gets its textures from `viewer::textures`, which
 //! calls `note` here. The spawner then finds the models with `of`
 //! (`game_render::weapon_levels`). A weapon without a settings file has no
-//! entry here, and nothing about it changes.
+//! entry here, and nothing about it changes. A mask that hangs on a head
+//! (`viewer::hang_headgear`) works in the same way.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -27,10 +28,17 @@ static SMALLER: Mutex<BTreeMap<String, Arc<[ModelIr]>>> = Mutex::new(BTreeMap::n
 /// How far apart the same node of two models may be, in metres.
 const SAME_PLACE: f32 = 1e-4;
 
+/// Whether the model `name` is one that can have smaller models here: a weapon
+/// or a mask. The items of both games name their masks `i_mask_` and a number.
+fn can_have_smaller(name: &str) -> bool {
+    let is_mask = (name.get(..7)).is_some_and(|start| start.eq_ignore_ascii_case("i_mask_"));
+    is_mask || crate::surface::is_weapon_model(name)
+}
+
 /// Reads the smaller models of the weapon `ir` and keeps them for `of`.
 /// Returns the textures that only they use. Any other model has none.
 pub(crate) fn note(resolver: &Resolver, ir: &ModelIr) -> Vec<String> {
-    if !crate::surface::is_weapon_model(&ir.name) {
+    if !can_have_smaller(&ir.name) {
         return Vec::new();
     }
     let smaller = read(resolver, ir);
@@ -52,7 +60,7 @@ pub(crate) fn note(resolver: &Resolver, ir: &ModelIr) -> Vec<String> {
 /// model with other nodes, such as a hilt of Jedi Academy that stands in for
 /// the weapon under its name.
 pub fn of(ir: &ModelIr) -> Option<Arc<[ModelIr]>> {
-    if !crate::surface::is_weapon_model(&ir.name) {
+    if !can_have_smaller(&ir.name) {
         return None;
     }
     let all = SMALLER.lock().unwrap_or_else(PoisonError::into_inner);

@@ -142,6 +142,8 @@ mod hud;
 pub mod hud_api;
 pub mod import_verbs;
 pub mod installs;
+#[cfg(feature = "probes")]
+pub mod item_check;
 mod ja_footsteps;
 pub mod lamps;
 mod landing_fx;
@@ -170,6 +172,7 @@ pub mod speech;
 pub use loot::pointer_probes as loot_pointer_probes;
 pub mod made;
 mod map_view;
+pub mod mask_fit;
 pub mod material_maps;
 mod menu_figure;
 #[cfg(feature = "probes")]

@@ -27,6 +27,7 @@ use character_gen::people::{self, Item, Person};
 use character_gen::person::{Dressed, Figure, Garment, Tailor, Uncut, Worn, skins_of};
 use character_gen::soft_body::SoftBodyWeightBank;
 use character_gen::wardrobe::BodyFile;
+use fmt_odyssey::ResType;
 use loose_wear::dressed::BodySurface;
 use ragdoll::slice::MeshData;
 use vfs::Game;
@@ -66,6 +67,9 @@ pub struct Asked {
     pub letter: char,
     pub variation: i64,
     pub armoured: bool,
+    /// The body that the original game shows for the item (`model<letter>`).
+    /// None when nobody asked the tables of the game.
+    pub shown: Option<String>,
 }
 
 impl Asked {
@@ -75,6 +79,7 @@ impl Asked {
             letter: look.letter,
             variation: look.variation,
             armoured: look.armoured,
+            shown: Some(look.body.clone()),
         })
     }
 
@@ -90,7 +95,16 @@ impl Asked {
             letter,
             variation: 1,
             armoured: letter != 'a',
+            shown: Some(body.to_string()),
         })
+    }
+
+    /// The body with the clothes that belong to this character alone, when the
+    /// original game shows them for the item. A remade outfit stands for the
+    /// clothes that many characters share, so it does not replace these.
+    fn own_clothes(&self) -> Option<&str> {
+        (self.shown.as_deref())
+            .filter(|shown| self.armoured && !people::is_common(self.letter, shown))
     }
 }
 
@@ -193,6 +207,12 @@ impl Remade {
         self.core.get_or_init(make).as_ref()
     }
 
+    /// The loose cloth of the outfits on the full model.
+    #[cfg(feature = "probes")]
+    pub(crate) fn cloth(&self) -> Option<&Model> {
+        self.cloth.as_deref()
+    }
+
     /// What the mesh number `mesh` of the model `level` is.
     pub fn layer(&self, level: usize, mesh: usize) -> Layer<'_> {
         let garment = (self.levels.get(level)).is_some_and(|level| {
@@ -218,7 +238,7 @@ impl Remade {
 
 /// Things that were read or made once, by a text that names them. The first
 /// thread that wants a thing makes it, and the others wait for that one.
-struct Kept<T> {
+pub(crate) struct Kept<T> {
     known: Mutex<Known<T>>,
     most: usize,
 }
@@ -235,7 +255,7 @@ struct Known<T> {
 type Slot<T> = Arc<OnceLock<Result<Arc<T>, String>>>;
 
 impl<T> Kept<T> {
-    const fn new(most: usize) -> Self {
+    pub(crate) const fn new(most: usize) -> Self {
         Self {
             known: Mutex::new(Known {
                 all: Vec::new(),
@@ -245,7 +265,11 @@ impl<T> Kept<T> {
         }
     }
 
-    fn get(&self, key: String, make: impl FnOnce() -> Result<T, String>) -> Result<Arc<T>, String> {
+    pub(crate) fn get(
+        &self,
+        key: String,
+        make: impl FnOnce() -> Result<T, String>,
+    ) -> Result<Arc<T>, String> {
         let slot = {
             let mut known = self.known.lock().unwrap_or_else(PoisonError::into_inner);
             let Known { all, held } = &mut *known;
@@ -304,6 +328,13 @@ fn colour_skin(key: &str, tone: Option<[f32; 3]>) {
     if let Some(tone) = tone {
         let mut tones = TONES.lock().unwrap_or_else(PoisonError::into_inner);
         tones.insert(key.to_string(), tone);
+    }
+}
+
+/// Gives the model `new`, which was made from the model `old`, the same skin tone.
+pub(crate) fn same_skin(old: &str, new: &str) {
+    if let Some((_, key)) = new.split_once(MADE) {
+        colour_skin(key, skin_tone(old));
     }
 }
 
@@ -392,7 +423,7 @@ fn tables<T>(
 }
 
 /// How the tables name a game.
-fn game_name(game: Game) -> &'static str {
+pub(crate) fn game_name(game: Game) -> &'static str {
     match game {
         Game::Kotor2 => "tsl",
         _ => "k1",
@@ -421,7 +452,8 @@ pub fn dressed(resolver: &Resolver, asked: &Asked) -> Option<Arc<Remade>> {
     }
 }
 
-fn is_garment(node: &str) -> bool {
+/// Whether the mesh on the node `node` of a dressed body belongs to an outfit.
+pub(crate) fn is_garment(node: &str) -> bool {
     (node.get(..GARMENT.len())).is_some_and(|start| start.eq_ignore_ascii_case(GARMENT))
 }
 
@@ -655,7 +687,8 @@ fn garment(
     let game = game_name(resolver.game);
     let found_item =
         (tables(resolver, &ITEMS, "equipment.json", people::items).iter()).find_map(|all| {
-            people::item(all, game, &person.gender, asked.letter, asked.variation).cloned()
+            let who = (game, person.gender.as_str(), asked.body.as_str());
+            people::item_on(all, who, (asked.letter, asked.variation)).cloned()
         });
     let Some(item) = found_item else {
         return Ok(None);
@@ -683,11 +716,28 @@ fn garment(
     }))
 }
 
-fn make(
+/// The body of `person`, dressed in what `asked` says. None when nobody remade
+/// the item, and when the character has clothes of its own for it.
+pub(crate) fn make(
     resolver: &Resolver,
     person: &Person,
     asked: &Asked,
 ) -> Result<Option<Arc<Remade>>, String> {
+    // A name such as `p_carthbh` in `--body` is no model of the game. It asks for
+    // the outfit.
+    if let Some(own) = asked.own_clothes()
+        && resolver.find(own, ResType::MDL).is_some()
+    {
+        let line = format!(
+            "{} has clothes of its own for an item with the letter {}, so the body {own} of the \
+             game is shown.",
+            asked.body, asked.letter
+        );
+        if new_line(&line) {
+            info!(target: "viewer", "{line}");
+        }
+        return Ok(None);
+    }
     let start = Instant::now();
     let basis = Basis::read(resolver, person)?;
     let worn = match asked.armoured {

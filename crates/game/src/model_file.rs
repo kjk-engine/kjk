@@ -143,6 +143,18 @@ pub fn load(resolver: &Resolver, model: &str) -> Option<Settings> {
     parse(std::str::from_utf8(&beside(resolver, model, "toml")?).ok()?)
 }
 
+/// How far the nearest place of the mask `model` lies from the skin of a hero, in
+/// metres (`mask_fit`). The key `face_gap` in the table `[wear]` of its settings
+/// file has it in millimetres. None for a mask that stays where it hangs.
+pub(crate) fn face_gap(resolver: &Resolver, model: &str) -> Option<f32> {
+    let text = beside(resolver, model, "toml")?;
+    let doc = (std::str::from_utf8(&text).ok()?)
+        .parse::<toml_edit::DocumentMut>()
+        .ok()?;
+    let gap = crate::look_file::number(doc.get("wear")?.as_table()?, "face_gap")?;
+    (0.0..=20.0).contains(&gap).then_some(gap / 1000.0)
+}
+
 pub fn load_lod_names(resolver: &Resolver, model: &str) -> LodNames {
     let base = base_model_name(model);
     let Some((owner, bytes)) = resolver.mod_file(&format!("models/{base}.toml")) else {

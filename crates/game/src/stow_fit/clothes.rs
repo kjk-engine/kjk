@@ -11,7 +11,7 @@ use crate::hilt_stow::Bound;
 
 /// The nodes that move one part of the body, with every node above them, are at
 /// most this many. A body with more keeps its weapons at the laid place.
-const MOST_NODES: usize = 24;
+const MOST_NODES: usize = 32;
 
 /// A node of the list of some `Clothes`: which node of the body it is, and where
 /// in the list its parent stands. Parents come first.
@@ -32,6 +32,10 @@ pub(super) struct Part {
     /// The side of the cells that thin out the points, in metres. The outermost
     /// point of each cell stays.
     pub cell: f32,
+    /// Below the first height, points all around the body are kept too, one for
+    /// each cube with sides of the second length, in metres. The legs turn so far
+    /// against the trunk that their sides and their soles can come out behind it.
+    pub around: Option<(f32, f32)>,
 }
 
 /// The outermost points of the clothes on a part of the body, and the nodes that
@@ -61,17 +65,23 @@ impl Clothes {
         part: Part,
     ) -> Option<Self> {
         let (out, across, (side, down, up)) = (part.out, part.across, part.size);
-        let mut outermost = std::collections::BTreeMap::<[i32; 2], (Vec3, Bound)>::new();
+        let mut outermost = std::collections::BTreeMap::<(bool, [i32; 3]), (Vec3, Bound)>::new();
         for &(at, bound) in points {
             let at = to_map.transform_point3(at);
             let beside = at.dot(across);
-            if at.dot(out) <= 0.0 || beside.abs() > side || at.z < -down || at.z > up {
+            if beside.abs() > side || at.z < -down || at.z > up {
                 continue;
             }
-            let cell = [beside, at.z].map(|x| (x / part.cell).floor() as i32);
-            let most = outermost.entry(cell).or_insert((at, bound));
-            if at.dot(out) > most.0.dot(out) {
-                *most = (at, bound);
+            let far = at.dot(out);
+            let cell = (far > 0.0).then_some((false, [beside, at.z, 0.0], part.cell));
+            let cube = (part.around).filter(|(below, _)| at.z < *below);
+            let cube = cube.map(|(_, cube)| (true, [beside, at.z, far], cube));
+            for (is_cube, place, size) in [cell, cube].into_iter().flatten() {
+                let place = place.map(|x| (x / size).floor() as i32);
+                let most = outermost.entry((is_cube, place)).or_insert((at, bound));
+                if far > most.0.dot(out) {
+                    *most = (at, bound);
+                }
             }
         }
         let mut points: Vec<(Vec3, Bound)> = outermost.into_values().collect();

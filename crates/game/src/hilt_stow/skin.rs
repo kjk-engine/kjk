@@ -7,7 +7,7 @@
 //! derives on `Surface` and `Surface::moved`. That pull request fits one
 //! fixed place per body with it. Here it sets where a swinging hilt rests.
 
-use asset_odyssey::model::{Matrix, ModelIr, SkinIr};
+use asset_odyssey::model::{Matrix, MeshIr, ModelIr, SkinIr};
 use bevy::prelude::*;
 
 use crate::scene::to_mat4;
@@ -43,6 +43,45 @@ pub(crate) fn top_joint(skin: &SkinIr, vertex: usize) -> Option<usize> {
     let weights = skin.vertex_weights.get(vertex)?;
     let top = (0..4).max_by(|&a, &b| weights[a].total_cmp(&weights[b]))?;
     skin.joints.get(usize::from(joints[top])).copied()
+}
+
+/// What moves the point `own` of `mesh`, which lies between the vertices `near`
+/// with the share of each.
+fn bind(mesh: &MeshIr, own: Vec3, near: &[(usize, f32)]) -> Bound {
+    let mut shares: Vec<(usize, f32, Vec3)> = Vec::new();
+    for (skin, &(vertex, part)) in mesh
+        .skin
+        .iter()
+        .flat_map(|skin| near.iter().map(move |n| (skin, n)))
+    {
+        let joints = skin.vertex_joints.get(vertex).into_iter().flatten();
+        let weights = skin.vertex_weights.get(vertex).into_iter().flatten();
+        for (&joint, &weight) in joints.zip(weights) {
+            let joint = usize::from(joint);
+            let node = skin.joints.get(joint).zip(skin.inverse_binds.get(joint));
+            let Some((&node, inverse)) = node.filter(|_| weight * part > 0.0) else {
+                continue;
+            };
+            match shares.iter_mut().find(|(other, ..)| *other == node) {
+                Some((_, share, _)) => *share += weight * part,
+                None => {
+                    let at = to_mat4(inverse).transform_point3(own);
+                    shares.push((node, weight * part, at));
+                }
+            }
+        }
+    }
+    shares.sort_by(|a, b| b.1.total_cmp(&a.1));
+    shares.truncate(4);
+    let total: f32 = shares.iter().map(|(_, share, _)| share).sum();
+    let mut by = [(0, 0.0, Vec3::ZERO); 4];
+    if shares.is_empty() {
+        by[0] = (mesh.node, 1.0, own);
+    }
+    for (slot, (node, share, at)) in by.iter_mut().zip(shares) {
+        *slot = (node, share / total, at);
+    }
+    Bound { by }
 }
 
 /// The node `node` and every node under it.
@@ -207,30 +246,46 @@ impl<'a> BodySkin<'a> {
                 drawn[corner as usize] = true;
             }
             let mesh = &self.ir.meshes[*mesh];
-            let nothing = (0, 0.0, Vec3::ZERO);
             for vertex in (0..at.len()).filter(|&vertex| drawn[vertex]) {
                 let own = Vec3::from_array(mesh.positions[vertex]);
-                let mut by = [nothing; 4];
-                let skinned = mesh.skin.as_ref().and_then(|skin| {
-                    let joints = skin.vertex_joints.get(vertex)?;
-                    Some((skin, joints, skin.vertex_weights.get(vertex)?))
-                });
-                if let Some((skin, joints, weights)) = skinned {
-                    for (n, (&joint, &weight)) in joints.iter().zip(weights).enumerate() {
-                        let joint = usize::from(joint);
-                        let node = skin.joints.get(joint).zip(skin.inverse_binds.get(joint));
-                        if let Some((&node, inverse)) = node.filter(|_| weight > 0.0) {
-                            by[n] = (node, weight, to_mat4(inverse).transform_point3(own));
+                out.push((at[vertex], bind(mesh, own, &[(vertex, 1.0)])));
+            }
+        }
+        out
+    }
+
+    /// More points of the rest pose, inside of the triangles and on their edges,
+    /// and what moves each. With the corners (`bound`), the points of a triangle
+    /// then lie at most `apart` metres from each other. A large flat plate has
+    /// few corners.
+    pub(crate) fn bound_inside(&self, apart: f32) -> Vec<(Vec3, Bound)> {
+        /// A side of a triangle is cut into this many parts at the most.
+        const MOST_PARTS: f32 = 16.0;
+        let rest: Vec<Matrix> = self.ir.nodes.iter().map(|node| node.world).collect();
+        let mut out = Vec::new();
+        for (mesh, triangles, _) in &self.parts {
+            let at = self.positions(*mesh, &rest);
+            let mesh = &self.ir.meshes[*mesh];
+            for corners in triangles {
+                let corners = corners.map(|corner| corner as usize);
+                let [a, b, c] = corners.map(|corner| at[corner]);
+                let longest = a.distance(b).max(b.distance(c)).max(c.distance(a));
+                let parts = (longest / apart).ceil().clamp(1.0, MOST_PARTS) as usize;
+                for first in 0..parts {
+                    for second in 0..=(parts - first).min(parts - 1) {
+                        let third = parts - first - second;
+                        if third == parts {
+                            continue;
                         }
+                        let shares = [first, second, third].map(|n| n as f32 / parts as f32);
+                        let between = |of: [Vec3; 3]| {
+                            of[0] * shares[0] + of[1] * shares[1] + of[2] * shares[2]
+                        };
+                        let own = corners.map(|corner| Vec3::from_array(mesh.positions[corner]));
+                        let near = [0, 1, 2].map(|n| (corners[n], shares[n]));
+                        out.push((between([a, b, c]), bind(mesh, between(own), &near)));
                     }
                 }
-                let total: f32 = by.iter().map(|(_, share, _)| share).sum();
-                if total > 0.0 {
-                    by.iter_mut().for_each(|(_, share, _)| *share /= total);
-                } else {
-                    by[0] = (mesh.node, 1.0, own);
-                }
-                out.push((at[vertex], Bound { by }));
             }
         }
         out
@@ -238,9 +293,20 @@ impl<'a> BodySkin<'a> {
 
     /// The surface with the nodes at `worlds`.
     pub(crate) fn surface(&self, worlds: &[Matrix]) -> Surface {
+        self.surface_with(worlds, |_, _| ())
+    }
+
+    /// The surface with the nodes at `worlds`. `change` gets the number of each
+    /// mesh and the places of its points in the model's space, and may move them.
+    pub(crate) fn surface_with(
+        &self,
+        worlds: &[Matrix],
+        change: impl Fn(usize, &mut [Vec3]),
+    ) -> Surface {
         let (mut triangles, mut outside) = (Vec::new(), Vec::new());
         for (mesh, ids, flips) in &self.parts {
-            let at = self.positions(*mesh, worlds);
+            let mut at = self.positions(*mesh, worlds);
+            change(*mesh, &mut at);
             for (&[a, b, c], &flip) in ids.iter().zip(flips) {
                 let corners = [at[a as usize], at[b as usize], at[c as usize]];
                 let face = (corners[1] - corners[0])
@@ -411,8 +477,25 @@ impl Gridded {
 
     /// How far (metres) `point` lies inside the cloth along `way`, which goes
     /// out of the body. A point outside the cloth is 0.
+    ///
+    /// A line that meets the edge between two triangles can miss both of them, and
+    /// then ends at a leg far behind the cloth. So two more lines that lean a little
+    /// have to say that the point lies inside, and the shortest way out counts.
     pub(crate) fn depth_along(&self, point: Vec3, way: Vec3) -> f32 {
-        (self.first(point, way)).map_or(0.0, |(at, inside)| if inside { at } else { 0.0 })
+        /// How far the other lines lean, as a slope. This is 3 degrees.
+        const LEAN: f32 = 0.05;
+        let depth = |way: Vec3| {
+            (self.first(point, way)).map_or(0.0, |(at, inside)| if inside { at } else { 0.0 })
+        };
+        let straight = depth(way);
+        if straight == 0.0 {
+            return 0.0;
+        }
+        let (side, up) = way.any_orthonormal_pair();
+        [side, up]
+            .map(|lean| depth((way + lean * LEAN).normalize()))
+            .into_iter()
+            .fold(straight, f32::min)
     }
 
     /// How far (metres) `point` stands off the cloth behind it, against `way`,

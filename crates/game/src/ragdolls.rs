@@ -507,6 +507,55 @@ pub fn part_subtree_mask(template: &Template, root_part: usize, severable: &[boo
     mask
 }
 
+/// Maps every skeleton node `0..rest.len()` to whether it belongs to the
+/// allowed subtree of a scoped (`part_mask`) limb/head cut.
+pub fn classify_scoped_nodes(doll: &Doll, part_mask: &[bool]) -> Vec<bool> {
+    let n = doll.rest.len();
+    let mut part_by_node: Vec<Option<usize>> = vec![None; n];
+    for (pi, part) in doll.template.parts.iter().enumerate() {
+        if part.node < n {
+            part_by_node[part.node] = Some(pi);
+        }
+    }
+    for rider in &doll.template.riders {
+        if rider.node < n && part_by_node[rider.node].is_none() {
+            part_by_node[rider.node] = Some(rider.part);
+        }
+    }
+    let mut in_scope: Vec<bool> = (0..n)
+        .map(|node| {
+            let mut cur = Some(node);
+            while let Some(ni) = cur {
+                if let Some(pi) = part_by_node[ni] {
+                    return part_mask.get(pi).copied().unwrap_or(false);
+                }
+                cur = doll.rest[ni].0;
+            }
+            false
+        })
+        .collect();
+    // For integrated-head models (Type A: `torsoupr_g` -> `neck_g` -> `head_g`),
+    // include intermediate non-part neck bones directly above a scoped `Head`
+    // part so neck-level decapitations slice cleanly without pinching. Note
+    // that `ragdoll::slice::node_drivers` still places `neck_g` on `Side::Neg` (inherited
+    // from `chest`), so neck vertices above the cut plane are rebound onto
+    // `head_g` by `filter_skin_for_side`, while sibling children of `neck_g`
+    // (e.g. hood/hair bones) stay out of scope.
+    for (pi, part) in doll.template.parts.iter().enumerate() {
+        if part_mask.get(pi).copied().unwrap_or(false) && part.group == Group::Head {
+            let mut cur = doll.rest.get(part.node).and_then(|r| r.0);
+            while let Some(ni) = cur {
+                if part_by_node[ni].is_some() {
+                    break;
+                }
+                in_scope[ni] = true;
+                cur = doll.rest[ni].0;
+            }
+        }
+    }
+    in_scope
+}
+
 /// World-space proximal joint anchor, distal bone axis, bone length, and
 /// conservative cross-sectional radius of `part` at `place`.
 pub fn blade_part_frame(part: &ragdoll::Part, place: Frame) -> Option<(Vec3, Vec3, f32, f32)> {
@@ -915,7 +964,7 @@ pub fn model_space(rest: &Rest, mut local: impl FnMut(usize, Frame, Frame) -> Fr
 
 /// Where each part of `template` is when the body's root is at `root` and
 /// its nodes at `pose` (model space).
-fn parts_at(template: &Template, root: Frame, pose: &[Frame]) -> Vec<Frame> {
+pub(crate) fn parts_at(template: &Template, root: Frame, pose: &[Frame]) -> Vec<Frame> {
     template
         .parts
         .iter()

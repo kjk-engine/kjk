@@ -5358,10 +5358,16 @@ impl CreatureLoad {
             if let (Some(head_base), Some(_), Some(_)) = (look.head.as_deref(), hook, hook_node) {
                 let shaped = (asked.as_ref().filter(|_| remade.is_some()))
                     .and_then(|asked| crate::remade::head(resolver, asked, head_base, detail));
-                let (resolved_head, ir) = match shaped {
+                let (mut resolved_head, mut ir) = match shaped {
                     Some(ir) => (ir.name.clone(), Some(ir)),
                     None => load_lod_model(loaded, resolver, head_base, detail)?,
                 };
+                if let Some(ir) = &mut ir {
+                    let headgear = look.headgear.as_deref();
+                    if crate::mask_fit::wear(loaded, resolver, ir, headgear)? {
+                        resolved_head.clone_from(&ir.name);
+                    }
+                }
                 look.head = Some(resolved_head);
                 ir
             } else {
@@ -5692,7 +5698,8 @@ pub fn worn_model(
 /// A model through a per-load cache.
 /// `headgear` (a model) hung on the head `models[head]` at its
 /// `gogglehook`, as reone hangs a mask: it follows that node, as a weapon
-/// follows its hand. Nothing for a head without the hook; the model's
+/// follows its hand. A remade mask also moves until it lies on the face of a
+/// hero (`mask_fit`). Nothing for a head without the hook; the model's
 /// name when the install lacks it.
 pub fn hang_headgear(
     cache: &mut BTreeMap<String, Option<ModelIr>>,
@@ -5711,8 +5718,16 @@ pub fn hang_headgear(
         return Ok(Some(name.to_string()));
     };
     let on = &models[head];
+    let offset = crate::mask_fit::offset(resolver, (&on.ir, node), &ir);
     let placed = Placed {
         hook: Some((head, node)),
+        hook_local: offset.map(|offset| {
+            let mut local = asset_odyssey::model::IDENTITY;
+            for (row, along) in local.iter_mut().zip(offset.to_array()) {
+                row[3] = along;
+            }
+            local
+        }),
         facing: on.facing,
         ..Placed::at(ir, on.offset)
     };

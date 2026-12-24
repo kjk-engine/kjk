@@ -33,7 +33,10 @@ pub struct Person {
 pub struct Item {
     /// `k1` or `tsl`.
     pub game: String,
-    /// `bodyvar` of the item in `baseitems.2da`.
+    /// `bodyvar` of the item in `baseitems.2da`. A second letter `s`, `m` or
+    /// `l` names the player bodies of one class (`class_of`). Clothing of
+    /// KOTOR 1 has another cut for each class. Anything else behind the first
+    /// letter only tells two designs with the same letter apart.
     pub letter: String,
     /// `female` or `male`.
     pub gender: String,
@@ -87,8 +90,77 @@ pub fn person<'a>(all: &'a [Person], game: &str, body: &str) -> Option<&'a Perso
     })
 }
 
+/// The class that a player's plain body belongs to: `s` for the slim, `m` for
+/// the usual and `l` for the large body, as in `pmbas`, `pmbam` and `pmbal`.
+/// None for the body of any other character.
+pub fn class_of(plain_body: &str) -> Option<char> {
+    let name = plain_body.to_ascii_lowercase();
+    let class = (name.strip_prefix("pmba")).or_else(|| name.strip_prefix("pfba"))?;
+    let mut letters = class.chars();
+    letters
+        .next()
+        .filter(|class| matches!(class, 's' | 'm' | 'l') && letters.next().is_none())
+}
+
+/// Whether the original games show the body `model` on many characters for an
+/// item with the letter `letter`, as they show `pfbcm` for light armor. The
+/// people of KOTOR 2 wear the clothes of the commoners as their clothing, and
+/// these bodies are named `n_commm` and `n_commf`. Any other body belongs to one
+/// character. Bastila has clothing of her own, for example, and its body is
+/// named `p_bastilabb`.
+pub fn is_common(letter: char, model: &str) -> bool {
+    let name = model.to_ascii_lowercase();
+    let letter = letter.to_ascii_lowercase();
+    if letter == 'b' && matches!(name.as_str(), "n_commm" | "n_commf") {
+        return true;
+    }
+    let of_letter = (name
+        .strip_prefix("pmb")
+        .or_else(|| name.strip_prefix("pfb")))
+    .and_then(|rest| rest.strip_prefix(letter));
+    matches!(of_letter, Some("" | "s" | "m" | "l"))
+}
+
+impl Item {
+    /// The class whose bodies alone wear this outfit.
+    fn class(&self) -> Option<char> {
+        let mut letters = self.letter.chars().skip(1);
+        let class = letters.next()?.to_ascii_lowercase();
+        (matches!(class, 's' | 'm' | 'l') && letters.next().is_none()).then_some(class)
+    }
+
+    fn is_for(&self, game: &str, gender: &str) -> bool {
+        self.game.eq_ignore_ascii_case(game) && self.gender.eq_ignore_ascii_case(gender)
+    }
+
+    fn shows(&self, letter: char, texture: i64) -> bool {
+        self.texture == texture
+            && (self.letter.chars().next()).is_some_and(|own| own.eq_ignore_ascii_case(&letter))
+    }
+}
+
+/// The outfit for an item on the body that is named `plain_body` without
+/// armour. An outfit for the class of that body goes before one for everybody.
+/// An outfit for another class does not count. The class clothes of KOTOR have
+/// one texture, and KOTOR shows it for the items with any other texture too. So
+/// does this.
+pub fn item_on<'a>(
+    all: &'a [Item],
+    (game, gender, plain_body): (&str, &str, &str),
+    (letter, texture): (char, i64),
+) -> Option<&'a Item> {
+    let own = class_of(plain_body);
+    let find = |class: Option<char>, texture: i64| {
+        (all.iter()).find(|item| {
+            item.class() == class && item.is_for(game, gender) && item.shows(letter, texture)
+        })
+    };
+    own.and_then(|own| find(Some(own), texture).or_else(|| find(Some(own), 1)))
+        .or_else(|| find(None, texture))
+}
+
 /// The outfit for an item with the letter `letter` and the texture
-/// variation `texture`. The first one in the list counts.
+/// variation `texture`, whoever wears it. The first one in the list counts.
 pub fn item<'a>(
     all: &'a [Item],
     game: &str,
@@ -96,10 +168,5 @@ pub fn item<'a>(
     letter: char,
     texture: i64,
 ) -> Option<&'a Item> {
-    (all.iter()).find(|item| {
-        item.game.eq_ignore_ascii_case(game)
-            && item.gender.eq_ignore_ascii_case(gender)
-            && item.texture == texture
-            && (item.letter.chars().next()).is_some_and(|own| own.eq_ignore_ascii_case(&letter))
-    })
+    (all.iter()).find(|item| item.is_for(game, gender) && item.shows(letter, texture))
 }
