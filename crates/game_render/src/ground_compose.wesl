@@ -435,11 +435,15 @@ fn ground_line_noises(game: vec2<f32>, count: i32) -> LineNoises {
             case 5: { p = game * 0.7 + vec2<f32>(4.4, 1.9); }
             case 6: { p = game * 1.9; }
             default: {
-                let q = game * select(select(0.5, 0.8, i < 11), 0.33, i < 9);
+                // The size goes into the turn first. Another order rounds
+                // the point differently, which moves the cracks' edges.
+                let size = select(select(0.5, 0.8, i < 11), 0.33, i < 9);
                 if (i & 1) == 1 {
-                    p = vec2<f32>(0.82 * q.x - 0.57 * q.y, 0.57 * q.x + 0.82 * q.y) * 61.0;
+                    let turn = vec2<f32>(0.82, 0.57) * size;
+                    p = vec2<f32>(turn.x * game.x - turn.y * game.y, turn.y * game.x + turn.x * game.y) * 61.0;
                 } else {
-                    p = vec2<f32>(0.34 * q.x + 0.94 * q.y, -0.94 * q.x + 0.34 * q.y) * 113.0 + vec2<f32>(3.1, 8.7);
+                    let turn = vec2<f32>(0.34, 0.94) * size;
+                    p = vec2<f32>(turn.x * game.x + turn.y * game.y, turn.x * game.y - turn.y * game.x) * 113.0 + vec2<f32>(3.1, 8.7);
                 }
             }
         }

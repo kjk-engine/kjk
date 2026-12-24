@@ -27,6 +27,13 @@ The last five modules are the remaster's own and are not on `main`. A rock wall'
 
 Each file says at its top what it holds. A module imports every declaration it uses from another module by name, so its import lines are its whole interface. No two modules import each other, directly or through others.
 
+## Keeping the compile short
+
+On a first start, the graphics driver compiles every variant that the area needs before the player sees it. The driver compiles a copy of a function for each place that calls it, and the functions which that one calls are copied with it. A long function that is called from many places can therefore take most of the time. In December 2026 the ground's noise stood in the shader 195 times, and each ground variant took 41 to 56 seconds to compile on an RTX 4080.
+
+- Call a long function from one place in a loop, instead of once for each value. `ground_line_noises` and the steps of `ground_parallax` do this.
+- Put code that only some areas need behind a switch. `SAND_WIND` holds the code of windy sand. A material has it when its area's ground file sets `sand_wind`.
+
 ## Adding to the shader
 
 A new system writes its shader code in a module of its own, not in `odyssey.wesl`. It does these things:
