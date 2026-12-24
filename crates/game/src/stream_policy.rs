@@ -306,7 +306,8 @@ impl StreamPolicy {
     /// Whether a character waits for a cell that is loaded, and all active cells
     /// have to stay.
     pub fn has_no_room(&self, cell_id: CellId) -> bool {
-        self.cells.get(&cell_id).is_some_and(|r| r.no_room)
+        let waits = |r: &CellResidencyRecord| r.no_room && r.state != CellResidencyState::Active;
+        self.cells.get(&cell_id).is_some_and(waits)
     }
 
     pub fn prepare_starts(&self) -> u64 {
@@ -401,6 +402,7 @@ impl StreamPolicy {
     pub fn notify_activation_failed(&mut self, cell_id: CellId) {
         if let Some(rec) = self.cells.get_mut(&cell_id) {
             rec.state = CellResidencyState::Unloaded;
+            rec.no_room = false;
         }
     }
 
@@ -468,7 +470,7 @@ impl StreamPolicy {
                     stays_until: 0,
                     no_room: false,
                 });
-            rec.no_room = false;
+            rec.no_room &= sample.mandatory_seam_reached && rec.state != CellResidencyState::Active;
             rec.key = sample.key.clone();
             rec.last_distance_m = sample.distance_to_seam_m;
             rec.pins = sample.pins;
@@ -558,7 +560,10 @@ impl StreamPolicy {
 
         // Pass 2: preloads, GPU staging, and cap-checked activations. A cell for
         // which a character waits goes first, so no other one takes a free slot.
+        // The first step of a new cell takes longer than its other ones, so only
+        // one cell becomes active in a tick.
         sorted.sort_by_key(|s| !s.mandatory_seam_reached);
+        let activations_before = self.activations;
         for sample in &sorted {
             let Some(state) = self.cells.get(&sample.cell_id).map(|r| r.state) else {
                 continue;
@@ -571,6 +576,10 @@ impl StreamPolicy {
                 || sample.pins.any();
 
             match state {
+                CellResidencyState::CpuReady
+                | CellResidencyState::GpuStaging
+                | CellResidencyState::ResidentHidden
+                    if wants_activate && self.activations > activations_before => {}
                 CellResidencyState::Unloaded if wants_preload => {
                     if let Some(rec) = self.cells.get_mut(&sample.cell_id) {
                         rec.state = CellResidencyState::Preparing;
@@ -704,10 +713,10 @@ impl StreamPolicy {
                 .map(|(&cid, _)| cid)
         });
 
+        if let Some(rec) = self.cells.get_mut(&entering.cell_id) {
+            rec.no_room = waited_for && victim.is_none();
+        }
         let Some(victim_id) = victim else {
-            if let Some(rec) = self.cells.get_mut(&entering.cell_id) {
-                rec.no_room = waited_for;
-            }
             return false;
         };
         if let Some(rec) = self.cells.get_mut(&victim_id) {

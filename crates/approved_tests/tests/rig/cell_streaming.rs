@@ -219,20 +219,99 @@ fn a_policy_with_a_wrong_number_is_an_error() {
     }
 }
 
+fn key(cell: CellId) -> CellKey {
+    CellKey::record(&format!("cell{}", cell.0))
+}
+
+/// The cell `id` with its way in at this distance from a player.
+fn sample(id: u32, distance_to_seam_m: f32) -> CellApproachSample {
+    CellApproachSample {
+        cell_id: CellId(id),
+        key: key(CellId(id)),
+        distance_to_seam_m,
+        mandatory_seam_reached: false,
+        pins: CellKeepAlivePins::default(),
+    }
+}
+
+/// Two cells that are loaded at the same time become active one after the
+/// other. The one that a character waits for is the first.
+#[test]
+fn one_cell_becomes_active_in_a_tick() {
+    for waited_for in [1, 2] {
+        let mut policy = StreamPolicy::new(StreamPolicyConfig::default());
+        policy.seed_active(CellId(0), key(CellId(0)), 0);
+        let samples = [0, 1, 2].map(|id| CellApproachSample {
+            mandatory_seam_reached: id == waited_for,
+            ..sample(id, 1.0)
+        });
+        policy.evaluate_tick(1, &samples);
+        for id in [1, 2] {
+            policy.notify_cpu_ready(CellId(id));
+        }
+        let activated = [2, 3, 4].map(|tick| {
+            let actions = policy.evaluate_tick(tick, &samples).into_iter();
+            let cells = actions.filter_map(|action| match action {
+                StreamPolicyAction::ActivateCell { cell_id, .. } => Some(cell_id.0),
+                _ => None,
+            });
+            cells.collect::<Vec<_>>()
+        });
+        assert_eq!(activated, [vec![waited_for], vec![3 - waited_for], vec![]]);
+    }
+}
+
+/// Two characters wait for a cell each, and there is no room. When one place
+/// becomes free, one of the two cells becomes active, and its character goes
+/// there. The game keeps saying that there is no room for the other one, in
+/// every tick.
+#[test]
+fn no_room_is_said_without_a_break() {
+    let mut policy = StreamPolicy::new(StreamPolicyConfig::default());
+    for id in 0..3 {
+        policy.seed_active(CellId(id), key(CellId(id)), 0);
+    }
+    let [first, second] = [CellId(3), CellId(4)];
+    let samples = |occupied: [u32; 3]| {
+        [0, 1, 2, 3, 4].map(|id| CellApproachSample {
+            mandatory_seam_reached: id > 2 && !occupied.contains(&id),
+            pins: CellKeepAlivePins {
+                occupied_seats: occupied.contains(&id),
+                ..CellKeepAlivePins::default()
+            },
+            ..sample(id, 1.0)
+        })
+    };
+    policy.evaluate_tick(1, &samples([0, 1, 2]));
+    for cell in [first, second] {
+        policy.notify_cpu_ready(cell);
+    }
+    let said = [2, 3, 4, 5, 6].map(|tick| {
+        let occupied = match tick {
+            2 => [0, 1, 2],
+            // The character of cell 0 has gone to cell 1.
+            3 | 4 => [1, 1, 2],
+            _ => [1, 2, 3],
+        };
+        policy.evaluate_tick(tick, &samples(occupied));
+        if tick == 3 {
+            policy.notify_demoted(CellId(0));
+        }
+        [first, second].map(|cell| policy.has_no_room(cell))
+    });
+    assert_eq!(said[0], [true, true]);
+    assert_eq!(said[1..], [[false, true]; 4]);
+    // A cell that fails is broken, and that has nothing to do with the room.
+    policy.notify_activation_failed(second);
+    assert!(!policy.has_no_room(second));
+}
+
 /// With all three places taken, a new cell sends one cell away and waits until
 /// that cell is gone, however long that takes. A cell that could not be stored
 /// stays, and another one is sent away in its place.
 #[test]
 fn one_new_cell_sends_one_cell_away() {
     let mut policy = StreamPolicy::new(StreamPolicyConfig::default());
-    let key = |id: CellId| CellKey::record(&format!("cell{}", id.0));
-    let sample = |id: u32, distance_to_seam_m: f32| CellApproachSample {
-        cell_id: CellId(id),
-        key: key(CellId(id)),
-        distance_to_seam_m,
-        mandatory_seam_reached: false,
-        pins: CellKeepAlivePins::default(),
-    };
     for id in 0..3 {
         policy.seed_active(CellId(id), key(CellId(id)), 0);
     }

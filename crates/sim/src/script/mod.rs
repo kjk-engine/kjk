@@ -386,6 +386,22 @@ pub const TRAVEL_SCRIPT: &str = "k_sup_galaxymap";
 const MOST_NESTED: u8 = 8;
 /// The most scripts and deferred blocks one step runs; the rest wait.
 const RUNS_PER_STEP: usize = 256;
+/// The most first scripts that a step runs in a cell in which no player has a
+/// body, when the universe can have several cells. A first script is the spawn
+/// script of a creature or the load script of the module. In a new cell they all
+/// wait at once, and in one step they took several milliseconds too long for the
+/// players in the other cells.
+pub const FIRST_SCRIPTS_PER_STEP: usize = 8;
+
+/// Whether a cell runs its first scripts over several steps
+/// (`FIRST_SCRIPTS_PER_STEP`).
+pub(crate) fn spreads_first_scripts(
+    universe: Option<&sim_world::UniversePartyView>,
+    has_a_player: bool,
+) -> bool {
+    !has_a_player && universe.is_some_and(|view| view.several_cells)
+}
+
 /// Trace lines a report keeps: its first, and its last (a blocker's
 /// lines are the last; heartbeats fill thousands a minute).
 const TRACE_LINES: usize = 4000;
@@ -2759,6 +2775,20 @@ pub type SpellEvent = (ObjectId, i32, bool);
 pub(super) type Iterators = BTreeMap<(u32, u8), (Vec<ObjectId>, usize)>;
 
 impl View<'_> {
+    /// Whether this cell runs its first scripts over several steps.
+    pub(crate) fn spreads_first_scripts(&self) -> bool {
+        spreads_first_scripts(self.party_view, !self.seats.is_empty())
+    }
+
+    /// Whether `event` is a first script (`FIRST_SCRIPTS_PER_STEP`).
+    fn is_first_script(&self, event: &Pending) -> bool {
+        let hook = match event.caller {
+            MODULE => Hook::ModuleLoad,
+            _ => Hook::Spawn,
+        };
+        self.hook(event.caller, hook).as_deref() == Some(&event.script)
+    }
+
     pub fn thing(&self, id: ObjectId) -> Option<&Thing> {
         let found = if self.thing_ids.len() == self.things.len() {
             self.thing_ids.binary_search(&id)
@@ -3695,6 +3725,10 @@ struct Step<'a> {
     book: &'a rules::RuleBook,
     iterators: Iterators,
     runs: usize,
+    /// Whether first scripts are left for the next steps
+    /// (`FIRST_SCRIPTS_PER_STEP`). Deferred code, action queues, conversations
+    /// and the status summary then wait too, because they come after them.
+    first_scripts_wait: bool,
     /// The seats whose Leave stopped their watching this step (R9a,
     /// `pazaak::asked_to_watch`): spent, it leaves no conversation.
     left_watching: Vec<u8>,
@@ -5082,9 +5116,30 @@ impl Step<'_> {
     /// Runs the events waiting (`State::pending`), in order, while the
     /// step has runs left.
     fn run_pending(&mut self) {
+        self.run_pending_until(|_, _| false);
+    }
+
+    /// `run_pending`, but at most `FIRST_SCRIPTS_PER_STEP` first scripts in a
+    /// cell that spreads them. Returns whether it stopped before another one.
+    fn run_pending_and_few_first_scripts(&mut self) -> bool {
+        let spreads = self.view.spreads_first_scripts();
+        let mut first_scripts = 0;
+        self.run_pending_until(|view, event| {
+            first_scripts += usize::from(spreads && view.is_first_script(event));
+            first_scripts > FIRST_SCRIPTS_PER_STEP
+        })
+    }
+
+    /// `run_pending` until `stops` says so of the next event. Returns whether
+    /// it did.
+    fn run_pending_until(&mut self, mut stops: impl FnMut(&View, &Pending) -> bool) -> bool {
         while self.runs < RUNS_PER_STEP
             && let Some(pending) = self.state.pending.pop_front()
         {
+            if stops(self.view, &pending) {
+                self.state.pending.push_front(pending);
+                return true;
+            }
             if self.gone(pending.caller) {
                 continue;
             }
@@ -5155,6 +5210,7 @@ impl Step<'_> {
                     .after_death_script(pending.caller, deferred_from, self.view.now_ms);
             }
         }
+        false
     }
 
     /// Whether `thing` is a party member while a conversation holds the
@@ -5369,6 +5425,7 @@ pub fn run_due_with_rules(
         book,
         iterators: Iterators::new(),
         runs: 0,
+        first_scripts_wait: false,
         left_watching: Vec::new(),
     };
     let exit = step.choose_party();
@@ -5476,7 +5533,7 @@ pub fn run_due_with_rules(
     for cast in casts {
         step.impact(cast);
     }
-    step.run_pending();
+    step.first_scripts_wait = step.run_pending_and_few_first_scripts();
     // Code already due when its object is destroyed still runs: KOTOR's
     // `DestroyObject` posts its event behind those due before it, so
     // TSL's `a_atrissis`, which defers Atris' own destruction, her
@@ -5488,7 +5545,7 @@ pub fn run_due_with_rules(
         .collect();
     let destroyed_before = step.out.destroyed.len();
     let mut dropped_story_delayed = false;
-    while step.runs < RUNS_PER_STEP {
+    while !step.first_scripts_wait && step.runs < RUNS_PER_STEP {
         let Some(due) = step.state.next_due(view.now_ms) else {
             break;
         };
@@ -5502,8 +5559,14 @@ pub fn run_due_with_rules(
         }
         step.run_delayed(&due);
     }
-    step.advance();
-    dialogue::advance(&mut step);
+    if step.first_scripts_wait {
+        // What the queues began earlier goes on.
+        step.out.goals.clone_from(&step.state.goals);
+        step.out.intents.clone_from(view.intents);
+    } else {
+        step.advance();
+        dialogue::advance(&mut step);
+    }
     // QUIRKS.md Q-0767: if a destroyed caller dropped a non-AI delayed command
     // (for example a cutscene NPC destroyed before its delayed `SetGlobalFadeIn`
     // fired) and no conversations, transitions, or story work remain, lift any

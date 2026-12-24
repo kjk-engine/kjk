@@ -1926,10 +1926,13 @@ impl Universe {
                     .keys()
                     .copied()
                     .collect();
-                let mut q = world.query::<(&Id, &Player, &Fighting)>();
-                for (id, p, f) in q.iter(world) {
-                    if let Some(waiting) = waiting_now
-                        && waiting.stays(id.0, f.0.mind.leader, other, owner)
+                let mut q = world.query::<(&Id, Option<&Object>, &Player, &Fighting)>();
+                let scripts = &world.resource::<Scripts>().state;
+                for (id, object, p, f) in q.iter(world) {
+                    let facts = object.and_then(|object| object.facts.as_deref());
+                    let waits = |all: &Waiting| all.stays(id.0, f.0.mind.leader, other, owner);
+                    if scripts.spawn_script_waits(id.0.0, facts)
+                        || waiting_now.as_ref().is_some_and(waits)
                     {
                         staying.insert(id.0);
                     }
@@ -2046,8 +2049,15 @@ impl Universe {
                 .copied()
                 .collect();
 
-            let mut q = world.query::<(&Id, Option<&Player>, Option<&Fighting>, Option<&Bolt>)>();
-            for (id, player, fighting, bolt) in q.iter(world) {
+            let mut q = world.query::<(
+                &Id,
+                Option<&Object>,
+                Option<&Player>,
+                Option<&Fighting>,
+                Option<&Bolt>,
+            )>();
+            let scripts = &world.resource::<Scripts>().state;
+            for (id, object, player, fighting, bolt) in q.iter(world) {
                 let pos_units = if let Some(p) = player {
                     if active_leaps.contains(&id.0.0) || active_links.contains(&id.0.0) {
                         continue;
@@ -2071,6 +2081,7 @@ impl Universe {
                         };
                         let leader = fighting.and_then(|f| f.0.mind.leader);
                         let mut partners = fighting.into_iter().flat_map(|f| locked_with(&f.0));
+                        let facts = object.and_then(|object| object.facts.as_deref());
                         candidates.push(Candidate {
                             entry: CrossingEntry {
                                 target_cell: dst_cell,
@@ -2081,6 +2092,7 @@ impl Universe {
                             at: pos_units,
                             is_past,
                             stays: band_pinned.contains(&id.0)
+                                || scripts.spawn_script_waits(id.0.0, facts)
                                 || waits(id.0, leader)
                                 || partners.any(|partner| waits(partner, None)),
                             flies: bolt.map(|bolt| bolt.0.velocity_at(now_ms)),

@@ -247,6 +247,8 @@ void SetGlobalLocation(string sIdentifier, location lValue);
 location GetLocation(object oObject);
 // 17
 void GiveGoldToCreature(object oCreature, int nGP);
+// 18
+void AddJournalQuestEntry(string szPlotID, int nState, int bAllowOverrideHigher);
 ";
 
 /// A script library with `scripts`, each by its name and with what its `main`
