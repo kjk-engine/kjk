@@ -279,7 +279,7 @@ pub struct AreaMaps {
     pub prepared: HashMap<String, (Handle<Image>, PreparedHeight)>,
     /// The height maps that are one height everywhere, which are not drawn.
     pub flat: std::collections::HashSet<String>,
-    /// Whether each `_rm` map asked about has a paint coat (`rm_has_coat`).
+    /// Whether each `_rm` map asked about has a paint coat (`has_alpha`).
     coats: std::cell::RefCell<HashMap<String, bool>>,
 }
 
@@ -384,7 +384,7 @@ impl AreaMaps {
                 .coats
                 .borrow_mut()
                 .entry(rm.clone())
-                .or_insert_with(|| irs.get(&rm).is_some_and(rm_has_coat));
+                .or_insert_with(|| irs.get(&rm).is_some_and(has_alpha));
         if emissive.is_none() && height_map.is_none() && !coat {
             return None;
         }
@@ -557,9 +557,9 @@ fn open_cavity(ir: &mut TextureIr) {
     }
 }
 
-/// Whether a `_rm` map has texels whose alpha is under 1, which carry the
-/// paint coat (`MapParams::paint`). A BC1 map has no such alpha.
-pub fn rm_has_coat(ir: &TextureIr) -> bool {
+/// Whether a map has texels whose alpha is under 1. In a `_rm` map they
+/// carry the paint coat (`MapParams::paint`). A BC1 map has no such alpha.
+pub fn has_alpha(ir: &TextureIr) -> bool {
     let Some(top) = ir.mips.first() else {
         return false;
     };

@@ -1754,11 +1754,33 @@ fn texture_arc_with_key(
 /// tune the texture it belongs to (`material_maps::tuning_of`). Cached in
 /// `COMPANION_TEXTURES` keyed by `(path, offset, size, mtime)` so unchanged
 /// 4K `_n`/`_rm`/`_h`/`_g` maps never re-decode across hot-reloads.
-pub fn companion_texture(resolver: &Resolver, name: &str) -> Option<TextureIr> {
-    companion_texture_arc(resolver, name, None).map(|arc| (*arc).clone())
+///
+/// The fast decode does not look at the alpha, so `alpha` says whether the
+/// caller goes by `TextureFacts::alpha`.
+pub fn companion_texture(
+    resolver: &Resolver,
+    name: &str,
+    alpha: CompanionAlpha,
+) -> Option<TextureIr> {
+    let mut map = (*companion_texture_arc(resolver, name, None)?).clone();
+    if alpha == CompanionAlpha::Judged {
+        map.facts.alpha = crate::material_maps::has_alpha(&map);
+    }
+    Some(map)
+}
+
+/// What the caller of `companion_texture` needs to know of the map's alpha.
+/// The map keeps its alpha channel either way.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum CompanionAlpha {
+    /// `TextureFacts::alpha` says whether some texel's alpha is under 1.
+    Judged,
+    /// `TextureFacts::alpha` is false, whatever the map holds.
+    Unread,
 }
 
 /// Zero-copy cached companion texture lookup returning `Arc<TextureIr>`.
+/// Its `TextureFacts::alpha` is false, whatever the map holds.
 /// When `settle_key` is provided (e.g. `foo.kjk_rm`), `_rm` cavity settlement
 /// runs once before caching so subsequent lookups and Tier-1 swaps incur zero
 /// copies and zero full-texture scans.
@@ -4011,7 +4033,7 @@ fn textures_with_provenance<'m>(
         if rules::task_budget::is_cancelled() {
             return None;
         }
-        companion_texture(resolver, file)
+        companion_texture(resolver, file, CompanionAlpha::Unread)
     });
     for ((_, key), tex) in companions.into_iter().zip(decoded) {
         if let Some(tex) = tex {
@@ -4142,7 +4164,7 @@ pub fn textures_incremental<'m>(
             if rules::task_budget::is_cancelled() {
                 return None;
             }
-            companion_texture(resolver, file)
+            companion_texture(resolver, file, CompanionAlpha::Unread)
         });
         for ((_, key), tex) in companions.into_iter().zip(decoded) {
             if let Some(mut tex) = tex {
@@ -6804,7 +6826,9 @@ pub fn wear_light(path: &std::path::Path) -> Option<String> {
 fn read_wear_maps(textures: &mut BTreeMap<String, TextureIr>, lights: &[String], resolver: &Resolver) {
     let found: Vec<&String> =
         (lights.iter()).filter(|light| resolver.mod_only_texture(&wear_name(light))).collect();
-    let read = par_map(&found, |light| companion_texture(resolver, &wear_name(light)));
+    let read = par_map(&found, |light| {
+        companion_texture(resolver, &wear_name(light), CompanionAlpha::Judged)
+    });
     for (light, map) in found.into_iter().zip(read) {
         let Some(mut map) = map else { continue };
         if !map.facts.alpha {
