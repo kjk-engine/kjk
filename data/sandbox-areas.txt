@@ -1,0 +1,184 @@
+location|game|area|id|module|preview|arrival
+Dantooine (KOTOR 1)|k1|Courtyard|danm14aa|danm14aa|lbl_mapm14aa|
+Dantooine (KOTOR 1)|k1|Crystal Cave|danm14ae|danm14ae|lbl_mapm14ae|
+Dantooine (KOTOR 1)|k1|Grove|danm14ac|danm14ac|lbl_mapm14ac|
+Dantooine (KOTOR 1)|k1|Jedi Enclave|danm13|danm13|lbl_mapm13aa|
+Dantooine (KOTOR 1)|k1|Matale Grounds|danm14ab|danm14ab|lbl_mapm14ab|
+Dantooine (KOTOR 1)|k1|Ruins|danm15|danm15|lbl_mapm15aa|
+Dantooine (KOTOR 1)|k1|Sandral Estate|danm16|danm16|lbl_mapm16aa|
+Dantooine (KOTOR 1)|k1|Sandral Grounds|danm14ad|danm14ad|lbl_mapm14ad|
+Ebon Hawk (KOTOR 1)|k1|Ebon Hawk|ebo_m12aa|ebo_m12aa|lbl_mapm12aa|
+Ebon Hawk (KOTOR 1)|k1|Ebon Hawk, Leviathan Capture|ebo_m40aa|ebo_m40aa|lbl_mapm12aa|
+Ebon Hawk (KOTOR 1)|k1|Ebon Hawk, Leviathan Escape|ebo_m40ad|ebo_m40ad|lbl_mapm12aa|
+Ebon Hawk (KOTOR 1)|k1|Ebon Hawk, Unknown World|ebo_m41aa|ebo_m41aa|lbl_mapm12aa|
+Endar Spire|k1|Command Module|end_m01aa|end_m01aa|lbl_mapm01aa|
+Endar Spire|k1|Starboard Section|end_m01ab|end_m01ab|lbl_mapm01ab|
+Kashyyyk|k1|Czerka Landing Port|kas_m22aa|kas_m22aa|lbl_mapm22aa|
+Kashyyyk|k1|Hall of the Chieftain|kas_m23ad|kas_m23ad|lbl_mapm23ad|
+Kashyyyk|k1|Lower Shadowlands|kas_m25aa|kas_m25aa|lbl_mapm25aa|
+Kashyyyk|k1|The Great Walkway|kas_m22ab|kas_m22ab|lbl_mapm22ab|
+Kashyyyk|k1|Upper Shadowlands|kas_m24aa|kas_m24aa|lbl_mapm24aa|
+Kashyyyk|k1|Village of Rwookrrorro|kas_m23aa|kas_m23aa|lbl_mapm23aa|
+Kashyyyk|k1|Woorwill's Home|kas_m23ab|kas_m23ab|lbl_mapm23ab|
+Kashyyyk|k1|Worrroznor's Home|kas_m23ac|kas_m23ac|lbl_mapm23ac|
+Korriban (KOTOR 1)|k1|Dreshdae|korr_m33aa|korr_m33aa|lbl_mapm33aa|
+Korriban (KOTOR 1)|k1|Shyrack Caves|korr_m34aa|korr_m34aa|lbl_mapm34aa|
+Korriban (KOTOR 1)|k1|Sith Academy|korr_m35aa|korr_m35aa|lbl_mapm35aa|
+Korriban (KOTOR 1)|k1|Sith Academy Entrance|korr_m33ab|korr_m33ab|lbl_mapm33ab|
+Korriban (KOTOR 1)|k1|Tomb of Ajunta Pall|korr_m37aa|korr_m37aa|lbl_mapm37aa|
+Korriban (KOTOR 1)|k1|Tomb of Marka Ragnos|korr_m38aa|korr_m38aa|lbl_mapm38ab|
+Korriban (KOTOR 1)|k1|Tomb of Naga Sadow|korr_m39aa|korr_m39aa|lbl_mapm39aa|
+Korriban (KOTOR 1)|k1|Tomb of Tulak Hord|korr_m38ab|korr_m38ab|lbl_mapm38aa|
+Korriban (KOTOR 1)|k1|Valley of Dark Lords|korr_m36aa|korr_m36aa|lbl_mapm36aa|
+Leviathan|k1|Bridge|lev_m40ad|lev_m40ad|lbl_mapm40ad|
+Leviathan|k1|Command Deck|lev_m40ab|lev_m40ab|lbl_mapm40ab|
+Leviathan|k1|Hangar|lev_m40ac|lev_m40ac|lbl_mapm40ac|
+Leviathan|k1|Prison Block|lev_m40aa|lev_m40aa|lbl_mapm40aa|
+Manaan|k1|Ahto East|manm26ab|manm26ab|lbl_mapm26ab|
+Manaan|k1|Ahto West|manm26aa|manm26aa|lbl_mapm26aa|
+Manaan|k1|Docking Bay|manm26ad|manm26ad|lbl_mapm26ad|
+Manaan|k1|East Central|manm26ae|manm26ae|lbl_mapm26ae|
+Manaan|k1|Hrakert Rift|manm28ad|manm28ad|lbl_mapm28ad|
+Manaan|k1|Hrakert Station|manm28aa|manm28aa|lbl_mapm28aa|
+Manaan|k1|Kolto Control|manm28ac|manm28ac|lbl_mapm28ac|
+Manaan|k1|Sea Floor|manm28ab|manm28ab|lbl_mapm28ab|
+Manaan|k1|Sith Base|manm27aa|manm27aa|lbl_mapm27aa|
+Manaan|k1|West Central|manm26ac|manm26ac|lbl_mapm26ac|
+Star Forge|k1|Command Center|sta_m45ac|sta_m45ac|lbl_mapm45ac|
+Star Forge|k1|Deck 1|sta_m45aa|sta_m45aa|lbl_mapm45aa|
+Star Forge|k1|Deck 2|sta_m45ab|sta_m45ab|lbl_mapm45ab|
+Star Forge|k1|Viewing Platform|sta_m45ad|sta_m45ad|lbl_mapm45ad|sta_way_player
+Taris|k1|Black Vulkar Base, Upper Level|tar_m10aa|tar_m10aa|lbl_mapm10aa|
+Taris|k1|Black Vulkar Base, Lower Level|tar_m10ab|tar_m10ab|lbl_mapm10ab|
+Taris|k1|Black Vulkar Base, Garage|tar_m10ac|tar_m10ac|lbl_mapm10ac|
+Taris|k1|Davik's Estate|tar_m08aa|tar_m08aa|lbl_mapm08aa|
+Taris|k1|Hidden Bek Base, Main Level|tar_m11aa|tar_m11aa|lbl_mapm11aa|
+Taris|k1|Hidden Bek Base, Upper Level|tar_m11ab|tar_m11ab|lbl_mapm11ab|
+Taris|k1|Hideout|tar_m02af|tar_m02af|lbl_mapm02af|
+Taris|k1|Javyar's Cantina|tar_m03ae|tar_m03ae|lbl_mapm03ae|
+Taris|k1|Lower City|tar_m03aa|tar_m03aa|lbl_mapm03aa|
+Taris|k1|Lower City Apartments, East|tar_m03ab|tar_m03ab|lbl_mapm03ab|
+Taris|k1|Lower City Apartments, West|tar_m03ad|tar_m03ad|lbl_mapm03ad|
+Taris|k1|Lower Sewers|tar_m05aa|tar_m05aa|lbl_mapm05aa|
+Taris|k1|North Apartments|tar_m02ad|tar_m02ad|lbl_mapm02ad|
+Taris|k1|Sith Base, Main Level|tar_m09aa|tar_m09aa|lbl_mapm09aa|
+Taris|k1|Sith Base, Governor's Office|tar_m09ab|tar_m09ab|lbl_mapm09ab|
+Taris|k1|South Apartments|tar_m02aa|tar_m02aa|lbl_mapm02aa|
+Taris|k1|Swoop Platform|tar_m03af|tar_m03af|lbl_mapm03af|
+Taris|k1|Undercity|tar_m04aa|tar_m04aa|lbl_mapm04aa|
+Taris|k1|Taris Arena|taris-arena|tar_m02ae|lbl_mapm02ae|tar02_wppcarena
+Taris|k1|Upper City Cantina|tar_m02ae|tar_m02ae|lbl_mapm02ae|
+Taris|k1|Upper City North|tar_m02ab|tar_m02ab|lbl_mapm02ab|
+Taris|k1|Upper City South|tar_m02ac|tar_m02ac|lbl_mapm02ac|
+Taris|k1|Upper Sewers|tar_m05ab|tar_m05ab|lbl_mapm05ab|
+Tatooine|k1|Anchorhead|tat_m17aa|tat_m17aa|lbl_mapm17aa|
+Tatooine|k1|Cantina|tat_m17af|tat_m17af|lbl_mapm17af|
+Tatooine|k1|Czerka Office|tat_m17ag|tat_m17ag|lbl_mapm17ae|
+Tatooine|k1|Docking Bay|tat_m17ab|tat_m17ab|lbl_mapm17ab|
+Tatooine|k1|Droid Shop|tat_m17ac|tat_m17ac|lbl_mapm17ac|
+Tatooine|k1|Dune Sea|tat_m18aa|tat_m18aa|lbl_mapm18aa|tat17aa_tat18aa
+Tatooine|k1|Eastern Dune Sea|tat_m18ac|tat_m18ac|lbl_mapm18ac|
+Tatooine|k1|Hunting Lodge|tat_m17ad|tat_m17ad|lbl_mapm17ad|
+Tatooine|k1|Sand People Enclave|tat_m20aa|tat_m20aa|lbl_mapm20aa|
+Tatooine|k1|Sand People Territory|tat_m18ab|tat_m18ab|lbl_mapm18ab|
+Tatooine|k1|Swoop Registration|tat_m17ae|tat_m17ae|lbl_mapm17ae|
+Unknown World|k1|Central Beach|unk_m41aa|unk_m41aa|lbl_mapm41aa|
+Unknown World|k1|Elder Settlement|unk_m42aa|unk_m42aa|lbl_mapm42aa|
+Unknown World|k1|North Beach|unk_m41ac|unk_m41ac|lbl_mapm41ac|
+Unknown World|k1|Rakatan Settlement|unk_m43aa|unk_m43aa|lbl_mapm43aa|
+Unknown World|k1|South Beach|unk_m41ab|unk_m41ab|lbl_mapm41ab|
+Unknown World|k1|Temple Catacombs|unk_m44ab|unk_m44ab|lbl_mapm44ab|
+Unknown World|k1|Temple Exterior|unk_m41ad|unk_m41ad|lbl_mapm41ad|
+Unknown World|k1|Temple Main Floor|unk_m44aa|unk_m44aa|lbl_mapm44aa|
+Unknown World|k1|Temple Summit|unk_m44ac|unk_m44ac|lbl_mapm44ac|
+Yavin Station|k1|Yavin Station|liv_m99aa|liv_m99aa|lbl_mapm50aa|
+Coruscant|tsl|Coruscant 1|952cor|952cor|lbl_map952cor|
+Coruscant|tsl|Coruscant 2|954cor|954cor|lbl_map954cor|
+Coruscant|tsl|Ebon Hawk Interior 1|950cor|950cor|lbl_map003ebo|
+Coruscant|tsl|Ebon Hawk Interior 2|953cor|953cor|lbl_map003ebo|
+Dantooine (KOTOR 2)|tsl|Crystal Cave|604dan|604dan|lbl_map604dan|
+Dantooine (KOTOR 2)|tsl|Enclave Courtyard|605dan|605dan|lbl_map605dan|
+Dantooine (KOTOR 2)|tsl|Enclave Sublevel|610dan|610dan|lbl_map610dan|
+Dantooine (KOTOR 2)|tsl|Khoonda|602dan|602dan|lbl_map602dan|
+Dantooine (KOTOR 2)|tsl|Khoonda Plains|601dan|601dan|lbl_map601dan|
+Dantooine (KOTOR 2)|tsl|Khoonda Plains 2|603dan|603dan|lbl_map601dan|
+Dantooine (KOTOR 2)|tsl|Rebuilt Jedi Enclave|650dan|650dan|lbl_map650dan|
+Dxun|tsl|Jungle|402dxn|402dxn|lbl_map402dxn|
+Dxun|tsl|Jungle Landing|401dxn|401dxn|lbl_map401dxn|
+Dxun|tsl|Jungle Tomb|410dxn|410dxn|lbl_map410dxn|
+Dxun|tsl|Mandalorian Cache|404dxn|404dxn|lbl_map400dxn|
+Dxun|tsl|Mandalorian Ruins|403dxn|403dxn|lbl_map403dxn|
+Dxun|tsl|Sith Tomb|411dxn|411dxn|lbl_map411dxn|
+Ebon Hawk (KOTOR 2)|tsl|Exterior Hull|002ebo|002ebo|lbl_map002ebo|
+Ebon Hawk (KOTOR 2)|tsl|Interior, Prologue|001ebo|001ebo|lbl_map001ebo|
+Ebon Hawk (KOTOR 2)|tsl|Interior|003ebo|003ebo|lbl_map003ebo|
+Ebon Hawk (KOTOR 2)|tsl|Interior, Red Eclipse|004ebo|004ebo|lbl_map003ebo|
+Ebon Hawk (KOTOR 2)|tsl|Interior, Peragus|005ebo|005ebo|lbl_map003ebo|
+Ebon Hawk (KOTOR 2)|tsl|Interior, Dantooine|006ebo|006ebo|lbl_map003ebo|
+Ebon Hawk (KOTOR 2)|tsl|Interior, Nar Shaddaa|007ebo|007ebo|lbl_map003ebo|
+Ebon Hawk (KOTOR 2)|tsl|Interior 7|012ebo|012ebo|lbl_map003ebo|
+Harbinger|tsl|Command Deck|151har|151har|lbl_map151har|
+Harbinger|tsl|Command Deck 2|154har|154har|lbl_map151har|
+Harbinger|tsl|Crew Quarters|152har|152har|lbl_map152har|
+Harbinger|tsl|Engine Deck|153har|153har|lbl_map153har|
+Korriban (KOTOR 2)|tsl|Korriban 1|712kor|712kor|load_711kor|
+Korriban (KOTOR 2)|tsl|Korriban 2|713kor|713kor|load_711kor|
+Korriban (KOTOR 2)|tsl|Secret Tomb|711kor|711kor|lbl_map711kor|
+Korriban (KOTOR 2)|tsl|Shyrack Cave|710kor|710kor|lbl_map710kor|
+Korriban (KOTOR 2)|tsl|Sith Academy|702kor|702kor|lbl_map702kor|
+Korriban (KOTOR 2)|tsl|Valley of Dark Lords|701kor|701kor|lbl_map701kor|
+Malachor V|tsl|Depths|902mal|902mal|lbl_map902mal|
+Malachor V|tsl|Surface|901mal|901mal|lbl_map901mal|
+Malachor V|tsl|Trayus Academy|903mal|903mal|lbl_map903mal|
+Malachor V|tsl|Trayus Academy 2|908mal|908mal|lbl_map903mal|
+Malachor V|tsl|Trayus Academy 3|909mal|909mal|lbl_map903mal|
+Malachor V|tsl|Trayus Core|904mal|904mal|lbl_map904mal|
+Malachor V|tsl|Trayus Core 2|907mal|907mal|lbl_map904mal|
+Malachor V|tsl|Trayus Crescent|905mal|905mal|lbl_map905mal|
+Malachor V|tsl|Trayus Proving Grounds|906mal|906mal|lbl_map906mal|
+Nar Shaddaa|tsl|Docks|303nar|303nar|lbl_map303nar|
+Nar Shaddaa|tsl|Entertainment Promenade|306nar|306nar|lbl_map306nar|
+Nar Shaddaa|tsl|Entertainment Promenade 2|307nar|307nar|lbl_map306nar|
+Nar Shaddaa|tsl|Escape Ship|352nar|352nar|load_351nar|
+Nar Shaddaa|tsl|Goto's Yacht|351nar|351nar|lbl_map351nar|
+Nar Shaddaa|tsl|Jekk'Jekk Tarr|304nar|304nar|lbl_map304nar|
+Nar Shaddaa|tsl|Jekk'Jekk Tarr Tunnels|305nar|305nar|lbl_map305nar|
+Nar Shaddaa|tsl|Refugee Landing Pad|301nar|301nar|lbl_map301nar|
+Nar Shaddaa|tsl|Refugee Landing Pad 2|350nar|350nar|lbl_map301nar|
+Nar Shaddaa|tsl|Refugee Quad|302nar|302nar|lbl_map302nar|
+Onderon|tsl|Iziz Cantina|503ond|503ond|lbl_map503ond|
+Onderon|tsl|Iziz Spaceport|501ond|501ond|lbl_map501ond|
+Onderon|tsl|Merchant Quarter|502ond|502ond|lbl_map502ond|
+Onderon|tsl|Merchant Quarter, Ruined|511ond|511ond|lbl_map511ond|
+Onderon|tsl|Royal Palace|506ond|506ond|lbl_map506ond|
+Onderon|tsl|Sky Ramp|504ond|504ond|lbl_map504ond|
+Onderon|tsl|Western Square|512ond|512ond|lbl_map512ond|
+Peragus|tsl|Administration Level|101per|101per|lbl_map101per|
+Peragus|tsl|Asteroid Exterior|104per|104per|lbl_map104per|
+Peragus|tsl|Dormitories|105per|105per|lbl_map105per|
+Peragus|tsl|Fuel Depot|103per|103per|lbl_map103per|
+Peragus|tsl|Hangar Bay|106per|106per|lbl_map106per|
+Peragus|tsl|Mining Tunnels|102per|102per|lbl_map102per|
+Ravager|tsl|Bridge|852nih|852nih|lbl_map852nih|
+Ravager|tsl|Command Deck|851nih|851nih|lbl_map851nih|
+Ravager|tsl|Ravager 2|853nih|853nih|load_852nih|
+Telos|tsl|Bumani Exchange Corp.|208tel|208tel|lbl_map208tel|
+Telos|tsl|Cantina|207tel|207tel|lbl_map207tel|
+Telos|tsl|Czerka Offices|209tel|209tel|lbl_map209tel|
+Telos|tsl|Czerka Site|233tel|233tel|lbl_map233tel|
+Telos|tsl|Dock Module|201tel|201tel|lbl_map201tel|
+Telos|tsl|Entertainment|202tel|202tel|lbl_map202tel|
+Telos|tsl|Entertainment Module 081|222tel|222tel|lbl_map222tel|
+Telos|tsl|HK Manufacturing Plant|299tel|299tel|lbl_map299tel|
+Telos|tsl|Military Base Sub-Level|298tel|298tel|lbl_map298tel|
+Telos|tsl|Polar Plateau|261tel|261tel|lbl_map261tel|
+Telos|tsl|Residential 082 East|203tel|203tel|lbl_map203tel|
+Telos|tsl|Residential 082 West|204tel|204tel|lbl_map204tel|
+Telos|tsl|Residential 082 West 2|205tel|205tel|lbl_map204tel|
+Telos|tsl|Restoration Zone|231tel|231tel|lbl_map231tel|
+Telos|tsl|Secret Academy|262tel|262tel|lbl_map262tel|
+Telos|tsl|Suburban, 082 East|220tel|220tel|lbl_map220tel|
+Telos|tsl|Suburban, 082 West|221tel|221tel|lbl_map221tel|
+Telos|tsl|Suburban|225tel|225tel|lbl_map221tel|
+Telos|tsl|Telos Orbital Shuttle|235tel|235tel|load_231tel|
+Telos|tsl|Underground Base|232tel|232tel|lbl_map232tel|
