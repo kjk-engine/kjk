@@ -75,6 +75,8 @@ pub struct WeaponChoice {
     pub colours: Vec<(String, String)>,
 }
 const ALPHABET: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+const ABILITY_SEARCH: &str = "EDIT_SB_ABILITY";
+const WEAPON_SEARCH: &str = "EDIT_SB_WEAPON";
 const SEARCH: &str = "EDIT_NPC_SEARCH";
 const NPC: &str = "LB_GAMES";
 const VARIANT: &str = "LBL_NPC_VARIANT";
@@ -105,6 +107,8 @@ pub struct Npc {
     pub name: String,
     pub weapons: String,
     pub portrait: Option<SceneView>,
+    /// Solid model for holograms whose effect requires the original scene.
+    pub preview_body: Option<u16>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -160,6 +164,10 @@ pub struct Menu {
     appearance: usize,
     search: crate::edit::EditBox,
     filtered: Vec<u8>,
+    ability_search: crate::edit::EditBox,
+    weapon_search: crate::edit::EditBox,
+    ability_filter: String,
+    weapon_filter: String,
     groups: Vec<Group>,
     letters: [Option<usize>; 26],
     ai: bool,
@@ -251,6 +259,10 @@ impl Menu {
             groups,
             search: crate::edit::EditBox::with(words::SEARCH, 40),
             filtered: Vec::new(),
+            ability_search: crate::edit::EditBox::with(words::SEARCH_ABILITY, 40),
+            weapon_search: crate::edit::EditBox::with(words::SEARCH_WEAPON, 40),
+            ability_filter: String::new(),
+            weapon_filter: String::new(),
             letters,
             ai: vm.sandbox_settings.unwrap_or((true, true)).0,
             target: vm.sandbox_settings.unwrap_or((true, true)).1,
@@ -328,6 +340,13 @@ impl Menu {
         }
     }
 
+    fn available<'a>(&'a self, vm: &'a ViewModel) -> impl Iterator<Item = &'a AbilityChoice> {
+        self.choices(vm).iter().filter(|choice| {
+            self.ability_filter.is_empty()
+                || choice.name.to_lowercase().contains(&self.ability_filter)
+        })
+    }
+
     fn abilities(&self) -> &[u16] {
         if self.edits.power_mode {
             &self.edits.powers
@@ -366,7 +385,7 @@ impl Menu {
 
 impl Menu {
     fn weapon_choices<'a>(
-        &self,
+        &'a self,
         vm: &'a ViewModel,
         hand: usize,
     ) -> impl Iterator<Item = (usize, &'a WeaponChoice)> + 'a {
@@ -378,6 +397,11 @@ impl Menu {
             .iter()
             .enumerate()
             .filter(move |(_, weapon)| {
+                if !self.weapon_filter.is_empty()
+                    && !weapon.name.to_lowercase().contains(&self.weapon_filter)
+                {
+                    return false;
+                }
                 !dual
                     || (weapon.dual.is_some()
                         && (hand == 0
@@ -434,8 +458,14 @@ fn ability_options(rows: impl Iterator<Item = Row>, selected: usize) -> ControlS
 }
 
 fn ability_row(choice: &AbilityChoice) -> Row {
+    // Keep the distinguishing part of long feat names in the narrow list.
+    // The line below the search fields retains the full localized name.
+    let name = choice
+        .name
+        .replace("Proficiency:", "Prof.")
+        .replace("Specialization:", "Spec.");
     Row {
-        text: crate::strings::bytes(&choice.name),
+        text: crate::strings::bytes(&name),
         icon: choice.icon.clone(),
         ..Row::default()
     }
@@ -457,7 +487,15 @@ impl Screen for Menu {
     }
 
     fn edit(&mut self, tag: &str) -> Option<&mut crate::edit::EditBox> {
-        (tag == SEARCH && !self.edits.customize && !self.confirm_clear).then_some(&mut self.search)
+        if self.confirm_clear {
+            return None;
+        }
+        match (tag, self.edits.customize) {
+            (SEARCH, false) => Some(&mut self.search),
+            (ABILITY_SEARCH, true) => Some(&mut self.ability_search),
+            (WEAPON_SEARCH, true) => Some(&mut self.weapon_search),
+            _ => None,
+        }
     }
 
     fn window(&mut self, _: (f32, f32), vm: &ViewModel) {
@@ -474,6 +512,18 @@ impl Screen for Menu {
             self.templates = fresh.templates;
             self.weapon_templates = fresh.weapon_templates;
             self.restore_selection = true;
+        }
+        if self.edits.customize {
+            if !self.ability_search.untouched() {
+                let query = self.ability_search.as_str().trim().to_lowercase();
+                if self.ability_filter != query {
+                    self.ability_filter = query;
+                    self.edits.feat_choice = 0;
+                }
+            }
+            if !self.weapon_search.untouched() {
+                self.weapon_filter = self.weapon_search.as_str().trim().to_lowercase();
+            }
         }
         if !self.search.untouched() && self.search.text != self.filtered {
             self.filtered.clone_from(&self.search.text);
@@ -624,6 +674,11 @@ impl Screen for Menu {
                     Hostility::Hostile => words::HOSTILITY_HOSTILE,
                     Hostility::Keep => words::HOSTILITY_KEEP_CURRENT,
                 }),
+                "LBL_SELECTED_ABILITY" => text(
+                    self.available(vm)
+                        .nth(self.edits.feat_choice)
+                        .map_or("", |choice| choice.name.as_str()),
+                ),
                 "LBL_EDIT_FEAT" => text(if self.edits.power_mode {
                     words::SELECT_FORCE_POWER
                 } else {
@@ -646,10 +701,9 @@ impl Screen for Menu {
                 "LBL_NPC_OFF_HAND" if self.edits.dual => text(words::OFF_HAND),
                 HP_DOWN | FP_DOWN => text("<"),
                 HP_UP | FP_UP => text(">"),
-                FEAT => ability_options(
-                    self.choices(vm).iter().map(ability_row),
-                    self.edits.feat_choice,
-                ),
+                FEAT => {
+                    ability_options(self.available(vm).map(ability_row), self.edits.feat_choice)
+                }
                 ADDED => ability_options(
                     self.abilities().iter().map(|row| {
                         self.choices(vm)
@@ -678,7 +732,7 @@ impl Screen for Menu {
                 WEAPON if !self.edits.dual => self.weapon_row(vm, 0),
                 "LB_NPC_MAIN_HAND" if self.edits.dual => self.weapon_row(vm, 0),
                 OFF if self.edits.dual => self.weapon_row(vm, 1),
-                SEARCH => text(words::SEARCH),
+                SEARCH | WEAPON_SEARCH | ABILITY_SEARCH => text(words::SEARCH),
                 NPC => super::sandbox::selection(
                     self.groups.iter().map(|group| Row {
                         text: crate::strings::bytes(&group.label),
@@ -731,7 +785,7 @@ impl Screen for Menu {
                                 armour,
                                 good_evil,
                             } => Some(SceneView::SandboxNpc {
-                                appearance: *appearance,
+                                appearance: npc.preview_body.unwrap_or(*appearance),
                                 armour: armour.clone(),
                                 good_evil: *good_evil,
                             }),
@@ -797,7 +851,7 @@ impl Screen for Menu {
                 self.variant = 0;
                 self.appearance = 0;
             }
-            FEAT if index < self.choices(vm).len() => self.edits.feat_choice = index,
+            FEAT if self.available(vm).nth(index).is_some() => self.edits.feat_choice = index,
             ADDED if index < self.abilities().len() => self.edits.feat_remove = index,
             WEAPON | "LB_NPC_MAIN_HAND" | OFF => {
                 let hand = usize::from(list == OFF);
@@ -812,7 +866,16 @@ impl Screen for Menu {
                 if hand == 0
                     && self.edits.dual
                     && self.weapons[1].is_some_and(|off| {
-                        !self.weapon_choices(vm, 1).any(|(index, _)| index == off)
+                        vm.sandbox_weapons.get(off).is_none_or(|weapon| {
+                            !weapon.off
+                                || chosen
+                                    .and_then(|main| vm.sandbox_weapons.get(main))
+                                    .is_some_and(|main| {
+                                        weapon
+                                            .dual
+                                            .is_none_or(|group| !main.partners.contains(&group))
+                                    })
+                        })
                     })
                 {
                     self.weapons[1] = None;
@@ -884,6 +947,8 @@ impl Screen for Menu {
             HP_DOWN | HP_UP | FP_DOWN | FP_UP => self.adjust(tag),
             ABILITY_MODE => {
                 self.edits.power_mode = !self.edits.power_mode;
+                self.ability_search = crate::edit::EditBox::with(words::SEARCH_ABILITY, 40);
+                self.ability_filter.clear();
                 self.edits.feat_choice = 0;
                 self.edits.feat_remove = 0;
             }
@@ -895,10 +960,11 @@ impl Screen for Menu {
                 }
             }
             ADD => {
-                if let Some(row) = self
-                    .choices(vm)
-                    .get(self.edits.feat_choice)
-                    .map(|choice| choice.row)
+                let selected = self
+                    .available(vm)
+                    .nth(self.edits.feat_choice)
+                    .map(|choice| choice.row);
+                if let Some(row) = selected
                     && !self.abilities().contains(&row)
                 {
                     self.abilities_mut().push(row);
@@ -1052,7 +1118,9 @@ impl Screen for Menu {
         };
         if self.previous.as_ref() != Some(&saved) {
             self.previous = Some(saved.clone());
-            out.push(Intent::RememberSandbox(saved));
+            out.push(Intent::Remember(crate::screen::Remembered::Sandbox(
+                Box::new(saved),
+            )));
         }
     }
 

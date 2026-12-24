@@ -428,15 +428,20 @@ impl Visit {
 
     /// Notes what the player chose on a screen (`Remembered`).
     pub fn remember(&mut self, chose: Remembered) {
-        if chose.page {
-            self.pages.insert(chose.screen);
-        } else {
-            self.pages.remove(chose.screen);
-        }
-        if chose.tab == 0 {
-            self.tabs.remove(chose.screen);
-        } else {
-            self.tabs.insert(chose.screen, chose.tab);
+        match chose {
+            Remembered::Sandbox(saved) => self.sandbox_picker = Some(*saved),
+            Remembered::Page { screen, page, tab } => {
+                if page {
+                    self.pages.insert(screen);
+                } else {
+                    self.pages.remove(screen);
+                }
+                if tab == 0 {
+                    self.tabs.remove(screen);
+                } else {
+                    self.tabs.insert(screen, tab);
+                }
+            }
         }
     }
 
@@ -451,13 +456,17 @@ impl Visit {
     }
 }
 
-/// What the player chose on one screen in a visit to the menus
-/// (`Intent::Remember`): its full-screen page or its datapad, and its tab.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Remembered {
-    pub screen: &'static str,
-    pub page: bool,
-    pub tab: usize,
+/// Selection retained during a visit to the menus.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Remembered {
+    /// A screen's full-screen page or datapad and its selected tab.
+    Page {
+        screen: &'static str,
+        page: bool,
+        tab: usize,
+    },
+    /// Roster and editor choices across openings of the live picker.
+    Sandbox(Box<crate::screens::sandbox_spawn::Preferences>),
 }
 
 /// The pointer in a frame, as a screen that drags hears it
@@ -1641,7 +1650,6 @@ impl Stack {
                 }
                 Intent::CloseAll => self.clear(),
                 Intent::Remember(chose) => self.visit.remember(chose),
-                Intent::RememberSandbox(chose) => self.visit.sandbox_picker = Some(chose),
                 Intent::ScrollTo(tag, first) => {
                     if let Some(entry) = self.entries.last_mut() {
                         entry.lists.entry(tag.into()).or_default().first = first;

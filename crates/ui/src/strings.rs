@@ -970,6 +970,8 @@ pub fn answers(accept: &[u8], end: &[u8]) -> Vec<u8> {
 
 /// Sandbox screens and HUD. Native class names come from the active talk table.
 pub mod sandbox {
+    pub const SEARCH_ABILITY: &str = "Search feats or powers";
+    pub const SEARCH_WEAPON: &str = "Search weapons";
     pub const SEARCH: &str = "Search";
     use super::bytes;
 

@@ -44,6 +44,8 @@ The nearby workbench opens the upgrade screen when available.
 
 Select an NPC, build, appearance and faction. Use Search to filter the
 roster by name or weapon. A letter selects the first matching row.
+The area picker matches map names, module names and module IDs.
+In Customize NPCs, search weapons separately from feats or powers.
 Click outside Search to use movement keys again. Hold a vitality or
 Force arrow to repeat the adjustment. Spawn aims at the floor under the crosshair. If that
 position is blocked, try open ground. AI and Target Player affect

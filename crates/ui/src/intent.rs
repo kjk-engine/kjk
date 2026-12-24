@@ -392,8 +392,6 @@ pub enum Intent {
     /// What the player chose in this visit to the menus, kept until the
     /// last screen closes (`screen::Visit`).
     Remember(crate::screen::Remembered),
-    /// Retain the Sandbox picker selections in the current session.
-    RememberSandbox(crate::screens::sandbox_spawn::Preferences),
     /// Scroll a list to the requested row.
     ScrollTo(&'static str, usize),
     Session(SessionIntent),

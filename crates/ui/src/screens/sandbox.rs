@@ -10,6 +10,7 @@ use crate::screens::tab::{hidden, image, text};
 use crate::strings::sandbox as words;
 use crate::vm::ViewModel;
 
+const SEARCH: &str = "EDIT_SB_AREA";
 const MAP_LIST: &str = "LB_MAPS";
 const MODULES: &str = "LB_GAMES";
 const CONTINUE: &str = "BTN_SAVELOAD";
@@ -29,6 +30,8 @@ pub struct SavedCharacter {
 }
 
 pub struct Page {
+    search: crate::edit::EditBox,
+    filter: String,
     selected_character: Option<(String, bool)>,
     character: Option<&'static Destination>,
     map: usize,
@@ -49,6 +52,8 @@ impl Default for Page {
             .position(|entry| entry.id == "tat_m18aa")
             .unwrap_or(0);
         Self {
+            search: crate::edit::EditBox::with(words::SEARCH, 40),
+            filter: String::new(),
             character: None,
             selected_character: None,
             map,
@@ -88,11 +93,19 @@ impl Page {
                 .is_none_or(|modules| modules.contains(destination.module))
     }
 
+    fn matches(&self, map: usize, entry: &Destination, vm: &ViewModel) -> bool {
+        Self::available(entry, vm)
+            && (self.filter.is_empty()
+                || [MAPS[map].0, entry.label, entry.module, entry.id]
+                    .iter()
+                    .any(|word| word.to_lowercase().contains(&self.filter)))
+    }
+
     fn visible_map(&self, vm: &ViewModel) -> Option<usize> {
         MAPS[self.map]
             .1
             .iter()
-            .any(|entry| Self::available(entry, vm))
+            .any(|entry| self.matches(self.map, entry, vm))
             .then_some(self.map)
     }
 
@@ -105,7 +118,7 @@ impl Page {
             .into_iter()
             .flat_map(|map| MAPS[map].1.iter())
             .enumerate()
-            .filter(|(_, entry)| Self::available(entry, vm))
+            .filter(|(_, entry)| self.matches(self.map, entry, vm))
             .collect();
         modules.sort_by_cached_key(|(_, entry)| entry.label.to_ascii_lowercase());
         modules.into_iter()
@@ -137,7 +150,7 @@ impl Page {
             .filter_map(|(index, (name, modules))| {
                 modules
                     .iter()
-                    .any(|entry| Self::available(entry, vm))
+                    .any(|entry| self.matches(index, entry, vm))
                     .then_some((index, *name))
             })
             .collect();
@@ -173,7 +186,7 @@ impl Page {
         MAPS[map]
             .1
             .get(self.module)
-            .filter(|entry| Self::available(entry, vm))
+            .filter(|entry| self.matches(map, entry, vm))
     }
 }
 
@@ -234,6 +247,33 @@ impl Screen for Page {
         "saveload"
     }
 
+    fn edit(&mut self, tag: &str) -> Option<&mut crate::edit::EditBox> {
+        (self.character.is_none() && tag == SEARCH).then_some(&mut self.search)
+    }
+
+    fn window(&mut self, _: (f32, f32), vm: &ViewModel) {
+        if self.character.is_some() || self.search.untouched() {
+            return;
+        }
+        let query = self.search.as_str().trim().to_lowercase();
+        if self.filter == query {
+            return;
+        }
+        self.filter = query;
+        if self.visible_map(vm).is_none() {
+            let first = self.visible_maps(vm).next().map(|(map, _)| map);
+            if let Some(map) = first {
+                self.map = map;
+            }
+        }
+        if self.destination(vm).is_none() {
+            let first = self.visible_modules(vm).next().map(|(module, _)| module);
+            if let Some(module) = first {
+                self.module = module;
+            }
+        }
+    }
+
     fn state(&self, control: &Control, vm: &ViewModel) -> ControlState {
         match control.tag.as_str() {
             "LBL_PANELNAME" => {
@@ -249,6 +289,7 @@ impl Screen for Page {
                 };
                 text(format!("{title} ({game})"))
             }
+            SEARCH => text(words::SEARCH),
             MAP_LIST => list(
                 self.visible_maps(vm).map(|(_, name)| name),
                 self.visible_maps(vm).position(|(map, _)| map == self.map),
@@ -482,6 +523,17 @@ impl Screen for Page {
                     let height = control.extent.height - half - heading;
                     inset_list(control, half + heading, height, heading);
                 }
+            }
+            if let Some(mut search) = gui.find(CONTINUE).cloned() {
+                search.tag = SEARCH.into();
+                search.id = maps_id + 3;
+                search.extent = map_label.extent;
+                map_label.extent.width /= 3;
+                search.extent.left += map_label.extent.width;
+                search.extent.width -= map_label.extent.width;
+                search.moveto = moves(-1, maps_id, -1, -1);
+                maps.moveto = moves(search.id, list_id, -1, list_id);
+                gui.controls.push(search);
             }
             gui.controls.extend([maps, map_label, module_label]);
         } else if let Some(mut resume) = gui.find(CONTINUE).cloned() {

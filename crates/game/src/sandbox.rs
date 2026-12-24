@@ -392,6 +392,17 @@ fn build_catalogue(
     mixed: bool,
 ) -> Catalogue {
     use sim::inventory::slots::{BODY, LEFT_WEAPON, RIGHT_WEAPON};
+    // Look up solid counterparts by model so modded row numbers work too.
+    let appearances = assets.table("appearance");
+    let bodies: BTreeMap<_, _> = appearances
+        .iter()
+        .flat_map(|table| {
+            (0..table.cells.len()).filter_map(|row| {
+                let model = table.text(row, "race")?.to_ascii_lowercase();
+                Some((model, u16::try_from(row).ok()?))
+            })
+        })
+        .collect();
     let mut entries = Vec::new();
     let mut variants = BTreeMap::new();
     for (template, facts) in library.creatures() {
@@ -471,6 +482,16 @@ fn build_catalogue(
             } else {
                 weapons.join(" / ")
             },
+            preview_body: facts.body.and_then(|body| {
+                let model = appearances
+                    .as_ref()?
+                    .text(usize::from(body.appearance), "race")?
+                    .to_ascii_lowercase();
+                let name = model.strip_prefix("c_holo")?;
+                ["n_", "c_"]
+                    .iter()
+                    .find_map(|prefix| bodies.get(&format!("{prefix}{name}")).copied())
+            }),
             portrait: facts.body.map(|body| ui::vm::SceneView::Dressed {
                 appearance: body.appearance,
                 armour,
@@ -551,7 +572,9 @@ fn build_catalogue(
                 .unwrap_or_else(Vec::new);
             Some(ui::screens::sandbox_spawn::WeaponChoice {
                 template: item.template.clone(),
-                name: String::from_utf8_lossy(&look.name).into_owned(),
+                name: String::from_utf8_lossy(&look.name)
+                    .trim_end_matches(": Null")
+                    .to_string(),
                 icon: look.icon,
                 dual,
                 partners: Vec::new(),

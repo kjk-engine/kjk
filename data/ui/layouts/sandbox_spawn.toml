@@ -613,3 +613,27 @@ width = 24
 height = 21
 text_size = 0.86
 move_to = { up = "none", down = "none", left = "none", right = "none" }
+
+[[control]]
+tag = "EDIT_SB_ABILITY"
+part = "saveload:BTN_SAVELOAD"
+left = 32
+top = 402
+width = 347
+height = 26
+
+[[control]]
+tag = "EDIT_SB_WEAPON"
+part = "saveload:BTN_SAVELOAD"
+left = 388
+top = 402
+width = 346
+height = 26
+
+[[control]]
+tag = "LBL_SELECTED_ABILITY"
+part = "saveload:LBL_PLANETNAME"
+left = 32
+top = 434
+width = 474
+height = 28

@@ -10528,6 +10528,16 @@ fn sandbox_picker_routes() {
         out.pop(),
         Some(Intent::SandboxTravel("tat_m18aa"))
     ));
+    for (query, expected) in [("not-an-area", None), ("TAT_M18AA", Some("tat_m18aa"))] {
+        travel.edit("EDIT_SB_AREA").unwrap().set(query);
+        travel.window((800.0, 600.0), &vm);
+        travel.press("BTN_SAVELOAD", &vm, &mut out);
+        let area = out.drain(..).find_map(|order| match order {
+            Intent::SandboxTravel(area) => Some(area),
+            _ => None,
+        });
+        assert_eq!(area, expected);
+    }
     vm.sandbox_k1_modules = Some(Default::default());
     maps.press("BTN_SAVELOAD", &vm, &mut out);
     travel.press("BTN_SAVELOAD", &vm, &mut out);
@@ -10766,6 +10776,7 @@ fn sandbox_picker_confirmation() {
         template: "fixture".into(),
         loadout: String::new(),
         combat_key: "test".into(),
+        preview_body: None,
         level: 2,
         health: 14,
         force: 0,
@@ -10787,7 +10798,10 @@ fn sandbox_picker_confirmation() {
         );
     }
     picker.advance(0.016, &mut out);
-    assert!(matches!(out.as_slice(), [Intent::RememberSandbox(_)]));
+    assert!(matches!(
+        out.as_slice(),
+        [Intent::Remember(ui::screen::Remembered::Sandbox(_))]
+    ));
     let mut stack = ui::screen::Stack::new(ui::screens::open);
     stack.follow(
         std::mem::take(&mut out),
@@ -10825,6 +10839,45 @@ fn sandbox_picker_confirmation() {
         });
         assert_eq!(spawned.as_deref(), expected);
     }
+    use ui::screens::sandbox_spawn::{AbilityChoice, WeaponChoice};
+    for (row, name) in [(2, "Earlier"), (42, "Match")] {
+        let option = AbilityChoice {
+            row,
+            name: name.into(),
+            icon: None,
+        };
+        roster.sandbox_feats.push(option.clone());
+        roster.sandbox_powers.push(option);
+        roster.sandbox_weapons.push(WeaponChoice {
+            template: name.into(),
+            name: name.into(),
+            icon: String::new(),
+            dual: None,
+            partners: Vec::new(),
+            off: false,
+            colours: Vec::new(),
+        });
+    }
+    let mut editor = ui::screens::sandbox_spawn::Menu::new(&roster);
+    editor.press("BTN_NPC_CUSTOM", &roster, &mut out);
+    for power in [false, true] {
+        if power {
+            editor.press("BTN_NPC_ABILITY_MODE", &roster, &mut out);
+        }
+        editor.edit("EDIT_SB_ABILITY").unwrap().set("mat");
+        editor.window((800.0, 600.0), &roster);
+        editor.press("BTN_NPC_ADD_FEAT", &roster, &mut out);
+    }
+    editor.edit("EDIT_SB_WEAPON").unwrap().set("mat");
+    editor.window((800.0, 600.0), &roster);
+    editor.select("LB_NPC_WEAPONS", 1, &roster);
+    editor.press("BTN_COPY_TO_TOOL", &roster, &mut out);
+    let Some(Intent::SandboxCustomize(data)) = out.pop() else {
+        panic!("missing edits")
+    };
+    assert_eq!(data.feats, [42]);
+    assert_eq!(data.powers, [42]);
+    assert_eq!(data.main.as_deref(), Some("Match"));
 }
 
 /// All Sandbox operations survive the same replay encoding that gameplay uses.
@@ -15530,6 +15583,8 @@ fn sandbox_placement() {
     }
     assert!(standing_position(&floor, point, 0.3, &[(origin, 0.3)], &book).is_none());
     assert!(standing_position(&wall, [0.99, 0.0, 0.0], 0.3, &[], &book).is_none());
+    assert!(standing_position(&wall, [0.4, 0.0, 0.0], 0.3, &[], &book).is_some());
+    assert!(standing_position(&wall, [0.4, 0.0, 0.0], 0.9, &[], &book).is_none());
     let step = floor.with(Solid::level([0.1, -1.0, 0.0], [1.0, 1.0, 0.05]));
     let settled = standing_position(&step, [0.0; 3], 0.3, &[], &book).expect("low step");
     assert_eq!(&settled[..2], &[0.0, 0.0]);
