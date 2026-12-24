@@ -157,6 +157,18 @@ fn load_module(
         }
         ShaderCacheSource::Wgsl(src) => ShaderSource::Wgsl(Cow::Owned(src)),
     };
+    // kjk: `KJK_SHADER_DUMP=folder` writes every shader's final text there, for
+    // checks with another compiler (docs/MAIN-SHADER.md, "Under D3D12").
+    if let (Some(folder), ShaderSource::Wgsl(text)) =
+        (std::env::var_os("KJK_SHADER_DUMP"), &shader_source)
+    {
+        use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
+        let name = BuildHasherDefault::<DefaultHasher>::default().hash_one(text.as_ref());
+        let path = std::path::Path::new(&folder).join(format!("{name:016x}.wgsl"));
+        if let Err(why) = std::fs::write(&path, text.as_bytes()) {
+            bevy_log::warn!("KJK_SHADER_DUMP: {}: {why}", path.display());
+        }
+    }
     let module_descriptor = ShaderModuleDescriptor {
         label: None,
         source: shader_source,
