@@ -248,6 +248,17 @@ def unpack(token: str, files: list[str], to: Path = HOME) -> None:
     part.unlink()
 
 
+def swap_studio(tar: Path) -> None:
+    """Puts a new Studio program in the place of the old one. A run that takes pictures at this moment keeps the old program until its end, and
+    no run finds half a file. Linux does not let anyone write into a program that runs."""
+    new = ROOT / f"new-{uuid.uuid4().hex[:8]}"
+    with tarfile.open(tar) as t:
+        t.extractall(new, filter="tar")
+    STUDIO.mkdir(exist_ok=True)
+    os.replace(new / "studio/kjk-studio.exe", STUDIO / "kjk-studio.exe")
+    shutil.rmtree(new)
+
+
 def machine() -> dict:
     card, video = "", 0
     if CARD:
@@ -406,8 +417,7 @@ def there_compile(spec: dict) -> dict:
         # shoot3.py starts a program with this name on every computer.
         t.add("/content/kjk/target/release/kjk-studio", "studio/kjk-studio.exe")
     files = put(spec["token"], spec["folder"], out)
-    with tarfile.open(out) as t:
-        t.extractall(ROOT, filter="tar")
+    swap_studio(out)
     out.unlink()
     return {"files": files} | there_studio(spec)
 
@@ -415,7 +425,10 @@ def there_compile(spec: dict) -> dict:
 def there_studio(spec: dict) -> dict:
     """Fetches the Studio program, if this machine does not have it, and looks whether the machine can take pictures."""
     if spec.get("program"):
-        unpack(spec["token"], spec["program"], ROOT)
+        part = ROOT / f"studio-{uuid.uuid4().hex[:8]}.tar"
+        get(spec["token"], spec["program"], part)
+        swap_studio(part)
+        part.unlink()
     wrong = [p for p in ("/content/env.sh", "/etc/vulkan/icd.d/nvidia_icd.json", "/content/games/steamapps/common", STUDIO / "kjk-studio.exe") if not Path(p).exists()]
     if wrong:
         raise SystemExit(f"This machine cannot take pictures, because this is missing: {', '.join(map(str, wrong))}")
