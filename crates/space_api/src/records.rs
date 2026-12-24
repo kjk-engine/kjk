@@ -329,7 +329,8 @@ record! {
 }
 
 record! {
-    /// A point of interest, such as a wreck or a place for an ambush.
+    /// A point of interest, such as a wreck or a place for an ambush. Ships can fly and
+    /// jump there like to a station.
     pub struct PoiRecord {
         /// The name that the player reads.
         name: ShownText,
@@ -341,9 +342,15 @@ record! {
         orbit: Option<OrbitRecord> = None,
         /// Where it is from its parent when it has no orbit, in kilometres.
         at_km: [f64; 3] = [0.0; 3],
-        /// A ship that is closer than this is there. The distance is in
-        /// kilometres.
-        radius_km: f64 = 10.0,
+        /// A ship that is closer than this is there, and it moves along with the place.
+        /// The distance is in kilometres.
+        radius_km: f64 = 50.0,
+        /// The ships that are there: a record of the kind `encounter` that takes the place
+        /// of no fight in a module. What happens to them stays that way.
+        encounter: Option<String> = None,
+        /// After so many hours without a player at the place, everything is there again as
+        /// in the beginning. Without this number it never happens a second time.
+        again_h: Option<f32> = None,
     }
 }
 
@@ -427,6 +434,12 @@ record! {
         /// How long it takes until a new group comes when all ships of one are lost, in
         /// seconds. With 0 none comes.
         again_s: f32 = 1_800.0,
+        /// How likely it is that a group that waits outside of a place attacks an enemy
+        /// that comes past there, from 0 to 1. Traders attack nobody.
+        meets: f32 = 0.5,
+        /// How many hours it takes the crews to repair a hull of which nothing was left.
+        /// With 0 they repair nothing.
+        repair_h: f32 = 6.0,
         /// The ships fly from the start of the game on. Without this they begin when a
         /// player comes into one of their star systems for the first time.
         always: bool = false,

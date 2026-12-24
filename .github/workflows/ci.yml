@@ -258,25 +258,25 @@ jobs:
         run: cargo clippy -p launcher --bins --no-default-features -- -D warnings
 
       # The default build (`checks`, `combat-action`, `combat-rtwp`, `editor_tools`,
-      # `relay`, `steam`, `wasm-mods`, without `probes`).
+      # `relay`, `script-mods`, `steam`, `wasm-mods`, without `probes`).
       - name: clippy (default features)
         if: needs.scope.outputs.run_clippy == 'true' && needs.scope.outputs.run_launcher_matrix == 'true'
         run: cargo clippy -p launcher --bins -- -D warnings
 
       # The kjk of kjk Studio's package: the game with WASM mods
-      # (`wasm-mods`), real-time and Classic combat (`combat-action`, `combat-rtwp`),
+      # and scripts (`wasm-mods`, `script-mods`), real-time and Classic combat (`combat-action`, `combat-rtwp`),
       # FSR (`fsr`), join-code relay (`relay`), and the four verbs that kjk Studio
       # runs (`editor_tools`).
       - name: clippy (SDK package's kjk)
         if: needs.scope.outputs.run_clippy == 'true' && needs.scope.outputs.run_launcher_matrix == 'true'
-        run: cargo clippy -p launcher --bins --no-default-features --features wasm-mods,combat-action,combat-rtwp,editor_tools,fsr,relay -- -D warnings
+        run: cargo clippy -p launcher --bins --no-default-features --features wasm-mods,script-mods,combat-action,combat-rtwp,editor_tools,fsr,relay -- -D warnings
 
       # Classic-only build without real-time combat (`combat-action`). Passes
       # `-- -D warnings` like the steps above so rustc flags match and Cargo
       # reuses the cached Bevy/workspace clippy-driver fingerprints.
       - name: clippy (Classic-only)
         if: needs.scope.outputs.run_clippy == 'true' && needs.scope.outputs.run_launcher_matrix == 'true'
-        run: cargo clippy -p launcher --bins --no-default-features --features combat-rtwp,wasm-mods -- -D warnings
+        run: cargo clippy -p launcher --bins --no-default-features --features combat-rtwp,script-mods,wasm-mods -- -D warnings
 
       - name: Save target cache
         if: github.ref == 'refs/heads/main' && github.event_name == 'push'

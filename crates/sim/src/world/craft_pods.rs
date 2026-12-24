@@ -196,6 +196,9 @@ pub(super) fn break_up(world: &mut World) {
             !(seats.into_iter().flat_map(|seats| &seats.0)).any(|seat| seat.occupant.is_some());
         // A wreck that another craft holds stays there.
         let is_wreck = is_out && on.is_none() && !insides.0.contains(&id.0);
+        if is_out && systems.spent_ms == CraftSystems::OLD_WRECK {
+            continue;
+        }
         let is_spent = is_wreck || vehicle.record.breaks_up_empty && is_empty;
         let spent_ms = match is_spent {
             true => systems.spent_ms.saturating_add(msec).min(after),

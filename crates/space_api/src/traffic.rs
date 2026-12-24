@@ -11,6 +11,10 @@
 //!
 //! The random numbers of a fleet come from its record, its place in the list of the record
 //! and the number of its steps. So it does not matter when a player looks at it.
+//!
+//! Groups that are enemies fight when they meet ([`fights`]).
+
+mod fights;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -20,12 +24,15 @@ use sim_core::rng::mix64;
 use sim_core::wire::{ByteReader, DecodeError, Writer};
 use sim_core::{InternId, Medium, PartInstanceId, SimRng, UniverseId};
 use sim_world::craft::RigidState;
+use vehicle_api::skirmish::CombatProfile;
 use vehicle_api::{PartRules, VehicleCatalog};
 
 use crate::catalog::UniverseCatalog;
 use crate::market::{Deal, MarketDef, Offer, Shelf, ShelfDef, Trader};
 use crate::records::{TrafficRecord, TrafficWork};
 use crate::trip::{self, HOUR_MS, Trip, Whereabouts};
+
+pub use fights::{Fight, Fighter, Helper};
 
 /// The most groups of ships that one record can have.
 const MOST_FLEETS: u16 = 10_000;
@@ -38,6 +45,9 @@ const LONGEST_STAY_S: f32 = 86_400.0;
 
 /// The longest time until a new group comes, in seconds.
 const LONGEST_AGAIN_S: f32 = 31_536_000.0;
+
+/// The longest time that the repair of a ship takes, in hours.
+const LONGEST_REPAIR_H: f32 = 10_000.0;
 
 /// One unit of a good has so many parts. A market that makes one unit in an hour gets one
 /// part in each millisecond, so nothing is ever rounded.
@@ -103,6 +113,8 @@ pub struct TrafficDef {
     pub speed_m_s: f32,
     /// How many times as long as usual its jumps take. It cannot jump without a number.
     pub drive: Option<f32>,
+    /// What a new ship can do in a fight. There is nothing for one that cannot be damaged.
+    pub profile: Option<Arc<CombatProfile>>,
 }
 
 impl TrafficDef {
@@ -131,6 +143,17 @@ impl TrafficDef {
             );
             return wrong("again_s", says);
         }
+        if !(0.0..=1.0).contains(&record.meets) {
+            let says = format!("it is {} and must be 0 to 1", record.meets);
+            return wrong("meets", says);
+        }
+        if !(0.0..=LONGEST_REPAIR_H).contains(&record.repair_h) {
+            let says = format!(
+                "it is {} and must be 0 to {LONGEST_REPAIR_H}",
+                record.repair_h
+            );
+            return wrong("repair_h", says);
+        }
         if record.does != TrafficWork::Raid && record.places.len() < 2 {
             return wrong("places", "ships need two places to fly between them".into());
         }
@@ -149,6 +172,7 @@ impl TrafficDef {
             places: Vec::new(),
             speed_m_s: 0.0,
             drive: None,
+            profile: None,
             record,
         })
     }
@@ -170,6 +194,8 @@ impl TrafficDef {
                 self.speed_m_s = ship.stats.map_or(0.0, |stats| stats.top_speed);
                 self.drive = (ship.systems.as_ref())
                     .and_then(|systems| vehicles.jump_time(systems, &PartRules::default()));
+                self.profile =
+                    (vehicles.profile(&ship, self.pilot, &PartRules::default())).map(Arc::new);
                 if self.speed_m_s <= 0.0 {
                     wrong("ship", format!("`{}` cannot fly in space", record.ship));
                 }
@@ -286,9 +312,36 @@ pub struct Fleet {
     pub steps: u32,
     /// Its ships are crafts of a cell now, and what happens to it is up to them.
     pub is_real: bool,
+    /// Its ships stay outside of a place that they have come to.
+    is_outside: bool,
+    /// It has met an enemy already where it is about to arrive.
+    has_met: bool,
+    /// The number of the fight in which it takes part.
+    fight: Option<UniverseId>,
 }
 
 impl Fleet {
+    /// The place outside of which it waits for others.
+    fn waits(&self) -> Option<InternId> {
+        let is_free = !self.is_real && self.fight.is_none() && !self.ships.is_empty();
+        match self.stay {
+            Stay::At { place, .. } if self.is_outside && is_free => Some(place),
+            _ => None,
+        }
+    }
+
+    /// Its crews repair the ships for `ms` milliseconds.
+    fn mend(&mut self, def: &TrafficDef, ms: f64) {
+        let whole_ms = f64::from(def.record.repair_h) * HOUR_MS as f64;
+        if whole_ms <= 0.0 {
+            return;
+        }
+        let more = (ms / whole_ms).clamp(0.0, 1.0) * f64::from(WHOLE);
+        for ship in &mut self.ships {
+            ship.hull = ship.hull.saturating_add(more.round() as u16).min(WHOLE);
+        }
+    }
+
     fn dice(&self, seed: u64) -> SimRng {
         SimRng::new(seed ^ self.seed, u64::from(self.steps))
     }
@@ -306,7 +359,10 @@ impl Fleet {
         out.u32(units);
         out.u64(self.credits as u64);
         out.u32(self.steps);
-        out.u8(u8::from(self.is_real));
+        for flag in [self.is_real, self.is_outside, self.has_met] {
+            out.u8(u8::from(flag));
+        }
+        out.u64(self.fight.map_or(0, |fight| fight.0));
     }
 
     fn decode(input: &mut ByteReader<'_>) -> Result<Self, DecodeError> {
@@ -324,6 +380,9 @@ impl Fleet {
             credits: input.u64()? as i64,
             steps: input.u32()?,
             is_real: input.u8()? != 0,
+            is_outside: input.u8()? != 0,
+            has_met: input.u8()? != 0,
+            fight: Some(UniverseId(input.u64()?)).filter(|fight| fight.0 != 0),
         })
     }
 }
@@ -390,6 +449,8 @@ pub enum TrafficStep {
         credits: i64,
         sold: bool,
     },
+    /// It attacked this group.
+    Attacked(UniverseId),
     /// It lost a ship. So many are left.
     Lost(u8),
     /// A ship that gave a fight up threw this much of a good away.
@@ -413,6 +474,9 @@ pub enum TrafficStep {
 #[derive(Clone, Copy)]
 pub struct Skies<'a> {
     pub catalog: &'a Arc<UniverseCatalog>,
+    pub vehicles: &'a VehicleCatalog,
+    /// Whether the ships of one faction attack those of another one.
+    pub at_war: &'a dyn Fn(u8, u8) -> bool,
     /// The seed of the universe.
     pub seed: u64,
 }
@@ -423,6 +487,7 @@ pub struct Skies<'a> {
 struct Plans {
     of: Option<Arc<UniverseCatalog>>,
     trips: BTreeMap<(InternId, InternId, InternId, u64), Option<Arc<Trip>>>,
+    fights: fights::Known,
 }
 
 impl PartialEq for Plans {
@@ -444,6 +509,7 @@ impl Plans {
         if !(self.of.as_ref()).is_some_and(|known| Arc::ptr_eq(known, catalog)) {
             self.of = Some(Arc::clone(catalog));
             self.trips.clear();
+            self.fights.clear();
         }
         if self.trips.len() > MOST_TRIPS {
             self.trips.clear();
@@ -468,8 +534,13 @@ pub struct Traffic {
     /// with has only what its record says.
     stocks: BTreeMap<(InternId, InternId), Stock>,
     fleets: BTreeMap<UniverseId, Fleet>,
-    /// When something happens to each fleet. It follows from the fleets.
+    /// By the number of the group that attacks.
+    fights: BTreeMap<UniverseId, Fight>,
+    /// When something happens to each fleet, or when the fight that it began ends. It follows
+    /// from the fleets and the fights.
     due: BTreeSet<(u64, UniverseId)>,
+    /// The groups that wait outside of each place. It follows from the fleets.
+    outside: BTreeMap<InternId, BTreeSet<UniverseId>>,
     /// A number that is another one whenever a fleet or a market is different. It follows
     /// from them too.
     print: u64,
@@ -635,6 +706,9 @@ impl Traffic {
                 credits: i64::from(def.record.credits),
                 steps: 0,
                 is_real: false,
+                is_outside: def.waits_outside(),
+                has_met: false,
+                fight: None,
             };
             let mut dice = fleet.dice(skies.seed);
             let pick = |dice: &mut SimRng| def.places[dice.below(def.places.len() as u32) as usize];
@@ -669,8 +743,11 @@ impl Traffic {
     }
 
     fn insert(&mut self, id: UniverseId, fleet: Fleet) {
-        if !fleet.is_real {
+        if !fleet.is_real && fleet.fight.is_none() {
             self.due.insert((fleet.stay.until_ms(), id));
+        }
+        if let Some(place) = fleet.waits() {
+            self.outside.entry(place).or_default().insert(id);
         }
         self.print ^= print_fleet(id, &fleet);
         self.fleets.insert(id, fleet);
@@ -687,7 +764,17 @@ impl Traffic {
     /// Takes a fleet out for good.
     pub fn take(&mut self, id: UniverseId) -> Option<Fleet> {
         let fleet = self.fleets.remove(&id)?;
-        self.due.remove(&(fleet.stay.until_ms(), id));
+        if fleet.fight.is_none() {
+            self.due.remove(&(fleet.stay.until_ms(), id));
+        }
+        if let Some(place) = fleet.waits()
+            && let Some(waiting) = self.outside.get_mut(&place)
+        {
+            waiting.remove(&id);
+            if waiting.is_empty() {
+                self.outside.remove(&place);
+            }
+        }
         self.print ^= print_fleet(id, &fleet);
         Some(fleet)
     }
@@ -695,8 +782,20 @@ impl Traffic {
     /// The ship with the place `nth` in a fleet is gone for good, and its part of the cargo
     /// too. When it was the last one, another group comes later, if the record says so.
     pub fn lose(&mut self, skies: Skies<'_>, id: UniverseId, nth: usize) -> Option<TrafficEvent> {
-        let mut fleet = self.take(id).filter(|fleet| nth < fleet.ships.len())?;
-        let count = u32::try_from(fleet.ships.len()).ok()?;
+        self.lose_at(skies, id, nth, self.now_ms)
+    }
+
+    fn lose_at(
+        &mut self,
+        skies: Skies<'_>,
+        id: UniverseId,
+        nth: usize,
+        at_ms: u64,
+    ) -> Option<TrafficEvent> {
+        let count = self.fleets.get(&id).map(|fleet| fleet.ships.len());
+        let count = count.filter(|count| nth < *count)?;
+        let mut fleet = self.take(id)?;
+        let count = count as u32;
         fleet.ships.remove(nth);
         fleet.cargo = fleet
             .cargo
@@ -708,13 +807,14 @@ impl Traffic {
             let mut dice = fleet.dice(skies.seed);
             fleet.steps = fleet.steps.wrapping_add(1);
             fleet.is_real = false;
+            fleet.has_met = false;
             fleet.cargo = None;
             if let Some(def) = def.filter(|def| def.record.again_s > 0.0) {
                 fleet.credits = i64::from(def.record.credits);
                 let after = f64::from(def.record.again_s) * 1_000.0;
                 fleet.stay = Stay::At {
                     place: def.places[dice.below(def.places.len() as u32) as usize],
-                    until_ms: self.now_ms + after as u64,
+                    until_ms: at_ms + after as u64,
                 };
                 self.insert(id, fleet);
             }
@@ -723,7 +823,7 @@ impl Traffic {
         }
         Some(TrafficEvent {
             fleet: id,
-            at_ms: self.now_ms,
+            at_ms,
             what: TrafficStep::Lost(left),
         })
     }
@@ -792,6 +892,16 @@ impl Traffic {
         told
     }
 
+    /// Whether something happens until `to_ms`.
+    pub fn is_due(&self, to_ms: u64) -> bool {
+        self.due.first().is_some_and(|(at_ms, _)| *at_ms <= to_ms)
+    }
+
+    /// The time goes on to `to_ms`, and nothing happens until then.
+    pub fn wait_until(&mut self, to_ms: u64) {
+        self.now_ms = self.now_ms.max(to_ms);
+    }
+
     /// Everything until `to_ms` happens exactly when it does.
     fn run(&mut self, skies: Skies<'_>, to_ms: u64, told: &mut Vec<TrafficEvent>) {
         while let Some((at_ms, id)) = self.due.first().copied().filter(|(at, _)| *at <= to_ms) {
@@ -843,6 +953,27 @@ impl Traffic {
         (at_ms, at_once_ms): (u64, u64),
         told: &mut Vec<TrafficEvent>,
     ) {
+        if self.fights.contains_key(&id) {
+            self.end_fight(skies, id, at_ms, told);
+            return;
+        }
+        let is_gap = at_once_ms > 0;
+        let arrives = (self.fleets.get(&id)).and_then(|fleet| match fleet.stay {
+            Stay::Way { to, .. } if !fleet.has_met => Some(to),
+            _ => None,
+        });
+        if let Some(to) = arrives
+            && self.pass(skies, id, (to, 1), (at_ms, is_gap), told)
+        {
+            if !is_gap {
+                // It arrives after the fight.
+                self.change(id, |fleet| fleet.has_met = true);
+                return;
+            }
+            if (self.fleets.get(&id)).is_none_or(|fleet| fleet.ships.is_empty()) {
+                return;
+            }
+        }
         let Some(mut fleet) = self.take(id) else {
             return;
         };
@@ -852,6 +983,9 @@ impl Traffic {
         };
         let mut dice = fleet.dice(skies.seed);
         fleet.steps = fleet.steps.wrapping_add(1);
+        fleet.has_met = false;
+        // Where it comes past others that wait, and how often.
+        let mut passes = Vec::new();
         let mut tell = |what| {
             told.push(TrafficEvent {
                 fleet: id,
@@ -868,8 +1002,10 @@ impl Traffic {
                     until_ms: at_ms + stay_ms(def) as u64,
                 };
             }
-            Stay::Way { to, .. } => {
+            Stay::Way { from, to, hour, .. } => {
                 tell(TrafficStep::Arrived(to));
+                let trip = self.plans.trip(skies.catalog, def, (from, to), hour);
+                fleet.mend(def, trip.map_or(0.0, |trip| trip.whole_ms() as f64));
                 if let Some(sold) = self.sell(skies.catalog, &mut fleet, to, at_ms) {
                     tell(sold);
                 }
@@ -881,10 +1017,13 @@ impl Traffic {
             }
             Stay::At { place, .. } if at_once_ms > 0 && fleet.cargo.is_none() => {
                 let when = (at_ms, at_once_ms);
-                fleet.stay = self.haul(skies.catalog, (def, &mut fleet), place, when, &mut dice);
+                fleet.mend(def, at_once_ms as f64);
+                (fleet.stay, passes) =
+                    self.haul(skies.catalog, (def, &mut fleet), place, when, &mut dice);
             }
             Stay::At { place, .. } => {
                 let hour = at_ms / HOUR_MS;
+                fleet.mend(def, stay_ms(def));
                 let goal = match def.record.does {
                     TrafficWork::Trade => self
                         .trade(skies.catalog, (def, &mut fleet), place, at_ms, &mut dice)
@@ -906,6 +1045,7 @@ impl Traffic {
                             from: place,
                             to: goal,
                         });
+                        passes.push((place, 1));
                         Stay::Way {
                             from: place,
                             to: goal,
@@ -921,6 +1061,11 @@ impl Traffic {
             }
         }
         self.insert(id, fleet);
+        for pass in passes {
+            if self.pass(skies, id, pass, (at_ms, is_gap), told) {
+                break;
+            }
+        }
     }
 
     /// The fleet sells what it carries, as far as the market at `place` has room for it.
@@ -1026,7 +1171,8 @@ impl Traffic {
     }
 
     /// What an empty fleet at `place` does in about `at_once_ms` of a gap. A trader picks one
-    /// way and one good, flies to and fro all the time, and is at the other end afterwards.
+    /// way and one good, flies to and fro all the time, and is at the other end afterwards. The
+    /// answer has also the places that it comes past, each with how often.
     fn haul(
         &mut self,
         catalog: &Arc<UniverseCatalog>,
@@ -1034,14 +1180,14 @@ impl Traffic {
         place: InternId,
         (at_ms, at_once_ms): (u64, u64),
         dice: &mut SimRng,
-    ) -> Stay {
+    ) -> (Stay, Vec<(InternId, u32)>) {
         let stays = |place: InternId, ms: u64| Stay::At {
             place,
             until_ms: at_ms + ms,
         };
         if def.record.does != TrafficWork::Trade {
             let goal = def.places[dice.below(def.places.len() as u32) as usize];
-            return stays(goal, at_once_ms);
+            return (stays(goal, at_once_ms), vec![(goal, 1)]);
         }
         let stay = stay_ms(def) as u64;
         let hour = at_ms / HOUR_MS / GAP_HOURS * GAP_HOURS;
@@ -1051,21 +1197,23 @@ impl Traffic {
             Some((deal, trip.whole_ms()))
         });
         let Some((deal, way_ms)) = trip else {
-            return stays(place, stay);
+            return (stays(place, stay), Vec::new());
         };
         let round_ms = 2 * (way_ms + stay);
         let rounds = (at_once_ms / round_ms).max(1);
         let has_sold = (deal.buys).is_some_and(|bought| {
             self.carry(catalog, fleet, (place, deal.to), bought, (at_ms, rounds))
         });
-        stays(
-            deal.to,
-            match has_sold {
-                true => rounds * round_ms,
-                // Whoever finds nothing to carry does not look everywhere in a gap.
-                false => (way_ms + stay).max(at_once_ms / LOOKS_IN_HAUL),
-            },
-        )
+        let (lasts_ms, passes) = match has_sold {
+            true => (
+                rounds * round_ms,
+                u32::try_from(2 * rounds).unwrap_or(u32::MAX),
+            ),
+            // Whoever finds nothing to carry does not look everywhere in a gap.
+            false => ((way_ms + stay).max(at_once_ms / LOOKS_IN_HAUL), 1),
+        };
+        let ends = vec![(place, passes), (deal.to, passes)];
+        (stays(deal.to, lasts_ms), ends)
     }
 
     /// A fleet carries `units` of a good from one market to another, and `rounds` times as many
@@ -1124,6 +1272,14 @@ impl Traffic {
         id: UniverseId,
         galaxy_ms: u64,
     ) -> Option<Whereabouts> {
+        if let Some((_, fight)) = self.fight_of(id) {
+            return Some(Whereabouts::Near {
+                place: fight.place,
+                from_m: fight.at_mm.map(|part| part as f64 / 1_000.0),
+                vel: [0.0; 3],
+                is_leaving: false,
+            });
+        }
         if let Some(place) = self.waits_at(skies, id) {
             let seed = self.fleets.get(&id)?.seed;
             return Some(Whereabouts::Near {
@@ -1172,6 +1328,7 @@ impl Traffic {
             out.u64(id.0);
             fleet.encode(out);
         }
+        self.encode_fights(out);
     }
 
     pub fn decode(input: &mut ByteReader<'_>) -> Result<Self, DecodeError> {
@@ -1197,6 +1354,7 @@ impl Traffic {
             let fleet = Fleet::decode(input)?;
             read.insert(id, fleet);
         }
+        read.decode_fights(input)?;
         Ok(read)
     }
 }

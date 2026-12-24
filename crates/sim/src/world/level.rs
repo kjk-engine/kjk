@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 
 use sim_core::{CellFrame, CellId, CellKind};
+use sim_world::object::Repute;
 
 use super::*;
 
@@ -68,6 +69,9 @@ pub struct Level {
     /// What kind of cell the level makes: an area to walk in, or a piece of
     /// space (`with_kind`). It says how things fall and whether there is air.
     pub(super) kind: CellKind,
+    /// Which factions attack each other in a level without a module
+    /// (`with_factions`). A level with a module takes the module's table.
+    pub(super) factions: Option<Arc<Repute>>,
     /// Whether module installs skip creature placements while preserving every
     /// placement's original index (`without_creatures`).
     pub(super) skip_creatures: bool,
@@ -202,6 +206,7 @@ impl Level {
             universe: Arc::default(),
             crafts: Arc::new([]),
             kind: CellKind::Module,
+            factions: None,
             skip_creatures: false,
             odyssey_only: false,
             digests: Arc::new(OnceLock::new()),
@@ -708,8 +713,25 @@ impl Level {
             arena: None,
             crafts: Arc::new([]),
             kind: CellKind::Space,
+            factions: self.repute().cloned().map(Arc::new),
             digests: Arc::new(OnceLock::new()),
             ..self.clone()
+        }
+    }
+
+    /// Which factions attack each other here, if the level knows.
+    pub fn repute(&self) -> Option<&Repute> {
+        let own = self.module.as_ref().map(|module| &module.repute);
+        own.or(self.factions.as_deref())
+    }
+
+    /// This level with the table that says which factions attack each other. Open space
+    /// needs it, because it has no module.
+    pub fn with_factions(self, repute: Repute) -> Level {
+        Level {
+            factions: Some(Arc::new(repute)),
+            digests: Arc::new(OnceLock::new()),
+            ..self
         }
     }
 
@@ -918,6 +940,13 @@ impl Level {
         if self.kind != CellKind::Module {
             hasher.update(b"kind");
             hasher.update(&[self.kind as u8]);
+        }
+        if let Some(repute) = self.factions.as_ref().filter(|_| self.module.is_none()) {
+            hasher.update(b"factions");
+            for row in &repute.rows {
+                hasher.update(&(row.len() as u32).to_le_bytes());
+                hasher.update(row);
+            }
         }
         if !self.crafts.is_empty() {
             hasher.update(b"crafts");

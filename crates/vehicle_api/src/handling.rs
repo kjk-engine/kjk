@@ -8,6 +8,7 @@ use sim_world::craft::{CraftBody, CraftStats};
 use sim_world::engine::{EngineBuilder, EngineError};
 
 use crate::VehicleDef;
+use crate::detail::DetailPolicy;
 use crate::path::PathDef;
 use crate::pilot::{PilotModel, PilotRegistry};
 use crate::sensors::SensorRules;
@@ -224,6 +225,9 @@ pub struct VehicleModels {
     /// What the sensors of crafts find. Without one it is
     /// [`crate::PlainSensors`].
     pub sensors: Option<Arc<dyn SensorRules>>,
+    /// Which crafts of a large battle keep full detail. Without one it is
+    /// [`crate::NearestFirst`].
+    pub details: Option<Arc<dyn DetailPolicy>>,
 }
 
 /// What a crate with vehicles adds to an engine.
@@ -241,6 +245,10 @@ pub trait VehicleEngine {
     /// Puts other rules in the place of [`crate::PlainSensors`]. Only one crate
     /// can do this.
     fn sensor_rules(&mut self, rules: impl SensorRules + 'static) -> Result<(), EngineError>;
+
+    /// Puts another policy in the place of [`crate::NearestFirst`]. Only one crate can do
+    /// this.
+    fn detail_policy(&mut self, policy: impl DetailPolicy + 'static) -> Result<(), EngineError>;
 }
 
 impl VehicleEngine for EngineBuilder {
@@ -272,6 +280,13 @@ impl VehicleEngine for EngineBuilder {
         let own = &mut self.registry::<VehicleModels>().sensors;
         once("sensor rules", "", own.is_some())?;
         *own = Some(Arc::new(rules));
+        Ok(())
+    }
+
+    fn detail_policy(&mut self, policy: impl DetailPolicy + 'static) -> Result<(), EngineError> {
+        let own = &mut self.registry::<VehicleModels>().details;
+        once("detail policy", "", own.is_some())?;
+        *own = Some(Arc::new(policy));
         Ok(())
     }
 }

@@ -1,0 +1,170 @@
+//! What mods read and change of a running campaign (`kjk.economy@1` and `kjk.world@1`): money,
+//! goods, quests and the clock.
+//!
+//! Reading goes through [`Campaign`]. Every change is a [`Request`]. The host carries the
+//! requests of a tick out after all hooks of that tick, in their order, and refuses those that
+//! are not possible. A hook that fails has asked for nothing.
+
+use crate::cold_cx::KvValue;
+use crate::{CellId, InternId, SimId};
+
+/// The most changes that one mod can ask for in one tick.
+pub const MOST_REQUESTS_OF_MOD: usize = 64;
+/// The most parts of one trade.
+pub const MOST_LEGS: usize = 16;
+/// The most money of one purse.
+pub const MOST_MONEY: i64 = 1 << 53;
+/// The name of KOTOR's money.
+pub const CREDITS: &str = "credits";
+
+/// The number of KOTOR's money among the currencies.
+pub fn credits() -> InternId {
+    InternId::of(CREDITS)
+}
+
+/// Whom something belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Owner {
+    /// Everybody in this world.
+    World,
+    /// Characters who play together. The party of KOTOR is the group 0.
+    Group(u32),
+    /// A faction or a guild.
+    Faction(InternId),
+    /// One character, or a thing that can hold something, such as a store or a chest.
+    Holder(SimId),
+}
+
+/// One purse of an owner.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct PurseId {
+    pub owner: Owner,
+    pub currency: InternId,
+}
+
+impl PurseId {
+    /// The credits of an owner.
+    pub fn credits_of(owner: Owner) -> Self {
+        Self {
+            owner,
+            currency: credits(),
+        }
+    }
+}
+
+/// What one part of a trade moves.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Good {
+    Money { currency: InternId, amount: u32 },
+    Items { template: String, count: u16 },
+}
+
+/// One part of a trade. Something without a `from` is new, and something without a `to` is
+/// gone afterwards.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Leg {
+    pub from: Option<Owner>,
+    pub to: Option<Owner>,
+    pub good: Good,
+}
+
+/// A trade. The host carries out all parts of it or none.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Trade {
+    /// The mod's own number for the trade. The answer has it.
+    pub number: u32,
+    /// The character who acts.
+    pub actor: SimId,
+    pub legs: Vec<Leg>,
+}
+
+/// A change that a mod asks for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Request {
+    /// The mod gets `trade.accepted` or `trade.refused` on a later tick.
+    Trade(Trade),
+    /// A store gets more of an item, or has less of it.
+    Stock {
+        store: SimId,
+        template: String,
+        change: i32,
+    },
+    /// The campaign's clock goes forward.
+    SkipTime { seconds: u32 },
+    /// A quest of the journal reaches a stage.
+    Quest { quest: String, stage: u32 },
+    /// Creatures of the encounter `name`, which the mod declares, appear near a character.
+    Encounter { name: String, near: SimId },
+    /// A creature that this mod created disappears.
+    Despawn { creature: SimId },
+}
+
+/// A request with the mod that made it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModRequest {
+    pub mod_index: u32,
+    /// The cell in which the hook ran.
+    pub cell: CellId,
+    pub request: Request,
+}
+
+/// Some equal items of a holder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Stack {
+    pub template: String,
+    pub count: u32,
+    /// Whether the holder, which is a store then, never runs out of it.
+    pub is_endless: bool,
+}
+
+/// Where a character is.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Whereabouts {
+    /// The name of the area's module, in lower case letters.
+    pub module: String,
+    pub cell: CellId,
+    /// In metres from the origin of the area.
+    pub at_m: [f32; 3],
+}
+
+/// What a mod can read of the running campaign.
+pub trait Campaign {
+    /// The money in a purse. A purse that nobody used has 0.
+    fn money(&self, purse: PurseId) -> i64;
+    /// Whom the credits belong to that this character spends. The session's rules decide it.
+    fn purse_of(&self, who: SimId) -> Owner;
+    /// What an owner has, sorted by the names of the items.
+    fn items(&self, owner: Owner) -> Vec<Stack>;
+    /// What an item is worth by the game's data, before any store's markup.
+    fn cost(&self, template: &str) -> Option<u32>;
+    /// The object number `nth` with this tag in the area.
+    fn find(&self, tag: &str, nth: u32) -> Option<SimId>;
+    fn whereabouts(&self, who: SimId) -> Option<Whereabouts>;
+    /// The stage that a quest of the journal has reached.
+    fn quest(&self, quest: &str) -> Option<u32>;
+    /// The value of one of the game's global variables.
+    fn global(&self, name: &str) -> Option<KvValue>;
+}
+
+/// What an approver says about a trade.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Approval {
+    Yes,
+    /// The reason, for the mod and the log.
+    No(String),
+    /// The answer comes later (`SimWorld::answer_trade`). What the trade takes is reserved
+    /// until then.
+    Later,
+}
+
+/// Decides about the trades of a project, for example with a database. Without one the
+/// simulation accepts every trade that is possible.
+pub trait TradeApprover: Send + Sync {
+    /// `number` names the trade in the answer.
+    fn ask(&self, number: u64, trade: &Trade) -> Approval;
+
+    /// A trade without an answer after this time is refused.
+    fn waits_ms(&self) -> u64 {
+        10_000
+    }
+}

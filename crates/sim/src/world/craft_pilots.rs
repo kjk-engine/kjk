@@ -25,6 +25,7 @@ use vehicle_api::{
     PilotDef, PilotView, SeenCraft, SensorNumbers, VehicleCatalog, VehicleDef, apart, turned,
 };
 
+use super::craft_detail::{LastPressed, Onlookers, SimpleCrafts};
 use super::craft_guns::most_lag;
 use super::craft_missiles::{Gunner, Locking, lock};
 use super::craft_sensors::{Afloat, look_around};
@@ -130,7 +131,7 @@ fn has_guns(catalog: &VehicleCatalog, crafts: &Crafts<'_, '_>) -> bool {
 /// front of them.
 pub(super) fn vehicle_pilots(
     sky: Sky<'_, '_>,
-    physics: Res<CellPhysics>,
+    (physics, mut onlookers): (Res<CellPhysics>, Onlookers<'_, '_>),
     (inputs, past): (Res<Inputs>, Res<CraftHistory>),
     (mut streams, mut contacts, mut notices): (ResMut<Streams>, ResMut<Contacts>, ResMut<Notices>),
     mut crafts: ParamSet<(
@@ -158,9 +159,11 @@ pub(super) fn vehicle_pilots(
     let has_helm = !orders.is_empty() || crafts.p3().iter().any(|(.., helm)| helm.is_some());
     let has_pilots = !crafts.p1().is_empty() || has_guns(catalog, &crafts.p0());
     if !has_sensors && !has_helm && !has_pilots {
+        onlookers.clear();
         return;
     }
     let mut flight = sky.flight(catalog, &crafts.p0());
+    onlookers.look(&flight, catalog, &sky.rulebook.0.vehicles.detail);
     let is_due = |id: SimId| (sky.clock.tick + u64::from(id.0)) % PLAN_TICKS == 0;
     if has_sensors {
         let afloat: Vec<Afloat<'_>> = (flight.list.iter())
@@ -411,15 +414,15 @@ pub(super) fn vehicle_steer(
         (Res<Scripts>, Query<Riders>),
         (
             Sky<'_, '_>,
-            Res<Contacts>,
+            (Res<Contacts>, Res<SimpleCrafts>, Res<LastPressed>),
             ParamSet<(Crafts<'_, '_>, Query<Steered, Without<CraftMissile>>)>,
         ),
     )>,
 ) {
     let (scripts, people) = both.p0();
     rest(&scripts, people);
-    let (sky, contacts, crafts) = both.p1();
-    steer(&sky, &contacts, crafts);
+    let (sky, (contacts, simple, last), crafts) = both.p1();
+    steer(&sky, (&contacts, &simple, &last), crafts);
 }
 
 type Riders = (
@@ -454,7 +457,7 @@ fn rest(scripts: &Scripts, mut people: Query<'_, '_, Riders>) {
 /// their helms.
 fn steer(
     sky: &Sky<'_, '_>,
-    contacts: &Contacts,
+    (contacts, simple, last): (&Contacts, &SimpleCrafts, &LastPressed),
     mut crafts: ParamSet<
         '_,
         '_,
@@ -480,10 +483,16 @@ fn steer(
     let flight = sky.flight(catalog, &crafts.p0());
     let mut steered = Vec::new();
     let by_order = |id: SimId| flight.find(id).is_some_and(|craft| craft.helm.is_some());
+    let every = u32::try_from(sky.rulebook.0.vehicles.detail.steer_ticks).unwrap_or(1);
+    let tick = sky.clock.tick;
+    let moves = |id: SimId| simple.moves(id, tick, every);
     each(
         (sky, catalog),
         (&flight, contacts),
-        (|id| !predicting || by_order(id), false),
+        (
+            |id| if predicting { by_order(id) } else { moves(id) },
+            false,
+        ),
         |skill, pilot, view| {
             let seat = view.own.vehicle.pilot_seat();
             steered.push((view.own.id, seat, skill.model.steer(&pilot, view)));
@@ -508,9 +517,24 @@ fn steer(
         if predicting {
             continue;
         }
+        if !moves(id.0) {
+            // The crew keeps to what it pressed in the last tick.
+            if let (Some(control), None) = (last.control(id.0), own.helm) {
+                craft.control = control;
+            }
+            if let Some(mut seats) = seats {
+                for (seat, fires) in last.fires(id.0) {
+                    seats.0[seat].fires = fires;
+                }
+            }
+            continue;
+        }
+        // The turrets of a simple craft turn for all the ticks until the next look.
+        let turns = if simple.has(id.0) { every } else { 1 };
+        let msec = sky.clock.msec.saturating_mul(turns);
         let mut states: Vec<(usize, SeatState)> = (own.gunners.iter())
             .map(|gunning| {
-                let state = craft_turrets::shoot(&sky.clock, &flight, own, gunning);
+                let state = craft_turrets::shoot(msec, &flight, own, gunning);
                 (gunning.seat, state)
             })
             .collect();

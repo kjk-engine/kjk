@@ -21,6 +21,7 @@
 //! - [`Launcher`] says what a missile can be locked on, and
 //!   [`records::GuidanceRecord`] how it follows its target.
 //! - [`SensorRules`] says what the sensors of a craft find.
+//! - [`DetailPolicy`] says which crafts of a large battle are simulated closely.
 //! - [`Supply`] says which parts of a craft have power, and [`PartRules`] has the
 //!   numbers of the rulebook about parts. [`VehicleCatalog::run_parts`] starts and
 //!   ends the effects of parts and makes them hot.
@@ -29,12 +30,14 @@
 //!   set of parts from a record.
 //! - [`EncounterDef`] is a fight between ships that takes the place of a turret fight of
 //!   the game.
+//! - [`skirmish`] works out fights that no player sees.
 //! - [`trial`] drives a vehicle without a level and measures how it handles.
 
 mod by_id;
 mod catalog;
 mod choice;
 mod damage;
+mod detail;
 mod docking;
 mod encounter;
 mod fitting;
@@ -47,6 +50,7 @@ mod pilot;
 mod power;
 pub mod records;
 mod sensors;
+pub mod skirmish;
 mod squad;
 mod trial;
 mod turret;
@@ -58,15 +62,16 @@ pub use catalog::{
 };
 pub use choice::Situation;
 pub use damage::{Blow, MOST_SIDES, Shield};
+pub use detail::{Detail, DetailLook, DetailNumbers, DetailPolicy, NearestFirst};
 pub use docking::{BREACH, DOCK, DockPort, MOST_RAMPS, RAMP, Ramp};
-pub use encounter::EncounterDef;
+pub use encounter::{EncounterDef, check_groups};
 pub use fitting::{LoadoutDef, Misfit, PartNames};
 pub use guidance::{Launcher, along, meeting};
 pub use handling::{
     HandlingModel, HandlingRegistry, HandlingStep, ModelKey, Moving, Surroundings, Touch,
     VehicleEngine, VehicleModels,
 };
-pub use hull::Struck;
+pub use hull::{Ball, Struck};
 pub use mount::{Gait, MountDef, Riding, heading_of};
 pub use path::{OnPath, PathDef};
 pub use pilot::{GunReach, HELMSMAN, PilotModel, PilotRegistry, PilotView, SeenCraft, Steering};

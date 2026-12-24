@@ -367,6 +367,8 @@ pub enum Effect {
     Saves,
     /// The mods the game reads listed in the console's log.
     Mods,
+    /// What the code of each mod costs (`mods costs`), told by the game that runs the world.
+    ModCosts,
     /// The records of vehicles read again from the mods' files, and the game
     /// goes on with them.
     ReloadVehicles,

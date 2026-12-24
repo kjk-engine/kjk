@@ -15,12 +15,13 @@ use sim::probe::{Checks, check};
 use sim::{Command, TickInput, UniverseRecording};
 use sim_core::quat::{DVec3, dot};
 use sim_core::wire::{ByteReader, Writer};
-use sim_core::{InternId, SimId, UniverseId};
-use sim_world::engine::EngineBuilder;
+use sim_core::{CraftPos, InternId, SimId, UniverseId};
+use sim_world::engine::{EngineBuilder, EngineError};
 use space_api::{
     GeneratedGalaxies, HOUR_MS, Skies, SpacePlugins, Stay, Traffic, TrafficEvent, TrafficStep,
     UniverseCatalog, Whereabouts,
 };
+use vehicle_api::VehicleCatalog;
 
 use crate::travel::{PILOT, Trip, level_for};
 use crate::{TICKS_A_SECOND, ahead, checked};
@@ -179,6 +180,72 @@ places = [
 ]
 "#;
 
+/// The factions of the raiders and of everybody else.
+pub(crate) const RAIDERS: u8 = 1;
+pub(crate) const OTHERS: u8 = 5;
+
+/// Raiders who wait at each station, and a patrol against them.
+const WAR: &str = r#"
+[[records]]
+record = "probe.trade:traffic/raiders"
+[records.fields]
+name = "Raiders"
+does = "raid"
+fleets = 10
+count = 2
+ship = "kjk.vehicles:vehicle/courier"
+pilot = "kjk.vehicles:pilot/raider"
+faction = 1
+hold = 30
+stay_s = 1_800
+again_s = 1_800
+places = [
+    "kjk.space:station/halvane_waystation",
+    "probe.trade:station/ammar_ring",
+    "probe.trade:station/orrin_high",
+    "probe.trade:station/orrin_yard",
+    "probe.trade:station/veld_gate",
+]
+
+[[records]]
+record = "probe.trade:traffic/patrol"
+[records.fields]
+name = "Patrol"
+does = "patrol"
+fleets = 5
+count = 2
+ship = "kjk.vehicles:vehicle/courier"
+pilot = "kjk.vehicles:pilot/patrol"
+stay_s = 900
+places = [
+    "kjk.space:station/halvane_waystation",
+    "probe.trade:station/ammar_ring",
+    "probe.trade:station/orrin_high",
+    "probe.trade:station/orrin_yard",
+    "probe.trade:station/veld_gate",
+]
+"#;
+
+/// The records of a galaxy with traders, raiders and patrols.
+fn at_war() -> String {
+    let trader = "hold = 30\npilot = \"kjk.vehicles:pilot/trader\"\n";
+    TRADE.replacen("hold = 30\n", trader, 1) + WAR
+}
+
+/// Raiders attack everybody, and everybody attacks them.
+pub(crate) fn attacks(a: u8, b: u8) -> bool {
+    (a == RAIDERS) != (b == RAIDERS)
+}
+
+fn skies<'a>(vehicles: &'a VehicleCatalog, catalog: &'a Arc<UniverseCatalog>) -> Skies<'a> {
+    Skies {
+        catalog,
+        vehicles,
+        at_war: &attacks,
+        seed: SEED,
+    }
+}
+
 pub(crate) fn id(name: &str) -> InternId {
     InternId::of(name)
 }
@@ -187,6 +254,14 @@ pub(crate) fn id(name: &str) -> InternId {
 pub(crate) fn catalogs(
     text: &str,
 ) -> Result<(vehicle_api::VehicleCatalog, UniverseCatalog), String> {
+    catalogs_with(text, |_| Ok(()))
+}
+
+/// The same with what `add` puts into the engine.
+pub(crate) fn catalogs_with(
+    text: &str,
+    add: impl Fn(&mut EngineBuilder) -> Result<(), EngineError>,
+) -> Result<(vehicle_api::VehicleCatalog, UniverseCatalog), String> {
     let mut records: ContentRecords = vehicle_builtin::records()?;
     records.add(space_builtin::records()?)?;
     let own = parse_record_toml(text, "trade.rec.toml").map_err(|error| error.to_string())?;
@@ -194,6 +269,7 @@ pub(crate) fn catalogs(
     let vehicles = checked(&records)?;
     let mut engine = EngineBuilder::new();
     space_builtin::register(&mut engine).map_err(|error| error.to_string())?;
+    add(&mut engine).map_err(|error| error.to_string())?;
     let plugins = SpacePlugins::of(&engine.build());
     let kept = GeneratedGalaxies::default();
     let universe = space_builtin::catalog(&records, &vehicles, &plugins, &kept)
@@ -202,7 +278,9 @@ pub(crate) fn catalogs(
 }
 
 /// A galaxy whose ships fly, without any cells and players.
+#[derive(Clone)]
 struct Galaxy {
+    vehicles: Arc<VehicleCatalog>,
     catalog: Arc<UniverseCatalog>,
     traffic: Traffic,
     next: u64,
@@ -210,23 +288,27 @@ struct Galaxy {
 }
 
 impl Galaxy {
-    /// A player comes into the star system `system` at the start.
-    fn new(catalog: &Arc<UniverseCatalog>, system: &str) -> Self {
-        let mut all = Self {
-            catalog: Arc::clone(catalog),
+    /// Nobody was anywhere yet.
+    fn unseen(text: &str) -> Result<Self, String> {
+        let (vehicles, catalog) = catalogs(text)?;
+        Ok(Self {
+            vehicles: Arc::new(vehicles),
+            catalog: Arc::new(catalog),
             traffic: Traffic::default(),
             next: 1,
             told: Vec::new(),
-        };
-        all.touch(system, 0);
-        all
+        })
+    }
+
+    /// A player comes into the first star system at the start.
+    fn of(text: &str) -> Result<Self, String> {
+        let mut all = Self::unseen(text)?;
+        all.touch(HALVANE, 0);
+        Ok(all)
     }
 
     fn touch(&mut self, system: &str, now_ms: u64) {
-        let skies = Skies {
-            catalog: &self.catalog,
-            seed: SEED,
-        };
+        let skies = skies(&self.vehicles, &self.catalog);
         let next = &mut self.next;
         self.traffic.touch(skies, id(system), now_ms, &mut || {
             *next += 1;
@@ -235,10 +317,7 @@ impl Galaxy {
     }
 
     fn to(&mut self, to_ms: u64) {
-        let skies = Skies {
-            catalog: &self.catalog,
-            seed: SEED,
-        };
+        let skies = skies(&self.vehicles, &self.catalog);
         self.told.extend(self.traffic.catch_up_to(skies, to_ms));
     }
 
@@ -270,14 +349,10 @@ impl Galaxy {
     }
 }
 
-fn galaxy() -> Result<Galaxy, String> {
-    Ok(Galaxy::new(&Arc::new(catalogs(TRADE)?.1), HALVANE))
-}
-
 /// 200 traders carry goods between five stations in three star systems, and nobody is there
 /// to see it.
 fn trades() -> Result<String, String> {
-    let mut galaxy = galaxy()?;
+    let mut galaxy = Galaxy::of(TRADE)?;
     let (ore, fleets) = (galaxy.whole(ORE), galaxy.traffic.fleets().count());
     let empty = galaxy.stock(PORTS[1], ORE);
     for second in 1..=12 * 3_600_u64 {
@@ -325,12 +400,12 @@ fn trades() -> Result<String, String> {
     )
 }
 
-/// It does not matter how often somebody asks for the traffic.
+/// It does not matter how often somebody asks for the traffic, also when there is war.
 fn any_step() -> Result<String, String> {
-    let catalog = Arc::new(catalogs(TRADE)?.1);
+    let start = Galaxy::of(&at_war())?;
     let end = 50 * 60_000;
     let run = |step: u64| {
-        let mut galaxy = Galaxy::new(&catalog, HALVANE);
+        let mut galaxy = start.clone();
         let mut at = 0;
         while at < end {
             at = (at + step).min(end);
@@ -339,14 +414,17 @@ fn any_step() -> Result<String, String> {
         galaxy
     };
     let (ticks, seconds, whole) = (run(8), run(1_000), run(end));
+    let fights = (whole.told.iter()).filter(|event| matches!(event.what, TrafficStep::Attacked(_)));
+    let fights = fights.count();
     check(
-        ticks.told == seconds.told
+        fights > 0
+            && ticks.told == seconds.told
             && ticks.told == whole.told
             && ticks.traffic == seconds.traffic
             && ticks.traffic == whole.traffic
             && !whole.told.is_empty(),
         format!(
-            "50 minutes in steps of 8 ms, of a second and in one step had {}, {} and {} events, and the same end",
+            "50 minutes in steps of 8 ms, of a second and in one step had {}, {} and {} events with {fights} fights, and the same end",
             ticks.told.len(),
             seconds.told.len(),
             whole.told.len()
@@ -354,27 +432,34 @@ fn any_step() -> Result<String, String> {
     )
 }
 
-/// A game that is loaded goes on in the same way.
+/// A game that is loaded in the middle of a fight goes on in the same way.
 fn loads() -> Result<String, String> {
-    let mut galaxy = galaxy()?;
+    let mut galaxy = Galaxy::of(&at_war())?;
     galaxy.to(40 * 60_000);
+    // A fight that began a while ago and is not over yet.
+    let mut at = 40 * 60_000;
+    let is_on = |galaxy: &Galaxy, at: u64| {
+        (galaxy.traffic.fights())
+            .any(|(_, fight)| fight.began_ms + 20_000 < at && at + 5_000 < fight.until_ms())
+    };
+    while !is_on(&galaxy, at) && at < 80 * 60_000 {
+        at += 1_000;
+        galaxy.to(at);
+    }
+    let fights = galaxy.traffic.fights().count();
     let bytes = galaxy.bytes();
     let read = Traffic::decode(&mut ByteReader::new("traffic", &bytes))
         .map_err(|error| error.to_string())?;
     let is_same = read == galaxy.traffic;
-    let mut other = Galaxy {
-        catalog: Arc::clone(&galaxy.catalog),
-        traffic: read,
-        next: galaxy.next,
-        told: Vec::new(),
-    };
     galaxy.told.clear();
+    let mut other = galaxy.clone();
+    other.traffic = read;
     galaxy.to(90 * 60_000);
     other.to(90 * 60_000);
     check(
-        is_same && galaxy.told == other.told && galaxy.bytes() == other.bytes(),
+        is_same && fights > 0 && galaxy.told == other.told && galaxy.bytes() == other.bytes(),
         format!(
-            "{} bytes hold everything, and {} events after that are the same",
+            "{} bytes hold everything with {fights} fights, and {} events after that are the same",
             bytes.len(),
             other.told.len()
         ),
@@ -387,12 +472,9 @@ fn speed(vel: DVec3) -> f64 {
 
 /// The ships of a trip never jump from one place to another except between the stars.
 fn flies() -> Result<String, String> {
-    let mut galaxy = galaxy()?;
-    let catalog = Arc::clone(&galaxy.catalog);
-    let skies = Skies {
-        catalog: &catalog,
-        seed: SEED,
-    };
+    let mut galaxy = Galaxy::of(TRADE)?;
+    let (vehicles, catalog) = (Arc::clone(&galaxy.vehicles), Arc::clone(&galaxy.catalog));
+    let skies = skies(&vehicles, &catalog);
     galaxy.to(1_000);
     let mut said = String::new();
     let mut whole = 0;
@@ -467,15 +549,15 @@ fn flies() -> Result<String, String> {
 
 /// The game was away for 30 days.
 fn long_gap() -> Result<String, String> {
-    let catalog = Arc::new(catalogs(TRADE)?.1);
+    let new = Galaxy::of(TRADE)?;
     let days = 30 * 24 * HOUR_MS;
-    let mut galaxy = Galaxy::new(&catalog, HALVANE);
+    let mut galaxy = new.clone();
     let ore = galaxy.whole(ORE);
     let start = Instant::now();
     galaxy.to(days);
     let took = start.elapsed().as_secs_f64();
     let ore_after = galaxy.whole(ORE);
-    let mut exact = Galaxy::new(&catalog, HALVANE);
+    let mut exact = new;
     let start = Instant::now();
     let mut at = 0;
     while at < days {
@@ -496,6 +578,138 @@ fn long_gap() -> Result<String, String> {
             "30 days took {took:.2} s with {} events, and {exactly:.2} s with {} events without the long steps. {ore_after} of {ore} units of ore are there. No stock differs by more than {apart:.0} units",
             galaxy.told.len(),
             exact.told.len()
+        ),
+    )
+}
+
+/// What happened in the fights of a galaxy.
+#[derive(Debug, Default)]
+struct War {
+    fights: usize,
+    /// How many of them a patrol took part in.
+    patrols: usize,
+    /// The ships that each work lost: traders, patrols and raiders.
+    lost: [usize; 3],
+    surrendered: usize,
+    dropped: u32,
+    took: u32,
+    helped: usize,
+}
+
+const WORKS: [&str; 3] = [
+    "probe.trade:traffic/traders",
+    "probe.trade:traffic/patrol",
+    "probe.trade:traffic/raiders",
+];
+
+impl War {
+    fn of(galaxy: &Galaxy) -> Self {
+        let mut all = Self::default();
+        let of = |fleet: UniverseId| {
+            let of = galaxy.traffic.fleet(fleet)?.of;
+            WORKS.iter().position(|name| of == id(name))
+        };
+        for event in &galaxy.told {
+            match event.what {
+                TrafficStep::Attacked(other) => {
+                    all.fights += 1;
+                    let is_patrol = |id| of(id) == Some(1);
+                    all.patrols += usize::from(is_patrol(event.fleet) || is_patrol(other));
+                }
+                TrafficStep::Lost(_) => {
+                    if let Some(work) = of(event.fleet) {
+                        all.lost[work] += 1;
+                    }
+                }
+                TrafficStep::Surrendered => all.surrendered += 1,
+                TrafficStep::Dropped { units, .. } => all.dropped += units,
+                TrafficStep::Took { units, .. } => all.took += units,
+                _ => {}
+            }
+        }
+        all
+    }
+}
+
+/// Raiders wait for the traders at the stations, and patrols come to help.
+fn raids() -> Result<String, String> {
+    let mut galaxy = Galaxy::of(&at_war())?;
+    let ore = galaxy.whole(ORE);
+    let mut helped = BTreeSet::new();
+    let mut longest = 0;
+    let start = Instant::now();
+    for second in 1..=12 * 3_600_u64 {
+        galaxy.to(second * 1_000);
+        for (key, fight) in galaxy.traffic.fights() {
+            longest = longest.max(fight.seconds);
+            if fight.helper.is_some() {
+                helped.insert((key, fight.began_ms));
+            }
+        }
+    }
+    let took_ms = start.elapsed().as_secs_f64() * 1_000.0 / (12.0 * 3_600.0);
+    let war = War {
+        helped: helped.len(),
+        ..War::of(&galaxy)
+    };
+    let after = galaxy.whole(ORE);
+    let groups = |name: &str| {
+        let own = (galaxy.traffic.fleets()).filter(|(_, fleet)| fleet.of == id(name));
+        own.count()
+    };
+    let counts = WORKS.map(groups);
+    // What goes down with a ship is gone, and nothing comes from nowhere.
+    let gone = ore - after;
+    let most_gone = f64::from(war.dropped - war.took) + war.lost[0] as f64 * 30.0;
+    check(
+        war.fights >= 20
+            && war.lost[0] > 0
+            && war.lost[2] > 0
+            && war.took > 0
+            && war.took <= war.dropped
+            && war.helped > 0
+            && gone >= -0.001
+            && gone <= most_gone + 0.001
+            && counts == [TRADERS as usize, 5, 10],
+        format!(
+            "in 12 hours there were {} fights, {} of them with a patrol, and the longest one took {longest} s. In {} of them another group came to help. {} traders, {} ships of the patrols and {} raiders were lost, {} of them because they surrendered. {} units were thrown away, and raiders took {} of them. {gone} of {ore} units of ore are gone. A second costs {took_ms:.3} ms",
+            war.fights,
+            war.patrols,
+            war.helped,
+            war.lost[0],
+            war.lost[1],
+            war.lost[2],
+            war.surrendered,
+            war.dropped,
+            war.took,
+        ),
+    )
+}
+
+/// The game was away for 30 days while there was war.
+fn long_war() -> Result<String, String> {
+    let new = Galaxy::of(&at_war())?;
+    let days = 30 * 24 * HOUR_MS;
+    let mut galaxy = new.clone();
+    let start = Instant::now();
+    galaxy.to(days);
+    let took = start.elapsed().as_secs_f64();
+    let mut exact = new;
+    let start = Instant::now();
+    let mut at = 0;
+    while at < days {
+        at += 50 * 60_000;
+        exact.to(at.min(days));
+    }
+    let exactly = start.elapsed().as_secs_f64();
+    let (short, long) = (War::of(&galaxy), War::of(&exact));
+    let sum = |war: &War| war.lost.iter().sum::<usize>() as f64;
+    let share = sum(&short) / sum(&long).max(1.0);
+    check(
+        took < 5.0 && (0.5..=2.0).contains(&share),
+        format!(
+            "30 days took {took:.2} s with {} fights and {:?} lost ships of traders, patrols and raiders. Without the long steps it takes {exactly:.2} s, with {} fights and {:?} lost ships",
+            short.fights, short.lost, long.fights, long.lost
         ),
     )
 }
@@ -579,17 +793,9 @@ places = [{}]
 
 /// What a second costs with 2,000 star systems and 5,000 fleets.
 fn costs() -> Result<String, String> {
-    let catalog = Arc::new(catalogs(&wide(2_000, 5_000))?.1);
-    let mut galaxy = Galaxy {
-        catalog: Arc::clone(&catalog),
-        traffic: Traffic::default(),
-        next: 1,
-        told: Vec::new(),
-    };
-    let skies = Skies {
-        catalog: &catalog,
-        seed: SEED,
-    };
+    let mut galaxy = Galaxy::unseen(&wide(2_000, 5_000))?;
+    let (vehicles, catalog) = (Arc::clone(&galaxy.vehicles), Arc::clone(&galaxy.catalog));
+    let skies = skies(&vehicles, &catalog);
     let next = &mut galaxy.next;
     galaxy.traffic.begin(skies, 0, &mut || {
         *next += 1;
@@ -692,7 +898,7 @@ fn real(trip: &Trip) -> BTreeMap<UniverseId, Vec<SimId>> {
 }
 
 /// Where the craft `id` is in the universe, in metres.
-fn place_of(trip: &mut Trip, id: SimId) -> Result<[f64; 3], String> {
+pub(crate) fn place_of(trip: &mut Trip, id: SimId) -> Result<[f64; 3], String> {
     let universe = &mut trip.drive.universe;
     let cell = universe.entity_cell(id).ok_or("a ship is in no cell")?;
     let frame = universe.frames()[&cell];
@@ -705,7 +911,7 @@ fn place_of(trip: &mut Trip, id: SimId) -> Result<[f64; 3], String> {
     }))
 }
 
-fn away(a: [f64; 3], b: [f64; 3]) -> f64 {
+pub(crate) fn away(a: [f64; 3], b: [f64; 3]) -> f64 {
     speed(std::array::from_fn(|axis| a[axis] - b[axis]))
 }
 
@@ -811,22 +1017,189 @@ fn shot_down() -> Result<String, String> {
     let after_s = until.map_or(0, |until| {
         until.saturating_sub(trip.drive.universe.galaxy_ms())
     });
-    // Nobody is near the wreck any longer.
-    let wreck = place_of(&mut trip, victim)?;
-    trip.goes(Goal::Cruise(None))?;
-    trip.fly(ahead(1.0), 60.0)?;
+    // The wreck drifts on, and the player flies away from it.
     let ship = trip.ship;
-    let left_m = away(wreck, place_of(&mut trip, ship)?);
+    let mut left_m = 0.0;
+    for _ in 0..300 {
+        let wreck = place_of(&mut trip, victim)?;
+        left_m = away(wreck, place_of(&mut trip, ship)?);
+        trip.fly(ahead(1.0), 1.0)?;
+        if trip.drive.universe.entity_cell(victim).is_none() {
+            break;
+        }
+    }
     let is_cleared = trip.drive.universe.entity_cell(victim).is_none();
     check(
         told == [TrafficStep::Lost(0)]
             && is_there
             && is_gone == Some(0)
             && is_cleared
+            && left_m > 11_000.0
             && (1_700_000..=1_800_000).contains(&after_s),
         format!(
             "the group heard {told:?}. The wreck stayed {is_there} and was gone {is_cleared} when the player was {left_m:.0} m away. A new trader comes in {:.0} s",
             after_s as f64 / 1_000.0
+        ),
+    )
+}
+
+/// Two players in a courier near the waystation, while there is war.
+fn near_war(away_m: [f64; 3]) -> Result<Trip, String> {
+    Trip::in_traffic(catalogs(&at_war())?, PORTS[0], away_m)
+}
+
+/// The ship of the players is at `at` at once, in metres from the middle of the station.
+pub(crate) fn put_at(trip: &mut Trip, at: [f64; 3]) -> Result<(), String> {
+    let ship = trip.ship;
+    let universe = &mut trip.drive.universe;
+    let cell = universe.entity_cell(ship).ok_or("the ship is in no cell")?;
+    let frame = universe.frames()[&cell];
+    let from = frame.origin_mm.map(|part| part as f64 / 1_000.0);
+    let way = std::array::from_fn(|axis| at[axis] - from[axis]);
+    let place = CraftPos::from_metres(frame.rot.inverse().turn(way)).ok_or("that is too far")?;
+    let cell = universe.cell_mut(cell).ok_or("the cell does not run")?;
+    cell.sim_mut().change_craft(ship, |craft| {
+        if let Some(body) = &mut craft.body {
+            body.body.pos = place;
+        }
+    });
+    Ok(())
+}
+
+/// Everybody waits until a fight goes on near the station that has not been over for a
+/// while. The answer has its number and its place.
+fn wait_for_fight(trip: &mut Trip) -> Result<(UniverseId, [f64; 3], [UniverseId; 2]), String> {
+    let mut input = TickInput::default();
+    input.insert(PILOT, Command::default());
+    for _ in 0..1_200 * TICKS_A_SECOND {
+        trip.tick(&input)?;
+        let now = trip.drive.universe.galaxy_ms();
+        let found = (trip.drive.universe.traffic().fights()).find(|(_, fight)| {
+            fight.place == id(PORTS[0])
+                && fight.began_ms + 15_000 < now
+                && now + 200_000 < fight.until_ms()
+        });
+        if let Some((key, fight)) = found {
+            let at = fight.at_mm.map(|part| part as f64 / 1_000.0);
+            return Ok((key, at, fight.sides));
+        }
+    }
+    Err("nobody fought near the station for 20 minutes".into())
+}
+
+/// How much is left of the hulls of the crafts `ids`, all together.
+fn hulls(trip: &mut Trip, ids: &[SimId]) -> i32 {
+    let crafts = (ids.iter()).filter_map(|id| trip.drive.universe.craft(*id));
+    (crafts.filter_map(|craft| craft.systems.map(|systems| systems.hull))).sum()
+}
+
+/// A player comes to a fight that began while nobody was there, and leaves it again.
+fn joins_fight() -> Result<String, String> {
+    let away = [60_000.0, 0.0, 0.0];
+    let mut trip = near_war(away)?;
+    let (key, at, sides) = wait_for_fight(&mut trip)?;
+    let ships = |trip: &Trip| {
+        sides.map(|id| {
+            let fleet = trip.drive.universe.traffic().fleet(id);
+            fleet.map_or(0, |fleet| fleet.ships.len())
+        })
+    };
+    let before = ships(&trip);
+    let far = real(&trip).len();
+    put_at(&mut trip, [at[0] + 1_500.0, at[1], at[2] + 1_500.0])?;
+    trip.fly(Command::default(), 2.0)?;
+    let is_over = (trip.drive.universe.traffic().fights()).all(|(id, _)| id != key);
+    let there = real(&trip);
+    let crafts: Vec<SimId> = (sides.iter())
+        .filter_map(|id| there.get(id))
+        .flatten()
+        .copied()
+        .collect();
+    let after = ships(&trip);
+    // They go on with it, and somebody is hit.
+    let start = hulls(&mut trip, &crafts);
+    let mut least = start;
+    let mut seconds = 0;
+    let mut course = String::new();
+    while seconds < 120 {
+        trip.fly(Command::default(), 1.0)?;
+        seconds += 1;
+        least = least.min(hulls(&mut trip, &crafts));
+        let attack = (crafts.iter()).any(|id| {
+            let craft = trip.drive.universe.craft(*id);
+            let target = craft.and_then(|craft| craft.pilot?.target);
+            target.is_some_and(|target| crafts.contains(&target))
+        });
+        if seconds % 5 == 0 {
+            let there = (crafts.iter()).filter(|id| trip.drive.universe.craft(**id).is_some());
+            course += &format!(" {seconds}: {} {}", there.count(), u8::from(attack));
+        }
+        if seconds >= 5 && least < start && attack {
+            break;
+        }
+    }
+    let left = ships(&trip);
+    put_at(&mut trip, away)?;
+    trip.fly(Command::default(), 2.0)?;
+    let still = real(&trip).len();
+    let goes_on = (trip.drive.universe.traffic().fights()).any(|(id, _)| sides.contains(&id));
+    let is_one_gone = left.contains(&0);
+    check(
+        far == 0
+            && is_over
+            && crafts.len() == after[0] + after[1]
+            && !crafts.is_empty()
+            && after[0] <= before[0]
+            && after[1] <= before[1]
+            && least < start
+            && still == 0
+            && (goes_on || is_one_gone),
+        format!(
+            "{before:?} ships fought near the station, and {far} groups were real. When the player came, {} crafts were there for {after:?} ships. In {seconds} s they lost {} hull points, and {left:?} ships were left (crafts and attacks by seconds:{course}). When the player had gone, {still} groups were real, and the fight goes on {goes_on}",
+            crafts.len(),
+            start - least,
+        ),
+    )
+}
+
+/// The same fight is the same after loads, with the cells in the other order, and in a
+/// recording.
+fn repeats_war() -> Result<String, String> {
+    let run = |saves: bool, backwards: bool, records: bool| -> Result<Trip, String> {
+        let mut trip = near_war([3_000.0, 2_000.0, 500.0])?;
+        trip.backwards = backwards;
+        if records {
+            trip.recording = Some(UniverseRecording::start(&mut trip.drive.universe));
+        }
+        for part in 0..6 {
+            if part == 4 {
+                trip.goes(Goal::Cruise(None))?;
+                trip.fly(ahead(1.0), 25.0)?;
+            } else {
+                trip.fly(Command::default(), 25.0)?;
+            }
+            if saves {
+                trip.reload()?;
+            }
+        }
+        Ok(trip)
+    };
+    let mut plain = run(false, false, true)?;
+    let (saved, turned) = (run(true, false, false)?, run(false, true, false)?);
+    let recording = plain.recording.take().ok_or("there is no recording")?;
+    let level = plain.drive.level.clone();
+    let replayed = UniverseRecording::decode(&recording.encode())
+        .map_err(|error| error.to_string())?
+        .replay(|cell| level_for(cell, &level));
+    let why = replayed.as_ref().err().cloned().unwrap_or_default();
+    let fights = plain.drive.universe.traffic().fights().count();
+    check(
+        plain.hash == saved.hash && plain.hash == turned.hash && replayed.is_ok() && fights > 0,
+        format!(
+            "{fights} fights went on at the end. Equal after loads {}, with the cells in the other order {}, in a recording {} {why}",
+            plain.hash == saved.hash,
+            plain.hash == turned.hash,
+            replayed.is_ok()
         ),
     )
 }
@@ -883,6 +1256,17 @@ pub fn near_probes() -> Checks {
     ]
 }
 
+/// The probe group `raids near a player`.
+pub fn war_probes() -> Checks {
+    vec![
+        ("a player comes to a fight and leaves it", joins_fight()),
+        (
+            "a war that is saved, turned round and replayed",
+            repeats_war(),
+        ),
+    ]
+}
+
 /// The probe group `traffic`.
 pub fn probes() -> Checks {
     vec![
@@ -891,6 +1275,8 @@ pub fn probes() -> Checks {
         ("a loaded game has the same traffic", loads()),
         ("the ships of a trip are where they can be", flies()),
         ("a game that was away for 30 days", long_gap()),
+        ("raiders and patrols fight while nobody looks", raids()),
+        ("30 days of war", long_war()),
         ("what 5,000 fleets cost", costs()),
     ]
 }

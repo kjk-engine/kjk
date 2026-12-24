@@ -843,6 +843,52 @@ pub struct Options {
     /// alternating between its real time with pause and the action combat
     /// (`--hybrid`, `hybrid`).
     pub hybrid: bool,
+    /// Folders of mods on top of the clean install (`--mod`), the last one highest. The run's
+    /// folder then also gets `mod_events.txt`, with every event that mods can hear, and
+    /// `facts.json` says what the code of each mod cost.
+    pub mods: Vec<PathBuf>,
+}
+
+/// The clean install of `game` with the mods of `options` on top, or nothing without `--mod`.
+fn profile_of(
+    options: &Options,
+    game: Game,
+) -> Result<Option<kjk_game::profile::LoadedProfile>, String> {
+    if options.mods.is_empty() {
+        return Ok(None);
+    }
+    let names: Vec<String> = (options.mods.iter())
+        .map(|folder| {
+            let name = folder.file_name().unwrap_or(folder.as_os_str());
+            name.to_string_lossy().into_owned()
+        })
+        .collect();
+    let folders: Vec<(&str, &std::path::Path)> = (names.iter())
+        .zip(&options.mods)
+        .map(|(name, folder)| (name.as_str(), folder.as_path()))
+        .collect();
+    let profile = crate::cli_mod::clean_profile(game, "playthrough", &folders);
+    kjk_game::profile::LoadedProfile::from_profile(profile, None).map(Some)
+}
+
+/// What the code of each mod cost in `world`, for `facts.json`.
+fn mod_costs(world: &sim::SimWorld, steps: u64) -> Vec<serde_json::Value> {
+    let costs = world.mod_costs().into_iter().map(|told| {
+        let (cost, events) = (told.cost, told.events);
+        json!({
+            "id": told.mod_id,
+            "calls": cost.calls,
+            "fuel": cost.fuel,
+            "ms": cost.nanos as f64 / 1.0e6,
+            "ms_per_tick": cost.nanos as f64 / 1.0e6 / steps.max(1) as f64,
+            "ns_per_fuel": cost.nanos as f64 / cost.fuel.max(1) as f64,
+            "faults": cost.faults,
+            "events_received": events.received,
+            "events_dropped": events.dropped,
+            "last_fault": events.last_fault,
+        })
+    });
+    costs.collect()
 }
 
 /// The folder of `game`'s checkpoints a run with `options` reads and keeps
@@ -862,7 +908,14 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
             let game = Game::from_key(&options.game).ok_or("use k1 or tsl")?;
             let goals = parse(&options.route)?;
             let (anims, _) = crate::stage::anims(discovery);
-            let installer = Installer::new(discovery, game, Arc::new(anims))?
+            let profile = profile_of(options, game)?;
+            let installer = Installer::open_with_profile(
+                discovery,
+                game,
+                Arc::new(anims),
+                true,
+                profile.as_ref(),
+            )?
                 .with_combat_modes(crate::builtin_combat_modes())
                 .with_stage_plugins(crate::builtin_stage_plugins());
             let kept = kept_base_items(installer.base_resolver()?)?;
@@ -971,7 +1024,12 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                 || (cfg!(all(not(feature = "combat-action"), feature = "combat-rtwp"))
                     && hybrid::mod_index(&world).is_some());
             let mut watch = chaos::Watch::new(options.droids, classic_driver);
+            if !options.mods.is_empty() {
+                world.keep_mod_events(true);
+                watch.events = Some(Vec::new());
+            }
             let mut last = world.snapshot();
+            let first_tick = last.tick;
             let mut coop = options
                 .coop
                 .then(|| {
@@ -4532,6 +4590,7 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                 })
                 .collect();
             let hybrid_facts = watch.hybrid_facts();
+            let events = watch.events.take();
             let mut facts = json!({
                 "verb": "playthrough",
                 "game": options.game,
@@ -4556,6 +4615,13 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
             });
             if let Some(hybrid) = hybrid_facts {
                 facts["hybrid"] = hybrid;
+            }
+            if events.is_some() {
+                let costs = mod_costs(&world, last.tick - first_tick);
+                for cost in &costs {
+                    outln!("  mod: {cost}");
+                }
+                facts["mods"] = costs.into();
             }
             let mut coop_ok = true;
             if let Some(session) = coop.as_mut() {
@@ -4583,10 +4649,10 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                 motion.kept().count()
             ));
             let scenes = story.map(|story| story.finish(&world));
-            Ok((facts, lines, (trace, moves, scenes), (earlier, recorder.finish(&last)), all_met))
+            Ok((facts, lines, (trace, moves, scenes, events), (earlier, recorder.finish(&last)), all_met))
         };
     match go() {
-        Ok((facts, lines, (trace, moves, scenes), (earlier, recording), all_met)) => {
+        Ok((facts, lines, (trace, moves, scenes, events), (earlier, recording), all_met)) => {
             if let Some(folder) = crate::run_files::write_facts(facts) {
                 let mut body = lines.join("\n");
                 body.push('\n');
@@ -4598,6 +4664,7 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                 ]
                 .into_iter()
                 .chain(scenes.map(|text| ("scene_check.json", text.into_bytes())))
+                .chain(events.map(|lines| ("mod_events.txt", lines.concat().into_bytes())))
                 .map(|(name, bytes)| (name.to_string(), bytes))
                 .chain(
                     earlier
@@ -4759,8 +4826,9 @@ fn reply_text(installer: &Installer, world: &sim::SimWorld, dialog: &str, reply:
 }
 
 /// A run's script trace, its moves' report (`motion.txt`) and its story
-/// check (`scene_check.json`, `KJK_SCENE_CHECK`).
-type Logs = (String, String, Option<String>);
+/// check (`scene_check.json`, `KJK_SCENE_CHECK`), and the events that mods can hear
+/// (`mod_events.txt`, `--mod`).
+type Logs = (String, String, Option<String>, Option<Vec<String>>);
 /// The recording's parts cut before the last (`inputs-TICK.kjkr`), and the last.
 type Parts = (Vec<(u64, Vec<u8>)>, sim::Recording);
 
@@ -4805,6 +4873,7 @@ fn step_world(
             story.step(world, &snapshot, rate.msec(*tick));
         }
         watch.after(last, &snapshot);
+        watch.hear(world);
         Ok(snapshot)
     } else {
         let mut input = TickInput::default();
@@ -4849,6 +4918,7 @@ fn step_on(
         story.step(world, &snapshot, rate.msec(*tick));
     }
     watch.after(last, &snapshot);
+    watch.hear(world);
     snapshot
 }
 

@@ -13,6 +13,24 @@ use vfs::Game;
 
 use crate::manifest::ModManifest;
 
+/// The capabilities that the engine itself provides. A mod names those that it uses under
+/// `[requires] interfaces`, as it names the interfaces of other mods.
+pub const ENGINE_INTERFACES: [&str; 2] = [
+    mod_abi::interop::INTEROP_CAPABILITY,
+    mod_abi::interop::STORE_CAPABILITY,
+];
+
+/// The mod that provides each interface of `mods`, the mods of a profile in their load order.
+/// `solve_order` has checked that a second provider overrides the first one, and it is loaded
+/// after it.
+pub fn providers(mods: &[SolvedMod]) -> BTreeMap<String, String> {
+    let provided = mods.iter().flat_map(|solved| {
+        let id = &solved.manifest.id;
+        (solved.manifest.provides.iter()).map(move |of| (of.interface.clone(), id.clone()))
+    });
+    provided.collect()
+}
+
 /// Unsolved mod input to [`solve_order`].
 #[derive(Clone, Debug)]
 pub struct ModEntry {
@@ -94,6 +112,11 @@ pub enum SolveError {
         provider: String,
         overrider: String,
     },
+    /// The mod provides one of `ENGINE_INTERFACES`.
+    EngineInterface {
+        interface: String,
+        mod_id: String,
+    },
     Conflict {
         mod_a: String,
         mod_b: String,
@@ -136,6 +159,10 @@ impl fmt::Display for SolveError {
             } => write!(
                 f,
                 "mod {overrider:?} tries to override interface {interface:?}, but provider {provider:?} did not declare `overridable = true`"
+            ),
+            SolveError::EngineInterface { interface, mod_id } => write!(
+                f,
+                "interface {interface:?} is provided by the engine itself, so mod {mod_id:?} cannot provide it"
             ),
             SolveError::Conflict { mod_a, mod_b } => {
                 write!(f, "mod {mod_a:?} conflicts with active mod {mod_b:?}")
@@ -200,6 +227,12 @@ pub fn solve_order(
     for &idx in &provider_order {
         let m = &entries[idx].manifest;
         for prov in &m.provides {
+            if ENGINE_INTERFACES.contains(&prov.interface.as_str()) {
+                return Err(SolveError::EngineInterface {
+                    interface: prov.interface.clone(),
+                    mod_id: m.id.clone(),
+                });
+            }
             let is_override = m.overrides.iter().any(|ov| ov == &prov.interface);
             if is_override {
                 if let Some(&prev_ov) = override_provider.get(&prov.interface) {
@@ -245,7 +278,8 @@ pub fn solve_order(
     // Pass 2: mod & interface dependency edges (providers ALWAYS load before consumers).
     for (idx, entry) in entries.iter().enumerate() {
         let m = &entry.manifest;
-        for req_iface in &m.requires_interfaces {
+        let of_mods = |iface: &&String| !ENGINE_INTERFACES.contains(&iface.as_str());
+        for req_iface in m.requires_interfaces.iter().filter(of_mods) {
             let Some(&prov_idx) = resolved_provider_idx.get(req_iface.as_str()) else {
                 return Err(SolveError::MissingInterface {
                     mod_id: m.id.clone(),

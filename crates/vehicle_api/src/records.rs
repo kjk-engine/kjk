@@ -31,11 +31,14 @@ pub const FORMATION: &str = "formation";
 /// The kind in the id of the record of a fight between ships.
 pub const ENCOUNTER: &str = "encounter";
 
+/// The kind in the id of the record of how well a ship hits another one.
+pub const DUEL: &str = "duel";
+
 /// The channel of a seat that turns its turrets.
 pub(crate) const TURRET: &str = "turret";
 
 /// The kinds of records that this crate reads, each with its schema.
-pub fn schemas() -> [(&'static str, Shape); 13] {
+pub fn schemas() -> [(&'static str, Shape); 14] {
     [
         (VEHICLE, VehicleRecord::shape()),
         (HANDLING, ModelRecord::shape()),
@@ -50,6 +53,7 @@ pub fn schemas() -> [(&'static str, Shape); 13] {
         (GUNNER, GunnerRecord::shape()),
         (FORMATION, FormationRecord::shape()),
         (ENCOUNTER, EncounterRecord::shape()),
+        (DUEL, DuelRecord::shape()),
     ]
 }
 
@@ -530,26 +534,87 @@ record! {
     }
 }
 
+record! {
+    /// How the shots of a ship hit another one. The points count before the shields and the
+    /// armour.
+    pub struct HitsRecord {
+        /// How many points the shots take away in a second, on average over many attack
+        /// runs and the pauses between them.
+        points: f32,
+        /// How many points a single hit takes away.
+        hit: f32,
+        /// How many points a single attack run takes away. A run has one of these five
+        /// sizes, and each of them is as likely as the others.
+        runs: [f32; 5],
+        /// How many seconds a run of each size takes from its first hit to its last one.
+        lasts: [f32; 5] = [0.0, 0.0, 1.0, 3.0, 6.0],
+    }
+}
+
+record! {
+    /// How well a ship hits another one, for the fights that no player sees. The program
+    /// `matchups` measures it in full fights. Without this record the numbers are estimated.
+    /// Attacks of a kind that the record does not have never hit.
+    pub struct DuelRecord {
+        /// The vehicle that attacks.
+        ship: String,
+        /// The record of its pilot.
+        pilot: String,
+        /// The vehicle that it attacks.
+        target: String,
+        /// When both groups pass each other at the start. Here `points` is for the whole pass
+        /// and not for a second.
+        pass: Option<HitsRecord> = None,
+        /// How many seconds the ship needs from the start of the fight until its first attack
+        /// run after the pass.
+        turn_s: f32 = 30.0,
+        /// How many seconds it takes until two ships meet after one of them has turned on the
+        /// other one.
+        meet_s: f32 = 6.0,
+        /// How many seconds a ship keeps its target in sight on average. After that it looks
+        /// for another one.
+        keeps_s: f32 = 100.0,
+        /// While the target attacks another ship that does not attack it, or nobody.
+        open: Option<HitsRecord> = None,
+        /// While the target and another ship attack each other.
+        busy: Option<HitsRecord> = None,
+        /// When the target has turned on this ship and both meet. Here `points` is for the
+        /// whole meeting and not for a second.
+        held: Option<HitsRecord> = None,
+        /// The same when this ship has turned on a target that attacked it already.
+        late: Option<HitsRecord> = None,
+        /// While both have attacked each other for more than 15 seconds.
+        duel: Option<HitsRecord> = None,
+        /// While the target flees.
+        chase: Option<HitsRecord> = None,
+        /// What the turrets take away from another enemy than the target, while there is
+        /// one.
+        beside: Option<HitsRecord> = None,
+    }
+}
+
 choice! {
     /// Whom the ships of a group help.
     pub enum EncounterSide {
         /// They attack the ship of the players.
         Enemy = "enemy",
-        /// They fly with the ship of the players and hear its orders.
+        /// They fly with the ship of the players and hear its orders. At a point of
+        /// interest they only have the same enemies.
         Ally = "ally",
     }
 }
 
 record! {
-    /// A fight between ships. It takes the place of a turret fight of the game, or it
-    /// waits for ships on a lane between two star systems.
+    /// A fight between ships. It takes the place of a turret fight of the game, it waits
+    /// for ships on a lane between two star systems, or it goes on at a point of interest
+    /// when a player comes there.
     pub struct EncounterRecord {
         /// The modules whose turret fight this fight takes the place of, such as
         /// `m12ab`. The story goes on afterwards as the scripts of the module say. A
-        /// fight on a lane has none.
+        /// fight in open space has none.
         replaces: Vec<String> = Vec::new(),
-        /// The ship of the players. A fight on a lane has none, because it is the ship
-        /// that comes along there.
+        /// The ship of the players. A fight in open space has none, because it is the
+        /// ship that comes along there.
         ship: Option<EncounterShip> = None,
         /// The other ships. Each group has a name of its own.
         groups: BTreeMap<String, EncounterGroup>,
@@ -589,13 +654,29 @@ record! {
         formation: String = "kjk.vehicles:formation/arrowhead".into(),
         /// Where the first ship is when the group comes, in metres forward, to the left
         /// and up from the ship of the players. Allies come at their places in the
-        /// formation behind that ship instead.
+        /// formation behind that ship instead. At a point of interest the place is
+        /// measured from there, along the axes of the star system.
         at_m: [f32; 3] = [2_000.0, 0.0, 0.0],
         /// Where the ships look then, in degrees to the left of where the ship of the
-        /// players looks. With 180 they fly towards it.
+        /// players looks. With 180 they fly towards it. At a point of interest it is to
+        /// the left of the X axis of the star system.
         facing_deg: f32 = 180.0,
-        /// How many seconds after the beginning of the fight the group comes.
+        /// How many seconds after the beginning of the fight the group comes. At a point
+        /// of interest the fight begins when the first player comes there.
         after_s: f32 = 0.0,
+        /// How much of its hull the first ship and the last ship of the group have left,
+        /// from 0 to 1. The ships between them have something in between.
+        hull: [f32; 2] = [1.0, 1.0],
+        /// How many of the ships are out of action already when the group comes. They are
+        /// the last ones of the group, and they float in space.
+        adrift: u8 = 0,
+        /// The faction of the ships: the number of a row in `repute.2da`. Without it
+        /// enemies have the hostile faction 1. Ships whose faction is neutral to the
+        /// players leave them alone. Only a fight in open space can have it.
+        faction: Option<u8> = None,
+        /// The name of the group that these ships attack from the beginning. It has to
+        /// come at the same time, and the two factions have to be enemies.
+        attacks: Option<String> = None,
     }
 }
 

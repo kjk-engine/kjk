@@ -134,6 +134,8 @@ pub(super) struct Flown<'c> {
     /// The order that the craft carries out by itself. `pilot` is its helmsman then.
     pub helm: Option<Helm>,
     pub gunners: Vec<Gunning<'c>>,
+    /// The characters in its seats.
+    pub crew: Vec<SimId>,
     /// The craft that holds it.
     pub holder: Option<SimId>,
     /// That craft holds it by force.
@@ -439,6 +441,7 @@ impl Sky<'_, '_> {
                     helm: helm.copied(),
                     gunners,
                     lock: steering.and_then(|nth| states[nth].lock),
+                    crew: states.iter().filter_map(|seat| seat.occupant).collect(),
                     holder: craft.contact.craft(),
                     by_force: on.is_some_and(|on| matches!(on.slot, AttachSlot::Held(_))),
                     missile_m: (followers.binary_search_by_key(&id.0, |(id, _)| *id).ok())

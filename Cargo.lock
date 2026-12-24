@@ -7521,11 +7521,13 @@ dependencies = [
  "level_data",
  "lz4_flex",
  "miniz_oxide 0.9.1",
+ "mod_abi",
  "record",
  "rules",
  "script_host",
  "script_ncs",
  "sim",
+ "sim_core",
  "store",
  "wasm_host",
 ]

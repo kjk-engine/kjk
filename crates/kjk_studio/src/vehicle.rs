@@ -28,7 +28,7 @@ use wires::Wires;
 
 const VEHICLE: &str = "vehicle";
 /// The kinds of records in the list, in this order.
-const KINDS: [(&str, &str); 12] = [
+const KINDS: [(&str, &str); 13] = [
     (VEHICLE, "Vehicles"),
     ("loadout", "Sets of parts"),
     ("part", "Parts"),
@@ -40,6 +40,7 @@ const KINDS: [(&str, &str); 12] = [
     ("gunner", "Gunners"),
     ("formation", "Formations"),
     ("encounter", "Ship fights"),
+    ("duel", "Fights that nobody sees"),
     ("path", "Paths"),
 ];
 /// The lists of a vehicle's record that are in the plans, each with the heading of its

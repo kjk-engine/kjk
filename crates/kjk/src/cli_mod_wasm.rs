@@ -293,7 +293,12 @@ pub fn build(dir: &Path) -> Result<String, String> {
         }
         let built = cargo_build(&source, &target_dir(&manifest.id, &source))?;
         let bytes = built_bytes(&built)?;
-        let hooks = kjk_game::mod_hooks::checked_module(&manifest.id, &bytes, &section)?;
+        let hooks = kjk_game::mod_hooks::checked_module(
+            &manifest.id,
+            &bytes,
+            &section,
+            &manifest.requires_interfaces,
+        )?;
         let module = write_module(dir, &manifest.id, &section.module, &bytes)?;
         reports.push(format!(
             "built {} ({} bytes, BLAKE3 {}), which exports {}",
@@ -340,7 +345,7 @@ pub fn module_bytes(
     section: &WasmSection,
 ) -> Result<(Vec<u8>, &'static str), String> {
     let module = dir.join(&section.module);
-    if module.is_file() {
+    if module.is_file() || dir.is_file() {
         let bytes = record::read_wasm_module(&manifest.id, dir, section)?;
         return Ok((bytes, "the module file"));
     }
@@ -386,7 +391,12 @@ pub fn checked(
         return Err(kjk_game::mod_hooks::unsupported(id));
     }
     let (bytes, which) = module_bytes(manifest, dir, section)?;
-    let hooks = kjk_game::mod_hooks::checked_module(&manifest.id, &bytes, section)?;
+    let hooks = kjk_game::mod_hooks::checked_module(
+        &manifest.id,
+        &bytes,
+        section,
+        &manifest.requires_interfaces,
+    )?;
     Ok(Some((hooks, which)))
 }
 
@@ -408,6 +418,34 @@ pub fn mods_checked(
         }
     }
     Ok(hooks)
+}
+
+/// The check of the `[scripts]` sections of `mods`. Each script compiles, and it has at least
+/// one of the functions that the game calls, else `warnings` says so. Returns those functions,
+/// each as the mod's ID and the function's name.
+pub fn scripts_checked(
+    mods: &[(&ModManifest, &Path)],
+    warnings: &mut Vec<String>,
+) -> Result<Vec<String>, String> {
+    let mut called = Vec::new();
+    for (manifest, dir) in mods {
+        let Some(script) = session::mod_scripts::ScriptMod::of(manifest, dir, 0)? else {
+            continue;
+        };
+        let functions = session::mod_scripts::checked_script(&script)?;
+        if functions.is_empty() {
+            warnings.push(format!(
+                "{}: the script {} has no function that the game calls",
+                manifest.id, script.section.entry
+            ));
+        }
+        called.extend(
+            functions
+                .iter()
+                .map(|name| format!("{}:{name}", manifest.id)),
+        );
+    }
+    Ok(called)
 }
 
 /// Validates `[view_wasm]` sections across `mods`, checking each module's
@@ -449,7 +487,7 @@ pub fn view_mods_checked(
             }
         }
         let module = dir.join(&section.module);
-        let bytes = if module.is_file() {
+        let bytes = if module.is_file() || dir.is_file() {
             record::read_view_wasm_module(&manifest.id, dir, section)?
         } else {
             let Some(source) = view_source_dir(dir, manifest.wasm.is_some()) else {

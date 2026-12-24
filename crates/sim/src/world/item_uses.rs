@@ -58,7 +58,18 @@ pub(super) fn spend(
             let user = ObjectId(user.0);
             state
                 .casting(catalog, holder(view, &state.party, user), user, *row)
-                .is_some_and(|item| state.spend(catalog, out, item))
+                .is_some_and(|item| {
+                    let template = state.items.get(&item).map(|item| item.template.clone());
+                    let took = state.spend(catalog, out, item);
+                    if let Some(template) = template.filter(|_| took) {
+                        out.told.push(crate::events::Told::new(
+                            sim_core::events::topics::ITEM_USED,
+                            [Some(user.0), Some(user.0)],
+                            &[("item", &template)],
+                        ));
+                    }
+                    took
+                })
         })
         .map(|(user, row)| (user.0, *row))
         .collect()

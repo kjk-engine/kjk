@@ -399,6 +399,8 @@ pub struct State {
     pub time_runs_on: bool,
     /// How the fight between ships in this area goes on (`Level::ship_fight`).
     pub ship_fight: Option<crate::minigame::ShipFight>,
+    /// What mods added to the campaign.
+    pub mods: super::mods::ModCampaign,
 }
 
 /// Universe-global campaign partition of [`State`] (`PR 4.0a`).
@@ -452,6 +454,8 @@ pub struct CampaignScriptState {
     pub seen_templates: BTreeSet<String>,
     pub(crate) seed_seen_datapads: bool,
     pub load_from_save: bool,
+    /// [`State::mods`].
+    pub mods: super::mods::ModCampaign,
 }
 
 /// Per-cell script state partition of [`State`] (`PR 4.0a`).
@@ -647,6 +651,7 @@ impl State {
             current_cell,
             time_runs_on,
             ship_fight,
+            mods,
         } = self;
         let (talk_campaign, talk_cell) = talk.split_campaign_cell();
         (
@@ -694,6 +699,7 @@ impl State {
                 seen_templates,
                 seed_seen_datapads,
                 load_from_save,
+                mods,
             },
             CellScriptState {
                 locals,
@@ -799,6 +805,7 @@ impl State {
             seen_templates,
             seed_seen_datapads,
             load_from_save,
+            mods,
         } = campaign;
         let CellScriptState {
             locals,
@@ -946,6 +953,7 @@ impl State {
             current_cell,
             time_runs_on,
             ship_fight,
+            mods,
         }
     }
 }
@@ -1877,6 +1885,7 @@ impl State {
         if let Some(fight) = &self.ship_fight {
             fight.encode(out);
         }
+        self.mods.encode(out);
     }
 
     /// An item template's facts in play (`inventory::facts_in_play`).
@@ -2293,6 +2302,7 @@ impl State {
             if input.u8()? != 0 {
                 state.ship_fight = Some(crate::minigame::ShipFight::decode(input)?);
             }
+            state.mods = super::mods::ModCampaign::decode(input)?;
         }
         Ok(state)
     }
@@ -3263,6 +3273,12 @@ impl Left {
     }
 }
 
+/// The purse of a player's own character.
+fn own_purse(character: u32) -> sim_core::campaign::PurseId {
+    use sim_core::campaign::{Owner, PurseId};
+    PurseId::credits_of(Owner::Holder(sim_core::SimId(character)))
+}
+
 fn encode_corpses(out: &mut Writer, corpses: &BTreeMap<u32, Corpse>) {
     out.u32(corpses.len() as u32);
     for (id, corpse) in corpses {
@@ -3283,6 +3299,9 @@ impl State {
     pub fn gold_of(&self, holder: u32) -> i32 {
         if holder == crate::inventory::PARTY {
             self.gold
+        } else if self.has_own_purse(holder) {
+            let own = self.mods.money(own_purse(holder));
+            i32::try_from(own).unwrap_or(i32::MAX)
         } else {
             self.purses.get(&holder).copied().unwrap_or(0)
         }
@@ -3291,6 +3310,12 @@ impl State {
     /// `amount` more gold for `holder` (less for a negative one, never
     /// under none); how much it moved.
     pub(crate) fn add_gold(&mut self, holder: u32, amount: i32) -> i32 {
+        if self.has_own_purse(holder) {
+            let was = self.gold_of(holder);
+            let amount = was.saturating_add(amount).max(0) - was;
+            self.mods.add(own_purse(holder), i64::from(amount));
+            return amount;
+        }
         let gold = if holder == crate::inventory::PARTY {
             &mut self.gold
         } else {

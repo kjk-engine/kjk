@@ -191,6 +191,10 @@ impl PilotModel for Fighter {
         numbers[key::AVOID]
     }
 
+    fn aim_error_deg(&self, n: &[f32]) -> f32 {
+        n[key::AIM_ERROR]
+    }
+
     fn has_choice(&self, n: &[f32]) -> bool {
         n[key::FLEE_HULL..key::COUNT]
             .iter()

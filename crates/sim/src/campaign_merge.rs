@@ -29,14 +29,18 @@ use std::sync::Arc;
 
 use bevy_ecs::prelude::World;
 use sim_core::SimId;
+use sim_core::campaign::{MOST_MONEY, PurseId};
 use sim_core::cold_cx::KvSync;
 use sim_core::hooks::{ComponentLifetime, ComponentSync};
+use sim_core::tables::Tables;
 use sim_world::components::ComponentSection;
 use sim_world::kv::KvNamespace;
 use sim_world::mod_state::{DamageTaken, SeatsHeld};
 use sim_world::modes::ActiveSimModes;
 use sim_world::party::PartyState;
-use sim_world::{CampaignIntent, CampaignOverlay, Rules, SharedSections, UniversePartyView};
+use sim_world::{
+    CampaignIntent, CampaignOverlay, ModData, Rules, SharedSections, UniversePartyView,
+};
 use space_api::GeneratedGalaxies;
 
 use crate::campaign::CampaignState;
@@ -47,6 +51,7 @@ use crate::inventory::{Item, Items, PARTY};
 use crate::kv::{DeferredModEvents, ModKvStore};
 use crate::module::Adjustments;
 use crate::script::dialogue::{Talk, TalkCampaign};
+use crate::script::mods::ModCampaign;
 use crate::script::party::{MAX_INFLUENCE, Party, Tutorials};
 use crate::script::{CampaignScriptState, Galaxy, State};
 use crate::snapshot::Progress;
@@ -570,6 +575,36 @@ impl Fold {
         }
     }
 
+    fn mods(&mut self, base: &ModCampaign, cell: &ModCampaign, out: &mut ModCampaign) {
+        fold_fields! { self, ModCampaign, base, cell, out;
+            value: own_purses, approval_ms;
+            map: trades, made;
+            money: money;
+            // Two cells that skip time in the same tick skip it together. The
+            // number of a trade has the number of its cell in it, so the
+            // cells can count for themselves.
+            highest: skipped_ms, next_trade;
+            [by hand:]
+        }
+    }
+
+    fn money(
+        &mut self,
+        base: &BTreeMap<PurseId, i64>,
+        cell: &BTreeMap<PurseId, i64>,
+        out: &mut BTreeMap<PurseId, i64>,
+    ) {
+        self.sums(base, cell, out, &(0..=MOST_MONEY));
+    }
+
+    /// The tables of mods and what their systems are in the middle of.
+    fn mod_data(&mut self, base: &ModData, cell: &ModData, out: &mut ModData) {
+        if self.differs(&base.tables, &cell.tables) {
+            out.tables.merge(&base.tables, &cell.tables);
+        }
+        self.value(&base.systems, &cell.systems, &mut out.systems);
+    }
+
     fn scripts(
         &mut self,
         base: &CampaignScriptState,
@@ -592,6 +627,7 @@ impl Fold {
             galaxy: galaxy;
             talk: talk;
             reputation: reputation;
+            mods: mods;
             // The counters are leased to each cell.
             [by hand: numbers, booleans, strings, places, place_cells, next, next_item, next_effect]
         }
@@ -729,7 +765,9 @@ impl Fold {
         );
         self.value(video_effect, &module.video_effect, &mut out.video_effect);
         self.value(stash, &module.stash, &mut out.stash);
-        self.mod_kv(mod_kv, world.resource::<ModKvStore>(), &mut out.mod_kv);
+        let cell = world.resource::<ModKvStore>();
+        self.mod_kv(mod_kv, cell, &mut out.mod_kv);
+        self.mod_data(mod_kv.data(), cell.data(), out.mod_kv.data_mut());
         let tables = world.resource::<ModComponentTables>();
         for (sync, base, out) in [
             (
@@ -851,6 +889,8 @@ pub(crate) struct Changes {
     /// By lowercase name. Two globals of different types with the same name
     /// count as one.
     globals: BTreeSet<String>,
+    /// The rows of the mods' tables that it changed.
+    rows: Vec<(usize, Vec<u8>)>,
 }
 
 impl Changes {
@@ -858,6 +898,10 @@ impl Changes {
     /// intents.
     pub fn of(base: &CampaignState, world: &mut World) -> Changes {
         let intents = std::mem::take(&mut *world.resource_mut::<CampaignOverlay>()).intents;
+        let rows = Tables::changed_rows(
+            &base.mod_kv.data().tables,
+            &world.resource::<ModKvStore>().data().tables,
+        );
         let (base, cell) = (&base.scripts, &world.resource::<Scripts>().state);
         let mut globals: BTreeSet<_> = (intents.iter())
             .filter_map(|intent| intended_global(base, intent))
@@ -869,6 +913,7 @@ impl Changes {
         Changes {
             items: changed_items(&base.items, &cell.items).collect(),
             globals,
+            rows,
             intents,
         }
     }
@@ -880,6 +925,7 @@ pub(crate) struct Taken {
     /// True while every cell that changed the item only added to its stack.
     items: BTreeMap<u32, bool>,
     globals: BTreeSet<String>,
+    rows: BTreeSet<(usize, Vec<u8>)>,
 }
 
 impl Taken {
@@ -889,6 +935,7 @@ impl Taken {
             *self.items.entry(*id).or_insert(true) &= added;
         }
         self.globals.extend(changes.globals.iter().cloned());
+        self.rows.extend(changes.rows.iter().cloned());
     }
 
     /// Whether `cell`, which did `changes`, took what the cells before it
@@ -930,7 +977,16 @@ impl Taken {
             let others = self.items.get(id);
             others.is_some_and(|only_added| !(*added && *only_added))
         };
+        // The money in the mods' purses.
+        let (was, is, left) = (&base.mods.money, &cell.mods.money, &now.mods.money);
+        let of = |purses: &BTreeMap<_, _>, purse| purses.get(purse).copied().unwrap_or(0);
+        let overdrawn_purse = |purse| {
+            let (was, is, left) = (of(was, purse), of(is, purse), of(left, purse));
+            is < was && overdrawn((left < was, left + is - was))
+        };
         amounts.into_iter().any(overdrawn)
+            || (was != is && was.keys().any(overdrawn_purse))
+            || changes.rows.iter().any(|row| self.rows.contains(row))
             || changes.items.iter().any(taken_twice)
             || !changes.globals.is_disjoint(&self.globals)
     }
@@ -1085,8 +1141,10 @@ pub(crate) fn publish(campaign: &CampaignState, world: &mut World) {
             let held = scripts.party_items();
             (&held - told, told - &held)
         });
-        let same_goods =
-            same_items && here.gold == now.gold && here.cost_multipliers == now.cost_multipliers;
+        let same_goods = same_items
+            && here.gold == now.gold
+            && here.mods.money == now.mods.money
+            && here.cost_multipliers == now.cost_multipliers;
         (untold, same_goods)
     };
     campaign.apply_to_world(world);

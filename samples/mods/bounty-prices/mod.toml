@@ -1,0 +1,43 @@
+[mod]
+id = "bounty-prices"
+name = "Bounty Prices (WASM Service Sample)"
+version = "0.1.0"
+schema_version = 1
+redistributable = true
+game = "tsl"
+tier = 1
+engine_api = "0.2"
+authors = ["kjk-engine"]
+description = "Tells other mods what a bounty is worth. Every claimed bounty lowers the price of the next one by 5 percent, down to half. The price rises again by 5 percent each time the player enters another area."
+
+# Other mods ask for a price with `service_call("kjk.bounty_prices@1", "price", "650")`.
+[[provides]]
+interface = "kjk.bounty_prices@1"
+
+# The parts of the engine that the module uses. kjk refuses the mod when it does not have
+# them, and refuses the module when it uses a part that is not named here.
+[requires]
+interfaces = ["kjk.store@1"]
+
+[capabilities]
+wasm = true
+kv = true
+
+[kv]
+max_bytes = 256
+max_keys = 4
+
+# The events that `kjk_on_event` hears. The Bounty Board sends the first one, and the engine
+# sends the second one.
+[events.subscribe]
+"bounty.claimed" = {}
+"module.entered" = {}
+
+# The functions of the module, built from the Rust crate in `wasm/` with
+# `kjk mod build samples/mods/bounty-prices`.
+[wasm]
+module = "bounty_prices.wasm"
+
+[wasm.hooks]
+kjk_on_event = 0
+kjk_service_call = 0

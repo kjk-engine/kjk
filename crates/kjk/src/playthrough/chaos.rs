@@ -104,6 +104,8 @@ pub(super) struct Watch {
     /// button's wait set anew).
     flew: u64,
     fired: u64,
+    /// Every event that mods can hear, a line each, when somebody wants them (`--mod`).
+    pub(super) events: Option<Vec<String>>,
 }
 
 impl Watch {
@@ -115,6 +117,23 @@ impl Watch {
             module: None,
             flew: 0,
             fired: 0,
+            events: None,
+        }
+    }
+
+    /// Keeps the events of the last step. A line has the tick, the topic, the numbers of the
+    /// two actors, and the facts.
+    pub(super) fn hear(&mut self, world: &mut sim::SimWorld) {
+        let Some(events) = &mut self.events else {
+            return;
+        };
+        for event in world.take_mod_events() {
+            let actors = event.actors.map(|id| id.map_or("-".into(), |id| id.0.to_string()));
+            let facts = String::from_utf8_lossy(&event.payload).replace('\n', ", ");
+            events.push(format!(
+                "{} {} {} {} {facts}\n",
+                event.tick, event.topic, actors[0], actors[1]
+            ));
         }
     }
 

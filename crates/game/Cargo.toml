@@ -135,6 +135,10 @@ windows = { version = "0.62", default-features = false, features = [
 # for the players' build. Without it the game refuses a profile with a WASM
 # mod (`mod_hooks::unsupported`).
 wasm-mods = ["session/wasm-mods", "dep:wasm_host"]
+# The scripts of mods (`session/script-mods`, `script_host`, docs/MODS.md). It
+# is turned on wherever `wasm-mods` is. Without it the game refuses a profile
+# with a mod that has a script.
+script-mods = ["session/script-mods"]
 # Hosting and joining through Steam as well as by address (`net/steam`).
 steam = ["net/steam"]
 # Hosting and joining by short room code (`net/relay`).

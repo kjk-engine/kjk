@@ -26,6 +26,7 @@ use sim_world::craft_history::CraftHistory;
 use sim_world::{Clock, History, Hit, Hits, Id, NextId};
 use vehicle_api::{Blow, ShotDef, VehicleDef};
 
+use super::craft_detail::SimpleCrafts;
 use super::craft_missiles::{self, Flying, launched};
 use super::craft_range::{self, ActorParts, Crafts, Holders, Range, Struck, Way};
 use super::craft_systems;
@@ -45,6 +46,7 @@ pub(super) struct Met<'w, 's> {
     craft_hits: ResMut<'w, CraftHits>,
     objects: Query<'w, 's, &'static Object>,
     crafts: Crafts<'w, 's>,
+    simple: Res<'w, SimpleCrafts>,
     actors: Query<'w, 's, ActorParts>,
     missiles: Flying<'w, 's>,
     commands: Commands<'w, 's>,
@@ -70,6 +72,7 @@ pub(super) struct Guns<'w, 's> {
     inputs: Res<'w, Inputs>,
     scripts: Res<'w, Scripts>,
     past: Res<'w, CraftHistory>,
+    simple: Res<'w, SimpleCrafts>,
     crafts: Query<
         'w,
         's,
@@ -170,6 +173,7 @@ fn fire(
         inputs,
         scripts,
         past,
+        simple,
         mut crafts,
         people,
     } = guns;
@@ -217,6 +221,10 @@ fn fire(
         let held = triggers_held(vehicle, seats, is_ours);
         let supply = catalog.supply(systems, &part_rules);
         let slower = craft_systems::slower_guns(&supply, &part_rules);
+        let volley = match simple.has(id.0) {
+            true => u8::try_from(rulebook.0.vehicles.detail.volley).unwrap_or(1),
+            false => 1,
+        };
         for nth in 0..systems.parts.len() {
             let part = systems.parts[nth];
             let Some(gun) = catalog.gun(part.part) else {
@@ -256,6 +264,7 @@ fn fire(
                     Some(_) => 0,
                     None => lag_ms(trigger.gunner),
                 };
+                let count = if guidance.is_some() { 1 } else { volley };
                 let body = match steering == Some(trigger.seat) {
                     true => craft.body,
                     false => (past.craft(id.0, clock.time_ms - u64::from(lag_ms)))
@@ -275,6 +284,7 @@ fn fire(
                         vel: mad(body.velocity_at(at), speed, along),
                         start_ms: clock.time_ms,
                         lag_ms,
+                        count,
                     };
                     match guidance {
                         // A client leaves the missiles to the host.
@@ -288,7 +298,8 @@ fn fire(
                     }
                 }
                 let worn = worn(part.integrity, rules.worn_at, rules.worn_delay);
-                let interval = (f32::from(gun.interval_ms) * worn * slower) as u16;
+                let interval = f32::from(gun.interval_ms) * worn * slower;
+                let interval = (interval * f32::from(count)) as u16;
                 wait_ms = interval.saturating_sub(spare).max(1);
             }
             if wait_ms != part.wait_ms {
@@ -351,6 +362,7 @@ fn fly(
         mut craft_hits,
         objects,
         crafts,
+        simple,
         actors,
         missiles,
         mut commands,
@@ -358,7 +370,7 @@ fn fly(
     let catalog = &**level.0.vehicles();
     let holders = Holders::of(&crafts);
     let sides = craft_range::sides(level.0.friendly_fire(), &actors);
-    let range = Range::now(catalog, (&crafts, &actors), &holders, clock.msec);
+    let range = Range::now((catalog, &simple), (&crafts, &actors), &holders, clock.msec);
     let depth = rulebook.0.vehicles.guns.part_depth_m;
     let states = door_states(&level.0, &objects);
     let now = clock.time_ms;
@@ -413,7 +425,7 @@ fn fly(
         let damage_type = catalog.damage_type(kind);
         let share = damage_type.map_or(1_000, |kind| kind.crew_thousandths);
         let source = Source::Script {
-            damage: part_of(kind.record.damage, share),
+            damage: part_of(kind.record.damage, share).saturating_mul(u16::from(shot.count)),
             damage_type: damage_type.and_then(|kind| kind.row),
             cast: false,
             shot: None,
@@ -475,10 +487,12 @@ pub(super) fn vehicle_hits(
         let Some((_, body, mut systems)) = crafts.iter_mut().find(|(id, ..)| id.0 == craft) else {
             continue;
         };
-        let (Some(vehicle), Some(shot)) = (catalog.vehicle(body.class), catalog.shot(shot.kind))
+        let (Some(vehicle), Some(kind)) = (catalog.vehicle(body.class), catalog.shot(shot.kind))
         else {
             continue;
         };
-        catalog.strike(vehicle, &mut systems, shot, &Blow { at, part }, &rules);
+        for _ in 0..shot.count {
+            catalog.strike(vehicle, &mut systems, kind, &Blow { at, part }, &rules);
+        }
     }
 }

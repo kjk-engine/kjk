@@ -21,8 +21,8 @@ use sim_core::{InternId, Medium, PartInstanceId};
 use sim_world::craft::RigidState;
 use toml_edit::{Array, DocumentMut, InlineTable, Item, Table, Value};
 use vehicle_api::records::{
-    DAMAGE_TYPE, ENCOUNTER, FORMATION, GUIDANCE, GUNNER, HANDLING, LOADOUT, PART, PATH, PILOT,
-    SHOT, VEHICLE, schemas,
+    DAMAGE_TYPE, DUEL, ENCOUNTER, FORMATION, GUIDANCE, GUNNER, HANDLING, LOADOUT, PART, PATH,
+    PILOT, SHOT, VEHICLE, schemas,
 };
 use vehicle_api::{PartRules, VehicleCatalog, VehicleModels};
 use vfs::Game;
@@ -689,6 +689,13 @@ impl ContentMod {
                 self.seats_of(ship.unwrap_or_default())
             }
             (ENCOUNTER, ["groups", _, "pilot"]) => ids(PILOT),
+            (ENCOUNTER, ["groups", own, "attacks"]) => {
+                let groups = self.get(entry, "groups").and_then(Json::as_object);
+                let names = groups.into_iter().flat_map(|groups| groups.keys());
+                names.filter(|name| name != own).cloned().collect()
+            }
+            (DUEL, ["ship" | "target"]) => ids(VEHICLE),
+            (DUEL, ["pilot"]) => ids(PILOT),
             (ENCOUNTER, ["groups", _, "formation"]) => ids(FORMATION),
             (LOADOUT, ["vehicle"]) => ids(VEHICLE),
             (LOADOUT, ["parts", hardpoint]) => {

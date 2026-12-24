@@ -155,6 +155,7 @@ pub mod leader_view;
 pub mod level_data;
 pub mod lifecycle;
 pub mod lifecycle_view;
+mod mod_costs;
 #[cfg(feature = "probes")]
 pub use lifecycle_view::scene_hold_probes;
 pub mod light_mode;

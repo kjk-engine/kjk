@@ -4,7 +4,9 @@
 //! types without depending on `sim`. The crate depends only on `mod_abi`.
 //! `docs/SIM.md` (section "The core crate") says what belongs here.
 
+pub mod campaign;
 pub mod cold_cx;
+pub mod costs;
 mod craft_pos;
 pub mod events;
 mod hash;
@@ -18,6 +20,8 @@ pub mod quat;
 pub mod rng;
 mod row;
 pub mod sim_v7;
+pub mod systems;
+pub mod tables;
 pub mod universe;
 pub mod wire;
 

@@ -55,6 +55,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use bevy_ecs::prelude::*;
 use script_ncs::vm::ObjectId;
+use sim_core::events::topics;
 
 use super::{
     Avatar, Away, Benched, Clock, Fighting, Id, Level, Object, Placed, Player, PlayerSheet,
@@ -250,6 +251,8 @@ pub(crate) struct Scripts {
     /// (`apply`), the area's sound as they left it and the fade they set.
     pub changes: Vec<Change>,
     pub notices: Vec<(Option<ObjectId>, crate::notice::Notice)>,
+    /// What the engine tells the mods, until the stage of the mods' events in the same tick.
+    pub told: Vec<crate::events::Told>,
     pub area_sound: Option<crate::snapshot::AreaSound>,
     pub fade: Option<crate::snapshot::Fade>,
     pub world_fade_in: Option<crate::snapshot::WorldFadeIn>,
@@ -633,6 +636,7 @@ pub(super) fn scripts(
         modes,
         party_view,
         mut campaign_overlay,
+        mod_kv,
     ): (
         Res<super::Module>,
         ResMut<super::CheatState>,
@@ -643,6 +647,7 @@ pub(super) fn scripts(
         Res<super::modes::ActiveSimModes>,
         Option<Res<sim_world::UniversePartyView>>,
         Option<ResMut<sim_world::CampaignOverlay>>,
+        Res<crate::kv::ModKvStore>,
     ),
     mut next_id: ResMut<super::NextId>,
     mut streams: ResMut<Streams>,
@@ -703,6 +708,7 @@ pub(super) fn scripts(
         return;
     };
     let scripts = &mut *scripts;
+    let talked = scripts.report.talk.len();
     let now = clock.time_ms;
     // The things in id order, so that the lists made from them need no
     // sorting afterwards. The sort is stable: ties, were there any, keep
@@ -1318,7 +1324,16 @@ pub(super) fn scripts(
         .map(|pv| pv.local_cell)
         .or_else(|| area.place.as_ref().map(|p| p.cell))
         .unwrap_or(crate::CellId::ROOT);
+    let asked_at = sim_core::cold_cx::Moment {
+        now_ms: now,
+        tick: clock.tick,
+        cell: cell_id,
+    };
+    let asks = |script: &str, owner: ObjectId| {
+        crate::hooks::condition(&hooks, script, SimId(owner.0), &mod_kv, asked_at)
+    };
     let view = View {
+        asks: &asks,
         things: &list,
         party: &party,
         seats: &seat_bodies,
@@ -1957,6 +1972,12 @@ pub(super) fn scripts(
             raise(&view, state, id, Hook::Death, None);
         }
         if !was.dead && dead {
+            let tag = view.thing(id).map_or("", Thing::tag);
+            out.told.push(crate::events::Told::new(
+                topics::CHARACTER_DIED,
+                [Some(id.0), by],
+                &[("tag", tag)],
+            ));
             let xp = kill_xp(&view, library, state, id, book);
             state.reward(xp, &mut scripts.notices);
             script::xp::tell_pc_level(library, &view, state);
@@ -2159,6 +2180,20 @@ pub(super) fn scripts(
             entry: Some(new.tag.clone()),
         });
     }
+    // The mods hear what happened, and which quests moved on.
+    let quests = scripts.report.talk.iter().skip(talked);
+    let quests: Vec<crate::events::Told> = quests
+        .filter_map(|line| match line {
+            script::dialogue::Line::Journal { quest, entry, .. } => Some(crate::events::Told::new(
+                topics::QUEST_STAGE,
+                [None, None],
+                &[("quest", quest), ("stage", &entry.to_string())],
+            )),
+            _ => None,
+        })
+        .collect();
+    scripts.told.extend(out.told);
+    scripts.told.extend(quests);
     // The ids the made objects took are taken (scripts', and mines the
     // engine laid); their spawn scripts run once they stand in the world.
     *next_id = out.ids;
@@ -2720,6 +2755,11 @@ fn triggers(
                     );
                 }
                 if facts.exit().is_none() {
+                    out.told.push(crate::events::Told::new(
+                        topics::TRIGGER_ENTERED,
+                        [Some(*id), Some(trigger.id.0)],
+                        &[("tag", trigger.tag())],
+                    ));
                     raise(view, state, trigger.id, Hook::Enter, Some(ObjectId(*id)));
                 }
             }
@@ -2961,6 +3001,11 @@ impl SimWorld {
                     state.pending.push_back(pending);
                 }
             };
+            carried.told.push(crate::events::Told::new(
+                topics::MODULE_ENTERED,
+                [None, None],
+                &[("module", &module.name)],
+            ));
             queue(Hook::ModuleLoad, MODULE, None);
             for (_, player) in &players {
                 queue(Hook::Enter, MODULE, Some(*player));

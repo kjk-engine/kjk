@@ -54,6 +54,8 @@ pub struct Install {
     loaded: Option<crate::profile::LoadedProfile>,
     /// The profile's WASM mods, in load order (`mod_hooks::wasm_mods`).
     wasm_mods: Vec<crate::mod_hooks::WasmMod>,
+    /// The scripts, the events and the services of the profile's mods.
+    interop: session::mod_scripts::Interop,
     /// Merged Studio level data (`areas/`, `lighting/`, `bakes/`) built once
     /// from the profile's layers through `ModSource` (plan section 5.6).
     level_data: Arc<crate::level_data::LevelData>,
@@ -350,6 +352,7 @@ fn opened(
         power_shapes,
         saber_styles,
         wasm_mods,
+        interop,
         level_data,
         client_only_mods,
         loaded,
@@ -429,6 +432,12 @@ fn opened(
             }
             let wasm_mods =
                 crate::mod_hooks::wasm_mods_with_indices(solved_mods, &refined.sim_mod_indices)?;
+            let interop = session::mod_scripts::Interop::of(
+                solved_mods,
+                &refined.sim_mod_indices,
+                &refined.components,
+            )?;
+            let interop_digest = interop.digest(&with_modules(&wasm_mods));
             let (record_db, pre_base) = materialize_profile_records(
                 found.game,
                 &index,
@@ -464,6 +473,7 @@ fn opened(
                 || has_powers
                 || has_styles
                 || has_wasm
+                || interop_digest.is_some()
                 || has_sim_mods
                 || settings_digest.is_some()
                 || has_mod_rules
@@ -495,6 +505,10 @@ fn opened(
                 if has_wasm {
                     hasher.update(b"wasm_meta\n");
                     hasher.update(&crate::mod_hooks::wasm_meta_digest(&wasm_mods));
+                }
+                if let Some(digest) = interop_digest {
+                    hasher.update(b"interop\n");
+                    hasher.update(&digest);
                 }
                 if let Some(rec_digest) = rec_sim_digest {
                     hasher.update(b"record_db\n");
@@ -552,6 +566,7 @@ fn opened(
                 shapes,
                 styles,
                 wasm_mods,
+                interop,
                 level_data,
                 client_only_mods,
                 Some(refined),
@@ -568,6 +583,7 @@ fn opened(
             Vec::new(),
             Vec::new(),
             Vec::new(),
+            session::mod_scripts::Interop::default(),
             Arc::new(crate::level_data::LevelData::default()),
             Vec::new(),
             None,
@@ -601,6 +617,7 @@ fn opened(
         saber_styles: saber_styles.into(),
         loaded,
         wasm_mods,
+        interop,
         level_data,
         mods: OnceLock::new(),
         purity,
@@ -610,6 +627,11 @@ fn opened(
     });
     *opening = Some(install.clone());
     Ok(install)
+}
+
+/// The `sim_mod_index` of each mod that has a WASM module.
+fn with_modules(mods: &[crate::mod_hooks::WasmMod]) -> Vec<u32> {
+    mods.iter().map(|wasm| wasm.load_index).collect()
 }
 
 static ENGINE: OnceLock<sim::Engine> = OnceLock::new();
@@ -1387,6 +1409,7 @@ impl Install {
         let has_powers = !self.power_shapes.is_empty();
         let has_styles = !self.saber_styles.is_empty();
         let has_wasm = !self.wasm_mods.is_empty();
+        let interop_digest = self.interop.digest(&with_modules(&self.wasm_mods));
         let has_inputs = self
             .loaded
             .as_ref()
@@ -1406,6 +1429,7 @@ impl Install {
             && !has_powers
             && !has_styles
             && !has_wasm
+            && interop_digest.is_none()
             && !has_inputs
             && !has_components
             && !has_rules
@@ -1452,6 +1476,10 @@ impl Install {
         if has_wasm {
             hasher.update(b"wasm_meta\n");
             hasher.update(&crate::mod_hooks::wasm_meta_digest(&self.wasm_mods));
+        }
+        if let Some(digest) = interop_digest {
+            hasher.update(b"interop\n");
+            hasher.update(&digest);
         }
         if let Some(rec_digest) = rec_digest {
             hasher.update(b"record_db\n");
@@ -1503,7 +1531,8 @@ impl Install {
                     &loaded.mirrors,
                 )?
                 .with_state_metadata(loaded.kv_specs.clone(), loaded.mod_records.clone())
-                .with_mod_settings(loaded.mod_settings.clone());
+                .with_mod_settings(loaded.mod_settings.clone())
+                .with_interop(self.interop.clone())?;
                 Some(Arc::new(mods) as Arc<dyn sim::hooks::ModHooks>)
             }
             _ => None,
@@ -1672,6 +1701,7 @@ impl Install {
             saber_styles: self.saber_styles.clone(),
             loaded: self.loaded.clone(),
             wasm_mods: self.wasm_mods.clone(),
+            interop: self.interop.clone(),
             level_data: Arc::clone(&self.level_data),
             mods: OnceLock::new(),
             purity: self.purity.clone(),

@@ -320,6 +320,10 @@ pub struct ReloadRequest(pub Option<String>);
 #[derive(Resource, Default)]
 pub struct VehicleReload(pub bool);
 
+/// The console asked what the code of each mod costs (`tell_mod_costs`).
+#[derive(Resource, Default)]
+pub struct ModCostsAsked(pub bool);
+
 /// The rule book the session plays by: the host's world's, or a joined
 /// client's (`Client::rules`). The view reads it where it must agree with
 /// the simulation (an injection's impact, `items::lands_at_with_rules`).
@@ -1164,6 +1168,8 @@ struct Authority {
     step_policy: StepPolicy,
     pacing: Pacing,
     metrics: StepMetrics,
+    /// What the code of the mods cost at the last looks.
+    mod_costs: crate::mod_costs::Watch,
     lifecycle: Option<Lifecycle>,
     job: Option<Job>,
     preload: crate::preload::PreloadController,
@@ -1421,6 +1427,7 @@ impl Plugin for SimHostPlugin {
             .init_resource::<crate::preload::PreloadIntent>()
             .init_resource::<ReloadRequest>()
             .init_resource::<VehicleReload>()
+            .init_resource::<ModCostsAsked>()
             .init_resource::<crate::save_view::SaveRequest>()
             .init_resource::<crate::save_view::SaveOutcome>()
             .init_resource::<crate::save_view::Autosaved>()
@@ -1447,6 +1454,7 @@ impl Plugin for SimHostPlugin {
                             advance,
                             save_world,
                             reload_vehicles,
+                            tell_mod_costs,
                             autosave,
                             script_music,
                         )
@@ -1770,6 +1778,7 @@ pub fn install(app: &mut World, setup: SimSetup) -> Result<(), String> {
             step_policy,
             pacing: Pacing::default(),
             metrics: StepMetrics::default(),
+            mod_costs: crate::mod_costs::Watch::default(),
             lifecycle,
             job: None,
             preload: crate::preload::PreloadController::new(),
@@ -2551,6 +2560,13 @@ impl Authority {
         }
     }
 
+    /// What the code of the mods has used up to now.
+    fn look_at_mods(&mut self) -> crate::mod_costs::Look {
+        self.settle();
+        let traffic = self.solo.mod_traffic();
+        crate::mod_costs::Look::new(self.last.tick, self.world.mod_costs(), &traffic)
+    }
+
     fn script_runs(&mut self) -> std::collections::BTreeMap<String, usize> {
         self.settle();
         self.world.script_report().runs.clone()
@@ -3159,6 +3175,7 @@ fn probe_host_clock_offset(
         .init_resource::<MenuHush>()
         .init_resource::<ReloadRequest>()
         .init_resource::<VehicleReload>()
+        .init_resource::<ModCostsAsked>()
         .init_resource::<CameraAim>()
         .init_resource::<crate::preload::PreloadIntent>()
         .init_resource::<States>()
@@ -3514,6 +3531,37 @@ fn reload_vehicles(
         for line in text.lines() {
             log.push(line.to_string(), wrong);
         }
+    }
+}
+
+/// Shows what the code of each mod costs when the console asked for it. Now and then it looks
+/// by itself, so that the log names a mod that lost events or whose code failed.
+fn tell_mod_costs(
+    mut authority: ResMut<Authority>,
+    mut asked: ResMut<ModCostsAsked>,
+    log: Option<ResMut<crate::console_view::ConsoleLog>>,
+    time: Res<Time<Real>>,
+    mut next: Local<f64>,
+) {
+    if std::mem::take(&mut asked.0) {
+        let now = authority.look_at_mods();
+        let costs = authority.mod_costs.costs(&now, authority.setup.rate.hz());
+        let mut log = log;
+        for text in crate::mod_costs::told(&costs) {
+            info!(target: "console", "{text}");
+            if let Some(log) = &mut log {
+                log.push(text, false);
+            }
+        }
+    }
+    let now_s = time.elapsed_secs_f64();
+    if now_s < *next || authority.world.level().mods().is_none() {
+        return;
+    }
+    *next = now_s + crate::mod_costs::LOOKS_S;
+    let now = authority.look_at_mods();
+    for text in authority.mod_costs.look(now) {
+        warn!(target: "mods", "{text}");
     }
 }
 
@@ -5012,6 +5060,13 @@ fn advance(
         }),
     );
     facts.0.insert("net".into(), authority.solo.facts());
+    let mods = authority.look_at_mods();
+    let costs = authority.mod_costs.costs(&mods, authority.setup.rate.hz());
+    if !costs.is_empty() {
+        facts
+            .0
+            .insert("mods".into(), crate::mod_costs::facts(&costs));
+    }
 
     let first = authority
         .lifecycle

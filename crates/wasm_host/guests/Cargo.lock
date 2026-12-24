@@ -27,6 +27,14 @@ name = "mod_abi"
 version = "0.0.0"
 
 [[package]]
+name = "relay"
+version = "0.0.0"
+dependencies = [
+ "kit",
+ "mod_abi",
+]
+
+[[package]]
 name = "spin"
 version = "0.0.0"
 dependencies = [

@@ -15,17 +15,24 @@
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
+use mod_abi::interop::{EVENT_FUEL, put_event, put_upgrade};
 use mod_abi::wasm::{
-    COMP_FLAG_REMOVE, ComponentRowHeader, ComponentStep, IO_BYTES, MOST_STATUS_ENTRIES,
-    NOTICE_SEAT_BROADCAST, NOTICE_TRAILER_MAGIC, NOTICE_TRAILER_RESERVE, StatusStep, align4,
-    component_deltas_offset, most_component_rows, output_offset, parse_notice_trailer,
+    COMP_FLAG_REMOVE, ComponentRowHeader, ComponentStep, EventCtx, IO_BYTES, MOST_STATUS_ENTRIES,
+    NOTICE_SEAT_BROADCAST, NOTICE_TRAILER_MAGIC, NOTICE_TRAILER_RESERVE, SaveUpgradeCtx,
+    StatusStep, align4, component_deltas_offset, most_component_rows, output_offset,
+    parse_notice_trailer,
 };
 use mod_abi::{
     ActionCtx, AiView, COMP_WRITE_REMOVE, COMP_WRITE_SET, CastCtx, CombatStepCtx, CompHeader,
     CompWriteHeader, DamageCtx, DamageMod, EffectCmds, LastingView, MAX_MOD_ACTION_PAYLOAD,
-    ModeChangeCtx, MotionCtx, MotionOut, MoveActor, MoveMod, StatDelta, StatusEntry, TacticBids,
+    ModeChangeCtx, MotionCtx, MotionOut, MoveActor, MoveMod, NO_ID, StatDelta, StatusEntry,
+    TacticBids,
 };
+use sim_core::cold_cx::{ColdCx, DeferredModEvent, SaveUpgradeHook};
+use sim_core::costs::Meter;
+use sim_core::events::{Actors, EventHook, Subscribed};
 use sim_core::hooks::{
     AiTactic, CombatTickHook, CompRowRef, CompWrite, ComponentRowMut, ComponentTick, DamageHook,
     ModAction, ModeChangeHook, MotionHook, PendingModNotice, PowerEffect, SaberMove, SimV7Host,
@@ -34,7 +41,7 @@ use sim_core::hooks::{
 
 use crate::fault::ModFault;
 use crate::flat::{Output, Put, Take};
-use crate::guest::Guest;
+use crate::guest::{CALL_FUEL, Guest};
 use crate::validate::{HOOK_EXPORTS, hook};
 
 /// The most running effects of the target that the damage hook receives.
@@ -48,6 +55,7 @@ pub struct GuestHandle(Arc<Shared>);
 
 struct Shared {
     guest: Mutex<Guest>,
+    meter: Arc<Meter>,
     faults: AtomicU64,
     last_fault: Mutex<Option<ModFault>>,
     notices: Mutex<Vec<PendingModNotice>>,
@@ -55,8 +63,14 @@ struct Shared {
 
 impl GuestHandle {
     pub fn new(guest: Guest) -> GuestHandle {
+        GuestHandle::metered(guest, Arc::default())
+    }
+
+    /// A handle whose calls `meter` counts. Several guests of one mod use one meter.
+    pub fn metered(guest: Guest, meter: Arc<Meter>) -> GuestHandle {
         GuestHandle(Arc::new(Shared {
             guest: Mutex::new(guest),
+            meter,
             faults: AtomicU64::new(0),
             last_fault: Mutex::new(None),
             notices: Mutex::new(Vec::new()),
@@ -91,7 +105,15 @@ impl GuestHandle {
             .guest
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
-        f(&mut guest)
+        let calls = guest.calls();
+        let began = Instant::now();
+        let out = f(&mut guest);
+        let calls = guest.calls() - calls;
+        if calls > 0 {
+            let nanos = u64::try_from(began.elapsed().as_nanos()).unwrap_or(u64::MAX);
+            self.0.meter.add(calls, guest.fuel_used(), nanos);
+        }
+        out
     }
 
     /// How many calls of this guest have faulted.
@@ -278,7 +300,8 @@ impl GuestHandle {
     /// that faults on every call therefore prints a few lines and not one
     /// line per call, and a new kind of fault that starts later is still
     /// seen.
-    fn report(&self, fault: ModFault) {
+    pub(crate) fn report(&self, fault: ModFault) {
+        self.0.meter.fault();
         let count = self.0.faults.fetch_add(1, Ordering::Relaxed) + 1;
         if is_power_of_ten(count) {
             eprintln!(
@@ -844,6 +867,109 @@ impl ModeChangeHook for WasmModeChange {
         if let Err(fault) = result {
             self.handle.report(fault);
         }
+    }
+}
+
+/// `kjk_on_event` for one entry of `[events.subscribe]`.
+pub struct WasmEvents {
+    handle: GuestHandle,
+    mod_index: u32,
+    subscribed: Arc<Subscribed>,
+    nth: usize,
+}
+
+impl WasmEvents {
+    /// The hook for the topic number `nth` of `subscribed`.
+    pub fn new(
+        handle: GuestHandle,
+        mod_index: u32,
+        subscribed: Arc<Subscribed>,
+        nth: usize,
+    ) -> Self {
+        Self {
+            handle,
+            mod_index,
+            subscribed,
+            nth,
+        }
+    }
+}
+
+impl EventHook for WasmEvents {
+    fn on_event(
+        &self,
+        event: &DeferredModEvent,
+        wave: u16,
+        cx: &mut ColdCx<'_>,
+    ) -> Result<(), String> {
+        let moment = cx.moment();
+        let [first, second] = event.actors.map(|actor| actor.map_or(NO_ID, |id| id.0));
+        let ctx = EventCtx {
+            now_ms: moment.now_ms,
+            tick: event.tick,
+            emitter_mod_index: event.emitter_mod_index,
+            sequence: event.sequence,
+            topic_len: event.topic.len() as u16,
+            payload_len: event.payload.len() as u16,
+            wave,
+            ..EventCtx::default()
+        }
+        .with_cell_actors(event.cell.0, [first, second]);
+        let in_len = size_of::<EventCtx>() + event.topic.len() + event.payload.len();
+        let result = self.handle.with(|guest| {
+            let cold = (self.mod_index, &mut *cx);
+            guest.call_cold(hook::ON_EVENT, cold, EVENT_FUEL, in_len, |input| {
+                put_event(&ctx, event.topic.as_bytes(), &event.payload, input);
+            })
+        });
+        result.map_err(|fault| {
+            let why = fault.to_string();
+            self.handle.report(fault);
+            why
+        })
+    }
+
+    fn wants(&self, mod_index: u32, event: &DeferredModEvent, who: &dyn Actors) -> bool {
+        self.subscribed.is_with(self.nth, mod_index, event, who)
+    }
+}
+
+/// `kjk_on_save_upgrade`.
+pub struct WasmSaveUpgrade {
+    handle: GuestHandle,
+    mod_index: u32,
+}
+
+impl WasmSaveUpgrade {
+    pub fn new(handle: GuestHandle, mod_index: u32) -> Self {
+        Self { handle, mod_index }
+    }
+}
+
+impl SaveUpgradeHook for WasmSaveUpgrade {
+    fn on_save_upgrade(
+        &self,
+        from_schema: u32,
+        to_schema: u32,
+        cx: &mut ColdCx<'_>,
+    ) -> Result<(), String> {
+        let ctx = SaveUpgradeCtx {
+            from_schema,
+            to_schema,
+            ..SaveUpgradeCtx::default()
+        };
+        let result = self.handle.with(|guest| {
+            let cold = (self.mod_index, &mut *cx);
+            let in_len = size_of::<SaveUpgradeCtx>();
+            guest.call_cold(hook::SAVE_UPGRADE, cold, CALL_FUEL, in_len, |input| {
+                put_upgrade(&ctx, input);
+            })
+        });
+        result.map_err(|fault| {
+            let why = fault.to_string();
+            self.handle.report(fault);
+            why
+        })
     }
 }
 

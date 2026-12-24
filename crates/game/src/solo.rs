@@ -1217,6 +1217,11 @@ impl Solo {
         self.net.is_some()
     }
 
+    /// What went to the other players' computers for each mod.
+    pub fn mod_traffic(&self) -> net::session::server::ModTraffic {
+        lock(&self.hosted).server.mod_traffic().clone()
+    }
+
     /// Whether a frame can be made of `tick` (`Server::sends_on`).
     pub fn sends_on(&self, tick: u64) -> bool {
         lock(&self.hosted).server.sends_on(tick)

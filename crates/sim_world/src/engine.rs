@@ -48,6 +48,12 @@ pub enum EngineError {
 impl fmt::Display for EngineError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Twice { what, id } if id.is_empty() => {
+                write!(
+                    f,
+                    "the engine can have only one {what}, and it has one already"
+                )
+            }
             Self::Twice { what, id } => write!(f, "the engine has a {what} `{id}` already"),
             Self::Wrong { id, why } => write!(f, "the crate `{id}` cannot be added: {why}"),
         }

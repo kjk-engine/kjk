@@ -431,6 +431,51 @@ summary = "The call for help of an AI pilot reaches the ships of its side within
 source = "ours"
 see = "sim::world::craft_choices::choose"
 
+[detail]
+title = "Large Battles"
+summary = """
+In a cell with more than {vehicles.detail.crafts} crafts, some of them are simulated in a
+simpler way. The crafts of the players, their targets and their attackers keep full detail.
+So do other crafts within {vehicles.detail.near_m} of a player, the nearest first, until
+{vehicles.detail.crafts} crafts have it. The AI pilots and gunners of all other crafts move
+the controls in one of {vehicles.detail.steer_ticks} ticks. Their guns fire
+{vehicles.detail.volley} shots as one, in {vehicles.detail.volley} times the usual time.
+A shot meets such a craft as a stretched sphere, so it damages the shield and the hull and no part.
+"""
+
+[detail.crafts]
+name = "Crafts at Full Detail"
+value = 64
+range = [0, 4096]
+summary = "At most {vehicles.detail.crafts} crafts of a cell have full detail."
+source = "ours"
+see = "sim::world::craft_detail::Onlookers::look"
+
+[detail.near_m]
+name = "Crafts Near a Player"
+value = 3000.0
+unit = "m"
+range = [0.0, 100000.0]
+summary = "In a large battle, a craft within {vehicles.detail.near_m} of a player can keep full detail."
+source = "ours"
+see = "vehicle_api::NearestFirst"
+
+[detail.steer_ticks]
+name = "Slower Crews"
+value = 5
+range = [1, 60]
+summary = "The AI crew of a craft with simple detail moves the controls in one of {vehicles.detail.steer_ticks} ticks."
+source = "ours"
+see = "sim::world::craft_detail::SimpleCrafts::moves"
+
+[detail.volley]
+name = "Shots in a Volley"
+value = 4
+range = [1, 20]
+summary = "A gun of a craft with simple detail fires {vehicles.detail.volley} shots as one."
+source = "ours"
+see = "sim::world::craft_guns::fire"
+
 [crew]
 title = "Crews"
 summary = """

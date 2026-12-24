@@ -911,7 +911,8 @@ fn run_scene(
         }
         std::thread::sleep(Duration::from_millis(250));
     };
-    let text = out.join().unwrap_or_else(|_| String::new()) + &err.join().unwrap_or_else(|_| String::new());
+    let mut text = out.join().unwrap_or_else(|_| String::new());
+    text.push_str(&err.join().unwrap_or_else(|_| String::new()));
     let folder = text
         .lines()
         .find_map(|line| line.strip_prefix("run folder: "))

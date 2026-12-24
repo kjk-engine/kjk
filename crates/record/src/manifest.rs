@@ -142,6 +142,24 @@ pub struct ScriptsSection {
     pub entities: Vec<String>,
     /// Static quest ID filters for `on_quest_stage`.
     pub quests: Vec<String>,
+    /// The scripts of conversations that `on_dialog_cond` answers in the place of the game,
+    /// in lower case letters.
+    pub conditions: Vec<String>,
+}
+
+/// The most characters of the name of a script in the games' files.
+const MOST_SCRIPT_NAME: usize = 16;
+
+/// One entry of `[events.subscribe]`: events that the mod's `on_event` or `kjk_on_event`
+/// hears. An event has to pass every filter of the entry.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct EventSpec {
+    /// A topic such as `character.died`, or the beginning of topics, such as `bounty.*`.
+    pub topic: String,
+    /// Only events with a character that a player plays, or a vehicle that a player steers.
+    pub with_player: bool,
+    /// Only events with something that has this component of the mod.
+    pub with_component: Option<String>,
 }
 
 /// Optional `[kv]` quota and cross-mod visibility declaration in `mod.toml` (PR 4.3).
@@ -265,6 +283,16 @@ pub fn read_mod_file_bounded(
     Ok(bytes)
 }
 
+/// The bytes of the module `named` of the mod at `root`, which is a folder or a packed mod.
+fn read_module(root: &Path, named: &str) -> Result<Vec<u8>, ModFileReadError> {
+    if !root.is_file() {
+        return read_mod_file_bounded(root, named, MOST_WASM_BYTES);
+    }
+    crate::pkg::ModSource::open(root)
+        .and_then(|source| source.read_file(named, MOST_WASM_BYTES))
+        .map_err(|why| ModFileReadError::Io(std::io::Error::other(why)))
+}
+
 /// Reads the bytes of a `[view_wasm]` module inside `root`, enforcing the same
 /// containment and size rules as [`read_wasm_module`].
 pub fn read_view_wasm_module(
@@ -273,7 +301,7 @@ pub fn read_view_wasm_module(
     section: &ViewWasmSection,
 ) -> Result<Vec<u8>, String> {
     let named = root.join(&section.module);
-    read_mod_file_bounded(root, &section.module, MOST_WASM_BYTES).map_err(|err| match err {
+    read_module(root, &section.module).map_err(|err| match err {
         ModFileReadError::UnsafePath => format!(
             "The mod {id} names the view WASM module {:?}, which is not a safe relative path inside the mod's folder.",
             section.module
@@ -1211,7 +1239,7 @@ pub const MOST_WASM_BYTES: u64 = 8 * 1024 * 1024;
 /// long. `id` is the mod's ID, for the words of a refusal.
 pub fn read_wasm_module(id: &str, root: &Path, section: &WasmSection) -> Result<Vec<u8>, String> {
     let named = root.join(&section.module);
-    read_mod_file_bounded(root, &section.module, MOST_WASM_BYTES).map_err(|err| match err {
+    read_module(root, &section.module).map_err(|err| match err {
         ModFileReadError::UnsafePath => format!(
             "The mod {id} names the WASM module {:?}, which is not a safe relative path inside the mod's folder.",
             section.module
@@ -1230,6 +1258,24 @@ pub fn read_wasm_module(id: &str, root: &Path, section: &WasmSection) -> Result<
             named.display()
         ),
     })
+}
+
+/// The text of the script that `section` names in the mod at `root`, a folder or a packed
+/// mod, with at most `most` bytes. `id` is the mod's ID, for the words of a refusal.
+pub fn read_script(
+    id: &str,
+    root: &Path,
+    section: &ScriptsSection,
+    most: u64,
+) -> Result<String, String> {
+    crate::pkg::ModSource::open(root)
+        .and_then(|source| source.read_to_string(&section.entry, most))
+        .map_err(|why| {
+            format!(
+                "The mod {id} names the script {:?}, which cannot be read. {why}",
+                section.entry
+            )
+        })
 }
 
 /// The most numbers that `[wasm].rules` and `[wasm].rows` may list together.
@@ -1353,6 +1399,8 @@ pub struct ModManifest {
     pub kv: Option<ModKvSpec>,
     /// Optional Tier-2 cold event script configuration (`[scripts]`, PR 4.6).
     pub scripts: Option<ScriptsSection>,
+    /// The events that the mod hears (`[events.subscribe]`), in the order of the file.
+    pub events: Vec<EventSpec>,
     /// The built-in simulation stages the mod replaces (`[sim]`, PR 5.1).
     pub sim: Option<SimSection>,
     /// The client parts the mod provides while its mode is on
@@ -1499,6 +1547,7 @@ impl ModManifest {
                     | "components"
                     | "kv"
                     | "scripts"
+                    | "events"
                     | "sim"
                     | "client"
                     | "presentation"
@@ -1750,6 +1799,9 @@ impl ModManifest {
             _ => {}
         }
 
+        let events = doc.get("events").map(events_section).transpose()?;
+        let events = events.unwrap_or_default();
+
         let sim_api = api >= EngineApi::of(SIM_REPLACE_ENGINE_API);
         let inputs = match doc.get("inputs") {
             None => Vec::new(),
@@ -1901,6 +1953,13 @@ impl ModManifest {
             }
             _ => {}
         }
+        check_events(
+            &events,
+            scripts.is_some(),
+            wasm.as_ref(),
+            &components,
+            &provides,
+        )?;
 
         let sim = match doc.get("sim") {
             None => None,
@@ -1999,6 +2058,7 @@ impl ModManifest {
             components,
             kv,
             scripts,
+            events,
             sim,
             client_provides,
             client_hud_slots,
@@ -2188,6 +2248,7 @@ fn scripts_section(item: &Item) -> Result<ScriptsSection, String> {
                 | "items"
                 | "entities"
                 | "quests"
+                | "conditions"
         ) {
             return Err(format!("unknown key `{key}` in `[scripts]`"));
         }
@@ -2219,6 +2280,16 @@ fn scripts_section(item: &Item) -> Result<ScriptsSection, String> {
     let items = optional_str_array(tbl, "items", "[scripts]", true)?;
     let entities = optional_str_array(tbl, "entities", "[scripts]", true)?;
     let quests = optional_str_array(tbl, "quests", "[scripts]", true)?;
+    let conditions = optional_str_array(tbl, "conditions", "[scripts]", true)?;
+    let is_name = |name: &&String| {
+        (1..=MOST_SCRIPT_NAME).contains(&name.len())
+            && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    };
+    if let Some(name) = conditions.iter().find(|name| !is_name(name)) {
+        return Err(format!(
+            "mod.toml `[scripts].conditions` has {name:?}, which is not the name of a script. A name has 1 to {MOST_SCRIPT_NAME} letters, digits and underscores"
+        ));
+    }
     Ok(ScriptsSection {
         entry,
         priority,
@@ -2228,7 +2299,104 @@ fn scripts_section(item: &Item) -> Result<ScriptsSection, String> {
         items,
         entities,
         quests,
+        conditions,
     })
+}
+
+/// The most bytes of a topic (`sim_core::cold_cx::MAX_EVENT_TOPIC_BYTES`).
+const MOST_TOPIC_BYTES: usize = 64;
+
+/// Reads and checks `[events.subscribe]`.
+fn events_section(item: &Item) -> Result<Vec<EventSpec>, String> {
+    let tbl = item
+        .as_table_like()
+        .ok_or_else(|| "mod.toml `[events]` must be a table".to_string())?;
+    if let Some((key, _)) = tbl.iter().find(|(key, _)| *key != "subscribe") {
+        return Err(format!("unknown key `{key}` in `[events]`"));
+    }
+    let Some(subscribe) = tbl.get("subscribe") else {
+        return Ok(Vec::new());
+    };
+    let subscribe = subscribe
+        .as_table_like()
+        .ok_or_else(|| "mod.toml `[events.subscribe]` must be a table of topics".to_string())?;
+    let mut out = Vec::new();
+    for (topic, item) in subscribe.iter() {
+        let name = topic.strip_suffix('*').unwrap_or(topic);
+        if topic.is_empty() || topic.len() > MOST_TOPIC_BYTES || name.contains('*') {
+            return Err(format!(
+                "mod.toml `[events.subscribe]` has the topic {topic:?}. A topic has 1 to {MOST_TOPIC_BYTES} bytes, and only its last character may be `*`"
+            ));
+        }
+        let mut spec = EventSpec {
+            topic: topic.to_string(),
+            with_player: false,
+            with_component: None,
+        };
+        if let Some(filters) = item.as_table_like() {
+            for (key, value) in filters.iter() {
+                match (key, value.as_bool(), value.as_str()) {
+                    ("with_player", Some(value), _) => spec.with_player = value,
+                    ("with_component", _, Some(id)) => spec.with_component = Some(id.to_string()),
+                    ("with_player" | "with_component", ..) => {
+                        return Err(format!(
+                            "mod.toml `[events.subscribe].{topic:?}.{key}` has the wrong type. `with_player` is true or false, and `with_component` is the name of a component"
+                        ));
+                    }
+                    _ => {
+                        return Err(format!(
+                            "unknown key `{key}` for the topic {topic:?} in `[events.subscribe]`. The filters are `with_player` and `with_component`. A topic with a dot in its name needs quotation marks"
+                        ));
+                    }
+                }
+            }
+        } else if item.as_bool() != Some(true) {
+            return Err(format!(
+                "mod.toml `[events.subscribe].{topic:?}` must be `true` or a table of filters"
+            ));
+        }
+        out.push(spec);
+    }
+    Ok(out)
+}
+
+/// Checks `[events.subscribe]` and the hooks of a module that need another section.
+fn check_events(
+    events: &[EventSpec],
+    has_script: bool,
+    wasm: Option<&WasmSection>,
+    components: &[ModComponentSpec],
+    provides: &[ProvidedInterface],
+) -> Result<(), String> {
+    let has_hook =
+        |name: &str| wasm.is_some_and(|wasm| wasm.hooks.iter().any(|(hook, _)| hook == name));
+    let hears = has_hook(mod_abi::wasm::EXPORT_ON_EVENT);
+    if !events.is_empty() && !has_script && !hears {
+        return Err(
+            "mod.toml has `[events.subscribe]`, but the mod has neither a `[scripts]` section nor the hook function `kjk_on_event` in `[wasm.hooks]`".to_string(),
+        );
+    }
+    if hears && events.is_empty() {
+        return Err(
+            "mod.toml lists the hook function `kjk_on_event`, but `[events.subscribe]` names no event for it".to_string(),
+        );
+    }
+    if has_hook(mod_abi::wasm::EXPORT_SERVICE_CALL) && provides.is_empty() {
+        return Err(
+            "mod.toml lists the hook function `kjk_service_call`, but `[[provides]]` names no interface for it".to_string(),
+        );
+    }
+    for spec in events {
+        if let Some(id) = &spec.with_component
+            && !components.iter().any(|component| component.id == *id)
+        {
+            return Err(format!(
+                "mod.toml `[events.subscribe].{:?}.with_component` names {id:?}, which is not declared in `[components]`",
+                spec.topic
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Reads and checks a `[wasm]` section.

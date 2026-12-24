@@ -21,6 +21,8 @@ pub mod combat_mode;
 mod doors;
 pub mod encounters;
 pub mod imported;
+#[cfg(feature = "probes")]
+pub mod interop_probes;
 mod items;
 pub mod ja_anims;
 pub mod journal;
@@ -29,6 +31,7 @@ pub mod links;
 pub mod lobby;
 mod minigame;
 pub mod mod_hooks;
+pub mod mod_scripts;
 pub mod odyssey_anim;
 pub use minigame::probes as minigame_probes;
 mod objects;

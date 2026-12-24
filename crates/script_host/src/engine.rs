@@ -8,7 +8,7 @@ use rhai::packages::{
     BasicArrayPackage, BasicMapPackage, BitFieldPackage, CorePackage, LogicPackage,
     MoreStringPackage, Package,
 };
-use rhai::{Dynamic, Engine, OptimizationLevel};
+use rhai::{Dynamic, Engine, EvalAltResult, OptimizationLevel};
 use sim_core::cold_cx::{KvSync, canon_f32};
 
 use crate::bridge;
@@ -154,6 +154,13 @@ fn register_deterministic_math(engine: &mut Engine) {
     engine.register_fn("clamp_i", |v: i64, lo: i64, hi: i64| -> i64 {
         if lo <= hi { v.clamp(lo, hi) } else { lo }
     });
+    // Services answer with text, so a script needs a way to read a number from it.
+    engine.register_fn(
+        "parse_int",
+        |text: &str| -> Result<i64, Box<EvalAltResult>> {
+            (text.trim().parse()).map_err(|_| format!("{text:?} is not a whole number").into())
+        },
+    );
     engine.register_fn("abs_f", |v: f32| -> f32 {
         f32::from_bits(canon_f32(v.abs()))
     });

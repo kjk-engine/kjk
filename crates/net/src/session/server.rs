@@ -407,6 +407,16 @@ struct Base {
     from_install: bool,
 }
 
+/// The bytes that the server sent to players on other computers for each mod, all of them
+/// together, before the compression.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ModTraffic {
+    /// Changed components and shared values, by the mod's id.
+    pub state: BTreeMap<String, u64>,
+    /// Notices, by the mod's index.
+    pub notices: BTreeMap<u16, u64>,
+}
+
 /// The encoding of one player's snapshot in the classic form.
 #[derive(Debug)]
 struct ClassicJob {
@@ -842,6 +852,8 @@ pub struct Server {
     last_comp_warn_tick: u64,
     /// Per-mod count of ticks exceeding `MOD_COMPONENT_FRAME_WARN_BYTES`.
     comp_warn_counts: std::collections::BTreeMap<String, u64>,
+    /// What went to the other players for each mod.
+    mod_traffic: ModTraffic,
     /// Discrete mod notices buffered per seat for the current tick until
     /// `keep_stepped` (or `flush_mod_notices`) packs one `Message::ModNotices`
     /// per seat.
@@ -902,6 +914,7 @@ impl Server {
             host_seat: 0,
             last_comp_warn_tick: 0,
             comp_warn_counts: std::collections::BTreeMap::new(),
+            mod_traffic: ModTraffic::default(),
             pending_mod_notices: std::collections::BTreeMap::new(),
             allow_client_mods: true,
             ja_assets: true,
@@ -1284,6 +1297,12 @@ impl Server {
                 batch.truncate(MAX_MOD_NOTICES_PER_BATCH);
             }
             let batch_len = batch.len();
+            let mut sizes: BTreeMap<u16, u64> = BTreeMap::new();
+            if !self.in_process.contains(&slot.peer) {
+                for notice in &batch {
+                    *sizes.entry(notice.mod_index).or_insert(0) += notice.payload.len() as u64;
+                }
+            }
             let over_limit = !slot.conn.control_queue.is_empty()
                 || slot.conn.link.reliable_in_flight() >= MOD_NOTICE_MAX_IN_FLIGHT
                 || slot.conn.link.window_bytes() >= MOD_NOTICE_MAX_WINDOW_BYTES;
@@ -1299,7 +1318,11 @@ impl Server {
                     MOD_NOTICE_MAX_WINDOW_BYTES.saturating_sub(slot.conn.link.window_bytes());
                 let sent = (encoded.filter(|encoded| encoded.len() <= room))
                     .is_some_and(|encoded| slot.conn.link.send_reliable(&encoded).is_ok());
-                if !sent {
+                if sent {
+                    for (mod_index, bytes) in sizes {
+                        *(self.mod_traffic.notices.entry(mod_index)).or_insert(0) += bytes;
+                    }
+                } else {
                     dropped += batch_len as u64;
                 }
             }
@@ -2844,17 +2867,24 @@ impl Server {
         Some(bytes)
     }
 
+    /// Counts the bytes of each mod in `job`'s delta, when the player is on another computer.
     /// Reports the mods whose components changed more than
-    /// `MOD_COMPONENT_FRAME_WARN_BYTES` in `job`'s delta, once per tick.
+    /// `MOD_COMPONENT_FRAME_WARN_BYTES` in it, once per tick.
     fn warn_mod_components(&mut self, job: &ClassicJob) {
         let Some(base) = &job.base else {
             return;
         };
-        if job.newest.tick == self.last_comp_warn_tick {
+        let is_told = job.newest.tick == self.last_comp_warn_tick;
+        if is_told && job.own {
             return;
         }
         self.last_comp_warn_tick = job.newest.tick;
         let (base, now) = (base.stepped.parts(), job.newest.parts());
+        if !job.own && !Arc::ptr_eq(&base.mod_kv, &now.mod_kv) {
+            for (mod_id, bytes) in sim::kv::changed_mod_bytes(&base.mod_kv, &now.mod_kv) {
+                *self.mod_traffic.state.entry(mod_id).or_insert(0) += bytes as u64;
+            }
+        }
         let (base_blob, now_blob) = (&base.mod_components, &now.mod_components);
         if Arc::ptr_eq(base_blob, now_blob)
             || base_blob == now_blob
@@ -2869,7 +2899,10 @@ impl Server {
             now_blob,
             &now.entities,
         ) {
-            if bytes <= MOD_COMPONENT_FRAME_WARN_BYTES {
+            if !job.own {
+                *(self.mod_traffic.state.entry(mod_id.clone())).or_insert(0) += bytes as u64;
+            }
+            if is_told || bytes <= MOD_COMPONENT_FRAME_WARN_BYTES {
                 continue;
             }
             let count = self.comp_warn_counts.entry(mod_id.clone()).or_insert(0);
@@ -3085,6 +3118,11 @@ impl Server {
         }
         let allowed = keyframe_allowed_at(&connection.bases).filter(|_| keyframe);
         Some(allowed.unwrap_or(NetTime(0)))
+    }
+
+    /// What went to players on other computers for each mod.
+    pub fn mod_traffic(&self) -> &ModTraffic {
+        &self.mod_traffic
     }
 
     /// Counts and measures.

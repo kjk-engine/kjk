@@ -57,6 +57,7 @@ pub(crate) mod mod_routines {
 #[cfg(feature = "probes")]
 pub mod flee_probes;
 mod minigame;
+pub mod mods;
 #[cfg(feature = "probes")]
 pub(crate) use minigame::answered_drift;
 mod pazaak;
@@ -2679,6 +2680,9 @@ pub struct View<'a> {
     /// Whether a body standing at the first place (soles, metres) walks
     /// straight to the second (`walk::straight`; TSL's `TestDirectLine`).
     pub walks: &'a dyn Fn([f32; 3], [f32; 3]) -> bool,
+    /// What a mod answers to a condition of a conversation (its script's name) whose owner is
+    /// the second argument. `None` when no mod answers it, so that the game's script does.
+    pub asks: &'a dyn Fn(&str, ObjectId) -> Option<bool>,
     /// The minigame in play and its rules, in a minigame's module.
     pub minigame: Option<(&'a crate::minigame::Course, &'a crate::minigame::Rules)>,
     /// Whether a conversation holds the world this step (S1,
@@ -2864,6 +2868,8 @@ pub struct Out {
     pub changes: Vec<Change>,
     /// What scripts tell players: one character's, or (none) every one.
     pub notices: Vec<(Option<ObjectId>, crate::notice::Notice)>,
+    /// What the engine tells the mods (`events::announce`).
+    pub told: Vec<crate::events::Told>,
     /// By object id (units).
     pub goals: BTreeMap<u32, Goal>,
     /// Whom objects fight for their scripts, by object id.

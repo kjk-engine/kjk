@@ -527,6 +527,7 @@ fn made_up(records: &[(u32, usize)], seed: u64) -> Parts {
         authority_kv: sim::kv::empty_kv_bytes(),
         deferred_mod_events: sim::kv::empty_deferred_events_bytes(),
         contacts: Parts::default().contacts,
+        mod_data: Default::default(),
         stash: Stash::default(),
     }
 }

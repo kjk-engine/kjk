@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 
 use rhai::{AST, CallFnOptions, Dynamic, Engine, FuncArgs, Map, Scope};
 use sim_core::cold_cx::{ColdCx, DeferredModEvent, SaveUpgradeHook, canon_f32};
-use sim_core::events::{EventHook, topic_matches};
+use sim_core::events::{ENGINE, EventHook, topic_matches};
 use sim_core::sim_v7::SimV7Host;
 
 use crate::bridge::{BridgeGuard, ScriptRecordTable, ScriptRpcBridge};
@@ -498,12 +498,14 @@ impl ScriptModule {
     }
 }
 
-impl EventHook for ScriptModule {
-    fn on_event(
+impl ScriptModule {
+    /// Calls `on_event`, whose script may ask the services of `rpc`.
+    pub fn on_event_with(
         &self,
         event: &DeferredModEvent,
         wave: u16,
         cx: &mut ColdCx<'_>,
+        rpc: Option<&dyn ScriptRpcBridge>,
     ) -> Result<(), String> {
         if !self.filter.matches_topic(&event.topic) || !self.has_function("on_event") {
             return Ok(());
@@ -562,9 +564,29 @@ impl EventHook for ScriptModule {
             })
             .collect();
         ctx.insert("actors".into(), Dynamic::from(actors));
-        self.call_hook("on_event", (ctx,), cx, None)
+        // The engine's own events have facts, each with a name.
+        if event.emitter_mod_index == ENGINE {
+            let text = std::str::from_utf8(&event.payload).unwrap_or_default();
+            let facts = text.lines().filter_map(|line| line.split_once('='));
+            let data: Map = facts
+                .map(|(name, value)| (name.into(), Dynamic::from(value.to_owned())))
+                .collect();
+            ctx.insert("data".into(), Dynamic::from(data));
+        }
+        self.call_hook("on_event", (ctx,), cx, rpc)
             .map(|_| ())
             .map_err(|e| e.to_string())
+    }
+}
+
+impl EventHook for ScriptModule {
+    fn on_event(
+        &self,
+        event: &DeferredModEvent,
+        wave: u16,
+        cx: &mut ColdCx<'_>,
+    ) -> Result<(), String> {
+        self.on_event_with(event, wave, cx, None)
     }
 }
 

@@ -2,6 +2,7 @@
 
 use std::collections::BTreeSet;
 
+use mod_abi::interop::{INTEROP_CAPABILITY, INTEROP_MODULE, STORE_CAPABILITY, STORE_MODULE};
 use mod_abi::wasm::{
     EXPORT_ABI_VERSION, EXPORT_ACTION, EXPORT_COMBAT_TICK, EXPORT_COMPONENT_TICK, EXPORT_DAMAGE,
     EXPORT_INIT, EXPORT_IO, EXPORT_MEMORY, EXPORT_MOVE_TICK, EXPORT_ON_EVENT,
@@ -76,10 +77,8 @@ pub(crate) mod hook {
     pub const ACTION: usize = 5;
     pub const COMPONENT_TICK: usize = 6;
     pub const MOVE_TICK: usize = 7;
-    #[allow(dead_code)]
     pub const SAVE_UPGRADE: usize = 8;
     pub const SERVICE_CALL: usize = 9;
-    #[allow(dead_code)]
     pub const ON_EVENT: usize = 10;
     pub const COMBAT_TICK: usize = 11;
     pub const ON_MODE_CHANGE: usize = 12;
@@ -226,6 +225,7 @@ pub struct Validated {
     pub(crate) digest: [u8; 32],
     pub(crate) hooks: Vec<&'static str>,
     pub(crate) uses_sim_v7_imports: bool,
+    pub(crate) capabilities: Vec<&'static str>,
 }
 
 impl Validated {
@@ -245,13 +245,20 @@ impl Validated {
     pub fn hooks(&self) -> &[&'static str] {
         &self.hooks
     }
+
+    /// The capabilities whose functions the module imports, such as `kjk.store@1`. The mod has
+    /// to name them under `[requires] interfaces`.
+    pub fn capabilities(&self) -> &[&'static str] {
+        &self.capabilities
+    }
 }
 
 /// Checks the bytes of the WASM module of mod `mod_id`. The module is
 /// refused with `ModFault::Invalid` when any of these is true:
 /// - It is not valid WebAssembly with the features of `FEATURES`.
 /// - It imports anything other than the functions `sin_cos_deg`, `sin_cos`
-///   and `atan2_deg` of the module `kjk`, with their exact types.
+///   and `atan2_deg` of the module `kjk`, the queries of `kjk_sim`, and the
+///   functions of a capability (`cold::IMPORTS`), with their exact types.
 /// - It has more than `MOST_FUNCTIONS` functions, counting both imported
 ///   and defined functions.
 /// - It has a mutable global that it does not export. The host could not
@@ -282,6 +289,7 @@ pub fn validate(mod_id: &str, bytes: &[u8]) -> Result<Validated, ModFault> {
     let types = types.as_ref();
 
     let mut uses_sim_v7_imports = false;
+    let mut capabilities = BTreeSet::new();
     for (module, name, ty) in types.core_imports().into_iter().flatten() {
         let allowed_trig = IMPORTS.iter().any(|(import, params, results)| {
             module == IMPORT_MODULE && name == *import && is_func(&types, ty, params, results)
@@ -292,9 +300,20 @@ pub fn validate(mod_id: &str, bytes: &[u8]) -> Result<Validated, ModFault> {
         if allowed_sim {
             uses_sim_v7_imports = true;
         }
-        if !allowed_trig && !allowed_sim {
+        let allowed_cold = crate::cold::IMPORTS.iter().any(|(of, import, params)| {
+            module == *of && name == *import && is_func(&types, ty, params, &HOOK_RESULTS)
+        });
+        if allowed_cold && let Some(capability) = capability_of(module) {
+            capabilities.insert(capability);
+        }
+        if !allowed_trig && !allowed_sim && !allowed_cold {
+            if let Some((capability, version)) = versioned(module) {
+                return Err(invalid(format!(
+                    "it uses `{name}` of the capability `kjk.{capability}@{version}`, which this version of kjk does not have"
+                )));
+            }
             return Err(invalid(format!(
-                "it imports `{module}.{name}`, and a mod may import only the trig functions of `{IMPORT_MODULE}` or ABI v7 queries of `{SIM_IMPORT_MODULE}`"
+                "it imports `{module}.{name}`, and a mod may import only the trig functions of `{IMPORT_MODULE}`, ABI v7 queries of `{SIM_IMPORT_MODULE}`, or the functions of a capability such as `{STORE_MODULE}`"
             )));
         }
     }
@@ -439,7 +458,24 @@ pub fn validate(mod_id: &str, bytes: &[u8]) -> Result<Validated, ModFault> {
         digest: *blake3::hash(bytes).as_bytes(),
         hooks,
         uses_sim_v7_imports,
+        capabilities: capabilities.into_iter().collect(),
     })
+}
+
+/// The capability whose functions the import module `module` has.
+fn capability_of(module: &str) -> Option<&'static str> {
+    match module {
+        STORE_MODULE => Some(STORE_CAPABILITY),
+        INTEROP_MODULE => Some(INTEROP_CAPABILITY),
+        _ => None,
+    }
+}
+
+/// The name and the version of the capability that an import module such as `kjk_store_v1`
+/// belongs to, also when this build does not know it.
+fn versioned(module: &str) -> Option<(&str, u32)> {
+    let (name, version) = module.strip_prefix("kjk_")?.rsplit_once("_v")?;
+    Some((name, version.parse().ok()?))
 }
 
 /// Whether `ty` is a function with exactly these parameters and results.

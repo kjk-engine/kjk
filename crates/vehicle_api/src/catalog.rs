@@ -15,20 +15,21 @@ use sim_world::craft::{
 };
 
 use crate::by_id::ById;
+use crate::detail::{DetailPolicy, NearestFirst};
 use crate::docking::MOST_RAMPS;
 use crate::encounter::EncounterDef;
 use crate::fitting::{LoadoutDef, Misfit, PartNames, fitted};
 use crate::handling::{HandlingModel, ModelKey, Moving, VehicleModels};
-use crate::hull::HitBox;
+use crate::hull::{Ball, HitBox};
 use crate::mount::MountDef;
 use crate::path::PathDef;
 use crate::pilot::PilotModel;
 use crate::power::{ActiveDef, BALANCED, Channel, DELTAS, PartRules};
 use crate::records::{
-    DAMAGE_TYPE, DamageTypeRecord, DisabledBy, DisconnectPolicy, ENCOUNTER, FORMATION,
-    FormationRecord, GUIDANCE, GUNNER, GuidanceRecord, HANDLING, HardpointRecord, LOADOUT, MOUNT,
-    ModelRecord, PART, PATH, PILOT, PartRecord, SHOT, SeatKind, SeatRecord, ShotRecord, TURRET,
-    VEHICLE, VehicleRecord,
+    DAMAGE_TYPE, DUEL, DamageTypeRecord, DisabledBy, DisconnectPolicy, DuelRecord, ENCOUNTER,
+    FORMATION, FormationRecord, GUIDANCE, GUNNER, GuidanceRecord, HANDLING, HardpointRecord,
+    LOADOUT, MOUNT, ModelRecord, PART, PATH, PILOT, PartRecord, SHOT, SeatKind, SeatRecord,
+    ShotRecord, TURRET, VEHICLE, VehicleRecord,
 };
 use crate::sensors::{PlainSensors, SensorRules};
 use crate::turret::{GunnerDef, REGULAR_GUNNER};
@@ -223,6 +224,10 @@ pub struct VehicleDef {
     /// How far from the middle of the vehicle the furthest of these boxes goes,
     /// in metres.
     pub reach: f32,
+    /// What a shot meets in the place of the hull while the craft has simple detail. Shots
+    /// always meet the hull itself of a vehicle with a baked shape, and of one that is out of
+    /// action only when its parts are destroyed.
+    pub ball: Option<Ball>,
 }
 
 /// A sphere of a hull, in metres and along the axes of the vehicle.
@@ -461,6 +466,9 @@ pub struct VehicleCatalog {
     gunners: BTreeMap<InternId, GunnerDef>,
     formations: BTreeMap<InternId, FormationRecord>,
     encounters: BTreeMap<InternId, EncounterDef>,
+    /// How well the ships hit each other: by the vehicle and the pilot that attack, and by
+    /// the vehicle that is attacked. Each has the name of its record.
+    duels: BTreeMap<(InternId, InternId, InternId), (String, DuelRecord)>,
     /// The fight for each module that has one, by the name of the module in small
     /// letters.
     fought: BTreeMap<String, InternId>,
@@ -470,6 +478,7 @@ pub struct VehicleCatalog {
     /// small letters.
     ridden: BTreeMap<String, InternId>,
     sensors: Sensors,
+    details: Details,
 }
 
 /// The sensor rules of a build.
@@ -488,6 +497,22 @@ impl fmt::Debug for Sensors {
     }
 }
 
+/// The detail policy of a build.
+#[derive(Clone)]
+struct Details(Arc<dyn DetailPolicy>);
+
+impl Default for Details {
+    fn default() -> Self {
+        Self(Arc::new(NearestFirst))
+    }
+}
+
+impl fmt::Debug for Details {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Details")
+    }
+}
+
 impl VehicleCatalog {
     /// Reads and checks `records`, which are the ids and the merged fields. The
     /// records of other kinds are left out. Every wrong record is reported, and
@@ -500,6 +525,9 @@ impl VehicleCatalog {
         let mut catalog = Self::default();
         if let Some(sensors) = &models.sensors {
             catalog.sensors = Sensors(Arc::clone(sensors));
+        }
+        if let Some(details) = &models.details {
+            catalog.details = Details(Arc::clone(details));
         }
         let mut errors = Vec::new();
         let mut names: BTreeMap<InternId, &str> = BTreeMap::new();
@@ -541,6 +569,7 @@ impl VehicleCatalog {
                 ENCOUNTER => EncounterDef::read(id, name, value).map(|encounter| {
                     catalog.encounters.insert(id, encounter);
                 }),
+                DUEL => (DuelRecord::read(value, "")).and_then(|duel| catalog.add_duel(name, duel)),
                 SHOT => shot(id, name, value).map(|shot| {
                     catalog.shots.insert(id, shot);
                 }),
@@ -599,6 +628,66 @@ impl VehicleCatalog {
             errors.sort_by(|a, b| a.record.cmp(&b.record));
             Err(errors)
         }
+    }
+
+    fn add_duel(&mut self, name: &str, duel: DuelRecord) -> Result<(), FieldError> {
+        let all = [
+            ("pass", &duel.pass),
+            ("open", &duel.open),
+            ("busy", &duel.busy),
+            ("held", &duel.held),
+            ("late", &duel.late),
+            ("duel", &duel.duel),
+            ("chase", &duel.chase),
+            ("beside", &duel.beside),
+        ];
+        for (kind, hits) in all {
+            let Some(hits) = hits else { continue };
+            let wrong = |field: &str, says: String| Err(FieldError::new(join(kind, field), says));
+            if !(0.0..=1_000_000.0).contains(&hits.points) {
+                let says = format!("it is {}, and it must be 0 to 1000000", hits.points);
+                return wrong("points", says);
+            }
+            if !(1.0..=1_000_000.0).contains(&hits.hit) {
+                let says = format!("it is {}, and it must be 1 to 1000000", hits.hit);
+                return wrong("hit", says);
+            }
+            if !(hits.runs.iter()).all(|size| (hits.hit..=1_000_000.0).contains(size)) {
+                let says = format!(
+                    "it is {:?}, and a run takes away at least the points of one hit, which \
+                     are {}, and at most 1000000",
+                    hits.runs, hits.hit
+                );
+                return wrong("runs", says);
+            }
+            if !(hits.lasts.iter()).all(|time| (0.0..=1_000.0).contains(time)) {
+                let says = format!("it is {:?}, and each time must be 0 to 1000", hits.lasts);
+                return wrong("lasts", says);
+            }
+        }
+        let times = [
+            ("turn_s", duel.turn_s, 0.0),
+            ("meet_s", duel.meet_s, 0.0),
+            ("keeps_s", duel.keeps_s, 1.0),
+        ];
+        for (field, time, least) in times {
+            if !(least..=100_000.0).contains(&time) {
+                let says = format!("it is {time}, and it must be {least} to 100000");
+                return Err(FieldError::new(field, says));
+            }
+        }
+        let key = [&duel.ship, &duel.pilot, &duel.target].map(|name| InternId::of(name));
+        let known = self.duels.insert(key.into(), (name.to_string(), duel));
+        known.map_or(Ok(()), |(other, _)| {
+            let says = format!("`{other}` has the same ships and the same pilot");
+            Err(FieldError::new("ship", says))
+        })
+    }
+
+    /// How well the vehicle `ship` with the pilot `pilot` hits the vehicle `target`, when a
+    /// record says so.
+    pub fn duel(&self, ship: InternId, pilot: InternId, target: InternId) -> Option<&DuelRecord> {
+        (self.duels.get(&(ship, pilot, target))).map(|(_, duel)| duel)
     }
 
     fn find_rest_heights(&mut self) {
@@ -717,6 +806,28 @@ impl VehicleCatalog {
                         "guidance",
                         format!("there is no guidance record `{guidance}`"),
                     );
+                }
+            }
+        }
+        for ((ship, pilot, target), (name, duel)) in &self.duels {
+            let names = [
+                ("ship", "vehicle", *ship, &duel.ship),
+                ("pilot", "pilot", *pilot, &duel.pilot),
+                ("target", "vehicle", *target, &duel.target),
+            ];
+            for (field, kind, id, text) in names {
+                let is_known = match kind {
+                    "pilot" => self.pilots.contains_key(&id),
+                    _ => self.vehicles.contains_key(id),
+                };
+                if !there(id, is_known) {
+                    errors.push(CatalogError {
+                        record: name.clone(),
+                        field: FieldError::new(
+                            field,
+                            format!("there is no {kind} record `{text}`"),
+                        ),
+                    });
                 }
             }
         }
@@ -859,6 +970,11 @@ impl VehicleCatalog {
     /// What the sensors of the crafts find.
     pub fn sensors(&self) -> &dyn SensorRules {
         &*self.sensors.0
+    }
+
+    /// Which crafts of a large battle keep full detail.
+    pub fn details(&self) -> &dyn DetailPolicy {
+        &*self.details.0
     }
 
     pub fn pilot(&self, id: InternId) -> Option<&PilotDef> {
@@ -1088,6 +1204,9 @@ fn vehicle(
         let far = (far[0] * far[0] + far[1] * far[1] + far[2] * far[2]).sqrt();
         vehicle.reach = fmax(vehicle.reach, far);
     }
+    if !own.is_empty() {
+        vehicle.ball = None;
+    }
     vehicle.shapes = own;
     Ok(vehicle)
 }
@@ -1276,6 +1395,10 @@ pub(crate) fn with_seats(
     let reach = (hull.iter())
         .chain(targets.iter().map(|(_, target)| target))
         .fold(0.0, |reach, target| fmax(reach, target.reach()));
+    let boxes = || hull.iter().chain(targets.iter().map(|(_, target)| target));
+    let ball = (record.disabled_by != DisabledBy::Parts)
+        .then(|| Ball::around(boxes))
+        .flatten();
     Ok(VehicleDef {
         id,
         name: name.to_string(),
@@ -1292,6 +1415,7 @@ pub(crate) fn with_seats(
         shapes: Vec::new(),
         targets,
         reach,
+        ball,
         record,
     })
 }

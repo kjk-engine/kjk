@@ -7,11 +7,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use bevy_ecs::prelude::{Entity, World};
-use sim_core::{CraftPos, InternId, Medium, PartInstanceId, SimId};
-use sim_world::Id;
+use sim_core::{CraftPos, DetQuat, InternId, Medium, PartInstanceId, SimId};
 use sim_world::craft::{
-    Attached, Cargo, Choice, CraftBody, CraftPilot, CraftSystems, Order, RigidState,
+    Attached, Cargo, Choice, CraftBody, CraftPilot, CraftState, CraftSystems, Order, RigidState,
 };
+use sim_world::{CombatLevel, FactionReputation, Id};
+use vehicle_api::VehicleDef;
 
 use super::craft_seats::Insides;
 use super::ship_fight::with_room;
@@ -24,12 +25,15 @@ const WHOLE: i64 = 1_000;
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Seen {
     pub at: CraftPos,
+    pub rot: DetQuat,
     /// How much of its hull is left, in thousandths.
     pub hull: u16,
     /// Whether it is out of action.
     pub is_out: bool,
     /// Whether it attacks somebody, or somebody attacks it.
     pub is_busy: bool,
+    /// Whom it attacks.
+    pub target: Option<SimId>,
     /// Whether it is joined to another craft or has an inside of its own.
     pub is_bound: bool,
     /// Whether a character is in one of its seats.
@@ -38,6 +42,8 @@ pub(crate) struct Seen {
     pub cargo: Cargo,
     /// Whether its pilot has surrendered.
     pub has_given_up: bool,
+    /// Whether its pilot gets away from its enemies.
+    pub flees: bool,
 }
 
 /// The crafts of `ids` that are in the cell.
@@ -70,18 +76,32 @@ pub(crate) fn look(world: &mut World, ids: &BTreeSet<SimId>) -> BTreeMap<SimId, 
             };
             let seen = Seen {
                 at: craft.body.pos,
+                rot: craft.body.rot,
                 hull: hull as u16,
                 is_out: vehicle.is_disabled(systems),
                 is_busy: targets.contains(&id.0)
                     || pilot.is_some_and(|pilot| pilot.target.is_some()),
+                target: pilot.and_then(|pilot| pilot.target),
                 is_bound: joined.contains(&id.0) || insides.0.contains(&id.0),
                 is_taken: taken.contains(&id.0),
                 cargo: pilot.map_or(Cargo::None, |pilot| pilot.cargo),
                 has_given_up: pilot.is_some_and(|pilot| pilot.choice == Choice::Surrender),
+                flees: pilot
+                    .is_some_and(|pilot| matches!(pilot.choice, Choice::Flee | Choice::DropCargo)),
             };
             Some((id.0, seen))
         })
         .collect()
+}
+
+/// Which factions attack each other, as the game's tables and its scripts say now. Without
+/// these tables there is no war.
+pub(crate) fn wars(world: &World) -> impl Fn(u8, u8) -> bool + use<> {
+    let repute = (world.get_resource::<CombatLevel>()).and_then(|level| level.repute.clone());
+    let repute = repute.filter(|repute| !repute.rows.is_empty());
+    let changed = world.get_resource::<FactionReputation>().cloned();
+    let changed = changed.unwrap_or_default();
+    move |a, b| (repute.as_ref()).is_some_and(|repute| repute.with(&changed.0).hostile(a, b))
 }
 
 /// A ship that comes into a cell.
@@ -95,6 +115,28 @@ pub(crate) struct Coming {
     pub pilot: Option<CraftPilot>,
 }
 
+/// Leaves the new craft `craft` with `hull` thousandths of its hull. With 0 it is out of action,
+/// and it never breaks up, because nobody knows for how long it has been there.
+pub(crate) fn wear(vehicle: &VehicleDef, craft: &mut CraftState, hull: u16) {
+    let Some(systems) = &mut craft.systems else {
+        return;
+    };
+    let left = i64::from(systems.hull) * i64::from(hull) / WHOLE;
+    systems.hull = i32::try_from(left).unwrap_or(systems.hull);
+    if hull > 0 {
+        return;
+    }
+    systems.shields = [0; 4];
+    systems.spent_ms = CraftSystems::OLD_WRECK;
+    let required = vehicle.hardpoints.iter().filter(|own| own.record.required);
+    let required: Vec<InternId> = required.map(|own| own.id).collect();
+    for part in &mut systems.parts {
+        if required.contains(&part.hardpoint) {
+            part.integrity = 0;
+        }
+    }
+}
+
 /// Puts a ship into the cell. A ship with a pilot goes a little higher when it has no room.
 pub(crate) fn put(world: &mut World, level: &Level, new: &Coming) -> Option<SimId> {
     let catalog = level.vehicles();
@@ -104,10 +146,7 @@ pub(crate) fn put(world: &mut World, level: &Level, new: &Coming) -> Option<SimI
         None => new.body,
     };
     let mut craft = catalog.craft_with(fitted, body, Medium::Vacuum, PartInstanceId::default);
-    if let Some(systems) = &mut craft.systems {
-        let left = i64::from(systems.hull) * i64::from(new.hull) / WHOLE;
-        systems.hull = i32::try_from(left).unwrap_or(systems.hull);
-    }
+    wear(fitted.0, &mut craft, new.hull);
     craft.pilot = new.pilot;
     let id = world.resource_mut::<NextId>().take()?;
     crafts::put(&mut world.spawn(Id(id)), Some(&craft));
@@ -130,6 +169,15 @@ pub(crate) fn send(world: &mut World, id: SimId, at: CraftPos) {
     if let Some((_, mut pilot)) = own.filter(|(_, pilot)| pilot.order.is_free()) {
         pilot.order = Order::Go(at);
         pilot.wing = None;
+    }
+}
+
+/// The pilot of the ship `id` attacks the ship `target`.
+pub(crate) fn aim(world: &mut World, id: SimId, target: SimId) {
+    let mut pilots = world.query::<(&Id, &mut CraftPilot)>();
+    let own = (pilots.iter_mut(world)).find(|(own, _)| own.0 == id);
+    if let Some((_, mut pilot)) = own {
+        pilot.target = Some(target);
     }
 }
 

@@ -966,6 +966,11 @@ fn session() -> Result<String, String> {
             ),
             (("saves", &lobby), Ok(vec![Effect::Saves])),
             (("mods", &guest), Ok(vec![Effect::Mods])),
+            (("mods costs", &menu), refused("Load a game first.")),
+            (
+                ("mods costs", &guest),
+                refused("Only the host can use this command."),
+            ),
             (("reloadvehicles", &menu), refused("Load a game first.")),
         ],
         |(text, facts)| orders(text, facts),

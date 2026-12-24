@@ -101,6 +101,12 @@ pub trait PilotModel: Send + Sync {
         5.0
     }
 
+    /// How far a pilot with these numbers aims past an enemy at most, in degrees. The quick
+    /// calculation of fights estimates with it how often the shots hit.
+    fn aim_error_deg(&self, _numbers: &[f32]) -> f32 {
+        1.0
+    }
+
     /// Whether a pilot with these numbers ever does anything but fight. The simulation asks
     /// [`Self::decide`] only then.
     fn has_choice(&self, _numbers: &[f32]) -> bool {

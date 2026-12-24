@@ -13,12 +13,18 @@ fn on_module_enter(ctx) {
     kv_set("last_module", ctx.module_tag);
 }
 
+// What a bounty is worth. A mod that knows the prices is asked, if the profile has one.
+fn price_of(reward) {
+    if !service_has("kjk.bounty_prices@1") { return reward; }
+    parse_int(service_call("kjk.bounty_prices@1", "price", reward.to_string()))
+}
+
 fn on_entity_death(ctx) {
     let completed = kv_get_synced("bounty.public.completed");
     let next_completed = if completed == () { 1 } else { completed + 1 };
     let tier = clamp_i(next_completed, 1, MAX_CONTRACT_TIER);
     let roll = rng_u32() % 100;
-    let reward = BASE_REWARD + tier * BONUS_STEP + roll;
+    let reward = price_of(BASE_REWARD + tier * BONUS_STEP + roll);
 
     let credits = kv_get("bounty.credits");
     let total_credits = if credits == () { reward } else { credits + reward };
@@ -31,7 +37,8 @@ fn on_entity_death(ctx) {
 }
 
 fn on_dialog_cond(ctx) {
-    // Strictly read-only ColdCx: check if at least one bounty was completed.
+    // Conversations ask `has_bounty` (`[scripts].conditions` in `mod.toml`). The function can
+    // only read. It checks if at least one bounty was completed.
     let completed = kv_get_synced("bounty.public.completed");
     completed != () && completed > 0
 }

@@ -22,6 +22,7 @@ use sim_core::quat::{DVec3, cross, dot};
 use sim_core::universe::{CellFrame, CrossingEntry};
 use sim_core::{CellId, CraftPos, DetQuat, InternId, MAX_ORIGIN_MM, SimId, SimRng};
 use sim_world::travel::{Cruise, Descent, Goal, Jump, Refusal, Travel};
+use space_api::records::BodyKind;
 use space_api::{Arrival, Cruising, Departure, JumpPlan, Spot, Stage, TravelDef, UniverseCatalog};
 
 use crate::action::TravelOrder;
@@ -50,6 +51,13 @@ const MM_PER_KM: i64 = 1_000_000;
 
 /// Ships that arrive at the same place come out this far beside each other, in millimetres.
 const BESIDE_MM: f64 = 2_000_000.0;
+
+/// How far from the middle of a planet, a moon or a star the way of a ship on a fast flight
+/// is at least, in radii.
+const CLEARS_RADII: f64 = 1.25;
+
+/// How much farther away from everything that way is, in millimetres. That is 50 kilometres.
+const CLEARS_MM: f64 = 50_000_000.0;
 
 /// So many places beside each other are looked at for a ship that arrives.
 const MOST_BESIDE: usize = 64;
@@ -433,6 +441,21 @@ impl Sky {
     fn is_there(&self, rules: &TravelDef, ship: &Cruising<'_>, to: InternId) -> bool {
         let far_m = rules.arrives_m(&self.arrival(to, 0));
         ship.away_m(to).is_none_or(|away_m| away_m <= far_m)
+    }
+
+    /// How far the place nearest to a ship has moved in the last `msec` milliseconds. A ship
+    /// on a fast flight moves along with it. Otherwise a station, which goes around its star
+    /// at 30 kilometres per second, would run away from a ship that slows down in front of
+    /// it.
+    fn moved(&self, ship: &Cruising<'_>, msec: u64) -> Place {
+        let ways = ship.nearest().and_then(|(_, by)| {
+            let before = self.galaxy_ms.checked_sub(msec)?;
+            let at = |galaxy_ms| self.catalog.place_mm(by, galaxy_ms);
+            Some((at(before)?, at(self.galaxy_ms)?))
+        });
+        ways.map_or([0; 3], |(before, now)| {
+            std::array::from_fn(|axis| now[axis] - before[axis])
+        })
     }
 
     /// Where a ship is seen from the zone that it belongs to.
@@ -994,14 +1017,15 @@ impl Universe {
         };
         let nose = frame.rot.turn(ship.rot.turn([1.0, 0.0, 0.0]));
         let speed = top_m_s * 1_000.0 * f64::from(ship.pace);
+        let along = sky.moved(&ask, u64::from(clock.msec));
         for axis in 0..3 {
             let vel = cruise.vel_mm_s[axis] as f64;
             let vel = vel + (nose[axis] * speed - vel) * share;
-            let at = cruise.at_mm[axis] as f64 + vel * seconds;
-            let is_inside = at.abs() < MAX_ORIGIN_MM as f64;
             // Whole numbers lose nothing, however far out the ship is.
+            let step = (vel * seconds).round() as i64 + along[axis];
+            let is_inside = cruise.at_mm[axis].saturating_add(step).abs() < MAX_ORIGIN_MM;
             if is_inside {
-                cruise.at_mm[axis] += (vel * seconds).round() as i64;
+                cruise.at_mm[axis] += step;
             }
             cruise.vel_mm_s[axis] = if is_inside { vel.round() as i64 } else { 0 };
         }
@@ -1224,14 +1248,12 @@ impl Universe {
                 self.space.journeys.ambushes.remove(&ship);
                 continue;
             };
-            let mut groups = fight.coming(from, until).peekable();
-            if groups.peek().is_some()
+            let groups: Vec<_> = fight.coming(from, until).collect();
+            if !groups.is_empty()
                 && let Some(cell) = self.cell_mut(cell)
             {
                 let world = &mut cell.sim_mut().world;
-                for group in groups {
-                    ship_fight::bring(world, level, group, Some(ship));
-                }
+                ship_fight::bring(world, level, &groups, Some(ship));
             }
             let mut groups = fight.record.groups.values();
             if groups.all(|group| group.after_ms() < until) {
@@ -1241,10 +1263,71 @@ impl Universe {
     }
 }
 
-/// The way from a ship to its goal, along the axes of the system.
+/// The way from a ship to its goal, along the axes of the system. When a planet, a moon, a
+/// star, a station or a point of interest is between the two, it is the way around that one.
 fn way_to(cruise: &Cruise, to: InternId, sky: &Sky) -> Option<DVec3> {
-    let to = sky.catalog.place_mm(to, sky.galaxy_ms)?;
-    unit(std::array::from_fn(|axis| {
-        (to[axis] - cruise.at_mm[axis]) as f64
-    }))
+    let seen = |place: InternId| -> Option<DVec3> {
+        let at = sky.catalog.place_mm(place, sky.galaxy_ms)?;
+        let way = |axis: usize| (at[axis] - cruise.at_mm[axis]) as f64;
+        Some(std::array::from_fn(way))
+    };
+    let goal = seen(to)?;
+    let far = dot(goal, goal).sqrt();
+    let straight = unit(goal)?;
+    let places = &sky.catalog.system(cruise.system)?.places;
+    let in_way = places
+        .iter()
+        .filter(|place| **place != to)
+        .filter_map(|place| {
+            let body = sky.catalog.body(*place);
+            if body.is_some_and(|body| matches!(body.record.kind, BodyKind::Belt | BodyKind::Ring))
+            {
+                return None;
+            }
+            let hull = body.map_or(0.0, |body| body.record.radius_km * 1.0e6);
+            let middle = seen(*place)?;
+            let along = dot(middle, straight);
+            if along <= 0.0 || along >= far {
+                return None;
+            }
+            // The goal can be closer to it than ships usually come.
+            let left: DVec3 = std::array::from_fn(|axis| goal[axis] - middle[axis]);
+            let left = dot(left, left).sqrt();
+            let clear = hull * CLEARS_RADII + CLEARS_MM;
+            let clear = if left < clear { left } else { clear };
+            let past = dot(middle, middle) - along * along;
+            (past < clear * clear).then_some((along, middle, hull, clear))
+        });
+    let Some((_, middle, hull, clear)) = in_way.reduce(|a, b| if b.0 < a.0 { b } else { a }) else {
+        return Some(straight);
+    };
+    let away = dot(middle, middle).sqrt();
+    let Some(down) = unit(middle) else {
+        return Some(straight);
+    };
+    // The way that leads past the side on which the goal is.
+    let lean = dot(straight, down);
+    let side: DVec3 = std::array::from_fn(|axis| straight[axis] - down[axis] * lean);
+    let side = unit(side).filter(|_| lean < 0.999_999).unwrap_or_else(|| {
+        // The goal is exactly behind it, so every side is as good as the others.
+        let up = if down[2].abs() < 0.9 { 2 } else { 0 };
+        let side =
+            std::array::from_fn(|axis| f64::from(u8::from(axis == up)) - down[axis] * down[up]);
+        unit(side).unwrap_or(straight)
+    });
+    if away > clear {
+        let sin = clear / away;
+        let cos = (1.0 - sin * sin).sqrt();
+        return unit(std::array::from_fn(|axis| {
+            down[axis] * cos + side[axis] * sin
+        }));
+    }
+    // The ship is close already, so it also flies away from there.
+    let room = clear - hull;
+    let rise = if room > 0.0 {
+        (clear - away) / room
+    } else {
+        1.0
+    };
+    unit(std::array::from_fn(|axis| side[axis] - down[axis] * rise))
 }

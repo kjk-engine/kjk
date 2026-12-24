@@ -8,7 +8,7 @@ use std::process::ExitCode;
 use sim::probe::Checks;
 
 fn main() -> ExitCode {
-    let groups: [(&str, fn() -> Checks); 41] = [
+    let groups: [(&str, fn() -> Checks); 44] = [
         ("seats", vehicle_probes::seats),
         ("hover", vehicle_probes::hover),
         ("wheels and legs", vehicle_probes::rolling::probes),
@@ -30,6 +30,7 @@ fn main() -> ExitCode {
         ("vehicle editor", vehicle_probes::editor::probes),
         ("vehicle pilots", vehicle_probes::pilots::probes),
         ("choices of pilots", vehicle_probes::choices::probes),
+        ("simple detail", vehicle_probes::detail::probes),
         ("turrets", vehicle_probes::turrets::probes),
         ("crews and repairs", vehicle_probes::repairs::probes),
         ("helm", vehicle_probes::helm::probes),
@@ -46,6 +47,8 @@ fn main() -> ExitCode {
             "traffic near a player",
             vehicle_probes::traffic::near_probes,
         ),
+        ("raids near a player", vehicle_probes::traffic::war_probes),
+        ("points of interest", vehicle_probes::places::probes),
         ("squads", vehicle_probes::squads::probes),
         ("ship fights", vehicle_probes::encounters::probes),
         ("voyage", vehicle_probes::voyage::probes),
