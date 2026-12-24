@@ -21,9 +21,6 @@ import kjk::odyssey_brdf::{ggx_spec, ggx_spec_fast, ggx_surface_prep};
 // the main camera, so it takes every fight's light.
 fn tile_combat_mask(frag_xy: vec2<f32>) -> u32 {
     let full = lights.light_masks.x;
-@if(NO_TILE_LOOKUP) {
-    return full;
-} @else {
     if full == 0u || lights.tile_viewport.z <= 0.0 || lights.tile_viewport.w <= 0.0 {
         return full;
     }
@@ -52,7 +49,6 @@ fn tile_combat_mask(frag_xy: vec2<f32>) -> u32 {
         mask = word.w;
     }
     return mask & full;
-}
 }
 
 // How strong a fight's light is at `distance` from it. It falls off as an

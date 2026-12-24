@@ -4504,7 +4504,7 @@ impl From<&OdysseyMaterial> for OdysseyKey {
     fn from(material: &OdysseyMaterial) -> OdysseyKey {
         let key = OdysseyKey::specialised(material);
         #[cfg(feature = "disk-shaders")]
-        if crate::lookdev::wide() && !key.blended_ground() {
+        if crate::lookdev::wide() && !key.widens_late() {
             return key.widened();
         }
         key
@@ -4663,14 +4663,31 @@ impl OdysseyKey {
         self.water || self.ocean_shore
     }
 
-    /// A see-through surface with ground layers. In a look-dev build its key
-    /// is widened only once the pipeline's sample count is known
-    /// (`specialize`): Apple's shader compiler crashes (macOS 26.6, M4 Max)
-    /// on the wide variant of such a surface with more than one sample, so
-    /// that one case draws the players' variants.
+    /// A see-through surface with ground layers.
     #[cfg(feature = "disk-shaders")]
     fn blended_ground(&self) -> bool {
         self.ground && self.blend.is_some()
+    }
+
+    /// Whether a look-dev build widens the key only in `specialize`, once
+    /// the view is known (`one_combination`).
+    #[cfg(feature = "disk-shaders")]
+    fn widens_late(&self) -> bool {
+        self.blended_ground()
+            || cfg!(target_os = "macos") && self.fitted && self.enhanced && !self.particles
+    }
+
+    /// Whether a look-dev build draws the players' variants of this surface
+    /// in a view with `samples` samples, `jittered` or not. Apple's shader
+    /// compiler crashes on some wide variants (macOS 26.6, M4 Max): those of
+    /// a see-through surface with ground layers and more than one sample,
+    /// and those with the fitted lights in a view that traces no rays.
+    #[cfg(feature = "disk-shaders")]
+    fn one_combination(&self, samples: u32, jittered: bool) -> bool {
+        cfg!(target_os = "macos")
+            && self.widens_late()
+            && (self.blended_ground() && samples > 1
+                || self.fitted && !(self.traced && jittered))
     }
 
     /// Each soft switch with whether it is on, in the order of
@@ -5136,11 +5153,12 @@ impl Material for OdysseyMaterial {
         }
         #[cfg(feature = "disk-shaders")]
         let one_combination = crate::lookdev::wide()
-            && key.blended_ground()
-            && cfg!(target_os = "macos")
-            && descriptor.multisample.count > 1;
+            && key.one_combination(
+                descriptor.multisample.count,
+                mesh_key.contains(bevy::pbr::MeshPipelineKey::TEMPORAL_JITTER),
+            );
         #[cfg(feature = "disk-shaders")]
-        let key = if crate::lookdev::wide() && key.blended_ground() && !one_combination {
+        let key = if crate::lookdev::wide() && key.widens_late() && !one_combination {
             key.widened()
         } else {
             key
@@ -5284,13 +5302,6 @@ impl Material for OdysseyMaterial {
             }
             #[cfg(feature = "disk-shaders")]
             fragment.shader_defs.push("LOOKDEV".into());
-            // Apple's shader compiler crashes on the wide variants that trace
-            // no rays, and not once they leave out the tile lookups. The
-            // lookups only save work (docs/MAIN-SHADER.md).
-            #[cfg(feature = "disk-shaders")]
-            if crate::lookdev::wide() && cfg!(target_os = "macos") && !use_rays && !one_combination {
-                fragment.shader_defs.push("NO_TILE_LOOKUP".into());
-            }
             #[cfg(feature = "disk-shaders")]
             if one_combination {
                 fragment
