@@ -142,6 +142,16 @@ struct GroundParams {
     // 1 for each layer where a print is one in loose sand.
     loose: vec4<f32>,
 }
+// Whether the ground file gives the sand a wind (`hex_look` zw). A ground
+// without one has no code for windy sand in its shader (`SAND_WIND`), because
+// that code takes the graphics driver several seconds to compile.
+fn ground_windy() -> bool {
+@if(SAND_WIND || SAND_RELIEF) {
+    return dot(ground.hex_look.zw, ground.hex_look.zw) > 0.0001;
+} @else {
+    return false;
+}
+}
 // How much of the ground at the layers' weights `w` is loose sand, from 0 to
 // 1. A cover lies on the ground and does not count.
 fn ground_loose(w: vec4<f32>) -> f32 {
@@ -214,11 +224,13 @@ fn ground_value_noise(p: vec2<f32>) -> f32 {
     }
 }
     let at = vec2<i32>(cell);
-    let a = ground_hash(at);
-    let b = ground_hash(at + vec2<i32>(1, 0));
-    let c = ground_hash(at + vec2<i32>(0, 1));
-    let d = ground_hash(at + vec2<i32>(1, 1));
-    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+    // The cell's four corners. A loop, because the hash is long and the
+    // graphics driver compiles a copy of it for each place that calls it.
+    var h = vec4<f32>(0.0);
+    for (var i = 0; i < 4; i++) {
+        h = vec4<f32>(h.yzw, ground_hash(at + vec2<i32>(i & 1, i >> 1u)));
+    }
+    return mix(mix(h.x, h.y, u.x), mix(h.z, h.w, u.x), u.y);
 }
 // fract(sin(dot(cell, vec2(127.1, 311.7))) * 43758.5453) in whole numbers. In
 // floats, a card may round the same corner differently from two neighbouring
@@ -392,31 +404,79 @@ fn ground_line(game: vec2<f32>) -> GroundLine {
     let away = mix(max(near, far - 0.1), far, smoothstep(0.5 * reach, 0.85 * reach, far));
     return GroundLine(away, way / max(near, 1.0e-4), texel.w * 2.0);
 }
-// Fine noise from two turned grids, so that the squares of neither show.
-fn ground_crumbs(game: vec2<f32>) -> f32 {
-    let a = vec2<f32>(0.82 * game.x - 0.57 * game.y, 0.57 * game.x + 0.82 * game.y);
-    let b = vec2<f32>(0.34 * game.x + 0.94 * game.y, -0.94 * game.x + 0.34 * game.y);
-    return 0.55 * ground_value_noise(a * 61.0) + 0.45 * ground_value_noise(b * 113.0 + vec2<f32>(3.1, 8.7));
+// The noises that break up the ground beside a line and in its crack.
+struct LineNoises {
+    // How far the broken band reaches, and where it has gaps.
+    rag: f32,
+    gaps: f32,
+    // Where the crack narrows, and where dust fills it.
+    pinch: f32,
+    dust: f32,
+    // Fine crumbs at three sizes, each from two turned grids, so that the
+    // squares of neither show: x and y chip the crack's edge, z lies on its
+    // floor.
+    crumbs: vec3<f32>,
 }
-// How broken the ground beside `line` is at `game`, from 0 to 1: a ragged
-// band with gaps.
-fn ground_line_band(game: vec2<f32>, line: GroundLine) -> f32 {
-    let rag = 0.35 + 0.8 * ground_value_noise(game * 1.7) + 0.5 * ground_value_noise(game * 7.3);
-    let gaps = smoothstep(0.25, 0.5, ground_value_noise(game * 0.53 + vec2<f32>(7.7, 2.6)));
-    let reach = max(ground.lines[1].w * rag * min(line.share, 1.0), 0.01);
+// How many of the noises the band beside a line needs, and how many there are.
+const BAND_NOISES: i32 = 3;
+const LINE_NOISES: i32 = 13;
+// The first `count` noises at `game`. One loop with one call of the noise,
+// because the graphics driver compiles a copy of it for each call.
+fn ground_line_noises(game: vec2<f32>, count: i32) -> LineNoises {
+    var out = LineNoises(0.35, 0.0, 0.0, 0.0, vec3<f32>(0.0));
+    for (var i = 0; i < count; i++) {
+        var p = game;
+        switch i {
+            case 0: { p = game * 1.7; }
+            case 1: { p = game * 7.3; }
+            case 2: { p = game * 0.53 + vec2<f32>(7.7, 2.6); }
+            case 3: { p = game * 1.3 + vec2<f32>(1.3, 6.1); }
+            case 4: { p = game * 4.7; }
+            case 5: { p = game * 0.7 + vec2<f32>(4.4, 1.9); }
+            case 6: { p = game * 1.9; }
+            default: {
+                let q = game * select(select(0.5, 0.8, i < 11), 0.33, i < 9);
+                if (i & 1) == 1 {
+                    p = vec2<f32>(0.82 * q.x - 0.57 * q.y, 0.57 * q.x + 0.82 * q.y) * 61.0;
+                } else {
+                    p = vec2<f32>(0.34 * q.x + 0.94 * q.y, -0.94 * q.x + 0.34 * q.y) * 113.0 + vec2<f32>(3.1, 8.7);
+                }
+            }
+        }
+        let n = ground_value_noise(p);
+        switch i {
+            case 0: { out.rag += 0.8 * n; }
+            case 1: { out.rag += 0.5 * n; }
+            case 2: { out.gaps = n; }
+            case 3: { out.pinch = 0.6 * n; }
+            case 4: { out.pinch += 0.4 * n; }
+            case 5: { out.dust = 0.45 * n; }
+            case 6: { out.dust += 0.55 * n; }
+            default: {
+                let part = select(0.45, 0.55, (i & 1) == 1) * n;
+                out.crumbs += select(vec3<f32>(0.0), vec3<f32>(part), vec3<i32>((i - 7) / 2) == vec3<i32>(0, 1, 2));
+            }
+        }
+    }
+    return out;
+}
+// How broken the ground beside `line` is, from 0 to 1: a ragged band with
+// gaps. `noises` holds the first `BAND_NOISES` at least.
+fn ground_line_band(line: GroundLine, noises: LineNoises) -> f32 {
+    let gaps = smoothstep(0.25, 0.5, noises.gaps);
+    let reach = max(ground.lines[1].w * noises.rag * min(line.share, 1.0), 0.01);
     return (1.0 - smoothstep(0.55 * reach, reach, line.away)) * gaps * smoothstep(0.05, 0.4, line.share);
 }
-// The crack of `line` at `game` for a footprint of `width` metres where the
-// share `dusty` of the ground is dusty: x how far the point is inside it,
-// from 0 to 1, y how much dust fills it, z the metres past its edge.
-fn ground_split(game: vec2<f32>, line: GroundLine, width: f32, dusty: f32) -> vec3<f32> {
-    let pinch = 0.6 * ground_value_noise(game * 1.3 + vec2<f32>(1.3, 6.1)) + 0.4 * ground_value_noise(game * 4.7);
+// The crack of `line` for a footprint of `width` metres where the share
+// `dusty` of the ground is dusty: x how far the point is inside it, from 0 to
+// 1, y how much dust fills it, z the metres past its edge. `noises` holds all
+// of them.
+fn ground_split(line: GroundLine, noises: LineNoises, width: f32, dusty: f32) -> vec3<f32> {
     let share = mix(ground.lines[1].z, max(ground.lines[1].z, 0.68), dusty);
-    let dust = 0.45 * ground_value_noise(game * 0.7 + vec2<f32>(4.4, 1.9)) + 0.55 * ground_value_noise(game * 1.9);
-    let fill = smoothstep(0.72 - 0.62 * share, 1.02 - 0.62 * share, dust);
+    let fill = smoothstep(0.72 - 0.62 * share, 1.02 - 0.62 * share, noises.dust);
     // The crack narrows as the dust fills it, so it does not stop at once.
-    let half = 0.5 * ground.lines[1].x * line.share * mix(0.4, 1.8, smoothstep(0.2, 0.85, pinch)) * mix(1.0, 0.34, fill);
-    let chips = (ground_crumbs(game * 0.33) - 0.5) * (0.6 * half + 0.012) + (ground_crumbs(game * 0.8) - 0.5) * 0.006;
+    let half = 0.5 * ground.lines[1].x * line.share * mix(0.4, 1.8, smoothstep(0.2, 0.85, noises.pinch)) * mix(1.0, 0.34, fill);
+    let chips = (noises.crumbs.x - 0.5) * (0.6 * half + 0.012) + (noises.crumbs.y - 0.5) * 0.006;
     let past = line.away + chips - half;
     let soft = max(0.0025, 0.6 * width);
     // A crack thinner than the footprint covers only its share of it.
@@ -438,10 +498,11 @@ fn ground_split_height(height: f32, game: vec2<f32>, width: f32, dusty: f32) -> 
     if line.away > max(ground.lines[1].x * 2.0 + 0.05, 2.0 * ground.lines[1].w) {
         return height;
     }
-    let grow = 1.0 + (ground.lines[5].x - 1.0) * ground_line_band(game, line) * (1.0 - 0.6 * dusty);
+    let noises = ground_line_noises(game, LINE_NOISES);
+    let grow = 1.0 + (ground.lines[5].x - 1.0) * ground_line_band(line, noises) * (1.0 - 0.6 * dusty);
     let lifted = 0.62 + (height - 0.62) * grow;
-    let split = ground_split(game, line, width, dusty);
-    let crumbs = 0.3 * smoothstep(0.5, 0.75, ground_crumbs(game * 0.5));
+    let split = ground_split(line, noises, width, dusty);
+    let crumbs = 0.3 * smoothstep(0.5, 0.75, noises.crumbs.z);
     let bottom = mix(0.62 - ground.lines[1].y + crumbs, lifted - 0.2, smoothstep(0.5, 1.0, split.y));
     // Dust lies in a wide, shallow hollow where it fills the crack.
     let worn = (0.05 + 0.08 * max(dusty, split.y)) * exp(-max(split.z, 0.0) / mix(0.014, 0.035, split.y)) * min(line.share, 1.0);
@@ -572,15 +633,26 @@ fn sand_surface(game: vec2<f32>, width: f32, layer: u32, with_pbr: bool) -> Grou
     let flow = normalize(ground.hex_look.zw);
     let side = vec2<f32>(-flow.y, flow.x);
     let p = vec2<f32>(dot(game, flow), dot(game, side));
-    let h = sand_bands(p, width);
+    let d = clamp(width * 0.42, 0.0017, 0.18);
+    var h = vec4<f32>(0.0);
+    var down_wind = vec4<f32>(0.0);
+    var cross_wind = vec4<f32>(0.0);
+    // Here, a step down the wind and a step across it, with one call.
+    for (var i = 0; i < select(1, 3, with_pbr); i++) {
+        let bands = sand_bands(p + vec2<f32>(select(0.0, d, i == 1), select(0.0, d, i == 2)), width);
+        switch i {
+            case 0: { h = bands; }
+            case 1: { down_wind = bands; }
+            default: { cross_wind = bands; }
+        }
+    }
     // Keep the apparent dune relief within the floor's contact range.
     // For illumination the long wavelengths instead use metre-scale slopes.
     let height = clamp(0.52 + dot(h, vec4<f32>(0.18, 0.13, 0.88, 0.037)), 0.04, 0.96);
     var result = GroundTexel(vec4<f32>(0.0, 0.0, 0.0, height), vec4<f32>(0.5, 0.5, 0.8, 1.0));
     if with_pbr {
-        let d = clamp(width * 0.42, 0.0017, 0.18);
-        let dx = (sand_bands(p + vec2<f32>(d, 0.0), width) - h) / d;
-        let dy = (sand_bands(p + vec2<f32>(0.0, d), width) - h) / d;
+        let dx = (down_wind - h) / d;
+        let dy = (cross_wind - h) / d;
         let metres = vec4<f32>(1.64, 0.37, 0.053, 0.00115);
         let slope = flow * dot(dx, metres) + side * dot(dy, metres);
         // Group grains into small irregular clusters. Their normal is
@@ -1164,9 +1236,11 @@ fn sand_grain(game: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, layer: u32, lifted:
 fn ground_layer_texel(uv: vec2<f32>, layer: u32, ddx: vec2<f32>, ddy: vec2<f32>, with_pbr: bool) -> GroundTexel {
     let hex = ground.hex[layer];
     var out: GroundTexel;
-    if layer == 0u && dot(ground.hex_look.zw, ground.hex_look.zw) > 0.0001 {
+    if layer == 0u && ground_windy() {
+@if(SAND_WIND || SAND_RELIEF) {
         let tile = 1.0 / ground.tiles[layer];
         out = sand_surface(uv * tile, max(length(ddx), length(ddy)) * tile, layer, with_pbr);
+}
     } else if hex <= 0.0 {
         out = GroundTexel(textureSampleGrad(ground_surfaces, ground_surface_sampler, uv, layer, ddx, ddy), vec4<f32>(0.5, 0.5, 0.88, 1.0));
         if with_pbr {

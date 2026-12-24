@@ -119,6 +119,8 @@ fn init(mut commands: Commands, cache: Res<PipelineCache>) {
         shader: crate::shaders::GROUND_CANVAS.handle(),
         shader_defs: vec![
             ShaderDefVal::from("GROUND_LAYERS"),
+            // One pipeline serves the ground of every area.
+            ShaderDefVal::from("SAND_WIND"),
             ShaderDefVal::UInt("MATERIAL_BIND_GROUP".into(), GROUND_GROUP),
         ],
         entry_point: Some("draw".into()),

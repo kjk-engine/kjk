@@ -3147,6 +3147,7 @@ impl<'t> Spawner<'t> {
                     .pbr_rm(rm_handle)
                     .ground(is_room && texture.is_some_and(|t| self.ground.iter().any(|g| g == t)))
                     .sand_relief(self.dunes.as_ref().is_some_and(|g| g.ground.sand.is_some()))
+                    .sand_wind(self.dunes.is_some())
                     .wall(walled)
                     .bark(barked)
                     .built(built_bound)

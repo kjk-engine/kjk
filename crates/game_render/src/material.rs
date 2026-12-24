@@ -795,6 +795,10 @@ pub struct OdysseyMaterial {
     /// (`kjk_game::sand_relief`), traced in the prepass and the main pass
     /// (`SAND_RELIEF`).
     pub sand_relief: bool,
+    /// With `ground`: the area's ground file gives its sand a wind
+    /// (`kjk_game::ground::Ground::sand_wind`), so its shader holds the code
+    /// of windy sand (`SAND_WIND`).
+    pub sand_wind: bool,
     /// With `ground`: a rock wall face (`surface_walls`), drawn by the
     /// ground's path with the rock's params and pictures.
     pub wall: bool,
@@ -2147,6 +2151,12 @@ impl OdysseyMaterial {
         self
     }
 
+    /// With `ground`, holds the code of sand with a wind (`sand_wind`).
+    pub fn sand_wind(mut self, wind: bool) -> OdysseyMaterial {
+        self.sand_wind = wind;
+        self
+    }
+
     /// Draws it as layer `layer` of a fall's sheet (`water_falls`), or as
     /// before.
     pub fn fall_layer(mut self, layer: Option<usize>) -> OdysseyMaterial {
@@ -2366,6 +2376,7 @@ impl OdysseyMaterial {
             weather: None,
             ground: false,
             sand_relief: false,
+            sand_wind: false,
             wall: false,
             own_surface: false,
             bark: false,
@@ -2715,6 +2726,7 @@ impl OdysseyMaterial {
             unlit: !particles && flag(UNLIT),
             ground,
             sand_relief: ground && !self.wall && self.sand_relief,
+            sand_wind: ground && self.sand_wind,
             rock_wall: ground && self.wall,
             own_surface: ground && self.wall && self.own_surface,
             bark: ground && self.wall && self.bark,
@@ -2841,6 +2853,7 @@ impl OdysseyMaterial {
         }
         mat.ground = spec.ground;
         mat.sand_relief = spec.sand_relief;
+        mat.sand_wind = spec.sand_wind;
         mat.wall = spec.rock_wall;
         mat.own_surface = spec.own_surface;
         mat.bark = spec.bark;
@@ -4331,6 +4344,9 @@ pub(crate) struct WarmupSpec {
     /// The material's ground is sand with the ripples' height
     /// (`OdysseyMaterial::sand_relief`).
     pub sand_relief: bool,
+    /// The material's ground is sand with a wind
+    /// (`OdysseyMaterial::sand_wind`).
+    pub sand_wind: bool,
     /// The material's ground is a rock wall (`OdysseyMaterial::wall`).
     pub rock_wall: bool,
     /// The material's rock is its own texture
@@ -4382,6 +4398,7 @@ impl WarmupSpec {
             motion_only: true,
             ground: false,
             sand_relief: false,
+            sand_wind: false,
             rock_wall: false,
             own_surface: false,
             bark: false,
@@ -4486,6 +4503,9 @@ pub struct OdysseyKey {
     /// (`OdysseyMaterial::sand_relief`, `SAND_RELIEF`): both passes trace
     /// it and write its depth.
     sand_relief: bool,
+    /// Its ground is sand with a wind (`OdysseyMaterial::sand_wind`,
+    /// `SAND_WIND`).
+    sand_wind: bool,
     /// Its ground is a rock wall (`OdysseyMaterial::wall`), and its variant
     /// holds the rock wall's code and not the floor's (`ROCK_WALL`).
     rock_wall: bool,
@@ -4635,6 +4655,7 @@ impl OdysseyKey {
                 && material.ground
                 && !material.wall
                 && material.sand_relief,
+            sand_wind: enhanced && !particles && material.ground && material.sand_wind,
             rock_wall: enhanced && !particles && material.ground && material.wall,
             own_surface: enhanced
                 && !particles
@@ -5341,6 +5362,9 @@ impl Material for OdysseyMaterial {
             }
             if key.ground {
                 fragment.shader_defs.push("GROUND_LAYERS".into());
+            }
+            if key.sand_wind {
+                fragment.shader_defs.push("SAND_WIND".into());
             }
             if key.sand_relief {
                 fragment.shader_defs.push("SAND_RELIEF".into());

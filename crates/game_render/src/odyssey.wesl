@@ -47,6 +47,7 @@ import kjk::odyssey_helpers::{lamp_strength, max3, safe_normalize, sanitize_hdr,
     GroundPixel, ground_bed, ground_boot, ground_boot_look, boot_water, ground_rim, ground_pool_out, ground_shading_normal, ground_shadow, ground_sparkle, sand_air, ground_stamp_out, ground_surface, ground_water_depth
 };
 @if(GROUND_LAYERS) import kjk::ground_compose::{ground, print_look};
+@if(GROUND_LAYERS && (SAND_WIND || SAND_RELIEF)) import kjk::ground_compose::{ground_windy};
 @if(SAND_RELIEF) import kjk::odyssey_ground::{quartz_at, quartz_dx, quartz_dy, quartz_normal};
 @if(SAND_RELIEF) import kjk::ground_compose::{sand_summit, sand_land, sand_risen, dune_direction};
 @if(SAND_RELIEF) import kjk::sand_relief::{sand_base, sand_bed, sand_depth, sand_light, sand_normal, sand_sky, sand_sun, sand_floor, sand_raised, sand_found, sand_eye_floor, sand_gather, sand_lit, sand_lit_swell};
@@ -2966,7 +2967,8 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
         );
 }
 } @else {
-        if dot(ground.hex_look.zw, ground.hex_look.zw) > 0.0001 {
+@if(SAND_WIND || SAND_RELIEF) {
+        if ground_windy() {
             // A grain only glints where a sun reaches it. The bake keeps the
             // share of the suns that does, 1 in the open and about 0.5 where
             // one of two suns is hidden.
@@ -2977,6 +2979,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             let shine = ground_sparkle(view_dir, normalize(ground_light), shade_normal);
             pbr_spec += vec3<f32>(3.6, 3.25, 2.8) * (shine * sun_share);
         }
+}
         contact_vis = contact_vis * ground_shadow(normalize(ground_light));
 }
     }
@@ -3233,8 +3236,8 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                     rt_spec = rt_spec + ggx_spec(shade_normal, view_dir, d_dir, pbr.roughness, pbr.f0) * (min(rt_dom_len, 4.0) * 0.45 * rt_vis);
                 }
                 if probe_list.sun_way.w > 0.5 && rt_sun1_vis > 0.01 {
-@if(GROUND_LAYERS) {
-                    if ground_on && ground.wall.x < 0.5 && dot(ground.hex_look.zw, ground.hex_look.zw) > 0.0001 {
+@if(GROUND_LAYERS && (SAND_WIND || SAND_RELIEF)) {
+                    if ground_on && ground.wall.x < 0.5 && ground_windy() {
                         let sun = probe_list.sun_way.xyz;
                         let glints = ground_sparkle(view_dir, sun, shade_normal);
 @if(!SAND_RELIEF) {

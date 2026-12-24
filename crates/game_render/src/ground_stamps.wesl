@@ -237,12 +237,23 @@ fn stamps_at_time(game: vec2<f32>, across: vec2<f32>, along: vec2<f32>, colour: 
         if moving {
             // Taper the displaced soil before the edge of the indexed box.
             margin = smoothstep(0.0, 0.045, min(0.375 - abs(local.x), 0.835 - abs(local.y)));
-            clod = ground_value_noise(game / 0.024);
             let at_boot = game / 0.019;
-            let bent = vec2<f32>(ground_value_noise(at_boot), ground_value_noise(at_boot + vec2<f32>(4.3, 7.8))) - 0.5;
+            var noises = vec4<f32>(0.0);
+            for (var i = 0; i < 4; i++) {
+                var p = at_boot;
+                switch i {
+                    case 0: { p = game / 0.024; }
+                    case 1: {}
+                    case 2: { p = at_boot + vec2<f32>(4.3, 7.8); }
+                    default: { p = game / 0.007; }
+                }
+                noises = vec4<f32>(noises.yzw, ground_value_noise(p));
+            }
+            clod = noises.x;
+            let bent = noises.yz - 0.5;
             // Dry sand slides into a smooth edge, so it bends the outline less.
             local += (m * bent) * select(0.010, 0.003, in_layer);
-            crumbs = ground_value_noise(game / 0.007) - 0.5;
+            crumbs = noises.w - 0.5;
         }
         let packed = stamps[s + 5u];
         let rect = vec3<f32>(unpack2x16unorm(stamps[s + 4u]), f32(packed & 0xffffu) / 65535.0);

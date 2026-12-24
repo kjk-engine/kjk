@@ -11,9 +11,10 @@ import kjk::odyssey_helpers::{safe_normalize};
     CoverPiece, GroundParams, ground, ground_cover, ground_cover_data, ground_cover_piece, ground_layer_texel,
     ground_height, ground_mask, ground_sampler, ground_surface_sampler, ground_surfaces,
     ground_surfaces_pbr, ground_value_noise, ground_loose, ground_weights, ground_layer_share, GROUND_LAYER_COUNTS, print_look,
-    ground_crumbs, ground_dusty, ground_line, ground_line_band, ground_lines_on, ground_split
+    ground_dusty, ground_line, ground_line_band, ground_line_noises, ground_lines_on, ground_split, ground_windy, BAND_NOISES, LINE_NOISES
 };
-@if(GROUND_LAYERS) import kjk::odyssey_sand::{sand_drift, sand_facet};
+@if(GROUND_LAYERS) import kjk::odyssey_sand::{sand_facet};
+@if(GROUND_LAYERS && (SAND_WIND || SAND_RELIEF)) import kjk::odyssey_sand::{sand_drift};
 @if(GROUND_LAYERS) import kjk::ground_stamps::{stamp_piece_top, stamps_at_time, stamps_on};
 @if(SAND_RELIEF) import kjk::sand_relief::sand_crest;
 @if(SAND_RELIEF) import kjk::odyssey_sand::quartz_cluster;
@@ -138,7 +139,7 @@ fn ground_surface_at(
     debris: f32,
 ) -> GroundPixel {
     let w = ground_weights(world, lit);
-    let sand = dot(ground.hex_look.zw, ground.hex_look.zw) > 0.0001;
+    let sand = ground_windy();
     let reach = select(vec2<f32>(8.0, 16.0), vec2<f32>(11.0, 26.0), sand);
     let fade = (1.0 - smoothstep(reach.x, reach.y, distance(world, view.world_position))) * slope_fade;
     ground_hit_w = w;
@@ -233,20 +234,22 @@ fn ground_surface_at(
         let line = ground_line(game);
         let foot = max(length(across), length(along));
         let dusty = ground_dusty(w);
-        let band = ground_line_band(game, line);
+        let in_reach = line.away < 2.0 * ground.lines[1].x + 0.05 + foot;
+        let noises = ground_line_noises(game, select(BAND_NOISES, LINE_NOISES, in_reach));
+        let band = ground_line_band(line, noises);
         let middle = smoothstep(ground.lines[4].w, ground.lines[4].w + 1.6, line.away);
         out.colour *= mix(vec3<f32>(1.0), ground.lines[3].xyz, band);
         out.colour *= mix(vec3<f32>(1.0), ground.lines[4].xyz, middle);
         out.normal *= 1.0 + 0.5 * (ground.lines[5].x - 1.0) * band * (1.0 - 0.6 * dusty);
-        if line.away < 2.0 * ground.lines[1].x + 0.05 + foot {
-            let split = ground_split(game, line, foot, dusty);
+        if in_reach {
+            let split = ground_split(line, noises, foot, dusty);
             let wall = split.x * (1.0 - smoothstep(0.0, 0.009, -split.z)) * (1.0 - split.y);
             // The floor's crumbs are the clay's own picture, at a third of
             // its size.
             let t = ground.tiles.x * 3.1;
             let scan = textureSampleGrad(ground_surfaces, ground_surface_sampler, game.yx * t, 0, across.yx * t, along.yx * t).rgb;
             let grit = clamp(dot(scan, LUMA) / max(dot(ground_bed, LUMA), 0.01), 0.35, 1.5);
-            let crumb = smoothstep(0.5, 0.75, ground_crumbs(game * 0.5));
+            let crumb = smoothstep(0.5, 0.75, noises.crumbs.z);
             let deepest = smoothstep(0.35, 1.0, -split.z / max(0.5 * ground.lines[1].x * line.share, 0.004));
             let open = mix(ground.lines[2].xyz * (1.35 - 0.6 * deepest), ground_bed * 0.7, 0.65 * crumb) * grit;
             // Where dust fills the crack, the plates' own surface shows through
@@ -482,7 +485,9 @@ fn ground_surface_at(
 } @else {
         let far = smoothstep(8.0, 32.0, distance(world, view.world_position));
 }
+@if(SAND_WIND || SAND_RELIEF) {
         sand_air = sand_drift(flat_game, wind, face, eye, width, globals.time) * (1.0 - far);
+}
     }
 @if(SAND_RELIEF) {
         let axis = normalize(wind);
@@ -659,7 +664,12 @@ fn ground_water_depth(world: vec3<f32>, fill: f32) -> f32 {
 // A smooth noise from 0 to 1 over the ground at `game`: two value noises,
 // one with cells of 9 m and one of 23 m.
 fn ground_wander(game: vec2<f32>) -> f32 {
-    return 0.6 * ground_value_noise(game / 9.0) + 0.4 * ground_value_noise(game / 23.0 + vec2<f32>(3.7, 1.9));
+    var sum = 0.0;
+    for (var i = 0; i < 2; i++) {
+        let p = select(game / 9.0, game / 23.0 + vec2<f32>(3.7, 1.9), i == 1);
+        sum += select(0.6, 0.4, i == 1) * ground_value_noise(p);
+    }
+    return sum;
 }
 // The directions of game X and game Y along a face with normal `face`.
 fn ground_along_x(face: vec3<f32>) -> vec3<f32> {
@@ -805,52 +815,60 @@ fn ground_field_top() -> f32 {
 // eases off, where its steps would streak.
 fn ground_parallax(game: vec2<f32>, face: vec3<f32>, eye: vec3<f32>, far_fade: f32) -> vec2<f32> {
     let up = dot(eye, face);
-    let sand = dot(ground.hex_look.zw, ground.hex_look.zw) > 0.0001;
+    let sand = ground_windy();
     let fade = far_fade * select(smoothstep(0.08, 0.35, up), smoothstep(0.052, 0.218, up), sand);
     ground_hit = vec4<f32>(game, 0.0, fade);
     let top = 0.0;
     let bottom = ground.blend.w * fade;
-    if ground_field_top() + bottom < 0.001 || up < 0.05 {
-        ground_hit.z = ground_field(game);
-        return game;
-    }
-    let side = vec2<f32>(dot(eye, ground_along_x(face)), dot(eye, ground_along_y(face)));
-    // How far across the ground the ray goes for each metre it sinks.
-    let slant = -side / up;
-    let steps = mix(select(32.0, 44.0, sand), 12.0, up);
-    let span = max(top + bottom, 1.0e-4);
-    var sunk = -top;
-    var above = sunk + ground_relief_step(game + slant * sunk);
-    var last_sunk = sunk;
-    var last_above = above;
-    for (var i = 0; i < 44; i++) {
-        if above >= 0.0 || f32(i) >= steps {
-            break;
-        }
-        last_sunk = sunk;
-        last_above = above;
-        sunk += span / steps;
-        // The ray's height is -sunk; the ground stands over it by `above`.
-        above = sunk + ground_relief_step(game + slant * sunk);
-    }
-    // Refine the bracketing interval when a grazing view magnifies
-    // small errors in depth into a visible staircase on a slip face.
-    if sand && up < 0.46 && above >= 0.0 && last_above < 0.0 {
-        for (var k = 0; k < 3; k++) {
+    let flat = ground_field_top() + bottom < 0.001 || up < 0.05;
+    var on_relief = game;
+    if !flat {
+        let side = vec2<f32>(dot(eye, ground_along_x(face)), dot(eye, ground_along_y(face)));
+        // How far across the ground the ray goes for each metre it sinks.
+        let slant = -side / up;
+        let steps = mix(select(32.0, 44.0, sand), 12.0, up);
+        let span = max(top + bottom, 1.0e-4);
+        var sunk = -top;
+        var above = 0.0;
+        var last_sunk = sunk;
+        var last_above = above;
+        // The steps down, then three halvings of the last one. All of them read
+        // the relief at one place in the code, or it is compiled once for each.
+        var halvings = 0;
+        for (var i = 0; i < 48; i++) {
             let mid = 0.5 * (sunk + last_sunk);
-            let hit = mid + ground_relief_step(game + slant * mid);
-            if hit >= 0.0 {
+            let at = select(sunk, mid, halvings > 0);
+            let hit = at + ground_relief_step(game + slant * at);
+            if halvings == 0 {
+                above = hit;
+                if hit < 0.0 {
+                    if f32(i) >= steps || i >= 44 {
+                        break;
+                    }
+                    last_sunk = sunk;
+                    last_above = hit;
+                    sunk += span / steps;
+                    continue;
+                }
+                if !(sand && up < 0.46 && last_above < 0.0) {
+                    break;
+                }
+            } else if hit >= 0.0 {
                 sunk = mid;
                 above = hit;
             } else {
                 last_sunk = mid;
                 last_above = hit;
             }
+            halvings++;
+            if halvings > 3 {
+                break;
+            }
         }
+        // Where the ray crossed the relief between the last two steps.
+        let cross = select(clamp(-last_above / max(above - last_above, 1.0e-6), 0.0, 1.0), 0.0, bottom < 0.001);
+        on_relief = game + slant * mix(last_sunk, sunk, cross);
     }
-    // Where the ray crossed the relief between the last two steps.
-    let cross = select(clamp(-last_above / max(above - last_above, 1.0e-6), 0.0, 1.0), 0.0, bottom < 0.001);
-    let on_relief = game + slant * mix(last_sunk, sunk, cross);
     ground_hit = vec4<f32>(on_relief, ground_field(on_relief), fade);
     return on_relief;
 }
@@ -869,7 +887,7 @@ fn ground_shadow(light: vec3<f32>) -> f32 {
     let side = vec2<f32>(dot(light, ground_along_x(face)), dot(light, ground_along_y(face)));
     // How far across the ground the ray to the light goes for each metre it
     // climbs, at most as far as a light 10 degrees up would.
-    let sand = dot(ground.hex_look.zw, ground.hex_look.zw) > 0.0001;
+    let sand = ground_windy();
     // For loose sand keep the azimuth, but lower the sun for the
     // height-field trace alone. The baked bounce fills the shadow.
     let reach = side / select(max(rise, 0.18), max(length(side) * 0.215, 0.04), sand);
