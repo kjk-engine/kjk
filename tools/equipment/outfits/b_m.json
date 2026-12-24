@@ -2236,9 +2236,9 @@
     "robe": {
      "like": "cloth",
      "colour": [
-      0.71,
-      0.58,
-      0.42
+      0.675,
+      0.545,
+      0.39
      ],
      "weave": "coarse",
      "folds": 0.5,
@@ -2283,9 +2283,9 @@
     "boot": {
      "like": "leather",
      "colour": [
-      0.435,
-      0.295,
-      0.155
+      0.46,
+      0.32,
+      0.17
      ],
      "rough": 0.5,
      "folds": 0.4,
@@ -2330,11 +2330,11 @@
     "brass": {
      "like": "steel",
      "colour": [
-      0.8,
-      0.64,
-      0.42
+      0.93,
+      0.76,
+      0.48
      ],
-     "rough": 0.46
+     "rough": 0.48
     }
    }
   }
@@ -3058,8 +3058,8 @@
    "flare": 0.5,
    "room": 5,
    "guide": {
-    "columns": 16,
-    "rows": 5,
+    "columns": 12,
+    "rows": 4,
     "first": 1.5,
     "ease": 14,
     "slip": [

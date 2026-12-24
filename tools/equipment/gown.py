@@ -11,6 +11,8 @@ The field `gown` has these keys. Heights are in centimetres above the floor, ang
 
     leave      areas of the original's texture: left, right, bottom, top. Each piece of the original that lies inside one of them is left out.
                The first area holds the skirt, the second one the legs with the boots and the third one the hood on the back
+    sleeve     the place along the arm where a new long sleeve begins (1 is the elbow, 2 the wrist). It is for an original whose sleeves end
+               at the elbow and leave skin bare above the forearm
     trousers   the legs, as in the layers of `cloth_layers.py`
     boots      the same for the boots
     skirt      top (hidden below the vest), hem, thick, pleats (their number), deep (their depth at the hem), hang (the folds of the cloth between
@@ -25,8 +27,10 @@ from __future__ import annotations
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
+import scipy.sparse as sp
 from scipy import ndimage
 
 import build
@@ -76,6 +80,61 @@ def with_legs(s: fine.Surface, side: str, low: float) -> fine.Surface:
     return fine.Surface(np.r_[s.v0, v], np.r_[s.v, v], f, np.r_[s.uv, np.zeros((more, 3, 2), s.uv.dtype)], np.r_[s.old, np.zeros(more, s.old.dtype)], core.pieces(f, len(s.v) + len(v)), np.r_[s.w, share], s.bones)
 
 
+def long_sleeves(s: fine.Surface, side: str, place: float) -> fine.Surface:
+    """The original with sleeves that go on to the wrists. Its own sleeves end below the elbow, and a second piece begins there for the forearm
+    and the hand, so skin shows between the two. The sleeve is cut at `place` along the arm, where 1 is the elbow and 2 the wrist, and a
+    new tube follows from there. The tube gets the width of the second piece, which goes away."""
+    on = np.where(s.v[:, 0] > 0, 1, -1)
+    at, far = np.zeros(len(s.v)), np.zeros(len(s.v))
+    for sign in (1, -1):
+        at[on == sign], far[on == sign], _ = cl.limb(side, "arm", s.v[on == sign], sign)
+    arm = far < 0.15
+    lower = np.zeros(len(s.v), bool)
+    for k in np.unique(s.piece):
+        i = s.piece == k
+        lower |= i & (at[i].min() > 1.05) & (np.median(at[i]) > 1.3)
+    if not lower.any():
+        raise SystemExit("The original has no pieces of its own for the forearms, so its sleeves cannot be made longer.")
+    j = cl.joints(side)
+    a, b = (np.asarray(j[k], float) for k in cl.LINES["arm"][1])
+    long = np.linalg.norm(b - a)
+    steps = np.linspace(place, 2.06, int((2.06 - place) * long / 0.005))[1:]
+    bins = np.linspace(1.3, 1.9, 13)
+    width = [np.median(far[lower & arm & (np.abs(at - t) < 0.04)]) for t in bins]
+    f = s.f[~lower[s.f].any(1)]
+    d = np.where(arm, (place - at) * long, 1.0)
+    v, f, (v0, w), d = build.cut(s.v, f, [s.v0, s.w], d, 1.5e-3)
+    v, f, (v0, w, d), _ = build.tidy(v, f[(d[f] >= 0).all(1) & (d[f] > 0).any(1)], [v0, w, d])
+    for sign in (1, -1):
+        e = core.open_edges(f)
+        e = e[(d[e] == 0).all(1) & (v[e, 0].mean(1) * sign > 0)]
+        # `open_edges` does not tell the direction of an edge, so it comes from the triangles.
+        code = lambda a: a[:, 0].astype(np.int64) * len(v) + a[:, 1]  # noqa: E731, B023
+        e = np.where(np.isin(code(e), code(np.r_[f[:, [0, 1]], f[:, [1, 2]], f[:, [2, 0]]]))[:, None], e, e[:, ::-1])
+        ring, new = np.unique(e, return_inverse=True)
+        new = new.reshape(-1, 2)
+        start, way = a * [sign, 1, 1], (b - a) * [sign, 1, 1]
+        t0 = (v[ring] - start) @ way / long ** 2
+        out = v[ring] - start - t0[:, None] * way
+        wide = np.linalg.norm(out, axis=1)
+        n = len(ring)
+        x, tri, low = [], [], ring
+        for k, t in enumerate(steps):
+            share = STEP(place, place + 0.3, t)
+            r = wide * (1 - share) + np.interp(t, bins, width) * share
+            x.append(start + (t0 + (t - place))[:, None] * way + out * (r / wide)[:, None])
+            up = len(v) + k * n + np.arange(n)
+            tri += [np.stack([low[new[:, 1]], low[new[:, 0]], up[new[:, 0]]], 1), np.stack([low[new[:, 1]], up[new[:, 0]], up[new[:, 1]]], 1)]
+            low = up
+        x = np.concatenate(x)
+        own = np.zeros((len(x), w.shape[1]), w.dtype)
+        own[:, s.bones.index(("l" if sign > 0 else "r") + "forearm_g")] = 1
+        v0 = np.r_[v0, np.tile(v0[ring] - v[ring], (len(steps), 1)) + x]
+        v, w, d, f = np.r_[v, x], np.r_[w, own], np.r_[d, np.ones(len(x))], np.r_[f, *tri]
+        say(f"  a sleeve goes on to the wrist from a ring of {n} points")
+    return fine.Surface(v0, v, f, np.zeros((len(f), 3, 2), s.uv.dtype), np.zeros(len(f), s.old.dtype), core.pieces(f, len(v)), w, s.bones)
+
+
 def without_legs(out: dict, high: float) -> dict:
     """The garment without the part of the suit that lies below a height. The cloth of `layers` takes its place."""
     v, f = out["v"], out["f"]
@@ -88,10 +147,12 @@ def without_legs(out: dict, high: float) -> dict:
     return {**out, "f": new.reshape(-1, 3), **{k: number[out[k]] for k in ("merge", "foot", "flat")}}
 
 
-def only(o: dict, areas: list, go, legs: float = 0.0):
-    """Runs `go` while the original has no pieces in these areas. It gets the legs of our body from the height `legs` upward."""
+def only(o: dict, areas: list, go, legs: float = 0.0, sleeve: float = 0.0):
+    """Runs `go` while the original has no pieces in these areas. It gets the legs of our body from the height `legs` upward, and with
+    `sleeve` it gets long sleeves from that place along the arm."""
     whole = fine.load
-    fine.load = lambda *a: with_legs(without(whole(*a), areas), o["side"], legs)
+    arms = lambda s: long_sleeves(s, o["side"], sleeve) if sleeve else s  # noqa: E731
+    fine.load = lambda *a: with_legs(arms(without(whole(*a), areas)), o["side"], legs)
     try:
         return go()
     finally:
@@ -135,6 +196,9 @@ class Gown:
         wall = ndimage.gaussian_filter1d(ndimage.minimum_filter1d(wall, 3, mode="wrap"), 1.5, mode="wrap") - p["thick"] / 2000 - 0.0012
         down = np.maximum(self.low - self.gy, 0)
         got = np.minimum(np.maximum(got, wall[:, None] * (down > 0)), wall[:, None] + p.get("flare", 0.5) * down)
+        # The seat stands out right below the band, more than the flare allows.
+        seat = np.where(inner > 0, ndimage.maximum_filter(inner, 3, mode=("wrap", "nearest")) + p["thick"] / 2000 + p.get("clear", 7) / 1000, 0)
+        got = np.maximum(got, seat * (down > 0))
         for k in range(len(self.gy) - 2, -1, -1):
             got[:, k] = np.maximum(got[:, k], got[:, k + 1])
         got = ndimage.gaussian_filter(got, (2, 2.5), mode=("wrap", "nearest"))
@@ -151,7 +215,6 @@ class Gown:
 
     def folds(self, u, y):
         """Knife pleats that all look away from the front, and softer folds of the cloth between them."""
-        from types import SimpleNamespace
 
         p, down = self.p, np.maximum(self.low - y, 0)
         rng = np.random.default_rng(p.get("seed", 6))
@@ -277,6 +340,37 @@ def links(g: Gown, p: dict, outer) -> list:
 # ------------------------------------------------ the cowl
 
 
+def cover(x, f, sheets: list, far: float = 0.08, reach: float = 0.025, rounds: int = 6):
+    """Lifts a sheet smoothly over several open sheets at once. `sheets` holds points, triangles, and the room in metres above them.
+
+    `cl.above` does this for one sheet that is near. Here the sheet may start up to `far` metres below the others."""
+    long = float(np.median(np.linalg.norm(x[f[:, 0]] - x[f[:, 1]], axis=1)))
+    solve = cl.solver(sp.eye(len(x)) + (reach / long) ** 2 / 6 * core.edge_laplacian(x, f)).solve
+    below = []
+    for g, h, room in sheets:
+        rim = np.zeros(len(g), bool)
+        rim[layout.rim_of(h).ravel()] = True
+        below.append((core.B.Surface(g, h, 16), core.B.cKDTree(g), rim[h].any(1), room))
+    for _ in range(rounds):
+        n = core.unit(build.even(x, f, core.normals(x, f), 0.02))
+        need = np.zeros(len(x))
+        for surf, tree, open_, room in below:
+            near = np.nonzero(tree.query(x, distance_upper_bound=far)[0] < far)[0]
+            if not len(near):
+                continue
+            _, tri, _, d = surf.closest(x[near], n[near], far)
+            on = ~open_[tri] & (np.abs(d) < far) & ((surf.fn[tri] * n[near]).sum(1) > 0.3)
+            need[near] = np.maximum(need[near], np.where(on, np.clip(room - d, 0, far), 0))
+        if need.max() < 3e-4:
+            break
+        up = need.copy()
+        for _ in range(12):
+            q = np.maximum(solve(up), 0)
+            up += np.maximum(need - q, 0)
+        x = x + q[:, None] * n
+    return x
+
+
 class Cowl:
     """A wide collar that lies in folds on the chest and the shoulders and ends behind as a pointed hood."""
 
@@ -287,7 +381,7 @@ class Cowl:
         q = x - self.neck
         return np.abs(np.degrees(np.arctan2(q[:, 0], q[:, 2]))), np.hypot(q[:, 0], q[:, 2])
 
-    hood = lambda self, x: coat.Coat.hood(self, x)  # noqa: E731
+    hood = lambda self, x: coat.Coat.hood(SimpleNamespace(p={"shawl": self.p}), x)  # noqa: E731
 
     def inside(self, x):
         """How far inside the outline a place lies, in metres."""
@@ -379,13 +473,18 @@ def layers(o: dict, out: dict, keep: dict) -> cl.Pile:
         q = p["cowl"]
         c = Cowl(w, q)
         plain, f = once("cowl", {k: a for k, a in q.items() if not k.startswith("folds") and k not in ("thick", "clear")}, c.sheet)
-        x = plain
-        for name in names:
-            on = of(name)
-            if name.startswith("glove") or not on.any() or (core.B.cKDTree(x[::7]).query(out["v"][on][::5])[0] > 0.05).all():
+        below, close = [], core.B.cKDTree(plain[::7]).query(out["v"], distance_upper_bound=0.09)[0] < 0.09
+        # The suit of the original can stand far off from our shoulders, so it counts as well.
+        for k, name in enumerate(["", *names], -1):
+            on = out["point_part"] == k
+            if name.startswith("glove") or not on.any() or (core.B.cKDTree(plain[::7]).query(out["v"][on][::5])[0] > 0.05).all():
                 continue
-            t = out["f"][(out["part"] == names.index(name)) & (out["face"] == 0)]
-            x = cl.above(x, f, *build.tidy(out["v"], t, [])[:2], q.get("clear", 2.0) / 1000 + q["thick"] / 2000)
+            t = out["f"][(out["part"] == k) & (out["face"] == 0)]
+            t = t[close[t].all(1)]
+            if len(t):
+                below.append((*build.tidy(out["v"], t, [])[:2], q.get("clear", 2.0) / 1000 + q["thick"] / 2000))
+        x = cover(plain, f, below)
+        x = cover(fine.fair(x, f, 0.012), f, below, rounds=3)
         n = core.unit(build.even(x, f, core.normals(x, f), 0.012))
         rim = sh.from_edge(x, f, 0.03)
         x = x + n * (c.lift(plain) * (0.35 + 0.65 * STEP(0.0, 0.02, rim)))[:, None]
@@ -413,7 +512,7 @@ def join(out: dict, more: dict) -> dict:
 
 def plates(name: str, o: dict) -> dict:
     """The parts that `build.py` makes, without its legs."""
-    return without_legs(only(o, o["gown"]["leave"], lambda: build.build(name)), o["gown"]["skirt"]["top"] / 100 - 0.04)
+    return without_legs(only(o, o["gown"]["leave"], lambda: build.build(name), sleeve=o["gown"].get("sleeve", 0)), o["gown"]["skirt"]["top"] / 100 - 0.04)
 
 
 def make(name: str, o: dict, keep: dict | None = None) -> dict:

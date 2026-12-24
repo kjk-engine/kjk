@@ -94,6 +94,8 @@ designs, and `python item_list.py open` lists the ones that are not finished.
   of `solids.py` describes its fields.
 - A `zone` with a `form` gives the body a smooth ground of its own there. `form` lists places along the chart with the distance from the skin
   in millimetres. The clothes then do not follow the pockets and the torn places of the original.
+  A zone must not end on a foot, because the cloth folds over itself there and leaves a cleft beside the arch. Give the shin a zone down to
+  130 and the whole foot a second one on the chart `boot`, as `base_foot` in `outfits/bm_f.json` does.
 - A part that one can look into needs an inner side, such as a jacket, a vest or the upper end of a boot. `"inside": 55` makes one that is
   55 mm deep. Without it, skin shows at the upper end of a boot when the knee bends.
 - A collar that names `tunic` in `over` lies on the tunic and rises to the neck behind it. `soft` says how far the corners of its

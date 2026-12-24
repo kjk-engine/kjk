@@ -55,6 +55,7 @@ STAMPS = BUILD.parent / "stamps"
 PAINT = "paint", "maps", "game"         # the steps that depend on the looks of an outfit file; the others only read its form
 QUEUE = Path("C:/Users/O2K/Tools/build-queue/gpuq.exe")
 MOD = BUILD.parent / "mod_remade"
+TABLE = "mpfb_gear/equipment.json"          # Every garment writes its rows into it, so a new row must not make the other garments due.
 (MOD / "override").mkdir(parents=True, exist_ok=True)          # a new trial folder has no mod yet
 WEAPONS = EQ / "weapons"
 LEVELS = 0, 1, 2
@@ -226,18 +227,19 @@ class Watch:
             if e.code:
                 raise
         read, wrote = set(self.read), set(self.wrote)            # looking at a file below adds to the sets
-        self.write(stamp, read, wrote)
-        # A module or a body that an earlier step has loaded is not read again. So the later steps count what the earlier steps have read.
-        # The files of the garment itself are different, because each step reads them anew.
-        own = os.path.normcase(str(BUILD / stamp.parent.name)) + os.sep
-        self.before |= {p for p in read if not os.path.normcase(os.path.abspath(p)).startswith(own)}
-
-    def write(self, stamp: Path, read: set, wrote: set) -> None:
-        roots = tuple(os.path.normcase(str(p)) + os.sep for p in {REPO.resolve(), WORK.resolve(), EQ.resolve()})
-        # The outfit files are counted by their contents below, and this program changes no result.
-        skip = tuple(os.path.normcase(str(p)) + os.sep for p in (EQ / "venv", EQ / "tmp", STAMPS, EQ / "lib", HERE / "outfits")) + (os.path.normcase(str(HERE / "rebuild.py")),)
         tidy = lambda x: str(x).replace(".new.", ".").removesuffix(".new")  # noqa: E731
         made = {os.path.normcase(os.path.abspath(tidy(p))) for p in wrote}
+        self.write(stamp, read, made)
+        # A module or a body that an earlier step has loaded is not read again. So the later steps count what the earlier steps have read.
+        # The files of the garment itself are different, because each step reads them anew. A file that the step wrote does not count either.
+        # `equipment.json` is one: every garment adds its rows to it, so it would make the next garment of this program due for ever.
+        own = os.path.normcase(str(BUILD / stamp.parent.name)) + os.sep
+        self.before |= {p for p in read if not (low := os.path.normcase(os.path.abspath(p))).startswith(own) and low not in made}
+
+    def write(self, stamp: Path, read: set, made: set) -> None:
+        roots = tuple(os.path.normcase(str(p)) + os.sep for p in {REPO.resolve(), WORK.resolve(), EQ.resolve()})
+        # The outfit files are counted by their contents below, and this program changes no result.
+        skip = tuple(os.path.normcase(str(p)) + os.sep for p in (EQ / "venv", EQ / "tmp", STAMPS, EQ / "lib", HERE / "outfits")) + (os.path.normcase(str(HERE / "rebuild.py")), os.path.normcase(str(MOD / TABLE)))
         files = {}
         for p in read | self.before:
             p = os.path.abspath(p)
@@ -268,7 +270,7 @@ def changed(stamp: Path, maybe: list) -> str:
         if p.is_file() and os.path.normcase(p) not in read:
             return f"{p.name} is new"
     for p, n in files.items():
-        if number(p) != n:
+        if p != f"mod:{TABLE}" and number(p) != n:
             return f"the {p.partition(':')[0]} in {p.partition(':')[2]}.json changed" if p.partition(":")[0] in KINDS else f"{where(p).name} changed"
     return ""
 

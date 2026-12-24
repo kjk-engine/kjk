@@ -32,6 +32,17 @@ HERE = Path(__file__).resolve().parent
 STEP = core.smoothstep
 
 
+def sleeve_place(side: str, x) -> np.ndarray:
+    """The place along the arm as `cl.arm_place` gives it. The lowest part of a wide sleeve also belongs to the arm, although it hangs
+    farther away from the arm than any tight sleeve."""
+    out = cl.arm_place(side, x)
+    for sign in (1, -1):
+        on = (x[:, 0] * sign > 0.32) & (x[:, 1] > 0.85) & (out == 0)
+        at, far, _ = cl.limb(side, "arm", x[on], sign)
+        out[on] = np.where(far < 0.24, at, 0)
+    return out
+
+
 class Coat:
     """The coat as one piece of cloth: a closed form around the body whose front is cut open.
 
@@ -116,7 +127,7 @@ class Coat:
         y = at[..., 1]
         some = np.abs(near) < 0.10
         give = np.zeros(near.shape, np.float32)
-        arm = STEP(0.05, 0.35, cl.arm_place(w.side, at[some]))
+        arm = STEP(0.05, 0.35, sleeve_place(w.side, at[some]))
         give[some] = (p["room"] + (p["arm_room"] - p["room"]) * arm) / 1000
         near = near - give
         # The cloth spans the hollows between the shoulder blades, below the chest and beside the neck.
@@ -154,7 +165,7 @@ class Coat:
     def end(self, x):
         """Which points belong to a sleeve, and how far they lie from its end, in metres along the arm."""
 
-        at, j = cl.arm_place(self.w.side, x), cl.joints(self.w.side)
+        at, j = sleeve_place(self.w.side, x), cl.joints(self.w.side)
         return (at > 0.12) & (np.abs(x[:, 0]) > 0.19), (self.p["sleeve"] - at) * np.linalg.norm(j["hand_l"] - j["forearm_l"])
 
     def open(self, x, f):
@@ -304,6 +315,14 @@ def inner(w):
     knee = cl.joints(side)["shin_l"][1]
     keep = (s.w[:, robe].sum(1) < 0.05) & (s.v[:, 1] < knee + 0.03) & ((far < 0.13) | (s.v[:, 1] < 0.12))
     v, f, _, _ = build.tidy(s.v, s.f[keep[s.f].all(1)], [])
+    # The boots of the original get wide below the knee. Ours close around the leg there, so that no gap opens to the trousers.
+    v = v.copy()
+    for sign in (1, -1):
+        on = np.nonzero(v[:, 0] * sign > 0)[0]
+        at, far, way = cl.limb(side, "leg", v[on], sign)
+        j = cl.joints(side)
+        away = v[on] - (j["shin_l"] + np.clip(at - 1, 0, 1)[:, None] * (j["foot_l"] - j["shin_l"])) * [sign, 1, 1]
+        v[on] -= core.unit(away - (away * way).sum(1)[:, None] * way) * (0.014 * STEP(1.38, 1.12, at) * (at < 1.6))[:, None]
     out = copy.copy(w)
     for k in ("part", "tree"):
         out.__dict__.pop(k, None)
@@ -488,7 +507,11 @@ def coat_parts(c: Coat, p: dict, over: list, pile) -> None:
     """The coat with thickness, its turned cuffs, and the collar with the hood on top of it."""
 
     plain, f, _ = sh.finer(c.v, c.f, [])
-    x = plain + core.normals(plain, f) * (c.hang(plain) + c.sleeves(plain))[:, None]
+    lift, at = c.sleeves(plain), sleeve_place(c.w.side, plain)
+    # The map of the arm has a corner at the elbow, where the folds would get a step.
+    corner = (1 - STEP(0.12, 0.28, np.abs(at - 1))) * (at > 0)
+    lift = lift * (1 - corner) + build.even(plain, f, lift, 0.014) * corner
+    x = plain + core.normals(plain, f) * (c.hang(plain) + lift)[:, None]
     for g, h, room in over:
         x = cl.above(x, f, g, h, room)
     thick = p["thick"] / 1000
@@ -533,7 +556,7 @@ def bind_all(name: str) -> None:
     def weights(side, x, n):
         w, sure = plain(side, x, n)
         # The sleeves stay with the arms.
-        on = (tree.query(x, distance_upper_bound=1e-6)[0] < 1e-6) & (cl.arm_place(side, x) < 0.12)
+        on = (tree.query(x, distance_upper_bound=1e-6)[0] < 1e-6) & (sleeve_place(side, x) < 0.12)
         t = STEP(top + 0.02, top - 0.16, x[on, 1])[:, None]
         legs = cl.thigh_share(side, x[on], p.get("legs", 0.35), 0.95, 0.35)
         hang = np.zeros((on.sum(), w.shape[1]))
@@ -650,10 +673,10 @@ def guide(name: str) -> list:
     say(f"{name}: {sum(len(r.flat) for _, _, r, *_ in made)} points in the guides, and the game allows {guides.MOST}")
     if sum(len(r.flat) for _, _, r, *_ in made) > guides.MOST:
         raise SystemExit("The guides have too many points.")
-    arm = cl.arm_place(o["side"], x) > 0.12
+    arm = sleeve_place(o["side"], x) > 0.12
     out = []
     for file, sort, ring, mine, g, thick in made:
-        ids = np.nonzero(mine[m["point_part"]] & (cl.arm_place(o["side"], m["source"]) < 0.12))[0]
+        ids = np.nonzero(mine[m["point_part"]] & (sleeve_place(o["side"], m["source"]) < 0.12))[0]
         u, r, y = ring.polar(m["source"][ids])
         flat = lambda u, y: np.c_[np.sin(np.radians(u)) * 0.2, np.cos(np.radians(u)) * 0.2, y]  # noqa: E731
         d, i = core.B.cKDTree(flat(u, y)).query(flat(*ring.flat.T), k=24)
