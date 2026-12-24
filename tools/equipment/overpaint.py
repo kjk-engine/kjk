@@ -129,7 +129,14 @@ def views(name: str, look: str) -> None:
 
 
 KEPT: dict = {}          # the last answer of `Seen.matches`
-HOME: dict = {}          # the garments that lend their paintings to the other body
+HOME: dict = {}          # the canvas of the garment, and of the one that lends it its paintings
+
+
+def canvas_of(name: str) -> Canvas:
+    """An empty canvas. All looks of a garment share it, because it takes about ten seconds to prepare one."""
+    if name not in HOME:
+        HOME[name] = Canvas(name, 0, maps.SIZES[0][0])
+    return HOME[name].fresh()
 
 
 def moved(w, x: np.ndarray, by: np.ndarray) -> np.ndarray:
@@ -269,10 +276,11 @@ def change(was: np.ndarray, now: np.ndarray, wide: float, whole_look: bool = Fal
     lin = light_of if whole_look else lambda a: (a.astype(np.float32) / 255) ** 2.2 + 0.004  # noqa: E731
     seen = (np.abs(was.astype(int) - 128).max(2) > 2).astype(np.float32)
     seen = cv2.erode(seen, np.ones((5, 5)))
-    before = np.log(lin(was))
-    d = np.log(lin(now)) - before
-    more = lin(now) - lin(was)
-    more = np.sign(more) * np.maximum(np.abs(more) - np.where(more > 0, *GLOSS) * lin(was), 0)
+    then, new = lin(was), lin(now)
+    before = np.log(then)
+    d = np.log(new) - before
+    more = new - then
+    more = np.sign(more) * np.maximum(np.abs(more) - np.where(more > 0, *GLOSS) * then, 0)
     # A painted line is never at exactly the same dot as ours. On our own lines the change of their surroundings counts.
     slope = np.hypot(*(cv2.Sobel(before.mean(2), cv2.CV_32F, *k, ksize=3, scale=0.25) for k in ((1, 0), (0, 1))))
     line = np.clip((cv2.dilate(slope, np.ones((3, 3))) - 0.10) / 0.15, 0, 1) * seen
@@ -370,7 +378,7 @@ def plain(name: str, look: dict, c: Seen) -> torch.Tensor:
 
     The two bodies can have different fields of colour on the same plate. The man's chest plate has a stripe in the middle and the woman's has
     none. A factor that belongs to the dark stripe would make her plate glare there."""
-    d = HOME.setdefault(name, Canvas(name, 0, maps.SIZES[0][0])).fresh()
+    d = canvas_of(name)
     maps.paint(d, maps.clean(maps.look_of(d.o, look["name"])))
     same = {n: k for k, n in enumerate(d.names)}
     part = np.array([same.get(n, -9) for n in c.names] + [-1])[c.part]
@@ -382,7 +390,7 @@ def back(name: str, look: dict | None = None) -> None:
     auto = bool(look and look.get("auto"))
     who = painter_of(name, look) or name
     c, detail, broad, sure, done = gather(who, look, auto)
-    now = Canvas(name, 0, maps.SIZES[0][0])
+    now = canvas_of(name)
     if auto:
         shown = 100 * float((sure > 0.5).float().mean())
         broad, sure = go_on(c, broad, sure)

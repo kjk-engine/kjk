@@ -194,8 +194,9 @@ TORCH = "torch==2.14.1"
 REMESHER = "gpytoolbox==0.3.8"           # sheets.py finds it in a folder of its own
 # The test of moving cloth plays clips out of the installed games. The games are not sent, so this step runs on the PC.
 AT_HOME = "cloth",
-# These steps take very long without a graphics card. A machine that has none leaves them out.
-PAINTING = "looks", "paint", "maps", "game"
+# These steps take very long without a graphics card. A test of four garments takes 50 minutes there, and here it takes 1 to 3 minutes for each.
+# A machine that has no graphics card leaves them out.
+DRAWING = "check", "looks", "paint", "maps", "game"
 # These steps need up to 7 GB of video memory. Two of them fit on a card with 15 GB, three on one with 22 GB, and the others wait for their turn.
 HUNGRY = "overpaint.py", "maps.py"
 # Starts rebuild.py on Linux without a change in the garment tools: file locks, OpenGL without a screen, and Windows programs through wine.
@@ -211,7 +212,7 @@ sys.modules["msvcrt"] = types.SimpleNamespace(LK_NBLCK=2, locking=lambda file, m
 import rebuild
 del sys.modules["msvcrt"]          # other libraries take this module for a sign of Windows
 steps = rebuild.steps
-rebuild.steps = lambda name: [x for x in steps(name) if x[0] not in {AT_HOME if CARD else AT_HOME + PAINTING}]
+rebuild.steps = lambda name: [x for x in steps(name) if x[0] not in {AT_HOME if CARD else AT_HOME + DRAWING}]
 alone = rebuild.run_here
 def shared(argv, stamp, log):
     if argv[0] not in {HUNGRY}:
@@ -1067,7 +1068,7 @@ def rebuild(side: Side, names: list[str], sessions: list[str], always: bool, at_
         raise SystemExit(f"Only {free / 1e9:.1f} GB are free on the disk of {side.tmp}. A run needs {ROOM / 1e9:.0f} GB.")
     r.fresh_body(False)
     passed: dict = {}
-    later = set(AT_HOME) if any(side.known(s).get("card", "yes") for s in sessions) else set(AT_HOME + PAINTING)
+    later = set(AT_HOME) if any(side.known(s).get("card", "yes") for s in sessions) else set(AT_HOME + DRAWING)
     # A second round is for the woman's garment when the man's garment has changed after she had started.
     for turn in range(2):
         todo = [n for n in names if (always and not turn) or (passed.get(n, not turn) and set(side.due(n)) - later)]
@@ -1105,7 +1106,7 @@ def rebuild(side: Side, names: list[str], sessions: list[str], always: bool, at_
     if left:
         say(f"The moving cloth of these garments still has to be tested on this computer: rebuild.py {' '.join(left)}")
     if later > set(AT_HOME):
-        say("These machines have no graphics card, so the steps after `check` are still to do.")
+        say(f"These machines have no graphics card. `rebuild.py {' '.join(names)}` does the rest here, from `check` on.")
     good = [n for n in names if passed.get(n)]
     say(f"{len(good)} of {len(names)} garments pass their tests")
     return len(good) < len(names)

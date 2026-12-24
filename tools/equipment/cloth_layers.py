@@ -263,7 +263,10 @@ class Tunic:
     double  the width and the height in millimetres of a hem of double cloth along the edges
     inner   how many millimetres of the inner side are made at the neck and at the sleeves, 45 without a number
     hem_inner   the same at the hem below the belt, 0 without a number. The trousers may then end just above the hem, and a camera that
-            looks up between the belt and the belly sees the inside of the tunic
+            looks up between the belt and the belly sees the inside of the tunic. Two numbers make only the strip between these two
+            heights above the belt. The belt closes the tunic, so nobody sees its inside right above the belt. That cloth folds over in a
+            twist, and its inner side would then lie on top
+    lining  with true, a sheet behind the belt joins the hem to the trousers. A camera near the floor then does not look up into the tunic
     flip    with true, the left front lies on top. The whole tunic is then made in the mirror, so all lines and folds are drawn there too:
             the character's right counts as the left
     hem     the height at which the cloth ends below the belt, a number or a line over the angle
@@ -746,6 +749,24 @@ class Hoop:
         low = self.lower(u)
         t = np.clip((y - low) / (self.upper(u) - low), 0, 1)
         return a + t * (b - a)
+
+    def lining(self, trousers) -> tuple[np.ndarray, np.ndarray]:
+        """A sheet that joins the hem of the tunic to the trousers behind the belt. Its outer side looks down.
+
+        The tunic hangs several centimetres in front of the trousers at the small of the back. Without the sheet, a camera near the floor
+        looks through this gap up into the tunic."""
+        u, rows = np.arange(0, 360, 3.0), 7
+        top = self.upper(self.u) - 0.014
+        far = self.radius(self.u, top) - 0.0042
+        near = np.minimum(self.around(trousers, top - 0.018, top - 0.006) - 0.002, far - 0.003)
+        top, far, near = (np.interp(u, self.u, q, period=360) for q in (top, ndimage.gaussian_filter1d(far, 1.5, mode="wrap"), ndimage.gaussian_filter1d(near, 1.5, mode="wrap")))
+        t = np.linspace(0, 1, rows)[:, None]
+        r, y, a = far + (near - far) * t, top - 0.012 * t, np.radians(np.tile(u, (rows, 1)))
+        v = self.axis + np.stack([np.sin(a) * r, y, np.cos(a) * r], 2).reshape(-1, 3)
+        i = np.arange(rows * len(u)).reshape(rows, -1)
+        a, b, c, d = i[:-1], np.roll(i, -1, 1)[:-1], np.roll(i, -1, 1)[1:], i[1:]
+        f = np.concatenate([np.stack([a, c, b], 2).reshape(-1, 3), np.stack([a, d, c], 2).reshape(-1, 3)])
+        return v, (f if core.normals(v, f)[:, 1].mean() < 0 else f[:, ::-1])
 
     def band(self, part: pt.Part, ch, s: fine.Surface) -> dict:
         """A belt or its piping. Its section goes once around the wall, so every edge is a clean line. The form is the same as in `crisp`."""
@@ -1548,6 +1569,9 @@ def make(name: str, o: dict, keep: dict | None = None) -> dict:
         m["pair"] = m["sheet"].copy()
         m["thighs"] = thigh_share(side, m["v"], q.get("legs", 0.7), q["top"] / 100, 0.75 * q["top"] / 100)
         pile.add(f"skirt{tag}", "robe", m)
+    if layers["tunic"].get("lining"):
+        x, f = hoop.lining(leg[1])
+        pile.add("lining", "robe", sh.thicken(x, f, 0.0016, 0.0008, inside=np.zeros(len(x), bool)))
     x = shoe = boot.v + core.normals(boot.v, boot.f) * boot.creases(boot.v)[:, None]
     q = layers["boots"]
     m = sh.thicken(x, boot.f, q["thick"] / 1000, 0.0012, inside=limb(side, "leg", x, 1)[0] < q["top"] + 0.12, source=boot.v)
@@ -1618,11 +1642,11 @@ def tunic_parts(w: Work, t: Tunic, top, p: dict, pile: Pile) -> None:
     low = onto_body.skin(side).crotch + t.trunk.length * level(p["belt"], u) / 100
     at = arm_place(side, plain)
     see = p.get("inner", 45) / 1000
-    hem = p.get("hem_inner", 0) / 1000
+    start, hem = np.array(p["hem_inner"] if isinstance(p.get("hem_inner"), list) else [0, p.get("hem_inner", 0)]) / 1000
     rim = sh.from_edge(x, f, max(see, hem) + 0.015)
     # The inner side is made only where one can look below the edge: at the neck and at the sleeves.
     inner = (rim < see) & ((plain[:, 1] > t.meet - 0.03) | (at > 0.8))
-    inner |= (rim < hem) & (plain[:, 1] < low + hem) & (at < 0.5)
+    inner |= (rim < hem) & (plain[:, 1] < low + hem) & (plain[:, 1] >= low + start) & (at < 0.5)
     thick = p["thick"] / 1000
     # A hem of double cloth stands higher than the rest: its width and its height in millimetres.
     wide, high = np.array(p.get("double", (1, 0)), float) / 1000

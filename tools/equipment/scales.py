@@ -27,6 +27,9 @@ is their mirror image.
     guide      the simple sheet that the game simulates, with the keys of `guides.py`: columns, rows, first, ease, slip and soft
                edge says how firmly the hips hold the two front edges, from the second row of points down, with numbers from 0 to 1.
                edge_columns is the number of columns of points at each edge that are held in this way
+    cloth      makes one smooth cloth in the place of the scales and the staples, as in two looks of the armor M. Its keys are
+               folds, the height of the soft folds at the hem in millimetres, and patch, a flat piece of leather below the belt as
+               (half its width in millimetres, height of its lower edge). patch_material is the material of this piece
 """
 from __future__ import annotations
 
@@ -131,6 +134,14 @@ class Sheet:
             one, two = line(self.tiers[:-1], t, w, 0, 1), line(self.tiers[1:], t, w, 0, 1)
             y = one + (two - one) * (b - t)
         return u, y / 100
+
+    def angle(self, a, y):
+        """The angle of the place `a` across the skirt at the height `y` in metres."""
+        a, y = np.asarray(a, float), np.asarray(y, float) * 100
+        k = np.clip(a.astype(int), 0, self.columns - 1)
+        at = np.stack([np.interp(y, *g[np.argsort(g[:, 1])].T[[1, 0]]) for g in self.gaps])
+        one, two = np.take_along_axis(at, k[None], 0)[0], np.take_along_axis(at, k[None] + 1, 0)[0]
+        return one + (two - one) * (a - k)
 
     def point(self, u, y, h=0.0):
         """Places in space, `h` metres above the sheet."""
@@ -291,6 +302,92 @@ def staples(q: Sheet, inner: bool = True) -> dict:
     return {k: np.concatenate(v) for k, v in rows.items()}
 
 
+THICK = 0.0015           # half of the thickness of a cloth skirt, in metres
+SEAMS = 0.0065, 0.0135, 0.0205         # the seams above the hem of a cloth skirt, in metres
+
+
+def grid_part(q: Sheet, a, y, high, low, edge) -> dict:
+    """A piece that lies on the sheet: a grid of places with the heights of its outer and its inner side. `edge` is the distance from its rim."""
+    u = np.stack([q.angle(a[:, j], y[:, j]) for j in range(a.shape[1])], 1)
+    x, way = q.point(u, y, high)
+    under, _ = q.point(u, y, low)
+    nx, ny = a.shape
+    top = np.arange(nx * ny).reshape(nx, ny)
+    v = np.concatenate([x.reshape(-1, 3), under.reshape(-1, 3)])
+    p, r, s, w = top[:-1, :-1], top[1:, :-1], top[1:, 1:], top[:-1, 1:]
+    outer = np.concatenate([np.stack([p, r, s], -1).reshape(-1, 3), np.stack([p, s, w], -1).reshape(-1, 3)])
+    normal = np.cross(v[outer[:, 1]] - v[outer[:, 0]], v[outer[:, 2]] - v[outer[:, 0]])
+    if (normal * way.reshape(-1, 3)[outer[:, 0]]).sum() < 0:
+        outer = outer[:, ::-1]
+    rim = np.concatenate([top[:, 0], top[-1, 1:], top[::-1, -1][1:], top[0, ::-1][1:]])
+    p, r = rim[:-1], rim[1:]
+    wall = np.concatenate([np.stack([p, p + nx * ny, r + nx * ny], 1), np.stack([p, r + nx * ny, r], 1)])
+    # An edge of the rim belongs to one outer triangle, and the wall has to use it in the other direction.
+    ways = set(map(tuple, np.concatenate([outer[:, [0, 1]], outer[:, [1, 2]], outer[:, [2, 0]]]).tolist()))
+    if (int(rim[0]), int(rim[1])) not in ways:
+        wall = wall[:, ::-1]
+    f = np.concatenate([outer, wall, outer[:, ::-1] + nx * ny])
+    same = np.arange(len(v))
+    return {"v": v, "f": f, "face": np.r_[np.zeros(len(outer), int), np.ones(len(wall), int), np.full(len(outer), 2)], "source": v.copy(),
+            "deep": np.r_[edge.ravel(), np.full(nx * ny, -1e-3)], "merge": same, "foot": same, "flat": same, "at": np.tile(np.c_[a.ravel(), y.ravel()], (2, 1))}
+
+
+def cloth(q: Sheet, seed: int = 6) -> dict:
+    """A skirt of one smooth cloth on the same sheet. It has a hem with three seams and soft folds that grow from the belt down."""
+    rng, folds = np.random.default_rng(seed), q.p["cloth"].get("folds", 5) / 1000
+    fine_a = np.linspace(0, q.columns, 801)
+    u, y = q.place(np.minimum(fine_a, q.columns - 1e-6), np.full(801, 0.6 * q.rows))
+    way = np.r_[0, np.cumsum(np.linalg.norm(np.diff(q.point(u, y)[0], axis=0), axis=1))]
+    side = np.r_[0, 0.0012, 0.003, 0.0065, 0.008, 0.0095]                       # the front edges have one seam
+    x = np.r_[side, np.linspace(0.016, way[-1] - 0.016, int(way[-1] / CELL)), way[-1] - side[::-1]]
+    A = np.interp(x, way, fine_a).clip(0, q.columns - 1e-6)
+    lines = np.r_[0, 0.0012, np.sort(np.r_[[(s - 0.0016, s, s + 0.0016) for s in SEAMS]].ravel()), 0.028]
+    y0, y1 = q.place(A, np.full(len(A), 1e-6))[1], q.place(A, np.full(len(A), q.rows - 1e-6))[1]
+    share = np.linspace(0, 1, int((y0 - y1).mean() / CELL))
+    yy = np.concatenate([y0[:, None] + (y1 + 0.036 - y0)[:, None] * share, y1[:, None] + lines[::-1]], 1)
+    a = np.broadcast_to(A[:, None], yy.shape).copy()
+    down = ((y0[:, None] - yy) / (y0 - y1)[:, None]).clip(0, 1)
+    # Soft folds of different width. They only go outward, so that the clothes below keep their room.
+    at, wave = x / way[-1], np.zeros(len(x))
+    for k in (5, 7, 11, 16):
+        wave += rng.uniform(0.5, 1) / k ** 0.5 * np.sin(2 * np.pi * (k * at + rng.uniform()))
+    wave = (wave - wave.min()) / (wave.max() - wave.min())
+    lift = folds * wave[:, None] * STEP(0.1, 1.0, down) * STEP(0, 0.03, np.minimum(x, way[-1] - x))[:, None]
+    hem, front = yy - y1[:, None], np.minimum(x, way[-1] - x)[:, None]
+    edge = np.minimum(np.broadcast_to(front, yy.shape), hem)
+    seam = sum(np.exp(-(((hem - s) / 0.0009) ** 2)) for s in SEAMS) * (front > 0.004) + np.exp(-(((front - 0.0065) / 0.0009) ** 2)) * (hem > 0.004)
+    thick = THICK * (0.45 + 0.55 * STEP(0, 0.0015, edge)) + 0.0004 * (1 - STEP(0.022, 0.026, np.minimum(hem, front + 0.0125)))
+    return grid_part(q, a, yy, lift + thick - 0.0009 * seam.clip(0, 1), lift - thick, edge)
+
+
+def patch(q: Sheet) -> dict:
+    """The flat piece of leather that hangs from the belt over the middle of a cloth skirt."""
+    half, low = q.p["cloth"]["patch"]
+    half, low, middle = half / 1000, low / 100, q.columns / 2
+    top = q.place(np.array([middle]), np.array([1e-6]))[1][0]
+    d = np.r_[0, 0.001, 0.0025, 0.005, 0.0065, 0.008]
+    x = np.r_[-half + d, np.linspace(-half + 0.014, half - 0.014, int(2 * half / CELL)), half - d[::-1]]
+    y = np.r_[np.linspace(top, low + 0.014, int((top - low) / CELL)), low + d[::-1]]
+    xx, yy = np.meshgrid(x, y, indexing="ij")
+    # The two lower corners are round.
+    from_low, from_side, r = yy - low, half - np.abs(xx), 0.022
+    cx, cy = np.maximum(r - from_side, 0), np.maximum(r - from_low, 0)
+    far = np.hypot(cx, cy)
+    pull = np.where(far > 1e-9, np.maximum(np.maximum(cx, cy), 1e-9) / np.maximum(far, 1e-9), 1)
+    xx, yy = np.sign(xx) * (half - (r - cx * pull)) * (cx > 0) + xx * (cx <= 0), (low + r - cy * pull) * (cy > 0) + yy * (cy <= 0)
+    edge = np.where((cx > 0) & (cy > 0), r - np.maximum(cx, cy), np.minimum(from_low, from_side))
+    # The place of a point across the skirt, from its distance to the middle at this height.
+    a = np.empty(xx.shape)
+    grid = np.linspace(middle - 3, middle + 3, 161)
+    for j in range(xx.shape[1]):
+        level = np.full(161, float(np.median(yy[:, j])))
+        s = np.cumsum(np.r_[0, np.linalg.norm(np.diff(q.point(q.angle(grid, level), level)[0], axis=0), axis=1)])
+        a[:, j] = np.interp(xx[:, j], s - s[80], grid)
+    seam = np.exp(-(((edge - 0.0065) / 0.0009) ** 2))
+    high = THICK + 0.0004 + 0.0022 * (0.35 + 0.65 * STEP(0, 0.002, edge)) - 0.0008 * seam
+    return grid_part(q, a, yy, high, np.full(xx.shape, THICK - 0.0004), edge)
+
+
 def add(o: dict, out: dict) -> dict:
     """The finished parts of `build.build` with the skirt behind them."""
     from cloth_layers import thigh_share
@@ -299,7 +396,10 @@ def add(o: dict, out: dict) -> dict:
     names = [str(n) for n in out["names"]]
     on_top = np.array([k for k, n in enumerate(names) if n.startswith(("belt", "glove"))])
     q = Sheet(o, out["v"][~np.isin(out["point_part"], on_top)])
-    made = [("skirt", p.get("material", "scale"), scales(q)), ("staple", p.get("staple", "staple"), staples(q, p.get("inner", True)))]
+    if "cloth" in p:
+        made = [("skirt", p.get("material", "skirt"), cloth(q))] + ([("patch", p["cloth"].get("patch_material", "patch"), patch(q))] if "patch" in p["cloth"] else [])
+    else:
+        made = [("skirt", p.get("material", "scale"), scales(q)), ("staple", p.get("staple", "staple"), staples(q, p.get("inner", True)))]
     out = {**out, "thighs": np.full((len(out["v"]), 2), np.nan), "sheet": np.full((len(out["v"]), 2), np.nan)}
     for name, material, m in made:
         at, k, n = len(out["v"]), len(out["names"]), len(m["v"])
@@ -326,7 +426,7 @@ def guide(name: str, o: dict) -> dict:
     with np.load(BUILD / name / "bind.npz") as z:
         b = {k: z[k] for k in z.files}
     names = [str(n) for n in m["names"]]
-    mine = [names.index("skirt"), names.index("staple")]
+    mine = [names.index(x) for x in ("skirt", "staple", "patch") if x in names]
     ids = np.nonzero(m["point_part"] == mine[0])[0]
     columns, rows = g.get("columns", 13), g.get("rows", 8)
     # The columns stand at even distances around the hem.
@@ -450,7 +550,8 @@ def picture(name: str, path: str) -> None:
 
     o = pt.load(name)
     q, skin, r = Sheet(o), onto_body.skin(o["side"]), renderer()
-    draw = [Mesh(m["v"], m["f"], colour=c) for m, c in ((scales(q), (0.3, 0.25, 0.2)), (staples(q), (0.7, 0.7, 0.7)))] + [Mesh(skin.v, skin.f, colour=(0.6, 0.42, 0.33))]
+    made = ((cloth(q), (0.12, 0.16, 0.35)), (patch(q), (0.2, 0.17, 0.14))) if "cloth" in o["scales"] else ((scales(q), (0.3, 0.25, 0.2)), (staples(q), (0.7, 0.7, 0.7)))
+    draw = [Mesh(m["v"], m["f"], colour=c) for m, c in made] + [Mesh(skin.v, skin.f, colour=(0.6, 0.42, 0.33))]
     sheet([[r.look(draw, yaw, 0, (0, 0.72, 0), 0.8, (900, 900)) for yaw in (0, 90, 180)]], path)
 
 

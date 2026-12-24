@@ -5,6 +5,7 @@
     python rebuild.py w_lghtsbr_001      only this weapon
     python rebuild.py --show             only tells what would run
     python rebuild.py --all              runs every step again
+    python rebuild.py h_m --until check  runs the steps up to `check` only, so that the tests of many garments come first
     python rebuild.py --body <work folder> [--mod <character mod>]
                                          takes over a new body first, and then builds everything that it changes
 
@@ -61,6 +62,8 @@ TABLE = "mpfb_gear/equipment.json"          # Every garment writes its rows into
 WEAPONS = EQ / "weapons"
 MASKS = EQ / "masks"
 LEVELS = 0, 1, 2
+ORDER = "build", "bind", "light", "folds", "guides", "check", "looks", "paint", "maps", "game", "cloth"          # the steps of a garment
+UNTIL = ORDER[-1]          # the last step that runs, from `--until`
 # What all garments are made from. These caches hold numbers that were worked out from the body, so they go when it changes.
 BODY = ("h4_body/mod2/mpfb_morphs/*.mpfbm", "h4_body/mod2_tmp/*/*/*_mhr.glb", "hero/body_ring_*.npz")
 CACHES = ("fitting/cache", "build/glove_*.npz")
@@ -101,7 +104,8 @@ def steps(name: str) -> list[tuple[str, list, int]]:
     if paintings(name):
         out.append(("paint", ["overpaint.py", "back", name], 3))
     out += [("maps", ["maps.py", name], 3), ("game", [*(["scales.py", "game"] if skirt else ["gown.py", "game"] if gown else ["coat.py", "game"] if coat else ["to_game.py"]), str(MOD), name], 0)]
-    return out + ([("cloth", ["cloth_check.py", name, "--mod", str(MOD)], 0)] if moving else [])
+    out += [("cloth", ["cloth_check.py", name, "--mod", str(MOD)], 0)] if moving else []
+    return [x for x in out if ORDER.index(x[0]) <= ORDER.index(UNTIL)]
 
 
 def more_looks(name: str) -> bool:
@@ -385,7 +389,9 @@ def queued(name: str, show: bool, always: bool) -> int:
     hung = STAMPS / name / "opening"
     for _ in range(3):
         hung.unlink(missing_ok=True)
-        code = subprocess.run([str(QUEUE), "--gb", str(max(v for *_, v in todo)), "--", sys.executable, str(HERE / "rebuild.py"), name, "--inside", *(["--all"] if always else [])],
+        # The queue remembers how much memory a garment took, and painting takes most of it. The steps up to the tests need 3 GB.
+        less = ["--ram", "3"] if ORDER.index(UNTIL) <= ORDER.index("check") else []
+        code = subprocess.run([str(QUEUE), "--gb", str(max(v for *_, v in todo)), *less, "--", sys.executable, str(HERE / "rebuild.py"), name, "--inside", *(["--all"] if always else []), "--until", UNTIL],
                               env=os.environ | {"PYTHONUTF8": "1"}).returncode
         if not (code and hung.is_file()):
             break
@@ -494,7 +500,8 @@ def run_steps(name: str, show: bool, always: bool) -> str:
             tell(f"{name}: {step} FAILED. The end of {log}:\n" + "\n".join(log.read_text(encoding="utf-8", errors="replace").splitlines()[-6:]))
             return f"{step} failed"
         tell(f"{name}: {step} took {time.time() - t:.0f} s, because {why}")
-    if show or name in weapons():        # the check of a weapon is a step that fails when a limit is broken
+    # The check of a weapon is a step that fails when a limit is broken.
+    if show or name in weapons() or "check" not in [step for step, _, _ in steps(name)]:
         return ""
     check = json.loads((BUILD / name / "check.json").read_text(encoding="utf-8"))
     bad = [f"{k}: {check[k]['over']} of {check[k]['of']} over the limit" for k in (f"{a} {b}" for b in LEVELS for a in ("bodies", "clips")) if k not in check or check[k]["over"]]
@@ -509,6 +516,7 @@ def main() -> int:
     if len(sys.argv) > 1 and sys.argv[1] == "--step":
         Watch().run(sys.argv[3:], Path(sys.argv[2]))
         return 0
+    global UNTIL
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("names", nargs="*")
     p.add_argument("--show", action="store_true")
@@ -517,7 +525,9 @@ def main() -> int:
     p.add_argument("--mod", type=Path)
     p.add_argument("--jobs", type=int, default=2)
     p.add_argument("--inside", action="store_true", help=argparse.SUPPRESS)
+    p.add_argument("--until", default=UNTIL, choices=ORDER)
     a = p.parse_args()
+    UNTIL = a.until
     if a.inside:
         if a.names[0] not in weapons():
             no_hang(a.names[0])
@@ -532,7 +542,7 @@ def main() -> int:
         late = [] if a.show else [n for n in names if n not in wrong and any(due(n, step) for step, _, _ in steps(n))]
         wrong += [n for n, bad in zip(late, pool.map(lambda n: queued(n, False, False), late)) if bad]
     if not a.show:
-        print(f"{len(names) - len(wrong)} of {len(names)} garments and weapons are up to date and pass their tests")
+        print(f"{len(names) - len(wrong)} of {len(names)} garments and weapons are up to date and pass their tests{f', up to the step `{UNTIL}`' if UNTIL != ORDER[-1] else ''}")
     return bool(wrong)
 
 

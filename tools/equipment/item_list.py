@@ -3,7 +3,8 @@
     python item_list.py           reads the games again, and shows how many rows are finished
     python item_list.py open      shows the open rows
 
-The rows come from the files of the games. A look is one picture on one design, and only pictures that an item uses count.
+The rows come from the files of the games. A look is one picture on one design, and only pictures that an item uses count. The table
+UNUSED names the models that have a row without an item.
 When both games have the same mesh and the same picture, there is one row. The list stands in $W/equipment/list.json. The row
 of a garment covers the man and the woman.
 
@@ -43,7 +44,11 @@ CLOTHES = {
 }
 CLASSES = {"bs": ("s", "Clothing of the scoundrel"), "bm": ("m", "Clothing of the scout"), "bl": ("l", "Clothing of the soldier")}
 SECOND = {"i": ("i2", "Jedi robe of KOTOR 2")}      # the same letter has another mesh in KOTOR 2
+# These rows have the mesh of another design, but their pictures show another cut, so they are a design of their own. The rows keep their names.
+CUT = {k: ("m2", "Zeison Sha armor with a cloth skirt") for k in ("m_02", "m_05")}
 PLACE = {"hilt": 10, "blaster": 40, "melee": 40, "mask": 60, "grenade": 61}
+# Models that get a row although no item of the game uses them. KOTOR 2 has a shape of its own for this mask, and mods can give it to an item.
+UNUSED = {"tsl": (("mask", "i_mask_002"),)}
 
 
 def table(game: str, name: str) -> dict:
@@ -159,7 +164,9 @@ def make() -> list:
             if letter == "b" and game == "k1" and number == 1:
                 for d, (size, title) in CLASSES.items():
                     garment(rows, g, game, d, title, 51, 1, {s: (f"p{s}bb{size}", f"p{s}bb{size}") for s in "mf"}, [t for k, v in users.items() if k[:2] == (kind, letter) for t in v])
-        # Weapons and masks: every model that an item names.
+        # Weapons and masks: every model that an item names, and the models of UNUSED.
+        for key in UNUSED.get(game, ()):
+            users.setdefault(key, [])
         for key, tags in sorted((k, v) for k, v in users.items() if k[0] != "body"):
             kind, name = key
             if (name, "mdl") not in g.where:
@@ -175,6 +182,8 @@ def make() -> list:
             row["places"].append([game, name])
             row["items"] += [f"{game}:{t}" for t, _ in tags]
             row["worn"] += sum(w for _, w in tags)
+    for k, (design, what) in CUT.items():
+        rows[k].update(design=design, what=what)
     out = [{"row": k, **{x: y for x, y in r.items() if x != "pictures"}} for k, r in rows.items()]
     return sorted(out, key=lambda r: (r["order"], -r["worn"] if r["order"] == 40 else 0, r["row"]))
 

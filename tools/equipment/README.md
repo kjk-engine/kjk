@@ -149,7 +149,9 @@ other. The test does the same. The rule is `Tuck` in `crates/character_gen/src/d
 - A layer of a robe folds over itself at a joint because its points take the weights of different places of the skin. `"loose": [4, 60]` on
   the layer evens out its weights over 4 times the distance from the skin, and over 60 mm at most.
 - A camera that looks up between the belt and the belly sees the skin behind the hem of a tunic. `"hem_inner": 30` on the tunic makes 30 mm
-  of its inner side at the hem.
+  of its inner side at the hem. `"hem_inner": [100, 220]` makes only the strip from 100 mm to 220 mm above the belt.
+  Nobody sees the cloth right above the belt from the inside, and that cloth folds over when the body twists.
+  `"lining": true` on the tunic adds a sheet behind the belt that joins the hem to the trousers. It closes the gap for a camera near the floor.
 - A stiff part that belongs to one bone takes it with `bone`. The field names the bone of the left side, and the right part of a pair takes the
   bone on its own side. The shin pad of the armor G has `"bone": "lshin_g"`, so it does not turn with the knee.
 - Spots of a plate show on the thin panel that lies on it. `pressed` in `light.py` lowers the plate below the panel by 2.5 mm.
@@ -270,7 +272,8 @@ finished. After that `rebuild.py --show` finds nothing to do on this PC. A garme
 The owner's account allows one machine with a graphics card at a time, and another computer of the owner may take that place as soon as it is
 free. So never stop the machine to get a larger one, unless you can do without any machine for some hours.
 `$PY far.py up mac-gear-cpu --gpu none` starts a machine that has only processor cores. It can run beside the one with a graphics card, and it
-costs about an eighth. It suits small jobs with `far.py try`, and the steps from `build` to `check`. `far.py` leaves out the painting steps there.
+costs about an eighth. It suits small jobs with `far.py try`, and the steps from `build` to `guides`. `far.py` leaves out the later steps there, and
+`rebuild.py` does them on this PC. Never run `check.py` on such a machine. It takes 12 to 50 minutes there and 1 to 3 minutes on this PC.
 The account allows three machines of all kinds at the same time.
 
 The test of moving cloth needs the installed games, so it only runs on this PC. `rebuild` names the garments that still need it at the end, and

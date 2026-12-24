@@ -23,6 +23,7 @@ import solids
 from common import BUILD, core, say
 
 DEV = "cuda" if torch.cuda.is_available() else "cpu"
+KEEP = 1.2e9              # how many bytes of noise a canvas keeps for the next look
 
 
 def T(a, kind=torch.float32) -> torch.Tensor:
@@ -566,17 +567,39 @@ class Canvas(Dots):
     def noise(self, i, size: float, seed: int, octaves: int = 3, gain: float = 1.6, flow: float = 0.0):
         """Noise from 0 to 1 with grains of `size` metres. `flow` pushes the grains around by this many metres, so that they get torn
         and drawn out edges instead of round ones."""
-        p = self.pos[i]
-        if flow:
-            p = p + flow * 2 * (torch.stack([noise(p, size * 0.8, seed + 300 + k, 3) for k in range(3)], 1) - 0.5)
-        return noise(p, size, seed, octaves, gain)
+        def work():
+            p = self.pos[i]
+            if flow:
+                p = p + flow * 2 * (torch.stack([noise(p, size * 0.8, seed + 300 + k, 3) for k in range(3)], 1) - 0.5)
+            return noise(p, size, seed, octaves, gain)
+
+        return self.once(i, (size, seed, octaves, gain, flow), work)
+
+    def once(self, i, what: tuple, work):
+        """The answer of `work` for the dots `i`. All looks of a garment have the same dots, and every look asks for the same noise. So the
+        answers are kept, up to `KEEP` bytes."""
+        if not torch.is_tensor(i) or i.dtype != torch.long:
+            return work()
+        if not hasattr(i, "mark"):
+            i.mark = len(i), *(torch.stack([i.sum(), (i * i % 1000003).sum(), (i * torch.arange(1, len(i) + 1, device=i.device) % 1000033).sum()]).tolist() if len(i) else ())
+        kept = self.__dict__.setdefault("kept", {})
+        key = (i.mark, *what)
+        if key not in kept:
+            out = work()
+            if 4 * (sum(map(len, kept.values())) + len(out)) > KEEP:
+                return out
+            kept[key] = out
+        return kept[key].clone()             # somebody may change the answer
 
     def streaks(self, i, wide: float, long: float, angle: float, seed: int):
         """Noise that is drawn out into lines on the chart. `angle` is in degrees from the direction around the limb."""
-        a = np.radians(angle)
-        x, y = self.xy[i, 0], self.xy[i, 1]
-        q = torch.stack([(-np.sin(a) * x + np.cos(a) * y) / wide, (np.cos(a) * x + np.sin(a) * y) / long, self.part[i] * 7.3], 1)
-        return raw_noise(q, seed, turn=False)
+        def work():
+            a = np.radians(angle)
+            x, y = self.xy[i, 0], self.xy[i, 1]
+            q = torch.stack([(-np.sin(a) * x + np.cos(a) * y) / wide, (np.cos(a) * x + np.sin(a) * y) / long, self.part[i] * 7.3], 1)
+            return raw_noise(q, seed, turn=False)
+
+        return self.once(i, ("streaks", wide, long, angle, seed), work)
 
     def fill(self, i, base, rough: float, metal: float = 0.0, coat: float = 0.0) -> None:
         self.base[i], self.rough[i], self.metal[i], self.coat[i] = T(base), rough, metal, coat
