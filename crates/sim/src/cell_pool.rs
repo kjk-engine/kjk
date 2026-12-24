@@ -55,11 +55,12 @@ impl CellPool {
 
     /// Does `work` on every cell and returns what it made of each.
     ///
-    /// While the same cells are active, each has a thread of its own, because a
-    /// thread keeps parts of its last snapshots (`Instances::of`). On a busy
-    /// machine the system can start that thread late. A thread that has done its
-    /// own cells therefore takes one that nobody has begun. When `work` panics,
-    /// the panic goes on in the caller, and all cells are back.
+    /// While the same cells are active, each belongs to the same thread, because
+    /// a thread keeps parts of its last snapshots (`Instances::of`). A thread
+    /// begins with its own cells. Then it takes one that nobody has begun. That
+    /// helps when there are more cells than threads, and when a busy machine
+    /// starts a thread late. When `work` panics, the panic goes on in the caller,
+    /// and all cells are back.
     pub fn each<R: Send + 'static>(
         &mut self,
         cells: &mut Cells,
