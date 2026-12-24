@@ -20,6 +20,11 @@ front of its belt. The test measures how far such a part stands off the part bel
 it has on the base body. In pictures of a buckle, a bar, a stud and a back plate everything looked right up to 3 mm, and from about 7 mm on
 the part floated. So the garment fails when a part stands off more than `FLOATS` in half of the frames, or more than `JUMPS` in any frame.
 
+The same part looks at every stiff plate and measures how far its points stand off the cloth or the skin below it, again less the distance on
+the base body. The outermost tenth of its points is left out. A knee guard on one bone alone stood off by up to 8 cm in a bent knee and
+looked like an open hoop. So the garment fails when a plate stands off more than `STANDS` in half of the frames or in any frame. It also
+fails when a plate grows or shrinks by more than 25 % on a body.
+
 The numbers go to `check.json` beside the other files of the outfit. `quick` only tests the 24 bodies and the 48 frames that were the
 worst in this file, and writes nothing. It is meant for the time while a garment gets its form. The full test comes after that.
 """
@@ -50,6 +55,7 @@ REACH = 0.12             # An inner layer can only come through a part that lies
 OPEN = 8e-4              # Open skin below this area, in square metres, does not count as an opening of the garment.
 FLOATS = 0.003           # A part may stand off the part that it sits on by this much in half of the frames, in metres.
 JUMPS = 0.010            # It may stand off by this much in a single frame, in metres.
+STANDS = 0.020, 0.045    # A stiff plate may stand off the cloth or the skin by this much in half of the frames, and by this much in any frame, in metres.
 
 
 def cameras(x):
@@ -286,14 +292,14 @@ class Check:
         parts, own = list(parts), []
         for b in (c.b for c in tests):
             x, body = b.shape(parts)
-            own.append((tensor(x), tensor(b.weight), [m.at[n] for n in b.bones]))
+            own.append((tensor(x), tensor(b.weight), b.place))
         y0, wb = [c.tucked(tensor(body)[None])[0] for c in tests], tensor(m.w)
         joints = mo.joints_of(m.gender, parts) if parts and hasattr(m, "gender") else None
         some = [i for i, n in enumerate(names) if only is None or n in only]
         for k in range(0, len(some), Tally.BATCH):
             now = some[k : k + Tally.BATCH]
             bones = np.stack([m.bones(i) if joints is None else m.bones(i, joints) for i in now])
-            yield [names[i] for i in now], [mo.skin(x0, w, bones[:, at]).cpu().numpy() for x0, w, at in own], [mo.skin(y, wb, bones).cpu().numpy() for y in y0]
+            yield [names[i] for i in now], [mo.skin(x0, w, place(bones)).cpu().numpy() for x0, w, place in own], [mo.skin(y, wb, bones).cpu().numpy() for y in y0]
 
     def clips(self, parts=(), only=None, others=()):
         """The shares in the frames of the clips, as in `bodies`."""
@@ -337,7 +343,7 @@ def leaves(b: bound.Bound) -> dict:
         plate = z["plate"]
     m, loose, rows = clips.motion(b.side), moving(b.name, 0), []
     names = [f"{c} {p.split('@')[1]}" for c, p in clips.frames(b.side)]
-    bones = tensor(np.stack([m.bones(i)[b.at] for i in range(len(names))]))
+    bones = tensor(b.place(np.stack([m.bones(i) for i in range(len(names))])))
     for k, part in enumerate(b.parts):
         base = bind.under_part(seat, b.parts, k)
         # The parts of one plate move together. The game moves loose cloth with its own simulation.
@@ -371,6 +377,35 @@ def leaves(b: bound.Bound) -> dict:
     return {"over": len(wrong), "of": len(rows), "rows": rows}
 
 
+def stands(b: bound.Bound) -> dict:
+    """How far each stiff plate stands off what is soft below it, in every second frame of the clips, in metres more than on the base body."""
+    import clips
+    import motion as mo
+    from contact import tensor
+
+    with np.load(BUILD / b.name / "bind.npz") as z:
+        plate = z["plate"]
+    m, soft = clips.motion(b.side), np.nonzero(np.isin(b.point, [-1, *np.nonzero(plate < 0)[0]]))[0][::2]
+    names = [f"{c} {p.split('@')[1]}" for c, p in clips.frames(b.side)][::2]
+    own = {k: q[:: len(q) // 60 + 1] for k in range(len(b.parts)) if plate[k] == k and len(q := np.nonzero(b.point == k)[0])}
+    (x0, w0), (y0, w1), far = (tensor(b.v), tensor(b.weight)), (tensor(b.skin.v), tensor(m.w)), {k: [] for k in own}
+    for i in [None, *range(0, len(m.poses), 2)]:
+        now = np.tile(np.eye(3, 4), (len(m.names), 1, 1)) if i is None else m.bones(i)
+        x, y = (mo.skin(q, w, tensor(k)[None])[0].cpu().numpy() for q, w, k in ((x0, w0, b.place(now)), (y0, w1, now)))
+        tree = cKDTree(np.concatenate([x[soft], y]))
+        for k, q in own.items():
+            far[k].append(tree.query(x[q])[0])
+    rows = []
+    for k, d in far.items():
+        d = np.quantile(np.array(d[1:]) - d[0], 0.9, axis=1)
+        rows.append({"part": b.parts[k], "middle": float(np.median(d)), "most": float(d.max()), "frame": names[int(d.argmax())], "growth": float(b.growth[k])})
+    rows.sort(key=lambda r: -max(r["middle"] / STANDS[0], r["most"] / STANDS[1]))
+    wrong = [r for r in rows if r["middle"] > STANDS[0] or r["most"] > STANDS[1] or r["growth"] > 0.25]
+    say(f"  stiff plates: {len(wrong)} of {len(rows)} stand off the body or grow too much" + "".join(
+        f"\n    {r['part']}: {1000 * r['middle']:.0f} mm in half of the frames, at most {1000 * r['most']:.0f} mm in {r['frame']}, growth {100 * r['growth']:.0f} %" for r in (wrong or rows[:2])))
+    return {"over": len(wrong), "of": len(rows), "rows": rows}
+
+
 def tell(what: str, rows) -> dict:
     a = np.array([r[1:] for r in rows])
     total = a[:, 0] + a[:, 1]
@@ -399,7 +434,8 @@ def run() -> None:
         sheet([c.faults(x, y) for _, x, y in c.posed(only=sys.argv[4:])], sys.argv[3])
         return
     if what == "leaves":
-        leaves(bound.Bound(name, 0))
+        b = bound.Bound(name, 0)
+        leaves(b), stands(b)
         return
     levels = [int(x) for x in sys.argv[3].split(",")] if len(sys.argv) > 3 else [0]
     first = Check(name, 0)
@@ -420,7 +456,7 @@ def run() -> None:
                 out[f"{k} {level}"] = tell(k, r)
             say(f"    {time.time() - t:.0f} s")
     if what in ("clips", "all", "quick"):
-        out["leaves"] = leaves(first.b)
+        out["leaves"], out["plates"] = leaves(first.b), stands(first.b)
     if what != "quick":
         write_json(path, out)
 

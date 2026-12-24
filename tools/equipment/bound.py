@@ -14,6 +14,7 @@ import numpy as np
 import bind
 import build
 import onto_body
+import joints
 import parts as pt
 from common import BUILD, GENDER, core
 from render import Mesh, renderer, sheet
@@ -50,7 +51,10 @@ class Bound:
 
         self.mo = mo.motion(GENDER[self.side])
         self.bones = [str(x) for x in m["bones"]]
-        self.at = [self.mo.at[x] for x in self.bones]
+
+    def place(self, bones) -> np.ndarray:
+        """What the bones and the helper joints of the garment do: ... x bones x 3 x 4. `bones` holds all bones of the body."""
+        return joints.place(bones, self.mo.names, self.bones)
 
     def table(self, bodies) -> np.ndarray:
         """Lists of (channel, weight) as a matrix: bodies x channels."""
@@ -71,9 +75,10 @@ class Bound:
     def pose(self, v, body, bones):
         import motion as mo
 
-        x = mo.skin(v, self.weight, bones[self.at][None])[0].cpu().numpy().astype(float)
+        own = self.place(bones)
+        x = mo.skin(v, self.weight, own[None])[0].cpu().numpy().astype(float)
         y = mo.skin(body, self.mo.w, bones[None])[0].cpu().numpy().astype(float)
-        self.turned = np.einsum("pj,jxy,py->px", self.weight, bones[self.at][:, :, :3], self.n)
+        self.turned = np.einsum("pj,jxy,py->px", self.weight, own[:, :, :3], self.n)
         return x, y
 
     def meshes(self, v, body, all_skin=False, posed=False):

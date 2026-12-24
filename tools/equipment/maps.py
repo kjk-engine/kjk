@@ -153,7 +153,7 @@ def relief(c: Canvas, details: list) -> list:
                 size = np.ptp(q, axis=0)
                 if closed:
                     e = distance(xy, q, closed)
-                    e = even(i, e, float(np.clip(size.min() / 12, 0.001, 0.005))) if lined else e
+                    e = even(i, e, float(np.clip(size.min() / 12, 0.001, 0.005))) if lined or do == "slot" else e
                 elif lined:
                     e, beyond = (T(x) for x in outlines.beside(xy.cpu().numpy(), q))
                     e = torch.where(beyond > 0.5, e.abs(), even(i, e, float(np.clip(np.linalg.norm(size) / 12, 0.001, 0.005))))

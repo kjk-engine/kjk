@@ -372,11 +372,14 @@ def sides(m, v, f, levels, sharp: float = 28.0) -> tuple:
         q = tri[np.searchsorted(at, p) : np.searchsorted(at, p, "right")]
         if len(q) < 2 or not crisp[point[p]]:
             continue
-        near = way[q] @ way[q].T > limit
-        # Triangles that look nearly the same way belong together, and so do the neighbours of their neighbours.
-        for _ in range(8):
-            near = near @ near
-        first = near.argmax(1)
+        # The largest triangle collects all that look nearly the same way, then the largest of the others does so. Neighbours of neighbours
+        # do not count. On a round edge they would join the face, the slope and the wall, and the whole face would then be shaded sideways.
+        left, first = np.linalg.norm(c[q], axis=1), np.zeros(len(q), int)
+        for k in range(len(q)):
+            if left.max() == 0:
+                break
+            mine = (way[q] @ way[q[left.argmax()]] > limit) & (left > 0)
+            first[mine], left[mine] = k, 0
         if first.any():
             groups[p] = [(q[first == k], core.unit(c[q[first == k]].sum(0)[None])[0]) for k in np.unique(first)]
     out, number, copies = [], {}, []
@@ -530,6 +533,7 @@ def off_skin(side: str, v, n, weight, bones: list, level, low, p, clear: float =
     In the base pose the skin gets `clear` metres of room. In every fourth frame of the clips it may lie higher by the way that the game
     moves the skin inward below this mesh."""
     import clips
+    import joints
     import motion as mo
     import onto_body
     from common import GENDER
@@ -545,7 +549,7 @@ def off_skin(side: str, v, n, weight, bones: list, level, low, p, clear: float =
     size = np.linalg.norm(v[of[f]] - mid[:, None], axis=2).max(1)
     tri, at = np.nonzero(np.linalg.norm(mid[:, None] - y[None], axis=2) < size[:, None] + 0.04)
     moves = np.concatenate([np.tile(np.eye(3, 4), (1, len(own.names), 1, 1)), clips.moves(side, 4)])
-    cloth = np.einsum("pb,fbij->fpij", weight[ids], moves[:, [own.at[b] for b in bones]], optimize=True)
+    cloth = np.einsum("pb,fbij->fpij", weight[ids], joints.place(moves, own.names, bones), optimize=True)
     body = np.einsum("pb,fbij->fpij", own.w[p], moves, optimize=True)
     ways = core.unit(np.einsum("fpij,pj->fpi", body[..., :3], up))
     starts = np.einsum("fpij,pj->fpi", body[..., :3], y) + body[..., 3] - back * ways

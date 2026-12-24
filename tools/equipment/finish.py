@@ -158,6 +158,10 @@ def numbers(row: dict, names: list) -> dict:
         if not leaves or leaves["over"]:
             wrong.append(f"{name}: " + (f"{leaves['over']} parts float in front of the part that they sit on" if leaves else "nobody tested whether parts leave their place"))
         one["parts that leave their place"] = leaves and leaves["over"]
+        plates = check.get("plates")
+        if not plates or plates["over"]:
+            wrong.append(f"{name}: " + (f"{plates['over']} stiff plates stand off the body or grow too much" if plates else "nobody tested whether stiff plates stand off the body"))
+        one["plates that stand off the body"] = plates and plates["over"]
         wrong += [f"{name}: {n} triangles at level {k}" for k, (n, (lo, hi)) in enumerate(zip(triangles, BUDGET)) if not lo <= n <= hi]
         if growth > 0.25:
             wrong.append(f"{name}: a plate grows by {100 * growth:.0f} %")

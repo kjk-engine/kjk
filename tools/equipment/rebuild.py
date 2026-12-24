@@ -510,6 +510,7 @@ def run_steps(name: str, show: bool, always: bool) -> str:
     bad = [f"{k}: {check[k]['over']} of {check[k]['of']} over the limit" for k in (f"{a} {b}" for b in LEVELS for a in ("bodies", "clips")) if k not in check or check[k]["over"]]
     bad += [f"{k}: an inner layer comes through in {x['layers_over']} of {x['of']}" for k, x in check.items() if x.get("layers_over")]
     bad += [f"{check['leaves']['over']} parts float in front of the part that they sit on"] if check.get("leaves", {}).get("over") else []
+    bad += [f"{check['plates']['over']} stiff plates stand off the body or grow too much"] if check.get("plates", {}).get("over") else []
     if any(step == "cloth" for step, _, _ in steps(name)):
         cloth = json.loads((BUILD / name / "cloth_check.json").read_text(encoding="utf-8"))
         bad += [f"cloth: {len(cloth['wrong'])} numbers over the limit"] if cloth["wrong"] else []

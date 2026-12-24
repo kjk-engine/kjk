@@ -9,7 +9,8 @@ plate more than 25 % larger or smaller along one of its axes.
 A plate hangs on one bone, or on a fixed mix of a few bones that is the same for all of its points. A shoulder plate is an
 example: it goes partly with the collar bone and partly with the upper arm. The mix is the one that keeps the plate closest to
 the skin below it in all test clips. A mix makes a plate a little smaller while its bones are turned against each other, so
-the mix is only as strong as `SQUEEZE` allows.
+the mix is only as strong as `SQUEEZE` allows. A plate over a joint that bends far, such as a knee guard, asks for `"joint"`
+in the outfit file. It then hangs on a helper joint of its own, which never makes it smaller, see joints.py.
 
 The suit below a plate moves exactly as the plate does, up to a few millimetres outside its edge. From there it goes over to
 the movement of the body. So no gap opens at the edge of a plate, whatever the body does.
@@ -22,6 +23,7 @@ import time
 import numpy as np
 import scipy.sparse as sp
 
+import joints
 import onto_body
 import parts as pt
 from common import BUILD, GENDER, core, save, say, solver
@@ -172,11 +174,12 @@ def mirrored(bones: list) -> np.ndarray:
     return np.array([at.get({"l": "r", "r": "l"}.get(b[0], "") + b[1:], i) for i, b in enumerate(bones)])
 
 
-def hang(side: str, bones: list, plates: list) -> tuple[np.ndarray, float]:
+def hang(side: str, bones: list, plates: list, least: float = SQUEEZE) -> tuple[np.ndarray, float]:
     """The mix of bones for a plate, and the smallest size that the plate gets in the clips.
 
     `plates` holds one plate, or the left and the right plate of a pair, which get the same mix. For each plate it has the
     points, the weights of the skin below each point, and the bone of the outfit file. The mix has the bones of the first plate.
+    With the mix the plate keeps at least the share `least` of its size.
     """
     import clips
     from scipy.optimize import nnls
@@ -206,7 +209,7 @@ def hang(side: str, bones: list, plates: list) -> tuple[np.ndarray, float]:
     mix[mix < 0.05] = 0
     turns = np.concatenate(turns)
     size = lambda s: np.linalg.svd(np.einsum("fbij,b->fij", turns, np.where(np.arange(len(some)) == k, 1 - s * mix.sum(), s * mix)), compute_uv=False)[:, 2].min()  # noqa: E731
-    s = next(s for s in np.arange(1, -0.01, -0.05) if s <= 0.001 or size(s) >= SQUEEZE)
+    s = next(s for s in np.arange(1, -0.01, -0.05) if s <= 0.001 or size(s) >= least)
     out = np.zeros(len(bones))
     out[some] = np.where(s * mix < 0.03, 0, s * mix)
     out[main] += 1 - out.sum()
@@ -338,7 +341,8 @@ def make(name: str) -> dict:
         n = normal[some]
         got = stiff_fit(v[some], d, n, np.maximum(area[some], 1e-9), axes, middle, total)
         g = grown(got[1], got[2], axes, total)
-        for _ in range(6):
+        # A plate that also turns far, such as a buckle on the hip of a heavy body, comes down to the limit slowly.
+        for _ in range(60):
             most = np.abs(g).max(0)
             if (most <= GROWTH).all():
                 break
@@ -377,17 +381,38 @@ def make(name: str) -> dict:
         pair = [below(r) for r in (root, twin) if r is not None]
         if twin is not None and pair[1][2] != other[pair[0][2]]:
             raise SystemExit(f"{names[root]} and {names[twin]} hang on bones that are no pair")
-        mix[root], small = hang(side, bones, pair)
+        turned = joint_of(name, names[root]) is not None
+        mix[root], small = hang(side, bones, pair, 0.0 if turned else SQUEEZE)
         more = asked(name, names[root], bones, other)
         if more.any():
             mix[root] = (1 - more.sum()) * mix[root] + more
             small = float(np.linalg.svd(np.einsum("fbij,b->fij", clips.moves(side, 3)[:, :, :, :3], mix[root]), compute_uv=False)[:, 2].min())
-            if small < SQUEEZE:
+            if small < SQUEEZE and not turned:
                 raise SystemExit(f"{names[root]} would keep only {100 * small:.0f} % of its size with the bones that the outfit file asks for")
         if twin is not None:
             mix[twin] = mix[root][other]
-        if mix[root].max() < 0.999:
+        if turned:
+            say(f"  {names[root]} has a helper joint between " + ", ".join(f"{bones[b]} {100 * mix[root][b]:.0f} %" for b in np.argsort(-mix[root]) if mix[root][b] > 0))
+        elif mix[root].max() < 0.999:
             say(f"  {names[root]} hangs on " + ", ".join(f"{bones[b]} {100 * mix[root][b]:.0f} %" for b in np.argsort(-mix[root]) if mix[root][b] > 0) + f", and keeps {100 * small:.0f} % of its size")
+    # ---- the helper joints. Each one is a bone more, and its plate hangs on it alone. `real` keeps the mix of ordinary bones.
+    real, have, moves = mix, list(bones), clips.moves
+    turned = [root for root in plates if joint_of(name, names[root]) is not None and (mix[root] > 0).sum() > 1]
+    wide = lambda w: w  # noqa: E731
+    if turned:
+        real = {root: np.r_[one, np.zeros(len(turned))] for root, one in mix.items()}
+        mix = dict(real)
+        for i, root in enumerate(turned):
+            own = np.nonzero((point == root) & (m["deep"] >= 0))[0] if "deep" in m else np.nonzero(point == root)[0]
+            centre = v[own].mean(0) - core.unit(normal[own].mean(0)) * joint_of(name, names[root]) / 1000
+            bones.append(joints.name(names[root], {bones[b]: real[root][b] for b in np.argsort(-real[root]) if real[root][b] > 0}, centre))
+            mix[root] = np.eye(len(real[root]))[len(have) + i]
+        partner = [next((len(have) + k for k, r in enumerate(turned) if names[r] == names[root][:-2] + {"_l": "_r", "_r": "_l"}.get(names[root][-2:], "")), len(have) + i) for i, root in enumerate(turned)]
+        other = np.r_[other, partner].astype(int)
+        one_ring = None if one_ring is None else np.r_[one_ring, np.zeros(len(turned))]
+        weight = np.zeros((len(v), len(bones)), np.float32)
+        wide = lambda w: np.pad(w, ((0, 0), (0, len(bones) - w.shape[1])))  # noqa: E731
+        moves = lambda side, step=1: joints.place(clips.moves(side, step), have, bones)  # noqa: E731
     for k in low:
         weight[point == k] = mix[low[k]]
     by = np.array([low.get(int(b), -1) for b in range(len(names))] + [-1])[m["by"]]
@@ -402,6 +427,7 @@ def make(name: str) -> dict:
         g[on] = np.arange(len(on))
         h = g[f[part == k]]
         w, sure = body_weights(side, v[on], outward[on])
+        w = wide(w)
         if k >= 0 and "cloth" in m and not m["cloth"][k] and not names[k].startswith(("sole", "glove")):
             # A strap on cloth moves like the cloth below it. Otherwise the cloth would come through it at a bent joint.
             under = np.nonzero(layers & (weight.sum(1) > 0.5))[0]
@@ -437,22 +463,22 @@ def make(name: str) -> dict:
             w, sure = np.tile(one_ring, (len(on), 1)), np.ones_like(sure)
         hold = 500.0 * (1 - core.smoothstep(0.5 * HOLD, 2 * HOLD, away))
         free = 0.02 + 0.98 * core.smoothstep(HOLD, HOLD + 1.6 * FADE, away)
-        want, one = np.zeros((len(on), c, 3)), np.zeros((len(on), len(bones)))
+        want, one, plain = np.zeros((len(on), c, 3)), np.zeros((len(on), len(bones))), np.zeros((len(on), len(bones)))
         for root in np.unique(to[hold > 0]):
             q = (to == root) & (hold > 0)
             (t, turn, grow), axes, middle, _ = plates[root]
             r = v[on][q] - middle
             want[q] = (t[:, None] + np.cross(turn[:, None], r[None]) + np.einsum("pk,ck,ik->cpi", r @ axes, grow, axes)).transpose(1, 0, 2)
-            one[q] = mix[root]
+            one[q], plain[q] = mix[root], real[root]
         reach = 0.018 if k < 0 or (m["deep_by"][on] > -0.9).any() else 0.003 if names[k].startswith("glove") else 0.010
         if hold.any():
             d = Blend(v[on], h, free, hold, reach)(d.transpose(1, 0, 2).reshape(len(on), -1), want.reshape(len(on), -1)).reshape(len(on), c, 3).transpose(1, 0, 2)
         if k >= 0 and pt_field(name, names[k], "snug"):
             # A scarf lies on the neck. If the stiff plates around it held it, a neck that bends would come through it.
-            w = ride(side, v[on], outward[on], h)
+            w = wide(ride(side, v[on], outward[on], h))
         elif not bone:
             # Where the body hangs on other bones than the plate, the soft part goes with the body and slides below the plate.
-            agree = core.smoothstep(*AGREE, 1 - np.abs(w - one).sum(1) / 2)
+            agree = core.smoothstep(*AGREE, 1 - np.abs(w - plain).sum(1) / 2)
             # The suit is whole below an `open` plate. It would fold over at the edge if the stiff plate held it.
             agree[np.isin(to, whole)] = 0
             loose = np.maximum(1 - agree, 0.02 + 0.98 * core.smoothstep(0.5 * HOLD, HOLD + JOINT, away))
@@ -473,13 +499,13 @@ def make(name: str) -> dict:
         soft = [k for k in range(-1, len(names)) if k not in low and k not in tied and (k < 0 or not pt_field(name, names[k], "snug") and (m["deep_by"][point == k] > -0.9).any())]
         straps = [k for k, x in enumerate(names) if k not in low and any(p.get("shelter") and p["name"] in (x, x[:-2]) for p in pt.load(name)["parts"])]
         clear = pt.load(name).get("clearance", 0) / 1000
-        stay_below(side, m, point, soft, weight, low, mix, whole, straps, clear)
+        stay_below(side, m, point, soft, weight, low, mix, whole, straps, clear, moves=moves)
         # A pad that lies below a plate has to stay there too. A pad that is sewn on another part goes with that part.
         kind = {p["name"]: p.get("kind") for p in pt.load(name)["parts"]}
         pads = [k for k in range(len(names)) if k not in low and k not in sewn and k not in soft and k not in tied and (point == k).any() and (kind.get(names[k]) or kind.get(names[k].rsplit("_", 1)[0])) == "pad"]
         # The pad hangs further down than the suit, so it may go along up to 3.5 cm, like the cloth below a plate that is mounted on it.
         if pads and mix:
-            stay_below(side, m, point, pads, weight, low, mix, whole, straps, clear, most=0.035)
+            stay_below(side, m, point, pads, weight, low, mix, whole, straps, clear, most=0.035, moves=moves)
         # ---- layers that lie on each other
         lie_together(m, names, point, sorted(k for k in low if (point == k).any()), move, root=low)
         lie_together(m, names, point, [k for k in range(-1, len(names)) if k not in low and k not in sewn and (point == k).any()], move, weight, loose=airy, tied=tied)
@@ -498,9 +524,7 @@ def make(name: str) -> dict:
 
         # ---- stiff things on these sewn parts, such as a buckle on a strap. The strap goes with the cloth now, so the buckle takes the bones of the strap
         # below it, as far as it keeps its size with them.
-        import clips
-
-        turns = clips.moves(side, 3)[:, :, :, :3]
+        turns = moves(side, 3)[:, :, :, :3]
 
         def seat(root):
             on, below_ = np.nonzero(point == root)[0], np.nonzero((point == under_part(m, names, root)) & (m["deep"] >= 0))[0]
@@ -549,7 +573,7 @@ def make(name: str) -> dict:
     return out
 
 
-def stay_below(side: str, m: dict, point, soft: list, weight, low: dict, mix: dict, whole: list, straps: list = (), clear: float = 0.0, reach: float = 0.045, room: float = 0.0015, most: float = 0.015, deeper: float = 7.0) -> None:
+def stay_below(side: str, m: dict, point, soft: list, weight, low: dict, mix: dict, whole: list, straps: list = (), clear: float = 0.0, reach: float = 0.045, room: float = 0.0015, most: float = 0.015, deeper: float = 7.0, moves=None) -> None:
     """Keeps the soft parts below the plates in the clips.
 
     A belly bulges when the body bends, and the suit on it would come out through the lower end of a stomach plate. So in every third
@@ -565,7 +589,7 @@ def stay_below(side: str, m: dict, point, soft: list, weight, low: dict, mix: di
     """
     import clips
 
-    v, f, move = m["v"], m["f"], clips.moves(side, 3)
+    v, f, move = m["v"], m["f"], (moves or clips.moves)(side, 3)
     on = np.nonzero(np.isin(point, soft))[0]
     g = np.full(len(v), -1)
     g[on] = np.arange(len(on))
@@ -832,6 +856,11 @@ def asked(name: str, part: str, bones: list, other) -> np.ndarray:
             for bone, share in p.get("hang", {}).items():
                 out[bones.index(bone)] = share
     return out[other] if part.endswith("_r") else out
+
+
+def joint_of(name: str, part: str):
+    """How many millimetres the middle of a plate's helper joint lies below the plate, or None for a plate without such a joint."""
+    return next((p.get("joint") for p in pt.load(name)["parts"] if part in (p["name"], p["name"] + "_l", p["name"] + "_r")), None)
 
 
 def pt_field(name: str, part: str, field: str) -> bool:

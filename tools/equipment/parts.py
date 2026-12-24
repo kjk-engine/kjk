@@ -43,6 +43,10 @@ An outfit file lists parts from the inside to the outside. Each part has these f
                the knee joint but hangs on the shin, because the knee would come out through it in a bent leg
     hang       bones of the left side with their shares, such as {"pelvis_g": 0.3}, for a plate. It moves with these bones as well, for a plate
                whose lower end cuts into the body when somebody rolls up. The right plate takes the bones of the right side
+    joint      millimetres, for a plate over a joint that bends far, such as a knee guard. The plate gets a helper joint between the bones around
+               it (joints.py), so it turns half as far as the knee and stays on it. On one bone it would stand off like an open hoop. The number
+               tells how far below the middle of the plate its fixed place lies. 0 is the usual number, and a larger one keeps the plate farther
+               out in a bent knee. `hang` changes the shares of the bones
     shelter    true for a belt or another strap. The cloth below the strap counts as covered then, like the cloth below a plate. A stomach plate
                that ends just above the belt needs it. Without it, the cloth comes out through the lower end of the plate when the body bends
     halves     true splits a closed ring into a front and a back half
