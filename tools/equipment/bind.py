@@ -417,7 +417,8 @@ def make(name: str) -> dict:
     for k in low:
         weight[point == k] = mix[low[k]]
     by = np.array([low.get(int(b), -1) for b in range(len(names))] + [-1])[m["by"]]
-    whole = [root for root in plates if pt_field(name, names[root], "open")]
+    # `"open": "tied"` keeps the suit whole below a plate and still ties the cloth to it.
+    whole = [root for root in plates if any(p.get("open", False) not in (False, "tied") for p in pt.load(name)["parts"] if names[root] in (p["name"], p["name"] + "_l", p["name"] + "_r"))]
     airy = []                                       # the layers that hang away from the body, such as a vest
     tied = [k for k in range(len(names)) if m["bone"][k] and pt_field(name, names[k], "bone")]
     for k in range(-1, len(names)):
@@ -474,7 +475,7 @@ def make(name: str) -> dict:
         reach = 0.018 if k < 0 or (m["deep_by"][on] > -0.9).any() else 0.003 if names[k].startswith("glove") else 0.010
         if hold.any():
             d = Blend(v[on], h, free, hold, reach)(d.transpose(1, 0, 2).reshape(len(on), -1), want.reshape(len(on), -1)).reshape(len(on), c, 3).transpose(1, 0, 2)
-        if k >= 0 and pt_field(name, names[k], "snug"):
+        if k >= 0 and on_skin(name, names[k]):
             # A scarf lies on the neck. If the stiff plates around it held it, a neck that bends would come through it.
             w = gripped(name, m, names, v, point, on, wide(ride(side, v[on], outward[on], h)), mix, k)
         elif not bone:
@@ -485,7 +486,7 @@ def make(name: str) -> dict:
             loose = np.maximum(1 - agree, 0.02 + 0.98 * core.smoothstep(0.5 * HOLD, HOLD + JOINT, away))
             w = np.clip(Blend(v[on], h, sure * loose, hold * agree, min(reach, 0.010))(w, one), 0, None)
             w /= w.sum(1, keepdims=True)
-        if k >= 0 and "cloth" not in m and not bone and not pt_field(name, names[k], "snug") and (m["deep_by"][on] > -0.9).any():
+        if k >= 0 and "cloth" not in m and not bone and not on_skin(name, names[k]) and (m["deep_by"][on] > -0.9).any():
             w = loosen(side, v[on], outward[on], h, w)
             airy.append(k)
         # A layer of a robe asks for it. "loose": [4, 60] evens out over 4 times the distance from the skin, and over 60 mm at most.
@@ -497,7 +498,7 @@ def make(name: str) -> dict:
     if "cloth" not in m:
         sewn = {k: under_part(m, names, k) for k in range(len(names)) if k not in low and (point == k).any()}
         sewn = {k: b for k, b in sewn.items() if b >= 0 and b not in low}
-        soft = [k for k in range(-1, len(names)) if k not in low and k not in tied and (k < 0 or not pt_field(name, names[k], "snug") and (m["deep_by"][point == k] > -0.9).any())]
+        soft = [k for k in range(-1, len(names)) if k not in low and k not in tied and (k < 0 or not on_skin(name, names[k]) and (m["deep_by"][point == k] > -0.9).any())]
         straps = [k for k, x in enumerate(names) if k not in low and any(p.get("shelter") and p["name"] in (x, x[:-2]) for p in pt.load(name)["parts"])]
         clear = pt.load(name).get("clearance", 0) / 1000
         stay_below(side, m, point, soft, weight, low, mix, whole, straps, clear, moves=moves)
@@ -827,6 +828,11 @@ def bend_wide(v, point, weight, k: int, ring: list, far: float, near: float = 0.
         d, i = core.B.cKDTree(v[ids]).query(v[on])
         share = (1 - core.smoothstep(near, far, d))[:, None]
         weight[on] = share * weight[ids[i]] + (1 - share) * weight[on]
+
+
+def on_skin(name: str, part: str) -> bool:
+    """Whether a part goes with the skin below it, such as a scarf. `snug` also lays it on the skin, and `rides` keeps its form."""
+    return bool(pt_field(name, part, "snug") or pt_field(name, part, "rides"))
 
 
 def gripped(name: str, m: dict, names: list, v, point, on, weight, mix: dict, k: int, near: float = 0.008):

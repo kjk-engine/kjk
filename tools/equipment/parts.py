@@ -26,6 +26,8 @@ An outfit file lists parts from the inside to the outside. Each part has these f
     fair       millimetres; bends smaller than this are taken out of the form that the part gets from the original
     snug       millimetres; the cloth lies this far above the skin here, although the original is wider. A sleeve needs it at the elbow, where
                a wide sleeve would stand off like a fin when the arm bends. In a zone it pulls the suit
+    rides      true for a soft part around the neck, such as a collar. It moves with the skin below it, like a part with `snug`, but it keeps
+               the form of the original. Without it, bare skin shows behind the collar when the neck bends
     taper      two places along the limb, for a part with `snug`. The part keeps its width at the first place and closes on the skin at
                the second, such as a cuff that comes out from a wide guard and ends at the glove
     inside     millimetres; makes the inner side of the part this far in from its edge, for a part that stands off so that one looks into it
@@ -53,7 +55,7 @@ An outfit file lists parts from the inside to the outside. Each part has these f
                and goes over to the movement of the body within this distance. Without it, the belt slides away from its buckle in a somersault
     halves     true splits a closed ring into a front and a back half
     open       true for a plate that lifts off when the body moves, such as a shoulder plate. A camera can look under it then, so the suit
-               is not left out below it
+               is not left out below it. "tied" also ties this suit to the plate, so that it does not come out through the plate
     outer      true for a part that the original has as a loose sheet over other clothes, such as a shoulder shell over a sleeve. The part then
                takes its form from the outermost sheet alone
     also       more outlines on other charts, [{"on": "trunk", "outline": [...]}]. Trousers reach from the leg over the hip that way.
