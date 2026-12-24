@@ -2271,6 +2271,15 @@ impl Client {
         }
     }
 
+    /// The probes' way to see the cells that the character was in, in the ticks
+    /// that were predicted last. A frame shows only the last tick.
+    #[cfg(feature = "probes")]
+    pub fn predicted_cells(&self) -> impl Iterator<Item = CellId> {
+        let play = self.session().and_then(|session| session.play.as_ref());
+        let history = play.into_iter().flat_map(|play| &play.history);
+        history.filter_map(|own| own.spot.cell)
+    }
+
     /// Whether a rewind's or a step's thread died (`kill_threads`, or a
     /// panic in a step): those run in the caller from then on.
     pub fn threads_lost(&self) -> bool {
