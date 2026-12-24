@@ -370,6 +370,8 @@ pub struct Drape {
     /// 1 while the body moves. It goes to 0 while the body stands still, and the cloth
     /// comes to rest with it.
     stirred: f32,
+    /// Whether the body or the air moved in the last step.
+    stirs: bool,
     /// How long the body has stood still, in seconds.
     caught: f32,
     /// How long nothing has moved, in seconds.
@@ -474,6 +476,7 @@ impl Drape {
             folded: vec![0.0; count],
             haste: 1.0,
             stirred: 1.0,
+            stirs: true,
             caught: 0.0,
             calm: 0.0,
             fastest: 0.0,

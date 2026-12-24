@@ -46,21 +46,31 @@ const FELT_ARM: f32 = 150.0;
 const FASTEST: f32 = 9.0;
 
 /// A skirt of which more than this share is folded up for longer than `OVER` seconds goes
-/// back to its pose. This takes `FALLS` seconds, and no point moves faster than `BACK`, in
-/// metres per second. If the same part is still folded up then, the pose itself folds it. The
-/// next try comes only after `AGAIN` times the wait, so that the skirt does not twitch. The
-/// body must be upright, as the cosine of its angle.
+/// back to its pose. This takes at most `FALLS` seconds, and no point moves faster than
+/// `BACK`, in metres per second. When a part of it folds up again within `OVER` seconds after
+/// that, the pose itself folds it. The next try comes only after `AGAIN` times the wait, so
+/// that the skirt does not twitch. The body must be upright, as the cosine of its angle.
 const MANY: f32 = 0.05;
 const OVER: f32 = 0.5;
 const AGAIN: f32 = 4.0;
 const FALLS: f32 = 0.6;
-const BACK: f32 = 2.5;
+const BACK: f32 = 1.5;
+
+/// A skirt that goes back has arrived when all of it is slower than this against the body, in
+/// metres per second. This counts after the first `STARTS` seconds.
+const ARRIVED: f32 = 0.05;
+const STARTS: f32 = 0.1;
+
+/// How freely the skirt moves at the start of its way back, as `Drape::stirred`. A body that
+/// only breathes would otherwise leave it stiff.
+const WAKES: f32 = 0.75;
+
 const UPRIGHT: f32 = 0.7;
 
 /// A point is folded up when it is this much higher than the bones would carry it, and closer
 /// than this to the held point next to it. Both are shares of the length of the cloth between
 /// the two.
-const HIGH: f32 = 0.35;
+const HIGH: f32 = 0.5;
 const NEAR_ROOT: f32 = 0.7;
 
 /// Points of the skin farther than this from all cloth are left out, in
@@ -120,6 +130,8 @@ pub(super) struct Back {
     left: f32,
     /// How long a part of it must be folded up before it goes back, in seconds.
     waits: f32,
+    /// For how long no part of it has been folded up, in seconds.
+    open: f32,
 }
 
 impl Default for Back {
@@ -127,6 +139,7 @@ impl Default for Back {
         Back {
             left: 0.0,
             waits: OVER,
+            open: 0.0,
         }
     }
 }
@@ -412,35 +425,43 @@ impl Drape {
         for g in 0..cut.hangs.len() {
             let own = usize::from(cut.first[g])..usize::from(cut.first[g + 1]);
             let up = self.waist(pattern, g).map(|(_, up)| up);
-            let Back { left, waits } = self.back[g];
-            let (mut some, mut stay, mut count) = (false, 0.0, 0.0);
+            let (mut some, mut stay, mut count, mut fast) = (false, 0.0, 0.0, 0.0f32);
+            let mut back = self.back[g];
             for k in own.clone().filter(|&k| cut.held[k] < 1.0) {
                 let folded = up.is_some_and(|up| self.folded_up(pattern, k, up, floor));
                 self.folded[k] = if folded { self.folded[k] + TICK } else { 0.0 };
                 some |= folded;
-                stay += f32::from(u8::from(self.folded[k] > waits));
+                stay += f32::from(u8::from(self.folded[k] > back.waits));
                 count += 1.0;
+                fast = fast.max((self.gone[k] / TICK - self.own[k]).length());
             }
-            if left <= 0.0 {
-                self.back[g] = if stay > MANY * count {
-                    self.folded[own].fill(0.0);
-                    Back {
-                        left: FALLS,
-                        waits: AGAIN * waits,
-                    }
-                } else if some {
-                    self.back[g]
-                } else {
-                    Back::default()
+            if back.left > 0.0 {
+                back.left -= TICK;
+                if fast < ARRIVED && back.left < FALLS - STARTS {
+                    back.left = 0.0;
+                }
+                // All of it goes back to its pose, where no part of it is caught in a fold.
+                for k in own.filter(|&k| cut.held[k] < 1.0) {
+                    let way = self.target[k] - self.start[k];
+                    self.place[k] = self.start[k] + limit(way, BACK * TICK);
+                }
+            } else if stay > MANY * count && (self.stirs || self.stirred > WAKES * 0.7) {
+                // The cloth of a body that stands perfectly still comes to rest, and nothing
+                // wakes it up again.
+                self.stirred = self.stirred.max(WAKES);
+                self.folded[own].fill(0.0);
+                back = Back {
+                    left: FALLS,
+                    waits: AGAIN * back.waits,
+                    open: 0.0,
                 };
-                continue;
+            } else {
+                back.open = if some { 0.0 } else { back.open + TICK };
+                if back.open > OVER {
+                    back.waits = OVER;
+                }
             }
-            self.back[g].left -= TICK;
-            // All of it goes back to its pose, where no part of it is caught in a fold.
-            for k in own.filter(|&k| cut.held[k] < 1.0) {
-                let way = self.target[k] - self.start[k];
-                self.place[k] = self.start[k] + limit(way, BACK * TICK);
-            }
+            self.back[g] = back;
         }
     }
 
@@ -590,6 +611,7 @@ impl Drape {
         };
         // The bones of a body that stands still move by the rounding of their numbers.
         let stir = if stir < 0.01 { 0.0 } else { stir };
+        self.stirs = stir > 0.0;
         self.stirred = stir.max(self.stirred - TICK / CALMS);
         self.caught = if stir >= 1.0 { 0.0 } else { self.caught + TICK };
     }
