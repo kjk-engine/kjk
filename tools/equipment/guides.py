@@ -3,7 +3,9 @@
     python guides.py i_m
 
 The skirt of a robe gets one sheet, the guide. It goes around the hips like a ring, is held at the belt, ends at the hem and is
-open at the slit. All panels of the skirt follow the same guide, so two panels that lie on each other can never pass through
+open at the slit. A skirt of one panel that wraps around the hips is open from the second row of points down, in the middle of
+the place where its two ends lie on each other. The engine treats fine points that lie less than 2.6 mm apart as one point, and just below
+the belt the two ends lie that close together, so there they move as one. All panels of the skirt follow the same guide, so two panels that lie on each other can never pass through
 each other. `docs/EQUIPMENT-BUILD.md` describes the format under `cloth`.
 
 The outfit file says in `layers.skirt.guide` how the guide looks:
@@ -37,8 +39,11 @@ MOST = 250               # The game allows this many points for one outfit.
 def lower_edge(p: dict, u):
     """The height of the hem at the angles `u` in degrees, from -180 to 180. Where two panels lie on each other, the lower one counts."""
     out = np.full(len(u), 9.0)
-    for side in ("left", "right"):
+    for side in ("whole",) if "whole" in p else ("left", "right"):
         q = np.array([a[:2] for a in p[side]], float)
+        if side == "whole":
+            # The outline of a whole panel starts at an upper corner. Its hem runs from the second point to the one with the largest angle.
+            q = q[1 : q[:, 0].argmax() + 1]
         for turn in (-360, 0, 360):
             on = (u + turn >= q[0, 0]) & (u + turn <= q[-1, 0])
             out[on] = np.minimum(out[on], np.interp(u[on] + turn, q[:, 0], q[:, 1] / 100))
@@ -58,7 +63,7 @@ def belt_low(o: dict) -> float:
 def on_cloth(o: dict) -> set:
     """The parts that lie on the skirt: the belt that covers its top, and everything else on the same map."""
     maps = {p["on"] for p in o["parts"] if "skirt" in p.get("covers", [])}
-    return {p["name"] for p in o["parts"] if p["on"] in maps and "form" not in p}
+    return {p["name"] for p in o["parts"] if p.get("on") in maps and ("form" not in p or p.get("kind") == "solid")}
 
 
 class Ring:
@@ -68,24 +73,32 @@ class Ring:
         g = p.get("guide", {})
         n, rows = g.get("columns", 24), g.get("rows", 9)
         self.p, self.top, self.axis, self.mean = p, top, np.array([0, 0, p.get("middle", -8) / 1000]), p.get("radius", 170) / 1000
-        # Behind, the panels end at a slit. Its upper end is where the edges of the two panels cross.
-        edge = np.array([a[:2] for a in p["left"]], float)
-        self.open = 180 - edge[edge[:, 0] < 180][-2, 0]
-        self.slit = float(np.interp(181.5, edge[:, 0], edge[:, 1])) / 100
+        # Behind, the panels end at a slit. Its upper end is where the edges of the two panels cross. A whole panel is open below
+        # its first free row, and not behind. The angles of the ring start at `turn` on the body, so that the ring still ends at -180 and 180.
+        whole, self.turn = "whole" in p, 0.0
+        if whole:
+            edge = np.array([a[0] for a in p["whole"]], float)
+            self.open, self.slit, self.turn = 0.0, top, (edge.min() + edge.max()) / 2
+        else:
+            edge = np.array([a[:2] for a in p["left"]], float)
+            self.open = 180 - edge[edge[:, 0] < 180][-2, 0]
+            self.slit = float(np.interp(181.5, edge[:, 0], edge[:, 1])) / 100
         # More columns stand where the hem runs up or down.
         u = np.linspace(-180 + self.open, 180 - self.open, 4001)
-        h = lower_edge(p, u)
+        h = lower_edge(p, u + self.turn)
         way = np.r_[0, np.cumsum(np.radians(np.diff(u)) * self.mean + 0.35 * np.abs(np.diff(h)))]
         self.u = np.interp(np.linspace(0, way[-1], n), way, u)
         # The notch in front is a corner of the hem.
-        self.u[np.abs(self.u).argmin()] = 0
-        self.u = (self.u - self.u[::-1]) / 2
-        self.h = lower_edge(p, self.u)
+        if not whole:
+            self.u[np.abs(self.u).argmin()] = 0
+            self.u = (self.u - self.u[::-1]) / 2
+        self.h = lower_edge(p, self.u + self.turn)
         # One row lies at the upper end of the slit, so that the cloth above it is whole and the cloth below it is open.
-        end = (top - self.slit) / (top - self.h[0])
-        above = int(np.clip(round(end * (rows - 1)), 1, rows - 2))
+        end = 1.0 if whole else (top - self.slit) / (top - self.h[0])
+        above = rows - 1 if whole else int(np.clip(round(end * (rows - 1)), 1, rows - 2))
         gap = np.r_[g.get("first", 1), np.ones(above - 1)]
         self.s = np.r_[0, np.cumsum(gap) / gap.sum() * end, np.linspace(end, 1, rows - above)[1:]]
+        above = 1 if whole else above
         y = top - self.s[None] * (top - self.h[:, None])                                   # columns x rows
         self.id = np.arange(n * rows).reshape(n, rows)
         # Above the slit the first and the last column are the same points.
@@ -95,11 +108,13 @@ class Ring:
         self.id = back.reshape(n, rows)
         uu = np.repeat(self.u[:, None], rows, 1)
         uu[0, same] = -180
+        on_body = (self.u + self.turn + 180) % 360 - 180 if whole else self.u
+        uu = (uu + self.turn + 180) % 360 - 180 if whole else uu
         self.flat = np.stack([uu.ravel(), y.ravel()], 1)[used]
         self.held = np.isin(np.arange(len(used)), self.id[:, 0]).astype(np.float32)
         if "slip" in g:
             near, far, much = g["slip"]
-            self.held[np.unique(self.id[(np.abs(self.u) >= near) & (np.abs(self.u) <= far), 0])] = much
+            self.held[np.unique(self.id[(np.abs(on_body) >= near) & (np.abs(on_body) <= far), 0])] = much
         a, b, c, d = self.id[:-1, :-1], self.id[1:, :-1], self.id[:-1, 1:], self.id[1:, 1:]
         # The two halves have mirrored diagonals, so that the cloth moves in the same way on both sides.
         left = (self.u[:-1] + self.u[1:] > 0)[:, None] & np.ones_like(a, bool)
@@ -114,10 +129,13 @@ class Ring:
         q = x - self.axis
         return np.degrees(np.arctan2(q[:, 0], q[:, 2])), np.hypot(q[:, 0], q[:, 2]), x[:, 1]
 
-    def links(self, x, side):
+    def links(self, x, side, angle=None):
         """The four guide points of each place, and how much each one carries. `side` is 1 for the panel that ends at the character's
-        left of the slit, -1 for the other one and 0 for everything else. Below the upper end of the slit, a panel stays on its side."""
+        left of the slit, -1 for the other one and 0 for everything else. Below the upper end of the slit, a panel stays on its side.
+        `angle` tells for a whole panel where each place lies on it (`along_panel`)."""
         u, _, y = self.polar(x)
+        if angle is not None:
+            u, side = angle - self.turn, np.zeros(len(x))
         low = y < self.slit
         u = np.where(low & (side > 0) & (u < -90), u + 360, np.where(low & (side < 0) & (u > 90), u - 360, u))
         # Between the last column and the first one there is a cell only above the slit. Its places belong to the nearer column.
@@ -131,6 +149,25 @@ class Ring:
         return np.stack([self.id[k, r], self.id[k + 1, r], self.id[k, r + 1], self.id[k + 1, r + 1]], 1), np.stack([(1 - t) * (1 - q), t * (1 - q), (1 - t) * q, t * q], 1)
 
 
+def along_panel(ring: Ring, x, f, where):
+    """The angle of the places `where` on a whole panel. The two ends of the panel lie on each other, so the angle around the body does not
+    tell them apart. This goes from point to point along the panel, with the points `x` and the triangles `f`, and counts on beyond 180."""
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import breadth_first_order
+
+    ids, g = np.unique(f, return_inverse=True)
+    g, u = g.reshape(-1, 3), ring.polar(x[ids])[0]
+    e = np.concatenate([g[:, [0, 1]], g[:, [1, 2]], g[:, [2, 0]]])
+    order, before = breadth_first_order(coo_matrix((np.ones(len(e)), (e[:, 0], e[:, 1])), (len(ids),) * 2), 0, directed=False)
+    if len(order) < len(ids):
+        raise SystemExit("The skirt is one panel, but its mesh has more than one piece.")
+    out = u.copy()
+    for k in order[1:]:
+        out[k] = out[before[k]] + (u[k] - u[before[k]] + 180) % 360 - 180
+    out += 360 * np.round((ring.turn - (out.min() + out.max()) / 2) / 360)
+    return out[core.B.cKDTree(x[ids]).query(where)[1]]
+
+
 def make(name: str) -> dict | None:
     """Writes cloth.npz for an outfit with a skirt."""
     o = pt.load(name)
@@ -138,7 +175,7 @@ def make(name: str) -> dict | None:
     if not p:
         return None
     with np.load(BUILD / name / "parts.npz") as z:
-        m = {k: z[k] for k in ("source", "point_part", "names", "deep")}
+        m = {k: z[k] for k in ("source", "point_part", "names", "deep", "f", "part")}
     with np.load(BUILD / name / "bind.npz") as z:
         b = {k: z[k] for k in z.files}
     top = belt_low(o) + 0.004
@@ -169,7 +206,11 @@ def make(name: str) -> dict | None:
         x, part = z["source"].astype(float), z["point_part"]
     on = np.isin(part, mine)
     names = np.array([str(n) for n in m["names"]])
-    links, much = ring.links(x, ((names == "skirt_l") * 1 - (names == "skirt_r") * 1)[part])
+    angle = None
+    if "whole" in p:
+        angle = ring.polar(x)[0] + 360 * (ring.polar(x)[0] < ring.turn - 180)
+        angle[on] = along_panel(ring, m["source"].astype(float), m["f"][np.isin(m["part"], mine)], x[on])
+    links, much = ring.links(x, ((names == "skirt_l") * 1 - (names == "skirt_r") * 1)[part], angle)
     share = np.where(on, STEP(0.0, p.get("guide", {}).get("soft", 45) / 1000, top - x[:, 1]), 0)
     # The engine takes every point with the share 0 as something below the cloth, and it lays the cloth on top of it. The belt, all
     # that stands on it and the top of the skirt lie above the cloth, and the share -1 says so.

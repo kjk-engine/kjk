@@ -38,7 +38,8 @@ from PIL import Image
 import materials
 import outlines
 import parts as pt
-from canvas import DEV, Canvas, Dots, T, distance, ramp, spread, unit
+import solids
+from canvas import DEV, Canvas, Dots, T, distance, drawn_flat, ramp, spread, unit
 from common import BUILD, say
 
 SIZES = {0: (2048, 1024), 1: (1024, 512), 2: (512, 0)}      # the colour and the other maps of each detail level
@@ -73,6 +74,12 @@ def drawn(c: Canvas, d: dict):
     for n in names:
         if n not in c.parts:
             i = torch.nonzero(c.part == c.names.index(n))[:, 0]
+            if "on" in d and d["on"] not in pt.FLAT and d["on"] != "trunk" and not n.endswith(("_l", "_r")):
+                # One layer covers both arms or both legs, such as a tunic. The detail is drawn on each of the two.
+                for s, sign in (("_l", 1), ("_r", -1)):
+                    j = i[c.source[i][:, 0] * sign > 0]
+                    yield n, j, *c.place(n + s, j, d["on"])
+                continue
             yield n, i, *(c.place(n, i, d["on"]) if "on" in d else (c.xy[i], None))
             continue
         i = c.zones[n][0][c.zones[n][1] > 0] if n in c.zones else torch.nonzero(c.part == c.parts[n][0])[:, 0]
@@ -120,8 +127,8 @@ def relief(c: Canvas, details: list) -> list:
                 e, run = c.rim(n, i)
                 e = e - mm("inset", 0)
             elif "inset" in d:
-                part = c.parts[n][1]
-                e, run = (T(x) for x in part.rim(pt.chart_of(part, c.charts), c.source[i].cpu().numpy().astype(float)))
+                part, at = c.parts[n][1], c.source[i].cpu().numpy().astype(float)
+                e, run = (T(x) for x in (solids.rim(part.p, part.sign, at) if drawn_flat(part) else part.rim(pt.chart_of(part, c.charts), at)))
                 e = (c.deep[n][i] if n in c.deep else even(i, e, 0.003)) - mm("inset", 0)
             elif "outline" in d or "line" in d:
                 closed = "outline" in d
@@ -154,6 +161,9 @@ def relief(c: Canvas, details: list) -> list:
                     e = torch.maximum(e, other) if one is None else e if one else other
             else:
                 e = torch.full((len(i),), 1.0, device=DEV)
+            if "line" in d and "width" in d and do in ("step", "paint", "slot", "ribs"):
+                # A band along a line, such as a placket or a zip.
+                e = mm("width", 6) / 2 - e.abs()
             s = mm("soft", 1.0)
             if do == "groove":
                 gap(i, e.abs() - max(mm("width", GAP), GAP / 1000) / 2, max(mm("depth", 1.2), 0.0012), d.get("dark", 0.8))

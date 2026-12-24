@@ -90,9 +90,10 @@ def onto_line(v, f, x, d, far: float):
 def one_line(v, f, d):
     """Makes the border of a part, where `d` is zero, one clean line. Where the original has a steep step, the surface folds a little below
     the outline, and the outline meets it several times there. This left thin slits and a ragged edge. The numbers are smoothed over as few
-    millimetres as it takes to bring the lines down to the lowest number."""
+    millimetres as it takes to bring the lines down to the lowest number. A narrow part vanishes when it is smoothed too far, and no line at
+    all does not count as a clean one."""
     tries = [d] + [even(v, f, d, reach) for reach in (0.003, 0.006, 0.009)]
-    count = [len(lines_of(layout.rim_of(f[(q[f] > 0).all(1)]))) for q in tries]
+    count = [len(lines_of(layout.rim_of(f[(q[f] > 0).all(1)]))) or len(f) for q in tries]
     return tries[int(np.argmin(count))]
 
 
@@ -650,6 +651,37 @@ def plate(part: pt.Part, ch, s, high, way, height, hidden=None, moved=None):
     return {"v": np.concatenate(vv), "f": np.concatenate(ff), "source": np.concatenate(src), "deep": np.concatenate(dd), "face": face, "face_points": np.arange(len(outer)), "merge": merge, "foot": feet, "flat": flat}
 
 
+def new_form(s, o: dict, side: str):
+    """Lays the surface smoothly over the skin in all zones with `form`. The ledges and the bumps of the original are forgotten there."""
+    if not any("form" in d for d in o["parts"]):
+        return s
+    ch, skin = charts.every(s, side), onto_body.skin(side)
+    share, far = np.zeros(len(s.v)), np.zeros(len(s.v))
+    known = np.any([c.on for (limb, _), c in ch.items() if limb in charts.LIMBS], axis=0)
+    for p in pt.make(o, ch):
+        if "form" not in p.p:
+            continue
+        c, rows, w = pt.chart_of(p, ch), np.array(p.p["form"], float), np.zeros(len(s.v))
+        i = np.nonzero(c.on)[0]
+        w[i] = STEP(0.0, 0.03, p.depth(c, s.v[i]))
+        far = np.where(w >= share, np.interp(c.place(s.v)[1], rows[:, 0], rows[:, 1]) / 1000, far)
+        share = np.maximum(share, w)
+    # A few points lie on no chart, such as in an armpit. They take the numbers of their neighbours.
+    near = core.B.cKDTree(s.v[known]).query(s.v)[1]
+    part = charts.parts_of(s, side)
+    share, far = (np.where(known | (part < 0), a, a[known][near]) for a in (share, far))
+    ends = sleeve_ends(s, ch, side)
+    x = lay_on_skin(s.v, s.f, skin, share, far, ends)
+    # Cloth does not follow every muscle. It is pulled straight, and it only leaves the places where it would come too close to the skin.
+    for reach in (0.08, 0.06, 0.045, 0.03):
+        x = np.where((share > 0)[:, None], fine.fair(x, s.f, reach, 0.05 + 1e6 * (1 - share) ** 3, s.v), x)
+        x = np.where((share > 0)[:, None], out_of_skin(x, s.f, skin, share * far, 0.04, 4, ends), x)
+    # The ledges of the original leave folds in the cloth. New cloth takes their place.
+    x = out_of_skin(patch_folds(x, s.f), s.f, skin, share * far, 0.04, 4, ends)
+    say(f"  a smooth form took the place of the original, up to {1000 * np.linalg.norm(x - s.v, axis=1).max():.0f} mm from it")
+    return fine.Surface(s.v0 + share[:, None] * (x - s.v0), x, s.f, s.uv, s.old, s.piece, s.w, s.bones)
+
+
 def build(name: str) -> dict:
     t0 = time.time()
     o = pt.load(name)
@@ -660,13 +692,15 @@ def build(name: str) -> dict:
         return cloth_layers.make(name, o)
     side = o["side"]
     # The lid inside the neck and the hands are taken away. The hands get gloves of their own.
-    s = plain(o)
+    s = new_form(plain(o), o, side)
     s.write(BUILD / name / "plain.npz")
     ch = charts.every(s, side)
     ps = pt.make(o, ch)
     skin = onto_body.skin(side)
     inside = np.full((len(ps), len(s.v)), -1.0)
     for k, p in enumerate(ps):
+        if p.kind == "solid":
+            continue
         c = pt.chart_of(p, ch)
         i = np.nonzero(c.on)[0]
         inside[k, i] = p.depth(c, s.v[i])
@@ -705,6 +739,11 @@ def build(name: str) -> dict:
     made, tops, overs = [], {}, {}
     for p in ps:
         if p.p["thick"] <= 0:
+            continue
+        if p.kind == "solid":
+            import solids
+
+            made.append((p, solids.make(p.p, p.sign, solids.ground(p.p, s, high, n, ch) if "place" in p.p else None)))
             continue
         below = p.p.get("on_top_of")
         tag = p.name[len(p.p["name"]):]
@@ -865,17 +904,18 @@ def below_plates(q: dict, made: list, ps: list, ch: dict, side: str, hard, bones
 
 def main_bones(ps: list, s, inside) -> list:
     """The bone of each part. It is the one that carried the largest part of the original there. The two parts of a pair get
-    the same bone, one on the left and one on the right."""
+    the same bone, one on the left and one on the right. Some women of the game have a bone in the breast. Our woman has none, so what
+    hangs on it there hangs on the chest."""
     import bind
 
-    other = bind.mirrored(list(s.bones))
+    other, ours = bind.mirrored(list(s.bones)), {"breastbone": "torsoupr_g"}
     share = {p.name: s.w[inside[k] > 0].sum(0) for k, p in enumerate(ps)}
     out = []
     for p in ps:
         w, twin = share[p.name], p.name[:-2] + {"_l": "_r", "_r": "_l"}.get(p.name[-2:], "")
         if twin != p.name and twin in share:
             w = w + share[twin][other]
-        out.append(p.p.get("bone") or (f"{'l' if p.sign > 0 else 'r'}hand_g" if p.limb == "hand" else s.bones[int(w.argmax())]))
+        out.append(p.p.get("bone") or (f"{'l' if p.sign > 0 else 'r'}hand_g" if p.limb == "hand" else ours.get(str(s.bones[int(w.argmax())]), s.bones[int(w.argmax())])))
     return out
 
 
@@ -911,12 +951,24 @@ def slides(side: str, x, n, inside, hard, bones: list) -> np.ndarray:
     return out
 
 
-def lips(v, rim, most: float = 0.012):
-    """The points of a hole that belong together when the hole is only a slit, as pairs. `most` is the widest gap of a slit."""
-    nxt = {int(a): int(b) for a, b in rim}
-    p = [int(rim[0, 0])]
-    while nxt[p[-1]] != p[0] and len(p) <= len(rim):
-        p.append(nxt[p[-1]])
+def lips(v, rim, most: float = 0.012, twice: bool = False):
+    """The points of a hole that belong together when the hole is only a slit, as pairs. `most` is the widest gap of a slit.
+
+    The edge of a slit may touch itself, and it then passes one point twice. Such a slit is only found with `twice`."""
+    nxt = {}
+    for a, b in rim.tolist():
+        nxt.setdefault(a, []).append(b)
+    if len(nxt) < len(rim) and not twice or not set(rim[:, 1].tolist()) <= set(nxt):
+        # An edge that ends somewhere does not go around a hole.
+        return None
+    # The way along the whole edge. It takes every side once, also when it comes to a point for the second time.
+    way, p = [int(rim[0, 0])], []
+    while way:
+        if nxt[way[-1]]:
+            way.append(nxt[way[-1]].pop())
+        else:
+            p.append(way.pop())
+    p = p[:0:-1]
     if len(p) != len(rim):
         return None
     x, n, best = v[p], len(p), None
@@ -994,11 +1046,12 @@ def unglue(v, f, every: bool = False):
     return f, old
 
 
-def close_holes(s, most: float = 0.55, armpit: float = 0.9):
+def close_holes(s, most: float = 0.55, armpit: float = 0.9, top: float = 1.48, slits: bool = True, twice: bool = False):
     """Closes the holes that the original has where nobody looked, such as in the armpits. The neck, the hands and the legs stay open.
 
     `most` is the longest edge of a hole in meters. A hole in the armpit may have an edge of up to `armpit` meters, because some
-    suits are open from the chest to the shoulder blade there. The opening of a sleeve lies farther out and stays open."""
+    suits are open from the chest to the shoulder blade there. The opening of a sleeve lies farther out and stays open. Holes above `top`
+    stay open too. Without `slits`, no hole is taken for a slit, which saves minutes for a large one. `twice` belongs to `lips`."""
     whole, old = unglue(s.v, s.f)
     v, v0, f, w = s.v[old], s.v0[old], whole, s.w[old]
     for l in layout.loops(whole):
@@ -1007,9 +1060,9 @@ def close_holes(s, most: float = 0.55, armpit: float = 0.9):
         long = np.linalg.norm(v[rim[:, 0]] - v[rim[:, 1]], axis=1).sum()
         m = v[l].mean(0)
         limit = armpit if abs(m[0]) < 0.35 and m[1] > 1.2 else most
-        if long > limit or abs(m[0]) > 0.45 or m[1] < 0.5 or m[1] > 1.48:
+        if long > limit or abs(m[0]) > 0.45 or m[1] < 0.5 or m[1] > top:
             continue
-        same = lips(v, rim)
+        same = lips(v, rim, twice=twice) if slits else None
         if same is not None:
             # The hole is only a slit. Its two lips are sewn together, point by point.
             _, who = cg.connected_components(sp.coo_matrix((np.ones(len(same)), same.T), (len(v), len(v))), directed=False)
@@ -1117,15 +1170,18 @@ def without_flaps(s):
 
 def surface(o: dict):
     """The original of an outfit, ready for its parts: without holes, and open at the neck and at the wrists."""
-    s = fine.load(o["game"], o["model"], o["side"])
+    s = fine.load(*o.get("surface", (o["game"], o["model"])), o["side"])
     if not o.get("loose", True):
         size = np.bincount(s.piece[s.f[:, 0]])
         v, f, (v0, w), _ = tidy(s.v, s.f[s.piece[s.f[:, 0]] == size.argmax()], [s.v0, s.w])
         say(f"  left out {np.count_nonzero(size) - 1} loose pieces of the original")
         s = fine.Surface(v0, v, f, np.zeros((len(f), 3, 2), np.float32), np.zeros(len(f), int), core.pieces(f, len(v)), w, s.bones)
-    s = without_flaps(close_holes(s))
+    s = without_flaps(close_holes(s, twice=o.get("sew_slits", False)))
     if "mirror" in o:
         s = same_halves(s, {"left": 1, "right": -1}[o["mirror"]])
+    if "neck_fill" in o:
+        # A hood or a wide collar stands far away from our neck. Its opening gets a smooth cover, which `open_neck` cuts beside the skin.
+        s = close_holes(open_neck(s, {"neck": o["neck_fill"], "wrist": 400}, o["side"]), armpit=1.6, top=9, slits=False)
     return open_neck(s, o, o["side"])
 
 
@@ -1172,6 +1228,14 @@ def open_neck(s, o, side):
     c = ch["trunk", 1]
     line = np.array(o["neck"], float)
     d = np.where(c.own, (np.interp(np.abs(c.u), line[:, 0], line[:, 1]) - c.t) / 100 * c.length, 1.0)
+    if "neck_fill" in o:
+        line = np.array(o["neck_fill"], float)
+        i = np.nonzero(c.own & (c.t > line[:, 1].min() - 1))[0]
+        skin = onto_body.skin(side)
+        # Below the line the original itself may lie near the skin. There only the cover inside the neck goes away.
+        above = c.t[i] > np.interp(np.abs(c.u[i]), line[:, 0], line[:, 1]) - 1
+        gap = np.where(above, o.get("neck_gap", 4), 1) / 1000
+        d[i] = np.minimum(d[i], core.B.Surface(skin.v, skin.f, 16).closest(s.v[i])[3] - gap)
     part = charts.parts_of(s, side)
     for sign in (1, -1):
         a = ch["forearm", sign]

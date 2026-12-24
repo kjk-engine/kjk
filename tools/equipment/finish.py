@@ -33,7 +33,7 @@ import to_game
 from common import BUILD, EQ, GENDER, WORK, read_json, run, say, write_json
 from rebuild import LEVELS, MOD, QUEUE, WEAPONS
 
-DONE = EQ / "finished"
+DONE, TMP = EQ / "finished", EQ / "tmp"
 BUDGET = ((20000, 35000), (6000, 10000), (1500, 2500))        # triangles at each detail level
 SIDES = {"front": 0, "left": 90, "back": 180, "right": -90}
 CLOSE = {"chest": (1.30, 1.5, -20), "hips": (0.95, 1.5, 25), "legs": (0.42, 1.7, -25), "back": (1.22, 1.6, 160)}
@@ -87,7 +87,8 @@ def original(row: dict, side: str, out: Path, more: dict | None = None) -> None:
     shoot(None, side, {k: (line(f"{game}:{model}", side, "rest t=0.0/1.0", c, y), worn) for k, (c, y) in (cameras(side) | (more or {})).items()}, out, game)
 
 
-def pictures(row: dict, side: str, name: str, look: dict, tmp: Path) -> dict:
+def both(row: dict, side: str, name: str, look: dict, tmp: Path) -> None:
+    """Studio takes pictures of our garment and of the original."""
     n = to_game.names(pt.load(name))
     cams = cameras(side)
     # Our outfit in this look. The usual textures of the model are changed, so Studio needs no command for a look.
@@ -96,7 +97,11 @@ def pictures(row: dict, side: str, name: str, look: dict, tmp: Path) -> dict:
     char = "k1:p_bastilaba" if side == "f" else "k1:p_carthba"
     shoot(ours, side, {k: (line(char, side, "rest t=0.0/1.0", c, y), [f"character wear {n.outfit}"]) for k, (c, y) in cams.items()}, tmp / f"{side}_ours")
     original(row, side, tmp / f"{side}_original")
-    return {k: (Image.open(tmp / f"{side}_original" / f"{k}.png").convert("RGB"), Image.open(tmp / f"{side}_ours" / f"{k}.png").convert("RGB")) for k in cams}
+
+
+def pictures(row: dict, side: str, name: str, look: dict, tmp: Path) -> dict:
+    both(row, side, name, look, tmp)
+    return {k: (Image.open(tmp / f"{side}_original" / f"{k}.png").convert("RGB"), Image.open(tmp / f"{side}_ours" / f"{k}.png").convert("RGB")) for k in cameras(side)}
 
 
 def sheet(row: dict, shown: dict, path: Path) -> None:
@@ -170,8 +175,20 @@ def weapons(words: list) -> int | None:
     return subprocess.run([sys.executable, str(WEAPONS / "finish_row.py"), *words], cwd=WEAPONS, env=os.environ | {"PYTHONUTF8": "1"}).returncode
 
 
-def main() -> None:
-    done = weapons(sys.argv[1:])
+def wanted(row: dict) -> list:
+    """The side, the garment and the look for each half of the sheet."""
+    out = []
+    for s in "mf" if len(row["models"]) == 2 else "f":
+        look = next((k for k in pt.load(f"{row['design']}_{s}", more=True)["looks"] if row["places"][0] in k["items"]), None)
+        if look is None:
+            raise SystemExit(f"{row['row']}: an outfit file has no look for {row['places'][0]}")
+        out.append((s, f"{row['design']}_{s}", look))
+    return out
+
+
+def main(words: list | None = None) -> None:
+    """`far.py pictures` calls this with the words of the command line, and puts its own way to take pictures in the place of `shoot`."""
+    done = weapons(sys.argv[1:] if words is None else words)
     if done is not None:
         sys.exit(done)
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -180,7 +197,7 @@ def main() -> None:
     p.add_argument("--reject")
     p.add_argument("--no-pictures", action="store_true")
     p.add_argument("--original", action="store_true")
-    a = p.parse_args()
+    a = p.parse_args(words)
     row = next(r for r in read_json(EQ / "list.json") if r["row"] == a.row)
     folder = DONE / a.row
     path = folder / "numbers.json"
@@ -193,14 +210,13 @@ def main() -> None:
             original(row, s, folder / f"original_{s}", more)
         say(f"{a.row}: pictures of the original are in {folder}")
         return
-    names = [f"{row['design']}_{s}" for s in sides]
-    looks = [next((k for k in pt.load(n, more=True)["looks"] if row["places"][0] in k["items"]), None) for n in names]
-    if None in looks:
-        raise SystemExit(f"{a.row}: an outfit file has no look for {row['places'][0]}")
-    new = numbers(row, names)
+    halves = wanted(row)
+    new = numbers(row, [name for _, name, _ in halves])
     if not a.no_pictures and not (a.verdict or a.reject):
-        shown = {s: pictures(row, s, n, k, EQ / "tmp" / a.row) for s, n, k in zip(sides, names, looks)}
+        shown = {s: pictures(row, s, n, k, TMP / a.row) for s, n, k in halves}
         sheet(row, shown, folder / "sheet.png")
+        # The single pictures take about 190 MB for each row, and the sheet holds all of them.
+        shutil.rmtree(EQ / "tmp" / a.row, ignore_errors=True)
         old.pop("look", None)
     elif a.verdict or a.reject:
         old["look"] = {"accepted": bool(a.verdict), "words": a.verdict or a.reject, "date": str(datetime.date.today())}

@@ -194,6 +194,51 @@ A look that nobody has painted yet does not go into the game, so its item keeps 
 four sides and from close up. Somebody who did not work on it judges the look, and `--verdict "words"` writes the judgment down.
 `$PY play.py` puts all finished garments and weapons into one mod for each game.
 
+## Building on Google Colab
+
+`far.py` builds and tests garments on a machine of Google Colab with a graphics card. Use it when the job queue of this PC is full, or when
+several garments have to be built again. The machine belongs to the owner's Colab account and costs compute units until it is stopped.
+Read the skill `kjk-colab` before the first use, because `far.py` uses the sign-ins of that skill. It is started without `$Q`.
+
+```bash
+$PY far.py up mac-gear-1-gpu                 # starts a machine and gives it the shared files, which takes about two minutes
+$PY far.py rebuild h_m h_f g_m g_f           # builds these garments there and brings the results back
+$PY far.py status                            # shows the running machines and the compute units that are left
+$PY far.py down mac-gear-1-gpu               # stops the machine
+```
+
+`rebuild` sends the files that have changed, runs `rebuild.py` on the machine, and shows its output here. Each garment comes back as soon as it is
+finished. After that `rebuild.py --show` finds nothing to do on this PC. A garment that was built on this PC does not start again on Colab either.
+`rebuild --all` runs every step again.
+
+While a garment is on Colab, `rebuild.py` waits here until its results are back. Do not edit the scripts or the outfit file of the garment during that
+time. Otherwise the steps that use the edited file have to run again. `far.py` names these steps at the end.
+
+| Machine | Command | Units per hour | Garments at the same time | Measured time of the steps | Units per garment |
+|---|---|---|---|---|---|
+| T4 with 8 processor cores | `up <name>` | 2.17 | 4 | 4 armors in 9 minutes | 0.08 |
+| L4 with 12 processor cores | `up <name> --gpu L4` | 2.73 | 6 | 6 garments in 11 minutes | 0.08 |
+| T4 with 2 processor cores | `up <name> --small` | 1.32 | 2 | 2 armors in 16 minutes | 0.17 |
+
+The start of the machine and the transfers come on top. A garment then costs 0.15 to 0.2 units when the machine is full. `far.py` chooses the
+number of garments at the same time by itself. With seven garments on a T4 the memory of the graphics card ran out.
+
+- **The number of machines.** The account allows one machine with a graphics card at a time. When another agent uses it, `up` says that Colab has
+  refused the machine. Machines without a graphics card can run beside it.
+- **Robes.** The step `cloth` plays movements out of the installed games. The games are never sent. So this step runs on this PC, through the job
+  queue, after the results are back.
+- **Weapons** are only built on this PC.
+- **Files of the games.** `far.py` unpacks the original model and the original textures of a garment on this PC and sends only these few files.
+- **Google Drive.** All files travel through the private folder `kjk-colab/gear` on the owner's Drive. A packed copy of the shared files stays there. It
+  has about 1.3 GB, and new machines start from it. Everything else is deleted when it has arrived. Google sometimes refuses requests for up
+  to a minute, because all users of the program rclone share one limit. `far.py` then tries again by itself.
+- **Room on the disk.** An armor needs about 0.9 GB here, and twice as much for a moment while it is unpacked. `far.py` does not start when less than
+  4 GB are free.
+- **Trials.** With the variable `EQUIPMENT_BUILD` the results go to another folder, as in `EQUIPMENT_BUILD=F:/trial/build`. A trial never changes the files
+  in `outfits/looks`. So the steps that read these files stay due after a trial.
+
+`far.py` remembers in `equipment/far` which files a machine has.
+
 ## Weapons
 
 `rebuild.py` also rebuilds and tests weapons when their names are given, for example `$PY rebuild.py w_lghtsbr_001 short_sword`. The

@@ -174,7 +174,7 @@ class Coat:
         q = p.get("hang", {})
         u, _ = self.polar(x)
         top = q.get("top", 128) / 100
-        like = SimpleNamespace(p={"seed": q.get("seed", 5), "space": q.get("space", 88), "fold": 1000}, mean=mean, hoop=SimpleNamespace(low=top))
+        like = SimpleNamespace(p={"seed": q.get("seed", 5), "space": q.get("space", 88), "fold": 1000}, mean=mean, hoop=SimpleNamespace(lower=lambda u: top))
         wave = cl.Skirt.hang(like, np.c_[np.radians(u) * mean, x[:, 1]])
         deep = q.get("deep", 20) / 1000 * (0.12 + 0.88 * STEP(0.05, 0.85, top - x[:, 1])) * STEP(0.0, 0.10, top - x[:, 1])
         # The front edge carries a second layer of cloth, which is stiffer.
@@ -275,6 +275,8 @@ class Coat:
         x, f = self.whole
         wide = self.p.get("cuff", 85) / 1000
         out = []
+        if not wide:
+            return out
         for sign in (1, -1):
             def inside(x):
                 arm, end = self.end(x)
@@ -300,7 +302,7 @@ def inner(w):
     left = s.v[:, 0] > 0
     far = np.where(left, cl.limb(side, "leg", s.v, 1)[1], cl.limb(side, "leg", s.v, -1)[1])
     knee = cl.joints(side)["shin_l"][1]
-    keep = (s.w[:, robe].sum(1) < 0.05) & (s.v[:, 1] < knee + 0.03) & (far < 0.13)
+    keep = (s.w[:, robe].sum(1) < 0.05) & (s.v[:, 1] < knee + 0.03) & ((far < 0.13) | (s.v[:, 1] < 0.12))
     v, f, _, _ = build.tidy(s.v, s.f[keep[s.f].all(1)], [])
     out = copy.copy(w)
     for k in ("part", "tree"):
@@ -362,6 +364,14 @@ def make(name: str, o: dict, keep: dict | None = None) -> dict:
             say(f"  {key}: {time.time() - t0:.0f} s")
         return keep[key][1]
 
+    def extra(what):
+        """The belt or the binding from `coat_extra.py`, for the garments that ask for it."""
+        if what == "Hoop" and not any("tilt" in b for b in o["parts"]):
+            return cl.Hoop
+        import coat_extra
+
+        return {"Hoop": coat_extra.straps, "binding": coat_extra.binding}[what]
+
     whole = once("original", (o["model"],), lambda: cl.Work(o))
     w = once("the figure below the coat", (o["model"],), lambda: inner(whole))
     (BUILD / name).mkdir(parents=True, exist_ok=True)
@@ -386,7 +396,7 @@ def make(name: str, o: dict, keep: dict | None = None) -> dict:
     top = once("folds of the tunic", p, lambda: cl.lay(tun.v, tun.f, tun.cloth, [body], [(tun.upper, tun.lower, 0.005)], folds=lambda x: cl.tunic_folds(tun, x), **p["sim"]))
     p = layers["skirt"]
     rings = [b for b in o["parts"] if b.get("ring")]
-    hoop = once("sash", (p, rings, layers["trousers"], layers["tunic"]), lambda: cl.Hoop(w, o, leg[1], top[1]))
+    hoop = once("sash", (p, rings, layers["trousers"], layers["tunic"]), lambda: extra("Hoop")(w, o, leg[1], top[1]))
     top = (top[0], hoop.meet(top[1], layers["tunic"]["thick"] / 1000), top[2])
     ski = once("skirt", (p, layers["trousers"], rings), lambda: Under(w, p, leg[1], hoop))
     boot = once("boots", layers["boots"], lambda: cl.Boots(w, layers["boots"]))
@@ -420,7 +430,7 @@ def make(name: str, o: dict, keep: dict | None = None) -> dict:
             pile.rows[k] = {**m, **cl.without({a: b for a, b in m.items() if isinstance(b, np.ndarray)}, under | (cl.arm_place(side, q) > 0.01) | (np.abs(q[:, 0]) > 0.19) & (q[:, 1] > 1.2))}
     for m in pile.rows:
         # The tunic and its lapels are of the same cloth.
-        m["material"] = {"robe": "tunic", "lapel": "tunic"}.get(m["material"], m["material"])
+        m["material"] = {"robe": "tunic", "lapel": layers["tunic"].get("lapel_material", "tunic")}.get(m["material"], m["material"])
     q = layers["skirt"]
     for k, tag in enumerate(("r", "l")):
         x, f, _, _ = build.tidy(ski.v, ski.f[(ski.side[ski.f] == k).all(1)], [])
@@ -428,6 +438,8 @@ def make(name: str, o: dict, keep: dict | None = None) -> dict:
         m["pair"] = m["sheet"].copy()
         m["thighs"] = cl.thigh_share(side, m["v"], q.get("legs", 0.7), q["top"] / 100, 0.75 * q["top"] / 100)
         pile.add(f"skirt_{tag}", "tunic", m)
+    if "binding" in q:
+        extra("binding")(ski, q, pile)
     q = layers["boots"]
     shoe = boot.v + core.normals(boot.v, boot.f) * boot.creases(boot.v)[:, None]
     m, sole = sh.thicken(shoe, boot.f, q["thick"] / 1000, 0.0012, inside=cl.limb(side, "leg", shoe, 1)[0] < q["top"] + 0.12, source=boot.v), boot.sole()
@@ -627,7 +639,10 @@ def guide(name: str) -> list:
     top = guides.belt_low({**o, "game": o["game"]}) + 0.004
     form = object.__new__(Coat)
     form.p, form.axis = q, np.array([0.0, 0.0, q.get("middle", -15) / 1000])
-    made = [("skirt", "skirt", Loop(p, top), kind("skirt"), p.get("guide", {}), p["thick"]), ("coat", "cape", Open(form, q["guide"], form.axis), kind("coat", "shawl"), q["guide"], q["thick"])]
+    loop = Loop
+    if "slit" in p.get("guide", {}):
+        from coat_extra import Split as loop
+    made = [("skirt", "skirt", loop(p, top), kind("skirt"), p.get("guide", {}), p["thick"]), ("coat", "cape", Open(form, q["guide"], form.axis), kind("coat", "shawl"), q["guide"], q["thick"])]
     say(f"{name}: {sum(len(r.flat) for _, _, r, *_ in made)} points in the guides, and the game allows {guides.MOST}")
     if sum(len(r.flat) for _, _, r, *_ in made) > guides.MOST:
         raise SystemExit("The guides have too many points.")

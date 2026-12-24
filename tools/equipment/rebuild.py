@@ -83,18 +83,19 @@ def steps(name: str) -> list[tuple[str, list, int]]:
     form = outfit_file.form(name)
     layers, skirt = form.get("layers", {}), "scales" in form          # `scales.py` adds a skirt of scales to what these programs do
     coat = "coat" in layers                                          # `coat.py` does the same for a coat over a robe
-    out = [("build", ["scales.py", "build", name] if skirt else ["coat.py", "build", name] if coat else ["build.py", name], 3), ("bind", ["coat.py", "bind", name] if coat else ["bind.py", name], 3), ("light", ["light.py", name], 3)]
+    gown = "gown" in form                                            # `gown.py` adds a long skirt and a cowl to plates
+    out = [("build", ["scales.py", "build", name] if skirt else ["gown.py", "build", name] if gown else ["coat.py", "build", name] if coat else ["build.py", name], 3), ("bind", ["coat.py", "bind", name] if coat else ["bind.py", name], 3), ("light", ["light.py", name], 3)]
     if not layers:
         out.append(("folds", ["suit_folds.py", name], 2))
-    moving = skirt or any("guide" in x for x in layers.values())
+    moving = skirt or gown or any("guide" in x for x in layers.values())
     if moving:
-        out.append(("guides", ["scales.py", "guide", name] if skirt else ["coat.py", "guide", name] if coat else ["guides.py", name], 0))
+        out.append(("guides", ["scales.py", "guide", name] if skirt else ["gown.py", "guide", name] if gown else ["coat.py", "guide", name] if coat else ["guides.py", name], 0))
     out.append(("check", ["check.py", name, "all", ",".join(map(str, LEVELS))], 3))
     if more_looks(name):
         out.append(("looks", ["looks.py", name], 3))
     if paintings(name):
         out.append(("paint", ["overpaint.py", "back", name], 3))
-    out += [("maps", ["maps.py", name], 3), ("game", [*(["scales.py", "game"] if skirt else ["coat.py", "game"] if coat else ["to_game.py"]), str(MOD), name], 0)]
+    out += [("maps", ["maps.py", name], 3), ("game", [*(["scales.py", "game"] if skirt else ["gown.py", "game"] if gown else ["coat.py", "game"] if coat else ["to_game.py"]), str(MOD), name], 0)]
     return out + ([("cloth", ["cloth_check.py", name, "--mod", str(MOD)], 0)] if moving else [])
 
 
@@ -385,8 +386,13 @@ def alone(name: str):
 
 def one(name: str, show: bool, always: bool) -> str:
     """All steps of one garment. Gives the reason when it fails."""
-    held = None if show else alone(name)  # noqa: F841
-    why = run_steps(name, show, always)
+    held = None if show else alone(name)
+    try:
+        why = run_steps(name, show, always)
+    finally:
+        # A library can keep an error of a step, and with it this function and its open file. A second round would then wait for itself.
+        if held:
+            held.close()
     if why:
         tell(f"{name}: NOT FINISHED. {why}")
     return why

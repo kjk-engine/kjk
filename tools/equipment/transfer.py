@@ -206,9 +206,10 @@ def draft(old: dict, new: dict) -> dict:
                     d[k] = tidy(limb, m.go(limb, d[k]), d[k])
             if "at" in d:
                 d["at"] = tidy(limb, m.go(limb, [d["at"]]), [d["at"]])[0]
-    if "neck" in o:
-        # The rim of the neck keeps its angles, and only its heights change.
-        o["neck"] = [[a, b[1]] for (a, _), b in zip(old["neck"], tidy("trunk", m.go("trunk", old["neck"]), old["neck"]))]
+    for k in ("neck", "neck_fill"):
+        if k in o:
+            # The rim of the neck keeps its angles, and only its heights change.
+            o[k] = [[a, b[1]] for (a, _), b in zip(old[k], tidy("trunk", m.go("trunk", old[k]), old[k]))]
     return {**o, **{k: v for k, v in new.items() if k not in ("parts", "looks")}}
 
 
@@ -283,7 +284,7 @@ if __name__ == "__main__":
     else:
         old, new, model, texture = sys.argv[1:5]
         a = outfit_file.load(old)
-        o = draft(a, {"side": new[-1], "model": model, "texture": texture})
+        o = draft(a, {"game": a["game"], "side": new[-1], "model": model, "texture": texture})
         for look in o.get("looks", []):
             look["texture"] = look["texture"].replace(a["texture"][:4], texture[:4])
         path = outfit_file.FOLDER / f"{new}.json"

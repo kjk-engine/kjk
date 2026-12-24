@@ -19,6 +19,7 @@ import fine
 import onto_body
 import outlines
 import parts as pt
+import solids
 from common import BUILD, core, say
 
 DEV = "cuda" if torch.cuda.is_available() else "cpu"
@@ -147,6 +148,16 @@ def openness(pos, nor, others, count: int = 128, cell: float = 0.0028, bias: flo
     return wide / total.clamp_min(1e-6), near / total.clamp_min(1e-6)
 
 
+def loose_points(name: str, count: int) -> np.ndarray:
+    """How far each point of the light meshes follows the moving cloth, from 0 to 1. `guides.py` and its relatives have worked it out."""
+    out = np.zeros(count)
+    for path in sorted((BUILD / name).glob("cloth*.npz")):
+        with np.load(path) as z:
+            if "share" in z.files and len(z["share"]) == count:
+                out = np.maximum(out, z["share"])
+    return out
+
+
 class Dots:
     """The dots of the texture of one detail level: where each of them lies on the light mesh, and the axes of the normal map there."""
 
@@ -163,6 +174,7 @@ class Dots:
         v = l["v"][at].astype(float)
         self.pos, self.nor = get(v), unit(get(l["n"][at]))
         self.part = T(l["point_part"][at], torch.long)[ft[:, 0]]
+        self.loose = get(loose_points(name, len(l["v"]))[at][:, None])[:, 0]
         # The axes in which the game reads the normal map.
         p, q = T(v)[ft], T(uv)[ft]
         d1, d2, e1, e2 = p[:, 1] - p[:, 0], p[:, 2] - p[:, 0], q[:, 1] - q[:, 0], q[:, 2] - q[:, 0]
@@ -194,6 +206,11 @@ class Dots:
 LIMBS = "top", "trunk", "shoulder", "upperarm", "forearm", "hand", "thigh", "shin", "boot", "foot"          # from the trunk outwards
 
 
+def drawn_flat(p) -> bool:
+    """Whether the details of a part are drawn in its own plane and not on a chart (`solids.plane`)."""
+    return p.kind == "solid" and p.p["shape"] == "slab" and "at" in p.p
+
+
 def stripe(d: dict, charts: dict, sign: int, surface, src, suit) -> tuple:
     """A stripe sewn along a limb, such as on trousers. Its lines on several charts are joined into one curve in space, so it keeps its
     width and has no break where one chart ends and the next one begins.
@@ -208,7 +225,12 @@ def stripe(d: dict, charts: dict, sign: int, surface, src, suit) -> tuple:
         turn = 0 if q["on"] in pt.FLAT else 360
         for u, t in q["line"]:
             far = ch.metres((ch.u[on] - u + 180) % 360 - 180 if turn else np.abs(ch.u[on]) - u, ch.t[on] - t)
-            knots.append(surface[on[np.argsort((far**2).sum(1))[:5]]].mean(0))
+            far = (far**2).sum(1)
+            if far.min() > 0.03**2:
+                # The chart does not reach this place. The next chart goes on with the line.
+                print(f"  the stripe {d['name']} leaves out the place {u}, {t} on {q['on']}, because the chart ends {1000 * far.min() ** 0.5:.0f} mm before it")
+                continue
+            knots.append(surface[on[np.argsort(far)[:5]]].mean(0))
     knots = np.array(knots)
     way = np.r_[0, np.cumsum(np.linalg.norm(np.diff(knots, axis=0), axis=1))]
     at = np.arange(0, way[-1], 0.002)
@@ -262,10 +284,24 @@ class Canvas(Dots):
         self.mesh = m
         body = T(onto_body.skin(self.side).v)
         some = self.pos[:: max(1, self.n // 900000)]
-        self.open, self.near = openness(self.pos, self.fine, torch.cat([some, body]))
+        # Loose cloth moves away, so its shade must not stay on the layers below it. The game draws that shade itself. The fixed parts shade
+        # each other, and a loose layer is only shaded by its own folds.
+        fixed = self.loose[:: max(1, self.n // 900000)] < 0.1
+        self.open, self.near = openness(self.pos, self.fine, torch.cat([some[fixed], body]))
+        for k in torch.unique(self.part[self.loose > 0]).tolist():
+            i = torch.nonzero((self.part == k) & (self.loose > 0))[:, 0]
+            mine = self.pos[self.part == k]
+            own = openness(self.pos[i], self.fine[i], mine[:: max(1, len(mine) // 400000)])
+            for a, b in zip((self.open, self.near), own):
+                a[i] += self.loose[i] * (b - a[i])
         self._places()
         self.first_kinds = list(self.kinds), self.kind.clone()
         self.fresh()
+
+    def uncovered(self) -> torch.Tensor:
+        """`near` with the loose layers where they hang at rest. It tells which places a picture of the original can show."""
+        some = self.pos[:: max(1, self.n // 900000)]
+        return openness(self.pos, self.fine, torch.cat([some, T(onto_body.skin(self.side).v)]))[1]
 
     def fresh(self) -> "Canvas":
         """Takes all paint away, so that another look can be painted."""
@@ -329,6 +365,9 @@ class Canvas(Dots):
             i = np.nonzero(part == k)[0]
             if len(i):
                 ch = pt.chart_of(p, self.charts)
+                if drawn_flat(p):
+                    self.xy[T(i, torch.long)] = T(solids.plane(p.p, p.sign, src[i].astype(float)))
+                    continue
                 self.xy[T(i, torch.long)] = T(p.metres(ch, *ch.place(src[i])))
         # Zones are drawn on the suit. Their borders are as sharp as the texture.
         kinds = sorted(set(self.material) | {"suit"})
@@ -380,12 +419,15 @@ class Canvas(Dots):
             ch = self.charts[on, sign]
             return T(ch.metres(*ch.place(self.source[i].cpu().numpy().astype(float)))), lambda q: ch.metres(q[:, 0], q[:, 1])
         k, p = self.parts[name]
+        if drawn_flat(p):
+            return self.xy[i], lambda q: q / 100
         ch = pt.chart_of(p, self.charts)
         return self.xy[i], lambda q: ch.metres(q[:, 0], q[:, 1])
 
     def rim(self, name: str, i: torch.Tensor) -> tuple:
         """For a layer of cloth, which has no outline in the outfit file: how far dots lie from its open edge, and where along this edge."""
         import layout
+        import sheets
 
         m = self.mesh
         e = layout.rim_of(m["f"][(m["part"] == self.names.index(name)) & (m["face"] == 0)])
@@ -405,8 +447,15 @@ class Canvas(Dots):
                 spots.append(p + k * (q - p))
                 runs.append(run + k[:, 0] * long)
                 run, a = run + long, b
-        far, near = core.B.cKDTree(np.concatenate(spots)).query(self.pos[i].cpu().numpy(), workers=-1)
-        return T(far), T(np.concatenate(runs)[near])
+        dots = self.pos[i].cpu().numpy()
+        far, near = core.B.cKDTree(np.concatenate(spots)).query(dots, workers=-1)
+        # The two fronts of a tunic lie above each other. The edge of one front must not draw its hem on the other one, so a dot whose way
+        # along the cloth is much longer than the straight way keeps the long way.
+        mine = m["f"][(m["part"] == self.names.index(name)) & (m["face"] == 0)]
+        used = np.unique(mine)
+        way = sheets.along(m["v"], mine, np.unique(e), 0.05)[used]
+        way = way[core.B.cKDTree(m["v"][used]).query(dots, workers=-1)[1]]
+        return T(np.where(way > 1.5 * far + 0.006, way, far)), T(np.concatenate(runs)[near])
 
     # -- pictures ------------------------------------------------------------------------------------------------------------
 

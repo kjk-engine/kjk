@@ -1,4 +1,4 @@
-{"name": "f", "label": "Padded combat suit", "game": "k1", "model": "pmbfm", "side": "m", "texture": "pmbf01", "loose": false, "mirror": "left", "wrist": 97, "sleeve": 85, "neck": [[0, 109.5], [30, 110.5], [60, 113], [90, 116.5], [130, 120], [180, 121]], "gloves": {"start": 0.8, "material": "glove"},
+{"name": "f", "label": "Padded combat suit", "game": "k1", "model": "pmbfm", "side": "m", "texture": "pmbf01", "loose": false, "mirror": "left", "patch_folds": true, "sew_slits": true, "wrist": 97, "sleeve": 85, "neck": [[0, 109.5], [30, 110.5], [60, 113], [90, 116.5], [130, 120], [180, 121]], "gloves": {"start": 0.8, "material": "glove"},
  "parts": [
   {"name": "sleeve_end", "on": "forearm", "kind": "zone", "material": "suit", "snug": 3, "line": [[-200, 88], [200, 88]], "width": 90},
   {"name": "elbow_upper", "on": "upperarm", "kind": "zone", "material": "suit", "snug": 5, "outline": [[-200, 92], [200, 92], [200, 112], [-200, 112]]},

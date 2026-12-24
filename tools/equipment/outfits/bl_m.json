@@ -3,11 +3,16 @@
  "label": "Soldier clothes",
  "game": "k1",
  "model": "pmbbl",
+ "surface": [
+  "k1",
+  "pmbfm"
+ ],
  "side": "m",
  "texture": "pmbbl01",
  "loose": false,
- "mirror": "right",
+ "mirror": "left",
  "patch_folds": true,
+ "sew_slits": true,
  "wrist": 97,
  "sleeve": 85,
  "neck": [
@@ -41,8 +46,8 @@
   "material": "glove"
  },
  "suit_folds": {
-  "seconds": 0.4,
-  "loose": 1.4
+  "seconds": 0.9,
+  "loose": 2.3
  },
  "looks": [
   {
@@ -187,11 +192,11 @@
      "line": [
       [
        -7,
-       97.6
+       96.6
       ],
       [
        7,
-       97.6
+       96.6
       ]
      ],
      "width": 2.6,
@@ -203,27 +208,11 @@
      "line": [
       [
        -7,
-       101.6
+       100.6
       ],
       [
        7,
-       101.6
-      ]
-     ],
-     "width": 2.6,
-     "depth": 1.6
-    },
-    {
-     "in": "vest",
-     "do": "groove",
-     "line": [
-      [
-       -7,
-       105.6
-      ],
-      [
-       7,
-       105.6
+       100.6
       ]
      ],
      "width": 2.6,
@@ -235,11 +224,11 @@
      "line": [
       [
        -7,
-       96.69999999999999
+       95.69999999999999
       ],
       [
        7,
-       96.69999999999999
+       95.69999999999999
       ]
      ],
      "pitch": 4,
@@ -255,31 +244,11 @@
      "line": [
       [
        -7,
-       100.69999999999999
+       99.69999999999999
       ],
       [
        7,
-       100.69999999999999
-      ]
-     ],
-     "pitch": 4,
-     "colour": [
-      0.52,
-      0.3,
-      0.14
-     ]
-    },
-    {
-     "in": "vest",
-     "do": "stitch",
-     "line": [
-      [
-       -7,
-       104.69999999999999
-      ],
-      [
-       7,
-       104.69999999999999
+       99.69999999999999
       ]
      ],
      "pitch": 4,
@@ -2074,69 +2043,341 @@
      126
     ],
     [
+     30,
+     126
+    ],
+    [
+     30,
+     104
+    ],
+    [
+     28,
+     78
+    ],
+    [
+     34,
+     62
+    ],
+    [
+     48,
+     55
+    ],
+    [
+     80,
+     52
+    ],
+    [
+     112,
+     52
+    ],
+    [
+     126,
+     62
+    ],
+    [
+     132,
+     84
+    ],
+    [
+     130,
+     126
+    ],
+    [
      186,
      126
     ],
     [
      186,
-     54
+     34
     ],
     [
      -6,
-     54
+     34
     ]
    ],
-   "snug": 11
+   "snug": 8
   },
   {
-   "name": "elbow_upper",
-   "on": "upperarm",
-   "kind": "zone",
-   "material": "suit",
-   "outline": [
-    [
-     -200,
-     92
-    ],
-    [
-     200,
-     92
-    ],
-    [
-     200,
-     112
-    ],
-    [
-     -200,
-     112
-    ]
-   ],
-   "snug": 9
-  },
-  {
-   "name": "elbow_sleeve",
+   "name": "sleeve_in",
    "on": "forearm",
    "kind": "zone",
    "material": "suit",
    "outline": [
     [
      -200,
-     -12
+     16
     ],
     [
      200,
-     -12
+     16
     ],
     [
      200,
-     14
+     112
     ],
     [
      -200,
-     14
+     112
     ]
    ],
-   "snug": 9
+   "snug": 6
+  },
+  {
+   "name": "base",
+   "on": "trunk",
+   "kind": "zone",
+   "material": "suit",
+   "outline": [
+    [
+     -6,
+     -30
+    ],
+    [
+     186,
+     -30
+    ],
+    [
+     186,
+     126
+    ],
+    [
+     -6,
+     126
+    ]
+   ],
+   "form": [
+    [
+     -20,
+     9
+    ],
+    [
+     20,
+     12
+    ],
+    [
+     40,
+     12
+    ],
+    [
+     52,
+     12
+    ],
+    [
+     100,
+     12
+    ],
+    [
+     109,
+     11
+    ]
+   ],
+   "also": [
+    {
+     "on": "top",
+     "outline": [
+      [
+       -1,
+       -13.5
+      ],
+      [
+       19,
+       -13.5
+      ],
+      [
+       19,
+       14
+      ],
+      [
+       -1,
+       14
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "name": "base_arm",
+   "on": "upperarm",
+   "kind": "zone",
+   "material": "suit",
+   "outline": [
+    [
+     -200,
+     -70
+    ],
+    [
+     200,
+     -70
+    ],
+    [
+     200,
+     130
+    ],
+    [
+     -200,
+     130
+    ]
+   ],
+   "form": [
+    [
+     -40,
+     10
+    ],
+    [
+     0,
+     13
+    ],
+    [
+     60,
+     15
+    ],
+    [
+     110,
+     15
+    ]
+   ]
+  },
+  {
+   "name": "base_sleeve",
+   "on": "forearm",
+   "kind": "zone",
+   "material": "suit",
+   "outline": [
+    [
+     -200,
+     -40
+    ],
+    [
+     200,
+     -40
+    ],
+    [
+     200,
+     112
+    ],
+    [
+     -200,
+     112
+    ]
+   ],
+   "form": [
+    [
+     -10,
+     15
+    ],
+    [
+     8,
+     18
+    ],
+    [
+     22,
+     34
+    ],
+    [
+     45,
+     26
+    ],
+    [
+     70,
+     13
+    ],
+    [
+     92,
+     6
+    ]
+   ]
+  },
+  {
+   "name": "base_leg",
+   "on": "thigh",
+   "kind": "zone",
+   "material": "suit",
+   "outline": [
+    [
+     -200,
+     -70
+    ],
+    [
+     200,
+     -70
+    ],
+    [
+     200,
+     130
+    ],
+    [
+     -200,
+     130
+    ]
+   ],
+   "form": [
+    [
+     -30,
+     11
+    ],
+    [
+     0,
+     13
+    ],
+    [
+     40,
+     12
+    ],
+    [
+     70,
+     10
+    ],
+    [
+     100,
+     9
+    ]
+   ]
+  },
+  {
+   "name": "base_shin",
+   "on": "shin",
+   "kind": "zone",
+   "material": "suit",
+   "outline": [
+    [
+     -200,
+     -40
+    ],
+    [
+     200,
+     -40
+    ],
+    [
+     200,
+     130
+    ],
+    [
+     -200,
+     130
+    ]
+   ],
+   "form": [
+    [
+     -20,
+     9
+    ],
+    [
+     0,
+     14
+    ],
+    [
+     30,
+     12
+    ],
+    [
+     80,
+     8
+    ],
+    [
+     100,
+     10
+    ]
+   ]
   },
   {
    "name": "calm_hip",
@@ -2237,6 +2478,30 @@
    ]
   },
   {
+   "name": "knee_in",
+   "on": "shin",
+   "kind": "zone",
+   "material": "gusset",
+   "outline": [
+    [
+     -200,
+     -40
+    ],
+    [
+     200,
+     -40
+    ],
+    [
+     200,
+     30
+    ],
+    [
+     -200,
+     30
+    ]
+   ]
+  },
+  {
    "name": "knee_cloth",
    "on": "thigh",
    "kind": "layer",
@@ -2245,11 +2510,11 @@
    "outline": [
     [
      -195,
-     74
+     67
     ],
     [
      195,
-     74
+     67
     ],
     [
      195,
@@ -2606,23 +2871,28 @@
    "material": "vest",
    "thick": 4.2,
    "round": 2.0,
-   "fair": 24,
+   "fair": 40,
+   "inside": 70,
    "outline": [
     [
      -6,
-     114
+     104.6
     ],
     [
-     16,
-     114.4
+     8,
+     105
+    ],
+    [
+     20,
+     107.2
     ],
     [
      32,
-     115.4
+     111.2
     ],
     [
-     46,
-     116.6
+     44,
+     114.8
     ],
     [
      58,
@@ -2810,7 +3080,11 @@
    "on": "trunk",
    "kind": "cloth",
    "material": "vest",
-   "snug": 11,
+   "over": [
+    "vest"
+   ],
+   "lift": 0.4,
+   "inside": 50,
    "thick": 4.4,
    "round": 2.0,
    "corner": 6,
@@ -2858,7 +3132,7 @@
    "on": "trunk",
    "kind": "cloth",
    "material": "shirt_band",
-   "snug": 5,
+   "snug": 8.5,
    "lift": 0.4,
    "thick": 2.4,
    "round": 1.1,
@@ -2925,15 +3199,14 @@
   {
    "name": "shoulder",
    "on": "shoulder",
-   "kind": "plate",
+   "kind": "cloth",
    "material": "cap_dark",
-   "edge": "round",
-   "lift": 4,
+   "lift": 1.5,
    "thick": 5,
-   "round": 2.5,
+   "round": 2.4,
    "corner": 9,
-   "inside": 200,
-   "open": true,
+   "fair": 20,
+   "inside": 60,
    "over": [
     "vest"
    ],
@@ -3063,7 +3336,7 @@
    "edge": "crisp",
    "thick": 3.6,
    "round": 1.3,
-   "lift": 0.4,
+   "lift": 1.2,
    "fair": 14,
    "over": [
     "wrap"
@@ -3158,7 +3431,8 @@
    "lift": 0.3,
    "over": [
     "vest",
-    "wrap"
+    "wrap",
+    "collar"
    ],
    "corner": 4,
    "outline": [
@@ -3354,7 +3628,7 @@
    "edge": "crisp",
    "thick": 4,
    "round": 1.3,
-   "lift": 0.4,
+   "lift": 2.4,
    "taut": 24,
    "fair": 14,
    "over": [
@@ -3822,25 +4096,53 @@
    "width": 30,
    "line": [
     [
-     1,
-     -24
-    ],
-    [
-     2,
-     -12
-    ],
-    [
-     6,
+     -20,
      2
     ],
     [
-     13,
-     15
+     -12,
+     6.5
+    ],
+    [
+     -4,
+     10
+    ],
+    [
+     3,
+     14
+    ],
+    [
+     10,
+     18.5
     ],
     [
      16,
-     22
+     22.5
     ]
+   ],
+   "also": [
+    {
+     "on": "trunk",
+     "line": [
+      [
+       45,
+       36
+      ],
+      [
+       46.4,
+       28
+      ],
+      [
+       48.6,
+       20
+      ],
+      [
+       50,
+       12
+      ]
+     ],
+     "width": 30
+    }
    ]
   },
   {
@@ -3908,6 +4210,7 @@
    "lift": 1.0,
    "thick": 3.2,
    "round": 1.6,
+   "inside": 50,
    "outline": [
     [
      -200,
@@ -4216,7 +4519,7 @@
    "kind": "solid",
    "shape": "slab",
    "material": "green",
-   "bone": "torsoUpr_g",
+   "bone": "torsoupr_g",
    "at": [
     0,
     145.59,
@@ -4286,7 +4589,7 @@
    "kind": "solid",
    "shape": "slab",
    "material": "green",
-   "bone": "torsoUpr_g",
+   "bone": "torsoupr_g",
    "at": [
     0,
     146.51,
@@ -4384,7 +4687,7 @@
    "kind": "solid",
    "shape": "slab",
    "material": "green",
-   "bone": "torsoUpr_g",
+   "bone": "torsoupr_g",
    "at": [
     0,
     146.69,
@@ -4490,7 +4793,7 @@
    "kind": "solid",
    "shape": "slab",
    "material": "green",
-   "bone": "torsoUpr_g",
+   "bone": "torsoupr_g",
    "at": [
     0,
     146.51,
@@ -4537,7 +4840,7 @@
    "kind": "solid",
    "shape": "slab",
    "material": "steel",
-   "bone": "torsoUpr_g",
+   "bone": "torsoupr_g",
    "at": [
     0,
     145.63,
@@ -4579,7 +4882,7 @@
    "kind": "solid",
    "shape": "turned",
    "material": "steel",
-   "bone": "torsoUpr_g",
+   "bone": "torsoupr_g",
    "at": [
     8.4,
     162.07,
@@ -4636,7 +4939,7 @@
    "kind": "solid",
    "shape": "turned",
    "material": "rose",
-   "bone": "torsoUpr_g",
+   "bone": "torsoupr_g",
    "at": [
     -16.6,
     131,
@@ -4725,7 +5028,7 @@
    "kind": "solid",
    "shape": "slab",
    "material": "iron",
-   "bone": "torsoUpr_g",
+   "bone": "torsoupr_g",
    "at": [
     0,
     146.05,
@@ -4764,7 +5067,7 @@
    "kind": "solid",
    "shape": "turned",
    "material": "canvas",
-   "bone": "torsoUpr_g",
+   "bone": "torsoupr_g",
    "at": [
     0,
     114.4,
@@ -4873,7 +5176,7 @@
    "kind": "solid",
    "shape": "turned",
    "material": "ochre",
-   "bone": "torsoUpr_g",
+   "bone": "torsoupr_g",
    "at": [
     0,
     114.4,
@@ -4922,7 +5225,7 @@
    "kind": "solid",
    "shape": "wire",
    "material": "steel",
-   "bone": "torsoUpr_g",
+   "bone": "torsoupr_g",
    "at": [
     0,
     113.2,
@@ -5538,7 +5841,46 @@
    "shape": "wire",
    "material": "steel",
    "bone": "lthigh_g",
-   "side": "both",
+   "side": "left",
+   "on": "thigh",
+   "place": [
+    16,
+    18.6
+   ],
+   "lift": 9,
+   "turn": [
+    0,
+    0,
+    0
+   ],
+   "thick": 5,
+   "corner": 6,
+   "form": [
+    [
+     -2.2,
+     -1.5
+    ],
+    [
+     2.2,
+     -1.5
+    ],
+    [
+     2.2,
+     1.5
+    ],
+    [
+     -2.2,
+     1.5
+    ]
+   ]
+  },
+  {
+   "name": "ring_down",
+   "kind": "solid",
+   "shape": "wire",
+   "material": "steel",
+   "bone": "rthigh_g",
+   "side": "right",
    "on": "thigh",
    "place": [
     16,

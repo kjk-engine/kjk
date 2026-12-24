@@ -6,7 +6,7 @@ An outfit file lists parts from the inside to the outside. Each part has these f
     on         the chart it is drawn on, see charts.py
     outline    places on that chart, in order around the part; or
     line       places along a strap, with "width" in millimetres
-    kind       plate, box, strap, cloth, layer, pad or zone; the kind gives the usual numbers of `KINDS`
+    kind       plate, box, strap, cloth, layer, pad, zone or solid; the kind gives the usual numbers of `KINDS`
     side       "both" mirrors the part (the usual case), "left" and "right" make one side only
     lift       millimetres between the suit and the inner side of the part
     thick      millimetres of thickness
@@ -36,7 +36,11 @@ An outfit file lists parts from the inside to the outside. Each part has these f
     outer      true for a part that the original has as a loose sheet over other clothes, such as a shoulder shell over a sleeve. The part then
                takes its form from the outermost sheet alone
     also       more outlines on other charts, [{"on": "trunk", "outline": [...]}]. Trousers reach from the leg over the hip that way.
-               The outlines of one part should overlap by 4 cm or more
+               The outlines of one part should overlap by 4 cm or more. An outline on `top` ends at the place 90 of the trunk, because the hips
+               lie below the shoulders in that view. The armhole of a vest belongs on the chart `upperarm`, because the chart of the trunk
+               ends at the shoulder joint with a ragged border
+    onto_arm   how far an outline on the trunk may go down the upper arm, as a place on that chart, such as 30. The cap of a shoulder needs it.
+               It does not help below the arm, where the side of the chest has the same places as the arm
 
 The file itself can say `"loose": false`. Then pieces of the original that do not hang together with the rest are left out, such as
 a strap around a sleeve. That helps when the outfit makes them as parts of their own.
@@ -44,6 +48,12 @@ The file itself can say `"mirror": "right"`. Then the right half of the original
 original is torn on the other side. The parts are not mirrored by this.
 The file itself can say `"patch_folds": true`. Then the suit gets new cloth where the original folds over itself, such as at a hem, in the
 crotch or below a shoulder pad (`build.patch_folds`). New garments should say it. Garments without it keep their form.
+The file itself can say `"sew_slits": true`. Many originals have a slit around the arm below the shoulder, and its edge often passes one point
+twice. With this field such a slit is sewn together. Without it, the slit gets a cover like a hole, and the suit is torn there when it is
+lifted off the skin. New garments should say it. Garments without it keep their form.
+The file itself can have `neck_fill`, which is a line like `neck`. It helps when a hood or a wide collar of the original stands far away from
+the neck of our body. The original is cut along that line, and the opening gets a smooth cover. The cover is then cut where it comes
+`neck_gap` millimetres near the skin of the neck (default 4). The line `neck` still cuts as before, so it can stay far up where the cover ends.
 
 A part of the trunk whose outline crosses the middle line is mirrored into one single part. An outline that goes around a limb by
 360 degrees or more is a closed ring.
@@ -51,6 +61,12 @@ A part of the trunk whose outline crosses the middle line is mirrored into one s
 A `zone` has no thickness. It is a place on the suit with its own material. A zone with a `fair` above 0 also smooths the form of the original
 there before any part is made. It takes away things that the original has as bumps and that become parts of their own, such as
 a belt or pockets, and creases where the original is broken.
+
+A zone with `form` forgets the form of the original there. The surface is laid smoothly over our body before any part is made, and all parts
+lie on it. The field holds rows with a place along the limb and the distance to the skin in millimetres, such as [[20, 8], [38, 17], [112, 12]].
+It helps where the original has ledges, such as the hem of a jacket, or torn places. The cloth goes straight over the hollows of the body.
+The file itself can then say `"surface": ["k1", "pmbdm"]`. The parts lie on the surface of that garment, which has to be whole, and the zones
+with `form` give it the distances of the garment that is remade. The pictures of the original and the places in the game stay those of `model`.
 
 A zone with a `line` and `"stripe": true` is a stripe that is sewn along a limb, such as on trousers. Its lines on several charts are joined
 into one curve, so it keeps its width over the hip, the knee and the elbow. The width is the one of the first line.
@@ -62,6 +78,8 @@ details lie in the field `"shared"`, and every look of the outfit gets them.
 
 A `layer` is a large piece of clothing over the suit, such as a vest or trousers. Plates lie on it, and it is left out below them.
 A `pad` is a soft thing that is sewn on another part, such as a pocket. It moves with the part that it lies on.
+A `solid` is a thing with a form of its own, such as a backpack, a canister or a metal ring. It has no outline on a chart, and `solids.py`
+describes its fields. It names its `bone`, or with `on_top_of` the hard part that carries it.
 """
 from __future__ import annotations
 
@@ -74,6 +92,7 @@ import outlines
 from outfit_file import load  # noqa: F401
 
 FLAT = ("trunk", "top", "shoulder", "hand")          # charts that do not go around a limb
+FLOOR = {"top": 90, "upperarm": 60}          # the place on the trunk where a further outline on this chart ends
 
 KINDS = {
     "plate": {"lift": 2.0, "thick": 6.0, "round": 2.5, "corner": 4.0, "fair": 35.0, "stiff": 4.0, "apart": 3.5, "material": "plate", "hard": True},
@@ -82,6 +101,7 @@ KINDS = {
     "cloth": {"lift": 0.6, "thick": 2.4, "round": 1.2, "corner": 5.0, "fair": 8.0, "material": "cloth", "hard": False},
     "layer": {"lift": 0.6, "thick": 2.6, "round": 1.3, "corner": 5.0, "fair": 8.0, "material": "leather", "hard": False, "layer": True},
     "pad": {"lift": 0.0, "thick": 8.0, "round": 4.0, "corner": 6.0, "fair": 8.0, "material": "leather", "hard": False},
+    "solid": {"lift": 0.0, "thick": 5.0, "round": 2.0, "corner": 4.0, "fair": 0.0, "apart": 0.0, "material": "steel", "hard": True},
     "zone": {"lift": 0.0, "thick": 0.0, "round": 0.0, "corner": 4.0, "fair": 0.0, "material": "cloth", "hard": False},
 }
 
@@ -99,6 +119,7 @@ class Part:
     ring: float | None = None                         # the middle of a closed ring in degrees
     whole: object = None                              # the chart of a part with several outlines, see `chart_of`
     beside: list = field(default_factory=list)        # the hard parts beside it on the same chart, see `keep_apart`
+    floor: float = -9.0                               # the height in metres where a further outline ends, see `FLOOR`
 
     def places(self, ch) -> np.ndarray:
         """The places of all points of the surface on this part's chart, in metres."""
@@ -140,7 +161,7 @@ class Part:
         """How far places in space lie inside the part, with all of its outlines."""
         d = self.inside(ch, *ch.place(q))
         for c, other in self.more:
-            d = np.maximum(d, other.depth(c, q))
+            d = np.maximum(d, np.minimum(other.depth(c, q), q[:, 1] - other.floor))
         return d
 
     def rim(self, ch, q) -> tuple:
@@ -149,6 +170,7 @@ class Part:
         d, r = self.inside(ch, u, t), outlines.along(self.metres(ch, u, t), self._open(ch) if self.joined else self.line)[1]
         for c, other in self.more:
             d2, r2 = other.rim(c, q)
+            d2 = np.minimum(d2, q[:, 1] - other.floor)
             d, r = np.maximum(d, d2), np.where(d2 > d, r2, r)
         return d, r
 
@@ -185,15 +207,21 @@ def make(outfit: dict, charts: dict) -> list[Part]:
     for d in outfit["parts"]:
         kind = d.get("kind", "plate")
         p = {**KINDS[kind], **{k: v for k, v in d.items() if k not in ("outline", "line")}}
-        limb, side = d["on"], d.get("side", "both")
-        q, ring, whole = drawing(d, p, charts)
+        limb, side = d.get("on", "trunk") if kind == "solid" else d["on"], d.get("side", "both")
+        # A solid thing has no outline. It lies on no place of the chart, and it is made once, unless `side` asks for a pair.
+        q, ring, whole = (np.full((3, 2), 99.0) + np.eye(3, 2), None, "side" not in d) if kind == "solid" else drawing(d, p, charts)
         signs = (1,) if whole or side == "left" else (-1,) if side == "right" else (1, -1)
         for s in signs:
             tag = "" if whole else "_l" if s > 0 else "_r"
             out.append(Part(d["name"] + tag, kind, limb, s, q, whole, p, ring=ring))
-            for e in d.get("also", []):
+            # A single piece of the trunk, such as a vest, has the outline of its armhole on both arms.
+            for e, way in [(e, q) for e in d.get("also", []) if kind != "solid" for q in ((1, -1) if whole and e["on"] not in ("trunk", "top") else (s,))]:
                 line, turn, both = drawing(e, p, charts)
-                other = Part(out[-1].name, kind, e["on"], s, line, both, p, ring=turn)
+                other = Part(out[-1].name, kind, e["on"], way, line, both, p, ring=turn)
+                if e["on"] in FLOOR:
+                    # The view from above also meets the hips below the shoulders, and they are no place of this outline.
+                    low, high = charts["trunk", 1].place(np.array([[0, 0, 0], [0, 1.0, 0]]))[1]
+                    other.floor = (FLOOR[e["on"]] - low) / (high - low)
                 out[-1].more.append((chart_of(other, charts), other))
     keep_apart(out, charts)
     return out
@@ -229,14 +257,17 @@ def keep_apart(ps: list, charts: dict) -> None:
 
 
 def chart_of(part: Part, charts: dict):
-    """The chart that a part is drawn on. When the part has more outlines on other charts, the chart also covers their places."""
-    if part.more:
+    """The chart that a part is drawn on. When the part has more outlines on other charts or reaches onto the arm, it also covers those places."""
+    arm = part.p.get("onto_arm") if part.limb == "trunk" else None
+    if part.more or arm is not None:
         if part.whole is None:
-            own = charts[part.limb, part.sign]
+            own = charts[part.limb, 1 if part.limb in ("trunk", "top") else part.sign]
             part.whole = copy(own)
             part.whole.edge, part.whole.on = None, own.on.copy()
             for c, other in part.more:
                 i = np.nonzero(c.on & ~own.on)[0]
                 part.whole.on[i[other.inside(c, c.u[i], c.t[i]) > -0.03]] = True
+            for way in ((1, -1) if part.joined else (part.sign,)) if arm is not None else ():
+                part.whole.on |= charts["upperarm", way].on & (charts["upperarm", way].t < arm)
         return part.whole
     return charts[part.limb, 1 if part.limb in ("trunk", "top") else part.sign]

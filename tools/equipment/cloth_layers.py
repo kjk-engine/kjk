@@ -109,6 +109,19 @@ def centred(s: fine.Surface, side: str, least: float = 0.004) -> fine.Surface:
     return fine.Surface(v0, v, s.f, s.uv, s.old, s.piece, s.w, s.bones)
 
 
+def evened(s: fine.Surface, boxes) -> fine.Surface:
+    """The original without the things that stand out from it, such as its own pouch, which the outfit makes anew.
+
+    Each box has its lowest and its highest corner in centimetres: to the character's left, above the floor, and to the front."""
+    share = np.zeros(len(s.v))
+    for low, high in boxes:
+        inside = np.minimum(100 * s.v - low, np.array(high) - 100 * s.v).min(1) / 100
+        share = np.maximum(share, STEP(0, 0.012, inside))
+    v = fine.fair(s.v, s.f, 0.10, 0.002 + 1e6 * (1 - share) ** 3)
+    say(f"  {np.count_nonzero(share)} points of the original were made even, by up to {1000 * np.linalg.norm(v - s.v, axis=1).max():.0f} mm")
+    return fine.Surface(s.v0 + v - s.v, v, s.f, s.uv, s.old, s.piece, s.w, s.bones)
+
+
 class Work:
     """What the layers of one outfit share: the original on our body, its charts, the skin, and the layers made so far."""
 
@@ -119,6 +132,10 @@ class Work:
         v, f, (v0, share) = sh.mended(s.v, s.f, [s.v0, s.w])
         v, f, (v0, share), _ = build.tidy(v, f, [v0, share])
         s = fine.Surface(v0, v, f, np.zeros((len(f), 3, 2), np.float32), np.zeros(len(f), int), core.pieces(f, len(v)), share, s.bones)
+        if "even" in o:
+            s = evened(s, o["even"])
+        if "mirror" in o:
+            s = build.same_halves(s, {"left": 1, "right": -1}[o["mirror"]])
         self.s = centred(s, self.side)
         self.ch = charts.every(self.s, self.side)
         self.skin = onto_body.skin(self.side)
@@ -170,6 +187,23 @@ class Work:
         p = self.part[self.tree.query(x, k=1)[1]]
         return np.where(p < 0, 6, p % len(charts.LIMBS))
 
+    def turned(self) -> "Work":
+        """The same body and the same original in the mirror. A tunic whose left front lies on top is made there."""
+        import copy
+
+        w, s = copy.copy(self), self.s
+        flip = [-1, 1, 1]
+        other = {"l": "r", "r": "l", "L": "R", "R": "L"}
+        bones = [other.get(b[:1], b[:1]) + b[1:] if any(k in b.lower() for k in ("bicep", "forearm", "thigh", "shin", "foot", "hand", "fngr", "thumb", "collar", "toe")) else b for b in s.bones]
+        w.s = fine.Surface(s.v0 * flip, s.v * flip, s.f[:, ::-1], s.uv[:, ::-1], s.old, s.piece, s.w, bones)
+        w.ch = charts.every(w.s, self.side)
+        w.skin = copy.copy(self.skin)
+        w.skin.v, w.skin.f = self.skin.v * flip, self.skin.f[:, ::-1]
+        w.surf = core.B.Surface(w.skin.v, w.skin.f, 16)
+        for k in ("part", "tree"):
+            w.__dict__.pop(k, None)
+        return w
+
     def out(self, v, f, want, reach: float = 0.03):
         return build.out_of_skin(v, f, self.skin, np.broadcast_to(np.asarray(want, float), (len(v),)), reach)
 
@@ -178,6 +212,11 @@ def line(points, u):
     """A line over the angle on a chart, read at the angles `u`."""
     q = np.array(points, float)
     return np.interp(u, q[:, 0], q[:, 1])
+
+
+def level(number, u):
+    """A height on a chart: one number, or a line over the angle that is the same on both sides of the body."""
+    return line(number, np.abs(u)) if isinstance(number, (list, tuple)) else number
 
 
 # ------------------------------------------------ the tunic
@@ -221,14 +260,19 @@ class Tunic:
     upper   the front edge of the character's right side, which lies on top: a line from the shoulder down to the belt, as places in
             centimetres to the character's left and above the floor. Seen from the front it is as straight as it is drawn
     lower   the front edge of the left side in the same way, from below the upper front up to the shoulder
-    hem     the height at which the cloth ends below the belt
+    double  the width and the height in millimetres of a hem of double cloth along the edges
+    inner   how many millimetres of the inner side are made at the neck and at the sleeves, 45 without a number
+    flip    with true, the left front lies on top. The whole tunic is then made in the mirror, so all lines and folds are drawn there too:
+            the character's right counts as the left
+    hem     the height at which the cloth ends below the belt, a number or a line over the angle
+    belt    the height of the upper edge of the belt, in the same way
     sleeve  the end of the sleeves over the angle
     """
 
     def __init__(self, w: Work, p: dict, size: float = 0.0075) -> None:
         self.w, self.p = w, p
         trunk = self.trunk = w.ch["trunk", 1]
-        low = trunk.length * p["hem"] / 100 + onto_body.skin(w.side).crotch
+        low = trunk.length * np.min(level(p["hem"], np.arange(181.0))) / 100 + onto_body.skin(w.side).crotch
         room, neck = p.get("room", 6) / 1000, joints(w.side)["neck"]
 
         # The bands of the forearm go on below the ends of the sleeves and need room there.
@@ -253,7 +297,7 @@ class Tunic:
         arm = np.isin(w.limbs(x), (1, 2, 6))
         # Everything above the neckline, below the belt and beyond the sleeves goes away.
         u, t = trunk.place(x)
-        d = np.where(arm, 1.0, np.minimum((line(p["neck"], np.abs(u)) - t) / 100 * trunk.length, (t - p["hem"]) / 100 * trunk.length))
+        d = np.where(arm, 1.0, np.minimum((line(p["neck"], np.abs(u)) - t) / 100 * trunk.length, (t - level(p["hem"], u)) / 100 * trunk.length))
         for sign in (1, -1):
             c = w.ch["forearm", sign]
             a, b = c.place(x)
@@ -397,15 +441,15 @@ class Tunic:
             long[on, 0], long[on, 1] = share * along, share * around
             end = (line(p["sleeve"], a) - b) / 100 * c.length
             held[on] = np.maximum(held[on], (share > 0.9) * (1 - STEP(0.008, 0.02, end)))
-        top = p["belt"]
+        top = level(p["belt"], u)
         trunk = 1 - arm
         up = (t - top) / 100 * self.trunk.length
         long[:, 0] += trunk * p.get("long", 0.04) * (1 - STEP(0.10, 0.25, up))
         long[:, 1] += trunk * (p.get("wide", 0.01) + p.get("gather", 0.06) * (1 - STEP(0.0, 0.14, up)))
         held = np.maximum(held, (1 - STEP(0.0, 0.012, up)) * (trunk > 0.5))
         # The yokes lie on the shoulders and hold the cloth there. The lapels are stiff and stay nearly where they are.
-        yoke = np.array(p["yoke"], float)
-        for sign in (1, -1):
+        yoke = np.array(p.get("yoke", []), float)
+        for sign in (1, -1) if len(yoke) else ():
             c = w.ch["shoulder", sign]
             q = np.stack(c.place(x), 1)
             deep = outlines.distance(q, yoke) * c.length
@@ -451,8 +495,9 @@ def tunic_folds(t: Tunic, x, seed: int = 5):
     rng = np.random.default_rng(seed)
     trunk = t.trunk
     r, half = trunk.radius, np.pi * trunk.radius
-    top = trunk.metres(0, p["belt"])[1]
+    waist = lambda m: np.broadcast_to(level(p["belt"], np.degrees(m / r)), np.shape(m)) / 100 * trunk.length  # noqa: E731
     q = t.flat(x)
+    top = waist(q[:, 0])
     arm = t.cloth(x)[3]
     k = p.get("fold", 1.0)
     base = onto_body.skin(side).crotch
@@ -489,11 +534,12 @@ def tunic_folds(t: Tunic, x, seed: int = 5):
         back.append(fo.Fold(drawn(line_, True), w_ / 1000, h_ / 1000, start=0.04, end=0.08, grow=0.4))
     # Small gathers stand on the belt between the long folds.
     lean = lambda u: np.interp(u, [-half, -0.6 * half, -0.1 * half, 0.4 * half, 0.75 * half, half], [0, 0.15, -0.5, -0.9, -0.2, 0])  # noqa: E731
-    front = fo.gathers(rng, (-half, half), lambda u: top, lean, space=(0.030, 0.060), long=(0.015, 0.06), high=(0.002, 0.0038))
+    front = fo.gathers(rng, (-half, half), waist, lean, space=(0.030, 0.060), long=(0.015, 0.06), high=(0.002, 0.0038))
     lift = fo.lifted(q, [*front, *beside(pulls), *beside(back)]) * (1 - arm) * (0.12 + 0.88 * STEP(-0.004, 0.010, q[:, 1] - top))
     # The lapels are stiff bands, so the folds end beside them.
     near = np.where(x[:, 2] > 0, np.minimum(t.band(x, -1), t.band(x, 1)), 1.0)
-    lift = lift * (0.10 + 0.90 * STEP(p["lapel"][1] / 1000 - 0.008, p["lapel"][1] / 1000 + 0.012, near))
+    wide = p.get("lapel", [0, p.get("hemmed", 10)])[1] / 1000
+    lift = lift * (0.10 + 0.90 * STEP(wide - 0.008, wide + 0.012, near))
     # The sleeves: folds that run around the inner side of the elbow, some below the armpit, and gathers at the cuff.
     for sign in (1, -1):
         on = np.nonzero((x[:, 0] * sign > 0) & (arm > 0.02))[0]
@@ -629,6 +675,7 @@ class Trousers:
 class Hoop:
     """The stiff form of a belt: a wall around the waist that goes straight down, close to the cloth below it.
 
+    Both edges of the belt may run up and down. The outline of the part `belt` tells their heights over the angle, the same on both sides.
     It touches the trousers and the skirt at its lower edge and the tunic at its upper edge. `lean` is how many millimetres closer the
     upper edge may lie. Everything on the belt lies on this wall, so its parts are flat and do not follow the folds of the cloth."""
 
@@ -637,19 +684,35 @@ class Hoop:
         belt = next(p for p in o["parts"] if p["name"] == "belt")
         base = self.base = onto_body.skin(w.side).crotch
         self.low, self.high = (base + trunk.length / 100 * f(a[1] for a in belt["outline"]) for f in (min, max))
+        # The outline runs along one edge to the back and along the other edge to the front again. Both sides of the body are the same.
+        far = max(range(len(belt["outline"])), key=lambda i: belt["outline"][i][0])
+        edges = sorted((belt["outline"][: far + 1], belt["outline"][far + 1 :]), key=lambda e: np.mean([a[1] for a in e]))
+        self.edges = [np.array(sorted((max(a[0], 0), base + trunk.length / 100 * a[1]) for a in e)) for e in edges]
         top = max([a[1] for p in o["parts"] if p.get("ring") for a in p["outline"]])
         self.top = base + trunk.length / 100 * top
+        self.above = self.top - self.high
         near = trousers[np.abs(trousers[:, 1] - self.low) < 0.02]
         self.axis = np.array([0, 0, 0.5 * (near[:, 2].min() + near[:, 2].max())])
         self.u = np.arange(0, 360, 2.0)
+        lows, highs = self.lower(self.u), self.upper(self.u)
         q = layers["skirt"]
         self.thick = q["thick"] / 1000
         # Below the lower edge lie the trousers and two panels of the skirt.
-        low = self.around(trousers, self.low - 0.004, self.low + 0.016) + layers["trousers"]["thick"] / 2000 + 2 * self.thick + self.GAP + 0.0009
-        high = self.around(tunic, self.high - 0.012, self.top) + layers["tunic"]["thick"] / 2000 + 0.0006
+        low = self.around(trousers, lows - 0.004, lows + 0.016) + layers["trousers"]["thick"] / 2000 + 2 * self.thick + self.GAP + 0.0009
+        high = self.around(tunic, highs - 0.012, highs + self.above) + layers["tunic"]["thick"] / 2000 + 0.0006
         low = np.maximum(low, high)
         self.r_low = self.tight(low)
         self.r_high = self.tight(np.maximum(high, self.r_low - belt.get("lean", 6) / 1000))
+
+    def lower(self, u):
+        """The height of the lower edge at angles in degrees around the axis of the belt."""
+        u = np.asarray(u, float) % 360
+        return np.interp(np.minimum(u, 360 - u), *self.edges[0].T)
+
+    def upper(self, u):
+        """The same for the upper edge."""
+        u = np.asarray(u, float) % 360
+        return np.interp(np.minimum(u, 360 - u), *self.edges[1].T)
 
     GAP = 0.0006          # The room between the two panels of the skirt below the belt.
 
@@ -657,10 +720,13 @@ class Hoop:
         q = x - self.axis
         return np.degrees(np.arctan2(q[:, 0], q[:, 2])) % 360, np.hypot(q[:, 0], q[:, 2])
 
-    def around(self, x, low: float, high: float):
-        """The largest radius of points between two heights, over the angle."""
-        x = x[(x[:, 1] > low) & (x[:, 1] < high) & (np.abs(x[:, 0]) < 0.25)]
+    def around(self, x, low, high):
+        """The largest radius of points between two heights, over the angle. A height is one number or one for each angle."""
+        x = x[np.abs(x[:, 0]) < 0.25]
         u, r = self.polar(x)
+        at = lambda h: np.interp(u, self.u, h, period=360) if np.ndim(h) else h  # noqa: E731
+        on = (x[:, 1] > at(low)) & (x[:, 1] < at(high))
+        u, r = u[on], r[on]
         out = np.array([r[np.abs((u - a + 180) % 360 - 180) < 4].max(initial=0) for a in self.u])
         ok = out > 0
         return np.interp(self.u, self.u[ok], out[ok], period=360)
@@ -675,7 +741,8 @@ class Hoop:
     def radius(self, u, y):
         """The inner side of the belt."""
         a, b = (np.interp(u, self.u, r, period=360) for r in (self.r_low, self.r_high))
-        t = np.clip((y - self.low) / (self.high - self.low), 0, 1)
+        low = self.lower(u)
+        t = np.clip((y - low) / (self.upper(u) - low), 0, 1)
         return a + t * (b - a)
 
     def band(self, part: pt.Part, ch, s: fine.Surface) -> dict:
@@ -685,18 +752,24 @@ class Hoop:
         p = part.p
         r, thick, lift = p["round"] / 1000, p["thick"] / 1000, p["lift"] / 1000
         y0, y1 = (self.base + f(part.line[:, 1]) for f in (np.min, np.max))
+        # Where the edges of the belt run up or down, its rows of points come along, and its round edges stay the same. Other rings, such as
+        # a cord, follow the upper edge.
+        up = lambda q: self.upper(q) - self.high  # noqa: E731
+        down = (lambda q: self.lower(q) - self.low) if p["name"] == "belt" else up
         bow = 1 - np.cos(np.linspace(0, np.pi / 2, 7))
         inner = np.linspace(y0 + r, y1 - r, max(int((y1 - y0 - 2 * r) / 0.0035), 1) + 1)
         y = np.r_[y0 + r * bow[:-1], inner, (y1 - r * bow[:-1])[::-1]]
         deep = np.minimum(y - y0, y1 - y)
         t = np.clip(deep / r, 0, 1)
-        up = lift + thick * (0.35 + 0.65 * np.sqrt(np.maximum(1 - (1 - t) ** 2, 0)))
+        tall = lift + thick * (0.35 + 0.65 * np.sqrt(np.maximum(1 - (1 - t) ** 2, 0)))
         # The wall at both edges goes in below the belt.
-        y, up, deep = np.r_[y0, y, y1], np.r_[-0.003, up, -0.003], np.r_[-1e-3, deep, -1e-3]
+        y, tall, deep = np.r_[y0, y, y1], np.r_[-0.003, tall, -0.003], np.r_[-1e-3, deep, -1e-3]
         u = np.arange(0, 360, 1.0)
         rows, around = len(y), len(u)
         uu, yy = np.tile(u, rows), np.repeat(y, around)
-        far = self.radius(uu, yy) + np.repeat(up, around)
+        share = np.clip((yy - y0 - r) / (y1 - y0 - 2 * r), 0, 1)
+        yy = yy + down(uu) * (1 - share) + up(uu) * share
+        far = self.radius(uu, yy) + np.repeat(tall, around)
         v = self.axis + np.c_[np.sin(np.radians(uu)) * far, yy, np.cos(np.radians(uu)) * far]
         i = np.arange(rows * around).reshape(rows, around)
         a, b, c, d = i[:-1], np.roll(i, -1, 1)[:-1], np.roll(i, -1, 1)[1:], i[1:]
@@ -712,19 +785,22 @@ class Hoop:
         """Lets the tunic hang out to the upper edge of the belt, so that no gap shows behind the edge where the back is hollow.
         Behind the belt, cloth of this thickness stays inside of the wall."""
         u, r = self.polar(x)
-        there = self.around(x, self.high - 0.005, self.high + 0.012)
+        edge = self.upper(self.u)
+        there = self.around(x, edge - 0.005, edge + 0.012)
+        high = self.upper(u)
+        top = high + self.above
         want = np.interp(u, self.u, np.maximum(ndimage.gaussian_filter1d(np.interp(self.u, self.u, self.r_high, period=360) - there, 3, mode="wrap") - 0.0022, 0), period=360)
-        share = 1 - STEP(self.high, self.high + 0.10, x[:, 1])
+        share = 1 - STEP(high, high + 0.10, x[:, 1])
         out = core.unit((x - self.axis) * [1, 0, 1])
         want = want * share
-        inside = self.radius(u, x[:, 1]) - thick / 2 - 0.0005 + 0.03 * STEP(self.top, self.top + 0.03, x[:, 1])
-        want = np.where(x[:, 1] < self.top + 0.03, np.minimum(want, inside - r), want)
+        inside = self.radius(u, x[:, 1]) - thick / 2 - 0.0005 + 0.03 * STEP(top, top + 0.03, x[:, 1])
+        want = np.where(x[:, 1] < top + 0.03, np.minimum(want, inside - r), want)
         return x + out * (want * (np.abs(x[:, 0]) < 0.25))[:, None]
 
     def shape(self, s: fine.Surface, n):
         """The surface below the parts with the wall of the belt in it, and the directions outward there."""
         u, r = self.polar(s.v)
-        on = (1 - STEP(0.004, 0.022, np.maximum(self.low - s.v[:, 1], s.v[:, 1] - self.top))) * (np.abs(s.v[:, 0]) < 0.25)
+        on = (1 - STEP(0.004, 0.022, np.maximum(self.lower(u) - s.v[:, 1], s.v[:, 1] - self.upper(u) - self.above))) * (np.abs(s.v[:, 0]) < 0.25)
         flat = core.unit((s.v - self.axis) * [1, 0, 1])
         n = core.unit(n + STEP(0.0, 0.5, on)[:, None] * (flat - n))
         high = ((s.v0 - s.v) * n).sum(1)
@@ -758,6 +834,11 @@ def curve(points, step: float = 0.006):
     return np.concatenate(out)
 
 
+def panels(p: dict) -> tuple:
+    """The panels of a skirt from the inner to the outer one."""
+    return ("whole",) if "whole" in p else ("right", "left")
+
+
 class Skirt:
     """A skirt of two panels that hang from the belt. They cross over in front and behind, and end behind as two long tails.
 
@@ -765,6 +846,8 @@ class Skirt:
     and the height in centimetres above the floor. The radius comes from the original.
 
     left, right   the outlines of the panels, see `curve`; the angles go up to 360 degrees and beyond; the left one lies on top
+    whole         instead of both: the outline of one panel that goes around the hips and overlaps itself
+    over          for a whole panel, how far its layer lies outside over the angle, from 0 (the inner layer) to 1 (the outer one)
     top           the height of the upper edge, below the belt
     """
 
@@ -775,12 +858,13 @@ class Skirt:
         self.radius = self.measure(below)
         self.v, self.f, self.map, self.side = [], [], [], []
         at = 0
-        for k, name in enumerate(("right", "left")):
+        for k, name in enumerate(panels(p)):
             q = curve([[np.radians(a[0]) * self.mean, a[1] / 100, *a[2:]] for a in p[name]])
             m, f = sh.piece(q, size)
             # Below the belt the panels lie close together.
-            down = STEP(0.0, 0.05, hoop.low - m[:, 1])
-            x = self.lift(m, k * (hoop.thick + hoop.GAP + down * (p.get("gap", 4.5) / 1000 - hoop.thick - hoop.GAP)) + self.hang(m))
+            down = STEP(0.0, 0.05, hoop.lower(np.degrees(m[:, 0] / self.mean)) - m[:, 1])
+            layer = line(p["over"], np.degrees(m[:, 0] / self.mean)) if name == "whole" else k
+            x = self.lift(m, layer * (hoop.thick + hoop.GAP + down * (p.get("gap", 4.5) / 1000 - hoop.thick - hoop.GAP)) + self.hang(m))
             n = np.cross(x[f[:, 1]] - x[f[:, 0]], x[f[:, 2]] - x[f[:, 0]])
             if ((x[f].mean(1) - self.axis) * n)[:, [0, 2]].sum() < 0:
                 f = f[:, ::-1]
@@ -802,7 +886,7 @@ class Skirt:
         k = np.interp(np.degrees(at / self.mean) % 360, *slant.T, period=360)
         deep, first = self.p.get("fold", 14) / 1000 * rng.uniform(0.7, 1.0, len(at)), rng.uniform(-0.012, 0.018, len(at))
         wander = rng.uniform(9, 14, len(at))
-        down = np.maximum(self.hoop.low - m[:, 1], 0)
+        down = np.maximum(self.hoop.lower(np.degrees(m[:, 0] / self.mean)) - m[:, 1], 0)
         out = np.zeros(len(m))
         for i in range(0, len(m), 20000):
             d, u = down[i : i + 20000, None], m[i : i + 20000, 0]
@@ -855,10 +939,11 @@ class Skirt:
         hoop = self.hoop
         gu, gy = np.meshgrid(self.grid_u, self.grid_y, indexing="ij")
         start = self.wall(gu.ravel(), gy.ravel()).reshape(gu.shape)
-        down = np.maximum(hoop.low - self.grid_y, 0)
+        low = hoop.lower(self.grid_u)[:, None]
+        down = np.maximum(low - self.grid_y[None], 0)
         most = start + p.get("flare", 0.42) * down
         # The numbers of the trousers come from single points, so they are drawn smoothly before the skirt keeps its room to them.
-        inner = np.where(self.grid_y[None] > hoop.low + 0.01, 0, maximum_filter(inner, (5, 5), mode=("wrap", "nearest")))
+        inner = np.where(self.grid_y[None] > low + 0.01, 0, maximum_filter(inner, (5, 5), mode=("wrap", "nearest")))
         inner = np.where(inner > 0, inner, np.minimum(start, inner.max(1, keepdims=True)))
         least = np.where(down > 0, gaussian_filter(inner, (1.5, 1.8), mode=("wrap", "nearest")) + room * STEP(0, 0.06, down) + 0.0022, 0)
         # The folds stand outside of this form, so it lies a little closer than the original.
@@ -878,7 +963,8 @@ class Skirt:
             ru, rr = self.polar(hoop.axis + np.c_[np.sin(np.radians(hoop.u)) * far, 0 * hoop.u, np.cos(np.radians(hoop.u)) * far])
             order = np.argsort(ru)
             out.append(np.interp(u, ru[order], rr[order], period=360))
-        t = np.clip((y - hoop.low) / (hoop.high - hoop.low), 0, 1)
+        low = hoop.lower(u)
+        t = np.clip((y - low) / (hoop.upper(u) - low), 0, 1)
         return out[0] + t * (out[1] - out[0]) - 1.5 * hoop.thick - hoop.GAP - 0.0006
 
     def reach(self, u, y):
@@ -886,7 +972,7 @@ class Skirt:
         wide = np.pad(self.radius, ((6, 6), (0, 0)), mode="wrap")
         r = ndimage.map_coordinates(wide, [a + 6, b], order=3, mode="nearest")
         # The skirt stays behind the belt up to its lower edge and comes out only below it.
-        return np.minimum(r, self.wall(u % 360, y) + 1.5 * np.maximum(self.hoop.low - y, 0))
+        return np.minimum(r, self.wall(u % 360, y) + 1.5 * np.maximum(self.hoop.lower(u) - y, 0))
 
     def lift(self, m, more=0.0):
         """Places on the map in space, `more` metres outside of the form."""
@@ -916,11 +1002,13 @@ def shirt(w: Work, p: dict, size: float = 0.006):
     return fine.fair(x, f, 0.008), f
 
 
-def neck_cloth(w: Work, p: dict, tunic: dict, shirt: tuple) -> dict:
-    """A cloth that is wrapped around the neck. It lies on the shirt and goes below the tunic.
+def neck_cloth(w: Work, p: dict, tunic: dict, shirt: tuple, jacket: tuple | None = None) -> dict:
+    """A cloth that is wrapped around the neck. It lies on the shirt and goes below the tunic. A collar that names the tunic in `over`
+    lies on the tunic instead, whose sheet is `jacket`.
 
     Its `outline` on the chart of the trunk gives the lower edge from the front to the back, and then the upper edge back to the front.
-    The cloth is a grid of angles and heights, so both edges are smooth lines. `folds` is the height of the folds in millimetres."""
+    The cloth is a grid of angles and heights, so both edges are smooth lines. `soft` tells how far their
+    corners are rounded. `folds` is the height of the folds in millimetres."""
     import trimesh
     from scipy.ndimage import gaussian_filter, gaussian_filter1d
 
@@ -929,7 +1017,7 @@ def neck_cloth(w: Work, p: dict, tunic: dict, shirt: tuple) -> dict:
     turn = int(raw[:, 0].argmax())
     around, rows = 300, 24
     a = np.arange(around) * 2 * np.pi / around - np.pi
-    lines = [gaussian_filter1d(np.interp(np.abs(np.degrees(a)), *q[np.argsort(q[:, 0], kind="stable")].T), 4.0, mode="wrap") for q in (raw[: turn + 1], raw[turn + 1 :])]
+    lines = [gaussian_filter1d(np.interp(np.abs(np.degrees(a)), *q[np.argsort(q[:, 0], kind="stable")].T), p.get("soft", 4.0), mode="wrap") for q in (raw[: turn + 1], raw[turn + 1 :])]
     share = np.linspace(0, 1, rows)[:, None]
     t = lines[0] * (1 - share) + lines[1] * share
     y = skin.crotch + k * t
@@ -955,6 +1043,26 @@ def neck_cloth(w: Work, p: dict, tunic: dict, shirt: tuple) -> dict:
     if (core.normals(x, f) * ways).sum() < 0:
         f = f[:, ::-1]
     x = w.out(above(x, f, *shirt, thick / 2 + 0.0022, 0.012), f, room, 0.012)
+    if "tunic" in p.get("over", []):
+        # The same rays find the tunic. Between its neckline and the upper edge of the collar the leather runs in a straight line to the neck.
+        sheet = trimesh.Trimesh(*jacket, process=False)
+        hit, ray, tri = sheet.ray.intersects_location(start, ways, multiple_hits=True)
+        long = np.linalg.norm(hit - start[ray], axis=1)
+        first, wide = np.full(len(start), np.inf), np.zeros(len(start))
+        np.minimum.at(first, ray, long)
+        gap = (tunic["thick"] / 2 + tunic.get("double", (0, 0))[1]) / 1000 + thick / 2 + 0.0006
+        near = long < first[ray] + 0.025                                        # both fronts, where they lie on each other
+        np.maximum.at(wide, ray[near], (long + gap / np.maximum(np.abs((sheet.face_normals[tri] * ways[ray]).sum(1)), 0.4))[near])
+        wide, now = wide.reshape(rows, around), np.linalg.norm((x - start)[:, [0, 2]], axis=1).reshape(rows, around)
+        neck, close = now.copy(), STEP(0.72, 1.0, share)
+        for c in range(around):
+            on = np.nonzero(wide[:, c])[0]
+            if len(on):
+                k = on.max()
+                now[on, c] = np.maximum(now[on, c], wide[on, c])
+                now[k:, c] = np.maximum(now[k:, c], np.interp(y[k:, c], [y[k, c], y[-1, c]], [now[k, c], now[-1, c]]))
+        now = np.maximum(now, gaussian_filter(now, (1.5, 3.0), mode=("nearest", "wrap")))
+        x = start + ways * (gaussian_filter(now, (1.0, 2.0), mode=("nearest", "wrap")) * (1 - close) + neck * close).reshape(-1, 1)
     x = ndimage.gaussian_filter1d(x.reshape(rows, around, 3), 3.0, axis=1, mode="wrap").reshape(-1, 3)
     # The folds run around the neck between the two edges. They end where the tunic lies on the cloth.
     turns = np.r_[a, np.pi]
@@ -1390,8 +1498,13 @@ def make(name: str, o: dict, keep: dict | None = None) -> dict:
     leg = once("folds of the trousers", p, lambda: lay(tro.v, tro.f, tro.cloth, [body], (), folds=tro.folds, **p["sim"]))
     # ---- tunic
     p = layers["tunic"]
-    tun = once("tunic", p, lambda: Tunic(w, p))
-    top = once("folds of the tunic", p, lambda: lay(tun.v, tun.f, tun.cloth, [body], [(tun.upper, tun.lower, 0.005)], folds=lambda x: tunic_folds(tun, x), **p["sim"]))
+    flip = p.get("flip")
+    there = once("mirror", (o["model"],), w.turned) if flip else w
+    solid = once("body in the mirror", (o["model"],), lambda: drape.Solid(there.skin.v, there.skin.f, 0.006, 0.005)) if flip else body
+    tun = once("tunic", p, lambda: Tunic(there, p))
+    top = once("folds of the tunic", p, lambda: lay(tun.v, tun.f, tun.cloth, [solid], [(tun.upper, tun.lower, 0.005)], folds=lambda x: tunic_folds(tun, x), **p["sim"]))
+    turn = (lambda q: (q[0] * [-1, 1, 1], q[1] * [-1, 1, 1], q[2][:, ::-1])) if flip else tuple
+    top = turn(top)
     # ---- skirt
     p = layers["skirt"]
     hoop = once("belt", (p, [b for b in o["parts"] if b.get("ring")], layers["trousers"], layers["tunic"]), lambda: Hoop(w, o, leg[1], top[1]))
@@ -1414,16 +1527,20 @@ def make(name: str, o: dict, keep: dict | None = None) -> dict:
         if q.p.get("form") == "neck":
             m = pile.rows[0]
             d = next(d for d in o["parts"] if d["name"] == q.name)
-            pile.add(q.name, q.p["material"], neck_cloth(w, {**q.p, **d}, layers["tunic"], build.tidy(m["v"], m["f"][m["face"] == 0], [])[:2]))
-    tunic_parts(w, tun, top, layers["tunic"], pile)
+            pile.add(q.name, q.p["material"], neck_cloth(w, {**q.p, **d}, layers["tunic"], build.tidy(m["v"], m["f"][m["face"] == 0], [])[:2], top[1:]))
+    sewn = Pile()
+    tunic_parts(there, tun, turn(top), layers["tunic"], sewn)
+    other = {"lapel_l": "lapel_r", "lapel_r": "lapel_l"} if flip else {}
+    for m in sewn.rows:
+        pile.rows.append({**(mirrored(m) if flip else m), "name": other.get(m["name"], m["name"])})
     q = layers["skirt"]
-    for k, tag in enumerate(("r", "l")):
+    for k, tag in enumerate(("",) if "whole" in q else ("_r", "_l")):
         on = (ski.side[ski.f] == k).all(1)
         x, f, _, _ = build.tidy(ski.v, ski.f[on], [])
         m = sh.thicken(x, f, q["thick"] / 1000, q["thick"] / 2200)
         m["pair"] = m["sheet"].copy()
         m["thighs"] = thigh_share(side, m["v"], q.get("legs", 0.7), q["top"] / 100, 0.75 * q["top"] / 100)
-        pile.add(f"skirt_{tag}", "robe", m)
+        pile.add(f"skirt{tag}", "robe", m)
     x = shoe = boot.v + core.normals(boot.v, boot.f) * boot.creases(boot.v)[:, None]
     q = layers["boots"]
     m = sh.thicken(x, boot.f, q["thick"] / 1000, 0.0012, inside=limb(side, "leg", x, 1)[0] < q["top"] + 0.12, source=boot.v)
@@ -1445,7 +1562,9 @@ def make(name: str, o: dict, keep: dict | None = None) -> dict:
     at = arm_place(side, x)
     trunk = f[(at[f] < 0.5).all(1)]
     b, g, _, _ = build.tidy(x, trunk, [])
-    lower = [build.tidy(ski.v, ski.f[(ski.v[ski.f][:, :, 1] > layers["skirt"]["top"] / 100 - 0.08).all(1) & (ski.side[ski.f] == k).all(1)], [])[:2] for k in (0, 1)]
+    # The skirt from its top down to some centimetres below the belt. Where the edge of the belt runs down, this place does too.
+    start = layers["skirt"]["top"] / 100 - 0.08 - (hoop.edges[0][:, 1].max() - hoop.lower(hoop.polar(ski.v)[0]))
+    lower = [build.tidy(ski.v, ski.f[(ski.v[:, 1] > start)[ski.f].all(1) & (ski.side[ski.f] == k).all(1)], [])[:2] for k in range(len(panels(layers["skirt"])))]
     both = (np.r_[shoe, shoe * [-1, 1, 1]], np.r_[boot.f, boot.f[:, ::-1] + len(boot.v)])
     lapels = []
     for m in pile.rows:
@@ -1454,6 +1573,14 @@ def make(name: str, o: dict, keep: dict | None = None) -> dict:
             lapels.append((q, r, 0.0004))
     s = once("the surface below the parts", (layers,), lambda: base(w, [(b, g, 0.0016), *[(*q, 0.0034) for q in lower], (*both, 0.0014), *lapels]))
     hard_ware(o, s, side, pile, hoop)
+    for q in pt.make(o, charts.every(s, side)):
+        if q.kind == "solid":
+            # A stiff thing with a form of its own, such as a pouch that hangs from the belt.
+            import solids
+
+            form = solids.make(q.p, q.sign)
+            form.pop("face_points")
+            pile.add(q.name, q.p["material"], form, q.p.get("bone", ""), True, q.p.get("on_top_of", ""))
     if o.get("gloves"):
         import gloves
 
@@ -1481,19 +1608,24 @@ def tunic_parts(w: Work, t: Tunic, top, p: dict, pile: Pile) -> None:
     n = core.normals(x, f)
     u, tt = t.trunk.place(plain)
     side = w.side
-    low = onto_body.skin(side).crotch + t.trunk.length * p["belt"] / 100
+    low = onto_body.skin(side).crotch + t.trunk.length * level(p["belt"], u) / 100
     at = arm_place(side, plain)
-    rim = sh.from_edge(x, f, 0.06)
+    see = p.get("inner", 45) / 1000
+    rim = sh.from_edge(x, f, see + 0.015)
     # The inner side is made only where one can look below the edge: at the neck and at the sleeves.
-    inner = (rim < 0.045) & ((plain[:, 1] > t.meet - 0.03) | (at > 0.8))
+    inner = (rim < see) & ((plain[:, 1] > t.meet - 0.03) | (at > 0.8))
     thick = p["thick"] / 1000
-    m = sh.thicken(x, f, thick, thick / 2.2, inside=inner, source=plain)
+    # A hem of double cloth stands higher than the rest: its width and its height in millimetres.
+    wide, high = np.array(p.get("double", (1, 0)), float) / 1000
+    m = sh.thicken(x, f, thick, thick / 2.2, inside=inner, source=plain, relief=high * (1 - STEP(wide - 0.0018, wide + 0.0018, rim)) if high else None)
     m["pair"] = m["sheet"].copy()
     pile.add("tunic", "robe", m)
+    if "lapel" not in p:
+        return
     # ---- the lapels
     upper = np.zeros(len(x), bool)
     upper[np.unique(f[region == 0])] = True
-    wide = np.interp(plain[:, 1], [low, low + 0.07], p["lapel"]) / 1000
+    wide = (p["lapel"][0] + np.clip((plain[:, 1] - low) / 0.07, 0, 1) * (p["lapel"][1] - p["lapel"][0])) / 1000
     front = (plain[:, 2] > -0.02) & (at < 0.3) & (np.abs(u) < 125)
     cloth = p["lapel_thick"] / 1000
     # They end a little inside the yokes that cover them.
@@ -1501,7 +1633,8 @@ def tunic_parts(w: Work, t: Tunic, top, p: dict, pile: Pile) -> None:
     for sign in (1, -1):
         c = w.ch["shoulder", sign]
         near = np.linalg.norm(plain * [sign, 1, 1] - joints(side)["upperarm_l"], axis=1) < 0.22
-        deep[near] = np.maximum(deep[near], outlines.distance(np.stack(c.place(plain[near]), 1), np.array(p["yoke"], float)) * c.length)
+        if "yoke" in p:
+            deep[near] = np.maximum(deep[near], outlines.distance(np.stack(c.place(plain[near]), 1), np.array(p["yoke"], float)) * c.length)
     # The lower lapel ends a little below the upper front, where nobody sees it.
     for name, own, dist in (("lapel_l", region > 0, np.where(d > 0.012, 1.0, t.band(plain, 1))), ("lapel_r", region == 0, t.band(plain, -1))):
         i = f[own & front[f].all(1)]
@@ -1550,7 +1683,7 @@ def hide(pile: Pile, o: dict) -> None:
     """Leaves out cloth deep below parts that cover it. The cover must be named in the outfit file with `covers`. The lapels always
     cover the tunic. They are narrow, so the tunic ends closer to their edges. A part that lifts off a joint, such as a shoulder pad, can
     name with `hide` how many millimetres of the cloth stay below its edge. `lapel_hide` of the tunic is the same number for the lapels."""
-    wide = {p["name"]: p["hide"] / 1000 for p in o["parts"] if "hide" in p}
+    wide = {p["name"]: p["hide"] / 1000 for p in [{"name": k, **q} for k, q in o["layers"].items()] + o["parts"] if "hide" in p}
     want = {p["name"]: p["covers"] for p in [{"name": k, **q} for k, q in o["layers"].items()] + o["parts"] if p.get("covers")}
     if any(m["name"].startswith("lapel_") for m in pile.rows):
         want["lapel"] = ["tunic"]

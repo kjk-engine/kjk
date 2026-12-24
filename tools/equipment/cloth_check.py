@@ -19,6 +19,7 @@ from common import BUILD, GENDER, HERE, REPO, read_json, say, write_json
 
 PROGRAM = REPO / "target/cloth/release/cloth-check.exe"
 FPS = 30, 60, 144
+JOBS = "2"             # clips at once. Several agents share this PC, so the check must not fill the processor.
 # What is measured, the largest value that passes, and how it is told to people.
 LIMITS = {"guide_stretch": (5.0, "% stretch"), "rest_s": (2.0, "s until the cloth rests"), "shake_mm": (0.1, "mm of shaking at rest"), "ms_median": (1.2, "ms for a picture")}
 
@@ -26,7 +27,7 @@ LIMITS = {"guide_stretch": (5.0, "% stretch"), "rest_s": (2.0, "s until the clot
 def measure(name: str, mod: Path, sliders: list, fps=FPS) -> list:
     with tempfile.TemporaryDirectory() as folder:
         path = Path(folder) / "numbers.json"
-        r = subprocess.run([str(PROGRAM), "--mod", str(mod), "--body", GENDER[name[-1]], "--outfit", f"kotor_{name}", "--clips", str(HERE / "clips.json"), "--fps", ",".join(map(str, fps)),
+        r = subprocess.run([str(PROGRAM), "--mod", str(mod), "--body", GENDER[name[-1]], "--outfit", f"kotor_{name}", "--clips", str(HERE / "clips.json"), "--fps", ",".join(map(str, fps)), "--jobs", JOBS,
                             *(a for s in sliders for a in ("--slider", s)), "--json", str(path)], capture_output=True, text=True, encoding="utf-8")
         if r.returncode:
             raise SystemExit(f"{name}: {(r.stdout + r.stderr)[-600:]}")

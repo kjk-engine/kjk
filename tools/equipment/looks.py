@@ -33,6 +33,7 @@ from common import EQ, core, say
 SAME = 0.6               # Two textures show the same thing at a place when their brightness goes together at least this well.
 FEW = 120                # A part with fewer dots than this takes the colour of its material.
 MATCH = 0.55             # A place of the first texture shows a material when its colour is this close to the written one (`apart`).
+PLACES = 80              # So many places of the original are enough to tell the colour of a part.
 NEAR = 0.35              # The average colours of the man's and the woman's part count as the same up to this logarithm of their ratio.
 
 
@@ -65,7 +66,7 @@ class Original:
         self.far = np.linalg.norm(at - c.pos.cpu().numpy(), axis=1)
         self.uv = (g.uv[g.fuv[tri]] * w[..., None]).sum(1)
         # A plate must not take the colour of the cloth on the other side of it, and what lies below something else was never painted.
-        self.good = (c.near.cpu().numpy() > 0.5) & (self.far < 0.03) & ((core.normals(x, g.f)[g.f[tri]].mean(1) * c.nor.cpu().numpy()).sum(1) > 0.3)
+        self.good = (c.uncovered().cpu().numpy() > 0.5) & (self.far < 0.03) & ((core.normals(x, g.f)[g.f[tri]].mean(1) * c.nor.cpu().numpy()).sum(1) > 0.3)
 
     def read(self, game: str, texture: str, uv: np.ndarray | None = None) -> np.ndarray:
         """The colour at each dot, in linear light."""
@@ -125,9 +126,14 @@ def sources(c: Canvas, to: Original, i: np.ndarray, written: np.ndarray, old: np
     if len(here) >= max(FEW, 0.12 * len(good)):
         return here, False
     pos = c.pos.cpu().numpy()[i[:: max(1, len(i) // 3000)]]
-    close = np.nonzero(core.B.cKDTree(pos).query(to.all_pos, distance_upper_bound=0.12)[0] < 0.12)[0]
+    far = core.B.cKDTree(pos).query(to.all_pos, distance_upper_bound=0.12)[0]
+    close = np.nonzero(far < 0.12)[0]
     close = close[apart(old_all[close], written) < MATCH]
-    return (close, True) if len(close) >= 60 else (good, False)
+    # The nearest places first. A belt that lies 2 cm off its original would else take the colour of a stripe that looks alike in one look.
+    for most in 0.02, 0.035, 0.05, 0.08, 0.12:
+        if (far[close] < most).sum() >= PLACES:
+            return close[far[close] < most], True
+    return good, False
 
 
 def places(c: Canvas, d: dict) -> np.ndarray:
@@ -151,6 +157,12 @@ def of_the_man(name: str) -> dict:
     return {x["name"]: x for x in json.loads(path.read_text(encoding="utf-8"))} if name.endswith("_f") and path.is_file() else {}
 
 
+def of_side(texture: str, side: str) -> bool:
+    """Whether a texture belongs to the man (m) or to the woman (f). The second letter says it, such as in pmbh01. In the names of
+    common people, such as n_commf01, it is the seventh letter."""
+    return texture[6 if texture.startswith("n_comm") else 1] == side
+
+
 def make(name: str) -> list:
     path, man = file_of(name), of_the_man(name)
     path.unlink(missing_ok=True)           # the old file may belong to other details, and then nobody can read the outfit
@@ -169,7 +181,7 @@ def make(name: str) -> list:
         if [game, number] in first["items"]:
             continue
         alike = 0
-        texture = next((t.split(":")[1] for t in r["textures"] if t.startswith(game + ":") and t.split(":")[1][1] == o["side"]), None)
+        texture = next((t.split(":")[1] for t in r["textures"] if t.startswith(game + ":") and of_side(t.split(":")[1], o["side"])), None)
         if texture is None:
             say(f"  {r['row']} has no texture for this body")
             continue

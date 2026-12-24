@@ -208,6 +208,17 @@ def dense_line(q, step: float = 0.0004):
     return np.stack([np.interp(s, long, q[:, k]) for k in range(3)], 1)
 
 
+def along(v, f, start, most: float):
+    """How far each point lies from the points `start` along the sides of the triangles, at most `most` metres."""
+    import scipy.sparse as sp
+    import scipy.sparse.csgraph as cg
+
+    e = np.unique(np.sort(np.concatenate([f[:, [0, 1]], f[:, [1, 2]], f[:, [2, 0]]]), 1), axis=0)
+    long = np.linalg.norm(v[e[:, 0]] - v[e[:, 1]], axis=1)
+    g = sp.coo_matrix((np.r_[long, long], (np.r_[e[:, 0], e[:, 1]], np.r_[e[:, 1], e[:, 0]])), (len(v), len(v))).tocsr()
+    return np.minimum(cg.dijkstra(g, indices=start, min_only=True, limit=most), most)
+
+
 def from_edge(v, f, most: float = 0.03):
     """How far each point lies from the open edge of its own sheet, along the surface."""
     import scipy.sparse as sp
