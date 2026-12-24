@@ -12,6 +12,15 @@ The panel lines, stripes and signs of a look are not written down at all. A pain
 colour of a plate then comes from the painting. The details of the first look stay only where the original texture shows the same thing at
 this place, as on a belt that is the same in all looks. `outfit_file.py` puts all of this together.
 
+The first look can have four more fields for this tool:
+- `"colour_of": {"pocket/tab": "pocket/pocket"}` gives the material `tab` on the pocket the colour of the pocket in all other looks. It is for
+  small things whose colour cannot be read, such as a tab, the slot of a buckle or a strap beside a bright plate.
+- `"by_hand": {"k1_06": {"thigh_strap/yellow": [0.25, 0.19, 0.14]}}` writes down a colour of one look that this tool reads wrongly, because
+  another part lies over this place in the original.
+- `"always": ["placket", "ribs"]` names parts whose details stay in all looks, such as a zip or the ribs of a sleeve. They are part of the form.
+- `"others": {"quilt": {"like": "plate", "weave": null}}` changes a material in all other looks, and `null` takes a field away. Plates take their
+  whole colour from the painting, and cloth and leather only take lines and signs from it.
+
 The games paint a look almost alike on the man and on the woman, but stripes can move the middle colour of a plate. A painting of the man's
 plates also has to fit on the woman's plates (`overpaint.py`). So the woman takes the man's colour for a part wherever the average colours of
 the two original textures are nearly the same. Run this tool for the man first.
@@ -194,6 +203,9 @@ def make(name: str) -> list:
     found: dict = {}
     details = first.get("details", [])
     at = [places(c, d) for d in details]
+    # The first look can say that a material is another one in the other looks, such as quilts on the chest that are painted plates there.
+    others = {k: {**m, **({"stained": 0} if m.get("stained") else {}), **first.get("others", {}).get(k, {})} for k, m in first["materials"].items()}
+    others = {k: {a: b for a, b in m.items() if b is not None} for k, m in others.items()}
     out = []
     for r in rows(o):
         game, number = r["places"][0]
@@ -215,17 +227,17 @@ def make(name: str) -> list:
             if len(i) < 60:
                 continue
             was, now = (old_all[i], new_all[i]) if everywhere else (old[i], new[i])
-            cloth = not hard(first["materials"], kind)
+            cloth, soft = (not hard(m, kind) for m in (first["materials"], others))
             light = np.clip(lin(p["colour"]).mean() / max(middle(was, cloth).mean(), 0.004), p.get("least_light", 0.8), 1.6)
             colours[key] = written_as(middle(now, cloth) * light)
             average[key] = [round(float(x), 4) for x in now.mean(0)]
             if key in his.get("average", {}) and key in his["colours"]:
                 other = np.log((np.array(average[key]) + 0.004) / (np.array(his["average"][key]) + 0.004))
                 most = np.abs(other).max()
-                if cloth and most < NEAR / 2:
+                if soft and most < NEAR / 2:
                     colours[key] = his["colours"][key]
                     alike += 1
-                elif not cloth:
+                elif not soft:
                     # The plates of the woman get the painting of the man's look, and a painting only fits the colour that it was painted
                     # on. So her plate has his colour, changed by the difference of the two textures. A small difference counts nothing.
                     much = np.clip((most - NEAR) / 0.5, 0, 1)
@@ -245,15 +257,22 @@ def make(name: str) -> list:
                 # A small strap on a pocket is too narrow to read its colour. It changes as much as the original does around this place.
                 turn = (middle(new[i], True) + 0.004) / (middle(old[i], True) + 0.004)
                 colours[key] = written_as(lin(p["colour"]) * turn.clip(0.2, 5))
+        # Another part can cover a strap in the original, and then its colour cannot be read either. Somebody has written it down for this look.
+        colours.update({k: x for k, x in first.get("by_hand", {}).get(f"{game}_{number:02}", {}).items() if k in colours})
+        for key, other in first.get("colour_of", {}).items():
+            # A tab or the slot of a buckle is too narrow to read its colour. The first look can name a part whose colour it has in all other looks.
+            if other in colours:
+                colours[key], average[key] = colours[other], average[other]
         keep = []
         for k, (d, i) in enumerate(zip(details, at)):
             i = i[to.good[i]]
             if d["do"] == "lamp" and len(i) and apart(np.median(new[i], 0), np.median(old[i], 0)) > MATCH:
                 continue          # this look has no lamp there
             a, b = old[i].mean(1) ** 0.45, new[i].mean(1) ** 0.45
-            if d["in"] == "suit" or (len(i) > 30 and a.std() > 0.01 and b.std() > 0.01 and np.corrcoef(a, b)[0, 1] > SAME):
+            if d["in"] == "suit" or shared(d["in"]) in first.get("always", ()) or (len(i) > 30 and a.std() > 0.01 and b.std() > 0.01 and np.corrcoef(a, b)[0, 1] > SAME):
                 keep.append(k)
-        out.append({"name": f"{game}_{number:02}", "label": f"Look {number}", "items": r["places"], "game": game, "texture": texture, "of": first["name"], "details": len(details), "keep": keep, "colours": colours, "average": average})
+        out.append({"name": f"{game}_{number:02}", "label": f"Look {number}", "items": r["places"], "game": game, "texture": texture, "of": first["name"], "details": len(details), "keep": keep, "colours": colours, "average": average,
+                    **({"materials": others} if "others" in first else {})})
         say(f"  {r['row']}: {len(colours)} colours, {alike} of them are those of the man, {len(keep)} of {len(details)} details stay")
     path.parent.mkdir(exist_ok=True)
     new = path.with_suffix(".new")
