@@ -272,7 +272,7 @@ proposed and approved on the same days, count the memory that the conversion of 
 pictures reserves. The tests that open the game or its data need
 `--features rig`, and CI does not run those.
 The 116 tests of kjk Studio in the mod manager were proposed on 2026-12-23 and
-await approval. 114 of them are in the 13 files `mod_manager_m6_*.rs` in
+approved on 2026-12-24. 114 of them are in the 13 files `mod_manager_m6_*.rs` in
 `crates/approved_tests/tests/suite`, and each file says at its top what its
 tests check. `mod_manager_m6_agent`, `mod_manager_m6_pipe` and
 `mod_manager_m6_rules` have an AI that works in kjk Studio, and what it may do
