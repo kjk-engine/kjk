@@ -40,11 +40,12 @@ On a first start, the graphics driver compiles every variant that the area needs
 
 Apple's shader compiler crashes on some variants of this shader when enough of its code comes together. kjk then quits with `XPC_ERROR_CONNECTION_INTERRUPTED`. This was seen on macOS 26.6 with an M4 Max, in views that trace no rays. No single line is at fault.
 
-kjk therefore keeps three large functions apart in those variants: `near_casters`, `combat_lights_fused` and `room_shadow`. The compiler then does not copy them into their callers. The picture stays the same. What it costs per frame has not been measured.
+kjk therefore keeps four large functions apart in those variants: `near_casters`, `combat_lights_fused`, `room_shadow` and `ground_surface_at`. The compiler then does not copy them into their callers. The picture stays the same. What it costs per frame has not been measured.
 
 - The names are in `main_shader::KEPT_APART`. kjk's copy of `wgpu-hal` puts the mark into the Metal text (third_party/README.md).
-- The hub's build script stops the build when no module declares a named function. While kjk runs, the log has an error when none of the first 30 main shaders without rays holds one, for example after a live edit renamed it. So a function that is renamed must be renamed in `KEPT_APART` too.
-- The marks are enough for the saved shaders of the crash with the fitted lights below. They are not enough for see-through ground with 4x MSAA.
+- The hub's build script stops the build when no module declares a named function. While kjk runs, the log has an error when none of the first 30 main shaders without rays holds one, for example after a live edit renamed it. `ground_surface_at` is left out of that check (`main_shader::KEPT_APART_IN_SOME`), because most areas have no ground. So a function that is renamed must be renamed in `KEPT_APART` too.
+- The marks work as a set. With the first three alone, the compiler crashed on see-through ground with 2x and 4x MSAA, because of the mark on `combat_lights_fused`. The mark on `ground_surface_at` stops that. So do not add or remove a mark without compiling the ground, the built walls and the lit surfaces again, with MSAA and without.
+- Whoever writes the ground's shader puts new work on the ground's surface into `ground_surface_at` or into a function that it calls, not into `ground_surface` or `shade`. It then stays apart from the rest of the shader.
 
 ## Under D3D12
 
