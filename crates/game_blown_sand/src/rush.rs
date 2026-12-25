@@ -1,10 +1,10 @@
 //! The low rush of torn sand that a strong gust drives over the ground around
 //! the camera (`sand_rush.wesl`). A rough trial.
 //!
-//! It is one draw of small quads that follows the camera. The shader reads the
-//! ground's height from a map (`Land`) that is made while the area loads, and
-//! the gust from `kjk::gusts`. Without a gust near the camera nothing is
-//! drawn.
+//! It is one quad over the picture and one draw of small grains that follow the
+//! camera (`grains.rs`). The shader reads the ground's height from a map
+//! (`Land`) that is made while the area loads, and the gust from `kjk::gusts`.
+//! Without a gust near the camera nothing is drawn.
 
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::visibility::NoFrustumCulling;
@@ -23,13 +23,16 @@ use kjk_game::sand_gust::SandGust;
 use kjk_game::sand_rise::SandRise;
 use kjk_game::scene::{PrimaryScene, SceneSpawn, game_to_bevy};
 use kjk_game::sky_now::{Reader, SkyNow, SkySet};
+use kjk_game::temporal::Temporal;
 
 use crate::SHADERS;
 use crate::crests::{Crests, quads};
 use crate::edges::Tops;
+use crate::grains::GrainsNow;
 
 const WARMUP_KIND: &str = "sand_rush";
-const QUADS: u32 = 16000;
+/// The single grains. The quad before them is the stream.
+pub(crate) const GRAINS: u32 = 240000;
 /// Half the side of the ground that is covered, in metres, and how far its
 /// middle lies ahead of the camera.
 const HALF_SIDE_M: f32 = 23.0;
@@ -170,7 +173,7 @@ impl Land {
 
 /// `Rush` in `sand_rush.wesl`.
 #[derive(Clone, Copy, Debug, Default, ShaderType)]
-struct RushParams {
+pub(crate) struct RushParams {
     strong: [Vec4; 2],
     land: Vec4,
     colour: Vec4,
@@ -261,8 +264,11 @@ fn stand_in(_words: &[&str], entity: Entity, world: &mut World) {
     world.entity_mut(entity).insert(MeshMaterial3d(material));
 }
 
+/// Whether it draws the stream alone, without its grains.
 #[derive(Component)]
-struct SandRush;
+struct SandRush {
+    alone: bool,
+}
 
 pub(crate) struct SandRushPlugin;
 
@@ -280,6 +286,7 @@ impl Plugin for SandRushPlugin {
                     blow.after(spawn).after(SkySet),
                 ),
             );
+        crate::grains::add(app);
     }
 }
 
@@ -311,25 +318,27 @@ fn spawn(
     let material = materials.add(RushMaterial {
         params: RushParams {
             land: Vec4::new(land.low.x, land.low.y, Land::PER_M, gust.veil),
-            colour: (crests.colour * Vec3::new(1.28, 1.60, 2.6)).extend(QUADS as f32),
+            colour: (crests.colour * Vec3::new(1.28, 1.60, 2.6)).extend(GRAINS as f32),
             ..default()
         },
         land: images.add(land.image()),
         ripples: kjk_game::sand_relief::SAND_RIPPLES,
     });
-    commands.spawn((
-        SandRush,
-        kjk_game::scene::SceneEntity,
-        game_render::warmup::WarmupMesh(&[WARMUP_KIND]),
-        Mesh3d(meshes.add(quads(QUADS))),
-        MeshMaterial3d(material),
-        Transform::default(),
-        NoFrustumCulling,
-        Visibility::Hidden,
-        NotShadowCaster,
-        NotShadowReceiver,
-        Name::new("sand rush"),
-    ));
+    for (alone, count) in [(true, 1), (false, GRAINS + 1)] {
+        commands.spawn((
+            SandRush { alone },
+            kjk_game::scene::SceneEntity,
+            game_render::warmup::WarmupMesh(&[WARMUP_KIND]),
+            Mesh3d(meshes.add(quads(count))),
+            MeshMaterial3d(material.clone()),
+            Transform::default(),
+            NoFrustumCulling,
+            Visibility::Hidden,
+            NotShadowCaster,
+            NotShadowReceiver,
+            Name::new("sand rush"),
+        ));
+    }
 }
 
 /// Hands the clock, the gust, the suns and the camera's place now to the
@@ -341,18 +350,29 @@ fn blow(
     lighting: Option<Res<LightingMode>>,
     cameras: Query<&Msaa, SceneCamera>,
     eyes: Query<&GlobalTransform, SceneCamera>,
-    mut rushes: Query<(&MeshMaterial3d<RushMaterial>, &mut Visibility), With<SandRush>>,
+    mut rushes: Query<(&SandRush, &MeshMaterial3d<RushMaterial>, &mut Visibility)>,
     mut materials: ResMut<Assets<RushMaterial>>,
+    (temporal, mut grains): (Res<Temporal>, ResMut<GrainsNow>),
 ) {
+    *grains = GrainsNow {
+        wanted: !rushes.is_empty(),
+        rush: None,
+    };
     let (Some(scene), Some(eye)) = (primary.get(), eyes.iter().next()) else {
         return;
     };
+    // A temporal choice would swallow the grains, so they are drawn after it.
+    let after = temporal.used.temporal();
     let gust = kjk_game::sand_gust::at(time.elapsed_secs_wrapped());
     let ahead = (*eye.forward() * Vec3::new(1.0, 0.0, 1.0)).normalize_or_zero();
     let focus = eye.translation() + ahead * AHEAD_M;
     let to_game = game_to_bevy().inverse();
     let middle = (to_game * focus).truncate();
-    for (material, mut visibility) in &mut rushes {
+    for (rush, material, mut visibility) in &mut rushes {
+        if rush.alone != after {
+            visibility.set_if_neq(Visibility::Hidden);
+            continue;
+        }
         let blows = gust.is_some_and(|(gust, seconds)| {
             let across = gust.wind.perp() * HALF_SIDE_M;
             let along = gust.wind * HALF_SIDE_M;
@@ -384,5 +404,8 @@ fn blow(
         params.soft = soft.extend(if linear { 1.0 } else { 0.0 });
         params.focus = focus.extend(HALF_SIDE_M);
         params.stands = kjk_game::sand_gust::standing((to_game * eye.translation()).truncate());
+        if after {
+            grains.rush = Some((material.params, material.land.clone()));
+        }
     }
 }

@@ -4079,6 +4079,7 @@ name = "game_blown_sand"
 version = "0.0.0"
 dependencies = [
  "bevy",
+ "bevy_post_process",
  "console",
  "distance",
  "game",

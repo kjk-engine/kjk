@@ -36,6 +36,7 @@ use kjk_game::viewer::LoadedScene;
 
 mod crests;
 mod edges;
+mod grains;
 mod rush;
 
 use edges::{Place, Wanted};

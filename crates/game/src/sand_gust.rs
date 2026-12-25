@@ -214,7 +214,7 @@ impl SandGust {
         let ends = (1.0 - far * (1.0 - clear)) * (1.0 - rise);
         // Their plume stays low, where it is thick and golden. Thin sand before
         // the sky looks white.
-        grown * (0.55 + 0.45 * self.surge(at, seconds)) * ends * (1.0 - 0.62 * clear * far)
+        grown * (0.55 + 0.45 * self.surge(at, seconds)) * ends * (1.0 - 0.42 * clear * far)
     }
 
     /// `strength` averaged over the time from one gust to the next.
