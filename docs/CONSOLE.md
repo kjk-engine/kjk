@@ -263,6 +263,18 @@ Capture every frame for TIME (real time) as raw RGB to NAME.rgb. With FPS (like 
 
 Available: --cmds scripts only. Example: `film 80s pad 30fps`
 
+### `roll NAME FPS`
+
+Record every rendered frame to NAME.rgb while the next script commands run. Game time moves 1/FPS of a second for each frame (16fps to 120fps). End it with "cut". Only one roll can run at a time, with no "film" inside it.
+
+Available: --cmds scripts only. Example: `roll hud 60fps`
+
+### `cut`
+
+End the roll. Game time follows real time again. The command finishes when all frames and NAME.txt are written.
+
+Available: --cmds scripts only. Example: `cut`
+
 ### `path FILE`
 
 Move the camera along the keys of FILE on the film clock, which starts at 0, or let it go with "path off".
