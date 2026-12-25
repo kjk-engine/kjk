@@ -502,7 +502,12 @@ struct WallLayer {
 // tangent frame from derivatives because wall tangents hold ground contact.
 // V increases down the picture and the normal map's green points up.
 fn wall_atlas(uv: vec2<f32>, ux: vec2<f32>, uy: vec2<f32>, dx: vec3<f32>, dy: vec3<f32>, face: vec3<f32>) -> WallLayer {
-    let tex = wall_hex(uv, ux, uy, 1, 1.0, -1.0, 0.0);
+    // The whole part of u chooses the page (`macro_pages`). Page 0 is layer 1.
+    let page = i32(floor(uv.x));
+    let first = i32(wall.params.look.y);
+    let last = i32(textureNumLayers(wall_surfaces)) - 1;
+    let layer = select(1, min(first + page - 1, last), first > 0 && page > 0);
+    let tex = wall_hex(uv, ux, uy, layer, 1.0, -1.0, 0.0);
     let direction = sign(ux.x * uy.y - ux.y * uy.x);
     let u = (dx * uy.y - dy * ux.y) * direction;
     let v = (dy * ux.x - dx * uy.x) * direction;

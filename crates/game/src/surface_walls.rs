@@ -60,6 +60,10 @@
 //! # Use the first mesh UVs for a baked macro atlas. This ignores macro_tile_m.
 //! # A surface/<area>.materials.toml file overrides materials.toml in that mod.
 //! macro_uv = false
+//! # More large pictures, each a pair of colour and data like the two above.
+//! # With `macro_uv`, a mesh whose first UV set lies in u 1 to 2 uses the
+//! # first of these, in u 2 to 3 the second, and so on.
+//! macro_pages = [["rock/arch.png", "rock/arch_pbr.png"]]
 //! # How dark the stains are where rain has run down the steep faces for
 //! # years, from 0 to 1 (default 0.6). The rock is wetted by the area's
 //! # weather and its look file's `damp`, not by this file.
@@ -180,6 +184,8 @@ struct RockToml {
     macro_colour: f32,
     #[serde(default)]
     macro_uv: bool,
+    #[serde(default)]
+    macro_pages: Vec<[String; 2]>,
     #[serde(default = "default_macro_relief")]
     macro_relief: f32,
     #[serde(default = "default_turn")]
@@ -322,6 +328,9 @@ pub struct Rock {
     pub macro_colour: f32,
     /// Sample the large picture on the mesh UVs instead of projecting it.
     pub macro_uv: bool,
+    /// More large pictures and their pbr pictures, chosen by the whole part
+    /// of the mesh UV's u.
+    pub macro_pages: Vec<[PathBuf; 2]>,
     pub macro_relief: f32,
     /// How dark the stains are where rain has run down, and how much
     /// lichen crusts the drier rock, from 0 to 1.
@@ -444,6 +453,9 @@ impl Materials {
                     macro_pbr: r.macro_pbr.as_deref().map(|p| folder.join(p)),
                     macro_tile_m: r.macro_tile_m.clamp(1.0, 200.0),
                     macro_uv: r.macro_uv,
+                    macro_pages: (r.macro_pages.iter())
+                        .map(|pair| pair.each_ref().map(|p| folder.join(p)))
+                        .collect(),
                     macro_colour: r.macro_colour.clamp(0.0, 1.0),
                     macro_relief: r.macro_relief.clamp(0.0, 4.0),
                     streaks: r.streaks.clamp(0.0, 1.0),
@@ -493,6 +505,8 @@ pub struct AreaWalls {
     pub moss_layer: Option<u32>,
     /// Which surface the soil is, when the rock has it.
     pub soil_layer: Option<u32>,
+    /// The array layer of the first of the rock's `macro_pages`.
+    pub pages_layer: Option<u32>,
     /// Shared, so new shapes or numbers (`redo`) keep the pictures.
     pub surfaces: Arc<Surfaces>,
     /// The pictures' files as they were read (`picture_stamps`).
@@ -527,6 +541,7 @@ pub fn picture_stamps(rock: &Rock) -> Vec<PictureStamp> {
     [&rock.picture, &rock.pbr]
         .into_iter()
         .chain(optional.into_iter().flatten())
+        .chain(rock.macro_pages.iter().flatten())
         .map(|path| {
             let meta = std::fs::metadata(path).ok();
             let stamp = meta.and_then(|meta| Some((meta.len(), meta.modified().ok()?)));
@@ -635,6 +650,12 @@ impl AreaWalls {
                 *layer = Some(paths.len() as u32 / 2);
             }
         }
+        // The further macro pages come last, one layer each.
+        let pages_layer = (layers_of[0].is_some() && !rock.macro_pages.is_empty()).then(|| {
+            let first = paths.len() as u32 / 2 + 1;
+            paths.extend(rock.macro_pages.iter().flatten());
+            first
+        });
         let [macro_layer, moss_layer, soil_layer] = layers_of;
         let read_and_fit = |path: &PathBuf| read(path).map(fit);
         let others: Vec<Result<image::RgbaImage, String>> = std::thread::scope(|scope| {
@@ -666,6 +687,7 @@ impl AreaWalls {
             has_macro: macro_layer.is_some(),
             moss_layer,
             soil_layer,
+            pages_layer,
             surfaces: Arc::new(Surfaces {
                 size,
                 mips,
@@ -704,6 +726,7 @@ impl AreaWalls {
             ..GroundParams::default()
         };
         params.look.x = if self.rock.macro_uv { 1.0 } else { 0.0 };
+        params.look.y = self.pages_layer.unwrap_or(0) as f32;
         params.tiles[0] = 1.0 / self.rock.tile_m;
         params.tiles[1] = 1.0 / self.rock.macro_tile_m;
         params.tiles[2] = 1.0 / self.rock.moss_tile_m;
