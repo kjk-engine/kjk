@@ -18,6 +18,13 @@
  "looks": [
   {"name": "k1_01", "label": "Brown", "items": [["k1", 1], ["tsl", 1]], "texture": "pmbc01",
    "lights": {"k1_07": {"in": ["chest_flap", "vest", "back_pad", "pouch", "pouch_flap", "chest_strap"], "glow": [0.2, 0.7, 1.0]}},
+   "by_hand": {"k1_02": {"leg_stripe/yellow_stripe": [0.586, 0.561, 0.4]},
+    "k1_03": {"leg_stripe/yellow_stripe": [0.448, 0.477, 0.415]},
+    "k1_04": {"suit/suit": [0.215, 0.1, 0.02], "suit/upper_suit": [0.2, 0.09, 0.02]},
+    "k1_05": {"leg_stripe/yellow_stripe": [0.45, 0.458, 0.43]},
+    "k1_06": {"suit/suit": [0.195, 0.14, 0.02], "suit/upper_suit": [0.23, 0.17, 0.02]},
+    "k1_07": {"leg_stripe/yellow_stripe": [0.374, 0.38, 0.369]},
+    "tsl_09": {"suit/suit": [0.06, 0.045, 0.02], "suit/upper_suit": [0.02, 0.097, 0.147]}},
    "materials": {
     "vest": {"like": "leather", "colour": [0.47, 0.28, 0.12], "rough": 0.5, "stains": 0.7},
     "suede": {"like": "leather", "colour": [0.6, 0.45, 0.28], "rough": 0.72, "stains": 0.6},

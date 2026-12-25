@@ -1,4 +1,4 @@
-{"gloves": {"start": 0.8, "material": "glove"}, "wrist": 97, "sleeve": 85, "patch_folds": true, "suit_folds": {"seconds": 0.4, "loose": 1.4},
+{"gloves": {"start": 0.8, "material": "glove"}, "wrist": 97, "sleeve": 85, "patch_folds": true, "suit_folds": {"seconds": 0.4, "loose": 1.4, "tilt": 14},
  "parts": [
   {"name": "upper_suit", "on": "trunk", "kind": "zone", "material": "upper_suit", "corner": 0, "outline": [[-10, 34.9], [20, 35.2], [40, 36], [65, 37.2], [85, 39.2], [105, 40.5], [130, 40.8], [150, 40.3], [190, 39.8], [190, 190], [-10, 190]]},
   {"name": "upper_suit_arm", "on": "upperarm", "kind": "zone", "material": "upper_suit", "corner": 0, "outline": [[-270, -90], [270, -90], [270, 130], [-270, 130]]},

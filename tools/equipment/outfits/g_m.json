@@ -1,4 +1,4 @@
-{"name": "g", "label": "Combat suit", "game": "k1", "model": "pmbgm", "side": "m", "middle": 9500, "texture": "pmbg01", "mirror": "right", "wrist": 97, "sleeve": 85, "neck": [[0, 109], [30, 110], [60, 112.5], [90, 115.5], [130, 118], [180, 118.5]], "gloves": {"start": 0.8, "material": "glove"},
+{"name": "g", "label": "Combat suit", "game": "k1", "model": "pmbgm", "side": "m", "middle": 9500, "texture": "pmbg01", "mirror": "right", "suit_folds": {"tilt": 14}, "wrist": 97, "sleeve": 85, "neck": [[0, 109], [30, 110], [60, 112.5], [90, 115.5], [130, 118], [180, 118.5]], "gloves": {"start": 0.8, "material": "glove"},
  "parts": [
   {"name": "sleeve_end", "on": "forearm", "kind": "zone", "material": "suit", "snug": 3, "line": [[-200, 88], [200, 88]], "width": 90},
   {"name": "elbow_upper", "on": "upperarm", "kind": "zone", "material": "suit", "snug": 9, "outline": [[-200, 92], [200, 92], [200, 112], [-200, 112]]},
