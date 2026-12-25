@@ -1464,7 +1464,7 @@ fn leg_axis(dress: &Dress, limb: u8) -> Vec<Vec<usize>> {
         .map(chain)
         .max_by_key(Vec::len)
         .map(|chain| chain.into_iter().rev().map(|k| vec![k]).collect())
-        .unwrap_or_default()
+        .unwrap_or_else(Vec::new)
 }
 
 /// The next point of a search along the edges, the nearest first.

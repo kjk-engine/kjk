@@ -99,7 +99,7 @@ pub fn play(cast: &Cast, path: &Path, until: f64, weapons: &[String]) -> Result<
             .fold(0.0, f32::max);
         if step.dt.is_none() || dt > 0.0 {
             let ahead = root.rotation * Vec3::Y;
-            let [up, above, folded] = drape.raised().unwrap_or_default();
+            let [up, above, folded] = drape.raised().unwrap_or([0.0; 3]);
             println!(
                 "{:8.1} {dt:7.4} {:4.0} {:6} {:>6} {:10.3} {fastest:12.2} {:10.1} {:8.0} {:9.0} {:6.0}",
                 step.ms,

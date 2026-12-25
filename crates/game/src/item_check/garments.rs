@@ -47,7 +47,7 @@ const BARE: f32 = 0.01;
 fn person(shop: &Shop, side: usize, look: &CreatureLook) -> Person {
     Person {
         game: shop.game.into(),
-        body: look.plain_body.clone().unwrap_or_default(),
+        body: look.plain_body.clone().unwrap_or_else(String::new),
         gender: PEOPLE[side].1.into(),
         head: None,
         character: None,
@@ -373,7 +373,7 @@ pub(super) fn check(
         let shape = (one.outfit.as_ref())
             .and_then(|(name, ..)| shapes.get(name.as_str()))
             .cloned()
-            .unwrap_or_default();
+            .unwrap_or_else(Shape::default);
         for fault in one.found.wrong.iter().chain(&shape.wrong) {
             whole.wrong(format!("{who}: {fault}"));
         }

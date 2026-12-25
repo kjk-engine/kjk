@@ -152,7 +152,7 @@ impl Follow {
         // away does not.
         let near = (clothes.points.iter().enumerate())
             .filter(|(_, (at, _))| {
-                let [left, right, _] = under.at(at.z.max(under.low)).unwrap_or_default();
+                let [left, right, _] = under.at(at.z.max(under.low)).unwrap_or([0.0; 3]);
                 let beside = at.dot(clothes.across);
                 beside > left - 2.0 * BESIDE && beside < right + 2.0 * BESIDE
             })

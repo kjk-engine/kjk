@@ -397,7 +397,7 @@ impl Creator {
                 let all = base.filter(|_| body).and_then(|base| base.meshes.get(at));
                 for triangle in all
                     .map(|all| hidden_of(&all.indices, &drawn.indices))
-                    .unwrap_or_default()
+                    .unwrap_or_else(Vec::new)
                 {
                     add(triangle, true);
                 }
@@ -416,7 +416,9 @@ impl Creator {
                     "{} through {}: {}",
                     name(lower),
                     name(upper),
-                    fault.unwrap_or_default().text(found.cloth, &bones)
+                    fault
+                        .unwrap_or_else(Fault::default)
+                        .text(found.cloth, &bones)
                 ));
             }
         }

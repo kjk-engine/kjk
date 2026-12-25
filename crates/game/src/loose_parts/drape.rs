@@ -98,7 +98,7 @@ impl Draping {
                 let Some(swapped) = swapped else {
                     continue;
                 };
-                let world_pos = draped.was.get(sheet).cloned().unwrap_or_default();
+                let world_pos = draped.was.get(sheet).cloned().unwrap_or_else(Vec::new);
                 for (entity, own, _) in &swapped.entities {
                     out.push((*entity, own.clone(), swapped.first, world_pos.clone()));
                 }

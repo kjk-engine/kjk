@@ -276,7 +276,7 @@ fn picture(shop: &Shop, found: &mut Found, name: &str) -> Result<Option<Picture>
     file.take(left).read_to_end(&mut end).map_err(failed)?;
     for line in String::from_utf8_lossy(&end).lines() {
         let mut words = line.split_whitespace();
-        let key = words.next().unwrap_or_default().to_ascii_lowercase();
+        let key = words.next().unwrap_or("").to_ascii_lowercase();
         let names_picture = matches!(
             key.as_str(),
             "envmaptexture" | "bumpmaptexture" | "bumpyshinytexture"
@@ -515,7 +515,8 @@ pub fn run(
     let mut table = String::new();
     let mut all = Map::new();
     for row in &rows {
-        let mut games = (old["rows"][&row.row]["games"].as_object().cloned()).unwrap_or_default();
+        let mut games =
+            (old["rows"][&row.row]["games"].as_object().cloned()).unwrap_or_else(Map::new);
         if let Some(found) = results.get(&row.row) {
             games.insert(game.to_string(), found.json());
             *counts.entry(found.result()).or_default() += 1;
@@ -532,13 +533,16 @@ pub fn run(
             json!({"result": result, "wrong": wrong, "games": games}),
         );
     }
-    let mut who = old["characters"].as_object().cloned().unwrap_or_default();
+    let mut who = old["characters"]
+        .as_object()
+        .cloned()
+        .unwrap_or_else(Map::new);
     for (name, found) in &characters {
         let mut games = who
             .get(*name)
             .and_then(Value::as_object)
             .cloned()
-            .unwrap_or_default();
+            .unwrap_or_else(Map::new);
         games.insert(game.to_string(), found.json());
         who.insert((*name).to_string(), games.into());
         table.push_str(&format!("{name}: {}\n", found.result()));
@@ -571,7 +575,10 @@ fn write(path: &Path, file: &Value) -> Result<(), String> {
     let failed = |why: std::io::Error| format!("{}: {why}", path.display());
     let mut text = serde_json::to_string_pretty(file).map_err(|why| why.to_string())?;
     text.push('\n');
-    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    let mut name = path
+        .file_name()
+        .unwrap_or(std::ffi::OsStr::new(""))
+        .to_os_string();
     name.push(format!(".{}", std::process::id()));
     let beside: PathBuf = path.with_file_name(name);
     std::fs::write(&beside, text).map_err(failed)?;

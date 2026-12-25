@@ -518,7 +518,11 @@ impl Creator {
             return;
         };
         self.gender = gender;
-        let asked = self.person().outfit.clone().unwrap_or_default();
+        let asked = self
+            .person()
+            .outfit
+            .clone()
+            .unwrap_or_else(file::Outfit::default);
         let start = Instant::now();
         let made = self.rig_of(resolver, (gender, bank), &asked, models, (body, head));
         self.times.clothes_ms = start.elapsed().as_secs_f32() * 1000.0;

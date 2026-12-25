@@ -164,7 +164,7 @@ impl Garment {
     ) -> Result<Self, String> {
         let mut hash = blake3::Hasher::new();
         hash.update(gear);
-        for file in [bank, soft.unwrap_or_default()] {
+        for file in [bank, soft.unwrap_or(&[])] {
             hash.update(&(file.len() as u64).to_le_bytes());
         }
         Ok(Self {
@@ -293,7 +293,7 @@ impl Tailor<'_> {
             hash.update(&[u8::from(self.soft.is_some())]);
             hash.update(
                 (self.figure.underwear(UNDERWEAR))
-                    .unwrap_or_default()
+                    .unwrap_or_else(String::new)
                     .as_bytes(),
             );
             for worn in self.worn {

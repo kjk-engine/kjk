@@ -294,7 +294,10 @@ impl Wearing {
 
     /// How long each part of the work on the cloth took since `watch`.
     pub fn spent(&self) -> Spent {
-        self.drape.as_ref().map(Drape::spent).unwrap_or_default()
+        self.drape
+            .as_ref()
+            .map(Drape::spent)
+            .unwrap_or_else(Spent::default)
     }
 
     /// The weapons and other stiff objects that the loose cloth of remade

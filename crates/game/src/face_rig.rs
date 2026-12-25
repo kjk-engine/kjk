@@ -1032,7 +1032,7 @@ impl FaceRig {
         let scripted = self.playing.as_ref().map(|playing| {
             (
                 playing.share(),
-                playing.gaze().unwrap_or_default(),
+                playing.gaze().unwrap_or([0.0; 2]),
                 playing.take.blinks,
                 playing.take.darts,
                 playing.take.free_eyes,
@@ -1089,7 +1089,7 @@ impl FaceRig {
             // Without a place to look at, the eyes stay on whoever listens
             // while the take moves the head.
             let head = match &self.playing {
-                Some(playing) if to.is_none() && !free => playing.head().unwrap_or_default(),
+                Some(playing) if to.is_none() && !free => playing.head().unwrap_or([0.0; 3]),
                 _ => [0.0; 3],
             };
             dart = [0, 1].map(|axis| dart[axis] + (by[axis] - head[axis]) * share);

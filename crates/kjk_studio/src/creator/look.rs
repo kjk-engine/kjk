@@ -160,7 +160,7 @@ impl Library {
         let mut skin: Finished = std::fs::read(dir.join("skin.json"))
             .ok()
             .and_then(|text| serde_json::from_slice(&text).ok())
-            .unwrap_or_default();
+            .unwrap_or_else(Finished::default);
         name.clone_into(&mut skin.name);
         if skin.label.is_empty() {
             let mut letters = name.chars();

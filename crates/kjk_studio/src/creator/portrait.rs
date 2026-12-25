@@ -133,8 +133,12 @@ impl Sitter {
             let points = hair::fitted(&style, &self.bank, &sum, &self.head);
             hair::wear(&mut ir, &style, &points, &style.texture);
             let mut keys: Keys =
-                serde_json::from_value(style.keys.clone().into()).unwrap_or_default();
-            keys.extend(look.keys(style.kind.part()).cloned().unwrap_or_default());
+                serde_json::from_value(style.keys.clone().into()).unwrap_or_else(|_| Keys::new());
+            keys.extend(
+                look.keys(style.kind.part())
+                    .cloned()
+                    .unwrap_or_else(Keys::new),
+            );
             worn.push((style.texture, keys));
         }
         let tone = color_of(&look.skin_keys, "skin_tone").unwrap_or(super::look::SKIN_TONE);

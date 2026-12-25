@@ -32,7 +32,7 @@ fn retarget(args: &RetargetArgs) -> Result<(), String> {
                     .clone()
                     .or_else(|| args.clip.clone())
                     .or_else(|| stem(path)))
-                .unwrap_or_default()
+                .unwrap_or_else(String::new)
             };
             let mut words: Vec<String> = args.part.iter().cloned().collect();
             if args.in_place {

@@ -849,7 +849,7 @@ impl Wounded<'_> {
         let edges = |mesh: &MeshData, cut: &SkinCut, open: Option<&[bool]>| {
             (bone.and(cut.in_scope.as_deref()))
                 .map(|limb| limb_edges(mesh, &cut.matrices, limb, open))
-                .unwrap_or_default()
+                .unwrap_or_else(Vec::new)
         };
         let mut layers: Vec<Vec<LimbEdge>> = vec![Vec::new(); skinned.len() + 1];
         let (core_layer, mesh_layers) = layers.split_first_mut().expect("the limb has a layer");

@@ -2453,7 +2453,7 @@ pub(crate) fn apply_live_mpfb_morph(
                     })
                     .collect()
             })
-            .unwrap_or_default();
+            .unwrap_or_else(Vec::new);
         let has = |wanted| parts.iter().any(|(role, _)| *role == wanted);
         let two_bodies = has(MorphMeshRole::BodyClothed) && has(MorphMeshRole::BodyBare);
         for (role, node) in parts {
@@ -3050,7 +3050,10 @@ pub(crate) fn tick_mpfb_worker(mut state: ResMut<EditorState>, mut cs: ResMut<Ch
     {
         mpfb.last_status = format!(
             "{} has no sliders, so nothing is rebuilt",
-            mod_dir.file_name().unwrap_or_default().to_string_lossy()
+            mod_dir
+                .file_name()
+                .unwrap_or(std::ffi::OsStr::new(""))
+                .to_string_lossy()
         );
         mpfb.pending_build = None;
         return;

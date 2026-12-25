@@ -788,7 +788,8 @@ fn moving_cloth(
                     .collect::<Result<_, _>>()
             })?;
             let _ = write!(out, "  {:<28}", format!("{} {what}", weapon.label));
-            for seen in seen.into_iter().map(Option::unwrap_or_default) {
+            for seen in seen {
+                let seen = seen.unwrap_or_else(InCloth::default);
                 let text = format!(
                     "{:.0} @{:.2} {:.0}% shown {:.0}%",
                     seen.deepest * 1000.0,

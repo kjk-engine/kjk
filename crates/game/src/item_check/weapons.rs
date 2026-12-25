@@ -243,7 +243,7 @@ fn worn_as(shop: &Shop, found: &mut Found, row: &Row, name: &str) -> (bool, Opti
             Some(model) if model.eq_ignore_ascii_case(name) => {}
             other => found.wrong(format!(
                 "the item {item} shows {}, and the row is {name}",
-                other.unwrap_or_default()
+                other.unwrap_or_else(String::new)
             )),
         }
         is_saber = saber;

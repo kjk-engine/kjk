@@ -175,7 +175,7 @@ pub(crate) fn mask_wear(resolver: &Resolver, model: &str) -> MaskWear {
                 .map(|(band, gap)| (band.to_string(), gap)),
         })
     };
-    read().unwrap_or_default()
+    read().unwrap_or_else(MaskWear::default)
 }
 
 pub fn load_lod_names(resolver: &Resolver, model: &str) -> LodNames {

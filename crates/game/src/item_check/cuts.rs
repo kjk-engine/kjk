@@ -277,7 +277,7 @@ impl<'a> Subject<'a> {
         let (area, hole) = [stays.sizes(), goes.sizes()]
             .into_iter()
             .max_by(|a, b| a.1.total_cmp(&b.1))
-            .unwrap_or_default();
+            .unwrap_or((0.0, 0.0));
         Ok(Some(Cut {
             moved: (plane.point - asked.point).dot(along),
             turned: plane.normal.angle_between(asked.normal).to_degrees(),

@@ -584,7 +584,7 @@ impl Cube {
         let far = way.abs().max_element();
         let axis = (0..3).find(|&axis| way[axis].abs() == far).unwrap_or(0);
         let side = 2 * axis + usize::from(way[axis] < 0.0);
-        let [row, column] = self.on_side(way, side).unwrap_or_default();
+        let [row, column] = self.on_side(way, side).unwrap_or([0.0; 2]);
         let cell = |at: f32| {
             let first = at.clamp(0.0, (self.0 - 1) as f32).floor();
             (first as usize, (at - first).clamp(0.0, 1.0))
@@ -1105,7 +1105,7 @@ pub(crate) fn wear(
             for number in mesh.positions.iter().flatten() {
                 sum.write_u32(number.to_bits());
             }
-            sum.write(mesh.texture.as_deref().unwrap_or_default().as_bytes());
+            sum.write(mesh.texture.as_deref().unwrap_or("").as_bytes());
         }
         let between = if head.name.contains(MADE) { '.' } else { MADE };
         let name = format!("{}{between}{:016x}", head.name, sum.finish());

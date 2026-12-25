@@ -609,7 +609,7 @@ impl Creator {
         let outfit = self.person().outfit.as_ref();
         let tints = outfit
             .map(|outfit| outfit.tints.clone())
-            .unwrap_or_default();
+            .unwrap_or_else(super::file::Tints::new);
         let Some(rig) = &mut self.rig else { return };
         let Some(parts) = &mut rig.parts else { return };
         rig.dressed.asked.tints = tints;

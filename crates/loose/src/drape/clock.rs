@@ -28,7 +28,10 @@ impl Clock {
     }
 
     pub(super) fn spent(&self) -> Spent {
-        self.0.as_ref().map(|own| own.1).unwrap_or_default()
+        self.0
+            .as_ref()
+            .map(|own| own.1)
+            .unwrap_or_else(Spent::default)
     }
 
     /// Leaves out the time since the last call.

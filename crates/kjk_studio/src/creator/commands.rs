@@ -559,7 +559,11 @@ fn run(words: &[&str], creator: &mut Creator) -> Result<String, String> {
             Ok("nothing is worn over the underwear".into())
         }
         ["undress", name] => {
-            let outfit = creator.person().outfit.clone().unwrap_or_default();
+            let outfit = creator
+                .person()
+                .outfit
+                .clone()
+                .unwrap_or_else(file::Outfit::default);
             if outfit.hat != *name && !outfit.worn().iter().any(|worn| worn == name) {
                 return Err(format!("The character does not wear \"{name}\"."));
             }
@@ -567,7 +571,11 @@ fn run(words: &[&str], creator: &mut Creator) -> Result<String, String> {
             Ok(format!("undress {name}"))
         }
         ["hat", name] => {
-            let mut outfit = creator.person().outfit.clone().unwrap_or_default();
+            let mut outfit = creator
+                .person()
+                .outfit
+                .clone()
+                .unwrap_or_else(file::Outfit::default);
             outfit.hat = if *name == "none" { "" } else { name }.into();
             if *name != "none" && !creator.hats().any(|hat| hat.name == *name) {
                 let names: Vec<&str> = creator.hats().map(|hat| hat.name.as_str()).collect();
@@ -599,7 +607,11 @@ fn run(words: &[&str], creator: &mut Creator) -> Result<String, String> {
                 ["reset"] => None,
                 value => Some(color(value, &look::CLOTH_COLORS)?.map(|x| x.clamp(0.0, 1.0))),
             };
-            let mut outfit = creator.person().outfit.clone().unwrap_or_default();
+            let mut outfit = creator
+                .person()
+                .outfit
+                .clone()
+                .unwrap_or_else(file::Outfit::default);
             outfit.set_tint(thing, part, color);
             creator.person_mut().set_outfit(outfit);
             Ok(format!("tint {}", words[1..].join(" ")))
@@ -661,7 +673,11 @@ fn equip(
             SLOTS.map(|(id, _)| id).join(", ")
         ));
     }
-    let mut outfit = creator.person().outfit.clone().unwrap_or_default();
+    let mut outfit = creator
+        .person()
+        .outfit
+        .clone()
+        .unwrap_or_else(file::Outfit::default);
     if name == "none" {
         outfit.equipment.remove(slot);
     } else {

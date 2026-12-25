@@ -319,7 +319,7 @@ fn keep_coverage(level: &[u8], target: f32, cutoff: f32) -> Option<Vec<u8>> {
     // 201 scales from a quarter to four, each 1.4% over the one before.
     let scales = std::iter::successors(Some(0.25f32), |scale| Some(scale * 1.013_959_5));
     // How far a scale is from 1, the same for a half and for two.
-    let far = |scale: f32| scale.max(1.0 / scale);
+    let far = |scale: f32| crate::fmax(scale, 1.0 / scale);
     let mut best = (1.0, miss(1.0));
     for scale in scales.take(201) {
         let missed = miss(scale);

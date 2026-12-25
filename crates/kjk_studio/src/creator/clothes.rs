@@ -583,7 +583,7 @@ impl Creator {
     /// Puts an outfit on. Returns the outfits that had to come off, because
     /// they cannot be worn with it.
     pub(crate) fn put_on(&mut self, name: &str) -> Vec<String> {
-        let mut outfit = self.person().outfit.clone().unwrap_or_default();
+        let mut outfit = self.person().outfit.clone().unwrap_or_else(Outfit::default);
         let (worn, gone) = wardrobe::put_on(&self.wardrobe.outfits, &outfit.worn(), name);
         outfit.set_worn(worn);
         self.person_mut().set_outfit(outfit);
@@ -592,7 +592,7 @@ impl Creator {
 
     /// Takes an outfit or a hat off.
     pub(crate) fn take_off(&mut self, name: &str) {
-        let mut outfit = self.person().outfit.clone().unwrap_or_default();
+        let mut outfit = self.person().outfit.clone().unwrap_or_else(Outfit::default);
         let worn = outfit.worn().into_iter().filter(|worn| worn != name);
         let worn = worn.collect();
         outfit.set_worn(worn);
@@ -609,7 +609,7 @@ impl Creator {
             equipment: set.equipment.clone(),
             settings: (self.person().outfit.as_ref())
                 .map(|outfit| outfit.settings.clone())
-                .unwrap_or_default(),
+                .unwrap_or_else(serde_json::Map::new),
             ..Outfit::default()
         };
         let mut worn = Vec::new();
@@ -629,7 +629,7 @@ impl Creator {
 
     /// What the character wears, in one line.
     pub(crate) fn worn_text(&self) -> String {
-        let outfit = self.person().outfit.clone().unwrap_or_default();
+        let outfit = self.person().outfit.clone().unwrap_or_else(Outfit::default);
         let mut things = outfit.worn();
         if !outfit.hat.is_empty() {
             things.push(outfit.hat.clone());
@@ -697,7 +697,7 @@ impl Creator {
         let hats: Vec<Arc<Hat>> = self.hats().cloned().collect();
         let hat = (random.share() < 0.4 && !hats.is_empty())
             .then(|| Arc::clone(&hats[random.number(hats.len() as u64) as usize]));
-        let old = self.person().outfit.clone().unwrap_or_default();
+        let old = self.person().outfit.clone().unwrap_or_else(Outfit::default);
         let mut outfit = Outfit {
             hat: hat.as_ref().map_or(String::new(), |hat| hat.name.clone()),
             equipment: old.equipment,
