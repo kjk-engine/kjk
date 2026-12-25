@@ -226,7 +226,11 @@ fn foot(game: vec2<f32>) -> f32 {
     // Far off its gaps would be small brown stains, so there it closes.
     let eye = vec2<f32>(view.world_position.x, -view.world_position.z);
     let closes = 0.8 * smoothstep(9.0, 24.0, length(game - eye));
-    return blows * peak * left * mix(mix(0.05, 1.0, smoothstep(0.40, 0.62, broad_raw(around.came))), 0.50, closes);
+    // Right behind its edge a surge is a closed wall. With holes there, a single
+    // thick part would lay a round dark spot on the ground.
+    let edge = 1.0 - smoothstep(0.10, 0.60, strong_surge(rush.strong, game + rush.strong.place.zw * 2.2));
+    let full = max(smoothstep(0.40, 0.62, broad_raw(around.came)), edge * smoothstep(0.18, 0.46, broad_raw(around.came)));
+    return blows * peak * left * mix(mix(0.05, 1.0, full), 0.50, closes);
 }
 
 // The shade of the foot on the ground at `game`. The suns stand high, so the
