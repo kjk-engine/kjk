@@ -79,6 +79,7 @@ fn whose_push_moves_the_target() {
             rolled: Vec::new(),
             from_item,
             area_effect: None,
+            delivery: sim::script::CastDelivery::RealTime,
         };
         assert_eq!(cast.script_pushes(&shapes), moves, "{what}");
     }

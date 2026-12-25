@@ -60,7 +60,7 @@ use crate::script::actions::{
 };
 use crate::script::effects::{Hold, blows};
 use crate::script::hooks::Hook as ScriptHook;
-use crate::script::{Cast, Pending, last};
+use crate::script::{Cast, CastDelivery, Pending, last};
 use crate::snapshot::SimId;
 
 pub(crate) use sim_world::ground_nav::{ModFacingGoals, ModNavGoals};
@@ -97,6 +97,15 @@ struct ActorSnap {
     side: Side,
     creature_model: bool,
     manual_move: bool,
+}
+
+/// `SimActorSummary::life` and the flag for it.
+fn life_for_mods(life: Life) -> (u8, u32) {
+    match life {
+        Life::Alive => (0, actor_flags::ALIVE),
+        Life::Dead => (1, actor_flags::DEAD),
+        Life::Downed => (2, actor_flags::DOWNED),
+    }
 }
 
 impl ActorSnap {
@@ -632,12 +641,7 @@ impl SimV7Host for WorldSimV7Host<'_> {
             }
             // Cross-seam target lookup via frozen Step 1 `PortalNeighborView` (`H4`).
             let (_, pose) = self.portal_neighbors?.find_entity(SimId(entity_id))?;
-            let mut af = 0u32;
-            if pose.alive {
-                af |= actor_flags::ALIVE;
-            } else {
-                af |= actor_flags::DEAD;
-            }
+            let (life, mut af) = life_for_mods(pose.life);
             if pose.side.party {
                 af |= actor_flags::IN_PARTY;
             } else if let Some(anchor) = self.party_anchor()
@@ -655,19 +659,14 @@ impl SimV7Host for WorldSimV7Host<'_> {
                 max_hp: pose.max_hp,
                 actor_flags: af,
                 faction: pose.side.faction,
-                life: pose.life,
+                life,
                 driver_seat: u8::MAX,
                 ..SimActorSummary::default()
             });
         };
         let f = &snap.fighter;
         let sheet = &snap.effective;
-        let mut af = 0u32;
-        match f.life {
-            Life::Alive => af |= actor_flags::ALIVE,
-            Life::Downed => af |= actor_flags::DOWNED,
-            Life::Dead => af |= actor_flags::DEAD,
-        }
+        let (life, mut af) = life_for_mods(f.life);
         if snap.in_party {
             af |= actor_flags::IN_PARTY;
             if self.scripts_state.party.restrict {
@@ -766,11 +765,7 @@ impl SimV7Host for WorldSimV7Host<'_> {
             off_range_m: off.map_or(0.0, |w| weapon_reach_m(&w)),
             npc_ai_style,
             faction: snap.side.faction,
-            life: match f.life {
-                Life::Alive => 0,
-                Life::Dead => 1,
-                Life::Downed => 2,
-            },
+            life,
             driver_seat,
             weapon_set_active,
             main_delivery: delivery_to_u8(main.delivery),
@@ -1873,7 +1868,7 @@ fn exec_deal_combat_blow(
         let cross_cell = world
             .get_resource::<sim_world::PortalNeighborView>()
             .and_then(|pn| pn.find_entity(SimId(c.target)))
-            .filter(|(_, pose)| pose.alive)
+            .filter(|(_, pose)| pose.life == Life::Alive)
             .map(|(nbr, _)| nbr.neighbor_cell);
         if let Some(target_cell) = cross_cell {
             let landed = matches!(c.outcome, 1..=3);
@@ -2363,6 +2358,12 @@ fn exec_start_cast_power(
     }
 }
 
+/// Where a body's feet are (metres): the position that a script sees.
+fn feet(ps: &crate::motion::MotionState) -> math::Vec3 {
+    let [x, y, z] = ps.origin;
+    math::scale([x, y, z + crate::motion::SOLE_Z], UNIT)
+}
+
 /// Completes a Classic power cast at its cast point (F8): re-validates caster
 /// and target, spends Force points, and queues the impact script.
 fn finish_classic_cast(
@@ -2444,13 +2445,22 @@ fn finish_classic_cast(
             }
         }
     }
-    let at = if pending.flags & cast_flags::AT_POINT != 0 || target_id == caster_id {
-        pending.at()
-    } else {
-        actors
-            .get(&target_id)
-            .and_then(|&e| world.get::<Player>(e))
-            .map_or(pending.at(), |p| math::scale(p.0.origin, UNIT))
+    let to_shaped = match (level.scripts(), level.module()) {
+        (Some(library), Some(_)) => {
+            let shapes = crate::combat::force::Shapes::of(Some(&**library));
+            shapes.of_mod_row(pending.spell_row).is_some()
+                && library.impact(pending.spell_row).is_none()
+        }
+        _ => true,
+    };
+    let aimed = (pending.flags & cast_flags::AT_POINT == 0)
+        .then(|| world.get::<Player>(*actors.get(&target_id)?))
+        .flatten();
+    let at = match aimed {
+        Some(_) if to_shaped && target_id == caster_id => pending.at(),
+        Some(body) if to_shaped => math::scale(body.0.origin, UNIT),
+        Some(body) => feet(&body.0),
+        None => pending.at(),
     };
     let cast = Cast {
         caster: ObjectId(caster_id),
@@ -2461,14 +2471,7 @@ fn finish_classic_cast(
         rolled: Vec::new(),
         from_item: false,
         area_effect: None,
-    };
-    let to_shaped = match (level.scripts(), level.module()) {
-        (Some(library), Some(_)) => {
-            let shapes = crate::combat::force::Shapes::of(Some(&**library));
-            shapes.of_mod_row(pending.spell_row).is_some()
-                && library.impact(pending.spell_row).is_none()
-        }
-        _ => true,
+        delivery: CastDelivery::Script,
     };
     if to_shaped {
         let own_row = level.scripts().and_then(|library| {
@@ -2535,6 +2538,11 @@ fn spawn_classic_grenade(
         .fmax(1.0);
     let max_flight_s = (book.grenades.flight.fuse_ms as f32 / 1000.0).fmax(0.20);
     let flight_s = (dist_m / speed_mps).clamp(0.20, max_flight_s);
+    // The grenade bursts at the first step after its fuse. A whole number of
+    // steps lets it burst at its target and not some way past it.
+    let step_ms = u64::from(world.resource::<Clock>().msec.max(1));
+    let fuse_ms = ((flight_s * 1000.0).ceil() as u64).next_multiple_of(step_ms);
+    let flight_s = fuse_ms as f32 / 1000.0;
     let velocity = if horiz > 1.0 {
         [
             dx / flight_s,
@@ -2547,7 +2555,6 @@ fn spawn_classic_grenade(
         v[2] += throw_rules.lift;
         v
     };
-    let fuse_ms = ((flight_s * 1000.0).ceil() as u64).clamp(150, book.grenades.flight.fuse_ms);
     let weapon = super::sheet_of(
         world.get::<PlayerSheet>(caster_ent),
         world.get::<Object>(caster_ent),
@@ -2944,7 +2951,7 @@ fn exec_apply_item_use(
     let at = actors
         .get(&target_id)
         .and_then(|&e| world.get::<Player>(e))
-        .map_or([0.0; 3], |p| math::scale(p.0.origin, UNIT));
+        .map_or([0.0; 3], |p| feet(&p.0));
     if let Some(mut f) = world.entity_mut(actor_ent).get_mut::<Fighting>() {
         let stamp = if f.0.pack.last.0 == spell_row && f.0.pack.last.1 >= now {
             f.0.pack.last.1.saturating_add(1)
@@ -2962,6 +2969,7 @@ fn exec_apply_item_use(
         rolled: Vec::new(),
         from_item: true,
         area_effect: None,
+        delivery: CastDelivery::Script,
     });
 }
 
@@ -3007,10 +3015,10 @@ fn exec_use_consumable(
         let now = world.resource::<Clock>().time_ms;
         let tick = world.resource::<Clock>().tick;
         let target_id = if c.target == NO_ID { c.actor } else { c.target };
-        let at = actors
+        let target_body = actors
             .get(&target_id)
             .and_then(|&e| world.get::<Player>(e))
-            .map_or([0.0; 3], |p| math::scale(p.0.origin, UNIT));
+            .map(|p| p.0);
         let is_grenade = crate::combat::grenades::is_grenade(spell_row);
         face_consumable_target(world, actors, c.actor, actor_ent, target_id);
         if is_grenade {
@@ -3018,6 +3026,7 @@ fn exec_use_consumable(
                 f.0.combat_until = f.0.combat_until.max(now + crate::combat::COMBAT_MS);
             }
             let book = Arc::clone(&world.resource::<RuleBookRes>().0);
+            let at = target_body.map_or([0.0; 3], |body| math::scale(body.origin, UNIT));
             spawn_classic_grenade(
                 world, actors, c.actor, actor_ent, target_id, at, spell_row, now, &book,
             );
@@ -3037,11 +3046,12 @@ fn exec_use_consumable(
                 caster: ObjectId(c.actor),
                 row: spell_row,
                 target: ObjectId(target_id),
-                at,
+                at: target_body.map_or([0.0; 3], |body| feet(&body)),
                 caught: vec![ObjectId(target_id)],
                 rolled: Vec::new(),
                 from_item: true,
                 area_effect: None,
+                delivery: CastDelivery::Script,
             });
         }
         push_consumable_exchange(

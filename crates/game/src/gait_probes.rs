@@ -7,9 +7,11 @@
 //! - An injured run takes over from the plain run over its transition time.
 //! - An exchange clip fades in over its transition time, and fades out over
 //!   half its transition time when it or its exchange ends.
+//! - A character that is knocked down shows the clips of its own kind of body.
 
 use crate::cast::one_shot_weight;
 use crate::gait::{self, Gait, Motion, Wanted};
+use crate::odyssey_anim::Fall;
 use crate::probe_kit::{Checks, check};
 use crate::scene::Animator;
 use crate::transition_probes::synthetic_bound;
@@ -34,6 +36,53 @@ pub fn probes() -> Checks {
         (
             "exchange clip fades in and fades out over half its transition",
             exchange_fades(),
+        ),
+    ]
+}
+
+/// Which clips lie over a body that is knocked down in the Classic mode and
+/// is up again after 3 s: while a push moves it, while it drops, while it gets
+/// up, and while it lies and has not begun to get up. A person and a creature
+/// each show their own clips. A body that lacks one of them shows none.
+pub fn fall_probes() -> Checks {
+    use sim::combat::saber::{Getup, Hand, SaberState};
+    let shown = |names: &[&str], getup, ms| {
+        let clips: Vec<_> = (names.iter())
+            .map(|name| (0, *name, 1.0, TRANSITION_S, &[][..]))
+            .collect();
+        let bound = synthetic_bound(&clips);
+        let saber = SaberState {
+            hand: Hand::Knockdown,
+            hand_until: 3000,
+            getup,
+            ..SaberState::default()
+        };
+        let layers = Fall::of(&saber, ms)?.layers(&bound)?;
+        let names = layers.iter().map(|(clip, _, _)| clip.name().to_string());
+        Some(names.collect::<Vec<_>>())
+    };
+    let person = ["pause1", "g1x1", "g1y1", "g1z1"];
+    let creature = ["cpause1", "ckdbcklp", "ckdbck", "cgustandb"];
+    let whole = |name, body: [&str; 4]| {
+        let [_, moved, drop, rise] = body;
+        let got = [
+            shown(&body, Getup::Plain, 500.0),
+            shown(&body, Getup::Plain, 1500.0),
+            shown(&body, Getup::Plain, 2500.0),
+            shown(&body, Getup::Down, 500.0),
+        ];
+        let want = [vec![moved], vec![moved, drop], vec![rise], vec![drop]];
+        let right =
+            (got.iter().zip(&want)).all(|(got, want)| got.as_ref().is_some_and(|got| got == want));
+        (name, check(right, format!("{got:?}, wanted {want:?}")))
+    };
+    let lacking = shown(&creature[..3], Getup::Plain, 1500.0);
+    vec![
+        whole("a person falls with a person's clips", person),
+        whole("a creature falls with a creature's clips", creature),
+        (
+            "a body that lacks one of the clips shows none of them",
+            check(lacking.is_none(), format!("{lacking:?}")),
         ),
     ]
 }

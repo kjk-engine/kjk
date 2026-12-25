@@ -63,6 +63,7 @@ pub mod area_builds;
 pub mod area_data;
 pub mod arena;
 mod armory;
+pub mod asset_shelf;
 pub mod bake_fingerprint;
 pub mod bark_view;
 pub mod battle_music;
@@ -73,6 +74,8 @@ pub mod bolt_hits;
 pub mod by_hand;
 pub mod camera_tune;
 pub mod cast;
+pub mod cell_frames;
+pub mod cell_loader;
 pub mod character;
 pub mod clip_events;
 pub mod combat_modes;
@@ -137,6 +140,7 @@ pub mod heat_haze;
 pub mod hilt_stow;
 pub mod holdings;
 pub mod holster_view;
+pub mod host_cells;
 mod hud;
 pub mod hud_api;
 pub mod import_verbs;
@@ -148,6 +152,7 @@ mod landing_fx;
 pub mod latency;
 pub mod launch_times;
 pub mod leader_view;
+pub mod left_scenes;
 pub mod level_data;
 pub mod lifecycle;
 pub mod lifecycle_view;
@@ -189,6 +194,7 @@ pub mod model_spawn;
 pub mod modules;
 pub mod movie_verbs;
 mod movie_view;
+pub mod net_cells;
 pub mod net_feel;
 mod net_graph;
 pub mod net_join;
@@ -237,7 +243,6 @@ pub mod surroundings;
 pub mod systems;
 pub mod teardown;
 pub mod tone;
-pub mod universe_worker;
 pub mod view_mods;
 pub mod vram_pool;
 pub mod water_sdf;
@@ -252,6 +257,7 @@ pub use ragdolls::{
 };
 #[cfg(feature = "probes")]
 pub use ui_view::{hide_probes, in_game_screens_probes, world_rest_probes};
+pub use universe_host::stepper as universe_worker;
 pub mod catalogue_view;
 pub mod story_watch;
 
@@ -974,10 +980,9 @@ pub fn join_session(
             )
         })
         .map_err(|error| format!("join: {error}"))?;
-    let (stage, arrive, seats, players, announced) = match &joining.request {
-        net::session::LevelRequest::Module(announcement) => {
-            let install = net::session::InstallRequest::of(announcement);
-            let request = net_join::planned(&install);
+    let (stage, arrive, seats, players, announced) = match &joining.begins {
+        net_join::Begins::Module(install) | net_join::Begins::Cell(_, install) => {
+            let request = net_join::planned(install);
             let players = Some(request.players);
             let game = Game::from_key(&install.game);
             (
@@ -988,7 +993,7 @@ pub fn join_session(
                 game,
             )
         }
-        net::session::LevelRequest::Stage(id) => (id.name.clone(), None, joining.seats, None, None),
+        net_join::Begins::Stage(name) => (name.clone(), None, joining.seats, None, None),
     };
     // The session plays the profile of the host's game, with the mods that
     // need Jedi Academy exactly when the host's session has Jedi Academy.

@@ -128,6 +128,8 @@ macro_rules! probes {
 // cargo fmt does not follow modules declared through a macro, so new
 // probe modules are declared one by one.
 #[cfg(feature = "probes")]
+mod classic_force_probes;
+#[cfg(feature = "probes")]
 mod grapple_probes;
 #[cfg(feature = "probes")]
 mod gui_catalogue;
@@ -196,8 +198,10 @@ probes!(
     nav_scorecard,
     nav_verbs,
     net_bandwidth_verb,
+    net_cells_verb,
     net_codec_verb,
     net_feel_verb,
+    net_host_cells_verb,
     net_margins_verb,
     net_session_verb,
     net_verbs,

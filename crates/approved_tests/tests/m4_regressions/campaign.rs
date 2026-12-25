@@ -151,7 +151,7 @@ fn deeds_in_several_cells_end_as_in_one_world() {
                 let input = TickInput::default();
                 let hashes = [(&mut *one, false), (&mut *other, true)].map(|(u, reversed)| {
                     let step = u.step_with_order(tick, &input, 8, StepReason::Authority, reversed);
-                    step.universe_hash
+                    step.universe_hash()
                 });
                 assert_eq!(hashes[0], hashes[1], "seed {seed}, {ids:?}, tick {tick}");
                 for cell in &ids {
@@ -407,7 +407,7 @@ fn the_modules_left_are_in_a_save() {
     }
     let mut loaded = load(&head, &level);
     for tick in 3..20 {
-        let hashes = [&mut live, &mut loaded].map(|one| step(one, tick).universe_hash);
+        let hashes = [&mut live, &mut loaded].map(|one| step(one, tick).universe_hash());
         assert_eq!(hashes[0], hashes[1], "tick {tick}");
     }
     crate::ids::enter(&mut loaded, C, level).expect("room for it");

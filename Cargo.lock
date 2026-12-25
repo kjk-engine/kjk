@@ -364,6 +364,7 @@ dependencies = [
  "tungstenite",
  "ui",
  "ui_probes",
+ "universe_host",
  "vfs",
  "wasm-encoder",
  "wasm_host",
@@ -4026,6 +4027,7 @@ dependencies = [
  "sysinfo",
  "toml_edit",
  "ui",
+ "universe_host",
  "vfs",
  "wasm_host",
  "wgpu",
@@ -5000,6 +5002,7 @@ dependencies = [
  "studio_core",
  "ui",
  "ui_probes",
+ "universe_host",
  "vfs",
  "wgpu",
  "zip",
@@ -8694,6 +8697,15 @@ checksum = "fc1de2c688dc15305988b563c3854064043356019f97a4b46276fe734c4f07ea"
 dependencies = [
  "crypto-common 0.1.7",
  "subtle",
+]
+
+[[package]]
+name = "universe_host"
+version = "0.0.0"
+dependencies = [
+ "collision",
+ "net",
+ "sim",
 ]
 
 [[package]]

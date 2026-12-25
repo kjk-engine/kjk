@@ -367,7 +367,8 @@ pub(super) fn containers(
             | Action::SetModMode { .. }
             | Action::AiStyle { .. }
             | Action::CrossLink { .. }
-            | Action::InCell { .. } => continue,
+            | Action::InCell { .. }
+            | Action::CellReady { .. } => continue,
         };
         if count == Some(0) {
             refuse(&mut notices, Notice::CannotUse);

@@ -848,9 +848,14 @@ fn mix(
             }
         }
     }
-    for name in forget.0.drain(..) {
-        mixing.bank.clips.remove(&name);
-        mixing.one_shot.forget(&name);
+    if !forget.0.is_empty() {
+        let mut gone = Vec::new();
+        for name in forget.0.drain(..) {
+            gone.extend(mixing.bank.clips.remove(&name));
+            mixing.one_shot.forget(&name);
+        }
+        // The sounds of a whole area are many megabytes.
+        crate::stream_loader::drop_off_thread(gone);
     }
     let Some(mixer) = &mut mixing.mixer else {
         added.0.clear();
