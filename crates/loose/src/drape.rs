@@ -47,6 +47,7 @@ mod press;
 mod relax;
 mod skin;
 mod solve;
+mod tuck;
 
 use std::sync::Arc;
 

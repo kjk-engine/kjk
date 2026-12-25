@@ -63,6 +63,10 @@ const BENT: f32 = 0.012;
 /// this, as a share of the width of the area that counts.
 pub(super) const BESIDE: f32 = 0.8;
 
+/// The inner side follows the smooth normal of a point when the cosine between it and the
+/// way out of the triangles there is not below this.
+const STRAIGHT: f32 = 0.95;
+
 /// A prime point as it is drawn.
 #[derive(Debug, Clone, Copy, Default)]
 pub(super) struct Placed {
@@ -114,8 +118,12 @@ pub(super) struct Shown {
     raised: Vec<Vec3A>,
     /// The way from the drawn middle of each sample to its place in the solver.
     gaps: Vec<Vec3A>,
+    /// For each coat over a skirt, the triangle of the coat over each point of the skirt.
+    tucked: Vec<Vec<u16>>,
     /// The samples with points that are pushed.
     busy: Vec<u16>,
+    /// The way out of the drawn triangles around each prime point.
+    across: Vec<Vec3A>,
     pub drawn: Vec<Vec<(Vec3, Vec3)>>,
 }
 
@@ -208,22 +216,24 @@ fn squeeze(
     pattern: &Pattern,
     (pinches, tight): (&[Sides], &[(u32, u16)]),
     prime: &mut [Placed],
-    foot: impl Fn(usize, Vec3A) -> (f32, Vec3A, f32),
+    skin: &Field,
 ) {
     const ROUNDS: u32 = 3;
     let mut wants: Vec<(Vec3A, f32, bool)> = Vec::new();
     for &(at, pinch) in tight {
         let sides = &pinches[usize::from(pinch)];
+        let sample = usize::from(pattern.cut.prime[at as usize].sample);
+        let guide = usize::from(pattern.cut.samples[sample].guide);
         let (placed, rest) = (&mut prime[at as usize], &pattern.prime[at as usize]);
         for _ in 0..ROUNDS {
             wants.clear();
             for side in sides.iter().flatten() {
                 let (far, way, aside) = if pattern.skin_firm[side.point] {
-                    foot(side.point, placed.place)
+                    on_foot(pattern, skin, side.point, placed.place)
                 } else {
                     side.patch.measure(placed.place)
                 };
-                let deep = rest.room - far;
+                let deep = rest.room - far - pattern.belt(skin, guide, side.point, placed.place);
                 if aside <= BESIDE * side.reach && deep <= side.depths[1] {
                     wants.push((way, deep * rest.share, side.first));
                 }
@@ -305,7 +315,9 @@ impl Shown {
             tight: Vec::new(),
             raised: vec![Vec3A::ZERO; pattern.prime.len()],
             gaps: Vec::new(),
+            tucked: Vec::new(),
             busy: Vec::new(),
+            across: Vec::new(),
             drawn: (pattern.cut.drawn.iter())
                 .map(|list| vec![(Vec3::ZERO, Vec3::Z); list.len()])
                 .collect(),
@@ -412,11 +424,16 @@ impl Shown {
 }
 
 impl Shown {
-    /// Takes the other points along with the leading ones.
-    fn follow(&mut self, pattern: &Pattern) {
+    /// Takes the other points along with the leading ones, in the skirts that a coat covers or
+    /// in all other cloth.
+    fn follow(&mut self, pattern: &Pattern, covered: bool) {
         let cut = &pattern.cut;
-        self.moves.clear();
-        self.moves.extend(cut.leads.iter().map(|&(start, end)| {
+        let counts = |s: usize| cut.is_covered(cut.samples[s].guide) == covered;
+        self.moves.resize(cut.leads.len(), false);
+        for (s, &(start, end)) in cut.leads.iter().enumerate() {
+            if !counts(s) {
+                continue;
+            }
             let all = start as usize..end as usize;
             let mut any = false;
             for (moved, placed) in self.moved[all.clone()].iter_mut().zip(&self.prime[all]) {
@@ -426,12 +443,12 @@ impl Shown {
                 };
                 any |= moved.place != Vec3A::ZERO;
             }
-            any
-        }));
-        for (led_by, (&(_, start), &(_, end))) in
-            cut.led_by.iter().zip(cut.leads.iter().zip(&cut.flocks))
+            self.moves[s] = any;
+        }
+        for (s, (led_by, (&(_, start), &(_, end)))) in
+            (cut.led_by.iter().zip(cut.leads.iter().zip(&cut.flocks))).enumerate()
         {
-            if !led_by.iter().any(|&s| self.moves[usize::from(s)]) {
+            if !counts(s) || !led_by.iter().any(|&s| self.moves[usize::from(s)]) {
                 continue;
             }
             let all = start as usize..end as usize;
@@ -455,6 +472,54 @@ fn turned(own: &Carried, carry: &[Affine3A]) -> Mat3A {
         own.sum(|k| carry[k].matrix3.y_axis),
         own.sum(|k| carry[k].matrix3.z_axis),
     )
+}
+
+/// The drawn cloth of a coat on the floor. When a roll puts the body a few centimetres below the floor,
+/// the cloth follows it there, but the player sees the floor. So the cloth is pressed into a
+/// thin layer on the floor, in which all sheets keep their order.
+struct Flat {
+    ground: f32,
+    floor: f32,
+    /// Cloth above this height stays as it is.
+    end: f32,
+}
+
+impl Flat {
+    /// The thickness of the layer, as a share of how far the cloth goes below the floor.
+    const LAYER: f32 = 0.25;
+
+    /// The jumps of Jedi Academy turn the body around a point that the game lifts. A body that
+    /// is this far below the floor is only there in the clip, in metres. The cloth goes back to
+    /// its own place between the two depths.
+    const LIFTED: [f32; 2] = [0.10, 0.20];
+
+    fn new(ground: f32, floor: f32) -> Flat {
+        let deep = floor - ground;
+        if !deep.is_finite() || deep <= 0.0 {
+            return Flat {
+                ground,
+                floor: ground,
+                end: ground,
+            };
+        }
+        let [from, to] = Flat::LIFTED;
+        let floor = floor - deep * smooth((deep - from) / (to - from));
+        Flat {
+            ground,
+            floor,
+            end: floor + (floor - ground) * Flat::LAYER,
+        }
+    }
+
+    /// Where cloth at this height above the lowered ground is drawn.
+    #[inline]
+    fn of(&self, height: f32) -> f32 {
+        let whole = self.end - self.ground;
+        if height >= self.end || whole <= 0.0 {
+            return height;
+        }
+        self.floor + (height - self.ground) * (self.end - self.floor) / whole
+    }
 }
 
 /// The plane that touches the skin below the middle of a flock, for four points at a
@@ -647,6 +712,9 @@ impl Drape {
         let world = if moves { &shown.world } else { &self.world };
         let rods = self.rods(pattern, (bones, skin), world);
         let ground = self.ground(floor) + 0.002;
+        // A skirt lies on the body, and the layer would push it into a trunk that lies below the
+        // floor.
+        let [skirt, coat] = [ground, floor + 0.002].map(|floor| Flat::new(ground, floor));
         shown.hits.clear();
         shown.pinches.clear();
         shown.tight.clear();
@@ -664,7 +732,7 @@ impl Drape {
             // The last one is the other part of a bent leg.
             let surfaces: [Option<Surface>; LIMBS + 1] = std::array::from_fn(|part| {
                 let (k, height, normal) = if part == LIMBS {
-                    if cut.hangs[guide] != Hangs::Skirt {
+                    if !cut.skirt[guide] {
                         return None;
                     }
                     self.other_part(pattern, skin, s, middle, size)
@@ -697,7 +765,7 @@ impl Drape {
             };
             let faces =
                 |a: &Surface| (surfaces.iter().flatten()).any(|b| a.normal.dot(b.normal) < -FACING);
-            if cut.hangs[guide] == Hangs::Skirt && surfaces.iter().flatten().any(faces) {
+            if cut.skirt[guide] && surfaces.iter().flatten().any(faces) {
                 // As in the solver, the cloth lies on the part that its inner side faces, and it
                 // stays outside of a boot in any case.
                 let firm = |surface: &Surface| pattern.skin_firm[surface.point];
@@ -731,7 +799,8 @@ impl Drape {
                         } else {
                             side.patch.measure(placed.place)
                         };
-                        let deep = rest.room + SOFT - far;
+                        let belt = pattern.belt(skin, guide, side.point, placed.place);
+                        let deep = rest.room + SOFT - far - belt;
                         if aside > BESIDE * side.reach || deep > side.depths[1] {
                             continue;
                         }
@@ -778,7 +847,11 @@ impl Drape {
                 let depths = depths(surface);
                 // The plane below the middle tells enough for the points that lie clearly
                 // above it.
-                let plane = Plane::of(middle, normal, height);
+                let plane = Plane::of(
+                    middle,
+                    normal,
+                    height - pattern.belt(skin, guide, k, middle),
+                );
                 let low = (flock.chunks(4).zip(rests.chunks(4)).enumerate()).flat_map(
                     |(row, (flock, rests))| plane.low(flock, rests).map(move |k| 4 * row + k),
                 );
@@ -798,7 +871,8 @@ impl Drape {
                     } else {
                         own
                     };
-                    let deep = rest.room + SOFT - far - gives;
+                    let belt = pattern.belt(skin, guide, k, placed.place);
+                    let deep = rest.room + SOFT - far - belt - gives;
                     if deep <= 0.0 || deep > depths[1] {
                         continue;
                     }
@@ -827,28 +901,55 @@ impl Drape {
             }
         }
         shown.raise(pattern);
-        let foot = |k: usize, p: Vec3A| {
-            on_foot(pattern, if moves { &shown.skin } else { &self.skin }, k, p)
-        };
         let tight = (&shown.pinches[..], &shown.tight[..]);
-        squeeze(pattern, tight, &mut shown.prime, foot);
         let skin = if moves { &shown.skin } else { &self.skin };
+        squeeze(pattern, tight, &mut shown.prime, skin);
         // This comes after `raise`, because the points there go up together with their
         // neighbours, and also those below an arm.
         self.press(pattern, (skin, &rods), &mut shown.prime, &mut shown.found);
-        shown.follow(pattern);
+        shown.follow(pattern, false);
+        if !cut.covers.is_empty() {
+            let skin = if moves { &shown.skin } else { &self.skin };
+            self.tuck(
+                pattern,
+                (skin, &shown.normal),
+                &mut shown.prime,
+                &mut shown.tucked,
+                &mut shown.found,
+            );
+            shown.follow(pattern, true);
+        }
         let skin = if moves { &shown.skin } else { &self.skin };
         self.cover_feet(pattern, skin, &shown.normal, &mut shown.prime);
         for (s, &(start, end)) in cut.flocks.iter().enumerate() {
+            let guide = usize::from(cut.samples[s].guide);
+            let flat = match cut.hangs[guide] {
+                Hangs::Cape if cut.skirt[guide] => &coat,
+                _ => &skirt,
+            };
             if shown.prime[cut.samples[s].prime as usize].place.z
                 - pattern.flock_size[s]
                 - 2.0 * SURE[1]
-                < ground
+                < flat.end
             {
-                for placed in &mut shown.prime[start as usize..end as usize] {
-                    placed.place.z = placed.place.z.max(ground);
+                let all = start as usize..end as usize;
+                for (placed, rest) in shown.prime[all.clone()].iter_mut().zip(&pattern.prime[all]) {
+                    let low = placed.place.z.max(ground);
+                    placed.place.z = low + (flat.of(low) - low) * rest.share;
                 }
             }
+        }
+        shown.across.clear();
+        shown.across.resize(shown.prime.len(), Vec3A::ZERO);
+        cut.add_faces(|k| shown.prime[k].place, &mut shown.across);
+        // The inner side lies below the triangles of the outer side. In a tight fold the
+        // smooth normal can point somewhere else.
+        for ((way, placed), straight) in
+            (shown.across.iter_mut().zip(&shown.prime)).zip(&pattern.straight)
+        {
+            let real = way.normalize_or(placed.normal);
+            let bent = smooth((straight - real.dot(placed.normal)) / STRAIGHT);
+            *way = placed.normal.lerp(real, bent).normalize_or(real);
         }
         for ((list, beside), drawn) in cut.drawn.iter().zip(&pattern.beside).zip(&mut shown.drawn) {
             for ((point, beside), drawn) in list.iter().zip(beside).zip(drawn) {
@@ -856,18 +957,20 @@ impl Drape {
                 let n = placed.normal;
                 *drawn = if beside.plain {
                     (
-                        out(placed.place + n * beside.offset[2]),
+                        out(placed.place + shown.across[point.prime as usize] * beside.offset[2]),
                         out(n * beside.normal[2]),
                     )
                 } else {
                     let own = &pattern.carried[point.prime as usize];
                     let along = turned(own, &shown.carry) * axes(own.normal)[0];
-                    let x = (along - n * n.dot(along)).normalize_or(n.any_orthonormal_vector());
-                    let y = n.cross(x);
-                    let turn = |v: [f32; 3]| x * v[0] + y * v[1] + n * v[2];
+                    let turn = |n: Vec3A, v: [f32; 3]| {
+                        let x = (along - n * n.dot(along)).normalize_or(n.any_orthonormal_vector());
+                        x * v[0] + n.cross(x) * v[1] + n * v[2]
+                    };
+                    let across = shown.across[point.prime as usize];
                     (
-                        out(placed.place + turn(beside.offset)),
-                        out(turn(beside.normal).normalize_or(n)),
+                        out(placed.place + turn(across, beside.offset)),
+                        out(turn(n, beside.normal).normalize_or(n)),
                     )
                 };
             }
@@ -974,7 +1077,8 @@ impl Drape {
                 let own = &pattern.cut.skin;
                 let k = walk_side(&own.near, skin, found.point, middle, side);
                 let k = usize::from(k);
-                let (far, normal) = measure(skin, &own.patch[k], own.reach[k], middle);
+                let guide = usize::from(pattern.cut.samples[s].guide);
+                let (far, normal) = pattern.height(skin, guide, k, middle);
                 (k, far, normal)
             }
         };
@@ -1035,11 +1139,11 @@ impl Drape {
             *last = Found::away(skin, k as u16, middle, at_least(far, own.reach[k]).max(0.0));
             return None;
         }
-        let (far, normal) = measure(skin, &own.patch[k], own.reach[k], middle);
         // A part of the body that is new to this cloth has no side yet. When its skin faces the
         // same way as the outer side of the cloth, it came through from the inside.
         let cut = &pattern.cut;
         let guide = usize::from(cut.samples[s].guide);
+        let (far, normal) = pattern.height(skin, guide, k, middle);
         let side = if side == Vec3A::ZERO && cut.encloses(guide, limb) {
             self.normal[usize::from(cut.samples[s].main)] * cut.outward[guide]
         } else {

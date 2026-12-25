@@ -48,6 +48,21 @@ A list of the helper joints of the outfit. An outfit without helper joints does 
 
 No animation moves a helper joint. The game and Studio work out its place in each frame, after all other bones have theirs. `M` is the mix of what the bones do to the body at rest, with the shares as weights. `R` is the pure rotation that lies nearest to `M`, and `c` is the place `at`. The joint moves a point `x` to `R (x - c) + M(c)`. The plate therefore keeps its size, and it goes where the skin below its middle goes. The shares decide how far it turns. With equal shares of the thigh and the shin, it turns half as far as the knee bends. `tools/equipment/joints.py` has the same rule for the tools. The place `c` does not move with the sliders of a person. A character that Studio writes as plain model files has no helper joints, because such files have no place for them. Its plates hang on the bone with the largest share.
 
+### `arms_out`
+
+A number of degrees, such as 4. The upper arms are turned outward by this angle while the outfit is worn. An outfit without this key leaves the arms where the animations have them. The clips of the games were made for thin clothes, so in thick ones a hand or a forearm goes into the belt, the tunic or the hip while a person stands and walks.
+
+The rule has no upper limit. The present garments use 4, 6 and 8 degrees. When a person wears several outfits with this key, the largest number counts.
+
+The turn goes about the axis that points out of the chest to the front, so it only moves an arm to the side. It becomes smaller in four cases, and it never jumps.
+
+- **A raised arm.** The turn is whole while the upper arm is at most 30 degrees away from hanging down along the chest. It is gone at 60 degrees.
+- **Hands that come together.** The turn is whole while the wrists are at least 45 cm apart. It is gone at 33 cm. Two hands on one weapon therefore stay on it.
+- **An arm with a task.** An arm that follows a blade or aims a gun gives the turn up within 0.2 seconds.
+- **A body that falls.** A body that dies, or that an explosion throws, gives the turn up within 0.2 seconds.
+
+`arms_out` in the file of the outfit in `tools/equipment/outfits` sets the number, and `to_game.py` writes it into the `.kjkgear` file. The rule is in `character_gen::arms_out`. `tools/equipment/arms_out.py` has the same rule for the tests. It compares its bones with those of the Rust program when it runs without a name. Run it after a change of either file.
+
 ### `cloth`
 
 A list with one entry for each part that hangs loose. The simulation moves a simple sheet, the guide. The fine meshes that the player sees follow the guide.
@@ -137,16 +152,18 @@ These functions change a model or its cloth later.
 
 - The engine knows the skin and the garments below the cloth as a smooth surface through about 1200 points. Each arm and each leg is one part of it, and the trunk with the neck and the head is another part.
 - This surface is fitted to the body at rest and in three other poses, with bent elbows, hips and knees and with turned and raised arms. In all of them it covers the true skin.
-- Each guide has test points about 52 mm apart. Each of them keeps its distance from the surface, from weapons, from the floor and from the cloth below it.
+- Each guide has test points about 52 mm apart. On a coat over a skirt they are 70 mm apart, because the guide of a coat has fewer points and the coat hardly touches the body. On the part of a skirt that a coat hides, they are 80 mm apart. Each test point keeps its distance from the surface, from weapons, from the floor and from the cloth below it.
 - The engine works in steps of 1/120 second. The test points look for the nearest place of the body in every third step. In the two steps between, they keep the place that they found and move with it. A test point that was pulled farther than it had looked is tested a second time in the same step. This happens when the body gets faster within one step and the belt pulls the skirt after it.
 - The heel and the toes of each boot have corners of their own, because a heel is narrower than the distance between two test points. Each boot remembers on which side of the cloth it stands. A boot that stood beside a flap comes under it as soon as one of its corners lies more than 10 mm below the cloth, for example when the flap swings up over the heel in a sprint.
 - The engine also knows a line through the middle of each arm and each leg. A skirt remembers on which side of its cloth a leg belongs. When the leg gets to the other side, the cloth goes back past it. The leg counts as gone through only when the way from the leg to the cloth has turned round. A flap that folds over on top of a lifted thigh also shows its other side to the leg, but the way to it stays the same, so the cloth may lie there.
 - The skirt of an upright body stays below a cone around the belt. The cone opens upwards by 30 degrees. A kick or a jump can therefore lift the skirt to the side, but the first rows of the cloth cannot turn over the belt and stay there.
 - A coat keeps a distance of 9 mm and half of its own thickness from the middle of the skirt below it. A coat over a skirt leaves this room for the skirt below it, and the skirt leaves the same room for the coat when an arm presses on both.
+- The drawing puts a skirt below the coat that hangs over it. The test points of the two sheets keep their distance, but below a hand the drawing pushes each sheet on its own, and the skirt could then come through the coat between two test points. A drawn point of the skirt that lies less than 10 mm below the coat goes down to that depth. Near an open edge of the coat it goes down only 2 mm, and only as far as the body leaves room, because the player may look below the coat there.
 - An arm that hangs partly in the hip, or a weapon on the belt, presses the skirt only towards the skin of the body and never upwards. Cloth that is pressed between two things slides without friction there. The arm may push a test point only so far that none of the guide points around it goes into the body. Without these three rules, each swing of an arm pulled the skirt of a wide body a little higher.
 - A gust or a roll can fold a skirt up in spite of this. A point of the skirt counts as folded when two things are true. It lies higher than the bones or the floor would put it, by at least 50% of the length of the cloth between it and the belt. It is also closer to the belt than 70% of that length. When more than 5% of the points have been folded for 0.5 seconds, the skirt glides back to its pose at up to 1.5 metres per second, for at most 0.6 seconds. If a part of it folds again within 0.5 seconds after that, the pose itself folds it, as in a deep lunge. The next try then waits four times as long. The cloth of a body that stands perfectly still, as in a paused clip, is not moved again once it has nearly come to rest.
 - No edge of a guide grows by more than 4.5% in a step. Where the cloth has no room at all, for example between a kneeling thigh and the belly, the edges keep their length and the cloth goes a little into the body.
-- Only some of the drawn points are compared with the body. They lie at most about 14 mm apart, and the points between them follow with fixed weights. The inner side of the cloth has no weights of its own. Each of its points follows the nearest point of the outer side and lies straight below the drawn triangles there, so it cannot come through them in a tight fold.
+- Some rolls and landings put the body a few centimetres below the floor. The cloth follows the body there. The drawing presses the part of a coat that lies below the floor into a thin layer on the floor, in which all sheets keep their order. A skirt gets no such layer, because it lies on the body and would go into the trunk. When the body lies 10 to 20 cm below the floor, as in some jumps of Jedi Academy, the layer goes away.
+- Only some of the drawn points are compared with the body. They lie at most about 14 mm apart, or 20 mm on a coat over a skirt and 28 mm on a skirt behind a coat. The points between them follow with fixed weights. The inner side of the cloth has no weights of its own. Each of its points follows the nearest point of the outer side and lies straight below the drawn triangles there, so it cannot come through them in a tight fold.
 - The drawn points of the fine mesh come out of the skin once more, by a few millimetres, and their normals turn a little towards the way out. A point that lies beside the skin of a limb and not above it stays as it is. At the seat, the skin of the thighs ends below the trunk and faces down. Without this rule, the cloth there turned its light downwards and showed a dark spot.
 
 ### Cloth in Studio
@@ -167,7 +184,7 @@ A picture of a paused clip always shows cloth at rest. To make pictures of a mov
 
 ### The test program
 
-`cloth-check` plays clips on a dressed hero body without a window and measures the cloth in every frame against the posed triangles of the body. Helper joints follow their bones there in the same way as in the game.
+`cloth-check` plays clips on a dressed hero body without a window and measures the cloth in every frame against the posed triangles of the body. The upper arms are turned by the number `arms_out` of the outfit, and the helper joints follow their bones, in the same way as in the game. The hands keep their direction, because the body holds a lightsaber. A dying body gets no turn. The game takes the turn away in some parts of an attack, and the test program does not do that.
 
 ```bash
 cargo build --release -p loose_wear --bin cloth-check --target-dir target/cloth
@@ -183,6 +200,7 @@ target/cloth/release/cloth-check.exe --mod <mod folder> --body female --outfit <
 | `--frames 6` | Also draws six frames of each clip, evenly over its time. |
 | `--span 1.0,1.5` | Takes these frames only from this part of the clip, in seconds. |
 | `--size 420` | Sets the height of a picture in pixels. |
+| `--arms 4` | Turns the upper arms outward by this many degrees, in place of the number in the files of the outfits. |
 | `--rest 3` | Sets how long the last pose is held after the clip, in seconds. |
 | `--head <file.mdl>` | Gives the head the shape of this model. |
 | `--bare` | Leaves out the weapons. Without it, the body holds a lit lightsaber in the right hand and has a hilt on the left side of its belt. The hilt turns about its loop when the thigh pushes it, as in the game. |
@@ -207,7 +225,7 @@ The table has these columns.
 
 | Column | Meaning |
 |---|---|
-| `seen%`, `mean` | What a player sees of a fault. The program draws each frame from four sides and from two raised places, about 256 dots high, with the triangles that the game draws, the floor and the weapons. A dot has a fault when something from below shows through the cloth there. `seen%` is the share of these dots in the garment's picture in the worst frame, and `mean` is the mean of all frames. The limit is 0.1%. |
+| `seen%`, `mean` | What a player sees of a fault. The program draws each frame from the front, the back and both sides, from the four directions between them, and from two raised places. Each picture is about 256 dots high and has the triangles that the game draws, the floor and the weapons. A dot has a fault when something from below shows through the cloth there. `seen%` is the share of these dots in the garment's pictures in the worst frame. The program works it out for all ten pictures and for the six without the directions between, and it takes the larger number. `mean` is the mean of all frames. The limit is 0.1%. |
 | `cm2` | The largest connected spot with a fault, in square centimetres. |
 | `over%`, `for s` | The share of the frames above the limit, and the longest time without a frame below it, in seconds. |
 | `guide%`, `99.9` | The largest growth of an edge of the guide, and the growth that 99.9% of all edges in all frames stay below. |
@@ -299,6 +317,28 @@ When the texture of the named underwear is missing, the person wears the packed 
 
 No limit is ever loosened. A fault is repaired in the shared tools and not on a single item.
 
+### The poses of the tests
+
+`check.py` looks at each frame as the game draws it. `tools/equipment/arms_out.py` gives it the poses. They come from the program `posedump.exe`, which uses the program code of the game. It plays a clip from its start in steps of 1/60 second, on a level floor and with empty hands. In each step, `body_motion::Settle` corrects the feet and the arms as it does in the game. The head keeps still, as in play without a target. After that, `arms_out.py` turns the upper arms outward by the number in `arms_out`. A body that dies gives this turn up within 0.2 seconds.
+
+The game does this in the same order. `Settle` first moves an arm out of the naked body, and the turn of `arms_out` then comes on top. The two turns add up.
+
+`build.py`, `bind.py` and `light.py` read other poses, in which the feet and the arms stay as the clip has them. These come from the older program in `equipment/pose_kit`. The shape of the finished garments was made with them.
+
+| Poses | Program | File in `equipment/fitting/cache` | Read by |
+|---|---|---|---|
+| As the game draws them | `equipment/pose_play/bin/posedump.exe` | `play_<number of the clips>_<commit>/motion_<gender>.npz` | `check.py` |
+| As the clip has them | `equipment/pose_kit/bin/posedump.exe` | `clips_<number of the clips>/motion_<gender>.npz` | `build.py`, `bind.py`, `light.py` |
+
+`equipment/pose_play/engine.json` names the commit that the program was built from. The present one is `fcfbd890d` of the branch `merge/characters`. The commit is also a part of the name of the pose files, so it is always known which state was tested. A change of the poses makes the step `check` of every garment due.
+
+The poses have to come from the same state of `body_motion` and `asset_ja` as the game that players get. To renew them after a change of these crates, do the following.
+
+1. Build the program from a clean checkout of the branch that the game is built from, with `cargo build --release -p motion_audit --example posedump`. The result is `target/release/examples/posedump.exe`.
+2. Copy it to `equipment/pose_play/bin`, and write the full number of the commit into `equipment/pose_play/engine.json`.
+3. Run the test of one garment for the man and of one for the woman. The first test for each body makes the pose file. This takes about a minute and works only on Windows. The other machines need the finished pose files and `engine.json`.
+4. Run the step `check` of every garment again.
+
 ## Keys of a dressed body
 
 The engine puts a dressed body together while the game runs. It starts with the hero body, moves it to the sliders of the person, adds the meshes of the outfit and takes the covered skin out. `character_gen::person` does this.
@@ -324,6 +364,7 @@ A head that no slider moves keeps the name of its file.
 | Loose cloth | `kjk_game::remade::loose` | It gives the solver of the outfit's cloth together with the solver of the hair. The cloth keeps off the weapons in the hands, on the belt and on the back (`Wielded::weapon_capsules`). A rod stands for each sword and each staff, and it reaches from one end of the weapon's model to the other. |
 | Bones that only clothes use | `character_gen::dressing::add_outfit` | A garment is tied to the places that the bones have in its own file. When no skin of the body hangs on a bone, the bone takes its place at rest from the first outfit that uses it. On the woman's body, this is the bone `neck_g` in the collar, which rests 6 cm away from the neck of the hero head in the file of the body. The sliders then move the bone from its new place. When two outfits have such a bone more than 0.1 mm apart, the second one cannot be put on, and the message names the bone. A bone that the skin of the body uses always stays at its place. |
 | Helper joints of stiff plates | `character_gen::helper_joints`, `game_render::helper_joints` | They are worked out after the animation, the face and the look-at movement have moved the bones, and before the shadows and the skins are drawn. All detail levels share them. On a cut limb, a helper joint belongs to the limb of the bone with the largest share. When the limb does not have all bones of the joint, the plate keeps the place on that bone that it had at the moment of the cut. A `dump` tells in `facts.helper_joints` how many bodies have joints, how many joints there are, how many milliseconds the last frame worked on them (`ms`), and how far a plate was from its place when the frame was drawn (`off_mm`). In Studio, `character clothes check` measures the same distance. |
+| Arms out of thick clothes | `character_gen::arms_out`, `kjk_game::arms_out` | The upper arms are turned outward by the number in `arms_out`. This happens after the animations have moved the bones, and before the loose cloth is worked out. Only what is drawn changes, and the hits of a fight stay the same. A `dump` tells in `facts.arms_out` how far each arm is turned. |
 | Soft movement | `character_gen::swing`, `game_render::soft_movement` | The chest and the buttocks have four bones of their own. The points take their share from `soft_<gender>.kjkphys` and `<outfit>.kjkphys`. |
 | A lightsaber on the belt | `kjk_game::hilt_stow` | The hilt hangs from the belt of the outfit, wherever that belt is on this body. It swings, and it stays clear of the hips and the legs. A thigh that comes up, for example in a roll, can still bring a plate of the armor to the hilt. The hilt then moves straight out from the hip until it is clear of the clothes, by up to 7 cm (`stow_fit::StandOff`). |
 | A pistol on the thigh, a rifle or a blade on the back | `kjk_game::stow_fit` | The outer surface of the dressed body is measured once, in its rest pose. The weapon is moved in or out and tilted by up to 14 degrees until it lies on that surface. It may sink into it by 2 mm. For a pistol the body is also measured with both legs straight down, because the clothes at the hip stand out farther over the thigh of a person who stands. The pistol then lies on the outer one of the two surfaces. The hips move against the upper back as a person moves. In each frame, a weapon on the back therefore rests on two points of the clothes, as a strap would pull it against the back (`stow_fit::Follow`). These points can also lie on the thighs, the lower legs and the feet, because a sword meets the thighs of a person who sits, and a staff meets the feet of a person who kneels. The lower end turns by up to 12 degrees toward the body and by up to 25 degrees away from it. A body that is not dressed carries these weapons at the places that KOTOR's bodies have. |

@@ -41,16 +41,19 @@ impl Spot {
 }
 
 /// Chooses the leading points among the `spots`, and finds what each point goes along with.
+/// Around each of them the leading points stand `rarer` times as far apart as `LEAD`.
 /// `order` has all of the spots, and the first ones are chosen first. `joined` tells whether
 /// two places on the guide hang together. A leading point goes along with itself.
 pub(super) fn lead(
     spots: &[Spot],
+    rarer: &[f32],
     order: &[u32],
     joined: impl Fn((u16, Vec3), (u16, Vec3)) -> bool,
 ) -> Vec<Follows> {
     /// A point goes along with leading points up to this far away, in metres.
     const FAR: f32 = 2.0 * LEAD;
-    let cell = |p: Vec3| (p / FAR).floor().as_ivec3().to_array();
+    let most = FAR * rarer.iter().copied().fold(1.0, f32::max);
+    let cell = |p: Vec3| (p / most).floor().as_ivec3().to_array();
     let mut leads: HashMap<[i32; 3], Vec<u32>> = HashMap::new();
     let near = |leads: &HashMap<[i32; 3], Vec<u32>>, own: &Spot, far: f32| {
         let mut list: Vec<(f32, u32)> = cube(cell(own.place))
@@ -65,13 +68,13 @@ pub(super) fn lead(
     };
     for &k in order {
         let spot = &spots[k as usize];
-        if near(&leads, spot, LEAD).is_empty() {
+        if near(&leads, spot, LEAD * rarer[k as usize]).is_empty() {
             leads.entry(cell(spot.place)).or_default().push(k);
         }
     }
     (spots.iter().enumerate())
         .map(|(k, spot)| {
-            let list = near(&leads, spot, FAR);
+            let list = near(&leads, spot, FAR * rarer[k]);
             let own = k as u32;
             let (mut links, mut weights) = ([own; 4], [1.0, 0.0, 0.0, 0.0]);
             if list.first().is_none_or(|first| first.1 == own) {

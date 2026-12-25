@@ -73,6 +73,8 @@ pub struct Cast {
     pub outfits: Vec<Range<usize>>,
     /// The helper joints of the outfits, which carry stiff plates such as knee guards.
     pub joints: Vec<HelperJoint>,
+    /// By how many degrees the outfits turn the upper arms outward.
+    pub arms_out: f32,
     pub guides: Vec<WornGuide>,
     pub model: Model,
     /// For each mesh, the triangles that the game draws on the full model.
@@ -199,12 +201,14 @@ impl Cast {
         let drawn = (shown.meshes.iter())
             .map(|mesh| mesh.indices.as_chunks::<3>().0.to_vec())
             .collect();
+        let arms_out = (files.iter().map(|x| x.0.info.arms_out)).fold(0.0, f32::max);
         Ok(Cast {
             head: Head::of(&ir, skull),
             ir,
             drawn,
             outfits,
             joints,
+            arms_out,
             guides,
             model,
             cut_ms,

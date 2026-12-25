@@ -13,6 +13,7 @@ mod draw;
 mod measure;
 mod replay;
 mod seen;
+mod sheets;
 mod surface;
 
 use std::collections::BTreeMap;
@@ -81,6 +82,10 @@ struct Cli {
     /// The height of each picture in pixels
     #[arg(long, default_value_t = 420)]
     size: u32,
+    /// Turn the upper arms outward by this many degrees. Without it, the files of the outfits
+    /// decide
+    #[arg(long)]
+    arms: Option<f32>,
     /// How many clips play at once
     #[arg(long, default_value_t = 4)]
     jobs: usize,
@@ -228,10 +233,14 @@ fn run(cli: &Cli) -> Result<(), String> {
             .iter_mut()
             .for_each(|clip| clip.then.clone_from(&pose));
     }
-    clips
-        .iter_mut()
-        .for_each(|clip| clip.yaw = cli.yaw.to_radians());
+    let degrees = cli.arms.unwrap_or(cast.arms_out);
+    for clip in &mut clips {
+        clip.yaw = cli.yaw.to_radians();
+        clip.turn_arms(&cast.ir, degrees, !cli.bare);
+    }
     let mut stage = Stage::new(&cast)?;
+    let (sheets, covered) = stage.sheets();
+    println!("{sheets} sheets of loose cloth, {covered} triangles below another sheet.");
     if !cli.bare {
         let back = (cli.back.as_ref())
             .map(|path| arms::Back::read(path, &cli.carry, &cast.ir))
@@ -325,7 +334,7 @@ fn run(cli: &Cli) -> Result<(), String> {
     let mut slow: BTreeMap<u32, (f32, f32, &str)> = BTreeMap::new();
     let mut rows = Vec::new();
     println!(
-        "{:<28}{:>4} | {:>6} {:>6} {:>5} {:>5} {:>5} | {:>6} {:>6} | {:>6} {:>6} | {:>6} {:>6} {:>6} | {:>6} {:>6} | {:>5} | {:>5} | {:>6} {:>5} {:>6} {:>5} {:>5} | {:>5} {:>6} | {:>5} | {:>6} {:>6} | {:>5} {:>5} | {:>6} {:>6} {:>6}",
+        "{:<28}{:>4} | {:>6} {:>6} {:>5} {:>5} {:>5} | {:>6} {:>6} | {:>6} {:>6} | {:>6} {:>6} {:>6} | {:>6} {:>6} | {:>5} | {:>5} | {:>6} {:>5} {:>6} {:>5} {:>5} | {:>5} {:>6} | {:>5} | {:>6} {:>6} | {:>5} {:>5} | {:>6} {:>6} {:>6} | {:>6} {:>6} {:>6} | {:>6} {:>6} | {:>6} {:>5}",
         "clip",
         "fps",
         "seen%",
@@ -358,7 +367,14 @@ fn run(cli: &Cli) -> Result<(), String> {
         "p99",
         "cape",
         "share%",
-        "worst%"
+        "worst%",
+        "inner%",
+        "mean",
+        "any%",
+        "sheet%",
+        "mean",
+        "all%",
+        "over%"
     );
     let alone = (cli.alone && !cli.no_time).then(cost::Alone::new);
     for (&(c, fps), (report, marks)) in &done {
@@ -403,7 +419,7 @@ fn run(cli: &Cli) -> Result<(), String> {
             mean /= count.max(1) as f64;
         }
         println!(
-            "{:<28}{:>4} | {:>6.2} {:>6.3} {:>5.1} {:>5.1} {:>5.2} | {:>6.1} {:>6.1} | {:>6.1} {:>6.1} | {:>6.1} {:>6.2} {:>6.2} | {:>6.1} {:>6.2} | {:>5.1} | {:>5.1} | {:>6.1} {:>5.1} {:>6.1} {:>5.0} {:>5.0} | {:>5.2} {:>6.3} | {:>5.1} | {:>6.1} {:>6.1} | {:>5.2} {:>5.2} | {:>6.1} {:>6.2} {:>6.2}{}",
+            "{:<28}{:>4} | {:>6.2} {:>6.3} {:>5.1} {:>5.1} {:>5.2} | {:>6.1} {:>6.1} | {:>6.1} {:>6.1} | {:>6.1} {:>6.2} {:>6.2} | {:>6.1} {:>6.2} | {:>5.1} | {:>5.1} | {:>6.1} {:>5.1} {:>6.1} {:>5.0} {:>5.0} | {:>5.2} {:>6.3} | {:>5.1} | {:>6.1} {:>6.1} | {:>5.2} {:>5.2} | {:>6.1} {:>6.2} {:>6.2} | {:>6.2} {:>6.3} {:>6.2} | {:>6.2} {:>6.3} | {:>6.2} {:>5.1}{}",
             report.clip,
             fps,
             report.seen.worst,
@@ -437,6 +453,13 @@ fn run(cli: &Cli) -> Result<(), String> {
             report.cape.deepest_mm,
             report.cape.share * 100.0,
             report.cape.worst_share * 100.0,
+            report.layers.inner,
+            report.layers.inner_mean,
+            report.layers.any_inner,
+            report.layers.sheets,
+            report.layers.sheets_mean,
+            report.layers.all,
+            report.layers.frames,
             if report.resets > 0 {
                 format!("  {} resets", report.resets)
             } else {

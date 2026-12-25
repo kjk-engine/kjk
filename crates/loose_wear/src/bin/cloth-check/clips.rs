@@ -3,6 +3,7 @@
 use asset_ja::rig::{MoveStyle, Options, retarget_with};
 use asset_odyssey::anim::{AnimationIr, sample_orientation};
 use asset_odyssey::model::ModelIr;
+use character_gen::arms_out::{ArmsOut, Hold};
 use character_gen::helper_joints::HelperJoint;
 use fmt_ja::animation_cfg::{AnimationConfig, Sequence};
 use fmt_ja::ghoul2::{Gla, Glm};
@@ -24,6 +25,8 @@ pub struct Clip {
     bound: Vec<Option<usize>>,
     /// The helper joints of the outfits on the body.
     joints: Vec<HelperJoint>,
+    /// The turn of the upper arms that the outfits ask for, and what the arms do.
+    arms: Option<(ArmsOut, Hold)>,
     scale: f32,
     /// How fast the character walks through the world meanwhile, in metres
     /// per second.
@@ -47,6 +50,7 @@ impl Clip {
             name: name.into(),
             bound: ir.bind(body),
             joints: joints.to_vec(),
+            arms: None,
             scale: body.animation_scale,
             ir,
             speed,
@@ -54,6 +58,17 @@ impl Clip {
             then: None,
             yaw: 0.0,
         }
+    }
+
+    /// Turns the upper arms outward by `degrees`, as the game does for thick clothes. Hands
+    /// that hold weapons (`armed`) keep their direction. A dead body has no turn.
+    pub fn turn_arms(&mut self, body: &ModelIr, degrees: f32, armed: bool) {
+        let dies = self.name == "die" || self.name.contains("DEATH");
+        let hold = Hold {
+            free: [if dies { 0.0 } else { 1.0 }; 2],
+            keeps_way: [if armed { 1.0 } else { 0.0 }; 2],
+        };
+        self.arms = ArmsOut::new(&body.nodes, degrees).map(|rule| (rule, hold));
     }
 
     /// The time that the body moves, in seconds.
@@ -81,6 +96,15 @@ impl Clip {
                 for (own, then) in pose.iter_mut().zip(then) {
                     own.translation = own.translation.lerp(then.translation, over);
                     own.rotation = own.rotation.slerp(then.rotation, over);
+                }
+            }
+            if let Some((rule, hold)) = &self.arms {
+                let local = |node: usize| {
+                    let at = pose.get(node)?;
+                    Some((at.translation, at.rotation))
+                };
+                for (node, turn) in rule.turns(*hold, local).into_iter().flatten() {
+                    pose[node].rotation = turn;
                 }
             }
             self.follow(body, &mut pose);

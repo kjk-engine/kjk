@@ -9,7 +9,7 @@ use glam::{Affine3A, Vec3A, Vec4};
 use wide::f32x4;
 
 use super::Drape;
-use super::cut::{Hangs, LIMBS, NONE};
+use super::cut::{LIMBS, NONE};
 use super::fine::{BESIDE, Placed};
 use super::limb::smooth;
 use super::pattern::{Pattern, line, walk};
@@ -42,6 +42,10 @@ const FLAT: f32 = 0.0005;
 /// The outer side of the cloth keeps this distance from the arm or the weapon, in metres.
 const CLEAR: f32 = 0.0012;
 
+/// Two sheets of cloth below an arm lie this far apart beyond half of their thickness, in
+/// metres.
+const SHEET: f32 = 0.003;
+
 /// A straight piece of an arm, or a weapon.
 pub(super) struct Rod {
     ends: [Vec3A; 2],
@@ -53,8 +57,8 @@ pub(super) struct Rod {
 
 /// The plane that touches the body below a sample.
 #[derive(Clone, Copy)]
-struct Ground {
-    point: u16,
+pub(super) struct Ground {
+    pub point: u16,
     middle: Vec3A,
     normal: Vec3A,
     height: f32,
@@ -109,7 +113,7 @@ impl Rod {
     /// Whether each of four places lies in the valley or less than `LAYER` below it, one bit for
     /// each. `up` is as in `sees`, for each of them.
     #[inline]
-    fn takes(&self, p: &[f32x4; 3], up: &[f32x4; 3]) -> u32 {
+    fn takes(&self, p: &[f32x4; 3], up: &[f32x4; 3], clear: f32) -> u32 {
         let same = f32x4::splat;
         let from = self.ends[0].to_array();
         let whole = (self.ends[1] - self.ends[0]).to_array();
@@ -122,7 +126,7 @@ impl Rod {
         let high = dot(way, *up);
         let beside = (dot(way, way) - high * high).fast_max(f32x4::ZERO);
         // The round part of the valley, and its slope. The valley is the lower one of the two.
-        let radius = self.radius + CLEAR;
+        let radius = self.radius + clear;
         let [_, cosine, tangent] = SLOPE;
         let slope = beside.sqrt() * same(tangent) - same(radius / cosine);
         let round = same(radius * radius) - beside;
@@ -136,8 +140,11 @@ impl Rod {
     /// the rod to the cloth on it.
     #[inline]
     fn counts(&self, seat: &Seat, up: Vec3A, radius: f32) -> f32 {
-        // A rod that points at the body has no valley.
+        // Cloth that hangs freely far from the rod stays as it is. And a rod that points at the
+        // body has no valley.
+        let apart = seat.far.sqrt() - radius;
         smooth((radius + WIDE - seat.beside) / FADES)
+            * smooth((WIDE - apart) / FADES)
             * smooth((0.9 - self.along.dot(up).abs()) / 0.3)
     }
 }
@@ -177,7 +184,7 @@ impl Drape {
         world: &[Frame],
     ) -> Vec<Rod> {
         let mut rods = Vec::new();
-        if !pattern.cut.hangs.contains(&Hangs::Skirt) {
+        if !pattern.cut.skirt.contains(&true) {
             return rods;
         }
         for limb in 1..3 {
@@ -209,7 +216,7 @@ impl Drape {
     }
 
     /// The body below a sample.
-    fn ground_of(
+    pub(super) fn ground_of(
         &self,
         pattern: &Pattern,
         skin: &Field,
@@ -262,7 +269,7 @@ impl Drape {
         /// The middle of the foot must lie this far on one side of the cloth, in metres.
         const SIDE: f32 = 0.02;
         let cut = &pattern.cut;
-        if !cut.hangs.contains(&Hangs::Skirt) {
+        if !cut.skirt.contains(&true) {
             return;
         }
         let outer = |s: usize| {
@@ -312,7 +319,7 @@ impl Drape {
             let long = (foot.iter().map(|p| p.distance_squared(middle))).fold(0.0, f32::max);
             let long = long.sqrt();
             for (s, &(start, end)) in cut.flocks.iter().enumerate() {
-                if start == end || cut.hangs[usize::from(cut.samples[s].guide)] != Hangs::Skirt {
+                if start == end || !cut.skirt[usize::from(cut.samples[s].guide)] {
                     continue;
                 }
                 let place = prime[cut.samples[s].prime as usize].place;
@@ -414,9 +421,10 @@ impl Drape {
         let mut low: Vec<(usize, Vec4, f32)> = Vec::new();
         for (s, &(start, end)) in cut.leads.iter().enumerate() {
             let guide = usize::from(cut.samples[s].guide);
-            if start == end || cut.hangs[guide] != Hangs::Skirt {
+            if start == end || !cut.skirt[guide] {
                 continue;
             }
+            let (below_it, clear) = (cut.below(guide, SHEET), CLEAR + cut.above(guide, SHEET));
             let (middle, size) = (middles[s], pattern.flock_size[s]);
             close.clear();
             close.extend(rods.iter().filter(|rod| {
@@ -437,7 +445,7 @@ impl Drape {
             };
             close.retain(|rod| {
                 let seat = rod.sees(middle, ground.normal);
-                seat.over(rod.radius + CLEAR) > -LAYER - STEEP * size - TURNS
+                seat.over(rod.radius + clear) > -LAYER - STEEP * size - TURNS
             });
             if close.is_empty() {
                 continue;
@@ -470,7 +478,7 @@ impl Drape {
                     let p = prime[(first + k).min(end as usize - 1)].place;
                     f32x4::new(p.extend(0.0).to_array())
                 }));
-                let takes = close.iter().map(|rod| rod.takes(&[x, y, z], &up));
+                let takes = close.iter().map(|rod| rod.takes(&[x, y, z], &up, clear));
                 let any = takes.fold(0, |all, own| all | own);
                 low.extend((0..count).filter_map(|k| {
                     let (plane, sum) = planes[k];
@@ -485,7 +493,7 @@ impl Drape {
                 seats.clear();
                 seats.extend(close.iter().filter_map(|&rod| {
                     let seat = rod.sees(p, up);
-                    let radius = rod.radius + CLEAR;
+                    let radius = rod.radius + clear;
                     (seat.beside < radius + WIDE && seat.over(radius) > -LAYER)
                         .then_some((rod, seat))
                 }));
@@ -500,13 +508,13 @@ impl Drape {
                     (own, normal, _) = around(k).measure(p);
                 }
                 if normal.dot(up) > 0.5 && cut.encloses(guide, usize::from(cut.skin.limb[k])) {
-                    far = own;
+                    far = own + pattern.belt(skin, guide, k, p);
                 }
                 // The heights go into the layer below the valley, and none of them changes
                 // places with another one.
                 let into = |over: f32, layer: f32| over.max(0.0).powi(2) / (over.max(0.0) + layer);
                 // The body holds the cloth up.
-                let most = into(far - rest.room, FLAT);
+                let most = into(far - rest.room - below_it, FLAT);
                 if most <= 0.0 {
                     continue;
                 }
@@ -542,8 +550,8 @@ impl Drape {
                         });
                         radius = (seat.far.sqrt() - far).clamp(0.01, THICKEST);
                     }
-                    let over = seat.over(radius + CLEAR);
-                    let counts = rod.counts(seat, up, radius + CLEAR);
+                    let over = seat.over(radius + clear);
+                    let counts = rod.counts(seat, up, radius + clear);
                     drop = drop.max(into(over + LAYER, 0.5 * LAYER).min(most) * counts);
                 }
                 placed.place -= up * (drop * rest.share);

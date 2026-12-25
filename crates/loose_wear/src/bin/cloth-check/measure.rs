@@ -136,6 +136,27 @@ pub struct Seen {
     pub longest_above_floor_s: f32,
 }
 
+/// The layers of the garment that come through each other (`sheets`), in percent of the
+/// garment's picture.
+#[derive(Default, Clone, serde::Serialize)]
+pub struct Layers {
+    /// The largest and the mean share where the inner side lies outside of the outer side.
+    pub inner: f32,
+    pub inner_mean: f32,
+    /// The same together with the places where nobody sees it (`sheets::SHADES`).
+    pub any_inner: f32,
+    pub any_inner_mean: f32,
+    /// The same where a sheet comes through the sheet that covers it.
+    pub sheets: f32,
+    pub sheets_mean: f32,
+    /// The largest share of these faults and the faults in `Seen` together, and the share of
+    /// the frames over the limit with all of them.
+    pub all: f32,
+    pub frames: f32,
+    /// The time of the worst frame.
+    pub time: f32,
+}
+
 #[derive(Default, Clone, serde::Serialize)]
 pub struct Report {
     pub clip: String,
@@ -156,6 +177,7 @@ pub struct Report {
     pub cape: Sunk,
     pub floor_mm: f32,
     pub seen: Seen,
+    pub layers: Layers,
     /// The share of the frames in which the line through the bones of an arm
     /// or a leg goes through the cloth, in percent, and the time of the
     /// first one.
@@ -194,7 +216,7 @@ pub struct Shot {
     /// The middle of the picture and its height, in metres.
     pub middle: Vec3,
     pub height: f32,
-    /// All six views of `seen` with the faults in red, in place of the pieces.
+    /// All views of `seen` with the faults in red, in place of the pieces.
     pub seen: Option<RgbImage>,
 }
 
@@ -247,6 +269,11 @@ fn crosses([a, b]: [Vec3; 2], [p, q, r]: [Vec3; 3]) -> Option<f32> {
 }
 
 impl<'a> Stage<'a> {
+    /// The number of sheets of the loose cloth, and of triangles that another sheet covers.
+    pub fn sheets(&self) -> (usize, usize) {
+        self.eyes.sheets.count()
+    }
+
     pub fn new(cast: &'a Cast) -> Result<Stage<'a>, String> {
         let ir = &cast.ir;
         let garments = cast.model.garments.as_ref().ok_or("no loose cloth")?;
@@ -494,7 +521,7 @@ impl<'a> Stage<'a> {
         let (mut guide, mut fine) = (Counts::default(), Counts::default());
         let mut marks = Marks::new();
         let mut shots: Vec<Shot> = Vec::new();
-        let mut worst_shots: [Option<Shot>; 6] = Default::default();
+        let mut worst_shots: [Option<Shot>; 7] = Default::default();
         let mut deepest = [0.0f32; 2];
         // Where the worst points of this frame are.
         let mut spots = [Vec3::ZERO; 5];
@@ -715,6 +742,19 @@ impl<'a> Stage<'a> {
             for (all, own) in report.seen.sorts.iter_mut().zip(look.sorts) {
                 all.iter_mut().zip(own).for_each(|(a, b)| *a += b as f32);
             }
+            let [inner, sheets, all, any] = look.layers();
+            let layers = &mut report.layers;
+            layers.inner = layers.inner.max(inner * 100.0);
+            layers.inner_mean += inner * 100.0;
+            layers.any_inner = layers.any_inner.max(any * 100.0);
+            layers.any_inner_mean += any * 100.0;
+            layers.sheets = layers.sheets.max(sheets * 100.0);
+            layers.sheets_mean += sheets * 100.0;
+            layers.frames += f32::from(all > LIMIT);
+            let new_layers = all * 100.0 > layers.all;
+            if new_layers {
+                (layers.all, layers.time) = (all * 100.0, time as f32);
+            }
             let new_seen = share * 100.0 > report.seen.worst;
             if new_seen {
                 report.seen.worst = share * 100.0;
@@ -803,7 +843,8 @@ impl<'a> Stage<'a> {
                         || stretched
                         || new_fine
                         || new_cape
-                        || new_seen))
+                        || new_seen
+                        || new_layers))
             {
                 let shot = |label: String, spot: Option<Vec3>| Shot {
                     label,
@@ -822,6 +863,13 @@ impl<'a> Stage<'a> {
                             format!("seen {:.2}% {}", report.seen.worst, report.seen.what),
                             None,
                         )
+                    });
+                }
+                if worst && new_layers {
+                    let picture = self.eyes.picture(&mut paper, &posed, &weapons, from);
+                    worst_shots[6] = Some(Shot {
+                        seen: Some(picture),
+                        ..shot(format!("layers {:.2}%", report.layers.all), None)
                     });
                 }
                 if asked {
@@ -866,6 +914,15 @@ impl<'a> Stage<'a> {
         report.too_high_mm = self.too_high(&wearing, clip, &nodes);
         report.raised = raised.0 as f32 / raised.2.max(1) as f32 * 100.0;
         report.climbs_mm = raised.1 / raised.2.max(1) as f32 * 1000.0;
+        let layers = &mut report.layers;
+        for sum in [
+            &mut layers.inner_mean,
+            &mut layers.sheets_mean,
+            &mut layers.any_inner_mean,
+        ] {
+            *sum /= (frames + 1) as f32;
+        }
+        layers.frames *= 100.0 / (frames + 1) as f32;
         report.seen.mean = (seen_sum / (frames + 1) as f64) as f32 * 100.0;
         report.seen.frames = over as f32 / (frames + 1) as f32 * 100.0;
         report.seen.frames_above_floor = over_above as f32 / (frames + 1) as f32 * 100.0;

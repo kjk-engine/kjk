@@ -181,6 +181,7 @@ impl BodySurface {
         // it.
         let mut fine = Vec::with_capacity(self.fine.len());
         let mut worn = Skinned::default();
+        let mut on_top = Vec::new();
         for &at in &self.fine {
             let mut mesh = Skinned::default();
             append(ir, at, &mut mesh, &mut joints)?;
@@ -195,16 +196,22 @@ impl BodySurface {
                 carry: vec![[1.0, 0.0, 0.0, 0.0]; n],
                 share: vec![0.0; n],
             };
-            // The cloth is not laid over the points on top of it.
-            let mut above = vec![false; n];
+            // A cloth is not laid over the points on top of it. A belt lies on top of a skirt
+            // and below a coat, so it counts for the body when one of the two lies on it.
+            let mut above = vec![0u8; n];
+            let mut below = vec![false; n];
             let mut first = 0;
-            for guide in guides {
+            for (number, guide) in guides.iter().enumerate() {
                 for own in guide.meshes.iter().filter(|own| own.mesh == at) {
                     if own.share.len() != n {
                         return Err(format!("the links of the mesh {at} do not fit it"));
                     }
                     for i in 0..n {
-                        above[i] |= own.share[i] == ABOVE;
+                        if own.share[i] != ABOVE {
+                            below[i] = true;
+                        } else if number < 8 {
+                            above[i] |= 1 << number;
+                        }
                         if own.share[i] > out.share[i] {
                             out.links[i] = own.links[i].map(|k| k + first);
                             out.carry[i] = own.weights[i];
@@ -214,7 +221,8 @@ impl BodySurface {
                 }
                 first += guide.points.len() as u32;
             }
-            for i in (0..n).filter(|&i| out.share[i] == 0.0 && !above[i]) {
+            for i in (0..n).filter(|&i| out.share[i] == 0.0 && below[i]) {
+                on_top.push(above[i]);
                 worn.points.push(out.mesh.points[i]);
                 worn.joints.push(out.mesh.joints[i]);
                 worn.weights.push(out.mesh.weights[i]);
@@ -224,6 +232,7 @@ impl BodySurface {
         for &at in self.worn.iter().filter(|at| !self.fine.contains(at)) {
             append(ir, at, &mut worn, &mut joints)?;
         }
+        on_top.resize(worn.points.len(), 0);
         let nodes: HashMap<String, u32> = (ir.nodes.iter().enumerate())
             .map(|(at, node)| (node.name.to_ascii_lowercase(), at as u32))
             .collect();
@@ -272,6 +281,7 @@ impl BodySurface {
             fine,
             skin,
             worn,
+            on_top,
             joints,
             anchor,
         })
