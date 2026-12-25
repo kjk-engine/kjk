@@ -159,7 +159,7 @@ impl Tops {
     }
 
     /// Whether the light that comes from `way` reaches `p`.
-    fn lit(&self, p: Vec3, way: Vec3) -> bool {
+    pub(crate) fn lit(&self, p: Vec3, way: Vec3) -> bool {
         (1..240).all(|step| {
             let at = p + way * (step as f32 * 0.5);
             self.at(at.truncate()) < at.z
