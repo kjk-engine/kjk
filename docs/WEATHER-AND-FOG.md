@@ -28,6 +28,7 @@ These keys sit at the top level of the file.
 | `sky_fog_most` | 1 | The most fog the far sky keeps past `sky_fog_end`, from 0 to 1. |
 | `sky_mist` | 0 | How much the sky drawn on the area's sky rooms (`sky_rooms`, lit by `sky_light`) gives way to the distance fog's colour near the horizon, from 0 to 1. A sky room takes no fog of its own, so without it the low sky glares at twice the sky's mean (under `sky_horizon` 4) through every far opening. In rain, the camera sees the low sky through kilometres of mist. At 1 the horizon shows the fog's colour, and the share falls off as e^(-6 z) toward the zenith, where z is the height of the view's way over the horizon. 0 draws as before. |
 | `sky_unlit` | false | Whether the area's sky rooms (`sky_rooms`) are drawn unlit under a bake, from their texture alone, as Enhanced lighting draws them. Without it, a sky room's walls that have no lightmap are lit as a room's other flat meshes are. Under the Dune Sea's bake each wall of its sky box then took a tint of its own, with hard seams between the walls. |
+| `shadow_rooms` | none | The rooms, by their names or the beginnings of their names, that stop traced light although they have no floor of their own. The game takes a room without a floor in the walkmesh for a backdrop, and traced light passes through it. The Eastern Dune Sea (`tat_m18ac`) needs it, because KOTOR keeps that area's whole walkmesh in two rooms and its dunes in a third. |
 
 ## Puddles and wet surfaces
 

@@ -1321,8 +1321,9 @@ pub(crate) struct Spawner<'t> {
     /// added or shaped by a bake), the box that holds them (game space).
     pub modded_bounds: BTreeMap<usize, (Vec3, Vec3)>,
     /// The room spawned now has a floor, so it is neither a sky nor a
-    /// backdrop. Each of its meshes that writes depth then gets an
-    /// acceleration structure, which stops a fight's light under Ultra
+    /// backdrop, or the area's look file names it (`Look::shadow_rooms`).
+    /// Each of its meshes that writes depth then gets an acceleration
+    /// structure, which stops a fight's light under Ultra
     /// (`ray_structures::RayRoom`).
     pub walled: bool,
     /// The room spawned now is one of the area's sky rooms
@@ -4863,7 +4864,11 @@ pub(crate) fn build_cell(
         let is_room = !loaded.lit || room.is_some();
         spawner.room = room;
         spawner.walled = room.is_some_and(|room| {
-            !loaded.rooms[room].floor.is_empty() || loaded.rooms[room].floor_error.is_some()
+            let room = &loaded.rooms[room];
+            !room.floor.is_empty()
+                || room.floor_error.is_some()
+                || (spawner.look.as_deref())
+                    .is_some_and(|look| look.casts_without_floor(&room.name))
         });
         spawner.sky_room = room.is_some_and(|room| {
             let name = loaded.rooms[room].name.to_ascii_lowercase();

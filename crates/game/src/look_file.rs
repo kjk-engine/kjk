@@ -99,6 +99,12 @@ pub struct Look {
     /// Whether the sky rooms are drawn unlit under a bake, from their
     /// texture alone, as under Enhanced lighting (`sky_unlit`).
     pub sky_unlit: bool,
+    /// The names, or their beginnings, of the rooms whose meshes stop the
+    /// traced light although they have no floor (`shadow_rooms`), in lower
+    /// case. A room without a floor is taken for a backdrop. KOTOR's
+    /// Eastern Dune Sea keeps its whole walkmesh in two rooms and its dunes
+    /// in a third, so the suns shone through the dunes.
+    pub shadow_rooms: Vec<String>,
 }
 
 impl Look {
@@ -134,16 +140,20 @@ impl Look {
         });
         let view_far = number(&table, "view_far").map(|far| far.clamp(100.0, 20_000.0));
         let visual = crate::visual_settings::AreaVisual::of_table(&table);
-        let sky_rooms = table
-            .get("sky_rooms")
-            .and_then(|v| v.as_array())
-            .map(|names| {
-                names
-                    .iter()
-                    .filter_map(|name| name.as_str().map(str::to_ascii_lowercase))
-                    .collect()
-            })
-            .unwrap_or_else(Vec::new);
+        let rooms = |key: &str| -> Vec<String> {
+            table
+                .get(key)
+                .and_then(|v| v.as_array())
+                .map(|names| {
+                    names
+                        .iter()
+                        .filter_map(|name| name.as_str().map(str::to_ascii_lowercase))
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let sky_rooms = rooms("sky_rooms");
+        let shadow_rooms = rooms("shadow_rooms");
         let sky_unlit = table
             .get("sky_unlit")
             .and_then(|v| v.as_bool())
@@ -155,6 +165,7 @@ impl Look {
             visual,
             sky_rooms,
             sky_unlit,
+            shadow_rooms,
         }
     }
 
@@ -176,7 +187,17 @@ impl Look {
             visual: look.visual,
             sky_rooms: Vec::new(),
             sky_unlit: false,
+            shadow_rooms: Vec::new(),
         }))
+    }
+
+    /// Whether the room `name` stops the traced light although it has no
+    /// floor (`shadow_rooms`).
+    pub fn casts_without_floor(&self, name: &str) -> bool {
+        let name = name.to_ascii_lowercase();
+        self.shadow_rooms
+            .iter()
+            .any(|room| name.starts_with(room.as_str()))
     }
 
     /// Its air and weather, when it sets them.
