@@ -39,6 +39,7 @@ use kjk_game::viewer::LoadedScene;
 
 mod crests;
 mod edges;
+mod falls;
 mod grains;
 mod rush;
 
@@ -49,12 +50,18 @@ pub const SHADERS: &[kjk_game::shader_checks::SystemShader] =
         kjk_game::system_shader!("blown_sand.wesl"),
         kjk_game::system_shader!("crest_sand.wesl"),
         kjk_game::system_shader!("sand_rush.wesl"),
+        kjk_game::system_shader!("sand_fall.wesl"),
     ];
 
 pub const SYSTEM: kjk_game::systems::SystemCrate = kjk_game::systems::SystemCrate {
     name: "blown sand",
     plugin: |app| {
-        app.add_plugins((BlownSandPlugin, crests::CrestSandPlugin, rush::SandRushPlugin));
+        app.add_plugins((
+            BlownSandPlugin,
+            crests::CrestSandPlugin,
+            rush::SandRushPlugin,
+            falls::SandFallPlugin,
+        ));
     },
     shaders: SHADERS,
     area_builders: &[
@@ -67,6 +74,11 @@ pub const SYSTEM: kjk_game::systems::SystemCrate = kjk_game::systems::SystemCrat
             name: "crest sand",
             after: &[],
             build: crests::build,
+        },
+        AreaBuilder {
+            name: "sand fall",
+            after: &[],
+            build: falls::build,
         },
     ],
     vertex_attributes: &[],

@@ -309,6 +309,26 @@ A place blows when one of the wind's gusts crosses it, and only when it is its t
 
 In an area with strong gusts, which the next section describes, the places do not take turns. They blow with the strong gust and are still between two gusts.
 
+## Falling sand
+
+The `[sand_fall]` table lets thin curtains of sand run over a lip of rock and fall, such as at the mouth of a cave. Each `[[sand_fall.stream]]` is one curtain. An area without a stream draws nothing. It is drawn under Enhanced lighting only.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `colour` | `[0.62, 0.62, 0.62]` | The sand's colour, as a picture would store it. |
+| `strength` | 1 | How dense all streams are, from 0 to 4. |
+| `rhythm_s` | 17 | About how many seconds pass from one swell of a stream to the next. Each stream has a pace of its own near this one. |
+| `gust` | 0.6 | How much a strong gust (`[sand_gust]`) adds to every stream while it passes. |
+| `speed` | 5 | How fast the sand falls in the end, in metres a second. |
+| `spread_m` | 0.35 | How far the sand spreads on its way down, in metres. |
+| `dust` | 1 | How much dust rises where the sand lands, from 0 to 4. |
+
+A stream has `from` and `to`, the two ends of the edge that the sand leaves, and `ground`, the height at which it lands. Its own `strength` (1) multiplies the table's. An area can have up to 16 streams.
+
+A stream swells, thins to a trickle, and stops for some seconds. While no strong gust blows, the streams of an area never all stop, and two or more streams never all run full.
+
+`KJK_SAND_FALL=on` lets every stream run full, and `KJK_SAND_FALL=off` hides them all.
+
 ## Strong gusts over sand
 
 The `[sand_gust]` table of an area's ground file lets a strong gust cross the area's sand now and then. It drives sand over the ground, makes the crests of the dunes smoke, fills the prints of boots, and sweeps stretches of the ripples smooth, which form again after it. The area needs the `[sand]` and `[sand_rise]` tables and a `sand_wind`.
