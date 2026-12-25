@@ -295,7 +295,7 @@ fn vertex(@location(0) corner: vec3<f32>) -> Varyings {
     // When its crest no longer blows, what still hangs in the sky goes too.
     out.flew = flown(age) + 9.0 * (1.0 - smoothstep(0.08, 0.35, blew_at(0.0)));
     // The same gold from every side, or it turns white before a sun.
-    out.gold = dot(sand.colour.rgb * PALE * ground * LEAST_LIGHT, vec3<f32>(0.25, 0.65, 0.10)) * vec3<f32>(1.25, 0.90, 0.34);
+    out.gold = dot(sand.colour.rgb * PALE * ground * LEAST_LIGHT, vec3<f32>(0.25, 0.65, 0.10)) * vec3<f32>(1.22, 0.90, 0.35);
     out.position = position_world_to_clip(world);
     return out;
 }
@@ -338,6 +338,6 @@ fn fragment(in: Varyings) -> @location(0) vec4<f32> {
     if sand.soft.w < 0.5 {
         colour = encode_22(min(colour, vec3<f32>(1.0)));
     }
-    let taken = min(cover * select(mix(1.42, SWALLOWS, before.y), GRAIN_SWALLOWS, in.at.z > 0.5), 1.0);
+    let taken = min(cover * select(mix(1.36, SWALLOWS, before.y), GRAIN_SWALLOWS, in.at.z > 0.5), 1.0);
     return vec4<f32>(colour * cover, taken);
 }

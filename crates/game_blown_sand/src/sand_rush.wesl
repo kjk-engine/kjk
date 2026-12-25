@@ -54,9 +54,9 @@ const MOST_STEPS: i32 = 44;
 const RIPPLES_PER_M: f32 = 128.0;
 const NO_LAND: f32 = -500.0;
 // How dark the shadow of the thickest sand is on the ground.
-const SHADE: f32 = 0.60;
+const SHADE: f32 = 0.68;
 // How far before the sand its shadow runs, in metres.
-const SHADOW_AHEAD_M: f32 = 2.6;
+const SHADOW_AHEAD_M: f32 = 3.1;
 // The calm ground around a body, in metres to each side of it, and how many
 // times as far it reaches up and down the wind. It is much larger than a body
 // would make it: the player's camera looks over the shoulder and sees no ground
@@ -187,9 +187,12 @@ fn thick(game: vec2<f32>, surge: f32) -> f32 {
 // so the true one lies under the bright sand that hides it. This one falls
 // farther to the side away from them, which is down the wind: a dark edge runs
 // over the ripples before each surge, and shows in the holes behind it.
-fn shadow(game: vec2<f32>, out: f32, far: f32) -> f32 {
+fn shadow(game: vec2<f32>, out: f32, far: f32, here: f32) -> f32 {
     let wind = rush.strong.place.zw;
-    let before = game - wind * SHADOW_AHEAD_M;
+    // Its border is torn.
+    let seconds = rush.strong.time.x;
+    let tears = noise(vec3<f32>(game * 0.8, 0.8 * seconds)) + 0.5 * noise(vec3<f32>(game * 2.6, 1.3 * seconds)) - 0.75;
+    let before = game - wind * (SHADOW_AHEAD_M + 1.3 * tears);
     let blows = strong_gust(rush.strong, before, 0.0) * left_down_wind(before);
     if blows <= 0.0 {
         return 0.0;
@@ -198,7 +201,7 @@ fn shadow(game: vec2<f32>, out: f32, far: f32) -> f32 {
     let around = parted(before);
     let surge = strong_surge(rush.strong, before);
     let falls = max(surge, 0.3 * out);
-    return SHADE * blows * smoothstep(0.08, 0.55, falls) * mix(mix(0.32, 0.60, far), 1.0, smoothstep(0.20, 0.66, broad_raw(around.came)));
+    return SHADE * blows * smoothstep(0.08, 0.55, falls) * mix(mix(max(0.22, 0.45 * far), 0.62, 1.0 - smoothstep(0.08, 0.45, here)), 1.0, smoothstep(0.20, 0.66, broad_raw(around.came)));
 }
 
 // The heap of sand before a body lays its own shade on the calm ground behind
@@ -250,7 +253,7 @@ fn racing(at: vec2<f32>, wide: f32, speed: f32, salt: f32) -> f32 {
 // The racing grains at `at` (from `lanes`), where a pixel covers `covers`
 // metres along and across the wind. They blend into the sheet far off.
 fn grains_at(at: vec2<f32>, covers: vec2<f32>) -> f32 {
-    let clear = 1.0 - smoothstep(0.10, 0.30, covers.x);
+    let clear = 1.0 - smoothstep(0.03, 0.08, max(covers.x, covers.y));
     if clear <= 0.0 {
         return 0.0;
     }
@@ -307,7 +310,7 @@ fn parted(game: vec2<f32>) -> Parted {
         let seconds = rush.strong.time.x;
         let frays = noise(vec3<f32>((down - 3.6 * seconds) / 0.75, off / 0.45, seconds * 0.9))
             + 0.6 * noise(vec3<f32>((down - 3.6 * seconds) / 0.26, off / 0.16, seconds * 1.6)) - 0.8;
-        let edge = far + 0.42 * frays;
+        let edge = far + 0.30 * frays;
         out.left *= mix(0.06, 1.0, smoothstep(0.70, 1.02, edge));
         let ring = (edge - 1.16) / 0.26;
         out.heap = max(out.heap, exp(-ring * ring) * smoothstep(0.75, -0.45, at.x));
@@ -327,7 +330,7 @@ fn beside_someone(game: vec2<f32>) -> bool {
 }
 
 // Where a single grain that flies toward a body is pushed.
-fn pushed(game: vec2<f32>) -> vec2<f32> {
+fn pushed(game: vec2<f32>, share: f32) -> vec2<f32> {
     let wind = rush.strong.place.zw;
     let beside = vec2<f32>(-wind.y, wind.x);
     var at = game;
@@ -339,7 +342,7 @@ fn pushed(game: vec2<f32>) -> vec2<f32> {
         }
         let down = dot(rel, wind) / CALM_M;
         let off = dot(rel, beside);
-        let wide = CALM_M * smoothstep(-1.5 * CALM_UP, -0.4, down) * (1.0 - smoothstep(0.5, 1.3 * CALM_DOWN, down));
+        let wide = share * CALM_M * smoothstep(-1.5 * CALM_UP, -0.4, down) * (1.0 - smoothstep(0.5 * share, 1.3 * share * CALM_DOWN, down));
         at += beside * (select(-1.0, 1.0, off > 0.0) * (sqrt(0.25 * off * off + wide * wide) - 0.5 * abs(off)));
     }
     return at;
@@ -408,15 +411,21 @@ fn vertex(@location(0) corner: vec3<f32>) -> Varyings {
     let focus = vec2<f32>(middle.x, -middle.z);
     let side = rush.focus.w * 0.42;
     let speed = mix(4.2, 7.4, own.w);
-    var game = own.xy * 2.0 * side + wind * (speed * seconds);
-    game = focus + (fract((game - focus) / (2.0 * side) + 0.5) - 0.5) * 2.0 * side;
+    // Half of them fly around the nearest character. Some of those fly as high
+    // as a hip or a shoulder and pass close by the body.
+    let beside_body = id % 2u == 1u && rush.stands[0].w > 0.5;
+    let tall = beside_body && more.x > 0.72;
+    let about = select(focus, rush.stands[0].xy, beside_body);
+    let reach = select(side, 4.6, beside_body);
+    var game = own.xy * 2.0 * reach + wind * (speed * seconds);
+    game = about + (fract((game - about) / (2.0 * reach) + 0.5) - 0.5) * 2.0 * reach;
     // No grain comes or goes in sight at its square's edge.
-    let rim = max(abs(game.x - focus.x), abs(game.y - focus.y)) / side;
+    let rim = max(abs(game.x - about.x), abs(game.y - about.y)) / reach;
     let inside = 1.0 - smoothstep(0.72, 0.98, rim);
-    game = pushed(game);
-    let around = parted(game);
+    game = pushed(game, select(1.0, 0.26, tall));
+    let left = select(parted(game).left, 0.55, tall);
     let surge = strong_surge(rush.strong, game);
-    let dense = strong_gust(rush.strong, game, 0.0) * mix(0.25, 1.3, surge) * torn(lanes(game), 1.0, seconds, surge) * inside * around.left * (1.0 + around.heap) * min(rush.land.w, 1.5);
+    let dense = strong_gust(rush.strong, game, 0.0) * mix(0.25, 1.3, surge) * torn(lanes(game), 1.0, seconds, surge) * inside * left * min(rush.land.w, 1.5);
     let seen = smoothstep(own.z * 0.9, own.z * 0.9 + 0.12, dense);
     if seen <= 0.0 {
         return out;
@@ -426,9 +435,9 @@ fn vertex(@location(0) corner: vec3<f32>) -> Varyings {
         return out;
     }
     // A grain hops: it leaves the ground, flies a little and strikes again.
-    let beat = mix(0.22, 0.62, more.x);
+    let beat = mix(0.22, 0.62, more.x) * select(1.0, 1.6, tall);
     let hop = fract(seconds / beat + more.y);
-    let top = mix(0.015, 0.30, more.z * more.z * more.z);
+    let top = select(mix(0.015, 0.36, more.z * more.z * more.z), mix(0.35, 1.45, more.z), tall);
     let climb = 4.0 * (1.0 - 2.0 * hop) * top / beat;
     let at = vec3<f32>(game.x, ground_z + 0.02 + 4.0 * hop * (1.0 - hop) * top, -game.y);
     let to_eye = view.world_position - at;
@@ -440,15 +449,25 @@ fn vertex(@location(0) corner: vec3<f32>) -> Varyings {
     let across_eye = length(along) / max(length(way), 1e-4);
     along = select(normalize(cross(eye, vec3<f32>(0.0, 1.0, 0.0))), normalize(along), across_eye > 0.05);
     let beside = cross(eye, along);
-    let half_wide = 0.5 * max(GRAIN_M, LEAST_PX * pixel);
-    let half_long = max(0.5 * length(way) * 0.004 * across_eye, half_wide);
+    // Few are large, most are small.
+    let size = mix(0.6, 2.0, pow(fract(more.w * 13.0), 4.0));
+    // Temporal anti-aliasing swallows what is smaller than the pixels it compares
+    // and gone in the next frame, so the high grains are drawn larger.
+    let least = select(LEAST_PX * mix(0.8, 1.5, size - 0.6), mix(3.4, 5.4, fract(more.w * 13.0)), tall);
+    let half_wide = 0.5 * max(GRAIN_M * size, least * pixel);
+    let half_long = max(0.5 * length(way) * mix(0.0015, 0.0065, fract(more.w * 29.0)) * across_eye, half_wide);
     // Most grains only add to the stream. One turns a face to the suns now and
     // then, for a moment.
     let turn = fract(more.w * 57.0 + seconds * 1.9);
     let flash = smoothstep(0.90, 0.95, turn) * smoothstep(1.0, 0.95, turn);
     let world = at + along * (corner.x * half_long) + beside * (corner.y * half_wide);
     let ground = rush.sun1.rgb * max(rush.way1.y, 0.0) + rush.sun2.rgb * max(rush.way2.y, 0.0) + rush.soft.rgb;
-    out.light = vec4<f32>(rush.colour.rgb * ground * (1.4 + 5.0 * flash), seen * (0.30 + 0.70 * flash) * smoothstep(1.6, 3.0, far));
+    // Some show their shaded side, or none could be made out over lit sand.
+    let dark = fract(more.w * 7.0) > 0.60 && flash <= 0.0;
+    let lit = select(vec3<f32>(1.55 + 0.7 * fract(more.w * 41.0) + 4.0 * flash), vec3<f32>(0.50, 0.38, 0.26), dark);
+    out.light = vec4<f32>(rush.colour.rgb * ground * lit, seen * mix(0.45, 0.95, max(fract(more.w * 19.0), flash)) * smoothstep(0.9, 1.7, far)
+        // Far off, a grain this large would look like a spark.
+        * select(1.0, 1.0 - smoothstep(5.0, 8.0, far), tall));
     out.at = vec4<f32>(corner.xy, 2.0, 0.0);
     out.position = position_world_to_clip(world);
     return out;
@@ -460,21 +479,31 @@ fn interleaved(at: vec2<f32>) -> f32 {
 
 // Fine grains that glitter in the dense sand, from 0 to about 3 with a middle
 // near 1. Each shows for a few frames, and the shreds carry them on.
-fn glitter(q: vec2<f32>, salt: f32) -> f32 {
+fn glitter(at: vec2<f32>, size: vec2<f32>, speed: f32, salt: f32) -> f32 {
+    let seconds = rush.strong.time.x;
+    // Clumps with gaps between them fly with the wind. The specks in them live
+    // too briefly for the eye to follow.
+    let c = vec2<f32>(at.x - speed * seconds, at.y);
+    let clumps = 0.6 * noise(vec3<f32>(c.x / 0.30, c.y / 0.19, salt + 0.7 * seconds)) + 0.4 * noise(vec3<f32>(c.x / 0.12, c.y / 0.07, salt + 4.0 + 1.5 * seconds));
+    let q = vec2<f32>(at.x - 0.6 * seconds, at.y) / size;
+    // Some stretches are full of them and others nearly empty.
+    let rare = noise(vec3<f32>(c / 1.1, salt + 8.0));
+    return smoothstep(0.62 - 0.24 * rare, 0.84 - 0.22 * rare, clumps) * specks(q, salt) * 1.35;
+}
+
+fn specks(q: vec2<f32>, salt: f32) -> f32 {
     let seconds = rush.strong.time.x;
     let a = noise(vec3<f32>(q, salt + 7.0 * seconds));
     let b = noise(vec3<f32>(q * 1.7 + 5.0, salt + 9.0 + 7.0 * seconds));
     return 4.0 * a * b;
 }
 
-// Grains that burst up where a surge strikes a body, before whatever lies
-// behind them. They fly past its outline on both sides. x those in the suns, y
-// those that show their shaded side, which can be made out over lit sand.
+// Grains and thin wisps that fly past a body, on three upright sheets: one just
+// before the legs, one nearer to the camera and one behind the body. So they
+// cross its outline. x those in the suns, y those that show their shaded side,
+// which can be made out over lit sand.
 fn burst(ray: vec3<f32>, end: f32, wide: f32) -> vec2<f32> {
     let wind = rush.strong.place.zw;
-    let blows = vec3<f32>(wind.x, 0.0, -wind.y);
-    let across = normalize(cross(ray, vec3<f32>(0.0, 1.0, 0.0)));
-    let level = max(length(ray.xz), 1e-3);
     let seconds = rush.strong.time.x;
     var sum = vec2<f32>(0.0);
     for (var n = 0u; n < 4u; n++) {
@@ -483,33 +512,60 @@ fn burst(ray: vec3<f32>, end: f32, wide: f32) -> vec2<f32> {
             continue;
         }
         let to = vec2<f32>(who.x, -who.y) - view.world_position.xz;
-        // A little nearer than the legs.
-        let t = (dot(to, ray.xz) / level - 0.30) / level;
-        if t < 0.6 || t > min(end, 22.0) {
+        // The sheets face the camera as a whole. Were they turned for each pixel,
+        // their sand would be pulled into level lines as it drifts.
+        let facing = to / max(length(to), 0.1);
+        let level = dot(ray.xz, facing);
+        let straight = length(to);
+        if level < 0.2 {
             continue;
         }
-        let p = view.world_position + ray * t;
-        let game = vec2<f32>(p.x, -p.z);
-        let side = dot(game - who.xy, vec2<f32>(across.x, -across.z));
-        if abs(side) > 1.3 {
+        // The side to which the wind blows as the camera sees it.
+        let across = vec2<f32>(-facing.y, facing.x);
+        let drift = dot(vec2<f32>(wind.x, -wind.y), across);
+        if straight < 0.6 || straight > 14.0 {
             continue;
         }
         let foot = land_at(who.xy).x;
-        let high = p.y - foot;
-        if foot <= NO_LAND || high < 0.0 || high > 1.1 {
+        if foot <= NO_LAND {
             continue;
         }
-        let hit = strong_gust(rush.strong, who.xy, 0.0) * smoothstep(0.15, 0.75, strong_surge(rush.strong, who.xy));
-        // The wind takes them to the side it blows, and they rise and fall.
-        let drift = dot(blows, across);
-        let off = side - 0.35 * drift * high;
-        let there = exp(-off * off / 0.13) * exp(-high / 0.24);
-        let size = max(0.0065, 1.5 * wide * t);
-        let q = vec2<f32>(side - 1.7 * drift * seconds, high - 0.9 * seconds) / size;
-        let clumps = noise(vec3<f32>((side - 1.7 * drift * seconds) / 0.12, (high - 0.9 * seconds) / 0.10, seconds * 2.0));
-        let grain = noise(vec3<f32>(q, 21.0)) * noise(vec3<f32>(q * 1.6 + 3.0, 25.0));
-        let shaded_side = step(0.5, noise(vec3<f32>(q * 0.45, 31.0)));
-        sum += vec2<f32>(1.0 - shaded_side, shaded_side) * hit * smoothstep(0.62 - 0.36 * there, 0.72 - 0.30 * there, grain) * smoothstep(0.02, 0.25, there) * smoothstep(0.30, 0.62, clumps);
+        let blows = strong_gust(rush.strong, who.xy, 0.0);
+        let surge = strong_surge(rush.strong, who.xy);
+        let hit = blows * smoothstep(0.15, 0.75, surge) * (1.0 - smoothstep(9.0, 14.0, straight));
+        if hit <= 0.0 {
+            continue;
+        }
+        for (var k = 0; k < 3; k++) {
+            let sheet = f32(k);
+            let t = (straight + select(select(0.55, -0.95, k == 1), -0.30, k == 0)) / level;
+            if t < 0.6 || t > end {
+                continue;
+            }
+            let p = view.world_position + ray * t;
+            let side = dot(p.xz - vec2<f32>(who.x, -who.y), across);
+            let high = p.y - foot;
+            if abs(side) > 1.5 || high < 0.0 || high > 1.6 {
+                continue;
+            }
+            let speed = select(-1.0, 1.0, drift > 0.0) * max(2.6 * abs(drift), 1.1);
+            let along = side - speed * seconds;
+            let up = high - 0.30 * side * sign(speed) - 0.35 * seconds;
+            let low = select(0.0, exp(-pow(side - 0.35 * drift * high, 2.0) / 0.13) * exp(-high / 0.24), k == 0);
+            let hung = 0.80 * exp(-side * side / 0.75) * smoothstep(1.6, 0.8, high) * smoothstep(0.0, 0.35, high);
+            let there = max(low, hung);
+            let own = 11.0 * sheet;
+            let clumps = 0.65 * noise(vec3<f32>(along / 0.26, up / 0.085, own + seconds)) + 0.35 * noise(vec3<f32>(along / 0.09, up / 0.035, own + 5.0 + 2.0 * seconds));
+            let gate = mix(smoothstep(0.56, 0.74, clumps), smoothstep(0.30, 0.60, clumps), saturate(low * 2.0));
+            if gate <= 0.0 {
+                continue;
+            }
+            let size = max(0.0065, 1.6 * wide * t);
+            let q = vec2<f32>(side - 0.4 * speed * seconds, high - 0.2 * seconds) / (size * vec2<f32>(1.7, 1.0));
+            let grain = noise(vec3<f32>(q, own + 21.0 + 6.0 * seconds)) * noise(vec3<f32>(q * 1.6 + 3.0, own + 25.0 + 6.0 * seconds));
+            let shaded_side = step(0.5, noise(vec3<f32>(q * 0.45, own + 31.0)));
+            sum += vec2<f32>(1.0 - shaded_side, shaded_side) * hit * smoothstep(0.62 - 0.38 * there, 0.72 - 0.32 * there, grain) * smoothstep(0.02, 0.25, there) * gate * (1.0 - 0.45 * low);
+        }
     }
     return saturate(sum);
 }
@@ -596,6 +652,7 @@ fn stream(clip: vec4<f32>) -> vec4<f32> {
     var speck = 1.0;
     var shaded = 0.0;
     var heaped = 0.0;
+    var crisp = 0.0;
     var holes = 1.0;
     var on_ground = false;
     let level_way = normalize(vec2<f32>(ray.x, -ray.z));
@@ -626,24 +683,33 @@ fn stream(clip: vec4<f32>) -> vec4<f32> {
             let over = game - vec2<f32>(ray.x, -ray.z) * back;
             let around = parted(over);
             racing_there = grains_at(lanes(around.came), covers) * around.left * (1.0 - 0.7 * around.heap);
-            let size = max(vec2<f32>(0.008), 1.3 * covers);
-            let clear = 1.0 - smoothstep(0.05, 0.22, covers.x);
-            fine_there = mix(1.0, glitter((lanes(over) - vec2<f32>(0.6 * rush.strong.time.x, 0.0)) / size, 3.0), clear * (0.75 + 0.25 * around.heap));
+            // It goes before a grain gets smaller than a pixel, or it would line up
+            // in rows where the ground is seen at a low angle.
+            let clear = 1.0 - smoothstep(0.014, 0.034, max(covers.x, covers.y));
+            if clear > 0.0 {
+                let higher = game - vec2<f32>(ray.x, -ray.z) * clamp((ground.x + 0.20 - foot.y) / down, -1.5, 0.5 * end);
+                let low = glitter(lanes(over), max(vec2<f32>(0.014, 0.007), 1.3 * covers), 3.4, 3.0);
+                let high = glitter(lanes(higher), max(vec2<f32>(0.034, 0.012), 1.6 * covers), 5.6, 23.0);
+                fine_there = mix(1.0, 0.36 + 0.78 * low + 0.68 * high, clear);
+            }
             // Far off it is one broad band, or it would break into brown stains.
             let distant = smoothstep(7.5, 17.0, end);
             // It runs over the calm ground beside a body too, until the surge is there.
-            let calm = mix(1.0, parted(game).left, smoothstep(0.10, 0.60, strong_surge(rush.strong, game)));
-            shade = shadow(game, ground.z, distant) * calm * (1.0 - 0.32 * distant) * (1.0 - smoothstep(0.6 * FAR_M, FAR_M, end));
+            let here = strong_surge(rush.strong, game);
+            let calm = mix(1.0, parted(game).left, smoothstep(0.10, 0.60, here));
+            // Right behind its edge a surge is thickest.
+            crisp = here * (1.0 - smoothstep(0.15, 0.75, strong_surge(rush.strong, game + wind * 1.3)));
+            shade = shadow(game, ground.z, distant, here) * calm * (1.0 - 0.12 * distant) * (1.0 - smoothstep(0.6 * FAR_M, FAR_M, end));
             // Over ground that lies in shade the sand is darker, and its holes
             // are clearer.
             shaded = lee(game);
             // Ground in shade already gets little of the heap's shadow, or it shows
             // as a dark spot.
-            shade = max(shade * (1.0 - 0.25 * shaded), heap_shadow(game) * (1.0 - 0.8 * shaded) * (1.0 - smoothstep(14.0, 24.0, end)));
+            shade = max(shade, heap_shadow(game) * (1.0 - 0.8 * shaded) * (1.0 - smoothstep(14.0, 24.0, end)));
             heaped = around.heap;
             let q = flown(lanes(game), 0.0, rush.strong.time.x);
             let fine = 0.6 * noise(vec3<f32>(q.x / 0.62, q.y / 0.50, 4.0)) + 0.4 * noise(vec3<f32>(q.x / 0.21, q.y / 0.17, 6.0));
-            holes = mix(1.0, (0.38 + 0.67 * broad(game)) * mix(0.40 + 1.15 * smoothstep(0.25, 0.75, fine), 1.0, smoothstep(18.0, 34.0, end)), shaded);
+            holes = mix(1.0, (0.24 + 0.81 * broad(game)) * mix(0.40 + 1.15 * smoothstep(0.25, 0.75, fine), 1.0, smoothstep(18.0, 34.0, end)), shaded);
         }
     }
     let ground = rush.sun1.rgb * max(rush.way1.y, 0.0) + rush.sun2.rgb * max(rush.way2.y, 0.0) + rush.soft.rgb;
@@ -661,14 +727,17 @@ fn stream(clip: vec4<f32>) -> vec4<f32> {
     // Along the ground the eye looks through more of it. It stays a veil.
     let mean = meets / tau;
     let tau_seen = tau;
+    tau *= 1.0 + 1.6 * crisp;
     tau *= 3.6 * min(rush.land.w, 1.5) * mix(0.30, 1.0, saturate(3.2 * abs(ray.y)));
     // The soft layer stays thin. Its grains, its bright top and its shadow
     // show a surge. A body in it can always be made out.
-    let most = select(select(0.18, mix(mix(0.46, 0.60, smoothstep(7.5, 17.0, end)), 0.66, heaped), on_ground), 0.62, end >= 30.0 || sky);
+    let most = select(select(0.12, mix(mix(0.46, 0.60, smoothstep(7.5, 17.0, end)), 0.58, max(heaped, crisp)), on_ground), 0.62, end >= 30.0 || sky);
     let cover = before_hull * saturate(most * (1.0 - exp(-tau / most)) * speck * holes * mix(1.0, fine_there, smoothstep(0.03, 0.30, tau)));
-    let race = saturate(0.55 * racing_there * smoothstep(0.10, 0.55, tau));
+    let race = saturate(0.20 * racing_there * smoothstep(0.10, 0.55, tau));
     let onward = saturate(max(phase(dot(ray, rush.way1.xyz), 0.55), phase(dot(ray, rush.way2.xyz), 0.55)) / phase(0.9, 0.55));
-    var colour = rush.colour.rgb * vec3<f32>(1.05, 0.98, 1.02) * ground * mix(0.66, mix(1.34, 1.75, onward), light / tau_seen) * mix(1.0, 0.56, shaded);
+    var colour = rush.colour.rgb * vec3<f32>(1.05, 0.98, 1.02) * ground * mix(0.66, mix(1.34, 1.75, onward), light / tau_seen) * mix(1.0, 0.56, shaded)
+        // Dense sand is warmer, or it would look like foam.
+        * mix(vec3<f32>(1.0), vec3<f32>(1.0, 0.92, 0.74), max(heaped, crisp));
     // Over the blue sky it takes a little more than it gives, or it turns pale.
     var taken = min(cover + 0.10 * (1.0 - exp(-1.5 * tau)) * before_hull, 1.0);
     var shown = cover;
@@ -694,6 +763,12 @@ fn fragment(in: Varyings) -> @location(0) vec4<f32> {
     if in.at.z > 2.5 {
         return stream(in.position);
     }
+@if(DEPTH_PREPASS && !MULTISAMPLED) {
+    // Before the sky a single grain would hang there as a pale dot.
+    if textureLoad(depth_prepass_texture, vec2<i32>(in.position.xy), 0) <= 0.0 {
+        discard;
+    }
+}
     let shape = saturate(1.0 - dot(in.at.xy, in.at.xy));
     let cover = saturate(shape * in.light.a);
     var colour = in.light.rgb;

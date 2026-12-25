@@ -144,7 +144,7 @@ struct Gust {
 
 const LIVE_M: f32 = 16.0;
 // How far a swept stretch lies over the mean height, in the field's own steps.
-const SWEPT: f32 = 2300.0;
+const SWEPT: f32 = 1700.0;
 
 fn gust_hash(at: vec2<i32>, salt: i32) -> f32 {
     let n = (bitcast<u32>(at.x) * 1597334677u) ^ (bitcast<u32>(at.y) * 3812015801u) ^ (bitcast<u32>(salt) * 2798796415u);
@@ -170,7 +170,7 @@ fn gust_patch(p: vec2<f32>) -> f32 {
         + 0.15 * gust_noise(p / vec2<f32>(0.30, 1.3), 5);
     // One wide stretch in the open always goes.
     let off = (p - vec2<f32>(2.65, -2.85)) / vec2<f32>(2.0, 2.7);
-    let wide = 1.0 - smoothstep(0.84, 1.03, length(off) + 0.9 * (v - 0.5));
+    let wide = 1.0 - smoothstep(0.88, 1.01, length(off) + 0.9 * (v - 0.5));
     return edge * max(smoothstep(0.47, 0.61, v) * (1.0 - smoothstep(0.55, 0.67, stays)), wide);
 }
 
