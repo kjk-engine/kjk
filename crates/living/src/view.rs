@@ -322,8 +322,11 @@ pub enum Order {
         anew: bool,
         runs: bool,
     },
-    /// Steps straight to a point with its back to it.
-    Back(Vec3),
+    /// Steps back straight to a point, and faces `yaw` meanwhile.
+    Back {
+        to: Vec3,
+        yaw: f32,
+    },
     /// Goes by a point first, instead of the next corner of its way.
     Corner(Vec3),
     Face(f32),
@@ -504,8 +507,8 @@ pub fn step_on(world: &mut World) {
         // A thing it stands in would lift it.
         motion.origin[2] = motion.origin[2].min((from[2] + RISES) / UNIT);
         motion.velocity = [dx * pace, dy * pace, 0.0];
-        // Its walker has turned one who leaves to another way.
-        if off != 0.0 || step.leaves {
+        // Its walker has turned one who leaves or steps back to another way.
+        if off != 0.0 || step.leaves || step.backs {
             let most = TURNS[gait] * seconds;
             motion.face(step.yaw + off.clamp(-most, most));
         }
@@ -604,9 +607,11 @@ fn carry_out_one(world: &mut World, area: &Area, body: &Body, order: Order) {
                 ..Step::of(body, to)
             });
         }
-        Order::Back(to) => {
+        Order::Back { to, yaw } => {
             let mut steps = world.get_resource_or_init::<Steps>();
             steps.0.push(Step {
+                yaw,
+                anew: true,
                 backs: true,
                 ..Step::of(body, to)
             });

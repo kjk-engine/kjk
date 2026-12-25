@@ -1157,7 +1157,7 @@ impl Day<'_> {
                 order,
                 Order::Push(_)
                     | Order::Step { .. }
-                    | Order::Back(_)
+                    | Order::Back { .. }
                     | Order::Hold { .. }
                     | Order::Hostile(_)
             );
@@ -1494,8 +1494,11 @@ impl Day<'_> {
             let goes_on = clip.map(|clip| Order::play(clip, person.began));
             self.order(actor, goes_on.unwrap_or(Order::Rest));
         }
-        if person.doing == Doing::Guard && self.may_be_held(&body) {
-            return self.guarded(actor);
+        if self.is_tense(actor) && self.may_be_held(&body) {
+            return match person.doing {
+                Doing::Yield => self.yields(actor),
+                _ => self.guarded(actor),
+            };
         }
         if person.doing == Doing::Act && self.may_be_held(&body) {
             // It has had a fright.

@@ -295,8 +295,11 @@ impl<'a> Day<'a> {
         let temper = self.temper(actor);
         let (berth, most) = temper.gives_way();
         let near = self.danger_near(actor, berth);
-        let native = matches!(self.body(actor).who, Who::Native(_));
-        let Some((of, away)) = near.filter(|_| !native) else {
+        // One of the game's own characters stays on its spot, unless a script
+        // has it stroll about.
+        let body = self.body(actor);
+        let native = matches!(body.who, Who::Native(_));
+        let Some((of, away)) = near.filter(|_| !native || body.strolls) else {
             return;
         };
         let steps = self.actors[actor].person.tries;
@@ -312,7 +315,8 @@ impl<'a> Day<'a> {
             person.begin(Doing::Yield, now, 4_000);
             (person.tries, person.to) = (steps + 1, to);
             self.play(actor, self.book.family(BACK).goes_on);
-        } else if (temper.goes_away() || away < CLOSE)
+        } else if !native
+            && (temper.goes_away() || away < CLOSE)
             && let Some(to) = self.way_off(actor)
         {
             self.slips_to(actor, to);
@@ -362,7 +366,6 @@ impl<'a> Day<'a> {
         let off = of.map_or(0.0, |of| body.off(body.way(of.at).1));
         let most = TURNS * self.dt;
         let yaw = body.yaw + off.clamp(-most, most);
-        self.order(actor, Order::Face(yaw));
-        self.order(actor, Order::Back(person.to));
+        self.order(actor, Order::Back { to: person.to, yaw });
     }
 }

@@ -177,7 +177,8 @@ impl Day<'_> {
         body.alive && !self.held && !body.fights && (!body.taken || body.strolls)
     }
 
-    /// One of the game's own characters stays on the spot whatever comes.
+    /// One of the game's own characters stays about where it is, whatever
+    /// comes.
     fn native_takes_fright(&mut self, actor: usize, body: &Body) {
         let now = self.now;
         let person = self.actors[actor].person;
@@ -185,7 +186,7 @@ impl Day<'_> {
         if fear < CALM {
             self.person(actor).alarm = 0;
         }
-        if matches!(person.doing, Doing::Act | Doing::Guard) {
+        if person.doing == Doing::Act || self.is_tense(actor) {
             return;
         }
         let near = (self.shuns(actor))
