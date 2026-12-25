@@ -497,6 +497,70 @@ fn texture_memory() {
     probed("video memory", &kjk_game::video_memory::probes(), 3);
 }
 
+/// A room that moves while the ray tracing structure of its area is built
+/// over several frames (`game_render::ray_structures::moved_room_probes`). The
+/// unfinished structure is given up, and the one built afterwards holds the
+/// room where it moved to. Needs `--features rig`; no installs and no
+/// graphics card (proposed and approved 2026-12-24).
+#[test]
+fn ray_rooms_moved() {
+    approved_tests::init_stage_plugins();
+    #[cfg(not(feature = "rig"))]
+    println!("ray_rooms_moved skipped: run with --features rig (builds the game's library)");
+    #[cfg(feature = "rig")]
+    probed(
+        "ray tracing rooms",
+        &game_render::ray_structures::moved_room_probes(),
+        1,
+    );
+}
+
+/// The table of the room triangles' surfaces and the structures that read it
+/// (`game_render::ray_structures::room_table_probes`). The table grows
+/// without losing a row, and never past what a shader can read. Rooms get
+/// their surfaces once the graphics card has memory again, and an area whose
+/// new structure is refused keeps the old one. Needs `--features rig`; no
+/// installs and no graphics card (proposed and approved 2026-12-24).
+#[test]
+fn ray_room_table() {
+    approved_tests::init_stage_plugins();
+    #[cfg(not(feature = "rig"))]
+    println!("ray_room_table skipped: run with --features rig (builds the game's library)");
+    #[cfg(feature = "rig")]
+    probed(
+        "ray tracing room table",
+        &game_render::ray_structures::room_table_probes(),
+        4,
+    );
+}
+
+/// An urgent shader that never gets ready holds back the background shaders
+/// (`game_render::stuck_probes`) only until the game has given it up. Needs
+/// `--features rig`; no installs and no graphics card (proposed and approved
+/// 2026-12-25).
+#[test]
+fn background_shaders_after_stuck() {
+    approved_tests::init_stage_plugins();
+    #[cfg(not(feature = "rig"))]
+    println!(
+        "background_shaders_after_stuck skipped: run with --features rig (builds the game's library)"
+    );
+    #[cfg(feature = "rig")]
+    probed("background shaders", &game_render::stuck_probes(), 1);
+}
+
+/// A job that panics on a `Worker` thread (`kjk_game::worker::probes`). The
+/// next job still runs on that thread. Needs `--features rig`; no installs
+/// and no graphics card (proposed and approved 2026-12-25).
+#[test]
+fn worker_after_panic() {
+    approved_tests::init_stage_plugins();
+    #[cfg(not(feature = "rig"))]
+    println!("worker_after_panic skipped: run with --features rig (builds the game's library)");
+    #[cfg(feature = "rig")]
+    probed("worker thread", &kjk_game::worker::probes(), 1);
+}
+
 /// Which lines of a computer's conversation show a camera feed
 /// (`kjk_game::terminal::feed_probes`). A line shows the feed only while a
 /// placed camera films it (camera angle 6 and still playing or paused by a

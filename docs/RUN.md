@@ -405,15 +405,13 @@ closed door stops it. No tile is drawn, and the skin-once pass
 places every casting character for the structures. Ultra needs a card
 with ray queries, and TAA or DLSS. TAA at the window's size and kjk's own
 upscaler both count as TAA. Under MSAA, or on a card without ray
-queries, Ultra draws as High does. The GPU spans
-`ray_structures/characters` and `ray_structures/top_level` time the
-builds. A span `ray_structures/placeables` is there only on a frame that
-builds a placeable's, a door's or a weapon's structure, or the merged
-structures of the placeables or the doors. A span `ray_structures/rooms`
-is there only on a frame that builds the rooms' merged structures, which
-happens once as an area loads.
+queries, Ultra draws as High does. The GPU span `ray_structures` times
+all the builds of a frame together. The rooms' structures are built over
+several frames as an area loads. One structure holds at most 1,024 room
+meshes, or fewer when the graphics card allows fewer.
 A dump's `ray_structures` fact gives the counts, and whether the structures
-are traced. `instances` counts the top-level structure's instances. wgpu
+are traced. `room_builds` counts how often the structures of an area's
+rooms were built anew. `instances` counts the top-level structure's instances. wgpu
 walks every one of them at the frame's submit, once for each time the
 frame sets an Odyssey material. This count is what makes Ultra cost time
 on the CPU.

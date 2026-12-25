@@ -1590,6 +1590,19 @@ pub fn next_area() -> bool {
     with_choice(|choice| choice.wanted)
 }
 
+/// Whether the lighting download has an area of `module`, whose name ends
+/// with the area's in both games (`tat_m17aa` holds `m17aa`).
+pub fn may_bake(module: &str) -> bool {
+    let module = module.to_ascii_lowercase();
+    next_area()
+        && folders().iter().any(|folder| {
+            folder
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|area| module.ends_with(&area.to_ascii_lowercase()))
+        })
+}
+
 /// Notes that the player set the options' Lighting, to Enhanced Lightmaps
 /// when `picked`, while an area is drawn when `area_drawn`. Under
 /// `KJK_LIGHTING` (`rolloff::forced`) the variable still chooses, so the

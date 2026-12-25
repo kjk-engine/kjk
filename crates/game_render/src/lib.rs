@@ -34,6 +34,8 @@ pub use entity_cull::probes as entity_cull_probes;
 #[cfg(feature = "probes")]
 pub use first_pose_probes::probes as first_pose_probes;
 #[cfg(feature = "probes")]
+pub use lanes::stuck_probes;
+#[cfg(feature = "probes")]
 pub use legacy_blend::probes as legacy_blend_probes;
 #[cfg(feature = "probes")]
 pub use mesh_shapes::probes as mesh_shapes_probes;

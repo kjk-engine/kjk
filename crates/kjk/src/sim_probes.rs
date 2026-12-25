@@ -72,6 +72,12 @@ const GROUPS: &[Group] = &[
     ("pbr material", game_render::material::pbr_probes),
     ("phase5 visuals", game_render::material::phase5_probes),
     ("phase6 rt", phase6_rt_probes),
+    (
+        "ray tracing rooms",
+        game_render::ray_structures::room_probes,
+    ),
+    ("background shaders", game_render::stuck_probes),
+    ("worker thread", kjk_game::worker::probes),
     ("visual settings", kjk_game::visual_settings::probes),
     #[cfg(feature = "combat-action")]
     ("item_keys", game_action_hud::pick_view::probes),
