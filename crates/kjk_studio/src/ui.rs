@@ -407,8 +407,7 @@ pub(crate) fn register_systems(app: &mut App) {
             crate::character::bind_initial_entities
                 .after(kjk_game::scene::SceneSpawn)
                 .run_if(resource_exists::<crate::character::CharacterState>),
-            crate::film::direct
-                .run_if(resource_exists::<crate::character::CharacterState>),
+            crate::film::direct.run_if(resource_exists::<crate::character::CharacterState>),
             crate::character::run_pending_commands
                 .run_if(resource_exists::<crate::character::CharacterState>),
             crate::mpfb::tick_mpfb_worker
@@ -987,9 +986,7 @@ pub(crate) fn panels(
     // the panels asked for them.
     for command in std::mem::take(&mut state.pending_commands) {
         let words: Vec<&str> = command.split_whitespace().collect();
-        if state.character_mode
-            && crate::character::queues(&words)
-        {
+        if state.character_mode && crate::character::queues(&words) {
             state
                 .pending_char_commands
                 .push(words.iter().map(|w| (*w).to_string()).collect());

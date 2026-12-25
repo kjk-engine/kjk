@@ -152,7 +152,8 @@ pub(super) fn group(
             toggled = ui.add(name).clicked();
             if changed {
                 let (dot, _) = ui.allocate_exact_size(vec2(6.0, 6.0), Sense::hover());
-                ui.painter().circle_filled(dot.center(), 3.0, theme::INK_BRIGHT);
+                ui.painter()
+                    .circle_filled(dot.center(), 3.0, theme::INK_BRIGHT);
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if changed {

@@ -440,7 +440,9 @@ impl MhrPack {
         let is_v3 = match &bytes[..8] {
             m if m == MHRPACK_MAGIC_V3 => true,
             m if m == MHRPACK_MAGIC => false,
-            _ => return Err("invalid .mhrpack magic header (expected MHRPACK3 or MHRPACK2)".into()),
+            _ => {
+                return Err("invalid .mhrpack magic header (expected MHRPACK3 or MHRPACK2)".into());
+            }
         };
         let declared_size = u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize;
         if declared_size > MAX_MHRPACK_RAW_BYTES {
@@ -453,7 +455,9 @@ impl MhrPack {
         let mut cur = 0usize;
 
         let lod = if is_v3 {
-            let b = *raw.get(cur).ok_or("unexpected EOF reading MHRPACK3 LOD byte")?;
+            let b = *raw
+                .get(cur)
+                .ok_or("unexpected EOF reading MHRPACK3 LOD byte")?;
             cur += 1;
             MhrLod::from_byte(b)?
         } else {
@@ -884,8 +888,10 @@ fn read_zip_selected_from_file(
     }
     let eocd_rel = eocd_rel.ok_or("ZIP EOCD signature not found")?;
     let mut total_entries = u16::from_le_bytes([tail[eocd_rel + 10], tail[eocd_rel + 11]]) as u64;
-    let mut cd_size = u32::from_le_bytes(tail[eocd_rel + 12..eocd_rel + 16].try_into().unwrap()) as u64;
-    let mut cd_offset = u32::from_le_bytes(tail[eocd_rel + 16..eocd_rel + 20].try_into().unwrap()) as u64;
+    let mut cd_size =
+        u32::from_le_bytes(tail[eocd_rel + 12..eocd_rel + 16].try_into().unwrap()) as u64;
+    let mut cd_offset =
+        u32::from_le_bytes(tail[eocd_rel + 16..eocd_rel + 20].try_into().unwrap()) as u64;
 
     if eocd_rel >= 20 && &tail[eocd_rel - 20..eocd_rel - 16] == b"PK\x06\x07" {
         let loc = eocd_rel - 20;
@@ -905,7 +911,9 @@ fn read_zip_selected_from_file(
     }
 
     if cd_size > 64 * 1024 * 1024 || cd_offset.saturating_add(cd_size) > file_len {
-        return Err(format!("invalid ZIP central directory bounds (off={cd_offset}, sz={cd_size})"));
+        return Err(format!(
+            "invalid ZIP central directory bounds (off={cd_offset}, sz={cd_size})"
+        ));
     }
     file.seek(SeekFrom::Start(cd_offset))
         .map_err(|e| format!("seeking central directory: {e}"))?;
@@ -982,7 +990,9 @@ fn read_zip_selected_from_file(
 
     let mut entries = HashMap::with_capacity(selected.len());
     for meta in selected {
-        if meta.uncomp_size > MAX_ZIP_ENTRY_BYTES as u64 || meta.comp_size > MAX_ZIP_ENTRY_BYTES as u64 {
+        if meta.uncomp_size > MAX_ZIP_ENTRY_BYTES as u64
+            || meta.comp_size > MAX_ZIP_ENTRY_BYTES as u64
+        {
             return Err(format!(
                 "ZIP entry {} size ({} / {} bytes) exceeds safety cap ({MAX_ZIP_ENTRY_BYTES})",
                 meta.name, meta.comp_size, meta.uncomp_size
