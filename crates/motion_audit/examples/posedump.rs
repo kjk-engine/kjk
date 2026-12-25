@@ -43,8 +43,7 @@ const LEAD: f32 = 0.6;
 const KEYS_MS: f32 = 10.0;
 
 fn read(path: &Path) -> Result<ModelIr, String> {
-    let bytes =
-        |path: &Path| std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()));
+    let bytes = |path: &Path| std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()));
     let model = Model::parse(&bytes(path)?, &bytes(&path.with_extension("mdx"))?)
         .map_err(|e| format!("{}: {e}", path.display()))?;
     Ok(ModelIr::from_model(&model))
@@ -130,7 +129,11 @@ fn played(body: &ModelIr, physique: &Physique, clip: &Clip, times: &[f32]) -> Ve
     if clip.looped && whole > 2 {
         let lead = ((LEAD / STEP) as usize).clamp(whole - 1, 4 * whole);
         for i in (1..=lead).rev() {
-            one(&mut settle, (whole - 2 - (i - 1) % (whole - 1)) as f32 * STEP, STEP);
+            one(
+                &mut settle,
+                (whole - 2 - (i - 1) % (whole - 1)) as f32 * STEP,
+                STEP,
+            );
         }
     }
     let mut order: Vec<usize> = (0..times.len()).collect();
@@ -179,7 +182,11 @@ fn main() -> Result<(), String> {
     let low = (glm.lods.first().into_iter().flatten())
         .flat_map(|surface| surface.positions.iter().map(|p| p[2]))
         .fold(f32::MAX, f32::min);
-    let ja_sole = if low == f32::MAX { 0.0 } else { low * asset_ja::UNIT };
+    let ja_sole = if low == f32::MAX {
+        0.0
+    } else {
+        low * asset_ja::UNIT
+    };
 
     let mut files: BTreeMap<&str, ModelIr> = BTreeMap::new();
     let mut clips: BTreeMap<&str, (Clip, Vec<f32>, Vec<usize>)> = BTreeMap::new();
@@ -281,16 +288,27 @@ fn main() -> Result<(), String> {
     }
     for mesh in &body.meshes {
         let name = &body.nodes[mesh.node].name;
-        let _ = writeln!(text, "mesh {name} {} {}", mesh.positions.len(), mesh.indices.len());
+        let _ = writeln!(
+            text,
+            "mesh {name} {} {}",
+            mesh.positions.len(),
+            mesh.indices.len()
+        );
         let still = affine(&body.nodes[mesh.node].world);
         for p in &mesh.positions {
             let p = Vec3::from_array(*p);
-            let p = if mesh.skin.is_some() { p } else { still.transform_point3(p) };
+            let p = if mesh.skin.is_some() {
+                p
+            } else {
+                still.transform_point3(p)
+            };
             numbers.extend(p.to_array());
         }
         for v in 0..mesh.positions.len() {
             numbers.extend(match &mesh.skin {
-                Some(skin) => skin.vertex_joints[v].map(|slot| skin.joints[usize::from(slot)] as f32),
+                Some(skin) => {
+                    skin.vertex_joints[v].map(|slot| skin.joints[usize::from(slot)] as f32)
+                }
                 None => [mesh.node as f32; 4],
             });
         }
@@ -303,7 +321,11 @@ fn main() -> Result<(), String> {
         numbers.extend(mesh.indices.iter().map(|i| *i as f32));
     }
     let bytes = |x: &[f32]| x.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>();
-    for (end, data) in [("txt", text.into_bytes()), ("bin", bytes(&numbers)), ("skin", bytes(&skins))] {
+    for (end, data) in [
+        ("txt", text.into_bytes()),
+        ("bin", bytes(&numbers)),
+        ("skin", bytes(&skins)),
+    ] {
         std::fs::write(format!("{out}.{end}"), data).map_err(|e| format!("{out}.{end}: {e}"))?;
     }
     Ok(())
