@@ -46,7 +46,7 @@ const fn grey(v: f32) -> Vec3 {
     Vec3::splat(v)
 }
 
-pub(crate) const SETS: [LightSet; 4] = [
+pub(crate) const SETS: [LightSet; 5] = [
     LightSet {
         name: "studio",
         label: "Studio",
@@ -160,6 +160,40 @@ pub(crate) const SETS: [LightSet; 4] = [
         ],
         softness: 0.35,
         backdrop: [0.42, 0.45, 0.48],
+    },
+    // A large soft window on the character's left. A camera on the other side
+    // sees the shaded cheek, so the face has its full shape.
+    LightSet {
+        name: "window",
+        label: "Window light",
+        key: Lamp {
+            azimuth: 32.0,
+            elevation: 38.0,
+            color: Vec3::new(1.0, 0.99, 0.97),
+            panel: 2.20,
+            size: [42.0, 34.0],
+            power: 0.62,
+        },
+        fill: Lamp {
+            azimuth: -40.0,
+            elevation: 12.0,
+            color: Vec3::new(0.95, 0.98, 1.0),
+            panel: 0.22,
+            size: [50.0, 40.0],
+            power: 0.0,
+        },
+        rim: Lamp {
+            azimuth: -150.0,
+            elevation: 40.0,
+            color: Vec3::new(0.95, 0.98, 1.0),
+            panel: 0.90,
+            size: [50.0, 30.0],
+            power: 0.20,
+        },
+        sky: [[grey(0.109), grey(0.184)], [grey(0.109), grey(0.184)]],
+        floor: [[grey(0.071), grey(0.057)], [grey(0.071), grey(0.057)]],
+        softness: 0.35,
+        backdrop: [0.30, 0.32, 0.34],
     },
     LightSet {
         name: "dark",

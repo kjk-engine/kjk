@@ -1766,6 +1766,7 @@ pub(crate) fn dress(
             let (name, body) = viewer::load_lod_model(cache, resolver, &wear.body, detail)?;
             let mut body = body.ok_or_else(|| format!("{name}.mdl: not found"))?;
             viewer::retexture(&mut body, wear.texture.as_deref());
+            viewer::cover(&mut body);
             (name, body)
         }
     };

@@ -120,7 +120,8 @@ def body(gender: str) -> dict:
             pos[i, 2] += {"head_g": dz, "hturn_g": dz, "neck_tw1_g": 0.45 * dz}.get(n, 0.0)
     v = b["bind1_v"].astype(np.float64)
     f = b["faces1"].astype(np.int32)
-    idx, w = r[f"{gender}_glb_idx1"].astype(int), r[f"{gender}_glb_w1"].astype(np.float64)
+    own = "glb_w1" in b
+    idx, w = (b["glb_idx1"] if own else r[f"{gender}_glb_idx1"]).astype(int), (b["glb_w1"] if own else r[f"{gender}_glb_w1"]).astype(np.float64)
     skin = sp.csr_matrix((w.ravel(), (np.repeat(np.arange(len(v)), 4), idx.ravel())), (len(v), len(bones)))
     # The woman's underwear was made on the chest as a sports bra holds it.
     held = np.load(V2 / "female_chest_morphs_bind.npz")["delta_chest_supported_lod1"].astype(np.float64) if gender == "female" else np.zeros_like(v)

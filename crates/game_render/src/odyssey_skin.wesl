@@ -10,9 +10,10 @@
 @if(HAS_PAINT_COAT) import kjk::odyssey_bindings::{
     LUMA, PBR_SPEC_CAP, PI, face_wrinkles, maps, water_spectrum_sampler, wrinkle_texture
 };
+@if(HAS_PAINT_COAT) import kjk::odyssey_eye::{film_mirror};
 @if(HAS_PAINT_COAT) import kjk::odyssey_helpers::{safe_normalize};
 @if(HAS_PAINT_COAT) import kjk::odyssey_material_maps::{tangent_rejected};
-@if(HAS_PAINT_COAT) import kjk::tone::{decode_22};
+@if(HAS_PAINT_COAT) import kjk::tone::{decode_22, encode_22};
 
 @if(HAS_PAINT_COAT) {
 // Per-fragment skin mask (`0` on eyes/teeth/brows/hair/non-skin, `0..1` on skin).
@@ -34,11 +35,30 @@ var<private> skin_oil: vec2<f32>;
 var<private> skin_thin: f32;
 // The mesh's own normal, which says where a highlight is behind the surface.
 var<private> skin_geom_n: vec3<f32>;
+// The light at this place, as stored values, whatever stands in its way.
+var<private> skin_lamps: vec3<f32>;
 // How open a recess is to a mirrored light, from 0 to 1 (`skin_mirror_open`).
 var<private> skin_open: f32;
 
+// A film of water on the skin, as on teeth and gums (`skin_film`): x how much of
+// it there is, y how large a lamp's mirror image in it is, z how soft that
+// image's edge is, both in radians.
+var<private> skin_film: vec3<f32>;
+// The film's own surface. Water fills the small dents of what it lies on.
+var<private> skin_film_n: vec3<f32>;
+
+// How much light a wet tooth mirrors straight back: its water and the enamel
+// under it.
+const SKIN_FILM_F0: f32 = 0.055;
+
 // Human epidermis / sebum dielectric base reflectance (IOR ~ 1.40).
 const SKIN_F0: vec3<f32> = vec3<f32>(0.028);
+
+// Some light turns back in the outermost dead cells and never takes the colour
+// of the skin. In polarised photographs of a face it is nearly half of all the
+// light that keeps the lamp's colour. It spreads wider than a mirror image, so
+// only a part of it counts here.
+const SKIN_SHALLOW: f32 = 1.4;
 
 struct SkinMicroOut {
     normal: vec3<f32>,
@@ -140,21 +160,56 @@ fn skin_wrinkled(owner: u32, u: f32) -> vec4<f32> {
     if owner >= 1024u {
         return vec4<f32>(0.0);
     }
-    let row = face_wrinkles[owner];
+    let brows = unpack4x8unorm(face_wrinkles[owner].x);
+    let below = unpack4x8unorm(face_wrinkles[owner].y);
     let left = smoothstep(0.46, 0.54, u);
-    return vec4<f32>(
-        mix(unpack2x16unorm(row.x).yx, unpack2x16unorm(row.x), left).x,
-        mix(unpack2x16unorm(row.y).yx, unpack2x16unorm(row.y), left).x,
-        mix(unpack2x16unorm(row.z).yx, unpack2x16unorm(row.z), left).x,
-        mix(unpack2x16unorm(row.w).yx, unpack2x16unorm(row.w), left).x,
-    );
+    return mix(vec4<f32>(brows.yw, below.yw), vec4<f32>(brows.xz, below.xz), left);
 }
 
-// The wrinkles of depth `deep` at `uv`: xyz what they take from the normal,
-// and w how far down in a furrow the skin lies, from 0 to 1. The slope comes
-// from the picture's heights a texel, or half a pixel, to each side.
+// The colour of the light that gets in between lips that nearly touch. Most of
+// it has come back from the lips, so it is warm.
+const MOUTH_WARM: vec3<f32> = vec3<f32>(1.08, 0.94, 0.86);
+
+// The share of the light that reaches a wet tooth or gum in the mouth of the
+// face `owner`. Lips that are nearly closed keep most of it out
+// (`face_rig::wrinkles`).
+fn skin_mouth_light(owner: u32) -> f32 {
+    if owner >= 1024u {
+        return 1.0;
+    }
+    return 1.0 - unpack2x16unorm(face_wrinkles[owner].z).x;
+}
+
+// Above this height of a head's texture, the red of the wrinkles' picture
+// holds the lines on the forehead. Below it, red above the middle says how much
+// blood shows in the skin.
+const WRINKLE_BROWS: f32 = 0.62;
+
+// How many metres high each channel of the wrinkles' picture stands at `uv`,
+// from black to white, on a face whose movements are `deep`. The folds of a
+// smile have a depth of their own.
+fn skin_wrinkles_high(deep: vec4<f32>, uv: vec2<f32>) -> vec4<f32> {
+    let brows = step(WRINKLE_BROWS, uv.y);
+    return deep * vec4<f32>(maps.kind_a.x * brows, maps.kind_a.x, maps.kind_a.w, maps.kind_a.w);
+}
+
+// How much blood shows at `uv`: x its share, and y how much of that a smile
+// has brought. A smile presses the cheeks up, and they turn red and tight.
+fn skin_blood(deep: vec4<f32>, uv: vec2<f32>, duv1: vec2<f32>, duv2: vec2<f32>) -> vec2<f32> {
+    if maps.kind_b.x <= 0.0 || uv.y >= WRINKLE_BROWS {
+        return vec2<f32>(0.0);
+    }
+    let here = clamp(2.0 * textureSampleGrad(wrinkle_texture, water_spectrum_sampler, uv, duv1, duv2).r - 1.0, 0.0, 1.0);
+    let smile = max(deep.z, deep.w);
+    return vec2<f32>(here * maps.kind_b.x * (0.33 + 0.67 * smile), here * smile);
+}
+
+// The wrinkles at `uv`, `high` as `skin_wrinkles_high` gives it: xyz what they
+// take from the normal, and w how far down in a furrow the skin lies, from 0 to
+// 1. The slope comes from the picture's heights a texel, or half a pixel, to
+// each side.
 fn skin_wrinkle_slope(
-    deep: vec4<f32>,
+    high: vec4<f32>,
     n: vec3<f32>,
     uv: vec2<f32>,
     dp1: vec3<f32>,
@@ -164,11 +219,11 @@ fn skin_wrinkle_slope(
 ) -> vec4<f32> {
     let texel = 1.0 / vec2<f32>(textureDimensions(wrinkle_texture));
     let reach = max(texel, 0.5 * max(abs(duv1), abs(duv2)));
-    let x0 = dot(deep, textureSampleGrad(wrinkle_texture, water_spectrum_sampler, uv - vec2<f32>(reach.x, 0.0), duv1, duv2));
-    let x1 = dot(deep, textureSampleGrad(wrinkle_texture, water_spectrum_sampler, uv + vec2<f32>(reach.x, 0.0), duv1, duv2));
-    let y0 = dot(deep, textureSampleGrad(wrinkle_texture, water_spectrum_sampler, uv - vec2<f32>(0.0, reach.y), duv1, duv2));
-    let y1 = dot(deep, textureSampleGrad(wrinkle_texture, water_spectrum_sampler, uv + vec2<f32>(0.0, reach.y), duv1, duv2));
-    let rise = vec2<f32>(x1 - x0, y1 - y0) * maps.kind_a.x / (2.0 * reach);
+    let x0 = dot(high, textureSampleGrad(wrinkle_texture, water_spectrum_sampler, uv - vec2<f32>(reach.x, 0.0), duv1, duv2));
+    let x1 = dot(high, textureSampleGrad(wrinkle_texture, water_spectrum_sampler, uv + vec2<f32>(reach.x, 0.0), duv1, duv2));
+    let y0 = dot(high, textureSampleGrad(wrinkle_texture, water_spectrum_sampler, uv - vec2<f32>(0.0, reach.y), duv1, duv2));
+    let y1 = dot(high, textureSampleGrad(wrinkle_texture, water_spectrum_sampler, uv + vec2<f32>(0.0, reach.y), duv1, duv2));
+    let rise = vec2<f32>(x1 - x0, y1 - y0) / (2.0 * reach);
     // The slope along the surface, from the slope along the picture.
     let side1 = cross(dp2, n);
     let side2 = cross(n, dp1);
@@ -178,10 +233,20 @@ fn skin_wrinkle_slope(
     }
     let slope = (dot(rise, duv1) * side1 + dot(rise, duv2) * side2) / area;
     let steep = length(slope);
-    // Skin with shallow wrinkles gets as little of their shade (`WRINKLE_RELIEF` is 1.2 mm).
-    let shade = min(maps.kind_a.x / 0.0012, 1.0);
-    let down = clamp(dot(deep, vec4<f32>(1.0)) - 0.5 * (x0 + x1 + y0 + y1), 0.0, 1.0) * shade;
+    // Black lies 0.6 mm below the skin at rest where the wrinkles have their
+    // usual depth (`WRINKLE_RELIEF` is 1.2 mm).
+    let down = clamp((dot(high, vec4<f32>(0.5)) - 0.25 * (x0 + x1 + y0 + y1)) / 0.0006, 0.0, 1.0);
     return vec4<f32>(slope * min(1.0, 1.2 / max(steep, 1e-4)), down);
+}
+
+// How much of a mirrored light the pores and the furrows between the cells of
+// the skin leave, by the cavity of the skin there. Light that has spread in the
+// skin comes out of a furrow too, but a mirror image does not. In scans of
+// faces, the shine differs about 5 times as much as the colour does.
+fn skin_fine_open(cavity: f32) -> f32 {
+    let c = min(cavity * 1.05, 1.0);
+    let c2 = c * c;
+    return c2 * c2 * c;
 }
 
 // How open a recess of cavity `cavity` is to a light mirrored toward the eye.
@@ -215,6 +280,19 @@ fn skin_shadow_from(position: vec3<f32>, l: vec3<f32>) -> vec3<f32> {
     return position + l * (0.022 * skin_thin * smoothstep(0.0, 0.3, -dot(skin_geom_n, l)));
 }
 
+// How much further red and green light spread into a shadow than blue light.
+const SHADOW_SPREADS: vec3<f32> = vec3<f32>(1.3, 0.35, 0.0);
+// How much light gets around a shadow's edge in a wet tooth or gum.
+const FILM_PASSED: vec3<f32> = vec3<f32>(0.68, 0.62, 0.56);
+
+// What a shadow that keeps `kept` of a light leaves of it. Light spreads in
+// skin, so the soft edge of a shadow is red. Teeth and gums take light from the
+// lit places beside them, so the shadow of a lip on them is weak and warm.
+fn skin_shaded(kept: f32) -> vec3<f32> {
+    let edge = pow(vec3<f32>(max(kept, 1e-4)), vec3<f32>(1.0) / (vec3<f32>(1.0) + SHADOW_SPREADS * skin_params.x));
+    return mix(edge, vec3<f32>(1.0), FILM_PASSED * skin_film.x);
+}
+
 // How much of a light toward `l` the skin takes, as red, green and blue. Red
 // light travels the furthest in skin, about 3 times as far as green and 6 times
 // as far as blue. So it reaches the furthest past the light's edge, and it
@@ -245,6 +323,16 @@ fn skin_diffuse_weight(
         taken = taken + glow * vec3<f32>(1.0, 0.42, 0.24);
     }
     return taken;
+}
+
+// The share `taken` of a lamp's light as red, green and blue, for a sum of
+// stored values. The games multiply their lights as stored values, and the step
+// to real light then raises the sum to the power of 2.2. This keeps the
+// brightness that this gives, and takes the power away from the differences
+// between the colours. Without it, all shade on skin is red.
+fn skin_stored(taken: vec3<f32>) -> vec3<f32> {
+    let grey = max(dot(taken, LUMA), 1e-4);
+    return grey * encode_22(max(taken, vec3<f32>(0.0)) / grey);
 }
 
 // Single dielectric GGX microfacet lobe at `SKIN_F0 = 0.028` (including NdotL).
@@ -291,12 +379,66 @@ fn skin_dual_lobe_spec(
     // The skin then hides that light, as it does inside a nostril or a mouth.
     let over_horizon = clamp(1.0 + 4.0 * dot(skin_geom_n, l), 0.0, 1.0);
     let open = skin_open * over_horizon * over_horizon;
-    let primary = skin_ggx_lobe(ndotv, ndotl, ndoth, omv5, primary_rough);
+    // Moist skin, such as the lips, is smoother and has less loose surface.
+    let shallow = mix(1.0, SKIN_SHALLOW, smoothstep(0.36, 0.44, primary_rough));
+    let primary = skin_ggx_lobe(ndotv, ndotl, ndoth, omv5, primary_rough) * shallow;
     if oil_mix <= 0.001 {
         return primary * open;
     }
     let oil = skin_ggx_lobe(ndotv, ndotl, ndoth, omv5, oil_rough);
     return mix(primary, oil, oil_mix) * open;
+}
+
+// How much of this is skin and not a wet tooth or gum, from 0 to 1.
+fn skin_dry() -> f32 {
+    return skin_mask * (1.0 - min(skin_film.x, 1.0));
+}
+
+// The light of a lamp of stored strength `strength`, as a mirror of it in skin
+// needs it. Skin that faces the lamp gives back `decode_22(strength)` times its
+// own colour. A surface that spreads its light evenly does that when the light
+// on it is pi times as strong.
+fn skin_lamp(strength: vec3<f32>) -> vec3<f32> {
+    return PI * decode_22(strength);
+}
+
+// How much of the light comes through the wings of the nose and the walls
+// of the ear into a recess that no lamp reaches. In photographs, the inside of a
+// nostril is a dark red brown with 3 to 50 percent of the light of the skin
+// around it, and never black.
+const THROUGH_WALLS: vec3<f32> = vec3<f32>(0.095, 0.050, 0.037);
+
+fn skin_through_walls(own: vec3<f32>, cavity: f32) -> vec3<f32> {
+    let deep = skin_dry() * (1.0 - smoothstep(0.05, 0.30, cavity));
+    return decode_22(own) * decode_22(min(skin_lamps, vec3<f32>(1.2))) * THROUGH_WALLS * deep;
+}
+
+// The light that the teeth and the lower lip throw on the underside of the upper
+// lip, as a stored value. Without it a black band lies above the teeth in a smile.
+// Lips are told from other skin by their colour, which has little green.
+const FROM_TEETH: f32 = 0.30;
+
+fn skin_from_teeth(own: vec3<f32>, open: f32) -> f32 {
+    let lip = skin_dry() * (1.0 - smoothstep(0.64, 0.73, own.g / max(own.r, 1e-3)));
+    return FROM_TEETH * lip * open * smoothstep(0.25, 0.95, -skin_geom_n.y);
+}
+
+// The colour `lit` that the skin gives back, as a stored value. The tone curve of
+// the picture makes dark colours stronger, so shaded skin would turn orange. In
+// photographs, a face has about as strong a colour in the shade as in the light.
+fn skin_calm(lit: vec3<f32>) -> vec3<f32> {
+    let grey = dot(lit, LUMA);
+    let calm = mix(lit, vec3<f32>(grey), 0.20 * (1.0 - smoothstep(0.22, 0.62, grey)) * skin_dry());
+    // The tone curve also turns bright skin yellow, because it holds back red before green.
+    return calm * mix(vec3<f32>(1.0), vec3<f32>(1.0, 0.982, 1.0), smoothstep(0.35, 0.75, grey) * skin_dry());
+}
+
+// The lamps' mirror images in the skin's film of water, over the light `under`
+// that the skin itself mirrors.
+fn skin_film_spec(under: vec3<f32>, v: vec3<f32>, l: vec3<f32>) -> vec3<f32> {
+    let over_horizon = clamp(1.0 + 4.0 * dot(skin_geom_n, l), 0.0, 1.0);
+    let lamp = film_mirror(skin_film_n, v, l, SKIN_FILM_F0, skin_film.y, skin_film.z);
+    return under * (1.0 - 0.5 * skin_film.x) + vec3<f32>(lamp * skin_film.x * skin_open * over_horizon * over_horizon);
 }
 
 // Warm hemoglobin shadow-side tint for probe-lit interiors so shadow faces stay alive

@@ -18,6 +18,7 @@ import common as c
 import drivers as dr
 import face_sliders as sl
 import guards
+import lids_meet
 
 mhr = c.exporter()
 
@@ -201,14 +202,14 @@ class HeadBank:
         for key, x in (("bones", local), ("bind", bind)):
             b.extra.setdefault(key, {}).setdefault(name, []).extend(x.get(name, []))
         if lids:
-            m = h.rig.fit(rest, eyes, toward=h.matrices)
+            m = np.concatenate(lids_meet.fit(h.rig, rest, eyes, h.rig.fit(rest, eyes, toward=h.matrices)), 2)
             d = bh.bone_rows(h, m, self.world[self.at["head_g"]]) - self.base_rows()
             i, j = np.nonzero(np.abs(d) > 2e-5)
             b.extra.setdefault("face", {})[name] = [[int(a), int(e), round(float(d[a, e]), 6)] for a, e in zip(i, j)]
 
     def base_rows(self):
         if not hasattr(self, "_rows"):
-            self._rows = bh.bone_rows(self.h, self.h.matrices, self.world[self.at["head_g"]])
+            self._rows = bh.bone_rows(self.h, np.concatenate([self.h.matrices, self.h.meet], 2), self.world[self.at["head_g"]])
         return self._rows
 
     def _hook_move(self, d):

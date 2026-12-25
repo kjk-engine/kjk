@@ -144,8 +144,11 @@ class Body:
             outer = self.facing([sgn * 0.7, 0.7, -0.35], 0.7)
             m += on_arm * (0.085 * outer - 0.055 * (1 - outer))
             knee, foot, toe = a["shin"], a["foot"], a["toe"]
-            cap = self.near(knee + np.array([0, 0.005, 0.045]), 0.036) * self.facing([0, 0, 1])
-            h += 0.15 * cap
+            # The kneecap sits above the joint, in the middle of the leg. The joint itself lies nearer to the outer side.
+            level = here & (np.abs(p[:, 1] - knee[1] - 0.038) < 0.004)
+            middle = (p[level, 0].min() + p[level, 0].max()) / 2
+            cap = self.near([middle, knee[1] + 0.034, p[level, 2].max()], 0.031) * self.facing([0, 0, 1])
+            h += 0.12 * cap
             m += 0.09 * cap
             rough += 0.07 * cap
             h += 0.05 * self.near(knee + np.array([0, 0, -0.05]), 0.04) * self.facing([0, 0, -1])

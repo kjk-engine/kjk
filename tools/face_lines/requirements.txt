@@ -1,0 +1,8 @@
+numpy
+scipy
+torch
+transformers
+g2p-en
+librosa
+soundfile
+praat-parselmouth

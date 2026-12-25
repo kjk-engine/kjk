@@ -32,6 +32,10 @@ LINING = HERO / "lining.npy"
 LID_FOLD = HERO / "lid_fold.npy"
 
 
+# Off while a test works on random faces. Nobody asks for such a face again, and 500 of them took 4 GB.
+KEEP = True
+
+
 def kept(name: str, key: tuple, make):
     """The result of `make()`. It stays on disk, so the same work is never done twice.
 
@@ -52,6 +56,8 @@ def kept(name: str, key: tuple, make):
     if path.is_file():
         return pickle.loads(path.read_bytes())
     out = make()
+    if not KEEP:
+        return out
     path.parent.mkdir(parents=True, exist_ok=True)
     part = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.new")
     part.write_bytes(pickle.dumps(out, protocol=5))
@@ -101,7 +107,8 @@ def save_picture(path: Path, a: np.ndarray) -> None:
 
 def code(*names: str) -> tuple[Path, ...]:
     """The source files of these modules and of this one, as a part of the key for `kept`."""
-    return tuple(Path(__file__).with_name(f"{n}.py") for n in ("common", *names))
+    more = ("muscles", "face_measures") if "expressions" in names else ()
+    return tuple(Path(__file__).with_name(f"{n}.py") for n in ("common", *names, *more))
 
 
 class Gnm:

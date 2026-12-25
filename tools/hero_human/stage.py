@@ -31,15 +31,18 @@ BODIES = c.WORK / "h4_body/mod2"
 SHARED = c.HERO / "textures/shared"
 BODY = {"female": "p_bastilaba", "male": "p_carthba"}
 # The film curve takes colour out of bright skin, so the skin is a little warmer here than in the pictures.
-SKIN = {"skin_sss": 0.30, "skin_sheen": 0.24, "skin_micro_scale": 64, "skin_micro_strength": 0.085, "skin_oil_roughness": 0.28,
-        "skin_oil_strength": 0.36, "skin_tone": [1.0, 0.98, 0.965]}
+SKIN = {"skin_sss": 0.30, "skin_sheen": 0.24, "skin_micro_scale": 64, "skin_micro_strength": 0.085, "skin_oil_roughness": 0.30,
+        "skin_oil_strength": 1.6, "skin_tone": [1.0, 0.98, 0.965]}
 # Only the head has a map of its thin parts, and only the body has the map for flexing muscles.
-# `wrinkles` is how deep the skin folds when the face moves. A young face has almost none.
-SKIN_HEAD, SKIN_BODY = {"skin_thin": 0.7, "wrinkles": 0.02}, {"skin_def_masks": 1}
+# `wrinkles` is how deep the skin folds when the face moves. A young face has almost none. The folds of a smile (`skin_folds`) are there at any age,
+# and `skin_flush` is how red the cheeks and the nose are.
+SKIN_HEAD, SKIN_BODY = {"skin_thin": 0.7, "wrinkles": 0.02, "skin_folds": 0.45, "skin_flush": 0.55}, {"skin_def_masks": 1}
 EYE = "eye_shader 1; eye_iris_r 0.141; eye_pupil 0.36; eye_ring 0.12; eye_light_size 0.10; sclera_tint 0.96 0.94 0.93; eye_tint 0.90 0.90 0.90"
-WET = "wet_shader 1"
-# Light spreads inside gums, tongues and teeth as it does in skin.
-TEETH = "skin_sss 0.35; skin_sheen 0; skin_tone 1 1 1"
+WET = "wet_shader 1; wet_strength 2.4; wet_rough 0.04; wet_light_size 0.06"
+# Light spreads inside gums, tongues and teeth as it does in skin, and spit covers them all. They have no pores.
+TEETH = "skin_sss 0.42; skin_sheen 0; skin_micro_strength 0; skin_oil_roughness 0.18; skin_oil_strength 0.8; skin_tone 1 1 1; skin_film 1; skin_film_size 0.075"
+# The colour of the light deep inside the mouth.
+FLESH_LIGHT = (0.86, 0.56, 0.48)
 LASH = "hair_shader 1; hair_soft 1; hair_shine 0.05; hair_through 0.1; hair_root 0; hair_inside 0; hair_vary 0.2; hair_rough 0.6"
 BROW = "hair_shader 1; hair_soft 1; hair_flow 1; hair_shine 0.22; hair_through 0.2; hair_root 0.2; hair_inside 0; hair_vary 0.5; hair_rough 0.62"
 LOOK = {
@@ -50,7 +53,7 @@ TONE = {"female": (205, 158, 136), "male": (190, 141, 117)}
 
 
 # The largest size of each kind of picture. The colours and the normals of faces and hair stay at their full size.
-SIZES = (("_teeth", 1024), ("_eye_n", 1024), ("_brow_n", 1024), ("_brow_rm", 1024), ("undw_n", 1024), ("undw_rm", 1024), ("_rm", 2048), ("01", 2048), ("01_n", 2048), ("_eye", 2048))
+SIZES = (("_teeth_rm", 1024), ("_teeth", 2048), ("_eye_n", 1024), ("_brow_n", 1024), ("_brow_rm", 1024), ("undw_n", 1024), ("undw_rm", 1024), ("_rm", 2048), ("01", 2048), ("01_n", 2048), ("_eye", 2048))
 
 
 def packing(name: str, img: Image.Image, normal: bool) -> list[str]:
@@ -137,10 +140,10 @@ def wet_picture() -> Image.Image:
     # would mix the upper lid's shadow into the lower lid's line.
     edge = np.clip((np.where(v > 0.5, (v - 0.5) * 2, v * 2) - WET_ROOM) / (1 - 2 * WET_ROOM), 0, 1)[:, None]
     upper = (v > 0.5)[:, None]
-    film = np.where(upper, 0.35 * c.smoothstep(0.80, 0.97, edge), c.smoothstep(0.25, 0.65, edge) * ends)
+    film = np.where(upper, 0.35 * c.smoothstep(0.80, 0.97, edge), c.smoothstep(0.12, 0.45, edge) * ends)
     a[..., 0] = film
-    # The film climbs up the lid, so it leans the most at the edge.
-    a[..., 1] = 0.5 + 0.30 * np.where(upper, 0.3, 1.0) * edge**1.5
+    # The film of the lower lid is a hollow curve. It leans towards the eye at its foot and up the lid at the edge.
+    a[..., 1] = np.where(upper, 0.5 + 0.09 * edge**1.5, 0.34 + 0.50 * edge**1.1)
     a[..., 3] = np.where(upper, 0.58 * edge**1.5, 0.0)
     return Image.fromarray((np.clip(a, 0, 1) * 255 + 0.5).astype(np.uint8), "RGBA")
 
@@ -245,7 +248,7 @@ def textures(gender: str, prefix: str, out: Path, look: dict | None = None, body
     base = c.HERO / "textures" / c.PREFIX[gender]
     folders = [base, look.get("face", base), SHARED, *(c.HERO / k / look[n] for k, n in (("hair", "hair"), ("beards", "beard")) if look.get(n))]
     used = [f for d in folders for f in sorted(d.iterdir()) if f.suffix in (".png", ".txi")]
-    rules = (SKIN, SKIN_HEAD, SKIN_BODY, EYE, WET, TEETH, LASH, BROW, SIZES, LOOSE_FROM)
+    rules = (SKIN, SKIN_HEAD, SKIN_BODY, EYE, WET, TEETH, FLESH_LIGHT, LASH, BROW, SIZES, LOOSE_FROM)
     made = lambda: [f for f in sorted(out.glob("*.tpc")) if f.stem.startswith((f"{prefix}_", f"{body}01")) and "_undw" not in f.stem and "_skin" not in f.stem]  # noqa: E731
     key = (gender, prefix, str(out), body, json.dumps({k: str(v) if isinstance(v, Path) else v for k, v in look.items()}, sort_keys=True), rules, *used, *c.code("stage", "neck_band"))
     c.once(key, made, lambda: _textures(gender, prefix, out, look, body))
@@ -298,15 +301,23 @@ def _textures(gender: str, prefix: str, out: Path, look: dict, body: str) -> Non
     add(SHARED / f"{look['eye']}.png", out / f"{prefix}_eye.tpc", "rgb8")
     add(engine_normal(SHARED / "eye_normal.png"), out / f"{prefix}_eye_n.tpc", "rgba8", normal=True)
     add(rm_picture(np.full((64, 64), 0.30, np.float32)), out / f"{prefix}_eye_rm.tpc", "rgba8", f"{EYE}{keys(look.get('eye_keys'))}")
-    add(SHARED / "teeth_color.png", out / f"{prefix}_teeth.tpc", "rgb8")
     add(engine_normal(SHARED / "teeth_normal.png"), out / f"{prefix}_teeth_n.tpc", "rgba8", normal=True)
     # Some light always gets around inside the mouth, so nothing in there goes black.
-    rough = grey(SHARED / "teeth_rough.png")
+    rough = np.asarray(Image.fromarray(grey(SHARED / "teeth_rough.png")).resize((2048, 1024), Image.BILINEAR))
     seen = np.asarray(Image.fromarray(grey(SHARED / "teeth_open.png")).resize(rough.shape[::-1], Image.BILINEAR))
     # Light also goes through the teeth and the gums from the open places beside them, so the gaps between the teeth never go black.
     wide = gaussian_filter(maximum_filter(seen.astype(np.float32), 41), 12)
+    # Only what is open to the room mirrors it. The green of the picture says how much, which keeps the back teeth dark.
+    # The gums under the lips are as wet as the teeth beside them.
+    film = np.maximum(np.clip(seen, 0, 1) ** 0.7, 0.75 * np.sqrt(np.clip(wide, 0, 1)))
+    # The tongue has the right half of the picture. It looks up at the palate, so it mirrors the dark mouth and little of the room.
+    film[:, film.shape[1] // 2 :] *= 0.25
     seen = np.maximum(np.sqrt(np.clip(seen, 0, 1)), 0.9 * np.sqrt(np.clip(wide, 0, 1)))
-    add(rm_picture(rough, 0.0, 0.18 + 0.82 * seen, 1.0), out / f"{prefix}_teeth_rm.tpc", "rgba8", TEETH)
+    # The light that reaches the back of the mouth has touched red flesh on its way, so the back teeth look warm and not grey.
+    warm = np.asarray(FLESH_LIGHT) + (1 - np.asarray(FLESH_LIGHT)) * c.smoothstep(0.25, 0.75, seen)[..., None]
+    colour = np.asarray(Image.open(SHARED / "teeth_color.png").convert("RGB").resize(rough.shape[::-1], Image.BILINEAR)) * warm
+    add(Image.fromarray((colour + 0.5).astype(np.uint8)), out / f"{prefix}_teeth.tpc", "rgb8")
+    add(rm_picture(rough, film, 0.18 + 0.82 * seen, 1.0), out / f"{prefix}_teeth_rm.tpc", "rgba8", TEETH)
     add(SHARED / f"{look['lash']}.png", out / f"{prefix}_lash.tpc", "rgba8", f"{LASH}{keys(look.get('lash_keys'))}")
     brow = SHARED / f"{look['brow']}.png"
     flow, rm = strand_maps(brow)
@@ -346,7 +357,7 @@ def one(gender: str, mod: Path, body: Path, model: bool, bank: bool) -> None:
     if model:
         import build_head
 
-        print(gender, build_head.build(gender, mod)["parts"], flush=True)
+        print(gender, build_head.build(gender, mod, own_lashes=False)["parts"], flush=True)
     if bank:
         import head_bank
 

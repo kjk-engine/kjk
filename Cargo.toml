@@ -22,6 +22,7 @@ character_gen = { path = "crates/character_gen" }
 fmt_ja = { path = "crates/fmt_ja" }
 asset_odyssey = { path = "crates/asset_odyssey" }
 asset_ja = { path = "crates/asset_ja" }
+face_act = { path = "crates/face_act" }
 sim = { path = "crates/sim" }
 sim_core = { path = "crates/sim_core" }
 sim_world = { path = "crates/sim_world" }
@@ -50,6 +51,10 @@ patcher = { path = "crates/patcher" }
 record = { path = "crates/record" }
 level_data = { path = "crates/level_data" }
 map_build = { path = "crates/map_build" }
+body_fit = { path = "crates/body_fit" }
+body_motion = { path = "crates/body_motion" }
+motion_audit = { path = "crates/motion_audit" }
+anim_retarget = { path = "crates/anim_retarget" }
 studio_core = { path = "crates/studio_core" }
 ui = { path = "crates/ui" }
 ui_probes = { path = "crates/ui_probes" }

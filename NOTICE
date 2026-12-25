@@ -57,6 +57,24 @@ released under CC0 1.0 (public domain). It was made from "Camera Shutter
 Sound" (https://archive.org/details/CameraShutterSound), also CC0. kjk
 converted it from Ogg Vorbis to FLAC and changed nothing else.
 
+Speech movement table
+---------------------
+crates/face_act/src/speech.json holds how far the lips and the jaw go for each
+sound of English, and how fast. The numbers were fitted to films of two public
+collections. No film, picture or measurement of a single person is in the
+file.
+
+CREMA-D (https://github.com/CheyneyComputerScience/CREMA-D) by H. Cao, D. G.
+Cooper, M. K. Keutmann, R. C. Gur, A. Nenkova and R. Verma. It is made
+available under the Open Database License 1.0
+(https://opendatacommons.org/licenses/odbl/1-0/), and its contents under the
+Database Contents License 1.0.
+
+The audio-visual Lombard Grid speech corpus
+(https://spandh.dcs.shef.ac.uk/avlombard/) by N. Alghamdi, S. Maddock, R.
+Marxer, J. Barker and G. J. Brown, under the Creative Commons Attribution 4.0
+International licence (https://creativecommons.org/licenses/by/4.0/).
+
 Procedural skin micro-relief
 ----------------------------
 crates/game/src/skin_micro.rs adapts the procedural Voronoi sulci-cutis and

@@ -1,10 +1,14 @@
-"""Reshape the lower back and butt of the female base body, refit the briefs, and bake the matching skin maps.
+"""Reshape the lower back and butt of the female base body, make the briefs, and bake the matching skin maps.
 
   python sculpt_female_low_back.py               shape, briefs and skin maps
   python sculpt_female_low_back.py --shape-only  shape and briefs only
 
 The lower back now goes down from the bra with a gentle hollow, and the butt starts at the waistband.
 Before this step the back ran outward in one straight slope from the bra to the waistband.
+After that, `female_glute_fold.py` lowers and rounds the bottom of the butt and blends it into the back of the thigh.
+It also changes how much of that skin follows the pelvis and the thigh, so the outputs hold skin weights too.
+Then `knee_cap.py` gives the front of the knees a kneecap, in the shape and in the normal map.
+Last, `female_briefs.py` makes the briefs on the finished body. The bra stays as it is.
 
 Reads (in work_mpfb/mhr_body_killtest/v2):
   - female_stage_a_bind.npz, female_chest_morphs_bind.npz
@@ -16,7 +20,7 @@ Writes:
   - skin_4k/female_v3_low_back/
 The exporter uses the three outputs together, or none of them.
 
-The chest, the front, the bra, the arms and everything below the butt fold keep their exact positions.
+The chest, the front, the bra, the arms and everything below the middle of the thigh keep their exact positions.
 Export both bodies afterwards. The male body uses the female shape for its gender slider.
 """
 import json,sys,tempfile
@@ -24,6 +28,7 @@ from pathlib import Path
 import numpy as np
 sys.dont_write_bytecode=True; sys.path.insert(0,str(Path(__file__).resolve().parent))
 import sculpt_female_posterior_a3 as A3
+import knee_cap as KC; import female_glute_fold as GF; import female_briefs as BR
 V2=A3.V2_DIR
 IN_B=V2/'female_stage_a_bind.npz'; IN_U=V2/'underwear/female_mhr_underwear_stage_a.npz'; IN_C=V2/'female_chest_morphs_bind.npz'
 OUT_B=V2/'female_low_back_bind.npz'; OUT_U=V2/'underwear/female_mhr_underwear_low_back.npz'; OUT_S=V2/'skin_4k/female_v3_low_back'
@@ -38,8 +43,7 @@ TARGET={
  120:[None, None, None, None, None,   -3,  -15,-25.5,  -37,-47.5,  -59,-71,-80.5,-87,  -90,-89.5]}
 SHIFT_150={1080:0,1060:4,1040:7,1020:9,1000:10,980:9,960:6,940:3,920:1,900:0}  # mm forward at |x| = 150
 MID= [ -38,-34.5,-33.5,-32.5,-32.5,-35,-40,-46.5,-54.5,-64.5,-75.5,-86,-93,-95,-90,-73]  # the middle line
-SPAN=[0,.35,.55,.70,.75,.75]  # share of the middle groove the cloth spans, at 870, 900, 940, 965, 985 and 1010 mm
-SIDE=.78; CUFF=.0016; FOLD=(858.0,884.0); TOP=(1150.0,1179.0); FRONT=(-25.0,14.0)
+SIDE=.78; FOLD=(858.0,884.0); TOP=(1150.0,1179.0); FRONT=(-25.0,14.0)
 
 ss=lambda t:(lambda u:u*u*(3-2*u))(np.clip(t,0,1))
 def spline(xk,yk,x):
@@ -95,50 +99,48 @@ def turn(a,b,v):
 unit=lambda n:n/np.maximum(np.linalg.norm(n,axis=1,keepdims=True),1e-15)
 def flips(A,B,F):
     f=lambda V:np.cross(V[F[:,1]]-V[F[:,0]],V[F[:,2]]-V[F[:,0]]); return int(((f(A)*f(B)).sum(1)<0).sum())
-def bridge(f,B1,F):
-    """how far (mm) elastic cloth stands off the middle groove, on the grid of the field: a share of the depth below the line from cheek to cheek"""
-    Z=blur(height(B1*1000,F,f.xs,f.ys),1.5,0); n=11; peak=np.nanmin(np.where(np.isfinite(Z[:,:n]),Z[:,:n],np.inf),1); far=np.array([int(np.nanargmin(np.where(np.isfinite(r),r,np.inf))) if np.isfinite(r).any() else 0 for r in Z[:,:n]])
-    G=np.where(np.arange(len(f.xs))[None]<far[:,None],np.nan_to_num(Z-peak[:,None]),0); G=np.clip(G,0,None); y=f.ys; share=np.interp(y,[870,900,940,965,985,1010],SPAN)
-    return -blur(blur(G*share[:,None],2.5,0),1.2,1)
-def cloth(V,N,T,pid,pa,pb,pt,B0,B1,F,f,G):
-    """shift the briefs by the same field as the skin under them, and let the cloth span the middle groove"""
-    w=np.unique(np.round(V*1e5).astype(np.int64),axis=0,return_inverse=True)[1].ravel(); nw=w.max()+1; br=pid==1; t=pt[:,None]; back=br&(V[:,2]<.015)
-    N0,N1=gnorm(B0,F),gnorm(B1,F); an=lambda X:X[pa]*(1-t)+X[pb]*t; A0,A1=an(B0),an(B1); n0,n1=unit(an(N0)),unit(an(N1))
-    P=np.c_[V[:,:2],np.minimum(A0[:,2],.0149)]; d=f(P); near=np.nonzero(back&(np.abs(V[:,0])<.05)&(V[:,2]<-.04))[0]; q=V[near,:2]*1000; q[:,0]=np.abs(q[:,0])
-    k=np.exp(-.5*((q[:,None]-q[None])**2).sum(2)/6**2); have=k@((A0-V)[near,2]*1000)/k.sum(1)-2.6; push=np.maximum(0,-f.sample(G,P[near])-np.maximum(have,0)); d[near]-=(k@push/k.sum(1))*ss((50-q[:,0])/15); U=V.copy(); U[back,2]+=d[back]/1000
-    cnt=np.bincount(w,minlength=nw)[:,None]; mean=lambda X:np.stack([np.bincount(w,X[:,i],nw) for i in range(3)],1)/cnt
-    E=np.unique(np.sort(np.concatenate([w[T[:,[0,1]]],w[T[:,[1,2]]],w[T[:,[2,0]]]]),1),axis=0); E=E[E[:,0]!=E[:,1]]; deg=np.maximum(np.bincount(E.ravel(),minlength=nw),1)[:,None]
-    def avg(X): o=np.zeros_like(X); np.add.at(o,E[:,0],X[E[:,1]]); np.add.at(o,E[:,1],X[E[:,0]]); return o/deg
-    # never closer to the skin than before, or than 2.3 mm
-    gap=lambda X,A,n:((X-A)*n).sum(1); need=np.where(back,np.maximum(0,np.minimum(gap(V,A0,n0),.0023)-gap(U,A1,n1)),0); nd=np.zeros(nw); np.maximum.at(nd,w,need); nn=mean(n1)
-    for _ in range(4): nd=np.maximum(nd,.5*nd+.5*avg(nd[:,None])[:,0]); nn=.5*nn+.5*avg(nn)
-    U=U+(unit(nn)*nd[:,None])[w]*back[:,None]
-    # the back of the leg openings sits only 1 mm off the skin, and at medium detail skin came through there: lift it a little
-    U=U+unit(nn)[w]*(CUFF*ss((850-V[:,1]*1000)/35)*ss((8-V[:,2]*1000)/25)*back)[:,None]
-    # a needle thin hem triangle can fold when its middle corner leaves the line between the other two: put that corner back
-    for _ in range(6):
-        g=lambda X:np.cross(X[T[:,1]]-X[T[:,0]],X[T[:,2]]-X[T[:,0]]); bad=np.nonzero((g(V)*g(U)).sum(1)<1e-13)[0]; bad=[k for k in bad if back[T[k]].any() and (np.abs(U-V)[T[k]].max()>0)]
-        if not len(bad): break
-        for k in bad:
-            q=T[k]; L=[np.linalg.norm(V[q[(e+1)%3]]-V[q[(e+2)%3]]) for e in range(3)]; e=int(np.argmax(L)); m,a,b=q[e],q[(e+1)%3],q[(e+2)%3]; s=np.clip(((V[m]-V[a])@(V[b]-V[a]))/L[e]**2,0,1); D=U-V; U[w==w[m]]=(V+(1-s)*D[a]+s*D[b])[w==w[m]]
-    M=turn(gnorm(V,T,w),gnorm(U,T,w),N); M=np.where((np.abs(U-V).max(1)>0)[:,None],unit(M),N); return U,M,gap(V,A0,n0),gap(U,A1,n1)
 def build():
-    a=np.load(IN_B); u=np.load(IN_U); c=np.load(IN_C); nb={k:a[k] for k in a.files}; nu={k:u[k] for k in u.files}; rep={}
+    a=np.load(IN_B); u=np.load(IN_U); c=np.load(IN_C); rig=np.load(V2/'phase4_rig_zones.npz'); nb={k:a[k] for k in a.files}; nu={k:u[k] for k in u.files}; rep={}
     B0=a['bind0_v'].astype(float); f=Field(B0,a['faces0'])
     for l in '01':
         V=a[f'bind{l}_v'].astype(float); F=a[f'faces{l}']; N=a[f'bind{l}_n'].astype(float); lock=(np.abs(c[f'delta_chest_supported_lod{l}']).max(1)>0)|(np.abs(c[f'delta_chest_compressed_lod{l}']).max(1)>0)
         pin=lock|(V[:,1]>=1.18)|(V[:,2]>=.015)|(np.abs(V[:,0])>ARMS); d=np.where(pin,0,f(V)); X=V.copy(); X[:,2]+=d/1000; M=turn(gnorm(V,F),gnorm(X,F),N); g0,g1=gnorm(V,F),gnorm(X,F); ch=np.abs(g1-g0).max(1)>1e-7
         nb[f'bind{l}_v']=np.where(pin[:,None],a[f'bind{l}_v'],X.astype(np.float32)); nb[f'bind{l}_n']=np.where(ch[:,None],unit(M),N).astype(np.float32); X=nb[f'bind{l}_v'].astype(float)
-        mv=np.linalg.norm(X-V,axis=1)*1000; r=rep[f'body_lod{l}']=dict(flips=flips(V,X,F),max_move_mm=mv.max().round(3),moved=int((mv>1e-4).sum()),bra_mm=mv[V[:,1]>=1.18].max(),front_mm=mv[V[:,2]>=.015].max(),chest_mm=mv[lock].max(),below_fold_mm=mv[V[:,1]<.858].max(),arms_mm=mv[np.abs(V[:,0])>ARMS].max())
-        if l=='0': G=bridge(f,X,F)
-        t=lambda s:u[f'lod{l}_{s}']; U,UN,g0,g1=cloth(t('V').astype(float),t('N').astype(float),t('T'),t('piece_id'),t('prov_a'),t('prov_b'),t('prov_t').astype(float),V,X,F,f,G)
-        nu[f'lod{l}_V']=U.astype(np.float32); nu[f'lod{l}_N']=UN.astype(np.float32); br=t('piece_id')==1; mu=np.linalg.norm(nu[f'lod{l}_V'].astype(float)-t('V'),axis=1)*1000
-        rep[f'cloth_lod{l}']=dict(flips=flips(t('V').astype(float),U,t('T')),max_move_mm=mu.max().round(3),bra_mm=mu[~br].max(),front_mm=mu[t('V')[:,2]>=.015].max(),gap_min_mm=[(g[br].min()*1000).round(3) for g in (g0,g1)],gap_p5_mm=[np.percentile(g[br]*1000,5).round(3) for g in (g0,g1)],below_zero=[int((g[br]<0).sum()) for g in (g0,g1)])
-    np.savez(OUT_B,**nb); np.savez(OUT_U,**nu); return rep,f
+        mv=np.linalg.norm(X-V,axis=1)*1000; rep[f'body_lod{l}']=dict(flips=flips(V,X,F),max_move_mm=mv.max().round(3),moved=int((mv>1e-4).sum()),bra_mm=mv[V[:,1]>=1.18].max(),front_mm=mv[V[:,2]>=.015].max(),chest_mm=mv[lock].max(),below_fold_mm=mv[V[:,1]<.858].max(),arms_mm=mv[np.abs(V[:,0])>ARMS].max())
+        if l=='0': g=GF.Fold(X,F,height,blur,spline)
+        W=g(X); W=np.where((np.abs(W-X).max(1)>1e-7)[:,None],W,X); M=turn(gnorm(X,F),gnorm(W,F),nb[f'bind{l}_n'].astype(float)); ch=np.abs(gnorm(W,F)-gnorm(X,F)).max(1)>1e-7; mv=np.linalg.norm(W-X,axis=1)*1000; hi,lo=GF.stretch(X,W,F)
+        nb[f'bind{l}_v']=W.astype(np.float32); nb[f'bind{l}_n']=np.where(ch[:,None],unit(M),nb[f'bind{l}_n']).astype(np.float32)
+        if l=='1': nb['bind1_n']=GF.even_normals(W,nb['bind1_n'].astype(float),nb['bind0_v'].astype(float),nb['bind0_n'].astype(float)).astype(np.float32)
+        nb[f'glb_idx{l}']=rig[f'female_glb_idx{l}']; nb[f'glb_w{l}']=GF.share_pelvis(W,rig[f'female_glb_idx{l}'],rig[f'female_glb_w{l}'],rig['glb_bones'])
+        rep[f'fold_lod{l}']=dict(flips=flips(X,W,F),max_move_mm=mv.max().round(3),moved=int((mv>1e-4).sum()),above_mm=mv[X[:,1]>GF.TOP/1000].max(),below_mm=mv[X[:,1]<GF.BOTTOM/1000].max(),front_mm=mv[X[:,2]>=.015].max(),arms_mm=mv[np.abs(X[:,0])>ARMS].max(),stretch_max=hi.max().round(2),squeeze_min=lo.min().round(2))
+    # the shapes before the kneecaps stay in the file, because the normal map needs the difference
+    nb['plain_knee0_v'],nb['plain_knee1_v'],nb['plain_knee1_n']=nb['bind0_v'],nb['bind1_v'],nb['bind1_n']; ks=knees(nb)
+    for l in '01':
+        V=nb[f'bind{l}_v'].astype(float); F=a[f'faces{l}']; W=V
+        for k in ks: W=k.move(W,k.step if l=='0' else k.coarse)
+        W=np.where((np.abs(W-V).max(1)>1e-7)[:,None],W,V); g0,g1=gnorm(V,F),gnorm(W,F); ch=np.abs(g1-g0).max(1)>1e-7; mv=np.linalg.norm(W-V,axis=1)*1000; M=turn(g0,g1,nb[f'bind{l}_n'].astype(float))
+        nb[f'bind{l}_v']=W.astype(np.float32); nb[f'bind{l}_n']=np.where(ch[:,None],unit(M),nb[f'bind{l}_n']).astype(np.float32); rep[f'knee_lod{l}']=dict(flips=flips(V,W,F),max_move_mm=mv.max().round(3),moved=int((mv>1e-4).sum()),lowest_mm=(V[mv>1e-4,1].min()*1000).round(1),highest_mm=(V[mv>1e-4,1].max()*1000).round(1))
+    for l in '01': rep[f'briefs_lod{l}']=dress(nb,nu,u,a[f'faces{l}'].astype(int),l)
+    np.savez(OUT_B,**nb); np.savez(OUT_U,**nu); return rep
+def dress(nb,nu,u,F,l):
+    """put the new briefs in the place of the old shorts; the bra keeps every number"""
+    c,rep=BR.make(nb[f'bind{l}_v'].astype(float),F,nb[f'glb_idx{l}'].astype(int),nb[f'glb_w{l}'].astype(float),l=='0'); t=lambda s:u[f'lod{l}_{s}']; pid=t('piece_id'); bra=pid==2; n=len(c['V']); at=np.cumsum(bra)-1+n; T=t('T')
+    for k in ('V','N','UV','J','W','prov_a','prov_b','prov_t'): nu[f'lod{l}_{k}']=np.concatenate([c[k].astype(t(k).dtype),t(k)[bra]])
+    nu[f'lod{l}_T']=np.concatenate([c['T'],at[T[bra[T].all(1)]]]).astype(T.dtype); nu[f'lod{l}_piece_id']=np.r_[np.ones(n,pid.dtype),pid[bra]]
+    under_bra=~t('keep_body_faces')&(nb[f'bind{l}_v'][F].mean(1)[:,1]>1.1); nu[f'lod{l}_keep_body_faces']=c['keep']&~under_bra; return rep
+def knees(b):
+    rig=np.load(V2/'phase4_rig_zones.npz'); at={str(n).lower():p for n,p in zip(rig['glb_bones'],rig['female_kotor_pos'])}
+    return [KC.Knee(b['plain_knee0_v'].astype(float),at[s+'shin_g'],k) for s,k in (('l',1),('r',-1))]
 def bake():
     """bake the skin normal map and the contact shading again for the new shape; no pixel outside the back and butt changes"""
     A3.OUT_BIND=OUT_B; A3.OUT_SKIN=OUT_S
-    with tempfile.TemporaryDirectory(prefix='low_back_bake_') as t: return A3.bake_clean_4k_posterior_maps(Path(t))
+    with tempfile.TemporaryDirectory(prefix='low_back_bake_') as t: rep=A3.bake_clean_4k_posterior_maps(Path(t))
+    return dict(posterior=rep,knee_texels=bake_knees())
+def bake_knees():
+    """put the relief of the kneecaps into the normal map; the file is written anew, because it can be a hard link"""
+    from PIL import Image; Image.MAX_IMAGE_PIXELS=None; b=np.load(OUT_B); m=np.load(V2.parents[1]/'mhr_v122/lod1.npz'); p=OUT_S/'female_normal_dx_rgba_4k.png'; old=np.asarray(Image.open(p))
+    new=KC.paint(old,knees(b),(b['plain_knee1_v'].astype(float),b['plain_knee1_n'].astype(float)),(b['bind1_v'].astype(float),b['bind1_n'].astype(float)),b['faces1'],m['texcoords'],m['texcoord_faces'])
+    t=p.with_suffix('.new.png'); Image.fromarray(new).save(t,compress_level=3); t.replace(p); return int((new!=old).any(-1).sum())
 if __name__=='__main__':
-    print(json.dumps(build()[0],indent=1,default=float))
+    print(json.dumps(build(),indent=1,default=float))
     if '--shape-only' not in sys.argv: print(json.dumps(bake(),indent=1,default=float))

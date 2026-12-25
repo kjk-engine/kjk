@@ -70,7 +70,9 @@ Use only pictures of game characters, of yourself, or of people who agreed to it
 
 ## Make the skins
 
-A painted picture gives a skin its soft colours. `skin_structure.py` computes everything that is smaller than about 1.5 millimetres. It draws the cells, the furrows, the pores, the lines of the lips, the wet rims of the eyelids and the shadow at the roots of the lashes in millimetres on the surface of the head. So nothing is stretched, and no seam shows.
+A painted picture gives a skin its soft colours. `skin_structure.py` computes everything that is smaller than about 1.5 millimetres. It draws the grains, the pores, the lines of the lips, the wet rims of the eyelids and the shadow at the roots of the lashes in millimetres on the surface of the head. So nothing is stretched, and no seam shows.
+
+Real skin is not one colour. `skin_colour.py` holds how much redder, yellower and lighter each of 17 areas of a face is than the forehead, and how rough its shine is. The numbers come from measured scans and photographs of real people. The `areas` value of a skin scales these differences, and 0 leaves them out. The `marks` value adds a few faint red points and one to three small moles.
 
 ```
 $P textures/skin_structure.py $W/hero/textures/chars/bastila female --freckles 0.25
@@ -106,6 +108,32 @@ Both formats were opened in Blender 5.2 and checked there with closed lids, an o
 5. Give the hair, the brows and the lashes the shading model "Hair" and turn on "Two Sided". The blend mode is "Masked" for the hair and "Translucent" for the brows, the lashes and the wet line of the eyes.
 6. Make an IK Rig and an IK Retargeter from the mannequin to this skeleton. Unreal finds the chains by the bones' names. The mannequin has more bones in its spine and its fingers, and the retargeter spreads the movement over the bones that exist.
 
+## Make the face move like a real one
+
+GNM comes with a set of face controls that somebody made by hand. Its smile lifts the chin and leaves the eyes still. A real smile lowers the chin, lifts the cheeks, widens the nostrils and narrows the eyes. So `muscles.py` measures three controls on thousands of scanned expressions instead: `lip_corner_puller`, `cheek_raiser` and `nose_wrinkler`. The pull at the corners of the mouth keeps the lips closed at every strength.
+
+Two muscles make the mouth wider, `lip_corner_puller` and `lip_stretcher`. Each of them flattens the lower lip, and in a wide smile their effects add up. The lower lip then kept about 71% of its height. The lower lips of 15 filmed women keep 84% in such a smile, and those of 15 filmed men keep 93%. So `rig_fit.py` takes 80% of this flattening away on the heads of women and all of it on the heads of men. The line where the lips meet does not change.
+
+The face moves on 83 bones. After you change a control, solve the bones again and write the rig. The first command takes about 3 minutes. The last one shows every expression on 28 random faces and smooths the places where a few triangles of the skin turn over. It takes about 30 minutes.
+
+```
+$P face_bones.py 76 8 again
+$P face_bones.py 76 rig
+$P check_smile.py
+$P untwist.py 76
+```
+
+The expressions themselves are in `crates/face_act/src/cues.rs`. The check tools read them from there.
+
+The heads speak with the crate `face_act`, which `docs/FACE.md` describes. The tools in [tools/face_lines](../face_lines/README.md) prepare the voice lines of both games for it.
+
+## Work fast
+
+- `creator_mod.py <mod folder>` builds the whole mod of the character creator in about 3 minutes. Give it the names of the steps to build only a part: `shapes`, `stage`, `skins` and `hair`.
+- Results that did not change come from the folder `hero/kept`. You can delete that folder at any time. It grows with every change of the tools, because results of the old code stay there. `check_emotions.py` does not save its random faces.
+- Skins are made on the graphics card. One skin takes about 35 seconds and 4.5 GB of the card's memory (`KJK_GPU_GB=4.4`).
+- Every tool that uses the graphics card or much memory should start through the job queue of the PC.
+
 ## Light on packed models
 
 Every packed model must have `diffuse` and `ambient` at 1.0. `kjk mdl pack` uses 0.8 and 0.2 when the file beside the model does not name them. With those values a model takes only about 3% of the light of the surroundings, and every shadow turns grey and too dark. `build_head.py` and `body_models.py` set both values. For a model that another tool packed, call `common.take_all_light(<model>)`.
@@ -116,8 +144,10 @@ Run these after you change the head, the rig or the sliders.
 
 | Command | What it checks |
 |---|---|
-| `check_faces.py` | 1,200 random faces from all sliders. No lid, lip or tooth may pass through another part. |
-| `check_mouth.py --shapes` | The lining of the mouth and the teeth stay behind the lips in 131 expressions. |
+| `check_faces.py` | 1,200 random faces from all sliders. No lid, lip or tooth may pass through another part, and no triangle of the skin may show its back. |
+| `check_smile.py` | The size of the teeth and of the open smile, compared with photographs of six smiling women. |
+| `check_emotions.py female male --count 200` | Every expression with open, half closed and closed eyes, on 200 random faces of each gender. It prints how many triangles show their back and how large they are, how far teeth come through a lip, how far the lids cross, and how many faces have such a fault. |
+| `check_mouth.py --shapes` | The lining of the mouth and the teeth stay behind the lips in 141 expressions. |
 | `neck.py` | The head meets the body's ring at the neck without a gap. |
 
 ## Files
@@ -125,18 +155,30 @@ Run these after you change the head, the rig or the sliders.
 | File | Task |
 |---|---|
 | `common.py` | Paths, the head model, the body, and shared geometry. |
-| `base_faces.py` | The base face of each gender and its place on the body. |
+| `base_faces.py` | The default face of each gender (`FACES`) and its place on the body. The average of all scans is only used for measuring. |
+| `muscles.py` | The movements of a smile and of a wrinkled nose, measured on scans. |
+| `face_measures.py` | Named distances and angles of a face, and the edges of the lips as a viewer sees them. |
+| `creator_mod.py` | Builds the whole mod of the character creator. |
 | `neck.py`, `neck_band.py` | The join of head and body, in shape and in the skin pictures. |
 | `head_parts.py`, `build_head.py` | All meshes of a head, their weights, and the packed model with three detail levels. |
-| `teeth_fit.py` | Moves the teeth of a face back by up to 4 mm, until no expression pushes them through the skin. |
+| `lash_bones.py` | Three bones for the upper lashes of each eye. They keep the lashes in front of the skin when the brow comes down, and they turn the lashes down when the eye closes. The first build of a head takes about 3 minutes longer because of them. |
+| `lids_meet.py` | Extra controls that let the lids of a head touch in a blink without crossing, at rest and in every expression. There is one for each eye and each of seven muscles. |
+| `lip_tuck.py` | Measures how the lower lip of a head reaches the upper teeth for an F or a V, and how strong the smile of the head may be. It weakens the smile where the mouth would get too wide, or where the lower teeth or more than 0.2 mm of the gum above the six front teeth would show. It also closes the jaw a little for these sounds on a head whose upper teeth would come through the lip. |
+| `crowns.py` | Gives the teeth the size and the shape of real crowns. The biting edges are slightly rounded, and the row follows a soft arc. |
+| `settle.py` | Repairs one face while its head is built. It moves the teeth down where the upper lip hides them, moves them back, tucks the lining of the mouth behind the cheeks, and changes the bones' shares of this one face until no triangle of the skin shows its back in any expression. It leaves the edges of the eyelids alone at first, because `lids_meet.py` fitted them. It changes them only where a fold touches them, and it keeps the version with the fewest folds and with eyes that close. Where that is not enough, it makes the control that folds the skin up to 70% weaker. A face without these faults stays as it is. |
+| `teeth_fit.py` | Moves the teeth of a face down by up to 2.5 mm, until 1.2 mm of the upper teeth shows when the lips part. It then moves them back by up to 4 mm, until no expression pushes them through the skin. |
 | `expressions.py`, `rig_fit.py`, `drivers.py`, `face_bones.py` | The face controls, the bones that carry them, and the `.kjkface` file. |
+| `turned.py`, `untwist.py` | Finds triangles of the skin that show their back, and smooths the shares of the bones that all heads start from. |
+| `smooth_sliders.py` | Changes the face sliders by up to half a millimetre where a mix of them folds the skin of the resting face. It practises on 4000 random faces. The men needed `--count 12000`, because rare mixes of their sliders fold as well. It rewrites `face_sliders_female.npz` and `face_sliders_male.npz` in the `hero` folder. |
 | `face_sliders.py`, `guards.py`, `head_bank.py` | The face sliders, their safety limits, and the slider bank for Studio. |
 | `shapes.py`, `original_looks.py` | The ready-made faces and what the people of the games look like. |
 | `skin_layers.py`, `stage.py`, `body_models.py` | Skin recipes, textures, and the bodies of a mod. |
 | `textures/skin_structure.py`, `textures/skin_marks.py` | The fine structure of a skin, and its wrinkles, spots and pigment. |
+| `textures/skin_grain.py` | The fine relief of a skin. It has small grains in rows, as the scans of real faces show. |
+| `textures/skin_colour.py` | The colours of the areas of a face, and the uneven pattern of blood and pigment. |
 | `skin_library.py`, `skins.json`, `skin_bank.py` | The library of skins, and the skins of a mod for the creator. |
 | `textures/details/` | The pictures of the eyes, brows, lashes and teeth. |
 | `hair_fit.py`, `hair_bank.py` | Puts a hair style on any head, and writes the hair files for Studio. |
 | `export_gltf.py` | The export for Unreal Engine and Blender. |
-| `lining.py`, `lid_normals.py`, `occlusion.py` | Small repairs that keep mouth, lids and nostrils clean. |
+| `lining.py`, `lid_normals.py`, `lid_fold.py`, `occlusion.py` | Small repairs that keep mouth, lids and nostrils clean. `occlusion.py mouth` makes only the picture of the mouth. |
 | `textures/`, `hair/`, `fitting/` | The tools for skins, hair and clothes. |

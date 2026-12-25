@@ -316,6 +316,11 @@ const CONTACT_EASE_S: f32 = 0.03;
 /// where the sim's skeleton holds them (a double-bladed hilt the most), so
 /// the blades that meet in the sim pass by each other as drawn.
 const LOCK_REACH: f32 = 0.6;
+/// How far (metres) the hilt of a new body (`settled`) may be from the sim's
+/// at any time, so that the drawn blade stays within 10 cm of the blade that
+/// hits. These bodies are taller than JA's, and in a return or a run their
+/// hands would hold the hilt 10 to 13 cm too high.
+const BLADE_LEASH: f32 = 0.045;
 /// Seconds a gripping hand takes to settle into a held stance's reach:
 /// longer, the stance's pose coming in after a return (at `REACH_EASE_S`
 /// the hand snapped up to `asset_ja::rig::REACH` across the chest).
@@ -468,6 +473,8 @@ pub struct BodyRig {
     /// (`(node_index, rotation, is_thumb)`), avoiding per-frame allocations
     /// and string lowercasing in `hold_guns` and grenade finger curling.
     fingers: StanceFingers,
+    /// How a new body's hands go round its weapons (`settled`).
+    fit: Option<Arc<crate::settled::Fit>>,
 }
 
 impl BodyRig {
@@ -536,6 +543,7 @@ impl BodyRig {
             breath_nodes,
             weapon_hook,
             fingers: BTreeMap::new(),
+            fit: None,
         }
     }
 
@@ -597,7 +605,12 @@ impl BodyRig {
                 ));
             }
         }
+        let ready = (acted.iter())
+            .filter(|(animation, _)| (acting::READY..=acting::READY + 20).contains(animation))
+            .map(|(animation, clip)| ((animation - acting::READY) as u8, clip.clone()))
+            .collect();
         BodyRig {
+            fit: crate::settled::Fit::new(self.ir, ready),
             acted,
             held,
             fingers,
@@ -633,6 +646,7 @@ impl BodyRig {
             held: self.held.clone(),
             loose: self.loose.clone(),
             fingers: self.fingers.clone(),
+            fit: self.fit.clone(),
             ..BodyRig::with_grips(self.ir, rig, hold, grips)
         };
         Some(gripped.walking(self.gait.clone()))
@@ -1488,6 +1502,9 @@ pub struct Figure {
     head: Head,
     /// Its feet planted on the floor under them (`foot_plant`).
     feet: crate::foot_plant::Feet,
+    /// How its feet and hands were fitted to the floor and to its weapons (a
+    /// new body, `settled`).
+    settled: crate::settled::Settled,
     /// Its glance at a player passing near, out of a conversation
     /// (`head_look::Glance`).
     glance: Glance,
@@ -1865,6 +1882,7 @@ impl Figure {
             flick: None,
             head: Head::default(),
             feet: crate::foot_plant::Feet::default(),
+            settled: crate::settled::Settled::default(),
             glance: Glance::default(),
             raised: None,
             raised_torso: None,
@@ -6629,6 +6647,8 @@ impl Placing<'_> {
             member.figure.eye_turn = stage.eye_turn;
         }
         member.figure.looked = eye.is_some();
+        let far = stage.camera.map_or(0.0, |camera| camera.distance(stands));
+        member.figure.settled.seen(far, self.staged);
         self.posed = place(
             member,
             at,
@@ -9721,10 +9741,32 @@ fn place<T: Transforms>(
             if !pose {
                 return None;
             }
+            figure.settled.undo(transforms);
             if let Some(bone) = &body.head {
                 figure.head.undo(bone, transforms);
             }
             at_rest((&body.nodes, &rig.rest, &rig.held), transforms);
+            // One of the new bodies fits its feet to the floor and its hands
+            // to its weapons (`settled`). In a staged cutscene the clips put
+            // it on its marks, and looked through, the eye hangs on it: its
+            // feet stay as they are.
+            let fit = plain.fit.as_ref();
+            let stands = crate::settled::Moment {
+                ms,
+                runs: Vec3::ZERO,
+                own: 0.0,
+                grounded: (!figure.settled.staged && eye.is_none())
+                    .then(|| at.state.ground.is_some() && blasted(at, ms).is_none()),
+            };
+            let in_hands = (wielded.filter(|_| fit.is_some() && !grenade_hides_weapons(figure)))
+                .map_or_else(Default::default, Wielded::in_hands);
+            let holding = crate::settled::Holding {
+                held: &in_hands,
+                wield: figure.breath.wield,
+                own: 0.0,
+                eyes: eye.is_some(),
+                hits: false,
+            };
             let face = body.face.as_ref();
             if let Some(face) = face {
                 face.stand((ms, at.alive), transforms);
@@ -9918,6 +9960,13 @@ fn place<T: Transforms>(
                 figure.turn = (1.0, Some(ms));
                 1.0
             };
+            // The new bodies keep every lit blade near the sim's, also while
+            // no cut is on.
+            let leash = if fit.is_some() && eye.is_none() && !audit_off("reach") {
+                BLADE_LEASH
+            } else {
+                f32::INFINITY
+            };
             for hand in [Hand::Right, Hand::Left]
                 .into_iter()
                 .filter(|_| gripping.is_some())
@@ -9965,6 +10014,7 @@ fn place<T: Transforms>(
                     along,
                     share,
                     most,
+                    leash,
                     turn,
                     free: 0.0,
                     // The off hand keeps its hold on a lone hilt brought
@@ -10115,6 +10165,9 @@ fn place<T: Transforms>(
                         .chain(punched.into_iter().flatten()),
                     transforms,
                 );
+                if let Some(fit) = fit {
+                    (figure.settled).stand(fit, (body.root, &body.nodes), stands, transforms);
+                }
                 plant(
                     (body.root, body.legs.as_ref(), &body.nodes),
                     &mut figure.feet,
@@ -10124,6 +10177,9 @@ fn place<T: Transforms>(
                     transforms,
                 );
                 head(figure, transforms, level);
+                if let Some(fit) = fit {
+                    figure.settled.hands(fit, &body.nodes, holding, transforms);
+                }
                 return None;
             }
             let ja = figure.pose_facing(ms, !turn_root);
@@ -10302,6 +10358,13 @@ fn place<T: Transforms>(
                     });
                 }
             }
+            if let Some(fit) = fit {
+                let stands = crate::settled::Moment {
+                    own: under,
+                    ..stands
+                };
+                (figure.settled).stand(fit, (body.root, &body.nodes), stands, transforms);
+            }
             plant(
                 (body.root, body.legs.as_ref(), &body.nodes),
                 &mut figure.feet,
@@ -10336,6 +10399,14 @@ fn place<T: Transforms>(
                     (ms as f32, to_model),
                     transforms,
                 );
+            }
+            if let Some(fit) = fit {
+                let holding = crate::settled::Holding {
+                    own: under,
+                    hits: eye.is_none() && !reached.is_empty(),
+                    ..holding
+                };
+                figure.settled.hands(fit, &body.nodes, holding, transforms);
             }
             Some(posed)
         }

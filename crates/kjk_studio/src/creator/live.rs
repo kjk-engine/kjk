@@ -229,6 +229,9 @@ impl Window<'_, '_> {
             new.take_over(&face);
             *face = new;
         }
+        if let Some(helpers) = kjk_game::settled::HelperBones::bind(&placed.ir, &on.nodes) {
+            self.commands.entity(on.root).insert(helpers);
+        }
     }
 
     /// Tells the materials of a model that the textures `changed` have a new

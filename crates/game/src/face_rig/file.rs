@@ -1,9 +1,9 @@
 //! Reads a head's face file (`models/<head>.kjkface`, docs/FACE.md).
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 
-use asset_odyssey::face::{FaceFile, LIP_SHAPES, PARTS};
+use asset_odyssey::face::{FaceFile, LIP_SHAPES, Meet, Opens, PARTS, Tuck};
 use bevy::log::warn;
 use vfs::resolver::Resolver;
 
@@ -124,6 +124,26 @@ struct Raw {
     blink: Option<RawBlink>,
     #[serde(default)]
     larger: f32,
+    #[serde(default)]
+    meet: BTreeMap<String, String>,
+    #[serde(default)]
+    tuck: Option<RawTuck>,
+    #[serde(default)]
+    opens: Option<RawOpens>,
+}
+
+#[derive(serde::Deserialize)]
+struct RawOpens {
+    control: Vec<f32>,
+    follow: Vec<f32>,
+}
+
+#[derive(serde::Deserialize)]
+struct RawTuck {
+    toward: (f32, f32),
+    jaw: f32,
+    suck: f32,
+    lift: Option<(f32, f32)>,
 }
 
 #[derive(serde::Deserialize)]
@@ -239,15 +259,66 @@ pub fn parse(bytes: &[u8]) -> Result<FaceFile, String> {
             *place = Some(at.ok_or(format!("`blink` names {name}, which is not in `controls`"))?);
         }
     }
+    let mut meet = [Vec::new(), Vec::new()];
+    for (control, muscle) in &raw.meet {
+        let find = |name: &str| {
+            let name = control_name(name);
+            let at = controls.iter().position(|control| *control == name);
+            at.ok_or(format!("`meet` names {name}, which is not in `controls`"))
+        };
+        let side = match muscle {
+            name if name.ends_with("_l") => 0,
+            name if name.ends_with("_r") => 1,
+            name => return Err(format!("`meet` needs the control of one side, not {name}")),
+        };
+        meet[side].push(Meet {
+            control: find(control)?,
+            muscle: find(muscle)?,
+        });
+    }
+    let mut opens = raw.opens.map(|raw| Opens {
+        control: raw.control,
+        follow: raw.follow,
+    });
+    if let Some(opens) = &opens {
+        for (what, numbers, needs) in [
+            ("control", &opens.control, controls.len()),
+            ("follow", &opens.follow, drivers.len() * PARTS),
+        ] {
+            if numbers.len() != needs || !numbers.iter().all(|number| number.is_finite()) {
+                return Err(format!("`{what}` of `opens` needs {needs} finite numbers"));
+            }
+        }
+    }
     // A look control that the file leaves out moves the eyeball alone.
     for look in LOOKS {
         if !controls.iter().any(|name| name == look) {
             controls.push(look.to_string());
             control.resize(control.len() + rows, 0.0);
+            if let Some(opens) = &mut opens {
+                opens.control.push(0.0);
+            }
             for shape in &mut visemes {
                 shape.push(0.0);
             }
         }
+    }
+    let tuck = raw.tuck.map_or(Tuck::default(), |tuck| Tuck {
+        toward: tuck.toward,
+        jaw: tuck.jaw,
+        suck: tuck.suck,
+        lift: tuck.lift.unwrap_or(Tuck::default().lift),
+    });
+    let numbers = [
+        tuck.toward.0,
+        tuck.toward.1,
+        tuck.jaw,
+        tuck.suck,
+        tuck.lift.0,
+        tuck.lift.1,
+    ];
+    if !numbers.iter().all(|number| number.is_finite()) || !(0.0..=1.0).contains(&tuck.jaw) {
+        return Err("`tuck` needs finite numbers and a `jaw` between 0 and 1".into());
     }
     Ok(FaceFile {
         drivers,
@@ -259,6 +330,9 @@ pub fn parse(bytes: &[u8]) -> Result<FaceFile, String> {
         visemes: visemes.into_iter().flatten().collect(),
         blink,
         larger: raw.larger,
+        meet,
+        tuck,
+        opens,
     })
 }
 
@@ -282,8 +356,9 @@ pub fn load(resolver: &Resolver, model: &str) -> Option<Arc<FaceFile>> {
     }
     let file = match parse(&bytes) {
         Ok(file) => {
-            for name in &file.controls {
-                if !CONTROLS.contains(&name.as_str()) {
+            for (at, name) in file.controls.iter().enumerate() {
+                let own = (file.meet.iter().flatten()).any(|meet| meet.control == at);
+                if !own && !CONTROLS.contains(&name.as_str()) {
                     warn!("{model}.kjkface: control {name} is not one of the OpenXR names");
                 }
             }

@@ -1716,7 +1716,7 @@ impl Animator {
     }
 
     /// The clip it plays.
-    pub(crate) fn clip(&self) -> &std::sync::Arc<asset_odyssey::anim::AnimationIr> {
+    pub fn clip(&self) -> &std::sync::Arc<asset_odyssey::anim::AnimationIr> {
         &self.clip
     }
 

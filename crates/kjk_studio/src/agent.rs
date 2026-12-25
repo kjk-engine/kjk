@@ -405,6 +405,7 @@ impl Link {
                     | ["speech", ..]
                     | ["eyelids", ..]
                     | ["face", ..]
+                    | ["film", ..]
                     | ["physics", ..]
                     | ["debug", ..]
                     | ["mpfb", ..]

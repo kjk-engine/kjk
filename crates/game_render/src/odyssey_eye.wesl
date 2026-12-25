@@ -17,7 +17,7 @@
 @if(EYE_SURFACE || WET_LINE) import bevy_pbr::render::mesh_view_bindings::view;
 @if(EYE_SURFACE) import kjk::odyssey_bindings::{base_sampler, base_texture};
 
-@if(EYE_SURFACE || WET_LINE) {
+@if(EYE_SURFACE || WET_LINE || HAS_PAINT_COAT) {
 // The mirror of a lamp in a film of water. A lamp is drawn as a small disc,
 // not as a point: a point on a surface this smooth would shrink under a pixel
 // and flicker. `size` is the disc's half-width as an angle and `blur` how soft
@@ -88,7 +88,7 @@ const INTO_EYE: f32 = 0.7485;
 const EYE_F0: f32 = 0.025;
 // How high a lamp may stand before the cornea shows it lower than it is, as
 // the sine of its height.
-const CATCH: f32 = 0.30;
+const CATCH: f32 = 0.02;
 // How far to each side of the iris's edge the white fades into it, as a share
 // of the iris's radius: about 0.9 mm.
 const LIMBUS: f32 = 0.15;
@@ -294,7 +294,7 @@ fn eye_spec(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>) -> vec3<f32> {
     // The mirror of a high lamp would hide behind the upper lid, and an eye
     // without it looks dead. So the cornea sees such a lamp a little lower, as
     // a photographer places one.
-    let lower = min(high, CATCH + 0.30 * (high - CATCH));
+    let lower = min(high, CATCH + 0.18 * (high - CATCH));
     let seen_l = normalize(l + eye_up * (lower - high) * step(0.0, dot(l, eye_axis)));
     let clear = film_mirror(n, v, seen_l, EYE_F0, size, maps.kind_a.z * 0.55 + eye_turn);
     var given = clear;

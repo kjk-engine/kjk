@@ -54,6 +54,61 @@ pub struct FaceFile {
     /// made for: 0.08 for a head that is 8% larger, and less than 0 for a smaller
     /// one. The sliders of a person change it.
     pub larger: f32,
+    /// How the lids of the left and the right eye meet in every expression.
+    pub meet: [Vec<Meet>; 2],
+    /// How this head's lower lip reaches its upper teeth.
+    pub tuck: Tuck,
+    /// How far the lips come apart. None where the file does not say it.
+    pub opens: Option<Opens>,
+}
+
+/// How far (metres) the middle of the lips comes apart for one unit of every
+/// control and of every number of the drivers. A negative number brings them
+/// together.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Opens {
+    pub control: Vec<f32>,
+    pub follow: Vec<f32>,
+}
+
+/// How the lids of a closed eye still meet while a muscle moves the skin
+/// around the eye.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Meet {
+    /// The control that puts the lids back in their place. The engine sets its
+    /// strength itself: how far the eye is closed times the strength of
+    /// `muscle`.
+    pub control: usize,
+    /// The control that moves the skin around the eye.
+    pub muscle: usize,
+}
+
+/// How the lower lip of a head reaches the upper teeth for an F or V. The
+/// lips and teeth of no two heads lie the same way.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Tuck {
+    /// `lips_toward` for a closed jaw, and how much more each whole
+    /// `jaw_drop` needs. It is never less than 0.
+    pub toward: (f32, f32),
+    /// The furthest `jaw_drop` from which the lip still reaches the teeth.
+    pub jaw: f32,
+    /// How far the lower lip rolls in (`lip_suck_lb` and `lip_suck_rb`).
+    pub suck: f32,
+    /// How far the upper lip rises (`upper_lip_raiser`) so that the edge of
+    /// the teeth shows: for a closed jaw, and how much more each whole
+    /// `jaw_drop` needs.
+    pub lift: (f32, f32),
+}
+
+impl Default for Tuck {
+    fn default() -> Self {
+        Tuck {
+            toward: (-0.17, 1.9),
+            jaw: 0.2,
+            suck: 0.12,
+            lift: (0.2, 0.0),
+        }
+    }
 }
 
 impl FaceFile {

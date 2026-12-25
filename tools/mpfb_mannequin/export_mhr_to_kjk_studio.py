@@ -24,6 +24,7 @@ Runs in ~15 seconds and produces:
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
@@ -36,10 +37,20 @@ from typing import Any
 
 import numpy as np
 from PIL import Image, ImageFilter
+from scipy import sparse
+from scipy.spatial import cKDTree
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR / "body_shape"))
 import bank  # noqa: E402
+
+sys.path.insert(0, str(SCRIPT_DIR))
+import cloth_skin
+import joint_skin
+import male_shorts
+
+sys.path.insert(0, str(Path(__file__).resolve().parent / "body_shape"))
+import base as body_base  # noqa: E402
 
 REPO_ROOT = SCRIPT_DIR.parent.parent
 WORK_ROOT = Path(os.environ.get("MPFB_WORK_DIR", SCRIPT_DIR / "work_mpfb")).resolve()
@@ -79,18 +90,11 @@ FINGER_BONE_OF = {
 FINGER_BONES = tuple(dict.fromkeys(FINGER_BONE_OF.values()))
 # Where `bicepl_g` sits between the shoulder and the elbow. A clip only twists this bone along the arm.
 BICEPL_ALONG = 0.7
-# The elbow. A vertex blended between the upper arm and the forearm moves toward the joint as the arm
-# bends, so the elbow point flattens and the crook collapses. `ELBOW_BONES` are two extra bones per arm.
-# Each one rides still on the bone named here, but its bind matrix holds the skin `ELBOW_REACH` elbow
-# half-depths too far along that bone. One reaches past the elbow and the other reaches back from it.
-# A vertex follows both with the same weight. On a straight arm the two offsets cancel. On a bent arm
-# they add up to a push toward the elbow point, which grows with the bend.
-ELBOW_BONES = {
-    f"{s}{helper}_g": f"{s}{carrier}_g"
-    for s in "lr"
-    for helper, carrier in (("elbowu", "bicepl"), ("elbowf", "forearm"))
-}
-ELBOW_REACH = 1.8
+# The extra bones that `body_motion` moves (see `joint_skin.py`): the bone that carries each, and the joint it turns about.
+DRIVEN_BONES = {f"{s}{bone}": (s + carrier, s + joint) for s in "lr" for bone, (carrier, joint) in joint_skin.DRIVEN.items()}
+# Poses of real clips for the fit of the skin, from `motion_audit turns` (see docs/BODY-MOTION-PLAN.md). They come from the
+# games, so they stay out of the repository.
+JOINT_POSES = WORK_ROOT / "joint_poses"
 
 
 def run_kjk(args: list[str], capture: bool = False) -> str | None:
@@ -506,67 +510,110 @@ def weld_body_neck_to_torsoupr(
     return J_out, W_out
 
 
-def shape_elbows(
-    V: np.ndarray, joints: dict[str, np.ndarray], bones: list[str], J4: np.ndarray, W4: np.ndarray
-) -> tuple[np.ndarray, np.ndarray, dict[str, np.ndarray]]:
-    """Shares the weight of `bicep_g` and `forearm_g` out again, between them, `bicepl_g` and `ELBOW_BONES`.
+def fit_joints(
+    gender: str, V: np.ndarray, faces: np.ndarray, glb_bones: list[str], glb_idx: np.ndarray, glb_w: np.ndarray,
+    joints: np.ndarray, neck_rings: np.ndarray, bones: list[str], J4: np.ndarray, W4: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+    """The weights that `joint_skin.fit` finds for one body, as four bones for each point.
 
-    MHR's own weights cross from one bone to the other over the same length all around the arm, below
-    the joint. All other bones keep their weights. `V` and `joints` are in the mesh's own pose. The third
-    result holds, by elbow bone, how far its bind matrix holds the skin off its carrier.
-
-    Every length below is in elbow half-depths (about 40 mm on the female and 58 mm on the male), so the
-    same numbers fit both bodies. They were searched for over one pose from each of 12 clips.
+    `V` and `joints` are in MHR's space. The fit takes some minutes, so its result stays in a file until one of its
+    sources changes. The points of the neck seam keep the weights in `J4` and `W4`.
     """
-    def smooth(x: np.ndarray) -> np.ndarray:
-        x = np.clip(x, 0.0, 1.0)
-        return x * x * (3.0 - 2.0 * x)
-
-    W = np.zeros((len(V), len(bones)))
-    np.add.at(W, (np.arange(len(V))[:, None], J4), W4)
-    offsets: dict[str, np.ndarray] = {}
+    files = [JOINT_POSES / f"{gender}_{game}.json" for game in ("k1", "ja")]
+    missing = [str(f) for f in files if not f.is_file()]
+    assert not missing, f"run `motion_audit turns` first, these poses are missing: {missing}"
+    seam = (neck_rings >= 0) & (neck_rings < 99)
+    key = hashlib.sha256()
+    for part in (V, faces, glb_idx, glb_w, joints, seam):
+        key.update(np.ascontiguousarray(part).tobytes())
+    for file in (*files, Path(joint_skin.__file__)):
+        key.update(file.read_bytes())
+    cache = JOINT_POSES / f"{gender}_{key.hexdigest()[:16]}.npz"
+    if not cache.is_file():
+        W = joint_skin.fit(V, faces, glb_bones, glb_idx, glb_w, joint_skin.places(glb_bones, joints), files, bones, MHR_DIR, seam)[0]
+        np.savez_compressed(cache, W=W.astype(np.float32), bones=bones)
+    held = np.load(cache)
+    assert held["bones"].tolist() == bones
+    W = held["W"].astype(np.float64)
+    # MHR's toes move with the ball of the foot, and the scans say nothing about that joint.
+    full = np.zeros((len(V), len(glb_bones)))
+    np.add.at(full, (np.arange(len(V))[:, None], glb_idx), glb_w)
     for s in "lr":
-        shoulder, elbow, wrist = (joints[s + n] for n in ("bicep_g", "forearm_g", "hand_g"))
-        length = np.linalg.norm(elbow - shoulder)
-        upper, fore = (elbow - shoulder) / length, (wrist - elbow) / np.linalg.norm(wrist - elbow)
-        # Three axes at the elbow: down the arm, out toward the elbow point, and across toward the body.
-        F = _frame(upper + fore, upper - fore)
-        F[:, 2] *= 1.0 if s == "r" else -1.0
-        near = (V[:, 0] * elbow[0] > 0) & (np.linalg.norm(V - elbow, axis=1) < 0.13)
-        at = (V - elbow) @ F
-        half = np.abs(at[near & (np.abs(at[:, 0]) < 0.010), 1]).max()
-        down, out, across = (at / half).T
-
-        i_up, i_twist, i_fore, i_eu, i_ef = (
-            bones.index(s + n) for n in ("bicep_g", "bicepl_g", "forearm_g", "elbowu_g", "elbowf_g")
-        )
-        arm = W[:, i_up] + W[:, i_fore]
-        mhr = np.divide(W[:, i_fore], arm, out=np.zeros(len(V)), where=arm > 1e-6)
-        # The crook folds along a line that leans a little, as the rows of the mesh do there. Its blend is
-        # centred on that line. The outer side keeps MHR's blend, because a narrower one creases there.
-        fold = down - 0.12 * across - 0.07 * (out + 0.6)
-        outer = smooth((out + 0.21) / 1.21)
-        f = outer * mhr + (1.0 - outer) * smooth((fold - 0.29) / 2.82 + 0.5)
-        # The elbow hinge turns with the twist of `bicepl_g`, so the skin above it has to twist as well.
-        twist = (1.0 - f) * smooth(((V - shoulder) @ upper / length - 0.32) / 0.31)
-        # The push rounds out the elbow point, and on the inside it draws one narrow line into a fold.
-        push = 0.16 * np.maximum(out, 0.0) * np.clip(1.0 - ((down - 0.42) / 1.48) ** 2, 0.0, 1.0) ** 2
-        push += 0.14 * np.clip(1.0 - np.abs(fold - 0.23) / 0.26, 0.0, 1.0) * smooth((0.30 - out) / 1.18)
-        push = np.minimum(push / ELBOW_REACH, np.minimum(f, twist))
-
-        W[:, i_up] = arm * (1.0 - f - twist)
-        W[:, i_twist] = arm * (twist - push)
-        W[:, i_fore] = arm * (f - push)
-        W[:, i_eu] = W[:, i_ef] = arm * push
-        offsets[s + "elbowu_g"] = upper * ELBOW_REACH * half
-        offsets[s + "elbowf_g"] = -fore * ELBOW_REACH * half
-
-    W[W < 1e-6] = 0.0
+        toe, foot = full[:, glb_bones.index(s + "toe_g")], full[:, glb_bones.index(s + "foot_g")]
+        share = np.divide(toe, toe + foot, out=np.zeros(len(V)), where=toe + foot > 1e-6)
+        i_foot = bones.index(s + "foot_g")
+        W[:, bones.index(s + "foott_g")] = W[:, i_foot] * share
+        W[:, i_foot] *= 1.0 - share
     J_out = np.argsort(-W, axis=1, kind="stable")[:, :4]
     W_out = np.take_along_axis(W, J_out, axis=1)
-    assert np.all(W.sum(axis=1) - W_out.sum(axis=1) < 1e-3), "an elbow vertex follows more than four bones"
-    J_out[W_out == 0.0] = 0
-    return J_out.astype(np.int32), (W_out / W_out.sum(axis=1, keepdims=True)).astype(np.float32), offsets
+    J_out[W_out <= 0.0] = 0
+    J_out[seam], W_out[seam] = J4[seam], W4[seam]
+    return J_out.astype(np.int32), (W_out / W_out.sum(axis=1, keepdims=True)).astype(np.float32)
+
+
+def fit_clothes(
+    gender: str, V: np.ndarray, faces: np.ndarray, skin: tuple, drawn_faces: np.ndarray, cloth: np.ndarray, cloth_faces: np.ndarray,
+    under: tuple[np.ndarray, np.ndarray, np.ndarray], glb_bones: list[str], joints: np.ndarray, bones: list[str],
+) -> tuple[np.ndarray, np.ndarray]:
+    """The weights that `cloth_skin.fit` finds for the underwear, as four bones for each point.
+
+    `V` is the skin under the clothes in MHR's space, `skin` its weights, and `drawn_faces` says which of the skin's
+    triangles can be seen. `under` is the skin that each cloth point was made over: two points, and how far it is from the
+    first to the second. The result stays in a file, as in `fit_joints`.
+    """
+    files = [JOINT_POSES / f"{gender}_{game}.json" for game in ("k1", "ja")]
+    W = np.zeros((len(V), len(bones)))
+    np.add.at(W, (np.arange(len(V))[:, None], skin[0]), skin[1])
+    drawn = np.zeros(len(V), bool)
+    drawn[faces[drawn_faces].ravel()] = True
+    key = hashlib.sha256()
+    for part in (V, faces, W, drawn, cloth, cloth_faces, *under, joints):
+        key.update(np.ascontiguousarray(part).tobytes())
+    for file in (*files, Path(joint_skin.__file__), Path(cloth_skin.__file__)):
+        key.update(file.read_bytes())
+    cache = JOINT_POSES / f"{gender}_clothes_{key.hexdigest()[:16]}.npz"
+    if not cache.is_file():
+        x = cloth_skin.fit(V.astype(float), faces, W, cloth.astype(float), cloth_faces, drawn, under, bones, glb_bones, joints.astype(float), files)
+        np.savez_compressed(cache, W=x.astype(np.float32), bones=bones)
+    held = np.load(cache)
+    assert held["bones"].tolist() == bones
+    W = held["W"].astype(np.float64)
+    J_out = np.argsort(-W, axis=1, kind="stable")[:, :4]
+    W_out = np.take_along_axis(W, J_out, axis=1)
+    J_out[W_out <= 0.0] = 0
+    return J_out.astype(np.int32), (W_out / W_out.sum(axis=1, keepdims=True)).astype(np.float32)
+
+
+def ease_shoulder(V: np.ndarray, faces: np.ndarray, neck_loop: np.ndarray, J4: np.ndarray, W4: np.ndarray, bones: int) -> tuple[np.ndarray, np.ndarray]:
+    """The weights with a softer change from the chest to the collarbone, on top of the shoulder.
+
+    `weld_body_neck_to_torsoupr` holds the skin at the neck, and the skin 3 cm beside it goes with the collarbone. A raised
+    shoulder then pressed all the skin between them into one crease, and it came out over the strap of the bra. `V` is in
+    MHR's space. The seam and 10 mm round it stay as they are.
+    """
+    def ramp(a: float, b: float, v: np.ndarray) -> np.ndarray:
+        t = np.clip((v - a) / (b - a), 0.0, 1.0)
+        return t * t * (3.0 - 2.0 * t)
+
+    side = np.abs(V[:, 0])
+    far, _ = cKDTree(neck_loop).query(V)
+    high = neck_loop[:, 1].min()
+    part = 0.5 * ramp(0.010, 0.025, far) * ramp(0.02, 0.04, side) * (1.0 - ramp(0.14, 0.17, side)) * ramp(high - 0.13, high - 0.09, V[:, 1])
+    W = np.zeros((len(V), bones))
+    np.add.at(W, (np.arange(len(V))[:, None], J4), W4)
+    a, b = np.concatenate([faces[:, [0, 1]], faces[:, [1, 2]], faces[:, [2, 0]]]).T
+    near = sparse.csr_matrix((np.ones(2 * len(a)), (np.r_[a, b], np.r_[b, a])), shape=(len(V),) * 2)
+    near.data[:] = 1.0
+    near = sparse.diags(1.0 / np.maximum(np.asarray(near.sum(1)).ravel(), 1.0)) @ near
+    for _ in range(25):
+        W += part[:, None] * (near @ W - W)
+    J_out, W_out = J4.copy(), W4.copy()
+    use = part > 1e-4
+    J_out[use] = np.argsort(-W[use], axis=1, kind="stable")[:, :4]
+    W_out[use] = np.take_along_axis(W[use], J_out[use].astype(np.int64), axis=1)
+    J_out[use] = np.where(W_out[use] > 0.0, J_out[use], 0)
+    W_out[use] /= W_out[use].sum(axis=1, keepdims=True)
+    return J_out, W_out
 
 
 def map_head_weights(
@@ -1329,10 +1376,14 @@ def export_gender(
         neck_ring_dist1 = rz["neck_ring_dist1"].astype(np.int32)
 
     body_face_mask_bare = ~head_face_mask
+    # One more ring of skin goes on under the hems, or a raised thigh opens a slit beside them.
+    edge = np.zeros(len(V_nat_mhr), bool)
+    edge[faces1[keep_undw_faces].ravel()] = True
+    keep_undw_faces = keep_undw_faces | edge[faces1].any(axis=1)
     body_face_mask_clothed = body_face_mask_bare & keep_undw_faces
 
     glb_bones = [str(s) for s in rz["glb_bones"]]
-    mdl_bones = [str(s) for s in rz["mdl_bones"]] + list(FINGER_BONES) + ["lbicepl_g", "rbicepl_g"] + list(ELBOW_BONES)
+    mdl_bones = [str(s) for s in rz["mdl_bones"]] + list(FINGER_BONES) + ["lbicepl_g", "rbicepl_g", "lfoott_g", "rfoott_g"] + list(DRIVEN_BONES)
     kotor_parent = rz["kotor_parent"].astype(np.int32)
     kotor_pos_mhr = rz[f"{gender}_kotor_pos"].astype(np.float64).copy()
     if "skull_shift_z_m" in bs:
@@ -1353,8 +1404,10 @@ def export_gender(
 
     # Body MDL weights: project smooth 55 mm cervical-seam GLB weights onto the body and finger bones
     # (routing necklwr_g -> torsoupr_g) + weld neck_loop1 & 10 mm band 100% to `torsoupr_g`!
-    glb_idx1_base = rz[f"{gender}_glb_idx1"].astype(np.int32)
-    glb_w1_base = rz[f"{gender}_glb_w1"].astype(np.float32)
+    # A sculpting step may have changed the weights along with the shape (`female_glute_fold.py`).
+    own = "glb_w1" in bs
+    glb_idx1_base = (bs["glb_idx1"] if own else rz[f"{gender}_glb_idx1"]).astype(np.int32)
+    glb_w1_base = (bs["glb_w1"] if own else rz[f"{gender}_glb_w1"]).astype(np.float32)
     if stage_b_ctx is not None:
         n_ref = len(V_nat_mhr)
         n_orig = len(glb_idx1_base)
@@ -1388,39 +1441,41 @@ def export_gender(
     mdl_idx1_raw, mdl_w1_raw = project_glb_weights_to_mdl(
         glb_idx1, glb_w1, glb_bones, kotor_parent, mdl_bones, remap_neck_to_torsoupr=True
     )
-    mdl_idx1, mdl_w1 = weld_body_neck_to_torsoupr(
-        V_nat_mhr, V_nat_mhr[neck_loop1], neck_ring_dist1,
-        mdl_idx1_raw, mdl_w1_raw, mdl_bones.index("torsoupr_g"),
+    mdl_idx1, mdl_w1 = fit_joints(
+        gender, V_nat_mhr, faces1, glb_bones, glb_idx1, glb_w1, kotor_pos_mhr, neck_ring_dist1, mdl_bones, mdl_idx1_raw, mdl_w1_raw
     )
-    mdl_idx1, mdl_w1, elbow_offsets = shape_elbows(V_nat_g, kpos_map_g, mdl_bones, mdl_idx1, mdl_w1)
+    mdl_idx1, mdl_w1 = weld_body_neck_to_torsoupr(
+        V_nat_mhr, V_nat_mhr[neck_loop1], neck_ring_dist1, mdl_idx1, mdl_w1, mdl_bones.index("torsoupr_g")
+    )
+    mdl_idx1, mdl_w1 = ease_shoulder(V_nat_mhr, faces1, V_nat_mhr[neck_loop1], mdl_idx1, mdl_w1, len(mdl_bones))
 
-    # Underwear mesh + projected weights (necklwr_g -> torsoupr_g for clean upper-strap animation)
+    # Underwear mesh. Its weights hold it on the skin in the clips (`cloth_skin.py`).
     uV_mhr = undw["lod1_V"].astype(np.float64)
     uN_mhr = undw["lod1_N"].astype(np.float64)
     uUV = undw["lod1_UV"].astype(np.float32)
     uT = undw["lod1_T"].astype(np.int32)
-    uJ_glb = undw["lod1_J"].astype(np.int32)
-    uW_glb = undw["lod1_W"].astype(np.float32)
+    if not is_female:
+        tight = male_shorts.pull_tight(uV_mhr, uT)
+        uN_mhr = uN_mhr + compute_smooth_normals(tight, uT) - compute_smooth_normals(uV_mhr, uT)
+        uN_mhr /= np.maximum(np.linalg.norm(uN_mhr, axis=1, keepdims=True), 1e-12)
+        uV_mhr = tight
+    else:
+        uV_mhr = cloth_skin.raise_strap(uV_mhr)
     u_prov_a = undw["lod1_prov_a"].astype(np.int32)
     u_prov_b = undw["lod1_prov_b"].astype(np.int32)
     u_prov_t = undw["lod1_prov_t"].astype(np.float64)
-    uJ_mdl, uW_mdl = project_glb_weights_to_mdl(
-        uJ_glb, uW_glb, glb_bones, kotor_parent, mdl_bones, remap_neck_to_torsoupr=True
+    uJ_mdl, uW_mdl = fit_clothes(
+        gender, V_clothed_mhr, faces1, (mdl_idx1, mdl_w1), body_face_mask_clothed, uV_mhr, uT, (u_prov_a, u_prov_b, u_prov_t), glb_bones, kotor_pos_mhr, mdl_bones
     )
+    # The skin that nobody sees lies deeper, so that none of it comes through in a deep bend.
+    seen_skin = np.zeros(len(V_clothed_mhr), bool)
+    seen_skin[faces1[body_face_mask_clothed].ravel()] = True
+    deeper = cloth_skin.sink(V_clothed_mhr, faces1, uV_mhr, uT, seen_skin, (u_prov_a, u_prov_b, u_prov_t))
+    V_clothed_g = mhr_to_gltf(V_clothed_mhr - N_clothed_mhr * deeper[:, None])
     uV_g = mhr_to_gltf(uV_mhr)
     uN_g = mhr_to_gltf(uN_mhr)
 
     u_pid = undw["lod1_piece_id"].astype(np.int32)
-    edge_cnt: dict[tuple[int, int], int] = {}
-    for a, b, c in uT:
-        for u_e, v_e in ((a, b), (b, c), (c, a)):
-            key = (min(int(u_e), int(v_e)), max(int(u_e), int(v_e)))
-            edge_cnt[key] = edge_cnt.get(key, 0) + 1
-    u_bnd_mask = np.zeros(len(uV_mhr), dtype=bool)
-    for (u_e, v_e), cnt in edge_cnt.items():
-        if cnt == 1:
-            u_bnd_mask[u_e] = True
-            u_bnd_mask[v_e] = True
 
     # Smooth outward body normal at every underwear provenance anchor (NEVER use rolled-hem mesh normal,
     # whose tucked inner-rim faces point downward/inward into the thigh!)
@@ -1449,6 +1504,7 @@ def export_gender(
     necklwr_g_pos = kpos_map_g["necklwr_g"].copy()
     body_bone_targets = {bn.lower(): kpos_map_g[bn.lower()] for bn in mdl_bones if bn.lower() in kpos_map_g}
     body_bone_targets["headhook"] = necklwr_g_pos
+    body_bone_targets.update({s + "foott_g": kpos_map_g[s + "toe_g"] for s in "lr"})
     body_bone_targets["pelvis_g"] = body_bone_targets["torso_g"] - np.array([0.0, PELVIS_UNDER_TORSO_M[gender], 0.0])
     arm_joints, arm_moves = fit_arms_to_retail_rest(
         kpos_map_g,
@@ -1457,16 +1513,21 @@ def export_gender(
     )
     body_bone_targets.update(arm_joints)
     new_b_world = refit_glb_skeleton_translations(gb_b, ref_b_parents, ref_b_ni, body_bone_targets)
-    # An elbow bone sits on its carrier with no turn or shift of its own. Only its bind matrix differs.
-    for bone, carrier in ELBOW_BONES.items():
+    # The toes turn about MHR's ball of the foot. `lfoott_g` is a retail bone, and MHR calls its own `ltoe_g`.
+    # `joint_skin.rest_frames` places the driven bones and the three pose nodes under each arm.
+    frames = joint_skin.rest_frames(joint_skin.places(glb_bones, kotor_pos_mhr), arm_moves)
+    for bone, (carrier, frame, move) in frames.items():
         ci = ref_b_ni[carrier]
+        local = np.linalg.inv(new_b_world[ci]) @ frame
         ref_b_ni[bone] = len(gb_b.g["nodes"])
-        gb_b.g["nodes"].append({"name": bone})
+        gb_b.g["nodes"].append({
+            "name": bone,
+            "translation": [float(x) for x in local[:3, 3]],
+            "rotation": [float(x) for x in joint_skin.matrix_quat(local[:3, :3])],
+        })
         gb_b.g["nodes"][ci].setdefault("children", []).append(ref_b_ni[bone])
-        new_b_world.append(new_b_world[ci])
-        shift = np.eye(4)
-        shift[:3, 3] = elbow_offsets[bone]
-        arm_moves[bone] = arm_moves[carrier] @ shift
+        new_b_world.append(frame)
+        arm_moves[bone] = move
 
     # Map mdl_bones indices (0..17) -> glTF skin joint slots (p_carthba uses `headhook` in place of `necklwr_g`)
     b_joints = [
@@ -1684,6 +1745,9 @@ def export_gender(
     # 7. Synthesize ALL live MHR morph channels & build sparse quantized deltas!
     raw_channels = synthesize_mhr_morph_channels(gender, V_nat_mhr, chest_morphs, stage_b=stage_b_ctx)
     body_moves, body_undw, body_bones = bank.load(gender, bs["bind1_v"])
+    for moved in body_bones.values():
+        # A slider that moves a joint moves the driven bones that turn about it. The toes stay with the foot.
+        moved.update({bone: moved[joint] for bone, (_, joint) in DRIVEN_BONES.items() if joint in moved})
     if stage_b_ctx is not None:
         from cloth import Cloth  # needs SciPy
 
@@ -1829,20 +1893,16 @@ def export_gender(
             dV_u_stack += w * undw_deltas_by_ch[cn]
     V_b_ext = V_clothed_mhr + dV_b_stack
     V_u_ext = uV_mhr + dV_u_stack
-    anc_ext = (1.0 - u_prov_t[:, None]) * V_b_ext[u_prov_a] + u_prov_t[:, None] * V_b_ext[u_prov_b]
-    clr_ext_mm = np.sum((V_u_ext - anc_ext) * u_anc_n_mhr, axis=1) * 1000.0
-    cuff_y_max = 0.785 if is_female else 0.685
-    cuff_mask = u_bnd_mask & (uV_mhr[:, 1] < cuff_y_max)
-    cuff_clr_min = float(clr_ext_mm[cuff_mask].min()) if cuff_mask.any() else 0.0
-    cuff_edges = [(a, b) for (a, b), c in edge_cnt.items() if c == 1 and cuff_mask[a] and cuff_mask[b]]
-    cuff_step_med = float(np.median([abs(float(clr_ext_mm[a] - clr_ext_mm[b])) for a, b in cuff_edges])) if cuff_edges else 0.0
-    print(
-        f"  [audit:{prefix}:stacked_extreme] undw_min_clr={float(clr_ext_mm.min()):+.2f}mm "
-        f"cuff_min_clr={cuff_clr_min:+.2f}mm cuff_edge_step_med={cuff_step_med:.2f}mm "
-        f"(p05={float(np.percentile(clr_ext_mm, 5)):+.2f}mm)",
-        flush=True,
-    )
-    assert cuff_clr_min >= 0.8, f"{prefix}: shorts leg cuff clearance too low ({cuff_clr_min:+.2f} mm)"
+    # The distance of the cloth from the skin, at rest and on this body. The edges are rolled in to less than 1 mm,
+    # and those rolled parts lie out of sight, so only the outer side counts.
+    room_mm = [
+        body_base.Surface(skin_v, faces1[body_face_mask_bare], 16).closest(cloth_v, u_anc_n_mhr, 0.0)[3] * 1000.0
+        for skin_v, cloth_v in ((V_clothed_mhr, uV_mhr), (V_b_ext, V_u_ext))
+    ]
+    outer = room_mm[0] > 1.0
+    room_min = float(room_mm[1][outer].min())
+    print(f"  [audit:{prefix}:stacked_extreme] cloth to skin: closest {room_min:+.2f}mm, rolled edges {float(room_mm[1][~outer].min()):+.2f}mm", flush=True)
+    assert room_min >= 0.8, f"{prefix}: the underwear comes too close to the skin ({room_min:+.2f} mm)"
 
     # Female ChestFit morph channels (so `Natural` / `Supported` / `Compressed` work instantaneously!)
     if is_female:

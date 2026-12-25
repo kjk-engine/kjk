@@ -20,6 +20,10 @@ kjk_studio = { path = "../kjk_studio" }
 # The rendering systems in crates of their own (`kjk_game::systems`).
 game_grass = { path = "../game_grass" }
 game_effects.workspace = true
+# The code that fits the new character bodies to the floor and to their
+# weapons. The game knows only its interface (`body_fit`).
+body_fit.workspace = true
+body_motion.workspace = true
 
 [features]
 # Shaders read from disk instead of built in (`game/disk-shaders`).

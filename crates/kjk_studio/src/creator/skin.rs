@@ -69,7 +69,7 @@ pub(crate) const LAYERS: [LayerDef; 16] = [
     paint("smoky_eye", "Smoky eyes", "Makeup", [0.17, 0.12, 0.12], 0.6, 0.0),
     paint("eyeliner", "Eyeliner", "Makeup", [0.07, 0.05, 0.05], 0.9, 0.0),
     paint("eye_socket_dark", "Dark eye sockets", "Complexion", [0.50, 0.32, 0.30], 0.25, 0.0),
-    paint("freckles", "Freckles", "Complexion", [0.52, 0.31, 0.21], 0.4, 0.0),
+    paint("freckles", "Freckles", "Complexion", [0.60, 0.35, 0.19], 0.4, 0.0),
     paint("moles", "Moles", "Complexion", [0.24, 0.13, 0.10], 0.8, 0.0),
     paint("stubble", "Stubble", "Beard and scalp", [0.23, 0.18, 0.16], 0.5, 0.05),
     paint("scalp_hair", "Scalp hair", "Beard and scalp", [0.13, 0.09, 0.07], 0.8, 0.10),

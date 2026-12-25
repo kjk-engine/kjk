@@ -63,6 +63,16 @@ def curve(points: list, steps: int = 24) -> np.ndarray:
     return CubicSpline(t, a)(np.linspace(0, t[-1], steps))
 
 
+def smile_fold(at: dict) -> np.ndarray:
+    """The fold from the nose to beside the mouth, on the skin at rest.
+
+    It lies where the scans of smiling people have their valley. The valley was traced on the woman's and the man's smile, and its places
+    beside the nose and the mouth agree within 1 mm on both.
+    """
+    wing, mouth = at["wing"][:2], at["mouth"][:2]
+    return curve([wing + [-2.0, -4.5], wing + [1.9, -11.3], mouth + [0.6, 14.6], mouth + [4.4, 9.2], mouth + [8.4, 3.0], mouth + [10.0, -4.0], mouth + [8.8, -13.0]])
+
+
 def wrinkles(skin, noise, share: dict, seed: int) -> dict[str, xp.ndarray]:
     """Three masks from 0 to 1: the forehead with the lines between the brows, the eyes, and the mouth."""
     rng, p, at = np.random.default_rng(seed + 100), skin.p, places(skin)
@@ -93,8 +103,8 @@ def wrinkles(skin, noise, share: dict, seed: int) -> dict[str, xp.ndarray]:
     eyes = np.clip(fan + 0.65 * bag, 0, 1)
 
     # The fold from the nose to beside the mouth, the line from the corner down, and fine upright lines above the lips.
-    wing, mouth = at["wing"], at["mouth"]
-    fold = curve([[wing[0] - 1, wing[1] + 7], [wing[0] + 4.5, wing[1] + 1], [mouth[0] + 7, mouth[1] + 8], [mouth[0] + 10, mouth[1] - 4], [mouth[0] + 8, mouth[1] - 14]])
+    mouth = at["mouth"]
+    fold = smile_fold(at)
     d, t = near_line(p + 0.6 * xp.stack([noise(p, 8.0, k) for k in range(3)], 1), fold)
     side = (0.55 * np.exp(-((d / 0.8) ** 2)) + 0.45 * np.exp(-((d / 2.6) ** 2))) * c.smoothstep(0.0, 0.18, t) * (1 - 0.95 * c.smoothstep(0.55, 1.0, t))
     d, t = near_line(p + 0.5 * xp.stack([noise(p, 7.0, k + 2) for k in range(3)], 1), curve([[mouth[0] + 1.5, mouth[1] - 2], [mouth[0] + 4, mouth[1] - 9], [mouth[0] + 4.5, mouth[1] - 18]]))
@@ -107,19 +117,19 @@ def wrinkles(skin, noise, share: dict, seed: int) -> dict[str, xp.ndarray]:
     return {"wrinkles_forehead": forehead, "wrinkles_eyes": eyes, "wrinkles_mouth": around}
 
 
-def spots(skin, noise, gap: float, sizes: tuple[float, float], some: float, rng, spread, nearest) -> xp.ndarray:
-    """Round spots of uneven strength and size, with a wavy outline."""
+def spots(skin, noise, gap: float, sizes: tuple[float, float], some: float, rng, spread, nearest, sharp: float = 2.6) -> xp.ndarray:
+    """Round spots of uneven strength and size, with a wavy outline. With a low `sharp`, their edges are soft."""
     at = spread(skin, lambda x: np.full(len(x), gap, np.float32), rng)
     bend = xp.stack([noise(skin.p, 1.6 * sizes[1], k) for k in range(3)], 1) * 0.35 * sizes[1]
     d, i = nearest(at, skin.p + bend, 1)
     d, i = d[:, 0], i[:, 0]
     strong = up(np.clip(rng.gamma(1.4, 0.40, len(at)), 0, 1.5) * (rng.random(len(at)) < some))
     wide = up(rng.uniform(*sizes, len(at)))
-    return strong[i] * np.exp(-((d / wide[i]) ** 2.6))
+    return strong[i] * np.exp(-((d / wide[i]) ** sharp))
 
 
 # Freckles: distance in mm, smallest and largest radius in mm, share of the places that have one, and strength.
-FRECKLES = ((1.25, (0.16, 0.36), 0.60, 0.42), (2.2, (0.28, 0.55), 0.50, 0.50), (5.0, (0.40, 0.68), 0.35, 0.55))
+FRECKLES = ((1.6, (0.28, 0.55), 0.60, 0.34), (2.8, (0.45, 0.85), 0.50, 0.44), (6.0, (0.70, 1.20), 0.35, 0.50))
 
 
 def freckles(skin, noise, seed: int, spread, nearest) -> xp.ndarray:
@@ -127,8 +137,30 @@ def freckles(skin, noise, seed: int, spread, nearest) -> xp.ndarray:
     rng = np.random.default_rng(seed + 200)
     out = xp.zeros(len(skin.p), "f4")
     for gap, sizes, some, strong in FRECKLES:
-        out = np.maximum(out, strong * spots(skin, noise, gap, sizes, some, rng, spread, nearest))
+        out = np.maximum(out, strong * spots(skin, noise, gap, sizes, some, rng, spread, nearest, 1.7))
     return out * np.clip(0.75 + 0.55 * noise(skin.p, 8.0, 2) + 0.35 * noise(skin.p, 3.5, 4), 0.1, 1.5)
+
+
+def tiny(skin, noise, seed: int) -> tuple[xp.ndarray, xp.ndarray]:
+    """The few small marks that every face has: faint red points, and one to three small moles. Both run from 0 to 1."""
+    rng = np.random.default_rng(seed + 300)
+    p, at = skin.p, places(skin)
+    out = []
+    for count, sizes, strong in ((rng.integers(5, 10), (0.35, 0.80), (0.3, 1.0)), (rng.integers(1, 4), (0.30, 0.55), (0.5, 1.0))):
+        # The marks lie on the front of the face, away from the eyes and the lips.
+        t = rng.choice(len(skin.area), 400, p=skin.area / skin.area.sum())
+        x = skin.corners[t].mean(1)
+        eye = 0.5 * (at["inner"] + at["outer"])
+        far = np.minimum(np.hypot((np.abs(x[:, 0]) - eye[0]) / 1.6, x[:, 1] - eye[1]) / 13, np.hypot(x[:, 0] / 1.8, x[:, 1] - at["mouth"][1]) / 16)
+        x = x[(x[:, 2] > 25) & (far > 1) & (x[:, 1] > at["lip_low"] - 35) & (x[:, 1] < at["brow"] + 45)][:count]
+        one = xp.zeros(len(p), "f4")
+        for k, q in enumerate(x):
+            r, much = float(rng.uniform(*sizes)), float(rng.uniform(*strong))
+            near = xp.nonzero(np.abs(p - row(*q)).max(1) < 4 * r)[0]
+            d = xp.linalg.norm(p[near] - row(*q) + 0.25 * r * noise(p[near], r, k % 6)[:, None], axis=1)
+            one[near] = np.maximum(one[near], much * np.exp(-((d / r) ** 2)))
+        out.append(one)
+    return out[0], out[1]
 
 
 def pigment(skin, noise, share: dict) -> xp.ndarray:

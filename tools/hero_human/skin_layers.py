@@ -26,7 +26,7 @@ DEFAULTS = {
     "smoky_eye": {"color": (0.17, 0.12, 0.12), "amount": 0.6},
     "eyeliner": {"color": (0.07, 0.05, 0.05), "amount": 0.9},
     "eye_socket_dark": {"color": (0.50, 0.32, 0.30), "amount": 0.25},
-    "freckles": {"color": (0.52, 0.31, 0.21), "amount": 0.4},
+    "freckles": {"color": (0.60, 0.35, 0.19), "amount": 0.4},
     "moles": {"color": (0.24, 0.13, 0.10), "amount": 0.8},
     "stubble": {"color": (0.23, 0.18, 0.16), "amount": 0.5, "rough": 0.05},
     "scalp_hair": {"color": (0.13, 0.09, 0.07), "amount": 0.8, "rough": 0.10},

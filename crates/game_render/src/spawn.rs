@@ -110,6 +110,7 @@ impl Plugin for ScenePlugin {
                 kjk_game::rolloff::RollOffPlugin,
                 crate::own_fx::OwnFxPlugin,
                 kjk_game::face_rig::FaceRigPlugin,
+                kjk_game::settled::SettledPlugin,
                 kjk_game::dangly::DanglyPlugin,
                 kjk_game::wind::WindPlugin,
                 crate::weather::WeatherPlugin,
@@ -118,8 +119,6 @@ impl Plugin for ScenePlugin {
                 (
                     crate::body_levels::BodyLevelsPlugin,
                     crate::weapon_levels::WeaponLevelsPlugin,
-                ),
-                (
                     crate::soft_movement::SoftMovementPlugin,
                     crate::helper_joints::HelperJointsPlugin,
                 ),
@@ -1501,6 +1500,9 @@ impl<'t> Spawner<'t> {
         if let Some(face) = kjk_game::face_rig::FaceRig::bind(&placed.ir, &nodes, index) {
             commands.entity(model_root).insert(face);
         }
+        if let Some(helpers) = kjk_game::settled::HelperBones::bind(&placed.ir, &nodes) {
+            commands.entity(model_root).insert(helpers);
+        }
         if let Some(bones) = self
             .rest_box
             .and_then(|rest| kjk_game::fixed_bounds::root_bones(&placed.ir, &nodes, rest))
@@ -2057,7 +2059,7 @@ impl<'t> Spawner<'t> {
                 )
         });
         let flat_lit = is_room && light.is_some();
-        let tint = kjk_game::surface::garment_tint(&ir.nodes[part.node].name, part.diffuse);
+        let tint = kjk_game::surface::garment_tint(&placed.ir.nodes[part.node].name, part.diffuse);
         let skin_tone = self.skin_tone.filter(|_| tint.is_none());
         let lighting = Lighting {
             self_illum: if switched > 0.0 {

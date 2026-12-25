@@ -434,6 +434,8 @@ struct Kotor<'a> {
     spine: Option<(Curve, Vec<Option<Span>>)>,
     /// JA's lengths to KOTOR's (`pelvis_scale`).
     scale: f32,
+    /// Its fingers follow a hilt that turns in the hand (`Grip::in_hand`).
+    fingers: bool,
 }
 
 impl<'a> Kotor<'a> {
@@ -592,6 +594,7 @@ impl<'a> Kotor<'a> {
             hinged,
             spine,
             scale: 1.0,
+            fingers: is_mhr(ir),
         };
         kotor.scale = pelvis_scale(ja, &kotor);
         kotor
@@ -664,7 +667,11 @@ impl<'a> Kotor<'a> {
                 // instead (`Grip::fist`). The hand then keeps to JA's arm, and
                 // the weapon node takes the rest of the turn under the hand.
                 let hand = grips.iter().find(|g| g.hand == index).map(|grip| {
-                    let fist = grip.fist(finals, in_fist);
+                    let fist = if self.fingers {
+                        grip.in_hand(finals)
+                    } else {
+                        grip.fist(finals, in_fist)
+                    };
                     let node = fist.unwrap_or_else(|| grip.held(finals));
                     Gripping {
                         held: (node * self.local[grip.weapon].rotation.inverse()).normalize(),
@@ -1035,15 +1042,7 @@ impl CollarLimits {
 /// so they are known by their mesh nodes, and the woman from the man by the
 /// underwear's texture. Every other body gets the defaults.
 pub fn body_traits(body: &ModelIr) -> (MoveStyle, CollarLimits) {
-    let starts = |text: &str, with: &str| {
-        text.get(..with.len())
-            .is_some_and(|head| head.eq_ignore_ascii_case(with))
-    };
-    let mhr = body
-        .nodes
-        .iter()
-        .any(|node| starts(&node.name, MHR_BODY_NODE));
-    if !mhr {
+    if !is_mhr(body) {
         return (MoveStyle::default(), CollarLimits::default());
     }
     let wears = |prefix: &str| {
@@ -1064,6 +1063,117 @@ pub fn body_traits(body: &ModelIr) -> (MoveStyle, CollarLimits) {
 
 /// What the skin meshes of an MHR body are called, up to their variant.
 const MHR_BODY_NODE: &str = "mhr_body_";
+
+fn starts(text: &str, with: &str) -> bool {
+    text.get(..with.len())
+        .is_some_and(|head| head.eq_ignore_ascii_case(with))
+}
+
+/// Whether `body` is one of the MHR bodies.
+fn is_mhr(body: &ModelIr) -> bool {
+    (body.nodes.iter()).any(|node| starts(&node.name, MHR_BODY_NODE))
+}
+
+/// A part of the body that may lie or lean on the floor, on JA's body and on
+/// KOTOR's: a ball about a point that a bone carries.
+#[derive(Debug, Clone, Copy)]
+struct Bearer {
+    /// JA's bone, the ball's middle in the base pose, and its size (metres).
+    ja: (usize, Vec3, f32),
+    /// The same of a KOTOR node, in the rest pose.
+    kotor: (usize, Vec3, f32),
+}
+
+impl Bearer {
+    /// The parts of one of the new bodies, but for the feet. Every other body
+    /// keeps the height that its feet give it.
+    fn all(k: &Kotor, ja: &Ja) -> Vec<Bearer> {
+        if !k.fingers {
+            return Vec::new();
+        }
+        let bone = |names: &[&str]| -> Option<Vec3> { ja.base_mean(names) };
+        let node = |names: &[&str]| -> Option<Vec3> {
+            let places: Option<Vec<Vec3>> = (names.iter())
+                .map(|name| k.node(name).map(|n| k.rest[n].position))
+                .collect();
+            let places = places?;
+            Some(places.iter().sum::<Vec3>() / places.len().max(1) as f32)
+        };
+        // JA's bone, where its ball is and its size, then KOTOR's.
+        type Ball<'a> = (&'a str, &'a [&'a str], f32, f32);
+        let balls: [(Ball, Ball); 13] = [
+            (
+                ("cranium", &["cranium"], 0.10, 0.11),
+                ("headhook", &["headhook"], 0.10, 0.12),
+            ),
+            (
+                ("thoracic", &["thoracic"], 0.0, 0.11),
+                ("torsoupr_g", &["torsoupr_g"], 0.0, 0.11),
+            ),
+            (
+                ("pelvis", &["lfemurYZ", "rfemurYZ"], 0.0, 0.12),
+                ("pelvis_g", &["lthigh_g", "rthigh_g"], 0.0, 0.12),
+            ),
+            (
+                ("lhumerus", &["lhumerus"], 0.0, 0.065),
+                ("lbicep_g", &["lbicep_g"], 0.0, 0.06),
+            ),
+            (
+                ("rhumerus", &["rhumerus"], 0.0, 0.065),
+                ("rbicep_g", &["rbicep_g"], 0.0, 0.06),
+            ),
+            (
+                ("lradius", &["lradius"], 0.0, 0.045),
+                ("lforearm_g", &["lforearm_g"], 0.0, 0.045),
+            ),
+            (
+                ("rradius", &["rradius"], 0.0, 0.045),
+                ("rforearm_g", &["rforearm_g"], 0.0, 0.045),
+            ),
+            (
+                ("lhand", &["l_d2_j1", "l_d4_j1"], 0.0, 0.025),
+                ("lhand_g", &["lafngrb_g", "ldfngrb_g"], 0.0, 0.04),
+            ),
+            (
+                ("rhand", &["r_d2_j1", "r_d4_j1"], 0.0, 0.025),
+                ("rhand_g", &["rafngrb_g", "rdfngrb_g"], 0.0, 0.04),
+            ),
+            (
+                ("lhand", &["lhand"], 0.0, 0.03),
+                ("lhand_g", &["lhand_g"], 0.0, 0.03),
+            ),
+            (
+                ("rhand", &["rhand"], 0.0, 0.03),
+                ("rhand_g", &["rhand_g"], 0.0, 0.03),
+            ),
+            (
+                ("ltibia", &["ltibia"], 0.0, 0.055),
+                ("lshin_g", &["lshin_g"], 0.0, 0.055),
+            ),
+            (
+                ("rtibia", &["rtibia"], 0.0, 0.055),
+                ("rshin_g", &["rshin_g"], 0.0, 0.055),
+            ),
+        ];
+        (balls.into_iter())
+            .filter_map(|((b, from, up, size), (n, to, over, wide))| {
+                Some(Bearer {
+                    ja: (ja.bone(b)?, bone(from)? + Vec3::Z * up, size),
+                    kotor: (k.node(n)?, node(to)? + Vec3::Z * over, wide),
+                })
+            })
+            .collect()
+    }
+
+    /// How high JA's part is over the floor, and how far KOTOR's must rise to
+    /// be as high.
+    fn lift(&self, k: &Kotor, (finals, globals): (&[Frame], &[Frame]), scale: f32) -> (f32, f32) {
+        let ((bone, at, size), (node, place, wide)) = (self.ja, self.kotor);
+        let lift = (finals[bone].point(at).z + crate::ORIGIN_HEIGHT - size) * scale;
+        let now = globals[node].then(k.rest[node].inverse()).point(place).z - wide;
+        (lift, lift - now)
+    }
+}
 
 /// What else a retargeted clip carries.
 #[derive(Default)]
@@ -1099,7 +1209,7 @@ pub fn retarget_with(
     clip: &AnimationIr,
     options: &Options,
 ) -> AnimationIr {
-    let retargeter = Retargeter::new(kotor, gla, options);
+    let retargeter = Retargeter::new(kotor, gla, options).with_head();
     let ja = &retargeter.ja;
     let times: Vec<f32> = clip
         .tracks
@@ -1195,6 +1305,15 @@ pub struct Retargeter<'a> {
     woman: Option<Woman>,
     /// Each of JA's foot bones with its KOTOR foot node (`FEET`).
     feet: Vec<(usize, usize)>,
+    /// The thigh, the shin and the foot over each of `feet`, for a new body:
+    /// its two legs are not as long against each other's as JA's when one
+    /// kneels, so each foot is set to its own height.
+    legs: Vec<[usize; 3]>,
+    /// JA's cranium and the head hook of a new body that turns as it
+    /// (`with_head`).
+    head: Option<(usize, usize)>,
+    /// What else may carry a new body on the floor (`Bearer`).
+    bearers: Vec<Bearer>,
     /// KOTOR's head hook node (`HEAD_HOOK`).
     head_hook: Option<usize>,
     /// Whether each node is the root or under it: the nodes the root's
@@ -1292,6 +1411,14 @@ const ELBOW_IN: (f32, f32) = (0.035, 0.13);
 /// The most the arm turns about its shoulder-wrist line to tuck the elbow
 /// (radians): past it the forearm's roll against the hand shows.
 const ELBOW_TURN_MOST: f32 = 0.35;
+/// How fast the tuck follows what each pose wants (1/seconds).
+const TUCK_FOLLOWS: f32 = 16.0;
+/// A knee this far out of the line from the hip to the ankle has no side of
+/// its own yet, and one this far out has (metres).
+const KNEE_BENT: (f32, f32) = (0.015, 0.05);
+/// A foot that JA lifts less than the first (metres) goes to its own height,
+/// and one that it lifts more than the second goes with the body.
+const STOOD: (f32, f32) = (0.05, 0.16);
 
 impl<'a> Retargeter<'a> {
     /// `options.ground` is not used: `pose` takes the travel.
@@ -1336,6 +1463,15 @@ impl<'a> Retargeter<'a> {
             .iter()
             .filter_map(|&(ja_foot, kotor_foot)| Some((ja.bone(ja_foot)?, k.node(kotor_foot)?)))
             .collect();
+        let legs = ["l", "r"]
+            .into_iter()
+            .filter(|_| k.fingers)
+            .filter_map(|side| {
+                let [thigh, shin, foot] =
+                    ["thigh_g", "shin_g", "foot_g"].map(|part| k.node(&format!("{side}{part}")));
+                Some([thigh?, shin?, foot?])
+            })
+            .collect();
         let head_hook = k.node(HEAD_HOOK);
         let mut under_root = vec![false; count];
         for (index, node) in kotor.nodes.iter().enumerate() {
@@ -1353,6 +1489,9 @@ impl<'a> Retargeter<'a> {
         Retargeter {
             woman,
             feet,
+            legs,
+            head: None,
+            bearers: Bearer::all(&k, &ja),
             head_hook,
             under_root,
             posed_nodes,
@@ -1376,6 +1515,15 @@ impl<'a> Retargeter<'a> {
             ja_sole: options.ja_sole,
             collar_limits,
         }
+    }
+
+    /// A new body's head turns as JA's does, by its hook. For a clip that is
+    /// played as it is. In play the head look turns the head.
+    fn with_head(mut self) -> Self {
+        let head = self.ja.bone("cranium").zip(self.head_hook);
+        self.head = head.filter(|_| self.k.fingers && self.k.node("head_g").is_none());
+        self.posed_nodes.extend(self.head.map(|(_, hook)| hook));
+        self
     }
 
     /// How near JA's pose (`finals`) brings its hands (0 to 1): all the
@@ -1435,12 +1583,12 @@ impl<'a> Retargeter<'a> {
     /// it was but nearer the other (`NARROW`). The weight is on the foot
     /// nearer under the hips and lower; standing it cocks the hips, walking
     /// it swings them as the weight changes feet. The cock follows the
-    /// weight over time (`Hips`), so it never jumps from side to side.
+    /// weight over time (`Followed`), so it never jumps from side to side.
     fn cocked(
         &self,
         globals: &[Frame],
         (travel, ground): (Vec3, Vec3),
-        (hips, ms): (&mut Hips, f32),
+        (hips, ms): (&mut Followed, f32),
     ) -> Option<Cock> {
         let woman = self.woman.filter(|_| !audit_off("female"))?;
         let [left, right] = woman.legs;
@@ -1460,7 +1608,7 @@ impl<'a> Retargeter<'a> {
             .clamp(-1.0, 1.0)
             .asin();
         // The cock slows as the roll nears `HIP_MOST` and never passes it.
-        let cock = hips.follow(HIP_COCK * weight * grounded, ms);
+        let cock = hips.follow(HIP_COCK * weight * grounded, ms, HIP_FOLLOWS);
         let room = (HIP_MOST - roll * cock.signum()).max(0.0);
         let added = if room > 0.0 {
             cock.signum() * room * (cock.abs() / room).tanh()
@@ -1486,8 +1634,13 @@ impl<'a> Retargeter<'a> {
 
     /// A woman's elbows turned in toward the spine (`ELBOW_IN`) about each
     /// arm's shoulder-wrist line, so the wrist and the hand stay: the arms'
-    /// turns (globals).
-    fn tucked(&self, globals: &[Frame]) -> Vec<(usize, Quat)> {
+    /// turns (globals). They follow what the pose wants over time, because an
+    /// arm that straightens or passes the spine changes it all at once.
+    fn tucked(
+        &self,
+        globals: &[Frame],
+        (turns, ms): (&mut [Followed; 2], f32),
+    ) -> Vec<(usize, Quat)> {
         let woman = self.woman.filter(|_| !audit_off("female"));
         let (Some(woman), Some(arms)) = (woman, self.arms) else {
             return Vec::new();
@@ -1498,18 +1651,17 @@ impl<'a> Retargeter<'a> {
         };
         [Some(arms.right), arms.left.map(|(left, _)| left)]
             .into_iter()
-            .flatten()
-            .filter_map(|[upper, fore, hand]| {
+            .zip(turns)
+            .filter_map(|(arm, turned)| Some((arm?, turned)))
+            .filter_map(|([upper, fore, hand], turned)| {
                 let (shoulder, elbow) = (globals[upper].position, globals[fore].position);
                 let line = (globals[hand].position - shoulder).try_normalize()?;
                 let square = |v: Vec3| v - line * v.dot(line);
                 let bent = square(elbow - shoulder);
                 let inward = low + spine * (elbow - low).dot(spine) - elbow;
                 let toward = square(inward);
-                let (reach, along) = (bent.length(), toward.length());
-                if reach < 1e-3 || along < 1e-3 {
-                    return None;
-                }
+                let reach = bent.length().max(1e-3);
+                let along = toward.length().max(1e-3);
                 let cos = bent.dot(toward) / (reach * along);
                 let apart = line.dot(bent.cross(toward)).atan2(bent.dot(toward));
                 // Faded as the arm straightens (no elbow to tuck) and as the
@@ -1518,7 +1670,11 @@ impl<'a> Retargeter<'a> {
                     * smooth(0.01, 0.05, reach)
                     * smooth(-0.9, -0.3, cos);
                 let step = (wanted / reach).min(apart.abs()).min(ELBOW_TURN_MOST);
-                let turn = Quat::from_axis_angle(line, step * apart.signum());
+                let step = turned.follow(step * apart.signum(), ms, TUCK_FOLLOWS);
+                if step.abs() < 1e-4 {
+                    return None;
+                }
+                let turn = Quat::from_axis_angle(line, step);
                 Some([
                     (upper, (turn * globals[upper].rotation).normalize()),
                     (fore, (turn * globals[fore].rotation).normalize()),
@@ -1641,6 +1797,11 @@ impl<'a> Retargeter<'a> {
         let plan = k.plan(ja, finals, (grips, in_fist), &self.hold);
         let update = |posing: &mut Posing| posing.update(k, &plan, root);
         let mut posing = Posing::new(k, &plan, root, travel);
+        if let Some((cranium, hook)) = self.head {
+            let turn = TURN * finals[cranium].rotation * TURN.inverse();
+            posing.turn((hook, (turn * k.rest[hook].rotation).normalize()));
+            update(&mut posing);
+        }
         // JA's pelvis turns about the hip joints; KOTOR's `pelvis_g` sits 13
         // (a woman's) to 19 cm (a man's) above them, so the same tilt swings
         // KOTOR's hips, and the feet, sideways. The root moves across so the
@@ -1668,6 +1829,10 @@ impl<'a> Retargeter<'a> {
                 let wanted = k.rest[n].position.z + lift + height;
                 (lift, wanted - posing.globals[n].position.z)
             })
+            .chain((self.bearers.iter()).map(|bearer| {
+                let (lift, rise) = bearer.lift(k, (finals, &posing.globals), scale);
+                (lift, rise + height)
+            }))
             .collect();
         if let Some(low) = feet.iter().map(|f| f.0).reduce(f32::min) {
             let weights: Vec<f32> = feet.iter().map(|f| (-(f.0 - low) / 0.03).exp()).collect();
@@ -1694,7 +1859,14 @@ impl<'a> Retargeter<'a> {
             let globals = &posing.globals;
             let bent: Vec<(usize, Quat)> = (ankles.into_iter())
                 .filter_map(|([thigh, shin, foot], wanted)| {
-                    bend(globals, [thigh, shin], globals[foot].position, wanted)
+                    let [hip, knee, ankle] = [thigh, shin, foot].map(|n| globals[n].position);
+                    // The knee of a nearly straight leg points where its
+                    // thigh has its front.
+                    let ahead =
+                        globals[thigh].rotation * k.rest[thigh].rotation.inverse() * Vec3::Y;
+                    let bent = from_segment(knee, hip, ankle);
+                    let pole = (ahead, smooth(KNEE_BENT.1, KNEE_BENT.0, bent));
+                    bend_toward(globals, [thigh, shin], (ankle, wanted), (ahead, Some(pole)))
                 })
                 .flatten()
                 .collect();
@@ -1702,6 +1874,29 @@ impl<'a> Retargeter<'a> {
                 posing.turn(turn);
             }
             update(&mut posing);
+        }
+        // The root's height suits both feet only when the legs are alike
+        // bent. A new body's foot that JA has near the floor goes to its own
+        // height.
+        let stood: Vec<(usize, Quat)> = (self.legs.iter())
+            .filter_map(|&[thigh, shin, foot]| {
+                let &(b, _) = self.feet.iter().find(|&&(_, n)| n == foot)?;
+                let standing = ja.base(b).z - self.ja_sole;
+                let lift =
+                    (finals[b].point(ja.base(b)).z + crate::ORIGIN_HEIGHT - standing) * scale;
+                let globals = &posing.globals;
+                let ankle = globals[foot].position;
+                let off = k.rest[foot].position.z + lift + height - ankle.z;
+                let share = smooth(STOOD.1, STOOD.0, lift);
+                let ahead = globals[thigh].rotation * k.rest[thigh].rotation.inverse() * Vec3::Y;
+                let wanted = ankle + Vec3::Z * off * share;
+                (share * off.abs() > 1e-4)
+                    .then(|| bend_toward(globals, [thigh, shin], (ankle, wanted), (ahead, None)))?
+            })
+            .flatten()
+            .collect();
+        for turn in stood {
+            posing.turn(turn);
         }
         // With JA's hands together (a two-handed hold), the left wrist keeps
         // JA's own spacing from the right one, not the spacing KOTOR's longer
@@ -1759,6 +1954,7 @@ impl<'a> Retargeter<'a> {
                         let scale = if reach.carries { scale } else { 1.0 };
                         let scaled = Reach {
                             share: reach.share * scale,
+                            leash: reach.leash / scale.max(1e-3),
                             turn: reach.turn * scale,
                             ..*reach
                         };
@@ -1838,6 +2034,13 @@ impl<'a> Retargeter<'a> {
             let free = reach.iter().map(|reach| reach.free).fold(0.0, f32::max);
             let wanted = held.map_or(0.0, |(wanted, _)| wanted) * (1.0 - free.clamp(0.0, 1.0));
             let share = eased.off_hand.ease(wanted, ms);
+            // A hand whose fingers follow the hilt keeps its own turn.
+            let held = held.map(|(wanted, at)| match left.filter(|_| k.fingers) {
+                Some(([_, _, hand], weapon)) => {
+                    (wanted, as_turned(&posing.globals, (hand, weapon), at))
+                }
+                None => (wanted, at),
+            });
             if let (Some((_, hold_at)), Some((arm, _))) = (held.filter(|_| share > 0.0), left)
                 && let Some(turns) = hold_turns(&posing.globals, arm, hold_at, share)
             {
@@ -1845,6 +2048,55 @@ impl<'a> Retargeter<'a> {
                     posing.turn(turn);
                 }
                 update(&mut posing);
+            }
+            // The hold may want the arm somewhere else at once, where the
+            // left hand changes its side of a staff. A body with fingers
+            // shows that, so its arm takes the time.
+            if let Some(([upper, fore, _], _)) = left.filter(|_| k.fingers && reach.is_empty()) {
+                let under = |globals: &[Frame], node: usize| {
+                    let above = kotor.nodes[node]
+                        .parent
+                        .map_or(Frame::IDENTITY, |p| globals[p]);
+                    above.inverse().then(globals[node]).rotation
+                };
+                let clip = [upper, fore].map(|n| under(&as_ja.globals, n));
+                let mut shown = [upper, fore].map(|n| under(&posing.globals, n));
+                if let Some((was_clip, was, seconds)) = eased
+                    .off_hand
+                    .arm
+                    .map(|(c, s, at)| (c, s, (ms - at) / 1000.0))
+                    && (0.0..=HIP_GAP_S).contains(&seconds)
+                {
+                    for (i, node) in [upper, fore].into_iter().enumerate() {
+                        let went = was_clip[i].angle_between(clip[i]);
+                        let most =
+                            went.max((ARM_FOLLOWS + ARM_FIRMER * eased.off_hand.firm) * seconds);
+                        let angle = was[i].angle_between(shown[i]);
+                        if angle > most {
+                            shown[i] = was[i].slerp(shown[i], most / angle).normalize();
+                            let above = kotor.nodes[node]
+                                .parent
+                                .map_or(Frame::IDENTITY, |p| posing.globals[p]);
+                            posing.turn((node, (above.rotation * shown[i]).normalize()));
+                            update(&mut posing);
+                            // The joint under it is turned with it.
+                            if i == 0 {
+                                shown[1] = under(&posing.globals, fore);
+                            }
+                        }
+                    }
+                }
+                let since = eased
+                    .off_hand
+                    .arm
+                    .map_or(0.0, |(_, _, at)| (ms - at).max(0.0) / 1000.0);
+                let firm = share >= 1.0 && grips.first().is_some_and(|grip| !grip.staff);
+                eased.off_hand.firm = if firm {
+                    eased.off_hand.firm + since
+                } else {
+                    0.0
+                };
+                eased.off_hand.arm = Some((clip, shown, ms));
             }
         }
         // Each arm its own gun; the left hand under a lone right one. JA
@@ -2018,7 +2270,7 @@ impl<'a> Retargeter<'a> {
             }
         }
         // A woman's elbows nearer her body, the wrists where they were.
-        for turn in self.tucked(&posing.globals) {
+        for turn in self.tucked(&posing.globals, (&mut eased.tuck, ms)) {
             posing.turn(turn);
         }
         update(&mut posing);
@@ -2207,6 +2459,9 @@ pub struct Reach {
     pub along: Vec3,
     pub share: f32,
     pub most: f32,
+    /// How far from that place the hilt may stay at the most (metres),
+    /// whatever `share` says. Infinite where only `share` counts.
+    pub leash: f32,
     /// How much the hand turns the blade onto `direction` (0 to 1): at 0 the
     /// blade keeps the drawn pose's own turn, at 1 it points the sim's way.
     pub turn: f32,
@@ -2378,7 +2633,7 @@ impl GaitHand {
         let carried = weapon_frame.point(reach.origin);
         let wrist = hand_frame.position;
         let wanted = reach.muzzle - carried;
-        let wrist = wrist + (wanted - wrist).clamp_length_max(reach.most) * reach.share;
+        let wrist = wrist + reach.step(wanted - wrist);
         let (muzzle, way) = (wrist + carried, (aim * along).normalize_or(along));
         // The view's frame: ahead, left and up.
         let [forward, right, up] = view.axes;
@@ -2396,6 +2651,21 @@ impl GaitHand {
             most: f32::MAX,
             ..*reach
         }
+    }
+}
+
+impl Reach {
+    /// The way the wrist goes to put the blade in its place, of the whole
+    /// way `way`: `share` of it, or more where the hilt would stay farther
+    /// from its place than `leash`.
+    fn step(&self, way: Vec3) -> Vec3 {
+        let far = way.length();
+        let least = if far > self.leash {
+            1.0 - self.leash / far
+        } else {
+            0.0
+        };
+        way.clamp_length_max(self.most) * self.share.max(least)
     }
 }
 
@@ -3606,6 +3876,12 @@ const ALONG_HILT: (f32, f32) = (0.0, 0.4);
 const DEPART: (f32, f32) = (0.12, 0.35);
 /// Seconds the left hand takes to take a hilt or let it go.
 const OFF_HAND_S: f32 = 0.15;
+/// The fastest that taking a hilt turns the left arm of a body with fingers
+/// where its clip is slower (radians each second).
+const ARM_FOLLOWS: f32 = 11.0;
+/// How much faster it may go for each second that the hand has held a hilt
+/// wholly (radians each second), so that it follows every swing.
+const ARM_FIRMER: f32 = 150.0;
 /// How far JA's tag bone turns the blade from where JA's hand would carry
 /// it before the hilt starts to turn in the KOTOR fist, and by how far the
 /// hilt has turned round wholly (`Grip::fist`). Both are cosines of the
@@ -3774,6 +4050,17 @@ fn staff_hold(
     fit.is_finite().then_some((fit, wanted))
 }
 
+/// Where the hand is that has its weapon node where the hand at `wanted` has
+/// it, and that is turned as in the pose.
+fn as_turned(globals: &[Frame], (hand, weapon): (usize, usize), wanted: Frame) -> Frame {
+    let now = globals[hand];
+    let palm = now.inverse().then(globals[weapon]).position;
+    Frame {
+        rotation: now.rotation,
+        position: wanted.point(palm) - now.rotation * palm,
+    }
+}
+
 /// The left arm's turns (globals) taking the hand `share` of the way from
 /// the pose to `wanted` (its frame): the hand turned, the arm bent to carry
 /// the wrist.
@@ -3792,44 +4079,47 @@ fn hold_turns(
 }
 
 /// What a body's poses ease over time (`Retargeter::pose`): its left hand
-/// on a lone hilt and a woman's hips.
+/// on a lone hilt and a woman's hips and elbows.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Eased {
     off_hand: OffHand,
-    hips: Hips,
+    hips: Followed,
+    /// The turns that tuck a woman's right and left elbow in (radians).
+    tuck: [Followed; 2],
     /// Each gripping hand's blade before the eyes through a change of gait
     /// (`GaitHand`), by the grip's place.
     gait: [GaitHand; 2],
 }
 
-/// A woman's hips' cock over time (`Retargeter::cocked`): the cock (radians)
-/// and how fast it changes, as of when (ms). It follows what each pose
-/// wants as a spring without bounce does (`HIP_FOLLOWS`), so it starts and
+/// A turn over time, such as a woman's hips' cock (`Retargeter::cocked`):
+/// the turn (radians) and how fast it changes, as of when (ms). It follows
+/// what each pose wants as a spring without bounce does, so it starts and
 /// stops gently however suddenly the weight changes feet.
 #[derive(Debug, Clone, Copy, Default)]
-struct Hips {
-    cock: f32,
+struct Followed {
+    turn: f32,
     speed: f32,
     ms: Option<f32>,
 }
 
-impl Hips {
-    /// Followed toward `wanted` at `ms`: the cock now. The first pose, and
-    /// one after a gap or back in time, takes `wanted` whole.
-    fn follow(&mut self, wanted: f32, ms: f32) -> f32 {
+impl Followed {
+    /// Followed toward `wanted` at `ms`, `rate` (1/seconds) fast: the turn
+    /// now. The first pose, and one after a gap or back in time, takes
+    /// `wanted` whole.
+    fn follow(&mut self, wanted: f32, ms: f32, rate: f32) -> f32 {
         let seconds = self.ms.map(|was| (ms - was) / 1000.0);
         self.ms = Some(ms);
         match seconds {
             Some(seconds) if (0.0..=HIP_GAP_S).contains(&seconds) => {
-                let off = self.cock - wanted;
-                let pull = (self.speed + HIP_FOLLOWS * off) * seconds;
-                let fade = (-HIP_FOLLOWS * seconds).exp();
-                self.cock = wanted + (off + pull) * fade;
-                self.speed = (self.speed - HIP_FOLLOWS * pull) * fade;
+                let off = self.turn - wanted;
+                let pull = (self.speed + rate * off) * seconds;
+                let fade = (-rate * seconds).exp();
+                self.turn = wanted + (off + pull) * fade;
+                self.speed = (self.speed - rate * pull) * fade;
             }
-            _ => (self.cock, self.speed) = (wanted, 0.0),
+            _ => (self.turn, self.speed) = (wanted, 0.0),
         }
-        self.cock
+        self.turn
     }
 }
 
@@ -3841,6 +4131,11 @@ impl Hips {
 pub struct OffHand {
     share: f32,
     ms: Option<f32>,
+    /// The upper arm and the forearm, each under the joint above it: as the
+    /// clip had them and as they were shown, and when (ms).
+    arm: Option<([Quat; 2], [Quat; 2], f32)>,
+    /// How long it has held a hilt wholly (seconds).
+    firm: f32,
 }
 
 impl OffHand {
@@ -3885,7 +4180,7 @@ fn reach_turns(globals: &[Frame], grip: &Grip, reach: &Reach) -> Vec<(usize, Qua
     .then(weapon_local);
     let wanted = reach.muzzle - weapon_frame.point(reach.origin);
     let wrist = hand_frame.position;
-    let wanted = wrist + (wanted - wrist).clamp_length_max(reach.most) * reach.share;
+    let wanted = wrist + reach.step(wanted - wrist);
     // One solver, whatever the place: the arm keeps its own plane as the
     // wrist moves (`bend`), so the elbow never jumps between answers.
     let Some(arm) = bend(globals, [upper, fore], wrist, wanted) else {
@@ -4186,6 +4481,14 @@ impl Grip {
             let onto = Quat::from_rotation_arc(carried * Vec3::NEG_Z, blade);
             (Quat::IDENTITY.slerp(onto, round) * carried.slerp(held, 1.0 - round)).normalize()
         })
+    }
+
+    /// The weapon node's turn that the hand gives a hilt on a body whose
+    /// fingers follow it. JA's tag bone turns the hilt in JA's hand in most
+    /// swings, and the hand stays as the arm has it. Here the hand does the
+    /// same, and the weapon node takes the tag bone's turn.
+    fn in_hand(&self, finals: &[Frame]) -> Option<Quat> {
+        Some(self.pointed(finals[self.ja_hand?]))
     }
 
     /// How far JA's tag bone has carried the hilt from its hand (KOTOR

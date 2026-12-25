@@ -219,6 +219,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "anim_retarget"
+version = "0.0.0"
+dependencies = [
+ "asset_ja",
+ "asset_odyssey",
+ "body_motion",
+ "fmt_odyssey",
+ "glam 0.33.11",
+ "meshopt",
+ "serde_json",
+]
+
+[[package]]
 name = "annotate-snippets"
 version = "0.12.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2140,6 +2153,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "body_fit"
+version = "0.0.0"
+dependencies = [
+ "asset_odyssey",
+ "glam 0.33.11",
+]
+
+[[package]]
+name = "body_motion"
+version = "0.0.0"
+dependencies = [
+ "asset_ja",
+ "asset_odyssey",
+ "body_fit",
+ "glam 0.33.11",
+]
+
+[[package]]
 name = "bumpalo"
 version = "3.20.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3743,6 +3774,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "af9673d8203fcb076b19dfd17e38b3d4ae9f44959416ea532ce72415a6020365"
 
 [[package]]
+name = "face_act"
+version = "0.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "fastrand"
 version = "2.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4012,12 +4051,14 @@ dependencies = [
  "bevy_post_process",
  "bevy_render",
  "blake3",
+ "body_fit",
  "character_gen",
  "collision",
  "collision_odyssey",
  "commands",
  "console",
  "dlss_wgpu",
+ "face_act",
  "fmt_ja",
  "fmt_odyssey",
  "glam 0.33.11",
@@ -5148,11 +5189,15 @@ dependencies = [
 name = "launcher"
 version = "0.0.0"
 dependencies = [
+ "anim_retarget",
  "bevy",
+ "body_fit",
+ "body_motion",
  "embed-resource",
  "game_effects",
  "game_grass",
  "kjk",
+ "motion_audit",
 ]
 
 [[package]]
@@ -5540,6 +5585,24 @@ dependencies = [
 [[package]]
 name = "mod_abi"
 version = "0.0.0"
+
+[[package]]
+name = "motion_audit"
+version = "0.0.0"
+dependencies = [
+ "anim_retarget",
+ "asset_ja",
+ "asset_odyssey",
+ "body_motion",
+ "fmt_ja",
+ "fmt_odyssey",
+ "glam 0.33.11",
+ "image",
+ "map_build",
+ "serde",
+ "serde_json",
+ "vfs",
+]
 
 [[package]]
 name = "movie"
@@ -7968,6 +8031,8 @@ checksum = "7da8b5736845d9f2fcb837ea5d9e2628564b3b043a70948a3f0b778838c5fb4f"
 name = "studio"
 version = "0.0.0"
 dependencies = [
+ "body_fit",
+ "body_motion",
  "game_effects",
  "game_grass",
  "kjk_studio",

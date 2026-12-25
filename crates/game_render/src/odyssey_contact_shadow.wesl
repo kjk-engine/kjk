@@ -118,7 +118,10 @@ fn screen_contact_shadow(
         }
     }
 }
-    return 1.0 - occluded * 0.36 * dist_fade;
+    // The shadow fades out where the light only grazes the surface. Without the
+    // fade, a line shows across a neck where the surface turns from the light.
+    let graze_fade = select(1.0, smoothstep(0.05, 0.45, dot(surf_normal, light_dir)), portrait_cs);
+    return 1.0 - occluded * 0.36 * dist_fade * graze_fade;
 } @else {
     return 1.0;
 }

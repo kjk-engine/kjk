@@ -1,0 +1,400 @@
+//! A hand on the weapon that hangs from it, from pose to pose.
+//!
+//! The weapon stays where the clip has it, so a blade is where it hits and a
+//! gun points where it shoots. An idle pistol that a clip spins farther than a
+//! wrist can follow stays in the shooting hand (`pistol` in `Hold::settle`).
+//! The hand comes to the weapon: the wrist turns towards
+//! the way that the hand holds the weapon (`Grasp`) and moves until the palm
+//! touches it. A clip may turn the weapon further in the hand than a wrist
+//! goes. Then the fingers follow the weapon round.
+
+use glam::{Affine3A, Quat, Vec3};
+
+use crate::arms::move_wrist;
+use crate::figure::Side;
+use crate::finger::Angles;
+use crate::grip::{Fist, Grasp, Kind, away, close, touch};
+use crate::near::Field;
+use crate::physique::{Arm, Physique};
+use crate::pose::{Joint, Pose, eased, smooth};
+
+/// How fast a hand closes on a weapon that it is given, and how fast it lets
+/// go (seconds).
+const TAKE_S: f32 = 0.07;
+/// The most that the wrist turns towards the weapon (radians): in KOTOR's
+/// clips, which turn the hand with the weapon, and in Jedi Academy's, which
+/// turn the hilt alone.
+const TAKE: [f32; 2] = [0.42, 1.1];
+/// A weapon turned this far in the hand is twirled in KOTOR's clips, and the
+/// wrist takes no part (radians).
+const TWIRL: (f32, f32) = (1.1, 1.5);
+/// A hilt that is turned further than a right angle is held by its other end.
+/// It must pass the right angle by this much before the hand changes (the
+/// cosine).
+const CHANGE: f32 = 0.26;
+/// How fast the wrist turns towards the weapon (radians each second).
+const WRIST_SPEED: f32 = 9.0;
+/// How far a blade that hits may be from where it does, so that the arm moves
+/// softly: its hilt (metres) and its way (radians, 5 cm at the tip).
+const TETHER: (f32, f32) = (0.015, 0.02);
+/// How deep a finger may stay in the weapon before the palm gives way, and
+/// how far it gives way at most (metres).
+pub(crate) const DEEP: f32 = 0.002;
+pub(crate) const GIVE: f32 = 0.007;
+/// The same for a hand that is fitted to its weapon. It leaves room for the
+/// small turns that a clip gives the weapon in the hand.
+pub(crate) const FITS: f32 = 0.0014;
+/// How far a wrist bends, and how far a forearm twists with the hand
+/// (radians).
+const WRIST: f32 = 1.1;
+const WRUNG: f32 = 1.9;
+/// A weapon that is this far from its place in the hand flies, and the hand
+/// lets it go (metres).
+const FLIES: (f32, f32) = (0.06, 0.14);
+/// A weapon that is turned less than this in the hand needs no other place
+/// for the fingers (radians).
+const SAME: f32 = 0.012;
+/// How fast the fingers move (radians each second), and how fast the hand
+/// goes to another place on the weapon (seconds).
+const SPEED: f32 = 20.0;
+const EASE_S: f32 = 0.05;
+
+/// How much of `turned` the hand of `side` can turn under itself before its
+/// wrist or its forearm goes further than they do (0 to 1). One that is there
+/// already turns no further.
+pub(crate) fn in_wrist(physique: &Physique, side: Side, pose: &Pose, turned: Quat) -> f32 {
+    let arm = &physique.arms[side.index()];
+    let hand = pose.global[arm.hand];
+    let fore = (hand.at - pose.at(arm.fore)).normalize_or(Vec3::Z);
+    let strain = |share: f32| {
+        let turned = Quat::IDENTITY.slerp(turned, share);
+        let bent = (hand.turn * turned * arm.ahead).angle_between(fore) / WRIST;
+        let wrung = physique
+            .drive
+            .as_ref()
+            .map_or(0.0, |d| d.wrung(side.index(), pose, turned) / WRUNG);
+        bent.max(wrung)
+    };
+    let most = strain(0.0).max(1.0);
+    if strain(1.0) <= most {
+        return 1.0;
+    }
+    let (mut can, mut cannot) = (0.0, 1.0);
+    for _ in 0..7 {
+        let share = 0.5 * (can + cannot);
+        if strain(share) <= most {
+            can = share
+        } else {
+            cannot = share
+        }
+    }
+    can
+}
+
+/// What a hand holds: the weapon's shape, and the hand closed round it.
+#[derive(Debug, Clone, Copy)]
+pub struct Holding<'a> {
+    pub weapon: &'a Field,
+    pub grasp: &'a Grasp,
+}
+
+/// What the hand did in the last pose, for a hand that lets go.
+#[derive(Debug, Clone)]
+struct Last {
+    fingers: Vec<[Quat; 2]>,
+    /// How far the wrist turned, under the hand, and how far it moved.
+    turned: Quat,
+    moved: Vec3,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Hold {
+    /// How much the hand holds the weapon (0 to 1).
+    share: f32,
+    last: Option<Last>,
+    /// How far the weapon is out of the palm and where the fingers are,
+    /// while the weapon is turned in the hand.
+    turned: Option<(f32, Vec<Angles>)>,
+    /// How much farther out it is so that no finger is in it.
+    give: f32,
+    /// Where the weapon was when the fingers came to rest on it.
+    rest: Option<Joint>,
+    /// How far the wrist turns towards the weapon.
+    taken: Option<Quat>,
+    /// The hilt lies in the hand with its other end by the thumb.
+    other_end: Option<bool>,
+    /// Where the clip has the weapon.
+    there: Option<Joint>,
+}
+
+impl Hold {
+    /// A hand that has held its weapon for a while.
+    pub fn held() -> Hold {
+        Hold {
+            share: 1.0,
+            ..Hold::default()
+        }
+    }
+
+    /// Brings the weapon back to where it hits, as far as the steps after
+    /// `settle` have moved it farther than `TETHER`. `hits` (0 to 1) is how
+    /// much that place counts. Returns whether the arm has moved.
+    pub fn tether(&self, arm: &Arm, pose: &mut Pose, hits: f32) -> bool {
+        let Some(there) = self.there.filter(|_| hits > 0.0) else {
+            return false;
+        };
+        let way = |turn: Quat| (turn * Vec3::Z).normalize_or(Vec3::Z);
+        let arc = Quat::from_rotation_arc(way(pose.global[arm.weapon].turn), way(there.turn));
+        let angle = arc.angle_between(Quat::IDENTITY);
+        let over = (angle - TETHER.1).max(0.0) * hits;
+        if over > 0.0 {
+            let back = Quat::IDENTITY.slerp(arc, over / angle);
+            pose.turn(arm.hand, (back * pose.global[arm.hand].turn).normalize());
+            pose.update();
+        }
+        let off = there.at - pose.at(arm.weapon);
+        let far = (off.length() - TETHER.0).max(0.0) * hits;
+        if far > 0.0 {
+            let wrist = pose.at(arm.hand) + off.normalize_or_zero() * far;
+            move_wrist(arm, pose, wrist, None);
+        }
+        over > 0.0 || far > 0.0
+    }
+
+    /// Lays the hand round its weapon. A clip may show the hand open. It
+    /// still holds the weapon, which would hang in the air.
+    /// `own` is how much the pose was made for this body's own arms. The
+    /// weapon goes back to the place `back`, by a share (0 to 1), before the
+    /// hand comes to it. `pistol` says
+    /// that the weapon is a single pistol, which has no other end to take.
+    pub fn settle(
+        &mut self,
+        physique: &Physique,
+        pose: &mut Pose,
+        (holding, own, back): (Holding, f32, Option<(Joint, f32)>),
+        (step, pistol): (f32, bool),
+    ) {
+        let Holding { weapon, grasp } = holding;
+        let arm = &physique.arms[grasp.side.index()];
+        self.share += (1.0 - self.share) * eased(step, TAKE_S);
+        if self.share > 0.98 {
+            self.share = 1.0;
+        }
+        // A hilt that has been thrown up leaves the hand open.
+        let flies = pose.local[arm.weapon]
+            .at
+            .distance(physique.skeleton.rest[arm.weapon].at);
+        self.share = self.share.min(smooth(FLIES.1, FLIES.0, flies));
+        let share = self.share;
+        let mut held = pose.global[arm.weapon];
+        if let Some((place, share)) = back.filter(|(_, share)| *share > 0.0) {
+            let turn = held.turn.slerp(place.turn, share).normalize();
+            let turned = turn * held.turn.inverse() * pose.global[arm.hand].turn;
+            pose.turn(arm.hand, turned.normalize());
+            pose.update();
+            held = Joint {
+                at: held.at.lerp(place.at, share),
+                turn,
+            };
+        }
+        let hand = pose.global[arm.hand];
+        self.there = Some(held);
+        let now = pose.local[arm.weapon].turn;
+        // From how the hand holds the weapon to how the clip has it.
+        let most = TAKE[0] + (TAKE[1] - TAKE[0]) * own;
+        let wanted = |other_end: bool| {
+            let away = away(grasp.hang.turn, now, grasp.gun, other_end);
+            let angle = away.angle_between(Quat::IDENTITY);
+            let twirled = own + (1.0 - own) * smooth(TWIRL.1, TWIRL.0, angle);
+            let take = if pistol {
+                angle.min(most)
+            } else {
+                most * (angle / most).tanh()
+            } * twirled;
+            let part = |take: f32| {
+                Quat::IDENTITY
+                    .slerp(away, take / angle.max(1e-4))
+                    .normalize()
+            };
+            let take = take * in_wrist(physique, grasp.side, pose, part(take));
+            (part(take), angle - take)
+        };
+        let along = (grasp.hang.turn * Vec3::Z).dot(now * Vec3::Z);
+        let other_end = match self.other_end {
+            _ if grasp.gun => false,
+            Some(true) => along < CHANGE,
+            Some(false) => along < -CHANGE,
+            // The way that the wrist can follow better.
+            None if along.abs() < 2.0 * CHANGE => wanted(true).1 < wanted(false).1,
+            None => along < 0.0,
+        };
+        self.other_end = Some(other_end);
+        let (wanted, _) = wanted(other_end);
+        let taken = match self.taken {
+            Some(was) => {
+                let part = WRIST_SPEED * step / was.angle_between(wanted).max(1e-4);
+                was.slerp(wanted, part.min(1.0)).normalize()
+            }
+            None => wanted,
+        };
+        self.taken = Some(taken);
+        let taken = Quat::IDENTITY.slerp(taken, share);
+        let turn = (taken.inverse() * now).normalize();
+        let turn = if pistol {
+            turn.slerp(grasp.hang.turn, share).normalize()
+        } else {
+            turn
+        };
+
+        // The hand round the weapon as it is turned now.
+        let off = if other_end {
+            std::f32::consts::PI
+        } else {
+            away(grasp.hang.turn, turn, grasp.gun, false).angle_between(Quat::IDENTITY)
+        };
+        let (shift, angles) = self.fingers(physique, (weapon, grasp), (turn, off), step);
+        let hang = Joint {
+            at: pose.local[arm.weapon]
+                .at
+                .lerp(grasp.hang.at + arm.palm_middle.1 * shift, share),
+            turn,
+        };
+        let goal = if pistol {
+            held.at - hand.turn * taken * hang.at
+        } else {
+            held.then(hang.inverse()).at
+        };
+        pose.turn(arm.hand, hand.turn * taken);
+        pose.update();
+        move_wrist(arm, pose, goal, None);
+        pose.local[arm.weapon] = hang;
+        let fingers = physique.finger_turns(arm, &angles);
+        close(arm, pose, &fingers, share);
+        pose.update();
+        self.last = Some(Last {
+            fingers,
+            turned: taken,
+            moved: pose.at(arm.hand) - hand.at,
+        });
+    }
+
+    /// Lets go of a weapon that is no longer there.
+    pub fn let_go(&mut self, arm: &Arm, pose: &mut Pose, step: f32) {
+        self.share -= self.share * eased(step, TAKE_S);
+        let share = self.share;
+        let Some(last) = self.last.as_ref().filter(|_| share > 0.02) else {
+            *self = Hold::default();
+            return;
+        };
+        let hand = pose.global[arm.hand];
+        pose.turn(
+            arm.hand,
+            hand.turn * Quat::IDENTITY.slerp(last.turned, share),
+        );
+        pose.update();
+        move_wrist(arm, pose, hand.at + last.moved * share, None);
+        close(arm, pose, &last.fingers, share);
+        pose.update();
+    }
+
+    /// How far the weapon moves out of the palm against the grasp, and the
+    /// fingers round it. `turn` is the weapon's turn under the hand, which is
+    /// `off` away from the grasp's (radians).
+    fn fingers(
+        &mut self,
+        physique: &Physique,
+        (weapon, grasp): (&Field, &Grasp),
+        (turn, off): (Quat, f32),
+        step: f32,
+    ) -> (f32, Vec<Angles>) {
+        let arm = &physique.arms[grasp.side.index()];
+        let ease = eased(step, EASE_S);
+        let same = off.abs() < SAME;
+        if same && self.turned.is_none() {
+            return (0.0, grasp.angles.clone());
+        }
+        let begun = self.turned.is_some();
+        let (shift, angles) = self
+            .turned
+            .get_or_insert_with(|| (0.0, grasp.angles.clone()));
+        let hang = Joint {
+            at: grasp.hang.at,
+            turn,
+        };
+        let mut back = false;
+        if same {
+            // Back to the grasp.
+            self.give -= self.give * ease;
+            *shift -= *shift * ease;
+            let mut far = shift.abs();
+            for (now, to) in angles.iter_mut().zip(&grasp.angles) {
+                for (now, to) in now.iter_mut().zip(to) {
+                    *now += (to - *now) * ease;
+                    far = far.max((to - *now).abs());
+                }
+            }
+            back = far < 0.02;
+        } else {
+            let wanted = touch(arm, weapon, hang, *shift) + grasp.swell + self.give;
+            // The weapon pushes the palm as fast as it comes.
+            *shift = if begun && wanted < *shift {
+                *shift + (wanted - *shift) * ease
+            } else {
+                wanted
+            };
+        }
+        let hand = physique.skeleton.rest_global[arm.hand];
+        let mut nodes: Vec<Affine3A> = physique
+            .skeleton
+            .rest_global
+            .iter()
+            .map(|j| j.affine())
+            .collect();
+        let fist = |shift: f32| Fist {
+            physique,
+            arm,
+            hand,
+            back: hand
+                .then(Joint {
+                    at: hang.at + arm.palm_middle.1 * shift,
+                    turn,
+                })
+                .inverse(),
+            weapon,
+            guard: grasp.guard.as_ref(),
+            kind: if grasp.gun { Kind::Gun } else { Kind::Hilt },
+        };
+        // A hand that starts here has had the time to close.
+        let (times, most) = if begun {
+            (1, SPEED * step.max(1e-3))
+        } else {
+            (4, 1.0)
+        };
+        let mut moved = same;
+        for _ in 0..if same { 0 } else { times } {
+            moved |= fist(*shift).track(&mut nodes, angles, most, &mut self.rest);
+        }
+        if same || !begun {
+            self.rest = None;
+        }
+        // The palm gives way where the fingers cannot.
+        for _ in 0..if moved { 2 } else { 0 } {
+            let more = fist(*shift).deepest(&mut nodes, angles) - DEEP;
+            let more = if more > 0.0 { more } else { 0.1 * ease * more };
+            let was = self.give;
+            self.give = (was + more).clamp(0.0, GIVE);
+            *shift += self.give - was;
+            if self.give - was < 5e-4 {
+                break;
+            }
+            self.rest = None;
+            fist(*shift).follow(&mut nodes, angles, most);
+        }
+        let found = (*shift, angles.clone());
+        if back {
+            self.turned = None;
+            self.give = 0.0;
+        }
+        found
+    }
+}

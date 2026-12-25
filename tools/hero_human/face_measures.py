@@ -187,6 +187,59 @@ def measures(p: np.ndarray) -> dict:
     return m
 
 
+class Lips:
+    """Finds the edges of the lips as a viewer in front of the face sees them.
+
+    The landmarks of the inner lips lie on the red of the lips. A shut mouth measures 6 mm open between them.
+    """
+
+    def __init__(self) -> None:
+        g = c.gnm()
+        t = g.template * 1000
+        f = g.quads[:, [0, 1, 2, 0, 2, 3]].reshape(-1, 3)
+        middle = t[f].mean(1)
+        mouth = t[g.group("teeth")].mean(0)
+        f = f[(np.abs(middle[:, 0]) < 45) & (np.abs(middle[:, 1] - mouth[1]) < 32) & (middle[:, 2] > 95)]
+        inner = g.group("teeth") | g.group("gums") | g.group("tongue")
+        self.ids, f = np.unique(f, return_inverse=True)
+        self.f, self.inner = f.reshape(-1, 3), inner[self.ids]
+
+    def seen(self, v: np.ndarray, x: np.ndarray, low: float, high: float, step: float = 0.1):
+        """The lower and the upper edge of the opening in the columns `x`, in mm. A shut column gives two equal numbers."""
+        p, y, out = v[self.ids], np.arange(low, high, step), []
+        t = p[self.f]
+        teeth = self.inner[self.f].all(1)
+        for column in x:
+            # The plane of the column cuts each triangle in a short line.
+            side = t[..., 0] - column - 1e-6
+            cut = (side.min(1) < 0) & (side.max(1) > 0)
+            q, d = t[cut], side[cut]
+            # The corner that lies alone on its side of the plane.
+            alone = np.where((d > 0).sum(1) == 1, d.argmax(1), d.argmin(1))
+            n = np.arange(len(q))
+            ends = []
+            for k in (1, 2):
+                other = (alone + k) % 3
+                w = d[n, alone] / (d[n, alone] - d[n, other])
+                ends.append(q[n, alone] + (q[n, other] - q[n, alone]) * w[:, None])
+            m, r = ends
+            w = (y - m[:, 1:2]) / np.where(np.abs(r[:, 1:2] - m[:, 1:2]) < 1e-9, 1e-9, r[:, 1:2] - m[:, 1:2])
+            z = np.where((w >= 0) & (w <= 1), m[:, 2:3] + w * (r[:, 2:3] - m[:, 2:3]), -np.inf)
+            first = z.argmax(0)
+            d = z.max(0)
+            a = teeth[cut][first] & np.isfinite(d)
+            # The mouth's lining is a hole when it lies far behind the lips around it.
+            hole = a | (d < np.maximum.accumulate(d) - 4) & (d < np.maximum.accumulate(d[::-1])[::-1] - 4)
+            k = np.nonzero(hole)[0]
+            out.append((y[k[0]], y[k[-1]] + step) if len(k) else (np.nan, np.nan))
+        return np.array(out)
+
+
+@lru_cache(maxsize=1)
+def lips() -> Lips:
+    return Lips()
+
+
 if __name__ == "__main__":
     g = c.gnm()
     names, idx, wgt = places()

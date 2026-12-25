@@ -98,6 +98,7 @@ use crate::hilt_stow::swing::{self, Swing};
 use crate::hilt_stow::{HiltStowShape, HipMount};
 use crate::scene::LiveBlades;
 use crate::stow_fit::{ClothesMount, Follow, Rests, StandOff};
+use crate::settled::{InHand, InHands, Shape};
 use crate::viewer::{self, BladeSpec, Placed, SaberColor};
 use crate::viewer_ja::{self, Files};
 
@@ -132,6 +133,8 @@ pub struct Held {
     /// The outermost points of the model, for laying it against the clothes
     /// of a dressed body (`stow_fit`).
     pub outline: Arc<[Vec3]>,
+    /// Its triangles, for the hands that close round it (`settled`).
+    pub shape: Arc<Shape>,
 }
 
 /// Where a blade leaves its hilt and which way it runs, in the hilt's space
@@ -161,6 +164,8 @@ pub struct Armed {
     pub stow: Option<HiltStowShape>,
     /// The outermost points of the model (`Held::outline`).
     pub outline: Arc<[Vec3]>,
+    /// Its triangles (`Held::shape`). `None` where no hand closes round it.
+    pub shape: Option<Arc<Shape>>,
 }
 
 impl Held {
@@ -189,6 +194,7 @@ impl Held {
             lay: self.lay,
             stow: self.stow,
             outline: Arc::clone(&self.outline),
+            shape: Some(self.shape.clone()),
         }
     }
 }
@@ -441,7 +447,7 @@ fn seat(
 }
 
 impl GunShape {
-    pub(crate) fn of(model: &ModelIr) -> Option<GunShape> {
+    pub fn of(model: &ModelIr) -> Option<GunShape> {
         let hooked = ["bullethook", "muzzlehook"].iter().find_map(|hook| {
             let node = model.node(hook)?;
             Some(crate::scene::to_mat4(&node.world).w_axis.truncate())
@@ -1722,6 +1728,7 @@ pub fn arm(
             lay: [Transform::IDENTITY; 2],
             stow: None,
             outline: Arc::default(),
+            shape: Arc::default(),
         };
         if let Some((hilt, specs)) = kotor_blades(placed.ir.clone()) {
             let (specs, sides): (Vec<BladeSpec>, Vec<BladeSpec>) =
@@ -1757,6 +1764,7 @@ pub fn arm(
                 }
                 held.lay = back_lay(&placed.ir, held.gun.as_ref());
                 held.outline = outline(&placed.ir);
+                held.shape = Shape::of(&placed.ir);
                 return Some(held);
             }
             // A JA hilt the settings name in its place (`Sabers::hilts`),
@@ -1851,6 +1859,7 @@ pub fn arm(
         }
         held.lay = back_lay(&placed.ir, held.gun.as_ref());
         held.outline = outline(&placed.ir);
+        held.shape = Shape::of(&placed.ir);
         Some(held)
     })
 }
@@ -2395,6 +2404,10 @@ struct Wield {
     /// It was just put on the belt from the hand: its swing starts by
     /// settling against the leg.
     settle: bool,
+    /// Its triangles (`Armed::shape`).
+    shape: Option<Arc<Shape>>,
+    /// A hand had it as last drawn, at its own size.
+    grasped: bool,
 }
 
 /// Where a weapon model hangs: the hand that holds it in a fight, where it
@@ -2793,6 +2806,8 @@ impl Wielded {
                 stand_off,
                 swing: None,
                 settle: false,
+                shape: armed.shape,
+                grasped: false,
             })
         });
         Wielded {
@@ -2875,6 +2890,7 @@ impl Wielded {
                 lay: wield.lay,
                 stow: wield.stow,
                 outline: wield.outline,
+                shape: wield.shape,
             })
         });
         let [right_kept, left_kept] = self.unhung;
@@ -3001,6 +3017,29 @@ impl Wielded {
             .collect()
     }
 
+    /// What the left hand and the right hand hold, as last drawn.
+    pub fn in_hands(&self) -> InHands {
+        let mut hands = InHands::default();
+        for (slot, wield) in self.slots.iter().enumerate() {
+            let Some(wield) = wield.as_ref().filter(|wield| wield.grasped) else {
+                continue;
+            };
+            let two = self.hold.dual || self.hold.pair || self.hold.hybrid;
+            let resting = wield.hung == Hung::Rest;
+            let local = match wield.rest {
+                Some((_, place)) if resting => place,
+                _ => wield.local,
+            };
+            hands[usize::from(!(resting || two && slot == 1))] =
+                wield.shape.clone().map(|shape| InHand {
+                    shape,
+                    local,
+                    gun: matches!(self.kit.hands[slot], sim::combat::saber::Held::Blaster(_)),
+                });
+        }
+        hands
+    }
+
     /// Shows the weapons out, lights their blades and flies a saber away
     /// from the hand, at `at`.
     pub fn draw(&mut self, at: &Moment, transforms: &mut Query<&mut Transform>, props: &mut Props) {
@@ -3069,6 +3108,7 @@ impl Wielded {
                 }
                 _ => 1.0,
             };
+            wield.grasped = shown && scale == 1.0;
             let thrown = saber.thrown.filter(|_| slot == right);
             let flying = thrown.is_some_and(|thrown| thrown.flight.flies());
             let place = thrown.zip(at.thrown_at);
@@ -3084,6 +3124,7 @@ impl Wielded {
                         hang(props.commands, wield.root, root, None);
                     }
                     wield.away = true;
+                    wield.grasped = false;
                     wield.hung = hung;
                     let turn = away_turn(&thrown, at.origin, at.ms);
                     if let Ok(mut transform) = transforms.get_mut(wield.root) {
@@ -4439,6 +4480,7 @@ fn thrown_saber_returning_to_belt_stays_on_pelvis() -> Result<String, String> {
         lay: [Transform::IDENTITY; 2],
         stow: None,
         outline: Arc::default(),
+        shape: None,
     };
     let mut state = DrawState::new(&mut world);
     let mut wielded = {

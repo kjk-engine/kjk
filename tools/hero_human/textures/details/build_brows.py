@@ -18,6 +18,7 @@ Run:
 from __future__ import annotations
 
 import math
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -68,6 +69,7 @@ class BrowStyle:
     root_darken: float
     tidy: float          # 0 = wild/bushy, 1 = very groomed
     male_straight: bool = False
+    head_soft: float = 0.08  # the share of the brow's length over which its inner end fades in
 
 
 STYLES: list[BrowStyle] = [
@@ -127,6 +129,14 @@ STYLES: list[BrowStyle] = [
         head_y_mm=11.8, body_half_h_mm=3.7, head_half_h_mm=3.9, tail_half_h_mm=0.95,
         len_min_mm=5.0, len_max_mm=9.0, thick_min_mm=0.050, thick_max_mm=0.066,
         bright_lo=0.42, bright_hi=0.75, root_darken=0.76, tidy=0.62,
+    ),
+    BrowStyle(
+        # For Bastila: slim, with an inner end that fades out softly and an arch far out
+        name="brow_soft", seed=909, n_hairs=350, n_vellus=60,
+        u_start=0.10, u_end=0.92, arch_u=0.68, arch_lift_mm=3.6, tail_drop_mm=1.6,
+        head_y_mm=11.5, body_half_h_mm=3.0, head_half_h_mm=2.9, tail_half_h_mm=0.55,
+        len_min_mm=4.8, len_max_mm=8.8, thick_min_mm=0.052, thick_max_mm=0.072,
+        bright_lo=0.36, bright_hi=0.62, root_darken=0.74, tidy=0.84, head_soft=0.34,
     ),
 ]
 
@@ -324,8 +334,8 @@ def generate_brow_strands(st: BrowStyle) -> list[dict]:
         h_prof = (np.maximum(0.0, np.sin(math.pi * np.power(s_vals, 0.72))) ** 0.78).astype(np.float32)
 
         opac = float(rng.uniform(0.48, 0.72) if is_vellus else rng.uniform(0.70, 0.98))
-        if t < 0.08:
-            opac *= 0.76 + 0.24 * (t / 0.08)
+        if t < st.head_soft:
+            opac *= 0.76 + 0.24 * (t / st.head_soft) if st.head_soft <= 0.08 else 0.22 + 0.78 * (t / st.head_soft) ** 0.8
 
         return {
             "pts_px": pts_px,
@@ -345,12 +355,12 @@ def generate_brow_strands(st: BrowStyle) -> list[dict]:
     return strands
 
 
-def build_all_brows() -> None:
+def build_all_brows(names: tuple[str, ...] = ()) -> None:
     ensure_dirs()
     sheet_tiles: list[tuple[str, Image.Image]] = []
     height_tiles: list[tuple[str, Image.Image]] = []
 
-    for st in STYLES:
+    for st in [st for st in STYLES if not names or st.name in names]:
         strands = generate_brow_strands(st)
         rgb, alpha, height = rasterize_strands_4x(W, H, strands, ss=4, rgb_is_gray=True)
         near = ndimage.gaussian_filter(alpha, 16)
@@ -391,4 +401,4 @@ def build_all_brows() -> None:
 
 
 if __name__ == "__main__":
-    build_all_brows()
+    build_all_brows(tuple(sys.argv[1:]))

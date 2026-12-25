@@ -34,7 +34,7 @@ def net(x: xp.ndarray, y: xp.ndarray, wide: float, high: float, rng) -> tuple[xp
 def lips(skin, noise, seed: int, age: float = 0.0) -> dict:
     """For each texel: `tint` is how much of the lips' own colour it has, `stick` how much lipstick, and `full` whether it is lip at all.
 
-    `tone` makes the colour uneven, `crease` marks the creases, `line` the place where the lips meet, and `height` is in millimetres.
+    `tone` makes the colour uneven, `crease` marks the creases, `line` the place where the lips meet, `corner` the moist corners, and `height` is in millimetres.
     Old lips are paler, and their creases are deeper.
     """
     rng = np.random.default_rng(seed + 100)
@@ -44,7 +44,7 @@ def lips(skin, noise, seed: int, age: float = 0.0) -> dict:
     part, along = skin.lips()
     across, up = along.T
     border = p[np.abs(much - 0.76) < 0.12]
-    names = ("tint", "stick", "full", "tone", "crease", "line", "height", "wet")
+    names = ("tint", "stick", "full", "tone", "crease", "line", "height", "wet", "corner")
     out = {n: xp.zeros(len(p), "f4") for n in names}
     d = nearest(border[:: max(1, len(border) // 60_000)], p, 1, 6.0)[0][:, 0]
     m = np.isfinite(d) | (part > 0.5)
@@ -89,6 +89,8 @@ def lips(skin, noise, seed: int, age: float = 0.0) -> dict:
     out["tone"][m] = full * (tone * calm + 0.016 * noise(x, 3.2, 4) + 0.011 * noise(x, 1.2, 5) + 0.008 * noise(x, 0.5, 0))
     out["line"][m] = (0.62 * np.exp(-r / 0.9) + 0.38 * np.exp(-r / 2.6)) * full
     out["wet"][m] = np.exp(-r / 2.2) * full
+    # Where the lips meet in the corners, the skin is moist, red and dark. A smile pulls this place open.
+    out["corner"][m] = np.exp(-((r / 1.7) ** 2)) * c.smoothstep(-3.5, 0.0, inward) * (1 - c.smoothstep(4.0, 12.0, inward))
 
     swell = 0.016 * noise(x, 2.4, 1) + 0.009 * noise(x, 1.1, 2) + 0.004 * noise(x, 0.5, 3)
     roll = np.exp(-(((inside + 0.75) / 0.60) ** 2)) * (0.30 + 0.70 * top) * c.smoothstep(2.0, 10.0, inward) * (1 + 0.35 * noise(x, 3.0, 5))
