@@ -351,7 +351,10 @@ def pictures(c: Canvas, size: int, small: int, own: Dots | None = None) -> dict:
             out["normal"] = n / away.clamp_min(1e-6) * 0.5 + 0.5, own_have
         # Bumps that are lost in the smaller picture make the surface rougher. That keeps the highlights calm.
         lost = (1 - long).clamp(0, 0.4)
-        rm, _ = smaller(c.image(torch.stack([c.rough, c.metal, (c.near * c.shade).clamp(0.02, 1), c.family], 1)), seen, small)
+        # Some light still reaches the bottom of a fold, because the two sides of the cloth throw it at each other. The game multiplies all
+        # light with this number, so a fold without this limit looks like a black hole.
+        least = torch.where(c.family == materials.HARD, 0.02, 0.22)
+        rm, _ = smaller(c.image(torch.stack([c.rough, c.metal, torch.maximum(c.near * c.shade, least).clamp(max=1), c.family], 1)), seen, small)
         rm[..., 3] = families(c, seen, small)
         rm[..., 0] = (rm[..., 0] ** 4 + 0.7 * lost[..., 0]).clamp(0, 1) ** 0.25
         out["rm"] = rm, have

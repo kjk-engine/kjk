@@ -223,7 +223,8 @@ def cloth(c, i, p, deep=0.0020, seed=100, size=1.0, where=None):
     c.tint(i, 0.88 + 0.26 * f)
     if p.get("valleys"):
         # The sun and washing fade the crests of large folds, and dirt darkens the valleys between them.
-        c.tint(i, 1 + p["valleys"] * (c.rise(i) / 0.0028).clamp(-1, 0.4))
+        # A deep fold lies in shadow already, so its dye is only a little darker. Otherwise it would look like a hole.
+        c.tint(i, 1 + p["valleys"] * (c.rise(i) / 0.0028).clamp(-1, 0.4) * (0.3 + 0.7 * ramp(c.near[i], 0.15, 0.75)))
     c.roughen(i, (mid - 0.5) * 0.10 - 0.06 * f)
     c.height[i] += 0.00010 * (grain - 0.5) + 0.00008 * (fine - 0.5)
     fade = ramp(c.noise(i, 0.045, seed + 35, 4, 2.0), 0.62, 0.9) * p.get("wear", 0.5)
