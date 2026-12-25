@@ -545,7 +545,10 @@ def lay_whole(c: Canvas, look: dict) -> None:
         a = cv2.resize(a, (c.size, c.size), interpolation=cv2.INTER_AREA if a.shape[0] > c.size else cv2.INTER_LINEAR)
     a = T(a)[c.index >= 0]
     for n in look.get("unpainted", ["glove"]):
-        a[bare_of_paint(c, n), 3] = 0
+        # A place without paint takes neither the painting nor its change of colour.
+        bare = bare_of_paint(c, n)
+        a[bare, 3] = 0
+        a[bare, 10:13] = 0
     d, sure, more, old, hue, lent = a[:, :3], a[:, 3].clamp(0, 1), a[:, 4:7], a[:, 7:10], a[:, 10:13], a[:, 13:]
     worn = c.base.clone()
     keep = c.rough.clone(), c.metal.clone(), c.height.clone(), c.glow.clone(), c.coat.clone()
