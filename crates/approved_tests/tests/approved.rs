@@ -11028,7 +11028,7 @@ fn program_image(bytes: &[u8]) -> Result<(original_find::Image<'_>, bool), Strin
     }
 }
 
-const PREPASS_READERS: [(&str, &str); 32] = [
+const PREPASS_READERS: [(&str, &str); 35] = [
     (
         "hiz.rs",
         "The depth pyramid that the reflections march through reads the depth, only on views with `SsrEnabled`. `ssr::mark` declares `ssr` (`PrepassNeeds`) with full depth for those views.",
@@ -11156,6 +11156,18 @@ const PREPASS_READERS: [(&str, &str); 32] = [
     (
         "pass.rs",
         "The eyes (`game_eyes`) read full depth to find where people stand, so that their faces and clothes keep their colours. `pass::mark` declares it (`PrepassNeeds`) while the area has eyes.",
+    ),
+    (
+        "crest_sand.wesl",
+        "The plumes of a strong gust off the dune crests read the depth, so that they stop at what is nearer. `grains::mark` declares `strong gust` (`PrepassNeeds`) with full depth while the area has a `[sand_gust]` table.",
+    ),
+    (
+        "sand_rush.wesl",
+        "The sand that a strong gust drives over the ground reads the depth, so that it stops at people, rocks and the ground. `grains::mark` declares `strong gust` (`PrepassNeeds`) for it while the area has a `[sand_gust]` table.",
+    ),
+    (
+        "grains.rs",
+        "The single flying grains of a strong gust are drawn after the temporal pass and read the depth, so that they stop at what is nearer. `grains::mark` declares `strong gust` (`PrepassNeeds`) for them while the area has a `[sand_gust]` table.",
     ),
 ];
 
