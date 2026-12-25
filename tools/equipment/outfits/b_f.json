@@ -25,6 +25,7 @@
  "looks": [
   {
    "name": "k1_01",
+   "patterned": true,
    "label": "Sand",
    "items": [
     [

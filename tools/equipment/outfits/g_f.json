@@ -1,4 +1,4 @@
-{"arms_out": 4, "name": "g", "label": "Combat suit", "game": "k1", "model": "pfbgm", "side": "f", "middle": 8000, "texture": "pfbg01", "like": "g_m", "mirror": "left", "centre_legs": true, "loose": false, "wrist": 97, "sleeve": 81, "gloves": {"start": 0.76, "material": "glove"}, "neck": [[0, 107], [30, 107.9], [60, 109.6], [90, 111.8], [130, 114.4], [180, 115.2]],
+{"arms_out": 6, "name": "g", "label": "Combat suit", "game": "k1", "model": "pfbgm", "side": "f", "middle": 8000, "texture": "pfbg01", "like": "g_m", "mirror": "left", "centre_legs": true, "loose": false, "wrist": 97, "sleeve": 81, "gloves": {"start": 0.76, "material": "glove"}, "neck": [[0, 107], [30, 107.9], [60, 109.6], [90, 111.8], [130, 114.4], [180, 115.2]],
  "parts": [
   {"name": "calm_front", "outline": [[13, 67], [74, 67], [74, 35], [13, 33.6]]},
   {"name": "calm_belt", "outline": [[-6, 37.4], [60, 40], [110, 42.6], [186, 42.6], [186, 27], [110, 27], [60, 24.4], [-6, 21.4]]},
