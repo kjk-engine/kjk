@@ -1211,7 +1211,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                 / (textureSampleBias(base_texture, base_sampler, uv, view.mip_bias).rgb + 0.02), mix(hide_look.soft.z, 1.0, slant));
             // The light that spreads under a bump fills its dark side.
             hide_soft = safe_normalize(mix(geom_normal, compute_shading_normal(geom_normal, uv, wide, dp1, dp2, duv1, duv2), 0.5), geom_normal);
-            // The large shape, for the oil and the moisture on him. A smaller mip would show the triangles.
+            // The large shape, for the oil and the moisture. A smaller mip would show the triangles.
             let form = textureSampleLevel(bump_normal_texture, base_sampler, uv, max(level, log2(max(hide_look.soft.y / max(metres, 1e-6), 1.0))));
             hide_broad = safe_normalize(mix(geom_normal, compute_shading_normal(geom_normal, uv, form, dp1, dp2, duv1, duv2), 0.13), geom_normal);
             hide_pore = 1.0;
@@ -3024,7 +3024,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             let eff_weight = cs_weight * tex_glow_keep;
             if eff_weight > 0.01 && dot(geom_normal, cs_dir) > 0.05 {
 @if(HIDE_SURFACE) {
-                // His own shadow (`hide_own_shadow`) does this work on his body. This one has
+                // Its own shadow (`hide_own_shadow`) does this work on the body. This one has
                 // few steps and still noise, and left a grid of dots there.
                 var raw_cs = 1.0;
                 if !on_body() {
@@ -3071,7 +3071,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
         }
         if cs_weight > 0.01 {
 @if(HIDE_SURFACE) {
-            // His own shadow (`hide_own_shadow`) does this work on his body. This one has
+            // Its own shadow (`hide_own_shadow`) does this work on the body. This one has
             // few steps and still noise, and left a grid of dots there.
             var raw_cs = 1.0;
             if !on_body() {

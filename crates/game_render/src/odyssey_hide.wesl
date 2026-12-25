@@ -298,7 +298,7 @@ fn hide_cosines(n: vec3<f32>, l: vec3<f32>) -> vec3<f32> {
     return mix(vec3<f32>(dot(hide_soft, l)), vec3<f32>(dot(hide_bare, l)), hide_look.sharp.xyz) + hide_look.pore_place.x * dot(n - hide_bare, l);
 }
 
-// How much of the light from `l` gets past his own brows, jowls and rolls,
+// How much of the light from `l` gets past the creature's own brows, jowls and rolls,
 // from the depths on the screen. Light leaks through the edge of a shadow on
 // skin, red the furthest.
 fn hide_own_shadow(position: vec3<f32>, geom: vec3<f32>, l: vec3<f32>, pixel: vec2<f32>) -> vec3<f32> {
@@ -422,9 +422,9 @@ fn hide_mirror_lamp(n: vec3<f32>, geom: vec3<f32>, v: vec3<f32>, l: vec3<f32>, r
     return 0.85 * hide_open * hide_lobe(n, v, l, roughness, hide_look.mirror.x) * (1.0 - 0.5 * hide_film) + sheen / (1.0 + 0.5 * sheen) + calm + moist / (1.0 + 1.1 * moist);
 }
 
-// What the spit in the mouth mirrors. His lips keep the lamps off the tongue, and
+// What the spit in the mouth mirrors. The lips keep the lamps off the tongue, and
 // it faces away from them. So the spit takes its light from the strongest side
-// of the room, as his eyes do. Its beads turn some of the surface that way.
+// of the room, as the eyes do. Its beads turn some of the surface that way.
 fn hide_spit(owner: u32, n: vec3<f32>, v: vec3<f32>, flat: vec3<f32>, wet: f32, spit_n: vec3<f32>, rough: f32) -> vec3<f32> {
     let source = room_light_of(owner);
     let level = dot(flat, LUMA);

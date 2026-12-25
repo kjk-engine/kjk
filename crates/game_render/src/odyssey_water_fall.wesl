@@ -745,8 +745,8 @@ fn fall_sheet(
     let cool_zenith = vec3<f32>(0.62, 0.80, 0.96) * fog_luma * 1.10;
     let sky = mix(fog_lin, cool_zenith, 0.68) + vec3<f32>(0.018, 0.024, 0.028);
 
-    // Soft cool shadow colour tinted gently by the fall's water palette (stormy
-    // grey-green at Dxun, cool river-slate at Grove) so shadowed whitewater
+    // Soft cool shadow colour tinted gently by the fall's water palette (`falls.core`)
+    // so shadowed whitewater
     // crevices stay organic while bright crowns pop crisply in 3D relief.
     let cool_shadow = mix(norm_core * 0.52, vec3<f32>(0.36, 0.42, 0.44), 0.52);
     let volume_light = mix(cool_shadow, vec3<f32>(1.24, 1.25, 1.23), smoothstep(0.05, 0.88, relief));

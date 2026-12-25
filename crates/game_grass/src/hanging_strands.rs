@@ -232,6 +232,7 @@ pub(crate) fn sync_strands(
             if !bake.strands.is_empty() {
                 let grass_on = display.as_deref().is_none_or(|d| d.grass);
                 let show_strands = grass_on && !matches!(*view, HangingView::Measure(_));
+                let look = cache.look;
                 let (stem_batches, leaf_chunks, leaf_clusters) = spawn_strands_and_leaves(
                     &mut commands,
                     root,
@@ -239,7 +240,7 @@ pub(crate) fn sync_strands(
                     mod_root.as_deref(),
                     &rules,
                     &bake,
-                    &cache.look,
+                    &look,
                     &culling,
                     show_strands,
                     &mut meshes,

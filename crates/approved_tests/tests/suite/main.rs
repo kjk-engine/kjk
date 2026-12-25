@@ -123,6 +123,7 @@ mod planar_dismemberment_pieces;
 mod prepass_material_reads;
 mod replay_corpus;
 mod shader_lookdev_rewrite;
+#[cfg(feature = "rig")]
 mod shading_files;
 mod sim_inputs_boundary;
 mod sim_inputs_golden;
