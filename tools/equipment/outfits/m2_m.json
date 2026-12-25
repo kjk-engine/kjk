@@ -11,7 +11,7 @@
   "guide": {"columns": 7, "rows": 6, "edge": [0.6, 0.6, 0.5], "first": 1.3, "ease": 6, "slip": [60, 110, 0.96], "soft": 25},
   "cloth": {"folds": 5, "patch": [95, 91, 30], "patch_material": "patch_edge"}},
  "parts": [{"name": "vest", "bends": 3}, {"name": "piping_back", "bends": 3}, {"name": "belt", "ring": true}],
- "looks": [{"name": "tsl_02", "label": "Zeison Sha armor", "items": [["tsl", 2]], "texture": "pmbm02", "unpainted": ["glove", "hood", "patch", "skirt", "mesh"], "always": ["skirt", "patch"], "others": {"skirt_out": {"colour": [0.164, 0.208, 0.342]}},
+ "looks": [{"name": "tsl_02", "label": "Zeison Sha armor", "items": [["tsl", 2]], "texture": "pmbm02", "unpainted": ["glove", "hood", "patch", "skirt", "mesh", "suit"], "always": ["skirt", "patch"], "others": {"skirt_out": {"colour": [0.164, 0.208, 0.342]}},
    "by_hand": {"tsl_05": {"suit/mesh": [0.145, 0.138, 0.118], "apron/mesh": [0.145, 0.138, 0.118], "hood/hood": [0.35, 0.168, 0.103], "hood_fold_1/hood": [0.35, 0.168, 0.103], "hood_fold_2/hood": [0.335, 0.155, 0.095],
     "skirt/skirt": [0.075, 0.063, 0.063], "skirt/skirt_out": [0.228, 0.136, 0.091], "patch/patch": [0.124, 0.097, 0.075], "patch/patch_edge": [0.5, 0.465, 0.42],
     "suit/suit": [0.19, 0.18, 0.19], "pocket/suit": [0.195, 0.19, 0.195], "pocket_flap/suit": [0.19, 0.185, 0.185]}},
