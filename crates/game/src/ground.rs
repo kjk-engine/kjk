@@ -2455,6 +2455,7 @@ impl Plugin for GroundPlugin {
             .init_resource::<GroundCanvasFrame>()
             .init_resource::<crate::sand_relief::SandPrints>()
             .init_resource::<crate::sand_gust::SandGustNow>()
+            .add_plugins(crate::creature_prints::CreaturePrintsPlugin)
             .add_plugins(bevy::render::extract_resource::ExtractResourcePlugin::<
                 GroundCanvasFrame,
             >::default())

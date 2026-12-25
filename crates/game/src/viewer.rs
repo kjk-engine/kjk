@@ -364,6 +364,8 @@ pub struct LoadedScene {
     /// The area's ground and its mask (`ground`), when a mod of the profile
     /// has a ground file for it. Made off the main thread.
     pub ground: Option<Arc<crate::ground::AreaGround>>,
+    /// The creatures that a mod describes, by their model (`creature_file`).
+    pub creature_files: Arc<BTreeMap<String, Arc<crate::creature_file::CreatureFile>>>,
     /// The rock that takes over the area's cliff faces (`surface_walls`),
     /// when a mod of the profile has a material file. Read off the main
     /// thread.
@@ -6679,6 +6681,7 @@ pub fn module_scene_with(
         water_sdf: None,
         surroundings: None,
         ground,
+        creature_files: Arc::new(crate::creature_file::read_all(area_data.mods())),
         walls,
         floor_shapes,
         hanging,

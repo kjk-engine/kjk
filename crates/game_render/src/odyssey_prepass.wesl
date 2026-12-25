@@ -18,7 +18,7 @@ import bevy_pbr::render::mesh_view_bindings::view;
 import bevy_pbr::render::mesh_functions::get_tag;
 @if(COMPUTE_SHADOW_RAYS && PREPASS_FRAGMENT && NORMAL_PREPASS && MOTION_VECTOR_PREPASS) import bevy_pbr::render::mesh_functions::get_world_from_local;
 @if(MOTION_VECTOR_PREPASS) import bevy_pbr::prepass::bindings::previous_view_uniforms;
-@if(SAND_RELIEF) import kjk::sand_relief::{sand_bed, sand_depth, sand_normal, sand_found, sand_floor, sand_raised, sand_rise_slope};
+@if(SAND_RELIEF) import kjk::sand_relief::{sand_bed, sand_depth, sand_normal, sand_found, sand_floor, sand_is_deep, sand_raised, sand_rise_slope};
 
 // As `odyssey.wesl` has them.
 struct OdysseyParams {
@@ -363,8 +363,10 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> SandOut {
     var out: SandOut;
     out.depth = sand_depth(point);
 @if(NORMAL_PREPASS) {
-    // The alpha marks the pixel as sand (`SAND_MARK` in `odyssey.wesl`).
-    out.normal = vec4<f32>(sand_normal(point.xz, sand_raised(bed, slope)) * 0.5 + 0.5, 1.0 / 3.0);
+    // The alpha marks the pixel as sand (`SAND_MARK` in `odyssey.wesl`), or as
+    // sand far under the floor's mesh (`SAND_DEEP`).
+    let mark = select(1.0 / 3.0, 2.0 / 3.0, sand_is_deep(point.xz));
+    out.normal = vec4<f32>(sand_normal(point.xz, sand_raised(bed, slope)) * 0.5 + 0.5, mark);
 }
 @if(MOTION_VECTOR_PREPASS) {
     let now = view.unjittered_clip_from_world * vec4<f32>(point, 1.0);

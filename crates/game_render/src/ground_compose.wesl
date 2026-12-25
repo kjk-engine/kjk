@@ -294,6 +294,10 @@ const SAND_CELLS: f32 = 1024.0;
 // A strong gust moves it (`sand_maps.wesl`), while `sand_forms.x` stays as the
 // rays meet it.
 @group(constants::MATERIAL_BIND_GROUP) @binding(85) var sand_painted: texture_2d<f32>;
+// The prints of the creatures that a mod describes (`creature_prints.rs`): the
+// tiles, and the number of the tile at each place, 0 for none.
+@group(constants::MATERIAL_BIND_GROUP) @binding(86) var creature_prints_tiles: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(87) var creature_prints_index: texture_2d<u32>;
 // The cover's piece at a pixel: its colour, its data (alpha 0 when there
 // is none) and how much of the cover lies around it.
 struct CoverPiece {
@@ -1022,6 +1026,8 @@ var<private> sand_summit: f32;
 var<private> sand_shelter: f32;
 // How much of the pixel lies in a boot's print, once `sand_crest` has run.
 var<private> sand_trod: f32;
+// How much of the pixel lies in the hole of a creature's print.
+var<private> sand_deep: f32;
 var<private> local_wind: vec2<f32>;
 // The untraced terrain is continuous across the rendered ripple field.
 // xyz carries its smooth world normal and w its elevation in metres.
@@ -1231,6 +1237,7 @@ fn sand_grain(game: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, layer: u32, lifted:
     grain *= (1.0 - ground.sand_look.lee.rgb*slipped)*(1.0 - ground.sand_look.hollow.rgb*hollow);
     // A boot turns up slightly darker sand under the pale skin.
     grain *= 1.0 - mix(ground.sand_look.print_fresh.rgb, ground.sand_look.print_trod.rgb, sand_trod)*pressed;
+    grain *= 1.0 - ground.sand_look.print_fresh.rgb*(sand_deep*lifted);
     // Over many metres the wind leaves paler, finer sand on open ground
     // and a deeper ochre where the coarse grains lag behind.
     let field = 0.62*sand_noise(p*vec2<f32>(0.071,0.052)+vec2<f32>(3.1,8.6))

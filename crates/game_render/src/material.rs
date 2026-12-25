@@ -584,7 +584,10 @@ impl Plugin for OdysseyMaterialPlugin {
         kjk_game::dangly::init_sway(app);
         app.add_plugins(kjk_game::ground::GroundPlugin);
         app.add_plugins(crate::ground_canvas::GroundCanvasPlugin);
-        app.add_plugins(crate::sand_maps::SandMapsPlugin);
+        app.add_plugins((
+            crate::sand_maps::SandMapsPlugin,
+            crate::creature_prints::CreaturePrintsPlugin,
+        ));
         app.add_plugins(kjk_game::surface_walls::SurfaceWallsPlugin);
         app.add_plugins(kjk_game::surface_bark::SurfaceBarkPlugin);
         app.add_plugins(kjk_game::surface_built::SurfaceBuiltPlugin);
@@ -1086,6 +1089,11 @@ pub struct GroundBound {
     sand_cells: Handle<Image>,
     #[texture(85)]
     sand_painted: Handle<Image>,
+    /// The prints of the creatures that a mod describes (`creature_prints`).
+    #[texture(86)]
+    creature_prints_tiles: Handle<Image>,
+    #[texture(87, sample_type = "u_int")]
+    creature_prints_index: Handle<Image>,
     /// The map of the distances to lines (`line_map::GROUND_LINES`).
     #[texture(84)]
     lines: Handle<Image>,
@@ -1298,7 +1306,7 @@ fn wall_entries() -> [BindGroupLayoutEntry; 3] {
 /// canvas's update pass (`ground_canvas`) binds the first eight, those of
 /// the ground's own pictures, the stamps' three (74 to 76) and the lines' map
 /// (84), in a layout of its own.
-pub(crate) fn ground_entries() -> [BindGroupLayoutEntry; 23] {
+pub(crate) fn ground_entries() -> [BindGroupLayoutEntry; 25] {
     let array = |binding| BindGroupLayoutEntry {
         binding,
         visibility: ShaderStages::FRAGMENT,
@@ -1416,6 +1424,17 @@ pub(crate) fn ground_entries() -> [BindGroupLayoutEntry; 23] {
         map(83),
         map(84),
         map(85),
+        map(86),
+        BindGroupLayoutEntry {
+            binding: 87,
+            visibility: ShaderStages::FRAGMENT,
+            ty: BindingType::Texture {
+                sample_type: TextureSampleType::Uint,
+                view_dimension: TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        },
     ]
 }
 
@@ -1610,6 +1629,8 @@ impl OdysseyMaterial {
                 g.sand_suns,
                 g.sand_rises,
                 g.sand_cells,
+                g.creature_prints_tiles,
+                g.creature_prints_index,
                 g.lines,
             ])
         }) || self.wall_bound().is_some_and(|w| any(&[w.surfaces, w.surfaces_pbr]))
@@ -1701,6 +1722,8 @@ impl OdysseyMaterial {
             sand_rises: kjk_game::sand_relief::SAND_RISES,
             sand_cells: kjk_game::sand_relief::SAND_CELLS,
             sand_painted: kjk_game::sand_relief::SAND_PAINTED,
+            creature_prints_tiles: kjk_game::creature_prints::PRINT_TILES,
+            creature_prints_index: kjk_game::creature_prints::PRINT_INDEX,
             lines: kjk_game::line_map::GROUND_LINES,
         })
     }

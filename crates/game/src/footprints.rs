@@ -307,6 +307,35 @@ fn blows(wind: &AreaWind, at: Vec2, seconds: f32) -> f32 {
 /// that move cloth.
 const LONG_GUST_M: f32 = 130.0;
 
+/// The wind of `scene` with its long gusts.
+pub(crate) fn long_gusts(scene: &crate::viewer::LoadedScene) -> AreaWind {
+    AreaWind {
+        gust_length_m: LONG_GUST_M,
+        ..AreaWind::of(scene)
+    }
+}
+
+/// How fast the wind fills a print at `at` now, against its mean. The area's
+/// strong gust does the most of it, where it has one.
+pub(crate) fn fills(
+    gust: Option<(crate::sand_gust::SandGust, f32)>,
+    wind: &AreaWind,
+    at: Vec2,
+    seconds: f32,
+) -> f32 {
+    gust.map_or_else(
+        || blows(wind, at, seconds),
+        |(gust, now)| 0.12 + 0.88 * gust.strength(at, now) / gust.mean(),
+    )
+}
+
+/// The seconds in which the wind fills a print at `at`.
+pub(crate) fn lasts_s(g: &AreaGround, at: Vec2) -> f32 {
+    let [free, sheltered] = g.ground.sand_trail_s;
+    // The eye loses a print at four fifths of its record's life.
+    1.25 * (sheltered + (free - sheltered) * exposure(g, at))
+}
+
 fn press(g: &AreaGround, step: Step, pool: f32, time: f32) -> Option<(Print, bool)> {
     let set = g.stamps.as_ref()?;
     let (rule, _, ids) = set.boots.as_ref()?;
@@ -385,11 +414,7 @@ fn press(g: &AreaGround, step: Step, pool: f32, time: f32) -> Option<(Print, boo
             rise_s: look.rise_s,
             filled: 0.0,
             told: 0.0,
-            lasts_s: g.ground.sand.as_ref().map_or(f32::INFINITY, |_| {
-                let [free, sheltered] = g.ground.sand_trail_s;
-                // The eye loses a print at four fifths of its record's life.
-                1.25 * (sheltered + (free - sheltered) * exposure(g, sole.at))
-            }),
+            lasts_s: (g.ground.sand.as_ref()).map_or(f32::INFINITY, |_| lasts_s(g, sole.at)),
         },
         here.dust == Some(collision::Ground::Sand) && wet < 0.1,
     ))
@@ -403,6 +428,7 @@ pub(crate) fn update(
     mut frame: ResMut<GroundCanvasFrame>,
     mut sand: ResMut<crate::sand_relief::SandPrints>,
     mut gusts: ResMut<crate::sand_gust::SandGustNow>,
+    creatures: Option<Res<crate::creature_prints::CreaturePrintsNow>>,
 ) {
     let canvas = frame.levels.checked_sub(1).map(|level| {
         let texel = GroundCanvasFrame::texel(level);
@@ -414,13 +440,9 @@ pub(crate) fn update(
     let ground = primary.get().and_then(|s| s.ground.as_ref());
     if list.area.renew(ground) || view.as_ref().is_some_and(|v| v.is_added()) {
         let area = std::mem::take(&mut list.area);
-        let wind = primary.get().map_or_else(AreaWind::default, AreaWind::of);
         *list = List {
             area,
-            wind: AreaWind {
-                gust_length_m: LONG_GUST_M,
-                ..wind
-            },
+            wind: primary.get().map_or_else(AreaWind::default, long_gusts),
             ..Default::default()
         };
         changes.clear =
@@ -449,6 +471,16 @@ pub(crate) fn update(
         .get()
         .and_then(|s| s.floor_shapes.as_ref()?.water.as_ref());
     let mut rows = BTreeSet::new();
+    // A creature's foot treads out the boots' prints under it.
+    for &(at, reach) in creatures.iter().flat_map(|c| &c.crushed) {
+        let under: Vec<usize> = (list.prints.iter().enumerate())
+            .filter(|(_, p)| p.as_ref().is_some_and(|p| p.sole.at.distance(at) < reach))
+            .map(|(i, _)| i)
+            .collect();
+        for i in under {
+            list.remove(i, changes, &mut rows);
+        }
+    }
     for step in steps {
         let pool = water.map_or(0., |w| w.at(step.sole.at));
         let contact = (step.sole.at).extend(step.sole_z + g.rise(step.sole.at));
@@ -468,12 +500,7 @@ pub(crate) fn update(
         let mut flat = Vec::new();
         for (i, p) in list.prints.iter_mut().enumerate() {
             let Some(p) = p else { continue };
-            // The area's strong gust does the most of it, where it has one.
-            let blows = gusts.0.map_or_else(
-                || blows(&wind, p.sole.at, seconds),
-                |(gust, now)| 0.12 + 0.88 * gust.strength(p.sole.at, now) / gust.mean(),
-            );
-            p.filled += dt / p.lasts_s * blows;
+            p.filled += dt / p.lasts_s * fills(gusts.0, &wind, p.sole.at, seconds);
             if p.filled >= 1.0 {
                 flat.push(i);
             } else if p.filled - p.told > 0.0015 {
@@ -510,13 +537,15 @@ pub(crate) fn update(
         && (sand.0.is_none()
             || !changes.writes.is_empty()
             || !changes.dirty.is_empty()
-            || !changes.settled.is_empty())
+            || !changes.settled.is_empty()
+            || creatures.as_ref().is_some_and(|c| c.is_changed()))
     {
         sand.0 = Some(std::sync::Arc::new(crate::sand_relief::BootPrints {
             records: (list.prints.iter())
                 .map(|p| p.as_ref().map_or([0; 8], |p| p.words))
                 .collect(),
             rows: list.rows.clone(),
+            creatures: creatures.as_ref().and_then(|c| c.map.clone()),
         }));
     }
 }

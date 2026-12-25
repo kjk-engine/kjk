@@ -239,6 +239,9 @@ fn eval_fitted_entry(base_word: u32, pos: vec3<f32>, surf_n: vec3<f32>, len_word
     return LightEval(col * (falloff * ndotl * cone * scale), toward, dist);
 }
 
+// The deepest print under the floor's mesh, in metres.
+const DEEP_PRINT_M: f32 = 0.45;
+
 fn trace_vis_jittered(
     origin: vec3<f32>,
     dir: vec3<f32>,
@@ -568,6 +571,10 @@ fn spatial_resolve(@builtin(global_invocation_id) gid: vec3<u32>) {
     // Evaluate Twin Suns visibility with 2 opposed stratified HW RT shadow rays each.
     // Sun radiance is added at full resolution in `odyssey.wesl` so per-room lamp
     // scaling never alters sun brightness.
+    // The floor's mesh lies over the sand in a deep print (`SAND_DEEP` in
+    // `odyssey_prepass.wesl`), so the suns' rays start past it. The sand's own
+    // trace shades the print's walls.
+    let sunk = select(0.0, DEEP_PRINT_M, abs(textureLoad(normal_tex, tap, 0i).a - 2.0 / 3.0) < 0.1);
     var sun1_vis = 1.0;
     if di_params.header.sun1_dir_on.w > 0.5 && has_n {
         let s1_dir = di_params.header.sun1_dir_on.xyz;
@@ -575,7 +582,7 @@ fn spatial_resolve(@builtin(global_invocation_id) gid: vec3<u32>) {
         if ndotl > 1e-3 {
             let sun_bias = 0.04 + lin_depth * 0.003 + (1.0 - ndotl) * 0.05;
             let sun_origin = world_pos + surf_n * sun_bias;
-            let sun_tmin = max(0.04, lin_depth * 0.0015);
+            let sun_tmin = max(max(0.04, lin_depth * 0.0015), sunk / max(s1_dir.y, 0.05));
             let s1_u1 = pcg_next(&rng);
             let s1_u2 = pcg_next(&rng);
             let s1_v0 = trace_vis_jittered(sun_origin, s1_dir, SUN_REACH, sun_tmin, 0.0, 0.008, s1_u1, s1_u2);
@@ -593,7 +600,7 @@ fn spatial_resolve(@builtin(global_invocation_id) gid: vec3<u32>) {
         if ndotl > 1e-3 {
             let sun_bias = 0.04 + lin_depth * 0.003 + (1.0 - ndotl) * 0.05;
             let sun_origin = world_pos + surf_n * sun_bias;
-            let sun_tmin = max(0.04, lin_depth * 0.0015);
+            let sun_tmin = max(max(0.04, lin_depth * 0.0015), sunk / max(s2_dir.y, 0.05));
             let s2_u1 = pcg_next(&rng);
             let s2_u2 = pcg_next(&rng);
             let s2_v0 = trace_vis_jittered(sun_origin, s2_dir, SUN_REACH, sun_tmin, 0.0, 0.008, s2_u1, s2_u2);

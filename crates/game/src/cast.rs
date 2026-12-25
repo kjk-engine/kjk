@@ -3375,9 +3375,94 @@ enum CameraHook {
     Hung { node: Entity, rest: Vec3 },
 }
 
+/// The feet of a body that a mod describes (`creature_file`), found on its
+/// model.
+struct Steps {
+    file: Arc<crate::creature_file::CreatureFile>,
+    feet: Vec<StepBone>,
+    /// How deep it sinks into soft sand when it walks: the mean of its feet.
+    sinks_m: f32,
+}
+
+struct StepBone {
+    /// Its `[[foot]]` table.
+    table: usize,
+    /// The nodes from the model's top down to the bone.
+    chain: Vec<usize>,
+    /// The bone's turn at rest, in the model's space.
+    rest: Quat,
+}
+
+impl Steps {
+    fn of(ir: &ModelIr, file: &Arc<crate::creature_file::CreatureFile>) -> Steps {
+        let rest = rest_of(ir);
+        let mut feet = Vec::new();
+        for (table, foot) in file.feet.iter().enumerate() {
+            for bone in &foot.bones {
+                let Some(at) = ir.nodes.iter().position(|n| n.name.eq_ignore_ascii_case(bone))
+                else {
+                    warn!("creature: {} has no bone `{bone}`", ir.name);
+                    continue;
+                };
+                let mut chain = vec![at];
+                while let Some(Some(parent)) = rest.get(chain[chain.len() - 1]).map(|r| r.0) {
+                    chain.push(parent);
+                }
+                chain.reverse();
+                let turn = chain.iter().fold(Quat::IDENTITY, |turn, &n| turn * rest[n].2);
+                feet.push(StepBone {
+                    table,
+                    chain,
+                    rest: turn,
+                });
+            }
+        }
+        let walk = crate::creature_file::Step::Walk;
+        let depths = file.feet.iter().map(|foot| file.depth_m(foot, walk));
+        Steps {
+            file: file.clone(),
+            feet,
+            sinks_m: depths.sum::<f32>() / file.feet.len().max(1) as f32,
+        }
+    }
+
+    /// Where each foot is in game space and which way it points, as the body
+    /// is posed now.
+    fn feet<T: Transforms>(
+        &self,
+        root: Entity,
+        nodes: &[Entity],
+        transforms: &T,
+    ) -> Option<Vec<(usize, Vec3, Vec2)>> {
+        let body = *transforms.read(root)?;
+        let ahead = (body.rotation * Vec3::Y).truncate().try_normalize()?;
+        (self.feet.iter())
+            .map(|bone| {
+                let foot = &self.file.feet[bone.table];
+                let posed = bone.chain.iter().try_fold(body, |above, &n| {
+                    Some(above.mul_transform(*transforms.read(*nodes.get(n)?)?))
+                })?;
+                let way = if foot.with_body {
+                    ahead
+                } else {
+                    (posed.rotation * bone.rest.inverse() * Vec3::Y)
+                        .truncate()
+                        .try_normalize()
+                        .unwrap_or(ahead)
+                };
+                let way = Vec2::from_angle(foot.turn_deg.to_radians()).rotate(way);
+                let off = ahead * foot.offset_m.y - ahead.perp() * foot.offset_m.x;
+                Some((bone.table, posed.translation + off.extend(0.0), way))
+            })
+            .collect()
+    }
+}
+
 /// A character's body in the scene: its model's root and node entities,
 /// how it is posed, and the ragdoll it falls as (`ragdolls`).
 struct Body {
+    /// Its described feet (`creature_file`), when a mod describes its model.
+    steps: Option<Arc<Steps>>,
     root: Entity,
     nodes: Vec<Entity>,
     look: Look,
@@ -4081,6 +4166,8 @@ pub struct Cast {
     /// lacks `snd_Footstep` events.
     pub posed_feet: BTreeMap<SimId, [f32; 2]>,
     pub(crate) walkers: BTreeMap<SimId, crate::footprints::Walker>,
+    /// The described creatures that were posed this frame.
+    pub(crate) steppers: BTreeMap<SimId, crate::creature_prints::Stepper>,
     /// Only these characters have a fresh pose on every frame.
     near_feet: Vec<SimId>,
     /// Entities whose active locomotion clip defines authored `snd_Footstep`
@@ -4221,6 +4308,7 @@ impl Cast {
             talking_pinned: false,
             body_clips: BTreeMap::new(),
             walkers: BTreeMap::new(),
+            steppers: BTreeMap::new(),
             near_feet: Vec::new(),
             posed_feet: BTreeMap::new(),
             clip_step_walkers: std::collections::BTreeSet::new(),
@@ -5249,7 +5337,10 @@ impl Cast {
             }
             Look::Ja => None,
         };
+        let steps = (scene.creature_files.get(&placed.ir.name.to_ascii_lowercase()))
+            .map(|file| Arc::new(Steps::of(&placed.ir, file)));
         Some(Body {
+            steps,
             root,
             nodes,
             look,
@@ -6015,6 +6106,7 @@ impl Cast {
         self.body_clips.clear();
         self.posed_feet.clear();
         self.walkers.clear();
+        self.steppers.clear();
         self.clip_step_walkers.clear();
         self.worn.clear();
         let seat_bodies: Vec<SimId> = newest.map_or_else(Vec::new, |newest| {
@@ -6475,6 +6567,25 @@ impl Cast {
                         walker.feet =
                             legs.soles(&member.body.nodes, member.body.root, transforms, lifts);
                     }
+                }
+                if at.alive
+                    && full
+                    && let Some(steps) = &member.body.steps
+                    && let Some(feet) =
+                        steps.feet(member.body.root, &member.body.nodes, transforms)
+                {
+                    let run = matches!(&member.body.look, Look::Clips(clips)
+                        if clips.shown.is_some_and(|(clip, _)| clip == RUN));
+                    self.steppers.insert(
+                        id,
+                        crate::creature_prints::Stepper {
+                            file: steps.file.clone(),
+                            at: soles(at.origin),
+                            grounded: at.state.ground.is_some(),
+                            run,
+                            feet,
+                        },
+                    );
                 }
                 if Some(id) == me {
                     mine = posed;
@@ -7007,6 +7118,14 @@ impl Placing<'_> {
             }
         });
         let stands = stands - Vec3::Z * grounding.as_ref().map_or(0.0, |g| g.drop);
+        // A described creature is drawn as deep in the sand as its prints.
+        let sinks = (member.body.steps.as_ref())
+            .zip(stage.sand.and(stage.ground))
+            .and_then(|(steps, ground)| {
+                let here = crate::ground_query::ground_at(ground, stands.truncate(), 0.0)?;
+                Some(steps.sinks_m * here.soft)
+            });
+        let stands = stands - Vec3::Z * sinks.unwrap_or(0.0);
         member.figure.under = soles.z - stands.z;
         let own = Some(id) == stage.me;
         let eye = stage.eye.filter(|_| own);

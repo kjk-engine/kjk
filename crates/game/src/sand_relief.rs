@@ -541,6 +541,8 @@ impl Sand {
 pub struct BootPrints {
     pub records: Vec<[u32; 8]>,
     pub rows: Vec<[u16; PER_CELL]>,
+    /// The prints of the creatures that a mod describes (`creature_prints`).
+    pub creatures: Option<Arc<crate::creature_prints::PrintMap>>,
 }
 
 impl BootPrints {
@@ -559,6 +561,7 @@ impl BootPrints {
         BootPrints {
             records: prints.iter().map(|(_, words)| *words).collect(),
             rows,
+            creatures: None,
         }
     }
 
@@ -826,6 +829,16 @@ impl SandFloor<'_> {
 
     fn pressed(&self, game: Vec2) -> f32 {
         let h = self.ripple(game);
+        let creature = (self.prints).and_then(|p| p.creatures.as_ref()?.at(game));
+        let Some([moved, gone]) = creature else {
+            return self.trodden(game, h);
+        };
+        let calm = 0.0099 * self.sand.height * self.kept(game);
+        self.trodden(game, h + (calm - h) * gone) + moved
+    }
+
+    /// The boots' prints in the ripples, which stand `h` high at `game`.
+    fn trodden(&self, game: Vec2, h: f32) -> f32 {
         let Some(prints) = self.prints.filter(|p| !p.rows.is_empty()) else {
             return h;
         };

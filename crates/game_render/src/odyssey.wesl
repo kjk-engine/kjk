@@ -50,7 +50,7 @@ import kjk::odyssey_helpers::{lamp_strength, max3, safe_normalize, sanitize_hdr,
 @if(GROUND_LAYERS && (SAND_WIND || SAND_RELIEF)) import kjk::ground_compose::{ground_windy};
 @if(SAND_RELIEF) import kjk::odyssey_ground::{quartz_at, quartz_dx, quartz_dy, quartz_normal};
 @if(SAND_RELIEF) import kjk::ground_compose::{sand_summit, sand_land, sand_risen, dune_direction};
-@if(SAND_RELIEF) import kjk::sand_relief::{sand_base, sand_bed, sand_depth, sand_light, sand_normal, sand_sky, sand_sun, sand_floor, sand_raised, sand_found, sand_eye_floor, sand_gather, sand_printed, sand_print_shadow, sand_lit, sand_lit_swell};
+@if(SAND_RELIEF) import kjk::sand_relief::{DEEP_MOST_M, deep_gather, near_deep, sand_base, sand_bed, sand_depth, sand_light, sand_normal, sand_sky, sand_sun, sand_floor, sand_raised, sand_found, sand_eye_floor, sand_gather, sand_printed, sand_print_shadow, sand_lit, sand_lit_swell};
 @if(SAND_RELIEF) import kjk::sand_switches::{FIND_ONCE};
 @if(GROUND_LAYERS && ROCK_WALL) import kjk::odyssey_rock_wall::{
     wall, wall_foot_share, wall_porous, wall_hit_normal, wall_own, wall_surface, WallLayer
@@ -4209,6 +4209,8 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool, @if(MOVING_
 // The alpha that the prepass writes beside the sand's normal. Every other
 // surface writes 1.
 const SAND_MARK: f32 = 1.0 / 3.0;
+// The same for sand in a deep print, far under the floor's mesh.
+const SAND_DEEP: f32 = 2.0 / 3.0;
 // Set where the depth prepass found something else in front of this sand.
 var<private> sand_hidden: bool;
 
@@ -4219,7 +4221,10 @@ var<private> sand_hidden: bool;
 fn sand_kept_point(in: VertexOutput, bed: vec3<f32>, risen: vec3<f32>, depth: f32) -> vec3<f32> {
     sand_eye_floor = in.world_position.y;
     let face = in.world_position.xyz;
-    if distance(view.world_position.xz, face.xz) >= ground.sand_reach.w {
+    let steep = max(dot(bed, view.world_position - face) / max(0.2, bed.y), 0.001);
+    let past = (face.xz - view.world_position.xz) * min(DEEP_MOST_M / steep, 0.5);
+    deep_gather(face.xz + past, face.xz - 0.5 * past, 0.6);
+    if distance(view.world_position.xz, face.xz) >= ground.sand_reach.w && !near_deep {
         sand_hidden = depth > in.position.z * 1.0002;
         return face;
     }
@@ -4231,8 +4236,9 @@ fn sand_kept_point(in: VertexOutput, bed: vec3<f32>, risen: vec3<f32>, depth: f3
     let far = length(toward);
     let near = far * (1.0 - along);
     let most = 0.17 * far / max(dot(bed, toward) / max(0.2, bed.y) - dot(risen.yz, toward.xz), 0.001);
-    // A boot's print lies up to a third of that under the face.
-    if near < -0.5 * most - 0.05 || near > 1.5 * most + 0.05 {
+    // A boot's print lies up to a third of that under the face, and a
+    // creature's up to three times as far.
+    if near < -select(0.5, 3.2, near_deep) * most - 0.05 || near > 1.5 * most + 0.05 {
         sand_hidden = true;
         return face;
     }
@@ -4245,7 +4251,7 @@ fn sand_kept_point(in: VertexOutput, bed: vec3<f32>, risen: vec3<f32>, depth: f3
     let mark = textureLoad(normal_prepass_texture, vec2<i32>(in.position.xy), 0i).a;
     // The pixel is known to be sand, so this only tells one dune from
     // another. The faces of a crest are flat where the swell bends.
-    sand_hidden = abs(mark - SAND_MARK) > 0.1 || off > 0.05 + 0.1 * abs(near);
+    sand_hidden = min(abs(mark - SAND_MARK), abs(mark - SAND_DEEP)) > 0.1 || off > 0.05 + 0.1 * abs(near);
 } @else {
     // Without the mark, a flat view or a bend in the swell may put the point
     // farther off than this, so the face's own trace then decides.

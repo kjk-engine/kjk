@@ -85,6 +85,8 @@ pub mod cloth_wind;
 pub mod console_view;
 pub mod course;
 pub mod crash;
+pub mod creature_file;
+pub mod creature_prints;
 pub mod dangly;
 pub mod debug_terminal;
 pub mod detail_normals;

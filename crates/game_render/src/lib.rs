@@ -25,6 +25,7 @@ pub mod fog_beams;
 pub mod fog_grid;
 mod footprints;
 pub mod ground_canvas;
+pub mod creature_prints;
 pub mod sand_maps;
 pub mod fx_looks;
 mod gui_scene_view;

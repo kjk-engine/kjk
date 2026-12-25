@@ -516,6 +516,7 @@ pub fn compose(
         images.adopt_provenance(module_provenance);
     }
     let scene = LoadedScene {
+        creature_files: Default::default(),
         loose: None,
         name,
         game,
