@@ -43,6 +43,7 @@ use sim::module::ObjectKind;
 use sim::motion;
 use sim::{Instances, SimId, Snapshot};
 
+use crate::active_scenes::CellRenderState;
 use crate::anim_audit_log::{self, AuditLog};
 use crate::armory::Rearms;
 use crate::blade_fx::ClashShake;
@@ -53,10 +54,13 @@ use crate::cast::{
 use crate::fight_effects::{Contact, Contacts};
 use crate::first_person::{self, FirstPerson};
 use crate::going_view::{Fading, Leaves};
+use crate::hardware_budget::{HardwareBudget, Slice};
+use crate::left_scenes::Left;
 use crate::lifecycle_view::SceneCamera;
 use crate::made::Made;
 use crate::scene::{
-    DormantCell, LiveBlades, PrimaryScene, RetiredBlades, SceneModel, SceneRoot, game_to_bevy,
+    ActiveScenes, DormantCell, LiveBlades, PrimaryScene, RetiredBlades, SceneModel, SceneRoot,
+    game_to_bevy,
 };
 use crate::script_fx::OwnScreen;
 use crate::shots::{self, OwnFire, Shot};
@@ -869,10 +873,25 @@ pub struct View {
     stunts_heard: StuntsHeard,
     /// The staged line shown last frame (`staged_line`).
     staged: Option<(String, u32, u64)>,
-    /// The module's creatures gone from the world, their bodies hidden.
-    departed: BTreeSet<u32>,
+    /// The module's creatures gone from the world, their bodies hidden, and
+    /// those bodies' roots.
+    departed: BTreeMap<u32, Option<Entity>>,
+    /// What the hidden scenes that the player left keep.
+    elsewhere: Left<InScene>,
     /// Stance picks already sent per body (`stance_picks`).
     stance_sent: std::collections::BTreeMap<SimId, (u8, u64)>,
+}
+
+/// What this view keeps for a hidden scene (`left_scenes`).
+#[derive(Default)]
+struct InScene {
+    cast: cast::InScene,
+    /// The scene's models for `Cast::make_ready`, as in `View::models`.
+    models: Vec<Option<(Entity, Vec<Entity>)>>,
+    /// Its blades to retire once it is shown again.
+    retired: Vec<usize>,
+    /// Its seats dressed again whose new bodies are not hung yet.
+    redressed: Vec<crate::wardrobe::Redress>,
 }
 
 impl View {
@@ -1029,6 +1048,7 @@ pub struct PlayViewAdded;
 impl<H: crate::model_spawn::RenderHub> Plugin for PlayViewPlugin<H> {
     fn build(&self, app: &mut App) {
         app.insert_resource(PlayViewAdded);
+        crate::camera_trace::add(app);
         app.add_plugins(crate::loose_parts::LoosePartsPlugin);
         // Empty until a session is installed; the sounds read them meanwhile.
         app.init_resource::<Guns>()
@@ -1083,6 +1103,7 @@ impl<H: crate::model_spawn::RenderHub> Plugin for PlayViewPlugin<H> {
                     follow_keys,
                     view_keys,
                     draw.in_set(Drawn),
+                    prepare_hidden,
                 )
                     .chain()
                     .run_if(resource_exists::<View>)
@@ -1221,7 +1242,8 @@ pub fn install(app: &mut World, setup: PlayViewSetup) {
             stunt_head_clips: std::sync::Mutex::default(),
             stunts_heard: StuntsHeard::default(),
             staged: None,
-            departed: BTreeSet::new(),
+            departed: BTreeMap::new(),
+            elsewhere: Left::default(),
             stance_sent: std::collections::BTreeMap::new(),
             dialog_shot: std::sync::Mutex::default(),
             sides: std::sync::Mutex::default(),
@@ -2307,14 +2329,48 @@ impl View {
     }
 
     /// Starts over in a new world, in a new scene or the same one: the
-    /// characters, the snapshots, the camera. Blades' indices returned to
+    /// characters, the snapshots, the camera. `redressed` are the seats dressed
+    /// again whose new bodies are not hung yet. Blades' indices returned to
     /// retire.
-    fn reset(&mut self, swap: &SceneSwap, commands: &mut Commands) -> Vec<usize> {
-        self.generation = swap.generation;
+    fn reset(
+        &mut self,
+        swap: &SceneSwap,
+        scenes: Option<&ActiveScenes>,
+        redressed: &mut Vec<crate::wardrobe::Redress>,
+        commands: &mut Commands,
+    ) -> Vec<usize> {
+        let was = std::mem::replace(&mut self.generation, swap.generation);
         // The frames before were of another place, however near the camera
         // stands to where it stood.
         commands.insert_resource(crate::temporal::TemporalCut(true));
-        let retired = self.cast.reset(swap.body.as_deref(), !swap.scene, commands);
+        let kept = !swap.scene || self.elsewhere.stays(scenes);
+        let mut retired = self.cast.reset(kept, commands);
+        let departed = std::mem::take(&mut self.departed);
+        if swap.scene {
+            // Those still gone when the player comes back are hidden anew.
+            for root in departed.into_values().flatten() {
+                commands.entity(root).try_insert(Visibility::Inherited);
+            }
+            let (old, new) = (std::mem::take(redressed).into_iter())
+                .partition(|redress: &crate::wardrobe::Redress| redress.generation == was);
+            let mut scene = InScene {
+                cast: self.cast.leave(),
+                models: Vec::new(),
+                retired: std::mem::take(&mut retired),
+                redressed: old,
+            };
+            self.elsewhere.turn(&mut scene, scenes);
+            self.cast.enter(scene.cast, swap.body.as_deref());
+            retired = scene.retired;
+            *redressed = new;
+            let generation = swap.generation;
+            redressed.extend((scene.redressed.into_iter()).map(|redress| {
+                crate::wardrobe::Redress {
+                    generation,
+                    ..redress
+                }
+            }));
+        }
         self.level = swap.level.clone();
         self.history.clear();
         self.followed = None;
@@ -2338,7 +2394,6 @@ impl View {
         self.watching = None;
         self.close.clear();
         self.own = OwnTimeline::default();
-        self.departed.clear();
         self.clear_owed();
         self.grenade_kept_ms = None;
         self.item_kept_ms = None;
@@ -2679,6 +2734,55 @@ type Pace<'w> = (
     ),
 );
 
+/// Makes the bodies of the characters in hidden scenes, a few in each frame.
+/// The frame that shows such a scene is short then.
+fn prepare_hidden(
+    scenes: Option<Res<ActiveScenes>>,
+    swap: Res<SceneSwap>,
+    models: Query<(Entity, &SceneModel)>,
+    blasters: Option<Res<crate::blaster_view::BlasterView>>,
+    mut view: ResMut<View>,
+    mut commands: Commands,
+) {
+    // The frame that shows another scene has enough to do, and so do those after
+    // it that make the models of the shots.
+    let is_busy = swap.is_changed() || blasters.is_some_and(|blasters| blasters.is_making);
+    let Some(scenes) = scenes.filter(|_| !is_busy) else {
+        return;
+    };
+    let is = |state| scenes.iter().any(|(_, entry)| entry.state == state);
+    // The entities of a scene come first in the time that a frame has.
+    if !is(CellRenderState::ResidentHidden) || is(CellRenderState::PendingSpawn { hidden: true }) {
+        return;
+    }
+    let View {
+        cast, elsewhere, ..
+    } = &mut *view;
+    let mut slice = Slice::new(HardwareBudget::current().spawn_slice());
+    for (&cell, entry) in scenes.iter() {
+        if entry.state != CellRenderState::ResidentHidden {
+            continue;
+        }
+        let hidden = elsewhere.of(cell);
+        let scene = &entry.scene;
+        if hidden.models.len() != scene.models.len() {
+            hidden.models = cast::model_index(&models, cell, scene.models.len());
+        }
+        let seats = &entry.bodies;
+        while cast.make_ready(
+            &mut hidden.cast,
+            (scene, seats),
+            &hidden.models,
+            &mut commands,
+        ) {
+            slice.end_part();
+            if !slice.has_room() {
+                return;
+            }
+        }
+    }
+}
+
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn draw(
     presented: Res<PresentedSnapshot>,
@@ -2808,10 +2912,18 @@ fn draw(
     // A new world (a module installed, a joined player starting in the
     // host's): the view starts over from the snapshot it arrived in.
     if swap.generation != view.generation {
-        retired.0.extend(view.reset(&swap, &mut commands));
+        let redressed = &mut wardrobe.done;
+        let blades = view.reset(&swap, primary.scenes(), redressed, &mut commands);
+        retired.0.extend(blades);
         hitboxes.0.clear();
     }
+    view.elsewhere.note(primary.scenes());
     fading.starts(swap.generation);
+    for lying in fading.left_lying.drain(..) {
+        if let Leaves::Made(gone) = lying.leaves {
+            commands.entity(gone.root).try_despawn();
+        }
+    }
     let now_ms = presented.0.current().time_ms;
     let objects = sim::Instances::in_snapshot(&view.level, presented.0.current());
     // A body a dead creature leaves lies on (`going_view`); the rest go now.
@@ -2831,14 +2943,14 @@ fn draw(
     view.cast.seed(scene, &view.models);
     // Made creatures come hold their weapons once drawn; those gone go,
     // with them.
-    for arrival in made.arrived.drain(..) {
+    for arrival in made.here.arrived.drain(..) {
         let at = (arrival.id, Owner::Creature(arrival.index));
         retired
             .0
             .extend(view.cast.arrive(at, arrival.arms, &mut commands));
     }
     let mut leaving: Vec<Leaves> = Vec::new();
-    for gone in made.left.drain(..) {
+    for gone in made.here.left.drain(..) {
         if lies(view, gone.id, gone.index) {
             hitboxes.0.remove(&gone.id);
             fading.lay((gone.id, gone.root), Leaves::Made(gone), now_ms);
@@ -2959,19 +3071,22 @@ fn draw(
     for creature in &scene.creature_views {
         if present.contains(&creature.object)
             || made.makes(creature.object)
-            || !view.departed.insert(creature.object)
+            || view.departed.contains_key(&creature.object)
         {
             continue;
         }
+        let model = view.models.get(creature.body).and_then(Option::as_ref);
+        let root = model.map(|&(root, _)| root);
+        view.departed.insert(creature.object, root);
         let leaves = Leaves::Placed(creature.body, creature.object);
         let fallen = view
             .cast
             .fallen_in(creature.body)
             .filter(|id| lies(view, *id, creature.object));
-        match (fallen, view.models.get(creature.body)) {
-            (Some(id), Some(Some((root, _)))) => {
+        match (fallen, root) {
+            (Some(id), Some(root)) => {
                 hitboxes.0.remove(&id);
-                fading.lay((id, *root), leaves, now_ms);
+                fading.lay((id, root), leaves, now_ms);
             }
             _ => leaving.push(leaves),
         }

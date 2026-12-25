@@ -58,7 +58,7 @@ use script_ncs::vm::ObjectId;
 
 use super::{
     Avatar, Away, Benched, Clock, Fighting, Id, Level, Object, Placed, Player, PlayerSheet,
-    SimWorld, Static, Streams, door_states, faction_of, in_party, sheet_of,
+    SimWorld, Static, Streams, door_states, faction_of, in_party, sheet_of, slide,
 };
 use crate::action::Action;
 use crate::combat::idle::Acting;
@@ -144,6 +144,13 @@ pub(crate) struct Casts(pub Vec<script::Cast>);
 /// is never one of them. Authority only.
 #[derive(Resource, Default, Clone)]
 pub(crate) struct ShapedCasts(pub Vec<script::Cast>);
+
+/// For each Classic cast in `ShapedCasts`, the cast of the game's own power
+/// with the same shape (`force::own_row`). Its impact script does what the
+/// mod's row does. The power hooks read the mod's row in `ShapedCasts`, so
+/// they do not read these. Authority only.
+#[derive(Resource, Default, Clone)]
+pub(crate) struct StandIns(pub Vec<script::Cast>);
 
 /// The scripted grips let go this step while their impact's deferred code
 /// still waited (caster, `spells.2da` row, victim): that code goes with
@@ -272,11 +279,13 @@ pub(crate) struct Scripts {
     /// What the goods and the usable items were last gathered from, when
     /// that gathering changed no sheet: while it is the same, gathering
     /// again would find the same.
-    gathered: Option<Gathered>,
+    gathered: Option<std::sync::Arc<Gathered>>,
     /// The step's list of things (`View::things`) as the last step left
     /// it. Each step writes every thing in it again before anything reads
     /// it, so it is no state: it is kept for its memory.
     pub(super) things: Vec<Thing>,
+    /// Compact `ObjectId` mirror of `things` for cache-friendly lookups; no state.
+    pub(super) thing_ids: Vec<ObjectId>,
 }
 
 impl Scripts {
@@ -299,12 +308,14 @@ impl Scripts {
     pub(super) fn without_campaign(&mut self) -> Scripts {
         let report = std::mem::take(&mut self.report);
         let things = std::mem::take(&mut self.things);
+        let thing_ids = std::mem::take(&mut self.thing_ids);
         let (campaign, cell) = std::mem::take(&mut self.state).split_campaign_cell();
         let mut copy = self.clone();
         copy.state = State::join_campaign_cell(Default::default(), cell.clone());
         self.state = State::join_campaign_cell(campaign, cell);
         self.report = report;
         self.things = things;
+        self.thing_ids = thing_ids;
         copy
     }
 
@@ -627,7 +638,7 @@ pub(super) fn scripts(
         mut cheats,
         rulebook,
         hooks,
-        shaped,
+        (shaped, stand_ins),
         mut mod_components,
         modes,
         party_view,
@@ -637,7 +648,7 @@ pub(super) fn scripts(
         ResMut<super::CheatState>,
         Res<super::RuleBookRes>,
         Res<crate::hooks::Hooks>,
-        Res<ShapedCasts>,
+        (Res<ShapedCasts>, Res<StandIns>),
         ResMut<crate::components::ModComponentTables>,
         Res<super::modes::ActiveSimModes>,
         Option<Res<sim_world::UniversePartyView>>,
@@ -666,6 +677,27 @@ pub(super) fn scripts(
     let book = &rulebook.0;
     // The mines players' bolts met this step, emptied whatever the level.
     let shot = std::mem::take(&mut shot.0);
+    // Classic combat has no real-time delivery for powers and items. This
+    // stays so while a conversation stops the world, when real-time combat
+    // plays the scene. A real-time power marks its own casts then
+    // (`powers::force`). Nothing has delivered the casts below, so only their
+    // scripts can find the targets and push them, as in the original games.
+    let delivery = if modes.replaced(crate::hooks::ModeCaps::FORCE_CAST) {
+        script::CastDelivery::Script
+    } else {
+        script::CastDelivery::RealTime
+    };
+    let floor = |at: Vec3| {
+        level
+            .nav()
+            .and_then(|nav| nav.height(at, script::FLOOR_SEARCH_M, script::FLOOR_SEARCH_M))
+    };
+    // Where a cast's script finds its place. A grenade bursts at the middle of
+    // a body, and the original games aim it at the feet.
+    let place = |[x, y, z]: Vec3| match delivery {
+        script::CastDelivery::Script => [x, y, floor([x, y, z]).unwrap_or(z)],
+        script::CastDelivery::RealTime => [x, y, z],
+    };
     // Drain combat-stage impact casts and replay any scripted strike removals
     // performed during `combat.bolts` before early-returning on scriptless levels.
     let bolt_casts: Vec<script::Cast> = bolt_casts
@@ -675,11 +707,12 @@ pub(super) fn scripts(
             caster: ObjectId(cast.caster.0),
             row: cast.row,
             target: cast.target.map_or(ObjectId::INVALID, |id| ObjectId(id.0)),
-            at: cast.at,
+            at: place(cast.at),
             caught: cast.caught.into_iter().map(|id| ObjectId(id.0)).collect(),
             rolled: Vec::new(),
             from_item: cast.from_item,
             area_effect: None,
+            delivery,
         })
         .collect();
     for idx in scene_strikes.removed.drain(..) {
@@ -712,7 +745,10 @@ pub(super) fn scripts(
     // the one left in its place, so a thing that is no character costs a
     // few fields, not the 2016 bytes a whole thing takes.
     let mut list = std::mem::take(&mut scripts.things);
+    let mut thing_ids = std::mem::take(&mut scripts.thing_ids);
     list.reserve(rows.len().saturating_sub(list.len()));
+    thing_ids.clear();
+    thing_ids.reserve(rows.len().saturating_sub(thing_ids.capacity()));
     let mut filled = 0;
     let mut party = Vec::new();
     // The players' own characters, by seat: those benched too.
@@ -861,6 +897,7 @@ pub(super) fn scripts(
                 || fighter.grapple.is_some()
                 || player.is_some_and(|player| {
                     player.0.flags & crate::motion::motion_flags::KNOCKBACK_HOLD != 0
+                        || modes.ground_nav() && slide::helpless(&player.0, fighter)
                 }),
             struck: fighter.last_attacker.map(|(by, at)| (ObjectId(by.0), at)),
             downed: fighter.downed(),
@@ -934,6 +971,7 @@ pub(super) fn scripts(
                 trap: 0,
                 character: None,
                 persona: None,
+                away: false,
             });
         }
         // Every field is named here and written below: one added to
@@ -952,6 +990,7 @@ pub(super) fn scripts(
             trap: its_trap,
             character: its_character,
             persona: its_persona,
+            away: its_away,
         } = &mut list[filled];
         filled += 1;
         *its_id = sim;
@@ -995,6 +1034,7 @@ pub(super) fn scripts(
             *its_character = character;
         }
         *its_persona = persona;
+        *its_away = away;
         if let Some(avatar) = avatar {
             party.push((avatar.0, sim));
             if object.is_none() {
@@ -1006,6 +1046,7 @@ pub(super) fn scripts(
         }
     }
     list.truncate(filled);
+    thing_ids.extend(list.iter().map(|thing| thing.id));
     party.sort();
     let mut picks = answers(&mut scripts.state, &inputs.0, &party, party_view.as_deref());
     // The companion leading answers for its player where it stands: a
@@ -1247,7 +1288,11 @@ pub(super) fn scripts(
                 .copied()
                 .unwrap_or(crate::snapshot::ObjectState::GONE)
         };
+        let stays = who.is_none() && from == to;
         let from = from.map(|v| v / collision::UNIT);
+        if stays {
+            return crate::walk::leaves_walkmesh_with_rules(level, from, book);
+        }
         let to = crate::walk::on_floor_walkmesh_with_rules(level, script::standing(to), book);
         if has_links
             && let Some(who) = who
@@ -1271,11 +1316,6 @@ pub(super) fn scripts(
                 collision::Contents::SOLID,
             ))
         })
-    };
-    let floor = |at: Vec3| {
-        level
-            .nav()
-            .and_then(|nav| nav.height(at, script::FLOOR_SEARCH_M, script::FLOOR_SEARCH_M))
     };
     // A creature's position is its origin (metres); a place is where it
     // stands (`script::standing`).
@@ -1302,6 +1342,7 @@ pub(super) fn scripts(
         .unwrap_or(crate::CellId::ROOT);
     let view = View {
         things: &list,
+        thing_ids: &thing_ids,
         party: &party,
         seats: &seat_bodies,
         module,
@@ -1328,6 +1369,7 @@ pub(super) fn scripts(
         minigame: game.0.as_ref().zip(level.minigame().map(|rules| &**rules)),
         held: held.world,
         combat_ai_replaced: modes.combat_ai_replaced_now(held.world),
+        delivery,
         has_nav_links: level.nav().is_some_and(|nav| !nav.links.is_empty()),
         cell_id,
         party_view: active_party_view,
@@ -1500,8 +1542,9 @@ pub(super) fn scripts(
             .is_some_and(|cast| let_go.0.contains(&(cast.caster, cast.row, cast.target)))
     });
     // The step's casts: the powers' and items' from the fight's step, the
-    // items the players used from their screens and the minds' talents.
-    let casts: Vec<script::Cast> = casts
+    // items the players used from their screens and the minds' talents. The
+    // casts that stand for a mod's rows come last, and no hook reads them.
+    let mut casts: Vec<script::Cast> = casts
         .0
         .iter()
         .cloned()
@@ -1509,6 +1552,8 @@ pub(super) fn scripts(
         .chain(used_items)
         .chain(talents)
         .collect();
+    let hooked = casts.len();
+    casts.extend(stand_ins.0.iter().cloned());
     // TSL: a party member's player ordering a Force power in a duel that
     // forbids them.
     for who in &ordered.0 {
@@ -2032,7 +2077,8 @@ pub(super) fn scripts(
         // casts of rows a Force power menu offers (`crate::hooks`).
         if !hooks.power.is_empty() {
             let is_power = |row| library.spell(row).menu != script::Menu::None;
-            crate::hooks::run_power(&hooks.power, &casts, is_power, &mut scripts.state, now);
+            let casts = &casts[..hooked];
+            crate::hooks::run_power(&hooks.power, casts, is_power, &mut scripts.state, now);
         }
         move_meter.finish(&mut scripts.report, &scripts.state);
         door_speaks(&view, &mut scripts.state, &out.changes, &doors);
@@ -2211,7 +2257,7 @@ pub(super) fn scripts(
             || sheets
             || scripts.members != members
             || scripts.open != open
-            || scripts.gathered.as_ref() != Some(&from)
+            || scripts.gathered.as_deref() != Some(&from)
         {
             // The companions waiting at a base are on the pages and the
             // upgrade bench too, so all they wear is shown, not only what
@@ -2242,7 +2288,7 @@ pub(super) fn scripts(
             );
             // A sheet `usable` changed is not yet the character's: the
             // next step gathers again.
-            scripts.gathered = (scripts.changes.len() == before).then_some(from);
+            scripts.gathered = (scripts.changes.len() == before).then(|| std::sync::Arc::new(from));
         }
     }
     // A new party leader (a portrait click, `SetPartyLeader`) takes the
@@ -2272,6 +2318,7 @@ pub(super) fn scripts(
         tabled.0.clone_from(&scripts.state.pazaak);
     }
     scripts.things = list;
+    scripts.thing_ids = thing_ids;
 }
 
 /// Whether `seat` may set the AI style of creature `body`
@@ -2839,8 +2886,7 @@ impl SimWorld {
         if left > 0 {
             carried
                 .report
-                .trace
-                .push(format!("left behind: {left} scripts and queues waiting"));
+                .line(format!("left behind: {left} scripts and queues waiting"));
         }
         campaign.party.selection = None;
         campaign.party.restrict = false;

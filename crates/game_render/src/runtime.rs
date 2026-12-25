@@ -20,7 +20,7 @@ use kjk_game::display::game_window;
 use kjk_game::render_options::parse_vulkan_extra_exts;
 use kjk_game::run_files::create_run_folder;
 use kjk_game::scene::{FrameSize, Headless, set_primary_scene_world};
-use kjk_game::screens::{add_games, back_saves_up};
+use kjk_game::screens::{add_elapsed, add_games, back_saves_up};
 use kjk_game::viewer::LoadedScene;
 
 /// Installs the program's rendering systems in crates of their own
@@ -90,6 +90,9 @@ pub struct RunOptions {
     pub tool_window: Option<&'static str>,
     /// Active `--profile` (path and loaded state) for main-menu and `--load` sessions.
     pub profile: Option<(PathBuf, std::sync::Arc<kjk_game::profile::LoadedProfile>)>,
+    /// The mod manager's active profiles, one per game, that the run plays
+    /// when `profile` is `None` (`kjk_game::profile::active_profiles`).
+    pub active_profiles: Vec<(PathBuf, std::sync::Arc<kjk_game::profile::LoadedProfile>)>,
     /// Active `--bake <folder>` override for main-menu and `--load` sessions.
     pub bake: Option<PathBuf>,
     /// Built-in native combat modes compiled into this build.
@@ -207,6 +210,18 @@ pub fn run(options: RunOptions) -> AppExit {
     }
 
     let games = std::thread::spawn(options.games);
+    // While the game runs, the mod manager knows that kjk is running, so a
+    // change to the mods says that it applies on the next start. A tool
+    // window, such as kjk Studio, does not count as the game.
+    let _running = options
+        .tool_window
+        .is_none()
+        .then(kjk_game::profile::hold_running)
+        .flatten();
+    let started = std::time::Instant::now();
+    let started_at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs());
     let mut app = App::new();
     if let Some(backup) = backup {
         app.insert_resource(backup);
@@ -214,8 +229,14 @@ pub fn run(options: RunOptions) -> AppExit {
     let combat_modes = options.combat_modes.clone();
     // Read before the plugins are added: the rain's material plugins are
     // added only when the profile has a look file with rain.
+    let profiles: Vec<&kjk_game::profile::LoadedProfile> = match &options.profile {
+        Some((_, loaded)) => vec![&**loaded],
+        None => (options.active_profiles.iter())
+            .map(|(_, loaded)| &**loaded)
+            .collect(),
+    };
     let rain = crate::atmosphere::rain_materials_wanted(
-        options.profile.as_ref().map(|(_, loaded)| &**loaded),
+        &profiles,
         match &options.scene {
             Scene::Loaded(scene) => Some(&**scene),
             _ => None,
@@ -223,9 +244,12 @@ pub fn run(options: RunOptions) -> AppExit {
         options.tool_window.is_some(),
     );
     app.insert_resource(crate::atmosphere::RainInProfile(rain));
+    let mods =
+        kjk_game::profile::run_mods(options.profile.as_ref().map(|(path, _)| path.as_path()));
     app.insert_resource(RunFolder(folder.clone()))
         .insert_resource(kjk_game::session_flow::RunContext {
             profile: options.profile,
+            active: options.active_profiles,
             bake: options.bake,
             combat_modes: options.combat_modes,
         })
@@ -236,6 +260,8 @@ pub fn run(options: RunOptions) -> AppExit {
             "profile": if cfg!(debug_assertions) { "debug" } else { "release" },
             "headless": options.headless,
             "script": options.script,
+            "started": started_at,
+            "mods": mods,
             "games": serde_json::Value::Null,
             "perf": perf_enabled(),
         })))
@@ -480,6 +506,7 @@ pub fn run(options: RunOptions) -> AppExit {
     if let Ok(games) = games.join() {
         add_games(&folder.join("manifest.json"), games);
     }
+    add_elapsed(&folder.join("manifest.json"), started.elapsed().as_secs());
     // The runner dropped the app, and with it the trace's writer, which
     // finished the file: the counters go in after.
     if perf_enabled() {
@@ -503,10 +530,10 @@ const SPANNING: [&str; 6] = [
 ];
 
 /// The log's filter: Bevy's, and the spanning crates' spans off unless a
-/// trace is wanted (`RUST_LOG` still overrides it all).
+/// trace or the long spans are wanted (`RUST_LOG` still overrides it all).
 fn log_filter() -> String {
     let mut filter = bevy::log::DEFAULT_FILTER.trim_end_matches(',').to_string();
-    if !perf_enabled() {
+    if !perf_enabled() && !perf_is("long") {
         for target in SPANNING {
             filter.push_str(&format!(",{target}=warn"));
         }
@@ -515,11 +542,15 @@ fn log_filter() -> String {
 }
 
 fn perf_enabled() -> bool {
-    std::env::var("KJK_PERF").is_ok_and(|value| value == "1")
+    perf_is("1")
 }
 
-/// The run's log file, and with `KJK_PERF=1` a Chrome/Perfetto trace, as
-/// extra layers beside the console output.
+fn perf_is(wanted: &str) -> bool {
+    std::env::var("KJK_PERF").is_ok_and(|value| value == wanted)
+}
+
+/// The run's log file, and with `KJK_PERF=1` a Chrome/Perfetto trace, or with
+/// `KJK_PERF=long` the long spans, as extra layers beside the console output.
 fn run_layers(app: &mut App) -> Option<BoxedLayer> {
     let folder = app.world().resource::<RunFolder>().0.clone();
     let mut layers: Vec<BoxedLayer> = Vec::new();
@@ -539,6 +570,12 @@ fn run_layers(app: &mut App) -> Option<BoxedLayer> {
         app.insert_resource(TraceGuard(std::sync::Mutex::new(guard)));
         kjk_game::perf::start();
         layers.push(Box::new(chrome));
+    }
+    if perf_is("long") {
+        match crate::long_spans::LongSpans::create(&folder.join("long.tsv")) {
+            Ok(spans) => layers.push(Box::new(spans)),
+            Err(error) => eprintln!("cannot create long.tsv: {error}"),
+        }
     }
     Some(Box::new(layers))
 }

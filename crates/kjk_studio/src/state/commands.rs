@@ -1,7 +1,10 @@
 //! Editor command parsing, CommandBus delegation, and undo/redo entry points.
 
 #[allow(unused_imports)]
+use mod_manager::issues::count;
+
 use super::*;
+use crate::run::Job;
 
 /// How close two room seams must be to snap (metres).
 pub(super) const SEAM_REACH: f32 = 2.0;
@@ -197,10 +200,6 @@ pub(crate) fn add_object(
             .is_some_and(|made| made.restype == restype);
     // A template only another level of the game has is copied into the
     // project with what it names (`elsewhere`).
-    //
-    // Its scripts' names are checked here, and their files are written
-    // once the edits are made. They were written first, so an add that
-    // was refused left them in the project's folder.
     let mut edits = Vec::new();
     let mut read = None;
     let mut copied = None;
@@ -208,9 +207,6 @@ pub(crate) fn add_object(
         let mut import = crate::elsewhere::import(state, &template, restype, !whole).ok_or(
             format!("the game has no {} template {template}", kind_name(kind)),
         )??;
-        if let Some(problem) = crate::elsewhere::script_problem(&import) {
-            return Err(problem);
-        }
         edits = std::mem::take(&mut import.edits);
         read = Some(import.gff.clone());
         copied = Some(import);
@@ -240,33 +236,17 @@ pub(crate) fn add_object(
     if state.editor.changes() == before {
         return Ok(());
     }
-    let mut unwritten = None;
     if let Some(import) = copied {
-        let (items, conversations, creatures) = import.with;
-        match crate::elsewhere::write_scripts(state, &import) {
-            Ok(scripts) => {
-                // The project's scripts are listed again, and what was
-                // read of them counts as old (`script_round`). They were
-                // not, so the copied scripts were missing where a script
-                // is picked and counted as unknown where one is named.
-                if scripts > 0 {
-                    state.project_scripts =
-                        crate::script_edit::project_scripts(&state.editor.project.override_dir());
-                    state.script_round = state.script_round.wrapping_add(1);
-                }
-                state.say(format!(
-                    "Imported \"{template}\" from {} ({items} items, {conversations} \
-                     conversations, {creatures} creatures, {scripts} scripts).",
-                    import.module
-                ));
-            }
-            Err(why) => {
-                unwritten = Some(format!(
-                    "Imported \"{template}\" from {}, but failed to write its scripts: {why}",
-                    import.module
-                ));
-            }
-        }
+        let (items, conversations, creatures, scripts) = import.with;
+        state.sync_brought_scripts();
+        state.say(format!(
+            "Imported \"{template}\" from {} ({}, {}, {}, {}).",
+            import.module,
+            count(items, "item"),
+            count(conversations, "conversation"),
+            count(creatures, "creature"),
+            count(scripts, "script"),
+        ));
     }
     // A door added near a doorway of the layout stands in it.
     if kind == Kind::Door
@@ -284,7 +264,7 @@ pub(crate) fn add_object(
     if imported && let Some(added) = state.editor.selection().last().copied() {
         state.editor.select(Some(added), false);
     }
-    unwritten.map_or(Ok(()), Err)
+    Ok(())
 }
 
 /// A text of several lines that a field of the window sets: an item's
@@ -332,9 +312,9 @@ pub(super) fn set_typed(
             )
         }
         TypedText::QuestEntry { tag, id, end } => {
-            let mut jrl = journal(state);
+            let mut jrl = journal_to_change(state, &tag)?;
             studio_core::journal::set_entry(&mut jrl, &tag, id, text, end)?;
-            set_journal(state, jrl);
+            set_journal(state, jrl, &tag);
             Ok(())
         }
         TypedText::PanelTexture(at) => {
@@ -469,6 +449,23 @@ pub(crate) fn command(
         state.refusal = Some((std::time::Instant::now(), why.clone()));
     }
     done
+}
+
+/// The effects of Jedi Academy whose names have `text`.
+pub(crate) fn effects_named(state: &EditorState, text: &str) -> Vec<String> {
+    let text = text.to_ascii_lowercase();
+    (state.setup.effects.iter())
+        .filter(|path| path.contains(text.as_str()))
+        .cloned()
+        .collect()
+}
+
+/// Looks for the lamps of the game's rooms, for `lamp_library.found`.
+pub(crate) fn find_lamps(state: &mut EditorState) {
+    let rooms = state.setup.rooms.iter().map(|room| room.model.clone());
+    state.lamp_library.start(&state.setup.resolver, rooms);
+    let game = state.setup.game.key();
+    state.lamp_library.finish(&state.setup.resolver, game);
 }
 
 /// Undoes the last edit through `CommandBus`, syncing script drafts and marking
@@ -792,7 +789,10 @@ pub(super) fn command_words(
             let previous =
                 std::mem::replace(&mut state.editor.project.version, version.to_string());
             if let Err(err) = command(state, &["save"], cameras) {
-                state.editor.project.version = previous;
+                // Another file can be the reason that the save failed.
+                if state.editor.project.saved_version().as_deref() != Some(version) {
+                    state.editor.project.version = previous;
+                }
                 return Err(err);
             }
         }
@@ -1048,11 +1048,7 @@ pub(super) fn command_words(
         }
         ["listen", rest @ ..] => listen_command(state, rest)?,
         ["effects", "list", rest @ ..] => {
-            let filter = rest.join(" ").to_ascii_lowercase();
-            let found: Vec<String> = (state.setup.effects.iter())
-                .filter(|path| path.contains(filter.as_str()))
-                .cloned()
-                .collect();
+            let found = effects_named(state, &rest.join(" "));
             state.say(format!("{} effects", found.len()));
             for path in found {
                 state.say(path);
@@ -1102,10 +1098,7 @@ pub(super) fn command_words(
             state.apply(Edit::SetLamp(at, lamp));
         }
         ["lamps", "list"] => {
-            let rooms = state.setup.rooms.iter().map(|room| room.model.clone());
-            state.lamp_library.start(&state.setup.resolver, rooms);
-            let game = state.setup.game.key();
-            state.lamp_library.finish(&state.setup.resolver, game);
+            find_lamps(state);
             let lines: Vec<String> = (state.lamp_library.found.iter())
                 .map(|lamp| {
                     let mesh = if lamp.mesh.is_empty() {
@@ -1511,9 +1504,12 @@ pub(super) fn command_words(
             if !kept.is_dir() {
                 return Err("the project keeps no bake of this level".into());
             }
-            std::fs::remove_dir_all(&kept)
-                .map_err(|err| format!("removing {}: {err}", kept.display()))?;
-            let _ = std::fs::remove_file(made_from_path(&project.folder, &project.module));
+            let made_from = made_from_path(&project.folder, &project.module);
+            mod_files::check(&project.folder, &made_from, mod_files::To::Change)?;
+            mod_files::remove_dir(&project.folder, &kept)?;
+            if made_from.is_file() {
+                mod_files::remove_file(&project.folder, &made_from)?;
+            }
             forget_bake(state);
             state.setup.bakes.retain(|had| *had != kept);
             if state.bake.as_ref() == Some(&kept) {
@@ -1665,9 +1661,9 @@ pub(super) fn command_words(
             state.draft_of(&name)?;
             state.pending_ui.push(vec!["view".into(), name]);
         }
-        ["script", "write"] => state.write_drafts()?,
+        ["script", "write"] => write_whole_drafts(state)?,
         ["script", "compile"] => {
-            state.write_drafts()?;
+            write_whole_drafts(state)?;
             compile_scripts(state);
         }
         // Finding 57: accept multi-word object tags containing spaces.
@@ -1819,12 +1815,11 @@ pub(super) fn command_words(
             state.say(said.clone());
             state.answer = Some(said);
         }
-        // The project's own quests (`studio_core::journal`): the game's
-        // journal with quests added.
+        // The project's own quests (`studio_core::journal`).
         ["quest", "new", tag, name @ ..] => {
             let mut jrl = journal(state);
             studio_core::journal::add_quest(&mut jrl, tag, &name.join(" "))?;
-            set_journal(state, jrl);
+            set_journal(state, jrl, tag);
         }
         ["quest", how @ ("entry" | "end"), tag, n, text @ ..] => {
             let id: u32 = n
@@ -1838,12 +1833,12 @@ pub(super) fn command_words(
             set_typed(state, entry, &text.join(" "))?;
         }
         ["quest", "drop", tag] => {
-            let mut jrl = journal(state);
+            let mut jrl = journal_to_change(state, tag)?;
             studio_core::journal::drop_quest(&mut jrl, tag)?;
-            set_journal(state, jrl);
+            set_journal(state, jrl, tag);
         }
         ["quest", "show", tag] => {
-            let (tag, name, entries) = studio_core::journal::quest(&journal(state), tag)
+            let (tag, name, entries) = shown_quest(state, &journal(state), tag)
                 .ok_or(format!("the journal has no quest {tag}"))?;
             state.say(format!("quest {tag}: {name}, {} entries", entries.len()));
             let mut listed = Vec::new();
@@ -1861,7 +1856,7 @@ pub(super) fn command_words(
             let id: u32 = n
                 .parse()
                 .map_err(|_| format!("{n:?} is not an entry's number"))?;
-            let (tag, _, entries) = studio_core::journal::quest(&journal(state), tag)
+            let (tag, _, entries) = shown_quest(state, &journal(state), tag)
                 .ok_or(format!("the journal has no quest {tag}"))?;
             let (_, text, end) = (entries.iter())
                 .find(|(had, _, _)| *had == id)
@@ -1999,6 +1994,15 @@ pub(super) fn command_words(
             let choice = crate::play_lighting::choice(state.play_lighting);
             state.say(format!("play lighting: {}. {}", choice.name, choice.hint));
         }
+        ["play", "profile", name] => {
+            let said = crate::test_play::choose(&mut state.editor.project, name)?;
+            state.look.again();
+            state.say(said);
+            // The old choice can be the reason that Studio left mods out.
+            if state.setup.left_out.is_some() {
+                open_install_again(state);
+            }
+        }
         // The audit takes a while, so it runs on a thread of its own and
         // `redraw` shows its result when it ends.
         ["audit"] => {
@@ -2007,7 +2011,7 @@ pub(super) fn command_words(
             }
             command(state, &["save"], cameras)?;
             let project = &state.editor.project;
-            let profile = crate::write_project_profile(project)?;
+            let profile = crate::test_play::write_work_profile(project)?;
             let mut audit = std::process::Command::new(&state.setup.program);
             audit.arg(crate::child::profile_arg(&profile));
             audit.args(["collision", "audit", "--", &project.game, &project.module]);
@@ -2085,15 +2089,14 @@ pub(super) fn finish_audit(state: &mut EditorState, output: &std::process::Outpu
     };
     let (escapes, perches) = (most(" escapes"), most(" perches"));
     if !output.status.success() && reaches.is_empty() {
-        state.say(format!(
-            "the audit failed: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        ));
+        let why = String::from_utf8_lossy(&output.stderr);
+        state.end(Job::Audit, Err(format!("the audit failed: {}", why.trim())));
         return;
     }
-    state.say(format!(
+    let says = format!(
         "Audit finished ({seconds} s): {escapes} escape regions, {perches} off-walkmesh perches."
-    ));
+    );
+    state.end(Job::Audit, Ok(says));
 }
 
 /// Starts a bake of the area from `scene`'s lights (`bake`): its dump is
@@ -2173,7 +2176,7 @@ pub(super) fn start_bake(
             entry.sun_args = studio_core::levels::project_sun_args(&sun, middle);
         }
     }
-    let profile = crate::write_project_profile(project)?;
+    let profile = crate::test_play::write_work_profile(project)?;
     Ok(crate::bake::BakeJob::start(crate::bake::Plan {
         program: state.setup.program.clone(),
         profile,

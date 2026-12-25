@@ -66,7 +66,7 @@ pub fn start(state: &mut EditorState, what: &'static str) -> Result<(), String> 
     }
     let out = folder(state)?;
     let project = &state.editor.project;
-    let profile = crate::write_project_profile(project)?;
+    let profile = crate::test_play::write_work_profile(project)?;
     let mut kjk = std::process::Command::new(&state.setup.program);
     kjk.arg(crate::child::profile_arg(&profile));
     kjk.args(["distance", what, &project.module, "--game", &project.game]);

@@ -1,22 +1,29 @@
 //! Checks for the faults that the review of Milestone 4 found: campaign
 //! changes lost or doubled between cells, what a character loses on its way
 //! through a portal, scripts that no longer reach their area, and loads that
-//! were cancelled halfway.
+//! were cancelled halfway. `interest` and `waits` check what Milestone 5 adds
+//! to a universe for its co-op players.
 
 mod anchors;
 mod bodies;
 mod broken;
 mod campaign;
 mod crossing;
+mod host;
 mod ids;
+mod interest;
 mod loading;
+mod modes;
 mod origins;
 mod places;
+mod pushes;
 mod scripts;
+mod seams;
 mod stops;
 mod threads;
 mod trades;
 mod visitors;
+mod waits;
 
 use std::sync::Arc;
 
@@ -24,9 +31,10 @@ use script_ncs::catalog::Catalog;
 use script_ncs::compile::compile;
 use script_ncs::vm::ObjectId;
 use sim::combat::missiles::Missile;
-use sim::combat::sheet::Weapon;
+use sim::combat::sheet::{Weapon, factions};
 use sim::inventory::Item;
-use sim::script::{Library, Pending};
+use sim::module::Repute;
+use sim::script::{Library, Pending, Talents};
 use sim::{
     CellFrame, CellId, Level, PortalSpec, Seat, SimId, Snapshot, StepReason, TickInput, Universe,
     UniverseHead, UniverseLoadPolicy, UniverseStep, WorldConfig,
@@ -47,11 +55,30 @@ fn frame(id: CellId, place: usize) -> CellFrame {
 /// A universe with one active cell for each of `cells`, side by side. The seats
 /// are in the first.
 fn universe(cells: &[(CellId, Level)], seats: u8) -> Universe {
-    approved_tests::init_stage_plugins();
+    universe_with(cells, seats, frame)
+}
+
+/// `universe` with other frames. `frame` makes them from the number and the
+/// place of each cell.
+fn universe_with(
+    cells: &[(CellId, Level)],
+    seats: u8,
+    frame: impl Fn(CellId, usize) -> CellFrame,
+) -> Universe {
     let config = WorldConfig {
         seats,
         ..WorldConfig::one_seat()
     };
+    universe_of(cells, config, frame)
+}
+
+/// `universe_with` for another start than that of one player.
+fn universe_of(
+    cells: &[(CellId, Level)],
+    config: WorldConfig,
+    frame: impl Fn(CellId, usize) -> CellFrame,
+) -> Universe {
+    approved_tests::init_stage_plugins();
     let (first, level) = cells[0].clone();
     let most = cells.len().max(3) as u8;
     let mut universe =
@@ -186,6 +213,9 @@ const FUNCTIONS: &str = "\
 #define ENGINE_STRUCTURE_1 event
 #define ENGINE_STRUCTURE_2 location
 #define ENGINE_STRUCTURE_3 talent
+int SHAPE_SPHERE = 4;
+int OBJECT_TYPE_CREATURE = 1;
+int DURATION_TYPE_TEMPORARY = 1;
 // 0
 object GetArea(object oTarget);
 // 1
@@ -222,11 +252,28 @@ void SetGlobalLocation(string sIdentifier, location lValue);
 location GetLocation(object oObject);
 // 17
 void GiveGoldToCreature(object oCreature, int nGP);
+// 18
+void AddJournalQuestEntry(string szPlotID, int nState, int bAllowOverrideHigher);
+// 19
+object GetFirstObjectInShape(int nShape, float fSize, location lTarget, int bLineOfSight = 0, int nObjectFilter = 1, vector vOrigin = [0.0,0.0,0.0]);
+// 20
+object GetNextObjectInShape(int nShape, float fSize, location lTarget, int bLineOfSight = 0, int nObjectFilter = 1, vector vOrigin = [0.0,0.0,0.0]);
+// 21
+effect EffectForcePushed();
+// 22
+void ApplyEffectToObject(int nDurationType, effect eEffect, object oTarget, float fDuration = 0.0f);
+// 23
+int GetIsObjectValid(object oObject);
 ";
 
 /// A script library with `scripts`, each by its name and with what its `main`
 /// does.
 fn scripted<const N: usize>(scripts: [(&str, &str); N]) -> Library {
+    scripted_with(scripts, Default::default())
+}
+
+/// `scripted`, with the powers of `talents`.
+fn scripted_with<const N: usize>(scripts: [(&str, &str); N], talents: Talents) -> Library {
     let catalog = Catalog::parse(FUNCTIONS).expect("the declarations parse");
     let build = |(name, body): (&str, &str)| {
         let source = format!("void main() {{ {body} }}");
@@ -235,7 +282,7 @@ fn scripted<const N: usize>(scripts: [(&str, &str); N]) -> Library {
         (name.to_string(), program)
     };
     let scripts = scripts.map(build).into();
-    Library::new(catalog, scripts, Default::default())
+    Library::new(catalog, scripts, talents)
 }
 
 /// Runs the script `name` on `caller` in the next step of `cell`.
@@ -268,6 +315,13 @@ fn with_module(level: &Level, change: impl FnOnce(&mut sim::module::ModuleData))
     let mut data = sim::module::ModuleData::clone(level.module().expect("a module"));
     change(&mut data);
     level.clone().with_module(data)
+}
+
+/// The proving ground, where the faction `hostile` fights the players.
+fn at_war(hostile: u8) -> Level {
+    with_module(&approved_tests::proving_ground(), |module| {
+        module.repute = Repute::at_war([factions::PLAYER, hostile]);
+    })
 }
 
 /// A component of a mod: its name, how long its rows last, and where they store

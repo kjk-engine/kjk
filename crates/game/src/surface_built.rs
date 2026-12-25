@@ -118,6 +118,7 @@ use bevy::render::render_resource::ShaderType;
 use bevy::render::storage::ShaderBuffer;
 use serde::Deserialize;
 
+use crate::asset_shelf::Shelf;
 use crate::surface_walls::PictureStamp;
 
 /// How many layers a material has: the paint, the steel, the rust, the dust
@@ -819,8 +820,8 @@ impl BuiltPlaces {
         &mut self,
         built: Option<&AreaBuilt>,
         sand: bool,
-        images: &mut Assets<Image>,
-        buffers: &mut Assets<ShaderBuffer>,
+        images: &mut dyn Shelf<Image>,
+        buffers: &mut dyn Shelf<ShaderBuffer>,
     ) {
         let Some(built) = built else {
             *self = BuiltPlaces::default();
@@ -841,9 +842,9 @@ impl BuiltPlaces {
             let numbers = built.params(at, sand);
             let params = match old.get(at) {
                 Some(place) => {
-                    if let Some(mut buffer) = buffers.get_mut(&place.params) {
-                        crate::shader_data::set(&mut buffer, &numbers);
-                    }
+                    buffers.change(place.params.id(), &mut |buffer| {
+                        crate::shader_data::set(buffer, &numbers);
+                    });
                     place.params.clone()
                 }
                 None => buffers.add(crate::shader_data::buffer_of(&numbers)),
@@ -918,7 +919,7 @@ fn redo_built(
         );
         return;
     }
-    places.renew(Some(&fresh), sandy(loaded), &mut images, &mut buffers);
+    places.renew(Some(&fresh), sandy(loaded), &mut *images, &mut *buffers);
     loaded.builds.insert(fresh);
     if respawn {
         scenes.respawn_primary(slots.as_deref_mut());

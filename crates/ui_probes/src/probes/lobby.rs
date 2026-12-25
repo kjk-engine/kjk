@@ -56,6 +56,7 @@ fn sample(own_slot: usize) -> ViewModel {
             ja_assets: true,
             host_has_ja: true,
             missing_ja: Vec::new(),
+            other_mods: Vec::new(),
             collision: "limited".into(),
             show_replies: true,
             cheats: "host".into(),

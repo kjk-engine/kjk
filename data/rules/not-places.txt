@@ -50,6 +50,7 @@ crates/sim/src/world/scripts.rs Gathered  # compared with the state, and then wo
 crates/sim/src/world/scripts.rs Scripts.notices  # empty between two ticks
 crates/sim/src/world/scripts.rs Scripts.state  # moved by the scripts' state
 crates/sim/src/world/scripts.rs ShapedCasts.0  # moved with what a snapshot does not have
+crates/sim/src/world/scripts.rs StandIns.0  # moved with what a snapshot does not have
 crates/sim_world/src/notice.rs Notices.0  # moved one by one
 
 # What belongs to the campaign, to the universe, to another area or to the player.

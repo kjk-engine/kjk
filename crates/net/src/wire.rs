@@ -22,7 +22,7 @@
 //!   received nothing yet, so its ack fields are zero and mean nothing).
 //!   Generation 4 would read as the magic's `K` (0x4B) and is never used.
 //!
-//! A session packet is the 19-byte `Header` followed by frames, each a
+//! A session packet is the 23-byte `Header` followed by frames, each a
 //! type byte, a varint length and that many bytes of payload, until the
 //! end of the datagram. A frame of a type this build does not know is
 //! skipped by its length, so a newer peer can add frames.
@@ -81,7 +81,15 @@ pub const MAGIC: [u8; 4] = *b"KJKN";
 /// `Lobby::ja_assets`, and per-slot `Slot::has_ja`).
 /// 23: peer platform target (`PeerTarget`) in `Credentials::target` and
 /// `Welcome::host_target` for cross-platform refusal diagnostics.
-pub const PROTOCOL_VERSION: u16 = 23;
+/// 24: a snapshot of more than 16 KiB, and a difference of more than 16
+/// fragments, goes in parts (`Message::CellSnapshot`, tag 29).
+/// `Message::Installed` says whether the host sends the keyframe of the
+/// install's result.
+/// 25: the format for a session with several active cells: the frames
+/// `frame::CELLS` and `frame::CELL_COMMANDS`, and the messages 26 to 28, 30
+/// and 31 (`session::cells_msg`). A session with one active cell has the same
+/// bytes as before.
+pub const PROTOCOL_VERSION: u16 = 25;
 /// The protocol generation in every session packet's kind byte (high
 /// nibble). Never 4: see the module docs.
 pub const GENERATION: u8 = 1;
@@ -103,8 +111,15 @@ pub const MAX_TEXT: usize = 128;
 /// The longest group label encoded in `Refusal::GameData` so worst-case
 /// `Deny` fits inside `MAX_DATAGRAM` (1120 B).
 pub const MAX_REFUSAL_GROUP_TEXT: usize = 96;
-/// The most games a `Credentials` names.
-pub const MAX_GAMES: usize = 4;
+/// The most entries of `Credentials::games`: KOTOR, KOTOR II, Jedi Academy,
+/// the stance sets (`STANCE_GAME`), and three lists of mods
+/// (`GameFingerprint::of_mods`). A guest that joins with the profile of one
+/// game sends that profile's other list and both lists of the other game's
+/// profile.
+pub const MAX_GAMES: usize = 7;
+/// The longest name of an entry of `Credentials::games`, so that all
+/// `MAX_GAMES` entries without their groups fit in one datagram.
+pub const MAX_GAME_NAME: usize = 32;
 /// The most built-in combat modes a `Credentials` or `Refusal::CombatModes` names.
 pub const MAX_COMBAT_MODES: usize = 8;
 /// The longest built-in combat mode id encoded in `Refusal::CombatModes` so
@@ -152,6 +167,13 @@ pub mod frame {
     /// Either side: the session ends, for this reason (a `Refusal`); sent
     /// in three packets of its own, as nothing answers it.
     pub const DISCONNECT: u8 = 5;
+    /// Host to client: the state of the universe and the changes of the
+    /// player's cells, in a session with several active cells
+    /// (`session::cells_msg`).
+    pub const CELLS: u8 = 6;
+    /// Client to host: commands, and the newest snapshot of each cell, in a
+    /// session with several active cells.
+    pub const CELL_COMMANDS: u8 = 7;
 }
 
 /// Why bytes could not be decoded (or encoded). Received bytes that fail
@@ -275,6 +297,15 @@ impl<'a> Reader<'a> {
         Ok(self.take(1, what)?[0])
     }
 
+    /// A byte that is 0 for no and 1 for yes.
+    pub fn flag(&mut self, what: &'static str) -> Result<bool, WireError> {
+        match self.u8(what)? {
+            0 => Ok(false),
+            1 => Ok(true),
+            _ => Err(WireError::Invalid { what }),
+        }
+    }
+
     pub fn u16(&mut self, what: &'static str) -> Result<u16, WireError> {
         Ok(u16::from_le_bytes(self.array(what)?))
     }
@@ -295,6 +326,11 @@ impl<'a> Reader<'a> {
         })?;
         self.at += len;
         Ok(value)
+    }
+
+    /// A varint that fits a u32.
+    pub fn varint32(&mut self, what: &'static str) -> Result<u32, WireError> {
+        u32::try_from(self.varint(what)?).map_err(|_| WireError::Invalid { what })
     }
 
     /// A zigzag-coded signed varint.
@@ -702,6 +738,39 @@ pub struct GameFingerprint {
     pub groups: Vec<(String, [u8; 32])>,
 }
 
+impl GameFingerprint {
+    /// The name of the entry with the mods that a guest's profile of `game`
+    /// has in a session with Jedi Academy (`ja_assets`) or without it.
+    pub fn mods_name(game: &str, ja_assets: bool) -> String {
+        let state = if ja_assets { "with" } else { "without" };
+        format!("{game} mods {state} ja")
+    }
+
+    /// The mods that a profile has in a session with Jedi Academy
+    /// (`ja_assets`) or without it. Its digest covers the files of the
+    /// profile's game (`self`), the rules, and whether the profile has
+    /// client-only mods.
+    ///
+    /// A mod that needs Jedi Academy makes a profile two lists of mods. A
+    /// guest with such a profile sends one list as its credentials and the
+    /// other one as this entry. The host can then check the guest for the
+    /// session that it plays (`Credentials::check_in_session`), and its lobby
+    /// can switch between the two. The entry is one more entry of
+    /// `Credentials::games`, so the format of the handshake is the same.
+    pub fn of_mods(&self, ja_assets: bool, rules_edition: u64, client_mods: bool) -> Self {
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(b"kjk-session-mods-v1\n");
+        hasher.update(&self.digest);
+        hasher.update(&rules_edition.to_le_bytes());
+        hasher.update(&[u8::from(client_mods)]);
+        Self {
+            game: Self::mods_name(&self.game, ja_assets),
+            digest: *hasher.finalize().as_bytes(),
+            groups: Vec::new(),
+        }
+    }
+}
+
 /// Fixed-size summary of a peer's active client-only mods sent inside
 /// `Handshake::Connect` so the datagram stays within `MAX_DATAGRAM`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -871,7 +940,7 @@ impl Credentials {
     }
 
     /// Appends the credentials; fails over the limits (`MAX_GAMES`,
-    /// `MAX_GROUPS`, `MAX_COMBAT_MODES`, `MAX_TEXT`), which decode would refuse.
+    /// `MAX_GAME_NAME`, `MAX_GROUPS`, `MAX_COMBAT_MODES`, `MAX_TEXT`).
     pub fn encode(&self, out: &mut Vec<u8>) -> Result<(), WireError> {
         let long = [self.build.as_str(), self.name.as_str()]
             .into_iter()
@@ -880,7 +949,6 @@ impl Credentials {
                     .iter()
                     .flat_map(|(id, version)| [id.as_str(), version.as_str()]),
             )
-            .chain(self.games.iter().map(|game| game.game.as_str()))
             .chain(
                 self.games
                     .iter()
@@ -897,6 +965,7 @@ impl Credentials {
         limit("combat_modes", self.combat_modes.len(), MAX_COMBAT_MODES)?;
         limit("games", self.games.len(), MAX_GAMES)?;
         for game in &self.games {
+            limit("game name", game.game.len(), MAX_GAME_NAME)?;
             limit("groups", game.groups.len(), MAX_GROUPS)?;
         }
         if self.client_mods.count == 0 && self.client_mods.digest != [0; 32] {
@@ -1100,6 +1169,46 @@ impl Credentials {
             });
         }
         Ok(())
+    }
+
+    /// [`Self::check_with_policy`] for a session with Jedi Academy
+    /// (`ja_assets`) or without it. When the client sent the mods that its
+    /// profile has in such a session (`GameFingerprint::of_mods`), they are
+    /// compared instead of the rules, the game's files and the client-only
+    /// mods of `here`.
+    pub fn check_in_session(
+        host: &Credentials,
+        here: &Credentials,
+        allow_client_mods: bool,
+        ja_assets: bool,
+    ) -> Result<(), Refusal> {
+        let sent = host.games.iter().find_map(|game| {
+            let name = GameFingerprint::mods_name(&game.game, ja_assets);
+            let mods = here.games.iter().find(|mods| mods.game == name)?;
+            Some((game, mods))
+        });
+        let Some((game, mods)) = sent else {
+            return Self::check_with_policy(host, here, allow_client_mods);
+        };
+        let mut rest = here.clone();
+        rest.rules_edition = host.rules_edition;
+        rest.client_mods = ClientModsSummary::default();
+        (rest.games.iter_mut())
+            .filter(|theirs| theirs.game == game.game)
+            .for_each(|theirs| *theirs = game.clone());
+        Self::check_with_policy(host, &rest, allow_client_mods)?;
+        let agrees =
+            |client_mods| *mods == game.of_mods(ja_assets, host.rules_edition, client_mods);
+        if agrees(false) || (allow_client_mods && agrees(true)) {
+            return Ok(());
+        }
+        // The digest of the mods names no groups. The guest's own mods often
+        // differ in the same way, and then their refusal says more.
+        Self::check_with_policy(host, here, allow_client_mods)?;
+        Err(Refusal::GameData {
+            game: game.game.clone(),
+            groups: vec!["profile".to_string()],
+        })
     }
 }
 

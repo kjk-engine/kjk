@@ -244,8 +244,8 @@ macOS:    the apps are not signed by a known developer, so macOS refuses
 Starting kjk-studio without arguments opens the project and level picker.
 Studio finds your games and uses the same settings as kjk.
 
-Mod folders and export
-----------------------
+Mod folders
+-----------
 Every kjk Studio project is a standard kjk mod folder with a mod.toml
 manifest (engine_api = \"0.4\"). You can keep a project in any folder you
 choose. By default, new projects are created in:
@@ -255,13 +255,13 @@ choose. By default, new projects are created in:
 
 Editor-only settings stay in .kjk-studio/ inside the mod folder, and
 computer-specific files (test-play saves, temporary profiles, key
-bindings, and recovery copies) stay under kjk's studio folder. When you
-are ready to share a mod, use Studio's Export action or run
-`kjk mod pack` to build a .kjkmod archive.
+bindings, and recovery copies) stay under kjk's studio folder. To share a
+mod, send its folder or a zip file of it. Other players add it in the mod
+manager.
 
-kjk Studio exports kjk mods (.kjkmod archives) only. It does not export
-mods for the original Star Wars: Knights of the Old Republic or Knights
-of the Old Republic II games.
+The mods of kjk Studio work in kjk only. Studio does not export mods for
+the original Star Wars: Knights of the Old Republic or Knights of the Old
+Republic II programs.
 
 Importing projects from kjk-editor 0.20.x
 -----------------------------------------
@@ -288,10 +288,11 @@ const LEGAL_README_STUDIO: &str = "
 Star Wars, Knights of the Old Republic and Jedi Academy are trademarks of
 their respective owners; kjk is not affiliated with or endorsed by
 them. kjk and kjk Studio are MIT licensed (LICENSE.txt). NOTICE.txt
-credits the reference projects and includes the MIT licence notice for
-the embedded line-md marker icons. THIRD-PARTY-LICENSES.html lists the
-libraries kjk is built from, and THIRD-PARTY-LICENSES-studio.html lists
-kjk Studio's.
+credits the reference projects. It includes the MIT licence notice for
+the embedded line-md marker icons, and the SIL Open Font License of the
+embedded fonts Geist, Geist Mono and Jost. THIRD-PARTY-LICENSES.html
+lists the libraries kjk is built from, and
+THIRD-PARTY-LICENSES-studio.html lists kjk Studio's.
 ";
 
 /// `LEGAL_README` in a package with NVIDIA's files, which LICENSE does not
@@ -486,6 +487,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         write(&stage.join("README.txt"), &readme)?;
         copy(&root.join("LICENSE"), &stage.join("LICENSE.txt"))?;
         copy(&root.join("NOTICE"), &stage.join("NOTICE.txt"))?;
+        copy_folder(&root.join(MOD_SKILL), &stage.join(MOD_SKILL))?;
     }
     for ((program, _), (mut writing, page)) in programs.into_iter().zip(licences) {
         let status = writing
@@ -628,8 +630,26 @@ const SDK_DOCS: &str = "docs/modding-sdk";
 const DOCS_SKILLS: &str = "docs/skills";
 /// The AI agent instruction files staged inside the kjk Studio package.
 const AGENT_SKILLS: &str = "skills";
+/// The skill that teaches an AI to manage the player's mods. The player
+/// package has it too, because `kjk mod mcp` is part of the player's kjk.
+const MOD_SKILL: &str = "skills/kjk-mods";
 /// Licence file for the `line-md` marker icons embedded in `kjk-studio`.
 const STUDIO_ICON_LICENSE: &str = "crates/kjk_studio/icons/LICENSE.md";
+/// The fonts embedded in `kjk-studio`: the name, the copyright, and the file
+/// with the text of the SIL Open Font License. Jost's file has no copyright
+/// line of its own.
+const STUDIO_FONTS: [(&str, &str, &str); 2] = [
+    (
+        "Geist and Geist Mono",
+        "Copyright 2026 The Geist Project Authors (https://github.com/vercel/geist-font)",
+        "crates/kjk_studio/fonts/OFL-Geist.txt",
+    ),
+    (
+        "Jost",
+        "Copyright 2019 indestructible type* (https://github.com/indestructible-type)",
+        "crates/kjk_studio/fonts/OFL-Jost.txt",
+    ),
+];
 
 /// Returns the archive stem for either the player package or the Studio package.
 ///
@@ -650,17 +670,42 @@ pub fn studio_readme() -> String {
     format!("{STUDIO_README}{LEGAL_README_STUDIO}")
 }
 
+/// The text of a licence file of the repository, with Unix line ends.
+fn licence_text(root: &Path, file: &str) -> Result<String, String> {
+    let path = root.join(file);
+    std::fs::read_to_string(&path)
+        .map(|text| text.replace("\r\n", "\n"))
+        .map_err(|error| format!("{}: {error}", path.display()))
+}
+
+/// The part of `NOTICE.txt` about the fonts in `kjk-studio` ([`STUDIO_FONTS`]).
+fn studio_fonts_notice(root: &Path) -> Result<String, String> {
+    let mut notice = "\nkjk Studio fonts\n\
+                      ----------------\n\
+                      These fonts are in kjk-studio (crates/kjk_studio/fonts), under the SIL\n\
+                      Open Font License 1.1.\n"
+        .to_string();
+    for (name, copyright, file) in STUDIO_FONTS {
+        let licence = licence_text(root, file)?;
+        // The copyright stands above the licence once.
+        let licence = licence.trim().trim_start_matches(copyright).trim_start();
+        if !licence.to_uppercase().contains("SIL OPEN FONT LICENSE") {
+            return Err(format!("dist: {file} is not the SIL Open Font License"));
+        }
+        notice += &format!("\n{name}\n{copyright}\n\n{licence}\n");
+    }
+    Ok(notice)
+}
+
 /// Builds `NOTICE.txt` for a kjk Studio package by combining the repository's
 /// `NOTICE` with the verbatim MIT copyright and permission notice for the
-/// embedded `line-md` marker icons from `crates/kjk_studio/icons/LICENSE.md`.
+/// embedded `line-md` marker icons from `crates/kjk_studio/icons/LICENSE.md`,
+/// and with the licences of the embedded fonts.
 pub fn studio_notice(root: &Path) -> Result<String, String> {
     let notice_path = root.join("NOTICE");
     let mut notice = std::fs::read_to_string(&notice_path)
         .map_err(|error| format!("{}: {error}", notice_path.display()))?;
-    let icon_license_path = root.join(STUDIO_ICON_LICENSE);
-    let icon_license = std::fs::read_to_string(&icon_license_path)
-        .map_err(|error| format!("{}: {error}", icon_license_path.display()))?
-        .replace("\r\n", "\n");
+    let icon_license = licence_text(root, STUDIO_ICON_LICENSE)?;
     let mit_block = icon_license
         .split_once("\n---\n")
         .map(|(_, rest)| rest.trim())
@@ -670,8 +715,8 @@ pub fn studio_notice(root: &Path) -> Result<String, String> {
         })
         .ok_or_else(|| {
             format!(
-                "dist: {} does not contain the expected line-md MIT permission notice",
-                icon_license_path.display()
+                "dist: {STUDIO_ICON_LICENSE} does not contain the expected line-md MIT permission \
+                 notice"
             )
         })?;
     if !(notice.contains("Vjacheslav Trushkin")
@@ -691,12 +736,14 @@ pub fn studio_notice(root: &Path) -> Result<String, String> {
         notice.push_str(mit_block);
         notice.push('\n');
     }
+    notice += &studio_fonts_notice(root)?;
     Ok(notice)
 }
 
 /// Stages all non-binary contents of the kjk Studio package into `stage`:
 /// `data/lights`, `docs/modding-sdk`, `docs/skills`, `skills`, `README.txt`,
-/// `LICENSE.txt`, and `NOTICE.txt` (including the `line-md` MIT notice).
+/// `LICENSE.txt`, and `NOTICE.txt` (including the `line-md` MIT notice and the
+/// licences of the fonts).
 pub fn stage_studio_extras(root: &Path, stage: &Path) -> Result<(), String> {
     copy_folder(&root.join(LIGHT_DATA), &stage.join(LIGHT_DATA))?;
     copy_folder(&root.join(SDK_DOCS), &stage.join(SDK_DOCS))?;

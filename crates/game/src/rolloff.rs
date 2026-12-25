@@ -371,11 +371,7 @@ fn mark(
 ) {
     let visual = crate::visual_settings::active(visual.as_deref());
     let traced = queries.is_some_and(|q| q.traced);
-    // A bake that leaves the suns' direct light out needs them drawn live,
-    // so "auto" turns the ray-traced direct light on for it.
-    let baked = primary
-        .get()
-        .is_some_and(|s| s.bake_untraced());
+    let baked = crate::light_mode::untraced_or_expected(primary.get());
     let rt_needs = traced
         && (rt_direct_active_for(*lighting, baked, traced, visual.rt_direct) || visual.rt_gi);
     let overdraw = crate::render_options::overdraw_debug() != 0;
@@ -525,9 +521,7 @@ fn tell_shader(
             0
         };
         let traced = linear_on && queries.is_some_and(|q| q.traced);
-        let baked = primary
-            .get()
-            .is_some_and(|s| s.bake_untraced());
+        let baked = crate::light_mode::untraced_or_expected(primary.get());
         let rt_direct = if rt_direct_active_for(*lighting, baked, traced, visual.rt_direct) {
             RT_DIRECT_BIT
         } else {

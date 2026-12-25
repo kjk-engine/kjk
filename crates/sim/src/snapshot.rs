@@ -28,7 +28,13 @@ use crate::motion::{Anim, Ground, MotionState, Part};
 use crate::reconcile::Origin;
 use crate::rng::SimRng;
 use crate::script::dialogue::{Conversation, Told};
+use crate::visitors::Visitors;
 use crate::wire::{DecodeError, Reader, Stored, Versions, Writer, read_fixed, write_fixed};
+
+mod redact;
+
+use redact::Named;
+pub use redact::Redacted;
 
 const MAGIC: &[u8; 4] = b"KJKS";
 /// Bump when the encoding changes: old snapshots then refuse to decode
@@ -593,7 +599,11 @@ const MAGIC: &[u8; 4] = b"KJKS";
 /// 157: a character keeps the mine kit picked for its mine key (`Picks::mine`).
 /// Old saves: old saves read no mine kit picked: the mine key lays the
 /// deadliest kit the character can set, as before.
-pub const VERSION: u32 = 157 + crate::pending::SNAPSHOT;
+/// 158: Seam 6 `DeferredModEvent` carries `tick`, `cell`, and `actors`. A
+/// conversation says whether it began in a cell that never stops. Old saves:
+/// old snapshots read `DeferredModEvent` with `tick = 0`, `cell = CellId(0)`,
+/// `actors = [None, None]`.
+pub const VERSION: u32 = 158 + crate::pending::SNAPSHOT;
 /// The version this build writes, for a save's meta to name.
 pub const FORMAT: u32 = VERSION;
 
@@ -1590,6 +1600,11 @@ impl EntityState {
     pub fn is_actor(&self) -> bool {
         is_actor(self.kind)
     }
+
+    /// Its sheet: its own, or that of its facts in `instances`.
+    pub fn sheet_in(&self, instances: &crate::Instances) -> Option<Sheet> {
+        (self.sheet).or_else(|| instances.of_entity(self)?.sheet)
+    }
 }
 
 /// Players and creatures are characters.
@@ -1630,6 +1645,11 @@ pub struct Snapshot {
     /// The party's gold and items, the trades under way and their stock.
     pub goods: Arc<Goods>,
     pub spawned: Arc<Vec<Spawned>>,
+    /// Those of `entities` who came from another cell, with their facts,
+    /// because the level of this cell lacks their templates. The bytes and the
+    /// hash of a snapshot do not have them. Whoever stores or sends a cell
+    /// keeps them beside its snapshot (`Visitors::encode`). `away` is empty.
+    pub visitors: Arc<Visitors>,
     /// The module's placements as first installed, which a changed module
     /// is matched against (`crate::reconcile`); none for a module whose
     /// save did not keep them.
@@ -1802,40 +1822,27 @@ impl Snapshot {
     /// interned cold sheets, and cached `SharedSections` wire blobs (`Seam 7+`)
     /// so unchanged mod sections avoid re-encoding and giant state allocations.
     pub fn hash(&self) -> SnapshotHash {
-        let mut hasher = blake3::Hasher::new();
-        let mut buf = Writer::default();
-        self.encode_head(&mut buf);
-        hasher.update(&buf.0);
-        hasher.update(
-            &u32::try_from(self.entities.len())
-                .expect("fewer than 2^32 entities")
-                .to_le_bytes(),
-        );
-        for entity in &self.entities {
-            buf.0.clear();
-            encode_entity_hot(entity, &mut buf);
-            hasher.update(&buf.0);
-            match &entity.sheet {
-                None => {
-                    hasher.update(&[0u8]);
-                }
-                Some(sheet) => {
-                    hasher.update(&intern_sheet_bytes(sheet));
-                }
+        Gathered::with(|hasher| {
+            hasher.write_with(|buf| {
+                self.encode_head(buf);
+                buf.u32(u32::try_from(self.entities.len()).expect("fewer than 2^32 entities"));
+            });
+            for entity in &self.entities {
+                hasher.write_with(|buf| {
+                    encode_entity_hot(entity, buf);
+                    encode_entity_cold(entity, buf);
+                });
             }
-        }
-        buf.0.clear();
-        self.encode_tail(&mut buf);
-        hasher.update(&buf.0);
-        let mod_comp = self
-            .mod_components
-            .encoded_or_init(crate::components::encode_sections_arc);
-        hasher.update(&mod_comp);
-        let mod_kv = self
-            .mod_kv
-            .encoded_or_init(|s| crate::kv::encode_kv_sections_arc(s, false));
-        hasher.update(&mod_kv);
-        SnapshotHash(*hasher.finalize().as_bytes())
+            hasher.write_with(|buf| self.encode_tail(buf));
+            let mod_comp = self
+                .mod_components
+                .encoded_or_init(crate::components::encode_sections_arc);
+            hasher.update(&mod_comp);
+            let mod_kv = self
+                .mod_kv
+                .encoded_or_init(|s| crate::kv::encode_kv_sections_arc(s, false));
+            hasher.update(&mod_kv);
+        })
     }
 
     /// Host-only determinism hash covering [`Self::hash`] plus every
@@ -2182,11 +2189,10 @@ impl Snapshot {
         }
         let side = |entity: &EntityState, party: bool| {
             let fighter = entity.fighter.as_ref()?;
-            let sheet = (entity.sheet)
-                .or_else(|| instances.of_entity(entity).and_then(|facts| facts.sheet))?;
+            let sheet = entity.sheet_in(instances)?;
             Some(crate::module::Side {
                 id: entity.id.0,
-                faction: fighter.faction.unwrap_or(sheet.faction),
+                faction: crate::world::faction_of(fighter, &sheet),
                 party,
             })
         };
@@ -2250,6 +2256,9 @@ impl Snapshot {
     /// executable's hostile creature that sees a party member [verify]); 0
     /// for none.
     pub fn transit_refusal(&self, barred: bool) -> u32 {
+        if barred {
+            return transit::BARRED;
+        }
         use rules::party::return_to_ship::TOGETHER_M;
         let leader = self.body(crate::world::LEADER_SEAT);
         let apart = leader.is_some_and(|leader| {
@@ -2266,9 +2275,7 @@ impl Snapshot {
                     d > TOGETHER_M * TOGETHER_M
                 })
         });
-        if barred {
-            transit::BARRED
-        } else if apart {
+        if apart {
             transit::APART
         } else if self.in_combat {
             transit::FOES
@@ -2647,15 +2654,43 @@ impl Snapshot {
     /// The encoding cut where the network diffs it (`Parts`); `join` makes
     /// the same snapshot again.
     pub fn split(&self) -> Parts {
+        self.split_rows(self.entities.iter().map(Snapshot::record_parts))
+    }
+
+    /// `split` for a cell whose earlier snapshot was cut into `base`. A row,
+    /// or another shared part, that has the same bytes as in `base` is the
+    /// base's own `Arc`. A reader can then see without comparing bytes that
+    /// it did not change.
+    pub fn split_onto(&self, base: &Parts) -> Parts {
+        let ids = self.entities.iter().map(|entity| entity.id);
+        let rows = self.entities.iter().zip(places(&base.entities, ids));
+        let mut parts = self.split_rows(rows.map(|(entity, at)| match at {
+            Some(at) => Snapshot::record_onto(entity, &base.entities[at]),
+            None => Snapshot::record_parts(entity),
+        }));
+        for (now, before) in parts.shared_mut().into_iter().zip(base.shared()) {
+            share(now, before);
+        }
+        if crate::components::has_mod_sections(&parts.mod_components) {
+            let ids = self.entities.iter().map(|entity| entity.id);
+            for (row, at) in (parts.entities.iter_mut()).zip(places(&base.entities, ids)) {
+                if let Some(at) = at {
+                    share(&mut row.mods, &base.entities[at].mods);
+                }
+            }
+        }
+        parts
+    }
+
+    /// `split` with the rows of the entities given, each still without its
+    /// mod components.
+    fn split_rows(&self, rows: impl Iterator<Item = EntityPart>) -> Parts {
         let mut head = Writer::default();
         self.encode_head(&mut head);
         let mut tail = Writer::default();
         self.encode_tail_hot(&mut tail);
         let (mod_components, entities) = if self.mod_components.is_empty() {
-            (
-                crate::components::empty_sections_bytes(),
-                self.entities.iter().map(Snapshot::record_parts).collect(),
-            )
+            (crate::components::empty_sections_bytes(), rows.collect())
         } else {
             let entity_ids: Vec<SimId> = self.entities.iter().map(|e| e.id).collect();
             let digests = self.mod_components.digests_or_init(|sections| {
@@ -2671,15 +2706,9 @@ impl Snapshot {
                     Some(&digests),
                     &entity_ids,
                 );
-            let entities = self
-                .entities
-                .iter()
+            let entities = rows
                 .zip(per_entity_mods)
-                .map(|(entity, mods)| {
-                    let mut part = Snapshot::record_parts(entity);
-                    part.mods = mods;
-                    part
-                })
+                .map(|(row, mods)| EntityPart { mods, ..row })
                 .collect();
             (headers, entities)
         };
@@ -2710,18 +2739,30 @@ impl Snapshot {
         record.0
     }
 
-    /// One entity's record split into per-tick hot bytes and memoized cold sheet bytes.
-    pub fn record_parts(entity: &EntityState) -> EntityPart {
-        let mut hot = Writer::default();
-        encode_entity_hot(entity, &mut hot);
-        let cold = match &entity.sheet {
-            None => absent_cold_byte(),
-            Some(sheet) => intern_sheet_bytes(sheet),
-        };
+    /// `record_parts`, where a part that has the same bytes as `before`'s is
+    /// `before`'s own.
+    fn record_onto(entity: &EntityState, before: &EntityPart) -> EntityPart {
         EntityPart {
             id: entity.id,
-            hot: Arc::from(hot.0),
-            cold,
+            hot: with_scratch(
+                |out| encode_entity_hot(entity, out),
+                |hot| kept(&before.hot, hot).unwrap_or_else(|| Arc::from(hot)),
+            ),
+            cold: with_scratch(
+                |out| encode_entity_cold(entity, out),
+                |cold| kept(&before.cold, cold),
+            )
+            .unwrap_or_else(|| cold_bytes(entity)),
+            mods: crate::components::empty_entity_mods(),
+        }
+    }
+
+    /// One entity's record split into per-tick hot bytes and memoized cold sheet bytes.
+    pub fn record_parts(entity: &EntityState) -> EntityPart {
+        EntityPart {
+            id: entity.id,
+            hot: with_scratch(|out| encode_entity_hot(entity, out), |hot| Arc::from(hot)),
+            cold: cold_bytes(entity),
             mods: crate::components::empty_entity_mods(),
         }
     }
@@ -2730,8 +2771,21 @@ impl Snapshot {
     /// snapshot built from parts passes every check a decoded one does. The
     /// stash is the parts' own, shared, not decoded again.
     pub fn join(parts: &Parts) -> Result<Snapshot, DecodeError> {
+        Snapshot::join_rows(parts, None)
+    }
+
+    /// `join` for a cell whose earlier snapshot was joined from `base`, its
+    /// parts and the snapshot. An entity whose row is the base's own `Arc`
+    /// (`split_onto`, and a delta that keeps a row) is copied from the base's
+    /// snapshot. Its row is not decoded again.
+    pub fn join_onto(parts: &Parts, base: (&Parts, &Snapshot)) -> Result<Snapshot, DecodeError> {
+        Snapshot::join_rows(parts, Some(Rows { parts, base }))
+    }
+
+    fn join_rows(parts: &Parts, rows: Option<Rows>) -> Result<Snapshot, DecodeError> {
         Snapshot::read(
-            &parts.state(),
+            &parts.state(rows.is_none()),
+            rows,
             Some(&parts.stash),
             Some((
                 &parts.authority_components,
@@ -2798,18 +2852,25 @@ impl Snapshot {
     }
 
     fn encode_tail_first_party(&self, out: &mut Writer) {
-        self.encode_tail_hot_inner(&self.stash.first_party_digest(), true, out);
+        let named = Named::of(self);
+        self.encode_tail_hot_inner(&named, &self.stash.first_party_digest(), true, out);
         for cold in self.encode_tail_cold_parts() {
             out.bytes(&cold);
         }
     }
 
     fn encode_tail_hot(&self, out: &mut Writer) {
-        self.encode_tail_hot_inner(&self.stash.digest(), false, out);
+        self.encode_tail_hot_inner(&Named::of(self), &self.stash.digest(), false, out);
     }
 
-    fn encode_tail_hot_inner(&self, stash_digest: &[u8; 32], first_party: bool, out: &mut Writer) {
-        match &self.transition {
+    fn encode_tail_hot_inner(
+        &self,
+        named: &Named<'_>,
+        stash_digest: &[u8; 32],
+        first_party: bool,
+        out: &mut Writer,
+    ) {
+        match &named.transition {
             Some(transition) => {
                 out.u8(1);
                 out.u8(transition.seat.0);
@@ -2820,7 +2881,7 @@ impl Snapshot {
             None => out.u8(0),
         }
         out.bytes(stash_digest);
-        self.talk.encode(out);
+        named.talk.encode(out);
         write_fixed(out, self.lost.as_ref(), &0, |ms, out| out.u64(*ms));
         out.u8(u8::from(self.in_combat));
         match self.paused_by {
@@ -2830,7 +2891,7 @@ impl Snapshot {
             }
             None => out.u8(0),
         }
-        match &self.ready {
+        match &named.ready {
             Some(check) => {
                 out.u8(1);
                 check.encode(out);
@@ -2843,21 +2904,21 @@ impl Snapshot {
             out.u8(kept.npc);
             out.u64(kept.at_ms);
         }
-        write_fixed(out, self.leading.as_ref(), &SimId(0), |id, out| {
+        write_fixed(out, named.leading.as_ref(), &SimId(0), |id, out| {
             out.u32(id.0);
         });
         out.u8(u8::from(self.solo));
-        match &self.minigame {
+        match &named.minigame {
             Some(course) => {
                 out.u8(1);
                 course.encode(out);
             }
             None => out.u8(0),
         }
-        crate::pazaak::encode_tables(&self.pazaak, out);
-        crate::visuals::encode(&self.visuals, out);
-        out.u32(u32::try_from(self.departing.len()).expect("fewer than 2^32 departing"));
-        for going in &self.departing {
+        crate::pazaak::encode_tables(&named.pazaak, out);
+        crate::visuals::encode(&named.visuals, out);
+        out.u32(u32::try_from(named.departing.len()).expect("fewer than 2^32 departing"));
+        for going in named.departing.iter() {
             if first_party {
                 encode_entity_first_party(&going.entity, out);
             } else {
@@ -2867,33 +2928,33 @@ impl Snapshot {
             out.u32(going.fade_ms);
         }
         self.screens.encode(out);
-        crate::remote::encode(&self.remotes, out);
-        out.u8(u8::try_from(self.puppets.len()).expect("fewer than 256 puppets"));
-        for puppet in &self.puppets {
+        crate::remote::encode(&named.remotes, out);
+        out.u8(u8::try_from(named.puppets.len()).expect("fewer than 256 puppets"));
+        for puppet in named.puppets.iter() {
             out.u32(puppet.0);
         }
         self.saber_rules.encode(out);
         out.u8(u8::from(self.targeted_blocks));
-        out.u8(u8::try_from(self.waiting.len()).expect("fewer than 256 companions"));
-        for waiting in &self.waiting {
+        out.u8(u8::try_from(named.waiting.len()).expect("fewer than 256 companions"));
+        for waiting in named.waiting.iter() {
             out.u32(waiting.0);
         }
         out.u16(self.damage_taken.party());
         out.u16(self.damage_taken.enemies());
         self.cheats.encode(out);
         if !first_party {
-            crate::world::ground_nav::CombatExchange::encode_list(&self.combat_exchanges, out);
-            crate::world::ground_nav::ForceLeapArc::encode_list(&self.force_leaps, out);
-            out.u8(u8::try_from(self.ai_styles.len()).expect("fewer than 256 party members"));
-            for (who, style) in &self.ai_styles {
+            crate::world::ground_nav::CombatExchange::encode_list(&named.combat_exchanges, out);
+            crate::world::ground_nav::ForceLeapArc::encode_list(&named.force_leaps, out);
+            out.u8(u8::try_from(named.ai_styles.len()).expect("fewer than 256 party members"));
+            for (who, style) in named.ai_styles.iter() {
                 out.u32(who.0);
                 out.u8(*style);
             }
-            crate::world::ground_nav::NavGoalEntry::encode_list(&self.mod_nav_goals, out);
-            crate::world::ground_nav::FacingGoalEntry::encode_list(&self.mod_facing_goals, out);
+            crate::world::ground_nav::NavGoalEntry::encode_list(&named.mod_nav_goals, out);
+            crate::world::ground_nav::FacingGoalEntry::encode_list(&named.mod_facing_goals, out);
             encode_mod_pause(self.mod_pause, out);
             out.u32(self.world_conversations);
-            crate::walk::LinkCrossing::encode_list(&self.link_crossings, out);
+            crate::walk::LinkCrossing::encode_list(&named.link_crossings, out);
         }
     }
 
@@ -2913,14 +2974,18 @@ impl Snapshot {
     }
 
     pub fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
-        Snapshot::read(bytes, None, None, VERSION, &mut { Versions::THIS_BUILD })
+        Snapshot::read(bytes, None, None, None, VERSION, &mut {
+            Versions::THIS_BUILD
+        })
     }
 
     /// Decodes a snapshot of any version from `OLDEST` to `VERSION`, for the
     /// converted replay check (`Recording::decode_converting` and
     /// `kjk sim replay --converted`).
     pub fn decode_any(bytes: &[u8]) -> Result<Self, DecodeError> {
-        Snapshot::read(bytes, None, None, OLDEST, &mut { Versions::THIS_BUILD })
+        Snapshot::read(bytes, None, None, None, OLDEST, &mut {
+            Versions::THIS_BUILD
+        })
     }
 
     /// Decodes a save's snapshot, which may be of any version from
@@ -2929,16 +2994,18 @@ impl Snapshot {
         bytes: &[u8],
         versions: &mut Versions,
     ) -> Result<Self, DecodeError> {
-        Snapshot::read(bytes, None, None, OLDEST, versions)
+        Snapshot::read(bytes, None, None, None, OLDEST, versions)
     }
 
     /// Decodes `bytes`, of a version from `oldest` on, the other stored
     /// formats in it of `versions` (its own then set in them): a whole
     /// encoding, or with `stash` given, the encoding up to the authority
     /// component sections and the stash's bytes (`Parts::state`), whose digest
-    /// must be the one the tail carries.
+    /// must be the one the tail carries. With `rows` given, the entities come
+    /// from there and are not in `bytes`.
     fn read(
         bytes: &[u8],
+        rows: Option<Rows>,
         stash: Option<&Stash>,
         authority_override: Option<(&[u8], &[u8], &[u8])>,
         oldest: u32,
@@ -2996,7 +3063,10 @@ impl Snapshot {
         let fade = read_fixed(&mut input, &Fade::BLANK, Fade::decode, "fade flag")?;
         let world_fade_in = WorldFadeIn::decode(&mut input)?;
         let video_effect = read_fixed(&mut input, &0, |input| input.u16(), "video effect flag")?;
-        let entities = decode_entities(&mut input, ids.end())?;
+        let entities = match rows {
+            Some(rows) => rows.decode(ids.end())?,
+            None => decode_entities(&mut input, ids.end())?,
+        };
         let current = input.since(crate::since::snapshot::FEAT_COOP_NET_OVERHAUL);
         let transition = decode_transition(&mut input)?;
         let digest_at = input.at();
@@ -3327,6 +3397,7 @@ impl Snapshot {
             talk,
             goods,
             spawned,
+            visitors: Arc::default(),
             roster,
             progress,
             personas,
@@ -3776,6 +3847,108 @@ pub struct EntityPart {
     pub mods: Arc<[u8]>,
 }
 
+impl EntityPart {
+    /// Whether this row and `other` are the same memory. Rows with the same
+    /// bytes in different memory are not.
+    pub fn is(&self, other: &EntityPart) -> bool {
+        self.id == other.id
+            && Arc::ptr_eq(&self.hot, &other.hot)
+            && Arc::ptr_eq(&self.cold, &other.cold)
+            && Arc::ptr_eq(&self.mods, &other.mods)
+    }
+}
+
+/// Where the row of each of `ids` is in `rows`. Both are in the order of
+/// their ids.
+pub fn places<'r>(
+    rows: &'r [EntityPart],
+    ids: impl Iterator<Item = SimId> + 'r,
+) -> impl Iterator<Item = Option<usize>> + 'r {
+    let mut at = 0;
+    ids.map(move |id| {
+        while rows.get(at).is_some_and(|row| row.id < id) {
+            at += 1;
+        }
+        rows.get(at).filter(|row| row.id == id).map(|_| at)
+    })
+}
+
+/// `before` when its bytes are `now`.
+fn kept(before: &Arc<[u8]>, now: &[u8]) -> Option<Arc<[u8]>> {
+    (**before == *now).then(|| before.clone())
+}
+
+/// Makes `now` the same memory as `before` when the bytes are the same.
+fn share(now: &mut Arc<[u8]>, before: &Arc<[u8]>) {
+    if !Arc::ptr_eq(now, before)
+        && let Some(before) = kept(before, now)
+    {
+        *now = before;
+    }
+}
+
+/// What `read` makes of the bytes that `write` wrote. The memory they are
+/// written to is used again by the next call.
+fn with_scratch<T>(write: impl FnOnce(&mut Writer), read: impl FnOnce(&[u8]) -> T) -> T {
+    thread_local! {
+        static SCRATCH: RefCell<Writer> = RefCell::default();
+    }
+    SCRATCH.with_borrow_mut(|scratch| {
+        scratch.0.clear();
+        write(scratch);
+        read(&scratch.0)
+    })
+}
+
+/// An entity's sheet as its row has it.
+fn cold_bytes(entity: &EntityState) -> Arc<[u8]> {
+    match &entity.sheet {
+        None => absent_cold_byte(),
+        Some(sheet) => intern_sheet_bytes(sheet),
+    }
+}
+
+/// The entities of `parts` on top of a base (`Snapshot::join_onto`).
+struct Rows<'a> {
+    parts: &'a Parts,
+    base: (&'a Parts, &'a Snapshot),
+}
+
+impl Rows<'_> {
+    fn decode(&self, ids_end: u32) -> Result<Vec<EntityState>, DecodeError> {
+        let (base, snapshot) = self.base;
+        let rows = &self.parts.entities;
+        let mut entities: Vec<EntityState> = Vec::with_capacity(rows.len());
+        let mut record = Vec::new();
+        let places = places(&base.entities, rows.iter().map(|row| row.id));
+        for (row, at) in rows.iter().zip(places) {
+            let same = at
+                .filter(|&at| base.entities[at].is(row))
+                .and_then(|at| snapshot.entities.get(at))
+                .filter(|entity| entity.id == row.id);
+            if let Some(entity) = same
+                && in_order(entities.last(), entity.id, ids_end)
+            {
+                entities.push(*entity);
+                continue;
+            }
+            record.clear();
+            record.extend_from_slice(&row.hot);
+            record.extend_from_slice(&row.cold);
+            let mut input = Reader::new("entity", &record);
+            entities.push(decode_entity(&mut input, entities.last(), ids_end)?);
+            input.finish()?;
+        }
+        Ok(entities)
+    }
+}
+
+/// Whether `id` may follow the entity `last`: ids rise, and stay below
+/// `ids_end`.
+fn in_order(last: Option<&EntityState>, id: SimId, ids_end: u32) -> bool {
+    last.is_none_or(|last| last.id < id) && id.0 < ids_end
+}
+
 /// A snapshot's encoding split for delta compression (`head`, entity hot/cold parts,
 /// `tail`, `tail_cold` [spawned, goods, progress, personas, explored, roster, standing],
 /// `mod_components`, `authority_components`, and `stash`). Concatenated in canonical
@@ -3819,10 +3992,104 @@ impl Default for Parts {
     }
 }
 
+/// BLAKE3 with its bytes collected first. It hashes many blocks at once, but
+/// only within one `update`, and an entity's record is about one block long.
+/// The hash is the same however the bytes are cut.
+struct Gathered<'a> {
+    hasher: blake3::Hasher,
+    waiting: &'a mut Writer,
+}
+
+impl Gathered<'_> {
+    const MOST: usize = 64 * 1024;
+
+    fn with(run: impl FnOnce(&mut Gathered<'_>)) -> SnapshotHash {
+        thread_local! {
+            static WAITING: RefCell<Writer> =
+                RefCell::new(Writer(Vec::with_capacity(Gathered::MOST)));
+        }
+        WAITING.with(|cell| {
+            let mut fallback;
+            let mut guard = cell.try_borrow_mut().ok();
+            let waiting = match guard.as_deref_mut() {
+                Some(waiting) => waiting,
+                None => {
+                    fallback = Writer(Vec::with_capacity(Gathered::MOST));
+                    &mut fallback
+                }
+            };
+            waiting.0.clear();
+            let mut gathered = Gathered {
+                hasher: blake3::Hasher::new(),
+                waiting,
+            };
+            run(&mut gathered);
+            let hash = gathered.finish();
+            waiting.0.clear();
+            if waiting.0.capacity() > Gathered::MOST * 2 {
+                waiting.0 = Vec::with_capacity(Gathered::MOST);
+            }
+            hash
+        })
+    }
+
+    fn write_with(&mut self, write: impl FnOnce(&mut Writer)) {
+        write(self.waiting);
+        if self.waiting.0.len() >= Gathered::MOST {
+            self.hasher();
+        }
+    }
+
+    fn update(&mut self, mut bytes: &[u8]) {
+        if self.waiting.0.is_empty() && bytes.len() >= Gathered::MOST {
+            self.hasher.update(bytes);
+            return;
+        }
+        while !bytes.is_empty() {
+            let room = Gathered::MOST.saturating_sub(self.waiting.0.len());
+            if room == 0 {
+                self.hasher();
+                continue;
+            }
+            let (now, later) = bytes.split_at(room.min(bytes.len()));
+            self.waiting.0.extend_from_slice(now);
+            bytes = later;
+            if self.waiting.0.len() >= Gathered::MOST {
+                self.hasher();
+            }
+        }
+    }
+
+    /// The hasher itself, with everything so far in it.
+    fn hasher(&mut self) -> &mut blake3::Hasher {
+        if !self.waiting.0.is_empty() {
+            self.hasher.update(&self.waiting.0);
+            self.waiting.0.clear();
+        }
+        &mut self.hasher
+    }
+
+    fn finish(mut self) -> SnapshotHash {
+        SnapshotHash(*self.hasher().finalize().as_bytes())
+    }
+}
+
 impl Parts {
+    /// The parts that are shared as they are while they do not change.
+    pub fn shared(&self) -> [&Arc<[u8]>; 9] {
+        let [a, b, c, d, e, f, g] = &self.tail_cold;
+        [a, b, c, d, e, f, g, &self.mod_components, &self.mod_kv]
+    }
+
+    fn shared_mut(&mut self) -> [&mut Arc<[u8]>; 9] {
+        let [a, b, c, d, e, f, g] = &mut self.tail_cold;
+        let mods = (&mut self.mod_components, &mut self.mod_kv);
+        [a, b, c, d, e, f, g, mods.0, mods.1]
+    }
+
     /// The whole encoding (`Snapshot::encode`'s bytes).
     pub fn bytes(&self) -> Vec<u8> {
-        let mut out = self.state();
+        let mut out = self.state(true);
         out.extend_from_slice(&self.authority_components);
         out.extend_from_slice(&self.authority_kv);
         out.extend_from_slice(&self.deferred_mod_events);
@@ -3834,30 +4101,31 @@ impl Parts {
     /// the tail (hot + cold), `mod_components`, and `mod_kv`, not
     /// authority-only sections or the stash's bytes.
     pub fn hash(&self) -> SnapshotHash {
-        let mut hasher = blake3::Hasher::new();
-        hasher.update(&self.head);
-        hasher.update(&self.count().to_le_bytes());
-        for entity in &self.entities {
-            hasher.update(&entity.hot);
-            hasher.update(&entity.cold);
-        }
-        hasher.update(&self.tail);
-        for cold in &self.tail_cold {
-            hasher.update(cold);
-        }
-        crate::components::hash_sections_from_parts(
-            &self.mod_components,
-            &self.entities,
-            &mut hasher,
-        );
-        hasher.update(&self.mod_kv);
-        SnapshotHash(*hasher.finalize().as_bytes())
+        Gathered::with(|hasher| {
+            hasher.update(&self.head);
+            hasher.update(&self.count().to_le_bytes());
+            for entity in &self.entities {
+                hasher.update(&entity.hot);
+                hasher.update(&entity.cold);
+            }
+            hasher.update(&self.tail);
+            for cold in &self.tail_cold {
+                hasher.update(cold);
+            }
+            crate::components::hash_sections_from_parts(
+                &self.mod_components,
+                &self.entities,
+                hasher.hasher(),
+            );
+            hasher.update(&self.mod_kv);
+        })
     }
 
-    /// The encoding up to `authority_components` and the stash's bytes.
-    fn state(&self) -> Vec<u8> {
-        let records: usize = self
-            .entities
+    /// The encoding up to `authority_components` and the stash's bytes, with
+    /// or without the entities.
+    fn state(&self, with_entities: bool) -> Vec<u8> {
+        let entities: &[EntityPart] = if with_entities { &self.entities } else { &[] };
+        let records: usize = entities
             .iter()
             .map(|entity| entity.hot.len() + entity.cold.len())
             .sum();
@@ -3874,8 +4142,10 @@ impl Parts {
                 + self.mod_kv.len(),
         );
         out.extend_from_slice(&self.head);
-        out.extend_from_slice(&self.count().to_le_bytes());
-        for entity in &self.entities {
+        if with_entities {
+            out.extend_from_slice(&self.count().to_le_bytes());
+        }
+        for entity in entities {
             out.extend_from_slice(&entity.hot);
             out.extend_from_slice(&entity.cold);
         }
@@ -4418,9 +4688,14 @@ fn encode_entity_cold(entity: &EntityState, out: &mut Writer) {
     }
 }
 
+/// For how many entities `decode_entities` makes room before it has read them.
+const MOST_AT_ONCE: u32 = 512;
+
 fn decode_entities(input: &mut Reader, ids_end: u32) -> Result<Vec<EntityState>, DecodeError> {
     let count = input.u32()?;
-    let mut entities: Vec<EntityState> = Vec::new();
+    // An entity takes almost 7 kB, and a client keeps the last snapshots, so
+    // the list has no room that it does not need. The count can be a lie.
+    let mut entities: Vec<EntityState> = Vec::with_capacity(count.min(MOST_AT_ONCE) as usize);
     for _ in 0..count {
         let entity = decode_entity(input, entities.last(), ids_end)?;
         entities.push(entity);
@@ -4503,7 +4778,7 @@ fn decode_entity(
 ) -> Result<EntityState, DecodeError> {
     let at = input.at();
     let id = SimId(input.u32()?);
-    if last.is_some_and(|last| last.id >= id) || id.0 >= ids_end {
+    if !in_order(last, id, ids_end) {
         return Err(input.invalid("entity id order", at));
     }
     let at = input.at();

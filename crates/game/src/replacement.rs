@@ -447,8 +447,15 @@ fn built(area_data: &AreaData, ir: &ModelIr, is_room: bool, with_parts: bool) ->
     let mut fit = Fit::new(ir);
     let mut fitted = Vec::new();
     let mut tried = false;
+    let mut whole_model = false;
     for (at, (file, label)) in files.iter().zip(&labels).enumerate() {
         let read = file.read_up_to(MOST_BYTES).and_then(|bytes| {
+            // A `.glb` that names no mesh of the game's model is a model of its
+            // own. The game already has it as a `.mdl` (`mod_assets`).
+            if !is_room && mod_assets::is_whole_model(&bytes) {
+                whole_model = true;
+                return Ok(false);
+            }
             let placements =
                 is_placements(file).then(|| crate::shared_model::Placements::parse(&bytes)).transpose()?;
             let unbaked = placements.as_ref().map_or_else(|| has_mark(&bytes, "kjk_unbaked"), |p| p.unbaked);
@@ -497,7 +504,7 @@ fn built(area_data: &AreaData, ir: &ModelIr, is_room: bool, with_parts: bool) ->
             fitted.join(", ")
         );
     });
-    if result.is_none() && tried {
+    if result.is_none() && tried && !whole_model {
         warn!("replacement: no file of the {kind} {} fits, so the original is drawn", ir.name);
     }
     if ir.id != 0

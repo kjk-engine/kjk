@@ -9,6 +9,7 @@
 #[cfg(feature = "probes")]
 pub mod camera_room_probes;
 
+use crate::asset_shelf::Shelf;
 use crate::lights::GpuLight;
 use crate::transforms::Transforms;
 use crate::viewer::{LoadedScene, Placed, RoomView};
@@ -1314,9 +1315,9 @@ impl SharedImages {
     }
 
     /// The image of `key` when it is still loaded.
-    fn loaded(&self, key: &ImageKey, images: &mut Assets<Image>) -> Option<Handle<Image>> {
+    fn loaded(&self, key: &ImageKey, images: &mut dyn Shelf<Image>) -> Option<Handle<Image>> {
         let id = *self.known().get(key)?;
-        images.get_strong_handle(id)
+        images.handle_of(id)
     }
 
     fn remember(&self, key: ImageKey, id: AssetId<Image>) {
@@ -1411,6 +1412,25 @@ impl SharedImages {
         })
     }
 
+    /// The images of texture `name` and of its flip-book frames that `pool`
+    /// has, with their keys and their bytes.
+    pub fn find_in_pool(
+        &self,
+        (name, texture): (&str, &TextureIr),
+        images: &mut dyn Shelf<Image>,
+        pool: &mut crate::vram_pool::AssetTexturePool,
+    ) -> Vec<(crate::vram_pool::TexturePoolKey, Handle<Image>, usize)> {
+        let frames = flipbook_rate(texture).map_or(0, |(count, _)| count as u16);
+        let builder = crate::vram_pool::ImageBuilder::Material;
+        (0..=frames)
+            .filter_map(|frame| {
+                let key = self.pool_key(name, texture, 0, frame, builder)?;
+                let (handle, bytes) = pool.lookup(&key, images)?;
+                Some((key, handle, bytes))
+            })
+            .collect()
+    }
+
     /// Acquires the stock (`variant = 0`, `frame = 0`) image of `name`,
     /// consulting `pool` (unless `bypass_pool` is set, e.g. in Studio) before
     /// uploading. Returns `(handle, vram_bytes, pool_key_if_static)`.
@@ -1418,7 +1438,7 @@ impl SharedImages {
         &self,
         name: &str,
         texture: &TextureIr,
-        images: &mut Assets<Image>,
+        images: &mut dyn Shelf<Image>,
         mut pool: Option<&mut crate::vram_pool::AssetTexturePool>,
         bypass_pool: bool,
     ) -> (
@@ -1428,9 +1448,7 @@ impl SharedImages {
     ) {
         let key = (name.to_string(), 0, 0);
         if let Some(handle) = self.loaded(&key, images) {
-            let bytes = images
-                .get(handle.id())
-                .map_or(0, crate::vram_pool::image_vram_bytes);
+            let bytes = vram_bytes_in(images, handle.id());
             let pkey = (!bypass_pool)
                 .then(|| {
                     self.pool_key(
@@ -1499,7 +1517,7 @@ impl SharedImages {
         &self,
         name: &str,
         texture: &TextureIr,
-        images: &mut Assets<Image>,
+        images: &mut dyn Shelf<Image>,
         mut pool: Option<&mut crate::vram_pool::AssetTexturePool>,
         bypass_pool: bool,
     ) -> Option<(
@@ -1518,9 +1536,7 @@ impl SharedImages {
             let frame_num = (idx + 1) as u16;
             let key = (name.to_string(), 0, frame_num);
             if let Some(handle) = self.loaded(&key, images) {
-                let bytes = images
-                    .get(handle.id())
-                    .map_or(0, crate::vram_pool::image_vram_bytes);
+                let bytes = vram_bytes_in(images, handle.id());
                 let pkey = (!bypass_pool)
                     .then(|| {
                         self.pool_key(
@@ -1582,6 +1598,12 @@ impl SharedImages {
     }
 }
 
+/// The bytes on the graphics card of the image `id`, which `images` has.
+fn vram_bytes_in(images: &dyn Shelf<Image>, id: AssetId<Image>) -> usize {
+    let own = images.get(id).map(crate::vram_pool::image_vram_bytes);
+    own.or_else(|| images.lent_bytes(id)).unwrap_or(0)
+}
+
 /// Public helper exposing [`frame_image`] for `CellUploadQueue` early flipbook
 /// staging.
 pub fn flipbook_frame_image(texture: &TextureIr, mips: &[Vec<u8>]) -> Image {
@@ -1607,7 +1629,7 @@ pub fn reserve_variant(
     shared: Option<&SharedImages>,
     (name, texture): (&str, &TextureIr),
     variant: u8,
-    images: &mut Assets<Image>,
+    images: &mut dyn Shelf<Image>,
 ) -> (VariantImages, bool) {
     let mut pending = false;
     let mut take = |frame: u16| {
@@ -1616,7 +1638,7 @@ pub fn reserve_variant(
             return handle;
         }
         pending = true;
-        let handle = images.reserve_handle();
+        let handle = images.reserve();
         if let Some(shared) = shared {
             shared.remember(key, handle.id());
         }
@@ -1635,12 +1657,12 @@ pub fn fill_variant(
     texture: &TextureIr,
     rescale: bool,
     (base, frames): &VariantImages,
-    images: &mut Assets<Image>,
+    images: &mut dyn Shelf<Image>,
 ) {
     let frames = frames
         .as_ref()
         .map_or(&[][..], |(frames, _)| frames.as_slice());
-    if images.contains(base.id()) && frames.iter().all(|frame| images.contains(frame.id())) {
+    if images.has(base.id()) && frames.iter().all(|frame| images.has(frame.id())) {
         return;
     }
     let texture = match rescale {
@@ -1650,12 +1672,12 @@ pub fn fill_variant(
         )),
         false => Cow::Borrowed(texture),
     };
-    if !images.contains(base.id()) {
-        let _ = images.insert(base.id(), material_image(&texture));
+    if !images.has(base.id()) {
+        images.put(base, material_image(&texture));
     }
     for (frame, mips) in frames.iter().zip(&texture.frame_mips) {
-        if !images.contains(frame.id()) {
-            let _ = images.insert(frame.id(), frame_image(&texture, mips));
+        if !images.has(frame.id()) {
+            images.put(frame, frame_image(&texture, mips));
         }
     }
 }
@@ -1724,10 +1746,11 @@ pub fn animation_seconds(time: &Time, held: &AnimationTime) -> f32 {
 #[derive(Component, Debug, Clone)]
 #[require(Unposed)]
 pub struct Animator {
-    clip: std::sync::Arc<asset_odyssey::anim::AnimationIr>,
+    unbound: std::sync::Arc<Unbound>,
     scale: f32,
-    /// (node entity, rest translation, rest rotation, track index).
-    bindings: Vec<(Entity, Vec3, Quat, usize)>,
+    /// The spawned model's node entities, indexed by `Unbound::tracks`'s node
+    /// index. Shared across every clip bound to the same spawned body.
+    nodes: std::sync::Arc<[Entity]>,
 }
 
 /// A clip's tracks matched to a model's nodes by index, before the model is
@@ -1738,6 +1761,45 @@ pub struct Unbound {
     scale: f32,
     /// (node index, rest translation, rest rotation, track index).
     tracks: Vec<(usize, Vec3, Quat, usize)>,
+    /// Largest node index referenced by `tracks` (0 when empty).
+    max_node: usize,
+}
+
+/// A clip's tracks matched to `ir`'s nodes (by name, animated nodes at or
+/// under `root_override` or the clip's root, as reone); `None` for a clip that
+/// keys none of them. A clip of length 0 is a pose.
+pub fn unbound_under(
+    ir: &asset_odyssey::model::ModelIr,
+    clip: &std::sync::Arc<asset_odyssey::anim::AnimationIr>,
+    root_override: Option<&str>,
+) -> Option<Unbound> {
+    let bound = clip.bind_under(ir, root_override);
+    let count = bound.iter().filter(|track| track.is_some()).count();
+    if count == 0 {
+        return None;
+    }
+    let mut tracks = Vec::with_capacity(count);
+    let mut max_node = 0usize;
+    for (index, track) in bound.into_iter().enumerate() {
+        let Some(track) = track else {
+            continue;
+        };
+        let node = &ir.nodes[index];
+        let [x, y, z, w] = node.rotation;
+        max_node = max_node.max(index);
+        tracks.push((
+            index,
+            Vec3::from_array(node.translation),
+            Quat::from_xyzw(x, y, z, w),
+            track,
+        ));
+    }
+    Some(Unbound {
+        clip: clip.clone(),
+        scale: ir.animation_scale,
+        tracks,
+        max_node,
+    })
 }
 
 /// A clip's tracks matched to `ir`'s nodes (by name, animated nodes at or
@@ -1747,43 +1809,50 @@ pub fn unbound(
     ir: &asset_odyssey::model::ModelIr,
     clip: &std::sync::Arc<asset_odyssey::anim::AnimationIr>,
 ) -> Option<Unbound> {
-    let tracks: Vec<(usize, Vec3, Quat, usize)> = clip
-        .bind(ir)
-        .into_iter()
-        .enumerate()
-        .filter_map(|(index, track)| {
-            let node = &ir.nodes[index];
-            let [x, y, z, w] = node.rotation;
-            Some((
-                index,
-                Vec3::from_array(node.translation),
-                Quat::from_xyzw(x, y, z, w),
-                track?,
-            ))
-        })
-        .collect();
-    (!tracks.is_empty()).then(|| Unbound {
-        clip: clip.clone(),
-        scale: ir.animation_scale,
-        tracks,
-    })
+    unbound_under(ir, clip, None)
 }
 
 impl Unbound {
+    /// Its tracks bound to a shared slice of the spawned model's node entities,
+    /// allocating nothing when every track's node index is in range.
+    pub fn bind_shared(
+        self: &std::sync::Arc<Self>,
+        nodes: &std::sync::Arc<[Entity]>,
+    ) -> Option<Animator> {
+        if self.tracks.is_empty() || nodes.is_empty() {
+            return None;
+        }
+        if self.max_node < nodes.len() {
+            return Some(Animator {
+                unbound: std::sync::Arc::clone(self),
+                scale: self.scale,
+                nodes: std::sync::Arc::clone(nodes),
+            });
+        }
+        let mut tracks = Vec::new();
+        let mut max_node = 0usize;
+        for &(index, rest_t, rest_r, track) in &self.tracks {
+            if index < nodes.len() {
+                max_node = max_node.max(index);
+                tracks.push((index, rest_t, rest_r, track));
+            }
+        }
+        (!tracks.is_empty()).then(|| Animator {
+            unbound: std::sync::Arc::new(Unbound {
+                clip: self.clip.clone(),
+                scale: self.scale,
+                tracks,
+                max_node,
+            }),
+            scale: self.scale,
+            nodes: std::sync::Arc::clone(nodes),
+        })
+    }
+
     /// Its tracks bound to the spawned model's node entities.
     pub fn bind(&self, nodes: &[Entity]) -> Option<Animator> {
-        let bindings: Vec<(Entity, Vec3, Quat, usize)> = self
-            .tracks
-            .iter()
-            .filter_map(|&(index, rest_t, rest_r, track)| {
-                Some((*nodes.get(index)?, rest_t, rest_r, track))
-            })
-            .collect();
-        (!bindings.is_empty()).then(|| Animator {
-            clip: self.clip.clone(),
-            scale: self.scale,
-            bindings,
-        })
+        let shared_nodes: std::sync::Arc<[Entity]> = std::sync::Arc::from(nodes);
+        std::sync::Arc::new(self.clone()).bind_shared(&shared_nodes)
     }
 }
 
@@ -1796,7 +1865,20 @@ pub fn animator(
     if clip.length <= 0.0 {
         return None;
     }
-    unbound(&placed.ir, clip)?.bind(nodes)
+    let shared_nodes: std::sync::Arc<[Entity]> = std::sync::Arc::from(nodes);
+    std::sync::Arc::new(unbound(&placed.ir, clip)?).bind_shared(&shared_nodes)
+}
+
+/// Binds a clip that lasts a while to a shared slice of a model's nodes.
+pub fn animator_shared(
+    placed: &Placed,
+    clip: &std::sync::Arc<asset_odyssey::anim::AnimationIr>,
+    nodes: &std::sync::Arc<[Entity]>,
+) -> Option<Animator> {
+    if clip.length <= 0.0 {
+        return None;
+    }
+    std::sync::Arc::new(unbound(&placed.ir, clip)?).bind_shared(nodes)
 }
 
 /// A model whose clip has not yet been drawn posed. A model's nodes are
@@ -1828,7 +1910,7 @@ pub fn animate(
 ) {
     let seconds = clip_seconds(&time, &held, slow.as_deref());
     for (animator, unposed) in &mut animators {
-        animator.pose(seconds % animator.clip.length, &mut transforms);
+        animator.pose(seconds % animator.length(), &mut transforms);
         if let Some(mut unposed) = unposed {
             unposed.posed = true;
         }
@@ -1855,13 +1937,22 @@ pub fn first_pose(
         if let Some(animator) = animator
             && !unposed.posed
         {
-            animator.pose(seconds % animator.clip.length, &mut transforms);
+            animator.pose(seconds % animator.length(), &mut transforms);
         }
         commands.entity(entity).try_remove::<Unposed>();
     }
 }
 
 impl Animator {
+    fn bindings(&self) -> impl Iterator<Item = (Entity, Vec3, Quat, usize)> + '_ {
+        self.unbound
+            .tracks
+            .iter()
+            .filter_map(|&(index, rest_t, rest_r, track)| {
+                Some((*self.nodes.get(index)?, rest_t, rest_r, track))
+            })
+    }
+
     /// This animator with its position keys times `scale` instead of the
     /// model's animation scale (reone plays a cutscene's stunt clips at 1).
     pub(crate) fn at_scale(self, scale: f32) -> Animator {
@@ -1870,31 +1961,31 @@ impl Animator {
 
     /// The clip's name.
     pub(crate) fn name(&self) -> &str {
-        &self.clip.name
+        &self.unbound.clip.name
     }
 
     /// The clip's length, seconds.
     pub(crate) fn length(&self) -> f32 {
-        self.clip.length
+        self.unbound.clip.length
     }
 
     /// Whether the clip poses node `node`.
     #[cfg(feature = "probes")]
     pub(crate) fn poses(&self, node: Entity) -> bool {
-        self.bindings.iter().any(|(entity, ..)| *entity == node)
+        self.bindings().any(|(entity, ..)| entity == node)
     }
 
     /// The clip it plays.
     pub(crate) fn clip(&self) -> &std::sync::Arc<asset_odyssey::anim::AnimationIr> {
-        &self.clip
+        &self.unbound.clip
     }
 
     /// How long a clip takes over from the one before it (seconds): its
     /// own transition time, else a quarter of a second (our
     /// chosen blend time for a clip that names none).
     pub(crate) fn transition(&self) -> f32 {
-        if self.clip.transition > 0.0 {
-            self.clip.transition
+        if self.unbound.clip.transition > 0.0 {
+            self.unbound.clip.transition
         } else {
             0.25
         }
@@ -1902,7 +1993,7 @@ impl Animator {
 
     /// A bound node's place and turn `at` seconds in.
     fn local(&self, at: f32, (rest_t, rest_r, track): (Vec3, Quat, usize)) -> (Vec3, Quat) {
-        let (place, [x, y, z, w]) = self.clip.local(
+        let (place, [x, y, z, w]) = self.unbound.clip.local(
             Some(track),
             (rest_t.to_array(), rest_r.to_array()),
             self.scale,
@@ -1913,12 +2004,12 @@ impl Animator {
 
     /// The clip's name, as `model_fx` keys it (lowercase).
     pub(crate) fn clip_name(&self) -> String {
-        self.clip.name.to_ascii_lowercase()
+        self.unbound.clip.name.to_ascii_lowercase()
     }
 
     /// Poses the bound nodes as the clip has them `at` seconds in.
     pub fn pose(&self, at: f32, transforms: &mut impl Transforms) {
-        for &(entity, rest_t, rest_r, track) in &self.bindings {
+        for (entity, rest_t, rest_r, track) in self.bindings() {
             let (translation, rotation) = self.local(at, (rest_t, rest_r, track));
             transforms.set(entity, |now| Transform {
                 translation,
@@ -1942,7 +2033,7 @@ impl Animator {
         let mut mixed: std::collections::BTreeMap<Entity, [(Vec3, Quat); 2]> =
             std::collections::BTreeMap::new();
         for (k, (animator, time)) in [(from, from_at), (self, at)].into_iter().enumerate() {
-            for &(entity, rest_t, rest_r, track) in &animator.bindings {
+            for (entity, rest_t, rest_r, track) in animator.bindings() {
                 mixed.entry(entity).or_insert([(rest_t, rest_r); 2])[k] =
                     animator.local(time, (rest_t, rest_r, track));
             }
@@ -1964,7 +2055,7 @@ impl Animator {
         if weight >= 1.0 {
             return self.pose(at, transforms);
         }
-        for &(entity, rest_t, rest_r, track) in &self.bindings {
+        for (entity, rest_t, rest_r, track) in self.bindings() {
             let (translation, rotation) = self.local(at, (rest_t, rest_r, track));
             if let Some(transform) = transforms.write(entity) {
                 transform.translation = transform.translation.lerp(translation, weight);
@@ -1985,7 +2076,7 @@ impl Animator {
         turned: &[Entity],
         transforms: &mut impl Transforms,
     ) {
-        for &(entity, rest_t, rest_r, track) in &self.bindings {
+        for (entity, rest_t, rest_r, track) in self.bindings() {
             if !turned.contains(&entity) {
                 continue;
             }
@@ -2000,7 +2091,7 @@ impl Animator {
 
     /// Puts the bound nodes back in their rest pose.
     pub fn rest(&self, transforms: &mut impl Transforms) {
-        for &(entity, rest_t, rest_r, _) in &self.bindings {
+        for (entity, rest_t, rest_r, _) in self.bindings() {
             transforms.set(entity, |now| Transform {
                 translation: rest_t,
                 rotation: rest_r,
@@ -2634,7 +2725,7 @@ pub fn uninstall(world: &mut World) {
         *r = RetiredBlades::default();
     }
     if let Some(mut r) = world.get_resource_mut::<crate::shadows::RoomSurfaces>() {
-        r.0.clear();
+        *r = Default::default();
     }
     if let Some(mut r) = world.get_resource_mut::<crate::shadows::Casters>() {
         *r = Default::default();

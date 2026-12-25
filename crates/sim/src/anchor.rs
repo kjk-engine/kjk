@@ -3,11 +3,12 @@
 
 use std::collections::BTreeMap;
 
+use collision::UNIT;
 use sim_core::universe::{CellFrame, FrameMotion, Portal, RigidXform, frame_and_parents};
 use sim_core::{CellId, SimId};
 
 use crate::cell_world::CellWorld;
-use crate::math::{Vec3, add};
+use crate::math::{Vec3, add, scale};
 
 type Frames = BTreeMap<CellId, CellFrame>;
 type Cells = BTreeMap<CellId, CellWorld>;
@@ -57,6 +58,12 @@ pub(crate) fn follow(
     }
 }
 
+/// Whether `cell` moves with `entity`, because its origin follows it, or
+/// because it is measured from such a cell. The entity can never go in there.
+pub(crate) fn moves(frames: &Frames, entity: SimId, cell: CellId) -> bool {
+    frame_and_parents(frames, cell).any(|frame| anchor(frame) == Some(entity))
+}
+
 fn anchor(frame: &CellFrame) -> Option<SimId> {
     match frame.motion {
         FrameMotion::Anchored { entity, .. } => Some(entity),
@@ -80,6 +87,20 @@ fn place(
     let dead = state.fighter.is_some_and(|fighter| fighter.dead());
     let millimetres = |metres: f32| (f64::from(metres) * 1_000.0).round() as i64;
     (!dead).then(|| state.position.map(millimetres))
+}
+
+/// How fast each cell with an anchor moves through the cell that the anchor is
+/// in, in sim units per second. The doorway between the two is as fast. The key
+/// is the anchor's cell and then the cell that follows it.
+pub(crate) fn speeds(frames: &Frames, cells: &mut Cells) -> BTreeMap<[CellId; 2], Vec3> {
+    let speed = |frame: &CellFrame| {
+        let FrameMotion::Anchored { cell, entity } = frame.motion else {
+            return None;
+        };
+        let anchor = cells.get_mut(&cell)?.entity(entity)?;
+        Some(([cell, frame.id], scale(anchor.velocity, 1.0 / UNIT)))
+    };
+    frames.values().filter_map(speed).collect()
 }
 
 /// How fast the origin of `cell` moves through the universe, in metres per

@@ -303,7 +303,33 @@ const MAGIC: &[u8; 4] = b"KJKV";
 /// two non-players converse (`Conversation::partner`, `Start::partner`). Old
 /// saves: an old save's conversations and starts read `partner = INVALID`:
 /// their lines fall back to the player, as they did when the game was saved.
-pub const VERSION: u32 = 111 + crate::pending::SAVE;
+/// 112: script `locals` use collision-free `LocalOwnerKey`;
+/// `Delayed`/`Pending`/`Action::Code` carry `origin_cell`; `places`/`locations`
+/// carry `CellId`; optional `UniverseHead` & per-cell incremental stash. A
+/// cell's frame keeps its origin in millimetres, what moves the origin, how
+/// time passes, how often the origin was moved and how far. A universe keeps
+/// which ids each cell has, which ids are left, how far the box of each portal
+/// was moved, until when a character that went through a portal may not go
+/// back, whom `StartNewModule` moves, which modules players wait for, and once
+/// for all cells which modules the party left. A universe and each of its
+/// stored cells name the versions of the save, snapshot and pack formats that
+/// they are in. A cell keeps the facts and the numbers of the characters who
+/// came from another cell, and which of its own characters are in another cell.
+/// Old saves: old saves decode u32 `locals` keys into
+/// `LocalOwnerKey::Entity`/`LegacyHash` (resolving live item IDs), default
+/// `origin_cell = CellId(0)` and `location`/`place` cells to `CellId(0)`, and
+/// load as single-cell.
+/// 113: a cast that deferred code keeps says who finds its targets and pushes
+/// them back: a real-time delivery or its own script
+/// (`script::Cast::delivery`). Old saves: old saves read `delivery =
+/// CastDelivery::RealTime`: a power cast before the save goes on as it began,
+/// and its script's push moves nobody.
+/// 114: a universe with several cells keeps whether its portals wait for the
+/// players' clients, and which cells each client has loaded. A game that is
+/// loaded begins without either of them, because only its host knows its
+/// clients. Old saves: no released build saved a universe with several cells,
+/// so every older save is a save of one cell and has neither..
+pub const VERSION: u32 = 114 + crate::pending::SAVE;
 /// The version this build writes, for a save's meta to name.
 pub const FORMAT: u32 = VERSION;
 

@@ -8,6 +8,7 @@ publish.workspace = true
 description = "kjk Studio core editing data, mod-folder project lifecycle, command bus, and checks with no Bevy or egui."
 
 [dependencies]
+agent_guard.workspace = true
 asset_odyssey.workspace = true
 collision.workspace = true
 collision_odyssey.workspace = true
@@ -16,6 +17,7 @@ fmt_odyssey.workspace = true
 level_data.workspace = true
 record.workspace = true
 script_ncs.workspace = true
+serde_json.workspace = true
 store.workspace = true
 vfs.workspace = true
 toml_edit = { version = "0.25", default-features = false, features = ["parse", "display"] }

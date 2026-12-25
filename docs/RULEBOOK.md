@@ -4,7 +4,7 @@
 
 Every number the game's own rules use, and what it does. The game reads these very values: change one in `data/rules/`, build, and the game plays by it. The numbers a game's data holds (a weapon's dice, a power's cost, a feat's row) are the game install's own; `kjk rules` lists them as the game reads them, beside these.
 
-Edition `22467747cd06f65f`.
+Edition `39b2f76c25bb16cc`.
 
 ## Contents
 
@@ -356,6 +356,7 @@ Edition `22467747cd06f65f`.
   - [Random Walk](#scripts-wander)
   - [Scripted Attacks and Surrender](#scripts-fights)
   - [Line of Sight](#scripts-sight)
+  - [Areas of Force Powers in Classic Combat](#scripts-shapes)
   - [Scripted Animations](#scripts-animations)
   - [Game Time](#scripts-clock)
   - [Placing Characters](#scripts-jumps)
@@ -1962,7 +1963,7 @@ Kick raises the aim by at most 4 degrees. Once 80 ms pass without a shot, the ai
 
 walking **0.51 meters per second** · running **4.1 meters per second**
 
-For the spread of its shots, a character counts as walking when it moves faster than 0.51 meters per second. It counts as running when it moves faster than 4.1 meters per second. A character runs at 6.4 meters per second in combat.
+For the spread of its shots, a character counts as walking when it moves faster than 0.51 meters per second. It counts as running when it moves faster than 4.1 meters per second. When the Same Speed in Combat option is off, a character in combat runs at 6.4 meters per second.
 
 <sub>Source: kjk. Code: `sim::combat::bloom::stance`.</sub>
 
@@ -5972,6 +5973,49 @@ Force Whirlwind deals damage equal to the Jedi's level divided by 3.
 Force Whirlwind always deals at least 1 point of damage.
 
 <sub>Source: ours. Code: `sim::world::powers::Cast::whirlwind`.</sub>
+
+#### <a id="force-push-classic"></a>Force Push in Classic Combat
+
+In Classic combat, a pushed character slides
+5 meters along the ground, straight away
+from the one who pushed it, at 25 meters per
+second. The character then needs 2.6 seconds to get up,
+and cannot act until it stands. A wall, a closed door, an object or another
+character in the way stops the slide. A character that would slide over an
+open edge of the floor, such as a cliff, falls down where it stands.
+
+Force Push, Force Whirlwind, Force Wave and thermal detonators push their
+targets this way. The game's own script for each of them decides who is
+pushed. In KOTOR, a target that makes its Reflex save against Force Push or
+Force Wave is still pushed. In KOTOR 2, such a target is not pushed. Force
+Whirlwind pushes the enemies near its target, and an enemy that makes its
+Reflex save is not pushed in either game. A target that resists the Force is
+never pushed. A turret is never pushed or knocked down. The scripts of the
+Force powers also leave out very large creatures. A target that is already
+knocked down slides as well. A target that
+stands exactly where the push starts slides along the area's X axis.
+
+<a id="force-push-classic-distance-m"></a>**Classic Push Distance** = **5 m** · `force.push.classic.distance_m`
+
+In Classic combat, a pushed character slides 5 meters.
+
+The distance is measured in a straight line away from the one who pushed. When one of the two characters stands higher than the other, that line slopes, and the slide along the ground is shorter. At a slope of 30 degrees it is 87% of the distance.
+
+<sub>Source: K1's and TSL's executables (the apply routine of `EffectForcePushed`). Code: `sim::world::slide::start`.</sub>
+
+<a id="force-push-classic-speed-mps"></a>**Classic Push Speed** = **25 m/s** · `force.push.classic.speed_mps`
+
+In Classic combat, a pushed character slides at 25 meters per second.
+
+<sub>Source: K1's and TSL's executables (the pushed creature's walk). Code: `sim::world::slide::start`.</sub>
+
+<a id="force-push-classic-rise-ms"></a>**Classic Push Recovery** = **2.6 seconds** (`2550 ms`) · `force.push.classic.rise_ms`
+
+In Classic combat, a pushed character needs 2.6 seconds to get up after the push ends.
+
+The script of the power says how long the push itself lasts. It is 0.1 seconds for Force Push, and 0.2 seconds for Force Whirlwind and Force Wave.
+
+<sub>Source: K1's and TSL's executables (the remove routine of `EffectForcePushed`). Code: `sim::world::slide::start`.</sub>
 
 ### <a id="force-lightning"></a>Shock, Force Lightning and Force Storm
 
@@ -11589,7 +11633,7 @@ A dead body sliding on the ground loses an extra 0.51 meters per second of speed
 
 The base run speed is 6.4 meters per second. The speeds for walking, crouching, running backward and Force Speed are all worked out from this speed. A character that has no walking speeds of its own runs at this speed.
 
-When the Same Speed in Combat option is off, every character in combat runs at this speed.
+In KOTOR and KOTOR II, the player's character, the companions and almost every creature have walking and running speeds of their own in the table `creaturespeed.2da`. This number does not change how fast they run. The player's character uses the row `PC_Movement`, and a mod changes its `runrate` with a record. When the Same Speed in Combat option is off, every character in combat runs at this speed.
 
 <sub>Source: JA: base speed. Code: `collision::player::BASE_SPEED`.</sub>
 
@@ -15810,6 +15854,32 @@ floor. An open door does not block it, and a closed door does.
 A gunner's line of sight runs 0.1 meters above the floor.
 
 <sub>Source: ours. Code: `sim::script::engine::Engine::call (HasLineOfSight)`.</sub>
+
+### <a id="scripts-shapes"></a>Areas of Force Powers in Classic Combat
+
+In Classic combat, the game's own script for a Force power names the area
+that the power reaches. Most powers reach a circle around the target or
+around the Jedi. Some powers reach a straight line that is
+1.5 meters wide to each side, or a cone
+in front of the Jedi. Walls do not protect a character inside the area.
+
+The script names a sphere, a cube, a line or a cone, and its size. A
+character is inside when its feet are inside. The script then checks each
+character it found, and most powers leave out everyone who is not an enemy.
+
+<a id="scripts-shapes-line-half-width"></a>**Line Width** = **1.5 m** · `scripts.shapes.line_half_width`
+
+A power that reaches a straight line hits characters within 1.5 meters of the line.
+
+<sub>Source: K1's and TSL's executables (`GetFirstObjectInShape`, `SHAPE_SPELLCYLINDER`). Code: `sim::script::shapes::Shape::holds`.</sub>
+
+<a id="scripts-shapes-cone-cosine"></a>**Cone Width** = **0.866** · `scripts.shapes.cone_cosine`
+
+A power that reaches a cone hits a character when the cosine of the angle between the direction the Jedi aims and the direction to the character is at least 0.866.
+
+A smaller number makes the cone wider.
+
+<sub>Source: K1's and TSL's executables (`GetFirstObjectInShape`, `SHAPE_SPELLCONE`). Code: `sim::script::shapes::Shape::holds`.</sub>
 
 ### <a id="scripts-animations"></a>Scripted Animations
 

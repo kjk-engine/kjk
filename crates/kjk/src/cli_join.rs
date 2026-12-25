@@ -93,13 +93,11 @@ pub(crate) fn run(
             "mod-sync: opt-in lobby mod sync enabled (`--accept-mod-sync`); invalid/revoked/mismatched signatures remain hard-aborted"
         );
     }
-    let profile = match crate::cli_profile::load_flag(profile_flag) {
+    let run_profile = match crate::cli_profile::load_flag_with_file(profile_flag) {
         Ok(loaded) => loaded,
         Err(code) => return code,
     };
-    let run_profile = profile_flag
-        .zip(profile.as_ref())
-        .map(|(path, loaded)| (path.to_path_buf(), std::sync::Arc::clone(loaded)));
+    let profile = (run_profile.as_ref()).map(|(_, loaded)| std::sync::Arc::clone(loaded));
     let run_bake = bake.clone();
     if args.headless
         && args.cmds.is_none()
@@ -131,7 +129,7 @@ pub(crate) fn run(
         remember: player.0,
         // The log has it; stdout says only the end (`hashed … files`).
         status: &|_| {},
-        profile,
+        profiles: profile.into_iter().collect(),
         bake,
         combat_modes: crate::builtin_combat_modes(),
     };

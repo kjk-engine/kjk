@@ -1,13 +1,15 @@
 //! Those who came from another cell. They keep what they are and what they
 //! have, wherever their cell goes, and they leave nothing behind.
 
+use std::sync::Arc;
+
 use sim::combat::sheet::Sheet;
 use sim::module::{ObjectData, ObjectKind, Placement};
 use sim::script::global;
 use sim::visitors::MAX_VISITORS;
 use sim::{
-    CellId, Command, DecodeError, Instances, Kind, Level, Seat, SimId, StepReason, TickInput,
-    Universe, Visitor, Visitors,
+    CellId, Command, DecodeError, Instances, Kind, Level, Seat, SimId, SimWorld, Snapshot,
+    StepReason, TickInput, Universe, Visitor, Visitors,
 };
 
 use crate::ids::enter;
@@ -150,7 +152,7 @@ fn a_boss_keeps_all_that_it_is() {
         for tick in now + 1..=now + 500 {
             let hashes = [&mut live, &mut loaded].map(|one| {
                 one.step(tick, &input, 33, StepReason::Authority)
-                    .universe_hash
+                    .universe_hash()
             });
             assert_eq!(hashes[0], hashes[1], "{way:?}, tick {tick}");
         }
@@ -224,7 +226,7 @@ fn the_numbers_of_the_gone_are_used_again() {
             cell.entities.retain(|entity| !is_gone(entity.id));
         });
         let mut loaded = load_cells(&save(&mut live), level);
-        let hashes = [&mut live, &mut loaded].map(|one| step(one, 2).universe_hash);
+        let hashes = [&mut live, &mut loaded].map(|one| step(one, 2).universe_hash());
         assert_eq!(hashes[0], hashes[1], "{gone:?}");
         for universe in [&mut live, &mut loaded] {
             let who: Vec<_> = sent(universe, B).here.iter().map(|one| one.who).collect();
@@ -236,6 +238,55 @@ fn the_numbers_of_the_gone_are_used_again() {
             assert_eq!(number, first + next, "{gone:?}");
         }
     }
+}
+
+/// A client has the level of a cell and its snapshots. The boss comes and goes,
+/// and a walker gets its number. The client's world knows each time who has the
+/// number, also when it goes back to an older snapshot.
+#[test]
+fn a_client_knows_visitors_from_snapshots() {
+    let (mut universe, boss) = with_boss();
+    let walker = commoner(&mut universe, A);
+    let ground = level(B);
+    let mut told = vec![(snapshot(&mut universe, B), None)];
+    let moves = [
+        (boss, A, Some(boss)),
+        (boss, B, None),
+        (walker, A, Some(walker)),
+    ];
+    for (tick, (who, from, visitor)) in (2..).zip(moves) {
+        let to = if from == A { B } else { A };
+        assert!(universe.rehome_entity(who, from, to));
+        step(&mut universe, tick);
+        told.push((snapshot(&mut universe, B), visitor));
+    }
+    let number = |at: usize| told[at].0.visitors.here[0].number;
+    assert_eq!(number(1), number(3));
+
+    let mut client = SimWorld::from_snapshot(&told[0].0, ground.clone()).expect("a world");
+    let tag = |world: &Snapshot, who| {
+        let entity = world.get(who).expect("it is in the cell");
+        let table = Instances::in_snapshot(&ground, world);
+        table.of_entity(entity).map(|facts| facts.tag.clone())
+    };
+    let tags =
+        [(boss, A), (walker, B)].map(|(who, cell)| (who, universe.cell_instance_tag(cell, who)));
+    for from in 0..told.len() {
+        for (to, (snapshot, visitor)) in told.iter().enumerate() {
+            for next in [&told[from].0, snapshot] {
+                client.restore_from(next, &ground).expect("it restores");
+            }
+            let now = client.snapshot();
+            assert_eq!(now, *snapshot, "from {from} to {to}");
+            for (who, known) in tags.iter().filter(|(who, _)| Some(*who) == *visitor) {
+                assert_eq!(tag(&now, *who), *known, "from {from} to {to}");
+            }
+        }
+    }
+
+    let mut bare = told[1].0.clone();
+    bare.visitors = Arc::default();
+    assert_eq!(tag(&bare, boss), None, "nobody told the client who it is");
 }
 
 /// A cell takes [`MAX_VISITORS`] from other cells. The next one stays where it

@@ -16,6 +16,8 @@ use kjk_game::distance_file::{self, Distance, Haze};
 use kjk_game::scene::ActiveScenes;
 use toml_edit::{DocumentMut, Item, Table};
 
+use studio_core::mod_files;
+
 use crate::state::EditorState;
 
 pub(crate) struct Draft {
@@ -108,30 +110,26 @@ fn set(state: &mut EditorState, place: &str, value: f64) -> Result<(), String> {
 
 /// Writes the draft to the project.
 pub(crate) fn save(state: &mut EditorState) -> Result<(), String> {
-    let folder = (state.editor.project.folder).join(distance_file::FOLDER);
+    let project = state.editor.project.folder.clone();
+    let folder = project.join(distance_file::FOLDER);
     let Some(draft) = state.far_haze.as_mut().filter(|draft| draft.unsaved()) else {
         return Ok(());
     };
     let path = folder.join(file_name(&draft.module));
-    let failed = |error: std::io::Error| format!("{}: {error}", path.display());
-    std::fs::create_dir_all(&folder).map_err(failed)?;
     if folder != draft.folder {
         for mark in &draft.file.landmarks {
             let to = folder.join(&mark.model);
             if to.exists() {
                 continue;
             }
-            if let Some(parent) = to.parent() {
-                std::fs::create_dir_all(parent).map_err(failed)?;
-            }
-            std::fs::copy(draft.folder.join(&mark.model), &to)
-                .map_err(|error| format!("{}: {error}", to.display()))?;
+            let from = draft.folder.join(&mark.model);
+            let model =
+                std::fs::read(&from).map_err(|error| format!("{}: {error}", from.display()))?;
+            mod_files::write(&project, &to, &model)?;
         }
     }
     let text = draft.document.to_string();
-    let fresh = path.with_extension("toml.new");
-    std::fs::write(&fresh, &text).map_err(failed)?;
-    std::fs::rename(&fresh, &path).map_err(failed)?;
+    mod_files::write(&project, &path, text.as_bytes())?;
     draft.saved = text;
     draft.folder = folder;
     state.say(format!("Saved the far haze to {}.", path.display()));

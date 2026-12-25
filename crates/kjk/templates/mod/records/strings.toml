@@ -1,0 +1,4 @@
+# The mod's own texts. A record names a text as "@{{ID}}.<key>".
+[lines]
+name = {{NAME_TOML}}
+description = "Lightning arcs from the caster's hand to one enemy. The power uses 10 Force points."

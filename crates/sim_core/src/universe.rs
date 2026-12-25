@@ -28,6 +28,9 @@ pub const MAX_ORIGIN_MM: i64 = 1 << 53;
 
 /// 127 millimetres are exactly 5 sim units, because an inch is 25.4 mm.
 const MM_PER_5_UNITS: f64 = 127.0;
+/// The two boxes of a portal have to be this far apart in sim units. Otherwise
+/// the portal has no direction.
+const LEAST_APART: f32 = 1.0;
 
 /// Checks the distance on each axis against `most`.
 fn check_mm(what: &'static str, axes: [i64; 3], most: i64) -> Result<(), OutOfLimits> {
@@ -92,10 +95,16 @@ pub enum TransitionRule {
 }
 
 impl TransitionRule {
+    /// Reserved for a rule that moves only the group of the script's caller,
+    /// for when a cell can have several groups of players. No universe can move
+    /// a group yet, so a save with this number is refused.
+    pub const CALLERS_GROUP: u8 = 2;
+
     pub const fn from_u8(raw: u8) -> Option<Self> {
         match raw {
             0 => Some(Self::Everybody),
             1 => Some(Self::CallersCell),
+            // `CALLERS_GROUP`, and numbers without a meaning.
             _ => None,
         }
     }
@@ -320,6 +329,15 @@ impl RigidXform {
         Self {
             delta_mm: std::array::from_fn(|axis| self.delta_mm[axis] + next.delta_mm[axis]),
         }
+    }
+
+    /// This way, and then the way `next`, when each number has a way back too.
+    pub fn checked_then(self, next: Self) -> Option<Self> {
+        let mut delta_mm = self.delta_mm;
+        for (delta, more) in delta_mm.iter_mut().zip(next.delta_mm) {
+            *delta = (delta.checked_add(more)).filter(|sum| sum.checked_neg().is_some())?;
+        }
+        Some(Self { delta_mm })
     }
 
     /// The step from the source frame to the target frame in sim units.
@@ -580,6 +598,11 @@ impl Portal {
         [self.spec.cell_a, self.spec.cell_b].contains(&cell)
     }
 
+    /// The cell on the other side, for one of the portal's two cells.
+    pub fn other_side(&self, cell: CellId) -> Option<CellId> {
+        Some(self.side(cell)?.other)
+    }
+
     /// Moves the portal's box in `cell` along `way`. It is in the cell `to`
     /// from now on, which is another one when the ship with this portal in its
     /// hull has flown there.
@@ -593,6 +616,53 @@ impl Portal {
                 *moved = moved.then(way);
             }
         }
+    }
+
+    /// The portal as a host tells it to a client. How far each box moved with a
+    /// frame is left out, because the client knows the frames. So the answer
+    /// stays the same while a ship flies with the portal in its hull and while
+    /// the origin of a cell moves.
+    pub fn at_rest(&self, frames: &BTreeMap<CellId, CellFrame>) -> Option<Self> {
+        self.with_moved(|moved, side| {
+            RigidXform::between(ridden(frames, side).delta_mm, moved.delta_mm)
+        })
+    }
+
+    /// The portal that a host told with [`Portal::at_rest`], where it is in
+    /// `frames`. There is no answer when one of its two cells is unknown, or
+    /// when a number does not fit.
+    pub fn placed(&self, frames: &BTreeMap<CellId, CellFrame>) -> Option<Self> {
+        let known = [self.spec.cell_a, self.spec.cell_b].map(|cell| frames.contains_key(&cell));
+        (known == [true; 2]).then_some(())?;
+        self.with_moved(|moved, side| moved.checked_then(ridden(frames, side)))
+    }
+
+    /// This portal with other ways of its two boxes. `way` is asked with the way
+    /// of a box, the cell that the box is in and the cell on the other side.
+    fn with_moved(
+        &self,
+        way: impl Fn(RigidXform, [CellId; 2]) -> Option<RigidXform>,
+    ) -> Option<Self> {
+        let PortalSpec { cell_a, cell_b, .. } = self.spec;
+        let [a, b] = self.moved;
+        Some(Self {
+            spec: self.spec.clone(),
+            moved: [way(a, [cell_a, cell_b])?, way(b, [cell_b, cell_a])?],
+        })
+    }
+
+    /// How far `at` in `cell` is from the portal's box there, in sim units. It
+    /// is 0 inside of the box.
+    pub fn distance(&self, cell: CellId, at: [f32; 3]) -> Option<f32> {
+        let side = self.side(cell)?;
+        let at = side.moved.inverse().apply_units(at);
+        let outside: [f32; 3] = std::array::from_fn(|axis| {
+            crate::math::fmax(
+                crate::math::fmax(side.min[axis] - at[axis], at[axis] - side.max[axis]),
+                0.0,
+            )
+        });
+        Some(crate::math::length(outside))
     }
 
     /// The middle of the portal's box in `cell` as it is now, in sim units.
@@ -609,11 +679,126 @@ impl Portal {
         self.reached(src_cell, pos_units, 0.0)
     }
 
+    /// The point of the portal's box in `cell` that is nearest to `at`, in sim
+    /// units.
+    pub fn nearest(&self, cell: CellId, at: [f32; 3]) -> Option<[f32; 3]> {
+        let side = self.side(cell)?;
+        let at = side.moved.inverse().apply_units(at);
+        let inside = |axis: usize| {
+            let below = crate::math::fmax(at[axis], side.min[axis]);
+            crate::math::fmin(below, side.max[axis])
+        };
+        Some(side.moved.apply_units(std::array::from_fn(inside)))
+    }
+
+    /// The axis on which someone who comes from `cell` goes through the portal,
+    /// and whether the numbers on it grow on the way. The way goes from the box
+    /// in the other cell to the one in `cell`, on the axis on which the two
+    /// overlap least. None when they are at the same place on it.
+    pub fn way_through(
+        &self,
+        frames: &BTreeMap<CellId, CellFrame>,
+        cell: CellId,
+    ) -> Option<(usize, bool)> {
+        let (axis, ahead) = self.way_between(frames, cell)?;
+        (ahead.abs() >= LEAST_APART).then_some((axis, ahead > 0.0))
+    }
+
+    /// Returns an error when the two boxes are at the same place, so nobody who
+    /// comes from either cell goes through. Nothing is known of a portal to a
+    /// cell without a frame.
+    pub fn check_direction(&self, frames: &BTreeMap<CellId, CellFrame>) -> Result<(), OutOfLimits> {
+        if let Some((_, ahead)) = self.way_between(frames, self.spec.cell_a) {
+            within(
+                "the distance between the two boxes of a portal",
+                ahead.abs(),
+                LEAST_APART..=f32::MAX,
+            )?;
+        }
+        Ok(())
+    }
+
+    /// The axis of [`Portal::way_through`], and how far the middle of the box in
+    /// `cell` is ahead of the middle of the other one there, in sim units.
+    fn way_between(
+        &self,
+        frames: &BTreeMap<CellId, CellFrame>,
+        cell: CellId,
+    ) -> Option<(usize, f32)> {
+        let ends = |side: PortalSide| [side.min, side.max].map(|end| side.moved.apply_units(end));
+        let side = self.side(cell)?;
+        let way = frame_xform(frames, side.other, cell)?;
+        let entry = ends(self.side(side.other)?).map(|end| way.apply_units(end));
+        let exit = ends(side);
+        // How far the boxes are apart on each axis, and how far the exit's
+        // middle is ahead of the entry's.
+        let gap = |axis: usize| {
+            crate::math::fmax(
+                exit[0][axis] - entry[1][axis],
+                entry[0][axis] - exit[1][axis],
+            )
+        };
+        let axis = (1..3).fold(0, |best, axis| match gap(axis) > gap(best) {
+            true => axis,
+            false => best,
+        });
+        let ahead = 0.5 * (exit[0][axis] + exit[1][axis] - entry[0][axis] - entry[1][axis]);
+        Some((axis, ahead))
+    }
+
+    /// The cell on the other side, for a place in `cell` behind the portal's box
+    /// there. A character can come there when a fight or its player's client
+    /// kept it in `cell` while it walked through the box.
+    ///
+    /// Behind is the direction of `way_through`. The place can be twice the half
+    /// depth of the seam band behind the box, and as far to each side of it. So
+    /// whoever leaves the band in the wrong cell still goes over, also when it
+    /// turned to the side behind the doorway. The caller looks whether a wall is
+    /// between.
+    pub fn passed(
+        &self,
+        frames: &BTreeMap<CellId, CellFrame>,
+        cell: CellId,
+        at: [f32; 3],
+    ) -> Option<CellId> {
+        let side = self.side(cell).filter(|_| self.spec.open)?;
+        let (axis, grows) = self.way_through(frames, cell)?;
+        let at = side.moved.inverse().apply_units(at);
+        let depth = match grows {
+            true => at[axis] - side.max[axis],
+            false => side.min[axis] - at[axis],
+        };
+        let far = 2.0 * self.spec.band_half_depth_units;
+        let mut beside = (0..3).filter(|other| *other != axis);
+        let is_behind = depth > 0.0
+            && depth <= far
+            && beside
+                .all(|other| (side.min[other] - far..=side.max[other] + far).contains(&at[other]));
+        is_behind.then_some(side.other)
+    }
+
     /// Returns `true` when `pos_units` in `cell` lies within the expanded melee seam band
     /// (`band_half_depth_units` around the crossing box).
     pub fn in_seam_band(&self, cell: CellId, pos_units: [f32; 3]) -> bool {
         let pad = crate::math::fmax(self.spec.band_half_depth_units, 0.0);
         self.reached(cell, pos_units, pad).is_some()
+    }
+}
+
+/// How far the box of a portal has moved with the frames. The box is in `cell`,
+/// and the portal leads to `other`. When `other` is the inside of a ship that is
+/// in `cell`, the box moves with the ship. Otherwise it moves with the origin of
+/// `cell`.
+fn ridden(frames: &BTreeMap<CellId, CellFrame>, [cell, other]: [CellId; 2]) -> RigidXform {
+    let aboard = frames.get(&other).filter(|frame| {
+        frame.parent == Some(cell) && matches!(frame.motion, FrameMotion::Anchored { .. })
+    });
+    match (aboard, frames.get(&cell)) {
+        (Some(ship), _) => RigidXform {
+            delta_mm: ship.origin_mm,
+        },
+        (None, Some(frame)) => frame.since([0; 3]),
+        (None, None) => RigidXform::IDENTITY,
     }
 }
 

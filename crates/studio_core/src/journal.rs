@@ -7,15 +7,15 @@
 //! the entry's number (`AddJournalQuestEntry`), and an entry marked as the
 //! end closes the quest.
 //!
-//! A project that adds a quest holds a copy of the whole file among its
-//! templates (`Project::templates`, as `global`), written to its folder as
-//! `global.jrl`. The games' own quests stay in it as they are.
-//!
 //! The file is one for the whole game, so two mods that each brought one
-//! would take each other's place. An exported mod therefore brings only
-//! the project's own quests (`own_quests`), in a file of its own name
-//! (`mods`), and kjk adds every mod's quests to the game's journal when it
-//! loads (`merge`). The original games do not read that file.
+//! would take each other's place. A project therefore saves only its own
+//! quests (`Project::own_quest_tags`), as records in `records/quests.rec.toml`
+//! (`write_quests_rec`), and kjk adds them to the game's journal when it loads
+//! the mod. The original games do not read that file.
+//!
+//! A record adds a whole quest. When the game has a quest of that tag, the
+//! record takes the place of all of it. A record cannot change one entry of a
+//! quest, so Studio shows the game's quests and does not change them.
 
 use fmt_odyssey::gff::{Gff, GffField, GffStruct, GffValue, LocString};
 
@@ -65,18 +65,40 @@ fn list<'a>(item: &'a mut GffStruct, label: &str) -> &'a mut Vec<GffStruct> {
     }
 }
 
-/// A text of the project's own, with no line of the talk table.
+/// What a text key has in the place of the language. A record can name a line of
+/// a mod's `text/*.toml` files by its key, such as `@my-mod.title`, and the line
+/// gets its number when the game loads the mod. Studio shows the key as the
+/// text, and a save writes it as a key again.
+const TEXT_KEY: u32 = u32::MAX;
+
+/// A text of the project's own, with no line of the talk table. A text key is
+/// kept as a key, so the game shows the line that it names.
 fn own_text(text: &str) -> GffValue {
-    GffValue::LocString(LocString {
+    GffValue::LocString(own_string(text))
+}
+
+fn own_string(text: &str) -> LocString {
+    let language = record::text_key(text).map_or(0, |_| TEXT_KEY);
+    LocString {
         strref: u32::MAX,
-        strings: vec![(0, crate::game_bytes(text))],
-    })
+        strings: vec![(language, crate::game_bytes(text))],
+    }
 }
 
 fn text_of(item: &GffStruct, label: &str) -> String {
-    (item.locstring(label))
-        .and_then(|text| text.strings.first())
-        .map_or_else(String::new, |(_, bytes)| crate::game_text(bytes))
+    text_or(item, label, &|_| None)
+}
+
+/// The text `label` of `item`, else the line of the talk table that it names,
+/// which `talk` reads.
+fn text_or(item: &GffStruct, label: &str, talk: &dyn Fn(u32) -> Option<String>) -> String {
+    let Some(text) = item.locstring(label) else {
+        return String::new();
+    };
+    match text.strings.first() {
+        Some((_, bytes)) => crate::game_text(bytes),
+        None => talk(text.strref).unwrap_or_else(String::new),
+    }
 }
 
 fn tag_of(category: &GffStruct) -> String {
@@ -195,7 +217,8 @@ pub fn add_quest(jrl: &mut Gff, tag: &str, name: &str) -> Result<(), String> {
 
 /// Sets the entry `id` of the quest `tag`: its text, and whether it closes
 /// the quest. An entry the quest does not have yet is added, and the
-/// entries are kept in the order of their numbers.
+/// entries are kept in the order of their numbers. A text that stays as it is
+/// can still be a line of the talk table.
 pub fn set_entry(jrl: &mut Gff, tag: &str, id: u32, text: &str, end: bool) -> Result<(), String> {
     if text.is_empty() {
         return Err("Journal entry text cannot be empty.".into());
@@ -206,7 +229,9 @@ pub fn set_entry(jrl: &mut Gff, tag: &str, id: u32, text: &str, end: bool) -> Re
     let numbered = |entry: &GffStruct| entry.int("ID").map(|n| n as u32);
     match entries.iter_mut().find(|entry| numbered(entry) == Some(id)) {
         Some(entry) => {
-            set(entry, "Text", own_text(text));
+            if text_of(entry, "Text") != text {
+                set(entry, "Text", own_text(text));
+            }
             set(entry, "End", GffValue::Word(u16::from(end)));
         }
         None => {
@@ -273,13 +298,18 @@ pub fn upsert_category(jrl: &mut Gff, category: GffStruct) -> bool {
     }
 }
 
+/// The record of `game`'s journal.
+pub fn record_of(game: &str) -> String {
+    format!("{game}:override/jrl/global")
+}
+
 /// Serializes `categories` (the project's own quests and its edits of game
 /// quests) into a valid Tier-1 `records/quests.rec.toml` document for
 /// `game` (`"k1"` or `"tsl"`).
 pub fn write_quests_rec(game: &str, categories: &[GffStruct]) -> String {
     let mut out = format!(
         "record = {}\n\n[fields.Categories]\nadd = [\n",
-        crate::quoted(&format!("{game}:override/jrl/global"))
+        crate::quoted(&record_of(game))
     );
     for category in categories {
         let tag = tag_of(category);
@@ -324,19 +354,17 @@ fn format_locstring(loc: Option<&LocString>) -> String {
     let Some(loc) = loc else {
         return "{ text = \"\" }".to_string();
     };
-    let text = loc
-        .strings
-        .first()
-        .map(|(_, bytes)| crate::game_text(bytes));
-    match (loc.strref != u32::MAX, text) {
-        (true, Some(text)) => format!(
-            "{{ strref = {}, text = {} }}",
-            loc.strref,
-            crate::quoted(&text)
-        ),
-        (true, None) => format!("{{ strref = {} }}", loc.strref),
-        (false, Some(text)) => format!("{{ text = {} }}", crate::quoted(&text)),
-        (false, None) => "{ text = \"\" }".to_string(),
+    let quoted = |key: bool| {
+        let mut strings = loc.strings.iter();
+        let (_, bytes) = strings.find(|(language, _)| (*language == TEXT_KEY) == key)?;
+        Some(crate::quoted(&crate::game_text(bytes)))
+    };
+    let number = (loc.strref != u32::MAX).then(|| loc.strref.to_string());
+    match (quoted(true).or(number), quoted(false)) {
+        (Some(line), Some(text)) => format!("{{ strref = {line}, text = {text} }}"),
+        (Some(line), None) => format!("{{ strref = {line} }}"),
+        (None, Some(text)) => format!("{{ text = {text} }}"),
+        (None, None) => "{ text = \"\" }".to_string(),
     }
 }
 
@@ -437,15 +465,15 @@ fn locstring_from_record_value(
     label: &str,
 ) -> Result<LocString, String> {
     match val {
-        Some(record::FieldValue::Str(s)) => Ok(LocString {
-            strref: u32::MAX,
-            strings: vec![(0, crate::game_bytes(s))],
-        }),
+        Some(record::FieldValue::Str(s)) => Ok(own_string(s)),
         Some(record::FieldValue::Table(map)) => {
             let strref = int_from_record_value(map.get("strref"))
                 .and_then(|v| u32::try_from(v).ok())
                 .unwrap_or(u32::MAX);
             let mut strings = Vec::new();
+            if let Some(record::FieldValue::Str(key)) = map.get("strref") {
+                strings.push((TEXT_KEY, crate::game_bytes(key)));
+            }
             if let Some(record::FieldValue::Str(s)) = map.get("text") {
                 strings.push((0, crate::game_bytes(s)));
             }
@@ -461,23 +489,25 @@ fn locstring_from_record_value(
 
 /// The quest `tag` of the journal, if it has it.
 pub fn quest(jrl: &Gff, tag: &str) -> Option<Shown> {
-    let category = jrl
-        .root
-        .list("Categories")
-        .iter()
-        .find(|category| tag_of(category).eq_ignore_ascii_case(tag))?;
+    quest_with(jrl, tag, &|_| None)
+}
+
+/// The quest `tag` of the journal, if it has it. `talk` reads a line of the
+/// talk table, which has the names and the texts of the game's quests.
+pub fn quest_with(jrl: &Gff, tag: &str, talk: &dyn Fn(u32) -> Option<String>) -> Option<Shown> {
+    let category = category_by_tag(jrl, tag)?;
     let entries = category
         .list("EntryList")
         .iter()
         .filter_map(|entry| {
             Some((
                 entry.int("ID")? as u32,
-                text_of(entry, "Text"),
+                text_or(entry, "Text", talk),
                 entry.int("End").unwrap_or(0) != 0,
             ))
         })
         .collect();
-    Some((tag_of(category), text_of(category, "Name"), entries))
+    Some((tag_of(category), text_or(category, "Name", talk), entries))
 }
 
 /// Every quest's tag in the journal, in the file's order.

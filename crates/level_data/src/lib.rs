@@ -392,25 +392,42 @@ pub struct LevelSummary {
     pub changes_sim: bool,
 }
 
+/// The values of `results`, or all of their errors, one on a line.
+pub fn every<T>(results: impl IntoIterator<Item = Result<T, String>>) -> Result<Vec<T>, String> {
+    let (mut good, mut errors) = (Vec::new(), Vec::new());
+    for result in results {
+        match result {
+            Ok(value) => good.push(value),
+            Err(error) => errors.push(error),
+        }
+    }
+    match errors.is_empty() {
+        true => Ok(good),
+        false => Err(errors.join("\n")),
+    }
+}
+
 /// Reads and checks every level file among `paths`, the files of a mod by
 /// their paths inside it. `read` gives the bytes of one file. Paths outside
-/// the level folders are skipped. The first bad file ends the check with an
-/// error that names it.
+/// the level folders are skipped. The error names every bad file.
 pub fn summarize<'a>(
     paths: impl IntoIterator<Item = &'a str>,
     mut read: impl FnMut(&str) -> Result<Vec<u8>, String>,
 ) -> Result<LevelSummary, String> {
     let mut summary = LevelSummary::default();
-    for rel in paths {
-        let Some(path) = LevelPath::of(rel) else {
-            continue;
-        };
+    let level_paths = paths
+        .into_iter()
+        .filter_map(|rel| Some((rel, LevelPath::of(rel)?)));
+    let files = level_paths.map(|(rel, path)| {
         let path = path?;
         let bytes = match path.is_read() {
             true => read(rel)?,
             false => Vec::new(),
         };
         let file = LevelFile::read(&path, &bytes).map_err(|error| format!("{rel}: {error}"))?;
+        Ok((path, file))
+    });
+    for (path, file) in every(files)? {
         summary.files += 1;
         summary.needs.extend(file.capabilities(&path));
         summary.changes_sim |= file.changes_sim();

@@ -11,30 +11,29 @@
 //! overhead and delegates directly to the active cell.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use bevy_ecs::prelude::With;
 use bevy_ecs::query::Allow;
 use collision::UNIT;
-use sim_core::hooks::{ComponentLifetime, ComponentSync};
+use sim_core::hooks::ComponentLifetime;
 use sim_core::universe::{
-    CellFrame, CrossingEntry, FrameMotion, ModuleTransition, Portal, PortalSpec, Rebase,
-    RigidXform, TimeRule, TransitionRule, UniverseMode, derive_cell_rng_streams, frame_xform,
+    CellFrame, CrossingEntry, FrameMotion, ModuleTransition, Portal, PortalSpec, RigidXform,
+    TimeRule, TransitionRule, UniverseMode, derive_cell_rng_streams, frame_xform,
 };
 use sim_core::{
     CampaignIdAllocator, CellId, CellIds, IdKind, OutOfLimits, SimId, SimRng, SnapshotHash,
 };
-use sim_world::history::History;
 use sim_world::location::Location;
 use sim_world::party::PartyState;
 use sim_world::universe_views::{
     ActiveEntityEntry, CampaignIntent, CampaignOverlay, PartyFacts, PortalNeighbor,
     PortalNeighborView, SeamEntityPose, UniversePartyView,
 };
-use sim_world::world::sheet_of;
+use sim_world::world::{sheet_of, side_of};
 use sim_world::{
     Avatar, Away, Benched, Bolt, Clock, CombatLevel, Fighting, Id, NextId, Object, Placed, Player,
-    PlayerSheet, SharedSections, Streams,
+    PlayerSheet, RuleBookRes, SharedSections, Streams,
 };
 
 use crate::action::{Action, ActionRoute};
@@ -45,21 +44,24 @@ use crate::cell_index::{self, CellIndex};
 use crate::cell_pool::CellPool;
 use crate::cell_world::CellWorld;
 use crate::combat::damage::{Assessed, Blow, Member, PreResolved, Relation, Source, apply};
+use crate::combat::effects::sheet_now_with_rules;
 use crate::combat::fighter::Outcome;
 use crate::combat::sheet::flags;
 use crate::components::ModComponentTables;
-use crate::hooks::Hooks;
 use crate::input::{Seat, TickInput};
 use crate::install::InstallError;
 use crate::kv::DeferredModEvents;
 use crate::math;
 use crate::script::{self, CampaignScriptState, CellScriptState, Pending};
-use crate::snapshot::{Kind, ModPause, Snapshot, Spawned, Stash};
-use crate::universe_crossing::{Baggage, speed_up};
+use crate::snapshot::{ModPause, Snapshot, Spawned, Stash};
+use crate::universe_band::{Band, Body, Candidate, Combatant};
 use crate::universe_io::{UniverseHead, encode_portal, encode_transitions};
 use crate::universe_stash::encode_cell_frame;
+use crate::universe_traveller::Traveller;
+use crate::universe_waits::{PortalWaits, Waiting, locked_with, with_locked, with_partners};
 use crate::wire::Writer;
 use crate::world::falls::Lost;
+use crate::world::modes::is_switch_blocked;
 use crate::world::scripts::Scripts;
 use crate::world::sim_v7::ModPauseState;
 use crate::world::state::Underway;
@@ -76,6 +78,34 @@ pub struct StashedCell {
     pub authority_rng: SimRng,
 }
 
+/// Lazy, shared cache for a [`UniverseStep`]'s universe hash and per-cell
+/// snapshot hashes so live hosts that never inspect hashes pay zero BLAKE3
+/// cost, and recordings compute each cell's hash at most once.
+#[derive(Clone)]
+struct UniverseHashes {
+    /// Encoded multi-cell header bytes fed into BLAKE3 before per-cell hashes,
+    /// or `None` in single-cell mode where `universe_hash()` equals the primary
+    /// cell's `Snapshot::hash()`.
+    prefix: Option<Arc<[u8]>>,
+    cached: Arc<OnceLock<(SnapshotHash, BTreeMap<CellId, SnapshotHash>)>>,
+}
+
+impl UniverseHashes {
+    fn single_cell() -> Self {
+        Self {
+            prefix: None,
+            cached: Arc::new(OnceLock::new()),
+        }
+    }
+
+    fn multi_cell(prefix: Arc<[u8]>) -> Self {
+        Self {
+            prefix: Some(prefix),
+            cached: Arc::new(OnceLock::new()),
+        }
+    }
+}
+
 /// Output of one [`Universe::step`] tick across all active cells.
 #[derive(Clone)]
 pub struct UniverseStep {
@@ -87,7 +117,46 @@ pub struct UniverseStep {
     /// Whether a cell leased ids at the start of this tick. Every cell's
     /// snapshot then has a new end of the leased ids.
     pub leased: bool,
-    pub universe_hash: SnapshotHash,
+    hashes: UniverseHashes,
+}
+
+impl UniverseStep {
+    /// Deterministic hash of the universe after this tick (`Snapshot::hash` of
+    /// the sole cell in single-cell mode, or the multi-cell fold). Computed on
+    /// first demand and cached.
+    pub fn universe_hash(&self) -> SnapshotHash {
+        self.hashes().0
+    }
+
+    /// Deterministic hash of `cell`'s snapshot after this tick, sharing work
+    /// with [`Self::universe_hash`].
+    pub fn cell_hash(&self, cell: CellId) -> Option<SnapshotHash> {
+        self.hashes().1.get(&cell).copied()
+    }
+
+    fn hashes(&self) -> &(SnapshotHash, BTreeMap<CellId, SnapshotHash>) {
+        self.hashes.cached.get_or_init(|| {
+            let cell_hashes: BTreeMap<CellId, SnapshotHash> = self
+                .snapshots
+                .iter()
+                .map(|(&cid, snap)| (cid, snap.hash()))
+                .collect();
+            let universe_hash = match &self.hashes.prefix {
+                None => cell_hashes[&self.primary_cell],
+                Some(prefix) => {
+                    let mut hasher = blake3::Hasher::new();
+                    hasher.update(prefix);
+                    hasher.update(&(cell_hashes.len() as u32).to_le_bytes());
+                    for (cid, hash) in &cell_hashes {
+                        hasher.update(&cid.0.to_le_bytes());
+                        hasher.update(&hash.0);
+                    }
+                    SnapshotHash(*hasher.finalize().as_bytes())
+                }
+            };
+            (universe_hash, cell_hashes)
+        })
+    }
 }
 
 /// Multi-cell simulation coordinator (`PR 4.1a`).
@@ -118,6 +187,7 @@ pub struct Universe {
     crossing_cooldown: BTreeMap<SimId, u64>,
     /// How many times a cell did a tick again ([`Self::redone_ticks`]).
     redone_ticks: u64,
+    pub(crate) waits: PortalWaits,
 }
 
 /// Each cell as it was before the tick, except for the first one, which never
@@ -191,9 +261,13 @@ impl TickPlan {
     }
 }
 
-/// Everybody and everything in `cell`, with places measured from the root's
-/// origin.
-fn everybody_in(cell: &mut CellWorld, to_root: RigidXform) -> Vec<ActiveEntityEntry> {
+/// Inserts everybody and everything in `cell` into `out`, with places measured
+/// from the root's origin.
+fn collect_everybody_in(
+    cell: &mut CellWorld,
+    to_root: RigidXform,
+    out: &mut BTreeMap<SimId, ActiveEntityEntry>,
+) {
     let id = cell.cell_id();
     let world = cell.peek();
     let mut all = world.query::<(
@@ -203,13 +277,14 @@ fn everybody_in(cell: &mut CellWorld, to_root: RigidXform) -> Vec<ActiveEntityEn
         Option<&Placed>,
         Option<&Fighting>,
     )>();
-    (all.iter(world))
-        .map(|(of, avatar, player, placed, fighting)| {
-            let place = match (player, placed) {
-                (Some(player), _) => player.0.origin,
-                (None, Some(placed)) => placed.0.map(|metres| metres / UNIT),
-                (None, None) => [0.0; 3],
-            };
+    for (of, avatar, player, placed, fighting) in all.iter(world) {
+        let place = match (player, placed) {
+            (Some(player), _) => player.0.origin,
+            (None, Some(placed)) => placed.0.map(|metres| metres / UNIT),
+            (None, None) => [0.0; 3],
+        };
+        out.insert(
+            of.0,
             ActiveEntityEntry {
                 id: of.0,
                 cell: id,
@@ -219,9 +294,9 @@ fn everybody_in(cell: &mut CellWorld, to_root: RigidXform) -> Vec<ActiveEntityEn
                 in_party: avatar.is_some()
                     || fighting.is_some_and(|fighting| fighting.0.mind.leader.is_some()),
                 seat: avatar.map(|avatar| avatar.0),
-            }
-        })
-        .collect()
+            },
+        );
+    }
 }
 
 /// Steps one cell. A script that an event queued names no cell, so it gets the
@@ -324,6 +399,18 @@ fn strike_across(
     }
 }
 
+/// Returns whether `fighter` is in an active close-quarters JA engagement
+/// that must stay pinned to a single cell (`B5` / `S4`). One who only stands
+/// there with a drawn lightsaber is not.
+pub(crate) fn seam_engagement(fighter: &sim_world::Fighter, now_ms: u64) -> bool {
+    fighter.saber.lock.is_some()
+        || fighter.grapple.is_some()
+        || fighter.force.gripped_by.is_some()
+        || fighter.force.channel.is_some()
+        || !fighter.saber.current_move.idle()
+        || (fighter.swung_at > 0 && fighter.swung_at.saturating_add(450) > now_ms)
+}
+
 impl Universe {
     /// Creates a new single-cell [`Universe`] wrapping a fresh [`SimWorld`].
     pub fn new_single_cell(config: WorldConfig, level: Level) -> Result<Self, InstallError> {
@@ -357,6 +444,7 @@ impl Universe {
             applied: None,
             crossing_cooldown: BTreeMap::new(),
             redone_ticks: 0,
+            waits: PortalWaits::default(),
         };
         universe.rebuild_entity_index();
         universe
@@ -440,9 +528,14 @@ impl Universe {
         &self.portals
     }
 
-    /// Adds a portal whose boxes are given in the frames as they are now.
+    /// Adds a portal whose boxes are given in the frames as they are now. A
+    /// portal whose two boxes are at the same place is refused, because it has
+    /// no direction. A cell that the universe does not know yet has no place, so
+    /// a portal to it is not looked at in this way.
     pub fn add_portal(&mut self, portal: PortalSpec) -> Result<(), OutOfLimits> {
-        self.portals.push(Portal::new(portal).checked()?);
+        let portal = Portal::new(portal).checked()?;
+        portal.check_direction(&self.frames)?;
+        self.portals.push(portal);
         Ok(())
     }
 
@@ -482,7 +575,9 @@ impl Universe {
     }
 
     /// Goes on as the universe that `head` was saved from. The primary cell is
-    /// back already, and the other cells follow (`insert_restored_cell`).
+    /// back already, and the other cells follow (`insert_restored_cell`). Its
+    /// portals do not wait for clients, because only a host that has clients can
+    /// say what they loaded. It turns that on again (`set_portals_wait`).
     pub(crate) fn resume(&mut self, head: &UniverseHead, scripts: CampaignScriptState) {
         self.mode = head.mode;
         self.id_allocator = head.id_allocator.clone();
@@ -599,10 +694,36 @@ impl Universe {
         &self.transitions
     }
 
+    /// The seats that `transition` moves, by rising number. They are the ones
+    /// in its cell, or all when it moves everybody.
+    pub fn movers(&self, transition: &ModuleTransition) -> Vec<Seat> {
+        (self.index.seats.iter())
+            .filter(|(_, home)| transition.cell.is_none_or(|cell| cell == **home))
+            .map(|(seat, _)| *seat)
+            .collect()
+    }
+
     /// Takes the first of [`Self::module_transitions`], once the host moves
     /// those players.
     pub fn take_module_transition(&mut self) -> Option<ModuleTransition> {
         (!self.transitions.is_empty()).then(|| self.transitions.remove(0))
+    }
+
+    /// Drops what a script of `cell` asked for with `StartNewModule`, because
+    /// the host does not move those players. They play on, and the script has to
+    /// ask again. Returns whether there was a request of `cell` alone. A
+    /// recording has it as `RecordedCellLifecycle::RefuseModule`.
+    pub fn refuse_module_transition(&mut self, cell: CellId) -> bool {
+        let waiting = self.transitions.len();
+        self.transitions.retain(|asked| asked.cell != Some(cell));
+        self.transitions.len() < waiting
+    }
+
+    /// The character `id` in a cell next to `cell`, as the mods of `cell` read it,
+    /// and the way to that cell.
+    pub fn next_door(&self, cell: CellId, id: SimId) -> Option<(&PortalNeighbor, &SeamEntityPose)> {
+        let world = &self.cells.get(&cell)?.sim().world;
+        world.resource::<PortalNeighborView>().find_entity(id)
     }
 
     /// Checks line-of-sight across an open portal seam using BOTH cells' static
@@ -616,8 +737,7 @@ impl Universe {
         let Some(src) = self.cells.get(&src_cell) else {
             return false;
         };
-        let pn = src.sim().world.resource::<PortalNeighborView>();
-        let Some((nbr, pose)) = pn.find_entity(target_id) else {
+        let Some((nbr, pose)) = self.next_door(src_cell, target_id) else {
             return false;
         };
         let src_level = src.sim().world.resource::<CombatLevel>();
@@ -924,20 +1044,28 @@ impl Universe {
         Ok(())
     }
 
+    /// The active cells with the character of a seat. The seat can be one whose
+    /// player lost the connection. The own character of a player who plays a
+    /// companion waits in its cell and counts too. None of these cells can be
+    /// stored.
+    pub fn cells_with_characters(&mut self) -> BTreeSet<CellId> {
+        let mut found: BTreeSet<CellId> = self.index.seats.values().copied().collect();
+        found.extend(self.cells.iter_mut().filter_map(|(id, cell)| {
+            let world = cell.peek();
+            let mut waiting = world.query_filtered::<(), (With<Benched>, Allow<Away>)>();
+            waiting.iter(world).next().map(|()| *id)
+        }));
+        found
+    }
+
     /// Demotes an active cell into `stashed_cells`, preserving its exact `Streams`
-    /// (`M8` / `S14`) and `CellScriptState` while refusing to demote a cell that
-    /// currently holds a connected seat avatar.
+    /// (`M8` / `S14`) and `CellScriptState` while refusing to demote a cell with
+    /// the character of a seat (`cells_with_characters`).
     pub fn demote_cell(&mut self, cell_id: CellId) -> Result<(), String> {
         if self.cells.len() <= 1 {
             return Err("cannot demote the last active cell".into());
         }
-        // The own character of a player who plays a companion waits in its cell.
-        let waits = self.cells.get_mut(&cell_id).is_some_and(|cell| {
-            let world = cell.peek();
-            let mut waiting = world.query_filtered::<(), (With<Benched>, Allow<Away>)>();
-            waiting.iter(world).next().is_some()
-        });
-        if waits || self.index.seats.values().any(|&c| c == cell_id) {
+        if self.cells_with_characters().contains(&cell_id) {
             return Err(format!(
                 "cannot demote cell {:?}: occupied by a live seat",
                 cell_id
@@ -972,6 +1100,8 @@ impl Universe {
             self.primary_cell = first;
         }
         self.index.forget(cell_id);
+        // The clients drop a stored cell, so they load it again when it is back.
+        self.waits.ready.retain(|(_, cell)| *cell != cell_id);
         Ok(())
     }
 
@@ -1087,7 +1217,6 @@ impl Universe {
             let world = &self.cells[&cell_id].sim().world;
             self.campaign.clock = *world.resource::<Clock>();
             self.campaign.paused_by = world.resource::<PartyState>().paused_by;
-            let hash = snap.hash();
             let mut snapshots = BTreeMap::new();
             snapshots.insert(cell_id, Arc::new(snap));
             return UniverseStep {
@@ -1097,7 +1226,7 @@ impl Universe {
                 snapshots,
                 crossings: Vec::new(),
                 leased: false,
-                universe_hash: hash,
+                hashes: UniverseHashes::single_cell(),
             };
         }
 
@@ -1169,6 +1298,7 @@ impl Universe {
                 Action::Solo(on) => {
                     self.campaign.scripts.party.solo = *on;
                 }
+                Action::CellReady { cell, ready } => self.note_ready(*seat, *cell, *ready),
                 _ => {
                     // Forward remaining universe actions to primary cell's Step 2.
                     if let Some(ci) = cell_inputs.get_mut(&self.primary_cell) {
@@ -1179,26 +1309,26 @@ impl Universe {
         }
 
         // Evaluate universe-wide defeat (`H5` / `S11`) and build frozen `PartyFacts`.
-        let to_root: BTreeMap<CellId, RigidXform> = (self.cells.keys())
-            .map(|&cell| {
-                let xform = frame_xform(&self.frames, cell, CellId::ROOT);
-                (cell, xform.unwrap_or(RigidXform::IDENTITY))
-            })
-            .collect();
-        let looks = self.pool.each(&mut self.cells, move |cell| {
-            let to_root = to_root[&cell.cell_id()];
-            let in_combat = cell.peek().resource::<sim_world::mod_state::InCombat>().0;
-            (in_combat, everybody_in(cell, to_root))
-        });
+        let mut any_in_combat = false;
+        let mut entities = BTreeMap::new();
+        for (&cid, cell) in &mut self.cells {
+            let to_root =
+                frame_xform(&self.frames, cid, CellId::ROOT).unwrap_or(RigidXform::IDENTITY);
+            if cell.peek().resource::<sim_world::mod_state::InCombat>().0 {
+                any_in_combat = true;
+            }
+            collect_everybody_in(cell, to_root, &mut entities);
+        }
+        let switches = self.campaign.pending_mode_switch.is_some()
+            || (universe_actions.iter()).any(|(_, act)| matches!(act, Action::SetModMode { .. }));
+        let mut blocks = |cell: &mut CellWorld| is_switch_blocked(cell.peek());
         let mut party = PartyFacts {
             several_cells: true,
+            mode_switch_waits: switches && self.cells.values_mut().any(&mut blocks),
             seat_cells: self.index.seats.clone(),
             commands: input.iter().map(|(seat, _)| seat).collect(),
-            any_in_combat: looks.values().any(|(in_combat, _)| *in_combat),
-            entities: (looks.into_values())
-                .flat_map(|(_, entries)| entries)
-                .map(|entry| (entry.id, entry))
-                .collect(),
+            any_in_combat,
+            entities,
             ..Default::default()
         };
         party.leader = (party.entities.values())
@@ -1265,6 +1395,7 @@ impl Universe {
         // =====================================================================
         // STEP 2: Step active CellWorlds (side by side, or in reversed test order)
         // =====================================================================
+        let take_snapshot = !reverse_step2_order && self.pool.is_parallel(self.cells.len());
         let step_one = {
             let (plan, first) = (Arc::clone(&plan), cell_ids[0]);
             move |cell: &mut CellWorld| {
@@ -1272,6 +1403,9 @@ impl Universe {
                 // before it.
                 let before = (cell.cell_id() != first).then(|| cell.rewind_point(tick));
                 plan.step(cell);
+                if take_snapshot {
+                    let _ = cell.shared_snapshot();
+                }
                 before
             }
         };
@@ -1302,20 +1436,17 @@ impl Universe {
         // Sync universe-wide defeat post-step (`S11`) and take per-cell snapshots.
         self.update_entity_index();
         debug_assert_eq!(self.index, CellIndex::of(&mut self.cells));
-        // Letting go of the rewind points takes 5 µs for each cell, so the
-        // threads do that too.
-        let before = Mutex::new(before);
-        let taken = self.pool.each(&mut self.cells, move |cell| {
-            let point = (before.lock()).map(|mut before| before.remove(&cell.cell_id()));
-            drop(point);
-            let snapshot = cell.shared_snapshot();
-            let hash = snapshot.hash();
-            (snapshot, hash)
-        });
-        let universe_hash = self.compute_universe_hash(&taken);
-        let snapshots = (taken.into_iter())
-            .map(|(id, (snapshot, _))| (id, snapshot))
-            .collect();
+        drop(before);
+        let snapshots = if self.cells.values().any(CellWorld::changed) {
+            self.pool
+                .each(&mut self.cells, |cell| cell.shared_snapshot())
+        } else {
+            self.cells
+                .iter_mut()
+                .map(|(&id, cell)| (id, cell.shared_snapshot()))
+                .collect()
+        };
+        let hashes = UniverseHashes::multi_cell(self.universe_hash_prefix());
         UniverseStep {
             tick,
             time_ms: self.campaign.clock.time_ms,
@@ -1323,7 +1454,7 @@ impl Universe {
             snapshots,
             crossings: self.last_crossings.clone(),
             leased,
-            universe_hash,
+            hashes,
         }
     }
 
@@ -1337,10 +1468,9 @@ impl Universe {
         struct CachedSeamEntity {
             id: SimId,
             pos_dst: [f32; 3],
-            alive: bool,
             hp: i32,
             max_hp: i32,
-            life: u8,
+            life: sim_world::combat::Life,
             side: sim_world::object::Side,
         }
         struct CellCache {
@@ -1361,35 +1491,21 @@ impl Universe {
                     .states(dq.iter(world).map(|o| (o.index, &o.state)))
                     .unwrap_or_else(Vec::new)
             };
+            let now_ms = world.resource::<Clock>().time_ms;
+            let book = Arc::clone(&world.resource::<RuleBookRes>().0);
             let mut entities = Vec::new();
-            let mut q = world.query::<(
-                &Id,
-                Option<&Avatar>,
-                &Player,
-                &Fighting,
-                Option<&PlayerSheet>,
-            )>();
-            for (id, avatar, player, fighting, sheet) in q.iter(world) {
-                let side = sim_world::object::Side {
-                    id: id.0.0,
-                    faction: fighting.0.faction.unwrap_or(0),
-                    party: avatar.is_some() || fighting.0.mind.leader.is_some(),
-                };
-                // M10 (Opus review): carry real hp / max_hp / life so cross-seam AI
-                // never sees synthetic 100/100 values!
-                let life = match fighting.0.life {
-                    sim_world::combat::Life::Alive => 0,
-                    sim_world::combat::Life::Downed => 1,
-                    sim_world::combat::Life::Dead => 2,
-                };
-                let max_hp = sheet.map_or(fighting.0.hp.max(100), |s| i32::from(s.0.max_hp) * 100);
+            let mut q = world.query::<Body<'static>>();
+            for (id, avatar, player, fighting, sheet, object) in q.iter(world) {
+                let sheet = sheet_of(sheet, object);
+                let side = side_of(id.0, avatar, &fighting.0, &sheet);
+                // The same health that a mod reads in the character's own cell.
+                let sheet = sheet_now_with_rules(sheet, &fighting.0, now_ms, &book);
                 entities.push(CachedSeamEntity {
                     id: id.0,
                     pos_dst: player.0.origin,
-                    alive: fighting.0.alive(),
                     hp: fighting.0.hp,
-                    max_hp,
-                    life,
+                    max_hp: i32::from(sheet.max_hp) * 100,
+                    life: fighting.0.life,
                     side,
                 });
             }
@@ -1421,7 +1537,6 @@ impl Universe {
                         id: e.id,
                         cell: dst,
                         pos_in_observer_units: from_neighbor.apply_units(e.pos_dst),
-                        alive: e.alive,
                         hp: e.hp,
                         max_hp: e.max_hp,
                         life: e.life,
@@ -1744,18 +1859,6 @@ impl Universe {
         }
     }
 
-    /// Returns whether `fighter` is in an active close-quarters JA engagement
-    /// that must stay pinned to a single cell (`B5` / `S4`). One who only stands
-    /// there with a drawn lightsaber is not.
-    fn is_in_active_seam_engagement(fighter: &sim_world::Fighter, now_ms: u64) -> bool {
-        fighter.saber.lock.is_some()
-            || fighter.grapple.is_some()
-            || fighter.force.gripped_by.is_some()
-            || fighter.force.channel.is_some()
-            || !fighter.saber.current_move.idle()
-            || (fighter.swung_at > 0 && fighter.swung_at.saturating_add(450) > now_ms)
-    }
-
     /// Enforces the **JA Single-Authority Portal Band Rule (`B5` / `S4`)** before Step 2:
     /// any fighter inside an open portal's seam band engaged in close-quarters saber
     /// combat, saber lock, grapple, Force Grip, or within seam-band range of an
@@ -1767,42 +1870,41 @@ impl Universe {
         }
         let now_ms = self.campaign.clock.time_ms;
         let portals = self.portals.clone();
+        let waits = self.waits.clone();
         let mut to_migrate: Vec<CrossingEntry> = Vec::new();
         let mut pinned: BTreeSet<SimId> = BTreeSet::new();
+        // Who waits is looked up when somebody is near a doorway, and again
+        // after somebody went to another cell.
+        let mut waiting: Option<Option<Waiting>> = None;
 
         for portal in &portals {
             let spec = &portal.spec;
-            if !spec.open {
-                continue;
-            }
             let owner = spec.band_owner();
-            let other = if owner == spec.cell_a {
-                spec.cell_b
-            } else {
-                spec.cell_a
-            };
-            if !self.cells.contains_key(&owner) || !self.cells.contains_key(&other) {
-                continue;
-            }
-            let Some(other_to_owner) = frame_xform(&self.frames, other, owner) else {
+            let Some(other) = portal.other_side(owner).filter(|_| spec.open) else {
                 continue;
             };
-            let mut owner_band: Vec<(SimId, [f32; 3], u8)> = Vec::new();
-            {
-                let world = self.cells.get_mut(&owner).unwrap().peek();
-                let mut q = world.query::<(&Id, &Player, &Fighting)>();
-                for (id, p, f) in q.iter(world) {
-                    if f.0.alive() && portal.in_seam_band(owner, p.0.origin) {
-                        owner_band.push((id.0, p.0.origin, f.0.faction.unwrap_or(0)));
-                        if Self::is_in_active_seam_engagement(&f.0, now_ms) {
-                            pinned.insert(id.0);
-                        }
-                    }
-                }
+            // Most of the time nobody is near the doorway, and nothing more has
+            // to be looked at.
+            let is_near = self.cells.get_mut(&other).is_some_and(|cell| {
+                let world = cell.peek();
+                let mut q = world.query::<(&Player, &Fighting)>();
+                (q.iter(world)).any(|(p, f)| f.0.alive() && portal.in_seam_band(other, p.0.origin))
+            });
+            if !is_near {
+                continue;
             }
-            let owner_level = self.cells[&owner].sim().level().clone();
+            let Some(cell) = self.cells.get_mut(&owner) else {
+                continue;
+            };
+            let Some(band) = Band::in_cell(portal, &self.frames, cell, now_ms) else {
+                continue;
+            };
             let mut candidates: Vec<SimId> = Vec::new();
             let mut lock_pairs: Vec<(SimId, SimId)> = Vec::new();
+            let mut staying: BTreeSet<SimId> = BTreeSet::new();
+            // A ship in front of its own inside.
+            let mut ships: BTreeSet<SimId> = BTreeSet::new();
+            let waiting_now = waiting.get_or_insert_with(|| Waiting::of(&waits, &mut self.cells));
             {
                 let world = self.cells.get_mut(&other).unwrap().peek();
                 let active_leaps: BTreeSet<u32> = world
@@ -1817,61 +1919,49 @@ impl Universe {
                     .keys()
                     .copied()
                     .collect();
-                let mut q = world.query::<(&Id, &Player, &Fighting)>();
-                for (id, p, f) in q.iter(world) {
-                    if !f.0.alive()
-                        || !portal.in_seam_band(other, p.0.origin)
-                        || active_leaps.contains(&id.0.0)
-                        || active_links.contains(&id.0.0)
+                let mut q = world.query::<Body<'static>>();
+                let scripts = &world.resource::<Scripts>().state;
+                for body in q.iter(world) {
+                    let (id, _, _, f, _, object) = body;
+                    let facts = object.and_then(|object| object.facts.as_deref());
+                    let waits = |all: &Waiting| all.stays(id.0, f.0.mind.leader, other, owner);
+                    if scripts.spawn_script_waits(id.0.0, facts)
+                        || waiting_now.as_ref().is_some_and(waits)
                     {
+                        staying.insert(id.0);
+                    }
+                    if anchor::moves(&self.frames, id.0, owner) {
+                        ships.insert(id.0);
+                    }
+                    if active_leaps.contains(&id.0.0) || active_links.contains(&id.0.0) {
                         continue;
                     }
-                    let fac = f.0.faction.unwrap_or(0);
-                    let pos_in_owner = other_to_owner.apply_units(p.0.origin);
-                    // H2 (Opus review): verify destination walkmesh/floor exists before pulling!
-                    let m = [
-                        pos_in_owner[0] * UNIT,
-                        pos_in_owner[1] * UNIT,
-                        pos_in_owner[2] * UNIT,
-                    ];
-                    let tr =
-                        owner_level.line(None, [m[0], m[1], m[2] + 1.5], [m[0], m[1], m[2] - 4.0]);
-                    if tr.start_solid || tr.fraction >= 1.0 {
-                        continue;
-                    }
-                    // H2 (Opus review): use true hostility (Hostile faction = 1 vs PC/ally = 0)
-                    // instead of raw `ofac != fac` so neutral/friendly NPCs are never falsely pulled!
-                    let near_hostile_in_owner = owner_band.iter().any(|&(_, op, ofac)| {
-                        let hostile = (fac == 1 && ofac == 0) || (fac == 0 && ofac == 1);
-                        if !hostile {
-                            return false;
-                        }
-                        let dx = pos_in_owner[0] - op[0];
-                        let dy = pos_in_owner[1] - op[1];
-                        let dz = pos_in_owner[2] - op[2];
-                        dx * dx + dy * dy + dz * dz
-                            <= spec.band_half_depth_units * spec.band_half_depth_units
-                    });
-                    if Self::is_in_active_seam_engagement(&f.0, now_ms) || near_hostile_in_owner {
+                    if band.takes(Combatant::of_body(body)) {
                         candidates.push(id.0);
                         // H2: keep saber-lock and grapple pairs together!
-                        if let Some(lock) = &f.0.saber.lock {
-                            lock_pairs.push((id.0, lock.enemy));
-                        }
-                        if let Some(grapple) = &f.0.grapple {
-                            lock_pairs.push((id.0, grapple.partner));
-                        }
+                        lock_pairs.extend(locked_with(&f.0).map(|partner| (id.0, partner)));
                     }
                 }
             }
-            for (_, partner) in lock_pairs {
-                if self.entity_cell(partner) == Some(other) && !candidates.contains(&partner) {
-                    candidates.push(partner);
+            for (_, partner) in &lock_pairs {
+                if self.entity_cell(*partner) == Some(other) && !candidates.contains(partner) {
+                    candidates.push(*partner);
                 }
             }
             candidates.sort();
+            with_partners(&mut staying, &lock_pairs);
+            with_partners(&mut ships, &lock_pairs);
             for sim_id in candidates {
+                // It is not pinned, because it can go through another doorway.
+                if ships.contains(&sim_id) {
+                    continue;
+                }
+                if staying.contains(&sim_id) {
+                    pinned.insert(sim_id);
+                    continue;
+                }
                 if self.rehome_entity(sim_id, other, owner) {
+                    waiting = None;
                     pinned.insert(sim_id);
                     to_migrate.push(CrossingEntry {
                         target_cell: owner,
@@ -1911,184 +2001,14 @@ impl Universe {
             anchor::velocity(&self.frames, &mut self.cells, &self.index.entities, cell)
         });
 
-        let (
-            mut state,
-            src_object,
-            src_placed,
-            src_benched,
-            src_away,
-            src_wanderer,
-            mut src_motion,
-            src_lifetime,
-            rehomed_history,
-            all_peers_comp,
-            authority_comp,
-            nav_goal,
-            facing_goal,
-            baggage,
-        ) = {
-            let src = self.cells.get_mut(&src_id).unwrap();
-            let Some(state) = src.sim_mut().entity_state(sim_id) else {
-                return false;
-            };
-            let src_world = &mut src.sim_mut().world;
-            let mut q = src_world.query::<(bevy_ecs::prelude::Entity, &Id)>();
-            let Some(ecs_ent) = q
-                .iter(src_world)
-                .find(|(_, id)| id.0 == sim_id)
-                .map(|(e, _)| e)
-            else {
-                return false;
-            };
-            let src_object = src_world.get::<Object>(ecs_ent).cloned();
-            let src_placed = src_world.get::<Placed>(ecs_ent).map(|p| Placed(p.0));
-            let src_benched = src_world.get::<Benched>(ecs_ent).map(|b| Benched(b.0));
-            let src_away = src_world.get::<Away>(ecs_ent).is_some();
-            let src_wanderer = src_world.get::<crate::world::Wanderer>(ecs_ent).copied();
-            let mut src_motion = src_world.get::<crate::world::Motion>(ecs_ent).copied();
-            src_motion.rebase(way);
-            let src_lifetime = src_world.get::<crate::world::Lifetime>(ecs_ent).copied();
-            src_world.despawn(ecs_ent);
-            let mut module = src_world.resource_mut::<Module>();
-            let src_object = src_object.map(|object| {
-                let left = module.instances.leave(sim_id, object.index);
-                (object, left)
-            });
-
-            let rehomed_history = src_world
-                .resource_mut::<History>()
-                .take_and_rebase(sim_id, way);
-            let (mut all_peers_comp, mut authority_comp) = src_world
-                .resource_mut::<ModComponentTables>()
-                .take_non_game_entities(|id| id == sim_id);
-            let hooks = src_world.resource::<Hooks>();
-            hooks.rebase_crossing_rows(&mut all_peers_comp, way);
-            hooks.rebase_crossing_rows(&mut authority_comp, way);
-            let mut nav_goal = src_world
-                .resource_mut::<crate::world::sim_v7::ModNavGoals>()
-                .0
-                .remove(&sim_id.0);
-            nav_goal.rebase(way);
-            let facing_goal = src_world
-                .resource_mut::<crate::world::sim_v7::ModFacingGoals>()
-                .0
-                .remove(&sim_id.0);
-            let baggage = Baggage::take(
-                &mut src_world.resource_mut::<Scripts>().state,
-                sim_id.0,
-                way,
-            );
-
-            (
-                state,
-                src_object,
-                src_placed,
-                src_benched,
-                src_away,
-                src_wanderer,
-                src_motion,
-                src_lifetime,
-                rehomed_history,
-                all_peers_comp,
-                authority_comp,
-                nav_goal,
-                facing_goal,
-                baggage,
-            )
+        let src = self.cells.get_mut(&src_id).unwrap().sim_mut();
+        let Some(traveller) = Traveller::leave(src, sim_id, way) else {
+            return false;
         };
-
-        if let Some(p) = &mut state.player
-            && matches!(p.ground, Some(sim_world::motion::Ground::Entity(_)))
-        {
-            p.ground = None;
-        }
-        if let Some(fighter) = &mut state.fighter {
-            // The path it walked belongs to the mesh of the cell it left. It
-            // finds a new one to its goal here.
-            fighter.mind.walker = None;
-            fighter.mind.yield_step = None;
-        }
-        state.rebase(way);
         let gained = math::sub(src_velocity, dst_velocity);
         let now_ms = self.campaign.clock.time_ms;
-        speed_up(&mut state, src_motion.as_mut(), gained, now_ms);
-
-        let dst = self.cells.get_mut(&dst_id).unwrap();
-        let dst_world = &mut dst.sim_mut().world;
-        // The arrival keeps its id. The cell's own counter stays where it is,
-        // because each cell numbers only from what it leased (`B3`).
-
-        // It takes its facts along, because this level has no template for it.
-        let reindexed_object = src_object.map(|(mut obj, left)| {
-            let (mut made, facts) = left.expect("every object is in the table of its cell");
-            made.yaw = state.player.map_or(made.yaw, |player| player.view[1]);
-            let instances = &mut dst_world.resource_mut::<Module>().instances;
-            obj.index = instances.arrive(sim_id, made, facts);
-            obj.facts = instances.facts(obj.index).cloned();
-            obj
-        });
-
-        let mut spawned = dst_world.spawn(Id(state.id));
-        if let Kind::Avatar(seat) = state.kind {
-            spawned.insert(Avatar(seat));
-        }
-        if let Some(obj) = reindexed_object {
-            spawned.insert(obj);
-        }
-        if let Some(mut placed) = src_placed {
-            placed.rebase(way);
-            spawned.insert(placed);
-        }
-        if let Some(benched) = src_benched {
-            spawned.insert(benched);
-        }
-        if src_away {
-            spawned.insert(Away);
-        }
-        if let Some(w) = src_wanderer {
-            spawned.insert(w);
-        }
-        if let Some(m) = src_motion {
-            spawned.insert(m);
-        }
-        if let Some(l) = src_lifetime {
-            spawned.insert(l);
-        }
-        if let Some(player) = state.player {
-            spawned.insert(Player(player));
-        }
-        if let Some(fighter) = state.fighter {
-            spawned.insert(Fighting(fighter));
-        }
-        if let Some(sheet) = state.sheet {
-            spawned.insert(sim_world::PlayerSheet(sheet));
-        }
-        if let Some(missile) = state.missile {
-            spawned.insert(Bolt(missile));
-        }
-        if let Some(hist) = rehomed_history {
-            dst_world
-                .resource_mut::<History>()
-                .insert_rehomed(sim_id, hist);
-        }
-        if let Some(ng) = nav_goal {
-            dst_world
-                .resource_mut::<crate::world::sim_v7::ModNavGoals>()
-                .0
-                .insert(sim_id.0, ng);
-        }
-        {
-            let mut tables = dst_world.resource_mut::<ModComponentTables>();
-            tables.insert_sections(&all_peers_comp, ComponentSync::AllPeers);
-            tables.insert_sections(&authority_comp, ComponentSync::AuthorityOnly);
-        }
-        if let Some(goal) = facing_goal {
-            dst_world
-                .resource_mut::<crate::world::sim_v7::ModFacingGoals>()
-                .0
-                .insert(sim_id.0, goal);
-        }
-        baggage.put(&mut dst_world.resource_mut::<Scripts>().state, sim_id.0);
+        let dst = self.cells.get_mut(&dst_id).unwrap().sim_mut();
+        traveller.arrive(dst, gained, now_ms);
 
         // At once, because it may go back before the next tick.
         self.update_entity_index();
@@ -2111,8 +2031,10 @@ impl Universe {
         if self.portals.is_empty() || self.cells.len() < 2 {
             return Vec::new();
         }
-        let mut crossings: Vec<CrossingEntry> = Vec::new();
+        let mut candidates: Vec<Candidate> = Vec::new();
         let active_set: BTreeSet<CellId> = self.cells.keys().copied().collect();
+        let waiting = Waiting::of(&self.waits, &mut self.cells);
+        let speeds = anchor::speeds(&self.frames, &mut self.cells);
 
         for (&src_cell, cell) in &mut self.cells {
             let world = cell.peek();
@@ -2130,11 +2052,15 @@ impl Universe {
                 .copied()
                 .collect();
 
-            let mut q = world.query::<(&Id, Option<&Player>, Option<&Fighting>, Option<&Bolt>)>();
-            for (id, player, fighting, bolt) in q.iter(world) {
-                if band_pinned.contains(&id.0) {
-                    continue;
-                }
+            let mut q = world.query::<(
+                &Id,
+                Option<&Object>,
+                Option<&Player>,
+                Option<&Fighting>,
+                Option<&Bolt>,
+            )>();
+            let scripts = &world.resource::<Scripts>().state;
+            for (id, object, player, fighting, bolt) in q.iter(world) {
                 let pos_units = if let Some(p) = player {
                     if active_leaps.contains(&id.0.0) || active_links.contains(&id.0.0) {
                         continue;
@@ -2145,36 +2071,70 @@ impl Universe {
                 } else {
                     continue;
                 };
+                let fighter = fighting.map(|fighting| &fighting.0);
+                let mut has_way = false;
                 for portal in &self.portals {
-                    if let Some(dst_cell) = portal.crossing_target(src_cell, pos_units)
+                    let reached = portal.crossing_target(src_cell, pos_units);
+                    let is_past = reached.is_none();
+                    let passed = || portal.passed(&self.frames, src_cell, pos_units);
+                    if let Some(dst_cell) = reached.or_else(passed)
                         && active_set.contains(&dst_cell)
                     {
-                        if src_cell == portal.spec.band_owner()
-                            && fighting
-                                .is_some_and(|f| Self::is_in_active_seam_engagement(&f.0, now_ms))
-                        {
-                            break;
+                        // Nobody goes into the ship that they are, or that they
+                        // are locked together with. They can go through another
+                        // doorway. In their own one they are in the way of shots,
+                        // but not behind it, where all shots would fly to them.
+                        let is_ship = with_locked(id.0, fighter)
+                            .any(|one| anchor::moves(&self.frames, one, dst_cell));
+                        let is_skipped = if is_ship { is_past } else { has_way };
+                        if is_skipped {
+                            continue;
                         }
-                        crossings.push(CrossingEntry {
-                            target_cell: dst_cell,
-                            source_cell: src_cell,
-                            sim_id: id.0,
-                            portal_id: portal.spec.id,
+                        has_way |= !is_ship;
+                        let waits = |id, leader| {
+                            let waiting = waiting.as_ref();
+                            waiting.is_some_and(|all| all.stays(id, leader, src_cell, dst_cell))
+                        };
+                        let leader = fighter.and_then(|fighter| fighter.mind.leader);
+                        let mut partners = fighter.into_iter().flat_map(locked_with);
+                        let facts = object.and_then(|object| object.facts.as_deref());
+                        candidates.push(Candidate {
+                            entry: CrossingEntry {
+                                target_cell: dst_cell,
+                                source_cell: src_cell,
+                                sim_id: id.0,
+                                portal_id: portal.spec.id,
+                            },
+                            at: pos_units,
+                            is_past,
+                            stays: band_pinned.contains(&id.0)
+                                || scripts.spawn_script_waits(id.0.0, facts)
+                                || is_ship
+                                || waits(id.0, leader)
+                                || partners.any(|partner| waits(partner, None)),
+                            flies: bolt.map(|bolt| {
+                                let velocity = bolt.0.velocity_at(now_ms);
+                                let door = speeds.get(&[src_cell, dst_cell]);
+                                door.map_or(velocity, |door| math::sub(velocity, *door))
+                            }),
                         });
-                        break;
                     }
                 }
             }
         }
 
-        crossings.sort();
-
         let cur_tick = self.campaign.clock.tick;
         self.crossing_cooldown.retain(|_, until| cur_tick < *until);
+        let crossings = self.who_goes(candidates);
         let mut applied = Vec::with_capacity(crossings.len());
         for entry in crossings {
             // M7 (Opus review): 4-tick per-entity crossing cooldown prevents bounce-back!
             if self.crossing_cooldown.contains_key(&entry.sim_id) {
+                continue;
+            }
+            // Of two ships that go into each other, the first one took the inside
+            // of the other along.
+            if self.goes_into_itself(&entry) {
                 continue;
             }
             if self.rehome_entity(entry.sim_id, entry.source_cell, entry.target_cell) {
@@ -2186,21 +2146,27 @@ impl Universe {
         applied
     }
 
-    fn compute_universe_hash(
-        &self,
-        snapshots: &BTreeMap<CellId, (Arc<Snapshot>, SnapshotHash)>,
-    ) -> SnapshotHash {
-        let mut hasher = blake3::Hasher::new();
-        hasher.update(b"kjk-universe-hash-v5\0");
-        hasher.update(&self.campaign.clock.tick.to_le_bytes());
-        hasher.update(&self.campaign.clock.time_ms.to_le_bytes());
-        hasher.update(&self.campaign.scripts.gold.to_le_bytes());
-        hasher.update(&u8::from(self.campaign.paused_by.is_some()).to_le_bytes());
+    /// Whether the cell of `entry` moves with whoever goes there, or with
+    /// somebody who is locked together with them.
+    fn goes_into_itself(&mut self, entry: &CrossingEntry) -> bool {
+        let source = self.cells.get_mut(&entry.source_cell);
+        let state = source.and_then(|cell| cell.entity(entry.sim_id));
+        let fighter = state.as_ref().and_then(|state| state.fighter.as_ref());
+        with_locked(entry.sim_id, fighter)
+            .any(|one| anchor::moves(&self.frames, one, entry.target_cell))
+    }
+
+    fn universe_hash_prefix(&self) -> Arc<[u8]> {
+        let mut facts = Writer::default();
+        facts.bytes(b"kjk-universe-hash-v5\0");
+        facts.u64(self.campaign.clock.tick);
+        facts.u64(self.campaign.clock.time_ms);
+        facts.bytes(&self.campaign.scripts.gold.to_le_bytes());
+        facts.u8(u8::from(self.campaign.paused_by.is_some()));
         // M12 (Opus review): fold the stash digest, the ids leased and left, the
         // frames and the portals into the universe hash, so co-op peers see at once
         // when one of them differs.
-        hasher.update(&self.stashed_cells.universe_digest());
-        let mut facts = Writer::default();
+        facts.bytes(&self.stashed_cells.universe_digest());
         self.id_allocator.encode(&mut facts);
         for cell in self.cells.values() {
             cell.sim().cell_ids().encode(&mut facts);
@@ -2219,12 +2185,11 @@ impl Universe {
             encode_portal(portal, &mut facts);
         }
         encode_transitions(self.transition_rule, &self.transitions, &mut facts);
-        hasher.update(&facts.0);
-        hasher.update(&(snapshots.len() as u32).to_le_bytes());
-        for (cid, (_, hash)) in snapshots {
-            hasher.update(&cid.0.to_le_bytes());
-            hasher.update(&hash.0);
+        // A universe whose portals do not wait has the hash from before they
+        // could.
+        if self.waits.on {
+            self.waits.encode(&mut facts);
         }
-        SnapshotHash(*hasher.finalize().as_bytes())
+        Arc::from(facts.0)
     }
 }

@@ -195,7 +195,8 @@ pub fn baked_anywhere(lightmaps: bool) -> bool {
     }
 }
 
-/// Whether the currently drawn scene uses fitted lights (`Mode != Mode::Off`).
+/// Whether the currently drawn scene uses fitted lights (`Mode != Mode::Off`),
+/// or, before one is made, whether it is expected to (`expect_area`).
 /// Updated on every scene swap (`settings::follow_area`, `game_render::spawn::spawn_scene`)
 /// so `FITTED_LIGHTS` turns on for scenes with mod lighting and back off for
 /// areas without it (finding 10).
@@ -209,14 +210,64 @@ pub fn note_scene_mode(mode: Mode) {
 
 static SUN_STENCIL: AtomicBool = AtomicBool::new(false);
 
-/// Records whether the first sun of the scene drawn has a stencil
-/// (`sky_file::Stencil`), so that only such an area's shaders hold its code.
+/// Records whether the first sun of the scene drawn, or of the one expected
+/// (`expect_area`), has a stencil (`sky_file::Stencil`), so that only such an area's shaders hold its code.
 pub fn note_sun_stencil(on: bool) {
     SUN_STENCIL.store(on, Ordering::Relaxed);
 }
 
 pub fn sun_stencil_in_shaders() -> bool {
     SUN_STENCIL.load(Ordering::Relaxed)
+}
+
+/// How an area is lit, as far as the shaders are compiled differently for
+/// it (`expect_area`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AreaLight {
+    /// Whether the fitted lights shine there (`wanted_in_mode`).
+    pub fitted: bool,
+    /// Whether it is drawn under its baked light (`LoadedScene::baked`).
+    pub baked: bool,
+    /// Whether that bake takes no ray-traced direct light under "auto"
+    /// (`LoadedScene::bake_untraced`).
+    pub untraced: bool,
+    /// Whether its first sun has a stencil (`note_sun_stencil`).
+    pub sun_stencil: bool,
+}
+
+/// Whether the area being loaded is expected to be drawn under its baked
+/// light, while no area is drawn yet (`expect_area`).
+static EXPECT_BAKED: AtomicBool = AtomicBool::new(false);
+/// The same for `LoadedScene::bake_untraced`.
+static EXPECT_UNTRACED: AtomicBool = AtomicBool::new(false);
+
+/// Notes how the area being loaded will likely be lit. Shaders that are
+/// compiled before the area's scene is made then have the switches that the
+/// scene will have.
+pub fn expect_area(light: AreaLight) {
+    expect_baked(light.baked, light.untraced);
+    note_sun_stencil(light.sun_stencil);
+    ACTIVE_SCENE_FITTED.store(light.fitted, Ordering::Relaxed);
+}
+
+pub fn expect_baked(baked: bool, untraced: bool) {
+    EXPECT_BAKED.store(baked, Ordering::Relaxed);
+    EXPECT_UNTRACED.store(untraced, Ordering::Relaxed);
+}
+
+/// Whether the area drawn is under its baked light, or, while none is
+/// drawn, whether the area being loaded is expected to be (`expect_area`).
+pub fn baked_or_expected(drawn: Option<&crate::viewer::LoadedScene>) -> bool {
+    drawn.map_or_else(|| EXPECT_BAKED.load(Ordering::Relaxed), |scene| scene.baked)
+}
+
+/// The same for `LoadedScene::bake_untraced`, which decides whether "auto"
+/// turns the ray-traced direct light on (`rolloff::rt_direct_active_for`).
+pub fn untraced_or_expected(drawn: Option<&crate::viewer::LoadedScene>) -> bool {
+    drawn.map_or_else(
+        || EXPECT_UNTRACED.load(Ordering::Relaxed),
+        crate::viewer::LoadedScene::bake_untraced,
+    )
 }
 
 /// Whether the shaders hold the fitted lights and the trials that use them

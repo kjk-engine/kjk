@@ -32,7 +32,7 @@ impl WorkspaceId {
             WorkspaceId::Scripts => {
                 "Project NWScript sources, compilation errors, and headless runs."
             }
-            WorkspaceId::Agent => "Local agent link toggle, permissions, and live command log.",
+            WorkspaceId::Agent => "AI access, what an AI may do, and what it did.",
         }
     }
 }
@@ -70,7 +70,7 @@ impl Workspace for SceneWorkspace {
     }
 
     fn has_unsaved(&self, state: &EditorState) -> bool {
-        state.editor.unsaved() || state.rules_unsaved
+        state.editor.unsaved()
     }
 
     fn uses_viewport(&self) -> bool {
@@ -91,12 +91,7 @@ impl Workspace for SceneWorkspace {
         // inspector field commits on lost_focus() before the target swaps (finding 54).
         crate::details::details(root, state, ui_state, camera_request, cameras);
         crate::outliner::outliner(root, state, ui_state, camera_request, cameras);
-        if let Some((target, add, frame)) = ui_state.pending_select.take() {
-            state.editor.select(Some(target), add && !frame);
-            if frame {
-                crate::ui::frame_selection(state, camera_request, cameras);
-            }
-        }
+        crate::ui::take_select(state, ui_state, camera_request, cameras);
         crate::assets::assets(root, state, ui_state, cameras);
         crate::viewport::viewport(root, state, ui_state, cameras, looking);
         crate::conversations::conversation_window(ctx, state, ui_state);
@@ -161,14 +156,14 @@ impl Workspace for AgentWorkspace {
         &self,
         root: &mut egui::Ui,
         _ctx: &egui::Context,
-        state: &mut EditorState,
+        _state: &mut EditorState,
         ui_state: &mut UiState,
         _cameras: &Query<(&Camera, &GlobalTransform), With<FlyCamera>>,
         _camera_request: &mut CameraRequest,
         _looking: bool,
     ) {
         ui_state.viewport = egui::Rect::NOTHING;
-        crate::agent_ws::show_workspace(root, state, ui_state);
+        crate::agent_ws::show_workspace(root, ui_state);
     }
 }
 
@@ -179,28 +174,6 @@ pub(crate) fn active(id: WorkspaceId) -> &'static dyn Workspace {
         WorkspaceId::Scripts => &ScriptsWorkspace,
         WorkspaceId::Agent => &AgentWorkspace,
     }
-}
-
-/// Returns cached project validation problems, recomputing only when
-/// `state.editor.changes()` advances (finding 60).
-fn cached_problems<'a>(
-    state: &EditorState,
-    ui_state: &'a mut UiState,
-) -> &'a [studio_core::Problem] {
-    let changes = state.editor.changes();
-    let needs_refresh = ui_state
-        .problems_cache
-        .as_ref()
-        .is_none_or(|(generation, _)| *generation != changes);
-    if needs_refresh {
-        let problems = state.editor.project.problems();
-        ui_state.problems_cache = Some((changes, problems));
-    }
-    &ui_state
-        .problems_cache
-        .as_ref()
-        .expect("problems cache populated")
-        .1
 }
 
 /// What is wrong with the drawn area's sky: suns named twice, a file that
@@ -240,92 +213,25 @@ pub(crate) fn switcher_bar(ui: &mut egui::Ui, state: &EditorState, ui_state: &mu
         }
     }
     ui.separator();
-    let problem_count = cached_problems(state, ui_state).len()
-        + state.script_errors.len()
-        + sky_problems(state).count();
+    let rows = crate::problems::rows(state, &mut ui_state.problems);
+    let problem_count = crate::problems::count(&rows);
     let label = if problem_count > 0 {
         format!("Problems ({problem_count})")
     } else {
         "Problems".to_string()
     };
     let text = if problem_count > 0 {
-        egui::RichText::new(label).color(egui::Color32::from_rgb(255, 190, 90))
+        egui::RichText::new(label).color(crate::theme::WARN)
     } else {
         egui::RichText::new(label)
     };
     if ui
         .selectable_label(ui_state.show_problems, text)
-        .on_hover_text("Show validation warnings and script compile errors.")
+        .on_hover_text("Show what is wrong with the mod and with its scripts.")
         .clicked()
     {
         ui_state.show_problems = !ui_state.show_problems;
     }
-}
-
-/// Collapsible Problems panel listing project validation warnings and script
-/// compile errors.
-pub(crate) fn problems_panel(root: &mut egui::Ui, state: &EditorState, ui_state: &mut UiState) {
-    if !ui_state.show_problems {
-        return;
-    }
-    egui::Panel::bottom("studio_problems")
-        .default_size(130.0)
-        .resizable(true)
-        .show(root, |ui| {
-            ui.horizontal(|ui| {
-                ui.strong("Problems");
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.small_button("Close").clicked() {
-                        ui_state.show_problems = false;
-                    }
-                });
-            });
-            ui.separator();
-            let project_problems = cached_problems(state, ui_state).to_vec();
-            if project_problems.is_empty()
-                && state.script_errors.is_empty()
-                && sky_problems(state).next().is_none()
-            {
-                ui.label(egui::RichText::new("No problems found.").weak());
-                return;
-            }
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                for (name, err) in &state.script_errors {
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            egui::RichText::new(format!("[script {name}]"))
-                                .color(egui::Color32::from_rgb(255, 110, 110))
-                                .strong(),
-                        );
-                        ui.label(err);
-                        if ui.small_button("Open").clicked() {
-                            ui_state.viewing = Some(name.clone());
-                            ui_state.workspace = WorkspaceId::Scripts;
-                        }
-                    });
-                }
-                for problem in sky_problems(state) {
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            egui::RichText::new("[sky]")
-                                .color(egui::Color32::from_rgb(255, 110, 110))
-                                .strong(),
-                        );
-                        ui.label(problem);
-                    });
-                }
-                for problem in &project_problems {
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            egui::RichText::new("[project]")
-                                .color(egui::Color32::from_rgb(255, 195, 95))
-                                .strong(),
-                        );
-                        ui.label(&problem.message);
-                    });
-                }
-            });
-        });
 }
 
 /// In-process project switcher modal shown when the user picks
@@ -333,7 +239,6 @@ pub(crate) fn problems_panel(root: &mut egui::Ui, state: &EditorState, ui_state:
 pub(crate) fn picker_overlay(ctx: &egui::Context, state: &mut EditorState, ui_state: &mut UiState) {
     if !ui_state.show_picker_overlay {
         ui_state.picker_overlay_recents = None;
-        ui_state.picker_overlay_error = None;
         return;
     }
     let recents = ui_state
@@ -358,41 +263,18 @@ pub(crate) fn picker_overlay(ctx: &egui::Context, state: &mut EditorState, ui_st
                         for entry in &recents {
                             let label = format!("{} — {}", entry.name, entry.folder.display());
                             if ui.button(label).clicked() {
-                                chosen = Some(crate::file::Leave::OpenProject {
-                                    folder: entry.folder.clone(),
-                                    game: entry.game.clone(),
-                                    module: entry.module.clone(),
-                                });
+                                chosen =
+                                    Some(crate::file::Leave::OpenProject(entry.folder.clone()));
                             }
                         }
                     });
             }
-            if let Some(err) = &ui_state.picker_overlay_error {
-                ui.add_space(4.0);
-                ui.colored_label(crate::theme::ERROR, err);
-            }
             ui.separator();
             ui.horizontal(|ui| {
-                if ui.button("Open mod folder…").clicked()
+                if ui.button("Open mod…").clicked()
                     && let Some(folder) = rfd::FileDialog::new().pick_folder()
                 {
-                    match studio_core::Project::open(&folder) {
-                        Ok(project) => {
-                            ui_state.picker_overlay_error = None;
-                            crate::picker::record_recent(&folder);
-                            chosen = Some(crate::file::Leave::OpenProject {
-                                folder,
-                                game: project.game,
-                                module: project.module,
-                            });
-                        }
-                        Err(why) => {
-                            ui_state.picker_overlay_error = Some(format!(
-                                "{} is not a valid mod folder: {why}",
-                                folder.display()
-                            ));
-                        }
-                    }
+                    chosen = Some(crate::file::Leave::OpenProject(folder));
                 }
                 if ui.button("Cancel").clicked() {
                     ui_state.show_picker_overlay = false;
@@ -405,7 +287,6 @@ pub(crate) fn picker_overlay(ctx: &egui::Context, state: &mut EditorState, ui_st
     if let Some(leave) = chosen {
         ui_state.show_picker_overlay = false;
         ui_state.picker_overlay_recents = None;
-        ui_state.picker_overlay_error = None;
         crate::file::want(state, &mut ui_state.file, leave);
     }
 }

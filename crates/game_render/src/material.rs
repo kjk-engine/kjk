@@ -601,6 +601,7 @@ impl Plugin for OdysseyMaterialPlugin {
                 MaterialPlugin::<OdysseyMaterial>::default(),
                 crate::motion_proxy::MotionProxyPlugin,
                 crate::prepass_wait::PrepassWaitPlugin,
+                crate::prepass_material::PrepassMaterialPlugin,
             ));
         if let Some(render) = app.get_sub_app_mut(bevy::render::RenderApp) {
             render.add_systems(
@@ -5182,15 +5183,20 @@ impl Material for OdysseyMaterial {
             // What the main pass draws, from the same faces and vertices:
             // the main pass tests against this depth.
             descriptor.primitive.cull_mode = cull_mode;
-            if key.particles {
+            let vertex_reads = if key.particles {
                 descriptor.vertex.shader = list_shader(key);
-            } else if !swayed(descriptor, layout)?
-                && !key.cut
-                && !key.motion_only
-                && kjk_game::render_options::slim_prepass_enabled()
-            {
-                slim_prepass(descriptor);
-            }
+                true
+            } else {
+                let swayed = swayed(descriptor, layout)?;
+                if !swayed
+                    && !key.cut
+                    && !key.motion_only
+                    && kjk_game::render_options::slim_prepass_enabled()
+                {
+                    slim_prepass(descriptor);
+                }
+                swayed
+            };
             // Traced sand writes the depth of the point it traced, so even a
             // prepass of depth alone runs its fragment stage.
             if key.sand_relief && descriptor.fragment.is_none() {
@@ -5233,6 +5239,21 @@ impl Material for OdysseyMaterial {
                         kjk_game::detail_normals::prepass_surface_id_target(ColorWrites::ALL);
                 }
                 canonicalize_shader_defs(&mut fragment.shader_defs);
+            }
+            let fragment_reads = descriptor.fragment.as_ref().is_some_and(|fragment| {
+                fragment
+                    .shader_defs
+                    .iter()
+                    .any(|def| main_shader::PREPASS_MATERIAL_READS.contains(&shader_def_name(def)))
+            });
+            // `draw_without` has a draw function for Bevy's opaque prepass phase only.
+            let other_phase = mesh_key.intersects(
+                bevy::pbr::MeshPipelineKey::MAY_DISCARD
+                    | bevy::pbr::MeshPipelineKey::DEFERRED_PREPASS,
+            );
+            // The traced sand reads the ground's bindings.
+            if !vertex_reads && !fragment_reads && !key.sand_relief && !other_phase {
+                crate::prepass_material::leave_out(descriptor);
             }
             return Ok(());
         }

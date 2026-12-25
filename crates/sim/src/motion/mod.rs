@@ -1191,30 +1191,50 @@ impl Move<'_, '_> {
     fn free_spot(&self) -> Option<Vec3> {
         let step_height = self.rules.movement.body.step_height;
         let level_or_up = [0.0, step_height / 2.0, step_height];
-        self.free_spot_by(1, &level_or_up, true)
-            .or_else(|| self.free_spot_by(0, &[-step_height / 2.0, -step_height], true))
-            .or_else(|| self.free_spot_by(1, &level_or_up, false))
+        let dirs: [(f32, f32); 16] = std::array::from_fn(|k| math::sin_cos_deg(k as f32 * 22.5));
+        let mut first_fit = None;
+        if let Some(spot) = self.free_spot_by(1, &level_or_up, &dirs, Some(&mut first_fit)) {
+            return Some(spot);
+        }
+        self.free_spot_by(0, &[-step_height / 2.0, -step_height], &dirs, None)
+            .or(first_fit)
     }
 
     /// `free_spot`'s search from ring `first` out, trying the heights
     /// `rises` over the origin at each spot round a ring. Ring 0 is the
-    /// origin itself, one spot. With `reach`, the body's middle must reach
-    /// the spot (`reaches`).
-    fn free_spot_by(&self, first: usize, rises: &[f32], reach: bool) -> Option<Vec3> {
+    /// origin itself, one spot. Returns the first spot where the box fits and
+    /// the body's middle reaches (`reaches`); when `first_fit` is given, also
+    /// records the earliest fitting spot for the unreachable fallback.
+    fn free_spot_by(
+        &self,
+        first: usize,
+        rises: &[f32],
+        dirs: &[(f32, f32); 16],
+        mut first_fit: Option<&mut Option<Vec3>>,
+    ) -> Option<Vec3> {
         let fine = &self.rules.movement.fine;
         let o = self.ps.origin;
         let rings = (fine.unbury_reach / fine.unbury_step) as usize;
-        (first..=rings).find_map(|ring| {
+        for ring in first..=rings {
             let r = ring as f32 * fine.unbury_step;
             let ways = if ring == 0 { 1 } else { 16 };
-            (0..ways).find_map(|k| {
-                let (sin, cos) = math::sin_cos_deg(k as f32 * 22.5);
-                rises.iter().find_map(|&dz| {
+            for &(sin, cos) in &dirs[..ways] {
+                for &dz in rises {
                     let spot = [o[0] + r * cos, o[1] + r * sin, o[2] + dz];
-                    (self.fits(spot) && (!reach || self.reaches(spot))).then_some(spot)
-                })
-            })
-        })
+                    if self.fits(spot) {
+                        if let Some(slot) = first_fit.as_deref_mut()
+                            && slot.is_none()
+                        {
+                            *slot = Some(spot);
+                        }
+                        if self.reaches(spot) {
+                            return Some(spot);
+                        }
+                    }
+                }
+            }
+        }
+        None
     }
 
     /// Whether the body's middle gets from the origin to `spot` in a

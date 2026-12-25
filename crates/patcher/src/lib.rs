@@ -12,7 +12,9 @@ pub mod ini;
 pub mod parity;
 pub mod tokens;
 
-pub use cache::{CachedPatch, VPATCH_KEY_FORMAT, VPATCH_STORE_KIND, materialize_cached};
+pub use cache::{
+    CachedPatch, VPATCH_KEY_FORMAT, VPATCH_STORE_KIND, cached_report, materialize_cached,
+};
 pub use error::PatchError;
 pub use exec::{BaseWorld, ModStep, PatchReport, VirtualPatchOutput, run_mod, run_mods};
 pub use ini::{

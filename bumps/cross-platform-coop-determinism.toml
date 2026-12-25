@@ -1,2 +1,0 @@
-[formats]
-install = "install announcements carry split animation digests and host voice lengths (`Announcement::anim_parts`, `Announcement::voice_durations`)."

@@ -34,6 +34,22 @@ impl Grapple {
         finisher_cap: false,
     };
 
+    /// Ends the grapple that `fighter` is in, when the combat mode changes.
+    /// A victim that the grapple already killed dies by its grabber's hand
+    /// in the next step.
+    pub fn finish(fighter: &mut Fighter, motion: &mut MotionState) {
+        let Some(held) = fighter.grapple.take() else {
+            return;
+        };
+        if !held.grabber && held.dead && fighter.alive() {
+            fighter.finisher = Some(held.partner);
+        }
+        fighter.grab_pick = 0;
+        fighter.weapon_wait_ms = 0;
+        motion.legs.timer = 0;
+        motion.torso.timer = 0;
+    }
+
     pub fn encode(&self, out: &mut sim_core::wire::Writer) {
         out.u32(self.partner.0);
         out.u8(self.finisher);

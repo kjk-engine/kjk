@@ -34,6 +34,12 @@ pub fn combat_modes() -> combat_api::CombatModeRegistry {
     combat_builtin::combat_modes()
 }
 
+/// The interfaces that the engine provides to a profile for `game` on a
+/// computer that has Jedi Academy, for tests that solve a load order.
+pub fn engine(game: Option<Game>) -> record::EngineInterfaces {
+    record::EngineInterfaces::new(game, vfs::profile::JediAcademy::On)
+}
+
 /// Sets the built-in stage plugins as the process default, for tests and
 /// tools that build worlds through code that doesn't take a level from
 /// [`arena`] or [`proving_ground`].

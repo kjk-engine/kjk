@@ -738,17 +738,20 @@ pub struct RainInProfile(pub bool);
 
 /// Whether the game starts with the rain's material plugins: kjk Studio
 /// always does, since its projects are mod folders whose look files can
-/// appear while it runs; a run does when a mod of its profile has a look
-/// file with rain, or when the area it starts in has one
+/// appear while it runs; a run does when a mod of one of its profiles (the
+/// `--profile` file's, or else each game's active profile) has a look file
+/// with rain, or when the area it starts in has one
 /// (`kjk module --profile`). A look file that only tunes texture maps adds
 /// no plugin.
 pub fn rain_materials_wanted(
-    profile: Option<&kjk_game::profile::LoadedProfile>,
+    profiles: &[&kjk_game::profile::LoadedProfile],
     scene: Option<&kjk_game::viewer::LoadedScene>,
     studio: bool,
 ) -> bool {
     studio
-        || profile.is_some_and(kjk_game::look_file::profile_has_rain)
+        || profiles
+            .iter()
+            .any(|loaded| kjk_game::look_file::profile_has_rain(loaded))
         || scene.is_some_and(|scene| {
             scene
                 .look

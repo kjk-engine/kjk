@@ -21,7 +21,7 @@ use bevy::prelude::*;
 use kjk_game::scene::FlyCamera;
 
 use crate::state::EditorState;
-use crate::ui::UiState;
+use studio_core::agent_link::inboxes;
 
 /// How long after the last work the Studio rests.
 const AFTER: Duration = Duration::from_secs(3);
@@ -63,7 +63,7 @@ impl Default for Rest {
 pub(crate) fn rest(
     headless: Res<crate::file::Headless>,
     mut state: ResMut<EditorState>,
-    ui: Res<UiState>,
+    ai: Res<crate::ai::Ai>,
     pictures: Res<console::Pictures>,
     redos: Option<Res<kjk_game::redo::Redos>>,
     compiled: Option<Res<kjk_game::pipelines::Compiled>>,
@@ -74,11 +74,9 @@ pub(crate) fn rest(
     if !headless.0 {
         return;
     }
-    let inbox = ui.link.as_ref().map(|link| link.folder.join("inbox.txt"));
-    let answered = ui
-        .link
-        .as_ref()
-        .map_or(0, crate::agent::Link::answered_count);
+    let folder = ai.link.as_ref().map(|link| link.folder.as_path());
+    let has_inbox = || folder.is_some_and(|folder| !inboxes(folder).is_empty());
+    let answered = ai.log.count();
     let work = state.has_work()
         || pictures.busy()
         || redos.is_some_and(|redos| redos.busy())
@@ -86,7 +84,8 @@ pub(crate) fn rest(
         || compiled.is_some_and(|compiled| compiled.quiet_frames() < COMPILED_QUIET)
         || answered != rest.answered
         || state.watched != rest.watched
-        || inbox.as_ref().is_some_and(|inbox| inbox.exists());
+        || ai.busy()
+        || has_inbox();
     rest.answered = answered;
     rest.watched = state.watched;
     if work {
@@ -124,7 +123,7 @@ pub(crate) fn rest(
     }
     let until = Instant::now() + TICK;
     while Instant::now() < until {
-        if inbox.as_ref().is_some_and(|inbox| inbox.exists()) {
+        if has_inbox() {
             return;
         }
         std::thread::sleep(LOOK);

@@ -113,6 +113,7 @@ use bevy::render::{ExtractSchedule, Render, RenderApp, RenderStartup, RenderSyst
 
 use crate::material::OdysseyMaterial;
 use crate::skin_once::{self, SkinOnce};
+use kjk_game::asset_shelf::Shelf;
 use kjk_game::scene::to_mat4;
 use kjk_game::shadows::{
     CHARACTERS_LAYER, CasterSlots, HeldReach, KEPT_LAYER, KeptPlan, OWNER_TAG, PLACE_1, PLACE_2,
@@ -390,13 +391,13 @@ pub(crate) struct SpawnedPart {
 /// move. So is a cut mesh with no texture coordinates.
 pub(crate) fn bake(
     commands: &mut Commands,
-    (meshes, materials): (&mut Assets<Mesh>, &Assets<OdysseyMaterial>),
+    (meshes, materials): (&mut dyn Shelf<Mesh>, &dyn Shelf<OdysseyMaterial>),
     (draw, nodes, root): (&[MeshIr], &[Entity], Entity),
     parts: &[SpawnedPart],
 ) {
     let mut groups: Vec<(Option<AssetId<Image>>, Vec<&SpawnedPart>)> = Vec::new();
     for part in parts {
-        let Some(cut) = materials.get(&part.material).and_then(casts) else {
+        let Some(cut) = materials.get(part.material.id()).and_then(casts) else {
             continue;
         };
         let source = &draw[part.part];
