@@ -81,6 +81,27 @@ pub struct PausedLayer {
     pub message: String,
 }
 
+impl PausedLayer {
+    /// The mod `name`, whose folder or packed file is not there.
+    pub fn missing(name: &str) -> PausedLayer {
+        PausedLayer::m109(name, format!("The files of {name} are missing."))
+    }
+
+    /// The mod `name`, whose `mod.toml` or packed file kjk cannot read.
+    pub fn unreadable(name: &str, error: &str) -> PausedLayer {
+        let message = format!("kjk cannot read the mod {name}. The error is: {error}");
+        PausedLayer::m109(name, message)
+    }
+
+    fn m109(name: &str, message: String) -> PausedLayer {
+        PausedLayer {
+            code: "M109",
+            layer: Some(name.to_string()),
+            message,
+        }
+    }
+}
+
 impl LoadedProfile {
     /// Returns the IDs of all client-only mods in this profile in load order.
     pub fn client_only_mods(&self) -> Vec<String> {
@@ -285,11 +306,7 @@ impl LoadedProfile {
             });
             if missing {
                 layer.enabled = false;
-                paused.push(PausedLayer {
-                    code: "M109",
-                    layer: Some(layer.name.clone()),
-                    message: format!("The files of {} are missing.", layer.name),
-                });
+                paused.push(PausedLayer::missing(&layer.name));
             }
         }
 
@@ -364,14 +381,7 @@ impl LoadedProfile {
         for (idx, error) in unreadable {
             let layer = &mut profile.layers[idx];
             layer.enabled = false;
-            paused.push(PausedLayer {
-                code: "M109",
-                layer: Some(layer.name.clone()),
-                message: format!(
-                    "kjk cannot read the mod {}. The error is: {error}",
-                    layer.name
-                ),
-            });
+            paused.push(PausedLayer::unreadable(&layer.name, &error));
         }
 
         // A problem in the solve pauses the mod with the problem, and the
@@ -446,27 +456,14 @@ impl LoadedProfile {
         let mut applied_rule_files = Vec::new();
         let mut applied_rule_count = 0usize;
 
-        // A mod folder and a packed mod both read the `.toml` files at the top
-        // of `rules/`, in path order. Files in folders below `rules/` are not
-        // rule files (`docs/modding-sdk/tier1-spec.md`, section 3).
         for (folder, owner) in ordered_rule_folders {
             if !folder.is_file() && !folder.join("rules").is_dir() {
                 continue;
             }
             let source = sources.get(&folder)?;
-            for (rel, text) in source.texts("rules", ".toml", false)? {
-                let shown = match &source {
-                    record::ModSource::Dir(_) => folder.join(&rel).display().to_string(),
-                    record::ModSource::Archive(_) => format!("{}::{rel}", folder.display()),
-                };
-                let changed = match owner {
-                    Some(id) => book.apply_mod_toml(&text, id),
-                    None => book.apply_toml(&text),
-                }
-                .map_err(|err| format!("{shown}: {err}"))?;
-                applied_rule_files.push(folder.join(&rel));
-                applied_rule_count += changed;
-            }
+            let (files, changed) = apply_rule_files(&source, &folder, owner, &mut book)?;
+            applied_rule_files.extend(files.iter().map(|rel| folder.join(rel)));
+            applied_rule_count += changed;
         }
 
         let mod_rule_count = applied_rule_count;
@@ -512,6 +509,33 @@ impl LoadedProfile {
             saved_layers,
         })
     }
+}
+
+/// Applies the rule files of the mod or of the plain folder at `root`, which
+/// `source` reads, to `book`. A mod folder and a packed mod both have the
+/// `.toml` files at the top of `rules/`, in path order. Files in folders below
+/// `rules/` are not rule files (`docs/modding-sdk/tier1-spec.md`, section 3).
+/// `owner` is the mod's ID. Returns the paths of the files inside the mod and
+/// how many rules they set. The error names every file that kjk cannot use.
+pub fn apply_rule_files(
+    source: &record::ModSource,
+    root: &Path,
+    owner: Option<&str>,
+    book: &mut RuleBook,
+) -> Result<(Vec<String>, usize), String> {
+    let mut changed = 0;
+    let files = source.parsed("rules", ".toml", false, |rel, text| {
+        let applied = match owner {
+            Some(id) => book.apply_mod_toml(text, id),
+            None => book.apply_toml(text),
+        };
+        changed += applied.map_err(|err| match source {
+            record::ModSource::Dir(_) => format!("{}: {err}", root.join(rel).display()),
+            record::ModSource::Archive(_) => format!("{}::{rel}: {err}", root.display()),
+        })?;
+        Ok(rel.to_string())
+    })?;
+    Ok((files, changed))
 }
 
 /// `profile` for a session on a computer where Jedi Academy's state is

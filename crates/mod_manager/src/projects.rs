@@ -4,21 +4,23 @@
 
 use std::path::{Path, PathBuf};
 
-use record::ModManifest;
+use record::shown::Shown;
+use record::{ModManifest, ModSource};
 use serde::{Serialize, Serializer};
 use serde_json::{Value, json};
+use vfs::Game;
 
 use crate::library::Entry;
-use crate::{Error, ErrorCode, Paths, Result, query, trials, untrusted};
+use crate::{Error, ErrorCode, Paths, Result, patch, query, trials, untrusted};
 
 /// The file in a new mod's folder that names its template. kjk Studio's
 /// folder is not a part of the mod, so that the game and a package never have
 /// the file.
 pub const TEMPLATE_FILE: &str = ".kjk-studio/template.toml";
 
-/// The file with kjk Studio's settings of a mod. Studio opens only a folder
-/// that has it.
-pub(crate) const STUDIO_FILE: &str = ".kjk-studio/project.toml";
+/// The file with kjk Studio's settings of a mod. Studio makes it when it saves
+/// the mod for the first time.
+const STUDIO_FILE: &str = ".kjk-studio/project.toml";
 
 /// One mod in My mods.
 #[derive(Clone, Debug)]
@@ -53,17 +55,24 @@ impl Project {
         Ok(Some(Project { folder, manifest }))
     }
 
-    /// The mod in My mods whose folder or ID is `name`.
+    /// The mod in My mods whose folder or ID is `name`. Each version of a
+    /// patch that kjk made has a folder of its own, and the ID of the patch
+    /// means the newest version.
     pub fn find(paths: &Paths, name: &str) -> Result<Option<Project>> {
         if !crate::bus::bare_name(Path::new(name)) {
             return Ok(None);
         }
-        if let Some(project) = Project::at(paths, &paths.projects.join(name))? {
-            return Ok(Some(project));
+        let has_id = |project: &Project| project.manifest.id == name;
+        let found = Project::at(paths, &paths.projects.join(name))?
+            .or_else(|| all(paths).into_iter().find(has_id));
+        let is_patch = |project: &Project| project.folder.join(patch::PATCH_FILE).is_file();
+        if !(found.as_ref()).is_some_and(|project| has_id(project) && is_patch(project)) {
+            return Ok(found);
         }
-        Ok(all(paths)
-            .into_iter()
-            .find(|project| project.manifest.id == name))
+        Ok((all(paths).into_iter())
+            .filter(|project| has_id(project) && is_patch(project))
+            .max_by_key(|project| patch::version(&project.manifest))
+            .or(found))
     }
 
     /// The mod as an entry of the library, so that a profile takes both in
@@ -134,7 +143,7 @@ pub struct MyMod {
     pub version: Option<String>,
     /// The template that the mod was made from, such as `saber`.
     pub template: Option<String>,
-    /// Whether kjk Studio can open the mod.
+    /// Whether kjk Studio can open the mod with something of it on the screen.
     pub studio: bool,
     /// The slugs of the profiles that use the mod.
     pub used_by: Vec<String>,
@@ -164,14 +173,15 @@ pub fn my_mods(paths: &Paths) -> Vec<MyMod> {
                 game: None,
                 version: None,
                 template: template_of(&folder),
-                studio: folder.join(STUDIO_FILE).is_file(),
+                studio: false,
                 used_by: profiles.using(&folder),
                 picture: None,
                 untrusted_metadata: Value::Null,
                 folder,
             };
             match read {
-                Ok(Project { manifest, .. }) => {
+                Ok(Project { manifest, folder }) => {
+                    row.studio = in_studio(&folder, &manifest);
                     row.game = Some(manifest.game.key());
                     row.picture = Some(trials::cover(paths, &manifest.id)).filter(|p| p.is_file());
                     row.untrusted_metadata = untrusted::metadata([
@@ -193,6 +203,16 @@ pub fn my_mods(paths: &Paths) -> Vec<MyMod> {
             Some(row)
         })
         .collect()
+}
+
+/// Whether kjk Studio has something to show of the mod in `folder`. Studio
+/// opens a level of Jedi Academy only from a project that it saved before. It
+/// does not open a mod that is over one of the limits of kjk.
+fn in_studio(folder: &Path, manifest: &ModManifest) -> bool {
+    let shown = || Shown::of(&ModSource::Dir(folder.to_path_buf()));
+    record::limits::check_files(folder).is_ok()
+        && (folder.join(STUDIO_FILE).is_file()
+            || (manifest.game != Game::JediAcademy && !shown().is_empty()))
 }
 
 /// The name of the template that the mod in `folder` was made from.

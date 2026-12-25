@@ -96,8 +96,8 @@ pub struct Made {
 
 impl Made {
     /// The same, with the text of mods only in `untrusted_metadata`.
-    pub(crate) fn for_ai(mut self, paths: &Paths) -> Made {
-        self.answer = untrusted::for_ai(self.answer, Some(paths), self.kept);
+    pub(crate) fn for_ai(mut self, paths: Option<&Paths>) -> Made {
+        self.answer = untrusted::for_ai(self.answer, paths, self.kept);
         self
     }
 }

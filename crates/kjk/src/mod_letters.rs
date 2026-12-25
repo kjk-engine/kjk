@@ -104,7 +104,7 @@ pub fn letters_checked(checked: &Checked, discovery: &Discovery) -> Vec<Failure>
     for (file, text) in files.into_iter().flatten() {
         let lines = record::parse_text_toml(&text, &file, &checked.manifest.id);
         for line in lines.into_iter().flatten() {
-            let otherwise = "the game on this computer does not start with this mod, because the game has another language without that character";
+            let otherwise = "the game on this computer has another language without that character and shows a question mark";
             let Some((_, why)) = hidden(&line.text, &page, CodePage::byte, otherwise) else {
                 continue;
             };

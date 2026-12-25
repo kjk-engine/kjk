@@ -441,7 +441,7 @@ spelldesc = "@sith-bleed.description"
 - A text key may stand in a 2DA cell, in a GFF field, and as the `strref` of a GFF localized string (`{ strref = "@sith-bleed.name" }`). In a 2DA cell and as a `strref` it becomes the line's number. A GFF field whose whole value is a text key becomes a localized string that names the line. A GFF field of another type, such as a plain string or a number, cannot take a text key, and the load fails. The `text` of a localized string is the text itself, so `{ text = "@sith-bleed.name" }` stays as it is written.
 - A record may name another mod's line. Checking a single mod only warns about a text key it does not define, because another mod may define it. Checking a profile, or loading it, fails on a text key that no mod defines.
 - When the profile loads, the lines are added after the talk table's own lines. The mods' lines are numbered in the solved load order, and one mod's lines in the order of their keys. The same profile therefore numbers every line the same way on every machine.
-- The text is stored as bytes in the talk table's code page. A character that neither Windows-1252 nor Windows-1251 can write fails the check.
+- The text is stored as bytes in the talk table's code page. A character that this code page cannot write becomes `?` in the game. `kjk mod check` warns about it, with the file and the line.
 - The talk table holds at most 16,777,216 lines. A higher number marks a line that the other game lends, so a mod's line that would get one fails the load.
 - Jedi Academy mods have no talk table, and `kjk mod check` refuses their `text/*.toml` files.
 - The line numbers and texts are part of the record digest, and so of the profile's digest. Co-op peers with different lines refuse to join each other.
@@ -495,7 +495,7 @@ Saves persist `spells.2da` and `feat.2da` row-label maps (`power_labels`, `feat_
 
 ## 10. Offline Validation vs Install-Time Checks
 
-`kjk mod check` runs **offline** for everything except scripts. It verifies:
+`kjk mod check` runs **offline** for everything except scripts. It first reads every file of the mod. When it cannot read some of them, it fails, and its error names all of them, one on each line. It verifies:
 - `mod.toml` schema, normalized IDs, `engine_api`, `tier`, game key, and `[capabilities]` warnings.
 - Profile schema, layer paths (`mod_folder` and `tsl_patch` directories and `tslpatchdata`/INI presence), dependency solving, conflicts, and cycle detection.
 - Top-level `rules/*.toml` syntax and min/max range bounds, and that `mods.*` keys use the mod's own ID.

@@ -44,7 +44,7 @@ macro_rules! document {
     };
 }
 
-static TOPICS: [Topic; 12] = [
+static TOPICS: [Topic; 13] = [
     document!(
         "skill",
         "The rules and the way of working for an AI that changes or makes mods",
@@ -104,6 +104,11 @@ static TOPICS: [Topic; 12] = [
         "studio",
         "kjk Studio, areas, new maps and baked light",
         "docs/modding-sdk/studio/GUIDE.md"
+    ),
+    document!(
+        "studio-commands",
+        "How an AI works in kjk Studio, and every command of Studio",
+        "docs/modding-sdk/studio/AGENT.md"
     ),
 ];
 

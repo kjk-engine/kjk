@@ -14,7 +14,7 @@
 //! but a name, a version, a number or a path, or when kjk wrote the field
 //! itself. So an answer of a new command cannot forget the rule.
 
-use serde::Serialize;
+use serde::{Serialize, Serializer};
 use serde_json::{Map, Value};
 
 use crate::Paths;
@@ -48,6 +48,18 @@ pub fn clean(text: &str) -> String {
     }
     cut(&mut out, FIELD_BYTES);
     out
+}
+
+/// Writes a name or a sentence outside `untrusted_metadata` as [`clean`] shows
+/// it, for `#[serde(serialize_with)]`. A command finds a mod by this form of
+/// its name too ([`crate::bus::find_layer`]).
+pub fn shown<S: Serializer>(text: &str, out: S) -> Result<S::Ok, S::Error> {
+    out.serialize_str(&clean(text))
+}
+
+/// Writes each text of a list as [`shown`] does.
+pub fn all_shown<S: Serializer>(texts: &[String], out: S) -> Result<S::Ok, S::Error> {
+    out.collect_seq(texts.iter().map(|text| clean(text)))
 }
 
 /// `text` with each line cleaned by itself ([`clean`]), so that a log keeps

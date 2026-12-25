@@ -8,6 +8,7 @@
 //! workspace dependency graph acyclic.
 
 mod db;
+pub mod differ;
 pub mod engine;
 mod id;
 mod level;
@@ -17,14 +18,15 @@ mod patch;
 pub mod pkg;
 mod powers;
 mod scripts;
+pub mod shown;
 mod solver;
 mod styles;
 mod text;
 pub mod trust;
 
 pub use db::{
-    ConflictDiagnostic, FieldOrigin, RecordDB, RecordError, collect_rec_files, mod_record_files,
-    mod_record_files_in, scan_static_conflicts,
+    BrokenRecords, ConflictDiagnostic, FieldOrigin, RecordDB, RecordError, RecordScan,
+    collect_rec_files, mod_record_files, mod_record_files_in, scan_records, scan_static_conflicts,
 };
 pub use engine::EngineInterfaces;
 pub use id::{

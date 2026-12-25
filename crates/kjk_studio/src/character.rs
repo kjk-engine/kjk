@@ -1964,7 +1964,7 @@ pub(crate) fn orbit_camera(
     }
 }
 
-/// Handles all Character Preview Mode agent-link / console commands (`character`,
+/// Handles all Character Preview Mode commands of an AI and of the console (`character`,
 /// `stage`, `light_yaw`, `clip`, `talk`, `speech`, `eyelids`, `physics`,
 /// `debug`, `camera preset`, `lighting`, `reload`). Returns `Some(answer)` if
 /// handled, `None` to fall through to standard level-editor commands.
@@ -2293,19 +2293,32 @@ pub(crate) fn handle_command(
     }
 }
 
+/// Whether a command that begins with `first` is one of the character
+/// preview's own.
+pub(crate) fn takes(first: &str) -> bool {
+    matches!(
+        first,
+        "reload"
+            | "lighting"
+            | "light_yaw"
+            | "stage"
+            | "character"
+            | "clip"
+            | "talk"
+            | "speech"
+            | "eyelids"
+            | "physics"
+            | "debug"
+            | "camera"
+    )
+}
+
 /// System: drains queued Character Preview Mode commands (`state.pending_char_commands`)
 /// right before `tick_hot_reload` and `picture::hand_over`.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn run_pending_commands(
-    mut commands: Commands,
     mut state: ResMut<EditorState>,
-    mut cs: ResMut<CharacterState>,
+    mut stage: crate::stage::Stage,
     mut camera_request: ResMut<console::CameraRequest>,
-    mut lighting_mode: Option<ResMut<kjk_game::rolloff::LightingMode>>,
-    mut scenes: Option<ResMut<ActiveScenes>>,
-    scene_models: Query<(Entity, &SceneModel)>,
-    mut transforms: Query<&mut Transform>,
-    mut images: ResMut<Assets<Image>>,
 ) {
     if state.pending_char_commands.is_empty() {
         return;
@@ -2313,18 +2326,7 @@ pub(crate) fn run_pending_commands(
     let queued = std::mem::take(&mut state.pending_char_commands);
     for owned in queued {
         let words: Vec<&str> = owned.iter().map(String::as_str).collect();
-        if let Some(reply) = handle_command(
-            &words,
-            &mut state,
-            &mut cs,
-            &mut camera_request,
-            lighting_mode.as_deref_mut(),
-            &mut commands,
-            scenes.as_deref_mut(),
-            &scene_models,
-            &mut transforms,
-            &mut images,
-        ) {
+        if let Some(reply) = stage.run(&words, &mut state, &mut camera_request) {
             state.say(reply);
         }
     }
@@ -2344,7 +2346,7 @@ pub(crate) fn character_panel(
         egui::Panel::top("character_reload_error").show(root, |ui| {
             ui.horizontal(|ui| {
                 ui.colored_label(
-                    egui::Color32::from_rgb(255, 110, 95),
+                    crate::theme::ERROR,
                     format!("Reload error (kept previous asset): {err}"),
                 );
                 if ui.button("Retry (F5)").clicked() {

@@ -1,6 +1,6 @@
 //! The path checks for commands that an AI sends (plan section 11.4).
 //!
-//! kjk Studio's agent link and the mod service (`mod_manager`) both run
+//! kjk Studio's AI access and the mod service (`mod_manager`) both run
 //! commands that an AI wrote. That AI may have read text that other people
 //! wrote, such as a mod's files, and it may have been talked into sending a
 //! path. So each command that names a path may use only the folders that it
@@ -68,8 +68,8 @@ fn within(path: &Path, roots: &[PathBuf], roots_too: bool) -> Option<PathBuf> {
     (roots_too || !is_a_root).then_some(found)
 }
 
-/// What a command of kjk Studio's agent link does with the path it is
-/// given. Each use has its own folders (`Folders::roots`).
+/// What an AI's command in kjk Studio does with the path it is given. Each
+/// use has its own folders (`Folders::roots`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Use {
     /// `copy to FILE` writes a file.
@@ -82,8 +82,8 @@ pub enum Use {
     Bake,
 }
 
-/// The folders that kjk Studio's agent link may name a path in. A folder
-/// that is not known is `None`, and no path is allowed in it.
+/// The folders that an AI's command in kjk Studio may name a path in. A
+/// folder that is not known is `None`, and no path is allowed in it.
 #[derive(Clone, Debug, Default)]
 pub struct Folders {
     /// The link's own folder, such as `editor-link` in kjk's folder.
@@ -115,21 +115,23 @@ impl Folders {
     }
 }
 
-/// Whether a command of the use `of` that came through kjk Studio's agent
-/// link may use `path`. Returns the resolved canonical path so callers never
-/// follow a dangling symlink planted inside an allowed folder.
+/// Whether an AI's command of the use `of` in kjk Studio may use `path`. A
+/// relative path starts in the first folder of the use. Returns the resolved
+/// canonical path so callers never follow a dangling symlink planted inside
+/// an allowed folder.
 pub fn check_path(path: &Path, of: Use, folders: &Folders) -> Result<PathBuf, String> {
-    within(path, &folders.roots(of), of != Use::Export).ok_or_else(|| {
+    let roots = folders.roots(of);
+    let whole = (roots.first()).map_or_else(|| path.to_path_buf(), |first| first.join(path));
+    within(&whole, &roots, of != Use::Export).ok_or_else(|| {
         format!(
-            "Path {} is outside the folders the agent link may use for this command. Write files \
-             of your own in the link's folder.",
+            "Path {} is outside the folders that an AI may use for this command. Write files of \
+             your own in the link folder.",
             path.display()
         )
     })
 }
 
-/// Whether a command of the use `of` that came through kjk Studio's agent
-/// link may use `path`.
+/// Whether an AI's command of the use `of` in kjk Studio may use `path`.
 pub fn check(path: &Path, of: Use, folders: &Folders) -> Result<(), String> {
     check_path(path, of, folders).map(|_| ())
 }

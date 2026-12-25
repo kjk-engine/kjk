@@ -21,6 +21,10 @@ pub const TEXT_FILES: [(&str, u64); 3] = [("nss", MB), ("toml", 4 * MB), ("json"
 /// The most bytes of all the files of [`TEXT_FILES`] in one mod.
 pub const MAX_TEXT_BYTES: u64 = 16 * MB;
 
+/// The folder with what kjk Studio keeps about a mod. It is no part of the mod,
+/// so [`check_files`] does not look there.
+const STUDIO_DIR: &str = ".kjk-studio";
+
 /// Checks the files of the mod at `root`, a folder or a packed mod, before
 /// anything reads them. The error names a link to a place outside the folder,
 /// a file that a link puts in the mod twice, or a text file that is larger than
@@ -37,6 +41,45 @@ pub fn check_files(root: &Path) -> Result<(), String> {
         ));
     }
     text_files_checked(files.iter().map(|(name, bytes)| (name.as_str(), *bytes)))
+}
+
+/// Checks where the links in the `.kjk-studio/` folder of the mod in the folder
+/// `root` lead, because kjk Studio uses the files there. The error names a link
+/// that [`link_checked`] refuses.
+pub fn studio_links_checked(root: &Path) -> Result<(), String> {
+    let entries = |dir: &Path| {
+        let entries = std::fs::read_dir(dir).into_iter().flatten().flatten();
+        entries.map(|entry| entry.path())
+    };
+    let mut places: Vec<PathBuf> = entries(root)
+        .filter(|path| {
+            let name = path.file_name().and_then(|name| name.to_str());
+            name.is_some_and(|name| name.eq_ignore_ascii_case(STUDIO_DIR))
+        })
+        .collect();
+    while let Some(place) = places.pop() {
+        if place.is_symlink() {
+            link_checked(root, &place).map_err(|why| format!("{}: {why}", place.display()))?;
+        } else if place.is_dir() {
+            places.extend(entries(&place));
+        }
+    }
+    Ok(())
+}
+
+/// Checks where the link `link` in the mod in the folder `root` leads. A link
+/// to a place outside the folder and a link that leads nowhere are errors.
+pub fn link_checked(root: &Path, link: &Path) -> Result<(), String> {
+    let Ok(target) = link.canonicalize() else {
+        return Err("it is a link that leads nowhere".to_string());
+    };
+    match root
+        .canonicalize()
+        .is_ok_and(|root| target.starts_with(root))
+    {
+        true => Ok(()),
+        false => Err("it is a link to a place outside the mod's folder".to_string()),
+    }
 }
 
 /// The files of the mod at `root`, each with its path in the mod and its

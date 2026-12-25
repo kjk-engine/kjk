@@ -4,10 +4,11 @@
 //! The answer names the issue's mods with their places in the load order,
 //! each copy of the issue's files that those mods ship, with its size and
 //! BLAKE3 digest, and for a TSLPatcher mod the rows and fields that its
-//! install option changes in those files. A warning can name many files, so
-//! the caller can ask about one of them. It never says what a change means
-//! or which copy is right, because kjk cannot know what an author meant. The
-//! structural 2DA and GFF diffs come in milestone M7.
+//! install option changes in those files. For two mods that set the same
+//! fields of records (`M201`), it has both values of each field. A warning can
+//! name many files, so the caller can ask about one of them. It never says what
+//! a change means or which copy is right, because kjk cannot know what an author
+//! meant. The structural 2DA and GFF diffs come in milestone M7.
 //!
 //! File names, paths and the patcher's `changes.ini` values come from the
 //! mods' archives, so they go in `untrusted_metadata`.
@@ -39,12 +40,14 @@ pub struct Explanation {
     pub profile: String,
     pub code: &'static str,
     pub severity: Severity,
+    #[serde(serialize_with = "untrusted::all_shown")]
     pub mods: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub paused: Option<String>,
     /// The issue's mods in the load order, top first.
     pub layers: Vec<LayerFact>,
     /// Plain sentences that kjk writes from the facts.
+    #[serde(serialize_with = "untrusted::all_shown")]
     pub facts: Vec<String>,
     /// The issue's title and files, each copy of the files, and the
     /// patchers' edits of them.
@@ -54,6 +57,7 @@ pub struct Explanation {
 /// One mod of the issue.
 #[derive(Clone, Debug, Serialize)]
 pub struct LayerFact {
+    #[serde(serialize_with = "untrusted::shown")]
     pub name: String,
     /// The mod's place in the profile's list, counted from 1 at the top.
     /// Mods lower in the list load later.
@@ -130,6 +134,7 @@ pub fn explain(
     }
     let named_files = if file.is_some() { 1 } else { issue.files.len() };
     let facts = facts(
+        issue.code,
         &profile,
         &layers,
         &Compared {
@@ -144,7 +149,7 @@ pub fn explain(
         code: issue.code,
         severity: issue.severity,
         mods: issue.mods.clone(),
-        paused: issue.paused.clone(),
+        paused: issue.paused.as_deref().map(untrusted::clean),
         layers,
         facts,
         untrusted_metadata: untrusted::metadata([
@@ -156,15 +161,19 @@ pub fn explain(
                 Value::Array(copies.iter().map(FileCopy::json).collect()),
             ),
             ("patch_edits", Value::Array(edits)),
+            ("fields", crate::patch::fields_of(paths, &profile, issue)),
         ]),
     })
 }
 
 /// The first issue of `found` with the code `code` that names every mod of
-/// `mods`.
+/// `mods`, by its name or by the name as kjk shows it.
 fn find<'a>(found: &'a [Issue], code: &str, mods: &[String]) -> Option<&'a Issue> {
+    let names = |issue: &Issue, name: &String| {
+        (issue.mods.iter()).any(|each| each == name || untrusted::clean(each) == *name)
+    };
     found.iter().find(|issue| {
-        issue.code.eq_ignore_ascii_case(code) && mods.iter().all(|name| issue.mods.contains(name))
+        issue.code.eq_ignore_ascii_case(code) && mods.iter().all(|name| names(issue, name))
     })
 }
 
@@ -470,7 +479,7 @@ struct Compared<'a> {
 
 /// Plain sentences from the facts. They say what loads later and whether
 /// the copies differ. They never say which copy is right.
-fn facts(profile: &Profile, layers: &[LayerFact], compared: &Compared) -> Vec<String> {
+fn facts(code: &str, profile: &Profile, layers: &[LayerFact], compared: &Compared) -> Vec<String> {
     let mut facts = Vec::new();
     let total = profile.layers.len();
     for layer in layers {
@@ -481,14 +490,23 @@ fn facts(profile: &Profile, layers: &[LayerFact], compared: &Compared) -> Vec<St
             if layer.enabled { "on" } else { "off" }
         ));
     }
-    if let [first, .., last] = layers {
+    if let ("M210", [patch, one, other]) = (code, layers) {
+        facts.push(format!(
+            "The patch {} is for {} and {}. One of these two mods changed after kjk made the patch.",
+            patch.name, one.name, other.name
+        ));
+    } else if let [first, .., last] = layers {
         let (earlier, later) = if first.position < last.position {
             (first, last)
         } else {
             (last, first)
         };
+        let (same, used) = match code {
+            "M201" => ("set the same field of a record", "value"),
+            _ => ("include the same file", "copy"),
+        };
         facts.push(format!(
-            "kjk loads {} after {}. When both mods include the same file, the game uses {}'s copy.",
+            "kjk loads {} after {}. When both mods {same}, the game uses {}'s {used}.",
             later.name, earlier.name, later.name
         ));
     }

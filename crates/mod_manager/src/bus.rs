@@ -19,6 +19,7 @@ use crate::import::{self, Limits, Progress};
 use crate::issues::{self, Health, Issue};
 use crate::library::{self, Entry, Prepared};
 use crate::mcp::call_hint;
+use crate::patch::{self, NewPatch};
 use crate::pending::{self, Plan, Reason, Touches};
 use crate::projects::Project;
 use crate::store::{self, Change, Revision, State};
@@ -124,6 +125,21 @@ pub enum ModCommand {
     Keep {
         first: String,
         then: String,
+    },
+    /// Makes a small mod in My mods with chosen values, for two mods that set
+    /// the same fields of records to different values (`M201`). `take` names
+    /// for each field the mod whose value the patch has
+    /// ([`crate::patch::view`] lists the fields). The patch loads after both
+    /// mods, and it is on. When the profile has a patch of the two mods
+    /// already, the new one keeps its other choices and takes its place.
+    Patch {
+        mods: [String; 2],
+        #[serde(default)]
+        take: BTreeMap<String, String>,
+        /// Makes the patch that the profile has again, with the same choices
+        /// and the values that the two mods have now.
+        #[serde(default)]
+        again: bool,
     },
     /// Ignores the warning `code` (`M2xx`) for `mods` until any of those
     /// mods changes. Stored in `[manager]`, so it never changes the profile
@@ -524,7 +540,7 @@ impl Service {
         }
         // A new entry's files are still in staging while kjk checks the
         // profiles, so the check reads them there.
-        let staged: Vec<(PathBuf, PathBuf)> = new_entries
+        let mut staged: Vec<(PathBuf, PathBuf)> = new_entries
             .iter()
             .filter_map(|(prepared, entry)| {
                 let content = self.paths.relative_to_profiles(&entry.content(&self.paths));
@@ -545,6 +561,14 @@ impl Service {
         let mut imports = imports.into_iter();
         for cmd in &commands {
             results.push(work.dispatch(cmd, &mut added, &mut imports, &state)?);
+        }
+        staged.extend(work.patches.iter().map(|patch| patch.staged(&self.paths)));
+        adds.extend(work.patches.iter().map(NewPatch::stamp));
+        if let Some(plan) = plan.as_ref().filter(|plan| plan.adds != adds) {
+            return Err(refused(
+                &plan.id,
+                "one of the mods changed the values of its patch after the AI made the plan",
+            ));
         }
         let (profiles, settings) = work.changes()?;
         let target = work.target().ok().filter(|slug| work.exists(slug));
@@ -732,6 +756,20 @@ impl Service {
             }
             stored.push(entry);
         }
+        let mut kept: Vec<&NewPatch> = Vec::new();
+        let take_back = |kept: &[&NewPatch]| {
+            remove_entries(&self.paths, &stored);
+            for patch in kept {
+                patch.take_back();
+            }
+        };
+        for patch in &work.patches {
+            if let Err(error) = patch.keep() {
+                take_back(&kept);
+                return Err(error);
+            }
+            kept.push(patch);
+        }
         if !profiles.is_empty() || !settings.is_empty() {
             let who = Who {
                 actor,
@@ -743,7 +781,7 @@ impl Service {
             match self.commit(&commands, who, &state, &work, profiles, settings) {
                 Ok(rev) => reply.rev = rev,
                 Err(error) => {
-                    remove_entries(&self.paths, &stored);
+                    take_back(&kept);
                     return Err(error);
                 }
             }
@@ -920,7 +958,8 @@ impl Service {
     fn approvable(&self, id: &str, state: &State, now: u64, adds: &[String]) -> Result<Plan> {
         let plan = pending::read(&self.paths, id)?;
         self.waiting(&plan, state.rev, now)?;
-        if plan.adds != adds {
+        // The stamps of the patches come later, when kjk has made them again.
+        if !plan.adds.starts_with(adds) {
             return Err(refused(
                 id,
                 "an archive that it adds changed after the AI made the plan",
@@ -1164,6 +1203,9 @@ pub fn describe(cmd: &ModCommand) -> String {
         ModCommand::Unpin { name } => format!("Unpinned {name}."),
         ModCommand::Prefer { name, file } => format!("Made {name}'s copy of {file} win."),
         ModCommand::Keep { first, then } => format!("Kept {then} after {first}."),
+        ModCommand::Patch { mods, .. } => {
+            format!("Made a patch for {} and {}.", mods[0], mods[1])
+        }
         ModCommand::Ignore { code, mods } => {
             format!("Ignored the warning {code} for {}.", mods.join(", "))
         }
@@ -1416,6 +1458,8 @@ struct Work<'a> {
     settings: serde_json::Map<String, Value>,
     settings_disk: serde_json::Map<String, Value>,
     library_deletes: Vec<String>,
+    /// The new patches, whose folders kjk makes when the request applies.
+    patches: Vec<NewPatch>,
     undo_of: Option<u64>,
     redo_of: Option<u64>,
 }
@@ -1431,6 +1475,7 @@ impl<'a> Work<'a> {
             settings_disk: settings.clone(),
             settings,
             library_deletes: Vec::new(),
+            patches: Vec::new(),
             undo_of: None,
             redo_of: None,
         })
@@ -1664,9 +1709,7 @@ impl<'a> Work<'a> {
                         call_hint("disable", &[("name", json!(name))]),
                     ));
                 }
-                let removed = p.layers.remove(index).name;
-                p.manager.pins.retain(|pin| *pin != removed);
-                leave_groups(p, &removed);
+                remove_layer(p, index);
                 Ok(())
             })?),
             ModCommand::Pin { name } => changed(self.edit(|p| {
@@ -1687,6 +1730,7 @@ impl<'a> Work<'a> {
                 changed(self.edit(|p| prefer(p, &base, name, file))?)
             }
             ModCommand::Keep { first, then } => changed(self.edit(|p| keep_order(p, first, then))?),
+            ModCommand::Patch { mods, take, again } => self.patch(mods, take, *again),
             ModCommand::Ignore { code, mods } => {
                 changed(self.edit(|p| ignore_warning(p, code, mods))?)
             }
@@ -1958,6 +2002,57 @@ impl<'a> Work<'a> {
         }
     }
 
+    /// Makes the patch of the mods `mods`, puts it after both of them, and
+    /// turns it on.
+    fn patch(
+        &mut self,
+        mods: &[String; 2],
+        take: &BTreeMap<String, String>,
+        again: bool,
+    ) -> Result<Value> {
+        let slug = self.target()?;
+        let profile = self.profile(&slug)?;
+        let made = patch::make(self.paths, &profile, mods, take, again)?;
+        let path = self.paths.relative_to_profiles(&made.folder);
+        let changed = self.edit(|profile| {
+            let name = &made.layer;
+            let place = |profile: &Profile, name: &str| {
+                (profile.layers.iter()).position(|layer| layer.name == name)
+            };
+            let there = place(profile, name);
+            if let Some(index) = there {
+                let layer = &mut profile.layers[index];
+                layer.kind = LayerKind::ModFolder;
+                layer.path = Some(path);
+                layer.enabled = true;
+            } else {
+                profile.layers.push(ProfileLayer {
+                    name: name.clone(),
+                    kind: LayerKind::ModFolder,
+                    path: Some(path),
+                    namespace: None,
+                    enabled: true,
+                    hidden_files: Vec::new(),
+                });
+            }
+            if there.is_none() || there < place(profile, &made.after) {
+                move_layer(profile, name, &Place::After(made.after.clone()))?;
+            }
+            for old in &made.replaces {
+                remove_layer(profile, find_layer(profile, old)?);
+            }
+            Ok(())
+        })?;
+        self.patches.extend(made.new);
+        Ok(json!({
+            "changed": changed,
+            "mod": untrusted::clean(&made.layer),
+            "my_mods": true,
+            "values": made.values,
+            "replaces": made.replaces.iter().map(|old| untrusted::clean(old)).collect::<Vec<_>>(),
+        }))
+    }
+
     /// Adds `entry`, whose files are at `content`, to the target profile, or
     /// updates the mod with the same ID in place.
     fn add(
@@ -2020,6 +2115,14 @@ impl<'a> Work<'a> {
     }
 }
 
+/// Takes the layer at `index` out of `profile`, with its pin and its place in
+/// a group.
+fn remove_layer(profile: &mut Profile, index: usize) {
+    let removed = profile.layers.remove(index).name;
+    profile.manager.pins.retain(|pin| *pin != removed);
+    leave_groups(profile, &removed);
+}
+
 /// Whether a layer of `profile` points into `dir`.
 pub(crate) fn uses_dir(profile: &Profile, base: &Path, dir: &Path) -> bool {
     profile
@@ -2030,18 +2133,19 @@ pub(crate) fn uses_dir(profile: &Profile, base: &Path, dir: &Path) -> bool {
 }
 
 /// The index of the layer `name`: its exact name, or else its name in any
-/// case.
+/// case. A name with control characters is also found as kjk shows it, without
+/// them, when no other layer has the same name then.
 pub fn find_layer(profile: &Profile, name: &str) -> Result<usize> {
-    profile
-        .layers
-        .iter()
-        .position(|layer| layer.name == name)
-        .or_else(|| {
-            profile
-                .layers
-                .iter()
-                .position(|layer| layer.name.eq_ignore_ascii_case(name))
-        })
+    let place =
+        |fits: &dyn Fn(&str) -> bool| (profile.layers.iter()).position(|layer| fits(&layer.name));
+    let shown = |each: &str| crate::untrusted::clean(each).eq_ignore_ascii_case(name);
+    let as_shown = || {
+        let found = profile.layers.iter().filter(|layer| shown(&layer.name));
+        (found.count() == 1).then(|| place(&shown))?
+    };
+    place(&|each| each == name)
+        .or_else(|| place(&|each| each.eq_ignore_ascii_case(name)))
+        .or_else(as_shown)
         .ok_or_else(|| {
             Error::new(
                 ErrorCode::ModNotFound,

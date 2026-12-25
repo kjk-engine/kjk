@@ -1032,7 +1032,7 @@ fn mcp_speaks_the_current_version_without_a_handshake() {
     let names: std::collections::BTreeSet<&str> = (tools.iter())
         .filter_map(|tool| tool["name"].as_str())
         .collect();
-    assert_eq!((tools.len(), names.len()), (46, 46));
+    assert_eq!((tools.len(), names.len()), (48, 48));
     // Each tool that can write a file or a setting says so.
     for (name, reads) in [
         ("list", true),
@@ -2304,7 +2304,7 @@ fn mcp_refuses_bad_ids_arguments_and_versions() {
     } }),
     );
     let tools = nameless.send(older).expect("an answer")["result"]["tools"].clone();
-    assert_eq!(tools.as_array().map(Vec::len), Some(46));
+    assert_eq!(tools.as_array().map(Vec::len), Some(48));
     let clients = live_json(&kjk)["clients"].clone();
     assert!(
         (clients.as_array().expect("clients").iter()).any(|client| client["name"] == "AI"),
@@ -2454,8 +2454,8 @@ fn status_names_the_game_that_kjk_plays() {
     assert_eq!(fs::read_dir(paths.playing()).expect("lists").count(), 0);
 }
 
-/// A `kjk mod serve` that runs in a thread until the test drops it, and the
-/// messages that it wrote.
+/// A `kjk mod serve` or `kjk mod mcp` that runs in a thread until the test
+/// drops it, and the messages that it wrote.
 pub(crate) struct Served {
     input: Option<std::io::PipeWriter>,
     written: Arc<Mutex<Vec<u8>>>,
@@ -2469,14 +2469,22 @@ impl Served {
 
     /// `checks` runs the full check.
     pub(crate) fn start_with(kjk: &Kjk, checks: Option<SharedChecks>) -> Served {
+        Served::run(kjk, |service, input, out| {
+            let input = std::io::BufReader::new(input);
+            serve::serve(service, checks, "test", input, out).expect("serves");
+        })
+    }
+
+    /// Runs `server`, which reads the lines of [`Served::send`].
+    pub(crate) fn run(
+        kjk: &Kjk,
+        server: impl FnOnce(&Service, std::io::PipeReader, Out) + Send + 'static,
+    ) -> Served {
         let (reader, input) = std::io::pipe().expect("makes a pipe");
         let written = Arc::new(Mutex::new(Vec::<u8>::new()));
         let out: Out = written.clone();
         let service = Service::new(kjk.paths().clone());
-        let thread = std::thread::spawn(move || {
-            let input = std::io::BufReader::new(reader);
-            serve::serve(&service, checks, "test", input, out).expect("serves");
-        });
+        let thread = std::thread::spawn(move || server(&service, reader, out));
         Served {
             input: Some(input),
             written,
@@ -2485,19 +2493,29 @@ impl Served {
     }
 
     pub(crate) fn send(&mut self, line: &Value) {
+        self.send_raw(format!("{line}\n").as_bytes());
+    }
+
+    pub(crate) fn send_raw(&mut self, bytes: &[u8]) {
         use std::io::Write as _;
         let input = self.input.as_mut().expect("the input is open");
-        writeln!(input, "{line}").expect("sends a line");
+        input.write_all(bytes).expect("sends");
+    }
+
+    /// Every message so far.
+    pub(crate) fn lines(&self) -> Vec<Value> {
+        let text =
+            String::from_utf8(self.written.lock().expect("the output").clone()).expect("text");
+        (text.lines())
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .collect()
     }
 
     /// Every message of `kind` so far.
     pub(crate) fn messages(&self, kind: &str) -> Vec<Value> {
-        let text =
-            String::from_utf8(self.written.lock().expect("the output").clone()).expect("text");
-        text.lines()
-            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-            .filter(|message| message["type"] == kind)
-            .collect()
+        let mut lines = self.lines();
+        lines.retain(|message| message["type"] == kind);
+        lines
     }
 
     /// Waits up to ten seconds for a message of `kind` that `wanted`
@@ -3388,7 +3406,7 @@ fn record_changes_of_two_mods_make_one_warning() {
     };
     assert_eq!(
         issue_summary(conflict),
-        "M201 r1,r2 | r2 changes 2 values that r1 also changes. | files=2 | Use the values of r1 (1)"
+        "M201 r1,r2 | r2 changes 2 values that r1 also changes. | files=2 | Use r1's values (1), Choose the value of each field (1)"
     );
     assert!(
         conflict
@@ -3396,7 +3414,10 @@ fn record_changes_of_two_mods_make_one_warning() {
             .iter()
             .all(|file| file.ends_with(".rec.toml"))
     );
-    assert_eq!(conflict.fixes[0].commands, ["move r1 after r2"]);
+    let commands: Vec<&[String]> = (conflict.fixes.iter())
+        .map(|fix| fix.commands.as_slice())
+        .collect();
+    assert_eq!(commands, [["move r1 after r2"], ["patch r1 r2"]]);
 }
 
 /// The folder in the library that the profile's mod `name` loads.

@@ -300,6 +300,7 @@ pub fn exec_pack_with_discovery(
             "Check disk space and permissions for the output path.",
         );
     }
+    folder.remove_left(name);
     let digest = hex_encode(&parsed.mod_digest());
     let affects_sim = record::classify_mod_sim_impact_in(
         &manifest,

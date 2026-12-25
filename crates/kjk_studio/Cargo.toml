@@ -33,6 +33,7 @@ game_render.workspace = true
 glam.workspace = true
 level_data.workspace = true
 map_build.workspace = true
+mod_manager.workspace = true
 notify.workspace = true
 rfd.workspace = true
 script_ncs.workspace = true
@@ -46,7 +47,8 @@ studio_core.workspace = true
 toml_edit = { version = "0.25", default-features = false, features = ["parse", "display"] }
 vfs.workspace = true
 # The window's panels: egui on Bevy 0.20 (bevy_egui 0.43 is the release for
-# it), without egui's own fonts, whose licences are not kjk's.
+# it), without egui's own fonts, whose licences are not kjk's. Studio's fonts are
+# in fonts/, with their licences.
 bevy_egui = { version = "0.43.1", default-features = false, features = ["render", "manage_clipboard"] }
 # The move, rotate and scale handles, drawn with egui (0.11 matches egui 0.36).
 transform-gizmo-egui = "0.11.0"

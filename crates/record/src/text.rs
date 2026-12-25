@@ -14,7 +14,8 @@
 //! lines are appended to the talk table after its own lines. The mods'
 //! lines are numbered in load order, and the lines of one mod in the order
 //! of their keys. Each text key in a record becomes the number of its line.
-//! The text is stored as bytes in the talk table's code page.
+//! The text is stored as bytes in the talk table's code page. A letter that
+//! the code page does not have becomes a question mark.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -112,17 +113,6 @@ pub fn parse_text_toml(text: &str, display: &str, by: &str) -> Result<Vec<TextLi
             let words = item
                 .as_str()
                 .ok_or_else(|| format!("{display}: the line `{key}` must be a string"))?;
-            if let Some(character) = unwritable(words) {
-                let sets_key = |line: &str| {
-                    let after = line.trim_start().strip_prefix(key);
-                    after.is_some_and(|rest| rest.trim_start().starts_with('='))
-                };
-                let line = text.lines().position(sets_key);
-                let line = line.map_or_else(String::new, |at| format!(" line {}:", at + 1));
-                return Err(format!(
-                    "{display}:{line} the text `{key}` has the character {character:?}, which no code page of the games can write. Use another character"
-                ));
-            }
             Ok(TextLine {
                 by: by.to_string(),
                 key: key.to_string(),
@@ -143,8 +133,8 @@ pub fn mod_text_lines(mod_root: &Path, by: &str) -> Result<Vec<TextLine>, String
 /// [`mod_text_lines`] says.
 pub fn mod_text_lines_in(source: &ModSource, by: &str) -> Result<Vec<TextLine>, String> {
     let mut lines: BTreeMap<String, TextLine> = BTreeMap::new();
-    for (rel, text) in source.texts("text", ".toml", false)? {
-        for line in parse_text_toml(&text, &format!("{by}/{rel}"), by)? {
+    source.parsed("text", ".toml", false, |rel, text| {
+        for line in parse_text_toml(text, &format!("{by}/{rel}"), by)? {
             if lines.contains_key(&line.key) {
                 return Err(format!(
                     "{by}/{rel}: the key `{}` is defined twice in the mod's text files",
@@ -153,7 +143,8 @@ pub fn mod_text_lines_in(source: &ModSource, by: &str) -> Result<Vec<TextLine>, 
             }
             lines.insert(line.key.clone(), line);
         }
-    }
+        Ok(())
+    })?;
     Ok(lines.into_values().collect())
 }
 
@@ -168,10 +159,10 @@ pub fn unwritable(text: &str) -> Option<char> {
 }
 
 /// Numbers `lines`, given in load order and by key within each mod, from
-/// `first` on, and writes each text in the code page `page`. A character
-/// the code page cannot write is an error. So is a number of `LENT_FLAG`
-/// or more, because the talk table reads such a number as a line lent by
-/// the other game (`fmt_odyssey::tlk::LENT_FLAG`).
+/// `first` on, and writes each text in the code page `page`, with a question
+/// mark for a character that the code page does not have. A number of
+/// `LENT_FLAG` or more is an error, because the talk table reads such a
+/// number as a line lent by the other game (`fmt_odyssey::tlk::LENT_FLAG`).
 pub fn assign(lines: &[TextLine], first: u32, page: CodePage) -> Result<Vec<TalkLine>, String> {
     lines
         .iter()
@@ -187,18 +178,8 @@ pub fn assign(lines: &[TextLine], first: u32, page: CodePage) -> Result<Vec<Talk
                         line.by, line.key
                     )
                 })?;
-            let text = line
-                .text
-                .chars()
-                .map(|character| {
-                    page.byte(character).ok_or_else(|| {
-                        format!(
-                            "{}: the line `{}` has the character {character:?}, which the game's talk table cannot write",
-                            line.by, line.key
-                        )
-                    })
-                })
-                .collect::<Result<Vec<u8>, String>>()?;
+            let written = |character| page.byte(character).unwrap_or(b'?');
+            let text = line.text.chars().map(written).collect();
             Ok(TalkLine {
                 by: line.by.clone(),
                 key: line.key.clone(),

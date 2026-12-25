@@ -33,6 +33,9 @@
 //! - `status`, `list`, `library` (`unused`), `profiles`, `history`
 //!   (`count`), `issues`, `explain` (`code`, `mods` and an optional `file`) and
 //!   `inspect` (`path`). `issues` never runs the full check.
+//! - `patch_values` with `mods`, the names of two mods, which lists the fields
+//!   that the two mods set to different values ([`crate::patch::view`]). The
+//!   command `patch` then makes a mod with the chosen values.
 //! - `check`, which runs the full check of a profile with the game install
 //!   and keeps what it found, as `kjk mod issues` does. The reply has the
 //!   `profile` and its new `health`, and `list` then returns the new
@@ -63,10 +66,12 @@ use crate::access::{self, Caller};
 use crate::bus::{ModCommand, Request, Service, Target};
 use crate::checker::{Checker, SharedChecks};
 use crate::import;
+use crate::lines::{self, Lines};
 use crate::live::{self, ClientFlag};
 use crate::store::{self, Revision, State};
 use crate::{
-    Error, Paths, Result, Words, explain, folders, own, pending, projects, query, text, untrusted,
+    Error, Paths, Result, Words, explain, folders, own, patch, pending, projects, query, text,
+    untrusted,
 };
 
 /// The version of the protocol. A client that does not know it shows a
@@ -474,6 +479,7 @@ impl Session<'_> {
                     message.file.as_deref(),
                 )?)
             }
+            "patch_values" => to_value(patch::view(self.service, &message.target, &message.mods)?),
             "inspect" => {
                 let path = message
                     .path
@@ -624,8 +630,12 @@ pub fn serve(
         flag: None,
     };
     let served = (|| {
-        for line in input.lines() {
-            let line = line?;
+        for line in Lines(input) {
+            let line = line.inspect_err(|why| {
+                if let Some(says) = lines::unreadable(why) {
+                    let _ = send(&out, &reply(&Value::Null, Err(Error::bad(says))));
+                }
+            })?;
             if line.trim().is_empty() {
                 continue;
             }

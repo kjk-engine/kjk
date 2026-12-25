@@ -8,14 +8,14 @@ use std::fs;
 use std::io;
 use std::path::Path;
 
-use record::ModManifest;
+use record::{ModManifest, ModSource};
 use serde::Serialize;
 use vfs::Game;
 
 use crate::fsio::{self, WriteFolder};
 use crate::issues::game_name;
-use crate::projects::{STUDIO_FILE, template_of};
-use crate::{Error, Result};
+use crate::projects::template_of;
+use crate::{Error, ErrorCode, Result};
 
 /// The folders that a mod can have, each with what its files do.
 #[rustfmt::skip]
@@ -80,7 +80,8 @@ const INSTALL_JA: &str = "\
 #[derive(Clone, Debug)]
 pub struct About {
     pub name: String,
-    /// What the mod does, in one or two sentences.
+    /// What the mod does, in one or two sentences. It is empty when its maker
+    /// did not say it.
     pub description: String,
     pub game: Game,
     pub version: String,
@@ -91,6 +92,11 @@ pub struct About {
     /// The options with which `kjk mod try` shows the mod, such as
     /// `--give my_sword`. They can be empty.
     pub try_with: String,
+    /// What a player also does to install the mod. It can be empty.
+    pub install: String,
+    /// How another person changes the mod, when the general answer is wrong
+    /// for it.
+    pub change: Option<String>,
     /// The line of `CHANGELOG.md` about the version.
     pub first: &'static str,
 }
@@ -106,37 +112,37 @@ impl About {
         let modules = (manifest.wasm.iter().map(|section| &section.module))
             .chain(manifest.view_wasm.iter().map(|section| &section.module))
             .map(|module| (module.clone(), "Code that the game runs.".to_string()));
-        let description = manifest.description.clone();
         let made = match template_of(dir) {
             Some(template) => made_from(&template, None),
-            None if dir.join(STUDIO_FILE).is_file() => {
-                "The mod was made with kjk Studio, the level editor of kjk.".to_string()
-            }
             None => "The mod has these files:".to_string(),
         };
         About {
             name: manifest.name.clone(),
-            description: description
-                .filter(|text| !text.trim().is_empty())
-                .unwrap_or_else(|| format!("A mod for {}.", game_name(manifest.game))),
+            description: manifest.description.clone().unwrap_or_else(String::new),
             game: manifest.game,
             version: manifest.version.clone(),
             made,
             files: folders.chain(modules).collect(),
             try_with: String::new(),
+            install: String::new(),
+            change: None,
             first: "Added this list of changes.",
         }
+    }
+
+    /// The same for the mod in the folder `dir`, whose `mod.toml` it reads.
+    pub fn at(dir: &Path) -> Result<About> {
+        let manifest = (ModSource::Dir(dir.to_path_buf()).manifest())
+            .map_err(|why| Error::new(ErrorCode::ModInvalid, why))?;
+        Ok(About::of(dir, &manifest))
     }
 
     /// The files that [`complete`] adds, each with its text.
     fn files(&self) -> [(&'static str, String); 4] {
         let text = |text: &str| filled(text, |place| self.value(place));
         [
-            ("README.md", text(include_str!("../templates/README.md"))),
-            (
-                "CHANGELOG.md",
-                text(include_str!("../templates/CHANGELOG.md")),
-            ),
+            (README, text(include_str!("../templates/README.md"))),
+            (CHANGES, text(include_str!("../templates/CHANGELOG.md"))),
             (
                 ".gitignore",
                 include_str!("../templates/gitignore.txt").to_string(),
@@ -152,16 +158,24 @@ impl About {
     fn value(&self, place: &str) -> Option<String> {
         Some(match place {
             "NAME" => self.name.clone(),
-            "DESCRIPTION" => self.description.clone(),
+            // The next paragraph starts right after this place, so that a mod
+            // without a description has no empty one.
+            "DESCRIPTION" => match self.description.trim() {
+                "" => String::new(),
+                text => format!("{text}\n\n"),
+            },
             "GAME_NAME" => game_name(self.game).to_string(),
             "VERSION" => self.version.clone(),
             "MADE" => self.made.clone(),
             "FIRST" => self.first.to_string(),
-            "INSTALL" => match self.game {
-                Game::JediAcademy => INSTALL_JA,
-                _ => INSTALL,
+            "INSTALL" => {
+                let steps = match self.game {
+                    Game::JediAcademy => INSTALL_JA,
+                    _ => INSTALL,
+                };
+                let parts = [steps, &self.install].map(str::trim);
+                parts.join("\n\n").trim_end().to_string()
             }
-            .to_string(),
             "FILES" => {
                 let last = (MANIFEST.0.to_string(), MANIFEST.1.to_string());
                 let rows = self.files.iter().chain([&last]);
@@ -170,13 +184,13 @@ impl About {
                     .collect();
                 rows.join("\n")
             }
-            "CHANGE" => self.change(),
+            "CHANGE" => self.change.clone().unwrap_or_else(|| self.how_to_change()),
             _ => return None,
         })
     }
 
     /// How another person changes the mod.
-    fn change(&self) -> String {
+    fn how_to_change(&self) -> String {
         let has_code = |(file, _): &(String, String)| {
             let folder = file.split('/').next();
             folder.is_some_and(|name| name.ends_with("wasm") && file.contains('/'))
@@ -192,8 +206,13 @@ impl About {
             self.trial(),
         ];
         let (commands, said): (Vec<String>, Vec<&str>) = steps.into_iter().flatten().unzip();
+        // kjk Studio opens no mod for Jedi Academy.
+        let how = match self.game {
+            Game::JediAcademy => "Change the files of the mod in a text editor.",
+            _ => "Open the folder of the mod in kjk Studio, or change its files in a text editor.",
+        };
         format!(
-            "Change the files of the mod, and write each change into `CHANGELOG.md`. These commands run in the folder of the mod:\n\n```sh\n{}\n```\n\n{} `kjk mod guide` describes every kind of file that a mod can have.",
+            "{how} Write each change into `CHANGELOG.md`. These commands run in the folder of the mod:\n\n```sh\n{}\n```\n\n{} `kjk mod guide` describes every kind of file that a mod can have.",
             commands.join("\n"),
             said.join(" ")
         )
@@ -258,6 +277,68 @@ pub fn filled(text: &str, value: impl Fn(&str) -> Option<String>) -> String {
         }
     }
     out + rest
+}
+
+/// The documents about a mod, which its maker writes.
+const README: &str = "README.md";
+const CHANGES: &str = "CHANGELOG.md";
+
+/// Whether the file `name` at the top of a mod's folder is its README or its
+/// changelog.
+pub(crate) fn is_document(name: &str) -> bool {
+    [README, CHANGES].iter().any(|wanted| is(name, wanted))
+}
+
+/// Whether the file `name` is what a mod has as `wanted` ([`document`]).
+fn is(name: &str, wanted: &str) -> bool {
+    document(&BTreeSet::from([name.to_lowercase()]), wanted).is_some()
+}
+
+/// Copies the README and the changelog of `older`, the folder of an earlier
+/// version of a mod, into the mod's new folder `folder`. `before` and `about`
+/// say what kjk writes about the two versions.
+///
+/// A README that nobody changed stays behind, because [`complete`] writes a
+/// new one. The changelog gets a part about the new version.
+pub(crate) fn carry_documents(
+    older: &Path,
+    before: &About,
+    folder: &WriteFolder,
+    about: &About,
+) -> Result<()> {
+    let unchanged = |text: &str| before.files().iter().any(|(_, own)| own == text);
+    for entry in fs::read_dir(older).into_iter().flatten().flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        // A link can lead to a file that is not a part of the mod.
+        if !is_document(&name) || !entry.file_type().is_ok_and(|kind| kind.is_file()) {
+            continue;
+        }
+        let Ok(text) = fs::read_to_string(entry.path()) else {
+            continue;
+        };
+        let text = match is(&name, README) {
+            true if unchanged(&text) => continue,
+            true => text,
+            false => with_version(&text, about),
+        };
+        (folder.write(&name, text.as_bytes()))
+            .map_err(|error| Error::io(folder.path().join(&name).display(), error))?;
+    }
+    Ok(())
+}
+
+/// The changelog `text` with a part about the version of `about` above the
+/// other parts.
+fn with_version(text: &str, about: &About) -> String {
+    let at = match text.starts_with("## ") {
+        true => 0,
+        false => text.find("\n## ").unwrap_or(text.len()),
+    };
+    let (title, parts) = text.split_at(at);
+    let part = format!("## {}\n\n- {}", about.version, about.first);
+    let mut all = vec![title.trim(), &part, parts.trim()];
+    all.retain(|text| !text.is_empty());
+    all.join("\n\n") + "\n"
 }
 
 /// What [`complete`] did about git.

@@ -71,6 +71,8 @@ Each terminal command is `kjk mod <command> ... --json`. Each MCP tool has the s
 | `pin <mod>`, `unpin <mod>` | Pins a mod's place, or lets it move again. |
 | `prefer <mod> <file>` | Makes this mod's copy of one file win. |
 | `keep <mod> after\|before <mod>` | Adds an order rule for two mods. |
+| `patch <mod> <mod>` | Lists the fields that two mods set to different values (MCP: `patch_values`). It changes nothing. The section "Two mods with different values" below describes this command. |
+| `patch <mod> <mod> --take <field>=<mod>` | Makes a small mod in My mods with the values that the player chose, and turns it on after both mods (MCP: `patch`). |
 | `ignore <code> <mod>...`, `unignore <code> <mod>...` | Hides or shows a warning (`M2xx`) for those mods until any of them changes. Problems (`M1xx`) cannot be ignored. |
 | `group new <name>`, `group rename <name> <new name>`, `group remove <name>` | Makes, renames or removes a group of mods. A removed group's mods stay in the profile. |
 | `group add <name> <mod>...`, `ungroup <mod>...` | Puts mods into a group, or takes them out of their groups. A mod is in at most one group. Groups only sort the launcher's list, and they never change what the game loads. |
@@ -217,6 +219,7 @@ A tool over MCP has the same options as the command. The names are the same, wit
 | `preview my-staff --turn 8` | `preview` with `{ "mod": "my-staff", "turn": 8 }` |
 | `preview my-staff look:47,look:193` | `preview` with `{ "mod": "my-staff", "name": "look:47,look:193" }` |
 | `preview my-staff --stock ia_class4_001` | `preview` with `{ "mod": "my-staff", "stock": "ia_class4_001" }` |
+| `preview my-menus --stock uibit_abi_back` | `preview` with `{ "mod": "my-menus", "stock": "uibit_abi_back" }` |
 | `try my-quest --give my_reward --give g_i_medeqpmnt01=5` | `try` with `{ "mod": "my-quest", "give": ["my_reward", "g_i_medeqpmnt01=5"] }` |
 | `try my-sabers --give my_saber --give my_shoto` | `try` with `{ "mod": "my-sabers", "give": ["my_saber", "my_shoto"] }`. The character holds one in each hand, because both are weapons for one hand. |
 | `try my-power --power MY_POWER` | `try` with `{ "mod": "my-power", "power": "MY_POWER" }` |
@@ -228,6 +231,8 @@ A tool over MCP has the same options as the command. The names are the same, wit
 | `try my-staff --in-profile` | `try` with `{ "mod": "my-staff", "in_profile": true }` |
 
 `picks 2,1` means that the player takes the second reply the first time and the first reply the second time. `kjk mod <command> --help` lists the options of a command in a terminal.
+
+KOTOR's menus show the pictures of KOTOR II. `stock` finds those pictures for a KOTOR mod too, when KOTOR II is on the player's computer. The answer says so when it is not.
 
 ### Guides
 
@@ -247,6 +252,7 @@ A tool over MCP has the same options as the command. The names are the same, wit
 | `code` | Mods with Rust code. |
 | `hooks` | The functions that such code can have, and their data. |
 | `studio` | kjk Studio, areas, new maps and baked light. |
+| `studio-commands` | How an AI works in kjk Studio, and every command of Studio. |
 
 A long guide answers with a list of its sections. Ask for one section with its number or with words of its heading. In `rules`, ask for words that the rule must have, such as `{ "topic": "rules", "section": "force points" }`, or for the name of a part, such as `force.pool`. The running speed of the player's character is not one of these numbers. It is `runrate` in the row `PC_Movement` of the game's table `creaturespeed.2da`, and the template `rules` has a record that changes it.
 
@@ -268,6 +274,12 @@ A long guide answers with a list of its sections. Ask for one section with its n
 These kinds need `module` with the code of an area's module: `characters`, `containers`, `objects`, `shops`, `goods`, `doors`, `waypoints` and `places`. Each entry has the tag, the template, the name and the position. `objects` has everything that stands in the area, and `goods` has what the shops sell. A thing that a script of the game brings in later is missing.
 
 `places` answers with free positions on the ground for a new character. The `text` names the thing that the character stands near, such as `{ "kind": "places", "text": "zelka", "game": "k1", "module": "tar_m02ac" }`. Without a text, the places are near the entry of the area. `free` says how many metres of free floor the place has around it. Take a place with 1.5 or more when there is one, because the player has to reach the character. `facing` is the direction from the new place to the thing. Its two numbers are the X and the Y of the direction, which are `XOrientation` and `YOrientation` in a record.
+
+### Levels in kjk Studio
+
+The tools whose names begin with `studio_` work in kjk Studio, the editor for levels, conversations, items and quests. `studio_status` shows whether Studio is open and whether the player turned on AI access there. While Studio is open, you can add, move and delete things in its level, and `studio_shot` answers with a picture. `kjk mod guide studio-commands` prints the tools, the rules and every command.
+
+Use Studio when the player has it open or asks for it. `studio_open` opens a window on the player's screen. Do not change the files of a mod with your own file tools while that mod is open in Studio.
 
 ### Rules for a new mod
 
@@ -380,6 +392,20 @@ Each issue has a `title` and a `body` in `untrusted_metadata`. The title says wh
 A profile has at most one issue with each code for the same mods. When one mod replaces many files of another mod, the warning lists them in `untrusted_metadata.files`, and `file_count` says how many files it names. The list shows at most 100 files.
 
 An issue has `fixes`. Each fix is a list of `kjk mod` commands that kjk wrote. Tell the player what a fix does before you run it, and run it only when the player agrees. A fix command can name a file from a mod's archive. Never run a command that is not one of the documented commands above.
+
+### Two mods with different values
+
+The warning `M201` says that two mods set the same field of a `.rec.toml` file to different values. An example is the price of the same item. The game uses the value of the mod that loads later. The player can also choose the value of each field, and kjk makes a small mod with the chosen values:
+
+1. Run `patch <mod> <mod>` (MCP: `patch_values` with `{ "mods": ["prices", "balance"] }`). `untrusted_metadata.fields` lists the fields. Each entry has the name in `field`, both values in `values` in the order of `mods`, the mod whose value the game uses now in `used`, and the choice of an earlier patch in `taken`. When that mod has another value now, `old_value` is the older value that the patch still uses. When `can_choose` is false, `why_not` says why kjk cannot choose a value for that field.
+2. Show the player both values of each field, and ask which one they want. Never choose for the player.
+3. Run `patch <mod> <mod> --take <field>=<mod>`, with one `--take` for each choice. Over MCP, `patch` takes `{ "mods": ["prices", "balance"], "take": ["k1:2da/baseitems/vibroblade/cost=prices"] }`. The name of a record, such as `k1:2da/baseitems/vibroblade`, chooses all of its fields. When a field is a table, each value in it is a field of its own, such as `k1:override/uti/g_w_vbroswrd01/Stats.Str`.
+
+The new mod is in My mods and loads after both mods. `undo` takes it out of the profile again. A later `patch` of the same two mods keeps the earlier choices and takes the place of the older patch. The ID of the patch stays the same, and its version number goes up. A field that the player did not choose stays in `M201`.
+
+The warning `M210` says that one of the two mods changed after the patch was made. Its first fix is either `patch <mod> <mod> --again`, which makes the patch again with the same choices and the new values, or `remove <patch>`, when the patch has nothing left to choose.
+
+`patch` works with `.rec.toml` files. It does not work with two copies of a whole `.2da` file or of another file of the game. Use `prefer` or `move` for those.
 
 `explain` never says which copy of a file is right, and you must not claim to know what a mod's author meant. Say what kjk found: which mod loads later, which copy the game uses, and which rows or fields each patcher changes.
 

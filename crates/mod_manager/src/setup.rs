@@ -49,6 +49,7 @@ pub struct JediAcademySetup {
     pub state: &'static str,
     /// The mods that wait while Jedi Academy is off
     /// ([`wait_for_jedi_academy`]).
+    #[serde(serialize_with = "crate::untrusted::all_shown")]
     pub mods: Vec<String>,
 }
 

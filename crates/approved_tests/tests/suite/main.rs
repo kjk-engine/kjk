@@ -37,6 +37,27 @@ mod mod_manager_m5_templates;
 mod mod_manager_m5_tools;
 #[cfg(feature = "rig")]
 mod mod_manager_m5_try;
+#[cfg(feature = "rig")]
+mod mod_manager_m6_agent;
+mod mod_manager_m6_commands;
+#[cfg(feature = "rig")]
+mod mod_manager_m6_files;
+mod mod_manager_m6_issues;
+mod mod_manager_m6_look;
+mod mod_manager_m6_patch;
+mod mod_manager_m6_pipe;
+#[cfg(feature = "rig")]
+mod mod_manager_m6_play;
+#[cfg(feature = "rig")]
+mod mod_manager_m6_problems;
+#[cfg(feature = "rig")]
+mod mod_manager_m6_promises;
+#[cfg(feature = "rig")]
+mod mod_manager_m6_rules;
+#[cfg(feature = "rig")]
+mod mod_manager_m6_small;
+#[cfg(feature = "rig")]
+mod mod_manager_m6_studio;
 mod mod_ui_surfaces_radial_wheel;
 mod optional_ja;
 mod perf_job_areas;

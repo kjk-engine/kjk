@@ -274,7 +274,7 @@ void DestroyObject(object oDestroy);\n\
 type Table<'a> = (&'a str, &'a [&'a str], &'a [&'a [&'a str]]);
 
 /// A KOTOR install with one area, and with an item in its override folder.
-fn game(kjk: &Kjk) -> Discovery {
+pub(crate) fn game(kjk: &Kjk) -> Discovery {
     let lines: [&[u8]; 4] = [b"", b"Synthetic City", b"Mend", b"Blaster Pistol"];
     let tables: [Table; 9] = [
         (

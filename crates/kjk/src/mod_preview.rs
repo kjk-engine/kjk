@@ -165,7 +165,8 @@ pub fn preview(
     let folder = trials::new_folder(&service.paths, &found.manifest.id)?;
     if let Some(name) = &wish.stock {
         let to = out.as_ref().map_or(&*folder, WriteFolder::path);
-        return stock(&found, name, to);
+        let id = &found.manifest.id;
+        return stock(&kjk_game::discover(), id, found.manifest.game, name, to);
     }
     let profile = mod_making::trial_profile(service, &found, wish.in_profile, &folder)?;
     let job = Job {
@@ -257,14 +258,40 @@ fn for_card(shown: &Shown, turn: u32) -> Option<&String> {
     picture.map(|picture| &picture.file)
 }
 
-/// Writes the game's own texture `name` to `folder`, as it is without any
-/// mod.
-fn stock(found: &Found, name: &str, folder: &Path) -> Result<PreviewAnswer> {
-    let game = found.manifest.game;
+/// What `--stock` says for a mod of KOTOR when it cannot look in KOTOR II.
+const NO_MENUS: &str = "KOTOR's menus show the pictures of KOTOR II. KOTOR II is not installed on this computer, so kjk could not look for the texture there.";
+
+/// Writes the texture `name` of the games in `discovery` to `folder`, as it is
+/// without any mod, for the mod `id` of the game `game`. The menus of KOTOR
+/// show the pictures of KOTOR II, so a mod of KOTOR gets the picture of KOTOR
+/// II when KOTOR has none with that name.
+pub fn stock(
+    discovery: &Discovery,
+    id: &str,
+    game: Game,
+    name: &str,
+    folder: &Path,
+) -> Result<PreviewAnswer> {
     let name = name.trim().to_ascii_lowercase();
-    let install = open(game, &crate::cli_mod::clean_profile(game, "stock", &[]))?;
-    let resolver = install.base().map_err(Error::bad)?;
-    let texture = mod_scene::read_texture(resolver, &name).map_err(Error::bad)?;
+    let read = |game: Game| {
+        let install = open(discovery, game)?;
+        let resolver = install.base().map_err(Error::bad)?;
+        mod_scene::read_texture(resolver, &name).map_err(Error::bad)
+    };
+    let menus = (game == Game::Kotor1).then_some(Game::Kotor2);
+    let no_menus = menus.is_some_and(|menus| discovery.get(menus).is_none());
+    let (texture, shows) = match (read(game), menus.filter(|_| !no_menus)) {
+        (Ok(texture), _) => (texture, "the game's own picture"),
+        (Err(_), Some(menus)) => (
+            read(menus)?,
+            "the picture of KOTOR II, which the menus of KOTOR show",
+        ),
+        (Err(error), None) if no_menus => {
+            let message = error.message.clone().then(" ").then(NO_MENUS);
+            return Err(Error { message, ..error });
+        }
+        (Err(error), None) => return Err(error),
+    };
     let files = crate::texture_export::save_layers(&texture, &name, folder).map_err(Error::bad)?;
     let settings: Vec<String> = (texture.txi.settings.iter())
         .map(|(key, values)| format!("{key} {}", values.join(" ")))
@@ -273,7 +300,7 @@ fn stock(found: &Found, name: &str, folder: &Path) -> Result<PreviewAnswer> {
         .map(|file| file.to_string_lossy().into_owned())
         .collect();
     Ok(PreviewAnswer {
-        id: found.manifest.id.clone(),
+        id: id.to_string(),
         game: game.key(),
         shown: vec![Shown {
             name,
@@ -281,7 +308,7 @@ fn stock(found: &Found, name: &str, folder: &Path) -> Result<PreviewAnswer> {
             pictures: (pictures.iter())
                 .map(|file| Picture {
                     file: file.clone(),
-                    shows: "the game's own picture".into(),
+                    shows: shows.into(),
                 })
                 .collect(),
             ..Shown::default()
@@ -292,11 +319,11 @@ fn stock(found: &Found, name: &str, folder: &Path) -> Result<PreviewAnswer> {
     })
 }
 
-fn open(game: Game, profile: &vfs::profile::Profile) -> Result<Arc<kjk_game::installs::Install>> {
-    LoadedProfile::from_profile(profile.clone(), None)
-        .and_then(|loaded| {
-            kjk_game::installs::open_with_profile(&kjk_game::discover(), game, &loaded, None)
-        })
+/// The game `game` of `discovery` without any mod.
+fn open(discovery: &Discovery, game: Game) -> Result<Arc<kjk_game::installs::Install>> {
+    let stock = crate::cli_mod::clean_profile(game, "stock", &[]);
+    LoadedProfile::from_profile(stock, None)
+        .and_then(|loaded| kjk_game::installs::open_with_profile(discovery, game, &loaded, None))
         .map_err(Error::bad)
 }
 

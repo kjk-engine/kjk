@@ -148,7 +148,7 @@ An answer has at most 50 entries and says how many more there are. An entry that
 kjk mod check kylo-saber
 ```
 
-`kjk mod check` reads every file of the mod. When the game is on the computer, the check also opens the game with only this mod and looks at what the game makes of it. Each message names the file, and the line when the file is a text file. An error means that the game cannot load the mod. A warning means that the mod loads but that something in it does not work. `--strict` makes the check fail when there is a warning.
+`kjk mod check` reads every file of the mod. It names every file that kjk cannot read in one answer. When the game is on the computer and kjk can read every file, the check also opens the game with only this mod and looks at what the game makes of it. Each message names the file, and the line when the file is a text file. An error means that the game cannot load the mod. A warning means that the mod loads but that something in it does not work. `--strict` makes the check fail when there is a warning.
 
 In a terminal, a line shows how far a long check is. A check that an AI runs ends after about a minute. Its answer then has the code `MOD_NOT_CHECKED` and the names of the files that kjk did not look at. kjk keeps the models and pictures that it converted, so the next check gets further.
 
@@ -170,7 +170,7 @@ The check finds these mistakes in the content of a mod:
 - A model has a number that the game or another mod already uses. The message names a number that is free.
 - A record names a script, a conversation, an item, a character or another object that neither the mod nor the game has.
 - A line of a conversation writes a journal entry that no quest has.
-- A text has a character that the player's game cannot show. The message names the character, the file and the line.
+- A text has a character that the player's game cannot show. The game shows a question mark in its place. The message names the character, the file and the line.
 
 The check also finds what is wrong with a mod for other people:
 
@@ -206,7 +206,7 @@ kjk mod preview kylo-saber w_lghtsbr_001
 | --- | --- |
 | `--turn 8` | Takes 8 pictures of each thing, from as many sides. The number can be from 1 to 16, and it is 4 without this option. |
 | `--out <folder>` | Writes the pictures to this folder. Without this option they go to a folder of the mod manager. kjk keeps them there for 7 days, up to 1 GB, and removes older ones by itself. It always keeps the pictures of the newest run of each mod. |
-| `--stock <texture>` | Writes one of the game's own textures as a flat picture, as it is without the mod. Use it as the base of a new texture. The answer also has the settings from the texture's `.txi` file. |
+| `--stock <texture>` | Writes one of the game's own textures as a flat picture, as it is without the mod. Use it as the base of a new texture. The answer also has the settings from the texture's `.txi` file. KOTOR's menus show the pictures of KOTOR II, so this option finds those too for a KOTOR mod. It needs KOTOR II on the computer for them, and the answer says so when KOTOR II is not there. |
 | `--in-profile` | Uses the other mods of the active profile too. A mod that needs other mods needs this option. |
 | `--json` | Prints the answer as one JSON object. |
 
@@ -267,6 +267,12 @@ kjk mod try my-quest --script my_quest_pay --on my_quest
 ```
 
 The first command runs the conversation twice. The first time it prints each line, each offered reply, each journal entry and what the conversation's scripts called. The second time it takes pictures of the same conversation in the game. The second command runs one script and takes no pictures.
+
+## Opening the mod in kjk Studio
+
+kjk Studio shows levels, conversations, items and quests. `kjk-studio <folder>` opens the mod in that folder, also when Studio did not make it. When kjk Studio is open already, or still starts, that Studio opens the mod and the second start ends. The templates `area`, `conversation`, `quest`, `item`, `saber` and `armor` have something that Studio shows. The answer of the tool `my_mods` has `studio` for each mod. It is `true` when Studio can show something of the mod.
+
+Studio keeps the comments and fields that it does not know. [The guide of kjk Studio](studio/GUIDE.md) describes this under "Opening a Mod That Was Made Elsewhere".
 
 ## Building the code of a mod
 
@@ -377,7 +383,7 @@ An AI can use the commands above as the tools of `kjk mod mcp`, which is kjk's s
 | `guide` | `topic`, `section` | The guide in `text`. A long guide has its `sections` instead. |
 | `find` | `kind`, `text`, `game`, `module` | The `entries`, how many were `found`, and how many `more` there are. |
 | `new` | `id`, `template`, `kind`, `game`, `name`, `author`, `profile`, `no_add`, `no_git`, `expect_rev`, `dry_run` | The folder in `path`, the files, the change of the profile in `added`, and whether kjk started a git repository in `git`. |
-| `my_mods` | none | The mods in My mods, with the folder, the game, the template and the profiles of each one. |
+| `my_mods` | none | The mods in My mods, with the folder, the game, the template and the profiles of each one. `studio` says whether kjk Studio can show something of the mod. |
 | `check` | `mod` | `ok`, `sim_impact`, the counts of each kind of file, the errors and warnings, and the `notes` for a mod that the player wants to publish. |
 | `preview` | `mod`, `name`, `turn`, `stock`, `in_profile` | The pictures, and the size, the place of the hand, the blades, the end of the barrel and the textures of each thing. |
 | `try` | `mod`, `give`, `power`, `talk`, `picks`, `quests`, `script`, `on`, `module`, `menus`, `in_profile`, `window` | The pictures, and the parts that "Trying the mod in the game" lists. |
@@ -385,6 +391,8 @@ An AI can use the commands above as the tools of `kjk mod mcp`, which is kjk's s
 | `pack` | `mod`, `out` | The file in `output`, and the converted and left out files. The mod needs no package, so an AI uses this tool only when the player asks for such a file. |
 
 `mod` is the ID of a mod in My mods or in the library, or the absolute path of a folder.
+
+The tools whose names begin with `studio_` work in kjk Studio. With them, an AI changes the level, the conversations and the quests of the open mod, and looks at pictures of it. [AI Access in kjk Studio](studio/AGENT.md) describes them.
 
 - **Pictures.** `preview` and `try` answer with the pictures themselves, so an AI that can see looks at them at once. They are JPEG copies of at most 960 by 960 pixels, and all pictures of an answer together have at most 640 KB. An answer has at most 16 pictures. `only_in_files` is the number of the others. The large pictures are the files that `pictures` lists.
 - **Progress.** kjk sends a progress message every two seconds during longer work, when the client asks for progress.

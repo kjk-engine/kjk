@@ -23,15 +23,22 @@ pub mod import;
 pub mod item_props;
 pub mod items;
 pub mod journal;
+pub mod keep;
 pub mod launch;
 pub mod levels;
 pub mod links;
+pub mod look;
+pub mod mod_files;
 pub mod nav;
+pub mod places;
 pub mod project;
 pub mod recover;
 pub mod scripts;
 pub mod settings;
+pub mod table;
 pub mod template;
+pub mod toml_merge;
+pub mod tools;
 
 use std::path::PathBuf;
 
@@ -42,7 +49,9 @@ pub use area::{
 pub use bus::{Command, CommandBus, CommandOutcome, CommandSource};
 pub use editor::{Edit, Editor, Target};
 pub use git::{Entry as GitEntry, Kind};
-pub use project::{Level, OtherArea, Problem, Project, TestPlayMode};
+pub use look::Look;
+pub use project::{Level, OtherArea, Problem, Project, Stock, TestPlayMode};
+pub use record::shown::{Shown, Thing};
 pub use template::{Change, Template};
 
 /// The default folder that holds Studio projects, as `var` (the

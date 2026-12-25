@@ -26,7 +26,7 @@ use super::mod_manager_m2::{
 
 /// The `mod.toml` of a mod with the sections `rest`. `id` is the mod's ID,
 /// for a KOTOR II mod, or the ID after `k1:` for a KOTOR mod.
-fn mod_toml(id: &str, rest: &str) -> String {
+pub(crate) fn mod_toml(id: &str, rest: &str) -> String {
     let (game, id) = id.split_once(':').unwrap_or(("tsl", id));
     format!(
         "[mod]\nid = {id:?}\nname = {id:?}\nversion = \"1.0.0\"\ngame = {game:?}\nengine_api = \"0.4\"\n{rest}\n"
@@ -34,7 +34,7 @@ fn mod_toml(id: &str, rest: &str) -> String {
 }
 
 /// The section of a mod that replaces the stage `combat.action`.
-fn replaces_combat(switchable: bool) -> String {
+pub(crate) fn replaces_combat(switchable: bool) -> String {
     let title = if switchable {
         "switchable = true\nmode_title = \"A mode\"\n"
     } else {
@@ -45,7 +45,7 @@ fn replaces_combat(switchable: bool) -> String {
     )
 }
 
-const NEEDS_JA: &str = "[requires]\ngames = [\"ja\"]";
+pub(crate) const NEEDS_JA: &str = "[requires]\ngames = [\"ja\"]";
 pub(crate) const JA_ASSETS: &str = "[capabilities]\nareas = true\nja_assets = true";
 
 fn entries(mods: &[(&str, &str)]) -> Vec<ModEntry> {

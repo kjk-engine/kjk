@@ -20,6 +20,8 @@
 //!   [`explain`] lists the facts of one issue.
 //! - [`mcp`] speaks the Model Context Protocol for AI apps (`kjk mod mcp`).
 //! - [`untrusted`] wraps and cleans text that mod authors wrote.
+//! - [`patch`] makes a small mod with the chosen values, for two mods that set
+//!   the same fields.
 //! - [`words`] knows which sentences are in kjk's own words.
 //! - [`folders`] moves the library and keeps the original archives.
 //! - [`export`] writes and reads `.kjkprofile` files.
@@ -35,12 +37,15 @@ pub mod fsio;
 pub mod import;
 pub mod issues;
 pub mod library;
+pub mod lines;
 pub mod live;
 pub mod making;
 pub mod mcp;
 pub mod mod_folder;
+pub mod patch;
 pub mod paths;
 pub mod pending;
+pub mod pictures;
 pub mod projects;
 pub mod query;
 pub mod readme;
@@ -49,6 +54,7 @@ pub mod serve;
 pub mod setup;
 pub mod slug;
 pub mod store;
+pub mod studio;
 pub mod text;
 pub mod trials;
 pub mod untrusted;
@@ -105,6 +111,10 @@ pub enum ErrorCode {
     ModNotChecked,
     /// The game or a script failed in a trial of the mod.
     TrialFailed,
+    /// The player's switch "AI access" in kjk Studio is off.
+    StudioAiOff,
+    /// kjk Studio is closed, or it closed before it answered.
+    StudioClosed,
     /// Reading or writing a file failed.
     Io,
 }
@@ -131,6 +141,8 @@ impl ErrorCode {
             ErrorCode::ModInvalid => "MOD_INVALID",
             ErrorCode::ModNotChecked => "MOD_NOT_CHECKED",
             ErrorCode::TrialFailed => "TRIAL_FAILED",
+            ErrorCode::StudioAiOff => "STUDIO_AI_OFF",
+            ErrorCode::StudioClosed => "STUDIO_CLOSED",
             ErrorCode::Io => "IO",
         }
     }
@@ -157,6 +169,8 @@ impl ErrorCode {
             ErrorCode::ModInvalid => "The files of the mod have a mistake.",
             ErrorCode::ModNotChecked => "kjk did not check the whole mod.",
             ErrorCode::TrialFailed => "The game or a script failed in the trial.",
+            ErrorCode::StudioAiOff => "AI access is off in kjk Studio.",
+            ErrorCode::StudioClosed => "kjk cannot reach kjk Studio.",
             ErrorCode::Io => "kjk could not read or write a file.",
         }
     }
