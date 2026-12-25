@@ -4048,8 +4048,6 @@ pub fn kotor_step_at_with_rules(
     // A resident who touches somebody goes on round them, when it doesn't
     // walk right at them.
     let slip_by = |route: &Walker, step: &SteeredStep, met: &Met| {
-        /// Less than this part of a step beside them is no step.
-        const BESIDE: f32 = 0.3;
         let gap = math::flat_distance(at, met.at);
         if !ctx.resident || gap <= f32::EPSILON {
             return None;
@@ -4058,7 +4056,7 @@ pub fn kotor_step_at_with_rules(
         let toward = step.dir[0] * to_met[0] + step.dir[1] * to_met[1];
         let beside = [0, 1].map(|axis| step.dir[axis] - to_met[axis] * toward);
         let part = math::flat_length([beside[0], beside[1], 0.0]);
-        (part > BESIDE)
+        (part > book.walking.walker.least_beside)
             .then(|| beside.map(|along| along / part))
             .and_then(|dir| step_by(step.raw_target, step.far, dir, step.advance * part))
             .filter(|next| blocking_at(route, next.origin).is_none())

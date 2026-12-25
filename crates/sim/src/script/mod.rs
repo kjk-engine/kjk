@@ -187,9 +187,6 @@ fn templates_digest(
 
 /// The characters a resref holds.
 const RESREF_LEN: usize = 16;
-/// Where people live, one on a random walk stands about for so long at least
-/// (`View::lives`).
-const STANDS_ABOUT_MS: u64 = 14_000;
 
 /// A resource a script names (a template, a script, a conversation), keyed
 /// as `key` does and cut to the 16 characters a resref holds: both games
@@ -4246,8 +4243,10 @@ impl Step<'_> {
                             None if !stale && from.is_some() => None,
                             _ => {
                                 let from = from.unwrap_or(thing.position);
-                                let stands = (self.view.lives && to.is_some())
-                                    .then(|| STANDS_ABOUT_MS + u64::from(self.rng.below(24_000)));
+                                let stands = (self.view.lives && to.is_some()).then(|| {
+                                    wander.stands_ms
+                                        + u64::from(self.rng.below(wander.stands_more_ms))
+                                });
                                 let at = match stands {
                                     Some(_) => None,
                                     None => self.wander_point(from, thing.position),

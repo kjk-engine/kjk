@@ -4,7 +4,7 @@
 
 Every number the game's own rules use, and what it does. The game reads these very values: change one in `data/rules/`, build, and the game plays by it. The numbers a game's data holds (a weapon's dice, a power's cost, a feat's row) are the game install's own; `kjk rules` lists them as the game reads them, beside these.
 
-Edition `ff3d63a9f0a18d86`.
+Edition `082a8770d8c5ec2a`.
 
 ## Contents
 
@@ -12398,6 +12398,12 @@ If the first spot is blocked, a pushed character is placed in the nearest free s
 
 <sub>Source: ours. Code: `sim::walk::pushed_aside`.</sub>
 
+<a id="walking-walker-least-beside"></a>**Slipping Past** = **×0.3** · `walking.walker.least_beside`
+
+A background resident who touches somebody goes on past them, if at least 0.3 of the step leads to the side of that person. Otherwise the resident stops.
+
+<sub>Source: ours. Code: `sim::walk::kotor_step`.</sub>
+
 <a id="walking-walker-arrive-beside-m"></a>**Arriving Beside a Taken Spot** = **1.2 m** · `walking.walker.arrive_beside_m`
 
 A character sent to a spot where another character already stands stops beside that character when it comes within 1.2 meters of the spot.
@@ -15756,6 +15762,18 @@ A wandering creature walks to within 0.5 meters of its point.
 A wandering creature walks toward one point for at most 8 seconds before it picks another.
 
 <sub>Source: ours [verify in K1's exe]. Code: `sim::script::actions::WANDER_MS`.</sub>
+
+<a id="scripts-wander-stands-ms"></a>**Standing Between Walks** = **14 seconds** (`14000 ms`) · `scripts.wander.stands_ms`
+
+In an area with background residents, a wandering creature stands at each point for at least 14 seconds before it walks to the next one.
+
+<sub>Source: ours. Code: `sim::script::Step::advance`.</sub>
+
+<a id="scripts-wander-stands-more-ms"></a>**Standing Between Walks, Random Part** = **24 seconds** (`24000 ms`) · `scripts.wander.stands_more_ms`
+
+In an area with background residents, a wandering creature stands at each point for up to 24 seconds longer, at random.
+
+<sub>Source: ours. Code: `sim::script::Step::advance`.</sub>
 
 ### <a id="scripts-fights"></a>Scripted Attacks and Surrender
 

@@ -127,8 +127,8 @@ pub(super) fn interact(
     // too, its link a player's use's, `walk::passable`), as its opener, away
     // from it; a party member not while the world is held.
     for &(by, entity) in &bumped.0 {
-        let resident = (objects.iter())
-            .any(|(id, object)| id.0 == by && residents::is_one(Some(&**object)));
+        let resident =
+            (objects.iter()).any(|(id, object)| id.0 == by && residents::is_one(Some(&**object)));
         let is_leader_avatar = players
             .iter()
             .any(|(id, avatar, ..)| id.0 == by && avatar.0 == super::LEADER_SEAT);

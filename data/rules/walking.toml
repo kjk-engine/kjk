@@ -281,6 +281,15 @@ summary = "If the first spot is blocked, a pushed character is placed in the nea
 source = "ours"
 see = "sim::walk::pushed_aside"
 
+[walker.least_beside]
+name = "Slipping Past"
+value = 0.3
+unit = "×"
+range = [0.0, 1.0]
+summary = "A background resident who touches somebody goes on past them, if at least {walking.walker.least_beside:bare} of the step leads to the side of that person. Otherwise the resident stops."
+source = "ours"
+see = "sim::walk::kotor_step"
+
 [walker.arrive_beside_m]
 name = "Arriving Beside a Taken Spot"
 value = 1.2
