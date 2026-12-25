@@ -279,10 +279,11 @@ fn waiting_params_saved() -> Result<String, String> {
         ints: params().numbers,
         string: b"caf\xe9".to_vec(),
     }));
-    state.pending = vec![
+    state.pending = [
         with,
         crate::script::Pending::new(SCRIPT, script_ncs::vm::ObjectId(4)),
-    ];
+    ]
+    .into();
     let mut out = crate::wire::Writer::default();
     state.encode(&mut out);
     let mut input = crate::wire::Reader::new("probe scripts", &out.0);

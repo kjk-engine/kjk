@@ -570,12 +570,25 @@ pub struct SceneSwap {
     /// Monotonic session counter: increments ONLY on a true session reset
     /// (new game, save reload, menu return), NOT on ordinary module transitions.
     pub session_generation: u32,
+    /// Seamless primary-cell promotion counter (`PR 4.3a` / `M4-9` / `M4-10`):
+    /// increments when primary cell changes across an open portal seam WITHOUT
+    /// incrementing `generation`, preserving camera rig, lock-on, FX, severing,
+    /// and Classic RTwP HUD state.
+    pub cell_rev: u64,
     pub body: Option<Vec<usize>>,
     pub level: Level,
     pub scene: bool,
     /// Module archive resolver already opened off-thread by `Installer::prepare`,
     /// handed straight to `dialogue_view` to avoid main-thread archive opens.
     pub resolver: Option<Arc<vfs::resolver::Resolver>>,
+}
+
+impl SceneSwap {
+    /// Seamlessly updates `level` and bumps `cell_rev` without incrementing `generation`.
+    pub fn promote_primary_cell(&mut self, level: Level) {
+        self.level = level;
+        self.cell_rev = self.cell_rev.wrapping_add(1);
+    }
 }
 
 /// The loading screen's state, for the view that draws it
@@ -601,6 +614,40 @@ pub struct Loading {
     /// When the install started, and whether its screen (image) came.
     pub started: Option<Instant>,
     pub screen: bool,
+}
+
+impl Loading {
+    /// The loading screen of `module`, which begins to load now. `screen` is
+    /// what it shows, if that is here. `images` is how many images were set
+    /// before.
+    pub(crate) fn of_module(
+        module: String,
+        screen: Option<crate::lifecycle::LoadingScreen>,
+        images: u32,
+    ) -> Loading {
+        let mut loading = Loading {
+            active: true,
+            module,
+            images,
+            started: Some(Instant::now()),
+            ..Loading::default()
+        };
+        if let Some(screen) = screen {
+            loading.show(screen);
+        }
+        loading
+    }
+
+    /// What the screen shows is here.
+    fn show(&mut self, screen: crate::lifecycle::LoadingScreen) {
+        self.image = screen.image;
+        self.image_name = screen.name;
+        self.bar = screen.bar;
+        self.images += 1;
+        self.title = screen.title;
+        self.screen = true;
+        self.progress = self.progress.max(0.1);
+    }
 }
 
 enum Source {
@@ -1026,19 +1073,7 @@ impl Job {
             },
         );
         info!(target: "lifecycle", module = %request.module, arrival = ?request.arrival, "installing");
-        *loading = Loading {
-            active: true,
-            module: request.module.clone(),
-            title: None,
-            image: None,
-            images: loading.images,
-            image_name: None,
-            bar: None,
-            progress: 0.0,
-            committed: None,
-            started: Some(Instant::now()),
-            screen: false,
-        };
+        *loading = Loading::of_module(request.module.clone(), None, loading.images);
         Job {
             request,
             receiver: Mutex::new(receiver),
@@ -1063,13 +1098,7 @@ impl Job {
             match message {
                 Ok(JobMessage::Screen(screen, hints)) => {
                     *self.hints.lock().expect("the job hints lock") = hints;
-                    loading.image = screen.image;
-                    loading.image_name = screen.name;
-                    loading.bar = screen.bar;
-                    loading.images += 1;
-                    loading.title = screen.title;
-                    loading.screen = true;
-                    loading.progress = loading.progress.max(0.1);
+                    loading.show(*screen);
                 }
                 Ok(JobMessage::Progress(progress)) => {
                     loading.progress = loading.progress.max(progress);
@@ -1426,7 +1455,11 @@ impl Plugin for SimHostPlugin {
                         (duel, advance, save_world, autosave, script_music)
                             .chain()
                             .run_if(resource_exists::<Authority>),
-                        (crate::net_join::advance, crate::net_join::leave_ended)
+                        (
+                            crate::net_join::advance,
+                            crate::net_cells::follow,
+                            crate::net_join::leave_ended,
+                        )
                             .chain()
                             .run_if(crate::net_join::joined),
                     )
@@ -1444,12 +1477,18 @@ impl Plugin for SimHostPlugin {
                     .chain(),
             )
             .add_systems(
+                First,
+                crate::net_cells::begin_frame.run_if(crate::net_join::joined),
+            )
+            .add_systems(
                 Last,
                 (
                     (write_transcript, write_session)
                         .chain()
                         .run_if(resource_exists::<Authority>),
-                    crate::net_join::flush.run_if(crate::net_join::joined),
+                    (crate::net_join::flush, crate::net_cells::end_frame)
+                        .chain()
+                        .run_if(crate::net_join::joined),
                 ),
             )
             .add_systems(Update, grab_cursor.run_if(resource_exists::<PlayerCursor>));
@@ -1702,11 +1741,15 @@ pub fn install(app: &mut World, setup: SimSetup) -> Result<(), String> {
         app.insert_resource(SceneSwap {
             generation: 0,
             session_generation: 1,
+            cell_rev: 0,
             body: None,
             level: world.level().clone(),
             scene: false,
             resolver,
         });
+        app.init_resource::<crate::presented_universe::PresentedUniverse>();
+        app.init_resource::<crate::presented_universe::ActiveLevels>();
+        app.init_resource::<crate::stream_policy::StreamPolicy>();
         app.get_resource_or_insert_with(States::default)
             .0
             .extend(states.0);
@@ -3873,9 +3916,8 @@ fn advance(
         match committed {
             Ok((prepared, announcement, commit_ms)) => {
                 let after = authority.world.snapshot();
-                authority
-                    .solo
-                    .installed(announcement.clone(), &after, authority.world.level());
+                let level = authority.world.level();
+                (authority.solo).installed(announcement.clone(), &after, level, was_reload);
                 if was_reload {
                     // A reload does not replay.
                     authority.record_anew(&after, &folder.0);
@@ -3957,6 +3999,7 @@ fn advance(
                 *swap = SceneSwap {
                     generation: authority.generation,
                     session_generation: authority.session_generation,
+                    cell_rev: swap.cell_rev,
                     body,
                     level: authority.world.level().clone(),
                     scene,

@@ -95,8 +95,9 @@ use crate::head_look::{
     Gaze, Glance, Head, HeadBone, Hold, Hung, SEATED, crouches, head_bone, ja_head_heading, looks,
 };
 use crate::holdings::Holdings;
+use crate::odyssey_anim::Fall;
 use crate::ragdolls::{self, Doll, Dying, Lengths, Ragdolls};
-use crate::scene::{Animator, SceneModel, game_to_bevy};
+use crate::scene::{Animator, SceneModel};
 use crate::stance;
 use crate::transforms::{Staged, Transforms};
 use crate::viewer::{CreatureClips, CreatureView, LoadedScene};
@@ -3945,6 +3946,25 @@ impl Bodies {
     }
 }
 
+/// The rig of `seat` among `rigs`.
+fn rig_of(rigs: &[Arc<BodyRig>], seat: Seat) -> Option<Arc<BodyRig>> {
+    rigs.get(usize::from(seat.0) % rigs.len().max(1)).cloned()
+}
+
+/// The characters' things of a hidden scene (`left_scenes`).
+#[derive(Default)]
+pub struct InScene {
+    holdings: Holdings,
+    /// The seats' bodies in a scene that the player left, and the seats' rigs,
+    /// which fit those bodies.
+    seats: Option<(Bodies, Vec<Arc<BodyRig>>)>,
+    drawn_floor: ((String, usize), Arc<crate::drawn_floor::DrawnFloor>),
+    /// The bodies made so far (`Cast::make_ready`), by their model, and how
+    /// many characters were asked for one.
+    ready: BTreeMap<usize, Body>,
+    asked: usize,
+}
+
 /// The sim's blades in hand of the characters posed, each with its hand:
 /// what their gripping hands reach for (`Cast::draw`).
 pub type Reaching = BTreeMap<SimId, Vec<(Blade, Hand)>>;
@@ -3967,6 +3987,9 @@ pub struct Cast {
     holdings: Holdings,
     /// Each body model lined up once, by model name (and grip).
     rigs: BTreeMap<String, Arc<BodyRig>>,
+    /// Each body model's scripted clips bound once to node indices, shared
+    /// across creatures with the same skeleton and clip list.
+    acted_cache: acting::BindCache,
     /// The characters posed this frame, how long placing and posing
     /// everyone took, and the part of it their weapons took.
     pub posed: usize,
@@ -4004,6 +4027,9 @@ pub struct Cast {
     /// scene (`seed`; the scene's name and room count): what feet stand on
     /// (`foot_plant`).
     drawn_floor: ((String, usize), Arc<crate::drawn_floor::DrawnFloor>),
+    /// Bodies made while the scene was hidden (`make_ready`), by their model,
+    /// that no character has yet.
+    ready: BTreeMap<usize, Body>,
     /// Where the camera stood when the characters to pose were picked
     /// (`nearest`; game space, metres): far from it, feet are not planted
     /// (`foot_plant::near_share`).
@@ -4141,6 +4167,7 @@ impl Cast {
             floor_states: None,
             holdings: Holdings::default(),
             rigs: BTreeMap::new(),
+            acted_cache: acting::BindCache::default(),
             posed: 0,
             pose_ms: 0.0,
             arms_ms: 0.0,
@@ -4156,6 +4183,7 @@ impl Cast {
             eye_turn: [0.0; 2],
             camera: None,
             drawn_floor: Default::default(),
+            ready: BTreeMap::new(),
             bolt_hits: Vec::new(),
             sight: None,
             wields,
@@ -4217,25 +4245,82 @@ impl Cast {
         })
     }
 
-    /// A new world: every character starts over, the players on their
-    /// bodies there (`bodies`, each seat's). In the same scene (`kept`) each
-    /// takes the weapons it held when it is drawn again
-    /// (`Holdings::reset`). Blades' indices returned to retire.
     /// Seat `seat`'s body model, in the scene's models.
     pub fn body_of(&self, seat: Seat) -> Option<usize> {
         self.bodies.of(seat)
     }
 
-    pub fn reset(
-        &mut self,
-        bodies: Option<&[usize]>,
-        kept: bool,
-        commands: &mut Commands,
-    ) -> Vec<usize> {
-        if let Some(bodies) = bodies {
+    /// The characters' things of the scene that is left, after
+    /// [`Cast::reset`].
+    pub fn leave(&mut self) -> InScene {
+        InScene {
+            holdings: std::mem::take(&mut self.holdings),
+            seats: Some((self.bodies.clone(), self.player_rigs.clone())),
+            drawn_floor: std::mem::take(&mut self.drawn_floor),
+            ..InScene::default()
+        }
+    }
+
+    /// Another scene is shown, with the characters' things `scene`. A scene
+    /// that was not shown before has the seats' bodies `bodies`.
+    pub fn enter(&mut self, scene: InScene, bodies: Option<&[usize]>) {
+        self.holdings = scene.holdings;
+        self.drawn_floor = scene.drawn_floor;
+        self.ready = scene.ready;
+        if let Some((bodies, rigs)) = scene.seats {
+            (self.bodies, self.player_rigs) = (bodies, rigs);
+        } else if let Some(bodies) = bodies {
             self.bodies.at = bodies.to_vec();
             self.bodies.dressed.clear();
         }
+    }
+
+    /// Makes the body of one more character of the hidden scene `loaded`: first
+    /// the seats', then the creatures'. A crowd takes many milliseconds, which
+    /// the frame that shows the scene does not have. `seats` are the seats'
+    /// bodies in a scene that was not shown yet. Returns whether there was one
+    /// more character.
+    pub fn make_ready(
+        &mut self,
+        hidden: &mut InScene,
+        (loaded, seats): (&LoadedScene, &[usize]),
+        models: &[Option<(Entity, Vec<Entity>)>],
+        commands: &mut Commands,
+    ) -> bool {
+        let at = hidden.asked;
+        let players = usize::from(self.bodies.seats);
+        let body = if at < players {
+            let seat = Seat(at as u8);
+            let (model, rigs) = match &hidden.seats {
+                Some((bodies, rigs)) => (bodies.of(seat), rigs),
+                None => (seats.get(at).copied(), &self.player_rigs),
+            };
+            let rig = rig_of(rigs, seat);
+            model.and_then(|model| self.seat_body((model, rig), false, loaded, models, commands))
+        } else {
+            let Some(view) = loaded.creature_views.get(at - players) else {
+                return false;
+            };
+            // Whether it is a droid is not known yet (`Cast::body`).
+            if !view.humanoid
+                && let Some(placed) = loaded.models.get(view.body)
+            {
+                (self.ragdolls).creature(&placed.ir, ragdoll::Material::Metal);
+            }
+            self.body_in(view, false, loaded, models, commands)
+        };
+        hidden.asked += 1;
+        hidden
+            .ready
+            .extend(body.into_iter().map(|body| (body.model, body)));
+        true
+    }
+
+    /// A new world: every character starts over. While the scene that they
+    /// were drawn in stays (`kept`), each takes the weapons it held when it is
+    /// drawn in it again (`Holdings::reset`). Blades' indices returned to
+    /// retire.
+    pub fn reset(&mut self, kept: bool, commands: &mut Commands) -> Vec<usize> {
         // Another world's floors are found anew.
         for member in self.members.values_mut().flatten() {
             member.floor = None;
@@ -4250,8 +4335,18 @@ impl Cast {
                     .try_insert(Visibility::Hidden);
             }
         }
-        self.members.clear();
-        self.ragdolls = Ragdolls::default();
+        let members = std::mem::take(&mut self.members);
+        let ready = std::mem::take(&mut self.ready);
+        let mut ragdolls = std::mem::take(&mut self.ragdolls);
+        if kept {
+            self.acted_cache.forget_unused();
+            self.ragdolls.take_dolls(&mut ragdolls);
+            // The clips of a crowd take several milliseconds to drop.
+            crate::stream_loader::drop_off_thread((members, ready, ragdolls));
+        } else {
+            drop((members, ready));
+            self.acted_cache.forget_unused();
+        }
         self.cuts.clear();
         self.small_posed.clear();
         self.holdings.reset(kept, commands)
@@ -4265,15 +4360,19 @@ impl Cast {
         let ((name, rooms), _) = &self.drawn_floor;
         if *name != scene.name || *rooms != scene.rooms.len() {
             let rooms = (scene.name.clone(), scene.rooms.len());
-            let started = std::time::Instant::now();
-            let floor = crate::drawn_floor::DrawnFloor::of(scene);
-            info!(
-                "drawn floors of {}: {} triangles in {:.1} ms",
-                scene.name,
-                floor.len(),
-                started.elapsed().as_secs_f64() * 1000.0
-            );
-            self.drawn_floor = (rooms, Arc::new(floor));
+            // A cell's scene comes with them (`cell_loader`).
+            let floor = scene.builds.shared().unwrap_or_else(|| {
+                let started = std::time::Instant::now();
+                let floor = crate::drawn_floor::DrawnFloor::of(scene);
+                info!(
+                    "drawn floors of {}: {} triangles in {:.1} ms",
+                    scene.name,
+                    floor.len(),
+                    started.elapsed().as_secs_f64() * 1000.0
+                );
+                Arc::new(floor)
+            });
+            self.drawn_floor = (rooms, floor);
         }
         self.holdings.seed(scene.arms.iter().map(|(&owner, arms)| {
             let armed = arms
@@ -4884,37 +4983,54 @@ impl Cast {
         match entity.kind {
             Kind::Avatar(seat) => {
                 let model = self.bodies.of(seat)?;
-                let rig = self
-                    .player_rigs
-                    .get(usize::from(seat.0) % self.player_rigs.len().max(1))
-                    .cloned();
-                let head_arc_v = rig.as_ref().and_then(|rig| rig.head_arc_v);
-                let head = HeadHolds {
-                    rigid: (rig.as_ref())
-                        .map_or_else(Default::default, |rig| rig.head_rigid.clone()),
-                    ..HeadHolds::default()
-                };
-                let gait = rig.as_ref().map(|rig| rig.gait.clone());
-                let look = rig.map_or(Look::Ja, |rig| {
-                    let acted = match (scene.models.get(model), models.get(model)) {
-                        (Some(placed), Some(Some((_, nodes)))) => {
-                            acting::bind(placed, &rig.acted, nodes)
-                        }
-                        _ => Vec::new(),
-                    };
-                    Look::retargeted(rig, acted)
-                });
-                let mut body =
-                    self.embodied((model, look, gait, droid), head, scene, models, commands)?;
-                body.head_arc_v = head_arc_v;
-                Some(body)
+                if let Some(body) = self.ready.remove(&model) {
+                    return Some(body);
+                }
+                let rig = rig_of(&self.player_rigs, seat);
+                self.seat_body((model, rig), droid, scene, models, commands)
             }
             Kind::Object(ObjectKind::Creature, index) => {
                 let view = scene.creature_views.iter().find(|v| v.object == index)?;
+                if let Some(mut body) = self.ready.remove(&view.body) {
+                    if droid && matches!(body.look, Look::Clips(_)) {
+                        let ir = &scene.models[view.body].ir;
+                        body.doll = self.ragdolls.creature(ir, ragdoll::Material::Metal);
+                    }
+                    return Some(body);
+                }
                 self.body_in(view, droid, scene, models, commands)
             }
             _ => None,
         }
+    }
+
+    /// The body of a seat, model `model` of the scene, posed by `rig`.
+    fn seat_body(
+        &mut self,
+        (model, rig): (usize, Option<Arc<BodyRig>>),
+        droid: bool,
+        scene: &LoadedScene,
+        models: &[Option<(Entity, Vec<Entity>)>],
+        commands: &mut Commands,
+    ) -> Option<Body> {
+        let head_arc_v = rig.as_ref().and_then(|rig| rig.head_arc_v);
+        let head = HeadHolds {
+            rigid: (rig.as_ref()).map_or_else(Default::default, |rig| rig.head_rigid.clone()),
+            ..HeadHolds::default()
+        };
+        let gait = rig.as_ref().map(|rig| rig.gait.clone());
+        let look = rig.map_or(Look::Ja, |rig| {
+            let acted = match (scene.models.get(model), models.get(model)) {
+                (Some(placed), Some(Some((_, nodes)))) => {
+                    self.acted_cache.bind(placed, &rig.acted, nodes)
+                }
+                _ => Vec::new(),
+            };
+            Look::retargeted(rig, acted)
+        });
+        let mut body = self.embodied((model, look, gait, droid), head, scene, models, commands)?;
+        body.head_arc_v = head_arc_v;
+        Some(body)
     }
 
     /// The body `view` draws (a creature's own, or a disguise's): a
@@ -4939,12 +5055,14 @@ impl Cast {
                     let rig = BodyRig::new(&placed.ir, &self.rig, hold);
                     let rig = rig.with_acted(view.clips.acted.clone());
                     Arc::new(rig.wearing(view.clips.loose.clone()))
-                });
-            Look::retargeted(rig.clone(), acting::bind(placed, &view.clips.acted, nodes))
+                })
+                .clone();
+            Look::retargeted(rig, self.acted_cache.bind(placed, &view.clips.acted, nodes))
         } else {
+            let shared_nodes: Arc<[Entity]> = Arc::from(nodes.as_slice());
             let bind = |clip: &Option<Arc<AnimationIr>>| {
                 clip.as_ref()
-                    .and_then(|clip| crate::scene::animator(placed, clip, nodes))
+                    .and_then(|clip| crate::scene::animator_shared(placed, clip, &shared_nodes))
             };
             let CreatureClips {
                 pause,
@@ -4963,7 +5081,7 @@ impl Cast {
                 creature: *creature,
                 shown: None,
                 fading: None,
-                acted: acting::bind(placed, acted, nodes),
+                acted: self.acted_cache.bind(placed, acted, nodes),
                 shows: acting::Shows::default(),
                 flinch: acting::Flinch::default(),
                 attack: acting::Attack::default(),
@@ -5434,6 +5552,7 @@ impl Cast {
         ms: f64,
         (eye, sees, zoom): (Vec3, Option<&Frustum>, Option<f32>),
         me: Option<SimId>,
+        origin: Option<&crate::scene::RenderOrigin>,
     ) -> Vec<SimId> {
         self.camera = sees.map(|_| eye);
         let mut near: Vec<(f32, SimId, Vec3, f32)> = self
@@ -5453,7 +5572,7 @@ impl Cast {
         // the view.
         let seen = |at: Vec3, radius: f32| {
             sees.is_none_or(|sees| {
-                let middle = game_to_bevy() * (at + Vec3::Z);
+                let middle = crate::scene::to_bevy_world(at + Vec3::Z, origin);
                 let sphere = Sphere {
                     center: middle.into(),
                     radius,
@@ -6554,36 +6673,20 @@ fn odyssey_clips(
     }
     let catalog =
         OdysseyClipCatalog::from_names(acted.iter().map(|(_, clip)| clip.clip().name.as_str()));
+    let paired = paired_clip(runtime, (newest, entity), acted, &state, &catalog);
+    // `place` lays the fall over this clip.
+    let state = state.under_its_fall(&catalog);
     let role = match state.gait_role() {
         GaitRole::Stand => crate::gait::PAUSE,
         GaitRole::Walk => crate::gait::WALK,
         GaitRole::Run => crate::gait::RUN,
     };
-    let chosen = crate::odyssey_anim::select_base_clip(&state, &catalog)
-        .filter(|chosen| state.alive && chosen.looping);
-    // A knockdown's clip shows the fall and then holds its last frame, with
-    // the character lying down. It is laid over the body as a held clip, not
-    // drawn as a loop.
-    let knocked = state.status == crate::odyssey_anim::OdysseyStatusLoop::Knockdown;
-    let (base, held) = match chosen {
-        Some(chosen) if knocked => (None, Some(chosen.clip)),
-        chosen => (
-            chosen.map(|chosen| BaseClip {
-                name: chosen.clip,
-                role,
-            }),
-            None,
-        ),
-    };
-    let paired = paired_clip(runtime, (newest, entity), acted, &state, &catalog).or_else(|| {
-        held.map(|name| PairedClip {
-            name,
-            seconds: newest.time_ms as f32 / 1000.0,
-            ends: None,
-            is_force_cast: false,
-            force_leaping: false,
-        })
-    });
+    let base = crate::odyssey_anim::select_base_clip(&state, &catalog)
+        .filter(|chosen| state.alive && chosen.looping)
+        .map(|chosen| BaseClip {
+            name: chosen.clip,
+            role,
+        });
     OdysseyClips { paired, base }
 }
 
@@ -9797,6 +9900,10 @@ fn place<T: Transforms>(
     if let Some(playing) = &mut body.playing {
         playing.clear();
     }
+    // A knocked-down character's fall is laid over all its other clips.
+    let fall = (at.fighter.as_ref())
+        .filter(|_| odyssey_native && at.alive)
+        .and_then(|fighter| Fall::of(&fighter.saber, ms));
     match &mut body.look {
         Look::Retargeted {
             rig,
@@ -9954,13 +10061,17 @@ fn place<T: Transforms>(
                         one_shot_weight(clip.length(), transition, paired.seconds, paired.ends);
                     Some((clip, paired.seconds, weight))
                 });
+            let fall = (fall.and_then(|fall| fall.layers(acted))).unwrap_or(Vec::new());
+            let on_feet = on_feet && fall.is_empty();
             body.drawn.extend(
-                (paired.iter()).map(|(clip, _, weight)| (clip.name().to_string(), *weight)),
+                (paired.iter().chain(&fall))
+                    .map(|(clip, _, weight)| (clip.name().to_string(), *weight)),
             );
             shown.extend(paired);
             if !suppress_shows {
                 shown.extend(shows_shown);
             }
+            shown.extend(fall);
             let punched = unarmed.shown(acted, ms);
             // A JA model faces its legs' yaw (in the pose); a KOTOR body,
             // which faces +Y, turns a quarter back to match. Under a KOTOR
@@ -10658,12 +10769,13 @@ fn place<T: Transforms>(
         Look::Clips(clips) => {
             let wield = figure.breath.wield;
             let acting = acting::or_talk(acting, talk, (&clips.acted, wield), ms);
-            let on_feet = stands_on_feet(at, acting, ms);
+            let falls = fall.is_some_and(|fall| fall.layers(&clips.acted).is_some());
+            let on_feet = stands_on_feet(at, acting, ms) && !falls;
             clips
                 .shows
                 .follow(acting, (still, moving, at.alive, world_held), ms);
             clips.flinch.follow(at.fighter.as_ref(), false, true);
-            clips.attack.follow(at.fighter.as_ref());
+            clips.attack.follow(at.fighter.as_ref(), odyssey_native);
             clips.throw.follow(at.fighter.as_ref(), figure.launcher);
             // Its scripted clips show and sound as a retargeted body's do,
             // whether or not a conversation holds the world.
@@ -10696,6 +10808,7 @@ fn place<T: Transforms>(
                     figure,
                     at,
                     (ms, world_held, armed),
+                    fall,
                     transforms,
                     playing,
                     face,
@@ -10760,7 +10873,8 @@ impl Clips {
     /// Poses the body in the clip it plays at `ms` (`at`, `pose_own`), a
     /// script's animation laid over it as it shows (`acting::Shows`), as a
     /// humanoid's is: a droid's weld, a beast's sleep, and a weaponless
-    /// hit's flinch. The clips it was posed in and how far into each
+    /// hit's flinch. A knocked-down creature's `fall` is laid over all of
+    /// them. The clips it was posed in and how far into each
     /// (seconds) go to `playing`, where its effects want them. Its hung
     /// head's `face` follows them.
     #[allow(clippy::too_many_arguments)]
@@ -10769,6 +10883,7 @@ impl Clips {
         figure: &Figure,
         at: &Blended,
         (ms, held, armed): (f64, bool, bool),
+        fall: Option<Fall>,
         transforms: &mut impl Transforms,
         mut playing: Option<&mut Vec<(Arc<AnimationIr>, f32)>>,
         face: Option<&crate::face::Face>,
@@ -10828,6 +10943,11 @@ impl Clips {
             .chain(attack)
             .chain(flinch)
             .chain(throw)
+            .chain(
+                fall.and_then(|fall| fall.layers(&self.acted))
+                    .into_iter()
+                    .flatten(),
+            )
         {
             clip.pose_over(seconds, weight, transforms);
             if let Some(face) = face {
@@ -11063,15 +11183,15 @@ impl Clips {
     }
 }
 
-/// The primary cell's models by index: each one's root and node entities.
-pub fn model_index(
-    models: &Query<(Entity, &SceneModel), Without<crate::scene::DormantCell>>,
-    primary_cell: crate::scene::RenderCell,
+/// The models of `cell` by index: each one's root and node entities.
+pub fn model_index<F: bevy::ecs::query::QueryFilter>(
+    models: &Query<(Entity, &SceneModel), F>,
+    cell: crate::scene::RenderCell,
     count: usize,
 ) -> Vec<Option<(Entity, Vec<Entity>)>> {
     let mut index = vec![None; count];
     for (entity, model) in models {
-        if model.cell == primary_cell
+        if model.cell == cell
             && let Some(slot) = index.get_mut(model.index)
         {
             *slot = Some((entity, model.nodes.clone()));

@@ -57,6 +57,10 @@ const PROBES: &[Probe] = &[
     ("cutscene_shot_rounds", cutscene_shot_rounds),
     ("cutscene_shot_at_object", cutscene_shot_at_object),
     ("script_push_throws", script_push_throws),
+    (
+        "script_push_slides_in_classic",
+        script_push_slides_in_classic,
+    ),
     ("script_push_ends_linked", script_push_ends_linked),
     ("creature_lob_lands_on_target", creature_lob_lands_on_target),
     ("assured_shot_rounds", assured_shot_rounds),
@@ -1589,7 +1593,7 @@ impl Ground {
         let mut state = self.world.script_state().clone();
         state
             .pending
-            .push(crate::script::Pending::new(script, ObjectId(caller.0)));
+            .push_back(crate::script::Pending::new(script, ObjectId(caller.0)));
         self.world.set_script_state(state);
         self.step();
     }
@@ -2535,8 +2539,23 @@ fn creature_lob_lands_on_target() -> Found {
 /// Spire's blast throwing a soldier) knocks its target down and throws it
 /// away from the centre.
 fn script_push_throws() -> Found {
-    let pushed = pushed_dummy("probe_push_dummy")?;
+    let pushed = pushed_dummy("probe_push_dummy", Stage::default())?;
     check(pushed.thrown(), pushed.to_string())
+}
+
+/// The same push under Classic movement slides its target straight back along
+/// the floor to the wall behind it, which is closer than a whole push.
+fn script_push_slides_in_classic() -> Found {
+    let classic = Stage {
+        ground_nav: true,
+        ..Stage::default()
+    };
+    let pushed = pushed_dummy("probe_push_dummy", classic)?;
+    let went = pushed.after - pushed.before;
+    check(
+        pushed.thrown() && (3.2..3.8).contains(&went) && pushed.highest_m < 0.02,
+        format!("{pushed}, {:.2} m off the floor at most", pushed.highest_m),
+    )
 }
 
 /// A script's push applied permanently, linked to a stasis field's look
@@ -2546,7 +2565,7 @@ fn script_push_throws() -> Found {
 /// pushed it brings ends, and that state lasts as long as the push was
 /// applied for (none, applied permanently).
 fn script_push_ends_linked() -> Found {
-    let pushed = pushed_dummy("probe_hold_push_dummy")?;
+    let pushed = pushed_dummy("probe_hold_push_dummy", Stage::default())?;
     check(pushed.thrown() && !pushed.held, pushed.to_string())
 }
 
@@ -2558,6 +2577,8 @@ struct Pushed {
     before: f32,
     after: f32,
     held: bool,
+    /// How far it rose over where it stood.
+    highest_m: f32,
 }
 
 impl Pushed {
@@ -2574,6 +2595,7 @@ impl std::fmt::Display for Pushed {
             before,
             after,
             held,
+            ..
         } = self;
         write!(
             f,
@@ -2583,20 +2605,24 @@ impl std::fmt::Display for Pushed {
     }
 }
 
-/// The dummy pushed away from the talker by `script`, in a cutscene.
-fn pushed_dummy(script: &str) -> Result<Pushed, String> {
-    let mut ground = Ground::new(1)?;
+/// The dummy pushed away from the talker by `script`, in a cutscene on a
+/// ground staged as `stage` has it.
+fn pushed_dummy(script: &str, stage: Stage) -> Result<Pushed, String> {
+    let mut ground = Ground::staged(1, stage)?;
     let host = ground.body(0)?;
     ground.put(host, [-6.0, -3.0]);
     let talker = ground.place(TALKER, [-5.0, 2.0])?;
     let dummy = ground.place(DUMMY, [-4.0, 2.0])?;
     ground.cutscene()?;
-    let before = between(ground.at(talker), ground.at(dummy));
+    let stood = ground.at(dummy);
+    let before = between(ground.at(talker), stood);
     ground.run_script(script, TALKER)?;
     let mut down = false;
     let mut held = false;
+    let mut highest_m = 0.0f32;
     for _ in 0..steps(500) {
         ground.step();
+        highest_m = highest_m.max((ground.at(dummy)[2] - stood[2]) * UNIT);
         let now = ground.last.time_ms;
         let mut fighters = ground.world.world.query::<(&Id, &Fighting)>();
         let Some((_, fighting)) = fighters
@@ -2614,6 +2640,7 @@ fn pushed_dummy(script: &str) -> Result<Pushed, String> {
         before,
         after,
         held,
+        highest_m,
     })
 }
 
@@ -3180,7 +3207,7 @@ fn generic_ai_run(
         .remove(&(foe.0, crate::script::last::COMBAT_FEAT));
     let mut pending = crate::script::Pending::new(GENERIC_AI, ObjectId(foe.0));
     pending.ai = true;
-    state.pending.push(pending);
+    state.pending.push_back(pending);
     ground.world.set_script_state(state);
     ground.step();
     let state = ground.world.script_state();
@@ -5680,6 +5707,7 @@ fn orphaned_fade_lifts_on_end() -> Found {
                 },
                 ai: true,
                 code: None,
+                origin_cell: crate::CellId::ROOT,
             },
             started_ms: None,
         });
@@ -5733,6 +5761,7 @@ fn delayed_story_work_holds_fade_on_end() -> Found {
             ai: false,
             code: None,
             bench: false,
+            origin_cell: crate::CellId::ROOT,
         });
     ground.cutscene()?;
     ground.idle(3000);
@@ -5798,6 +5827,7 @@ fn dropped_delayed_lifts_orphaned_fade() -> Found {
                 ai: false,
                 code: None,
                 bench: false,
+                origin_cell: crate::CellId::ROOT,
             });
         ground.idle(u64::from(LIFT_MS) + 200);
         let fade = ground.last.fade.ok_or("no fade")?;

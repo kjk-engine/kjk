@@ -105,4 +105,16 @@ impl Missile {
         }
         velocity
     }
+
+    /// From `now_ms` on it flies `more` faster, in units per second. One that
+    /// lies still stays where it is.
+    pub fn speed_up(&mut self, more: [f32; 3], now_ms: u64) {
+        if self.lob.is_some_and(|lob| lob.resting) {
+            return;
+        }
+        let (at, velocity) = (self.at(now_ms), self.velocity_at(now_ms));
+        self.base = at;
+        self.velocity = std::array::from_fn(|axis| velocity[axis] + more[axis]);
+        self.from_ms = now_ms;
+    }
 }

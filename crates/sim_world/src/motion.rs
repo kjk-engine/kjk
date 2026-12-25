@@ -68,6 +68,11 @@ pub mod motion_flags {
     /// going (JA's ground friction holds back any slower wish, KOTOR's
     /// movers have none).
     pub const PACED: u16 = 1024;
+    /// Ours: a script's push slides the body back at `velocity` under
+    /// Classic movement, for as long as `hold_ms` says. A push that has just
+    /// begun has no time left yet, because the movement stage first finds
+    /// out how far the way is clear (`world::slide`).
+    pub const PUSHED: u16 = 2048;
 }
 
 /// What a step did, for sounds and effects.
@@ -189,6 +194,13 @@ impl MotionState {
             next_use_ms: 0,
             jam: Jam::default(),
         }
+    }
+
+    /// Notes the height a jump leaves from. It never becomes exactly 0.0,
+    /// which stands for no jump.
+    #[inline]
+    pub fn take_off_at(&mut self, z: f32) {
+        self.takeoff_z = if z == 0.0 { z - 0.1 } else { z };
     }
 
     /// A body lying dead at `origin`, facing `yaw` degrees. Its legs and
@@ -348,10 +360,7 @@ impl MotionStepCtx<'_> {
     /// Records the jump takeoff height without ever storing exact zero.
     #[inline]
     pub fn set_jump_start(&mut self, z: f32) {
-        self.ps.takeoff_z = z;
-        if self.ps.takeoff_z == 0.0 {
-            self.ps.takeoff_z = z - 0.1;
-        }
+        self.ps.take_off_at(z);
     }
 
     /// Sets the torso animation from the legs once the torso timer expires.

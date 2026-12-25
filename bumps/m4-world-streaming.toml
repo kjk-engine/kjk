@@ -1,0 +1,11 @@
+# Milestone 4: World Streaming multi-cell sim runtime, Seam 5 save/replay,
+# Seam 6 event envelope, typed LocalOwnerKey, and cell-qualified targets/closures.
+
+[formats]
+snapshot = "Seam 6 `DeferredModEvent` carries `tick`, `cell`, and `actors`. A conversation says whether it began in a cell that never stops."
+save = "script `locals` use collision-free `LocalOwnerKey`; `Delayed`/`Pending`/`Action::Code` carry `origin_cell`; `places`/`locations` carry `CellId`; optional `UniverseHead` & per-cell incremental stash. A cell's frame keeps its origin in millimetres, what moves the origin, how time passes, how often the origin was moved and how far. A universe keeps which ids each cell has, which ids are left, how far the box of each portal was moved, until when a character that went through a portal may not go back, whom `StartNewModule` moves, which modules players wait for, and once for all cells which modules the party left. A universe and each of its stored cells name the versions of the save, snapshot and pack formats that they are in. A cell keeps the facts and the numbers of the characters who came from another cell, and which of its own characters are in another cell."
+replay = "multi-cell `Action::InCell`/`ActivateCell`/`DemoteCell`/`DiscardCell`/`RebaseFrame` and optional universe stream, which marks the ticks in which a cell leased ids."
+
+[migrations]
+snapshot = "old snapshots read `DeferredModEvent` with `tick = 0`, `cell = CellId(0)`, `actors = [None, None]`"
+save = "old saves decode u32 `locals` keys into `LocalOwnerKey::Entity`/`LegacyHash` (resolving live item IDs), default `origin_cell = CellId(0)` and `location`/`place` cells to `CellId(0)`, and load as single-cell"

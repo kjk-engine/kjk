@@ -368,7 +368,9 @@ struct Active {
 struct Recording {
     started: Instant,
     times: Vec<u128>,
-    frames: std::sync::mpsc::SyncSender<Image>,
+    /// Each frame with its number: the graphics card may hand back two
+    /// frames in another order than the one they were asked for in.
+    frames: std::sync::mpsc::SyncSender<(usize, Image)>,
     /// Frames written so far, and the size of the first.
     written: Arc<AtomicUsize>,
     size: Arc<std::sync::Mutex<Option<UVec2>>>,
@@ -463,7 +465,7 @@ impl Recording {
     /// A recording whose frames go to `path` as raw RGB, one after another,
     /// on a thread of its own (encoding a frame takes longer than one).
     fn new(path: PathBuf) -> Recording {
-        let (frames, incoming) = std::sync::mpsc::sync_channel::<Image>(QUEUED_FRAMES);
+        let (frames, incoming) = std::sync::mpsc::sync_channel::<(usize, Image)>(QUEUED_FRAMES);
         let written = Arc::new(AtomicUsize::new(0));
         let size = Arc::new(std::sync::Mutex::new(None));
         let failed = Arc::new(std::sync::Mutex::new(None));
@@ -484,7 +486,7 @@ impl Recording {
                     None
                 }
             };
-            for (at, image) in incoming.into_iter().enumerate() {
+            for (at, image) in in_order(incoming) {
                 if let Some(out) = file.as_mut() {
                     match image.try_into_dynamic() {
                         Ok(image) => {
@@ -522,10 +524,35 @@ impl Recording {
         }
     }
 
+    /// Asks for the next frame, which the film shows at `ms`.
+    fn shoot(&mut self, commands: &mut Commands, target: &CaptureTarget, ms: u128) {
+        let (at, frames) = (self.times.len(), self.frames.clone());
+        commands
+            .spawn(screenshot(target))
+            .observe(move |captured: On<ScreenshotCaptured>| {
+                let _ = frames.send((at, captured.image.clone()));
+            });
+        self.times.push(ms);
+    }
+
     /// Why the film failed, once a frame could not be converted or written.
     fn failure(&self) -> Option<String> {
         self.failed.lock().expect("the recording's failure").clone()
     }
+}
+
+/// The numbered items of `incoming` by their number, from 0. One that comes
+/// too early waits for those before it.
+fn in_order<T>(incoming: impl IntoIterator<Item = (usize, T)>) -> impl Iterator<Item = (usize, T)> {
+    let mut incoming = incoming.into_iter();
+    let mut early = std::collections::BTreeMap::new();
+    (0..).map_while(move |next| {
+        while !early.contains_key(&next) {
+            let (at, item) = incoming.next()?;
+            early.insert(at, item);
+        }
+        early.remove(&next).map(|item| (next, item))
+    })
 }
 
 /// The screenshot of `target`'s next frame.
@@ -614,14 +641,8 @@ fn run_queue(
             .until
             .is_none_or(|until| rolling.stepped.shot < until)
     {
-        let sent = rolling.stepped.recording.frames.clone();
-        commands
-            .spawn(screenshot(target))
-            .observe(move |captured: On<ScreenshotCaptured>| {
-                let _ = sent.send(captured.image.clone());
-            });
         let ms = u128::from(rolling.stepped.shot) * 1000 / u128::from(rolling.fps);
-        rolling.stepped.recording.times.push(ms);
+        rolling.stepped.recording.shoot(&mut commands, target, ms);
         rolling.stepped.shot += 1;
         if rolling.until == Some(rolling.stepped.shot) {
             *step = bevy::time::TimeUpdateStrategy::Automatic;
@@ -938,15 +959,8 @@ fn run_queue(
                     false
                 }
                 Some(recording) if recording.started.elapsed() < *duration => {
-                    let frames = recording.frames.clone();
-                    commands.spawn(screenshot(target)).observe(
-                        move |captured: On<ScreenshotCaptured>| {
-                            let _ = frames.send(captured.image.clone());
-                        },
-                    );
-                    recording
-                        .times
-                        .push(recording.started.elapsed().as_millis());
+                    let ms = recording.started.elapsed().as_millis();
+                    recording.shoot(&mut commands, target, ms);
                     false
                 }
                 Some(recording) => {
@@ -1018,7 +1032,6 @@ fn run_queue(
                 false
             }
         }
-
         Command::Tick(None) => true,
         Command::Tick(Some(tick)) => {
             if let Some(now) = world_tick.0.filter(|now| now > tick) {

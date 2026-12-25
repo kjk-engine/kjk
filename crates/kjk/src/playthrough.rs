@@ -287,6 +287,9 @@ const REPLAN_M: f32 = 3.5;
 /// `sim::walk::REACHED` (0.6 m) of its goal, so the foe is then within a
 /// blade's reach.
 const CHASE_M: f32 = 1.0;
+/// How near (metres) the player goes back to the place where it waited for
+/// one to leave, after a fight led it away.
+const BACK_M: f32 = 1.0;
 
 /// How far (metres) a foe moves from where a walk to it was planned before
 /// it is planned again: a blade's sooner (`CHASE_M`), a gun's at
@@ -1133,10 +1136,15 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
             let mut rounds: BTreeMap<usize, u32> = BTreeMap::new();
             let mut quiet_rounds: BTreeMap<usize, u32> = BTreeMap::new();
             let mut round_from: BTreeMap<usize, (usize, Round)> = BTreeMap::new();
+            // The exits a fight took the player away from, out by another
+            // way: the player goes back in (`way_back`) and leaves once more.
+            let mut strayed: BTreeMap<usize, String> = BTreeMap::new();
+            let mut way_back: Option<(String, Goal)> = None;
             while next < goals.len() {
                 let at_goal = next;
-                let (text, goal) = &goals[next];
-                next += 1;
+                let back = way_back.take();
+                let (text, goal) = back.as_ref().unwrap_or(&goals[next]);
+                next += usize::from(back.is_none());
                 if skip > 0 {
                     skip -= 1;
                     outln!("{:>8.2}s  {:<8} {text}", last.time_ms as f64 / 1000.0, "skipped");
@@ -1330,6 +1338,11 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                 // Where the player stood when a `fight` began. The goal's
                 // radius is measured from there as well as from the player.
                 let mut fight_from: Option<[f32; 3]> = None;
+                // Whether the party has been in combat during the goal
+                // (`Snapshot::in_combat`), and where the player stood when a
+                // `gone` began.
+                let mut in_fight = false;
+                let mut waited_at: Option<[f32; 3]> = None;
                 // An exit's foes fought until none is in reach: then out
                 // (how many doors had stayed shut by then).
                 let mut fought_out: Option<usize> = None;
@@ -1602,6 +1615,7 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                         break;
                     }
                     let now = last.time_ms;
+                    in_fight |= last.in_combat;
                     // A conversation with the player, or with the companion
                     // it moves (or Seat 1's companion in co-op), or the
                     // party conversation holding every seat.
@@ -2294,7 +2308,26 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                                 && (settle.settled()
                                     || talking.is_none() && now >= started_ms + SCENE_WAIT_MS);
                         }
-                        Goal::Gone(tag, nth) => met = find(&here, tag, *nth).is_none(),
+                        // One who follows the player may leave by a trigger
+                        // the goal before walked to. A fight can lead the
+                        // player off it, so back there afterwards (a Czerka
+                        // man in Telos' military base, who then stood beside
+                        // the player for good).
+                        Goal::Gone(tag, nth) => {
+                            met = find(&here, tag, *nth).is_none();
+                            let from = *waited_at.get_or_insert(me.position);
+                            if !met
+                                && in_fight
+                                && !last.in_combat
+                                && talking.is_none()
+                                && flat(from, me.position) > BACK_M
+                            {
+                                let w = walk_for(&mut walker, from, || here.approach(&player, from));
+                                if here.leads(player.origin, w.goal) {
+                                    command = here.step(w, &player, now);
+                                }
+                            }
+                        }
                         Goal::Gather => met = gathered(&world, &last, me.position),
                         Goal::Module(name) => met = module_of(&last).eq_ignore_ascii_case(name),
                         // Pressed once, on the bench a script showed: made
@@ -3965,7 +3998,10 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                     // steps let T3-M4 up as a corridor too narrow for its box
                     // turned its walk across the bed, and the Exile lying
                     // there held it): down off it on the goal's side, at
-                    // once (no way leads from there to the goal). Off the
+                    // once (no way leads from there to the goal), onto floor
+                    // from which a way leads to the goal when there is some.
+                    // Between the dung heaps in Dantooine's Enclave sublevel
+                    // there is floor that they shut in on every side. Off the
                     // mesh, only with no walk, or one stalled again and
                     // again (a walk under way goes its way). Where the
                     // nearest floor cannot be walked to and dropped onto,
@@ -3973,10 +4009,15 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                     let stranded = || walker.as_ref().is_none_or(|w| w.stalls > 2);
                     let lifted = || {
                         walker.as_ref().and_then(|w| {
-                            let spot = sim::walk::down_to(&level, player.origin, w.goal)?;
+                            sim::walk::down_to(&level, player.origin, w.goal)?;
+                            let leading = sim::walk::leading_to(&level, w.goal, &|i| here.to_try(i));
+                            let leads = |at: [f32; 3]| sim::walk::on_faces(&level, at, &leading);
+                            let spot = sim::walk::down_to_leading(&level, player.origin, w.goal, &leading)?;
+                            let some_leads = leads(spot);
                             let on_goal_island = |rest: [f32; 3]| {
                                 sim::walk::on_mesh(&level, rest)
                                     && sim::walk::down_to(&level, rest, w.goal).is_none()
+                                    && (!some_leads || leads(rest))
                             };
                             let found = if drops_matching(&level, player.origin, spot, on_goal_island) {
                                 spot
@@ -4443,6 +4484,27 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                     coop_fight_before_use = false;
                     last_use_for_talk = None;
                 }
+                // A fight can end on another way out, which then takes the
+                // party (one weak beast at the mouth of Korriban's Shyrack
+                // cave). A player goes back in; twice from one goal is no
+                // accident, and neither is a way out taken without a fight.
+                if !options.coop
+                    && in_fight
+                    && let Some(by) = astray.filter(|_| !strayed.contains_key(&at_goal))
+                    && let Some(me) = last.body(Seat(0))
+                    && let Some(tag) =
+                        Here::new(world.level(), &last, &BTreeSet::new()).way_to(&module, me.position)
+                {
+                    outln!(
+                        "{:>8.2}s  {:<8} {text} (taken out by {by}; back by {tag})",
+                        last.time_ms as f64 / 1000.0,
+                        "strayed"
+                    );
+                    strayed.insert(at_goal, format!("{text}: taken out by {by}"));
+                    way_back = Some((format!("exit {tag}"), Goal::Exit(Target::Tag(tag, None))));
+                    next = at_goal;
+                    continue;
+                }
                 let outcome = Outcome {
                     goal: text.clone(),
                     module,
@@ -4553,6 +4615,9 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                 "fights": fights.facts(),
                 "droids": watch.finish(&world),
             });
+            if !strayed.is_empty() {
+                facts["strayed"] = strayed.into_values().collect();
+            }
             if let Some(hybrid) = hybrid_facts {
                 facts["hybrid"] = hybrid;
             }

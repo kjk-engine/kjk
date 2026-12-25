@@ -33,7 +33,7 @@ use crate::heat_haze::HeatHazeMaterial;
 use crate::lifecycle::Installer;
 use crate::lifecycle_view::SceneCamera;
 use crate::model_spawn::{Batch, SpawnModels};
-use crate::scene::{PrimaryScene, SceneRoot, game_to_bevy};
+use crate::scene::{PrimaryScene, RenderOrigin, SceneRoot, game_to_bevy, to_game_world};
 use crate::script_fx::{Loaded, Read, ask_for, read};
 use crate::sim_host::{PresentedSnapshot, SceneSwap, view_ms};
 
@@ -272,6 +272,7 @@ fn draw<H: crate::model_spawn::RenderHub>(
         Query<&GlobalTransform, SceneCamera>,
         Option<Res<crate::first_person::Eyes>>,
         Option<Res<crate::play_view::ShotTaken>>,
+        Option<Res<RenderOrigin>>,
     ),
     visibility: Query<&mut Visibility>,
     added_facts_dump_due: (
@@ -310,10 +311,11 @@ fn draw_with(
     models: &mut dyn crate::model_spawn::SpawnModels,
     mut hazes: ResMut<Assets<HeatHazeMaterial>>,
     mut posing: ParamSet<(TransformHelper, Query<&mut Transform>)>,
-    (cameras, looked, shot): (
+    (cameras, looked, shot, origin): (
         Query<&GlobalTransform, SceneCamera>,
         Option<Res<crate::first_person::Eyes>>,
         Option<Res<crate::play_view::ShotTaken>>,
+        Option<Res<RenderOrigin>>,
     ),
     mut visibility: Query<&mut Visibility>,
     (mut added, mut facts, dump_due): (
@@ -327,7 +329,7 @@ fn draw_with(
     if swap.generation != view.generation {
         view.generation = swap.generation;
         view.table = None;
-        view.models.clear();
+        crate::stream_loader::drop_off_thread(std::mem::take(&mut view.models));
         // Their entities went with the old scene.
         view.live.clear();
         view.held.clear();
@@ -432,6 +434,7 @@ fn draw_with(
         }
     }
     let now = view_ms(&presented.0) as f32;
+    let origin_ref = origin.as_deref();
     // Where each holder's right hand is drawn and how it turns (game
     // metres), for the grenades readied.
     let holding: BTreeMap<SimId, (Vec3, Quat)> = {
@@ -445,7 +448,10 @@ fn draw_with(
                 let to_game = game_to_bevy().inverse();
                 Some((
                     *owner,
-                    (to_game * global.translation(), to_game * global.rotation()),
+                    (
+                        to_game_world(global.translation(), origin_ref),
+                        to_game * global.rotation(),
+                    ),
                 ))
             })
             .collect()
@@ -460,7 +466,7 @@ fn draw_with(
                 let spots = hitboxes.as_ref()?.0.get(&live.owner)?;
                 let hand = spots[Location::HandRight as usize]?;
                 let global = helper.compute_global_transform(hand).ok()?;
-                Some((live.owner, game_to_bevy().inverse() * global.translation()))
+                Some((live.owner, to_game_world(global.translation(), origin_ref)))
             })
             .collect()
     };
@@ -475,14 +481,17 @@ fn draw_with(
     let gripped: Option<(Vec3, Quat)> = seen.and_then(|seen| {
         let global = posing.p0().compute_global_transform(seen.hook?).ok()?;
         let to_game = game_to_bevy().inverse();
-        Some((to_game * global.translation(), to_game * global.rotation()))
+        Some((
+            to_game_world(global.translation(), origin_ref),
+            to_game * global.rotation(),
+        ))
     });
     let earlier = lobs(previous);
     // Where the camera is (game units).
     let eye = cameras
         .iter()
         .next()
-        .map(|camera| game_to_bevy().inverse() * camera.translation() / UNIT);
+        .map(|camera| to_game_world(camera.translation(), origin_ref) / UNIT);
     let mut transforms = posing.p1();
     // A readied grenade is unlit in the hand. It glows yellow from the
     // moment it is primed (`grenades::primed`), as it glows in flight. The

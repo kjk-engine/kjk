@@ -475,7 +475,7 @@ fn run(case: &Case) -> Result<Seen, String> {
         .ok_or("no medpac")?;
     state
         .pending
-        .push(Pending::new(case.script, ObjectId(caller.0)));
+        .push_back(Pending::new(case.script, ObjectId(caller.0)));
     if case.attacks_only {
         let style = crate::script::party::NPC_AISTYLE_MELEE_ATTACK;
         state.party.ai_styles.insert(caller.0, style);

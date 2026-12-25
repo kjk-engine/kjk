@@ -1020,7 +1020,9 @@ fn split(data: &Bleed) -> Result<Split, String> {
         }
         fighter.pack.poison = None;
     }
-    sim::components::retain_section_entities(&mut clean.mod_components, |id| id != target_id);
+    sim::components::retain_section_entities(clean.mod_components.as_mut_vec(), |id| {
+        id != target_id
+    });
     if bleeding(&clean, target_id) {
         return Err("the bleed could not be taken off the target".into());
     }

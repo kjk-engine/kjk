@@ -421,9 +421,15 @@ impl Drop for PlanTicket {
     }
 }
 
+/// Work that a background worker does for one caller
+/// (`StreamLoader::run_ahead`). The flag is up when nobody needs it any more.
+pub type AheadWork = Box<dyn FnOnce(&AtomicBool) + Send>;
+
 struct BgJob {
     id: u64,
     target: PlanTarget,
+    /// What the worker does instead of warming the caches.
+    work: Option<AheadWork>,
     priority: StreamPriority,
     cancel: Arc<AtomicBool>,
     done: Arc<AtomicBool>,
@@ -454,7 +460,7 @@ pub struct LoaderStats {
 pub struct StreamLoader {
     bg_workers: usize,
     queue: Arc<(Mutex<BgQueue>, Condvar)>,
-    warm_scene: Arc<Mutex<Option<WarmScene>>>,
+    warm_scene: Arc<Mutex<VecDeque<WarmScene>>>,
     /// Monotonic counter bumped on every `spawn_foreground` so an in-flight
     /// background scene build can never race-publish a stale `WarmScene` after
     /// a P0 transition has already begun (H2).
@@ -508,7 +514,9 @@ impl StreamLoader {
             }),
             Condvar::new(),
         ));
-        let warm_scene: Arc<Mutex<Option<WarmScene>>> = Arc::new(Mutex::new(None));
+        let warm_scene: Arc<Mutex<VecDeque<WarmScene>>> = Arc::new(Mutex::new(
+            VecDeque::with_capacity(crate::preload::MAX_STANDBY_CELLS),
+        ));
         let fg_epoch = Arc::new(AtomicU64::new(0));
         let bg_completed = Arc::new(AtomicU64::new(0));
         let bg_cancelled = Arc::new(AtomicU64::new(0));
@@ -580,6 +588,29 @@ impl StreamLoader {
     /// priority request arrives) and respects priority ordering (`P1` before
     /// `P2` before `P3`).
     pub fn plan_ahead(&self, target: PlanTarget, priority: StreamPriority) -> PlanTicket {
+        self.enqueue(target, priority, None)
+    }
+
+    /// Lets a background worker do `work` for `target`, in the order of the
+    /// priorities. The ticket says `Ready` when the work ended, `Cancelled`
+    /// when a foreground load, a reset or the caller cancelled it, and `Failed`
+    /// when it panicked. Work for one caller never replaces another job for the
+    /// same module.
+    pub fn run_ahead(
+        &self,
+        target: PlanTarget,
+        priority: StreamPriority,
+        work: AheadWork,
+    ) -> PlanTicket {
+        self.enqueue(target, priority, Some(work))
+    }
+
+    fn enqueue(
+        &self,
+        target: PlanTarget,
+        priority: StreamPriority,
+        work: Option<AheadWork>,
+    ) -> PlanTicket {
         let cancel = Arc::new(AtomicBool::new(false));
         let done = Arc::new(AtomicBool::new(false));
         let (tx, rx) = mpsc::channel();
@@ -618,8 +649,9 @@ impl StreamLoader {
                 });
             } else {
                 // Cancel any lower-priority queued duplicate for the same key.
+                let warms = work.is_none();
                 q.jobs.retain(|existing| {
-                    if existing.target.key == key {
+                    if warms && existing.work.is_none() && existing.target.key == key {
                         existing.cancel.store(true, Ordering::Release);
                         existing.done.store(true, Ordering::Release);
                         let _ = existing.tx.send(WarmOutcome::Cancelled {
@@ -635,6 +667,7 @@ impl StreamLoader {
                 let job = BgJob {
                     id,
                     target,
+                    work,
                     priority,
                     cancel: Arc::clone(&cancel),
                     done: Arc::clone(&done),
@@ -692,20 +725,25 @@ impl StreamLoader {
         // check-then-publish leak impossible.
         let warm_slot = Arc::clone(&self.warm_scene);
         let warm = {
-            let mut slot = warm_slot
+            let mut slots = warm_slot
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             self.fg_epoch.fetch_add(1, Ordering::AcqRel);
-            match slot.take() {
-                Some(entry) if entry.key == key && entry.created.elapsed() <= WARM_SCENE_TTL => {
-                    Some(entry)
+            // M1 (Opus review): drain EVERY non-matching warm scene immediately
+            // during a foreground module load so Standard/High never holds unused
+            // decoded scenes in RAM through the peak-memory loading window.
+            let mut matched = None;
+            while let Some(entry) = slots.pop_front() {
+                if entry.created.elapsed() <= WARM_SCENE_TTL
+                    && entry.key == key
+                    && matched.is_none()
+                {
+                    matched = Some(entry);
+                } else {
+                    drop_off_thread(entry);
                 }
-                Some(other) => {
-                    drop_off_thread(other);
-                    None
-                }
-                None => None,
             }
+            matched
         };
         // N4: Cancel all queued jobs and all active background jobs EXCEPT an
         // already-running sim-only (`!want_scene`) area build for this exact
@@ -764,68 +802,72 @@ impl StreamLoader {
     /// Drops any staged warm scene off-thread immediately (M3: called on low
     /// memory, combat suppression, or controller reset).
     pub fn clear_warm_scene(&self) {
-        if let Some(old) = self
+        let drained: Vec<WarmScene> = self
             .warm_scene
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take()
-        {
+            .drain(..)
+            .collect();
+        for old in drained {
             drop_off_thread(old);
         }
     }
 
-    /// Returns metadata `(warm_id, key, created)` of the currently parked
+    /// Returns the number of currently parked non-expired standby warm scenes
+    /// (bounded by `MAX_STANDBY_CELLS = 2` — `B4` / `H13`).
+    pub fn warm_scene_count(&self) -> usize {
+        self.expire_stale_warm_scene();
+        self.warm_scene
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .len()
+    }
+
+    /// Returns all currently parked non-expired warm scene keys (`B4`).
+    pub fn warm_scene_keys(&self) -> Vec<CellKey> {
+        self.expire_stale_warm_scene();
+        self.warm_scene
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .map(|e| e.key.clone())
+            .collect()
+    }
+
+    /// Returns metadata `(warm_id, key, created)` of the most recently parked
     /// non-expired `WarmScene` without taking or mutating it (`H8`).
     /// Drops expired warm scenes off-thread automatically.
     pub fn warm_scene_info(&self) -> Option<(u64, CellKey, Instant)> {
-        let mut slot = self
+        self.expire_stale_warm_scene();
+        let slots = self
             .warm_scene
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        match slot.as_ref() {
-            Some(entry) if entry.created.elapsed() <= WARM_SCENE_TTL => {
-                Some((entry.id, entry.key.clone(), entry.created))
-            }
-            Some(_) => {
-                if let Some(expired) = slot.take() {
-                    drop_off_thread(expired);
-                }
-                None
-            }
-            None => None,
-        }
+        slots
+            .back()
+            .map(|entry| (entry.id, entry.key.clone(), entry.created))
     }
 
-    /// Read-only borrow of the parked `WarmScene` if its `id` matches
-    /// `expected_id` and it has not expired (`H8`, `B1`). Never removes the
+    /// Read-only borrow of the parked `WarmScene` whose `id` matches
+    /// `expected_id` and has not expired (`H8`, `B1`). Never removes the
     /// scene (preserving M1's P0 warm hit) and never mutates its pixels.
     pub fn with_warm_scene_ref<R>(
         &self,
         expected_id: u64,
         f: impl FnOnce(&LoadedScene, &SceneInputs) -> R,
     ) -> Option<R> {
-        let mut slot = self
+        self.expire_stale_warm_scene();
+        let slots = self
             .warm_scene
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let expired = slot
-            .as_ref()
-            .is_some_and(|e| e.created.elapsed() > WARM_SCENE_TTL);
-        if expired {
-            if let Some(old) = slot.take() {
-                drop_off_thread(old);
-            }
-            return None;
-        }
-        let entry = slot.as_ref()?;
-        if entry.id != expected_id {
-            return None;
-        }
+        let entry = slots.iter().find(|e| e.id == expected_id)?;
         Some(f(&entry.scene, &entry.inputs))
     }
 
     /// Publishes a synthetic or prebuilt `LoadedScene` directly into the
-    /// `warm_scene` slot for M2 probes, returning its monotonic `warm_id`.
+    /// keyed multi-slot standby cache (`MAX_STANDBY_CELLS = 2`), returning its
+    /// monotonic `warm_id`.
     #[cfg(feature = "probes")]
     pub fn publish_warm_scene_for_probe(
         &self,
@@ -835,12 +877,28 @@ impl StreamLoader {
         created: Instant,
     ) -> u64 {
         let id = next_warm_scene_id();
-        let replaced = {
-            let mut slot = self
+        let evicted = {
+            let mut slots = self
                 .warm_scene
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            slot.replace(WarmScene {
+            let mut evicted = Vec::new();
+            let mut i = 0;
+            while i < slots.len() {
+                if slots[i].key == key {
+                    if let Some(old) = slots.remove(i) {
+                        evicted.push(old);
+                    }
+                } else {
+                    i += 1;
+                }
+            }
+            while slots.len() >= crate::preload::MAX_STANDBY_CELLS {
+                if let Some(old) = slots.pop_front() {
+                    evicted.push(old);
+                }
+            }
+            slots.push_back(WarmScene {
                 id,
                 key,
                 inputs,
@@ -848,9 +906,10 @@ impl StreamLoader {
                 scene_ms: 0.0,
                 created,
                 scratch: Arc::new(Mutex::new(crate::viewer::SpeculativeScratch::default())),
-            })
+            });
+            evicted
         };
-        if let Some(old) = replaced {
+        for old in evicted {
             drop_off_thread(old);
         }
         id
@@ -859,31 +918,23 @@ impl StreamLoader {
     /// Returns whether a valid (non-expired) warm scene is currently staged for
     /// `key`.
     pub fn has_warm_scene(&self, key: &CellKey) -> bool {
-        let mut slot = self
+        self.expire_stale_warm_scene();
+        let slots = self
             .warm_scene
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        match slot.as_ref() {
-            Some(entry) if entry.key == *key && entry.created.elapsed() <= WARM_SCENE_TTL => true,
-            Some(entry) if entry.created.elapsed() > WARM_SCENE_TTL => {
-                if let Some(expired) = slot.take() {
-                    drop_off_thread(expired);
-                }
-                false
-            }
-            _ => false,
-        }
+        slots.iter().any(|entry| entry.key == *key)
     }
 
-    /// Returns the texture bytes retained in the parked `WarmScene`'s
+    /// Returns the texture bytes retained in the most recently parked `WarmScene`'s
     /// `SpeculativeScratch` (invariant: `Some(0)` after N6).
     #[cfg(feature = "probes")]
     pub fn warm_scene_scratch_texture_bytes(&self) -> Option<usize> {
-        let slot = self
+        let slots = self
             .warm_scene
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        slot.as_ref().map(|entry| {
+        slots.back().map(|entry| {
             entry
                 .scratch
                 .lock()
@@ -892,18 +943,28 @@ impl StreamLoader {
         })
     }
 
-    /// Drops any expired warm scene off the main thread.
+    /// Drops any expired warm scenes off the main thread.
     pub fn expire_stale_warm_scene(&self) {
-        let mut slot = self
-            .warm_scene
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if slot
-            .as_ref()
-            .is_some_and(|entry| entry.created.elapsed() > WARM_SCENE_TTL)
-            && let Some(expired) = slot.take()
-        {
-            drop_off_thread(expired);
+        let expired: Vec<WarmScene> = {
+            let mut slots = self
+                .warm_scene
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut out = Vec::new();
+            let mut i = 0;
+            while i < slots.len() {
+                if slots[i].created.elapsed() > WARM_SCENE_TTL {
+                    if let Some(old) = slots.remove(i) {
+                        out.push(old);
+                    }
+                } else {
+                    i += 1;
+                }
+            }
+            out
+        };
+        for old in expired {
+            drop_off_thread(old);
         }
     }
 
@@ -936,14 +997,8 @@ impl StreamLoader {
             }
             cv.notify_all();
         }
-        if keep_key.is_none()
-            && let Some(old) = self
-                .warm_scene
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .take()
-        {
-            drop_off_thread(old);
+        if keep_key.is_none() {
+            self.clear_warm_scene();
         }
     }
 
@@ -1013,7 +1068,7 @@ impl StreamLoader {
 fn bg_worker_loop(
     queue: Arc<(Mutex<BgQueue>, Condvar)>,
     bg_sem: Arc<WorkerSemaphore>,
-    warm_scene: Arc<Mutex<Option<WarmScene>>>,
+    warm_scene: Arc<Mutex<VecDeque<WarmScene>>>,
     fg_epoch: Arc<AtomicU64>,
     bg_completed: Arc<AtomicU64>,
     bg_cancelled: Arc<AtomicU64>,
@@ -1053,16 +1108,20 @@ fn bg_worker_loop(
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
             }
         };
-        let Some(job) = job else {
+        let Some(mut job) = job else {
             return;
         };
 
+        let work = job.work.take();
         let started = Instant::now();
         let start_fg_epoch = fg_epoch.load(Ordering::Acquire);
         let budget = TaskBudget::background(Arc::clone(&job.cancel), Arc::clone(&bg_sem));
         let key = job.target.key.clone();
         let outcome = match catch_unwind(AssertUnwindSafe(|| {
             let _guard = budget.enter();
+            if let Some(work) = work {
+                return run_ahead_work(&job, work, &budget);
+            }
             run_bg_warm(
                 &job.target,
                 &job.cancel,
@@ -1105,11 +1164,36 @@ fn bg_worker_loop(
     }
 }
 
+/// Does the work of one caller (`StreamLoader::run_ahead`).
+fn run_ahead_work(job: &BgJob, work: AheadWork, budget: &TaskBudget) -> WarmOutcome {
+    let started = Instant::now();
+    if !check_fault(FaultPhase::Open, &job.cancel) {
+        work(&job.cancel);
+    }
+    let key = job.target.key.clone();
+    let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
+    let max_cancel_stretch_us = budget.max_stretch_us();
+    if job.cancel.load(Ordering::Acquire) {
+        return WarmOutcome::Cancelled {
+            key,
+            elapsed_ms,
+            max_cancel_stretch_us,
+        };
+    }
+    WarmOutcome::Ready {
+        key,
+        area_was_cached: false,
+        scene_warmed: false,
+        elapsed_ms,
+        max_cancel_stretch_us,
+    }
+}
+
 fn run_bg_warm(
     target: &PlanTarget,
     cancel: &AtomicBool,
     budget: &TaskBudget,
-    warm_scene: &Arc<Mutex<Option<WarmScene>>>,
+    warm_scene: &Arc<Mutex<VecDeque<WarmScene>>>,
     fg_epoch: &AtomicU64,
     start_fg_epoch: u64,
 ) -> WarmOutcome {
@@ -1198,15 +1282,15 @@ fn run_bg_warm(
                 // B1 + H2 + N5: Repeat cancel, taint and fg_epoch checks while
                 // holding the warm_scene mutex (the same lock spawn_foreground
                 // holds when bumping fg_epoch and taking warm_scene).
-                let replaced = {
-                    let mut slot = warm_scene
+                let evicted = {
+                    let mut slots = warm_scene
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
                     if cancel.load(Ordering::Acquire)
                         || rules::task_budget::is_tainted_or_cancelled()
                         || fg_epoch.load(Ordering::Acquire) != start_fg_epoch
                     {
-                        drop(slot);
+                        drop(slots);
                         drop_off_thread(scene);
                         drop_off_thread(scratch);
                         return WarmOutcome::Cancelled {
@@ -1215,7 +1299,23 @@ fn run_bg_warm(
                             max_cancel_stretch_us: budget.max_stretch_us(),
                         };
                     }
-                    slot.replace(WarmScene {
+                    let mut evicted = Vec::new();
+                    let mut i = 0;
+                    while i < slots.len() {
+                        if slots[i].key == key {
+                            if let Some(old) = slots.remove(i) {
+                                evicted.push(old);
+                            }
+                        } else {
+                            i += 1;
+                        }
+                    }
+                    while slots.len() >= crate::preload::MAX_STANDBY_CELLS {
+                        if let Some(old) = slots.pop_front() {
+                            evicted.push(old);
+                        }
+                    }
+                    slots.push_back(WarmScene {
                         id: next_warm_scene_id(),
                         key: key.clone(),
                         inputs,
@@ -1223,9 +1323,10 @@ fn run_bg_warm(
                         scene_ms,
                         created: Instant::now(),
                         scratch,
-                    })
+                    });
+                    evicted
                 };
-                if let Some(old) = replaced {
+                for old in evicted {
                     drop_off_thread(old);
                 }
                 scene_warmed = true;

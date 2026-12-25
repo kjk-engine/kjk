@@ -208,6 +208,10 @@ does not load ends the run with exit code 1 and why.
 - `trace.json` with `KJK_PERF=1`: Chrome trace format, with a span per Bevy
   system per frame. Open it at <https://ui.perfetto.dev>. It is large (about
   15 MB per second of running), so it is opt-in.
+- `long.tsv` with `KJK_PERF=long`: one line for each of the same spans that
+  took at least 0.1 ms. A line has the time on the clock and the processor time
+  of the span's thread. Other programs on a busy machine make the first one
+  longer and barely change the second.
 
 ## Where a launch's time goes
 

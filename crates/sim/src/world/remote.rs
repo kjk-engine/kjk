@@ -18,7 +18,7 @@ pub(crate) struct Remotes(pub Vec<Remote>);
 
 /// The places this step's released bodies stood, by seat (`drivers::assign`
 /// fills it): a droid launches from where its seat's body was.
-#[derive(Resource, Default)]
+#[derive(Resource, Default, Clone)]
 pub(crate) struct Launched(pub Vec<(Seat, [f32; 3])>);
 
 /// Gives each held guest seat that spoke and drives no body a droid while

@@ -34,7 +34,7 @@ pub(crate) struct Lost(pub Option<u64>);
 
 /// The seats whose use this step is a revive's (bit n for seat n):
 /// `interact` uses nothing for them.
-#[derive(Resource, Default)]
+#[derive(Resource, Default, Clone)]
 pub(crate) struct Reviving(pub u64);
 
 /// How long an untrained player holds use to revive (ms).
@@ -64,7 +64,11 @@ pub(super) fn falls(
     clock: Res<Clock>,
     inputs: Res<Inputs>,
     level: Res<Static>,
-    (in_combat, rulebook): (Res<super::InCombat>, Res<super::RuleBookRes>),
+    (in_combat, rulebook, party_view): (
+        Res<super::InCombat>,
+        Res<super::RuleBookRes>,
+        Option<Res<sim_world::UniversePartyView>>,
+    ),
     scripts: Res<super::scripts::Scripts>,
     mut notices: ResMut<Notices>,
     (mut lost, mut reviving): (ResMut<Lost>, ResMut<Reviving>),
@@ -129,7 +133,8 @@ pub(super) fn falls(
     let seats = acting(&rows, super::lent(&scripts.state.party));
     chosen(&mut rows, &seats, &inputs.0, now, &mut notices.0, book);
     revive(&mut rows, &seats, anims, now, &mut reviving.0, book);
-    if !in_combat.0 {
+    let any_in_combat = in_combat.0 || party_view.as_deref().is_some_and(|v| v.any_in_combat);
+    if !any_in_combat {
         let down_min_ms = book.downed.rising.down_min_ms;
         for &at in &party {
             let (.., player, fighting) = &mut rows[at];

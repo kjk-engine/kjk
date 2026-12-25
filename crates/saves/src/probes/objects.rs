@@ -328,7 +328,10 @@ impl Seen<'_> {
     /// The local of `entity` of `kind` and `index`.
     fn local(&self, entity: Option<&EntityState>, kind: u8, index: i32) -> Option<i32> {
         let state = self.world.script_state();
-        state.locals.get(&(entity?.id.0, kind, index)).copied()
+        state
+            .locals
+            .get(&(sim::LocalOwnerKey::Entity(entity?.id.0), kind, index))
+            .copied()
     }
 
     /// The encounter's state, as the story keeps it.

@@ -40,7 +40,7 @@ use collision::UNIT;
 use super::scene::HeldExt as _;
 use super::{
     Avatar, Clock, Fighting, Id, Object, Player, PlayerSheet, Static, door_states, faction_of,
-    grapples, held_with_rules, sheet_of,
+    grapples, held_with_rules, sheet_of, slide,
 };
 use crate::combat::ai::FeatUse;
 use crate::combat::ai::{self, Cast, Mind, Task};
@@ -459,7 +459,19 @@ pub(super) fn think(
         ResMut<super::sim_v7::ModNavGoals>,
         ResMut<super::sim_v7::ModFacingGoals>,
     ),
-    (talking, world_held, made_walls, rules, rulebook, hooks, modes, inputs, personas): (
+    (
+        talking,
+        world_held,
+        made_walls,
+        rules,
+        rulebook,
+        hooks,
+        modes,
+        inputs,
+        personas,
+        party_view,
+        portal_neighbors,
+    ): (
         Res<super::Talking>,
         Res<super::scene::Held>,
         Res<super::MadeFaces>,
@@ -469,6 +481,8 @@ pub(super) fn think(
         Res<super::modes::ActiveSimModes>,
         Res<super::Inputs>,
         Res<super::Personas>,
+        Option<Res<sim_world::UniversePartyView>>,
+        Option<Res<sim_world::PortalNeighborView>>,
     ),
     (objects, placed, bolts, mut missiles_buf): (
         Query<&Object>,
@@ -1001,7 +1015,7 @@ pub(super) fn think(
         {
             fighting.0.target = None;
         }
-        let held_still = immobilized(&fighting.0, &player.0, now);
+        let held_still = immobilized(&fighting.0, &player.0, now, ground_nav);
         let script_goal = scripts.state.goals.get(&id.0.0).copied();
         let mod_goal = if script_goal.is_none()
             && let Some(mut entry) = mod_nav_goals.0.get(&id.0.0).copied()
@@ -1149,7 +1163,7 @@ pub(super) fn think(
                 }
                 continue;
             }
-            let held_still = immobilized(&fighting.0, &player.0, now);
+            let held_still = immobilized(&fighting.0, &player.0, now, ground_nav);
             let (link_caps, eff_run_mps) =
                 link_caps_for(id.0, avatar, object, sheet, &player.0, &fighting.0);
             let mind = &mut fighting.0.mind;
@@ -1223,6 +1237,9 @@ pub(super) fn think(
             driven.0.push(id.0);
         }
     }
+    let has_a_player = actors.iter().any(|(_, avatar, ..)| avatar.is_some());
+    let spreads_first_scripts =
+        crate::script::spreads_first_scripts(party_view.as_deref(), has_a_player);
     let mut minds: Vec<_> = actors
         .iter_mut()
         .filter(|(_, avatar, .., fighting)| {
@@ -1266,9 +1283,13 @@ pub(super) fn think(
         if fighter.force.confused_until > now {
             fighter.target = None;
         }
+        let facts = object.and_then(|object| object.facts.as_deref());
+        let spawn_script_waits =
+            spreads_first_scripts && scripts.state.spawn_script_waits(id.0.0, facts);
         // In a grapple finisher, holding or held, it starts nothing new
         // either: no shot, no talent and no change of weapons.
         if fighter.pain_until > now
+            || spawn_script_waits
             || fighter.force.stunned(now)
             || fighter.force.confused_until > now
             || fighter.grapple.is_some()
@@ -1325,7 +1346,6 @@ pub(super) fn think(
         // strikes within its own reach (`strikes`): each walks up and stands
         // there attacking, as KOTOR's creatures do, not stepping about as a
         // swing's keys would.
-        let facts = object.and_then(|object| object.facts.as_ref());
         let space = facts.map_or(0.0, |facts| facts.personal_space);
         // Its personal space as bodies keep it (`scene_stop`).
         let kept_space = super::movement::personal_space(object);
@@ -1579,7 +1599,7 @@ pub(super) fn think(
         // When its last round's swing began (sim ms): its next round waits
         // a round on (`begin_round`).
         let swung_at = scripts.state.swung.get(&id.0.0).copied();
-        let held_still = immobilized(fighter, ps, now);
+        let held_still = immobilized(fighter, ps, now, ground_nav);
         let (link_caps, eff_run_mps) = link_caps_for(id.0, avatar, object, sheet, ps, fighter);
         let mind = &mut fighter.mind;
         // What it did last step, for its leash (`ai::leashed`).
@@ -1636,12 +1656,32 @@ pub(super) fn think(
             .or(unmanned(avatar).then_some(super::LEADER_SEAT))
             .filter(|seat| led(*seat) != Some(id.0))
             .and_then(|seat| {
-                seen.iter().find(|entry| match led(seat) {
-                    Some(body) => entry.id == body,
-                    None => entry.seat == Some(seat),
-                })
-            })
-            .map(|entry| entry.ps);
+                seen.iter()
+                    .find(|entry| match led(seat) {
+                        Some(body) => entry.id == body,
+                        None => entry.seat == Some(seat),
+                    })
+                    .map(|entry| entry.ps)
+                    .or_else(|| {
+                        // Portal-aware companion follow (`PR 4.1b` / `H4` / `M4-10`):
+                        // when the leader crossed into an adjacent active cell, route
+                        // toward the connecting portal entry point so followers cross seamlessly.
+                        let pv = party_view.as_deref()?;
+                        let pn = portal_neighbors.as_deref()?;
+                        let leader_cell = match led(seat) {
+                            Some(body) => pv.entities.get(&body).map(|e| e.cell),
+                            None => pv.seat_cells.get(&seat).copied(),
+                        }?;
+                        let nbr = pn
+                            .neighbors
+                            .iter()
+                            .find(|n| n.neighbor_cell == leader_cell)?;
+                        let mut virtual_ps = *ps;
+                        virtual_ps.origin = nbr.portal_entry_units;
+                        virtual_ps.velocity = [0.0; 3];
+                        Some(virtual_ps)
+                    })
+            });
         let leashed = leader.is_some_and(|leader| {
             ai::leashed_with_rules(was, math::flat_distance(leader.origin, ps.origin), rulebook)
         });
@@ -2715,8 +2755,11 @@ const CHOICE_SALT: u64 = 0x6368_6f69;
 /// goes straight in, as KOTOR's mover stops on the spot itself: the walker
 /// stood 0.3 m off the Unknown World's elder's mark, his move never done
 /// and his conversation paused on it.
-fn immobilized(fighter: &super::Fighter, ps: &MotionState, now: u64) -> bool {
-    fighter.pain_until > now
+fn immobilized(fighter: &super::Fighter, ps: &MotionState, now: u64, ground_nav: bool) -> bool {
+    // Under Classic movement a push slides its target back and knocks it down.
+    // A scripted walk waits until the target is on its feet again.
+    ground_nav && slide::helpless(ps, fighter)
+        || fighter.pain_until > now
         || fighter.force.stunned(now)
         || fighter.force.confused_until > now
         || fighter.grapple.is_some()

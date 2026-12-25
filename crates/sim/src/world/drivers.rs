@@ -66,7 +66,7 @@ pub const KEEP_MS: u64 = rules::party::seats::KEEP_MS;
 /// The seats that never drive a companion, by bit (`SimWorld::set_phantoms`):
 /// a test's guests that only fly droids (`kjk chain --droids chaos`). Not
 /// state: whoever steps the world sets it.
-#[derive(Resource, Default)]
+#[derive(Resource, Default, Clone)]
 pub(crate) struct Phantoms(pub u64);
 
 impl super::SimWorld {

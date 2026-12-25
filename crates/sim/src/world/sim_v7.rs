@@ -60,7 +60,7 @@ use crate::script::actions::{
 };
 use crate::script::effects::{Hold, blows};
 use crate::script::hooks::Hook as ScriptHook;
-use crate::script::{Cast, Pending, last};
+use crate::script::{Cast, CastDelivery, Pending, last};
 use crate::snapshot::SimId;
 
 pub(crate) use sim_world::ground_nav::{ModFacingGoals, ModNavGoals};
@@ -97,6 +97,15 @@ struct ActorSnap {
     side: Side,
     creature_model: bool,
     manual_move: bool,
+}
+
+/// `SimActorSummary::life` and the flag for it.
+fn life_for_mods(life: Life) -> (u8, u32) {
+    match life {
+        Life::Alive => (0, actor_flags::ALIVE),
+        Life::Dead => (1, actor_flags::DEAD),
+        Life::Downed => (2, actor_flags::DOWNED),
+    }
 }
 
 impl ActorSnap {
@@ -268,6 +277,8 @@ pub(crate) struct WorldSimV7Host<'a> {
     pazaak_busy: Vec<u32>,
     /// Lazily built list of all active combatants in deterministic order.
     combatants: OnceCell<Vec<CombatantEntry>>,
+    /// Frozen Step 1 cross-seam neighbor view (`PR 4.1b` / `H4` / `H9`).
+    portal_neighbors: Option<&'a sim_world::PortalNeighborView>,
 }
 
 impl<'a> WorldSimV7Host<'a> {
@@ -306,7 +317,16 @@ impl<'a> WorldSimV7Host<'a> {
             caller_seat: None,
             pazaak_busy: Vec::new(),
             combatants: OnceCell::new(),
+            portal_neighbors: None,
         }
+    }
+
+    fn with_portal_neighbors(
+        mut self,
+        portal_neighbors: Option<&'a sim_world::PortalNeighborView>,
+    ) -> Self {
+        self.portal_neighbors = portal_neighbors;
+        self
     }
 
     fn with_pazaak_busy(mut self, pazaak_busy: Vec<u32>) -> Self {
@@ -589,44 +609,64 @@ impl SimV7Host for WorldSimV7Host<'_> {
 
     fn read_actor_summary(&self, entity_id: u32) -> Option<SimActorSummary> {
         let Some(snap) = self.actors.get(&entity_id) else {
-            let obj = self.objects.get(&entity_id)?;
-            let mut af = actor_flags::OBJECT_TARGET;
-            if obj.alive {
-                af |= actor_flags::ALIVE;
-            } else {
-                af |= actor_flags::DEAD;
+            if let Some(obj) = self.objects.get(&entity_id) {
+                let mut af = actor_flags::OBJECT_TARGET;
+                if obj.alive {
+                    af |= actor_flags::ALIVE;
+                } else {
+                    af |= actor_flags::DEAD;
+                }
+                if obj.attackable {
+                    af |= actor_flags::HOSTILE_TO_PARTY;
+                }
+                if obj.facts.toughness.plot {
+                    af |= actor_flags::PLOT;
+                }
+                if obj.facts.toughness.min_one_hp {
+                    af |= actor_flags::MIN_ONE_HP;
+                }
+                return Some(SimActorSummary {
+                    pos_m: obj.pos_m,
+                    personal_space_m: 0.75,
+                    entity_id: obj.id.0,
+                    target_id: NO_ID,
+                    hp: obj.hp,
+                    max_hp: obj.max_hp,
+                    actor_flags: af,
+                    faction: obj.faction,
+                    life: if obj.alive { 0 } else { 1 },
+                    driver_seat: u8::MAX,
+                    ..SimActorSummary::default()
+                });
             }
-            if obj.attackable {
+            // Cross-seam target lookup via frozen Step 1 `PortalNeighborView` (`H4`).
+            let (_, pose) = self.portal_neighbors?.find_entity(SimId(entity_id))?;
+            let (life, mut af) = life_for_mods(pose.life);
+            if pose.side.party {
+                af |= actor_flags::IN_PARTY;
+            } else if let Some(anchor) = self.party_anchor()
+                && crate::module::relation(self.standing(), anchor.side, pose.side)
+                    == Relation::Hostile
+            {
                 af |= actor_flags::HOSTILE_TO_PARTY;
             }
-            if obj.facts.toughness.plot {
-                af |= actor_flags::PLOT;
-            }
-            if obj.facts.toughness.min_one_hp {
-                af |= actor_flags::MIN_ONE_HP;
-            }
             return Some(SimActorSummary {
-                pos_m: obj.pos_m,
+                pos_m: math::scale(pose.pos_in_observer_units, UNIT),
                 personal_space_m: 0.75,
-                entity_id: obj.id.0,
+                entity_id: pose.id.0,
                 target_id: NO_ID,
-                hp: obj.hp,
-                max_hp: obj.max_hp,
+                hp: pose.hp,
+                max_hp: pose.max_hp,
                 actor_flags: af,
-                faction: obj.faction,
-                life: if obj.alive { 0 } else { 1 },
+                faction: pose.side.faction,
+                life,
                 driver_seat: u8::MAX,
                 ..SimActorSummary::default()
             });
         };
         let f = &snap.fighter;
         let sheet = &snap.effective;
-        let mut af = 0u32;
-        match f.life {
-            Life::Alive => af |= actor_flags::ALIVE,
-            Life::Downed => af |= actor_flags::DOWNED,
-            Life::Dead => af |= actor_flags::DEAD,
-        }
+        let (life, mut af) = life_for_mods(f.life);
         if snap.in_party {
             af |= actor_flags::IN_PARTY;
             if self.scripts_state.party.restrict {
@@ -725,11 +765,7 @@ impl SimV7Host for WorldSimV7Host<'_> {
             off_range_m: off.map_or(0.0, |w| weapon_reach_m(&w)),
             npc_ai_style,
             faction: snap.side.faction,
-            life: match f.life {
-                Life::Alive => 0,
-                Life::Dead => 1,
-                Life::Downed => 2,
-            },
+            life,
             driver_seat,
             weapon_set_active,
             main_delivery: delivery_to_u8(main.delivery),
@@ -1190,12 +1226,22 @@ impl SimV7Host for WorldSimV7Host<'_> {
             };
             return Some(code);
         }
-        let obj = self.objects.get(&b)?;
-        Some(if obj.attackable {
-            relation::HOSTILE
-        } else {
-            relation::OUTSIDER
-        })
+        if let Some(obj) = self.objects.get(&b) {
+            return Some(if obj.attackable {
+                relation::HOSTILE
+            } else {
+                relation::OUTSIDER
+            });
+        }
+        let (_, pose) = self.portal_neighbors?.find_entity(SimId(b))?;
+        Some(
+            match crate::module::relation(self.standing(), sa.side, pose.side) {
+                Relation::Itself => relation::ITSELF,
+                Relation::Party => relation::PARTY,
+                Relation::Hostile => relation::HOSTILE,
+                Relation::Outsider { .. } => relation::OUTSIDER,
+            },
+        )
     }
 
     fn has_los(&self, a: u32, b: u32) -> Option<bool> {
@@ -1209,23 +1255,43 @@ impl SimV7Host for WorldSimV7Host<'_> {
                     .sees(self.door_states, sa.eye_units, sb.chest_units),
             );
         }
-        let obj = self.objects.get(&b)?;
-        let from_m = math::scale(sa.eye_units, UNIT);
-        let sees_pt = |pt: [f32; 3]| {
-            let tr = self.level.line(self.door_states, from_m, pt);
-            (tr.fraction >= 1.0 && !tr.start_solid)
-                || (!tr.start_solid && tr.entity == Some(obj.entity_index))
-        };
-        let center_m = [obj.pos_m[0], obj.pos_m[1], obj.pos_m[2] + 1.0];
-        if sees_pt(center_m) {
-            return Some(true);
+        if let Some(obj) = self.objects.get(&b) {
+            let from_m = math::scale(sa.eye_units, UNIT);
+            let sees_pt = |pt: [f32; 3]| {
+                let tr = self.level.line(self.door_states, from_m, pt);
+                (tr.fraction >= 1.0 && !tr.start_solid)
+                    || (!tr.start_solid && tr.entity == Some(obj.entity_index))
+            };
+            let center_m = [obj.pos_m[0], obj.pos_m[1], obj.pos_m[2] + 1.0];
+            if sees_pt(center_m) {
+                return Some(true);
+            }
+            if let Some(use_pt) = obj.facts.nearest_use_point(sa.pos_m)
+                && sees_pt([use_pt[0], use_pt[1], use_pt[2] + 1.0])
+            {
+                return Some(true);
+            }
+            return Some(false);
         }
-        if let Some(use_pt) = obj.facts.nearest_use_point(sa.pos_m)
-            && sees_pt([use_pt[0], use_pt[1], use_pt[2] + 1.0])
-        {
-            return Some(true);
+        // Cross-seam LOS via both cells' static collision + Step 1 door states (`H4`/`H9`).
+        let (neighbor, pose) = self.portal_neighbors?.find_entity(SimId(b))?;
+        let portal_eye = [
+            neighbor.portal_entry_units[0],
+            neighbor.portal_entry_units[1],
+            sa.eye_units[2],
+        ];
+        if !self.level.sees(self.door_states, sa.eye_units, portal_eye) {
+            return Some(false);
         }
-        Some(false)
+        let nbr_from = neighbor.to_neighbor.apply_units(portal_eye);
+        let nbr_to = neighbor.to_neighbor.apply_units([
+            pose.pos_in_observer_units[0],
+            pose.pos_in_observer_units[1],
+            pose.pos_in_observer_units[2] + 36.0,
+        ]);
+        let nbr_doors =
+            (!neighbor.door_states.is_empty()).then_some(neighbor.door_states.as_slice());
+        Some(neighbor.level.sees(nbr_doors, nbr_from, nbr_to))
     }
 
     fn has_seen(&self, observer: u32, other: u32) -> Option<bool> {
@@ -1245,18 +1311,22 @@ impl SimV7Host for WorldSimV7Host<'_> {
         if let Some(sb) = self.actors.get(&b) {
             return Some(math::length(math::sub(sb.pos_m, sa.pos_m)));
         }
-        let obj = self.objects.get(&b)?;
-        let soles_m = [
-            sa.pos_m[0],
-            sa.pos_m[1],
-            sa.pos_m[2] + rules::movement::body::SOLE_Z * UNIT,
-        ];
-        let d_center = math::length(math::sub(obj.pos_m, soles_m));
-        let d_use = obj
-            .facts
-            .nearest_use_point(soles_m)
-            .map_or(d_center, |pt| math::length(math::sub(pt, soles_m)));
-        Some(d_center.fmin(d_use))
+        if let Some(obj) = self.objects.get(&b) {
+            let soles_m = [
+                sa.pos_m[0],
+                sa.pos_m[1],
+                sa.pos_m[2] + rules::movement::body::SOLE_Z * UNIT,
+            ];
+            let d_center = math::length(math::sub(obj.pos_m, soles_m));
+            let d_use = obj
+                .facts
+                .nearest_use_point(soles_m)
+                .map_or(d_center, |pt| math::length(math::sub(pt, soles_m)));
+            return Some(d_center.fmin(d_use));
+        }
+        let (_, pose) = self.portal_neighbors?.find_entity(SimId(b))?;
+        let target_m = math::scale(pose.pos_in_observer_units, UNIT);
+        Some(math::length(math::sub(target_m, sa.pos_m)))
     }
 
     fn query_round_anim(
@@ -1793,6 +1863,37 @@ fn exec_deal_combat_blow(
         return;
     };
     let Some(&tgt_ent) = actors.get(&c.target) else {
+        // Cross-seam RTwP ranged blow (`H4` / `M4-10`): emit deterministic Step 3
+        // `CrossCellRangedEffect` intent when target stands in an adjacent active cell!
+        let cross_cell = world
+            .get_resource::<sim_world::PortalNeighborView>()
+            .and_then(|pn| pn.find_entity(SimId(c.target)))
+            .filter(|(_, pose)| pose.life == Life::Alive)
+            .map(|(nbr, _)| nbr.neighbor_cell);
+        if let Some(target_cell) = cross_cell {
+            let landed = matches!(c.outcome, 1..=3);
+            let damage = if landed {
+                c.damage.clamp(0, MAX_MOD_BLOW_DAMAGE)
+            } else {
+                0
+            };
+            if damage > 0 {
+                let source_cell = world
+                    .get_resource::<sim_world::UniversePartyView>()
+                    .map_or(crate::CellId::ROOT, |pv| pv.local_cell);
+                if let Some(mut overlay) = world.get_resource_mut::<sim_world::CampaignOverlay>() {
+                    overlay.push(sim_world::CampaignIntent::CrossCellRangedEffect {
+                        source_cell,
+                        target_cell,
+                        attacker: SimId(c.attacker),
+                        target: SimId(c.target),
+                        damage,
+                        knockdown_ms: 0,
+                        spell_row: None,
+                    });
+                }
+            }
+        }
         return;
     };
     let Some(att_f) = world.get::<Fighting>(att_ent) else {
@@ -2257,6 +2358,12 @@ fn exec_start_cast_power(
     }
 }
 
+/// Where a body's feet are (metres): the position that a script sees.
+fn feet(ps: &crate::motion::MotionState) -> math::Vec3 {
+    let [x, y, z] = ps.origin;
+    math::scale([x, y, z + crate::motion::SOLE_Z], UNIT)
+}
+
 /// Completes a Classic power cast at its cast point (F8): re-validates caster
 /// and target, spends Force points, and queues the impact script.
 fn finish_classic_cast(
@@ -2338,13 +2445,22 @@ fn finish_classic_cast(
             }
         }
     }
-    let at = if pending.flags & cast_flags::AT_POINT != 0 || target_id == caster_id {
-        pending.at()
-    } else {
-        actors
-            .get(&target_id)
-            .and_then(|&e| world.get::<Player>(e))
-            .map_or(pending.at(), |p| math::scale(p.0.origin, UNIT))
+    let to_shaped = match (level.scripts(), level.module()) {
+        (Some(library), Some(_)) => {
+            let shapes = crate::combat::force::Shapes::of(Some(&**library));
+            shapes.of_mod_row(pending.spell_row).is_some()
+                && library.impact(pending.spell_row).is_none()
+        }
+        _ => true,
+    };
+    let aimed = (pending.flags & cast_flags::AT_POINT == 0)
+        .then(|| world.get::<Player>(*actors.get(&target_id)?))
+        .flatten();
+    let at = match aimed {
+        Some(_) if to_shaped && target_id == caster_id => pending.at(),
+        Some(body) if to_shaped => math::scale(body.0.origin, UNIT),
+        Some(body) => feet(&body.0),
+        None => pending.at(),
     };
     let cast = Cast {
         caster: ObjectId(caster_id),
@@ -2355,14 +2471,7 @@ fn finish_classic_cast(
         rolled: Vec::new(),
         from_item: false,
         area_effect: None,
-    };
-    let to_shaped = match (level.scripts(), level.module()) {
-        (Some(library), Some(_)) => {
-            let shapes = crate::combat::force::Shapes::of(Some(&**library));
-            shapes.of_mod_row(pending.spell_row).is_some()
-                && library.impact(pending.spell_row).is_none()
-        }
-        _ => true,
+        delivery: CastDelivery::Script,
     };
     if to_shaped {
         world
@@ -2414,6 +2523,11 @@ fn spawn_classic_grenade(
         .fmax(1.0);
     let max_flight_s = (book.grenades.flight.fuse_ms as f32 / 1000.0).fmax(0.20);
     let flight_s = (dist_m / speed_mps).clamp(0.20, max_flight_s);
+    // The grenade bursts at the first step after its fuse. A whole number of
+    // steps lets it burst at its target and not some way past it.
+    let step_ms = u64::from(world.resource::<Clock>().msec.max(1));
+    let fuse_ms = ((flight_s * 1000.0).ceil() as u64).next_multiple_of(step_ms);
+    let flight_s = fuse_ms as f32 / 1000.0;
     let velocity = if horiz > 1.0 {
         [
             dx / flight_s,
@@ -2426,21 +2540,17 @@ fn spawn_classic_grenade(
         v[2] += throw_rules.lift;
         v
     };
-    let fuse_ms = ((flight_s * 1000.0).ceil() as u64).clamp(150, book.grenades.flight.fuse_ms);
     let weapon = super::sheet_of(
         world.get::<PlayerSheet>(caster_ent),
         world.get::<Object>(caster_ent),
     )
     .main_weapon();
+    let Some(bolt_id) = world.resource_mut::<super::NextId>().take() else {
+        return;
+    };
     if let Some(mut f) = world.entity_mut(caster_ent).get_mut::<Fighting>() {
         f.0.pack.last = (spell_row, now);
     }
-    let bolt_id = {
-        let mut next = world.resource_mut::<super::NextId>();
-        let id = next.0;
-        next.0 += 1;
-        SimId(id)
-    };
     world.spawn((
         Id(bolt_id),
         super::Bolt(crate::combat::missiles::Missile {
@@ -2725,7 +2835,8 @@ fn exec_lob_grenade(
     let can_throw = world.get::<Fighting>(actor_ent).is_some_and(|f| {
         f.0.alive() && !(f.0.force.stunned(now) || f.0.saber.floored() || f.0.grapple.is_some())
     });
-    if !can_throw {
+    // A grenade that could not be numbered stays with its holder.
+    if !can_throw || !world.resource::<super::NextId>().any_left() {
         return;
     }
     let Some(spell_row) = deduct_consumable_item(world, actor, item_id, false, spell_row) else {
@@ -2825,7 +2936,7 @@ fn exec_apply_item_use(
     let at = actors
         .get(&target_id)
         .and_then(|&e| world.get::<Player>(e))
-        .map_or([0.0; 3], |p| math::scale(p.0.origin, UNIT));
+        .map_or([0.0; 3], |p| feet(&p.0));
     if let Some(mut f) = world.entity_mut(actor_ent).get_mut::<Fighting>() {
         let stamp = if f.0.pack.last.0 == spell_row && f.0.pack.last.1 >= now {
             f.0.pack.last.1.saturating_add(1)
@@ -2843,6 +2954,7 @@ fn exec_apply_item_use(
         rolled: Vec::new(),
         from_item: true,
         area_effect: None,
+        delivery: CastDelivery::Script,
     });
 }
 
@@ -2874,6 +2986,11 @@ fn exec_use_consumable(
     {
         return;
     }
+    // It may be a grenade, and one that could not be numbered stays with its
+    // holder.
+    if !world.resource::<super::NextId>().any_left() {
+        return;
+    }
     let free = c.flags & consumable_flags::FREE_ACTION != 0;
     let Some(spell_row) = deduct_consumable_item(world, c.actor, c.item_id, free, c.spell_row)
     else {
@@ -2883,10 +3000,10 @@ fn exec_use_consumable(
         let now = world.resource::<Clock>().time_ms;
         let tick = world.resource::<Clock>().tick;
         let target_id = if c.target == NO_ID { c.actor } else { c.target };
-        let at = actors
+        let target_body = actors
             .get(&target_id)
             .and_then(|&e| world.get::<Player>(e))
-            .map_or([0.0; 3], |p| math::scale(p.0.origin, UNIT));
+            .map(|p| p.0);
         let is_grenade = crate::combat::grenades::is_grenade(spell_row);
         face_consumable_target(world, actors, c.actor, actor_ent, target_id);
         if is_grenade {
@@ -2894,6 +3011,7 @@ fn exec_use_consumable(
                 f.0.combat_until = f.0.combat_until.max(now + crate::combat::COMBAT_MS);
             }
             let book = Arc::clone(&world.resource::<RuleBookRes>().0);
+            let at = target_body.map_or([0.0; 3], |body| math::scale(body.origin, UNIT));
             spawn_classic_grenade(
                 world, actors, c.actor, actor_ent, target_id, at, spell_row, now, &book,
             );
@@ -2913,11 +3031,12 @@ fn exec_use_consumable(
                 caster: ObjectId(c.actor),
                 row: spell_row,
                 target: ObjectId(target_id),
-                at,
+                at: target_body.map_or([0.0; 3], |body| feet(&body)),
                 caught: vec![ObjectId(target_id)],
                 rolled: Vec::new(),
                 from_item: true,
                 area_effect: None,
+                delivery: CastDelivery::Script,
             });
         }
         push_consumable_exchange(
@@ -2968,6 +3087,13 @@ fn exec_set_nav_goal(
             } else {
                 return;
             }
+        } else if let Some(portal_pt) = world
+            .get_resource::<sim_world::PortalNeighborView>()
+            .and_then(|pn| pn.find_entity(SimId(c.target)))
+            .map(|(nbr, _)| nbr.portal_entry_units)
+        {
+            // Cross-seam melee chase (`H4` / `M4-10`): route actor toward connecting portal!
+            portal_pt
         } else {
             return;
         }
@@ -3118,7 +3244,7 @@ fn exec_fire_script_event(
     if hook == ScriptHook::EndRound {
         state.rounds.insert(c.actor, now + round_ms);
     }
-    state.pending.push(pending);
+    state.pending.push_back(pending);
 }
 
 fn exec_set_fighter_target(
@@ -3323,11 +3449,8 @@ fn exec_lay_mine(
         ids
     };
 
-    let mine_id = {
-        let mut next = world.resource_mut::<super::NextId>();
-        let id = next.0;
-        next.0 += 1;
-        id
+    let Some(mine_id) = world.resource_mut::<super::NextId>().take() else {
+        return;
     };
     let index = world.resource_mut::<super::Module>().instances.make(
         &level,
@@ -3343,7 +3466,7 @@ fn exec_lay_mine(
         scripts.state.use_kit_telling_module(module, c.item_id);
         scripts.invalidate_goods();
         scripts.state.traps.insert(
-            mine_id,
+            mine_id.0,
             crate::script::TrapState {
                 detected_by: party_ids,
                 creator: Some(c.actor),
@@ -3355,7 +3478,7 @@ fn exec_lay_mine(
         );
     }
     world.spawn((
-        Id(SimId(mine_id)),
+        Id(mine_id),
         Object {
             kind: crate::module::ObjectKind::Trigger,
             index,
@@ -3541,11 +3664,8 @@ fn exec_apply_temp_round_mod(
     .filter(|&(_, _, delta, _)| delta != 0)
     .map(|(modifies, of, delta, most)| (modifies, of, delta.clamp(-most, most)))
     .collect();
-    let first_id = {
-        let mut scripts = world.resource_mut::<super::scripts::Scripts>();
-        let id = scripts.state.next_effect;
-        scripts.state.next_effect = id.wrapping_add(changes.len() as u32);
-        id
+    let Some(first_id) = classic_alloc_effect_ids(world, changes.len() as u32) else {
+        return;
     };
     let Some(mut fighting) = world.get_mut::<Fighting>(actor_ent) else {
         return;
@@ -3559,7 +3679,7 @@ fn exec_apply_temp_round_mod(
             until,
             spell: MOD_ROUND_SPELL,
             by: c.actor,
-            id: first_id.wrapping_add(n as u32),
+            id: first_id + n as u32,
             at: now,
             third: mod_index,
         };
@@ -3714,6 +3834,7 @@ pub(crate) fn dispatch_mode_changes(
         let scripts = world.resource::<super::scripts::Scripts>();
         let settings = world.resource::<ModSettings>();
         let weapon_sets = world.resource::<ModWeaponSets>();
+        let portal_neighbors = world.get_resource::<sim_world::PortalNeighborView>();
         let mut host = WorldSimV7Host::new(
             now,
             paused,
@@ -3728,7 +3849,8 @@ pub(crate) fn dispatch_mode_changes(
             weapon_sets,
             &mut components,
             &mut mod_kv,
-        );
+        )
+        .with_portal_neighbors(portal_neighbors);
         for &(mod_index, is_active, is_initial) in transitions {
             let mut flags = 0u32;
             if is_initial {
@@ -4191,11 +4313,9 @@ fn classic_exec_script_cmd(
     }
 }
 
-fn classic_alloc_effect_ids(world: &mut World, count: u32) -> u32 {
+fn classic_alloc_effect_ids(world: &mut World, count: u32) -> Option<u32> {
     let mut scripts = world.resource_mut::<super::scripts::Scripts>();
-    let first_id = scripts.state.next_effect;
-    scripts.state.next_effect = first_id.wrapping_add(count);
-    first_id
+    scripts.state.next_effect.take_many(count)
 }
 
 fn classic_push_feedback(world: &mut World, feedback: Vec<sim_world::Feedback>) {
@@ -4421,6 +4541,7 @@ pub(crate) fn run_mod_combat_stage(world: &mut World) {
                     let scripts = world.resource::<super::scripts::Scripts>();
                     let settings = world.resource::<ModSettings>();
                     let weapon_sets = world.resource::<ModWeaponSets>();
+                    let portal_neighbors = world.get_resource::<sim_world::PortalNeighborView>();
                     let mut host = WorldSimV7Host::new(
                         now,
                         false,
@@ -4436,7 +4557,8 @@ pub(crate) fn run_mod_combat_stage(world: &mut World) {
                         &mut components,
                         &mut mod_kv,
                     )
-                    .with_pazaak_busy(pazaak_busy);
+                    .with_pazaak_busy(pazaak_busy)
+                    .with_portal_neighbors(portal_neighbors);
                     for (key, hook) in hooks.combat_tick.keyed() {
                         if active_wasm_combat_mods
                             .iter()
@@ -4618,6 +4740,7 @@ fn run_mod_actions_with_v7(
         let mut applied_out = Vec::new();
         let mut removed_out = Vec::new();
         let mut next_effect = scripts.state.next_effect;
+        let portal_neighbors = world.get_resource::<sim_world::PortalNeighborView>();
         let mut host = WorldSimV7Host::new(
             now,
             paused,
@@ -4632,7 +4755,8 @@ fn run_mod_actions_with_v7(
             weapon_sets,
             &mut components,
             &mut mod_kv,
-        );
+        )
+        .with_portal_neighbors(portal_neighbors);
         for (seat, action) in actions {
             let Action::Mod {
                 mod_index,
