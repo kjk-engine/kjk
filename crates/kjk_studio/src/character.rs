@@ -267,6 +267,8 @@ pub(crate) struct CharacterState {
     pub(crate) ja_rig: Option<JaRigContext>,
     /// Retargeted JA clips cached per `(body_model_lower, clip_id_upper)`.
     pub(crate) ja_clip_cache: HashMap<(String, String), Arc<asset_odyssey::anim::AnimationIr>>,
+    /// What Jedi Academy's own body does in the same clips.
+    pub(crate) ja_keys: HashMap<(String, String), crate::anim_catalog::JaKeys>,
     /// Optional manual eyelid tuning override `(gain, max_turn_deg)` for Phase 3.
     pub(crate) eyelid_override: Option<(f32, f32)>,
     /// What the `face` commands asked of a head that has a face file.
@@ -389,6 +391,7 @@ impl CharacterState {
             ja_available: false,
             ja_rig: None,
             ja_clip_cache: HashMap::new(),
+            ja_keys: HashMap::new(),
             eyelid_override: None,
             face: crate::face_cmd::FaceDesk::default(),
             speech: None,
@@ -1689,6 +1692,7 @@ fn run_tier2_character_respawn(
     // A retargeted clip is made for one skeleton, and a repacked body keeps
     // its name, so no cached clip outlives the body it was made for.
     char_state.ja_clip_cache.clear();
+    char_state.ja_keys.clear();
     if char_state.available_clips.is_empty() || body_changed {
         char_state.available_clips = kjk_game::viewer::list_clips_in_chain(
             &mut loader.models,
@@ -2348,10 +2352,11 @@ fn resolve_ja_clip_cached(
         return Ok(Arc::clone(cached));
     }
     let game = cs.game;
-    let clip = {
+    let (clip, keys) = {
         let rig = cs.ensure_ja_rig()?;
         rig.retarget_clip(body, resolver, game, clip_name)?
     };
+    cs.ja_keys.insert(key.clone(), keys);
     cs.ja_clip_cache.insert(key, Arc::clone(&clip));
     Ok(clip)
 }

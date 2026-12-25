@@ -1,18 +1,25 @@
 //! All corrections of one body, in their order.
 
+use body_fit::Wound;
+use glam::Vec3;
+
 use crate::arms::{Arms, Elbows, Follow};
-use crate::clench::clench;
+use crate::clench::{Fingers, bend, clench};
 use crate::feet::{Feet, Ground};
 use crate::figure::Side;
 use crate::hold::{Hold, Holding};
 use crate::lay::Lay;
+use crate::original::Near;
 use crate::physique::Physique;
 use crate::pose::{Joint, Pose, eased};
-use crate::roll::Rolls;
+use crate::roll::Roll;
 use crate::second::{Second, Takes, out_of};
 
 /// How fast a weapon goes to where it hits (seconds, `Hands::hits`).
 const HITS_S: f32 = 0.05;
+/// How often the first pose is settled before it is shown, and how far apart
+/// (seconds).
+const RESTS: (usize, f32) = (4, 1.0 / 30.0);
 
 /// What a body has in its hands.
 #[derive(Debug, Clone, Copy, Default)]
@@ -31,6 +38,12 @@ pub struct Hands<'a> {
     /// The weapons are where they hit: they stay where the pose had them
     /// before `Settle::stand`, whatever moves the body after that.
     pub hits: bool,
+    /// How much the body that the pose was made for has its left hand on the
+    /// right hand's hilt (0 to 1). `None` where that is not known.
+    pub both: Option<f32>,
+    /// How far the fingers of that body bend. Hands that hold nothing follow
+    /// them. `None` where that is not known.
+    pub fingers: Option<Fingers>,
 }
 
 /// What the pose is laid on.
@@ -44,6 +57,8 @@ pub struct Stand {
     /// How much the pose was made for this body's own legs (0 to 1), as
     /// `Hands::own`.
     pub own: f32,
+    /// The soles of the body that such a pose comes from.
+    pub soles: Option<[[Vec3; 8]; 2]>,
 }
 
 /// One of the corrections.
@@ -89,7 +104,9 @@ pub struct Settle {
     second: Second,
     follow: Follow,
     elbows: Elbows,
-    rolls: Rolls,
+    rolls: [Roll; 2],
+    /// The twist of the arms of the last pose.
+    wound: Wound,
     /// Corrections that are left out, to find which one does something.
     without: [bool; Step::ALL.len()],
 }
@@ -112,7 +129,17 @@ impl Settle {
         self.stand(physique, pose, stand);
         self.hands(physique, pose, stand.step, hands);
         if let Some(drive) = &physique.drive {
-            drive.drive(pose);
+            drive.drive_on(pose, &mut self.wound);
+        }
+    }
+
+    /// The same for a body that the clips of a staged cutscene put on its
+    /// marks.
+    pub fn staged(&mut self, physique: &Physique, pose: &mut Pose, step: f32, hands: Hands) {
+        self.marks(physique, pose);
+        self.hands(physique, pose, step, hands);
+        if let Some(drive) = &physique.drive {
+            drive.drive_on(pose, &mut self.wound);
         }
     }
 
@@ -136,6 +163,15 @@ impl Settle {
         self.notes(physique, pose);
     }
 
+    /// The feet of an actor on the marks of a staged cutscene go where
+    /// KOTOR's own body has them. In the place of `stand`.
+    pub fn marks(&mut self, physique: &Physique, pose: &mut Pose) {
+        self.lift(physique, pose);
+        if self.does(Step::Feet) {
+            crate::marks::follow(physique, pose);
+        }
+    }
+
     /// Keeps where the weapons are. What turns the body before `hands`, as
     /// the feet, a slope or a blow do, does not move a weapon that hits.
     fn notes(&mut self, physique: &Physique, pose: &Pose) {
@@ -144,12 +180,33 @@ impl Settle {
 
     /// The hands and the arms, `step` seconds after the last pose.
     pub fn hands(&mut self, physique: &Physique, pose: &mut Pose, step: f32, hands: Hands) {
+        if !self.begun {
+            // Nothing came before this pose, so everything comes to rest in it.
+            let (start, before) = (pose.clone(), self.before);
+            for _ in 0..RESTS.0 {
+                self.take_hold(physique, pose, RESTS.1, hands);
+                pose.clone_from(&start);
+                self.before = before;
+                self.second.waits();
+            }
+        }
+        self.take_hold(physique, pose, step, hands);
+    }
+
+    fn take_hold(&mut self, physique: &Physique, pose: &mut Pose, step: f32, hands: Hands) {
         self.free = [hands.left, hands.right].map(|holding| holding.is_none());
-        let near = physique.near(pose, hands.own);
+        let near = Near {
+            both: hands.both.filter(|_| hands.own > 0.5),
+            ..physique.near(pose, hands.own)
+        };
         self.follow.clip(physique, pose);
         let holds = self.does(Step::Hold);
-        for (arm, holding) in physique.arms.iter().zip([hands.left, hands.right]) {
+        for (i, holding) in [hands.left, hands.right].into_iter().enumerate() {
             if holds && holding.is_none() {
+                let arm = &physique.arms[i];
+                if let Some(fingers) = hands.fingers {
+                    bend(physique, arm, pose, (fingers[i], hands.own));
+                }
                 clench(physique, arm, pose);
             }
         }
@@ -179,8 +236,9 @@ impl Settle {
                 .settle(physique, pose, step, ([held, false], self.bears));
         }
         // The right arm first, because the left hand may hold its weapon.
-        self.follow
-            .settle(physique, pose, Side::Right, (false, step));
+        self.aside(physique, pose, Side::Right, (step, hands.eyes));
+        self.follow.hold(physique, pose, Side::Right, step);
+        self.follow.drawn(physique, pose, Side::Right);
         self.tether(physique, pose, (Side::Right, hands.right));
         match (
             hands.second.filter(|_| self.does(Step::Second)),
@@ -193,10 +251,8 @@ impl Settle {
             }
             _ => self.second.let_go(),
         }
-        // The extra speed for a swinging two-handed weapon would let the
-        // forearm snap round when the shooting hand jerks back.
-        let firm = self.second.firm() && !matches!(hands.second, Some(Takes::Cup(_)));
-        let late = self.follow.settle(physique, pose, Side::Left, (firm, step));
+        self.aside(physique, pose, Side::Left, (step, hands.eyes));
+        let late = self.follow.hold(physique, pose, Side::Left, step);
         self.tether(physique, pose, (Side::Left, hands.left));
         // A free hand beside the other hand's weapon stays out of it too.
         if let (Some(right), None) = (hands.right, hands.left)
@@ -208,20 +264,35 @@ impl Settle {
                     cup.pass(physique, pose, right.weapon, near)
                 }
                 Some(Takes::Cup(cup)) => out_of(physique, pose, &cup.field),
-                Some(Takes::Hilt(_)) if self.second.firm() => {
-                    self.second.behind(physique, pose, right.weapon)
+                Some(takes) if self.second.firm() => {
+                    self.second.behind(physique, pose, (takes, right.weapon))
                 }
                 _ => out_of(physique, pose, right.weapon),
             }
+            self.follow.hold(physique, pose, Side::Left, step);
         }
-        if hands.eyes || !self.does(Step::Elbows) {
+        self.follow.drawn(physique, pose, Side::Left);
+    }
+
+    /// The elbow out of the body and the upper arm rolled, while the hand
+    /// stays where it is.
+    fn aside(
+        &mut self,
+        physique: &Physique,
+        pose: &mut Pose,
+        side: Side,
+        (step, eyes): (f32, bool),
+    ) {
+        if eyes || !self.does(Step::Elbows) {
             self.elbows = Elbows::default();
         } else {
-            self.elbows
-                .settle(physique, pose, (step, self.follow.went()), self.bears);
+            let went = self.follow.went()[side.index()];
+            (self.elbows).settle(physique, pose, side, (step, went, self.bears));
         }
-        if self.does(Step::Rolls) {
-            self.rolls.settle(&physique.elbows, pose, step);
+        if self.does(Step::Rolls)
+            && let Some(elbow) = physique.elbows.get(side.index())
+        {
+            self.rolls[side.index()].settle(elbow, pose, step);
         }
     }
 

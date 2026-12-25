@@ -5,8 +5,9 @@
 //!   stands where it came down until the clip lifts it.
 //! - The ground moves under the model while the character walks. `Ground`
 //!   says how, so a planted foot stands on the ground and not on the model.
-//! - A KOTOR clip was made for a body with other legs. While that body's sole
-//!   is near the floor, the new sole is as high over the floor as it was.
+//! - A clip was made for a body with other legs, one of KOTOR's or Jedi
+//!   Academy's. That body's sole tells when a foot stands, and while it is near
+//!   the floor, the new sole is as high over the floor as it was.
 //! - No sole goes under the floor, planted or not. No knee, hip, back or
 //!   head does either: the whole body is raised by what is under it.
 //! - A knee on the floor carries the body. The foot behind it turns about the
@@ -35,7 +36,7 @@ const PER_SPEED: f32 = 0.12;
 const HIGH: f32 = 0.05;
 const LOW: f32 = 0.022;
 /// The most a planted foot is moved from where the clip has it (metres).
-const FARTHEST: f32 = 0.16;
+const FARTHEST: f32 = 0.12;
 /// How fast a lifted foot goes back to its place in the clip (seconds).
 const BACK_S: f32 = 0.09;
 /// How fast a foot takes the floor's height, and the body follows (seconds).
@@ -46,8 +47,14 @@ const LAY_S: f32 = 0.02;
 /// A sole tilted less than the first (degrees) lies flat when planted, one
 /// tilted more than the second rolls.
 const FLAT: (f32, f32) = (12.0, 26.0);
+/// The ball of a foot this high over the floor leaves the toes as they are, and
+/// one this low has them on the floor (metres).
+const MEETS: (f32, f32) = (0.06, 0.015);
 /// The most the toes bend up (degrees).
 const TOES: f32 = 55.0;
+/// Toes this far from the floor's own way do not turn to it, and toes this near
+/// do (degrees).
+const OVER: (f32, f32) = (130.0, 85.0);
 /// How much of its length a leg may use.
 const STRAIGHT: f32 = 0.999;
 /// A knee joint this high over the floor carries nothing, and one this low
@@ -70,7 +77,12 @@ const CARRIES: (f32, f32) = (0.10, 0.02);
 /// The hands carry the body while both its soles and its trunk are this high
 /// over the floor, and not when they are this low (metres).
 const CARRIED: (f32, f32) = (0.10, 0.30);
-/// How strongly a straight leg's knee leans forward (metres).
+/// The farthest that a foot behind a knee rolls to stand still (metres), and
+/// how far it must be bent against its shin for that (degrees).
+const ROLLS: f32 = 0.05;
+const ROLLS_BENT: (f32, f32) = (20.0, 45.0);
+/// How strongly a straight leg's knee leans forward (metres). A knee that the
+/// clip bends the wrong way comes at least this far forward too.
 const KNEE_HANG: f32 = 0.02;
 
 /// How the ground has moved under the model since the last pose, in the
@@ -103,8 +115,9 @@ impl Ground {
 struct Foot {
     /// Its sole's points in the last pose, as the clip had them.
     last: Vec<Vec3>,
-    /// The same on the body that the clip was made for.
-    seen: Vec<Vec3>,
+    /// The same on the bodies that the clips were made for, KOTOR's and Jedi
+    /// Academy's.
+    seen: [Vec<Vec3>; 2],
     /// The same on this body, once the foot had its own turn.
     stood: Vec<Vec3>,
     /// How much it stands in this pose (0 to 1).
@@ -116,6 +129,10 @@ struct Foot {
     moved: Vec3,
     /// How much it is planted (0 to 1).
     planted: f32,
+    /// The sole's points in the last pose behind a knee on the floor, and how
+    /// far the ball of that foot is moved to stand still.
+    knelt: Vec<Vec3>,
+    behind: Vec3,
 }
 
 /// Both feet from pose to pose.
@@ -246,7 +263,7 @@ pub fn runs_under(physique: &Physique, poses: &[Vec<Joint>], step: f32) -> Vec3 
     Vec3::new(middle(0), middle(1), 0.0)
 }
 
-fn sole(leg: &Leg, pose: &Pose) -> Vec<Vec3> {
+pub(crate) fn sole(leg: &Leg, pose: &Pose) -> Vec<Vec3> {
     leg.sole
         .iter()
         .map(|&s| Physique::spot(&pose.global, s))
@@ -266,10 +283,17 @@ impl Feet {
             ground,
             share,
             own,
+            soles,
         } = stand;
-        let original = (physique.original.as_ref())
+        let own = own.clamp(0.0, 1.0);
+        let kotor = (physique.original.as_ref())
             .filter(|_| own < 1.0)
             .map(|original| original.soles(&physique.skeleton, pose));
+        let academy = soles
+            .filter(|_| own > 0.0)
+            .map(|soles| soles.map(|sole| sole.to_vec()));
+        // Each with how much the pose is from its clips.
+        let originals = [(kotor, 1.0 - own), (academy, own)];
         let first = self.feet.iter().all(|f| f.last.is_empty());
         let speed_of_ground = ground.moved.at.length() / step.max(1e-4);
         let extra = if first {
@@ -303,26 +327,32 @@ impl Feet {
             let points = sole(leg, pose);
             let (low, shares) = bearing(&points);
             let slid_here = slid(&points, &foot.last, &shares);
-            let mut wanted = stands(low, slid_here);
+            let here = stands(low, slid_here);
             let ahead = pose.global[leg.foot].turn * leg.ahead;
-            foot.pivot = Slip::of(&points, &foot.last, &shares, (ground.moved, ahead))
+            let pivot = Slip::of(&points, &foot.last, &shares, (ground.moved, ahead))
                 .map_or(0.5, |s| s.pivot());
-            if let Some(original) = &original {
-                let points = &original[side];
+            // What no other body tells, this one does.
+            let (mut wanted, mut about, mut rest) = (0.0, 0.0, 1.0);
+            let (mut aim, mut follows) = (0.0, 0.0);
+            for ((original, part), seen) in originals.iter().zip(&mut foot.seen) {
+                let Some(points) = original.as_ref().map(|soles| &soles[side]) else {
+                    seen.clear();
+                    continue;
+                };
                 let (low, shares) = bearing(points);
-                let there = stands(low, slid(points, &foot.seen, &shares));
-                if let Some(slip) = Slip::of(points, &foot.seen, &shares, (ground.moved, ahead)) {
-                    foot.pivot = slip.pivot() + (foot.pivot - slip.pivot()) * own.max(0.0);
-                }
-                wanted = there + (wanted - there) * own.max(0.0);
-                aims[side] = (
-                    low.max(0.0),
-                    smooth(FOLLOWS.0, FOLLOWS.1, low) * (1.0 - own.max(0.0)),
-                );
-                foot.seen.clone_from(points);
-            } else {
-                foot.seen.clear();
+                wanted += part * stands(low, slid(points, seen, &shares));
+                about += part
+                    * Slip::of(points, seen, &shares, (ground.moved, ahead))
+                        .map_or(pivot, |slip| slip.pivot());
+                rest -= part;
+                let follow = part * smooth(FOLLOWS.0, FOLLOWS.1, low);
+                aim += follow * low.max(0.0);
+                follows += follow;
+                seen.clone_from(points);
             }
+            wanted += rest * here;
+            foot.pivot = about + rest * pivot;
+            aims[side] = (aim / follows.max(1e-6), follows);
             let wanted = wanted * share.clamp(0.0, 1.0);
             foot.wanted = wanted;
             foot.planted = if first {
@@ -383,8 +413,18 @@ impl Feet {
         // The feet's own turns come first, because they change what is
         // lowest.
         let mut turned = false;
-        for (foot, leg) in self.feet.iter().zip(&physique.legs) {
-            turned |= flatten(leg, pose, foot.planted);
+        for ((foot, leg), (aim, follows)) in self.feet.iter().zip(&physique.legs).zip(aims) {
+            let toes = leg.toe.map_or(0.0, |toe| {
+                // The toes meet the floor when the ball of the foot does,
+                // whether the foot stands or not.
+                let low = bearing_low(leg, pose);
+                let there = low.max(0.0) + (aim - low.max(0.0)) * follows;
+                let over = there * (1.0 - foot.planted) + pose.at(toe).z
+                    - low
+                    - physique.skeleton.rest_global[toe].at.z;
+                smooth(MEETS.0, MEETS.1, over) * bears
+            });
+            turned |= flatten(leg, pose, (foot.planted, toes.max(foot.planted)));
         }
         if turned {
             pose.update();
@@ -466,6 +506,8 @@ impl Feet {
         }
         for (side, leg) in physique.legs.iter().enumerate() {
             if kneels[side] <= 0.0 {
+                self.feet[side].knelt.clear();
+                self.feet[side].behind = Vec3::ZERO;
                 continue;
             }
             // The foot behind a knee on the floor turns about the knee.
@@ -474,6 +516,15 @@ impl Feet {
             let (knee, ankle) = (pose.at(leg.shin), pose.global[leg.foot]);
             let way = ankle.at - knee;
             let goal = way + (foot.moved + Vec3::Z * lift) * kneels[side];
+            // It comes to the right height, as far from the knee as before. A
+            // foot under its knee has no way to go for that.
+            let long = way.length();
+            let up = goal.z.clamp(-long, long);
+            let flat = goal.with_z(0.0);
+            let out = (long * long - up * up).max(0.0).sqrt();
+            let exact = flat.normalize_or_zero() * out + Vec3::Z * up;
+            let lies = smooth(0.35, 0.65, way.with_z(0.0).length() / long.max(1e-3));
+            let goal = (goal.normalize_or_zero() * long).lerp(exact, lies);
             let turn =
                 Quat::from_rotation_arc(way.normalize_or(Vec3::Y), goal.normalize_or(Vec3::Y));
             let shin = pose.global[leg.shin].turn;
@@ -486,6 +537,18 @@ impl Feet {
             if under > 0.0 {
                 bend(leg, pose, pose.at(leg.foot) + Vec3::Z * under, ankle.turn);
             }
+            // It rolls over its toes and does not slide while the shin turns.
+            let points = sole(leg, pose);
+            let (_, shares) = self::bearing(&points);
+            let ahead = pose.global[leg.foot].turn * leg.ahead;
+            let foot = &mut self.feet[side];
+            let slid = Slip::of(&points, &foot.knelt, &shares, (ground.moved, ahead))
+                .map_or(Vec3::ZERO, |s| s.there(foot.pivot));
+            foot.behind = ground.moved.turn * foot.behind - slid * foot.wanted;
+            foot.behind *= 1.0 - (1.0 - foot.wanted) * eased(step, BACK_S);
+            foot.behind = foot.behind.with_z(0.0).clamp_length_max(ROLLS);
+            foot.knelt = points;
+            roll(leg, pose, foot.behind * kneels[side]);
         }
     }
 }
@@ -503,8 +566,9 @@ fn under(leg: &Leg, pose: &Pose) -> f32 {
 
 /// Lays a nearly flat planted sole flat, and bends the toes of a foot that
 /// rolls over them. Says whether it turned anything.
-fn flatten(leg: &Leg, pose: &mut Pose, planted: f32) -> bool {
-    if planted <= 0.01 {
+/// `planted` says how much the foot stands, and how much its toes do.
+fn flatten(leg: &Leg, pose: &mut Pose, (planted, on_toes): (f32, f32)) -> bool {
+    if on_toes <= 0.01 {
         return false;
     }
     let turn = pose.global[leg.foot].turn;
@@ -525,25 +589,56 @@ fn flatten(leg: &Leg, pose: &mut Pose, planted: f32) -> bool {
             .normalize_or_zero();
         let flat = up - across * up.dot(across);
         let most = TOES.to_radians();
-        let level = across
-            .dot(flat.cross(Vec3::Z))
-            .atan2(flat.z)
-            .clamp(-most, most);
+        let level = across.dot(flat.cross(Vec3::Z)).atan2(flat.z);
+        // The toes of a foot that lies on its instep keep the clip's bend.
+        let level = level.clamp(-most, most) * smooth(OVER.0, OVER.1, level.abs().to_degrees());
         pose.global[leg.foot].turn = foot;
-        pose.turn(toe, Quat::from_axis_angle(across, level * planted) * toes);
+        pose.turn(toe, Quat::from_axis_angle(across, level * on_toes) * toes);
     }
     true
 }
 
+/// Moves the ball of a foot behind a knee on the floor by `way`: the shin turns
+/// about the knee, and the foot rolls on its toes.
+fn roll(leg: &Leg, pose: &mut Pose, way: Vec3) {
+    let Some(toe) = leg.toe.filter(|_| way.length_squared() > 1e-8) else {
+        return;
+    };
+    let points = [leg.shin, leg.foot, toe].map(|j| pose.at(j));
+    let along = (points[2] - points[0]).with_z(0.0).normalize_or_zero();
+    // A foot in line with its shin lies on the floor and cannot roll.
+    let bent = (points[1] - points[0])
+        .angle_between(points[2] - points[1])
+        .to_degrees();
+    let way = way - along * way.dot(along) * (1.0 - smooth(ROLLS_BENT.0, ROLLS_BENT.1, bent));
+    let Some([first, second]) = two_bone(points, points[2] + way, Vec3::ZERO, None) else {
+        return;
+    };
+    let turns = [leg.shin, leg.foot, toe].map(|j| pose.global[j].turn);
+    pose.turn(leg.shin, first * turns[0]);
+    pose.update();
+    pose.turn(leg.foot, second * first * turns[1]);
+    pose.update();
+    pose.turn(toe, turns[2]);
+    pose.update();
+}
+
 /// Bends a leg so that its ankle comes to `goal`, and gives the foot its
 /// `turn` back.
-fn bend(leg: &Leg, pose: &mut Pose, goal: Vec3, turn: Quat) {
+pub(crate) fn bend(leg: &Leg, pose: &mut Pose, goal: Vec3, turn: Quat) {
     let points = [leg.thigh, leg.shin, leg.foot].map(|j| pose.at(j));
     if points[2].distance_squared(goal) < 1e-10 {
         return;
     }
-    let ahead = turn * leg.ahead;
-    let Some([first, second]) = two_bone(points, goal, ahead * KNEE_HANG, None) else {
+    let line = (points[2] - points[0]).normalize_or(Vec3::NEG_Z);
+    let ahead = pose.global[leg.shin].turn * leg.knee;
+    let ahead = ahead - line * ahead.dot(line);
+    // A folded leg has its shin's front along that line, and no wrong side.
+    let clear = smooth(0.7, 0.95, ahead.length());
+    let front = ahead.normalize_or_zero();
+    let wrong = (points[0] - points[1]).dot(front).max(0.0) * clear;
+    let hang = ahead * KNEE_HANG + front * wrong;
+    let Some([first, second]) = two_bone(points, goal, hang, None) else {
         return;
     };
     let (thigh, shin) = (pose.global[leg.thigh].turn, pose.global[leg.shin].turn);

@@ -55,6 +55,15 @@ const TWISTED: f32 = 100.0;
 /// A real hand turns about 150 degrees against the upper arm, from palm up to
 /// palm down.
 const WRUNG: f32 = 150.0;
+/// A shoulder turns an upper arm by about 90 degrees each way about its own
+/// length. A clip that turns it by more than this wrings its skin.
+const SHOULDER: f32 = 120.0;
+/// A foot turns by about this much each way under its shin (degrees).
+const ANKLE: f32 = 40.0;
+/// An elbow is a hinge that bends forward. A clip that bends it this far to
+/// the side (degrees) wrings the skin above and below it. An arm that is bent
+/// less than the second has no way that it bends.
+const SIDEWAYS: (f32, f32) = (60.0, 20.0);
 /// How long before and after a moment its cause may be (seconds).
 const NEAR_S: f32 = 0.1;
 /// A foot that turns this far while it stands (degrees) slides at its heel or
@@ -63,6 +72,15 @@ const PIVOT: f32 = 10.0;
 /// A left hand on its way to the weapon or from it is at most this far off
 /// (metres).
 const TAKES: f32 = 0.06;
+
+/// An arm or a blade that is in the body for less than this (seconds) while the clip
+/// turns it by more than this in a sixtieth of a second (degrees) swings past
+/// the body. The way round it would turn its joints faster than their limit.
+const PASSES: (f32, f32) = (0.1, 5.0);
+/// A weapon in both hands that the clip turns by this much in a sixtieth of a
+/// second (degrees) takes the arm that holds it second along. A shorter arm
+/// turns farther for that, up to `LEAPS`.
+const TAKEN: f32 = 5.0;
 
 /// The joints at the upper ends of the arms' and the legs' bones. The next
 /// joint is at the lower end.
@@ -95,6 +113,12 @@ pub struct Facts {
     twist: [Vec<f32>; 2],
     /// How far each hand is twisted against its upper arm (degrees).
     wrung: [Vec<f32>; 2],
+    /// How far each upper arm is twisted against the chest (degrees).
+    shoulder: [Vec<f32>; 2],
+    /// How far from straight ahead each elbow bends (degrees).
+    sideways: [Vec<f32>; 2],
+    /// How far each foot is twisted against its shin (degrees).
+    ankle: [Vec<f32>; 2],
     /// How far the higher upper arm points above the shoulder, seen from the
     /// chest (degrees).
     raised: Vec<f32>,
@@ -106,10 +130,11 @@ pub struct Facts {
 }
 
 impl Facts {
+    /// `stance` is how the original has each weapon in its ready stance.
     pub fn of(
         original: &[Moment],
         rest: &[(Vec3, Quat)],
-        weapons: &[[Option<InHand>; 2]],
+        (weapons, stance): (&[[Option<InHand>; 2]], [Option<InHand>; 2]),
         both: Vec<bool>,
         step: f32,
     ) -> Facts {
@@ -138,7 +163,10 @@ impl Facts {
                 .collect();
             turned[s] = held
                 .iter()
-                .map(|w| w.map_or(0.0, |w| w.turned(&most)))
+                .map(|w| {
+                    let from = |usual: InHand| w.map_or(0.0, |w| w.turned(&usual));
+                    from(most).max(stance[s].map_or(0.0, from))
+                })
                 .collect();
         }
         let twist = [3, 6].map(|arm| {
@@ -155,6 +183,18 @@ impl Facts {
                     let wrist = twisted(m, rest, [arm + 1, arm + 2], arm + 1);
                     wrapped(elbow + wrist).abs()
                 })
+                .collect()
+        });
+        let shoulder = [3, 6].map(|arm| {
+            (original.iter())
+                .map(|m| twisted(m, rest, [1, arm], arm).abs())
+                .collect()
+        });
+        let sideways =
+            [3, 6].map(|arm| (original.iter()).map(|m| off_hinge(m, rest, arm)).collect());
+        let ankle = [10, 13].map(|shin| {
+            (original.iter())
+                .map(|m| twisted(m, rest, [shin, shin + 1], shin).abs())
                 .collect()
         });
         let raised = (original.iter())
@@ -180,6 +220,9 @@ impl Facts {
             turns,
             twist,
             wrung,
+            shoulder,
+            sideways,
+            ankle,
             raised,
             both,
         }
@@ -261,15 +304,69 @@ impl Facts {
         })
     }
 
+    /// How fast `joints` turn up to this moment (degrees in a sixtieth of a
+    /// second).
+    fn swings(&self, joints: std::ops::Range<usize>, at: usize) -> f32 {
+        let from = at.saturating_sub(self.near);
+        let to = (at + 1).min(self.turns.len());
+        (self.turns[from.min(to)..to].iter())
+            .flat_map(|now| &now[joints.clone()])
+            .copied()
+            .fold(0.0, f32::max)
+    }
+
+    /// Why a blade may touch the body for `lasts` seconds.
+    pub fn blade_passes(&self, at: usize, lasts: f32) -> Option<String> {
+        let fast = self.swings(3..9, at);
+        (lasts < PASSES.0 && fast > PASSES.1).then(|| {
+            format!(
+                "the clip swings the blade past the body, turning the arm by {fast:.0}° in \
+                 1/60 s, and it touches the body for {:.0} ms",
+                lasts * 1000.0
+            )
+        })
+    }
+
+    /// Why the arm of `side` may touch the body for `lasts` seconds.
+    pub fn passes(&self, side: usize, at: usize, lasts: f32) -> Option<String> {
+        let fast = self.swings(if side == 0 { 3..5 } else { 6..8 }, at);
+        (lasts < PASSES.0 && fast > PASSES.1).then(|| {
+            format!(
+                "the clip swings the arm past the body, turning it by {fast:.0}° in 1/60 s, \
+                 and it touches the body for {:.0} ms",
+                lasts * 1000.0
+            )
+        })
+    }
+
     fn twisted(&self, side: usize, at: usize) -> Option<String> {
         let twist = self.most(&self.twist[side], at);
         (twist > TWISTED).then(|| format!("the clip twists the wrist by {twist:.0}°"))
     }
 
-    /// Why a joint may jump, or a limb collapse.
-    pub fn joint(&self, joint: usize, at: usize) -> Option<String> {
+    /// Whether a weapon in both hands takes the second arm along, which turns
+    /// by `turn` more than the original's.
+    fn taken(&self, turn: f32, at: usize) -> Option<String> {
+        let from = at.saturating_sub(self.near);
+        let to = (at + self.near + 1).min(self.both.len());
+        let both = self.both[from.min(to)..to].iter().any(|both| *both);
+        let fast = (self.turns[from.min(to)..to].iter())
+            .map(|now| now[8])
+            .fold(0.0, f32::max);
+        (both && turn < LEAPS && fast > TAKEN).then(|| {
+            format!(
+                "both hands hold a weapon that the clip turns by {fast:.0}° in 1/60 s, \
+                 and a shorter arm turns farther to stay on it"
+            )
+        })
+    }
+
+    /// Why a joint may jump by `turn`.
+    pub fn joint(&self, joint: usize, turn: f32, at: usize) -> Option<String> {
         match joint {
-            3..=5 => self.twisted(0, at).or_else(|| self.leaps(3..6, at)),
+            3..=5 => (self.twisted(0, at))
+                .or_else(|| self.leaps(3..6, at))
+                .or_else(|| self.taken(turn, at)),
             6..=8 => self.twisted(1, at).or_else(|| self.leaps(6..9, at)),
             9..=11 => self.leaps(9..12, at),
             12..=14 => self.leaps(12..15, at),
@@ -290,13 +387,30 @@ impl Facts {
         let arm = name
             .get(1..)
             .is_some_and(|n| n.starts_with("bicep") || n.starts_with("forearm"));
+        if name[1..].starts_with("shin") {
+            let twist = self.most(&self.ankle[side], at);
+            return (twist > ANKLE)
+                .then(|| format!("the clip twists the foot by {twist:.0}° against the shin"));
+        }
         arm.then(|| {
-            self.twisted(side, at).or_else(|| {
-                let wrung = self.most(&self.wrung[side], at);
-                (wrung > WRUNG).then(|| {
-                    format!("the clip twists the hand by {wrung:.0}° against the upper arm")
+            self.twisted(side, at)
+                .or_else(|| {
+                    let wrung = self.most(&self.wrung[side], at);
+                    (wrung > WRUNG).then(|| {
+                        format!("the clip twists the hand by {wrung:.0}° against the upper arm")
+                    })
                 })
-            })
+                .or_else(|| {
+                    let twist = self.most(&self.shoulder[side], at);
+                    (twist > SHOULDER && name[1..].starts_with("bicep")).then(|| {
+                        format!("the clip twists the upper arm by {twist:.0}° in the shoulder")
+                    })
+                })
+                .or_else(|| {
+                    let way = self.most(&self.sideways[side], at);
+                    (way > SIDEWAYS.0)
+                        .then(|| format!("the clip bends the elbow {way:.0}° off its hinge"))
+                })
         })
         .flatten()
     }
@@ -342,6 +456,21 @@ pub fn slides(slid: f32, limit: f32, turned: f32) -> Option<String> {
     }
 }
 
+/// A foot of the original this far over the floor does not stand on it
+/// (metres).
+const HANGS: f32 = 0.015;
+
+/// Why a foot may stand `high` over the floor (metres), where the original's
+/// foot is `was` over it.
+pub fn hangs(was: f32, high: f32) -> Option<String> {
+    (was > HANGS && high <= was).then(|| {
+        format!(
+            "the original's own foot is {:.1} cm over the floor",
+            was * 100.0
+        )
+    })
+}
+
 /// How much of its width the leg of a person loses at the knee: the bend in
 /// degrees, and the loss that the scanned bodies of MHR show at that bend.
 const NARROWS: [(f32, f32); 4] = [(100.0, 0.11), (117.0, 0.15), (132.0, 0.225), (147.0, 0.29)];
@@ -385,7 +514,7 @@ fn usual(held: &[Option<InHand>]) -> Option<InHand> {
     few.iter().copied().min_by(|a, b| far(a).total_cmp(&far(b)))
 }
 
-/// How far `joints[1]` is twisted against `joints[0]` about the forearm that
+/// How far `joints[1]` is twisted against `joints[0]` about the bone that
 /// begins at `fore`, against the body at rest (degrees).
 fn twisted(now: &Moment, rest: &[(Vec3, Quat)], joints: [usize; 2], fore: usize) -> f32 {
     let away = |j: usize| (now.joints[j].1 * rest[j].1.inverse()).normalize();
@@ -395,6 +524,21 @@ fn twisted(now: &Moment, rest: &[(Vec3, Quat)], joints: [usize; 2], fore: usize)
         .dot(axis)
         .atan2(under.w);
     wrapped(2.0 * half.to_degrees())
+}
+
+/// How far from straight ahead the elbow of the arm that begins at `arm` bends
+/// (degrees).
+fn off_hinge(now: &Moment, rest: &[(Vec3, Quat)], arm: usize) -> f32 {
+    let away = |j: usize| (now.joints[j].1 * rest[j].1.inverse()).normalize();
+    let along = |j: usize| (rest[j + 1].0 - rest[j].0).normalize_or(Vec3::X);
+    let axis = along(arm);
+    let way = away(arm).inverse() * away(arm + 1) * along(arm + 1);
+    let across = way - axis * way.dot(axis);
+    if way.angle_between(axis).to_degrees() < SIDEWAYS.1 {
+        return 0.0;
+    }
+    let front = Vec3::Y - axis * axis.y;
+    across.angle_between(front).to_degrees()
 }
 
 /// An angle between -180 and 180 degrees.

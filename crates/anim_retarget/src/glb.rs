@@ -115,8 +115,8 @@ impl File {
             }
         };
         let words = |b: &[u8]| -> Vec<u32> {
-            b.chunks_exact(4)
-                .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+            (b.as_chunks::<4>().0.iter())
+                .map(|b| u32::from_le_bytes(*b))
                 .collect()
         };
         match packed
@@ -127,7 +127,9 @@ impl File {
             "NONE" => {}
             "QUATERNION" => {
                 let mut turns: Vec<[i16; 4]> = bytes
-                    .chunks_exact(8)
+                    .as_chunks::<8>()
+                    .0
+                    .iter()
                     .map(|b| std::array::from_fn(|i| i16::from_le_bytes([b[2 * i], b[2 * i + 1]])))
                     .collect();
                 meshopt::decode_filter_quat(&mut turns);
@@ -320,7 +322,7 @@ pub fn read(bytes: &[u8], wanted: Option<&str>, rate: f32) -> Result<Motion, Str
             .unwrap_or("LINEAR");
         if way == "CUBICSPLINE" {
             // In, value, out. The keys are close enough to go straight.
-            values = values.chunks_exact(3).map(|v| v[1]).collect();
+            values = values.as_chunks::<3>().0.iter().map(|v| v[1]).collect();
         }
         if times.is_empty() || values.len() != times.len() {
             continue;
@@ -421,7 +423,7 @@ pub fn read(bytes: &[u8], wanted: Option<&str>, rate: f32) -> Result<Motion, Str
         })
         .collect();
     Ok(Motion {
-        name: names.get(index).cloned().unwrap_or_default(),
+        name: names.get(index).cloned().unwrap_or(String::new()),
         step: 1.0 / rate,
         bones,
         rested,

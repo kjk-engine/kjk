@@ -54,6 +54,20 @@ pub struct Kind {
     /// The game plays it in the air, on a wall, on a slope or in a saddle, so
     /// that the clip's own floor says nothing.
     pub air: bool,
+    /// The clip of an actor in a staged cutscene. It holds the way of the
+    /// actor through the scene, and the floor of the scene is not at the
+    /// model's root. The game leaves the feet as the clip has them.
+    pub staged: bool,
+}
+
+/// Whether the model `source` is an actor of a staged cutscene: its name
+/// starts with the name of the area (`m01aa_c01_char01`, `153har_...`).
+pub fn staged(source: &str) -> bool {
+    let letters = source.as_bytes();
+    let digits = |from: usize, to: usize| {
+        (letters.get(from..to)).is_some_and(|part| part.iter().all(u8::is_ascii_digit))
+    };
+    source.starts_with('m') && digits(1, 3) || digits(0, 3)
 }
 
 const fn kind(group: Group, held: Held) -> Kind {
@@ -63,6 +77,7 @@ const fn kind(group: Group, held: Held) -> Kind {
         gait: false,
         looped: false,
         air: false,
+        staged: false,
     }
 }
 
@@ -448,6 +463,7 @@ pub fn jedi_academy(name: &str, loops: bool) -> Kind {
         gait,
         looped: loops,
         air: off_the_floor(group, body, &upper),
+        staged: false,
     }
 }
 

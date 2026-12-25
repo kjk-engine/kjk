@@ -309,7 +309,7 @@ impl Physique {
                 .max(here.in_palm(nodes, &angles));
             let palm = arm.palm[..arm.flat]
                 .iter()
-                .map(|&i| field.at(here.back.point(self.figure.place(&nodes, i))))
+                .map(|&i| field.at(here.back.point(self.figure.place(nodes, i))))
                 .fold(f32::MAX, f32::min);
             let cost = shape
                 + (palm.max(0.0) / 0.002).powi(2)

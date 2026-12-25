@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use body_motion::settle::Step;
 use motion_audit::run::{Body, Order, Record};
 use motion_audit::source::{self, Install};
-use motion_audit::{checks, report, run};
+use motion_audit::{checks, looked, report, run};
 use vfs::Game;
 
 fn main() {
@@ -178,7 +178,7 @@ fn start() -> Result<(), String> {
             }
         }
         [which @ ("worst" | "open"), file, check, most] => {
-            let records = read(file)?;
+            let records = judged(file)?;
             let check = named(check)?;
             print!(
                 "{}",
@@ -190,19 +190,19 @@ fn start() -> Result<(), String> {
                 )
             );
         }
-        ["exceptions", file] => print!("{}", report::exceptions(&read(file)?)),
+        ["exceptions", file] => print!("{}", report::exceptions(&judged(file)?)),
         ["plan", before, now @ ..] => {
-            let now = now.first().map_or(Ok(Vec::new()), |file| read(file))?;
+            let now = now.first().map_or(Ok(Vec::new()), |file| judged(file))?;
             print!("{}", report::plan(&read(before)?, &now));
         }
         ["tables", file] => {
-            let records = read(file)?;
+            let records = judged(file)?;
             println!("{}\n{}", report::checks(&records), report::groups(&records));
         }
         _ => {
             return Err("nodes|clips <game> <model> [mod...], sources <game>, \
                         run mod=<dir> out=<file> [games=k1,tsl,ja] [bodies=woman,man] \
-                        [only=<word>,... or only=@<file of words>] [scenes] [modern=<list>] [raw] [jobs=8], film <folder> <pictures> <metres> <body or a node> <as run>, grips, turns <as run>, tables <file>, plan <before> [<now>], \
+                        [only=<word>,... or only=@<file of words>] [size=<share of the height>] [scenes] [modern=<list>] [raw] [jobs=8], film <folder> <pictures> <metres> <body or a node> <as run>, grips, turns <as run>, tables <file>, plan <before> [<now>], \
                         worst|open <file> <check> <count>, exceptions <file>, why|trace <check> <as run>"
                 .into());
         }
@@ -219,6 +219,13 @@ fn named(check: &str) -> Result<checks::Check, String> {
 fn read(file: &str) -> Result<Vec<Record>, String> {
     let text = std::fs::read_to_string(file).map_err(|e| format!("{file}: {e}"))?;
     serde_json::from_str(&text).map_err(|e| format!("{file}: {e}"))
+}
+
+/// The same with the reasons that were written by hand.
+fn judged(file: &str) -> Result<Vec<Record>, String> {
+    let mut records = read(file)?;
+    looked::mark(&mut records)?;
+    Ok(records)
 }
 
 /// What to measure and the file for the results.
@@ -255,6 +262,10 @@ fn order(words: &[&str]) -> Result<(Order, Option<String>), String> {
                 }
             }
             Some(("jobs", v)) => order.jobs = v.parse().map_err(|_| "jobs?")?,
+            Some(("size", v)) => {
+                let size = v.parse().map_err(|_| "size?")?;
+                order.bodies.iter_mut().for_each(|body| body.size = size);
+            }
             Some(("without", v)) => {
                 let named = |name: String| {
                     let step = Step::ALL

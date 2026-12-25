@@ -165,15 +165,16 @@ Several agents share the computer.
 The most important things come first.
 
 1. **Judge the bodies again.** Take pictures of both bodies from all sides, at rest and in about 20 clips, and compare them with real anatomy. Look at the shoulders with raised arms, the armpits, the knees, the groin, the hips in a deep crouch, the wrists, the hands and the feet. There is no record of a close look at the hands, the feet and the nails after the finger bones were added.
-2. **Faults in motion.** The list of open clips is in `docs/BODY-MOTION-PLAN.md`. The most visible ones are the skin over the strap of the bra when a shoulder is raised, and falls and rolls that float or sink. The engine has no morphs while the game runs, so a correction of the skin must be a bone.
+2. **Faults in motion.** The list of open clips is in `docs/BODY-MOTION-PLAN.md`. Most of them are arms that press into the fuller body for a moment, and fingers that go a little too deep into a grip. The hands on weapons are the most visible fault. Some touch a hilt with the back of the fingers, some hold air beside it, and the fingers stand apart where they should lie side by side. The engine has no morphs while the game runs, so a correction of the skin must be a bone.
 3. **Skin of the body.** The pictures come from `textures/body_skin.py`. The skin of the face has much finer detail now, so the body looks plainer beside it. The body needs pores, fine lines, knuckles, nails, veins and believable colour differences at the same quality. `textures/skin_structure.py` shows how the face does it. It works on the graphics card and needs about 15 seconds.
-4. **Bodies of the extreme sliders in motion.** The fist of the heaviest man sinks up to 40 mm into the belly in the run. Hands, arms and thighs of wide bodies need room.
+4. **Bodies of the extreme sliders in motion.** The height slider of Studio's character creator only makes the head larger or smaller. `body_shape/sliders.py` describes height as a uniform scale of the whole character, and only the older code in `crates/kjk_studio/src/mpfb.rs` applies that scale. The fist of the heaviest man sinks up to 40 mm into the belly in the run. Hands, arms and thighs of wide bodies need room.
 5. **Neck bones.** The exporter still needs a repair of the female neck bone. The male body model has no neck bone, so the collars of men stay with the chest when the neck turns. Agree on this with the face agent.
 6. **Smaller models.** The bra shows gaps in the medium model. The underwear in the low model was not checked. In both, the bare skin must stay hidden when the character wears underwear.
 7. **Clothes in fast poses.** Up to 0.45% of the covered skin and up to 1.64% of the underwear still come through in fast poses. Add a run with the left leg in front and a high kick to the poses of the fitter.
 8. **The outfits of KOTOR.** The test clothes from MakeHuman will never be used in the game, so do not improve them. The next step is the pilot from `docs/EQUIPMENT-PLAN.md`, with a Jedi robe, a heavy armor and one set of clothes. It needs the new rule for stiff plates and the field for loose cloth first. Robes and capes must move with the cloth solver that the engine already has.
-9. **The mod of the owner.** `mod_mhr_character` should be replaced by the new bodies and heads when both agents are done.
-10. **The game itself.** So far only Studio shows the new characters. Outfits, sliders and soft movement must work in the game too.
+9. **Separate toes.** The feet have no toes of their own, so bare feet look like socks. The owner wants separate toes for bare feet. They need new points on the body, so this is a task of its own, and it starts only after the face agent and the equipment agent agreed to it.
+10. **The mod of the owner.** `mod_mhr_character` should be replaced by the new bodies and heads when both agents are done.
+11. **The game itself.** The new bodies stand, move and fight in the game. Outfits, sliders and soft movement must work there too.
 
 The unticked entries of the checklist belong to this list as well. Many of them concern shoes, height, seats, paired animations and hands.
 
@@ -190,7 +191,9 @@ The unticked entries of the checklist belong to this list as well. Many of them 
 
 ## State of the tests
 
-The tests were not run after the last changes of 22 December 2026. The last full run had 270 passing and 10 failing tests in `approved`. The failing ones are `foot_planting`, `mod_precedence`, `kotor2_feats_in_kotor1`, `kotor2_powers_in_kotor1`, `firing_motion`, `saber_styles`, `sith_bleed`, `weather_in_scenes`, `script_room_clips` and `duel_rules`. They do not test the characters. `foot_planting`, `firing_motion` and `saber_styles` do concern movement, so find out whether the new bodies have anything to do with them.
+The last full run of `approved` had 270 passing and 10 failing tests. It was before the work on motion. The failing ones were `foot_planting`, `mod_precedence`, `kotor2_feats_in_kotor1`, `kotor2_powers_in_kotor1`, `firing_motion`, `saber_styles`, `sith_bleed`, `weather_in_scenes`, `script_room_clips` and `duel_rules`.
+
+Three of them concern movement, and they were run again on 25 December 2026 with an installed KOTOR 1 that has no mods in its `Override` folder. `foot_planting` and `saber_styles` pass. In `saber_styles` the check of the stance set now switches the Advanced rules on first, because the stances of a style play only under those rules. `firing_motion` fails 4 of its 40 checks. All four pose the old bodies of KOTOR. A build of `main` at commit `a24884326`, from before the work on the new bodies, fails the same four checks, and its measured values are the same. The four are `raised_rifle_clears_face`, `each_gun_raised_on_carth`, `each_gun_raised_on_a_woman` and `each_gun_carried_on_carth`. The two checks in the middle now skip a gun whose model the installed game does not have. On `main` they stop at that gun.
 
 `verify_mhr_studio_e2e.py` always reports success, because it reads the wrong field of Studio's answer. Do not trust it. One check in `verify_stage_c_physics.py`, called `pass_compressed_and_armored_zero`, failed before this work already.
 

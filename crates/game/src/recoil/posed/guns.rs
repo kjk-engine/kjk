@@ -239,7 +239,10 @@ fn each_gun(scene: &mut Scene, body: (&str, &str, &str)) -> Result<String, Strin
         else {
             return Err(format!("{gun}: baseitems.2da row {row} is no blaster"));
         };
-        scene.regun(&discovery, (model, wield))?;
+        if scene.regun(&discovery, (model, wield)).is_err() {
+            seen.push(format!("{gun} ({model}): the install has no such model"));
+            continue;
+        }
         let m = measure(scene, wield, blaster)?;
         let (before, least) = m.head;
         let [right, left] = m.forearms;

@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use asset_odyssey::anim::AnimationIr;
 use asset_odyssey::model::ModelIr;
-use body_fit::{Floor, Joint, Weapon};
+use body_fit::{Floor, Joint, Weapon, Wound};
 use glam::Vec3;
 
 use crate::drive::Drive;
@@ -83,12 +83,14 @@ impl body_fit::Fitting for Fitting {
             moved,
             share,
             own,
+            soles,
         } = floor;
         let stand = Stand {
             step,
             ground: Ground { moved },
             share,
             own,
+            soles,
         };
         posed(&physique.skeleton, local, |pose| {
             self.settle.stand(physique, pose, stand)
@@ -102,6 +104,13 @@ impl body_fit::Fitting for Fitting {
         });
     }
 
+    fn marks(&mut self, local: &mut Vec<Joint>) {
+        let physique = &self.body.0.physique;
+        posed(&physique.skeleton, local, |pose| {
+            self.settle.marks(physique, pose)
+        });
+    }
+
     fn hands(
         &mut self,
         local: &mut Vec<Joint>,
@@ -109,14 +118,22 @@ impl body_fit::Fitting for Fitting {
         grips: Option<&body_fit::Grips>,
         how: body_fit::Manner,
     ) {
-        let body_fit::Manner { own, eyes, hits } = how;
+        let body_fit::Manner {
+            own,
+            eyes,
+            hits,
+            second,
+            fingers,
+        } = how;
         let physique = &self.body.0.physique;
         let held = grips.and_then(|g| g.downcast_ref::<Grips>());
         let hands = Hands {
             own,
             eyes,
             hits,
-            ..held.map(|g| g.hands(own)).unwrap_or_default()
+            both: second,
+            fingers,
+            ..held.map_or(Hands::default(), |g| g.hands(own))
         };
         posed(&physique.skeleton, local, |pose| {
             self.settle.hands(physique, pose, step, hands)
@@ -142,7 +159,9 @@ impl body_fit::Bones for Bones {
         &self.skeleton.rest
     }
 
-    fn drive(&self, local: &mut Vec<Joint>) {
-        posed(&self.skeleton, local, |pose| self.drive.drive(pose));
+    fn drive(&self, local: &mut Vec<Joint>, wound: &mut Wound) {
+        posed(&self.skeleton, local, |pose| {
+            self.drive.drive_on(pose, wound)
+        });
     }
 }

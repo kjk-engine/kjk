@@ -264,8 +264,10 @@ impl Figure {
         }
         let triangles = mesh
             .indices
-            .chunks_exact(3)
-            .map(|t| [t[0], t[1], t[2]].map(|i| i + first as u32))
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .map(|t| t.map(|i| i + first as u32))
             .collect();
         self.layers.push(Layer {
             name,

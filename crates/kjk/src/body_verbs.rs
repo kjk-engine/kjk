@@ -68,8 +68,8 @@ pub struct BodiesArgs {
     /// Measure every clip of both KOTOR games and of Jedi Academy on the new
     /// female and male bodies instead, from this mod folder and without the
     /// game's window: feet, hands, fingers, weapons, joints, skin and
-    /// clothes. Writes `bodies.json` and `bodies.md`. `--only` takes words of
-    /// clip names here
+    /// clothes. Writes `bodies.json`, `bodies.md` and `exceptions.md`. `--only`
+    /// takes words of clip names here
     #[arg(long, value_name = "MOD", conflicts_with_all = ["ja", "clips", "from_frames", "quick"])]
     pub bodies: Vec<PathBuf>,
     /// Only clips of these games: `k1`, `tsl`, `ja`
