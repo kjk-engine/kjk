@@ -455,7 +455,8 @@ fn remake_walls(scene: &LoadedScene) -> Option<Stage> {
             return Ok(None);
         };
         let bark = area_data.bark()?;
-        if let Some(fresh) = walls.with_rock(rock).and_then(|w| w.with_bark(bark)) {
+        if let Some(mut fresh) = walls.with_rock(rock).and_then(|w| w.with_bark(bark)) {
+            fresh.look = area_data.shading_logged();
             return Ok(Some(fresh));
         }
         let fresh = (area_data.walls())

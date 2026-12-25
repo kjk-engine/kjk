@@ -85,9 +85,9 @@ import kjk::odyssey_ambient::{
 @if(!NON_ROOM_SURFACE && !COMPUTE_SHADOW_RAYS) import kjk::odyssey_room_shadow::{room_shadow};
 @if(HIDE_SURFACE && HAS_HEIGHT_MAP) import kjk::odyssey_hide::{hide_pores};
 @if(HIDE_SURFACE) import kjk::odyssey_hide::{
-    HIDE_PAINT_SOFT, hide_bare, hide_cosines, hide_film, hide_glow, hide_mirror_lamp, hide_mirror_room, hide_own_shadow,
-    hide_dark, hide_paint, HIDE_PORE_DARK, hide_lost_spread, hide_pore_spread, hide_ready_shine, hide_shine_tint, hide_hue, hide_spread,
-    hide_pore, hide_roughness, hide_shut, hide_soaked, hide_broad, hide_damp, hide_film_of, hide_damp_of, HIDE_FORM, hide_soft, hide_soft_level, hide_squeezed, lid_room_shine,
+    hide_look, hide_bare, hide_cosines, hide_film, hide_glow, hide_mirror_lamp, hide_mirror_room, hide_own_shadow,
+    hide_dark, hide_paint, hide_lost_spread, hide_pore_spread, hide_ready_shine, hide_shine_tint, hide_hue, hide_spread,
+    hide_pore, hide_roughness, hide_shut, hide_soaked, hide_broad, hide_damp, hide_film_of, hide_damp_of, hide_soft, hide_soft_level, hide_squeezed, lid_room_shine,
     lid_shine, on_body
 };
 import kjk::odyssey_fight_lights::{
@@ -1190,7 +1190,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
         // Squeezed skin creases deeper, and stretched skin smooths out.
 @if(HIDE_SURFACE) {
         // Stretched hide keeps most of its wrinkles: the fat under it moves, and the skin slides.
-        let crease = clamp(1.0 + select(2.0, 5.0, squeeze > 0.0) * squeeze, 0.6, 2.0);
+        let crease = clamp(1.0 + select(hide_look.squeeze.x, hide_look.squeeze.y, squeeze > 0.0) * squeeze, hide_look.squeeze.z, hide_look.squeeze.w);
 } @else {
         let crease = max(1.0 + FOLD_DEPTH * squeeze, 0.15);
 }
@@ -1208,11 +1208,11 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             // Even hide seen at a slant is squeezed into short strokes, like fur. So its fine wrinkles and marks fade there.
             let slant = 1.0 - smoothstep(0.12, 0.64, dot(geom_normal, normalize(view.world_position - in.world_position.xyz)));
             hide_paint = mix(vec3<f32>(1.0), (textureSampleLevel(base_texture, base_sampler, uv, soft_level).rgb + 0.02)
-                / (textureSampleBias(base_texture, base_sampler, uv, view.mip_bias).rgb + 0.02), mix(HIDE_PAINT_SOFT, 1.0, slant));
+                / (textureSampleBias(base_texture, base_sampler, uv, view.mip_bias).rgb + 0.02), mix(hide_look.soft.z, 1.0, slant));
             // The light that spreads under a bump fills its dark side.
             hide_soft = safe_normalize(mix(geom_normal, compute_shading_normal(geom_normal, uv, wide, dp1, dp2, duv1, duv2), 0.5), geom_normal);
             // The large shape, for the oil and the moisture on him. A smaller mip would show the triangles.
-            let form = textureSampleLevel(bump_normal_texture, base_sampler, uv, max(level, log2(max(HIDE_FORM / max(metres, 1e-6), 1.0))));
+            let form = textureSampleLevel(bump_normal_texture, base_sampler, uv, max(level, log2(max(hide_look.soft.y / max(metres, 1e-6), 1.0))));
             hide_broad = safe_normalize(mix(geom_normal, compute_shading_normal(geom_normal, uv, form, dp1, dp2, duv1, duv2), 0.13), geom_normal);
             hide_pore = 1.0;
             hide_pore_spread = 0.0;
@@ -1839,15 +1839,14 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
 @if(HIDE_SURFACE) {
         if on_body() {
             hide_hue = (base.rgb + 0.02) / (dot(base.rgb, LUMA) + 0.02);
-            // Dark red flesh in the mouth and the nostrils is not his blue green back.
-            hide_dark = (1.0 - smoothstep(0.10, 0.34, dot(base.rgb, LUMA))) * (1.0 - smoothstep(1.10, 1.45, hide_hue.r));
+            // Dark red flesh in a mouth or a nostril is not dark hide.
+            hide_dark = (1.0 - smoothstep(hide_look.dark.x, hide_look.dark.y, dot(base.rgb, LUMA))) * (1.0 - smoothstep(hide_look.dark.z, hide_look.dark.w, hide_hue.r));
             skin.a = hide_ready_shine(shade_normal, geom_normal, skin.b, skin.a);
             let shut = hide_shut(rest_open);
             skin.b *= mix(0.72, 1.0, hide_pore);
-            // A closed crease is a deeper olive. A warm dark drew brown lines like the grain of wood.
-            base = vec4<f32>(hide_soaked(base.rgb * hide_paint * (1.0 - HIDE_PORE_DARK * (1.0 - hide_pore) * (1.0 - hide_film)) * pow(vec3<f32>(skin.b), vec3<f32>(0.13, 0.12, 0.13))) * shut, base.a);
+            base = vec4<f32>(hide_soaked(base.rgb * hide_paint * (1.0 - hide_look.pores.w * (1.0 - hide_pore) * (1.0 - hide_film)) * pow(vec3<f32>(skin.b), hide_look.crease_paint.xyz)) * shut, base.a);
         } else {
-            base = vec4<f32>(base.rgb * pow(vec3<f32>(skin.b), vec3<f32>(0.75, 0.95, 1.05)), base.a);
+            base = vec4<f32>(base.rgb * pow(vec3<f32>(skin.b), hide_look.lid_crease.xyz), base.a);
         }
 }
     }

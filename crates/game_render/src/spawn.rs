@@ -3237,6 +3237,13 @@ impl<'t> Spawner<'t> {
                             (true, false) => crate::material::HIDE_PART,
                             (false, _) => 2.0,
                         };
+                        if let Some(facts) = diffuse.filter(|facts| facts.folds) {
+                            let (look, wrong) = kjk_game::shading_file::hide_look(&facts.hide);
+                            for why in wrong {
+                                bevy::log::warn!("the hide {}: {why}", texture.unwrap_or("?"));
+                            }
+                            material.hide = Some(Box::new(look));
+                        }
                         material.pbr_rm = Some(skin);
                         material.dir_lightmap = Some(table);
                     } else if enhanced

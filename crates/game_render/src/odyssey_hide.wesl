@@ -17,13 +17,40 @@ import kjk::tone::{decode_22};
 
 const FILM_F0: f32 = 0.03;
 
+// The numbers that make one creature's hide differ from another's
+// (`kjk_game::shading_file::HideLook`, in the same order, which says what
+// each one is). A mod sets them in the TXI of the creature's skin texture.
+// No number that suits one creature alone belongs in this file.
+struct HideLook {
+    glow: vec4<f32>,
+    glow_dark: vec4<f32>,
+    glow_thin: vec4<f32>,
+    oil: vec4<f32>,
+    oil_dark: vec4<f32>,
+    dark: vec4<f32>,
+    mouth: vec4<f32>,
+    spit: vec4<f32>,
+    pores: vec4<f32>,
+    pore_depth: vec4<f32>,
+    pore_place: vec4<f32>,
+    soft: vec4<f32>,
+    sharp: vec4<f32>,
+    mirror: vec4<f32>,
+    rough: vec4<f32>,
+    crease: vec4<f32>,
+    crease_paint: vec4<f32>,
+    lid_crease: vec4<f32>,
+    squeeze: vec4<f32>,
+}
+@group(constants::MATERIAL_BIND_GROUP) @binding(94) var<uniform> hide_look: HideLook;
+
 // The thickness of the film at this fragment, from 0 (dry) to 1.
 var<private> hide_film: f32;
 // The thin moisture on the skin, from 0 to 1.
 var<private> hide_damp: f32;
 // How much of the lamp and the room the folds let in, on the skin and on the
 // film, and the film's roughness here.
-// How dark the skin is painted here, from 0 (his pale front) to 1 (his back).
+// How dark the skin is painted here, from 0 to 1 (`HideLook::dark`).
 var<private> hide_dark: f32;
 // The colour of the skin here, as bright as grey.
 var<private> hide_hue: vec3<f32>;
@@ -113,9 +140,9 @@ fn hide_ready_shine(n: vec3<f32>, geom: vec3<f32>, cavity: f32, roughness: f32) 
     hide_open = quiet;
     hide_film_open = mix(quiet, 1.0, hide_film * hide_film);
     let film_n = film_normal(n, geom);
-    hide_film_rough = hide_roughness(sqrt(sqrt(pow(mix(0.36, 0.23, hide_film), 4.0) + hide_spread)), dpdx(film_n), dpdy(film_n));
+    hide_film_rough = hide_roughness(sqrt(sqrt(pow(mix(hide_look.rough.z, hide_look.rough.w, hide_film), 4.0) + hide_spread)), dpdx(film_n), dpdy(film_n));
     // A pore is dull inside, and the skin between the pores is smooth.
-    let pored = saturate(roughness + HIDE_PORE_ROUGH * (1.0 - hide_pore));
+    let pored = saturate(roughness + hide_look.pores.z * (1.0 - hide_pore));
     return hide_roughness(hide_widened(pored, hide_spread + hide_pore_spread), dpdx(n), dpdy(n));
 }
 
@@ -124,18 +151,17 @@ fn hide_ready_shine(n: vec3<f32>, geom: vec3<f32>, cavity: f32, roughness: f32) 
 // own colour, so red fades last. Slime fills a crease, and wet flesh stays bright.
 fn hide_shut(cavity: f32) -> vec3<f32> {
     let shut = (1.0 - smoothstep(0.10, 0.62, cavity)) * (1.0 - hide_film);
-    return pow(vec3<f32>(mix(1.0, 0.30, shut)), vec3<f32>(0.92, 1.0, 1.10));
+    return pow(vec3<f32>(mix(1.0, hide_look.crease.w, shut)), hide_look.crease.xyz);
 }
 
 // Light from the room that comes out through thin skin.
 fn hide_glow(owner: u32, geom: vec3<f32>, v: vec3<f32>, thin: f32) -> vec3<f32> {
     let behind = mirror(owner, -geom, 0.0) + mirror(owner, vec3<f32>(0.0, 1.0, 0.0), 0.0) * 0.6;
     if !on_body() {
-        return thin * thin * behind * vec3<f32>(0.45, 0.36, 0.12) * (0.55 + 0.9 * pow(1.0 - saturate(dot(geom, v)), 2.0));
+        return thin * thin * behind * hide_look.glow.rgb * (0.55 + 0.9 * pow(1.0 - saturate(dot(geom, v)), 2.0));
     }
-    // Thick hide lets out a little olive, and thin flesh shows its blood.
-    let blood = mix(vec3<f32>(0.45, 0.36, 0.12), vec3<f32>(1.05, 0.34, 0.12), smoothstep(0.32, 0.62, thin));
-    return hide_dark * behind * vec3<f32>(0.018, 0.055, 0.048) + thin * thin * behind * blood * (0.55 + 0.9 * pow(1.0 - saturate(dot(geom, v)), 2.0));
+    let blood = mix(hide_look.glow.rgb, hide_look.glow_thin.rgb, smoothstep(0.32, 0.62, thin));
+    return hide_dark * behind * hide_look.glow_dark.rgb + thin * thin * behind * blood * (0.55 + 0.9 * pow(1.0 - saturate(dot(geom, v)), 2.0));
 }
 
 // --- The lids and the eyes, wet all over
@@ -174,44 +200,24 @@ fn lid_room_shine(owner: u32, n: vec3<f32>, geom: vec3<f32>, v: vec3<f32>, level
 
 // --- Light as skin takes it
 
-// How far light travels in the hide before it comes out, in metres.
-const HIDE_REACH: f32 = 0.0055;
-// How much of a wrinkle red, green and blue still show. Light forgets the
-// small wrinkles, and red a little more than blue. Wide apart, these three
-// draw turquoise and orange fringes along every wrinkle.
-const HIDE_SHARP: vec3<f32> = vec3<f32>(0.46, 0.47, 0.48);
-const HIDE_F0: f32 = 0.048;
-// Slime over the wet places, a little denser than water.
-const WATER_F0: f32 = 0.075;
 
 // The normal that light leaves the hide by, without the small wrinkles.
 var<private> hide_soft: vec3<f32>;
-// The normal of his large shape: rolls, brow and belly, without the wrinkles
-// narrower than HIDE_FORM metres.
+// The normal of the large shape, without the wrinkles narrower than
+// `hide_look.soft.y` metres.
 var<private> hide_broad: vec3<f32>;
-const HIDE_FORM: f32 = 0.007;
 
 // The mip level at which a texel of the normal map is as wide as the light's
 // reach. `metres` is the width of a texel at level 0, and `level` is the level
 // that the screen asks for.
 fn hide_soft_level(metres: f32, level: f32) -> f32 {
-    return max(level, log2(max(HIDE_REACH * 2.5 / max(metres, 1e-6), 1.0)));
+    return max(level, log2(max(hide_look.soft.x * 2.5 / max(metres, 1e-6), 1.0)));
 }
 
 // --- The pores: a scanned hide that repeats in the body's own space
 
-// The width of one tile, and how steep its slopes are at the ends of G and B.
-const PORE_TILE: f32 = 0.30;
-const PORE_SLOPE: f32 = 0.88;
-// How much duller a pore is than the skin round it, and how much darker.
-const HIDE_PORE_ROUGH: f32 = 0.16;
-const HIDE_PORE_DARK: f32 = 0.20;
-// How much of a pore the light in the skin still shows.
-const HIDE_PORE_SHARP: f32 = 0.55;
-
-// How much of the paint's fine contrast the light in the skin takes away, and
-// what is left of it here, as a factor on the paint.
-const HIDE_PAINT_SOFT: f32 = 0.48;
+// What the light in the skin leaves of the paint's fine contrast here, as a
+// factor on the paint.
 var<private> hide_paint: vec3<f32> = vec3<f32>(1.0);
 
 // The normal of the skin before the pores.
@@ -250,14 +256,14 @@ fn hide_pores(n: vec3<f32>, at_rest: vec3<f32>, dp1: vec3<f32>, dp2: vec3<f32>, 
     let face = abs(normalize(cross(dr1, dr2) + vec3<f32>(1e-12)));
     var w = face * face * face * face;
     w /= w.x + w.y + w.z;
-    let s = 1.0 / PORE_TILE;
+    let s = 1.0 / max(hide_look.pores.x, 0.01);
     // Hide is never even. The pores crowd in one place and spread in the next,
     // and they are deep here and nearly gone there.
     let bend = vec3<f32>(hide_noise(at_rest * 11.0), hide_noise(at_rest * 11.0 + 17.3), hide_noise(at_rest * 11.0 + 41.9)) - 0.5;
-    let rest = at_rest + bend * 0.014;
+    let rest = at_rest + bend * hide_look.pore_place.y;
     // The fine noise breaks the lines, or they close into cells.
-    let depth = mix(0.70, 1.10, smoothstep(0.25, 0.75, 0.6 * hide_noise(at_rest * 9.0 + 5.0) + 0.4 * hide_noise(at_rest * 31.0)))
-        * mix(0.40, 1.10, smoothstep(0.30, 0.62, hide_noise(at_rest * 95.0 + 3.0)));
+    let depth = mix(hide_look.pore_depth.x, hide_look.pore_depth.y, smoothstep(0.25, 0.75, 0.6 * hide_noise(at_rest * 9.0 + 5.0) + 0.4 * hide_noise(at_rest * 31.0)))
+        * mix(hide_look.pore_depth.z, hide_look.pore_depth.w, smoothstep(0.30, 0.62, hide_noise(at_rest * 95.0 + 3.0)));
     // Each side has its own offset, so that no side repeats another.
     let x = textureSampleGrad(height_texture, base_sampler, rest.yz * s, dr1.yz * s * bias, dr2.yz * s * bias);
     let y = textureSampleGrad(height_texture, base_sampler, rest.xz * s + 0.37, dr1.xz * s * bias, dr2.xz * s * bias);
@@ -273,8 +279,8 @@ fn hide_pores(n: vec3<f32>, at_rest: vec3<f32>, dp1: vec3<f32>, dp2: vec3<f32>, 
     // The pores are 2 to 14 texels wide, so the first four mips lose them.
     let texels = s * bias * f32(textureDimensions(height_texture, 0).x);
     let lost = saturate(0.125 * log2(max(max(dot(dr1, dr1), dot(dr2, dr2)) * texels * texels, 1.0)));
-    hide_pore_spread = 0.045 * PORE_SLOPE * PORE_SLOPE * lost;
-    let slope = vec3<f32>(gy.x + gz.x, gx.x + gz.y, gx.y + gy.y) * (PORE_SLOPE * depth * faced);
+    hide_pore_spread = 0.045 * hide_look.pores.y * hide_look.pores.y * lost;
+    let slope = vec3<f32>(gy.x + gz.x, gx.x + gz.y, gx.y + gy.y) * (hide_look.pores.y * depth * faced);
     // From the slope at rest to the slope on the posed body, over the screen.
     let c1 = cross(dp2, n);
     let c2 = cross(n, dp1);
@@ -289,7 +295,7 @@ fn hide_pores(n: vec3<f32>, at_rest: vec3<f32>, dp1: vec3<f32>, dp2: vec3<f32>, 
 }
 
 fn hide_cosines(n: vec3<f32>, l: vec3<f32>) -> vec3<f32> {
-    return mix(vec3<f32>(dot(hide_soft, l)), vec3<f32>(dot(hide_bare, l)), HIDE_SHARP) + HIDE_PORE_SHARP * dot(n - hide_bare, l);
+    return mix(vec3<f32>(dot(hide_soft, l)), vec3<f32>(dot(hide_bare, l)), hide_look.sharp.xyz) + hide_look.pore_place.x * dot(n - hide_bare, l);
 }
 
 // How much of the light from `l` gets past his own brows, jowls and rolls,
@@ -363,7 +369,7 @@ fn hide_own_shadow(position: vec3<f32>, geom: vec3<f32>, l: vec3<f32>, pixel: ve
 
 // Where the wet red flesh inside the mouth is: the lower lip and the tongue.
 fn hide_mouth() -> f32 {
-    return smoothstep(1.42, 1.95, hide_hue.r) * smoothstep(0.80, 1.0, hide_film);
+    return smoothstep(hide_look.mouth.x, hide_look.mouth.y, hide_hue.r) * smoothstep(0.80, 1.0, hide_film);
 }
 
 fn hide_lobe(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, roughness: f32, f0: f32) -> f32 {
@@ -372,12 +378,10 @@ fn hide_lobe(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, roughness: f32, f0: f32) 
 
 // The oil on raised skin: broad, soft and low. It follows the large shape, and
 // the pores break it up.
-const SHEEN_F0: f32 = 0.085;
-// The moisture has a smooth surface of its own that lies over the creases.
-const DAMP_F0: f32 = 0.055;
-
+// (`hide_look.mirror.y`). The moisture (`.z`) has a smooth surface of its own
+// that lies over the creases.
 fn damp_rough() -> f32 {
-    return mix(0.40, 0.27, hide_damp);
+    return mix(hide_look.rough.x, hide_look.rough.y, hide_damp);
 }
 
 fn damp_amount() -> f32 {
@@ -392,10 +396,10 @@ fn sheen_rough(roughness: f32) -> f32 {
     return clamp(roughness - 0.02, 0.54, 1.0);
 }
 
-// What the oil in the hide leaves of a mirrored light: a little olive on his
-// front and blue green on his back. Slime mirrors the light as it is.
+// What the oil in the hide leaves of a mirrored light, on the pale skin and on
+// the dark. Slime mirrors the light as it is.
 fn hide_shine_tint() -> vec3<f32> {
-    let oil = mix(vec3<f32>(0.92, 0.96, 0.78), vec3<f32>(0.46, 0.68, 0.64), hide_dark);
+    let oil = mix(hide_look.oil.rgb, hide_look.oil_dark.rgb, hide_dark);
     // The oil takes on the colour of the skin under it, or it looks like chalk.
     return mix(oil * mix(vec3<f32>(1.0), hide_hue, 1.0 - 0.80 * hide_dark), vec3<f32>(1.0), hide_film);
 }
@@ -409,13 +413,13 @@ fn hide_mirror_lamp(n: vec3<f32>, geom: vec3<f32>, v: vec3<f32>, l: vec3<f32>, r
     let mouth = hide_mouth();
     // Spit pools on the tongue and the lip, and its rounded edge turns some of
     // its surface to the light from any side.
-    let spit = normalize(film_normal(n, geom) + normalize(v + l) * (1.35 * mouth));
-    let water = hide_film * mix(hide_film_open, 6.0, mouth) * hide_lobe(spit, v, l, max(hide_film_rough, 0.27 * mouth), WATER_F0);
+    let spit = normalize(film_normal(n, geom) + normalize(v + l) * (hide_look.spit.z * mouth));
+    let water = hide_film * mix(hide_film_open, 6.0, mouth) * hide_lobe(spit, v, l, max(hide_film_rough, 0.27 * mouth), hide_look.mirror.w);
     // The brightest glints on the slime give way a little, or they flash as he moves.
     let calm = water / (1.0 + 0.45 * water);
-    let moist = damp_amount() * hide_lobe(hide_broad, v, l, damp_rough(), DAMP_F0);
-    let sheen = sheen_amount() * hide_lobe(sheen_normal(n, geom), v, l, sheen_rough(roughness), SHEEN_F0);
-    return 0.85 * hide_open * hide_lobe(n, v, l, roughness, HIDE_F0) * (1.0 - 0.5 * hide_film) + sheen / (1.0 + 0.5 * sheen) + calm + moist / (1.0 + 1.1 * moist);
+    let moist = damp_amount() * hide_lobe(hide_broad, v, l, damp_rough(), hide_look.mirror.z);
+    let sheen = sheen_amount() * hide_lobe(sheen_normal(n, geom), v, l, sheen_rough(roughness), hide_look.mirror.y);
+    return 0.85 * hide_open * hide_lobe(n, v, l, roughness, hide_look.mirror.x) * (1.0 - 0.5 * hide_film) + sheen / (1.0 + 0.5 * sheen) + calm + moist / (1.0 + 1.1 * moist);
 }
 
 // What the spit in the mouth mirrors. His lips keep the lamps off the tongue, and
@@ -429,7 +433,7 @@ fn hide_spit(owner: u32, n: vec3<f32>, v: vec3<f32>, flat: vec3<f32>, wet: f32, 
     let around = mirror(owner, reflect(-v, spit_n), level) * fresnel(dot(spit_n, v), rough);
     // The film between the drops is dull, so the drops stand out.
     let pool = mix(0.12, 2.5, hide_drops);
-    return wet * (4.0 * pool * bulb * glint / (1.0 + 0.3 * glint) + 0.7 * around);
+    return wet * (hide_look.spit.x * pool * bulb * glint / (1.0 + 0.3 * glint) + hide_look.spit.y * around);
 }
 
 // One round drop in each cell of `p`: how far its surface tilts to each side,
@@ -486,14 +490,14 @@ fn hide_mirror_room(owner: u32, n: vec3<f32>, geom: vec3<f32>, v: vec3<f32>, fla
     let skin_n = seen_normal(n, v);
     let way = reflect(-v, skin_n);
     let over = smoothstep(-0.3, 0.3, dot(way, geom));
-    let skin = hide_room(owner, way, flat, roughness) * even_mirror(HIDE_F0, roughness, saturate(dot(skin_n, v))) * (over * open * hide_open);
-    let sheen = hide_room(owner, reflect(-v, sheen_normal(n, geom)), flat, 0.6) * even_mirror(SHEEN_F0, 0.6, saturate(dot(sheen_normal(n, geom), v))) * (0.35 * open * sheen_amount());
+    let skin = hide_room(owner, way, flat, roughness) * even_mirror(hide_look.mirror.x, roughness, saturate(dot(skin_n, v))) * (over * open * hide_open);
+    let sheen = hide_room(owner, reflect(-v, sheen_normal(n, geom)), flat, 0.6) * even_mirror(hide_look.mirror.y, 0.6, saturate(dot(sheen_normal(n, geom), v))) * (0.35 * open * sheen_amount());
     let damp_n = seen_normal(hide_broad, v);
     let damp_way = reflect(-v, damp_n);
-    let damp = hide_room(owner, damp_way, flat, damp_rough()) * even_mirror(DAMP_F0, damp_rough(), saturate(dot(damp_n, v))) * (0.6 * open * damp_amount() * smoothstep(-0.3, 0.3, dot(damp_way, geom)));
+    let damp = hide_room(owner, damp_way, flat, damp_rough()) * even_mirror(hide_look.mirror.z, damp_rough(), saturate(dot(damp_n, v))) * (0.6 * open * damp_amount() * smoothstep(-0.3, 0.3, dot(damp_way, geom)));
     let film_n = seen_normal(film_normal(n, geom), v);
     let film_way = reflect(-v, film_n);
-    let wet = hide_room(owner, film_way, flat, hide_film_rough) * even_mirror(WATER_F0, hide_film_rough, saturate(dot(film_n, v)));
+    let wet = hide_room(owner, film_way, flat, hide_film_rough) * even_mirror(hide_look.mirror.w, hide_film_rough, saturate(dot(film_n, v)));
     let spit_n = hide_spit_normal(owner, geom, v);
     let spit_rough = hide_roughness(0.13, dpdx(spit_n), dpdy(spit_n));
     let spit = hide_spit(owner, geom, v, flat, hide_mouth(), spit_n, spit_rough);

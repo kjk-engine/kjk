@@ -816,6 +816,9 @@ pub struct OdysseyMaterial {
     /// close-ups to this material's own texture, under Enhanced lighting
     /// only (`BUILT_SURFACE`).
     pub built: Option<Box<crate::built_material::BuiltBound>>,
+    /// The numbers of a creature's hide (`HIDE`), from its texture's TXI.
+    /// `None` takes the engine's own.
+    pub hide: Option<Box<kjk_game::shading_file::HideLook>>,
     /// A layer of a fall's sheet (`water_falls`), drawn under Enhanced
     /// lighting by `odyssey_water_fall.wesl`: 0 for none, else its rank
     /// among its fall's layers plus 1 (`FALL_SHEET`, `FALL_LAYER`).
@@ -1724,6 +1727,15 @@ impl OdysseyMaterial {
         self.built.as_deref().filter(|_| OdysseyKey::from(self).built)
     }
 
+    /// The hide's bindings, where the material's key draws one.
+    fn hide_bound(&self) -> Option<crate::hide_material::HideBound> {
+        OdysseyKey::from(self)
+            .hide
+            .then(|| crate::hide_material::HideBound {
+                look: self.hide.as_deref().copied().unwrap_or_default(),
+            })
+    }
+
     fn fall_bound(&self) -> Option<FallBound> {
         (self.fall != 0 || self.fall_feet).then_some(FallBound {
             falls: crate::water_falls::FALL_LIST,
@@ -1828,6 +1840,7 @@ impl AsBindGroup for OdysseyMaterial {
             || self.weather.is_some()
             || self.ground
             || self.built.is_some()
+            || self.params.diffuse.w >= HIDE
             || self.fall != 0
             || self.fall_feet
         {
@@ -1854,6 +1867,9 @@ impl AsBindGroup for OdysseyMaterial {
         let built = self.built_bound();
         let built_layout = built.map(|_| crate::built_material::with_built(layout_descriptor));
         let layout_descriptor = built_layout.as_ref().unwrap_or(layout_descriptor);
+        let hide = self.hide_bound();
+        let hide_layout = (hide.as_ref()).map(|_| crate::hide_material::with_hide(layout_descriptor));
+        let layout_descriptor = hide_layout.as_ref().unwrap_or(layout_descriptor);
         let layout = if maps.is_some()
             || weather.is_some()
             || ground.is_some()
@@ -1899,6 +1915,9 @@ impl AsBindGroup for OdysseyMaterial {
         }
         if let Some(built) = built {
             built.build_bind_group(&layout, device, &mut param.0, false, &mut builder)?;
+        }
+        if let Some(hide) = hide {
+            hide.build_bind_group(&layout, device, &mut param.0, false, &mut builder)?;
         }
         if let Some(falls) = falls {
             falls.build_bind_group(&layout, device, &mut param.0, false, &mut builder)?;
@@ -2412,6 +2431,7 @@ impl OdysseyMaterial {
             own_surface: false,
             bark: false,
             built: None,
+            hide: None,
             fall: 0,
             fall_feet: false,
             water_wet: false,
@@ -5159,6 +5179,12 @@ impl Material for OdysseyMaterial {
             && material.label == <OdysseyMaterial as AsBindGroup>::label()
         {
             *material = crate::built_material::with_built(material);
+        }
+        if key.hide
+            && let Some(material) = descriptor.layout.get_mut(3)
+            && material.label.starts_with(<OdysseyMaterial as AsBindGroup>::label())
+        {
+            *material = crate::hide_material::with_hide(material);
         }
         if (key.maps || key.weather || key.ground || key.rock_wall || falls)
             && let Some(material) = descriptor.layout.get_mut(3)

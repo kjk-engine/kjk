@@ -84,9 +84,9 @@ use bevy::render::storage::ShaderBuffer;
 use serde::Deserialize;
 
 use crate::ground::{GroundParams, GroundView, Surfaces};
-use crate::surface_walls::{AreaWalls, Rock};
+use crate::surface_walls::{AreaWalls, Rock, WallHead};
 
-/// The bark's params, in `GroundParams`' layout, as the rock's.
+/// The bark's `WallHead`, as the rock's.
 pub const BARK_PARAMS: Handle<ShaderBuffer> = uuid_handle!("8d2c6e1a-3f4b-4a5d-9e60-1b7c2d8e9f04");
 /// The bark's colour, with its height in alpha.
 pub const BARK_SURFACES: Handle<Image> = uuid_handle!("9e3d7f2b-4a5c-4b6e-8f71-2c8d3e9fa015");
@@ -613,7 +613,11 @@ fn update_bark(
         crate::video_memory::replace_shared(&mut images, &BARK_SURFACES, colour);
         crate::video_memory::replace_shared(&mut images, &BARK_SURFACES_PBR, pbr);
     }
-    let params = bark.map_or_else(GroundParams::default, |b| b.params(*view));
+    let look = (scene.walls.as_ref()).map_or_else(Default::default, |w| w.look);
+    let params = bark.map_or_else(WallHead::default, |b| WallHead {
+        params: b.params(*view),
+        look,
+    });
     if let Some(mut buffer) = buffers.get_mut(&BARK_PARAMS) {
         crate::shader_data::set(&mut buffer, &params);
     }
@@ -635,7 +639,7 @@ impl Plugin for SurfaceBarkPlugin {
             .resource_mut::<Assets<ShaderBuffer>>()
             .insert(
                 &BARK_PARAMS,
-                crate::shader_data::buffer_of(&GroundParams::default()),
+                crate::shader_data::buffer_of(&WallHead::default()),
             );
         app.add_systems(
             Update,

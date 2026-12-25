@@ -493,6 +493,8 @@ pub struct GrassParams {
     /// judges which of the area's lights reach the patch, as the room's own
     /// meshes do.
     pub origin: Vec4,
+    /// The hanging plants' colours and brightness. Grass does not read them.
+    pub hang: kjk_game::shading_file::HangLook,
 }
 
 #[derive(Asset, TypePath, Clone, Debug)]
@@ -1230,6 +1232,7 @@ fn params(
         flash_at: Vec4::ZERO,
         flash_colour: Vec4::ZERO,
         origin: Vec3::from_array(origin).extend(1.0),
+        hang: kjk_game::shading_file::HangLook::default(),
     }
 }
 

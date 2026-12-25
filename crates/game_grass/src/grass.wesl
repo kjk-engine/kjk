@@ -37,6 +37,26 @@ import bevy_pbr::render::view_transformations::position_world_to_clip;
 @if(!PREPASS_PIPELINE && GRASS_CONTACT) import bevy_pbr::render::shadows::fetch_directional_shadow;
 @if(!PREPASS_PIPELINE && GRASS_CONTACT) import bevy_pbr::render::mesh_view_bindings::lights as plant_lights;
 
+// The colours and the brightness of the hanging plants
+// (`kjk_game::shading_file::HangLook`, in the same order, which says what each
+// one is). An area's mod sets them in `shading/<area>.toml`. No number that
+// suits one area alone belongs in this file.
+struct HangLook {
+    stem_fleck: vec4<f32>,
+    stem_moss: vec4<f32>,
+    stem_shine: vec4<f32>,
+    leaf_cool: vec4<f32>,
+    leaf_warm: vec4<f32>,
+    leaf_young: vec4<f32>,
+    leaf_old: vec4<f32>,
+    leaf_under: vec4<f32>,
+    leaf_through: vec4<f32>,
+    leaf_bright: vec4<f32>,
+    leaf_shine: vec4<f32>,
+    leaf_shine_plain: vec4<f32>,
+    leaf_grey: vec4<f32>,
+}
+
 struct GrassParams {
     ambient: vec4<f32>,
     diffuse: vec4<f32>,
@@ -51,6 +71,7 @@ struct GrassParams {
     flash_colour: vec4<f32>,
     // xyz: the room's origin (game space), see `grass.rs`.
     origin: vec4<f32>,
+    hang: HangLook,
 }
 
 // `GrassParams::shape.w`: see `grass.rs`.
@@ -2425,7 +2446,7 @@ fn fragment(in: Varyings) -> @location(0) vec4<f32> {
         let bark_tex = textureSampleBias(art_texture, art_sampler, bark_uv, view.mip_bias).rgb;
         // Blend bark picture with kind tone and subtle mossy crevices on damp shaded vines.
         let moss_wave = 0.5 + 0.5 * sin(v_m * 3.4 + in.info.z * 23.0) * cos(v_m * 7.9 + in.info.z * 11.0);
-        let moss_mask = smoothstep(0.54, 0.84, moss_wave) * smoothstep(-0.15, 0.65, tube_n.y) * 0.45;
+        let moss_mask = smoothstep(0.54, 0.84, moss_wave) * smoothstep(-0.15, 0.65, tube_n.y) * grass.hang.stem_moss.w;
         let base_bark = mix(bark_tex, bark_tex * (in.color * 3.2), 0.50) * 1.06;
         // Old liana bark runs in ridges that twist slowly round the stem, with
         // dark furrows between them, and pale lichen flecks on the ridges.
@@ -2433,9 +2454,9 @@ fn fragment(in: Varyings) -> @location(0) vec4<f32> {
         let ridge = 0.5 + 0.5 * sin(twist);
         let furrow = mix(0.58, 1.12, smoothstep(0.10, 0.65, ridge));
         let fleck = smoothstep(0.78, 0.95, fract(sin(floor(v_m * 9.0) * 91.7 + floor(in.uv.x * 4.0) * 17.3 + in.info.z * 53.0) * 4375.85)) * ridge;
-        let bark_ridged = mix(base_bark * furrow, vec3<f32>(dot(base_bark, vec3<f32>(0.333))) * vec3<f32>(1.7, 1.85, 1.5), 0.32 * fleck);
+        let bark_ridged = mix(base_bark * furrow, vec3<f32>(dot(base_bark, vec3<f32>(0.333))) * grass.hang.stem_fleck.rgb, grass.hang.stem_fleck.w * fleck);
         let contact_ao = mix(1.0, 0.65 + 0.35 * z, in.info.x);
-        albedo = clamp(mix(bark_ridged, vec3<f32>(0.06, 0.11, 0.045), moss_mask) * stem_vary * root_ao * contact_ao, vec3<f32>(0.01), vec3<f32>(1.0));
+        albedo = clamp(mix(bark_ridged, grass.hang.stem_moss.rgb, moss_mask) * stem_vary * root_ao * contact_ao, vec3<f32>(0.01), vec3<f32>(1.0));
         if (flags & HANG_NORMAL) != 0u {
             let nm = textureSampleBias(relief_texture, art_sampler, bark_uv, view.mip_bias).rgb * 2.0 - 1.0;
             let tang_n = normalize(side_n * z - front_n * s);
@@ -2493,7 +2514,7 @@ fn fragment(in: Varyings) -> @location(0) vec4<f32> {
     let stem_spec = pow(max(dot(tube_n, stem_half), 0.0), mix(10.0, 44.0, stem_gloss));
     let stem_rad = max(mapped, vec3<f32>(0.0));
     if is_linear_lightmap {
-        colour = colour + stem_rad * vec3<f32>(0.90, 0.85, 0.75) * (stem_gloss * (0.022 * fresnel * up_catch + 0.068 * stem_spec));
+        colour = colour + stem_rad * grass.hang.stem_shine.rgb * (stem_gloss * (0.022 * fresnel * up_catch + 0.068 * stem_spec));
     } else {
         colour = colour + colour * (0.45 * stem_gloss * (fresnel * up_catch + 0.55 * stem_spec));
     }
@@ -2634,11 +2655,11 @@ fn fragment(in: Varyings, @builtin(front_facing) front_facing: bool) -> @locatio
     let lum_var = 0.68 + h1 * 0.48;
     let tip_young = smoothstep(0.72, 1.0, in.shade_along.y) * 0.10;
     let old_weathered = smoothstep(0.70, 0.95, h2) * (1.0 - in.shade_along.y * 0.45);
-    var tint_shift = mix(vec3<f32>(0.78, 0.94, 0.74), vec3<f32>(1.02, 0.94, 0.60), h2);
-    tint_shift = mix(tint_shift, vec3<f32>(0.96, 1.06, 0.68), tip_young);
-    tint_shift = mix(tint_shift, vec3<f32>(0.78, 0.58, 0.34), old_weathered * 0.58);
+    var tint_shift = mix(grass.hang.leaf_cool.rgb, grass.hang.leaf_warm.rgb, h2);
+    tint_shift = mix(tint_shift, grass.hang.leaf_young.rgb, tip_young);
+    tint_shift = mix(tint_shift, grass.hang.leaf_old.rgb, old_weathered * grass.hang.leaf_old.w);
     if !front_facing {
-        tint_shift = tint_shift * vec3<f32>(0.88, 0.95, 0.86);
+        tint_shift = tint_shift * grass.hang.leaf_under.rgb;
     }
     // Venation micro-contrast from the roughness map (veins vs glossy lamina).
     let vein_mod = mix(0.84, 1.16, smoothstep(0.20, 0.58, raw_rough));
@@ -2646,9 +2667,9 @@ fn fragment(in: Varyings, @builtin(front_facing) front_facing: bool) -> @locatio
     // Grounded rock-contact darkening in shaded crevices while keeping wall clumps readable in dark canyons.
     let wall_ao = mix(1.0, mix(0.82, 0.96, smoothstep(0.10, 0.70, in.pack.y)), in.pack.w);
     let raw_albedo = tex.rgb * grass.diffuse.rgb * tint_shift * lum_var * vein_mod * in.shade_along.x * root_ao * wall_ao;
-    // Desaturate slightly toward moody rain-soaked Dxun olive-green (rich, never neon).
+    // Greyer by the share the area's look asks for.
     let luma = dot(raw_albedo, vec3<f32>(0.299, 0.587, 0.114));
-    let albedo = clamp(mix(raw_albedo, vec3<f32>(luma), 0.17), vec3<f32>(0.01), vec3<f32>(1.0));
+    let albedo = clamp(mix(raw_albedo, vec3<f32>(luma), grass.hang.leaf_grey.x), vec3<f32>(0.01), vec3<f32>(1.0));
 
     var mapped = vec3<f32>(0.35);
     if has_lightmap {
@@ -2678,7 +2699,7 @@ fn fragment(in: Varyings, @builtin(front_facing) front_facing: bool) -> @locatio
     let sky = in.pack.y;
     // Gently attenuate bright upper-lip lightmaps as long strands hang down into dark cave shade.
     // Only free strands darken as they hang; leaves on their host take its light.
-    let depth_shade = mix(1.0, 0.78, in.shade_along.y * (1.0 - sky) * (1.0 - in.pack.w));
+    let depth_shade = mix(1.0, grass.hang.leaf_bright.w, in.shade_along.y * (1.0 - sky) * (1.0 - in.pack.w));
 
     // Subdued sky-gated translucency: open-sky leaves and backlit undersides glow soft warm-olive.
     let top_catch = smoothstep(-0.35, 0.9, abs(leaf_n.y));
@@ -2688,7 +2709,7 @@ fn fragment(in: Varyings, @builtin(front_facing) front_facing: bool) -> @locatio
     // A leaf seen against the light glows through: more when the eye looks toward it.
     let against = pow(max(dot(eye_way, canyon_dir), 0.0), 3.0);
     let trans_amt = back_strength * back_side_boost * (0.28 + 0.50 * top_catch) * (0.55 + 0.45 * sky_gate) * (0.75 + 0.25 * view_up) * (0.70 + 1.60 * against);
-    let back_tint = vec3<f32>(0.74, 0.92, 0.30);
+    let back_tint = grass.hang.leaf_through.rgb;
 
     // Physical rain-wet jungle cuticle: tight sharp vein-modulated specular glints
     // with minimal broad Fresnel so leaves stay rich dark wet green (zero silver frost)
@@ -2706,9 +2727,9 @@ fn fragment(in: Varyings, @builtin(front_facing) front_facing: bool) -> @locatio
     let sheen_amt = sheen_strength * ((0.010 + 0.22 * fresnel) * wet_patch * up_spec + lobe_spec * 2.5 * select(0.18, 1.0, front_facing)) * (1.0 - 0.25 * in.pack.w)
         + sheen_strength * sky_glint * 2.4;
 
-    // Match Dxun's dark wet flora calibration: readable deep olive depth inside dark corridors
-    // and open-sky lift on cliff walls (fern-bank, flowers-ridge).
-    let hang_bright = mix(mix(1.14, 1.24, in.pack.w), 1.58, sky_gate) * depth_shade;
+    // The leaves' light on free strands, on leaves that lie on their host, and
+    // under open sky.
+    let hang_bright = mix(mix(grass.hang.leaf_bright.x, grass.hang.leaf_bright.y, in.pack.w), grass.hang.leaf_bright.z, sky_gate) * depth_shade;
 
     var colour: vec3<f32>;
     if is_linear_lightmap {
@@ -2720,7 +2741,7 @@ fn fragment(in: Varyings, @builtin(front_facing) front_facing: bool) -> @locatio
         let lin_albedo = decode_22(albedo);
         let transmitted = lin_albedo * back_tint * base_rad * (trans_amt * 0.85);
         // Tight sharp rain-wet cuticle glints scaled strictly to local radiance (olive-neutral, zero silver frost).
-        let wet_spec = base_rad * vec3<f32>(0.86, 0.94, 0.80) * (sheen_amt * mix(0.068, 0.042, in.pack.w));
+        let wet_spec = base_rad * grass.hang.leaf_shine.rgb * (sheen_amt * mix(0.068, 0.042, in.pack.w));
         let linear_colour = lin_albedo * lightmap + transmitted + wet_spec;
         colour = select(pow(max(linear_colour, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2)), linear_colour, linear_main);
     } else {
@@ -2734,7 +2755,7 @@ fn fragment(in: Varyings, @builtin(front_facing) front_facing: bool) -> @locatio
             colour = albedo * min(lightmap * shape_val + lit, vec3<f32>(1.0));
         }
         colour = colour + albedo * back_tint * lightmap * (trans_amt * 0.30);
-        colour = colour + lightmap * vec3<f32>(0.82, 0.94, 0.98) * (sheen_amt * 0.038);
+        colour = colour + lightmap * grass.hang.leaf_shine_plain.rgb * (sheen_amt * 0.038);
         if linear_main {
             colour = decode_22(colour);
         }

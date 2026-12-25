@@ -338,6 +338,7 @@ pub use crate::pipelines::LATE_PIPELINE;
 pub use settings::{key_bindings, key_rows};
 pub mod shader_checks;
 pub mod shader_data;
+pub mod shading_file;
 pub mod shadows;
 pub mod shared_model;
 pub mod sharpen;

@@ -21,7 +21,7 @@ The main surface shader draws every Odyssey mesh: rooms, characters, placeables,
 | `odyssey_rock_wall.wesl` | the remaster's rock wall surface and its own bindings (60 to 62), bound alongside the ground so the soil bank runs the area's ground shader |
 | `odyssey_built.wesl` | the remaster's built surfaces (`BUILT_SURFACE`) and their own bindings (90 to 93). It lays a material's repeating layers over a room mesh's own texture and reads the building's wear map |
 | `odyssey_micro_shadow.wesl` | the micro-shadow of a pixel's cracks (`micro_shadow`) and the open sky it sees (`surface_open`), which only a rock wall changes |
-| `odyssey_hide.wesl` | the light that a creature's damp hide mirrors (`HIDE_SURFACE`) |
+| `odyssey_hide.wesl` | the light that a creature's damp hide mirrors (`HIDE_SURFACE`), and the numbers of its look (`HideLook`, binding 94), which come from the creature's mod |
 | `odyssey_sun_stencil.wesl` | the shadow of a turning fan in the first sun's light (`sun_stencil`, docs/SKY.md), behind the switch `SUN_STENCIL` |
 | `odyssey_remaster_helpers.wesl` | two helpers of the remaster: the ground's debug map (`with_ground_map`) and the share of a plant's shadow a glowing texel takes (`tex_glow_share`) |
 
@@ -55,6 +55,16 @@ The remaster does not support D3D12 for now. FXC needed 200 and 274 seconds for 
 
 - FXC cannot write a part of a vector that is chosen while the shader runs, such as `height[i] = value`. It unrolls the loop around it instead. It refuses the shader when the loop's count is only known while the shader runs. Write `height = with_part(height, i, value)` there (`ground_compose.wesl`). A part of an array may be written with an index.
 - `KJK_SHADER_DUMP=folder` writes the final text of every shader that kjk makes into the folder, which must exist. These texts can be put through FXC outside the game.
+
+## Numbers that belong to a mod
+
+A shader holds the method. A mod holds the numbers that suit its own creature or area. No tint, brightness or size that was tuned for one creature or one area may stay in a shader of the engine.
+
+- The tables of such numbers are in `crates/game/src/shading_file.rs`: `HideLook` for a creature's hide, `WallLook` for rock walls and bark, and `HangLook` for hanging plants. The file says what each number does. Its defaults favour no creature and no area.
+- An area's numbers are in `shading/<area>.toml` in a mod, in the tables `[walls]` and `[hanging]`. `shading/common.toml` holds numbers for all of a mod's areas. The area's file goes over the common one, and a later mod goes over an earlier one, number by number.
+- A creature's numbers are lines such as `kjkhide_oil 0.92 0.96 0.78` in the TXI of its skin texture, beside `kjkskin 1` and `kjkfolds 1`.
+- A number that is missing takes its default. A number that kjk does not know, or that has the wrong count of parts, is left out, and the log says so.
+- To add a number, add it to its table in `shading_file.rs` and at the same place in the shader's struct. Then write the value that was tuned into the mod that needs it.
 
 ## Adding to the shader
 

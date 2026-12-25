@@ -8,7 +8,8 @@
 //! the replacements of rooms and models (`rooms/<room>.glb`, the rooms'
 //! parts `rooms/<room>/<part>.glb` and `models/<model>.glb`), and the rock
 //! walls with their baked shapes (`surface/materials.toml`, `surface/shapes/<area>.bin`), and the water
-//! (`water/materials.toml` and `water/<area>.toml`). It also holds the
+//! (`water/materials.toml` and `water/<area>.toml`). The walls and the hanging
+//! plants also take numbers from `shading/` (`shading_file`). It also holds the
 //! model and texture files of the mods' `override/` folders, which a
 //! character's remaster replaces (`model_files`). For each file the latest
 //! mod in the load order that has one wins. An area without any of them is
@@ -325,6 +326,21 @@ impl AreaData {
             .ok()
     }
 
+    /// The area's numbers for a shader's table (`shading_file`), as the mods'
+    /// shading files say now, and what is wrong with those left out.
+    pub fn shading<T: crate::shading_file::Shading>(&self) -> (T, Vec<String>) {
+        crate::shading_file::read(&crate::shading_file::texts(&self.mods, &self.area))
+    }
+
+    /// `shading`, with what is wrong said in the log.
+    pub fn shading_logged<T: crate::shading_file::Shading>(&self) -> T {
+        let (look, wrong) = self.shading();
+        for why in wrong {
+            bevy::log::warn!("shading: {why}");
+        }
+        look
+    }
+
     /// The area's hanging field cache (`flora/<area>.hanging.field.bin`), in
     /// the latest mod folder that has one.
     pub fn hanging_field_file(&self) -> Option<&Path> {
@@ -472,7 +488,10 @@ impl AreaData {
             .inspect_err(|why| bevy::log::warn!("walls: {}: {why}", file.display()))
             .ok()
             .flatten()
-            .map(Arc::new)
+            .map(|mut walls| {
+                walls.look = self.shading_logged();
+                Arc::new(walls)
+            })
     }
 
     /// The rock of the walls (`surface_walls`): the first rock of the latest
@@ -845,6 +864,9 @@ impl Part for FloraPart {
                 problem = Some(why);
             }
         }
+        if hanging.is_some() {
+            crate::shading_file::texts(mods, area).hash(&mut hasher);
+        }
         if let Some(f) = &hanging_field {
             stamp_path(f, &mut hasher);
         }
@@ -1027,6 +1049,7 @@ impl Part for WallsPart {
         }
         let mut problem = None;
         if let Some(file) = &file {
+            crate::shading_file::texts(mods, area).hash(&mut hasher);
             file.hash(&mut hasher);
             std::fs::read(file).ok().hash(&mut hasher);
             let read = crate::surface_walls::Materials::read(file)

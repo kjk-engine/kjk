@@ -26,6 +26,7 @@ use bevy::render::storage::ShaderBuffer;
 use kjk_game::display::Display;
 use kjk_game::hanging::{self, HangingBake, HangingKind, HangingRules, HangingView, ObjVariant};
 use kjk_game::scene::{self, Culling, PrimaryScene};
+use kjk_game::shading_file::HangLook;
 use kjk_game::viewer::LoadedScene;
 
 use crate::{
@@ -47,6 +48,7 @@ pub(crate) struct StrandCache {
     loaded_once: bool,
     bake_mtime: Option<SystemTime>,
     rules_mtime: Option<SystemTime>,
+    look: HangLook,
     last_stat_secs: f32,
     contacts_visible: bool,
     contacts: Vec<u32>,
@@ -189,6 +191,9 @@ pub(crate) fn sync_strands(
             {
                 disk_changed = true;
             }
+            if loaded.area_data.shading::<HangLook>().0 != cache.look {
+                disk_changed = true;
+            }
         }
     }
 
@@ -215,6 +220,7 @@ pub(crate) fn sync_strands(
         cache.last_stat_secs = time.elapsed_secs();
         cache.bake_mtime = None;
         cache.rules_mtime = None;
+        cache.look = loaded.area_data.shading_logged();
 
         if enhanced
             && let Some(root) = primary.root()
@@ -233,6 +239,7 @@ pub(crate) fn sync_strands(
                     mod_root.as_deref(),
                     &rules,
                     &bake,
+                    &cache.look,
                     &culling,
                     show_strands,
                     &mut meshes,
@@ -465,6 +472,7 @@ fn spawn_strands_and_leaves(
     mod_root: Option<&Path>,
     rules: &HangingRules,
     bake: &HangingBake,
+    look: &HangLook,
     culling: &Culling,
     show_strands: bool,
     meshes: &mut Assets<Mesh>,
@@ -803,6 +811,7 @@ fn spawn_strands_and_leaves(
                 flash_at: Vec4::ZERO,
                 flash_colour: Vec4::ZERO,
                 origin: origin.extend(0.0),
+                hang: *look,
             },
             art,
             lightmap,
@@ -1246,6 +1255,7 @@ fn spawn_strands_and_leaves(
                 flash_at: Vec4::ZERO,
                 flash_colour: Vec4::ZERO,
                 origin: origin.extend(0.0),
+                hang: *look,
             },
             art: assets.art.clone(),
             lightmap,

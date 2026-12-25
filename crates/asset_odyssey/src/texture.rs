@@ -42,6 +42,9 @@ pub struct TextureFacts {
     pub skin: bool,
     /// A `skin` whose creases deepen where the posed mesh is squeezed and flatten where it is stretched.
     pub folds: bool,
+    /// The numbers of a hide's look (`kjkhide_<name>`), as name and values, in
+    /// file order (the game crate's `shading_file::HideLook`).
+    pub hide: Vec<(String, Vec<f32>)>,
     pub eye: bool,
     /// Drawn from both sides though not a decal (a JA shader's `cull
     /// none`); KOTOR's TXI has no such word.
@@ -141,6 +144,13 @@ impl TextureFacts {
             decal,
             skin: bool_flag("kjkskin"),
             folds: bool_flag("kjkskin") && bool_flag("kjkfolds"),
+            hide: (txi.settings.iter())
+                .filter_map(|(key, values)| {
+                    let name = key.strip_prefix("kjkhide_")?;
+                    let values = values.iter().map(|v| v.parse().unwrap_or(f32::NAN));
+                    Some((name.to_string(), values.collect()))
+                })
+                .collect(),
             eye: bool_flag("kjkeye"),
             two_sided: false,
             alpha_mean: txi.number("alphamean"),

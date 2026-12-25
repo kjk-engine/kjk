@@ -13,6 +13,7 @@ pub mod atmosphere;
 pub mod bake_swap;
 mod blade_debug;
 mod built_material;
+mod hide_material;
 pub mod cell_streamer;
 pub mod effects_quality;
 mod entity_cull;

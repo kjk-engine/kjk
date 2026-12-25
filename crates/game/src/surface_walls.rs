@@ -110,16 +110,25 @@ use serde::Deserialize;
 
 use crate::ground::{GroundParams, GroundView, Surfaces};
 
-/// The rock's params, in `GroundParams`' layout (`wall.x` 1).
+/// What the head of `WALL_PARAMS` and all of `BARK_PARAMS` hold: the params in
+/// `GroundParams`' layout (`wall.x` 1), then the area's colours
+/// (`WallBuffer` in `odyssey_rock_wall.wesl`).
+#[derive(Clone, Copy, Debug, Default, bevy::render::render_resource::ShaderType)]
+pub(crate) struct WallHead {
+    pub(crate) params: GroundParams,
+    pub(crate) look: crate::shading_file::WallLook,
+}
+
+/// The rock's `WallHead`, and the roots' contact grid after it.
 pub const WALL_PARAMS: Handle<ShaderBuffer> = uuid_handle!("4f8e2a1c-6b3d-4e7a-9c05-d2a18b7e6f31");
 // The fragment stage already uses all 29 Metal buffers. Append the sparse
-// contact grid after GroundParams instead. Keep the GPU allocation stable
+// contact grid after WallHead instead. Keep the GPU allocation stable
 // across plant reloads so existing room bind groups remain valid.
 pub const WALL_ROOT_WORDS: usize = 1 << 21;
 
 pub fn upload_root_contacts(buffers: &mut Assets<ShaderBuffer>, contacts: &[u32]) {
     if let Some(mut buffer) = buffers.get_mut(&WALL_PARAMS) {
-        let header = crate::shader_data::encoded(&GroundParams::default()).len();
+        let header = crate::shader_data::encoded(&WallHead::default()).len();
         let mut bytes = crate::shader_data::bytes(&buffer).expect("wall params")[..header].to_vec();
         if contacts.is_empty() {
             bytes.extend_from_slice(&0u32.to_le_bytes());
@@ -506,6 +515,8 @@ pub struct AreaWalls {
     /// lit by that glow, as those floors are, not by the walls' baked
     /// light. The scene loader fills it in.
     pub floor_glow: Option<[f32; 3]>,
+    /// The colours of the rock and the bark in this area (`shading_file`).
+    pub look: crate::shading_file::WallLook,
     /// The area's bark (`surface_bark`), loaded with the rock, when the
     /// file has one and its pictures read.
     pub bark: Option<Arc<crate::surface_bark::AreaBark>>,
@@ -676,6 +687,7 @@ impl AreaWalls {
             pictures,
             shapes: None,
             floor_glow: None,
+            look: crate::shading_file::WallLook::default(),
             bark: None,
         })
     }
@@ -763,7 +775,10 @@ fn update_walls(
         crate::video_memory::replace_shared(&mut images, &WALL_SURFACES, colour);
         crate::video_memory::replace_shared(&mut images, &WALL_SURFACES_PBR, pbr);
     }
-    let params = walls.map_or_else(GroundParams::default, |w| w.params(*view));
+    let params = walls.map_or_else(WallHead::default, |w| WallHead {
+        params: w.params(*view),
+        look: w.look,
+    });
     if let Some(mut buffer) = buffers.get_mut(&WALL_PARAMS) {
         let bytes = crate::shader_data::encoded(&params);
         buffer.cast_slice_mut::<u8>().expect("wall params")[..bytes.len()].copy_from_slice(&bytes);
@@ -786,7 +801,7 @@ impl Plugin for SurfaceWallsPlugin {
             .resource_mut::<Assets<ShaderBuffer>>()
             .insert(
                 &WALL_PARAMS,
-                crate::shader_data::buffer_of(&GroundParams::default()),
+                crate::shader_data::buffer_of(&WallHead::default()),
             );
         upload_root_contacts(&mut app.world_mut().resource_mut::<Assets<ShaderBuffer>>(), &[]);
         app.add_systems(
