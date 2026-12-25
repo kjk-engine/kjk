@@ -1574,7 +1574,7 @@ def main() -> int:
     q.add_argument("names", nargs="+")
     q.add_argument("--session", action="append", default=[])
     q.add_argument("--all", action="store_true")
-    q.add_argument("--at-once", type=int, default=0, help="how many garments one session builds at the same time")
+    q.add_argument("--at-once", type=int, default=0, help="how many garments one session builds at the same time. All rounds on a machine share these places, and a round with 1 only takes the first one, so use the same number for rounds that run together")
     q.add_argument("--cloth", action="store_true", help="also waits for the test of moving cloth, which runs in the job queue of this computer")
     q = s.add_parser("give")
     q.add_argument("names", nargs="*")
