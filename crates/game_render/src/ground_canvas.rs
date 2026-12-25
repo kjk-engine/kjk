@@ -19,9 +19,9 @@ use bevy::render::render_resource::binding_types::{
 };
 use bevy::render::render_resource::{
     BindGroupEntry, BindGroupLayoutDescriptor, BindGroupLayoutEntries, BindingResource, Buffer,
-    BufferDescriptor, BufferId, TextureId, BufferUsages, CachedComputePipelineId, ComputePassDescriptor,
+    BufferDescriptor, BufferId, BufferUsages, CachedComputePipelineId, ComputePassDescriptor,
     ComputePipelineDescriptor, PipelineCache, ShaderStages, StorageTextureAccess, TextureAspect,
-    TextureFormat, TextureViewDescriptor, TextureViewDimension,
+    TextureFormat, TextureId, TextureViewDescriptor, TextureViewDimension,
 };
 use bevy::render::renderer::{
     RenderContext, RenderDevice, RenderGraph, RenderGraphSystems, RenderQueue,
@@ -31,11 +31,11 @@ use bevy::render::texture::GpuImage;
 use bevy::render::{RenderApp, RenderStartup};
 use bevy::shader::ShaderDefVal;
 
-use kjk_game::ground_stamps::{GROUND_STAMP_DATA, GROUND_STAMP_PICTURES, GROUND_STAMPS};
 use kjk_game::ground::{
-    CANVAS_TILE, GROUND_CANVAS, GROUND_CANVAS_PARAMS, GROUND_COVER, GROUND_COVER_DATA,
-    GROUND_MASK, GROUND_PARAMS, GROUND_SURFACES, GROUND_SURFACES_PBR, GroundCanvasFrame,
+    CANVAS_TILE, GROUND_CANVAS, GROUND_CANVAS_PARAMS, GROUND_COVER, GROUND_COVER_DATA, GROUND_MASK,
+    GROUND_PARAMS, GROUND_SURFACES, GROUND_SURFACES_PBR, GroundCanvasFrame,
 };
+use kjk_game::ground_stamps::{GROUND_STAMP_DATA, GROUND_STAMP_PICTURES, GROUND_STAMPS};
 
 /// The material group the ground's own bindings (52 to 59) sit in, in the
 /// floor's material and in this pass alike.
@@ -71,7 +71,32 @@ struct Pipeline {
     own: BindGroupLayoutDescriptor,
     empty: BindGroupLayoutDescriptor,
     ground: BindGroupLayoutDescriptor,
-    draw: CachedComputePipelineId,
+    /// Asked for once an area draws a canvas, so that an area without a
+    /// ground compiles nothing for it.
+    draw: Option<CachedComputePipelineId>,
+}
+
+impl Pipeline {
+    fn queue(&self, cache: &PipelineCache) -> CachedComputePipelineId {
+        cache.queue_compute_pipeline(ComputePipelineDescriptor {
+            label: Some("ground_canvas".into()),
+            layout: vec![
+                self.own.clone(),
+                self.empty.clone(),
+                self.empty.clone(),
+                self.ground.clone(),
+            ],
+            shader: crate::shaders::GROUND_CANVAS.handle(),
+            shader_defs: vec![
+                ShaderDefVal::from("GROUND_LAYERS"),
+                // One pipeline serves the ground of every area.
+                ShaderDefVal::from("SAND_WIND"),
+                ShaderDefVal::UInt("MATERIAL_BIND_GROUP".into(), GROUND_GROUP),
+            ],
+            entry_point: Some("draw".into()),
+            ..default()
+        })
+    }
 }
 
 /// What the canvas holds now: each level's corner, in that level's world
@@ -90,14 +115,17 @@ struct Drawn {
     named: bool,
 }
 
-fn init(mut commands: Commands, cache: Res<PipelineCache>) {
+fn init(mut commands: Commands) {
     let own = BindGroupLayoutDescriptor::new(
         "ground_canvas",
         &BindGroupLayoutEntries::sequential(
             ShaderStages::COMPUTE,
             (
                 storage_buffer_read_only_sized(false, NonZeroU64::new(HEADER_BYTES + TILE_BYTES)),
-                texture_storage_2d_array(TextureFormat::Rgba8Unorm, StorageTextureAccess::WriteOnly),
+                texture_storage_2d_array(
+                    TextureFormat::Rgba8Unorm,
+                    StorageTextureAccess::WriteOnly,
+                ),
             ),
         ),
     );
@@ -113,24 +141,11 @@ fn init(mut commands: Commands, cache: Res<PipelineCache>) {
         })
         .collect();
     let ground = BindGroupLayoutDescriptor::new("ground_canvas_ground", &entries);
-    let draw = cache.queue_compute_pipeline(ComputePipelineDescriptor {
-        label: Some("ground_canvas".into()),
-        layout: vec![own.clone(), empty.clone(), empty.clone(), ground.clone()],
-        shader: crate::shaders::GROUND_CANVAS.handle(),
-        shader_defs: vec![
-            ShaderDefVal::from("GROUND_LAYERS"),
-            // One pipeline serves the ground of every area.
-            ShaderDefVal::from("SAND_WIND"),
-            ShaderDefVal::UInt("MATERIAL_BIND_GROUP".into(), GROUND_GROUP),
-        ],
-        entry_point: Some("draw".into()),
-        ..default()
-    });
     commands.insert_resource(Pipeline {
         own,
         empty,
         ground,
-        draw,
+        draw: None,
     });
 }
 
@@ -157,7 +172,7 @@ fn new_tiles(side: u32, level: u32, corner: IVec2, before: Option<IVec2>, out: &
 #[allow(clippy::too_many_arguments)]
 fn draw(
     frame: Option<Res<GroundCanvasFrame>>,
-    pipeline: Option<Res<Pipeline>>,
+    pipeline: Option<ResMut<Pipeline>>,
     mut drawn: ResMut<Drawn>,
     cache: Res<PipelineCache>,
     images: Res<RenderAssets<GpuImage>>,
@@ -178,7 +193,7 @@ fn draw(
         }
         drawn.corners = None;
     };
-    let (Some(frame), Some(pipeline)) = (frame, pipeline) else {
+    let (Some(frame), Some(mut pipeline)) = (frame, pipeline) else {
         return off(&mut drawn);
     };
     if let Some(stamps) = buffers.get(&GROUND_STAMPS) {
@@ -187,7 +202,14 @@ fn draw(
     if !frame.on {
         return off(&mut drawn);
     }
-    let Some(compiled) = cache.get_compute_pipeline(pipeline.draw) else {
+    let draw = match pipeline.draw {
+        Some(draw) => draw,
+        None => {
+            let draw = pipeline.queue(&cache);
+            *pipeline.draw.insert(draw)
+        }
+    };
+    let Some(compiled) = cache.get_compute_pipeline(draw) else {
         return off(&mut drawn);
     };
     let pictures = [
@@ -267,8 +289,16 @@ fn draw(
             &cache.get_bind_group_layout(&pipeline.empty),
             &[],
         );
-        let [mask, surfaces, surfaces_pbr, cover, cover_data, stamp_pictures, stamp_data, lines] =
-            pictures[..]
+        let [
+            mask,
+            surfaces,
+            surfaces_pbr,
+            cover,
+            cover_data,
+            stamp_pictures,
+            stamp_data,
+            lines,
+        ] = pictures[..]
         else {
             unreachable!("eight pictures");
         };

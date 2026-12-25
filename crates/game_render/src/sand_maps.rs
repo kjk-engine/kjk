@@ -57,10 +57,7 @@ impl Plugin for SandMapsPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<SandSuns>()
             .add_plugins(ExtractResourcePlugin::<SandSuns>::default())
-            .add_systems(
-                PostUpdate,
-                find_suns.run_if(has_primary_scene),
-            )
+            .add_systems(PostUpdate, find_suns.run_if(has_primary_scene))
             .add_systems(Last, need_depth.in_set(DeclarePrepassNeeds));
         crate::shaders::SAND_MAPS.load(app);
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
@@ -141,18 +138,15 @@ struct Pipelines {
     empty: BindGroupLayoutDescriptor,
     heights: BindGroupLayoutDescriptor,
     larger: BindGroupLayoutDescriptor,
-    draw: [CachedRenderPipelineId; 6],
-    smaller: CachedRenderPipelineId,
+    /// The maps' pipelines and the one that halves a map, asked for once an
+    /// area has traced sand.
+    draw: Option<([CachedRenderPipelineId; 6], CachedRenderPipelineId)>,
+    fullscreen: FullscreenShader,
     smooth: Sampler,
     suns: Buffer,
 }
 
-fn init(
-    mut commands: Commands,
-    cache: Res<PipelineCache>,
-    device: Res<RenderDevice>,
-    fullscreen: Res<FullscreenShader>,
-) {
+fn init(mut commands: Commands, device: Res<RenderDevice>, fullscreen: Res<FullscreenShader>) {
     let entries: Vec<_> = crate::material::ground_entries()
         .into_iter()
         .filter(|e| [54, 77].contains(&e.binding))
@@ -176,54 +170,13 @@ fn init(
         "sand_maps_larger",
         &BindGroupLayoutEntries::sequential(ShaderStages::FRAGMENT, (picture(),)),
     );
-    let pipeline = |entry: &'static str, map: usize, layout: Vec<BindGroupLayoutDescriptor>| {
-        cache.queue_render_pipeline(RenderPipelineDescriptor {
-            label: Some(format!("sand_maps_{entry}").into()),
-            layout,
-            vertex: fullscreen.to_vertex_state(),
-            fragment: Some(FragmentState {
-                shader: crate::shaders::SAND_MAPS.handle(),
-                shader_defs: vec![
-                    ShaderDefVal::from("GROUND_LAYERS"),
-                    ShaderDefVal::from("SAND_RELIEF"),
-                    ShaderDefVal::UInt("MATERIAL_BIND_GROUP".into(), GROUND_GROUP),
-                ],
-                entry_point: Some(entry.into()),
-                targets: vec![Some(ColorTargetState {
-                    format: SAND_MAPS[map].1,
-                    blend: None,
-                    write_mask: ColorWrites::ALL,
-                })],
-                ..default()
-            }),
-            ..default()
-        })
-    };
-    let from_field = || vec![empty.clone(), empty.clone(), empty.clone(), ground.clone()];
-    let from_heights = || {
-        vec![
-            heights.clone(),
-            empty.clone(),
-            empty.clone(),
-            ground.clone(),
-        ]
-    };
-    let draw = [
-        pipeline("draw_tops", TOPS, from_field()),
-        pipeline("draw_forms", FORMS, from_field()),
-        pipeline("draw_slopes", SLOPES, from_field()),
-        pipeline("draw_suns", SUNS, from_heights()),
-        pipeline("draw_rises", RISES, from_field()),
-        pipeline("draw_cells", CELLS, from_field()),
-    ];
-    let smaller = pipeline("smaller", SLOPES, vec![larger.clone()]);
     commands.insert_resource(Pipelines {
         ground,
         empty,
         heights,
         larger,
-        draw,
-        smaller,
+        draw: None,
+        fullscreen: fullscreen.clone(),
         smooth: device.create_sampler(&SamplerDescriptor {
             label: Some("sand_maps"),
             mag_filter: FilterMode::Linear,
@@ -239,6 +192,63 @@ fn init(
     });
 }
 
+impl Pipelines {
+    fn queue(
+        &self,
+        cache: &PipelineCache,
+    ) -> ([CachedRenderPipelineId; 6], CachedRenderPipelineId) {
+        let pipeline = |entry: &'static str, map: usize, layout: Vec<BindGroupLayoutDescriptor>| {
+            cache.queue_render_pipeline(RenderPipelineDescriptor {
+                label: Some(format!("sand_maps_{entry}").into()),
+                layout,
+                vertex: self.fullscreen.to_vertex_state(),
+                fragment: Some(FragmentState {
+                    shader: crate::shaders::SAND_MAPS.handle(),
+                    shader_defs: vec![
+                        ShaderDefVal::from("GROUND_LAYERS"),
+                        ShaderDefVal::from("SAND_RELIEF"),
+                        ShaderDefVal::UInt("MATERIAL_BIND_GROUP".into(), GROUND_GROUP),
+                    ],
+                    entry_point: Some(entry.into()),
+                    targets: vec![Some(ColorTargetState {
+                        format: SAND_MAPS[map].1,
+                        blend: None,
+                        write_mask: ColorWrites::ALL,
+                    })],
+                    ..default()
+                }),
+                ..default()
+            })
+        };
+        let from_field = || {
+            vec![
+                self.empty.clone(),
+                self.empty.clone(),
+                self.empty.clone(),
+                self.ground.clone(),
+            ]
+        };
+        let from_heights = || {
+            vec![
+                self.heights.clone(),
+                self.empty.clone(),
+                self.empty.clone(),
+                self.ground.clone(),
+            ]
+        };
+        let draw = [
+            pipeline("draw_tops", TOPS, from_field()),
+            pipeline("draw_forms", FORMS, from_field()),
+            pipeline("draw_slopes", SLOPES, from_field()),
+            pipeline("draw_suns", SUNS, from_heights()),
+            pipeline("draw_rises", RISES, from_field()),
+            pipeline("draw_cells", CELLS, from_field()),
+        ];
+        let smaller = pipeline("smaller", SLOPES, vec![self.larger.clone()]);
+        (draw, smaller)
+    }
+}
+
 /// One mip level of a map.
 fn level(image: &GpuImage, level: u32) -> TextureView {
     image.texture.create_view(&TextureViewDescriptor {
@@ -251,7 +261,7 @@ fn level(image: &GpuImage, level: u32) -> TextureView {
 
 #[allow(clippy::too_many_arguments)]
 fn draw(
-    pipelines: Option<Res<Pipelines>>,
+    pipelines: Option<ResMut<Pipelines>>,
     suns: Option<Res<SandSuns>>,
     frame: Option<Res<GroundCanvasFrame>>,
     mut drawn: ResMut<Drawn>,
@@ -262,7 +272,7 @@ fn draw(
     queue: Res<RenderQueue>,
     mut ctx: RenderContext,
 ) {
-    let (Some(pipelines), Some(suns), Some(frame)) = (pipelines, suns, frame) else {
+    let (Some(mut pipelines), Some(suns), Some(frame)) = (pipelines, suns, frame) else {
         return;
     };
     let (Some(field), Some(params)) = (images.get(&SAND_RIPPLES), buffers.get(&GROUND_PARAMS))
@@ -296,10 +306,17 @@ fn draw(
     if !again && drawn.suns == from {
         return;
     }
-    let ready: Option<Vec<_>> = pipelines
-        .draw
+    let (draw, smaller) = match pipelines.draw {
+        Some(ids) => ids,
+        None => {
+            let ids = pipelines.queue(&cache);
+            *pipelines.draw.insert(ids)
+        }
+    };
+    let pipelines = pipelines.into_inner();
+    let ready: Option<Vec<_>> = draw
         .iter()
-        .chain([&pipelines.smaller])
+        .chain([&smaller])
         .map(|id| cache.get_render_pipeline(*id))
         .collect();
     let Some(ready) = ready else {

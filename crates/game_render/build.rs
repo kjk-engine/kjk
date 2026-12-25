@@ -45,7 +45,10 @@ fn main() {
     // compiler that `KEPT_APART` works around.
     let modules: Vec<String> = main_shader::MODULES
         .iter()
-        .map(|file| std::fs::read_to_string(format!("src/{file}")).unwrap_or_default())
+        .map(|file| {
+            let path = format!("src/{file}");
+            std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("{path}: {error}"))
+        })
         .collect();
     for name in main_shader::KEPT_APART {
         let declared = format!("\nfn {name}(");

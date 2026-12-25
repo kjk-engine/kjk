@@ -161,12 +161,12 @@ fn stamps_at(game: vec2<f32>, across: vec2<f32>, along: vec2<f32>, colour: bool,
 fn sole_in_sand(local: vec2<f32>, rect: vec3<f32>, slice: u32) -> f32 {
     let gap = 0.18;
     let ys = vec3<f32>(local.y, min(local.y + gap, 0.83), max(local.y - gap, -0.83));
-    var read = vec3<f32>(0.0);
+    var read: array<f32, 3>;
     for (var i = 0u; i < 3u; i++) {
         let uv = rect.xy + vec2<f32>(0.5 + 0.5 * local.x, 0.5 - 0.5 * ys[i]) * rect.z;
         read[i] = textureSampleLevel(stamp_pictures, ground_surface_sampler, uv, slice, 3.7).a;
     }
-    return smoothstep(0.06, 0.96, max(read.x, 0.92 * min(read.y, read.z)));
+    return smoothstep(0.06, 0.96, max(read[0], 0.92 * min(read[1], read[2])));
 }
 
 fn stamps_at_time(game: vec2<f32>, across: vec2<f32>, along: vec2<f32>, colour: bool, now: f32, debris: f32, sandy: f32) -> StampsAt {
