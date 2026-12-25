@@ -6,6 +6,7 @@
 //!
 //! - **Feet** (`feet`): a sole that stands still in the clip stands still on
 //!   the ground, on its floor.
+//!   In a staged cutscene it stands where KOTOR's own body has it (`marks`).
 //! - **Arms** (`arms`): a forearm or a hand that goes into the body is
 //!   pushed out of it, the elbow and the wrist sharing the way.
 //! - **Hands** (`grip`, `hold`, `support`, `second`): the hand comes to the
@@ -34,6 +35,7 @@ pub mod hold;
 pub mod install;
 pub mod kit;
 mod lay;
+mod marks;
 pub mod near;
 pub mod original;
 pub mod physique;

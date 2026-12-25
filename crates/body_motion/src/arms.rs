@@ -7,12 +7,15 @@
 //! the way by how near they are to it. The hand keeps its turn, so a weapon
 //! keeps its direction.
 
+use std::f32::consts::{PI, TAU};
+
 use asset_ja::rig::two_bone;
 use glam::{Quat, Vec3};
 
 use crate::figure::Side;
-use crate::physique::{Arm, Physique};
+use crate::physique::{Arm, Physique, Reach};
 use crate::pose::{Pose, eased, smooth};
+use crate::solid::Trunk;
 
 /// How deep an arm may lie in the floor (metres).
 const LIES: f32 = 0.002;
@@ -34,7 +37,7 @@ const BETTER: f32 = 0.002;
 const EASE_S: f32 = 0.03;
 /// How fast the upper arm and the forearm turn away from the clip, and how
 /// fast they do it to stay out of the floor (radians each second).
-const QUICK: (f32, f32) = (7.0, 12.0);
+const QUICK: (f32, f32) = (10.0, 12.0);
 /// The most an elbow or a wrist is moved (metres).
 const MOST: f32 = 0.14;
 /// A point this deep in the body may be past its middle, and one deeper than
@@ -57,8 +60,42 @@ struct Pushed {
 /// them, each under the joint above it.
 type Turned = [Quat; 2];
 
+/// How far ahead an arm is looked at (seconds), and the most that a joint
+/// turns until then (radians).
+const AHEAD: (f32, f32) = (0.05, 0.6);
+
+/// Where a pose is going. An arm that starts to give way when it is in the
+/// body is late.
+#[derive(Debug, Clone, Default)]
+struct Ahead {
+    was: Vec<Quat>,
+}
+
+impl Ahead {
+    /// The pose that comes soon if every joint goes on turning as it does.
+    fn of<'a>(&mut self, pose: &Pose<'a>, step: f32) -> Option<Pose<'a>> {
+        let now: Vec<Quat> = pose.local.iter().map(|j| j.turn).collect();
+        let was = std::mem::replace(&mut self.was, now);
+        if was.is_empty() || step <= 0.0 {
+            return None;
+        }
+        let mut soon = pose.clone();
+        for (joint, was) in soon.local.iter_mut().zip(was) {
+            let (axis, angle) = (joint.turn * was.inverse()).normalize().to_axis_angle();
+            let angle = (angle + PI).rem_euclid(TAU) - PI;
+            if angle.abs() > 1e-4 {
+                let more = (angle * AHEAD.0 / step).clamp(-AHEAD.1, AHEAD.1);
+                joint.turn = (Quat::from_axis_angle(axis, more) * joint.turn).normalize();
+            }
+        }
+        soon.update();
+        Some(soon)
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct Arms {
+    ahead: Ahead,
     pushed: [Pushed; 2],
     turned: [Turned; 2],
     begun: bool,
@@ -74,34 +111,27 @@ pub(crate) fn towards(was: Quat, wanted: Quat, most: f32) -> Quat {
     }
 }
 
-/// The fastest that a correction turns a joint of an arm in a clip that is
-/// slower (radians each second).
-const FASTEST: f32 = 11.0;
-/// How much faster the left arm may go for each second that its hand has held
-/// the right hand's weapon firmly (radians each second). A swing takes both
-/// arms along.
-const FIRMER: f32 = 60.0;
+/// How much faster than the clip a correction turns the joints of an arm
+/// (radians each second).
+const FASTER: f32 = 7.0;
 
-/// How the joints of both arms are turned, each under the joint above it, from
-/// pose to pose. A hand that takes a weapon anew, or a weapon that turns round
-/// in it, may want the arm somewhere else at once. The arm goes there no
-/// faster than this, or than the clip moves it.
+/// How the joints of both arms are turned in the model, from pose to pose. A
+/// hand that takes a weapon anew, or a weapon that turns round in it, may want
+/// the arm somewhere else at once. The arm goes there little faster than the
+/// clip moves it.
 #[derive(Debug, Clone, Default)]
 pub struct Follow {
     clip: Option<[[Quat; 3]; 2]>,
     drawn: [Option<[Quat; 3]>; 2],
     /// How far the clip has turned each joint since the last pose (radians).
     went: [[f32; 3]; 2],
-    /// How long the left hand has held the right hand's weapon firmly
-    /// (seconds).
-    firm: f32,
 }
 
 impl Follow {
-    fn joints(physique: &Physique) -> [[usize; 3]; 2] {
+    fn turns(physique: &Physique, pose: &Pose) -> [[Quat; 3]; 2] {
         std::array::from_fn(|side| {
             let arm = &physique.arms[side];
-            [arm.upper, arm.fore, arm.hand]
+            [arm.upper, arm.fore, arm.hand].map(|j| pose.global[j].turn)
         })
     }
 
@@ -112,7 +142,7 @@ impl Follow {
 
     /// Notes the clip's own pose.
     pub fn clip(&mut self, physique: &Physique, pose: &Pose) {
-        let now = Self::joints(physique).map(|arm| arm.map(|j| pose.local[j].turn));
+        let now = Self::turns(physique, pose);
         if let Some(was) = self.clip {
             self.went = std::array::from_fn(|s| {
                 std::array::from_fn(|i| was[s][i].angle_between(now[s][i]))
@@ -124,50 +154,25 @@ impl Follow {
     /// Notes how the arm of `side` is drawn after all.
     pub fn drawn(&mut self, physique: &Physique, pose: &Pose, side: Side) {
         let s = side.index();
-        self.drawn[s] = Some(Self::joints(physique)[s].map(|j| pose.local[j].turn));
+        self.drawn[s] = Some(Self::turns(physique, pose)[s]);
     }
 
-    /// Holds a corrected arm back. `firm` says that the hand holds the other
-    /// hand's weapon and is not on its way to it. Returns whether the arm is
-    /// late.
-    pub fn settle(
-        &mut self,
-        physique: &Physique,
-        pose: &mut Pose,
-        side: Side,
-        (firm, step): (bool, f32),
-    ) -> bool {
+    /// Holds a corrected arm back. Returns whether the arm is late.
+    pub fn hold(&self, physique: &Physique, pose: &mut Pose, side: Side, step: f32) -> bool {
         let s = side.index();
-        let [upper, fore, hand] = Self::joints(physique)[s];
-        if side == Side::Left {
-            self.firm = if firm { self.firm + step } else { 0.0 };
-        }
+        let arm = &physique.arms[s];
         let mut late = false;
         if let Some(was) = self.drawn[s] {
-            let firmer = if side == Side::Left {
-                FIRMER * self.firm
-            } else {
-                0.0
-            };
-            let most = self.went[s].map(|clip| clip.max((FASTEST + firmer) * step));
-            let turn = pose.global[hand].turn;
-            for (i, joint) in [upper, fore].into_iter().enumerate() {
-                let wanted = pose.local[joint].turn;
-                late |= was[i].angle_between(wanted) > most[i];
-                pose.local[joint].turn = towards(was[i], wanted, most[i]).normalize();
-            }
+            let wanted = Self::turns(physique, pose)[s];
+            let most = self.went[s].map(|clip| clip + FASTER * step);
+            late = (0..3).any(|i| was[i].angle_between(wanted[i]) > most[i]);
             if late {
-                pose.update();
-                pose.turn(hand, turn);
-            }
-            let wanted = pose.local[hand].turn;
-            late |= was[2].angle_between(wanted) > most[2];
-            if late {
-                pose.local[hand].turn = towards(was[2], wanted, most[2]).normalize();
-                pose.update();
+                for (i, joint) in [arm.upper, arm.fore, arm.hand].into_iter().enumerate() {
+                    pose.turn(joint, towards(was[i], wanted[i], most[i]));
+                    pose.update();
+                }
             }
         }
-        self.drawn[s] = Some([upper, fore, hand].map(|j| pose.local[j].turn));
         late
     }
 }
@@ -183,11 +188,21 @@ impl Arms {
         step: f32,
         (held, bears): ([bool; 2], f32),
     ) {
+        let soon = self.ahead.of(pose, step);
         for (side, arm) in physique.arms.iter().enumerate() {
             let joints = [arm.upper, arm.fore];
             let clip = joints.map(|j| pose.local[j].turn);
             let hand = pose.global[arm.hand].turn;
-            let wanted = way_out(physique, arm, pose, (held[side], bears));
+            let mut wanted = way_out(physique, arm, pose, (held[side], bears));
+            if let Some(soon) = &soon {
+                // The floor is left out: a body that rolls on it seems to go
+                // through it.
+                let then = way_out(physique, arm, soon, (held[side], 0.0));
+                let far = |p: &Pushed| p.elbow.length() + p.wrist.length();
+                if far(&then) > far(&wanted) {
+                    wanted = then;
+                }
+            }
             let now = &mut self.pushed[side];
             let share = if self.begun { eased(step, EASE_S) } else { 1.0 };
             now.elbow += (wanted.elbow - now.elbow) * share;
@@ -224,7 +239,7 @@ impl Arms {
 }
 
 /// An arm this deep in the body moves its elbow and its shoulder (metres).
-const DEEP: f32 = 0.018;
+const DEEP: f32 = 0.014;
 /// How much farther each trial goes, and the most that the elbow swings and
 /// the shoulder comes forward (degrees).
 const TRIES: f32 = 8.0;
@@ -266,6 +281,7 @@ const ASIDE_FAST: f32 = 3.5;
 /// comes forward.
 #[derive(Debug, Clone, Default)]
 pub struct Elbows {
+    ahead: [Ahead; 2],
     /// The best way aside that has been found for each arm: how far its elbow
     /// swings and how far its shoulder comes forward (degrees).
     best: [[f32; 2]; 2],
@@ -273,121 +289,147 @@ pub struct Elbows {
     gone: [[f32; 2]; 2],
     /// How far that has turned the upper arm and the forearm.
     turned: [Turned; 2],
-    begun: bool,
+    begun: [bool; 2],
 }
 
 impl Elbows {
-    /// `went` is how far the clip has turned each arm since the last pose
-    /// (radians).
+    /// The arm of `side`. `went` is how far the clip has turned it since the
+    /// last pose (radians).
     pub fn settle(
         &mut self,
         physique: &Physique,
         pose: &mut Pose,
-        (step, went): (f32, [f32; 2]),
-        bears: f32,
+        side: Side,
+        (step, went, bears): (f32, f32, f32),
     ) {
-        for (side, arm) in physique.arms.iter().enumerate() {
-            // Next to the floor an arm keeps the way that `Arms` found.
-            let low = bears > 0.0
-                && arm
-                    .reach
-                    .iter()
-                    .any(|r| Physique::spot(&pose.global, r.spot).z < LOW);
-            // The skin round the shoulder goes along with the collar.
-            let mut trunk = physique.solid.posed(pose);
-            let mut deep = |pose: &Pose| {
-                trunk.follow(pose, |joint| arm.limb.contains(&joint));
-                (arm.reach.iter().filter(|r| r.along < 1.9))
-                    .map(|reach| {
-                        trunk
-                            .depth(Physique::spot(&pose.global, reach.spot))
-                            .map_or(0.0, |d| d.0)
-                    })
-                    .fold([0.0f32; 2], |[most, all], d| {
-                        [most.max(d), all + (d - TOUCH).max(0.0)]
-                    })
+        let side = side.index();
+        let arm = &physique.arms[side];
+        let soon = self.ahead[side].of(pose, step);
+        // Next to the floor an arm keeps the way that `Arms` found.
+        let low = bears > 0.0
+            && arm
+                .reach
+                .iter()
+                .any(|r| Physique::spot(&pose.global, r.spot).z < LOW);
+        // The skin round the shoulder goes along with the collar.
+        let mut trunk = physique.solid.posed(pose);
+        let mut then = soon.as_ref().map(|soon| physique.solid.posed(soon));
+        // How deep the arm is, all its points together, and either hand.
+        let is_arm = |r: &&Reach| r.along < 1.9;
+        let deep = |trunk: &mut Trunk, pose: &Pose| {
+            trunk.follow(pose, |joint| arm.limb.contains(&joint));
+            let deep = |reach: &Reach| {
+                trunk
+                    .depth(Physique::spot(&pose.global, reach.spot))
+                    .map_or(0.0, |d| d.0)
             };
-            let mut best = if low { [0.0; 2] } else { self.best[side] };
-            if !low && (best != [0.0; 2] || deep(pose)[0] > DEEP) {
-                let mut trial = pose.trial(&arm.limb);
-                let mut cost = |[swing, forward]: [f32; 2]| {
-                    trial.again(pose);
-                    let turned = aside(physique, arm, &mut trial, [swing, forward]);
-                    let far: f32 = turned
-                        .iter()
-                        .map(|t| t.angle_between(Quat::IDENTITY).to_degrees())
-                        .sum();
-                    let [most, all] = deep(&trial);
-                    (most - TOUCH).max(0.0)
-                        + ALL * all
-                        + WORTH[0] * swing.abs()
-                        + WORTH[1] * forward
-                        + WORTH[2] * far
-                };
-                let mut least = cost(best);
-                let mut try_all = |ways: &[[f32; 2]], mut best: [f32; 2]| {
-                    for &way in ways {
-                        let now = cost(way);
-                        if now < least {
-                            (least, best) = (now, way);
-                        }
-                    }
-                    best
-                };
-                if best == [0.0; 2] {
-                    best = try_all(&WIDE, best);
-                }
-                let [swing, forward] = best;
-                let near = [
-                    [-TRIES, 0.0],
-                    [TRIES, 0.0],
-                    [0.0, -TRIES],
-                    [0.0, TRIES],
-                    [-3.0 * TRIES, 0.0],
-                    [3.0 * TRIES, 0.0],
-                    // The arm may no longer need a way aside.
-                    [-swing, -forward],
-                    [-0.5 * swing, -0.5 * forward],
-                ];
-                let near = near.map(|[a, b]| {
-                    [
-                        (swing + a).clamp(-ASIDE[0], ASIDE[0]),
-                        (forward + b).clamp(0.0, ASIDE[1]),
-                    ]
+            let [most, all] = (arm.reach.iter().filter(is_arm))
+                .map(deep)
+                .fold([0.0f32; 2], |[most, all], d| {
+                    [most.max(d), all + (d - TOUCH).max(0.0)]
                 });
-                best = try_all(&near, best);
-            }
-            self.best[side] = best;
-            let most = (ASIDE_FAST * step).max(0.6 * went[side]).to_degrees();
-            let was = self.gone[side];
-            let mut gone = best;
-            if self.begun {
-                // Neither may one of its joints go faster.
-                let to =
-                    [0, 1].map(|i| ((best[i] - was[i]) * eased(step, ASIDE_S)).clamp(-most, most));
-                let mut trial = pose.trial(&arm.limb);
-                let mut share = 1.0;
-                for _ in 0..4 {
-                    gone = [0, 1].map(|i| was[i] + to[i] * share);
-                    trial.again(pose);
-                    let now = aside(physique, arm, &mut trial, gone);
-                    let fast = |i: usize| {
-                        now[i].angle_between(self.turned[side][i]).to_degrees() > 1.3 * most
-                    };
-                    if !fast(0) && !fast(1) {
-                        break;
-                    }
-                    share *= 0.4;
-                }
-            }
-            self.gone[side] = gone;
-            self.turned[side] = if gone.iter().any(|g| g.abs() > 0.05) {
-                aside(physique, arm, pose, gone)
-            } else {
-                Default::default()
-            };
+            let hand = (physique.arms.iter())
+                .flat_map(|arm| arm.reach.iter().filter(|r| !is_arm(r)))
+                .map(deep)
+                .fold(0.0, f32::max);
+            [most, all, hand]
+        };
+        let mut best = if low { [0.0; 2] } else { self.best[side] };
+        let [mut worst, _, hand] = deep(&mut trunk, pose);
+        let mut hands = [hand; 2];
+        if let (Some(then), Some(soon)) = (&mut then, &soon) {
+            let [arm, _, hand] = deep(then, soon);
+            worst = worst.max(arm);
+            hands[1] = hand;
         }
-        self.begun = true;
+        if !low && (best != [0.0; 2] || worst > DEEP) {
+            let mut trial = pose.trial(&arm.limb);
+            let mut later = soon.as_ref().map(|soon| soon.trial(&arm.limb));
+            let mut cost = |[swing, forward]: [f32; 2]| {
+                trial.again(pose);
+                let turned = aside(physique, arm, &mut trial, [swing, forward]);
+                let far: f32 = turned
+                    .iter()
+                    .map(|t| t.angle_between(Quat::IDENTITY).to_degrees())
+                    .sum();
+                let [mut most, mut all, hand] = deep(&mut trunk, &trial);
+                // A shoulder that comes forward takes the chest to the hands.
+                let mut into = (hand - hands[0]).max(0.0);
+                if let (Some(then), Some(later), Some(soon)) = (&mut then, &mut later, &soon) {
+                    later.again(soon);
+                    aside(physique, arm, later, [swing, forward]);
+                    let [a, b, hand] = deep(then, later);
+                    (most, all) = (most.max(a), all.max(b));
+                    into = into.max(hand - hands[1]);
+                }
+                (most - TOUCH).max(0.0)
+                    + into
+                    + ALL * all
+                    + WORTH[0] * swing.abs()
+                    + WORTH[1] * forward
+                    + WORTH[2] * far
+            };
+            let mut least = cost(best);
+            let mut try_all = |ways: &[[f32; 2]], mut best: [f32; 2]| {
+                for &way in ways {
+                    let now = cost(way);
+                    if now < least {
+                        (least, best) = (now, way);
+                    }
+                }
+                best
+            };
+            if best == [0.0; 2] {
+                best = try_all(&WIDE, best);
+            }
+            let [swing, forward] = best;
+            let near = [
+                [-TRIES, 0.0],
+                [TRIES, 0.0],
+                [0.0, -TRIES],
+                [0.0, TRIES],
+                [-3.0 * TRIES, 0.0],
+                [3.0 * TRIES, 0.0],
+                // The arm may no longer need a way aside.
+                [-swing, -forward],
+                [-0.5 * swing, -0.5 * forward],
+            ];
+            let near = near.map(|[a, b]| {
+                [
+                    (swing + a).clamp(-ASIDE[0], ASIDE[0]),
+                    (forward + b).clamp(0.0, ASIDE[1]),
+                ]
+            });
+            best = try_all(&near, best);
+        }
+        self.best[side] = best;
+        let most = (ASIDE_FAST * step).max(0.6 * went).to_degrees();
+        let was = self.gone[side];
+        let mut gone = best;
+        if self.begun[side] {
+            // Neither may one of its joints go faster.
+            let to = [0, 1].map(|i| ((best[i] - was[i]) * eased(step, ASIDE_S)).clamp(-most, most));
+            let mut trial = pose.trial(&arm.limb);
+            let mut share = 1.0;
+            for _ in 0..4 {
+                gone = [0, 1].map(|i| was[i] + to[i] * share);
+                trial.again(pose);
+                let now = aside(physique, arm, &mut trial, gone);
+                let fast =
+                    |i: usize| now[i].angle_between(self.turned[side][i]).to_degrees() > 1.3 * most;
+                if !fast(0) && !fast(1) {
+                    break;
+                }
+                share *= 0.4;
+            }
+        }
+        self.gone[side] = gone;
+        self.turned[side] = if gone.iter().any(|g| g.abs() > 0.05) {
+            aside(physique, arm, pose, gone)
+        } else {
+            Default::default()
+        };
+        self.begun[side] = true;
     }
 }
 
@@ -437,6 +479,9 @@ fn way_out(physique: &Physique, arm: &Arm, pose: &Pose, (held, bears): (bool, f3
     let front = [arm.fore, arm.hand]
         .iter()
         .any(|&j| (pose.at(j) - pose.at(arm.upper)).dot(ahead) > FRONT);
+    // Fingers leave a head on the side of their own wrist. The nearest way out
+    // may be on the left in one moment and on the right in the next.
+    let aside = trunk.from_head(pose.at(arm.hand));
     for time in 0..=TIMES {
         let mut deepest: Option<(Vec3, f32, Vec3, f32)> = None;
         for reach in &arm.reach {
@@ -458,7 +503,9 @@ fn way_out(physique: &Physique, arm: &Arm, pose: &Pose, (held, bears): (bool, f3
             break;
         }
         let astray = smooth(ASTRAY.0, ASTRAY.1, depth);
-        if front && astray > 0.0 && out.dot(ahead) < 0.7 {
+        if let Some(far) = trunk.leaves_head(p, aside).filter(|_| along > 1.0) {
+            (out, depth) = (aside, far.max(TOUCH));
+        } else if front && astray > 0.0 && out.dot(ahead) < 0.7 {
             out = (out + ahead * astray * (1.0 - out.dot(ahead))).normalize_or(ahead);
             // As far as the skin is this way.
             let mut far = depth;

@@ -61,6 +61,19 @@ program depends on would otherwise be a dependency of the library too, and
 an edit in it would compile the library again. The libraries' packages are
 named after their libraries, which the hot-patching tool needs.
 
+### The motion of the new bodies
+
+- `crates/body_fit` is a small interface. It says what the game and Studio
+  ask of the correction that fits a clip to a new body: the feet, the hands,
+  the weapons and the extra bones. It holds no rules of its own.
+- `crates/body_motion` is the correction itself. Only the two programs depend
+  on it. They name it with `body_fit::install`, so an edit in it does not
+  compile `game` again.
+- `crates/motion_audit` measures every clip on the new bodies without a
+  window, with the same correction. `kjk anim audit --bodies` runs it.
+- `crates/anim_retarget` turns clips for other skeletons into KOTOR clips.
+  `kjk anim retarget` runs it.
+
 ### Rendering systems in crates of their own
 
 A rendering system that can live apart from the hub is a crate above it,

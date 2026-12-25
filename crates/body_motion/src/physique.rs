@@ -9,6 +9,7 @@ use glam::{Quat, Vec3};
 use crate::drive::{Drive, Elbow};
 use crate::figure::{Figure, Part, Side};
 use crate::finger::Finger;
+use crate::marks;
 use crate::original::Original;
 use crate::pose::{Joint, Pose, Skeleton};
 use crate::solid::{Skull, Solid};
@@ -38,6 +39,8 @@ pub struct Leg {
     pub ankle: f32,
     /// The way the toes point, in the foot's space.
     pub ahead: Vec3,
+    /// The way the knee points, in the shin's space.
+    pub knee: Vec3,
     /// The sole's up, in the foot's space and in the toe's.
     pub up: [Vec3; 2],
 }
@@ -119,6 +122,9 @@ pub struct Physique {
     pub elbows: Vec<Elbow>,
     /// The arms of the body that KOTOR's clips were made for.
     pub original: Option<Original>,
+    /// How far the middle of that body's soles is from this body's at rest,
+    /// in the foot's space, left and right.
+    pub apart: [Vec3; 2],
 }
 
 /// What the drawn skin of the new bodies is called, up to the number of its
@@ -132,6 +138,10 @@ const HEAD: (Vec3, Vec3) = (Vec3::new(0.0, 0.022, 0.185), Vec3::new(0.088, 0.112
 /// The skin of an arm this near to the shoulder joint moves with the trunk
 /// (metres).
 const SHOULDER: f32 = 0.10;
+
+/// A point of the palm that a finger carries by more than this share moves with
+/// the finger.
+const WEB: f32 = 0.12;
 
 /// One point of the skin stands for all in a cube of this size (metres).
 const CELL: f32 = 0.03;
@@ -267,6 +277,7 @@ impl Physique {
                 length: place(thigh).distance(place(shin)) + place(shin).distance(place(foot)),
                 ankle: place(foot).z - low,
                 ahead: back(foot, ahead),
+                knee: back(shin, ahead),
                 up: [back(foot, Vec3::Z), back(toe.unwrap_or(foot), Vec3::Z)],
             })
         };
@@ -393,10 +404,19 @@ impl Physique {
                 } else {
                     place(knuckle) - place(hand)
                 };
+                let web: Vec<usize> = (palm.iter().copied())
+                    .filter(|&i| {
+                        let share: f32 = (figure.carriers(i))
+                            .filter(|(node, ..)| joints.contains(node) || last == Some(*node))
+                            .map(|(_, share, _)| share)
+                            .sum();
+                        share > WEB
+                    })
+                    .collect();
                 fingers.push(Finger::new(
                     (&figure, &skeleton),
                     (joints, last, hand),
-                    &points,
+                    (&points, &web),
                     (ahead.normalize_or(Vec3::Y), inner),
                 ));
                 // The tip, the farthest point of the finger's skin.
@@ -477,7 +497,7 @@ impl Physique {
         let mut carried: std::collections::BTreeMap<usize, Vec<usize>> =
             std::collections::BTreeMap::new();
         // The clothes over it lie on the floor too.
-        for i in 0..rest.len() {
+        for (i, at) in rest.iter().enumerate() {
             if !matches!(
                 figure.parts[i],
                 Part::Torso | Part::Head | Part::Thigh(_) | Part::Shin(_) | Part::UpperArm(_)
@@ -486,7 +506,7 @@ impl Physique {
             }
             let far = shoulders
                 .iter()
-                .map(|s| s.distance(rest[i]))
+                .map(|s| s.distance(*at))
                 .fold(f32::MAX, f32::min);
             if figure.parts[i].arm().is_none() || far < SHOULDER {
                 carried.entry(carrier(i)).or_default().push(i);
@@ -530,7 +550,10 @@ impl Physique {
         });
         let solid = Solid::new(&figure, &skeleton, skull);
         let drive = Drive::of(&skeleton);
+        let original = Original::of(ir, &skeleton);
         let mut physique = Physique {
+            apart: (original.as_ref())
+                .map_or([Vec3::ZERO; 2], |o| marks::apart(o, &legs, &skeleton)),
             root: skeleton.parents[pelvis]?,
             pelvis,
             legs,
@@ -540,7 +563,7 @@ impl Physique {
             solid,
             elbows: drive.as_ref().map_or_else(Vec::new, Drive::elbows),
             drive,
-            original: Original::of(ir, &skeleton),
+            original,
             figure,
             skeleton,
         };

@@ -74,10 +74,14 @@ KJK_HILT_SWAY=off kjk …               # a holstered lightsaber stays at its re
 KJK_SABER_BLADE=sprites kjk …         # lightsaber blades are drawn as JA draws them, camera-facing glow sprites and a core quad, instead of two round tubes, to compare (`game_render::saber_capsule`)
 KJK_HEAD_LOOK=off kjk …               # heads look at no one: no conversation look nor glance, to compare (`KJK_AUDIT_OFF=head_look` too; `game::head_look`)
 KJK_FOOT_PLANT=off kjk …              # a humanoid's feet are not planted on the floor under them, to compare (`collision` plants them on the sim's collision alone, not the rooms' drawn floor; `KJK_AUDIT_OFF=feet` also leaves them out; `game::foot_plant`)
+KJK_SETTLE=off kjk …                  # the new bodies play the clips as they are: nothing keeps their feet on the floor or closes their hands round a weapon, to compare (`feet` keeps only the feet's part, `hands` only the hands' part; `game::settled`)
+KJK_SETTLE_TIMES=1 kjk …              # logs what each part of that correction costs
 KJK_REPLAY_STAGE=arena@302nar kjk sim replay run.kjkr   # replays a recording made on an arena stage in the level that stage makes. The module alone does not make the stage's level
 KJK_REPLAY_HOSTILE=GandThug,TranThug kjk sim replay …   # with KJK_REPLAY_STAGE, the creatures that `--hostile` turned against the player when the recording was made, separated by commas
 KJK_REPLAY_TIMES=times.txt kjk sim replay run.kjkr      # also writes each tick's number and the microseconds since the tick before it, one tick a line. A tick after a checkpoint also counts the time to hash the checkpoint
 kjk movie import k1 01a               # a movie made ours by ffmpeg, in the store
+kjk anim retarget jog.glb --out <mod>  # clips for Unreal's, Mixamo's or a motion capture skeleton become KOTOR clips (`--help` lists the choices)
+kjk anim audit --bodies <mod>         # measures every clip of the installed games on the new bodies in that mod, without a window (docs/BODY-MOTION-PLAN.md)
 kjk installs --json                   # one JSON line: each game's folder (found, refused or missing) and whether ffmpeg is there, for the launcher; no window
 kjk installs --json --check k1 <dir>  # the same for one folder a player picked; nothing is written
 kjk view k1 c_bantha --headless --cmds 'screenshot; quit'   # a model

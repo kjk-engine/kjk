@@ -148,9 +148,9 @@ impl Foot {
             gaps.push((end, pair[1].0, pair[0].1[pair[0].1.len() - 1], pair[1].1[0]));
         }
         let mut fill = |from: usize, to: usize, a: Vec3, b: Vec3, (at, long): (usize, usize)| {
-            for i in from..to {
-                let t = (i - from + at) as f32 / long.max(1) as f32;
-                moved[i] = a.lerp(b, t * t * (3.0 - 2.0 * t));
+            for (i, moved) in moved[from..to].iter_mut().enumerate() {
+                let t = (i + at) as f32 / long.max(1) as f32;
+                *moved = a.lerp(b, t * t * (3.0 - 2.0 * t));
             }
         };
         for (from, to, a, b) in gaps {

@@ -94,7 +94,7 @@ pub fn groups(records: &[Record]) -> String {
             let _ = write!(
                 text,
                 " {} |",
-                cell(records.iter().copied(), check).unwrap_or_default()
+                cell(records.iter().copied(), check).unwrap_or(String::new())
             );
         }
         text.push('\n');
@@ -156,7 +156,7 @@ pub fn exceptions(records: &[Record]) -> String {
                 record.body,
                 found.check.title(),
                 found.check.told(found.value),
-                found.why.as_deref().unwrap_or_default(),
+                found.why.as_deref().unwrap_or(""),
             );
         }
     }
@@ -216,7 +216,7 @@ pub fn plan(before: &[Record], now: &[Record]) -> String {
             .collect();
         parts.join(", ")
     };
-    let columns: [(&str, &[Check]); 10] = [
+    let columns: [(&str, &[Check]); 11] = [
         ("Foot slides", &[Check::FootSlide]),
         (
             "Sole over, under the floor",
@@ -226,6 +226,10 @@ pub fn plan(before: &[Record], now: &[Record]) -> String {
         (
             "Palm, finger off the grip",
             &[Check::Palm, Check::FingerGap],
+        ),
+        (
+            "Fingertips off the grip, palm turned away",
+            &[Check::TipGap, Check::Away],
         ),
         ("Finger in the grip", &[Check::FingerIn]),
         (

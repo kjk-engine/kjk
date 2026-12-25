@@ -8,6 +8,8 @@
 
 use glam::{Quat, Vec3};
 
+use body_fit::Wound;
+
 use crate::finger::last_joint;
 use crate::pose::{Joint, Pose, Skeleton};
 
@@ -97,6 +99,9 @@ pub struct Drive {
     legs: Vec<Leg>,
 }
 
+/// The most that an arm is wound up (radians).
+const WOUND: f32 = 3.5;
+
 /// Splits a turn into a twist about `axis` (radians) and the bend that comes
 /// after it.
 pub fn split(turn: Quat, axis: Vec3) -> (Quat, f32) {
@@ -117,6 +122,15 @@ pub fn split(turn: Quat, axis: Vec3) -> (Quat, f32) {
 pub fn around(twist: f32) -> f32 {
     use std::f32::consts::{PI, TAU};
     (twist + PI).rem_euclid(TAU) - PI
+}
+
+/// The way round that a twist is spread along an arm. An arm that a clip turns
+/// by more than half a turn goes on the same way, because its skin would jump
+/// to the other way round in one moment. Past `WOUND` it does.
+fn wind(was: &mut f32, twist: f32) -> f32 {
+    let on = *was + around(twist - *was);
+    *was = if on.abs() > WOUND { around(on) } else { on };
+    *was
 }
 
 fn part(turn: Quat, share: f32) -> Quat {
@@ -241,11 +255,17 @@ impl Drive {
 
     /// Places every driven bone. The others must have their places.
     pub fn drive(&self, pose: &mut Pose) {
-        for arm in &self.arms {
+        self.drive_on(pose, &mut Wound::default());
+    }
+
+    /// Places them as they come from the pose before, whose twists are `wound`.
+    pub fn drive_on(&self, pose: &mut Pose, wound: &mut Wound) {
+        for (arm, wound) in self.arms.iter().zip(&mut wound.0) {
             let [shoulder, elbow, wrist] = arm.at.map(|joint| pose.global[joint].at);
             let (collar, upper, fore) =
                 (arm.collar.of(pose), arm.upper.of(pose), arm.fore.of(pose));
             let (bend, twist) = split(collar.inverse() * upper, arm.axis[0]);
+            let twist = wind(&mut wound[0], twist);
             place(pose, arm.shoulder, shoulder, collar * part(bend, 0.5));
             for (i, &bone) in arm.uppers.iter().enumerate() {
                 let share = i as f32 / arm.uppers.len() as f32;
@@ -262,7 +282,7 @@ impl Drive {
             let (_, at_wrist) = split(fore.inverse() * hand, arm.axis[1]);
             // Both together may be more than half a turn, and the short way
             // round is the one that skin takes.
-            let whole = around(at_elbow + at_wrist);
+            let whole = wind(&mut wound[1], at_elbow + at_wrist);
             let twisted =
                 |share: f32| upper * bend * Quat::from_axis_angle(arm.axis[1], share * whole);
             for (i, bone) in arm.fores.into_iter().enumerate() {

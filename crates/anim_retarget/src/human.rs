@@ -145,7 +145,7 @@ impl Human {
             return Err("the skeleton has no spine".into());
         }
         let head = find(None, &["head"]);
-        let mut neck: Vec<usize> = (head.map(above).unwrap_or_default().into_iter())
+        let mut neck: Vec<usize> = (head.map_or(Vec::new(), above).into_iter())
             .take_while(|j| !spine.contains(j) && *j != hips)
             .collect();
         neck.reverse();

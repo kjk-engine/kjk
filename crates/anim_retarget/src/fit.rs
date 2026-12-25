@@ -495,7 +495,7 @@ pub fn fit(motion: &Motion, target: &Target, how: &How) -> Result<Clip, String> 
         meet(&mut pose, target, now, &human, arm_size);
         lies.push(target.lies(&pose));
         let right = &target.arms[1];
-        let held = target.weapon.map_or(right.hand, |w| w);
+        let held = target.weapon.unwrap_or(right.hand);
         second.push(
             pose.global[right.hand].turn.inverse()
                 * (palm_of(&pose, &target.arms[0], true) - pose.at(held)),

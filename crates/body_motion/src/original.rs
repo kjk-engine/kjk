@@ -196,17 +196,16 @@ pub struct Near {
     pub hand: Joint,
     /// The place in its fist that a weapon of its own hangs from.
     pub hook: Vec3,
+    /// How much the original body holds the weapon with it (0 to 1), where
+    /// that is known.
+    pub both: Option<f32>,
 }
 
 impl Original {
     /// A new body takes its clips from the model that it names as its
     /// supermodel, which tells whether they are a woman's.
     pub fn of(ir: &ModelIr, skeleton: &Skeleton) -> Option<Original> {
-        let above = ir
-            .supermodel
-            .as_deref()
-            .unwrap_or_default()
-            .to_ascii_lowercase();
+        let above = ir.supermodel.as_deref().unwrap_or("").to_ascii_lowercase();
         let woman =
             above.contains("female") || above.contains("bastila") || above.starts_with("pf");
         let places = if woman { &WOMAN } else { &MAN };
@@ -248,32 +247,42 @@ impl Original {
         })
     }
 
+    /// Where the clip has the joints of a leg of the original body.
+    fn frames(&self, side: usize, skeleton: &Skeleton, pose: &Pose) -> [Joint; 5] {
+        let joints = self.legs[side].joints;
+        let hips = joints[0].0;
+        let root = skeleton.parents[hips].map_or(Joint::IDENTITY, |root| pose.global[root]);
+        let mut above = root;
+        joints.map(|(joint, at)| {
+            let local = pose.local[joint];
+            // A clip may move the hips under the root.
+            let moved = if joint == hips {
+                local.at - skeleton.rest[hips].at
+            } else {
+                Vec3::ZERO
+            };
+            above = above.then(Joint {
+                at: at + moved,
+                turn: local.turn,
+            });
+            above
+        })
+    }
+
     /// Where the clip has the soles of the original body, left and right.
     /// `pose` is as the clip has it.
     pub fn soles(&self, skeleton: &Skeleton, pose: &Pose) -> [Vec<Vec3>; 2] {
-        self.legs.each_ref().map(|leg| {
-            let hips = leg.joints[0].0;
-            let root = skeleton.parents[hips].map_or(Joint::IDENTITY, |root| pose.global[root]);
-            let mut above = root;
-            let frames = leg.joints.map(|(joint, at)| {
-                let local = pose.local[joint];
-                // A clip may move the hips under the root.
-                let moved = if joint == hips {
-                    local.at - skeleton.rest[hips].at
-                } else {
-                    Vec3::ZERO
-                };
-                above = above.then(Joint {
-                    at: at + moved,
-                    turn: local.turn,
-                });
-                above
-            });
-            leg.sole
-                .iter()
+        [0, 1].map(|side| {
+            let frames = self.frames(side, skeleton, pose);
+            (self.legs[side].sole.iter())
                 .map(|&(joint, at)| frames[joint].point(at))
                 .collect()
         })
+    }
+
+    /// The same for its knees.
+    pub fn knees(&self, skeleton: &Skeleton, pose: &Pose) -> [Vec3; 2] {
+        [0, 1].map(|side| self.frames(side, skeleton, pose)[2].at)
     }
 
     /// Where the clip has the left hand on the original body. `pose` is as
@@ -301,6 +310,7 @@ impl Near {
         Near {
             hand: back.then(left.0),
             hook: back.point(left.1.at),
+            both: None,
         }
     }
 }
@@ -330,6 +340,7 @@ impl Physique {
                 turn: there.hand.turn.slerp(here.hand.turn, own).normalize(),
             },
             hook: there.hook.lerp(here.hook, own),
+            both: None,
         }
     }
 }

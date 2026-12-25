@@ -85,11 +85,7 @@ pub fn triangles(ir: &ModelIr) -> Vec<[Vec3; 3]> {
         let node =
             Affine3A::from_mat3_translation(Mat3::from_cols(axis(0), axis(1), axis(2)), axis(3));
         let at = |i: u32| node.transform_point3(Vec3::from_array(mesh.positions[i as usize]));
-        triangles.extend(
-            mesh.indices
-                .chunks_exact(3)
-                .map(|t| [at(t[0]), at(t[1]), at(t[2])]),
-        );
+        triangles.extend((mesh.indices.as_chunks::<3>().0.iter()).map(|t| t.map(at)));
     }
     triangles
 }
@@ -116,7 +112,13 @@ pub struct Floor {
     pub share: f32,
     /// How much the pose was made for this body's own legs (0 to 1).
     pub own: f32,
+    /// The soles of the body that such a pose comes from.
+    pub soles: Option<Soles>,
 }
+
+/// The soles of another body in this one's model space, as large as this
+/// body's legs, left and right (metres).
+pub type Soles = [[Vec3; 8]; 2];
 
 /// A weapon in the space of the hand's weapon node.
 #[derive(Debug, Clone)]
@@ -136,7 +138,17 @@ pub struct Manner {
     /// The weapons are where they hit. They stay where the pose had them
     /// before `Fitting::stand` moved the body.
     pub hits: bool,
+    /// How much the body that such a pose comes from has its left hand on the
+    /// right hand's hilt (0 to 1). `None` where that is not known.
+    pub second: Option<f32>,
+    /// How far the fingers of that body bend. `None` where that is not known.
+    pub fingers: Option<Fingers>,
 }
+
+/// How far the fingers of a body bend at the knuckle and at the middle joint
+/// (radians, none for a straight finger), of the left and the right hand:
+/// first the index finger, then the other three together.
+pub type Fingers = [[[f32; 2]; 2]; 2];
 
 /// Both hands closed round what they hold, as `Body::grips` made it.
 pub type Grips = Arc<dyn Any + Send + Sync>;
@@ -185,6 +197,10 @@ pub trait Fitting: Send + Sync {
     /// The feet are not on a floor that `stand` knows. In the place of `stand`.
     fn lift(&mut self, local: &mut Vec<Joint>);
 
+    /// A staged cutscene puts the body on its marks. The feet go where KOTOR's
+    /// own body has them in the same pose. In the place of `stand`.
+    fn marks(&mut self, local: &mut Vec<Joint>);
+
     /// Closes the hands round what they hold and takes the arms out of the
     /// body, `step` seconds after the last pose.
     fn hands(&mut self, local: &mut Vec<Joint>, step: f32, grips: Option<&Grips>, how: Manner);
@@ -196,13 +212,18 @@ pub trait Fitting: Send + Sync {
     fn planted(&self) -> [f32; 2];
 }
 
+/// How far the upper arm and the forearm of each arm are twisted in the last
+/// pose (radians). A new body starts with the default.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Wound(pub [[f32; 2]; 2]);
+
 /// The bones of a body that no clip moves.
 pub trait Bones: Send + Sync {
     /// The body's joints at rest, each under its parent.
     fn rest(&self) -> &[Joint];
 
-    /// Places them by the other bones.
-    fn drive(&self, local: &mut Vec<Joint>);
+    /// Places them by the other bones. `wound` goes from pose to pose.
+    fn drive(&self, local: &mut Vec<Joint>, wound: &mut Wound);
 }
 
 static BODIES: OnceLock<&'static dyn Bodies> = OnceLock::new();

@@ -457,6 +457,8 @@ impl<'a> Kotor<'a> {
                 .iter()
                 .position(|node| node.name.eq_ignore_ascii_case(name))
         };
+        // The old bodies keep their arms and collars as they always were.
+        let new = is_mhr(ir);
         let mut mapped = BTreeMap::new();
         let mut aims: BTreeMap<usize, Vec3> = BTreeMap::new();
         for pair in HUMANOID {
@@ -473,14 +475,16 @@ impl<'a> Kotor<'a> {
                     let kotor_points = kotor_points?;
                     let target = kotor_points.iter().sum::<Vec3>() / kotor_points.len() as f32;
                     let from = (target - rest[k].position).try_normalize()?;
-                    aims.insert(k, from);
+                    if new {
+                        aims.insert(k, from);
+                    }
                     let to = (TURN * (ja.base_mean(ja_aim)? - ja.base(b))).try_normalize()?;
                     Some(Quat::from_rotation_arc(from, to))
                 })
                 .filter(|q| {
                     !(pair.kotor.ends_with("collar_g")
                         && (off_spine(rest[k].position)
-                            || q.angle_between(Quat::IDENTITY) > COLLAR_ALIGN_MAX_RAD))
+                            || (new && q.angle_between(Quat::IDENTITY) > COLLAR_ALIGN_MAX_RAD)))
                 })
                 .or_else(|| foot_splay_align(pair.kotor, b, ja))
                 .unwrap_or(Quat::IDENTITY);
@@ -594,7 +598,7 @@ impl<'a> Kotor<'a> {
             hinged,
             spine,
             scale: 1.0,
-            fingers: is_mhr(ir),
+            fingers: new,
         };
         kotor.scale = pelvis_scale(ja, &kotor);
         kotor
@@ -879,16 +883,18 @@ fn spans(
 }
 
 /// The cosine (2.6°) within which a mesh's bind rotation points a bone the way
-/// its rest pose does, so that JA's turns may start from the bind rotation.
+/// its rest pose does, so that JA's turns may start from the bind rotation. For
+/// a new body.
 const BIND_AIM_COS: f32 = 0.999;
 
 /// How far from the body's middle (metres, across) a collar may start and
 /// still be lined up with JA's clavicle.
 const OFF_SPINE: f32 = 0.03;
 
-/// Maximum rest-direction angle (radians) from JA's clavicle before a collar
-/// keeps its own rest orientation instead of snapping onto JA's level clavicle
-/// (protects MHR's 33° rearward clavicle as well as K1's 35° female collar).
+/// Maximum rest-direction angle (radians) from JA's clavicle before a new
+/// body's collar keeps its own rest orientation instead of snapping onto JA's
+/// level clavicle (MHR's clavicle runs 33° to the rear). K1's female collar is
+/// known by `off_spine`.
 const COLLAR_ALIGN_MAX_RAD: f32 = 12.0 * std::f32::consts::PI / 180.0;
 
 /// Whether a collar starts off the spine: K1's female skeleton's (every
@@ -1256,6 +1262,60 @@ pub fn retarget_with(
     }
 }
 
+/// What JA's own body does at one key of a clip.
+#[derive(Debug, Clone, Copy)]
+pub struct OwnKey {
+    /// Seconds.
+    pub time: f32,
+    /// `Posed::ja_soles`.
+    pub soles: Soles,
+    /// `Posed::ja_second`.
+    pub second: Option<f32>,
+    /// `Posed::ja_fingers`.
+    pub fingers: Option<Fingers>,
+}
+
+/// What JA's own body does at every key of `clip`. `None` for a skeleton
+/// without feet.
+pub fn own_keys(
+    kotor: &ModelIr,
+    gla: &Gla,
+    clip: &AnimationIr,
+    options: &Options,
+) -> Option<Vec<OwnKey>> {
+    let retargeter = Retargeter::new(kotor, gla, options);
+    (clip.tracks.first()?.orientations.iter().enumerate())
+        .map(|(key, &(time, _))| {
+            let finals = retargeter.ja.finals(clip, key);
+            Some(OwnKey {
+                time,
+                soles: retargeter.soles(&finals, Vec3::ZERO)?,
+                second: retargeter.ja_second(&finals),
+                fingers: retargeter.ja_fingers(&finals),
+            })
+        })
+        .collect()
+}
+
+/// The points of JA's soles in the base pose, whose lowest one is at `lowest`.
+/// That pose splays the legs, and each sole lies across its shin.
+fn sole_points(ja: &Ja, lowest: f32) -> Option<[[(usize, Vec3); 8]; 2]> {
+    let side =
+        |knee: &str, ankle: &str| {
+            let (knee, bone) = (ja.bone(knee)?, ja.bone(ankle)?);
+            let ankle = ja.base(bone);
+            let down = (ankle - ja.base(knee)).with_y(0.0).try_normalize()?;
+            // The base pose faces −Y.
+            let (ahead, across) = (Vec3::NEG_Y, down.cross(Vec3::NEG_Y));
+            let widest = SOLE.iter().fold(0.0f32, |most, p| most.max(p[1]));
+            let long = (ankle.z - lowest - widest * across.z.abs()) / down.z.abs().max(0.5);
+            Some(SOLE.map(|[before, beside]| {
+                (bone, ankle + down * long + ahead * before + across * beside)
+            }))
+        };
+    Some([side("ltibia", "ltalus")?, side("rtibia", "rtalus")?])
+}
+
 /// One retargeted moment: each posed node's local rotation, and the root
 /// node's key (added, scaled by the model's animation scale, to its rest
 /// position as the animator does).
@@ -1269,7 +1329,96 @@ pub struct Posed {
     /// JA's own joints in `JA_ARMS` order (KOTOR model space, metres, JA's
     /// floor on the model's), for traces beside the drawn arms.
     pub ja_arms: Vec<Vec3>,
+    /// The soles of JA's own body, for a KOTOR body to stand where it does.
+    pub ja_soles: Option<Soles>,
+    /// How much JA's own left hand holds the hilt in the right one (0 to 1).
+    /// `None` where that is not known.
+    pub ja_second: Option<f32>,
+    /// How far JA's own fingers bend. `None` for a skeleton without them.
+    pub ja_fingers: Option<Fingers>,
 }
+
+/// How far (radians, none for a straight finger) the fingers of a JA body
+/// bend at the knuckle and at the middle joint, of the left and the right
+/// hand: first the index finger, then the other three, which JA moves as one.
+pub type Fingers = [[[f32; 2]; 2]; 2];
+
+/// JA's finger bones, as in `Fingers`: the one from the knuckle and the one
+/// from the middle joint.
+const FINGERS: [[[&str; 2]; 2]; 2] = [
+    [["l_d2_j1", "l_d2_j2"], ["l_d4_j1", "l_d4_j2"]],
+    [["r_d2_j1", "r_d2_j2"], ["r_d4_j1", "r_d4_j2"]],
+];
+/// How far (radians) their middle joints bend in the base pose, measured on
+/// Kyle's mesh. No bone marks the tip of a finger.
+const MIDDLE_BENDS: [f32; 2] = [0.14, 0.59];
+
+/// One finger of JA's skeleton.
+#[derive(Debug, Clone, Copy)]
+struct JaFinger {
+    /// The hand and the finger's two bones.
+    bones: [usize; 3],
+    /// What both joints bend about, in the base pose.
+    axis: Vec3,
+    /// How far they bend there.
+    base: [f32; 2],
+}
+
+impl JaFinger {
+    fn all(ja: &Ja) -> Option<[[JaFinger; 2]; 2]> {
+        let side = |hand: &str, fingers: [[&str; 2]; 2]| {
+            let hand = ja.bone(hand)?;
+            let bones = fingers.map(|f| f.map(|name| ja.bone(name)));
+            let [[index, index_middle], [others, others_middle]] = bones;
+            let fingers = [[index?, index_middle?], [others?, others_middle?]];
+            let knuckles = 0.5 * (ja.base(fingers[0][0]) + ja.base(fingers[1][0]));
+            let palm = knuckles - ja.base(hand);
+            let one = |[first, second]: [usize; 2], middle: f32| {
+                let way = ja.base(second) - ja.base(first);
+                Some(JaFinger {
+                    bones: [hand, first, second],
+                    axis: palm.cross(way).try_normalize()?,
+                    base: [palm.angle_between(way), middle],
+                })
+            };
+            Some([
+                one(fingers[0], MIDDLE_BENDS[0])?,
+                one(fingers[1], MIDDLE_BENDS[1])?,
+            ])
+        };
+        Some([side("lhand", FINGERS[0])?, side("rhand", FINGERS[1])?])
+    }
+
+    fn bends(&self, finals: &[Frame]) -> [f32; 2] {
+        let [hand, first, second] = self.bones.map(|b| finals[b].rotation);
+        let about = |from: Quat, to: Quat| {
+            let turn = from.inverse() * to;
+            let (sin, cos) = (turn.xyz().dot(self.axis), turn.w);
+            2.0 * (sin * cos.signum()).atan2(cos.abs())
+        };
+        [
+            self.base[0] + about(hand, first),
+            self.base[1] + about(first, second),
+        ]
+    }
+}
+
+/// The soles of a JA body in the KOTOR model's space, as large as its legs
+/// (metres, JA's floor on the model's), left and right: four points of the
+/// heel, then four of the ball and the toes.
+pub type Soles = [[Vec3; 8]; 2];
+
+/// How far the points of JA's sole are before the ankle and beside it (metres).
+const SOLE: [[f32; 2]; 8] = [
+    [-0.06, -0.03],
+    [-0.06, 0.03],
+    [0.02, -0.035],
+    [0.02, 0.035],
+    [0.11, -0.04],
+    [0.11, 0.04],
+    [0.17, -0.03],
+    [0.17, 0.03],
+];
 
 /// JA's arm joints a `Posed` carries: each side's shoulder, elbow and wrist.
 pub const JA_ARMS: [&str; 6] = [
@@ -1299,6 +1448,11 @@ pub struct Retargeter<'a> {
     hands: Option<[usize; 2]>,
     /// JA's `JA_ARMS` bones.
     arm_bones: Vec<usize>,
+    /// The points of JA's soles, left and right: the bone that carries each,
+    /// and its place in the base pose.
+    sole_points: Option<[[(usize, Vec3); 8]; 2]>,
+    /// JA's fingers, as in `Fingers`.
+    ja_fingers: Option<[[JaFinger; 2]; 2]>,
     /// KOTOR's hip joints (`lthigh_g`, `rthigh_g`): the pelvis's pivot.
     hips: Option<[usize; 2]>,
     /// A woman's body moves as K1's women do (`Woman`).
@@ -1443,6 +1597,8 @@ impl<'a> Retargeter<'a> {
             .zip(ja.bone("rhand"))
             .map(<[usize; 2]>::from);
         let arm_bones = JA_ARMS.iter().filter_map(|name| ja.bone(name)).collect();
+        let sole_points = sole_points(&ja, options.ja_sole);
+        let ja_fingers = JaFinger::all(&ja);
         let hips = k
             .node("lthigh_g")
             .zip(k.node("rthigh_g"))
@@ -1498,6 +1654,8 @@ impl<'a> Retargeter<'a> {
             hips,
             arms,
             arm_bones,
+            sole_points,
+            ja_fingers,
             hands,
             kotor,
             ja,
@@ -1558,6 +1716,39 @@ impl<'a> Retargeter<'a> {
             smooth(ON_HILT.1, ON_HILT.0, from_line)
                 * smooth(ALONG_HILT.0, ALONG_HILT.1, left_up.dot(up)),
         )
+    }
+
+    /// How much (0 to 1) JA's own pose (`finals`) has its left hand round a
+    /// lone hilt in the right one: near its line (`HOLDS`), not far along it
+    /// (`HOLDS_BY`, a staff's handle being longer) and turned along it, either
+    /// way round on a staff. `None` without JA's left hand bolt.
+    fn ja_second(&self, finals: &[Frame]) -> Option<f32> {
+        let [grip] = self.grips.as_slice() else {
+            return None;
+        };
+        let (bone, bolt) = self.off_bolt?;
+        let off = finals[bone].point(bolt.position) - finals[grip.bone].point(grip.bolt_at);
+        let off = TURN * off;
+        let up = grip.held(finals) * Vec3::Z;
+        let left_up = TURN * finals[bone].rotation * bolt.rotation * grip.hilt.inverse() * Vec3::Z;
+        let along = off.dot(up);
+        let same = left_up.dot(up);
+        let (same, by) = if grip.staff {
+            (same.abs(), HOLDS_BY[1])
+        } else {
+            (same, HOLDS_BY[0])
+        };
+        Some(
+            smooth(HOLDS.1, HOLDS.0, (off - up * along).length())
+                * smooth(by.1, by.0, along.abs())
+                * smooth(HOLDS_WAY.0, HOLDS_WAY.1, same),
+        )
+    }
+
+    /// How far JA's own fingers bend, for `Posed::ja_fingers`.
+    fn ja_fingers(&self, finals: &[Frame]) -> Option<Fingers> {
+        let fingers = self.ja_fingers.as_ref()?;
+        Some(fingers.map(|side| side.map(|finger| finger.bends(finals))))
     }
 
     /// The left arm's turns (globals) putting its wrist where JA's is from
@@ -1634,8 +1825,9 @@ impl<'a> Retargeter<'a> {
 
     /// A woman's elbows turned in toward the spine (`ELBOW_IN`) about each
     /// arm's shoulder-wrist line, so the wrist and the hand stay: the arms'
-    /// turns (globals). They follow what the pose wants over time, because an
-    /// arm that straightens or passes the spine changes it all at once.
+    /// turns (globals). On a new body they follow what the pose wants over
+    /// time, because an arm that straightens or passes the spine changes it all
+    /// at once.
     fn tucked(
         &self,
         globals: &[Frame],
@@ -1670,7 +1862,12 @@ impl<'a> Retargeter<'a> {
                     * smooth(0.01, 0.05, reach)
                     * smooth(-0.9, -0.3, cos);
                 let step = (wanted / reach).min(apart.abs()).min(ELBOW_TURN_MOST);
-                let step = turned.follow(step * apart.signum(), ms, TUCK_FOLLOWS);
+                let step = step * apart.signum();
+                let step = if self.k.fingers {
+                    turned.follow(step, ms, TUCK_FOLLOWS)
+                } else {
+                    step
+                };
                 if step.abs() < 1e-4 {
                     return None;
                 }
@@ -1709,6 +1906,15 @@ impl<'a> Retargeter<'a> {
         let finals = self.ja.finals_of(locals);
         self.frame(&finals, ground, (reach, aim, touches), eased, in_fist)
             .0
+    }
+
+    /// Where JA's own soles are, for `Posed::ja_soles`.
+    fn soles(&self, finals: &[Frame], ground: Vec3) -> Option<Soles> {
+        let floor = Vec3::Z * crate::ORIGIN_HEIGHT;
+        let place = |(bone, at): (usize, Vec3)| {
+            TURN * (finals[bone].point(at) + floor) * self.scale + ground
+        };
+        Some(self.sole_points?.map(|side| side.map(place)))
     }
 
     /// The body's scale against JA's (`pelvis_scale`): how far its root
@@ -1860,12 +2066,15 @@ impl<'a> Retargeter<'a> {
             let bent: Vec<(usize, Quat)> = (ankles.into_iter())
                 .filter_map(|([thigh, shin, foot], wanted)| {
                     let [hip, knee, ankle] = [thigh, shin, foot].map(|n| globals[n].position);
-                    // The knee of a nearly straight leg points where its
-                    // thigh has its front.
+                    // The knee of a new body's nearly straight leg points
+                    // where its thigh has its front.
                     let ahead =
                         globals[thigh].rotation * k.rest[thigh].rotation.inverse() * Vec3::Y;
                     let bent = from_segment(knee, hip, ankle);
                     let pole = (ahead, smooth(KNEE_BENT.1, KNEE_BENT.0, bent));
+                    if !k.fingers {
+                        return bend(globals, [thigh, shin], ankle, wanted);
+                    }
                     bend_toward(globals, [thigh, shin], (ankle, wanted), (ahead, Some(pole)))
                 })
                 .flatten()
@@ -2006,7 +2215,9 @@ impl<'a> Retargeter<'a> {
             let both = (as_ja.globals.as_slice(), posing.globals.as_slice());
             let both_hands = reach.iter().any(|reach| reach.both);
             let held = match (grips, left, self.apart(finals)) {
-                ([grip], _, _) if grip.staff && audit_off("staff") => None,
+                // A body with fingers takes hold of the staff later, in its
+                // own time (`body_motion`).
+                ([grip], _, _) if grip.staff && (k.fingers || audit_off("staff")) => None,
                 ([grip], Some(left), Some(apart)) if grip.staff => {
                     let near = smooth(STAFF_HANDS.1, STAFF_HANDS.0, apart);
                     staff_hold(both, grip, left, near)
@@ -2369,6 +2580,9 @@ impl<'a> Retargeter<'a> {
                 root,
                 weapons,
                 ja_arms,
+                ja_soles: self.soles(finals, ground),
+                ja_second: self.ja_second(finals),
+                ja_fingers: self.ja_fingers(finals),
             },
             globals,
         )
@@ -3864,6 +4078,13 @@ const IN_REACH: (f32, f32) = (0.08, 0.15);
 /// does not (`Retargeter::ja_hold`). Movie Duels' two-handed stances put it
 /// 1 to 4.5 cm off the line, its one-handed ones 0.4 to 0.75 m.
 const ON_HILT: (f32, f32) = (0.05, 0.1);
+/// How near (metres) JA's left hand bolt is to the line of the hilt in the
+/// right hand when the left hand holds it too, and from how far it does not
+/// (`Retargeter::ja_second`). The same for the way along a short hilt and
+/// along a staff's, and the cosine between both hands' hilts.
+const HOLDS: (f32, f32) = (0.045, 0.085);
+const HOLDS_BY: [(f32, f32); 2] = [(0.18, 0.26), (0.45, 0.55)];
+const HOLDS_WAY: (f32, f32) = (0.1, 0.4);
 /// From which cosine between a hilt hung on JA's left bolt and the right
 /// hand's hilt JA's left fist starts to hold the hilt, and from which it
 /// holds it fully: none at a right angle, all from 66 degrees in. Rey's
