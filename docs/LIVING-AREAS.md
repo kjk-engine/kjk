@@ -105,9 +105,9 @@ to them when it is locked, or when it has a script that runs as it opens, becaus
 no script may hear of these people. Put a place on the same side of such a door as
 the person's other places.
 
-An area can have at most 40 people, with the game's own characters among them,
-and at most 20 boxes and tools. kjk refuses a file with more, because each player
-of a co-op game receives where they all are.
+An area can have at most 40 residents, and at most 20 boxes and tools. kjk refuses
+a file with more, because each player of a co-op game receives what they all have
+in their hands. The game's own characters do not count.
 
 People at one thing belong together, and so do people at things that share a
 `group`. They talk in turn and look at each other. Give the seats beside a fire the

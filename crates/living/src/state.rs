@@ -137,6 +137,11 @@ pub struct Lying {
     pub since: u64,
 }
 
+/// Of how many people at most the views get what they look at and what they
+/// have in their hands: a mod may send each player only so much
+/// (`MAX_ALL_PEERS_KV_BYTES_PER_MOD`).
+pub const MOST_SHOWN: usize = 40;
+
 /// What the views draw of a person beside its clip.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Shown {

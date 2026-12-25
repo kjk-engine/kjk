@@ -502,12 +502,9 @@ impl Area {
 
     /// What the simulation has no room for, or would not end.
     fn beyond(&self) -> Option<String> {
-        /// The most people: what each player gets of whom they look at has
-        /// room for no more (`state::Shown`).
-        const PEOPLE: usize = 40;
-        let people = self.residents.len() + self.natives.len();
-        if people > PEOPLE {
-            return Some(format!("{people} people, and there can be {PEOPLE}"));
+        let (people, most) = (self.residents.len(), crate::state::MOST_SHOWN);
+        if people > most {
+            return Some(format!("{people} residents, and there can be {most}"));
         }
         let lie = crate::plugin::Day::stocked(self).len();
         if lie > crate::haul::MOST {

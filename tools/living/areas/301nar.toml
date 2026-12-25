@@ -548,6 +548,8 @@ gap = [420, 900]
 
 # ---- the game's own characters -------------------------------------------
 
+# All 34 but the droids TT32, IT31 and C9T9, whose bodies have no arms and legs
+# for these clips.
 [[native]]
 tag = "Kodin"
 does = ["watch", "wait"]
@@ -599,6 +601,61 @@ temper = "rough"
 tag = "ExchangeThug4"
 does = ["watch"]
 temper = "rough"
+[[native]]
+tag = "Rutum"
+does = ["wait", "idle_wet"]
+temper = "timid"
+[[native]]
+tag = "Ratrin"
+does = ["idle_wet", "wait"]
+[[native]]
+tag = "Oondar"
+does = ["watch", "wait"]
+temper = "proud"
+[[native]]
+tag = "Modo"
+does = ["wait", "idle_wet"]
+[[native]]
+tag = "Lupo"
+does = ["idle_wet", "wait"]
+[[native]]
+tag = "Borna"
+does = ["wait", "idle_wet"]
+[[native]]
+tag = "Guron"
+does = ["idle_wet", "wait"]
+[[native]]
+tag = "Bik"
+does = ["idle_wet", "wait"]
+temper = "timid"
+[[native]]
+tag = "Rodian"
+does = ["wait", "idle_wet"]
+temper = "timid"
+[[native]]
+tag = "Geeda"
+does = ["watch", "wait"]
+temper = "proud"
+[[native]]
+tag = "GranThug"
+does = ["watch"]
+temper = "rough"
+[[native]]
+tag = "ThugBoss"
+does = ["watch"]
+temper = "rough"
+[[native]]
+tag = "TranThug"
+does = ["watch"]
+temper = "rough"
+[[native]]
+tag = "Squik"
+does = ["wait", "idle_wet"]
+temper = "timid"
+[[native]]
+tag = "Vossk"
+does = ["watch", "wait"]
+temper = "proud"
 
 # ---- who lives here ------------------------------------------------------
 

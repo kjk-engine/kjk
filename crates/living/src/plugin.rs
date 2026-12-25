@@ -17,7 +17,7 @@ use crate::crime::LEFT;
 use crate::heed::NEARLY_THERE;
 use crate::react::SHOVES;
 use crate::state::{
-    Doing, Load, Lying, Memory, NOBODY, NOTHING, Person, Showing, Shown, Trouble, Visit,
+    Doing, Load, Lying, MOST_SHOWN, Memory, NOBODY, NOTHING, Person, Showing, Shown, Trouble, Visit,
 };
 use crate::view::{self, Bodies, Body, Order, Things, Who};
 
@@ -789,7 +789,11 @@ fn step(world: &mut World, query: &mut Bodies, things: &mut Things, living: &Liv
             memory.keep_showing(&scene.id, showing);
         }
     }
-    let shown: Vec<Shown> = (day.actors.iter())
+    // The game's own characters come last, because they never have anything in
+    // their hands. Without room for all, one of their glances is left out.
+    let is_native = |actor: &&Actor| matches!(day.bodies[actor.body].who, Who::Native(_));
+    let (natives, others): (Vec<_>, Vec<_>) = day.actors.iter().partition(is_native);
+    let shown: Vec<Shown> = (others.into_iter().chain(natives))
         .map(|actor| Shown {
             id: day.bodies[actor.body].id,
             looks: actor.person.looks,
@@ -799,6 +803,7 @@ fn step(world: &mut World, query: &mut Bodies, things: &mut Things, living: &Liv
             },
         })
         .filter(|shown| shown.looks != NOBODY || shown.keeps != NOTHING)
+        .take(MOST_SHOWN)
         .collect();
     memory.show(&shown);
     if away > LEFT || boxes.as_ref() != Some(&day.boxes) {
