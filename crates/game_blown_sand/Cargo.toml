@@ -15,6 +15,7 @@ description = "Sand that the wind tears off high edges, drawn above the game."
 game.workspace = true
 game_render.workspace = true
 bevy.workspace = true
+bevy_post_process.workspace = true
 console.workspace = true
 vfs.workspace = true
 distance.workspace = true

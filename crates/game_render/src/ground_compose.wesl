@@ -1070,7 +1070,12 @@ fn sand_grain(game: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, layer: u32, lifted:
     // unattenuated deposit before depth starts to fall toward zero, or
     // a dark trough appears all around the camera at the trace boundary.
     let ridge = mix((deposit.x - 0.025) * 129.0,(crest - 0.365)*3.1,smoothstep(0.93,1.0,traced));
-    let relief = resolve * clamp(ridge,-1.0,1.0);
+    // The floor of a boot's print lies far under the ripples. It is loose sand
+    // of the ground's own tone, and its slopes alone shade it.
+    let whole = smoothstep(0.006,0.038,deposit.x);
+    let pressed = lifted*max(smoothstep(0.14,0.42,whole-crest),1.0-smoothstep(0.0,0.007,crest));
+    let kept = 1.0 - pressed;
+    let relief = resolve * clamp(ridge,-1.0,1.0) * kept;
     let slip = resolve * clamp(deposit.y * 3.2,-1.0,1.0) * (1.0 - traced);
     // Pale, mobile quartz on ridges and a darker ochre lag in the hollows.
     // A longer drift survives between the small near ripples and the
@@ -1108,9 +1113,6 @@ fn sand_grain(game: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, layer: u32, lifted:
     // where it is steepest, and gone at its foot. The longer drifts carry
     // the same shade once the ripples are smaller than a pixel. A boot
     // that pressed the ripple away took its shade with it.
-    let whole = smoothstep(0.006,0.038,deposit.x);
-    let pressed = lifted*max(smoothstep(0.14,0.42,whole-crest),1.0-smoothstep(0.0,0.007,crest));
-    let kept = 1.0 - pressed;
     let sharp = floor_share*(1.0-smoothstep(0.030,0.105,span));
     // On the shaded side of a swell no sun reaches the ripples' lee, so they
     // darken it less there.
@@ -1123,8 +1125,8 @@ fn sand_grain(game: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, layer: u32, lifted:
     let shaded = select(0.0, smoothstep(0.02, 0.80, form.z), ground.sand_shape.w > 0.0);
     grain = mix(grain, ground_tone, max(0.22*slipped, 0.27*shaded));
     grain *= (1.0 - vec3<f32>(0.25,0.32,0.39)*slipped)*(1.0 - vec3<f32>(0.06,0.07,0.08)*hollow);
-    // A boot turns up the darker, coarser sand under the pale skin.
-    grain *= 1.0 - vec3<f32>(0.13,0.17,0.22)*pressed;
+    // A boot turns up slightly darker sand under the pale skin.
+    grain *= 1.0 - vec3<f32>(0.10,0.13,0.17)*pressed;
     // Over many metres the wind leaves paler, finer sand on open ground
     // and a deeper ochre where the coarse grains lag behind.
     let field = 0.62*sand_noise(p*vec2<f32>(0.071,0.052)+vec2<f32>(3.1,8.6))
@@ -1140,7 +1142,7 @@ fn sand_grain(game: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, layer: u32, lifted:
     // The swells carry the ground's light and dark places, so this stays faint.
     grain *= 1.0 + vec3<f32>(0.17,0.21,0.31)*(0.30*sorted_field+0.28*afar);
 
-    let lag = smoothstep(0.001,0.007,0.025-deposit.x)*resolve;
+    let lag = smoothstep(0.001,0.007,0.025-deposit.x)*resolve*kept;
     let sorted = vec3<f32>(0.010,0.024,0.038)*peak - vec3<f32>(0.030,0.040,0.048)*lag;
     grain *= 1.0 + ground.sand_colour.w*sorted;
     // Distant dunes keep elongated tongues of pale drift and narrow

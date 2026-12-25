@@ -77,6 +77,7 @@ was removed. The depth prepass now draws every mesh or none.
 | The GPU load check (`prepasses.rs`) | nothing | a full depth prepass while the GPU is close to holding the frame rate back, or while the check cannot time the GPU |
 | The fog grid and the sky haze of a look file (`fog_grid.rs`, `sky_haze.rs`, `docs/WEATHER-AND-FOG.md`) | depth of every mesh | nothing of their own. They run only on a camera with volumetrics, which declares a full depth prepass |
 | The rain's splashes (`rain_splashes.rs`) | depth and normals of every mesh | a full depth prepass and the normal prepass, while rain falls under Enhanced lighting |
+| The blown sand of a strong gust (`game_blown_sand`: `grains.rs`, `sand_rush.wesl`, `crest_sand.wesl`) | depth of every mesh | a full depth prepass under every choice of anti-aliasing, while the area's ground file has a `[sand_gust]` table and Enhanced lighting is on |
 | Raindrops (`rain_fall.wesl`) | depth and normals round each drop | nothing. A drop reads them only when the view has them, which the splashes declare while rain falls |
 
 Ambient occlusion works only under TAA, kjk's upscaler, DLAA or DLSS, and

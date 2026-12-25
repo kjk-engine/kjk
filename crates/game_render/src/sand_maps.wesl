@@ -5,6 +5,7 @@
 
 import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput;
 import kjk::ground_compose::{SAND_CELLS, SLOPE_RANGE, ground, ground_hash, sand_hash, sand_deposit, sand_form, sand_rise, sand_rise_exact, sand_ripples};
+import kjk::gusts::{StrongGust, strong_since};
 import kjk::sand_relief::{SUN_RANGE, SUN_TILT, sand_ripple};
 
 // Each sun's way in world space. w is 1 where there is such a sun.
@@ -124,4 +125,110 @@ fn smaller(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
         + textureLoad(larger, min(at + vec2<i32>(1, 0), most), 0)
         + textureLoad(larger, min(at + vec2<i32>(0, 1), most), 0)
         + textureLoad(larger, min(at + vec2<i32>(1, 1), most), 0));
+}
+
+// The ripples that a strong gust makes sink and form again
+// (`kjk_game::sand_gust`, which has the same formulas for the feet).
+
+struct Gust {
+    strong: StrongGust,
+    // xy the field's sample that the kept part starts at, z the field's mean
+    // height in its own steps, w the whole field's samples along a side.
+    kept: vec4<f32>,
+    // x the share of the ripples' change.
+    share: vec4<f32>,
+}
+
+@group(0) @binding(0) var kept_field: texture_2d<u32>;
+@group(0) @binding(1) var<uniform> gust: Gust;
+
+const LIVE_M: f32 = 16.0;
+// How far a swept stretch lies over the mean height, in the field's own steps.
+const SWEPT: f32 = 1700.0;
+
+fn gust_hash(at: vec2<i32>, salt: i32) -> f32 {
+    let n = (bitcast<u32>(at.x) * 1597334677u) ^ (bitcast<u32>(at.y) * 3812015801u) ^ (bitcast<u32>(salt) * 2798796415u);
+    var x = n * 747796405u + 2891336453u;
+    x = ((x >> ((x >> 28u) + 4u)) ^ x) * 277803737u;
+    x = (x >> 22u) ^ x;
+    return f32(x >> 8u) / 16777216.0;
+}
+
+fn gust_noise(p: vec2<f32>, salt: i32) -> f32 {
+    let c = floor(p);
+    var u = p - c;
+    u = u * u * (3.0 - 2.0 * u);
+    let i = vec2<i32>(c);
+    return mix(mix(gust_hash(i, salt), gust_hash(i + vec2<i32>(1, 0), salt), u.x),
+        mix(gust_hash(i + vec2<i32>(0, 1), salt), gust_hash(i + vec2<i32>(1, 1), salt), u.x), u.y);
+}
+
+fn gust_patch(p: vec2<f32>) -> f32 {
+    let edge = 1.0 - smoothstep(LIVE_M - 2.5, LIVE_M - 0.7, max(abs(p.x), abs(p.y)));
+    let stays = 0.8 * gust_noise(p / vec2<f32>(2.1, 2.4), 463) + 0.2 * gust_noise(p / vec2<f32>(0.35, 1.2), 8);
+    let v = 0.58 * gust_noise(p / vec2<f32>(5.0, 4.0), 3608) + 0.27 * gust_noise(p / vec2<f32>(1.7, 1.9), 6)
+        + 0.15 * gust_noise(p / vec2<f32>(0.30, 1.3), 5);
+    // One wide stretch in the open always goes.
+    let off = (p - vec2<f32>(2.65, -2.85)) / vec2<f32>(2.0, 2.7);
+    let wide = 1.0 - smoothstep(0.88, 1.01, length(off) + 0.9 * (v - 0.5));
+    return edge * max(smoothstep(0.47, 0.61, v) * (1.0 - smoothstep(0.55, 0.67, stays)), wide);
+}
+
+fn gust_bend(p: vec2<f32>, part: f32, n: f32) -> vec2<f32> {
+    if n < 0.5 {
+        return vec2<f32>(0.0);
+    }
+    let salt = i32(n) * 2;
+    let along = 0.068 * (n - 2.0 * floor(n * 0.5)) + 0.05 * (gust_noise(p / vec2<f32>(2.0, 2.4), 40 + salt) - 0.5);
+    let across = 0.30 * (gust_noise(p / 3.0, 41 + salt) - 0.5);
+    return part * vec2<f32>(along, across);
+}
+
+// How much of the old (x), of the new (y) and of the small fresh ripples (z)
+// stands. Every stretch of crest has a moment of its own.
+fn gust_weights(p: vec2<f32>, part: f32, since: f32) -> vec3<f32> {
+    let wander = gust_noise(p / vec2<f32>(0.7, 0.5), 9);
+    let wander2 = gust_noise(p / vec2<f32>(0.5, 0.7), 11);
+    let any = gust_noise(vec2<f32>(p.x / 0.55 + 1.0 * wander, p.y / 1.10 + 0.8 * wander2), 7);
+    let own = clamp((any - 0.12) / 0.76, 0.0, 1.0);
+    let sunk = smoothstep(0.0, 3.5, since - 0.8 - 4.5 * own);
+    let late = gust_noise(p / vec2<f32>(1.6, 2.2), 10);
+    let risen = smoothstep(0.0, 13.0, since - 7.0 - 9.0 * late);
+    let inside = smoothstep(0.0, 0.9, part);
+    return vec3<f32>((1.0 - risen) * (1.0 - inside) + (1.0 - 0.91 * sunk - 0.09 * risen) * inside, risen, 0.02 * sunk * (1.0 - risen) * inside);
+}
+
+// The kept field between its samples, at sample `q` of the whole field.
+fn kept_at(q: vec2<f32>) -> f32 {
+    let c = floor(q);
+    let u = q - c;
+    let i = vec2<i32>(c - gust.kept.xy);
+    let most = vec2<i32>(textureDimensions(kept_field)) - 1;
+    let a = f32(textureLoad(kept_field, clamp(i, vec2<i32>(0), most), 0).r);
+    let b = f32(textureLoad(kept_field, clamp(i + vec2<i32>(1, 0), vec2<i32>(0), most), 0).r);
+    let d = f32(textureLoad(kept_field, clamp(i + vec2<i32>(0, 1), vec2<i32>(0), most), 0).r);
+    let e = f32(textureLoad(kept_field, clamp(i + vec2<i32>(1, 1), vec2<i32>(0), most), 0).r);
+    return mix(mix(a, b, u.x), mix(d, e, u.x), u.y);
+}
+
+// The ripples' field as the gusts have left it.
+@fragment
+fn draw_field(in: FullscreenVertexOutput) -> @location(0) u32 {
+    let at = floor(in.position.xy);
+    let half = 0.5 * vec2<f32>(gust.kept.w);
+    let p = (at - half) / ground.sand_field.z;
+    let last = strong_since(gust.strong, p.x);
+    let n = last.x;
+    let part = gust_patch(p) * gust.share.x;
+    if n < 0.0 || part <= 0.0 {
+        return u32(kept_at(at) + 0.5);
+    }
+    let share = gust_weights(p, part, last.y);
+    let old = kept_at(at + gust_bend(p, part, n) * ground.sand_field.z) - gust.kept.z;
+    let new_one = kept_at(at + gust_bend(p, part, n + 1.0) * ground.sand_field.z) - gust.kept.z;
+    // A swept stretch has small fresh ripples: the same ones, 3 times finer.
+    let q = p * 3.0 / 20.0;
+    let finer = abs(q - 2.0 * floor(q * 0.5 + 0.5)) * 20.0 - 10.0;
+    let fine = kept_at(at + (finer - p) * ground.sand_field.z) - gust.kept.z;
+    return u32(max(gust.kept.z + SWEPT * 50.0 * share.z + old * share.x + new_one * share.y + fine * share.z, 0.0) + 0.5);
 }

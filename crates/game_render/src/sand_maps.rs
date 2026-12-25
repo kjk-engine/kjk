@@ -15,7 +15,9 @@ use bevy::render::render_resource::binding_types::{sampler, texture_2d, uniform_
 use bevy::render::render_resource::{
     BindGroup, BindGroupEntries, BindGroupEntry, BindGroupLayoutDescriptor, BindGroupLayoutEntries,
     BindingResource, Buffer, BufferDescriptor, BufferUsages, CachedRenderPipelineId,
-    ColorTargetState, ColorWrites, CommandEncoder, FilterMode, FragmentState, LoadOp, Operations,
+    ColorTargetState, ColorWrites, CommandEncoder, Extent3d, FilterMode, FragmentState, LoadOp,
+    Operations, Origin3d, TexelCopyTextureInfo, Texture, TextureAspect, TextureDescriptor,
+    TextureDimension, TextureFormat, TextureUsages,
     PipelineCache, RenderPassColorAttachment, RenderPassDescriptor, RenderPipeline,
     RenderPipelineDescriptor, Sampler, SamplerBindingType, SamplerDescriptor, ShaderStages,
     StoreOp, TextureId, TextureSampleType, TextureView, TextureViewDescriptor,
@@ -30,6 +32,7 @@ use bevy::shader::ShaderDefVal;
 use kjk_game::ground::{GROUND_PARAMS, GroundCanvasFrame};
 use kjk_game::prepasses::{DeclarePrepassNeeds, DepthCoverage, Need, PrepassNeeds};
 use kjk_game::rolloff::LightingMode;
+use kjk_game::sand_gust::{LIVE_M, SandGustNow};
 use kjk_game::sand_relief::{SAND_MAPS, SAND_RIPPLES, SAND_SUNS};
 use kjk_game::scene::{PrimaryScene, SceneLights, has_primary_scene};
 use kjk_game::sky_now::{Reader, SkyNow};
@@ -55,7 +58,8 @@ pub struct SandMapsPlugin;
 
 impl Plugin for SandMapsPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<SandSuns>()
+        app.add_plugins(ExtractResourcePlugin::<SandGustNow>::default())
+            .init_resource::<SandSuns>()
             .add_plugins(ExtractResourcePlugin::<SandSuns>::default())
             .add_systems(PostUpdate, find_suns.run_if(has_primary_scene))
             .add_systems(Last, need_depth.in_set(DeclarePrepassNeeds));
@@ -65,10 +69,13 @@ impl Plugin for SandMapsPlugin {
         };
         render_app
             .init_resource::<Drawn>()
+            .init_resource::<Live>()
             .add_systems(RenderStartup, init)
             .add_systems(
                 RenderGraph,
-                draw.in_set(RenderGraphSystems::Render)
+                (draw, blow)
+                    .chain()
+                    .in_set(RenderGraphSystems::Render)
                     .before(bevy::core_pipeline::schedule::camera_driver),
             );
     }
@@ -141,6 +148,11 @@ struct Pipelines {
     /// The maps' pipelines and the one that halves a map, asked for once an
     /// area has traced sand.
     draw: Option<([CachedRenderPipelineId; 6], CachedRenderPipelineId)>,
+    /// The strong gust's: what it reads, the pipeline that redraws the field,
+    /// asked for once an area has such gusts, and its numbers.
+    kept: BindGroupLayoutDescriptor,
+    field: Option<CachedRenderPipelineId>,
+    gust: Buffer,
     fullscreen: FullscreenShader,
     smooth: Sampler,
     suns: Buffer,
@@ -170,7 +182,25 @@ fn init(mut commands: Commands, device: Res<RenderDevice>, fullscreen: Res<Fulls
         "sand_maps_larger",
         &BindGroupLayoutEntries::sequential(ShaderStages::FRAGMENT, (picture(),)),
     );
+    let kept = BindGroupLayoutDescriptor::new(
+        "sand_maps_kept",
+        &BindGroupLayoutEntries::sequential(
+            ShaderStages::FRAGMENT,
+            (
+                texture_2d(TextureSampleType::Uint),
+                uniform_buffer::<[Vec4; 4]>(false),
+            ),
+        ),
+    );
     commands.insert_resource(Pipelines {
+        kept,
+        field: None,
+        gust: device.create_buffer(&BufferDescriptor {
+            label: Some("sand_maps_gust"),
+            size: 64,
+            usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        }),
         ground,
         empty,
         heights,
@@ -397,6 +427,17 @@ fn fill(
     pipeline: &RenderPipeline,
     groups: &[&BindGroup],
 ) {
+    fill_part(encoder, target, pipeline, groups, None);
+}
+
+/// As `fill`, or only the texels of `part`: its corner and its size.
+fn fill_part(
+    encoder: &mut CommandEncoder,
+    target: &TextureView,
+    pipeline: &RenderPipeline,
+    groups: &[&BindGroup],
+    part: Option<[u32; 4]>,
+) {
     let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
         label: Some("sand_maps"),
         color_attachments: &[Some(RenderPassColorAttachment {
@@ -404,7 +445,11 @@ fn fill(
             depth_slice: None,
             resolve_target: None,
             ops: Operations {
-                load: LoadOp::Clear(Default::default()),
+                load: if part.is_some() {
+                    LoadOp::Load
+                } else {
+                    LoadOp::Clear(Default::default())
+                },
                 store: StoreOp::Store,
             },
         })],
@@ -414,8 +459,230 @@ fn fill(
         multiview_mask: None,
     });
     pass.set_pipeline(pipeline);
+    if let Some([x, y, w, h]) = part {
+        pass.set_scissor_rect(x, y, w, h);
+    }
     for (index, group) in groups.iter().enumerate() {
         pass.set_bind_group(index as u32, *group, &[]);
     }
     pass.draw(0..3, 0..1);
+}
+
+/// The strong gust's work on the ripples' field (`kjk_game::sand_gust`).
+#[derive(Resource, Default)]
+struct Live {
+    /// The field as the area's file has it, where the gust may change it, and
+    /// the field it was copied from.
+    kept: Option<(TextureId, Texture)>,
+    /// The strip that is drawn next, and how many are left once nothing
+    /// changes any more.
+    strip: u32,
+    left: u32,
+}
+
+/// The changing part of the field is redrawn in this many strips, one a
+/// frame.
+const STRIPS: u32 = 4;
+/// The samples kept around the changing part, which the bent field reads.
+const BESIDE: u32 = 64;
+
+/// Redraws the ripples that a strong gust changes, and the maps that follow
+/// from them. Between two gusts nothing is drawn.
+#[allow(clippy::too_many_arguments)]
+fn blow(
+    pipelines: Option<ResMut<Pipelines>>,
+    now: Option<Res<SandGustNow>>,
+    drawn: Res<Drawn>,
+    mut live: ResMut<Live>,
+    cache: Res<PipelineCache>,
+    images: Res<RenderAssets<GpuImage>>,
+    buffers: Res<RenderAssets<GpuShaderBuffer>>,
+    device: Res<RenderDevice>,
+    queue: Res<RenderQueue>,
+    mut ctx: RenderContext,
+) {
+    let (Some(mut pipelines), Some((gust, seconds))) = (pipelines, now.and_then(|now| now.0))
+    else {
+        *live = Live::default();
+        return;
+    };
+    let (Some(field), Some(params), Some(tops), Some(slopes)) = (
+        images.get(&SAND_RIPPLES),
+        buffers.get(&GROUND_PARAMS),
+        images.get(&SAND_MAPS[TOPS].0),
+        images.get(&SAND_MAPS[SLOPES].0),
+    ) else {
+        return;
+    };
+    // The maps of the whole field come first.
+    if drawn.shape.is_none_or(|(of, ..)| of != field.texture.id()) {
+        return;
+    }
+    let Some((draw, smaller)) = pipelines.draw else {
+        return;
+    };
+    let id = match pipelines.field {
+        Some(id) => id,
+        None => {
+            let id = cache.queue_render_pipeline(RenderPipelineDescriptor {
+                label: Some("sand_maps_draw_field".into()),
+                layout: vec![
+                    pipelines.kept.clone(),
+                    pipelines.empty.clone(),
+                    pipelines.empty.clone(),
+                    pipelines.ground.clone(),
+                ],
+                vertex: pipelines.fullscreen.to_vertex_state(),
+                fragment: Some(FragmentState {
+                    shader: crate::shaders::SAND_MAPS.handle(),
+                    shader_defs: vec![
+                        ShaderDefVal::from("GROUND_LAYERS"),
+                        ShaderDefVal::from("SAND_RELIEF"),
+                        ShaderDefVal::UInt("MATERIAL_BIND_GROUP".into(), GROUND_GROUP),
+                    ],
+                    entry_point: Some("draw_field".into()),
+                    targets: vec![Some(ColorTargetState {
+                        format: TextureFormat::R16Uint,
+                        blend: None,
+                        write_mask: ColorWrites::ALL,
+                    })],
+                    ..default()
+                }),
+                ..default()
+            });
+            pipelines.field = Some(id);
+            id
+        }
+    };
+    let ready = |id| cache.get_render_pipeline(id);
+    let (Some(draw_field), Some(draw_tops), Some(draw_slopes), Some(smaller)) = (
+        ready(id),
+        ready(draw[TOPS]),
+        ready(draw[SLOPES]),
+        ready(smaller),
+    ) else {
+        return;
+    };
+    let side = field.texture.width();
+    // A strip's rows are a multiple of 32, so that the first smaller copies of
+    // the slopes have whole texels.
+    let wide = ((LIVE_M * gust.per_m) as u32 / 128 * 128).min(side / 2 - BESIDE);
+    let first = side / 2 - wide;
+    let tile = 2 * wide;
+    let encoder = ctx.command_encoder();
+    if live.kept.as_ref().is_none_or(|(of, _)| *of != field.texture.id()) {
+        let kept = device.create_texture(&TextureDescriptor {
+            label: Some("sand_maps_kept_field"),
+            size: Extent3d {
+                width: tile + 2 * BESIDE,
+                height: tile + 2 * BESIDE,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format: TextureFormat::R16Uint,
+            usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        encoder.copy_texture_to_texture(
+            TexelCopyTextureInfo {
+                texture: &field.texture,
+                mip_level: 0,
+                origin: Origin3d {
+                    x: first - BESIDE,
+                    y: first - BESIDE,
+                    z: 0,
+                },
+                aspect: TextureAspect::All,
+            },
+            kept.as_image_copy(),
+            kept.size(),
+        );
+        *live = Live {
+            kept: Some((field.texture.id(), kept)),
+            ..default()
+        };
+    }
+    if gust.changes(seconds) {
+        live.left = STRIPS;
+    } else if live.left == 0 {
+        return;
+    } else {
+        live.left -= 1;
+    }
+    let Some((_, kept)) = &live.kept else { return };
+    let corner = (first - BESIDE) as f32;
+    let numbers: Vec<u8> = [
+        gust.rows(seconds)[0],
+        gust.rows(seconds)[1],
+        Vec4::new(corner, corner, gust.mean_height, side as f32),
+        Vec4::new(gust.ripples, 0.0, 0.0, 0.0),
+    ]
+    .iter()
+    .flat_map(|row| row.to_array())
+    .flat_map(f32::to_le_bytes)
+    .collect();
+    queue.write_buffer(&pipelines.gust, 0, &numbers);
+    let ground = |view: &TextureView| {
+        device.create_bind_group(
+            "sand_maps_ground",
+            &cache.get_bind_group_layout(&pipelines.ground),
+            &[
+                BindGroupEntry {
+                    binding: 54,
+                    resource: params.buffer.as_entire_binding(),
+                },
+                BindGroupEntry {
+                    binding: 77,
+                    resource: BindingResource::TextureView(view),
+                },
+            ],
+        )
+    };
+    let of_field = ground(&field.texture_view);
+    // The pass that writes the field cannot read it too, and reads only the
+    // kept part. Its layout still wants a field.
+    let kept_view = kept.create_view(&TextureViewDescriptor::default());
+    let of_kept = ground(&kept_view);
+    let empty = device.create_bind_group(
+        "sand_maps_empty",
+        &cache.get_bind_group_layout(&pipelines.empty),
+        &[],
+    );
+    let reads = device.create_bind_group(
+        "sand_maps_kept",
+        &cache.get_bind_group_layout(&pipelines.kept),
+        &BindGroupEntries::sequential((&kept_view, pipelines.gust.as_entire_binding())),
+    );
+    let rows = tile / STRIPS;
+    let row = first + live.strip * rows;
+    let strip = [first, row, tile, rows];
+    let groups = [&empty, &empty, &empty, &of_field];
+    fill_part(
+        encoder,
+        &level(field, 0),
+        draw_field,
+        &[&reads, &empty, &empty, &of_kept],
+        Some(strip),
+    );
+    fill_part(encoder, &level(tops, 0), draw_tops, &groups, Some(strip));
+    let mut part = strip.map(|v| v / 2);
+    fill_part(encoder, &level(slopes, 0), draw_slopes, &groups, Some(part));
+    for smaller_level in 1..slopes.texture.mip_level_count().min(6) {
+        let from = device.create_bind_group(
+            "sand_maps_larger",
+            &cache.get_bind_group_layout(&pipelines.larger),
+            &BindGroupEntries::single(&level(slopes, smaller_level - 1)),
+        );
+        part = part.map(|v| v / 2);
+        fill_part(
+            encoder,
+            &level(slopes, smaller_level),
+            smaller,
+            &[&from],
+            Some(part),
+        );
+    }
+    live.strip = (live.strip + 1) % STRIPS;
 }

@@ -212,6 +212,13 @@ pub(crate) struct SandToml {
     print_rim_m: f32,
     print_spill: f32,
     print_shade: f32,
+    #[serde(default = "trail_s")]
+    pub(crate) trail_s: [f32; 2],
+}
+
+/// The seconds a print lasts where the wind reaches it and in full shelter.
+pub(crate) fn trail_s() -> [f32; 2] {
+    [180.0, 480.0]
 }
 
 /// The sand's ripples and look, from a ground file's `[sand]` table.
@@ -331,10 +338,16 @@ impl RippleField {
     }
 
     /// The field's unit count at sample `at`, kept inside the field.
-    fn at(&self, at: IVec2) -> u16 {
+    pub(crate) fn at(&self, at: IVec2) -> u16 {
         let x = at.x.clamp(0, self.width as i32 - 1) as usize;
         let y = at.y.clamp(0, self.height as i32 - 1) as usize;
         self.heights[y * self.width as usize + x]
+    }
+
+    /// The height between the crests and the troughs that sunken ripples ease
+    /// to, in the field's steps.
+    pub fn mean(&self) -> f32 {
+        0.3755 * f32::from(self.highest)
     }
 
     /// The field as the shaders read it (`sand_ripples`, binding 77).
@@ -349,6 +362,11 @@ impl RippleField {
             TextureFormat::R16Uint,
             RenderAssetUsages::RENDER_WORLD,
         );
+        // The strong gust redraws a part of it (`sand_gust`).
+        image.texture_descriptor.usage = TextureUsages::TEXTURE_BINDING
+            | TextureUsages::COPY_DST
+            | TextureUsages::COPY_SRC
+            | TextureUsages::RENDER_ATTACHMENT;
         image.data = Some(self.heights.iter().flat_map(|h| h.to_le_bytes()).collect());
         image
     }
@@ -584,6 +602,9 @@ pub(crate) const SWELL_SPACING_M: [f32; 2] = [9.4, 6.3];
 pub(crate) const PAINTED_CREST: f32 = 0.76;
 const PAINTED_SHADE: [f32; 2] = [0.24, 0.38];
 
+/// How deep a boot sinks into dry sand, as `PIT_M` in `sand_relief.wesl`.
+const PIT_M: f32 = 0.054;
+
 impl SandFloor<'_> {
     /// The ripples' height at `game` with no print in them, in metres
     /// over the floor's face, as `sand_rest` in `sand_relief.wesl`.
@@ -683,12 +704,17 @@ impl SandFloor<'_> {
         let (wx, wy) = (spline(u.x), spline(u.y));
         let dw = [u.x - 0.5, -2.0 * u.x, u.x + 0.5];
         let unit = s.unit_m * s.height;
+        let gust = crate::sand_gust::at(self.now);
         let mut height = 0.0;
         let mut grade = 0.0;
         for (i, (wx, dw)) in wx.into_iter().zip(dw).enumerate() {
             for (j, wy) in wy.into_iter().enumerate() {
                 let at = c.as_ivec2() + IVec2::new(i as i32 - 1, j as i32 - 1);
-                let row = wy * f32::from(s.field.at(at)) * unit;
+                let steps = gust.map_or_else(
+                    || f32::from(s.field.at(at)),
+                    |(gust, seconds)| gust.field(&s.field, at, seconds),
+                );
+                let row = wy * steps * unit;
                 height += wx * row;
                 grade += s.per_m * dw * row;
             }
@@ -708,50 +734,75 @@ impl SandFloor<'_> {
         if s.swell_m > 0.0 {
             height = 0.0099 * k + (height - 0.0099 * k) * Self::form(p).1;
         }
-        height
-            * (1.0 - smooth(s.edge_m[0], s.edge_m[1], edge))
+        height * self.kept(game)
+    }
+
+    /// How much of the ripples stands at `game`, as `sand_kept` in
+    /// `sand_relief.wesl`: they fade at the field's edges and far from the
+    /// camera.
+    fn kept(&self, game: Vec2) -> f32 {
+        let s = self.sand;
+        let rel = game - s.centre;
+        let edge = rel.dot(self.wind).abs().max(rel.dot(self.wind.perp()).abs());
+        (1.0 - smooth(s.edge_m[0], s.edge_m[1], edge))
             * (1.0 - smooth(s.near_m[0], s.near_m[1], game.distance(self.camera)))
     }
 
     /// How a sole changes the sand, as `sand_sole` in `sand_relief.wesl`.
+    #[allow(clippy::too_many_arguments)]
     fn sole(
         &self,
         sole: Vec2,
         scale: f32,
         delta: Vec2,
+        heading: Vec2,
         h: f32,
         [up, centre, down]: [f32; 3],
         age: f32,
+        seed: f32,
+        filled: f32,
     ) -> f32 {
-        let s = self.sand;
         let wind = self.wind;
-        let (x, y) = (sole.x, sole.y);
-        let lee = smooth(-0.013, 0.028, up - down);
-        let settle = smooth(0.055, 1.02, age);
+        let mix = |a: f32, b: f32, t: f32| a + (b - a) * t;
+        let settle = smooth(0.03, 1.1, age);
         let press = smooth(0.0, 0.105, age);
-        let heel = Vec2::new(x, y - y.clamp(-0.097, -0.072)).length() - 0.050;
-        let toe = Vec2::new(x, y - y.clamp(0.040, 0.096)).length() - 0.059;
-        let waist = Vec2::new(x, y - y.clamp(-0.070, 0.044)).length() - 0.034;
-        let d = soft_min(soft_min(heel, toe, 0.012), waist, 0.012) * scale;
-        let bottom = s.print_floor_m + (1.0 - s.print_depth) * centre;
-        let slope = s.print_wall - 0.045 * lee * settle;
-        let wall = bottom - slope * soft_min(0.0, -d - 0.036, 0.012);
-        let edge = 1.0 - smooth(0.215, 0.249, delta.length());
-        let ring = 1.0 - smooth(0.0, 0.037, (d - 0.012).abs());
-        let crest = bottom + 0.024 + 0.16 * centre - 0.49 * (d - 0.010).max(0.0);
-        let lip = -soft_min(-h - s.print_rim_m * ring, -crest, 0.009);
+        let turn = std::f32::consts::TAU * seed;
+        let y = sole.y * (1.0 + 0.08 * (sole_turn(3.7 * seed)).sin());
+        let ahead = smooth(-0.10, 0.11, y);
+        let out = Vec2::new(sole.x + 0.010 * ahead, y - y.clamp(-0.088, 0.080));
+        let way = (0.55 * y).atan2(sole.x);
+        let lobes = 0.0065 * (2.0 * way + turn).sin()
+            + 0.0055 * (3.0 * way + sole_turn(2.7 * seed)).sin()
+            + 0.0018 * (5.0 * way + sole_turn(5.1 * seed)).sin();
+        let d = (out.length() - mix(0.036, 0.052, ahead)) * scale
+            + lobes * smooth(0.02, 0.10, sole.length());
+        let base = 0.25 * (up + 2.0 * centre + down);
+        let deep = PIT_M * mix(1.10, 1.0, settle) * mix(0.74, 1.0, ahead);
+        let slope = mix(0.95, 0.66, settle);
+        let pit = base - deep + slope * soft_max(0.0, d + 0.034, 0.022);
         let along = delta.dot(wind);
-        let across = delta.dot(wind.perp());
-        let side = (across + 0.012).abs() - 0.078;
-        let r =
-            ((along - 0.113) * (along - 0.113) + side * side * 0.7396 + 0.000625).sqrt() - 0.025;
-        let mound = 0.91 * centre.max(up) + 0.005 - 0.47 * r;
-        let delay = 0.28 * smooth(0.035, 0.185, along);
-        let fill = smooth(0.07 + delay, 0.76 + delay, age);
-        let fan =
-            s.print_spill * fill * (0.62 + 0.38 * lee) * (-soft_min(-lip, -mound, 0.010) - lip);
-        let surface = soft_min(wall, lip + fan, 0.010 + 0.006 * settle * lee);
-        edge * press * (surface - h)
+        let side = delta.dot(wind.perp());
+        let reach = 0.085 + 0.095 * heading.dot(wind).abs();
+        let half = filled * filled * filled;
+        let passed = filled * (0.62 + 0.38 * half * half);
+        let front = mix(-reach - 0.03, SOLE_REACH_M + 0.23, passed)
+            + 0.016 * (27.0 * side + turn).sin()
+            + 0.008 * (61.0 * side + sole_turn(2.0 * seed)).sin();
+        let behind = front - along;
+        let drift =
+            mix(base, h, smooth(0.02, 0.17, behind)) - 0.005 - 0.55 * soft_max(0.0, -behind, 0.030);
+        let thick =
+            (0.62 + 0.42 * (way + sole_turn(1.9 * seed)).sin() + 0.34 * (3.0 * way + sole_turn(4.3 * seed)).sin())
+                .clamp(0.06, 1.35);
+        let off = (d - 0.052) / if d < 0.052 { 0.017 } else { 0.036 };
+        let rim = 0.018
+            * thick
+            * mix(0.6, 1.0, settle)
+            * (-off * off).exp()
+            * (1.0 - smooth(-0.02, 0.09, behind));
+        let surface = soft_min(h + rim, soft_max(pit, drift, 0.010), 0.010);
+        let edge = 1.0 - smooth(0.215, 0.249, delta.length());
+        edge * press * (1.0 - smooth(0.06, 0.21, behind)) * (surface - h)
     }
 
     /// The sand's height at `game` with the boots' prints in it, in metres
@@ -766,7 +817,8 @@ impl SandFloor<'_> {
         let Some(prints) = self.prints.filter(|p| !p.rows.is_empty()) else {
             return h;
         };
-        if h <= 0.0 {
+        let share = smooth(0.0, 0.3, self.kept(game));
+        if share <= 0.0 {
             return h;
         }
         let origin = (game * 2.0 - 0.5).floor().as_ivec2();
@@ -792,16 +844,22 @@ impl SandFloor<'_> {
                     self.ripple(at),
                     self.ripple(at + self.wind * SOLE_WIND_M),
                 ];
-                let change = self.sole(sole, scale, delta, h, rest, age(words[7], self.now));
+                let change = self.sole(
+                    sole,
+                    scale,
+                    delta,
+                    along.normalize(),
+                    h,
+                    rest,
+                    (age(words[7], self.now) * 1000.0).round() * 0.001,
+                    (words[7] & 1023) as f32 / 1024.0,
+                    f32::from_bits(words[4]),
+                ) * share;
                 bank = bank.max(change);
                 cut = cut.max(-change);
             }
         }
-        if cut > 0.0 {
-            (h - cut).max(0.0)
-        } else {
-            h + bank
-        }
+        h - cut + bank * (1.0 - smooth(0.0, 0.006, cut))
     }
 }
 
@@ -825,6 +883,16 @@ fn spline(t: f32) -> [f32; 3] {
 fn smooth(lo: f32, hi: f32, v: f32) -> f32 {
     let t = ((v - lo) / (hi - lo)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
+}
+
+/// `sole_turn` in `sand_relief.wesl`.
+fn sole_turn(turns: f32) -> f32 {
+    std::f32::consts::TAU * turns.fract()
+}
+
+/// `sand_soft_max` in `sand_relief.wesl`.
+fn soft_max(a: f32, b: f32, width: f32) -> f32 {
+    -soft_min(-a, -b, width)
 }
 
 fn soft_min(a: f32, b: f32, width: f32) -> f32 {

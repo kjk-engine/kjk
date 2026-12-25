@@ -66,6 +66,8 @@ struct FiresNow {
     clock: f32,
     /// The area's wind in Bevy space, metres a second.
     wind: Vec3,
+    /// The strong gusts over the area's sand and the area's seconds now.
+    strong: Option<(kjk_game::sand_gust::SandGust, f32)>,
     /// The way toward each sun and its colour, in the area's own space.
     suns: [(Vec3, Vec3); 2],
     fog_colour: Vec3,
@@ -225,6 +227,7 @@ fn tick(
     if now.suns != suns {
         now.suns = suns;
     }
+    now.strong = kjk_game::sand_gust::at(time.elapsed_secs_wrapped());
     let clock = kjk_game::scene::animation_seconds(&time, &held);
     if now.clock != clock {
         now.clock = clock;

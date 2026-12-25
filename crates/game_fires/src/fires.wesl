@@ -40,7 +40,8 @@ struct Fire {
     move_texel: vec4<f32>,
     // rgb the share of light the smoke throws back, w the flames' brightness.
     smoke: vec4<f32>,
-    // xyz the way toward a sun in the box, w unused. Then its colour.
+    // xyz the way toward a sun in the box, w how far the strong gust over the
+    // sand pushes the smoke down the wind for each metre up. Then its colour.
     sun1_way: vec4<f32>,
     sun1: vec4<f32>,
     sun2_way: vec4<f32>,
@@ -358,6 +359,11 @@ fn march(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     let share = fire.play.y - a;
     let b = select(a + 1.0, 0.0, a + 1.0 >= frames);
     let blocks = ceil(fire.cells.xyz / BLOCK);
+    // The gust shears the smoke. A straight ray stays straight in it.
+    let lean = fire.sun1_way.w;
+    let leant = eye_at - vec3<f32>(lean * eye_at.z, 0.0, 0.0);
+    let along = way - vec3<f32>(lean * way.z, 0.0, 0.0);
+    let along_inv = 1.0 / select(along, vec3<f32>(1e-6), abs(along) < vec3<f32>(1e-6));
     let block_tile = vec2<f32>(a - floor(a / fire.across.z) * fire.across.z, floor(a / fire.across.z)) * blocks.xy;
     let half_cells = floor(fire.cells.xyz * 0.5);
 
@@ -382,18 +388,22 @@ fn march(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
         if t >= end || through < 0.015 {
             break;
         }
-        let p = eye_at + way * t;
+        let p = leant + along * t;
         let block = clamp(floor(p / BLOCK), vec3<f32>(0.0), blocks - vec3<f32>(1.0));
         if textureLoad(block_tex, vec3<i32>(vec3<f32>(block.xy + block_tile, block.z)), 0i).x < 0.5 {
             // Empty: on to where the ray leaves this block.
-            let edge = (select(block, block + vec3<f32>(1.0), way > vec3<f32>(0.0)) * BLOCK - eye_at) * inv;
+            let edge = (select(block, block + vec3<f32>(1.0), along > vec3<f32>(0.0)) * BLOCK - leant) * along_inv;
             t = max(min(edge.x, min(edge.y, edge.z)), t) + least * (0.05 + 0.9 * jitter);
             continue;
         }
         // What lies behind thick smoke adds little, so the steps grow there.
         let behind = 1.0 - through;
         let step = min(max(least, t * 0.006) * (1.0 + 1.5 * behind * behind), max(end - t, 0.02));
-        let gas = gas_at(p, a, b, share, t / fire.cells.w);
+        var gas = gas_at(p, a, b, share, t / fire.cells.w);
+        // The leaning smoke thins out before the side of its box cuts it.
+        if lean > 0.0 {
+            gas.smoke *= saturate((fire.cells.x - (eye_at.x + way.x * t)) / fire.cells.x * 6.0);
+        }
         if gas.smoke > 0.0 || gas.flame > 0.0 {
             let l0 = textureSampleLevel(light_tex, smooth_sampler,
                 in_sheet(p * 0.5, half_cells, a, fire.across.y, fire.light_texel.xyz), 0.0);
