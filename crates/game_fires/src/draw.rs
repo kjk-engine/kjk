@@ -560,7 +560,18 @@ fn params(
             (colour * look.sun_gain).extend(0.0),
         )
     };
-    let ((sun1_way, sun1), (sun2_way, sun2)) = (sun(0), sun(1));
+    let ((mut sun1_way, sun1), (sun2_way, sun2)) = (sun(0), sun(1));
+    // The smoke is slow to follow the gust, and slow to stand up again.
+    // Not every place has an `at` of its own, so the box says where it stands.
+    let stands = turned.inverse().transform_point3(volume.cells.as_vec3() * Vec3::new(0.5, 0.5, 0.0));
+    let stands = (game_to_bevy().inverse() * stands).truncate();
+    sun1_way.w = now.strong.map_or(0.0, |(gust, seconds)| {
+        let past = (0..8).map(|n| {
+            let ago = 0.45 * n as f32;
+            gust.strength(stands, seconds - ago)
+        });
+        0.55 * past.sum::<f32>() / 8.0
+    });
     let fog_range = if look.fogged {
         now.fog_range
     } else {

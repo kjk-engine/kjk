@@ -34,24 +34,38 @@ use kjk_game::scene::{PrimaryScene, SceneSpawn, animation_seconds, game_to_bevy}
 use kjk_game::sky_now::{Reader, SkyNow, SkySet};
 use kjk_game::viewer::LoadedScene;
 
+mod crests;
 mod edges;
+mod grains;
+mod rush;
 
 use edges::{Place, Wanted};
 
 pub const SHADERS: &[kjk_game::shader_checks::SystemShader] =
-    &[kjk_game::system_shader!("blown_sand.wesl")];
+    &[
+        kjk_game::system_shader!("blown_sand.wesl"),
+        kjk_game::system_shader!("crest_sand.wesl"),
+        kjk_game::system_shader!("sand_rush.wesl"),
+    ];
 
 pub const SYSTEM: kjk_game::systems::SystemCrate = kjk_game::systems::SystemCrate {
     name: "blown sand",
     plugin: |app| {
-        app.add_plugins(BlownSandPlugin);
+        app.add_plugins((BlownSandPlugin, crests::CrestSandPlugin, rush::SandRushPlugin));
     },
     shaders: SHADERS,
-    area_builders: &[AreaBuilder {
-        name: "blown sand",
-        after: &[],
-        build,
-    }],
+    area_builders: &[
+        AreaBuilder {
+            name: "blown sand",
+            after: &[],
+            build,
+        },
+        AreaBuilder {
+            name: "crest sand",
+            after: &[],
+            build: crests::build,
+        },
+    ],
     vertex_attributes: &[],
     probes: &[],
 };

@@ -301,6 +301,7 @@ struct FileToml {
     #[serde(default)]
     sand_wakes: Vec<crate::sand_relief::SandWake>,
     sand_rise: Option<crate::sand_rise::SandRiseToml>,
+    sand_gust: Option<crate::sand_gust::SandGustToml>,
     line_map: Option<crate::line_map::LineMapToml>,
     drawn_map: Option<crate::drawn_map::DrawnMapToml>,
     /// The floor shape bake's numbers (`floor_shape::FloorShape`), or none
@@ -516,6 +517,9 @@ pub struct Ground {
     /// The sand's ripples with real height and its look
     /// (`sand_relief`), from the file's `[sand]` table, or none.
     pub sand: Option<crate::sand_relief::Sand>,
+    /// The seconds the wind takes to fill a boot's print where it blows
+    /// freely, and in the full shelter of a swell (`trail_s` in `[sand]`).
+    pub sand_trail_s: [f32; 2],
     /// How high over the horizon a sun stands, in degrees, when the sand's
     /// ripples start to throw their own shadows from a map
     /// (`sand_relief::SAND_SUNS`). Over it their shadows are one mean value.
@@ -530,6 +534,8 @@ pub struct Ground {
     /// The real height of the sand's swells (`sand_rise`), from the file's
     /// `[sand_rise]` table, or none.
     pub sand_rise: Option<crate::sand_rise::SandRise>,
+    /// The strong gusts over the sand (`sand_gust`), or none.
+    pub sand_gust: Option<crate::sand_gust::SandGust>,
     /// The map of the distances to its long cracks (`line_map`), from the
     /// file's `[line_map]` table, or none.
     pub line_map: Option<crate::line_map::LineMap>,
@@ -785,6 +791,9 @@ impl Ground {
         if !(0.0..=90.0).contains(&parsed.sand_low_sun_deg) {
             return Err("`sand_low_sun_deg` is from 0 to 90".into());
         }
+        let sand_trail_s = (parsed.sand.as_ref())
+            .map_or_else(crate::sand_relief::trail_s, |s| s.trail_s)
+            .map(|s| s.max(1.0));
         let sand = parsed
             .sand
             .map(|table| crate::sand_relief::Sand::read(table, folder, parsed.sand_wind))
@@ -815,6 +824,14 @@ impl Ground {
                 crate::sand_rise::SandRise::read(table, sand.as_ref(), parsed.sand_wind)
             })
             .transpose()?;
+        let sand_gust = match (parsed.sand_gust, sand.as_ref()) {
+            (Some(table), Some(sand)) => Some(crate::sand_gust::SandGust::read(
+                table,
+                sand,
+                parsed.sand_wind,
+            )?),
+            _ => None,
+        };
         Ok(Ground {
             file: file.to_path_buf(),
             textures: parsed
@@ -848,11 +865,13 @@ impl Ground {
             variation_large_m: parsed.variation_large_m,
             sand_wind: parsed.sand_wind,
             sand_low_sun_deg: parsed.sand_low_sun_deg,
+            sand_trail_s,
             specular_aa: parsed.specular_aa.clamp(0.0, 1.0),
             sand,
             dunes: parsed.dunes,
             sand_wakes: parsed.sand_wakes,
             sand_rise,
+            sand_gust,
             line_map,
             drawn_map,
             shape: parsed.shape,
@@ -2417,6 +2436,7 @@ impl Plugin for GroundPlugin {
         app.init_resource::<GroundView>()
             .init_resource::<GroundCanvasFrame>()
             .init_resource::<crate::sand_relief::SandPrints>()
+            .init_resource::<crate::sand_gust::SandGustNow>()
             .add_plugins(bevy::render::extract_resource::ExtractResourcePlugin::<
                 GroundCanvasFrame,
             >::default())
