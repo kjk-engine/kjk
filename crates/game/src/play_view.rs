@@ -1045,6 +1045,7 @@ pub struct PlayViewAdded;
 impl<H: crate::model_spawn::RenderHub> Plugin for PlayViewPlugin<H> {
     fn build(&self, app: &mut App) {
         app.insert_resource(PlayViewAdded);
+        crate::camera_trace::add(app);
         app.add_plugins(crate::loose_parts::LoosePartsPlugin);
         // Empty until a session is installed; the sounds read them meanwhile.
         app.init_resource::<Guns>()
