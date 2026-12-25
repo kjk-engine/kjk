@@ -29,7 +29,9 @@
 //! afresh; a body off the floor or knocked back is not walking.
 
 use std::collections::{BTreeMap, VecDeque};
+use std::sync::Arc;
 
+use kjk_game::level_data::LevelData;
 use serde_json::json;
 use sim::Snapshot;
 
@@ -134,6 +136,9 @@ pub struct Motion {
     /// comma-separated), and those lines.
     traced: Vec<String>,
     pub trace: Vec<String>,
+    /// The living areas, whose people's doings are written down with them.
+    pub areas: Option<Arc<LevelData>>,
+    doings: BTreeMap<String, String>,
     /// The level watched: ids are the level's, so another starts afresh.
     level: Option<sim::LevelId>,
     /// Every living body is watched, not only those a script moves.
@@ -208,6 +213,15 @@ impl Motion {
         let held = snapshot.holds_world();
         let seconds = msec.max(1) as f32 / 1000.0;
         let mut instances = None;
+        if let Some(areas) = self.areas.as_ref().filter(|_| !self.traced.is_empty()) {
+            for (who, does) in kjk_game::life::doings(areas, &module, snapshot) {
+                if self.doings.get(&who) != Some(&does) {
+                    self.trace
+                        .push(format!("{module} {now} life {who}: {does}"));
+                    self.doings.insert(who, does);
+                }
+            }
+        }
         for entity in &snapshot.entities {
             let (Some(player), Some(fighter)) = (&entity.player, &entity.fighter) else {
                 continue;
@@ -330,7 +344,11 @@ impl Motion {
                     track.left.push_back(from);
                     track.leaving = None;
                 }
-                while track.left.front().is_some_and(|when| *when + HOP_WINDOW_MS < now) {
+                while track
+                    .left
+                    .front()
+                    .is_some_and(|when| *when + HOP_WINDOW_MS < now)
+                {
                     track.left.pop_front();
                 }
                 let knocked = player.flags & sim::motion::motion_flags::KNOCKBACK_HOLD != 0;
@@ -456,14 +474,14 @@ impl Motion {
     /// The facts: counts and each kept episode.
     pub fn facts(&self) -> serde_json::Value {
         let episodes: Vec<serde_json::Value> = self.kept().map(Episode::facts).collect();
-        let (slides, jitters, treads) = self
-            .kept()
-            .fold((0, 0, 0), |(s, j, t), episode| match episode.kind {
-                Kind::Slide(_) => (s + 1, j, t),
-                Kind::Jitter(_) => (s, j + 1, t),
-                Kind::Treads => (s, j, t + 1),
-                Kind::Hop(_) => (s, j + 1, t),
-            });
+        let (slides, jitters, treads) =
+            self.kept()
+                .fold((0, 0, 0), |(s, j, t), episode| match episode.kind {
+                    Kind::Slide(_) => (s + 1, j, t),
+                    Kind::Jitter(_) => (s, j + 1, t),
+                    Kind::Treads => (s, j, t + 1),
+                    Kind::Hop(_) => (s, j + 1, t),
+                });
         json!({
             "movers": self.movers.len(),
             "moving_steps": self.moving_steps,
@@ -492,7 +510,11 @@ impl Episode {
             self.to_ms as f64 / 1000.0,
             self.who,
             if self.held { ", held" } else { "" },
-            if self.scripted { ", scripted move" } else { ", walker" },
+            if self.scripted {
+                ", scripted move"
+            } else {
+                ", walker"
+            },
             self.at[0],
             self.at[1],
             self.at[2],
@@ -573,7 +595,8 @@ pub fn sweep(discovery: &vfs::Discovery, game: &str, modules: &[String]) -> std:
                 );
                 lines.extend(kept.iter().map(|episode| episode.line()));
                 lines.extend(motion.trace.iter().cloned());
-                per_module.push(json!({ "module": module, "run": flags, "motion": motion.facts() }));
+                per_module
+                    .push(json!({ "module": module, "run": flags, "motion": motion.facts() }));
             }
         }
         let mut body = lines.join("\n");

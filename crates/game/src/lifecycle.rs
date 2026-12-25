@@ -516,6 +516,9 @@ impl Installer {
         progress: &dyn Fn(f32),
     ) -> Result<Prepared, String> {
         let started = Instant::now();
+        let request = &request
+            .clone()
+            .with_talks(self.living_talks(&request.module));
         let resolver = self.resolver(&request.module)?;
         let open_ms = started.elapsed().as_secs_f64() * 1000.0;
         progress(OPENED);
@@ -548,6 +551,7 @@ impl Installer {
         if let Some(plugins) = &self.stage_plugins {
             plan.level = plan.level.with_stage_plugins(Arc::clone(plugins));
         }
+        plan.level = self.with_living(plan.level, &resolver, &request.module)?;
         let (scene, scene_ms) = match scene {
             Some(built) => {
                 let (mut scene, ms) = built?;
@@ -564,6 +568,40 @@ impl Installer {
             plan_ms,
             scene_ms,
         })
+    }
+
+    /// The conversations that the people who live in `module` start.
+    fn living_talks(&self, module: &str) -> Vec<String> {
+        let areas = &self.install.level_data().living;
+        (areas.get(&module.to_ascii_lowercase()).into_iter())
+            .flat_map(|living| &living.area.residents)
+            .filter(|resident| !resident.talk.is_empty())
+            .map(|resident| resident.talk.to_ascii_lowercase())
+            .collect()
+    }
+
+    /// `level` with the people who live in `module`, when a mod has any.
+    /// A level without stage plugins of its own takes on those of the level
+    /// before it (`SimWorld::install`), so once any area has people, every
+    /// level names its own.
+    fn with_living(
+        &self,
+        level: sim::Level,
+        resolver: &Resolver,
+        module: &str,
+    ) -> Result<sim::Level, String> {
+        let areas = &self.install.level_data().living;
+        if areas.is_empty() {
+            return Ok(level);
+        }
+        let mut plugins = level.stage_plugins().to_vec();
+        let Some(living) = areas.get(&module.to_ascii_lowercase()) else {
+            return Ok(level.with_stage_plugins(plugins));
+        };
+        plugins.push(Arc::new(living::LivingPlugin::new(Arc::clone(living))));
+        let source = ResolverSource(resolver);
+        let residents = living.residents(|name| session::creature_facts(&source, name))?;
+        Ok(level.with_stage_plugins(plugins).with_residents(residents))
     }
 
     /// The camera models the level's conversations name and their

@@ -35,12 +35,17 @@ pub enum Heard {
     Clash,
     Contact,
     Footstep,
+    /// A living area's own (`life::Lives`): which of the area's sounds.
+    Life(u8),
 }
 
 impl Heard {
     /// The event named `name` (without case), if it brings anything here.
     pub fn of(name: &str) -> Option<Heard> {
         let lower = name.to_ascii_lowercase();
+        if let Some(sound) = lower.strip_prefix(crate::life::NAMED) {
+            return sound.parse().ok().map(Heard::Life);
+        }
         Some(match lower.as_str() {
             "swingshort" => Heard::Swing(Swing::Short),
             "swinglong" => Heard::Swing(Swing::Long),
@@ -67,7 +72,7 @@ pub fn cue(
         Heard::Swing(swing) => kotor.swing(row, swing, &mut rng),
         Heard::Parry => kotor.parry(row, &mut rng),
         Heard::Clash => kotor.clash(row, &mut rng),
-        Heard::Contact | Heard::Footstep => None,
+        Heard::Contact | Heard::Footstep | Heard::Life(_) => None,
     }?;
     Some(Cue {
         entity: Some(entity),

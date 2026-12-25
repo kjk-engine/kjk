@@ -1478,7 +1478,16 @@ The story's progress (`docs/WORLD-STATE.md`) rides in the snapshot
   with `ui key hold forward`, `backward`, `left` and `right`, and let them
   go with `ui key up`. `ui key hold switch` exchanges the weapon sets. `ui look 10 -5` turns the
   player's view 10° to the right and 5° up. `ui look to 90 0` turns it to a
-  yaw of 90° and a level pitch. `ui look at g_sithtroop01` turns it so the
+  yaw of 90° and a level pitch. `ui face 90 0` turns it there as
+  fast as a hand on the mouse would. `ui walk -35.5 17 -4` walks the player to the point
+  x -35.5 m, y 17 m with a pitch of -4°, and `ui walk off` stops them. When
+  something holds the player up, they step aside for a second and then go on.
+  `ui face to g_sithtroop01 30 -4` keeps the view 30° to the left of the nearest
+  living creature with that tag while it moves, with a pitch of -4°.
+  `ui walk to g_sithtroop01 0.5 -4` walks the player to the point 0.5 m to the
+  right of that creature. With 0 the player walks straight at the creature and
+  stops when the two bodies touch. `ui walk off` also ends `ui face to`.
+  `ui look at g_sithtroop01` turns the view so the
   crosshair's line meets the chest of the nearest living creature with that
   tag. A `dump` taken while the player has a gun out, seen from behind, writes a
   `play.sight` fact. It gives the angle between the barrel and the line

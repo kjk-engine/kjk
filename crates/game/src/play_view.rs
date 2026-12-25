@@ -1194,6 +1194,7 @@ pub fn install(app: &mut World, setup: PlayViewSetup) {
         crate::blaster_view::install(app, setup.made.installer.clone());
         crate::video_effect::install(app, setup.made.installer.clone());
         crate::grenade_view::install(app, setup.made.installer.clone());
+        crate::life_view::install(app, setup.made.installer.clone());
         app.insert_resource(crate::armory::Armory::new(setup.armory));
         app.insert_resource(crate::made::Made::new(setup.made));
         app.insert_resource(crate::wardrobe::Wardrobe::new(setup.wardrobe));
@@ -1227,6 +1228,7 @@ pub(crate) fn uninstall(world: &mut World) {
     crate::blaster_view::uninstall(world);
     crate::video_effect::uninstall(world);
     crate::grenade_view::uninstall(world);
+    crate::life_view::uninstall(world);
     crate::teardown::run(world, crate::teardown::Step::Cuts);
     crate::landing_fx::uninstall(world);
     crate::shot_fx::uninstall(world);
@@ -2564,7 +2566,7 @@ fn draw(
     ),
     (mut rearms, mut retired, mut fire, mut made, mut wardrobe, mut fading): Handovers,
     swap: Res<SceneSwap>,
-    mut request: ResMut<CameraRequest>,
+    (mut request, released): (ResMut<CameraRequest>, Option<ResMut<console::CameraLetGo>>),
     scene: Res<SceneContent>,
     (time, (screen, clash), kotor, (clock, sand_prints)): Pace,
     mut view: ResMut<View>,
@@ -2630,7 +2632,7 @@ fn draw(
         (mut cuts, mut punch, duel_opts),
         mut hooks,
         (mut body_clips, mut staged_models, mut posed_feet, mut clip_step_walkers),
-        mut steps,
+        (mut steps, mut in_hands),
         doors,
         mut loose,
     ): (
@@ -2649,7 +2651,10 @@ fn draw(
             Option<ResMut<crate::ambience::PosedFeet>>,
             Option<ResMut<crate::ambience::ClipStepWalkers>>,
         ),
-        ResMut<crate::ambience::ClipSteps>,
+        (
+            ResMut<crate::ambience::ClipSteps>,
+            Option<ResMut<crate::life_view::InHands>>,
+        ),
         Res<crate::sim_host::PresentedDoors>,
         ResMut<crate::loose_parts::Solving>,
     ),
@@ -2672,6 +2677,9 @@ fn draw(
         .and_then(crate::photo_mode::PhotoMode::shot);
     if request.is_changed() && !request.is_added() {
         view.fixed = true;
+    }
+    if released.is_some_and(|mut released| std::mem::take(&mut released.0)) {
+        view.fixed = false;
     }
     // A new world (a module installed, a joined player starting in the
     // host's): the view starts over from the snapshot it arrived in.
@@ -3123,6 +3131,10 @@ fn draw(
             ) else {
                 continue;
             };
+            if let crate::clip_events::Heard::Life(sound) = heard {
+                view.cast.in_hands.sounds.push((id, sound));
+                continue;
+            }
             if heard == crate::clip_events::Heard::Footstep {
                 steps.0.push((id, Vec3::from_array(at.origin)));
                 continue;
@@ -3132,6 +3144,12 @@ fn draw(
             cues.0
                 .extend(crate::clip_events::cue(heard, at, (kotor, row)));
         }
+    }
+    if let Some(hands) = &mut in_hands {
+        let drawn = &mut view.cast.in_hands;
+        hands.living.clone_from(&drawn.living);
+        hands.held.clone_from(&drawn.held);
+        hands.sounds.append(&mut drawn.sounds);
     }
     // The cuts the deaths drawn just now made: parted this frame, as their
     // limbs first fly (`severing::apply`, after this system).
@@ -3226,7 +3244,9 @@ fn draw(
     // The Immersive conversation style's camera, with the own head it stands
     // by, while the player has a body of its own.
     let mut shoulder = std::mem::take(&mut view.shoulder);
-    let immersive = immersive.as_deref().filter(|style| style.on && !watching);
+    let immersive = immersive.as_deref().filter(|style| style.on);
+    let whole = immersive.is_some();
+    let immersive = immersive.filter(|_| !watching);
     let aspect = cameras.iter().find_map(|(_, projection)| match projection {
         Projection::Perspective(lens) => Some(lens.aspect_ratio),
         _ => None,
@@ -3241,7 +3261,11 @@ fn draw(
                 head_point(view, id, (soles, ms), &drawn_at)
             })
         });
-        filmed.unwrap_or(shot)
+        match (filmed, aspect) {
+            (Some(filmed), _) => filmed,
+            (None, Some(aspect)) if whole => immersive_camera::unbarred(shot, aspect),
+            _ => shot,
+        }
     });
     // The own eyes while the player looks through them: its own body, not
     // watching (down or bodiless), no conversation, `camera` command or

@@ -1321,6 +1321,8 @@ pub(super) fn think(
         // there attacking, as KOTOR's creatures do, not stepping about as a
         // swing's keys would.
         let facts = object.and_then(|object| object.facts.as_ref());
+        // No script speaks for a living area's resident.
+        let own_choice = own_choice || facts.is_some_and(|facts| facts.resident());
         let space = facts.map_or(0.0, |facts| facts.personal_space);
         // Its personal space as bodies keep it (`scene_stop`).
         let kept_space = super::movement::personal_space(object);

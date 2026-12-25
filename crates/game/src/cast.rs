@@ -1021,11 +1021,15 @@ pub fn droid(entity: &EntityState, objects: &Instances) -> bool {
 
 /// Whether a character puts its weapons away out of a fight
 /// (`Hands::carries`). A seat's own character does, and so does every
-/// party member, whether a player leads it or plays it. Everyone else holds
+/// party member, whether a player leads it or plays it, and the people of a
+/// living area, who have things to do with their hands. Everyone else holds
 /// their weapons in hand all the time (issue 1070: Carth held his blasters
 /// out of a fight).
-fn carries(entity: &EntityState, snapshot: &Snapshot) -> bool {
-    matches!(entity.kind, Kind::Avatar(_)) || snapshot.in_party(entity) || snapshot.played(entity)
+fn carries(entity: &EntityState, snapshot: &Snapshot, objects: &Instances) -> bool {
+    matches!(entity.kind, Kind::Avatar(_))
+        || snapshot.in_party(entity)
+        || snapshot.played(entity)
+        || (objects.of_entity(entity)).is_some_and(|facts| facts.resident())
 }
 
 pub fn entity(snapshot: &Snapshot, id: SimId) -> Option<&EntityState> {
@@ -3866,6 +3870,12 @@ pub struct Cast {
     /// Runtime rig-mode (`JaHybrid` <-> `OdysseyNative`) and 0.15 s pose
     /// cross-fade controller.
     odyssey_anim: crate::odyssey_anim::OdysseyAnimRuntime,
+    /// The clips of the area's people, where it has any (`life`).
+    lives: Option<Arc<crate::life::Lives>>,
+    /// What those clips have in the characters' hands.
+    pub(crate) in_hands: crate::life_view::InHands,
+    /// Whom the area's people look at.
+    heeds: BTreeMap<SimId, SimId>,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -3998,6 +4008,9 @@ impl Cast {
             clip_step_walkers: std::collections::BTreeSet::new(),
             worn: Vec::new(),
             odyssey_anim: crate::odyssey_anim::OdysseyAnimRuntime::new(true, false),
+            lives: None,
+            in_hands: crate::life_view::InHands::default(),
+            heeds: BTreeMap::new(),
         }
     }
 
@@ -4327,7 +4340,7 @@ impl Cast {
                 continue;
             };
             let hands = self.fit(
-                (entity.id, carries(entity, snapshot), droid),
+                (entity.id, carries(entity, snapshot, &objects), droid),
                 &mut body,
                 scene,
                 models,
@@ -4357,6 +4370,126 @@ impl Cast {
             };
             self.members.insert(entity.id, Some(member));
         }
+        self.enliven(snapshot, level, scene, models);
+    }
+
+    /// Has the characters of whom `calm` is true turn as fast as people do
+    /// (`gait::Gait::calm`), and the others as fast as ever.
+    fn members_calm(&mut self, calm: impl Fn(SimId) -> bool) {
+        for (id, member) in &mut self.members {
+            if let Some(member) = member
+                && let Look::Retargeted {
+                    gait: Some(gait), ..
+                } = &mut member.body.look
+            {
+                gait.calm = calm(*id);
+            }
+        }
+    }
+
+    /// Binds the clips of a living area that the characters play in
+    /// `snapshot`, as each comes to be known on its body (`life::Lives`).
+    fn enliven(
+        &mut self,
+        snapshot: &Snapshot,
+        level: &sim::Level,
+        scene: &LoadedScene,
+        models: &[Option<(Entity, Vec<Entity>)>],
+    ) {
+        self.in_hands.held.clear();
+        self.heeds.clear();
+        let areas = &scene.level_data.living;
+        let here = (areas.iter()).find(|(module, _)| module.eq_ignore_ascii_case(level.name()));
+        let Some((_, living)) = here else {
+            if self.lives.take().is_some() {
+                self.members_calm(|_| false);
+            }
+            self.in_hands.living = None;
+            return;
+        };
+        self.members_calm(|id| {
+            entity(snapshot, id).is_some_and(|entity| {
+                !matches!(entity.kind, Kind::Avatar(_)) && !snapshot.played(entity)
+            })
+        });
+        let lives = (self.lives.take())
+            .filter(|lives| Arc::ptr_eq(&lives.living, living))
+            .unwrap_or_else(|| crate::life::Lives::new(Arc::clone(living)));
+        for entity in snapshot.all_drawn() {
+            let acting = entity.fighter.as_ref().and_then(|fighter| fighter.acting);
+            let Some(acting) = acting.filter(|acting| sim::combat::idle::of_life(acting.animation))
+            else {
+                continue;
+            };
+            let Some(Some(Member { body, .. })) = self.members.get_mut(&entity.id) else {
+                continue;
+            };
+            let Look::Retargeted { rig, acted, .. } = &mut body.look else {
+                continue;
+            };
+            if let Some(entry) = living.book.played_by(acting.animation) {
+                let into = snapshot.time_ms.saturating_sub(acting.since);
+                // What one takes from a place, one has when one has taken it
+                // (`Shown::keeps`), whatever the clip says.
+                let own = |hold: &&living::book::Hold| !living.area.is_tool(&hold.thing);
+                for hold in entry.held(into).filter(own) {
+                    let held = lives.in_hand(rig.ir, hold, &body.nodes);
+                    let held = held.map(|held| ((entity.id, hold.side), held));
+                    self.in_hands.held.extend(held);
+                }
+            }
+            for animation in lives.with_next(acting.animation) {
+                if acted.iter().any(|(known, _)| *known == animation) {
+                    continue;
+                }
+                let Some(clip) = lives.clip(rig.ir, animation) else {
+                    continue;
+                };
+                let bound = crate::scene::unbound(rig.ir, &clip);
+                let Some(animator) = bound.and_then(|bound| bound.bind(&body.nodes)) else {
+                    continue;
+                };
+                acted.push((animation, animator));
+                let head = crate::face::hung_head(&scene.models, body.model);
+                if let Some(face) = &mut body.face
+                    && let Some(head) = head
+                    && let Some(Some((_, nodes))) = models.get(head)
+                {
+                    face.learn(&clip, (&scene.models[head].ir, nodes));
+                }
+            }
+        }
+        for shown in living::state::shown_in(&snapshot.mod_kv, &living.module) {
+            let id = SimId(shown.id);
+            if shown.looks != living::state::NOBODY {
+                self.heeds.insert(id, SimId(shown.looks));
+            }
+            let (Some((thing, of)), Some(Some(member))) =
+                (living.area.thing(shown.keeps), self.members.get(&id))
+            else {
+                continue;
+            };
+            let clips_have = of.like.as_ref().unwrap_or(thing);
+            let side = living.book.side_of(clips_have);
+            if let Look::Retargeted { rig, .. } = &member.body.look
+                && !self.in_hands.held.contains_key(&(id, side))
+            {
+                let hold = living::book::Hold {
+                    side,
+                    thing: clips_have.clone(),
+                    kept: false,
+                };
+                let held = lives.in_hand(rig.ir, &hold, &member.body.nodes);
+                (self.in_hands.held).extend(held.map(|held| ((id, side), held)));
+            }
+            if let Some(held) = self.in_hands.held.get_mut(&(id, side))
+                && held.thing == *clips_have
+            {
+                held.thing.clone_from(thing);
+            }
+        }
+        self.in_hands.living = Some(Arc::clone(living));
+        self.lives = Some(lives);
     }
 
     /// Each seat's body (the scene composes one per seat, standing at the
@@ -4416,7 +4549,7 @@ impl Cast {
             };
             let wanted = worn(id).filter(|view| models.get(view.body).is_some_and(Option::is_some));
             let wears = member.own.as_ref().map(|_| member.body.model);
-            let carries = carries(entity, snapshot);
+            let carries = carries(entity, snapshot, &objects);
             let same_body = wears == wanted.map(|view| view.body);
             if (same_body && self.holdings.carries(id).is_none_or(|was| was == carries))
                 || entity.fighter.as_ref().is_some_and(|f| f.dead())
@@ -5852,7 +5985,9 @@ impl Cast {
                         && f.target.is_none()
                         && !f.covert.stealth
                         && !f.hidden
-                        && f.acting.is_none_or(|a| !a.playing(now))
+                        && f.acting.is_none_or(|a| {
+                            !a.playing(now) || sim::combat::idle::of_life(a.animation)
+                        })
                         && held_clip(f, ms, matches!(member.body.look, Look::Retargeted { .. }))
                             .is_none()
                 });
@@ -5896,7 +6031,16 @@ impl Cast {
                     speed: head_look::GLANCE_TURN_DEG_S,
                 })
             });
-            let look = talk_look.or(glancing);
+            let heeding = (self.heeds.get(&id))
+                .filter(|_| head_look && !still && at.alive && blasted.is_none())
+                .and_then(|&other| {
+                    Some(Gaze {
+                        at: head_of(other)?,
+                        arc: (HEEDS_ARC_DEG, arc_v),
+                        speed: head_look::GLANCE_TURN_DEG_S,
+                    })
+                });
+            let look = talk_look.or(heeding).or(glancing);
             // The bolts that struck it lately, while it lives.
             let flinches: Vec<Flinch> = if self.bolt_hits.is_empty() || still || !at.alive {
                 Vec::new()
@@ -6057,6 +6201,11 @@ impl Cast {
             }
         }
         let mut dying = Vec::new();
+        // The people of a living area come so near that the camera would look
+        // out of their heads, or that they stand before the faces of a
+        // conversation.
+        let in_talk = in_conversation(newest, me);
+        let too_near = if in_talk.is_empty() { 0.55 } else { 1.5 };
         for Placing {
             id,
             member,
@@ -6166,7 +6315,17 @@ impl Cast {
                 dying.push(one);
             }
             let body_hidden = at.fighter.as_ref().is_some_and(|f| f.hidden);
-            show(props.visibility, member.body.root, !body_hidden);
+            let in_the_way = self.lives.is_some()
+                && Some(id) != me
+                && !in_talk.contains(&id)
+                && self
+                    .camera
+                    .is_some_and(|eye| stands_in(eye, at.origin, too_near));
+            show(
+                props.visibility,
+                member.body.root,
+                !(body_hidden || in_the_way),
+            );
             member.last_head_offset = if !still && at.alive && !body_hidden {
                 member.body.head.as_ref().and_then(|bone| {
                     let root = transforms.read(member.body.root)?;
@@ -8498,6 +8657,30 @@ fn flick(figure: &mut Figure, at: &Blended, ms: f64) -> Option<(Vec3, f32)> {
 /// the eye height over the origin (`Cast::eye`).
 fn eyes(at: &Blended, eye: Vec3) -> Vec3 {
     (Vec3::from_array(at.origin) + Vec3::Z * at.state.eye_height) * UNIT + eye
+}
+
+/// How far round (degrees) they turn the head to whom they look at.
+const HEEDS_ARC_DEG: f32 = 70.0;
+
+/// Those who take part in the conversation of `me`: who speaks its line now
+/// and who listens to it.
+fn in_conversation(snapshot: Option<&Snapshot>, me: Option<SimId>) -> Vec<SimId> {
+    let (Some(snapshot), Some(me)) = (snapshot, me) else {
+        return Vec::new();
+    };
+    (snapshot.talk.conversations.iter())
+        .map(|talk| line_pair(snapshot, talk))
+        .map(|pair| [pair.speaker, pair.listener])
+        .find(|pair| pair.contains(&me))
+        .map_or(Vec::new(), Vec::from)
+}
+
+/// Whether `eye` is within `too_near` metres of the body whose origin
+/// (units) is `origin`, so that the body would fill the picture.
+fn stands_in(eye: Vec3, origin: [f32; 3], too_near: f32) -> bool {
+    const HIGH: f32 = 2.1;
+    let off = eye - soles(origin);
+    off.truncate().length() < too_near && (0.0..HIGH).contains(&off.z)
 }
 
 /// A point held before the eyes `eyes` (game space, metres): `ahead` along

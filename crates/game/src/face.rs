@@ -107,6 +107,21 @@ impl Face {
         })
     }
 
+    /// The body has taken on a clip of a living area (`life`): the face
+    /// plays it too.
+    pub(crate) fn learn(
+        &mut self,
+        clip: &Arc<AnimationIr>,
+        (head, nodes): (&asset_odyssey::model::ModelIr, &[Entity]),
+    ) {
+        let own = Arc::new(crate::life::for_head(clip, head));
+        if let Some(animator) =
+            crate::scene::unbound(head, &own).and_then(|bound| bound.bind(nodes))
+        {
+            self.clips.push((Arc::clone(clip), animator));
+        }
+    }
+
     /// The face as it is under no clip of the body's: its standing clip
     /// (`alive`) or its dead one looped on the clock (`ms`), else its rest.
     pub(crate) fn stand(&self, (ms, alive): (f64, bool), transforms: &mut impl Transforms) {

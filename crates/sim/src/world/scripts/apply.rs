@@ -585,8 +585,13 @@ pub(in crate::world) fn apply(
                 {
                     let fighter = &mut fighting.0;
                     // A walk is something else playing: an animation looping
-                    // on until then (`u32::MAX`) ends (S7).
-                    if fighter.acting.is_some_and(|acting| acting.ms == u32::MAX) {
+                    // on until then (`u32::MAX`) ends (S7). A living area's
+                    // ends with the first step (`move_actors`), for a
+                    // companion's heartbeat script orders walks to where it is.
+                    let loops = |acting: Acting| {
+                        acting.ms == u32::MAX && !crate::combat::idle::of_life(acting.animation)
+                    };
+                    if fighter.acting.is_some_and(loops) {
                         fighter.acting = None;
                     }
                     // Only a distinct new move (`anew: true`) resets the
@@ -606,7 +611,11 @@ pub(in crate::world) fn apply(
                 if let Some((_, mut fighting)) = fighters.iter_mut().find(|(id, _)| id.0.0 == who.0)
                 {
                     let fighter = &mut fighting.0;
-                    if !fighter.acting.is_some_and(Acting::outlives_a_clear) {
+                    // What a living area's people do is not the script's.
+                    let stays = |acting: Acting| {
+                        acting.outlives_a_clear() || crate::combat::idle::of_life(acting.animation)
+                    };
+                    if !fighter.acting.is_some_and(stays) {
                         fighter.acting = None;
                     }
                     fighter.mind.last_seen = None;

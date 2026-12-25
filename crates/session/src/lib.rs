@@ -83,6 +83,9 @@ pub struct Request {
     /// The collision the area is built with: the session's (`collision`)
     /// unless set (`with_collision`).
     pub collision: Collision,
+    /// Conversations that a mod's data starts in the module by name, and no
+    /// file of the module names (`with_talks`).
+    pub talks: Vec<String>,
 }
 
 /// The session's collision (`collision_odyssey::Collision::code`): the
@@ -162,7 +165,13 @@ impl Request {
             seats,
             players: 1,
             collision: collision(),
+            talks: Vec::new(),
         }
+    }
+
+    /// This request, with `talks` in its library too.
+    pub fn with_talks(self, talks: Vec<String>) -> Request {
+        Request { talks, ..self }
     }
 
     /// This request, built with `collision`.
@@ -741,6 +750,7 @@ pub fn plan_with_additions(
                     .own_names(fmt_odyssey::ResType::UTC)
                     .into_iter()
                     .filter_map(|name| spoken.get(&name).cloned())
+                    .chain(request.talks.iter().cloned())
                     .collect();
                 let gather = |hooked: Vec<String>| {
                     library::script_library(

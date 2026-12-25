@@ -1,0 +1,22 @@
+[package]
+name = "living"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "The background residents of an area: the places they use, what they do there, how they react and what they remember."
+
+[dependencies]
+bevy_ecs.workspace = true
+blake3.workspace = true
+collision.workspace = true
+miniz_oxide.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sim_core.workspace = true
+sim_world.workspace = true
+toml = "1"
+
+[lints]
+workspace = true

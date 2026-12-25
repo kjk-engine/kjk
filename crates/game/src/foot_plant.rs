@@ -293,9 +293,12 @@ pub fn standing_clip(name: &str) -> bool {
     let cut = name.len() >= 6
         && name.as_bytes()[..3].eq_ignore_ascii_case(b"cut")
         && name.as_bytes()[3..6].iter().all(u8::is_ascii_digit);
-    !cut && !NON_STANDING_CLIPS
-        .iter()
-        .any(|off| off.eq_ignore_ascii_case(name))
+    // A living area's clip says itself where its feet are.
+    let life = name.starts_with(crate::life::NAMED);
+    !cut && !life
+        && !NON_STANDING_CLIPS
+            .iter()
+            .any(|off| off.eq_ignore_ascii_case(name))
 }
 
 /// Whether JA's legs animation `name` is one of its stances on a slope

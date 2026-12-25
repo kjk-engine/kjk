@@ -73,7 +73,7 @@ pub static SPECS: &[Spec] = &[
     verb(
         "camera",
         &[REST],
-        "Move camera to x y z (meters) with yaw and pitch (degrees), plus optional FOV.",
+        "Move camera to x y z (meters) with yaw and pitch (degrees), plus optional FOV, or let it go with \"camera off\".",
         "camera 20 20 1.5 90 0 60",
     ),
     verb(

@@ -6,7 +6,7 @@ kjk --cmds 'wait 60f; screenshot first; dump; quit'
 kjk --headless --cmds 'wait 60f; screenshot; quit'   # no window
 kjk --load quick                      # opens on a save (`quick`, `0001`, …), as the main menu loads it
 KJK_PERF=1 kjk --cmds '…'             # also writes a trace
-kjk play --mute …                     # no sound (or KJK_MUTE=1); the settings' volumes untouched
+kjk play --mute …                     # no sound (or KJK_MUTE=1); the settings' volumes untouched, and a headless run's `audio.wav` still has its sound
 kjk play --lighting enhanced …        # lit as classic, enhanced or baked for this run (or KJK_LIGHTING); the options untouched
 kjk --conversation-style immersive …  # conversations as subtitles over the world, filmed over the player's shoulder, for this run (or original; or KJK_CONVERSATION_STYLE); the options untouched
 kjk --reset-display                   # opens in a window: the settings' screen resolution put back
@@ -114,7 +114,7 @@ ends the run with exit code 1; a script that does not parse exits with 2.
 | `wait world`, `wait loading`, `wait loading_screen` | the state a plugin publishes is true (no module loading; one loading; its screen up) |
 | `module end_m01ab [tag]` | the module is installed (`kjk play`), arriving at the tag's door or waypoint, and the world is up |
 | `travel end_m01ab [tag]` | the same install asked for, done as soon as the game takes it: what follows runs while it loads (`wait loading_screen; screenshot`) |
-| `camera 20 20 1.5 90 0 [60]` | at once: the camera at x y z (metres, game space) looking along yaw and pitch (degrees), with a vertical field of view if given |
+| `camera 20 20 1.5 90 0 [60]` | at once: the camera at x y z (metres, game space) looking along yaw and pitch (degrees), with a vertical field of view if given. `camera off` lets the game's own camera take over again |
 | `path keys.txt`, `path off` | at once: the camera follows the keys of the file on the film clock, or is let go. Each line of the file is one key, `seconds x y z yaw pitch fov`, in rising time, and `#` starts a comment. Between keys the camera follows a Catmull-Rom curve. It starts and ends at rest, and two equal keys in a row hold the shot. A key that ends in `cut` makes the camera jump to it. The film clock starts at 0 when `path` runs and moves with the game's time |
 | `rain 0 1 30 8`, `rain off` | at once: in an area whose look file has a weather profile, how hard it rains goes from the first number to the second (each from 0 to 1) over the third, in seconds, starting the fourth number of seconds into the film clock (0 when left out). It eases in and out, and holds the first number before and the second after. The fog, the puddles and the wet surfaces follow it as they follow the weather. `rain off` hands the rain back to the weather. The film clock starts again at 0 when `rain` runs, unless a camera path is playing, whose clock the ramp then follows |
 | `lightning 2`, `lightning 2 4 -6 5.5` | at once: in an area that has lightning, a flash starts with flash clip 1, 2 or 3 (1 when left out). Its light stands 10 m above the controlled character, and the next two numbers move it that many metres along X and Y. The last number is when it strikes, in seconds on the film clock, so a flash can fall in the middle of a film. It strikes at once when the number is 0 or left out. It flashes even when the look file gives no chance of lightning, so a film can turn random flashes off and place one where it wants |

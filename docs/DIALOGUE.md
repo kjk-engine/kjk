@@ -1298,7 +1298,10 @@ replays the same with either (`game::immersive`).
   the picture.
 - **The story's cameras** stay. A line with a placed camera or a camera
   model's clip is filmed from there, and the change to it and from it is a
-  cut. When a conversation ends on such a camera, the view eases back if the
+  cut. The games made these shots for a 4:3 screen with bars, and the edges of
+  the set are often just over or under them. So a wider window shows a shot as
+  wide as a 4:3 screen shows it, with less above and below
+  (`immersive_camera::unbarred`). When a conversation ends on such a camera, the view eases back if the
   camera stands within 8 meters of the gameplay camera with no wall between,
   and cuts otherwise. A line whose speaker stands more than 7 meters from the
   player's character, and every line for a player without a body of their own,

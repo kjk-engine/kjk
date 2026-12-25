@@ -565,7 +565,7 @@ pub(super) fn scripts(
     ),
     mut next_id: ResMut<super::NextId>,
     mut streams: ResMut<Streams>,
-    mut scripts: ResMut<Scripts>,
+    (mut scripts, mut parley): (ResMut<Scripts>, Option<ResMut<sim_world::parley::Parley>>),
     doors: Query<&Object>,
     things: Query<
         (
@@ -653,7 +653,18 @@ pub(super) fn scripts(
         })
         .map(|(id, ..)| id.0)
         .collect();
+    // The module's scripts never get to know a living area's residents.
+    let residents: BTreeSet<SimId> = (rows.iter())
+        .filter(|(_, _, object, ..)| super::residents::is_one(*object))
+        .map(|(id, ..)| id.0)
+        .collect();
+    let known = |id: SimId| !residents.contains(&id);
     for (id, avatar, object, player, placed, fighting, sheet, benched, away) in rows {
+        // One that talks is taken off the list again below.
+        let resident = !known(id.0);
+        if resident && !super::residents::talks(id.0, &scripts.state, parley.as_deref()) {
+            continue;
+        }
         let data = object.and_then(|object| object.facts.as_deref());
         // A character's sheet as it wears it, and with its effects and
         // items, each worked out once.
@@ -662,7 +673,7 @@ pub(super) fn scripts(
             crate::combat::effects::sheet_now_with_rules(worn, &fighting.0, now, book)
         });
         // Out of the area while its seat plays another: none perceives it.
-        if let Some((player, worn)) = player.filter(|_| !away).zip(worn) {
+        if let Some((player, worn)) = player.filter(|_| !away && !resident).zip(worn) {
             let ps = &player.0;
             let now_sheet = affected.unwrap_or(worn);
             let skill = |row| crate::stealth::total(Some(library), &worn, &now_sheet, row);
@@ -745,6 +756,8 @@ pub(super) fn scripts(
                     .zip(data)
                     .and_then(|(o, data)| o.state.hit_points(data))
             });
+        let attacker =
+            (fighting.and_then(|fighting| fighting.0.last_attacker)).filter(|(by, _)| known(*by));
         let character = fighter.map(|(fighter, sheet, affected)| Character {
             faction: faction_of(fighter, &sheet),
             poisoned: fighter.pack.poison.map(|poison| ObjectId(poison.by.0)),
@@ -757,7 +770,9 @@ pub(super) fn scripts(
                 Some(_) => fighter.mind.driver,
                 None => avatar.map(|avatar| avatar.0),
             },
-            target: fighter.target.map(|target| ObjectId(target.0)),
+            target: (fighter.target)
+                .filter(|target| known(*target))
+                .map(|target| ObjectId(target.0)),
             in_combat: fighter.in_combat(now),
             fake_combat: fighter.faking(now),
             stuck: fighter.mind.walker.is_some_and(|walker| walker.stuck()),
@@ -782,7 +797,7 @@ pub(super) fn scripts(
                 || player.is_some_and(|player| {
                     player.0.flags & crate::motion::motion_flags::KNOCKBACK_HOLD != 0
                 }),
-            struck: fighter.last_attacker.map(|(by, at)| (ObjectId(by.0), at)),
+            struck: attacker.map(|(by, at)| (ObjectId(by.0), at)),
             downed: fighter.downed(),
             debilitated: fighter.force.stunned(now) || fighter.force.confused_until > now,
             grappled: fighter.grapple.is_some(),
@@ -825,7 +840,7 @@ pub(super) fn scripts(
             spawn_player_level: fighter.spawn_player_level,
         });
         let sim = ObjectId(id.0.0);
-        if let Some(fighting) = fighting {
+        if let Some(fighting) = fighting.filter(|_| !resident) {
             let fighter = &fighting.0;
             lives.push(Life {
                 id: sim,
@@ -835,7 +850,7 @@ pub(super) fn scripts(
                 dead: fighter.dead(),
                 in_combat: fighter.combat_until > now,
                 grappled: fighter.grapple.is_some(),
-                attacker: fighter.last_attacker.map(|(by, at)| (by.0, at)),
+                attacker: attacker.map(|(by, at)| (by.0, at)),
                 using_item: fighter.pack.using.is_some() && fighter.pack.ordered,
             });
         }
@@ -926,6 +941,7 @@ pub(super) fn scripts(
         }
     }
     list.truncate(filled);
+    let unlisted = super::residents::take_off(&mut list);
     party.sort();
     let mut picks = answers(&mut scripts.state, &inputs.0, &party);
     // The companion leading answers for its player where it stands: a
@@ -1217,6 +1233,8 @@ pub(super) fn scripts(
     let intents = std::mem::take(&mut scripts.state.intents);
     let view = View {
         things: &list,
+        unlisted: &unlisted,
+        lives: !level.residents.0.is_empty(),
         party: &party,
         seats: &seat_bodies,
         module,
@@ -1247,6 +1265,9 @@ pub(super) fn scripts(
         has_nav_links: level.nav().is_some_and(|nav| !nav.links.is_empty()),
     };
     let state = &mut scripts.state;
+    if let Some(parley) = &mut parley {
+        super::residents::hail(&view, state, parley);
+    }
     if std::mem::take(&mut state.seed_seen_datapads) {
         state.record_party_seen_templates(library.items());
     }
@@ -1419,6 +1440,10 @@ pub(super) fn scripts(
         .chain(bolt_casts)
         .chain(used_items)
         .chain(talents)
+        .map(|mut cast| {
+            cast.caught.retain(|id| known(SimId(id.0)));
+            cast
+        })
         .collect();
     // TSL: a party member's player ordering a Force power in a duel that
     // forbids them.
@@ -1535,6 +1560,10 @@ pub(super) fn scripts(
         removed,
     } in &battered.0
     {
+        let by = match known(by) {
+            true => by,
+            false => SimId(ObjectId::INVALID.0),
+        };
         if attacked {
             state.last.insert((object.0, script::last::ATTACKER), by.0);
             struck_with(state, by.0);
@@ -2162,6 +2191,9 @@ pub(super) fn scripts(
         });
     }
     show_progress(&scripts.state, now, &mut progressed);
+    if let Some(parley) = &mut parley {
+        super::residents::listen(&unlisted, &scripts.state, parley);
+    }
     if tabled.0 != scripts.state.pazaak {
         tabled.0.clone_from(&scripts.state.pazaak);
     }

@@ -278,6 +278,9 @@ pub struct LevelData {
     /// World-space collision triangles of solid Jedi Academy props per module
     /// (lowercase), built once from the explicit Jedi Academy install.
     pub ja_prop_triangles: BTreeMap<String, Vec<[[f32; 3]; 3]>>,
+    /// The people who live in an area (`living/<module>.toml`) by lowercase
+    /// module name, from the latest mod that has any for it.
+    pub living: BTreeMap<String, Arc<living::Living>>,
     /// Per-module digest of solid Jedi Academy prop collision meshes, hashed
     /// into `areas_sim`.
     ja_prop_mesh_digests: BTreeMap<String, [u8; 32]>,
@@ -322,6 +325,7 @@ impl LevelData {
         let mut cut_layers: BTreeMap<String, Vec<(String, CutFile)>> = BTreeMap::new();
         let mut kind_layers: Vec<(String, KindsFile)> = Vec::new();
         let mut bake_layers: BTreeMap<String, Vec<(String, BakeSource)>> = BTreeMap::new();
+        let mut living = BTreeMap::new();
 
         for solved in solved_mods {
             let mod_id = solved.manifest.id.clone();
@@ -393,6 +397,13 @@ impl LevelData {
                     .entry(stem)
                     .or_default()
                     .push((mod_id.clone(), cut));
+            }
+
+            // `living/<module>.toml`
+            for (module, people) in
+                living_areas(&source).map_err(|err| format!("mod {mod_id:?}: {err}"))?
+            {
+                living.insert(module, Arc::new(people));
             }
 
             // `lighting/kinds.toml`
@@ -515,6 +526,7 @@ impl LevelData {
             bakes,
             changes,
             ja_prop_triangles: BTreeMap::new(),
+            living,
             ja_prop_mesh_digests: BTreeMap::new(),
             ja_level_digests: BTreeMap::new(),
             map_provider: None,
@@ -742,6 +754,16 @@ impl LevelData {
         any.then(|| *hasher.finalize().as_bytes())
     }
 
+    /// Digest of the living areas, or `None` when no mod has any.
+    pub fn living_digest(&self) -> Option<[u8; 32]> {
+        let mut hasher = blake3::Hasher::new();
+        for (module, living) in &self.living {
+            hasher.update(module.as_bytes());
+            hasher.update(&living.digest);
+        }
+        (!self.living.is_empty()).then(|| *hasher.finalize().as_bytes())
+    }
+
     /// Digest of merged light kinds for the fitted-light cache key
     /// (`fitted-lights-v3`), or `None` when no mod changed any kind.
     pub fn kinds_digest(&self) -> Option<[u8; 32]> {
@@ -759,6 +781,22 @@ impl LevelData {
     pub fn has_mod_lights(&self, module: &str) -> bool {
         self.area(module).is_some_and(AreaFile::has_mod_lights)
     }
+}
+
+/// The living areas of one mod, by lowercase module name.
+fn living_areas(source: &ModSource) -> Result<Vec<(String, living::Living)>, String> {
+    let files = source.texts("living", ".toml", false)?;
+    if files.is_empty() {
+        return Ok(Vec::new());
+    }
+    let clips = source.read_file(living::book::FILE, MAX_ENTRY_UNCOMPRESSED as u64)?;
+    (files.into_iter())
+        .map(|(rel, text)| {
+            let name = rel.rsplit('/').next().unwrap_or(&rel).to_ascii_lowercase();
+            let module = name.trim_end_matches(".toml");
+            Ok((module.into(), living::Living::read(module, &text, &clips)?))
+        })
+        .collect()
 }
 
 /// Transforms a solid Jedi Academy prop's MD3 surface triangles into world

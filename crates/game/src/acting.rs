@@ -1992,8 +1992,12 @@ pub fn kept_on(
     ms: f64,
 ) -> bool {
     let round = blows::of(acting.animation).is_some();
+    // The simulation ends a living area's clips itself.
+    let life = sim::combat::idle::of_life(acting.animation);
     acting.animation == DIE
-        || if round {
+        || if life {
+            alive
+        } else if round {
             alive && !moving
         } else if held {
             alive
@@ -2075,13 +2079,24 @@ fn shown<'a>(
     let fade_in = ((fade_in_ms - shown_since.unwrap_or(since)) / 1000.0).max(0.0) as f32;
     let (end, out) = clip_end(acting, animator, broke);
     let left = ((end - at_ms) / out).clamp(0.0, 1.0) as f32;
-    let weight = blended_in(fade_in, transition) * left;
+    // People of a living area go over from one thing into the next at an even
+    // rate, for the poses are far apart.
+    let weight = match sim::combat::idle::of_life(acting.animation) {
+        true => smoothed(fade_in / transition.max(f32::EPSILON)) * smoothed(left),
+        false => blended_in(fade_in, transition) * left,
+    };
     let at = if plays_once(acting.animation) {
         clip_at.min(length)
     } else {
         clip_at % length
     };
     (weight > 0.0).then_some((animator, at, weight))
+}
+
+/// `part` (0 to 1) of the way, with a slow beginning and end.
+fn smoothed(part: f32) -> f32 {
+    let part = part.clamp(0.0, 1.0);
+    part * part * (3.0 - 2.0 * part)
 }
 
 /// How much of a scripted clip shows `seconds` after it began, of

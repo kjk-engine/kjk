@@ -277,7 +277,7 @@ Available: --cmds scripts only. Example: `dump after`
 
 ### `camera WORDS`
 
-Move camera to x y z (meters) with yaw and pitch (degrees), plus optional FOV.
+Move camera to x y z (meters) with yaw and pitch (degrees), plus optional FOV, or let it go with "camera off".
 
 Available: --cmds scripts only. Example: `camera 20 20 1.5 90 0 60`
 

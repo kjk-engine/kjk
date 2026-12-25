@@ -31,3 +31,9 @@ dlss_*.so
 # A look-dev build's spare slots (docs/MAIN-SHADER.md, "Spare slots").
 /crates/game/src/lookdev.toml
 /crates/game_render/src/lookdev.toml
+
+# The models and textures of the living areas' furniture, which
+# tools/living/props/build.py makes (docs/LIVING-AREAS.md).
+/data/mods/nar-shaddaa-life/override/
+/data/mods/nar-shaddaa-life/shared/
+/data/mods/nar-shaddaa-life/surface/

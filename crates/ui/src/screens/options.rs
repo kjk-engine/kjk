@@ -2099,6 +2099,10 @@ pub const SHARPENING: &str = "display.sharpening";
 /// or `false`, true while unset.
 pub const JOIN_TALKS: &str = "game.join_talks";
 
+/// The key of "Living areas" (`game::profile`): `true` or `false`, true while
+/// unset.
+pub const LIVING_AREAS: &str = "game.living_areas";
+
 /// The key of the lobby's Cheats row: who may use the console's commands
 /// that change the game in co-op (`sim::cheats::Rule`), and its default.
 pub const CHEATS: &str = "game.cheats";
@@ -2142,15 +2146,16 @@ pub const LOW_READY_TIMES: &[(&str, &str)] = &[
 /// the three duel options, the hilts KOTOR's single- and double-bladed
 /// lightsabers are drawn with, whether characters use Movie Duels' stances,
 /// the damage the party and the enemies take, whether the player joins
-/// nearby conversations in co-op, how often lightsaber kills dismember,
+/// nearby conversations in co-op, whether mods' background characters live
+/// their own lives, how often lightsaber kills dismember,
 /// whether heavy dismemberments freeze the action for a moment, whether
 /// perfect blocks and dismemberments shake the camera, whether flashes and
 /// glare are left out, whether Aim raises a
 /// gun to the eye in first person, and how long a gun waits before it goes to
 /// the low ready by itself. Each one is off or at its first value while its
 /// setting is unset, the damage rows at 100%. Joining nearby conversations,
-/// the stances, the dismemberment hit-stop, the camera shake and aiming down
-/// the sights are on. All sixteen are kjk's own. KOTOR 2 has no such options. The rows with choices of Movie
+/// living areas, the stances, the dismemberment hit-stop, the camera shake and aiming down
+/// the sights are on. All seventeen are kjk's own. KOTOR 2 has no such options. The rows with choices of Movie
 /// Duels' own are greyed or offer fewer values without it installed
 /// (`JA_OWN`). The combat rules' row is greyed while a session runs
 /// (`FIXED_IN_SESSION`). Targeted blocks are switched off, so the page has
@@ -2161,7 +2166,7 @@ const DISMEMBERMENT_VALUES: &[(&str, &str)] = &[
     ("off", strings::DISMEMBERMENT_OFF),
 ];
 
-const SABERS: [Line; 16] = [
+const SABERS: [Line; 17] = [
     stepped(
         strings::SABER_RULES,
         strings::SABER_RULES_HELP,
@@ -2213,6 +2218,11 @@ const SABERS: [Line; 16] = [
         Values::Percents(&DAMAGE_PERCENTS, DAMAGE_NORMAL),
     ),
     ticked_on_by(JOIN_TALKS, strings::JOIN_TALKS, strings::JOIN_TALKS_HELP),
+    ticked_on_by(
+        LIVING_AREAS,
+        strings::LIVING_AREAS,
+        strings::LIVING_AREAS_HELP,
+    ),
     stepped(
         strings::DISMEMBERMENT,
         strings::DISMEMBERMENT_HELP,

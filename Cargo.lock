@@ -4014,6 +4014,8 @@ dependencies = [
  "image",
  "level_data",
  "libc",
+ "life_clips",
+ "living",
  "loose",
  "loose_wear",
  "lz4_flex",
@@ -5360,6 +5362,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "life_clips"
+version = "0.0.0"
+dependencies = [
+ "asset_odyssey",
+ "clap",
+ "fmt_odyssey",
+ "glam 0.33.11",
+ "loose_wear",
+ "serde",
+ "serde_json",
+ "vfs",
+]
+
+[[package]]
 name = "linebender_resource_handle"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5388,6 +5404,21 @@ name = "litrs"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "11d3d7f243d5c5a8b9bb5d6dd2b1602c0cb0b9db1621bafc7ed66e35ff9fe092"
+
+[[package]]
+name = "living"
+version = "0.0.0"
+dependencies = [
+ "bevy_ecs",
+ "blake3",
+ "collision",
+ "miniz_oxide 0.9.1",
+ "serde",
+ "serde_json",
+ "sim_core",
+ "sim_world",
+ "toml",
+]
 
 [[package]]
 name = "lock_api"

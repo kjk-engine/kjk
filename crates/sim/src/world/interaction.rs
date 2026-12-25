@@ -127,6 +127,8 @@ pub(super) fn interact(
     // too, its link a player's use's, `walk::passable`), as its opener, away
     // from it; a party member not while the world is held.
     for &(by, entity) in &bumped.0 {
+        let resident = (objects.iter())
+            .any(|(id, object)| id.0 == by && residents::is_one(Some(&**object)));
         let is_leader_avatar = players
             .iter()
             .any(|(id, avatar, ..)| id.0 == by && avatar.0 == super::LEADER_SEAT);
@@ -145,6 +147,13 @@ pub(super) fn interact(
                 .map(|facts| (facts.opening(body_at(by)), facts.open_ms))
                 .unzip();
             if object.kind != ObjectKind::Door || object.state.state != 0 {
+                continue;
+            }
+            // No script hears of a living area's resident.
+            if resident {
+                if let (Some(state), Some(open_ms)) = (opening, open_ms) {
+                    object.state.open_by_other(state, open_ms);
+                }
                 continue;
             }
             // Blocked by it, as KOTOR's walker is: its `OnBlocked` hears.

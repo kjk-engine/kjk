@@ -118,6 +118,28 @@ impl Placements {
         Ok(file)
     }
 
+    /// One copy of the shared model `model`, at its own middle.
+    pub(crate) fn alone(model: &str) -> Placements {
+        let place = Placement {
+            model: model.to_string(),
+            at: [0.0; 3],
+            turn: 0.0,
+            light: None,
+            light_rect: None,
+            alpha: HashMap::new(),
+            size: own_size(),
+            hide: Vec::new(),
+            still: false,
+            moves: HashMap::new(),
+        };
+        Placements {
+            hide: Vec::new(),
+            solid: false,
+            unbaked: false,
+            place: vec![place],
+        }
+    }
+
     /// The meshes of the file: those it hides, then each placement's, with
     /// where they stand. Fails when a shared file is missing or broken.
     pub(crate) fn meshes(&self, area_data: &AreaData) -> Result<Vec<Group>, String> {

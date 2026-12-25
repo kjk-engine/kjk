@@ -80,6 +80,8 @@ glam = "0.33.2"
 ragdoll = { path = "crates/ragdoll" }
 loose = { path = "crates/loose" }
 loose_wear = { path = "crates/loose_wear" }
+life_clips = { path = "crates/life_clips" }
+living = { path = "crates/living" }
 rapier3d = "0.36"
 wide = "1.7"
 # The view's mixer: a device through cpal, or captured offline; JA's sounds

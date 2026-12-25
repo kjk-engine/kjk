@@ -355,6 +355,18 @@ fn unlight(ir: &ModelIr, added: &mut [MeshIr]) {
     }
 }
 
+/// The meshes of the mods' shared model `name` for a model of one node, such
+/// as a thing in somebody's hand.
+pub fn shared_meshes(area_data: &AreaData, name: &str) -> Result<Vec<MeshIr>, String> {
+    let ir = crate::project_props::one_node(name);
+    let mut fit = Fit::new(&ir);
+    fit.take(
+        crate::shared_model::Placements::alone(name).meshes(area_data)?,
+        name,
+    )?;
+    Ok(fit.added)
+}
+
 /// The meshes of room or model `ir` from its files, with all of the room's
 /// parts when `with_parts`, else only with those marked `kjk_solid` or `kjk_unbaked` and
 /// without a room file that only a bake can light.

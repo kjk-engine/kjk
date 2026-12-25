@@ -1500,6 +1500,7 @@ fn reload_message_late() -> Result<String, String> {
         seats: 1,
         players: 1,
         collision: session::collision(),
+        talks: Vec::new(),
     };
     let input = TickInput::default();
     // The host steps `ticks` ticks, then pumps until its client plays: how

@@ -40,6 +40,19 @@ pub struct Model {
 }
 
 impl Model {
+    /// `ir` as it is at rest, with no clips and no emitters.
+    pub fn still(ir: asset_odyssey::model::ModelIr) -> Model {
+        Model {
+            placed: Placed::at(ir, [0.0; 3]),
+            rotating: false,
+            clips: BTreeMap::new(),
+            bound: Arc::default(),
+            fx: Arc::new(ModelFx::default()),
+            chunks: Arc::default(),
+            floor: 0.0,
+        }
+    }
+
     /// Another copy of it, to spawn again (a bolt's pool).
     pub fn copy(&self) -> Model {
         Model {

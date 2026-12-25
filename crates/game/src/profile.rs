@@ -112,6 +112,24 @@ impl LoadedProfile {
         Self::from_profile(profile, base_dir)
     }
 
+    /// [`Self::from_file`] without the mods that put people into areas, unless
+    /// `living`: the option "Living areas" (`ui::screens::options`). What else
+    /// such a mod brings goes with it.
+    pub fn from_file_living(path: &Path, living: bool) -> Result<Self, String> {
+        let mut profile = Profile::from_file(path)?;
+        let base_dir = path.parent().filter(|dir| !dir.as_os_str().is_empty());
+        let base = base_dir.unwrap_or(Path::new("."));
+        for layer in profile.layers.iter_mut().filter(|_| !living) {
+            let is_mod = matches!(layer.kind, LayerKind::ModFolder | LayerKind::KjkMod);
+            let Some(root) = layer.path.as_ref().filter(|_| layer.enabled && is_mod) else {
+                continue;
+            };
+            let source = record::ModSource::open(&resolve_path(base, root))?;
+            layer.enabled = source.names("living", ".toml", false)?.is_empty();
+        }
+        Self::from_profile(profile, base_dir)
+    }
+
     /// Resolves mod load order and rule overlays for an already-parsed [`Profile`],
     /// using `base_dir` (defaulting to `.`) for relative layer and override paths.
     /// Verifies every `LayerKind::KjkMod` archive against the bundled `data/trust_ring.toml`

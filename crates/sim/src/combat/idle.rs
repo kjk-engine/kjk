@@ -38,7 +38,9 @@ const ACTION_BUTTONS: u16 = buttons::USE
     | buttons::SHIELD
     | buttons::STIM;
 
-pub use sim_world::combat::idle::{Acting, ActingOrigin, FIRE_AND_FORGET, LOOPED_ROWS, Rest};
+pub use sim_world::combat::idle::{
+    Acting, ActingOrigin, FIRE_AND_FORGET, LOOPED_ROWS, Rest, of_life, over_a_walk,
+};
 
 pub(crate) trait ActingWire {
     fn encode(&self, out: &mut Writer);

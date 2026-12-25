@@ -179,6 +179,11 @@ impl LightningStrike {
 #[derive(Resource, Default, Debug)]
 pub struct CameraRequest(pub Option<CameraPose>);
 
+/// Whether `camera off` was run: the game takes its own camera back, then
+/// clears this.
+#[derive(Resource, Default, Debug)]
+pub struct CameraLetGo(pub bool);
+
 /// States other plugins publish for `wait <state>` (`world`, `loading`).
 #[derive(Resource, Default, Debug)]
 pub struct States(pub BTreeMap<String, bool>);
@@ -262,6 +267,7 @@ impl Plugin for ConsolePlugin {
         .init_resource::<Pictures>()
         .init_resource::<Appended>()
         .init_resource::<CameraRequest>()
+        .init_resource::<CameraLetGo>()
         .init_resource::<Timeline>()
         .init_resource::<PathPlaying>()
         .init_resource::<RainSet>()
@@ -506,7 +512,7 @@ fn run_queue(
     folder: Res<RunFolder>,
     (target, captures): (Option<Res<CaptureTarget>>, Res<Captures>),
     mut facts: ResMut<DumpFacts>,
-    mut camera: ResMut<CameraRequest>,
+    (mut camera, mut let_go): (ResMut<CameraRequest>, ResMut<CameraLetGo>),
     (mut animation, mut held, world_tick): (
         ResMut<AnimationTime>,
         ResMut<HeldTick>,
@@ -629,6 +635,7 @@ fn run_queue(
             }
             Command::Crash => panic!("crash requested"),
             Command::Camera(pose) => camera.0 = Some(*pose),
+            Command::CameraOff => let_go.0 = true,
             Command::Path(playing) => {
                 path.0 = playing.clone();
                 if playing.is_some() {
@@ -798,6 +805,7 @@ fn run_queue(
         | Command::NetGraph(_)
         | Command::Edit(_)
         | Command::Path(_)
+        | Command::CameraOff
         | Command::Rain(_)
         | Command::Lightning(_)
         | Command::Size(..) => true,

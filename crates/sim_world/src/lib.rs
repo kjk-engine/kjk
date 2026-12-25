@@ -25,6 +25,7 @@ pub mod motion;
 pub mod muzzle;
 pub mod notice;
 pub mod object;
+pub mod parley;
 pub mod party;
 pub mod saber;
 pub mod skeleton;

@@ -1,0 +1,687 @@
+//! What people take notice of while they do something else: who talks to
+//! them or walks by, who stands together and is not to be walked through,
+//! and whom they keep away from.
+
+use std::collections::BTreeMap;
+
+use collision::nav::NavProfile;
+use collision::{Contents, Extents, UNIT};
+use sim_core::rng::hashed;
+use sim_world::ObjectKind;
+use sim_world::math::Vec3;
+use sim_world::motion::{HALF_WIDTH, SOLE_Z, STAND_HEIGHT};
+
+use crate::area::Temper;
+use crate::plugin::Day;
+use crate::react::HEARS;
+use crate::state::{Doing, NOBODY, Stage};
+use crate::view::{Body, FLOOR, Who, flat, turn};
+
+/// How far (metres) from the middle of those who talk with each other one of
+/// them stands at most.
+const TOGETHER: f32 = 1.6;
+/// How much room (metres) a walker leaves beside them.
+const ROOM: f32 = 0.42;
+/// How far apart (metres, along the axes) the middles of two bodies are that
+/// just pass each other: the boxes they walk with never turn.
+pub const BOXES: f32 = 0.79;
+/// Nearer (metres) than this to a point beside somebody it is there: a walk
+/// turns to the next corner about so far from the last one.
+pub const NEARLY_THERE: f32 = 0.31;
+
+/// Whether `a` and `b` are the same point of a way.
+fn is_near(a: Vec3, [x, y]: [f32; 2]) -> bool {
+    const NEAR: f32 = 0.3;
+    flat(a[0] - x, a[1] - y) < NEAR
+}
+
+/// How long (metres) the way from `from` past `corners` is.
+fn length(from: Vec3, corners: &[Vec3]) -> f32 {
+    let legs = std::iter::once(&from).chain(corners).zip(corners);
+    legs.map(|(a, b)| flat(a[0] - b[0], a[1] - b[1])).sum()
+}
+
+/// Where a walk from `from` to `point` ends.
+pub fn short_of(from: Vec3, point: Vec3) -> Vec3 {
+    let long = flat(point[0] - from[0], point[1] - from[1]);
+    toward(from, point, long - NEARLY_THERE)
+}
+
+/// The point `far` (metres) from `from` on the way to `point`, or `point`.
+pub fn toward(from: Vec3, point: Vec3, far: f32) -> Vec3 {
+    let long = flat(point[0] - from[0], point[1] - from[1]).max(0.01);
+    let by = (far / long).clamp(0.0, 1.0);
+    [0, 1, 2].map(|axis| from[axis] + (point[axis] - from[axis]) * by)
+}
+
+/// How far (metres) a drawn weapon worries people.
+pub const SEES_ARMS: f32 = 9.0;
+/// How far one sees what somebody with a weapon does.
+const WATCHES: f32 = 14.0;
+
+/// Some who stand together and talk.
+struct Knot {
+    at: [f32; 2],
+    wide: f32,
+}
+
+impl Knot {
+    fn of(who: &[&Body]) -> Option<Knot> {
+        let count = who.len() as f32;
+        let middle = |axis: usize| who.iter().map(|body| body.at[axis]).sum::<f32>() / count;
+        let at = [middle(0), middle(1)];
+        let wide = (who.iter())
+            .map(|body| flat(body.at[0] - at[0], body.at[1] - at[1]))
+            .fold(0.0, f32::max);
+        (who.len() > 1 && wide < TOGETHER).then_some(Knot { at, wide })
+    }
+}
+
+impl Day<'_> {
+    /// Those who stand and talk with each other.
+    fn knots(&self) -> Vec<Knot> {
+        let mut groups: BTreeMap<&str, Vec<&Body>> = BTreeMap::new();
+        for actor in 0..self.actors.len() {
+            let person = &self.actors[actor].person;
+            let talks = person.doing == Doing::Stay
+                && (self.activity(actor))
+                    .is_some_and(|does| !does.seated && !does.speak.is_empty());
+            if let Some(group) = self.group(actor).filter(|_| talks) {
+                groups.entry(group).or_default().push(self.body(actor));
+            }
+        }
+        let scenes = self.showings.iter().filter(|showing| showing.beat > 0);
+        let casts = scenes.map(|showing| {
+            (self.bodies.iter())
+                .filter(|body| showing.cast.contains(&body.id))
+                .filter(|body| flat(body.speed[0], body.speed[1]) < 0.3)
+                .collect()
+        });
+        let talks = self.bodies.iter().filter(|body| body.talks).collect();
+        (groups.into_values().chain(casts).chain([talks]))
+            .filter_map(|who: Vec<&Body>| Knot::of(&who))
+            .collect()
+    }
+
+    /// The group `actor` belongs to where it is.
+    pub fn group(&self, actor: usize) -> Option<&str> {
+        match self.body(actor).who {
+            Who::Native(at) => self.area.natives[at].group.as_deref(),
+            Who::Companion | Who::Other => None,
+            Who::Resident(_) => {
+                let place = usize::from(self.actors[actor].person.place);
+                self.area.places.get(place)?.group.as_deref()
+            }
+        }
+    }
+
+    /// Whom `actor` keeps away from, and how far (metres).
+    pub fn shuns(&self, actor: usize) -> Option<(&Body, f32)> {
+        let lawful = (self.area.law.as_ref()).is_some_and(|law| law.sends == self.kind(actor));
+        let body = self.body(actor);
+        let berth = match self.temper(actor) {
+            _ if lawful || body.who == Who::Companion => return None,
+            Temper::Rough => return None,
+            Temper::Proud => 3.8,
+            Temper::Calm => 4.6,
+            Temper::Timid => 5.6,
+        };
+        // Nor does anybody stay beside the Exchange while it has stopped one.
+        let wary = self.now < self.trouble.wary || self.trouble.stage == Stage::Talk;
+        let person = &self.actors[actor].person;
+        let armed = |other: &Body| {
+            other.armed
+                && body.way(other.at).0 < SEES_ARMS
+                && (person.of == other.id && person.fear(self.now) > 0.0 || self.sees(body, other))
+        };
+        (self.bodies.iter())
+            .filter(|other| other.party && other.alive)
+            .filter_map(|other| match () {
+                () if armed(other) => Some((other, berth)),
+                () if wary && other.leads => Some((other, berth * 0.8)),
+                () => None,
+            })
+            .min_by(|a, b| body.way(a.0.at).0.total_cmp(&body.way(b.0.at).0))
+    }
+
+    /// The point `actor` makes for on its way to `to`: `to` itself, or one
+    /// beside those who stand there and talk, or whom it keeps away from.
+    pub fn round(&self, actor: usize, to: Vec3) -> Vec3 {
+        /// How much farther out (metres) than it needs to be the point is.
+        const CLEAR: f32 = 0.35;
+        /// Farther off (metres) than this nothing matters yet.
+        const AHEAD: f32 = 9.0;
+        let body = self.body(actor);
+        let shuns = self.shuns(actor).map(|(of, berth)| Knot {
+            at: [of.at[0], of.at[1]],
+            wide: berth - ROOM,
+        });
+        let knots = self.knots();
+        if knots.is_empty() && shuns.is_none() {
+            return to;
+        }
+        let from = body.at_floor();
+        let aim = self.corner(actor, to);
+        let [dx, dy] = [aim[0] - from[0], aim[1] - from[1]];
+        let long = flat(dx, dy).max(0.01);
+        let [dx, dy] = [dx / long, dy / long];
+        let in_way = |knot: &Knot| {
+            let [x, y] = [knot.at[0] - from[0], knot.at[1] - from[1]];
+            let along = x * dx + y * dy;
+            // To the left of the way above 0.
+            let left = dx * y - dy * x;
+            // Who joins them does not walk through their middle either.
+            let joins = flat(knot.at[0] - to[0], knot.at[1] - to[1]) < TOGETHER;
+            let room = if joins {
+                knot.wide * 0.55
+            } else {
+                knot.wide + ROOM
+            };
+            let ahead = along > 0.05 && along < long + room * 0.6 && along < AHEAD;
+            (ahead && left.abs() < room).then_some((along, left, room))
+        };
+        let nearest = (knots.iter().chain(&shuns))
+            .filter_map(|knot| Some((knot, in_way(knot)?)))
+            .min_by(|a, b| a.1.0.total_cmp(&b.1.0));
+        let Some((knot, (_, left, room))) = nearest else {
+            return to;
+        };
+        let sides = if left > 0.0 { [-1.0, 1.0] } else { [1.0, -1.0] };
+        (sides.into_iter())
+            .map(|side| {
+                let off = side * (room + CLEAR);
+                [knot.at[0] - dy * off, knot.at[1] + dx * off, from[2]]
+            })
+            .find(|&beside| {
+                !self.goes_back(actor, beside)
+                    && self.on_ways(beside)
+                    && self.straight(from, beside)
+            })
+            .unwrap_or(to)
+    }
+
+    /// Whether `actor`, who walks or walked round somebody lately, goes back
+    /// when it makes for `point`: to where it was, or where it came from.
+    fn goes_back(&self, actor: usize, point: Vec3) -> bool {
+        /// Lately (ms), and what is where it was (metres).
+        const LATELY: u64 = 4000;
+        const BACK: f32 = 0.6;
+        /// Farther round (degrees) than this is no way on.
+        const ROUND: f32 = 100.0;
+        let (body, person) = (self.body(actor), &self.actors[actor].person);
+        let lately = self.now < person.besides.min(self.now) + LATELY;
+        let [x, y] = person.beside;
+        lately && flat(x - point[0], y - point[1]) < BACK
+            || (lately || body.walks()) && body.off(body.way(point).1).abs() > ROUND
+    }
+
+    /// The point `actor` makes for in this moment on its way to `to`: `to`
+    /// itself, or one beside whoever it would walk into. Two who walk toward
+    /// each other both keep to the right, and one whose way another crosses
+    /// passes behind them. It neither goes back to the point it was at last
+    /// for that nor turns round. None when there is no room beside somebody
+    /// right in front.
+    pub fn past_people(&self, actor: usize, to: Vec3) -> Option<Vec3> {
+        /// How much farther off (metres) than it must be the point is.
+        const CLEAR: f32 = 0.06;
+        /// Nearer than this (metres) a point is no way round anybody: a walk
+        /// ends about so far from where it goes.
+        const SHORT: f32 = 0.35;
+        /// Whom it meets later than this (seconds) does not matter yet, and
+        /// whom it meets sooner than this is right in front.
+        const SOON: f32 = 2.5;
+        const NOW: f32 = 0.7;
+        let body = self.body(actor);
+        let from = body.at_floor();
+        if !self.on_ways(from) {
+            return Some(to);
+        }
+        let aim = self.corner(actor, to);
+        let nearest = (self.bodies.iter())
+            .filter_map(|other| Some((self.walks_into(actor, other, aim, SOON)?, other)))
+            .min_by(|a, b| a.0.total_cmp(&b.0));
+        let unless_near = (nearest.is_none_or(|(soon, _)| soon > NOW)).then_some(to);
+        let Some((soon, other)) = nearest.filter(|(_, other)| other.walks()) else {
+            // Those who stand it sees from farther off.
+            let round = self.detour(actor, to).filter(|&point| {
+                let point = if point == to { aim } else { point };
+                self.way_free(actor, point, NOW)
+            });
+            return round.or(unless_near);
+        };
+        let [x, y] = [aim[0] - from[0], aim[1] - from[1]];
+        let long = flat(x, y).max(0.01);
+        let [x, y] = [x / long, y / long];
+        let [vx, vy] = other.speed;
+        let (along, left) = (x * vx + y * vy, x * vy - y * vx);
+        let side = match () {
+            () if left.abs() > along.abs() => -left,
+            () if along < 0.0 => -1.0,
+            () => y * (other.at[0] - from[0]) - x * (other.at[1] - from[1]),
+        };
+        let side = if side > 0.0 { 1.0 } else { -1.0 };
+        let there = (body.fast() * soon).max(SHORT);
+        let off = side * (BOXES + CLEAR) * (x.abs() + y.abs());
+        let points = [1.0, 1.5, 2.2, -1.0, -1.5, -2.2]
+            .into_iter()
+            .flat_map(|by| [1.0, 0.5].map(|along| (along * there, by * off)))
+            .map(|(on, off)| {
+                [
+                    from[0] + x * on - y * off,
+                    from[1] + y * on + x * off,
+                    from[2],
+                ]
+            });
+        let mut beside = points.filter(|&point| {
+            body.way(point).0 > SHORT
+                && !self.goes_back(actor, point)
+                && self.on_ways(point)
+                && self.straight(from, point)
+                && self.way_free(actor, point, SOON)
+        });
+        beside.next().or(unless_near)
+    }
+
+    /// Whether `actor` meets nobody within `soon` seconds on the straight way
+    /// to `point`, which ends where a walk there does.
+    pub fn way_free(&self, actor: usize, point: Vec3, soon: f32) -> bool {
+        let point = short_of(self.body(actor).at, point);
+        !(self.bodies.iter()).any(|other| self.walks_into(actor, other, point, soon).is_some())
+    }
+
+    /// In how many seconds, `soon` at most, `actor` walks into `other` on the
+    /// straight way to `point`. Somebody at the very end of its way is no
+    /// hindrance.
+    fn walks_into(&self, actor: usize, other: &Body, point: Vec3, soon: f32) -> Option<f32> {
+        /// So much nearer (metres) than the end of its way is to somebody
+        /// may it come to them, and than it is to them already, as long as
+        /// the boxes do not touch.
+        const NEARER: f32 = 0.05;
+        const TOUCH: f32 = 0.765;
+        let body = self.body(actor);
+        if other.id == body.id || !other.alive {
+            return None;
+        }
+        let end = self.actors[actor].person.to;
+        let ends = (other.at[0] - end[0])
+            .abs()
+            .max((other.at[1] - end[1]).abs());
+        let room = BOXES.min(body.apart(other) - NEARER).max(TOUCH);
+        body.meets(other, point, room.min(ends - NEARER), soon)
+    }
+
+    /// The point `near` metres from `to` where `actor` can stand: on its own
+    /// side when there is room, or as little round them as it takes.
+    pub fn next_to(&self, actor: usize, to: &Body, near: f32) -> Option<Vec3> {
+        const ROUND: [f32; 8] = [0.0, 40.0, -40.0, 80.0, -80.0, 120.0, -120.0, 180.0];
+        let body = self.body(actor);
+        (ROUND.iter())
+            .map(|&round| to.beside(body, near, round))
+            .find(|&point| self.on_ways(point) && !self.occupied(actor, point, near.min(ROOM)))
+    }
+
+    /// Whether somebody other than `actor` stands less than `room` metres
+    /// from `point`, or stays there.
+    pub fn occupied(&self, actor: usize, point: Vec3, room: f32) -> bool {
+        /// Who is faster than this (metres a second) goes away again.
+        const STAYS: f32 = 0.3;
+        let own = self.body(actor).id;
+        (self.bodies.iter())
+            .filter(|other| other.id != own && flat(other.speed[0], other.speed[1]) < STAYS)
+            .any(|other| other.way(point).0 < room)
+    }
+
+    /// The first corner of the way of `actor` to `to`.
+    pub fn corner(&self, actor: usize, to: Vec3) -> Vec3 {
+        /// Nearer than this (metres) a corner is no direction yet.
+        const NEAR: f32 = 0.6;
+        let body = self.body(actor);
+        (self.way_of(actor, to).into_iter())
+            .find(|corner| body.way(*corner).0 > NEAR)
+            .unwrap_or(to)
+    }
+
+    /// The corners of the way of `actor` to `to`: of the one it walks, or of
+    /// the shortest when that is shorter.
+    pub fn way_of(&self, actor: usize, to: Vec3) -> Vec<Vec3> {
+        /// So much shorter (metres) it is at least.
+        const SHORTER: f32 = 0.5;
+        let body = self.body(actor);
+        let beside = self.actors[actor].person.beside;
+        let onto = self.way_onto(to).map_or(to, |(_, onto)| onto);
+        let walks = (body.goal).is_some_and(|goal| is_near(goal, [onto[0], onto[1]]));
+        let from = body.at_floor();
+        // Who comes out from between things starts where the steps end.
+        let from = match self.on_steps(actor) {
+            Some((place, _)) => place.begins(),
+            None => self.way_onto(from).map_or(from, |(_, onto)| onto),
+        };
+        let shortest = self.way(from, onto);
+        (body.ahead[0].filter(|&corner| walks && !is_near(corner, beside)))
+            .filter(|&corner| self.straight(from, corner))
+            .map(|corner| {
+                let then = self.way(corner, onto);
+                self.pulled(from, &[&[corner], &then[..]].concat())
+            })
+            .filter(|own: &Vec<Vec3>| {
+                shortest.is_empty() || length(from, own) < length(from, &shortest) + SHORTER
+            })
+            .unwrap_or(shortest)
+    }
+
+    /// The first corner of the way of `actor` to `to` when it walks another
+    /// one, which is longer.
+    pub fn strays(&self, actor: usize, to: Vec3) -> Option<Vec3> {
+        let body = self.body(actor);
+        let (own, first) = (body.ahead[0]?, *self.way_of(actor, to).first()?);
+        (!is_near(own, [first[0], first[1]]) && body.way(first).0 > NEARLY_THERE).then_some(first)
+    }
+
+    /// Whether the straight way from `from` to `to` is free of walls and of
+    /// all that stands there but doors that open.
+    pub fn straight(&self, from: Vec3, to: Vec3) -> bool {
+        (self.level.nav.as_ref()).is_none_or(|nav| {
+            let door = |index| self.lets_by(index);
+            nav.keeps_to_through_profile(from, to, &door, &|_| false, NavProfile::Walkmesh)
+        })
+    }
+
+    /// Whether a body gets from `from` to `to` in one straight line past all
+    /// that is solid and past those who lie there, also where nobody finds a
+    /// way.
+    pub fn free_to_step(&self, actor: usize, from: Vec3, to: Vec3) -> bool {
+        /// How deep (metres) it may touch something, and what is lower than
+        /// this it steps over.
+        const TOUCHES: f32 = 0.03;
+        const LOW: f32 = 0.25;
+        let side = HALF_WIDTH * UNIT - TOUCHES;
+        let high = (STAND_HEIGHT - SOLE_Z) * UNIT;
+        self.free_between(from, to, [side, LOW, high])
+            && !(self.stretched(actor).iter()).any(|other| over(other, from, to))
+    }
+
+    /// Whether nothing solid is on the straight line from `from` to `to`, so
+    /// far (metres) to its sides, from so high up to so high up.
+    pub fn free_between(&self, from: Vec3, to: Vec3, [side, low, high]: [f32; 3]) -> bool {
+        let room = Extents {
+            mins: [-side, -side, low],
+            maxs: [side, side, high],
+        };
+        let trace = (self.level.collision).trace(from, to, &room, Contents::PLAYER_SOLID);
+        !trace.start_solid && trace.fraction >= 1.0
+    }
+
+    /// Whether the area's thing `index` is a door that they go through.
+    fn lets_by(&self, index: u32) -> bool {
+        let placed = self.level.placed.get(index as usize);
+        placed.is_some_and(|object| object.kind == ObjectKind::Door) && !self.shut.contains(&index)
+    }
+
+    /// Whether there is a way from where `actor` is to where it goes.
+    pub fn has_way(&self, actor: usize) -> bool {
+        let to = self.actors[actor].person.to;
+        let onto = self.way_onto(to).map_or(to, |(_, onto)| onto);
+        !self.way(self.body(actor).at_floor(), onto).is_empty()
+    }
+
+    /// The corners of the shortest way that is found from `from` to `to`. The
+    /// one found from the other end is sometimes much shorter, and sometimes
+    /// it begins through a thing right beside `from`.
+    fn way(&self, from: Vec3, to: Vec3) -> Vec<Vec3> {
+        let way = self.pulled(from, &self.way_found(from, to));
+        let mut back = self.way_found(to, from);
+        if back.pop().is_none() {
+            return way;
+        }
+        back.reverse();
+        back.push(to);
+        let back = self.pulled(from, &back);
+        let shorter = length(from, &back) < length(from, &way);
+        match way.is_empty() || shorter && self.straight(from, back[0]) {
+            true => back,
+            false => way,
+        }
+    }
+
+    /// `way` without the corners that nobody needs to go to, for what comes
+    /// after them is in sight before.
+    fn pulled(&self, from: Vec3, way: &[Vec3]) -> Vec<Vec3> {
+        let (mut at, mut left, mut pulled) = (from, way, Vec::new());
+        while let Some(&next) = left.first() {
+            let sees = (1..left.len()).rfind(|&far| self.straight(at, left[far]));
+            at = sees.map_or(next, |far| left[far]);
+            left = &left[sees.unwrap_or(0) + 1..];
+            pulled.push(at);
+        }
+        pulled
+    }
+
+    /// The corners of the way that a walker finds from `from` to `to`, both
+    /// on the floor. None when there is no way.
+    fn way_found(&self, from: Vec3, to: Vec3) -> Vec<Vec3> {
+        let door = |index| self.lets_by(index);
+        let profile = NavProfile::Walkmesh;
+        let nav = (self.level.nav.as_ref()).filter(|nav| {
+            [from, to]
+                .iter()
+                .all(|&point| nav.height(point, FLOOR, FLOOR).is_some())
+        });
+        nav.and_then(|nav| {
+            nav.route_round_profile(from, to, false, &door, &|_| false, profile, self.costs)
+        })
+        .unwrap_or(Vec::new())
+    }
+
+    /// The points of the way of `actor` to `to`, each with how far (metres)
+    /// it is from there to the end, and how long the whole way is.
+    pub fn way_left(&self, actor: usize, to: Vec3) -> (Vec<(Vec3, f32)>, f32) {
+        let mut points: Vec<(Vec3, f32)> = Vec::new();
+        let (mut last, mut left) = (to, 0.0);
+        for at in std::iter::once(to).chain(self.way_of(actor, to).into_iter().rev()) {
+            left += flat(last[0] - at[0], last[1] - at[1]);
+            points.push((at, left));
+            last = at;
+        }
+        points.reverse();
+        (points, left + self.body(actor).way(last).0)
+    }
+
+    /// Who has just struck, been struck or fired where `body` hears it: every
+    /// head turns to that, a little sooner or later.
+    fn noise(&self, body: &Body) -> Option<&Body> {
+        /// How soon (ms) after it one looks up, and for how long.
+        const SOON: f32 = 120.0;
+        const LATE: f32 = 700.0;
+        const LOOKS: f32 = 3_200.0;
+        self.bodies.iter().find(|other| {
+            let since = self.now.saturating_sub(other.loud) as f32;
+            let starts = SOON + LATE * hashed(other.loud, body.id, 187);
+            other.loud != 0
+                && other.id != body.id
+                && (starts..starts + LOOKS).contains(&since)
+                && body.way(other.at).0 < HEARS
+        })
+    }
+
+    /// Whom `actor` looks at now, by id.
+    pub fn heeds(&self, actor: usize) -> u32 {
+        /// How far (metres) one looks up for a quarrel, for somebody on the
+        /// ground, and for who walks by.
+        const QUARREL: f32 = 6.5;
+        const HURT: f32 = 8.0;
+        const PASSES: f32 = 1.9;
+        /// How long (ms) one looks before one thinks of something else.
+        const LOOKS_MS: u64 = 2_600;
+        /// How long (ms) after a bump those within so many metres look at who
+        /// did it.
+        const BUMPED_MS: u64 = 4_500;
+        const BESIDE: f32 = 3.0;
+        let body = self.body(actor);
+        let person = &self.actors[actor].person;
+        let away = person.doing == Doing::Flee || body.talks || body.fights;
+        if away || !body.alive || body.floored || self.lies(actor) {
+            return NOBODY;
+        }
+        let ahead = |other: &Body, wide: f32| {
+            let (_, yaw) = body.way(other.at);
+            body.off(yaw).abs() < wide
+        };
+        let armed = (self.bodies.iter())
+            .filter(|other| other.party && other.alive && (other.armed || other.id == person.of))
+            .filter(|other| other.armed || person.fear(self.now) > 0.0)
+            .map(|other| (other, body.way(other.at).0))
+            .filter(|(other, away)| {
+                *away < WATCHES && ahead(other, 115.0) && self.sees(body, other)
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1));
+        if let Some((other, _)) = armed {
+            return other.id;
+        }
+        if let Some(other) = self.noise(body).filter(|other| ahead(other, 115.0)) {
+            return other.id;
+        }
+        if person.doing == Doing::Scene {
+            return person.of;
+        }
+        // What one looks up for, one does not look at all the time.
+        let looks = hashed(self.now / LOOKS_MS, body.id, 141);
+        let hurt = (0..self.actors.len())
+            .filter(|&other| other != actor && self.lies(other))
+            .map(|other| self.body(other))
+            .find(|other| body.way(other.at).0 < HURT && ahead(other, 100.0));
+        if let Some(other) = hurt.filter(|_| looks < 0.75) {
+            return other.id;
+        }
+        // Whoever runs into one of them has the eyes of those beside them.
+        let rude = (self.actors.iter())
+            .filter(|them| {
+                let bumped = them.person.bumps > 0 && self.now < them.person.bumped + BUMPED_MS;
+                bumped && body.way(self.bodies[them.body].at).0 < BESIDE
+            })
+            .find_map(|them| self.body_with(them.person.of));
+        if let Some(other) = rude.filter(|other| other.party && ahead(other, 115.0)) {
+            return other.id;
+        }
+        if person.doing == Doing::Stay
+            && let Some((speaker, _)) = self.speaker(actor)
+            && looks < 0.86
+        {
+            return speaker;
+        }
+        if person.doing == Doing::Stay
+            && looks < 0.6
+            && let Some(watched) = self.watched(actor)
+        {
+            return watched;
+        }
+        let quarrels = (self.area.scenes.iter().zip(&self.showings))
+            .filter(|(scene, showing)| scene.loud && showing.beat > 1)
+            .flat_map(|(_, showing)| showing.cast)
+            .filter_map(|id| self.body_with(id))
+            .find(|other| body.way(other.at).0 < QUARREL && ahead(other, 100.0));
+        if let Some(other) = quarrels.filter(|_| looks < 0.7) {
+            return other.id;
+        }
+        let passes = (self.bodies.iter())
+            .filter(|other| other.id != body.id && ahead(other, 85.0))
+            .filter(|other| flat(other.speed[0], other.speed[1]) > 0.5)
+            .map(|other| (other, body.way(other.at).0))
+            .filter(|(_, away)| *away < PASSES)
+            .min_by(|a, b| a.1.total_cmp(&b.1));
+        match passes {
+            Some((other, _)) if looks < 0.6 => other.id,
+            _ if person.doing == Doing::Stay && !self.works(actor) => self
+                .glances(actor, self.now / (2 * LOOKS_MS))
+                .unwrap_or(NOBODY),
+            _ => NOBODY,
+        }
+    }
+
+    /// Whom `actor`, who has nothing to look at, looks at in the span `nth`
+    /// of time: now and then somebody else in the area.
+    fn glances(&self, actor: usize, nth: u64) -> Option<u32> {
+        /// How far (metres) off, how far round (degrees), and how often.
+        const FAR: f32 = 12.0;
+        const ROUND: f32 = 65.0;
+        const OFTEN: f32 = 0.4;
+        let body = self.body(actor);
+        if hashed(nth, body.id, 143) > OFTEN {
+            return None;
+        }
+        let ahead: Vec<&Body> = (self.others(actor))
+            .map(|other| self.body(other))
+            .filter(|other| {
+                let (away, yaw) = body.way(other.at);
+                away < FAR && body.off(yaw).abs() < ROUND
+            })
+            .collect();
+        let which = hashed(nth, body.id, 144) * ahead.len() as f32;
+        (ahead.get(which as usize))
+            .filter(|other| self.sees_point(body, other.at))
+            .map(|other| other.id)
+    }
+
+    /// Whom `actor` listens to in its group, or speaks to when it has the
+    /// word itself, and how long (ms) that goes on.
+    pub fn speaker(&self, actor: usize) -> Option<(u32, u64)> {
+        let group = self.group(actor)?;
+        let (speaker, left) = self.word(actor, group)?;
+        let id = self.body(actor).id;
+        if speaker != actor {
+            return Some((self.body(speaker).id, left));
+        }
+        let others: Vec<u32> = (self.members(group))
+            .filter(|&other| other != actor)
+            .map(|other| self.body(other).id)
+            .collect();
+        let to = hashed(self.now / 4_300, id, 142) * others.len() as f32;
+        Some((*others.get(to as usize)?, left))
+    }
+
+    /// Whom `actor` looks at while it waits where people meet and nobody else
+    /// is there: the next one who does something at a place.
+    fn watched(&self, actor: usize) -> Option<u32> {
+        /// How near (metres) that is.
+        const NEAR: f32 = 4.5;
+        self.group(actor)?;
+        let body = self.body(actor);
+        (self.others(actor))
+            .filter(|&other| self.doing(other) == Doing::Stay)
+            .map(|other| (self.body(other), body.way(self.body(other).at).0))
+            .filter(|(other, away)| *away < NEAR && self.sees_point(body, other.at))
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(other, _)| other.id)
+    }
+
+    /// Whether it faces whom it talks with, near enough.
+    pub fn faces_talk(&mut self, actor: usize) -> bool {
+        /// How far round (degrees) from them one still talks with them.
+        const ASIDE: f32 = 32.0;
+        let speaker = self.speaker(actor).map(|(id, _)| id);
+        let Some(other) = speaker.or_else(|| self.watched(actor)) else {
+            return true;
+        };
+        let Some(other) = self.body_with(other) else {
+            return true;
+        };
+        let (_, yaw) = self.body(actor).way(other.at);
+        let off = self.body(actor).off(yaw);
+        let turning = self.steps_round(actor);
+        if off.abs() < if turning { 8.0 } else { ASIDE } {
+            return true;
+        }
+        self.turn(actor, self.body(actor).yaw + turn(0.0, off));
+        false
+    }
+}
+
+/// Whether who goes straight from `from` to `to` steps on `lies`, a part of
+/// one who lies there, that it does not stand at already.
+fn over(lies: &Body, from: Vec3, to: Vec3) -> bool {
+    /// How far (metres) from the middle of them the feet pass.
+    const PASSES: f32 = 0.35;
+    let [x, y] = [lies.at[0] - from[0], lies.at[1] - from[1]];
+    let [dx, dy] = [to[0] - from[0], to[1] - from[1]];
+    let along = ((x * dx + y * dy) / (dx * dx + dy * dy).max(0.001)).clamp(0.0, 1.0);
+    flat(x - along * dx, y - along * dy) < PASSES.min(flat(x, y) - 0.01)
+}

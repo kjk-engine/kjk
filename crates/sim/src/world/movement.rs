@@ -1176,8 +1176,12 @@ pub(super) fn move_actors(
             // The doors as this body may open them: none, for the party
             // while the world is held (S4), unless a companion is following
             // a scripted `ActionMoveToObject` or `ActionOpenDoor`.
+            let resident = super::residents::is_one(placed_object);
             let doors = |index: u32| match object_state(index) {
                 state if party && held && !opens_held => walk::opening_none(state),
+                state if resident && !super::residents::opens(&level.0, index) => {
+                    walk::opening_none(state)
+                }
                 state => state,
             };
             let walled = walk::Walled {
@@ -1197,7 +1201,9 @@ pub(super) fn move_actors(
             let ctx = walk::KotorStepCtx {
                 now_ms: clock.time_ms,
                 allow_reroute: true,
-                allow_stage2,
+                // A resident walks through nobody.
+                allow_stage2: allow_stage2 && !resident,
+                resident,
             };
             #[cfg(feature = "probes")]
             if active_move.is_some() {
@@ -1906,6 +1912,7 @@ pub(super) fn move_actors(
                 acting.playing(clock.time_ms)
                     && acting.animation != death::DIE
                     && acting.animation != crate::script::presentation::OVERLAY
+                    && !crate::combat::idle::over_a_walk(acting.animation)
                     && crate::script::effects::blows::of(acting.animation).is_none()
             })
         {
@@ -2136,11 +2143,15 @@ pub(super) fn move_actors(
                 // A door it touches it opens only where its walk leads
                 // through it (`walk::heads_through`).
                 let origin = player.0.origin;
+                let resident = super::residents::is_one(placed_object);
                 let opens = |entity: &u32| {
                     let door = (*entity & BODY == 0)
                         .then(|| level.0.placed().get(*entity as usize))
                         .flatten()
                         .filter(|object| object.kind == crate::module::ObjectKind::Door);
+                    if resident && !super::residents::opens(&level.0, *entity) {
+                        return false;
+                    }
                     door.is_none_or(|panel| {
                         fighting.0.mind.walker.as_ref().is_some_and(|walker| {
                             walk::heads_through(&level.0, walker, origin, (*entity, panel))

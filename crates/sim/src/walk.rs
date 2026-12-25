@@ -3528,14 +3528,23 @@ pub struct KotorStepCtx {
     pub now_ms: u64,
     pub allow_reroute: bool,
     pub allow_stage2: bool,
+    /// One of the area's residents. Its own mind finds the way round who
+    /// stands there, so it takes no other route for that here, and a wall
+    /// moves it no way but its own (`Nav::clamp_step_beside`). Everybody whom
+    /// the games have walks as recordings and saves have them walk.
+    pub resident: bool,
 }
 
 fn build_blocker_disks(
     route: &Walker,
     bodies: &[Met],
     unentered_at: bool,
+    resident: bool,
     book: &rules::RuleBook,
 ) -> Vec<collision::nav::BlockerDisk> {
+    if resident {
+        return Vec::new();
+    }
     let avoid_r = book.walking.avoid.radius_m;
     let pass = pass_units(book);
     bodies
@@ -3762,6 +3771,35 @@ pub fn kotor_step_at_with_rules(
     // Doorway floor faces remain step-walkable so `near_doors` below meets the
     // closed door panel (`#501`), while `.wok` edges, `.pwk` placeables, and
     // `MadeWalls` clamp cleanly onto the walkmesh.
+    let step_by = |raw_target: Vec3, far: f32, dir: [f32; 2], advance: f32| {
+        let (x, y) = (at[0] + dir[0] * advance, at[1] + dir[1] * advance);
+        let (from, to, heights) = (soles(at), soles([x, y, at[2]]), (floor_below, floor_above));
+        let stepped = match ctx.resident {
+            true => nav.clamp_step_beside(from, to, heights, &can_step_face, &is_walled_face),
+            false => nav.clamp_step_profile(
+                from,
+                to,
+                heights,
+                &can_step_face,
+                &is_walled_face,
+                collision::nav::NavProfile::Walkmesh,
+            ),
+        };
+        let (stepped_soles, slid) = stepped?;
+        let origin = [
+            stepped_soles[0] / UNIT,
+            stepped_soles[1] / UNIT,
+            stepped_soles[2] / UNIT + lift - motion::SOLE_Z,
+        ];
+        Some(SteeredStep {
+            raw_target,
+            origin,
+            far,
+            advance,
+            dir,
+            slid,
+        })
+    };
     let steer_step = |route: &Walker| -> Result<SteeredStep, bool> {
         let raw_target = match route.waypoint {
             Some(corner) if !arrived => corner,
@@ -3819,31 +3857,7 @@ pub fn kotor_step_at_with_rules(
         }
         let dir = [way[0] / far, way[1] / far];
         let reach = speed_mps / UNIT * msec as f32 / 1000.0;
-        let advance = reach.min(far);
-        let (x, y) = (at[0] + dir[0] * advance, at[1] + dir[1] * advance);
-        let (stepped_soles, slid) = nav
-            .clamp_step_profile(
-                soles(at),
-                soles([x, y, at[2]]),
-                (floor_below, floor_above),
-                &can_step_face,
-                &is_walled_face,
-                collision::nav::NavProfile::Walkmesh,
-            )
-            .ok_or(false)?;
-        let origin = [
-            stepped_soles[0] / UNIT,
-            stepped_soles[1] / UNIT,
-            stepped_soles[2] / UNIT + lift - motion::SOLE_Z,
-        ];
-        Ok(SteeredStep {
-            raw_target,
-            origin,
-            far,
-            advance,
-            dir,
-            slid,
-        })
+        step_by(raw_target, far, dir, reach.min(far)).ok_or(false)
     };
     let mut cur_step = match steer_step(route) {
         Ok(step) => step,
@@ -3933,6 +3947,10 @@ pub fn kotor_step_at_with_rules(
                 return Some(None);
             }
         }
+        // It stands until its mind finds a way round them, or they are gone.
+        if ctx.resident {
+            return None;
+        }
         let spot = [at[0], at[1]];
         let again = !met.walks
             && route.bumped.is_some_and(|(was, there)| {
@@ -3970,7 +3988,7 @@ pub fn kotor_step_at_with_rules(
                 route.stage = 1;
             }
             route.replanned_ms = ctx.now_ms;
-            let blockers = build_blocker_disks(route, bodies, unentered_at, book);
+            let blockers = build_blocker_disks(route, bodies, unentered_at, ctx.resident, book);
             let has_route = route.plan_avoid(
                 level,
                 at,
@@ -4027,10 +4045,28 @@ pub fn kotor_step_at_with_rules(
             None
         }
     };
+    // A resident who touches somebody goes on round them, when it doesn't
+    // walk right at them.
+    let slip_by = |route: &Walker, step: &SteeredStep, met: &Met| {
+        /// Less than this part of a step beside them is no step.
+        const BESIDE: f32 = 0.3;
+        let gap = math::flat_distance(at, met.at);
+        if !ctx.resident || gap <= f32::EPSILON {
+            return None;
+        }
+        let to_met = [(met.at[0] - at[0]) / gap, (met.at[1] - at[1]) / gap];
+        let toward = step.dir[0] * to_met[0] + step.dir[1] * to_met[1];
+        let beside = [0, 1].map(|axis| step.dir[axis] - to_met[axis] * toward);
+        let part = math::flat_length([beside[0], beside[1], 0.0]);
+        (part > BESIDE)
+            .then(|| beside.map(|along| along / part))
+            .and_then(|dir| step_by(step.raw_target, step.far, dir, step.advance * part))
+            .filter(|next| blocking_at(route, next.origin).is_none())
+    };
     let pushed = match blocking_at(route, cur_step.origin) {
         Some(met) => match handle_bump(route, met) {
             Some(pushed) => pushed,
-            None => match try_deflect(route) {
+            None => match try_deflect(route).or_else(|| slip_by(route, &cur_step, met)) {
                 Some(next_step) => {
                     cur_step = next_step;
                     step_bumped = Some(met.who);
@@ -4155,7 +4191,7 @@ pub fn kotor_step_at_with_rules(
             route.stalls = 0;
         }
         let blockers = if route.stage == 1 && ctx.allow_reroute {
-            build_blocker_disks(route, bodies, unentered_at, book)
+            build_blocker_disks(route, bodies, unentered_at, ctx.resident, book)
         } else {
             Vec::new()
         };

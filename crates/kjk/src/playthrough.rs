@@ -843,6 +843,8 @@ pub struct Options {
     /// alternating between its real time with pause and the action combat
     /// (`--hybrid`, `hybrid`).
     pub hybrid: bool,
+    /// The mods that the route is played with (`--profile`).
+    pub profile: Option<Arc<kjk_game::profile::LoadedProfile>>,
 }
 
 /// The folder of `game`'s checkpoints a run with `options` reads and keeps
@@ -862,7 +864,8 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
             let game = Game::from_key(&options.game).ok_or("use k1 or tsl")?;
             let goals = parse(&options.route)?;
             let (anims, _) = crate::stage::anims(discovery);
-            let installer = Installer::new(discovery, game, Arc::new(anims))?
+            let profile = options.profile.as_deref();
+            let installer = Installer::open_with_profile(discovery, game, Arc::new(anims), true, profile)?
                 .with_combat_modes(crate::builtin_combat_modes())
                 .with_stage_plugins(crate::builtin_stage_plugins());
             let kept = kept_base_items(installer.base_resolver()?)?;
@@ -989,6 +992,7 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                 .with_script(world.script_state().clone());
             let mut earlier: Vec<(u64, Vec<u8>)> = Vec::new();
             let mut motion = crate::motion::Motion::new();
+            motion.areas = Some(Arc::clone(installer.level_data()));
             let mut fights = crate::fights::Ledger::default();
             // The companions a remade run has dressed, by tag.
             let mut dressed: BTreeSet<String> = BTreeSet::new();

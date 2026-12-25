@@ -83,5 +83,6 @@ fn is_mod_data(rel: &str) -> bool {
         .any(|folder| rel.starts_with(folder))
         && rel.ends_with(".toml");
     let script = rel.starts_with("scripts/") && (rel.ends_with(".nss") || rel.ends_with(".rhai"));
-    data_toml || script
+    let living = rel.starts_with("living/") && (rel.ends_with(".toml") || rel.ends_with(".bin"));
+    data_toml || script || living
 }

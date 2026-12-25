@@ -16,6 +16,13 @@ use crate::math;
 /// facing (`ObjectKind::facing`).
 const QUARTER_TURN: f32 = 90.0;
 
+/// What the template of a living area's resident begins with. The games have
+/// no template of such a name.
+pub const RESIDENT: &str = "kjkl_";
+/// Whose goals the walks of a living area's people are among the
+/// simulation's (no mod has this number).
+pub const LIVING_GOALS: u16 = u16::MAX - 1;
+
 /// What an object is: the GIT's lists.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ObjectKind {
@@ -469,6 +476,19 @@ impl ObjectData {
         self.nearest_use_point(from)
             .map_or(f32::INFINITY, to)
             .min(to(self.position))
+    }
+
+    /// Whether it is a living area's resident, whom no script sees.
+    #[inline]
+    pub fn resident(&self) -> bool {
+        self.template.starts_with(RESIDENT)
+    }
+
+    /// Whether it is a door that no script hears open. A resident opens no
+    /// other shut door, for no script is to hear of a resident.
+    #[inline]
+    pub fn opens_unheard(&self) -> bool {
+        self.kind == ObjectKind::Door && !self.scripts.iter().any(|(hook, _)| hook == "OnOpen")
     }
 
     /// Its tag as its data writes it (a trigger's `GetTag`).

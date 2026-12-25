@@ -1392,7 +1392,7 @@ const V0_24_0_EFFECTS: [(&str, &str); 5] = [
     ("display.rt_reflections", "true"),
 ];
 
-const DEFAULTS: [(&str, &str); 97] = [
+const DEFAULTS: [(&str, &str); 98] = [
     ("mouse.sensitivity", "0.50"),
     ("pad.sensitivity", "0.50"),
     (ui::screens::options::ADS_SENSITIVITY, "1"),
@@ -1490,6 +1490,7 @@ const DEFAULTS: [(&str, &str); 97] = [
     (PISTOL_GRIP, "two"),
     (LOW_READY_AUTO, "4"),
     (ui::screens::options::JOIN_TALKS, "true"),
+    (ui::screens::options::LIVING_AREAS, "true"),
     (ui::screens::options::SHOW_REPLIES, "true"),
     (HILT_SINGLE, ""),
     (HILT_DOUBLE, ""),
@@ -1857,6 +1858,7 @@ fn page_keys(page: &str) -> &'static [&'static str] {
             DAMAGE_PARTY,
             DAMAGE_ENEMIES,
             ui::screens::options::JOIN_TALKS,
+            ui::screens::options::LIVING_AREAS,
             AIM_SIGHTS,
             LOW_READY_AUTO,
         ],

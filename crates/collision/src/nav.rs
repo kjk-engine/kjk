@@ -2316,6 +2316,52 @@ impl NavMesh {
         }
     }
 
+    /// [`Self::clamp_step_profile`] on the walkmesh, for a short step of one
+    /// who walks along a wall, or right on the edge of the mesh. It never
+    /// brings the walker back: where the floor ends, the step turns away from
+    /// the edge, only as far round as it must, and is as much shorter. True
+    /// beside the point once that is a turn that one sees.
+    pub fn clamp_step_beside(
+        &self,
+        from: Vec3,
+        to: Vec3,
+        (below, above): (f32, f32),
+        passable: &dyn Fn(u32) -> bool,
+        walled: &dyn Fn(u32) -> bool,
+    ) -> Option<(Vec3, bool)> {
+        /// The sine and the cosine of 0, 10, 25, 40, 55, 70 and 82 degrees.
+        const TURNS: [[f32; 2]; 7] = [
+            [0.0, 1.0],
+            [0.173_648, 0.984_808],
+            [0.422_618, 0.906_308],
+            [0.642_788, 0.766_044],
+            [0.819_152, 0.573_576],
+            [0.939_693, 0.342_020],
+            [0.990_268, 0.139_173],
+        ];
+        /// A turn with a smaller cosine is one that one sees.
+        const SEEN: f32 = 0.95;
+        let profile = NavProfile::Walkmesh;
+        let start = self.locate_profile(from, below, above, profile)?;
+        let floor = self.faces[start as usize].height_at(from)?;
+        let island = self.faces[start as usize].profile_island(profile);
+        let [dx, dy] = [to[0] - from[0], to[1] - from[1]];
+        let step = |[sin, cos]: [f32; 2]| {
+            let [x, y] = [dx * cos - dy * sin, dx * sin + dy * cos];
+            let point = [from[0] + x * cos, from[1] + y * cos, floor];
+            let on = self.locate_profile(point, below, above, profile)?;
+            let face = &self.faces[on as usize];
+            let open = face.entity.is_none_or(passable) && !walled(on);
+            let z = face.height_at(point)?;
+            (open && face.profile_island(profile) == island)
+                .then_some(([point[0], point[1], z], cos < SEEN))
+        };
+        (TURNS.into_iter())
+            .flat_map(|[sin, cos]| [[sin, cos], [-sin, cos]])
+            .find_map(step)
+            .or(Some(([from[0], from[1], floor], true)))
+    }
+
     fn walk_segment(
         &self,
         mut face: u32,

@@ -43,7 +43,8 @@ pub(crate) fn load_flag(path: Option<&Path>) -> Result<Option<Arc<LoadedProfile>
     let Some(path) = path else {
         return Ok(None);
     };
-    match LoadedProfile::from_file(path) {
+    let living = kjk_game::settings::Settings::load().on(ui::screens::options::LIVING_AREAS);
+    match LoadedProfile::from_file_living(path, living) {
         Ok(loaded) => Ok(Some(Arc::new(loaded))),
         Err(error) => {
             eprintln!("--profile: {error}");

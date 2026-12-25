@@ -167,6 +167,150 @@ enum LookAt {
     Angles { yaw: f32, pitch: f32 },
 }
 
+/// Where a run's commands steer the player to, as a hand on the mouse would:
+/// a turn of the view alone (`ui face`), or a walk (`ui walk`).
+#[derive(Debug, Clone, PartialEq)]
+struct Steer {
+    to: Toward,
+    pitch: f32,
+    walks: bool,
+    /// For how long (seconds) a walk to a point has been held up, or below 0
+    /// for how long it still goes round what holds it up, and on which side.
+    held: f32,
+    side: f32,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum Toward {
+    Yaw(f32),
+    /// Metres on the ground.
+    Point(Vec2),
+    /// The nearest one with the tag, wherever they go: the view turns so many
+    /// degrees to the left of them, or the walk goes so many metres to the
+    /// right of them.
+    Tagged(String, f32),
+}
+
+impl Steer {
+    fn new(to: Toward, pitch: f32, walks: bool) -> Self {
+        Self {
+            to,
+            pitch,
+            walks,
+            held: 0.0,
+            side: 1.0,
+        }
+    }
+
+    /// How far the view turns in `dt` seconds for the player `me` (right and
+    /// down), and whether the player walks. `None` once it is done. `them` is
+    /// where the one with the tag is (metres).
+    fn step(
+        &mut self,
+        me: &sim::motion::MotionState,
+        them: Option<Vec2>,
+        dt: f32,
+    ) -> Option<(Vec2, bool)> {
+        use sim::combat::mind;
+        /// The fastest turn, in degrees a second.
+        const FASTEST: f32 = 170.0;
+        /// The part of what is left that one second would turn, were it even.
+        const EASES: f32 = 5.0;
+        const ARRIVED_M: f32 = 0.3;
+        /// The bodies of two people who stand this close along an axis touch.
+        const TOUCHES_M: f32 = 0.8;
+        const DONE_DEGREES: f32 = 0.4;
+        /// The player does not walk off before they about face the point.
+        const FACES_DEGREES: f32 = 40.0;
+        let here = on_ground(me);
+        let bearing = |to: Vec2| (to - here).to_angle().to_degrees();
+        let ran_into = matches!(self.to, Toward::Tagged(_, 0.0)) && self.walks;
+        if ran_into && them.is_some_and(|to| (to - here).abs().max_element() < TOUCHES_M) {
+            return None;
+        }
+        let (yaw, goal) = match &self.to {
+            Toward::Yaw(yaw) => (*yaw, None),
+            Toward::Point(to) => (bearing(*to), Some(*to)),
+            Toward::Tagged(_, right) if self.walks => {
+                let across = (them? - here).normalize_or_zero().perp();
+                let to = them? - across * *right;
+                (bearing(to), Some(to))
+            }
+            Toward::Tagged(_, left) => (bearing(them?) + left, None),
+        };
+        if goal.is_some_and(|to| to.distance(here) < ARRIVED_M) {
+            return None;
+        }
+        let yaw = yaw + self.goes_round(me, dt);
+        let left = Vec2::new(
+            mind::turn(me.view[1], yaw),
+            mind::turn(self.pitch, me.view[0]),
+        );
+        if matches!(self.to, Toward::Yaw(_)) && left.length() < DONE_DEGREES {
+            return None;
+        }
+        let turn = (left * (EASES * dt).min(1.0)).clamp_length_max(FASTEST * dt);
+        Some((turn, self.walks && left.x.abs() < FACES_DEGREES))
+    }
+
+    /// How far (degrees) a walk to a point turns aside, for a second after
+    /// something has held it up for a while, once to the one side and then to
+    /// the other.
+    fn goes_round(&mut self, me: &sim::motion::MotionState, dt: f32) -> f32 {
+        const SLOW_M_S: f32 = 1.0;
+        const HELD_UP_S: f32 = 0.6;
+        const ASIDE_S: f32 = 1.0;
+        const ASIDE_DEGREES: f32 = 65.0;
+        if !(self.walks && matches!(self.to, Toward::Point(_))) {
+            return 0.0;
+        }
+        let [x, y, _] = sim::math::scale(me.velocity, collision::UNIT);
+        if self.held < 0.0 {
+            self.held = (self.held + dt).min(0.0);
+            return ASIDE_DEGREES * self.side;
+        }
+        if Vec2::new(x, y).length() > SLOW_M_S {
+            self.held = 0.0;
+        } else if self.held + dt > HELD_UP_S {
+            self.held = -ASIDE_S;
+            self.side = -self.side;
+        } else {
+            self.held += dt;
+        }
+        0.0
+    }
+}
+
+/// Where a body stands, in metres on the ground.
+fn on_ground(body: &sim::motion::MotionState) -> Vec2 {
+    let [x, y, _] = sim::math::scale(body.origin, collision::UNIT);
+    Vec2::new(x, y)
+}
+
+/// The words as numbers, if they all are.
+fn numbers<const N: usize>(words: [&str; N]) -> Option<[f32; N]> {
+    let numbers = words.map(|word| word.parse::<f32>().unwrap_or(f32::NAN));
+    numbers.iter().all(|n| n.is_finite()).then_some(numbers)
+}
+
+/// The nearest living one with `tag` to the player `me`.
+fn nearest_tagged<'a>(
+    snapshot: &'a Snapshot,
+    objects: &sim::Instances,
+    me: &sim::motion::MotionState,
+    tag: &str,
+) -> Option<(sim::motion::MotionState, &'a sim::EntityState)> {
+    let apart = |them: &sim::motion::MotionState| {
+        let d = sim::math::sub(them.origin, me.origin);
+        sim::math::dot(d, d)
+    };
+    (snapshot.entities.iter())
+        .filter(|e| crate::cast::is_tagged(e, objects, tag))
+        .filter(|e| e.fighter.is_some_and(|f| f.alive()))
+        .filter_map(|e| Some((e.player?, e)))
+        .min_by(|(a, _), (b, _)| apart(a).total_cmp(&apart(b)))
+}
+
 fn look_toward(
     snapshot: &Snapshot,
     seat: sim::Seat,
@@ -183,15 +327,7 @@ fn look_toward(
         LookAt::Tagged(tag) => tag,
     };
     let objects = sim::Instances::in_snapshot(level, snapshot);
-    let apart = |them: &sim::motion::MotionState| {
-        let d = sim::math::sub(them.origin, me.origin);
-        sim::math::dot(d, d)
-    };
-    let (them, entity) = (snapshot.entities.iter())
-        .filter(|e| crate::cast::is_tagged(e, &objects, tag))
-        .filter(|e| e.fighter.is_some_and(|f| f.alive()))
-        .filter_map(|e| Some((e.player?, e)))
-        .min_by(|(a, _), (b, _)| apart(a).total_cmp(&apart(b)))?;
+    let (them, entity) = nearest_tagged(snapshot, &objects, &me, tag)?;
     let chest = mind::chest_of(&them, sim::bulk_of(objects.of_entity(entity)));
     let (pitch, yaw) = mind::aim(mind::crosshair(&me), chest);
     Some(turn(pitch, yaw))
@@ -216,6 +352,7 @@ pub struct ScriptedPlayInput {
     looked_by_script: f32,
     snap_taken: f32,
     look_at: Option<LookAt>,
+    steer: Option<Steer>,
     keys_scripted: bool,
     /// Each item shelf's bar key, updated from the controlled body's action bar.
     pub shelf_keys: [Option<KeyAction>; SHELVES],
@@ -265,26 +402,43 @@ impl ScriptedPlayInput {
                     (None, None) => return false,
                 }
             }
+            ["walk", "off"] => self.steers(None),
+            ["face", yaw, pitch] => match numbers([yaw, pitch]) {
+                Some([yaw, pitch]) => self.steers(Some(Steer::new(Toward::Yaw(yaw), pitch, false))),
+                None => return false,
+            },
+            ["walk", x, y, pitch] => match numbers([x, y, pitch]) {
+                Some([x, y, pitch]) => {
+                    let to = Toward::Point(Vec2::new(x, y));
+                    self.steers(Some(Steer::new(to, pitch, true)));
+                }
+                None => return false,
+            },
+            [verb @ ("face" | "walk"), "to", tag, aside, pitch] => match numbers([aside, pitch]) {
+                Some([aside, pitch]) => {
+                    let to = Toward::Tagged(tag.to_string(), aside);
+                    self.steers(Some(Steer::new(to, pitch, *verb == "walk")));
+                }
+                None => return false,
+            },
             ["look", "at", tag] => self.look_at = Some(LookAt::Tagged(tag.to_string())),
-            ["look", "to", yaw, pitch] => match (yaw.parse::<f32>(), pitch.parse::<f32>()) {
-                (Ok(yaw), Ok(pitch)) if yaw.is_finite() && pitch.is_finite() => {
-                    self.look_at = Some(LookAt::Angles { yaw, pitch });
-                }
-                _ => return false,
+            ["look", "to", yaw, pitch] => match numbers([yaw, pitch]) {
+                Some([yaw, pitch]) => self.look_at = Some(LookAt::Angles { yaw, pitch }),
+                None => return false,
             },
-            ["look", right, down] => match (right.parse::<f32>(), down.parse::<f32>()) {
-                (Ok(right), Ok(down)) if right.is_finite() && down.is_finite() => {
-                    self.look_by_script += Vec2::new(right, down);
-                    self.looked_by_script += Vec2::new(right, down).length();
+            ["look", right, down] => match numbers([right, down]) {
+                Some(turn) => {
+                    self.look_by_script += Vec2::from(turn);
+                    self.looked_by_script += Vec2::from(turn).length();
                 }
-                _ => return false,
+                None => return false,
             },
-            ["stick", right, up] => match (right.parse::<f32>(), up.parse::<f32>()) {
-                (Ok(right), Ok(up)) if right.is_finite() && up.is_finite() => {
-                    let stick = Vec2::new(right, up).clamp_length_max(1.0);
+            ["stick", right, up] => match numbers([right, up]) {
+                Some(stick) => {
+                    let stick = Vec2::from(stick).clamp_length_max(1.0);
                     self.stick_by_script = (stick != Vec2::ZERO).then_some(stick);
                 }
-                _ => return false,
+                None => return false,
             },
             ["wheel", notches] => match notches.parse::<f32>() {
                 Ok(notches) => self.wheel_by_script -= notches,
@@ -294,6 +448,16 @@ impl ScriptedPlayInput {
         }
         self.keys_scripted = true;
         true
+    }
+
+    fn steers(&mut self, steer: Option<Steer>) {
+        self.steer = steer;
+        self.walks_by_script(false);
+    }
+
+    fn walks_by_script(&mut self, walks: bool) {
+        let forward = (SCRIPTED_FIGHT.iter()).position(|(_, key)| *key == KeyAction::Forward);
+        self.fight_by_script[forward.expect("it is in the list")] = walks;
     }
 
     pub fn apply_to(&mut self, actions: &mut Actions) -> f32 {
@@ -364,6 +528,28 @@ fn apply_scripted_play(
         match toward {
             Some(turn) => scripted.look_by_script += turn,
             None => warn!(target: "console", "ui look: nothing to turn to for {at:?}"),
+        }
+    }
+    if let Some(mut steer) = scripted.steer.clone()
+        && let (Some(presented), Some(own), Some(swap)) =
+            (presented.as_deref(), own.as_deref(), swap.as_deref())
+        && let Some(me) = (presented.0.current().body(own.0)).and_then(|body| body.player)
+    {
+        let them = match &steer.to {
+            Toward::Tagged(tag, _) => {
+                let objects = sim::Instances::in_snapshot(&swap.level, presented.0.current());
+                nearest_tagged(presented.0.current(), &objects, &me, tag)
+                    .map(|(them, _)| on_ground(&them))
+            }
+            _ => None,
+        };
+        match steer.step(&me, them, time.delta_secs()) {
+            Some((turn, walks)) => {
+                scripted.look_by_script += turn;
+                scripted.walks_by_script(walks);
+                scripted.steer = Some(steer);
+            }
+            None => scripted.steers(None),
         }
     }
     if !busy

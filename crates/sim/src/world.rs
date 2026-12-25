@@ -151,6 +151,7 @@ pub mod regen_probes;
 pub mod remains;
 #[cfg(feature = "probes")]
 pub mod reputation_probes;
+pub mod residents;
 #[cfg(feature = "probes")]
 pub mod routine_probes;
 #[cfg(feature = "probes")]
@@ -1505,6 +1506,12 @@ impl SimWorld {
             clock.time_ms += u64::from(msec);
             clock.msec = msec;
             clock.reason = reason;
+        }
+        if reason != StepReason::Predict && self.world.contains_resource::<residents::Unsettled>() {
+            residents::settle(&mut self.world);
+        }
+        if reason != StepReason::Predict {
+            residents::bury(&mut self.world);
         }
         self.world.resource_mut::<Inputs>().0 = input.clone();
         self.world.resource_mut::<sim_world::SeatInputs>().set_from(

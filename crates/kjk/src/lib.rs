@@ -1753,6 +1753,10 @@ fn dispatch(cli: Cli, size: (u32, u32)) -> ExitCode {
                 eprintln!("--coop-netem: {error}");
                 return ExitCode::from(2);
             }
+            let profile = match cli_profile::load_flag(cli.profile.as_deref()) {
+                Ok(loaded) => loaded,
+                Err(code) => return code,
+            };
             let build = match build.as_deref().map(std::fs::read_to_string).transpose() {
                 Ok(build) => build,
                 Err(error) => {
@@ -1807,6 +1811,7 @@ fn dispatch(cli: Cli, size: (u32, u32)) -> ExitCode {
                         coop,
                         coop_netem,
                         hybrid,
+                        profile,
                     },
                 ),
                 Err(error) => {

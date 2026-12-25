@@ -453,6 +453,7 @@ fn opened(
             let has_mod_rules = loaded.mod_rule_count > 0;
             let areas_sim_digest = level_data.areas_sim_digest();
             let maps_sim_digest = level_data.maps_sim_digest();
+            let living_digest = level_data.living_digest();
 
             let sim_profile_digest = if sim_overlay_digest.is_some()
                 || rec_sim_digest.is_some()
@@ -466,6 +467,7 @@ fn opened(
                 || has_mod_rules
                 || areas_sim_digest.is_some()
                 || maps_sim_digest.is_some()
+                || living_digest.is_some()
             {
                 let mut hasher = blake3::Hasher::new();
                 hasher.update(b"kjk-profile-sim-v2\n");
@@ -520,6 +522,10 @@ fn opened(
                 if let Some(maps_sim) = maps_sim_digest {
                     hasher.update(b"maps_sim\n");
                     hasher.update(&maps_sim);
+                }
+                if let Some(living) = living_digest {
+                    hasher.update(b"living\n");
+                    hasher.update(&living);
                 }
                 Some(*hasher.finalize().as_bytes())
             } else {
@@ -1257,6 +1263,7 @@ impl Install {
             && !has_rules
             && self.level_data.areas_sim_digest().is_none()
             && maps_sim.is_none()
+            && self.level_data.living.is_empty()
             && maps_visual.is_none()
         {
             return None;
@@ -1310,6 +1317,10 @@ impl Install {
         if let Some(maps_sim) = maps_sim {
             hasher.update(b"maps_sim\n");
             hasher.update(&maps_sim);
+        }
+        if let Some(living) = self.level_data.living_digest() {
+            hasher.update(b"living\n");
+            hasher.update(&living);
         }
         if let Some(maps_visual) = maps_visual {
             hasher.update(b"maps_visual\n");

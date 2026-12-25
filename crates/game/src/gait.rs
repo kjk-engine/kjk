@@ -21,7 +21,8 @@
 //! - **Facing** (the owner's call): moving, the body turns to the way it
 //!   goes, as KOTOR's characters do (KOTOR has no strafing), at
 //!   `TURN_DEG_S`. Standing, it faces as JA's legs do (the view, as they
-//!   turn to it).
+//!   turn to it). In a living area everybody but the players turns as fast
+//!   as a person does (`Gait::calm`).
 //! - **Blending:** when the wanted clip changes, the new clip fades in and
 //!   every other clip fades out over the new clip's own transition time
 //!   (`Animator::transition`), as KOTOR's `Gob::PlayAnimation` does. A new
@@ -192,6 +193,16 @@ fn is_ready_stance(name: &str) -> bool {
         && bytes[3] == b'1'
 }
 
+/// How fast (degrees a second) a person who moves at `speed` (metres a
+/// second) turns, with `left` degrees to go: faster on the run, and slower
+/// near the end.
+fn turns_at_most(left: f32, speed: f32) -> f32 {
+    const STANDING: f32 = 200.0;
+    const PER_MPS: f32 = 80.0;
+    const NEAR_END: [f32; 2] = [80.0, 8.0];
+    (STANDING + PER_MPS * speed).min(NEAR_END[0] + NEAR_END[1] * left.abs())
+}
+
 /// `angle` (degrees) wrapped into −180 to 180.
 pub(crate) fn wrap(angle: f32) -> f32 {
     (angle + 180.0).rem_euclid(360.0) - 180.0
@@ -224,6 +235,9 @@ pub struct Gait {
     /// JA's `legs_yaw`, so root yaw never snaps on exit.
     catching_up: bool,
     last_ms: Option<f64>,
+    /// Whether it turns as fast as a person does (`turns_at_most`), as in a
+    /// living area, and not as fast as a player's body.
+    pub calm: bool,
 }
 
 impl Gait {
@@ -249,6 +263,7 @@ impl Gait {
             facing: None,
             catching_up: false,
             last_ms: None,
+            calm: false,
         }
     }
 
@@ -295,7 +310,9 @@ impl Gait {
             self.layers[index].weight = 1.0;
         }
         let active = !self.layers.is_empty();
-        if !active && !self.catching_up {
+        // One who turns as people do also does so with no clip of its walk: the
+        // legs of who begins to run are turned at once.
+        if !active && !self.catching_up && !self.calm {
             self.facing = Some(motion.legs);
         }
         // Moving, it faces the way it goes; standing or under JA's pose, as
@@ -305,7 +322,11 @@ impl Gait {
         let target = if going { motion.travel } else { motion.legs };
         let facing = self.facing.unwrap_or(target);
         let turn = wrap(target - facing);
-        let most = TURN_DEG_S * seconds;
+        let most = seconds
+            * match self.calm {
+                true => turns_at_most(turn, motion.speed),
+                false => TURN_DEG_S,
+            };
         self.facing = Some(wrap(facing + turn.clamp(-most, most)));
         let ease_s = self.fade_seconds(shown);
         for (index, layer) in self.layers.iter_mut().enumerate() {

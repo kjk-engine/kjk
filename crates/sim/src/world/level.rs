@@ -37,6 +37,8 @@ pub struct Level {
     /// The party table's companions' templates its scripts lack, by name
     /// (`with_companions`): not the module's, so not in its digest.
     pub(super) companions: Arc<BTreeMap<String, Arc<ObjectData>>>,
+    /// The people a living area has beside the module's (`residents`).
+    pub(super) residents: Arc<residents::Residents>,
     /// The mod styles of its scripts' library, each bound to the number of
     /// its own stance set (`ModStyles::bind`). Empty without mod styles.
     pub(super) styles: Arc<[crate::combat::saber::styles::Bound]>,
@@ -69,6 +71,7 @@ pub(crate) struct TemplateSources {
     scripts: Option<std::sync::Weak<crate::script::Library>>,
     module: Option<std::sync::Weak<ModuleData>>,
     companions: std::sync::Weak<BTreeMap<String, Arc<ObjectData>>>,
+    residents: std::sync::Weak<residents::Residents>,
 }
 
 impl PartialEq for TemplateSources {
@@ -84,6 +87,7 @@ impl PartialEq for TemplateSources {
             && same(&self.scripts, &other.scripts)
             && same(&self.module, &other.module)
             && self.companions.ptr_eq(&other.companions)
+            && self.residents.ptr_eq(&other.residents)
     }
 }
 
@@ -100,6 +104,7 @@ impl TemplateSources {
             && same(&self.scripts, &level.scripts)
             && same(&self.module, &level.module)
             && std::ptr::addr_eq(self.companions.as_ptr(), Arc::as_ptr(&level.companions))
+            && std::ptr::addr_eq(self.residents.as_ptr(), Arc::as_ptr(&level.residents))
     }
 }
 
@@ -175,6 +180,7 @@ impl Level {
             minigame: None,
             arena: None,
             companions: Arc::default(),
+            residents: Arc::default(),
             styles: Arc::new([]),
             style_unlocks: Arc::new(crate::combat::saber::styles::StyleUnlocks::new()),
             mods: None,
@@ -346,6 +352,15 @@ impl Level {
     pub fn with_companions(self, companions: BTreeMap<String, Arc<ObjectData>>) -> Level {
         Level {
             companions: Arc::new(companions),
+            ..self
+        }
+    }
+
+    /// This level with `residents`, the people of a living area beside the
+    /// module's own creatures. They are put in when the area is next played.
+    pub fn with_residents(self, residents: BTreeMap<String, Arc<ObjectData>>) -> Level {
+        Level {
+            residents: Arc::new(residents::Residents(residents)),
             ..self
         }
     }
@@ -611,6 +626,7 @@ impl Level {
                 .scripts()?
                 .creature(template)
                 .or_else(|| self.companions.get(template))
+                .or_else(|| self.residents.0.get(template))
                 .cloned(),
             ObjectKind::Placeable if remains::bag_row(template).is_some() => {
                 remains::bag_facts(self.module()?, template).map(Arc::new)
@@ -635,6 +651,7 @@ impl Level {
             scripts: self.scripts.as_ref().map(Arc::downgrade),
             module: self.module.as_ref().map(Arc::downgrade),
             companions: Arc::downgrade(&self.companions),
+            residents: Arc::downgrade(&self.residents),
         }
     }
 

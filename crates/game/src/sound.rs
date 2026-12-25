@@ -421,7 +421,8 @@ impl Default for Volumes {
 }
 
 /// The environment variable that silences every part of the mix (`kjk
-/// --mute` sets it), the settings' volumes untouched.
+/// --mute` sets it), the settings' volumes untouched. No sound device plays
+/// then. A headless run plays on none, so its `audio.wav` has the sound.
 pub const MUTE: &str = "KJK_MUTE";
 
 fn muted() -> bool {
@@ -843,7 +844,7 @@ fn mix(
         return;
     };
     mixing.bank.clips.extend(added.0.drain(..));
-    let muted = muted();
+    let muted = muted() && matches!(mixer.output(), Output::Device);
     for (bus, volume) in &volumes.0 {
         mixer.set_volume(*bus, if muted { 0.0 } else { *volume });
     }

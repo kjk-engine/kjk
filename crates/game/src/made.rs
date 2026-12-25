@@ -1215,6 +1215,11 @@ fn guise<'s>(
     }
     // A player's own body is the wardrobe's to dress (`wardrobe`).
     let index = creature?;
+    // A resident of a living area never changes its clothes, and the goods
+    // do not have them.
+    if facts.is_some_and(sim::module::ObjectData::resident) {
+        return None;
+    }
     // On the arrival frame or tick 0 before the scripts have gathered the new
     // module's creatures into `snapshot.goods`, `snapshot.worn` is still empty
     // for every non-party NPC. Skip comparing against `composed` until `goods`

@@ -103,7 +103,9 @@ kjk playthrough k1 end_m01aa route.txt --god --mighty --skill security=2
   `motion.txt` (and `facts.json`'s `motion`) lists a body crossing the
   floor without a moving clip (a slide), turning back and forth or
   stopping and starting (a jitter), or treading in place, with
-  `KJK_MOTION_TRACE=TAG,…` writing those bodies' every step. `kjk
+  `KJK_MOTION_TRACE=TAG,…` writing those bodies' every step. For a person
+  of a living area (`docs/LIVING-AREAS.md`), a `life` line also says what the
+  person does, at which place and with which animation. `kjk
   dialogue motion k1 [MODULE…]` does the same over the dialogue sweep's
   runs.
 - Exit 0 means every goal was met. The run folder has `facts.json` (each

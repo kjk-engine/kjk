@@ -40,6 +40,28 @@ pub const LOOPED_ROWS: u16 = 20_000;
 /// `ANIMATION_LOOPING_DEAD`: death clip constant (`combat::death::DIE`).
 pub const DIE: u16 = 10_080;
 
+/// The clips of a living area's people (`living::Book`) are numbered from
+/// here: those played once and those that loop, a thousand of each, first
+/// those that move the whole body, then those over the upper body alone.
+pub const LIFE_ONCE: u16 = 16_000;
+pub const LIFE_LOOP: u16 = 26_000;
+/// From a whole body's clip to the upper body's.
+pub const LIFE_OVER: u16 = 1_000;
+
+/// Whether `animation` is a living area's clip.
+#[inline]
+pub fn of_life(animation: u16) -> bool {
+    let within = |from: u16| (from..from + 2 * LIFE_OVER).contains(&animation);
+    within(LIFE_ONCE) || within(LIFE_LOOP)
+}
+
+/// Whether `animation` is a living area's clip over the upper body alone:
+/// the body walks on under it.
+#[inline]
+pub fn over_a_walk(animation: u16) -> bool {
+    of_life(animation) && (animation / LIFE_OVER) % 2 == 1
+}
+
 /// What started an [`Acting`] clip.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ActingOrigin {

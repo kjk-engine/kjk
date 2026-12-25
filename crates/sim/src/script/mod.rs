@@ -187,6 +187,9 @@ fn templates_digest(
 
 /// The characters a resref holds.
 const RESREF_LEN: usize = 16;
+/// Where people live, one on a random walk stands about for so long at least
+/// (`View::lives`).
+const STANDS_ABOUT_MS: u64 = 14_000;
 
 /// A resource a script names (a template, a script, a conversation), keyed
 /// as `key` does and cut to the 16 characters a resref holds: both games
@@ -2537,6 +2540,12 @@ pub struct Character {
 /// players by seat.
 pub struct View<'a> {
     pub things: &'a [Thing],
+    /// Those whom a script may ask about when it runs for them, and never
+    /// finds: a living area's residents who talk (`world::residents`).
+    pub unlisted: &'a [Thing],
+    /// People live in the area (`crates/living`): one on a random walk stands
+    /// about where it came to before it walks on.
+    pub lives: bool,
     pub party: &'a [ObjectId],
     /// Each seat's body, the one it acts through (`world::acting_body`:
     /// its avatar, the companion it drives, or for the first seat the
@@ -2688,6 +2697,7 @@ impl View<'_> {
             .binary_search_by_key(&id, |thing| thing.id)
             .ok()
             .map(|at| &self.things[at])
+            .or_else(|| self.unlisted.iter().find(|thing| thing.id == id))
     }
 
     /// Where minigame thing `id` is (metres), if it is one
@@ -4236,7 +4246,13 @@ impl Step<'_> {
                             None if !stale && from.is_some() => None,
                             _ => {
                                 let from = from.unwrap_or(thing.position);
-                                let at = self.wander_point(from, thing.position);
+                                let stands = (self.view.lives && to.is_some())
+                                    .then(|| STANDS_ABOUT_MS + u64::from(self.rng.below(24_000)));
+                                let at = match stands {
+                                    Some(_) => None,
+                                    None => self.wander_point(from, thing.position),
+                                };
+                                let picks_ms = now + stands.unwrap_or(wander.repick_ms);
                                 if let Some(front) =
                                     self.state.actions.get_mut(&id).and_then(|q| q.first_mut())
                                 {
@@ -4244,7 +4260,8 @@ impl Step<'_> {
                                         from: Some(from),
                                         to: at,
                                     };
-                                    front.started_ms = Some(now);
+                                    front.started_ms =
+                                        Some(picks_ms.saturating_sub(wander.repick_ms));
                                 }
                                 at
                             }

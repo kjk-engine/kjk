@@ -158,7 +158,10 @@ pub fn play<H: RenderHub, N, B, M, R>(
             crate::minigame_view::MinigameViewPlugin::<H>::default(),
             crate::script_fx::ScriptFxPlugin::<H>::default(),
             crate::blaster_view::BlasterViewPlugin::<H>::default(),
-            crate::grenade_view::GrenadeViewPlugin::<H>::default(),
+            (
+                crate::grenade_view::GrenadeViewPlugin::<H>::default(),
+                crate::life_view::LifeViewPlugin::<H>::default(),
+            ),
             hub.remote_view,
             // KOTOR's own opening logo movies (`leclogo`, `biologo`,
             // `legal`) are skipped at startup; `SplashPlugin` plays kjk's

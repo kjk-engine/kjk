@@ -1018,7 +1018,7 @@ fn requests(
                 Err(_) => warn!(target: "console", "ui double: {row} is not a row's number"),
             },
             ["close"] => ui.stack.pop(),
-            ["key" | "wheel" | "look" | "stick", ..] => {
+            ["key" | "wheel" | "look" | "stick" | "face" | "walk", ..] => {
                 if !picking.script(&words) {
                     warn!(target: "console", "ui: {words:?} is no key, wheel or look request");
                 }

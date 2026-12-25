@@ -38,6 +38,19 @@ const CROWDED_S: f32 = 0.4;
 /// A narrower one would leave the player's shoulder out of the picture.
 const SEEN: f32 = 1.9;
 const FOV: [f32; 2] = [27.0, 44.0];
+
+/// A `shot` of the game's own cameras without the bars over and under it. The
+/// games made these shots for a screen of 4:3 with bars, and past them the
+/// edges of the set come into the picture. So a wider screen shows what was as
+/// wide as the picture there, and less above and below it.
+pub fn unbarred((eye, angles, fov): TalkShot, aspect: f32) -> TalkShot {
+    const MADE_FOR: f32 = 4.0 / 3.0;
+    /// How much of the height the bars leave free.
+    const FREE: f32 = 0.578;
+    let part = (MADE_FOR / aspect).clamp(FREE, 1.0);
+    let half = (fov.to_radians() / 2.0).tan() * part;
+    (eye, angles, 2.0 * half.atan().to_degrees())
+}
 /// The aspect ratio `Part::place` is for. In a narrower window the camera
 /// stands less far to the side, down to `NARROWEST` of the usual distance,
 /// so the picture's edge does not cut off the player's head.
