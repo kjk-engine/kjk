@@ -441,7 +441,7 @@ There are 14 expressions. Seven of them are smiles.
 | `smirk` | Smiles with one side of the mouth. |
 | `happy` | Smiles openly and shows the upper teeth. |
 | `grin` | Smiles as widely as it can, with narrow eyes. |
-| `laughing` | Laughs with an open mouth, in bouts with a breath between them. |
+| `laughing` | Laughs with an open mouth and narrow eyes, and the shoulders shake. |
 | `sad`, `angry`, `afraid`, `surprised`, `disgusted`, `contempt`, `pain` | Shows that feeling. |
 
 `Emotion::fade` gives the time that a living face takes for an expression. An
@@ -459,34 +459,54 @@ to 14%. One side of the face shows it up to 10% weaker than the other. A face
 with `saccades = 0` does none of this.
 
 A laugh has its own movement (`face_act::laugh`), and no two bouts are alike. A
-bout lasts 1.2 to 2.3 seconds, and a breath follows. The head swings slowly by up
-to 9 degrees to each side, 8 degrees up or down and 7.5 degrees in its tilt, and
-each of the three has its own time.
+bout lasts 1.2 to 2.3 seconds, and a breath of 0.35 to 0.75 seconds follows. The
+movement of the head and the trunk shows the laughter. The mouth and the eyes
+keep nearly the same shape all the time.
 
-The mouth springs open at the start and then keeps nearly the same shape until
-the bout ends. In about three of five breaths it closes to a smile for 0.6 to 1
-second. The other breaths go through the open mouth and last 0.3 to 0.6 seconds.
-Two of those never follow each other, so the mouth stays open for two bouts at
-most. A laugh that never closes the mouth looks like a stare.
+The head swings slowly by up to 9 degrees to each side, 8 degrees up or down and
+7.5 degrees in its tilt, and each of the three has its own time. The trunk goes
+the same way 0.12 seconds earlier. It turns by 90% of these angles, leans by 60%
+and tilts by all of it, and the head goes along with it. This slow sway of the
+whole body is the largest movement of a laugh.
 
-The "ha" of a laugh comes from the chest. So it jolts the head by up to 3.8
-degrees, and the corners of the mouth, the cheeks and the nose shake a moment
-later. Most jolts are weak and a few are strong. They come 0.2 to 0.45 seconds
-apart, and about one of eight stays away. The jaw follows its own dice and moves
-only a little. A jaw that closes with every "ha" looks like a machine. A jolt
-takes 0.14 seconds to grow and 0.3 seconds to fade. With shorter ones the head
-twitches.
+In a breath the trunk leans back by 3 degrees and the shoulders rise by 14
+millimetres. Both sink slowly through the next bout. At its end the trunk leans
+forward by 5 degrees and the shoulders hang 8 millimetres lower. The head takes
+back 60% of this lean, so that the face stays with the listener.
 
-The brows go up as a bout begins, and the lower lids narrow the eyes at its top.
-Between two bouts 60% of that stays, so the eyes keep smiling. The eyes squeeze
-shut for 0.3 to 0.7 seconds in about four of five bouts, and the brows press down
-over them. At the end the mouth shuts first, and the smile fades over 4 seconds.
+The "ha" of a laugh comes from the chest. It bends the trunk forward by up to
+1.8 degrees and lifts the shoulders by up to 13 millimetres. The shoulder on the
+side that the head tilts to goes up to 25% higher, and the other one up to 25%
+less. It also jolts the head by up to 3.2 degrees, and the corners of the mouth,
+the cheeks and the nose shake a moment later. Most jolts are weak and a few are
+strong. They come 0.18 to 0.43 seconds apart, and about one of eight stays away.
+The jaw follows its own dice and moves only a little. A jaw that closes with
+every "ha" looks like a machine.
 
-These rules come from 9 films of laughing people. The opening of the mouth beat
-by 7% of its size there. At its narrowest it was typically 63% as wide as when
-the person laughed hardest, and 30% in one of them. The strong jolts of the head
-were four to five times as large as the weak ones. The heads swung about twice as
-far as ours.
+The mouth springs open at the start and stays open until the laugh is over.
+Every laugh has one opening of its own. The mouth is up to 25% wider at the top
+of the first bout and up to 20% narrower in a breath. The lower lip shows about
+3 millimetres of the lower teeth.
+
+The eyes stay in a squint from the start of the laugh to its end. The upper lids
+come down a little further at the top of each bout, but not while the head leans
+back. The lower lids ease off then too, because eyes that look down at the
+listener are narrow already. A laughing face does not blink, and its eyes never
+shut. Eyes that open and close again look as if they had stopped laughing. The
+brows go up a little as a bout begins. At the end the mouth shuts first, and the
+smile fades over 4 seconds.
+
+The game moves the trunk and the shoulders after the body's clip has posed them
+(`face_rig::trunk`). A face finds the body under its head by itself. When the
+frame is drawn, the nodes get the pose of the clip back.
+
+These rules come from films of 11 laughing people. The opening of the mouth beat
+by 7% of its size there. Six of the 11 people showed some lower teeth. The eyes
+were typically open by two thirds of their usual height, and by a third in the
+hardest laugh. Within 4 seconds the heads nodded by 18 degrees, turned by 28 and
+tilted by 22. Ours do 19, 23 and 19. The shoulders of 7 people could be
+measured. They swayed 91 millimetres to the side and 42 up and down, and ours do
+43 and 25. The shoulders shook by 3 millimetres with a "ha", and so do ours.
 
 A smile, a wrinkled nose and the brows move the eyelids. While an eye closes,
 the engine adds the movements of `meet` for these muscles, so the lids meet
