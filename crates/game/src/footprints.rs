@@ -438,6 +438,7 @@ pub(crate) fn update(
     let now = time.elapsed_secs_f64();
     let mut steps = Vec::new();
     if let Some(v) = view {
+        crate::sand_gust::stand(v.cast.walkers.values().map(|w| w.at));
         list.tracks.retain(|id, _| v.cast.walkers.contains_key(id));
         for (&id, w) in &v.cast.walkers {
             list.tracks.entry(id).or_default().walk(id.0, w, &mut steps);

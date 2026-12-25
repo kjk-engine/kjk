@@ -163,8 +163,8 @@ fn gust_noise(p: vec2<f32>, salt: i32) -> f32 {
 
 fn gust_patch(p: vec2<f32>) -> f32 {
     let edge = 1.0 - smoothstep(LIVE_M - 2.5, LIVE_M - 0.7, max(abs(p.x), abs(p.y)));
-    let v = 0.7 * gust_noise(p / vec2<f32>(2.3, 1.9), 5) + 0.3 * gust_noise(p / vec2<f32>(0.9, 0.8), 6);
-    return edge * smoothstep(0.40, 0.62, v);
+    let v = 0.50 * gust_noise(p / vec2<f32>(1.3, 2.3), 5) + 0.50 * gust_noise(p / vec2<f32>(0.4, 1.1), 6);
+    return edge * smoothstep(0.51, 0.65, v);
 }
 
 fn gust_bend(p: vec2<f32>, part: f32, n: f32) -> vec2<f32> {
@@ -172,8 +172,8 @@ fn gust_bend(p: vec2<f32>, part: f32, n: f32) -> vec2<f32> {
         return vec2<f32>(0.0);
     }
     let salt = i32(n) * 2;
-    let along = 0.068 * (n - 2.0 * floor(n * 0.5)) + 0.05 * (gust_noise(p / vec2<f32>(1.3, 1.1), 40 + salt) - 0.5);
-    let across = 0.24 * (gust_noise(p / 1.5, 41 + salt) - 0.5);
+    let along = 0.068 * (n - 2.0 * floor(n * 0.5)) + 0.05 * (gust_noise(p / vec2<f32>(2.0, 2.4), 40 + salt) - 0.5);
+    let across = 0.30 * (gust_noise(p / 3.0, 41 + salt) - 0.5);
     return part * vec2<f32>(along, across);
 }
 
@@ -184,11 +184,11 @@ fn gust_weights(p: vec2<f32>, part: f32, since: f32) -> vec2<f32> {
     let wander2 = gust_noise(p / vec2<f32>(0.5, 0.7), 11);
     let any = gust_noise(vec2<f32>(p.x / 0.15 + 1.0 * wander, p.y / 0.45 + 0.8 * wander2), 7);
     let own = clamp((any - 0.12) / 0.76, 0.0, 1.0);
-    let at = since - 1.2 - 21.0 * own;
-    let sunk = smoothstep(0.0, 5.5, at);
-    let risen = smoothstep(0.0, 6.0 + 7.0 * gust_noise(p / vec2<f32>(0.3, 0.5), 10), at - 1.2);
-    let inside = smoothstep(0.0, 0.07, part);
-    return vec2<f32>((1.0 - risen) * (1.0 - inside) + (1.0 - 0.62 * sunk - 0.38 * risen) * inside, risen);
+    let sunk = smoothstep(0.0, 3.5, since - 0.8 - 5.0 * own);
+    let late = gust_noise(p / vec2<f32>(0.35, 1.1), 10);
+    let risen = smoothstep(0.0, 15.0, since - 13.0 - 22.0 * late);
+    let inside = smoothstep(0.0, 0.45, part);
+    return vec2<f32>((1.0 - risen) * (1.0 - inside) + (1.0 - 0.74 * sunk - 0.26 * risen) * inside, risen);
 }
 
 // The kept field between its samples, at sample `q` of the whole field.

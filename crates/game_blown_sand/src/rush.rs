@@ -29,7 +29,7 @@ use crate::crests::{Crests, quads};
 use crate::edges::Tops;
 
 const WARMUP_KIND: &str = "sand_rush";
-const QUADS: u32 = 80000;
+const QUADS: u32 = 130000;
 /// Half the side of the ground that is covered, in metres, and how far its
 /// middle lies ahead of the camera.
 const HALF_SIDE_M: f32 = 23.0;
@@ -113,6 +113,7 @@ struct RushParams {
     sun2: Vec4,
     soft: Vec4,
     focus: Vec4,
+    stands: [Vec4; 4],
 }
 
 #[derive(Asset, TypePath, AsBindGroup, Clone, Debug)]
@@ -300,5 +301,6 @@ fn blow(
         let linear = linear_main_active(lighting.as_deref(), &cameras);
         params.soft = soft.extend(if linear { 1.0 } else { 0.0 });
         params.focus = focus.extend(HALF_SIDE_M);
+        params.stands = kjk_game::sand_gust::standing((to_game * eye.translation()).truncate());
     }
 }

@@ -82,6 +82,6 @@ fn strong_gust(g: StrongGust, at: vec2<f32>, ago: f32) -> f32 {
     let middle = select((hash(k + 5) - 0.5) * 110.0, 0.0, first);
     let half = select(60.0 + 70.0 * hash(k + 6), 125.0, first);
     let aside = 1.0 - smoothstep(0.7 * half, half, abs(over - middle) + 9.0 * noise(over * 0.21 + n * 3.1).x);
-    let waves = 0.62 + 0.38 * smoothstep(0.25, 0.7, noise(since * 0.8 + 0.6 * sin(over * 0.17) + n * 11.0).x);
+    let waves = 0.82 + 0.18 * smoothstep(0.25, 0.7, noise(since * 0.8 + 0.6 * sin(over * 0.17) + n * 11.0).x);
     return force * aside * strong_profile(since, g.time.w) * mix(waves, 1.0, exp(-since * 0.6));
 }

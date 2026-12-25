@@ -39,7 +39,7 @@ struct Sand {
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> sand: Sand;
 
 // This share of the quads is dust, the others are grains.
-const DUST_SHARE: f32 = 0.24;
+const DUST_SHARE: f32 = 0.16;
 // Seconds between two of `blew`.
 const MOMENT_S: f32 = 0.5;
 // How fast the sand flies once the wind has it, in metres a second.
@@ -47,7 +47,7 @@ const SPEED: f32 = 5.2;
 // The seconds the wind needs to take it up.
 const TAKE_UP_S: f32 = 0.22;
 // The opacity of the thickest dust quad and of a grain.
-const DUST_OPACITY: f32 = 0.17;
+const DUST_OPACITY: f32 = 0.155;
 // How much more of the light behind it the dust takes away than it gives
 // back. Without it, thin dust in front of a blue sky looks pink.
 const SWALLOWS: f32 = 1.32;
@@ -63,12 +63,12 @@ const FULL_PIXEL_M: f32 = 0.028;
 const STREAK_S: f32 = 0.010;
 // The share of the ground's brightness that the sand has when no sun is
 // behind it.
-const LEAST_LIGHT: f32 = 1.12;
+const LEAST_LIGHT: f32 = 1.28;
 // The same with a sun behind it. A thin veil scatters more light to the eye
 // than the ground that it hides, and that is what makes it seen.
-const MOST_LIGHT: f32 = 1.55;
+const MOST_LIGHT: f32 = 1.85;
 // Fine airborne sand is paler than the ground.
-const PALE: vec3<f32> = vec3<f32>(1.34, 1.84, 3.8);
+const PALE: vec3<f32> = vec3<f32>(1.38, 1.78, 3.0);
 // How much farther than its edge's reach the sand flies.
 const FARTHER: f32 = 1.45;
 const PI: f32 = 3.14159265;
@@ -164,7 +164,7 @@ fn place(f: Flight, age: f32) -> vec3<f32> {
     let sway = broad * (0.05 + 0.16 * s) + fine * (0.04 + 0.12 * s);
     // It skips up off the edge, and its weight takes it down behind it.
     let size = sand.from_reach.w / 3.6;
-    let skip = 0.015 + size * (0.08 + 1.05 * f.stray.x * f.stray.x * f.stray.x) * (1.0 - exp(-1.5 * s / size)) * (1.0 - 0.8 * f.sinks);
+    let skip = 0.015 + size * (0.09 + 1.35 * f.stray.x * f.stray.x * f.stray.x) * (1.0 - exp(-1.5 * s / size)) * (1.0 - 0.8 * f.sinks);
     let fall = mix(0.05, 0.62, f.sinks) * age * age + 0.05 * age;
     at += vec3<f32>(0.0, skip - fall + sway.x * 0.75, 0.0) + side * sway.y;
     at += (f.stray - 0.5) * vec3<f32>(0.10 + 0.08 * s, 0.02 + 0.03 * s, 0.10 + 0.08 * s);
@@ -211,7 +211,7 @@ fn vertex(@location(0) corner: vec3<f32>) -> Varyings {
     let blew = blew_at(age);
     let near_end = min(own.w + 1.0 - sand.lit1.w, 2.0 - own.w - sand.lit2.w);
     let ends = smoothstep(0.0, 0.5, near_end + 0.2 * shred);
-    let gives = 0.9 * smoothstep(0.70 - 0.25 * blew, 0.86 - 0.25 * blew, shred) * ends * smoothstep(0.0, 0.35, blew);
+    let gives = 0.9 * smoothstep(0.72 - 0.25 * blew, 0.82 - 0.25 * blew, shred) * ends * smoothstep(0.0, 0.35, blew);
     if r.y >= gives {
         return out;
     }
@@ -239,6 +239,10 @@ fn vertex(@location(0) corner: vec3<f32>) -> Varyings {
     var along = step - eye * dot(step, eye);
     let seen = length(along) / max(length(step), 1e-4);
     along = select(normalize(cross(eye, vec3<f32>(0.0, 1.0, 0.0))), normalize(along), seen > 0.05);
+    if !grain {
+        // Always level, or dust that comes at the eye stands up in smears.
+        along = normalize(cross(vec3<f32>(0.0, 1.0, 0.0), eye) + vec3<f32>(1e-5, 0.0, 0.0));
+    }
     let side = cross(eye, along);
     var half_long: f32;
     var half_wide: f32;
@@ -246,11 +250,13 @@ fn vertex(@location(0) corner: vec3<f32>) -> Varyings {
         let width = GRAIN_M * mix(0.5, 1.4, r2.w);
         half_wide = 0.5 * max(width, LEAST_PX * pixel);
         half_long = max(0.5 * speed * STREAK_S * seen, half_wide);
+        // Beside the lens a grain would be a white dash across the sky.
+        opacity *= smoothstep(1.2, 2.6, far);
         // A grain drawn larger than it is hides less.
         opacity *= GRAIN_OPACITY * max(min(0.5 * width / half_wide, 1.0), 0.95) * mix(0.7, 1.0, r.w);
     } else {
         half_wide = mix(0.05, 0.15, r2.w) * (1.0 + 2.6 * share) * mix(1.0, sand.from_reach.w / 3.6, 0.8);
-        half_long = half_wide * mix(1.0, mix(2.0, 4.2, r.w), seen);
+        half_long = half_wide * mix(1.3, 2.6, r.w);
         // A far stretch has fewer puffs, and each of them is thicker and larger.
         let fewer = 9000.0 / max(sand.sun1.w, 1.0);
         opacity *= min(DUST_OPACITY * pow(fewer, 0.55), 0.5) * mix(0.4, 1.0, r.w);
@@ -299,10 +305,10 @@ fn fragment(in: Varyings) -> @location(0) vec4<f32> {
     let before = before_scene(in.position, in.at.w, max(2.0 * in.size, 0.05));
     if in.at.z < 0.5 {
         let grit = 0.6 * noise(vec3<f32>(in.grit, 0.5)) + 0.4 * noise(vec3<f32>(in.grit * 2.3, 9.5));
-        shape = shape * shape * smoothstep(0.30, 0.74, grit) * 2.3;
+        shape = shape * shape * smoothstep(0.36, 0.72, grit) * 2.4;
         shape *= before.x;
     }
-    let cover = saturate(shape * in.light.a) * mix(0.24, 1.0, before.y);
+    let cover = saturate(shape * in.light.a) * mix(0.50, 1.0, before.y);
     var colour = in.light.rgb;
     // Thin yellow sand over a blue sky mixes to pink. There it is drawn thin
     // and pale.
@@ -310,6 +316,6 @@ fn fragment(in: Varyings) -> @location(0) vec4<f32> {
     if sand.soft.w < 0.5 {
         colour = encode_22(min(colour, vec3<f32>(1.0)));
     }
-    let taken = min(cover * select(SWALLOWS, GRAIN_SWALLOWS, in.at.z > 0.5), 1.0);
+    let taken = min(cover * select(mix(1.95, SWALLOWS, before.y), GRAIN_SWALLOWS, in.at.z > 0.5), 1.0);
     return vec4<f32>(colour * cover, taken);
 }

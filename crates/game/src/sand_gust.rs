@@ -136,7 +136,7 @@ impl SandGust {
         let aside = (over - middle).abs() + 9.0 * wave(over * 0.21 + n * 3.1);
         let aside = 1.0 - smooth(0.7 * half, half, aside);
         let waves = wave(since * 0.8 + 0.6 * (over * 0.17).sin() + n * 11.0);
-        let waves = 0.62 + 0.38 * smooth(0.25, 0.7, waves);
+        let waves = 0.82 + 0.18 * smooth(0.25, 0.7, waves);
         let front = (-since * 0.6).exp();
         let profile =
             smooth(0.0, 0.9, since) * (1.0 - smooth(self.lasts_s - 5.0, self.lasts_s, since));
@@ -205,14 +205,14 @@ impl SandGust {
     }
 }
 
-/// Where the ripples change: patches of a metre or two.
+/// Where the ripples change: torn stretches that follow the crests.
 fn patch(p: Vec2) -> f32 {
     let edge = 1.0 - smooth(LIVE_M - 2.5, LIVE_M - 0.7, p.abs().max_element());
     if edge <= 0.0 {
         return 0.0;
     }
-    let v = 0.7 * noise(p / Vec2::new(2.3, 1.9), 5) + 0.3 * noise(p / Vec2::new(0.9, 0.8), 6);
-    edge * smooth(0.40, 0.62, v)
+    let v = 0.50 * noise(p / Vec2::new(1.3, 2.3), 5) + 0.50 * noise(p / Vec2::new(0.4, 1.1), 6);
+    edge * smooth(0.51, 0.65, v)
 }
 
 /// How far the field is bent after `n` gusts, in metres.
@@ -221,8 +221,8 @@ fn bend(p: Vec2, part: f32, n: f32) -> Vec2 {
         return Vec2::ZERO;
     }
     let salt = n as i32 * 2;
-    let along = 0.068 * n.rem_euclid(2.0) + 0.05 * (noise(p / Vec2::new(1.3, 1.1), 40 + salt) - 0.5);
-    let across = 0.24 * (noise(p / 1.5, 41 + salt) - 0.5);
+    let along = 0.068 * n.rem_euclid(2.0) + 0.05 * (noise(p / Vec2::new(2.0, 2.4), 40 + salt) - 0.5);
+    let across = 0.30 * (noise(p / 3.0, 41 + salt) - 0.5);
     part * Vec2::new(along, across)
 }
 
@@ -233,11 +233,11 @@ fn weights(p: Vec2, part: f32, since: f32) -> [f32; 2] {
     let wander2 = noise(p / Vec2::new(0.5, 0.7), 11);
     let own = noise(Vec2::new(p.x / 0.15 + 1.0 * wander, p.y / 0.45 + 0.8 * wander2), 7);
     let own = ((own - 0.12) / 0.76).clamp(0.0, 1.0);
-    let from = since - 1.2 - 21.0 * own;
-    let sunk = smooth(0.0, 5.5, from);
-    let risen = smooth(0.0, 6.0 + 7.0 * noise(p / Vec2::new(0.3, 0.5), 10), from - 1.2);
-    let inside = smooth(0.0, 0.07, part);
-    let old = (1.0 - risen) * (1.0 - inside) + (1.0 - 0.62 * sunk - 0.38 * risen) * inside;
+    let sunk = smooth(0.0, 3.5, since - 0.8 - 5.0 * own);
+    let late = noise(p / Vec2::new(0.35, 1.1), 10);
+    let risen = smooth(0.0, 15.0, since - 13.0 - 22.0 * late);
+    let inside = smooth(0.0, 0.45, part);
+    let old = (1.0 - risen) * (1.0 - inside) + (1.0 - 0.74 * sunk - 0.26 * risen) * inside;
     [old, risen]
 }
 
@@ -279,6 +279,23 @@ pub(crate) fn start(gust: Option<SandGust>, clock: f32) {
 pub fn at(clock: f32) -> Option<(SandGust, f32)> {
     let now = *NOW.read().unwrap_or_else(std::sync::PoisonError::into_inner);
     now.map(|(g, from)| (g, (clock - from).rem_euclid(3600.0)))
+}
+
+/// Where characters stand on the sand, in game X and Y.
+static STANDS: RwLock<Vec<Vec2>> = RwLock::new(Vec::new());
+
+pub(crate) fn stand(at: impl Iterator<Item = Vec2>) {
+    let mut stands = STANDS.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+    stands.clear();
+    stands.extend(at);
+}
+
+/// The four characters nearest to `near`, with 1 in w for each that there is.
+pub fn standing(near: Vec2) -> [Vec4; 4] {
+    let stands = STANDS.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut all: Vec<Vec2> = stands.clone();
+    all.sort_by(|a, b| a.distance_squared(near).total_cmp(&b.distance_squared(near)));
+    std::array::from_fn(|n| all.get(n).map_or(Vec4::ZERO, |p| Vec4::new(p.x, p.y, 0.0, 1.0)))
 }
 
 /// The gusts now, for the render world.

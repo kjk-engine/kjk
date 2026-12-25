@@ -30,6 +30,8 @@ struct Rush {
     // xyz the middle of the ground that is covered (Bevy space), w half its
     // side in metres.
     focus: vec4<f32>,
+    // xy where a character stands in game space, w 1 when there is one.
+    stands: array<vec4<f32>, 4>,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> rush: Rush;
@@ -37,10 +39,10 @@ struct Rush {
 
 const PI: f32 = 3.14159265;
 // The shares of the quads that are shadow and wisps. The rest are grains.
-const SHADOWS: f32 = 0.07;
-const WISPS: f32 = 0.24;
-const GRAIN_M: f32 = 0.0070;
-const LEAST_PX: f32 = 1.35;
+const SHADOWS: f32 = 0.05;
+const WISPS: f32 = 0.20;
+const GRAIN_M: f32 = 0.0080;
+const LEAST_PX: f32 = 1.5;
 const NO_LAND: f32 = -500.0;
 
 struct Varyings {
@@ -121,7 +123,32 @@ fn flying(game: vec2<f32>, seconds: f32) -> f32 {
     let cloud = 0.52 * noise(vec3<f32>(torn / 3.4, seconds * 0.22))
         + 0.31 * noise(vec3<f32>(torn / 1.15 + 9.0, seconds * 0.5))
         + 0.17 * noise(vec3<f32>(torn / 0.42 + 23.0, seconds * 0.9));
-    return gust * smoothstep(0.62 - 0.20 * gust, 0.73 - 0.17 * gust, cloud);
+    // Holes of many sizes. Even at its height the sand covers about a third.
+    let holes = smoothstep(0.30, 0.62, 0.6 * noise(vec3<f32>(torn / 0.30 + 5.0, seconds * 1.1)) + 0.4 * noise(vec3<f32>(torn / 0.12, 3.0)));
+    return gust * smoothstep(0.61 - 0.16 * gust, 0.78 - 0.16 * gust, cloud) * mix(0.35, 1.0, holes);
+}
+
+// The sand parts around whoever stands in it, and leaves a calm pocket behind.
+// xy where the sand at `game` goes, z how much of it is left there.
+fn parted(game: vec2<f32>) -> vec3<f32> {
+    let wind = rush.strong.place.zw;
+    let beside = vec2<f32>(-wind.y, wind.x);
+    var at = game;
+    var left = 1.0;
+    for (var n = 0u; n < 4u; n++) {
+        let who = rush.stands[n];
+        let rel = game - who.xy;
+        if who.w < 0.5 || dot(rel, rel) > 9.0 {
+            continue;
+        }
+        let down = dot(rel, wind);
+        let off = dot(rel, beside);
+        let near = exp(-4.0 * off * off) * exp(-0.9 * max(down, -2.0 * down));
+        at += beside * (select(-0.34, 0.34, off > 0.0) * near);
+        let pocket = smoothstep(-0.05, 0.15, down) * (1.0 - smoothstep(0.9, 1.9, down));
+        left *= 1.0 - pocket * (1.0 - smoothstep(0.16, 0.36, abs(off)));
+    }
+    return vec3<f32>(at, left);
 }
 
 fn phase(cosine: f32, g: f32) -> f32 {
@@ -157,10 +184,12 @@ fn vertex(@location(0) corner: vec3<f32>) -> Varyings {
     let inside = 1.0 - smoothstep(0.72, 0.98, rim);
 
     // The suns stand high, so the shadow lies almost under its sand.
-    let dense = flying(game, seconds) * inside * min(rush.land.w, 1.5);
+    let around = parted(game);
+    let dense = flying(game, seconds) * inside * around.z * min(rush.land.w, 1.5);
+    game = around.xy;
     let here = select(dense, dense * 0.98, shadow);
     // Single grains also fly in the thinner parts, where no dust hangs.
-    let least = own.z * select(0.55, 0.92, shadow || wisp);
+    let least = own.z * select(0.80, 0.92, shadow || wisp);
     let seen = smoothstep(least, least + 0.12, here);
     if seen <= 0.0 {
         return out;
@@ -181,7 +210,7 @@ fn vertex(@location(0) corner: vec3<f32>) -> Varyings {
         let world = vec3<f32>(spot.x, z + 0.07, -spot.y);
         out.position = position_world_to_clip(world);
         out.at = vec4<f32>(corner.xy, 0.0, dot(world - view.world_position, -view.world_from_view[2].xyz));
-        out.light = vec4<f32>(0.0, 0.0, 0.0, 0.5 * seen);
+        out.light = vec4<f32>(0.0, 0.0, 0.0, 0.20 * seen);
         out.grit = corner.xy * radius * 2.2 + more.yz * 200.0;
         out.size = radius;
         return out;
@@ -215,22 +244,22 @@ fn vertex(@location(0) corner: vec3<f32>) -> Varyings {
     var half_wide: f32;
     var opacity = seen;
     if wisp {
-        half_wide = mix(0.10, 0.40, more.x);
-        half_long = half_wide * mix(1.3, 2.3, more.y);
-        half_wide *= mix(0.62, 1.0, abs(eye.y));
-        opacity *= 0.27 * smoothstep(0.5, 2.2, far);
+        half_wide = mix(0.06, 0.24, more.x);
+        half_long = half_wide * mix(1.4, 2.9, more.y);
+        half_wide *= mix(0.42, 1.0, abs(eye.y));
+        opacity *= 0.40 * smoothstep(0.5, 2.2, far);
     } else {
         let width = GRAIN_M * mix(0.55, 1.5, own.w * own.w);
         half_wide = 0.5 * max(width, LEAST_PX * pixel);
         half_long = max(0.5 * length(way) * 0.009 * across_eye, half_wide);
-        opacity *= 0.92 * clamp(0.5 * width / half_wide, 0.45, 1.0) * smoothstep(0.35, 0.9, far);
+        opacity *= 0.92 * clamp(0.5 * width / half_wide, 0.45, 1.0) * smoothstep(1.4, 2.8, far);
     }
     let world = at + along * (corner.x * half_long) + beside * (corner.y * half_wide);
     let onward = saturate(max(phase(dot(-eye, rush.way1.xyz), 0.55), phase(dot(-eye, rush.way2.xyz), 0.55)) / phase(0.9, 0.55));
     let ground = rush.sun1.rgb * max(rush.way1.y, 0.0) + rush.sun2.rgb * max(rush.way2.y, 0.0) + rush.soft.rgb;
     // Now and then a grain's face throws the sun at the eye.
     let twinkle = select(0.0, 2.6, !wisp && fract(more.w * 57.0 + seconds * 2.3) < 0.07);
-    let bright = mix(1.02, 1.42, onward) * select(mix(0.40, 1.55, own.w), 1.02, wisp) + twinkle;
+    let bright = mix(1.02, 1.42, onward) * select(mix(0.90, 2.05, own.w), 1.40, wisp) + twinkle;
     let tint = select(vec3<f32>(1.0), vec3<f32>(1.05, 0.97, 1.06), wisp);
     out.light = vec4<f32>(rush.colour.rgb * tint * ground * bright, opacity);
     out.at = vec4<f32>(corner.xy, select(2.0, 1.0, wisp), dot(at - view.world_position, -view.world_from_view[2].xyz));
