@@ -1215,6 +1215,7 @@ fn setup_proving_ground(
             install_modules: std::sync::Arc::from([]),
             power_shapes: std::sync::Arc::from([]),
             saber_styles: std::sync::Arc::from([]),
+            mod_names: Default::default(),
             provider: None,
             mounted_providers: Vec::new(),
         },
@@ -1316,10 +1317,11 @@ pub(crate) fn setup(
     let scripts = sorted(ResType::NCS);
     let catalog = script_view::catalog(&resolver);
     let talk = resolver.talk.get();
-    let notes = resolver
+    let mut notes = resolver
         .read("nwscript", ResType::NSS)
         .map(|bytes| bytes.into_iter().map(char::from).collect::<String>())
         .map_or_else(BTreeMap::new, |text| script_ncs::catalog::notes(&text));
+    notes.extend(script_ncs::catalog::notes(script_ncs::kjk::SOURCE));
     let items = sorted(ResType::UTI);
     let waypoints = sorted(ResType::UTW);
     let doors = sorted(ResType::UTD);

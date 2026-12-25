@@ -104,6 +104,9 @@ pub enum CampaignIntent {
         bytes: Option<Vec<u8>>,
     },
     EmitModEvent(DeferredModEvent),
+    /// A change of the campaign that a mod asked for. The universe carries it out after the
+    /// cells of the tick, one after the other.
+    ModRequest(sim_core::campaign::ModRequest),
     RequestPauseNextTick {
         by: Option<Seat>,
         pause: bool,

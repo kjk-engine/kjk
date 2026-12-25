@@ -71,7 +71,7 @@ pub use location::{Location, locate, locate_with_rules};
 #[cfg(feature = "probes")]
 pub use mind::ActionMindProbes;
 pub use mind::{ActionMind, GunSpec, MindNav, OwnMind, PerchPlan, TargetView};
-pub use mod_data::ModData;
+pub use mod_data::{Heard, ModData};
 pub use mod_state::{
     DamageTaken, Feedback, InCombat, MAX_BUFFERED_MOD_RECORDS, ModCombatExchangeBuffer,
     ModCombatLogBuffer, ModFloatingFeedbackBuffer, ModPause, ModPauseState, ModSettings,

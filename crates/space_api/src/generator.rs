@@ -116,6 +116,20 @@ impl GeneratorRegistry {
             .map(|(_, generator)| generator)
     }
 
+    /// Adds a version of a generator. Two of them cannot be the same version of the same
+    /// generator.
+    pub fn add(&mut self, generator: Arc<dyn SystemGenerator>) -> Result<(), EngineError> {
+        let key = (generator.id(), generator.version());
+        if self.0.contains_key(&key) {
+            return Err(EngineError::Twice {
+                what: "generator of star systems",
+                id: format!("{} {}", key.0, key.1),
+            });
+        }
+        self.0.insert(key, generator);
+        Ok(())
+    }
+
     /// The versions of the generator `id`, from the oldest to the newest.
     pub fn versions(&self, id: &str) -> Vec<u32> {
         (self.0.keys())
@@ -215,15 +229,7 @@ impl SpaceEngine for EngineBuilder {
         &mut self,
         generator: impl SystemGenerator + 'static,
     ) -> Result<(), EngineError> {
-        let key = (generator.id(), generator.version());
         let registry = self.registry::<GeneratorRegistry>();
-        if registry.0.contains_key(&key) {
-            return Err(EngineError::Twice {
-                what: "generator of star systems",
-                id: format!("{} {}", key.0, key.1),
-            });
-        }
-        registry.0.insert(key, Arc::new(generator));
-        Ok(())
+        registry.add(Arc::new(generator))
     }
 }

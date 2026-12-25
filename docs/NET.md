@@ -509,7 +509,8 @@ step, the search for the cells and the encoding.
 A server can run several universes, for example one for each planet. A ship goes from one
 to another with everybody and everything aboard. A character can also go alone. This is
 called a handoff. The simulation has it, and no host uses it yet. The connection of a
-player does not move to another host either.
+player does not move to another host either. What is still missing is in
+`docs/superpowers/plans/2026-12-25-space-vehicles-handover.md`.
 
 - **Numbers.** The universes of a server share one set of numbers for characters, items,
   effects, ships and parts. Each universe gives out only its own share (`IdShare`). A ship
@@ -519,13 +520,22 @@ player does not move to another host either.
 - **Leaving.** `Universe::hand_off` takes the ship, its inside, its crew and its shots out
   of the old universe. The things, the experience and the looks of the crew go along. What
   belongs to the whole party stays, such as its credits and its journal. A ship cannot go
-  while it is docked, while it travels to another star system, or while somebody aboard
-  talks, trades, wrestles or plays a companion.
+  while it is docked, while it prepares a journey or flies within a star system, or while
+  somebody aboard talks, trades, wrestles or plays a companion.
 - **Arriving.** `Universe::take_in` brings the ship into a cell of the new universe. The
   host chooses the place, the seats of the players and the number of the ship's inside. The
   ship keeps its speed. When something is wrong, the universe says why and does not change.
 - **Once and only once.** Each handoff has a number of its own. A universe remembers which
   numbers it has taken in, so nothing happens when the same handoff comes a second time.
+- **Journeys.** `Universe::set_elsewhere` tells a universe which star systems and landing
+  sites other universes have. A ship that jumps, lands or takes off to such a place is on
+  its way in a cell of its own, which is nowhere. `Universe::bound_elsewhere` lists these
+  ships for the host (`UniverseView::departing`). The host hands them off during the
+  journey, and `Universe::arrival_of` says how they come into the other universe. There the
+  ship goes on with its journey, and pirates can pull it out of the jump. At the end of the
+  way the ship waits until the clients of its players are ready, but not longer than
+  `cells.handoff_wait_ms` in `data/rules/space.toml`. The clocks of the universes have to
+  agree. A ship that no host hands off stays in hyperspace.
 
 `universe_host::handoff::Handoffs` keeps the ships on the way in a folder. A server that
 stops at any moment has every ship exactly once when it starts again.
@@ -546,9 +556,43 @@ crew dropped between the save and the next handoff can be lost.
 Two processes can use the same folder, because each file is written by only one of them.
 A file gets its name only after all of it is on the disk.
 
-The checks are the group `two universes` of `kjk sim probes`. One of them stops the server
-at each place where it writes something, and another one lets three ships fly between three
-universes that stop again and again.
+The checks are the groups `two universes` and `jumps between servers` of
+`kjk sim probes`. One of them stops the server at each place where it writes something, and
+another one lets three ships fly between three universes that stop again and again.
+
+## Saving a universe while it runs (`universe_host::keeper`, `universe_host::storage`)
+
+A host can write its universe into a database while the players play. The game goes on
+during that time.
+
+- **Copy.** `Universe::checkpoint` copies the universe between two ticks. The thread of the
+  simulation does nothing else for a save. The largest copy in the checks took 0.10 ms.
+- **Rows.** A universe is saved as rows (`RowKey`, `Rows`). There is a row for the head, for
+  each cell and for each row of the campaign tables of mods. `UniverseHead::changes` finds
+  the rows that differ from the last save, and `UniverseHead::from_rows` makes the universe
+  again.
+- **Commits.** A `Commit` has all rows that changed in all cells since the commit before it,
+  so nothing can be in two places in the database. It also names its reasons, such as a
+  trade or a docking, and the players whose seats are kept.
+- **Pace.** `Pace` says when the universe is written. That is at least 30 ticks after the
+  last time when something important happened, and 30 seconds after the last time in any
+  case. A server that stops at once can lose what happened since the last commit.
+- **Database.** A project implements the trait `Database` for its own database. kjk has
+  `InMemory` and `Files`. `Files` keeps the commits in a folder, and it can go back to an
+  older commit.
+- **One writer.** `Database::claim` gives a process the universe with a new term. The
+  database refuses the commits of the process that had it before. That process then gets
+  `Kept::Superseded` and stops the universe.
+- **After a failure.** When a commit fails, nobody knows whether the database has it. The
+  next commit has the same number and every row, and it replaces the other one.
+- **Seats.** `Server::tokens` lists the players with their secret tokens, and
+  `Server::reserve` keeps their seats after a new start. The tokens are in the database in
+  readable form, so the database has to be kept secret.
+
+`UniverseHost::save_with` starts a keeper, `save_soon` asks for a commit, and `save_now`
+writes one and waits for it. What became of each copy is a `HostEvent::Kept`. The checks are
+the group `saved universes` of `kjk sim probes`. The sessions `a server that stops at once`
+and `a universe that another process takes` of `kjk net probes` check it with players.
 
 ## Mod component bandwidth and limits
 

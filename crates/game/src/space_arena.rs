@@ -127,6 +127,27 @@ pub fn crafts() -> Vec<LevelCraft> {
     ]
 }
 
+/// Where the stage is in the galaxy: beside the station whose sky it has, at the start of the
+/// galaxy's time. `None` for every other level.
+#[cfg(feature = "wasm-mods")]
+pub fn in_galaxy(level: &sim::Level) -> Option<sim::InGalaxy> {
+    if level.name() != NAME {
+        return None;
+    }
+    let (stars, beside) = (level.universe(), InternId::of(BESIDE));
+    let half = LEAN_DEG.to_radians() / 2.0;
+    let [x, w] = [half.sin(), half.cos()].map(f64::from);
+    Some(sim::InGalaxy {
+        spot: Some(space_api::Spot::In {
+            system: stars.place(beside)?.system,
+            at_mm: stars.place_mm(beside, 0)?,
+        }),
+        // The sky leans one way, so the stage leans the other way in the galaxy.
+        rot: sim::DetQuat::nearest([-x, 0.0, 0.0, w]),
+        galaxy_ms: 0,
+    })
+}
+
 /// The stage as a scene: the pad, the sky at the start of the galaxy's time, and
 /// the light of the star in it.
 /// A mod can take the station out of the records. The sky is then missing.

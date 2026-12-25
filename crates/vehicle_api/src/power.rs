@@ -13,6 +13,7 @@
 //! All of this follows from [`CraftSystems`], which every client has. A client that
 //! runs ahead of the host therefore gets the same numbers.
 
+use sim_core::craft::{Stat, part_state};
 use sim_core::math::{fmax, fmin};
 use sim_world::craft::{
     ControlFrame, CraftStats, CraftSystems, FittedPart, MAX_PARTS, MOST_PIPS, vehicle_buttons,
@@ -122,16 +123,23 @@ pub enum Effect {
     SensorCloak,
     /// The craft pulls another one to its dock port and holds it there.
     TractorBeam,
+    /// Nothing by itself. The hook of a mod that the part names does the work.
+    Hook,
 }
 
 /// The effects by their names in a record.
-const EFFECTS: [(&str, Effect); 5] = [
+const EFFECTS: [(&str, Effect); 6] = [
     ("afterburner_burst", Effect::AfterburnerBurst),
     ("shield_overcharge", Effect::ShieldOvercharge),
     ("chaff", Effect::Chaff),
     ("sensor_cloak", Effect::SensorCloak),
     ("tractor_beam", Effect::TractorBeam),
+    ("hook", Effect::Hook),
 ];
+
+/// The shortest rest after an effect that a hook works out. The host knows by this time in which
+/// tick the effect ended.
+const LEAST_REST_MS: u32 = 100;
 
 /// The keys that start an effect, by their names in a record.
 const SLOTS: [(&str, u16); 4] = [
@@ -188,6 +196,13 @@ impl ActiveDef {
                 ),
             ));
         }
+        if effect.1 == Effect::Hook && record.cooldown_ms < LEAST_REST_MS {
+            let says = format!(
+                "it is {}, and an effect of a mod needs {LEAST_REST_MS} at least",
+                record.cooldown_ms
+            );
+            return Err(("cooldown_ms", says));
+        }
         let heat = (0..=100).contains(&record.heat_cost);
         if !heat {
             let says = format!("it is {}, and it goes from 0 to 100", record.heat_cost);
@@ -217,6 +232,23 @@ impl ActiveDef {
             cooldown_ms: record.cooldown_ms as u16,
             heat: record.heat_cost as u16 * 10,
         })
+    }
+
+    /// Whether the effect of `part` began or ended in the tick of `msec` that has just run the
+    /// parts, as bits of `sim_core::craft::part_state`.
+    pub fn turned(&self, part: &FittedPart, msec: u32) -> u32 {
+        let [wait, rest, whole] = [
+            u32::from(part.wait_ms),
+            u32::from(self.cooldown_ms),
+            u32::from(self.duration_ms) + u32::from(self.cooldown_ms),
+        ];
+        if wait == whole {
+            part_state::BEGAN
+        } else if wait <= rest && wait + msec > rest {
+            part_state::ENDED
+        } else {
+            0
+        }
     }
 
     /// Whether the effect of `part` lasts now. [`FittedPart::wait_ms`] counts the
@@ -356,6 +388,7 @@ impl VehicleCatalog {
                 Some(usual * (2.0 - share(fitted.integrity, rules.worn_at)))
             })
             .reduce(|a, b| if b < a { b } else { a })
+            .map(|times| times * systems.times(Stat::JumpTime))
     }
 
     /// Whether `effect` lasts on a craft with these parts.
@@ -402,8 +435,7 @@ impl VehicleCatalog {
             sensors_m: vehicle.record.sensors_m,
             signature: vehicle.record.signature,
         };
-        let Some((systems, supply)) = systems.filter(|(systems, _)| !systems.parts.is_empty())
-        else {
+        let Some((systems, supply)) = systems else {
             return senses;
         };
         senses.sensors_m *= supply.boosted(Channel::Systems, rules);
@@ -424,6 +456,8 @@ impl VehicleCatalog {
         if self.has_effect(systems, Effect::SensorCloak) {
             senses.signature *= rules.cloaked;
         }
+        senses.sensors_m *= systems.times(Stat::Sensors);
+        senses.signature *= systems.times(Stat::Signature);
         senses
     }
 
@@ -455,6 +489,7 @@ impl VehicleCatalog {
                 change(&mut stats, name, *by, whole);
             }
         }
+        stats.mass_kg *= systems.times(Stat::Mass);
         // More mass on the same engines means less acceleration.
         let slower = vehicle.record.mass_kg / fmax(stats.mass_kg, 1.0);
         let power = supply.boosted(Channel::Engines, rules);
@@ -473,7 +508,33 @@ impl VehicleCatalog {
         stats.thrust[1] = brakes;
         stats.top_speed *= speed;
         stats.boost_speed *= speed;
+        if !systems.effects.is_empty() {
+            for (thrust, stat) in stats.thrust.iter_mut().zip(Stat::OF_THRUST) {
+                *thrust *= systems.times(stat);
+            }
+            for (turn, stat) in stats.turn.iter_mut().zip(Stat::OF_TURN) {
+                *turn *= systems.times(stat);
+            }
+            stats.top_speed *= systems.times(Stat::TopSpeed);
+            stats.boost_speed *= systems.times(Stat::BoostSpeed);
+        }
         within_limits(stats)
+    }
+
+    /// What the part number `nth` of a craft does now, as bits of
+    /// `sim_core::craft::part_state`. `supply` is what [`Self::supply`] says about the parts.
+    pub fn part_state(&self, fitted: &FittedPart, (supply, nth): (&Supply, usize)) -> u32 {
+        let active = self.part(fitted.part).and_then(|part| part.active);
+        let lasts = active.is_some_and(|active| active.lasts(fitted));
+        [
+            (supply.works(nth), part_state::WORKS),
+            (lasts, part_state::ACTIVE),
+            (fitted.on, part_state::ON),
+            (fitted.hot, part_state::TOO_HOT),
+        ]
+        .iter()
+        .filter(|(is, _)| *is)
+        .fold(0, |bits, (_, bit)| bits | bit)
     }
 
     /// The pips after the crew asked for `first`, the channel that has to go first.

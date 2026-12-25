@@ -305,6 +305,10 @@ kjk compiles a mod folder's NWScript source when it loads the profile. It compil
 - An include (`#include "name"`) that several Tier-1 mods have is read from the mod last in the solved load order, the order the records merge in. An include that a later `tsl_patch` layer, a plain folder or the game's `override/` serves over every mod's copy is read from there.
 - The compiled scripts are part of the record digest, and so of the profile's digest.
 
+### Vehicles in scripts
+
+The line `#include "kjk_vehicles"` gives a script functions for vehicles, ships and objects in space. [`vehicle-scripts.md`](vehicle-scripts.md) explains them. The include is a part of kjk, so the mod has no file with that name. kjk does not read a mod's own file with that name.
+
 ### Row numbers in scripts (`ROW_<TABLE>_<LABEL>`)
 
 A script names a row of a merged 2DA table as `ROW_<TABLE>_<LABEL>`. The compiler writes in the row's number after every mod's records are merged. The table and the label are matched without regard to case. The number is the row's install number, the number the game's own scripts speak. On KOTOR 1 kjk serves `spells.2da` and `feat.2da` with other numbers inside the engine, and a script still gets the install number. A name with no label after the table, such as `ROW_SPELLS_`, names no row.
@@ -364,12 +368,13 @@ Opening the profile against an actual game install additionally checks install-d
 
 ## 11. CLI Reference (`kjk mod`)
 
-- `kjk mod new <dir> --template <tier1-rules|tier1-records|tier1-hybrid|studio|vehicle|rover|mount|planet|ship|encounter> [--game <k1|tsl|ja>] [--id <id>] [--name <name>]`
+- `kjk mod new <dir> --template <tier1-rules|tier1-records|tier1-hybrid|studio|vehicle|rover|mount|planet|ship|encounter|script|system> [--game <k1|tsl|ja>] [--id <id>] [--name <name>]`
   - Scaffolds a starter Tier-1 mod directory (`studio` scaffolds an `engine_api = "0.4"` mod with `areas/` and `lighting/kinds.toml`, `vehicle` scaffolds a speeder bike with its own handling, `rover` scaffolds a vehicle on four wheels, `mount` lets characters ride banthas, `planet` scaffolds a planet that the galaxy map offers, `ship` scaffolds a small ship with parts that can be changed, and `encounter` scaffolds a ship fight that takes the place of the turret fight of the Ebon Hawk). Exits `2` if `<dir>` already exists and is non-empty, or if `--game ja` is passed with `tier1-records`, `tier1-hybrid`, `studio`, `vehicle`, `rover`, `mount`, `planet`, `ship`, or `encounter`.
 - `kjk mod check <mod-or-profile> [--format <text|json> | --json] [--strict]`
   - Validates a mod directory / `mod.toml` or a profile `.toml` offline, compiles the mods' scripts when an install of the game is found, and verifies referenced Jedi Academy assets when Jedi Academy is found.
   - The summary line counts the text lines and the compiled scripts, for example `2 text line(s), 1 script(s) compiled`. The JSON output has the fields `text_lines`, `scripts_compiled` (`null` when nothing was compiled), `ja_assets_checked` (`null` when skipped), `kotor_map_rooms_checked` (`null` when skipped), and `skipped_checks`.
   - The summary line of a single mod also counts its level files, for example `1 level file(s)`. The JSON output has the fields `level_files` and `level_capabilities`. Profile checks also include `level_files` and `level_changes` (every area entry, map, cut, light kind, or bake replaced or removed across mods).
+  - When two mods change the same field of a record, the later mod counts. The output has a line for each such conflict, with the record, the field, both mods and their files. When the game starts, its log names the first 20 conflicts in the same way.
   - Exit `0`: validation succeeded. Any non-fatal warnings (or non-strict record conflicts) are included in the output. Skipped script, KOTOR map room, or Jedi Academy checks do not fail `--strict`.
   - Exit `2`: validation failed due to a schema, rule, record, missing path, dependency, cycle, or I/O error — or due to a conflict/warning when `--strict` is set.
 - `kjk mod drive [<dir>] [--vehicle <name>] [--msec <n>] [--format <text|json> | --json]`

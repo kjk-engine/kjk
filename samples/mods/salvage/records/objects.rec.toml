@@ -1,0 +1,46 @@
+schema = 1
+
+# A container that a pilot takes on board with a key. The script says what is in it.
+[[records]]
+record = "salvage:object/cargo"
+[records.fields]
+name = "Lost Cargo"
+model = "plc_rpcont1"
+# The model stands on its lower end, and the middle of the container is higher.
+model_at = [0.0, 0.0, -1.89]
+hull = [{ at = [0.0, 0.0, 0.0], half = [0.82, 0.82, 1.89] }]
+hull_points = 60
+use_m = 50.0
+use_text = "Take the cargo on board"
+used_up = true
+# A tractor beam holds the container here.
+[records.fields.ports.lock]
+kinds = ["dock"]
+at = [0.82, 0.0, 0.0]
+
+# A mine works by itself when a ship is closer than 60 m. It is hard to find, and a shot destroys
+# it. Ships fly through it, because it has exploded before they reach it.
+[[records]]
+record = "salvage:object/mine"
+[records.fields]
+name = "Mine"
+model = "mgf_mine01"
+hull = [{ at = [0.0, 0.0, 0.0], half = [2.6, 2.6, 2.4] }]
+solid = false
+hull_points = 25
+signature = 0.1
+used_by = "near"
+use_m = 60.0
+
+# A large rock. Ships cannot fly through it, and sensors do not find a ship behind it.
+[[records]]
+record = "salvage:object/rock"
+[records.fields]
+name = "Rock"
+hull = [
+    { at = [0.0, 0.0, 0.0], half = [38.0, 24.0, 20.0] },
+    { at = [6.0, 4.0, 3.0], half = [26.0, 30.0, 16.0], turn_deg = [35.0, 20.0, 0.0] },
+    { at = [-12.0, -5.0, -4.0], half = [22.0, 20.0, 24.0], turn_deg = [-20.0, 0.0, 30.0] },
+]
+signature = 2.0
+blocks_sensors = true

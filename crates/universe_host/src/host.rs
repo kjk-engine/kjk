@@ -33,7 +33,9 @@ use sim::{
     TickRate, Universe, WorldConfig,
 };
 
+use crate::keeper::{Keeper, Kept};
 use crate::stepper::{UniverseSlot, UniverseStepped, UniverseStepper};
+use crate::storage::{Guest, Reason};
 use crate::view::{Asks, Leaving, UniverseView, Viewer};
 
 /// The cells of the players are read once in so many ticks.
@@ -124,6 +126,9 @@ pub enum HostEvent {
         cell: CellId,
         notice: Notice,
     },
+    /// What became of a copy for the database ([`UniverseHost::save_with`]). When another
+    /// process has the universe, it takes no more ticks, and the caller stops this host.
+    Kept(Kept),
 }
 
 /// A finished tick, for a recording and for measurements.
@@ -172,6 +177,8 @@ pub struct UniverseHost {
     queued: VecDeque<(u64, u32, TickInput)>,
     /// What waits until a break ends.
     after_break: Vec<(Seat, Action)>,
+    /// What the project says about trades of mods, for the next tick.
+    approvals: Vec<Action>,
     asks: Arc<Asks>,
     /// The cells of the players are read after the next tick in any case.
     asks_now: bool,
@@ -189,6 +196,7 @@ pub struct UniverseHost {
     held: BTreeSet<CellId>,
     refused: Vec<Leaving>,
     events: VecDeque<HostEvent>,
+    keeper: Option<Keeper>,
 }
 
 impl UniverseHost {
@@ -220,6 +228,7 @@ impl UniverseHost {
             seats: seats_of(server),
             added: Arc::new(added),
             interest: true,
+            copy: false,
         });
         let view = Viewer::default().look(&mut universe, &snapshots, false, &asks);
         let levels = (ids.iter())
@@ -235,6 +244,7 @@ impl UniverseHost {
             clock: None,
             queued: VecDeque::new(),
             after_break: Vec::new(),
+            approvals: Vec::new(),
             asks,
             asks_now: false,
             needed: BTreeMap::new(),
@@ -245,6 +255,7 @@ impl UniverseHost {
             held: BTreeSet::new(),
             refused: Vec::new(),
             events: VecDeque::new(),
+            keeper: None,
         };
         host.stepper.check_in(&mut host.slot);
         if server.newest_tick() < Some(moment.tick) {
@@ -275,6 +286,46 @@ impl UniverseHost {
         self.asks_now = true;
     }
 
+    /// From now on `keeper` saves the universe while the game goes on.
+    pub fn save_with(&mut self, now: NetTime, server: &mut Server, keeper: Keeper) -> Vec<Landed> {
+        let (_, landed) =
+            self.with_universe(now, server, |universe| universe.keep_mod_events(true));
+        self.keeper = Some(keeper);
+        landed
+    }
+
+    /// The universe is saved soon because of `reason`.
+    pub fn save_soon(&mut self, reason: Reason) {
+        if let Some(keeper) = &mut self.keeper {
+            keeper.note(reason);
+        }
+    }
+
+    /// Saves the universe and waits for it, for example before the server stops. What became
+    /// of it is an event.
+    pub fn save_now(&mut self, now: NetTime, server: &mut Server) -> Vec<Landed> {
+        if self.keeper.is_none() {
+            return Vec::new();
+        }
+        let (copy, landed) = self.with_universe(now, server, Universe::checkpoint);
+        if let (Some(keeper), Some(copy)) = (&mut self.keeper, copy) {
+            let mut kept = Vec::from_iter(keeper.wait());
+            if !kept.contains(&Kept::Superseded) {
+                keeper.keep(copy, guests_of(server));
+                kept.extend(keeper.wait());
+            }
+            kept.into_iter().for_each(|kept| self.note_kept(kept));
+        }
+        landed
+    }
+
+    fn note_kept(&mut self, kept: Kept) {
+        if kept == Kept::Superseded {
+            self.state = State::Over;
+        }
+        self.events.push_back(HostEvent::Kept(kept));
+    }
+
     /// The next thing that the caller has to know.
     pub fn poll_event(&mut self) -> Option<HostEvent> {
         self.events.pop_front()
@@ -285,6 +336,9 @@ impl UniverseHost {
     pub fn turn(&mut self, now: NetTime, server: &mut Server) -> Vec<Landed> {
         let stepped = self.stepper.drain(&mut self.slot);
         let landed = self.land(now, server, stepped);
+        if let Some(kept) = self.keeper.as_mut().and_then(Keeper::poll) {
+            self.note_kept(kept);
+        }
         self.queue_due(now, server);
         landed
     }
@@ -356,14 +410,22 @@ impl UniverseHost {
         for (seat, action) in self.actions(server, paused) {
             input.act(seat, action);
         }
+        for answer in self.approvals.drain(..) {
+            input.act(Seat(0), answer);
+        }
         let seats = seats_of(server);
         self.asks_now |= seats != self.asks.seats;
         let mut asks = (*self.asks).clone();
         asks.interest = tick.is_multiple_of(INTEREST_EVERY) || std::mem::take(&mut self.asks_now);
         if asks.seats != seats {
+            self.note_seats(tick, &asks.seats, &seats);
             asks.seats = seats;
             self.asks = Arc::new(asks.clone());
         }
+        asks.copy = self
+            .keeper
+            .as_ref()
+            .is_some_and(|keeper| keeper.wants(tick));
         let msec = self.rate.msec(tick);
         self.tick = tick;
         self.queued.push_back((tick, msec, input.clone()));
@@ -374,6 +436,22 @@ impl UniverseHost {
             StepReason::Authority,
             Some(Arc::new(asks)),
         );
+    }
+
+    /// Players came or left, so the universe is saved soon.
+    fn note_seats(&mut self, tick: u64, before: &[Seat], now: &[Seat]) {
+        let Some(keeper) = &mut self.keeper else {
+            return;
+        };
+        let new = (now.iter().filter(|seat| !before.contains(seat))).map(|seat| (seat, "joined"));
+        let gone = (before.iter().filter(|seat| !now.contains(seat))).map(|seat| (seat, "left"));
+        for (seat, what) in new.chain(gone) {
+            keeper.note(Reason {
+                tick,
+                seat: Some(*seat),
+                ..Reason::of_server(format!("player.{what}"))
+            });
+        }
     }
 
     /// Whether the universe takes a tick now, apart from the clock.
@@ -445,6 +523,7 @@ impl UniverseHost {
             let Some((tick, msec, input)) = self.queued.pop_front() else {
                 continue;
             };
+            self.approvals.append(&mut stepped.approvals);
             let mut frames = BTreeMap::new();
             if let Some(view) = stepped.view.take() {
                 let step = &stepped.step;
@@ -486,6 +565,12 @@ impl UniverseHost {
         moment: &Moment<'_>,
         view: UniverseView,
     ) -> BTreeMap<CellId, CellFrame> {
+        if let Some(keeper) = &mut self.keeper {
+            keeper.hear(&view.events);
+            if let Some(copy) = view.copy {
+                keeper.keep(*copy, guests_of(server));
+            }
+        }
         self.active = moment.snapshots.keys().copied().collect();
         self.living = view.living;
         self.over_areas = view.over_areas;
@@ -653,6 +738,12 @@ fn open_space() -> CellAbout {
         },
         level: None,
     }
+}
+
+/// Everybody whose seat is kept when the server starts again.
+fn guests_of(server: &Server) -> Vec<Guest> {
+    let tokens = server.tokens().into_iter();
+    tokens.map(|(seat, token)| Guest { seat, token }).collect()
 }
 
 /// The seats with a player, by rising number.

@@ -42,7 +42,7 @@ impl Sky {
             return Err(Refusal::NoWay);
         }
         let rules = self.catalog.travel_in(system).ok_or(Refusal::NoWay)?;
-        let ask = self.cruising(system, at_mm, Some(site.of));
+        let ask = self.cruising(ship, (system, at_mm), Some(site.of));
         Ok(JumpPlan {
             charge_ms: rules.lands(&ask, site.of)?,
             jump_ms: site.record.least_ms,
@@ -55,12 +55,17 @@ impl Sky {
         (site.of.is_some() && !site.record.landings.is_empty()).then_some(site)
     }
 
-    /// The site of the area `area`, and how long a ship prepares before it takes off there.
-    fn plan_launch(&self, area: &str) -> Result<(&SiteDef, u32), Refusal> {
-        let site = self.catalog.landable_in(area).ok_or(Refusal::NoWay)?;
+    /// The site of the area `area`.
+    fn launch_site(&self, area: &str) -> Result<&SiteDef, Refusal> {
+        self.catalog.landable_in(area).ok_or(Refusal::NoWay)
+    }
+
+    /// How long `ship` prepares before it takes off in the area `area`, in milliseconds.
+    fn plan_launch(&self, ship: &Ship, area: &str) -> Result<u32, Refusal> {
+        let site = self.launch_site(area)?;
         let of = self.catalog.place(site.of).ok_or(Refusal::NoWay)?;
         let rules = self.catalog.travel_in(of.system).ok_or(Refusal::NoWay)?;
-        Ok((site, rules.launch_ms()))
+        Ok(rules.launch_ms(&self.arrival(ship.class, of.id, 0)))
     }
 }
 
@@ -80,6 +85,9 @@ impl Universe {
             };
             let sites = ships.iter().filter_map(|(_, travel)| down_to(travel));
             wanted.extend(sites.filter(|site| {
+                if self.space.elsewhere.contains_key(site) {
+                    return false;
+                }
                 let site = sky.landable(*site);
                 site.is_some_and(|site| self.area_of(&site.record.module).is_none())
             }));
@@ -121,7 +129,7 @@ impl Universe {
         }
         let sky = self.sky(cell).ok_or(Refusal::NotNow)?;
         let area = self.area_name(cell).ok_or(Refusal::NotNow)?;
-        let (_, charge_ms) = sky.plan_launch(&area)?;
+        let charge_ms = sky.plan_launch(ship, &area)?;
         if !ship.flies_in_space {
             return Err(Refusal::NoWay);
         }
@@ -152,7 +160,7 @@ impl Universe {
     ) -> Result<(), Refusal> {
         let sky = self.sky(cell).ok_or(Refusal::NotNow)?;
         let area = self.area_name(cell).ok_or(Refusal::NotNow)?;
-        let (site, _) = sky.plan_launch(&area)?;
+        let site = sky.launch_site(&area)?;
         let home = self.launch_berth(cell, id, ship);
         let home = home.ok_or(Refusal::NotNow)?;
         if !self.crew_has_berth(id, until_ms) {
@@ -186,6 +194,12 @@ impl Universe {
         let (Some(ship), Some(sky)) = (self.ship(cell, id), self.sky(cell)) else {
             return;
         };
+        if self
+            .ends_elsewhere(&Travel::Descent(descent), &sky)
+            .is_some()
+        {
+            return;
+        }
         let Some(site) = sky.landable(descent.site) else {
             // The site is gone, because the game goes on with other records.
             return self.strand((cell, id), &ship);
@@ -194,8 +208,11 @@ impl Universe {
             went.extend(self.land((cell, id), &ship, (site, descent.until_ms)));
             return;
         }
+        if !self.crew_has_berth(id, descent.until_ms) {
+            return;
+        }
         match self.appear((cell, id), &ship, (site.of, true), &sky) {
-            Appears::Yes => self.told(id, TravelStep::Exited(site.of)),
+            Appears::Yes => self.told(id, TravelStep::Risen(site.of)),
             Appears::Later => {}
             Appears::Nowhere => self.strand((cell, id), &ship),
         }

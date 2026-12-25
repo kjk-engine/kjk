@@ -11,6 +11,7 @@ use sim_world::craft::{CraftPilot, Order, Wing};
 use vehicle_api::{Foe, Member, Orders, Place, Targets, VehicleCatalog, apart, share_out};
 
 use super::craft_missiles::Mark;
+use super::craft_plans::doing;
 use super::craft_sky::{Flight, Flown, Known};
 use super::craft_travel::along;
 use crate::action::WingOrder;
@@ -19,8 +20,8 @@ use crate::action::WingOrder;
 const STEP_M: f32 = 500.0;
 
 /// A squad whose leader is gone or out of action gets the craft with the first place as
-/// its new leader, and the others move up. An order to attack somebody who is gone, out of
-/// action or who has surrendered ends. Returns the pilots that changed.
+/// its new leader, and the others move up. An order or a plan to attack somebody who is gone, out
+/// of action or who has surrendered ends. Returns the pilots that changed.
 pub(super) fn close_ranks(flight: &mut Flight<'_>) -> Vec<(SimId, CraftPilot)> {
     let is_lost =
         |flight: &Flight<'_>, id: SimId| flight.find(id).is_none_or(|craft| craft.seen.is_disabled);
@@ -62,14 +63,23 @@ pub(super) fn close_ranks(flight: &mut Flight<'_>) -> Vec<(SimId, CraftPilot)> {
         }
     }
     for (at, pilot) in pilots(flight) {
-        let is_over = |id: SimId| {
+        let is_over = |order: Option<Order>| {
+            let Some(Order::Attack(id)) = order else {
+                return false;
+            };
             is_lost(flight, id) || flight.find(id).is_some_and(|craft| craft.has_given_up)
         };
-        if let Order::Attack(target) = pilot.order
-            && is_over(target)
+        let is_over = [is_over(Some(pilot.order)), is_over(pilot.planned)];
+        if is_over != [false; 2]
             && let Some(pilot) = &mut flight.list[at].pilot
         {
-            pilot.order = Order::Free;
+            if is_over[0] {
+                pilot.order = Order::Free;
+            }
+            // The pilot does what it is told until its planner has the next turn.
+            if is_over[1] {
+                pilot.planned = None;
+            }
             changed.push(at);
         }
     }
@@ -126,7 +136,7 @@ pub(super) fn order(
 /// Where the craft `own` flies while it attacks nobody.
 fn place(flight: &Flight<'_>, catalog: &VehicleCatalog, own: &Flown<'_>) -> Option<Place> {
     let pilot = own.pilot?;
-    match pilot.order {
+    match doing(catalog, &pilot) {
         Order::Hold(at) => {
             return Some(Place {
                 at,
@@ -190,7 +200,7 @@ pub(super) fn new_orders(
     catalog: &VehicleCatalog,
     own: &Flown<'_>,
 ) -> Orders {
-    let order = own.pilot.map_or(Order::Free, |pilot| pilot.order);
+    let order = (own.pilot.as_ref()).map_or(Order::Free, |pilot| doing(catalog, pilot));
     let targets = match order {
         Order::Attack(target) => Targets::Only(target),
         Order::Follow | Order::Hold(_) => Targets::Nobody,
@@ -255,7 +265,7 @@ fn shared(
         .collect();
     let members: Vec<Member> = (squad.iter())
         .filter_map(|(_, craft)| {
-            let pilot = (craft.pilot).filter(|pilot| pilot.order.is_free())?;
+            let pilot = (craft.pilot).filter(|pilot| doing(catalog, pilot).is_free())?;
             Some(Member {
                 id: craft.seen.id,
                 at: craft.seen.body.pos,

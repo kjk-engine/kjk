@@ -785,7 +785,16 @@ pub struct Goods {
     /// persisted across module transitions and saves so UI toasts (such as
     /// datapad previews) do not re-fire on re-acquisition (e.g. TSF locker).
     pub seen_templates: BTreeSet<String>,
+    /// The credits of each player, by seat, when the project gives each of
+    /// them their own (`[session.belongs_to]`). `gold` is not theirs then.
+    pub purses: Vec<(u8, i32)>,
+    /// The prices that mods made in the trades, in the place of the prices
+    /// that follow from the stores' terms.
+    pub offers: Vec<crate::script::quotes::Offer>,
 }
+
+/// The bit of the gold that says that purses and offers follow at the end.
+const HAS_MORE: u32 = 1 << 31;
 
 /// Where an item lies on an area's floor (`CreateItemOnFloor`): metres,
 /// game space, facing `yaw` degrees. Its holder is the area.
@@ -843,8 +852,26 @@ impl Goods {
             .map_or(cost, |(_, multiplier)| multiplied(cost, *multiplier))
     }
 
+    /// The credits that the player of a seat has.
+    pub fn credits(&self, seat: crate::input::Seat) -> i32 {
+        let mut purses = self.purses.iter();
+        let own = purses.find(|(of, _)| *of == seat.0);
+        own.map_or(self.gold, |(_, gold)| *gold)
+    }
+
+    /// The price of an item in the trade of `trader`, when mods made one.
+    pub fn offer(&self, trader: u32, is_buying: bool, template: &str) -> Option<u32> {
+        let mut offers = self.offers.iter();
+        let offer = offers.find(|offer| {
+            (offer.trader, offer.is_buying) == (trader, is_buying)
+                && offer.template.eq_ignore_ascii_case(template)
+        });
+        offer.map(|offer| offer.price)
+    }
+
     pub(crate) fn encode(&self, out: &mut Writer) {
-        out.u32(self.gold as u32);
+        let has_more = !self.purses.is_empty() || !self.offers.is_empty();
+        out.u32(self.gold as u32 | if has_more { HAS_MORE } else { 0 });
         out.u32(self.items.len() as u32);
         for (id, item) in &self.items {
             out.u32(*id);
@@ -877,10 +904,25 @@ impl Goods {
         for template in &self.seen_templates {
             out.string(template);
         }
+        if has_more {
+            out.u8(self.purses.len() as u8);
+            for (seat, gold) in &self.purses {
+                out.u8(*seat);
+                out.u32(*gold as u32);
+            }
+            out.u32(self.offers.len() as u32);
+            self.offers.iter().for_each(|offer| offer.encode(out));
+        }
     }
 
     pub(crate) fn decode(input: &mut Reader) -> Result<Goods, DecodeError> {
-        let gold = input.u32()? as i32;
+        let gold = input.u32()?;
+        let has_more =
+            gold & HAS_MORE != 0 && input.since(crate::since::snapshot::M5_SPACE_VEHICLES_SHIPS);
+        let gold = match has_more {
+            true => (gold & !HAS_MORE) as i32,
+            false => gold as i32,
+        };
         let mut items: Vec<(u32, Item)> = Vec::new();
         for _ in 0..input.u32()? {
             let at = input.at();
@@ -950,8 +992,19 @@ impl Goods {
                 seen_templates.insert(input.string()?);
             }
         }
+        let (mut purses, mut offers) = (Vec::new(), Vec::new());
+        if has_more {
+            for _ in 0..input.u8()? {
+                purses.push((input.u8()?, input.u32()? as i32));
+            }
+            for _ in 0..input.u32()? {
+                offers.push(crate::script::quotes::Offer::decode(input)?);
+            }
+        }
         Ok(Goods {
             gold,
+            purses,
+            offers,
             items,
             trades,
             floor,

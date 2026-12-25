@@ -2,8 +2,8 @@
 
 use collision::trig::{atan2_deg, sin_cos_deg};
 use record_types::{FieldError, FromRecord, Value};
-use sim_core::DetQuat;
 use sim_core::math::{Vec3, add, cross, dot, fmax, mad, scale, sub};
+use sim_core::{DetQuat, InternId, SimId};
 use sim_world::craft::{CraftSystems, SeatState, triggers};
 
 use crate::catalog::{VehicleCatalog, VehicleDef, turned};
@@ -39,6 +39,57 @@ impl Launcher<'_> {
         let angle = between(rot.turn_f32(self.along), to);
         (far <= self.guidance.lock_m && angle <= self.guidance.lock_deg).then_some(angle)
     }
+}
+
+/// A missile in flight.
+#[derive(Debug, Clone, Copy)]
+pub struct GuidedMissile<'a> {
+    pub id: SimId,
+    /// The number of its guidance record.
+    pub record: InternId,
+    pub guidance: &'a GuidanceRecord,
+    /// The craft that fired it.
+    pub shooter: SimId,
+    /// The craft that it follows. It has none when it was fired without a lock or lost its
+    /// target.
+    pub target: Option<SimId>,
+    /// How long it has been flying.
+    pub age_ms: u32,
+    /// The way from the missile to its target, along the axes of the cell. It is 0 without a
+    /// target.
+    pub to: Vec3,
+    pub vel: Vec3,
+    /// The velocity of the target.
+    pub target_vel: Vec3,
+}
+
+/// What a missile does in a tick.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Guided {
+    /// It turns to this direction as fast as it can. The direction can have any length. With 0 it
+    /// flies straight on.
+    Toward(Vec3),
+    /// It loses its target and flies straight on.
+    Lost,
+}
+
+/// A way for missiles to find their targets. A guidance record names it as its `guide`. The rules
+/// of [`crate::HandlingModel`] for numbers hold here too.
+pub trait MissileGuide: Send + Sync {
+    /// The name in the field `guide` of a guidance record. That of a mod is its id, a colon and
+    /// a name.
+    fn id(&self) -> &str;
+
+    /// Writes what each of `missiles` does in the tick of `msec` milliseconds to the same place
+    /// of `out`. They are by rising number. A missile without an answer does what its record
+    /// says ([`GuidanceRecord::steered`]).
+    fn guide(
+        &self,
+        now_ms: u64,
+        msec: u32,
+        missiles: &[GuidedMissile<'_>],
+        out: &mut [Option<Guided>],
+    );
 }
 
 impl VehicleCatalog {
@@ -100,6 +151,19 @@ impl GuidanceRecord {
             ));
         }
         Ok(record)
+    }
+
+    /// The velocity of a missile after `msec` in which it turns to the direction `way`. It keeps
+    /// its speed.
+    pub fn turned(&self, vel: Vec3, way: Vec3, msec: u32) -> Vec3 {
+        let (speed, far) = (length(vel), length(way));
+        let is_number = far.is_finite() && far > 0.0;
+        if speed <= 0.0 || !is_number {
+            return vel;
+        }
+        let most = self.turn_deg_s * msec as f32 / 1_000.0;
+        let nose = scale(vel, 1.0 / speed);
+        scale(towards(nose, scale(way, 1.0 / far), most), speed)
     }
 
     /// The velocity of a missile after `msec`. `to` is the way from the missile to

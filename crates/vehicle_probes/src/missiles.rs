@@ -36,7 +36,7 @@ fn launching() -> Command {
 }
 
 /// Switches the launchers of `craft` on again.
-fn arm(fight: &mut Fight, craft: SimId) -> Result<(), String> {
+pub(crate) fn arm(fight: &mut Fight, craft: SimId) -> Result<(), String> {
     let catalog = fight.drive.level.vehicles().clone();
     let cell = (fight.drive.universe.cell_mut(CELL)).ok_or("no cell")?;
     cell.sim_mut().change_craft(craft, |craft| {
@@ -72,7 +72,7 @@ fn guidance(fight: &Fight) -> Result<GuidanceRecord, String> {
 }
 
 /// The pilot's seat of the player's ship.
-fn seat(fight: &mut Fight) -> Result<SeatState, String> {
+pub(crate) fn seat(fight: &mut Fight) -> Result<SeatState, String> {
     let seats = fight.drive.state()?.seats.ok_or("no seats")?;
     seats.0.first().copied().ok_or("no seat".into())
 }

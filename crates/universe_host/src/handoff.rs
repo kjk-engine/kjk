@@ -10,8 +10,8 @@
 //! 2. The new universe takes the ship in ([`Handoffs::receive`]) or turns it down
 //!    ([`Handoffs::decline`]). Its answer is on the disk before anything changes in it.
 //! 3. A ship that was turned down goes back to the old universe ([`Handoffs::take_back`]).
-//! 4. After each save of a universe the host calls [`Handoffs::saved`]. A handoff that both
-//!    saves know is removed from the disk.
+//! 4. After each save of a universe the host calls [`Handoffs::saved`] with what the save
+//!    remembers of its handoffs. A handoff that both saves know is removed from the disk.
 //!
 //! A universe that was loaded can be older than some of its handoffs. [`Handoffs::recover`]
 //! carries them out again, each only when the save does not know it.
@@ -24,7 +24,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
-use sim::handoff::{Arrival, Handoff, HandoffId, HandoffRefused};
+use sim::handoff::{Arrival, Handoff, HandoffId, HandoffMarks, HandoffRefused};
 use sim::{CellId, Level, SimId, Universe};
 
 /// Makes the level of a cell. The name is that of its module.
@@ -390,8 +390,8 @@ impl<S: Store> Handoffs<S> {
     }
 
     /// The ship that another universe turned down comes back into `old`. Without an
-    /// `arrival` it comes back to the place where it was. The answer is false when it did so
-    /// before.
+    /// `arrival` it comes back to the place where it was, or goes on with its journey. The
+    /// answer is false when it did so before.
     pub fn take_back(
         &mut self,
         old: &mut Universe,
@@ -412,8 +412,17 @@ impl<S: Store> Handoffs<S> {
         if old.campaign().clock.tick <= handoff.tick {
             return Err(HandoffRefused::Early.into());
         }
-        let arrival = arrival.unwrap_or(&handoff.left);
-        self.come_in(old, id, (File::Back, &arrival.to_bytes()), arrival, levels)
+        let left = &handoff.left;
+        let mut own = left.insides.iter().chain([&left.cell]);
+        // Since the ship left, the universe can have started again from an older save, and
+        // then it gives out the numbers of these cells once more.
+        let is_gone = handoff.travels && own.any(|cell| old.frames().contains_key(cell));
+        let arrival = match arrival {
+            Some(arrival) => arrival.clone(),
+            None if is_gone => old.arrival_of(&handoff)?,
+            None => left.clone(),
+        };
+        self.come_in(old, id, (File::Back, &arrival.to_bytes()), &arrival, levels)
     }
 
     /// Writes `answer` and then brings the ship into `universe`. When the universe refuses
@@ -452,19 +461,20 @@ impl<S: Store> Handoffs<S> {
         Ok(false)
     }
 
-    /// The newest save of `universe` is on the disk, and nothing has happened in it since.
-    /// Handoffs that both universes have saved are removed.
-    pub fn saved(&mut self, universe: &Universe) -> Result<(), Failed> {
+    /// The newest save of a universe is on the disk, and `save` is what it remembers of its
+    /// handoffs (`UniverseHead::handoffs`). Handoffs that both universes have saved are
+    /// removed.
+    pub fn saved(&mut self, save: &HandoffMarks) -> Result<(), Failed> {
         self.sweep()?;
-        let own = universe.share().nth;
+        let own = save.share().nth;
         for id in self.pick(|id| Ok(id.from == own || id.to == own))? {
             let Some(answer) = self.answer(id)? else {
                 continue;
             };
             let knows = match answer {
-                _ if id.to == own => universe.is_done(id),
-                Answer::Taken(_) => universe.wrote(id),
-                Answer::Declined => universe.is_done(id),
+                _ if id.to == own => save.is_done(id),
+                Answer::Taken(_) => save.wrote(id),
+                Answer::Declined => save.is_done(id),
             };
             // The old universe can know an answer that is not the last one, when the new one
             // lost its own save of it.

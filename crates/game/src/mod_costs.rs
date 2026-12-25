@@ -58,6 +58,22 @@ pub(crate) struct Line {
     pub(crate) dropped: u64,
     pub(crate) faults: u64,
     pub(crate) last_fault: Option<String>,
+    /// The periods of the mod's system that began too late, and the most fuel that one of its
+    /// calls used.
+    pub(crate) late: u64,
+    pub(crate) most_fuel: u64,
+    /// How often the mod was not asked about a vehicle because there was no time: turns of parts
+    /// and of AI pilots, hits, looks of sensors, and ships in a large battle.
+    pub(crate) missed: u64,
+}
+
+/// What the last failed call of a mod said.
+fn last_fault(cost: &ModCost) -> Option<&String> {
+    let of_events = cost.events.last_fault.as_ref();
+    let of_system = cost.system.last_fault.as_ref();
+    of_events
+        .or(of_system)
+        .or(cost.vehicles.last_fault.as_ref())
 }
 
 impl Watch {
@@ -82,12 +98,29 @@ impl Watch {
             }
             let faults = cost.cost.faults.saturating_sub(faults);
             if faults > 0 {
-                let last = cost.events.last_fault.as_ref();
-                let last = last.map(|text| format!(" The last failed event said: {text}"));
+                let last = last_fault(cost);
+                let last = last.map(|text| format!(" The last failed call said: {text}"));
                 said.push(format!(
                     "The code of the mod \"{id}\" failed {faults} times. What a failed call did \
                      was undone.{}",
                     last.unwrap_or_default()
+                ));
+            }
+            let late = before.map_or(0, |old| old.system.late);
+            let late = cost.system.late.saturating_sub(late);
+            if late > 0 {
+                said.push(format!(
+                    "The system of the mod \"{id}\" was late {late} times. It had not finished \
+                     when it should have run again. No call of it is lost."
+                ));
+            }
+            let missed = before.map_or(0, |old| old.vehicles.missed);
+            let missed = cost.vehicles.missed.saturating_sub(missed);
+            if missed > 0 {
+                said.push(format!(
+                    "The mod \"{id}\" was not asked about its vehicles {missed} times, because \
+                     there was too much to do in one tick. Parts and AI pilots wait for their \
+                     next turn. For hits, sensors and large battles the game went on without it."
                 ));
             }
         }
@@ -118,7 +151,10 @@ impl Watch {
                 received: cost.events.received,
                 dropped: cost.events.dropped,
                 faults: cost.cost.faults,
-                last_fault: cost.events.last_fault.clone(),
+                last_fault: last_fault(cost).cloned(),
+                late: cost.system.late,
+                most_fuel: cost.system.most_fuel,
+                missed: cost.vehicles.missed,
             }
         });
         lines.collect()
@@ -145,8 +181,22 @@ pub(crate) fn told(lines: &[Line]) -> Vec<String> {
             line.dropped,
             line.faults
         ));
+        if line.most_fuel > 0 {
+            said.push(format!(
+                "  Its system was late {} times. The most fuel of one call was {} of {}",
+                line.late,
+                line.most_fuel,
+                mod_abi::campaign::SYSTEM_FUEL
+            ));
+        }
+        if line.missed > 0 {
+            said.push(format!(
+                "  It was not asked about its vehicles {} times, because there was too much to do in one tick",
+                line.missed
+            ));
+        }
         if let Some(fault) = &line.last_fault {
-            said.push(format!("  The last failed event said: {fault}"));
+            said.push(format!("  The last failed call said: {fault}"));
         }
     }
     let all: f64 = lines.iter().map(|line| line.ms).sum();
@@ -167,6 +217,9 @@ pub(crate) fn facts(lines: &[Line]) -> serde_json::Value {
             "events_dropped": line.dropped,
             "faults": line.faults,
             "last_fault": line.last_fault,
+            "late_periods": line.late,
+            "missed": line.missed,
+            "most_fuel_of_a_call": line.most_fuel,
         })
     });
     mods.collect()

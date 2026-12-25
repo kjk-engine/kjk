@@ -561,23 +561,19 @@ fn word_at(text: &str, cursor: usize) -> String {
 
 /// The routines and constants of `catalog` that the name before `cursor`
 /// begins, at most eight, when it is two characters or more and is not one
-/// of them whole already.
+/// of them whole already. A script that includes `kjk_vehicles` is offered
+/// the names of that include too.
 fn completion(text: &str, cursor: usize, catalog: &script_ncs::Catalog) -> Vec<String> {
     let typed = word_before(text, cursor);
     if typed.len() < 2 || typed.starts_with(|c: char| c.is_ascii_digit()) {
         return Vec::new();
     }
     let lower = typed.to_ascii_lowercase();
-    let names = catalog
-        .routines
-        .iter()
-        .map(|routine| routine.name.as_str())
-        .chain(
-            catalog
-                .constants
-                .iter()
-                .map(|constant| constant.name.as_str()),
-        );
+    let own = (text.contains(script_ncs::kjk::INCLUDE)).then(script_ncs::kjk::catalog);
+    let names = std::iter::once(catalog).chain(own).flat_map(|catalog| {
+        let routines = catalog.routines.iter().map(|routine| &routine.name);
+        routines.chain(catalog.constants.iter().map(|constant| &constant.name))
+    });
     let mut found: Vec<String> = names
         .filter(|name| name.to_ascii_lowercase().starts_with(&lower) && *name != typed)
         .map(str::to_string)
@@ -615,7 +611,10 @@ fn look_up(
                 .monospace(),
         );
     }
-    if let Some(routine) = catalog.routine_named(&word) {
+    let own = script_ncs::kjk::catalog();
+    let routine = catalog.routine_named(&word);
+    let constant = catalog.constant_named(&word);
+    if let Some(routine) = routine.or_else(|| own.routine_named(&word)) {
         ui.label(
             egui::RichText::new(routine.to_string())
                 .monospace()
@@ -626,7 +625,7 @@ fn look_up(
             let short: Vec<&str> = note.lines().take(4).collect();
             ui.label(egui::RichText::new(short.join("\n")).small());
         }
-    } else if let Some(constant) = catalog.constant_named(&word) {
+    } else if let Some(constant) = constant.or_else(|| own.constant_named(&word)) {
         ui.label(
             egui::RichText::new(format!("{} = {:?}", constant.name, constant.value))
                 .monospace()

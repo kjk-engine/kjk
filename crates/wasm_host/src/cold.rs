@@ -1,9 +1,9 @@
 //! The functions of `kjk.store@1` and `kjk.interop@1` that a module can import
-//! (`mod_abi::interop`).
+//! (`mod_abi::interop`). Those of campaign tables are in `campaign`.
 //!
 //! A hook that runs only on the host has a `ColdCx`, which undoes everything when the call
-//! fails. `kjk_on_event`, `kjk_on_save_upgrade` and `kjk_service_call` get theirs from the
-//! caller (`ColdCall`). `kjk_on_action`, `kjk_combat_tick` and `kjk_on_mode_change` ask their
+//! fails. `kjk_on_event`, `kjk_on_save_upgrade`, `kjk_service_call`, `kjk_system_tick`,
+//! `kjk_on_time_advance` and `kjk_price_quote` get theirs from the caller (`ColdCall`). `kjk_on_action`, `kjk_combat_tick` and `kjk_on_mode_change` ask their
 //! host for one (`SimV7Host::with_cold`).
 
 use mod_abi::interop::{
@@ -67,7 +67,10 @@ impl Drop for ColdGuard<'_> {
 }
 
 /// Runs `f` with the context of the running call. `None` in a hook that has none.
-fn with_cx<R>(caller: &mut Caller<'_, Limits>, f: impl FnOnce(&mut ColdCx<'_>) -> R) -> Option<R> {
+pub(crate) fn with_cx<R>(
+    caller: &mut Caller<'_, Limits>,
+    f: impl FnOnce(&mut ColdCx<'_>) -> R,
+) -> Option<R> {
     if let Some(call) = &caller.data().cold {
         // SAFETY: a `ColdCall` is in the store only while its `ColdGuard` lives, and nothing
         // else uses the context meanwhile.
@@ -87,7 +90,12 @@ fn with_cx<R>(caller: &mut Caller<'_, Limits>, f: impl FnOnce(&mut ColdCx<'_>) -
 }
 
 /// The `len` bytes at `ptr` in the guest's memory, at most `most`.
-fn read(caller: &mut Caller<'_, Limits>, ptr: i32, len: i32, most: usize) -> Result<Vec<u8>, i32> {
+pub(crate) fn read(
+    caller: &mut Caller<'_, Limits>,
+    ptr: i32,
+    len: i32,
+    most: usize,
+) -> Result<Vec<u8>, i32> {
     let len = usize::try_from(len).map_err(|_| SIM_ERR_INVALID_PTR)?;
     if len > most {
         return Err(SIM_ERR_LIMIT);
@@ -99,12 +107,22 @@ fn read(caller: &mut Caller<'_, Limits>, ptr: i32, len: i32, most: usize) -> Res
 }
 
 /// The text of `len` bytes at `ptr`.
-fn text(caller: &mut Caller<'_, Limits>, ptr: i32, len: i32, most: usize) -> Result<String, i32> {
+pub(crate) fn text(
+    caller: &mut Caller<'_, Limits>,
+    ptr: i32,
+    len: i32,
+    most: usize,
+) -> Result<String, i32> {
     String::from_utf8(read(caller, ptr, len, most)?).map_err(|_| SIM_ERR_INVALID_CMD)
 }
 
 /// Writes `bytes` at `ptr`, where the guest has room for `cap` bytes. Gives their length.
-fn write(caller: &mut Caller<'_, Limits>, ptr: i32, cap: i32, bytes: &[u8]) -> Result<i32, i32> {
+pub(crate) fn write(
+    caller: &mut Caller<'_, Limits>,
+    ptr: i32,
+    cap: i32,
+    bytes: &[u8],
+) -> Result<i32, i32> {
     let cap = usize::try_from(cap).map_err(|_| SIM_ERR_INVALID_PTR)?;
     if bytes.len() > cap {
         return Err(SIM_ERR_LIMIT);
@@ -133,7 +151,7 @@ fn number_of(error: &KvError) -> i32 {
     }
 }
 
-fn encoded(value: &KvValue) -> Result<Vec<u8>, i32> {
+pub(crate) fn encoded(value: &KvValue) -> Result<Vec<u8>, i32> {
     let value = match value {
         KvValue::Bool(value) => Value::Bool(*value),
         KvValue::Int(value) => Value::Int(*value),
@@ -157,7 +175,7 @@ fn decoded(bytes: &[u8]) -> Result<KvValue, i32> {
 }
 
 /// Runs what a function does after it has paid for it. An error becomes its number.
-fn answer(
+pub(crate) fn answer(
     caller: &mut Caller<'_, Limits>,
     fuel: u64,
     run: impl FnOnce(&mut Caller<'_, Limits>) -> Result<i32, i32>,
@@ -168,7 +186,7 @@ fn answer(
 
 /// What a function that changes something answers when the change was refused. The only reasons
 /// besides a service that may only read are values outside of their limits.
-fn refused(cx_is_read_only: bool) -> i32 {
+pub(crate) fn refused(cx_is_read_only: bool) -> i32 {
     if cx_is_read_only {
         SIM_ERR_PERMISSION
     } else {
@@ -182,7 +200,7 @@ fn component(index: i32) -> Result<u16, i32> {
 
 const I: ValType = ValType::I32;
 
-/// Every function of the two modules with its parameters. All of them give an `i32`.
+/// Every function of this file with its parameters. All of them give an `i32`.
 pub(crate) const IMPORTS: [(&str, &str, &[ValType]); 12] = [
     (STORE_MODULE, IMPORT_KV_GET, &[I; 5]),
     (STORE_MODULE, IMPORT_KV_SET, &[I; 5]),
@@ -198,7 +216,7 @@ pub(crate) const IMPORTS: [(&str, &str, &[ValType]); 12] = [
     (INTEROP_MODULE, IMPORT_EMIT_NOTICE, &[I; 4]),
 ];
 
-type C<'a> = Caller<'a, Limits>;
+pub(crate) type C<'a> = Caller<'a, Limits>;
 
 /// Gives the functions to every module that imports them.
 pub(crate) fn register(linker: &mut Linker<Limits>) -> wasmtime::Result<()> {
@@ -325,7 +343,7 @@ fn store(linker: &mut Linker<Limits>) -> wasmtime::Result<()> {
         STORE_MODULE,
         IMPORT_RNG_U32,
         |mut caller: C<'_>, out: i32| {
-            answer(&mut caller, FUEL_CHANGE, |caller| {
+            answer(&mut caller, FUEL_READ, |caller| {
                 let number = with_cx(caller, |cx| cx.rng_u32())
                     .ok_or(SIM_ERR_UNAVAILABLE)?
                     .map_err(|error| number_of(&error))?;

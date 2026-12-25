@@ -11,6 +11,7 @@ use std::sync::Arc;
 
 use bevy_ecs::prelude::World;
 use bevy_ecs::query::Allow;
+use sim_core::tables::Tables;
 use sim_core::{CellId, CellIds, DecodeError, SimId, SimRng};
 use sim_world::craft::CraftBody;
 use sim_world::{Away, Id, Streams};
@@ -184,10 +185,12 @@ impl CellWorld {
         }
     }
 
-    /// What a stash, a save or a checkpoint keeps of this cell.
+    /// What a stash, a save or a checkpoint keeps of this cell. The campaign tables of mods can
+    /// be large, and they are the same for all cells, so the universe keeps them.
     pub fn state(&mut self) -> CellState {
         let mut snapshot = (*self.shared_snapshot()).clone();
         snapshot.stash = Stash::default();
+        snapshot.mod_data.tables = Tables::default();
         CellState {
             snapshot,
             scripts: self.split_script_state().1,

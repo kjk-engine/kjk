@@ -66,17 +66,24 @@ mod craft_around;
 mod craft_choices;
 mod craft_detail;
 pub(crate) mod craft_docks;
+pub(crate) mod craft_facts;
 pub(crate) mod craft_fleets;
 mod craft_guns;
+mod craft_harm;
+pub mod craft_hooks;
 mod craft_missiles;
 mod craft_mounts;
+mod craft_news;
+pub(crate) mod craft_objects;
+mod craft_parts;
 mod craft_pilots;
+mod craft_plans;
 pub(crate) mod craft_pods;
 mod craft_range;
 pub(crate) mod craft_repairs;
 pub(crate) mod craft_seats;
 mod craft_sensors;
-mod craft_sky;
+pub(crate) mod craft_sky;
 pub(crate) mod craft_spawn;
 mod craft_squads;
 pub(crate) mod craft_stages;
@@ -149,6 +156,12 @@ pub mod hold_probes;
 #[cfg(feature = "probes")]
 pub mod medpac_hit_probes;
 mod minigame;
+pub(crate) mod mod_campaign;
+pub use mod_campaign::MOST_SKIP_S;
+mod mod_prices;
+#[cfg(feature = "probes")]
+pub mod mod_probes;
+pub(crate) mod mod_systems;
 #[cfg(feature = "probes")]
 pub mod own_item_probes;
 #[cfg(feature = "probes")]
@@ -1621,6 +1634,12 @@ impl SimWorld {
                 self.live_ids_scratch.clear();
                 self.live_ids_scratch
                     .extend(self.rows.iter(&self.world).map(|row| row.0.0));
+                // A mod can give a craft a component too.
+                let mut crafts = self
+                    .world
+                    .query_filtered::<&Id, With<sim_world::craft::CraftBody>>();
+                self.live_ids_scratch
+                    .extend(crafts.iter(&self.world).map(|id| id.0));
                 self.live_ids_scratch.sort_unstable_by_key(|id| id.0);
                 let live = &self.live_ids_scratch;
                 self.world

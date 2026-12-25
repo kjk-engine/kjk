@@ -49,10 +49,10 @@
 //!   of the cell and does nothing else (`CellActivate::only_portals`). The
 //!   host sends it when a portal comes, goes or changes while the cell is
 //!   active.
-//! - Message 32 says in which cell a screen, a sound, an explosion or a mod's
-//!   notice is. A client that does not have the cell with that epoch drops it
-//!   (`CellNotice::admit`). The messages 11, 12, 15 and 24 alone have no cell
-//!   and are only for the classic form.
+//! - Message 32 says in which cell a screen, a sound, an explosion, a mod's
+//!   notice or a craft with its contacts is. A client that does not have the
+//!   cell with that epoch drops it (`CellNotice::admit`). The messages 11, 12,
+//!   15, 24 and 33 alone have no cell and are only for the classic form.
 //! - Message 14 stops the world. In the cell form it has only the tick
 //!   (`msg::cells_hold`). The last state of every cell that the client has goes
 //!   before it in message 29, as a difference or as a keyframe.
@@ -465,11 +465,12 @@ impl CellAction {
 
 /// Refuses the actions that no client may send. `Action::route` returns the cell
 /// that an action names before it looks at the action inside, so no client may
-/// name one that way. And only the host knows which cells a client has.
+/// name one that way. And only the host knows which cells a client has, and what the project
+/// says about a trade.
 fn not_for_clients(action: &Action) -> Result<(), ActionRefusal> {
     match action {
         Action::InCell { .. } => Err(ActionRefusal::Nested),
-        Action::CellReady { .. } => Err(ActionRefusal::HostOnly),
+        Action::CellReady { .. } | Action::AnswerTrade { .. } => Err(ActionRefusal::HostOnly),
         _ => Ok(()),
     }
 }

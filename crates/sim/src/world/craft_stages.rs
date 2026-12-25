@@ -88,11 +88,13 @@ fn fires(command: &Command) -> u8 {
 const NEXT_TARGET: u64 = vehicle_buttons::NEXT_TARGET as u64;
 
 /// The keys that work once for each time they go down: the one that docks, the one for the
-/// escape pod, the one that picks the next target, and those that share the power.
+/// escape pod, the one that uses an object, the one that picks the next target, and those that
+/// share the power.
 const ONCE: u64 = {
     let [engines, shields, weapons, systems] = vehicle_buttons::POWER;
     let power = engines | shields | weapons | systems;
-    (vehicle_buttons::DOCK | vehicle_buttons::EJECT | power) as u64 | NEXT_TARGET
+    let own = vehicle_buttons::DOCK | vehicle_buttons::EJECT | vehicle_buttons::USE_OBJECT;
+    (own | power) as u64 | NEXT_TARGET
 };
 
 /// What a character in a seat does with its own body: nothing but look around.
@@ -393,14 +395,16 @@ pub(super) fn vehicle_controls(
 /// `Stage::MoveSpaceFrames`: what depends on where the frame of the cell is.
 pub(super) fn space_frames() {}
 
-/// The hulls of all crafts, by rising number.
+/// The hulls of all crafts that others run into, by rising number.
 pub(super) fn hulls<'a, 'c>(
     catalog: &'c VehicleCatalog,
     crafts: impl Iterator<Item = (&'a Id, &'a CraftBody)>,
 ) -> Vec<Hull<'c>> {
     let mut hulls: Vec<Hull<'c>> = crafts
         .filter_map(|(id, craft)| {
-            let vehicle = catalog.vehicle(craft.class)?;
+            let vehicle = catalog
+                .vehicle(craft.class)
+                .filter(|vehicle| vehicle.is_solid())?;
             Some(Hull::of(id.0, vehicle, &craft.body))
         })
         .collect();
@@ -572,13 +576,14 @@ pub(super) fn drift(body: &mut RigidState, msec: u32) {
 }
 
 /// `Stage::PostVehicleSystems`: the parts of the crafts do their work, which changes
-/// what each craft can do. Then crafts dock and leave their ports, and those that nobody
-/// needs any more break up.
+/// what each craft can do. Then crafts dock and leave their ports, ships use objects in space, and
+/// crafts that nobody needs any more break up.
 pub(super) fn vehicle_systems(world: &mut World) {
     craft_systems::run(world);
     super::craft_docks::docks(world);
     if world.resource::<Clock>().reason != StepReason::Predict {
         super::craft_repairs::run(world);
+        super::craft_objects::run(world);
         super::craft_pods::break_up(world);
     }
     super::ship_fight::step(world);

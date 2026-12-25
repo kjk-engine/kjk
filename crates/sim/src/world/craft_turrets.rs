@@ -7,8 +7,10 @@
 //! the authority does. In every tick it aims ahead of the target and fires when the
 //! turret points there ([`shoot`]).
 
+use std::collections::BTreeMap;
+
 use sim_core::math::{Vec3, dot, fmax, mad, scale};
-use sim_core::{CraftPos, SimRng};
+use sim_core::{CraftPos, SimId, SimRng};
 use sim_world::Clock;
 use sim_world::contacts::Contacts;
 use sim_world::craft::{RigidState, SeatState};
@@ -53,23 +55,58 @@ fn way_to(own: &RigidState, barrel: &Barrel<'_>, target: &RigidState) -> Option<
     Some((way, dot(way, way).sqrt()))
 }
 
-/// The gunners of the craft `own` pick their targets. Returns the state of each of
-/// their seats with the new target. Between two looks `since_ms` go by.
+/// The gunners of the crafts `due` pick their targets. They are the places of the crafts in the
+/// list. Returns the picked target of each gunner of each of them. All gunners with the same
+/// policy are asked at once.
 pub(super) fn choose(
-    (clock, since_ms): (&Clock, u64),
     (flight, contacts): (&Flight<'_>, &Contacts),
-    own: &Flown<'_>,
-    dice: &mut SimRng,
-) -> Vec<(usize, SeatState)> {
-    if own.gunners.is_empty() {
-        return Vec::new();
+    due: &[usize],
+) -> Vec<Vec<Option<SimId>>> {
+    let found: Vec<Vec<Vec<Prey>>> = (due.iter())
+        .map(|at| finds((flight, contacts), &flight.list[*at]))
+        .collect();
+    let mut picked: Vec<Vec<Option<SimId>>> =
+        found.iter().map(|own| vec![None; own.len()]).collect();
+    // The gunners of each policy, by the place of the craft in `due` and the place of the gunner.
+    let mut of_policies: BTreeMap<&str, Vec<(usize, usize)>> = BTreeMap::new();
+    let gunning = |(nth, gunner): (usize, usize)| &flight.list[due[nth]].gunners[gunner];
+    for (nth, own) in found.iter().enumerate() {
+        for gunner in 0..own.len() {
+            let policy = gunning((nth, gunner)).gunner.policy.id();
+            of_policies.entry(policy).or_default().push((nth, gunner));
+        }
     }
+    for places in of_policies.values() {
+        let asked: Vec<GunnerView<'_>> = (places.iter())
+            .map(|(nth, gunner)| {
+                let own = gunning((*nth, *gunner));
+                GunnerView {
+                    gunner: own.gunner.id,
+                    record: &own.gunner.record,
+                    own: flight.list[due[*nth]].seen.id,
+                    now: own.state.prey,
+                    found: &found[*nth][*gunner],
+                }
+            })
+            .collect();
+        let policy = &gunning(places[0]).gunner.policy;
+        for ((nth, gunner), prey) in places.iter().zip(policy.choose_all(&asked)) {
+            // Nobody attacks what is not in reach.
+            let is_found = |id: &SimId| found[*nth][*gunner].iter().any(|prey| prey.id == *id);
+            picked[*nth][*gunner] = prey.filter(is_found);
+        }
+    }
+    picked
+}
+
+/// What each gunner of the craft `own` can hit.
+fn finds((flight, contacts): (&Flight<'_>, &Contacts), own: &Flown<'_>) -> Vec<Vec<Prey>> {
     let known = Known::by(contacts, own);
     let foes: Vec<&Flown<'_>> = (flight.list.iter())
         .filter(|other| !other.seen.is_disabled && flight.attacks(own, other))
         .filter(|other| known.has(other.seen.id))
         .collect();
-    let picks = |gunning: &Gunning<'_>| {
+    let finds = |gunning: &Gunning<'_>| {
         let record = &gunning.gunner.record;
         // How far away `foe` is for the gun that is closest to its reach, when a gun
         // can hit it at all.
@@ -84,7 +121,7 @@ pub(super) fn choose(
                 })
                 .reduce(sim_core::math::fmin)
         };
-        let found: Vec<Prey> = (foes.iter())
+        (foes.iter())
             .filter_map(|foe| {
                 let target = foe.pilot.and_then(|pilot| pilot.target);
                 Some(Prey {
@@ -94,17 +131,22 @@ pub(super) fn choose(
                     hull_share: foe.hull_share,
                 })
             })
-            .collect();
-        gunning.gunner.policy.choose(&GunnerView {
-            record,
-            now: gunning.state.prey,
-            found: &found,
-        })
+            .collect()
     };
+    own.gunners.iter().map(finds).collect()
+}
+
+/// The gunners of the craft `own` turn to what they `picked`. Returns the state of each of their
+/// seats with the new target. Between two looks `since_ms` go by.
+pub(super) fn turn_to(
+    (clock, since_ms): (&Clock, u64),
+    own: &Flown<'_>,
+    picked: Vec<Option<SimId>>,
+    dice: &mut SimRng,
+) -> Vec<(usize, SeatState)> {
     let mut chosen = Vec::with_capacity(own.gunners.len());
-    for gunning in &own.gunners {
+    for (gunning, prey) in own.gunners.iter().zip(picked) {
         let mut state = gunning.state;
-        let prey = picks(gunning);
         let turn_ms = u64::from(gunning.gunner.record.reaction_ms.max(1));
         let is_later = clock.time_ms / turn_ms != clock.time_ms.saturating_sub(since_ms) / turn_ms;
         if prey.is_some() && (prey != state.prey || is_later) {

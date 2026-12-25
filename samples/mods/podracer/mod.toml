@@ -1,0 +1,45 @@
+[mod]
+id = "podracer"
+name = "Podracer (WASM Handling Sample)"
+version = "0.1.0"
+schema_version = 1
+redistributable = true
+game = "tsl"
+tier = 1
+engine_api = "0.2"
+authors = ["kjk-engine"]
+description = "A racer with two engines that hang in front of the cockpit. Each engine has its own power and its own heat. The racer turns because one engine pushes harder than the other one, and an engine that gets too hot goes out."
+
+# The part of the engine that the module uses.
+[requires]
+interfaces = ["kjk.vehicle@1"]
+
+[capabilities]
+wasm = true
+records = true
+
+# The way the racer drives. A record of a handling uses it with `model = "podracer:twin_engine"`
+# and sets its numbers. The module gets the numbers in the order of the keys here.
+[vehicle.handling.twin_engine]
+side_keys_turn = true
+
+[vehicle.handling.twin_engine.keys]
+hover_height_m = { least = 0.3, most = 10.0, summary = "How high the middle of the racer floats over the ground." }
+top_speed_m_s = { least = 1.0, most = 300.0, summary = "The speed with both engines at full power." }
+boost_speed_m_s = { least = 0.0, most = 300.0, default = 0.0, summary = "The speed while the boost key is held. A racer with 0 has no boost." }
+accel_m_s2 = { least = 0.1, most = 200.0, summary = "How much faster the racer gets each second with both engines at full power." }
+brake_m_s2 = { least = 0.1, most = 200.0, default = 45.0, summary = "How much slower the racer gets each second with the air brakes out." }
+yaw_deg_s = { least = 1.0, most = 360.0, summary = "How far the racer turns in a second at most." }
+spool_s = { least = 0.05, most = 10.0, default = 0.6, summary = "How long an engine needs from no power to full power." }
+grip_hz = { least = 0.0, most = 20.0, default = 1.4, summary = "How quickly the racer stops sliding to the side. A small number lets it drift through turns." }
+heat_s = { least = 0.5, most = 600.0, default = 9.0, summary = "How long an engine can boost until it is too hot and goes out." }
+cool_s = { least = 0.5, most = 600.0, default = 14.0, summary = "How long an engine that is too hot needs to cool down." }
+bank_deg = { least = 0.0, most = 45.0, default = 14.0, summary = "How far the racer leans into a turn." }
+
+# The function of the module, built from the Rust crate in `wasm/` with
+# `kjk mod build samples/mods/podracer`.
+[wasm]
+module = "podracer.wasm"
+
+[wasm.hooks]
+kjk_handling = 0

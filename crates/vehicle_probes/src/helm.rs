@@ -10,7 +10,7 @@ use sim_core::math::{Vec3, dot};
 use sim_core::{InternId, SimId};
 use sim_world::combat::sheet::factions;
 use sim_world::craft::{Course, CraftPilot, Helm, RigidState};
-use vehicle_api::{apart, turned};
+use vehicle_api::{VehicleCatalog, apart, turned};
 
 use crate::guns::{Fight, STATION, put_as};
 use crate::parts::change_of;
@@ -36,7 +36,16 @@ const SIDE_DEG: f32 = 45.0;
 
 /// The player in the seat `seat` of the ship `vehicle` in open space.
 pub(crate) fn aboard(vehicle: &str, seat: u8) -> Result<Fight, String> {
-    let mut drive = Drive::on_foot(collision::BoxWorld::new(), vehicles()?, true)?;
+    aboard_with(vehicles()?, vehicle, seat)
+}
+
+/// The same with the vehicles of `catalog`.
+pub(crate) fn aboard_with(
+    catalog: VehicleCatalog,
+    vehicle: &str,
+    seat: u8,
+) -> Result<Fight, String> {
+    let mut drive = Drive::on_foot(collision::BoxWorld::new(), catalog, true)?;
     let soles = crate::soles(&drive.character()?);
     let at = (drive.catalog().vehicle(InternId::of(vehicle)))
         .ok_or("there is no such ship")?

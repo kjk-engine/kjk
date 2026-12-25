@@ -1,0 +1,21 @@
+# `kjk mod build` builds this crate for `wasm32-unknown-unknown`.
+[workspace]
+
+[package]
+name = "system_mod"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+mod_abi = { path = "mod_abi" }
+
+[profile.release]
+panic = "abort"
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true

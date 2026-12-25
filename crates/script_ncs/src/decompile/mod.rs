@@ -415,6 +415,13 @@ pub fn decompile(ncs: &Ncs, catalog: &Catalog) -> Result<Decompiled, Error> {
         Item::Struct(name.clone(), fields)
     });
     items.splice(0..0, declared);
+    let is_own = |instruction: &Instruction| match instruction.op {
+        Op::Action { routine, .. } => crate::kjk::routine(routine).is_some(),
+        _ => false,
+    };
+    if code.iter().any(is_own) {
+        items.insert(0, Item::Include(0, crate::kjk::INCLUDE.to_string()));
+    }
 
     let mut source = String::new();
     for (name, count) in &fewer {

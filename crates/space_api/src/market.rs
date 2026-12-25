@@ -14,9 +14,10 @@ use std::sync::Arc;
 use record_types::{FieldError, FromRecord, Value, join, listed};
 use sim_core::{InternId, SimRng};
 use sim_world::engine::{EngineBuilder, EngineError};
-use vehicle_api::ModelKey;
 use vehicle_api::records::ModelRecord;
+use vehicle_api::{Chain, ModelKey, Provided};
 
+use crate::catalog::UniverseCatalog;
 use crate::records::{GoodRecord, MarketRecord};
 
 /// The economy of every place whose galaxy names no other one.
@@ -24,6 +25,9 @@ pub const DEFAULT_ECONOMY: &str = "kjk.space:economy/market";
 
 /// The most units that a market has room for.
 const MOST_STOCK: u32 = 1_000_000_000;
+
+/// The most that one unit of a good can usually cost, when a mod changes the price.
+const MOST_PRICE: u32 = 1_000_000_000;
 
 /// Something that markets sell.
 #[derive(Debug, Clone, PartialEq)]
@@ -141,6 +145,11 @@ impl Offer {
 /// A trader at a market who is about to leave.
 #[derive(Clone, Copy)]
 pub struct Trader<'a> {
+    /// The record of the traffic that the trader belongs to.
+    pub work: InternId,
+    /// The body or the station where the trader is.
+    pub at: InternId,
+    pub galaxy_ms: u64,
     /// What the market here has. A trader who is at no market finds nothing.
     pub here: &'a [Shelf],
     /// The other places that the trader can go to.
@@ -181,37 +190,97 @@ pub trait EconomyModel: Send + Sync {
     fn next(&self, numbers: &[f32], trader: &Trader<'_>, rng: &mut SimRng) -> Option<Deal>;
 }
 
-/// The economies of an engine, by their names.
+/// A good of a market whose usual price mods can change.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GoodAsk {
+    pub market: InternId,
+    /// The body or the station of the market.
+    pub at: InternId,
+    pub system: InternId,
+    /// The time of the galaxy at the beginning of the hour.
+    pub galaxy_ms: u64,
+    /// The good. Its `price` is that of its record.
+    pub shelf: ShelfDef,
+}
+
+/// Changes how trade works. Mods can have such changes ([`Chain`]).
+///
+/// The answers may follow only from the questions, because the engine asks the same thing again
+/// after a load.
+pub trait EconomyChange: Send + Sync {
+    /// Changes what one unit of each of `goods` usually costs. `prices` has a place for each of
+    /// them, in credits. The engine asks once an hour of the galaxy for each market that
+    /// somebody trades with. What a market really asks follows from that and from its stock
+    /// ([`EconomyModel::price`]).
+    fn prices(&self, goods: &[GoodAsk], prices: &mut [u32]) {
+        let _ = (goods, prices);
+    }
+
+    /// Changes what a trader does next. A deal that is not possible ([`Trader::can`]) does not
+    /// count.
+    fn deal(&self, trader: &Trader<'_>, deal: &mut Option<Deal>) {
+        let _ = (trader, deal);
+    }
+}
+
+impl Trader<'_> {
+    /// Whether the trader can do this: the place has to be one of [`Self::others`], and the
+    /// goods have to be here.
+    pub fn can(&self, deal: &Deal) -> bool {
+        let is_here = |good: InternId| self.here.iter().any(|shelf| shelf.good == good);
+        self.others.iter().any(|offer| offer.at == deal.to)
+            && (deal.buys).is_none_or(|(good, units)| {
+                self.cargo.is_none() && units > 0 && units <= self.hold && is_here(good)
+            })
+    }
+}
+
+/// The economies of an engine by their names, and the mods that change them.
 #[derive(Clone, Default)]
-pub struct EconomyRegistry(BTreeMap<&'static str, Arc<dyn EconomyModel>>);
+pub struct EconomyRegistry {
+    models: BTreeMap<&'static str, Arc<dyn EconomyModel>>,
+    changes: Chain<dyn EconomyChange>,
+}
 
 impl EconomyRegistry {
     pub fn get(&self, id: &str) -> Option<&Arc<dyn EconomyModel>> {
-        self.0.get(id)
+        self.models.get(id)
     }
 
     pub fn ids(&self) -> impl Iterator<Item = &'static str> {
-        self.0.keys().copied()
+        self.models.keys().copied()
+    }
+
+    /// Adds a mod that changes how trade works.
+    pub fn add_change(&mut self, change: Provided<dyn EconomyChange>) -> Result<(), EngineError> {
+        self.changes.add("the economy", change)
     }
 }
 
 /// Adds economies to an engine.
 pub trait EconomyEngine {
     fn economy_model(&mut self, model: impl EconomyModel + 'static) -> Result<(), EngineError>;
+
+    /// Changes how trade works.
+    fn economy_change(&mut self, change: Provided<dyn EconomyChange>) -> Result<(), EngineError>;
 }
 
 impl EconomyEngine for EngineBuilder {
     fn economy_model(&mut self, model: impl EconomyModel + 'static) -> Result<(), EngineError> {
         let id = model.id();
         let registry = self.registry::<EconomyRegistry>();
-        if registry.0.contains_key(id) {
+        if registry.models.contains_key(id) {
             return Err(EngineError::Twice {
                 what: "economy model",
                 id: id.to_string(),
             });
         }
-        registry.0.insert(id, Arc::new(model));
+        registry.models.insert(id, Arc::new(model));
         Ok(())
+    }
+
+    fn economy_change(&mut self, change: Provided<dyn EconomyChange>) -> Result<(), EngineError> {
+        self.registry::<EconomyRegistry>().add_change(change)
     }
 }
 
@@ -223,6 +292,7 @@ pub struct EconomyDef {
     model: Arc<dyn EconomyModel>,
     /// In the order of the keys of the model.
     numbers: Box<[f32]>,
+    changes: Chain<dyn EconomyChange>,
 }
 
 impl EconomyDef {
@@ -247,7 +317,48 @@ impl EconomyDef {
             name: name.to_string(),
             numbers: vehicle_api::numbers(&record, model.keys())?.into(),
             model: Arc::clone(model),
+            changes: registry.changes.clone(),
         })
+    }
+
+    /// Whether mods can change the usual prices.
+    pub(crate) fn has_changes(&self) -> bool {
+        !self.changes.is_empty()
+    }
+
+    /// What one unit of each good of `market` usually costs in the hour `hour` of the galaxy.
+    pub(crate) fn usual_prices(
+        &self,
+        catalog: &UniverseCatalog,
+        market: &MarketDef,
+        hour: u64,
+    ) -> Vec<u32> {
+        let mut prices: Vec<u32> = market.shelves.iter().map(|shelf| shelf.price).collect();
+        if !self.has_changes() {
+            return prices;
+        }
+        let system = (catalog.place(market.at)).map_or(InternId::NONE, |place| place.system);
+        let goods: Vec<GoodAsk> = (market.shelves.iter())
+            .map(|shelf| GoodAsk {
+                market: market.id,
+                at: market.at,
+                system,
+                galaxy_ms: hour * crate::HOUR_MS,
+                shelf: *shelf,
+            })
+            .collect();
+        self.changes.each(
+            (&goods, &mut prices),
+            |good, claimed| {
+                let of = [good.market, good.at, good.system, good.shelf.good];
+                of.iter().any(|id| claimed.contains(id))
+            },
+            |one, goods, prices| one.does.prices(goods, prices),
+        );
+        prices
+            .iter()
+            .map(|price| (*price).min(MOST_PRICE))
+            .collect()
     }
 
     pub fn price(&self, shelf: &Shelf) -> f64 {
@@ -266,7 +377,21 @@ impl EconomyDef {
     }
 
     pub fn next(&self, trader: &Trader<'_>, rng: &mut SimRng) -> Option<Deal> {
-        self.model.next(&self.numbers, trader, rng)
+        let mut deal = self.model.next(&self.numbers, trader, rng);
+        self.changes.each(
+            (&[*trader], std::slice::from_mut(&mut deal)),
+            |trader, claimed| claimed.contains(&trader.work) || claimed.contains(&trader.at),
+            |one, traders, deals| {
+                for (trader, deal) in traders.iter().zip(deals) {
+                    let mut next = *deal;
+                    one.does.deal(trader, &mut next);
+                    if next.is_none_or(|next| trader.can(&next)) {
+                        *deal = next;
+                    }
+                }
+            },
+        );
+        deal
     }
 }
 

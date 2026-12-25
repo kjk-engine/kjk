@@ -28,6 +28,7 @@ use vehicle_api::{
 use super::craft_detail::{LastPressed, Onlookers, SimpleCrafts};
 use super::craft_guns::most_lag;
 use super::craft_missiles::{Gunner, Locking, lock};
+use super::craft_news::CraftNews;
 use super::craft_sensors::{Afloat, look_around};
 use super::craft_sky::{Crafts, Flight, Known, Sky};
 use super::craft_systems::part_rules;
@@ -134,6 +135,7 @@ pub(super) fn vehicle_pilots(
     (physics, mut onlookers): (Res<CellPhysics>, Onlookers<'_, '_>),
     (inputs, past): (Res<Inputs>, Res<CraftHistory>),
     (mut streams, mut contacts, mut notices): (ResMut<Streams>, ResMut<Contacts>, ResMut<Notices>),
+    mut news: ResMut<CraftNews>,
     mut crafts: ParamSet<(
         Crafts<'_, '_>,
         Query<(&Id, &mut CraftPilot)>,
@@ -166,14 +168,19 @@ pub(super) fn vehicle_pilots(
     onlookers.look(&flight, catalog, &sky.rulebook.0.vehicles.detail);
     let is_due = |id: SimId| (sky.clock.tick + u64::from(id.0)) % PLAN_TICKS == 0;
     if has_sensors {
-        let afloat: Vec<Afloat<'_>> = (flight.list.iter())
-            .map(|craft| Afloat {
+        let has_player = match catalog.sensor_changes().is_empty() {
+            true => vec![false; flight.list.len()],
+            false => onlookers.with_players(&flight),
+        };
+        let afloat: Vec<Afloat<'_>> = (flight.list.iter().zip(has_player))
+            .map(|(craft, has_player)| Afloat {
                 id: craft.seen.id,
                 body: craft.seen.body,
                 vehicle: craft.seen.vehicle,
                 senses: craft.senses,
                 is_disabled: craft.seen.is_disabled,
                 holder: craft.holder,
+                has_player,
             })
             .collect();
         let rules = &sky.rulebook.0.vehicles.sensors;
@@ -184,7 +191,7 @@ pub(super) fn vehicle_pilots(
             keep_share: rules.keep_share,
         };
         look_around(
-            &mut contacts,
+            (&mut contacts, &mut news, &mut onlookers.tallies),
             &afloat,
             (catalog, &sky.clock, physics.gravity),
             (&numbers, rules.forget_ms),
@@ -291,13 +298,15 @@ pub(super) fn vehicle_pilots(
             }
         }
     }
-    for at in 0..flight.list.len() {
-        let own = &flight.list[at];
-        if !is_due(own.seen.id) {
-            continue;
-        }
-        let dice = &mut streams.authority;
-        let chosen = craft_turrets::choose((&sky.clock, since_ms), (&flight, &contacts), own, dice);
+    let has_turn = |at: &usize| {
+        let craft = &flight.list[*at];
+        !craft.gunners.is_empty() && is_due(craft.seen.id)
+    };
+    let due: Vec<usize> = (0..flight.list.len()).filter(has_turn).collect();
+    let picked = craft_turrets::choose((&flight, &contacts), &due);
+    for (at, picked) in due.into_iter().zip(picked) {
+        let (own, dice) = (&flight.list[at], &mut streams.authority);
+        let chosen = craft_turrets::turn_to((&sky.clock, since_ms), own, picked, dice);
         for (gunning, (_, state)) in flight.list[at].gunners.iter_mut().zip(chosen) {
             gunning.state = state;
         }

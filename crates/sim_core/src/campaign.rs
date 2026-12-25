@@ -5,13 +5,15 @@
 //! requests of a tick out after all hooks of that tick, in their order, and refuses those that
 //! are not possible. A hook that fails has asked for nothing.
 
+use mod_abi::campaign as abi;
+pub use mod_abi::campaign::{MOST_CREATURES, MOST_LEGS};
+
 use crate::cold_cx::KvValue;
+use crate::craft::{CraftRequest, Crafts};
 use crate::{CellId, InternId, SimId};
 
 /// The most changes that one mod can ask for in one tick.
 pub const MOST_REQUESTS_OF_MOD: usize = 64;
-/// The most parts of one trade.
-pub const MOST_LEGS: usize = 16;
 /// The most money of one purse.
 pub const MOST_MONEY: i64 = 1 << 53;
 /// The name of KOTOR's money.
@@ -33,6 +35,17 @@ pub enum Owner {
     Faction(InternId),
     /// One character, or a thing that can hold something, such as a store or a chest.
     Holder(SimId),
+}
+
+impl From<abi::Owner> for Owner {
+    fn from(owner: abi::Owner) -> Self {
+        match owner {
+            abi::Owner::World => Owner::World,
+            abi::Owner::Group(group) => Owner::Group(group),
+            abi::Owner::Faction(name) => Owner::Faction(InternId(name)),
+            abi::Owner::Holder(id) => Owner::Holder(SimId(id)),
+        }
+    }
 }
 
 /// One purse of an owner.
@@ -68,6 +81,28 @@ pub struct Leg {
     pub good: Good,
 }
 
+impl Leg {
+    /// A part of a trade as a WASM module wrote it. `None` when it moves more items than one
+    /// stack can have, or items without a name.
+    pub fn of_mod(leg: &abi::Leg) -> Option<Leg> {
+        Some(Leg {
+            from: leg.from.map(Owner::from),
+            to: leg.to.map(Owner::from),
+            good: match &leg.good {
+                abi::Good::Money { currency, amount } => Good::Money {
+                    currency: InternId(*currency),
+                    amount: *amount,
+                },
+                abi::Good::Items { template, .. } if template.as_str().is_empty() => return None,
+                abi::Good::Items { template, count } => Good::Items {
+                    template: template.as_str().to_ascii_lowercase(),
+                    count: u16::try_from(*count).ok()?,
+                },
+            },
+        })
+    }
+}
+
 /// A trade. The host carries out all parts of it or none.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Trade {
@@ -97,6 +132,8 @@ pub enum Request {
     Encounter { name: String, near: SimId },
     /// A creature that this mod created disappears.
     Despawn { creature: SimId },
+    /// Something about a craft changes.
+    Craft(CraftRequest),
 }
 
 /// A request with the mod that made it.
@@ -144,6 +181,10 @@ pub trait Campaign {
     fn quest(&self, quest: &str) -> Option<u32>;
     /// The value of one of the game's global variables.
     fn global(&self, name: &str) -> Option<KvValue>;
+    /// The crafts that the hook sees.
+    fn crafts(&self) -> Option<&dyn Crafts> {
+        None
+    }
 }
 
 /// What an approver says about a trade.
@@ -163,8 +204,21 @@ pub trait TradeApprover: Send + Sync {
     /// `number` names the trade in the answer.
     fn ask(&self, number: u64, trade: &Trade) -> Approval;
 
-    /// A trade without an answer after this time is refused.
-    fn waits_ms(&self) -> u64 {
-        10_000
+    /// The answers that came since the last call, for the trades to which `ask` said `Later`.
+    fn answers(&self) -> Vec<(u64, Approval)> {
+        Vec::new()
     }
+}
+
+/// What a project decides about its sessions (`[session]`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SessionRules {
+    /// The character of each player has credits of its own. Otherwise all players share the
+    /// credits of the party.
+    pub own_credits: bool,
+    /// How long a trade of a mod waits for the answer of the project's approver. Without it the
+    /// simulation carries out every trade that is possible.
+    pub approval_ms: Option<u32>,
+    /// Nobody can move the campaign's clock forward, neither a player nor a mod.
+    pub fixed_clock: bool,
 }

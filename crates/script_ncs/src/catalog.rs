@@ -355,8 +355,9 @@ impl Catalog {
         self.routines.iter().find(|r| r.name == name)
     }
 
+    /// The routine with the number `id`, one of the game or one that kjk adds (`crate::kjk`).
     pub fn routine_by_id(&self, id: u16) -> Option<&Routine> {
-        self.routines.get(usize::from(id))
+        (self.routines.get(usize::from(id))).or_else(|| crate::kjk::routine(id))
     }
 
     /// How many routines and constants of each type: for reports.

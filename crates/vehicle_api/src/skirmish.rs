@@ -7,8 +7,9 @@
 //! ([`crate::PilotModel::decide`]).
 //!
 //! How well one ship hits another comes from the record `duel` of the two. The numbers there
-//! were measured in full fights. Without such a record they are estimated from the parts of
-//! the ships and from the pilots.
+//! were measured in full fights. A pilot without a record uses that of another pilot in the same
+//! ship. When nobody has measured the ship, its numbers are estimated from its parts and from its
+//! pilot.
 //!
 //! A full fight goes like this, and so does a quick one:
 //!
@@ -33,8 +34,8 @@ use sim_core::math::{fclamp, fmax, fmin};
 use sim_core::{InternId, SimRng};
 use sim_world::craft::{Cargo, Choice, CraftState};
 
-use crate::catalog::{VehicleCatalog, VehicleDef};
-use crate::choice::Situation;
+use crate::catalog::{PilotDef, VehicleCatalog, VehicleDef};
+use crate::choice::{ChoiceAsk, Situation, choices};
 use crate::damage::{MOST_SIDES, Shield};
 use crate::power::PartRules;
 use crate::records::{ArmourClass, DuelRecord, HitsRecord};
@@ -68,6 +69,21 @@ const ATTACKERS: usize = 2;
 const LAME: f32 = 0.15;
 const LAME_HULL: f32 = 0.25;
 
+/// A whole ship takes so many times as many points away as the records say, because they were
+/// measured with worn ships too. Hits break the guns of some ships ([`BREAKS`]). Such a ship
+/// has lost the share [`WORN`] of its fire when none of its hull is left.
+const FRESH: f32 = 1.1;
+const BREAKS: f32 = 0.5;
+const WORN: f32 = 0.7;
+
+/// So many ships are never found again when they are the last of their side and most of their
+/// hull is gone. They fly at the edge of what the enemies see, and nobody hits anybody. Such
+/// a fight has no winner. Only a pilot who would flee does that.
+const HIDES: f32 = 0.04;
+
+/// A function of a mod that chooses for pilots gets the shares of a fight in so many steps.
+const SHARES: f32 = 64.0;
+
 /// The share of the attack runs that end in each second after their target began to flee.
 const SHAKES_OFF: f32 = 0.3;
 
@@ -78,6 +94,18 @@ const HEAD_ON: f32 = 25.0;
 /// A ship with turrets turns too slowly to fly at others. It waits until they come. This is
 /// the chance that it hits one in a second who does not attack it now.
 const WAITS: f32 = 0.1;
+
+/// How often ships lose sight of the enemy that they attack, compared with [`Aim::keeps_s`].
+/// The first number of a row is for how many seconds the attack goes on at most. The second
+/// one counts while there are several enemies. The third one counts for the last enemy, which
+/// the ships hardly lose any more when they have attacked it for a while.
+const LOSES: [(u32, f32, f32); 5] = [
+    (10, 0.2, 0.05),
+    (20, 1.4, 1.9),
+    (30, 1.0, 0.8),
+    (150, 1.1, 0.2),
+    (u32::MAX, 1.1, 0.03),
+];
 
 /// A ship that has lost sight of an enemy finds it again after so many seconds.
 const UNSEEN_S: u32 = 12;
@@ -192,6 +220,15 @@ impl From<&HitsRecord> for Hits {
 }
 
 impl Hits {
+    /// The same when `share` of the points hit.
+    fn worse(self, share: f32) -> Self {
+        Self {
+            points: self.points * share,
+            runs: self.runs.map(|run| fmax(run * share, self.hit)),
+            ..self
+        }
+    }
+
     /// How many points a run takes away on average.
     pub fn run(&self) -> f32 {
         self.runs.iter().sum::<f32>() / SIZES as f32
@@ -257,6 +294,17 @@ impl Aim {
     }
 }
 
+impl Aim {
+    /// The same when `share` of the points hit. With more than 1 it is better.
+    fn worse(self, share: f32) -> Self {
+        Self {
+            pass: self.pass.worse(share),
+            attack: self.attack.map(|hits| hits.worse(share)),
+            ..self
+        }
+    }
+}
+
 impl From<&DuelRecord> for Aim {
     fn from(record: &DuelRecord) -> Self {
         let hits = |of: &Option<HitsRecord>| of.as_ref().map_or(Hits::default(), Hits::from);
@@ -294,15 +342,21 @@ pub struct CombatProfile {
     pub sides: usize,
     /// The damage that all guns can do in a second.
     pub per_s: f32,
-    /// The damage of a single shot, on average over the shots of a second.
-    pub hit: f32,
+    /// The part of it that comes from guns without a guided missile.
+    pub guns_per_s: f32,
+    /// The damage of a single shot of these guns, on average over the shots of a second, and the
+    /// same for a guided missile.
+    pub gun_hit: f32,
+    pub missile_hit: f32,
+    /// The damage of one guided missile from each launcher.
+    pub salvo: f32,
     /// How much of the damage counts against a shield, and against a hull of each class of
     /// armour ([`ArmourClass`]).
     pub against_shield: f32,
     pub against_hull: [f32; 4],
     /// The share of the damage that its turrets do.
     pub turrets: f32,
-    /// How far the guns reach, in metres.
+    /// How far the guns without a guided missile reach, in metres.
     pub reach_m: f32,
     pub top_m_s: f32,
     pub boost_m_s: f32,
@@ -341,7 +395,10 @@ impl VehicleCatalog {
             shield: self.shield(systems, rules),
             sides: vehicle.sides(),
             per_s: 0.0,
-            hit: 0.0,
+            guns_per_s: 0.0,
+            gun_hit: 0.0,
+            missile_hit: 0.0,
+            salvo: 0.0,
             against_shield: 0.0,
             against_hull: [0.0; 4],
             turrets: 0.0,
@@ -364,17 +421,25 @@ impl VehicleCatalog {
                 (share(kind.shield_thousandths), hull)
             });
             own.per_s += per_s;
-            own.hit += per_s * f32::from(shot.damage);
             own.turrets += if turns(hardpoint) { per_s } else { 0.0 };
             own.against_shield += per_s * shield;
             for (all, one) in own.against_hull.iter_mut().zip(hull) {
                 *all += per_s * one;
             }
-            let reach = shot.speed_m_s * shot.life_ms as f32 / 1_000.0;
-            own.reach_m = fmax(own.reach_m, reach);
+            let damage = f32::from(shot.damage);
+            if self.guidance(gun.shot).is_some() {
+                own.salvo += damage;
+                own.missile_hit += per_s * damage;
+            } else {
+                own.guns_per_s += per_s;
+                own.gun_hit += per_s * damage;
+                let reach = shot.speed_m_s * shot.life_ms as f32 / 1_000.0;
+                own.reach_m = fmax(own.reach_m, reach);
+            }
         }
+        own.gun_hit /= fmax(own.guns_per_s, f32::MIN_POSITIVE);
+        own.missile_hit /= fmax(own.per_s - own.guns_per_s, f32::MIN_POSITIVE);
         if own.per_s > 0.0 {
-            own.hit /= own.per_s;
             own.turrets /= own.per_s;
             own.against_shield /= own.per_s;
             own.against_hull = own.against_hull.map(|share| share / own.per_s);
@@ -382,10 +447,33 @@ impl VehicleCatalog {
         (own.hull > 0.0 && own.top_m_s > 0.0).then_some(own)
     }
 
-    /// How well a ship with the profile `own` hits one with the profile `target`.
+    /// How well a ship with the profile `own` hits one with the profile `target`. When there is no
+    /// record of its pilot, the record of another pilot of such a ship counts, and the numbers are
+    /// a little better or worse. Without such a record they are estimated.
     pub fn aim(&self, own: &CombatProfile, target: &CombatProfile) -> Aim {
-        let known = self.duel(own.vehicle, own.pilot, target.vehicle);
-        known.map_or_else(|| estimate(own, target), Aim::from)
+        let ends = (target.vehicle, target.pilot);
+        if let Some(known) = self.duel((own.vehicle, own.pilot), ends) {
+            return Aim::from(known);
+        }
+        let error_deg = |pilot: InternId| {
+            let skill = self.pilot(pilot)?;
+            Some(skill.model.aim_error_deg(&skill.numbers))
+        };
+        // The pilot whose mistakes are the most like those of this one.
+        let mut best: Option<(f32, InternId)> = None;
+        for (pilot, error) in (self.duelists(own.vehicle, target.vehicle))
+            .filter_map(|pilot| Some((pilot, error_deg(pilot)?)))
+        {
+            let apart = |error: f32| (error - own.error_deg).abs();
+            if best.is_none_or(|(best, _)| apart(error) < apart(best)) {
+                best = Some((error, pilot));
+            }
+        }
+        let known = best.and_then(|(error, pilot)| {
+            let known = self.duel((own.vehicle, pilot), ends)?;
+            Some(Aim::from(known).worse(spread_deg(error) / spread_deg(own.error_deg)))
+        });
+        known.unwrap_or_else(|| estimate(own, target))
     }
 }
 
@@ -394,35 +482,69 @@ fn size(vehicle: &VehicleDef) -> f32 {
     (vehicle.ball).map_or(vehicle.reach, |ball| ball.radius())
 }
 
+/// How far the shots of the guns of a ship miss, compared with others. It grows with the mistakes
+/// of its pilot. The rest comes from the speed of the target.
+fn spread_deg(error_deg: f32) -> f32 {
+    error_deg + 1.5
+}
+
+/// What the guns of a ship do in an attack of each kind ([`Attack`]) when nobody has measured it.
+/// The first number is how much of their damage counts, with guns that look forward. The second
+/// one is added when all of them are turrets. The third one is how many seconds of their fire an
+/// attack run has. For [`Attack::Held`] and [`Attack::Late`] the first two are seconds as well.
+///
+/// The numbers follow those that were measured for a courier, a freighter and a small fighter.
+const GUNS: [(f32, f32, f32); ATTACKS] = [
+    (0.08, 0.06, 4.0),
+    (0.60, 0.80, 1.9),
+    (0.80, 1.30, 2.0),
+    (0.01, 0.05, 1.5),
+    (0.01, 0.0, 1.0),
+    (0.0, 0.12, 2.5),
+    (0.15, 0.02, 3.0),
+];
+
+/// The same for the pass at the start.
+const GUNS_OF_PASS: (f32, f32, f32) = (0.50, 0.90, 1.1);
+
+/// What the missiles of a ship do in an attack of each kind when nobody has measured it. It is
+/// the share of those that it could fire that hit. For [`Attack::Held`], [`Attack::Late`] and the
+/// pass at the start it is a share of one salvo.
+const MISSILES: [f32; ATTACKS] = [0.05, 0.75, 0.6, 0.2, 0.1, 0.0, 0.1];
+const MISSILES_OF_PASS: f32 = 0.85;
+
 /// How well `own` hits `target` when nobody has measured it.
 fn estimate(own: &CombatProfile, target: &CombatProfile) -> Aim {
-    // The share of the shots that hit from the usual distance. The spread of the shots grows
-    // with the mistakes of the pilot and with the speed of the target.
+    // How much of the target the shots of a gun find from the usual distance.
     let far = fmax(own.reach_m * 0.35, 50.0);
-    let spread = far * (own.error_deg + 1.5) * std::f32::consts::PI / 180.0;
-    let wide = target.size_m / fmax(spread, 0.1);
-    let share = fclamp(wide * wide, 0.0, 1.0);
-    let run = fmax(own.per_s * share, 1.0);
-    let hits = |points: f32| Hits {
-        points,
-        hit: own.hit,
-        runs: RUNS.map(|size| fmax(run * size, own.hit)),
-        lasts: RUNS.map(|size| size * 2.0),
+    let spread = far * spread_deg(own.error_deg) * std::f32::consts::PI / 180.0;
+    let guns = own.guns_per_s * fclamp(target.size_m / fmax(spread, 0.1), 0.0, 1.0);
+    let hits = |(ahead, turned, run_s): (f32, f32, f32), missiles: f32| {
+        let of_guns = guns * (ahead + turned * own.turrets);
+        let points = of_guns + missiles;
+        // A missile is a run of its own.
+        let mean = |gun: f32, missile: f32| {
+            (of_guns * gun + missiles * missile) / fmax(points, f32::MIN_POSITIVE)
+        };
+        let hit = fmax(mean(own.gun_hit, own.missile_hit), 1.0);
+        let run = mean(guns * run_s, own.missile_hit);
+        Hits {
+            points,
+            hit,
+            runs: RUNS.map(|size| fmax(run * size, hit)),
+            lasts: RUNS.map(|size| size * 2.0),
+        }
     };
-    // Two ships that turn on each other meet once, and most of them hit then.
-    let meeting = run * 0.7;
-    let attack = [
-        run * 0.05,
-        meeting,
-        meeting,
-        run * 0.02,
-        run * 0.05,
-        run * 0.05 * own.turrets,
-        run * 0.06,
-    ]
-    .map(hits);
+    let missiles_per_s = own.per_s - own.guns_per_s;
+    let attack = std::array::from_fn(|at| {
+        let missiles = match at == Attack::Held as usize || at == Attack::Late as usize {
+            true => own.salvo,
+            false => missiles_per_s,
+        };
+        hits(GUNS[at], MISSILES[at] * missiles)
+    });
     Aim {
-        pass: hits(run * 0.7),
+        pass: hits(GUNS_OF_PASS, MISSILES_OF_PASS * own.salvo),
         turn_s: 30.0,
         meet_s: 6.0,
         keeps_s: 100.0,
@@ -485,6 +607,10 @@ struct Ship {
     back: Option<u32>,
     /// Its engines break when little of the hull is left, and then it does not get away.
     is_lame: bool,
+    /// Nobody finds it when it is the last one ([`HIDES`]).
+    hides: bool,
+    /// How much of its fire it loses with its hull ([`WORN`]).
+    wears: f32,
     /// The enemy that it has lost sight of, and the second in which it finds it again.
     lost: Option<(usize, u32)>,
     /// Until that second it sees no other enemy either.
@@ -501,6 +627,8 @@ struct Ship {
     /// How far away the nearest enemy is, in metres. Only the way of a ship that flees
     /// counts.
     gap_m: f32,
+    /// How the fight stood when its pilot chose the last time, and what it chose then.
+    asked: Option<(Situation, Choice)>,
     end: ShipEnd,
 }
 
@@ -511,6 +639,12 @@ impl Ship {
 
     fn flees(&self) -> bool {
         matches!(self.choice, Choice::Flee | Choice::DropCargo)
+    }
+
+    /// What its pilot chose when the fight stood just as in `now` before.
+    fn chosen(&self, now: &Situation) -> Option<Choice> {
+        let (before, choice) = self.asked.as_ref()?;
+        (before == now).then_some(*choice)
     }
 
     /// Whether it is on an attack run on the ship `at`.
@@ -603,11 +737,14 @@ impl Skirmish {
             lost: None,
             is_blind: false,
             is_lame: self.dice.unit() < LAME,
+            hides: self.dice.unit() < HIDES,
+            wears: if self.dice.unit() < BREAKS { WORN } else { 0.0 },
             // The first run begins as soon as the ship is back.
             runs: [Runs::default(); 2],
             hits: None,
             hit: None,
             gap_m: NEAR_M,
+            asked: None,
             end: ShipEnd {
                 hull: new.hull,
                 ..ShipEnd::default()
@@ -687,6 +824,14 @@ impl Skirmish {
         for side in [0, 1] {
             self.share_out(side);
         }
+        if [0, 1]
+            .iter()
+            .any(|side| self.hidden(catalog, *side).is_some())
+        {
+            for ship in self.sides.iter_mut().flatten() {
+                (ship.target, ship.gap_m) = (None, NEAR_M);
+            }
+        }
         self.turn();
         // The turrets fire last, because they fire at those that attack in this second.
         let order = [(0, false), (1, false), (0, true), (1, true)];
@@ -727,27 +872,40 @@ impl Skirmish {
     /// Whether the pilot of a ship chooses what to do about the fight.
     fn has_choice(&self, catalog: &VehicleCatalog, ship: &Ship) -> bool {
         let pilot = catalog.pilot(self.kinds[ship.kind].pilot);
-        pilot.is_some_and(|pilot| pilot.model.has_choice(&pilot.numbers))
+        pilot.is_some_and(PilotDef::has_choice)
     }
 
-    /// What the pilot of a ship chooses, when the record of the pilot lets it.
-    fn decide(&self, catalog: &VehicleCatalog, ship: &Ship, view: &View) -> Option<Choice> {
+    /// How the fight stands for a ship, when the record of its pilot lets it choose.
+    fn ask<'c>(
+        &self,
+        catalog: &'c VehicleCatalog,
+        ship: &Ship,
+        view: &View,
+    ) -> Option<ChoiceAsk<'c>> {
         let kind = &self.kinds[ship.kind];
-        let pilot = catalog.pilot(kind.pilot)?;
+        let pilot = (catalog.pilot(kind.pilot)).filter(|pilot| pilot.has_choice())?;
         let hull = ship.hull / kind.hull;
         let speed = kind.boost_m_s / view.fastest;
         let is_slow = ship.is_lame && hull < LAME_HULL;
-        let now = Situation {
-            hull,
-            odds: view.odds,
-            speed: if is_slow { speed * 0.5 } else { speed },
-            cargo: ship.cargo,
-            has_friends: view.has_friends,
-            has_called: ship.end.has_called,
-            now: ship.choice,
+        let speed = if is_slow { speed * 0.5 } else { speed };
+        // A function of a mod takes longer than the model of a pilot. It is asked again only when
+        // something has really changed.
+        let [hull, odds, speed] = match pilot.choices.is_some() {
+            true => [hull, view.odds, speed].map(|share| (share * SHARES).round() / SHARES),
+            false => [hull, view.odds, speed],
         };
-        let chooses = pilot.model.has_choice(&pilot.numbers);
-        chooses.then(|| pilot.model.decide(&pilot.numbers, &now))
+        Some(ChoiceAsk {
+            pilot,
+            now: Situation {
+                hull,
+                odds,
+                speed,
+                cargo: ship.cargo,
+                has_friends: view.has_friends,
+                has_called: ship.end.has_called,
+                now: ship.choice,
+            },
+        })
     }
 
     /// The pilots of a side choose whether to fight on. The answer is whether one of them has
@@ -771,12 +929,20 @@ impl Skirmish {
             has_friends,
         };
         self.views[side] = view;
-        let chosen: Vec<Option<Choice>> = (self.sides[side].iter())
-            .map(|ship| self.decide(catalog, ship, &view).filter(|_| ship.fights()))
+        let asks: Vec<Option<ChoiceAsk<'_>>> = (self.sides[side].iter())
+            .map(|ship| self.ask(catalog, ship, &view).filter(|_| ship.fights()))
             .collect();
+        let new: Vec<ChoiceAsk<'_>> = (self.sides[side].iter().zip(&asks))
+            .filter_map(|(ship, ask)| ask.filter(|ask| ship.chosen(&ask.now).is_none()))
+            .collect();
+        let mut new = choices(&new).into_iter();
         let (mut has_called, mut has_dropped) = (false, false);
-        for (ship, chosen) in self.sides[side].iter_mut().zip(chosen) {
-            let Some(chosen) = chosen else { continue };
+        for (ship, ask) in self.sides[side].iter_mut().zip(asks) {
+            let Some(ask) = ask else { continue };
+            let Some(chosen) = ship.chosen(&ask.now).or_else(|| new.next()) else {
+                continue;
+            };
+            ship.asked = Some((ask.now, chosen));
             if !ship.flees() {
                 ship.gap_m = NEAR_M;
             }
@@ -798,20 +964,39 @@ impl Skirmish {
         has_called
     }
 
+    /// The last ship of a side when nobody finds it any more ([`HIDES`]).
+    fn hidden(&self, catalog: &VehicleCatalog, side: usize) -> Option<usize> {
+        let mut left = (self.sides[side].iter().enumerate()).filter(|(_, ship)| ship.fights());
+        let (nth, ship) = left.next()?;
+        let is_last = left.next().is_none() && ship.hides;
+        let is_worn = ship.hull < LAME_HULL * self.kinds[ship.kind].hull;
+        (is_last && is_worn && self.has_choice(catalog, ship)).then_some(nth)
+    }
+
     /// The ships of both sides lose sight of an enemy now and then. They look for another one.
     fn lose_sight(&mut self) {
         for side in [0, 1] {
+            let left = [side, 1 - side]
+                .map(|side| self.sides[side].iter().filter(|ship| ship.fights()).count());
+            // A ship without a squad attacks whom it wants, and it never loses its target.
+            if left[0] < 2 {
+                continue;
+            }
             for at in 0..self.sides[1 - side].len() {
                 let attackers = self.attackers(side, at);
                 let Some(first) = attackers.first() else {
                     continue;
                 };
+                let began = attackers.iter().map(|nth| self.sides[side][*nth].began);
+                let ago = self.seconds - began.max().unwrap_or(self.seconds);
+                let row = LOSES.iter().find(|(most, ..)| ago < *most);
+                let often = row.map_or(1.0, |row| if left[1] > 1 { row.1 } else { row.2 });
                 // Every ship loses its target once in `keeps_s`, alone or with the others.
                 let foe = &self.sides[1 - side][at];
                 let row = self.sides[side][*first].kind * self.kinds.len();
                 let keeps_s = self.aims[row + foe.kind].keeps_s;
                 let more = TOGETHER * (1.0 + BOTH) + (1.0 - TOGETHER) / attackers.len() as f32;
-                if self.dice.unit() * fmax(keeps_s, 1.0) * more >= 1.0 {
+                if self.dice.unit() * fmax(keeps_s, 1.0) * more >= often {
                     continue;
                 }
                 let own = foe.target;
@@ -981,6 +1166,8 @@ impl Skirmish {
             let easy = self.easy((side, nth), target, is_met[0]);
             let opens = is_met.map(|is_met| !has_turrets || is_met || self.dice.unit() < WAITS);
             let seconds = self.seconds;
+            let hull = ship.hull / self.kinds[ship.kind].hull;
+            let fire = FRESH - ship.wears * (1.0 - hull);
             let mut meeting = ship.meeting;
             if ship.meets == Some(seconds) {
                 let hits = aim(target).attack[attack as usize];
@@ -1022,8 +1209,8 @@ impl Skirmish {
                         runs.now = Some(Run {
                             at,
                             attack,
-                            left,
-                            per_s,
+                            left: left * fire,
+                            per_s: per_s * fire,
                             hit: hits.hit,
                         });
                         // It begins at any moment of the second.
@@ -1098,8 +1285,17 @@ impl Skirmish {
                 return;
             }
             let foe = &self.sides[1 - side][blow.to];
-            if self.decide(catalog, foe, &view) == Some(Choice::Surrender) {
-                self.sides[1 - side][blow.to].choice = Choice::Surrender;
+            let Some(ask) = self.ask(catalog, foe, &view) else {
+                continue;
+            };
+            let known = foe.chosen(&ask.now);
+            let Some(chosen) = known.or_else(|| choices(&[ask]).pop()) else {
+                continue;
+            };
+            let foe = &mut self.sides[1 - side][blow.to];
+            foe.asked = Some((ask.now, chosen));
+            if chosen == Choice::Surrender {
+                foe.choice = Choice::Surrender;
                 return;
             }
         }

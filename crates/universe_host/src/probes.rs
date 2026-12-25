@@ -6,6 +6,7 @@ mod characters;
 mod limits;
 mod places;
 pub mod rig;
+mod saving;
 mod sessions;
 mod times;
 
@@ -31,6 +32,7 @@ pub fn sessions() -> Vec<Session> {
         changes::SESSIONS,
         limits::SESSIONS,
         characters::SESSIONS,
+        saving::SESSIONS,
     ]
     .concat()
 }

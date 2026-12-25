@@ -433,7 +433,7 @@ fn show(
                         "worn": worn_by(entity.id.0),
                     }))
                     .collect::<Vec<_>>(),
-                "gold": snapshot.goods.gold,
+                "gold": snapshot.goods.credits(own.0),
                 "feedback": ui.vm.feedback.iter().rev().take(5).collect::<Vec<_>>(),
             }),
         );
@@ -879,6 +879,13 @@ pub fn words(notice: &Notice, ui: Option<&mut Ui>) -> String {
         Notice::CannotRevive => "That one cannot be revived now.".into(),
         Notice::CannotUse => "That cannot be used now.".into(),
         Notice::CannotTravel(why) => cannot_travel(*why).into(),
+        Notice::CannotWait => "You cannot skip time now.".into(),
+        Notice::WantsToWait { by, seconds } => format!(
+            "Player {} wants to move the clock forward by {} minutes. Enter \"skiptime {}\" in the console to agree.",
+            by.0 + 1,
+            seconds.div_ceil(60),
+            seconds.div_ceil(60),
+        ),
         Notice::CannotUpgrade => "That upgrade does not fit there.".into(),
         // Screens open and sounds play; they are not words
         // (`script_screens`, `ambience`).

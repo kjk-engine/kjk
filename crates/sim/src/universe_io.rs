@@ -5,6 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use sim_core::tables::Tables;
 use sim_core::universe::{
     CellFrame, CrossingEntry, ModuleTransition, Portal, PortalSpec, RigidXform, TimeRule,
     TransitionRule, UniverseMode,
@@ -13,11 +14,14 @@ use sim_core::{
     CampaignIdAllocator, CellId, CellIds, CellKind, DecodeError, DetQuat, SimId, SnapshotHash,
 };
 
+use sim_world::ModKvStore;
+use sim_world::mod_data::{decode_tables, encode_tables};
+
 use crate::cell_world::{CellSources, CellState, CellWorld};
 use crate::handoff::{Arrival, Handoff, HandoffId};
 use crate::input::{Seat, TickInput};
 use crate::install::InstallError;
-use crate::script::{CampaignScriptState, CellScriptState, State as ScriptState};
+use crate::script::{CampaignScriptState, State as ScriptState};
 use crate::snapshot::{Kind, Stash};
 use crate::universe::Universe;
 use crate::universe_space::{FIRST_OWN_CELL, SpaceLife};
@@ -60,9 +64,16 @@ pub struct CellParts {
 impl CellParts {
     /// Captures a standalone [`CellParts`] checkpoint from a live [`CellWorld`].
     pub fn from_cell(cell: &mut CellWorld, frame: CellFrame) -> Self {
-        let cell_id = cell.cell_id();
-        let [snapshot_bytes, cell_scripts_bytes] = cell.state().encode();
-        let sources = cell.sources();
+        Self::new(cell.cell_id(), frame, cell.sources(), &cell.state())
+    }
+
+    pub(crate) fn new(
+        cell_id: CellId,
+        frame: CellFrame,
+        sources: CellSources,
+        state: &CellState,
+    ) -> Self {
+        let [snapshot_bytes, cell_scripts_bytes] = state.encode();
         let digest = Self::compute_digest(
             cell_id,
             &frame,
@@ -211,11 +222,13 @@ pub struct UniverseHead {
     /// The modules that the party left before it had several cells. The
     /// snapshots of the cells do not repeat them.
     pub modules_left: Stash,
+    /// The campaign tables of the mods. The snapshots of the cells do not repeat them.
+    pub mod_tables: Tables,
     pub active_cells: BTreeMap<CellId, CellParts>,
     pub stashed: IncrementalStash,
     /// The formats that the scripts, the modules left and the active cells are
     /// in. Each stored cell has its own.
-    versions: Versions,
+    pub(crate) versions: Versions,
 }
 
 impl UniverseHead {
@@ -236,6 +249,17 @@ impl UniverseHead {
     }
 
     pub(crate) fn encode_body(&self, out: &mut Writer) {
+        self.encode_main(out);
+        encode_tables(&self.mod_tables, out);
+        out.u32(self.active_cells.len() as u32);
+        for parts in self.active_cells.values() {
+            parts.encode_body(out);
+        }
+        self.stashed.encode(out);
+    }
+
+    /// Everything but the cells and the campaign tables of the mods.
+    pub(crate) fn encode_main(&self, out: &mut Writer) {
         self.versions.encode(out);
         match self.mode {
             UniverseMode::SingleCell => {
@@ -287,13 +311,6 @@ impl UniverseHead {
 
         out.section(&self.campaign_scripts_bytes);
         out.section(self.modules_left.bytes());
-
-        out.u32(self.active_cells.len() as u32);
-        for parts in self.active_cells.values() {
-            parts.encode_body(out);
-        }
-
-        self.stashed.encode(out);
     }
 
     pub fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
@@ -305,6 +322,38 @@ impl UniverseHead {
     }
 
     pub(crate) fn decode_body(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let mut head = Self::decode_main(r)?;
+        head.mod_tables = decode_tables(r)?;
+        for _ in 0..r.u32()? {
+            let at = r.at();
+            let parts = CellParts::decode_body(r, head.versions)?;
+            if head.active_cells.insert(parts.cell_id, parts).is_some() {
+                return Err(r.invalid("active cell (it is there twice)", at));
+            }
+        }
+        head.stashed = IncrementalStash::decode(r)?;
+        head.checked(r)
+    }
+
+    /// The head, when its cells can be together in one universe.
+    pub(crate) fn checked(self, r: &Reader<'_>) -> Result<Self, DecodeError> {
+        let at = r.at();
+        (self.mode.check_active(self.active_cells.len())).map_err(|broken| r.beyond(broken, at))?;
+        let is_stored = |id: &CellId| self.stashed.contains_key(id);
+        if self.active_cells.keys().any(is_stored) {
+            return Err(r.invalid("active cell (it is there twice)", at));
+        }
+        let sources = self.active_cells.values().map(|parts| &parts.sources);
+        let sources = sources.chain(self.stashed.iter().map(|(_, entry)| &entry.sources));
+        let ids = sources.map(|sources| &sources.ids);
+        if self.id_allocator.check_apart(ids).is_err() {
+            return Err(r.invalid("run of ids (it overlaps another one)", at));
+        }
+        Ok(self)
+    }
+
+    /// Reads what [`Self::encode_main`] wrote. The head has no cells and no tables yet.
+    pub(crate) fn decode_main(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let versions = Versions::decode(r)?;
         let at = r.at();
         let mode = match (r.u8()?, r.u8()?) {
@@ -381,26 +430,6 @@ impl UniverseHead {
 
         let campaign_scripts_bytes = r.section()?.to_vec();
         let modules_left = Stash::decode_stored(r.section()?, versions)?;
-
-        let at = r.at();
-        let active_count = r.u32()? as usize;
-        (mode.check_active(active_count)).map_err(|broken| r.beyond(broken, at))?;
-        let mut active_cells = BTreeMap::new();
-        for _ in 0..active_count {
-            let parts = CellParts::decode_body(r, versions)?;
-            active_cells.insert(parts.cell_id, parts);
-        }
-
-        let stashed = IncrementalStash::decode(r)?;
-        let twice = |id: &CellId| stashed.contains_key(id);
-        if active_cells.len() != active_count || active_cells.keys().any(twice) {
-            return Err(r.invalid("active cell (it is there twice)", at));
-        }
-        let sources = active_cells.values().map(|parts| &parts.sources);
-        let sources = sources.chain(stashed.iter().map(|(_, entry)| &entry.sources));
-        if (id_allocator.check_apart(sources.map(|sources| &sources.ids))).is_err() {
-            return Err(r.invalid("run of ids (it overlaps another one)", at));
-        }
         Ok(Self {
             mode,
             universe_seed,
@@ -419,8 +448,9 @@ impl UniverseHead {
             space,
             campaign_scripts_bytes,
             modules_left,
-            active_cells,
-            stashed,
+            mod_tables: Tables::default(),
+            active_cells: BTreeMap::new(),
+            stashed: IncrementalStash::default(),
             versions,
         })
     }
@@ -884,8 +914,9 @@ impl UniverseRecording {
             )
             .map_err(|e| e.to_string())?;
         // A universe tells its cells this in every tick.
-        let scripts = &mut (cell.sim_mut().world).resource_mut::<Scripts>().state;
-        scripts.time_runs_on = parts.frame.time == TimeRule::Shared;
+        let world = &mut cell.sim_mut().world;
+        world.resource_mut::<Scripts>().state.time_runs_on = parts.frame.time == TimeRule::Shared;
+        (world.resource_mut::<ModKvStore>()).replace_tables(&self.initial_head.mod_tables);
 
         let mut verified = 0usize;
         for rec in &self.ticks {
@@ -963,16 +994,11 @@ impl Universe {
     /// Builds a [`UniverseHead`] snapshot of the full universe (`Seam 5`). What
     /// the cells changed since the last tick reaches the campaign first.
     pub fn to_head(&mut self) -> UniverseHead {
-        self.merge_cells();
-        let active_cells = (self.active_cell_ids().into_iter())
-            .filter_map(|id| Some((id, self.parts_of(id)?)))
-            .collect();
-        let full_camp = ScriptState::join_campaign_cell(
-            self.campaign().scripts.clone(),
-            CellScriptState::default(),
-        );
-        let mut cw = Writer::default();
-        full_camp.encode(&mut cw);
+        self.checkpoint().finish()
+    }
+
+    /// The head without its active cells and without the scripts of the campaign.
+    pub(crate) fn bare_head(&self) -> UniverseHead {
         UniverseHead {
             mode: self.mode(),
             universe_seed: self.universe_seed(),
@@ -989,9 +1015,10 @@ impl Universe {
             portals: self.portals().to_vec(),
             waits: self.waits.clone(),
             space: self.space.clone(),
-            campaign_scripts_bytes: cw.0,
+            campaign_scripts_bytes: Vec::new(),
             modules_left: self.modules_left(),
-            active_cells,
+            mod_tables: self.campaign().mod_kv.data().tables.clone(),
+            active_cells: BTreeMap::new(),
             stashed: self.incremental_stash().clone(),
             versions: Versions::WRITTEN,
         }

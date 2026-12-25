@@ -409,6 +409,17 @@ pub enum Action {
     /// Where the player's ship travels. Only a universe whose cells of open space live
     /// can carry it out.
     OrderTravel(TravelOrder),
+    /// The answer of the project's approver to a trade that waits
+    /// (`sim_core::campaign::TradeApprover`). Only the host sends it.
+    AnswerTrade {
+        /// The number that the trade has while it waits.
+        number: u64,
+        /// Why the trade does not happen. Without a reason it happens.
+        refusal: Option<String>,
+    },
+    /// The player rests or waits, and the campaign's clock goes forward by this many seconds.
+    /// When players are in several areas, somebody in each of them has to ask for it.
+    SkipTime { seconds: u32 },
 }
 
 /// Where a ship travels (`Action::OrderTravel`). A player in a seat with the channel `helm`
@@ -921,6 +932,8 @@ const MAKE_CHARACTER: u8 = 92;
 const ORDER_WING: u8 = 93;
 const ORDER_HELM: u8 = 94;
 const ORDER_TRAVEL: u8 = 95;
+const ANSWER_TRADE: u8 = 96;
+const SKIP_TIME: u8 = 97;
 
 /// A cheat order's optional object: `u32::MAX` for none.
 const NO_ONE: u32 = u32::MAX;
@@ -1492,6 +1505,18 @@ impl Action {
                 out.u8(ORDER_TRAVEL);
                 order.encode(out);
             }
+            Action::AnswerTrade { number, refusal } => {
+                out.u8(ANSWER_TRADE);
+                out.u64(*number);
+                out.u8(u8::from(refusal.is_some()));
+                if let Some(why) = refusal {
+                    out.string(why);
+                }
+            }
+            Action::SkipTime { seconds } => {
+                out.u8(SKIP_TIME);
+                out.u32(*seconds);
+            }
         }
     }
 
@@ -1824,6 +1849,16 @@ impl Action {
             }
             ORDER_HELM => Action::OrderHelm(HelmOrder::decode(input)?),
             ORDER_TRAVEL => Action::OrderTravel(TravelOrder::decode(input)?),
+            ANSWER_TRADE => Action::AnswerTrade {
+                number: input.u64()?,
+                refusal: match input.u8()? {
+                    0 => None,
+                    _ => Some(input.string()?),
+                },
+            },
+            SKIP_TIME => Action::SkipTime {
+                seconds: input.u32()?,
+            },
             _ => return Err(input.invalid("action", at)),
         })
     }
@@ -1896,8 +1931,14 @@ impl Action {
             {
                 ActionRoute::SeatCell
             }
-            // The universe moves ships between star systems, and no cell does.
-            Action::InCell { action, .. } if matches!(**action, Action::OrderTravel(_)) => {
+            // The universe moves ships between star systems, and no cell does. All
+            // cells share the campaign's clock and what the mods asked for.
+            Action::InCell { action, .. }
+                if matches!(
+                    **action,
+                    Action::OrderTravel(_) | Action::AnswerTrade { .. } | Action::SkipTime { .. }
+                ) =>
+            {
                 ActionRoute::Universe
             }
             Action::InCell { cell, .. } => ActionRoute::TargetCell(*cell),
@@ -1922,6 +1963,8 @@ impl Action {
             | Action::SubScreen(_)
             | Action::CellReady { .. }
             | Action::OrderTravel(_)
+            | Action::AnswerTrade { .. }
+            | Action::SkipTime { .. }
             | Action::Cheat(_) => ActionRoute::Universe,
             // Cross-cell entity-targeted actions:
             Action::Lead(id)
@@ -2062,7 +2105,9 @@ impl Action {
             | Action::MakeCharacter(_)
             | Action::OrderWing(_)
             | Action::OrderHelm(_)
-            | Action::OrderTravel(_) => None,
+            | Action::OrderTravel(_)
+            | Action::AnswerTrade { .. }
+            | Action::SkipTime { .. } => None,
         }
     }
 

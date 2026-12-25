@@ -384,6 +384,9 @@ pub fn classify_mod_sim_impact_in(
         || !manifest.components.is_empty()
         || manifest.kv.is_some()
         || manifest.scripts.is_some()
+        || !manifest.campaign.is_empty()
+        || !manifest.vehicle.is_empty()
+        || !manifest.space.is_empty()
     {
         return ModSimImpact::SimAffecting;
     }
@@ -846,7 +849,7 @@ fn tsl_patch_option_affects_sim(
 }
 
 /// The hook functions a WASM mod may export, as `[wasm.hooks]` names them.
-pub const WASM_HOOKS: [&str; 13] = [
+pub const WASM_HOOKS: [&str; 30] = [
     mod_abi::wasm::EXPORT_DAMAGE,
     mod_abi::wasm::EXPORT_STATUS,
     mod_abi::wasm::EXPORT_POWER,
@@ -860,6 +863,23 @@ pub const WASM_HOOKS: [&str; 13] = [
     mod_abi::wasm::EXPORT_ON_EVENT,
     mod_abi::wasm::EXPORT_COMBAT_TICK,
     mod_abi::wasm::EXPORT_ON_MODE_CHANGE,
+    mod_abi::campaign::EXPORT_SYSTEM_TICK,
+    mod_abi::campaign::EXPORT_TIME_ADVANCE,
+    mod_abi::campaign::EXPORT_PRICE_QUOTE,
+    mod_abi::vehicle::EXPORT_HANDLING,
+    mod_abi::vehicle::EXPORT_CRAFT_DAMAGE,
+    mod_abi::vehicle::EXPORT_PART_TICK,
+    mod_abi::pilots::EXPORT_PILOT_PLAN,
+    mod_abi::pilots::EXPORT_PILOT_DECIDE,
+    mod_abi::pilots::EXPORT_TURRET_CHOOSE,
+    mod_abi::pilots::EXPORT_MISSILE_GUIDE,
+    mod_abi::providers::EXPORT_SPACE_SENSORS,
+    mod_abi::providers::EXPORT_SPACE_DETAIL,
+    mod_abi::providers::EXPORT_SPACE_TRAVEL,
+    mod_abi::providers::EXPORT_SPACE_PRICES,
+    mod_abi::providers::EXPORT_SPACE_TRADE,
+    mod_abi::providers::EXPORT_SPACE_ENCOUNTER,
+    mod_abi::providers::EXPORT_SPACE_GENERATE,
 ];
 
 /// Declared type of a mod setting (`[settings.<key>]`, PR 5.2).
@@ -1227,6 +1247,11 @@ pub struct ModInputSpec {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default_gamepad: Option<String>,
     pub kind: ModInputKind,
+    /// The channel of a seat that the input belongs to: one of the engine, such as `flight`, or
+    /// one of a mod, such as `my_mod:sensors`. The input then works only while the player's
+    /// character sits in a vehicle's seat with this channel.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub channel: Option<String>,
 }
 
 /// The largest `.wasm` module a mod may have, in bytes (8 MiB). The game
@@ -1364,8 +1389,8 @@ pub struct ModManifest {
     pub id: String,
     pub name: String,
     pub version: String,
-    /// Unified mod state schema version (`[mod].schema_version`, PR 4.3).
-    /// Defaults to `0` when omitted.
+    /// Unified mod state schema version, the highest of `[mod].schema_version` and the
+    /// `schema_version` of the mod's campaign tables. It is `0` when none is given.
     pub schema_version: u32,
     /// Opt-in flag allowing a co-op host to redistribute this mod's `.kjkmod`
     /// archive to joining peers (`[mod].redistributable`, defaults to `false`, PR 4.4).
@@ -1416,6 +1441,12 @@ pub struct ModManifest {
     pub settings: Vec<ModSettingSpec>,
     /// Optional `[streaming]` section declaring multi-cell compatibility (`PR 4.0b` / `H8`).
     pub streaming: StreamingSection,
+    /// `[wasm.system]`, `[tables.<name>]`, `[encounters.<name>]` and `[session]`.
+    pub campaign: crate::campaign::CampaignSections,
+    /// `[vehicle]`.
+    pub vehicle: crate::vehicle::VehicleSections,
+    /// `[space]`.
+    pub space: crate::space::SpaceSections,
 }
 
 /// Optional `[streaming]` section in `mod.toml` (`PR 4.0b` / `H8`).
@@ -1553,6 +1584,11 @@ impl ModManifest {
                     | "presentation"
                     | "settings"
                     | "streaming"
+                    | "tables"
+                    | "encounters"
+                    | "session"
+                    | "vehicle"
+                    | "space"
             ) {
                 return Err(format!("unknown top-level section {key:?} in mod.toml"));
             }
@@ -1805,7 +1841,7 @@ impl ModManifest {
         let sim_api = api >= EngineApi::of(SIM_REPLACE_ENGINE_API);
         let inputs = match doc.get("inputs") {
             None => Vec::new(),
-            Some(item) => inputs_section(item, sim_api)?,
+            Some(item) => inputs_section(item, sim_api, &id)?,
         };
         match (capabilities.inputs, !inputs.is_empty()) {
             (true, false) => {
@@ -1961,6 +1997,12 @@ impl ModManifest {
             &provides,
         )?;
 
+        let campaign =
+            crate::campaign::CampaignSections::of(&doc, wasm.as_ref(), scripts.is_some())?;
+        let schema_version = schema_version.max(campaign.schema_version());
+        let vehicle = crate::vehicle::VehicleSections::of(&doc, wasm.as_ref())?;
+        let space = crate::space::SpaceSections::of(&doc, wasm.as_ref())?;
+
         let sim = match doc.get("sim") {
             None => None,
             Some(item) => Some(sim_section(item)?),
@@ -2065,6 +2107,9 @@ impl ModManifest {
             presentation,
             settings,
             streaming,
+            campaign,
+            vehicle,
+            space,
         })
     }
 
@@ -2409,6 +2454,7 @@ fn wasm_section(item: &Item) -> Result<WasmSection, String> {
             key,
             "module"
                 | "hooks"
+                | "system"
                 | "rules"
                 | "rows"
                 | "motion_require_feat"
@@ -2734,7 +2780,45 @@ fn presentation_section(item: &Item) -> Result<PresentationSection, String> {
     Ok(PresentationSection { anim_driver })
 }
 
-fn inputs_section(item: &Item, sim_api: bool) -> Result<Vec<ModInputSpec>, String> {
+/// The channel of an input of the mod `mod_id`. A name without the ID of a mod is one of the
+/// engine's channels or one of the mod's own.
+fn input_channel(raw: &str, mod_id: &str) -> Result<String, String> {
+    let raw = raw.trim().to_ascii_lowercase();
+    if mod_abi::vehicle::SEAT_CHANNELS.contains(&raw.as_str()) {
+        return Ok(raw);
+    }
+    let (owner, name) = raw.split_once(':').unwrap_or((mod_id, &raw));
+    match (validate_mod_id(owner), validate_mod_id(name)) {
+        (Ok(owner), Ok(name)) => Ok(format!("{owner}:{name}")),
+        _ => Err(format!(
+            "{raw:?} is not the name of a channel. A name such as `sensors` may contain only ASCII \
+             letters, digits, `.`, `_`, and `-`. The channel of another mod has the ID of that mod \
+             and a colon in front"
+        )),
+    }
+}
+
+/// Two inputs with the same `tag` are one action, so they have to belong to the same channel.
+fn one_channel_each(inputs: &[ModInputSpec]) -> Result<(), String> {
+    let actions = inputs.iter().filter_map(|input| match input.kind {
+        ModInputKind::Action { tag, .. } => Some((tag, input)),
+        _ => None,
+    });
+    let mut seen: BTreeMap<u16, &ModInputSpec> = BTreeMap::new();
+    for (tag, input) in actions {
+        let first = seen.entry(tag).or_insert(input);
+        if first.channel != input.channel {
+            return Err(format!(
+                "mod.toml `[inputs.{}]` and `[inputs.{}]` have the same `tag` {tag}, so they need \
+                 the same `channel`",
+                first.id, input.id
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn inputs_section(item: &Item, sim_api: bool, mod_id: &str) -> Result<Vec<ModInputSpec>, String> {
     let tbl = item
         .as_table_like()
         .ok_or_else(|| "mod.toml `[inputs]` must be a table".to_string())?;
@@ -2756,6 +2840,7 @@ fn inputs_section(item: &Item, sim_api: bool) -> Result<Vec<ModInputSpec>, Strin
                     | "tag"
                     | "during_pause"
                     | "pause_policy"
+                    | "channel"
             ) {
                 return Err(format!("unknown key `{key}` in `{section}`"));
             }
@@ -2783,6 +2868,21 @@ fn inputs_section(item: &Item, sim_api: bool) -> Result<Vec<ModInputSpec>, Strin
             }
         };
         let kind_str = required_str(sub, "kind", &section)?;
+        let channel = match sub.get("channel") {
+            None => None,
+            Some(_) if !matches!(kind_str.as_str(), "action" | "view") => {
+                return Err(format!(
+                    "mod.toml `{section}` with kind = {kind_str:?} cannot set `channel`. Only the kinds \"action\" and \"view\" can"
+                ));
+            }
+            Some(v) => {
+                let raw = v
+                    .as_str()
+                    .ok_or_else(|| format!("mod.toml `{section}.channel` must be a string"))?;
+                let channel = input_channel(raw, mod_id);
+                Some(channel.map_err(|why| format!("mod.toml `{section}.channel`: {why}"))?)
+            }
+        };
         if kind_str != "action" && sub.get("pause_policy").is_some() {
             return Err(format!(
                 "mod.toml `{section}` with kind = {kind_str:?} cannot set `pause_policy`"
@@ -2884,8 +2984,10 @@ fn inputs_section(item: &Item, sim_api: bool) -> Result<Vec<ModInputSpec>, Strin
             default_key,
             default_gamepad,
             kind,
+            channel,
         });
     }
+    one_channel_each(&out)?;
     Ok(out)
 }
 

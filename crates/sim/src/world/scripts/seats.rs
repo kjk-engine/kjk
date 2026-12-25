@@ -115,6 +115,8 @@ pub(super) fn seat_actions(
             Action::EnterSeat { .. } | Action::MakeCharacter(_) => continue,
             // The orders for a squad and for a helm are `world::craft_pilots`'.
             Action::OrderWing(_) | Action::OrderHelm(_) => continue,
+            // The stage of the mods' systems takes these (`world::mod_campaign`).
+            Action::AnswerTrade { .. } | Action::SkipTime { .. } => continue,
             // The universe carries this one out. It gets here only in a game that has one
             // cell, and no ship can leave that.
             Action::OrderTravel(_) => {
@@ -408,9 +410,25 @@ pub(super) fn seat_actions(
             }
             // A trade is the body's the seat acts through (`open_store`): the
             // companion leading, for the first seat while one leads.
-            _ => state
-                .trade(library, acting(view, seat.0, player).0, action.clone())
-                .map(|got| notices.extend(got.told().map(|notice| (None, notice)))),
+            _ => {
+                let trader = acting(view, seat.0, player).0;
+                let done = state.trade(library, trader, action.clone());
+                done.map(|(got, bargain)| {
+                    notices.extend(got.told().map(|notice| (None, notice)));
+                    if let Some(bargain) = bargain {
+                        let kind = if bargain.is_buying { "bought" } else { "sold" };
+                        out.told.push(crate::events::Told::new(
+                            sim_core::events::topics::BARTER_COMPLETED,
+                            [Some(trader), Some(bargain.store)],
+                            &[
+                                ("item", &bargain.template),
+                                ("price", &bargain.price.to_string()),
+                                ("kind", kind),
+                            ],
+                        ));
+                    }
+                })
+            }
         };
         match done {
             Ok(()) => handled = true,

@@ -2602,6 +2602,7 @@ fn rtwp_mod_inputs() -> Result<(crate::settings::ModKeyMap, crate::settings::Mod
             default_key: None,
             default_gamepad: Some(pad_name.to_string()),
             kind,
+            channel: None,
         };
         let chord = mod_pad_chord(pad_name)
             .ok_or_else(|| format!("default_gamepad `{pad_name}` failed to parse"))?;

@@ -60,6 +60,7 @@
 
 mod cells;
 mod cells_job;
+mod contacts;
 mod jobs;
 mod throttle;
 mod view;
@@ -81,6 +82,7 @@ use self::throttle::Throttle;
 use self::view::SeatView;
 use super::cells_msg::CellCommands;
 use super::cells_rows::TooLarge;
+use super::contacts::SeatContacts;
 use super::msg::{
     ClockReport, CommandRun, Commands, FRAGMENT, Fragment, InstallRequest, LevelRequest,
     MAX_FRAGMENTS, MAX_MOD_NOTICES_PER_BATCH, MAX_SAVE_PARTS, Message, SAVE_PART, SavePart,
@@ -730,6 +732,8 @@ struct Connection {
     cells: Option<Box<SeatCells>>,
     /// What the host added for the player in the classic form.
     view: Option<Arc<SeatView>>,
+    /// What the player was told of its craft's contacts.
+    contacts: Option<SeatContacts>,
     throttle: Throttle,
 }
 
@@ -1586,6 +1590,32 @@ impl Server {
         u64::from_le_bytes(bytes).max(1)
     }
 
+    /// Keeps `seat` until `until` for the player with `token`, who had it before this server
+    /// started again or who comes from another server. The answer is false when somebody has
+    /// the seat, or when it is kept for somebody else.
+    pub fn reserve(&mut self, seat: Seat, token: u64, until: NetTime) -> bool {
+        let is_open = (self.seats.get(usize::from(seat.0)))
+            .is_some_and(|there| there.occupant.is_none())
+            && (self.reserved.iter()).all(|other| other.seat != seat || other.token == token);
+        if is_open {
+            self.reserved.retain(|other| other.token != token);
+            self.reserved.push(Reserved { token, seat, until });
+        }
+        is_open
+    }
+
+    /// The players who have a seat, also those who lost the connection and can come back.
+    /// Each has a token, which nobody else may know.
+    pub fn tokens(&self) -> Vec<(Seat, u64)> {
+        let open = self.connections.iter().flatten();
+        let mut tokens: Vec<(Seat, u64)> = open
+            .map(|slot| (slot.conn.seat, slot.conn.token))
+            .chain((self.reserved.iter()).map(|reserved| (reserved.seat, reserved.token)))
+            .collect();
+        tokens.sort_unstable();
+        tokens
+    }
+
     /// A verified Connect: a connection in the seat its token keeps (the
     /// token stays the seat's), else the first free seat with a new token
     /// (a retry of one already open changes nothing).
@@ -1682,6 +1712,7 @@ impl Server {
             stash_unknown: false,
             cells: None,
             view: self.first_view(seat).map(Arc::new),
+            contacts: None,
             throttle: self.throttle_of(peer, seat),
         };
         // In the lobby the welcome waits for `begin`. A player who joins
@@ -2079,7 +2110,8 @@ impl Server {
         };
         let kept = self.connections.iter().flatten().any(hides);
         self.newest_whole = kept.then(|| snapshot.clone());
-        self.keep_stepped(now, input, Stepped::shared(snapshot));
+        self.keep_stepped(now, input, Stepped::shared(snapshot.clone()));
+        self.tell_contacts(now, &snapshot);
     }
 
     /// `stepped` with a snapshot split already (`Stepped::new_hashed`,

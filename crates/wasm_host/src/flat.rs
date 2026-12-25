@@ -8,6 +8,20 @@
 
 use std::mem::{offset_of, size_of};
 
+use mod_abi::pilots::{
+    ChoiceRow, ChoicesCtx, GuideRow, GuideWay, GuidesCtx, GunnerRow, GunnersCtx, Plan, PlanRow,
+    PlansCtx, PreyRow,
+};
+use mod_abi::providers::{
+    Deal, DetailRow, GoodRow, GroupRow, LookRow, PlaceRow, Reading, RowsCtx, SectorCtx, SectorPart,
+    ShelfRow, TraderCtx, TravelRow, VisitCtx, Visited, Way,
+};
+use mod_abi::space::{NewObject, ShipFacts};
+use mod_abi::vehicle::{
+    Cast, ContactFacts, CraftDamageCtx, CraftFacts, CraftHarm, HandlingCtx, HandlingOut, NewCraft,
+    PartFacts, PartRow, PartsCtx, SeatFacts,
+};
+use mod_abi::view_vehicle::{CraftCamera, ViewCraft, ViewLane, ViewPlace, ViewSeat, ViewSpace};
 use mod_abi::wasm::{ComponentRowHeader, ComponentStep, StatusStep};
 use mod_abi::{
     ActionCtx, AiSeen, AiView, CastCtx, CombatSheetView, CombatStepCtx, CombatantEntry, CompHeader,
@@ -68,7 +82,7 @@ macro_rules! numbers {
     )*};
 }
 
-numbers!(u8, i8, u16, i16, u32, i32, u64, f32);
+numbers!(u8, i8, u16, i16, u32, i32, u64, i64, f32, f64);
 
 impl Put for SourceKind {
     fn size(&self) -> usize {
@@ -769,4 +783,405 @@ flat!(SimCmdEmitModNotice {
     tag,
     payload_len,
     pad1
+});
+
+// The values of `kjk.vehicle@1`.
+
+flat!(put HandlingCtx {
+    model,
+    msec,
+    medium,
+    buttons,
+    translate,
+    throttle,
+    rotate,
+    mass_kg,
+    vel,
+    top_speed,
+    spin,
+    boost_speed,
+    gravity,
+    numbers,
+    thrust,
+    turn,
+    reserved,
+    state
+});
+flat!(HandlingOut {
+    accel,
+    is_grounded,
+    spin_accel,
+    reserved,
+    state
+});
+flat!(put Cast { fraction, normal });
+flat!(CraftHarm { shield, hull, part });
+flat!(put CraftDamageCtx {
+    now_ms,
+    tick,
+    vehicle,
+    weapon,
+    damage_type,
+    craft,
+    attacker,
+    gunner,
+    side,
+    part,
+    shots,
+    at_cm,
+    shield_left,
+    hull_left,
+    part_left,
+    harm,
+    reserved
+});
+
+flat!(put PartsCtx {
+    now_ms,
+    tick,
+    rows,
+    reserved
+});
+flat!(put PartRow {
+    instance,
+    part,
+    craft,
+    hook,
+    pilot,
+    since_ms,
+    wait_ms,
+    state,
+    integrity,
+    heat
+});
+flat!(put CraftFacts {
+    vehicle,
+    craft,
+    cell,
+    state,
+    pilot,
+    faction,
+    target,
+    at,
+    turn,
+    vel,
+    hull,
+    hull_most,
+    shield,
+    shield_most,
+    sides,
+    sensors_m,
+    signature,
+    parts,
+    seats
+});
+flat!(put PartFacts {
+    instance,
+    part,
+    hardpoint,
+    integrity,
+    heat,
+    wait_ms,
+    state
+});
+flat!(put SeatFacts {
+    seat,
+    occupant,
+    state
+});
+flat!(put ShipFacts {
+    system,
+    near,
+    site,
+    goal,
+    near_km,
+    craft,
+    journey,
+    left_ms
+});
+flat!(put ViewSeat {
+    vehicle,
+    seat,
+    craft,
+    nth,
+    state,
+    target,
+    lock,
+    sensors_m,
+    speed,
+    top_speed,
+    pips
+});
+flat!(put ViewCraft {
+    vehicle,
+    craft,
+    level,
+    state,
+    at,
+    turn,
+    vel,
+    reach_m,
+    hull,
+    shield,
+    sides
+});
+flat!(put ViewSpace {
+    ship,
+    at_km,
+    galaxy_ms,
+    has_place,
+    reserved
+});
+flat!(put ViewPlace {
+    place,
+    system,
+    parent,
+    at_km,
+    radius_km,
+    kind,
+    state
+});
+flat!(put ViewLane { lane, from, to, danger, is_one_way });
+flat!(CraftCamera {
+    at,
+    look,
+    roll,
+    fov,
+    blend,
+    axes
+});
+flat!(put ContactFacts {
+    vehicle,
+    craft,
+    level,
+    age_ms,
+    is_enemy,
+    at,
+    vel,
+    strength,
+    hull
+});
+flat!(put PlansCtx {
+    now_ms,
+    tick,
+    rows,
+    reserved
+});
+flat!(put PlanRow {
+    pilot,
+    craft,
+    planner,
+    order,
+    order_target,
+    order_at,
+    leader,
+    target,
+    state,
+    hull,
+    strength,
+    plan,
+    since_ms
+});
+flat!(Plan {
+    plan,
+    target,
+    at,
+    reserved
+});
+flat!(put ChoicesCtx { rows, reserved });
+flat!(put ChoiceRow {
+    pilot,
+    choices,
+    now,
+    hull,
+    odds,
+    speed,
+    state
+});
+flat!(put GunnersCtx { rows, prey });
+flat!(put GunnerRow {
+    gunner,
+    policy,
+    craft,
+    now,
+    first,
+    count,
+    reserved
+});
+flat!(put PreyRow {
+    craft,
+    far_share,
+    hull_share,
+    attacks_us
+});
+flat!(put GuidesCtx { now_ms, msec, rows });
+flat!(put GuideRow {
+    guidance,
+    missile,
+    guide,
+    shooter,
+    target,
+    age_ms,
+    to,
+    vel,
+    target_vel,
+    turn_deg_s,
+    seeker_deg
+});
+flat!(GuideWay { way, is_lost });
+flat!(put RowsCtx { rows, reserved });
+flat!(put LookRow {
+    own_vehicle,
+    other_vehicle,
+    own,
+    other,
+    sensors_m,
+    signature,
+    at,
+    since_ms,
+    level_before,
+    scan_before_ms,
+    level,
+    scan_ms,
+    state,
+    reserved
+});
+flat!(Reading { level, scan_ms });
+flat!(put DetailRow {
+    vehicle,
+    craft,
+    far_m,
+    state,
+    rank
+});
+flat!(Way {
+    number,
+    place,
+    refusal,
+    charge_ms,
+    way_ms,
+    stages
+});
+flat!(put TravelRow {
+    ship,
+    system,
+    place,
+    place_system,
+    lane,
+    near,
+    galaxy_ms,
+    near_m,
+    what,
+    nth,
+    of,
+    ships,
+    light_years,
+    drive,
+    chance,
+    reserved,
+    so_far
+});
+flat!(put GoodRow {
+    market,
+    place,
+    system,
+    good,
+    galaxy_ms,
+    cost,
+    so_far,
+    most,
+    per_hour
+});
+flat!(Deal {
+    to,
+    good,
+    units,
+    reserved
+});
+flat!(put TraderCtx {
+    work,
+    place,
+    galaxy_ms,
+    credits,
+    cargo,
+    cargo_units,
+    hold,
+    here,
+    places,
+    shelves,
+    stay_s,
+    so_far
+});
+flat!(put PlaceRow {
+    place,
+    first,
+    count,
+    way_s,
+    reserved
+});
+flat!(put ShelfRow {
+    good,
+    stock,
+    most,
+    price
+});
+flat!(put VisitCtx {
+    place,
+    system,
+    encounter,
+    galaxy_ms,
+    seed,
+    times,
+    groups
+});
+flat!(GroupRow {
+    ship,
+    pilot,
+    formation,
+    at,
+    facing_deg,
+    after_s,
+    hull,
+    count,
+    side,
+    adrift,
+    faction,
+    attacks
+});
+flat!(Visited {
+    encounter,
+    how,
+    groups
+});
+flat!(put SectorCtx {
+    galaxy,
+    generator,
+    version,
+    seed,
+    sector,
+    cursor
+});
+flat!(SectorPart {
+    cursor,
+    bytes,
+    more
+});
+flat!(NewObject {
+    object,
+    near,
+    key,
+    at,
+    vel,
+    turn_deg,
+    stays_ms
+});
+flat!(NewCraft {
+    vehicle,
+    pilot,
+    near,
+    key,
+    faction,
+    turn_deg,
+    at,
+    reserved
 });

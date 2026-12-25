@@ -13,6 +13,7 @@ use sim_core::cold_cx::{
     MAX_KV_KEYS_PER_MOD, MAX_KV_VALUE_BYTES, canon_f32,
 };
 use sim_core::hooks::PendingModNotice;
+use sim_core::tables::Tables;
 use sim_core::wire::{ByteReader as Reader, DecodeError, Writer};
 
 use crate::components::ModComponentTables;
@@ -376,6 +377,10 @@ impl ColdCxBackend for KvReader<'_> {
     fn push_notice(&mut self, _: PendingModNotice) {}
 
     fn pop_notice(&mut self) {}
+
+    fn tables(&self) -> Option<&Tables> {
+        Some(&self.0.data().tables)
+    }
 }
 
 /// Concrete [`ColdCxBackend`] tying together live [`ModKvStore`],
@@ -479,6 +484,14 @@ impl ColdCxBackend for WorldColdBackend<'_> {
 
     fn pop_notice(&mut self) {
         let _ = self.notices.pop();
+    }
+
+    fn tables(&self) -> Option<&Tables> {
+        Some(&self.kv.data().tables)
+    }
+
+    fn tables_mut(&mut self) -> Option<&mut Tables> {
+        Some(&mut self.kv.data_mut().tables)
     }
 }
 

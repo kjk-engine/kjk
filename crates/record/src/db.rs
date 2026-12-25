@@ -49,6 +49,22 @@ pub struct ConflictDiagnostic {
     pub previous_file: String,
 }
 
+impl std::fmt::Display for ConflictDiagnostic {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "The mods {} ({}) and {} ({}) both change `{}` of `{}`. The change of {} counts.",
+            self.previous_mod,
+            self.previous_file,
+            self.winner_mod,
+            self.winner_file,
+            self.field,
+            self.record,
+            self.winner_mod
+        )
+    }
+}
+
 /// Errors produced when building a [`RecordDB`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RecordError {

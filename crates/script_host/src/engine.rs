@@ -237,6 +237,7 @@ fn register_cold_cx_api(engine: &mut Engine) {
     engine.register_fn("service_has", bridge::host_service_has);
     engine.register_fn("service_call", bridge::host_service_call);
     engine.register_fn("record_get", bridge::host_record_get);
+    crate::campaign::register(engine);
 
     // Sim ABI v7 deterministic read queries + validated SimCmd helpers.
     engine.register_fn(

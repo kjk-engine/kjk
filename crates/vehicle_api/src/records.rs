@@ -30,6 +30,8 @@ pub const GUNNER: &str = "gunner";
 pub const FORMATION: &str = "formation";
 /// The kind in the id of the record of a fight between ships.
 pub const ENCOUNTER: &str = "encounter";
+/// The kind in the id of the record of a thing in space that nobody flies.
+pub const OBJECT: &str = "object";
 
 /// The kind in the id of the record of how well a ship hits another one.
 pub const DUEL: &str = "duel";
@@ -38,7 +40,7 @@ pub const DUEL: &str = "duel";
 pub(crate) const TURRET: &str = "turret";
 
 /// The kinds of records that this crate reads, each with its schema.
-pub fn schemas() -> [(&'static str, Shape); 14] {
+pub fn schemas() -> [(&'static str, Shape); 15] {
     [
         (VEHICLE, VehicleRecord::shape()),
         (HANDLING, ModelRecord::shape()),
@@ -54,6 +56,7 @@ pub fn schemas() -> [(&'static str, Shape); 14] {
         (FORMATION, FormationRecord::shape()),
         (ENCOUNTER, EncounterRecord::shape()),
         (DUEL, DuelRecord::shape()),
+        (OBJECT, ObjectRecord::shape()),
     ]
 }
 
@@ -140,8 +143,78 @@ record! {
         breaks_up_empty: bool = false,
         /// Whether AI pilots and AI gunners leave the vehicle alone.
         spared: bool = false,
-        /// The script that runs for each event of the vehicle.
+        /// The scripts of the games (NWScript) that run when something happens to the
+        /// vehicle, each under the name of the event: `entered`, `left`, `damaged`,
+        /// `disabled`, `destroyed`, `docked` and `undocked`. The vehicle is their
+        /// `OBJECT_SELF`.
         scripts: BTreeMap<String, String> = BTreeMap::new(),
+    }
+}
+
+record! {
+    /// A thing in space that nobody flies, such as a cargo capsule, a wreck, a mine or a buoy.
+    /// It drifts on as it was created. Ships find it with their sensors, and shots hit it. What
+    /// happens when a ship uses it is up to a mod, which hears the event
+    /// `space.object.interacted`.
+    pub struct ObjectRecord {
+        /// The name that the player reads.
+        name: ShownText,
+        /// The model that is drawn. Without a model the boxes of the hull are drawn.
+        model: Option<String> = None,
+        /// Where the origin of the model is, in metres from the middle of the object.
+        model_at: [f32; 3] = [0.0; 3],
+        /// How the model is turned: yaw, pitch and roll in degrees.
+        model_turn_deg: [f32; 3] = [0.0; 3],
+        /// The boxes that shots and ships hit.
+        hull: Vec<HullBox> = Vec::new(),
+        /// The exact shape of a large object, such as an asteroid, from files that `kjk bake
+        /// collision` made. Shots and ships then meet this shape, and not the boxes in `hull`.
+        collision: Vec<String> = Vec::new(),
+        /// Whether ships run into the object. They fly through one that is not solid, but shots
+        /// hit it all the same.
+        solid: bool = true,
+        /// How much damage the object takes. At 0 points it is destroyed. An object that starts
+        /// with 0 cannot be damaged.
+        hull_points: i32 = 0,
+        /// How strong the hull is. Each kind of damage says how much it does to each class.
+        armour: ArmourClass = ArmourClass::Light,
+        /// The sound of the object when it is destroyed.
+        destroyed_sound: Option<String> = None,
+        /// How easy it is for the sensors of ships to find the object. With 0.5 they have to be
+        /// twice as close, and with 0 they never find it.
+        signature: f32 = 1.0,
+        /// Whether sensors cannot look through the object, as with a large asteroid.
+        blocks_sensors: bool = false,
+        /// Who uses the object.
+        used_by: UsedBy = UsedBy::Key,
+        /// How close the hull of a ship has to be to the middle of the object to use it, in
+        /// metres. Nobody can use an object with 0.
+        use_m: f32 = 0.0,
+        /// What the player of a ship reads who can use the object with the key, such as "Take
+        /// the capsule on board".
+        use_text: Option<ShownText> = None,
+        /// Whether the object is gone after a ship used it once.
+        used_up: bool = false,
+        /// How long the object stays, in seconds. Without this number it stays for good.
+        stays_s: Option<u32> = None,
+        /// The dock ports of the object, each under its own name. A tractor beam needs one to
+        /// take the object in tow. They are hardpoints of the kind `dock`.
+        ports: BTreeMap<String, HardpointRecord> = BTreeMap::new(),
+        /// The scripts of the games (NWScript) that run when something happens to the
+        /// object, each under the name of the event: `used`, `damaged`, `destroyed`, `docked`
+        /// and `undocked`. The object is their `OBJECT_SELF`.
+        scripts: BTreeMap<String, String> = BTreeMap::new(),
+    }
+}
+
+choice! {
+    /// Who uses an object in space.
+    pub enum UsedBy {
+        /// The pilot of a ship who presses the key for it.
+        Key = "key",
+        /// Every ship that comes close enough, as with a mine. A ship uses it again only after
+        /// it was farther away.
+        Near = "near",
     }
 }
 
@@ -377,7 +450,8 @@ record! {
         /// stands for the
         /// guns whose hardpoints have the group 0. The first group in the list
         /// fires with the attack button, and the second one with the button of
-        /// the other attack.
+        /// the other attack. A channel of a mod begins with the ID of the mod, such
+        /// as `my_mod:sensors`. The keys of the mod with this channel work in the seat.
         channels: Vec<String> = Vec::new(),
         /// Who fires the guns of the seat while nobody sits in it: a record of the
         /// kind `gunner`. This crew member has no body, so a large ship does not need
@@ -494,7 +568,7 @@ record! {
     pub struct GunnerRecord {
         /// What picks the target. The policy `threat` comes with kjk. It takes the
         /// enemy with the most points of `near`, `attacker` and `weak`.
-        policy: String = "threat".into(),
+        policy: String = crate::OWN_POLICY.into(),
         /// How long the gunner aims with the same mistake. After that it makes
         /// another one.
         reaction_ms: u16 = 600,
@@ -553,7 +627,8 @@ record! {
 
 record! {
     /// How well a ship hits another one, for the fights that no player sees. The program
-    /// `matchups` measures it in full fights. Without this record the numbers are estimated.
+    /// `matchups` measures it in full fights. A pilot without a record uses the one of another
+    /// pilot in the same ship. When there is none, the numbers are estimated.
     /// Attacks of a kind that the record does not have never hit.
     pub struct DuelRecord {
         /// The vehicle that attacks.
@@ -562,6 +637,9 @@ record! {
         pilot: String,
         /// The vehicle that it attacks.
         target: String,
+        /// The record of the target's pilot. How well that one flies changes how often the ship
+        /// hits. A record without it counts for all pilots that have no record of their own.
+        against: Option<String> = None,
         /// When both groups pass each other at the start. Here `points` is for the whole pass
         /// and not for a second.
         pass: Option<HitsRecord> = None,
@@ -711,6 +789,11 @@ record! {
         tuning_deltas: BTreeMap<String, f32> = BTreeMap::new(),
         /// What the part does when its key is pressed.
         active: Option<ActiveRecord> = None,
+        /// The function of a mod that works for the part, as the mod's id and the name of the
+        /// function: `my_mod:cloak`. The mod declares it in `[vehicle.parts.cloak]`. It has a
+        /// turn some times in a second while the part is in a vehicle, and also when the effect
+        /// of `active` begins or ends.
+        hook: Option<String> = None,
         /// How the part fires, when it is a gun.
         gun: Option<GunRecord> = None,
         /// What shield the part makes, when it is a shield generator.
@@ -748,7 +831,8 @@ record! {
         /// The effect: `afterburner_burst` makes the vehicle faster,
         /// `shield_overcharge` charges its shields faster, `chaff` makes missiles
         /// lose it, `sensor_cloak` hides it from sensors, and `tractor_beam` pulls
-        /// another vehicle to a dock port of this one.
+        /// another vehicle to a dock port of this one. `hook` leaves the work to the
+        /// function of a mod that the part names in `hook`.
         effect: String,
         /// The key: `boost`, `special`, `countermeasures` or `jump`.
         slot: String,
@@ -870,6 +954,10 @@ record! {
         /// How likely the missile loses a target that uses chaff, in thousandths. It
         /// flies straight on after that.
         decoyed_thousandths: u16 = 700,
+        /// The function of a mod that says where the missile turns, such as `my_mod:swarm`. The
+        /// mod names it in the list `guides` in its `mod.toml`. Then `pursuit` and `gain` count
+        /// only when the function goes wrong.
+        guide: Option<String> = None,
     }
 }
 

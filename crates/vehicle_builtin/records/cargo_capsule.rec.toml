@@ -1,0 +1,20 @@
+schema = 1
+record = "kjk.vehicles:object/cargo_capsule"
+
+# A container that drifts in space. A pilot takes it on board with a key. What is in it is up to
+# a mod, which hears the event `space.object.interacted`.
+[fields]
+name = "Cargo Capsule"
+model = "plc_rpcont1"
+# The model stands on its lower end, and the middle of the capsule is higher.
+model_at = [0.0, 0.0, -1.89]
+hull = [{ at = [0.0, 0.0, 0.0], half = [0.82, 0.82, 1.89] }]
+hull_points = 60
+use_m = 40.0
+use_text = "Take the capsule on board"
+used_up = true
+
+# A tractor beam holds it here.
+[fields.ports.lock]
+kinds = ["dock"]
+at = [0.82, 0.0, 0.0]

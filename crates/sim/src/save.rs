@@ -1429,6 +1429,10 @@ impl Save {
         }
         let restamp = self.restamp(level).map_err(SaveLoadError::Other)?;
         let mut snapshot = self.snapshot.clone();
+        if diff.has_mod_changes() {
+            // The hooks for events are others now, so all of them hear the event anew.
+            snapshot.mod_data.heard.clear();
+        }
         // Run `on_save_upgrade` hooks in strict `sim_mod_index` order BEFORE
         // `fit_components()`, each inside its own atomic `ColdCx` savepoint.
         if !diff.upgraded.is_empty()

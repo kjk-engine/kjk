@@ -206,6 +206,9 @@ stages! {
     StoryBars => ("story.bars", ScriptAndStory, true),
     /// `craft_stages::space_travel`.
     StorySpaceTravel => ("story.space_travel", ScriptAndStory, true),
+    /// `mod_systems`: the systems of mods that run at a fixed rate. Does nothing in a cell of a
+    /// universe, where the universe runs them once a tick.
+    ModSystems => ("story.mod_systems", ScriptAndStory, true),
     /// `mod_events`: lossless bounded-wave authority-only `ModEventBus` dispatch (PR 4.5).
     ModEvents => ("story.mod_events", ScriptAndStory, true),
     /// `mod_mirror`: deterministic authority-to-`all_peers` component

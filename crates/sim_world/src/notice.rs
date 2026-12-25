@@ -957,6 +957,14 @@ pub enum Notice {
     CannotUse,
     /// The player's ship cannot travel there now (`Action::OrderTravel`).
     CannotTravel(crate::travel::Refusal),
+    /// The time cannot be skipped now (`Action::SkipTime`).
+    CannotWait,
+    /// The player of `by` wants to rest or wait. The clock goes on as soon as somebody in each
+    /// of the players' areas wants it too.
+    WantsToWait {
+        by: Seat,
+        seconds: u32,
+    },
     /// Not fitted or taken out (`Action::Fit`, `Unfit`): the item does not
     /// take that upgrade, its kind is full, or the upgrade is not there.
     CannotUpgrade,

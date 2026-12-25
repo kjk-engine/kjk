@@ -59,6 +59,14 @@ impl Source for ResolverSource<'_> {
         self.0.saber_styles().iter().map(saber_style_row).collect()
     }
 
+    fn mod_creatures(&self) -> Vec<String> {
+        self.0.mod_names.creatures.clone()
+    }
+
+    fn mod_scripts(&self) -> Vec<String> {
+        self.0.mod_names.scripts.clone()
+    }
+
     fn exists(&self, resref: &str, restype: ResType) -> bool {
         self.0.find(resref, restype).is_some()
     }

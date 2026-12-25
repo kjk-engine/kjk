@@ -16,6 +16,7 @@ mod atmosphere;
 mod drive;
 mod ground;
 mod hover;
+pub mod outside;
 pub mod rail;
 mod slide;
 mod space;

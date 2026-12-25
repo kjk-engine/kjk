@@ -17,7 +17,9 @@ kjk Studio creates ordinary kjk mods. A mod authored in Studio uses the same `mo
 
 - [Tier-1 Modding Specification](tier1-spec.md) — `mod.toml` (`engine_api = "0.1"` through `"0.4"`), rule overlays, record patches, powers, styles, text tables, scripts, and `engine_api = "0.4"` level folders (`areas/`, `maps/`, `lighting/`, `bakes/`, `ja/`).
 - [Tier-2 Modding Specification](tier2-spec.md) — scripts (`[scripts]`) that react to the story, events (`[events.subscribe]`), values in the save (`[kv]`), conditions of conversations, and services of other mods.
-- [Tier-3 Modding Specification](tier3-spec.md) — WebAssembly modules (`[wasm]`), `kjk mod build`, and co-op/replay verification.
+- [Vehicles in the Scripts of KOTOR Mods](vehicle-scripts.md) — the functions that kjk adds to NWScript for vehicles and ships, and the scripts that a vehicle runs when something happens to it.
+- [Tier-3 Modding Specification](tier3-spec.md) — WebAssembly modules (`[wasm]`), systems that run at a fixed rate, `kjk mod build`, and co-op/replay verification.
+- [Tables, Trades and the Campaign's Clock](campaign.md) — tables in the save (`[tables]`), owners and trades, prices, groups of creatures (`[encounters]`), skips of time, and the rules of a project (`[session]`), for scripts and modules.
 - [kjk Studio Guide](studio/GUIDE.md) — editing existing areas, building new maps, placing props and lights, baking lightmaps, authoring quests/scripts/conversations, test play, and exporting `.kjkmod` archives.
 - [kjk Studio Agent Link](studio/AGENT.md) — driving kjk Studio through the unified command bus and Agent workspace.
 - [Importing Legacy Projects](studio/IMPORT.md) — converting `kjk-editor` 0.20.x projects and legacy exports into kjk Studio mod folders.

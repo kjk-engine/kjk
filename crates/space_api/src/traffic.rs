@@ -65,9 +65,14 @@ struct Pace {
 }
 
 /// After a gap, the time goes on in steps. The last hour goes exactly as it does in a game
-/// that runs, the rest of the last day in steps of a minute, and everything before in steps
-/// of ten minutes.
-const PACES: [Pace; 2] = [
+/// that runs, the rest of the last day in steps of a minute, the rest of the last week in
+/// steps of ten minutes, and everything before in steps of an hour.
+const PACES: [Pace; 3] = [
+    Pace {
+        left_ms: 7 * 24 * HOUR_MS,
+        step_ms: HOUR_MS,
+        at_once_ms: 8 * HOUR_MS,
+    },
     Pace {
         left_ms: 24 * HOUR_MS,
         step_ms: 600_000,
@@ -83,6 +88,10 @@ const PACES: [Pace; 2] = [
 /// A trader who finds nothing to carry in a gap looks again after this part of the time that
 /// is dealt with at once.
 const LOOKS_IN_HAUL: u64 = 2;
+
+/// Patrols and raiders fly on after this part of the time that is dealt with at once, because
+/// they meet each other only when they come past.
+const WATCHES_IN_GAP: u64 = 4;
 
 /// In the steps of a gap, all trips that begin in so many hours are the same.
 const GAP_HOURS: u64 = 240;
@@ -105,6 +114,8 @@ pub struct TrafficDef {
     pub record: TrafficRecord,
     /// The vehicle or the loadout.
     pub ship: InternId,
+    /// The vehicle, also when `ship` is a loadout.
+    pub vehicle: InternId,
     pub pilot: InternId,
     pub formation: InternId,
     /// The bodies and the stations between which the fleets fly.
@@ -167,6 +178,7 @@ impl TrafficDef {
             id,
             name: name.to_string(),
             ship: InternId::of(&record.ship),
+            vehicle: InternId::NONE,
             pilot: InternId::of(&record.pilot),
             formation: InternId::of(&record.formation),
             places: Vec::new(),
@@ -191,6 +203,7 @@ impl TrafficDef {
                 let still = RigidState::default();
                 let new = || PartInstanceId::default();
                 let ship = vehicles.craft_with((vehicle, parts), still, Medium::Vacuum, new);
+                self.vehicle = vehicle.id;
                 self.speed_m_s = ship.stats.map_or(0.0, |stats| stats.top_speed);
                 self.drive = (ship.systems.as_ref())
                     .and_then(|systems| vehicles.jump_time(systems, &PartRules::default()));
@@ -318,6 +331,8 @@ pub struct Fleet {
     has_met: bool,
     /// The number of the fight in which it takes part.
     fight: Option<UniverseId>,
+    /// Until then it had enough to do with a fight in a gap, which has no number.
+    busy_until_ms: u64,
 }
 
 impl Fleet {
@@ -363,6 +378,7 @@ impl Fleet {
             out.u8(u8::from(flag));
         }
         out.u64(self.fight.map_or(0, |fight| fight.0));
+        out.u64(self.busy_until_ms);
     }
 
     fn decode(input: &mut ByteReader<'_>) -> Result<Self, DecodeError> {
@@ -383,6 +399,7 @@ impl Fleet {
             is_outside: input.u8()? != 0,
             has_met: input.u8()? != 0,
             fight: Some(UniverseId(input.u64()?)).filter(|fight| fight.0 != 0),
+            busy_until_ms: input.u64()?,
         })
     }
 }
@@ -487,6 +504,11 @@ pub struct Skies<'a> {
 struct Plans {
     of: Option<Arc<UniverseCatalog>>,
     trips: BTreeMap<(InternId, InternId, InternId, u64), Option<Arc<Trip>>>,
+    /// The space around the places where the ships of a record wait, by the hour.
+    ends: BTreeMap<(InternId, InternId, u64), Option<trip::End>>,
+    /// What the goods of a market usually cost, with the hour for which that is. Only markets
+    /// whose prices mods can change are here.
+    prices: BTreeMap<InternId, (u64, Vec<u32>)>,
     fights: fights::Known,
 }
 
@@ -499,6 +521,62 @@ impl PartialEq for Plans {
 impl Eq for Plans {}
 
 impl Plans {
+    /// Forgets everything that belongs to another catalogue.
+    fn use_catalog(&mut self, catalog: &Arc<UniverseCatalog>) {
+        if (self.of.as_ref()).is_some_and(|known| Arc::ptr_eq(known, catalog)) {
+            return;
+        }
+        *self = Self {
+            of: Some(Arc::clone(catalog)),
+            ..Self::default()
+        };
+    }
+
+    /// The good `shelf` of `market` with what it usually costs at `at_ms`.
+    fn priced(
+        &mut self,
+        catalog: &Arc<UniverseCatalog>,
+        market: &MarketDef,
+        shelf: &ShelfDef,
+        at_ms: u64,
+    ) -> ShelfDef {
+        let Some(economy) = (catalog.economy_at(market.at)).filter(|own| own.has_changes()) else {
+            return *shelf;
+        };
+        self.use_catalog(catalog);
+        let hour = at_ms / HOUR_MS;
+        let known = self.prices.get(&market.id);
+        if known.is_none_or(|(of, _)| *of != hour) {
+            let prices = economy.usual_prices(catalog, market, hour);
+            self.prices.insert(market.id, (hour, prices));
+        }
+        let nth = (market.shelves).binary_search_by_key(&shelf.good, |shelf| shelf.good);
+        let prices = self.prices.get(&market.id).map(|(_, prices)| prices);
+        let price = nth.ok().and_then(|nth| prices?.get(nth).copied());
+        ShelfDef {
+            price: price.unwrap_or(shelf.price),
+            ..*shelf
+        }
+    }
+
+    /// Where the fleet `seed` of the record `def` waits close to `place`.
+    fn waiting(
+        &mut self,
+        catalog: &Arc<UniverseCatalog>,
+        def: &TrafficDef,
+        place: InternId,
+        (galaxy_ms, seed): (u64, u64),
+    ) -> Option<[f64; 3]> {
+        self.use_catalog(catalog);
+        if self.ends.len() > MOST_TRIPS {
+            self.ends.clear();
+        }
+        let hour = galaxy_ms / HOUR_MS;
+        let end = (self.ends.entry((def.id, place, hour)))
+            .or_insert_with(|| trip::end_at(catalog, def, place, hour * HOUR_MS));
+        trip::waiting(catalog, (place, (*end)?), galaxy_ms, seed)
+    }
+
     fn trip(
         &mut self,
         catalog: &Arc<UniverseCatalog>,
@@ -506,11 +584,7 @@ impl Plans {
         (from, to): (InternId, InternId),
         hour: u64,
     ) -> Option<Arc<Trip>> {
-        if !(self.of.as_ref()).is_some_and(|known| Arc::ptr_eq(known, catalog)) {
-            self.of = Some(Arc::clone(catalog));
-            self.trips.clear();
-            self.fights.clear();
-        }
+        self.use_catalog(catalog);
         if self.trips.len() > MOST_TRIPS {
             self.trips.clear();
         }
@@ -600,12 +674,30 @@ impl Traffic {
 
     /// What the market at `place` has now.
     pub fn shelves(&self, catalog: &UniverseCatalog, place: InternId) -> Vec<Shelf> {
-        (catalog.market_at(place)).map_or_else(Vec::new, |market| self.stocked(market, self.now_ms))
+        let shop = catalog.market_at(place).zip(catalog.economy_at(place));
+        let Some((market, economy)) = shop else {
+            return Vec::new();
+        };
+        let prices = economy.usual_prices(catalog, market, self.now_ms / HOUR_MS);
+        (market.shelves.iter().zip(prices))
+            .map(|(def, price)| {
+                let def = ShelfDef { price, ..*def };
+                self.stock(market, &def, self.now_ms).shelf(&def)
+            })
+            .collect()
     }
 
-    fn stocked(&self, market: &MarketDef, at_ms: u64) -> Vec<Shelf> {
+    fn stocked(
+        &mut self,
+        catalog: &Arc<UniverseCatalog>,
+        market: &MarketDef,
+        at_ms: u64,
+    ) -> Vec<Shelf> {
         (market.shelves.iter())
-            .map(|def| self.stock(market, def, at_ms).shelf(def))
+            .map(|def| {
+                let def = self.plans.priced(catalog, market, def, at_ms);
+                self.stock(market, &def, at_ms).shelf(&def)
+            })
             .collect()
     }
 
@@ -709,6 +801,7 @@ impl Traffic {
                 is_outside: def.waits_outside(),
                 has_met: false,
                 fight: None,
+                busy_until_ms: 0,
             };
             let mut dice = fleet.dice(skies.seed);
             let pick = |dice: &mut SimRng| def.places[dice.below(def.places.len() as u32) as usize];
@@ -950,7 +1043,7 @@ impl Traffic {
         &mut self,
         skies: Skies<'_>,
         id: UniverseId,
-        (at_ms, at_once_ms): (u64, u64),
+        (mut at_ms, at_once_ms): (u64, u64),
         told: &mut Vec<TrafficEvent>,
     ) {
         if self.fights.contains_key(&id) {
@@ -970,9 +1063,10 @@ impl Traffic {
                 self.change(id, |fleet| fleet.has_met = true);
                 return;
             }
-            if (self.fleets.get(&id)).is_none_or(|fleet| fleet.ships.is_empty()) {
+            let Some(fleet) = (self.fleets.get(&id)).filter(|fleet| !fleet.ships.is_empty()) else {
                 return;
-            }
+            };
+            at_ms = at_ms.max(fleet.busy_until_ms);
         }
         let Some(mut fleet) = self.take(id) else {
             return;
@@ -993,6 +1087,16 @@ impl Traffic {
                 what,
             });
         };
+        // A group that lost some of its ships gets others while it is at a place.
+        let again_ms = f64::from(def.record.again_s) * 1_000.0;
+        let is_short = !fleet.is_real && fleet.ships.len() < usize::from(def.record.count);
+        let is_docked = matches!(fleet.stay, Stay::At { .. }) && !fleet.ships.is_empty();
+        if is_short && is_docked && again_ms > 0.0 {
+            let was_there_ms = stay_ms(def).max((at_once_ms / WATCHES_IN_GAP) as f64);
+            if f64::from(dice.unit()) < was_there_ms / again_ms {
+                fleet.ships.push(FleetShip { hull: WHOLE });
+            }
+        }
         match fleet.stay {
             Stay::At { place, .. } if fleet.ships.is_empty() => {
                 fleet.ships = new_ships(def);
@@ -1017,7 +1121,9 @@ impl Traffic {
             }
             Stay::At { place, .. } if at_once_ms > 0 && fleet.cargo.is_none() => {
                 let when = (at_ms, at_once_ms);
-                fleet.mend(def, at_once_ms as f64);
+                // The crews worked while the ships were where they are now.
+                let watch_ms = (at_once_ms / WATCHES_IN_GAP) as f64;
+                fleet.mend(def, watch_ms.max(stay_ms(def)));
                 (fleet.stay, passes) =
                     self.haul(skies.catalog, (def, &mut fleet), place, when, &mut dice);
             }
@@ -1071,7 +1177,7 @@ impl Traffic {
     /// The fleet sells what it carries, as far as the market at `place` has room for it.
     fn sell(
         &mut self,
-        catalog: &UniverseCatalog,
+        catalog: &Arc<UniverseCatalog>,
         fleet: &mut Fleet,
         place: InternId,
         at_ms: u64,
@@ -1079,6 +1185,7 @@ impl Traffic {
         let (good, carried) = fleet.cargo?;
         let market = catalog.market_at(place)?;
         let (def, economy) = (market.shelf(good)?, catalog.economy_at(place)?);
+        let def = &self.plans.priced(catalog, market, def, at_ms);
         let stock = self.stock(market, def, at_ms);
         let room = (i64::from(def.most) * PARTS - stock.parts) / PARTS;
         let units = u32::try_from(room).unwrap_or(0).min(carried);
@@ -1112,7 +1219,7 @@ impl Traffic {
         let deal = self.choose(catalog, (def, fleet), place, (at_ms, hour), dice)?;
         let bought = (deal.buys.filter(|_| fleet.cargo.is_none())).and_then(|(good, units)| {
             let (economy, market) = (catalog.economy_at(place)?, catalog.market_at(place)?);
-            let own = market.shelf(good)?;
+            let own = &(self.plans).priced(catalog, market, market.shelf(good)?, at_ms);
             let stock = self.stock(market, own, at_ms);
             let there = u32::try_from(stock.parts / PARTS).unwrap_or(0);
             let units = units.min(there).min(def.hold(fleet.ships.len()));
@@ -1145,7 +1252,7 @@ impl Traffic {
     ) -> Option<Deal> {
         let economy = catalog.economy_at(place)?;
         let market = catalog.market_at(place);
-        let here = market.map_or_else(Vec::new, |market| self.stocked(market, at_ms));
+        let here = market.map_or_else(Vec::new, |market| self.stocked(catalog, market, at_ms));
         let mut others = Vec::new();
         for at in def.places.iter().filter(|at| **at != place) {
             let trip = self.plans.trip(catalog, def, (place, *at), hour);
@@ -1153,12 +1260,15 @@ impl Traffic {
                 others.push(Offer {
                     at: *at,
                     way_s: trip.whole_ms() as f64 / 1_000.0,
-                    shelves: self.stocked(market, at_ms),
+                    shelves: self.stocked(catalog, market, at_ms),
                 });
             }
         }
         economy.next(
             &Trader {
+                work: def.id,
+                at: place,
+                galaxy_ms: at_ms,
                 here: &here,
                 others: &others,
                 hold: def.hold(fleet.ships.len()),
@@ -1185,12 +1295,16 @@ impl Traffic {
             place,
             until_ms: at_ms + ms,
         };
-        if def.record.does != TrafficWork::Trade {
-            let goal = def.places[dice.below(def.places.len() as u32) as usize];
-            return (stays(goal, at_once_ms), vec![(goal, 1)]);
-        }
         let stay = stay_ms(def) as u64;
         let hour = at_ms / HOUR_MS / GAP_HOURS * GAP_HOURS;
+        if def.record.does != TrafficWork::Trade {
+            let goal = def.places[dice.below(def.places.len() as u32) as usize];
+            let trip = self.plans.trip(catalog, def, (place, goal), hour);
+            let each_ms = (stay + trip.map_or(0, |trip| trip.whole_ms())).max(1);
+            let lasts_ms = each_ms.max(at_once_ms / WATCHES_IN_GAP);
+            let passes = u32::try_from(lasts_ms / each_ms).unwrap_or(u32::MAX);
+            return (stays(goal, lasts_ms), vec![(place, passes), (goal, passes)]);
+        }
         let deal = self.choose(catalog, (def, fleet), place, (at_ms, hour), dice);
         let trip = deal.and_then(|deal| {
             let trip = self.plans.trip(catalog, def, (place, deal.to), hour)?;
@@ -1220,7 +1334,7 @@ impl Traffic {
     /// when they are there and the other market has room for them.
     fn carry(
         &mut self,
-        catalog: &UniverseCatalog,
+        catalog: &Arc<UniverseCatalog>,
         fleet: &mut Fleet,
         (from, to): (InternId, InternId),
         (good, units): (InternId, u32),
@@ -1233,6 +1347,8 @@ impl Traffic {
         let (Some((source, own, buys)), Some((goal, other, sells))) = (shop(from), shop(to)) else {
             return false;
         };
+        let own = &self.plans.priced(catalog, source, own, at_ms);
+        let other = &self.plans.priced(catalog, goal, other, at_ms);
         let (stock, wanted) = (
             self.stock(source, own, at_ms),
             self.stock(goal, other, at_ms),
@@ -1264,6 +1380,19 @@ impl Traffic {
         self.plans.trip(skies.catalog, def, (from, to), hour)
     }
 
+    /// Where the ships of the fleet `id` wait close to `place`, in metres from its middle.
+    fn waiting(
+        &mut self,
+        catalog: &Arc<UniverseCatalog>,
+        id: UniverseId,
+        place: InternId,
+        galaxy_ms: u64,
+    ) -> Option<[f64; 3]> {
+        let fleet = self.fleets.get(&id)?;
+        let def = catalog.traffic_of(fleet.of)?;
+        (self.plans).waiting(catalog, def, place, (galaxy_ms, fleet.seed))
+    }
+
     /// Where the ships of a fleet are at `galaxy_ms`. Traders at a place are inside of it, and
     /// so they are nowhere. Other ships wait outside.
     pub fn place(
@@ -1281,10 +1410,9 @@ impl Traffic {
             });
         }
         if let Some(place) = self.waits_at(skies, id) {
-            let seed = self.fleets.get(&id)?.seed;
             return Some(Whereabouts::Near {
                 place,
-                from_m: trip::waiting(skies.catalog, place, galaxy_ms, seed)?,
+                from_m: self.waiting(skies.catalog, id, place, galaxy_ms)?,
                 vel: [0.0; 3],
                 is_leaving: false,
             });

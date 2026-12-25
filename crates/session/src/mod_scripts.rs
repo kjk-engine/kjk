@@ -12,6 +12,10 @@ use std::sync::Arc;
 use sim::hooks::ComponentDescriptor;
 use sim_core::events::{EventFilter, Subscribed};
 
+use crate::mod_campaign::Campaign;
+use crate::mod_space::Space;
+use crate::mod_vehicles::Vehicles;
+
 /// Whether this build of kjk can run the scripts of mods (the cargo feature `script-mods`).
 pub const SCRIPT_MODS: bool = cfg!(feature = "script-mods");
 
@@ -72,6 +76,12 @@ pub struct Interop {
     pub events: BTreeMap<u32, Arc<Subscribed>>,
     /// The mod that provides each interface, by its `sim_mod_index`.
     pub services: BTreeMap<String, u32>,
+    /// The systems, tables, encounters and session rules.
+    pub campaign: Campaign,
+    /// The handling models and the functions for parts, pilots, gunners and missiles.
+    pub vehicles: Vehicles,
+    /// The decisions about space that the mods take part in.
+    pub space: Space,
 }
 
 impl Interop {
@@ -89,6 +99,9 @@ impl Interop {
             let record::SolvedMod { manifest, root, .. } = &solved[pos];
             let id = &manifest.id;
             let script = ScriptMod::of(manifest, root, load_index)?;
+            interop.campaign.add(manifest, load_index)?;
+            interop.vehicles.add(manifest, load_index);
+            interop.space.add(manifest, load_index);
             for name in script.iter().flat_map(|script| &script.section.conditions) {
                 let other =
                     (interop.scripts.iter()).find(|other| other.section.conditions.contains(name));
@@ -124,6 +137,7 @@ impl Interop {
                 interop.services.insert(interface.clone(), load_index);
             }
         }
+        interop.campaign.check()?;
         Ok(interop)
     }
 
@@ -156,7 +170,15 @@ impl Interop {
             .map(|(interface, index)| (interface, *index))
             .filter(|(_, index)| modules.contains(index))
             .collect();
-        if self.scripts.is_empty() && self.events.is_empty() && services.is_empty() {
+        let has_campaign = !self.campaign.is_empty();
+        let has_vehicles = !self.vehicles.is_empty();
+        if self.scripts.is_empty()
+            && self.events.is_empty()
+            && services.is_empty()
+            && !has_campaign
+            && !has_vehicles
+            && self.space.is_empty()
+        {
             return None;
         }
         let mut hasher = blake3::Hasher::new();
@@ -200,6 +222,18 @@ impl Interop {
             text(&mut hasher, interface);
             hasher.update(&index.to_le_bytes());
         }
+        if has_campaign {
+            hasher.update(b"campaign\n");
+            self.campaign.hash(&mut hasher);
+        }
+        if has_vehicles {
+            hasher.update(b"vehicles\n");
+            self.vehicles.hash(&mut hasher);
+        }
+        if !self.space.is_empty() {
+            hasher.update(b"space\n");
+            self.space.hash(&mut hasher);
+        }
         Some(*hasher.finalize().as_bytes())
     }
 
@@ -229,6 +263,7 @@ impl Interop {
             events: self.events,
             #[cfg(feature = "wasm-mods")]
             services: self.services,
+            campaign: self.campaign,
         })
     }
 }
@@ -284,6 +319,7 @@ pub(crate) struct CompiledInterop {
     pub events: BTreeMap<u32, Arc<Subscribed>>,
     #[cfg(feature = "wasm-mods")]
     pub services: BTreeMap<String, u32>,
+    pub campaign: Campaign,
 }
 
 #[cfg(feature = "script-mods")]

@@ -267,6 +267,9 @@ pub enum ClientEvent {
         epoch: u16,
         notices: Vec<sim::notice::ModNotice>,
     },
+    /// What the sensors of the craft in which this player's character sits have
+    /// found. It counts until the next one, or until another epoch begins.
+    Contacts(super::contacts::SeatContacts),
     /// Structured digest and voice breakdown captured right before ending the
     /// session for a level mismatch, written to `coop-mismatch-<module>.txt`.
     LevelMismatch {
@@ -1473,6 +1476,7 @@ impl Client {
                 | Message::Sound(_)
                 | Message::Explosion(_)
                 | Message::ModNotices { .. }
+                | Message::SeatContacts(_)
                 | Message::CellNotice(_)
                 | Message::SaveCopy(_)
                 | Message::Lobby { .. }
@@ -1649,12 +1653,7 @@ impl Client {
                 epoch,
                 notices,
             } => {
-                let current_epoch = session
-                    .install
-                    .as_ref()
-                    .and_then(|install| install.announced.as_ref().map(|(e, _)| *e))
-                    .unwrap_or(session.epoch);
-                if epoch != current_epoch {
+                if epoch != session.told_epoch() {
                     session.stats.other_epoch_notices += notices.len() as u64;
                 } else if !notices.is_empty() {
                     self.events.push_back(ClientEvent::ModNotices {
@@ -1662,6 +1661,11 @@ impl Client {
                         epoch,
                         notices,
                     });
+                }
+            }
+            Message::SeatContacts(contacts) => {
+                if contacts.epoch == session.told_epoch() {
+                    self.events.push_back(ClientEvent::Contacts(contacts));
                 }
             }
             Message::SaveCopy(part) => {
@@ -2557,6 +2561,15 @@ fn flush_control(link: &mut Link, queue: &mut VecDeque<Vec<u8>>) {
 }
 
 impl Session {
+    /// The epoch that the host's messages are of now. After the announcement of an install it is
+    /// already the next one.
+    fn told_epoch(&self) -> u16 {
+        let announced = |install: &Install| install.announced.as_ref().map(|(epoch, _)| *epoch);
+        (self.install.as_ref())
+            .and_then(announced)
+            .unwrap_or(self.epoch)
+    }
+
     /// Sends `message` to the host reliably, and in order with the others,
     /// although the window may be full now.
     fn send(&mut self, message: &Message<'_>) {

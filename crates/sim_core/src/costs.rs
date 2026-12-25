@@ -63,3 +63,14 @@ impl Cost {
         }
     }
 }
+
+impl std::iter::Sum for Cost {
+    fn sum<I: Iterator<Item = Self>>(costs: I) -> Self {
+        costs.fold(Self::default(), |all, cost| Self {
+            calls: all.calls + cost.calls,
+            fuel: all.fuel + cost.fuel,
+            nanos: all.nanos + cost.nanos,
+            faults: all.faults + cost.faults,
+        })
+    }
+}

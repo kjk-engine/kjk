@@ -661,3 +661,59 @@ range = [100.0, 10000.0]
 summary = "A ship in space can fly up to {vehicles.limits.space_m_s} without a jump."
 source = "ours"
 see = "vehicle_handling::space::Space"
+
+[limits.push_m_s2]
+name = "Strongest Push of a Mod's Model"
+value = 500.0
+unit = "m/s²"
+range = [10.0, 10000.0]
+summary = "A handling model of a mod can change the speed of a vehicle by at most {vehicles.limits.push_m_s2} in a second. A stronger push is cut down to this. The gravity comes on top."
+source = "ours"
+see = "vehicle_handling::outside::push"
+
+[limits.spin_deg_s]
+name = "Fastest Turn of a Mod's Model"
+value = 720.0
+unit = "deg/s"
+range = [90.0, 3600.0]
+summary = "A handling model of a mod can turn a vehicle by at most {vehicles.limits.spin_deg_s} in a second."
+source = "ours"
+see = "vehicle_handling::outside::push"
+
+[orders]
+title = "Vehicles of Mods"
+summary = "What mods can do with vehicles that are in the game."
+
+[orders.arrive_m]
+name = "Distance at Which a Vehicle Has Arrived"
+value = 100.0
+unit = "m"
+range = [5.0, 2000.0]
+summary = """
+A mod can send the AI pilot of a vehicle to a place. The mod hears that the
+vehicle has arrived when it is within {vehicles.orders.arrive_m} of the place."""
+source = "ours"
+see = "world::craft_news::looks"
+
+[orders.crafts]
+name = "Most Vehicles in a Cell for New Ones"
+value = 300
+unit = "vehicles"
+range = [16, 2000]
+summary = """
+A mod can create a vehicle only where fewer than {vehicles.orders.crafts} are.
+Vehicles of the game and of players still come in when there are more. Objects
+in space do not count."""
+source = "ours"
+see = "world::craft_spawn::create"
+
+[orders.objects]
+name = "Most Objects in a Cell for New Ones"
+value = 512
+unit = "objects"
+range = [16, 2048]
+summary = """
+A mod can create an object in space, such as a cargo capsule or a mine, only
+where fewer than {vehicles.orders.objects} are."""
+source = "ours"
+see = "world::craft_spawn::create_object"

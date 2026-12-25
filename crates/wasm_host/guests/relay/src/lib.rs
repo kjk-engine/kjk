@@ -11,7 +11,9 @@
 // The guests' panic handler.
 use kit as _;
 
-use mod_abi::interop::{Event, SCOPE_EVERYBODY, SCOPE_HOST, Value, interop, method, question, store};
+use mod_abi::interop::{
+    Event, SCOPE_EVERYBODY, SCOPE_HOST, Value, interop, method, question, store,
+};
 use mod_abi::wasm::{NOTICE_SEAT_BROADCAST, RPC_ERR_UNKNOWN_METHOD};
 
 mod_abi::export_io_buffer!();

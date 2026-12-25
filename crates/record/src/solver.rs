@@ -15,9 +15,15 @@ use crate::manifest::ModManifest;
 
 /// The capabilities that the engine itself provides. A mod names those that it uses under
 /// `[requires] interfaces`, as it names the interfaces of other mods.
-pub const ENGINE_INTERFACES: [&str; 2] = [
+pub const ENGINE_INTERFACES: [&str; 8] = [
     mod_abi::interop::INTEROP_CAPABILITY,
     mod_abi::interop::STORE_CAPABILITY,
+    mod_abi::campaign::SYSTEMS_CAPABILITY,
+    mod_abi::campaign::ECONOMY_CAPABILITY,
+    mod_abi::campaign::WORLD_CAPABILITY,
+    mod_abi::vehicle::VEHICLE_CAPABILITY,
+    mod_abi::space::SPACE_CAPABILITY,
+    mod_abi::view_vehicle::VIEW_VEHICLE_CAPABILITY,
 ];
 
 /// The mod that provides each interface of `mods`, the mods of a profile in their load order.

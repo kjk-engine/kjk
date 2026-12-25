@@ -84,6 +84,9 @@ A mod made for kjk can ship its scripts as source code. kjk compiles every
 the mod, so the mod needs no compiled `.ncs` files. When a script does not
 compile, kjk does not load the mod and names the file and the line.
 
+A script can use the vehicles and ships of kjk. The guide
+`docs/modding-sdk/vehicle-scripts.md` explains the functions for them.
+
 A script can name a row that a mod adds to a table by the row's label. For
 example, `ROW_POISON_SITH_BLEED` is the number of the row `SITH_BLEED` in
 `poison.2da`. kjk writes in the number the row has after every mod's rows
@@ -124,17 +127,25 @@ A script reacts to the story. The game calls it when a creature dies, when
 somebody walks into a trigger, when a quest changes, when an item is used or
 when a line of a conversation runs a script. It can keep values in the save,
 answer the condition of a line in a conversation, and work together with other
-mods. A script is a text file, so it needs no compiler.
-`docs/modding-sdk/tier2-spec.md` describes it, and the sample mod Bounty Board
-shows it.
+mods. It can also read what the party and the merchants have, trade items and
+money, bring creatures into an area, and move the campaign's clock forward. It
+can create vehicles and ships, give orders to their AI pilots and send them on
+journeys. A script is a text file, so it needs no compiler.
+`docs/modding-sdk/tier2-spec.md` describes it. The sample mods Bounty Board and
+Salvage show it. Salvage has cargo, mines and rocks that drift in space.
 
 The other kind runs inside the game's rules. The
 code is a WebAssembly module, built from Rust or another language that
 compiles to WebAssembly. It can change the damage of a hit, deal damage
 over time from a lasting effect, add to what a Force power does, bid for
-the power an enemy casts, and change the numbers of a lightsaber move.
-`docs/WASM.md` describes what a module may do, and
-`docs/modding-sdk/tier3-spec.md` describes how a mod declares it.
+the power an enemy casts, and change the numbers of a lightsaber move. It can
+also do everything that a script can, run at a fixed rate, and change the
+prices of merchants. For vehicles it can bring a new way to drive or to fly, change
+what hits do, do the work of a new kind of part, and decide what AI pilots, AI gunners and
+missiles do. The sample mods
+`samples/mods/podracer`, `samples/mods/cloak` and `samples/mods/customs` show this.
+`docs/WASM.md` describes what a module may do, and `docs/modding-sdk/tier3-spec.md` describes
+how a mod declares it.
 
 The mod names its module and the hook functions it offers in a `[wasm]`
 section of its `mod.toml`:
@@ -167,7 +178,14 @@ made without the cargo feature `wasm-mods` refuses a profile with such a
 mod and says so.
 
 The sample mod Sith Bleed adds its lightsaber bonus with such a module.
-The sample mod Bounty Prices answers the questions of another mod with one.
+The sample mod Bounty Prices answers the questions of another mod with one. The
+sample mod Dynamic Economy runs a market in 20 places with one, and the prices
+of all merchants follow it.
+
+`docs/modding-sdk/campaign.md` describes the tables that a mod keeps in the
+save, trades, creatures, the clock, and the section `[session]`. With that
+section a project decides, for example, that each player has credits of their
+own.
 
 The console command `mods costs` lists what the code of each mod costs. It
 shows the time and the fuel per tick, the events that the mod got and lost,
@@ -191,7 +209,7 @@ power = "SITH_BLEED"
 ```
 
 Each key has a player-facing `name`, an optional `default_key` (such as
-`"KeyO"` or `"Shift+KeyB"`), and one of three kinds:
+`"KeyO"` or `"Shift+KeyB"`), and one of four kinds:
 
 - `held`: allocates a bit in `Command::extra` (bits 16 to 63, up to 48 held
   inputs across all mods in a profile). The mod's lightsaber-move and
@@ -200,6 +218,8 @@ Each key has a player-facing `name`, an optional `default_key` (such as
   using the same path as an action bar slot.
 - `action`: sends `Action::Mod` with an integer `tag`. A WASM mod handles
   it in `kjk_on_action`.
+- `view`: goes only to the drawing module of the mod (`[view_wasm]`) on the
+  player's own computer.
 
 An `action` key can say what happens when the player presses it while the
 game is paused. A mod with `engine_api = "0.3"` sets `pause_policy` to one
@@ -214,6 +234,41 @@ of three values:
 
 Older mods write `during_pause = true` instead, which means the same as
 `pause_policy = "run_zero_dt"`. A key cannot set both.
+
+### Keys for a seat in a vehicle
+
+A key of the kind `action` or `view` can belong to a channel of a seat. It then
+works only while the player sits in a seat of a vehicle that has this channel.
+
+```toml
+[inputs.scan]
+name = "Scan the ship ahead"
+default_key = "KeyB"
+kind = "action"
+tag = 1
+channel = "sensors"
+```
+
+- The names `flight`, `helm`, `turret`, `weapon`, `power`, `systems` and
+  `repair` are the channels of the engine. A key with `channel = "flight"` works
+  in every seat that steers.
+- Any other name is a channel of the mod itself. The channel of the example is
+  `my_mod:sensors` when the ID of the mod is `my_mod`. A seat gets it with
+  `channels = ["my_mod:sensors"]` in the record of the vehicle
+  ([`VEHICLES.md`](VEHICLES.md), section "Fields of a seat").
+- A key can also belong to a channel of another mod. It then names the channel
+  with the ID of that mod, for example `other_mod:sensors`.
+- Keys of the kinds `held` and `cast` cannot have a channel.
+- Two keys of a mod with the same `tag` need the same channel.
+
+The host checks the seat again when the action arrives. An action from a player
+who does not sit in such a seat is dropped. The function `kjk_on_action` gets the
+vehicle and the seat together with the action
+([`modding-sdk/tier3-spec.md`](modding-sdk/tier3-spec.md), section "Keys for a
+seat").
+
+`kjk mod check` warns when a key belongs to a channel of the mod that no seat has.
+It also warns when a seat has a channel of the mod to which no key belongs.
 
 Bindings are stored in `settings.json` as `modkey.<mod>.<input>` and appear
 in the Controls screen under each mod's name.

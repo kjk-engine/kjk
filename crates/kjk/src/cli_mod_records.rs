@@ -10,8 +10,9 @@ use record::{
 };
 use record_types::{Shape, listed};
 use serde_json::{Map, Value, json};
-use space_api::{GeneratedGalaxies, SpacePlugins, UniverseCatalog};
-use vehicle_api::{VehicleCatalog, VehicleModels};
+use session::mod_plugins::Plugins;
+use space_api::{GeneratedGalaxies, UniverseCatalog};
+use vehicle_api::VehicleCatalog;
 use vfs::Game;
 
 /// The file that `kjk mod schemas` writes.
@@ -49,9 +50,19 @@ pub(crate) fn files(mods: &[(&ModManifest, &Path)]) -> Result<ContentFiles, Stri
     Ok(files)
 }
 
+/// The ways to drive and to fly and the rules of space that kjk has, with those that the modules
+/// of `mods` add.
+pub(crate) fn plugins(
+    mods: &[record::SolvedMod],
+    rules: &rules::RuleBook,
+) -> Result<Plugins, String> {
+    Plugins::of(crate::engine()).with_mods(mods, rules)
+}
+
 /// The records of kjk and of a mod.
 pub(crate) struct OfMod {
     pub records: ContentRecords,
+    pub plugins: Plugins,
     /// The ids of the records that the mod adds or changes.
     pub changed: BTreeSet<String>,
 }
@@ -59,9 +70,11 @@ pub(crate) struct OfMod {
 /// The records of kjk with those of the mod in the folder `dir` on top. Without a folder
 /// they are the ones of kjk.
 pub(crate) fn of_mod(dir: Option<&Path>) -> Result<OfMod, String> {
+    let mut book = rules::RuleBook::defaults();
     let Some(dir) = dir else {
         return Ok(OfMod {
             records: with(Game::Kotor1, &[], ContentFiles::new())?,
+            plugins: plugins(&[], &book)?,
             changed: BTreeSet::new(),
         });
     };
@@ -79,8 +92,18 @@ pub(crate) fn of_mod(dir: Option<&Path>) -> Result<OfMod, String> {
     let changed = patches.iter().map(|patch| patch.record.to_string());
     let changed = changed.collect();
     let named = files(&[(&manifest, dir)])?;
-    let records = with(manifest.game, &[(manifest.id, patches)], named)?;
-    Ok(OfMod { records, changed })
+    let records = with(manifest.game, &[(manifest.id.clone(), patches)], named)?;
+    crate::cli_mod::validate_mod_rules(dir, &manifest.id, &mut book)?;
+    let solved = record::SolvedMod {
+        manifest,
+        root: dir.to_path_buf(),
+        profile_index: None,
+    };
+    Ok(OfMod {
+        records,
+        plugins: plugins(&[solved], &book)?,
+        changed,
+    })
 }
 
 /// The name of a record without its owner and its kind.
@@ -89,38 +112,63 @@ pub(crate) fn short(id: &str) -> &str {
 }
 
 /// The vehicles in `records`. The error has a line for each wrong field.
-pub(crate) fn vehicles(records: &ContentRecords) -> Result<VehicleCatalog, String> {
-    let models = crate::engine().registry::<VehicleModels>();
-    vehicle_builtin::catalog(records, &models.cloned().unwrap_or_default())
+pub(crate) fn vehicles(
+    records: &ContentRecords,
+    plugins: &Plugins,
+) -> Result<VehicleCatalog, String> {
+    vehicle_builtin::catalog(records, &plugins.vehicles)
         .map_err(|problems| list_problems(&problems))
 }
 
 fn universe(
     records: &ContentRecords,
     vehicles: &VehicleCatalog,
+    plugins: &Plugins,
 ) -> Result<UniverseCatalog, String> {
-    space_builtin::catalog(
-        records,
-        vehicles,
-        &SpacePlugins::of(crate::engine()),
-        &GeneratedGalaxies::default(),
-    )
-    .map_err(|problems| list_problems(&problems))
+    let made = |kept: &GeneratedGalaxies| {
+        space_builtin::catalog(records, vehicles, &plugins.space, kept)
+            .map_err(|problems| list_problems(&problems))
+    };
+    let mut kept = GeneratedGalaxies::default();
+    let universe = made(&kept)?;
+    // The generators of kjk have checks of their own.
+    for (galaxy, generator) in universe.generated_galaxies() {
+        if !generator.starts_with(space_builtin::OWNER) {
+            for nth in 0..TRIED_SECTORS.pow(3) {
+                let along = |axis: u32| nth / TRIED_SECTORS.pow(axis) % TRIED_SECTORS;
+                let sector = [0, 1, 2].map(|axis| along(axis) as i32 - 1);
+                kept.sectors.insert((galaxy.id, sector));
+            }
+        }
+    }
+    if kept.sectors.is_empty() {
+        return Ok(universe);
+    }
+    made(&kept)
 }
 
+/// So many sectors along each side of a cube around the middle of a galaxy are made for the check
+/// of a generator.
+const TRIED_SECTORS: u32 = 3;
+
 /// Checks the records of new content in `patches` and the `files` that they name,
-/// together with those of kjk. The error has a line for each wrong field. What works
-/// but is probably not wanted comes back as warnings.
+/// together with those of kjk and what the modules of `mods` work out, which is in `plugins`. The
+/// error has a line for each wrong field. What works but is probably not wanted comes back as
+/// warnings.
 pub(crate) fn check(
     game: Game,
     patches: &[(String, RecordPatch)],
     files: ContentFiles,
+    (mods, plugins): (&[record::SolvedMod], &Plugins),
 ) -> Result<Vec<String>, String> {
     let content: Vec<(String, Vec<RecordPatch>)> = (patches.iter())
         .filter(|(_, patch)| patch.record.is_content())
         .map(|(mod_id, patch)| (mod_id.clone(), vec![patch.clone()]))
         .collect();
-    if content.is_empty() && files.is_empty() {
+    let has_space = mods.iter().any(|own| !own.manifest.space.is_empty());
+    let has_channels =
+        (mods.iter().flat_map(|own| &own.manifest.inputs)).any(|input| input.channel.is_some());
+    if content.is_empty() && files.is_empty() && !has_space && !has_channels {
         return Ok(Vec::new());
     }
     let kinds = kinds();
@@ -139,12 +187,64 @@ pub(crate) fn check(
         }
     }
     let records = with(game, &content, files)?;
-    let vehicles = vehicles(&records)?;
-    universe(&records, &vehicles)?;
+    let vehicles = vehicles(&records, plugins)?;
+    let universe = universe(&records, &vehicles, plugins)?;
+    for cost in &plugins.vehicles.costs {
+        let faults = cost.meter.read().faults;
+        if faults > 0 {
+            return Err(format!(
+                "a function of a mod's module failed {faults} times while the star systems were made. The lines before this one name the first faults"
+            ));
+        }
+    }
     let own: Vec<String> = (content.iter().flat_map(|(_, patches)| patches))
         .map(|patch| patch.record.to_string())
         .collect();
-    Ok(vehicles.power_warnings(|id| own.iter().any(|own| own == id)))
+    let mut warnings = vehicles.power_warnings(|id| own.iter().any(|own| own == id));
+    for own in mods {
+        let loose = session::mod_space::loose_claims(&own.manifest.space, &vehicles, &universe);
+        warnings.extend(loose);
+    }
+    warnings.extend(loose_channels(mods, &vehicles));
+    Ok(warnings)
+}
+
+/// The keys of `mods` that belong to a channel which no seat has, and the seats with a channel of
+/// one of these mods that no key belongs to.
+fn loose_channels(mods: &[record::SolvedMod], vehicles: &VehicleCatalog) -> Vec<String> {
+    let keys = || {
+        (mods.iter()).flat_map(|own| {
+            let inputs = own.manifest.inputs.iter();
+            inputs.filter_map(|input| Some((&own.manifest.id, &input.id, input.channel.as_ref()?)))
+        })
+    };
+    let has = |channel: &str| {
+        let mut seats = vehicles.vehicles().flat_map(|vehicle| &vehicle.seats);
+        seats.any(|seat| seat.controls(channel))
+    };
+    let mut loose: Vec<String> = keys()
+        .filter(|(_, _, channel)| !has(channel))
+        .map(|(id, input, channel)| {
+            format!(
+                "{id}: no vehicle has a seat with the channel `{channel}`, so the key `[inputs.{input}]` never does anything"
+            )
+        })
+        .collect();
+    for vehicle in vehicles.vehicles() {
+        for seat in &vehicle.seats {
+            for channel in seat.channels() {
+                let owner = channel.split_once(':').map(|(owner, _)| owner);
+                let is_here = mods.iter().any(|own| Some(&*own.manifest.id) == owner);
+                if is_here && !keys().any(|(_, _, key)| key == channel) {
+                    loose.push(format!(
+                        "`{}`: the seat `{}` has the channel `{channel}`, but no key belongs to it",
+                        vehicle.name, seat.name
+                    ));
+                }
+            }
+        }
+    }
+    loose
 }
 
 /// Writes the schema of the record files into `dir`, and says how an editor

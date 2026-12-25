@@ -1,0 +1,35 @@
+schema = 1
+
+[[records]]
+record = "podracer:handling/twin_engine_hover"
+[records.fields]
+model = "podracer:twin_engine"
+hover_height_m = 1.4
+top_speed_m_s = 160.0
+boost_speed_m_s = 215.0
+accel_m_s2 = 32.0
+yaw_deg_s = 70.0
+
+# It has no model of its own, so the game draws the three boxes of its hull.
+[[records]]
+record = "podracer:vehicle/racer"
+[records.fields]
+name = "Podracer"
+mass_kg = 1900
+hull = [
+    { at = [2.6, 1.7, 0.0], half = [2.2, 0.6, 0.6] },
+    { at = [2.6, -1.7, 0.0], half = [2.2, 0.6, 0.6] },
+    { at = [-3.4, 0.0, -0.1], half = [1.4, 0.7, 0.5] },
+]
+tuning = { air = "podracer:handling/twin_engine_hover" }
+hull_points = 600
+signature = 0.5
+
+[records.fields.seats.pilot]
+kind = "pilot"
+at = [-3.4, 0.0, 0.3]
+pose = "speeder_ride"
+channels = ["flight"]
+camera = "chase_low"
+exits = [[-3.4, 1.7, -0.8], [-3.4, -1.7, -0.8]]
+open = true

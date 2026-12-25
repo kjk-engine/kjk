@@ -129,14 +129,14 @@ impl Drop for BridgeGuard {
     }
 }
 
-fn rhai_err(msg: impl Into<String>) -> Box<EvalAltResult> {
+pub(crate) fn rhai_err(msg: impl Into<String>) -> Box<EvalAltResult> {
     Box::new(EvalAltResult::ErrorRuntime(
         Dynamic::from(msg.into()),
         Position::NONE,
     ))
 }
 
-fn with_cx_ref<R>(f: impl FnOnce(&ColdCx<'_>) -> R) -> Result<R, Box<EvalAltResult>> {
+pub(crate) fn with_cx_ref<R>(f: impl FnOnce(&ColdCx<'_>) -> R) -> Result<R, Box<EvalAltResult>> {
     ACTIVE.with(|slot| {
         let borrow = slot.borrow();
         let active = borrow
@@ -149,7 +149,9 @@ fn with_cx_ref<R>(f: impl FnOnce(&ColdCx<'_>) -> R) -> Result<R, Box<EvalAltResu
     })
 }
 
-fn with_cx_mut<R>(f: impl FnOnce(&mut ColdCx<'_>) -> R) -> Result<R, Box<EvalAltResult>> {
+pub(crate) fn with_cx_mut<R>(
+    f: impl FnOnce(&mut ColdCx<'_>) -> R,
+) -> Result<R, Box<EvalAltResult>> {
     ACTIVE.with(|slot| {
         let borrow = slot.borrow();
         let active = borrow
@@ -158,6 +160,26 @@ fn with_cx_mut<R>(f: impl FnOnce(&mut ColdCx<'_>) -> R) -> Result<R, Box<EvalAlt
         // SAFETY: `BridgeGuard` guarantees exclusive stack-frame access to `active.cx`.
         let cx = unsafe { &mut *active.cx };
         Ok(f(cx))
+    })
+}
+
+/// Charges the running call for what a function read for it. Each number and each field of a row
+/// counts as one operation.
+pub(crate) fn charge(fields: usize) -> Result<(), Box<EvalAltResult>> {
+    ACTIVE.with(|slot| {
+        let borrow = slot.borrow();
+        let Some(active) = borrow.as_ref() else {
+            return Ok(());
+        };
+        let before = active
+            .ops_counter
+            .fetch_add(fields as u64, Ordering::Relaxed);
+        if before.saturating_add(fields as u64) > active.ops_budget {
+            return Err(rhai_err(
+                "the script used up its operations while it read rows",
+            ));
+        }
+        Ok(())
     })
 }
 
@@ -346,7 +368,7 @@ fn with_sim_mut<R>(f: impl FnOnce(&mut dyn SimV7Host, u32) -> R) -> Result<R, Bo
     })
 }
 
-fn u32_arg(v: i64, name: &str) -> Result<u32, Box<EvalAltResult>> {
+pub(crate) fn u32_arg(v: i64, name: &str) -> Result<u32, Box<EvalAltResult>> {
     u32::try_from(v).map_err(|_| rhai_err(format!("{name} must fit in u32")))
 }
 

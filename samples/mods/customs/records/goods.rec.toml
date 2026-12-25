@@ -1,0 +1,18 @@
+# Smuggled goods. The patrol looks for every item whose name begins with `contra_`, so another mod
+# can add more of them.
+[[records]]
+record = "tsl:override/uti/contra_codes"
+[records.fields]
+TemplateResRef = "contra_codes"
+Tag = "contra_codes"
+BaseItem = 52
+LocalizedName = { text = "Stolen Fleet Codes" }
+DescIdentified = { text = "The secret codes of a Republic fleet. Customs patrols take them away, and the owner pays a fine." }
+Cost = 900
+StackSize = 1
+Identified = 1
+ModelVariation = 1
+Stolen = 0
+Plot = 0
+Charges = 0
+PropertiesList = []

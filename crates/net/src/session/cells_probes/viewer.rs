@@ -31,6 +31,11 @@ impl Past {
         self.0.retain(|at, _| *at >= tick || *at == keep);
     }
 
+    /// The world after `tick`.
+    pub fn world(&self, tick: u64) -> Option<&Snapshot> {
+        self.0.get(&tick).map(|(_, world)| world)
+    }
+
     /// The states, by rising tick.
     pub fn states(&self) -> impl Iterator<Item = &CellState> {
         self.0.values().map(|(state, _)| state)

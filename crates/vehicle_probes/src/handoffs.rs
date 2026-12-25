@@ -7,7 +7,8 @@
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use collision::BoxWorld;
 use sim::Kind;
@@ -17,13 +18,16 @@ use sim::inventory::Item;
 use sim::persona::Persona;
 use sim::probe::{Checks, check};
 use sim::{
-    Beginning, Command, Level, RecordedCellLifecycle, RuleBook, Seat, StepReason, TickInput,
-    Universe, UniverseHead, UniverseLoadPolicy, UniverseRecording, WorldConfig, upright,
+    Beginning, Command, FIRST_OWN_CELL, Level, RecordedCellLifecycle, RuleBook, Seat, StepReason,
+    TickInput, Universe, UniverseHead, UniverseLoadPolicy, UniverseRecording, WorldConfig, upright,
 };
 use sim_core::universe::{CellFrame, CellKind, GravityField};
 use sim_core::{CellId, CraftPos, IdShare, Medium, SimId};
 use sim_world::craft::{CraftState, FittedPart};
+use sim_world::travel::Travel;
 use universe_host::handoff::{Failed, Folder, Handoffs, Memory, Store};
+use universe_host::keeper::{self, Kept, Writer};
+use universe_host::storage::{Claim, Commit, Database, DatabaseError, InMemory};
 
 use crate::docks::{ABOARD, GAP_M, INSIDE, Voyage, level_at};
 use crate::travel::{GUEST, PILOT, Trip};
@@ -72,6 +76,54 @@ impl Meter {
 struct Disk {
     store: Box<dyn Store>,
     meter: Meter,
+}
+
+/// A database that fails with the disk. Every second time it has the commit nevertheless, and
+/// only the answer is lost.
+struct Faulty {
+    database: Arc<Mutex<InMemory>>,
+    fails: Arc<AtomicBool>,
+    is_lost: bool,
+}
+
+impl Database for Faulty {
+    fn claim(&mut self, universe: u16) -> Result<Claim, DatabaseError> {
+        self.database.claim(universe)
+    }
+
+    fn commit(&mut self, commit: &Commit) -> Result<(), DatabaseError> {
+        if self.fails.load(Ordering::Relaxed) {
+            self.is_lost = !self.is_lost;
+            if self.is_lost {
+                self.database.commit(commit)?;
+            }
+            return Err(DatabaseError::Failed("the disk does not work".to_string()));
+        }
+        self.database.commit(commit)
+    }
+}
+
+/// The database of a server, with what writes each of its universes.
+struct Books {
+    database: Arc<Mutex<InMemory>>,
+    fails: Arc<AtomicBool>,
+    writers: Vec<Writer>,
+}
+
+impl Books {
+    /// The process of the universe `nth` starts, and reads its universe.
+    fn open(&self, nth: usize) -> Result<(Writer, Option<UniverseHead>), String> {
+        let mut database = Faulty {
+            database: Arc::clone(&self.database),
+            fails: Arc::clone(&self.fails),
+            is_lost: false,
+        };
+        let claim = (database.claim(nth as u16)).map_err(|error| error.to_string())?;
+        let loaded = keeper::load(&claim).map_err(|error| error.to_string())?;
+        let (head, written) = loaded.unzip();
+        let writer = Writer::new(Box::new(database), nth as u16, &claim, written);
+        Ok((writer, head))
+    }
 }
 
 impl Store for Disk {
@@ -130,6 +182,8 @@ struct Server {
     next_inside: u32,
     /// Everybody and everything that must be there exactly once.
     known: BTreeSet<u32>,
+    /// Without it a universe is saved as one file.
+    books: Option<Books>,
 }
 
 /// The level of `cell`, by the name of its module.
@@ -179,10 +233,21 @@ fn body_of(universe: &mut Universe, seat: Seat) -> Option<SimId> {
 }
 
 impl Server {
-    /// A courier with a pilot and a guest aboard flies in the first of the universes. The
-    /// pilot has a name, some experience and a weapon, and the ship is damaged.
+    /// A courier with a pilot and a guest aboard flies in the first of the universes.
     fn new(store: Box<dyn Store>) -> Result<Self, String> {
-        let trip = Trip::new(false)?;
+        Self::with(Trip::new(false)?, store)
+    }
+
+    /// The same with the courier in a jump.
+    fn in_a_jump(store: Box<dyn Store>) -> Result<Self, String> {
+        let mut trip = Trip::new(true)?;
+        trip.enters_jump()?;
+        Self::with(trip, store)
+    }
+
+    /// The ship of `trip` is in the first of the universes. The pilot has a name, some
+    /// experience and a weapon, and the ship is damaged.
+    fn with(trip: Trip, store: Box<dyn Store>) -> Result<Self, String> {
         let (ship, drive) = (trip.ship, trip.drive);
         let (mut first, space) = (drive.universe, drive.level);
         let mut other = |seat| body_of(&mut first, seat).ok_or("a player is gone");
@@ -192,7 +257,9 @@ impl Server {
             of: UNIVERSES,
         };
         first.join_server(share).map_err(|why| why.to_string())?;
-        let cell = first.cell_mut(SPACE).ok_or("no cell")?;
+        let lives = first.space_lives();
+        let cell = first.entity_cell(ship).ok_or("no ship")?;
+        let cell = first.cell_mut(cell).ok_or("no cell")?;
         cell.sim_mut().change_craft(ship, |craft| {
             if let Some(systems) = &mut craft.systems {
                 systems.hull -= 700;
@@ -236,7 +303,9 @@ impl Server {
         let now = clock(&first);
         let mut all = vec![first];
         for nth in 1..UNIVERSES {
-            all.push(empty(nth, &space, now)?);
+            let mut other = empty(nth, &space, now)?;
+            other.set_space_lives(lives);
+            all.push(other);
         }
         let meter = Meter::default();
         let post = Handoffs::new(Disk {
@@ -255,6 +324,7 @@ impl Server {
             guest,
             next_inside: 40,
             known: BTreeSet::new(),
+            books: None,
         };
         server.run(1, |_| Vec::new());
         server.know();
@@ -262,6 +332,39 @@ impl Server {
             server.save(nth)?;
         }
         Ok(server)
+    }
+
+    /// The server as it was after its last saves, with another disk that has nothing yet.
+    fn again(&self, store: Box<dyn Store>) -> Result<Self, String> {
+        let meter = Meter::default();
+        let post = Handoffs::new(Disk {
+            store,
+            meter: meter.clone(),
+        });
+        let mut server = Self {
+            all: Vec::new(),
+            saves: self.saves.clone(),
+            post,
+            meter,
+            space: self.space.clone(),
+            known: self.known.clone(),
+            books: None,
+            ..*self
+        };
+        for save in &server.saves {
+            let head = UniverseHead::decode(save).map_err(|error| error.to_string())?;
+            server.all.push(server.loaded(&head)?);
+        }
+        Ok(server)
+    }
+
+    fn loaded(&self, head: &UniverseHead) -> Result<Universe, String> {
+        let level = |cell: CellId| match cell == SPACE || cell.0 >= FIRST_OWN_CELL {
+            true => self.space.clone(),
+            false => level_at(ABOARD, &self.space, self.space.vehicles()),
+        };
+        let loaded = Universe::from_head(head, level, UniverseLoadPolicy::default());
+        Ok(loaded.map_err(|error| error.to_string())?.universe)
     }
 
     /// Lets `ticks` go by in every universe. `play` is what the players do in one of them.
@@ -285,22 +388,51 @@ impl Server {
 
     /// Writes a save of the universe `nth`, and tells the store about it.
     fn save(&mut self, nth: usize) -> Result<(), String> {
-        self.meter.write()?;
-        self.saves[nth] = self.all[nth].to_head().encode();
-        (self.post.saved(&self.all[nth])).map_err(|why| why.to_string())
+        let Some(books) = &mut self.books else {
+            self.meter.write()?;
+            self.saves[nth] = self.all[nth].to_head().encode();
+            let marks = self.all[nth].handoffs();
+            return (self.post.saved(marks)).map_err(|why| why.to_string());
+        };
+        let is_broken = self.meter.write().is_err();
+        books.fails.store(is_broken, Ordering::Relaxed);
+        match books.writers[nth].write(self.all[nth].checkpoint(), Vec::new(), Vec::new()) {
+            Kept::Written(entry) => (self.post.saved(&entry.handoffs)).map_err(|w| w.to_string()),
+            Kept::Failed { why, .. } => Err(why),
+            Kept::Superseded => Err("another process has the universe".to_string()),
+        }
+    }
+
+    /// From now on the universes are written into a database.
+    fn keeps_books(&mut self) -> Result<(), String> {
+        let mut books = Books {
+            database: Arc::default(),
+            fails: Arc::default(),
+            writers: Vec::new(),
+        };
+        for nth in 0..self.all.len() {
+            let (writer, _) = books.open(nth)?;
+            books.writers.push(writer);
+        }
+        self.books = Some(books);
+        for nth in 0..self.all.len() {
+            self.save(nth)?;
+        }
+        Ok(())
     }
 
     /// The process of the universe `nth` stops and starts again. The answer is who has no
     /// ship any longer.
     fn restart(&mut self, nth: usize) -> Result<Vec<SimId>, String> {
-        let head = UniverseHead::decode(&self.saves[nth]).map_err(|error| error.to_string())?;
-        let space = self.space.clone();
-        let level = |cell| match cell {
-            SPACE => space.clone(),
-            _ => level_at(ABOARD, &space, space.vehicles()),
+        let head = match &mut self.books {
+            None => UniverseHead::decode(&self.saves[nth]).map_err(|error| error.to_string())?,
+            Some(books) => {
+                let (writer, head) = books.open(nth)?;
+                books.writers[nth] = writer;
+                head.ok_or("the database has no universe")?
+            }
         };
-        let loaded = Universe::from_head(&head, level, UniverseLoadPolicy::default());
-        let mut universe = loaded.map_err(|error| error.to_string())?.universe;
+        let mut universe = self.loaded(&head)?;
         universe.catch_up(self.tick, self.tick * u64::from(TICK_MS));
         let stranded = (self.post)
             .recover(&mut universe, &mut levels(&self.space))
@@ -318,10 +450,22 @@ impl Server {
     /// The handoff `id` arrives in the universe that it is for, a little beside the middle.
     fn receive(&mut self, id: HandoffId) -> Result<bool, Failed> {
         let handoff = self.post.read(id)?;
-        let arrival = self.arrival(&handoff);
+        let arrival = self.arrival_in(usize::from(id.to), &handoff)?;
         let mut levels = levels(&self.space);
         let new = &mut self.all[usize::from(id.to)];
         (self.post).receive(new, id, &arrival, &mut levels)
+    }
+
+    /// A place for `handoff` in the universe `nth`. A ship in a jump gets a cell of its own.
+    fn arrival_in(&mut self, nth: usize, handoff: &Handoff) -> Result<Arrival, Failed> {
+        let arrival = self.arrival(handoff);
+        Ok(match handoff.travels {
+            true => Arrival {
+                insides: arrival.insides,
+                ..self.all[nth].arrival_of(handoff)?
+            },
+            false => arrival,
+        })
     }
 
     /// A place that nothing else has.
@@ -352,10 +496,14 @@ impl Server {
         let old = &mut self.all[usize::from(id.from)];
         // The number of the inside can be in use again.
         let is_free = (handoff.left.insides.iter()).all(|cell| !old.frames().contains_key(cell));
-        let elsewhere = (!is_free).then(|| Arrival {
-            insides: self.arrival(&handoff).insides,
-            ..handoff.left.clone()
-        });
+        let elsewhere = match (is_free, handoff.travels) {
+            (true, _) => None,
+            (false, true) => Some(self.arrival_in(usize::from(id.from), &handoff)?),
+            (false, false) => Some(Arrival {
+                insides: self.arrival(&handoff).insides,
+                ..handoff.left.clone()
+            }),
+        };
         let old = &mut self.all[usize::from(id.from)];
         let mut levels = levels(&self.space);
         (self.post).take_back(old, id, elsewhere.as_ref(), &mut levels)
@@ -853,9 +1001,14 @@ fn journey(server: &mut Server) -> Result<(), String> {
     server.save(1)
 }
 
-/// The disk or a process stops at every place where something is written.
-fn stops_anywhere() -> Result<String, String> {
-    let mut plain = Server::new(Box::new(Memory::default()))?;
+/// The disk or a process stops at every place where something is written. The ship flies
+/// among the others, or it is in a jump.
+fn stops_anywhere(is_in_jump: bool) -> Result<String, String> {
+    let first = match is_in_jump {
+        true => Server::in_a_jump(Box::new(Memory::default()))?,
+        false => Server::new(Box::new(Memory::default()))?,
+    };
+    let mut plain = first.again(Box::new(Memory::default()))?;
     let begins = plain.meter.written.get();
     journey(&mut plain)?;
     let steps = plain.meter.written.get() - begins;
@@ -866,7 +1019,7 @@ fn stops_anywhere() -> Result<String, String> {
             let at = |why: String| {
                 format!("write {nth} of {steps} failed, and {stopped:?} started again: {why}")
             };
-            let mut server = Server::new(Box::new(Memory::default()))?;
+            let mut server = first.again(Box::new(Memory::default()))?;
             let before = server.census()?;
             server.meter.fails_at.set(Some(begins + nth));
             // It ends with an error when a file of the ship cannot be written. A disk that
@@ -886,6 +1039,14 @@ fn stops_anywhere() -> Result<String, String> {
             *homes.entry(now[&("one", server.ship.0)][0]).or_default() += 1;
             server.finish().map_err(at)?;
             server.has_all(&before).map_err(at)?;
+            let travels = |server: &mut Server| {
+                let mut all = server.all.iter_mut();
+                let ship = all.find_map(|one| one.craft(server.ship));
+                ship.is_some_and(|ship| matches!(ship.travel, Some(Travel::Jump(_))))
+            };
+            if travels(&mut server) != is_in_jump {
+                return Err(at("the ship has lost its way".to_string()));
+            }
             // After new saves nothing is on the way, and a new start changes nothing.
             for _ in 0..2 {
                 for nth in 0..server.all.len() {
@@ -897,6 +1058,9 @@ fn stops_anywhere() -> Result<String, String> {
                 server.restart(nth).map_err(at)?;
             }
             server.has_all(&before).map_err(at)?;
+            if travels(&mut server) != is_in_jump {
+                return Err(at("the ship loses its way after a new start".to_string()));
+            }
             if !left.is_empty() {
                 return Err(at(format!(
                     "{left:?} are left, and the journey was {went:?}"
@@ -914,10 +1078,10 @@ fn stops_anywhere() -> Result<String, String> {
 }
 
 /// Numbers that are always the same.
-struct Dice(u64);
+pub(crate) struct Dice(pub u64);
 
 impl Dice {
-    fn below(&mut self, most: usize) -> usize {
+    pub fn below(&mut self, most: usize) -> usize {
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 7;
         self.0 ^= self.0 << 17;
@@ -926,9 +1090,13 @@ impl Dice {
 }
 
 /// Three ships fly between three universes, whose processes stop again and again, until
-/// `wanted` ships have arrived. The example `handoffs` does it more often than the check.
-pub fn at_random(wanted: u32) -> Result<String, String> {
+/// `wanted` ships have arrived. The example `handoffs` does it more often than the check. With
+/// `has_books` the universes are written into a database, and otherwise each into a file.
+pub fn at_random(wanted: u32, has_books: bool) -> Result<String, String> {
     let mut server = Server::new(Box::new(Memory::default()))?;
+    if has_books {
+        server.keeps_books()?;
+    }
     let mut ships = vec![server.ship];
     for nth in 1..3u8 {
         let craft = server.craft(0)?;
@@ -1171,8 +1339,10 @@ pub fn probes() -> Checks {
         ),
         ("a character goes alone", on_foot()),
         ("what cannot go or come", refuses()),
-        ("a server that stops anywhere", stops_anywhere()),
-        ("ships and new starts at random", at_random(300)),
+        ("a server that stops anywhere", stops_anywhere(false)),
+        ("a server that stops during a jump", stops_anywhere(true)),
+        ("ships and new starts at random", at_random(300, false)),
+        ("ships, new starts and a database", at_random(300, true)),
         ("somebody who is left behind", left_behind()),
         ("handoffs in a folder", in_a_folder()),
         ("handoffs that are saved and replayed", repeats()),

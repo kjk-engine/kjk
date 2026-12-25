@@ -26,6 +26,7 @@ mod catalog;
 mod encounters;
 mod generator;
 mod market;
+mod objects;
 mod orbit;
 pub mod records;
 mod traffic;
@@ -39,16 +40,18 @@ pub use catalog::{
     SystemDef, UniverseCatalog,
 };
 pub use encounters::{
-    EncounterEngine, EncounterProvider, OwnEncounters, RecordedEncounters, Visit,
+    EncounterChange, EncounterEngine, EncounterProvider, Groups, OwnEncounters, RecordedEncounters,
+    Visit,
 };
 pub use generator::{
     GeneratedGalaxies, GeneratedRecord, Generation, GeneratorRegistry, LIGHT_YEAR_KM, MadeBy,
     SECTOR_KM, SpaceEngine, SystemGenerator, sector_of,
 };
 pub use market::{
-    DEFAULT_ECONOMY, Deal, EconomyDef, EconomyEngine, EconomyModel, EconomyRegistry, GoodDef,
-    MarketDef, Offer, Shelf, ShelfDef, Trader,
+    DEFAULT_ECONOMY, Deal, EconomyChange, EconomyDef, EconomyEngine, EconomyModel, EconomyRegistry,
+    GoodAsk, GoodDef, MarketDef, Offer, Shelf, ShelfDef, Trader,
 };
+pub use objects::{MOST_OBJECTS_AT_POI, PlacedObject};
 pub use orbit::{Orbit, Spin};
 pub use record_types::{CatalogError, FieldError, ShownText};
 pub use traffic::{
@@ -56,12 +59,13 @@ pub use traffic::{
     TrafficStep,
 };
 pub use travel::{
-    Arrival, Cruising, DEFAULT_TRAVEL, Departure, JumpPlan, Refusal, Spot, Stage, TravelDef,
-    TravelEngine, TravelRegistry, TravelRules,
+    Arrival, Cruising, DEFAULT_TRAVEL, Departure, JumpPlan, Refusal, Spot, Stage, TravelAnswer,
+    TravelAsk, TravelChange, TravelDef, TravelEngine, TravelQuestion, TravelRegistry, TravelRules,
 };
 pub use trip::{HOUR_MS, Trip, Whereabouts};
 
-/// What the crates of an engine add to space. The star systems of a game are made with it.
+/// What the crates of an engine and the mods add to space. The star systems of a game are made
+/// with it.
 #[derive(Clone, Default)]
 pub struct SpacePlugins {
     pub generators: GeneratorRegistry,

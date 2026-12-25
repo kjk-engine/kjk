@@ -2,15 +2,17 @@
 //! surrender or call for help.
 //!
 //! Here the simulation finds out how the fight stands for a ship. The pilot's model then
-//! chooses (`vehicle_api::PilotModel::decide`).
+//! chooses (`vehicle_api::PilotModel::decide`), or a function of a mod does that the record of the
+//! pilot names (`vehicle_api::ChoiceModel`).
 
 use rules::VehiclesChoicesRules;
 use sim_core::SimId;
 use sim_core::math::{dot, fmax};
 use sim_world::contacts::Contacts;
 use sim_world::craft::{Cargo, Choice, CraftPilot, Order};
-use vehicle_api::{Situation, VehicleCatalog};
+use vehicle_api::{ChoiceAsk, Situation, VehicleCatalog, choices};
 
+use super::craft_plans::doing;
 use super::craft_sky::{Crafts, Flight, Flown, Known};
 
 /// The places in the list of the ships whose pilots choose now.
@@ -23,7 +25,7 @@ fn choosing(
         let skill = (craft.pilot.filter(|_| craft.helm.is_none()))
             .filter(|_| is_due(craft.seen.id))
             .and_then(|pilot| catalog.pilot(pilot.skill));
-        skill.is_some_and(|skill| skill.model.has_choice(&skill.numbers))
+        skill.is_some_and(|skill| skill.has_choice())
     };
     (flight.list.iter().enumerate())
         .filter(|(_, craft)| chooses(craft))
@@ -55,34 +57,114 @@ pub(super) fn choose(
             strengths[at] = catalog.strength(systems);
         }
     }
+    // The pilots with a function of a mod choose first and all at once.
+    let of_mods = |nth: &usize| {
+        let pilot = flight.list[*nth].pilot.as_ref();
+        let skill = pilot.and_then(|pilot| catalog.pilot(pilot.skill));
+        skill.is_some_and(|skill| skill.choices.is_some())
+    };
+    let (of_mods, others): (Vec<usize>, Vec<usize>) = choosing.into_iter().partition(of_mods);
     let mut changed = Vec::new();
-    for nth in choosing {
-        let told = decide((flight, contacts), catalog, &strengths, nth, rules);
-        for (at, pilot) in told {
-            flight.list[at].has_given_up = pilot.choice == Choice::Surrender;
-            flight.list[at].pilot = Some(pilot);
-            changed.push((flight.list[at].seen.id, pilot));
+    let mut groups = vec![of_mods];
+    groups.extend(others.into_iter().map(|nth| vec![nth]));
+    for group in groups {
+        let fights: Vec<(usize, Option<Fight>)> = (group.into_iter())
+            .map(|nth| {
+                (
+                    nth,
+                    look((flight, contacts), catalog, &strengths, nth, rules),
+                )
+            })
+            .collect();
+        let asked = (fights.iter()).filter_map(|(nth, fight)| {
+            let pilot = flight.list[*nth].pilot.as_ref()?;
+            Some(ChoiceAsk {
+                pilot: catalog.pilot(pilot.skill)?,
+                now: fight.as_ref()?.now,
+            })
+        });
+        let asked: Vec<ChoiceAsk<'_>> = asked.collect();
+        let mut chosen = choices(&asked).into_iter();
+        for (nth, fight) in fights {
+            let told = match fight {
+                Some(fight) => chosen
+                    .next()
+                    .map(|choice| follow(flight, nth, fight, choice)),
+                None => at_peace(flight, nth),
+            };
+            for (at, pilot) in told.unwrap_or_default() {
+                flight.list[at].has_given_up = pilot.choice == Choice::Surrender;
+                flight.list[at].pilot = Some(pilot);
+                changed.push((flight.list[at].seen.id, pilot));
+            }
         }
     }
     changed
 }
 
-/// What the pilot of the ship with the place `nth` in the list chooses, and what the ships do
-/// that it called.
-fn decide(
+/// What a pilot sees who chooses while it knows an enemy.
+struct Fight {
+    now: Situation,
+    /// The enemy that is closest.
+    foe: SimId,
+    /// The places in the list of the ships that could come to help.
+    helpers: Vec<usize>,
+}
+
+/// The pilot of the ship with the place `nth` in the list has no enemy, so the fight is over for
+/// it. Who surrendered waits for what the others do.
+fn at_peace(flight: &Flight<'_>, nth: usize) -> Option<Vec<(usize, CraftPilot)>> {
+    let before = flight.list[nth].pilot?;
+    let mut pilot = before;
+    if before.choice != Choice::Surrender {
+        (pilot.choice, pilot.has_called) = (Choice::Fight, false);
+    }
+    (pilot != before).then(|| vec![(nth, pilot)])
+}
+
+/// The pilot of the ship with the place `nth` in the list has chosen `choice`. Returns the pilots
+/// that change, which are the pilot itself and those that it called.
+fn follow(
+    flight: &Flight<'_>,
+    nth: usize,
+    fight: Fight,
+    choice: Choice,
+) -> Vec<(usize, CraftPilot)> {
+    let Some(before) = flight.list[nth].pilot else {
+        return Vec::new();
+    };
+    let mut pilot = CraftPilot { choice, ..before };
+    let mut told = Vec::new();
+    match choice {
+        Choice::DropCargo => pilot.cargo = Cargo::Dropped,
+        Choice::CallForHelp => {
+            pilot.has_called = true;
+            // The caller says who attacks it, and the leader of each group goes there.
+            told.extend(fight.helpers.into_iter().filter_map(|at| {
+                let helper = flight.list[at].pilot?;
+                let order = Order::Attack(fight.foe);
+                Some((at, CraftPilot { order, ..helper }))
+            }));
+        }
+        _ => {}
+    }
+    if pilot != before {
+        told.push((nth, pilot));
+    }
+    told
+}
+
+/// How the fight stands for the ship with the place `nth` in the list. There is no fight while its
+/// pilot knows no enemy.
+fn look(
     (flight, contacts): (&Flight<'_>, &Contacts),
     catalog: &VehicleCatalog,
     strengths: &[f32],
     nth: usize,
     rules: &VehiclesChoicesRules,
-) -> Vec<(usize, CraftPilot)> {
+) -> Option<Fight> {
     let own = &flight.list[nth];
-    let Some(before) = own.pilot else {
-        return Vec::new();
-    };
-    let Some(skill) = catalog.pilot(before.skill) else {
-        return Vec::new();
-    };
+    let before = own.pilot?;
     let mut known = Vec::new();
     Known::by(contacts, own).all(flight, &mut known);
     let foes: Vec<usize> = (0..flight.list.len())
@@ -92,21 +174,11 @@ fn decide(
             !other.seen.is_disabled && flight.attacks(own, other)
         })
         .collect();
-    let mut pilot = before;
     let nearest = foes
         .iter()
         .map(|at| (far(own, &flight.list[*at]), *at))
         .reduce(|a, b| if b.0 < a.0 { b } else { a });
-    let Some((_, nearest)) = nearest else {
-        // The fight is over for it. Who surrendered waits for what the others do.
-        if before.choice != Choice::Surrender {
-            (pilot.choice, pilot.has_called) = (Choice::Fight, false);
-        }
-        return match pilot == before {
-            true => Vec::new(),
-            false => vec![(nth, pilot)],
-        };
-    };
+    let (_, nearest) = nearest?;
     let foe = &flight.list[nearest];
     // Whoever attacks the enemy and not the pilot is a friend.
     let is_friend = |at: usize| {
@@ -132,13 +204,13 @@ fn decide(
         let pilot = flight.list[*at].pilot;
         within(*at, rules.call_m)
             && pilot.is_some_and(|pilot| {
-                pilot.target.is_none() && pilot.order.is_free() && pilot.wing.is_none()
+                let is_free = doing(catalog, &pilot).is_free();
+                pilot.target.is_none() && is_free && pilot.wing.is_none()
             })
     };
     let helpers: Vec<usize> = friends.iter().copied().filter(is_idle).collect();
-    pilot.choice = skill.model.decide(
-        &skill.numbers,
-        &Situation {
+    Some(Fight {
+        now: Situation {
             hull: own.hull_share,
             odds: match ours + theirs > 0.0 {
                 true => ours / (ours + theirs),
@@ -150,24 +222,7 @@ fn decide(
             has_called: before.has_called,
             now: before.choice,
         },
-    );
-    let mut told = Vec::new();
-    match pilot.choice {
-        Choice::DropCargo => pilot.cargo = Cargo::Dropped,
-        Choice::CallForHelp => {
-            pilot.has_called = true;
-            // The caller says who attacks it, and the leader of each group goes there.
-            let target = foe.seen.id;
-            told.extend(helpers.into_iter().filter_map(|at| {
-                let helper = flight.list[at].pilot?;
-                let order = Order::Attack(target);
-                Some((at, CraftPilot { order, ..helper }))
-            }));
-        }
-        _ => {}
-    }
-    if pilot != before {
-        told.push((nth, pilot));
-    }
-    told
+        foe: foe.seen.id,
+        helpers,
+    })
 }

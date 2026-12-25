@@ -17,6 +17,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
+use sim::action::Action;
 use sim::{
     CellFrame, CellId, Level, RecordedCellLifecycle, StepReason, TickInput, TransitionRule,
     Universe, UniverseStep, WorldConfig,
@@ -200,6 +201,8 @@ pub struct UniverseStepped {
     pub step: Box<UniverseStep>,
     /// The universe after the tick, for a host that asked.
     pub view: Option<Box<UniverseView>>,
+    /// The answers of the project to trades of mods. They belong into a later tick.
+    pub approvals: Vec<Action>,
     /// Lifecycle actions executed in-band right before this tick (recorded in `.kjkr` — `S9`).
     pub lifecycle: Vec<RecordedCellLifecycle>,
     pub step_us: u64,
@@ -537,6 +540,7 @@ fn worker_loop(cmd_rx: Receiver<UniverseStepCmd>, evt_tx: Sender<UniverseWorkerE
     let mut pending_activate_us: u64 = 0;
     let mut pending_demote_us: u64 = 0;
     let mut viewer = Viewer::default();
+    let mut desk = sim::TradeDesk::of_project();
 
     while let Ok(cmd) = cmd_rx.recv() {
         let t0 = Instant::now();
@@ -635,14 +639,19 @@ fn worker_loop(cmd_rx: Receiver<UniverseStepCmd>, evt_tx: Sender<UniverseWorkerE
                         let crossed = !step.crossings.is_empty();
                         let view = asks
                             .map(|asks| Box::new(viewer.look(u, &step.snapshots, crossed, &asks)));
-                        (step, step_us, ended, view)
+                        let approvals = match &mut desk {
+                            Some(desk) => desk.look(u.held_trades()),
+                            None => Vec::new(),
+                        };
+                        (step, step_us, ended, view, approvals)
                     },
                 );
-                if let Some((step, step_us, ended, view)) = done {
+                if let Some((step, step_us, ended, view, approvals)) = done {
                     let _ = evt_tx.send(UniverseWorkerEvent::Stepped(UniverseStepped {
                         generation,
                         step: Box::new(step),
                         view,
+                        approvals,
                         lifecycle: std::mem::take(&mut pending_lifecycle),
                         step_us,
                         view_us: (t0.elapsed().as_micros() as u64).saturating_sub(step_us),

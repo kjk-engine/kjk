@@ -12,6 +12,7 @@
 //! enough of them, the wreck stays. Only the authority does all of this.
 
 use bevy_ecs::prelude::World;
+use sim_core::events::topics;
 use sim_core::math::{add, dot, scale, sub};
 use sim_core::{Medium, PartInstanceId, SimId};
 use sim_world::Id;
@@ -21,8 +22,10 @@ use sim_world::craft::{
 use vehicle_api::{HardpointDef, VehicleDef, turned};
 
 use super::craft_around::Hull;
+use super::craft_news::CraftNews;
 use super::craft_seats::{self, Insides, Person};
-use super::{Clock, Inputs, NextId, RuleBookRes, Static, craft_spawn, crafts};
+use super::{Clock, Inputs, NextId, RuleBookRes, Static, craft_objects, craft_spawn, crafts};
+use crate::events::Told;
 use crate::input::{Seat, TickInput};
 use crate::notice::{Notice, Notices};
 
@@ -229,7 +232,37 @@ pub(super) fn break_up(world: &mut World) {
         let mut all = world.query::<(bevy_ecs::prelude::Entity, &Id)>();
         let entity = (all.iter(world)).find_map(|(entity, own)| (own.0 == id).then_some(entity));
         if let Some(entity) = entity {
+            tell_of_end(world, (entity, id), is_wreck);
+            super::craft_facts::forget(world, id);
             world.despawn(entity);
         }
     }
+}
+
+/// Tells the mods that a craft breaks up.
+fn tell_of_end(
+    world: &mut World,
+    (entity, id): (bevy_ecs::prelude::Entity, SimId),
+    is_wreck: bool,
+) {
+    if !world.resource::<CraftNews>().is_heard() {
+        return;
+    }
+    let class = world.get::<CraftBody>(entity).map(|craft| craft.class);
+    let systems = world.get::<CraftSystems>(entity).filter(|_| is_wreck);
+    let by = systems.and_then(|systems| systems.felled_by);
+    let level = world.resource::<Static>().0.clone();
+    let vehicle = class.and_then(|class| level.vehicles().vehicle(class));
+    if let Some(object) = vehicle.filter(|vehicle| vehicle.object.is_some()) {
+        let told = craft_objects::ended(id, &object.name, craft_objects::End::Damage, by);
+        world.resource_mut::<CraftNews>().tell(told);
+        return;
+    }
+    let facts = [
+        ("vehicle", vehicle.map_or("", |vehicle| &vehicle.name)),
+        ("reason", if is_wreck { "wreck" } else { "empty" }),
+    ];
+    let actors = [Some(id.0), by.map(|by| by.0)];
+    let told = Told::new(topics::VEHICLE_DESTROYED, actors, &facts);
+    world.resource_mut::<CraftNews>().tell(told);
 }

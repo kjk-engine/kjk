@@ -9,12 +9,13 @@ use sim::action::Goal;
 use sim::probe::{Checks, check};
 use sim::{Command, TravelStep, UniverseRecording};
 use sim_core::SimId;
+use sim_world::craft::vehicle_buttons;
 use space_api::{EncounterEngine, EncounterProvider, HOUR_MS, Visit};
 use vehicle_api::records::EncounterGroup;
 
-use crate::ahead;
 use crate::traffic::{PORTS, away, catalogs, catalogs_with, id, place_of, put_at};
 use crate::travel::{Trip, level_for};
+use crate::{ahead, holding};
 
 const BATTLE: &str = "probe.trade:poi/old_battle";
 const FIGHT: &str = "probe.trade:encounter/old_battle";
@@ -31,6 +32,21 @@ what = "battle"
 orbit = { radius_km = 60_000, period_days = 2 }
 encounter = "probe.trade:encounter/old_battle"
 again_h = 5
+[records.fields.objects.capsules]
+object = "kjk.vehicles:object/cargo_capsule"
+count = 5
+at_m = [0, 2_000, 0]
+spread_m = 500
+[records.fields.objects.hulk]
+object = "probe.trade:object/hulk"
+at_m = [0, 2_000, 1_500]
+turn_deg = [90, 0, 0]
+
+[[records]]
+record = "probe.trade:object/hulk"
+[records.fields]
+name = "Burnt Out Hulk"
+hull = [{ at = [0, 0, 0], half = [30, 12, 10] }]
 
 [[records]]
 record = "probe.trade:encounter/old_battle"
@@ -175,6 +191,87 @@ fn goes_on() -> Result<String, String> {
     )
 }
 
+/// The objects of the place that are real, each with its place.
+fn things(trip: &mut Trip) -> Result<BTreeMap<SimId, [f64; 3]>, String> {
+    let objects = trip.drive.universe.encounter_objects();
+    let ids: Vec<SimId> = objects.map(|(_, craft)| craft).collect();
+    (ids.into_iter())
+        .map(|id| Ok((id, place_of(trip, id)?)))
+        .collect()
+}
+
+/// A pilot takes a capsule at the place on board. The others stay where they are, also when
+/// nobody is there.
+fn capsules() -> Result<String, String> {
+    let mut trip = near_battle(FAR)?;
+    trip.fly(Command::default(), 1.1)?;
+    let far = things(&mut trip)?.len();
+    put_at(&mut trip, NEAR)?;
+    trip.fly(Command::default(), 1.1)?;
+    let first = things(&mut trip)?;
+    let ships = trip.drive.universe.encounter_ships(id(BATTLE));
+    let is_capsule = |trip: &mut Trip, id: SimId| {
+        let craft = trip.drive.universe.craft(id);
+        craft.is_some_and(|craft| craft.systems.is_some())
+    };
+    let ids: Vec<SimId> = first.keys().copied().collect();
+    let own = ids.iter().copied().filter(|id| is_capsule(&mut trip, *id));
+    let own: Vec<SimId> = own.collect();
+    let taken = *own.first().ok_or("there is no capsule")?;
+    let [x, y, z] = first[&taken];
+    let is_near = own.iter().filter(|id| away(first[id], [x, y, z]) < 60.0);
+    if is_near.count() > 1 {
+        return Err("two capsules are close to each other, so the check says nothing".into());
+    }
+    put_at(&mut trip, [x, y, z + 20.0])?;
+    trip.fly(
+        holding(Command::default(), vehicle_buttons::USE_OBJECT),
+        0.1,
+    )?;
+    // The universe looks at the place once a second.
+    trip.fly(Command::default(), 1.1)?;
+    let after = things(&mut trip)?;
+    let is_taken = !after.contains_key(&taken) && after.len() + 1 == first.len();
+    // Nobody is there, and the game is loaded.
+    put_at(&mut trip, FAR)?;
+    trip.fly(Command::default(), 1.1)?;
+    let gone = things(&mut trip)?.len();
+    trip.fly(Command::default(), 20.0)?;
+    trip.reload()?;
+    put_at(&mut trip, NEAR)?;
+    trip.fly(Command::default(), 1.1)?;
+    let back = things(&mut trip)?;
+    let moved = (back.values())
+        .map(|at| (after.values().map(|other| away(*at, *other))).fold(f64::MAX, f64::min))
+        .fold(0.0, f64::max);
+    // The time in the record is over.
+    put_at(&mut trip, [0.0, 80_000.0, 0.0])?;
+    trip.fly(Command::default(), 2.0)?;
+    let now = trip.drive.universe.galaxy_ms();
+    trip.drive.universe.set_galaxy_ms(now + 6 * HOUR_MS);
+    trip.fly(Command::default(), 2.0)?;
+    put_at(&mut trip, NEAR)?;
+    trip.fly(Command::default(), 1.1)?;
+    let again = things(&mut trip)?.len();
+    check(
+        far == 0
+            && first.len() == 6
+            && own.len() == 5
+            && ships == Some(5)
+            && is_taken
+            && gone == 0
+            && back.len() == 5
+            && moved < 0.5
+            && again == 6,
+        format!(
+            "{far} objects were real 25 km away and {} close by, {} of them capsules. {ships:?} ships were counted. The pilot took one: {is_taken}. When nobody was there {gone} were real, and later {} again, at most {moved:.2} m from where they had been. After 6 hours there were {again}",
+            first.len(),
+            own.len(),
+            back.len(),
+        ),
+    )
+}
+
 /// After the time in the record everything is as it was at first.
 fn again() -> Result<String, String> {
     let mut trip = near_battle(NEAR)?;
@@ -263,10 +360,9 @@ fn flies_there() -> Result<String, String> {
     let there = trip.drive.universe.encounter_ships(id(BATTLE));
     trip.fly(Command::default(), 1.0)?;
     let known = trip.drive.universe.encounter_ships(id(BATTLE));
-    // The fast flight is over, so the ship goes where the pilot looks.
+    // The fast flight is over, so the pilot steers by hand.
     let mut nearest_km = far_km;
-    let command = trip.toward(BATTLE)?;
-    let is_close = trip.until(command, 120.0, |trip| {
+    let is_close = trip.flies_toward(BATTLE, 120.0, |trip| {
         let [x, y, z] = trip.seen_from(BATTLE)?;
         nearest_km = nearest_km.min((x * x + y * y + z * z).sqrt());
         Ok(!real(trip).is_empty())
@@ -333,6 +429,7 @@ fn repeats() -> Result<String, String> {
 pub fn probes() -> Checks {
     vec![
         ("a fight that goes on already", goes_on()),
+        ("capsules at the place", capsules()),
         ("everything is there again", again()),
         ("a provider of another crate", provided()),
         ("a flight to the place and back", flies_there()),

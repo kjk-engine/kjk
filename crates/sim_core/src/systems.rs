@@ -8,11 +8,15 @@
 
 use std::sync::Arc;
 
+use mod_abi::campaign::{CADENCES, CURSOR_BYTES};
+use mod_abi::interop::FUEL_CALL;
+
 use crate::cold_cx::ColdCx;
 
 /// The most fuel of one call.
-pub const MOST_FUEL_OF_CALL: u64 = 250_000;
-/// The most fuel of the systems of all mods in one tick.
+pub const MOST_FUEL_OF_CALL: u64 = mod_abi::campaign::SYSTEM_FUEL;
+/// The most fuel of the systems of all mods in one tick. Each call counts for
+/// `mod_abi::interop::FUEL_CALL` more than it uses.
 pub const MOST_FUEL_OF_TICK: u64 = 1_000_000;
 /// The most periods that a system which is late can catch up with in one tick.
 const MOST_PERIODS_OF_TICK: u32 = 4;
@@ -21,7 +25,7 @@ pub const MOST_CALLS_FOR_SKIP: u32 = 32;
 
 /// Where a system goes on in its next call. The system alone knows what the bytes mean. They
 /// are zero when it begins.
-pub type Cursor = [u8; 16];
+pub type Cursor = [u8; CURSOR_BYTES];
 
 /// How often a system runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,24 +44,23 @@ pub enum Cadence {
 }
 
 impl Cadence {
-    /// The words for `mod.toml`.
-    pub const NAMES: [(&'static str, Cadence); 6] = [
-        ("every_tick", Cadence::EveryTick),
-        ("hz25", Cadence::Hz25),
-        ("hz5", Cadence::Hz5),
-        ("hz1", Cadence::Hz1),
-        ("minute", Cadence::Minute),
-        ("event_only", Cadence::EventOnly),
+    /// The cadences in the order of their words for `mod.toml` (`CADENCES`).
+    pub const ALL: [Cadence; CADENCES.len()] = [
+        Cadence::EveryTick,
+        Cadence::Hz25,
+        Cadence::Hz5,
+        Cadence::Hz1,
+        Cadence::Minute,
+        Cadence::EventOnly,
     ];
 
     pub fn named(name: &str) -> Option<Cadence> {
-        let found = Self::NAMES.iter().find(|(word, _)| *word == name);
-        found.map(|(_, cadence)| *cadence)
+        let nth = CADENCES.iter().position(|word| *word == name)?;
+        Some(Self::ALL[nth])
     }
 
     pub fn name(self) -> &'static str {
-        let found = Self::NAMES.iter().find(|(_, cadence)| *cadence == self);
-        found.map_or("event_only", |(word, _)| word)
+        CADENCES[self as usize]
     }
 
     /// The ticks between two periods, at 125 ticks a second.
@@ -176,6 +179,10 @@ pub struct SystemTally {
     /// The calls that failed. What they did was undone.
     pub faults: u64,
     pub last_fault: Option<String>,
+    /// The most fuel that one call used.
+    pub most_fuel: u64,
+    /// The most calls that one period used.
+    pub most_calls: u32,
 }
 
 /// Tells the systems that the campaign's clock went forward. Each of them hears it once, before
@@ -288,9 +295,14 @@ fn calls_of_tick(
                 }
             });
             let called = call(system, job.work, job.cursor, fuel);
-            left = left.saturating_sub(called.fuel);
+            left = left.saturating_sub(called.fuel.saturating_add(FUEL_CALL));
             turns[nth] -= 1;
             job.calls += 1;
+            let seen = tally(tallies, system.mod_index);
+            seen.most_fuel = seen.most_fuel.max(called.fuel);
+            if job.work == Work::Period {
+                seen.most_calls = seen.most_calls.max(job.calls);
+            }
             let most = match job.work {
                 Work::Period => system.cadence.calls(),
                 Work::Skip { .. } => MOST_CALLS_FOR_SKIP,

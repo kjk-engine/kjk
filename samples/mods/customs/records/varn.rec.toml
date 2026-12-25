@@ -1,0 +1,74 @@
+schema = 1
+
+[[records]]
+record = "customs:system/corsin"
+[records.fields]
+name = "Corsin"
+galaxy_km = [214_000_000_000_000_000, -80_000_000_000_000_000, 900_000_000_000_000]
+stars = ["customs:body/corsin_sun"]
+
+[[records]]
+record = "customs:body/corsin_sun"
+[records.fields]
+name = "Corsin's Sun"
+kind = "star"
+radius_km = 480_000
+space_radius_km = 7_000_000
+look = "customs:look/red_star"
+
+[[records]]
+record = "customs:body/varn"
+[records.fields]
+name = "Varn"
+kind = "planet"
+parent = "customs:body/corsin_sun"
+radius_km = 5_200
+space_radius_km = 50_000
+orbit = { radius_km = 96_000_000, period_days = 240, phase_deg = 40 }
+spin = { period_h = 31, tilt_deg = 9 }
+look = "customs:look/varn"
+
+[[records]]
+record = "customs:station/varn_post"
+[records.fields]
+name = "Varn Customs Post"
+parent = "customs:body/varn"
+vehicle = "kjk.vehicles:vehicle/waystation"
+space_radius_km = 100
+orbit = { radius_km = 16_000, period_days = 0.25, phase_deg = 20 }
+
+# The ships of the patrol are here. A day after the last visit new ones have come for those that
+# were lost.
+[[records]]
+record = "customs:poi/checkpoint"
+[records.fields]
+name = "Varn Checkpoint"
+parent = "customs:body/varn"
+what = "checkpoint"
+orbit = { radius_km = 24_000, period_days = 0.5, phase_deg = 70 }
+encounter = "customs:encounter/checkpoint"
+again_h = 24
+
+# The way from Halvane. One of four jumps is interrupted, and then the pirates are there.
+[[records]]
+record = "customs:lane/halvane_corsin"
+[records.fields]
+name = "Smugglers' Run"
+from = "kjk.space:system/halvane"
+to = "customs:system/corsin"
+danger_thousandths = 100
+ambush = "customs:encounter/ambush"
+
+[[records]]
+record = "customs:look/red_star"
+[records.fields]
+color = [1.0, 0.62, 0.42]
+light = 0.8
+
+[[records]]
+record = "customs:look/varn"
+[records.fields]
+color = [0.44, 0.36, 0.22]
+second_color = [0.60, 0.52, 0.38]
+air_color = [0.80, 0.66, 0.48]
+air_km = 90

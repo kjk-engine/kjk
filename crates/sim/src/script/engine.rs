@@ -246,11 +246,12 @@ bound! {
 }
 
 /// Whether the routine `name` (`nwscript.nss`) is bound: in the table here,
-/// or a minigame's that `script::minigame` answers on a course (it reaches
-/// those by name first). Every other one is a counted gap (`kjk script
-/// check` lists those the scripts call).
+/// a minigame's that `script::minigame` answers on a course (it reaches
+/// those by name first), or one of `kjk_vehicles` (`script::vehicles`).
+/// Every other one is a counted gap (`kjk script check` lists those the
+/// scripts call).
 pub fn bound(name: &str) -> bool {
-    Bound::named(name).is_some() || super::minigame::handles(name)
+    Bound::named(name).is_some() || super::minigame::handles(name) || super::vehicles::handles(name)
 }
 
 /// TSL's game key (`ModuleData::game`), for its executable's own rules.
@@ -373,8 +374,9 @@ fn listen_pattern(state: &State, who: ObjectId) -> i32 {
         .map_or(-1, |bits| *bits as i32)
 }
 
-/// The game's clock as `GetTimeHour` … `GetTimeMillisecond` read it, sim
-/// time `now_ms` in: an hour lasts `minutes_per_hour` real minutes
+/// The game's clock as `GetTimeHour` … `GetTimeMillisecond` read it, at the
+/// time `now_ms` of the campaign's clock (the sim time and the time that was
+/// skipped): an hour lasts `minutes_per_hour` real minutes
 /// (`rules::scripts::clock::MINUTES_PER_HOUR` where the IFO does not say),
 /// a minute of it is counted up to that, a
 /// second is a real one. The day starts at hour 0 [verify: the IFO's
@@ -735,7 +737,7 @@ fn save_immunity(library: &Library, kind: i32) -> Option<u8> {
 }
 
 /// The kinds of walk `GetFirst…`/`GetNext…` keep (`Iterators`).
-mod walk {
+pub(super) mod walk {
     pub const AREA: u8 = 0;
     pub const PERSISTENT: u8 = 1;
     pub const SHAPE: u8 = 2;
@@ -744,6 +746,7 @@ mod walk {
     pub const MAIN_CHARACTERS: u8 = 5;
     /// Keyed by the faction (`GetFirstFactionMember`), not the caller.
     pub const FACTION: u8 = 6;
+    pub const VEHICLES: u8 = 7;
 }
 
 /// `GetEffectType`'s `EFFECT_TYPE_*` name for a lasting effect.
@@ -1639,14 +1642,14 @@ impl Engine<'_> {
     }
 
     /// Starts `caller`'s walk of `kind` over `objects`: the first of them.
-    fn first(&mut self, caller: ObjectId, kind: u8, objects: Vec<ObjectId>) -> Value {
+    pub(super) fn first(&mut self, caller: ObjectId, kind: u8, objects: Vec<ObjectId>) -> Value {
         let first = objects.first().copied();
         self.iterators.insert((caller.0, kind), (objects, 1));
         maybe(first)
     }
 
     /// The next of `caller`'s walk of `kind`.
-    fn next(&mut self, caller: ObjectId, kind: u8) -> Value {
+    pub(super) fn next(&mut self, caller: ObjectId, kind: u8) -> Value {
         let Some((objects, at)) = self.iterators.get_mut(&(caller.0, kind)) else {
             return maybe(None);
         };
@@ -1824,6 +1827,7 @@ impl Engine<'_> {
                     .map(|made| made.at)
             })
             .or_else(|| self.lying(id).map(|lying| lying.at))
+            .or_else(|| self.view.vehicle_place(id).map(|(at, _)| at))
     }
 
     /// Where item `id` lies on this area's floor, if it does.
@@ -2486,7 +2490,8 @@ impl Engine<'_> {
                 view.module.title.as_str()
             }),
             GetTimeHour | GetTimeMinute | GetTimeSecond | GetTimeMillisecond => {
-                Value::Int(clock(view.now_ms, view.module.minutes_per_hour, bound))
+                let now_ms = view.now_ms.saturating_add(self.state.mods.skipped_ms);
+                Value::Int(clock(now_ms, view.module.minutes_per_hour, bound))
             }
             // With its death screen (the default, which K1's older calls
             // take) the game is lost: the turret's hull, the krayt dragon.
@@ -2623,6 +2628,7 @@ impl Engine<'_> {
                 view.thing(object(args, 0))
                     .map(|thing| thing.yaw)
                     .or_else(|| self.lying(object(args, 0)).map(|lying| lying.yaw))
+                    .or_else(|| view.vehicle_place(object(args, 0)).map(|(_, yaw)| yaw))
                     .unwrap_or(0.0),
             ),
             GetLocation => {
@@ -2635,7 +2641,8 @@ impl Engine<'_> {
                         let lying = state.lying(&view.module.name, id)?;
                         Some((lying.at, lying.yaw))
                     })
-                    .or_else(|| view.minigame_place(id).map(|at| (at, 0.0)));
+                    .or_else(|| view.minigame_place(id).map(|at| (at, 0.0)))
+                    .or_else(|| view.vehicle_place(id));
                 let (at, yaw) = place.unwrap_or(([0.0; 3], 0.0));
                 Value::Location(state.location(at, yaw))
             }
@@ -6337,6 +6344,10 @@ impl Engine<'_> {
             view.thing(who)
                 .and_then(|thing| thing.character)
                 .map(|_| items::holder(view, &self.state.party, who))
+                .map(|holder| match holder {
+                    inventory::PARTY => self.state.payer(who.0),
+                    own => own,
+                })
         };
         match bound {
             // A component or chemical made on a creature is a count, no
@@ -6721,7 +6732,9 @@ impl Engine<'_> {
 
     /// Whether `id` is an object of the world, those made this step counted.
     fn exists(&self, id: ObjectId) -> bool {
-        (self.view.thing(id).is_some() || self.out.made.iter().any(|made| made.id == id))
+        (self.view.thing(id).is_some()
+            || self.out.made.iter().any(|made| made.id == id)
+            || self.view.is_vehicle(id))
             && !self.out.deleted.contains(&id)
     }
 
@@ -7697,8 +7710,12 @@ impl Host for Engine<'_> {
             .starts_with("SWMG_")
             .then(|| super::minigame::call(self, routine, caller, &args))
             .flatten();
+        // So do kjk's own, whose numbers are above those of the games.
+        let own = (script_ncs::kjk::place(routine.id).is_some())
+            .then(|| super::vehicles::call(self, routine, caller, &args))
+            .flatten();
         let value = match bound {
-            _ if let Some(value) = minigame => {
+            _ if let Some(value) = minigame.or(own) => {
                 counted(&mut self.report.calls, &routine.name);
                 value
             }

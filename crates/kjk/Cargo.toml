@@ -121,6 +121,7 @@ probes = [
     "dep:universe_host",
     "universe_host/probes",
     "dep:vehicle_probes",
+    "vehicle_probes/mods",
 ]
 # The four verbs the level editor runs: `detail-bake` (its Bake buttons),
 # `collision audit` (its Audit button), and `try-script` and

@@ -6,9 +6,10 @@
 //! then imports their functions from [`STORE_MODULE`] and [`INTEROP_MODULE`].
 //!
 //! Only the host runs these functions. They work in `kjk_on_event`, `kjk_on_save_upgrade`,
-//! `kjk_service_call`, `kjk_on_action`, `kjk_combat_tick` and `kjk_on_mode_change`. In every
-//! other function they answer [`SIM_ERR_UNAVAILABLE`]. A service can only read, so a function
-//! that changes something answers it with [`SIM_ERR_PERMISSION`].
+//! `kjk_service_call`, `kjk_system_tick`, `kjk_on_time_advance`, `kjk_price_quote`,
+//! `kjk_on_action`, `kjk_combat_tick` and `kjk_on_mode_change`. In every other function they
+//! answer [`SIM_ERR_UNAVAILABLE`]. A service and the function for prices can only read, so a
+//! function that changes something answers them with [`SIM_ERR_PERMISSION`].
 
 use crate::wasm::{
     EventCtx, MAX_SERVICE_PAYLOAD_BYTES, RPC_ERR_INVALID_BUFFER, SIM_ERR_INVALID_CMD,
@@ -58,12 +59,22 @@ pub const SCOPE_HOST: u32 = 0;
 /// The scope of a value that every player's game knows.
 pub const SCOPE_EVERYBODY: u32 = 1;
 
+/// What the host counts for a call of a mod's function itself, besides the fuel that the module
+/// uses. A call begins with a new copy of the module's memory. It counts toward the limits for
+/// all mods in a tick, and not toward the limit for the call.
+///
+/// The numbers of fuel for the functions of the host are measured. A million units take at most
+/// 0.4 ms on a computer of the middle class (`docs/wasm-host-findings.md`).
+pub const FUEL_CALL: u64 = 9_000;
 /// The fuel of a function that reads a value.
-pub const FUEL_READ: u64 = 100;
+pub const FUEL_READ: u64 = 800;
+/// The fuel of a function that looks for something, such as a row of a table, the place of a
+/// character or an object with a tag.
+pub const FUEL_FIND: u64 = 2_000;
 /// The fuel of a function that changes a value, or sends an event or a notice.
-pub const FUEL_CHANGE: u64 = 200;
+pub const FUEL_CHANGE: u64 = 3_000;
 /// The fuel of `service_call`, besides the fuel that the service uses.
-pub const FUEL_SERVICE: u64 = 200;
+pub const FUEL_SERVICE: u64 = FUEL_CALL;
 
 /// The fuel of one call of `kjk_on_event`.
 pub const EVENT_FUEL: u64 = 250_000;

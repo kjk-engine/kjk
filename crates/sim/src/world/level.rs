@@ -72,6 +72,10 @@ pub struct Level {
     /// Which factions attack each other in a level without a module
     /// (`with_factions`). A level with a module takes the module's table.
     pub(super) factions: Option<Arc<Repute>>,
+    /// What the scripts of open space read instead of a module
+    /// (`script_module`). It has the tables of the area that the ship left,
+    /// and none of its things. `None` where no script knows vehicles.
+    pub(super) space: Option<Arc<ModuleData>>,
     /// Whether module installs skip creature placements while preserving every
     /// placement's original index (`without_creatures`).
     pub(super) skip_creatures: bool,
@@ -207,6 +211,7 @@ impl Level {
             crafts: Arc::new([]),
             kind: CellKind::Module,
             factions: None,
+            space: None,
             skip_creatures: false,
             odyssey_only: false,
             digests: Arc::new(OnceLock::new()),
@@ -702,13 +707,17 @@ impl Level {
         if self.is_open_space() {
             return self.clone();
         }
+        let scripts = (self.scripts.clone())
+            .filter(|scripts| scripts.knows_vehicles() || self.vehicles.has_scripts());
+        let space = (self.module.as_deref()).filter(|_| scripts.is_some());
         Level {
+            space: space.map(|module| Arc::new(module.of_space())),
             name: "space".to_string(),
             collision: Arc::new(collision::BoxWorld::new()),
             module: None,
             placed: Arc::new([]),
             nav: None,
-            scripts: None,
+            scripts,
             minigame: None,
             arena: None,
             crafts: Arc::new([]),
@@ -717,6 +726,12 @@ impl Level {
             digests: Arc::new(OnceLock::new()),
             ..self.clone()
         }
+    }
+
+    /// What the scripts read of the module: that of the level, or the
+    /// tables that open space has instead.
+    pub(crate) fn script_module(&self) -> Option<&Arc<ModuleData>> {
+        self.module.as_ref().or(self.space.as_ref())
     }
 
     /// Which factions attack each other here, if the level knows.
@@ -728,8 +743,15 @@ impl Level {
     /// This level with the table that says which factions attack each other. Open space
     /// needs it, because it has no module.
     pub fn with_factions(self, repute: Repute) -> Level {
+        let space = (self.space.as_deref()).map(|space| {
+            Arc::new(ModuleData {
+                repute: repute.clone(),
+                ..space.clone()
+            })
+        });
         Level {
             factions: Some(Arc::new(repute)),
+            space,
             digests: Arc::new(OnceLock::new()),
             ..self
         }
@@ -959,8 +981,7 @@ impl Level {
 
     /// The game whose rules its feats follow (`combat::passive`).
     pub fn game(&self) -> crate::combat::passive::Game {
-        self.module
-            .as_ref()
+        self.script_module()
             .map_or_else(Default::default, |module| {
                 crate::combat::passive::Game::named(&module.game)
             })

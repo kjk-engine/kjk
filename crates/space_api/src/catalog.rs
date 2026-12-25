@@ -2,14 +2,14 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use record_types::{CatalogError, FieldError, FromRecord, ShownText, Value};
+use record_types::{CatalogError, FieldError, FromRecord, ShownText, Value, join};
 use sim_core::quat::{DVec3, dot};
 use sim_core::{DetQuat, InternId, MAX_ORIGIN_MM};
-use vehicle_api::records::{ENCOUNTER, VEHICLE};
+use vehicle_api::records::{ENCOUNTER, OBJECT, VEHICLE};
 use vehicle_api::{HardpointDef, VehicleCatalog};
 
 use crate::SpacePlugins;
-use crate::encounters::{EncounterProvider, Provider};
+use crate::encounters::OwnEncounters;
 use crate::generator::sector_of;
 use crate::market::{DEFAULT_ECONOMY, EconomyDef, GoodDef, MarketDef};
 use crate::orbit::{Orbit, Spin};
@@ -179,7 +179,7 @@ pub struct UniverseCatalog {
     economies: BTreeMap<InternId, EconomyDef>,
     traffic: BTreeMap<InternId, TrafficDef>,
     places: BTreeMap<InternId, Place>,
-    provider: Provider,
+    encounters: OwnEncounters,
     wants: Wants,
 }
 
@@ -311,15 +311,15 @@ impl UniverseCatalog {
     /// Reads and checks `records`, which are the ids and the merged fields. The
     /// records of other kinds are left out. `vehicles` has the vehicles that the
     /// stations are and the fights that wait on the lanes and at the points of interest, and
-    /// `plugins` the travel rules, the economies and the encounter provider of the engine. Every wrong record is reported, and not only the
-    /// first one.
+    /// `plugins` the travel rules, the economies and the encounters of the engine and its mods.
+    /// Every wrong record is reported, and not only the first one.
     pub fn build<'a>(
         records: impl IntoIterator<Item = (&'a str, &'a Value)>,
         vehicles: &VehicleCatalog,
         plugins: &SpacePlugins,
     ) -> Result<Self, Vec<CatalogError>> {
         let mut all = Self {
-            provider: Provider::from(&plugins.encounters),
+            encounters: plugins.encounters.clone(),
             ..Self::default()
         };
         let mut faults = Faults::default();
@@ -735,6 +735,16 @@ impl UniverseCatalog {
             if poi.record.again_h.is_some_and(|hours| hours <= 0.0) {
                 faults.add(&poi.name, "again_h", "expected more than 0 hours");
             }
+            if let Err(found) = poi.record.check_objects() {
+                faults.add(&poi.name, &found.path, found.says);
+            }
+            for (name, objects) in &poi.record.objects {
+                let path = join(&join("objects", name), "object");
+                let object = |id: InternId| {
+                    (vehicles.vehicle(id)).is_some_and(|vehicle| vehicle.object.is_some())
+                };
+                faults.find(&poi.name, &path, &objects.object, &[OBJECT], object);
+            }
         }
     }
 
@@ -889,8 +899,8 @@ impl UniverseCatalog {
     }
 
     /// Decides which ships are at the points of interest.
-    pub fn encounters(&self) -> &dyn EncounterProvider {
-        self.provider.get()
+    pub fn encounters(&self) -> &OwnEncounters {
+        &self.encounters
     }
 
     pub fn poi(&self, id: InternId) -> Option<&PoiDef> {
@@ -951,6 +961,14 @@ impl UniverseCatalog {
     /// The ports of a station.
     pub fn ports_of(&self, station: InternId) -> impl Iterator<Item = &PortDef> {
         (self.ports.values()).filter(move |port| InternId::of(&port.record.station) == station)
+    }
+
+    pub fn lanes(&self) -> impl Iterator<Item = &LaneDef> {
+        self.lanes.values()
+    }
+
+    pub fn lane(&self, id: InternId) -> Option<&LaneDef> {
+        self.lanes.get(&id)
     }
 
     /// The lanes that a ship can take from a system, each with the system where

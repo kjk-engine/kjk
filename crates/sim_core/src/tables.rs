@@ -13,14 +13,13 @@
 use std::fmt;
 use std::sync::{Arc, OnceLock};
 
-/// The most bytes of all tables of one mod, by what its declarations allow.
-pub const MOST_BYTES_OF_MOD: u64 = 4 << 20;
+pub use mod_abi::campaign::{
+    MOST_TABLE_BYTES_OF_MOD as MOST_BYTES_OF_MOD, MOST_TABLE_VALUE_BYTES as MOST_ROW_BYTES,
+    MOST_TABLES,
+};
+
 /// The most bytes of all tables of a profile.
 pub const MOST_BYTES_OF_ALL: u64 = 32 << 20;
-/// The most bytes of one row's value.
-pub const MOST_ROW_BYTES: u16 = 1024;
-/// The most tables of one mod.
-pub const MOST_TABLES: usize = 32;
 
 /// A page with more bytes than this is divided into two.
 const PAGE_BYTES: usize = 64 * 1024;
@@ -406,6 +405,18 @@ impl Table {
         Ok(())
     }
 
+    /// Adds a row that a save kept. The rows must come in the order of their keys.
+    pub fn keep(&mut self, key: &[u8], value: &[u8]) -> bool {
+        let last = (self.pages.last()).and_then(|page| Some(page.row(*page.slots.last()?).0));
+        let fits = last.is_none_or(|last| last < key)
+            && (1..=usize::from(u8::MAX)).contains(&key.len())
+            && value.len() <= usize::from(MOST_ROW_BYTES);
+        if fits {
+            self.put(key, value);
+        }
+        fits
+    }
+
     fn put(&mut self, key: &[u8], value: &[u8]) {
         let nth = self.page_of(key);
         let pages = Arc::make_mut(&mut self.pages);
@@ -507,7 +518,7 @@ impl Table {
     }
 
     /// The keys whose rows differ from those of `before`, with the row that is there now.
-    fn changes<'a>(&'a self, before: &'a Table) -> Vec<(&'a [u8], Option<&'a [u8]>)> {
+    pub fn changes<'a>(&'a self, before: &'a Table) -> Vec<(&'a [u8], Option<&'a [u8]>)> {
         let shared = |page: &&Arc<Page>, others: &Table| {
             let nth = others.page_of(page.row(page.slots[0]).0);
             !(others.pages.get(nth)).is_some_and(|other| Arc::ptr_eq(page, other))

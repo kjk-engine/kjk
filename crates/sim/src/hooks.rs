@@ -86,6 +86,9 @@ pub struct Hooks {
     /// is paused, in a step in which no time passes
     /// (`pause_policy = "run_zero_dt"` or `during_pause = true`).
     pub pause_actions: std::collections::BTreeSet<(u16, u16)>,
+    /// The channels of the actions that a player can only give in a seat of a vehicle
+    /// (`channel` under `[inputs.<id>]`), by `(mod_index, tag)`.
+    pub action_channels: std::collections::BTreeMap<(u16, u16), String>,
     /// The `[sim]` sections of the profile's mods, in `mod_index` order
     /// (PR 5.1).
     pub sim_modes: Vec<SimModeSpec>,
@@ -116,9 +119,32 @@ pub struct Hooks {
     /// The systems of mods that run at a fixed rate (`[wasm.system]`), in the order of the
     /// mods.
     pub systems: Vec<sim_core::systems::System>,
+    /// The groups of creatures that the mods declare (`[encounters.<name>]`).
+    pub encounters: Vec<ModEncounter>,
+    /// The hooks that change the prices of stores, in the load order of the mods.
+    pub prices: Vec<sim_core::prices::PriceSource>,
+    /// The hooks that change what hits do to crafts, in the load order of the mods.
+    pub craft_damage: Vec<sim_core::craft::ModHook<dyn sim_core::craft::CraftDamageHook>>,
+    /// The functions that work for the parts of vehicles, in the load order of the mods.
+    pub craft_parts: Vec<sim_core::craft::ModHook<dyn sim_core::craft::PartHook>>,
+    /// The functions that plan for AI pilots, in the load order of the mods.
+    pub craft_planners: Vec<sim_core::craft::ModHook<dyn sim_core::craft::PlanHook>>,
+    /// What the project decides about its sessions (`[session]`).
+    pub session: sim_core::campaign::SessionRules,
     /// What counts the costs of each mod's code, by `sim_mod_index`. The simulation never
     /// reads it.
     pub costs: std::collections::BTreeMap<u32, std::sync::Arc<sim_core::costs::Meter>>,
+}
+
+/// A group of creatures that a mod can bring into an area (`Request::Encounter`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ModEncounter {
+    pub mod_id: String,
+    pub name: String,
+    /// The templates of the creatures, each with a number of creatures.
+    pub creatures: Vec<(String, u8)>,
+    /// How far from the character they can appear, in metres.
+    pub range_m: f32,
 }
 
 /// What a mod answers to the condition `script` of a conversation whose owner is `speaker`.
@@ -240,6 +266,8 @@ impl Hooks {
                 self.component_places.retain(|&(idx, _), _| idx != stale);
                 self.pause_actions
                     .retain(|&(idx, _)| u32::from(idx) != stale);
+                self.action_channels
+                    .retain(|&(idx, _), _| u32::from(idx) != stale);
                 self.mod_settings.retain(|s| s.mod_index != stale);
                 modes_changed = true;
             }

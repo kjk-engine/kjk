@@ -212,10 +212,11 @@ pub use crate::target_view::{LookTurn, Turning, camera_turn, turn_ms};
 pub use crate::ui_view::UiIntents;
 pub use crate::vehicle_shots::{DrawnShot, DrawnShots, ShotKey};
 pub use crate::vehicle_use::{
-    DrawnCraft, DrawnCrafts, EJECT_KEY, HELM_KEYS, PART_KEYS, POWER_KEYS, Repair, Seated,
-    VehicleUse, WING_KEYS,
+    DrawnCraft, DrawnCrafts, EJECT_KEY, HELM_KEYS, OBJECT_KEY, PART_KEYS, POWER_KEYS, Repair,
+    Seated, VehicleUse, WING_KEYS, known, text_of,
 };
 pub use crate::weapons::armed as weapon_armed;
+pub use session::view_vehicles::{Known, is_enemy as is_enemy_craft, lock_of};
 
 /// Runs when `scripted_input::apply_scripted_play` applies scripted play keys
 /// and `LookTurn` easing inside [`Picked`].

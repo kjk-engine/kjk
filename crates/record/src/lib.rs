@@ -7,6 +7,7 @@
 //! `record` depends strictly on `vfs` and never the reverse, keeping the
 //! workspace dependency graph acyclic.
 
+mod campaign;
 mod content;
 mod db;
 mod id;
@@ -17,10 +18,16 @@ pub mod pkg;
 mod powers;
 mod scripts;
 mod solver;
+mod space;
 mod styles;
 mod text;
 pub mod trust;
+mod vehicle;
 
+pub use campaign::{
+    CampaignSections, EncounterSection, SessionSection, SystemSection, TableKey, TableSection,
+    TableValue,
+};
 pub use content::{
     ContentFiles, ContentRecord, ContentRecords, RECORD_SCHEMA, RecordProblem, catalog_of,
     list_problems, own_records,
@@ -63,6 +70,7 @@ pub use scripts::{
 pub use solver::{
     ENGINE_INTERFACES, ModEntry, SolveError, SolvedMod, SolvedOrder, providers, solve_order,
 };
+pub use space::{GeneratorSection, ProviderSection, SpaceSections, SpaceWay};
 pub use styles::{
     BASE_STYLES, PERMILLE_RANGE, SaberStyle, mod_saber_styles, mod_saber_styles_in,
     parse_style_toml, saber_styles_digest, style_files, styles_allowed,
@@ -71,3 +79,4 @@ pub use text::{
     LineNumbers, TalkLine, TextLine, assign, mod_text_lines, mod_text_lines_in, parse_text_toml,
     patch_text_keys, resolve_text_keys, text_files, text_key, unwritable, valid_key,
 };
+pub use vehicle::{HandlingKeySection, HandlingSection, TurnSection, VehicleSections};

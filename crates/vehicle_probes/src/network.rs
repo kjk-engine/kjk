@@ -11,6 +11,7 @@ use std::sync::Arc;
 
 use collision::{BoxWorld, Solid};
 use net::netem::Conditions;
+use net::session::contacts::SeatContacts;
 use net::session::msg::{InstallRequest, LevelRequest};
 use net::session::probes::{self, Joiner, Report, Scenario, Setup};
 use net::session::sessions::{self, Expect};
@@ -84,6 +85,10 @@ struct Ride {
     host: BTreeMap<u64, RigidState>,
     /// Where the driver's computer first showed the vehicle for a tick.
     shown: BTreeMap<u64, RigidState>,
+    /// What the host told each player about the ships around, newest last.
+    pub(crate) told: BTreeMap<Seat, Vec<SeatContacts>>,
+    /// The last snapshot of the host.
+    pub(crate) last: Option<Snapshot>,
 }
 
 /// The ground of the bike.
@@ -120,6 +125,8 @@ impl Ride {
             seed,
             host: BTreeMap::new(),
             shown: BTreeMap::new(),
+            told: BTreeMap::new(),
+            last: None,
         })
     }
 
@@ -302,7 +309,14 @@ impl Scenario for Ride {
         if let Some(craft) = self.vehicle_in(snapshot) {
             self.host.insert(snapshot.tick, craft);
         }
+        if self.kind == Vehicle::Ordered {
+            self.last = Some(snapshot.clone());
+        }
         None
+    }
+
+    fn hears(&mut self, seat: Seat, contacts: &SeatContacts) {
+        self.told.entry(seat).or_default().push(contacts.clone());
     }
 }
 
@@ -336,6 +350,17 @@ fn play(kind: Vehicle, conditions: Conditions, seed: u64) -> Result<(Ride, Repor
     let mut ride = Ride::new(kind, seed)?;
     let report = probes::run(&mut ride, &setup);
     Ok((ride, report))
+}
+
+/// The ship that flies around a station, with 120 ms of delay and 5% loss. It is for the checks of
+/// what the players know of the ships around.
+#[cfg(feature = "mods")]
+pub(crate) fn around_a_station()
+-> Result<(Level, BTreeMap<Seat, Vec<SeatContacts>>, Snapshot), String> {
+    let conditions = probes::conditions(60, 10, 5, 1);
+    let (ride, _) = play(Vehicle::Ordered, conditions, 7)?;
+    let last = ride.last.ok_or("the host has no snapshot")?;
+    Ok((ride.level, ride.told, last))
 }
 
 /// What one ride came to.

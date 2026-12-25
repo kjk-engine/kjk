@@ -1035,6 +1035,7 @@ pub(crate) fn assemble(
         // and what lies on the floor is the area left's.
         goods: Arc::new(crate::inventory::Goods {
             trades: Vec::new(),
+            offers: Vec::new(),
             floor: Vec::new(),
             empty: Vec::new(),
             ..(*before.goods).clone()
