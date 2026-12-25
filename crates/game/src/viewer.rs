@@ -1754,6 +1754,67 @@ impl LoadedScene {
     pub fn stored_lightmap(&self, name: &str) -> Option<&TextureIr> {
         stored_or_drawn(&self.stored_lightmaps, &self.textures, name)
     }
+
+    /// Merges textures from a model spawned during play (`made`, `wardrobe`)
+    /// into `self.textures` as metadata shells, stripping CPU pixel buffers
+    /// unless a particle emitter in `self.own_fx` needs live pixels. Replaces
+    /// a previously stripped entry if an emitter now requires live pixels.
+    pub fn retain_runtime_textures(&mut self, textures: BTreeMap<String, TextureIr>) {
+        let fx_keep: BTreeSet<String> = self
+            .own_fx
+            .iter()
+            .flat_map(|own| crate::model_fx::texture_names((&own.fx, &own.chunks)))
+            .cloned()
+            .collect();
+        for (name, mut texture) in textures {
+            let keep = fx_keep.contains(name.as_str());
+            if !keep {
+                strip_texture_pixels(&mut texture);
+            }
+            match self.textures.entry(name) {
+                std::collections::btree_map::Entry::Vacant(slot) => {
+                    slot.insert(texture);
+                }
+                std::collections::btree_map::Entry::Occupied(mut slot)
+                    if keep && !slot.get().has_pixels() =>
+                {
+                    slot.insert(texture);
+                }
+                std::collections::btree_map::Entry::Occupied(_) => {}
+            }
+        }
+    }
+
+    /// Borrowing counterpart to [`Self::retain_runtime_textures`] for callers
+    /// that still need the live-pixel map afterwards (`wardrobe`): inserts
+    /// [`TextureIr::metadata_shell`] without cloning pixel buffers unless an
+    /// `own_fx` emitter needs them.
+    pub fn retain_runtime_textures_ref(&mut self, textures: &BTreeMap<String, TextureIr>) {
+        let fx_keep: BTreeSet<String> = self
+            .own_fx
+            .iter()
+            .flat_map(|own| crate::model_fx::texture_names((&own.fx, &own.chunks)))
+            .cloned()
+            .collect();
+        for (name, texture) in textures {
+            let keep = fx_keep.contains(name.as_str());
+            match self.textures.entry(name.clone()) {
+                std::collections::btree_map::Entry::Vacant(slot) => {
+                    slot.insert(if keep {
+                        texture.clone()
+                    } else {
+                        texture.metadata_shell()
+                    });
+                }
+                std::collections::btree_map::Entry::Occupied(mut slot)
+                    if keep && !slot.get().has_pixels() =>
+                {
+                    slot.insert(texture.clone());
+                }
+                std::collections::btree_map::Entry::Occupied(_) => {}
+            }
+        }
+    }
 }
 
 /// The lightmap the game's data stores under `name`: from `stored`, the
@@ -3664,7 +3725,7 @@ pub fn textures<'m>(
 /// Loads every texture and lightmap the placed models name, recording physical
 /// VFS provenance (`TextureProvenance::Vfs`) at load time without re-probing
 /// the VFS (`M3`).
-fn textures_with_provenance<'m>(
+pub(crate) fn textures_with_provenance<'m>(
     resolver: &Resolver,
     models: impl IntoIterator<Item = &'m Placed>,
 ) -> (
@@ -3780,7 +3841,12 @@ fn textures_with_provenance<'m>(
         .values()
         .filter_map(|tex: &TextureIr| tex.facts.bumpmap.clone())
         .collect();
-    load_many(all_bumps, &mut textures, &mut provenance, None);
+    load_many(all_bumps.clone(), &mut textures, &mut provenance, None);
+    for bump_name in &all_bumps {
+        if let Some(bump_tex) = textures.get_mut(bump_name) {
+            bump_tex.cache_tangent_normal();
+        }
+    }
     // The companion maps a mod's override folder holds, each under its own
     // key (`material_maps::companions`).
     let companions: Vec<(String, String)> = diffuse
@@ -3907,7 +3973,12 @@ pub fn textures_incremental<'m>(
         .values()
         .filter_map(|tex: &TextureIr| tex.facts.bumpmap.clone())
         .collect();
-    load_many(all_bumps, textures, None, &mut updated_keys);
+    load_many(all_bumps.clone(), textures, None, &mut updated_keys);
+    for bump_name in &all_bumps {
+        if let Some(bump_tex) = textures.get_mut(bump_name) {
+            bump_tex.cache_tangent_normal();
+        }
+    }
     // Load only missing or dirty companion maps (`_n`, `_rm`, `_h`, `_g`).
     let companions: Vec<(String, String)> = diffuse
         .iter()

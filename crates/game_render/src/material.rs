@@ -368,7 +368,7 @@ const LINEAR_LIGHTMAP: u32 = 1 << 24;
 /// A non-water diffuse texture carries a grayscale height bump map (`bumpmaptexture`).
 const HAS_BUMPMAP: u32 = 1 << 25;
 /// A non-water diffuse texture carries an RGB tangent-space normal map (`_n` or tangent-encoded `bumpmaptexture`).
-const HAS_NORMAL_MAP: u32 = 1 << 26;
+pub(crate) const HAS_NORMAL_MAP: u32 = 1 << 26;
 /// A companion PBR roughness/metalness/cavity texture (`<diffuse>_rm`) is bound.
 const HAS_PBR_RM: u32 = 1 << 27;
 /// A companion baked directional GI lightmap (`<lightmap>.dir.png`) is bound.
