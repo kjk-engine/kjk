@@ -84,6 +84,8 @@ struct Varyings {
     // Where the noise of the dust is read.
     @location(2) grit: vec2<f32>,
     @location(3) @interpolate(flat) size: f32,
+    // The metres that it has flown.
+    @location(4) @interpolate(flat) flew: f32,
 }
 
 fn pcg(v: u32) -> u32 {
@@ -288,6 +290,7 @@ fn vertex(@location(0) corner: vec3<f32>) -> Varyings {
     // about two pixels.
     out.grit = corner.xy * vec2<f32>(half_long, half_wide) / max(0.018, mix(2.0, 3.6, smoothstep(50.0, 110.0, far)) * pixel) + r2.yz * 200.0;
     out.size = half_wide;
+    out.flew = flown(age);
     out.position = position_world_to_clip(world);
     return out;
 }
@@ -317,14 +320,15 @@ fn fragment(in: Varyings) -> @location(0) vec4<f32> {
         shape = shape * shape * mix(smoothstep(0.42, 0.70, grit) * 2.6, smoothstep(0.34, 0.72, grit) * 1.9, afar);
         shape *= before.x;
     }
-    let cover = saturate(shape * in.light.a) * mix(0.80, 1.0, before.y);
-    var colour = in.light.rgb;
-    // Thin yellow sand over a blue sky mixes to pink. There it is drawn thin
-    // and pale.
-    colour = mix(dot(colour, vec3<f32>(0.25, 0.65, 0.10)) * vec3<f32>(1.72, 1.48, 0.92), colour, before.y);
+    var cover = saturate(shape * in.light.a);
+    let colour_there = in.light.rgb;
+    // Before the sky it is as golden as the sand, thickest where it leaves the
+    // crest and gone a few metres on. Nothing hangs there on its own.
+    cover *= mix(1.5 * exp(-in.flew / 4.5) * (1.0 - smoothstep(7.0, 12.0, in.flew)), 1.0, before.y);
+    var colour = mix(dot(colour_there, vec3<f32>(0.25, 0.65, 0.10)) * vec3<f32>(1.04, 0.82, 0.33), colour_there, before.y);
     if sand.soft.w < 0.5 {
         colour = encode_22(min(colour, vec3<f32>(1.0)));
     }
-    let taken = min(cover * select(mix(1.95, SWALLOWS, before.y), GRAIN_SWALLOWS, in.at.z > 0.5), 1.0);
+    let taken = min(cover * select(mix(1.30, SWALLOWS, before.y), GRAIN_SWALLOWS, in.at.z > 0.5), 1.0);
     return vec4<f32>(colour * cover, taken);
 }

@@ -541,7 +541,8 @@ impl State {
         let ground = (model, worn.floor, risen);
         let strong = strong.map_or(Vec3::ZERO, |(gust, seconds)| {
             let at = model.translation.truncate();
-            (gust.wind * (gust.strength(at, seconds) * STRONG_WIND_MPS)).extend(0.0)
+            let pull = 0.3 + 0.9 * gust.surge(at, seconds);
+            (gust.wind * (gust.strength(at, seconds) * pull * STRONG_WIND_MPS)).extend(0.0)
         });
         self.wearing
             .blow(area_wind(wind, model.translation) + strong, seconds);

@@ -711,6 +711,7 @@ fn sway(
             // The strong gust over the sand pulls at it in waves.
             let strong = strong.map_or(Vec3::ZERO, |(gust, seconds)| {
                 let beat = 0.72 + 0.28 * (seconds * 9.0 + at.x * 3.0).sin();
+                let beat = beat * (0.3 + 0.9 * gust.surge(at.truncate(), seconds));
                 (gust.wind * (gust.strength(at.truncate(), seconds) * beat * STRONG_MPS)).extend(0.0)
             });
             let blowing = game_to_bevy() * (wind.at(at, dt) + strong * dt);

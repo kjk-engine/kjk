@@ -25,7 +25,7 @@ use crate::sand_relief::RippleField;
 pub const LIVE_M: f32 = 16.0;
 /// How far a swept stretch lies over the field's mean height, in the field's
 /// own steps.
-const SWEPT: f32 = 4200.0;
+const SWEPT: f32 = 2700.0;
 /// The seconds after a gust reaches a place until its ripples are whole.
 pub const SETTLED_S: f32 = 56.0;
 
@@ -157,6 +157,52 @@ impl SandGust {
         force * aside * profile * (waves + (1.0 - waves) * front)
     }
 
+    /// How much of a surge passes `at`, from 0 to 1, as `strong_surge` in
+    /// `gusts.wesl`.
+    pub fn surge(&self, at: Vec2, seconds: f32) -> f32 {
+        const SURGE_S: f32 = 3.4;
+        let wave = crate::area_wind::noise;
+        let rel = at - self.centre;
+        let over = rel.dot(self.wind.perp());
+        let (n, since) = self.since(rel.dot(self.wind), seconds);
+        let since = since - 1.3 * wave(over * 0.13 + n * 5.3);
+        if n < 0.0 || since <= 0.0 {
+            return 0.0;
+        }
+        let last = (since / SURGE_S).floor();
+        [last, last - 1.0]
+            .into_iter()
+            .filter(|one| *one >= 0.0)
+            .map(|one| {
+                let own = one * 13.7 + n * 41.0;
+                let late = 0.9 * wave(over * 0.17 + own)
+                    + 0.30 * wave(over * 0.75 + own)
+                    + 0.12 * wave(over * 2.6 + own);
+                let t = since - one * SURGE_S - late;
+                let force = 0.72 + 0.28 * wave(over * 0.06 + own + 5.0);
+                force * smooth(0.0, 0.45, t) * (-(t - 0.75).max(0.0) / 0.62).exp()
+            })
+            .fold(0.0, f32::max)
+    }
+
+    /// How hard a dune's crest at `at` smokes. The far crests catch one after
+    /// the other, the farthest first, each some seconds before the next.
+    pub fn smoke(&self, at: Vec2, seconds: f32) -> f32 {
+        let along = (at - self.centre).dot(self.wind);
+        let seen = if along < -40.0 {
+            0.3 * (along + 40.0) - 40.0
+        } else {
+            along
+        };
+        let at = at + self.wind * (seen - along);
+        let blows = |ago: f32| self.strength(at, seconds - ago);
+        // It takes the wind some seconds to raise it to its full height.
+        let grown = 0.4 * blows(0.0) + 0.3 * blows(1.2) + 0.3 * blows(2.4);
+        let (_, since) = self.since(seen, seconds);
+        let ends = 1.0 - smooth(15.0, 30.0, along) * smooth(4.0, 7.0, since);
+        grown * (0.55 + 0.45 * self.surge(at, seconds)) * ends
+    }
+
     /// `strength` averaged over the time from one gust to the next.
     pub fn mean(&self) -> f32 {
         0.62 * (self.lasts_s - 3.0) / self.every_s
@@ -234,10 +280,12 @@ fn patch(p: Vec2) -> f32 {
     if edge <= 0.0 {
         return 0.0;
     }
+    // Groups of old ripples stand inside them too.
+    let stays = 0.8 * noise(p / Vec2::new(2.1, 2.4), 463) + 0.2 * noise(p / Vec2::new(0.35, 1.2), 8);
     let v = 0.58 * noise(p / Vec2::new(5.0, 4.0), 3608)
         + 0.27 * noise(p / Vec2::new(1.7, 1.9), 6)
         + 0.15 * noise(p / Vec2::new(0.30, 1.3), 5);
-    edge * smooth(0.47, 0.61, v)
+    edge * smooth(0.47, 0.61, v) * (1.0 - smooth(0.55, 0.67, stays))
 }
 
 /// How far the field is bent after `n` gusts, in metres.
@@ -273,7 +321,7 @@ fn weights(p: Vec2, part: f32, since: f32) -> [f32; 3] {
     let late = noise(p / Vec2::new(1.6, 2.2), 10);
     let risen = smooth(0.0, 13.0, since - 7.0 - 9.0 * late);
     let inside = smooth(0.0, 0.9, part);
-    let old = (1.0 - risen) * (1.0 - inside) + (1.0 - 0.80 * sunk - 0.20 * risen) * inside;
+    let old = (1.0 - risen) * (1.0 - inside) + (1.0 - 0.87 * sunk - 0.13 * risen) * inside;
     [old, risen, 0.02 * sunk * (1.0 - risen) * inside]
 }
 

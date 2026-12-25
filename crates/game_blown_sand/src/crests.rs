@@ -443,17 +443,8 @@ fn blow(
             continue;
         };
         let at = s.from.midpoint(s.to);
-        // The far crests announce the gust. Behind the open sand it ends.
-        let along = (at.truncate() - gust.centre).dot(gust.wind);
-        let smokes = if along < 20.0 { 5 } else { 0 };
         let blew: [f32; MOMENTS] = std::array::from_fn(|moment| {
-            // A crest smokes on for a while, until the next one has caught.
-            let ago = moment as f32 * MOMENT_S;
-            (0..=smokes).fold(0.0_f32, |most, n| {
-                let late = n as f32;
-                let left = 1.0 - 0.09 * late;
-                most.max(left * gust.strength(at.truncate(), seconds - ago - late))
-            })
+            gust.smoke(at.truncate(), seconds - moment as f32 * MOMENT_S)
         });
         let shows = blew.iter().any(|blew| *blew > 0.0);
         if shows && *visibility == Visibility::Hidden {

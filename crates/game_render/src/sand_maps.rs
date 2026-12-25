@@ -482,7 +482,7 @@ struct Live {
 
 /// The changing part of the field is redrawn in this many strips, one a
 /// frame.
-const STRIPS: u32 = 8;
+const STRIPS: u32 = 4;
 /// The samples kept around the changing part, which the bent field reads.
 const BESIDE: u32 = 64;
 

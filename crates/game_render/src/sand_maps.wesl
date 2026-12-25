@@ -144,7 +144,7 @@ struct Gust {
 
 const LIVE_M: f32 = 16.0;
 // How far a swept stretch lies over the mean height, in the field's own steps.
-const SWEPT: f32 = 4200.0;
+const SWEPT: f32 = 2700.0;
 
 fn gust_hash(at: vec2<i32>, salt: i32) -> f32 {
     let n = (bitcast<u32>(at.x) * 1597334677u) ^ (bitcast<u32>(at.y) * 3812015801u) ^ (bitcast<u32>(salt) * 2798796415u);
@@ -165,9 +165,10 @@ fn gust_noise(p: vec2<f32>, salt: i32) -> f32 {
 
 fn gust_patch(p: vec2<f32>) -> f32 {
     let edge = 1.0 - smoothstep(LIVE_M - 2.5, LIVE_M - 0.7, max(abs(p.x), abs(p.y)));
+    let stays = 0.8 * gust_noise(p / vec2<f32>(2.1, 2.4), 463) + 0.2 * gust_noise(p / vec2<f32>(0.35, 1.2), 8);
     let v = 0.58 * gust_noise(p / vec2<f32>(5.0, 4.0), 3608) + 0.27 * gust_noise(p / vec2<f32>(1.7, 1.9), 6)
         + 0.15 * gust_noise(p / vec2<f32>(0.30, 1.3), 5);
-    return edge * smoothstep(0.47, 0.61, v);
+    return edge * smoothstep(0.47, 0.61, v) * (1.0 - smoothstep(0.55, 0.67, stays));
 }
 
 fn gust_bend(p: vec2<f32>, part: f32, n: f32) -> vec2<f32> {
@@ -191,7 +192,7 @@ fn gust_weights(p: vec2<f32>, part: f32, since: f32) -> vec3<f32> {
     let late = gust_noise(p / vec2<f32>(1.6, 2.2), 10);
     let risen = smoothstep(0.0, 13.0, since - 7.0 - 9.0 * late);
     let inside = smoothstep(0.0, 0.9, part);
-    return vec3<f32>((1.0 - risen) * (1.0 - inside) + (1.0 - 0.80 * sunk - 0.20 * risen) * inside, risen, 0.02 * sunk * (1.0 - risen) * inside);
+    return vec3<f32>((1.0 - risen) * (1.0 - inside) + (1.0 - 0.87 * sunk - 0.13 * risen) * inside, risen, 0.02 * sunk * (1.0 - risen) * inside);
 }
 
 // The kept field between its samples, at sample `q` of the whole field.
