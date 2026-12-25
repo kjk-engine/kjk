@@ -182,6 +182,62 @@ fn print_look(look: u32, row: u32) -> vec4<f32> {
 // Each surface layer's normal X and Y (OpenGL) in RG, roughness in B and
 // occlusion in A.
 @group(constants::MATERIAL_BIND_GROUP) @binding(57) var ground_surfaces_pbr: texture_2d_array<f32>;
+// One edge of a swell that the strong gusts walk down the wind (`blown_train`).
+// `f` is the way from the swell's trough, as a share of the spacing, `edge` and
+// `foot` how far the shade's edge and its foot have moved, as such shares too.
+// With both 0 it is `sand_train`.
+fn blown_edge(f: f32, size: f32, edge: f32, foot: f32) -> vec3<f32> {
+    let shade = mix(PAINTED_SHADE.x, PAINTED_SHADE.y, size);
+    let back = clamp(1.0 - shade + edge, 0.35, 0.97);
+    if f < back {
+        let up = f / back;
+        let keep = 1.0 - size * (0.16 * (1.0 - smoothstep(0.04, 0.24, f)) + 0.06 * smoothstep(back - 0.14, back, f));
+        return vec3<f32>(size * up * up * (1.35 - 0.35 * up), keep, 0.0);
+    }
+    let long = max(shade + foot - edge, 0.08);
+    let down = max(1.0 - (f - back) / long, 0.0);
+    let fall = 1.0 - down;
+    let slip = size * smoothstep(0.0, 0.04, fall) * (1.0 - smoothstep(0.45, 0.96, fall));
+    var keep = (1.0 - size * mix(0.06, 0.16, fall)) * (1.0 - 0.45 * smoothstep(0.32, 0.80, 1.4 * size * down) * smoothstep(0.0, 0.08, fall));
+    // Past the next trough only what is left of its shade counts.
+    keep = select(keep, mix(1.0, keep, smoothstep(0.0, 0.15, down)), f >= 1.0);
+    return vec3<f32>(size * down * down * (0.70 + 0.30 * down), keep, slip);
+}
+
+// A swell whose edge the gusts have walked `walked` rounds. In one round the
+// edge goes `most` metres down the wind. On the last part of it the edge wears
+// down while a new one grows at the first place, so it goes on forever and
+// never jumps back.
+fn blown_swell(f: f32, spacing: f32, size: f32, walked: f32, most: f32) -> vec3<f32> {
+    let q = fract(walked);
+    let fresh = smoothstep(0.70, 1.0, q);
+    let bow = sin(3.14159265 * q);
+    let old = blown_edge(f, size, most * q / spacing, most * (0.6 * q - 0.45 * bow * bow) / spacing);
+    if fresh <= 0.0 {
+        return old;
+    }
+    let grown = blown_edge(f, size, 0.0, 0.0);
+    return vec3<f32>(max(old.x * (1.0 - fresh), grown.x * fresh), min(mix(old.y, 1.0, fresh), mix(1.0, grown.y, fresh)), max(old.z * (1.0 - fresh), grown.z * fresh));
+}
+
+// Which swell of a train lies at `run`, and how far from its trough.
+fn blown_cell(run: f32, spacing: f32, size: f32) -> vec2<f32> {
+    let turn = run / spacing - PAINTED_CREST + 1.0 - mix(PAINTED_SHADE.x, PAINTED_SHADE.y, size);
+    return vec2<f32>(floor(turn), fract(turn));
+}
+
+// `sand_train` as the gusts have left it. `walked` is how far this swell (x)
+// and the one up the wind (y) have walked. `SandGust::swell_keep` is the
+// game's copy of the ripples' strength.
+fn blown_train(f: f32, spacing: f32, size: f32, walked: vec2<f32>, most: f32) -> vec3<f32> {
+    let own = blown_swell(f, spacing, size, walked.x, most);
+    if f * spacing > most {
+        return own;
+    }
+    let before = blown_swell(f + 1.0, spacing, size, walked.y, most);
+    return vec3<f32>(max(own.x, before.x), min(own.y, before.y), max(own.z, before.z));
+}
+
 // A cover's tiles, each level after the other: the colour with alpha, and
 // the normal's X and Y (OpenGL) in RG, the height in B and each piece's
 // rank, the order it fell in, in A.
@@ -205,6 +261,10 @@ fn print_look(look: u32, row: u32) -> vec4<f32> {
 // `sand_hash` in y, for the cells from -512 to 511. Farther out they repeat.
 @group(constants::MATERIAL_BIND_GROUP) @binding(83) var sand_cells: texture_2d<f32>;
 const SAND_CELLS: f32 = 1024.0;
+// The swells' height as the light has it, over the same field as `sand_forms`.
+// A strong gust moves it (`sand_maps.wesl`), while `sand_forms.x` stays as the
+// rays meet it.
+@group(constants::MATERIAL_BIND_GROUP) @binding(85) var sand_painted: texture_2d<f32>;
 // The cover's piece at a pixel: its colour, its data (alpha 0 when there
 // is none) and how much of the cover lies around it.
 struct CoverPiece {
@@ -892,7 +952,7 @@ fn sand_drifted(p: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>) -> vec3<f32> {
 fn sand_swells(at: vec2<f32>) -> vec3<f32> {
     let uv = at * ground.sand_layer.z + 0.5;
     if STORED_SLOPES && ground.sand_layer.z > 0.0 && all(abs(uv - 0.5) < vec2<f32>(0.499)) {
-        return textureSampleLevel(sand_forms, ground_surface_sampler, uv, 0.0).xyz;
+        return vec3<f32>(textureSampleLevel(sand_painted, ground_surface_sampler, uv, 0.0).x, textureSampleLevel(sand_forms, ground_surface_sampler, uv, 0.0).yz);
     }
     return sand_form(at);
 }

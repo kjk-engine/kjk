@@ -137,6 +137,7 @@ fn the_panels_take_their_colors_from_the_theme() {
         "assets.rs",
         "conversations.rs",
         "ja_rooms.rs",
+        "lanes.rs",
         "lighting.rs",
         "links.rs",
         "markers.rs",

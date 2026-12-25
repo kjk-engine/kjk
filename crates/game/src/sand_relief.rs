@@ -39,6 +39,8 @@ pub const SAND_RISES: Handle<Image> = uuid_handle!("0b6a5a1e-52c4-4a0f-9a57-3f0f
 /// The random values of the sand's noises, a square of `CELLS_SIDE` cells.
 pub const SAND_CELLS: Handle<Image> = uuid_handle!("0b6a5a1e-52c4-4a0f-9a57-3f0f7a9f6d07");
 pub const CELLS_SIDE: u32 = 1024;
+/// The swells' height as the light has it, which the strong gusts move.
+pub const SAND_PAINTED: Handle<Image> = uuid_handle!("0b6a5a1e-52c4-4a0f-9a57-3f0f7a9f6d08");
 
 /// How many texels a map of the sand has along a side.
 #[derive(Clone, Copy, Debug)]
@@ -59,7 +61,7 @@ impl MapSide {
 }
 
 /// Each map with its format, its side, and whether it has smaller copies.
-pub const SAND_MAPS: [(Handle<Image>, TextureFormat, MapSide, bool); 6] = [
+pub const SAND_MAPS: [(Handle<Image>, TextureFormat, MapSide, bool); 7] = [
     (
         SAND_TOPS,
         TextureFormat::R16Float,
@@ -96,12 +98,18 @@ pub const SAND_MAPS: [(Handle<Image>, TextureFormat, MapSide, bool); 6] = [
         MapSide::Fixed(CELLS_SIDE),
         false,
     ),
+    (
+        SAND_PAINTED,
+        TextureFormat::R16Float,
+        MapSide::PerSamples(4),
+        false,
+    ),
 ];
 
 /// The sand's maps for a field of `side` samples, empty until they are drawn.
 /// Without a sand each is one texel. The suns' map stays one texel here, as
 /// only a low sun needs it (`Ground::sand_low_sun_deg`).
-pub fn maps(side: Option<u32>) -> [(Handle<Image>, Image); 6] {
+pub fn maps(side: Option<u32>) -> [(Handle<Image>, Image); 7] {
     SAND_MAPS.map(|(handle, ..)| {
         let side = side.filter(|_| handle != SAND_SUNS);
         let image = map(&handle, side);
@@ -600,7 +608,7 @@ pub(crate) const SWELL_SPACING_M: [f32; 2] = [9.4, 6.3];
 /// all as shares of the way from trough to trough, as in
 /// `ground_compose.wesl`.
 pub(crate) const PAINTED_CREST: f32 = 0.76;
-const PAINTED_SHADE: [f32; 2] = [0.24, 0.38];
+pub(crate) const PAINTED_SHADE: [f32; 2] = [0.24, 0.38];
 
 /// How deep a boot sinks into dry sand, as `PIT_M` in `sand_relief.wesl`.
 const PIT_M: f32 = 0.054;
@@ -732,7 +740,11 @@ impl SandFloor<'_> {
             * (phase - 0.26 * phase.cos()).sin()
             * (0.78 + 0.22 * (17.0 * p.x + 8.0 * p.y).sin());
         if s.swell_m > 0.0 {
-            height = 0.0099 * k + (height - 0.0099 * k) * Self::form(p).1;
+            let keep = gust.map_or_else(
+                || Self::form(p).1,
+                |(gust, seconds)| gust.swell_keep(p, seconds, Self::form(p).1),
+            );
+            height = 0.0099 * k + (height - 0.0099 * k) * keep;
         }
         height * self.kept(game)
     }

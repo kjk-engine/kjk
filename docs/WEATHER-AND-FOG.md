@@ -307,6 +307,31 @@ A place blows when one of the wind's gusts crosses it, and only when it is its t
 
 `KJK_BLOWN_SAND=on` lets every place blow all the time, and `KJK_BLOWN_SAND=off` hides them all.
 
+In an area with strong gusts, which the next section describes, the places do not take turns. They blow with the strong gust and are still between two gusts.
+
+## Strong gusts over sand
+
+The `[sand_gust]` table of an area's ground file lets a strong gust cross the area's sand now and then. It drives sand over the ground, makes the crests of the dunes smoke, fills the prints of boots, and sweeps stretches of the ripples smooth, which form again after it. The area needs the `[sand]` and `[sand_rise]` tables and a `sand_wind`.
+
+The centre is the middle of the ripples' field, `centre` in `[sand]`. Distances count from there.
+
+| Key | Default | What it sets |
+|---|---|---|
+| `first_s` | none, needed | The seconds from the start of the area until the first gust. |
+| `every_s` | none, needed | The seconds from one gust to the next, at least 76. |
+| `lasts_s` | 9 | How long a gust blows at one place, in seconds. |
+| `veil` | 1 | How dense the flying sand is, from 0 to 4. |
+| `ripples` | 1 | How much of the ripples' change shows, from 0 to 1. |
+| `swell_shade_m` | 0 | How far a gust can walk the edge between the bright and the dark side of a low swell, in metres. 0 leaves the swells as they are. Around 1.3 the edge still lies on the crest of a swell of 0.45 m. The edge goes on for about ten gusts, wears down, and a new one grows at the first place. Only the shade moves. The ground, its collision and the raised mesh stay. |
+| `gusts_before` | 0 | How many gusts have walked the swells before the area starts, up to 1000. |
+| `calm_places` | true | Whether there are places that the flying sand and the smoking crests stay away from. With `false` the gust blows everywhere, and the next three keys count for nothing. |
+| `sand_ends_m` | 42, 58 | Beside the centre and down the wind from it, the sand that flies over the ground gets thinner from the first distance on and is gone at the second. |
+| `crests_end_m` | 24, 38 | The same for the smoke off the crests of the dunes. |
+| `calm_side_m` | 11, 20 | To the right of the wind, down the wind from the centre, a strip is calm. It starts this far to the side and is fully calm at the second distance. |
+| `swept_at` | 2.65, -2.85 | The middle of a wide stretch of ripples that every gust sweeps, in metres down the wind and to the left of it. |
+
+The defaults fit the Dune Sea, where the sandcrawler stands down the wind. Another area most likely wants `calm_places = false`, or distances of its own.
+
 ## Heat
 
 The `[heat]` table makes the air waver over sunlit ground. Where the view passes low over hot ground, the picture behind it bends a little, and far away the ground mirrors what stands behind it. The effect grows with the distance, so nothing near the camera ever bends. The hot air is drawn under Enhanced lighting, with anti-aliasing set to Off, TAA, FSR, DLAA or DLSS. It is drawn over the finished picture, before the interface. Without the table nothing is worked out or drawn.

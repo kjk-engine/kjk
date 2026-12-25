@@ -425,7 +425,7 @@ pub(crate) fn window(ctx: &egui::Context, state: &mut EditorState) {
             let (sky, source, unsaved, has_soft_light) = match &opened {
                 Ok(opened) => opened,
                 Err(why) => {
-                    ui.colored_label(egui::Color32::from_rgb(255, 110, 110), why);
+                    ui.colored_label(crate::theme::ERROR, why);
                     return;
                 }
             };
@@ -454,7 +454,7 @@ pub(crate) fn window(ctx: &egui::Context, state: &mut EditorState) {
             // up during a drag does not move the slider from the pointer.
             egui::Panel::bottom("sky problems").show(ui, |ui| {
                 for problem in &problems {
-                    ui.colored_label(egui::Color32::from_rgb(255, 110, 110), problem);
+                    ui.colored_label(crate::theme::ERROR, problem);
                 }
             });
             ui.horizontal(|ui| {

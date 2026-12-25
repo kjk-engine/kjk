@@ -16,7 +16,7 @@ use bevy::render::render_resource::{
     BindGroup, BindGroupEntries, BindGroupEntry, BindGroupLayoutDescriptor, BindGroupLayoutEntries,
     BindingResource, Buffer, BufferDescriptor, BufferUsages, CachedRenderPipelineId,
     ColorTargetState, ColorWrites, CommandEncoder, Extent3d, FilterMode, FragmentState, LoadOp,
-    Operations, Origin3d, TexelCopyTextureInfo, Texture, TextureAspect, TextureDescriptor,
+    Operations, Origin3d, TexelCopyBufferLayout, TexelCopyTextureInfo, Texture, TextureAspect, TextureDescriptor,
     TextureDimension, TextureFormat, TextureUsages,
     PipelineCache, RenderPassColorAttachment, RenderPassDescriptor, RenderPipeline,
     RenderPipelineDescriptor, Sampler, SamplerBindingType, SamplerDescriptor, ShaderStages,
@@ -32,7 +32,7 @@ use bevy::shader::ShaderDefVal;
 use kjk_game::ground::{GROUND_PARAMS, GroundCanvasFrame};
 use kjk_game::prepasses::{DeclarePrepassNeeds, DepthCoverage, Need, PrepassNeeds};
 use kjk_game::rolloff::LightingMode;
-use kjk_game::sand_gust::{LIVE_M, SandGustNow};
+use kjk_game::sand_gust::{LIVE_M, SandGustNow, Walk};
 use kjk_game::sand_relief::{SAND_MAPS, SAND_RIPPLES, SAND_SUNS};
 use kjk_game::scene::{PrimaryScene, SceneLights, has_primary_scene};
 use kjk_game::sky_now::{Reader, SkyNow};
@@ -48,6 +48,7 @@ const SLOPES: usize = 2;
 const SUNS: usize = 3;
 const RISES: usize = 4;
 const CELLS: usize = 5;
+const PAINTED: usize = 6;
 
 /// The two suns' ways in world space, w 1 where there is one.
 #[derive(Resource, ExtractResource, Clone, Default, PartialEq)]
@@ -148,12 +149,14 @@ struct Pipelines {
     larger: BindGroupLayoutDescriptor,
     /// The maps' pipelines and the one that halves a map, asked for once an
     /// area has traced sand.
-    draw: Option<([CachedRenderPipelineId; 6], CachedRenderPipelineId)>,
-    /// The strong gust's: what it reads, the pipeline that redraws the field,
-    /// asked for once an area has such gusts, and its numbers.
+    draw: Option<([CachedRenderPipelineId; 7], CachedRenderPipelineId)>,
+    /// The strong gust's: what it reads, the pipelines that redraw the
+    /// field and the swells' two maps, asked for once an area has such gusts, and its numbers.
     kept: BindGroupLayoutDescriptor,
-    field: Option<CachedRenderPipelineId>,
+    field: Option<[CachedRenderPipelineId; 3]>,
     gust: Buffer,
+    /// How far the swells have walked (`Walk`).
+    walks: Texture,
     fullscreen: FullscreenShader,
     smooth: Sampler,
     suns: Buffer,
@@ -189,7 +192,8 @@ fn init(mut commands: Commands, device: Res<RenderDevice>, fullscreen: Res<Fulls
             ShaderStages::FRAGMENT,
             (
                 texture_2d(TextureSampleType::Uint),
-                uniform_buffer::<[Vec4; 4]>(false),
+                uniform_buffer::<[Vec4; 5]>(false),
+                texture_2d(TextureSampleType::Float { filterable: false }),
             ),
         ),
     );
@@ -198,9 +202,19 @@ fn init(mut commands: Commands, device: Res<RenderDevice>, fullscreen: Res<Fulls
         field: None,
         gust: device.create_buffer(&BufferDescriptor {
             label: Some("sand_maps_gust"),
-            size: 64,
+            size: 80,
             usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
             mapped_at_creation: false,
+        }),
+        walks: device.create_texture(&TextureDescriptor {
+            label: Some("sand_maps_walks"),
+            size: WALKS,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format: TextureFormat::Rg32Float,
+            usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+            view_formats: &[],
         }),
         ground,
         empty,
@@ -223,11 +237,17 @@ fn init(mut commands: Commands, device: Res<RenderDevice>, fullscreen: Res<Fulls
     });
 }
 
+const WALKS: Extent3d = Extent3d {
+    width: Walk::ROWS as u32,
+    height: 2 * Walk::CELLS as u32,
+    depth_or_array_layers: 1,
+};
+
 impl Pipelines {
     fn queue(
         &self,
         cache: &PipelineCache,
-    ) -> ([CachedRenderPipelineId; 6], CachedRenderPipelineId) {
+    ) -> ([CachedRenderPipelineId; 7], CachedRenderPipelineId) {
         let pipeline = |entry: &'static str, map: usize, layout: Vec<BindGroupLayoutDescriptor>| {
             cache.queue_render_pipeline(RenderPipelineDescriptor {
                 label: Some(format!("sand_maps_{entry}").into()),
@@ -274,6 +294,7 @@ impl Pipelines {
             pipeline("draw_suns", SUNS, from_heights()),
             pipeline("draw_rises", RISES, from_field()),
             pipeline("draw_cells", CELLS, from_field()),
+            pipeline("draw_painted", PAINTED, from_field()),
         ];
         let smaller = pipeline("smaller", SLOPES, vec![self.larger.clone()]);
         (draw, smaller)
@@ -392,7 +413,7 @@ fn draw(
     let encoder = ctx.command_encoder();
     // The suns' map is one texel while no sun is low.
     let low = maps[SUNS].texture.width() > 1;
-    let shapes = [TOPS, FORMS, SLOPES, RISES, CELLS]
+    let shapes = [TOPS, FORMS, SLOPES, RISES, CELLS, PAINTED]
         .into_iter()
         .filter(|_| again);
     for map in shapes.chain([SUNS].into_iter().filter(|_| low)) {
@@ -479,6 +500,11 @@ struct Live {
     /// changes any more.
     strip: u32,
     left: u32,
+    /// The same for the swells' maps.
+    shade_strip: u32,
+    shade_left: u32,
+    /// The gust that the table of the swells' way is for.
+    walked: Option<i32>,
 }
 
 /// The changing part of the field is redrawn in this many strips, one a
@@ -507,11 +533,13 @@ fn blow(
         *live = Live::default();
         return;
     };
-    let (Some(field), Some(params), Some(tops), Some(slopes)) = (
+    let (Some(field), Some(params), Some(tops), Some(slopes), Some(forms), Some(painted)) = (
         images.get(&SAND_RIPPLES),
         buffers.get(&GROUND_PARAMS),
         images.get(&SAND_MAPS[TOPS].0),
         images.get(&SAND_MAPS[SLOPES].0),
+        images.get(&SAND_MAPS[FORMS].0),
+        images.get(&SAND_MAPS[PAINTED].0),
     ) else {
         return;
     };
@@ -522,46 +550,62 @@ fn blow(
     let Some((draw, smaller)) = pipelines.draw else {
         return;
     };
-    let id = match pipelines.field {
-        Some(id) => id,
+    let ids = match pipelines.field {
+        Some(ids) => ids,
         None => {
-            let id = cache.queue_render_pipeline(RenderPipelineDescriptor {
-                label: Some("sand_maps_draw_field".into()),
-                layout: vec![
-                    pipelines.kept.clone(),
-                    pipelines.empty.clone(),
-                    pipelines.empty.clone(),
-                    pipelines.ground.clone(),
-                ],
-                vertex: pipelines.fullscreen.to_vertex_state(),
-                fragment: Some(FragmentState {
-                    shader: crate::shaders::SAND_MAPS.handle(),
-                    shader_defs: vec![
-                        ShaderDefVal::from("GROUND_LAYERS"),
-                        ShaderDefVal::from("SAND_RELIEF"),
-                        ShaderDefVal::UInt("MATERIAL_BIND_GROUP".into(), GROUND_GROUP),
+            let pipeline = |entry: &'static str, format| {
+                cache.queue_render_pipeline(RenderPipelineDescriptor {
+                    label: Some(format!("sand_maps_{entry}").into()),
+                    layout: vec![
+                        pipelines.kept.clone(),
+                        pipelines.empty.clone(),
+                        pipelines.empty.clone(),
+                        pipelines.ground.clone(),
                     ],
-                    entry_point: Some("draw_field".into()),
-                    targets: vec![Some(ColorTargetState {
-                        format: TextureFormat::R16Uint,
-                        blend: None,
-                        write_mask: ColorWrites::ALL,
-                    })],
+                    vertex: pipelines.fullscreen.to_vertex_state(),
+                    fragment: Some(FragmentState {
+                        shader: crate::shaders::SAND_MAPS.handle(),
+                        shader_defs: vec![
+                            ShaderDefVal::from("GROUND_LAYERS"),
+                            ShaderDefVal::from("SAND_RELIEF"),
+                            ShaderDefVal::UInt("MATERIAL_BIND_GROUP".into(), GROUND_GROUP),
+                        ],
+                        entry_point: Some(entry.into()),
+                        targets: vec![Some(ColorTargetState {
+                            format,
+                            blend: None,
+                            write_mask: ColorWrites::ALL,
+                        })],
+                        ..default()
+                    }),
                     ..default()
-                }),
-                ..default()
-            });
-            pipelines.field = Some(id);
-            id
+                })
+            };
+            let ids = [
+                pipeline("draw_field", TextureFormat::R16Uint),
+                pipeline("draw_forms_blown", SAND_MAPS[FORMS].1),
+                pipeline("draw_painted_blown", SAND_MAPS[PAINTED].1),
+            ];
+            *pipelines.field.insert(ids)
         }
     };
     let ready = |id| cache.get_render_pipeline(id);
-    let (Some(draw_field), Some(draw_tops), Some(draw_slopes), Some(smaller)) = (
-        ready(id),
+    let (
+        Some(draw_field),
+        Some(draw_forms),
+        Some(draw_painted),
+        Some(draw_tops),
+        Some(draw_slopes),
+        Some(smaller),
+    ) = (
+        ready(ids[0]),
+        ready(ids[1]),
+        ready(ids[2]),
         ready(draw[TOPS]),
         ready(draw[SLOPES]),
         ready(smaller),
-    ) else {
+    )
+    else {
         return;
     };
     let side = field.texture.width();
@@ -602,15 +646,46 @@ fn blow(
         );
         *live = Live {
             kept: Some((field.texture.id(), kept)),
+            shade_left: if gust.swell_shade_m > 0.0 { STRIPS } else { 0 },
             ..default()
         };
     }
-    if gust.changes(seconds) {
+    let ripples = if gust.changes(seconds) {
         live.left = STRIPS;
-    } else if live.left == 0 {
-        return;
+        true
     } else {
-        live.left -= 1;
+        let more = live.left > 0;
+        live.left = live.left.saturating_sub(1);
+        more
+    };
+    let shade = if gust.moves_shade(seconds) {
+        live.shade_left = STRIPS;
+        true
+    } else {
+        let more = live.shade_left > 0;
+        live.shade_left = live.shade_left.saturating_sub(1);
+        more
+    };
+    if !ripples && !shade {
+        return;
+    }
+    let newest = gust.newest(seconds);
+    if shade && live.walked != Some(newest) {
+        let walk = Walk::now(&gust, newest);
+        let texels: Vec<u8> = (walk.table.iter().flatten())
+            .flat_map(|v| v.to_le_bytes())
+            .collect();
+        queue.write_texture(
+            pipelines.walks.as_image_copy(),
+            &texels,
+            TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(8 * WALKS.width),
+                rows_per_image: None,
+            },
+            WALKS,
+        );
+        live.walked = Some(newest);
     }
     let Some((_, kept)) = &live.kept else { return };
     let corner = (first - BESIDE) as f32;
@@ -618,7 +693,13 @@ fn blow(
         gust.rows(seconds)[0],
         gust.rows(seconds)[1],
         Vec4::new(corner, corner, gust.mean_height, side as f32),
-        Vec4::new(gust.ripples, 0.0, 0.0, 0.0),
+        Vec4::new(
+            gust.ripples,
+            gust.swell_shade_m,
+            gust.swept_at.x,
+            gust.swept_at.y,
+        ),
+        Vec4::new(newest as f32, 0.0, 0.0, 0.0),
     ]
     .iter()
     .flat_map(|row| row.to_array())
@@ -654,8 +735,24 @@ fn blow(
     let reads = device.create_bind_group(
         "sand_maps_kept",
         &cache.get_bind_group_layout(&pipelines.kept),
-        &BindGroupEntries::sequential((&kept_view, pipelines.gust.as_entire_binding())),
+        &BindGroupEntries::sequential((
+            &kept_view,
+            pipelines.gust.as_entire_binding(),
+            &pipelines.walks.create_view(&TextureViewDescriptor::default()),
+        )),
     );
+    if shade {
+        let side = forms.texture.width();
+        let rows = side / STRIPS;
+        let strip = Some([0, live.shade_strip * rows, side, rows]);
+        let groups = [&reads, &empty, &empty, &of_kept];
+        fill_part(encoder, &level(forms, 0), draw_forms, &groups, strip);
+        fill_part(encoder, &level(painted, 0), draw_painted, &groups, strip);
+        live.shade_strip = (live.shade_strip + 1) % STRIPS;
+    }
+    if !ripples {
+        return;
+    }
     let rows = tile / STRIPS;
     let row = first + live.strip * rows;
     let strip = [first, row, tile, rows];

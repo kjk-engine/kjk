@@ -26,9 +26,8 @@ pub const LIVE_M: f32 = 16.0;
 /// How far a swept stretch lies over the field's mean height, in the field's
 /// own steps.
 const SWEPT: f32 = 1700.0;
-/// The middle of the widest stretch that a gust sweeps, in metres along and
-/// across the wind from the field's centre.
-const WIDE_AT: Vec2 = Vec2::new(2.65, -2.85);
+/// Two distances that no place of an area reaches.
+const NEVER_M: Vec2 = Vec2::new(1.0e6, 2.0e6);
 /// The seconds after a gust reaches a place until its ripples are whole.
 pub const SETTLED_S: f32 = 56.0;
 
@@ -44,6 +43,20 @@ pub(crate) struct SandGustToml {
     veil: f32,
     #[serde(default = "one")]
     ripples: f32,
+    #[serde(default)]
+    swell_shade_m: f32,
+    #[serde(default)]
+    gusts_before: u32,
+    #[serde(default = "yes")]
+    calm_places: bool,
+    #[serde(default = "sand_ends_m")]
+    sand_ends_m: [f32; 2],
+    #[serde(default = "crests_end_m")]
+    crests_end_m: [f32; 2],
+    #[serde(default = "calm_side_m")]
+    calm_side_m: [f32; 2],
+    #[serde(default = "swept_at")]
+    swept_at: [f32; 2],
 }
 
 fn lasts_s() -> f32 {
@@ -52,6 +65,28 @@ fn lasts_s() -> f32 {
 
 fn one() -> f32 {
     1.0
+}
+
+fn yes() -> bool {
+    true
+}
+
+// The Dune Sea's own numbers, which follow the place of the sandcrawler and of
+// the first view.
+fn sand_ends_m() -> [f32; 2] {
+    [42.0, 58.0]
+}
+
+fn crests_end_m() -> [f32; 2] {
+    [24.0, 38.0]
+}
+
+fn calm_side_m() -> [f32; 2] {
+    [11.0, 20.0]
+}
+
+fn swept_at() -> [f32; 2] {
+    [2.65, -2.85]
 }
 
 /// An area's strong gusts.
@@ -67,6 +102,21 @@ pub struct SandGust {
     pub veil: f32,
     /// The share of the ripples' change, from 0 (none) to 1.
     pub ripples: f32,
+    /// The most that the gusts move the edge of a swell's painted shade, in
+    /// metres.
+    pub swell_shade_m: f32,
+    /// How many gusts have walked the swells before the area starts.
+    pub gusts_before: u32,
+    /// How far from the ripples' centre, beside it and down the wind, the
+    /// flying sand and the smoke of the crests start to end and are gone.
+    pub sand_ends_m: Vec2,
+    pub crests_end_m: Vec2,
+    /// How far to the right of the wind a calm strip starts down the wind from
+    /// the centre, and where it is fully calm.
+    pub calm_side_m: Vec2,
+    /// The middle of the wide stretch of ripples that every gust sweeps, in
+    /// metres along and across the wind from the centre.
+    pub swept_at: Vec2,
     /// The field's samples a metre and its mean height in its own steps.
     pub per_m: f32,
     pub mean_height: f32,
@@ -91,12 +141,36 @@ impl SandGust {
                 SETTLED_S + 20.0
             ));
         }
+        for (key, [from, to]) in [
+            ("sand_ends_m", table.sand_ends_m),
+            ("crests_end_m", table.crests_end_m),
+            ("calm_side_m", table.calm_side_m),
+        ] {
+            if from >= to {
+                return Err(format!(
+                    "`[sand_gust]`: `{key}` is two distances, the second past the first"
+                ));
+            }
+        }
+        let calm = |[from, to]: [f32; 2]| {
+            if table.calm_places {
+                Vec2::new(from, to)
+            } else {
+                NEVER_M
+            }
+        };
         Ok(SandGust {
             first_s: table.first_s,
             every_s: table.every_s,
             lasts_s: table.lasts_s,
             veil: table.veil.clamp(0.0, 4.0),
             ripples: table.ripples.clamp(0.0, 1.0),
+            swell_shade_m: table.swell_shade_m.clamp(0.0, 2.5),
+            gusts_before: table.gusts_before.min(1000),
+            sand_ends_m: calm(table.sand_ends_m),
+            crests_end_m: calm(table.crests_end_m),
+            calm_side_m: calm(table.calm_side_m),
+            swept_at: Vec2::from_array(table.swept_at),
             per_m: sand.per_m,
             mean_height: sand.field.mean(),
             centre: sand.centre,
@@ -209,15 +283,17 @@ impl SandGust {
         let at = self.seen_from(at);
         let grown = self.grown(at, seconds, false);
         let across = rel.dot(self.wind.perp());
-        // The crest beside the crawler would lay a strip of dust along its foot.
-        let far = smooth(24.0, 38.0, rel.length()) * smooth(-35.0, -12.0, along);
-        let rise = smooth(11.0, 20.0, -across) * smooth(-6.0, 5.0, along);
+        // Before something large, such as the crawler, a crest would lay a strip
+        // of dust along its foot.
+        let past = |ends: Vec2, far: f32| smooth(ends.x, ends.y, far);
+        let far = past(self.crests_end_m, rel.length()) * smooth(-35.0, -12.0, along);
+        let rise = past(self.calm_side_m, -across) * smooth(-6.0, 5.0, along);
         // The high crests far off to the side stand clear of it.
         let clear = smooth(45.0, 60.0, across);
-        let ends = (1.0 - far * (1.0 - clear)) * (1.0 - rise);
+        let open = (1.0 - far * (1.0 - clear)) * (1.0 - rise);
         // Their plume stays low, where it is thick and golden. Thin sand before
         // the sky looks white.
-        grown * (0.55 + 0.45 * self.surge(at, seconds)) * ends * (1.0 - 0.42 * clear * far)
+        grown * (0.55 + 0.45 * self.surge(at, seconds)) * open * (1.0 - 0.42 * clear * far)
     }
 
     /// Where the gust's front is when it takes the sand up at `at`. Far up the
@@ -246,6 +322,19 @@ impl SandGust {
         self.grown(at, seconds, true) * (0.55 + 0.45 * self.surge(at, seconds))
     }
 
+    /// How much of gust `n` reaches the ground `over` metres to the side of
+    /// the centre, as `strength` has it.
+    fn reach(&self, n: f32, over: f32) -> f32 {
+        let k = n as i32 * 7;
+        let (middle, half) = if n < 0.5 {
+            (0.0, 125.0)
+        } else {
+            ((random(k + 5) - 0.5) * 110.0, 60.0 + 70.0 * random(k + 6))
+        };
+        let aside = (over - middle).abs() + 9.0 * crate::area_wind::noise(over * 0.21 + n * 3.1);
+        1.0 - smooth(0.7 * half, half, aside)
+    }
+
     /// `strength` averaged over the time from one gust to the next.
     pub fn mean(&self) -> f32 {
         0.62 * (self.lasts_s - 3.0) / self.every_s
@@ -256,6 +345,14 @@ impl SandGust {
         let cross = 1.5 * LIVE_M / GUST_SPEED;
         let (n, since) = self.since(0.0, seconds + cross);
         self.ripples > 0.0 && n >= 0.0 && since < SETTLED_S + 2.0 * cross
+    }
+
+    /// Whether the shade of some swell on the ripples' field changes at
+    /// `seconds`.
+    pub fn moves_shade(&self, seconds: f32) -> bool {
+        let cross = 1.5 * 32.0 / GUST_SPEED;
+        let (n, since) = self.since(0.0, seconds + cross);
+        self.swell_shade_m > 0.0 && n >= 0.0 && since < self.lasts_s + 1.3 + 2.0 * cross
     }
 
     /// `StrongGust` in `gusts.wesl`.
@@ -285,6 +382,99 @@ impl SandGust {
         ]
     }
 
+    /// How far the last gust has done its work, as `strong_worked` in
+    /// `gusts.wesl`.
+    pub fn worked(&self, along: f32, over: f32, seconds: f32) -> f32 {
+        const SURGE_S: f32 = 3.4;
+        let wave = crate::area_wind::noise;
+        let (n, since) = self.since(along, seconds);
+        if n < 0.0 {
+            return 1.0;
+        }
+        let since = since - 1.3 * wave(over * 0.13 + n * 5.3);
+        let surges = ((self.lasts_s - 1.0) / SURGE_S).floor().max(1.0) as i32;
+        let worked: f32 = (0..surges)
+            .map(|one| {
+                let own = one as f32 * 13.7 + n * 41.0;
+                let late = 0.9 * wave(over * 0.17 + own)
+                    + 0.30 * wave(over * 0.75 + own)
+                    + 0.12 * wave(over * 2.6 + own);
+                smooth(0.15, 1.35, since - one as f32 * SURGE_S - late)
+            })
+            .sum();
+        worked / surges as f32
+    }
+
+    /// The number of the last gust that has reached any part of the ripples'
+    /// field.
+    pub fn newest(&self, seconds: f32) -> i32 {
+        self.since(-1.5 * 32.0, seconds).0 as i32
+    }
+
+    /// How far the swells have walked at `y` metres across the wind for a place
+    /// `along` metres down it.
+    fn done(&self, along: f32, over: f32, seconds: f32, newest: i32) -> f32 {
+        let n = self.since(along, seconds).0 as i32;
+        match n.cmp(&newest) {
+            std::cmp::Ordering::Less => 0.0,
+            std::cmp::Ordering::Equal => self.worked(along, over, seconds),
+            std::cmp::Ordering::Greater => 1.0,
+        }
+    }
+
+    /// For each train of swells at `p` (metres along and across the wind): the
+    /// way from the trough, the spacing, the size, and how far the swell and
+    /// the one up the wind have walked.
+    pub fn swells(&self, p: Vec2, seconds: f32) -> [(f32, f32, f32, [f32; 2]); 2] {
+        use crate::sand_relief::{PAINTED_CREST, PAINTED_SHADE, SWELL_SPACING_M, SandFloor};
+        let newest = self.newest(seconds);
+        let walk = Walk::now(self, newest);
+        let done = self.done(p.x, p.y, seconds, newest);
+        let lines = SandFloor::lines(p);
+        std::array::from_fn(|train| {
+            let (run, size) = lines[train];
+            let spacing = SWELL_SPACING_M[train];
+            let shade = PAINTED_SHADE[0] + (PAINTED_SHADE[1] - PAINTED_SHADE[0]) * size;
+            let turn = run / spacing - PAINTED_CREST + 1.0 - shade;
+            let cell = turn.floor();
+            let walked = [cell, cell - 1.0].map(|cell| walk.at(p.y, cell as i32, train, done));
+            (turn - cell, spacing, size, walked)
+        })
+    }
+
+    /// How strong the ripples stand at `p` on the swells that the gusts have
+    /// walked, as `blown_form` in `sand_maps.wesl`. `still` is their strength
+    /// before any gust.
+    pub fn swell_keep(&self, p: Vec2, seconds: f32, still: f32) -> f32 {
+        let inside = 1.0 - smooth(26.0, 31.0, p.abs().max_element());
+        if self.swell_shade_m <= 0.0 || inside <= 0.0 {
+            return still;
+        }
+        let most = self.swell_shade_m;
+        let [large, small] = self.swells(p, seconds).map(|(f, spacing, size, walked)| {
+            let own = swell_keep(f, spacing, size, walked[0], most);
+            if f * spacing > most {
+                own
+            } else {
+                own.min(swell_keep(f + 1.0, spacing, size, walked[1], most))
+            }
+        });
+        still + (large * small - still) * inside
+    }
+
+    /// How far down the wind the edge of the swell at `p` has moved, in metres.
+    pub fn edge_moved(&self, p: Vec2, seconds: f32) -> f32 {
+        let inside = 1.0 - smooth(26.0, 31.0, p.abs().max_element());
+        if self.swell_shade_m <= 0.0 || inside <= 0.0 {
+            return 0.0;
+        }
+        let swells = self.swells(p, seconds);
+        let (f, _, _, walked) = swells[usize::from(swells[1].2 > swells[0].2)];
+        // Just behind a trough the nearest edge is the one up the wind.
+        let q = walked[usize::from(f < 0.3)].rem_euclid(1.0);
+        inside * self.swell_shade_m * q * (1.0 - smooth(0.70, 1.0, q))
+    }
+
     /// The field's height at sample `at` in its own steps, as `gust_field`
     /// in `sand_maps.wesl`.
     pub(crate) fn field(&self, field: &RippleField, at: IVec2, seconds: f32) -> f32 {
@@ -293,7 +483,7 @@ impl SandGust {
         let half = Vec2::new(field.width as f32, field.height as f32) * 0.5;
         let p = (at.as_vec2() - half) / per_m;
         let (n, since) = self.since(p.x, seconds);
-        let part = patch(p) * self.ripples;
+        let part = patch(p, self.swept_at) * self.ripples;
         if n < 0.0 || part <= 0.0 {
             return still;
         }
@@ -316,9 +506,149 @@ impl SandGust {
     }
 }
 
+/// `blown_edge` in `ground_compose.wesl`: the ripples' strength.
+fn edge_keep(f: f32, size: f32, edge: f32, foot: f32) -> f32 {
+    use crate::sand_relief::PAINTED_SHADE;
+    let shade = PAINTED_SHADE[0] + (PAINTED_SHADE[1] - PAINTED_SHADE[0]) * size;
+    let back = (1.0 - shade + edge).clamp(0.35, 0.97);
+    if f < back {
+        return 1.0
+            - size * (0.16 * (1.0 - smooth(0.04, 0.24, f)) + 0.06 * smooth(back - 0.14, back, f));
+    }
+    let long = (shade + foot - edge).max(0.08);
+    let down = (1.0 - (f - back) / long).max(0.0);
+    let fall = 1.0 - down;
+    let bare = smooth(0.32, 0.80, 1.4 * size * down) * smooth(0.0, 0.08, fall);
+    let keep = (1.0 - size * (0.06 + 0.10 * fall)) * (1.0 - 0.45 * bare);
+    if f >= 1.0 {
+        1.0 + (keep - 1.0) * smooth(0.0, 0.15, down)
+    } else {
+        keep
+    }
+}
+
+/// `blown_swell` in `ground_compose.wesl`: the ripples' strength.
+fn swell_keep(f: f32, spacing: f32, size: f32, walked: f32, most: f32) -> f32 {
+    let q = walked - walked.floor();
+    let fresh = smooth(0.70, 1.0, q);
+    let bow = (std::f32::consts::PI * q).sin();
+    let foot = most * (0.6 * q - 0.45 * bow * bow) / spacing;
+    let old = edge_keep(f, size, most * q / spacing, foot);
+    if fresh <= 0.0 {
+        return old;
+    }
+    let grown = edge_keep(f, size, 0.0, 0.0);
+    (old + (1.0 - old) * fresh).min(1.0 + (grown - 1.0) * fresh)
+}
+
+/// How far the gusts have walked each swell, in rounds (`blown_swell` in
+/// `ground_compose.wesl`), before the gust `newest` and after it. It is worked
+/// out once a gust.
+#[derive(Clone, Debug)]
+pub struct Walk {
+    of: SandGust,
+    pub newest: i32,
+    /// How many gusts are in `sums`.
+    count: i32,
+    /// The rounds that each swell of each train has walked as a whole.
+    sums: Vec<f32>,
+    /// The table for the shader: a row for each swell, the large train first.
+    pub table: Vec<[f32; 2]>,
+}
+
+impl Walk {
+    pub const ROWS: usize = 134;
+    pub const CELLS: usize = 16;
+    const STEP_M: f32 = 0.5;
+    const FROM_M: f32 = -33.0;
+    const FIRST: i32 = -10;
+    /// Chooses which swell walks in which gust. With this one the swell beside
+    /// the Dune Sea's first view goes on for more than ten gusts.
+    const SEED: i32 = 7392;
+
+    /// The table while gust `newest` is the last that came.
+    pub fn now(gust: &SandGust, newest: i32) -> std::sync::Arc<Walk> {
+        static KEPT: RwLock<Option<std::sync::Arc<Walk>>> = RwLock::new(None);
+        let kept = (KEPT.read())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        if let Some(walk) = &kept
+            && walk.of == *gust
+            && walk.newest == newest
+        {
+            return walk.clone();
+        }
+        let before = kept.filter(|walk| walk.of == *gust && walk.newest < newest);
+        let walk = std::sync::Arc::new(Walk::after(gust, newest, before.as_deref()));
+        *KEPT
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(walk.clone());
+        walk
+    }
+
+    fn after(gust: &SandGust, newest: i32, before: Option<&Walk>) -> Walk {
+        let cells = 2 * Walk::CELLS;
+        let (mut count, mut sums) = before.map_or_else(
+            || (0, vec![0.0; cells * Walk::ROWS]),
+            |walk| (walk.count, walk.sums.clone()),
+        );
+        let salt = |gusts: i32, row: usize| Walk::SEED + 16 * gusts + 8 * (row / Walk::CELLS) as i32;
+        let cell = |row: usize| (row % Walk::CELLS) as i32 + Walk::FIRST;
+        let over = |i: usize| Walk::FROM_M + Walk::STEP_M * i as f32;
+        let bent = |sums: &[f32], gusts: i32| -> Vec<f32> {
+            // Each gust also bends the edge anew.
+            let share = if gusts > 0 { 0.42 } else { 0.0 };
+            (0..cells * Walk::ROWS)
+                .map(|at| {
+                    let (row, i) = (at / Walk::ROWS, at % Walk::ROWS);
+                    let place = Vec2::new(over(i) / 6.5, cell(row) as f32);
+                    (sums[at] + share * (noise(place, salt(gusts, row) + 1) - 0.5)).max(0.0)
+                })
+                .collect()
+        };
+        let after = gust.gusts_before as i32 + newest + 1;
+        let earlier = (after - 1).max(gust.gusts_before as i32);
+        let mut old = None;
+        while count < after {
+            if count == earlier {
+                old = Some(bent(&sums, count));
+            }
+            for (row, line) in sums.chunks_mut(Walk::ROWS).enumerate() {
+                let own = hash(IVec2::new(cell(row), 7), salt(count, row));
+                let step = 0.20 * smooth(0.12, 0.75, own);
+                for (i, sum) in line.iter_mut().enumerate() {
+                    let n = count - gust.gusts_before as i32;
+                    *sum += step * if n < 0 { 1.0 } else { gust.reach(n as f32, over(i)) };
+                }
+            }
+            count += 1;
+        }
+        let new = bent(&sums, count);
+        let old = old.unwrap_or_else(|| new.clone());
+        Walk {
+            of: *gust,
+            newest,
+            count,
+            sums,
+            table: old.into_iter().zip(new).map(|(old, new)| [old, new]).collect(),
+        }
+    }
+
+    fn at(&self, y: f32, cell: i32, train: usize, done: f32) -> f32 {
+        let at = (y - Walk::FROM_M) / Walk::STEP_M;
+        let i = at.floor();
+        let row = (cell - Walk::FIRST).clamp(0, Walk::CELLS as i32 - 1) as usize;
+        let line = (row + Walk::CELLS * train) * Walk::ROWS;
+        let texel = |i: f32| self.table[line + (i as usize).min(Walk::ROWS - 1)];
+        let (a, b, u) = (texel(i), texel(i + 1.0), at - i);
+        let [old, new] = [0, 1].map(|n| a[n] + (b[n] - a[n]) * u);
+        old + (new - old) * done
+    }
+}
+
 /// Where the ripples change: wide stretches with torn edges that follow the
 /// crests. Between them the old ripples stand.
-fn patch(p: Vec2) -> f32 {
+fn patch(p: Vec2, swept_at: Vec2) -> f32 {
     let edge = 1.0 - smooth(LIVE_M - 2.5, LIVE_M - 0.7, p.abs().max_element());
     if edge <= 0.0 {
         return 0.0;
@@ -329,7 +659,7 @@ fn patch(p: Vec2) -> f32 {
         + 0.27 * noise(p / Vec2::new(1.7, 1.9), 6)
         + 0.15 * noise(p / Vec2::new(0.30, 1.3), 5);
     // One wide stretch in the open always goes.
-    let off = (p - WIDE_AT) / Vec2::new(2.0, 2.7);
+    let off = (p - swept_at) / Vec2::new(2.0, 2.7);
     let wide = 1.0 - smooth(0.88, 1.01, off.length() + 0.9 * (v - 0.5));
     edge * (smooth(0.47, 0.61, v) * (1.0 - smooth(0.55, 0.67, stays))).max(wide)
 }
@@ -396,14 +726,60 @@ fn noise(p: Vec2, salt: i32) -> f32 {
     low + (high - low) * u.y
 }
 
-/// The gusts of the area that is drawn, and Bevy's wrapped clock at its first
-/// frame. A static, because the approved test builds `SandFloor` by hand.
-static NOW: RwLock<Option<(SandGust, f32)>> = RwLock::new(None);
+/// The gusts of the area that is drawn.
+#[derive(Clone, Copy)]
+struct Now {
+    gust: SandGust,
+    /// Bevy's wrapped clock at the area's first frame, and when it was last
+    /// read.
+    from: f32,
+    last: f32,
+    /// How often the clock has started again since.
+    turns: f32,
+}
+
+impl Now {
+    /// After how many seconds Bevy's clock starts again.
+    const TURN_S: f32 = 3600.0;
+
+    fn turns(&self, clock: f32) -> f32 {
+        // It has started again when it stands far before the last reading.
+        if clock < self.last - 0.5 * Now::TURN_S {
+            self.turns + 1.0
+        } else {
+            self.turns
+        }
+    }
+
+    /// The area's own seconds at `clock`, which never start again.
+    fn seconds(&self, clock: f32) -> f32 {
+        (clock - self.from + self.turns(clock) * Now::TURN_S).max(0.0)
+    }
+}
+
+/// A static, because the approved test builds `SandFloor` by hand.
+static NOW: RwLock<Option<Now>> = RwLock::new(None);
 
 /// Starts the clock of an area's gusts, or stops it.
 pub(crate) fn start(gust: Option<SandGust>, clock: f32) {
     *NOW.write()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = gust.map(|g| (g, clock));
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = gust.map(|gust| Now {
+        gust,
+        from: clock,
+        last: clock,
+        turns: 0.0,
+    });
+}
+
+/// Notes the clock of a new frame.
+pub(crate) fn tick(clock: f32) {
+    let mut now = NOW
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(now) = now.as_mut() {
+        now.turns = now.turns(clock);
+        now.last = clock;
+    }
 }
 
 /// The gusts of the area that is drawn, and its own seconds at `clock`.
@@ -411,7 +787,7 @@ pub fn at(clock: f32) -> Option<(SandGust, f32)> {
     let now = *NOW
         .read()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    now.map(|(g, from)| (g, (clock - from).rem_euclid(3600.0)))
+    now.map(|now| (now.gust, now.seconds(clock)))
 }
 
 /// Where characters stand on the sand, in game X and Y.
@@ -447,3 +823,60 @@ pub fn standing(near: Vec2) -> [Vec4; 4] {
 )]
 #[extract_app(bevy::render::RenderApp)]
 pub struct SandGustNow(pub Option<(SandGust, f32)>);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_areas_seconds_go_on_when_the_clock_starts_again() {
+        let mut now = Now {
+            gust: gust(),
+            from: 3500.0,
+            last: 3500.0,
+            turns: 0.0,
+        };
+        let mut before = 0.0;
+        for frame in 1..=800 {
+            let clock = (3500.0 + 10.0 * frame as f32) % Now::TURN_S;
+            let seconds = now.seconds(clock);
+            assert!((seconds - before - 10.0).abs() < 0.01, "at {clock}: {seconds}");
+            now.turns = now.turns(clock);
+            now.last = clock;
+            before = seconds;
+        }
+    }
+
+    #[test]
+    fn a_table_is_the_same_whether_gusts_came_one_by_one_or_at_once() {
+        let gust = gust();
+        let mut walk = Walk::after(&gust, -1, None);
+        assert!(walk.table.iter().all(|both| *both == [0.0; 2]));
+        for newest in 0..30 {
+            let old: Vec<f32> = walk.table.iter().map(|both| both[1]).collect();
+            walk = Walk::after(&gust, newest, Some(&walk));
+            assert!(walk.table.iter().zip(&old).all(|(both, old)| both[0] == *old));
+        }
+        assert_eq!(walk.table, Walk::after(&gust, 29, None).table);
+    }
+
+    fn gust() -> SandGust {
+        SandGust {
+            first_s: 30.0,
+            every_s: 110.0,
+            lasts_s: 12.0,
+            veil: 1.0,
+            ripples: 1.0,
+            swell_shade_m: 1.3,
+            gusts_before: 0,
+            sand_ends_m: Vec2::from_array(sand_ends_m()),
+            crests_end_m: Vec2::from_array(crests_end_m()),
+            calm_side_m: Vec2::from_array(calm_side_m()),
+            swept_at: Vec2::from_array(swept_at()),
+            per_m: 128.0,
+            mean_height: 20000.0,
+            centre: Vec2::ZERO,
+            wind: Vec2::new(-0.94, 0.34).normalize(),
+        }
+    }
+}
