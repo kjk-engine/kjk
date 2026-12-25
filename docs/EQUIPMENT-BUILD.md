@@ -188,8 +188,12 @@ A picture of a paused clip always shows cloth at rest. To make pictures of a mov
 
 `cloth-check` plays clips on a dressed hero body without a window and measures the cloth in every frame against the posed triangles of the body. The upper arms are turned by the number `arms_out` of the outfit, and the helper joints follow their bones, in the same way as in the game. The hands keep their direction, because the body holds a lightsaber. A dying body gets no turn. The game takes the turn away in some parts of an attack, and the test program does not do that.
 
+A new body gets the poses that the game draws. The program plays each clip once in steps of 1/60 second, and `body_motion` corrects every pose before the arms are turned. The feet then stand on the floor, and the arms stay out of the body. As in the game, the body is measured on its whole skin and on the shoes of its outfit, so it stands on the soles of its boots. The floor is level and the hands count as empty, as in `check.py`. The program still draws a lightsaber at the node of the right hand. In the game, the hilt lies a little differently in the hand, and the left hand also takes hold of it in some clips.
+
+The program is a crate of its own, `crates/cloth_check`. The game uses `loose_wear` and must not depend on `body_motion`.
+
 ```bash
-cargo build --release -p loose_wear --bin cloth-check --target-dir target/cloth
+cargo build --release -p cloth_check --target-dir target/cloth
 target/cloth/release/cloth-check.exe --mod <mod folder> --body female --outfit <name> \
     --clips tools/equipment/cloth_clips.json --fps 30,60,144 --slider weight=1 --json numbers.json --pictures <folder>
 ```

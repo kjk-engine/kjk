@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use asset_odyssey::hooks::HEAD_HOOK;
-use asset_odyssey::model::ModelIr;
+use asset_odyssey::model::{MeshIr, ModelIr};
 use character_gen::bank::{Bank, BankSum, Changes, Side};
 use character_gen::cloth::{self, WornGuide};
 use character_gen::dressing;
@@ -99,6 +99,15 @@ fn model_at(mdl: &Path) -> Result<ModelIr, String> {
 }
 
 impl Cast {
+    /// The meshes of the body without those of the outfits.
+    pub fn skin(&self) -> Vec<MeshIr> {
+        let worn = |at: usize| self.outfits.iter().any(|own| own.contains(&at));
+        (self.ir.meshes.iter().enumerate())
+            .filter(|(at, _)| !worn(*at))
+            .map(|(_, mesh)| mesh.clone())
+            .collect()
+    }
+
     pub fn new(order: &Order) -> Result<Cast, String> {
         let gear = order.folder.join("mpfb_gear");
         let body =
