@@ -1822,7 +1822,9 @@ const MAGIC: &[u8; 4] = b"KJKA";
 /// (`Digests::scripts`). 6: per-section component digests (`component_digests`).
 /// 6: Phase 2B: mod component section digests in install announcements for
 /// desync attribution.
-const VERSION: u32 = 6 + crate::pending::INSTALL;
+/// 7: install announcements carry split animation digests and host voice
+/// lengths (`Announcement::anim_parts`, `Announcement::voice_durations`).
+const VERSION: u32 = 7 + crate::pending::INSTALL;
 /// The install version that added `component_digests` (`5 + 1`; verify against
 /// `VERSION` if another install bump merges before this branch).
 const COMPONENT_DIGESTS_SINCE: u32 = 6;
