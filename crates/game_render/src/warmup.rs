@@ -70,6 +70,7 @@ use kjk_game::pipelines::{
     WarmingUp, WarmupModule,
 };
 use kjk_game::scene::{DormantCell, RenderCell};
+use kjk_game::scene_camera::CameraPipelineKey;
 use kjk_game::surface::Surface;
 use kjk_game::ui_material::{UiMaterial, UiParams};
 
@@ -161,12 +162,34 @@ fn warm_screenshots(
     }
 }
 
-/// Pairs already warmed in this process for the current camera pipeline key.
+/// What this process has warmed for each camera pipeline key. The key changes
+/// while the game runs, for example when the graphics card gets busy
+/// (`LoadCheck`), and later it changes back. The pipelines stay compiled.
 #[derive(Resource, Default)]
-pub(crate) struct WarmedSet {
-    camera_key: Option<kjk_game::scene_camera::CameraPipelineKey>,
+pub(crate) struct WarmedSet(Vec<(Option<CameraPipelineKey>, Warmed)>);
+
+/// The pairs warmed for one camera pipeline key.
+#[derive(Default)]
+struct Warmed {
     lines: HashSet<String>,
-    scene_warmed: bool,
+    /// Whether the last warm-up was a scene's own, and not a pre-warm.
+    scene: bool,
+}
+
+impl WarmedSet {
+    fn of(&self, key: CameraPipelineKey) -> Option<&Warmed> {
+        let mut keys = self.0.iter();
+        keys.find(|(of, _)| *of == Some(key))
+            .map(|(_, warmed)| warmed)
+    }
+
+    fn of_mut(&mut self, key: Option<CameraPipelineKey>) -> &mut Warmed {
+        let at = (self.0.iter().position(|(of, _)| *of == key)).unwrap_or_else(|| {
+            self.0.push((key, Warmed::default()));
+            self.0.len() - 1
+        });
+        &mut self.0[at].1
+    }
 }
 
 /// The stand-ins being drawn, and the render frame and compiled count when
@@ -803,14 +826,20 @@ fn creature_basis(CreatureLight(plain): CreatureLight) -> impl Iterator<Item = S
 /// The pairs a mesh of `shape` draws with `material`: the material's own,
 /// and its motion proxy's when it has one (`motion_proxy`).
 pub(crate) fn own_lines(material: &OdysseyMaterial, shape: &str) -> Vec<String> {
-    let spec = material.warmup_spec();
-    let proxy = material
-        .wants_proxy()
-        .then(|| spec.motion_proxy(material.has_discard_zero_alpha()));
+    let (spec, proxy) = own_specs(material);
     std::iter::once(spec)
         .chain(proxy)
         .map(|spec| format_odyssey_pair(spec, shape))
         .collect()
+}
+
+/// The specs of `own_lines`.
+fn own_specs(material: &OdysseyMaterial) -> (WarmupSpec, Option<WarmupSpec>) {
+    let spec = material.warmup_spec();
+    let proxy = material
+        .wants_proxy()
+        .then(|| spec.motion_proxy(material.has_discard_zero_alpha()));
+    (spec, proxy)
 }
 
 fn collect_pairs<'a>(
@@ -836,6 +865,8 @@ fn collect_pairs<'a>(
     };
     let mut has_skinned = false;
     let mut creature_light = None;
+    // Most meshes of a scene draw the same pairs as a mesh before them.
+    let mut known = HashSet::new();
     for (mesh, mat_handle, layers) in odyssey {
         if layers.is_some_and(|layers| !layers.intersects(&scene)) {
             continue;
@@ -843,10 +874,13 @@ fn collect_pairs<'a>(
         let Some(mat) = odyssey_assets.get(&mat_handle.0) else {
             continue;
         };
+        let (spec, proxy) = own_specs(mat);
+        if !known.insert((shape_of(read.0, read.1, &mesh.0), spec, proxy)) {
+            continue;
+        }
         let Some((shape, skinned)) = shape_line(read, &mesh.0) else {
             continue;
         };
-        let spec = mat.warmup_spec();
         for line in own_lines(mat, &shape) {
             push(line);
         }
@@ -980,7 +1014,8 @@ pub(crate) fn start(
     // A creature made in play, in this area or any other, may be made here.
     add_missing(&mut pairs, made_pairs());
 
-    let same_camera = warmed.camera_key == Some(camera_key);
+    let known = warmed.of(camera_key);
+    let is_warm = |pair: &String| known.is_some_and(|known| known.lines.contains(pair));
     if let Some(mut prev) = previous {
         let opt = session::load_pace_opt_enabled();
         if !prev.scene && prev.camera_key == camera_key {
@@ -994,9 +1029,7 @@ pub(crate) fn start(
             // count as drawn and need no stand-ins.
             let missing: Vec<String> = pairs
                 .iter()
-                .filter(|pair| {
-                    !prev.lines.contains(*pair) && !(same_camera && warmed.lines.contains(*pair))
-                })
+                .filter(|pair| !prev.lines.contains(*pair) && !is_warm(pair))
                 .cloned()
                 .collect();
             if missing.is_empty() || opt {
@@ -1031,8 +1064,10 @@ pub(crate) fn start(
         commands.remove_resource::<PrewarmQueue>();
     }
 
-    if same_camera && pairs.iter().all(|pair| warmed.lines.contains(pair)) {
-        if warmed.scene_warmed {
+    if let Some(known) = known
+        && pairs.iter().all(is_warm)
+    {
+        if known.scene {
             compiled.note_warmed(true);
             kjk_game::launch_times::record("pipeline warm-up", 0.0);
             kjk_game::launch_times::mark("pipelines warmed");
@@ -1056,16 +1091,8 @@ pub(crate) fn start(
         return;
     }
 
-    let to_warm: Vec<String> = if same_camera {
-        pairs
-            .iter()
-            .filter(|pair| !warmed.lines.contains(*pair))
-            .cloned()
-            .collect()
-    } else {
-        pairs
-    };
-    let include_ui = !same_camera;
+    let to_warm: Vec<String> = pairs.into_iter().filter(|pair| !is_warm(pair)).collect();
+    let include_ui = known.is_none();
     let spawned = spawn_pair_stand_ins(
         &mut commands,
         &to_warm,
@@ -1149,16 +1176,12 @@ fn finish(
     if !ready {
         return;
     }
-    if warmed.camera_key != Some(warmup.camera_key) {
-        warmed.lines.clear();
-        warmed.camera_key = Some(warmup.camera_key);
-        warmed.scene_warmed = false;
-    }
-    warmed.lines.extend(warmup.lines.iter().cloned());
+    let known = warmed.of_mut(Some(warmup.camera_key));
+    known.lines.extend(warmup.lines.iter().cloned());
     // A pre-warm draws mesh pairs alone. A scene that uses them may still
     // need pipelines of its own (`shadow_tiles`), so the scene's warm-up
     // waits for those after a pre-warm (`start`).
-    warmed.scene_warmed = warmup.scene;
+    known.scene = warmup.scene;
     for &entity in &warmup.stand_ins {
         commands.entity(entity).try_despawn();
     }
@@ -1404,9 +1427,9 @@ fn forecast_read(note: &[u8]) -> usize {
 /// templates were read. A later visit goes on from there, and one after
 /// all were read skips the reads. During play, a read may start only while
 /// the gates of World Streaming's own work during play are open
-/// (`PlayGates`), and never on macOS (`LIVE_BACKGROUND`).
+/// (`PlayGates`), and never on macOS (`FORECASTS_IN_PLAY`).
 fn forecast(mut forecast: ResMut<Forecast>, gates: PlayGates) {
-    let in_play = LIVE_BACKGROUND && gates.open();
+    let in_play = FORECASTS_IN_PLAY && gates.open();
     if forecast.in_play != in_play {
         forecast.in_play = in_play;
     }
@@ -1488,11 +1511,11 @@ fn extend(
         odyssey.iter(),
         marked.iter(),
     );
-    let same_camera = warmed.camera_key == Some(warmup.camera_key);
+    let known = warmed.of(warmup.camera_key);
     let added: Vec<String> = pairs
         .into_iter()
         .filter(|pair| {
-            !warmup.lines.contains(pair) && (!same_camera || !warmed.lines.contains(pair))
+            !warmup.lines.contains(pair) && known.is_none_or(|known| !known.lines.contains(pair))
         })
         .collect();
     if added.is_empty() {
@@ -1713,15 +1736,11 @@ impl HeldStandIns {
         if done.is_empty() {
             return 0;
         }
-        if warmed.camera_key != self.camera_key {
-            warmed.lines.clear();
-            warmed.camera_key = self.camera_key;
-            warmed.scene_warmed = false;
-        }
+        let known = warmed.of_mut(self.camera_key);
         let mut compiled = 0;
         for (drawn, outcome) in done {
             if outcome == Outcome::Compiled {
-                warmed.lines.insert(drawn.pair);
+                known.lines.insert(drawn.pair);
                 compiled += 1;
             } else {
                 warn!(
@@ -1979,8 +1998,8 @@ fn show_when_compiled(
         };
     }
     let camera_key = features.pipeline_key();
-    let warm_camera = warmed.camera_key == Some(camera_key);
-    let warm = |pair: &str| warm_camera && warmed.lines.contains(pair);
+    let known = warmed.of(camera_key);
+    let warm = |pair: &str| known.is_some_and(|known| known.lines.contains(pair));
     substitutes.put_back(&mut materials.odyssey, warm);
     // A pair that failed to compile for this camera key is not drawn
     // again, and a material that waits for it keeps its substitute.
@@ -2103,10 +2122,10 @@ fn show_when_compiled(
         commands.entity(staging).try_despawn();
         forecast.taken += 1;
     }
-    // On macOS a pipeline compiled during play stops the picture, so only
-    // the pairs a creature on screen waits for are drawn. The others are
-    // remembered already, and the next loading screen compiles them.
-    if !LIVE_BACKGROUND {
+    // On macOS only the pairs a creature on screen waits for are drawn. The
+    // others are remembered already, and the next loading screen compiles
+    // them.
+    if !FORECASTS_IN_PLAY {
         later.clear();
     }
     if urgent.is_empty() && later.is_empty() {
@@ -2132,12 +2151,12 @@ fn show_when_compiled(
     }
 }
 
-/// Whether stand-ins may compile pipelines in the background lane during
-/// play. On macOS, Bevy creates each pipeline on the render thread
-/// (`PipelineCache::create_pipeline_task`), so such a compile would stop
-/// the picture for as long as it takes. There the pairs are only
-/// remembered, and the next loading screen compiles them.
-const LIVE_BACKGROUND: bool = !cfg!(target_os = "macos");
+/// Whether the pairs of creatures that play may make (`Forecast`) are read
+/// and compiled during play. On macOS they are only remembered, and the next
+/// loading screen compiles them. This rule is older than the background lane
+/// on macOS (`PipelineCache::set_background`), where every pipeline was
+/// created on the render thread before, and stopped the picture.
+const FORECASTS_IN_PLAY: bool = !cfg!(target_os = "macos");
 
 /// What World Streaming's own staging of a hidden cell checks before it
 /// works during play (`cell_streamer::tick_cell_upload_queue`).
@@ -2201,8 +2220,7 @@ fn lit_as_on_screen(scenes: &kjk_game::scene::ActiveScenes, cell: RenderCell) ->
 /// memory has no room. A cell that is on screen by then, that is gone, or
 /// that is lit otherwise than the area on screen (`lit_as_on_screen`) is
 /// skipped. The pairs of every hidden cell are remembered for its own
-/// module, so the loading screen of a later visit compiles them. On macOS
-/// nothing is drawn during play (`LIVE_BACKGROUND`).
+/// module, so the loading screen of a later visit compiles them.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn warm_dormant(
     mut commands: Commands,
@@ -2255,21 +2273,19 @@ fn warm_dormant(
             {
                 remember_pairs(&kjk_game::pipelines::module_of(&scene.name), &pairs);
             }
-            if LIVE_BACKGROUND {
-                waiting.extend(pairs.into_iter().map(|pair| (cell, pair)));
-            }
+            waiting.extend(pairs.into_iter().map(|pair| (cell, pair)));
         }
     }
     if waiting.is_empty() || warmup.as_deref().is_some_and(|warmup| warmup.scene) || !gates.open() {
         return;
     }
     let camera_key = features.pipeline_key();
-    let warm_camera = warmed.camera_key == Some(camera_key);
+    let known = warmed.of(camera_key);
     let missing: Vec<String> = waiting
         .drain(..)
         .filter(|(cell, pair)| {
             scenes.is_some_and(|scenes| lit_as_on_screen(scenes, *cell))
-                && !(warm_camera && warmed.lines.contains(pair))
+                && known.is_none_or(|known| !known.lines.contains(pair))
         })
         .map(|(_, pair)| pair)
         .collect();
@@ -2605,16 +2621,16 @@ fn prewarm_install(
     let Some(compiled) = compiled else {
         return;
     };
-    let camera_key = features.pipeline_key();
-    if warmup.is_some() || !warmed.scene_warmed || warmed.camera_key != Some(camera_key) {
+    let known = warmed.of(features.pipeline_key());
+    let Some(known) = known.filter(|known| known.scene && warmup.is_none()) else {
         return;
-    }
+    };
     let Some(store) = store::Store::open() else {
         return;
     };
     let mut pairs = remembered_pairs(&store, &loading.module);
     add_missing(&mut pairs, remembered(&store, &made_pairs_key()));
-    pairs.retain(|pair| !warmed.lines.contains(pair));
+    pairs.retain(|pair| !known.lines.contains(pair));
     info!(
         target: "pipelines",
         module = %loading.module,
@@ -2862,7 +2878,7 @@ pub(crate) fn settle_probe() -> Result<String, String> {
         drawing.settle(&mut commands, &watch, &mut warmed);
     }
     queue.apply(&mut world);
-    let warm: Vec<&String> = warmed.lines.iter().collect();
+    let warm: Vec<&String> = warmed.of_mut(None).lines.iter().collect();
     if warm != [&"body".to_string()] {
         return Err(format!(
             "the pairs counted as compiled are {warm:?}, not the body's"

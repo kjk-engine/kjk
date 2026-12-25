@@ -649,12 +649,26 @@ fn inside_ring(outline: &[[f32; 3]], at: [f32; 2]) -> bool {
 /// trigger's place).
 pub fn inside_outline(outline: &[[f32; 3]], at: [f32; 2]) -> bool {
     if let [v0, v1, v2, v3] = *outline {
+        let y = at[1];
+        let above = v0[1] > y;
+        if (v1[1] > y) == above && (v2[1] > y) == above && (v3[1] > y) == above {
+            return false;
+        }
         if segments_cross(v0, v1, v2, v3) {
             return inside_ring(&[v0, v2, v1, v3], at);
         }
         if segments_cross(v1, v2, v3, v0) {
             return inside_ring(&[v0, v1, v3, v2], at);
         }
+        return inside_ring(outline, at);
+    }
+    let Some(first) = outline.first() else {
+        return false;
+    };
+    let y = at[1];
+    let above = first[1] > y;
+    if outline[1..].iter().all(|v| (v[1] > y) == above) {
+        return false;
     }
     inside_ring(outline, at)
 }
@@ -773,7 +787,11 @@ pub struct Standing<'a> {
 impl Standing<'_> {
     #[inline]
     pub fn of(&self, a: u8, b: u8) -> u8 {
-        let by = self.adjusted.get(&cell(a, b)).copied().unwrap_or(0);
+        let by = if self.adjusted.is_empty() {
+            0
+        } else {
+            self.adjusted.get(&cell(a, b)).copied().unwrap_or(0)
+        };
         let highest = i16::from(rules::world::factions::HIGHEST);
         (i16::from(self.table.row(a, b)) + by).clamp(0, highest) as u8
     }
@@ -801,15 +819,20 @@ pub struct Side {
 /// How `a` stands to `b`, the one rule every system asks.
 #[inline]
 pub fn relation(standing: Option<Standing<'_>>, a: Side, b: Side) -> Relation {
-    let (from, to) = (party_faction(a), party_faction(b));
     if a.id == b.id {
         Relation::Itself
     } else if a.party && b.party {
         Relation::Party
-    } else if standing.is_some_and(|standing| standing.hostile(from, to)) {
-        Relation::Hostile
-    } else if standing.is_some_and(|standing| standing.friendly(from, to)) {
-        Relation::Party
+    } else if let Some(standing) = standing {
+        let (from, to) = (party_faction(a), party_faction(b));
+        let score = standing.of(from, to);
+        if score <= rules::world::factions::HOSTILE_AT_MOST {
+            Relation::Hostile
+        } else if score >= rules::world::factions::FRIENDLY_AT_LEAST {
+            Relation::Party
+        } else {
+            Relation::Outsider { aimed: false }
+        }
     } else {
         Relation::Outsider { aimed: false }
     }

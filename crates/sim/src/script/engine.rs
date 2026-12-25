@@ -669,10 +669,7 @@ pub(super) fn surrender(
     if view.main_characters(&state.party).contains(&caller) {
         return;
     }
-    out.changes.push(Change::Faction {
-        who: caller,
-        faction: crate::combat::sheet::factions::NEUTRAL,
-    });
+    out.set_faction(caller, crate::combat::sheet::factions::NEUTRAL);
     let after = state.applied.len() as u32;
     let reach = book.scripts.fights.surrender_reach;
     for thing in view.things {
@@ -1061,8 +1058,15 @@ impl Engine<'_> {
     }
 
     pub(super) fn trace(&mut self, text: &str) {
-        let line = format!("{:>8.2}s {}", self.view.now_ms as f64 / 1000.0, text);
+        let line = format!("{} {text}", super::trace_log::time(self.view.now_ms));
         self.report.line(line);
+    }
+
+    /// Traces that `script` starts for `caller`, as `deferred` code or not.
+    pub(super) fn trace_run(&mut self, script: &str, caller: ObjectId, deferred: bool) {
+        self.report
+            .trace
+            .run(self.view.now_ms, script, caller, deferred);
     }
 
     /// The `nth` (from 0) object tagged `tag` (`script::tagged`), of
@@ -1350,14 +1354,16 @@ impl Engine<'_> {
         let mask = category as u32;
         let powers = (0..Powers::ROWS).map(Use::Power);
         let feats = (0..Feats::ROWS).map(Use::Feat);
+        // The category is asked first, because it rules out most talents in
+        // less time than it takes to find out whether the character has one.
         powers
             .chain(feats)
-            .filter(|talent| self.has_talent(who, *talent))
             .filter_map(|talent| {
                 let facts = self.facts(talent);
                 let code = u32::from(facts.category);
                 (code != 0 && code & mask == code).then_some((talent, facts.maxcr))
             })
+            .filter(|(talent, _)| self.has_talent(who, *talent))
             .filter(|(talent, _)| {
                 let (Use::Power(row) | Use::Feat(row)) = *talent;
                 let (kind, id) = (talent_type(self.library, *talent), i32::from(row));
@@ -2050,12 +2056,13 @@ impl Engine<'_> {
     /// (`rules::scripts::moves::away`'s steps), snapped onto the walkmesh if
     /// an edge lies near (`spot`), until a way leads outside `range`, else
     /// shorter or the farthest reachable step away; none when it is that far
-    /// already or no way leads anywhere further.
+    /// already or no way leads anywhere further. A creature that stands where
+    /// no walk can begin has no way in any direction.
     fn away(&self, from: [f32; 3], threat: [f32; 3], range: f32) -> Option<([f32; 3], f32)> {
         let arrival_floor = self.book.scripts.moves.arrival_floor;
         let away = &self.book.scripts.moves.away;
         let here = flat(from, threat);
-        if here >= range {
+        if here >= range || !(self.view.leads)(None, from, from) {
             return None;
         }
         let goal = range + 2.0 * arrival_floor;
@@ -2922,7 +2929,7 @@ impl Engine<'_> {
                 if let (true, Some(faction), false, false) =
                     (self.is_creature(who), faction, own(who), own(to))
                 {
-                    self.out.changes.push(Change::Faction { who, faction });
+                    self.out.set_faction(who, faction);
                 }
                 Value::Int(0)
             }
@@ -3678,11 +3685,11 @@ impl Engine<'_> {
                 });
                 match (self.is_creature(who), faction, own) {
                     (true, Ok(faction), false) => {
-                        self.out.changes.push(Change::Faction { who, faction });
+                        self.out.set_faction(who, faction);
                     }
                     (false, Ok(faction), _) if situated => {
                         self.state.factions.insert(who.0, faction);
-                        self.out.changes.push(Change::Faction { who, faction });
+                        self.out.set_faction(who, faction);
                     }
                     _ => {}
                 }
@@ -3699,10 +3706,7 @@ impl Engine<'_> {
                         if thing.character.is_some_and(|c| !c.party)
                             && self.out.faction(view, thing.id) == Some(from)
                         {
-                            self.out.changes.push(Change::Faction {
-                                who: thing.id,
-                                faction,
-                            });
+                            self.out.set_faction(thing.id, faction);
                         }
                     }
                 }
@@ -5170,7 +5174,7 @@ impl Engine<'_> {
                 // fought her through `506kreia` [verify in K1's exe].
                 if let Some(who) = spawned {
                     let faction = crate::combat::sheet::factions::PLAYER;
-                    self.out.changes.push(Change::Faction { who, faction });
+                    self.out.set_faction(who, faction);
                 }
                 Value::Object(spawned.unwrap_or(ObjectId::INVALID))
             }
@@ -5699,10 +5703,7 @@ impl Engine<'_> {
                         if thing.character.as_ref().is_some_and(|c| !c.party)
                             && self.out.faction(view, thing.id) == Some(from)
                         {
-                            self.out.changes.push(Change::Faction {
-                                who: thing.id,
-                                faction,
-                            });
+                            self.out.set_faction(thing.id, faction);
                             self.stop(thing.id);
                         }
                     }
@@ -6209,8 +6210,8 @@ impl Engine<'_> {
                 .push(format!("{script}: nested too deep"));
             return;
         }
-        *self.report.runs.entry(script.to_string()).or_insert(0) += 1;
-        self.trace(&format!("run {script} for {}", name(caller)));
+        counted(&mut self.report.runs, script);
+        self.trace_run(script, caller, false);
         let mut nested = Engine {
             library,
             view: self.view,
@@ -7350,7 +7351,7 @@ impl Engine<'_> {
                             && available.is_none()
                         {
                             let faction = PUPPETS_FACTION;
-                            self.out.changes.push(Change::Faction { who, faction });
+                            self.out.set_faction(who, faction);
                         }
                         template
                     }
@@ -7681,9 +7682,9 @@ impl Engine<'_> {
     }
 }
 
-/// Counts one more call of the routine `name` in `counts`. The name is
-/// copied only the first time the routine is counted.
-fn counted(counts: &mut std::collections::BTreeMap<String, usize>, name: &str) {
+/// Counts one more call of the routine or run of the script `name` in
+/// `counts`. The name is copied only the first time it is counted.
+pub(super) fn counted(counts: &mut std::collections::BTreeMap<String, usize>, name: &str) {
     match counts.get_mut(name) {
         Some(count) => *count += 1,
         None => {
@@ -7769,29 +7770,14 @@ impl Host for Engine<'_> {
             true => super::rows::value_out(self.library, &routine.name, talent(&args, 0), value),
             false => value,
         };
-        // Kept as its parts, written out only if the trace keeps it
-        // (`super::Traced`).
         let shown = match &value {
             Value::Int(_) if routine.ret == script_ncs::Type::Void => None,
-            Value::Int(_) | Value::Float(_) | Value::Object(_) | Value::String(_) => {
-                Some(value.clone())
-            }
+            Value::Int(_) | Value::Float(_) | Value::Object(_) | Value::String(_) => Some(&value),
             _ => None,
         };
-        let call = super::CallLine {
-            ms: self.view.now_ms,
-            routine: routine.name.clone(),
-            args: args
-                .into_iter()
-                .map(|arg| match arg {
-                    Value::Action(_) => None,
-                    arg => Some(arg),
-                })
-                .collect(),
-            gap,
-            value: shown,
-        };
-        self.report.keep(super::Traced::Call(Box::new(call)));
+        self.report
+            .trace
+            .call(self.view.now_ms, &routine.name, &args, gap, shown);
         Ok(value)
     }
 }

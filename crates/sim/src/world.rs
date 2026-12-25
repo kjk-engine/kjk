@@ -206,7 +206,7 @@ mod jams;
 pub mod made_waypoint_probes;
 use jams::Jams;
 mod level;
-mod modes;
+pub(crate) mod modes;
 mod movement;
 mod rewind;
 pub use rewind::RewindPoint;
@@ -938,6 +938,11 @@ impl SimWorld {
     /// This world's cell identity (`CellId::ROOT` in single-cell mode).
     pub fn cell_id(&self) -> crate::CellId {
         self.cell_id
+    }
+
+    /// The time after the last tick, in milliseconds.
+    pub fn time_ms(&self) -> u64 {
+        self.world.resource::<Clock>().time_ms
     }
 
     /// Assigns this world's cell identity.

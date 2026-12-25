@@ -8,9 +8,9 @@ use script_ncs::vm::ObjectId;
 use sim::pazaak::{Card, Match, Phase, SIDE_DECK};
 use sim::script::dialogue::{Conversation, Pick, Start, answer};
 use sim::{
-    CampaignIntent, CellId, Command, Level, MAX_ACTIVE_CELLS, ModuleTransition, Seat, SimId,
-    StepReason, TickInput, TimeRule, TransitionRule, Universe, UniverseHead, UniverseMode,
-    WorldConfig,
+    CampaignIntent, CellId, Command, Level, MAX_ACTIVE_CELLS, ModuleTransition,
+    RecordedCellLifecycle, Seat, SimId, StepReason, TickInput, TimeRule, TransitionRule, Universe,
+    UniverseHead, UniverseMode, UniverseRecording, WorldConfig,
 };
 
 use crate::trades::trade;
@@ -20,7 +20,7 @@ use crate::{
 };
 
 /// An area whose people can say a line that has two answers.
-fn talking() -> Level {
+pub fn talking() -> Level {
     let mut greets = line("vo_hello", 1);
     greets.links = vec![link(0), link(1)];
     let talk = dialogue(vec![greets], vec![line("vo_yes", 2), line("vo_no", 3)]);
@@ -29,7 +29,7 @@ fn talking() -> Level {
 }
 
 /// Lets `speaker` start its conversation with `player` in the next tick.
-fn speak(universe: &mut Universe, cell: CellId, speaker: SimId, player: SimId) {
+pub fn speak(universe: &mut Universe, cell: CellId, speaker: SimId, player: SimId) {
     universe.with_cell_script_state_mut(cell, |state| {
         state.talk.asked.push(Start {
             owner: ObjectId(speaker.0),
@@ -240,6 +240,51 @@ fn a_module_change_moves_everybody_or_one_cell() {
     }
 }
 
+/// When the host does not move the players of a cell, it takes the request out
+/// of the universe. What the players do afterwards goes on, and another cell's
+/// request stays. A recording has the refusal.
+#[test]
+fn a_refused_module_ends_nothing_more() {
+    for refuses in [true, false] {
+        let mut universe = universe(&[A, B, C].map(|cell| (cell, talking())), 1);
+        universe.set_transition_rule(TransitionRule::CallersCell);
+        step(&mut universe, 1);
+        let player = avatar(&mut universe, Seat(0));
+        move_over(&mut universe, player, A, B);
+        let speaker = commoner(&mut universe, B);
+        leave(&mut universe, B, "m_b");
+        leave(&mut universe, C, "m_c");
+        universe.flush_pending_intents();
+        speak(&mut universe, B, speaker, player);
+
+        let mut recording = UniverseRecording::start(&mut universe);
+        let mut lifecycle = Vec::new();
+        if refuses {
+            assert!(universe.refuse_module_transition(B));
+            assert!(!universe.refuse_module_transition(B), "it is gone");
+            assert!(!universe.refuse_module_transition(A), "it never asked");
+            lifecycle.push(RecordedCellLifecycle::RefuseModule { cell: B });
+        }
+        let cells: Vec<_> = (universe.module_transitions().iter())
+            .map(|asked| asked.cell)
+            .collect();
+        assert_eq!(cells.contains(&Some(B)), !refuses);
+        assert!(cells.contains(&Some(C)));
+        for tick in 2..5 {
+            let stepped = step(&mut universe, tick);
+            let changes = std::mem::take(&mut lifecycle);
+            recording.push_tick(tick, 8, TickInput::default(), changes, &stepped);
+        }
+        assert_eq!(talks(&universe, B).len(), usize::from(refuses));
+
+        let bytes = recording.encode();
+        let mut recording = UniverseRecording::decode(&bytes).expect("it reads back");
+        assert_eq!(recording.replay(|_| talking()).err(), None);
+        recording.ticks[0].lifecycle.clear();
+        assert_eq!(recording.replay(|_| talking()).is_err(), refuses);
+    }
+}
+
 /// The universe hears of a module change also when it has only one active cell,
 /// and nobody else is anywhere.
 #[test]
@@ -281,7 +326,7 @@ fn a_universe_has_as_many_cells_as_it_was_made_for() {
         step(&mut universe, 1);
         let mut loaded = load(&save(&mut universe), &level);
         assert_eq!(loaded.mode(), universe.mode());
-        let hashes = [&mut universe, &mut loaded].map(|one| step(one, 2).universe_hash);
+        let hashes = [&mut universe, &mut loaded].map(|one| step(one, 2).universe_hash());
         assert_eq!(hashes[0], hashes[1]);
     }
 }

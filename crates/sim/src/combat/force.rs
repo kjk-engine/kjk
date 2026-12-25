@@ -405,8 +405,8 @@ pub fn best(powers: &Powers, power: Power, shapes: &Shapes) -> Option<(u16, u8)>
     } else {
         power
     };
-    (0..Powers::ROWS)
-        .filter(|row| powers.has(*row))
+    powers
+        .rows()
         .filter_map(|row| shapes.of_row(row).map(|(known, level)| (row, known, level)))
         .filter(|(_, known, _)| *known == chain)
         .max_by_key(|(_, _, level)| *level)
@@ -567,7 +567,7 @@ pub fn known_powers(sheet: &Sheet) -> Powers {
 /// bar and the wheel could only show blank, except companion feat abilities
 /// whose `spells.2da` row has a live impact script (Wookiee Rage I–III).
 pub fn choices(powers: &Powers, library: Option<&crate::script::Library>) -> Vec<u16> {
-    let mut rows: Vec<(Power, u8, u16)> = (0..Powers::ROWS)
+    let mut rows: Vec<(Power, u8, u16)> = (powers.rows())
         .filter(|row| *row != PULL)
         .filter(|row| {
             !library.is_some_and(|library| {

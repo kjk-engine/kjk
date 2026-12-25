@@ -329,7 +329,7 @@ fn draw_with(
     if swap.generation != view.generation {
         view.generation = swap.generation;
         view.table = None;
-        view.models.clear();
+        crate::stream_loader::drop_off_thread(std::mem::take(&mut view.models));
         // Their entities went with the old scene.
         view.live.clear();
         view.held.clear();

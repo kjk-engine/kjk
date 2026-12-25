@@ -294,8 +294,8 @@ The copies are `bevy_render` 0.20.1 and `bevy_shader` 0.20.1 from crates.io
     so a queued pipeline cannot start while the cache waits for another.
     It logs a warning when it stops waiting at the 5 s limit. On macOS a
     new pipeline is created on the render thread. The cache waits there
-    only for pipelines that a shader reload is creating again on a worker
-    thread.
+    only for pipelines of the background lane (12), and for pipelines that a
+    shader reload is creating again on a worker thread.
 
 12. `bevy_render/src/render_resource/pipeline_cache.rs`
     (`PipelineCache::set_background`, `is_background` and `process_queue`):
@@ -304,8 +304,11 @@ The copies are `bevy_render` 0.20.1 and `bevy_shader` 0.20.1 from crates.io
     is urgent. `process_queue` starts every queued urgent pipeline first. A
     queued background pipeline starts only while fewer than 1 or 2
     background pipelines are being created: half of the async compute
-    threads, at least 1 and at most 2. On the render thread (macOS, or
-    synchronous creation) 1 background pipeline starts in each frame.
+    threads, at least 1 and at most 2. Background pipelines are created on
+    those threads on macOS too, where upstream creates every pipeline on the
+    render thread. The render thread would otherwise stop for a pipeline that
+    nothing on screen draws with yet. With synchronous creation, 1 background
+    pipeline starts in each frame, on the render thread.
     Upstream hands every queued pipeline to the async compute threads in
     the order of a hash set. kjk warms the pairs a module's creatures may
     need later in the background lane (`crates/game_render/src/lanes.rs`).
