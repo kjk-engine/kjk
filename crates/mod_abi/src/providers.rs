@@ -601,7 +601,7 @@ impl<'a> Trader<'a> {
     /// function.
     pub fn answer(self, deal: Option<Deal>) -> i32 {
         // SAFETY: there is room for a deal at `out`, which is aligned.
-        unsafe { self.out.write(deal.unwrap_or_default()) };
+        unsafe { self.out.write(deal.unwrap_or_else(Deal::default)) };
         0
     }
 }

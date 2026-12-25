@@ -609,8 +609,10 @@ fn system(index: u32, cadence: Cadence, calls: u32, fuel: u64) -> System {
 /// A game in which only systems run.
 fn working(of: impl Fn() -> Vec<System> + Send + Sync + 'static) -> Result<Game, String> {
     let hooks = move || {
-        let mut hooks = Hooks::default();
-        hooks.systems = of();
+        let mut hooks = Hooks {
+            systems: of(),
+            ..Hooks::default()
+        };
         for system in &hooks.systems {
             hooks
                 .mod_ids
@@ -641,7 +643,8 @@ impl Game {
     fn tally(&self, index: u32) -> SystemTally {
         let costs = self.world.mod_costs();
         let cost = costs.into_iter().find(|cost| cost.mod_index == index);
-        cost.map(|cost| cost.system).unwrap_or_default()
+        cost.map(|cost| cost.system)
+            .unwrap_or_else(SystemTally::default)
     }
 }
 
@@ -653,6 +656,7 @@ fn rates() -> Result<String, String> {
             .map(|(cadence, index)| system(index, cadence, 1, 1_000))
             .collect()
     };
+    #[allow(clippy::type_complexity)]
     let run = |is_reloaded: bool| -> Result<(Vec<(&str, i64)>, crate::SnapshotHash), String> {
         let mut game = working(of)?;
         game.steps(7_000);
@@ -831,12 +835,14 @@ fn outcome(heard: &[(String, String)], number: u32) -> Option<String> {
 }
 
 fn trades() -> Result<String, String> {
+    #[allow(clippy::type_complexity)]
     let run =
         |is_reloaded: bool| -> Result<(Vec<(u32, String)>, String, crate::SnapshotHash), String> {
             let mut game = Game::new(1, SessionRules::default())?;
             let (player, store) = (game.players[0], game.store);
             let (me, shop) = (Some(Owner::Holder(player)), Some(Owner::Holder(store)));
-            let guild = Some(Owner::Faction(sim_core::InternId::of("guild")));
+            let faction = Owner::Faction(sim_core::InternId::of("guild"));
+            let guild = Some(faction);
             game.give(store.0, "blade", 1, false)?;
             game.give(store.0, "gem", 5, true)?;
             game.give(PARTY, "medpac", 8, false)?;
@@ -897,7 +903,7 @@ fn trades() -> Result<String, String> {
             ));
             seen.push(trade(&mut game, 10, player, Vec::new()));
             let state = game.world.script_state();
-            let guild = game.money(guild.expect("a guild"));
+            let guild = game.money(faction);
             let after = format!(
                 "party {} credits, {} blades, {} medpacs, {} gems. Store {} credits, {} blades, {} gems. Guild {guild} credits, {} items held.",
                 state.gold,
@@ -1003,7 +1009,10 @@ fn approved_trades() -> Result<String, String> {
     game.steps(40);
     seen.push(outcome(&game.desk.heard(), 4));
     let end = (held(&game), game.count(PARTY, "blade"));
-    let seen: Vec<String> = seen.into_iter().map(Option::unwrap_or_default).collect();
+    let seen: Vec<String> = seen
+        .into_iter()
+        .map(|text| text.unwrap_or_else(String::new))
+        .collect();
     check(
         seen == [refusals::ITEMS, "banned", "yes", refusals::TIME]
             && (first.0, first.1, first.2.len()) == (700, 1, 1)
@@ -1086,7 +1095,7 @@ fn late_answers() -> Result<String, String> {
     }
     let heard = game.desk.heard();
     let outcomes: Vec<String> = (1..=4)
-        .map(|number| outcome(&heard, number).unwrap_or_default())
+        .map(|number| outcome(&heard, number).unwrap_or_else(String::new))
         .collect();
     let asked = database.asked.lock().map_err(|_| "a check panicked")?.len();
     // The same game from the recorded actions, without the database.
@@ -1406,7 +1415,7 @@ fn encounters() -> Result<String, String> {
             *game.desk.looks.lock().expect("no check panicked") = looks;
             game.steps(1);
             let mut looks = game.desk.looks.lock().expect("no check panicked");
-            looks.pop().map(|(_, found)| found).unwrap_or_default()
+            looks.pop().map(|(_, found)| found).unwrap_or_else(Vec::new)
         };
         ask(&game, "ambush");
         ask(&game, "ghosts");
@@ -1575,7 +1584,7 @@ fn two_areas() -> Result<String, String> {
             }
             let reason = StepReason::Authority;
             let step = universe.step_with_order(tick, &input, TICK_MS, reason, order);
-            step.universe_hash.0
+            step.universe_hash().0
         };
         step(&mut universe, Vec::new());
         let config = WorldConfig { seats: 0, ..config };
@@ -1639,7 +1648,7 @@ fn two_areas() -> Result<String, String> {
         }
         let heard = desk.heard();
         let answers: Vec<String> = (1..=4)
-            .map(|number| outcome(&heard, number).unwrap_or_default())
+            .map(|number| outcome(&heard, number).unwrap_or_else(String::new))
             .collect();
         // One player alone cannot move the clock.
         let wait = |seconds| Action::SkipTime { seconds };

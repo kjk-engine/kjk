@@ -23,7 +23,8 @@ pub const VPATCH_KEY_FORMAT: &str = "kjk-vpatch-v2";
 
 const OVERLAY_SUBDIR: &str = "files";
 const META_FILE: &str = "meta.json";
-const META_FORMAT: &str = "kjk-vpatch-meta-v2";
+// v3 records `PatchReport::whole_files`. An entry of v2 is patched again.
+const META_FORMAT: &str = "kjk-vpatch-meta-v3";
 const STREAM_HASH_ALL_THRESHOLD: usize = 64;
 
 static STAGE_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -410,15 +411,24 @@ fn digest_lips_and_streams(
     ))
 }
 
+fn read_meta(meta_path: &Path) -> Option<CacheMeta> {
+    let meta: CacheMeta = serde_json::from_slice(&fs::read(meta_path).ok()?).ok()?;
+    (meta.format == META_FORMAT).then_some(meta)
+}
+
+/// The report of the cached patch whose output is the folder `overlay_dir`
+/// (`CachedPatch::dir`), as `materialize_cached` stored it. It is `None`
+/// when the folder is no cached patch output, or when its record is from an
+/// older format.
+pub fn cached_report(overlay_dir: &Path) -> Option<PatchReport> {
+    read_meta(&overlay_dir.parent()?.join(META_FILE)).map(|meta| meta.report)
+}
+
 fn verify_cached_entry(overlay_dir: &Path, meta_path: &Path) -> Option<PatchReport> {
     if !overlay_dir.is_dir() {
         return None;
     }
-    let meta_bytes = fs::read(meta_path).ok()?;
-    let meta: CacheMeta = serde_json::from_slice(&meta_bytes).ok()?;
-    if meta.format != META_FORMAT {
-        return None;
-    }
+    let meta = read_meta(meta_path)?;
 
     let disk_idx = DirIndex::build(overlay_dir).ok()?;
     let mut disk_files: BTreeSet<&str> = BTreeSet::new();

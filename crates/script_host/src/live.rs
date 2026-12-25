@@ -84,7 +84,7 @@ impl EventHook for ScriptTold {
         _wave: u16,
         cx: &mut ColdCx<'_>,
     ) -> Result<(), String> {
-        let text = |name: &str| fact(&event.payload, name).unwrap_or_default();
+        let text = |name: &str| fact(&event.payload, name).unwrap_or("");
         let [first, second] = event.actors.map(number);
         let called = self
             .0
@@ -95,7 +95,7 @@ impl EventHook for ScriptTold {
                 }
                 topics::TRIGGER_ENTERED => script.on_trigger(text("tag"), first, cx, services),
                 topics::QUEST_STAGE => {
-                    let stage = text("stage").parse().unwrap_or_default();
+                    let stage = text("stage").parse().unwrap_or(0);
                     script.on_quest_stage(text("quest"), stage, cx, services)
                 }
                 topics::ITEM_USED => script.on_item_use(text("item"), first, second, cx, services),
@@ -107,7 +107,7 @@ impl EventHook for ScriptTold {
 
     /// The names in `[scripts]` that the hook is only for.
     fn wants(&self, _mod_index: u32, event: &DeferredModEvent, _who: &dyn Actors) -> bool {
-        let text = |name: &str| fact(&event.payload, name).unwrap_or_default();
+        let text = |name: &str| fact(&event.payload, name).unwrap_or("");
         let filter = self.0.handle.filter();
         let is_named = match event.topic.as_str() {
             topics::MODULE_ENTERED => filter.matches_module(text("module")),

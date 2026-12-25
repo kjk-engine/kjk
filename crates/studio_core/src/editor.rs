@@ -12,12 +12,13 @@ use level_data::area::{
     AreaFile, BoxRole, CollisionBox, EVERY, Effect, EntryKind, LEAST_SUN_RADIUS, Lamp, Light,
     NavLink, Panel, Prop, SCALES, SMALLEST_SIDE, Source, Sun, TILES,
 };
+use level_data::cut::CutFile;
 use level_data::kinds::LightKind;
 use level_data::map::{MapFile, MapRoom, RoomSource};
 
 use crate::area::{effect_path, sun_placed, sun_seen_from};
 use crate::git::{self, Entry, Kind};
-use crate::project::{OtherArea, Project};
+use crate::project::{Level, OtherArea, Project};
 use crate::template::Template;
 
 /// What an edit acts on.
@@ -178,6 +179,12 @@ pub enum Edit {
     SetDraft(String, Option<String>),
     /// Replaces all unsaved script drafts in one undoable edit (finding 48).
     ReplaceDrafts(BTreeMap<String, String>),
+    /// A compiled script that comes along with an object from another level
+    /// of the game (`Project::brought`).
+    BringScript {
+        name: String,
+        bytes: Vec<u8>,
+    },
     /// Marks a quest tag as owned or edited by this project so saving
     /// writes it into `records/quests.rec.toml` (finding 68).
     MarkQuestOwned(String),
@@ -229,10 +236,15 @@ pub const UNDO_STEPS: usize = 200;
 /// the same setting still joins it.
 pub const RUN_GAP: std::time::Duration = std::time::Duration::from_secs(1);
 
+/// The one who makes the changes of Studio's window.
+pub const YOU: &str = "You";
+
 /// Undo snapshot sharing unchanged parts via `Arc` (finding 36).
 #[derive(Debug, Clone)]
 struct State {
     id: u64,
+    /// Who made the undo step between this state and the next one.
+    by: Arc<str>,
     git: Arc<Gff>,
     area_file: Arc<AreaFile>,
     templates: BTreeMap<String, Arc<Template>>,
@@ -244,8 +256,35 @@ struct State {
     are: Option<Arc<Gff>>,
     conversations: BTreeMap<String, Arc<Gff>>,
     drafts: BTreeMap<String, Arc<String>>,
+    brought: Arc<BTreeMap<String, Vec<u8>>>,
+    rest: Arc<Rest>,
     selected: Option<Target>,
     also: (Option<Target>, Vec<Target>),
+}
+
+/// What a project has besides the edited level, and what only a recovery
+/// changes in one undo step.
+#[derive(Debug, Clone)]
+struct Rest {
+    parked: BTreeMap<String, Level>,
+    parked_levels: BTreeMap<String, BTreeMap<String, f32>>,
+    cuts: BTreeMap<String, CutFile>,
+}
+
+impl Rest {
+    fn of(project: &Project) -> Rest {
+        Rest {
+            parked: project.parked.clone(),
+            parked_levels: project.parked_levels.clone(),
+            cuts: project.cuts.clone(),
+        }
+    }
+
+    fn put_into(self, project: &mut Project) {
+        project.parked = self.parked;
+        project.parked_levels = self.parked_levels;
+        project.cuts = self.cuts;
+    }
 }
 
 /// Tracks which fields or map keys of `Editor::project` / `Editor::drafts`
@@ -269,6 +308,7 @@ struct Dirty {
     conversations_keys: BTreeSet<String>,
     drafts_all: bool,
     drafts_keys: BTreeSet<String>,
+    rest: bool,
 }
 
 impl Dirty {
@@ -284,6 +324,7 @@ impl Dirty {
         self.others_all = true;
         self.conversations_all = true;
         self.drafts_all = true;
+        self.rest = true;
     }
 
     fn mark_target(&mut self, target: Target) {
@@ -366,6 +407,7 @@ struct SnapshotCache {
     are: Option<Arc<Gff>>,
     conversations: BTreeMap<String, Arc<Gff>>,
     drafts: BTreeMap<String, Arc<String>>,
+    rest: Arc<Rest>,
 }
 
 impl SnapshotCache {
@@ -397,6 +439,7 @@ impl SnapshotCache {
                 .iter()
                 .map(|(k, v)| (k.clone(), Arc::new(v.clone())))
                 .collect(),
+            rest: Arc::new(Rest::of(project)),
         }
     }
 }
@@ -423,6 +466,8 @@ pub struct Editor {
     pub seen_lights: Vec<(Light, String)>,
     /// Whether each of `seen_lights` is from a fitting on a placeable.
     pub seen_on_placeable: Vec<bool>,
+    /// Who makes the changes now: [`YOU`], or the name of an AI.
+    actor: Arc<str>,
     undo: VecDeque<State>,
     redo: Vec<State>,
     /// Pre-batch snapshots pinned while an undo batch is open, keyed by
@@ -438,6 +483,9 @@ pub struct Editor {
     state_id: u64,
     /// `state_id` when the project was last saved or opened.
     saved: u64,
+    /// Whether the last save left a file alone. The project then stays unsaved,
+    /// also when each edit of it is on the disk.
+    incomplete: bool,
 }
 
 impl Editor {
@@ -454,6 +502,7 @@ impl Editor {
             level_middle: [0.0; 3],
             seen_lights: Vec::new(),
             seen_on_placeable: Vec::new(),
+            actor: Arc::from(YOU),
             undo: VecDeque::new(),
             redo: Vec::new(),
             batch_pins: BTreeMap::new(),
@@ -463,6 +512,7 @@ impl Editor {
             changes: 0,
             state_id: 0,
             saved: 0,
+            incomplete: false,
         }
     }
 
@@ -549,9 +599,32 @@ impl Editor {
         self.state_id
     }
 
-    /// Whether there are changes the folder does not hold yet.
+    /// Says who makes the changes from now on.
+    pub fn set_actor(&mut self, actor: &str) {
+        if *self.actor != *actor {
+            self.actor = Arc::from(actor);
+        }
+    }
+
+    /// Who made the last undo step, which [`Editor::undo`] would take back.
+    pub fn last_by(&self) -> Option<&str> {
+        self.undo.back().map(|state| &*state.by)
+    }
+
+    /// Who made the undo step that [`Editor::redo`] would make again.
+    pub fn undone_by(&self) -> Option<&str> {
+        self.redo.last().map(|state| &*state.by)
+    }
+
+    /// Whether the next edit can join the last undo step. An edit never joins
+    /// the step of somebody else.
+    fn can_join(&self) -> bool {
+        self.last_by() == Some(&*self.actor)
+    }
+
+    /// Whether the mod's folder does not have the whole project yet.
     pub fn unsaved(&self) -> bool {
-        self.state_id != self.saved
+        self.state_id != self.saved || self.incomplete
     }
 
     /// Returns true when the last two undo snapshots share the exact same
@@ -666,12 +739,16 @@ impl Editor {
             dirty.drafts_all,
             &dirty.drafts_keys,
         );
+        if dirty.rest {
+            self.cache.rest = Arc::new(Rest::of(&self.project));
+        }
     }
 
     fn state(&mut self) -> State {
         self.sync_cache();
         State {
             id: self.state_id,
+            by: Arc::clone(&self.actor),
             git: Arc::clone(&self.cache.git),
             area_file: Arc::clone(&self.cache.area_file),
             templates: self.cache.templates.clone(),
@@ -683,6 +760,8 @@ impl Editor {
             are: self.cache.are.clone(),
             conversations: self.cache.conversations.clone(),
             drafts: self.cache.drafts.clone(),
+            brought: Arc::clone(&self.project.brought),
+            rest: Arc::clone(&self.cache.rest),
             selected: self.selected,
             also: self.also.clone(),
         }
@@ -849,7 +928,7 @@ impl Editor {
     }
 
     pub fn apply_many_continuing(&mut self, edits: Vec<Edit>) -> Result<(), String> {
-        if self.undo.is_empty() {
+        if !self.can_join() {
             return self.apply_many(edits);
         }
         let before = self.state();
@@ -981,6 +1060,10 @@ impl Editor {
             dirty.drafts_all,
             &dirty.drafts_keys,
         );
+        self.project.brought = Arc::clone(&state.brought);
+        if dirty.rest || !Arc::ptr_eq(&self.cache.rest, &state.rest) {
+            (*state.rest).clone().put_into(&mut self.project);
+        }
         self.selected = state.selected;
         self.also = state.also.clone();
         // Refresh cache pointers directly from the restored snapshot so
@@ -992,6 +1075,7 @@ impl Editor {
         self.cache.map = state.map.clone();
         self.cache.kinds = Arc::clone(&state.kinds);
         self.cache.levels = Arc::clone(&state.levels);
+        self.cache.rest = Arc::clone(&state.rest);
         self.cache.others = state.others.clone();
         self.cache.are = state.are.clone();
         self.cache.conversations = state.conversations.clone();
@@ -1385,6 +1469,8 @@ impl Editor {
             Edit::ReplaceDrafts(_) => {
                 self.dirty.drafts_all = true;
             }
+            // The snapshots and the project use the same map of these scripts.
+            Edit::BringScript { .. } => {}
             Edit::Paste { clip, .. } => {
                 if !clip.entries.is_empty() {
                     self.dirty.git = true;
@@ -2503,8 +2589,24 @@ impl Editor {
                 self.drafts = normalized;
                 Ok(self.selected)
             }
+            Edit::BringScript { name, bytes } => {
+                if let Some(problem) = crate::checks::script_problem(&name) {
+                    return Err(problem);
+                }
+                Arc::make_mut(&mut self.project.brought)
+                    .entry(name.to_ascii_lowercase())
+                    .or_insert(bytes);
+                Ok(self.selected)
+            }
             Edit::MarkQuestOwned(tag) => {
-                if let Some(problem) = crate::journal::tag_problem(&tag) {
+                // The rule is for new tags. A mod that was made in a text
+                // editor can have a quest with another tag, such as one with a
+                // hyphen, and that quest can still be changed.
+                let had = self
+                    .project
+                    .own_quest_tags
+                    .contains(&tag.to_ascii_lowercase());
+                if let Some(problem) = crate::journal::tag_problem(&tag).filter(|_| !had) {
                     return Err(problem);
                 }
                 self.project.mark_quest_owned(&tag);
@@ -2538,7 +2640,7 @@ impl Editor {
     }
 
     pub fn apply_continuing(&mut self, edit: Edit) -> Result<(), String> {
-        if self.undo.is_empty() {
+        if !self.can_join() {
             return self.apply(edit);
         }
         let before = self.state();
@@ -2574,15 +2676,18 @@ impl Editor {
         Ok(())
     }
 
-    /// Replaces the edited level's content AND script drafts in one undoable
-    /// step (finding 48: recovered drafts participate in undo/redo).
+    /// Replaces the content of every level AND script drafts in one undoable
+    /// step (finding 48: recovered drafts participate in undo/redo). The data
+    /// of `mod.toml` stays, because Studio has no unsaved changes of it.
     pub fn replace_content(
         &mut self,
         other: Project,
         lighting: Option<(Vec<LightKind>, BTreeMap<String, f32>)>,
         drafts: Option<BTreeMap<String, String>>,
     ) {
+        self.dirty.rest = true;
         let before = self.state();
+        Rest::of(&other).put_into(&mut self.project);
         if let Some((kinds, levels)) = lighting {
             self.project.kinds = kinds;
             self.project.levels = levels;
@@ -2595,6 +2700,7 @@ impl Editor {
         self.project.others = other.others;
         self.project.are = other.are;
         self.project.conversations = other.conversations;
+        self.project.brought = other.brought;
         if let Some(drafts) = drafts {
             self.drafts = drafts;
         }
@@ -2653,7 +2759,8 @@ impl Editor {
         let Some(state) = self.undo.pop_back() else {
             return false;
         };
-        let current = self.state();
+        let mut current = self.state();
+        current.by = Arc::clone(&state.by);
         self.redo.push(current);
         self.restore(state);
         true
@@ -2665,7 +2772,8 @@ impl Editor {
         let Some(state) = self.redo.pop() else {
             return false;
         };
-        let current = self.state();
+        let mut current = self.state();
+        current.by = Arc::clone(&state.by);
         self.undo.push_back(current);
         if self.undo.len() > UNDO_STEPS {
             self.undo.pop_front();
@@ -2693,12 +2801,36 @@ impl Editor {
     }
 
     /// Writes the project's folder (`Project::save`) and ends the current
-    /// edit run (finding 74).
-    pub fn save(&mut self) -> Result<(), String> {
-        self.project.save()?;
-        self.saved = self.state_id;
+    /// edit run (finding 74). Returns why each file that the save left alone
+    /// was left alone. The project is saved only when there is none.
+    pub fn save(&mut self) -> Result<Vec<String>, String> {
+        self.save_with(&BTreeMap::new())
+    }
+
+    /// Saves the project as [`Self::save`] does, and `scripts` with it
+    /// (`Project::save_with`).
+    pub fn save_with(
+        &mut self,
+        scripts: &BTreeMap<String, Vec<u8>>,
+    ) -> Result<Vec<String>, String> {
+        let left = self.project.save_with(scripts)?;
+        self.incomplete = !left.is_empty();
+        if left.is_empty() {
+            self.saved = self.state_id;
+        }
         self.run = None;
-        Ok(())
+        Ok(left)
+    }
+
+    /// Writes `scripts` alone (`Project::save_scripts`). Only a whole save can
+    /// say that the project is saved again after a file was left alone.
+    pub fn save_scripts(
+        &mut self,
+        scripts: &BTreeMap<String, Vec<u8>>,
+    ) -> Result<Vec<String>, String> {
+        let left = self.project.save_scripts(scripts)?;
+        self.incomplete |= !left.is_empty();
+        Ok(left)
     }
 }
 

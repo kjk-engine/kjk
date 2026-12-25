@@ -432,7 +432,7 @@ fn journeys() -> Result<String, String> {
     // The event waits in the cell that the ship is in now, and not in the old one.
     let is_there = entered.iter().all(|event| {
         let from = number(event, "from");
-        from != i64::try_from(event.cell.0).unwrap_or(-1)
+        from != i64::from(event.cell.0)
     });
     let ticks = heard.of(topics::SPACE_ABSTRACT_TICK);
     let clocks: Vec<i64> = ticks.iter().map(|event| number(event, "seconds")).collect();

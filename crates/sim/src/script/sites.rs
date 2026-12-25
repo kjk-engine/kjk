@@ -61,7 +61,7 @@ pub(super) fn travel(step: &mut Step) {
         let to = NewModule {
             by: player,
             module: module.to_ascii_lowercase(),
-            tag: waypoint.clone().unwrap_or_default(),
+            tag: waypoint.clone().unwrap_or_else(String::new),
         };
         step.state.galaxy.selected = None;
         if let Some(script) = script {

@@ -701,33 +701,39 @@ fn studio_file_names() {
     assert!(project.save().is_err());
     assert!(!project.folder.exists());
 
-    // Mixed-case existing files on APFS/NTFS must survive save() and normalize to lowercase
-    let (case_root, mut case_proj) = sample_project("mixed_case_save", "k1", "ebo_m12aa", "m12aa");
-    let ov_dir = case_proj.folder.join("override");
-    let areas_dir = case_proj.folder.join("areas");
-    std::fs::create_dir_all(&ov_dir).expect("mkdir override");
-    std::fs::create_dir_all(&areas_dir).expect("mkdir areas");
-    std::fs::write(ov_dir.join("MyNpc.utc"), sample_utc("OLD_NPC").write())
-        .expect("write MyNpc.utc");
-    std::fs::write(ov_dir.join("M12AA.git"), git::empty().write()).expect("write M12AA.git");
-    std::fs::write(areas_dir.join("EBO_M12AA.toml"), "module = \"ebo_m12aa\"\n")
-        .expect("write EBO_M12AA.toml");
-    case_proj.templates.insert(
-        "mynpc".into(),
-        Template {
-            restype: ResType::UTC,
-            from: "mynpc".into(),
-            gff: sample_utc("NEW_NPC"),
-        },
-    );
-    case_proj.area_file.boxes.push(CollisionBox {
-        name: "test-mod.box-1".into(),
+    // Mixed-case existing files on APFS/NTFS must survive save() and normalize
+    // to lowercase when Studio changed them.
+    let (case_root, mut made) = sample_project("mixed_case_save", "k1", "ebo_m12aa", "m12aa");
+    let npc = |tag: &str| Template {
+        restype: ResType::UTC,
+        from: "mynpc".into(),
+        gff: sample_utc(tag),
+    };
+    let solid = |name: &str| CollisionBox {
+        name: name.into(),
         centre: [0.0; 3],
         size: [1.0; 3],
         yaw: 0.0,
         role: BoxRole::Solid,
-    });
-    case_proj.save().expect("save preserves mixed-case files");
+    };
+    made.templates.insert("mynpc".into(), npc("OLD_NPC"));
+    made.area_file.boxes.push(solid("test-mod.box-1"));
+    made.save().expect("save the mod");
+    let ov_dir = made.folder.join("override");
+    let areas_dir = made.folder.join("areas");
+    for (dir, small, mixed) in [
+        (&ov_dir, "mynpc.utc", "MyNpc.utc"),
+        (&ov_dir, "m12aa.git", "M12AA.git"),
+        (&areas_dir, "ebo_m12aa.toml", "EBO_M12AA.toml"),
+    ] {
+        std::fs::rename(dir.join(small), dir.join(mixed)).expect("rename to mixed case");
+    }
+    let mut case_proj = Project::open(&made.folder).expect("open the mixed-case mod");
+    case_proj.templates.insert("mynpc".into(), npc("NEW_NPC"));
+    case_proj.area_file.boxes.push(solid("test-mod.box-2"));
+    git::add(&mut case_proj.git, Kind::Waypoint, "wp_new", [0.0; 3], 0.0);
+    let left = case_proj.save().expect("save preserves mixed-case files");
+    assert_eq!(left, Vec::<String>::new());
     let ov_names: Vec<String> = std::fs::read_dir(&ov_dir)
         .expect("read override")
         .flatten()
@@ -757,16 +763,23 @@ fn studio_file_names() {
     let reopened = Project::open(&case_proj.folder).expect("reopen mixed-case project");
     let npc = reopened.templates.get("mynpc").expect("mynpc reopened");
     assert_eq!(npc.gff.root.bytes("Tag"), Some(b"NEW_NPC".as_slice()));
-    assert_eq!(reopened.area_file.boxes.len(), 1);
+    assert_eq!(reopened.area_file.boxes.len(), 2);
 
     let _ = std::fs::remove_dir_all(root);
     let _ = std::fs::remove_dir_all(case_root);
 }
 
+/// Runs `line` for an AI, as Studio does after it looked the line up in the
+/// command table.
+fn run_ai_line(bus: &mut CommandBus, editor: &mut Editor, line: &str) -> Result<(), String> {
+    let command = studio_core::bus::parse_line(line)?.expect("a command");
+    bus.dispatch(editor, CommandSource::AgentLink, command)
+        .map(drop)
+}
+
 /// Agent-link command refusals, folder path containment (including rejecting
 /// dangling symlinks inside allowed folders per finding 3), inbox set-aside,
-/// per-state `keep_inbox` (finding 46), and batch guard / 200-step batch
-/// joining (finding 47). No installs.
+/// and batch guard / 200-step batch joining (finding 47). No installs.
 #[test]
 fn agent_link_limits() {
     approved_tests::init_stage_plugins();
@@ -820,35 +833,22 @@ fn agent_link_limits() {
         );
     }
 
-    // set_aside moves inbox.txt -> inbox-old.txt unless keep_inbox is true
+    // set_aside moves inbox.txt -> inbox-old.txt
     std::fs::write(link_dir.join("inbox.txt"), "save\n").expect("write inbox");
-    assert!(studio_core::agent_link::set_aside(&link_dir, false).expect("set_aside"));
+    assert!(studio_core::agent_link::set_aside(&link_dir).expect("set_aside"));
     assert!(!link_dir.join("inbox.txt").exists());
     assert!(link_dir.join("inbox-old.txt").exists());
-    std::fs::write(link_dir.join("inbox.txt"), "save\n").expect("write inbox 2");
-    assert!(!studio_core::agent_link::set_aside(&link_dir, true).expect("keep_inbox"));
-    assert!(link_dir.join("inbox.txt").exists());
 
-    // Finding 46 & 47: AgentLinkState keeps keep_inbox in state, enforces
-    // stopped-batch guard ahead of camera/begin, refuses nested begin, and
-    // joins batches at UNDO_STEPS (200) via State::id.
-    let mut state = AgentLinkState::new(true);
-    assert!(state.keep_inbox);
+    // Finding 47: AgentLinkState refuses nested begin, and batches join at
+    // UNDO_STEPS (200) via State::id.
+    let mut state = AgentLinkState::default();
     state.begin_batch(10).expect("begin");
-    assert!(
-        state.allow_command(&["begin"]).is_err(),
-        "nested begin refused"
-    );
+    assert!(state.begin_batch(10).is_err(), "nested begin refused");
     state.record_error("bad coord");
     assert!(
-        state.allow_command(&["camera", "0", "0", "0"]).is_err(),
-        "camera blocked after batch error"
-    );
-    assert!(
-        state.allow_command(&["begin"]).is_err(),
+        state.begin_batch(10).is_err(),
         "begin blocked after batch error"
     );
-    assert!(state.allow_command(&["end"]).is_ok());
     let (start_id, err) = state.end_batch().expect("end");
     assert_eq!(start_id, 10);
     assert!(err.is_some());
@@ -862,14 +862,10 @@ fn agent_link_limits() {
             .expect("fill undo stack");
     }
     assert_eq!(editor.undo_depth(), UNDO_STEPS);
-    let mut bus = CommandBus::new(false);
-    bus.run_agent_line(&mut editor, "begin")
-        .expect("begin at 200");
-    bus.run_agent_line(&mut editor, "add box 0 0 0 1 1 1")
-        .expect("box 1");
-    bus.run_agent_line(&mut editor, "add box 3 0 0 1 1 1")
-        .expect("box 2");
-    bus.run_agent_line(&mut editor, "end").expect("end at 200");
+    let mut bus = CommandBus::default();
+    for line in ["begin", "add box 0 0 0 1 1 1", "add box 3 0 0 1 1 1", "end"] {
+        run_ai_line(&mut bus, &mut editor, line).expect(line);
+    }
     assert_eq!(editor.project.area_file.boxes.len(), 2);
     assert!(
         editor.undo(),
@@ -877,56 +873,50 @@ fn agent_link_limits() {
     );
     assert_eq!(editor.project.area_file.boxes.len(), 0);
 
-    // Mid-batch parse error and refused command must stop remaining lines in the batch
-    bus.run_agent_line(&mut editor, "begin")
-        .expect("begin parse-error batch");
-    bus.run_agent_line(&mut editor, "add box 0 0 0 1 1 1")
-        .expect("first box before parse error");
-    assert!(
-        bus.run_agent_line(&mut editor, "add box bad_float 0 0 1 1 1")
-            .is_err(),
-        "bad float fails parse"
-    );
-    let skipped = bus
-        .run_agent_line(&mut editor, "add box 5 0 0 1 1 1")
-        .expect_err("line after mid-batch parse error must be skipped");
-    assert!(
-        skipped.contains("Skipped"),
-        "expected skipped error, got: {skipped}"
-    );
-    assert!(
-        bus.run_agent_line(&mut editor, "end").is_err(),
-        "end reports batch stopped on error"
-    );
-    assert_eq!(
-        editor.project.area_file.boxes.len(),
-        1,
-        "only the command before the parse error ran"
-    );
-    assert!(editor.undo());
-    assert_eq!(editor.project.area_file.boxes.len(), 0);
-
-    // Mid-batch refused command (`recover`) must also stop the batch
-    bus.run_agent_line(&mut editor, "begin")
-        .expect("begin refusal batch");
-    assert!(bus.run_agent_line(&mut editor, "recover").is_err());
-    let skipped_refusal = bus
-        .run_agent_line(&mut editor, "add box 2 0 0 1 1 1")
-        .expect_err("line after refused command must be skipped");
-    assert!(skipped_refusal.contains("Skipped"));
-    assert!(bus.run_agent_line(&mut editor, "end").is_err());
-    assert_eq!(editor.project.area_file.boxes.len(), 0);
+    // A command that fails and one that an AI may not run stop the remaining
+    // lines of the batch.
+    let too_flat =
+        |bus: &mut CommandBus, editor: &mut Editor| run_ai_line(bus, editor, "add box 0 0 0 0 1 1");
+    let recover = |bus: &mut CommandBus, editor: &mut Editor| {
+        let command = Command::ReplaceRecovered {
+            project: Box::new(editor.project.clone()),
+            drafts: BTreeMap::new(),
+        };
+        bus.dispatch(editor, CommandSource::AgentLink, command)
+            .map(drop)
+    };
+    type Fails = fn(&mut CommandBus, &mut Editor) -> Result<(), String>;
+    for (what, fails) in [
+        ("a box without a width", too_flat as Fails),
+        ("the copy from before a crash", recover),
+    ] {
+        run_ai_line(&mut bus, &mut editor, "begin").expect("begin");
+        run_ai_line(&mut bus, &mut editor, "add box 0 0 0 1 1 1").expect("the first box");
+        assert!(fails(&mut bus, &mut editor).is_err(), "{what}");
+        let skipped = run_ai_line(&mut bus, &mut editor, "add box 5 0 0 1 1 1")
+            .expect_err("a line after the error is skipped");
+        assert!(skipped.contains("Skipped"), "{what}: {skipped}");
+        assert!(
+            run_ai_line(&mut bus, &mut editor, "end").is_err(),
+            "end reports that the batch stopped: {what}"
+        );
+        assert_eq!(
+            editor.project.area_file.boxes.len(),
+            1,
+            "only the command before the error ran: {what}"
+        );
+        assert!(editor.undo());
+        assert_eq!(editor.project.area_file.boxes.len(), 0);
+    }
 
     // Batch exceeding UNDO_STEPS (205 edits) must still collapse into 1 undo step
-    bus.run_agent_line(&mut editor, "begin")
-        .expect("begin 205-edit batch");
-    for i in 0..205 {
-        let line = format!("add box {i} 0 0 1 1 1");
-        bus.run_agent_line(&mut editor, &line)
-            .expect("add box in large batch");
+    let boxes = (0..205).map(|i| format!("add box {i} 0 0 1 1 1"));
+    for line in std::iter::once("begin".to_string())
+        .chain(boxes)
+        .chain(["end".to_string()])
+    {
+        run_ai_line(&mut bus, &mut editor, &line).expect(&line);
     }
-    bus.run_agent_line(&mut editor, "end")
-        .expect("end 205-edit batch");
     assert_eq!(editor.project.area_file.boxes.len(), 205);
     assert!(
         editor.undo(),
@@ -1443,7 +1433,7 @@ fn studio_logic_blocks() {
     };
     let taken = |_: &str| false;
 
-    let mut bus = CommandBus::new(false);
+    let mut bus = CommandBus::default();
     bus.dispatch_with_install(
         &mut editor,
         CommandSource::Window,
@@ -2301,8 +2291,8 @@ fn studio_two_projects_sequentially_no_global_leak() {
     let _ = std::fs::remove_dir_all(root);
 }
 
-/// Ephemeral test-play profile builder (decision D8): clean install default
-/// omits `override/` and Workshop, puts required mods in order and project
+/// Ephemeral test-play profile builder (decision D8): the mode with only the
+/// game omits `override/` and Workshop, puts required mods in order and project
 /// last, writes atomically, and supports base-profile and install-overrides
 /// modes plus `studio/test-saves/<mod-id>`. No installs.
 #[test]
@@ -2315,8 +2305,9 @@ fn studio_ephemeral_test_play_profile_modes() {
     let mut req_map = BTreeMap::new();
     req_map.insert("dep-mod".into(), req_dir.clone());
 
-    // Default CleanInstall mode: override/ and Workshop disabled!
-    assert_eq!(project.test_play, TestPlayMode::CleanInstall);
+    // CleanInstall mode: override/ and Workshop disabled!
+    assert_eq!(project.test_play, TestPlayMode::ActiveProfile);
+    project.test_play = TestPlayMode::CleanInstall;
     let clean = build_test_profile(&project, None, &req_map).expect("clean profile");
     assert!(
         !clean.uses_override(),
@@ -2358,6 +2349,7 @@ fn studio_ephemeral_test_play_profile_modes() {
                 path: None,
                 namespace: None,
                 enabled: true,
+                hidden_files: Vec::new(),
             },
             vfs::profile::ProfileLayer {
                 name: "other-mod".into(),
@@ -2365,6 +2357,7 @@ fn studio_ephemeral_test_play_profile_modes() {
                 path: Some(other_mod.clone()),
                 namespace: None,
                 enabled: true,
+                hidden_files: Vec::new(),
             },
             vfs::profile::ProfileLayer {
                 name: "my-adventure".into(),
@@ -2372,6 +2365,7 @@ fn studio_ephemeral_test_play_profile_modes() {
                 path: Some(root.join("my-adventure.kjkmod")),
                 namespace: None,
                 enabled: true,
+                hidden_files: Vec::new(),
             },
             vfs::profile::ProfileLayer {
                 name: "custom-alias".into(),
@@ -2379,9 +2373,17 @@ fn studio_ephemeral_test_play_profile_modes() {
                 path: Some(installed_copy.clone()),
                 namespace: None,
                 enabled: true,
+                hidden_files: Vec::new(),
             },
         ],
         rules_override: None,
+        foundation: vfs::profile::Foundation {
+            jedi_academy: Some(false),
+            combat_mode: Some("advanced".into()),
+            workshop_items: Some(vec!["22".into(), "11".into()]),
+            workshop_off: Some(vec!["33".into()]),
+        },
+        manager: Default::default(),
     };
     project.test_play = TestPlayMode::BaseProfile("k1cp-base".into());
     let based = build_test_profile(&project, Some(&base_profile), &req_map)
@@ -2410,6 +2412,11 @@ fn studio_ephemeral_test_play_profile_modes() {
         Some(project.folder.as_path()),
         "project.folder must be mounted last"
     );
+    assert_eq!(
+        based.foundation, base_profile.foundation,
+        "the test play uses the Game setup of its base profile"
+    );
+    assert!(clean.foundation.is_empty());
 
     // WithInstallOverrides mode turns override/ and Workshop back on
     project.test_play = TestPlayMode::WithInstallOverrides;
@@ -3094,7 +3101,7 @@ fn studio_command_bus_parity_and_batch_undo() {
 
     // Path A: direct GUI Window commands
     let mut ed_win = mk_editor("win");
-    let mut bus_win = CommandBus::new(false);
+    let mut bus_win = CommandBus::default();
     bus_win
         .dispatch(
             &mut ed_win,
@@ -3125,7 +3132,7 @@ fn studio_command_bus_parity_and_batch_undo() {
 
     // Path B: --cmds script lines
     let mut ed_script = mk_editor("script");
-    let mut bus_script = CommandBus::new(false);
+    let mut bus_script = CommandBus::default();
     for line in ["add box 1 2 3 2 2 1", "move by 1 0 0", "role walkable"] {
         bus_script
             .run_script_line(&mut ed_script, line)
@@ -3134,15 +3141,13 @@ fn studio_command_bus_parity_and_batch_undo() {
 
     // Path C: agent-link lines
     let mut ed_agent = mk_editor("agent");
-    let mut bus_agent = CommandBus::new(false);
+    let mut bus_agent = CommandBus::default();
     for line in [
         "edit add box 1 2 3 2 2 1",
         "edit move by 1 0 0",
         "edit role walkable",
     ] {
-        bus_agent
-            .run_agent_line(&mut ed_agent, line)
-            .expect("agent line");
+        run_ai_line(&mut bus_agent, &mut ed_agent, line).expect("agent line");
     }
 
     assert_eq!(ed_win.project.area_file, ed_script.project.area_file);
@@ -3282,7 +3287,7 @@ fn studio_command_bus_parity_and_batch_undo() {
     // Apply recovery through Command::ReplaceRecovered on a fresh editor and verify
     // kinds, levels, and drafts all apply and revert in one undo step.
     let mut ed_rec = mk_editor("rec");
-    let mut bus_rec = CommandBus::new(false);
+    let mut bus_rec = CommandBus::default();
     bus_rec
         .dispatch(
             &mut ed_rec,
@@ -3381,13 +3386,14 @@ fn studio_command_bus_parity_and_batch_undo() {
         "paste must reject out-of-range boxes (finding 70)"
     );
 
-    // Finding 66: mixed-case stale template cleaned up on save so reopen never collides
+    // A file that another program made keeps its name and its content, also when
+    // Studio has a template with that name in lowercase.
     ed_win.save().expect("save");
-    let ov_dir = ed_win.project.folder.join("override");
-    std::fs::write(ov_dir.join("Big_Item.uti"), sample_utp("ITEM").write()).expect("mixed-case");
-    ed_win.save().expect("re-save cleans mixed-case file");
-    let reopened = Project::open(&ed_win.project.folder).expect("reopen after mixed-case cleanup");
-    assert!(reopened.templates.contains_key("big_item"));
+    let theirs = ed_win.project.folder.join("override").join("Big_Item.uti");
+    let bytes = sample_utp("ITEM").write();
+    std::fs::write(&theirs, &bytes).expect("mixed-case");
+    assert_eq!(ed_win.save(), Ok(Vec::new()));
+    assert_eq!(std::fs::read(&theirs).ok(), Some(bytes));
 
     let _ = std::fs::remove_dir_all(root);
 }
@@ -3477,7 +3483,7 @@ fn studio_rig_console_parse_with_edits_feeds_command_bus() {
     )
     .expect("create project");
     let mut editor = Editor::new(project);
-    let mut bus = CommandBus::new(false);
+    let mut bus = CommandBus::default();
 
     let script = "edit add box 0 4 0.5 2 2 1; edit role walkable; edit save; quit";
     let parsed = console::parse_with_edits(script).expect("parse_with_edits");
@@ -3571,6 +3577,7 @@ fn studio_rig_test_play_save_reload_after_adding_box() {
         formats: None,
         cheats: false,
         mods: Vec::new(),
+        profile_layers: Vec::new(),
         bookmarked: false,
         party: Vec::new(),
         played: None,
@@ -3590,7 +3597,7 @@ fn studio_rig_test_play_save_reload_after_adding_box() {
     )
     .expect("create project");
     let mut editor = Editor::new(project);
-    let mut bus = CommandBus::new(false);
+    let mut bus = CommandBus::default();
     let added_box = CollisionBox {
         name: "test_wall".into(),
         centre: [0.0, 4.0, 1.0],
@@ -3666,10 +3673,9 @@ fn studio_rig_test_play_save_reload_after_adding_box() {
     let _ = std::fs::remove_dir_all(root);
 }
 
+/// The program `kjk-studio`, which this builds when nobody built it before.
 #[cfg(feature = "rig")]
-#[test]
-fn studio_rig_cli_import_and_proving_ground_headless() {
-    approved_tests::init_stage_plugins();
+pub(crate) fn studio_bin() -> PathBuf {
     use std::process::Command;
 
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -3707,7 +3713,16 @@ fn studio_rig_cli_import_and_proving_ground_headless() {
         "expected kjk-studio binary at {}",
         studio_bin.display()
     );
+    studio_bin
+}
 
+#[cfg(feature = "rig")]
+#[test]
+fn studio_rig_cli_import_and_proving_ground_headless() {
+    approved_tests::init_stage_plugins();
+    use std::process::Command;
+
+    let studio_bin = studio_bin();
     let root = temp_dir("cli-import-and-proving-ground");
     let kjk_home = root.join("kjk-home");
 

@@ -314,7 +314,7 @@ impl Ground {
         }
     }
 
-    fn body(&mut self, who: SimId) -> Result<crate::motion::MotionState, String> {
+    pub(super) fn body(&mut self, who: SimId) -> Result<crate::motion::MotionState, String> {
         let mut bodies = self.world.world.query::<(&Id, &Player)>();
         bodies
             .iter(&self.world.world)

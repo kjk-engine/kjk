@@ -12,7 +12,7 @@
 use bevy::prelude::*;
 use shader_lookdev::{Edited, Edits, Rewriter};
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 /// Called with the old and the new text of a shader file that changed,
 /// before the shader is replaced (`shader_lookdev::Edits::edited`). A
@@ -82,10 +82,8 @@ fn armed_file() -> PathBuf {
         (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
     });
     // The build folder the program was built into.
-    let target = option_env!("CARGO_TARGET_DIR").map_or_else(
-        || Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target"),
-        PathBuf::from,
-    );
+    let target = option_env!("CARGO_TARGET_DIR")
+        .map_or_else(|| ui::catalogue::root().join("target"), PathBuf::from);
     target
         .join("lookdev")
         .join(format!("armed-{hash:016x}.txt"))

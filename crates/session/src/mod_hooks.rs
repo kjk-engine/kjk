@@ -1097,7 +1097,10 @@ pub fn opened(
             })
         })
         .collect::<Result<Vec<_>, String>>()?;
-    let solved = record::solve_order(&entries, None).map_err(|why| why.to_string())?;
+    // Here a mod may need anything that the engine has, also Jedi Academy.
+    let game = entries.first().map(|entry| entry.manifest.game);
+    let engine = record::EngineInterfaces::new(game, Default::default());
+    let solved = record::solve_order(&entries, None, &engine).map_err(|why| why.to_string())?;
     let mods = &solved.mods;
     let indices = record::sim_mod_indices(mods);
     let inputs = resolve_inputs_with_indices(mods, &indices)?;

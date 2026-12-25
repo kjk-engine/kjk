@@ -36,6 +36,7 @@ vehicle_builtin.workspace = true
 space_api.workspace = true
 space_builtin.workspace = true
 space_kotor.workspace = true
+mod_manager.workspace = true
 level_data.workspace = true
 map_build.workspace = true
 store.workspace = true
@@ -62,6 +63,7 @@ commands.workspace = true
 console.workspace = true
 golden.workspace = true
 mod_abi.workspace = true
+mod_assets.workspace = true
 movie.workspace = true
 sim.workspace = true
 collision.workspace = true
@@ -115,6 +117,7 @@ probes = [
     "game_rtwp_hud?/probes",
     "commands/probes",
     "session/probes",
+    "console/probes",
     "dep:original_hook",
     "dep:sha2",
     "dep:ui_probes",

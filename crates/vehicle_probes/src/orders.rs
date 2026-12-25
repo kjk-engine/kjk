@@ -188,7 +188,7 @@ fn created(heard: &Heard) -> Vec<SimId> {
 
 /// A craft without an AI pilot, `at` metres from `near`.
 pub(crate) fn new(vehicle: &str, near: SimId, at: [f32; 3]) -> NewCraft {
-    let (turn, at_cm) = NewCraft::whole(0.0, at).unwrap_or_default();
+    let (turn, at_cm) = NewCraft::whole(0.0, at).unwrap_or_else(Default::default);
     NewCraft {
         vehicle: InternId::of(vehicle),
         pilot: None,
@@ -321,7 +321,8 @@ pub(crate) fn last_faults(drive: &mut Drive) -> Result<[String; 2], String> {
     let costs = cell.sim().mod_costs();
     let own = costs.into_iter().find(|cost| cost.mod_index == 0);
     let own = own.ok_or("the mod has no costs")?;
-    Ok([own.vehicles.last_fault, own.system.last_fault].map(Option::unwrap_or_default))
+    Ok([own.vehicles.last_fault, own.system.last_fault]
+        .map(|fault| fault.unwrap_or_else(String::new)))
 }
 
 /// Saves the game and goes on with the loaded one.
@@ -343,7 +344,7 @@ fn ships_come_and_go() -> Result<String, String> {
     let from = place(&mut drive, ship)?.0;
 
     // The player sits in the ship, so the place is measured from the ship and along its axes.
-    let (turn, at_cm) = NewCraft::whole(90.0, [100.0, 0.0, 5.0]).unwrap_or_default();
+    let (turn, at_cm) = NewCraft::whole(90.0, [100.0, 0.0, 5.0]).unwrap_or_else(Default::default);
     let first = NewCraft {
         key: 7,
         turn,

@@ -1,0 +1,25 @@
+# The shop. The part of the record's name after the last slash,
+# "{{BASE}}_shop", is the shop's template. The script {{BASE}}_shop.nss makes
+# the shop from it.
+[[records]]
+record = "{{GAME}}:override/utm/{{BASE}}_shop"
+
+[records.fields]
+ResRef = "{{BASE}}_shop"
+Tag = "{{BASE}}_shop"
+LocName = { text = "Daro's Goods" }
+
+# The prices in percent of an item's value. The player pays MarkUp, and the
+# shop pays MarkDown for the player's items.
+MarkUp = 100
+MarkDown = 25
+
+# 1 means that the shop only sells, 2 that it only buys, and 3 that it does
+# both.
+BuySellFlag = 3
+
+# The goods. InventoryRes is the template of an item. The shop never runs out of
+# an item with Infinite = 1, and it has one piece of an item with Infinite = 0.
+ItemList = { add = [
+    { __struct_id = 0, InventoryRes = "g_i_medeqpmnt01", Infinite = 1 },
+] }

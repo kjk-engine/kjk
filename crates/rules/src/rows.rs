@@ -350,6 +350,13 @@ pub mod spells {
     /// How many rows KOTOR 2's own `spells.2da` has.
     pub const K2_ROWS: u16 = 282;
 
+    /// Whether the canonical number `row` stands for a row that a mod added.
+    /// Every number below KOTOR 2's own row count is a row of one of the
+    /// games (rules 3 and 4 of the module comment).
+    pub fn added_by_mod(row: u16) -> bool {
+        row >= K2_ROWS
+    }
+
     /// Declares each row as a constant named by its label, and `NAMED`:
     /// every one, by label.
     macro_rules! rows {

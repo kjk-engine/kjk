@@ -16,6 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use collision::UNIT;
 use sim_core::{LocalOwnerKey, Rebase, RigidXform};
 use sim_world::craft::CraftBody;
+use sim_world::motion::motion_flags;
 use sim_world::saber::Flight;
 
 use crate::anchor::Moving;
@@ -28,6 +29,10 @@ use crate::world::Motion;
 /// Adds the velocity of `gained` to that of an entity, and to that of the saber
 /// it threw. A craft also spins faster by the spin of `gained`. Nothing is
 /// rounded when `gained` is zero.
+///
+/// A body that a push slides back along the floor keeps its velocity
+/// (`motion_flags::PUSHED`). The slide measures its way over the floor it is
+/// on by that velocity.
 pub(crate) fn speed_up(
     (state, motion, craft): (
         &mut EntityState,
@@ -50,7 +55,9 @@ pub(crate) fn speed_up(
     if let Some(motion) = motion {
         motion.velocity = add(motion.velocity, more);
     }
-    if let Some(player) = &mut state.player {
+    if let Some(player) = &mut state.player
+        && player.flags & motion_flags::PUSHED == 0
+    {
         player.velocity = add(player.velocity, units);
     }
     if let Some(missile) = &mut state.missile {

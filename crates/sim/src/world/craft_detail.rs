@@ -7,7 +7,7 @@
 use bevy_ecs::prelude::{Query, Res, ResMut, Resource};
 use bevy_ecs::system::SystemParam;
 use collision::UNIT;
-use rules::VehiclesDetailRules;
+use rules::RuleBook;
 use sim_core::SimId;
 use sim_core::math::{Vec3, dot, fmin, sub};
 use sim_world::Id;
@@ -32,7 +32,7 @@ impl SimpleCrafts {
     /// Whether the crew of `craft` moves the controls in the tick `tick`. The crews of
     /// simple crafts do so in one of `every` ticks, and not all of them in the same one.
     pub fn moves(&self, craft: SimId, tick: u64, every: u32) -> bool {
-        !self.has(craft) || (tick + u64::from(craft.0)) % u64::from(every.max(1)) == 0
+        !self.has(craft) || (tick + u64::from(craft.0)).is_multiple_of(u64::from(every.max(1)))
     }
 }
 
@@ -115,9 +115,7 @@ impl Onlookers<'_, '_> {
     fn aboard(&self, flight: &Flight<'_>, players: &[(SimId, Vec3)]) -> Vec<bool> {
         let is_player = |who: &SimId| players.iter().any(|(id, _)| id == who);
         (flight.list.iter())
-            .map(|craft| {
-                self.insides.0.contains(&craft.seen.id) || craft.crew.iter().any(is_player)
-            })
+            .map(|craft| self.insides.has(craft.seen.id) || craft.crew.iter().any(is_player))
             .collect()
     }
 
@@ -127,14 +125,9 @@ impl Onlookers<'_, '_> {
     }
 
     /// Finds out which crafts have simple detail now.
-    pub fn look(
-        &mut self,
-        flight: &Flight<'_>,
-        catalog: &VehicleCatalog,
-        rules: &VehiclesDetailRules,
-    ) {
+    pub fn look(&mut self, flight: &Flight<'_>, catalog: &VehicleCatalog, book: &RuleBook) {
         self.clear();
-        let most = usize::try_from(rules.crafts).unwrap_or(usize::MAX);
+        let most = usize::try_from(book.vehicles.detail.crafts).unwrap_or(usize::MAX);
         // An object that nobody flies costs nothing, so it takes no place of a ship away.
         let is_ship = |craft: &&Flown<'_>| craft.seen.vehicle.object.is_none();
         if flight.list.iter().filter(is_ship).count() <= most {
@@ -182,7 +175,7 @@ impl Onlookers<'_, '_> {
             .collect();
         let numbers = DetailNumbers {
             most,
-            near_m: rules.near_m,
+            near_m: book.vehicles.detail.near_m,
         };
         let policy = catalog.details();
         let mut ranks: Vec<f32> = (looks.iter())

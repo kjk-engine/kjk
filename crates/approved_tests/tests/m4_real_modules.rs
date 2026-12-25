@@ -299,7 +299,7 @@ fn one_cell_step_times() {
                 let msec = TickRate::default().msec(tick);
                 let at = start.snapshot.tick + tick;
                 let step = universe.step(at, &input, msec, StepReason::Authority);
-                hash = Some(step.universe_hash);
+                hash = Some(step.universe_hash());
             }
             (begin.elapsed().as_secs_f64() * 1e6 / TICKS as f64, hash)
         });
@@ -428,7 +428,7 @@ fn many_cells_step_side_by_side() {
                         let at = starts[0].snapshot.tick + tick;
                         let (input, msec) = (walk(tick, *classic), TickRate::default().msec(tick));
                         let step = universe.step(at, &input, msec, StepReason::Authority);
-                        hashes[which].push(step.universe_hash);
+                        hashes[which].push(step.universe_hash());
                     }
                     times[which].push(begin.elapsed().as_secs_f64() * 1e6 / TICKS as f64);
                 }

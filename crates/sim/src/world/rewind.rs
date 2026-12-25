@@ -82,6 +82,7 @@ resources! {
         spells_at: super::scripts::SpellsAt,
         script_casts: super::scripts::Casts,
         shaped_casts: super::scripts::ShapedCasts,
+        stand_ins: super::scripts::StandIns,
         let_go: super::scripts::LetGo,
         ordered: super::scripts::Ordered,
         spent: super::scripts::Spent,
@@ -119,6 +120,7 @@ impl Rebase for Beside {
         self.script_casts.0.rebase(way);
         self.shaped_casts.0.rebase(way);
         self.craft_history.rebase(way);
+        self.stand_ins.0.rebase(way);
         for (_, at) in &mut self.launched.0 {
             way.move_metres(at);
         }

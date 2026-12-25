@@ -1,23 +1,27 @@
 //! The inside of a ship flies with the ship. Its origin follows an entity in
 //! another cell, and who goes through the airlock keeps the ship's speed.
 
+use std::sync::Arc;
+
 use collision::UNIT;
 use sim::combat::Sheet;
 use sim::combat::fighter::Life;
 use sim::combat::missiles::Missile;
+use sim::interest::{AddedInterest, Doors};
 use sim::{
-    CellFrame, CellId, CellKind, Command, EntityState, FRAME_STEP_MM, FrameMotion, Level, Seat,
-    SimId, StepReason, TickInput, Universe, WorldConfig, frame_xform,
+    CellFrame, CellId, CellKind, Command, EntityState, FRAME_STEP_MM, FrameMotion, Level,
+    PortalSpec, Seat, SimId, StepReason, TickInput, Universe, WorldConfig, frame_xform,
 };
 
 use crate::origins::{millimetres, outside, space};
+use crate::waits::{lock, ready};
 use crate::{
     A, APART, B, C, arenas, avatar, commoner, edit, load_cells, origin, portal, save, shot,
     snapshot, step, universe,
 };
 
 /// The frame of the inside of a ship whose hull is `entity` in `cell`.
-fn inside(id: CellId, cell: CellId, entity: SimId) -> CellFrame {
+pub(crate) fn inside(id: CellId, cell: CellId, entity: SimId) -> CellFrame {
     let mut frame = CellFrame::root(id).of_kind(CellKind::Interior);
     frame.motion = FrameMotion::Anchored { cell, entity };
     frame
@@ -314,5 +318,263 @@ fn the_inside_goes_along_when_the_ship_crosses() {
         for axis in 0..3 {
             assert!((now[axis] - was[axis]).abs() <= 1.0, "{now:?}, {was:?}");
         }
+    }
+}
+
+/// Where a ship is that stands in its own doorway, in sim units.
+const HULL: [f32; 3] = [8.0, 8.0, 40.0];
+/// A place that is far from there.
+const FAR: [f32; 3] = [-600.0, 0.0, 40.0];
+
+/// Makes `cell` the inside of the ship `hull`. The doorway to it is around
+/// `middle` in `home`, where the ship is. It is wider than a character. Nothing
+/// is on board, not even a floor at the ship's own place.
+fn aboard(universe: &mut Universe, (home, hull): (CellId, SimId), cell: CellId, middle: [f32; 3]) {
+    let config = WorldConfig::one_seat();
+    (universe.activate_cell(cell, inside(cell, home, hull), space(), config)).expect("room for it");
+    doorway(universe, cell.0, [home, cell], middle, 40.0);
+}
+
+/// Adds the doorway `id` from `home` to `cell`, which leads along x. It goes
+/// `half` to each side of `middle` in `home`.
+fn doorway(
+    universe: &mut Universe,
+    id: u32,
+    [home, cell]: [CellId; 2],
+    middle: [f32; 3],
+    half: f32,
+) {
+    let corners = |middle: [f32; 3]| [-half, half].map(|half| middle.map(|at| at + half));
+    let [a_to_b_min_units, a_to_b_max_units] = corners(middle);
+    let way = frame_xform(universe.frames(), home, cell).expect("known cells");
+    let [x, y, z] = way.apply_units(middle);
+    let [b_to_a_min_units, b_to_a_max_units] = corners([x - 45.0, y, z]);
+    (universe.add_portal(PortalSpec {
+        id,
+        cell_a: home,
+        cell_b: cell,
+        a_to_b_min_units,
+        a_to_b_max_units,
+        b_to_a_min_units,
+        b_to_a_max_units,
+        band_half_depth_units: 160.0,
+        open: true,
+    }))
+    .expect("a portal within the limits");
+}
+
+/// The ship `hull` is in `home`, and its inside `cell` still moves with it.
+fn flies_on(universe: &Universe, (home, entity): (CellId, SimId), cell: CellId) -> bool {
+    let moves = FrameMotion::Anchored { cell: home, entity };
+    universe.entity_cell(entity) == Some(home) && universe.frames()[&cell].motion == moves
+}
+
+/// A ship whose place is in its own doorway does not go into its own inside,
+/// also when an enemy on board stands at the doorway. The cell with the smaller
+/// number is the one that a fight at the doorway is taken to.
+#[test]
+fn a_ship_never_goes_into_its_own_inside() {
+    for [home, cell] in [[B, A], [B, C]] {
+        for has_enemy in [false, true] {
+            let mut universe = universe(&arenas(&[home]), 1);
+            let hull = (home, commoner(&mut universe, home));
+            aboard(&mut universe, hull, cell, HULL);
+            let player = avatar(&mut universe, Seat(0));
+            if has_enemy {
+                assert!(universe.rehome_entity(player, home, cell));
+            }
+            edit(&mut universe, if has_enemy { cell } else { home }, |cell| {
+                *origin(cell, player) = [100.0, 0.0, 40.0]
+            });
+            for tick in 1..=20 {
+                step(&mut universe, tick);
+                let case = format!("tick {tick}, inside {cell:?}, enemy {has_enemy}");
+                assert!(flies_on(&universe, hull, cell), "{case}");
+            }
+        }
+    }
+}
+
+/// Two ships are each in the doorway of the other in the same tick. The first one
+/// goes on board of the second, and the second one stays where it is.
+#[test]
+fn two_ships_do_not_go_into_each_other() {
+    let mut universe = universe(&arenas(&[A]), 1);
+    step(&mut universe, 1);
+    let places = [FAR, [FAR[0], 300.0, FAR[2]]];
+    let ships = places.map(|place| {
+        let ship = commoner(&mut universe, A);
+        edit(&mut universe, A, |cell| *origin(cell, ship) = place);
+        ship
+    });
+    step(&mut universe, 2);
+    aboard(&mut universe, (A, ships[0]), B, places[1]);
+    aboard(&mut universe, (A, ships[1]), C, places[0]);
+    for tick in 3..=20 {
+        step(&mut universe, tick);
+        assert!(flies_on(&universe, (A, ships[0]), B), "tick {tick}");
+        assert!(flies_on(&universe, (B, ships[1]), C), "tick {tick}");
+    }
+}
+
+/// Whoever is locked together with a ship does not go into it either, also when
+/// an enemy on board stands at the doorway. The two go through another doorway
+/// together.
+#[test]
+fn a_ship_and_whoever_is_locked_with_it_stay_together() {
+    let ways = [(A, B, None), (C, A, None), (C, A, Some(B)), (C, B, Some(A))];
+    for ((home, cell, out), has_enemy) in
+        ways.into_iter().flat_map(|way| [(way, false), (way, true)])
+    {
+        let cells: Vec<CellId> = [home].into_iter().chain(out).collect();
+        let mut universe = universe(&arenas(&cells), 1);
+        let pair = [
+            commoner(&mut universe, home),
+            avatar(&mut universe, Seat(0)),
+        ];
+        aboard(&mut universe, (home, pair[0]), cell, HULL);
+        if let Some(out) = out {
+            doorway(&mut universe, 9, [home, out], HULL, 40.0);
+        }
+        if has_enemy {
+            let enemy = commoner(&mut universe, cell);
+            edit(&mut universe, cell, |cell| {
+                *origin(cell, enemy) = [100.0, 0.0, 40.0]
+            });
+        }
+        edit(&mut universe, home, |cell| {
+            for id in pair {
+                *origin(cell, id) = HULL;
+            }
+        });
+        lock(&mut universe, home, pair);
+        step(&mut universe, 1);
+        let case = format!("from {home:?}, inside {cell:?}, enemy {has_enemy}");
+        let now = pair.map(|id| universe.entity_cell(id));
+        assert_eq!(now, [Some(out.unwrap_or(home)); 2], "{case}");
+    }
+}
+
+/// A shot flies on board of a ship that flies itself, with it or against it.
+#[test]
+fn a_shot_flies_into_a_flying_ship() {
+    for metres_per_second in [0.0, 3_000.0, -3_000.0] {
+        let mut ship = Ship::new(metres_per_second);
+        let [player, _] = ship.aboard;
+        let speed = metres_per_second / UNIT + 2_000.0;
+        let flies = Missile {
+            from_ms: ship.universe.campaign().clock.time_ms,
+            ..shot(player, [60.0, 60.0, 105.0], [speed, 0.0, 0.0])
+        };
+        let flies = (ship.universe.spawn_bolt_in_cell(A, flies)).expect("the cell has ids left");
+        for tick in 2..=6 {
+            ship.step(tick);
+        }
+        let cell = ship.universe.entity_cell(flies);
+        assert_eq!(cell, Some(B), "{metres_per_second} m/s");
+    }
+}
+
+/// What a ship is: a character, a character that waits at another doorway, or a
+/// missile.
+#[derive(Clone, Copy, PartialEq)]
+enum Hull {
+    Stands,
+    Waits,
+    Missile,
+}
+
+/// Where a shot at a ship ends.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Ends {
+    /// It goes on board before it reaches the ship's own place.
+    OnBoard,
+    /// It goes on board when it is past the ship.
+    OnBoardLater,
+    InTheShip,
+}
+
+/// A shot at a ship hits the ship, although the ship stands in its own doorway,
+/// and also when it stands in another one that it waits at. A shot beside the
+/// ship goes on board when it is past it. When the ship is behind its own
+/// doorway, every shot goes on board at once. It does so too when the ship is a
+/// missile, because shots do not hit missiles.
+#[test]
+fn a_shot_goes_on_board_only_past_the_ship() {
+    for (case, hull, [behind, beside], expected) in [
+        ("at the ship", Hull::Stands, [0.0, 0.0], Ends::InTheShip),
+        ("it waits", Hull::Waits, [0.0, 0.0], Ends::InTheShip),
+        ("beside", Hull::Stands, [0.0, 35.0], Ends::OnBoardLater),
+        ("doorway ahead", Hull::Stands, [50.0, 0.0], Ends::OnBoard),
+        ("at a missile", Hull::Missile, [0.0, 0.0], Ends::OnBoard),
+    ] {
+        let mut universe = universe(&arenas(&[A, B]), 1);
+        let player = avatar(&mut universe, Seat(0));
+        let place = if hull == Hull::Waits { HULL } else { FAR };
+        edit(&mut universe, A, |cell| *origin(cell, player) = place);
+        let ship = match hull {
+            Hull::Stands => commoner(&mut universe, A),
+            Hull::Waits => {
+                // Only the ship is in this doorway, and it comes before its own.
+                doorway(&mut universe, 1, [A, B], HULL, 10.0);
+                universe.set_portals_wait(true);
+                player
+            }
+            Hull::Missile => (universe.spawn_bolt_in_cell(A, shot(player, HULL, [0.0; 3])))
+                .expect("the cell has ids left"),
+        };
+        let middle = [HULL[0] - behind, HULL[1], HULL[2]];
+        aboard(&mut universe, (A, ship), C, middle);
+        // A shot whose shooter is gone hits everybody in its way. It is at the
+        // ship's place after 37.5 ticks.
+        let from = [HULL[0] - 60.0, HULL[1] + beside, HULL[2]];
+        let flies = shot(SimId(9_000), from, [200.0, 0.0, 0.0]);
+        let flies = (universe.spawn_bolt_in_cell(A, flies)).expect("the cell has ids left");
+        let mut ends = None;
+        for tick in 1..=50 {
+            universe.step(tick, &ready(B, false), 8, StepReason::Authority);
+            assert!(flies_on(&universe, (A, ship), C), "{case}, tick {tick}");
+            ends = ends.or(match universe.entity_cell(flies) {
+                Some(A) => None,
+                None => Some(Ends::InTheShip),
+                Some(_) if tick <= 37 => Some(Ends::OnBoard),
+                Some(_) => Some(Ends::OnBoardLater),
+            });
+        }
+        assert_eq!(ends, Some(expected), "{case}");
+    }
+}
+
+/// The client of a player whose character is a ship, or is locked together with
+/// one, does not take the character into the ship, and does not wait for the
+/// inside.
+#[test]
+fn a_player_who_is_a_ship_is_told_of_no_way_in() {
+    for [is_ship, is_locked] in [[true, false], [false, true], [false, false]] {
+        let mut universe = universe(&arenas(&[A]), 1);
+        let player = avatar(&mut universe, Seat(0));
+        let other = commoner(&mut universe, A);
+        edit(&mut universe, A, |cell| {
+            *origin(cell, player) = HULL;
+            *origin(cell, other) = FAR;
+        });
+        aboard(
+            &mut universe,
+            (A, if is_ship { player } else { other }),
+            C,
+            HULL,
+        );
+        if is_locked {
+            lock(&mut universe, A, [player, other]);
+        }
+        let is_kept = is_ship || is_locked;
+        let snapshots = [A, C].map(|id| (id, Arc::new(snapshot(&mut universe, id))));
+        let (doors, snapshots) = (Doors::of(&universe), snapshots.into());
+        let gates = doors.gates(Seat(0), &snapshots);
+        assert_eq!(gates.is_empty(), is_kept, "{gates:?}");
+        let interest = doors.interest(Seat(0), &snapshots, &AddedInterest::default());
+        let behind = interest.cells.iter().find(|seen| seen.cell == C);
+        let behind = behind.expect("the player sees the doorway");
+        assert_eq!(behind.waited_for, !is_kept);
     }
 }

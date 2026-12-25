@@ -43,7 +43,14 @@ pub(crate) struct Work {
 /// What characters inside of crafts repair, who are in another cell than the craft. The
 /// universe says it before each tick, so no snapshot has it.
 #[derive(Debug, Clone, Default, Resource)]
-pub(crate) struct FromInside(pub Arc<Vec<Work>>);
+pub(crate) struct FromInside(Option<Arc<Vec<Work>>>);
+
+impl FromInside {
+    /// No work needs no memory, because every rewind of a client makes such a value.
+    pub fn new(work: Vec<Work>) -> Self {
+        Self((!work.is_empty()).then(|| Arc::new(work)))
+    }
+}
 
 /// How fast somebody with so many points of Repair works.
 fn speed(points: i32, book: &RuleBook) -> u32 {
@@ -161,7 +168,7 @@ fn beside(world: &mut World) -> Vec<Work> {
     let most = world.resource::<RuleBookRes>().0.vehicles.repair.field_most;
     let mut crafts = world.query::<(&Id, &CraftBody, &CraftSystems)>();
     let near: Vec<(SimId, CraftBody, Vec<InternId>)> = (crafts.iter(world))
-        .filter(|(id, ..)| !insides.0.contains(&id.0))
+        .filter(|(id, ..)| !insides.has(id.0))
         .map(|(id, craft, systems)| {
             let needs = damaged(level.vehicles(), systems, most);
             let needs = needs.map(|(hardpoint, _)| hardpoint);
@@ -225,7 +232,7 @@ fn engineers(world: &mut World) -> Vec<Work> {
 /// Only the authority does this.
 pub(super) fn run(world: &mut World) {
     let inside = std::mem::take(&mut *world.resource_mut::<FromInside>());
-    let mut work = inside.0.to_vec();
+    let mut work = inside.0.map_or_else(Vec::new, |work| work.to_vec());
     work.extend(beside(world));
     work.extend(engineers(world));
     let level = world.resource::<Static>().0.clone();

@@ -68,6 +68,11 @@ pub mod motion_flags {
     /// going (JA's ground friction holds back any slower wish, KOTOR's
     /// movers have none).
     pub const PACED: u16 = 1024;
+    /// Ours: a script's push slides the body back at `velocity` under
+    /// Classic movement, for as long as `hold_ms` says. A push that has just
+    /// begun has no time left yet, because the movement stage first finds
+    /// out how far the way is clear (`world::slide`).
+    pub const PUSHED: u16 = 2048;
 }
 
 /// What a step did, for sounds and effects.

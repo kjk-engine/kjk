@@ -7,10 +7,13 @@
 //! make. The character begins with the experience of the party and can take the
 //! levels for it at once.
 
-use super::*;
+use script_ncs::vm::ObjectId;
+
+use crate::action::Action;
+use crate::combat::Sheet;
 use crate::combat::sheet::flags;
 use crate::input::Seat;
-use crate::script::Library;
+use crate::script::{Change, Library, Out, State, View};
 
 /// Makes the characters that the guests asked for in this step. The answer is
 /// whether there was one, because the players then have to see the party anew.

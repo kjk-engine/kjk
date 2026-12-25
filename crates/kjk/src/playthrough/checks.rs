@@ -1307,6 +1307,20 @@ pub fn wall_probes() -> sim::probe::Checks {
             )
         },
     );
+    // The way back into a module a fight took the player out of.
+    let way_back = exits.as_ref().map_or_else(
+        || ("way_back_leads_to_the_module_left", Err("the proving ground has no module".into())),
+        |level| {
+            let refused = BTreeSet::new();
+            let here = Here::new(level, &snapshot, &refused);
+            let ways = ["THERE", "elsewhere", "nowhere"].map(|module| here.way_to(module, [7.0, 0.0, 0.0]));
+            check(
+                "way_back_leads_to_the_module_left",
+                ways.each_ref().map(Option::as_deref) == [Some("own"), Some("other"), None],
+                format!("{ways:?}"),
+            )
+        },
+    );
     // A body half its slide west of the other way out, driven north but
     // sliding east (a backing off), is held back; sliding north it is not.
     let guarded = exits.as_ref().map_or_else(
@@ -1339,6 +1353,7 @@ pub fn wall_probes() -> sim::probe::Checks {
         no_way_round,
         placeable_wedge,
         kept_off,
+        way_back,
         guarded,
         routed("walk_goes_round_a_trigger_that_turned_it_back", 5.0, true),
         routed("walk_goes_through_one_with_no_way_round", 10.0, false),

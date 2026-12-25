@@ -1404,13 +1404,22 @@ fn mods_listed() -> Vec<String> {
             vfs::Game::Kotor2 => "KOTOR 2",
             _ => "KOTOR",
         };
+        let played = crate::installs::played(game);
         let folder = install.data_root.join("override");
         let files = std::fs::read_dir(&folder).map_or(0, |entries| entries.flatten().count());
+        let off = match &played {
+            Some(loaded) if !loaded.profile.uses_override() => ", off in the profile",
+            _ => "",
+        };
         lines.push(format!(
-            "{name} override: {} ({files} files)",
+            "{name} override: {} ({files} files{off})",
             folder.display()
         ));
-        let items = install.workshop_items().items;
+        let items = match &played {
+            Some(loaded) => install.workshop_items_for(&loaded.profile),
+            None => install.workshop_items(),
+        }
+        .items;
         if items.is_empty() {
             lines.push(format!("{name} Workshop: none"));
         }

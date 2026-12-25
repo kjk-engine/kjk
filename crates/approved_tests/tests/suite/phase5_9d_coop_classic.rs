@@ -1649,6 +1649,7 @@ priority = 50
                 enabled: true,
                 path: Some(sim_view_dir),
                 namespace: None,
+                hidden_files: Vec::new(),
             },
             ProfileLayer {
                 name: "view-only".into(),
@@ -1656,9 +1657,12 @@ priority = 50
                 enabled: true,
                 path: Some(view_only_dir),
                 namespace: None,
+                hidden_files: Vec::new(),
             },
         ],
         rules_override: None,
+        foundation: Default::default(),
+        manager: Default::default(),
     };
     let loaded =
         kjk_game::profile::LoadedProfile::from_profile(profile, Some(&tmp)).expect("load profile");

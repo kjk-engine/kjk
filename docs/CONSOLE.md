@@ -191,11 +191,47 @@ Aliases: `arena spawn`.
 
 Available: in-game. Cheat. Example: `spawn g_sithtroop01`
 
-### `vehicle NAME [PILOT]`
+### `vehicle NAME [PILOT] [COUNT]`
 
-Put a vehicle (NAME) in front of you. With PILOT, such as regular, an enemy flies it.
+Put a vehicle (NAME) in front of you. NAME can also be a set of parts for a vehicle, such as courier_scout. With PILOT, such as regular, an enemy flies it. With COUNT there are so many enemies, and they fly as a squad.
 
 Available: in-game. Cheat. Example: `vehicle speeder_bike`
+
+### `wingman NAME PILOT [COUNT]`
+
+Put a vehicle (NAME) with an AI pilot (PILOT) who fights on your side into the area. COUNT is how many of them there are. They follow the ship that you sit in. The wing command gives them orders.
+
+Available: in-game. Cheat. Example: `wingman courier regular 2`
+
+### `wing ORDER`
+
+Give an order to the AI pilots who follow your ship. "free" lets them attack the enemies that they find. "follow" keeps them in the formation. "attack" sends them to the target of your missiles, or to the enemy in front of you. "hold" makes them stay where they are.
+
+Available: in-game. Example: `wing attack`
+
+### `helm ORDER [PERCENT] [METRES]`
+
+Let the ship that you sit in fly by itself. "course" turns it to where you look, and it flies on. "front", "left", "right" and "rear" keep that side of the ship to the target of your missiles, or to the ship in front of you. METRES is how far away your ship stays from it. With 0 it stays as far away as it is now. PERCENT is how much of its top speed it uses, and without it that is 50. "off" ends the order, and so does steering by hand.
+
+Available: in-game. Example: `helm left 50 3000`
+
+### `voyage ORDER [PLACE]`
+
+Let the ship that you sit in travel through the galaxy. "cruise" is a fast flight through the star system. With PLACE, such as dantooine, the ship flies there by itself. Without it the ship flies to where its nose points. "jump" brings the ship to a PLACE in another star system. "land" brings the ship down to a PLACE where ships can land, such as dantooine_courtyard. The ship has to be close to the planet or to the station that has the place. "launch" brings a ship that stands in such a place back into space. "stop" ends the flight, or the charge before it. A jump cannot be stopped.
+
+Available: in-game. Example: `voyage jump tatooine`
+
+### `skiptime MINUTES`
+
+Move the clock of the campaign forward by MINUTES. Characters, fights and conversations do not change. Mods hear of it, for example an economy whose prices go on. When players are in several areas, somebody in each of these areas has to enter this command within a minute. The clock then moves by the shortest time that somebody asked for. Some projects do not allow it.
+
+Available: in-game. Example: `skiptime 480`
+
+### `refit PARTS`
+
+Give the vehicle that you sit in other parts. PARTS is a set of parts for it, such as courier_scout. The name of the vehicle itself brings its usual parts back.
+
+Available: in-game. Cheat. Example: `refit courier_scout`
 
 ### `clearfoes`
 
@@ -233,9 +269,9 @@ Available: anywhere. Example: `load 0003`
 
 ### `mods [COMMANDS]`
 
-List active override folders and Steam Workshop mods in load order. Use "mods commands" to list custom mod commands and any skipped kjkconsole.2da rows.
+List active override folders and Steam Workshop mods in load order. Use "mods commands" to list custom mod commands and any skipped kjkconsole.2da rows. Use "mods costs" to list the simulation time, fuel, events and network bytes of each mod with code.
 
-Available: anywhere. Example: `mods commands`
+Available: anywhere. Example: `mods costs`
 
 ### `reloadvehicles`
 
@@ -280,6 +316,18 @@ Available: --cmds scripts only. Example: `screenshot hall`
 Capture every frame for TIME (real time) as raw RGB to NAME.rgb. With FPS (like 30fps, from 16 to 120), the game's time moves exactly 1/FPS of a second for each frame, and the film clock starts again at 0.
 
 Available: --cmds scripts only. Example: `film 80s pad 30fps`
+
+### `roll NAME FPS`
+
+Record every rendered frame to NAME.rgb while the next script commands run. Game time moves 1/FPS of a second for each frame (16fps to 120fps). End it with "cut". Only one roll can run at a time, with no "film" inside it.
+
+Available: --cmds scripts only. Example: `roll hud 60fps`
+
+### `cut`
+
+End the roll. Game time follows real time again. The command finishes when all frames and NAME.txt are written.
+
+Available: --cmds scripts only. Example: `cut`
 
 ### `path FILE`
 

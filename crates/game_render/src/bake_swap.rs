@@ -19,7 +19,7 @@
 use asset_odyssey::texture::{Encoding, TextureIr};
 use bevy::mesh::VertexAttributeValues;
 use bevy::prelude::*;
-use kjk_game::scene::ActiveScenes;
+use kjk_game::scene::{ActiveScenes, CellSceneEntry};
 use kjk_game::viewer::{DIR_LIGHTMAP_SUFFIX, LoadedScene};
 
 use std::collections::BTreeMap;
@@ -94,11 +94,12 @@ pub fn swap_baked_light(
     // the spawned materials use. Neither the primary scene's revision nor its
     // content's moves, so no system spawns it again.
     let mut scenes = world.resource_mut::<ActiveScenes>();
-    let Some(entry) = scenes.bypass_change_detection().primary_entry_mut() else {
+    let entry = scenes.bypass_change_detection().primary_entry_mut();
+    let Some(shown) = entry.and_then(CellSceneEntry::scene_mut) else {
         return Err(("no scene is shown".into(), Box::new(new)));
     };
-    std::mem::swap(&mut entry.scene.images, &mut new.images);
-    *entry.scene = new;
+    std::mem::swap(&mut shown.images, &mut new.images);
+    *shown = new;
     world
         .resource_mut::<kjk_game::light_probes::ProbesSwapped>()
         .0 += 1;

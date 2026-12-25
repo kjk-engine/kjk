@@ -318,7 +318,7 @@ impl<const KIND: u8> IdCounter<KIND> {
         for run in &mut self.spans {
             let mut parts = marks.unused(KIND as usize, *run);
             parts.sort_by_key(|part| part.left());
-            *run = parts.pop().unwrap_or_default();
+            *run = parts.pop().unwrap_or_else(IdSpan::default);
             for part in parts {
                 all.give_back(part);
             }

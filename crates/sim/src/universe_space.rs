@@ -886,7 +886,7 @@ impl Universe {
     /// of it.
     pub(crate) fn crew_of(&mut self, cell: CellId, id: SimId) -> BTreeSet<Seat> {
         let crews = self.aboard(cell, &[(id, [0; 3])], &[]);
-        crews.into_iter().next().unwrap_or_default()
+        crews.into_iter().next().unwrap_or_else(BTreeSet::new)
     }
 
     /// The players on board of each ship, and those in `floating` beside the ship that
@@ -1031,7 +1031,7 @@ impl Universe {
                     _ => None,
                 })
                 .collect();
-            let ships = self.cell_mut(cell).map(ships_in).unwrap_or_default();
+            let ships = self.cell_mut(cell).map(ships_in).unwrap_or_else(Vec::new);
             if self.demote_cell(cell).is_err() {
                 continue;
             }
@@ -1081,7 +1081,11 @@ impl Universe {
             if (self.activate_cell(cell, frame, level, WorldConfig::one_seat())).is_err() {
                 continue;
             }
-            let woken = self.space.asleep.remove(&cell).unwrap_or_default();
+            let woken = self
+                .space
+                .asleep
+                .remove(&cell)
+                .unwrap_or_else(Asleep::default);
             for (follower, entity) in woken.followers {
                 if let Some(frame) = self.frames().get(&follower).copied() {
                     self.set_frame(CellFrame {

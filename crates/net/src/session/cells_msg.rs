@@ -21,8 +21,9 @@
 //!         29 = a part of a large snapshot (`parts`)       (host to client)
 //!         30 = cell varint, epoch u16 (0: the cell was only prepared)
 //!                                                         (host to client)
-//!         31 = cell varint, epoch u16, action             (client to host)
-//!         32 = cell varint, epoch u16, message 11, 12, 15 or 24
+//!         31 = cell varint, epoch u16, entity varint (+ 1, 0 none), action
+//!                                                         (client to host)
+//!         32 = cell varint, epoch u16, message 11, 12, 15, 24 or 33
 //!                                                         (host to client)
 //! CELLS         = universe, piece*
 //! universe      = tick varint, since varint, every u8, time varint (ms),
@@ -49,6 +50,10 @@
 //!   of the cell and does nothing else (`CellActivate::only_portals`). The
 //!   host sends it when a portal comes, goes or changes while the cell is
 //!   active.
+//! - Message 31 says which entity has the number of the object that its action
+//!   names. The number of a visitor that left the cell is used again, and the
+//!   host drops an action for another object than the player saw
+//!   (`CellAction::admit`).
 //! - Message 32 says in which cell a screen, a sound, an explosion, a mod's
 //!   notice or a craft with its contacts is. A client that does not have the
 //!   cell with that epoch drops it (`CellNotice::admit`). The messages 11, 12,
@@ -64,8 +69,8 @@
 
 use std::borrow::Cow;
 
-use sim::action::{Action, ActionRoute};
-use sim::{Announcement, CellFrame, CellId, Portal, SimId};
+use sim::action::{Action, ActionRoute, TargetRef};
+use sim::{Announcement, CellFrame, CellId, Kind, Portal, SimId, Snapshot};
 
 use super::msg::{
     CommandRun, InstallRequest, MAX_FRAGMENTS, Message, announcement, can_be_of_a_cell,
@@ -132,6 +137,13 @@ fn stay(input: &mut Reader<'_>) -> Result<(CellId, u16), WireError> {
 /// An optional number as itself + 1, or 0 for none.
 fn put_option(out: &mut Vec<u8>, value: Option<u64>) {
     put_varint(out, value.map_or(0, |value| value + 1));
+}
+
+/// An optional number of 32 bits that `put_option` wrote.
+fn option(input: &mut Reader<'_>, what: &'static str) -> Result<Option<u32>, WireError> {
+    let number = input.varint(what)?.checked_sub(1);
+    let number = number.map(u32::try_from).transpose();
+    number.map_err(|_| WireError::Invalid { what })
 }
 
 /// What a client loads to be ready for a cell.
@@ -336,12 +348,26 @@ impl CellDeactivate {
 pub struct CellAction {
     pub cell: CellId,
     pub epoch: u16,
+    /// Who has the number of the object that the action names, as the player
+    /// saw it.
+    pub object: Option<SimId>,
     pub action: Action,
 }
 
 impl CellAction {
+    /// What a player asks who sees `there`, the cell's snapshot.
+    pub fn new(cell: CellId, epoch: u16, action: Action, there: Option<&Snapshot>) -> CellAction {
+        CellAction {
+            cell,
+            epoch,
+            object: object_of(&action, cell, there),
+            action,
+        }
+    }
+
     pub fn put(&self, out: &mut Vec<u8>) {
         put_cell(out, self.cell, self.epoch);
+        put_option(out, self.object.map(|object| object.0.into()));
         out.extend_from_slice(&self.action.to_bytes());
     }
 
@@ -350,6 +376,7 @@ impl CellAction {
         Ok(CellAction {
             cell,
             epoch,
+            object: option(input, "object of an action")?.map(SimId),
             action: Action::from_bytes(input.rest())
                 .map_err(|_| WireError::Invalid { what: "action" })?,
         })
@@ -362,7 +389,7 @@ impl CellAction {
 pub struct CellNotice<'a> {
     pub cell: CellId,
     pub epoch: u16,
-    /// Message 11, 12, 15 or 24. No other one can be here.
+    /// Message 11, 12, 15, 24 or 33. No other one can be here.
     pub message: Box<Message<'a>>,
 }
 
@@ -421,6 +448,8 @@ pub enum ActionRefusal {
     Universe,
     /// The action is for one cell and goes in message 31.
     OneCell,
+    /// The object that the player saw does not have its number any more.
+    Object,
     /// Too many of the player's actions wait.
     Full,
     /// Only the host orders this action.
@@ -440,11 +469,26 @@ pub(super) fn of_universe(action: &Action) -> bool {
     action.route(CellId(0), &|_| None) == ActionRoute::Universe
 }
 
+/// The entity in `there`, the snapshot of `cell`, whose number `action` names.
+fn object_of(action: &Action, cell: CellId, there: Option<&Snapshot>) -> Option<SimId> {
+    let Some(TargetRef::Object { index, .. }) = action.target_ref(cell) else {
+        return None;
+    };
+    let is_it = |kind| matches!(kind, Kind::Object(_, number) if number == index);
+    let mut entities = there?.entities.iter();
+    Some(entities.find(|entity| is_it(entity.kind))?.id)
+}
+
 impl CellAction {
     /// The action as the universe takes it. `stay` is the cell in the
-    /// player's set, and `room` says whether another action of the player
-    /// may wait.
-    pub fn admit(self, stay: Option<CellStay>, room: bool) -> Result<Action, ActionRefusal> {
+    /// player's set, `there` is its newest snapshot, and `room` says whether
+    /// another action of the player may wait.
+    pub fn admit(
+        self,
+        stay: Option<CellStay>,
+        there: Option<&Snapshot>,
+        room: bool,
+    ) -> Result<Action, ActionRefusal> {
         let stay = stay.ok_or(ActionRefusal::Cell)?;
         if stay.epoch != self.epoch {
             return Err(ActionRefusal::Epoch);
@@ -455,6 +499,9 @@ impl CellAction {
         not_for_clients(&self.action)?;
         if of_universe(&self.action) {
             return Err(ActionRefusal::Universe);
+        }
+        if self.object.is_some() && self.object != object_of(&self.action, self.cell, there) {
+            return Err(ActionRefusal::Object);
         }
         if !room {
             return Err(ActionRefusal::Full);
@@ -518,21 +565,18 @@ impl Crossing {
     }
 
     fn read(tick: u64, input: &mut Reader<'_>) -> Result<Crossing, WireError> {
-        let wrong = WireError::Invalid { what: "crossing" };
+        let wrong = || WireError::Invalid { what: "crossing" };
         let crossing = Crossing {
             tick: tick
                 .checked_sub(input.varint("crossing")?)
-                .ok_or(wrong.clone())?,
+                .ok_or_else(wrong)?,
             source: cell(input)?,
             target: cell(input)?,
             entity: SimId(input.varint32("crossing entity")?),
-            portal: match input.varint("crossing portal")?.checked_sub(1) {
-                Some(portal) => Some(u32::try_from(portal).map_err(|_| wrong.clone())?),
-                None => None,
-            },
+            portal: option(input, "crossing portal")?,
         };
         if crossing.source == crossing.target {
-            return Err(wrong);
+            return Err(wrong());
         }
         Ok(crossing)
     }

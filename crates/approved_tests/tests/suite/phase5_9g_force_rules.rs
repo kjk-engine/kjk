@@ -18,6 +18,8 @@
 //!   effect.
 //! - F8: Split Classic cast spending FP at the cast point, and spending
 //!   nothing when the caster dies first or when the mode switches first.
+//! - F9: A mod's row with a shape and no script does in Classic what the
+//!   game's own power of that shape does.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -81,6 +83,8 @@ void SetGlobalNumber(string sIdentifier, int nValue);
 object GetSpellTargetObject();
 // 3
 int ResistForce(object oSource, object oTarget);
+// 4
+int GetSpellId();
 ";
     let catalog = Catalog::parse(nss).expect("parse nwscript");
 
@@ -115,6 +119,19 @@ int ResistForce(object oSource, object oTarget);
     });
     resist_asm.op(Op::Retn);
 
+    // `row_impact`: SetGlobalNumber("row", GetSpellId());
+    let mut row_asm = Asm::default();
+    row_asm.op(Op::Action {
+        routine: 4,
+        args: 0,
+    });
+    row_asm.op(Op::Const(Const::String(b"row".to_vec())));
+    row_asm.op(Op::Action {
+        routine: 1,
+        args: 2,
+    });
+    row_asm.op(Op::Retn);
+
     // `noop_impact`: Retn
     let mut noop_asm = Asm::default();
     noop_asm.op(Op::Retn);
@@ -122,6 +139,7 @@ int ResistForce(object oSource, object oTarget);
     let scripts = BTreeMap::from([
         ("dc_impact".to_string(), dc_asm.build()),
         ("resist_impact".to_string(), resist_asm.build()),
+        ("row_impact".to_string(), row_asm.build()),
         ("noop_impact".to_string(), noop_asm.build()),
     ]);
     Library::new(
@@ -193,6 +211,7 @@ fn make_thing(id: u32, sheet: Sheet, lasting: Vec<Lasting>) -> Thing {
             spawn_player_level: 0,
         }),
         persona: None,
+        away: false,
     }
 }
 
@@ -214,6 +233,7 @@ fn run_cast_global(
     let walks = |_, _| true;
     let view = View {
         things,
+        thing_ids: &[],
         party: &[],
         seats: &[],
         module,
@@ -226,6 +246,8 @@ fn run_cast_global(
         embattled: &[],
         chosen: &[],
         travels: &[],
+        trips: &[],
+        universe: &Default::default(),
         pazaak: &[],
         watches: &[],
         looting: 0,
@@ -237,12 +259,15 @@ fn run_cast_global(
         floor: &floor,
         spot: &spot,
         walks: &walks,
+        asks: &|_, _| None,
         minigame: None,
         held: false,
         combat_ai_replaced: false,
+        delivery: sim::script::CastDelivery::RealTime,
         has_nav_links: false,
         cell_id: sim::CellId::ROOT,
         party_view: None,
+        vehicles: &sim::script::vehicles::NoVehicles,
     };
     let mut state = State::default();
     let mut report = Report::default();
@@ -414,6 +439,7 @@ fn f3_force_save_dc_k1_and_tsl_table() {
             rolled: Vec::new(),
             from_item: false,
             area_effect: None,
+            delivery: sim::script::CastDelivery::RealTime,
         };
         assert_eq!(
             run_cast_global(&lib, &module, &[], no_caster, &mut rng, "dc"),
@@ -437,6 +463,7 @@ fn f3_force_save_dc_k1_and_tsl_table() {
                 last_power: Some(159),
                 level: 10,
             }),
+            delivery: sim::script::CastDelivery::RealTime,
         };
         assert_eq!(
             run_cast_global(
@@ -1074,6 +1101,7 @@ fn f6_force_resistance_k1_and_tsl_table() {
             rolled: Vec::new(),
             from_item: false,
             area_effect: None,
+            delivery: sim::script::CastDelivery::RealTime,
         };
         let mut resisted_count = 0;
         let mut rng = sim::rng::SimRng::new(42, 0);
@@ -1199,14 +1227,6 @@ fn setup_split_cast_world(
     spell_row: u16,
     cost: u16,
 ) -> (SimWorld, Level, SimId, Arc<OneShotCastHook>) {
-    let base = approved_tests::proving_ground();
-    let mut module = (**base.module().expect("module")).clone();
-    if module.force_costs.len() <= usize::from(spell_row) {
-        module.force_costs.resize(usize::from(spell_row) + 1, 0);
-    }
-    module.force_costs[usize::from(spell_row)] = cost;
-    module.force = ForceRules::default();
-
     let mut spells = vec![Talent::default(); usize::from(spell_row) + 1];
     spells[usize::from(spell_row)] = Talent {
         hostile: false,
@@ -1216,7 +1236,24 @@ fn setup_split_cast_world(
     };
     let mut impacts = vec![String::new(); usize::from(spell_row) + 1];
     impacts[usize::from(spell_row)] = "noop_impact".to_string();
-    let lib = force_test_library(spells, impacts);
+    setup_cast_world(force_test_library(spells, impacts), spell_row, cost)
+}
+
+/// A world in a Classic mode with the scripts of `lib`, whose player casts
+/// `spell_row` for `cost` Force points at the first step.
+fn setup_cast_world(
+    lib: Library,
+    spell_row: u16,
+    cost: u16,
+) -> (SimWorld, Level, SimId, Arc<OneShotCastHook>) {
+    let base = approved_tests::proving_ground();
+    let mut module = (**base.module().expect("module")).clone();
+    if module.force_costs.len() <= usize::from(spell_row) {
+        module.force_costs.resize(usize::from(spell_row) + 1, 0);
+    }
+    module.force_costs[usize::from(spell_row)] = cost;
+    module.force = ForceRules::default();
+
     let hook = Arc::new(OneShotCastHook {
         pending: Mutex::new(None),
     });
@@ -1433,5 +1470,49 @@ fn f8_classic_split_cast_spends_at_cast_point_and_drops_on_death_or_switch() {
             after_wait.fp, 10_000,
             "F8 dropped cast never spends FP later"
         );
+    }
+}
+
+// ============================================================================
+// F9: A mod's row with a shape in Classic combat
+// ============================================================================
+
+/// In Classic combat a power does what its impact script says. A mod's row
+/// with a shape and no script runs the script of the game's own power of the
+/// same shape and level, which sees the row of that power. A mod's row with a
+/// script of its own runs that script alone. When the game has no power of
+/// the level, the next lower level takes its place, else the next higher one.
+#[test]
+fn f9_classic_casts_a_shape_as_the_games_own_power() {
+    use sim::combat::force::{Power, Shapes};
+    use sim::combat::spells::{FORCE_POWER_FORCE_SIGHT, FORCE_POWER_LIGHTNING};
+    const MOD_ROW: u16 = rules::rows::spells::K2_ROWS;
+    approved_tests::init_stage_plugins();
+    // The shape and the script of the mod's row, and the row that a script
+    // saw.
+    let cases = [
+        ((Power::Lightning, 2), "", Some(FORCE_POWER_LIGHTNING)),
+        ((Power::Lightning, 1), "", Some(FORCE_POWER_LIGHTNING)),
+        ((Power::Lightning, 2), "row_impact", Some(MOD_ROW)),
+        ((Power::Sight, 3), "", Some(FORCE_POWER_FORCE_SIGHT)),
+        ((Power::Grip, 1), "", None),
+    ];
+    for ((power, level), script, want) in cases {
+        let mut impacts = vec![String::new(); usize::from(MOD_ROW) + 1];
+        for row in [FORCE_POWER_LIGHTNING, FORCE_POWER_FORCE_SIGHT] {
+            impacts[usize::from(row)] = "row_impact".to_string();
+        }
+        impacts[usize::from(MOD_ROW)] = script.to_string();
+        let spells = vec![Talent::default(); impacts.len()];
+        let library = force_test_library(spells, impacts)
+            .with_shapes(Shapes::from_rows([(MOD_ROW, power, level)]));
+        let (mut world, ..) = setup_cast_world(library, MOD_ROW, 20);
+        for tick in 1..=3 {
+            step_tick(&mut world, tick, &TickInput::default());
+        }
+        let seen = world.script_state().numbers.get("row").copied();
+        // A script's global number has one byte with a sign.
+        let want = want.map(|row| i32::from(row as i8));
+        assert_eq!(seen, want, "{power:?} {level} {script:?}");
     }
 }

@@ -58,3 +58,11 @@ pub fn bytes(buffer: &ShaderBuffer) -> Option<&[u8]> {
         ShaderBufferData::Uninitialized(_) => None,
     }
 }
+
+/// The bytes `buffer` holds on the CPU, if any, to change them in place.
+pub fn bytes_mut(buffer: &mut ShaderBuffer) -> Option<&mut [u8]> {
+    match &mut buffer.data {
+        ShaderBufferData::Initialized { data, .. } => Some(data.as_mut_slice()),
+        ShaderBufferData::Uninitialized(_) => None,
+    }
+}

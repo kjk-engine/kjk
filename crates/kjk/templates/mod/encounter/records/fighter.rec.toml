@@ -7,7 +7,10 @@ record = "{{ID}}:vehicle/my_fighter"
 [records.fields]
 name = "Fighter"
 # The model of the fighters in the turret fight of the game.
-{{FIGHTER_MODEL}}
+{{K1}}model = "mgf_sithfighter"
+{{K1}}model_at = [-1.75, 0.0, 0.4]
+{{TSL}}model = "421dxn_14"
+{{TSL}}model_at = [-1.5, 0.0, 0.4]
 mass_kg = 6000
 # Shots hit this box. `half` is half its length, width and height. It is a little
 # larger than the model, so that the fighters are not too hard to hit.

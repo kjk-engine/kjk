@@ -116,13 +116,13 @@ impl Raid {
         raid.sits(RAIDER, pod, 0)?;
         raid.sits(BOARDER, pod, 1)?;
         raid.sits(OWNER, ship, 0)?;
-        raid.to_hull()?;
+        raid.flies_to_hull()?;
         raid.run(TickInput::default(), 0.2);
         Ok(raid)
     }
 
     /// Puts the pod in front of the place where it can break in.
-    fn to_hull(&mut self) -> Result<(), String> {
+    fn flies_to_hull(&mut self) -> Result<(), String> {
         let ship = self.craft(self.ship)?.body.ok_or("the ship has no body")?;
         let catalog = Arc::clone(self.drive.level.vehicles());
         let breach = breach(&catalog, COURIER)?;
@@ -165,7 +165,7 @@ impl Raid {
         } else {
             self.drive.tick(&input)
         };
-        self.hash = step.universe_hash;
+        self.hash = step.universe_hash();
         if let Some(recording) = &mut self.recording {
             recording.push_tick(self.drive.tick, TICK_MS, input, Vec::new(), &step);
         }
@@ -369,7 +369,7 @@ impl Raid {
         let replayed = UniverseRecording::decode(&recording.encode())
             .map_err(|error| error.to_string())?
             .replay(|cell| inside_of(cell, &space));
-        let why = replayed.as_ref().err().cloned().unwrap_or_default();
+        let why = replayed.as_ref().err().cloned().unwrap_or_else(String::new);
         let [loaded, backwards] = [saved, turned].map(|other| other.hash == self.hash);
         let says = format!(
             "equal after loads {loaded}, with the cells in the other order {backwards}, in a recording of {} ticks {} {why}",

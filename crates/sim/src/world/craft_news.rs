@@ -190,8 +190,8 @@ impl CraftNews {
 /// How the crafts are now, or only the craft `only`.
 fn looks(world: &mut World, only: Option<SimId>) -> BTreeMap<SimId, Look> {
     let level = world.resource::<Static>().0.clone();
-    let rules = &world.resource::<RuleBookRes>().0.vehicles;
-    let (worn_at, arrive_m) = (rules.guns.worn_at, rules.orders.arrive_m);
+    let book = &world.resource::<RuleBookRes>().0;
+    let (worn_at, arrive_m) = (book.vehicles.guns.worn_at, book.vehicles.orders.arrive_m);
     let mut crafts = world.query::<(
         &Id,
         &CraftBody,
@@ -265,7 +265,7 @@ fn seers(world: &mut World) -> BTreeSet<SimId> {
         .filter(|(_, seats)| is_player(seats))
         .map(|(id, _)| id.0)
         .collect();
-    seers.extend(world.resource::<craft_seats::Insides>().0.iter());
+    seers.extend(world.resource::<craft_seats::Insides>().crafts());
     let tables = world.resource::<ModComponentTables>();
     for table in 0..tables.descriptors().len() {
         let rows = tables.table_rows(table).into_iter().flatten();
@@ -534,7 +534,10 @@ fn seen(
     if now == ContactLevel::Scanned && was != Some(now) {
         let mut pilots = world.query::<(&Id, &CraftPilot)>();
         let pilot = pilots.iter(world).find(|(id, _)| id.0 == sighting.other);
-        let cargo = match pilot.map(|(_, pilot)| pilot.cargo).unwrap_or_default() {
+        let cargo = match pilot
+            .map(|(_, pilot)| pilot.cargo)
+            .unwrap_or_else(Cargo::default)
+        {
             Cargo::None => "none",
             Cargo::Own => "own",
             Cargo::Dropped => "dropped",
@@ -559,7 +562,12 @@ fn crew(
     };
     let seats = vehicle.seats.iter().enumerate();
     let changes = seats.map(|(nth, seat)| {
-        let of = |look: &Look| look.seats.get(nth).copied().unwrap_or_default();
+        let of = |look: &Look| {
+            look.seats
+                .get(nth)
+                .copied()
+                .unwrap_or_else(Default::default)
+        };
         (nth, seat, of(was), of(now))
     });
     let changes: Vec<_> = changes.filter(|(.., was, now)| was != now).collect();

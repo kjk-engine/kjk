@@ -56,6 +56,22 @@ fn change_fighter(
     });
 }
 
+/// Lets the first character of `pair` grab the second one.
+pub fn lock(universe: &mut Universe, cell: CellId, pair: [SimId; 2]) {
+    let since = universe.campaign().clock.time_ms;
+    for [id, partner] in [pair, [pair[1], pair[0]]] {
+        change_fighter(universe, cell, id, |fighter| {
+            fighter.grapple = Some(Grapple {
+                partner,
+                finisher: 1,
+                grabber: id == pair[0],
+                since,
+                ..Grapple::BLANK
+            });
+        });
+    }
+}
+
 /// Lets `id` follow the first player as a companion.
 fn follow(universe: &mut Universe, cell: CellId, id: SimId) {
     let leader = Some(Seat(0));
@@ -181,7 +197,7 @@ fn one_cell_never_waits() {
         let mut universe = one.expect("the cell");
         universe.set_portals_wait(waits);
         let step = universe.step(1, input, 8, StepReason::Authority);
-        (step.universe_hash, crate::snapshot(&mut universe, A))
+        (step.universe_hash(), crate::snapshot(&mut universe, A))
     };
     let expected = run(false, &TickInput::default());
     for waits in [false, true] {
@@ -208,16 +224,10 @@ fn a_fight_at_a_doorway_waits_too() {
         let enemy = commoner(&mut universe, A);
         stand(&mut universe, A, enemy, NEXT_IN_A);
         universe.step(1, &ready(A, is_ready), 8, StepReason::Authority);
-        for (id, partner) in [(player, other), (other, player)] {
+        for id in [player, other] {
             stand(&mut universe, B, id, NEXT_TO_DOORWAY);
-            let grapple = Grapple {
-                partner,
-                ..Grapple::BLANK
-            };
-            change_fighter(&mut universe, B, id, |fighter| {
-                fighter.grapple = Some(grapple);
-            });
         }
+        lock(&mut universe, B, [player, other]);
         let crossings = step(&mut universe, 2).crossings;
         let expected = Some(if is_ready { A } else { B });
         let cells = [player, other].map(|id| universe.entity_cell(id));
@@ -226,15 +236,15 @@ fn a_fight_at_a_doorway_waits_too() {
     }
 }
 
-/// The state of a save: a loaded game still waits, and its clients have nothing
-/// yet. The hash of the universe covers what the clients have, but only when
-/// portals wait.
+/// A save has which cells the clients had. A game that is loaded has no clients
+/// yet, so nobody waits in it until its host asks for that again. The hash of the
+/// universe covers what the clients have, but only when portals wait.
 #[test]
-fn a_loaded_game_waits_for_new_clients() {
+fn a_loaded_game_waits_only_for_its_host() {
     let hash_after = |waits: bool, cell_ready: bool| {
         let mut universe = doorway(waits, 1);
         let step = universe.step(1, &ready(B, cell_ready), 8, StepReason::Authority);
-        (universe, step.universe_hash)
+        (universe, step.universe_hash())
     };
     assert_eq!(hash_after(false, true).1, hash_after(false, false).1);
     assert_ne!(hash_after(true, true).1, hash_after(true, false).1);
@@ -243,8 +253,19 @@ fn a_loaded_game_waits_for_new_clients() {
     assert!(universe.lets_through(Seat(0), B));
     let head = save(&mut universe);
     assert_eq!(head.waits.ready.len(), 1);
-    let loaded = load(&head, &sim::Level::arena());
-    assert!(loaded.portals_wait() && loaded.ready_cells().is_empty());
+    for has_host in [false, true] {
+        let mut loaded = load(&head, &sim::Level::arena());
+        assert!(!loaded.portals_wait() && loaded.ready_cells().is_empty());
+        if has_host {
+            loaded.set_portals_wait(true);
+        }
+        let player = avatar(&mut loaded, Seat(0));
+        stand(&mut loaded, A, player, IN_DOORWAY);
+        step(&mut loaded, 2);
+        let expected = if has_host { A } else { B };
+        let cell = loaded.seat_cell(Seat(0));
+        assert_eq!(cell, Some(expected), "with a host: {has_host}");
+    }
 
     // Only active cells are ready, so the list cannot grow without an end.
     universe.step(2, &ready(CellId(77), true), 8, StepReason::Authority);

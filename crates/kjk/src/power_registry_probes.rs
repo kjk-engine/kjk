@@ -26,7 +26,7 @@ use vfs::Discovery;
 
 use crate::cli_mod::{OutputFormat, exec_check};
 use crate::sample_mods::{
-    SAMPLES, Scratch, by_id, caster, copy_dir, row_cost, saved_and_loaded, scene_start, scratch,
+    Scratch, by_id, caster, copy_dir, row_cost, samples, saved_and_loaded, scene_start, scratch,
     spells_row, stepped, vitality, world, write_files,
 };
 use crate::scenes::{Stage, seat0};
@@ -104,7 +104,7 @@ pub fn probes() -> Checks {
 
 /// The sample mod's folder in the repository.
 fn mod_dir() -> PathBuf {
-    Path::new(SAMPLES).join("storm-bolt")
+    samples().join("storm-bolt")
 }
 
 /// The stage of `202tel` with the scratch layer under `scratch` and the mod

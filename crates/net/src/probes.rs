@@ -37,8 +37,8 @@ use crate::link::{self, Config, Link, LinkError, MAX_IN_FLIGHT, MAX_WINDOW_BYTES
 use crate::netem::{Conditions, Shaper, ShaperStats};
 use crate::session::msg::Message;
 use crate::wire::{
-    self, Frames, HEADER_LEN, Handshake, MAX_GAMES, MAX_GROUPS, MAX_MESSAGE, MAX_PARTS, MAX_TEXT,
-    PROOF_LEN, PROTOCOL_VERSION, Reader, SLICE, Slice, frame,
+    self, Frames, HEADER_LEN, Handshake, MAX_GAME_NAME, MAX_GAMES, MAX_GROUPS, MAX_MESSAGE,
+    MAX_PARTS, MAX_TEXT, PROOF_LEN, PROTOCOL_VERSION, Reader, SLICE, Slice, frame,
 };
 use crate::{MAX_DATAGRAM, NetTime, Peer, Transport};
 use sim::SimRng;
@@ -66,6 +66,29 @@ pub struct Measure {
     pub name: String,
     pub value: f64,
     pub unit: &'static str,
+}
+
+/// The time that this thread has worked so far, in microseconds. The time in
+/// which it waited for another thread or for a free core does not count, except
+/// on Windows.
+pub fn worked_us() -> f64 {
+    #[cfg(unix)]
+    {
+        let mut now = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // SAFETY: `now` is a valid timespec for the call to fill.
+        let read = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut now) };
+        assert_eq!(read, 0, "every thread has this clock");
+        now.tv_sec as f64 * 1e6 + now.tv_nsec as f64 / 1e3
+    }
+    #[cfg(not(unix))]
+    {
+        static BEGUN: std::sync::LazyLock<std::time::Instant> =
+            std::sync::LazyLock::new(std::time::Instant::now);
+        BEGUN.elapsed().as_secs_f64() * 1e6
+    }
 }
 
 /// Checks and measures in the order they ran.
@@ -112,7 +135,7 @@ pub type Group = (&'static str, fn() -> Probes);
 
 /// Every group, in the order `all` runs them.
 pub fn groups() -> Vec<Group> {
-    let mut list: Vec<Group> = vec![
+    let list: Vec<Group> = vec![
         ("wire", wire_probes),
         ("reliable", || reliable(RELIABLE_SECONDS)),
         ("rtt", rtt),
@@ -134,7 +157,10 @@ pub fn groups() -> Vec<Group> {
         ("rows", crate::codec::rows_probes::probes),
     ];
     #[cfg(feature = "relay")]
-    list.push(("relay", crate::relay_probes::probes));
+    let list = {
+        let relay: Group = ("relay", crate::relay_probes::probes);
+        list.into_iter().chain([relay]).collect()
+    };
     list
 }
 
@@ -1617,7 +1643,7 @@ pub fn handshake() -> Probes {
     // client removes group lists until they fit, and the host still
     // refuses a different digest without naming groups.
     let game = |at: usize| GameFingerprint {
-        game: format!("{at}").repeat(MAX_TEXT),
+        game: format!("{at}").repeat(MAX_GAME_NAME),
         digest: [at as u8; 32],
         groups: vec![("g".repeat(MAX_TEXT), [0; 32]); MAX_GROUPS],
     };
@@ -2477,7 +2503,7 @@ fn corpus() -> Vec<Vec<u8>> {
 const NONCE: u64 = 0x0bad_c0ff_ee00_d00d;
 
 /// One corruption of a corpus packet.
-pub(crate) fn mutate(rng: &mut SimRng, corpus: &[Vec<u8>], out: &mut Vec<u8>) {
+pub fn mutate(rng: &mut SimRng, corpus: &[Vec<u8>], out: &mut Vec<u8>) {
     let pick = |rng: &mut SimRng| &corpus[rng.below(corpus.len() as u32) as usize];
     out.clear();
     out.extend_from_slice(pick(rng));

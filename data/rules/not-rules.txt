@@ -521,6 +521,7 @@ crates/sim_world/src/motion.rs LAND_HOLD  # bit flag: motion_flags
 crates/sim_world/src/motion.rs NO_POWER  # bit flag: a step's events
 crates/sim/src/motion/mod.rs NUDGES  # a search grid: the 27 one-unit nudges' offsets
 crates/sim_world/src/motion.rs PACED  # bit flag: motion_flags
+crates/sim_world/src/motion.rs PUSHED  # bit flag: motion_flags
 crates/sim_world/src/motion.rs ROLL  # bit flag: a step's events
 crates/sim_world/src/motion.rs ROLLING  # bit flag: motion_flags
 crates/sim_world/src/motion.rs RUNNING_BACK  # bit flag: motion_flags
@@ -668,6 +669,7 @@ crates/sim/src/script/locks.rs DOOR_ACTIONS  # DOOR_ACTION_* script constants' n
 crates/sim/src/script/maths.rs DEGREES_PER_RADIAN  # a unit's conversion, 180/π
 crates/sim/src/script/mod.rs CRITERIA  # script constants: CREATURE_TYPE_* names
 crates/sim/src/script/mod.rs FIRST_DIALOG_ANIMATION  # DLG value range: dialoganimations.2da rows
+crates/sim/src/script/mod.rs FIRST_SCRIPTS_PER_STEP  # engine guard: a new area's first scripts a step
 crates/sim/src/script/mod.rs FLOOR_SEARCH_M  # placement: a place's floor search
 crates/sim/src/script/mod.rs HEARD  # perception kind id
 crates/sim/src/script/mod.rs HUNDREDTHS  # units: hundredths of a point
@@ -682,6 +684,7 @@ crates/sim/src/script/mod.rs SEEN  # perception kind id
 crates/sim/src/script/mod.rs TRACE_LINES  # report buffer size
 crates/sim/src/script/mod.rs TRACE_TAIL  # report buffer size
 crates/sim/src/script/mod.rs VANISHED  # perception kind id
+crates/sim/src/script/trace_log.rs TRACE_BLOCK  # report buffer size
 crates/sim/src/script/xp.rs OWN_NPC_XP_BASE  # an experience holder id
 crates/sim/src/script/xp.rs SWITCHED_OUT  # an experience holder id
 crates/sim/src/script/party.rs ACCEPTED  # the party selection screen's exit script var, accepted
@@ -735,6 +738,7 @@ crates/sim_world/src/object.rs DISABLED  # bit flag
 crates/sim_world/src/object.rs HOSTILE  # bit flag
 crates/sim/src/snapshot.rs KEPT_MS  # transport: how long a status waits for every view
 crates/sim/src/snapshot.rs MOST  # how many bytes are collected before they are hashed at once
+crates/sim/src/snapshot.rs MOST_AT_ONCE  # room for entities before they are read, against a count that is a lie
 crates/sim_world/src/object.rs LOCKED  # snapshot field value
 crates/sim_world/src/object.rs OFF  # snapshot field value
 crates/sim_world/src/object.rs ON  # snapshot field value
@@ -831,6 +835,9 @@ crates/sim/src/world/locks.rs SUCCESS  # a talk table strref
 crates/sim/src/world/locks.rs TAKE_20  # a talk table strref
 crates/sim/src/world/movement.rs SUITED  # a talk table strref
 crates/sim/src/world/movement.rs TOUCH  # the trace's surface epsilon twice over: a move's stopping gap, no rule
+crates/sim/src/world/slide.rs PIECE  # the length of one piece of a slide, which only decides how closely it follows the floor
+crates/sim/src/world/slide.rs UNDER_FLOOR  # how far under the floor both games look for a blocked face
+crates/sim/src/world/slide.rs ON_CENTRE  # how near the start of a push counts as on it, a tolerance of a grenade's flight
 crates/sim_world/src/world.rs DOOR_BODY  # derived from sim::target's pick volumes
 crates/sim_world/src/world.rs PLACEABLE_BODY  # derived from sim::target's pick volumes
 crates/sim/src/world/powers.rs HELD  # the held powers' list, no number
@@ -937,6 +944,7 @@ crates/sim/src/action.rs RETIRED_UNPAUSE  # retired player action wire tag kept 
 crates/sim/src/action.rs AI_STYLE  # a player action's wire tag
 crates/sim/src/action.rs CROSS_LINK  # a player action's wire tag
 crates/sim/src/replay.rs CONVERTING_OLDEST  # oldest replay format version the converting replay reader decodes, a format version
+crates/sim/src/replay.rs CLASSIC_FORCE_PUSH  # the recording version of one bump, a format version
 crates/mod_abi/src/wasm.rs ABI_VERSION_V3  # previous mod ABI version still accepted for backward compatibility, a format version
 crates/mod_abi/src/wasm.rs MAX_MOD_NOTICE_PAYLOAD  # mod notice wire payload cap (bytes), an ABI limit
 crates/mod_abi/src/wasm.rs MAX_MOD_NOTICES_PER_MOD_TICK  # per-mod per-tick notice count cap, an ABI limit
@@ -1453,6 +1461,10 @@ crates/sim/src/universe_band.rs LETS_GO  # in which of two cells a fight at a po
 crates/sim/src/universe_io.rs CELL_PARTS_FORMAT  # format version for KJKC standalone cell-parts blobs
 crates/sim/src/universe_io.rs UNIVERSE_HEAD_FORMAT  # format version for KJKU multi-cell universe head blobs
 crates/sim/src/universe_io.rs UNIVERSE_REC_FORMAT  # format version for KJRU multi-cell universe recordings
+crates/sim/src/universe_near.rs AHEAD_S  # what a client restores to predict its own character: for how many seconds of flight it looks ahead of a craft that the player steers
+crates/sim/src/universe_near.rs MOST_NEAR  # what a client restores to predict its own character: the most things that are only near it
+crates/sim/src/universe_near.rs MOST_TIED  # what a client restores to predict its own character: the most things that it has to do with
+crates/sim/src/universe_near.rs REACH_M  # what a client restores to predict its own character: how near a thing has to be, in metres
 crates/sim/src/universe_space.rs FIRST_OWN_CELL  # where the numbers of the cells begin that a universe makes by itself
 crates/sim/src/universe_space.rs LOOKS_MS  # how often a universe looks at its cells in open space, to spread the work
 crates/sim/src/universe_stash.rs MAX_CELL_BYTES  # the most bytes that a stored cell may take unpacked
@@ -1478,6 +1490,7 @@ crates/sim_core/src/id_counter.rs SPANS  # how many runs of ids a counter has at
 crates/sim_core/src/universe.rs CALLERS_GROUP  # saved number, reserved for a rule that no universe has yet
 crates/sim_core/src/universe.rs DEFAULT_ACTIVE_CELLS  # how many cells a new universe steps at once
 crates/sim_core/src/universe.rs FRAME_STEP_MM  # the step by which a frame origin moves, exactly 40,000 sim units
+crates/sim_core/src/universe.rs LEAST_APART  # a guard against a portal without a direction
 crates/sim_core/src/universe.rs MAX_ACTIVE_CELLS  # the most cells that a universe can step at once
 crates/sim_core/src/universe.rs MAX_ORIGIN_MM  # how far from zero the origin of a cell can be
 crates/sim_core/src/universe.rs MM_PER_5_UNITS  # unit conversion, 5 inches are exactly 127 mm
@@ -1531,3 +1544,304 @@ crates/sim_world/src/craft.rs SPECIAL  # a bit flag of a control frame
 crates/sim_world/src/craft.rs TARGET_LOCK  # a bit flag of a control frame
 crates/sim_world/src/rebase.rs STRAIGHT  # a bound of the arithmetic, below which a direction has no heading
 crates/sim_world/src/step.rs SHARED_IDS  # a bit flag on the saved next entity id of a universe with several cells
+crates/mod_abi/src/campaign.rs CADENCES  # a table or a name of the interface for WASM modules, the words for how often a system runs (`[wasm.system] cadence`): in every tick, 25 times, 5 times and once in a second, once in a minute, and only for events and time skips
+crates/mod_abi/src/campaign.rs CURSOR_BYTES  # a number of the interface for WASM modules, the bytes that say where a system goes on
+crates/mod_abi/src/campaign.rs ENDLESS  # a number of the interface for WASM modules, the store never runs out of the item
+crates/mod_abi/src/campaign.rs FUEL_REQUEST  # a limit of the interface for WASM modules, the fuel of a request, such as a trade
+crates/mod_abi/src/campaign.rs FUEL_ROW  # a limit of the interface for WASM modules, the fuel of a function for each row that it reads, besides what the function costs itself
+crates/mod_abi/src/campaign.rs LEG_BYTES  # a number of the interface for WASM modules
+crates/mod_abi/src/campaign.rs MOST_BYTES  # a limit of the interface for WASM modules, the most bytes of a name
+crates/mod_abi/src/campaign.rs MOST_CREATURES  # a limit of the interface for WASM modules, the most living creatures that mods made in one area, and so the most of one encounter
+crates/mod_abi/src/campaign.rs MOST_ENCOUNTER_RANGE_M  # a limit of the interface for WASM modules, the farthest that a creature of an encounter can appear from the character, in metres
+crates/mod_abi/src/campaign.rs MOST_LEGS  # a limit of the interface for WASM modules, the most parts of one trade
+crates/mod_abi/src/campaign.rs MOST_PRICES  # a limit of the interface for WASM modules, the most prices of one call of `kjk_price_quote`
+crates/mod_abi/src/campaign.rs MOST_TABLES  # a limit of the interface for WASM modules, the most tables of one mod
+crates/mod_abi/src/campaign.rs MOST_TABLE_BYTES_OF_MOD  # a limit of the interface for WASM modules, the most bytes that the tables of one mod can have, by what it declares
+crates/mod_abi/src/campaign.rs MOST_TABLE_VALUE_BYTES  # a limit of the interface for WASM modules, the most bytes of one row's value
+crates/mod_abi/src/campaign.rs PRICE_FUEL  # a limit of the interface for WASM modules, the fuel of one call of `kjk_price_quote`
+crates/mod_abi/src/campaign.rs ROW_HEAD  # a number of the interface for WASM modules, the bytes that `table_scan` writes for a row before its key: the lengths of the key and of the value
+crates/mod_abi/src/campaign.rs SYSTEM_DONE  # a number of the interface for WASM modules, what `kjk_system_tick` and `kjk_on_time_advance` give when the work is done
+crates/mod_abi/src/campaign.rs SYSTEM_FUEL  # a limit of the interface for WASM modules, the most fuel of one call of `kjk_system_tick` and `kjk_on_time_advance`
+crates/mod_abi/src/campaign.rs SYSTEM_MORE  # a number of the interface for WASM modules, what they give when the work goes on
+crates/mod_abi/src/campaign.rs TRADE_HEAD  # a number of the interface for WASM modules
+crates/mod_abi/src/interop.rs EMPTY  # a table or a name of the interface for WASM modules, room for one value, empty
+crates/mod_abi/src/interop.rs EVENT_FUEL  # a limit of the interface for WASM modules, the fuel of one call of `kjk_on_event`
+crates/mod_abi/src/interop.rs FUEL_CALL  # a limit of the interface for WASM modules, what the host counts for a call of a mod's function itself, besides the fuel that the module uses
+crates/mod_abi/src/interop.rs FUEL_CHANGE  # a limit of the interface for WASM modules, the fuel of a function that changes a value, or sends an event or a notice
+crates/mod_abi/src/interop.rs FUEL_FIND  # a limit of the interface for WASM modules, the fuel of a function that looks for something, such as a row of a table, the place of a character or an object with a tag
+crates/mod_abi/src/interop.rs FUEL_READ  # a limit of the interface for WASM modules, the fuel of a function that reads a value
+crates/mod_abi/src/interop.rs MOST_VALUE_BYTES  # a limit of the interface for WASM modules, the most bytes of an encoded value: its kind and 256 bytes
+crates/mod_abi/src/interop.rs SCOPE_EVERYBODY  # a number of the interface for WASM modules, the scope of a value that every player's game knows
+crates/mod_abi/src/interop.rs SCOPE_HOST  # a number of the interface for WASM modules, the scope of a value that only the host knows
+crates/mod_abi/src/interop.rs SERVICE_STATUS  # a number of the interface for WASM modules, `service_call` adds this to a status above 0 that a service answered with, and turns it negative
+crates/mod_abi/src/lib.rs CALLER_IN_CRAFT  # a bit flag of the interface for WASM modules, bit 10 of `Self::reserved`: set when the key belongs to a channel of a seat
+crates/mod_abi/src/pilots.rs AS_TOLD  # a number of the interface for WASM modules, the pilot carries out the order that it has
+crates/mod_abi/src/pilots.rs ATTACK  # a number of the interface for WASM modules, it attacks the vehicle `Plan::target` and nobody else
+crates/mod_abi/src/pilots.rs BY_RECORD  # a number of the interface for WASM modules, what the engine would choose with the numbers of the pilot's record
+crates/mod_abi/src/pilots.rs CALLED  # a bit flag of the interface for WASM modules, it has called for help in this fight
+crates/mod_abi/src/pilots.rs CALL_FOR_HELP  # a number of the interface for WASM modules, friends who have nothing to do come and attack its enemy
+crates/mod_abi/src/pilots.rs CARGO  # a bit flag of the interface for WASM modules, it has goods that others may want
+crates/mod_abi/src/pilots.rs DROP_CARGO  # a number of the interface for WASM modules, it throws its goods away, so that the enemies stop to take them
+crates/mod_abi/src/pilots.rs FIGHT  # a number of the interface for WASM modules
+crates/mod_abi/src/pilots.rs FLEE  # a number of the interface for WASM modules, it flies away from its enemies
+crates/mod_abi/src/pilots.rs FLEES  # a bit flag of the interface for WASM modules, the pilot flees from its enemies
+crates/mod_abi/src/pilots.rs FOLLOW  # a number of the interface for WASM modules, it keeps its place in its squad and attacks nobody
+crates/mod_abi/src/pilots.rs FREE  # a number of the interface for WASM modules, it attacks the enemies that it finds
+crates/mod_abi/src/pilots.rs FRIENDS  # a bit flag of the interface for WASM modules, somebody could come to help who attacks nobody yet
+crates/mod_abi/src/pilots.rs GO  # a number of the interface for WASM modules, it goes to the place `Plan::at`, and it attacks the enemies that it finds on its way
+crates/mod_abi/src/pilots.rs HOLD  # a number of the interface for WASM modules, it goes to the place `Plan::at`, stays there and attacks nobody
+crates/mod_abi/src/pilots.rs HUNTED  # a bit flag of the interface for WASM modules, a missile follows the vehicle
+crates/mod_abi/src/pilots.rs LOOT  # a bit flag of the interface for WASM modules, it has goods that it took from somebody else
+crates/mod_abi/src/pilots.rs MOST_CHOICES_OF_CALL  # a limit of the interface for WASM modules, the most pilots of one call of `kjk_pilot_decide`
+crates/mod_abi/src/pilots.rs MOST_GUNNERS_OF_CALL  # a limit of the interface for WASM modules, the most gunners of one call of `kjk_turret_choose`
+crates/mod_abi/src/pilots.rs MOST_MISSILES_OF_CALL  # a limit of the interface for WASM modules, the most missiles of one call of `kjk_missile_guide`
+crates/mod_abi/src/pilots.rs MOST_PILOT_HOOKS  # a limit of the interface for WASM modules, how many planners, functions for choices, gunners and guides one mod can have
+crates/mod_abi/src/pilots.rs MOST_PLANS_OF_CALL  # a limit of the interface for WASM modules, the most pilots of one call of `kjk_pilot_plan`
+crates/mod_abi/src/pilots.rs MOST_PREY_OF_GUNNER  # a limit of the interface for WASM modules, the most enemies that one gunner can choose from
+crates/mod_abi/src/pilots.rs PARTY  # a bit flag of the interface for WASM modules, it fights for the players' party
+crates/mod_abi/src/pilots.rs PLAN_FUEL  # a limit of the interface for WASM modules, the fuel of one call of `kjk_pilot_plan`
+crates/mod_abi/src/pilots.rs PURE_FUEL  # a limit of the interface for WASM modules, the fuel of one call of each of the other three functions
+crates/mod_abi/src/pilots.rs SURRENDER  # a number of the interface for WASM modules, it gives up
+crates/mod_abi/src/providers.rs ALLY  # a number of the interface for WASM modules
+crates/mod_abi/src/providers.rs ARRIVE  # a number of the interface for WASM modules, how far from the surface the ship comes out
+crates/mod_abi/src/providers.rs CHARGE  # a number of the interface for WASM modules, how long the engines charge before a fast flight
+crates/mod_abi/src/providers.rs CRUISE  # a number of the interface for WASM modules, how fast the ship can fly where it is now
+crates/mod_abi/src/providers.rs ENEMY  # a number of the interface for WASM modules
+crates/mod_abi/src/providers.rs GENERATE_FUEL  # a limit of the interface for WASM modules, the fuel of a call of `kjk_space_generate`
+crates/mod_abi/src/providers.rs GROUPS  # a number of the interface for WASM modules, the groups that follow are there
+crates/mod_abi/src/providers.rs HIDDEN  # a number of the interface for WASM modules, a planet or a station is between the two crafts
+crates/mod_abi/src/providers.rs JUMP  # a number of the interface for WASM modules, whether the ship may jump
+crates/mod_abi/src/providers.rs KEEP  # a number of the interface for WASM modules, the groups so far stay
+crates/mod_abi/src/providers.rs LAND  # a number of the interface for WASM modules, whether the ship may fly down to an area
+crates/mod_abi/src/providers.rs LAUNCH  # a number of the interface for WASM modules, how long the ship prepares before it leaves an area for space
+crates/mod_abi/src/providers.rs LIGHT_YEAR_KM  # a number of the interface for WASM modules, how many kilometres a light year has
+crates/mod_abi/src/providers.rs MOST_CALLS_OF_SECTOR  # a limit of the interface for WASM modules, the most calls of `kjk_space_generate` for one sector
+crates/mod_abi/src/providers.rs MOST_DETAILS_OF_CALL  # a limit of the interface for WASM modules, the most rows of a call of `kjk_space_detail`
+crates/mod_abi/src/providers.rs MOST_DETAILS_OF_TICK  # a limit of the interface for WASM modules, the most rows that `kjk_space_detail` of all mods together gets in a tick of a cell
+crates/mod_abi/src/providers.rs MOST_GENERATORS  # a limit of the interface for WASM modules, the most generators of a mod
+crates/mod_abi/src/providers.rs MOST_GOODS_OF_CALL  # a limit of the interface for WASM modules, the most rows of a call of `kjk_space_prices`
+crates/mod_abi/src/providers.rs MOST_GROUPS  # a limit of the interface for WASM modules, the most groups of ships at a point of interest that a mod can see or create
+crates/mod_abi/src/providers.rs MOST_LOOKS_OF_CALL  # a limit of the interface for WASM modules, the most rows of a call of `kjk_space_sensors`
+crates/mod_abi/src/providers.rs MOST_LOOKS_OF_TICK  # a limit of the interface for WASM modules, the most rows that `kjk_space_sensors` of all mods together gets in a tick of a cell
+crates/mod_abi/src/providers.rs MOST_TEXT_OF_CALL  # a limit of the interface for WASM modules, the most bytes of text of a call of `kjk_space_generate`
+crates/mod_abi/src/providers.rs NOBODY  # a number of the interface for WASM modules, nobody is there
+crates/mod_abi/src/providers.rs NONE  # a number of the interface for WASM modules, it may
+crates/mod_abi/src/providers.rs NOT_NOW  # a number of the interface for WASM modules, it is not possible now
+crates/mod_abi/src/providers.rs NO_DRIVE  # a number of the interface for WASM modules, the ship has no drive for it
+crates/mod_abi/src/providers.rs NO_SUCH_PLACE  # a number of the interface for WASM modules, nobody knows the place
+crates/mod_abi/src/providers.rs NO_WAY  # a number of the interface for WASM modules, no way leads there
+crates/mod_abi/src/providers.rs PLAYER  # a number of the interface for WASM modules, a player is on board of the own craft
+crates/mod_abi/src/providers.rs PROVIDER_FUEL  # a limit of the interface for WASM modules, the fuel of a call of each function except `kjk_space_generate`
+crates/mod_abi/src/providers.rs RECORD  # a number of the interface for WASM modules, the groups of the fight `Visited::encounter` are there
+crates/mod_abi/src/providers.rs SECTOR_KM  # a table or a name of the interface for WASM modules, how many kilometres a sector is long, wide and high
+crates/mod_abi/src/providers.rs SENSOR_REACH  # a table or a name of the interface for WASM modules, how many times as far as usual the engine can look for other crafts (`[space.sensors].reach`)
+crates/mod_abi/src/providers.rs STAGE  # a number of the interface for WASM modules, whether the ship goes on with its jump at the stage `nth` of `of`
+crates/mod_abi/src/providers.rs TARGET  # a number of the interface for WASM modules, the missiles of a player are aimed at the craft
+crates/mod_abi/src/providers.rs THREAT  # a number of the interface for WASM modules, the craft attacks one with a player on board
+crates/mod_abi/src/providers.rs TOO_CLOSE  # a number of the interface for WASM modules, the ship is too close to `Way::place`
+crates/mod_abi/src/providers.rs TOO_FAR  # a number of the interface for WASM modules, the ship is too far away from `Way::place`
+crates/mod_abi/src/providers.rs WAIT  # a number of the interface for WASM modules, whether the ship can come out where `ships` ships are already
+crates/mod_abi/src/space.rs CHARGES  # a number of the interface for WASM modules, it charges for a fast flight, a jump, a landing or a launch
+crates/mod_abi/src/space.rs CRUISE  # a number of the interface for WASM modules, it flies fast to a body, a station or a point of interest of its star system
+crates/mod_abi/src/space.rs CRUISES  # a number of the interface for WASM modules, it is on a fast flight through its star system
+crates/mod_abi/src/space.rs JUMP  # a number of the interface for WASM modules, it jumps to another star system
+crates/mod_abi/src/space.rs JUMPS  # a number of the interface for WASM modules, it is in a jump, and in no star system
+crates/mod_abi/src/space.rs LAND  # a number of the interface for WASM modules, it lands in an area
+crates/mod_abi/src/space.rs LANDS  # a number of the interface for WASM modules, it flies down to an area
+crates/mod_abi/src/space.rs LAUNCH  # a number of the interface for WASM modules, it takes off from the area that it stands in
+crates/mod_abi/src/space.rs MOST_NEW_OBJECTS  # a limit of the interface for WASM modules, the most objects that one mod can create in a tick
+crates/mod_abi/src/space.rs MOST_OBJECT_M_S  # a limit of the interface for WASM modules, the fastest that a new object can drift along each axis, in metres per second
+crates/mod_abi/src/space.rs NAMES  # a table or a name of the interface for WASM modules, the same words for scripts, each at the place of its number
+crates/mod_abi/src/space.rs NONE  # a number of the interface for WASM modules, the ship is on no journey
+crates/mod_abi/src/space.rs RISES  # a number of the interface for WASM modules, it comes up from an area
+crates/mod_abi/src/space.rs STOP  # a number of the interface for WASM modules, it stops charging, or it returns from a fast flight to its usual speed
+crates/mod_abi/src/vehicle.rs ACCEL  # a number of the interface for WASM modules, how fast the vehicle speeds up forward
+crates/mod_abi/src/vehicle.rs ACTIVE  # a bit flag of the interface for WASM modules, the effect that its key starts lasts now
+crates/mod_abi/src/vehicle.rs AIR  # a number of the interface for WASM modules
+crates/mod_abi/src/vehicle.rs ASSIST_OFF  # a bit flag of the interface for WASM modules, the pilot wants to fly without the flight assist
+crates/mod_abi/src/vehicle.rs ATTACK  # a number of the interface for WASM modules, it attacks the vehicle `target` and nobody else
+crates/mod_abi/src/vehicle.rs BEGAN  # a bit flag of the interface for WASM modules, this effect began in this tick
+crates/mod_abi/src/vehicle.rs BOOST  # a bit flag of the interface for WASM modules
+crates/mod_abi/src/vehicle.rs BOOST_SPEED  # a table or a name of the interface for WASM modules
+crates/mod_abi/src/vehicle.rs BRAKE  # a number of the interface for WASM modules
+crates/mod_abi/src/vehicle.rs CRAFT_DAMAGE_FUEL  # a limit of the interface for WASM modules, the fuel of one call of `kjk_on_craft_damage`
+crates/mod_abi/src/vehicle.rs CREW  # a bit flag of the interface for WASM modules, the guns of this seat have an AI gunner while nobody sits here
+crates/mod_abi/src/vehicle.rs DETECTED  # a number of the interface for WASM modules, the sensors know that something is there
+crates/mod_abi/src/vehicle.rs DOCKED  # a bit flag of the interface for WASM modules, another vehicle or a station holds it
+crates/mod_abi/src/vehicle.rs DOWN_ACCEL  # a number of the interface for WASM modules
+crates/mod_abi/src/vehicle.rs ENDED  # a bit flag of the interface for WASM modules, this effect ended in this tick
+crates/mod_abi/src/vehicle.rs FOLLOW  # a number of the interface for WASM modules, it joins the squad of the vehicle `target`, keeps its place there and attacks nobody
+crates/mod_abi/src/vehicle.rs FREE  # a number of the interface for WASM modules, it attacks the enemies that it finds
+crates/mod_abi/src/vehicle.rs FUEL_CAST  # a limit of the interface for WASM modules, the fuel of `cast`
+crates/mod_abi/src/vehicle.rs FUEL_CONTACT  # a limit of the interface for WASM modules, the fuel of `contacts` for each contact, because the host has to find out who is an enemy and how strong it is
+crates/mod_abi/src/vehicle.rs FUEL_CRAFT  # a limit of the interface for WASM modules, the fuel of `read`, which works out the facts of a vehicle
+crates/mod_abi/src/vehicle.rs GO  # a number of the interface for WASM modules, it goes to a place, and it attacks the enemies that it finds on its way
+crates/mod_abi/src/vehicle.rs GROUNDED  # a bit flag of the interface for WASM modules, it stands on the ground
+crates/mod_abi/src/vehicle.rs HANDLING_FUEL  # a limit of the interface for WASM modules, the fuel of one call of `kjk_handling`
+crates/mod_abi/src/vehicle.rs HANDLING_STATE_BYTES  # a number of the interface for WASM modules, the bytes that a handling model keeps for each vehicle from one tick to the next
+crates/mod_abi/src/vehicle.rs HOLD  # a number of the interface for WASM modules, it goes to a place, stays there and attacks nobody
+crates/mod_abi/src/vehicle.rs IDENTIFIED  # a number of the interface for WASM modules, they know what it is
+crates/mod_abi/src/vehicle.rs IN_SPACE  # a bit flag of the interface for WASM modules, it is in open space
+crates/mod_abi/src/vehicle.rs JUMP  # a bit flag of the interface for WASM modules
+crates/mod_abi/src/vehicle.rs JUMP_TIME  # a number of the interface for WASM modules, how long the jump drive charges
+crates/mod_abi/src/vehicle.rs LANDING_GEAR  # a bit flag of the interface for WASM modules
+crates/mod_abi/src/vehicle.rs LEFT_ACCEL  # a number of the interface for WASM modules
+crates/mod_abi/src/vehicle.rs MASS  # a number of the interface for WASM modules
+crates/mod_abi/src/vehicle.rs MOST_HANDLING_KEYS  # a limit of the interface for WASM modules, the most numbers of one handling model
+crates/mod_abi/src/vehicle.rs MOST_HANDLING_MODELS  # a limit of the interface for WASM modules, the most handling models of one mod
+crates/mod_abi/src/vehicle.rs MOST_NEW_CRAFTS  # a limit of the interface for WASM modules, how many vehicles one mod can create in a tick
+crates/mod_abi/src/vehicle.rs MOST_NEW_CRAFT_M  # a limit of the interface for WASM modules, how far from the vehicle or the character that it names a new vehicle can be, in metres
+crates/mod_abi/src/vehicle.rs MOST_PARTS_OF_CALL  # a limit of the interface for WASM modules, the most parts of one call of `kjk_part_tick`
+crates/mod_abi/src/vehicle.rs MOST_PART_HOOKS  # a limit of the interface for WASM modules, the most part hooks of one mod
+crates/mod_abi/src/vehicle.rs MOST_STAT_EFFECTS  # a limit of the interface for WASM modules, the most effects of mods on one vehicle
+crates/mod_abi/src/vehicle.rs MOST_STAT_MS  # a limit of the interface for WASM modules, the longest time that such an effect lasts, in milliseconds
+crates/mod_abi/src/vehicle.rs NAMES  # a table or a name of the interface for WASM modules, the same words for scripts, each at the place of its number
+crates/mod_abi/src/vehicle.rs OBJECT  # a bit flag of the interface for WASM modules, it is an object in space that nobody flies, such as a cargo capsule or a mine
+crates/mod_abi/src/vehicle.rs ON  # a bit flag of the interface for WASM modules
+crates/mod_abi/src/vehicle.rs OUT  # a bit flag of the interface for WASM modules, the vehicle is out of action
+crates/mod_abi/src/vehicle.rs PARTY  # a bit flag of the interface for WASM modules, it is on the side of the players
+crates/mod_abi/src/vehicle.rs PART_FUEL  # a limit of the interface for WASM modules, the fuel of one call of `kjk_part_tick`
+crates/mod_abi/src/vehicle.rs PART_MS  # a limit of the interface for WASM modules, the shortest and the longest time between two turns of a part, in milliseconds (`[vehicle.parts.<name>].every_ms`), and the time that a hook gets which names none
+crates/mod_abi/src/vehicle.rs PART_MS_DEFAULT  # a limit of the interface for WASM modules
+crates/mod_abi/src/vehicle.rs PITCH  # a number of the interface for WASM modules, how fast it turns
+crates/mod_abi/src/vehicle.rs PLAYER  # a bit flag of the interface for WASM modules, a player plays the character who sits here
+crates/mod_abi/src/vehicle.rs RIGHT_ACCEL  # a number of the interface for WASM modules
+crates/mod_abi/src/vehicle.rs ROLL  # a number of the interface for WASM modules
+crates/mod_abi/src/vehicle.rs SCANNED  # a number of the interface for WASM modules, they know what is in it
+crates/mod_abi/src/vehicle.rs SEAT_CHANNELS  # a table or a name of the interface for WASM modules, the channels of the engine that a seat can have
+crates/mod_abi/src/vehicle.rs SENSORS  # a number of the interface for WASM modules, how far the vehicle's own sensors reach
+crates/mod_abi/src/vehicle.rs SHIELD  # a number of the interface for WASM modules, the most points of each shield
+crates/mod_abi/src/vehicle.rs SHIELD_RECHARGE  # a number of the interface for WASM modules, how fast the shields get their points back
+crates/mod_abi/src/vehicle.rs SIGNATURE  # a number of the interface for WASM modules, how far others find the vehicle
+crates/mod_abi/src/vehicle.rs SPECIAL  # a bit flag of the interface for WASM modules
+crates/mod_abi/src/vehicle.rs STAT_CHANGE  # a limit of the interface for WASM modules, by how many thousandths one effect of a mod can lower and raise a number of a vehicle
+crates/mod_abi/src/vehicle.rs STAT_EFFECTS_OF_MOD  # a limit of the interface for WASM modules, how many of them each mod can have, whatever the other mods do
+crates/mod_abi/src/vehicle.rs STEERED  # a bit flag of the interface for WASM modules, somebody steers it: a character or an AI pilot
+crates/mod_abi/src/vehicle.rs STEERS  # a bit flag of the interface for WASM modules, who sits here steers the vehicle
+crates/mod_abi/src/vehicle.rs THRUST  # a table or a name of the interface for WASM modules, forward, back, to the left, to the right, up and down
+crates/mod_abi/src/vehicle.rs TOO_HOT  # a bit flag of the interface for WASM modules
+crates/mod_abi/src/vehicle.rs TOP_SPEED  # a table or a name of the interface for WASM modules
+crates/mod_abi/src/vehicle.rs TRAVELS  # a bit flag of the interface for WASM modules, it is on a fast flight or in a jump, or it charges its drive for one
+crates/mod_abi/src/vehicle.rs TURN  # a table or a name of the interface for WASM modules, pitch, yaw and roll
+crates/mod_abi/src/vehicle.rs UP_ACCEL  # a number of the interface for WASM modules
+crates/mod_abi/src/vehicle.rs VACUUM  # a number of the interface for WASM modules
+crates/mod_abi/src/vehicle.rs WATER  # a number of the interface for WASM modules
+crates/mod_abi/src/vehicle.rs WORKS  # a bit flag of the interface for WASM modules, the part works: it is switched on, it is not destroyed or too hot, and it has power
+crates/mod_abi/src/vehicle.rs YAW  # a number of the interface for WASM modules
+crates/mod_abi/src/view_vehicle.rs AREA  # a number of the interface for WASM modules, the axes of the area
+crates/mod_abi/src/view_vehicle.rs BELT  # a number of the interface for WASM modules, rocks around a star
+crates/mod_abi/src/view_vehicle.rs CARGO  # a bit flag of the interface for WASM modules, it has cargo
+crates/mod_abi/src/view_vehicle.rs COMMANDS  # a bit flag of the interface for WASM modules, the player can give orders to the ship from this seat
+crates/mod_abi/src/view_vehicle.rs CRAFT  # a number of the interface for WASM modules, the axes of the vehicle
+crates/mod_abi/src/view_vehicle.rs CRAFT_CAMERA_M  # a number of the interface for WASM modules, a camera can be so many metres away from the middle of its vehicle, however small that is
+crates/mod_abi/src/view_vehicle.rs CRAFT_CAMERA_REACHES  # a number of the interface for WASM modules, a camera can be so many times the size of its vehicle away from the middle of it
+crates/mod_abi/src/view_vehicle.rs DOCKED  # a bit flag of the interface for WASM modules, another vehicle or a station holds it
+crates/mod_abi/src/view_vehicle.rs ENEMY  # a bit flag of the interface for WASM modules, it is an enemy
+crates/mod_abi/src/view_vehicle.rs GOAL  # a bit flag of the interface for WASM modules, the player's ship is on its way there
+crates/mod_abi/src/view_vehicle.rs GROUNDED  # a bit flag of the interface for WASM modules, it stands on the ground
+crates/mod_abi/src/view_vehicle.rs GUNS  # a bit flag of the interface for WASM modules, the seat has guns
+crates/mod_abi/src/view_vehicle.rs HERE  # a bit flag of the interface for WASM modules, the player's ship is in this star system, or in the space of this place
+crates/mod_abi/src/view_vehicle.rs LEVEL  # a number of the interface for WASM modules, the camera turns with the vehicle only to the left and to the right, and it stays level
+crates/mod_abi/src/view_vehicle.rs MOON  # a number of the interface for WASM modules
+crates/mod_abi/src/view_vehicle.rs MOST_VIEW_NAME  # a limit of the interface for WASM modules, the longest name that `read_view_name` writes, in bytes
+crates/mod_abi/src/view_vehicle.rs OBJECT  # a bit flag of the interface for WASM modules, it is an object in space that nobody flies, such as a cargo capsule or a mine
+crates/mod_abi/src/view_vehicle.rs OUT  # a bit flag of the interface for WASM modules, it is out of action
+crates/mod_abi/src/view_vehicle.rs OWN  # a bit flag of the interface for WASM modules, the player sits in it
+crates/mod_abi/src/view_vehicle.rs PARTY  # a bit flag of the interface for WASM modules, it is on the side of the players
+crates/mod_abi/src/view_vehicle.rs PLANET  # a number of the interface for WASM modules
+crates/mod_abi/src/view_vehicle.rs POI  # a number of the interface for WASM modules, a point of interest
+crates/mod_abi/src/view_vehicle.rs RING  # a number of the interface for WASM modules, rocks around a planet
+crates/mod_abi/src/view_vehicle.rs SEEN_M  # a number of the interface for WASM modules, without sensors a player knows the vehicles that are nearer than this, in metres
+crates/mod_abi/src/view_vehicle.rs SENSORS  # a bit flag of the interface for WASM modules, the vehicle has sensors, so the player knows only what they have found
+crates/mod_abi/src/view_vehicle.rs SITES  # a bit flag of the interface for WASM modules, ships can land there
+crates/mod_abi/src/view_vehicle.rs STAR  # a number of the interface for WASM modules
+crates/mod_abi/src/view_vehicle.rs STATION  # a number of the interface for WASM modules
+crates/mod_abi/src/view_vehicle.rs STEERS  # a bit flag of the interface for WASM modules, the player steers the vehicle from this seat
+crates/mod_abi/src/view_vehicle.rs SYSTEM  # a number of the interface for WASM modules
+crates/mod_abi/src/view_vehicle.rs TARGET  # a bit flag of the interface for WASM modules, the missiles of the player's seat are locked on it, or they are about to be
+crates/mod_abi/src/view_vehicle.rs TRAVELS  # a bit flag of the interface for WASM modules, it charges its engines for a journey, or it is on one
+crates/mod_abi/src/view_vehicle.rs WING  # a bit flag of the interface for WASM modules, it is in the squad of the player's ship
+crates/sim/src/action.rs ANSWER_TRADE  # a player action's wire tag
+crates/sim/src/action.rs ORDER_HELM  # a player action's wire tag
+crates/sim/src/action.rs ORDER_TRAVEL  # a player action's wire tag
+crates/sim/src/action.rs ORDER_WING  # a player action's wire tag
+crates/sim/src/action.rs SKIP_TIME  # a player action's wire tag
+crates/sim/src/fight_groups.rs LOOK_TICKS  # the fight is looked at once in so many ticks, which is a quarter of a second
+crates/sim/src/fight_groups.rs START_M_S  # how fast both groups fly at the start, in metres per second
+crates/sim/src/fight_groups.rs TICK_MS  # the length of a tick, as in the game
+crates/sim/src/fight_groups.rs UNSEEN_S  # a ship that flees has also got away when it and its enemies have not seen each other for so many seconds
+crates/sim/src/fight_trial.rs TICK_MS  # the length of a tick, as in the game
+crates/sim/src/handoff.rs FORMAT  # the format version of a ship that goes to another server
+crates/sim/src/inventory.rs HAS_MORE  # the bit of the gold that says that purses and offers follow at the end
+crates/sim/src/script/engine.rs VEHICLES  # the number of the vehicle functions among the groups of script functions
+crates/sim/src/script/mods.rs HELD  # the holder of the items that trades without an answer took
+crates/sim/src/script/state.rs ENTER_SEAT  # `ActionEnterSeat`'s and `ActionLeaveVehicle`'s codes in a save
+crates/sim/src/script/state.rs LEAVE_SEAT  # the code of `ActionLeaveVehicle` in a save
+crates/sim/src/script/vehicles.rs NOBODY  # what `GetVehicleFaction` gives when nobody is in the vehicle (`VEHICLE_FACTION_NONE`)
+crates/sim/src/script/vehicles.rs PARTY  # the number of the party among the factions (`VEHICLE_FACTION_PARTY`)
+crates/sim/src/snapshot.rs HAS_BOARDINGS  # set in the number of standings when the boardings follow them
+crates/sim/src/universe_boarding.rs BEHIND_M  # where somebody comes out behind a port: how far behind it and how far to the side, in metres
+crates/sim/src/universe_ramps.rs ASIDE_M  # how far beside the ramp somebody is put when another one stands in front of it: along the way out and to the left, in metres
+crates/sim/src/universe_ramps.rs LIFTS_M  # how much higher somebody is put when the ground is in the way, in metres
+crates/sim/src/universe_ramps.rs RAMP  # the bit that the number of every ramp has
+crates/sim/src/universe_ramps.rs UNEVEN_M  # how far the ground at the foot of a ramp can be lower and higher than where the ship expects it, in metres
+crates/sim/src/universe_traffic.rs FIGHT_M  # the ships of a fight that becomes real are at most so far from the middle of it along each axis, in metres
+crates/sim/src/universe_traffic.rs FIGHT_SPEED  # they fly with this share of their top speed
+crates/sim/src/universe_traffic.rs FLED_M  # a ship that has fled from this fight already is so far away, in metres
+crates/sim/src/universe_traffic.rs MM_PER_M  # unit conversion, millimetres in a metre
+crates/sim/src/universe_traffic.rs PAST_M  # a ship that leaves aims at a point this far past the end of its way, in metres, so that it does not slow down
+crates/sim/src/universe_traffic.rs THERE_M  # a ship has come to the end of its way when it is this close to it, in metres
+crates/sim/src/universe_travel.rs BESIDE_MM  # ships that arrive at the same place come out this far beside each other, in millimetres
+crates/sim/src/universe_travel.rs CLEARS_MM  # how much farther away from everything that way is, in millimetres
+crates/sim/src/universe_travel.rs CLEARS_RADII  # how far from the middle of a planet, a moon or a star the way of a ship on a fast flight is at least, in radii
+crates/sim/src/universe_travel.rs MM_PER_KM  # unit conversion, millimetres in a kilometre
+crates/sim/src/universe_travel.rs MOST_BESIDE  # so many places beside each other are looked at for a ship that arrives
+crates/sim/src/universe_travel.rs ROW  # so many zones are beside each other along X, and as many along Y
+crates/sim/src/universe_travel.rs SHARED_MM  # a ship far from every planet comes out in the zone of an earlier one when it is at most this far away from its middle, in millimetres
+crates/sim/src/universe_travel.rs ZONE_MM  # how wide a zone is, in millimetres
+crates/sim/src/world/craft_around.rs NEAR_M  # how far around the way of a craft in one tick other crafts are looked for, in metres
+crates/sim/src/world/craft_around.rs ROUNDING_M  # room for the rounding of a distance, in metres
+crates/sim/src/world/craft_fleets.rs WHOLE  # a whole hull has so many thousandths
+crates/sim/src/world/craft_objects.rs LOOKS_TICKS  # an object that works by itself looks for ships once in so many ticks
+crates/sim/src/world/craft_pods.rs STEPS  # how many places along its way are looked at for a new pod
+crates/sim/src/world/craft_pods.rs STEP_M  # how far a pod goes along its way at a time when its place is looked for, in metres, and how often
+crates/sim/src/world/craft_repairs.rs WHOLE  # a part without any damage has so many points
+crates/sim/src/world/craft_squads.rs STEP_M  # a ship that flies somewhere gets the place this many metres ahead of it
+crates/sim/src/world/craft_turrets.rs STEPS  # how many steps the aiming error of a turret can have
+crates/sim/src/world/craft_turrets.rs STEPS_PER_DEG  # the steps of a full turn in `SeatState::error`
+crates/sim/src/world/mod_campaign.rs MOST_SKIP_S  # the longest time that one request can skip, in seconds
+crates/sim/src/world/mod_campaign.rs WAITS_FOR_OTHERS_MS  # how long a player who wants to skip time waits for the players in the other areas
+crates/sim/src/world/ship_fight.rs ASIDE_M  # how far a ship that has no room goes up before it looks for room again
+crates/sim/src/world/ship_fight.rs TRIES  # how often it does that at most
+crates/sim_core/src/campaign.rs MOST_MONEY  # the most money of one purse
+crates/sim_core/src/campaign.rs MOST_REQUESTS_OF_MOD  # the most changes that one mod can ask for in one tick
+crates/sim_core/src/craft.rs ALL  # a table with one entry for each kind
+crates/sim_core/src/craft.rs MOST_DAMAGE_CALLS  # for how many hits in a tick the host asks the damage hook of one mod
+crates/sim_core/src/craft.rs MOST_FUEL_OF_CRAFTS  # the most fuel that the part hooks and the planners of all mods use in a tick
+crates/sim_core/src/craft.rs MOST_FUEL_OF_HITS  # the most fuel that the damage hooks of all mods use in a tick
+crates/sim_core/src/craft.rs OF_THRUST  # the ways to speed up, in the order of `CraftStats::thrust`
+crates/sim_core/src/craft.rs OF_TURN  # the ways to turn, in the order of `CraftStats::turn`
+crates/sim_core/src/events.rs MOST_EVENTS_OF_ALL  # the most events that all mods together receive in a tick
+crates/sim_core/src/events.rs MOST_EVENTS_OF_MOD  # the most events that one mod receives in a tick
+crates/sim_core/src/events.rs MOST_FUEL_OF_EVENTS  # the most fuel that the event functions of all mods use in a tick
+crates/sim_core/src/events.rs MOST_WAITING_EVENTS  # the most events that wait for the next tick because of `MOST_FUEL_OF_EVENTS`
+crates/sim_core/src/events.rs OF_CONTACTS  # the events of the sensors
+crates/sim_core/src/events.rs OF_DOCKS  # the events that need a look at the ships at the start and at the end of a tick, beside those of vehicles
+crates/sim_core/src/events.rs OF_JOURNEYS  # the events about the ways of ships, which the universe tells after the tick of its cells
+crates/sim_core/src/events.rs OF_OBJECTS  # the events of objects that need such a look too
+crates/sim_core/src/events.rs OF_VEHICLES  # the events of vehicles
+crates/sim_core/src/id_counter.rs MAX_SHARES  # how many universes can share one set of numbers at most (`IdShare`)
+crates/sim_core/src/id_counter.rs THING_RANGE  # how many permanent numbers each universe of a server has for itself
+crates/sim_core/src/prices.rs LASTS_MS  # how long a price counts before the host asks again
+crates/sim_core/src/prices.rs MOST_ROWS_OF_TICK  # the most prices that a world asks for in one tick
+crates/sim_core/src/systems.rs ALL  # the cadences in the order of their words for `mod.toml` (`CADENCES`)
+crates/sim_core/src/systems.rs MOST_CALLS_FOR_SKIP  # the most calls into which a system can divide its work after a time skip
+crates/sim_core/src/systems.rs MOST_FUEL_OF_TICK  # the most fuel of the systems of all mods in one tick
+crates/sim_core/src/systems.rs MOST_PERIODS_OF_TICK  # the most periods that a system which is late can catch up with in one tick
+crates/sim_core/src/tables.rs MOST_BYTES_OF_ALL  # the most bytes of all tables of a profile
+crates/sim_core/src/tables.rs PAGE_BYTES  # a page with more bytes than this is divided into two
+crates/sim_world/src/craft.rs ALL  # a table with one entry for each kind
+crates/sim_world/src/craft.rs LEAST  # a bound of the arithmetic, the least mass of a craft, because one without mass would speed up without end
+crates/sim_world/src/craft.rs MOST  # a bound of the arithmetic, the largest mass of a craft
+crates/sim_world/src/craft.rs MOST_PIPS  # the most pips of power that the engines, the shields, the weapons or the systems of a craft can have
+crates/sim_world/src/craft.rs USE_OBJECT  # uses the nearest object in space, such as a cargo capsule, or the one that the missiles are being locked on

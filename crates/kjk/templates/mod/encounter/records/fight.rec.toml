@@ -3,7 +3,8 @@ schema = 1
 record = "{{ID}}:encounter/my_fight"
 
 [fields]
-replaces = [{{FIGHT_MODULES}}]
+{{K1}}replaces = ["m12ab"]
+{{TSL}}replaces = ["421dxn", "505ond"]
 
 # The ship of the players. The model of kjk's freighter is the Ebon Hawk.
 [fields.ship]

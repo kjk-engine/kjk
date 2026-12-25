@@ -16,12 +16,13 @@ use sim::{CellId, Seat, SimId, Universe};
 
 use super::Session;
 use super::rig::{Rig, Setup, change_world};
+use super::waits::hides_notices;
 
 pub const A: CellId = CellId(0);
 pub const B: CellId = CellId(1);
 pub const C: CellId = CellId(2);
 /// The middle of the doorway in the first cell, in sim units along x.
-const DOOR: f32 = 122.0;
+pub const DOOR: f32 = 122.0;
 
 /// Every session with its name.
 pub const SESSIONS: &[Session] = &[
@@ -37,6 +38,7 @@ pub const SESSIONS: &[Session] = &[
     ("a cell leaves the set", leaves),
     ("a break", breaks),
     ("another module", installs),
+    ("loads on a bad link", loads_on_a_bad_link),
 ];
 
 /// A link that delays, loses, doubles and reorders packets.
@@ -87,7 +89,7 @@ fn four_seats(probes: &mut Probes) {
             3 => BTreeSet::from([A, B, C]),
             _ => BTreeSet::from([A, B]),
         };
-        same &= on_host == expected && on_client == expected && guest.sent_cells == expected;
+        same &= on_host == expected && on_client == expected && guest.seen.sent_cells == expected;
         sets.push(on_client.len());
     }
     let crossings = rig.crossings;
@@ -121,7 +123,7 @@ fn pilot(probes: &mut Probes) {
     let seen = rig.guests[0].sees(C);
     let around = ships[1..].iter().filter(|ship| seen.contains(ship)).count();
     let craft = seen.contains(&ships[0]);
-    let other = rig.guests[1].sent_cells.contains(&C);
+    let other = rig.guests[1].seen.sent_cells.contains(&C);
     rig.end(
         probes,
         "a pilot in an interior cell",
@@ -187,7 +189,7 @@ fn hidden(probes: &mut Probes) {
     );
     rig.add_interest(hides(Seat(0), &secret));
     rig.join();
-    rig.guests[0].hidden = secret.clone();
+    rig.guests[0].seen.hidden = secret.clone();
     rig.gather(1);
     rig.wait_live(0, B);
     rig.wait_live(1, B);
@@ -204,12 +206,13 @@ fn hidden(probes: &mut Probes) {
     let kept_back: BTreeSet<SimId> = others.difference(&mine).copied().collect();
     let commands = rig.guests[0].client.saw_commands_of(Seat(1));
     let named = [A, B].map(|cell| names_beside_rows(&rig, cell, &secret));
+    let quiet = hides_notices(&mut rig, A, &secret);
     rig.end(
         probes,
         "6 hidden entities",
-        "their ids are in no row, no other part and no crossing of any snapshot, and no command of a hidden character is sent",
-        secret.len() == 6 && kept_back == secret && !commands && named == [true; 2],
-        &format!("the other player sees {} entities, this one {}; commands of the hidden character: {commands}; the host's worlds name them beside their rows: {named:?}", others.len(), mine.len()),
+        "their ids are in no row, no other part and no crossing of any snapshot, no command of a hidden character is sent, and none of their sounds and explosions",
+        secret.len() == 6 && kept_back == secret && !commands && named == [true; 2] && quiet,
+        &format!("the other player sees {} entities, this one {}; commands of the hidden character: {commands}; the host's worlds name them beside their rows: {named:?}; only the other player hears them: {quiet}", others.len(), mine.len()),
     );
 }
 
@@ -225,19 +228,31 @@ fn joins_late(probes: &mut Probes) {
     let classic = rig.guests[third].client.had_classic();
     rig.wait_live(2, B);
     rig.walk(2, B);
-    // It leaves, and another player gets its seat.
-    rig.guests[third].cut = true;
-    rig.wait_for("the third player is gone", |rig| {
-        rig.connection(2).is_none()
-    });
-    let ready = rig.host.tick();
-    rig.run(1.0);
+    // It leaves in the second cell, and another player gets its seat. Neither
+    // cell is ready for the character of that player before its client has it.
+    rig.leave(third);
+    let asked = rig.recording().ticks.len();
+    let next = rig.join();
+    rig.guests.swap(third, next);
+    rig.wait_live(2, B);
+    rig.wait_live(2, A);
+    let same_seat = rig.guests[third].client.seat == Some(Seat(2));
+    let ready: Vec<_> = (rig.recording().ticks[asked..].iter())
+        .flat_map(|tick| tick.input.actions())
+        .filter_map(|(seat, action)| match action {
+            Action::CellReady { cell, ready } if *seat == Seat(2) => Some((*cell, *ready)),
+            _ => None,
+        })
+        .collect();
+    let in_order = ready.starts_with(&[(B, false), (A, false), (B, true)]);
+    let home = rig.home(2);
+    rig.walk(2, A);
     rig.end(
         probes,
         "a player joins later",
-        "begins in the cell form with a keyframe, and plays",
-        !classic,
-        &format!("had the cell of its character after {took:.2} s; a snapshot of the classic form: {classic}; {ready}"),
+        "begins in the cell form with a keyframe, and plays; the next player in the seat does the same, and its character waits for its own client",
+        !classic && same_seat && in_order && home == Some(B),
+        &format!("had the cell of its character after {took:.2} s; a snapshot of the classic form: {classic}; the next player has the same seat: {same_seat}, begins in {home:?}, and its cells were ready as {ready:?}"),
     );
 }
 
@@ -245,7 +260,7 @@ fn never_loads(probes: &mut Probes) {
     const SECONDS: f64 = 600.0;
     let mut rig = Rig::new(two_and_one(2, [2, 2, 0], AddedInterest::default()), |_| {});
     rig.gather(2);
-    rig.guests[0].client.loads = Loads::Never;
+    rig.guests[0].client.loads = Loads::Only(A);
     rig.wait_live(1, B);
     rig.guests[0].goal = Some(DOOR);
     rig.run(SECONDS);
@@ -259,6 +274,28 @@ fn never_loads(probes: &mut Probes) {
         "its character stays on its side for 10 minutes, and the player is not removed",
         home == Some(A) && there && at > 105.0,
         &format!("in cell {home:?} at {at:.0} units, connected: {there}, {stats:?}"),
+    );
+}
+
+/// A client says once that it has loaded a cell, and names the snapshot that it
+/// had then. When the packet is lost, the message arrives after the client has
+/// confirmed newer snapshots.
+fn loads_on_a_bad_link(probes: &mut Probes) {
+    const JOINS: u64 = 100;
+    let is_live = |seed: &u64| {
+        let mut setup = two_and_one(1, [6, 6, 1], AddedInterest::default());
+        setup.link.seed = *seed;
+        let mut rig = Rig::new(setup, |_| {});
+        rig.compares = false;
+        rig.gather(1);
+        rig.until(30.0, |rig| rig.is_live(0, B)).is_some()
+    };
+    let live = (0..JOINS).filter(is_live).count();
+    probes.check(
+        "100 players load a cell on a bad link",
+        "the cell is live for each of them",
+        live == JOINS as usize,
+        format!("live for {live} of {JOINS}"),
     );
 }
 

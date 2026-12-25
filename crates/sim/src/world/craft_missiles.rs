@@ -164,6 +164,7 @@ fn guided<'a>(
         return Vec::new();
     }
     let mut out = Vec::new();
+    #[allow(clippy::type_complexity)]
     let mut of_guides: BTreeMap<&str, (&Arc<dyn MissileGuide>, Vec<usize>, Vec<_>)> =
         BTreeMap::new();
     for (nth, (id, craft, missile)) in flying.enumerate() {
@@ -235,8 +236,8 @@ pub(super) struct Gunner {
 ///
 /// A player on another machine saw the target some time ago. The target counts
 /// where it was then.
-pub(super) fn lock<'c>(
-    (clock, catalog, past): (&Clock, &'c VehicleCatalog, &CraftHistory),
+pub(super) fn lock(
+    (clock, catalog, past): (&Clock, &VehicleCatalog, &CraftHistory),
     (rules, loss): (&PartRules, u16),
     mut crafts: Locking<'_, '_>,
     gunner: impl Fn(SimId, &VehicleDef, (usize, &SeatState)) -> Option<Gunner>,

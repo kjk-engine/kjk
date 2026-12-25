@@ -527,7 +527,7 @@ impl Scenario for Duel {
             .filter(|_| tick >= STARTS_AT)
             .and_then(|nth| Some((nth, body_in(view?, self.crafts[nth])?)));
         let flown = own.and_then(|(nth, own)| self.flies(nth, tick, &own));
-        Some(flown.unwrap_or_default())
+        Some(flown.unwrap_or_else(Command::default))
     }
 
     fn shows(&mut self, seat: Seat, frame: &Frame<'_>) {

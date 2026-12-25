@@ -54,6 +54,15 @@ impl Visitors {
         self.here.is_empty() && self.away.is_empty()
     }
 
+    /// Whether all who are in the cell according to `other` are among these, with
+    /// the same numbers and facts.
+    pub(crate) fn have_all_of(&self, other: &Visitors) -> bool {
+        other.here.iter().all(|visitor| {
+            let found = (self.here).binary_search_by_key(&visitor.number, |own| own.number);
+            found.is_ok_and(|at| self.here[at] == *visitor)
+        })
+    }
+
     /// The visitors with all of their facts. There are no bytes when nobody
     /// came or left.
     pub fn encode(&self) -> Vec<u8> {

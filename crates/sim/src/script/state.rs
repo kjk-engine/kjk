@@ -10,9 +10,11 @@ use space_api::{GeneratedGalaxies, MadeBy};
 use super::actions::{Action, Goal, Intent, Queued, Target, Use};
 use super::dialogue::Talk;
 use super::effects::{Applied, Effect, Strike};
+use super::hooks::Hook;
 use super::party::Party;
 use super::{Cast, SpellEvent, key};
 use crate::inventory::Item;
+use crate::module::ObjectData;
 use crate::remains::Corpse;
 use crate::wire::{DecodeError, Reader, Writer};
 
@@ -1179,6 +1181,14 @@ pub struct Perceived {
 }
 
 impl State {
+    /// Whether the spawn script of the object `id` still waits. In a cell that
+    /// spreads its first scripts (`spreads_first_scripts`), a creature does
+    /// nothing before that script has run.
+    pub(crate) fn spawn_script_waits(&self, id: u32, facts: Option<&ObjectData>) -> bool {
+        let mut own = (self.pending.iter()).filter(|event| event.caller.0 == id);
+        own.any(|event| facts.and_then(|facts| Hook::Spawn.of(facts)) == Some(&event.script))
+    }
+
     /// Whether a conversation has been requested (`talk.asked`) or queued via
     /// `Action::Converse`, so a script-lit lightsaber on a party member is
     /// kept lit across the gap tick before the conversation opens.
@@ -1888,6 +1898,11 @@ impl State {
         for cell in &self.location_cells {
             out.u32(cell.0);
         }
+        self.encode_newest(out);
+    }
+
+    /// What `since::save::M5_SPACE_VEHICLES_SHIPS` added at the end.
+    pub(crate) fn encode_newest(&self, out: &mut Writer) {
         encode_galaxies(out, &self.galaxy.generated);
         out.u8(u8::from(self.ship_fight.is_some()));
         if let Some(fight) = &self.ship_fight {
@@ -2545,6 +2560,7 @@ fn encode_cast(out: &mut Writer, cast: Option<&Cast>) {
         }
         None => out.u8(0),
     }
+    out.u8(u8::from(cast.delivery == super::CastDelivery::Script));
 }
 
 fn decode_cast(input: &mut Reader) -> Result<Option<Cast>, DecodeError> {
@@ -2578,6 +2594,12 @@ fn decode_cast(input: &mut Reader) -> Result<Option<Cast>, DecodeError> {
     } else {
         (false, None)
     };
+    let by_script = input.since(crate::since::save::CLASSIC_FORCE_PUSH) && input.u8()? != 0;
+    let delivery = if by_script {
+        super::CastDelivery::Script
+    } else {
+        super::CastDelivery::RealTime
+    };
     Ok(Some(Cast {
         caster,
         row,
@@ -2587,6 +2609,7 @@ fn decode_cast(input: &mut Reader) -> Result<Option<Cast>, DecodeError> {
         rolled: Vec::new(),
         from_item,
         area_effect,
+        delivery,
     }))
 }
 

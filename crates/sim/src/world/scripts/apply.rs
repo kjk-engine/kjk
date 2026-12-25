@@ -445,6 +445,7 @@ pub(in crate::world) fn apply(
                         players.iter_mut().find(|(id, _)| id.0.0 == who.0)
                 {
                     let ps = &mut player.0;
+                    slide::end(ps);
                     ps.origin = free;
                     ps.velocity = [0.0; 3];
                     ps.face(yaw);
@@ -469,6 +470,7 @@ pub(in crate::world) fn apply(
             Change::Halt { who } => {
                 if let Some((_, mut player)) = players.iter_mut().find(|(id, _)| id.0.0 == who.0) {
                     let ps = &mut player.0;
+                    slide::end(ps);
                     ps.velocity = [0.0, 0.0, ps.velocity[2]];
                 }
             }

@@ -573,7 +573,7 @@ impl ScriptModule {
         ctx.insert("actors".into(), Dynamic::from(actors));
         // The engine's own events have facts, each with a name.
         if event.emitter_mod_index == ENGINE {
-            let text = std::str::from_utf8(&event.payload).unwrap_or_default();
+            let text = std::str::from_utf8(&event.payload).unwrap_or("");
             let facts = text.lines().filter_map(|line| line.split_once('='));
             let data: Map = facts
                 .map(|(name, value)| (name.into(), Dynamic::from(value.to_owned())))

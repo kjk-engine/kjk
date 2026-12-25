@@ -71,7 +71,6 @@ pub(crate) struct Workshop {
     message: Option<String>,
     /// The window was closed while there are changes that are not saved.
     asks_to_close: bool,
-    fonts_set: bool,
 }
 
 /// The record that is about to be made.
@@ -126,7 +125,6 @@ impl Workshop {
             new: None,
             message,
             asks_to_close: false,
-            fonts_set: false,
         })
     }
 
@@ -138,7 +136,7 @@ impl Workshop {
 
     fn pick(&mut self, path: Option<String>) {
         let name = path.as_deref().and_then(|path| path.rsplit('.').next());
-        self.name = name.unwrap_or_default().to_string();
+        self.name = name.unwrap_or("").to_string();
         self.picked = path;
         self.drag = None;
     }
@@ -332,11 +330,8 @@ impl Workshop {
             return Vec::new();
         }
         let mut found = Vec::new();
-        let vector = |fields: &Json, path: &str| plans::vector(fields, path).unwrap_or_default();
-        let name = fields
-            .get("model")
-            .and_then(Json::as_str)
-            .unwrap_or_default();
+        let vector = |fields: &Json, path: &str| plans::vector(fields, path).unwrap_or([0.0; 3]);
+        let name = fields.get("model").and_then(Json::as_str).unwrap_or("");
         let mut nodes = None;
         if !name.is_empty()
             && let Some(wire) = self.wires.get(name)
@@ -458,7 +453,7 @@ fn free_name(fields: &Json, list: &str, one: &str) -> String {
     let one = one.trim_end_matches(|end: char| end.is_ascii_digit() || end == '_');
     let names = (1..).map(|nth| inside(list, &format!("{one}_{nth}")));
     let mut free = names.filter(|path| studio_core::records::at(fields, path).is_none());
-    free.next().unwrap_or_default()
+    free.next().unwrap_or_else(String::new)
 }
 
 /// The name of the same thing on the other side of the vehicle.
@@ -579,12 +574,8 @@ fn window(
     let Ok(ctx) = contexts.ctx_mut() else { return };
     let ctx = ctx.clone();
     let workshop = &mut *workshop;
-    if !workshop.fonts_set {
-        workshop.fonts_set = true;
-        theme::apply(&ctx);
-        if let Ok(fonts) = ::fonts::system() {
-            crate::ui::use_fonts(&ctx, fonts);
-        }
+    if !theme::ready(&ctx) {
+        return;
     }
     // The plans fit the model as soon as it is read.
     if workshop.wires.take() {
@@ -598,7 +589,7 @@ fn window(
             .layer_id(egui::LayerId::background())
             .max_rect(ctx.viewport_rect()),
     );
-    let panel = egui::Frame::new().fill(theme::PANEL).inner_margin(12);
+    let panel = egui::Frame::new().fill(theme::SURFACE).inner_margin(12);
     egui::Panel::top("bar")
         .exact_size(theme::BAR)
         .frame(theme::bar_frame())
@@ -677,7 +668,7 @@ fn bar(ui: &mut egui::Ui, workshop: &mut Workshop) {
     ui.horizontal_centered(|ui| {
         ui.label(egui::RichText::new(&workshop.held.manifest.name).strong());
         let folder = workshop.held.folder().display().to_string();
-        ui.label(egui::RichText::new(folder).color(theme::TEXT_DIM));
+        ui.label(egui::RichText::new(folder).color(theme::INK_MUTED));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let is_changed = workshop.held.is_changed();
             let save = ui.add_enabled(is_changed, theme::primary_button("Save"));
@@ -721,14 +712,14 @@ fn lists(ui: &mut egui::Ui, workshop: &mut Workshop) {
             });
         }
         for entry in own {
-            let name = entry.id.rsplit('/').next().unwrap_or_default();
+            let name = entry.id.rsplit('/').next().unwrap_or("");
             let is_shown = shown.as_ref() == Some(entry);
             let has_problem = (workshop.held.checked.problems.iter())
                 .any(|problem| problem.error.record == entry.id);
             let color = if has_problem {
                 theme::ERROR
             } else {
-                theme::TEXT
+                theme::INK
             };
             if row(ui, is_shown, name, "", color).clicked() {
                 workshop.show(entry.clone());
@@ -746,7 +737,7 @@ fn lists(ui: &mut egui::Ui, workshop: &mut Workshop) {
         workshop.picked.is_none(),
         "The whole vehicle",
         "",
-        theme::TEXT,
+        theme::INK,
     )
     .clicked()
     {
@@ -770,7 +761,15 @@ fn lists(ui: &mut egui::Ui, workshop: &mut Workshop) {
             } else {
                 item.name.clone()
             };
-            if row(ui, is_picked, &name, &part.unwrap_or_default(), color).clicked() {
+            if row(
+                ui,
+                is_picked,
+                &name,
+                &part.unwrap_or_else(String::new),
+                color,
+            )
+            .clicked()
+            {
                 workshop.pick(Some(item.path.clone()));
             }
         }
@@ -802,10 +801,10 @@ fn row(
     let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
     let painter = ui.painter_at(rect);
     if is_picked || response.hovered() {
-        painter.rect_filled(rect, 4.0, theme::RAISED);
+        painter.rect_filled(rect, 4.0, theme::SURFACE_RAISED);
     }
     let bar = egui::Rect::from_min_size(rect.min, egui::vec2(3.0, rect.height()));
-    painter.rect_filled(bar, 0.0, if is_picked { theme::ACCENT } else { color });
+    painter.rect_filled(bar, 0.0, if is_picked { theme::INK_BRIGHT } else { color });
     let font = egui::FontId::proportional(theme::BODY);
     let middle = rect.center().y;
     painter.text(
@@ -813,14 +812,14 @@ fn row(
         egui::Align2::RIGHT_CENTER,
         detail,
         egui::FontId::proportional(12.0),
-        theme::TEXT_DIM,
+        theme::INK_MUTED,
     );
     painter.text(
         egui::pos2(rect.left() + 10.0, middle),
         egui::Align2::LEFT_CENTER,
         name,
         font,
-        theme::TEXT,
+        theme::INK,
     );
     response
 }
@@ -904,7 +903,7 @@ fn fields(ui: &mut egui::Ui, workshop: &mut Workshop) {
     ui.horizontal(|ui| {
         ui.label(egui::RichText::new(&entry.id).strong());
         let file = workshop.held.file_of(&entry);
-        ui.label(egui::RichText::new(file).color(theme::TEXT_DIM));
+        ui.label(egui::RichText::new(file).color(theme::INK_MUTED));
     });
     let wrong = workshop.wrong();
     let model = (workshop.held.get(&entry, "model").and_then(Json::as_str)).map(str::to_string);
@@ -931,7 +930,7 @@ fn fields(ui: &mut egui::Ui, workshop: &mut Workshop) {
             form.fields(ui, "", fields, skip);
         }
         Some(path) => {
-            let list = path.split(['.', '[']).next().unwrap_or_default();
+            let list = path.split(['.', '[']).next().unwrap_or("");
             let of = fields.iter().find(|field| field.name == list);
             let item = of.and_then(|field| match &field.shape {
                 Shape::List(item) | Shape::Named(item) => Some(&**item),
@@ -961,7 +960,7 @@ fn fields(ui: &mut egui::Ui, workshop: &mut Workshop) {
 
 /// The name of the picked item, and what can be done with it.
 fn head(ui: &mut egui::Ui, workshop: &mut Workshop) {
-    let path = workshop.picked.clone().unwrap_or_default();
+    let path = workshop.picked.clone().unwrap_or_else(String::new);
     ui.horizontal(|ui| {
         if path.ends_with(']') {
             ui.label(egui::RichText::new(&path).strong());
@@ -1016,11 +1015,11 @@ fn problems(ui: &mut egui::Ui, workshop: &mut Workshop) {
             ui.label(egui::RichText::new("The records are correct.").color(theme::OK));
         }
         ui.horizontal_wrapped(|ui| {
-            for (name, says) in numbers.unwrap_or_default() {
+            for (name, says) in numbers.unwrap_or_else(Vec::new) {
                 // The name and its number are one label, which a new line does not part.
                 let mut text = egui::text::LayoutJob::default();
-                let name = egui::RichText::new(format!("{name}   ")).color(theme::TEXT_DIM);
-                let says = egui::RichText::new(says).color(theme::TEXT);
+                let name = egui::RichText::new(format!("{name}   ")).color(theme::INK_MUTED);
+                let says = egui::RichText::new(says).color(theme::INK);
                 for part in [name, says] {
                     let font = egui::FontSelection::Default;
                     part.append_to(&mut text, ui.style(), font, egui::Align::Center);

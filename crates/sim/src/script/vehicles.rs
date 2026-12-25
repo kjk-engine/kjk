@@ -9,8 +9,9 @@
 use script_ncs::catalog::Routine;
 use script_ncs::vm::{ObjectId, Value};
 use sim_core::craft::{
-    Camp, CraftFacts, CraftRequest, Crafts, Exact, Journey, MOST_NEW_CRAFTS, MOST_NEW_OBJECTS,
-    NewCraft, NewObject, PilotOrder, ShipFacts, Stat, craft_state, order, part_state,
+    Camp, ContactFacts, CraftFacts, CraftRequest, Crafts, Exact, Journey, MOST_NEW_CRAFTS,
+    MOST_NEW_OBJECTS, NewCraft, NewObject, PartFacts, PilotOrder, SeatFacts, ShipFacts, Stat,
+    craft_state, order, part_state,
 };
 use sim_core::hooks::NO_ID;
 use sim_core::{CraftPos, InternId, SimId};
@@ -26,7 +27,7 @@ const NOBODY: i32 = -2;
 
 /// How a character gets into a vehicle.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct WayIn {
+pub struct WayIn {
     /// It is close enough to sit down.
     pub is_near: bool,
     /// Where it goes otherwise, in metres on the ground.
@@ -34,7 +35,7 @@ pub(crate) struct WayIn {
 }
 
 /// The vehicles of a cell as its scripts see them. A script in a ship sees that ship too.
-pub(crate) trait Vehicles: Crafts {
+pub trait Vehicles: Crafts {
     /// Whether `script` runs when a vehicle is not there any more. It then runs although nobody
     /// can ask the vehicle anything.
     fn is_last_script(&self, script: &str) -> bool;
@@ -50,6 +51,65 @@ pub(crate) trait Vehicles: Crafts {
     /// How a character at `from`, in metres, gets into the seat `seat` of `craft`. With
     /// [`InternId::NONE`] it is the first free one. `None` when nobody can get in there.
     fn way_in(&self, craft: SimId, seat: InternId, from: [f32; 3]) -> Option<WayIn>;
+}
+
+/// A cell without vehicles.
+pub struct NoVehicles;
+
+impl Crafts for NoVehicles {
+    fn list(&self, _: u32, _: usize) -> Vec<SimId> {
+        Vec::new()
+    }
+
+    fn craft(&self, _: SimId) -> Option<CraftFacts> {
+        None
+    }
+
+    fn parts(&self, _: SimId) -> &[PartFacts] {
+        &[]
+    }
+
+    fn seats(&self, _: SimId) -> &[SeatFacts] {
+        &[]
+    }
+
+    fn contacts(&self, _: SimId) -> &[ContactFacts] {
+        &[]
+    }
+
+    fn ship(&self, _: SimId) -> Option<ShipFacts> {
+        None
+    }
+
+    fn name(&self, _: u64) -> Option<String> {
+        None
+    }
+}
+
+impl Vehicles for NoVehicles {
+    fn is_last_script(&self, _: &str) -> bool {
+        false
+    }
+
+    fn place(&self, _: SimId) -> Option<([f32; 3], f32)> {
+        None
+    }
+
+    fn seat_of(&self, _: SimId) -> Option<(SimId, String)> {
+        None
+    }
+
+    fn own_ship(&self) -> Option<SimId> {
+        None
+    }
+
+    fn around(&self, _: [f32; 3]) -> Option<ShipFacts> {
+        None
+    }
+
+    fn way_in(&self, _: SimId, _: InternId, _: [f32; 3]) -> Option<WayIn> {
+        None
+    }
 }
 
 /// Whether a routine with this name is one of `kjk_vehicles`.
@@ -108,7 +168,7 @@ fn read(engine: &mut Engine, name: &str, caller: ObjectId, args: &[Value]) -> Op
     let facts = || vehicles.craft(craft);
     let number = |of: fn(&CraftFacts) -> i32| Value::Int(facts().as_ref().map_or(0, of));
     let is = |bit: u32| truth(facts().is_some_and(|facts| facts.state & bit != 0));
-    let named = |id: u64| string(vehicles.name(id).unwrap_or_default());
+    let named = |id: u64| string(vehicles.name(id).unwrap_or_else(String::new));
     let thing = |id: u32| maybe((id != NO_ID).then_some(ObjectId(id)));
     let part = || {
         let hardpoint = id(text(args, 1)).0;
@@ -132,9 +192,9 @@ fn read(engine: &mut Engine, name: &str, caller: ObjectId, args: &[Value]) -> Op
             let facts = facts();
             let side = usize::try_from(int(args, 1)).ok();
             let points = facts.and_then(|facts| facts.shield.get(side?).copied());
-            Value::Int(points.map_or(0, |points| points as i32))
+            Value::Int(points.unwrap_or(0))
         }
-        "GetMaxVehicleShield" => number(|facts| facts.shield_most as i32),
+        "GetMaxVehicleShield" => number(|facts| facts.shield_most),
         "GetVehicleSpeed" => {
             let vel = facts().map_or([0.0; 3], |facts| facts.vel);
             Value::Float(crate::math::length(vel))
@@ -152,7 +212,7 @@ fn read(engine: &mut Engine, name: &str, caller: ObjectId, args: &[Value]) -> Op
         "GetVehicleTarget" => thing(facts().map_or(NO_ID, |facts| facts.target)),
         "GetVehicleSeat" => {
             let seat = vehicles.seat_of(craft).map(|(_, seat)| seat);
-            string(seat.unwrap_or_default())
+            string(seat.unwrap_or_else(String::new))
         }
         "GetVehicleOccupant" => {
             let seat = id(text(args, 1)).0;

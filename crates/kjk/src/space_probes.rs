@@ -33,7 +33,10 @@ fn planets(game: Game) -> Result<String, String> {
     let mut wrong = Vec::new();
     let mut rows = 0;
     for row in 0..table.cells.len() {
-        let label = table.text(row, "label").unwrap_or_default().to_lowercase();
+        let label = table
+            .text(row, "label")
+            .unwrap_or_else(String::new)
+            .to_lowercase();
         let Some(name) = table
             .int(row, "name")
             .and_then(|name| u32::try_from(name).ok())

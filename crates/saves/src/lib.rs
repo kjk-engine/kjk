@@ -99,6 +99,25 @@ pub struct SavedModMeta {
     pub digest: String,
 }
 
+/// One layer that was on in the profile a save was made with (plan section
+/// 8.5). Unlike [`SavedModMeta`], it also lists TSLPatcher mods, plain mod
+/// folders, the Override folder and the Workshop items.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProfileLayerMeta {
+    /// The layer's name in the profile.
+    pub name: String,
+    /// The layer's kind, as the profile writes it, such as `tsl_patch`.
+    pub kind: String,
+    /// The mod's version, when its `mod.toml` names one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    /// The BLAKE3 hash (hex) of only the layer's files that can break a save.
+    /// An update that changes only textures, models or sounds keeps it. It is
+    /// empty for a part of the game, such as the Override folder.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub fingerprint: String,
+}
+
 impl SavedModMeta {
     pub fn from_record(rec: &sim::SavedModRecord) -> Self {
         let mut digest = String::with_capacity(64);
@@ -151,6 +170,11 @@ pub struct Meta {
     /// Sim-affecting mods active when this save was written (PR 4.3).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mods: Vec<SavedModMeta>,
+    /// Every layer that was on in the profile the save was made with (plan
+    /// section 8.5). It is empty in a save made without a profile, or before
+    /// kjk recorded it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub profile_layers: Vec<ProfileLayerMeta>,
     /// The player bookmarked it as a save to keep (`bookmark`). The save
     /// screens' Select All passes it by. A save written over a bookmarked
     /// one keeps the bookmark.

@@ -114,7 +114,7 @@ pub(crate) fn line_up(
             let mut whole = CraftSystems::default();
             let change = |craft: &mut CraftState| {
                 craft.pilot = Some(pilot);
-                whole = craft.systems.clone().unwrap_or_default();
+                whole = craft.systems.clone().unwrap_or_else(CraftSystems::default);
             };
             let [x, y, z] = start(nth, side);
             let at = [x + ahead_m, y, z];

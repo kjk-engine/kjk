@@ -213,7 +213,7 @@ fn patches() -> Result<String, String> {
     let (mut held, entry) = open(&folder, "kjk.vehicles:vehicle/courier")?;
     let boxes = |held: &ContentMod| {
         let hull = held.get(&entry, "hull").and_then(|hull| hull.as_array());
-        hull.cloned().unwrap_or_default()
+        hull.cloned().unwrap_or_else(Vec::new)
     };
     let before = boxes(&held);
     held.set(&entry, "hull[1].at[2]", &json!(0.5))?;

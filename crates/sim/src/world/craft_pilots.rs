@@ -130,6 +130,7 @@ fn has_guns(catalog: &VehicleCatalog, crafts: &Crafts<'_, '_>) -> bool {
 /// `Stage::DecideVehiclePilots`: the sensors look around, the AI pilots and the AI
 /// gunners decide what to do, and the launchers of missiles get locked on what is in
 /// front of them.
+#[allow(clippy::type_complexity)]
 pub(super) fn vehicle_pilots(
     sky: Sky<'_, '_>,
     (physics, mut onlookers): (Res<CellPhysics>, Onlookers<'_, '_>),
@@ -165,8 +166,8 @@ pub(super) fn vehicle_pilots(
         return;
     }
     let mut flight = sky.flight(catalog, &crafts.p0());
-    onlookers.look(&flight, catalog, &sky.rulebook.0.vehicles.detail);
-    let is_due = |id: SimId| (sky.clock.tick + u64::from(id.0)) % PLAN_TICKS == 0;
+    onlookers.look(&flight, catalog, &sky.rulebook.0);
+    let is_due = |id: SimId| (sky.clock.tick + u64::from(id.0)).is_multiple_of(PLAN_TICKS);
     if has_sensors {
         let has_player = match catalog.sensor_changes().is_empty() {
             true => vec![false; flight.list.len()],
@@ -271,7 +272,7 @@ pub(super) fn vehicle_pilots(
         catalog,
         &crafts.p0(),
         is_due,
-        &sky.rulebook.0.vehicles.choices,
+        &sky.rulebook.0,
     ));
     each(
         (&sky, catalog),
@@ -418,6 +419,7 @@ fn helm_order(
 /// `Stage::MoveVehicleSteer`: what a companion in a seat decided about its own
 /// body is dropped (`minds::think`), and the AI pilots move the controls of their
 /// crafts.
+#[allow(clippy::type_complexity)]
 pub(super) fn vehicle_steer(
     mut both: ParamSet<(
         (Res<Scripts>, Query<Riders>),

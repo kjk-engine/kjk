@@ -25,7 +25,8 @@ use sim::{
     buttons, step,
 };
 
-use super::rebase::{Beside, Bolts, Done, Job, RebaseOn, Rebaser, Steps, run};
+use super::rebase::{Beside, Bolts, Done, Job, Live, OwnTick, RebaseOn, Rebaser, Steps, run};
+use super::spots::Spot;
 use crate::probes::Probes;
 
 /// The most ticks stepped to find a base with bolts in flight, and the
@@ -78,9 +79,10 @@ fn job(base: &Arc<Snapshot>, level: &Level, full_from: u64, generation: u64) -> 
         .unwrap_or_else(|error| panic!("the base: {error}"));
     Job {
         generation,
-        base: base.clone(),
+        base: base.clone().into(),
         level: level.clone(),
         rules: Arc::new(sim::RuleBook::defaults()),
+        doorways: None,
         worked: Some(worked),
         seat,
         own_id: base.body(seat).map(|entity| entity.id),
@@ -92,21 +94,20 @@ fn job(base: &Arc<Snapshot>, level: &Level, full_from: u64, generation: u64) -> 
         rate,
         predicted_motion_mods: Arc::from([]),
         full_from,
-        spare: None,
+        spares: Vec::new(),
         die: false,
     }
 }
 
-type HistoryEntry = (u64, sim::EntityState, Bolts, u64);
-
 /// The same ticks stepped directly: this seat's body and bolts at each,
 /// and the world's hash at the end.
-fn direct(job: &Job) -> (Vec<HistoryEntry>, sim::SnapshotHash) {
-    let mut world = SimWorld::from_snapshot(&job.base, job.level.clone())
+fn direct(job: &Job) -> (Vec<OwnTick>, sim::SnapshotHash) {
+    let base = &job.base.snapshot;
+    let mut world = SimWorld::from_snapshot(base, job.level.clone())
         .unwrap_or_else(|error| panic!("the base: {error}"));
     let mut history = Vec::new();
-    let mut last = (*job.base).clone();
-    for tick in job.base.tick + 1..=job.to {
+    let mut last = (**base).clone();
+    for tick in base.tick + 1..=job.to {
         let own = job
             .own
             .iter()
@@ -128,7 +129,13 @@ fn direct(job: &Job) -> (Vec<HistoryEntry>, sim::SnapshotHash) {
                 id,
                 &job.predicted_motion_mods,
             );
-            history.push((tick, *entity, Bolts::of(&last), comp_hash));
+            history.push(OwnTick {
+                tick,
+                spot: Spot::default(),
+                state: *entity,
+                bolts: Bolts::of(&last),
+                components: comp_hash,
+            });
         }
     }
     (history, last.hash())
@@ -136,12 +143,12 @@ fn direct(job: &Job) -> (Vec<HistoryEntry>, sim::SnapshotHash) {
 
 /// What a rewind left: this seat's body and bolts, the world's hash, and
 /// the ticks it made whole.
-fn made(done: &mut Done) -> (Vec<HistoryEntry>, sim::SnapshotHash, Vec<u64>) {
-    let hash = done.world.snapshot().hash();
+fn made(done: &mut Done) -> (Vec<OwnTick>, sim::SnapshotHash, Vec<u64>) {
+    let hash = done.live.world.snapshot().hash();
     let whole = done
         .snapshots
         .iter()
-        .map(|snapshot| snapshot.tick)
+        .map(|made| made.snapshot.tick)
         .collect();
     (done.history.clone(), hash, whole)
 }
@@ -289,22 +296,22 @@ fn beside(base: &Arc<Snapshot>, level: &Level) -> Probes {
     for on in [RebaseOn::Caller, RebaseOn::Thread] {
         let mut beside = Beside::new(on);
         let nothing = beside.land().is_none();
-        let mut world = Some(world());
+        let mut live = Some(Live::alone(world()));
         let mut hashes = Vec::new();
         let mut landings = 0;
         // Three ticks a frame, the last frame one.
         for chunk in ticks.chunks(3) {
             beside.send(Steps {
                 generation: 7,
-                world: world.take().expect("home"),
+                live: live.take().expect("home"),
                 ticks: chunk.to_vec(),
                 die: false,
             });
             let away = beside.away();
             if let Some(stepped) = beside.land() {
                 landings += usize::from(away && stepped.generation == 7);
-                hashes.extend(stepped.snapshots.iter().map(Snapshot::hash));
-                world = Some(stepped.world);
+                hashes.extend(stepped.snapshots.iter().map(|made| made.snapshot.hash()));
+                live = Some(stepped.live);
             }
         }
         let again = beside.land().is_none();
@@ -332,7 +339,7 @@ fn beside(base: &Arc<Snapshot>, level: &Level) -> Probes {
 fn dying(
     base: &Arc<Snapshot>,
     level: &Level,
-    direct_history: &[HistoryEntry],
+    direct_history: &[OwnTick],
     direct_hash: sim::SnapshotHash,
 ) -> Probes {
     let mut probes = Probes::default();
@@ -375,14 +382,14 @@ fn dying(
     let ticks = vec![(tick, input, TickRate::default().msec(tick))];
     beside.send(Steps {
         generation: 1,
-        world: world(),
+        live: Live::alone(world()),
         ticks: ticks.clone(),
         die: true,
     });
     let lost_world = beside.land().is_none();
     beside.send(Steps {
         generation: 2,
-        world: world(),
+        live: Live::alone(world()),
         ticks: ticks.clone(),
         die: false,
     });
@@ -397,7 +404,8 @@ fn dying(
     )
     .hash();
     let same = again.as_ref().is_some_and(|stepped| {
-        stepped.generation == 2 && stepped.snapshots.first().map(Snapshot::hash) == Some(expected)
+        let first = stepped.snapshots.first();
+        stepped.generation == 2 && first.map(|made| made.snapshot.hash()) == Some(expected)
     });
     probes.check(
         "step thread dies",

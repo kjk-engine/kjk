@@ -176,8 +176,8 @@ impl Drive {
     fn log(&self, word: &str) -> Vec<String> {
         let cell = self.universe.cell(CELL);
         let report = cell.map(|cell| cell.sim().script_report());
-        let lines = report.into_iter().flat_map(|report| &report.trace);
-        lines.filter(|line| line.contains(word)).cloned().collect()
+        let lines = report.into_iter().flat_map(|report| report.trace_lines());
+        lines.filter(|line| line.contains(word)).collect()
     }
 
     /// What went wrong with the scripts.
@@ -714,7 +714,7 @@ used = "notes_use"
         );
         let own = parse_record_toml(&text, "wrong.rec.toml")?;
         let records = vehicle_builtin::records()?.with(&[("probe.scripts".to_string(), own)])?;
-        let why = checked(&records).err().unwrap_or_default();
+        let why = checked(&records).err().unwrap_or_else(String::new);
         notes.same(field, why.contains(says), true);
     }
     notes.end(&format!("{hits} hits and an end"))

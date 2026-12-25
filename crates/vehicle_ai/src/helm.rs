@@ -118,7 +118,7 @@ impl PilotModel for Helmsman {
             by_order(&helm, view, &hand, n[key::SETTLE])
         });
         Steering {
-            control: control.unwrap_or_default(),
+            control: control.unwrap_or_else(ControlFrame::default),
             fires: 0,
         }
     }

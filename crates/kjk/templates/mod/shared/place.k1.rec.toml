@@ -1,0 +1,43 @@
+# Where a player finds the item. The first record puts one into a footlocker on
+# the Endar Spire, where KOTOR starts.
+# The other records put one into the shops of merchants. Delete the records that
+# you do not want, but leave at least one, so that a player can find the item.
+#
+# An area that a saved game has already visited does not change. Visit a new
+# area or start a new game to find the item.
+
+# Endar Spire, Command Module: a footlocker.
+[[records]]
+record = "k1:mod/end_m01aa/utp/footlker003"
+[records.fields]
+ItemList = { add = [{ InventoryRes = "{{BASE}}" }] }
+
+# Taris, Upper City South: a shop.
+[[records]]
+record = "k1:mod/tar_m02ac/utm/keblastore"
+[records.fields]
+ItemList = { add = [{ InventoryRes = "{{BASE}}" }] }
+
+# Dantooine, Jedi Enclave: a shop.
+[[records]]
+record = "k1:mod/danm13/utm/dan_general"
+[records.fields]
+ItemList = { add = [{ InventoryRes = "{{BASE}}" }] }
+
+# Tatooine, Czerka Office: the shop.
+[[records]]
+record = "k1:mod/tat_m17ag/utm/kas_czerkastore"
+[records.fields]
+ItemList = { add = [{ InventoryRes = "{{BASE}}" }] }
+
+# Kashyyyk, Czerka Landing Port: a shop.
+[[records]]
+record = "k1:mod/kas_m22aa/utm/kas_elistore"
+[records.fields]
+ItemList = { add = [{ InventoryRes = "{{BASE}}" }] }
+
+# Yavin Station: the shop.
+[[records]]
+record = "k1:mod/liv_m99aa/utm/suvam01a"
+[records.fields]
+ItemList = { add = [{ InventoryRes = "{{BASE}}" }] }

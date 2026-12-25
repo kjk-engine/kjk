@@ -10,13 +10,17 @@
 mod campaign;
 mod content;
 mod db;
+pub mod differ;
+pub mod engine;
 mod id;
 mod level;
+pub mod limits;
 mod manifest;
 mod patch;
 pub mod pkg;
 mod powers;
 mod scripts;
+pub mod shown;
 mod solver;
 mod space;
 mod styles;
@@ -33,9 +37,11 @@ pub use content::{
     list_problems, own_records,
 };
 pub use db::{
-    ConflictDiagnostic, FieldOrigin, RecordDB, RecordError, collect_rec_files, content_again,
-    mod_files_in, mod_record_files, mod_record_files_in, scan_static_conflicts,
+    BrokenRecords, ConflictDiagnostic, FieldOrigin, RecordDB, RecordError, RecordScan,
+    collect_rec_files, content_again, mod_files_in, mod_record_files, mod_record_files_in,
+    scan_records, scan_static_conflicts,
 };
+pub use engine::{ENGINE_INTERFACES, EngineInterfaces, is_engine_interface};
 pub use id::{
     CustomRecordPack, RecordId, TagId, gff_file_type, is_gff_restype, tag_id, validate_interface_id,
 };
@@ -51,9 +57,9 @@ pub use manifest::{
     SUPPORTED_ENGINE_APIS, SUPPORTED_TIER, SUPPORTED_TIERS, ScriptsSection, SimSection,
     SimStageKey, StreamingSection, ViewWasmSection, WASM_HOOKS, WasmSection,
     classify_mod_sim_impact, classify_mod_sim_impact_in, classify_mod_sim_impact_with_stock,
-    is_multi_cell_allowed, mod_has_txi_or_tpc_files, read_mod_file_bounded, read_script,
-    read_view_wasm_module, read_wasm_module, sim_mod_index_map, sim_mod_indices,
-    sim_mod_indices_with_stock, validate_mod_id,
+    is_multi_cell_allowed, mod_has_txi_or_tpc_files, package_name, read_mod_file_bounded,
+    read_script, read_view_wasm_module, read_wasm_module, sim_mod_index_map, sim_mod_indices,
+    sim_mod_indices_with_stock, validate_mod_id, validate_mod_version,
 };
 pub use patch::{
     FieldOp, FieldValue, RecordPatch, parse_record_file, parse_record_toml, validate_patch_offline,
@@ -68,7 +74,8 @@ pub use scripts::{
     mod_scripts, mod_scripts_in, row_names,
 };
 pub use solver::{
-    ENGINE_INTERFACES, ModEntry, SolveError, SolvedMod, SolvedOrder, providers, solve_order,
+    ModEntry, SolveError, SolvePause, SolvedMod, SolvedOrder, providers, solve_order,
+    solve_order_pausing,
 };
 pub use space::{GeneratorSection, ProviderSection, SpaceSections, SpaceWay};
 pub use styles::{

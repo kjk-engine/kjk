@@ -281,6 +281,8 @@ pub struct BlasterView {
     rows: Option<Loaded<BTreeMap<u16, String>>>,
     models: BTreeMap<String, Loaded<Option<Arc<Read>>>>,
     pools: BTreeMap<String, Vec<Pooled>>,
+    /// Whether the next frames make more copies (`ActiveScenes::slice`).
+    pub(crate) is_making: bool,
     live: Vec<Live>,
     /// The pulses still lit.
     pulses: Vec<Pulse>,
@@ -300,6 +302,7 @@ pub fn install(world: &mut World, installer: Option<Arc<Installer>>) {
         rows: None,
         models: BTreeMap::new(),
         pools: BTreeMap::new(),
+        is_making: false,
         live: Vec::new(),
         pulses: Vec::new(),
         next: 0,
@@ -472,8 +475,10 @@ fn spawn_with(
         // Their copies went with the old scene.
         view.generation = swap.generation;
         view.rows = None;
-        view.models.clear();
-        view.pools.clear();
+        let models = std::mem::take(&mut view.models);
+        let pools = std::mem::take(&mut view.pools);
+        // Their pictures and meshes take milliseconds to drop.
+        crate::stream_loader::drop_off_thread((models, pools));
         view.live.clear();
         view.pulses.clear();
         view.drawn_ms = None;
@@ -516,9 +521,11 @@ fn spawn_with(
     let Some(root) = roots.iter().next() else {
         return;
     };
-    let Some(scene) = primary.get() else {
+    let Some((scenes, scene)) = primary.scenes().zip(primary.get()) else {
         return;
     };
+    let mut slice = scenes.slice();
+    view.is_making = false;
     for (name, model) in &mut view.models {
         let Some(Some(read)) = model.poll() else {
             continue;
@@ -528,6 +535,10 @@ fn spawn_with(
         let more = SPARE.saturating_sub(idle).min(COPIES - copies.len());
         if more == 0 {
             continue;
+        }
+        if !slice.has_room() {
+            view.is_making = true;
+            break;
         }
         let mut spawning = Spawning {
             spawner: models.spawner(
@@ -547,6 +558,7 @@ fn spawn_with(
             spawned: spawning.spawn(read.model.copy(), true),
             shows: None,
         }));
+        slice.end_part();
     }
 }
 

@@ -40,7 +40,7 @@ use collision::UNIT;
 use super::scene::HeldExt as _;
 use super::{
     Avatar, Clock, Fighting, Id, Object, Player, PlayerSheet, Static, door_states, faction_of,
-    grapples, held_with_rules, sheet_of,
+    grapples, held_with_rules, sheet_of, slide,
 };
 use crate::combat::ai::FeatUse;
 use crate::combat::ai::{self, Cast, Mind, Task};
@@ -1016,7 +1016,7 @@ pub(super) fn think(
         {
             fighting.0.target = None;
         }
-        let held_still = immobilized(&fighting.0, &player.0, now);
+        let held_still = immobilized(&fighting.0, &player.0, now, ground_nav);
         let script_goal = scripts.state.goals.get(&id.0.0).copied();
         let mod_goal = if script_goal.is_none()
             && let Some(mut entry) = mod_nav_goals.0.get(&id.0.0).copied()
@@ -1164,7 +1164,7 @@ pub(super) fn think(
                 }
                 continue;
             }
-            let held_still = immobilized(&fighting.0, &player.0, now);
+            let held_still = immobilized(&fighting.0, &player.0, now, ground_nav);
             let (link_caps, eff_run_mps) =
                 link_caps_for(id.0, avatar, object, sheet, &player.0, &fighting.0);
             let mind = &mut fighting.0.mind;
@@ -1238,6 +1238,9 @@ pub(super) fn think(
             driven.0.push(id.0);
         }
     }
+    let has_a_player = actors.iter().any(|(_, avatar, ..)| avatar.is_some());
+    let spreads_first_scripts =
+        crate::script::spreads_first_scripts(party_view.as_deref(), has_a_player);
     let mut minds: Vec<_> = actors
         .iter_mut()
         .filter(|(_, avatar, .., fighting)| {
@@ -1289,9 +1292,13 @@ pub(super) fn think(
         if fighter.force.confused_until > now {
             fighter.target = None;
         }
+        let facts = object.and_then(|object| object.facts.as_deref());
+        let spawn_script_waits =
+            spreads_first_scripts && scripts.state.spawn_script_waits(id.0.0, facts);
         // In a grapple finisher, holding or held, it starts nothing new
         // either: no shot, no talent and no change of weapons.
         if fighter.pain_until > now
+            || spawn_script_waits
             || fighter.force.stunned(now)
             || fighter.force.confused_until > now
             || fighter.grapple.is_some()
@@ -1348,7 +1355,6 @@ pub(super) fn think(
         // strikes within its own reach (`strikes`): each walks up and stands
         // there attacking, as KOTOR's creatures do, not stepping about as a
         // swing's keys would.
-        let facts = object.and_then(|object| object.facts.as_ref());
         let space = facts.map_or(0.0, |facts| facts.personal_space);
         // Its personal space as bodies keep it (`scene_stop`).
         let kept_space = super::movement::personal_space(object);
@@ -1602,7 +1608,7 @@ pub(super) fn think(
         // When its last round's swing began (sim ms): its next round waits
         // a round on (`begin_round`).
         let swung_at = scripts.state.swung.get(&id.0.0).copied();
-        let held_still = immobilized(fighter, ps, now);
+        let held_still = immobilized(fighter, ps, now, ground_nav);
         let (link_caps, eff_run_mps) = link_caps_for(id.0, avatar, object, sheet, ps, fighter);
         let mind = &mut fighter.mind;
         // What it did last step, for its leash (`ai::leashed`).
@@ -2377,12 +2383,21 @@ pub(super) fn think(
                 // A grenade it carries, at another (creature or placeable):
                 // thrown at it as its button throws one, the row chosen, once
                 // it faces it; its burst casts the row's impact script. Once a
-                // round.
+                // round. In a held scene the thrower throws the grenade even
+                // if it carries none of that kind, as KOTOR's scene thrower
+                // does (`grenades::pull_unheld`). The Sith trooper in the
+                // Endar Spire's cutscene (`k_pend_cut2_3`) carries none.
                 Use::Power(row)
                     if grenade_target.is_some()
-                        && items::use_of_with_rules(row, rulebook)
-                            .is_some_and(items::Use::thrown)
-                        && fighter.pack.left_of(&me.items, row).is_some() =>
+                        && match items::use_of_with_rules(row, rulebook) {
+                            Some(items::Use::Grenade) => {
+                                world_held || fighter.pack.left_of(&me.items, row).is_some()
+                            }
+                            Some(items::Use::Launcher) => {
+                                fighter.pack.left_of(&me.items, row).is_some()
+                            }
+                            _ => false,
+                        } =>
                 {
                     let (at_pos, aim_pos) = grenade_target.expect("checked above");
                     let far = math::flat_distance(ps.origin, at_pos);
@@ -2758,8 +2773,11 @@ const CHOICE_SALT: u64 = 0x6368_6f69;
 /// goes straight in, as KOTOR's mover stops on the spot itself: the walker
 /// stood 0.3 m off the Unknown World's elder's mark, his move never done
 /// and his conversation paused on it.
-fn immobilized(fighter: &super::Fighter, ps: &MotionState, now: u64) -> bool {
-    fighter.pain_until > now
+fn immobilized(fighter: &super::Fighter, ps: &MotionState, now: u64, ground_nav: bool) -> bool {
+    // Under Classic movement a push slides its target back and knocks it down.
+    // A scripted walk waits until the target is on its feet again.
+    ground_nav && slide::helpless(ps, fighter)
+        || fighter.pain_until > now
         || fighter.force.stunned(now)
         || fighter.force.confused_until > now
         || fighter.grapple.is_some()

@@ -37,7 +37,7 @@
 //! Without a KOTOR 2 install every check is skipped and says so.
 
 use std::cell::OnceCell;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use fmt_odyssey::ResType;
@@ -62,17 +62,21 @@ use vfs::resolver::Resolver;
 
 use crate::modules::ResolverSource;
 use crate::sample_mods::{
-    Scratch, by_id, caster, resolver, row_cost, saved_and_loaded, scene_start, spells_row, stepped,
-    vitality, world as scene_world,
+    Scratch, by_id, caster, resolver, row_cost, samples, saved_and_loaded, scene_start, spells_row,
+    stepped, vitality, world as scene_world,
 };
 use crate::scenes::{Stage, seat0};
 
-/// The sample mod's folder in the repository.
-const MOD_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../samples/mods/sith-bleed");
+/// The sample mod's folder in the checkout.
+fn mod_dir() -> PathBuf {
+    samples().join("sith-bleed")
+}
 
 /// The workspace of the test guests (`doubler`, among others) in the
-/// repository.
-const GUESTS_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../crates/wasm_host/guests");
+/// checkout.
+fn guests_dir() -> PathBuf {
+    ui::catalogue::root().join("crates/wasm_host/guests")
+}
 
 /// The mod's ID.
 const MOD_ID: &str = "sith-bleed";
@@ -300,9 +304,9 @@ const MOD_ABI_PATH: &str = "../../../../crates/mod_abi";
 fn built_copy(name: &str, change: impl Fn(&str) -> String) -> Result<Scratch, String> {
     let scratch = crate::sample_mods::scratch(name);
     let folder = scratch.path();
-    crate::sample_mods::copy_dir(Path::new(MOD_DIR), folder).map_err(|error| error.to_string())?;
+    crate::sample_mods::copy_dir(&mod_dir(), folder).map_err(|error| error.to_string())?;
     let crate_dir = folder.join(crate::cli_mod_wasm::SOURCE);
-    let mod_abi = Path::new(MOD_DIR)
+    let mod_abi = mod_dir()
         .join(crate::cli_mod_wasm::SOURCE)
         .join(MOD_ABI_PATH);
     let mod_abi = mod_abi
@@ -338,7 +342,7 @@ fn open() -> Result<Result<Bleed, String>, Skip> {
     if discovery.get(Game::Kotor2).is_none() {
         return Err(Skip("no KOTOR 2 install".into()));
     }
-    crate::cli_mod_wasm::target_ready(&Path::new(MOD_DIR).join(crate::cli_mod_wasm::SOURCE))
+    crate::cli_mod_wasm::target_ready(&mod_dir().join(crate::cli_mod_wasm::SOURCE))
         .map_err(Skip)?;
     Ok((|| {
         let folder = built_copy("sith-bleed-probe", str::to_string)?;
@@ -425,9 +429,7 @@ fn row(data: &Bleed) -> Ran {
 /// replaced by the row's number, as kjk's compiler compiles it against the
 /// `nwscript.nss` the install serves.
 fn compiles(data: &Bleed) -> Ran {
-    let path = Path::new(MOD_DIR)
-        .join("override")
-        .join(format!("{SCRIPT}.nss"));
+    let path = mod_dir().join("override").join(format!("{SCRIPT}.nss"));
     let mut source =
         std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     for (name, row) in ROWS {
@@ -457,7 +459,7 @@ fn compiles(data: &Bleed) -> Ran {
 /// has no compiled script, and the resolver serves a compiled
 /// `sith_bleed.ncs` that kjk compiled when it loaded the profile.
 fn script(data: &Bleed) -> Ran {
-    let shipped = Path::new(MOD_DIR)
+    let shipped = mod_dir()
         .join("override")
         .join(format!("{SCRIPT}.ncs"))
         .exists();
@@ -1779,15 +1781,15 @@ fn tactic_refused(data: &Bleed) -> Ran {
     ))
 }
 
-/// Builds the `doubler` guest crate in `GUESTS_DIR` for
+/// Builds the `doubler` guest crate in `guests_dir` for
 /// `wasm32-unknown-unknown` in release into `target_dir` and returns the
 /// module's bytes.
 fn build_doubler(target_dir: &Path) -> Result<Vec<u8>, String> {
-    let source = Path::new(GUESTS_DIR);
-    crate::cli_mod_wasm::target_ready(source)?;
+    let source = guests_dir();
+    crate::cli_mod_wasm::target_ready(&source)?;
     let mut cargo = std::process::Command::new("cargo");
     cargo
-        .current_dir(source)
+        .current_dir(&source)
         .args([
             "build",
             "--release",

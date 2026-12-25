@@ -43,6 +43,6 @@ pub use universe::{
     CellFrame, CellKind, CrossingEntry, DEFAULT_ACTIVE_CELLS, FRAME_STEP_MM, FrameMotion, FramePos,
     GravityField, MAX_ACTIVE_CELLS, MAX_ORIGIN_MM, Medium, ModuleTransition, Portal, PortalSpec,
     Rebase, RigidXform, Tier, TimeRule, TransitionRule, UniverseMode, derive_cell_rng_streams,
-    frame_and_parents, frame_xform,
+    frame_and_parents, frame_xform, world_origin_mm,
 };
 pub use wire::DecodeError;

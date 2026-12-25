@@ -5,7 +5,7 @@
 //! chooses (`vehicle_api::PilotModel::decide`), or a function of a mod does that the record of the
 //! pilot names (`vehicle_api::ChoiceModel`).
 
-use rules::VehiclesChoicesRules;
+use rules::RuleBook;
 use sim_core::SimId;
 use sim_core::math::{dot, fmax};
 use sim_world::contacts::Contacts;
@@ -45,7 +45,7 @@ pub(super) fn choose(
     catalog: &VehicleCatalog,
     crafts: &Crafts<'_, '_>,
     is_due: impl Fn(SimId) -> bool,
-    rules: &VehiclesChoicesRules,
+    book: &RuleBook,
 ) -> Vec<(SimId, CraftPilot)> {
     let choosing = choosing(flight, catalog, is_due);
     if choosing.is_empty() {
@@ -72,7 +72,7 @@ pub(super) fn choose(
             .map(|nth| {
                 (
                     nth,
-                    look((flight, contacts), catalog, &strengths, nth, rules),
+                    look((flight, contacts), catalog, &strengths, nth, book),
                 )
             })
             .collect();
@@ -92,7 +92,7 @@ pub(super) fn choose(
                     .map(|choice| follow(flight, nth, fight, choice)),
                 None => at_peace(flight, nth),
             };
-            for (at, pilot) in told.unwrap_or_default() {
+            for (at, pilot) in told.unwrap_or_else(Vec::new) {
                 flight.list[at].has_given_up = pilot.choice == Choice::Surrender;
                 flight.list[at].pilot = Some(pilot);
                 changed.push((flight.list[at].seen.id, pilot));
@@ -161,7 +161,7 @@ fn look(
     catalog: &VehicleCatalog,
     strengths: &[f32],
     nth: usize,
-    rules: &VehiclesChoicesRules,
+    book: &RuleBook,
 ) -> Option<Fight> {
     let own = &flight.list[nth];
     let before = own.pilot?;
@@ -193,7 +193,7 @@ fn look(
     let within = |at: usize, metres: f32| far(own, &flight.list[at]) <= metres * metres;
     let friends: Vec<usize> = (0..flight.list.len()).filter(|at| is_friend(*at)).collect();
     let ours: f32 = (friends.iter())
-        .filter(|at| within(**at, rules.friends_m))
+        .filter(|at| within(**at, book.vehicles.choices.friends_m))
         .map(|at| strengths[*at])
         .sum::<f32>()
         + strengths[nth];
@@ -202,7 +202,7 @@ fn look(
     let fastest = (foes.iter()).fold(0.0, |most, at| fmax(most, speed(&flight.list[*at])));
     let is_idle = |at: &usize| {
         let pilot = flight.list[*at].pilot;
-        within(*at, rules.call_m)
+        within(*at, book.vehicles.choices.call_m)
             && pilot.is_some_and(|pilot| {
                 let is_free = doing(catalog, &pilot).is_free();
                 pilot.target.is_none() && is_free && pilot.wing.is_none()

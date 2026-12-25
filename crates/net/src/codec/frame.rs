@@ -238,7 +238,10 @@ impl Stepped {
         let base = base.filter(|base| base.tick < snapshot.tick).cloned();
         let kept = snapshot.clone();
         let thread = CHECKS.run(move || {
-            let parts = snapshot.split();
+            let parts = match &base {
+                Some(base) => snapshot.split_onto(base.parts()),
+                None => snapshot.split(),
+            };
             let check = Check::of(&parts.hash());
             let packed = base.map(|base| {
                 let mut delta = Vec::new();
@@ -376,20 +379,33 @@ pub const MAX_DELTA: usize = 32 << 20;
 /// A delta packed for the wire: one byte, then the delta as it is or, when
 /// smaller, `varint(uncompressed_len) + lz4_flex::block`.
 pub fn pack(delta: &[u8]) -> Vec<u8> {
-    if delta.len() >= 16 {
-        let compressed = lz4_flex::block::compress(delta);
-        let mut header = Vec::with_capacity(11);
-        header.push(LZ4);
-        put_varint(&mut header, delta.len() as u64);
-        if header.len() + compressed.len() < 1 + delta.len() {
-            header.extend_from_slice(&compressed);
-            return header;
-        }
-    }
     let mut out = Vec::with_capacity(1 + delta.len());
+    pack_into(delta, &mut out);
+    out
+}
+
+/// Appends what `pack` returns for `delta`.
+pub(super) fn pack_into(delta: &[u8], out: &mut Vec<u8>) {
+    let start = out.len();
+    if delta.len() >= 16 {
+        out.push(LZ4);
+        put_varint(out, delta.len() as u64);
+        let at = out.len();
+        out.resize(
+            at + lz4_flex::block::get_maximum_output_size(delta.len()),
+            0,
+        );
+        let len = lz4_flex::block::compress_into(delta, &mut out[at..]);
+        if let Ok(len) = len
+            && at - start + len < 1 + delta.len()
+        {
+            out.truncate(at + len);
+            return;
+        }
+        out.truncate(start);
+    }
     out.push(RAW);
     out.extend_from_slice(delta);
-    out
 }
 
 /// The delta a packed one holds (`pack`), unpacked at most to `MAX_DELTA`.

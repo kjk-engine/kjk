@@ -19,7 +19,6 @@ kjk mod build ./my-view-mod
 kjk mod check ./my-view-mod --json
 kjk mod test ./my-view-mod --verify-view --json
 kjk mod bench ./my-view-mod --json
-kjk mod pack ./my-view-mod --compression lz4 --key ./signing.key.toml
 ```
 
 ## 4. View ABI v3 and the UI Data Bus v2 (frozen with engine API 0.3)

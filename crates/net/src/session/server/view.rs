@@ -15,6 +15,7 @@ use sim::{EntityPart, Parts, Seat, SimId, Snapshot};
 
 use super::{Connection, Server};
 use crate::codec::{Stepped, parts_with};
+use crate::session::msg::Message;
 
 /// The entities that a player may not know of.
 pub(super) type Hidden = Arc<BTreeSet<SimId>>;
@@ -94,6 +95,18 @@ impl Server {
 }
 
 impl Connection {
+    /// Whether `message` is of an object that the player may not know of. A
+    /// screen is not asked about, because a script opened it for this player.
+    pub(super) fn hides(&self, message: &Message) -> bool {
+        let of = match message {
+            Message::Sound(sound) => sound.object,
+            Message::Explosion(explosion) => explosion.mine,
+            _ => return false,
+        };
+        let view = self.view.as_ref();
+        view.is_some_and(|view| view.hidden.contains(&SimId(of)))
+    }
+
     /// Takes what the host added for the player. The first cell of `wanted` is
     /// the one that the classic form shows.
     pub(super) fn see(&mut self, wanted: &SeatInterest) {

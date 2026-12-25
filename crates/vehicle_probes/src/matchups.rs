@@ -745,6 +745,7 @@ pub fn many(
 ///
 /// A row has the shares of the fights that each side won, those of the ships of each side that
 /// fled, surrendered and threw their cargo away, and how many seconds a fight took.
+#[allow(clippy::type_complexity)]
 const FULL: [([f64; 2], [f64; 2], [f64; 2], [f64; 2], f64); 8] = [
     ([0.980, 0.018], [0.0, 0.0], [0.0, 0.0], [0.0, 0.0], 63.0),
     ([0.739, 0.167], [0.0, 0.0], [0.0, 0.0], [0.0, 0.0], 206.0),

@@ -257,7 +257,8 @@ pub(crate) fn assets(
                         "Include templates from other game levels. Placing one copies it and its \
                          referenced items, conversations, and scripts into this project.",
                     );
-                ui.label("Drag into viewport or double-click to place at center.");
+                ui.weak("Drag or double-click to place.")
+                    .on_hover_text("A double-click places the asset in the middle of the view.");
                 if ui_state.tab == Tab::Lamps
                     && let Some((looked, of)) = state.lamp_library.progress()
                 {
@@ -664,13 +665,12 @@ fn tile(
     let font = egui::FontId::proportional(10.0);
     let text = ui
         .painter()
-        .layout_no_wrap(tag.to_string(), font, egui::Color32::BLACK);
+        .layout_no_wrap(tag.to_string(), font, crate::theme::ON_INK);
     let corner = shown.response.rect.left_top() + egui::vec2(3.0, 3.0);
     let back = egui::Rect::from_min_size(corner, text.size() + egui::vec2(6.0, 2.0));
+    ui.painter().rect_filled(back, 3.0, crate::theme::WARN);
     ui.painter()
-        .rect_filled(back, 3.0, egui::Color32::from_rgb(240, 190, 80));
-    ui.painter()
-        .galley(corner + egui::vec2(3.0, 1.0), text, egui::Color32::BLACK);
+        .galley(corner + egui::vec2(3.0, 1.0), text, crate::theme::ON_INK);
     let from = match tag {
         "override" => "From a mod (override folder).",
         _ => "From a mod (module file).",

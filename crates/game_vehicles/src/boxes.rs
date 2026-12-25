@@ -216,6 +216,7 @@ fn cuboid(
 
 /// A mesh from its corners: their places, their normals and their places in the
 /// texture. It throws no shadow.
+#[allow(clippy::type_complexity)]
 pub fn mesh_of(
     (positions, normals, uv1): (Vec<[f32; 3]>, Vec<[f32; 3]>, Vec<[f32; 2]>),
     indices: Vec<u32>,

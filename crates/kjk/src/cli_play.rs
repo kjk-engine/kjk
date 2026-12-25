@@ -104,6 +104,11 @@ pub(crate) struct PlayArgs {
     /// `advanced`, or a registered combat mode id
     #[arg(long)]
     combat_mode: Option<String>,
+    /// The journal entry that a quest has reached before the first step,
+    /// TAG=ENTRY; repeatable. TAG is the quest's tag and ENTRY is the ID of
+    /// the entry
+    #[arg(long = "quest", value_parser = by_hand::parse_global)]
+    quests: Vec<(String, i32)>,
 }
 
 /// Where a run starts, and the state it starts in, set by hand. `kjk play`
@@ -205,6 +210,11 @@ pub(crate) struct ByHand {
     /// (e.g. g_i_progspike01=5); repeatable
     #[arg(long = "item", value_parser = by_hand::parse_item)]
     pub(crate) items: Vec<(String, u16)>,
+    /// An item that the player wears from the start, by template (e.g.
+    /// g_w_lghtsbr02); repeatable. A second one-handed weapon goes into the
+    /// left hand
+    #[arg(long = "equip")]
+    pub(crate) equip: Vec<String>,
     /// The player talks to the object with this tag at the start, as
     /// using it would: stood 1.5 m from it first when farther than talking
     /// range, then its dialogue hook (a terminal's conversation)
@@ -255,12 +265,10 @@ fn classic_at_start(profile: Option<&kjk_game::profile::LoadedProfile>) -> bool 
         return false;
     };
     classic_chosen(
-        kjk_game::settings::Settings::load().values_shown(),
-        kjk_game::combat_modes::combat_options_view_with_modes(
-            profile,
-            &modes,
-            kjk_game::combat_modes::ja_missing(),
-        ),
+        kjk_game::settings::Settings::load()
+            .of_profile(profile)
+            .values_shown(),
+        kjk_game::combat_modes::combat_options_here(profile, &modes, &crate::discover()),
         &mode,
     )
 }
@@ -358,14 +366,13 @@ pub(crate) fn run(
         aim,
         saber_rules,
         combat_mode,
+        quests,
     } = args;
-    let profile = match crate::cli_profile::load_flag(profile_flag) {
+    let run_profile = match crate::cli_profile::load_flag_with_file(profile_flag) {
         Ok(loaded) => loaded,
         Err(code) => return code,
     };
-    let run_profile = profile_flag
-        .zip(profile.as_ref())
-        .map(|(path, loaded)| (path.to_path_buf(), std::sync::Arc::clone(loaded)));
+    let profile = (run_profile.as_ref()).map(|(_, loaded)| std::sync::Arc::clone(loaded));
     let run_bake = bake.clone();
     let Start {
         stage,
@@ -444,6 +451,7 @@ pub(crate) fn run(
         powers,
         force_points,
         items,
+        equip,
         talk,
         dialog,
         party,
@@ -545,11 +553,13 @@ pub(crate) fn run(
         replay,
         seat,
         globals: &globals,
+        quests: &quests,
         scripts: &scripts,
         followers: &followers,
         gold,
         xp,
         items: &items,
+        equip: &equip,
         talk: by_hand::talk(talk, dialog),
         at,
         party: &party,

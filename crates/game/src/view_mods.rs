@@ -2688,7 +2688,11 @@ pub(crate) fn step_view_mods(
             (swap.as_deref(), own_seat.as_deref(), crafts.as_deref())
     {
         let rules = rules.as_deref().map(|rules| sim::part_rules(&rules.0));
-        let seen = (crafts, joined.as_deref(), &rules.unwrap_or_default());
+        let seen = (
+            crafts,
+            joined.as_deref(),
+            &rules.unwrap_or_else(Default::default),
+        );
         let shown = crate::vehicle_use::shown(current, swap, seat.0, seen);
         let input = Arc::make_mut(&mut input_val);
         shown.add_rows(&mut input.components, current);

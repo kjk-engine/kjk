@@ -346,7 +346,7 @@ fn goes_on() -> Result<String, String> {
     for _ in 0..ticks {
         let own = drive.step(command, None);
         let step = saved.step(drive.tick, &input, TICK_MS, StepReason::Authority);
-        if step.universe_hash != own.universe_hash {
+        if step.universe_hash() != own.universe_hash() {
             return Err(format!("the loaded game differs in tick {}", drive.tick));
         }
         client.step(drive.tick, &input, TICK_MS, StepReason::Predict);

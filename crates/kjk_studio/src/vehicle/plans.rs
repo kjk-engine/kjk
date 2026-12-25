@@ -12,16 +12,8 @@ use vehicle_api::{model_place, turned};
 use super::wires::Wire;
 use crate::theme;
 
-/// The colours say what an item is. They are the same in the list and in the plans.
-pub(super) const HULL: Color32 = Color32::from_rgb(0x8F, 0xB4, 0xE8);
-pub(super) const SEAT: Color32 = Color32::from_rgb(0x7F, 0xD6, 0x8C);
-pub(super) const HARDPOINT: Color32 = Color32::from_rgb(0xF0, 0xA8, 0x50);
-pub(super) const DOCK: Color32 = Color32::from_rgb(0x62, 0xD4, 0xDC);
-pub(super) const WHEEL: Color32 = Color32::from_rgb(0xC9, 0x9C, 0xF0);
-const MODEL: Color32 = Color32::from_rgb(0x80, 0x80, 0x80);
-const PART: Color32 = Color32::from_rgb(0x9A, 0x76, 0x48);
-const GRID: Color32 = Color32::from_rgb(0x22, 0x22, 0x22);
-const AXIS: Color32 = Color32::from_rgb(0x3A, 0x3A, 0x3A);
+use crate::theme::vehicle::{AXIS, GRID, MODEL, PART};
+pub(super) use crate::theme::vehicle::{DOCK, HARDPOINT, HULL, SEAT, WHEEL};
 
 /// How far the pointer can be from an item to grab it, in points.
 const REACH: f32 = 9.0;
@@ -148,9 +140,9 @@ pub(super) fn items(fields: &Json) -> Vec<Item> {
         found.push(Item {
             name: format!("box {}", nth + 1),
             what: What::Hull,
-            at: vector(fields, &format!("{path}.at")).unwrap_or_default(),
+            at: vector(fields, &format!("{path}.at")).unwrap_or([0.0; 3]),
             half: vector(fields, &format!("{path}.half")),
-            turn_deg: vector(fields, &format!("{path}.turn_deg")).unwrap_or_default(),
+            turn_deg: vector(fields, &format!("{path}.turn_deg")).unwrap_or([0.0; 3]),
             path,
         });
     }
@@ -161,7 +153,7 @@ pub(super) fn items(fields: &Json) -> Vec<Item> {
                 radius: number(fields, &format!("{path}.radius_m"), 0.1),
                 width: number(fields, &format!("{path}.width_m"), 0.3),
             },
-            at: vector(fields, &format!("{path}.at")).unwrap_or_default(),
+            at: vector(fields, &format!("{path}.at")).unwrap_or([0.0; 3]),
             half: None,
             turn_deg: [0.0; 3],
             name,
@@ -175,9 +167,9 @@ pub(super) fn items(fields: &Json) -> Vec<Item> {
             kinds.is_some_and(|kinds| kinds.iter().any(|kind| kind == "dock" || kind == "ramp"));
         found.push(Item {
             what: What::Hardpoint { is_way },
-            at: vector(fields, &format!("{path}.at")).unwrap_or_default(),
+            at: vector(fields, &format!("{path}.at")).unwrap_or([0.0; 3]),
             half: vector(fields, &format!("{path}.half")),
-            turn_deg: vector(fields, &format!("{path}.turn_deg")).unwrap_or_default(),
+            turn_deg: vector(fields, &format!("{path}.turn_deg")).unwrap_or([0.0; 3]),
             name,
             path,
         });
@@ -186,7 +178,7 @@ pub(super) fn items(fields: &Json) -> Vec<Item> {
         let path = format!("seats.{name}");
         found.push(Item {
             what: What::Seat,
-            at: vector(fields, &format!("{path}.at")).unwrap_or_default(),
+            at: vector(fields, &format!("{path}.at")).unwrap_or([0.0; 3]),
             half: None,
             turn_deg: [number(fields, &format!("{path}.facing_deg"), 0.0), 0.0, 0.0],
             name: name.clone(),
@@ -200,7 +192,7 @@ pub(super) fn items(fields: &Json) -> Vec<Item> {
             found.push(Item {
                 name: format!("{name}, exit {}", nth + 1),
                 what: What::Exit,
-                at: vector(fields, &exit).unwrap_or_default(),
+                at: vector(fields, &exit).unwrap_or([0.0; 3]),
                 half: None,
                 turn_deg: [0.0; 3],
                 path: exit,
@@ -279,7 +271,7 @@ pub(super) fn fit(items: &[Item], models: &[Placed], room: egui::Vec2) -> Sight 
     for item in items {
         let half = match item.what {
             What::Wheel { radius, width } => [radius, width / 2.0, radius],
-            _ => item.half.unwrap_or_default(),
+            _ => item.half.unwrap_or([0.0; 3]),
         };
         for of in CORNERS {
             hold(item.corner(half, of));
@@ -394,7 +386,7 @@ impl Canvas<'_> {
             egui::Align2::LEFT_TOP,
             format!("{}, a square is {step} m", self.plan.name()),
             FontId::proportional(12.0),
-            theme::TEXT_DIM,
+            theme::INK_MUTED,
         );
     }
 
@@ -426,7 +418,7 @@ impl Canvas<'_> {
     fn item(&self, item: &Item, is_picked: bool, is_wrong: bool) {
         let color = match (is_wrong, is_picked) {
             (true, _) => theme::ERROR,
-            (_, true) => theme::ACCENT,
+            (_, true) => theme::INK_BRIGHT,
             _ => item.color(),
         };
         let stroke = Stroke::new(if is_picked { 2.0 } else { 1.0 }, color);
@@ -473,7 +465,7 @@ impl Canvas<'_> {
         if is_picked {
             for (_, end) in self.ends(item) {
                 let handle = Rect::from_center_size(end, vec2(8.0, 8.0));
-                self.painter.rect_filled(handle, 1.0, theme::BACKGROUND);
+                self.painter.rect_filled(handle, 1.0, theme::GROUND);
                 self.painter
                     .rect_stroke(handle, 1.0, stroke, egui::StrokeKind::Inside);
             }
@@ -583,8 +575,8 @@ pub(super) fn show(
     let is_moving = |button| response.dragged_by(button);
     if is_moving(egui::PointerButton::Secondary) || is_moving(egui::PointerButton::Middle) {
         let moved = canvas.metres(response.drag_delta());
-        for axis in 0..3 {
-            sight.middle[axis] -= moved[axis];
+        for (middle, moved) in sight.middle.iter_mut().zip(moved) {
+            *middle -= moved;
         }
         canvas.sight = *sight;
     }
@@ -608,8 +600,8 @@ pub(super) fn show(
         && let Some(held) = drag
     {
         let moved = canvas.metres(response.drag_delta());
-        for axis in 0..3 {
-            held.moved[axis] += moved[axis];
+        for (held, moved) in held.moved.iter_mut().zip(moved) {
+            *held += moved;
         }
         done.changed = held.changes(plan, shown.snap);
     }
@@ -629,7 +621,7 @@ pub(super) fn show(
         None => {}
     }
 
-    painter.rect_filled(rect, 4.0, theme::BACKGROUND);
+    painter.rect_filled(rect, 4.0, theme::GROUND);
     canvas.grid();
     for model in shown.models {
         let color = if model.hardpoint.is_some() {
@@ -652,7 +644,7 @@ pub(super) fn show(
     painter.rect_stroke(
         rect,
         4.0,
-        Stroke::new(1.0, theme::DIVIDER),
+        Stroke::new(1.0, theme::LINE),
         egui::StrokeKind::Inside,
     );
     if let Some(pointer) = pointer {
@@ -666,7 +658,7 @@ pub(super) fn show(
             egui::Align2::RIGHT_BOTTOM,
             format!("{} {x:.2} m, {} {y:.2} m", names[right], names[up]),
             FontId::proportional(12.0),
-            theme::TEXT_DIM,
+            theme::INK_MUTED,
         );
     }
     done

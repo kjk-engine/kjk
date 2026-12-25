@@ -912,7 +912,7 @@ impl Universe {
         let near_m = self.rules().space.cells.merge_m;
         let squad = (self.cell_mut(cell))
             .map(|cell| craft_travel::squad(cell.peek(), lead, near_m))
-            .unwrap_or_default();
+            .unwrap_or_else(Vec::new);
         let mut group: Vec<SimId> = std::iter::once(lead).chain(squad).collect();
         group.sort_unstable();
         group.dedup();
@@ -1065,7 +1065,7 @@ impl Universe {
         if let Err(why) = left {
             let seats = (self.cell_mut(cell))
                 .map(|cell| craft_travel::commanders(cell.peek(), id))
-                .unwrap_or_default();
+                .unwrap_or_else(Vec::new);
             self.stop(cell, id, goal);
             self.refuse(&seats, why);
         }
@@ -1213,7 +1213,12 @@ impl Universe {
     fn end_cruise(&mut self, (cell, id): (CellId, SimId), cruise: &Cruise, ship: &Ship, sky: &Sky) {
         let (origin, rel) = sky.origin_at(cruise.system, cruise.at_mm);
         let rot = self.frames().get(&cell).map(|frame| frame.rot);
-        self.come_out((cell, id), ship, rot.unwrap_or_default(), (origin, rel));
+        self.come_out(
+            (cell, id),
+            ship,
+            rot.unwrap_or_else(DetQuat::default),
+            (origin, rel),
+        );
         if cruise.target.is_some() && ship.is_ordered {
             self.point(cell, id, None);
         }
@@ -1319,7 +1324,12 @@ impl Universe {
     pub(crate) fn strand(&mut self, (cell, id): (CellId, SimId), ship: &Ship) {
         let rot = self.frames().get(&cell).map(|frame| frame.rot);
         let there = (Origin::Between([0; 3]), [0; 3]);
-        self.come_out((cell, id), ship, rot.unwrap_or_default(), there);
+        self.come_out(
+            (cell, id),
+            ship,
+            rot.unwrap_or_else(DetQuat::default),
+            there,
+        );
         self.told(id, TravelStep::Interdicted(None));
     }
 
@@ -1342,7 +1352,12 @@ impl Universe {
         });
         let rot = self.frames().get(&cell).map(|frame| frame.rot);
         let there = (Origin::Between(at), [0; 3]);
-        self.come_out((cell, id), ship, rot.unwrap_or_default(), there);
+        self.come_out(
+            (cell, id),
+            ship,
+            rot.unwrap_or_else(DetQuat::default),
+            there,
+        );
         let since_ms = self.campaign().clock.time_ms;
         if let Some((_, Some(fight))) = &lane {
             let fight = InternId::of(fight);

@@ -51,7 +51,7 @@ pub struct Looks {
 /// The model of a record. There is none for a part that has nothing to show.
 enum Look {
     Loading(Task<Option<Ready>>),
-    Ready(Option<Ready>),
+    Ready(Option<Box<Ready>>),
 }
 
 struct Ready {
@@ -332,18 +332,18 @@ pub fn load<H: RenderHub>(
 
 /// The look with this number, which `read` makes when it is needed for the first
 /// time. There is none while it is read.
-fn look<'l>(
-    classes: &'l mut BTreeMap<InternId, Look>,
+fn look(
+    classes: &mut BTreeMap<InternId, Look>,
     id: InternId,
     read: impl FnOnce() -> Task<Option<Ready>>,
-) -> Option<&'l Ready> {
+) -> Option<&Ready> {
     let look = classes.entry(id).or_insert_with(|| Look::Loading(read()));
     if let Look::Loading(task) = look {
         let done = block_on(poll_once(task))?;
-        *look = Look::Ready(done);
+        *look = Look::Ready(done.map(Box::new));
     }
     match look {
-        Look::Ready(ready) => ready.as_ref(),
+        Look::Ready(ready) => ready.as_deref(),
         Look::Loading(_) => None,
     }
 }

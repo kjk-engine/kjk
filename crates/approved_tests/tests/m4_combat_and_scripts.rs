@@ -103,10 +103,10 @@ fn s1_simultaneous_campaign_writes_compose_and_step_order_is_bit_identical() {
 
     let h_fwd = u_fwd
         .step_with_order(2, &TickInput::default(), 8, StepReason::Authority, false)
-        .universe_hash;
+        .universe_hash();
     let h_rev = u_rev
         .step_with_order(2, &TickInput::default(), 8, StepReason::Authority, true)
-        .universe_hash;
+        .universe_hash();
     assert_eq!(
         h_fwd, h_rev,
         "S1: forward and reversed Step 2 cell execution orders must produce bit-identical universe_hash"
@@ -356,7 +356,9 @@ fn s4_ja_single_authority_portal_band_and_h9_cross_seam_ranged_effect() {
         "M4-7/H4: CrossCellRangedEffect must apply exact damage in target cell"
     );
 
-    // Now move BOTH fighters into the 4 m portal seam band (`X_A = 80`, `X_B = -80`, ~1 m apart)!
+    // Now move BOTH fighters into the 4 m portal seam band (`X_A = 80`, `X_B = -80`, ~1 m apart),
+    // where seat 1 attacks. Two players are never enemies, whatever their factions are, so only
+    // the attack counts.
     {
         let mut snap0 = u.cell_mut(CellId(0)).unwrap().snapshot();
         for e in &mut snap0.entities {
@@ -375,7 +377,7 @@ fn s4_ja_single_authority_portal_band_and_h9_cross_seam_ranged_effect() {
         for e in &mut snap1.entities {
             if e.id == seat1_id {
                 e.player.as_mut().unwrap().origin = [-80.0, 0.0, -24.0];
-                e.fighter.as_mut().unwrap().faction = Some(1);
+                e.fighter.as_mut().unwrap().swung_at = snap1.time_ms;
             }
         }
         let lvl1 = u.cell(CellId(1)).unwrap().sim().level().clone();

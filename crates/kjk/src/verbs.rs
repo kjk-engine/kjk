@@ -522,6 +522,7 @@ pub(crate) fn run(
                     powers: _,
                     force_points: _,
                     items,
+                    equip: _,
                     talk,
                     dialog,
                     party,
@@ -543,6 +544,8 @@ pub(crate) fn run(
                         read_ms: 0,
                         added: None,
                         placed_party: Vec::new(),
+                        quests: Vec::new(),
+                        after_ms: None,
                     },
                 )
             }
@@ -880,7 +883,8 @@ pub(crate) fn run(
             CombatVerb::Bosses { verb } => boss_verbs::bosses(&discover(), &verb),
         },
         Verb::Net { verb } => match verb {
-            NetVerb::Probes => net_verbs::probes(),
+            NetVerb::Probes { only } => net_verbs::probes(only.as_deref()),
+            NetVerb::Cells(args) => net_verbs::cells(&args),
             NetVerb::Feel { host, player } => net_feel_verb::feel_verb(&host, &player),
             NetVerb::Margins { seconds, rtt, only } => {
                 net_margins_verb::margins(seconds, &rtt, only.as_deref())
@@ -910,6 +914,8 @@ pub(crate) fn run(
                 rounds,
             } => net_cells_verb::snapshot_time(&discover(), &recording, &entities, rounds),
             NetVerb::HostTime { creatures } => net_cells_verb::host_time(&creatures),
+            NetVerb::ClientTime { creatures } => net_cells_verb::client_time(&creatures),
+            NetVerb::HostCells(args) => net_host_cells_verb::host_cells(&args),
             NetVerb::Places {
                 game,
                 modules,
@@ -1492,7 +1498,14 @@ pub(crate) enum CombatVerb {
 pub(crate) enum NetVerb {
     /// The network core's probes: reliable delivery under loss, RTT, the
     /// handshake and its refusals, decoders against corrupt bytes.
-    Probes,
+    Probes {
+        /// Only the groups and the sessions with cells whose name contains this
+        #[arg(long)]
+        only: Option<String>,
+    },
+    /// The long experiments on sessions with several cells: four players with a
+    /// bad connection, and a player who sends lies
+    Cells(net_verbs::CellsArgs),
     /// The snapshot codec over recorded runs: every snapshot rebuilt from
     /// every baseline, delta sizes, and corrupt frames.
     Codec,
@@ -1569,6 +1582,15 @@ pub(crate) enum NetVerb {
         #[arg(long, value_delimiter = ',', default_value = "6,50,190")]
         creatures: Vec<u32>,
     },
+    /// How long the game's client takes for a frame with one cell, with two and
+    /// with four, by the number of creatures in each of them
+    ClientTime {
+        #[arg(long, value_delimiter = ',', default_value = "4,75,150")]
+        creatures: Vec<u32>,
+    },
+    /// A host without a picture, whose players walk through a doorway from one
+    /// module into another (`cargo xtask duo --cells`)
+    HostCells(net_host_cells_verb::HostCellsArgs),
     /// How long a host takes for a tick when every player is in a module of
     /// their own
     Places {

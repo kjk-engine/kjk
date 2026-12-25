@@ -329,7 +329,8 @@ fn goes_wrong(scratch: &Scratch, modules: &Modules) -> Result<(bool, String), St
     let cell = drive.universe.cell_mut(CELL).ok_or("no cell")?;
     cell.sim_mut().change_craft(craft, |craft| {
         if let Some(craft) = &mut craft.body {
-            craft.body.pos = CraftPos::from_metres([0.0, 3.0, 30.0]).unwrap_or_default();
+            craft.body.pos =
+                CraftPos::from_metres([0.0, 3.0, 30.0]).unwrap_or_else(CraftPos::default);
         }
     });
     drive.run(Command::default(), 1.0);
@@ -655,8 +656,8 @@ fn looks(scratch: &Scratch, modules: &Modules) -> Result<(bool, String), String>
         let cell = fight.drive.universe.cell_mut(CELL).ok_or("no cell")?;
         let tables = cell.sim().mod_components();
         let row = tables.get(0, own).ok_or("the module kept nothing")?;
-        let numbers: Vec<u32> = (row.chunks_exact(4))
-            .map(|four| u32::from_le_bytes([four[0], four[1], four[2], four[3]]))
+        let numbers: Vec<u32> = (row.as_chunks::<4>().0.iter())
+            .map(|four| u32::from_le_bytes(*four))
             .collect();
         let fitted = systems.parts.iter().position(|own| own.part == id);
         let fitted = fitted.ok_or("the part is gone")?;
@@ -816,7 +817,7 @@ fn orders(scratch: &Scratch, modules: &Modules) -> Result<(bool, String), String
             let id = InternId::of(name);
             systems.parts.iter().find(|part| part.hardpoint == id)
         };
-        let place = CraftPos::from_metres([100.0, 200.0, 300.0]).unwrap_or_default();
+        let place = CraftPos::from_metres([100.0, 200.0, 300.0]).unwrap_or_else(CraftPos::default);
         let is_right = match step {
             1 => pilot.is_some_and(|pilot| {
                 pilot.skill == InternId::of("kjk.vehicles:pilot/raider") && pilot.faction == 3
@@ -1302,6 +1303,7 @@ kjk_space_generate = 0
 "#;
 
 /// What the module of such a mod adds, and the records of the mod.
+#[allow(clippy::type_complexity)]
 fn deciding(
     scratch: &Scratch,
     modules: &Modules,
@@ -1489,7 +1491,9 @@ fn wrong_space(scratch: &Scratch, modules: &Modules) -> Result<(bool, String), S
     }
     let replaces = DECIDES.replace(travel, "[space.travel]\nway = \"replace\"\n");
     let both = [(MECHANIC, &*replaces), ("tuner", &*replaces)];
-    let both = deciding(scratch, modules, &both).err().unwrap_or_default();
+    let both = deciding(scratch, modules, &both)
+        .err()
+        .unwrap_or_else(String::new);
     let names_both = both.contains("`mechanic`") && both.contains("`tuner`");
     said.push(both);
     Ok((names_both, said.join(" | ")))

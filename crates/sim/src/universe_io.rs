@@ -533,6 +533,11 @@ pub enum RecordedCellLifecycle {
         cell: CellId,
         steps: [i32; 3],
     },
+    /// The host does not move the players of a cell to the module that a script
+    /// there asked for (`Universe::refuse_module_transition`).
+    RefuseModule {
+        cell: CellId,
+    },
     /// A ship or a character left for another universe (`Universe::hand_off`).
     HandOff {
         lead: SimId,
@@ -568,6 +573,12 @@ fn carry_out(
         RecordedCellLifecycle::DemoteCell { cell, .. } => universe.demote_cell(*cell),
         RecordedCellLifecycle::DiscardCell { cell } => universe.discard_stored_cell(*cell),
         RecordedCellLifecycle::RebaseFrame { cell, steps } => universe.rebase_frame(*cell, *steps),
+        RecordedCellLifecycle::RefuseModule { cell } => {
+            match universe.refuse_module_transition(*cell) {
+                true => Ok(()),
+                false => Err(format!("no script of cell {} asks for a module", cell.0)),
+            }
+        }
         RecordedCellLifecycle::HandOff { lead, to } => (universe.hand_off(*lead, *to))
             .map(drop)
             .map_err(|refused| refused.to_string()),
@@ -638,7 +649,7 @@ impl UniverseRecording {
         step: &crate::universe::UniverseStep,
     ) {
         let mut step3_deltas = BTreeMap::new();
-        for (&cid, snap) in &step.snapshots {
+        for &cid in step.snapshots.keys() {
             let inbound_crossings = step
                 .crossings
                 .iter()
@@ -655,7 +666,7 @@ impl UniverseRecording {
                 cid,
                 CellStep3Delta {
                     cell_id: cid,
-                    cell_hash: snap.hash(),
+                    cell_hash: step.cell_hash(cid).expect("cell snapshot present"),
                     inbound_crossings,
                     outbound_crossings,
                 },
@@ -668,7 +679,7 @@ impl UniverseRecording {
             lifecycle,
             step3_deltas,
             leased: step.leased,
-            universe_hash: step.universe_hash,
+            universe_hash: step.universe_hash(),
         });
     }
 
@@ -711,22 +722,26 @@ impl UniverseRecording {
                             out.u32(*steps as u32);
                         }
                     }
-                    RecordedCellLifecycle::HandOff { lead, to } => {
+                    RecordedCellLifecycle::RefuseModule { cell } => {
                         out.u8(5);
+                        out.u32(cell.0);
+                    }
+                    RecordedCellLifecycle::HandOff { lead, to } => {
+                        out.u8(6);
                         out.u32(lead.0);
                         out.u16(*to);
                     }
                     RecordedCellLifecycle::TakeIn { handoff, arrival } => {
-                        out.u8(6);
+                        out.u8(7);
                         out.section(handoff);
                         arrival.encode(&mut out);
                     }
                     RecordedCellLifecycle::TurnDown { handoff } => {
-                        out.u8(7);
+                        out.u8(8);
                         handoff.encode(&mut out);
                     }
                     RecordedCellLifecycle::InterruptTravel { ship } => {
-                        out.u8(8);
+                        out.u8(9);
                         out.u32(ship.0);
                     }
                 }
@@ -788,18 +803,21 @@ impl UniverseRecording {
                         cell: CellId(r.u32()?),
                         steps: [r.u32()? as i32, r.u32()? as i32, r.u32()? as i32],
                     }),
-                    5 => lifecycle.push(RecordedCellLifecycle::HandOff {
+                    5 => lifecycle.push(RecordedCellLifecycle::RefuseModule {
+                        cell: CellId(r.u32()?),
+                    }),
+                    6 => lifecycle.push(RecordedCellLifecycle::HandOff {
                         lead: SimId(r.u32()?),
                         to: r.u16()?,
                     }),
-                    6 => lifecycle.push(RecordedCellLifecycle::TakeIn {
+                    7 => lifecycle.push(RecordedCellLifecycle::TakeIn {
                         handoff: Arc::from(r.section()?),
                         arrival: Box::new(Arrival::decode(&mut r)?),
                     }),
-                    7 => lifecycle.push(RecordedCellLifecycle::TurnDown {
+                    8 => lifecycle.push(RecordedCellLifecycle::TurnDown {
                         handoff: HandoffId::decode(&mut r)?,
                     }),
-                    8 => lifecycle.push(RecordedCellLifecycle::InterruptTravel {
+                    9 => lifecycle.push(RecordedCellLifecycle::InterruptTravel {
                         ship: SimId(r.u32()?),
                     }),
                     _ => {
@@ -858,7 +876,20 @@ impl UniverseRecording {
     /// Replays every recorded tick (honoring the persisted `UniverseMode` &
     /// recorded `ActivateCell`/`DemoteCell` actions regardless of replay machine
     /// hardware tier — `S9`!) and verifies bit-identical `universe_hash` on every tick.
-    pub fn replay<F>(&self, mut level_for_cell: F) -> Result<Universe, String>
+    pub fn replay<F>(&self, level_for_cell: F) -> Result<Universe, String>
+    where
+        F: FnMut(CellId) -> Level,
+    {
+        self.replay_each(level_for_cell, |_, _| {})
+    }
+
+    /// Does what `replay` does, and calls `after` after every tick with the
+    /// universe and the number of the tick.
+    pub fn replay_each<F>(
+        &self,
+        mut level_for_cell: F,
+        mut after: impl FnMut(&mut Universe, u64),
+    ) -> Result<Universe, String>
     where
         F: FnMut(CellId) -> Level,
     {
@@ -875,12 +906,14 @@ impl UniverseRecording {
                 carry_out(&mut universe, change, &mut level_for_cell)?;
             }
             let step = universe.step(rec.tick, &rec.input, rec.msec, StepReason::Replay);
-            if step.universe_hash != rec.universe_hash {
+            let actual = step.universe_hash();
+            if actual != rec.universe_hash {
                 return Err(format!(
                     "replay divergence at tick {}: expected {:?}, got {:?}",
-                    rec.tick, rec.universe_hash, step.universe_hash
+                    rec.tick, rec.universe_hash, actual
                 ));
             }
+            after(&mut universe, rec.tick);
         }
         Ok(universe)
     }

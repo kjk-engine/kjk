@@ -433,7 +433,7 @@ impl BoxTree {
         if least.iter().any(is_wrong) || step.iter().any(|step| is_wrong(step) || *step < 0.0) {
             return Err("the size of the file's boxes is wrong".into());
         }
-        let boxes: Vec<Packed> = (boxes.chunks_exact(BOX_BYTES))
+        let boxes: Vec<Packed> = (boxes.as_chunks::<BOX_BYTES>().0.iter())
             .map(|one| {
                 std::array::from_fn(|corner| {
                     u16::from_le_bytes([one[corner * 2], one[corner * 2 + 1]])

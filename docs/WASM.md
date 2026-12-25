@@ -10,7 +10,7 @@ hooks into a `HookList` beside native hooks.
 A mod declares its module in the `[wasm]` section of its `mod.toml`, and
 the game loads the module when it loads the mod profile (section "Mods in
 a profile" below). The game reaches `wasm_host` only through its cargo
-feature `wasm-mods`. The launcher `kjk` turns it on by default, and so do
+feature `wasm-mods`. The program `kjk` turns it on by default, and so do
 the release builds (`cargo xtask dist`). Without the feature, Wasmtime is
 not part of the game's build, and the game refuses a profile with a WASM
 mod.

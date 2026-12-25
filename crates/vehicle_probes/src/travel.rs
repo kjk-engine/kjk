@@ -294,7 +294,7 @@ impl Trip {
         } else {
             self.drive.tick(input)
         };
-        self.hash = step.universe_hash;
+        self.hash = step.universe_hash();
         if let Some(recording) = &mut self.recording {
             let tick = self.drive.tick;
             let done = std::mem::take(&mut self.lifecycle);
@@ -535,11 +535,11 @@ impl Trip {
 
     /// The flight of the proof without a look at it.
     pub fn flies_to_tatooine(&mut self) -> Result<(), String> {
-        self.to_tatooine(|_| Ok(())).map(drop)
+        self.journey_to_tatooine(|_| Ok(())).map(drop)
     }
 
     /// The flight of the proof. `between` runs in the middle of each part.
-    fn to_tatooine(
+    fn journey_to_tatooine(
         &mut self,
         between: impl Fn(&mut Self) -> Result<(), String>,
     ) -> Result<Flight, String> {
@@ -605,7 +605,7 @@ fn long(way: [f64; 3]) -> f64 {
 /// A player flies from Dantooine to Tatooine and is pulled out of the jump.
 fn proof() -> Result<String, String> {
     let mut trip = Trip::new(true)?;
-    let flight = trip.to_tatooine(|_| Ok(()))?;
+    let flight = trip.journey_to_tatooine(|_| Ok(()))?;
     let high_km = trip.above(TATOOINE, TATOOINE_KM)?;
     let to_planet = trip.seen_from(TATOOINE)?.map(|part| -part as f32);
     let to_sun = trip.seen_from(TATOO)?.map(|part| -part as f32);
@@ -672,20 +672,20 @@ fn proof() -> Result<String, String> {
 fn repeats() -> Result<String, String> {
     let mut plain = Trip::new(true)?;
     plain.recording = Some(UniverseRecording::start(&mut plain.drive.universe));
-    plain.to_tatooine(|_| Ok(()))?;
+    plain.journey_to_tatooine(|_| Ok(()))?;
 
     let mut saved = Trip::new(true)?;
-    saved.to_tatooine(Trip::reload)?;
+    saved.journey_to_tatooine(Trip::reload)?;
     let mut turned = Trip::new(true)?;
     turned.backwards = true;
-    turned.to_tatooine(|_| Ok(()))?;
+    turned.journey_to_tatooine(|_| Ok(()))?;
 
     let recording = plain.recording.take().ok_or("there is no recording")?;
     let level = plain.drive.level.clone();
     let replayed = UniverseRecording::decode(&recording.encode())
         .map_err(|error| error.to_string())?
         .replay(|cell| level_for(cell, &level));
-    let why = replayed.as_ref().err().cloned().unwrap_or_default();
+    let why = replayed.as_ref().err().cloned().unwrap_or_else(String::new);
     let [loaded, backwards] = [&saved, &turned].map(|other| other.hash == plain.hash);
     check(
         loaded && backwards && replayed.is_ok(),
@@ -897,7 +897,7 @@ fn interrupted() -> Result<String, String> {
     let replayed = UniverseRecording::decode(&recording.encode())
         .map_err(|error| error.to_string())?
         .replay(|cell| level_for(cell, &level));
-    let why = replayed.as_ref().err().cloned().unwrap_or_default();
+    let why = replayed.as_ref().err().cloned().unwrap_or_else(String::new);
     check(
         !idle && charge && ended && out && share > 0.0 && share < 0.2 && replayed.is_ok(),
         format!(

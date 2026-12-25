@@ -13,14 +13,14 @@ use sim::{CellFrame, CellId, CellKind, Parts, SimId, SimRng, Snapshot};
 use super::probes::determinism_run;
 use super::{
     CELL_RING, CLIENT_RING, CellRebuilt, CellState, ClientRing, CodecError, FrameHeader, Pick,
-    RowCache, encode_parts_frame, pack, rebuild_state, unpack,
+    RowCache, encode_parts_frame, pack, rebuild_state, unpack, visitors_probes,
 };
 use crate::probes::{Probes, mutate, quietly};
 use crate::session::cells_probes::viewer::{self, Lane, Past, bytes_of, send};
 use crate::session::cells_rows::Wish;
 
 /// The cell that the recorded run stands for.
-const CELL: CellId = CellId(3);
+pub(super) const CELL: CellId = CellId(3);
 /// Damaged snapshots that a client tries to rebuild.
 const DAMAGED: u64 = 10_000_000;
 
@@ -33,6 +33,7 @@ pub(crate) fn probes() -> Probes {
     check_covers(&mut probes, &run);
     refused(&mut probes, &run);
     damaged(&mut probes, &run);
+    visitors_probes::probes(&mut probes, &run);
     probes
 }
 
@@ -95,7 +96,7 @@ fn recorded() -> Vec<(Snapshot, Arc<[u8]>)> {
 }
 
 /// The header and the packed difference in `bytes`.
-fn read(tick: u64, bytes: &[u8]) -> Option<(FrameHeader, &[u8])> {
+pub(super) fn read(tick: u64, bytes: &[u8]) -> Option<(FrameHeader, &[u8])> {
     let (payload, _) = viewer::read(tick, bytes).ok()?;
     Some((payload.header, payload.packed))
 }
@@ -298,7 +299,7 @@ fn adopted(probes: &mut Probes, run: &[(Snapshot, Arc<[u8]>)]) {
     let here = CellState::of(last.tick, filtered, last.frame.clone(), None);
     let found = there.map_err(|error| error.kind()).and_then(|there| {
         let frame = sim::read_cell_frame(&last.frame).map_err(|_| "no frame")?;
-        let there = CellRebuilt::adopted(&there, frame);
+        let there = CellRebuilt::adopted(&there, frame, None);
         let equal = there.state.check == here.check && there.state.parts == here.parts;
         // Every third row waits.
         let ids = next.parts.entities.iter().map(|row| row.id);

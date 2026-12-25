@@ -1,4 +1,4 @@
-//! `kjk profile`: validate virtual mod staging profiles (`check`) and
+//! `kjk profile`: validate profiles (`check`) and
 //! check/capture read-only install purity manifests (`purity`).
 
 use std::fs;
@@ -6,10 +6,12 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use kjk_game::profile::LoadedProfile;
+use kjk_game::profile::{LoadedProfile, manager_paths, named_file};
 use serde_json::json;
 use vfs::Game;
 use vfs::profile::{CleanManifest, InstallPurity, check_install_purity};
+
+use crate::cli_mod::OutputFormat;
 
 #[derive(clap::Subcommand)]
 pub(crate) enum ProfileCommand {
@@ -36,15 +38,32 @@ pub(crate) enum ProfileCommand {
         #[arg(long)]
         json: bool,
     },
+    #[command(flatten)]
+    Manage(crate::cli_manager::ProfileManage),
 }
 
-/// Shared loader for `--profile` flags across `play`, `host`, `join`, `sim replay`, and `sim view`.
+/// Shared loader for `--profile` flags of the commands that only read the
+/// profile, such as `sim replay` and `sim view`.
 pub(crate) fn load_flag(path: Option<&Path>) -> Result<Option<Arc<LoadedProfile>>, ExitCode> {
+    Ok(load_flag_with_file(path)?.map(|(_, loaded)| loaded))
+}
+
+/// Like [`load_flag`], with the profile's file, for the commands that start
+/// the game (`play`, `host`, `join` and the start without a command). The
+/// run plays the profile (`installs::play_profiles`).
+pub(crate) fn load_flag_with_file(
+    path: Option<&Path>,
+) -> Result<Option<(PathBuf, Arc<LoadedProfile>)>, ExitCode> {
     let Some(path) = path else {
         return Ok(None);
     };
-    match LoadedProfile::from_file(path) {
-        Ok(loaded) => Ok(Some(Arc::new(loaded))),
+    let here = kjk_game::jedi_academy_here(&kjk_game::discover());
+    match LoadedProfile::from_flag(path, manager_paths().as_ref(), here) {
+        Ok((file, loaded)) => {
+            loaded.say_paused(&file.display());
+            kjk_game::installs::play_profiles(vec![Arc::clone(&loaded)]);
+            Ok(Some((file, loaded)))
+        }
         Err(error) => {
             eprintln!("--profile: {error}");
             Err(ExitCode::from(2))
@@ -52,9 +71,13 @@ pub(crate) fn load_flag(path: Option<&Path>) -> Result<Option<Arc<LoadedProfile>
     }
 }
 
-pub(crate) fn run(cmd: ProfileCommand) -> ExitCode {
+/// Runs a `kjk profile` command. `profile` is the global `--profile` flag.
+pub(crate) fn run(cmd: ProfileCommand, profile: Option<&Path>) -> ExitCode {
     match cmd {
-        ProfileCommand::Check { path, json } => run_check(&path, json),
+        ProfileCommand::Manage(cmd) => crate::cli_manager::run_profile(cmd, profile),
+        ProfileCommand::Check { path, json } => {
+            run_check(&named_file(&path, manager_paths().as_ref()), json)
+        }
         ProfileCommand::Purity {
             game,
             manifest,
@@ -74,20 +97,21 @@ fn hex32(bytes: &[u8; 32]) -> String {
 }
 
 fn run_check(path: &Path, as_json: bool) -> ExitCode {
+    let format = match as_json {
+        true => OutputFormat::Json,
+        false => OutputFormat::Text,
+    };
+    let said = |text: &str| {
+        crate::cli_manager::report(None, (text, format), &["name", "applied_rule_files"])
+    };
     let loaded = match LoadedProfile::from_file(path) {
         Ok(loaded) => loaded,
         Err(error) => {
             if as_json {
-                outln!(
-                    "{}",
-                    json!({
-                        "status": "error",
-                        "path": path,
-                        "error": error,
-                    })
-                );
+                let report = json!({ "status": "error", "path": path, "error": error });
+                outln!("{}", said(&report.to_string()));
             } else {
-                eprintln!("{error}");
+                eprintln!("{}", said(&error));
             }
             return ExitCode::from(2);
         }
@@ -102,24 +126,22 @@ fn run_check(path: &Path, as_json: bool) -> ExitCode {
         .map(|p| p.display().to_string())
         .collect();
 
-    if as_json {
-        outln!(
-            "{}",
-            json!({
-                "status": "ok",
-                "name": loaded.profile.name,
-                "game": loaded.profile.game.key(),
-                "schema_version": loaded.profile.schema_version,
-                "layers": loaded.profile.layers.len(),
-                "applied_rule_files": applied_files,
-                "applied_rule_count": loaded.applied_rule_count,
-                "edition": edition,
-                "handshake_edition": handshake_edition,
-                "digest": digest,
-            })
-        );
+    let text = if as_json {
+        json!({
+            "status": "ok",
+            "name": loaded.profile.name,
+            "game": loaded.profile.game.key(),
+            "schema_version": loaded.profile.schema_version,
+            "layers": loaded.profile.layers.len(),
+            "applied_rule_files": applied_files,
+            "applied_rule_count": loaded.applied_rule_count,
+            "edition": edition,
+            "handshake_edition": handshake_edition,
+            "digest": digest,
+        })
+        .to_string()
     } else {
-        outln!(
+        format!(
             "profile {} ({}, schema v{}): {} layer(s), {} rule override(s) from {} file(s), edition {}, handshake {}",
             loaded.profile.name,
             loaded.profile.game.key(),
@@ -129,8 +151,9 @@ fn run_check(path: &Path, as_json: bool) -> ExitCode {
             applied_files.len(),
             edition,
             handshake_edition,
-        );
-    }
+        )
+    };
+    outln!("{}", said(&text));
     ExitCode::SUCCESS
 }
 

@@ -870,14 +870,14 @@ fn travel_line(travel: &Travel, now_ms: u64, name: impl Fn(InternId) -> String) 
             }
         }
         (Travel::Jump(jump), to) => {
-            let to = to.unwrap_or_default();
+            let to = to.unwrap_or_else(String::new);
             match jump.until_ms.saturating_sub(now_ms).div_ceil(1_000) {
                 0 => format!("Waiting for a free place at {to}"),
                 left => format!("Jumping to {to}, {left} s left"),
             }
         }
         (Travel::Descent(descent), site) => {
-            let site = site.unwrap_or_default();
+            let site = site.unwrap_or_else(String::new);
             match (descent.is_up, descent.until_ms > now_ms) {
                 (true, _) => format!("Taking off from {site}"),
                 (false, true) => format!("Flying down to {site}"),
@@ -927,7 +927,7 @@ pub fn speed(
                         Some(site) => Some(site.name.clone()),
                         None => universe.place(place).map(|place| place.name.clone()),
                     };
-                    shown.or_else(own).unwrap_or_default()
+                    shown.or_else(own).unwrap_or_else(String::new)
                 };
                 travel_line(&travel, presented.0.current().time_ms, name)
             });
@@ -971,7 +971,7 @@ pub fn speed(
                 Some(name_of(vehicle, swap.resolver.as_deref()))
             };
             let wing = (seated.steers)
-                .then(|| wing_line(snapshot, seated.vehicle, &prompts, &name))
+                .then(|| wing_line(snapshot, seated.vehicle, &prompts, name))
                 .flatten();
             if let Some(line) = wing {
                 words += &format!("\n{line}");
@@ -1022,12 +1022,12 @@ pub fn values(
     let whole = vehicle.record.hull_points;
     let catalog = swap.level.vehicles();
     let shields = (craft.systems.as_ref()).map(|now| shields_of(catalog, vehicle, now));
-    let (shield_points, shields) = shields.unwrap_or_default();
+    let (shield_points, shields) = shields.unwrap_or_else(Default::default);
     let rules = rules_of(book.as_deref());
     let lock = lock_of((catalog, &rules), craft, seated.seat);
     let parts = (craft.systems.as_ref())
         .map(|systems| hud_parts::values(catalog, systems, &rules))
-        .unwrap_or_default();
+        .unwrap_or_else(Default::default);
     let target = lock.and_then(|(target, _)| {
         let (_, craft) = (snapshot.crafts.iter()).find(|(id, _)| *id == target)?;
         let vehicle = catalog.vehicle(craft.body.as_ref()?.class)?;

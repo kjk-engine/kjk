@@ -326,8 +326,8 @@ impl Drive {
     fn tick(&mut self, input: &TickInput) -> UniverseStep {
         self.tick += 1;
         let step = (self.universe).step(self.tick, input, TICK_MS, StepReason::Authority);
-        if self.tick % TICKS_A_SECOND == 0 {
-            self.hashes.push((self.tick, step.universe_hash));
+        if self.tick.is_multiple_of(TICKS_A_SECOND) {
+            self.hashes.push((self.tick, step.universe_hash()));
         }
         step
     }
@@ -726,7 +726,7 @@ fn goes_on_in(drive: &mut Drive, command: Command) -> Result<String, String> {
     for _ in 0..TICKS_A_SECOND {
         let own = drive.step(command, None);
         let step = saved.step(drive.tick, &input, TICK_MS, StepReason::Authority);
-        if step.universe_hash != own.universe_hash {
+        if step.universe_hash() != own.universe_hash() {
             return Err(format!("the loaded game differs in tick {}", drive.tick));
         }
         client.step(drive.tick, &input, TICK_MS, StepReason::Predict);

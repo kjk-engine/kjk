@@ -5,8 +5,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use asset_odyssey::model::{ModelIr, Refusal};
 use fmt_odyssey::mdl::{FLAG_DANGLY, FLAG_MESH, FLAG_SKIN, Model, Node};
-use glam::Vec3;
 use serde::Serialize;
+
+use crate::coord::wide;
 
 /// `kjk`'s global GPU dangly sway buffer slot budget (`1 << 17` in `crates/game/src/dangly.rs`).
 pub const MAX_DANGLY_VERTICES: usize = 131_072;
@@ -364,9 +365,7 @@ fn validate_node(node: &Node, report: &mut CheckReport, seen_textures: &mut BTre
             degen_count += 1;
             continue;
         }
-        let pa = Vec3::from_array(mesh.positions[usize::from(a)]);
-        let pb = Vec3::from_array(mesh.positions[usize::from(b)]);
-        let pc = Vec3::from_array(mesh.positions[usize::from(c)]);
+        let [pa, pb, pc] = [a, b, c].map(|v| wide(mesh.positions[usize::from(v)]));
         let cross = (pb - pa).cross(pc - pa);
         let double_area = cross.length();
         if !double_area.is_finite() || double_area < 2e-10 {
@@ -375,9 +374,8 @@ fn validate_node(node: &Node, report: &mut CheckReport, seen_textures: &mut BTre
         }
         if has_normals {
             let face_n = cross / double_area;
-            let avg_vn = Vec3::from_array(mesh.normals[usize::from(a)])
-                + Vec3::from_array(mesh.normals[usize::from(b)])
-                + Vec3::from_array(mesh.normals[usize::from(c)]);
+            let [na, nb, nc] = [a, b, c].map(|v| wide(mesh.normals[usize::from(v)]));
+            let avg_vn = na + nb + nc;
             if avg_vn.length_squared() > 1e-8 {
                 tested_normal_faces += 1;
                 if avg_vn.dot(face_n) < 0.0 {
@@ -668,7 +666,7 @@ fn check_against_reference(
             ref_node.world[1][3],
             ref_node.world[2][3],
         ];
-        let drift_m = (Vec3::from_array(cand_pos) - Vec3::from_array(ref_pos)).length();
+        let drift_m = (wide(cand_pos) - wide(ref_pos)).length() as f32;
         let drift_mm = drift_m * 1000.0;
         if drift_mm > report.stats.max_bone_drift_mm {
             report.stats.max_bone_drift_mm = drift_mm;

@@ -604,7 +604,7 @@ fn main_menu(resolver: Option<Resolver>, game: Game) -> Task<Result<Ready, Strin
         let resolver = match resolver {
             Some(resolver) => resolver,
             None => {
-                let install = crate::installs::open(&crate::discover(), game)?;
+                let install = crate::installs::open_played(&crate::discover(), game)?;
                 install.base()?.clone()
             }
         };

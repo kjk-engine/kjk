@@ -23,7 +23,6 @@ space_api.workspace = true
 store.workspace = true
 vehicle_api.workspace = true
 vehicle_handling.workspace = true
-miniz_oxide.workspace = true
 lz4_flex.workspace = true
 # A profile's WASM mods (`mod_hooks`).
 blake3.workspace = true

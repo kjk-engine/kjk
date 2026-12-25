@@ -127,7 +127,7 @@ fn every_field_of_a_frame_is_saved_and_hashed() {
         let step = step(&mut universe, 2);
         assert_eq!(universe.frames()[&CellId(1)], frame);
         assert!(
-            hashes.insert(step.universe_hash.0),
+            hashes.insert(step.universe_hash().0),
             "the hash misses a change in {frame:?}"
         );
     }
@@ -629,7 +629,8 @@ fn m4_2_blaster_bolt_crosses_portal_with_exact_base_rebase_and_deterministic_has
         .expect("spawn bolt 2");
     let step2 = u2.step(1, &TickInput::default(), 8, StepReason::Authority);
     assert_eq!(
-        step.universe_hash, step2.universe_hash,
+        step.universe_hash(),
+        step2.universe_hash(),
         "identical multi-cell runs must produce bit-identical universe_hash"
     );
 }

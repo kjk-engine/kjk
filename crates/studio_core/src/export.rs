@@ -59,8 +59,7 @@ impl ExportPlan {
 /// sync limit.
 pub fn plan_export(project_folder: &Path) -> Result<ExportPlan, String> {
     let manifest_path = project_folder.join("mod.toml");
-    let manifest_text = std::fs::read_to_string(&manifest_path)
-        .map_err(|err| format!("{}: {err}", manifest_path.display()))?;
+    let manifest_text = crate::mod_files::read_text(project_folder, &manifest_path)?;
     let manifest = ModManifest::from_toml(&manifest_text)
         .map_err(|err| format!("{}: {err}", manifest_path.display()))?;
 

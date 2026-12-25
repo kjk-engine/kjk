@@ -1182,6 +1182,12 @@ impl Ragdolls {
         }
     }
 
+    /// Takes over the dolls that `other` fitted. They fit the body models, and
+    /// do not depend on what happened in the world.
+    pub fn take_dolls(&mut self, other: &mut Ragdolls) {
+        self.dolls = std::mem::take(&mut other.dolls);
+    }
+
     /// A humanoid body's doll, by KOTOR's humanoid plan, fitted once per model.
     pub fn humanoid(&mut self, rig: &BodyRig) -> Option<Arc<Doll>> {
         self.doll(rig.model(), &rig.rest, "humanoid", |skeleton| {

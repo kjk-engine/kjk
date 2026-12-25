@@ -346,7 +346,7 @@ fn faults(fight: &mut Fight) -> Result<(u64, String), String> {
     let last = costs
         .iter()
         .find_map(|cost| cost.vehicles.last_fault.clone());
-    Ok((faults, last.unwrap_or_default()))
+    Ok((faults, last.unwrap_or_else(String::new)))
 }
 
 /// A planner has its turns, and its pilot does what it says: attacks one ship and no other, goes to

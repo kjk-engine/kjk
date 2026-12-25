@@ -1,0 +1,17 @@
+[package]
+name = "mod_assets"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Converts the .glb models and .png pictures of a mod's folder to KOTOR's files, and keeps the result in the store."
+
+[dependencies]
+fmt_odyssey.workspace = true
+odyssey_mdl.workspace = true
+store.workspace = true
+vfs.workspace = true
+
+[lints]
+workspace = true

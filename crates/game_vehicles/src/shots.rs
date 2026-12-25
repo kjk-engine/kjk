@@ -311,7 +311,7 @@ impl Wreck {
     /// The flash where it breaks up.
     fn flash(&self, catalog: &VehicleCatalog) -> Flash {
         let hull = catalog.vehicle(self.class).map(|vehicle| vehicle.bounds);
-        let (low, high) = hull.unwrap_or_default();
+        let (low, high) = hull.unwrap_or_else(Default::default);
         let half = (Vec3::from_array(high) - Vec3::from_array(low)) / 2.0;
         Flash {
             kind: InternId::NONE,

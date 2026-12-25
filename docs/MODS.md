@@ -1,20 +1,30 @@
 # Force power and feat mods
 
-kjk plays the game folder as you installed it. A mod that adds Force
-powers or feats works the same way it works in the original game, as far
-as kjk carries out what the mod's scripts ask for.
+kjk plays the game in your game folder, together with the mods of the
+active profile. A mod that adds Force powers or feats works the same way it
+works in the original game, as far as kjk carries out what the mod's scripts
+ask for.
 
 ## Installing a mod
 
-Install the mod into the game folder with HoloPatcher (or TSLPatcher),
-exactly as you would for the original game. Install your mods in the order
-their own instructions give. Then start kjk. There is nothing to install
-or set in kjk itself.
+Open **Mods** in the kjk launcher and click **Add**. Choose the mod's `.zip`,
+`.7z` or `.kjkmod` file, or its folder. The command `kjk mod add <file or
+folder>` does the same. kjk cannot read a `.rar` file. Unpack such a file with
+another program, and then add the unpacked folder.
 
-Install the mod with the patcher, and do not copy its files by hand. Most
-power mods ship their scripts as source code. The patcher compiles those
-scripts with the row numbers it gave the mod's powers. Without that step
-the mod's powers can be learned and shown, but casting them does nothing.
+kjk copies the mod into its library and adds it to the active profile. A mod
+for TSLPatcher or HoloPatcher needs no other program. kjk follows the mod's
+instructions by itself when it loads the profile, and it never changes the
+game folder. When the makers of your mods name an order, put the mods into
+that order in the list.
+
+A mod that HoloPatcher or TSLPatcher already installed into the game folder
+also works. kjk reads the game folder with the changes that the patcher made.
+
+Do not copy the files of a power mod into the game folder by hand. Most power
+mods have their scripts as source code. The patcher, or kjk in its place,
+compiles those scripts with the row numbers of the mod's powers. Without that
+step the mod's powers can be learned and shown, but casting them does nothing.
 
 ## What kjk reads from a mod
 
@@ -25,7 +35,7 @@ the mod's powers can be learned and shown, but casting them does nothing.
 - Creature templates the mod changed, such as a companion who now knows a
   new power.
 - Files the mod put in the Override folder and modules it put in the
-  Modules folder. A module that a mod ships as a `.mod` file is read in
+  Modules folder. A module that a mod has as a `.mod` file is read in
   place of the game's own module files.
 - Every conversation and script in the Override folder, in every module.
   A mod's script may start a conversation by a name it puts together as
@@ -79,7 +89,7 @@ Such a mod lists its styles in a `styles` folder, as
 
 ## Scripts, text and numbers in a mod made for kjk
 
-A mod made for kjk can ship its scripts as source code. kjk compiles every
+A mod made for kjk can have its scripts as source code. kjk compiles every
 `.nss` file in the mod's folder and in its `override` folder when it loads
 the mod, so the mod needs no compiled `.ncs` files. When a script does not
 compile, kjk does not load the mod and names the file and the line.
@@ -308,10 +318,11 @@ mode_title = "Tactical combat"
   way round.
 - `mode_title` is an optional name for the mode.
 
-Two mods cannot replace the same part at once. The game refuses a profile
-in which two mods replace the same part, unless both mods are switchable.
-When both are switchable, turning one on turns the other off. `kjk mod
-check` reports the same conflicts.
+Two mods cannot replace the same part at once. When two mods in a profile
+replace the same part, the game pauses the mod that loads later, and every
+mod that requires it. The game starts with the other mods. The game pauses
+neither mod when both are switchable. Turning one on then turns the other
+off. `kjk mod check` reports the same conflicts.
 
 Only the host's player can turn a switchable mode on or off. The host's
 player can do it while the game is paused. The switch then happens in a
@@ -455,24 +466,24 @@ A 32-byte component on 160 characters changing once per second adds **11.2 KB/s*
 whereas mutating all 32 bytes every tick adds **366.8 KB/s** (7.10 fragments per
 frame) and triggers the host's per-frame component budget warning (1,024 bytes).
 
-## KOTOR 2's powers and feats in a modded KOTOR 1
+## KOTOR II's powers and feats in a modded KOTOR
 
-kjk adds KOTOR 2's Force powers and feats to KOTOR 1 when both games are
-installed. A KOTOR 1 game with power or feat mods still gets them. They
+kjk adds KOTOR II's Force powers and feats to KOTOR when both games are
+installed. A KOTOR game with power or feat mods still gets them. They
 come after the mods' own rows.
 
 A power or feat is not added when a mod already brings one of the same
 name. For example, K2 Force Powers for K1 brings its own Master Heal and
-Force Scream, so KOTOR 2's are not added a second time. Each power then
+Force Scream, so KOTOR II's are not added a second time. Each power then
 appears once at level-up, as the mod made it.
 
 ## Mods we have tried
 
-- High-Level Force Powers 2.0 and 2.1 for KOTOR 2. All 22 of its powers
+- High-Level Force Powers 2.0 and 2.1 for KOTOR II. All 22 of its powers
   can be learned at level-up and cast with the mod's own scripts. Its
   clone, poison, Force shield, Force Pull leap, and Omniscience blaster
   deflection work.
-- Powers of the Triumvirate for KOTOR 2, installed on Windows with the
+- Powers of the Triumvirate for KOTOR II, installed on Windows with the
   mod's own installer. Its three powers can be learned at level 24 by the
   Sith prestige classes. Hunger makes an aura around the caster. Every 6
   seconds the aura takes hit points and Force points from human enemies within
@@ -483,7 +494,7 @@ appears once at level-up, as the mod made it.
   Betrayal turns an enemy to the caster's side for about 30 seconds when a
   second enemy is near, then leaves it in fear for a moment. The Nihilus
   Has Hunger option was not tried.
-- K2 Force Powers for K1 and Bastila Has TSL Battle Meditation for KOTOR 1.
+- K2 Force Powers for K1 and Bastila Has TSL Battle Meditation for KOTOR.
   Their powers can be learned, and Bastila knows Battle Meditation. Their
   scripts were not tried compiled, because we only installed them without
   the installer's script compiler.
@@ -500,7 +511,7 @@ appears once at level-up, as the mod made it.
   each game routine in the wrong order. kjk stops such a script at its
   first routine call, so the mod's powers do nothing. The powers are still
   learned and shown. Install the mod on Windows instead, where the patcher
-  uses the compiler that ships with the mod, and copy the patched game
+  uses the compiler that comes with the mod, and copy the patched game
   folder over.
 - kjk's own menu layouts and its design tokens: the files in
   `data/ui/layouts` and `data/ui/tokens.json`, such as the graphics menu's
@@ -535,10 +546,10 @@ Each command can include at most one string argument (`text`, `item`, or
 must be last, they cannot be combined in the same command.
 
 The script runs with the specified `who` party member as the caller
-(default: your character). In KOTOR 2, the script reads `int` arguments
+(default: your character). In KOTOR II, the script reads `int` arguments
 with `GetScriptParameter(1)`–`GetScriptParameter(5)` and the
-`text`/`item`/`creature` argument with `GetScriptStringParameter()`. KOTOR 1
-does not support script parameters, so KOTOR 1 mod commands only allow
+`text`/`item`/`creature` argument with `GetScriptStringParameter()`. KOTOR
+does not support script parameters, so mod commands for KOTOR only allow
 `who`.
 
 Example `kjkconsole.2da`:
@@ -667,7 +678,7 @@ files in its mod folder or packed `.kjkmod` archive:
 - **`collision/<name>.kjkcol`**: the baked shape of a large ship or a station, for
   shots and for other ships. `kjk bake collision` writes it, and the record of the
   vehicle names it in `collision` (`docs/VEHICLES.md`).
-- **`bakes/<module>/`** (requires `capabilities.lighting = true`): ships baked
+- **`bakes/<module>/`** (requires `capabilities.lighting = true`): has baked
   lightmaps (`.klm`, `.png`, `.dir.png`) and the files that belong to them
   (`fill.txt`, `floor.txt`, `unlit.txt`, `stored.txt`, `placeables.txt`,
   `props.txt`, `probes-hybrid.txt`, `probes-hybrid.bin`, `fingerprint.txt`).
@@ -678,27 +689,30 @@ files in its mod folder or packed `.kjkmod` archive:
   sent to joining players in the co-op lobby up to the 64 MiB per-archive sync
   limit. `kjk mod pack` warns when such an archive exceeds 64 MiB and suggests
   moving `bakes/` into a separate client-only mod so co-op players can sync the
-  main mod. Both `kjk mod pack` and the co-op host's sync catalog compare
-  candidate room models, walkmeshes, and textures (inside `modules/*.mod` or as
-  loose room files) against the stock game install and refuse any copied stock
-  game file so commercial room files are never packed as redistributable or
-  sent over the network. Without an install of the mod's game, `kjk mod pack`
-  refuses `redistributable = true` for a mod that contains `modules/*.mod`, and
-  a co-op host refuses any archive containing room-file candidates that cannot
+  main mod. `kjk mod check`, `kjk mod pack` and the co-op host's sync catalog
+  compare candidate room models, walkmeshes, and textures (inside
+  `modules/*.mod` or as loose room files) against the stock game install and
+  refuse any copied stock game file so commercial room files are never packed
+  as redistributable or sent over the network. Without an install of the mod's
+  game, `kjk mod check` lists this check as a skipped one, and `kjk mod pack`
+  refuses `redistributable = true` for a mod that contains `modules/*.mod`. A
+  co-op host refuses any archive containing room-file candidates that cannot
   be verified.
 - **Lighting rules:** A mod's `[[light]]` and `[[lamp]]` entries add to the
   level's built-in lights from `data/lights/fittings.toml`. Setting
   `own_lights = true` turns off the built-in lights for that level first. Under
-  Enhanced lighting, a level renders live when no mod ships a bake for it and a
+  Enhanced lighting, a level renders live when no mod has a bake for it and a
   mod adds lights or lamps or sets `own_lights = true`. Under Classic lighting,
   mod lights and lamps stay off. A level chooses its bake in this order:
   `--bake <folder>`, then the latest mod in load order that has
   `bakes/<module>/`, then the official lighting download.
 - **Jedi Academy assets:** Any mod that declares `capabilities.ja_assets = true`
-  requires Jedi Academy in every walking mode. The game refuses to open a
-  profile with such a mod when Jedi Academy is not installed, naming the mod.
-  `kjk mod check --strict` skips Jedi Academy asset checks without failing when
-  Jedi Academy is absent, and lists the skipped check in its summary.
+  requires Jedi Academy in every walking mode. When Jedi Academy is not
+  installed, or when the profile turns it off, the game pauses such a mod and
+  every mod that requires it. The game then starts in Classic combat and names
+  the paused mods in the log. `kjk mod check --strict` skips Jedi Academy asset
+  checks without failing when Jedi Academy is absent, and lists the skipped
+  check in its summary.
 - **Quests (`global.jrl`):** kjk keys the `Categories` list of `global.jrl` by
   `Tag` without case. A later mod adding a quest with the same tag replaces the
   earlier quest in place and records a conflict when it replaces another mod's
@@ -707,15 +721,27 @@ files in its mod folder or packed `.kjkmod` archive:
   global flags on `kjk` and reach the main menu, `--load`, `play`, `host`,
   `join`, `module`, `detail-bake`, `collision audit`, `try-script`,
   `try-conversation`, `sim replay` and `sim view`. Use
-  `kjk mod new <dir> --template studio --game <k1|tsl>` to scaffold a Studio
-  mod. The templates `vehicle`, `rover` and `mount` scaffold a mod with something to
-  ride, and `ship` scaffolds a mod with a small ship whose parts can be changed
-  (`docs/VEHICLES.md`). `planet` scaffolds a mod with a planet for the galaxy
+  `kjk mod new <id-or-dir> --template studio --game <k1|tsl>` to scaffold a Studio
+  mod. The templates `vehicle`, `rover` and `mount` make a mod with something to
+  ride, and `ship` makes a mod with a small ship whose parts can be changed
+  (`docs/VEHICLES.md`). `planet` makes a mod with a planet for the galaxy
   map (`docs/STAR-SYSTEMS.md`). Use `kjk mod schemas <mod folder>` to write a file that
-  lets a text editor show the fields of every record, and `cargo xtask publish-lights <mod folder>` to copy a mod's lighting
+  lets a text editor show the fields of every record, and
+  `cargo xtask publish-lights <mod folder>` to copy a mod's lighting
   work into `data/lights/`.
 
 ## Client-only UI and view mods
+
+The file `ui/tokens.json` of a mod changes the colours of the menus.
+`color.k1` has the colours of KOTOR's menus. KOTOR II has three groups:
+`color.tsl-layout` for the game's own menus, `color.tsl` for the parts that
+kjk adds, and `color.tsl-engine` for conversations and the list of feats and
+Force powers. Each group has `base`, `hilight` and `disabled`, and `color.k1`
+and `color.tsl` also have `panel`. The colours change words, borders, icons
+and backgrounds. They do not change pictures with colours of their own, such
+as the scroll bars and the empty places on the equipment screen. A `.png` file
+with the picture's name in the mod's folder `textures` replaces one. The mod
+that `kjk mod new --template ui` makes names these pictures in its README.
 
 A mod can override UI tokens (`ui/tokens.json`), layer or replace UI layouts
 (`ui/<layout>.toml`), bind controls to the runtime `UiDataBus` (`core.*` and

@@ -212,8 +212,9 @@ impl super::Step<'_> {
     /// player waits on it headless [verify in the exe]).
     pub(super) fn summary_closed(&mut self) {
         self.state.summary_owed |= !self.out.statuses.is_empty();
-        let talking = self.state.talk.holds_world(&self.view.seat_bodies());
-        if !self.state.summary_owed || talking || self.out.new_module.is_some() {
+        let later =
+            self.first_scripts_wait || self.state.talk.holds_world(&self.view.seat_bodies());
+        if !self.state.summary_owed || later || self.out.new_module.is_some() {
             return;
         }
         self.state.summary_owed = false;
@@ -230,7 +231,8 @@ impl super::Step<'_> {
     /// player's own character (not a switched-in companion) can level up,
     /// `000_Level_Dlg_Fired` is 0, and no conversation holds the world.
     pub(super) fn level_up_dlg(&mut self) {
-        if self.out.new_module.is_some() || !level_up_dlg_due(self.library, self.state, self.view) {
+        let later = self.first_scripts_wait || self.out.new_module.is_some();
+        if later || !level_up_dlg_due(self.library, self.state, self.view) {
             return;
         }
         set_global(&mut self.state.numbers, LEVEL_DLG_FIRED, 1);

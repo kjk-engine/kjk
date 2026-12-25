@@ -382,7 +382,9 @@ const STACK: u16 = rules::world::arena::terminal::STACK;
 /// and every medical item and stimulant. It has one of each thing it
 /// wears or holds, two of a gun the left hand takes too (a pistol, for a
 /// pair), and `STACK` of each grenade, mine, medical item and stimulant.
-pub fn gear(library: &sim::script::Library) -> Vec<(String, u16)> {
+/// It leaves out the templates in `named`, because the player has as many of
+/// those as somebody asked for.
+pub fn gear(library: &sim::script::Library, named: &[&str]) -> Vec<(String, u16)> {
     use sim::combat::items::{Shelf, use_of};
     use sim::inventory::slots::{
         BELT, BODY, HANDS, HEAD, IMPLANT, LEFT_ARM, LEFT_WEAPON, RIGHT_ARM, RIGHT_WEAPON,
@@ -392,6 +394,7 @@ pub fn gear(library: &sim::script::Library) -> Vec<(String, u16)> {
         .items()
         .iter()
         .filter(|item| !item.plot)
+        .filter(|item| (named.iter()).all(|name| !name.eq_ignore_ascii_case(&item.template)))
         .filter_map(|item| {
             let fits = |slot: u8| item.slots & 1 << slot != 0;
             let shelf = item

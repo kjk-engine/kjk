@@ -55,6 +55,7 @@ use sim::{Kind, look};
 use crate::material::OdysseyMaterial;
 use crate::spawn::{ModelAssets, Spawner};
 use kjk_game::heat_haze::HeatHazeMaterial;
+use kjk_game::left_scenes::Left;
 use kjk_game::lifecycle_view::SceneCamera;
 use kjk_game::model_fx::{self, Lit, Spray};
 #[cfg(feature = "probes")]
@@ -196,6 +197,18 @@ struct Mover {
     last_pose_hash: Option<u64>,
 }
 
+impl Mover {
+    /// The scene is shown again after another one. What happened to the model
+    /// since then has no way there: it is placed as the next snapshot has it.
+    fn place_again(&mut self) {
+        self.was.clear();
+        self.last_pose_hash = None;
+        if let Some(look) = &mut self.look {
+            *look = Look::default();
+        }
+    }
+}
+
 /// What a placeable shows as the sim has it: whether a snapshot was seen
 /// yet, its look, the loop it holds and the clip on its way there, since
 /// when (sim ms; `None` where no sim runs), and the hit points it had lost
@@ -317,7 +330,8 @@ impl Look {
 /// Binds each model's clips and spawns its emitters' sprays once its
 /// model is spawned: a new scene's from its start, a placeable made in
 /// play (`made`, which adds to the scene's `own_fx` unnoticed) as it
-/// comes; one whose model left the scene is dropped.
+/// comes; one whose model left the scene is dropped. A scene that the player
+/// comes back to has them already (`left_scenes`).
 fn bind(
     primary: PrimaryScene,
     models: Query<(Entity, &SceneModel), Without<DormantCell>>,
@@ -325,15 +339,17 @@ fn bind(
     mut assets: ModelAssets,
     mut hazes: ResMut<Assets<HeatHazeMaterial>>,
     mut commands: Commands,
-    mut last_rev: Local<u64>,
+    (mut last_rev, mut elsewhere): (Local<u64>, Local<Left<Movers>>),
 ) {
     let Some((primary_cell, loaded)) = primary.cell().zip(primary.get()) else {
         return;
     };
     let rev = primary.rev();
-    if *last_rev != rev {
-        *last_rev = rev;
-        *movers = Movers::default();
+    let is_new = *last_rev != rev;
+    *last_rev = rev;
+    elsewhere.follow(&mut *movers, primary.scenes(), is_new);
+    if is_new {
+        movers.movers.iter_mut().for_each(Mover::place_again);
     }
     movers.movers.retain(|mover| models.contains(mover.root));
     let ready: Vec<(usize, (Entity, &SceneModel))> = (0..loaded.own_fx.len())

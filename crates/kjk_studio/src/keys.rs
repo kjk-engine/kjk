@@ -1137,7 +1137,7 @@ pub(crate) fn window(
                                     let clash =
                                         clashes.iter().find(|(clashing, _)| clashing == chord);
                                     if clash.is_some() {
-                                        text = text.color(egui::Color32::from_rgb(230, 150, 70));
+                                        text = text.color(crate::theme::WARN);
                                     }
                                     let mut button = ui.selectable_label(waiting, text);
                                     if let Some((_, other)) = clash {

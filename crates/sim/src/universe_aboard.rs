@@ -122,14 +122,14 @@ impl Universe {
         }
         let cell = self.cell_mut(home).ok_or(Notice::CannotUse)?;
         // The middle of the inside is the middle of the ship.
-        let pod = craft_pods::launch(cell.peek(), craft, Some(person.at()))?;
+        let pod = craft_pods::launch(&mut cell.sim_mut().world, craft, Some(person.at()))?;
         let body = cell.craft_body(pod).ok_or(Notice::CannotUse)?;
         let place = body.body.pos.metres_f32();
         let place = place.map(|metres| metres / collision::UNIT);
         let went = self.carry_over(person.id, (inside, home), place);
         let went = went.ok_or(Notice::CannotUse)?;
         if let Some(cell) = self.cell_mut(home) {
-            craft_pods::put_in(cell.peek(), person.id, pod);
+            craft_pods::put_in(&mut cell.sim_mut().world, person.id, pod);
         }
         Ok(went)
     }
@@ -170,7 +170,7 @@ impl Universe {
                 continue;
             };
             if let Some(cell) = self.cell_mut(home) {
-                craft_seats::let_out(cell.peek(), one.id);
+                craft_seats::let_out(&mut cell.sim_mut().world, one.id);
             }
             went.extend(self.carry_over(one.id, (home, inside), place));
         }
@@ -246,7 +246,7 @@ impl Universe {
         place: Vec3,
     ) -> Option<CrossingEntry> {
         self.rehome_entity(id, from, to).then_some(())?;
-        craft_seats::put_down(self.cell_mut(to)?.peek(), id, place);
+        craft_seats::put_down(&mut self.cell_mut(to)?.sim_mut().world, id, place);
         Some(CrossingEntry {
             target_cell: to,
             source_cell: from,

@@ -29,6 +29,10 @@ pub(super) const PERCEIVE_IDLE_MS: u64 = rules::stealth::perception::IDLE_MS;
 /// facing his prisoner as the scene places him, never saw the party come
 /// in behind him, and his own AI (which picks only enemies it sees) never
 /// fought back.
+///
+/// In a cell that spreads its first scripts, a creature first looks one wait
+/// after its spawn script has run. The waits differ, so the creatures of a new
+/// cell do not all look, and run their notice scripts, in one step.
 pub(super) fn perceive(
     view: &View,
     state: &mut State,
@@ -53,6 +57,7 @@ pub(super) fn perceive(
         .filter(|id| held(*id))
         .collect();
     let mod_listen = view.module.area_stealth.mod_listen;
+    let first_look_waits = view.spreads_first_scripts();
     let party: Vec<u32> = view
         .things
         .iter()
@@ -65,6 +70,10 @@ pub(super) fn perceive(
         if now_ms < next {
             continue;
         }
+        let never_looked = first_look_waits && next == 0;
+        if never_looked && state.spawn_script_waits(body.id, view.facts(ObjectId(body.id))) {
+            continue;
+        }
         let wait = if held.contains(&body.id) {
             perception.idle_ms
         } else {
@@ -72,6 +81,9 @@ pub(super) fn perceive(
         };
         let mine = rolls(state, rng, body.id, now_ms, book);
         state.perception.insert(body.id, (now_ms + wait, mine));
+        if never_looked {
+            continue;
+        }
         let watcher = crate::stealth::Watcher {
             awareness: body.awareness,
             rolls: mine,

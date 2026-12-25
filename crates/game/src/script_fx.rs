@@ -471,6 +471,17 @@ impl<T> Loaded<T> {
             Loaded::Loading(_) => None,
         }
     }
+
+    /// The value, for which this waits.
+    pub fn wait(&mut self) -> &T {
+        if let Loaded::Loading(task) = self {
+            *self = Loaded::Ready(block_on(task));
+        }
+        match self {
+            Loaded::Ready(value) => value,
+            Loaded::Loading(_) => unreachable!("the task is done"),
+        }
+    }
 }
 
 /// Where an effect stands: on a character (following it), or at a place's

@@ -27,7 +27,7 @@ use crate::{Snapshot, StepReason, WorldConfig};
 const STEP_MS: u64 = 8;
 
 /// A creature body at `creaturespeed.2da`'s `NORMAL` row.
-fn body() -> Body {
+pub(super) fn body() -> Body {
     Body {
         appearance: 0,
         size: 3,

@@ -98,7 +98,7 @@ pub fn run(saves: bool) -> Result<Report, String> {
     }
     let end = voyage.drive.step(Command::default(), None);
     let mut hashes = voyage.drive.hashes;
-    hashes.push((voyage.drive.tick, end.universe_hash));
+    hashes.push((voyage.drive.tick, end.universe_hash()));
     Ok(Report { hashes })
 }
 

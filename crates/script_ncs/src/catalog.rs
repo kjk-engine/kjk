@@ -142,7 +142,8 @@ impl std::error::Error for CatalogError {}
 
 /// What `nwscript.nss` says of each routine: the comment lines right above
 /// its prototype, without their `//` and its number (`// 6: Assign ...`
-/// reads "Assign ..."), by routine name.
+/// reads "Assign ..."), by routine name. Of two routines with one name it is
+/// the comment of the first, which is the one that a script calls.
 pub fn notes(text: &str) -> std::collections::BTreeMap<String, String> {
     let mut notes = std::collections::BTreeMap::new();
     let mut comment: Vec<String> = Vec::new();
@@ -172,7 +173,7 @@ pub fn notes(text: &str) -> std::collections::BTreeMap<String, String> {
                 .unwrap_or("")
                 .to_string();
             if !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
-                notes.insert(name, comment.join("\n"));
+                notes.entry(name).or_insert_with(|| comment.join("\n"));
             }
         }
         comment.clear();

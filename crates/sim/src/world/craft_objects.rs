@@ -152,7 +152,7 @@ pub(super) fn run(world: &mut World) {
     ships.sort_unstable_by_key(|ship| ship.id);
     let mut uses: Vec<(usize, usize)> = Vec::new();
     for (nth, thing) in things.iter_mut().enumerate() {
-        let is_due = (clock.tick + u64::from(thing.id.0)) % LOOKS_TICKS == 0;
+        let is_due = (clock.tick + u64::from(thing.id.0)).is_multiple_of(LOOKS_TICKS);
         if thing.record.used_by != UsedBy::Near || !is_due {
             continue;
         }

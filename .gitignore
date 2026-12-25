@@ -25,6 +25,8 @@ dlss_*.so
 # WASM modules are built from source when a test or a mod needs them, never
 # committed (docs/WASM.md).
 *.wasm
+# The built code of the template `system`, which `kjk mod new` puts into a new mod.
+!/crates/kjk/templates/mod/system/system.wasm
 *.cwasm
 /crates/wasm_host/guests/target/
 

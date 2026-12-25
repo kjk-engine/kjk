@@ -349,7 +349,9 @@ fn mistakes() -> Result<String, String> {
         if !FIGHT.contains(from) {
             return Err(format!("the record has no `{from}`"));
         }
-        let said = with(&FIGHT.replacen(from, to, 1)).err().unwrap_or_default();
+        let said = with(&FIGHT.replacen(from, to, 1))
+            .err()
+            .unwrap_or_else(String::new);
         if !said.contains(field) {
             missed.push(format!("{field}: {said}"));
         }
@@ -358,7 +360,7 @@ fn mistakes() -> Result<String, String> {
         "\npilot = \"kjk.vehicles:pilot/regular\"",
         "\npilot = \"kjk.vehicles:pilot/regular\"\nside = \"ally\"",
     );
-    let said = with(&friends_only).err().unwrap_or_default();
+    let said = with(&friends_only).err().unwrap_or_else(String::new);
     if !said.contains("no group of enemies") {
         missed.push(format!("friends only: {said}"));
     }

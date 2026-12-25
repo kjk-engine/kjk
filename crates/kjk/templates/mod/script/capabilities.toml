@@ -1,0 +1,15 @@
+scripts = true
+kv = true
+
+# The mod keeps one small number in the save.
+[kv]
+max_bytes = 64
+max_keys = 4
+all_peers_max_bytes = 0
+
+[scripts]
+entry = "scripts/main.rhai"
+
+# The events that the script hears.
+[events.subscribe]
+"barter.completed" = { with_player = true }

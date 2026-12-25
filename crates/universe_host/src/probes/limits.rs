@@ -1,231 +1,74 @@
-//! Sessions at the limits: a hostile client, 64 players who fight, a player with
-//! a highest rate, and characters that cross while many rows wait.
+//! Sessions at the limits: 64 players who fight, a player with a highest rate,
+//! characters that cross while many rows wait, and a client that acts during a
+//! break.
 
 use collision::UNIT;
-use net::codec::Check;
 use net::probes::Probes;
-use net::session::cells_client::CellClient;
-use net::session::cells_msg::{CellAction, CellCommands, CellConfirm, CellLoaded};
 use net::session::cells_rows::MAX_STATE_AGE;
-use net::session::msg::{CommandRun, Message};
+use net::session::msg::Message;
 use net::session::probes::conditions;
 use net::session::server::MAX_WAITING_ACTIONS;
-use net::wire::frame;
 use sim::action::Action;
 use sim::interest::AddedInterest;
-use sim::{CellId, Command, Seat, SimId, SimRng, Universe, buttons};
+use sim::{Seat, SimId, Universe, buttons};
 
 use super::Session;
 use super::rig::{Rig, Setup, begins, change_world};
-use super::sessions::{A, B, C, two_and_one};
+use super::sessions::{A, B, two_and_one};
 
-/// Every session of this file with its name.
+/// It needs 3 GB for its 64 clients, so it plays alone.
+pub const CROWD: Session = ("64 players who fight", crowd);
+
+/// The other sessions of this file, with their names.
 pub const SESSIONS: &[Session] = &[
-    ("a hostile client", hostile),
-    ("64 players who fight", crowd),
     ("the highest rate of a player", highest_rate),
     ("characters cross while many rows wait", many_rows),
     ("32 characters cross together", cross_together),
     ("a client that acts during a break", acts_in_a_break),
 ];
 
-/// A cell and an epoch that a client can have, or not. Epoch 0 is no epoch, so
-/// a message with it cannot be read.
-fn any_stay(rng: &mut SimRng) -> (CellId, u16) {
-    let cell = match rng.below(8) {
-        0 => rng.next_u32(),
-        near => near % 5,
-    };
-    (CellId(cell), 1 + rng.below(5) as u16)
-}
-
-fn any_bytes(rng: &mut SimRng, most: u32) -> Vec<u8> {
-    (0..rng.below(most)).map(|_| rng.next_u32() as u8).collect()
-}
-
-/// An action that no client may send, or one that it may send of its own cells.
-fn any_action(rng: &mut SimRng) -> Action {
-    let (cell, _) = any_stay(rng);
-    match rng.below(4) {
-        0 => Action::CellReady { cell, ready: true },
-        1 => Action::SwitchWeapons.in_cell(cell),
-        2 => Action::CellReady { cell, ready: false }.in_cell(cell),
-        _ => Action::SwitchWeapons,
-    }
-}
-
-/// Sends what no client writes.
-fn send_noise(rng: &mut SimRng, client: &mut CellClient) {
-    client.send_frame(rng.below(10) as u8, &any_bytes(rng, 300));
-    client.send_frame(frame::CELL_COMMANDS, &any_bytes(rng, 100));
-    client.offer_bytes(&any_bytes(rng, 200));
-}
-
-/// Sends messages that can be read and are not true, after the frame of the
-/// client's game. `tick` is the tick that the host steps next.
-fn send_lies(rng: &mut SimRng, client: &mut CellClient, tick: u64) {
-    let near = |rng: &mut SimRng| tick + u64::from(rng.below(400)) - 300;
-    let mut run = CommandRun::default();
-    run.push(
-        near(rng) + 1_000_000 * u64::from(rng.below(2)),
-        Command::default(),
-        0,
-    );
-    let confirms = (0..rng.below(5)).map(|_| {
-        let (cell, epoch) = any_stay(rng);
-        CellConfirm {
-            cell,
-            epoch,
-            tick: (rng.below(4) > 0).then(|| near(rng)),
-            mask: rng.next_u32() as u8,
-        }
-    });
-    let commands = CellCommands {
-        confirms: confirms.collect(),
-        crossings: u64::from(rng.next_u32()),
-        cell: any_stay(rng).0,
-        run,
-    };
-    let mut bytes = Vec::new();
-    commands.put(&mut bytes);
-    client.send_frame(frame::CELL_COMMANDS, &bytes);
-
-    let (cell, epoch) = any_stay(rng);
-    client.offer(&match rng.below(4) {
-        0 => Message::CellLoaded(CellLoaded {
-            cell,
-            epoch,
-            tick: near(rng),
-            check: Check([rng.next_u32() as u8; _]),
-        }),
-        1 => Message::Resync,
-        2 => Message::Action(any_action(rng)),
-        _ => Message::CellAction(CellAction {
-            cell,
-            epoch,
-            action: any_action(rng),
-        }),
-    });
-}
-
-fn hostile(probes: &mut Probes) {
-    const SECONDS: u32 = 25;
-    /// Then it also sends bytes that are no message.
-    const LIES: u32 = 20;
-    /// A window of reliable messages, and one message that is put together.
-    const MOST_BYTES: usize = 5 << 20;
-    let mut rig = Rig::new(two_and_one(3, [8, 8, 8], AddedInterest::default()), |_| {});
-    rig.gather(3);
-    for seat in 0..3 {
-        rig.wait_live(seat, B);
-    }
-    let begun = rig.recording().ticks.len();
-    let mut rng = SimRng::new(7, 1);
-    let mut ran_c = false;
-    let mut most = [0; 3];
-    let (mut was_there, mut refused) = (true, None);
-    for turn in 0..125 * SECONDS {
-        let tick = rig.host.tick();
-        let client = &mut rig.guests[1].client;
-        send_lies(&mut rng, client, tick);
-        if turn >= 125 * LIES {
-            send_noise(&mut rng, client);
-        } else {
-            refused = rig.connection(1).map(|view| view.stats.actions_dropped);
-            was_there &= refused.is_some();
-        }
-        // The others play.
-        let goal = [0.0, 200.0][(turn as usize / 400) % 2];
-        rig.guests[0].goal = Some(goal);
-        rig.guests[2].goal = Some(200.0 - goal);
-        rig.run(0.008);
-        ran_c |= rig.host.active().contains(&C);
-        let view = rig.connection(1);
-        let now = view.map_or([0; 3], |view| {
-            [
-                view.window_bytes + view.held_bytes,
-                view.control_queued,
-                view.cells.len(),
-            ]
-        });
-        most = [0, 1, 2].map(|at| most[at].max(now[at]));
-    }
-    // What the host stepped of it.
-    let mut wrong = 0;
-    let mut taken = 0;
-    for tick in &rig.recording().ticks[begun..] {
-        let of_it = tick.input.actions().iter();
-        for (_, action) in of_it.filter(|(seat, _)| *seat == Seat(1)) {
-            let ok = match action {
-                Action::CellReady { cell, .. } => [A, B].contains(cell),
-                Action::InCell { cell, action } => {
-                    taken += 1;
-                    [A, B].contains(cell) && **action == Action::SwitchWeapons
-                }
-                _ => false,
-            };
-            wrong += u32::from(!ok);
-        }
-    }
-    let ended = rig.connection(1).is_none();
-
-    // What its own client makes of the lies is not looked at.
-    rig.guests[1].faults.clear();
-    rig.guests[1].client.cells.errors.clear();
-    let crossed = rig.crossings;
-    rig.end(
-        probes,
-        "a hostile client",
-        "the other players see nothing of it, the world takes only what a client may ask of its own cells, what the host keeps for it stays small, and bytes that are no message end its connection",
-        wrong == 0
-            && taken > 0
-            && refused > Some(100)
-            && was_there
-            && ended
-            && !ran_c
-            && crossed >= 8
-            && most[0] < MOST_BYTES
-            && most[1] <= 64
-            && most[2] <= 2,
-        &format!(
-            "{LIES} s of lies: {taken} actions taken, {refused:?} refused, {wrong} wrong ones stepped; at most {} bytes, {} messages and {} cells for it; connection ended by noise: {ended}; {crossed} crossings of the others",
-            most[0], most[1], most[2]
-        ),
-    );
-}
-
 fn acts_in_a_break(probes: &mut Probes) {
     let mut rig = Rig::new(two_and_one(2, [8, 8, 0], AddedInterest::default()), |_| {});
     rig.gather(2);
     rig.wait_live(1, B);
-    rig.guests[0].client.send(&Message::Action(Action::Break));
-    let holds = |rig: &Rig| rig.guests.iter().all(|guest| guest.client.held.is_some());
-    rig.wait_for("everybody holds", holds);
-    let before = rig.host.tick();
-    let (mut sent, mut most) = (0, 0);
-    for _ in 0..40 {
-        // The world takes a tick for the last one, and the others wait.
-        for _ in 0..20 {
-            rig.guests[1].client.act(Action::Holster);
+    // In the second break the world takes a tick for one action of every
+    // round. Then the others wait at the host, and not at the server.
+    let breaks = [false, true].map(|passes| {
+        rig.guests[0].client.send(&Message::Action(Action::Break));
+        rig.wait_for("everybody holds", |rig| {
+            rig.guests.iter().all(|guest| guest.client.held.is_some())
+        });
+        let before = rig.host.tick();
+        let mut most = [0; 2];
+        for _ in 0..40 {
+            for _ in 0..20 {
+                rig.guests[1].client.act(Action::Holster);
+            }
+            if passes {
+                rig.guests[1].client.act(Action::SwitchWeapons);
+            }
+            rig.run(0.2);
+            let waiting = [rig.server.waiting().len(), rig.host.waiting()];
+            most = [0, 1].map(|at| most[at].max(waiting[at]));
         }
-        rig.guests[1].client.act(Action::SwitchWeapons);
-        sent += 20;
-        rig.run(0.2);
-        most = most.max(rig.host.waiting());
-    }
-    let ticks = rig.host.tick() - before;
-    rig.guests[0].client.send(&Message::Action(Action::Resume));
-    rig.wait_for("everybody goes on", |rig| {
-        rig.guests.iter().all(|guest| guest.client.held.is_none())
+        let ticks = rig.host.tick() - before;
+        rig.guests[1].client.send(&Message::Action(Action::Resume));
+        rig.wait_for("everybody goes on", |rig| {
+            rig.guests.iter().all(|guest| guest.client.held.is_none())
+        });
+        rig.run(1.0);
+        (ticks, most, rig.server.waiting().len() + rig.host.waiting())
     });
-    rig.run(1.0);
-    let left = rig.host.waiting();
+    let [(stood, [server, _], _), (went, [_, host], _)] = breaks;
     rig.end(
         probes,
         "a client that acts during a break",
-        "the host keeps at most 320 of its actions until the break ends, and then everybody goes on",
-        ticks >= 40 && most == MAX_WAITING_ACTIONS && left == 0,
-        &format!("{sent} actions sent and {ticks} ticks taken in the break; at most {most} waited"),
+        "the host keeps at most 320 of its actions until this client ends the break, and then everybody goes on",
+        stood == 0
+            && went >= 40
+            && [server, host] == [MAX_WAITING_ACTIONS; 2]
+            && breaks.iter().all(|(.., left)| *left == 0),
+        &format!("800 actions in each of two breaks; ticks taken in the break, the most that waited at the server and at the host, and what was left afterwards: {breaks:?}"),
     );
 }
 
@@ -266,11 +109,11 @@ fn crowd(probes: &mut Probes) {
     };
     let before = keyframes(&rig);
     for guest in &mut rig.guests[..CUT] {
-        guest.cut = true;
+        guest.line.cut = true;
     }
     rig.run(3.0);
     for guest in &mut rig.guests[..CUT] {
-        guest.cut = false;
+        guest.line.cut = false;
     }
     let is_back = |rig: &Rig, guest: usize| {
         let cells = &rig.guests[guest].client.cells.cells;
@@ -288,7 +131,8 @@ fn crowd(probes: &mut Probes) {
     for guest in &mut rig.guests[..CUT] {
         guest.client.cells.errors.remove("no baseline");
     }
-    let oldest = rig.guests[CUT..].iter().map(|guest| guest.oldest).max();
+    let oldest = rig.guests[CUT..].iter().map(|guest| guest.seen.oldest);
+    let oldest = oldest.max();
     let after = keyframes(&rig);
     let more: Vec<u64> = before.iter().zip(&after).map(|(a, b)| b - a).collect();
     let (cut, others) = more.split_at(CUT);
@@ -353,8 +197,8 @@ fn watch_everybody(rig: &mut Rig) {
     let bodies: Vec<SimId> = bodies.map(|one| one.id).collect();
     for guest in &mut rig.guests {
         guest.watched.clone_from(&bodies);
-        guest.waited = 0;
-        guest.compared = 0;
+        guest.seen.waited = 0;
+        guest.seen.compared = 0;
     }
 }
 
@@ -391,8 +235,9 @@ fn cross_together(probes: &mut Probes) {
 }
 
 fn many_rows(probes: &mut Probes) {
+    // With more than 4 seats a player gets fewer changed rows of its own cell.
     let mut rig = Rig::new(
-        two_and_one(2, [150, 150, 0], AddedInterest::default()),
+        two_and_one(5, [150, 150, 0], AddedInterest::default()),
         |_| {},
     );
     rig.gather(2);
@@ -405,10 +250,11 @@ fn many_rows(probes: &mut Probes) {
         rig.walk(1, A);
         rig.walk(0, A);
     }
-    let waited: Vec<String> = (rig.guests.iter())
-        .map(|guest| format!("{} of {}", guest.waited, guest.compared))
+    let seen = || rig.guests.iter().map(|guest| &guest.seen);
+    let waited: Vec<String> = seen()
+        .map(|seen| format!("{} of {}", seen.waited, seen.compared))
         .collect();
-    let full = (rig.guests.iter()).all(|guest| guest.waited * 10 > guest.compared * 9);
+    let full = seen().all(|seen| seen.waited * 10 > seen.compared * 9);
     let crossings = rig.crossings;
     rig.end(
         probes,

@@ -49,7 +49,7 @@ use super::super::cells_msg::{
     CellPlace, CellPrepare, CellStay, Crossing, Epochs, MAX_CELLS, UniversePart,
     admit_without_cell, of_universe,
 };
-use super::super::cells_rows::{Skips, TooLarge, fits};
+use super::super::cells_rows::{OWN_BYTES, OwnLimit, Skips, TooLarge, fits};
 use super::super::crossings::CrossingList;
 use super::super::msg::{ClockReport, Message, can_be_of_a_cell, cells_hold};
 use super::super::parts::{HalfRate, Kind, Large, PART, Sender};
@@ -57,8 +57,8 @@ use super::cells_job::{
     CellNow, CellsDone, CellsJob, Goal, SentView, Target, TargetCell, TargetDone,
 };
 use super::{
-    Connection, FRAGMENT_PACE_US, KEYFRAME_EVERY_US, MAX_WAITING_ACTIONS, Phase, Server,
-    ServerEvent, Slot, applied_at, attach_clock_report, lookup_view_for_base, send_control,
+    Connection, FRAGMENT_PACE_US, KEYFRAME_EVERY_US, Phase, Server, ServerEvent, Slot, applied_at,
+    attach_clock_report, has_room, lookup_view_for_base, send_control,
 };
 use crate::codec::{CELL_RING, CellState, Confirmed, ServerRing};
 use crate::link::Link;
@@ -69,6 +69,9 @@ use crate::{NetTime, Peer};
 pub const LEAVE_US: u64 = 5_000_000;
 /// A cell in which nothing changes goes in one of so many sends.
 const IDLE_SENDS: u64 = 8;
+/// New gates go in so many sends, also when nothing changes in any cell. A
+/// datagram can be lost.
+const GATE_SENDS: u8 = 4;
 
 /// What the host tells its players of a cell.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -135,6 +138,17 @@ pub struct CellView {
     pub leaving: bool,
 }
 
+/// How much the server keeps for a player's cells.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Kept {
+    /// The snapshots that the client was sent, in the cell with the most.
+    pub views: usize,
+    /// The crossings that the client has not confirmed.
+    pub crossings: usize,
+    /// The datagrams and messages that wait to go.
+    pub waiting: usize,
+}
+
 /// What the server knows of the host's cells.
 #[derive(Debug)]
 pub(super) struct HostCells {
@@ -157,13 +171,20 @@ pub(super) struct SeatCells {
     /// The player's client uses the cell form. Until then it is sent the
     /// classic one.
     pub switched: bool,
+    /// The last tick that the client can have in the classic form. The cell that
+    /// it adopts is not sent again for this tick, because nobody would know
+    /// which of the two snapshots the client confirms.
+    classic_until: u64,
     /// The cell of the character comes first. There are at most `MAX_CELLS`.
     set: Vec<SeatCell>,
     body: Option<SimId>,
     hidden: Arc<BTreeSet<SimId>>,
     crossings: CrossingList,
     gates: Vec<u32>,
+    /// How many of the next sends have to go because the gates changed.
+    gate_sends: u8,
     half: HalfRate,
+    own_limit: OwnLimit,
     /// A send waits to go.
     due: bool,
     /// The job that runs for this player.
@@ -189,6 +210,10 @@ struct SeatCell {
     /// None until the host runs the cell.
     stay: Option<Stay>,
 }
+
+/// The mask of a confirmation tells which of so many ticks before the confirmed
+/// one the client has.
+const MASKED_TICKS: u64 = 8;
 
 /// A cell that the player's client was told to activate.
 #[derive(Debug)]
@@ -224,7 +249,7 @@ impl Stay {
             pinned: None,
             loaded: adopted.is_some(),
             adopted,
-            skips: Skips::new(),
+            skips: Skips::default(),
             large: Large::default(),
             keyframe_owed: false,
             keyframe_at: None,
@@ -241,7 +266,7 @@ impl Stay {
         }
         let before = || {
             let (_, top) = self.confirmed.0?;
-            (0..8)
+            (0..MASKED_TICKS)
                 .filter(|bit| self.confirmed_mask & (1 << bit) != 0)
                 .find_map(|bit| self.views.get(top.checked_sub(bit + 1)?))
         };
@@ -263,12 +288,29 @@ impl Stay {
         self.confirmed_mask = 0;
         self.pinned = None;
         self.adopted = None;
-        self.skips.clear();
+        self.skips = Skips::default();
     }
 
     /// When a keyframe may start: `KEYFRAME_EVERY_US` after the last one.
     fn keyframe_from(&self) -> NetTime {
         (self.keyframe_at).map_or(NetTime(0), |at| at.plus(KEYFRAME_EVERY_US))
+    }
+
+    /// Takes the client's word that it has no snapshot of the cell. Returns
+    /// whether the player is owed a keyframe since then.
+    ///
+    /// A client needs some time to rebuild a keyframe after the last part has
+    /// come, and may say this in between. The host believes it only when the
+    /// next keyframe could start.
+    fn has_nothing(&mut self, now: NetTime) -> bool {
+        let has = self.confirmed.0.map(|(_, tick)| tick);
+        let rebuilds = now < self.keyframe_from()
+            && (self.pinned.as_ref()).is_some_and(|pin| has < Some(pin.state.tick));
+        if self.keyframe_owed || self.large.brings_keyframe() || rebuilds {
+            return false;
+        }
+        self.owe_keyframe();
+        true
     }
 
     /// Takes the client's word that it has the snapshot of `tick`.
@@ -288,6 +330,11 @@ impl Stay {
         if self.views.get(tick).is_some() {
             self.adopted = None;
             self.pinned.take_if(|pin| pin.state.tick < tick);
+        }
+        // Until the client has loaded the cell, it can still name an older view
+        // (`CELL_LOADED`, which can arrive after later confirmations).
+        if let (true, Some((_, top))) = (self.loaded, self.confirmed.0) {
+            self.views.forget_before(top.saturating_sub(MASKED_TICKS));
         }
     }
 }
@@ -348,6 +395,15 @@ impl SeatCells {
                 leaving: cell.ended.is_some(),
             })
             .collect()
+    }
+
+    pub fn kept(&self) -> Kept {
+        let stays = self.set.iter().filter_map(|cell| cell.stay.as_ref());
+        Kept {
+            views: stays.map(|stay| stay.views.len()).max().unwrap_or(0),
+            crossings: self.crossings.listed(u64::MAX).count(),
+            waiting: self.paced.len() + self.behind.len(),
+        }
     }
 
     /// What the host orders for the character when the player is gone.
@@ -456,14 +512,18 @@ impl HostCells {
     fn step(&mut self, step: &CellsStep<'_>) -> (BTreeSet<CellId>, Vec<(CellId, TooLarge)>) {
         (self.tick, self.time_ms) = (step.tick, step.time_ms);
         let mut before = std::mem::take(&mut self.now);
-        let mut check = BTreeSet::new();
+        let (mut begin, mut visited) = (BTreeSet::new(), BTreeSet::new());
         for (cell, snapshot) in step.snapshots {
             let Some(frame) = step.frames.get(cell) else {
                 continue;
             };
             let last = before.remove(cell);
-            if last.is_none() {
-                check.insert(*cell);
+            let visitors = last.as_ref().map(|last| &last.snapshot.visitors);
+            if visitors.is_none() {
+                begin.insert(*cell);
+            }
+            if visitors.is_none_or(|visitors| !Arc::ptr_eq(visitors, &snapshot.visitors)) {
+                visited.insert(*cell);
             }
             (self.now).insert(*cell, CellNow::new(snapshot.clone(), *frame, last));
         }
@@ -477,12 +537,16 @@ impl HostCells {
         }
         self.portals = step.portals.clone();
         let mut refused = Vec::new();
-        for cell in check.union(&changed) {
+        for cell in visited.union(&changed) {
             let Some(now) = self.now.get(cell) else {
                 continue;
             };
             let doors = self.doors.get(cell).map_or(&[][..], Vec::as_slice);
-            match fits(doors, &now.snapshot) {
+            let snapshot = &*now.snapshot;
+            // A new portal or a visitor does not send the players away from a
+            // cell that has got more creatures since it began to run.
+            let begins = begin.contains(cell) || self.refused.contains(cell);
+            match fits(doors, &snapshot.visitors, begins.then_some(snapshot)) {
                 Ok(()) => {
                     self.refused.remove(cell);
                 }
@@ -527,7 +591,7 @@ impl World<'_> {
         ) else {
             return;
         };
-        cells.set.push(SeatCell {
+        let mut own = SeatCell {
             stay: Some(Stay::new(epoch, Some(now.frame_bytes.clone()))),
             ..SeatCell::new(CellInterest {
                 cell,
@@ -536,7 +600,11 @@ impl World<'_> {
                 always: Vec::new(),
                 waited_for: false,
             })
-        });
+        };
+        // The client has the level. It needs the place to load the cell again
+        // after the character left it.
+        self.prepare(conn, &mut own, about);
+        cells.set.push(own);
         let told = CellActivate {
             adopt: true,
             ..told
@@ -607,6 +675,22 @@ impl World<'_> {
         }
     }
 
+    /// Tells the client what it has to load for a cell of the player's set,
+    /// unless it knows that and how urgent it is.
+    fn prepare(&self, conn: &mut Connection, cell: &mut SeatCell, about: Option<&CellAbout>) {
+        let urgent = cell.interest.waited_for || cell.interest.why <= Why::Craft;
+        let Some(about) = about.filter(|_| cell.prepared != Some(urgent)) else {
+            return;
+        };
+        cell.prepared = Some(urgent);
+        let prepare = CellPrepare {
+            cell: cell.interest.cell,
+            urgent,
+            place: about.place.clone(),
+        };
+        self.tell(conn, &Message::CellPrepare(prepare));
+    }
+
     /// Tells the client what follows from the cells that the host runs now.
     fn settle(&self, slot: &mut Slot, cells: &mut SeatCells, follows: &mut Follows) {
         let conn = &mut slot.conn;
@@ -617,19 +701,8 @@ impl World<'_> {
                 if cell.stay.is_some() {
                     self.leave(conn, cell, follows);
                 }
-                let urgent = cell.interest.waited_for || cell.interest.why <= Why::Craft;
-                if cell.ended.is_none()
-                    && cell.prepared != Some(urgent)
-                    && let Some(about) = about
-                {
-                    cell.prepared = Some(urgent);
-                    let place = about.place.clone();
-                    let prepare = CellPrepare {
-                        cell: id,
-                        urgent,
-                        place,
-                    };
-                    self.tell(conn, &Message::CellPrepare(prepare));
+                if cell.ended.is_none() {
+                    self.prepare(conn, cell, about);
                 }
                 continue;
             }
@@ -640,6 +713,7 @@ impl World<'_> {
                 Some(stay) if cell.doors_changed && conn.control_queue.is_empty() => stay.epoch,
                 Some(_) => continue,
                 None => {
+                    self.prepare(conn, cell, about);
                     let epoch = cells.epochs.next_stay();
                     cell.stay = Some(Stay::new(epoch, None));
                     cells.due = true;
@@ -790,7 +864,10 @@ impl Server {
                 }
                 return;
             };
-            cells.gates = (step.gates.get(&conn.seat)).map_or_else(Vec::new, Vec::clone);
+            let gates = (step.gates.get(&conn.seat)).map_or_else(Vec::new, Vec::clone);
+            if cells.gates != gates {
+                (cells.gates, cells.gate_sends) = (gates, GATE_SENDS);
+            }
             cells.cross(&crossings);
             world.settle(slot, &mut cells, follows);
             slot.conn.cells = Some(cells);
@@ -873,10 +950,10 @@ impl Server {
             for cell in &mut cells.set {
                 let runs = host.runs(cell.interest.cell);
                 if let Some(stay) = cell.stay.as_mut().filter(|stay| stay.loaded && runs) {
-                    if !stay.large.base_ready() {
-                        stay.large = Large::default();
-                        stay.owe_keyframe();
-                    }
+                    // A large snapshot that is on its way is not given up. What
+                    // has changed since then goes after it. Each action that a
+                    // break lets through is a hold after one more tick, and a
+                    // slow link would never get to the end.
                     stay.hold_owed = !stay.has_all_of(tick);
                 }
             }
@@ -899,8 +976,16 @@ impl Server {
         }
     }
 
-    /// A player is gone, so no cell is ready for its character any more.
+    /// A player is gone, so no cell is ready for its character any more. While
+    /// the world stands still, what the player asked for last still waits. It is
+    /// dropped, because the next player in the seat did not ask for it.
     pub(super) fn leave_cells(&mut self, conn: &Connection) {
+        if self.cells.is_some() && self.phase != Phase::Running {
+            // A break ends for everybody, also when the one who ended it is gone.
+            self.actions.retain(|(seat, action)| {
+                *seat != conn.seat || matches!(action, Action::CellReady { .. } | Action::Resume)
+            });
+        }
         let left = conn.cells.iter().flat_map(|cells| cells.left());
         self.actions.extend(left.map(|action| (conn.seat, action)));
     }
@@ -955,7 +1040,9 @@ impl Server {
         let Some(seat) = self.connection(from).map(|conn| conn.seat) else {
             return;
         };
-        let waiting = self.actions.iter().filter(|(of, _)| *of == seat).count();
+        let room = has_room(&self.actions, seat, &asked.action) && !installing;
+        let now = (self.cells.as_deref()).and_then(|host| host.now.get(&asked.cell));
+        let newest = now.map(|now| now.snapshot.clone());
         let Some(conn) = self.connection_mut(from) else {
             return;
         };
@@ -966,7 +1053,7 @@ impl Server {
                 epoch: stay.epoch,
                 loaded: stay.loaded,
             });
-        match asked.admit(stay, waiting < MAX_WAITING_ACTIONS && !installing) {
+        match asked.admit(stay, newest.as_deref(), room) {
             Ok(action) => self.actions.push((seat, action)),
             Err(_) => conn.stats.actions_dropped += 1,
         }
@@ -987,6 +1074,9 @@ impl Server {
             return;
         };
         if !cells.switched {
+            let waits = conn.bases.due || conn.bases.encoding.is_some();
+            let tick = self.cells.as_deref().map_or(0, |host| host.tick);
+            cells.classic_until = tick.saturating_sub(u64::from(waits));
             cells.switched = true;
             cells.due = true;
             conn.paced_fragments.clear();
@@ -1005,10 +1095,7 @@ impl Server {
                 continue;
             };
             let Some(tick) = *tick else {
-                if !stay.keyframe_owed && !stay.large.brings_keyframe() {
-                    stay.owe_keyframe();
-                    cells.due = true;
-                }
+                cells.due |= stay.has_nothing(now);
                 continue;
             };
             let began = stay.pinned.as_ref().map_or(0, |pin| pin.state.tick);
@@ -1048,7 +1135,7 @@ impl Server {
         let mut job = CellsJob {
             id: self.next_encode_id + 1,
             encode_gen: self.encode_gen,
-            own_commands: self.config.seats > 4,
+            many_seats: self.config.seats > 4,
             input: applied_at(&self.applied, host.tick).map_or_else(Arc::default, Arc::clone),
             cells: Vec::new(),
             targets: Vec::new(),
@@ -1071,6 +1158,7 @@ impl Server {
                     now,
                     running,
                     since_us: now.since(stepped),
+                    many_seats: job.many_seats,
                 };
                 match cells.target(conn, host, &moment, &mut job.cells) {
                     Some(target) => {
@@ -1147,6 +1235,9 @@ impl Server {
         let Some(conn) = slot.and_then(Option::as_mut).map(|slot| &mut slot.conn) else {
             return false;
         };
+        if conn.hides(&message) {
+            return false;
+        }
         // A sound is worth nothing later, so it does not wait for the link.
         let waits = !matches!(message, Message::Sound(_) | Message::Explosion(_));
         let bytes = match conn.switched_cells() {
@@ -1170,6 +1261,8 @@ struct Moment {
     now: NetTime,
     running: bool,
     since_us: u64,
+    /// The session has more than 4 seats.
+    many_seats: bool,
 }
 
 impl Stay {
@@ -1241,6 +1334,9 @@ impl SeatCells {
             let Some(now) = host.now.get(&id).filter(|_| host.runs(id)) else {
                 continue;
             };
+            if moment.running && stay.adopted.is_some() && host.tick <= self.classic_until {
+                continue;
+            }
             let goal = match (moment.running, stay.hold_owed) {
                 (true, _) => Goal::Send,
                 (false, true) => Goal::Hold,
@@ -1282,6 +1378,8 @@ impl SeatCells {
             return None;
         }
         self.sends += 1;
+        let new_gates = self.gate_sends > 0;
+        self.gate_sends = self.gate_sends.saturating_sub(1);
         let crossed = self.crossings.listed(host.tick);
         Some(Target {
             seat: conn.seat,
@@ -1297,7 +1395,11 @@ impl SeatCells {
                 gates: self.gates.clone(),
                 crossings: self.crossings.run(host.tick),
             },
-            with_idle: self.sends.is_multiple_of(IDLE_SENDS),
+            with_idle: new_gates || self.sends.is_multiple_of(IDLE_SENDS),
+            own_bytes: match moment.many_seats {
+                true => OWN_BYTES[0],
+                false => self.own_limit.at(moment.now, &conn.link.stats()),
+            },
             cells,
         })
     }
@@ -1305,8 +1407,8 @@ impl SeatCells {
     /// Takes what a job made for this player.
     fn sent(&mut self, conn: &mut Connection, now: NetTime, target: TargetDone) {
         for done in target.cells {
-            if let Some(len) = done.too_large {
-                super::too_large(conn, len);
+            if done.too_large.is_some() {
+                conn.control_failed = done.too_large;
                 return;
             }
             let Some(stay) = self.stay(done.cell, done.epoch) else {
@@ -1519,6 +1621,13 @@ impl Connection {
     /// Whether the player's client uses the cell form.
     pub(super) fn is_switched(&self) -> bool {
         self.cells.as_ref().is_some_and(|cells| cells.switched)
+    }
+
+    /// For how many ticks nothing has happened for this player. `classic` is
+    /// the number for the cell of the classic form. It says nothing of the
+    /// cells of a player in the cell form (`Target::with_idle` is for them).
+    pub(super) fn idle_ticks(&self, classic: u32) -> u32 {
+        if self.is_switched() { 0 } else { classic }
     }
 
     /// The bytes of a message to this player from a caller who names no cell.

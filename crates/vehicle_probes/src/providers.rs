@@ -409,9 +409,8 @@ pub(crate) fn details(own: &Rules) -> Said {
     line_up(&mut fight, 80, FAR_M)?;
     skirmish(&mut fight)?;
     let shots = watch(&mut fight, 25)?;
-    let of = |count: u8| {
-        [&shots.near, &shots.far].map(|shots| shots.get(&count).copied().unwrap_or_default())
-    };
+    let of =
+        |count: u8| [&shots.near, &shots.far].map(|shots| shots.get(&count).copied().unwrap_or(0));
     let ([near, far], [near_volleys, _]) = (of(1), of(VOLLEY));
     let hash = fight.drive.snapshot()?.hash();
     Ok((
@@ -775,7 +774,7 @@ fn together() -> Result<String, String> {
         sum("b", Way::Modify, 1.0, -200.0),
         sum("c", Way::Modify, 2.0, 0.0),
     ])?;
-    let refused = |changes| arrives(changes).err().unwrap_or_default();
+    let refused = |changes| arrives(changes).err().unwrap_or_else(String::new);
     let both = refused(vec![
         sum("first", Way::Replace, 1.0, 0.0),
         sum("other", Way::Replace, 1.0, 0.0),

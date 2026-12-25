@@ -429,7 +429,7 @@ fn goes_on_after_a_load() -> Result<String, String> {
     for _ in 0..6 * TICKS_A_SECOND {
         let own = fight.drive.step(Command::default(), None);
         let step = saved.step(fight.drive.tick, &input, TICK_MS, StepReason::Authority);
-        if step.universe_hash != own.universe_hash {
+        if step.universe_hash() != own.universe_hash() {
             return Err(format!("the two games differ after {same} ticks"));
         }
         same += 1;

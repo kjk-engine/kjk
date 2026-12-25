@@ -296,11 +296,10 @@ pub fn mod_saber_styles(mod_root: &Path, by: &str) -> Result<Vec<SaberStyle>, St
 /// Every lightsaber style the mod `by` declares, read from its opened
 /// `source`.
 pub fn mod_saber_styles_in(source: &ModSource, by: &str) -> Result<Vec<SaberStyle>, String> {
-    let mut styles = Vec::new();
-    for (rel, text) in source.texts("styles", ".toml", false)? {
-        styles.extend(parse_style_toml(&text, &format!("{by}/{rel}"), by)?);
-    }
-    Ok(styles)
+    let files = source.parsed("styles", ".toml", false, |rel, text| {
+        parse_style_toml(text, &format!("{by}/{rel}"), by)
+    })?;
+    Ok(files.concat())
 }
 
 /// Deterministic BLAKE3 digest of all declared `styles/*.toml` lightsaber styles.

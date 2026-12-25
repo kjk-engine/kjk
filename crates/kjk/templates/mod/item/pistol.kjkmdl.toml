@@ -1,0 +1,88 @@
+# The blaster's model, described with shapes. All numbers are in metres. X
+# points to the right, Y points forward and Z points up. The hand holds the
+# blaster at [0.0, 0.0, 0.0], and the barrel points forward along Y.
+#
+# The game's own blaster pistol is 0.37 metres long. Its grip reaches from 0.07
+# below the hand to 0.03 above it. Its barrel is 0.08 above the hand and ends
+# 0.3 in front of it. Keep your blaster near these numbers, so that the hand
+# closes around the grip.
+#
+# To use a model from a modelling program, put {{CLASS}}_{{NUMBER3}}.glb into
+# this folder and delete every [[shapes]] table. Keep the [[points]] table.
+
+# The shots leave the blaster at the point "bullethook". Put it at the end of
+# the barrel. A blaster without this point shoots from the wrong height.
+[[points]]
+name = "bullethook"
+at = [0.0, 0.31, 0.076]
+
+[[shapes]]
+name = "grip"
+kind = "box"
+center = [0.0, -0.012, -0.018]
+size = [0.03, 0.045, 0.105]
+turn = [-12.0, 0.0, 0.0]
+repeat = [1.0, 2.0]
+texture = "{{BASE}}_grip"
+
+[[shapes]]
+name = "body"
+kind = "box"
+center = [0.0, 0.05, 0.07]
+size = [0.04, 0.23, 0.06]
+texture = "{{BASE}}_metal"
+
+[[shapes]]
+name = "trigger"
+kind = "box"
+center = [0.0, 0.034, 0.028]
+size = [0.008, 0.01, 0.03]
+turn = [15.0, 0.0, 0.0]
+texture = "{{BASE}}_metal"
+
+[[shapes]]
+name = "guard"
+kind = "box"
+center = [0.0, 0.045, 0.008]
+size = [0.012, 0.065, 0.006]
+texture = "{{BASE}}_metal"
+
+[[shapes]]
+name = "guard_front"
+kind = "box"
+center = [0.0, 0.076, 0.024]
+size = [0.012, 0.006, 0.038]
+texture = "{{BASE}}_metal"
+
+[[shapes]]
+name = "barrel"
+kind = "cylinder"
+from = [0.0, 0.15, 0.076]
+to = [0.0, 0.29, 0.076]
+radius = 0.014
+repeat = [1.0, 2.0]
+texture = "{{BASE}}_metal"
+
+[[shapes]]
+name = "end_of_barrel"
+kind = "cylinder"
+from = [0.0, 0.28, 0.076]
+to = [0.0, 0.31, 0.076]
+radius = 0.02
+end_radius = 0.018
+texture = "{{BASE}}_grip"
+
+[[shapes]]
+name = "scope"
+kind = "cylinder"
+from = [0.0, -0.02, 0.118]
+to = [0.0, 0.1, 0.118]
+radius = 0.013
+texture = "{{BASE}}_grip"
+
+[[shapes]]
+name = "scope_foot"
+kind = "box"
+center = [0.0, 0.04, 0.103]
+size = [0.01, 0.05, 0.02]
+texture = "{{BASE}}_metal"

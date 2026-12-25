@@ -36,7 +36,7 @@ impl Universe {
     pub fn take_mod_events(&mut self) -> Vec<DeferredModEvent> {
         (self.kept_events.as_mut())
             .map(std::mem::take)
-            .unwrap_or_default()
+            .unwrap_or_else(Vec::new)
     }
 
     /// A cell that is new since the last tick keeps its events too.

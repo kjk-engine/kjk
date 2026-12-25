@@ -111,6 +111,7 @@ fn press(drive: &mut Drive, tag: u16) {
 /// The player presses the keys on foot, as the passenger, as the pilot and while the game is
 /// paused.
 pub(crate) fn reach(scratch: &Scratch, modules: &Modules) -> Result<(bool, String), String> {
+    #[allow(clippy::type_complexity)]
     let ride = || -> Result<(bool, String, Vec<(u64, sim::SnapshotHash)>), String> {
         let profile = Profile::of(&[root(scratch, modules, KEYS, SENSORS)?])?;
         let level = level_on(BoxWorld::floor(1_000.0, 0.0, 1.0), profile.catalog)?;

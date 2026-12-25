@@ -213,13 +213,11 @@ pub(crate) fn run(
         eprintln!("--seats: 1 to {}", sim::MAX_SEATS);
         return ExitCode::from(2);
     }
-    let profile = match crate::cli_profile::load_flag(profile_flag) {
+    let run_profile = match crate::cli_profile::load_flag_with_file(profile_flag) {
         Ok(loaded) => loaded,
         Err(code) => return code,
     };
-    let run_profile = profile_flag
-        .zip(profile.as_ref())
-        .map(|(path, loaded)| (path.to_path_buf(), std::sync::Arc::clone(loaded)));
+    let profile = (run_profile.as_ref()).map(|(_, loaded)| std::sync::Arc::clone(loaded));
     let run_bake = bake.clone();
     if args.lobby.is_some() && args.load.is_none() {
         eprintln!("--lobby: the lobby needs the save --load names");
@@ -297,7 +295,7 @@ pub(crate) fn run(
                     &id,
                     port,
                     guests,
-                    spec.profile.as_deref(),
+                    spec.profile.as_ref(),
                     &spec.combat_modes,
                     spec.allow_client_mods.unwrap_or(true),
                     &|_| {},

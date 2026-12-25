@@ -72,7 +72,7 @@ use std::sync::Arc;
 use sim::action::Action;
 use sim::{Announcement, CellId, Command, Parts, Seat, Snapshot, TickInput, TickRate};
 
-pub use cells::{CellAbout, CellView, CellsStep, GroupMove, LEAVE_US};
+pub use cells::{CellAbout, CellView, CellsStep, GroupMove, Kept, LEAVE_US};
 pub use jobs::{EncodeJob, EncodedJob};
 pub use throttle::LEAST_RATE;
 
@@ -226,6 +226,32 @@ const KEYFRAME_EVERY_US: u64 = 2_000_000;
 const KEYFRAME_WAIT_US: u64 = 6_000_000;
 /// The most actions of one player that wait for the next tick.
 pub const MAX_WAITING_ACTIONS: usize = 320;
+
+/// Whether one more `action` of `seat` may wait. One `Resume` always may, because
+/// in a break the others wait until it comes.
+fn has_room(waiting: &[(Seat, Action)], seat: Seat, action: &Action) -> bool {
+    let own = || waiting.iter().filter(|(of, _)| *of == seat);
+    own().count() < MAX_WAITING_ACTIONS
+        || (*action == Action::Resume && own().all(|(_, other)| *other != Action::Resume))
+}
+
+/// Drops the actions of each player over [`MAX_WAITING_ACTIONS`], the newest
+/// first. A host calls this for the actions that wait for the end of a break.
+/// It takes them out of the server in every tick that the break lets through,
+/// so the server's own limit does not count them. The host's own reports that
+/// a cell is ready always stay.
+pub fn limit_waiting(actions: &mut Vec<(Seat, Action)>) {
+    let mut waiting: BTreeMap<Seat, usize> = BTreeMap::new();
+    actions.retain(|(seat, action)| {
+        if matches!(action, Action::CellReady { .. }) {
+            return true;
+        }
+        let count = waiting.entry(*seat).or_default();
+        *count += 1;
+        *count <= MAX_WAITING_ACTIONS
+    });
+}
+
 /// Maximum in-flight reliable messages on a connection below which mod notices
 /// may still be queued (half of `link::MAX_IN_FLIGHT`).
 pub const MOD_NOTICE_MAX_IN_FLIGHT: usize = link::MAX_IN_FLIGHT / 2;
@@ -775,6 +801,7 @@ pub struct ConnectionView {
     /// The player's cells, the one of its character first. Empty while the
     /// session has one cell.
     pub cells: Vec<CellView>,
+    pub kept: Kept,
 }
 
 /// The host's counts.
@@ -868,6 +895,10 @@ pub struct Server {
     /// Whether this session uses Jedi Academy assets (`true`) or runs strictly
     /// JA-free on `AnimTable::stand_in()` (`false`).
     ja_assets: bool,
+    /// The host's credentials for the other value of `ja_assets`, while the
+    /// host can still switch its co-op lobby (`switch_lobby`). It is `None`
+    /// when the host has no Jedi Academy and so cannot switch.
+    other_side: Option<Credentials>,
     /// What the host stepped last, while the session has several active cells.
     cells: Option<Box<HostCells>>,
     /// What the host said of its cells (`describe_cell`).
@@ -922,6 +953,7 @@ impl Server {
             pending_mod_notices: std::collections::BTreeMap::new(),
             allow_client_mods: true,
             ja_assets: true,
+            other_side: None,
             cells: None,
             abouts: BTreeMap::new(),
             newest_whole: None,
@@ -957,6 +989,34 @@ impl Server {
     /// Updates whether this session uses Jedi Academy assets.
     pub fn set_ja_assets(&mut self, ja_assets: bool) {
         self.ja_assets = ja_assets;
+    }
+
+    /// Gives the co-op lobby the host's credentials for the other value of
+    /// `ja_assets`. A player whose mods fit one of the two can join, as a
+    /// player without Jedi Academy can join a lobby with it. The host can
+    /// start only when every player fits (`slot_refusal`).
+    pub fn set_other_side(&mut self, other: Option<Credentials>) {
+        self.other_side = other;
+    }
+
+    /// Switches the co-op lobby to a session with Jedi Academy (`ja_assets`)
+    /// or without it, with the host's mods for that session.
+    pub fn switch_lobby(&mut self, ja_assets: bool) {
+        if self.ja_assets == ja_assets {
+            return;
+        }
+        self.ja_assets = ja_assets;
+        if let Some(other) = &mut self.other_side {
+            std::mem::swap(other, &mut self.config.credentials);
+        }
+    }
+
+    /// Why the game cannot start with the lobby player in `slot`, when that
+    /// player's build, files or mods do not fit the session that the lobby
+    /// is set to now.
+    pub fn slot_refusal(&self, slot: usize) -> Option<Refusal> {
+        let theirs = self.connections.get(slot)?.as_ref()?.conn.theirs.as_ref()?;
+        self.refusal(theirs)
     }
 
     /// Returns the client-only mod list reported by the connection in `slot`
@@ -1091,6 +1151,7 @@ impl Server {
         self.config = ServerConfig { secret, ..config };
         self.level = level;
         self.lobby = None;
+        self.other_side = None;
         let seat_of = |slot: usize| {
             (seats.iter())
                 .find(|(of, _)| *of == slot)
@@ -1178,6 +1239,7 @@ impl Server {
             &self.config.stances,
             theirs,
             self.allow_client_mods,
+            self.ja_assets,
         )
         .err()
     }
@@ -1341,11 +1403,14 @@ impl Server {
     /// for the link, so effects never fill the queue the others need.
     fn tell_effect(&mut self, seat: Seat, message: &Message) {
         let slot = self.connections.get_mut(usize::from(seat.0));
-        if let Some(slot) = slot.and_then(Option::as_mut)
-            && !slot.conn.control_queue.is_empty()
-        {
-            slot.conn.stats.effects_dropped += 1;
-            return;
+        if let Some(slot) = slot.and_then(Option::as_mut) {
+            if slot.conn.hides(message) {
+                return;
+            }
+            if !slot.conn.control_queue.is_empty() {
+                slot.conn.stats.effects_dropped += 1;
+                return;
+            }
         }
         self.tell(seat, message);
     }
@@ -1447,6 +1512,8 @@ impl Server {
         let reserved = &self.reserved;
         let seats = self.config.seats;
         let allow_client_mods = self.allow_client_mods;
+        let ja_assets = self.ja_assets;
+        let other_side = &self.other_side;
         let outcome = self
             .handshake
             .receive(now, from, bytes, |peer, session, theirs| {
@@ -1457,12 +1524,14 @@ impl Server {
                 {
                     return Ok(());
                 }
-                check(
-                    host,
-                    stances,
-                    theirs,
-                    allow_client_mods || in_process.contains(&peer),
-                )?;
+                let fits = |host, ja_assets| {
+                    let allow = allow_client_mods || in_process.contains(&peer);
+                    check(host, stances, theirs, allow, ja_assets)
+                };
+                fits(host, ja_assets).or_else(|refusal| match other_side {
+                    Some(other) if fits(other, !ja_assets).is_ok() => Ok(()),
+                    _ => Err(refusal),
+                })?;
                 let token = theirs.reconnect;
                 let live = token.and_then(|token| holder(connections, in_process, token));
                 if let Some((_, connection)) = live
@@ -1916,9 +1985,8 @@ impl Server {
                     && !matches!(phase, Phase::Installing { .. }) =>
             {
                 let seat = connection.seat;
-                let waiting = self.actions.iter().filter(|(of, _)| *of == seat).count();
                 let action = cells::action_without_cell(self.cells.as_deref(), switched, action)
-                    .filter(|_| waiting < MAX_WAITING_ACTIONS);
+                    .filter(|action| has_room(&self.actions, seat, action));
                 match action {
                     Some(action) => self.actions.push((seat, action)),
                     None => connection.stats.actions_dropped += 1,
@@ -2133,7 +2201,8 @@ impl Server {
                 continue;
             }
             any_remote = true;
-            let effective = effective_every(slot.conn.every, false, self.idle_ticks);
+            let idle_ticks = slot.conn.idle_ticks(self.idle_ticks);
+            let effective = effective_every(slot.conn.every, false, idle_ticks);
             let stagger = if seats > 4 {
                 u64::from(slot.conn.seat.0)
             } else {
@@ -2230,6 +2299,7 @@ impl Server {
             let in_process = in_proc.then_some(in_process_every);
             let base = base_every(&self.config, in_process, peer);
             adapt(connection, now, base);
+            let idle_ticks = connection.idle_ticks(idle_ticks);
             let effective = effective_every(connection.every, in_proc, idle_ticks);
             let stagger = if seats > 4 {
                 u64::from(connection.seat.0)
@@ -2474,6 +2544,13 @@ impl Server {
         self.seats
             .get(usize::from(seat.0))
             .is_some_and(|state| state.occupant.is_some())
+    }
+
+    /// The number of the connection in `seat`. No other connection of the
+    /// session has the same one, also when it gets the same seat later.
+    pub fn connection_in(&self, seat: Seat) -> Option<u64> {
+        let slot = self.connections.get(usize::from(seat.0))?.as_ref()?;
+        Some(slot.conn.id)
     }
 
     /// The host committed the install: `after` (its result) starts the
@@ -3181,6 +3258,7 @@ impl Server {
                             .cells
                             .as_ref()
                             .map_or_else(Vec::new, |cells| cells.views()),
+                        kept: (c.cells.as_ref()).map_or(Kept::default(), |cells| cells.kept()),
                     }
                 })
                 .collect(),
@@ -3574,17 +3652,34 @@ fn bytes_eq(a: &std::sync::Arc<[u8]>, b: &std::sync::Arc<[u8]>) -> bool {
     Arc::ptr_eq(a, b) || *a == *b
 }
 
+/// How many bytes differ between two slices of the same length.
+fn diff_bytes(a: &[u8], b: &[u8]) -> usize {
+    const LOW: u64 = 0x7f7f_7f7f_7f7f_7f7f;
+    let (a, a_rest) = a.as_chunks::<8>();
+    let (b, b_rest) = b.as_chunks::<8>();
+    let whole = a.iter().zip(b).map(|(a, b)| {
+        let change = u64::from_le_bytes(*a) ^ u64::from_le_bytes(*b);
+        // The highest bit of each byte is set when the byte is not zero.
+        ((((change & LOW) + LOW) | change) & !LOW).count_ones() as usize
+    });
+    let rest = a_rest.iter().zip(b_rest).filter(|(a, b)| a != b).count();
+    whole.sum::<usize>() + rest
+}
+
+/// About the bytes that go when `len` bytes were replaced by as many others, of
+/// which `diff` are different.
+fn est_changed(len: usize, diff: usize, more: usize) -> usize {
+    match diff {
+        0 => 0,
+        _ => len.div_ceil(64) + diff + (diff / 3).max(1) + more,
+    }
+}
+
 pub(super) fn est_entity_delta(base: &sim::EntityPart, now: &sim::EntityPart) -> usize {
-    let hot_cost = if bytes_eq(&base.hot, &now.hot) {
+    let hot_cost = if Arc::ptr_eq(&base.hot, &now.hot) {
         0
     } else if base.hot.len() == now.hot.len() {
-        let diff = base
-            .hot
-            .iter()
-            .zip(now.hot.iter())
-            .filter(|(a, b)| a != b)
-            .count();
-        now.hot.len().div_ceil(64) + diff + (diff / 3).max(1) + 2
+        est_changed(now.hot.len(), diff_bytes(&base.hot, &now.hot), 2)
     } else {
         now.hot.len() + 4
     };
@@ -3593,16 +3688,10 @@ pub(super) fn est_entity_delta(base: &sim::EntityPart, now: &sim::EntityPart) ->
     } else {
         now.cold.len() + 4
     };
-    let mods_cost = if bytes_eq(&base.mods, &now.mods) {
+    let mods_cost = if Arc::ptr_eq(&base.mods, &now.mods) {
         0
     } else if base.mods.len() == now.mods.len() {
-        let diff = base
-            .mods
-            .iter()
-            .zip(now.mods.iter())
-            .filter(|(a, b)| a != b)
-            .count();
-        now.mods.len().div_ceil(64) + diff + (diff / 3).max(1) + 4
+        est_changed(now.mods.len(), diff_bytes(&base.mods, &now.mods), 4)
     } else {
         now.mods.len() + 4
     };
@@ -4000,18 +4089,23 @@ fn feed_copy(connection: &mut Connection) {
     }
 }
 
-/// Whether `host`'s build and data take a player with `theirs`. A player
-/// refused for the stance entry is told the host's `stances`.
+/// Whether `host`'s build and data take a player with `theirs` in a session
+/// with Jedi Academy (`ja_assets`) or without it. A player refused for the
+/// stance entry is told the host's `stances`.
 fn check(
     host: &Credentials,
     stances: &[(String, [u8; 32])],
     theirs: &Credentials,
     allow_client_mods: bool,
+    ja_assets: bool,
 ) -> Result<(), Refusal> {
-    Credentials::check_with_policy(host, theirs, allow_client_mods).map_err(|refusal| match refusal
-    {
-        Refusal::GameData { game, .. } if game == wire::STANCE_GAME => Refusal::stances(stances),
-        refusal => refusal,
+    Credentials::check_in_session(host, theirs, allow_client_mods, ja_assets).map_err(|refusal| {
+        match refusal {
+            Refusal::GameData { game, .. } if game == wire::STANCE_GAME => {
+                Refusal::stances(stances)
+            }
+            refusal => refusal,
+        }
     })
 }
 

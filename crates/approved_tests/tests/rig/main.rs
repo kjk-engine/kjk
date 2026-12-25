@@ -5,6 +5,7 @@
 mod cell_streaming;
 mod dismemberment_cuts;
 mod look_files;
+mod net_cells;
 mod replacement_models;
 mod return_to_menu;
 mod room_parts;

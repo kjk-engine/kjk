@@ -25,7 +25,10 @@ impl Plugins {
     /// What the crates of `engine` bring.
     pub fn of(engine: &sim_world::engine::Engine) -> Self {
         Self {
-            vehicles: engine.registry().cloned().unwrap_or_default(),
+            vehicles: engine
+                .registry()
+                .cloned()
+                .unwrap_or_else(VehicleModels::default),
             space: SpacePlugins::of(engine),
         }
     }

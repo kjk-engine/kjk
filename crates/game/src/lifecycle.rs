@@ -75,6 +75,7 @@ pub struct HintAsk {
 
 /// What a loading screen shows: the module's image, the progress bar's
 /// fill, a title.
+#[derive(Clone, Default)]
 pub struct LoadingScreen {
     pub image: Option<TextureIr>,
     /// The image's resref, for the game's own screen (`ui_view`).

@@ -362,7 +362,7 @@ fn plays() -> Result<String, String> {
 
     // One of them is gone for longer than the host keeps a cell that nobody uses.
     let seat = LOST as u8;
-    crew.rig.guests[LOST].cut = true;
+    crew.rig.guests[LOST].line.cut = true;
     (crew.rig).wait_for("the lost player is gone", |rig| {
         rig.connection(seat).is_none()
     });
@@ -372,7 +372,7 @@ fn plays() -> Result<String, String> {
     let gone = crew.rig.join_again(LOST);
     expect(
         "the lost player had wrong snapshots",
-        gone.faults.is_empty(),
+        gone.seen.faults.is_empty(),
     );
     let back_s = (crew.rig).wait_for("the lost player plays again", |rig| {
         rig.is_live(seat, place_of(LOST)) && rig.home(seat) == Some(place_of(LOST))

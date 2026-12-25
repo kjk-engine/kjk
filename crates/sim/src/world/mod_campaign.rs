@@ -810,7 +810,7 @@ fn skip_time(world: &mut World, seconds: u32) -> Result<(), Refusal> {
     let view = world.get_resource::<sim_world::UniversePartyView>();
     let places: BTreeSet<CellId> = view
         .map(|view| view.seat_cells.values().copied().collect())
-        .unwrap_or_default();
+        .unwrap_or_else(BTreeSet::new);
     if places.len() > 1 {
         return Err(refusals::PLAYERS);
     }
@@ -844,7 +844,9 @@ fn wait(world: &mut World, seat: Seat, seconds: u32) {
     }
     let now = world.resource::<Clock>().time_ms;
     let view = world.get_resource::<sim_world::UniversePartyView>();
-    let places = view.map(|view| view.seat_cells.clone()).unwrap_or_default();
+    let places = view
+        .map(|view| view.seat_cells.clone())
+        .unwrap_or_else(std::collections::BTreeMap::new);
     let waits = &mut world.resource_mut::<Scripts>().state.mods.waits;
     waits.retain(|_, wait| wait.until_ms > now);
     let until_ms = now.saturating_add(WAITS_FOR_OTHERS_MS);

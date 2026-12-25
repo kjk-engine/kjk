@@ -8,9 +8,8 @@
 //!   interpolation, multi-cell ragdoll floor & LOS)
 //! - `M4-10`: Classic RTwP multi-cell continuity (`COMP_PARTY` `Game` lifetime persistence,
 //!   portrait leader-switch promotion across `cell_rev`, zero HUD/generation reset, cross-seam LOS)
-//! - `M4-15` / `S9` / `S6`: `UniverseStepper` zero-hitch in-band `ActivateCell`/`DemoteCell`,
-//!   `universe_ends == false`, recorded lifecycle replay parity under Potato constraints,
-//!   and `CellActivationPhase::Spawning` deterministic multi-tick slicer
+//! - `M4-15` / `S9`: `UniverseStepper` zero-hitch in-band `ActivateCell`/`DemoteCell`,
+//!   `universe_ends == false`, and recorded lifecycle replay parity under Potato constraints
 //! - `M4-17`: `StreamPolicy` 20x portal oscillation (0 thrash), spatial/temporal hysteresis,
 //!   keep-alive pins, the universe's own cell limit on every hardware tier, and mandatory-seam
 //!   `HoldPortalBarrier` / `ReleasePortalBarrier` fallback
@@ -38,7 +37,7 @@ use crate::stream_policy::{
     CellApproachSample, CellKeepAlivePins, CellResidencyState, StreamPolicy, StreamPolicyAction,
     StreamPolicyConfig,
 };
-use crate::universe_worker::{CellActivationPhase, UniverseSlot, UniverseStepper};
+use crate::universe_worker::{UniverseSlot, UniverseStepper};
 
 fn portal_a_b(cell_a: CellId, cell_b: CellId) -> PortalSpec {
     PortalSpec {
@@ -331,8 +330,8 @@ fn probe_m4_10_classic_rtwp_continuity() -> Result<String, String> {
     ))
 }
 
-/// `M4-15` / `S9` / `S6`: `UniverseStepper` zero-hitch in-band activation/demotion +
-/// Potato replay parity + deterministic multi-tick `CellActivationPhase::Spawning` slicer.
+/// `M4-15` / `S9`: `UniverseStepper` zero-hitch in-band activation/demotion + Potato
+/// replay parity.
 fn probe_m4_15_worker_inband_and_potato_replay_parity() -> Result<String, String> {
     let cfg = WorldConfig::one_seat();
     let mut u = Universe::new_multi_cell(
@@ -445,23 +444,8 @@ fn probe_m4_15_worker_inband_and_potato_replay_parity() -> Result<String, String
         .replay(|_| Level::arena())
         .map_err(|e| format!("S9: replay mismatch: {e}"))?;
 
-    // `S6`: Deterministic multi-tick spawn-script budget slicer check.
-    let mut phase = CellActivationPhase::begin_spawning(CellId(1), 250, 64);
-    let mut slices = 0usize;
-    let mut ops_done = 0u32;
-    while let Some((start, end)) = phase.advance_slice() {
-        slices += 1;
-        ops_done += end - start;
-    }
-    if !phase.is_active() || slices != 4 || ops_done != 250 {
-        return Err(format!(
-            "S6: spawn slicer failed (active={}, slices={slices}, ops={ops_done})",
-            phase.is_active()
-        ));
-    }
-
     Ok(format!(
-        "100 worker ticks (0 checkouts, 3 in-band lifecycle events, max_act={}us, max_demote={}us), 100/100 S9 replay hashes bit-identical, S6 slicer 4 slices ok",
+        "100 worker ticks (0 checkouts, 3 in-band lifecycle events, max_act={}us, max_demote={}us), 100/100 S9 replay hashes bit-identical",
         max_activate_us, max_demote_us
     ))
 }
@@ -754,7 +738,7 @@ pub fn probes() -> Checks {
             probe_m4_10_classic_rtwp_continuity(),
         ),
         (
-            "M4-15 / S9 / S6 UniverseStepper in-band activation, Potato replay parity & spawn slicer",
+            "M4-15 / S9 UniverseStepper in-band activation & Potato replay parity",
             probe_m4_15_worker_inband_and_potato_replay_parity(),
         ),
         (

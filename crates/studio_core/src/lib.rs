@@ -23,16 +23,23 @@ pub mod import;
 pub mod item_props;
 pub mod items;
 pub mod journal;
+pub mod keep;
 pub mod launch;
 pub mod levels;
 pub mod links;
+pub mod look;
+pub mod mod_files;
 pub mod nav;
+pub mod places;
 pub mod project;
 pub mod records;
 pub mod recover;
 pub mod scripts;
 pub mod settings;
+pub mod table;
 pub mod template;
+pub mod toml_merge;
+pub mod tools;
 
 use std::path::PathBuf;
 
@@ -43,7 +50,9 @@ pub use area::{
 pub use bus::{Command, CommandBus, CommandOutcome, CommandSource};
 pub use editor::{Edit, Editor, Target};
 pub use git::{Entry as GitEntry, Kind};
-pub use project::{Level, OtherArea, Problem, Project, TestPlayMode};
+pub use look::Look;
+pub use project::{Level, OtherArea, Problem, Project, Stock, TestPlayMode};
+pub use record::shown::{Shown, Thing};
 pub use template::{Change, Template};
 
 /// The default folder that holds Studio projects, as `var` (the
@@ -145,51 +154,8 @@ pub fn one_file(name: &str) -> bool {
             .any(|c| matches!(c, '/' | '\\' | ':') || c.is_control())
 }
 
-/// `path` as the system finds it: made whole from the folder the program
-/// runs in, its links followed and its `..` taken out.
-///
-/// Inspects `symlink_metadata()` before popping each component so a
-/// dangling symlink or inaccessible entry is rejected immediately instead
-/// of being treated as a nonexistent file (finding 3).
-pub(crate) fn resolved(path: &std::path::Path) -> Result<PathBuf, String> {
-    let odd = || format!("Invalid path: {}", path.display());
-    let whole = std::path::absolute(path).map_err(|_| odd())?;
-    let mut exists = whole.as_path();
-    let mut new = Vec::new();
-    loop {
-        match exists.symlink_metadata() {
-            Ok(_) => {
-                // A dangling symlink succeeds in symlink_metadata() and fails
-                // canonicalize(), rejecting it immediately so a write cannot
-                // follow it outside roots.
-                let found = exists.canonicalize().map_err(|_| odd())?;
-                return Ok(new.iter().rev().fold(found, |out, name| out.join(name)));
-            }
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                new.push(exists.file_name().ok_or_else(odd)?);
-                exists = exists.parent().ok_or_else(odd)?;
-            }
-            Err(_) => return Err(odd()),
-        }
-    }
-}
-
-/// `path` resolved, when it lies in one of the folders `roots` or is one of
-/// them. Refused otherwise.
-pub fn inside(path: &std::path::Path, roots: &[PathBuf]) -> Result<PathBuf, String> {
-    let found = resolved(path)?;
-    let within = (roots.iter())
-        .filter_map(|root| resolved(root).ok())
-        .any(|root| found.starts_with(root));
-    if within {
-        Ok(found)
-    } else {
-        Err(format!(
-            "Path {} is outside the allowed folders.",
-            path.display()
-        ))
-    }
-}
+// The path check moved into `agent_guard` (plan section 11.4).
+pub use agent_guard::inside;
 
 /// A text a person typed, as the bytes a game file keeps it in
 /// (Windows-1252).

@@ -15,7 +15,7 @@ use crate::Instances;
 use crate::combat::Fighter;
 use crate::combat::saber::SaberRules;
 use crate::skeleton::StanceSets;
-use crate::snapshot::{Kind, Snapshot, Stash};
+use crate::snapshot::{Kind, Snapshot};
 use crate::wire::{DecodeError, Reader};
 
 pub(crate) use sim_world::stances::{NOBODY, Named, SEAT, write_ids};
@@ -189,26 +189,18 @@ impl SimWorld {
 
     /// `restance` without sets for the fighters out of the area: the
     /// departing ones (`Leaving`) and the ones in the modules left
-    /// (`Module::stash`). The stash is made anew only when a fighter in it
-    /// changed.
+    /// (`Module::change_left`).
     fn unstance_out_of_area(&mut self, lent: i32) {
         for going in &mut self.world.resource_mut::<Leaving>().0 {
             if let Some(f) = going.entity.fighter.as_mut() {
                 restance(f, None, lent);
             }
         }
-        let mut module = self.world.resource_mut::<Module>();
-        let mut left = module.stash.to_vec();
-        let fighters = left
-            .iter_mut()
-            .flat_map(|stashed| stashed.entities.iter_mut())
-            .filter_map(|entity| entity.fighter.as_mut());
-        for f in fighters {
-            restance(f, None, lent);
-        }
-        if left[..] != module.stash[..] {
-            module.stash = Stash::new(left);
-        }
+        self.world.resource_mut::<Module>().change_left(|entity| {
+            if let Some(f) = entity.fighter.as_mut() {
+                restance(f, None, lent);
+            }
+        });
     }
 
     /// The stance sets this world plays, each by its name and its digest:

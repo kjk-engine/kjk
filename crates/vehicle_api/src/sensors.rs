@@ -95,9 +95,7 @@ pub trait SensorChange: Send + Sync {
 impl Chain<dyn SensorChange> {
     /// How many times as far as usual the engine looks for other crafts.
     pub fn reach(&self) -> f32 {
-        (self.iter())
-            .map(|one| one.does.reach())
-            .fold(1.0, |most, next| fmax(most, next))
+        (self.iter()).map(|one| one.does.reach()).fold(1.0, fmax)
     }
 
     /// Lets the mods change what was found. A look concerns a mod with claims when it lists

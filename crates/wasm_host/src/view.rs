@@ -449,7 +449,7 @@ pub fn validate_view(mod_id: &str, bytes: &[u8]) -> Result<ValidatedView, ModFau
                 })
             }
             other if other.starts_with("kjk_view_") && versioned(other).is_some() => {
-                let (capability, version) = versioned(other).unwrap_or_default();
+                let (capability, version) = versioned(other).unwrap_or_else(Default::default);
                 return Err(invalid(format!(
                     "it uses `{name}` of the capability `kjk.{capability}@{version}`, which this version of kjk does not have"
                 )));

@@ -43,6 +43,10 @@ use crate::catalog::{Catalog, Param, Routine, Type};
 pub const INSTRUCTION_BUDGET: usize = 131_071;
 /// The most cells the stack holds.
 pub const STACK_CELLS: usize = 65_536;
+/// The cells a run's stack has room for from the start. Most of the games'
+/// scripts never need more, and a stack that started empty moved to a
+/// larger place several times in every run.
+const STACK_START: usize = 128;
 /// Where execution starts: after the header.
 const ENTRY: u32 = 13;
 /// `STORE_STATE`'s resume point, bytes past it (itself and the `JMP`).
@@ -454,7 +458,8 @@ pub fn run(
     host: &mut dyn Host,
 ) -> Result<Finished, Fault> {
     let start = program.index(ENTRY, ENTRY)?;
-    Machine::new(program, routines, caller, Vec::new(), 0).execute(start, host)
+    let stack = Vec::with_capacity(STACK_START);
+    Machine::new(program, routines, caller, stack, 0).execute(start, host)
 }
 
 /// Runs deferred code (a `STORE_STATE`'s) for `caller`.

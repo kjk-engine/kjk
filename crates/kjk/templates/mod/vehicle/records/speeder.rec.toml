@@ -4,7 +4,7 @@ schema = 1
 record = "{{ID}}:vehicle/my_speeder"
 
 [fields]
-name = "{{NAME}}"
+name = {{NAME_TOML}}
 # The model from the game's files. A vehicle without a model is drawn as the
 # boxes of its hull.
 model = "plc_swpbike1"

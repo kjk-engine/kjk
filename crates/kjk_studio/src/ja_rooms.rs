@@ -18,7 +18,6 @@
 //! palette anew.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
 
 use asset_ja::level::{Paint, Palette};
 use asset_ja::level_rooms::{Cut, MOST_POINTS, RoomCuts, Shape, Solid};
@@ -30,6 +29,7 @@ use fmt_ja::md3::Md3;
 use kjk_game::scene::{FlyCamera, FlyControls, PrimaryScene};
 use kjk_game::viewer::LoadedScene;
 use kjk_game::viewer_ja::Files;
+use studio_core::project::LevelCuts;
 
 /// How far a new shape reaches above and below its points and out from its
 /// faces, in metres, until the user sets them.
@@ -44,7 +44,7 @@ pub struct Rooms {
     level: String,
     digest: String,
     project: String,
-    folder: PathBuf,
+    file: LevelCuts,
     bsp: Bsp,
     /// The level's static models, each read once.
     models: BTreeMap<String, Option<Md3>>,
@@ -84,7 +84,6 @@ pub struct Rooms {
     repaint: bool,
     reshow: bool,
     message: String,
-    fonts_set: bool,
     viewport: egui::Rect,
     looking_in_view: bool,
 }
@@ -146,21 +145,13 @@ impl Rooms {
             .replace('/', "-");
         let project = project.unwrap_or(&default).to_string();
         let folder = studio_core::folder_of(&project, |var| std::env::var(var).ok())?;
-        let cut_file_path = cut_path(&folder, &path);
-        let kept = if cut_file_path.is_file() {
-            let text = std::fs::read_to_string(&cut_file_path)
-                .map_err(|error| format!("{}: {error}", cut_file_path.display()))?;
-            let parsed = level_data::cut::CutFile::parse(&text)?;
-            if parsed.digest != digest {
-                return Err(format!(
-                    "Saved cut file {} was made from a different version of {path}.",
-                    cut_file_path.display()
-                ));
-            }
-            Some(parsed)
-        } else {
-            None
-        };
+        let (file, kept) = LevelCuts::open(&folder, &path)?;
+        if kept.as_ref().is_some_and(|kept| kept.digest != digest) {
+            return Err(format!(
+                "Saved cut file {} was made from a different version of {path}.",
+                file.path().display()
+            ));
+        }
         let (rooms, message) = match kept {
             Some(kept) => {
                 let names: Vec<String> = std::iter::once(kept.rest)
@@ -201,7 +192,7 @@ impl Rooms {
             level: path,
             digest,
             project,
-            folder,
+            file,
             bsp,
             models,
             rooms,
@@ -223,7 +214,6 @@ impl Rooms {
             repaint: false,
             reshow: true,
             message,
-            fonts_set: false,
             viewport: egui::Rect::NOTHING,
             looking_in_view: false,
         };
@@ -323,8 +313,7 @@ impl Rooms {
                 })
                 .collect(),
         };
-        let path = cut_path(&self.folder, &self.level);
-        if let Err(error) = crate::write_atomic(&path, kept.write().as_bytes()) {
+        if let Err(error) = self.file.save(&kept) {
             self.message = format!("Failed to save rooms: {error}");
         }
     }
@@ -887,12 +876,8 @@ fn window(
     let Ok(ctx) = contexts.ctx_mut() else { return };
     let ctx = ctx.clone();
     let rooms = &mut *rooms;
-    if !rooms.fonts_set {
-        rooms.fonts_set = true;
-        crate::theme::apply(&ctx);
-        if let Ok(fonts) = ::fonts::system() {
-            crate::ui::use_fonts(&ctx, fonts);
-        }
+    if !crate::theme::ready(&ctx) {
+        return;
     }
     if controls.keys.is_none() {
         controls.keys = Some(crate::keys::fly_keys(
@@ -1422,15 +1407,8 @@ fn publish(rooms: Res<Rooms>, mut facts: ResMut<console::DumpFacts>) {
             "adjusting": rooms.adjusting.map(|cut| cut + 1),
             "textured": rooms.textured,
             "drawn": !rooms.rebuild && !rooms.repaint,
-            "file": cut_path(&rooms.folder, &rooms.level),
+            "file": rooms.file.path(),
             "message": rooms.message,
         }),
     );
-}
-
-pub(crate) fn cut_path(folder: &std::path::Path, level: &str) -> std::path::PathBuf {
-    folder
-        .join("ja")
-        .join("cuts")
-        .join(format!("{}.toml", level_data::cut::file_stem(level)))
 }

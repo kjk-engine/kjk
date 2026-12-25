@@ -713,6 +713,10 @@ fn steer_inner(
     let Ok((place, camera)) = world.cameras.single() else {
         return;
     };
+    if !lock.on() && !(toggled && !gun) {
+        note(&mut facts, &dump_due, lock);
+        return;
+    }
     let to_game = game_to_bevy().inverse();
     let eye = Eye {
         from: to_game_world(place.translation(), world.origin.as_deref()),

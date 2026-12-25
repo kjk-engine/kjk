@@ -15,17 +15,23 @@
 //! - A power hook runs once when a Jedi starts channeling the mod's row at
 //!   the foe, and the cast it sees aims at the foe. It never runs for Force
 //!   Lightning, a first-party row with no impact script.
+//! - The script of a mod's row pushes the foe away with `EffectForcePushed`
+//!   and pulls it closer with `EffectForceJump`. The push does nothing in the
+//!   script of a row that KOTOR 2 has.
 
 use std::sync::{Arc, Mutex};
+
+use script_ncs::asm::{Expr, call, script};
+use script_ncs::catalog::Catalog;
 
 use super::fixes::{Ground, jedi, target};
 use crate::combat::force::{Power, Shapes};
 use crate::combat::sheet::{Sheet, factions};
-use crate::combat::spells::FORCE_POWER_LIGHTNING;
+use crate::combat::spells::{FORCE_POWER_CRUSH_OPPOSITION_I, FORCE_POWER_LIGHTNING};
 use crate::hooks::{CastCtx, EffectCmds, HookKey};
 use crate::input::{Command, buttons};
 use crate::probe::{Checks, check};
-use crate::script::{Talent, Talents};
+use crate::script::{Menu, Talent, Talents};
 
 /// The mod's row, the first row past KOTOR 2's own rows.
 const MOD_ROW: u16 = rules::rows::spells::K2_ROWS;
@@ -200,10 +206,111 @@ fn power_hook_on_shaped_row() -> Result<String, String> {
     )
 }
 
+/// The routines of the scripts of `script_pushes`.
+const CATALOG: &str = r#"
+// 0
+object GetSpellTargetObject();
+// 1
+void ApplyEffectToObject(int nDurationType, effect eEffect, object oTarget, float fDuration = 0.0f);
+// 2
+effect EffectForcePushed();
+// 3
+effect EffectForceJump(object oTarget, int nAdvanced = 0);
+"#;
+
+/// How much farther from the Jedi (metres) the foe is a second after the
+/// Jedi cast `row` at it. The row casts as `shape`, and its impact script
+/// applies `effect` to the foe.
+fn moved(row: u16, shape: Option<Power>, effect: Expr) -> Result<f32, String> {
+    let catalog = Catalog::parse(CATALOG).map_err(|error| format!("{error:?}"))?;
+    let foe = call("GetSpellTargetObject", []);
+    let apply = [Expr::Int(0), effect, foe, Expr::Float(0.0)];
+    let impact = script(&catalog, &[call("ApplyEffectToObject", apply)])?;
+    let size = usize::from(MOD_ROW) + 1;
+    let (mut spells, mut impacts) = (vec![Talent::default(); size], vec![String::new(); size]);
+    spells[usize::from(row)] = Talent {
+        hostile: true,
+        category: 0x8101,
+        menu: Menu::Hostile,
+        reach_dm: 200,
+        ..Talent::default()
+    };
+    impacts[usize::from(row)] = "probe_moves".into();
+    let talents = Talents {
+        spells,
+        impacts,
+        ..Talents::default()
+    };
+    let library = crate::probe::library_with(CATALOG, [("probe_moves", impact)], talents)
+        .with_shapes(Shapes::from_rows(shape.map(|power| (row, power, 1))));
+    let foe_sheet = Sheet {
+        faction: factions::HOSTILE_1,
+        ..target(100, 0, 0)
+    };
+    let costs = [(row, 15)];
+    let mut ground = Ground::with(jedi(200, &[row]), Some(foe_sheet), &costs, Some(library))?;
+    let (me, foe) = (ground.jedi, ground.foe()?);
+    let apart = |ground: &mut Ground| -> Result<f32, String> {
+        let [from, to] = [ground.body(me)?.origin, ground.body(foe)?.origin];
+        Ok(crate::math::length(crate::math::sub(to, from)) * collision::UNIT)
+    };
+    let before = apart(&mut ground)?;
+    for _ in 0..10 {
+        ground.step(chosen(row));
+    }
+    for _ in 0..125 {
+        ground.step(Command::default());
+    }
+    Ok(apart(&mut ground)? - before)
+}
+
+/// The script of a mod's power moves the one it is cast at: a push away
+/// from the Jedi, and a jump to the Jedi, which is how a script pulls. The
+/// push does nothing in a row of the games' own.
+fn mods_script_moves_its_target() -> Result<String, String> {
+    let push = || call("EffectForcePushed", []);
+    let pull = || call("EffectForceJump", [Expr::Me, Expr::Int(0)]);
+    let own = FORCE_POWER_CRUSH_OPPOSITION_I;
+    type Fits = fn(f32) -> bool;
+    let cases: [(&str, f32, Fits); 4] = [
+        (
+            "a mod's power pushes",
+            moved(MOD_ROW, None, push())?,
+            |far| far > 1.0,
+        ),
+        (
+            "a mod's power that grips pushes",
+            moved(MOD_ROW, Some(Power::Grip), push())?,
+            |far| far > 1.0,
+        ),
+        (
+            "a mod's power pulls",
+            moved(MOD_ROW, None, pull())?,
+            |far| far < -0.5,
+        ),
+        (
+            "the push of a game's own power",
+            moved(own, None, push())?,
+            |far| far.abs() < 0.1,
+        ),
+    ];
+    let seen: Vec<String> = (cases.iter())
+        .map(|(what, far, _)| format!("{what}: {far:.2} m"))
+        .collect();
+    check(
+        cases.iter().all(|(_, far, fits)| fits(*far)),
+        seen.join("; "),
+    )
+}
+
 pub fn probes() -> Checks {
     vec![
         ("channel_keeps_its_row", channel_keeps_its_row()),
         ("chooser_takes_shaped_rows", chooser_takes_shaped_rows()),
         ("power_hook_on_shaped_row", power_hook_on_shaped_row()),
+        (
+            "mods_script_moves_its_target",
+            mods_script_moves_its_target(),
+        ),
     ]
 }

@@ -1074,7 +1074,7 @@ impl PriceHook for WasmPrices {
                 |input| {
                     let (head, of_rows) = input.split_at_mut(PriceCtx::BYTES);
                     ctx.put(head);
-                    for (row, out) in rows.iter().zip(of_rows.chunks_exact_mut(ROW)) {
+                    for (row, out) in rows.iter().zip(of_rows.as_chunks_mut::<ROW>().0) {
                         let row = mod_abi::campaign::PriceRow {
                             template: Name::new(&row.template).unwrap_or(Name::EMPTY),
                             cost: row.cost,
@@ -1090,8 +1090,8 @@ impl PriceHook for WasmPrices {
         });
         match result {
             Ok(prices) => {
-                for (row, price) in rows.iter_mut().zip(prices.chunks_exact(4)) {
-                    row.price = u32::from_le_bytes([price[0], price[1], price[2], price[3]]);
+                for (row, price) in rows.iter_mut().zip(prices.as_chunks::<4>().0) {
+                    row.price = u32::from_le_bytes(*price);
                 }
                 Ok(())
             }

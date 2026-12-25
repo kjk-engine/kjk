@@ -354,6 +354,7 @@ fn play(kind: Vehicle, conditions: Conditions, seed: u64) -> Result<(Ride, Repor
 
 /// The ship that flies around a station, with 120 ms of delay and 5% loss. It is for the checks of
 /// what the players know of the ships around.
+#[allow(clippy::type_complexity)]
 #[cfg(feature = "mods")]
 pub(crate) fn around_a_station()
 -> Result<(Level, BTreeMap<Seat, Vec<SeatContacts>>, Snapshot), String> {

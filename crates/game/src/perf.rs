@@ -17,6 +17,24 @@ pub fn enabled() -> bool {
     ORIGIN.get().is_some()
 }
 
+/// This thread's CPU time so far, in ms (`None` where it cannot be read).
+pub fn thread_cpu_ms() -> Option<f64> {
+    #[cfg(unix)]
+    {
+        let mut now = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // SAFETY: `now` is a valid timespec for the call to fill.
+        let read = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut now) };
+        (read == 0).then(|| now.tv_sec as f64 * 1000.0 + now.tv_nsec as f64 / 1.0e6)
+    }
+    #[cfg(not(unix))]
+    {
+        None
+    }
+}
+
 /// The trace starts now: counters are kept from here.
 pub fn start() {
     let _ = ORIGIN.set(Instant::now());

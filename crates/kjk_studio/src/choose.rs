@@ -506,10 +506,8 @@ pub(crate) fn quests(state: &EditorState) -> Vec<Choice> {
 /// The scripts a field can name: the project's own and those being
 /// written first, then the game's compiled scripts.
 pub(crate) fn scripts(state: &EditorState) -> Vec<Choice> {
-    let mut own: Vec<String> = state.project_scripts.iter().cloned().collect();
+    let mut own = state.own_scripts();
     own.extend(state.drafts.keys().cloned());
-    own.sort();
-    own.dedup();
     let mut all: Vec<Choice> = own
         .into_iter()
         .map(|value| Choice {

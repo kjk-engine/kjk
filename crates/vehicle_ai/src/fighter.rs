@@ -324,7 +324,7 @@ impl Fighter {
         if pilot.mode == mode::FORM_UP {
             let control = (view.orders.place).map(|place| in_formation(view, &place, &hand));
             return Steering {
-                control: control.unwrap_or_default(),
+                control: control.unwrap_or_else(Default::default),
                 fires: 0,
             };
         }

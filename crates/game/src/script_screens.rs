@@ -546,7 +546,7 @@ fn open(
                 // The host is seat 0 (I30 P4); alone, the player is.
                 let host = own.as_ref().is_none_or(|own| own.0 == sim::Seat(0));
                 let universe = swap.as_ref().map(|swap| Arc::clone(swap.level.universe()));
-                let universe = universe.unwrap_or_default();
+                let universe = universe.unwrap_or_else(Default::default);
                 ui.vm.galaxy = Some(galaxy(
                     assets,
                     planet,

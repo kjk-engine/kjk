@@ -92,8 +92,8 @@ fn rows<T: Put + Copy>(
         return Ok(WRONG);
     };
     let found = view(caller).map(|view| of(&*view));
-    let found = found.as_deref().unwrap_or_default();
-    let found = found.get(first..).unwrap_or_default();
+    let found = found.as_deref().unwrap_or(&[]);
+    let found = found.get(first..).unwrap_or(&[]);
     let found = &found[..found.len().min(cap)];
     let bytes = bytes_of(&found);
     debit_fuel(caller, FUEL_BATCH_BASE + bytes.len() as u64 / 4)?;
@@ -178,7 +178,7 @@ pub(super) fn register(linker: &mut Linker<ViewStoreData>) -> wasmtime::Result<(
                 return Ok(WRONG);
             };
             let name = view(&caller).and_then(|view| view.name(number as u64));
-            let name = name.unwrap_or_default();
+            let name = name.unwrap_or_else(String::new);
             let most = name.floor_char_boundary(cap.min(MOST_VIEW_NAME));
             Ok(
                 match write_guest_bytes(&mut caller, out, &name.as_bytes()[..most]) {

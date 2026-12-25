@@ -10,7 +10,7 @@ use sim::components::ComponentSection;
 use sim::{SimId, Snapshot, TickInput};
 
 use crate::codec::{CELL_RING, CellRebuilt, CellState, ClientRing, Pick, RowCache, encode_state};
-use crate::session::cells_rows::{CellRows, Skips, Wish, choose_rows};
+use crate::session::cells_rows::{CellRows, Estimates, OWN_BYTES, Skips, Wish, choose_rows};
 use crate::session::msg::{Payload, put_cell_seats};
 use crate::wire::WireError;
 
@@ -22,7 +22,14 @@ pub const EPOCH: u16 = 1;
 pub struct Past(BTreeMap<u64, (CellState, Snapshot)>);
 
 impl Past {
-    pub fn add(&mut self, state: CellState, snapshot: Snapshot) {
+    pub fn add(&mut self, state: CellState, mut snapshot: Snapshot) {
+        // A creature's mind notes this for the rest of its step only, so no
+        // snapshot has it in its bytes.
+        for entity in &mut snapshot.entities {
+            if let Some(fighter) = &mut entity.fighter {
+                fighter.mind.pace.swing_began = false;
+            }
+        }
         self.0.insert(state.tick, (state, snapshot));
     }
 
@@ -31,9 +38,9 @@ impl Past {
         self.0.retain(|at, _| *at >= tick || *at == keep);
     }
 
-    /// The world after `tick`.
-    pub fn world(&self, tick: u64) -> Option<&Snapshot> {
-        self.0.get(&tick).map(|(_, world)| world)
+    /// The world at `tick`.
+    pub fn at(&self, tick: u64) -> Option<&(CellState, Snapshot)> {
+        self.0.get(&tick)
     }
 
     /// The states, by rising tick.
@@ -173,7 +180,7 @@ impl Lane {
     pub fn new(cell: u32) -> Lane {
         Lane {
             cell,
-            skips: Skips::new(),
+            skips: Skips::default(),
             views: BTreeMap::new(),
             client: ClientRing::new(EPOCH, CELL_RING),
             shown: BTreeMap::new(),
@@ -245,7 +252,7 @@ pub fn send(
             skips: &mut lane.skips,
         })
         .collect();
-    let chosen = choose_rows(&mut rows);
+    let chosen = choose_rows(&mut rows, OWN_BYTES[0], &mut Estimates::default());
     let views: Vec<CellState> = (rows.iter().zip(&chosen))
         .map(|(cell, picks)| cell.now.view(cell.base, picks, None))
         .collect();

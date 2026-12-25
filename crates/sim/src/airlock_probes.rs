@@ -274,7 +274,7 @@ pub fn walk(flight: Flight, walks: u32) -> Result<Walked, String> {
         walker.tick += 1;
         let step = [&mut walker.universe, &mut walker.shut]
             .map(|universe| universe.step(walker.tick, &input, TICK_MS, StepReason::Authority));
-        digest.update(&step[0].universe_hash.0);
+        digest.update(&step[0].universe_hash().0);
         if step[0].crossings.is_empty() {
             continue;
         }
