@@ -1,0 +1,12 @@
+[mod]
+id = "kjk.nar-shaddaa-life"
+name = "Living Refugee Landing Pad"
+version = "0.1.0"
+game = "tsl"
+tier = 1
+engine_api = "0.4"
+description = "Residents with a daily life for the Refugee Landing Pad on Nar Shaddaa (301nar)."
+
+[capabilities]
+areas = true
+ja_assets = true

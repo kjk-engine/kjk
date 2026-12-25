@@ -1,0 +1,169 @@
+# The yard of the Refugee Quad (area 302nar), which has a roof: a fire, a card table and a few
+# people who live beside them. Everything else comes from `../library.toml`,
+# so this file shows how little a second place needs. The numbers were read
+# from a plan (`../floor_plan.py`).
+
+area = "302nar"
+floor = 7.2
+refuges = [[-20.0, 108.0], [4.0, 97.0], [-27.0, 126.0], [-13.0, 152.0], [-1.0, 119.0]]
+companions = ["idle", "wait", "watch"]
+
+[room.302nars]
+at = [-27.5, 117.5, 0.0]
+low = [-44.17, 77.26]
+high = [10.05, 146.43]
+
+[[thing]]
+# The fire and the two crates beside it are one company (`group`).
+id = "fire"
+model = "life_barrel"
+at = [-17.6, 135.2]
+yaw = 20
+
+[[thing]]
+id = "crate_e"
+model = "life_crate"
+at = [-15.35, 137.95]
+yaw = -39
+places = { group = "fire" }
+
+[[thing]]
+id = "crate_w"
+model = "life_crate"
+at = [-20.35, 137.4]
+yaw = 52
+places = { group = "fire" }
+
+[[thing]]
+id = "bench"
+model = "life_bench"
+at = [-22.37, 133.9]
+yaw = 90
+
+[[thing]]
+id = "cards"
+model = "life_cardtable"
+at = [-9.0, 132.2]
+yaw = 12
+
+[[thing]]
+id = "machine"
+model = "life_machine"
+at = [-10.2, 144.4]
+
+# Who waits for the mechanic sits here and watches the work.
+[[thing]]
+id = "crate_m"
+model = "life_crate"
+at = [-7.8, 142.8]
+yaw = -113
+places = { group = "machine" }
+
+[[thing]]
+id = "post"
+model = "life_lamppost"
+at = [-15.6, 141.8]
+yaw = 150
+
+[[thing]]
+id = "post_cards"
+model = "life_lamppost"
+at = [-6.4, 135.8]
+yaw = -36
+
+[[thing]]
+id = "bed"
+model = "life_bedroll"
+at = [-18.6, 126.5]
+yaw = 180
+
+[[thing]]
+id = "sweep"
+model = "life_bucket"
+at = [-17.9, 139.9]
+yaw = 60
+
+[[place]]
+id = "lean"
+at = [-20.2, 126.02]
+yaw = 90
+does = ["lean"]
+
+[[place]]
+id = "lean_e"
+at = [-8.0, 126.02]
+yaw = 90
+does = ["lean"]
+
+[[scene]]
+id = "friends"
+at = [-14.0, 135.0]
+cast = { a = ["refugee", "dock", "mechanic"], b = ["refugee", "dock", "cleaner"] }
+gap = [90, 200]
+
+[[scene]]
+id = "argument"
+at = [-13.0, 134.0]
+gap = [300, 600]
+
+[[native]]
+tag = "RefugeeM"
+does = ["idle", "wait", "watch"]
+strolls = true
+[[native]]
+tag = "VeteranM"
+does = ["wait", "watch"]
+
+[[resident]]
+template = "kjkl_yard_old"
+kind = "refugee"
+temper = "timid"
+home = "crate_e_a"
+
+[[resident]]
+template = "kjkl_yard_w1"
+kind = "cleaner"
+temper = "timid"
+home = "sweep_a"
+
+[[resident]]
+template = "kjkl_yard_w2"
+kind = "refugee"
+temper = "calm"
+home = "fire_s"
+
+[[resident]]
+template = "kjkl_yard_m1"
+kind = "gambler"
+temper = "proud"
+home = "cards_n"
+
+[[resident]]
+template = "kjkl_yard_rod"
+kind = "gambler"
+temper = "timid"
+home = "cards_e"
+
+[[resident]]
+template = "kjkl_yard_dur"
+kind = "refugee"
+temper = "calm"
+home = "fire_e"
+
+[[resident]]
+template = "kjkl_yard_dock"
+kind = "dock"
+temper = "rough"
+home = "crate_m_a"
+
+[[resident]]
+template = "kjkl_yard_mech"
+kind = "mechanic"
+temper = "calm"
+home = "machine_a"
+
+[[resident]]
+template = "kjkl_yard_gam"
+kind = "gambler"
+temper = "proud"
+home = "cards_s"

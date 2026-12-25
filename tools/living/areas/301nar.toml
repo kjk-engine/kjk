@@ -1,0 +1,761 @@
+# What stands in the living Refugee Landing Pad (area 301nar), who lives there
+# and what they do. `../lay_out.py` makes the mod's files from it and from
+# `../library.toml`.
+#
+# Places in the world were measured in the slice's rooms with `floor_plan.py`: a
+# wall or a seat's edge is 0.42 m from its user's feet, a rail 0.45 m. It rains
+# here, so everybody who stays anywhere has a roof: of the hall in the north of
+# the bay, of the refugees' hall, of the bridge over the north side, or of cloth.
+
+area = "301nar"
+floor = 9.667
+# Where people run to: into the passages and behind what they cannot see over.
+refuges = [
+    [-37.2, 32.4], [-32.3, 32.6], [-31.7, 28.3], [-27.0, 26.2], [-19.5, 31.0],
+    [-30.3, 6.6], [-36.5, 5.5], [-55.5, -4.5], [-45.0, 3.0], [-58.0, 26.0], [-29.0, -16.0],
+    [24.0, 28.0], [-5.0, 45.0], [0.0, -45.0], [-76.0, 27.0],
+]
+companions = ["idle", "wait", "watch"]
+
+# Who hears of a crime, and who comes.
+[law]
+told = ["ExchangeThug1", "ExchangeThug2", "ExchangeThug3", "ExchangeThug4"]
+sends = "exchange"
+
+[room.301nard]
+at = [20.4716, -107.523, 0.0]
+low = [-42.3, -61.0]
+high = [47.5, 60.0]
+[room.301narb]
+at = [-165.686, -73.4803, 0.0]
+low = [-62.0, 10.8]
+high = [-50.5, 31.0]
+[room.301narc]
+at = [-159.223, -98.9047, 0.0]
+low = [-62.0, -8.0]
+high = [-42.3, 10.8]
+[room.301nara]
+at = [-191.542, 28.2171, 0.0]
+low = [-155.0, 5.0]
+high = [-62.0, 48.0]
+
+# ---- corners that people cut ----------------------------------------------
+
+[[closed]]
+id = "corner_bay"
+at = [-59.6, 22.4]
+size = [0.8, 0.8]
+
+[[closed]]
+id = "corner_pier"
+at = [-62.4, 22.8]
+size = [2.6, 1.3]
+
+[[closed]]
+id = "corner_hall"
+at = [-43.45, -2.4]
+size = [2.9, 1.5]
+
+# ---- the west bay and its food stand -------------------------------------
+
+[[thing]]
+id = "stall"
+model = "life_stall"
+at = [-28.2, 24.2]
+
+[[thing]]
+id = "cards"
+model = "life_cardtable"
+at = [-35.4, 20.4]
+yaw = 12
+
+[[thing]]
+id = "cards_roof"
+model = "life_canopy"
+at = [-35.4, 20.4]
+yaw = 12
+
+[[thing]]
+id = "bench_w"
+model = "life_bench"
+at = [-39.07, 26.4]
+yaw = 90
+
+[[thing]]
+id = "bench_n"
+model = "life_crate"
+at = [-31.0, 26.9]
+yaw = -90
+
+[[thing]]
+id = "post_bay"
+model = "life_lamppost"
+at = [-29.3, 14.0]
+yaw = 35
+
+[[thing]]
+id = "span_bay"
+model = "life_lampspan"
+at = [-34.9, 28.2]
+
+[[thing]]
+id = "span_mid"
+model = "life_lampspan"
+at = [-34.9, 24.2]
+
+[[thing]]
+id = "lamps_bay"
+model = "life_lampline"
+at = [-39.2, 26.4]
+yaw = 90
+
+[[thing]]
+id = "console_bay"
+model = "life_console"
+at = [-31.07, 31.7]
+yaw = -90
+
+[[thing]]
+id = "crate_bay"
+model = "life_crate_b"
+at = [-38.5, 30.8]
+yaw = 8
+
+[[thing]]
+id = "barrel_bay"
+model = "life_barrel"
+at = [-36.6, 15.4]
+# Each of the two comes in between two posts of the roof. A third, on the
+# side of the walls, would not get out past them.
+yaw = -35
+without = ["s"]
+
+[[thing]]
+id = "barrel_roof"
+model = "life_tarp"
+at = [-36.6, 15.4]
+yaw = 4
+
+[[place]]
+id = "bay_lean_1"
+at = [-30.91, 29.6]
+yaw = 180
+does = ["lean"]
+
+[[place]]
+# Far enough from the card players' roof for people to pass.
+id = "bay_lean_2"
+at = [-38.89, 24.3]
+yaw = 270
+does = ["lean_side"]
+
+[[place]]
+id = "bay_talk_1"
+at = [-33.6, 29.6]
+yaw = 11
+does = ["stand_talk"]
+group = "bay_talk"
+
+[[place]]
+id = "bay_talk_2"
+at = [-32.7, 30.4]
+yaw = 251
+does = ["stand_talk", "wait"]
+group = "bay_talk"
+
+[[place]]
+id = "bay_talk_3"
+at = [-32.5, 29.2]
+yaw = 129
+does = ["stand_talk", "wait"]
+group = "bay_talk"
+
+[[thing]]
+id = "bay_sweep"
+model = "life_bucket"
+at = [-37.3, 32.5]
+yaw = 300
+
+# ---- the west side of the pit --------------------------------------------
+
+[[thing]]
+id = "machine"
+model = "life_machine"
+at = [-30.3, 4.4]
+yaw = 90
+
+[[thing]]
+id = "machine_roof"
+model = "life_awning"
+at = [-29.7, 4.4]
+yaw = 90
+
+[[thing]]
+id = "post_w"
+model = "life_lamppost"
+at = [-22.4, -2.0]
+yaw = 80
+
+[[thing]]
+id = "crate_w1"
+model = "life_crate"
+at = [-29.9, -9.0]
+yaw = 84
+# Nobody sits in the rain.
+without = ["a"]
+
+[[thing]]
+id = "cargo_w"
+model = "life_cargo"
+at = [-28.6, -20.4]
+yaw = 8
+
+[[thing]]
+id = "speeder"
+model = "life_speeder"
+at = [-26.0, -4.4]
+yaw = 97
+
+[[thing]]
+id = "speeder_roof"
+model = "life_canopy"
+at = [-26.0, -4.4]
+yaw = 7
+
+[[thing]]
+id = "junk_w"
+model = "life_junk"
+at = [-30.0, 11.9]
+yaw = 90
+
+[[thing]]
+id = "cables_w"
+model = "life_cables"
+at = [-28.7, 5.6]
+yaw = 70
+
+[[place]]
+id = "pile_w1"
+at = [-29.86, 7.7]
+yaw = 180
+does = ["carry_out"]
+who = ["dock"]
+tags = ["bay"]
+group = "pile_w"
+liked = 5.0
+makes = "crate_empty"
+
+[[place]]
+id = "pile_w2"
+at = [-29.86, 9.1]
+yaw = 180
+does = ["carry_out"]
+who = ["dock"]
+tags = ["bay"]
+group = "pile_w"
+liked = 5.0
+stock = "crate_empty"
+makes = "crate_empty"
+
+[[place]]
+id = "wall_box1"
+at = [-38.25, 28.1]
+yaw = 180
+does = ["carry_full"]
+who = ["dock"]
+tags = ["wall_box"]
+group = "wall_box"
+liked = 14.0
+stock = "crate"
+makes = "crate"
+
+[[place]]
+id = "wall_box2"
+at = [-38.25, 29.0]
+yaw = 180
+does = ["carry_full"]
+who = ["dock"]
+tags = ["wall_box"]
+group = "wall_box"
+liked = 14.0
+makes = "crate"
+
+[[place]]
+id = "stall_box"
+at = [-31.07, 25.3]
+yaw = 90
+does = ["carry_empty"]
+who = ["dock"]
+tags = ["stall_box"]
+group = "stall_box"
+liked = 14.0
+stock = "crate_empty"
+makes = "crate_empty"
+
+# ---- the north side ------------------------------------------------------
+
+[[thing]]
+id = "stand"
+model = "life_stand"
+at = [-10.25, 28.6]
+
+[[thing]]
+id = "post_n"
+model = "life_lamppost"
+at = [-17.6, 24.0]
+yaw = -20
+
+[[thing]]
+id = "shelf_n"
+model = "life_shelf"
+at = [-11.7, 30.3]
+
+[[thing]]
+id = "lamps_n"
+model = "life_lampline"
+at = [-10.2, 30.58]
+
+[[place]]
+id = "rail_n1"
+at = [-10.9, 19.47]
+yaw = 270
+does = ["rail"]
+group = "rail_n"
+
+[[place]]
+id = "rail_n2"
+at = [-9.7, 19.47]
+yaw = 270
+does = ["rail"]
+group = "rail_n"
+
+[[place]]
+id = "north_talk_1"
+at = [-10.5, 21.9]
+yaw = 40
+does = ["stand_talk", "wait"]
+group = "north_talk"
+
+[[place]]
+id = "north_talk_2"
+at = [-9.6, 22.7]
+yaw = 220
+does = ["stand_talk", "wait"]
+group = "north_talk"
+
+[[thing]]
+id = "north_sweep"
+model = "life_bucket"
+at = [-9.5, 25.6]
+yaw = 90
+
+# ---- the refugees' strip -------------------------------------------------
+
+[[thing]]
+id = "barrel_ref"
+model = "life_barrel"
+at = [-56.6, 5.9]
+yaw = -60
+
+[[thing]]
+id = "bench_ref"
+model = "life_bench"
+at = [-47.4, -5.72]
+yaw = 180
+
+[[thing]]
+id = "post_ref"
+model = "life_lamppost"
+at = [-51.9, 0.4]
+yaw = 100
+
+[[thing]]
+id = "heater_ref"
+model = "life_heater"
+at = [-45.6, -5.5]
+yaw = 180
+
+[[thing]]
+id = "lamps_ref"
+model = "life_lampline"
+at = [-59.43, 3.4]
+yaw = 90
+
+[[place]]
+id = "ref_ground_1"
+at = [-59.16, 5.95]
+yaw = 0
+does = ["sit_ground"]
+liked = 1.6
+
+[[place]]
+id = "ref_ground_2"
+at = [-50.0, -5.53]
+yaw = 90
+does = ["sit_ground"]
+liked = 1.6
+
+[[place]]
+id = "ref_lean"
+at = [-46.4, 6.55]
+yaw = 270
+does = ["lean"]
+
+[[place]]
+id = "ref_talk_1"
+at = [-49.0, 2.6]
+yaw = 250
+does = ["stand_talk", "wait"]
+group = "ref_talk"
+
+[[place]]
+id = "ref_talk_2"
+at = [-49.4, 1.4]
+yaw = 70
+does = ["stand_talk", "wait"]
+group = "ref_talk"
+
+[[thing]]
+id = "shelter_ref"
+model = "life_shelter"
+at = [-58.5, -2.6]
+yaw = 90
+
+[[thing]]
+id = "bed_ref"
+model = "life_bedroll"
+at = [-53.0, 4.2]
+yaw = 90
+
+[[thing]]
+id = "laundry_ref"
+model = "life_laundry"
+at = [-48.6, 6.2]
+
+# ---- the way from the ship -----------------------------------------------
+
+[[thing]]
+id = "post_way"
+model = "life_lamppost"
+at = [-71.6, 23.2]
+yaw = 10
+
+[[place]]
+id = "pile_way1"
+at = [-66.0, 22.85]
+yaw = 270
+does = ["carry_in"]
+who = ["dock"]
+tags = ["way"]
+group = "pile_way"
+liked = 8.0
+stock = "crate"
+makes = "crate"
+
+[[place]]
+id = "pile_way2"
+at = [-67.4, 22.85]
+yaw = 270
+does = ["carry_in"]
+who = ["dock"]
+tags = ["way"]
+group = "pile_way"
+liked = 8.0
+makes = "crate"
+
+[[place]]
+id = "way_lean"
+at = [-75.0, 22.43]
+yaw = 90
+does = ["lean"]
+
+[[place]]
+id = "way_wait"
+at = [-63.4, 29.2]
+yaw = 215
+does = ["wait", "watch"]
+
+# ---- the Exchange's corner -----------------------------------------------
+
+[[thing]]
+id = "post_exch"
+model = "life_lamppost"
+at = [8.5, 30.35]
+
+[[place]]
+id = "exch_1"
+at = [10.4, 26.9]
+yaw = 250
+does = ["watch", "stand_talk"]
+who = ["exchange"]
+group = "exch"
+
+[[place]]
+id = "exch_2"
+at = [9.4, 26.2]
+yaw = 60
+does = ["watch", "stand_talk"]
+who = ["exchange"]
+group = "exch"
+
+[[place]]
+id = "exch_ref"
+at = [-51.6, 5.6]
+yaw = 230
+does = ["watch", "wait"]
+who = ["exchange"]
+
+# ---- small scenes: which of the library's, near where, and how often (s) --
+
+[[scene]]
+id = "friends"
+at = [-32.0, 26.0]
+gap = [90, 200]
+
+[[scene]]
+id = "friends_ref"
+like = "friends"
+cast = { a = ["refugee"], b = ["refugee"] }
+at = [-52.0, 1.0]
+gap = [90, 200]
+
+[[scene]]
+id = "alms"
+at = [-34.0, 21.0]
+gap = [240, 480]
+
+[[scene]]
+id = "debt"
+at = [-52.0, 2.0]
+gap = [300, 600]
+
+[[scene]]
+id = "argument"
+at = [-34.0, 23.0]
+gap = [300, 600]
+
+[[scene]]
+id = "pickpocket"
+spots = { away = [-24.6, 7.4], out = [-27.4, -15.0] }
+at = [-32.0, 22.0]
+gap = [420, 900]
+
+[[scene]]
+id = "seat"
+spots = { aside = [-32.6, 16.9] }
+at = [-35.0, 22.0]
+gap = [420, 900]
+
+# ---- the game's own characters -------------------------------------------
+
+[[native]]
+tag = "Kodin"
+does = ["watch", "wait"]
+[[native]]
+tag = "CommM"
+does = ["wait", "idle"]
+[[native]]
+tag = "Refugee"
+does = ["idle", "wait"]
+[[native]]
+tag = "Refugee2"
+does = ["idle", "wait"]
+[[native]]
+tag = "Refugee3"
+does = ["wait", "idle"]
+[[native]]
+tag = "CommM2"
+does = ["wait", "idle"]
+[[native]]
+tag = "CommM3"
+does = ["idle", "watch"]
+[[native]]
+tag = "CommMS1"
+does = ["stand_talk"]
+group = "comm_se"
+[[native]]
+tag = "CommMS2"
+does = ["stand_talk"]
+group = "comm_se"
+[[native]]
+tag = "Quello"
+does = ["wait", "idle"]
+[[native]]
+tag = "Duros"
+does = ["wait", "idle"]
+[[native]]
+tag = "ExchangeThug1"
+does = ["watch"]
+temper = "rough"
+[[native]]
+tag = "ExchangeThug2"
+does = ["watch"]
+temper = "rough"
+[[native]]
+tag = "ExchangeThug3"
+does = ["watch"]
+temper = "rough"
+[[native]]
+tag = "ExchangeThug4"
+does = ["watch"]
+temper = "rough"
+
+# ---- who lives here ------------------------------------------------------
+
+[[resident]]
+template = "kjkl_ref_old"
+kind = "refugee"
+temper = "timid"
+home = "ref_ground_1"
+
+[[resident]]
+template = "kjkl_ref_gran"
+kind = "refugee"
+# Its snout would go into the mat.
+avoids = ["sleep"]
+temper = "calm"
+home = "bench_ref_l"
+
+[[resident]]
+template = "kjkl_ref_w1"
+kind = "refugee"
+temper = "timid"
+home = "barrel_ref_s"
+
+[[resident]]
+template = "kjkl_ref_w2"
+kind = "refugee"
+temper = "timid"
+home = "bench_ref_r"
+
+[[resident]]
+template = "kjkl_ref_m1"
+kind = "refugee"
+temper = "calm"
+home = "barrel_ref_e"
+
+[[resident]]
+template = "kjkl_ref_m2"
+kind = "cleaner"
+temper = "timid"
+home = "bay_sweep_a"
+
+[[resident]]
+template = "kjkl_ref_dur"
+kind = "refugee"
+temper = "calm"
+home = "barrel_bay_w"
+
+[[resident]]
+template = "kjkl_dock_1"
+kind = "dock"
+temper = "proud"
+home = "bay_talk_1"
+
+[[resident]]
+template = "kjkl_dock_2"
+kind = "dock"
+# Its boots would go into the mat and the ground.
+avoids = ["sleep", "sit_ground"]
+temper = "calm"
+home = "bay_talk_2"
+
+[[resident]]
+template = "kjkl_dock_wee"
+kind = "dock"
+temper = "rough"
+home = "way_lean"
+
+[[resident]]
+template = "kjkl_dock_w"
+kind = "spacer"
+temper = "proud"
+home = "rail_n1"
+
+[[resident]]
+template = "kjkl_mech_dur"
+kind = "mechanic"
+temper = "calm"
+home = "machine_a"
+
+[[resident]]
+template = "kjkl_mech_sul"
+kind = "mechanic"
+temper = "timid"
+home = "speeder_s"
+
+[[resident]]
+template = "kjkl_mech_m"
+kind = "mechanic"
+temper = "proud"
+home = "bay_lean_1"
+
+[[resident]]
+template = "kjkl_trad_cook"
+kind = "cook"
+temper = "proud"
+home = "stall_cook"
+
+[[resident]]
+template = "kjkl_trad_rod"
+kind = "trader"
+temper = "proud"
+home = "stand_trader"
+
+[[resident]]
+template = "kjkl_trad_w"
+kind = "spacer"
+temper = "calm"
+home = "stall_l"
+
+[[resident]]
+template = "kjkl_gam_dev"
+kind = "gambler"
+temper = "proud"
+home = "cards_s"
+
+[[resident]]
+template = "kjkl_gam_bith"
+kind = "gambler"
+# Its arms are too short for these.
+avoids = ["lean_side", "sit_tired"]
+temper = "calm"
+home = "cards_e"
+
+[[resident]]
+template = "kjkl_gam_w"
+kind = "gambler"
+temper = "proud"
+home = "cards_n"
+
+[[resident]]
+template = "kjkl_gam_rod"
+kind = "gambler"
+temper = "timid"
+home = "bench_w_l"
+
+[[resident]]
+template = "kjkl_gang_m"
+kind = "gang"
+temper = "rough"
+home = "barrel_bay_e"
+
+[[resident]]
+template = "kjkl_gang_tw"
+kind = "gang"
+temper = "rough"
+home = "bay_lean_2"
+
+[[resident]]
+template = "kjkl_exch_tra"
+kind = "exchange"
+talk = "kjkl_exchg_tran"
+temper = "rough"
+home = "exch_1"
+
+[[resident]]
+template = "kjkl_exch_gran"
+kind = "exchange"
+talk = "kjkl_exchg_gran"
+temper = "rough"
+home = "exch_ref"

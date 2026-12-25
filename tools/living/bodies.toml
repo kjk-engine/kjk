@@ -1,0 +1,299 @@
+# The residents' bodies: from each, `make_mod.py` writes a creature template.
+# `look` is a row of appearance.2da, `clothes` the number of a g_a_clothes
+# item, `voice` a row of soundset.2da,
+# `tongue` a voice of voices.toml, `walk` a row of creaturespeed.2da, `wears`
+# what it has in its slots (16 is the right hand), `points` its hit points.
+
+# Refugees.
+[[body]]
+template = "kjkl_ref_old"
+name = "Refugee"
+look = 349
+clothes = 8
+voice = 38
+tongue = "human_m"
+
+[[body]]
+template = "kjkl_ref_gran"
+name = "Refugee"
+look = 344
+female = true
+clothes = 3
+voice = 11
+tongue = "human_f"
+
+[[body]]
+template = "kjkl_ref_w1"
+name = "Refugee"
+look = 340
+female = true
+clothes = 5
+voice = 11
+tongue = "human_f"
+
+[[body]]
+template = "kjkl_ref_w2"
+name = "Refugee"
+look = 620
+female = true
+clothes = 9
+voice = 11
+tongue = "twilek_f"
+
+[[body]]
+template = "kjkl_ref_m1"
+name = "Refugee"
+look = 347
+clothes = 12
+voice = 38
+tongue = "human_m"
+
+[[body]]
+template = "kjkl_ref_m2"
+name = "Refugee"
+look = 345
+clothes = 6
+voice = 38
+tongue = "human_m"
+
+[[body]]
+template = "kjkl_ref_dur"
+name = "Duros Refugee"
+look = 374
+voice = 44
+tongue = "duros"
+
+# Dock workers.
+[[body]]
+template = "kjkl_dock_1"
+name = "Dock Worker"
+look = 615
+clothes = 4
+voice = 38
+tongue = "human_m"
+walk = 4
+
+[[body]]
+template = "kjkl_dock_2"
+name = "Dock Worker"
+look = 646
+voice = 38
+tongue = "human_m"
+walk = 4
+
+[[body]]
+template = "kjkl_dock_wee"
+name = "Dock Worker"
+look = 599
+voice = 32
+tongue = "weequay"
+walk = 4
+
+[[body]]
+template = "kjkl_dock_w"
+name = "Dock Worker"
+look = 609
+female = true
+clothes = 6
+voice = 11
+tongue = "human_f"
+walk = 4
+
+# Mechanics.
+[[body]]
+template = "kjkl_mech_dur"
+name = "Mechanic"
+look = 24
+voice = 44
+tongue = "duros"
+
+[[body]]
+template = "kjkl_mech_sul"
+name = "Mechanic"
+look = 601
+voice = 44
+tongue = "sullustan"
+
+[[body]]
+template = "kjkl_mech_m"
+name = "Mechanic"
+look = 616
+clothes = 10
+voice = 38
+tongue = "human_m"
+
+# Traders.
+[[body]]
+template = "kjkl_trad_cook"
+name = "Cook"
+look = 418
+voice = 26
+tongue = "aqualish"
+
+[[body]]
+template = "kjkl_trad_rod"
+name = "Parts Trader"
+look = 624
+voice = 26
+tongue = "rodian"
+
+[[body]]
+template = "kjkl_trad_w"
+name = "Trader"
+look = 589
+female = true
+clothes = 4
+voice = 11
+tongue = "human_f"
+
+# Gamblers and drinkers.
+[[body]]
+template = "kjkl_gam_dev"
+name = "Gambler"
+look = 570
+clothes = 5
+voice = 38
+tongue = "devaronian"
+
+[[body]]
+template = "kjkl_gam_bith"
+name = "Gambler"
+look = 12
+voice = 44
+tongue = "bith"
+
+[[body]]
+template = "kjkl_gam_w"
+name = "Gambler"
+look = 614
+female = true
+clothes = 10
+voice = 11
+tongue = "human_f"
+
+[[body]]
+template = "kjkl_gam_rod"
+name = "Gambler"
+look = 256
+voice = 26
+tongue = "rodian"
+
+# The gang.
+[[body]]
+template = "kjkl_gang_m"
+name = "Swoop Ganger"
+look = 659
+voice = 32
+tongue = "human_m"
+walk = 4
+
+[[body]]
+template = "kjkl_gang_tra"
+name = "Swoop Ganger"
+look = 465
+voice = 32
+tongue = "trandoshan"
+walk = 4
+
+[[body]]
+template = "kjkl_gang_tw"
+name = "Swoop Ganger"
+look = 606
+clothes = 9
+voice = 38
+tongue = "twilek_m"
+walk = 4
+
+# The Exchange's people.
+[[body]]
+template = "kjkl_exch_tra"
+name = "Exchange Enforcer"
+look = 464
+voice = 32
+tongue = "trandoshan"
+walk = 4
+points = 40
+wears = [[16, "w_melee_06"]]
+
+[[body]]
+template = "kjkl_exch_gran"
+name = "Exchange Enforcer"
+look = 565
+voice = 32
+tongue = "gran"
+walk = 4
+points = 36
+wears = [[16, "w_blaste_01"]]
+
+# The people of the Refugee Quad's yard (302nar).
+[[body]]
+template = "kjkl_yard_old"
+name = "Refugee"
+look = 350
+clothes = 3
+voice = 38
+tongue = "human_m"
+
+[[body]]
+template = "kjkl_yard_w1"
+name = "Refugee"
+look = 343
+female = true
+clothes = 8
+voice = 11
+tongue = "human_f"
+
+[[body]]
+template = "kjkl_yard_w2"
+name = "Refugee"
+look = 339
+female = true
+clothes = 12
+voice = 11
+tongue = "human_f"
+
+[[body]]
+template = "kjkl_yard_m1"
+name = "Refugee"
+look = 348
+clothes = 9
+voice = 38
+tongue = "human_m"
+
+[[body]]
+template = "kjkl_yard_rod"
+name = "Refugee"
+look = 257
+voice = 26
+tongue = "rodian"
+
+[[body]]
+template = "kjkl_yard_dur"
+name = "Refugee"
+look = 373
+voice = 44
+tongue = "duros"
+
+[[body]]
+template = "kjkl_yard_dock"
+name = "Dock Worker"
+look = 617
+clothes = 5
+voice = 38
+tongue = "human_m"
+walk = 4
+
+[[body]]
+template = "kjkl_yard_mech"
+name = "Mechanic"
+look = 601
+voice = 44
+tongue = "sullustan"
+
+[[body]]
+template = "kjkl_yard_gam"
+name = "Gambler"
+look = 592
+clothes = 4
+voice = 38
+tongue = "human_m"

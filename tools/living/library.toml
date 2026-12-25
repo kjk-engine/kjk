@@ -1,0 +1,596 @@
+# What every living area can use: the models with the places of their users,
+# what the clips have in their hands, what one hears of them, what people can
+# do, what each kind of person works at, and the small scenes. An area's own file (`areas/<area>.toml`) puts the
+# models into its rooms and says who lives there. It can replace any table of
+# this one by a table of the same name.
+#
+# Every number here is in a model's own space, and every person fits. The clips
+# are worked out for each body, so nothing here belongs to one place.
+
+# The game's own characters make these gestures at random (one arm goes up and
+# down again), also when nobody is there to see them. They fit no activity, so
+# they are only made in a conversation.
+ignores = [1, 107, 108]
+
+# ---- the models: what of them is solid, and where their users stand ------
+
+[model.life_bench]
+solid = [[[0, 0, 0.24], [1.8, 0.45, 0.48]]]
+places = [
+    { id = "l", at = [-0.45, -0.645], yaw = -90, does = ["sit", "sit_tired", "sit_drink", "eat_sit"] },
+    { id = "r", at = [0.45, -0.645], yaw = -90, does = ["sit_r", "sit_drink", "eat_sit"] },
+]
+
+[model.life_crate]
+solid = [[[0, 0, 0.24], [0.9, 0.7, 0.48]]]
+places = [{ id = "a", at = [0, -0.77], yaw = -90, does = ["sit", "sit_tired", "eat_sit"] }]
+
+[model.life_crate_b]
+solid = [[[0, 0, 0.375], [0.8, 0.6, 0.75]]]
+
+[model.life_stool]
+solid = [[[0, 0, 0.24], [0.28, 0.28, 0.48]]]
+
+[model.life_cardtable]
+solid = [[[0, 0, 0.37], [1.1, 1.1, 0.74]]]
+closed = [[[0, 0], [4.1, 4.1]]]
+places = [
+    { id = "s", at = [0, -0.97], steps = [[2.25, -1.2]], yaw = 90, does = ["cards_a"] },
+    { id = "e", at = [0.97, 0], steps = [[2.25, -1.2], [1.1, -0.85]], yaw = 180, does = ["cards_b"] },
+    { id = "n", at = [0, 0.97], steps = [[-2.25, 1.2]], yaw = -90, does = ["cards_a"] },
+    { id = "w", at = [-0.97, 0], steps = [[-2.25, 1.2], [-1.1, 0.85]], yaw = 0, does = ["cards_b"] },
+]
+with = [
+    { model = "life_stool", at = [0, -1.5] },
+    { model = "life_stool", at = [1.5, 0], yaw = 20 },
+    { model = "life_stool", at = [0, 1.5], yaw = 50 },
+    { model = "life_stool", at = [-1.5, 0], yaw = 5 },
+]
+
+[model.life_barrel]
+solid = [[[0, 0, 0.425], [0.5, 0.5, 0.85]]]
+# Nobody walks between the fire and those who warm their hands.
+closed = [[[0, 0], [2.0, 2.0]]]
+places = [
+    { id = "s", at = [0, -0.78], yaw = 90, does = ["warm"] },
+    { id = "e", at = [0.75, 0.2], yaw = 195, does = ["warm"] },
+    { id = "w", at = [-0.75, 0.2], yaw = -15, does = ["warm"] },
+]
+noises = [{ at = [0, 0, 0.8], sounds = ["amb_fire"], every = [7.4, 7.4] }]
+lamps = [{ at = [0, 0, 1.2], colour = [1.0, 0.56, 0.24], reach = 6.0, strength = 1.7, waver = 0.35 }]
+
+# One sweeps with the bucket at the right hand.
+[model.life_bucket]
+places = [{ id = "a", at = [0.215, 0.531], yaw = -10, does = ["sweep"] }]
+
+[model.life_heater]
+solid = [[[0, 0, 0.55], [0.4, 0.4, 1.1]]]
+lamps = [{ at = [0, -0.45, 0.8], colour = [1.0, 0.45, 0.2], reach = 4.5, strength = 1.4, waver = 0.03 }]
+
+[model.life_stall]
+solid = [[[0, -0.45, 0.51], [2.6, 0.5, 1.02]]]
+places = [
+    { id = "cook", at = [0, 0.25], yaw = -90, does = ["cook"], liked = 6.0 },
+    # The cook reaches only the guest in the middle. The others lean with
+    # their back against the counter and look at the crowd.
+    { id = "l", at = [-0.9, -1.12], yaw = -90, does = ["drink_lean", "eat_lean"], liked = 1.6 },
+    { id = "m", at = [0.0, -1.12], yaw = 90, does = ["eat", "fetch"], liked = 3.0 },
+    { id = "r", at = [0.86, -1.12], yaw = -90, does = ["drink_lean", "eat_lean"], liked = 1.6 },
+]
+lamps = [
+    { at = [-0.6, -0.6, 1.95], colour = [1.0, 0.76, 0.5], reach = 5.0, strength = 1.2, waver = 0.0 },
+    { at = [0.6, -1.5, 2.6], colour = [1.0, 0.78, 0.54], reach = 5.0, strength = 1.2, waver = 0.02 },
+]
+noises = [
+    { at = [0.9, 0.0, 1.3], sounds = ["al_cantina_band"], every = [8.4, 8.4] },
+    { at = [-0.5, -0.4, 1.1], sounds = ["amb_steam_a"], every = [5.0, 16.0] },
+]
+effects = [{ effect = "effects/env/water_steam2.efx", at = [-0.25, -0.45, 1.2], every = 0.45 }]
+
+[model.life_stand]
+solid = [[[0, 0, 0.45], [1.8, 0.7, 0.9]]]
+places = [
+    { id = "trader", at = [0, 0.8], yaw = -90, does = ["tend"], liked = 4.0 },
+    { id = "l", at = [-0.5, -0.85], yaw = 90, does = ["browse"] },
+    { id = "r", at = [0.45, -0.85], yaw = 90, does = ["browse"] },
+]
+lamps = [{ at = [0.82, 0.2, 1.4], colour = [1.0, 0.86, 0.66], reach = 5.0, strength = 1.4, waver = 0.0 }]
+
+[model.life_awning]
+solid = [
+    [[-1.55, -1.15, 1.25], [0.08, 0.08, 2.5]],
+    [[1.55, -1.15, 1.25], [0.08, 0.08, 2.5]],
+    [[-1.55, 1.15, 1.25], [0.08, 0.08, 2.5]],
+    [[1.55, 1.15, 1.25], [0.08, 0.08, 2.5]],
+    [[0, 0, 2.4], [3.2, 2.4, 0.16]],
+]
+# Nobody takes a short cut past somebody who works.
+closed = [[[0, 0], [4.2, 3.4]]]
+lamps = [{ at = [0, 0, 2.05], colour = [1.0, 0.84, 0.64], reach = 5.0, strength = 1.1, waver = 0.02 }]
+
+# The same without posts between the seats of a table, or over a machine and
+# who works at it.
+[model.life_canopy]
+solid = [
+    [[-2.03, -2.03, 1.4], [0.08, 0.08, 2.8]],
+    [[2.03, -2.03, 1.4], [0.08, 0.08, 2.8]],
+    [[-2.03, 2.03, 1.4], [0.08, 0.08, 2.8]],
+    [[2.03, 2.03, 1.4], [0.08, 0.08, 2.8]],
+    [[0, 0, 2.7], [4.2, 4.2, 0.2]],
+]
+closed = [[[0, 0], [4.2, 4.2]]]
+lamps = [{ at = [0, 0, 2.3], colour = [1.0, 0.84, 0.64], reach = 6.0, strength = 1.3, waver = 0.02 }]
+
+# Over a fire, so without a lamp.
+[model.life_tarp]
+solid = [
+    [[-1.53, -1.53, 1.38], [0.08, 0.08, 2.76]],
+    [[1.53, -1.53, 1.38], [0.08, 0.08, 2.76]],
+    [[-1.53, 1.53, 1.38], [0.08, 0.08, 2.76]],
+    [[1.53, 1.53, 1.38], [0.08, 0.08, 2.76]],
+    [[0, 0, 2.68], [3.2, 3.2, 0.16]],
+]
+
+[model.life_shelf]
+solid = [[[0, 0.18, 0.95], [1.2, 0.36, 1.9]]]
+places = [{ id = "a", at = [0, -0.5], yaw = 90, does = ["shelf"] }]
+
+[model.life_machine]
+solid = [[[0, 0.225, 0.425], [0.9, 0.45, 0.85]]]
+places = [{ id = "a", at = [0, -0.54], yaw = 90, does = ["kneel"], liked = 2.5 }]
+noises = [{ at = [0, 0.2, 0.5], sounds = ["amb_elecsprk_01"], every = [9.0, 32.0] }]
+lamps = [{ at = [-0.3, -0.4, 1.0], colour = [1.0, 0.9, 0.72], reach = 5.0, strength = 1.4, waver = 0.0 }]
+
+[model.life_panel]
+places = [{ id = "a", at = [0, -0.52], yaw = 90, does = ["panel"], liked = 2.0 }]
+noises = [{ at = [0, 0, 1.3], sounds = ["al_light_hum1"], every = [4.3, 4.3] }]
+lamps = [{ at = [0, -0.45, 1.6], colour = [0.55, 0.9, 0.8], reach = 4.0, strength = 1.0, waver = 0.04 }]
+
+[model.life_console]
+solid = [[[0, 0.25, 0.6], [0.8, 0.5, 1.2]]]
+places = [{ id = "a", at = [0, -0.42], yaw = 90, does = ["console"] }]
+lamps = [{ at = [0, -0.25, 1.5], colour = [0.45, 0.8, 1.0], reach = 4.0, strength = 1.1, waver = 0.02 }]
+
+[model.life_lamppost]
+solid = [[[0, 0, 1.5], [0.5, 0.5, 3.0]]]
+lamps = [{ at = [0, -0.12, 2.75], colour = [1.0, 0.88, 0.72], reach = 13.0, strength = 2.0, waver = 0.01 }]
+noises = [{ at = [0, 0, 2.7], sounds = ["al_light_hum1"], every = [4.3, 4.3] }]
+
+[model.life_lampspan]
+lamps = [
+    { at = [-1.8, 0, 3.1], colour = [1.0, 0.84, 0.64], reach = 9.5, strength = 1.35, waver = 0.0 },
+    { at = [1.8, 0, 3.1], colour = [1.0, 0.84, 0.64], reach = 9.5, strength = 1.35, waver = 0.0 },
+]
+
+[model.life_lampline]
+lamps = [{ at = [0, -0.35, 2.4], colour = [1.0, 0.82, 0.6], reach = 7.5, strength = 1.8, waver = 0.0 }]
+
+[model.life_cargo]
+solid = [[[0, 0, 0.75], [2.0, 1.5, 1.5]]]
+
+[model.life_junk]
+solid = [[[0, 0, 0.3], [1.3, 0.8, 0.6]]]
+
+[model.life_shelter]
+solid = [[[0, 0.2, 0.6], [2.4, 1.6, 1.2]]]
+
+[model.life_speeder]
+solid = [[[-0.05, 0, 0.45], [2.8, 0.9, 0.9]]]
+places = [
+    { id = "s", at = [-0.5, -1.0], yaw = 90, does = ["panel"], liked = 2.0 },
+    { id = "n", at = [0.6, 1.0], yaw = -90, does = ["watch"] },
+]
+
+[model.life_bedroll]
+places = [{ id = "a", at = [0.28, 0], yaw = 0, does = ["sleep"], liked = 1.4 }]
+
+# ---- what the clips have in their hands ----------------------------------
+# `at` is the thing's middle in the hand's frame, as `stage.py` has it. `falls`
+# says from how high (m) it falls when the hands let go, and how far round
+# (degrees) it has turned when it lies on the ground. A thing without it
+# topples.
+
+[held.spoon]
+model = "life_spoon"
+at = [0.075, 0.035, -0.11]
+[held.part]
+model = "life_part"
+at = [0.09, 0.045, 0.0]
+[held.wrench]
+model = "life_wrench"
+at = [0.075, 0.035, 0.06]
+[held.cup]
+model = "life_cup"
+at = [0.08, 0.05, 0.025]
+[held.bowl]
+model = "life_bowl"
+at = [0.107, 0.099, -0.0145]
+lies = 0.04
+falls = [1.05, 180]
+walk = "bowl_walk"
+turn = "bowl_turn"
+[held.cards]
+model = "life_cards"
+at = [0.1, 0.045, 0.05]
+[held.broom]
+model = "life_broom"
+at = [0.075, 0.035, -0.1]
+lies = 0.04
+[held.crate]
+model = "life_box"
+at = [0.03, 0.22, 0.0]
+lies = 0.16
+falls = [0.8, 0]
+turn = "crate_turn"
+# The same box when what was in it has been taken out.
+[held.crate_empty]
+model = "life_box_e"
+at = [0.03, 0.22, 0.0]
+lies = 0.16
+falls = [0.8, 0]
+turn = "crate_turn"
+like = "crate"
+[held.datapad]
+model = "life_datapad"
+at = [0.09, 0.03, 0.03]
+[held.credits]
+model = "life_credits"
+at = [0.1, 0.03, 0.03]
+
+# ---- what one hears of the clips' events ---------------------------------
+
+[sound]
+tool = ["amb_wrkbnch_0[13]", "amb_wrkbncha_03"]
+keys = ["fol_consoletype"]
+beep = ["al_beeplight", "amb_compa_01"]
+beeps = ["as_el_cnsbeep_01"]
+card = ["mgs_drawmain", "mgs_playside"]
+crate = ["pl_plstcrt_close"]
+take = ["pl_plstcrt_open"]
+put = ["pl_plstcrt_close"]
+drop = ["pl_metalbx_close"]
+shove = ["cb_ht_unarmclth1"]
+slap = ["cb_ht_unarmclth1"]
+clap = ["cb_ht_unarmclth1"]
+pat = ["cb_ht_unarmclth1"]
+knee = ["fs_metal_soft1"]
+tap = ["fs_metal_soft1"]
+body_fall = ["bf_normal_metal"]
+
+# ---- what one can do -----------------------------------------------------
+
+[activity.lean]
+clips = ["lean_back", "lean_back_shift", "lean_back_look"]
+speak = ["talk_c"]
+stay = [70, 220]
+seated = true
+jumps = "push_off"
+
+[activity.lean_side]
+clips = ["lean_side", "lean_side_nails", "lean_side_shift"]
+stay = [60, 180]
+seated = true
+
+[activity.rail]
+clips = ["lean_rail"]
+stay = [70, 220]
+seated = true
+
+[activity.sit]
+clips = ["sit_easy", "sit_easy_shift"]
+speak = ["sit_talk"]
+listen = ["sit_easy", "sit_easy_shift"]
+stay = [80, 240]
+seated = true
+jumps = "jump_up"
+eases = true
+
+[activity.sit_r]
+clips = ["sit_easy", "sit_easy_shift"]
+speak = ["sit_talk_r"]
+listen = ["sit_easy", "sit_easy_shift"]
+stay = [80, 240]
+seated = true
+jumps = "jump_up"
+eases = true
+
+[activity.sit_tired]
+clips = ["sit_tired", "sit_tired_shift"]
+speak = ["sit_talk"]
+listen = ["sit_tired", "sit_tired_shift"]
+stay = [80, 240]
+seated = true
+jumps = "jump_up"
+eases = true
+
+[activity.sit_drink]
+clips = ["sit_tired", "drink_sit", "sit_tired_shift"]
+stay = [80, 220]
+seated = true
+jumps = "jump_up"
+
+[activity.sit_ground]
+clips = ["sit_ground"]
+stay = [120, 240]
+seated = true
+eases = true
+
+# The word goes round the table: who has it plays a card.
+[activity.cards_a]
+clips = ["cards_a"]
+speak = ["cards_play"]
+listen = ["cards_a"]
+stay = [150, 240]
+seated = true
+jumps = "jump_up"
+
+[activity.cards_b]
+clips = ["cards_b"]
+speak = ["cards_throw"]
+listen = ["cards_b"]
+stay = [150, 240]
+seated = true
+jumps = "jump_up"
+
+[activity.warm]
+clips = ["warm_hands"]
+speak = ["talk_c", "talk_b"]
+listen = ["warm_hands", "warm_hands", "laugh"]
+stay = [60, 180]
+
+[activity.rain]
+clips = ["rain_huddle", "wipe_rain"]
+stay = [30, 80]
+
+[activity.drink]
+clips = ["drink"]
+speak = ["talk_c", "talk_a"]
+listen = ["drink", "laugh", "listen"]
+stay = [60, 170]
+
+[activity.drink_lean]
+clips = ["drink_lean", "drink_lean_sip", "drink_lean_sip", "drink_lean_jaw", "drink_lean_shift"]
+stay = [40, 90]
+seated = true
+jumps = "push_off"
+
+[activity.stand_talk]
+clips = ["listen", "check_wrist"]
+speak = ["talk_a", "talk_b", "talk_c"]
+listen = ["listen", "laugh"]
+stay = [50, 150]
+faces = true
+
+[activity.wait]
+clips = ["wait_crossed", "check_wrist"]
+speak = ["talk_c"]
+listen = ["wait_crossed"]
+stay = [40, 120]
+faces = true
+
+[activity.idle]
+clips = ["look_around", "stretch", "wipe_rain", "check_wrist"]
+stay = [20, 60]
+
+[activity.watch]
+clips = ["hands_hips", "look_around"]
+speak = ["talk_b", "talk_c"]
+listen = ["hands_hips", "listen"]
+stay = [40, 110]
+
+[activity.tend]
+clips = ["hands_hips", "look_around", "beckon", "check_wrist"]
+speak = ["talk_a", "talk_b"]
+listen = ["wait_crossed", "listen"]
+stay = [120, 240]
+
+[activity.cook]
+clips = ["counter_work"]
+stay = [180, 400]
+
+# The bowl stands on the counter. Nobody eats while there is no cook.
+[activity.eat]
+clips = ["eat_stand", "eat_shift"]
+stay = [50, 90]
+served = { by = "cook", asks = "talk_c", with = "counter_serve", anew = "counter_set" }
+tool = { thing = "bowl", at = [0.62, -0.05, 1.0575], stays = true }
+
+# Or the guest takes the bowl to the end of the counter or to a seat, eats
+# there and brings it back.
+[activity.fetch]
+clips = ["bowl_take"]
+served = { by = "cook", asks = "talk_c", with = "counter_serve", anew = "counter_set" }
+tool = { thing = "bowl", at = [0.62, -0.05, 1.0575], stays = true }
+takes = { to = ["eat_lean", "eat_sit"], back = "bowl_put" }
+
+[activity.eat_sit]
+clips = ["eat_sit"]
+stay = [60, 120]
+seated = true
+jumps = "jump_up"
+brought = "bowl"
+
+[activity.eat_lean]
+clips = ["eat_lean", "eat_lean_shift"]
+stay = [40, 80]
+seated = true
+jumps = "push_off"
+brought = "bowl"
+
+[activity.sleep]
+clips = ["lie_sleep"]
+stay = [150, 240]
+seated = true
+eases = true
+
+# From one pile to the other, box by box. What comes in is full, and what goes
+# back out is empty. The same from a store to a kitchen or a stall.
+[activity.carry_in]
+haul = { lift = "crate_lift", carry = "crate_carry", put = "crate_put", to = "bay", stays = 100 }
+
+[activity.carry_out]
+haul = { lift = "crate_lift", carry = "crate_carry", put = "crate_put", to = "way", thing = "crate_empty", stays = 100 }
+
+[activity.carry_full]
+haul = { lift = "crate_lift", carry = "crate_carry", put = "crate_put", to = "stall_box", stays = 100 }
+
+[activity.carry_empty]
+haul = { lift = "crate_lift", carry = "crate_carry", put = "crate_put", to = "wall_box", thing = "crate_empty", stays = 100 }
+
+[activity.browse]
+clips = ["browse"]
+stay = [30, 80]
+
+[activity.kneel]
+clips = ["kneel_repair"]
+stay = [80, 200]
+seated = true
+
+[activity.panel]
+clips = ["panel_repair"]
+stay = [70, 180]
+
+[activity.console]
+clips = ["console_type", "console_type", "console_stuck"]
+stay = [40, 120]
+
+[activity.shelf]
+clips = ["shelf_check"]
+stay = [40, 100]
+
+# The broom stands in the bucket (`life_bucket`) at the sweeper's right.
+[activity.sweep]
+clips = ["sweep"]
+stay = [40, 100]
+tool = { thing = "broom", at = [-0.12, -0.56, 0.77], yaw = 10 }
+
+# ---- what each kind of person works at, and how they rest ----------------
+# `works` and `rests` say how often one of the kind chooses each activity.
+# `shifts` is how often it works before it rests (least, most), `breaks` how
+# long it rests (s) when that is not as long as the activity says, and `roams`
+# how far (m) from its home it goes. A kind without a table does everything
+# that a place is for.
+
+[role.cook]
+works = { cook = 1 }
+rests = { sit = 1, sit_tired = 1, lean = 1, lean_side = 1 }
+breaks = [25, 60]
+roams = 9
+
+[role.trader]
+works = { tend = 3, shelf = 1 }
+shifts = [3, 6]
+rests = { stand_talk = 1, rail = 0.5 }
+breaks = [30, 70]
+roams = 12
+
+[role.mechanic]
+works = { kneel = 2, panel = 2, console = 1 }
+shifts = [2, 4]
+rests = { eat = 0.5, fetch = 1.4, drink = 0.5, drink_lean = 0.8, sit = 1, sit_r = 1, sit_tired = 0.5, lean = 1, lean_side = 1, stand_talk = 1, watch = 0.6, warm = 0.4 }
+
+[role.dock]
+works = { carry_in = 1, carry_out = 1, carry_full = 1, carry_empty = 1, console = 0.2 }
+shifts = [4, 8]
+rests = { eat = 0.7, fetch = 1.4, drink = 0.6, drink_lean = 0.8, sit = 1, sit_r = 1, sit_tired = 1, sit_drink = 0.6, lean = 1, lean_side = 0.6, stand_talk = 1, warm = 0.6, cards_a = 0.3, cards_b = 0.3 }
+
+[role.cleaner]
+works = { sweep = 1 }
+rests = { sit = 1, sit_r = 1, sit_tired = 1, lean = 1, warm = 0.7, stand_talk = 0.5 }
+breaks = [60, 150]
+
+[role.exchange]
+works = { watch = 1 }
+shifts = [1, 2]
+rests = { wait = 1, stand_talk = 1.5, lean = 1 }
+roams = 9
+
+[role.gang]
+rests = { lean = 1.5, lean_side = 1.5, stand_talk = 1, wait = 0.5, warm = 1, sit_drink = 1, drink = 0.6, drink_lean = 1.2, cards_a = 0.2, cards_b = 0.2 }
+
+[role.gambler]
+rests = { cards_a = 5, cards_b = 5, sit_drink = 1, drink = 1, drink_lean = 1, eat = 0.3, fetch = 0.5, warm = 0.5, stand_talk = 0.5 }
+roams = 16
+
+# Who has fled here has little to do, and stays by the own things.
+[role.refugee]
+rests = { sit_ground = 2, sleep = 1, sit = 1, sit_r = 1, sit_tired = 2, warm = 1.5, stand_talk = 1, lean = 0.5 }
+roams = 14
+
+# Who waits for a ship.
+[role.spacer]
+rests = { browse = 2, eat = 0.5, fetch = 1.4, drink = 0.7, drink_lean = 0.8, sit = 1, sit_r = 1, sit_drink = 0.6, rail = 1, wait = 1, stand_talk = 1, lean = 0.6 }
+
+# ---- small scenes --------------------------------------------------------
+
+# Two who play or work together fall out.
+[scene.argument]
+loud = true
+standing = ["b"]
+cast = { a = ["gambler", "dock"], b = ["gambler", "dock", "mechanic"] }
+beats = [
+    [{ who = "a", to = "b", near = 1.0 }],
+    [{ who = "a", face = "b", clip = "point_call", says = "angry" }, { who = "b", after = 1.1, face = "a" }],
+    [{ who = "a", face = "b", clip = "argue_a", time = 9 }, { who = "b", after = 0.7, face = "a", clip = "argue_b", time = 9, says = "angry" }],
+    [{ who = "a", face = "b", clip = "shove", says = "annoyed" }, { who = "b", after = 0.45, clip = "stumble_back", says = "hurt" }],
+    [{ who = "a", after = 0.8, clip = "wave_off" }, { who = "b", after = 0.2, clip = "glare", says = "annoyed" }],
+]
+
+[scene.pickpocket]
+loud = true
+standing = ["b"]
+cast = { a = ["gang"], b = ["spacer", "dock", "mechanic"] }
+beats = [
+    [{ who = "a", to = "b", near = 0.95 }],
+    [{ who = "a", face = "b", clip = "pick_pocket" }],
+    [{ who = "a", go = "away" }, { who = "b", after = 2.4, clip = "pat_pockets" }],
+    [{ who = "b", clip = "look_around", time = 2.2 }],
+    [{ who = "b", face = "a", clip = "point_call", says = "angry" }, { who = "a", after = 0.7, face = "b", clip = "startled" }],
+    [{ who = "a", go = "out", run = true }, { who = "b", after = 0.5, face = "a", clip = "argue_a", time = 3, says = "angry" }],
+]
+
+# The Exchange has lent money to somebody, and wants it back.
+[scene.debt]
+standing = ["b"]
+cast = { a = ["exchange"], b = ["refugee", "gambler", "trader"] }
+beats = [
+    [{ who = "a", to = "b", near = 0.95 }],
+    [{ who = "a", face = "b", clip = "beckon", says = "annoyed" }, { who = "b", after = 0.9, face = "a", clip = "hands_up", time = 1.6, says = "plead" }],
+    [{ who = "a", face = "b", clip = "hands_hips", time = 5 }, { who = "b", after = 0.4, face = "a", clip = "pat_pockets" }],
+    [{ who = "b", face = "a", clip = "give" }, { who = "a", after = 0.15, face = "b", clip = "take" }],
+    [{ who = "a", clip = "check_wrist" }, { who = "b", after = 0.4, face = "a", clip = "wait_crossed", time = 3 }],
+    [{ who = "a", face = "b", clip = "wave_off", says = "annoyed" }, { who = "b", after = 1.0, face = "a", clip = "glare" }],
+]
+
+# Somebody who has nothing asks somebody who has a little.
+[scene.alms]
+standing = ["b"]
+cast = { a = ["refugee"], b = ["spacer", "dock", "mechanic", "gambler"] }
+beats = [
+    [{ who = "a", to = "b", near = 0.95 }],
+    [{ who = "a", face = "b", clip = "talk_c", time = 5, says = "plead" }, { who = "b", after = 0.6, face = "a", clip = "listen", time = 4 }],
+    [{ who = "b", face = "a", clip = "pat_pockets" }, { who = "a", clip = "listen", time = 3 }],
+    [{ who = "b", face = "a", clip = "give" }, { who = "a", after = 0.15, face = "b", clip = "take", says = "greet" }],
+]
+
+[scene.seat]
+loud = true
+seated = ["b"]
+cast = { a = ["gang"], b = ["gambler", "refugee"] }
+beats = [
+    [{ who = "a", to = "b", near = 1.25 }],
+    [{ who = "a", face = "b", clip = "glare", says = "angry" }],
+    [{ who = "a", face = "b", clip = "point_call", says = "angry" }, { who = "b", after = 0.9, face = "a", clip = "hands_up", time = 1.2, says = "plead" }],
+    [{ who = "b", go = "aside" }, { who = "a", after = 1.2, takes = "b", clip = "dust_off" }],
+]
+
+[scene.friends]
+standing = ["b"]
+cast = { a = ["dock", "mechanic", "spacer"], b = ["mechanic", "dock", "cleaner", "spacer"] }
+beats = [
+    [{ who = "a", to = "b", near = 1.1 }],
+    [{ who = "a", face = "b", clip = "beckon", says = "greet" }, { who = "b", after = 0.7, face = "a", clip = "laugh", says = "greet" }],
+    [{ who = "a", face = "b", clip = "talk_b", time = 8, says = "talk" }, { who = "b", face = "a", clip = "listen", time = 8 }],
+    [{ who = "b", clip = "talk_a", time = 7, says = "talk" }, { who = "a", after = 0.3, clip = "laugh" }],
+    [{ who = "a", clip = "wave_off" }, { who = "b", after = 0.5, clip = "laugh" }],
+]
