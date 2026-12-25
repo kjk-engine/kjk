@@ -440,7 +440,7 @@ fn clumps(at: vec2<f32>) -> f32 {
 fn streaks(at: vec2<f32>, pixel: f32) -> f32 {
     let seconds = rush.strong.time.x;
     var c = vec2<f32>(at.x - CLUMPS_MPS * seconds, at.y);
-    c.y += 0.40 * noise(vec3<f32>(c.x * 1.3, c.y * 1.4, 0.5 * seconds + 110.0)) + 0.09 * noise(vec3<f32>(c.x * 3.1, c.y * 4.0, 0.9 * seconds + 120.0));
+    c.y += 0.26 * noise(vec3<f32>(c.x * 1.0, c.y * 1.4, 0.5 * seconds + 110.0)) + 0.045 * noise(vec3<f32>(c.x * 3.1, c.y * 4.0, 0.9 * seconds + 120.0));
     let hand = noise(vec3<f32>(c.x / 0.40, c.y / 0.135, 130.0 + 0.8 * seconds));
     let two = noise(vec3<f32>(c.x / 0.20, c.y / 0.062, 140.0 + 1.3 * seconds));
     let finger = noise(vec3<f32>(c.x / 0.11, c.y / 0.030, 150.0 + 2.0 * seconds));
