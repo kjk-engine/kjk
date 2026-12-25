@@ -152,6 +152,33 @@ impl Land {
         Land { low, side, heights }
     }
 
+    /// The same with the sand that streams off each swell leaving the edge that
+    /// the gusts have walked (`SandGust::edge_moved`), at `seconds`.
+    fn walked(&self, gust: &SandGust, seconds: f32) -> Land {
+        let mut heights = self.heights.clone();
+        let half = (32.0 * 1.5 * Land::PER_M) as i32;
+        let middle = self.side as i32 / 2;
+        for y in middle - half..middle + half {
+            for x in middle - half..middle + half {
+                let rel = (Vec2::new((x - middle) as f32, (y - middle) as f32) + 0.5) / Land::PER_M;
+                let p = Vec2::new(rel.dot(gust.wind), rel.dot(gust.wind.perp()));
+                let back = gust.wind * gust.edge_moved(p, seconds) * Land::PER_M;
+                let from = (Vec2::new(x as f32, y as f32) - back).round().as_ivec2();
+                let there = self.heights[(from.y * self.side as i32 + from.x) as usize];
+                let here = &mut heights[(y * self.side as i32 + x) as usize];
+                if here[0] > Land::NONE && there[0] > Land::NONE {
+                    here[1] = here[0] + there[1] - there[0];
+                    here[2] = there[2];
+                }
+            }
+        }
+        Land {
+            low: self.low,
+            side: self.side,
+            heights,
+        }
+    }
+
     fn image(&self) -> Image {
         Image::new(
             Extent3d {
@@ -353,6 +380,8 @@ fn blow(
     eyes: Query<&GlobalTransform, SceneCamera>,
     mut rushes: Query<(&SandRush, &MeshMaterial3d<RushMaterial>, &mut Visibility)>,
     mut materials: ResMut<Assets<RushMaterial>>,
+    mut images: ResMut<Assets<Image>>,
+    mut walked: Local<Option<(AssetId<Image>, i32)>>,
     (temporal, mut grains): (Res<Temporal>, ResMut<GrainsNow>),
 ) {
     *grains = GrainsNow {
@@ -365,6 +394,24 @@ fn blow(
     // A temporal choice would swallow the grains, so they are drawn after it.
     let after = temporal.used.temporal();
     let gust = kjk_game::sand_gust::at(time.elapsed_secs_wrapped());
+    // Before a gust arrives, the sand learns which edges it will leave. Nothing
+    // streams at that moment.
+    if let Some((gust, seconds)) = gust
+        && gust.swell_shade_m > 0.0
+        && let Some(crests) = scene.builds.get::<Crests>()
+        && let Some(land) = (rushes.iter().next())
+            .and_then(|(_, material, _)| materials.get(&material.0))
+            .map(|material| material.land.clone())
+    {
+        let now = Some((land.id(), gust.newest(seconds)));
+        if *walked != now {
+            *walked = now;
+            // Half way through its work the edges are nearest to where they lie
+            // while it blows.
+            let then = seconds + 0.5 * gust.lasts_s + 7.0;
+            let _ = images.insert(&land, crests.land.walked(&gust, then).image());
+        }
+    }
     let ahead = (*eye.forward() * Vec3::new(1.0, 0.0, 1.0)).normalize_or_zero();
     let focus = eye.translation() + ahead * AHEAD_M;
     let to_game = game_to_bevy().inverse();

@@ -293,6 +293,11 @@ fn vertex(@location(0) corner: vec3<f32>) -> Varyings {
     if !grain && edge() {
         half_wide *= 0.75;
     }
+    // Whoever looks along a crest has all of its puffs one behind the other, and
+    // they would pile up into a ball.
+    let line = sand.to_seed.xyz - sand.from_reach.xyz;
+    let end_on = abs(dot(normalize(line + vec3<f32>(1e-4, 0.0, 0.0)), eye));
+    opacity *= mix(1.0, 0.16, smoothstep(0.80, 0.97, end_on));
     if !grain && sand.from_reach.w > 14.0 {
         // Off a high dune the sand is thickest at the edge that it leaves.
         opacity *= 0.85 + 2.3 * exp(-flown(age) / 4.0);

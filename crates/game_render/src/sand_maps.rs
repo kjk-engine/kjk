@@ -16,7 +16,7 @@ use bevy::render::render_resource::{
     BindGroup, BindGroupEntries, BindGroupEntry, BindGroupLayoutDescriptor, BindGroupLayoutEntries,
     BindingResource, Buffer, BufferDescriptor, BufferUsages, CachedRenderPipelineId,
     ColorTargetState, ColorWrites, CommandEncoder, Extent3d, FilterMode, FragmentState, LoadOp,
-    Operations, Origin3d, TexelCopyTextureInfo, Texture, TextureAspect, TextureDescriptor,
+    Operations, Origin3d, TexelCopyBufferLayout, TexelCopyTextureInfo, Texture, TextureAspect, TextureDescriptor,
     TextureDimension, TextureFormat, TextureUsages,
     PipelineCache, RenderPassColorAttachment, RenderPassDescriptor, RenderPipeline,
     RenderPipelineDescriptor, Sampler, SamplerBindingType, SamplerDescriptor, ShaderStages,
@@ -32,7 +32,7 @@ use bevy::shader::ShaderDefVal;
 use kjk_game::ground::{GROUND_PARAMS, GroundCanvasFrame};
 use kjk_game::prepasses::{DeclarePrepassNeeds, DepthCoverage, Need, PrepassNeeds};
 use kjk_game::rolloff::LightingMode;
-use kjk_game::sand_gust::{LIVE_M, SandGustNow};
+use kjk_game::sand_gust::{LIVE_M, SandGustNow, Walk};
 use kjk_game::sand_relief::{SAND_MAPS, SAND_RIPPLES, SAND_SUNS};
 use kjk_game::scene::{PrimaryScene, SceneLights, has_primary_scene};
 use kjk_game::sky_now::{Reader, SkyNow};
@@ -155,6 +155,8 @@ struct Pipelines {
     kept: BindGroupLayoutDescriptor,
     field: Option<[CachedRenderPipelineId; 3]>,
     gust: Buffer,
+    /// How far the swells have walked (`Walk`).
+    walks: Texture,
     fullscreen: FullscreenShader,
     smooth: Sampler,
     suns: Buffer,
@@ -190,7 +192,8 @@ fn init(mut commands: Commands, device: Res<RenderDevice>, fullscreen: Res<Fulls
             ShaderStages::FRAGMENT,
             (
                 texture_2d(TextureSampleType::Uint),
-                uniform_buffer::<[Vec4; 4]>(false),
+                uniform_buffer::<[Vec4; 5]>(false),
+                texture_2d(TextureSampleType::Float { filterable: false }),
             ),
         ),
     );
@@ -199,9 +202,19 @@ fn init(mut commands: Commands, device: Res<RenderDevice>, fullscreen: Res<Fulls
         field: None,
         gust: device.create_buffer(&BufferDescriptor {
             label: Some("sand_maps_gust"),
-            size: 64,
+            size: 80,
             usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
             mapped_at_creation: false,
+        }),
+        walks: device.create_texture(&TextureDescriptor {
+            label: Some("sand_maps_walks"),
+            size: WALKS,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format: TextureFormat::Rg32Float,
+            usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+            view_formats: &[],
         }),
         ground,
         empty,
@@ -223,6 +236,12 @@ fn init(mut commands: Commands, device: Res<RenderDevice>, fullscreen: Res<Fulls
         }),
     });
 }
+
+const WALKS: Extent3d = Extent3d {
+    width: Walk::ROWS as u32,
+    height: 2 * Walk::CELLS as u32,
+    depth_or_array_layers: 1,
+};
 
 impl Pipelines {
     fn queue(
@@ -484,6 +503,8 @@ struct Live {
     /// The same for the swells' maps.
     shade_strip: u32,
     shade_left: u32,
+    /// The gust that the table of the swells' way is for.
+    walked: Option<i32>,
 }
 
 /// The changing part of the field is redrawn in this many strips, one a
@@ -648,13 +669,37 @@ fn blow(
     if !ripples && !shade {
         return;
     }
+    let newest = gust.newest(seconds);
+    if shade && live.walked != Some(newest) {
+        let walk = Walk::now(&gust, newest);
+        let texels: Vec<u8> = (walk.table.iter().flatten())
+            .flat_map(|v| v.to_le_bytes())
+            .collect();
+        queue.write_texture(
+            pipelines.walks.as_image_copy(),
+            &texels,
+            TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(8 * WALKS.width),
+                rows_per_image: None,
+            },
+            WALKS,
+        );
+        live.walked = Some(newest);
+    }
     let Some((_, kept)) = &live.kept else { return };
     let corner = (first - BESIDE) as f32;
     let numbers: Vec<u8> = [
         gust.rows(seconds)[0],
         gust.rows(seconds)[1],
         Vec4::new(corner, corner, gust.mean_height, side as f32),
-        Vec4::new(gust.ripples, gust.swell_shade_m, 0.0, 0.0),
+        Vec4::new(
+            gust.ripples,
+            gust.swell_shade_m,
+            gust.swept_at.x,
+            gust.swept_at.y,
+        ),
+        Vec4::new(newest as f32, 0.0, 0.0, 0.0),
     ]
     .iter()
     .flat_map(|row| row.to_array())
@@ -690,7 +735,11 @@ fn blow(
     let reads = device.create_bind_group(
         "sand_maps_kept",
         &cache.get_bind_group_layout(&pipelines.kept),
-        &BindGroupEntries::sequential((&kept_view, pipelines.gust.as_entire_binding())),
+        &BindGroupEntries::sequential((
+            &kept_view,
+            pipelines.gust.as_entire_binding(),
+            &pipelines.walks.create_view(&TextureViewDescriptor::default()),
+        )),
     );
     if shade {
         let side = forms.texture.width();

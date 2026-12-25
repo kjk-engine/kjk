@@ -23,5 +23,6 @@ mod shared_models;
 mod sky_files;
 mod studio_baselines;
 mod sun_stencil;
+mod swell_walk;
 mod wall_shape_reference;
 mod wall_shapes;

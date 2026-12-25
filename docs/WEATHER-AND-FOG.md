@@ -321,6 +321,8 @@ The centre is the middle of the ripples' field, `centre` in `[sand]`. Distances 
 | `lasts_s` | 9 | How long a gust blows at one place, in seconds. |
 | `veil` | 1 | How dense the flying sand is, from 0 to 4. |
 | `ripples` | 1 | How much of the ripples' change shows, from 0 to 1. |
+| `swell_shade_m` | 0 | How far a gust can walk the edge between the bright and the dark side of a low swell, in metres. 0 leaves the swells as they are. Around 1.3 the edge still lies on the crest of a swell of 0.45 m. The edge goes on for about ten gusts, wears down, and a new one grows at the first place. Only the shade moves. The ground, its collision and the raised mesh stay. |
+| `gusts_before` | 0 | How many gusts have walked the swells before the area starts, up to 1000. |
 | `calm_places` | true | Whether there are places that the flying sand and the smoking crests stay away from. With `false` the gust blows everywhere, and the next three keys count for nothing. |
 | `sand_ends_m` | 42, 58 | Beside the centre and down the wind from it, the sand that flies over the ground gets thinner from the first distance on and is gone at the second. |
 | `crests_end_m` | 24, 38 | The same for the smoke off the crests of the dunes. |
