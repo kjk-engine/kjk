@@ -13,6 +13,7 @@ mod draw;
 mod measure;
 mod replay;
 mod seen;
+mod settled;
 mod sheets;
 mod surface;
 
@@ -225,9 +226,9 @@ fn run(cli: &Cli) -> Result<(), String> {
         "tsl" | "k2" => Game::Kotor2,
         _ => Game::Kotor1,
     };
-    let mut clips = clips::load(&cast.ir, &cast.joints, &names, game)?;
+    let mut clips = clips::load(&cast, &names, game)?;
     if let Some(name) = &cli.then {
-        let last = clips::load(&cast.ir, &cast.joints, std::slice::from_ref(name), game)?;
+        let last = clips::load(&cast, std::slice::from_ref(name), game)?;
         let pose = last.first().map(|clip| clip.pose(&cast.ir, 0.0));
         clips
             .iter_mut()

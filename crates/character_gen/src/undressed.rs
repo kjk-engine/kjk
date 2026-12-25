@@ -10,8 +10,9 @@
 //! bare foot, and their soles are thicker.
 
 use asset_odyssey::model::{MeshIr, ModelIr, NodeIr};
-use character_gen::dressing::drop_unused;
-use character_gen::person::BARE;
+
+use crate::dressing::{drop_unused, is_garment};
+use crate::person::BARE;
 
 /// The node that has the skin of the new bodies.
 const SKIN: &str = "mhr_body_clothed";
@@ -21,7 +22,7 @@ const FEET: [&str; 2] = ["lfoot_g", "rfoot_g"];
 
 /// The body in the clothes `worn` with its whole skin `skin` and only the parts
 /// of the clothes that are on its feet. The nodes stay the same.
-pub(crate) fn undressed(worn: &ModelIr, skin: &[MeshIr]) -> ModelIr {
+pub fn undressed(worn: &ModelIr, skin: &[MeshIr]) -> ModelIr {
     let ModelIr { nodes, meshes, .. } = worn;
     let host = worn.node_index(SKIN);
     let bare = |mesh: &MeshIr| {
@@ -35,7 +36,7 @@ pub(crate) fn undressed(worn: &ModelIr, skin: &[MeshIr]) -> ModelIr {
     };
     let feet = on_feet(nodes);
     let shoes = (meshes.iter())
-        .filter(|mesh| crate::remade::is_garment(&nodes[mesh.node].name))
+        .filter(|mesh| is_garment(&nodes[mesh.node]))
         .filter_map(|mesh| shoe(mesh, &feet))
         .map(hang);
     let skin = (skin.iter().cloned()).map(|mesh| if bare(&mesh) { hang(mesh) } else { mesh });

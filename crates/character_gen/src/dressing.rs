@@ -80,7 +80,7 @@ pub fn bones_in_use(ir: &ModelIr, mesh: &MeshIr) -> BTreeSet<usize> {
 }
 
 /// Whether a node holds a mesh of an outfit.
-fn is_garment(node: &NodeIr) -> bool {
+pub(crate) fn is_garment(node: &NodeIr) -> bool {
     node.name.to_ascii_lowercase().starts_with(GARMENT)
 }
 

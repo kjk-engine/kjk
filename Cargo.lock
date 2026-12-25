@@ -2456,6 +2456,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "cloth_check"
+version = "0.0.0"
+dependencies = [
+ "asset_ja",
+ "asset_odyssey",
+ "body_motion",
+ "character_gen",
+ "clap",
+ "fmt_ja",
+ "fmt_odyssey",
+ "glam 0.33.11",
+ "image",
+ "loose",
+ "loose_wear",
+ "motion_audit",
+ "serde",
+ "serde_json",
+ "tracing-subscriber",
+ "vfs",
+]
+
+[[package]]
 name = "cobs"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5442,13 +5464,11 @@ dependencies = [
  "asset_odyssey",
  "character_gen",
  "clap",
- "fmt_ja",
  "fmt_odyssey",
  "glam 0.33.11",
  "image",
  "loose",
  "ragdoll",
- "serde",
  "serde_json",
  "toml_edit",
  "tracing",

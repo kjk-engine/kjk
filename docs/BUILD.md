@@ -71,6 +71,9 @@ named after their libraries, which the hot-patching tool needs.
   compile `game` again.
 - `crates/motion_audit` measures every clip on the new bodies without a
   window, with the same correction. `kjk anim audit --bodies` runs it.
+- `crates/cloth_check` measures the loose cloth of remade garments on the new
+  bodies without a window. It uses the same correction, so it is not a part
+  of `loose_wear`, which the game depends on.
 - `crates/anim_retarget` turns clips for other skeletons into KOTOR clips.
   `kjk anim retarget` runs it.
 

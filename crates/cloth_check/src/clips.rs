@@ -1,16 +1,21 @@
 //! The clips of KOTOR and of Jedi Academy on a body, as Studio plays them.
 
-use asset_ja::rig::{MoveStyle, Options, retarget_with};
+use asset_ja::rig::{MoveStyle, Options, own_keys, retarget_with};
 use asset_odyssey::anim::{AnimationIr, sample_orientation};
 use asset_odyssey::model::ModelIr;
+use body_motion::physique::Physique;
 use character_gen::arms_out::{ArmsOut, Hold};
 use character_gen::helper_joints::HelperJoint;
+use character_gen::undressed::undressed;
 use fmt_ja::animation_cfg::{AnimationConfig, Sequence};
 use fmt_ja::ghoul2::{Gla, Glm};
 use glam::{Affine3A, Quat, Vec3};
 use loose::Frame;
 use loose_wear::load::Models;
 use vfs::Game;
+
+use crate::cast::Cast;
+use crate::settled::{Moves, Settled};
 
 /// The body whose skeleton the clips of Jedi Academy are for.
 const KYLE: &str = "models/players/kyle/model.glm";
@@ -23,6 +28,8 @@ pub struct Clip {
     pub name: String,
     pub ir: AnimationIr,
     bound: Vec<Option<usize>>,
+    /// The poses as the game corrects them. The old bodies have none.
+    settled: Option<Settled>,
     /// The helper joints of the outfits on the body.
     joints: Vec<HelperJoint>,
     /// The turn of the upper arms that the outfits ask for, and what the arms do.
@@ -40,7 +47,13 @@ pub struct Clip {
 }
 
 impl Clip {
-    fn new(name: &str, ir: AnimationIr, body: &ModelIr, joints: &[HelperJoint]) -> Clip {
+    fn new(
+        name: &str,
+        (ir, moves): (AnimationIr, &Moves),
+        body: &ModelIr,
+        physique: Option<&Physique>,
+        joints: &[HelperJoint],
+    ) -> Clip {
         let (speed, times) = match name {
             "walk" => (1.75, 3),
             "run" => (5.4, 4),
@@ -49,6 +62,7 @@ impl Clip {
         Clip {
             name: name.into(),
             bound: ir.bind(body),
+            settled: physique.map(|physique| Settled::new(body, physique, &ir, moves)),
             joints: joints.to_vec(),
             arms: None,
             scale: body.animation_scale,
@@ -115,6 +129,9 @@ impl Clip {
         } else {
             time % self.ir.length.max(1e-3)
         };
+        if let Some(settled) = &self.settled {
+            return last(settled.at(at));
+        }
         let pose = (body.nodes.iter().zip(&self.bound))
             .map(|(node, track)| {
                 let (place, turn) =
@@ -154,14 +171,9 @@ impl Clip {
     }
 }
 
-/// Reads the clips `names` for the body with the helper joints `joints`. `ja:` before a name
-/// means Jedi Academy.
-pub fn load(
-    body: &ModelIr,
-    joints: &[HelperJoint],
-    names: &[String],
-    game: Game,
-) -> Result<Vec<Clip>, String> {
+/// Reads the clips `names` for the dressed body. `ja:` before a name means Jedi Academy.
+pub fn load(cast: &Cast, names: &[String], game: Game) -> Result<Vec<Clip>, String> {
+    let (body, joints) = (&cast.ir, &cast.joints);
     let discovery = vfs::discover(|name| std::env::var(name).ok());
     let mut models = Models::open(&discovery, game)?;
     let kotor = models.chain_clips(body)?;
@@ -170,13 +182,16 @@ pub fn load(
             .iter()
             .find(|clip| clip.name.eq_ignore_ascii_case(name))
     };
+    // As in the game, the body stands on the soles of its shoes. Its clothes do not count.
+    let physique = Physique::of(&undressed(body, &cast.skin()));
     let mut academy = None;
     let mut out = Vec::new();
     for name in names {
-        let ir = match name.strip_prefix("ja:") {
-            None => find(name)
-                .cloned()
-                .ok_or_else(|| format!("there is no clip {name}"))?,
+        let (ir, moves) = match name.strip_prefix("ja:") {
+            None => {
+                let ir = find(name).ok_or_else(|| format!("there is no clip {name}"))?;
+                (ir.clone(), Moves::kotor(name))
+            }
             Some(sequence) => {
                 if academy.is_none() {
                     academy = Some(Academy::open(&discovery)?);
@@ -185,7 +200,13 @@ pub fn load(
                 academy.clip(body, sequence, &find)?
             }
         };
-        out.push(Clip::new(name, ir, body, joints));
+        out.push(Clip::new(
+            name,
+            (ir, &moves),
+            body,
+            physique.as_ref(),
+            joints,
+        ));
     }
     Ok(out)
 }
@@ -245,7 +266,7 @@ impl Academy {
         body: &ModelIr,
         name: &str,
         kotor: &dyn Fn(&str) -> Option<&'a AnimationIr>,
-    ) -> Result<AnimationIr, String> {
+    ) -> Result<(AnimationIr, Moves), String> {
         // Studio plays this cut with the moves before and after it.
         let parts: &[&str] = match name {
             "BOTH_A3_T__B_" => &["BOTH_S3_S1_T_", "BOTH_A3_T__B_", "BOTH_R3_B__S1"],
@@ -279,16 +300,16 @@ impl Academy {
                 ))
             })
             .collect();
-        Ok(retarget_with(
-            body,
-            &self.gla,
-            &baked,
-            &Options {
-                hold,
-                ja_sole: self.sole,
-                style: MoveStyle::Auto,
-                ..Options::default()
-            },
-        ))
+        let options = Options {
+            hold,
+            ja_sole: self.sole,
+            style: MoveStyle::Auto,
+            ..Options::default()
+        };
+        let mut ir = retarget_with(body, &self.gla, &baked, &options);
+        // In play the head turns to what it looks at, and not as the clip has it.
+        (ir.tracks).retain(|track| !track.node.eq_ignore_ascii_case("headhook"));
+        let keys = own_keys(body, &self.gla, &baked, &options).unwrap_or_default();
+        Ok((ir, Moves::academy(name, keys)))
     }
 }
