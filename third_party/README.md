@@ -531,7 +531,8 @@ sections are removed from `Cargo.toml`, because the examples are not copied.
    `__attribute__((noinline))` in front of those functions. WGSL has no such
    attribute. Without it, Apple's shader compiler crashes on some variants of
    kjk's main shader. The library logs an error when none of the first 30 such
-   shaders holds a named function.
+   shaders holds a named function, except for the names that only some of
+   these shaders hold (`in_some`).
 
 The first change can be removed once upstream `wgpu-hal` lets an application
 extend swapchain creation, queue submits, and presents, or exposes dedicated

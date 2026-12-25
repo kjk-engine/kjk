@@ -41,7 +41,11 @@ use std::time::{Duration, SystemTime};
 /// (docs/MAIN-SHADER.md, "On a Mac"). It comes before the first pipeline.
 pub fn keep_functions_apart() {
     #[cfg(target_os = "macos")]
-    wgpu::hal::metal::keep_apart(main_shader::METAL_MARK, &main_shader::KEPT_APART);
+    wgpu::hal::metal::keep_apart(
+        main_shader::METAL_MARK,
+        &main_shader::KEPT_APART,
+        &main_shader::KEPT_APART_IN_SOME,
+    );
 }
 
 /// This crate's source folder in the checkout (`ui::catalogue::root`).
