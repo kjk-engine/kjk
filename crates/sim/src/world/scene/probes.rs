@@ -63,6 +63,11 @@ const PROBES: &[Probe] = &[
     ),
     ("script_push_ends_linked", script_push_ends_linked),
     ("creature_lob_lands_on_target", creature_lob_lands_on_target),
+    ("scene_grenade_not_carried", scene_grenade_not_carried),
+    (
+        "scene_grenade_not_carried_while_refiring",
+        scene_grenade_not_carried_while_refiring,
+    ),
     ("assured_shot_rounds", assured_shot_rounds),
     ("assured_shot_once_a_round", assured_shot_once_a_round),
     ("scene_shots_follow_clip", scene_shots_follow_clip),
@@ -452,11 +457,17 @@ void SetGlobalFadeIn(float fWait=0.0, float fLength=0.0, float fR=0.0, float fG=
 int SetPartyLeader(int nNPC);
 // 50
 void ActionDoCommand(action aActionToDo);
+// 51
+talent TalentSpell(int nSpell);
 "#;
 
 /// K1's `feat.2da` row of Flurry, a feat line the engine's chooser picks
 /// (`combat::bar::FeatLine`).
 const FLURRY: u16 = 11;
+
+/// K1's `spells.2da` row of the fragmentation grenade, which the Endar
+/// Spire's scene thrower uses (`k_pend_cut2_3`).
+const FRAG: u16 = crate::combat::spells::ITEM_ABILITY_GRENADE_FRAGMENTATION;
 
 /// One of the games' generic combat scripts (`data/ai_generic_scripts.txt`).
 /// In the probes it uses Flurry on the companion.
@@ -999,6 +1010,18 @@ fn library(dialog: &str, talk: Dlg, voices: BTreeMap<String, u32>) -> crate::scr
             ("probe_cutscene_shot", cutscene(SHOT_ROW, SCENE_DAMAGE)),
             ("probe_cutscene_kill", cutscene(SHOT_ROW, KILLING_DAMAGE)),
             ("probe_cutscene_gate", cutscene_at("gate", SHOT_ROW, 0)),
+            (
+                "probe_cutscene_grenade",
+                // ActionUseTalentOnObject(TalentSpell(FRAG), GetObjectByTag("dummy"))
+                program(
+                    &[
+                        &tagged("dummy")[..],
+                        &[Op::Const(Const::Int(i32::from(FRAG))), call(51, 1)],
+                        &[call(47, 2)],
+                    ]
+                    .concat(),
+                ),
+            ),
             ("probe_push_dummy", push(false)),
             ("probe_hold_push_dummy", push(true)),
             ("probe_face_zero", face_zero),
@@ -2533,6 +2556,162 @@ fn creature_lob_lands_on_target() -> Found {
         worst = worst.max((speed * forward[0] * flight - distance).abs() * collision::UNIT);
     }
     check(worst < 0.5, format!("{worst:.3} m off at worst"))
+}
+
+/// A thrower in a held scene throws the grenade that its script's talent
+/// names, even though it carries none of that kind, and the throw spends
+/// nothing from its pack. The Sith trooper in the Endar Spire's cutscene
+/// (`k_pend_cut2_3`) carries no grenade. Here the brawler, who carries no
+/// grenade, is told to use a fragmentation grenade on the dummy 3 m away
+/// while a party conversation holds the world. The two feud with each
+/// other, and neither is hostile to the player (`Stage::feud`), as the
+/// scene's trooper and soldiers are. A creature hostile to the player
+/// would have its orders cleared while the conversation holds the world
+/// (`ClearAllPlayerHostileActions`).
+fn scene_grenade_not_carried() -> Found {
+    let mut ground = Ground::staged(
+        1,
+        Stage {
+            feud: true,
+            ..Stage::default()
+        },
+    )?;
+    let host = ground.body(0)?;
+    ground.put(host, [-6.0, -3.0]);
+    ground.place(TALKER, [-7.0, -3.0])?;
+    let foe = ground.place(FOE, GUNNER_AT)?;
+    ground.place(DUMMY, DUMMY_AT)?;
+    let carried = ground
+        .entity(foe)
+        .and_then(|entity| entity.fighter)
+        .map(|fighter| fighter.pack.used);
+    ground.cutscene()?;
+    ground.run_script("probe_cutscene_grenade", FOE)?;
+    let mut thrown = None;
+    let (mut chosen, mut charged) = (false, false);
+    for step in 1..=steps(6000) {
+        ground.step();
+        let lobbed = (ground.last.entities.iter())
+            .filter_map(|entity| entity.missile)
+            .any(|bolt| bolt.owner == foe && bolt.lob.is_some_and(|lob| lob.row == FRAG));
+        if lobbed && thrown.is_none() {
+            thrown = Some(step as u64 * STEP_MS);
+        }
+        if let Some(fighter) = ground.entity(foe).and_then(|entity| entity.fighter) {
+            chosen |= fighter.pack.queued == Some(FRAG);
+            charged |= fighter.pack.charging_from.is_some();
+        }
+    }
+    let used = ground
+        .entity(foe)
+        .and_then(|entity| entity.fighter)
+        .map(|fighter| fighter.pack.used);
+    let up = ground.last.talk.party().is_some();
+    check(
+        thrown.is_some() && used == carried && up,
+        format!(
+            "the grenade chosen {chosen}, charged {charged}, flew after {thrown:?} ms; the pack's uses before {carried:?}, after {used:?}; the conversation up {up}"
+        ),
+    )
+}
+
+/// A blaster-wielding thrower in a held scene that is actively shooting a
+/// rival (`weapon_wait_ms > 0`) still pauses its blaster to prime and throw an
+/// unheld cutscene grenade rather than looping shots across the refire window.
+fn scene_grenade_not_carried_while_refiring() -> Found {
+    let mut ground = Ground::staged(
+        1,
+        Stage {
+            feud: true,
+            ..Stage::default()
+        },
+    )?;
+    let host = ground.body(0)?;
+    ground.put(host, [-6.0, -3.0]);
+    ground.place(TALKER, [-7.0, -3.0])?;
+    let foe = ground.place(FOE, GUNNER_AT)?;
+    ground.place(DUMMY, DUMMY_AT)?;
+    // Arm the thrower with a blaster and no grenades, as the Endar Spire's
+    // Sith trooper is armed.
+    let gunner = Sheet {
+        items: [None; crate::combat::items::KINDS],
+        faction: FEUD[0],
+        ..sturdy(Sheet::dev_soldier())
+    };
+    let foe_entity = {
+        let mut ids = ground
+            .world
+            .world
+            .query::<(bevy_ecs::entity::Entity, &Id)>();
+        ids.iter(&ground.world.world)
+            .find(|(_, id)| id.0 == foe)
+            .map(|(entity, _)| entity)
+            .ok_or("no foe entity")?
+    };
+    ground
+        .world
+        .world
+        .entity_mut(foe_entity)
+        .insert(super::super::PlayerSheet(gunner));
+    // Let the gunner attack the dummy and fire a blaster shot before the
+    // cutscene starts, so it is actively engaging with `weapon_wait_ms > 0`
+    // when the cutscene orders the unheld grenade.
+    ground.run_script("probe_attack_dummy", FOE)?;
+    let mut fired_blaster = false;
+    for _ in 0..steps(3000) {
+        ground.step();
+        let wait = ground
+            .fighter(foe, |fighter| fighter.weapon_wait_ms)
+            .unwrap_or(0);
+        if wait > 0 {
+            fired_blaster = true;
+            break;
+        }
+    }
+    ground.run_script("probe_clear", FOE)?;
+    ground.cutscene()?;
+    let wait_at_order = ground
+        .fighter(foe, |fighter| fighter.weapon_wait_ms)
+        .unwrap_or(0);
+    let carried = ground
+        .entity(foe)
+        .and_then(|entity| entity.fighter)
+        .map(|fighter| fighter.pack.used);
+    ground.run_script("probe_cutscene_grenade", FOE)?;
+    let mut thrown = None;
+    let mut extra_blaster_bolts = 0usize;
+    for step in 1..=steps(6000) {
+        ground.step();
+        let at = ground.last.time_ms;
+        let lobbed = (ground.last.entities.iter())
+            .filter_map(|entity| entity.missile)
+            .any(|bolt| bolt.owner == foe && bolt.lob.is_some_and(|lob| lob.row == FRAG));
+        if lobbed && thrown.is_none() {
+            thrown = Some(step as u64 * STEP_MS);
+        }
+        if thrown.is_none() {
+            extra_blaster_bolts += (ground.last.entities.iter())
+                .filter_map(|entity| entity.missile)
+                .filter(|bolt| bolt.owner == foe && bolt.lob.is_none() && bolt.from_ms == at)
+                .count();
+        }
+    }
+    let used = ground
+        .entity(foe)
+        .and_then(|entity| entity.fighter)
+        .map(|fighter| fighter.pack.used);
+    let up = ground.last.talk.party().is_some();
+    check(
+        fired_blaster
+            && wait_at_order > 0
+            && extra_blaster_bolts == 0
+            && thrown.is_some()
+            && used == carried
+            && up,
+        format!(
+            "blaster fired {fired_blaster}, wait at order {wait_at_order} ms, extra bolts {extra_blaster_bolts}, grenade flew after {thrown:?} ms; uses before {carried:?}, after {used:?}; conversation up {up}"
+        ),
+    )
 }
 
 /// A script's push outside a cast (`EffectForcePushTargeted`: the Endar
