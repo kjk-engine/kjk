@@ -25,7 +25,6 @@ use bevy::shader::ShaderRef;
 use kjk_game::lifecycle_view::SceneCamera;
 use kjk_game::rolloff::{LightingMode, linear_main_active};
 use kjk_game::sand_gust::SandGust;
-use kjk_game::sand_rise::SandRise;
 use kjk_game::scene::{PrimaryScene, SceneSpawn, game_to_bevy};
 use kjk_game::sky_now::{Reader, SkyNow, SkySet};
 use kjk_game::viewer::LoadedScene;
