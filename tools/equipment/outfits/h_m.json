@@ -137,6 +137,7 @@
    {"in": "thigh_front", "do": "groove", "outline": [[76.5, -8.2], [98.5, -6.2], [97, -0.8], [75.5, -2.4]], "width": 1.8, "depth": 0.8, "corner": 2.5},
    {"in": "back", "do": "bolt", "at": [101, 75], "size": 8},
    {"in": "back", "do": "bolt", "at": [107, 72.6], "size": 8},
-   {"in": "belt_side", "do": "bolt", "at": [43, 37.3], "size": 5}], "fine": {"fine_coat": 0.35, "fine_scratches": 1.2, "fine_weave_mm": 1.1}, "painted": 0.38}
+   {"in": "belt_side", "do": "bolt", "at": [43, 37.3], "size": 5}], "fine": {"fine_coat": 0.35, "fine_scratches": 1.2, "fine_weave_mm": 1.1}, "painted": 0.38, "unpainted": ["glove", "scarf"],
+   "by_hand": {"k1_04": {"cuff_front/paint": [0.83, 0.81, 0.72], "cuff_back/paint": [0.83, 0.81, 0.72]}}}
  ]
 }

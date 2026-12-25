@@ -125,6 +125,8 @@
    {"in": "thigh_front", "do": "slot", "outline": [[97, -6.5], [105, -8.5], [113, -7], [115, -3], [107, -0.6], [98, -2.4]], "depth": 2.5, "corner": 1.5},
    {"in": "thigh_front", "do": "groove", "outline": [[93.8, -7.2], [105, -10], [116, -8], [118.2, -2.6], [108, 0.8], [95, -1.4]], "width": 1.8, "depth": 0.8, "corner": 2.5},
    {"in": "back", "do": "bolt", "at": [101, 70.4], "size": 8},
-   {"in": "back", "do": "bolt", "at": [101.5, 66.4], "size": 8}], "fine": {"fine_coat": 0.35, "fine_scratches": 1.2, "fine_weave_mm": 1.1}, "painted": 0.38}
+   {"in": "back", "do": "bolt", "at": [101.5, 66.4], "size": 8}], "fine": {"fine_coat": 0.35, "fine_scratches": 1.2, "fine_weave_mm": 1.1}, "painted": 0.38, "unpainted": ["glove", "scarf", "belt", "belt_buckle", "belt_clip", "belt_side", "belt_hip", "belt_back", "belt_mid"],
+   "by_hand": {"k1_04": {"cuff_front/paint": [0.83, 0.81, 0.72], "cuff_back/paint": [0.83, 0.81, 0.72], "belt_hip/paint": [0.66, 0.68, 0.68], "belt_back/panel": [0.62, 0.58, 0.58]},
+    "k1_06": {"belt_side/plate": [0.7, 0.74, 0.76]}}}
  ]
 }

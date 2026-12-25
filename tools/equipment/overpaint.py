@@ -544,6 +544,8 @@ def lay_whole(c: Canvas, look: dict) -> None:
     if a.shape[0] != c.size:
         a = cv2.resize(a, (c.size, c.size), interpolation=cv2.INTER_AREA if a.shape[0] > c.size else cv2.INTER_LINEAR)
     a = T(a)[c.index >= 0]
+    for n in look.get("unpainted", ["glove"]):
+        a[bare_of_paint(c, n), 3] = 0
     d, sure, more, old, hue, lent = a[:, :3], a[:, 3].clamp(0, 1), a[:, 4:7], a[:, 7:10], a[:, 10:13], a[:, 13:]
     worn = c.base.clone()
     keep = c.rough.clone(), c.metal.clone(), c.height.clone(), c.glow.clone(), c.coat.clone()
@@ -588,6 +590,15 @@ def lay_whole(c: Canvas, look: dict) -> None:
     c.base = (worn * (1 - sure[:, None]) + painted_on * sure[:, None]).clamp(0, 1)
     if look["name"] in look.get("lights", {}):
         light_up(c, look["lights"][look["name"]], sure)
+
+
+def bare_of_paint(c: Canvas, name: str) -> torch.Tensor:
+    """The dots of a part or of a material that keep their plain colour. The first look of an outfit file names them with
+    `"unpainted": ["glove", "scarf"]`, and without this field it is only the gloves. A painter never meets the edge between a plate and the thin
+    cloth below it exactly, so the colour of the plate would lie on the cloth in patches."""
+    parts = [k for k, n in enumerate(c.names) if name in (n, n[:-2] if n[-2:] in ("_l", "_r") else n)]
+    mine = torch.isin(c.part.long(), T(parts, torch.long))
+    return mine | (c.kind == c.kinds.index(name)) if name in c.kinds else mine
 
 
 def patterned(c: Canvas, fine: torch.Tensor, sure: torch.Tensor, hard: torch.Tensor) -> torch.Tensor:
