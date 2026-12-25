@@ -1045,7 +1045,7 @@ def build(side: Side, session: str, names: list[str], always: bool, at_once: int
         passed[n] = got["code"] == 0
         say(f"{n}: {'passes its tests' if passed[n] else 'NOT FINISHED'} on {session}. The steps took {got['seconds']} s, and {got['bytes'] / 1e6:.0f} MB of results came back in {time.time() - t:.0f} s.")
 
-    for again in range(2):
+    for again in range(4):
         send = [rel for rel, n in want.items() if have.get(rel) != n]
         # A file that was deleted here must not stay there, because some steps look which files there are.
         gone = [rel for rel in have if rel not in want and (side.owner(rel) in names or not side.here(rel).is_file())]
@@ -1065,10 +1065,17 @@ def build(side: Side, session: str, names: list[str], always: bool, at_once: int
         if "lost" not in got:
             break
         takers = ThreadPoolExecutor(1)
+        # Another run can write a file while this one sends it, such as the results of another garment. The file then gets a new number.
+        now = side.shared()
+        for n in names:
+            now |= side.own(n)
         for rel in got["lost"]:
             have.pop(rel, None)
-        if again:
+            want[rel] = now.get(rel)
+        want = {rel: n for rel, n in want.items() if n}
+        if again == 3:
             raise RuntimeError(f"{session}: files are missing there: {', '.join(got['lost'][:5])}")
+        say(f"{label}: {len(got['lost'])} files have changed on the way, so they are sent again")
     side.memory(session, have)
     for j in jobs:
         if j.exception():
