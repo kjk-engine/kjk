@@ -1,4 +1,4 @@
-{"name": "c", "label": "Padded vest", "game": "k1", "model": "pfbcm", "side": "f", "middle": 8000, "texture": "pfbc01", "like": ["c_m", "crew_woman"], "without": ["cap_band"], "mirror": "left", "sew_slits": true, "neck": [[0, 107], [30, 107.9], [60, 110], [90, 112.8], [130, 116.4], [180, 117.6]],
+{"arms_out": 6, "name": "c", "label": "Padded vest", "game": "k1", "model": "pfbcm", "side": "f", "middle": 8000, "texture": "pfbc01", "like": ["c_m", "crew_woman"], "without": ["cap_band"], "mirror": "left", "sew_slits": true, "neck": [[0, 107], [30, 107.9], [60, 110], [90, 112.8], [130, 116.4], [180, 117.6]],
  "parts": [
   {"name": "arm_piping", "line": [[80, 6], [80, 28], [79, 50], [78, 65], [77, 80], [74, 92]]},
   {"name": "arm_stripe", "line": [[80, 6], [80, 28], [79, 50], [78, 65], [77, 80], [74, 92]]},
@@ -18,11 +18,21 @@
  "looks": [
   {"name": "k1_01", "label": "Brown", "items": [["k1", 1], ["tsl", 1]], "texture": "pfbc01",
    "lights": {"k1_07": {"in": ["chest_flap", "vest", "back_pad", "pouch", "pouch_flap", "chest_strap"], "glow": [0.2, 0.7, 1.0]}},
-   "by_hand": {"k1_04": {"suit/suit": [0.3, 0.155, 0.03], "suit/upper_suit": [0.37, 0.185, 0.03]},
+   "unpainted_in": {"k1_02": ["suit", "upper_suit", "vest/piping"],
+    "k1_03": ["suit", "upper_suit"],
+    "k1_04": ["suit", "upper_suit"],
+    "k1_05": ["suit", "upper_suit"],
+    "k1_06": ["vest/piping"],
+    "k1_07": ["suit", "upper_suit"],
+    "tsl_08": ["suit", "upper_suit", "vest/piping", "chest_flap/suede_dark"],
+    "tsl_09": ["suit"]},
+   "by_hand": {"k1_02": {"vest/piping": [0.48, 0.33, 0.13]},
+    "k1_04": {"suit/suit": [0.3, 0.155, 0.03], "suit/upper_suit": [0.37, 0.185, 0.03]},
+    "k1_06": {"vest/piping": [0.46, 0.26, 0.14]},
     "k1_07": {"suit/suit": [0.07, 0.05, 0.09], "suit/upper_suit": [0.08, 0.055, 0.095]},
-    "tsl_08": {"suit/suit": [0.135, 0.04, 0.115], "suit/upper_suit": [0.15, 0.04, 0.14]},
+    "tsl_08": {"suit/suit": [0.135, 0.04, 0.115], "suit/upper_suit": [0.15, 0.04, 0.14], "vest/piping": [0.214, 0.102, 0.137], "chest_flap/suede_dark": [0.235, 0.137, 0.165]},
     "tsl_09": {"suit/suit": [0.06, 0.04, 0.02], "suit/upper_suit": [0.03, 0.07, 0.13]}},
-   "materials": {
+   "always": ["hip_strap_back"], "materials": {
     "vest": {"like": "leather", "colour": [0.47, 0.28, 0.12], "rough": 0.5, "stains": 0.7},
     "suede": {"like": "leather", "colour": [0.6, 0.45, 0.28], "rough": 0.72, "stains": 0.6},
     "suede_dark": {"like": "leather", "colour": [0.54, 0.41, 0.28], "rough": 0.74, "stains": 0.5},

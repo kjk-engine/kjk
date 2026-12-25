@@ -1,4 +1,5 @@
 {
+"arms_out": 4,
  "name": "bl",
  "label": "Soldier clothes",
  "game": "k1",
@@ -51,16 +52,110 @@
  },
  "suit_folds": {
   "seconds": 0.9,
-  "loose": 1.5,
+  "loose": {
+   "trunk": 1.1,
+   "thigh": 1.3,
+   "shin": 1.5,
+   "upperarm": 1.5,
+   "forearm": 1.5
+  },
   "soft": 22,
   "tilt": {
-   "trunk": 15,
-   "thigh": 17,
+   "trunk": 22,
+   "thigh": 20,
    "shin": 17,
    "upperarm": 24,
    "forearm": 24
-  }
+  },
+  "starts": {
+   "places": [
+    {
+     "on": "trunk",
+     "at": [
+      0,
+      -3
+     ],
+     "reach": 170,
+     "deep": 1.3
+    },
+    {
+     "on": "trunk",
+     "at": [
+      40,
+      31
+     ],
+     "reach": 110,
+     "deep": 1.1
+    },
+    {
+     "on": "trunk",
+     "at": [
+      180,
+      2
+     ],
+     "reach": 130,
+     "deep": 0.9
+    },
+    {
+     "on": "trunk",
+     "at": [
+      88,
+      60
+     ],
+     "reach": 120,
+     "deep": 0.8
+    }
+   ],
+   "uneven": 0.7,
+   "quiet": 0.12,
+   "seed": 3,
+   "limbs": [
+    "trunk",
+    "thigh"
+   ]
+  },
+  "lines": [
+   {
+    "on": "trunk",
+    "line": [
+     [
+      174,
+      6
+     ],
+     [
+      150,
+      14
+     ],
+     [
+      122,
+      27
+     ]
+    ],
+    "high": 2.4,
+    "wide": 13
+   },
+   {
+    "on": "trunk",
+    "line": [
+     [
+      172,
+      2
+     ],
+     [
+      145,
+      4
+     ],
+     [
+      112,
+      10
+     ]
+    ],
+    "high": 2.2,
+    "wide": 13
+   }
+  ]
  },
+ "cut": {"turn": {"suit": 0, "tunic": 0, "coat": 0, "robe": 0, "shirt": 0, "skirt": 0, "trousers": 0}},
  "looks": [
   {
    "name": "k1_01",
@@ -1839,7 +1934,7 @@
     },
     {
      "in": "suit",
-     "do": "seam",
+     "do": "step",
      "on": "trunk",
      "line": [
       [
@@ -1848,14 +1943,31 @@
       ],
       [
        0,
-       13
+       -1.5
       ]
      ],
-     "width": 9
+     "width": 9,
+     "height": 0.6
     },
     {
      "in": "suit",
-     "do": "seam",
+     "do": "stitch",
+     "on": "trunk",
+     "line": [
+      [
+       1.17,
+       42
+      ],
+      [
+       1.17,
+       -1.5
+      ]
+     ],
+     "pitch": 3.2
+    },
+    {
+     "in": "suit",
+     "do": "step",
      "on": "trunk",
      "line": [
       [
@@ -1864,199 +1976,51 @@
       ],
       [
        180,
-       8
+       -1.5
       ]
      ],
-     "width": 9
+     "width": 9,
+     "height": 0.6
+    },
+    {
+     "in": "suit",
+     "do": "stitch",
+     "on": "trunk",
+     "line": [
+      [
+       178.83,
+       42
+      ],
+      [
+       178.83,
+       -1.5
+      ]
+     ],
+     "pitch": 3.2
     }
    ],
+   "fine": {"fine_coarse_mm": 0.65, "fine_weave_mm": 0.5},
    "materials": {
-    "suit": {
-     "colour": [
-      0.58,
-      0.69,
-      0.735
-     ],
-     "creases": 0.4
-    },
-    "shirt_band": {
-     "like": "suit",
-     "colour": [
-      0.55,
-      0.665,
-      0.715
-     ]
-    },
-    "pants": {
-     "like": "suit",
-     "colour": [
-      0.565,
-      0.68,
-      0.73
-     ],
-     "creases": 0.5,
-     "faded": 0.2,
-     "crests": 0.6
-    },
-    "gusset": {
-     "like": "leather",
-     "colour": [
-      0.67,
-      0.475,
-      0.235
-     ],
-     "rough": 0.62,
-     "folds": 0.6
-    },
-    "ochre": {
-     "like": "leather",
-     "colour": [
-      0.82,
-      0.53,
-      0.25
-     ],
-     "rough": 0.55,
-     "stains": 0.9
-    },
-    "orange": {
-     "like": "leather",
-     "colour": [
-      0.66,
-      0.31,
-      0.1
-     ],
-     "rough": 0.5,
-     "stains": 0.9
-    },
-    "cap": {
-     "like": "leather",
-     "colour": [
-      0.7,
-      0.325,
-      0.155
-     ],
-     "rough": 0.42,
-     "stains": 0.7
-    },
-    "cap_dark": {
-     "like": "leather",
-     "colour": [
-      0.235,
-      0.145,
-      0.115
-     ],
-     "rough": 0.45,
-     "stains": 0.4
-    },
-    "vest": {
-     "like": "leather",
-     "colour": [
-      0.225,
-      0.14,
-      0.115
-     ],
-     "rough": 0.5,
-     "stains": 0.4
-    },
-    "strap": {
-     "like": "leather",
-     "colour": [
-      0.36,
-      0.135,
-      0.095
-     ],
-     "rough": 0.45,
-     "stains": 0.4
-    },
-    "brown": {
-     "like": "leather",
-     "colour": [
-      0.27,
-      0.155,
-      0.1
-     ],
-     "rough": 0.48,
-     "stains": 0.4
-    },
-    "boot": {
-     "like": "leather",
-     "colour": [
-      0.14,
-      0.05,
-      0.043
-     ],
-     "rough": 0.45,
-     "stains": 0.4,
-     "folds": 0.6
-    },
-    "rubber": {
-     "colour": [
-      0.085,
-      0.08,
-      0.08
-     ],
-     "dirt": 0.15
-    },
-    "gauntlet": {
-     "like": "leather",
-     "colour": [
-      0.155,
-      0.102,
-      0.06
-     ],
-     "rough": 0.5,
-     "stains": 0.4,
-     "folds": 0.5
-    },
-    "glove": {
-     "colour": [
-      0.145,
-      0.096,
-      0.058
-     ]
-    },
-    "steel": {
-     "tone": 0.62
-    },
-    "iron": {
-     "like": "steel",
-     "metal": "iron",
-     "tone": 0.4
-    },
-    "green": {
-     "like": "plate",
-     "colour": [
-      0.285,
-      0.305,
-      0.24
-     ],
-     "rough": 0.45,
-     "wear": 0.8,
-     "stained": 0.45,
-     "rubbed": 0.75
-    },
-    "rose": {
-     "like": "plate",
-     "colour": [
-      0.56,
-      0.485,
-      0.485
-     ],
-     "rough": 0.42,
-     "wear": 0.6,
-     "stained": 0.6
-    },
-    "canvas": {
-     "like": "cloth",
-     "colour": [
-      0.68,
-      0.365,
-      0.092
-     ],
-     "weave": "coarse",
-     "folds": 0.7,
-     "wear": 0.5
-    }
+    "suit": {"colour": [0.58, 0.69, 0.735], "creases": 0.4, "threads": 0.3, "thin": 0.7},
+    "shirt_band": {"like": "suit", "colour": [0.55, 0.665, 0.715]},
+    "pants": {"like": "suit", "colour": [0.565, 0.68, 0.73], "creases": 0.5, "faded": 0.2, "crests": 0.6, "threads": 0.3, "thin": 0.7},
+    "gusset": {"like": "leather", "colour": [0.67, 0.475, 0.235], "rough": 0.62, "folds": 0.6},
+    "ochre": {"like": "leather", "colour": [0.82, 0.53, 0.25], "rough": 0.55, "stains": 0.9},
+    "orange": {"like": "leather", "colour": [0.66, 0.31, 0.1], "rough": 0.5, "stains": 0.9},
+    "cap": {"like": "leather", "colour": [0.7, 0.325, 0.155], "rough": 0.42, "stains": 0.7},
+    "cap_dark": {"like": "leather", "colour": [0.235, 0.145, 0.115], "rough": 0.45, "stains": 0.4},
+    "vest": {"like": "leather", "colour": [0.225, 0.14, 0.115], "rough": 0.5, "stains": 0.4},
+    "strap": {"like": "leather", "colour": [0.36, 0.135, 0.095], "rough": 0.45, "stains": 0.4},
+    "brown": {"like": "leather", "colour": [0.27, 0.155, 0.1], "rough": 0.48, "stains": 0.4},
+    "boot": {"like": "leather", "colour": [0.14, 0.05, 0.043], "rough": 0.45, "stains": 0.4, "folds": 0.6},
+    "rubber": {"colour": [0.085, 0.08, 0.08], "dirt": 0.15},
+    "gauntlet": {"like": "leather", "colour": [0.155, 0.102, 0.06], "rough": 0.5, "stains": 0.4, "folds": 0.5},
+    "glove": {"colour": [0.145, 0.096, 0.058]},
+    "steel": {"tone": 0.62},
+    "iron": {"like": "steel", "metal": "iron", "tone": 0.4},
+    "green": {"like": "plate", "colour": [0.285, 0.305, 0.24], "rough": 0.45, "wear": 0.8, "stained": 0.45, "rubbed": 0.75},
+    "rose": {"like": "plate", "colour": [0.56, 0.485, 0.485], "rough": 0.42, "wear": 0.6, "stained": 0.6},
+    "canvas": {"like": "cloth", "colour": [0.68, 0.365, 0.092], "weave": "coarse", "folds": 0.7, "wear": 0.5, "threads": 0.3}
    }
   }
  ],
@@ -4304,55 +4268,141 @@
    "over": [
     "chap"
    ],
-   "width": 27,
-   "line": [
+   "outline": [
     [
-     -20,
-     2.7
+     -31.0,
+     -0.8
     ],
     [
-     -8.5,
-     6.5
+     -24.3,
+     3.2
     ],
     [
-     -1.2,
-     10
+     -15.2,
+     7.1
     ],
     [
-     6.7,
-     14
+     -7.2,
+     11.1
     ],
     [
-     14,
-     18.5
+     -1.0,
+     14.9
     ],
     [
-     18,
-     22.5
+     5.1,
+     18.6
+    ],
+    [
+     10.7,
+     22.4
+    ],
+    [
+     27.0,
+     23.0
+    ],
+    [
+     21.7,
+     18.9
+    ],
+    [
+     15.2,
+     14.7
+    ],
+    [
+     8.7,
+     10.6
+    ],
+    [
+     -0.3,
+     6.6
+    ],
+    [
+     -11.7,
+     2.5
+    ],
+    [
+     -20.2,
+     -1.6
     ]
    ],
    "also": [
     {
      "on": "trunk",
-     "line": [
+     "outline": [
       [
-       45,
-       36
+       38.9,
+       35.6
       ],
       [
-       46.6,
-       28
+       39.3,
+       32.9
       ],
       [
-       48.7,
-       20
+       40.0,
+       30.2
       ],
       [
-       49.7,
-       16.2
+       40.9,
+       27.5
+      ],
+      [
+       41.9,
+       24.8
+      ],
+      [
+       43.0,
+       22.1
+      ],
+      [
+       44.1,
+       19.5
+      ],
+      [
+       45.2,
+       16.9
+      ],
+      [
+       46.1,
+       14.2
+      ],
+      [
+       54.7,
+       15.1
+      ],
+      [
+       54.0,
+       17.8
+      ],
+      [
+       53.3,
+       20.5
+      ],
+      [
+       52.6,
+       23.2
+      ],
+      [
+       52.0,
+       25.8
+      ],
+      [
+       51.5,
+       28.5
+      ],
+      [
+       51.0,
+       31.1
+      ],
+      [
+       50.7,
+       33.7
+      ],
+      [
+       50.8,
+       36.3
       ]
-     ],
-     "width": 32
+     ]
     }
    ]
   },

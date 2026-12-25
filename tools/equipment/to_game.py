@@ -333,6 +333,8 @@ def outfit(name: str, mod: Path, with_textures: bool = True) -> dict:
     }
     if extra := helpers([str(x) for x in m["bones"]], n):
         head["joints"] = [{k: x for k, x in one.items() if k != "bone"} for one in extra]
+    if o.get("arms_out"):
+        head["arms_out"] = float(o["arms_out"])
     if cloth:
         joints = bare(GENDER[o["side"]], set())[2]
         head["cloth"] = [guides.entry(name, c, rows[0], joints, gear) for c in cloth]

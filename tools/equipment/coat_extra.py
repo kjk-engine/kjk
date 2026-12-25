@@ -24,6 +24,18 @@ class Straps(cl.Hoop):
 
     straps: dict = {}
 
+    def __init__(self, w, o: dict, trousers, tunic) -> None:
+        belt = next(p for p in o["parts"] if p["name"] == "belt")
+        lean = belt.get("lean", 6)
+        if not np.ndim(lean):
+            super().__init__(w, o, trousers, tunic)
+            return
+        # `lean` as a line over the angle, 0 in front and 180 behind. So a belt can follow the waist at the sides and stay upright in front.
+        line = np.array(lean, float)
+        super().__init__(w, {**o, "parts": [{**p, "lean": line[:, 1].max()} if p is belt else p for p in o["parts"]]}, trousers, tunic)
+        wall = self.r_low - np.interp(np.minimum(self.u, 360 - self.u), *line.T) / 1000
+        self.r_high = np.maximum(self.r_high, self.tight(wall))
+
     def way(self, name: str, u):
         high, at = self.straps[name].get("tilt", (0, 0))
         return high / 1000 * np.sin(np.radians(u - at))

@@ -134,18 +134,19 @@ def steps(name: str) -> list[tuple[str, list, int]]:
     layers, skirt = form.get("layers", {}), "scales" in form          # `scales.py` adds a skirt of scales to what these programs do
     coat = "coat" in layers                                          # `coat.py` does the same for a coat over a robe
     gown = "gown" in form                                            # `gown.py` adds a long skirt and a cowl to plates
-    out = [("build", ["scales.py", "build", name] if skirt else ["gown.py", "build", name] if gown else ["coat.py", "build", name] if coat else ["build.py", name], 3), ("bind", ["coat.py", "bind", name] if coat else ["bind.py", name], 3), ("light", ["light.py", name], 3)]
-    if not layers:
+    costume = "costume" in form                                      # `costume.py` makes separate pieces that are worn over the underwear
+    out = [("build", ["scales.py", "build", name] if skirt else ["gown.py", "build", name] if gown else ["coat.py", "build", name] if coat else ["costume.py", "build", name] if costume else ["build.py", name], 3), ("bind", ["coat.py", "bind", name] if coat else ["costume.py", "bind", name] if costume else ["bind.py", name], 3), ("light", ["light.py", name], 3)]
+    if not layers and not costume:
         out.append(("folds", ["suit_folds.py", name], 2))
-    moving = skirt or gown or any("guide" in x for x in layers.values())
+    moving = skirt or gown or bool(costume and form["costume"].get("panels")) or any("guide" in x for x in layers.values())
     if moving:
-        out.append(("guides", ["scales.py", "guide", name] if skirt else ["gown.py", "guide", name] if gown else ["coat.py", "guide", name] if coat else ["guides.py", name], 0))
+        out.append(("guides", ["scales.py", "guide", name] if skirt else ["gown.py", "guide", name] if gown else ["coat.py", "guide", name] if coat else ["costume.py", "guide", name] if costume else ["guides.py", name], 0))
     out.append(("check", ["check.py", name, "all", ",".join(map(str, LEVELS))], 0))
     if more_looks(name):
         out.append(("looks", ["looks.py", name], 3))
     if paintings(name):
         out.append(("paint", ["overpaint.py", "back", name], 3))
-    out += [("maps", ["maps.py", name], 3), ("game", [*(["scales.py", "game"] if skirt else ["gown.py", "game"] if gown else ["coat.py", "game"] if coat else ["to_game.py"]), str(MOD), name], 0)]
+    out += [("maps", ["maps.py", name], 3), ("game", [*(["scales.py", "game"] if skirt else ["gown.py", "game"] if gown else ["coat.py", "game"] if coat else ["costume.py", "game"] if costume else ["to_game.py"]), str(MOD), name], 0)]
     out += [("cloth", ["cloth_check.py", name, "--mod", str(MOD)], 0)] if moving else []
     return [x for x in out if ORDER.index(x[0]) <= ORDER.index(UNTIL)]
 
@@ -173,7 +174,19 @@ def garments() -> list[str]:
 
 # ------------------------------------------------ which files a step reads
 
-KINDS = {"outfit": lambda x: outfit_file.load(x, more=True), "form": outfit_file.form, "written": outfit_file.load,
+ARMS = "arms_out"                       # the turn of the upper arms, which only the steps in `POSED` read
+POSED = "check", "game", "cloth"
+CUT = "cut"                             # the threads and the seams of the panels (`cut.py`), which only the steps in `SEWN` read
+SEWN = "light", "maps"
+
+
+def without_arms(o: dict) -> dict:
+    return {k: v for k, v in o.items() if k not in (ARMS, CUT)}
+
+
+KINDS = {"outfit": lambda x: without_arms(outfit_file.load(x, more=True)), "form": lambda x: without_arms(outfit_file.form(x)),
+         "written": lambda x: without_arms(outfit_file.load(x)), "arms": lambda x: outfit_file.load(x).get(ARMS, 0),
+         "cut": lambda x: outfit_file.load(x).get(CUT, {}),
          "found": lambda x: json.loads((HERE / "outfits/looks" / f"{x}.json").read_text(encoding="utf-8")), "rows": own_rows}
 # The names of files in a stamp begin with one of these places. So a stamp also holds on another computer, such as those of far.py.
 PLACES = {"build": BUILD, "mod": MOD, "repo": REPO, "work": WORK}
@@ -221,7 +234,7 @@ def number(path: str) -> str:
     """The contents of a file as a short number. A Python file counts without its comments and its texts for people.
 
     `outfit:h_m` stands for everything in this outfit file, `form:h_m` for everything but its looks, `written:h_m` for everything but the
-    looks that `looks.py` has found, and `found:h_m` for these. `rows:heavy_repeater/areas.json` stands for the rows of this weapon in areas.json."""
+    looks that `looks.py` has found, and `found:h_m` for these. `arms:h_m` is the turn of the arms alone, and `cut:h_m` is the cut of the panels alone. `rows:heavy_repeater/areas.json` stands for the rows of this weapon in areas.json."""
     kind, _, name = path.partition(":")
     if kind in KINDS:
         try:
@@ -325,7 +338,7 @@ class Watch:
                 files[place(p)] = "changed while it ran" if p.endswith(".py") and os.path.getmtime(p) > self.start else number(p)
         if (HERE / "outfits" / f"{stamp.parent.name}.json").is_file():
             name = stamp.parent.name
-            for p in [f"written:{name}", *([f"found:{name[:-1]}m"] if name[-1] == "f" else [])] if stamp.stem == "looks" else [f"{'outfit' if stamp.stem in PAINT else 'form'}:{name}"]:
+            for p in [f"written:{name}", *([f"found:{name[:-1]}m"] if name[-1] == "f" else [])] if stamp.stem == "looks" else [f"{'outfit' if stamp.stem in PAINT else 'form'}:{name}", *([f"arms:{name}"] if stamp.stem in POSED else []), *([f"cut:{name}"] if stamp.stem in SEWN else [])]:
                 files[p] = number(p)
         remember()
         stamp.parent.mkdir(parents=True, exist_ok=True)
@@ -514,7 +527,12 @@ def due(name: str, step: str) -> str:
     # Files that somebody else puts there: the paintings, and what the tools have read from them.
     new = {"maps": lambda: sorted((BUILD / name).glob("detail*.npz")), "game": lambda: [BUILD / name / "maps" / x["name"] / f"0_{k}.png" for x in outfit_file.ready(name)["looks"] for k in ("colour", "normal")], "paint": lambda: paintings(name)}.get(step)
     script = next((HERE / argv[0] for x, argv, _ in steps(name) if x == step), None)
-    return changed(STAMPS / name / f"{step.replace(' ', '_')}.json", new() if new else [], script, design_file(name) if name in weapons() else None)
+    stamp = STAMPS / name / f"{step.replace(' ', '_')}.json"
+    if step in POSED and stamp.is_file() and name in garments() and outfit_file.load(name).get(ARMS) and f"arms:{name}" not in json.loads(stamp.read_text(encoding="utf-8"))["files"]:
+        return "the turn of the arms is new"
+    if step in SEWN and stamp.is_file() and name in garments() and outfit_file.load(name).get(CUT) and f"cut:{name}" not in json.loads(stamp.read_text(encoding="utf-8"))["files"]:
+        return "the cut of the panels is new"
+    return changed(stamp, new() if new else [], script, design_file(name) if name in weapons() else None)
 
 
 def alone(name: str):

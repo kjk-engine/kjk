@@ -1,4 +1,4 @@
-{"name": "k", "label": "Armored flight suit", "game": "tsl", "model": "pmbkm", "side": "m", "texture": "pmbk01", "mirror": "left", "loose": false, "patch_folds": true, "middle": 9500, "largest": 34000, "clearance": 5, "sew_slits": true, "suit_folds": {"inside": 4}, "wrist": 97, "sleeve": 76, "neck": [[0, 112.6], [30, 114], [45, 115.4], [60, 117.6], [72, 150], [180, 150]], "neck_gap": 3, "neck_fill": [[0, 112], [30, 113.4], [45, 114.6], [60, 115.8], [75, 117], [90, 118.6], [120, 120.6], [150, 121], [180, 121]], "gloves": {"start": 0.76, "material": "glove"},
+{"arms_out": 4, "name": "k", "label": "Armored flight suit", "game": "tsl", "model": "pmbkm", "side": "m", "texture": "pmbk01", "mirror": "left", "loose": false, "patch_folds": true, "middle": 9500, "largest": 34000, "clearance": 5, "sew_slits": true, "suit_folds": {"inside": 4}, "wrist": 97, "sleeve": 76, "neck": [[0, 112.6], [30, 114], [45, 115.4], [60, 117.6], [72, 150], [180, 150]], "neck_gap": 3, "neck_fill": [[0, 112], [30, 113.4], [45, 114.6], [60, 115.8], [75, 117], [90, 118.6], [120, 120.6], [150, 121], [180, 121]], "gloves": {"start": 0.76, "material": "glove"},
  "parts": [
   {"name": "calm_side", "on": "trunk", "kind": "zone", "material": "suit", "fair": 60, "outline": [[54, 82], [62, 84], [130, 80], [152, 80], [152, 62], [118, 60], [80, 62], [54, 70]]},
   {"name": "calm_front", "on": "trunk", "kind": "zone", "material": "suit", "fair": 60, "outline": [[-6, 62], [66, 62], [66, 28], [-6, 28]]},
@@ -131,7 +131,7 @@
    {"in": "suit", "do": "stitch", "on": "trunk", "line": [[3.6, 125], [3.6, 102]], "pitch": 4, "colour": [0.3, 0.31, 0.42]},
    {"in": "suit", "do": "seam", "on": "trunk", "line": [[0, 107.4], [14, 107], [27, 105.4], [36, 104]], "width": 7, "colour": [0.3, 0.31, 0.42]},
    {"in": "suit", "do": "seam", "on": "trunk", "line": [[0, 116.4], [20, 116.8], [40, 117.8], [56, 119.4]], "width": 7, "colour": [0.3, 0.31, 0.42]},
-   {"in": "suit", "do": "seam", "on": "trunk", "line": [[0, 40], [0, 8]], "width": 8, "colour": [0.3, 0.31, 0.42]},
+   {"in": "suit", "do": "seam", "on": "trunk", "line": [[0, 40], [0, 1.5]], "width": 8, "colour": [0.3, 0.31, 0.42]},
    {"in": "suit", "do": "seam", "on": "trunk", "line": [[78, 50], [77, 40], [76, 30]], "width": 7, "colour": [0.3, 0.31, 0.42]},
    {"in": "suit", "do": "seam", "on": "trunk", "line": [[28, 38], [27, 30], [24, 22]], "width": 6, "colour": [0.3, 0.31, 0.42]},
    {"in": "suit", "do": "seam", "on": "upperarm", "line": [[-30, 46], [-10, 42], [10, 82], [14, 100], [16, 112]], "width": 7, "colour": [0.3, 0.31, 0.42]},

@@ -61,6 +61,9 @@ class Coat:
               which it does so. Through a wide gap one looks past the tunic and sees the bare arm in the sleeve
     tunic_to  the height where the tunic ends below the coat (default 5 above the top of the guide). When it is too low, one looks
               through the open front past the side of the tunic and sees the bare arm in the sleeve
+    beside    how far the sleeve reaches toward the trunk, over the place along the arm: millimetres from the plane in which the elbow bends.
+              An arm that hangs down lies with this side beside the trunk. Without the field the sleeve has the shape of the original
+    turn      turns the wide sleeve around the arm, over the place along the arm: degrees from the trunk toward the back
     lining    closes the sleeves inside with gathered cloth, see `lining`
     join      two heights. Below the first one the coat hangs free, and above the second one it lies on the shoulders
     """
@@ -143,6 +146,8 @@ class Coat:
         near = drape.Solid(w.skin.v, w.skin.f, grid=grid, box=box, whole_box=True).field
         old = drape.Solid(w.s.v, w.s.f, grid=grid, box=box, whole_box=True).field
         at = np.stack(np.meshgrid(*[box[0][k] + grid * np.arange(near.shape[k]) for k in range(3)], indexing="ij"), -1)
+        if "turn" in p:
+            old = self.turned(old, at, box[0], grid)
         y = at[..., 1]
         some = np.abs(near) < 0.10
         give = np.zeros(near.shape, np.float32)
@@ -160,13 +165,56 @@ class Coat:
         # The original only gives the shape of the sleeves. Its hood stands up behind the neck, and ours lies on the back.
         trunk = (1 - STEP(0.0, 0.05, np.abs(at[..., 0]) - np.interp(y, [0.8, low, high], [0.30, 0.27, 0.20])))
         legs = 1 - STEP(low - 0.32, low - 0.27, y)
-        field = np.minimum(np.minimum(near + 0.5 * legs, old + 0.5 * np.maximum(trunk, legs)), hang)
+        field = np.minimum(near + 0.5 * legs, old + 0.5 * np.maximum(trunk, legs))
+        if "beside" in p:
+            field = self.flattened(field, at)
+        field = np.minimum(field, hang)
         x, f, _, _ = marching_cubes(ndimage.gaussian_filter(field, 0.007 / grid), 0.0)
         x = x * grid + box[0]
         n = np.cross(x[f[:, 1]] - x[f[:, 0]], x[f[:, 2]] - x[f[:, 0]])
         f = f[:, :: 1 if ((x[f].mean(1) - x.mean(0)) * n).sum() > 0 else -1].astype(int)
         x, f, _ = sh.biggest(x, f, [], 0.5)
         return x, f
+
+    def aside(self, x):
+        """The place along the arm, the way from the elbow toward the trunk in metres, upright on the plane in which the elbow bends, and that
+        direction. The places are given for the left arm, and points of the right arm are taken in the mirror. Far from the arms the place is 0."""
+        j, q = cl.joints(self.w.side), np.abs(x[..., :1]) * [1, 0, 0] + x * [0, 1, 1]
+        way = core.unit(np.cross(j["forearm_l"] - j["upperarm_l"], j["hand_l"] - j["forearm_l"]))
+        way = -way * np.sign(way[0])
+        at, far, _ = cl.limb(self.w.side, "arm", q, 1)
+        return np.where((far < 0.27) & (q[:, 0] > 0.2), at, 0), (q - j["forearm_l"]) @ way, way
+
+    def flattened(self, field, at):
+        """Cuts the side of the sleeves that lies beside the trunk along a plane, with a round corner."""
+        some = np.nonzero((field.ravel() < 0.05) & (np.abs(at[..., 0]).ravel() > 0.2))[0]
+        s, far, _ = self.aside(at.reshape(-1, 3)[some])
+        line = np.array(self.p["beside"], float)
+        # The plane goes away from the arm above the first place, so the armpit keeps its shape.
+        cut = far - np.interp(s, line[:, 0], line[:, 1] / 1000) - np.maximum(line[0, 0] - s, 0) * 0.4
+        old, k = field.ravel()[some], 0.012
+        soft = np.maximum(old, cut) + k / 4 * np.maximum(1 - np.abs(old - cut) / k, 0) ** 2
+        out = field.copy().ravel()
+        out[some] = np.where(s > 0, soft, old)
+        return out.reshape(field.shape)
+
+    def turned(self, field, at, low, grid: float):
+        """The form of the original with its wide sleeves turned around the forearm."""
+        j, x = cl.joints(self.w.side), at.reshape(-1, 3)
+        some = np.nonzero(np.abs(x[:, 0]) > 0.2)[0]
+        s, _, _ = self.aside(x[some])
+        line = np.array(self.p["turn"], float)
+        angle = np.radians(np.interp(s, line[:, 0], line[:, 1]))
+        some, angle = some[angle > 0], angle[angle > 0]
+        sign = np.where(x[some, 0] > 0, 1.0, -1.0)[:, None] * [1, 0, 0] + [0, 1, 1]
+        q, axis = x[some] * sign - j["forearm_l"], core.unit(j["hand_l"] - j["forearm_l"])
+        # The cloth comes from the side of the trunk, so the way back goes toward it.
+        c, d = np.cos(angle)[:, None], np.sin(angle)[:, None]
+        q = q * c + np.cross(q, axis) * d + np.outer(q @ axis, axis) * (1 - c)
+        q = (q + j["forearm_l"]) * sign
+        out = field.copy().ravel()
+        out[some] = ndimage.map_coordinates(field, ((q - low) / grid).T, order=1, mode="nearest")
+        return out.reshape(field.shape)
 
     def inside(self, x):
         """How far inside the cloth a place of the closed form lies, in metres. Below 0 it is cut away."""
@@ -210,6 +258,13 @@ class Coat:
         # The front edge carries a second layer of cloth, which is stiffer.
         return (wave - 0.45) * deep * (0.35 + 0.65 * STEP(0.03, 0.12, self.front(x))) * ~self.end(x)[0]
 
+    def calm(self, x):
+        """How deep the folds of the sleeves are. On the flat side beside the trunk they only have a quarter of their depth."""
+        if "beside" not in self.p:
+            return 1.0
+        s, far, _ = self.aside(x)
+        return 1 - 0.75 * STEP(0.03, 0.01, np.interp(s, *np.array(self.p["beside"], float).T) / 1000 - far)
+
     def sleeves(self, x, seed: int = 7):
         """Folds of the wide sleeves: soft ones around the elbow, and long slanting ones down from the shoulder."""
         import folds as fo
@@ -238,7 +293,7 @@ class Coat:
                 a = rng.uniform(-0.2, 0.2)
                 out.append(fo.Fold(fo.bent([a - 0.09, c + 0.012 * turn], [a + 0.09, c - 0.012 * turn], rng.normal(0.05, 0.05)), 0.016, rng.uniform(0.5, 0.8) * high, start=0.05, end=0.08, grow=0.4))
                 turn = -turn
-            lift[on] = cl.around(m, out, "arm") * STEP(0.15, 0.35, at) * STEP(0.055, 0.095, end[on]) * (1 - STEP(-0.03, 0.0, self.shawl_inside(x[on])[0]))
+            lift[on] = cl.around(m, out, "arm") * self.calm(x[on]) * STEP(0.15, 0.35, at) * STEP(0.055, 0.095, end[on]) * (1 - STEP(-0.03, 0.0, self.shawl_inside(x[on])[0]))
         # The folds fade out before the cloth of the body begins. Otherwise they end in a jagged step in the armpit.
         body = self.whole[0][~self.end(self.whole[0])[0]]
         return lift * STEP(0.0, 0.035, core.B.cKDTree(body).query(x, distance_upper_bound=0.04)[0].clip(max=0.04))
@@ -407,7 +462,7 @@ def make(name: str, o: dict, keep: dict | None = None) -> dict:
 
     def extra(what):
         """The belt or the binding from `coat_extra.py`, for the garments that ask for it."""
-        if what == "Hoop" and not any("tilt" in b for b in o["parts"]):
+        if what == "Hoop" and not any("tilt" in b or np.ndim(b.get("lean", 6)) for b in o["parts"]):
             return cl.Hoop
         import coat_extra
 
@@ -434,11 +489,25 @@ def make(name: str, o: dict, keep: dict | None = None) -> dict:
     # ---- tunic and skirt
     p = layers["tunic"]
     tun = once("tunic", p, lambda: cl.Tunic(w, p))
-    top = once("folds of the tunic", p, lambda: cl.lay(tun.v, tun.f, tun.cloth, [body], [(tun.upper, tun.lower, 0.005)], folds=lambda x: cl.tunic_folds(tun, x), **p["sim"]))
-    p = layers["skirt"]
     rings = [b for b in o["parts"] if b.get("ring")]
-    hoop = once("sash", (p, rings, layers["trousers"], layers["tunic"]), lambda: extra("Hoop")(w, o, leg[1], top[1]))
-    top = (top[0], hoop.meet(top[1], layers["tunic"]["thick"] / 1000), top[2])
+    solid, sim, first = [body], p["sim"], None
+    if "blouse" in p:
+        # The sash comes first, around the tunic without its folds. Then the cloth hangs over it, see `cloth_layers.make`.
+        first = once("sash before the folds", (p, rings, layers["trousers"]), lambda: extra("Hoop")(w, o, leg[1], tun.v))
+        solid = [body, drape.Solid(*first.disc(p.get("belt_out", 5) / 1000), 0.0016, 0.004, rub=0.6)]
+    if "stiff" in p:
+        sim = {**sim, "bend": lambda x: p["sim"]["bend"] * (1 + p["stiff"] * tun.beside_front(x))}
+    top = once("folds of the tunic", (p, rings), lambda: cl.lay(tun.v, tun.f, tun.cloth, solid, [(tun.upper, tun.lower, 0.005)], folds=lambda x: cl.tunic_folds(tun, x), **sim))
+    if "press" in p:
+        top = (top[0], tun.pressed(*top), top[2])
+    if "band_calm" in p:
+        top = (top[0], tun.calm_band(*top), top[2])
+    p = layers["skirt"]
+    hoop = once("sash", (p, rings, layers["trousers"], layers["tunic"]), lambda: first or extra("Hoop")(w, o, leg[1], top[1]))
+    top = (top[0], hoop.meet(top[1], layers["tunic"]["thick"] / 1000, top[0] if first else None), top[2])
+    if layers["tunic"].get("calm"):
+        # `meet` pushes the tunic out to the edge of the sash. Without this a sharp lip stays there, which throws short dark shadows.
+        top = (top[0], tun.calm(top[1], top[2]), top[2])
     ski = once("skirt", (p, layers["trousers"], rings), lambda: Under(w, p, leg[1], hoop))
     boot = once("boots", layers["boots"], lambda: cl.Boots(w, layers["boots"]))
     vest = once("undershirt", layers["shirt"], lambda: cl.shirt(w, layers["shirt"]))
@@ -555,7 +624,9 @@ def lining(c: Coat, x, f, thick: float, p: dict, around: int = 72, rows: int = 9
 
     glove     the place along the arm where the lining lies on the glove, 1 is the elbow and 2 the wrist
     sleeve    the place where it meets the sleeve
+    inside    how many millimetres it stays inside the cloth of the sleeve, 3 without the field. In a bent arm its edge may come through the cloth
     """
+    deep = p.get("inside", 3) / 1000
     j, skin = cl.joints(c.w.side), c.w.skin
     start, way = j["forearm_l"], core.unit(j["hand_l"] - j["forearm_l"])
     long = np.linalg.norm(j["hand_l"] - j["forearm_l"])
@@ -568,7 +639,7 @@ def lining(c: Coat, x, f, thick: float, p: dict, around: int = 72, rows: int = 9
     body, coat = near(skin.v, skin.f), near(x, f)
     # At the glove it starts just above the skin, so its edge lies in the glove. At the sleeve it ends 3 mm inside the cloth.
     low = first_hit(place(p["glove"]), out, skin.v, body, True) + 0.0008
-    high = first_hit(place(p["sleeve"]), out, x, coat) - thick / 2 - 0.003
+    high = first_hit(place(p["sleeve"]), out, x, coat) - thick / 2 - deep
     if not (np.isfinite(low) & np.isfinite(high)).all() or low.max() > 0.09 or high.max() > 0.25:
         raise SystemExit("The lining does not find the glove or the sleeve all around the arm")
     high = np.minimum(high, even(high, 1.0))
@@ -598,7 +669,7 @@ def lining(c: Coat, x, f, thick: float, p: dict, around: int = 72, rows: int = 9
     _, _, wide, at = around_arm(x[np.unique(coat)])
     s, flat, r, mine = around_arm(v)
     d, i = core.B.cKDTree(at).query(mine, k=12)
-    r = np.where(d[:, 0] < 0.01, np.minimum(r, wide[i].min(1) - thick / 2 - 0.003), r)
+    r = np.where(d[:, 0] < 0.01, np.minimum(r, wide[i].min(1) - thick / 2 - deep), r)
     v = start + s[:, None] * way + flat * r[:, None]
     return sh.thicken(v, g, 0.0016, 0.0008, inside=np.zeros(len(v), bool), source=v, body=0.5)
 
@@ -680,7 +751,8 @@ def coat_parts(c: Coat, p: dict, over: list, pile) -> None:
         y = even_rim(y, g, 0.007)
         m = sh.thicken(y, g, own, own / 2.2, source=v)
         m["pair"] = m["sheet"].copy()
-        pile.add(name, "coat", m)
+        # The hood may have a material of its own, such as a lighter cloth.
+        pile.add(name, q.get("material", "coat") if name == "shawl" else "coat", m)
 
 
 # ------------------------------------------------ the bones

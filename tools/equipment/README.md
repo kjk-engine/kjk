@@ -60,6 +60,7 @@ designs, and `python item_list.py open` lists the ones that are not finished.
    in this frame. `$Q --gb 3 -- $PY closeup.py h_m out.png -1 0 1.3 0 0.9` draws the fine form with its colours. `$PY overpaint.py views h_m k1_01`
    draws the finished garment and the original from the same six places.
    `$PY buried.py h_m 4` lists parts that come through a part which lies on them. It is a report without a limit, so look at each pair in a picture.
+   `$PY folded.py e_f` lists the triangles of plates and other stiff parts that are folded over. It is also a report without a limit.
 5. Compare every part with the original from all four sides, and correct the outlines until number, form, place and colour match.
 
 ## Clothing, pockets and belts of an armor
@@ -180,6 +181,9 @@ other. The test does the same. The rule is `Tuck` in `crates/character_gen/src/d
   helper joint between the bones around it (`joints.py`). The helper joint turns by the share of each bone and keeps the size of the plate. The
   number says how many millimetres its fixed place lies below the middle of the plate. The parts that sit on the plate follow it.
   The game and Studio work out the helper joint in each frame, and `docs/EQUIPMENT-BUILD.md` describes how the files hold it.
+- A hand, a forearm or a sleeve goes into the belt, the tunic or the hip in calm clips, because the clothes are thicker than those of the
+  games. `"arms_out": 4` in the outfit file turns the upper arms outward by 4 degrees while the outfit is worn (`arms_out.py`). The game and
+  Studio use the same rule (`crates/character_gen/src/arms_out.rs`). `$PY arms_out.py` compares the two, and has to run after a change of either.
 - The skin of an armpit or a groin comes through the suit. `out_of_skin` in `build.py` lifts the suit, and `unfold` smooths folds.
 
 ## Lines, screws, seams and folds
@@ -215,6 +219,19 @@ pictures of the finished mesh. A painter works only on a garment that has passed
 4. Look at the garment in Studio from 1 metre away. Repaint a picture when an edge has moved, or when light was painted.
 
 The paintings survive a change of the body or of an outline. Run only step 3 again after such a change.
+
+Loose clothes of cloth use the material `woven` from `worn.py` (`"like": "woven"`). The older `cloth` paints bundles of threads that are 1.6 mm
+wide, and from 1 metre they look like a net. `woven` leaves the threads to the game and has creases in the relief instead of painted shade.
+The heads of `worn.py` and `cut.py` describe all fields. These are the important ones.
+
+- `"fine": {"fine_coarse_mm": 0.65, "fine_weave_mm": 0.5}` in the first look says how thick the threads are that the game draws. Fine wool and
+  linen have 0.4 to 0.7 mm. Without the field a coarse cloth has threads of 1.6 mm.
+- `cut` at the top of the outfit file says which way the threads of each panel run, and which layers show their sewn seams. After a
+  change of `cut` the texture has another layout. Run `light.py`, `guides.py` for hanging cloth, and `overpaint.py back` for painted looks again.
+- `creases` in a material of the kind `woven` says how high the wide creases are, and the usual value is 1. A garment whose shape has these
+  folds already takes `"creases": 0, "thin": 1`, which leaves only creases of about 5 mm.
+- `"thin": 1` also works on the suit below other clothes.
+- `use` in a look says how much the garment has been worn. Without it nothing is worn.
 
 A material in an outfit file can have these numbers for its wear.
 
@@ -266,6 +283,19 @@ The colours of a look may change after its pictures were painted, for example wh
 pictures below the paintings with the colours of today and finds such parts (`older`). There it takes the colour of the painting and not a
 factor on a colour that no longer exists. When the painter gave a part of one colour another hue, that hue wins (`another_hue`). Each sewn
 stripe has a colour of its own in `outfits/looks`, such as `arm_piping/yellow_stripe`.
+
+A painter sometimes gives one part a wrong colour in one of the pictures. The field `unpainted_in` in the first look of the outfit file then
+names the look and the parts that keep their own material there. A name with a stroke, such as `vest/piping`, means one material on one part.
+The colour of such a part can be written down in `by_hand`:
+
+    "unpainted_in": {"k1_02": ["suit", "upper_suit", "vest/piping"]},
+    "by_hand": {"k1_02": {"vest/piping": [0.48, 0.33, 0.13]}}
+
+A dot of the mesh that lies more than 3 mm below another part in a picture takes nothing from this picture. A plate lies only a few
+millimetres above the leather, and without this rule its colour came out on the leather beside it.
+
+A detail with the field `looks`, such as `"looks": ["k1_02", "k1_07"]`, is only drawn in these looks. The belt that runs over the front panel
+of the woman's E uses it, because only four of the ten originals have a belt there.
 
 Some looks have lamps, such as the blue tubes on the chest of C look 7. The field `lights` in the first look of the outfit file names the
 look, the parts with lamps and the colour of the light. Bright dots with this hue on these parts then glow in their painted colour:

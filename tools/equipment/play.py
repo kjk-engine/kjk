@@ -4,16 +4,19 @@
 
 The folders are play/k1 and play/tsl. Their files are links to the finished garments, weapons and masks, so they take no room. Run it
 again after a rebuild. Start the game with `kjk play --profile play/k1.toml`.
+
+The program needs no other tool of this folder. The garments only fit the new bodies. Without the bodies in `mod_remade`, the folders hold the weapons and masks alone.
 """
 from __future__ import annotations
 
+import json
 import os
 import shutil
 from pathlib import Path
 
-from common import EQ, read_json, say, write_json
-from rebuild import MOD
-
+# This file needs none of the other tools, so everybody who only wants to use the equipment can run it with a plain Python.
+EQ = Path(os.environ.get("MPFB_WORK_DIR", Path(__file__).resolve().parents[1] / "mpfb_mannequin/work_mpfb")) / "equipment"
+MOD = EQ / "mod_remade"
 PLAY = EQ / "play"
 # A folder for KOTOR 2 comes after the folder for both games, because its files replace those.
 MORE = {"k1": [EQ / "weapons/mod", EQ / "masks/mod"], "tsl": [EQ / "weapons/mod", EQ / "weapons/mod_tsl", EQ / "masks/mod", EQ / "masks/mod_tsl"]}
@@ -45,24 +48,34 @@ PEOPLE = {
 }
 
 
+def write_json(path: Path, data) -> None:
+    path.write_text(json.dumps(data, indent=1), encoding="utf-8")
+
+
 def main() -> None:
+    bodies = (MOD / "mpfb_morphs").is_dir()
+    if not bodies:
+        print(f"The new bodies are missing in {MOD}, so the garments are left out.")
     for game, people in PEOPLE.items():
         to = PLAY / game
         shutil.rmtree(to, ignore_errors=True)
-        for mod in [MOD, *MORE[game]]:
+        for mod in [*([MOD] if bodies else []), *MORE[game]]:
             for p in mod.rglob("*") if mod.is_dir() else ():
                 q = to / p.relative_to(mod)
                 if p.is_file() and p.name not in ("mod.toml", "equipment.json"):
                     q.parent.mkdir(parents=True, exist_ok=True)
                     q.unlink(missing_ok=True)
                     os.link(p, q)
-        (to / "mpfb_gear").mkdir(parents=True, exist_ok=True)
         (to / "mod.toml").write_text(MANIFEST.format(game), encoding="utf-8")
-        rows = [r for r in read_json(MOD / "mpfb_gear/equipment.json")["outfits"] if r["game"] == game]
+        (PLAY / f"{game}.toml").write_text(PROFILE.format(game, to.as_posix()), encoding="utf-8")
+        if not bodies:
+            print(f"{game}: weapons and masks, profile {PLAY / game}.toml")
+            continue
+        (to / "mpfb_gear").mkdir(parents=True, exist_ok=True)
+        rows = [r for r in json.loads((MOD / "mpfb_gear/equipment.json").read_text(encoding="utf-8"))["outfits"] if r["game"] == game]
         write_json(to / "mpfb_gear/equipment.json", {"version": 1, "outfits": rows})
         write_json(to / "mpfb_gear/people.json", {"version": 1, "people": [{"game": game, "body": b, "gender": g} | ({"head": h} if h else {}) for b, g, h in people]})
-        (PLAY / f"{game}.toml").write_text(PROFILE.format(game, to.as_posix()), encoding="utf-8")
-        say(f"{game}: {len(rows)} looks of garments, profile {PLAY / game}.toml")
+        print(f"{game}: {len(rows)} looks of garments, profile {PLAY / game}.toml")
 
 
 if __name__ == "__main__":

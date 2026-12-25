@@ -466,15 +466,18 @@ class Canvas(Dots):
         ch = pt.chart_of(p, self.charts)
         return self.xy[i], lambda q: ch.metres(q[:, 0], q[:, 1])
 
-    def rim(self, name: str, i: torch.Tensor) -> tuple:
-        """For a layer of cloth, which has no outline in the outfit file: how far dots lie from its open edge, and where along this edge."""
+    def rim(self, name: str, i: torch.Tensor, e=None, at=None) -> tuple:
+        """For a layer of cloth, which has no outline in the outfit file: how far dots lie from its open edge, and where along this edge.
+        `e` can name other lines on the layer, such as its seams, as pairs of points, and `at` the places of the points on them."""
         import layout
         import sheets
 
         m = self.mesh
-        e = layout.rim_of(m["f"][(m["part"] == self.names.index(name)) & (m["face"] == 0)])
-        # An edge below a cover is no hem.
-        e = e[(np.abs(m["deep"][e]) < 1e-4).all(1)]
+        at = m["v"] if at is None else at
+        if e is None:
+            e = layout.rim_of(m["f"][(m["part"] == self.names.index(name)) & (m["face"] == 0)])
+            # An edge below a cover is no hem.
+            e = e[(np.abs(m["deep"][e]) < 1e-4).all(1)]
         after = dict(zip(e[:, 0].tolist(), e[:, 1].tolist()))
         starts = [a for a in after if a not in set(after.values())]
         spots, runs, run = [], [], 0.0
@@ -483,7 +486,7 @@ class Canvas(Dots):
             a = next(iter(after)) if a is None else a
             while a in after:
                 b = after.pop(a)
-                p, q = m["v"][a], m["v"][b]
+                p, q = at[a], at[b]
                 long = float(np.linalg.norm(q - p))
                 k = np.arange(0, 1, 0.0003 / max(long, 0.0003))[:, None]
                 spots.append(p + k * (q - p))
