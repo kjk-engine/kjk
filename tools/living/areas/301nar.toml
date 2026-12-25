@@ -555,7 +555,8 @@ tag = "Kodin"
 does = ["watch", "wait"]
 [[native]]
 tag = "CommM"
-does = ["wait", "idle_wet"]
+does = ["watch", "wait", "idle_wet"]
+strolls = true
 [[native]]
 tag = "Refugee"
 does = ["idle_wet", "wait"]
@@ -568,16 +569,20 @@ does = ["wait", "idle_wet"]
 [[native]]
 tag = "CommM2"
 does = ["wait", "idle_wet"]
+strolls = true
 [[native]]
 tag = "CommM3"
 does = ["idle_wet", "watch"]
+strolls = true
 [[native]]
 tag = "CommMS1"
 does = ["stand_talk"]
+strolls = true
 group = "comm_se"
 [[native]]
 tag = "CommMS2"
 does = ["stand_talk"]
+strolls = true
 group = "comm_se"
 [[native]]
 tag = "Quello"
