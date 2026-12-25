@@ -26,9 +26,8 @@ pub const LIVE_M: f32 = 16.0;
 /// How far a swept stretch lies over the field's mean height, in the field's
 /// own steps.
 const SWEPT: f32 = 1700.0;
-/// The middle of the widest stretch that a gust sweeps, in metres along and
-/// across the wind from the field's centre.
-const WIDE_AT: Vec2 = Vec2::new(2.65, -2.85);
+/// Two distances that no place of an area reaches.
+const NEVER_M: Vec2 = Vec2::new(1.0e6, 2.0e6);
 /// The seconds after a gust reaches a place until its ripples are whole.
 pub const SETTLED_S: f32 = 56.0;
 
@@ -54,6 +53,28 @@ fn lasts_s() -> f32 {
 
 fn one() -> f32 {
     1.0
+}
+
+fn yes() -> bool {
+    true
+}
+
+// The Dune Sea's own numbers, which follow the place of the sandcrawler and of
+// the first view.
+fn sand_ends_m() -> [f32; 2] {
+    [42.0, 58.0]
+}
+
+fn crests_end_m() -> [f32; 2] {
+    [24.0, 38.0]
+}
+
+fn calm_side_m() -> [f32; 2] {
+    [11.0, 20.0]
+}
+
+fn swept_at() -> [f32; 2] {
+    [2.65, -2.85]
 }
 
 /// An area's strong gusts.
@@ -96,6 +117,24 @@ impl SandGust {
                 SETTLED_S + 20.0
             ));
         }
+        for (key, [from, to]) in [
+            ("sand_ends_m", table.sand_ends_m),
+            ("crests_end_m", table.crests_end_m),
+            ("calm_side_m", table.calm_side_m),
+        ] {
+            if from >= to {
+                return Err(format!(
+                    "`[sand_gust]`: `{key}` is two distances, the second past the first"
+                ));
+            }
+        }
+        let calm = |[from, to]: [f32; 2]| {
+            if table.calm_places {
+                Vec2::new(from, to)
+            } else {
+                NEVER_M
+            }
+        };
         Ok(SandGust {
             first_s: table.first_s,
             every_s: table.every_s,
@@ -215,15 +254,17 @@ impl SandGust {
         let at = self.seen_from(at);
         let grown = self.grown(at, seconds, false);
         let across = rel.dot(self.wind.perp());
-        // The crest beside the crawler would lay a strip of dust along its foot.
-        let far = smooth(24.0, 38.0, rel.length()) * smooth(-35.0, -12.0, along);
-        let rise = smooth(11.0, 20.0, -across) * smooth(-6.0, 5.0, along);
+        // Before something large, such as the crawler, a crest would lay a strip
+        // of dust along its foot.
+        let past = |ends: Vec2, far: f32| smooth(ends.x, ends.y, far);
+        let far = past(self.crests_end_m, rel.length()) * smooth(-35.0, -12.0, along);
+        let rise = past(self.calm_side_m, -across) * smooth(-6.0, 5.0, along);
         // The high crests far off to the side stand clear of it.
         let clear = smooth(45.0, 60.0, across);
-        let ends = (1.0 - far * (1.0 - clear)) * (1.0 - rise);
+        let open = (1.0 - far * (1.0 - clear)) * (1.0 - rise);
         // Their plume stays low, where it is thick and golden. Thin sand before
         // the sky looks white.
-        grown * (0.55 + 0.45 * self.surge(at, seconds)) * ends * (1.0 - 0.42 * clear * far)
+        grown * (0.55 + 0.45 * self.surge(at, seconds)) * open * (1.0 - 0.42 * clear * far)
     }
 
     /// Where the gust's front is when it takes the sand up at `at`. Far up the
@@ -402,7 +443,7 @@ impl SandGust {
         let half = Vec2::new(field.width as f32, field.height as f32) * 0.5;
         let p = (at.as_vec2() - half) / per_m;
         let (n, since) = self.since(p.x, seconds);
-        let part = patch(p) * self.ripples;
+        let part = patch(p, self.swept_at) * self.ripples;
         if n < 0.0 || part <= 0.0 {
             return still;
         }
@@ -427,7 +468,7 @@ impl SandGust {
 
 /// Where the ripples change: wide stretches with torn edges that follow the
 /// crests. Between them the old ripples stand.
-fn patch(p: Vec2) -> f32 {
+fn patch(p: Vec2, swept_at: Vec2) -> f32 {
     let edge = 1.0 - smooth(LIVE_M - 2.5, LIVE_M - 0.7, p.abs().max_element());
     if edge <= 0.0 {
         return 0.0;
@@ -438,7 +479,7 @@ fn patch(p: Vec2) -> f32 {
         + 0.27 * noise(p / Vec2::new(1.7, 1.9), 6)
         + 0.15 * noise(p / Vec2::new(0.30, 1.3), 5);
     // One wide stretch in the open always goes.
-    let off = (p - WIDE_AT) / Vec2::new(2.0, 2.7);
+    let off = (p - swept_at) / Vec2::new(2.0, 2.7);
     let wide = 1.0 - smooth(0.88, 1.01, off.length() + 0.9 * (v - 0.5));
     edge * (smooth(0.47, 0.61, v) * (1.0 - smooth(0.55, 0.67, stays))).max(wide)
 }

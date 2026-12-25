@@ -177,7 +177,7 @@ fn gust_patch(p: vec2<f32>) -> f32 {
     let v = 0.58 * gust_noise(p / vec2<f32>(5.0, 4.0), 3608) + 0.27 * gust_noise(p / vec2<f32>(1.7, 1.9), 6)
         + 0.15 * gust_noise(p / vec2<f32>(0.30, 1.3), 5);
     // One wide stretch in the open always goes.
-    let off = (p - vec2<f32>(2.65, -2.85)) / vec2<f32>(2.0, 2.7);
+    let off = (p - gust.share.zw) / vec2<f32>(2.0, 2.7);
     let wide = 1.0 - smoothstep(0.88, 1.01, length(off) + 0.9 * (v - 0.5));
     return edge * max(smoothstep(0.47, 0.61, v) * (1.0 - smoothstep(0.55, 0.67, stays)), wide);
 }
