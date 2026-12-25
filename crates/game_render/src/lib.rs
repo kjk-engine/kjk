@@ -49,6 +49,7 @@ pub mod motion_proxy;
 mod near_cut;
 pub mod own_fx;
 mod parted_spawn;
+mod prepass_material;
 mod prepass_wait;
 pub mod quad_list;
 pub mod rain;

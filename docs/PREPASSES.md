@@ -13,6 +13,14 @@ No player setting chooses them. Each feature that reads a prepass declares
 what it needs every frame, and one system gives the scene camera the union
 of those needs (`crates/game/src/prepasses.rs`).
 
+A solid surface is drawn into the prepass without its material, because its
+shader reads nothing of it there (`crates/game_render/src/prepass_material.rs`).
+Surfaces with holes, two-sided cross-fades, swaying pieces, particles and
+motion proxies keep their material. So does every surface while the traced
+shadows of Ultra read it. A shader edit that reads the material in one more
+case must also change `OdysseyMaterial::specialize`. Otherwise wgpu refuses
+the pipeline.
+
 ## Why the depth prepass exists
 
 The depth prepass came with

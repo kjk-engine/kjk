@@ -561,6 +561,7 @@ impl Plugin for OdysseyMaterialPlugin {
                 MaterialPlugin::<OdysseyMaterial>::default(),
                 crate::motion_proxy::MotionProxyPlugin,
                 crate::prepass_wait::PrepassWaitPlugin,
+                crate::prepass_material::PrepassMaterialPlugin,
             ));
         if let Some(render) = app.get_sub_app_mut(bevy::render::RenderApp) {
             render.add_systems(
@@ -4065,13 +4066,15 @@ pub fn blend(surface: Surface) -> Option<BlendState> {
 fn swayed(
     descriptor: &mut RenderPipelineDescriptor,
     layout: &MeshVertexBufferLayoutRef,
-) -> Result<(), SpecializedMeshPipelineError> {
+) -> Result<bool, SpecializedMeshPipelineError> {
     if kjk_game::dangly::slot_attribute(descriptor, layout)? {
         descriptor.vertex.shader = DANGLY_SHADER;
     } else if kjk_game::dangly::cloth_attribute(descriptor, layout)? {
         descriptor.vertex.shader = CLOTH_SHADER;
+    } else {
+        return Ok(false);
     }
-    Ok(())
+    Ok(true)
 }
 
 fn list_shader(key: OdysseyKey) -> Handle<Shader> {
@@ -4287,11 +4290,12 @@ impl Material for OdysseyMaterial {
             // What the main pass draws, from the same faces and vertices:
             // the main pass tests against this depth.
             descriptor.primitive.cull_mode = cull_mode;
-            if key.particles {
+            let vertex_reads = if key.particles {
                 descriptor.vertex.shader = list_shader(key);
+                true
             } else {
-                swayed(descriptor, layout)?;
-            }
+                swayed(descriptor, layout)?
+            };
             let write_surface_id = key.compute_shadows
                 && !key.motion_only
                 && kjk_game::detail_normals::takes_prepass_surface_id(descriptor);
@@ -4321,6 +4325,15 @@ impl Material for OdysseyMaterial {
                         kjk_game::detail_normals::prepass_surface_id_target(ColorWrites::ALL);
                 }
                 canonicalize_shader_defs(&mut fragment.shader_defs);
+            }
+            let fragment_reads = descriptor.fragment.is_some()
+                && (key.motion_only || key.cut || key.sided || write_surface_id);
+            // Bevy queues an alpha-tested surface with its material whatever its shader reads.
+            if !vertex_reads
+                && !fragment_reads
+                && !mesh_key.contains(bevy::pbr::MeshPipelineKey::MAY_DISCARD)
+            {
+                crate::prepass_material::leave_out(descriptor);
             }
             return Ok(());
         }

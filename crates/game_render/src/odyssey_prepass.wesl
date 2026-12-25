@@ -8,6 +8,10 @@
 // Each writes how far it moved on the screen since the last frame. While the
 // camera has ambient occlusion (`ambient_occlusion`), each also writes its
 // normal.
+//
+// A solid surface has no material here (`prepass_material.rs`). A new read of
+// the material needs its switch in `fragment_reads` of
+// `OdysseyMaterial::specialize`.
 
 import bevy_pbr::prepass::io::VertexOutput;
 @if(PREPASS_FRAGMENT && !(COMPUTE_SHADOW_RAYS && NORMAL_PREPASS && MOTION_VECTOR_PREPASS)) import bevy_pbr::prepass::io::FragmentOutput;
