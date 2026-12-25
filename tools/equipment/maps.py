@@ -29,6 +29,14 @@ detail are then millimetres to the right of this point and above it. Only the fa
     fray     loose threads at the edge of cloth, about `width` wide
 
 The layers of a robe, such as "skirt" or "lapel", have no chart of their own. They take `inset` alone, or `on` with the name of a limb.
+A layer can consist of two kinds of cloth, such as a tunic with other sleeves. `only` keeps a detail on some limbs, so an outline around the
+arm does not reach the chest: {"in": "tunic", "on": "upperarm", "only": ["upperarm", "forearm", "hand"], "do": "step", "height": 0, "material":
+"sleeve", "outline": ...}. In the other looks this material gets its own colour.
+
+The `inset` of a layer runs along the real edge of its cloth. This also holds for a layer that has an entry in `parts` with an `outline`, such
+as the tunic of b_m. Its outline is only a place for the tools that build it, so no hem is drawn along it.
+
+The `colour` of a stitch or a seam is the colour of the thread. "cloth" takes the colour of the cloth below it, a little closer to grey.
 """
 from __future__ import annotations
 
@@ -78,6 +86,10 @@ def drawn(c: Canvas, d: dict):
     for n in names:
         if n not in c.parts:
             i = torch.nonzero(c.part == c.names.index(n))[:, 0]
+            if "only" in d:
+                import charts
+
+                i = i[torch.isin(torch.where(c.limb[i] < 0, -1, c.limb[i] % len(charts.LIMBS)), T([-1 if x == "hand" else charts.LIMBS.index(x) for x in d["only"]], torch.long))]
             if "on" in d and d["on"] not in pt.FLAT and d["on"] != "trunk" and not n.endswith(("_l", "_r")):
                 # One layer covers both arms or both legs, such as a tunic. The detail is drawn on each of the two.
                 for s, sign in (("_l", 1), ("_r", -1)):
@@ -135,7 +147,7 @@ def relief(c: Canvas, details: list) -> list:
             do = d["do"]
             top = c.face_top[i]
             i, xy, run = i[top], xy[top], None
-            if "inset" in d and n not in c.parts:
+            if "inset" in d and (n not in c.parts or c.parts[n][1].p.get("form") == "layer"):          # drawn as a layer, so its outline says nothing
                 e, run = c.rim(n, i)
                 e = e - mm("inset", 0)
             elif "inset" in d:
@@ -301,7 +313,8 @@ def paint(c: Canvas, look: dict) -> None:
         elif what == "lamp":
             c.glow[i] = torch.maximum(c.glow[i], m[:, None] * T(materials.lin(d.get("glow", (1, 0.1, 0.05)))) * d.get("strength", 1.0))
         elif what == "stitch":
-            c.mix(i, m * 0.8, materials.lin(d.get("colour", (0.35, 0.32, 0.27))), 0.8, 0.0)
+            thread = c.base[i] * 0.7 + 0.05 if d.get("colour") == "cloth" else materials.lin(d.get("colour", (0.35, 0.32, 0.27)))
+            c.mix(i, m * 0.8, thread, 0.8, 0.0)
 
 
 def smaller(img: torch.Tensor, seen: torch.Tensor, size: int):

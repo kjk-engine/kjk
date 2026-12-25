@@ -13,14 +13,22 @@ The panel lines, stripes and signs of a look are not written down at all. A pain
 colour of a plate then comes from the painting. The details of the first look stay only where the original texture shows the same thing at
 this place, as on a belt that is the same in all looks. `outfit_file.py` puts all of this together.
 
-The first look can have four more fields for this tool:
+The first look can have five more fields for this tool:
 - `"colour_of": {"pocket/tab": "pocket/pocket"}` gives the material `tab` on the pocket the colour of the pocket in all other looks. It is for
   small things whose colour cannot be read, such as a tab, the slot of a buckle or a strap beside a bright plate.
 - `"by_hand": {"k1_06": {"thigh_strap/yellow": [0.25, 0.19, 0.14]}}` writes down a colour of one look that this tool reads wrongly, because
-  another part lies over this place in the original.
+  another part lies over this place in the original. It also counts more than `colour_of`.
 - `"always": ["placket", "ribs"]` names parts whose details stay in all looks, such as a zip or the ribs of a sleeve. They are part of the form.
 - `"others": {"quilt": {"like": "plate", "weave": null}}` changes a material in all other looks, and `null` takes a field away. Plates take their
   whole colour from the painting, and cloth and leather only take lines and signs from it.
+- `"layers_hang": true` is for clothes with loose layers, such as a skirt over trousers. The original only has one sheet there, and it shows the
+  skirt. Places of the trousers below the skirt then do not count for the colour of the trousers.
+
+A detail with the field `only` (see `maps.py`) and a `material` is a piece of another cloth, such as the sleeves of a tunic. It stays in all
+looks and gets a colour of its own, which is read at its own places.
+
+Details with the same `group`, such as `"group": "straps"`, stay together. The straps and buckles of a boot have many small details, and a look
+would otherwise keep one buckle without its strap. A look keeps all of them when more than 12 % of them show in its texture, and else none.
 
 The games paint a look almost alike on the man and on the woman, but stripes can move the middle colour of a plate. A painting of the man's
 plates also has to fit on the woman's plates (`overpaint.py`). So the woman takes the man's colour for a part wherever the average colours of
@@ -43,6 +51,7 @@ from canvas import Canvas, T
 from common import EQ, core, say
 
 SAME = 0.6               # Two textures show the same thing at a place when their brightness goes together at least this well.
+TOGETHER = 0.12          # All details of one group stay in a look when more than this share of them shows there.
 FEW = 120                # A part with fewer dots than this takes the colour of its material.
 MATCH = 0.55             # A place of the first texture shows a material when its colour is this close to the written one (`apart`).
 PLACES = 80              # So many places of the original are enough to tell the colour of a part.
@@ -77,10 +86,21 @@ class Original:
         self.all_pos, self.all_uv = (x[g.f[t]] * a).sum(1), (g.uv[g.fuv[t]] * a).sum(1)
         near, dots = core.B.Surface(x, g.f, 24), c.pos.cpu().numpy().astype(float)
         at, tri, w = (np.concatenate(q) for q in zip(*(near.closest(dots[i:i + 60000])[:3] for i in range(0, len(dots), 60000))))
-        self.far = np.linalg.norm(at - c.pos.cpu().numpy(), axis=1)
+        self.at, self.far = at, np.linalg.norm(at - c.pos.cpu().numpy(), axis=1)
+        self.deep = ((at - dots) * core.normals(x, g.f)[g.f[tri]].mean(1)).sum(1)          # how far a dot lies below the original
         self.uv = (g.uv[g.fuv[tri]] * w[..., None]).sum(1)
         # A plate must not take the colour of the cloth on the other side of it, and what lies below something else was never painted.
         self.good = (c.uncovered().cpu().numpy() > 0.5) & (self.far < 0.03) & ((core.normals(x, g.f)[g.f[tri]].mean(1) * c.nor.cpu().numpy()).sum(1) > 0.3)
+
+    def hanging(self, part: np.ndarray, reach: float = 0.006, more: float = 0.006) -> np.ndarray:
+        """Which dots lie below another layer that hangs away from them, such as trousers below a skirt. A camera sees these trousers
+        from below, so they are not covered. The original only has one sheet there, and that sheet shows the skirt. It is a dot of a deeper
+        layer when a dot of another part belongs to the same place of the original, lies further out and lies closer to the original."""
+        some = np.nonzero(self.far < 0.03)[0][::4]
+        d, i = core.B.cKDTree(self.at[some]).query(self.at, k=16, distance_upper_bound=reach)
+        i = some[np.minimum(i, len(some) - 1)]
+        out = (self.deep[i] < self.deep[:, None] - more) & (self.far[i] < self.far[:, None] - more)
+        return ((d < reach) & (part[i] != part[:, None]) & out).any(1)
 
     def read(self, game: str, texture: str, uv: np.ndarray | None = None) -> np.ndarray:
         """The colour at each dot, in linear light."""
@@ -199,11 +219,17 @@ def make(name: str) -> list:
     first = o["looks"][0]
     c = Canvas(name, 0, 1024)
     to, all_of = Original(c), groups(c)
+    if first.get("layers_hang"):
+        to.good &= ~to.hanging(c.part.cpu().numpy())
     old, old_all = (to.read(game_of(o, first), first["texture"], uv) for uv in (None, to.all_uv))
     lin = lambda x: np.asarray(x, float) ** 2.2  # noqa: E731
     found: dict = {}
     details = first.get("details", [])
     at = [places(c, d) for d in details]
+    for d, i in zip(details, at):
+        # A detail with `only` is a piece of another cloth, such as the sleeves of a tunic. The rest of the layer has its own colour.
+        for key in [k for k in all_of if "only" in d and "material" in d and k.split("/")[0] == shared(d["in"])]:
+            all_of[key] = np.setdiff1d(all_of[key], i)
     # The first look can say that a material is another one in the other looks, such as quilts on the chest that are painted plates there.
     others = {k: {**m, **({"stained": 0} if m.get("stained") else {}), **first.get("others", {}).get(k, {})} for k, m in first["materials"].items()}
     others = {k: {a: b for a, b in m.items() if b is not None} for k, m in others.items()}
@@ -268,14 +294,20 @@ def make(name: str) -> list:
             # A tab or the slot of a buckle is too narrow to read its colour. The first look can name a part whose colour it has in all other looks.
             if other in colours:
                 colours[key], average[key] = colours[other], average[other]
-        keep = []
+        # What somebody has written down for one look counts more than the rule for all looks.
+        colours.update({k: x for k, x in first.get("by_hand", {}).get(f"{game}_{number:02}", {}).items() if k in colours})
+        keep, seen = [], {}
         for k, (d, i) in enumerate(zip(details, at)):
             i = i[to.good[i]]
             if d["do"] == "lamp" and len(i) and apart(np.median(new[i], 0), np.median(old[i], 0)) > MATCH:
                 continue          # this look has no lamp there
             a, b = old[i].mean(1) ** 0.45, new[i].mean(1) ** 0.45
-            if d["in"] == "suit" or shared(d["in"]) in first.get("always", ()) or (len(i) > 30 and a.std() > 0.01 and b.std() > 0.01 and np.corrcoef(a, b)[0, 1] > SAME):
+            same = len(i) > 30 and a.std() > 0.01 and b.std() > 0.01 and np.corrcoef(a, b)[0, 1] > SAME
+            if "group" in d:
+                seen.setdefault(d["group"], []).append(same)
+            if d["in"] == "suit" or "only" in d or shared(d["in"]) in first.get("always", ()) or same:
                 keep.append(k)
+        keep = [k for k, d in enumerate(details) if (np.mean(seen[d["group"]]) > TOGETHER if d.get("group") in seen else k in keep)]
         out.append({"name": f"{game}_{number:02}", "label": f"Look {number}", "items": r["places"], "game": game, "texture": texture, "of": first["name"], "details": len(details), "keep": keep, "colours": colours, "average": average,
                     **({"materials": others} if "others" in first else {})})
         say(f"  {r['row']}: {len(colours)} colours, {alike} of them are those of the man, {len(keep)} of {len(details)} details stay")
