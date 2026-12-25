@@ -40,7 +40,8 @@ pub(crate) struct Land {
     low: Vec2,
     side: u32,
     /// Each place's height, that of the sand that streams over it, and how
-    /// much the place stands out into the wind, from 0 to 1.
+    /// much the place stands out into the wind, from 0 to 1. The last is 0
+    /// beside something that stands on the sand and 1 from 2 m away.
     heights: Vec<[f32; 4]>,
 }
 
@@ -134,7 +135,15 @@ impl Land {
                     let far = 0.5 * n as f32;
                     most.max(stands_out(x, y, far) * (-far / 2.4).exp())
                 });
-                [here, stream(x, y, here), out, 0.0]
+                let clear = (-4..=4)
+                    .flat_map(|dy| (-4..=4).map(move |dx| (dx, dy)))
+                    .filter(|&(dx, dy)| {
+                        let at = (y + dy).clamp(0, side_i - 1) * side_i;
+                        ground[(at + (x + dx).clamp(0, side_i - 1)) as usize] <= Land::NONE
+                    })
+                    .map(|(dx, dy)| Vec2::new(dx as f32, dy as f32).length() / 4.0)
+                    .fold(1.0, f32::min);
+                [here, stream(x, y, here), out, clear]
             })
             .collect();
         Land { low, side, heights }

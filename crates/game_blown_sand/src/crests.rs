@@ -42,8 +42,8 @@ const QUADS: [(u32, f32); 4] = [
     (4500, 130.0),
     (3000, f32::INFINITY),
 ];
-/// How far the sand of a dune flies, in metres.
-const DUNE_REACH_M: f32 = 13.0;
+/// How far the sand of a low and of a high dune flies, in metres.
+const DUNE_REACH_M: [f32; 2] = [13.0, 26.0];
 /// The texture of the ground whose crests give off sand.
 const SAND: &str = "lta_flr01a";
 /// The most stretches of dunes.
@@ -73,8 +73,7 @@ fn stretches(
     lanes: Vec<Vec<Vec3>>,
     lane_m: f32,
     longest: usize,
-    of: impl Fn(Vec3) -> f32,
-    reach_m: f32,
+    of: impl Fn(Vec3) -> [f32; 2],
 ) -> Vec<Stretch> {
     let mut open: Vec<Vec<Vec3>> = Vec::new();
     let mut lines: Vec<Vec<Vec3>> = Vec::new();
@@ -105,11 +104,12 @@ fn stretches(
             let first = part * longest;
             let last = ((part + 1) * longest).min(line.len() - 1);
             let middle = line[usize::midpoint(first, last)];
+            let [strength, reach_m] = of(middle);
             found.push(Stretch {
                 from: line[first],
                 to: line[last],
                 reach_m,
-                strength: of(middle),
+                strength,
                 ends: [part == 0, part + 1 == parts],
             });
         }
@@ -149,7 +149,47 @@ fn dunes(gust: &SandGust, over: Vec2, tops: &Tops, sand: &Tops) -> Vec<Stretch> 
                 .collect()
         })
         .collect();
-    stretches(lanes, LANE_M, 4, |_| 1.35, DUNE_REACH_M)
+    stretches(lanes, LANE_M, 4, |p| {
+        let on = |m: f32| tops.at(p.truncate() + over * m);
+        let stands = p.z - 0.5 * (on(16.0) + on(-16.0));
+        let high = ((stands - 0.6) / 2.4).clamp(0.0, 1.0);
+        let [low, far] = DUNE_REACH_M;
+        [1.35 + 0.65 * high, low + (far - low) * high]
+    })
+}
+
+/// The sand's triangles with the drawn dunes raised out of them. The rooms'
+/// own meshes do not have the dunes yet (`kjk_game::dunes`).
+fn raised(scene: &LoadedScene) -> Vec<[Vec3; 3]> {
+    let Some(area) = scene.ground.as_ref() else {
+        return Vec::new();
+    };
+    let Some(dunes) = &area.ground.dunes else {
+        return Vec::new();
+    };
+    let mut all = Vec::new();
+    for placed in scene.rooms.iter().filter_map(|room| room.model) {
+        let placed = &scene.models[placed];
+        let parts = kjk_game::replacement::draw_meshes(&scene.area_data, &placed.ir, true);
+        let rest = kjk_game::scene::node_rest_transforms(&placed.ir.nodes);
+        let frame = kjk_game::scene::placement(placed);
+        for part in parts.as_deref().unwrap_or(&placed.ir.meshes) {
+            let sand = part.texture.as_ref();
+            if !sand.is_some_and(|name| name.eq_ignore_ascii_case(SAND)) {
+                continue;
+            }
+            let to_game = frame * rest.get(part.node).copied().unwrap_or(Mat4::IDENTITY);
+            let wind = area.ground.sand_wind;
+            let Some(mesh) = dunes.shaped(part, to_game, wind, &area.mask) else {
+                continue;
+            };
+            let corner = |i: u32| {
+                to_game.transform_point3(Vec3::from_array(mesh.positions[i as usize]))
+            };
+            all.extend((mesh.indices.as_chunks::<3>().0.iter()).map(|t| t.map(corner)));
+        }
+    }
+    all
 }
 
 pub(crate) fn build(scene: &LoadedScene, _: vfs::Game) -> Option<Arc<dyn Any + Send + Sync>> {
@@ -160,8 +200,11 @@ pub(crate) fn build(scene: &LoadedScene, _: vfs::Game) -> Option<Arc<dyn Any + S
     let rooms = distance::area::rooms(&scene.rooms, &scene.models, &scene.area_data, &|_| None)
         .inspect_err(|why| warn!("crest sand: {why}"))
         .ok()?;
-    let tops = Tops::of(&rooms, &|_| false)?;
-    let sand = Tops::of(&rooms, &|name| !name.eq_ignore_ascii_case(SAND))?;
+    let mut tops = Tops::of(&rooms, &|_| false)?;
+    let mut sand = Tops::of(&rooms, &|name| !name.eq_ignore_ascii_case(SAND))?;
+    let dunes_drawn = raised(scene);
+    tops.lay_all(&dunes_drawn);
+    sand.lay_all(&dunes_drawn);
     // The dunes stand across the area's wind, and some across a second one.
     let mut ridges = dunes(&gust, gust.wind, &tops, &sand);
     if let Some(turn) = ground.dunes.as_ref().and_then(|dunes| dunes.turn) {
@@ -400,10 +443,13 @@ fn blow(
             continue;
         };
         let at = s.from.midpoint(s.to);
+        // The far crests announce the gust. Behind the open sand it ends.
+        let along = (at.truncate() - gust.centre).dot(gust.wind);
+        let smokes = if along < 20.0 { 5 } else { 0 };
         let blew: [f32; MOMENTS] = std::array::from_fn(|moment| {
             // A crest smokes on for a while, until the next one has caught.
             let ago = moment as f32 * MOMENT_S;
-            (0..=5).fold(0.0_f32, |most, n| {
+            (0..=smokes).fold(0.0_f32, |most, n| {
                 let late = n as f32;
                 let left = 1.0 - 0.09 * late;
                 most.max(left * gust.strength(at.truncate(), seconds - ago - late))

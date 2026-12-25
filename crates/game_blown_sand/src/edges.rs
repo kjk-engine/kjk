@@ -88,6 +88,13 @@ impl Tops {
         Some(tops)
     }
 
+    /// Lays more triangles over what is there.
+    pub(crate) fn lay_all(&mut self, triangles: &[[Vec3; 3]]) {
+        for corners in triangles {
+            self.lay(corners, f32::INFINITY);
+        }
+    }
+
     fn raise(&mut self, x: usize, y: usize, z: f32) {
         if x < self.wide && y < self.deep {
             let top = &mut self.z[y * self.wide + x];

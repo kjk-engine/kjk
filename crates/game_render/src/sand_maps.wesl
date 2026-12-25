@@ -143,6 +143,8 @@ struct Gust {
 @group(0) @binding(1) var<uniform> gust: Gust;
 
 const LIVE_M: f32 = 16.0;
+// How far a swept stretch lies over the mean height, in the field's own steps.
+const SWEPT: f32 = 4200.0;
 
 fn gust_hash(at: vec2<i32>, salt: i32) -> f32 {
     let n = (bitcast<u32>(at.x) * 1597334677u) ^ (bitcast<u32>(at.y) * 3812015801u) ^ (bitcast<u32>(salt) * 2798796415u);
@@ -163,8 +165,9 @@ fn gust_noise(p: vec2<f32>, salt: i32) -> f32 {
 
 fn gust_patch(p: vec2<f32>) -> f32 {
     let edge = 1.0 - smoothstep(LIVE_M - 2.5, LIVE_M - 0.7, max(abs(p.x), abs(p.y)));
-    let v = 0.50 * gust_noise(p / vec2<f32>(1.3, 2.3), 5) + 0.50 * gust_noise(p / vec2<f32>(0.4, 1.1), 6);
-    return edge * smoothstep(0.56, 0.67, v);
+    let v = 0.58 * gust_noise(p / vec2<f32>(5.0, 4.0), 3608) + 0.27 * gust_noise(p / vec2<f32>(1.7, 1.9), 6)
+        + 0.15 * gust_noise(p / vec2<f32>(0.30, 1.3), 5);
+    return edge * smoothstep(0.47, 0.61, v);
 }
 
 fn gust_bend(p: vec2<f32>, part: f32, n: f32) -> vec2<f32> {
@@ -182,13 +185,13 @@ fn gust_bend(p: vec2<f32>, part: f32, n: f32) -> vec2<f32> {
 fn gust_weights(p: vec2<f32>, part: f32, since: f32) -> vec3<f32> {
     let wander = gust_noise(p / vec2<f32>(0.7, 0.5), 9);
     let wander2 = gust_noise(p / vec2<f32>(0.5, 0.7), 11);
-    let any = gust_noise(vec2<f32>(p.x / 0.15 + 1.0 * wander, p.y / 0.45 + 0.8 * wander2), 7);
+    let any = gust_noise(vec2<f32>(p.x / 0.55 + 1.0 * wander, p.y / 1.10 + 0.8 * wander2), 7);
     let own = clamp((any - 0.12) / 0.76, 0.0, 1.0);
-    let sunk = smoothstep(0.0, 3.5, since - 0.8 - 5.0 * own);
-    let late = gust_noise(p / vec2<f32>(0.35, 1.1), 10);
-    let risen = smoothstep(0.0, 13.0, since - 5.0 - 15.0 * late);
-    let inside = smoothstep(0.0, 0.45, part);
-    return vec3<f32>((1.0 - risen) * (1.0 - inside) + (1.0 - 0.80 * sunk - 0.20 * risen) * inside, risen, 0.04 * sunk * (1.0 - risen) * inside);
+    let sunk = smoothstep(0.0, 3.5, since - 0.8 - 4.5 * own);
+    let late = gust_noise(p / vec2<f32>(1.6, 2.2), 10);
+    let risen = smoothstep(0.0, 13.0, since - 7.0 - 9.0 * late);
+    let inside = smoothstep(0.0, 0.9, part);
+    return vec3<f32>((1.0 - risen) * (1.0 - inside) + (1.0 - 0.80 * sunk - 0.20 * risen) * inside, risen, 0.02 * sunk * (1.0 - risen) * inside);
 }
 
 // The kept field between its samples, at sample `q` of the whole field.
@@ -223,5 +226,5 @@ fn draw_field(in: FullscreenVertexOutput) -> @location(0) u32 {
     let q = p * 3.0 / 20.0;
     let finer = abs(q - 2.0 * floor(q * 0.5 + 0.5)) * 20.0 - 10.0;
     let fine = kept_at(at + (finer - p) * ground.sand_field.z) - gust.kept.z;
-    return u32(max(gust.kept.z + old * share.x + new_one * share.y + fine * share.z, 0.0) + 0.5);
+    return u32(max(gust.kept.z + SWEPT * 50.0 * share.z + old * share.x + new_one * share.y + fine * share.z, 0.0) + 0.5);
 }

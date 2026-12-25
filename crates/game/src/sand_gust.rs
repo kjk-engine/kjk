@@ -23,6 +23,9 @@ use crate::sand_relief::RippleField;
 /// The ripples change within this distance of the field's centre, in metres
 /// along and across the wind.
 pub const LIVE_M: f32 = 16.0;
+/// How far a swept stretch lies over the field's mean height, in the field's
+/// own steps.
+const SWEPT: f32 = 4200.0;
 /// The seconds after a gust reaches a place until its ripples are whole.
 pub const SETTLED_S: f32 = 56.0;
 
@@ -150,7 +153,7 @@ impl SandGust {
         let waves = 0.82 + 0.18 * smooth(0.25, 0.7, waves);
         let front = (-since * 0.6).exp();
         let profile =
-            smooth(0.0, 0.9, since) * (1.0 - smooth(self.lasts_s - 5.0, self.lasts_s, since));
+            smooth(0.0, 0.9, since) * (1.0 - smooth(self.lasts_s - 3.5, self.lasts_s, since));
         force * aside * profile * (waves + (1.0 - waves) * front)
     }
 
@@ -216,20 +219,25 @@ impl SandGust {
         };
         let flat = self.mean_height;
         let [old, new, fine] = weights(p, part, since);
-        flat + (read(bend(p, part, n)) - flat) * old
+        // The hollows fill, so a swept stretch lies as high as the crests' backs.
+        flat + SWEPT * 50.0 * fine
+            + (read(bend(p, part, n)) - flat) * old
             + (read(bend(p, part, n + 1.0)) - flat) * new
             + (read(finer(p) - p) - flat) * fine
     }
 }
 
-/// Where the ripples change: torn stretches that follow the crests.
+/// Where the ripples change: wide stretches with torn edges that follow the
+/// crests. Between them the old ripples stand.
 fn patch(p: Vec2) -> f32 {
     let edge = 1.0 - smooth(LIVE_M - 2.5, LIVE_M - 0.7, p.abs().max_element());
     if edge <= 0.0 {
         return 0.0;
     }
-    let v = 0.50 * noise(p / Vec2::new(1.3, 2.3), 5) + 0.50 * noise(p / Vec2::new(0.4, 1.1), 6);
-    edge * smooth(0.56, 0.67, v)
+    let v = 0.58 * noise(p / Vec2::new(5.0, 4.0), 3608)
+        + 0.27 * noise(p / Vec2::new(1.7, 1.9), 6)
+        + 0.15 * noise(p / Vec2::new(0.30, 1.3), 5);
+    edge * smooth(0.47, 0.61, v)
 }
 
 /// How far the field is bent after `n` gusts, in metres.
@@ -257,16 +265,16 @@ fn weights(p: Vec2, part: f32, since: f32) -> [f32; 3] {
     let wander = noise(p / Vec2::new(0.7, 0.5), 9);
     let wander2 = noise(p / Vec2::new(0.5, 0.7), 11);
     let own = noise(
-        Vec2::new(p.x / 0.15 + 1.0 * wander, p.y / 0.45 + 0.8 * wander2),
+        Vec2::new(p.x / 0.55 + 1.0 * wander, p.y / 1.10 + 0.8 * wander2),
         7,
     );
     let own = ((own - 0.12) / 0.76).clamp(0.0, 1.0);
-    let sunk = smooth(0.0, 3.5, since - 0.8 - 5.0 * own);
-    let late = noise(p / Vec2::new(0.35, 1.1), 10);
-    let risen = smooth(0.0, 13.0, since - 5.0 - 15.0 * late);
-    let inside = smooth(0.0, 0.45, part);
+    let sunk = smooth(0.0, 3.5, since - 0.8 - 4.5 * own);
+    let late = noise(p / Vec2::new(1.6, 2.2), 10);
+    let risen = smooth(0.0, 13.0, since - 7.0 - 9.0 * late);
+    let inside = smooth(0.0, 0.9, part);
     let old = (1.0 - risen) * (1.0 - inside) + (1.0 - 0.80 * sunk - 0.20 * risen) * inside;
-    [old, risen, 0.04 * sunk * (1.0 - risen) * inside]
+    [old, risen, 0.02 * sunk * (1.0 - risen) * inside]
 }
 
 use crate::area_wind::hash as random;

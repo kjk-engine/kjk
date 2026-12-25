@@ -56,7 +56,7 @@ fn strong_since(g: StrongGust, along: f32) -> vec2<f32> {
 
 // How hard it blows `since` seconds after its front. The front hits hardest.
 fn strong_profile(since: f32, lasts: f32) -> f32 {
-    return smoothstep(0.0, 0.9, since) * (1.0 - smoothstep(lasts - 5.0, lasts, since));
+    return smoothstep(0.0, 0.9, since) * (1.0 - smoothstep(lasts - 3.5, lasts, since));
 }
 
 // How hard the strong gust blows at `at` (game space) `ago` seconds ago, from
@@ -84,4 +84,35 @@ fn strong_gust(g: StrongGust, at: vec2<f32>, ago: f32) -> f32 {
     let aside = 1.0 - smoothstep(0.7 * half, half, abs(over - middle) + 9.0 * noise(over * 0.21 + n * 3.1).x);
     let waves = 0.82 + 0.18 * smoothstep(0.25, 0.7, noise(since * 0.8 + 0.6 * sin(over * 0.17) + n * 11.0).x);
     return force * aside * strong_profile(since, g.time.w) * mix(waves, 1.0, exp(-since * 0.6));
+}
+
+// A strong gust arrives in surges. This is how much of one passes `at`, from 0
+// (nearly clear air between two) to 1. Each has a frayed front and a long tail.
+const SURGE_S: f32 = 3.4;
+
+fn strong_surge(g: StrongGust, at: vec2<f32>) -> f32 {
+    let rel = at - g.place.xy;
+    let over = dot(rel, vec2<f32>(-g.place.w, g.place.z));
+    let last = strong_since(g, dot(rel, g.place.zw));
+    let n = last.x;
+    let since = last.y - 1.3 * noise(over * 0.13 + n * 5.3).x;
+    if n < 0.0 || since <= 0.0 {
+        return 0.0;
+    }
+    var most = 0.0;
+    let k = floor(since / SURGE_S);
+    for (var i = 0; i < 2; i++) {
+        let one = k - f32(i);
+        if one < 0.0 {
+            continue;
+        }
+        let own = one * 13.7 + n * 41.0;
+        let late = 0.9 * noise(over * 0.17 + own).x + 0.30 * noise(over * 0.75 + own).x + 0.12 * noise(over * 2.6 + own).x;
+        let t = since - one * SURGE_S - late;
+        if t > 0.0 {
+            let force = 0.72 + 0.28 * noise(over * 0.06 + own + 5.0).x;
+            most = max(most, force * smoothstep(0.0, 0.45, t) * exp(-max(t - 0.75, 0.0) / 0.62));
+        }
+    }
+    return most;
 }

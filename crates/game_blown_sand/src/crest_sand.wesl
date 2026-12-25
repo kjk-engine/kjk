@@ -164,7 +164,8 @@ fn place(f: Flight, age: f32) -> vec3<f32> {
     let sway = broad * (0.05 + 0.16 * s) + fine * (0.04 + 0.12 * s);
     // It skips up off the edge, and its weight takes it down behind it.
     let size = sand.from_reach.w / 3.6;
-    let skip = 0.015 + size * (0.05 + 0.32 * f.stray.x * f.stray.x) * (1.0 - exp(-1.5 * s / size)) * (1.0 - 0.8 * f.sinks);
+    // The sand of a high dune stands in the sky over its edge.
+    let skip = 0.015 + size * (0.05 + 0.33 * f.stray.x * f.stray.x) * (1.0 - exp(-1.5 * s / size)) * (1.0 - 0.8 * f.sinks);
     let fall = mix(0.05, 0.62, f.sinks) * age * age + 0.05 * age;
     at += vec3<f32>(0.0, skip - fall + sway.x * 0.75, 0.0) + side * sway.y;
     at += (f.stray - 0.5) * vec3<f32>(0.10 + 0.08 * s, 0.02 + 0.03 * s, 0.10 + 0.08 * s);
@@ -228,7 +229,7 @@ fn vertex(@location(0) corner: vec3<f32>) -> Varyings {
     let far = max(length(to_eye), 0.05);
     let eye = to_eye / far;
     // What passes over the lens would hang in the sky as specks.
-    opacity *= smoothstep(6.0, 15.0, far) * (1.0 - smoothstep(FADE_M.x, FADE_M.y, far));
+    opacity *= mix(smoothstep(6.0, 15.0, far), smoothstep(30.0, 60.0, far), smoothstep(13.5, 18.0, sand.from_reach.w)) * (1.0 - smoothstep(FADE_M.x, FADE_M.y, far));
     let pixel = 2.0 * far / (view.clip_from_view[1][1] * view.viewport.w);
     // A grain is never drawn smaller than about a pixel. So from afar fewer
     // of them are drawn, or they would pile up into white smoke.
@@ -267,6 +268,10 @@ fn vertex(@location(0) corner: vec3<f32>) -> Varyings {
         // Dust beside the lens would be a wall of fog.
         opacity *= smoothstep(0.4, 2.0, far);
     }
+    if !grain && sand.from_reach.w > 14.0 {
+        // Off a high dune the sand is thickest at the edge that it leaves.
+        opacity *= 0.85 + 2.3 * exp(-flown(age) / 4.0);
+    }
     let world = at + along * (corner.x * half_long) + side * (corner.y * half_wide);
     // Sand scatters mostly onward, so it is brightest against a sun.
     let cos1 = dot(-eye, sand.way1.xyz);
@@ -281,7 +286,7 @@ fn vertex(@location(0) corner: vec3<f32>) -> Varyings {
     out.at = vec4<f32>(corner.xy, select(0.0, 1.0, grain), dot(at - view.world_position, -view.world_from_view[2].xyz));
     // The grit in the dust is a few centimetres coarse, and never finer than
     // about two pixels.
-    out.grit = corner.xy * vec2<f32>(half_long, half_wide) / max(0.018, 2.0 * pixel) + r2.yz * 200.0;
+    out.grit = corner.xy * vec2<f32>(half_long, half_wide) / max(0.018, mix(2.0, 3.6, smoothstep(50.0, 110.0, far)) * pixel) + r2.yz * 200.0;
     out.size = half_wide;
     out.position = position_world_to_clip(world);
     return out;
@@ -307,14 +312,16 @@ fn fragment(in: Varyings) -> @location(0) vec4<f32> {
     let before = before_scene(in.position, in.at.w, max(2.0 * in.size, 0.05));
     if in.at.z < 0.5 {
         let grit = 0.6 * noise(vec3<f32>(in.grit, 0.5)) + 0.4 * noise(vec3<f32>(in.grit * 2.3, 9.5));
-        shape = shape * shape * smoothstep(0.42, 0.70, grit) * 2.6;
+        // From afar the grit is finer than the eye sees, and would be specks.
+        let afar = smoothstep(50.0, 110.0, in.at.w);
+        shape = shape * shape * mix(smoothstep(0.42, 0.70, grit) * 2.6, smoothstep(0.34, 0.72, grit) * 1.9, afar);
         shape *= before.x;
     }
     let cover = saturate(shape * in.light.a) * mix(0.80, 1.0, before.y);
     var colour = in.light.rgb;
     // Thin yellow sand over a blue sky mixes to pink. There it is drawn thin
     // and pale.
-    colour = mix(dot(colour, vec3<f32>(0.25, 0.65, 0.10)) * vec3<f32>(1.12, 1.00, 0.68), colour, before.y);
+    colour = mix(dot(colour, vec3<f32>(0.25, 0.65, 0.10)) * vec3<f32>(1.72, 1.48, 0.92), colour, before.y);
     if sand.soft.w < 0.5 {
         colour = encode_22(min(colour, vec3<f32>(1.0)));
     }
