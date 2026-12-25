@@ -22,6 +22,28 @@ colour = [0.743, 0.662, 0.532]       # what a surface that faces it shows of it
 - `like` names a table of `sky/presets.toml` in the same mod. The preset fills in what the file leaves out, table by table. A list such as `[[sun]]` is taken whole from the file or from the preset.
 - A key that the game does not know is an error, so that a mistyped key is not missed. The last file that parsed stays in use.
 
+## A sun that shines through a fan
+
+A strong lamp far above a room is a sun too. When it shines through a turning fan, `[sun.stencil]` after the first `[[sun]]` gives the fan's shape, and the shadow of its blades turns over everything the sun lights.
+
+```toml
+[sun.stencil]
+mesh = "fanbladez01"     # the node of the room's mesh that turns; the shadow has its middle and its turn
+blades = 8
+reach = 4.0              # how far the blades reach from the middle, in metres; past `opening`, no thin ring of light stays around them
+hub = 0.5                # the radius of the hub
+hub_half_width = 0.28    # half a blade's width at the hub
+half_width = 0.62        # half a blade's width at its widest
+widest_from = 2.4        # how far from the middle it is at its widest
+opening = 3.7            # the radius of the opening the fan hangs in; no light passes outside it
+```
+
+- `shadow_width` also says how fast the edges of the shadow get softer below the fan.
+- The room's light must be baked with `kjk detail-bake --indirect-sun --open-sky`, and without the fan. Without `--open-sky` the bake takes the roof's opening for a skylight and lights the whole room from it. The bake then stores how much of the sun each point sees, and the game draws the sun and the shadow live.
+- A placeable must take the probes' light. A bake with `--placeable-light` gives it stored light, which leaves the live sun out.
+- The dust in the air does not show the shadow.
+- Only the first sun can have a stencil. An area gets the shader code for it when it loads.
+
 ## The calculated sky
 
 With `draw = "calculated"` the game works out the sky from its air and its suns, and draws it in place of the sky rooms that `replaces` names. It does so under Enhanced lighting only. Classic lighting keeps KOTOR's sky. Without the key, or with `draw = "original"`, the game's own sky stays.

@@ -91,6 +91,7 @@ import kjk::odyssey_fitted_lights::{FITTED_BOUNCE};
     character_lamp_limit, fitted_lights, fitted_room_scale, fitted_visibility
 };
 import kjk::odyssey_brdf::{ggx_spec, pbr_specular_scale};
+@if(SUN_STENCIL) import kjk::odyssey_sun_stencil::{sun_stencil};
 @if(HAS_PAINT_COAT || WET_SURFACE) import kjk::odyssey_brdf::{
     COAT_SSR, ROCK_FILM_LAMP_GLINT, coat, rock_film_glint, rock_film_glint_at, rock_film_sky_glint
 };
@@ -1118,6 +1119,11 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
 @if(HAS_LIGHTMAP_TEX) {
     if enhanced && (params.flags & HAS_LIGHTMAP) != 0u {
         lightmap_texel = sample_lightmap_bicubic(uv2, dlm_x, dlm_y, lightmap_texel);
+@if(SUN_STENCIL) {
+        if lightmap_texel.a > 0.0 {
+            lightmap_texel.a *= sun_stencil(in.world_position.xyz);
+        }
+}
     }
 }
 }
@@ -2193,7 +2199,12 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             // live direct fitted lights & twin suns with zero wraparound.
             let hybrid_meta = probe_hybrid_meta(owner);
             var direct_scale = hybrid_meta.x;
-            let sun1_vis = hybrid_meta.y;
+            var sun1_vis = hybrid_meta.y;
+@if(SUN_STENCIL) {
+            // The probes blend a sun's share between places metres apart. The
+            // stencil knows the edge of the light, so it decides alone.
+            sun1_vis = sun_stencil(position);
+}
             let sun2_vis = hybrid_meta.z;
             let model_room = min(u32(hybrid_meta.w + 0.5), VIS_ROOMS);
             var direct_lin = vec3<f32>(0.0);
@@ -3157,6 +3168,9 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                 rt_sun1_vis = 1.0;
                 rt_sun2_vis = 1.0;
             }
+@if(SUN_STENCIL) {
+            rt_sun1_vis *= sun_stencil(in.world_position.xyz);
+}
 @if(SAND_RELIEF) {
             rt_sun1_vis *= sand_sun(in.world_position.xz, probe_list.sun_way.xyz, sand_base, 0u);
             rt_sun2_vis *= sand_sun(in.world_position.xz, probe_list.sun2_way.xyz, sand_base, 1u);

@@ -133,7 +133,7 @@ impl SceneCameraFeatures<'_> {
             .scenes
             .as_deref()
             .and_then(ActiveScenes::primary)
-            .is_some_and(|s| s.baked && !s.indirect_bake);
+            .is_some_and(|s| s.bake_untraced());
         let wanted = enhanced && hdr;
         let legacy_blend = wanted && msaa == Msaa::Off;
         let decode_before_bloom = wanted && msaa != Msaa::Off;

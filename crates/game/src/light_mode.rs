@@ -207,6 +207,18 @@ pub fn note_scene_mode(mode: Mode) {
     ACTIVE_SCENE_FITTED.store(mode != Mode::Off, Ordering::Relaxed);
 }
 
+static SUN_STENCIL: AtomicBool = AtomicBool::new(false);
+
+/// Records whether the first sun of the scene drawn has a stencil
+/// (`sky_file::Stencil`), so that only such an area's shaders hold its code.
+pub fn note_sun_stencil(on: bool) {
+    SUN_STENCIL.store(on, Ordering::Relaxed);
+}
+
+pub fn sun_stencil_in_shaders() -> bool {
+    SUN_STENCIL.load(Ordering::Relaxed)
+}
+
 /// Whether the shaders hold the fitted lights and the trials that use them
 /// (`odyssey.wesl`'s `FITTED_LIGHTS`). They do for the whole run when
 /// `KJK_FITTED_LIGHTS` is set to anything but `off`, under
