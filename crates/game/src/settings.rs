@@ -3940,7 +3940,10 @@ pub(crate) fn apply(
         shadows.set_if_neq(settings.shadows());
         duel.set_if_neq(settings.duel());
         crate::lighting_bakes::note_picked(settings.lightmaps_picked(), primary.get().is_some());
-        lighting.set_if_neq(settings.lighting());
+        // The menu's pre-warm expected an area under the lighting set before.
+        if lighting.set_if_neq(settings.lighting()) && primary.get().is_none() {
+            crate::light_mode::expect_area(crate::light_mode::AreaLight::default());
+        }
         effects.set_if_neq(settings.effects());
         occlusion.set_if_neq(settings.ambient_occlusion());
         visual.set_if_neq(settings.visual_settings_in(&area_visual));

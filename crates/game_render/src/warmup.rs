@@ -2853,7 +2853,7 @@ pub(crate) fn abort(world: &mut World) {
     world.remove_resource::<PrewarmQueue>();
     world.remove_resource::<WarmingUp>();
     world.remove_resource::<Forecast>();
-    kjk_game::light_mode::expect_baked(false);
+    kjk_game::light_mode::expect_area(AreaLight::default());
     let mut stand_ins = Vec::new();
     if let Some(warmup) = world.remove_resource::<Warmup>() {
         stand_ins.extend(warmup.stand_ins.into_iter().map(|(_, entity)| entity));
