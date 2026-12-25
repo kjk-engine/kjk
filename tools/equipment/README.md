@@ -477,6 +477,18 @@ scripts that build KOTOR's weapons are not in the repository. They lie in `equip
   `$PY make_gun.py <design> --plain`, in the folder of the weapons.
 - `check_gun.py` and `check_weapon.py` refuse a note of the painted places that belongs to another build than the texture.
 
+**A computer without the game.** One file can only be made on a computer with the game installed. It is `kjk_steel.tpc`, the picture of
+polished steel that the metal of all weapons and masks reflects. The first build in an empty folder makes it from the picture `cm_baremetal` of
+the installed game. When the game is not installed, the build goes on without the file and writes a note into its log.
+
+- Without the file, metal still mirrors the soft light of the area, but not the picture of steel. So it looks duller than it should. This is not
+  a fault of the weapon.
+- To repair it, run `$PY ../mpfb_mannequin/work_mpfb/equipment/weapons/kit/mirror.py` on a computer with the game. The program writes the file for
+  all weapons and masks, and nothing has to be built again.
+- The file may also be copied from a computer that has it, because it is the same for both games. It belongs into four folders. These are
+  `mod/override` and `mod_tsl/override` in `equipment/weapons`, and the two folders of the same names in `equipment/masks`.
+- The file is made from a picture of the game, so it stays out of the repository, as all files of the weapons do.
+
 `finish.py` also finishes the rows of weapons, masks and grenades. All rows of one call share one run of Studio, so name as many as
 possible in one call. The program takes its own place in the queue, so it is started without `$Q`.
 
