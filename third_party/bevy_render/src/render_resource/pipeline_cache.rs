@@ -572,6 +572,28 @@ impl PipelineCache {
         }
     }
 
+    /// kjk: calls `read` with the descriptor of a render pipeline, also of one that has not yet
+    /// been processed by [`PipelineCache::process_queue()`]. `None` for any other id.
+    pub fn read_render_pipeline_descriptor<R>(
+        &self,
+        id: CachedRenderPipelineId,
+        read: impl FnOnce(&RenderPipelineDescriptor) -> R,
+    ) -> Option<R> {
+        let descriptor = |pipeline: &CachedPipeline| match &pipeline.descriptor {
+            PipelineDescriptor::RenderPipelineDescriptor(descriptor) => Some(read(descriptor)),
+            PipelineDescriptor::ComputePipelineDescriptor(_)
+            | PipelineDescriptor::MeshPipelineDescriptor(_) => None,
+        };
+        if let Some(pipeline) = self.pipelines.get(id.id()) {
+            return descriptor(pipeline);
+        }
+        self.new_pipelines
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(id.id() - self.pipelines.len())
+            .and_then(descriptor)
+    }
+
     /// Get the compute pipeline descriptor a cached render pipeline was inserted from.
     ///
     /// See [`PipelineCache::queue_compute_pipeline()`].
