@@ -6,6 +6,7 @@ use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
+use asset_odyssey::model::file_name;
 use vfs::resolver::Resolver;
 
 use super::bank::{Bank, BankSum, Side};
@@ -200,6 +201,9 @@ pub(super) fn start(
         ));
     }
     let names = Names::read(id, words)?;
+    if state.from_link && !names.folder.is_empty() {
+        return Err("An AI bakes a character only into the open mod.".into());
+    }
     let creator = &mut cs.creator;
     if creator.bake.is_some() {
         return Err("Another bake is still running.".into());
@@ -210,7 +214,11 @@ pub(super) fn start(
         .body
         .as_ref()
         .ok_or("The slider bank does not fit the body.")?;
-    let (body, head) = (&body.bound.base.name, &rig.head.bound.base.name);
+    // A body that was put together has a key behind the name of its file.
+    let (body, head) = (
+        file_name(&body.bound.base.name),
+        file_name(&rig.head.bound.base.name),
+    );
     if [body, head]
         .iter()
         .any(|old| old.eq_ignore_ascii_case(&names.body) || old.eq_ignore_ascii_case(&names.head))
@@ -429,6 +437,7 @@ impl Order {
             serde_json::from_slice(&bytes).map_err(|e| failed(e.to_string()))?;
         text["follow"] = short(&lines(&face.follow));
         text["control"] = short(&lines(&face.control));
+        text["larger"] = face.larger.into();
         let text = serde_json::to_vec(&text).map_err(|e| failed(e.to_string()))?;
         kjk_game::face_rig::file::parse(&text).map_err(|e| failed(e.to_string()))?;
         self.write(

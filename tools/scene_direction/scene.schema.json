@@ -1,0 +1,2456 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "https://kjk.local/schemas/scene-direction/scene.schema.json",
+ "title": "The direction of one scene",
+ "description": "What every character does, feels and looks at in one scene of KOTOR or KOTOR II. A program can play every key except the ones whose description begins with 'For people'. FORMAT.md explains the keys.",
+ "type": "object",
+ "required": [
+  "format",
+  "meta",
+  "idea",
+  "image",
+  "turn",
+  "beats",
+  "cast",
+  "props",
+  "lines",
+  "new_moves"
+ ],
+ "additionalProperties": false,
+ "properties": {
+  "format": {
+   "const": 1
+  },
+  "meta": {
+   "$ref": "#/$defs/Meta",
+   "description": "Program-derived identity and provenance metadata."
+  },
+  "idea": {
+   "type": "string",
+   "minLength": 1,
+   "maxLength": 400,
+   "description": "For people. What the scene is about, in one or two sentences."
+  },
+  "turn": {
+   "type": [
+    "string",
+    "null"
+   ],
+   "pattern": "^E[0-9]+$",
+   "description": "Node ID on which the scene turns, or null for short utility scenes without a turn."
+  },
+  "cast": {
+   "type": "object",
+   "minProperties": 1,
+   "propertyNames": {
+    "$ref": "#/$defs/Slug"
+   },
+   "additionalProperties": {
+    "$ref": "#/$defs/ActorDef"
+   },
+   "description": "Everyone who takes part, under a short name."
+  },
+  "props": {
+   "type": "object",
+   "propertyNames": {
+    "$ref": "#/$defs/Slug"
+   },
+   "additionalProperties": {
+    "$ref": "#/$defs/PropDef"
+   },
+   "description": "Every object that someone holds, uses, looks at or that changes by itself."
+  },
+  "lines": {
+   "type": "array",
+   "minItems": 1,
+   "maxItems": 200,
+   "items": {
+    "$ref": "#/$defs/LineDir"
+   },
+   "description": "Directed lines belonging to this scene."
+  },
+  "new_moves": {
+   "type": "array",
+   "items": {
+    "$ref": "#/$defs/MoveDef"
+   },
+   "description": "New movement definitions proposed by this scene before merge into the central catalogue."
+  },
+  "image": {
+   "type": "string",
+   "minLength": 1,
+   "maxLength": 300,
+   "description": "For people. The one picture that a viewer should remember."
+  },
+  "beats": {
+   "type": "array",
+   "minItems": 1,
+   "items": {
+    "$ref": "#/$defs/Beat"
+   },
+   "description": "For people and for the silent viewer. The parts of the scene, in order."
+  }
+ },
+ "$defs": {
+  "Slug": {
+   "type": "string",
+   "pattern": "^[a-z][a-z0-9_]{0,47}$"
+  },
+  "NodeId": {
+   "type": "string",
+   "pattern": "^E[0-9]+$"
+  },
+  "EdgeId": {
+   "type": "string",
+   "pattern": "^(start|E[0-9]+(->R[0-9]+)?)$"
+  },
+  "Hand": {
+   "type": "string",
+   "enum": [
+    "left",
+    "right"
+   ]
+  },
+  "Side": {
+   "type": "string",
+   "enum": [
+    "left",
+    "right",
+    "both"
+   ]
+  },
+  "Posture": {
+   "type": "string",
+   "enum": [
+    "stand",
+    "lean",
+    "crouch",
+    "kneel",
+    "sit_chair",
+    "sit_floor",
+    "prone",
+    "bent_over",
+    "float"
+   ]
+  },
+  "BodyType": {
+   "type": "string",
+   "enum": [
+    "humanoid",
+    "droid_biped",
+    "droid_astromech",
+    "droid_hover",
+    "wookiee",
+    "alien_nonhuman"
+   ]
+  },
+  "BodyLayer": {
+   "type": "string",
+   "enum": [
+    "legs",
+    "hips",
+    "torso",
+    "left_arm",
+    "right_arm",
+    "active_arm",
+    "head",
+    "eyes",
+    "face"
+   ]
+  },
+  "BodyPart": {
+   "type": "string",
+   "enum": [
+    "body",
+    "face",
+    "eyes",
+    "hands",
+    "left_hand",
+    "right_hand",
+    "chest",
+    "feet",
+    "weapon"
+   ]
+  },
+  "ContactBone": {
+   "type": "string",
+   "enum": [
+    "head",
+    "chin",
+    "shoulder",
+    "elbow",
+    "forearm",
+    "hand",
+    "collar",
+    "chest",
+    "back"
+   ]
+  },
+  "PropKind": {
+   "type": "string",
+   "enum": [
+    "tool",
+    "cloth",
+    "container",
+    "datapad",
+    "weapon",
+    "headgear",
+    "medical",
+    "garment",
+    "food",
+    "token",
+    "console",
+    "furniture",
+    "door",
+    "fixture",
+    "misc",
+    "hologram",
+    "screen",
+    "light",
+    "vehicle"
+   ]
+  },
+  "SpotAffordance": {
+   "type": "string",
+   "enum": [
+    "stand",
+    "sit_chair",
+    "sit_floor",
+    "lean_wall",
+    "lean_rail",
+    "work_surface",
+    "prop_surface",
+    "doorway",
+    "console"
+   ]
+  },
+  "Emotion": {
+   "type": "string",
+   "enum": [
+    "smile",
+    "polite",
+    "shy",
+    "smirk",
+    "happy",
+    "grin",
+    "laughing",
+    "sad",
+    "angry",
+    "afraid",
+    "surprised",
+    "disgusted",
+    "contempt",
+    "pain"
+   ]
+  },
+  "Way": {
+   "type": "string",
+   "enum": [
+    "recalls",
+    "hesitates",
+    "orders",
+    "threatens",
+    "confides",
+    "mocks"
+   ]
+  },
+  "FeelMap": {
+   "type": "object",
+   "maxProperties": 2,
+   "propertyNames": {
+    "$ref": "#/$defs/Emotion"
+   },
+   "additionalProperties": {
+    "type": "number",
+    "minimum": 0.1,
+    "maximum": 1.0
+   },
+   "description": "Zero, one, or two emotions mapped to strength 0.1..1.0. Empty object {} means calm face."
+  },
+  "StandInClip": {
+   "type": "string",
+   "description": "Verified existing clip name from crates/asset_odyssey/src/creature.rs or crates/game/src/acting.rs, locomotion walk/run, or none.",
+   "enum": [
+    "none",
+    "walk",
+    "run",
+    "pause1",
+    "pause2",
+    "pause3",
+    "pausetrd",
+    "pausebrd",
+    "pausesh",
+    "pausepsn",
+    "standstill",
+    "listen",
+    "listeninj",
+    "stealth",
+    "tlknorm",
+    "tlkplead",
+    "tlkforce",
+    "tlklaugh",
+    "tlksad",
+    "talkinj",
+    "kdtlkangry",
+    "kdtlksad",
+    "talkprone",
+    "nodyes",
+    "nodno",
+    "shrug",
+    "point",
+    "pointloop",
+    "pointdown",
+    "uppoint",
+    "downpoint",
+    "rolleyes",
+    "touchheart",
+    "cuthand",
+    "lhandchop",
+    "greeting",
+    "bow",
+    "salute",
+    "taunt",
+    "persuade",
+    "flirt",
+    "victory",
+    "hturnl",
+    "hturnr",
+    "horror",
+    "choke",
+    "spasm",
+    "powerpunch",
+    "offhood",
+    "onhood",
+    "usecomp",
+    "usecomplp",
+    "weld",
+    "unlockdr",
+    "unlockcntr",
+    "activate",
+    "getfromgnd",
+    "getfromtbl",
+    "inject",
+    "treatinj",
+    "treatinjlp",
+    "itemequip",
+    "disablemine",
+    "setmine",
+    "scanning",
+    "meditate",
+    "meditatesit",
+    "meditatestand",
+    "animloop01",
+    "animloop02",
+    "animloop03",
+    "animloop04",
+    "animloop05",
+    "prone",
+    "sleep",
+    "collapselp",
+    "collapsestand",
+    "die",
+    "dead",
+    "talkpronedie",
+    "disabled",
+    "castout1",
+    "castout2",
+    "castout3",
+    "forcerage",
+    "forcecrush",
+    "dance",
+    "dance1",
+    "diveroll"
+   ]
+  },
+  "Anchor": {
+   "description": "A moment in a line. A word number from the facts file, 'start', 'end', a sound of 'heard', or a share of the length for a line without usable words.",
+   "oneOf": [
+    {
+     "type": "integer",
+     "minimum": 0
+    },
+    {
+     "type": "string",
+     "enum": [
+      "start",
+      "end"
+     ]
+    },
+    {
+     "type": "object",
+     "required": [
+      "heard"
+     ],
+     "additionalProperties": false,
+     "properties": {
+      "heard": {
+       "$ref": "#/$defs/Slug"
+      }
+     }
+    },
+    {
+     "type": "object",
+     "required": [
+      "frac"
+     ],
+     "additionalProperties": false,
+     "properties": {
+      "frac": {
+       "type": "number",
+       "minimum": 0,
+       "maximum": 1
+      }
+     }
+    }
+   ]
+  },
+  "TargetRef": {
+   "description": "Typed spatial/look/camera/action target. Replaces untyped prose such as 'her_hands' or 'the bolt'.",
+   "oneOf": [
+    {
+     "type": "object",
+     "required": [
+      "kind",
+      "id"
+     ],
+     "additionalProperties": false,
+     "properties": {
+      "kind": {
+       "const": "actor"
+      },
+      "id": {
+       "$ref": "#/$defs/Slug"
+      },
+      "part": {
+       "$ref": "#/$defs/BodyPart"
+      }
+     }
+    },
+    {
+     "type": "object",
+     "required": [
+      "kind",
+      "id"
+     ],
+     "additionalProperties": false,
+     "properties": {
+      "kind": {
+       "const": "prop"
+      },
+      "id": {
+       "$ref": "#/$defs/Slug"
+      }
+     }
+    },
+    {
+     "type": "object",
+     "required": [
+      "kind",
+      "id"
+     ],
+     "additionalProperties": false,
+     "properties": {
+      "kind": {
+       "const": "spot"
+      },
+      "id": {
+       "$ref": "#/$defs/Slug"
+      }
+     }
+    },
+    {
+     "type": "object",
+     "required": [
+      "kind",
+      "value"
+     ],
+     "additionalProperties": false,
+     "properties": {
+      "kind": {
+       "const": "dir"
+      },
+      "value": {
+       "type": "string",
+       "enum": [
+        "down",
+        "away",
+        "aside",
+        "up",
+        "ahead"
+       ]
+      }
+     }
+    }
+   ]
+  },
+  "Meta": {
+   "type": "object",
+   "required": [
+    "game",
+    "module",
+    "dlg",
+    "scene",
+    "staging_mode",
+    "facts_digest",
+    "catalogue_version",
+    "stage"
+   ],
+   "additionalProperties": false,
+   "properties": {
+    "game": {
+     "type": "string",
+     "enum": [
+      "k1",
+      "tsl",
+      "example"
+     ]
+    },
+    "module": {
+     "type": "string",
+     "pattern": "^[a-z0-9_]{1,32}$",
+     "description": "Lowercase module name (e.g. '101per', 'tar_m02aa') or 'global' for chitin.key DLGs."
+    },
+    "dlg": {
+     "type": "string",
+     "pattern": "^[a-z0-9_]{1,32}$",
+     "description": "Lowercase DLG resref."
+    },
+    "scene": {
+     "$ref": "#/$defs/Slug",
+     "description": "Unique scene identifier within (game, module, dlg)."
+    },
+    "staging_mode": {
+     "type": "string",
+     "enum": [
+      "anchored",
+      "portable",
+      "animated_cut",
+      "staged",
+      "computer"
+     ],
+     "description": "Program-derived from DLG and GIT facts. Governs whether fixed area spots or body moves are allowed."
+    },
+    "continues_from": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "required": [
+       "scene",
+       "edges"
+      ],
+      "additionalProperties": false,
+      "properties": {
+       "scene": {
+        "$ref": "#/$defs/Slug"
+       },
+       "edges": {
+        "type": "array",
+        "minItems": 1,
+        "items": {
+         "$ref": "#/$defs/EdgeId"
+        }
+       }
+      }
+     },
+     "description": "For conversations split across multiple scene files, links incoming edges to the predecessor scene."
+    },
+    "facts_digest": {
+     "type": "string",
+     "pattern": "^sha256:[a-f0-9]{16,64}$",
+     "description": "Digest of the facts file (including lines.py word tables) against which this scene was authored."
+    },
+    "catalogue_version": {
+     "type": "string",
+     "minLength": 1,
+     "maxLength": 32
+    },
+    "stage": {
+     "type": "string",
+     "enum": [
+      "skeleton",
+      "joined",
+      "finished",
+      "reviewed",
+      "locked"
+     ]
+    },
+    "edited_by": {
+     "type": "string",
+     "minLength": 1,
+     "maxLength": 64
+    }
+   }
+  },
+  "Holds": {
+   "type": "object",
+   "additionalProperties": false,
+   "properties": {
+    "left": {
+     "type": [
+      "string",
+      "null"
+     ],
+     "pattern": "^[a-z][a-z0-9_]{0,47}$"
+    },
+    "right": {
+     "type": [
+      "string",
+      "null"
+     ],
+     "pattern": "^[a-z][a-z0-9_]{0,47}$"
+    }
+   }
+  },
+  "ActorBegins": {
+   "type": "object",
+   "required": [
+    "spot",
+    "posture",
+    "faces",
+    "holds",
+    "activity"
+   ],
+   "additionalProperties": false,
+   "properties": {
+    "spot": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/Slug"
+      },
+      {
+       "const": "off_camera"
+      }
+     ]
+    },
+    "posture": {
+     "$ref": "#/$defs/Posture"
+    },
+    "faces": {
+     "$ref": "#/$defs/TargetRef"
+    },
+    "holds": {
+     "$ref": "#/$defs/Holds"
+    },
+    "activity": {
+     "type": [
+      "string",
+      "null"
+     ],
+     "pattern": "^[a-z][a-z0-9_]{0,47}$",
+     "description": "Optional looping move ID already running before the first line, or null."
+    }
+   }
+  },
+  "ActorDef": {
+   "type": "object",
+   "required": [
+    "binding",
+    "presence",
+    "body_type",
+    "limits",
+    "wants",
+    "hides",
+    "begins"
+   ],
+   "additionalProperties": false,
+   "properties": {
+    "binding": {
+     "description": "Program-derived runtime entity binding matching crates/sim/src/script/dialogue.",
+     "oneOf": [
+      {
+       "type": "object",
+       "required": [
+        "kind"
+       ],
+       "additionalProperties": false,
+       "properties": {
+        "kind": {
+         "type": "string",
+         "enum": [
+          "owner",
+          "player",
+          "partner"
+         ]
+        }
+       }
+      },
+      {
+       "type": "object",
+       "required": [
+        "kind",
+        "tag"
+       ],
+       "additionalProperties": false,
+       "properties": {
+        "kind": {
+         "const": "tag"
+        },
+        "tag": {
+         "type": "string",
+         "minLength": 1,
+         "maxLength": 32
+        }
+       }
+      }
+     ]
+    },
+    "presence": {
+     "type": "string",
+     "enum": [
+      "always",
+      "optional_companion",
+      "conditional"
+     ]
+    },
+    "body_type": {
+     "$ref": "#/$defs/BodyType"
+    },
+    "wants": {
+     "type": "string",
+     "maxLength": 300,
+     "description": "For people."
+    },
+    "hides": {
+     "type": "string",
+     "maxLength": 300,
+     "description": "For people."
+    },
+    "begins": {
+     "$ref": "#/$defs/ActorBegins"
+    },
+    "limits": {
+     "type": "array",
+     "uniqueItems": true,
+     "items": {
+      "type": "string",
+      "enum": [
+       "left_hand_missing",
+       "right_hand_missing",
+       "no_hands",
+       "no_legs",
+       "blind",
+       "face_hidden",
+       "face_does_not_move",
+       "wounded",
+       "bound"
+      ]
+     },
+     "description": "What this body cannot do or show in this scene. A program fills it in from the character sheet."
+    }
+   }
+  },
+  "PropDef": {
+   "type": "object",
+   "required": [
+    "kind",
+    "source",
+    "starts_at"
+   ],
+   "additionalProperties": false,
+   "properties": {
+    "kind": {
+     "$ref": "#/$defs/PropKind"
+    },
+    "label": {
+     "type": "string",
+     "minLength": 1,
+     "maxLength": 120,
+     "description": "For people. asset description for prop artists."
+    },
+    "source": {
+     "type": "string",
+     "enum": [
+      "scene_prop",
+      "area_object",
+      "equipped_weapon",
+      "equipped_headgear"
+     ]
+    },
+    "area_tag": {
+     "type": "string",
+     "minLength": 1,
+     "maxLength": 32,
+     "description": "Required when source is 'area_object': GIT placeable/door tag."
+    },
+    "starts_at": {
+     "oneOf": [
+      {
+       "type": "object",
+       "required": [
+        "held_by",
+        "hand"
+       ],
+       "additionalProperties": false,
+       "properties": {
+        "held_by": {
+         "$ref": "#/$defs/Slug"
+        },
+        "hand": {
+         "$ref": "#/$defs/Hand"
+        }
+       }
+      },
+      {
+       "type": "object",
+       "required": [
+        "spot"
+       ],
+       "additionalProperties": false,
+       "properties": {
+        "spot": {
+         "$ref": "#/$defs/Slug"
+        }
+       }
+      },
+      {
+       "type": "object",
+       "required": [
+        "stowed_on"
+       ],
+       "additionalProperties": false,
+       "properties": {
+        "stowed_on": {
+         "$ref": "#/$defs/Slug"
+        }
+       }
+      }
+     ]
+    }
+   },
+   "if": {
+    "properties": {
+     "source": {
+      "const": "area_object"
+     }
+    }
+   },
+   "then": {
+    "required": [
+     "area_tag"
+    ]
+   }
+  },
+  "WriterNote": {
+   "type": "object",
+   "required": [
+    "id",
+    "kind",
+    "status",
+    "how"
+   ],
+   "additionalProperties": false,
+   "properties": {
+    "id": {
+     "type": "string",
+     "pattern": "^n[0-9]+$",
+     "description": "The number of the note in the facts file."
+    },
+    "kind": {
+     "type": "string",
+     "enum": [
+      "acting",
+      "comparison",
+      "staging",
+      "situation",
+      "clarification",
+      "pronunciation"
+     ]
+    },
+    "status": {
+     "type": "string",
+     "enum": [
+      "used",
+      "omitted"
+     ]
+    },
+    "how": {
+     "type": "string",
+     "minLength": 1,
+     "maxLength": 400,
+     "description": "For people. How the direction uses the note, in your own words."
+    },
+    "omit_reason": {
+     "type": "string",
+     "enum": [
+      "wrong_line",
+      "unused_alternative",
+      "game_plays_differently",
+      "breaks_a_rule",
+      "nothing_to_act"
+     ]
+    },
+    "voice_disagrees": {
+     "type": "boolean",
+     "default": false,
+     "description": "True when the recording does not sound like the note."
+    }
+   },
+   "if": {
+    "properties": {
+     "status": {
+      "const": "omitted"
+     }
+    }
+   },
+   "then": {
+    "required": [
+     "omit_reason"
+    ]
+   }
+  },
+  "OriginalOverrides": {
+   "type": "object",
+   "required": [
+    "anim_list",
+    "camera"
+   ],
+   "additionalProperties": false,
+   "properties": {
+    "anim_list": {
+     "type": "string",
+     "enum": [
+      "keep",
+      "replace"
+     ]
+    },
+    "camera": {
+     "type": "string",
+     "enum": [
+      "keep",
+      "replace"
+     ]
+    },
+    "why": {
+     "type": "string",
+     "minLength": 1,
+     "maxLength": 300,
+     "description": "For people. required when replacing an original AnimList gesture or placed/animated camera."
+    }
+   }
+  },
+  "FaceCue": {
+   "type": "object",
+   "required": [
+    "who",
+    "at",
+    "feel"
+   ],
+   "additionalProperties": false,
+   "properties": {
+    "who": {
+     "$ref": "#/$defs/Slug"
+    },
+    "at": {
+     "$ref": "#/$defs/Anchor"
+    },
+    "feel": {
+     "$ref": "#/$defs/FeelMap"
+    },
+    "way": {
+     "$ref": "#/$defs/Way"
+    },
+    "optional": {
+     "type": "boolean",
+     "default": false
+    },
+    "nuance": {
+     "type": "string",
+     "maxLength": 300,
+     "description": "For people."
+    }
+   }
+  },
+  "HeardSound": {
+   "type": "object",
+   "required": [
+    "id",
+    "second",
+    "kind",
+    "strength"
+   ],
+   "additionalProperties": false,
+   "properties": {
+    "id": {
+     "$ref": "#/$defs/Slug"
+    },
+    "second": {
+     "type": "number",
+     "minimum": 0.0,
+     "description": "Seconds from the start of this recording."
+    },
+    "kind": {
+     "type": "string",
+     "enum": [
+      "inhale",
+      "exhale",
+      "sigh",
+      "gasp",
+      "laugh",
+      "chuckle",
+      "sob",
+      "cough",
+      "throat_clear",
+      "snort",
+      "groan",
+      "pause"
+     ]
+    },
+    "strength": {
+     "type": "number",
+     "minimum": 0.1,
+     "maximum": 1.0
+    },
+    "note": {
+     "type": "string",
+     "maxLength": 200,
+     "description": "For people."
+    }
+   }
+  },
+  "EyeCue": {
+   "type": "object",
+   "required": [
+    "who",
+    "at",
+    "to"
+   ],
+   "additionalProperties": false,
+   "properties": {
+    "who": {
+     "$ref": "#/$defs/Slug"
+    },
+    "at": {
+     "$ref": "#/$defs/Anchor"
+    },
+    "to": {
+     "$ref": "#/$defs/TargetRef"
+    },
+    "style": {
+     "type": "string",
+     "enum": [
+      "hold",
+      "glance",
+      "avert"
+     ],
+     "default": "hold"
+    },
+    "return_to": {
+     "$ref": "#/$defs/TargetRef",
+     "description": "Target returned to after a glance."
+    },
+    "until": {
+     "$ref": "#/$defs/Anchor",
+     "description": "Optional anchor when a glance returns; defaults to ~1.0 s if omitted."
+    },
+    "head_follow": {
+     "type": "number",
+     "minimum": 0.0,
+     "maximum": 1.0,
+     "description": "How much the head follows the eyes (maps to FaceRig::look_at share)."
+    },
+    "optional": {
+     "type": "boolean",
+     "default": false
+    }
+   },
+   "if": {
+    "properties": {
+     "style": {
+      "const": "glance"
+     }
+    },
+    "required": [
+     "style"
+    ]
+   },
+   "then": {
+    "required": [
+     "return_to"
+    ]
+   }
+  },
+  "StateDelta": {
+   "type": "object",
+   "minProperties": 1,
+   "additionalProperties": false,
+   "description": "Machine-readable physical state mutations produced by an action. The validator derives line ends from these.",
+   "properties": {
+    "spot": {
+     "$ref": "#/$defs/Slug"
+    },
+    "posture": {
+     "$ref": "#/$defs/Posture"
+    },
+    "faces": {
+     "$ref": "#/$defs/TargetRef"
+    },
+    "activity": {
+     "type": [
+      "string",
+      "null"
+     ],
+     "pattern": "^[a-z][a-z0-9_]{0,47}$"
+    },
+    "pick_up": {
+     "type": "object",
+     "required": [
+      "prop",
+      "hand"
+     ],
+     "additionalProperties": false,
+     "properties": {
+      "prop": {
+       "$ref": "#/$defs/Slug"
+      },
+      "hand": {
+       "$ref": "#/$defs/Hand"
+      }
+     }
+    },
+    "put_down": {
+     "type": "object",
+     "required": [
+      "hand",
+      "at_spot"
+     ],
+     "additionalProperties": false,
+     "properties": {
+      "hand": {
+       "$ref": "#/$defs/Hand"
+      },
+      "at_spot": {
+       "$ref": "#/$defs/Slug"
+      }
+     }
+    },
+    "stow": {
+     "type": "object",
+     "required": [
+      "hand"
+     ],
+     "additionalProperties": false,
+     "properties": {
+      "hand": {
+       "$ref": "#/$defs/Hand"
+      }
+     }
+    },
+    "give": {
+     "type": "object",
+     "required": [
+      "hand",
+      "to",
+      "to_hand"
+     ],
+     "additionalProperties": false,
+     "properties": {
+      "hand": {
+       "$ref": "#/$defs/Hand"
+      },
+      "to": {
+       "$ref": "#/$defs/Slug"
+      },
+      "to_hand": {
+       "$ref": "#/$defs/Hand"
+      }
+     }
+    }
+   }
+  },
+  "ActionCue": {
+   "type": "object",
+   "required": [
+    "who",
+    "move",
+    "size",
+    "why"
+   ],
+   "properties": {
+    "id": {
+     "$ref": "#/$defs/Slug",
+     "description": "A name for the action, so that variants can take it out."
+    },
+    "who": {
+     "$ref": "#/$defs/Slug"
+    },
+    "move": {
+     "$ref": "#/$defs/Slug"
+    },
+    "lands_on": {
+     "$ref": "#/$defs/Anchor"
+    },
+    "hold_until": {
+     "$ref": "#/$defs/Anchor"
+    },
+    "hold_s": {
+     "type": "number",
+     "minimum": 0.0,
+     "maximum": 10.0
+    },
+    "from": {
+     "$ref": "#/$defs/Anchor"
+    },
+    "to": {
+     "$ref": "#/$defs/Anchor"
+    },
+    "blend": {
+     "type": "string",
+     "enum": [
+      "layer",
+      "replace",
+      "pause_active"
+     ],
+     "default": "layer"
+    },
+    "side": {
+     "$ref": "#/$defs/Side"
+    },
+    "size": {
+     "type": "number",
+     "minimum": 0.1,
+     "maximum": 1.0
+    },
+    "pace": {
+     "type": "string",
+     "enum": [
+      "slow",
+      "normal",
+      "fast"
+     ],
+     "default": "normal"
+    },
+    "target": {
+     "$ref": "#/$defs/TargetRef"
+    },
+    "with": {
+     "$ref": "#/$defs/Slug",
+     "description": "Partner actor ID for paired/contact moves."
+    },
+    "state": {
+     "$ref": "#/$defs/StateDelta"
+    },
+    "optional": {
+     "type": "boolean",
+     "default": false
+    },
+    "why": {
+     "type": "string",
+     "minLength": 1,
+     "maxLength": 300,
+     "description": "For people. The reason of the character."
+    },
+    "quality": {
+     "type": "array",
+     "maxItems": 3,
+     "uniqueItems": true,
+     "items": {
+      "type": "string",
+      "enum": [
+       "heavy",
+       "light",
+       "sudden",
+       "sustained",
+       "tense",
+       "loose",
+       "direct",
+       "wandering",
+       "hesitant",
+       "sure",
+       "tired",
+       "jerky"
+      ]
+     },
+     "description": "How the movement feels. A program turns these words into timing and tension."
+    }
+   },
+   "oneOf": [
+    {
+     "required": [
+      "lands_on"
+     ],
+     "not": {
+      "anyOf": [
+       {
+        "required": [
+         "from"
+        ]
+       },
+       {
+        "required": [
+         "to"
+        ]
+       },
+       {
+        "required": [
+         "hold_s",
+         "hold_until"
+        ]
+       }
+      ]
+     }
+    },
+    {
+     "required": [
+      "from",
+      "to"
+     ],
+     "not": {
+      "anyOf": [
+       {
+        "required": [
+         "lands_on"
+        ]
+       },
+       {
+        "required": [
+         "hold_until"
+        ]
+       },
+       {
+        "required": [
+         "hold_s"
+        ]
+       }
+      ]
+     }
+    }
+   ],
+   "unevaluatedProperties": false
+  },
+  "CameraCue": {
+   "oneOf": [
+    {
+     "type": "object",
+     "required": [
+      "at",
+      "mode"
+     ],
+     "additionalProperties": false,
+     "properties": {
+      "at": {
+       "$ref": "#/$defs/Anchor"
+      },
+      "mode": {
+       "type": "string",
+       "enum": [
+        "keep",
+        "original"
+       ]
+      },
+      "why": {
+       "type": "string",
+       "maxLength": 300
+      }
+     }
+    },
+    {
+     "type": "object",
+     "required": [
+      "at",
+      "mode",
+      "shot",
+      "on"
+     ],
+     "additionalProperties": false,
+     "properties": {
+      "at": {
+       "$ref": "#/$defs/Anchor"
+      },
+      "mode": {
+       "const": "cut"
+      },
+      "shot": {
+       "type": "string",
+       "enum": [
+        "wide",
+        "full",
+        "medium",
+        "close",
+        "detail",
+        "over_shoulder",
+        "two"
+       ]
+      },
+      "on": {
+       "$ref": "#/$defs/TargetRef"
+      },
+      "second": {
+       "$ref": "#/$defs/TargetRef",
+       "description": "Required when shot is 'two'."
+      },
+      "over": {
+       "$ref": "#/$defs/TargetRef",
+       "description": "Required when shot is 'over_shoulder'; optional foreground anchor for other shots."
+      },
+      "height": {
+       "type": "string",
+       "enum": [
+        "low",
+        "eye",
+        "high"
+       ],
+       "default": "eye"
+      },
+      "side": {
+       "type": "string",
+       "enum": [
+        "keep_line",
+        "left",
+        "right",
+        "front",
+        "profile",
+        "behind"
+       ],
+       "default": "keep_line"
+      },
+      "move": {
+       "type": "string",
+       "enum": [
+        "static",
+        "push_in",
+        "pull_out",
+        "pan",
+        "track"
+       ],
+       "default": "static"
+      },
+      "why": {
+       "type": "string",
+       "maxLength": 300
+      },
+      "lens": {
+       "type": "string",
+       "enum": [
+        "wide",
+        "normal",
+        "long"
+       ],
+       "default": "normal"
+      },
+      "focus": {
+       "type": "string",
+       "enum": [
+        "deep",
+        "subject",
+        "shifts_to_second"
+       ],
+       "default": "subject"
+      }
+     },
+     "allOf": [
+      {
+       "if": {
+        "properties": {
+         "shot": {
+          "const": "two"
+         }
+        }
+       },
+       "then": {
+        "required": [
+         "second"
+        ]
+       }
+      },
+      {
+       "if": {
+        "properties": {
+         "shot": {
+          "const": "over_shoulder"
+         }
+        }
+       },
+       "then": {
+        "required": [
+         "over"
+        ]
+       }
+      }
+     ]
+    }
+   ]
+  },
+  "WaitLoop": {
+   "type": "object",
+   "required": [
+    "base",
+    "looks"
+   ],
+   "additionalProperties": false,
+   "properties": {
+    "base": {
+     "$ref": "#/$defs/Slug",
+     "description": "Looping catalogue move ID (loops: true) that can run indefinitely."
+    },
+    "fidget": {
+     "type": "object",
+     "required": [
+      "move",
+      "every_s"
+     ],
+     "additionalProperties": false,
+     "properties": {
+      "move": {
+       "$ref": "#/$defs/Slug"
+      },
+      "every_s": {
+       "type": "array",
+       "prefixItems": [
+        {
+         "type": "number",
+         "minimum": 1.0
+        },
+        {
+         "type": "number",
+         "minimum": 1.0
+        }
+       ],
+       "minItems": 2,
+       "maxItems": 2,
+       "items": false
+      },
+      "side": {
+       "$ref": "#/$defs/Side"
+      },
+      "size": {
+       "type": "number",
+       "minimum": 0.1,
+       "maximum": 1.0
+      }
+     }
+    },
+    "looks": {
+     "type": "array",
+     "minItems": 1,
+     "maxItems": 4,
+     "items": {
+      "$ref": "#/$defs/TargetRef"
+     }
+    },
+    "feel": {
+     "$ref": "#/$defs/FeelMap",
+     "description": "Expression held by FaceRig::show after the line's Take finishes during long reply waits."
+    }
+   }
+  },
+  "Condition": {
+   "description": "Runtime-evaluatable condition for variants.",
+   "oneOf": [
+    {
+     "type": "object",
+     "required": [
+      "all"
+     ],
+     "additionalProperties": false,
+     "properties": {
+      "all": {
+       "type": "array",
+       "minItems": 1,
+       "items": {
+        "$ref": "#/$defs/Condition"
+       }
+      }
+     }
+    },
+    {
+     "type": "object",
+     "required": [
+      "any"
+     ],
+     "additionalProperties": false,
+     "properties": {
+      "any": {
+       "type": "array",
+       "minItems": 1,
+       "items": {
+        "$ref": "#/$defs/Condition"
+       }
+      }
+     }
+    },
+    {
+     "type": "object",
+     "required": [
+      "not"
+     ],
+     "additionalProperties": false,
+     "properties": {
+      "not": {
+       "$ref": "#/$defs/Condition"
+      }
+     }
+    },
+    {
+     "type": "object",
+     "required": [
+      "actor_absent"
+     ],
+     "additionalProperties": false,
+     "properties": {
+      "actor_absent": {
+       "$ref": "#/$defs/Slug"
+      }
+     }
+    },
+    {
+     "type": "object",
+     "required": [
+      "actor_present"
+     ],
+     "additionalProperties": false,
+     "properties": {
+      "actor_present": {
+       "$ref": "#/$defs/Slug"
+      }
+     }
+    },
+    {
+     "type": "object",
+     "required": [
+      "wearing_helmet"
+     ],
+     "additionalProperties": false,
+     "properties": {
+      "wearing_helmet": {
+       "$ref": "#/$defs/Slug"
+      }
+     }
+    },
+    {
+     "type": "object",
+     "required": [
+      "wearing_heavy_armor"
+     ],
+     "additionalProperties": false,
+     "properties": {
+      "wearing_heavy_armor": {
+       "$ref": "#/$defs/Slug"
+      }
+     }
+    },
+    {
+     "type": "object",
+     "required": [
+      "holding_weapon"
+     ],
+     "additionalProperties": false,
+     "properties": {
+      "holding_weapon": {
+       "$ref": "#/$defs/Slug"
+      }
+     }
+    },
+    {
+     "type": "object",
+     "required": [
+      "player_gender"
+     ],
+     "additionalProperties": false,
+     "properties": {
+      "player_gender": {
+       "type": "string",
+       "enum": [
+        "female",
+        "male"
+       ]
+      }
+     }
+    },
+    {
+     "type": "object",
+     "required": [
+      "player_alignment"
+     ],
+     "additionalProperties": false,
+     "properties": {
+      "player_alignment": {
+       "type": "string",
+       "enum": [
+        "light",
+        "neutral",
+        "dark"
+       ]
+      }
+     }
+    },
+    {
+     "type": "object",
+     "required": [
+      "came_from"
+     ],
+     "additionalProperties": false,
+     "properties": {
+      "came_from": {
+       "$ref": "#/$defs/EdgeId"
+      }
+     }
+    },
+    {
+     "type": "object",
+     "required": [
+      "actor_at_spot"
+     ],
+     "additionalProperties": false,
+     "properties": {
+      "actor_at_spot": {
+       "type": "object",
+       "required": [
+        "actor",
+        "spot"
+       ],
+       "additionalProperties": false,
+       "properties": {
+        "actor": {
+         "$ref": "#/$defs/Slug"
+        },
+        "spot": {
+         "$ref": "#/$defs/Slug"
+        }
+       }
+      }
+     }
+    },
+    {
+     "type": "object",
+     "required": [
+      "fact_condition"
+     ],
+     "additionalProperties": false,
+     "properties": {
+      "fact_condition": {
+       "$ref": "#/$defs/Slug"
+      }
+     }
+    }
+   ]
+  },
+  "Variant": {
+   "type": "object",
+   "required": [
+    "when",
+    "override"
+   ],
+   "additionalProperties": false,
+   "properties": {
+    "when": {
+     "$ref": "#/$defs/Condition"
+    },
+    "why": {
+     "type": "string",
+     "maxLength": 300
+    },
+    "override": {
+     "type": "object",
+     "minProperties": 1,
+     "additionalProperties": false,
+     "properties": {
+      "drop_action_ids": {
+       "type": "array",
+       "minItems": 1,
+       "items": {
+        "$ref": "#/$defs/Slug"
+       }
+      },
+      "add_actions": {
+       "type": "array",
+       "minItems": 1,
+       "items": {
+        "$ref": "#/$defs/ActionCue"
+       }
+      },
+      "face": {
+       "type": "array",
+       "items": {
+        "$ref": "#/$defs/FaceCue"
+       }
+      },
+      "eyes": {
+       "type": "array",
+       "items": {
+        "$ref": "#/$defs/EyeCue"
+       }
+      },
+      "camera": {
+       "type": "array",
+       "minItems": 1,
+       "items": {
+        "$ref": "#/$defs/CameraCue"
+       }
+      },
+      "waits": {
+       "type": [
+        "object",
+        "null"
+       ],
+       "propertyNames": {
+        "$ref": "#/$defs/Slug"
+       },
+       "additionalProperties": {
+        "$ref": "#/$defs/WaitLoop"
+       }
+      }
+     }
+    }
+   }
+  },
+  "LineDir": {
+   "type": "object",
+   "required": [
+    "node",
+    "voice",
+    "voice_kind",
+    "speaker",
+    "words",
+    "duration_s",
+    "comes_from",
+    "can_wait",
+    "writer_notes",
+    "weight",
+    "original_overrides",
+    "face",
+    "stress",
+    "heard",
+    "eyes",
+    "actions",
+    "camera",
+    "waits",
+    "variants",
+    "sure",
+    "questions"
+   ],
+   "additionalProperties": false,
+   "properties": {
+    "node": {
+     "$ref": "#/$defs/NodeId"
+    },
+    "voice": {
+     "type": [
+      "string",
+      "null"
+     ],
+     "pattern": "^[a-z0-9_]{1,32}$"
+    },
+    "voice_kind": {
+     "type": "string",
+     "enum": [
+      "spoken",
+      "alien",
+      "droid",
+      "silent",
+      "not_acted"
+     ],
+     "description": "silent is a line without a recording. not_acted is a remark of the programmers that nobody plays."
+    },
+    "speaker": {
+     "$ref": "#/$defs/Slug"
+    },
+    "words": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "duration_s": {
+     "type": "number",
+     "exclusiveMinimum": 0.0,
+     "maximum": 600.0
+    },
+    "comes_from": {
+     "type": "array",
+     "minItems": 1,
+     "uniqueItems": true,
+     "items": {
+      "$ref": "#/$defs/EdgeId"
+     }
+    },
+    "can_wait": {
+     "type": "boolean"
+    },
+    "rule": {
+     "type": "string",
+     "minLength": 1,
+     "maxLength": 120,
+     "description": "The rule of the character sheet that this line follows. Needed when the line has no note."
+    },
+    "meaning": {
+     "type": "string",
+     "minLength": 1,
+     "maxLength": 250,
+     "description": "For people. What the line means, in your own words."
+    },
+    "weight": {
+     "type": "string",
+     "enum": [
+      "still",
+      "small",
+      "large"
+     ]
+    },
+    "original_overrides": {
+     "$ref": "#/$defs/OriginalOverrides"
+    },
+    "face": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/FaceCue"
+     }
+    },
+    "stress": {
+     "type": "array",
+     "uniqueItems": true,
+     "items": {
+      "type": "integer",
+      "minimum": 0
+     },
+     "maxItems": 3
+    },
+    "heard": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/HeardSound"
+     }
+    },
+    "eyes": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/EyeCue"
+     }
+    },
+    "actions": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/ActionCue"
+     }
+    },
+    "camera": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/CameraCue"
+     }
+    },
+    "waits": {
+     "oneOf": [
+      {
+       "type": "null"
+      },
+      {
+       "type": "object",
+       "minProperties": 1,
+       "propertyNames": {
+        "$ref": "#/$defs/Slug"
+       },
+       "additionalProperties": {
+        "$ref": "#/$defs/WaitLoop"
+       }
+      }
+     ]
+    },
+    "variants": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/Variant"
+     }
+    },
+    "sure": {
+     "type": "number",
+     "minimum": 0.0,
+     "maximum": 1.0
+    },
+    "questions": {
+     "type": "array",
+     "items": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 400
+     }
+    },
+    "mode": {
+     "type": "string",
+     "enum": [
+      "present",
+      "telepathy",
+      "inner_thought",
+      "comlink",
+      "hologram",
+      "memory",
+      "vision"
+     ],
+     "default": "present",
+     "description": "How the speaker reaches the listener. The lips stay closed for telepathy and inner_thought."
+    },
+    "pacing": {
+     "type": "object",
+     "additionalProperties": false,
+     "properties": {
+      "entry": {
+       "type": "string",
+       "enum": [
+        "normal",
+        "takes_a_beat",
+        "cuts_in"
+       ]
+      },
+      "hold_after_s": {
+       "type": "number",
+       "minimum": 0,
+       "maximum": 6
+      }
+     }
+    },
+    "resets": {
+     "type": "object",
+     "minProperties": 1,
+     "propertyNames": {
+      "$ref": "#/$defs/Slug"
+     },
+     "additionalProperties": {
+      "$ref": "#/$defs/ActorBegins"
+     },
+     "description": "Only where the facts file allows it, for a second opening or a return to the list of questions. The camera has to cut on this line."
+    },
+    "writer_notes": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/WriterNote"
+     }
+    },
+    "world": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/WorldCue"
+     }
+    },
+    "unspoken_words": {
+     "type": "array",
+     "items": {
+      "type": "integer",
+      "minimum": 0
+     },
+     "description": "Words of the text that the actor does not say. No cue may use them."
+    }
+   },
+   "allOf": [
+    {
+     "if": {
+      "properties": {
+       "can_wait": {
+        "const": true
+       }
+      }
+     },
+     "then": {
+      "properties": {
+       "waits": {
+        "type": "object"
+       }
+      }
+     },
+     "else": {
+      "properties": {
+       "waits": {
+        "type": "null"
+       }
+      }
+     }
+    },
+    {
+     "if": {
+      "properties": {
+       "writer_notes": {
+        "maxItems": 0
+       },
+       "voice_kind": {
+        "not": {
+         "const": "not_acted"
+        }
+       },
+       "weight": {
+        "not": {
+         "const": "still"
+        }
+       }
+      }
+     },
+     "then": {
+      "required": [
+       "rule"
+      ]
+     }
+    }
+   ]
+  },
+  "MoveDef": {
+   "type": "object",
+   "required": [
+    "name",
+    "does",
+    "kind",
+    "layers",
+    "loops",
+    "paired",
+    "contact",
+    "timing",
+    "requires",
+    "fits",
+    "params",
+    "interruptible",
+    "stand_in"
+   ],
+   "additionalProperties": false,
+   "properties": {
+    "name": {
+     "$ref": "#/$defs/Slug"
+    },
+    "does": {
+     "type": "string",
+     "minLength": 1,
+     "maxLength": 600,
+     "description": "Physical description clear enough for an animator or mocap actor to perform."
+    },
+    "kind": {
+     "type": "string",
+     "enum": [
+      "gesture",
+      "activity",
+      "posture_change",
+      "locomotion",
+      "prop_action",
+      "paired"
+     ]
+    },
+    "layers": {
+     "type": "array",
+     "minItems": 1,
+     "uniqueItems": true,
+     "items": {
+      "$ref": "#/$defs/BodyLayer"
+     }
+    },
+    "loops": {
+     "type": "boolean"
+    },
+    "paired": {
+     "type": "boolean"
+    },
+    "contact": {
+     "type": "string",
+     "enum": [
+      "none",
+      "proximal",
+      "hand_to_hand",
+      "hand_to_body",
+      "prop_transfer"
+     ]
+    },
+    "contact_bone": {
+     "$ref": "#/$defs/ContactBone"
+    },
+    "timing": {
+     "type": "object",
+     "required": [
+      "prepare_s",
+      "peak_s",
+      "hold_s",
+      "settle_s"
+     ],
+     "additionalProperties": false,
+     "properties": {
+      "prepare_s": {
+       "type": "number",
+       "minimum": 0.0,
+       "maximum": 5.0
+      },
+      "peak_s": {
+       "type": "number",
+       "minimum": 0.0,
+       "maximum": 10.0
+      },
+      "hold_s": {
+       "type": "array",
+       "prefixItems": [
+        {
+         "type": "number",
+         "minimum": 0.0
+        },
+        {
+         "type": "number",
+         "minimum": 0.0
+        }
+       ],
+       "minItems": 2,
+       "maxItems": 2,
+       "items": false
+      },
+      "settle_s": {
+       "type": "number",
+       "minimum": 0.0,
+       "maximum": 5.0
+      },
+      "phases_note": {
+       "type": "object",
+       "required": [
+        "prepare",
+        "lands",
+        "hold",
+        "settles"
+       ],
+       "additionalProperties": false,
+       "properties": {
+        "prepare": {
+         "type": "string",
+         "maxLength": 200
+        },
+        "lands": {
+         "type": "string",
+         "maxLength": 200
+        },
+        "hold": {
+         "type": "string",
+         "maxLength": 200
+        },
+        "settles": {
+         "type": "string",
+         "maxLength": 200
+        }
+       }
+      }
+     }
+    },
+    "requires": {
+     "type": "object",
+     "additionalProperties": false,
+     "properties": {
+      "postures": {
+       "type": "array",
+       "minItems": 1,
+       "uniqueItems": true,
+       "items": {
+        "$ref": "#/$defs/Posture"
+       }
+      },
+      "free_hands": {
+       "type": "string",
+       "enum": [
+        "none",
+        "active",
+        "left",
+        "right",
+        "both"
+       ]
+      },
+      "held_prop_kinds": {
+       "type": "array",
+       "minItems": 1,
+       "uniqueItems": true,
+       "items": {
+        "$ref": "#/$defs/PropKind"
+       }
+      },
+      "spot_affordances": {
+       "type": "array",
+       "minItems": 1,
+       "uniqueItems": true,
+       "items": {
+        "$ref": "#/$defs/SpotAffordance"
+       }
+      },
+      "active_activity": {
+       "type": "boolean"
+      },
+      "max_partner_dist_m": {
+       "type": "number",
+       "exclusiveMinimum": 0.0,
+       "maximum": 4.0
+      }
+     }
+    },
+    "fits": {
+     "type": "array",
+     "minItems": 1,
+     "uniqueItems": true,
+     "items": {
+      "$ref": "#/$defs/BodyType"
+     }
+    },
+    "params": {
+     "type": "array",
+     "uniqueItems": true,
+     "items": {
+      "type": "string",
+      "enum": [
+       "side",
+       "size",
+       "pace",
+       "target",
+       "with",
+       "hold_s",
+       "state",
+       "quality"
+      ]
+     }
+    },
+    "interruptible": {
+     "type": "string",
+     "enum": [
+      "blend_out",
+      "commit_state"
+     ]
+    },
+    "stand_in": {
+     "$ref": "#/$defs/StandInClip"
+    },
+    "stand_in_by_body": {
+     "type": "object",
+     "propertyNames": {
+      "$ref": "#/$defs/BodyType"
+     },
+     "additionalProperties": {
+      "$ref": "#/$defs/StandInClip"
+     },
+     "description": "Optional fallback clips per non-humanoid body type when stand_in does not exist on that skeleton."
+    },
+    "seen_in": {
+     "type": "string",
+     "maxLength": 200,
+     "description": "For people. The seed or the reference that this movement comes from."
+    }
+   },
+   "allOf": [
+    {
+     "if": {
+      "properties": {
+       "paired": {
+        "const": true
+       }
+      }
+     },
+     "then": {
+      "properties": {
+       "requires": {
+        "required": [
+         "max_partner_dist_m"
+        ]
+       }
+      }
+     }
+    },
+    {
+     "if": {
+      "properties": {
+       "contact": {
+        "const": "hand_to_body"
+       }
+      }
+     },
+     "then": {
+      "required": [
+       "contact_bone"
+      ]
+     }
+    }
+   ]
+  },
+  "Beat": {
+   "type": "object",
+   "required": [
+    "from",
+    "leads",
+    "does"
+   ],
+   "additionalProperties": false,
+   "properties": {
+    "from": {
+     "$ref": "#/$defs/NodeId"
+    },
+    "leads": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/Slug"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "description": "Who has the power, or null when nobody has it."
+    },
+    "does": {
+     "type": "object",
+     "minProperties": 1,
+     "propertyNames": {
+      "$ref": "#/$defs/Slug"
+     },
+     "additionalProperties": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 120
+     },
+     "description": "What each person tries to do to the other one, as a verb."
+    }
+   }
+  },
+  "WorldCue": {
+   "type": "object",
+   "required": [
+    "at",
+    "prop",
+    "does"
+   ],
+   "additionalProperties": false,
+   "description": "Something that is not a person changes.",
+   "properties": {
+    "at": {
+     "$ref": "#/$defs/Anchor"
+    },
+    "until": {
+     "$ref": "#/$defs/Anchor"
+    },
+    "prop": {
+     "$ref": "#/$defs/Slug"
+    },
+    "does": {
+     "type": "string",
+     "enum": [
+      "turns_on",
+      "turns_off",
+      "flickers",
+      "changes_picture",
+      "turns",
+      "stops",
+      "opens",
+      "closes",
+      "floats",
+      "falls",
+      "shakes",
+      "moves_to"
+     ]
+    },
+    "to": {
+     "$ref": "#/$defs/Slug"
+    },
+    "pace": {
+     "type": "string",
+     "enum": [
+      "slow",
+      "normal",
+      "fast"
+     ]
+    },
+    "why": {
+     "type": "string",
+     "maxLength": 300,
+     "description": "For people."
+    }
+   },
+   "if": {
+    "properties": {
+     "does": {
+      "const": "moves_to"
+     }
+    }
+   },
+   "then": {
+    "required": [
+     "to"
+    ]
+   }
+  }
+ }
+}

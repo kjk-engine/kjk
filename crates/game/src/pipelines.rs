@@ -144,6 +144,13 @@ impl Compiled {
         );
     }
 
+    /// Has `cache` start background pipelines beside the ones found stuck
+    /// (`watch`), which no picture waits for any more.
+    pub fn pass_over_stuck(&self, cache: &mut PipelineCache) {
+        let stuck = self.0.stuck.lock().unwrap_or_else(PoisonError::into_inner);
+        cache.set_stuck(stuck.iter().copied());
+    }
+
     /// How many render frames the render world has drawn.
     pub fn frames(&self) -> u64 {
         self.0.frames.load(Ordering::Relaxed)
@@ -260,6 +267,47 @@ pub struct PrewarmInMenu;
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct WarmupStart;
 
+/// On a hidden entity that a creature made in play is spawned under
+/// (`made`), when the game draws with a renderer. Bevy compiles a mesh's
+/// pipelines the first time the mesh is drawn, and until then it leaves the
+/// mesh out. A creature whose meshes need a pipeline nobody compiled yet
+/// would show without those meshes. While this entity is hidden, the
+/// warm-up (`warmup::show_when_compiled`) compiles the pipelines of the
+/// creature's meshes through stand-ins. Once they are compiled, or at the
+/// latest 150 milliseconds after the creature was spawned, it moves the
+/// creature's models under this entity's parent, the scene's root, and
+/// despawns this entity. A mesh whose own pipelines are still compiling
+/// then is drawn with a substitute material whose pipelines are compiled
+/// (`substitute`), until its own are.
+#[derive(Component)]
+pub struct ShowWhenCompiled {
+    /// When the creature was spawned.
+    pub since: Instant,
+    /// How many frames the warm-up has looked at it.
+    pub frames: u32,
+    /// Whether its pairs are remembered for every area yet.
+    pub remembered: bool,
+}
+
+impl ShowWhenCompiled {
+    /// The hidden entity to spawn a creature made in play under, as a child
+    /// of the scene's `root`.
+    pub fn spawn(commands: &mut Commands, root: Entity) -> Entity {
+        commands
+            .spawn((
+                ShowWhenCompiled {
+                    since: Instant::now(),
+                    frames: 0,
+                    remembered: false,
+                },
+                Transform::IDENTITY,
+                Visibility::Hidden,
+                ChildOf(root),
+            ))
+            .id()
+    }
+}
+
 /// Seconds with nothing compiled after which a pipeline still compiling
 /// counts as stuck. Cold driver caches with checked shaders can pause >10 s
 /// before completing a large batch of mesh/post-process pipelines.
@@ -339,7 +387,10 @@ fn watch(
         if queued_again || matches!(pipeline.state, CachedPipelineState::Ok(_)) {
             stall.release(n, counts);
         }
-        if waiting_set.contains(&n) && !stall.stuck.contains_key(&n) {
+        // A pipeline created in the background (`PipelineCache::set_background`)
+        // holds back no warm-up and no picture, and it is never late.
+        let background = cache.is_background(n);
+        if waiting_set.contains(&n) && !stall.stuck.contains_key(&n) && !background {
             match &pipeline.state {
                 CachedPipelineState::Ok(_) => {}
                 CachedPipelineState::Creating(_)
@@ -373,6 +424,9 @@ fn watch(
             continue;
         }
         ready[n] = true;
+        if background {
+            continue;
+        }
         new += 1;
         if warm {
             counts.late.fetch_add(1, Ordering::Relaxed);
@@ -531,4 +585,86 @@ pub fn facts(compiled: Res<Compiled>, mut facts: ResMut<console::DumpFacts>) {
         "late_pipelines".into(),
         serde_json::json!(compiled.0.late.load(Ordering::Relaxed)),
     );
+}
+
+/// The probes of the background lane on a graphics card (`kjk sim probes
+/// --only "background pipelines"`, and the approved test
+/// `background_pipeline_needed_now`).
+#[cfg(feature = "probes")]
+pub fn background_probes() -> sim::probe::Checks {
+    vec![(
+        "a pipeline waiting in the background lane is compiled once it is needed",
+        needed_now_probe(),
+    )]
+}
+
+/// Three pipelines are put into the background lane, where at most two are
+/// created at once, so at least one is left waiting for its turn.
+/// `block_on_render_pipeline`, which a camera's last pass calls, must return
+/// with that one compiled, and it must no longer be in the lane.
+#[cfg(feature = "probes")]
+fn needed_now_probe() -> Result<String, String> {
+    use bevy::render::render_resource::{
+        ColorTargetState, ColorWrites, FragmentState, RenderPipelineDescriptor, TextureFormat,
+        VertexState,
+    };
+    use bevy::render::renderer::RenderDevice;
+
+    const SHADER: Handle<Shader> =
+        bevy::asset::uuid_handle!("5a1c2f0e-6f0b-4a53-9a55-0f3f5f2f6d11");
+    const SOURCE: &str = "
+        @vertex fn vertex() -> @builtin(position) vec4<f32> { return vec4<f32>(0.0); }
+        @fragment fn fragment() -> @location(0) vec4<f32> { return vec4<f32>(1.0); }
+    ";
+    crate::video_memory::ProbeDevice::with(None, |probe| {
+        bevy::tasks::AsyncComputeTaskPool::get_or_init(bevy::tasks::TaskPool::new);
+        let mut cache = PipelineCache::new(RenderDevice::new(probe.device.clone()), false);
+        cache.set_shader(
+            SHADER.id(),
+            Shader::from_wgsl(SOURCE, "background_probe.wgsl"),
+        );
+        let ids = [(); 3].map(|()| {
+            cache.queue_render_pipeline(RenderPipelineDescriptor {
+                label: Some("background pipelines probe".into()),
+                vertex: VertexState {
+                    shader: SHADER,
+                    entry_point: Some("vertex".into()),
+                    ..default()
+                },
+                fragment: Some(FragmentState {
+                    shader: SHADER,
+                    entry_point: Some("fragment".into()),
+                    targets: vec![Some(ColorTargetState {
+                        format: TextureFormat::Rgba8Unorm,
+                        blend: None,
+                        write_mask: ColorWrites::ALL,
+                    })],
+                    ..default()
+                }),
+                ..default()
+            })
+        });
+        cache.set_background(ids);
+        cache.process_queue();
+        let queued = |id: &CachedRenderPipelineId| {
+            matches!(
+                cache.get_render_pipeline_state(*id),
+                CachedPipelineState::Queued
+            )
+        };
+        let Some(waiting) = ids.into_iter().find(queued) else {
+            return Err("all three pipelines started at once, so none waited for its turn".into());
+        };
+        cache.block_on_render_pipeline(waiting);
+        if cache.get_render_pipeline(waiting).is_none() {
+            return Err(format!(
+                "the pipeline is not compiled after the wait: {:?}",
+                cache.get_render_pipeline_state(waiting)
+            ));
+        }
+        if cache.is_background(waiting.id()) {
+            return Err("the pipeline is still in the background lane".into());
+        }
+        Ok(format!("{}: compiled when the wait ended", probe.name))
+    })
 }

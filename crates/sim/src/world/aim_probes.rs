@@ -147,6 +147,10 @@ pub fn probes() -> Checks {
             "grenade_priming_cancels_and_clears_queued",
             grenade_priming_cancels_and_clears_queued(),
         ),
+        (
+            "unheld_grenade_priming_and_scene_end",
+            unheld_grenade_priming_and_scene_end(),
+        ),
     ]
 }
 
@@ -883,6 +887,126 @@ fn grenade_priming_cancels_and_clears_queued() -> Result<String, String> {
         format!(
             "early={early:?} after_early={after_early:?} thrown={thrown:?} used={} hold_full={hold_full}",
             pack.used[0]
+        ),
+    )
+}
+
+/// Unheld cutscene grenades (`grenades::pull_unheld`): releasing before
+/// `PRIME_MS` clears `Pack::queued` without stranding it; releasing after
+/// `PRIME_MS` throws without spending from the pack; ending the held scene
+/// mid-charge cancels the throw without spending a different carried grenade;
+/// and a wrist-launcher shot fired while an unheld grenade is charging still
+/// marks `spend = true`.
+fn unheld_grenade_priming_and_scene_end() -> Result<String, String> {
+    use crate::combat::grenades;
+    use crate::combat::items::{Carried, KINDS, Pack};
+    use sim_world::bolts::{GrenadePull, pull_grenade_shot};
+    let frag = crate::combat::spells::ITEM_ABILITY_GRENADE_FRAGMENTATION;
+    let thermal = crate::combat::spells::ITEM_ABILITY_GRENADE_THERMAL_DETONATOR;
+    let rocket = crate::combat::spells::ITEM_ABILITY_ROCKET_PLASMA;
+    let prime = grenades::PRIME_MS;
+    let start = 1_000;
+
+    // 1. Early release of an unheld grenade clears `queued` and `charging_from`.
+    let mut pack = Pack {
+        queued: Some(frag),
+        ..Pack::default()
+    };
+    let _ = grenades::pull_unheld(&mut pack, frag, 0, true, start, &rules::DEFAULTS);
+    let early = grenades::pull_unheld(
+        &mut pack,
+        frag,
+        0,
+        false,
+        start + prime - 1,
+        &rules::DEFAULTS,
+    );
+    let early_ok = early.is_none() && pack.charging_from.is_none() && pack.queued.is_none();
+
+    // 2. Primed release throws the unheld row without spending `pack.used`.
+    pack.queued = Some(frag);
+    let _ = grenades::pull_unheld(&mut pack, frag, 0, true, start + prime, &rules::DEFAULTS);
+    let thrown = grenades::pull_unheld(
+        &mut pack,
+        frag,
+        0,
+        false,
+        start + 2 * prime,
+        &rules::DEFAULTS,
+    );
+    let thrown_ok = thrown.is_some_and(|(c, _)| c.row == frag)
+        && pack.queued.is_none()
+        && pack.last == (frag, start + 2 * prime)
+        && pack.used == [0; KINDS];
+
+    // 3. Held scene ends mid-charge while the thrower carries a different
+    //    grenade (thermal): `pull_with_rules` cancels the unheld charge without
+    //    throwing or spending the carried thermal.
+    let mut items = [None; KINDS];
+    items[0] = Some(Carried {
+        row: thermal,
+        count: 1,
+    });
+    let mut mid = Pack {
+        queued: Some(frag),
+        ..Pack::default()
+    };
+    let _ = grenades::pull_unheld(&mut mid, frag, 0, true, start, &rules::DEFAULTS);
+    let held_after = grenades::pull_with_rules(
+        &mut mid,
+        (&items, None),
+        0,
+        true,
+        start + prime,
+        &rules::DEFAULTS,
+    );
+    let released_after = grenades::pull_with_rules(
+        &mut mid,
+        (&items, None),
+        0,
+        false,
+        start + 2 * prime,
+        &rules::DEFAULTS,
+    );
+    let scene_end_ok = held_after.is_none()
+        && released_after.is_none()
+        && mid.queued.is_none()
+        && mid.charging_from.is_none()
+        && !mid.charge_off
+        && mid.used[0] == 0;
+
+    // 4. Wrist-launcher shot fired while an unheld grenade is charging keeps
+    //    `spend = true` so inventory deduction still runs.
+    let mut sheet = Sheet::commoner();
+    sheet.gear.traits |= crate::combat::gear::traits::WRIST_LAUNCHER;
+    sheet.items[0] = Some(Carried {
+        row: rocket,
+        count: 1,
+    });
+    let usable = grenades::usable(&sheet.items, true);
+    let mut fighter = crate::combat::Fighter::fresh(100, 0);
+    fighter.pack.queued = Some(frag);
+    let (shot, unheld) = pull_grenade_shot(
+        &mut fighter,
+        &sheet,
+        &usable,
+        GrenadePull {
+            throwing: true,
+            firing_launcher: true,
+            scene_throw: true,
+            numbered: true,
+            now: start,
+        },
+        &rules::DEFAULTS,
+    );
+    let launcher_ok = unheld
+        && shot.is_some_and(|s| s.carried.row == rocket && s.spend && !s.scene_throw)
+        && fighter.pack.used[0] == 1;
+
+    check(
+        early_ok && thrown_ok && scene_end_ok && launcher_ok,
+        format!(
+            "early_ok={early_ok} thrown_ok={thrown_ok} scene_end_ok={scene_end_ok} launcher_ok={launcher_ok}"
         ),
     )
 }

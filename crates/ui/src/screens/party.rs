@@ -307,7 +307,10 @@ impl Screen for Party {
 
     fn state(&self, control: &Control, vm: &ViewModel) -> ControlState {
         let tag = control.tag.as_str();
-        if let Some(icon) = tabs::icon(tag, "party").filter(|_| self.in_menu) {
+        if let Some(icon) = (tabs::shut_tab(tag, "party", vm))
+            .or_else(|| tabs::icon(tag, "party"))
+            .filter(|_| self.in_menu)
+        {
             return icon;
         }
         let table = Party::table(vm);
@@ -404,7 +407,7 @@ impl Screen for Party {
         }
         // Opened from the menu bar (no script's table), the shoulders step
         // on to the bar's other tabs as the tabbed screens' do.
-        !Party::table(vm).is_some_and(|table| table.open) && super::tabs::key(key, "party", out)
+        !Party::table(vm).is_some_and(|table| table.open) && super::tabs::key(key, "party", vm, out)
     }
 
     /// KOTOR's: a click chooses a companion (`press`), a double click adds

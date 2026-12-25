@@ -408,6 +408,7 @@ fn aim(
         support_free: 0.0,
         butt: support.map(|_| (shape.seat, raise)),
         elbow: None,
+        elbow_back: 0.0,
         view: None,
         forward: 0.0,
         kick: (push.up_deg.to_radians(), push.back_m),
@@ -562,7 +563,7 @@ impl<'a> Shooter<'a> {
         let [aim] = aims.as_slice() else {
             return globals;
         };
-        let regrip = retargeter.regrip(&globals, aim);
+        let regrip = retargeter.regrip(&globals, aim, &self.off);
         if regrip.is_empty() {
             return globals;
         }

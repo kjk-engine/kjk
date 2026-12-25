@@ -8,6 +8,7 @@
 pub mod act;
 pub mod cues;
 pub mod direct;
+pub mod laugh;
 pub mod line;
 pub mod lips;
 pub mod muscles;

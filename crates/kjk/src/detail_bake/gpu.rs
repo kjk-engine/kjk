@@ -17,6 +17,8 @@
 //!   scaled so that its mean stored level is that of the live look
 //!   (`room_levels`).
 
+mod field_passes;
+
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::path::Path;
@@ -24,22 +26,22 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use asset_odyssey::module::AreaIr;
-use bevy::math::{IVec3, Vec3};
+use bevy::math::{IVec3, Vec2, Vec3};
 use vfs::resolver::Resolver;
 use wgpu::util::DeviceExt as _;
 
 use super::{
-    FAR_LIGHT, FIELD_BYTES, Field, Fitted, GAIN, GAMMA, LIFT, LIGHT_CELL, LightGrid, PLACE_BYTES,
+    FAR_LIGHT, FIELD_BYTES, Facts, Field, Fitted, GAIN, GAMMA, LIFT, LIGHT_CELL, LightGrid, PLACE_BYTES,
     Point, SHORT, Still, Stored, Texels, WALL_RAYS, bounds, direct, directions, field_of, points,
     room_of_name, still_placeables, stored_level, texels, write_sets,
 };
-use crate::light_probes::Level;
+use crate::light_probes::{Level, Surface};
 use crate::room_lights::Reader;
 
-/// How long the bake waits for the graphics card to finish one submission
-/// before it fails. The owner's Windows card does a whole bake in about 13
-/// seconds in all, and one submission of `CHUNK` places takes well under a
-/// second, so a wait of 30 seconds means the card is stuck.
+/// How long the bake waits for the graphics card to finish one pass before
+/// it fails. The owner's Windows card does a whole bake in about 13 seconds
+/// in all, and one pass over every texel takes well under that, so a wait of
+/// 30 seconds means the card is stuck.
 const WAIT_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// How many shadow rays each light casts from a texel in the new bake.
@@ -109,6 +111,11 @@ const LIGHT_ON_PROP: f32 = 0.5;
 /// and the lamps' glass (`gpu.wgsl`).
 const HOLDER_GROUPS: usize = 6;
 const HOLDER_MASK: u32 = 4;
+/// The sides of a triangle that a bake without the placeables meets
+/// (`Tri::sides` in `gpu.wgsl`): its front, and the front of a triangle
+/// that lies on it facing the other way (`one_of_each`).
+const MEASURED_FRONT: u32 = 1;
+const MEASURED_BACK: u32 = 2;
 
 const MODE_DIRECT_SOFT: u32 = 1;
 const MODE_BOUNCE_NEW: u32 = 3;
@@ -143,6 +150,7 @@ const ROOF_GAIN: f32 = 8.0;
 const FIT_OPEN: f32 = 0.3;
 
 /// What the bake on the graphics card was asked for.
+#[derive(Clone)]
 pub(crate) struct GpuOptions {
     /// Print what the texels near this place see of each light, and what
     /// blocks it, on the CPU (metres: x, y, z and a radius).
@@ -194,6 +202,11 @@ pub(crate) struct GpuOptions {
     /// room far above today. The Ebon Hawk's hold came out at 70 against
     /// today's 19 so.
     pub most: Option<f32>,
+    /// The most a room's lamps are scaled by in the light the probes of `b`
+    /// store, which characters, doors and placeables take, where it is not
+    /// the room's own. On the Leviathan's bridge the walls need a low most.
+    /// With it, the bridge's people came out nearly black.
+    pub models_most: Option<f32>,
     /// A room's level is its level where the game lights it today: each
     /// texel counts by its stored level, in the room's target and in what
     /// the lamps are scaled to. A bake that reaches a room's plain mean is
@@ -218,9 +231,104 @@ pub(crate) struct GpuOptions {
     /// Each vertex of each such mesh is a place of the passes, lit as a
     /// texel is, and set `b` gets `placeables.txt` (`write_placeables`).
     pub placeable_light: bool,
+    /// The rooms that are the area's sky, by their model's name in lower
+    /// case. They are not baked, and their meshes block no ray. Dxun's
+    /// jungle (402dxn) draws its sky as the walls of a box, 402dxnz, about
+    /// 400 m from the middle of the area. The box has two walkable faces,
+    /// so the bake read its walls as solid ground, and they shaded every
+    /// texel from the low sky and from the sun.
+    pub sky_rooms: Vec<String>,
+    /// How many times the sun's and the sky's light bounces, where it is
+    /// not `BOUNCES`. In a cave or a roofed canyon, the only light is what
+    /// comes in at the mouths and bounces along the walls, and each bounce
+    /// carries it a few metres further in. With more bounces the light
+    /// fades with the depth instead of stopping near the mouth. It is at
+    /// least 1 (`--sky-bounces`).
+    pub sky_bounces: Option<usize>,
+    /// What each bounce of the sun's and the sky's light keeps, over what
+    /// the surfaces' colours keep (1 is the surfaces' own). KOTOR's
+    /// jungle textures are dark, and each bounce kept a tenth or so of the
+    /// light, so the light that came in at a cave's mouth died within a
+    /// few metres. Over 1, each bounce keeps more, as wet rock would, and
+    /// the light reaches further in, fading with the depth.
+    pub sky_bounce_gain: f32,
+    /// No room counts as under a roof. A room whose floor sees little sky
+    /// is otherwise lit as if a skylight sent the light of the open sky
+    /// down into it (`ROOF_GAIN`), which suits a hall with a ceiling and
+    /// openings in it. A canyon or a cave seen from outside is the
+    /// opposite: its floor sees a thin strip of sky, and with the gain the
+    /// deep part of it is lit almost as brightly as its mouth. With this
+    /// option such a floor takes only the sky it sees and the light that
+    /// bounces in.
+    pub open_sky: bool,
     /// Minimum linear radiance floor in deep crevices for set `b` `.klm`
     /// lightmaps (0.0 leaves unlit dark corners as 3-bounce GI leaves them).
     pub ambient_floor: f32,
+    /// Each room is held to a share of its own level, worked out in this
+    /// bake, in place of a levels file from a first bake.
+    pub levels_of: Option<LevelsOf>,
+    /// The bounces' fields stay on the graphics card from one bounce to the
+    /// next (`field_passes`).
+    pub gpu_fields: bool,
+    /// Only set `b` is baked, for a person who edits the lights in the
+    /// editor: no set `a`, no probes as text (the game reads
+    /// `probes-hybrid.bin`), and the fastest compression for the files.
+    /// Set `b` holds the same texels as a whole bake's.
+    pub b_only: bool,
+}
+
+/// How a bake holds its rooms to their own levels (`GpuOptions::levels_of`).
+/// A share module used to bake twice: a first bake reported each room's
+/// level, and a second bake was held to a share of it. That level needs no
+/// ray of the lights. It is the mean of the stored lightmaps over the
+/// room's counted texels (`original`), the same with each texel counted by
+/// its own stored level (`lit`), or the level of the live look, whose light
+/// is the lights' without shadows (`live`). On tat_m18aa and 401dxn the
+/// levels of the held bake, which lets the placeables block the wall rays,
+/// were those of the first bake to the last of the four decimals the log
+/// gives (20 December 2026).
+#[derive(Clone)]
+pub(crate) struct LevelsOf {
+    pub of: LevelKind,
+    pub share: f32,
+    /// The most a room aims at.
+    pub ceiling: Option<f32>,
+    /// Where the rooms' aims are written, as a levels file.
+    pub out: Option<std::path::PathBuf>,
+}
+
+/// Which level of each room a bake holds it to (`LevelsOf`).
+#[derive(Clone, Copy)]
+pub(crate) enum LevelKind {
+    /// The mean of the stored lightmaps over the room's counted texels.
+    Original,
+    /// The same with each texel counted by its own stored level.
+    Lit,
+    /// The level of the live look.
+    Live,
+}
+
+impl LevelKind {
+    /// The kind named `name` as `--levels-of` and the levels files give
+    /// it.
+    pub(crate) fn named(name: &str) -> Option<LevelKind> {
+        match name {
+            "original" => Some(LevelKind::Original),
+            "lit" => Some(LevelKind::Lit),
+            "live" => Some(LevelKind::Live),
+            _ => None,
+        }
+    }
+}
+
+impl std::fmt::Display for LevelKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            LevelKind::Original => "original",
+            LevelKind::Lit => "lit",
+            LevelKind::Live => "live",
+        })
+    }
 }
 
 /// An area's sun and sky for set `b`. The games' files hold neither. The
@@ -249,9 +357,73 @@ pub(crate) struct Sun {
     /// scattered at the edge?", "shadow here looks blocky like a staircase"
     /// and "why is no shadow cast from that tower?".
     pub width: Option<f32>,
+    /// The sky's brightness at the horizon over its brightness straight up.
+    /// Between the two it changes with the sine of the height over the
+    /// horizon. 1 is a sky of one brightness, the same as before. 1/3 is
+    /// the standard overcast sky of the CIE, three times as bright
+    /// straight up as at the horizon. Over 1, the low sky that shows
+    /// through a canyon's openings is the brightest. `sky` stays what a
+    /// level surface under the whole sky sees, whatever the shape.
+    pub horizon: f32,
+    /// The reach of the lit mist in metres, 0 for none. A ray toward the
+    /// sky that meets a surface `t` metres away still brings the share
+    /// `1 - exp(-t / mist)` of the sky's light, the light of the mist on
+    /// its way. Dxun's canyon corridor is a roofed cave whose floor sees
+    /// almost no sky. With mist its mouths and the canyon's openings glow,
+    /// and the light falls off into shade inside, where every ray meets
+    /// rock within a few metres.
+    pub mist: f32,
+    /// The least share of the sky's light a ray toward the sky brings when
+    /// it meets a floor, 0 for none. A wall and a roof take none of it, and
+    /// a slope a share between. It is a fill in the sky's colour for the
+    /// floors of a roofed canyon: the references of Dxun's canyon corridor
+    /// light its floor nearly as brightly as the open bank outside, with a
+    /// dark roof and walls lit from the openings. The Neon judge of
+    /// 2026-12-18 found the walls flat when they took it too.
+    /// It may be over 1, up to 2: a covered floor then takes more than the
+    /// open sky gives, as the references' wet cave floor shows.
+    pub least: f32,
+    /// The share of `least` that a wall or a roof takes, 0 for none. The
+    /// walls of a roofed canyon lit only from its openings fell almost
+    /// black, darker than the references' slate (2026-12-18).
+    pub least_walls: f32,
+    /// How bright the lit mist is against the sky, 1 the same. A ray
+    /// that meets a surface far off brings this much more of the mist's
+    /// light (`--sky-mist`). The mist seen through a cave's mouth can then
+    /// glow brighter than the sky above without a horizon gain, which also
+    /// lit every upright surface under the open sky, the main character
+    /// and the props among them, twice as brightly as the ground
+    /// (2026-12-18).
+    pub mist_gain: f32,
+    /// Whether the least share (`least`) lights a texel without adding to
+    /// its main light's direction (`--sky-least-undirected`). The share
+    /// comes from every way at once, so on a covered floor it turned the
+    /// directional lightmap's way straight up, with little strength. The
+    /// wet film of Dxun's canyon corridor reads that way for its glints,
+    /// which the references show toward the cave mouths (ground plan step 2,
+    /// 2026-12-18). Off, the direction counts it, as before.
+    pub least_undirected: bool,
 }
 
 impl Sun {
+    /// `Params::sky` in the shader: the horizon's share, and what a level
+    /// surface under the whole sky sees of it. Its rays come about the
+    /// normal by the cosine, so it sees the mean of `h + (1 - h) z` with z
+    /// weighted by `2 z`: `h + (1 - h) 2/3`.
+    fn sky_shape(&self) -> [f32; 8] {
+        let h = self.horizon;
+        [
+            h,
+            h + (1.0 - h) * 2.0 / 3.0,
+            self.mist,
+            self.least,
+            self.least_walls,
+            self.mist_gain,
+            f32::from(u8::from(self.least_undirected)),
+            0.0,
+        ]
+    }
+
     /// The light that falls on a level surface under the open sky, linear.
     fn on_level_ground(&self) -> Vec3 {
         let second = self
@@ -261,6 +433,32 @@ impl Sun {
     }
 }
 
+/// The graphics card's own time for the work since the last stage ended,
+/// in nanoseconds, from its timestamp queries (`Timer`).
+static GPU_NANOS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Whether the bake prints its stages' times (`KJK_BAKE_LAPS`).
+fn laps() -> bool {
+    std::env::var_os("KJK_BAKE_LAPS").is_some()
+}
+
+/// The graphics card's timestamp queries, which time each compute pass on
+/// the card itself. The bake asks for them only under `KJK_BAKE_LAPS`, and
+/// only where the card has them.
+struct Timer {
+    set: wgpu::QuerySet,
+    resolve: wgpu::Buffer,
+    read: wgpu::Buffer,
+    /// Nanoseconds for each step of a timestamp.
+    period: f32,
+    /// How many passes of the submission being recorded are timed.
+    used: std::sync::atomic::AtomicU32,
+}
+
+/// The most passes of one submission that are timed. A pass beyond it is
+/// not timed.
+const TIMED_MOST: u32 = 512;
+
 /// The graphics card, opened for the bake.
 struct Gpu {
     device: wgpu::Device,
@@ -268,6 +466,7 @@ struct Gpu {
     name: String,
     /// The errors wgpu reported. A pass that ends with one fails the bake.
     errors: Arc<Mutex<Vec<String>>>,
+    timer: Option<Timer>,
 }
 
 impl Gpu {
@@ -284,9 +483,13 @@ impl Gpu {
         }))
         .map_err(|error| format!("no Vulkan or Metal graphics card: {error}"))?;
         let info = adapter.get_info();
-        let features = wgpu::Features::EXPERIMENTAL_RAY_QUERY;
+        let mut features = wgpu::Features::EXPERIMENTAL_RAY_QUERY;
         if !adapter.features().contains(features) {
             return Err(format!("{} has no ray queries under wgpu", info.name));
+        }
+        let timed = laps() && adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY);
+        if timed {
+            features |= wgpu::Features::TIMESTAMP_QUERY;
         }
         let (device, queue) = bevy::tasks::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("detail_bake"),
@@ -312,12 +515,112 @@ impl Gpu {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .push(format!("device lost ({reason:?}): {message}"));
         });
+        let timer = timed.then(|| Timer {
+            set: device.create_query_set(&wgpu::QuerySetDescriptor {
+                label: Some("detail_bake_timer"),
+                ty: wgpu::QueryType::Timestamp,
+                count: 2 * TIMED_MOST,
+            }),
+            resolve: device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("detail_bake_timer_resolve"),
+                size: 16 * u64::from(TIMED_MOST),
+                usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
+                mapped_at_creation: false,
+            }),
+            read: device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("detail_bake_timer_read"),
+                size: 16 * u64::from(TIMED_MOST),
+                usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+            period: queue.get_timestamp_period(),
+            used: std::sync::atomic::AtomicU32::new(0),
+        });
+        if laps() && timer.is_none() {
+            eprintln!("  {} has no timestamp queries: the passes are timed by their waits alone", info.name);
+        }
         Ok(Gpu {
             device,
             queue,
             name: format!("{} ({:?}, driver {})", info.name, info.backend, info.driver_info),
             errors,
+            timer,
         })
+    }
+
+    /// The timestamps a compute pass writes at its start and its end, when
+    /// the bake times its passes. Each pass of a submission takes the next
+    /// two queries.
+    fn timestamps(&self) -> Option<wgpu::ComputePassTimestampWrites<'_>> {
+        let timer = self.timer.as_ref()?;
+        let pass = timer.used.load(std::sync::atomic::Ordering::Relaxed);
+        if pass >= TIMED_MOST {
+            return None;
+        }
+        timer.used.store(pass + 1, std::sync::atomic::Ordering::Relaxed);
+        Some(wgpu::ComputePassTimestampWrites {
+            query_set: &timer.set,
+            beginning_of_pass_write_index: Some(2 * pass),
+            end_of_pass_write_index: Some(2 * pass + 1),
+        })
+    }
+
+    /// Forgets the timed passes of a submission that failed, so the next
+    /// submission's passes take the first queries again.
+    fn forget_timestamps(&self) {
+        if let Some(timer) = &self.timer {
+            timer.used.store(0, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
+    /// Copies the timed passes' timestamps where `took` reads them. It goes
+    /// in the same encoder, after the passes.
+    fn resolve_timestamps(&self, encoder: &mut wgpu::CommandEncoder) {
+        if let Some(timer) = &self.timer {
+            let used = timer.used.load(std::sync::atomic::Ordering::Relaxed);
+            if used > 0 {
+                encoder.resolve_query_set(&timer.set, 0..2 * used, &timer.resolve, 0);
+                encoder.copy_buffer_to_buffer(&timer.resolve, 0, &timer.read, 0, 16 * u64::from(used));
+            }
+        }
+    }
+
+    /// The card's own time for the timed passes of the last submission, in
+    /// seconds, after it was waited for. It is added to `GPU_NANOS`.
+    fn took(&self) -> Result<Option<f64>, String> {
+        let Some(timer) = &self.timer else {
+            return Ok(None);
+        };
+        let used = timer.used.swap(0, std::sync::atomic::Ordering::Relaxed);
+        if used == 0 {
+            return Ok(Some(0.0));
+        }
+        let mapped: Arc<Mutex<Option<Result<(), wgpu::BufferAsyncError>>>> = Arc::default();
+        let kept = mapped.clone();
+        timer.read.map_async(wgpu::MapMode::Read, ..16 * u64::from(used), move |result| {
+            *kept.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(result);
+        });
+        self.device
+            .poll(wgpu::PollType::Wait {
+                submission_index: None,
+                timeout: Some(WAIT_LIMIT),
+            })
+            .map_err(|error| format!("reading the timestamps: {error}"))?;
+        if let Some(Err(error)) = mapped.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take() {
+            return Err(format!("reading the timestamps: {error}"));
+        }
+        let ticks: u64 = {
+            let view = timer
+                .read
+                .get_mapped_range(..16 * u64::from(used))
+                .map_err(|error| format!("reading the timestamps: {error}"))?;
+            let tick = |k: usize| u64::from_le_bytes(view[8 * k..8 * k + 8].try_into().unwrap_or([0; 8]));
+            (0..used as usize).map(|pass| tick(2 * pass + 1).saturating_sub(tick(2 * pass))).sum()
+        };
+        timer.read.unmap();
+        let nanos = (ticks as f64 * f64::from(timer.period)).round();
+        GPU_NANOS.fetch_add(nanos as u64, std::sync::atomic::Ordering::Relaxed);
+        Ok(Some(nanos / 1e9))
     }
 
     /// Waits for the graphics card to finish `step` and fails with the first
@@ -325,12 +628,27 @@ impl Gpu {
     /// the process at once. wgpu panics when it drops a device whose work
     /// never finished, and that panic would hide the message.
     fn wait(&self, step: &str) -> Result<(), String> {
+        self.wait_each(Vec::new(), step)
+    }
+
+    /// `wait`, with `WAIT_LIMIT` for each submission of `submitted` in turn
+    /// and then for all the work left. A pass that submitted many chunks
+    /// without a wait between them gets the limit for each chunk, as when
+    /// it waited after each.
+    fn wait_each(&self, submitted: Vec<wgpu::SubmissionIndex>, step: &str) -> Result<(), String> {
         let started = Instant::now();
-        match self.device.poll(wgpu::PollType::Wait {
-            submission_index: None,
-            timeout: Some(WAIT_LIMIT),
-        }) {
-            Ok(_) => {}
+        let waited = (submitted.into_iter().map(Some))
+            .chain([None])
+            .try_for_each(|submission_index| {
+                self.device
+                    .poll(wgpu::PollType::Wait {
+                        submission_index,
+                        timeout: Some(WAIT_LIMIT),
+                    })
+                    .map(|_| ())
+            });
+        match waited {
+            Ok(()) => {}
             Err(wgpu::PollError::Timeout) => {
                 eprintln!(
                     "detail-bake: the graphics card did not finish {step} in {} seconds. A shader that never ends, \
@@ -341,8 +659,8 @@ impl Gpu {
             }
             Err(error) => return Err(format!("waiting for the graphics card to finish {step}: {error}")),
         }
-        if std::env::var_os("KJK_BAKE_LAPS").is_some() {
-            eprintln!("  the graphics card finished {step} in {:.2} s", started.elapsed().as_secs_f32());
+        if laps() {
+            eprintln!("  the graphics card finished {step} in {:.4} s", started.elapsed().as_secs_f64());
         }
         let errors = self
             .errors
@@ -384,7 +702,12 @@ impl Gpu {
 
     /// The contents of `buffer` as values of four floats.
     fn read(&self, buffer: &wgpu::Buffer) -> Result<Vec<[f32; 4]>, String> {
-        let size = buffer.size();
+        self.read_range(buffer, 0, (buffer.size() / 16) as usize)
+    }
+
+    /// `values` values of four floats of `buffer`, from value `first`.
+    fn read_range(&self, buffer: &wgpu::Buffer, first: usize, values: usize) -> Result<Vec<[f32; 4]>, String> {
+        let size = (values.max(1) * 16) as u64;
         let staging = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("detail_bake_read"),
             size,
@@ -394,7 +717,7 @@ impl Gpu {
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
-        encoder.copy_buffer_to_buffer(buffer, 0, &staging, 0, size);
+        encoder.copy_buffer_to_buffer(buffer, (first * 16) as u64, &staging, 0, size);
         self.queue.submit([encoder.finish()]);
         let mapped: Arc<Mutex<Option<Result<(), wgpu::BufferAsyncError>>>> = Arc::default();
         let kept = mapped.clone();
@@ -477,6 +800,14 @@ struct Passes<'g> {
     pipeline: wgpu::ComputePipeline,
     group: wgpu::BindGroup,
     params: wgpu::Buffer,
+    /// The sky's shape, for `Params::sky` and `Params::sky2`
+    /// (`Sun::sky_shape`).
+    sky: [f32; 8],
+    /// How many places, from the first, the direct pass also tells whether
+    /// they count as a bake without the placeables sees them
+    /// (`Params::first_run`). It is the number of texels when the bake works
+    /// out its levels, and 0 otherwise.
+    first_run: u32,
     field_a: wgpu::Buffer,
     field_b: wgpu::Buffer,
     tri_light: wgpu::Buffer,
@@ -498,11 +829,19 @@ impl Passes<'_> {
         toward: Vec3,
         width: f32,
     ) -> Result<(), String> {
-        for first in (from..from + count).step_by(CHUNK) {
-            let size = CHUNK.min(from + count - first);
-            self.dispatch(mode, (first, size, from + count), (samples, rays, seed), toward, width)?;
-        }
-        Ok(())
+        let submitted = ((from..from + count).step_by(CHUNK))
+            .map(|first| {
+                let size = CHUNK.min(from + count - first);
+                self.dispatch(
+                    mode,
+                    (first, size, from + count),
+                    (samples, rays, seed),
+                    toward,
+                    width,
+                )
+            })
+            .collect();
+        self.finish(mode, (from, from + count), submitted)
     }
 
     /// `run`, with the way to the sun for `MODE_SKY` and half the sun's
@@ -516,15 +855,46 @@ impl Passes<'_> {
         toward: Vec3,
         width: f32,
     ) -> Result<(), String> {
-        for first in (0..count).step_by(CHUNK) {
-            let size = CHUNK.min(count - first);
-            self.dispatch(mode, (first, size, count), (samples, rays, seed), toward, width)?;
+        let submitted = ((0..count).step_by(CHUNK))
+            .map(|first| {
+                let size = CHUNK.min(count - first);
+                self.dispatch(
+                    mode,
+                    (first, size, count),
+                    (samples, rays, seed),
+                    toward,
+                    width,
+                )
+            })
+            .collect();
+        self.finish(mode, (0, count), submitted)
+    }
+
+    /// Waits for the chunks of a pass over the places `from` to `end`. The
+    /// chunks are submitted one after the other with no wait between them,
+    /// so the card is kept busy and works at its full speed. Each chunk is
+    /// still a submission of its own, short enough for the two seconds
+    /// Windows gives a submission.
+    fn finish(
+        &self,
+        mode: u32,
+        (from, end): (usize, usize),
+        submitted: Vec<wgpu::SubmissionIndex>,
+    ) -> Result<(), String> {
+        let step = format!("the {} pass over places {from} to {end}", mode_name(mode));
+        if let Err(error) = self.gpu.wait_each(submitted, &step) {
+            self.gpu.forget_timestamps();
+            return Err(error);
+        }
+        if let Some(seconds) = self.gpu.took()? {
+            eprintln!("  the graphics card's own time for {step}: {:.3} ms", seconds * 1e3);
         }
         Ok(())
     }
 
-    /// One chunk of a pass: `size` places from `first`, of the `end` the
-    /// pass works on.
+    /// Submits one chunk of a pass: `size` places from `first`, of the
+    /// places up to `end` that the pass works on. `finish` waits for it. The
+    /// last chunk of the pass copies the pass's timestamps.
     fn dispatch(
         &self,
         mode: u32,
@@ -532,9 +902,8 @@ impl Passes<'_> {
         (samples, rays, seed): (u32, u32, u32),
         toward: Vec3,
         width: f32,
-    ) -> Result<(), String> {
+    ) -> wgpu::SubmissionIndex {
         {
-            let count = end;
             let mut params = word_bytes(&[
                 first as u32,
                 size as u32,
@@ -543,10 +912,10 @@ impl Passes<'_> {
                 rays,
                 seed,
             ]);
-            // The shader does not read this value (`Params::unused`).
-            params.extend(0.0f32.to_le_bytes());
+            params.extend(self.first_run.to_le_bytes());
             params.extend(LIFT.to_le_bytes());
             params.extend(four(toward, width).iter().flat_map(|value| value.to_le_bytes()));
+            params.extend(self.sky.iter().flat_map(|value| value.to_le_bytes()));
             self.gpu.queue.write_buffer(&self.params, 0, &params);
             let mut encoder = self
                 .gpu
@@ -555,26 +924,165 @@ impl Passes<'_> {
             {
                 let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                     label: Some("detail_bake"),
-                    timestamp_writes: None,
+                    timestamp_writes: self.gpu.timestamps(),
                 });
                 pass.set_pipeline(&self.pipeline);
                 pass.set_bind_group(0, &self.group, &[]);
                 pass.dispatch_workgroups(size.div_ceil(64) as u32, 1, 1);
             }
-            self.gpu.queue.submit([encoder.finish()]);
-            self.gpu.wait(&format!(
-                "the {} pass over places {first} to {} of {count}",
-                mode_name(mode),
-                first + size
-            ))?;
+            if first + size >= end {
+                self.gpu.resolve_timestamps(&mut encoder);
+            }
+            self.gpu.queue.submit([encoder.finish()])
         }
-        Ok(())
     }
 
     fn write_fields(&self, a: &[[f32; 4]], b: &[[f32; 4]]) {
         self.gpu.queue.write_buffer(&self.field_a, 0, &float_bytes(a));
         self.gpu.queue.write_buffer(&self.field_b, 0, &float_bytes(b));
     }
+}
+
+/// `tris` without the triangles that lie on an earlier one of `tris`, with
+/// the same three corners (`welded_corners`). Which of two such triangles
+/// a ray query meets first depends on how the acceleration structure was
+/// built, and on 401dxn it changed from one build to the next. That changed
+/// which texels counted (`counts` in `gpu.wgsl`), and so the sunlit share and the
+/// colours of the texels near them. The triangle with the lowest number
+/// stays. A triangle that faces the other way is its twin, in `twins`: a
+/// ray that meets the triangle from behind takes the twin's facts.
+///
+/// `sides` gives each triangle that stays the sides a bake without the
+/// placeables would meet (`MEASURED_FRONT` and `MEASURED_BACK`), from the
+/// triangles of its set that are not a placeable's.
+fn one_of_each(
+    tris: &[u32],
+    (welded, facts): (&[[u32; 3]], &[Facts]),
+    twins: &mut [Option<u32>],
+    sides: &mut [u32],
+) -> Vec<u32> {
+    let key = |t: u32| {
+        let mut corners = welded[t as usize];
+        corners.sort_unstable();
+        corners
+    };
+    let mut first: super::FastMap<[u32; 3], u32> = super::FastMap::default();
+    let mut kept = Vec::with_capacity(tris.len());
+    for &t in tris {
+        match first.get(&key(t)) {
+            None => {
+                first.insert(key(t), t);
+                kept.push(t);
+            }
+            Some(&stays) => {
+                let facing_away = facts[t as usize].normal.dot(facts[stays as usize].normal) < 0.0;
+                if facing_away && twins[stays as usize].is_none() {
+                    twins[stays as usize] = Some(t);
+                }
+                if !facts[t as usize].placeable {
+                    sides[stays as usize] |= if facing_away { MEASURED_BACK } else { MEASURED_FRONT };
+                }
+            }
+        }
+    }
+    kept
+}
+
+/// A corner's coordinates as bits, with -0.0 taken as 0.0.
+fn corner_bits(corner: Vec3) -> [u32; 3] {
+    corner.to_array().map(|value| if value == 0.0 { 0 } else { value.to_bits() })
+}
+
+/// How far apart two corners may lie and still be one corner
+/// (`welded_corners`), in metres.
+const SAME_CORNER: f32 = 1e-4;
+
+/// The number of each corner of each of `surfaces`, where corners closer
+/// than `SAME_CORNER` have one number. Two meshes can place one surface
+/// with corners that differ in their last bits, as end_m01aa's two
+/// trims of `lhr_trim03` do, and their triangles then lie on each other
+/// as surely as triangles with equal corners (`one_of_each`). A corner
+/// takes the number of the first corner within `SAME_CORNER` of it, in the
+/// order of the triangles, so the numbers are the same in every bake.
+fn welded_corners(surfaces: &[Surface]) -> Vec<[u32; 3]> {
+    // A cell is larger than `SAME_CORNER`, so a corner within it of
+    // another lies in the other's cell or in a cell next to it on a side
+    // that it is near.
+    let cell_size = 4.0 * SAME_CORNER;
+    let mut exact: super::FastMap<[u32; 3], u32> = super::FastMap::default();
+    let mut cells: super::FastMap<IVec3, Vec<u32>> = super::FastMap::default();
+    let mut places: Vec<Vec3> = Vec::new();
+    let mut number = |corner: Vec3| -> u32 {
+        if let Some(&known) = exact.get(&corner_bits(corner)) {
+            return known;
+        }
+        let scaled = corner / cell_size;
+        let home = scaled.floor();
+        let low = (scaled - home).cmplt(Vec3::splat(0.25));
+        let high = (scaled - home).cmpgt(Vec3::splat(0.75));
+        let steps = |axis: usize| {
+            let mut steps = vec![0];
+            if low.test(axis) {
+                steps.push(-1);
+            }
+            if high.test(axis) {
+                steps.push(1);
+            }
+            steps
+        };
+        let home = home.as_ivec3();
+        let mut found = None;
+        'search: for dx in steps(0) {
+            for dy in steps(1) {
+                for dz in steps(2) {
+                    let Some(near) = cells.get(&(home + IVec3::new(dx, dy, dz))) else {
+                        continue;
+                    };
+                    if let Some(&id) = near.iter().find(|&&id| places[id as usize].distance(corner) <= SAME_CORNER) {
+                        found = Some(id);
+                        break 'search;
+                    }
+                }
+            }
+        }
+        let id = found.unwrap_or_else(|| {
+            let id = places.len() as u32;
+            places.push(corner);
+            cells.entry(home).or_default().push(id);
+            id
+        });
+        exact.insert(corner_bits(corner), id);
+        id
+    };
+    surfaces.iter().map(|surface| surface.corners.map(&mut number)).collect()
+}
+
+/// The values of four floats of one triangle in the shader (`Tri` in
+/// `gpu.wgsl`).
+const TRI_VALUES: usize = 6;
+
+/// `values` (`Tri` in `gpu.wgsl`, `TRI_VALUES` to a triangle) with each
+/// twin's texture coordinates in the order of the corners of the triangle
+/// it is the twin of (`one_of_each`), so the place a ray meets on that
+/// triangle reads the twin's lightmap at the same place.
+fn twin_corners(
+    mut values: Vec<[f32; 4]>,
+    welded: &[[u32; 3]],
+    facts: &[Facts],
+    twins: &[Option<u32>],
+) -> Vec<[f32; 4]> {
+    for (stays, twin) in twins.iter().enumerate().filter_map(|(stays, twin)| Some((stays, (*twin)? as usize))) {
+        let corner_of = |of: usize, corner: u32| welded[of].iter().position(|&other| other == corner);
+        let uv: Vec<Vec2> = (welded[stays].iter())
+            .filter_map(|corner| corner_of(twin, *corner).map(|at| facts[twin].uv[at]))
+            .collect();
+        if let [a, b, c] = uv[..] {
+            values[TRI_VALUES * twin + 3] = [a.x, a.y, b.x, b.y];
+            values[TRI_VALUES * twin + 4][0] = c.x;
+            values[TRI_VALUES * twin + 4][1] = c.y;
+        }
+    }
+    values
 }
 
 /// A field laid out as the shader reads it: each lightmap's new texels one
@@ -587,59 +1095,179 @@ fn flat(field: &Field) -> Vec<[f32; 4]> {
         .collect()
 }
 
-/// Bakes one area from the fitted lights in `lights` into `folder/a` and
-/// `folder/b` on the graphics card.
-pub(super) fn bake_lights(
-    (reader, resolver, game, level_data): (&mut Reader, &Resolver, vfs::Game, &kjk_game::level_data::LevelData),
-    area: &AreaIr,
-    (lights, far): (&[Fitted], &[Fitted]),
-    options: &GpuOptions,
-    folder: &Path,
-) -> Result<String, String> {
-    let started = Instant::now();
-    let mut times: Vec<(String, f64)> = Vec::new();
-    let mut last = Instant::now();
-    let mut lap = |name: String, times: &mut Vec<(String, f64)>| {
-        if std::env::var_os("KJK_BAKE_LAPS").is_some() {
-            eprintln!("{name}: {:.1} seconds", last.elapsed().as_secs_f64());
+/// What a bake that stays open for its area keeps from one bake to the next
+/// (`detail-bake --serve`). A bake of its own starts with nothing kept. The
+/// next bake reuses each part whose inputs did not change, and makes again
+/// each part that depends on the lights. What is kept is what a bake would
+/// make again from the same inputs, so a kept bake writes the same files.
+#[derive(Default)]
+pub(crate) struct Kept {
+    still: Option<std::rc::Rc<Vec<Still>>>,
+    gpu: Option<std::rc::Rc<Gpu>>,
+    scene: Option<std::rc::Rc<Scene>>,
+    buffers: Option<SceneBuffers>,
+    pipeline: Option<(wgpu::BindGroupLayout, wgpu::ComputePipeline)>,
+    /// The index of the counted texels by place and the field passes, for
+    /// the texels that counted in the last bake.
+    smoothing: Option<Smoothing>,
+    /// The lamps' light of the last bake, for the same lights.
+    lamps: Option<std::rc::Rc<LampPart>>,
+    /// The sun's and the sky's light of the last bake, for the same counted
+    /// texels and the same triangles in the same groups with the same twins
+    /// (`tri_key`). The sun's rays pass through the lamps' glass, and a
+    /// bounce takes its light from the side of a triangle it meets.
+    sun: Option<std::rc::Rc<SunPart>>,
+    /// Each texel's stored light and what it counts for in its room's
+    /// level (`GpuOptions::weigh`), for the scene.
+    stored: Option<std::rc::Rc<(Vec<Vec3>, Vec<f32>)>>,
+    /// The counted texel nearest each probe's place, for the counted
+    /// texels.
+    nearest: Option<Nearest>,
+    /// The acceleration structure and its bottom levels, for the triangles
+    /// in their groups (`tlas_key`).
+    tlas: Option<(Vec<u32>, std::rc::Rc<SceneTlas>)>,
+    /// The groups, twins and sides that `SceneBuffers::tris` was written
+    /// for (`tri_key`).
+    tris_for: Option<std::rc::Rc<Vec<u32>>>,
+}
+
+impl Kept {
+    /// The index of the counted texels by place (`Places`), kept while the
+    /// same texels count, and made again where they changed.
+    fn near(&mut self, points: &[Point], counts: &[bool]) -> std::rc::Rc<Places> {
+        if let Some((kept_counts, near, _)) = &self.smoothing
+            && kept_counts.as_slice() == counts
+        {
+            return near.clone();
         }
-        times.push((name, last.elapsed().as_secs_f64()));
-        last = Instant::now();
-    };
-    // The placeables with a mesh the bake may light. Those that hold a
-    // fitted light within `LAMP_CLEAR` of their box block no ray: a lamp's
-    // own housing would shut in the light the game fitted to it. These lights
-    // are the placeable's own (`own_lights`). Its vertices take them as if
-    // they stood no nearer than `OWN_LIGHT_LEAST` (`OWN_LIGHT` in
-    // `gpu.wgsl`), and its own meshes shade them (`own_seen`). Without the
-    // shade, the light fitted to a terminal's screen in danm13 lit the whole
-    // terminal a bright blue, even at a least distance of half a metre.
-    // Without its own light at all, the glowing table of danm13 was darker
-    // than on the probes (23 November 2026).
-    let still: Vec<Still> = if options.placeables {
-        still_placeables(reader, resolver, area, game)
-    } else {
-        Vec::new()
-    };
-    let own_lights: Vec<Vec<u32>> = (still.iter())
-        .map(|still| {
-            let corners: Vec<Vec3> = (still.model.ir.meshes.iter()).flat_map(|mesh| still.corners(mesh)).collect();
-            let low = corners.iter().fold(Vec3::splat(f32::MAX), |low, p| low.min(*p)) - Vec3::splat(LAMP_CLEAR);
-            let high = corners.iter().fold(Vec3::splat(f32::MIN), |high, p| high.max(*p)) + Vec3::splat(LAMP_CLEAR);
-            (0..lights.len() as u32)
-                .filter(|&k| lights[k as usize].at.cmpge(low).all() && lights[k as usize].at.cmple(high).all())
-                .collect()
+        let near = std::rc::Rc::new(Places::new(points, counts));
+        self.smoothing = Some((counts.to_vec(), near.clone(), None));
+        near
+    }
+}
+
+/// The acceleration structure and the bottom levels it was built from.
+type SceneTlas = (wgpu::Tlas, Vec<BottomLevel>);
+
+/// One bottom level of the acceleration structure: a group of triangles
+/// that block rays alike.
+struct BottomLevel {
+    /// The triangles' corners.
+    corners: wgpu::Buffer,
+    size: wgpu::BlasTriangleGeometrySizeDescriptor,
+    blas: wgpu::Blas,
+    /// The number of the group's first triangle among the triangles that
+    /// block rays (`ids`).
+    first: u32,
+    /// The group's ray mask, such as `BLOCKERS`.
+    mask: u8,
+}
+
+/// The lamps' part of a bake (`Kept::lamps`): what the direct pass, the
+/// lamps' bounces and the probes' gather of the lamps' light give.
+struct LampPart {
+    /// Every number of every light, as bits.
+    lights: Vec<u32>,
+    counts: Vec<bool>,
+    /// The texels that count as a bake without the placeables sees them
+    /// (`Params::first_run`), where the bake works out its levels.
+    first_run_counts: Option<Vec<bool>>,
+    vertex_counts: Vec<bool>,
+    direct_dir: Vec<Vec3>,
+    direct_light: Vec<Vec3>,
+    probe_direct: Vec<Vec3>,
+    unshadowed: Vec<Vec3>,
+    kinds: Option<Vec<[u8; 3]>>,
+    bounce_a: Vec<Vec3>,
+    bounce_b: Vec<Vec3>,
+    bounce_dir: Vec<Vec3>,
+    probe_bounce_lamps: Vec<Vec3>,
+}
+
+/// The sun's and the sky's part of a bake (`Kept::sun`).
+struct SunPart {
+    counts: Vec<bool>,
+    tris: std::rc::Rc<Vec<u32>>,
+    sky_light: Vec<Vec3>,
+    sun_light: Vec<Vec3>,
+    sun_bounce_dir: Vec<Vec3>,
+    sunlit: Option<Vec<f32>>,
+    sky_dir_weighted: Vec<Vec3>,
+    probe_sky: Vec<Vec3>,
+    probe_sun: Vec<Vec3>,
+    probe_sun2: Vec<Vec3>,
+    sun_of_probes: Option<(Vec3, Vec3)>,
+    sun2_of_probes: Option<(Vec3, Vec3)>,
+    /// The field of the sunlit share, filled, as set `b`'s alpha takes it.
+    sunlit_field: std::cell::OnceCell<Field>,
+}
+
+/// Every number of every light in `lights`, as bits, so that two bakes can
+/// tell whether their lights are the same.
+fn lights_key(lights: &[Fitted]) -> Vec<u32> {
+    (lights.iter())
+        .flat_map(|light| {
+            [light.at, light.colour, light.way, light.aim]
+                .into_iter()
+                .flat_map(|v| v.to_array())
+                .chain([light.radius, light.half, light.cone])
         })
-        .collect();
-    let occluders: Vec<&Still> = (still.iter().zip(&own_lights))
-        .filter(|(_, own)| own.is_empty())
-        .map(|(still, _)| still)
-        .collect();
-    // The card is opened before the texels are counted, because how many
-    // fit depends on the most bytes it binds of one buffer.
-    let gpu = Gpu::open()?;
-    lap("opening the graphics card".into(), &mut times);
-    let binding_most = gpu.binding_most();
+        .map(f32::to_bits)
+        .collect()
+
+}
+
+/// The area's surfaces, texels, probes and places, which do not depend on
+/// the lights, as long as the same placeables block rays and the rays'
+/// box is the same.
+struct Scene {
+    /// The placeables that block rays, by their number among the area's
+    /// instances, and the lamps the game switches on, whose meshes glow.
+    occluders: Vec<usize>,
+    switched: Vec<((String, usize), u32)>,
+    /// The box round the texels (`claims_box`), and the rays' box.
+    texel_box: (Vec3, Vec3),
+    reach: (Vec3, Vec3),
+    maps: Vec<Stored>,
+    surfaces: Vec<super::Surface>,
+    facts: Vec<super::Facts>,
+    unwalked: Vec<String>,
+    names: Vec<String>,
+    grass: usize,
+    props: Vec<(String, Vec3, Vec3)>,
+    points: Vec<Point>,
+    probes: Vec<(String, Vec3)>,
+    vertices: Vertices,
+    places: Vec<Place>,
+    probe_first: usize,
+    probe_range: (usize, usize),
+    probe_at: Vec<Vec3>,
+    probe_maps: Vec<Option<usize>>,
+}
+
+/// The graphics card's buffers of a scene that keep their size from one
+/// bake to the next.
+#[derive(Clone)]
+struct SceneBuffers {
+    results: wgpu::Buffer,
+    tris: wgpu::Buffer,
+    places: wgpu::Buffer,
+    wall: wgpu::Buffer,
+    maps: wgpu::Buffer,
+    field_a: wgpu::Buffer,
+    field_b: wgpu::Buffer,
+    tri_light: wgpu::Buffer,
+}
+
+/// The area's surfaces, texels, probes and places (`Scene`).
+fn make_scene(
+    (reader, resolver, level_data): (&mut Reader, &Resolver, &kjk_game::level_data::LevelData),
+    area: &AreaIr,
+    options: &GpuOptions,
+    (still, occluders, occluder_numbers): (&[Still], &[&Still], Vec<usize>),
+    lights: &[Fitted],
+    binding_most: usize,
+) -> Result<Scene, String> {
     let Texels {
         maps,
         surfaces,
@@ -655,13 +1283,15 @@ pub(super) fn bake_lights(
         level_data,
         area,
         options.sun.is_some() || options.every_room || !options.stored_backdrop,
-        &occluders,
+        &options.sky_rooms,
+        occluders,
         binding_most,
     )?;
+    let texel_box = claims_box(&claims);
     let reach = if options.probe.is_some() {
         bounds(&surfaces)
     } else {
-        rays_reach(&claims, lights)
+        with_lights(texel_box, lights)
     };
     if std::env::var_os("KJK_BAKE_LAPS").is_some() {
         eprintln!(
@@ -672,18 +1302,6 @@ pub(super) fn bake_lights(
     }
     let level = Level::new(&surfaces, reach);
     let points = points(claims, &level);
-    let grid = LightGrid::new(lights);
-    lap("texels on the CPU".into(), &mut times);
-
-    if let Some((at, radius)) = options.probe {
-        probe(&maps, &facts, &names, &level, &points, lights, (at, radius));
-    }
-
-    let losses = losses(&facts, &level, &points, &grid);
-    lap("where the shadows take the light".into(), &mut times);
-    let lamps = lamps(lights, &surfaces, &facts);
-    lap("the lamps' glass".into(), &mut times);
-
     // The places of the direct pass: the texels, then the triangles' middles.
     let mut places: Vec<Place> = (points.iter())
         .map(|point| Place {
@@ -719,7 +1337,7 @@ pub(super) fn bake_lights(
     // light (`vertex_places`). They follow the probes' places, and every pass
     // that lights the probes lights them too.
     let vertices = if options.placeable_light {
-        vertex_places(area, reader, &still)
+        vertex_places(area, reader, still)
     } else {
         Vertices::default()
     };
@@ -756,16 +1374,199 @@ pub(super) fn bake_lights(
         )
         .collect();
 
+    Ok(Scene {
+        occluders: occluder_numbers,
+        switched: super::switched_now(),
+        texel_box,
+        reach,
+        maps,
+        surfaces,
+        facts,
+        unwalked,
+        names,
+        grass,
+        props,
+        points,
+        probes,
+        vertices,
+        places,
+        probe_first,
+        probe_range,
+        probe_at,
+        probe_maps,
+    })
+}
+
+/// Bakes one area of the module `module` from the fitted lights in `lights`
+/// into `folder/a` and `folder/b` on the graphics card, reusing what `kept`
+/// holds.
+pub(super) fn bake_lights(
+    (reader, resolver, level_data): (&mut Reader, &Resolver, &kjk_game::level_data::LevelData),
+    (module, area): (&str, &AreaIr),
+    (lights, far): (&[Fitted], &[Fitted]),
+    options: &GpuOptions,
+    folder: &Path,
+    kept: &mut Kept,
+) -> Result<String, String> {
+    let started = Instant::now();
+    let mut times: Vec<(String, f64)> = Vec::new();
+    let mut last = Instant::now();
+    GPU_NANOS.store(0, std::sync::atomic::Ordering::Relaxed);
+    let mut lap = |name: String, times: &mut Vec<(String, f64)>| {
+        if laps() {
+            let card = GPU_NANOS.swap(0, std::sync::atomic::Ordering::Relaxed) as f64 / 1e9;
+            eprintln!(
+                "{name}: {:.3} seconds, of which the graphics card's timed passes took {card:.4}",
+                last.elapsed().as_secs_f64()
+            );
+        }
+        times.push((name, last.elapsed().as_secs_f64()));
+        last = Instant::now();
+    };
+    // The placeables with a mesh the bake may light. Those that hold a
+    // fitted light within `LAMP_CLEAR` of their box block no ray: a lamp's
+    // own housing would shut in the light the game fitted to it. These lights
+    // are the placeable's own (`own_lights`). Its vertices take them as if
+    // they stood no nearer than `OWN_LIGHT_LEAST` (`OWN_LIGHT` in
+    // `gpu.wgsl`), and its own meshes shade them (`own_seen`). Without the
+    // shade, the light fitted to a terminal's screen in danm13 lit the whole
+    // terminal a bright blue, even at a least distance of half a metre.
+    // Without its own light at all, the glowing table of danm13 was darker
+    // than on the probes (23 November 2026).
+    let still = match &kept.still {
+        Some(still) => still.clone(),
+        None => {
+            let still = std::rc::Rc::new(if options.placeables {
+                still_placeables(reader, resolver, area)
+            } else {
+                Vec::new()
+            });
+            kept.still = Some(still.clone());
+            still
+        }
+    };
+    let own_lights: Vec<Vec<u32>> = (still.iter())
+        .map(|still| {
+            let corners: Vec<Vec3> = (still.model.ir.meshes.iter()).flat_map(|mesh| still.corners(mesh)).collect();
+            let low = corners.iter().fold(Vec3::splat(f32::MAX), |low, p| low.min(*p)) - Vec3::splat(LAMP_CLEAR);
+            let high = corners.iter().fold(Vec3::splat(f32::MIN), |high, p| high.max(*p)) + Vec3::splat(LAMP_CLEAR);
+            (0..lights.len() as u32)
+                .filter(|&k| lights[k as usize].at.cmpge(low).all() && lights[k as usize].at.cmple(high).all())
+                .collect()
+        })
+        .collect();
+    let occluders: Vec<&Still> = (still.iter().zip(&own_lights))
+        .filter(|(_, own)| own.is_empty())
+        .map(|(still, _)| still)
+        .collect();
+    // The card is opened before the texels are counted, because how many
+    // fit depends on the most bytes it binds of one buffer.
+    let gpu = match &kept.gpu {
+        Some(gpu) => gpu.clone(),
+        None => {
+            let gpu = std::rc::Rc::new(Gpu::open()?);
+            kept.gpu = Some(gpu.clone());
+            gpu
+        }
+    };
+    lap("opening the graphics card".into(), &mut times);
+    let occluder_numbers: Vec<usize> = occluders.iter().map(|still| still.object).collect();
+    let kept_scene = kept.scene.clone().filter(|scene| {
+        options.probe.is_none()
+            && scene.occluders == occluder_numbers
+            && scene.switched == super::switched_now()
+            && scene.reach == with_lights(scene.texel_box, lights)
+    });
+    if laps()
+        && let Some(scene) = &kept.scene
+        && kept_scene.is_none()
+    {
+        let mut why = Vec::new();
+        if scene.occluders != occluder_numbers {
+            why.push("other placeables block rays");
+        }
+        if scene.switched != super::switched_now() {
+            why.push("other lamps are switched");
+        }
+        if scene.reach != with_lights(scene.texel_box, lights) {
+            why.push("the rays reach another box");
+        }
+        if options.probe.is_some() {
+            why.push("the bake prints a probe");
+        }
+        eprintln!("The scene is made again, because {}.", why.join(", and "));
+    }
+    let scene = match kept_scene {
+        Some(scene) => scene,
+        None => {
+            let scene = std::rc::Rc::new(make_scene(
+                (reader, resolver, level_data),
+                area,
+                options,
+                (&still, &occluders, occluder_numbers),
+                lights,
+                gpu.binding_most(),
+            )?);
+            kept.scene = Some(scene.clone());
+            kept.buffers = None;
+            kept.smoothing = None;
+            kept.lamps = None;
+            kept.sun = None;
+            kept.stored = None;
+            kept.nearest = None;
+            kept.tlas = None;
+            kept.tris_for = None;
+            scene
+        }
+    };
+    let Scene {
+        maps,
+        surfaces,
+        facts,
+        unwalked,
+        names,
+        props,
+        points,
+        probes,
+        vertices,
+        places,
+        probe_at,
+        probe_maps,
+        ..
+    } = &*scene;
+    let (grass, probe_first, probe_range) = (scene.grass, scene.probe_first, scene.probe_range);
+    // The CPU's own index of the triangles, for the few rays it casts.
+    let level = Level::new(surfaces, scene.reach);
+    let binding_most = gpu.binding_most();
+    let grid = LightGrid::new(lights);
+    lap("texels on the CPU".into(), &mut times);
+
+    if let Some((at, radius)) = options.probe {
+        probe(maps, facts, names, &level, points, lights, (at, radius));
+    }
+
+    let losses = losses(facts, &level, points, &grid);
+    lap("where the shadows take the light".into(), &mut times);
+    let lamps = lamps(lights, surfaces, facts);
+    lap("the lamps' glass".into(), &mut times);
+
+    // The lamps' part of the last bake is kept for the same lights
+    // (`Kept::lamps`). An edit that changes no light casts no ray of the
+    // lamps, and the places' cells of the light grid, which only the lamps'
+    // passes read, are not made again.
+    let lamp_key = lights_key(lights);
+    let lamp_kept = kept.lamps.clone().filter(|part| part.lights == lamp_key);
     // The light grid's cells that hold a place, each with its list of lights.
     // Cell 0 is empty. A vertex of a placeable that holds lights of its own
     // takes a cell of its own placeable, whose list marks those lights with
     // `OWN_LIGHT`.
     let vertex_first = probe_first + 6 * probes.len();
-    let seen = own_seen(&vertices, &still, &own_lights, lights);
-    let mut cell_of: HashMap<(IVec3, usize, u32), u32> = HashMap::new();
+    let seen = own_seen(vertices, &still, &own_lights, lights);
+    let mut cell_of: super::FastMap<(IVec3, usize, u32), u32> = super::FastMap::default();
     let mut cells: Vec<u32> = vec![0, 0];
     let mut cell_lights: Vec<u32> = Vec::new();
     let place_cells: Vec<u32> = (places.iter().enumerate())
+        .filter(|_| lamp_kept.is_none())
         .map(|(index, place)| {
             let key = (place.at / LIGHT_CELL).floor().as_ivec3();
             let Some(listed) = grid.cells.get(&key) else {
@@ -791,15 +1592,18 @@ pub(super) fn bake_lights(
         .collect();
 
     // The buffers.
-    let place_values: Vec<[f32; 4]> = (places.iter().zip(&place_cells))
-        .flat_map(|(place, cell)| {
+    // The places themselves are written once for the scene (`Kept::buffers`).
+    let place_values = || -> Vec<[f32; 4]> {
+        (places.iter())
+        .flat_map(|place| {
             [
-                four(place.at, f32::from_bits(*cell)),
+                four(place.at, 0.0),
                 four(place.normal, if place.shading.is_some() { 1.0 } else { 0.0 }),
                 four(place.shading.unwrap_or(Vec3::ZERO), place.side),
             ]
         })
-        .collect();
+        .collect()
+    };
     // The props that hold a light: a lamp placed on a heater or in a
     // brazier. Such a prop casts no shadow of its own light, and the light
     // lights the floor round it (`LIGHT_ON_PROP`). Each holding prop is in
@@ -835,20 +1639,9 @@ pub(super) fn bake_lights(
             ]
         })
         .collect();
-    let tri_values: Vec<[f32; 4]> = (facts.iter())
-        .flat_map(|fact| {
-            [
-                four(fact.normal, fact.map.map_or(-1.0, |map| map as f32)),
-                four(fact.albedo, 0.0),
-                four(fact.glow, 0.0),
-                [fact.uv[0].x, fact.uv[0].y, fact.uv[1].x, fact.uv[1].y],
-                [fact.uv[2].x, fact.uv[2].y, 0.0, 0.0],
-            ]
-        })
-        .collect();
     let mut map_words: Vec<u32> = Vec::new();
     let mut field_size = 0usize;
-    for map in &maps {
+    for map in maps.iter() {
         let (w, h) = (map.width * map.scale, map.height * map.scale);
         map_words.extend([field_size as u32, w as u32, h as u32, u32::from(map.clamp)]);
         field_size += w * h;
@@ -866,6 +1659,7 @@ pub(super) fn bake_lights(
         ));
     }
 
+    lap("buffers: the places' cells and the lights".into(), &mut times);
     // The acceleration structure: two bottom levels, each in its own
     // instance. The first holds the triangles that cast shadows, the second
     // the lamps' glass, which casts none on the lights (`lamps`). Bounce rays
@@ -890,6 +1684,52 @@ pub(super) fn bake_lights(
     let held: Vec<Vec<u32>> = (0..HOLDER_GROUPS)
         .map(|group| solid.iter().copied().filter(|&t| group_of_tri(t) == Some(group)).collect())
         .collect();
+    // Triangles that lie on each other in one group leave one of them in
+    // the structure (`one_of_each`). Triangles of two groups are left as
+    // they are, because each group's mask leaves it out of some rays.
+    let mut twins: Vec<Option<u32>> = vec![None; facts.len()];
+    let mut sides: Vec<u32> = (facts.iter()).map(|fact| if fact.placeable { 0 } else { MEASURED_FRONT }).collect();
+    let before = blocking.len() + glass.len() + held.iter().map(Vec::len).sum::<usize>();
+    let welded = welded_corners(surfaces);
+    let blocking = one_of_each(&blocking, (&welded, facts), &mut twins, &mut sides);
+    let glass = one_of_each(&glass, (&welded, facts), &mut twins, &mut sides);
+    let held: Vec<Vec<u32>> = (held.iter())
+        .map(|tris| one_of_each(tris, (&welded, facts), &mut twins, &mut sides))
+        .collect();
+    let left_out = before - blocking.len() - glass.len() - held.iter().map(Vec::len).sum::<usize>();
+    if left_out > 0 {
+        outln!(
+            "  {left_out} triangles lie on another and are left out of the acceleration structure. {} of them face the other way and are twins",
+            twins.iter().flatten().count()
+        );
+    }
+    let see_through: std::collections::BTreeSet<&str> =
+        (facts.iter()).filter(|fact| fact.solid.is_some()).map(|fact| names[fact.mesh as usize].as_str()).collect();
+    if !see_through.is_empty() {
+        outln!(
+            "  {} triangles block rays only where their texture is solid, in the meshes {}",
+            facts.iter().filter(|fact| fact.solid.is_some()).count(),
+            see_through.into_iter().collect::<Vec<_>>().join(", ")
+        );
+    }
+    // Each triangle's facts as the shader reads them (`Tri`). A triangle
+    // with a twin holds the twin's number plus one, and the twin's texture
+    // coordinates are in the order of its own corners. The twin, the sides
+    // and the solid cells are whole numbers, written as their bits.
+    let tri_values: Vec<[f32; 4]> = (facts.iter().enumerate())
+        .flat_map(|(number, fact)| {
+            let twin = twins[number].map_or(0, |twin| twin + 1);
+            [
+                four(fact.normal, fact.map.map_or(-1.0, |map| map as f32)),
+                four(fact.albedo, if fact.solid.is_some() { 1.0 } else { 0.0 }),
+                four(fact.glow, if fact.placeable { 1.0 } else { 0.0 }),
+                [fact.uv[0].x, fact.uv[0].y, fact.uv[1].x, fact.uv[1].y],
+                [fact.uv[2].x, fact.uv[2].y, f32::from_bits(twin), f32::from_bits(sides[number])],
+                fact.solid.unwrap_or([0; 4]).map(f32::from_bits),
+            ]
+        })
+        .collect();
+    let tri_values: Vec<[f32; 4]> = twin_corners(tri_values, &welded, facts, &twins);
     let mut ids = blocking.clone();
     let mut starts = vec![(0u32, 1u8)];
     starts.push((ids.len() as u32, 2u8));
@@ -906,150 +1746,252 @@ pub(super) fn bake_lights(
         .map(|(part, (start, mask))| (part, start, mask))
         .filter(|(part, _, _)| !part.is_empty())
         .collect();
-    let built: Vec<(
-        wgpu::Buffer,
-        wgpu::BlasTriangleGeometrySizeDescriptor,
-        wgpu::Blas,
-        u32,
-        u8,
-    )> = parts
-        .iter()
-        .map(|(part, start, mask)| {
-            let corners: Vec<u8> = (part.iter())
-                .flat_map(|&t| surfaces[t as usize].corners)
-                .flat_map(|corner| corner.to_array())
-                .flat_map(|value| value.to_le_bytes())
+    // The acceleration structure is kept while the same triangles block rays
+    // in the same groups (`Kept::tlas`). On 401dxn, two structures built from
+    // the same triangles did not meet the same triangle first where
+    // triangles lie on each other, so a kept bake's counted texels and
+    // shadows changed with each build.
+    let tlas_key: Vec<u32> = (ids.iter().copied())
+        .chain(parts.iter().flat_map(|(part, start, mask)| [*start, u32::from(*mask), part.len() as u32]))
+        .collect();
+    // The triangles in their groups with their twins and sides. A lamp edit
+    // can change the lamps' glass or the props that hold a light, and so
+    // the groups and the twins. The triangles' buffer and the sun's kept
+    // part are for one such key.
+    let tri_key: std::rc::Rc<Vec<u32>> = std::rc::Rc::new(
+        (tlas_key.iter().copied())
+            .chain(twins.iter().map(|twin| twin.map_or(0, |twin| twin + 1)))
+            .chain(sides.iter().copied())
+            .collect(),
+    );
+    let kept_tlas = kept.tlas.as_ref().filter(|(key, _)| *key == tlas_key).map(|(_, tlas)| tlas.clone());
+    let tlas = match kept_tlas {
+        Some(tlas) => tlas,
+        None => {
+            let built: Vec<BottomLevel> = parts
+                .iter()
+                .map(|(part, start, mask)| {
+                    let corners: Vec<u8> = (part.iter())
+                        .flat_map(|&t| surfaces[t as usize].corners)
+                        .flat_map(|corner| corner.to_array())
+                        .flat_map(|value| value.to_le_bytes())
+                        .collect();
+                    let buffer = gpu.buffer("detail_bake_corners", &corners, wgpu::BufferUsages::BLAS_INPUT);
+                    let size = wgpu::BlasTriangleGeometrySizeDescriptor {
+                        vertex_format: wgpu::VertexFormat::Float32x3,
+                        vertex_count: (part.len() * 3) as u32,
+                        index_format: None,
+                        index_count: None,
+                        flags: wgpu::AccelerationStructureGeometryFlags::OPAQUE,
+                    };
+                    let blas = gpu.device.create_blas(
+                        &wgpu::CreateBlasDescriptor {
+                            label: Some("detail_bake"),
+                            flags: wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE,
+                            update_mode: wgpu::AccelerationStructureUpdateMode::Build,
+                        },
+                        wgpu::BlasGeometrySizeDescriptors::Triangles {
+                            descriptors: vec![size.clone()],
+                        },
+                    );
+                    BottomLevel {
+                        corners: buffer,
+                        size,
+                        blas,
+                        first: *start,
+                        mask: *mask,
+                    }
+                })
                 .collect();
-            let buffer = gpu.buffer("detail_bake_corners", &corners, wgpu::BufferUsages::BLAS_INPUT);
-            let size = wgpu::BlasTriangleGeometrySizeDescriptor {
-                vertex_format: wgpu::VertexFormat::Float32x3,
-                vertex_count: (part.len() * 3) as u32,
-                index_format: None,
-                index_count: None,
-                flags: wgpu::AccelerationStructureGeometryFlags::OPAQUE,
-            };
-            let blas = gpu.device.create_blas(
-                &wgpu::CreateBlasDescriptor {
-                    label: Some("detail_bake"),
-                    flags: wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE,
-                    update_mode: wgpu::AccelerationStructureUpdateMode::Build,
-                },
-                wgpu::BlasGeometrySizeDescriptors::Triangles {
-                    descriptors: vec![size.clone()],
-                },
-            );
-            (buffer, size, blas, *start, *mask)
-        })
-        .collect();
-    let mut tlas = gpu.device.create_tlas(&wgpu::CreateTlasDescriptor {
-        label: Some("detail_bake"),
-        max_instances: built.len() as u32,
-        flags: wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE,
-        update_mode: wgpu::AccelerationStructureUpdateMode::Build,
-    });
-    for (slot, (_, _, blas, start, mask)) in built.iter().enumerate() {
-        tlas[slot] = Some(wgpu::TlasInstance::new(
-            blas,
-            [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0],
-            *start,
-            *mask,
-        ));
-    }
-    let entries: Vec<wgpu::BlasBuildEntry> = (built.iter())
-        .map(|(buffer, size, blas, _, _)| wgpu::BlasBuildEntry {
-            blas,
-            geometry: wgpu::BlasGeometries::TriangleGeometries(vec![wgpu::BlasTriangleGeometry {
-                size,
-                vertex_buffer: buffer,
-                first_vertex: 0,
-                vertex_stride: 12,
-                index_buffer: None,
-                first_index: None,
-                transform_buffer: None,
-                transform_buffer_offset: None,
-            }]),
-        })
-        .collect();
-    let mut encoder = gpu
-        .device
-        .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
-    encoder.build_acceleration_structures(&entries, [&tlas]);
-    gpu.queue.submit([encoder.finish()]);
-    gpu.wait("building the acceleration structure")?;
+            let mut tlas = gpu.device.create_tlas(&wgpu::CreateTlasDescriptor {
+                label: Some("detail_bake"),
+                max_instances: built.len() as u32,
+                flags: wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE,
+                update_mode: wgpu::AccelerationStructureUpdateMode::Build,
+            });
+            for (slot, level) in built.iter().enumerate() {
+                tlas[slot] = Some(wgpu::TlasInstance::new(
+                    &level.blas,
+                    [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+                    level.first,
+                    level.mask,
+                ));
+            }
+            let entries: Vec<wgpu::BlasBuildEntry> = (built.iter())
+                .map(|level| wgpu::BlasBuildEntry {
+                    blas: &level.blas,
+                    geometry: wgpu::BlasGeometries::TriangleGeometries(vec![
+                        wgpu::BlasTriangleGeometry {
+                            size: &level.size,
+                            vertex_buffer: &level.corners,
+                            first_vertex: 0,
+                            vertex_stride: 12,
+                            index_buffer: None,
+                            first_index: None,
+                            transform_buffer: None,
+                            transform_buffer_offset: None,
+                        },
+                    ]),
+                })
+                .collect();
+            let mut encoder = gpu
+                .device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+            encoder.build_acceleration_structures(&entries, [&tlas]);
+            gpu.queue.submit([encoder.finish()]);
+            gpu.wait("building the acceleration structure")?;
+            let tlas = std::rc::Rc::new((tlas, built));
+            kept.tlas = Some((tlas_key, tlas.clone()));
+            tlas
+        }
+    };
+    let tlas = &tlas.0;
+    lap("buffers: the acceleration structure".into(), &mut times);
 
-    let blank_field = vec![[0.0f32; 4]; field_size];
-    let results = gpu.device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("detail_bake_results"),
-        size: (places.len() * PLACE_BYTES) as u64,
-        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
-        mapped_at_creation: false,
-    });
-    let tris = gpu.storage("detail_bake_tris", &float_bytes(&tri_values));
-    let place_buffer = gpu.storage("detail_bake_places", &float_bytes(&place_values));
+    // The buffers of the scene keep their size from one bake to the next
+    // (`Kept`). Each place's cell of the light grid depends on the lights,
+    // so those cells have a buffer of their own (`place_cell_buffer`), made
+    // for each bake. wgpu fills a new buffer with zeros.
+    let buffers = match &kept.buffers {
+        Some(buffers) => buffers.clone(),
+        None => {
+            let blank = |label: &str, size: usize, usage: wgpu::BufferUsages| {
+                gpu.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some(label),
+                    size: size.max(16) as u64,
+                    usage,
+                    mapped_at_creation: false,
+                })
+            };
+            let storage = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST;
+            let buffers = SceneBuffers {
+                places: gpu.storage("detail_bake_places", &float_bytes(&place_values())),
+                results: blank(
+                    "detail_bake_results",
+                    places.len() * PLACE_BYTES,
+                    wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+                ),
+                tris: gpu.storage("detail_bake_tris", &float_bytes(&tri_values)),
+                wall: gpu.storage("detail_bake_wall_dirs", &float_bytes(&wall_dirs)),
+                maps: gpu.storage("detail_bake_maps", &word_bytes(&map_words)),
+                field_a: blank("detail_bake_field_a", field_size * FIELD_BYTES, storage),
+                field_b: blank("detail_bake_field_b", field_size * FIELD_BYTES, storage),
+                tri_light: blank("detail_bake_tri_light", facts.len() * 16, storage),
+            };
+            kept.buffers = Some(buffers.clone());
+            kept.tris_for = Some(tri_key.clone());
+            buffers
+        }
+    };
+    if kept.tris_for.as_ref() != Some(&tri_key) {
+        if laps() {
+            eprintln!("The triangles' facts are written again, because their groups or their twins changed.");
+        }
+        gpu.queue.write_buffer(&buffers.tris, 0, &float_bytes(&tri_values));
+        kept.tris_for = Some(tri_key.clone());
+    }
+    // An edit that keeps the lamps' part binds no cells, as no pass of the
+    // lamps runs.
+    let place_cell_buffer = gpu.storage("detail_bake_place_cells", &word_bytes(&place_cells));
+    let SceneBuffers {
+        results,
+        tris,
+        places: place_buffer,
+        wall: wall_buffer,
+        maps: map_buffer,
+        field_a,
+        field_b,
+        tri_light,
+    } = buffers;
     let light_buffer = gpu.storage("detail_bake_lights", &float_bytes(&light_values));
     let cell_buffer = gpu.storage("detail_bake_cells", &word_bytes(&cells));
     let cell_light_buffer = gpu.storage("detail_bake_cell_lights", &word_bytes(&cell_lights));
     let params = gpu.buffer(
         "detail_bake_params",
-        &[0u8; 48],
+        &[0u8; 80],
         wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-    );
-    let wall_buffer = gpu.storage("detail_bake_wall_dirs", &float_bytes(&wall_dirs));
-    let map_buffer = gpu.storage("detail_bake_maps", &word_bytes(&map_words));
-    let field_a = gpu.storage("detail_bake_field_a", &float_bytes(&blank_field));
-    let field_b = gpu.storage("detail_bake_field_b", &float_bytes(&blank_field));
-    let tri_light = gpu.storage(
-        "detail_bake_tri_light",
-        &float_bytes(&vec![[0.0f32; 4]; facts.len()]),
     );
     let lamp_buffer = gpu.storage("detail_bake_lamp_points", &float_bytes(&lamps.points));
     let id_buffer = gpu.storage("detail_bake_ids", &word_bytes(&ids));
 
-    let storage = |binding: u32, read_only: bool| wgpu::BindGroupLayoutEntry {
-        binding,
-        visibility: wgpu::ShaderStages::COMPUTE,
-        ty: wgpu::BindingType::Buffer {
-            ty: wgpu::BufferBindingType::Storage { read_only },
-            has_dynamic_offset: false,
-            min_binding_size: None,
-        },
-        count: None,
-    };
-    let mut layout_entries = vec![wgpu::BindGroupLayoutEntry {
-        binding: 0,
-        visibility: wgpu::ShaderStages::COMPUTE,
-        ty: wgpu::BindingType::AccelerationStructure {
-            vertex_return: false,
-        },
-        count: None,
-    }];
-    layout_entries.extend((1..=5).map(|binding| storage(binding, true)));
-    layout_entries.push(wgpu::BindGroupLayoutEntry {
-        binding: 6,
-        visibility: wgpu::ShaderStages::COMPUTE,
-        ty: wgpu::BindingType::Buffer {
-            ty: wgpu::BufferBindingType::Uniform,
-            has_dynamic_offset: false,
-            min_binding_size: None,
-        },
-        count: None,
-    });
-    layout_entries.extend((8..=12).map(|binding| storage(binding, true)));
-    layout_entries.push(storage(13, false));
-    layout_entries.extend((14..=15).map(|binding| storage(binding, true)));
-    let layout = gpu
-        .device
-        .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("detail_bake"),
-            entries: &layout_entries,
+    lap("buffers: the scene's and the lights' buffers".into(), &mut times);
+    // The pipeline is made once for each card (`Kept`).
+    let (layout, pipeline) = match &kept.pipeline {
+        Some(made) => made.clone(),
+        None => {
+        let storage = |binding: u32, read_only: bool| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Storage { read_only },
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        };
+        let mut layout_entries = vec![wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: wgpu::BindingType::AccelerationStructure {
+                vertex_return: false,
+            },
+            count: None,
+        }];
+        layout_entries.extend((1..=5).map(|binding| storage(binding, true)));
+        layout_entries.push(wgpu::BindGroupLayoutEntry {
+            binding: 6,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
         });
-    let bound: [(u32, &wgpu::Buffer); 14] = [
+        layout_entries.extend((7..=12).map(|binding| storage(binding, true)));
+        layout_entries.push(storage(13, false));
+        layout_entries.extend((14..=15).map(|binding| storage(binding, true)));
+        let layout = gpu
+            .device
+            .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("detail_bake"),
+                entries: &layout_entries,
+            });
+        let module = gpu
+            .device
+            .create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("detail_bake"),
+                source: wgpu::ShaderSource::Wgsl(include_str!("gpu.wgsl").into()),
+            });
+        let pipeline_layout = gpu
+            .device
+            .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("detail_bake"),
+                bind_group_layouts: &[Some(&layout)],
+                immediate_size: 0,
+            });
+        let pipeline = gpu
+            .device
+            .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some("detail_bake"),
+                layout: Some(&pipeline_layout),
+                module: &module,
+                entry_point: Some("main"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                cache: None,
+            });
+            kept.pipeline = Some((layout.clone(), pipeline.clone()));
+            (layout, pipeline)
+        }
+    };
+    let bound: [(u32, &wgpu::Buffer); 15] = [
         (1, &tris),
         (2, &place_buffer),
         (3, &light_buffer),
         (4, &cell_buffer),
         (5, &cell_light_buffer),
         (6, &params),
+        (7, &place_cell_buffer),
         (8, &wall_buffer),
         (9, &map_buffer),
         (10, &field_a),
@@ -1072,35 +2014,14 @@ pub(super) fn bake_lights(
         layout: &layout,
         entries: &group_entries,
     });
-    let module = gpu
-        .device
-        .create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("detail_bake"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("gpu.wgsl").into()),
-        });
-    let pipeline_layout = gpu
-        .device
-        .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("detail_bake"),
-            bind_group_layouts: &[Some(&layout)],
-            immediate_size: 0,
-        });
-    let pipeline = gpu
-        .device
-        .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some("detail_bake"),
-            layout: Some(&pipeline_layout),
-            module: &module,
-            entry_point: Some("main"),
-            compilation_options: wgpu::PipelineCompilationOptions::default(),
-            cache: None,
-        });
     gpu.wait("making the compute pipeline")?;
     let passes = Passes {
         gpu: &gpu,
         pipeline,
         group,
         params,
+        sky: options.sun.map_or([1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], |sun| sun.sky_shape()),
+        first_run: if options.levels_of.is_some() { points.len() as u32 } else { 0 },
         field_a,
         field_b,
         tri_light,
@@ -1108,76 +2029,107 @@ pub(super) fn bake_lights(
     };
     lap("acceleration structure and buffers".into(), &mut times);
 
-    // The direct light, with shadows and without.
-    passes.run(MODE_DIRECT_SOFT, places.len(), SAMPLES, 0, 1)?;
-    let first = gpu.read(&passes.results)?;
-    let count = points.len();
-    let counts: Vec<bool> = (0..count).map(|i| first[4 * i][3] > 0.5).collect();
-    let first_counts: Vec<bool> = (0..places.len()).map(|i| first[4 * i][3] > 0.5).collect();
-    let mut shadowed: Vec<Vec3> = (0..places.len())
-        .map(|i| Vec3::from_slice(&first[4 * i]))
-        .collect();
-    let open: Vec<Vec3> = (0..places.len())
-        .map(|i| Vec3::from_slice(&first[4 * i + 1]))
-        .collect();
-    let direct_dir: Vec<Vec3> = (0..count)
-        .map(|i| Vec3::from_slice(&first[4 * i + 2]))
-        .collect();
-    drop(first);
-    lap("direct light".into(), &mut times);
-    // What each texel is, for the pictures of `KJK_BAKE_DEBUG`, before the
-    // shadows are smoothed (`debug_pictures`).
-    let kinds: Option<Vec<[u8; 3]>> = std::env::var_os("KJK_BAKE_DEBUG").map(|_| {
-        (0..count)
-            .map(|i| texel_kind(&points[i], counts[i], open[i], shadowed[i]))
-            .collect()
-    });
-    // The probe's texels as the graphics card lit them, and the lamp places
-    // of the lights that reach them most.
-    if let Some((at, radius)) = options.probe {
-        for (i, point) in points.iter().enumerate() {
-            if point.inside && point.at.distance(at) <= radius {
-                outln!(
-                    "  gpu texel {} of {} at {:.3}, normal {:.2}: without shadows {:.3}, with shadows {:.3}, counts {}",
-                    point.texel,
-                    maps[point.map].name,
-                    point.at,
-                    point.normal,
-                    luma(open[i]),
-                    luma(shadowed[i]),
-                    counts[i]
-                );
+    // The vertices under a smaller placeable (`covered_vertices`).
+    let covered = covered_vertices(vertices, &still, &own_lights);
+    let (counts, vertex_counts, direct_dir, direct_light, probe_direct, unshadowed, kinds, first_run_counts) = match &lamp_kept {
+        Some(part) => (
+            part.counts.clone(),
+            part.vertex_counts.clone(),
+            part.direct_dir.clone(),
+            part.direct_light.clone(),
+            part.probe_direct.clone(),
+            part.unshadowed.clone(),
+            part.kinds.clone(),
+            part.first_run_counts.clone(),
+        ),
+        None => {
+            // The direct light, with shadows and without.
+            passes.run(MODE_DIRECT_SOFT, places.len(), SAMPLES, 0, 1)?;
+            let first = gpu.read(&passes.results)?;
+            let count = points.len();
+            let counts: Vec<bool> = (0..count).map(|i| first[4 * i][3] > 0.5).collect();
+            // The texels that count as a bake without the placeables sees
+            // them, for the levels the bake works out (`Params::first_run`).
+            let first_run_counts: Option<Vec<bool>> = (options.levels_of.as_ref())
+                .map(|_| (0..count).map(|i| first[4 * i + 3][0] > 0.5).collect());
+            let first_counts: Vec<bool> = (0..places.len()).map(|i| first[4 * i][3] > 0.5).collect();
+            let mut shadowed: Vec<Vec3> = (0..places.len())
+                .map(|i| Vec3::from_slice(&first[4 * i]))
+                .collect();
+            let open: Vec<Vec3> = (0..places.len())
+                .map(|i| Vec3::from_slice(&first[4 * i + 1]))
+                .collect();
+            let direct_dir: Vec<Vec3> = (0..count)
+                .map(|i| Vec3::from_slice(&first[4 * i + 2]))
+                .collect();
+            drop(first);
+            lap("direct light".into(), &mut times);
+            // What each texel is, for the pictures of `KJK_BAKE_DEBUG`, before the
+            // shadows are smoothed (`debug_pictures`).
+            let kinds: Option<Vec<[u8; 3]>> = std::env::var_os("KJK_BAKE_DEBUG").map(|_| {
+                (0..count)
+                    .map(|i| texel_kind(&points[i], counts[i], open[i], shadowed[i]))
+                    .collect()
+            });
+            // The probe's texels as the graphics card lit them, and the lamp places
+            // of the lights that reach them most.
+            if let Some((at, radius)) = options.probe {
+                for (i, point) in points.iter().enumerate() {
+                    if point.inside && point.at.distance(at) <= radius {
+                        outln!(
+                            "  gpu texel {} of {} at {:.3}, normal {:.2}: without shadows {:.3}, with shadows {:.3}, counts {}",
+                            point.texel,
+                            maps[point.map].name,
+                            point.at,
+                            point.normal,
+                            luma(open[i]),
+                            luma(shadowed[i]),
+                            counts[i]
+                        );
+                    }
+                }
             }
+            // The counted texels by their place, for every smoothing of the bake.
+            // It is kept while the same texels count (`Kept`).
+            let near = kept.near(points, &counts);
+            smooth_shadows(maps, points, &counts, &near, &mut shadowed, &open);
+            lap("smoothing the shadows".into(), &mut times);
+            let direct_light: Vec<Vec3> = shadowed[..count].iter().map(|sum| direct(*sum)).collect();
+            let probe_direct: Vec<Vec3> = (shadowed[probe_first..probe_first + probe_range.1].iter())
+                .map(|sum| direct(*sum))
+                .collect();
+            // Whether each vertex's place counts: a place inside a wall or under the
+            // floor takes the light of its neighbours (`fill_vertices`).
+            // A vertex under a smaller placeable that rests on its own does not count
+            // either (`covered_vertices`).
+            let vertex_counts: Vec<bool> = (0..vertices.places.len())
+                .map(|k| first_counts[probe_first + 6 * probes.len() + k] && !covered[k])
+                .collect();
+            let unshadowed: Vec<Vec3> = open[..count].iter().map(|sum| direct(*sum)).collect();
+            let tri_direct: Vec<[f32; 4]> = shadowed[count..probe_first]
+                .iter()
+                .map(|sum| four(direct(*sum), 1.0))
+                .collect();
+            gpu.queue
+                .write_buffer(&passes.tri_light, 0, &float_bytes(&tri_direct));
+
+            (counts, vertex_counts, direct_dir, direct_light, probe_direct, unshadowed, kinds, first_run_counts)
         }
-    }
-    smooth_shadows(&maps, &points, &counts, &mut shadowed, &open);
-    lap("smoothing the shadows".into(), &mut times);
-    let direct_light: Vec<Vec3> = shadowed[..count].iter().map(|sum| direct(*sum)).collect();
-    let probe_direct: Vec<Vec3> = (shadowed[probe_first..probe_first + probe_range.1].iter())
-        .map(|sum| direct(*sum))
-        .collect();
-    // Whether each vertex's place counts: a place inside a wall or under the
-    // floor takes the light of its neighbours (`fill_vertices`).
-    // A vertex under a smaller placeable that rests on its own does not count
-    // either (`covered_vertices`).
-    let covered = covered_vertices(&vertices, &still, &own_lights);
-    let vertex_counts: Vec<bool> = (0..vertices.places.len())
-        .map(|k| first_counts[probe_first + 6 * probes.len() + k] && !covered[k])
-        .collect();
-    let unshadowed: Vec<Vec3> = open[..count].iter().map(|sum| direct(*sum)).collect();
-    let tri_direct: Vec<[f32; 4]> = shadowed[count..probe_first]
-        .iter()
-        .map(|sum| four(direct(*sum), 1.0))
-        .collect();
-    gpu.queue
-        .write_buffer(&passes.tri_light, 0, &float_bytes(&tri_direct));
+    };
+    let count = points.len();
+    // The index of the texels, made where the direct pass did not run.
+    let near = kept.near(points, &counts);
+    // The sun's part of the last bake is kept for the same counted texels and
+    // the same triangles (`Kept::sun`). A lamp's edit that changes neither
+    // casts no ray of the sun or the sky.
+    let sun_kept = kept.sun.clone().filter(|part| part.counts == counts && part.tris == tri_key);
 
     // The sun's and the sky's light on each texel, for `b` alone. It is
     // nothing in an area without a sun. It is kept apart from the lamps'
     // light, because a room's scale is for its lamps and not for the sun.
     let sun_and_sky = |toward: Vec3, samples: u32, rays: u32, width: f32| -> Result<(Vec<[f32; 2]>, Vec<Vec3>), String> {
         passes.run_toward(MODE_SKY, count, (samples, rays, 20), toward, width)?;
-        let read = gpu.read(&passes.results)?;
+        let read = gpu.read_range(&passes.results, 0, 4 * count)?;
         let seen = (0..count).map(|i| [read[4 * i][0], read[4 * i][1]]).collect();
         let dirs = (0..count).map(|i| Vec3::from_slice(&read[4 * i + 1])).collect();
         Ok((seen, dirs))
@@ -1200,8 +2152,8 @@ pub(super) fn bake_lights(
     // The sun's and the sky's light on the probes' places.
     let probe_sun_and_sky = |toward: Vec3, samples: u32, rays: u32, width: f32| -> Result<Vec<[f32; 2]>, String> {
         passes.run_from(MODE_SKY, probe_range, (samples, rays, 21), toward, width)?;
-        let read = gpu.read(&passes.results)?;
-        Ok((0..probe_range.1).map(|j| [read[4 * (probe_first + j)][0], read[4 * (probe_first + j)][1]]).collect())
+        let read = gpu.read_range(&passes.results, 4 * probe_first, 4 * probe_range.1)?;
+        Ok((0..probe_range.1).map(|j| [read[4 * j][0], read[4 * j][1]]).collect())
     };
     let mut probe_sky = vec![Vec3::ZERO; probe_range.1];
     // The direct sun light on each probe's place, which `probe_sky` holds,
@@ -1213,8 +2165,18 @@ pub(super) fn bake_lights(
     let mut sun2_of_probes: Option<(Vec3, Vec3)> = None;
     let mut sunlit: Option<Vec<f32>> = None;
     let mut sky_dir_weighted = vec![Vec3::ZERO; count];
-    let sky_light: Vec<Vec3> = match &options.sun {
-        Some(sun) => {
+    if let Some(part) = &sun_kept {
+        probe_sky = part.probe_sky.clone();
+        probe_sun = part.probe_sun.clone();
+        probe_sun2 = part.probe_sun2.clone();
+        sun_of_probes = part.sun_of_probes;
+        sun2_of_probes = part.sun2_of_probes;
+        sunlit = part.sunlit.clone();
+        sky_dir_weighted = part.sky_dir_weighted.clone();
+    }
+    let sky_light: Vec<Vec3> = match (&options.sun, &sun_kept) {
+        (_, Some(part)) => part.sky_light.clone(),
+        (Some(sun), None) => {
             let (sun_rays, width) = sun.width.map_or((SUN_RAYS, 0.0), |width| (SHARP_SUN_RAYS, width));
             let (seen, sky_dirs) = sun_and_sky(sun.toward, sun_rays, SKY_RAYS, width)?;
             let mut shares = reached(&seen, sun.toward);
@@ -1238,10 +2200,7 @@ pub(super) fn bake_lights(
             sunlit = Some(shares);
             // The sky's light changes slowly over a surface, so the noise
             // of its random rays is smoothed away.
-            let sky = smooth_values(
-                &maps,
-                &points,
-                &counts,
+            let sky = smooth_values(maps, points, &counts, &near,
                 &seen.iter().map(|[_, sky]| Vec3::splat(*sky)).collect::<Vec<_>>(),
             );
             for (dir, sky_dir) in sky_dir_weighted.iter_mut().zip(&sky_dirs) {
@@ -1249,21 +2208,25 @@ pub(super) fn bake_lights(
             }
             // The share of each room's upward texels that lie under the open
             // sky, and from it how far the room is under a roof.
-            let mut floors: HashMap<String, (f32, f32)> = HashMap::new();
+            let (rooms, room_of_map) = room_numbers(maps);
+            let mut counted_floors: Vec<Option<(f32, f32)>> = vec![None; rooms.len()];
             for i in (0..count).filter(|&i| {
                 points[i].inside && counts[i] && points[i].normal.z > 0.5 && maps[points[i].map].prop.is_none()
             }) {
-                let floor = floors.entry(room_name(&maps[points[i].map])).or_default();
+                let floor = counted_floors[room_of_map[points[i].map]].get_or_insert_default();
                 floor.0 += 1.0;
                 if sky[i].x > OPENING_TO {
                     floor.1 += 1.0;
                 }
             }
+            let floors: HashMap<String, (f32, f32)> = (rooms.iter().zip(&counted_floors))
+                .filter_map(|(room, floor)| floor.map(|floor| (room.clone(), floor)))
+                .collect();
             let roofed: Vec<f32> = (maps.iter())
                 .map(|map| {
                     let (all, open) = floors.get(&room_name(map)).copied().unwrap_or((0.0, 0.0));
                     let share = ((open / all.max(1.0) - ROOFED_FROM) / (ROOFED_TO - ROOFED_FROM)).clamp(0.0, 1.0);
-                    1.0 - share * share * (3.0 - 2.0 * share)
+                    if options.open_sky { 0.0 } else { 1.0 - share * share * (3.0 - 2.0 * share) }
                 })
                 .collect();
             let mut listed: Vec<(String, f32, f32)> = (maps.iter().zip(&roofed))
@@ -1300,7 +2263,9 @@ pub(super) fn bake_lights(
                 let probe_sides = 6 * probes.len();
                 for (j, light) in probe_sky.iter_mut().enumerate() {
                     let [sun_seen, sky_seen] = seen[j];
-                    let roof = if j < probe_sides {
+                    let roof = if options.open_sky {
+                        0.0
+                    } else if j < probe_sides {
                         // Index 2 of `PROBE_AXES` is `Vec3::Z` (up in game space).
                         let up_sky = seen[(j / 6) * 6 + 2][1];
                         probe_maps[j].map_or(
@@ -1343,16 +2308,55 @@ pub(super) fn bake_lights(
             lap("the sun and the sky".into(), &mut times);
             light
         }
-        None => vec![Vec3::ZERO; count],
+        (None, None) => vec![Vec3::ZERO; count],
+    };
+
+    // With `--gpu-fields` the fields stay on the graphics card from one
+    // bounce to the next (`field_passes`).
+    // They are kept with the index of the texels (`Kept`).
+    let kept_fields = kept.smoothing.as_ref().and_then(|(_, _, fields)| fields.clone());
+    let fields = match kept_fields {
+        Some(fields) if options.gpu_fields => Some(fields),
+        _ if options.gpu_fields => {
+            let fields = std::rc::Rc::new(field_passes::FieldPasses::new(
+                gpu.clone(),
+                (maps, points, &counts, &near),
+                (&map_words, field_size),
+                (&place_buffer, &passes.results, &map_buffer),
+                (&passes.field_a, &passes.field_b),
+                options.sky_bounce_gain,
+            ));
+            if let Some(smoothing) = kept.smoothing.as_mut() {
+                smoothing.2 = Some(fields.clone());
+            }
+            Some(fields)
+        }
+        _ => None,
+    };
+    // The way the light of the last bounce came from, for each texel.
+    let last_ways = || -> Result<Vec<Vec3>, String> {
+        let read = gpu.read_range(&passes.results, 0, 4 * count)?;
+        Ok((0..count).map(|i| Vec3::from_slice(&read[4 * i + 3])).collect())
+    };
+    // What the probes' places gather from the fields as they stand.
+    let probe_results = |seed: u32| -> Result<Vec<[Vec3; 2]>, String> {
+        if probe_range.1 == 0 {
+            return Ok(Vec::new());
+        }
+        passes.run_from(MODE_BOUNCE_NEW, probe_range, (0, BOUNCE_RAYS, seed), Vec3::Z, 0.0)?;
+        let read = gpu.read_range(&passes.results, 4 * probe_first, 4 * probe_range.1)?;
+        Ok((0..probe_range.1)
+            .map(|j| [1, 2].map(|k| Vec3::from_slice(&read[4 * j + k])))
+            .collect())
     };
 
     // The bounces. Each pass gathers from field a and field b at once.
     let gather = |a: &[Vec3], b: &[Vec3], mode: u32, seed: u32| -> Result<Vec<[Vec3; 4]>, String> {
-        let field_a = flat(&field_of(&maps, &points, &counts, a));
-        let field_b = flat(&field_of(&maps, &points, &counts, b));
+        let field_a = flat(&field_of(maps, points, &counts, a));
+        let field_b = flat(&field_of(maps, points, &counts, b));
         passes.write_fields(&field_a, &field_b);
         passes.run(mode, count, 0, BOUNCE_RAYS, seed)?;
-        let read = gpu.read(&passes.results)?;
+        let read = gpu.read_range(&passes.results, 0, 4 * count)?;
         Ok((0..count)
             .map(|i| {
                 [0, 1, 2, 3].map(|k| Vec3::from_slice(&read[4 * i + k]))
@@ -1364,15 +2368,36 @@ pub(super) fn bake_lights(
         if probe_range.1 == 0 {
             return Ok(Vec::new());
         }
-        let field_b = flat(&field_of(&maps, &points, &counts, b));
+        let field_b = flat(&field_of(maps, points, &counts, b));
         passes.write_fields(&field_b, &field_b);
-        passes.run_from(MODE_BOUNCE_NEW, probe_range, (0, BOUNCE_RAYS, seed), Vec3::Z, 0.0)?;
-        let read = gpu.read(&passes.results)?;
-        Ok((0..probe_range.1)
-            .map(|j| [1, 2].map(|k| Vec3::from_slice(&read[4 * (probe_first + j) + k])))
-            .collect())
+        probe_results(seed)
     };
-    let (bounce_a, bounce_b, bounce_dir) = {
+    let (bounce_a, bounce_b, bounce_dir) = if let Some(part) = &lamp_kept {
+        (part.bounce_a.clone(), part.bounce_b.clone(), part.bounce_dir.clone())
+    } else if let Some(fields) = &fields {
+        fields.start_from(&direct_light);
+        let mut bounce_dir = vec![Vec3::ZERO; count];
+        for pass in 0..BOUNCES {
+            // Without set `a`, field a's light is not smoothed, and the
+            // fields both take field b's.
+            fields.fields(options.b_only, &format!("the fields of bounce {}", pass + 1))?;
+            passes.run(MODE_BOUNCE_NEW, count, 0, BOUNCE_RAYS, 10 + pass as u32)?;
+            if !options.b_only {
+                fields.smooth(field_passes::Smooth::A, &format!("smoothing field a of bounce {}", pass + 1))?;
+            }
+            fields.smooth(field_passes::Smooth::BAndGlow, &format!("smoothing field b of bounce {}", pass + 1))?;
+            if pass + 1 == BOUNCES {
+                bounce_dir = last_ways()?;
+            }
+            lap(format!("bounce {}", pass + 1), &mut times);
+        }
+        // Without set `a`, field a is not read back.
+        let bounce_a = match options.b_only {
+            true => vec![Vec3::ZERO; count],
+            false => fields.read(field_passes::Field::A)?,
+        };
+        (bounce_a, fields.read(field_passes::Field::B)?, bounce_dir)
+    } else {
         let mut bounce_a = vec![Vec3::ZERO; count];
         let mut bounce_b = vec![Vec3::ZERO; count];
         let mut bounce_dir = vec![Vec3::ZERO; count];
@@ -1382,17 +2407,24 @@ pub(super) fn bake_lights(
             let gathered = gather(&from_a, &from_b, MODE_BOUNCE_NEW, 10 + pass as u32)?;
             // Bounced light changes slowly over a surface, so the noise of
             // its random rays is smoothed away over the texels around.
-            bounce_a = smooth_values(
-                &maps,
-                &points,
-                &counts,
-                &gathered.iter().map(|[a, _, _, _]| *a).collect::<Vec<_>>(),
-            );
+            if !options.b_only {
+                bounce_a = smooth_values(
+                    maps,
+                    points,
+                    &counts,
+                    &near,
+                    &gathered.iter().map(|[a, _, _, _]| *a).collect::<Vec<_>>(),
+                );
+            }
             bounce_b = smooth_values(
-                &maps,
-                &points,
+                maps,
+                points,
                 &counts,
-                &gathered.iter().map(|[_, b, glow, _]| *b + *glow).collect::<Vec<_>>(),
+                &near,
+                &gathered
+                    .iter()
+                    .map(|[_, b, glow, _]| *b + *glow)
+                    .collect::<Vec<_>>(),
             );
             if pass + 1 == BOUNCES {
                 bounce_dir = gathered.iter().map(|[_, _, _, dir]| *dir).collect();
@@ -1403,9 +2435,22 @@ pub(super) fn bake_lights(
     };
     // The lamps' light on the probes: direct, and what the texels lit by
     // them and their bounces send back (kept apart for `probes-hybrid.txt`).
-    let probe_bounce_lamps: Vec<Vec3> = {
-        let from_b: Vec<Vec3> = (0..count).map(|i| direct_light[i] + bounce_b[i]).collect();
-        let gathered = probe_gather(&from_b, 40)?;
+    let probe_bounce_lamps: Vec<Vec3> = if let Some(part) = &lamp_kept {
+        part.probe_bounce_lamps.clone()
+    } else {
+        let gathered = match &fields {
+            // The fields' light is the lamps' direct light and field b's
+            // bounces, as they stand after the last bounce.
+            Some(fields) if probe_range.1 > 0 => {
+                fields.fields(true, "the probes' field of the lamps")?;
+                probe_results(40)?
+            }
+            Some(_) => Vec::new(),
+            None => {
+                let from_b: Vec<Vec3> = (0..count).map(|i| direct_light[i] + bounce_b[i]).collect();
+                probe_gather(&from_b, 40)?
+            }
+        };
         (0..probe_range.1)
             .map(|j| gathered.get(j).map_or(Vec3::ZERO, |[b, glow]| *b + *glow))
             .collect()
@@ -1413,9 +2458,29 @@ pub(super) fn bake_lights(
     let probe_lamps: Vec<Vec3> = (0..probe_range.1)
         .map(|j| probe_direct[j] + probe_bounce_lamps[j])
         .collect();
+    if lamp_kept.is_none() {
+        kept.lamps = Some(std::rc::Rc::new(LampPart {
+            lights: lamp_key,
+            counts: counts.clone(),
+            first_run_counts: first_run_counts.clone(),
+            vertex_counts: vertex_counts.clone(),
+            direct_dir: direct_dir.clone(),
+            direct_light: direct_light.clone(),
+            probe_direct: probe_direct.clone(),
+            unshadowed: unshadowed.clone(),
+            kinds: kinds.clone(),
+            bounce_a: bounce_a.clone(),
+            bounce_b: bounce_b.clone(),
+            bounce_dir: bounce_dir.clone(),
+            probe_bounce_lamps: probe_bounce_lamps.clone(),
+        }));
+    }
     // The sun's and the sky's light with its own bounces.
     let mut sun_bounce_dir = vec![Vec3::ZERO; count];
-    let sun_light: Vec<Vec3> = if let Some(sun) = &options.sun {
+    let sun_light: Vec<Vec3> = if let Some(part) = &sun_kept {
+        sun_bounce_dir = part.sun_bounce_dir.clone();
+        part.sun_light.clone()
+    } else if let Some(sun) = &options.sun {
         // What a bounce ray takes from a skylight is the light that falls
         // on it from above, whatever its lightmap holds (`w` is 2). The
         // shader multiplies it by the triangle's colour, so it is divided
@@ -1430,30 +2495,71 @@ pub(super) fn bake_lights(
         gpu.queue
             .write_buffer(&passes.tri_light, 0, &float_bytes(&tri_sun));
         let mut bounced = vec![Vec3::ZERO; count];
-        for pass in 0..BOUNCES {
+        let sky_bounces = options.sky_bounces.unwrap_or(BOUNCES);
+        if let Some(fields) = &fields {
+            fields.start_from(&sky_light);
+            for pass in 0..sky_bounces {
+                fields.fields(true, &format!("the fields of the sun's bounce {}", pass + 1))?;
+                passes.run(MODE_BOUNCE_NEW, count, 0, BOUNCE_RAYS, 30 + pass as u32)?;
+                fields.smooth(
+                    field_passes::Smooth::BTimesGain,
+                    &format!("smoothing the sun's bounce {}", pass + 1),
+                )?;
+                if pass + 1 == sky_bounces {
+                    sun_bounce_dir = last_ways()?;
+                }
+                lap(format!("the sun's bounce {}", pass + 1), &mut times);
+            }
+            bounced = fields.read(field_passes::Field::B)?;
+        }
+        for pass in (0..sky_bounces).filter(|_| fields.is_none()) {
             let from: Vec<Vec3> = (0..count).map(|i| sky_light[i] + bounced[i]).collect();
             let gathered = gather(&from, &from, MODE_BOUNCE_NEW, 30 + pass as u32)?;
-            bounced = smooth_values(
-                &maps,
-                &points,
-                &counts,
-                &gathered.iter().map(|[_, b, _, _]| *b).collect::<Vec<_>>(),
+            let gain = options.sky_bounce_gain;
+            bounced = smooth_values(maps, points, &counts, &near,
+                &gathered.iter().map(|[_, b, _, _]| *b * gain).collect::<Vec<_>>(),
             );
-            if pass + 1 == BOUNCES {
+            if pass + 1 == sky_bounces {
                 sun_bounce_dir = gathered.iter().map(|[_, _, _, dir]| *dir).collect();
             }
             lap(format!("the sun's bounce {}", pass + 1), &mut times);
         }
         let from: Vec<Vec3> = (0..count).map(|i| sky_light[i] + bounced[i]).collect();
         // The glow was gathered with the lamps' light already.
-        let gathered = probe_gather(&from, 42)?;
+        let gathered = match &fields {
+            // The fields' light is the sun's and the sky's light and its
+            // bounces, as they stand after the last bounce.
+            Some(fields) if probe_range.1 > 0 => {
+                fields.fields(true, "the probes' field of the sun")?;
+                probe_results(42)?
+            }
+            Some(_) => Vec::new(),
+            None => probe_gather(&from, 42)?,
+        };
         for (light, [b, _]) in probe_sky.iter_mut().zip(gathered) {
             *light += b;
         }
         from
     } else {
-        sky_light
+        sky_light.clone()
     };
+    if sun_kept.is_none() {
+        kept.sun = Some(std::rc::Rc::new(SunPart {
+            counts: counts.clone(),
+            tris: tri_key.clone(),
+            sky_light,
+            sun_light: sun_light.clone(),
+            sun_bounce_dir: sun_bounce_dir.clone(),
+            sunlit: sunlit.clone(),
+            sky_dir_weighted: sky_dir_weighted.clone(),
+            probe_sky: probe_sky.clone(),
+            probe_sun: probe_sun.clone(),
+            probe_sun2: probe_sun2.clone(),
+            sun_of_probes,
+            sun2_of_probes,
+            sunlit_field: std::cell::OnceCell::new(),
+        }));
+    }
 
     // Each texel's stored lightmap, read between texels as the GPU reads it.
     let stored_at = |point: &Point| {
@@ -1545,13 +2651,24 @@ pub(super) fn bake_lights(
         }
         lap("fitting the sun".into(), &mut times);
     }
-    let base: Vec<Vec3> = (points.iter())
-        .map(|point| (stored_at(point) / 2.0).powf(GAMMA))
-        .collect();
+    // Each texel's stored light, kept with the scene (`Kept::stored`).
+    let stored_light = match &kept.stored {
+        Some(stored) => stored.clone(),
+        None => {
+            let base: Vec<Vec3> = super::parallel(count, |i| (stored_at(&points[i]) / 2.0).powf(GAMMA));
+            let lit_weights: Vec<f32> = if options.weigh {
+                super::parallel(count, |i| luma(stored_at(&points[i])))
+            } else {
+                vec![1.0f32; count]
+            };
+            let stored = std::rc::Rc::new((base, lit_weights));
+            kept.stored = Some(stored.clone());
+            stored
+        }
+    };
+    let (base, lit_weights) = (&stored_light.0, &stored_light.1);
     let added: Vec<Vec3> = (0..count).map(|i| direct_light[i] + bounce_a[i]).collect();
-    let shown_live: Vec<Vec3> = (0..count)
-        .map(|i| stored_level(base[i] + unshadowed[i]))
-        .collect();
+    let shown_live: Vec<Vec3> = super::parallel(count, |i| stored_level(base[i] + unshadowed[i]));
     // A prop's texels take their room's level and do not count toward it.
     let counted: Vec<usize> = (0..count)
         .filter(|&i| points[i].inside && counts[i] && maps[points[i].map].prop.is_none())
@@ -1561,28 +2678,31 @@ pub(super) fn bake_lights(
     };
     // What each texel counts for in its room's level (`GpuOptions::weigh`).
     let even_weights = vec![1.0f32; count];
-    let lit_weights: Vec<f32> = if options.weigh {
-        points[..count].iter().map(|point| luma(stored_at(point))).collect()
-    } else {
-        even_weights.clone()
-    };
+    lap("levels: each texel's stored light".into(), &mut times);
     // `a`: each room's light from the lights scaled to the live look's level
     // in that room.
     let live_target = |texels: &[usize]| {
         texels.iter().map(|&i| luma(shown_live[i])).sum::<f32>() / texels.len() as f32
     };
     let rooms_a = room_levels(
-        &maps,
-        &points,
+        maps,
+        points,
         (&counted, &even_weights),
-        (&base, &added),
+        (base, &added),
         &live_target,
-        Some((ROOM_LEAST, ROOM_MOST)),
+        (!options.b_only).then_some((ROOM_LEAST, ROOM_MOST)),
         &stored_level,
     );
-    let shown_a: Vec<Vec3> = (0..count)
-        .map(|i| stored_level(base[i] + added[i] * rooms_a.scale[points[i].map]))
-        .collect();
+    let shown_a: Vec<Vec3> = if options.b_only {
+        Vec::new()
+    } else {
+        super::parallel(count, |i| stored_level(base[i] + added[i] * rooms_a.scale[points[i].map]))
+    };
+    lap("levels: set a's room scales".into(), &mut times);
+    // Each room's level in the game today: the mean of its stored
+    // lightmaps over its counted texels, their colour, and its level where
+    // it is lit (`original_levels`).
+    let original = original_levels(maps, points, &counted, &stored_at);
     // `b`: the lamps alone. No texel of the stored lightmaps is copied into
     // it. Each room's scale still takes one number from them: the room's
     // target level comes from its stored level, and with `--weigh` each
@@ -1617,7 +2737,62 @@ pub(super) fn bake_lights(
                 / texels.len() as f32
         };
         let factor = B_MEAN / mean(&|i| stored_level(unshadowed[i])).max(1e-6);
-        let stated = read_levels(options.levels.as_deref())?;
+        let mut stated = read_levels(options.levels.as_deref())?;
+        if let Some(levels_of) = &options.levels_of {
+            // The levels are measured over the texels that count without
+            // the placeables, as in the measuring run of
+            // `tools/light-kinds/rebake.sh`.
+            let first_counted: Vec<usize> = match &first_run_counts {
+                Some(first) => (0..count)
+                    .filter(|&i| points[i].inside && first[i] && maps[points[i].map].prop.is_none())
+                    .collect(),
+                None => counted.clone(),
+            };
+            let first_original = original_levels(maps, points, &first_counted, &stored_at);
+            let first_live: Vec<(String, f32)> = (texels_by_room(maps, points, &first_counted).into_iter())
+                .map(|(room, texels)| (room, live_target(&texels)))
+                .collect();
+            let own = own_levels(levels_of, &first_original, &first_live);
+            // Each area of the module adds its rooms to the one file, which
+            // `bake_areas` empties before the first area.
+            if let Some(path) = &levels_of.out {
+                let mut text = match std::fs::metadata(path).is_ok_and(|meta| meta.len() > 0) {
+                    true => String::new(),
+                    false => format!(
+                        "# {} of the {} level of each room of module {}, and at most {}.\n",
+                        levels_of.share,
+                        levels_of.of,
+                        module,
+                        levels_of
+                            .ceiling
+                            .map_or_else(|| "none".to_string(), |most| most.to_string())
+                    ),
+                };
+                for (room, level) in &own {
+                    let _ = writeln!(text, "{room} {level:.4}");
+                }
+                use std::io::Write as _;
+                std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(path)
+                    .and_then(|mut file| file.write_all(text.as_bytes()))
+                    .map_err(|error| format!("{}: {error}", path.display()))?;
+            }
+            outln!("{}: {} room levels worked out in this bake", area.resref, own.len());
+            stated.extend(own);
+        }
+        // The levels of the area's light file come before the --levels
+        // file's (`fitted_lights::remaster_levels`). The light file is named
+        // after the module, as the game and Studio read it: tat_m18aa's
+        // only area is m18aa.
+        let remastered = game_render::fitted_lights::remaster_levels(
+            &kjk_game::area_data::AreaData::load(level_data, module),
+        );
+        if !remastered.is_empty() {
+            outln!("{}: {} room levels from the light file", area.resref, remastered.len());
+        }
+        stated.extend(remastered);
         let room_of = |texels: &[usize]| texels.first().map(|&i| room_name(&maps[points[i].map]));
         let b_most = options.most.unwrap_or(B_MOST);
         let b_target = |texels: &[usize]| {
@@ -1625,24 +2800,25 @@ pub(super) fn bake_lights(
                 .and_then(|room| stated.get(&room).copied())
                 .unwrap_or_else(|| without_stored(texels) * factor)
         };
-        let rooms = room_levels(
-            &maps,
-            &points,
-            (&counted, &lit_weights),
-            (&sun_light, &lamps_alone),
-            &b_target,
-            Some((options.least.unwrap_or(B_LEAST), b_most)),
-            &stored_level,
-        );
+        let levels_to = |most: f32| {
+            room_levels(
+                maps,
+                points,
+                (&counted, lit_weights),
+                (&sun_light, &lamps_alone),
+                &b_target,
+                Some((options.least.unwrap_or(B_LEAST), most)),
+                &stored_level,
+            )
+        };
+        let rooms = levels_to(b_most);
+        // What the probes' lamps are scaled by, where the options give it a
+        // most of its own (`GpuOptions::models_most`).
+        let models = options.models_most.map(levels_to);
+        lap("levels: set b's room scales".into(), &mut times);
         // Only rooms explicitly asking for `--fill-stored` take a stored-light fill;
         // otherwise linear 3-bounce GI and `--ambient-floor` preserve natural contrast.
-        let mut texels_of_room: std::collections::BTreeMap<String, Vec<usize>> = Default::default();
-        for &i in &counted {
-            texels_of_room
-                .entry(room_name(&maps[points[i].map]))
-                .or_default()
-                .push(i);
-        }
+        let texels_of_room = texels_by_room(maps, points, &counted);
         let mut pattern = vec![Vec3::ONE; count];
         let mut pattern_mean: HashMap<String, f32> = HashMap::new();
         if options.fill_stored {
@@ -1824,7 +3000,17 @@ pub(super) fn bake_lights(
                 }
             })
             .collect();
-        let nearest = nearest_texels(&maps, &points, &counted, &probe_at, &probe_maps);
+        lap("levels: set b's fills".into(), &mut times);
+        // Kept for the same counted texels (`Kept::nearest`).
+        let nearest = match &kept.nearest {
+            Some((kept_counts, nearest)) if *kept_counts == counts => nearest.clone(),
+            _ => {
+                let nearest = std::rc::Rc::new(nearest_texels(maps, points, &counted, probe_at, probe_maps));
+                kept.nearest = Some((counts.clone(), nearest.clone()));
+                nearest
+            }
+        };
+        lap("levels: the texels nearest the probes".into(), &mut times);
         let probe_pattern = places_pattern(&pattern, &nearest, options.fill_stored);
         // A probe or a vertex takes the fill of the lightmap of the texel
         // nearest it. A place on lightmap 2 of a room then does not take the
@@ -1833,6 +3019,16 @@ pub(super) fn bake_lights(
         let fill_maps: Vec<Option<usize>> = (0..probe_range.1)
             .map(|j| nearest[j].map(|i| points[i].map).or(probe_maps[j]))
             .collect();
+        // What the lamps are scaled by at a place: the room's scale. The
+        // probes, which come before the vertices, have one of their own
+        // where the options give it.
+        let place_scale = |j: usize| {
+            let Some(map) = probe_maps[j] else { return 1.0 };
+            match &models {
+                Some(models) if j < 6 * probes.len() => models.scale[map],
+                _ => even[map].map_or(rooms.scale[map], |(_, scale)| scale),
+            }
+        };
         // Each probe's light as its room shows it: the sun and the sky, the
         // lamps at the room's scale, and the room's even light. The linear
         // light before the curve is kept for the live sun
@@ -1840,7 +3036,7 @@ pub(super) fn bake_lights(
         let probe_linear: Vec<Vec3> = (0..probe_range.1)
             .map(|j| {
                 let fill = fill_maps[j].map_or(0.0, |map| fill_of_map[map]);
-                let scale = probe_maps[j].map_or(1.0, |map| even[map].map_or(rooms.scale[map], |(_, scale)| scale));
+                let scale = place_scale(j);
                 (probe_sky[j] + probe_lamps[j] * scale + probe_pattern[j] * fill).max(floor_lin)
             })
             .collect();
@@ -1937,7 +3133,7 @@ pub(super) fn bake_lights(
             .map(|j| {
                 let in_files = fill_maps[j].is_some_and(|map| fills.contains_key(&maps[map].name));
                 if in_files && probe_stored[j].is_some() {
-                    let scale = probe_maps[j].map_or(1.0, |map| even[map].map_or(rooms.scale[map], |(_, scale)| scale));
+                    let scale = place_scale(j);
                     (probe_sky[j] + probe_lamps[j] * scale).max(floor_lin)
                 } else {
                     probe_linear[j]
@@ -1949,7 +3145,7 @@ pub(super) fn bake_lights(
             .map(|j| {
                 let in_files = fill_maps[j].is_some_and(|map| fills.contains_key(&maps[map].name));
                 let fill = fill_maps[j].map_or(0.0, |map| fill_of_map[map]);
-                let scale = probe_maps[j].map_or(1.0, |map| even[map].map_or(rooms.scale[map], |(_, scale)| scale));
+                let scale = place_scale(j);
                 let indirect_sky = (probe_sky[j] - probe_sun[j] - probe_sun2[j]).max(Vec3::ZERO);
                 let base_lin = indirect_sky + probe_bounce_lamps[j] * scale;
                 if in_files && probe_stored[j].is_some() {
@@ -1959,9 +3155,7 @@ pub(super) fn bake_lights(
                 }
             })
             .collect();
-        let probe_scales: Vec<f32> = (0..probes.len())
-            .map(|k| probe_maps[6 * k].map_or(1.0, |map| even[map].map_or(rooms.scale[map], |(_, scale)| scale)))
-            .collect();
+        let probe_scales: Vec<f32> = (0..probes.len()).map(|k| place_scale(6 * k)).collect();
         (
             rooms,
             shown,
@@ -1982,7 +3176,8 @@ pub(super) fn bake_lights(
             (direct_dir[i] + bounce_dir[i]) * scale + sky_dir_weighted[i] + sun_bounce_dir[i]
         })
         .collect();
-    let smoothed_dir = smooth_values(&maps, &points, &counts, &raw_dir);
+    let smoothed_dir = smooth_values(maps, points, &counts, &near, &raw_dir);
+    lap("pictures: smoothing the light's ways".into(), &mut times);
     let mut dir_vecs = Vec::with_capacity(count);
     let mut dir_strengths = Vec::with_capacity(count);
     for (i, &vec) in smoothed_dir.iter().enumerate() {
@@ -1995,19 +3190,31 @@ pub(super) fn bake_lights(
         dir_strengths.push(strength);
     }
 
+    // The sunlit share's field, kept with the sun's part.
+    let sun_part = kept.sun.clone();
+    let sunlit_field = (sun_part.as_ref()).and_then(|part| {
+        let sunlit = part.sunlit.as_ref()?;
+        Some(part.sunlit_field.get_or_init(|| {
+            let values: Vec<Vec3> = sunlit.iter().map(|share| Vec3::splat(*share)).collect();
+            field_of(maps, points, &counts, &values)
+        }))
+    });
+    let only_b = [("b", &written_b[..], false)];
+    let both = [("a", &shown_a[..], true), ("b", &written_b[..], false)];
     write_sets(
         resolver,
-        (&maps, &points, &counts),
-        &unwalked,
+        (maps, points, &counts),
+        unwalked,
         folder,
-        &[("a", &shown_a[..], true), ("b", &written_b[..], false)],
-        (sunlit.as_deref(), Some((&dir_vecs[..], &dir_strengths[..]))),
-        options.stored_backdrop,
+        if options.b_only { &only_b[..] } else { &both[..] },
+        (sunlit_field, Some((&dir_vecs[..], &dir_strengths[..]))),
+        (options.stored_backdrop, options.b_only),
     )?;
+    lap("pictures: writing sets a and b".into(), &mut times);
     // The props baked, beside both sets' lightmaps, so the game takes a
     // prop's lightmap only while the prop stands as it was baked
     // (`project_props::baked_lightmap`).
-    for set in ["a", "b"] {
+    for set in if options.b_only { &["b"][..] } else { &["a", "b"][..] } {
         let path = folder.join(set).join(kjk_game::project_props::BAKED_PROPS);
         let lines: Vec<&str> = (maps.iter())
             .filter_map(|map| map.prop.as_ref().map(|prop| prop.line.as_str()))
@@ -2040,7 +3247,7 @@ pub(super) fn bake_lights(
             "# How much of its stored light each lightmap takes when the game loads it:\n\
              # the lightmap's name and the number its stored linear light is times.\n",
         );
-        for map in &maps {
+        for map in maps.iter() {
             if let Some(fill) = fills_b.get(&map.name) {
                 let _ = writeln!(text, "{} {fill:.6}", map.name);
             }
@@ -2056,7 +3263,7 @@ pub(super) fn bake_lights(
              # the lightmap's name and the share.
 ",
         );
-        for map in &maps {
+        for map in maps.iter() {
             let _ = writeln!(text, "{} {floor:.3}", map.name);
         }
         let path = folder.join("b").join("floor.txt");
@@ -2092,18 +3299,20 @@ pub(super) fn bake_lights(
     let placeable_count = (area.instances.iter())
         .filter(|instance| instance.kind == asset_odyssey::module::Kind::Placeable)
         .count();
-    let refs = |texels: &[Option<usize>]| stored_refs(&maps, &points, texels);
+    let refs = |texels: &[Option<usize>]| stored_refs(maps, points, texels);
     if !probes.is_empty() && !probe_light.is_empty() {
         let light: Vec<Vec3> = probe_light[..6 * probes.len()].iter().map(|light| *light / GAIN).collect();
         // A probe's six places stand at one point and share one texel.
         let stored: Vec<Option<usize>> = (0..probes.len()).map(|k| probe_stored[6 * k]).collect();
         let stored_refs = refs(&stored);
-        write_probes(&folder.join("b").join("probes.txt"), &probes, &light, &stored_refs)?;
-        if let Some((toward, colour)) = sun_of_probes {
+        if !options.b_only {
+            write_probes(&folder.join("b").join("probes.txt"), probes, &light, &stored_refs)?;
+        }
+        if let Some((toward, colour)) = sun_of_probes.filter(|_| !options.b_only) {
             let unsunned: Vec<Vec3> = (0..6 * probes.len()).map(|j| probe_linear[j] - probe_sun[j]).collect();
             write_probes_sun(
                 &folder.join("b").join(PROBES_SUN),
-                &probes,
+                probes,
                 (&unsunned, &probe_sun),
                 &stored_refs,
                 toward,
@@ -2113,17 +3322,24 @@ pub(super) fn bake_lights(
         if !probe_indirect_linear.is_empty() {
             write_probes_hybrid(
                 &folder.join("b").join(PROBES_HYBRID_BIN),
-                &probes,
+                probes,
                 (&probe_indirect_linear, &probe_scales, &probe_sun, &probe_sun2),
                 &stored_refs,
                 [sun_of_probes, sun2_of_probes],
+                // A bake read once in the editor is written fast (`b_only`).
+                if options.b_only {
+                    asset_odyssey::lightmap::KLM_DEFLATE_FAST
+                } else {
+                    asset_odyssey::lightmap::KLM_DEFLATE
+                },
             )?;
         }
     }
+    lap("pictures: writing the probes".into(), &mut times);
     if !vertices.places.is_empty() && !probe_light.is_empty() {
         let mut light: Vec<Vec3> = probe_light[6 * probes.len()..].iter().map(|light| *light / GAIN).collect();
         let mut stored: Vec<Option<usize>> = probe_stored[6 * probes.len()..].to_vec();
-        let filled = fill_vertices(&vertices, &vertex_counts, &mut light, &mut stored);
+        let filled = fill_vertices(vertices, &vertex_counts, &mut light, &mut stored);
         outln!(
             "  placeables: {} of {} have a mesh the bake lights, {} of them block rays, and {} hold lights of their own",
             still.len(),
@@ -2167,7 +3383,7 @@ pub(super) fn bake_lights(
         write_placeables(
             &folder.join("b").join(kjk_game::placeable_light::FILE),
             &area.resref,
-            &vertices,
+            vertices,
             &light,
             &refs(&stored),
         )?;
@@ -2180,7 +3396,7 @@ pub(super) fn bake_lights(
         );
     }
     if let Some(kinds) = &kinds {
-        debug_pictures(folder, &maps, &points, kinds, &|i| stored_at(&points[i]), &shown_b)?;
+        debug_pictures(folder, maps, points, kinds, &|i| stored_at(&points[i]), &shown_b)?;
     }
     lap("pictures".into(), &mut times);
 
@@ -2191,6 +3407,10 @@ pub(super) fn bake_lights(
             .map(|&i| (luma(a[i]) - luma(b[i])).abs())
             .sum::<f32>()
             / counted.len().max(1) as f32
+    };
+    // A number of set `a`, or a note that it was not baked.
+    let a_or_none = |number: &dyn Fn() -> f32| {
+        if shown_a.is_empty() { "not baked".to_string() } else { format!("{:.4}", number()) }
     };
     let mut report = String::new();
     let _ = writeln!(
@@ -2214,7 +3434,7 @@ pub(super) fn bake_lights(
             "  {} lights reach farther than {FAR_LIGHT} metres and are no lamps; the way to each from the area's middle",
             far.len()
         );
-        let (low, high) = bounds(&surfaces);
+        let (low, high) = bounds(surfaces);
         for light in far {
             let way = (light.at - (low + high) / 2.0).normalize_or_zero();
             let _ = writeln!(
@@ -2249,23 +3469,23 @@ pub(super) fn bake_lights(
     );
     let _ = writeln!(
         report,
-        "  mean stored level: live {:.4}, a {:.4}, b {:.4}",
+        "  mean stored level: live {:.4}, a {}, b {:.4}",
         mean(&|i| shown_live[i]),
-        mean(&|i| shown_a[i]),
+        a_or_none(&|| mean(&|i| shown_a[i])),
         mean(&|i| shown_b[i])
     );
     let _ = writeln!(
         report,
-        "  mean of the lights' added light (linear): without shadows {:.4}, with shadows {:.4}, a's bounces {:.4}, b's bounces and glow {:.4}",
+        "  mean of the lights' added light (linear): without shadows {:.4}, with shadows {:.4}, a's bounces {}, b's bounces and glow {:.4}",
         mean(&|i| unshadowed[i]),
         mean(&|i| direct_light[i]),
-        mean(&|i| bounce_a[i]),
+        a_or_none(&|| mean(&|i| bounce_a[i])),
         mean(&|i| bounce_b[i])
     );
     let _ = writeln!(
         report,
-        "  mean difference live to a {:.4}, live to b {:.4}",
-        mean_abs(&shown_live, &shown_a),
+        "  mean difference live to a {}, live to b {:.4}",
+        a_or_none(&|| mean_abs(&shown_live, &shown_a)),
         mean_abs(&shown_live, &shown_b)
     );
     let _ = writeln!(
@@ -2282,34 +3502,15 @@ pub(super) fn bake_lights(
         "  each room: texels, live; a before its scale, a, its scale; b's target, b before its scale, b, its scale"
     );
     for (room, b) in rooms_a.rooms.iter().zip(&rooms_b.rooms) {
+        let a = match shown_a.is_empty() {
+            true => "not baked".to_string(),
+            false => format!("{:.4} {:.4} x{:.3}", room.before, room.after, room.scale),
+        };
         let _ = writeln!(
             report,
-            "    {}: {}, live {:.4}; a {:.4} {:.4} x{:.3}; b {:.4} {:.4} {:.4} x{:.3}",
-            room.name,
-            room.texels,
-            room.target,
-            room.before,
-            room.after,
-            room.scale,
-            b.target,
-            b.before,
-            b.after,
-            b.scale
+            "    {}: {}, live {:.4}; a {a}; b {:.4} {:.4} {:.4} x{:.3}",
+            room.name, room.texels, room.target, b.target, b.before, b.after, b.scale
         );
-    }
-    // Each room's level in the game today: the mean of its stored
-    // lightmaps over the same texels. Only this one number for each room is
-    // reported, for a levels file to aim at. No texel of `b` reads it.
-    // `lit` is the level where the game lights the room: the same mean
-    // with each texel counted by its own stored level (`GpuOptions::weigh`).
-    let mut original: std::collections::BTreeMap<String, (Vec3, usize, f32, f32)> = Default::default();
-    for &i in &counted {
-        let room = (original.entry(room_name(&maps[points[i].map]))).or_insert((Vec3::ZERO, 0, 0.0, 0.0));
-        let stored = stored_at(&points[i]);
-        room.0 += stored;
-        room.1 += 1;
-        room.2 += luma(stored) * luma(stored);
-        room.3 += luma(stored);
     }
     let _ = writeln!(
         report,
@@ -2375,6 +3576,14 @@ struct Vertices {
 /// instances, its model's name, the mesh's number, where its vertices start
 /// in `Vertices::places`, and its triangles.
 type VertexMesh = (usize, String, usize, usize, Vec<[u32; 3]>);
+/// The counted texels, their index by place and the field passes.
+type Smoothing = (
+    Vec<bool>,
+    std::rc::Rc<Places>,
+    Option<std::rc::Rc<field_passes::FieldPasses>>,
+);
+/// The counted texels and the counted texel nearest each probe's place.
+type Nearest = (Vec<bool>, std::rc::Rc<Vec<Option<usize>>>);
 
 /// Each vertex of each mesh of `still` that the bake lights as a place:
 /// moved toward the middle of its triangles by `VERTEX_INWARD` at the most,
@@ -2918,6 +4127,7 @@ fn write_probes_hybrid(
     (indirect, scales, probe_sun, probe_sun2): (&[Vec3], &[f32], &[Vec3], &[Vec3]),
     stored: &StoredRefs,
     [sun1, sun2]: [Option<(Vec3, Vec3)>; 2],
+    level: u8,
 ) -> Result<(), String> {
     let pack_sun = |sun: Option<(Vec3, Vec3)>| {
         let Some((toward, colour)) = sun else {
@@ -2975,7 +4185,7 @@ fn write_probes_hybrid(
         maps: stored.maps.clone(),
         probes: records,
     };
-    let bytes = asset_odyssey::lightmap::encode_hybrid_probes(&set)
+    let bytes = asset_odyssey::lightmap::encode_hybrid_probes_at(&set, level)
         .map_err(|error| format!("{}: {error}", path.display()))?;
     std::fs::write(path, bytes).map_err(|error| format!("{}: {error}", path.display()))
 }
@@ -3070,14 +4280,27 @@ fn nearest_texels(
 ) -> Vec<Option<usize>> {
     const CELL: f32 = 0.5;
     const RINGS: i32 = 8;
-    let rooms: Vec<String> = maps.iter().map(room_name).collect();
-    let mut grid: HashMap<IVec3, Vec<usize>> = HashMap::new();
+    // Each lightmap's room as a number: lightmaps of the same room share it.
+    let mut numbers: HashMap<String, usize> = HashMap::new();
+    let rooms: Vec<usize> = (maps.iter())
+        .map(|map| {
+            let next = numbers.len();
+            *numbers.entry(room_name(map)).or_insert(next)
+        })
+        .collect();
+    let mut grid: super::FastMap<IVec3, Vec<usize>> = super::FastMap::default();
     for &i in counted {
         grid.entry((points[i].at / CELL).floor().as_ivec3()).or_default().push(i);
     }
-    (at.iter().zip(map_of))
-        .map(|(at, map)| {
-            let map = (*map)?;
+    // A probe's six places stand at one point, so each run of places with
+    // the same point and lightmap is searched once.
+    let firsts: Vec<usize> = (0..at.len())
+        .filter(|&k| k == 0 || at[k] != at[k - 1] || map_of[k] != map_of[k - 1])
+        .collect();
+    let found: Vec<Option<usize>> = super::parallel(firsts.len(), |run| {
+            let k = firsts[run];
+            let (at, map) = (&at[k], map_of[k]);
+            let map = map?;
             let room = &rooms[map];
             let key = (*at / CELL).floor().as_ivec3();
             let mut best: Option<(f32, usize)> = None;
@@ -3112,6 +4335,14 @@ fn nearest_texels(
                 }
             }
             best.map(|(_, i)| i)
+        });
+    let mut run = 0;
+    (0..at.len())
+        .map(|k| {
+            if run + 1 < firsts.len() && firsts[run + 1] == k {
+                run += 1;
+            }
+            found[run]
         })
         .collect()
 }
@@ -3131,10 +4362,10 @@ fn smooth_shadows(
     maps: &[Stored],
     points: &[Point],
     counts: &[bool],
+    places: &Places,
     shadowed: &mut [Vec3],
     open: &[Vec3],
 ) {
-    let places = Places::new(points, counts);
     let share = |i: usize| -> Vec3 {
         let o = open[i];
         let s = shadowed[i];
@@ -3253,13 +4484,103 @@ struct RoomLevel {
     scale: f32,
 }
 
-/// The room a lightmap belongs to: its name before `_lm`. A prop's
-/// lightmap belongs to the room the prop stands in.
-fn room_name(map: &Stored) -> String {
-    match &map.prop {
-        Some(prop) => prop.room.clone(),
-        None => room_of_name(&map.name),
+/// The rooms' names in their order, and each lightmap's room as a number
+/// into them. Lightmaps of the same room share it.
+fn room_numbers(maps: &[Stored]) -> (Vec<String>, Vec<usize>) {
+    let names: Vec<String> = maps.iter().map(room_name).collect();
+    let mut rooms = names.clone();
+    rooms.sort();
+    rooms.dedup();
+    let room_of_map = (names.iter())
+        .map(|name| rooms.binary_search(name).unwrap_or(0))
+        .collect();
+    (rooms, room_of_map)
+}
+
+/// The texels of `counted` by their room, in the order of `counted`.
+fn texels_by_room(
+    maps: &[Stored],
+    points: &[Point],
+    counted: &[usize],
+) -> std::collections::BTreeMap<String, Vec<usize>> {
+    let (rooms, room_of_map) = room_numbers(maps);
+    let mut lists: Vec<Vec<usize>> = vec![Vec::new(); rooms.len()];
+    for &i in counted {
+        lists[room_of_map[points[i].map]].push(i);
     }
+    (rooms.into_iter().zip(lists))
+        .filter(|(_, texels)| !texels.is_empty())
+        .collect()
+}
+
+/// The room a lightmap belongs to: its name before `_lm`. A prop's
+/// lightmap belongs to the room the prop stands in, and a new lightmap of a
+/// room's replacement to that room.
+fn room_name(map: &Stored) -> String {
+    match (&map.prop, &map.room) {
+        (Some(prop), _) => prop.room.clone(),
+        (None, Some(room)) => room.clone(),
+        (None, None) => room_of_name(&map.name),
+    }
+}
+
+/// Each room's level in the game today, by its name: the sum of its stored
+/// lightmaps over its counted texels, how many there are, the sum of their
+/// levels' squares and the sum of their levels. Its original level is the
+/// mean, and its `lit` level is the mean with each texel counted by its own
+/// stored level (`GpuOptions::weigh`). The report gives them, for a levels
+/// file to aim at, and `own_levels` reads them. No texel of `b` reads them.
+#[allow(clippy::type_complexity)]
+fn original_levels(
+    maps: &[Stored],
+    points: &[Point],
+    counted: &[usize],
+    stored_at: &dyn Fn(&Point) -> Vec3,
+) -> std::collections::BTreeMap<String, (Vec3, usize, f32, f32)> {
+    let (rooms, room_of_map) = room_numbers(maps);
+    let mut sums: Vec<Option<(Vec3, usize, f32, f32)>> = vec![None; rooms.len()];
+    for &i in counted {
+        let room = sums[room_of_map[points[i].map]].get_or_insert((Vec3::ZERO, 0, 0.0, 0.0));
+        let stored = stored_at(&points[i]);
+        room.0 += stored;
+        room.1 += 1;
+        room.2 += luma(stored) * luma(stored);
+        room.3 += luma(stored);
+    }
+    (rooms.into_iter().zip(sums))
+        .filter_map(|(room, sums)| sums.map(|sums| (room, sums)))
+        .collect()
+}
+
+/// Each room's aim under `GpuOptions::levels_of`, by its name in lower
+/// case, as a first bake's log and a levels file would give it. The level
+/// is rounded to the four decimals the log prints. It is then times the
+/// share, at most the ceiling, and rounded to the four decimals of a levels
+/// file (`studio_core::levels::levels_from_log` and `write_levels`).
+#[allow(clippy::type_complexity)]
+fn own_levels(
+    levels_of: &LevelsOf,
+    original: &std::collections::BTreeMap<String, (Vec3, usize, f32, f32)>,
+    live: &[(String, f32)],
+) -> std::collections::BTreeMap<String, f32> {
+    let levels: Vec<(String, f32)> = match levels_of.of {
+        LevelKind::Original => (original.iter())
+            .map(|(name, (sum, texels, _, _))| (name.clone(), luma(*sum / *texels as f32)))
+            .collect(),
+        LevelKind::Lit => (original.iter())
+            .map(|(name, (_, _, squares, lumas))| (name.clone(), squares / lumas.max(1e-9)))
+            .collect(),
+        LevelKind::Live => live.to_vec(),
+    };
+    let rounded = |level: f32| format!("{level:.4}").parse::<f32>().unwrap_or(level);
+    (levels.into_iter())
+        .filter(|(name, _)| !name.contains(' '))
+        .map(|(name, level)| {
+            let aimed = levels_of.share * rounded(level);
+            let aimed = levels_of.ceiling.map_or(aimed, |most| aimed.min(most));
+            (name.to_ascii_lowercase(), rounded(aimed))
+        })
+        .collect()
 }
 
 /// The stated levels of `GpuOptions::levels`, by room.
@@ -3290,29 +4611,28 @@ fn room_levels(
     points: &[Point],
     (counted, weights): (&[usize], &[f32]),
     (base, added): (&[Vec3], &[Vec3]),
-    target: &dyn Fn(&[usize]) -> f32,
+    target: &(dyn Fn(&[usize]) -> f32 + Sync),
     range: Option<(f32, f32)>,
-    level: &dyn Fn(Vec3) -> Vec3,
+    level: &(dyn Fn(Vec3) -> Vec3 + Sync),
 ) -> RoomLevels {
-    let mut by_room: std::collections::BTreeMap<String, Vec<usize>> = Default::default();
-    for &i in counted {
-        by_room
-            .entry(room_name(&maps[points[i].map]))
-            .or_default()
-            .push(i);
-    }
-    let mut scale_of_room: HashMap<String, f32> = HashMap::new();
-    let mut rooms = Vec::new();
-    for (name, texels) in by_room {
+    let by_room = texels_by_room(maps, points, counted);
+    // The rooms are worked out on the machine's threads, a room at a time
+    // on each. A mean's terms are worked out on the threads left over for
+    // its room, and then added up in the texels' order, so the sums are
+    // those of one texel after the other.
+    let rooms_at_once = crate::room_light_fit::threads().min(by_room.len()).max(1);
+    let threads_of_room = (crate::room_light_fit::threads() / rooms_at_once).max(1);
+    let work = |(name, texels): (&String, &Vec<usize>)| {
         let weight = texels.iter().map(|&i| weights[i]).sum::<f32>().max(1e-9);
         let mean = |k: f32| {
-            texels
-                .iter()
-                .map(|&i| weights[i] * luma(level(base[i] + added[i] * k)))
-                .sum::<f32>()
-                / weight
+            let terms =
+                crate::room_light_fit::parallel_on((threads_of_room, 256), texels.len(), |t| {
+                    let i = texels[t];
+                    weights[i] * luma(level(base[i] + added[i] * k))
+                });
+            terms.into_iter().sum::<f32>() / weight
         };
-        let live_mean = target(&texels);
+        let live_mean = target(texels);
         let scale = if let Some((least, most)) = range {
             let (mut low, mut high) = (least, most);
             if mean(high) <= live_mean {
@@ -3333,16 +4653,24 @@ fn room_levels(
         } else {
             1.0
         };
-        rooms.push(RoomLevel {
+        RoomLevel {
             name: name.clone(),
             texels: texels.len(),
             target: live_mean,
             before: mean(1.0),
             after: mean(scale),
             scale,
+        }
+    };
+    let by_room: Vec<(&String, &Vec<usize>)> = by_room.iter().collect();
+    let rooms: Vec<RoomLevel> =
+        crate::room_light_fit::parallel_on((rooms_at_once, 1), by_room.len(), |room| {
+            work(by_room[room])
         });
-        scale_of_room.insert(name, scale);
-    }
+    let scale_of_room: HashMap<String, f32> = rooms
+        .iter()
+        .map(|room| (room.name.clone(), room.scale))
+        .collect();
     let scale = (maps.iter())
         .map(|map| scale_of_room.get(&room_name(map)).copied().unwrap_or(1.0))
         .collect();
@@ -3505,14 +4833,22 @@ struct Losses {
 /// 201tel. Its triangles span a box 3.4 km wide, and the bake filled 15 GB
 /// of memory with cells of 2 metres in its first minutes and never
 /// finished (23 November 2026). Its texels and lights span 1.9 km.
-fn rays_reach(claims: &[Vec<Option<super::Claim>>], lights: &[Fitted]) -> (Vec3, Vec3) {
-    let spare = Vec3::ONE;
-    let texels = (claims.iter().flatten().flatten()).flat_map(|claim| [claim.at, claim.anchor]);
-    let ends = (lights.iter()).flat_map(|light| [light.at - light.way * light.half, light.at + light.way * light.half]);
-    let (least, most) = (texels.chain(ends))
+fn claims_box(claims: &[Vec<Option<super::Claim>>]) -> (Vec3, Vec3) {
+    (claims.iter().flatten().flatten())
+        .flat_map(|claim| [claim.at, claim.anchor])
         .fold((Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)), |(least, most), p| {
             (least.min(p), most.max(p))
-        });
+        })
+}
+
+/// The rays' box: the box round the texels (`claims_box`) and the lights'
+/// ends, with a metre to spare. The least and the most of each axis are
+/// the same in any order, so this is the box of the texels and the lights
+/// together.
+fn with_lights((least, most): (Vec3, Vec3), lights: &[Fitted]) -> (Vec3, Vec3) {
+    let spare = Vec3::ONE;
+    let ends = (lights.iter()).flat_map(|light| [light.at - light.way * light.half, light.at + light.way * light.half]);
+    let (least, most) = ends.fold((least, most), |(least, most), p| (least.min(p), most.max(p)));
     (least - spare, most + spare)
 }
 
@@ -3723,8 +5059,7 @@ fn lamps(
 /// The values of the texels, each the mean of its neighbours on the same
 /// surface as far as `BOUNCE_RINGS` texels around it (`Places::mean`),
 /// weighted to fall off with distance.
-fn smooth_values(maps: &[Stored], points: &[Point], counts: &[bool], values: &[Vec3]) -> Vec<Vec3> {
-    let places = Places::new(points, counts);
+fn smooth_values(maps: &[Stored], points: &[Point], counts: &[bool], places: &Places, values: &[Vec3]) -> Vec<Vec3> {
     super::parallel(points.len(), |index| {
         if !counts[index] {
             return values[index];
@@ -3742,7 +5077,9 @@ fn smooth_values(maps: &[Stored], points: &[Point], counts: &[bool], values: &[V
 /// each have their own small patch, took one level of bounced light for
 /// each tile, and the tiles met at hard straight edges (22 November 2026).
 struct Places {
-    cells: HashMap<IVec3, Vec<u32>>,
+    /// Each cell of `PLACE_CELL` that holds a counted texel, with its
+    /// texels in the order of their numbers.
+    cells: super::FastMap<IVec3, Vec<u32>>,
 }
 
 /// The side of a cell of `Places` (metres).
@@ -3752,7 +5089,7 @@ const PLACE_REACH: f32 = 1.0;
 
 impl Places {
     fn new(points: &[Point], counts: &[bool]) -> Places {
-        let mut cells: HashMap<IVec3, Vec<u32>> = HashMap::new();
+        let mut cells: super::FastMap<IVec3, Vec<u32>> = super::FastMap::default();
         for (index, point) in points.iter().enumerate().filter(|(i, _)| counts[*i]) {
             let cell = (point.at / PLACE_CELL).floor().as_ivec3();
             cells.entry(cell).or_default().push(index as u32);

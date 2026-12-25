@@ -15,7 +15,7 @@ use crate::Instances;
 use crate::combat::Fighter;
 use crate::combat::saber::SaberRules;
 use crate::skeleton::StanceSets;
-use crate::snapshot::{Kind, Snapshot, Stash};
+use crate::snapshot::{Kind, Snapshot};
 use crate::wire::{DecodeError, Reader};
 
 pub(crate) use sim_world::stances::{NOBODY, Named, SEAT, write_ids};
@@ -189,26 +189,18 @@ impl SimWorld {
 
     /// `restance` without sets for the fighters out of the area: the
     /// departing ones (`Leaving`) and the ones in the modules left
-    /// (`Module::stash`). The stash is made anew only when a fighter in it
-    /// changed.
+    /// (`Module::change_left`).
     fn unstance_out_of_area(&mut self, lent: i32) {
         for going in &mut self.world.resource_mut::<Leaving>().0 {
             if let Some(f) = going.entity.fighter.as_mut() {
                 restance(f, None, lent);
             }
         }
-        let mut module = self.world.resource_mut::<Module>();
-        let mut left = module.stash.to_vec();
-        let fighters = left
-            .iter_mut()
-            .flat_map(|stashed| stashed.entities.iter_mut())
-            .filter_map(|entity| entity.fighter.as_mut());
-        for f in fighters {
-            restance(f, None, lent);
-        }
-        if left[..] != module.stash[..] {
-            module.stash = Stash::new(left);
-        }
+        self.world.resource_mut::<Module>().change_left(|entity| {
+            if let Some(f) = entity.fighter.as_mut() {
+                restance(f, None, lent);
+            }
+        });
     }
 
     /// The stance sets this world plays, each by its name and its digest:
@@ -221,11 +213,11 @@ impl SimWorld {
     /// lacks, as the world loaded from a save (`Save::world`). A world that
     /// did not load from a save, or lost no set, gives none.
     pub fn stances_gone(&self) -> &[String] {
-        &self.world.resource::<Module>().stances_gone
+        &self.world.resource::<Module>().arrival.stances_gone
     }
 
     pub(crate) fn stances_gone_with(&mut self, names: Vec<String>) {
-        self.world.resource_mut::<Module>().stances_gone = names;
+        self.world.resource_mut::<Module>().arrival.stances_gone = names;
     }
 
     /// `spells.2da` `(row, lowercase label)` pairs held by this world's level.
@@ -241,30 +233,30 @@ impl SimWorld {
     /// The lowercase labels of Force powers from the loaded save that are
     /// absent from this level's `spells.2da`.
     pub fn powers_gone(&self) -> &[String] {
-        &self.world.resource::<Module>().powers_gone
+        &self.world.resource::<Module>().arrival.powers_gone
     }
 
     /// The lowercase labels of feats from the loaded save that are absent from
     /// this level's `feat.2da`.
     pub fn feats_gone(&self) -> &[String] {
-        &self.world.resource::<Module>().feats_gone
+        &self.world.resource::<Module>().arrival.feats_gone
     }
 
     pub(crate) fn powers_gone_with(&mut self, names: Vec<String>) {
-        self.world.resource_mut::<Module>().powers_gone = names;
+        self.world.resource_mut::<Module>().arrival.powers_gone = names;
     }
 
     pub(crate) fn feats_gone_with(&mut self, names: Vec<String>) {
-        self.world.resource_mut::<Module>().feats_gone = names;
+        self.world.resource_mut::<Module>().arrival.feats_gone = names;
     }
 
     /// Warnings for mod component sections cleared on save load because the
     /// current profile lacks or resized them (Phase 2B.3).
     pub fn components_gone(&self) -> &[String] {
-        &self.world.resource::<Module>().components_gone
+        &self.world.resource::<Module>().arrival.components_gone
     }
 
     pub(crate) fn components_gone_with(&mut self, warnings: Vec<String>) {
-        self.world.resource_mut::<Module>().components_gone = warnings;
+        self.world.resource_mut::<Module>().arrival.components_gone = warnings;
     }
 }

@@ -234,7 +234,6 @@ fn offered(talk: &Conversation) -> bool {
 /// read, each body's scripted clips (`viewer::scripted_clips`: by constant,
 /// how many events its clip has), the conversations' camera models.
 struct Assets {
-    game: Game,
     module: String,
     resolver: Resolver,
     base: Resolver,
@@ -261,7 +260,7 @@ struct Gait {
 }
 
 impl Assets {
-    fn open(installer: &Installer, game: Game, module: &str) -> Result<Assets, String> {
+    fn open(installer: &Installer, module: &str) -> Result<Assets, String> {
         let resolver = installer.resolver(module)?;
         let base = installer.base_resolver()?.clone();
         let source = ResolverSource(&resolver);
@@ -275,7 +274,6 @@ impl Assets {
             .map_or_else(Vec::new, |area| area.cameras.clone());
         let animation_rows = creature::animation_rows(&source);
         Ok(Assets {
-            game,
             module: module.to_string(),
             pull_backs: viewer::pull_backs(&resolver),
             resolver,
@@ -321,8 +319,7 @@ impl Assets {
         if let Some(found) = self.bound.get(&key) {
             return found.clone();
         }
-        let found =
-            viewer::scripted_clips(&mut self.models, &self.resolver, (self.game, own), &body)
+        let found = viewer::scripted_clips(&mut self.models, &self.resolver, own, &body)
                 .ok()
                 .map(|clips| {
                     Arc::new(
@@ -347,11 +344,10 @@ impl Assets {
         if let Ok(Some(body)) = viewer::cached(&mut self.models, &self.resolver, &look.body) {
             gait.humanoid = asset_ja::rig::is_humanoid(&body);
             gait.walks = ["cwalk", "walk", "crun", "run"].iter().any(|name| {
-                viewer::clip(&mut self.models, &self.resolver, self.game, &body, name)
+                viewer::clip(&mut self.models, &self.resolver, &body, name)
                     .is_ok_and(|clip| clip.is_some())
             });
-            if let Ok(clips) =
-                viewer::scripted_clips(&mut self.models, &self.resolver, (self.game, own), &body)
+            if let Ok(clips) = viewer::scripted_clips(&mut self.models, &self.resolver, own, &body)
             {
                 gait.clips = clips
                     .iter()
@@ -1676,7 +1672,6 @@ impl Checker<'_> {
         let unmoved = kjk_game::dialogue_view::lips_unmoved(
             &mut assets.models,
             &assets.resolver,
-            assets.game,
             (head.as_ref(), &body),
         );
         let who = self.name(entity.id.0);
@@ -2432,7 +2427,7 @@ fn check_module(
     let started = std::time::Instant::now();
     let (anims, _) = crate::stage::anims(discovery);
     let installer = Installer::new(discovery, game, Arc::new(anims))?;
-    let mut assets = Assets::open(&installer, game, module)?;
+    let mut assets = Assets::open(&installer, module)?;
     let prepared = installer.prepare_one(module, None)?;
     let level = prepared.plan.level.clone();
     let library = level
@@ -2483,7 +2478,7 @@ fn check_module(
             std::thread::scope(|scope| {
                 for _ in 0..thread_count {
                     scope.spawn(|| {
-                        let Ok(mut local_assets) = Assets::open(&installer, game, module) else {
+                        let Ok(mut local_assets) = Assets::open(&installer, module) else {
                             return;
                         };
                         loop {
@@ -2541,7 +2536,7 @@ fn check_module(
         std::thread::scope(|scope| {
             for _ in 0..thread_count {
                 scope.spawn(|| {
-                    let Ok(mut local_assets) = Assets::open(&installer, game, module) else {
+                    let Ok(mut local_assets) = Assets::open(&installer, module) else {
                         return;
                     };
                     loop {
@@ -2779,7 +2774,6 @@ fn module_report(
 /// a talk run's only a lead.
 pub(crate) struct StoryCheck<'a> {
     installer: &'a Installer,
-    game: Game,
     route: String,
     open: Option<StoryModule>,
     reports: Vec<Value>,
@@ -2798,8 +2792,13 @@ struct StoryModule {
 
 impl<'a> StoryCheck<'a> {
     /// One when `KJK_SCENE_CHECK` asks.
-    pub(crate) fn asked(installer: &'a Installer, game: Game, route: String) -> Option<StoryCheck<'a>> {
-        std::env::var_os("KJK_SCENE_CHECK").map(|_| StoryCheck { installer, game, route, open: None, reports: Vec::new() })
+    pub(crate) fn asked(installer: &'a Installer, route: String) -> Option<StoryCheck<'a>> {
+        std::env::var_os("KJK_SCENE_CHECK").map(|_| StoryCheck {
+            installer,
+            route,
+            open: None,
+            reports: Vec::new(),
+        })
     }
 
     /// A step `msec` long, `world` as it left it.
@@ -2810,7 +2809,7 @@ impl<'a> StoryCheck<'a> {
         }
         if self.open.is_none() {
             let library = world.level().scripts().cloned();
-            let assets = Assets::open(self.installer, self.game, &module);
+            let assets = Assets::open(self.installer, &module);
             if let (Some(library), Ok(assets)) = (library, assets) {
                 self.open = Some(StoryModule {
                     module,
@@ -3448,6 +3447,7 @@ pub fn probes() -> sim::probe::Checks {
         listener: script_ncs::vm::ObjectId(1),
         joined: Vec::new(),
         party: true,
+        runs_on: false,
         locked: false,
         asking: script_ncs::vm::ObjectId::INVALID,
         waits_for: script_ncs::vm::ObjectId::INVALID,

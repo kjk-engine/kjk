@@ -476,7 +476,7 @@ impl Emotion {
             Emotion::Smirk => (0.95, 1.6),
             Emotion::Happy => (0.95, 2.8),
             Emotion::Grin => (1.0, 2.6),
-            Emotion::Laughing => (1.1, 2.8),
+            Emotion::Laughing => (1.1, 4.0),
             Emotion::Sad => (1.3, 1.8),
             Emotion::Angry => (0.55, 1.2),
             Emotion::Afraid => (0.7, 2.1),
@@ -521,9 +521,16 @@ impl Emotion {
             ("jaw_drop", beat(0.34, 0.95, 0.0, 0.58)),
             ("lip_pressor", beat(0.0, 0.6, 0.2, 1.0)),
         ];
-        (BEATS.iter())
+        let mut beat = (BEATS.iter())
             .find(|(name, _)| control.starts_with(name))
-            .map_or(beat(0.0, 0.9, 0.13, 1.0), |(_, beat)| *beat)
+            .map_or(beat(0.0, 0.9, 0.13, 1.0), |(_, beat)| *beat);
+        // A laugh dies away in a smile, so the mouth shuts long before the
+        // corners and the cheeks let go.
+        let parts = ["jaw_", "lower_lip", "upper_lip", "lip_stretcher"];
+        if self == Emotion::Laughing && parts.iter().any(|part| control.starts_with(part)) {
+            beat.fall.1 *= 0.8;
+        }
+        beat
     }
 
     /// The same for the expressions that are no smiles. In films of people the

@@ -684,6 +684,7 @@ pub fn beard_follows_its_own_bones() {
         referenced: false,
     };
     let mut ir = ModelIr {
+        id: 0,
         name: "made".into(),
         supermodel: None,
         nodes,

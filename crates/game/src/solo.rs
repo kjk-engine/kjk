@@ -42,6 +42,9 @@ use net::handshake::{ClientModsSummary, Credentials, GameFingerprint, JoinKey};
 use net::io::{Loopback, Socket};
 use net::link::Config;
 use net::netem::Netem;
+#[cfg(feature = "probes")]
+use net::session::server::MAX_WAITING_ACTIONS;
+use net::session::server::limit_waiting;
 use net::session::{
     Cause, Client, ClientConfig, ClientEvent, EncodeJob, EncodedJob, InstallRequest, LevelRequest,
     Server, ServerConfig, ServerEvent,
@@ -188,6 +191,7 @@ impl Hosted {
                 self.after_break.push((seat, action));
             }
         }
+        limit_waiting(&mut self.after_break);
         input
     }
 }
@@ -483,6 +487,7 @@ pub fn credentials_with_rules_and_client_mods(
         name: name.to_string(),
         reconnect: None,
         client_mods: ClientModsSummary::from_ids(client_mods),
+        target: net::wire::PeerTarget::current(),
     }
 }
 
@@ -832,6 +837,11 @@ impl Solo {
                                 seat.0
                             );
                         }
+                        ServerEvent::CellRefused { cell, why } => bevy::log::warn!(
+                            target: "net",
+                            "no player is sent cell {}: {why}",
+                            cell.0
+                        ),
                         event => bevy::log::info!(target: "net", "{event:?}"),
                     }
                 }
@@ -1253,13 +1263,26 @@ impl Solo {
     /// The host committed `level`'s install (`after`): the client commits
     /// the same level itself, and once it has loaded the world resumes.
     /// The client is given the level once it has heard of the install,
-    /// in this pump or a later one (`level_owed`).
-    pub fn installed(&mut self, announcement: Announcement, after: &Snapshot, level: &Level) {
+    /// in this pump or a later one (`level_owed`). With `reload`, `after`
+    /// is the state of a save loaded in place, which no guest can compute:
+    /// each of them is sent it.
+    pub fn installed(
+        &mut self,
+        announcement: Announcement,
+        after: &Snapshot,
+        level: &Level,
+        reload: bool,
+    ) {
         let now = self.now();
         self.level = level.clone();
-        lock(&self.hosted)
-            .server
-            .installed(now, announcement, after);
+        {
+            let server = &mut lock(&self.hosted).server;
+            if reload {
+                server.reloaded(now, announcement, after);
+            } else {
+                server.installed(now, announcement, after);
+            }
+        }
         self.log_hash(after);
         self.level_owed = true;
         self.pump();
@@ -1466,76 +1489,187 @@ struct Player {
     stats: net::session::server::ConnectionStats,
 }
 
+/// The host's own player over installs: its first area, the next one, and a
+/// save loaded in place. And the actions that wait for the end of a break.
+#[cfg(feature = "probes")]
+pub fn reload_probes() -> sim::probe::Checks {
+    vec![
+        ("reload_message_late", reload_message_late()),
+        ("installs_resume_at_once", installs_resume_at_once()),
+        ("break_limits_actions", break_limits_actions()),
+    ]
+}
+
+/// A world in the arena and a host that plays it alone.
+#[cfg(feature = "probes")]
+struct Alone {
+    world: sim::SimWorld,
+    solo: Solo,
+    ground: Level,
+}
+
+#[cfg(feature = "probes")]
+impl Alone {
+    /// Pumps given to the client to play before the world counts as stuck.
+    const PUMPS: usize = 200;
+    /// The time between two pumps, as between two frames of a game.
+    const FRAME: std::time::Duration = std::time::Duration::from_millis(4);
+
+    /// The client plays, 10 ticks in.
+    fn new() -> Result<Alone, String> {
+        let arena = Level::arena();
+        let mut world = sim::SimWorld::new(sim::WorldConfig::one_seat(), arena.clone())
+            .map_err(|error| error.to_string())?;
+        let solo = Solo::new(
+            &arena,
+            LevelRequest::Stage(arena.id()),
+            TickRate::default(),
+            &world.snapshot(),
+            None,
+            &std::env::temp_dir(),
+        )?;
+        let mut alone = Alone {
+            world,
+            solo,
+            ground: sim::determinism::proving_ground(),
+        };
+        alone.run(0).ok_or("the client never played")?;
+        alone.run(10).ok_or("the client stopped playing")?;
+        Ok(alone)
+    }
+
+    fn request(&self) -> session::Request {
+        session::Request {
+            game: "kjk".into(),
+            module: sim::determinism::GROUND.into(),
+            arrival: None,
+            seats: 1,
+            players: 1,
+            collision: session::collision(),
+        }
+    }
+
+    /// The host steps `ticks` ticks, then pumps until its client plays: how
+    /// many pumps that took, if it did.
+    fn run(&mut self, ticks: u64) -> Option<usize> {
+        let (input, rate) = (TickInput::default(), TickRate::default());
+        for _ in 0..ticks {
+            let tick = self.world.snapshot().tick + 1;
+            let why = sim::StepReason::Authority;
+            let stepped = sim::step(&mut self.world, tick, &input, rate.msec(tick), why);
+            self.solo.stepped(&input, &Arc::new(stepped));
+        }
+        (1..=Self::PUMPS).find(|&pumps| {
+            if pumps > 1 {
+                // The rest of a frame. The client rebuilds a snapshot on
+                // another thread meanwhile.
+                std::thread::sleep(Self::FRAME);
+            }
+            self.solo.hold(false);
+            self.solo.pump();
+            self.solo.playing()
+        })
+    }
+
+    /// The world goes to the proving ground, and its client is told. With
+    /// `reload` it goes on from a save of the state there.
+    fn install(&mut self, reload: bool) -> Result<(), String> {
+        let mut after = (self.world)
+            .install(self.ground.clone(), None)
+            .map_err(|error| error.to_string())?;
+        if reload {
+            // What a save has and an install does not make.
+            after.time_ms += 60_000;
+            self.world = sim::SimWorld::from_snapshot(&after, self.ground.clone())
+                .map_err(|error| error.to_string())?;
+        }
+        let announcement = Announcement::new(&self.ground, None, &after)
+            .ok_or("the proving ground is not a module")?;
+        self.solo
+            .installed(announcement, &after, &self.ground, reload);
+        Ok(())
+    }
+}
+
+/// Of the actions that a player sends during a break, the host keeps the first
+/// 320 (`MAX_WAITING_ACTIONS`) for the tick that ends it.
+#[cfg(feature = "probes")]
+fn break_limits_actions() -> Result<String, String> {
+    const ROUND: usize = MAX_WAITING_ACTIONS / 10;
+    const SENT: usize = 2 * MAX_WAITING_ACTIONS;
+    let mut alone = Alone::new()?;
+    let held = Break {
+        paused_by: Some(Seat(0)),
+        ..Break::default()
+    };
+    let tick = alone.world.snapshot().tick + 1;
+    let mut early = 0;
+    for round in 0..SENT / ROUND {
+        for at in 0..ROUND {
+            alone.solo.act(Action::Leave((round * ROUND + at) as u32));
+        }
+        // The host confirms the messages only after a few milliseconds, and
+        // the client sends no more than 64 without that.
+        std::thread::sleep(2 * Alone::FRAME);
+        alone.solo.pump();
+        early += alone.solo.commands_for(tick, &held).actions().len();
+    }
+    let ended = alone.solo.commands_for(tick, &Break::default());
+    let first = (0..MAX_WAITING_ACTIONS as u32).map(|at| (Seat(0), Action::Leave(at)));
+    let kept = ended.actions();
+    sim::probe::check(
+        early == 0 && kept.iter().cloned().eq(first),
+        format!(
+            "{early} went during the break, {} of {SENT} after it, from {:?} to {:?}",
+            kept.len(),
+            kept.first(),
+            kept.last()
+        ),
+    )
+}
+
+/// The host's own player goes on after an area change in the same pump. After
+/// a save loaded in place it takes the host's state from a keyframe, which a
+/// thread rebuilds, so that takes a few pumps (2 on an idle machine).
+#[cfg(feature = "probes")]
+fn installs_resume_at_once() -> Result<String, String> {
+    /// Whether it is a reload, and the most pumps it may take.
+    const INSTALLS: [(bool, usize); 2] = [(false, 1), (true, 5)];
+    let mut alone = Alone::new()?;
+    let mut took = Vec::new();
+    for (reload, most) in INSTALLS {
+        let request = alone.request();
+        alone.solo.installing(&request);
+        let from = Instant::now();
+        alone.install(reload)?;
+        let pumps = alone.run(0).ok_or("the client never played again")?;
+        took.push((pumps, most, from.elapsed()));
+        alone.run(10).ok_or("the client stopped playing")?;
+    }
+    sim::probe::check(
+        took.iter().all(|&(pumps, most, _)| pumps <= most),
+        format!(
+            "the area change and the save loaded in place: pumps, the most allowed and the time {took:?}"
+        ),
+    )
+}
+
 /// A reload whose install message reaches the host's own client only after
 /// the host committed it (issue 643). The party fell and the lost box held
 /// the world, so the install went out as a whole snapshot, which came in
 /// over several pumps. The client must still get the level, load, and let
 /// the world go on.
 #[cfg(feature = "probes")]
-pub fn reload_probes() -> sim::probe::Checks {
-    vec![("reload_message_late", reload_message_late())]
-}
-
-#[cfg(feature = "probes")]
 fn reload_message_late() -> Result<String, String> {
-    use sim::{SimWorld, StepReason};
-
-    /// Pumps given to the client to load before the world counts as stuck.
-    const PUMPS: usize = 200;
-    let arena = Level::arena();
-    let ground = sim::determinism::proving_ground();
-    let rate = TickRate::default();
-    let mut world = SimWorld::new(sim::WorldConfig::one_seat(), arena.clone())
-        .map_err(|error| error.to_string())?;
-    let start = world.snapshot();
-    let mut solo = Solo::new(
-        &arena,
-        LevelRequest::Stage(arena.id()),
-        rate,
-        &start,
-        None,
-        &std::env::temp_dir(),
-    )?;
-    let request = session::Request {
-        game: "kjk".into(),
-        module: sim::determinism::GROUND.into(),
-        arrival: None,
-        seats: 1,
-        players: 1,
-        collision: session::collision(),
-    };
-    let input = TickInput::default();
-    // The host steps `ticks` ticks, then pumps until its client plays: how
-    // many pumps that took, if it did.
-    let run = |world: &mut SimWorld, solo: &mut Solo, ticks: u64| {
-        for _ in 0..ticks {
-            let tick = world.snapshot().tick + 1;
-            let stepped = sim::step(world, tick, &input, rate.msec(tick), StepReason::Authority);
-            solo.stepped(&input, &Arc::new(stepped));
-        }
-        (1..=PUMPS).find(|_| {
-            solo.hold(false);
-            solo.pump();
-            solo.playing()
-        })
-    };
-    let install = |world: &mut SimWorld| {
-        let after = world
-            .install(ground.clone(), None)
-            .map_err(|error| error.to_string())?;
-        let announcement =
-            Announcement::new(&ground, None, &after).ok_or("the proving ground is not a module")?;
-        Ok::<_, String>((after, announcement))
-    };
-    run(&mut world, &mut solo, 0).ok_or("the client never played")?;
-    run(&mut world, &mut solo, 10).ok_or("the client stopped playing")?;
-    solo.installing(&request);
-    let (after, announcement) = install(&mut world)?;
-    solo.installed(announcement, &after, &ground);
-    run(&mut world, &mut solo, 0).ok_or("the client never loaded the first install")?;
-    run(&mut world, &mut solo, 10).ok_or("the client stopped playing")?;
+    let mut alone = Alone::new()?;
+    let request = alone.request();
+    alone.solo.installing(&request);
+    alone.install(false)?;
+    (alone.run(0)).ok_or("the client never loaded the first install")?;
+    alone.run(10).ok_or("the client stopped playing")?;
     // The reload: a menu holds the world, the host plans the install, and
     // its message to the client is held back until the host has committed.
+    let solo = &mut alone.solo;
     solo.hold(true);
     solo.pump();
     solo.level_owed = false;
@@ -1553,13 +1687,11 @@ fn reload_message_late() -> Result<String, String> {
         drop(hosted);
         std::iter::from_fn(|| solo.client_end.recv_at(now)).collect()
     };
-    let (after, announcement) = install(&mut world)?;
-    solo.installed(announcement, &after, &ground);
+    alone.install(false)?;
     for datagram in &late {
-        solo.client
-            .receive(datagram.at, datagram.from, &datagram.bytes);
+        (alone.solo.client).receive(datagram.at, datagram.from, &datagram.bytes);
     }
-    let pumps = run(&mut world, &mut solo, 0);
+    let pumps = alone.run(0);
     sim::probe::check(
         !late.is_empty() && pumps.is_some(),
         format!(

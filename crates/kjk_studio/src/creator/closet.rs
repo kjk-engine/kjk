@@ -103,7 +103,7 @@ pub(super) fn clothes(
         .person()
         .outfit
         .clone()
-        .unwrap_or_default()
+        .unwrap_or_else(file::Outfit::default)
         .worn();
     for (of, title) in KINDS {
         let on = (cs.creator.outfits()).any(|info| kind(info) == of && worn.contains(&info.name));
@@ -193,7 +193,11 @@ fn tints(ui: &mut Ui, creator: &mut Creator, thing: &str, parts: &[Tint]) {
             new = Some(Some(color));
         }
         if let Some(color) = new {
-            let mut outfit = creator.person().outfit.clone().unwrap_or_default();
+            let mut outfit = creator
+                .person()
+                .outfit
+                .clone()
+                .unwrap_or_else(file::Outfit::default);
             outfit.set_tint(thing, &part.name, color);
             creator.person_mut().set_outfit(outfit);
         }
@@ -202,7 +206,12 @@ fn tints(ui: &mut Ui, creator: &mut Creator, thing: &str, parts: &[Tint]) {
 
 fn underwear(ui: &mut Ui, creator: &mut Creator) {
     let plain = file::Look::plain(creator.gender());
-    let worn = creator.person().outfit.clone().unwrap_or_default().worn();
+    let worn = creator
+        .person()
+        .outfit
+        .clone()
+        .unwrap_or_else(file::Outfit::default)
+        .worn();
     let over =
         (creator.outfits()).any(|info| kind(info) == Kind::Under && worn.contains(&info.name));
     let look = &creator.person().look;
@@ -220,7 +229,7 @@ fn underwear(ui: &mut Ui, creator: &mut Creator) {
                     .fill(paint(swatch.value))
                     .stroke(egui::Stroke::new(
                         if now { 2.0 } else { 1.0 },
-                        if now { theme::ACCENT } else { theme::DIVIDER },
+                        if now { theme::INK_BRIGHT } else { theme::LINE },
                     ));
                 if ui.add(button).clicked() {
                     creator.person_mut().look.underwear = id.into();
@@ -263,7 +272,12 @@ fn fit(ui: &mut Ui, creator: &mut Creator) {
 }
 
 fn hats(ui: &mut Ui, creator: &mut Creator) {
-    let now = creator.person().outfit.clone().unwrap_or_default().hat;
+    let now = creator
+        .person()
+        .outfit
+        .clone()
+        .unwrap_or_else(file::Outfit::default)
+        .hat;
     let header = group(ui, "Hat", true, !now.is_empty(), None, |ui| {
         let hats: Vec<_> = creator.hats().cloned().collect();
         if hats.is_empty() {
@@ -273,7 +287,11 @@ fn hats(ui: &mut Ui, creator: &mut Creator) {
             for hat in &hats {
                 let on = now == hat.name;
                 if ui.selectable_label(on, &hat.label).clicked() {
-                    let mut outfit = creator.person().outfit.clone().unwrap_or_default();
+                    let mut outfit = creator
+                        .person()
+                        .outfit
+                        .clone()
+                        .unwrap_or_else(file::Outfit::default);
                     outfit.hat = if on { String::new() } else { hat.name.clone() };
                     creator.person_mut().set_outfit(outfit);
                 }
@@ -298,7 +316,7 @@ fn equipment(
         .person()
         .outfit
         .clone()
-        .unwrap_or_default()
+        .unwrap_or_else(file::Outfit::default)
         .equipment;
     let header = group(ui, "Equipment", true, !held.is_empty(), None, |ui| {
         for (slot, label) in SLOTS {
@@ -330,7 +348,12 @@ fn equipment(
         }
     });
     if header.reset {
-        let mut outfit = cs.creator.person().outfit.clone().unwrap_or_default();
+        let mut outfit = cs
+            .creator
+            .person()
+            .outfit
+            .clone()
+            .unwrap_or_else(file::Outfit::default);
         outfit.equipment.clear();
         cs.creator.person_mut().set_outfit(outfit);
     }

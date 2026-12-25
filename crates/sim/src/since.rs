@@ -60,6 +60,9 @@ pub mod save {
     pub const PHASE5_9G_FORCE_RULES: crate::Since = crate::Since(crate::Stored::Save, 109);
     pub const VANILLA_IMPORT_PHASE_2A_STORY: crate::Since = crate::Since(crate::Stored::Save, 110);
     pub const FIX_NPC_CONVERSATION_CAMERA: crate::Since = crate::Since(crate::Stored::Save, 111);
+    pub const M4_WORLD_STREAMING: crate::Since = crate::Since(crate::Stored::Save, 112);
+    pub const CLASSIC_FORCE_PUSH: crate::Since = crate::Since(crate::Stored::Save, 113);
+    pub const FEAT_M5_CELLS: crate::Since = crate::Since(crate::Stored::Save, 114);
     #[allow(unused_imports)]
     pub use crate::pending::since::save::*;
 }
@@ -154,6 +157,9 @@ pub mod snapshot {
     pub const FIX_NPC_CONVERSATION_CAMERA: crate::Since =
         crate::Since(crate::Stored::Snapshot, 154);
     pub const FIX_KATA_HITS: crate::Since = crate::Since(crate::Stored::Snapshot, 155);
+    pub const SABER_POSE_SPEED: crate::Since = crate::Since(crate::Stored::Snapshot, 156);
+    pub const MINE_KIT_PICK: crate::Since = crate::Since(crate::Stored::Snapshot, 157);
+    pub const M4_WORLD_STREAMING: crate::Since = crate::Since(crate::Stored::Snapshot, 158);
     #[allow(unused_imports)]
     pub use crate::pending::since::snapshot::*;
 }
@@ -167,6 +173,7 @@ pub mod pack {
     pub const FIX_1003_NOT_REORIENTING: crate::Since = crate::Since(crate::Stored::Pack, 26);
     pub const TRUE_SITH_ASSASSINS: crate::Since = crate::Since(crate::Stored::Pack, 27);
     pub const FIX_HOOD_AND_LEKKU_CLOTH: crate::Since = crate::Since(crate::Stored::Pack, 28);
+    pub const FIX_B4D4_PORTRAIT: crate::Since = crate::Since(crate::Stored::Pack, 29);
     #[allow(unused_imports)]
     pub use crate::pending::since::pack::*;
 }

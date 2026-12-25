@@ -1106,7 +1106,9 @@ fn workshop_subscriptions() -> Result<String, String> {
             let ids: Vec<u64> = items.iter().map(|item| item.id).collect();
             (
                 ids,
-                install.workshop_note().unwrap_or_else(|| "no note".into()),
+                install
+                    .workshop_note(None)
+                    .unwrap_or_else(|| "no note".into()),
             )
         });
         let _ = std::fs::remove_dir_all(&library);

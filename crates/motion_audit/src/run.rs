@@ -564,6 +564,7 @@ impl Fit {
 fn sized(mut ir: ModelIr, size: f32) -> ModelIr {
     let place = |place: &mut [f32; 3]| place.iter_mut().for_each(|x| *x *= size);
     let matrix = |rows: &mut [[f32; 4]; 4]| rows[..3].iter_mut().for_each(|row| row[3] *= size);
+    ir.id = asset_odyssey::model::fresh_id();
     ir.animation_scale *= size;
     for node in &mut ir.nodes {
         place(&mut node.translation);

@@ -16,7 +16,13 @@ cloth.
 |---|---|
 | `character_gen::wardrobe` | It reads the files. It works out the hidden triangles, the place of a hat and the place of a slot. |
 | `character_gen::dressing` | It adds outfits and hats to a loaded model, takes out the hidden triangles, sets the colours, and lays equipment on a slot. |
+| `character_gen::bank`, `shape`, `follow` and `regions` | They read the slider file of a body and move the points and the bones of a model with the sliders. |
+| `character_gen::people` | It reads the tables that name the hero bodies and the remade outfits. |
+| `character_gen::person` | It builds one dressed body for the game: the sliders, the outfits, their looks, the hidden triangles and all three models. |
+| `character_gen::swing` | It gives a body four bones for the soft movement in the game. |
+| `character_gen::cloth`, `loose_wear::dressed` and `loose::drape` | They move the loose cloth of the clothes: skirts, coat tails, capes and wide sleeves. [`EQUIPMENT-BUILD.md`](EQUIPMENT-BUILD.md) describes them under "Cloth in the engine". |
 | `kjk_studio::creator::clothes` | It dresses the character of the creator. |
+| `kjk_studio::creator::cloth` | It moves the loose cloth in the creator, and it has the `character cloth` commands. |
 | `kjk_studio::creator::closet` | It draws the tab "Clothes". |
 | `kjk_studio::creator::check` | It measures how well the clothes cover the character. |
 | `kjk_studio::creator::swing` | It lets the chest and the buttocks swing, together with the cloth over them. |
@@ -24,9 +30,14 @@ cloth.
 | `tools/hero_human/fitting/wardrobe.py` | It writes the files from finished fits. |
 | `tools/hero_human/fitting/in_motion.py` | It corrects a finished fit in poses that the fit did not use. `wardrobe.py` calls it. |
 | `tools/hero_human/fitting/soft.py` | It writes the files for the soft movement. |
+| `kjk_game::remade` | It finds out which outfit a character of the game wears, builds the body away from the drawn frame, and keeps it for other characters with the same body. |
+| `game_render::body_levels` | It chooses the model of a dressed body by its distance. |
+| `game_render::soft_movement` | It lets the chest and the buttocks swing in the game. |
 
-The first two modules know nothing about windows or entities. Studio uses them
-now, and the game can use them later.
+The modules of `character_gen` know nothing about windows or entities, so
+Studio and the game both use them.
+[`EQUIPMENT-BUILD.md`](EQUIPMENT-BUILD.md) describes the tables and the bodies
+of the game.
 
 ## The files
 
@@ -175,8 +186,9 @@ how far it swings:
 | `compressed` | none |
 
 An upright character that stands still has exactly the form that the sliders
-give. The creator lets only the full model swing. The smaller models stay
-still.
+give. The creator and the game let only the full model swing. The smaller models
+stay still. The creator moves each point of the meshes. The game moves four
+bones instead, so all characters in the same outfit can share its meshes.
 
 ## Colours
 

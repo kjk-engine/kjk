@@ -428,11 +428,25 @@ fn composite(
     images: Res<RenderAssets<GpuImage>>,
     device: Res<RenderDevice>,
     queue: Res<RenderQueue>,
-    mut view_cache: Local<HashMap<RetainedViewEntity, ViewUiCompositeCache>>,
+    (live_views, mut view_cache): (
+        Option<Res<crate::view_cache::LiveViews>>,
+        Local<HashMap<RetainedViewEntity, ViewUiCompositeCache>>,
+    ),
     mut ctx: RenderContext,
 ) {
+    crate::view_cache::prune(&mut view_cache, live_views.as_deref());
     let (extracted, target, composite, id) = view.into_inner();
     let view_key = extracted.retained_view_entity;
+    // Once the target glow has let its mask go, a bind group that still reads
+    // it would keep the mask's memory on the graphics card. The bind groups
+    // made without a mask read the screens in its place.
+    if composite.glow_mask.is_none()
+        && let Some(entry) = view_cache.get_mut(&view_key)
+    {
+        entry
+            .bind_groups
+            .retain(|(([_, screens, _], mask), _)| mask == screens);
+    }
     #[cfg(feature = "fsr")]
     let fg_hudless = active_fg.as_deref().is_some_and(|fg| fg.hudless());
     // The pass before this one has drawn the screens already.

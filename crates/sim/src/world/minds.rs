@@ -27,6 +27,7 @@
 //! In pain, stunned or confused it starts nothing new (JA's pain debounce,
 //! C11); confused it has no enemy (a mind trick).
 
+use crate::math::{DetFloat as _, fmin};
 mod choices;
 
 #[cfg(feature = "probes")]
@@ -39,7 +40,7 @@ use collision::UNIT;
 use super::scene::HeldExt as _;
 use super::{
     Avatar, Clock, Fighting, Id, Object, Player, PlayerSheet, Static, door_states, faction_of,
-    grapples, held_with_rules, sheet_of,
+    grapples, held_with_rules, sheet_of, slide,
 };
 use crate::combat::ai::FeatUse;
 use crate::combat::ai::{self, Cast, Mind, Task};
@@ -458,7 +459,19 @@ pub(super) fn think(
         ResMut<super::sim_v7::ModNavGoals>,
         ResMut<super::sim_v7::ModFacingGoals>,
     ),
-    (talking, world_held, made_walls, rules, rulebook, hooks, modes, inputs, personas): (
+    (
+        talking,
+        world_held,
+        made_walls,
+        rules,
+        rulebook,
+        hooks,
+        modes,
+        inputs,
+        personas,
+        party_view,
+        portal_neighbors,
+    ): (
         Res<super::Talking>,
         Res<super::scene::Held>,
         Res<super::MadeFaces>,
@@ -468,6 +481,8 @@ pub(super) fn think(
         Res<super::modes::ActiveSimModes>,
         Res<super::Inputs>,
         Res<super::Personas>,
+        Option<Res<sim_world::UniversePartyView>>,
+        Option<Res<sim_world::PortalNeighborView>>,
     ),
     (objects, placed, bolts, mut missiles_buf): (
         Query<&Object>,
@@ -1000,7 +1015,7 @@ pub(super) fn think(
         {
             fighting.0.target = None;
         }
-        let held_still = immobilized(&fighting.0, &player.0, now);
+        let held_still = immobilized(&fighting.0, &player.0, now, ground_nav);
         let script_goal = scripts.state.goals.get(&id.0.0).copied();
         let mod_goal = if script_goal.is_none()
             && let Some(mut entry) = mod_nav_goals.0.get(&id.0.0).copied()
@@ -1148,7 +1163,7 @@ pub(super) fn think(
                 }
                 continue;
             }
-            let held_still = immobilized(&fighting.0, &player.0, now);
+            let held_still = immobilized(&fighting.0, &player.0, now, ground_nav);
             let (link_caps, eff_run_mps) =
                 link_caps_for(id.0, avatar, object, sheet, &player.0, &fighting.0);
             let mind = &mut fighting.0.mind;
@@ -1222,6 +1237,9 @@ pub(super) fn think(
             driven.0.push(id.0);
         }
     }
+    let has_a_player = actors.iter().any(|(_, avatar, ..)| avatar.is_some());
+    let spreads_first_scripts =
+        crate::script::spreads_first_scripts(party_view.as_deref(), has_a_player);
     let mut minds: Vec<_> = actors
         .iter_mut()
         .filter(|(_, avatar, .., fighting)| {
@@ -1265,9 +1283,13 @@ pub(super) fn think(
         if fighter.force.confused_until > now {
             fighter.target = None;
         }
+        let facts = object.and_then(|object| object.facts.as_deref());
+        let spawn_script_waits =
+            spreads_first_scripts && scripts.state.spawn_script_waits(id.0.0, facts);
         // In a grapple finisher, holding or held, it starts nothing new
         // either: no shot, no talent and no change of weapons.
         if fighter.pain_until > now
+            || spawn_script_waits
             || fighter.force.stunned(now)
             || fighter.force.confused_until > now
             || fighter.grapple.is_some()
@@ -1287,12 +1309,16 @@ pub(super) fn think(
         let mine = faction_of(fighter, &me);
         let me_now = crate::combat::effects::sheet_now_with_rules(me, fighter, now, rulebook);
         // What its powers cost it where it stands (hundredths; TSL's
-        // adjustments, `ModuleData::power_cost`).
+        // adjustments, `ModuleData::power_cost`). None for one the items it
+        // wears bar: the cast would do nothing, so it chooses another.
         let party = super::in_party(avatar, fighter);
         let place = crate::math::scale(ps.origin, collision::UNIT);
         let library = level.0.scripts().map(|library| &**library);
         let shapes = crate::combat::force::Shapes::of(library);
         let cost = |row: u16| {
+            if module.power_barred(row, me_now.gear.force_items) {
+                return None;
+            }
             module
                 .power_cost_with_rules(row, &me_now, party, place, shapes, rulebook)
                 .map(|cost| cost * 100)
@@ -1320,7 +1346,6 @@ pub(super) fn think(
         // strikes within its own reach (`strikes`): each walks up and stands
         // there attacking, as KOTOR's creatures do, not stepping about as a
         // swing's keys would.
-        let facts = object.and_then(|object| object.facts.as_ref());
         let space = facts.map_or(0.0, |facts| facts.personal_space);
         // Its personal space as bodies keep it (`scene_stop`).
         let kept_space = super::movement::personal_space(object);
@@ -1574,7 +1599,7 @@ pub(super) fn think(
         // When its last round's swing began (sim ms): its next round waits
         // a round on (`begin_round`).
         let swung_at = scripts.state.swung.get(&id.0.0).copied();
-        let held_still = immobilized(fighter, ps, now);
+        let held_still = immobilized(fighter, ps, now, ground_nav);
         let (link_caps, eff_run_mps) = link_caps_for(id.0, avatar, object, sheet, ps, fighter);
         let mind = &mut fighter.mind;
         // What it did last step, for its leash (`ai::leashed`).
@@ -1631,12 +1656,32 @@ pub(super) fn think(
             .or(unmanned(avatar).then_some(super::LEADER_SEAT))
             .filter(|seat| led(*seat) != Some(id.0))
             .and_then(|seat| {
-                seen.iter().find(|entry| match led(seat) {
-                    Some(body) => entry.id == body,
-                    None => entry.seat == Some(seat),
-                })
-            })
-            .map(|entry| entry.ps);
+                seen.iter()
+                    .find(|entry| match led(seat) {
+                        Some(body) => entry.id == body,
+                        None => entry.seat == Some(seat),
+                    })
+                    .map(|entry| entry.ps)
+                    .or_else(|| {
+                        // Portal-aware companion follow (`PR 4.1b` / `H4` / `M4-10`):
+                        // when the leader crossed into an adjacent active cell, route
+                        // toward the connecting portal entry point so followers cross seamlessly.
+                        let pv = party_view.as_deref()?;
+                        let pn = portal_neighbors.as_deref()?;
+                        let leader_cell = match led(seat) {
+                            Some(body) => pv.entities.get(&body).map(|e| e.cell),
+                            None => pv.seat_cells.get(&seat).copied(),
+                        }?;
+                        let nbr = pn
+                            .neighbors
+                            .iter()
+                            .find(|n| n.neighbor_cell == leader_cell)?;
+                        let mut virtual_ps = *ps;
+                        virtual_ps.origin = nbr.portal_entry_units;
+                        virtual_ps.velocity = [0.0; 3];
+                        Some(virtual_ps)
+                    })
+            });
         let leashed = leader.is_some_and(|leader| {
             ai::leashed_with_rules(was, math::flat_distance(leader.origin, ps.origin), rulebook)
         });
@@ -1662,10 +1707,10 @@ pub(super) fn think(
         {
             mind.task = Task::Idle;
         }
-        // While the world is held a companion keeps no formation (S4): it
-        // neither follows nor chases, and stands. A script's move still
-        // moves it (below).
-        if world_held && follows && matches!(mind.task, Task::Follow | Task::Chase) {
+        // While the world is held or this creature stands in a conversation, a
+        // companion keeps no formation (S4): it neither follows nor chases,
+        // and stands. A script's move still moves it (below).
+        if in_scene(id.0) && follows && matches!(mind.task, Task::Follow | Task::Chase) {
             mind.task = Task::Idle;
         }
         if mind.task != Task::Engage {
@@ -2329,12 +2374,21 @@ pub(super) fn think(
                 // A grenade it carries, at another (creature or placeable):
                 // thrown at it as its button throws one, the row chosen, once
                 // it faces it; its burst casts the row's impact script. Once a
-                // round.
+                // round. In a held scene the thrower throws the grenade even
+                // if it carries none of that kind, as KOTOR's scene thrower
+                // does (`grenades::pull_unheld`). The Sith trooper in the
+                // Endar Spire's cutscene (`k_pend_cut2_3`) carries none.
                 Use::Power(row)
                     if grenade_target.is_some()
-                        && items::use_of_with_rules(row, rulebook)
-                            .is_some_and(items::Use::thrown)
-                        && fighter.pack.left_of(&me.items, row).is_some() =>
+                        && match items::use_of_with_rules(row, rulebook) {
+                            Some(items::Use::Grenade) => {
+                                world_held || fighter.pack.left_of(&me.items, row).is_some()
+                            }
+                            Some(items::Use::Launcher) => {
+                                fighter.pack.left_of(&me.items, row).is_some()
+                            }
+                            _ => false,
+                        } =>
                 {
                     let (at_pos, aim_pos) = grenade_target.expect("checked above");
                     let far = math::flat_distance(ps.origin, at_pos);
@@ -2710,8 +2764,11 @@ const CHOICE_SALT: u64 = 0x6368_6f69;
 /// goes straight in, as KOTOR's mover stops on the spot itself: the walker
 /// stood 0.3 m off the Unknown World's elder's mark, his move never done
 /// and his conversation paused on it.
-fn immobilized(fighter: &super::Fighter, ps: &MotionState, now: u64) -> bool {
-    fighter.pain_until > now
+fn immobilized(fighter: &super::Fighter, ps: &MotionState, now: u64, ground_nav: bool) -> bool {
+    // Under Classic movement a push slides its target back and knocks it down.
+    // A scripted walk waits until the target is on its feet again.
+    ground_nav && slide::helpless(ps, fighter)
+        || fighter.pain_until > now
         || fighter.force.stunned(now)
         || fighter.force.confused_until > now
         || fighter.grapple.is_some()
@@ -2733,7 +2790,7 @@ fn scripted_walk(
 ) -> Command {
     let tasks = &book.minds.tasks;
     let point = crate::walk::on_floor_walkmesh_with_rules(level, goal.point, book);
-    let short = math::flat_distance(point, ps.origin) > goal.range.max(tasks.script_spot_m / UNIT);
+    let short = math::flat_distance(point, ps.origin) > goal.range.fmax(tasks.script_spot_m / UNIT);
     let has_links = level.nav().is_some_and(|nav| !nav.links.is_empty());
     let walker = mind.walk_to_with_links(point, tasks.script_goal_moved, has_links);
     let mut command = if short && walker.arrived_with_rules(level, ps, book) {
@@ -3039,7 +3096,7 @@ fn run_chooser(
             .iter()
             .filter(|entry| entry.downed && side(entry))
             .map(|entry| distance(&entry.ps))
-            .reduce(f32::min),
+            .reduce(fmin),
     };
     let options = chooser.options();
     let ally = |entry: &Seen| entry.alive && side(entry) && !(ctx.hostile)(entry);
@@ -3474,7 +3531,7 @@ fn scene_attack(
             let toward = math::sub(chest, eye);
             let flat = (toward[0] * toward[0] + toward[1] * toward[1])
                 .sqrt()
-                .max(1.0);
+                .fmax(1.0);
             let side = if pick(strike.due_ms, me, 13 + index as u64) < 0.5 {
                 -1.0
             } else {
@@ -3577,7 +3634,7 @@ fn engage(
                 let mut toward = math::sub(ps.origin, target.ps.origin);
                 toward[2] = 0.0;
                 math::normalize(&mut toward);
-                let coming = math::dot(target.ps.velocity, toward).max(0.0);
+                let coming = math::dot(target.ps.velocity, toward).fmax(0.0);
                 let slides = crate::motion::stopping_distance(math::flat_length(ps.velocity))
                     + crate::motion::stopping_distance(coming);
                 command.forward = if apart - stop > slides { 127 } else { 0 };
@@ -3621,11 +3678,11 @@ fn scene_stop_with_rules(
     let scene_reach = book.ai.hands.scene_reach_m / UNIT;
     let stop = match close {
         mind::Attack::Blow(reach) if beast => {
-            scene_reach.min(mind::blow_from_with_rules(reach, book))
+            scene_reach.fmin(mind::blow_from_with_rules(reach, book))
         }
         _ => scene_reach,
     };
-    stop.max(spaces / UNIT)
+    stop.fmax(spaces / UNIT)
 }
 
 /// `command` without its steps where they would carry the body standing as

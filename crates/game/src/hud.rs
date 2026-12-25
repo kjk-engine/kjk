@@ -434,18 +434,22 @@ fn feat_slot(
     })
 }
 
+/// A companion played: its template, and the `portraits.2da` row its facts
+/// name (`ObjectData::portrait`).
+type Played<'a> = (&'a str, Option<u16>);
+
 /// What KOTOR's HUD shows: the bars (Force only for a Force user), the
-/// portrait of the character played (the player's persona's, or a
-/// companion's template's while it leads or is driven) and the action bar
-/// (`bar_view`).
+/// portrait of the character played and the action bar (`bar_view`). The
+/// portrait is the player's persona's, or, while a companion leads or is
+/// driven, the one its facts name (`played`).
 fn kotor_view(
     ui: &mut crate::ui_view::Ui,
     sheet: &sim::combat::Sheet,
     fighter: &sim::combat::Fighter,
-    (persona, made, template): (
+    (persona, made, played): (
         Option<&sim::persona::Persona>,
         Option<&crate::character::Made>,
-        Option<&str>,
+        Option<Played<'_>>,
     ),
 ) -> ui::vm::HudView {
     let mut portrait = made.and_then(|made| made.0.as_ref().map(|made| made.portrait.clone()));
@@ -453,8 +457,8 @@ fn kotor_view(
         // The portrait darkens with the character's alignment
         // (`alignment_look`).
         let step = crate::alignment_look::in_game(assets.game, sheet.good_evil).step;
-        if let Some(template) = template {
-            portrait = assets.portrait_of(template, step);
+        if let Some((template, row)) = played {
+            portrait = assets.creature_portrait(template, row, step);
         } else if let Some(persona) = persona {
             portrait = assets
                 .portrait(usize::from(persona.portrait), step)
@@ -671,7 +675,7 @@ type KotorSide<'w, 's> = (
         Option<Res<'w, crate::hud_api::ActionDuelBar>>,
     ),
     Query<'w, 's, &'static mut RenderLayers>,
-    Option<Res<'w, crate::scene::SceneContent>>,
+    crate::scene::PrimaryScene<'w>,
 );
 
 /// How long a droid kit's name shows over its slot, and the fade at its
@@ -918,7 +922,7 @@ fn show_parts(
         }
     }
     if let Some(ui) = ui.as_deref_mut() {
-        let map = scene.as_ref().and_then(|scene| scene.0.map.as_ref());
+        let map = scene.get().and_then(|scene| scene.map.as_ref());
         // KOTOR 2's feedback option "Mini Map" off hides the minimap.
         let minimap_on = ui::feedback::on(&ui.vm.settings, ui::feedback::MINIMAP);
         let minimap = swap
@@ -937,13 +941,15 @@ fn show_parts(
                 }),
             );
         }
-        // A companion played: its template's portrait.
-        let template = swap
+        // A companion played: the portrait its facts name, else its
+        // template's.
+        let played = swap
             .as_ref()
             .filter(|_| entity.kind != sim::Kind::Avatar(own.0))
             .and_then(|swap| {
                 let instances = sim::Instances::in_snapshot(&swap.level, snapshot);
-                Some(instances.of_entity(entity)?.template.clone())
+                let facts = instances.of_entity(entity)?;
+                Some((facts.template.clone(), facts.portrait))
             });
         let form = form_slot(ui, &sheet, prompts.label(Action::Form));
         let feat = feat_slot(
@@ -983,7 +989,9 @@ fn show_parts(
                 (
                     sim::persona::of(&snapshot.personas, own.0),
                     made.as_deref(),
-                    template.as_deref(),
+                    played
+                        .as_ref()
+                        .map(|(template, row)| (template.as_str(), *row)),
                 ),
             )
         });

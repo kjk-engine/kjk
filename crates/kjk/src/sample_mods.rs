@@ -14,8 +14,10 @@ use vfs::{Discovery, Game};
 
 use crate::scenes::{Stage, aim, seat0};
 
-/// The folder of the sample mods in the repository.
-pub(crate) const SAMPLES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../samples/mods");
+/// The folder of the sample mods in the checkout.
+pub(crate) fn samples() -> PathBuf {
+    ui::catalogue::root().join("samples/mods")
+}
 
 /// A profile named `name` of the clean KOTOR 2 install with `folders` on
 /// top, each a layer's name and a mod folder, the last one highest. The

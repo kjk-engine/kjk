@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use asset_odyssey::model::ModelIr;
 use bevy::prelude::*;
-use kjk_game::scene::{Animator, SceneContent, SceneModel};
+use kjk_game::scene::{Animator, PrimaryScene, SceneModel};
 use kjk_game::settled::{Fit, HelperBones, InHand, InHands, Looping, Shape};
 use kjk_game::viewer::LoadedScene;
 
@@ -80,15 +80,14 @@ pub(crate) fn follow(
     mut commands: Commands,
     mut fitted: Local<Fitted>,
     (state, cs): (Res<EditorState>, Option<Res<CharacterState>>),
-    content: Option<Res<SceneContent>>,
+    primary: PrimaryScene,
     bodies: Query<(&SceneModel, Option<&Animator>, Option<&Looping>), With<HelperBones>>,
     models: Query<(Entity, &SceneModel)>,
     transforms: Query<&Transform>,
 ) {
-    let (Some(cs), Some(content)) = (cs, content) else {
+    let (Some(cs), Some(scene)) = (cs, primary.get()) else {
         return;
     };
-    let scene = &*content.0;
     let Some(body) = cs.body_model_idx.filter(|&body| body < scene.models.len()) else {
         return;
     };
@@ -116,11 +115,12 @@ pub(crate) fn follow(
         let ready = (1..=11u8)
             .filter_map(|number| {
                 let name = format!("g{number}r1");
-                let clip = kjk_game::viewer::clip(&mut cache, resolver, cs.game, ir, &name);
+                let clip = kjk_game::viewer::clip(&mut cache, resolver, ir, &name);
                 Some((number, clip.ok()??))
             })
             .collect();
-        fitted.body = Some((root, Fit::new(Arc::new(ir.clone()), ready)));
+        let skin = cs.creator.whole_skin(ir);
+        fitted.body = Some((root, Fit::new(Arc::new(ir.clone()), skin, ready)));
     }
     let Some((_, Some(fit))) = &fitted.body else {
         return;

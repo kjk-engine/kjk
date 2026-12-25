@@ -156,7 +156,6 @@ pub struct UiState {
     pub(crate) viewport: egui::Rect,
     /// The markers' icons, made the first time the view is shown.
     pub(crate) icons: Option<crate::markers::Icons>,
-    pub(crate) fonts_set: bool,
     /// The behaviour section's text fields: each event's script, and the
     /// item to add, as typed, for the selection they were typed for.
     pub(crate) typed: BTreeMap<String, String>,
@@ -220,17 +219,21 @@ pub struct UiState {
     /// A link between floors being placed: its kind, and where it leaves
     /// once the first click has set it.
     pub(crate) placing_link: Option<(studio_core::LinkKind, Option<[f32; 3]>)>,
-    /// The agent link while it is on (`agent`), and a copy of the
-    /// selection asked for.
-    pub(crate) link: Option<crate::agent::Link>,
+    /// AI access while the panels are drawn. It is a resource of its own
+    /// for the rest of the frame.
+    pub(crate) ai: crate::ai::Ai,
+    /// Whether AI access should be on, when somebody chose it in this frame.
+    pub(crate) ai_wanted: Option<bool>,
     /// Whether the in-process project picker overlay is open (`file::Leave::Picker`).
     pub(crate) show_picker_overlay: bool,
-    /// Inline error shown in the project picker overlay when an invalid folder is chosen.
-    pub(crate) picker_overlay_error: Option<String>,
     /// Recent projects loaded once when `picker_overlay` opens (finding 60).
     pub(crate) picker_overlay_recents: Option<Vec<crate::picker::Found>>,
-    /// Cached project validation problems keyed by `state.editor.changes()` (finding 60).
-    pub(crate) problems_cache: Option<(u64, Vec<studio_core::Problem>)>,
+    /// The rows of the Problems panel.
+    pub(crate) problems: Option<crate::problems::Rows>,
+    /// The file of a problem that a window shows.
+    pub(crate) text_file: Option<crate::problems::TextFile>,
+    /// The script and the line that its text field goes to in the next frame.
+    pub(crate) go_to_line: Option<(String, usize)>,
     /// Cached sorted 3D viewport labels keyed by `(changes, selected, hidden, quantized eye)` (finding 60).
     pub(crate) labels_cache: Option<LabelsCache>,
     /// Active Studio workspace tab (`Scene`, `Scripts`, or `Agent`).
@@ -246,6 +249,8 @@ pub struct UiState {
     /// finishes so focused inspector fields commit on `lost_focus()` (finding 54).
     pub(crate) pending_select: Option<(Target, bool, bool)>,
     pub(crate) copy_asked: bool,
+    /// The profiles that the Play menu lists, and when they were read.
+    pub(crate) profiles: Option<(std::time::Instant, crate::test_play::Profiles)>,
     /// The breakpoints by script, as line numbers, and the stop of the
     /// last debugged run shown.
     pub(crate) breakpoints: BTreeMap<String, std::collections::BTreeSet<u32>>,
@@ -274,13 +279,6 @@ pub struct UiState {
     /// the camera, as a share of how far it was when the drag began. The
     /// mouse wheel changes it.
     pub(crate) free_move: Option<f64>,
-}
-
-impl UiState {
-    /// Whether the agent link is on.
-    pub(crate) fn link_on(&self) -> bool {
-        self.link.is_some()
-    }
 }
 
 /// The script viewer's tabs.
@@ -319,7 +317,6 @@ impl Default for UiState {
             store: store::Store::open(),
             viewport: egui::Rect::NOTHING,
             icons: None,
-            fonts_set: false,
             typed: BTreeMap::new(),
             typed_for: None,
             typed_at: 0,
@@ -348,16 +345,13 @@ impl Default for UiState {
             spawning: None,
             placing_link: None,
             boxing: None,
-            link: std::env::var(crate::agent::VAR)
-                // `1` turns it on. Any other name turns it on with a
-                // folder of that name (`agent::Link::folder`).
-                .is_ok_and(|on| !on.is_empty() && on != "0")
-                .then(|| crate::agent::Link::open(false))
-                .and_then(Result::ok),
+            ai: crate::ai::Ai::default(),
+            ai_wanted: None,
             show_picker_overlay: false,
-            picker_overlay_error: None,
             picker_overlay_recents: None,
-            problems_cache: None,
+            problems: None,
+            text_file: None,
+            go_to_line: None,
             labels_cache: None,
             workspace: crate::workspace::WorkspaceId::Scene,
             show_problems: false,
@@ -365,6 +359,7 @@ impl Default for UiState {
             talk_checks_round: 0,
             pending_select: None,
             copy_asked: false,
+            profiles: None,
             breakpoints: BTreeMap::new(),
             debug_at: 0,
             drawing: None,
@@ -387,7 +382,12 @@ pub(crate) fn register_systems(app: &mut App) {
     app.init_resource::<crate::film::Films>();
     app.add_systems(
         PreUpdate,
-        state::redraw.run_if(resource_exists::<EditorState>),
+        (
+            state::redraw,
+            crate::character::change_stage
+                .run_if(resource_exists::<crate::character::CharacterState>),
+        )
+            .run_if(resource_exists::<EditorState>),
     )
     .add_systems(PreUpdate, kjk_game::settled::undo_loops)
     .add_systems(
@@ -403,10 +403,11 @@ pub(crate) fn register_systems(app: &mut App) {
         Update,
         (
             state::commands_from_console.after(ConsoleQueue),
+            // Not before a new stage's models stand, or it takes the old ones.
             crate::character::bind_initial_entities
+                .after(kjk_game::scene::SceneSpawn)
                 .run_if(resource_exists::<crate::character::CharacterState>),
-            crate::film::direct
-                .run_if(resource_exists::<crate::character::CharacterState>),
+            crate::film::direct.run_if(resource_exists::<crate::character::CharacterState>),
             crate::character::run_pending_commands
                 .run_if(resource_exists::<crate::character::CharacterState>),
             crate::mpfb::tick_mpfb_worker
@@ -432,7 +433,7 @@ pub(crate) fn register_systems(app: &mut App) {
             crate::assets::make_thumbnails,
             state::publish,
             (
-                crate::film::shoot,
+                crate::film::shoot.run_if(resource_exists::<crate::character::CharacterState>),
                 crate::picture::hand_over,
                 crate::picture::quit_when_written,
             )
@@ -452,6 +453,8 @@ pub(crate) fn register_systems(app: &mut App) {
                 crate::mpfb::tick_soft_body_physics,
                 crate::creator::hold_equipment
                     .run_if(resource_exists::<crate::character::CharacterState>),
+                crate::creator::move_cloth,
+                crate::creator::draw_guide,
                 crate::creator::check_clothes,
                 crate::character::sync_character_lookdev,
                 crate::character::sync_debug_gizmo_config,
@@ -475,6 +478,7 @@ pub(crate) fn register_systems(app: &mut App) {
         Last,
         crate::file::leave.run_if(resource_exists::<EditorState>),
     );
+    crate::ai::register_systems(app);
 }
 
 /// Returns `true` when `pos` lies inside the 3D `viewport` and is not covered
@@ -498,9 +502,11 @@ pub(crate) fn pointer_over_3d_viewport(
 }
 
 /// Adds the editor to the game's app: its state, egui, and the systems.
-pub fn install(app: &mut App, state: EditorState, headless: bool) {
+pub(crate) fn install(app: &mut App, state: EditorState, ai: crate::ai::Ai, headless: bool) {
     app.insert_resource(state)
+        .insert_resource(ai)
         .insert_resource(crate::file::Headless(headless))
+        .insert_resource(kjk_game::scene::KeepSceneTexturePixels)
         // Enhanced lighting by default, plus `ForceHdrTarget(true)` so even if
         // the user switches to Classic lighting, the scene camera keeps its HDR
         // target and `bevy_egui` (`Rgba8UnormSrgb`) never mismatches Classic's
@@ -579,11 +585,8 @@ pub(crate) fn egui_writes_gamma(mut shaders: ResMut<Assets<bevy::shader::Shader>
 /// A panel matched to the level's surface nearest to it
 /// (`state::match_surface`): a new one placed from the picker, or the one
 /// `edit panel match` named. The drawn scene has the rooms' surfaces.
-fn match_pending(
-    mut state: ResMut<EditorState>,
-    scene: Option<Res<kjk_game::scene::SceneContent>>,
-) {
-    let Some(scene) = scene else { return };
+fn match_pending(mut state: ResMut<EditorState>, primary: kjk_game::scene::PrimaryScene) {
+    let Some(scene) = primary.get() else { return };
     if state.pending_match.is_none() {
         return;
     }
@@ -591,46 +594,71 @@ fn match_pending(
     let Some(wanted) = state.pending_match.take() else {
         return;
     };
-    if let Err(why) = state::match_surface(state, &scene.0, wanted) {
-        state.say(why);
+    let (Ok(says) | Err(says)) = state::match_surface(state, scene, wanted);
+    // A refused edit has said why already (`EditorState::refuse`).
+    if state.messages.last() != Some(&says) {
+        state.say(says);
     }
 }
 
 /// A click `edit pick` asked for, or the view's, at a point of the window.
 fn pick_pending(
     mut state: ResMut<EditorState>,
-    scene: Option<Res<kjk_game::scene::SceneContent>>,
+    primary: kjk_game::scene::PrimaryScene,
     cameras: Query<(&Camera, &GlobalTransform), With<FlyCamera>>,
 ) {
-    let Some(scene) = scene else { return };
+    let Some(scene) = primary.get() else { return };
     let state = &mut *state;
     let Some(point) = state.pending_pick.take() else {
         return;
     };
+    let adds = state.pending_pick_adds;
+    let (Ok(says) | Err(says)) = pick_at(state, scene, &cameras, point, adds);
+    state.say(says);
+}
+
+/// Selects what the view shows at `point` of the window, and answers what that
+/// is. With `adds`, it joins what is selected already.
+pub(crate) fn pick_at(
+    state: &mut EditorState,
+    scene: &kjk_game::viewer::LoadedScene,
+    cameras: &Query<(&Camera, &GlobalTransform), With<FlyCamera>>,
+    point: Vec2,
+    adds: bool,
+) -> Result<String, String> {
     // A marker under the point is picked first, as the view shows it.
-    if let Some((camera, eye)) = cameras.iter().next() {
+    let marker = cameras.iter().next().and_then(|(camera, eye)| {
         let shown = crate::markers::layout(state, camera, eye);
-        if let Some(target) = crate::markers::under(&shown, egui::pos2(point.x, point.y)) {
-            state.editor.select(Some(target), state.pending_pick_adds);
-            let label = target_label(state, target);
-            state.say(format!("Selected {label}."));
-            return;
-        }
-    }
-    match state::ray_at(&cameras, point) {
-        Some(ray) => {
+        crate::markers::under(&shown, egui::pos2(point.x, point.y))
+    });
+    let picked = match marker {
+        Some(target) => Some(target),
+        None => {
+            let ray = state::ray_at(cameras, point).ok_or("Viewport camera is not ready.")?;
             let floor = state::ground(state, ray);
-            let picked = state::pick(state, &scene.0, ray, floor);
-            state.editor.select(picked, state.pending_pick_adds);
-            match state.editor.selected {
-                Some(target) => {
-                    let label = target_label(state, target);
-                    state.say(format!("Selected {label}."));
-                }
-                None => state.say("Nothing under cursor."),
-            }
+            state::pick(state, scene, ray, floor)
         }
-        None => state.say("Viewport camera is not ready."),
+    };
+    state.editor.select(picked, adds);
+    Ok(match state.editor.selected {
+        Some(target) => format!("Selected {}.", target_label(state, target)),
+        None => "Nothing under cursor.".to_string(),
+    })
+}
+
+/// Selects the thing that a list or a problem asked for
+/// ([`UiState::pending_select`]).
+pub(crate) fn take_select(
+    state: &mut EditorState,
+    ui: &mut UiState,
+    camera_request: &mut CameraRequest,
+    cameras: &Query<(&Camera, &GlobalTransform), With<FlyCamera>>,
+) {
+    if let Some((target, add, frame)) = ui.pending_select.take() {
+        state.editor.select(Some(target), add && !frame);
+        if frame {
+            frame_selection(state, camera_request, cameras);
+        }
     }
 }
 
@@ -707,7 +735,7 @@ pub(crate) fn framing(point: Vec3, eye: Vec3) -> CameraPose {
 }
 
 /// `edit ui ...`: the window's own state set by words, from `--cmds` and
-/// the agent link. Words that are none of the window's, or that do not
+/// from AIs. Words that are none of the window's, or that do not
 /// read, are refused with the reason.
 pub(crate) fn ui_command(
     state: &mut EditorState,
@@ -750,6 +778,10 @@ pub(crate) fn ui_command(
                 .map(|target| (target, event.to_string()));
         }
         ["blocks"] => ui.blocks_event = None,
+        ["mods"] => {
+            let said = crate::test_play::manage_mods(&state.editor.project)?;
+            state.say(said);
+        }
         ["keys"] => ui.keys_window.open = true,
         ["keys", "off"] => ui.keys_window.open = false,
         ["adventure"] => ui.adventure_open = true,
@@ -768,12 +800,7 @@ pub(crate) fn ui_command(
             let n = (n.parse::<usize>()).map_err(|_| format!("{n}: a line's number"))?;
             ui.dialog_selected = Some((side, n, None));
         }
-        ["link", "off"] => ui.link = None,
-        ["link", "on"] => {
-            let link = crate::agent::Link::open(false)
-                .map_err(|why| format!("the agent link did not open: {why}"))?;
-            ui.link = Some(link);
-        }
+        ["link", on @ ("on" | "off")] => ui.ai_wanted = Some(*on == "on"),
         ["debug", n] => {
             let n = (n.parse::<usize>()).map_err(|_| format!("{n}: a stop's number"))?;
             ui.debug_at = n.saturating_sub(1);
@@ -802,6 +829,11 @@ pub(crate) fn ui_command(
             };
         }
         ["problems", on @ ("on" | "off")] => ui.show_problems = *on == "on",
+        ["problem", n] => {
+            let n =
+                (n.parse::<usize>()).map_err(|_| format!("{n} is not the number of a problem."))?;
+            crate::problems::go_to(state, ui, n)?;
+        }
         ["view"] => ui.viewing = None,
         ["view", script] => {
             let script = script.to_ascii_lowercase();
@@ -833,7 +865,7 @@ pub(crate) fn ui_command(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn panels(
+pub(crate) fn panels(
     mut contexts: EguiContexts,
     mut state: ResMut<EditorState>,
     mut ui_state: ResMut<UiState>,
@@ -845,6 +877,7 @@ fn panels(
     (pictures, films): (Res<console::Pictures>, Res<crate::film::Films>),
     mut char_state: Option<ResMut<crate::character::CharacterState>>,
     mut watcher: Option<ResMut<crate::watch::AssetWatcher>>,
+    mut ai: ResMut<crate::ai::Ai>,
 ) {
     let Ok(ctx) = contexts.ctx_mut() else { return };
     let ctx = ctx.clone();
@@ -883,15 +916,12 @@ fn panels(
     }
     // The fonts are loaded for the first frame that draws a panel, so a
     // run that only takes a picture of the view never loads them.
-    if !ui.fonts_set {
-        ui.fonts_set = true;
-        crate::theme::apply(&ctx);
-        match ::fonts::system() {
-            Ok(fonts) => use_fonts(&ctx, fonts),
-            Err(why) => state.say(format!("the panels' text has no font: {why}")),
-        }
+    if !crate::theme::ready(&ctx) {
+        return;
     }
 
+    // The panels show AI access. It goes back at the end of this system.
+    std::mem::swap(&mut ui.ai, &mut *ai);
     let mut root = egui::Ui::new(
         ctx.clone(),
         "editor".into(),
@@ -901,8 +931,9 @@ fn panels(
     );
     let taken = |ui: &UiState| {
         ui.keys_window.catching()
-            || ui.file.asking.is_some()
+            || ui.file.asks()
             || ui.file.new_map.is_some()
+            || ui.file.closed.is_some()
             || ui.show_picker_overlay
     };
     let elsewhere = taken(ui);
@@ -920,7 +951,7 @@ fn panels(
         crate::character::character_panel(&mut root, state, ui, cs, watcher.as_deref_mut());
     } else {
         toolbar(&mut root, state, ui);
-        crate::workspace::problems_panel(&mut root, state, ui);
+        crate::problems::panel(&mut root, state, ui);
         crate::workspace::active(ui.workspace).show(
             &mut root,
             &ctx,
@@ -932,6 +963,7 @@ fn panels(
         );
     }
     crate::workspace::picker_overlay(&ctx, state, ui);
+    crate::problems::file_window(&ctx, state, ui);
     crate::file::dialogs(&ctx, state, &mut ui.file);
     recovery_window(&ctx, state);
     crate::keys::window(&ctx, state, &mut ui.keys_window, keys.as_deref());
@@ -954,32 +986,7 @@ fn panels(
     // the panels asked for them.
     for command in std::mem::take(&mut state.pending_commands) {
         let words: Vec<&str> = command.split_whitespace().collect();
-        if state.character_mode
-            && matches!(
-                words.first().copied(),
-                Some(
-                    "reload"
-                        | "lighting"
-                        | "light_yaw"
-                        | "light_set"
-                        | "stage"
-                        | "character"
-                        | "char"
-                        | "mpfb"
-                        | "shot"
-                        | "lod"
-                        | "clip"
-                        | "talk"
-                        | "speech"
-                        | "eyelids"
-                        | "face"
-                        | "physics"
-                        | "debug"
-                        | "camera"
-                        | "repro"
-                )
-            )
-        {
+        if state.character_mode && crate::character::queues(&words) {
             state
                 .pending_char_commands
                 .push(words.iter().map(|w| (*w).to_string()).collect());
@@ -1023,7 +1030,7 @@ fn panels(
             }
         }
     }
-    // The selection copied as text for an agent, and the agent link's turn.
+    // The selection copied as text for an AI.
     if std::mem::take(&mut ui.copy_asked) {
         ctx.copy_text(crate::agent::selection_text(state, &cameras));
         state.say(match state.editor.selected {
@@ -1031,21 +1038,7 @@ fn panels(
             None => "Copied level and camera context to clipboard.",
         });
     }
-    // The link is taken out for its turn, so a `ui` command it runs has
-    // the window's state. It is not put back once such a command turned it
-    // off.
-    if let Some(mut link) = ui.link.take() {
-        link.tick(
-            state,
-            ui,
-            &cameras,
-            &mut camera_request,
-            char_state.as_deref_mut(),
-        );
-        if !link.off {
-            ui.link = Some(link);
-        }
-    }
+    std::mem::swap(&mut ui.ai, &mut *ai);
 
     // The keys, when no text field has them and the camera is not flying.
     let typing = ctx.egui_wants_keyboard_input();
@@ -1059,25 +1052,6 @@ fn panels(
     {
         shortcuts(state, ui, &ctx, &keys, &mut camera_request, &cameras);
     }
-}
-
-/// The system's fonts for the panels: egui's own are not shipped.
-pub(crate) fn use_fonts(ctx: &egui::Context, fonts: ::fonts::Fonts) {
-    let mut definitions = egui::FontDefinitions::empty();
-    for (name, font) in [("system", fonts.text), ("system mono", fonts.mono)] {
-        definitions.font_data.insert(
-            name.to_string(),
-            std::sync::Arc::new(egui::FontData::from_owned(font.bytes)),
-        );
-    }
-    definitions
-        .families
-        .insert(egui::FontFamily::Proportional, vec!["system".into()]);
-    definitions.families.insert(
-        egui::FontFamily::Monospace,
-        vec!["system mono".into(), "system".into()],
-    );
-    ctx.set_fonts(definitions);
 }
 
 pub(crate) fn shortcuts(
@@ -1227,12 +1201,12 @@ pub(crate) fn frame_selection(
 }
 
 pub(crate) fn toolbar(root: &mut egui::Ui, state: &mut EditorState, ui_state: &mut UiState) {
-    // The menu bar: the menus, then the project's name and the Agent link
-    // box on the right.
+    // The menu bar: the menus, then the project's name and the AI access box
+    // on the right.
     egui::Panel::top("menus")
         .frame(
             egui::Frame::new()
-                .fill(crate::theme::BACKGROUND)
+                .fill(crate::theme::GROUND)
                 .inner_margin(egui::Margin::symmetric(8, 4)),
         )
         .show(root, |ui| {
@@ -1242,12 +1216,15 @@ pub(crate) fn toolbar(root: &mut egui::Ui, state: &mut EditorState, ui_state: &m
                 view_menu(ui, state, ui_state);
                 crate::lighting::lighting_menu(ui, state);
                 markers_menu(ui, state);
+                crate::test_play::menu(ui, state, ui_state);
                 crate::scripts_ws::scripts_menu(ui, state, ui_state);
                 crate::conversations::conversations_menu(ui, state, ui_state);
                 ui.separator();
                 crate::workspace::switcher_bar(ui, state, ui_state);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    crate::agent_ws::agent_link_box(ui, state, ui_state);
+                    if let Some(on) = crate::agent_ws::access_box(ui, ui_state.ai.on()) {
+                        ui_state.ai_wanted = Some(on);
+                    }
                     ui.separator();
                     let project = &state.editor.project;
                     // Everything that is not saved (`EditorState::unsaved`):
@@ -1258,7 +1235,7 @@ pub(crate) fn toolbar(root: &mut egui::Ui, state: &mut EditorState, ui_state: &m
                     }
                     ui.label(
                         egui::RichText::new(format!("{} {}", project.game, project.module))
-                            .color(crate::theme::TEXT_DIM),
+                            .color(crate::theme::INK_MUTED),
                     );
                     ui.label(egui::RichText::new(&project.name).strong());
                 });
@@ -1269,7 +1246,7 @@ pub(crate) fn toolbar(root: &mut egui::Ui, state: &mut EditorState, ui_state: &m
     egui::Panel::top("toolbar")
         .frame(
             egui::Frame::new()
-                .fill(crate::theme::PANEL)
+                .fill(crate::theme::SURFACE)
                 .inner_margin(egui::Margin::symmetric(8, 6)),
         )
         .show(root, |ui| {
@@ -1352,7 +1329,7 @@ pub(crate) fn toolbar(root: &mut egui::Ui, state: &mut EditorState, ui_state: &m
                             job.started.elapsed().as_secs(),
                             job.status
                         ))
-                        .color(crate::theme::TEXT_DIM),
+                        .color(crate::theme::INK_MUTED),
                     );
                 }
                 if let Some((started, _)) = &state.audit_job {
@@ -1363,7 +1340,7 @@ pub(crate) fn toolbar(root: &mut egui::Ui, state: &mut EditorState, ui_state: &m
                             "Auditing ({} s)",
                             started.elapsed().as_secs()
                         ))
-                        .color(crate::theme::TEXT_DIM),
+                        .color(crate::theme::INK_MUTED),
                     );
                 }
                 let fmt_tip = |text: &str, action: Action| {

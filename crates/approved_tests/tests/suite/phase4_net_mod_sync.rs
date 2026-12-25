@@ -58,6 +58,7 @@ fn base_creds(name: &str, build: &str, rules_edition: u64, sync_capable: bool) -
         name: name.to_string(),
         reconnect: None,
         client_mods: ClientModsSummary::default(),
+        target: Default::default(),
     }
 }
 
@@ -84,7 +85,7 @@ fn pack_test_mod(
 #[test]
 fn protocol_v19_credentials_and_refusals_round_trip() {
     approved_tests::init_stage_plugins();
-    assert_eq!(PROTOCOL_VERSION, 22);
+    assert_eq!(PROTOCOL_VERSION, 25);
 
     let mut creds = base_creds("guest", "abc123def", 0xDEAD_BEEF_CAFE_0001, true);
     creds.combat_modes = vec![("kjk.kotor.classic_rtwp".to_string(), "0.2.0".to_string())];
@@ -1114,8 +1115,11 @@ engine_api = "0.2"
             path: Some(bad_path),
             namespace: None,
             enabled: true,
+            hidden_files: Vec::new(),
         }],
         rules_override: None,
+        foundation: Default::default(),
+        manager: Default::default(),
     };
     let err = match LoadedProfile::from_profile_with_trust(
         profile,
@@ -1145,8 +1149,11 @@ engine_api = "0.2"
             path: Some(revoked_path),
             namespace: None,
             enabled: true,
+            hidden_files: Vec::new(),
         }],
         rules_override: None,
+        foundation: Default::default(),
+        manager: Default::default(),
     };
     let err = match LoadedProfile::from_profile_with_trust(
         profile,

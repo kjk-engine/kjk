@@ -12,33 +12,45 @@
 //! and triggers ballistic bouncing sparks, dynamic combat lights, layered
 //! impact audio, selective hit-stop, and directional camera punch.
 
+mod work;
+
 use std::collections::{BTreeMap, HashMap};
+use std::sync::{Arc, Mutex};
 
 use bevy::asset::RenderAssetUsages;
 use bevy::ecs::system::SystemParam;
+use bevy::math::Affine3A;
 use bevy::mesh::skinning::{SkinnedMesh as Skin, SkinnedMeshInverseBindposes};
 use bevy::mesh::{Indices, MeshTag, PrimitiveTopology, VertexAttributeValues};
 use bevy::prelude::*;
+use bevy::tasks::ComputeTaskPool;
 use ragdoll::slice::{
-    CapMesh, CollarMesh, MeshData, NodeDriver, RigidCut, Side, SliceArgs, SliceOutput, SlicePlane,
-    SlotNode, node_drivers, rigid_cut, settle_whole_side, skin_slots, slice_mesh,
+    CAP_DOME_M, CAP_RELIEF_M, CapMesh, CollarMesh, LimbBone, LimbEdge, MeshData, NodeDriver,
+    RigidCut, Rim, Side, SkinSlots, SliceArgs, SliceOutput, SlicePlane, SlotNode, close_garments,
+    limb_edges, node_drivers, plane_through_limb, rigid_cut, scope_of, settle_whole_side,
+    skin_slots, slice_ends, slice_mesh, slice_open_garment,
 };
-use ragdoll::{Frame, Material};
+use ragdoll::{Frame, Group, Material};
 use sim::SimId;
 
 use crate::sever_fx::{
     CLIP_BLADE_FLESH, CLIP_SABER_FLESH, CLIP_SABER_METAL, DroidSparker, SEAR_SOUNDS, SeverFx,
     build_wound_noise_image,
 };
+use game_render::body_levels::BodyLevels;
+use game_render::helper_joints::HelperJoints;
 use game_render::material::OdysseyMaterial;
 use kjk_game::blaster_view::{BlasterShots, Pulse};
 use kjk_game::dismemberment::{
     Cuts, CutsUndone, DismemberPunch, Edge, SMOULDER, Sever, Severed, roll,
 };
 use kjk_game::lights::{GpuLight, fight_kind};
-use kjk_game::ragdolls::Doll;
+pub use kjk_game::ragdolls::classify_scoped_nodes;
+use kjk_game::ragdolls::{Doll, blade_part_frame};
+use kjk_game::remade::{Core, Layer, Remade};
 use kjk_game::sim_host::DismemberSlowRequest;
 use kjk_game::sound::{Cue, Cues};
+use work::{Job, Work};
 
 /// Carries out the cuts in play: parts the bodies, draws the wounds, their
 /// smoke, sparks and lights, and undoes every cut when the world starts
@@ -56,6 +68,7 @@ impl Plugin for SeveringPlugin {
         app.init_resource::<Smoulders>()
             .init_resource::<ReboundWeapons>()
             .init_resource::<SeverFx>()
+            .init_resource::<Cuttings>()
             .add_systems(
                 PostUpdate,
                 (
@@ -70,6 +83,7 @@ impl Plugin for SeveringPlugin {
                     .before(bevy::transform::TransformSystems::Propagate)
                     .before(bevy::asset::AssetEventSystems),
             )
+            .add_systems(Startup, make_wound_noise)
             .add_systems(Update, (cool, crate::sever_fx::ensure_audio_clips))
             .add_systems(
                 PostUpdate,
@@ -321,41 +335,6 @@ pub fn classify_bevy_mesh_side(
             if !used(vi) {
                 continue;
             }
-            if let Some(mask) = allow_pos_slots {
-                let mut w_allow = 0.0f32;
-                let mut w_total = 0.0f32;
-                let mut all_pure_pos = slot_sides.is_some();
-                for k in 0..4 {
-                    if ws[k] > 0.0 {
-                        let slot = usize::from(js[k]);
-                        w_total += ws[k];
-                        let in_mask = mask.get(slot).copied().unwrap_or(false);
-                        if in_mask {
-                            w_allow += ws[k];
-                        }
-                        if !in_mask
-                            || slot_sides.and_then(|ss| ss.get(slot).copied().flatten())
-                                != Some(Side::Pos)
-                        {
-                            all_pure_pos = false;
-                        }
-                    }
-                }
-                if w_total <= 0.0 || w_allow < 0.5 * w_total {
-                    any_neg = true;
-                    if any_pos {
-                        return Some(None);
-                    }
-                    continue;
-                }
-                if all_pure_pos {
-                    any_pos = true;
-                    if any_neg {
-                        return Some(None);
-                    }
-                    continue;
-                }
-            }
             let p0 = Vec3::from_array(p0);
             let pw = if ws[1] == 0.0 && ws[2] == 0.0 && ws[3] == 0.0 && ws[0] > 0.0 {
                 skin_mats
@@ -389,6 +368,42 @@ pub fn classify_bevy_mesh_side(
                 }
             };
             let d = plane.signed_distance(pw);
+            // The same rule as in `slice_mesh`.
+            if let Some(mask) = allow_pos_slots {
+                let mut w_allow = 0.0f32;
+                let mut w_total = 0.0f32;
+                let mut all_pure_pos = slot_sides.is_some();
+                for k in 0..4 {
+                    if ws[k] > 0.0 {
+                        let slot = usize::from(js[k]);
+                        w_total += ws[k];
+                        let in_mask = mask.get(slot).copied().unwrap_or(false);
+                        if in_mask {
+                            w_allow += ws[k];
+                        }
+                        if !in_mask
+                            || slot_sides.and_then(|ss| ss.get(slot).copied().flatten())
+                                != Some(Side::Pos)
+                        {
+                            all_pure_pos = false;
+                        }
+                    }
+                }
+                let share = if w_total > 0.0 {
+                    w_allow / w_total
+                } else {
+                    0.0
+                };
+                let gone = scope_of(share, d) >= 0.0;
+                if !gone || all_pure_pos {
+                    any_neg |= !gone;
+                    any_pos |= gone;
+                    if any_neg && any_pos {
+                        return Some(None);
+                    }
+                    continue;
+                }
+            }
             if d < -1.0e-5 {
                 any_neg = true;
             } else if d > 1.0e-5 {
@@ -470,6 +485,679 @@ fn extract_mesh_data(mesh: &Mesh) -> Option<MeshData> {
     })
 }
 
+/// The kinds of a garment's cut end in the shader's `params.uv_offset.y`.
+/// Whether the garment is metal or cloth is in the vertex alpha of the cap.
+fn garment_kind(edge: Edge) -> f32 {
+    match edge {
+        Edge::Saber => 4.0,
+        Edge::Blade => 5.0,
+    }
+}
+
+/// How far the cap of the limb lies over the cap of the clothes around it, in
+/// metres. Both lie in the plane of the cut, and without the step they would
+/// flicker.
+const LAYER_STEP: f32 = 0.0003;
+
+/// How far from the cut the skin below the clothes is drawn, in metres. Cloth
+/// that stands away from the body leaves a gap at the cut, and through the gap
+/// one would see that the body has no skin there.
+const COVERED_SKIN: f32 = 0.12;
+
+/// How deep that skin lies below its true place, in metres. It then lies below
+/// skin that is drawn anyway, and does not come through tight cloth.
+const COVERED_DEPTH: f32 = 0.005;
+
+/// Adds the skin around the cut to the closed end `cap` of a limb. Its vertex
+/// alpha is 0, and that of the end itself is 1.
+fn with_skin(mut cap: CapMesh, skin: CollarMesh) -> CapMesh {
+    if cap.indices.is_empty() {
+        return cap;
+    }
+    let first = cap.positions.len() as u32;
+    let places = (skin.positions.iter().zip(&skin.normals)).map(|(at, normal)| {
+        let deep = Vec3::from_array(*at) - Vec3::from_array(*normal) * COVERED_DEPTH;
+        deep.to_array()
+    });
+    cap.positions.extend(places);
+    cap.normals.extend(skin.normals);
+    cap.uvs.extend(skin.uvs);
+    (cap.colors).extend(skin.colors.iter().map(|&[r, g, b, _]| [r, g, b, 0.0]));
+    cap.joints.extend(skin.joints);
+    cap.weights.extend(skin.weights);
+    cap.indices
+        .extend(skin.indices.iter().map(|corner| first + corner));
+    cap
+}
+
+/// A closed end of a dressed body. It is spawned when all meshes of the body are
+/// cut.
+struct OwedCap {
+    cap: CapMesh,
+    skin: Skin,
+    is_pos: bool,
+}
+
+/// The open edge of a garment, and for each of its points the place in the plane
+/// of the cut and whether the garment is metal there.
+type OpenEdge = (Rim, Vec<(Vec2, bool)>);
+
+/// The edges of the garments of one body while their slices are made. The
+/// outline of a sleeve can run through several meshes, so the last slice closes
+/// the edges of all of them together.
+struct OpenEdges {
+    /// How many garments are still without a slice.
+    left: usize,
+    edges: Vec<OpenEdge>,
+}
+
+/// Closes the edges of the garments of a body. The bones of the limb inside
+/// them, which `args` has, move the closed ends.
+fn garment_ends(edges: Vec<OpenEdge>, args: &SliceArgs<'_>) -> [CapMesh; 2] {
+    let (rims, metal): (Vec<Rim>, Vec<_>) = edges.into_iter().unzip();
+    let metal = metal.concat();
+    let mut ends = close_garments(rims, args);
+    for cap in &mut ends {
+        mark_metal(cap, &metal);
+    }
+    ends
+}
+
+/// Writes into the vertex alpha of a garment's cap whether the garment is
+/// metal there: 1 for metal and 0 for cloth. `rim` has the points of the edge
+/// in the plane of the cut, and the nearest one decides.
+fn mark_metal(cap: &mut CapMesh, rim: &[(Vec2, bool)]) {
+    let mixed = rim.iter().any(|(_, metal)| *metal);
+    for (at, color) in cap.uvs.iter().zip(&mut cap.colors) {
+        let away = |point: Vec2| point.distance_squared(Vec2::from_array(*at));
+        let nearest =
+            (rim.iter().filter(|_| mixed)).min_by(|(a, _), (b, _)| away(*a).total_cmp(&away(*b)));
+        color[3] = match nearest {
+            Some((_, true)) => 1.0,
+            _ => 0.0,
+        };
+    }
+}
+
+/// The bones that move the two closed ends of the limb of a dressed body, and
+/// those of its garments: the bones of the body, and those of the piece that is
+/// cut off.
+fn core_skins(
+    core: &Core,
+    cut: &SkinCut,
+    binds: &mut Assets<SkinnedMeshInverseBindposes>,
+    nodes: &[Entity],
+    pos_nodes: &[Option<Entity>],
+) -> Option<[Skin; 2]> {
+    let own: Vec<Entity> = (core.joints.iter())
+        .map(|&node| nodes.get(node).copied())
+        .collect::<Option<_>>()?;
+    let fallback = (core.joints.get(usize::from(cut.slots.fallback.1)))
+        .and_then(|&node| pos_nodes.get(node).copied().flatten())
+        .or_else(|| pos_nodes.iter().flatten().copied().next());
+    let gone: Vec<Entity> = (core.joints.iter().zip(&own))
+        .map(|(&node, &own)| {
+            (pos_nodes.get(node).copied().flatten())
+                .or(fallback)
+                .unwrap_or(own)
+        })
+        .collect();
+    let inverse_bindposes = binds.add(SkinnedMeshInverseBindposes::from(core.binds.clone()));
+    Some([own, gone].map(|joints| Skin {
+        inverse_bindposes: inverse_bindposes.clone(),
+        joints,
+    }))
+}
+
+/// The closed ends `caps` with the bones that move them.
+fn owed([kept, gone]: [CapMesh; 2], [own, other]: &[Skin; 2]) -> [OwedCap; 2] {
+    [(kept, own, false), (gone, other, true)].map(|(cap, skin, is_pos)| OwedCap {
+        cap,
+        skin: skin.clone(),
+        is_pos,
+    })
+}
+
+/// What a cut knows of the body it goes through.
+struct Wounded<'a> {
+    root: Entity,
+    sever: &'a Sever,
+    drivers: &'a [NodeDriver],
+    scoped_nodes: Option<&'a [bool]>,
+    node_index: &'a HashMap<Entity, usize>,
+    /// The place of every entity below the root, in the space of the body.
+    frames: &'a HashMap<Entity, Frame>,
+    /// The loose cloth where it was when the solver let go of it.
+    cloth: &'a HashMap<Entity, (Handle<Mesh>, u32, Vec<Vec3>)>,
+    solving: Option<&'a kjk_game::loose_parts::Solving>,
+    origin: Option<&'a kjk_game::scene::RenderOrigin>,
+    levels: Option<&'a BodyLevels>,
+    stroke: Stroke,
+}
+
+/// What the slices of a cut need to know of the blow.
+#[derive(Clone, Copy)]
+struct Stroke {
+    seed: f32,
+    is_saber: bool,
+}
+
+impl Stroke {
+    fn collar_width(self, is_open_sheet: bool) -> f32 {
+        if self.is_saber && !is_open_sheet {
+            COLLAR_WIDTH_M
+        } else {
+            0.0
+        }
+    }
+}
+
+/// One mesh of a body as it hangs at the moment of the cut.
+struct Hanging {
+    data: MeshData,
+    /// Whether the whole mesh is cloth with one side.
+    is_open_sheet: bool,
+    /// The vertices that are such cloth, in a mesh that also has a solid part.
+    open_verts: Option<Vec<bool>>,
+}
+
+/// The tables that slicing one skinned mesh needs.
+struct SkinCut {
+    /// The body node of each joint. None for a joint of a model that hangs on
+    /// the body, such as a head.
+    body_nodes: Vec<Option<usize>>,
+    in_scope: Option<Vec<bool>>,
+    matrices: Vec<Mat4>,
+    positions: Vec<Vec3>,
+    slots: SkinSlots,
+}
+
+impl SkinCut {
+    /// The side that the bone `slot` is posed on. None for both sides.
+    fn side(&self, slot: u16) -> Option<Side> {
+        (self.slots.sides.get(usize::from(slot)).copied()).flatten()
+    }
+
+    /// The slot of the body node `node`.
+    fn slot_of(&self, node: usize) -> Option<u16> {
+        let slot = (self.body_nodes.iter()).position(|own| *own == Some(node))?;
+        u16::try_from(slot).ok()
+    }
+
+    fn args<'a>(
+        &'a self,
+        stroke: Stroke,
+        plane: SlicePlane,
+        (is_open_sheet, open_verts): (bool, Option<&'a [bool]>),
+        slot_side: &'a dyn Fn(u16) -> Option<Side>,
+    ) -> SliceArgs<'a> {
+        SliceArgs {
+            plane,
+            skin_matrices: &self.matrices,
+            slot_side,
+            slot_positions: &self.positions,
+            slot_neg_island: &self.slots.neg_island,
+            slot_pos_island: &self.slots.pos_island,
+            fallback_slot: self.slots.fallback,
+            open_sheet: is_open_sheet,
+            open_verts,
+            allow_pos_slots: self.in_scope.as_deref(),
+            cut_seed: stroke.seed,
+            collar_width: stroke.collar_width(is_open_sheet),
+        }
+    }
+}
+
+impl Wounded<'_> {
+    /// Whether the cut may go through what hangs on the node `hook`.
+    fn in_scope(&self, hook: Option<usize>) -> bool {
+        self.scoped_nodes
+            .is_none_or(|scope| hook.is_some_and(|node| scope.get(node).copied().unwrap_or(false)))
+    }
+
+    /// The mesh of `entity` with its loose cloth and its swinging parts where
+    /// they are. None for a mesh that the program keeps no copy of.
+    fn hanging(
+        &self,
+        (entity, parent, frame): (Entity, Entity, Frame),
+        (mesh, skin): (&Mesh, Option<&Skin>),
+        binds: &Assets<SkinnedMeshInverseBindposes>,
+        dangly: Option<&kjk_game::dangly::Dangly>,
+    ) -> Option<Hanging> {
+        let mut data = extract_mesh_data(mesh)?;
+        let cloth = self.cloth.get(&entity);
+
+        // Bake live billowed cloth vertices (detached from `loose_parts::drape`) or `Dangly` sway!
+        let mut is_open_sheet = false;
+        let mut open_verts: Option<Vec<bool>> = None;
+        if let Some((_, first_slot, bevy_world_pts)) = cloth {
+            if let Ok(VertexAttributeValues::Uint32(slots)) =
+                mesh.try_attribute(kjk_game::dangly::SLOT)
+            {
+                let mut ov = vec![false; data.positions.len()];
+                let mut cloth_count = 0usize;
+                let inv_root = self.sever.cut_root.inverse();
+                let inv_bind_opt = skin.and_then(|s| binds.get(&s.inverse_bindposes));
+                for (vi, &slot_val) in slots.iter().enumerate() {
+                    if slot_val == kjk_game::dangly::NO_SLOT || vi >= data.positions.len() {
+                        continue;
+                    }
+                    ov[vi] = true;
+                    cloth_count += 1;
+                    let local_slot = (slot_val.saturating_sub(*first_slot) / 2) as usize;
+                    if let Some(&bw) = bevy_world_pts.get(local_slot) {
+                        let gw = kjk_game::scene::to_game_world(bw, self.origin);
+                        // Un-skin live cloth vertex back to rest space so the planar
+                        // slicer sees its exact billowed cloth shape!
+                        if let (Some(sk), Some(bp)) = (skin, inv_bind_opt) {
+                            let mut m = Mat4::ZERO;
+                            let mut wsum = 0.0f32;
+                            for k in 0..4 {
+                                let w = data.weights[vi][k];
+                                let j = usize::from(data.joints[vi][k]);
+                                if w > 0.0
+                                    && let (Some(&je), Some(&ib)) = (sk.joints.get(j), bp.get(j))
+                                    && let Some(&jf) = self.frames.get(&je)
+                                {
+                                    let wf = self.sever.cut_root.then(jf);
+                                    m += Mat4::from_rotation_translation(
+                                        wf.rotation,
+                                        wf.translation,
+                                    ) * ib
+                                        * w;
+                                    wsum += w;
+                                }
+                            }
+                            if wsum > 1.0e-4 && m.determinant().abs() > 1.0e-8 {
+                                data.positions[vi] =
+                                    (m * (1.0 / wsum)).inverse().transform_point3(gw).to_array();
+                            }
+                        } else {
+                            let mp = inv_root.point(gw);
+                            data.positions[vi] = frame.inverse().point(mp).to_array();
+                        }
+                    }
+                }
+                // Robed humanoid bodies mix solid torso/limbs (`NO_SLOT`) with a draped
+                // cloth skirt (`SLOT != NO_SLOT`): only treat as a pure open sheet when
+                // the entire mesh is cloth; otherwise cap solid body loops normally!
+                if cloth_count >= data.positions.len() {
+                    is_open_sheet = true;
+                } else if cloth_count > 0 {
+                    open_verts = Some(ov);
+                }
+            }
+        } else if let Some(ov) = self
+            .solving
+            .and_then(|s| s.skirt_open_mask(self.root, parent, data.positions.len()))
+        {
+            if ov.iter().all(|&b| b) {
+                is_open_sheet = true;
+            } else {
+                open_verts = Some(ov);
+            }
+        } else if let Some(dangly) = dangly {
+            let shown = dangly.shown();
+            if shown.len() == data.positions.len() {
+                for (dst, &src) in data.positions.iter_mut().zip(shown) {
+                    *dst = src.to_array();
+                }
+            }
+            is_open_sheet = true;
+        }
+        Some(Hanging {
+            data,
+            is_open_sheet,
+            open_verts,
+        })
+    }
+
+    /// The work of slicing the limb inside the dressed body `body`, and every
+    /// skinned mesh of `subtree`. The slices are made side by side, because a
+    /// dressed body has many large meshes. A mesh that the cut leaves alone has
+    /// no slice.
+    ///
+    /// A cut of one arm or leg may move and turn the plane a little, so that it
+    /// crosses the limb alone (`plane_through_limb`). `Slicing` has that plane.
+    fn slicing(
+        &self,
+        subtree: &[(Entity, Frame, Option<usize>)],
+        body: Option<&Arc<Remade>>,
+        (meshes, binds, materials): (
+            &Assets<Mesh>,
+            &Assets<SkinnedMeshInverseBindposes>,
+            &Assets<OdysseyMaterial>,
+        ),
+        parts: &Query<BodyMesh, (Without<WoundCap>, Without<Piece>)>,
+    ) -> Slicing {
+        let mut skinned = Vec::new();
+        for &(entity, frame, hook) in subtree {
+            let Ok((_, mesh, Some(skin), material, parent, _, _, dangly, _)) = parts.get(entity)
+            else {
+                continue;
+            };
+            if materials.get(&material.0).is_none_or(is_unseen) {
+                continue;
+            }
+            let Some(mesh) = meshes.get(&mesh.0) else {
+                continue;
+            };
+            skinned.push((entity, parent.parent(), frame, hook, mesh, skin, dangly));
+        }
+        // First the meshes as they hang, and where the limb begins on each one.
+        let bone = self.limb_bone();
+        let edges = |mesh: &MeshData, cut: &SkinCut, open: Option<&[bool]>| {
+            (bone.and(cut.in_scope.as_deref()))
+                .map(|limb| limb_edges(mesh, &cut.matrices, limb, open))
+                .unwrap_or_else(Vec::new)
+        };
+        let mut layers: Vec<Vec<LimbEdge>> = vec![Vec::new(); skinned.len() + 1];
+        let (core_layer, mesh_layers) = layers.split_first_mut().expect("the limb has a layer");
+        let core = body.and_then(|body| body.core());
+        let core = core.map(|core| (core, self.core_cut(core)));
+        let mut hung: Vec<Option<(Hanging, Option<SkinCut>)>> = Vec::new();
+        hung.resize_with(skinned.len(), || None);
+        let mut jobs: Vec<Box<dyn FnOnce() + Send + '_>> = Vec::new();
+        if let Some((core, cut)) = &core {
+            jobs.push(Box::new(|| *core_layer = edges(&core.mesh, cut, None)));
+        }
+        for ((hung, layer), &(entity, parent, frame, hook, mesh, skin, dangly)) in
+            hung.iter_mut().zip(mesh_layers).zip(&skinned)
+        {
+            let edges = &edges;
+            jobs.push(Box::new(move || {
+                let at = (entity, parent, frame);
+                let Some(hanging) = self.hanging(at, (mesh, Some(skin)), binds, dangly) else {
+                    return;
+                };
+                if !hanging.data.is_skinned() {
+                    *hung = Some((hanging, None));
+                    return;
+                }
+                let Some(cut) = self.skin_cut((skin, binds), frame, hook) else {
+                    return;
+                };
+                if !hanging.is_open_sheet {
+                    *layer = edges(&hanging.data, &cut, hanging.open_verts.as_deref());
+                }
+                *hung = Some((hanging, Some(cut)));
+            }));
+        }
+        side_by_side(jobs);
+        let plane = bone.map_or(self.sever.plane, |bone| {
+            plane_through_limb(self.sever.plane, bone, &layers)
+        });
+
+        // Then the slices.
+        let stroke = self.stroke;
+        let core = core.map(|(_, cut)| Arc::new(cut));
+        // The limb has no helper joints. The largest bone of a joint stands for
+        // it there.
+        let helpers: Arc<[(usize, usize)]> = (body.iter())
+            .flat_map(|body| &body.levels[0].joints)
+            .map(|joint| (joint.node, joint.main()))
+            .collect();
+        let open = Arc::new(Mutex::new(OpenEdges {
+            left: 0,
+            edges: Vec::new(),
+        }));
+        let mut jobs: Vec<Job<Slice>> = Vec::new();
+        for (hung, &(entity, ..)) in hung.into_iter().zip(&skinned) {
+            let Some((mut hanging, cut)) = hung else {
+                continue;
+            };
+            let Some(cut) = cut else {
+                jobs.push(Box::new(move || Slice::Mesh(entity, (hanging, None), None)));
+                continue;
+            };
+            let metal = match (self.levels).and_then(|levels| levels.layer(entity)) {
+                Some(Layer::Garment(metal)) => core.clone().map(|limb| (metal.to_vec(), limb)),
+                _ => None,
+            };
+            let (open, helpers) = (open.clone(), helpers.clone());
+            if metal.is_some() {
+                open.lock().expect("no slice failed").left += 1;
+            }
+            jobs.push(Box::new(move || {
+                let side = |slot: u16| cut.side(slot);
+                let sheet = (hanging.is_open_sheet, hanging.open_verts.as_deref());
+                let args = cut.args(stroke, plane, sheet, &side);
+                let mut ends = None;
+                let mut done = match &metal {
+                    Some((metal, limb)) => {
+                        let (done, mut rim) = slice_open_garment(&hanging.data, &args);
+                        let points = (rim.points(plane))
+                            .map(|(at, near)| (at, metal.get(near as usize) == Some(&true)))
+                            .collect();
+                        rim.rebind(&|slot| {
+                            let node = cut.body_nodes[usize::from(slot)]?;
+                            let helper = helpers.iter().find(|(helper, _)| *helper == node);
+                            limb.slot_of(helper.map_or(node, |(_, main)| *main))
+                        });
+                        let mut open = open.lock().expect("no slice failed");
+                        open.left -= 1;
+                        open.edges.push((rim, points));
+                        if open.left == 0 {
+                            let edges = std::mem::take(&mut open.edges);
+                            drop(open);
+                            let side = |slot: u16| limb.side(slot);
+                            let args = limb.args(stroke, plane, (false, None), &side);
+                            ends = Some(garment_ends(edges, &args));
+                        }
+                        done
+                    }
+                    None => slice_mesh(&hanging.data, &args),
+                };
+                let mut settled = false;
+                if !done.straddled {
+                    let side = done.whole_side.unwrap_or(Side::Neg);
+                    let (side, changed) = settle_whole_side(&mut hanging.data, side, &args);
+                    done.whole_side = Some(side);
+                    settled = changed;
+                }
+                Slice::Mesh(entity, (hanging, Some((cut, done, settled))), ends)
+            }));
+        }
+        if let Some((cut, body)) = core.zip(body.cloned()) {
+            jobs.push(Box::new(move || {
+                let side = |slot: u16| cut.side(slot);
+                let args = SliceArgs {
+                    collar_width: COVERED_SKIN,
+                    ..cut.args(stroke, plane, (false, None), &side)
+                };
+                let done = match body.core() {
+                    Some(core) => slice_ends(&core.mesh, &args),
+                    None => SliceOutput::default(),
+                };
+                Slice::Limb((cut, done))
+            }));
+        }
+        Slicing {
+            plane,
+            work: Work::new(jobs),
+        }
+    }
+
+    /// The tables for slicing the limb inside a dressed body.
+    fn core_cut(&self, core: &Core) -> SkinCut {
+        let (matrices, positions) = (core.joints.iter().zip(&core.binds))
+            .map(|(&node, bind)| {
+                let at = self.sever.cut_pose.get(node).copied();
+                let at = (self.sever.cut_root).then(at.unwrap_or(Frame::IDENTITY));
+                let place = Mat4::from_rotation_translation(at.rotation, at.translation);
+                (place * *bind, at.translation)
+            })
+            .unzip();
+        let nodes: Vec<SlotNode> = core
+            .joints
+            .iter()
+            .map(|&node| SlotNode::Body(node))
+            .collect();
+        SkinCut {
+            body_nodes: core.joints.iter().copied().map(Some).collect(),
+            in_scope: self.scoped_nodes.map(|scope| {
+                (core.joints.iter())
+                    .map(|&node| scope.get(node).copied().unwrap_or(false))
+                    .collect()
+            }),
+            matrices,
+            positions,
+            slots: skin_slots(self.drivers, &nodes, None),
+        }
+    }
+
+    /// The bone that a cut of one arm or leg goes through. None for a cut
+    /// through the whole body and for a cut that takes the head.
+    fn limb_bone(&self) -> Option<LimbBone> {
+        let mask = self.sever.part_mask.as_deref()?;
+        let is_cut = |part: usize| mask.get(part).copied().unwrap_or(false);
+        let parts = &self.sever.doll.template.parts;
+        let (_, part) = (parts.iter().enumerate())
+            .find(|(i, part)| is_cut(*i) && !part.parent.is_some_and(is_cut))?;
+        if matches!(part.group, Group::Core | Group::Head) {
+            return None;
+        }
+        let place = self.sever.cut_pose.get(part.node).copied()?;
+        let (joint, along, length, _) = blade_part_frame(part, self.sever.cut_root.then(place))?;
+        Some(LimbBone {
+            joint,
+            along,
+            length,
+        })
+    }
+
+    /// The tables for slicing the mesh that `skin` moves. None when the cut
+    /// may not go through it.
+    fn skin_cut(
+        &self,
+        (skin, binds): (&Skin, &Assets<SkinnedMeshInverseBindposes>),
+        frame: Frame,
+        hook: Option<usize>,
+    ) -> Option<SkinCut> {
+        let inverse = binds.get(&skin.inverse_bindposes)?;
+        // The joints belong to the skeleton of the body, or to a model that
+        // hangs on it (`headhook`).
+        let body_nodes: Vec<Option<usize>> = (skin.joints.iter())
+            .map(|joint| self.node_index.get(joint).copied())
+            .collect();
+        let is_body_skin = body_nodes.iter().any(Option::is_some);
+        // A cut through one limb leaves the models that hang on the body, such
+        // as a head, unless the bone they hang on belongs to that limb.
+        if !is_body_skin && !self.in_scope(hook) {
+            return None;
+        }
+        let in_scope = self.scoped_nodes.filter(|_| is_body_skin).map(|scope| {
+            (body_nodes.iter())
+                .map(|node| node.is_some_and(|node| scope.get(node).copied().unwrap_or(false)))
+                .collect()
+        });
+        let mut matrices = Vec::with_capacity(skin.joints.len());
+        let mut positions = Vec::with_capacity(skin.joints.len());
+        let mut slot_nodes: Vec<SlotNode> = Vec::with_capacity(skin.joints.len());
+        for (j, joint) in skin.joints.iter().enumerate() {
+            let at = self.frames.get(joint).copied().unwrap_or(frame);
+            let at = self.sever.cut_root.then(at);
+            let bind = inverse.get(j).copied().unwrap_or(Mat4::IDENTITY);
+            matrices.push(Mat4::from_rotation_translation(at.rotation, at.translation) * bind);
+            positions.push(at.translation);
+            slot_nodes.push(body_nodes[j].map_or(SlotNode::Child, SlotNode::Body));
+        }
+        Some(SkinCut {
+            slots: skin_slots(self.drivers, &slot_nodes, hook),
+            body_nodes,
+            in_scope,
+            matrices,
+            positions,
+        })
+    }
+}
+
+/// The slice of the limb inside a dressed body, and the tables for it.
+type CoreSlice = (Arc<SkinCut>, SliceOutput);
+
+/// Makes the picture of noise that every wound uses. It takes about 1 ms, so it
+/// is made when the game starts and not at the first cut.
+fn make_wound_noise(mut fx: ResMut<SeverFx>, mut images: ResMut<Assets<Image>>) {
+    fx.wound_noise_tex = Some(images.add(build_wound_noise_image()));
+}
+
+/// A slice of a body that is cut.
+enum Slice {
+    /// That of the limb inside a dressed body.
+    Limb(CoreSlice),
+    /// That of a skinned mesh. The garment that was cut last also has the
+    /// closed ends of all garments.
+    Mesh(Entity, Sliced, Option<[CapMesh; 2]>),
+}
+
+/// A mesh as it hangs, and its slice when bones move it. The last value says
+/// whether a mesh that stays whole has new weights (`settle_whole_side`).
+type Sliced = (Hanging, Option<(SkinCut, SliceOutput, bool)>);
+
+/// The slices of one body while they are made (`Wounded::slicing`).
+struct Slicing {
+    /// The plane that all of them are cut in.
+    plane: SlicePlane,
+    work: Work<Slice>,
+}
+
+/// Runs every job. They run side by side on the threads that Bevy keeps for
+/// the work of a frame.
+fn side_by_side(jobs: Vec<Box<dyn FnOnce() + Send + '_>>) {
+    match ComputeTaskPool::try_get().filter(|_| jobs.len() > 1) {
+        Some(pool) => {
+            pool.scope(|scope| {
+                for job in jobs {
+                    scope.spawn(async move { job() });
+                }
+            });
+        }
+        None => jobs.into_iter().for_each(|job| job()),
+    }
+}
+
+/// A body whose slices are being made, and all that was found out about it at
+/// the moment of the cut.
+struct Cutting {
+    root: Entity,
+    nodes: Vec<Entity>,
+    sever: Sever,
+    drivers: Vec<NodeDriver>,
+    scoped_nodes: Option<Vec<bool>>,
+    /// The nodes of the piece that is cut off.
+    pos_nodes: Vec<Option<Entity>>,
+    node_index: HashMap<Entity, usize>,
+    /// `Wounded::frames`.
+    frames: HashMap<Entity, Frame>,
+    /// `Wounded::cloth`.
+    cloth: HashMap<Entity, (Handle<Mesh>, u32, Vec<Vec3>)>,
+    /// Everything below the root, with its place and the node it hangs on.
+    subtree: Vec<(Entity, Frame, Option<usize>)>,
+    stroke: Stroke,
+    slicing: Slicing,
+    /// For how many frames it has waited for its slices.
+    waited: u32,
+    /// How long the frames have worked on it so far.
+    ms: f64,
+}
+
+/// The dressed bodies whose slices are being made. The slices of such a body
+/// are 10 to 20 ms of work. The frame of the blow gives it to other threads,
+/// and the next frame puts the slices in place. Until then the body is drawn
+/// whole.
+#[derive(Resource, Default)]
+pub struct Cuttings(Vec<Cutting>);
+
+/// For how many frames a dressed body may wait for its slices. After that the
+/// frame helps to make them.
+const LONGEST_WAIT: u32 = 3;
+
+/// Whether a mesh with this material is not a part of the body that is seen:
+/// a mesh that only shows its motion, glows for others or lists its quads.
+fn is_unseen(material: &OdysseyMaterial) -> bool {
+    material.motion_only || material.emitted.is_some() || material.listed_quads
+}
+
 /// Encodes `(edge, material)` into the shader's `params.uv_offset.y` kind value.
 fn wound_kind(edge: Edge, material: Material) -> f32 {
     match (edge, material) {
@@ -480,53 +1168,24 @@ fn wound_kind(edge: Edge, material: Material) -> f32 {
     }
 }
 
-/// Maps every skeleton node `0..rest.len()` to whether it belongs to the
-/// allowed subtree of a scoped (`part_mask`) limb/head cut.
-pub fn classify_scoped_nodes(doll: &Doll, part_mask: &[bool]) -> Vec<bool> {
-    let n = doll.rest.len();
-    let mut part_by_node: Vec<Option<usize>> = vec![None; n];
-    for (pi, part) in doll.template.parts.iter().enumerate() {
-        if part.node < n {
-            part_by_node[part.node] = Some(pi);
+/// Sets the frames of the helper joints of the outfits in `pose`, which has the
+/// frames of all nodes of the body.
+fn pose_helpers(body: &Remade, pose: &mut [Frame]) {
+    for joint in &body.levels[0].joints {
+        let place = |bone: usize| {
+            let at = pose.get(joint.bones[bone].node)?;
+            Some(Affine3A::from_rotation_translation(
+                at.rotation,
+                at.translation,
+            ))
+        };
+        if let Some(own) = joint.follow(place)
+            && let Some(frame) = pose.get_mut(joint.node)
+        {
+            let (_, turn, at) = own.to_scale_rotation_translation();
+            *frame = Frame::new(at, turn);
         }
     }
-    for rider in &doll.template.riders {
-        if rider.node < n && part_by_node[rider.node].is_none() {
-            part_by_node[rider.node] = Some(rider.part);
-        }
-    }
-    let mut in_scope: Vec<bool> = (0..n)
-        .map(|node| {
-            let mut cur = Some(node);
-            while let Some(ni) = cur {
-                if let Some(pi) = part_by_node[ni] {
-                    return part_mask.get(pi).copied().unwrap_or(false);
-                }
-                cur = doll.rest[ni].0;
-            }
-            false
-        })
-        .collect();
-    // For integrated-head models (Type A: `torsoupr_g` -> `neck_g` -> `head_g`),
-    // include intermediate non-part neck bones directly above a scoped `Head`
-    // part so neck-level decapitations slice cleanly without pinching. Note
-    // that `ragdoll::slice::node_drivers` still places `neck_g` on `Side::Neg` (inherited
-    // from `chest`), so neck vertices above the cut plane are rebound onto
-    // `head_g` by `filter_skin_for_side`, while sibling children of `neck_g`
-    // (e.g. hood/hair bones) stay out of scope.
-    for (pi, part) in doll.template.parts.iter().enumerate() {
-        if part_mask.get(pi).copied().unwrap_or(false) && part.group == ragdoll::Group::Head {
-            let mut cur = doll.rest.get(part.node).and_then(|r| r.0);
-            while let Some(ni) = cur {
-                if part_by_node[ni].is_some() {
-                    break;
-                }
-                in_scope[ni] = true;
-                cur = doll.rest[ni].0;
-            }
-        }
-    }
-    in_scope
 }
 
 /// The frame of every node relative to its parent at the moment of the cut.
@@ -621,6 +1280,8 @@ pub struct SeverAuxParams<'w> {
     pub images: ResMut<'w, Assets<Image>>,
     pub view: Option<ResMut<'w, kjk_game::play_view::View>>,
     pub rebound: ResMut<'w, ReboundWeapons>,
+    pub cuttings: ResMut<'w, Cuttings>,
+    pub origin: Option<Res<'w, kjk_game::scene::RenderOrigin>>,
 }
 
 #[derive(Default)]
@@ -636,13 +1297,15 @@ pub struct SeverStats {
 /// Z-up space and firing all visceral impact effects.
 #[allow(clippy::too_many_arguments)]
 pub fn apply(
+    entities: &bevy::ecs::entity::Entities,
     mut cuts: ResMut<Cuts>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<OdysseyMaterial>>,
-    binds: Res<Assets<SkinnedMeshInverseBindposes>>,
+    mut binds: ResMut<Assets<SkinnedMeshInverseBindposes>>,
     children: Query<&Children>,
-    transforms: Query<&Transform>,
+    transforms: Query<(&Transform, Has<Rehung>)>,
     body_meshes: Query<BodyMesh, (Without<WoundCap>, Without<Piece>)>,
+    (mut levels, mut helpers): (Query<&mut BodyLevels>, Query<&mut HelperJoints>),
     marks: Marks,
     mut fx: SeverFxParams,
     mut aux: SeverAuxParams,
@@ -650,27 +1313,42 @@ pub fn apply(
     mut facts: ResMut<console::DumpFacts>,
     mut commands: Commands,
 ) {
+    // The dressed bodies whose slices are made. One that is gone is left out.
+    let mut ready: Vec<Cutting> = Vec::new();
+    for mut cutting in std::mem::take(&mut aux.cuttings.0) {
+        cutting.waited += 1;
+        if !levels.contains(cutting.root) {
+            continue;
+        }
+        if cutting.waited >= LONGEST_WAIT || cutting.slicing.work.is_done() {
+            ready.push(cutting);
+        } else {
+            aux.cuttings.0.push(cutting);
+        }
+    }
     let take = cuts.0.len().min(MAX_CUTS_PER_FRAME);
-    for (body_root, nodes, sever) in cuts.0.drain(..take) {
+    for (body_root, nodes, mut sever) in cuts.0.drain(..take) {
+        if !entities.contains_spawned(body_root) {
+            continue;
+        }
         let cut_started = std::time::Instant::now();
         stats.cuts += 1;
+        // The ragdoll does not know the helper joints of the outfits.
+        if let Ok(levels) = levels.get(body_root) {
+            pose_helpers(levels.body(), &mut sever.cut_pose);
+        }
 
         // 1. Mark victim severed so `body_marks` skips new post-kill saber marks.
         if let Some(ms) = aux.mark_state.as_deref_mut() {
             ms.severed_bodies.insert(sever.victim);
         }
 
-        // 2. Detach draped cloth & freeze cloth solver BEFORE slicing so
-        // `drape::drape` never overwrites sliced robes with `undrape` on frame 0!
-        let mut detached_cloth: HashMap<Entity, (Handle<Mesh>, u32, Vec<Vec3>)> = HashMap::new();
-        if let Some(draping) = aux.draping.as_deref_mut() {
-            for (e, own, first, world_pos) in draping.detach_for_sever(body_root) {
-                detached_cloth.insert(e, (own, first, world_pos));
-            }
-        }
-        if let Some(solving) = aux.solving.as_deref_mut() {
-            solving.freeze_severed(body_root);
-        }
+        // 2. The loose cloth where it is now.
+        let detached_cloth: HashMap<Entity, (Handle<Mesh>, u32, Vec<Vec3>)> =
+            (aux.draping.as_deref().into_iter())
+                .flat_map(|draping| draping.cloth_of(body_root))
+                .map(|(e, own, first, world_pos)| (e, (own, first, world_pos)))
+                .collect();
 
         // 3. Classify skeleton nodes & spawn `+`-side sibling bone entities directly
         // under `body_root`, initialized to post-step frame-0 transforms!
@@ -696,6 +1374,10 @@ pub fn apply(
                 commands.entity(body_root).add_child(sib);
                 *pos_node = Some(sib);
             }
+        }
+
+        if let Ok(mut helpers) = helpers.get_mut(body_root) {
+            helpers.cut(body_root, &pos_nodes);
         }
 
         // Map node entity -> skeleton node index for O(1) lookup.
@@ -792,42 +1474,25 @@ pub fn apply(
             }
         }
 
-        // Remove stale `ShadowMesh` on `body_root` so `shadow_tiles` & Ultra RT rebuild cleanly!
-        commands
-            .entity(body_root)
-            .remove::<game_render::shadow_tiles::ShadowMesh>();
-
-        // 4. Shared cap (`wound_cap`) and exterior molten-wrap collar (`wound_collar`) materials.
-        let cut_seed = (roll(sever.victim, sever.hit_tick, 7) >> 40) as f32 / ((1u32 << 24) as f32);
-        let is_saber = sever.edge == Edge::Saber;
-        let kind_f = wound_kind(sever.edge, sever.doll.template.material);
-        let cool_duration = match sever.doll.template.material {
-            Material::Metal => COOLING_METAL_S,
-            Material::Flesh => COOLING_FLESH_S,
+        let stroke = Stroke {
+            seed: (roll(sever.victim, sever.hit_tick, 7) >> 40) as f32 / ((1u32 << 24) as f32),
+            is_saber: sever.edge == Edge::Saber,
         };
-        let mut shared_cap_mat: Option<Handle<OdysseyMaterial>> = None;
-        let mut shared_collar_mat: Option<Handle<OdysseyMaterial>> = None;
-        // Lazily create ONE process-wide 256×256 dual-channel 3D noise LUT shared
-        // across every wound cap and exterior molten-wrap collar.
-        let wound_noise_lut = fx
-            .sever_fx
-            .wound_noise_tex
-            .get_or_insert_with(|| aux.images.add(build_wound_noise_image()))
-            .clone();
-
-        // Track best cross-section chord & centroid across all sliced meshes for VFX/smoke.
-        let mut best_area = 0.0f32;
-        let mut cut_centroid = sever.plane.point;
-        let mut cut_chord: Option<[Vec3; 2]> = None;
-        let mut neg_anchor_node: Option<Entity> = None;
-        let mut pos_anchor_node: Option<Entity> = None;
-
         // 5. BFS walk over the ENTIRE entity subtree under `body_root`, tracking
         // each entity's Game Z-up model-space `Frame` (no stale `GlobalTransform`!).
         let mut stack: Vec<(Entity, Frame, Option<usize>)> =
             vec![(body_root, Frame::IDENTITY, None)];
         let mut visited_nodes: HashMap<Entity, Frame> = HashMap::new();
         visited_nodes.insert(body_root, Frame::IDENTITY);
+        // A dressed body is cut in its largest model. The meshes of its
+        // smaller models go.
+        if let Ok(mut levels) = levels.get_mut(body_root) {
+            for mesh in levels.keep_largest(&mut commands) {
+                commands.entity(mesh).despawn();
+                visited_nodes.insert(mesh, Frame::IDENTITY);
+            }
+        }
+        let dressed = levels.get(body_root).ok();
         // Skip held/stowed weapon model subtrees so weapons stay intact in severed hands!
         if let Some(view) = aux.view.as_deref() {
             for wroot in view.cast.weapon_roots(sever.victim) {
@@ -855,10 +1520,9 @@ pub fn apply(
             } else if ent == body_root {
                 (Frame::IDENTITY, None)
             } else {
-                let local = transforms
-                    .get(ent)
-                    .ok()
-                    .map_or(Frame::IDENTITY, |t| Frame::new(t.translation, t.rotation));
+                let local = transforms.get(ent).ok().map_or(Frame::IDENTITY, |(t, _)| {
+                    Frame::new(t.translation, t.rotation)
+                });
                 (parent_frame.then(local), hook_node_idx)
             };
             visited_nodes.insert(ent, my_frame);
@@ -872,11 +1536,174 @@ pub fn apply(
             }
         }
 
-        // Precompute Game-Z-up world matrices of body nodes.
-        let to_game = kjk_game::scene::game_to_bevy().inverse();
+        let body = dressed.map(BodyLevels::body);
+        let wounded = Wounded {
+            root: body_root,
+            sever: &sever,
+            drivers: &drivers,
+            scoped_nodes: scoped_nodes.as_deref(),
+            node_index: &node_index,
+            frames: &visited_nodes,
+            cloth: &detached_cloth,
+            solving: aux.solving.as_deref(),
+            origin: aux.origin.as_deref(),
+            levels: dressed,
+            stroke,
+        };
+        let slicing = wounded.slicing(&subtree, body, (&meshes, &binds, &materials), &body_meshes);
+        let is_dressed = dressed.is_some();
+        let cutting = Cutting {
+            root: body_root,
+            nodes,
+            sever,
+            drivers,
+            scoped_nodes,
+            pos_nodes,
+            node_index,
+            frames: visited_nodes,
+            cloth: detached_cloth,
+            subtree,
+            stroke,
+            slicing,
+            waited: 0,
+            ms: cut_started.elapsed().as_secs_f64() * 1000.0,
+        };
+        if is_dressed {
+            cutting.slicing.work.start();
+            aux.cuttings.0.push(cutting);
+        } else {
+            ready.push(cutting);
+        }
+    }
+
+    for cutting in ready {
+        let cut_started = std::time::Instant::now();
+        let Cutting {
+            root: body_root,
+            nodes,
+            sever,
+            drivers,
+            scoped_nodes,
+            pos_nodes,
+            node_index,
+            frames: visited_nodes,
+            cloth: detached_cloth,
+            subtree,
+            stroke,
+            slicing: Slicing { plane, work },
+            waited: _,
+            ms: ms_before,
+        } = cutting;
+        let Stroke {
+            seed: cut_seed,
+            is_saber,
+        } = stroke;
+        let mut core_slice = None;
+        let mut closed_garments = None;
+        let mut sliced: HashMap<Entity, Sliced> = HashMap::new();
+        for slice in work.finish() {
+            match slice {
+                Slice::Limb(slice) => core_slice = Some(slice),
+                Slice::Mesh(entity, slice, ends) => {
+                    sliced.insert(entity, slice);
+                    closed_garments = closed_garments.or(ends);
+                }
+            }
+        }
+
+        // Let go of the loose cloth and stop its solver. Otherwise `drape::drape`
+        // would put the whole robe back over the pieces.
+        if let Some(draping) = aux.draping.as_deref_mut() {
+            draping.detach_for_sever(body_root);
+        }
+        if let Some(solving) = aux.solving.as_deref_mut() {
+            solving.freeze_severed(body_root);
+        }
+        let dressed = levels.get(body_root).ok();
+
+        // Remove stale `ShadowMesh` on `body_root` so `shadow_tiles` & Ultra RT rebuild cleanly!
+        commands
+            .entity(body_root)
+            .try_remove::<game_render::shadow_tiles::ShadowMesh>();
+
+        // 4. Shared cap (`wound_cap`) and exterior molten-wrap collar (`wound_collar`) materials.
+        let kind_f = wound_kind(sever.edge, sever.doll.template.material);
+        let cool_duration = match sever.doll.template.material {
+            Material::Metal => COOLING_METAL_S,
+            Material::Flesh => COOLING_FLESH_S,
+        };
+        let mut shared_cap_mat: Option<Handle<OdysseyMaterial>> = None;
+        let mut shared_collar_mat: Option<Handle<OdysseyMaterial>> = None;
+        // One picture of noise serves every closed end and every collar.
+        let wound_noise_lut = fx
+            .sever_fx
+            .wound_noise_tex
+            .get_or_insert_with(|| aux.images.add(build_wound_noise_image()))
+            .clone();
+
+        // Track best cross-section chord & centroid across all sliced meshes for VFX/smoke.
+        let mut best_area = 0.0f32;
+        let mut cut_chord: Option<[Vec3; 2]> = None;
+        let mut neg_anchor_node: Option<Entity> = None;
+        let mut pos_anchor_node: Option<Entity> = None;
+
         // Set when a `+` piece still weights a bone with no `+` sibling.
         let unposed = std::cell::Cell::new(false);
         let mut hooked_rehung: HashMap<Entity, bool> = HashMap::new();
+
+        // The closed ends of a dressed body: those of its garments, and those
+        // of the limb inside them.
+        let mut garment_cap_mat: Option<Handle<OdysseyMaterial>> = None;
+        let mut body_tag: Option<MeshTag> = None;
+        let body = dressed.map(BodyLevels::body);
+        let core = body.and_then(|body| body.core());
+        let wounded = Wounded {
+            root: body_root,
+            sever: &sever,
+            drivers: &drivers,
+            scoped_nodes: scoped_nodes.as_deref(),
+            node_index: &node_index,
+            frames: &visited_nodes,
+            cloth: &detached_cloth,
+            solving: aux.solving.as_deref(),
+            origin: aux.origin.as_deref(),
+            levels: dressed,
+            stroke,
+        };
+        let mut cut_centroid = plane.point;
+        let mut garment_caps = None;
+        let mut limb_caps = None;
+        if let Some((core, (cut, out))) = core.zip(core_slice)
+            && let Some(skins) = core_skins(core, &cut, &mut binds, &nodes, &pos_nodes)
+        {
+            garment_caps = closed_garments.map(|ends| owed(ends, &skins));
+            // The drawn skin has holes where clothes cover it, so its own cut
+            // would be open. The ends of the limb go through the whole skin, and
+            // each also has the skin around the cut.
+            limb_caps = out.straddled.then(|| {
+                let ends = [
+                    with_skin(out.neg_cap, out.neg_collar),
+                    with_skin(out.pos_cap, out.pos_collar),
+                ];
+                owed(ends, &skins)
+            });
+        }
+        let mut limb_area = None;
+        if let Some([kept, gone]) = &limb_caps
+            && !kept.cap.indices.is_empty()
+        {
+            // No garment takes the place of the limb as the middle of the cut.
+            best_area = f32::INFINITY;
+            limb_area = Some(kept.cap.area);
+            cut_centroid = kept.cap.centroid;
+            cut_chord = kept.cap.chord;
+            let anchor = |end: &OwedCap| {
+                let slot = usize::from(end.cap.dominant_slot?);
+                end.skin.joints.get(slot).copied()
+            };
+            neg_anchor_node = anchor(kept);
+            pos_anchor_node = anchor(gone);
+        }
 
         for (entity, entity_model_frame, hook_node_idx) in subtree {
             let Ok((_, mesh3d, skin, material, parent, parted, tag, dangly, unculled)) =
@@ -888,21 +1715,25 @@ pub fn apply(
             let Some(odyssey_mat) = materials.get(&material.0) else {
                 continue;
             };
-            if odyssey_mat.motion_only || odyssey_mat.emitted.is_some() || odyssey_mat.listed_quads
-            {
+            if is_unseen(odyssey_mat) {
                 continue;
             }
+            // The cut halves are lasting copies of the material, so they
+            // take its own look, also while a creature made in play is
+            // drawn with a substitute (`game_render::substitute`).
             let is_opaque_body = matches!(
-                odyssey_mat.surface,
+                odyssey_mat.own_surface(),
                 kjk_game::surface::Surface::Opaque
                     | kjk_game::surface::Surface::OpaqueEnvMasked
                     | kjk_game::surface::Surface::Cutout
             );
             let base_mat_for_cap = (shared_cap_mat.is_none()
                 || (is_saber && shared_collar_mat.is_none()))
-            .then(|| odyssey_mat.clone());
+            .then(|| odyssey_mat.own_look());
+            let base_mat_for_garment =
+                (dressed.is_some() && garment_cap_mat.is_none()).then(|| odyssey_mat.own_look());
             let base_mat_for_slice = (!fx.sever_fx.sliced_mats.contains_key(&material.0.id()))
-                .then(|| odyssey_mat.clone());
+                .then(|| odyssey_mat.own_look());
             // Lazily create ONE shared `wound_cap` + ONE shared `wound_collar` material for this cut.
             let cap_mat_handle = shared_cap_mat
                 .get_or_insert_with(|| {
@@ -916,6 +1747,13 @@ pub fn apply(
                     materials.add(cap_mat)
                 })
                 .clone();
+            if let Some(base) = base_mat_for_garment {
+                garment_cap_mat = Some(materials.add(base.bare().wound_cap(
+                    if is_saber { 0.0 } else { -1.0 },
+                    garment_kind(sever.edge),
+                    Some(wound_noise_lut.clone()),
+                )));
+            }
             let collar_mat_handle: Option<Handle<OdysseyMaterial>> = if is_saber {
                 Some(
                     shared_collar_mat
@@ -945,7 +1783,7 @@ pub fn apply(
                                 .unwrap_or_else(|| {
                                     materials
                                         .get(&material.0)
-                                        .cloned()
+                                        .map(OdysseyMaterial::own_look)
                                         .expect("material present")
                                 })
                                 .sliced_body();
@@ -958,10 +1796,7 @@ pub fn apply(
             let saved_whole = cloth_info
                 .map(|(own, ..)| own.clone())
                 .unwrap_or_else(|| mesh3d.0.clone());
-            let hook_in_scope = scoped_nodes.as_deref().is_none_or(|scope| {
-                hook_node_idx.is_some_and(|hi| scope.get(hi).copied().unwrap_or(false))
-            });
-            if skin.is_none() && !hook_in_scope {
+            if skin.is_none() && !wounded.in_scope(hook_node_idx) {
                 continue;
             }
 
@@ -983,7 +1818,7 @@ pub fn apply(
                     _ => meshes
                         .get(&mesh3d.0)
                         .and_then(|m| {
-                            classify_bevy_mesh_side(m, &[node_mat], false, sever.plane, None, None)
+                            classify_bevy_mesh_side(m, &[node_mat], false, plane, None, None)
                         })
                         .flatten(),
                 };
@@ -1000,7 +1835,7 @@ pub fn apply(
                             .with_rotation(rel.rotation);
                         let local_t = transforms
                             .get(entity)
-                            .copied()
+                            .map(|(t, _)| *t)
                             .unwrap_or(Transform::IDENTITY);
                         if node_index.contains_key(&entity) {
                             let mut ent_cmd = commands.entity(entity);
@@ -1040,199 +1875,78 @@ pub fn apply(
                             let pid = spawned.id();
                             commands.entity(pos_parent).add_child(pid);
                         } else if pos_parent != parent.parent() {
+                            let already_rehung =
+                                transforms.get(entity).is_ok_and(|(_, rehung)| rehung);
                             let mut ent_cmd = commands.entity(entity);
                             if let Some(sm) = sliced_mat_opt {
                                 if !parted {
-                                    ent_cmd.insert(Parted {
+                                    ent_cmd.try_insert(Parted {
                                         whole: saved_whole,
                                         whole_skin: skin.cloned(),
                                         whole_material: Some(material.0.clone()),
                                         culled: !unculled,
                                     });
                                 }
-                                ent_cmd.insert(MeshMaterial3d(sm));
+                                ent_cmd.try_insert(MeshMaterial3d(sm));
                             }
-                            ent_cmd.insert((
-                                ChildOf(pos_parent),
-                                pos_t,
-                                Rehung(parent.parent(), local_t),
-                            ));
+                            ent_cmd.try_insert((ChildOf(pos_parent), pos_t));
+                            if !already_rehung {
+                                ent_cmd.try_insert(Rehung(parent.parent(), local_t));
+                            }
                         }
                     } else if let Some(sm) = sliced_mat_opt {
                         let mut ent_cmd = commands.entity(entity);
                         if !parted {
-                            ent_cmd.insert(Parted {
+                            ent_cmd.try_insert(Parted {
                                 whole: saved_whole,
                                 whole_skin: skin.cloned(),
                                 whole_material: Some(material.0.clone()),
                                 culled: !unculled,
                             });
                         }
-                        ent_cmd.insert(MeshMaterial3d(sm));
+                        ent_cmd.try_insert(MeshMaterial3d(sm));
                     }
                     continue;
                 }
             }
 
-            let Some(mut data) = meshes.get(&mesh3d.0).and_then(extract_mesh_data) else {
-                continue;
+            let (hanging, cut) = if skin.is_some() {
+                match sliced.remove(&entity) {
+                    Some(ready) => ready,
+                    None => continue,
+                }
+            } else {
+                let at = (entity, parent.parent(), entity_model_frame);
+                let hanging = (meshes.get(&mesh3d.0))
+                    .and_then(|mesh| wounded.hanging(at, (mesh, None), &binds, dangly));
+                match hanging {
+                    Some(hanging) => (hanging, None),
+                    None => continue,
+                }
             };
 
-            // Bake live billowed cloth vertices (detached from `loose_parts::drape`) or `Dangly` sway!
-            let mut is_open_sheet = false;
-            let mut open_verts: Option<Vec<bool>> = None;
-            if let Some((_, first_slot, bevy_world_pts)) = cloth_info {
-                if let Some(mesh_asset) = meshes.get(&mesh3d.0)
-                    && let Ok(VertexAttributeValues::Uint32(slots)) =
-                        mesh_asset.try_attribute(kjk_game::dangly::SLOT)
-                {
-                    let mut ov = vec![false; data.positions.len()];
-                    let mut cloth_count = 0usize;
-                    let inv_root = sever.cut_root.inverse();
-                    let inv_bind_opt = skin.and_then(|s| binds.get(&s.inverse_bindposes));
-                    for (vi, &slot_val) in slots.iter().enumerate() {
-                        if slot_val == kjk_game::dangly::NO_SLOT || vi >= data.positions.len() {
-                            continue;
-                        }
-                        ov[vi] = true;
-                        cloth_count += 1;
-                        let local_slot = (slot_val.saturating_sub(*first_slot) / 2) as usize;
-                        if let Some(&bw) = bevy_world_pts.get(local_slot) {
-                            let gw = to_game * bw;
-                            // Un-skin live cloth vertex back to rest space so the planar
-                            // slicer sees its exact billowed cloth shape!
-                            if let (Some(sk), Some(bp)) = (skin, inv_bind_opt) {
-                                let mut m = Mat4::ZERO;
-                                let mut wsum = 0.0f32;
-                                for k in 0..4 {
-                                    let w = data.weights[vi][k];
-                                    let j = usize::from(data.joints[vi][k]);
-                                    if w > 0.0
-                                        && let (Some(&je), Some(&ib)) =
-                                            (sk.joints.get(j), bp.get(j))
-                                        && let Some(&jf) = visited_nodes.get(&je)
-                                    {
-                                        let wf = sever.cut_root.then(jf);
-                                        m += Mat4::from_rotation_translation(
-                                            wf.rotation,
-                                            wf.translation,
-                                        ) * ib
-                                            * w;
-                                        wsum += w;
-                                    }
-                                }
-                                if wsum > 1.0e-4 && m.determinant().abs() > 1.0e-8 {
-                                    data.positions[vi] = (m * (1.0 / wsum))
-                                        .inverse()
-                                        .transform_point3(gw)
-                                        .to_array();
-                                }
-                            } else {
-                                let mp = inv_root.point(gw);
-                                data.positions[vi] =
-                                    entity_model_frame.inverse().point(mp).to_array();
-                            }
-                        }
-                    }
-                    // Robed humanoid bodies mix solid torso/limbs (`NO_SLOT`) with a draped
-                    // cloth skirt (`SLOT != NO_SLOT`): only treat as a pure open sheet when
-                    // the entire mesh is cloth; otherwise cap solid body loops normally!
-                    if cloth_count >= data.positions.len() {
-                        is_open_sheet = true;
-                    } else if cloth_count > 0 {
-                        open_verts = Some(ov);
-                    }
-                }
-            } else if let Some(ov) = aux
-                .solving
-                .as_deref()
-                .and_then(|s| s.skirt_open_mask(body_root, parent.parent(), data.positions.len()))
-            {
-                if ov.iter().all(|&b| b) {
-                    is_open_sheet = true;
-                } else {
-                    open_verts = Some(ov);
-                }
-            } else if let Some(dng) = dangly {
-                let shown = dng.shown();
-                if shown.len() == data.positions.len() {
-                    for (dst, &src) in data.positions.iter_mut().zip(shown) {
-                        *dst = src.to_array();
-                    }
-                }
-                is_open_sheet = true;
-            }
-
-            match skin {
-                Some(sk) if data.is_skinned() => {
-                    let Some(inv_binds) = binds.get(&sk.inverse_bindposes) else {
-                        continue;
-                    };
-                    // Determine whether joints belong to body skeleton or a hooked child model (`headhook`).
-                    let joint_body_idx: Vec<Option<usize>> = sk
-                        .joints
-                        .iter()
-                        .map(|je| node_index.get(je).copied())
-                        .collect();
+            let Hanging {
+                data,
+                is_open_sheet,
+                open_verts,
+            } = hanging;
+            match (skin, cut) {
+                (Some(sk), Some((cut, out, settled))) => {
+                    let joint_body_idx = &cut.body_nodes;
                     let is_body_skin = joint_body_idx.iter().any(Option::is_some);
-                    // For scoped cuts (vibroblades), skip hooked child models (e.g. `headhook`
-                    // heads) unless their hook bone itself lies inside the allowed subtree.
-                    if !is_body_skin && !hook_in_scope {
-                        continue;
-                    }
-                    let slot_in_scope: Option<Vec<bool>> = if is_body_skin {
-                        scoped_nodes.as_deref().map(|scope| {
-                            joint_body_idx
-                                .iter()
-                                .map(|opt_bi| {
-                                    opt_bi.is_some_and(|bi| scope.get(bi).copied().unwrap_or(false))
-                                })
-                                .collect()
-                        })
-                    } else {
-                        None
-                    };
-
-                    let mut skin_mats = Vec::with_capacity(sk.joints.len());
-                    let mut slot_positions = Vec::with_capacity(sk.joints.len());
-                    let mut slot_nodes: Vec<SlotNode> = Vec::with_capacity(sk.joints.len());
-                    for (j, &je) in sk.joints.iter().enumerate() {
-                        let jf = visited_nodes
-                            .get(&je)
-                            .copied()
-                            .unwrap_or(entity_model_frame);
-                        let wf = sever.cut_root.then(jf);
-                        let ib = inv_binds.get(j).copied().unwrap_or(Mat4::IDENTITY);
-                        skin_mats.push(
-                            Mat4::from_rotation_translation(wf.rotation, wf.translation) * ib,
-                        );
-                        slot_positions.push(wf.translation);
-                        slot_nodes.push(joint_body_idx[j].map_or(SlotNode::Child, SlotNode::Body));
-                    }
-                    let slots = skin_slots(&drivers, &slot_nodes, hook_node_idx);
+                    let slot_in_scope = &cut.in_scope;
+                    let skin_mats = &cut.matrices;
+                    let slot_positions = &cut.positions;
+                    let slots = &cut.slots;
                     let slot_sides = &slots.sides;
                     let pos_fallback = slots.fallback.1;
-                    let slot_side =
-                        |slot: u16| slot_sides.get(usize::from(slot)).copied().flatten();
-                    let args = SliceArgs {
-                        plane: sever.plane,
-                        skin_matrices: &skin_mats,
-                        slot_side: &slot_side,
-                        slot_positions: &slot_positions,
-                        slot_neg_island: &slots.neg_island,
-                        slot_pos_island: &slots.pos_island,
-                        fallback_slot: slots.fallback,
-                        open_sheet: is_open_sheet,
-                        open_verts: open_verts.as_deref(),
-                        allow_pos_slots: slot_in_scope.as_deref(),
-                        cut_seed,
-                        collar_width: if is_saber && !is_open_sheet {
-                            COLLAR_WIDTH_M
-                        } else {
-                            0.0
-                        },
-                    };
-                    let out = slice_mesh(&data, &args);
+                    let slot_side = |slot: u16| cut.side(slot);
+                    let args = cut.args(
+                        stroke,
+                        plane,
+                        (is_open_sheet, open_verts.as_deref()),
+                        &slot_side,
+                    );
 
                     // Build `+`-side `Skin` swapping body joints onto `+`-side sibling entities
                     // (and spawning exact offset proxy bones under `pos_nodes[hi]` for straddling
@@ -1313,10 +2027,11 @@ pub fn apply(
                                 Whole {
                                     side: Side,
                                     rewritten: Option<Handle<Mesh>>,
+                                    skinned: bool,
                                 },
                                 Straddled {
                                     neg: Option<Handle<Mesh>>,
-                                    pos: Option<Handle<Mesh>>,
+                                    pos: Option<(Handle<Mesh>, bool)>,
                                 },
                             }
                             let mut mark_cache: HashMap<AssetId<Mesh>, MarkSlice> = HashMap::new();
@@ -1333,55 +2048,72 @@ pub fn apply(
                                         MarkSlice::Whole {
                                             side: Side::Pos,
                                             rewritten,
+                                            skinned,
                                         } => {
-                                            let psk = lazy_pos_skin
-                                                .get_or_insert_with(|| make_pos_skin(cmds))
-                                                .clone();
+                                            let psk = (*skinned).then(|| {
+                                                lazy_pos_skin
+                                                    .get_or_insert_with(|| make_pos_skin(cmds))
+                                                    .clone()
+                                            });
                                             let mut ec = cmds.entity(child);
                                             if let Some(mh) = rewritten {
-                                                ec.insert(Mesh3d(mh.clone()));
+                                                ec.try_insert(Mesh3d(mh.clone()));
                                             }
-                                            ec.insert((
-                                                psk,
+                                            if let Some(psk) = psk {
+                                                ec.try_insert(psk);
+                                            } else {
+                                                ec.try_remove::<Skin>();
+                                            }
+                                            ec.try_insert(
                                                 bevy::camera::visibility::NoFrustumCulling,
-                                            ));
+                                            );
                                         }
                                         MarkSlice::Whole {
                                             side: Side::Neg,
                                             rewritten,
+                                            skinned,
                                         } => {
+                                            let mut ec = cmds.entity(child);
                                             if let Some(mh) = rewritten {
-                                                cmds.entity(child).insert((
+                                                ec.try_insert((
                                                     Mesh3d(mh.clone()),
                                                     bevy::camera::visibility::NoFrustumCulling,
                                                 ));
                                             }
+                                            if !*skinned {
+                                                ec.try_remove::<Skin>();
+                                            }
                                         }
                                         MarkSlice::Straddled { neg, pos } => {
                                             if glowing {
-                                                cmds.entity(child).despawn();
+                                                cmds.entity(child).try_despawn();
                                             } else {
                                                 if let Some(nh) = neg {
-                                                    cmds.entity(child).insert(Mesh3d(nh.clone()));
+                                                    cmds.entity(child)
+                                                        .try_insert(Mesh3d(nh.clone()));
                                                 } else {
-                                                    cmds.entity(child).despawn();
+                                                    cmds.entity(child).try_despawn();
                                                 }
-                                                if let Some(ph) = pos {
-                                                    let psk = lazy_pos_skin
-                                                        .get_or_insert_with(|| make_pos_skin(cmds))
-                                                        .clone();
-                                                    let gone = cmds
-                                                    .spawn((
+                                                if let Some((ph, pos_skinned)) = pos {
+                                                    let psk = (*pos_skinned).then(|| {
+                                                        lazy_pos_skin
+                                                            .get_or_insert_with(|| {
+                                                                make_pos_skin(cmds)
+                                                            })
+                                                            .clone()
+                                                    });
+                                                    let mut gone = cmds.spawn((
                                                         Mesh3d(ph.clone()),
                                                         stage.clone(),
                                                         mark,
-                                                        psk,
                                                         Transform::IDENTITY,
                                                         bevy::camera::visibility::NoFrustumCulling,
                                                         Piece,
-                                                    ))
-                                                    .id();
-                                                    cmds.entity(body_root).add_child(gone);
+                                                        ChildOf(body_root),
+                                                    ));
+                                                    if let Some(psk) = psk {
+                                                        gone.insert(psk);
+                                                    }
                                                 }
                                             }
                                         }
@@ -1391,11 +2123,15 @@ pub fn apply(
                                 let Some(raw_mesh) = meshes.get(&mark_mesh.0) else {
                                     continue;
                                 };
+                                let raw_skinned = raw_mesh
+                                    .try_attribute(Mesh::ATTRIBUTE_JOINT_INDEX)
+                                    .is_ok()
+                                    && raw_mesh.try_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT).is_ok();
                                 let Some(fast_side) = classify_bevy_mesh_side(
                                     raw_mesh,
-                                    &skin_mats,
-                                    true,
-                                    sever.plane,
+                                    skin_mats,
+                                    raw_skinned,
+                                    plane,
                                     slot_in_scope.as_deref(),
                                     Some(slot_sides.as_slice()),
                                 ) else {
@@ -1409,7 +2145,7 @@ pub fn apply(
                                 if whole.is_none() {
                                     // Despawn a glowing stage at once with zero mesh slicing!
                                     if glowing {
-                                        cmds.entity(child).despawn();
+                                        cmds.entity(child).try_despawn();
                                         continue;
                                     }
                                     let Some(mark_data) = extract_mesh_data(raw_mesh) else {
@@ -1418,10 +2154,10 @@ pub fn apply(
                                     let m_out = slice_mesh(
                                         &mark_data,
                                         &SliceArgs {
-                                            plane: sever.plane,
-                                            skin_matrices: &skin_mats,
+                                            plane,
+                                            skin_matrices: skin_mats,
                                             slot_side: &slot_side,
-                                            slot_positions: &slot_positions,
+                                            slot_positions,
                                             slot_neg_island: &slots.neg_island,
                                             slot_pos_island: &slots.pos_island,
                                             fallback_slot: slots.fallback,
@@ -1439,45 +2175,63 @@ pub fn apply(
                                     }
                                 }
                                 if let Some(whole) = whole {
-                                    let (whole, rewritten) = match extract_mesh_data(raw_mesh) {
-                                        Some(mut mdata) => {
-                                            let (side, rewrote) =
-                                                settle_whole_side(&mut mdata, whole, &args);
-                                            if side == Side::Pos {
-                                                note_unposed(
-                                                    &mdata.indices,
-                                                    &mdata.joints,
-                                                    &mdata.weights,
-                                                );
+                                    let (whole, rewritten, skinned) =
+                                        match extract_mesh_data(raw_mesh) {
+                                            Some(mut mdata) => {
+                                                let (side, rewrote) =
+                                                    settle_whole_side(&mut mdata, whole, &args);
+                                                if side == Side::Pos {
+                                                    note_unposed(
+                                                        &mdata.indices,
+                                                        &mdata.joints,
+                                                        &mdata.weights,
+                                                    );
+                                                }
+                                                let skinned = if rewrote {
+                                                    mdata.is_skinned()
+                                                } else {
+                                                    raw_skinned
+                                                };
+                                                (
+                                                    side,
+                                                    rewrote.then(|| {
+                                                        meshes.add(bevy_mesh_odyssey(&mdata))
+                                                    }),
+                                                    skinned,
+                                                )
                                             }
-                                            (
-                                                side,
-                                                rewrote
-                                                    .then(|| meshes.add(bevy_mesh_odyssey(&mdata))),
-                                            )
-                                        }
-                                        None => (whole, None),
-                                    };
+                                            None => (whole, None, raw_skinned),
+                                        };
                                     match whole {
                                         Side::Pos => {
-                                            let psk = lazy_pos_skin
-                                                .get_or_insert_with(|| make_pos_skin(cmds))
-                                                .clone();
+                                            let psk = skinned.then(|| {
+                                                lazy_pos_skin
+                                                    .get_or_insert_with(|| make_pos_skin(cmds))
+                                                    .clone()
+                                            });
                                             let mut ec = cmds.entity(child);
                                             if let Some(ref mh) = rewritten {
-                                                ec.insert(Mesh3d(mh.clone()));
+                                                ec.try_insert(Mesh3d(mh.clone()));
                                             }
-                                            ec.insert((
-                                                psk,
+                                            if let Some(psk) = psk {
+                                                ec.try_insert(psk);
+                                            } else {
+                                                ec.try_remove::<Skin>();
+                                            }
+                                            ec.try_insert(
                                                 bevy::camera::visibility::NoFrustumCulling,
-                                            ));
+                                            );
                                         }
                                         Side::Neg => {
+                                            let mut ec = cmds.entity(child);
                                             if let Some(ref mh) = rewritten {
-                                                cmds.entity(child).insert((
+                                                ec.try_insert((
                                                     Mesh3d(mh.clone()),
                                                     bevy::camera::visibility::NoFrustumCulling,
                                                 ));
+                                            }
+                                            if !skinned {
+                                                ec.try_remove::<Skin>();
                                             }
                                         }
                                     }
@@ -1486,6 +2240,7 @@ pub fn apply(
                                         MarkSlice::Whole {
                                             side: whole,
                                             rewritten,
+                                            skinned,
                                         },
                                     );
                                     continue;
@@ -1498,51 +2253,54 @@ pub fn apply(
                                     &m_out.pos.joints,
                                     &m_out.pos.weights,
                                 );
+                                let neg_skinned = m_out.neg.is_skinned();
+                                let pos_skinned = m_out.pos.is_skinned();
                                 let neg_h = (!m_out.neg.indices.is_empty())
                                     .then(|| meshes.add(bevy_mesh_odyssey(&m_out.neg)));
                                 let pos_h = (!m_out.pos.indices.is_empty())
                                     .then(|| meshes.add(bevy_mesh_odyssey(&m_out.pos)));
                                 if let Some(ref nh) = neg_h {
-                                    cmds.entity(child).insert(Mesh3d(nh.clone()));
+                                    let mut ec = cmds.entity(child);
+                                    ec.try_insert(Mesh3d(nh.clone()));
+                                    if !neg_skinned {
+                                        ec.try_remove::<Skin>();
+                                    }
                                 } else {
-                                    cmds.entity(child).despawn();
+                                    cmds.entity(child).try_despawn();
                                 }
                                 if let Some(ref ph) = pos_h {
-                                    let psk = lazy_pos_skin
-                                        .get_or_insert_with(|| make_pos_skin(cmds))
-                                        .clone();
-                                    let gone = cmds
-                                        .spawn((
-                                            Mesh3d(ph.clone()),
-                                            stage.clone(),
-                                            mark,
-                                            psk,
-                                            Transform::IDENTITY,
-                                            bevy::camera::visibility::NoFrustumCulling,
-                                            Piece,
-                                        ))
-                                        .id();
-                                    cmds.entity(body_root).add_child(gone);
+                                    let psk = pos_skinned.then(|| {
+                                        lazy_pos_skin
+                                            .get_or_insert_with(|| make_pos_skin(cmds))
+                                            .clone()
+                                    });
+                                    let mut gone = cmds.spawn((
+                                        Mesh3d(ph.clone()),
+                                        stage.clone(),
+                                        mark,
+                                        Transform::IDENTITY,
+                                        bevy::camera::visibility::NoFrustumCulling,
+                                        Piece,
+                                        ChildOf(body_root),
+                                    ));
+                                    if let Some(psk) = psk {
+                                        gone.insert(psk);
+                                    }
                                 }
                                 mark_cache.insert(
                                     mid,
                                     MarkSlice::Straddled {
                                         neg: neg_h,
-                                        pos: pos_h,
+                                        pos: pos_h.map(|ph| (ph, pos_skinned)),
                                     },
                                 );
                             }
                         };
 
                     if !out.straddled {
-                        // Re-filter any lingering other-side or cross-island weights on a whole
-                        // mesh so no vertex jumps or stretches. The mesh may go to the other side
-                        // when none of its bones is posed on this one.
-                        let (whole, settled) = settle_whole_side(
-                            &mut data,
-                            out.whole_side.unwrap_or(Side::Neg),
-                            &args,
-                        );
+                        // `slice_all` gave the mesh to the side that has its bones, and took away
+                        // the weights of all other bones, so no vertex jumps or stretches.
+                        let whole = out.whole_side.unwrap_or(Side::Neg);
                         let rewrote_mesh = settled || cloth_info.is_some() || dangly.is_some();
                         // A hooked model whose hook is posed on both sides keeps its own skeleton
                         // on `-`, so its whole-`+` mesh is rebound like a body mesh.
@@ -1613,12 +2371,15 @@ pub fn apply(
                                             && !hooked_rehung.contains_key(&model_root)
                                         {
                                             hooked_rehung.insert(model_root, true);
-                                            if let Ok(&t) = transforms.get(model_root) {
-                                                commands.entity(model_root).insert((
-                                                    ChildOf(new_hook),
-                                                    t,
-                                                    Rehung(hook_ent, t),
-                                                ));
+                                            if entities.contains_spawned(model_root)
+                                                && let Ok((&t, already_rehung)) =
+                                                    transforms.get(model_root)
+                                            {
+                                                let mut model_cmd = commands.entity(model_root);
+                                                model_cmd.try_insert((ChildOf(new_hook), t));
+                                                if !already_rehung {
+                                                    model_cmd.try_insert(Rehung(hook_ent, t));
+                                                }
                                             }
                                         }
                                     }
@@ -1736,11 +2497,18 @@ pub fn apply(
                     }
 
                     // Spawn `-` and `+` wound caps (`OdysseyMaterial` `WOUND_CAP`).
+                    let layer = dressed.and_then(|levels| levels.layer(entity));
                     for (cap_data, cap_skin, is_pos) in [
                         (out.neg_cap, sk.clone(), false),
                         (out.pos_cap, pos_skin.clone(), true),
                     ] {
-                        if cap_data.indices.is_empty() {
+                        // The limb of a dressed body has its closed ends
+                        // already, and so have the garments.
+                        if layer.is_some() {
+                            body_tag = body_tag.or_else(|| tag.cloned());
+                        }
+                        let is_limb = layer == Some(Layer::Body) && limb_caps.is_some();
+                        if is_limb || cap_data.indices.is_empty() {
                             continue;
                         }
                         debug_assert!(
@@ -1834,7 +2602,7 @@ pub fn apply(
                         RigidCut::ByPlane => slice_mesh(
                             &data,
                             &SliceArgs {
-                                plane: sever.plane,
+                                plane,
                                 skin_matrices: &[node_mat],
                                 slot_side: &|_| None,
                                 slot_positions: &[],
@@ -1845,11 +2613,7 @@ pub fn apply(
                                 open_verts: open_verts.as_deref(),
                                 allow_pos_slots: None,
                                 cut_seed,
-                                collar_width: if is_saber && !is_open_sheet {
-                                    COLLAR_WIDTH_M
-                                } else {
-                                    0.0
-                                },
+                                collar_width: stroke.collar_width(is_open_sheet),
                             },
                         ),
                     };
@@ -1861,7 +2625,7 @@ pub fn apply(
                         Transform::from_translation(rel.translation).with_rotation(rel.rotation);
                     let local_t = transforms
                         .get(entity)
-                        .copied()
+                        .map(|(t, _)| *t)
                         .unwrap_or(Transform::IDENTITY);
 
                     if !out.straddled {
@@ -1920,35 +2684,36 @@ pub fn apply(
                                 let pid = spawned.id();
                                 commands.entity(pos_parent).add_child(pid);
                             } else if pos_parent != parent.parent() {
+                                let already_rehung =
+                                    transforms.get(entity).is_ok_and(|(_, rehung)| rehung);
                                 let mut ent_cmd = commands.entity(entity);
                                 if let Some(sm) = sliced_mat_opt {
                                     if !parted {
-                                        ent_cmd.insert(Parted {
+                                        ent_cmd.try_insert(Parted {
                                             whole: saved_whole,
                                             whole_skin: skin.cloned(),
                                             whole_material: Some(material.0.clone()),
                                             culled: !unculled,
                                         });
                                     }
-                                    ent_cmd.insert(MeshMaterial3d(sm));
+                                    ent_cmd.try_insert(MeshMaterial3d(sm));
                                 }
-                                ent_cmd.insert((
-                                    ChildOf(pos_parent),
-                                    pos_t,
-                                    Rehung(parent.parent(), local_t),
-                                ));
+                                ent_cmd.try_insert((ChildOf(pos_parent), pos_t));
+                                if !already_rehung {
+                                    ent_cmd.try_insert(Rehung(parent.parent(), local_t));
+                                }
                             }
                         } else if let Some(sm) = sliced_mat_opt {
                             let mut ent_cmd = commands.entity(entity);
                             if !parted {
-                                ent_cmd.insert(Parted {
+                                ent_cmd.try_insert(Parted {
                                     whole: saved_whole,
                                     whole_skin: skin.cloned(),
                                     whole_material: Some(material.0.clone()),
                                     culled: !unculled,
                                 });
                             }
-                            ent_cmd.insert(MeshMaterial3d(sm));
+                            ent_cmd.try_insert(MeshMaterial3d(sm));
                         }
                         continue;
                     }
@@ -2064,12 +2829,61 @@ pub fn apply(
             }
         }
 
+        // The end of the limb lies a little over that of the garments. The ends
+        // of the garments are flat, because their bumps would come through it.
+        let mut lifts = [0.0f32; 2];
+        let layers = (garment_caps.into_iter().flatten())
+            .map(|end| (end, garment_cap_mat.clone(), true))
+            .chain(
+                (limb_caps.into_iter().flatten()).map(|end| (end, shared_cap_mat.clone(), false)),
+            );
+        for (mut end, material, is_garment) in layers {
+            let Some(material) = material.filter(|_| !end.cap.indices.is_empty()) else {
+                continue;
+            };
+            let lift = &mut lifts[usize::from(end.is_pos)];
+            let out = if end.is_pos { -1.0 } else { 1.0 };
+            let points = end.cap.positions.iter_mut().zip(&end.cap.normals);
+            for ((at, normal), color) in points.zip(&end.cap.colors) {
+                // The blue of a point has its height over the plane of the cut.
+                let bump = match is_garment {
+                    true => (color[2] * out).clamp(0.0, CAP_DOME_M + CAP_RELIEF_M),
+                    false => 0.0,
+                };
+                let up = Vec3::from_array(*normal) * (*lift - bump);
+                *at = (Vec3::from_array(*at) + up).to_array();
+            }
+            *lift += LAYER_STEP;
+            let mut spawned = commands.spawn((
+                Mesh3d(meshes.add(bevy_mesh_cap(end.cap))),
+                end.skin,
+                Transform::IDENTITY,
+                bevy::camera::visibility::NoFrustumCulling,
+                Piece,
+                WoundCap,
+                MeshMaterial3d(material),
+            ));
+            if is_saber {
+                spawned.insert(Searing {
+                    since: None,
+                    duration: cool_duration,
+                });
+            }
+            if let Some(tag) = &body_tag {
+                spawned.insert(tag.clone());
+            }
+            let end = spawned.id();
+            commands.entity(body_root).add_child(end);
+        }
+
         if unposed.get() {
             warn!(
                 victim = sever.victim.0,
                 "a piece cut off this body is skinned to a bone that does not move with it"
             );
         }
+
+        let best_area = limb_area.unwrap_or(best_area);
 
         // 6. Visceral Impact Package (Sparks, Flash, Dynamic Lights, Smoke, Audio, Hit-Stop, Punch)!
         let chord = cut_chord.unwrap_or_else(|| {
@@ -2082,7 +2896,7 @@ pub fn apply(
             // 4-tier ballistic spark shower, bouncing floor embers, radial flash & horizontal glint!
             fx.sever_fx.emit_cut(
                 chord,
-                sever.plane.normal,
+                plane.normal,
                 sever.swing_vel,
                 sever.doll.template.material,
                 sever.floor_z,
@@ -2111,8 +2925,8 @@ pub fn apply(
             // + persistent warm amber point lights riding 4.5 cm outward on each severed cap.
             let area_scale = (best_area / 0.045).sqrt().clamp(0.45, 1.25);
             for (anchor_opt, cap_normal) in [
-                (neg_anchor_node, sever.plane.normal),
-                (pos_anchor_node, -sever.plane.normal),
+                (neg_anchor_node, plane.normal),
+                (pos_anchor_node, -plane.normal),
             ] {
                 let Some(anchor) = anchor_opt else {
                     continue;
@@ -2222,7 +3036,7 @@ pub fn apply(
             );
         }
 
-        let elapsed_ms = cut_started.elapsed().as_secs_f64() * 1000.0;
+        let elapsed_ms = ms_before + cut_started.elapsed().as_secs_f64() * 1000.0;
         stats.cut_ms_total += elapsed_ms;
         stats.cut_ms_max = stats.cut_ms_max.max(elapsed_ms);
     }
@@ -2247,16 +3061,18 @@ pub fn smoulder(
     mut smoulders: ResMut<Smoulders>,
     mut bursts: Option<ResMut<kjk_game::fight_effects::Bursts>>,
     mut blasters: Option<ResMut<BlasterShots>>,
+    origin: Option<Res<kjk_game::scene::RenderOrigin>>,
     globals: Query<&GlobalTransform>,
 ) {
     let now = kjk_game::sim_host::view_ms(&presented.0);
-    let to_game = kjk_game::scene::game_to_bevy().inverse();
+    let origin_ref = origin.as_deref();
     if let Some(bursts) = bursts.as_deref_mut() {
         smoulders.wisps.retain_mut(|wound| {
             let Ok(node) = globals.get(wound.node) else {
                 return false;
             };
-            let at = to_game * node.transform_point(wound.local) / collision::UNIT;
+            let at = kjk_game::scene::to_game_world(node.transform_point(wound.local), origin_ref)
+                / collision::UNIT;
             while wound.next_ms <= now.min(wound.until_ms) {
                 bursts.0.push(kjk_game::fight_effects::Burst {
                     effect: SMOULDER,
@@ -2339,7 +3155,7 @@ pub fn cool(
             })
             .or_insert((age_s, searing.duration));
         if age_s >= searing.duration {
-            commands.entity(entity).remove::<Searing>();
+            commands.entity(entity).try_remove::<Searing>();
         }
     }
     for (id, (age_s, duration)) in updated {
@@ -2369,6 +3185,20 @@ pub fn cool(
 /// The cuts' part of the return to the main menu: every piece despawned,
 /// and the cuts, their smoke and the rebound weapons forgotten.
 pub(crate) fn uninstall(world: &mut World) {
+    let rehung: Vec<(Entity, Entity, Transform)> = world
+        .query::<(Entity, &Rehung)>()
+        .iter(world)
+        .map(|(model, &Rehung(hook, hung))| (model, hook, hung))
+        .collect();
+    for (model, hook, hung) in rehung {
+        let hook_alive = world.entities().contains(hook);
+        if let Ok(mut entity) = world.get_entity_mut(model) {
+            if hook_alive {
+                entity.insert((ChildOf(hook), hung));
+            }
+            entity.remove::<Rehung>();
+        }
+    }
     let pieces: Vec<Entity> = world
         .query_filtered::<Entity, With<Piece>>()
         .iter(world)
@@ -2381,8 +3211,17 @@ pub(crate) fn uninstall(world: &mut World) {
     if let Some(mut r) = world.get_resource_mut::<Cuts>() {
         *r = Default::default();
     }
+    if let Some(mut r) = world.get_resource_mut::<Cuttings>() {
+        *r = Default::default();
+    }
     if let Some(mut r) = world.get_resource_mut::<Smoulders>() {
         *r = Default::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<SeverFx>() {
+        r.clear();
+    }
+    if let Some(mut r) = world.get_resource_mut::<DismemberPunch>() {
+        r.clear();
     }
     if let Some(mut r) = world.get_resource_mut::<ReboundWeapons>() {
         *r = Default::default();
@@ -2390,15 +3229,18 @@ pub(crate) fn uninstall(world: &mut World) {
 }
 
 /// When the world starts over (`SceneSwap`), undoes every cut made in it:
-/// drops queued cuts, restores parted meshes & skins, despawns all spawned
-/// `Piece` entities (sibling bones, `+` meshes, caps, collars), restores
-/// rehung sub-models and rebound weapons, and clears smoke/FX.
+/// drops queued cuts, restores rehung sub-models (before despawning `Piece`
+/// sibling bones that hold them as children), restores parted meshes & skins,
+/// despawns all spawned `Piece` entities (sibling bones, `+` meshes, caps,
+/// collars), restores rebound weapons, and clears smoke/FX.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn uncut(
+    entities: &bevy::ecs::entity::Entities,
     swap: Option<Res<kjk_game::sim_host::SceneSwap>>,
     mut seen: Local<Option<u32>>,
-    (mut cuts, mut smoulders, mut fx, mut punch, mut rebound): (
+    (mut cuts, mut cuttings, mut smoulders, mut fx, mut punch, mut rebound): (
         ResMut<Cuts>,
+        ResMut<Cuttings>,
         ResMut<Smoulders>,
         ResMut<SeverFx>,
         ResMut<DismemberPunch>,
@@ -2416,6 +3258,7 @@ pub fn uncut(
     }
     *seen = generation;
     cuts.0.clear();
+    cuttings.0.clear();
     smoulders.wisps.clear();
     smoulders.lights.clear();
     fx.clear();
@@ -2427,27 +3270,307 @@ pub fn uncut(
     } else {
         rebound.0.clear();
     }
+    // Reparent rehung sub-models off `+`-side `Piece` sibling bones *before*
+    // despawning `Piece` entities, otherwise Bevy recursively despawns the
+    // rehung model with its `Piece` parent and the subsequent `insert` panics.
+    for (model, &Rehung(hook, hung)) in &rehung {
+        let mut model_cmd = commands.entity(model);
+        if entities.contains_spawned(hook) {
+            model_cmd.try_insert((ChildOf(hook), hung));
+        }
+        model_cmd.try_remove::<Rehung>();
+    }
     for (entity, parted) in &parted {
         let mut body = commands.entity(entity);
-        body.insert(Mesh3d(parted.whole.clone())).remove::<Parted>();
+        body.try_insert(Mesh3d(parted.whole.clone()))
+            .try_remove::<Parted>()
+            .try_remove::<game_render::mesh_shapes::HeldMesh>();
         if let Some(skin) = &parted.whole_skin {
-            body.insert(skin.clone());
+            body.try_insert(skin.clone());
         }
         if let Some(mat) = &parted.whole_material {
-            body.insert(MeshMaterial3d(mat.clone()));
+            body.try_insert(MeshMaterial3d(mat.clone()));
         }
         if parted.culled {
-            body.remove::<bevy::camera::visibility::NoFrustumCulling>();
-            kjk_game::fixed_bounds::follow_bones_for_good(&mut body);
+            body.try_remove::<bevy::camera::visibility::NoFrustumCulling>();
+            if parted.whole_skin.is_some() {
+                kjk_game::fixed_bounds::follow_bones_for_good(&mut body);
+            }
         }
     }
     for piece in &pieces {
-        commands.entity(piece).despawn();
+        commands.entity(piece).try_despawn();
     }
-    for (model, &Rehung(hook, hung)) in &rehung {
-        commands
-            .entity(model)
-            .insert((ChildOf(hook), hung))
-            .remove::<Rehung>();
+}
+
+/// `kjk sim probes`' group for planar dismemberment lifecycle (`severing`).
+#[cfg(feature = "probes")]
+pub fn probes() -> sim::probe::Checks {
+    vec![
+        (
+            "uncut restores rehung heads, transforms, and parted meshes before despawning Piece parents on SceneSwap",
+            uncut_rehung_probe(),
+        ),
+        (
+            "uncut handles a Rehung model whose original hook was already despawned",
+            uncut_dead_hook_probe(),
+        ),
+        (
+            "apply safely skips a queued cut whose body_root was already despawned",
+            apply_dead_body_probe(),
+        ),
+    ]
+}
+
+/// Reproduces a module transition (`SceneSwap`) after a decapitation / rigid
+/// detach where a `Rehung` model is a child of a `Piece` sibling bone (and a
+/// `Parted` mesh was temporarily held aside).
+#[cfg(feature = "probes")]
+fn uncut_rehung_probe() -> Result<String, String> {
+    let mut world = World::new();
+    world.init_resource::<Cuts>();
+    world.init_resource::<Smoulders>();
+    world.init_resource::<SeverFx>();
+    world.init_resource::<DismemberPunch>();
+    world.init_resource::<ReboundWeapons>();
+    world.init_resource::<Assets<Mesh>>();
+    world.insert_resource(kjk_game::sim_host::SceneSwap {
+        generation: 1,
+        session_generation: 1,
+        cell_rev: 0,
+        body: None,
+        level: sim::Level::arena(),
+        scene: true,
+        resolver: None,
+    });
+
+    let whole_mesh = world.resource_mut::<Assets<Mesh>>().add(Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::default(),
+    ));
+    let saved_t = Transform::from_xyz(0.25, -0.5, 1.25);
+    let body_root = world.spawn(Transform::IDENTITY).id();
+    let orig_hook = world.spawn((Transform::IDENTITY, ChildOf(body_root))).id();
+    let pos_hook = world
+        .spawn((Transform::IDENTITY, Piece, ChildOf(body_root)))
+        .id();
+    let nested_piece = world
+        .spawn((Transform::IDENTITY, Piece, ChildOf(pos_hook)))
+        .id();
+    let head_model = world
+        .spawn((
+            Transform::from_translation(Vec3::Y),
+            ChildOf(pos_hook),
+            Rehung(orig_hook, saved_t),
+        ))
+        .id();
+    let parted_body = world
+        .spawn((
+            Transform::IDENTITY,
+            ChildOf(body_root),
+            Parted {
+                whole: whole_mesh.clone(),
+                whole_skin: None,
+                whole_material: None,
+                culled: true,
+            },
+            bevy::camera::visibility::NoFrustumCulling,
+        ))
+        .id();
+
+    let system = world.register_system(uncut);
+    world
+        .run_system(system)
+        .map_err(|e| format!("uncut failed: {e}"))?;
+
+    if world.get_entity(pos_hook).is_ok() || world.get_entity(nested_piece).is_ok() {
+        return Err("Piece entities survived uncut".into());
     }
+    let parent = world
+        .get::<ChildOf>(head_model)
+        .map(|c| c.parent())
+        .ok_or_else(|| "rehung head_model was despawned or lost ChildOf".to_string())?;
+    if parent != orig_hook {
+        return Err(format!(
+            "expected head_model under {orig_hook}, got {parent}"
+        ));
+    }
+    if world.get::<Transform>(head_model) != Some(&saved_t) {
+        return Err(format!(
+            "expected head_model transform {saved_t:?}, got {:?}",
+            world.get::<Transform>(head_model)
+        ));
+    }
+    if world.get::<Rehung>(head_model).is_some() {
+        return Err("Rehung component was not removed".into());
+    }
+    if world
+        .get::<Mesh3d>(parted_body)
+        .is_none_or(|m| m.0 != whole_mesh)
+        || world.get::<Parted>(parted_body).is_some()
+        || world
+            .get::<bevy::camera::visibility::NoFrustumCulling>(parted_body)
+            .is_some()
+    {
+        return Err(
+            "Parted entity failed to restore whole mesh or drop Parted/NoFrustumCulling".into(),
+        );
+    }
+    Ok(format!(
+        "head_model rehung back to {orig_hook} with saved transform, parted mesh restored, pieces despawned"
+    ))
+}
+
+/// Verifies `apply` safely skips a queued cut whose `body_root` was despawned
+/// before `apply` ran.
+#[cfg(feature = "probes")]
+fn apply_dead_body_probe() -> Result<String, String> {
+    use std::sync::Arc;
+
+    let nodes = [
+        ragdoll::Node {
+            name: "l".into(),
+            parent: None,
+            rest: Frame::new(Vec3::new(-0.1, 0.0, 1.0), Quat::IDENTITY),
+        },
+        ragdoll::Node {
+            name: "r".into(),
+            parent: Some(0),
+            rest: Frame::new(Vec3::new(0.1, 0.0, 1.0), Quat::IDENTITY),
+        },
+    ];
+    let plan = ragdoll::Plan {
+        parts: &[],
+        mass: 1.0,
+        hips: ("l", "r"),
+        stand_ins: &[],
+    };
+    let skeleton = ragdoll::Skeleton {
+        nodes: &nodes,
+        skin: &[],
+    };
+    let template = Arc::new(
+        ragdoll::Template::fit(&plan, &skeleton)
+            .map_err(|e| format!("minimal ragdoll template failed: {e}"))?,
+    );
+    let doll = Arc::new(Doll {
+        template,
+        rest: Arc::from([
+            (None, Vec3::ZERO, Quat::IDENTITY),
+            (Some(0), Vec3::ZERO, Quat::IDENTITY),
+        ]),
+    });
+
+    let mut world = World::new();
+    world.init_resource::<Cuts>();
+    world.init_resource::<Assets<Mesh>>();
+    world.init_resource::<Assets<OdysseyMaterial>>();
+    world.init_resource::<Assets<SkinnedMeshInverseBindposes>>();
+    world.init_resource::<Assets<Image>>();
+    world.init_resource::<SeverFx>();
+    world.init_resource::<Smoulders>();
+    world.init_resource::<DismemberPunch>();
+    world.init_resource::<ReboundWeapons>();
+    world.init_resource::<Time<Real>>();
+    world.init_resource::<console::DumpFacts>();
+
+    let dead_root = world.spawn(Transform::IDENTITY).id();
+    world.entity_mut(dead_root).despawn();
+
+    let sever = Sever {
+        victim: SimId(1),
+        doll,
+        plane: SlicePlane {
+            point: Vec3::Z,
+            normal: Vec3::Z,
+        },
+        blade_axis: Vec3::X,
+        swing_vel: Vec3::Y,
+        edge: Edge::Saber,
+        cut_root: Frame::IDENTITY,
+        cut_pose: vec![Frame::IDENTITY; 2],
+        slice_result: ragdoll::SliceResult {
+            part_split: Vec::new(),
+            part_bodies: Vec::new(),
+            rider_bodies: Vec::new(),
+            separated_pelvis_from_chest: false,
+            heavy_bisection: false,
+            pos_islands: 0,
+            body_islands: Vec::new(),
+        },
+        part_mask: None,
+        post_body_frames: Vec::new(),
+        post_rider_frames: Vec::new(),
+        floor_z: 0.0,
+        hit_tick: 1,
+        ms: 0.0,
+        own_player: false,
+        wants_hitstop: false,
+        hitstop_s: 0.0,
+        heavy_bisection: false,
+    };
+    world
+        .resource_mut::<Cuts>()
+        .0
+        .push((dead_root, Vec::new(), sever));
+
+    let system = world.register_system(apply);
+    world
+        .run_system(system)
+        .map_err(|e| format!("apply failed on dead body_root: {e}"))?;
+    if !world.resource::<Cuts>().0.is_empty() {
+        return Err("queued cut for dead body_root was not drained".into());
+    }
+    let pieces = world
+        .query_filtered::<Entity, With<Piece>>()
+        .iter(&world)
+        .count();
+    if pieces != 0 {
+        return Err(format!(
+            "dead body_root cut spawned {pieces} Piece entities"
+        ));
+    }
+    Ok("apply cleanly drained and skipped dead body_root cut".into())
+}
+
+/// Verifies `uncut` does not panic when a `Rehung` model's saved original
+/// hook entity was already despawned before `SceneSwap`.
+#[cfg(feature = "probes")]
+fn uncut_dead_hook_probe() -> Result<String, String> {
+    let mut world = World::new();
+    world.init_resource::<Cuts>();
+    world.init_resource::<Smoulders>();
+    world.init_resource::<SeverFx>();
+    world.init_resource::<DismemberPunch>();
+    world.init_resource::<ReboundWeapons>();
+    world.insert_resource(kjk_game::sim_host::SceneSwap {
+        generation: 1,
+        session_generation: 1,
+        cell_rev: 0,
+        body: None,
+        level: sim::Level::arena(),
+        scene: true,
+        resolver: None,
+    });
+
+    let dead_hook = world.spawn(Transform::IDENTITY).id();
+    world.entity_mut(dead_hook).despawn();
+    let pos_hook = world.spawn((Transform::IDENTITY, Piece)).id();
+    let head_model = world
+        .spawn((
+            Transform::IDENTITY,
+            ChildOf(pos_hook),
+            Rehung(dead_hook, Transform::IDENTITY),
+        ))
+        .id();
+
+    let system = world.register_system(uncut);
+    world
+        .run_system(system)
+        .map_err(|e| format!("uncut failed with dead hook: {e}"))?;
+
+    if world.get_entity(pos_hook).is_ok() || world.get_entity(head_model).is_ok() {
+        return Err("orphaned Piece and child head_model should both be despawned".into());
+    }
+    Ok("dead hook handled cleanly without panic".into())
 }

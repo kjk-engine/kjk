@@ -83,6 +83,16 @@ fn probe_is_hybrid(owner: u32) -> bool {
     return light[0].w > 0.5 && light[5].w > 0.5;
 }
 
+// Whether model `owner` is a creature's body, and not a door or a placeable
+// (`light_probes::model_kind`).
+fn probe_is_character(owner: u32) -> bool {
+    if owner >= PROBE_SLOTS {
+        return false;
+    }
+    let kind = probe_list.entries[min(owner, PROBE_SLOTS - 1u)].light[5].w;
+    return kind > 1.5 || kind < -0.5;
+}
+
 // Phase 3 linear HDR indirect probe irradiance of model `owner` along `normal`
 // (without tone-curve compression; no live direct sun baked in).
 fn probe_indirect_linear(owner: u32, normal: vec3<f32>) -> vec3<f32> {

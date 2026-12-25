@@ -183,6 +183,7 @@ fn a_scripted_attack_on_a_door_ends_when_the_door_opens() {
         trap: 0,
         character: None,
         persona: None,
+        away: false,
     };
     assert!(door(0).breakable(), "a shut locked door can be broken");
     assert!(
@@ -259,6 +260,18 @@ fn a_gait_change_keeps_one_fade_speed() {
     println!("a_gait_change_keeps_one_fade_speed skipped: run with --features rig");
     #[cfg(feature = "rig")]
     probed("gait fade", &kjk_game::gait_probes::fade_speed_probes(), 1);
+}
+
+/// A lightsaber hilt held unlit walks on KOTOR's own clips, as one put away
+/// does. A lit blade, a sword, a hilt held with a blaster and a blaster alone
+/// keep JA's pose.
+#[test]
+fn an_unlit_hilt_walks_on_kotors_clips() {
+    approved_tests::init_stage_plugins();
+    #[cfg(not(feature = "rig"))]
+    println!("an_unlit_hilt_walks_on_kotors_clips skipped: run with --features rig");
+    #[cfg(feature = "rig")]
+    probed("unlit hilt", &kjk_game::gait_probes::unlit_hilt_probes(), 1);
 }
 
 /// Finding 19. With no view mod mounted, the game does not measure the drawn

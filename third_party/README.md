@@ -165,6 +165,49 @@ The copies are `bevy_render` 0.20.1 and `bevy_shader` 0.20.1 from crates.io
    layers. An array with mipmaps then had its second layer filled with the
    first layer's mipmaps. The in-place texture changes of look work
    replace images this way.
+
+   A texture that the graphics card has no memory for no longer ends the
+   program (issue 1310). Upstream made a new texture with
+   `create_texture_with_data`, and a refused allocation went to the
+   uncaptured error handler, where kjk quits on any out-of-memory error.
+   The copy now makes the texture inside an out-of-memory error scope
+   (`made`, `made_with_data`), and writes its data the same way
+   `create_texture_with_data` does.
+   - An image whose texture did not fit waits for up to 4 frames
+     (`WAIT_FRAMES`) as `RetryNextUpdate`. Each try lets the graphics card
+     finish the frames it was given (`not_fitted`, at most once every
+     8 ms), so that the textures of an area the party left are freed.
+   - After the wait, the image is made without its largest mip level, then
+     without its two largest, and so on, until it fits
+     (`fitted_texture`, `without_top_levels`). The `GpuImage` keeps the
+     smaller descriptor. The first 16 smaller textures are logged under the
+     target `video_memory`. A texture that was made but whose data the
+     driver had no memory for is destroyed at once, so that the next,
+     smaller try can use its memory.
+   - An image replaced by one with the same descriptor writes its new data
+     into its old texture inside the same kind of error scope. When the
+     driver refuses the memory for that write, the image waits as above.
+     The image keeps its old texture view only when its old texture was
+     kept.
+   - A texture whose longest side is 256 texels or less
+     (`SMALLEST_SIDE_UNDER_BUDGET`) is never made smaller, and only the
+     driver can refuse it.
+   - An image without data, such as a render target, waits until it fits.
+   - A program can set a check that every texture made from data passes
+     first (`set_texture_room`). kjk's `video_memory` module sets it from
+     the card's memory budget, so that a texture is made smaller before the
+     driver refuses it. Without a check, only the driver decides, and a
+     texture that fits is made exactly as before.
+   - `textures_reduced` and `textures_not_fitted` count the smaller
+     textures and the tries that did not fit. `RenderAsset::unload_asset`
+     forgets the wait of an image that is removed.
+   - A program can also set two callbacks (`set_texture_events`). The copy
+     calls `made` for every texture it makes from data, with the image's id,
+     its size in bytes and how many mip levels it left out. It calls
+     `not_fitted` for every try that did not fit. kjk's `video_memory`
+     module uses `made` to know which textures were made smaller, so that
+     it can make them whole again later, and `not_fitted` to ask the main
+     world to free memory at once.
 7. `bevy_render/src/render_resource/reload_report.rs` (new), with calls in
    `pipeline_cache.rs`: one log line, under the target `shader_reload`,
    for every shader that is replaced while pipelines use it. The line
@@ -251,8 +294,118 @@ The copies are `bevy_render` 0.20.1 and `bevy_shader` 0.20.1 from crates.io
     so a queued pipeline cannot start while the cache waits for another.
     It logs a warning when it stops waiting at the 5 s limit. On macOS a
     new pipeline is created on the render thread. The cache waits there
-    only for pipelines that a shader reload is creating again on a worker
-    thread.
+    only for pipelines of the background lane (12), and for pipelines that a
+    shader reload is creating again on a worker thread.
+
+12. `bevy_render/src/render_resource/pipeline_cache.rs`
+    (`PipelineCache::set_background`, `is_background` and `process_queue`):
+    two lanes for creating pipelines. A program names the render pipelines
+    of the background lane with `set_background`, and every other pipeline
+    is urgent. `process_queue` starts every queued urgent pipeline first. A
+    queued background pipeline starts only once no urgent pipeline is
+    queued, being created or waiting for its shader to load, so it takes no
+    processor time from one that a loading screen waits for. An urgent
+    pipeline that the program names with `set_stuck` does not hold back the
+    background ones, because nothing waits for it any more. A background
+    pipeline also starts only while fewer than 1 or 2
+    background pipelines are being created: half of the async compute
+    threads, at least 1 and at most 2. Background pipelines are created on
+    those threads on macOS too, where upstream creates every pipeline on the
+    render thread. The render thread would otherwise stop for a pipeline that
+    nothing on screen draws with yet. With synchronous creation, 1 background
+    pipeline starts in each frame, on the render thread.
+    Upstream hands every queued pipeline to the async compute threads in
+    the order of a hash set. kjk warms the pairs a module's creatures may
+    need later in the background lane (`crates/game_render/src/lanes.rs`).
+    On a cold driver cache each of those pipelines compiles for seconds,
+    and a pipeline that a creature on screen waits for would otherwise
+    come after all of them. A pipeline left out of a later call moves back
+    to the urgent lane, and a background pipeline that is already being
+    created finishes as it is. Each frame, `process_queue` first drops
+    from its set of background pipelines being created every pipeline that
+    is not being created any more. A shader reload (`set_shader`,
+    `remove_shader`) queues a pipeline that is being created again.
+    Without this, that pipeline kept its place in the set for good, and no
+    background pipeline started again. `block_on_render_pipeline` makes a
+    pipeline that is still queued urgent and starts it before it waits.
+    Upstream waits only for a pipeline that is being created, so it would
+    return without one that is waiting for its turn in the background lane.
+
+13. Buffers and textures that the graphics card has no memory for no longer
+    end the program (issue 1310). Upstream sent such a refusal to the
+    uncaptured error handler, where kjk quits on any out-of-memory error.
+    - `bevy_render/src/renderer/render_device.rs`: `RenderDevice` has
+      `try_create_buffer`, `try_create_texture`,
+      `try_create_buffer_with_data` and `try_make`. Each makes the resource
+      inside an out-of-memory error scope and returns `None` when the driver
+      refuses it. After the first refusal, it lets the graphics card finish
+      the frames it was given (`settle`, at most 500 ms, at most once every
+      8 ms) and tries once more. `try_create_buffer_with_data` maps the
+      buffer only after the driver made it, because wgpu panics when a
+      refused buffer is mapped. `set_allocation_refused` sets a callback
+      that the copy calls once for every resource the driver refused. kjk's
+      `video_memory` module uses it to free memory at once.
+    - The same file keeps a spare buffer of 32 MiB (`keep_spare`,
+      `free_spare`, `has_spare`). kjk makes it while memory is not short.
+      `create_buffer_freeing` and `create_buffer_with_data_freeing` make a
+      buffer at its whole size. When the driver refuses it, they free the
+      spare buffer, let the card finish its frames, and try once more. When
+      that is refused too, they make the buffer as upstream does, so that
+      the refusal reaches the render error handler as before. No buffer is
+      ever made smaller than its users expect.
+    - `bevy_render/src/slab_allocator.rs`: a mesh slab that has to grow
+      keeps its old buffer and its old size when the larger buffer is
+      refused (`reallocate_slab`). `copy_element_data` returns false when
+      the data of an allocation does not fit in the slab's buffer, or when
+      the buffer of a large mesh is refused, and leaves the allocation
+      pending.
+    - `bevy_render/src/mesh/allocator.rs`: a mesh whose data did not fit
+      gives back all its allocations and waits in `MeshAllocator::deferred`.
+      The allocator tries the waiting meshes again every 8 frames
+      (`DEFERRED_EVERY`). The 8 frames start when the first mesh begins to
+      wait, so that new meshes that do not fit never put the next try off.
+      A waiting mesh is not drawn. A waiting mesh that is
+      removed or replaced stops waiting. `meshes_allocated_late` lists the
+      meshes that waited and were allocated in this frame, so that kjk can
+      extract the entities that use them again. Bevy read their first vertex
+      and index while the mesh had none.
+    - `bevy_render/src/render_resource/buffer_vec.rs`,
+      `storage_buffer.rs` and `uniform_buffer.rs`: a buffer vector, a
+      storage buffer or a uniform buffer makes its buffers with
+      `create_buffer_freeing` or `create_buffer_with_data_freeing`. Their
+      users bind the whole length of the data they wrote, so a buffer
+      smaller than that data would hand the graphics card a range outside
+      the buffer. The sparse buffer vectors, the texture cache and the
+      render targets of optional passes still make their resources the
+      upstream way. A refusal there reaches kjk's render error handler. That
+      handler forgives such errors in up to 8 frames close together before
+      it ends the program.
+    - `bevy_render/src/error_handler.rs`: a validation or internal error
+      replaces an out-of-memory error of the same frame, so that kjk never
+      forgives a program error that came after an out-of-memory error.
+
+14. `bevy_render/src/renderer/render_context.rs` and
+    `bevy_render/src/render_phase/draw_state.rs`: a command encoder with 32
+    draw calls or more (`FINISH_EARLY_DRAWS`) is finished as soon as its
+    system ends. Finishing an encoder is where wgpu checks and translates its
+    commands, and it takes longer than recording them. Upstream finishes
+    every encoder of a frame together, just before the frame is submitted,
+    and the render thread waits for the longest one. A camera's schedule
+    applies its systems' deferred state only at its end, so
+    `RenderContext` hands a large encoder to one of two threads of its own
+    (`finishers`) when it is dropped. The compute task pool would do this
+    too, but the main thread's systems wait for that pool. `TrackedRenderPass`
+    counts the draw calls. The command buffer keeps its place in the order,
+    and smaller encoders are finished as before. A pending buffer that is
+    dropped, as after a panic, waits for its thread first. A panic while
+    finishing is raised again on the render thread.
+
+15. `bevy_render/src/render_resource/pipeline_cache.rs`:
+    `PipelineCache::read_render_pipeline_descriptor` reads the descriptor of
+    a render pipeline, also of one that was queued in the same frame. Upstream's
+    `get_render_pipeline_descriptor` panics for such a pipeline.
+    `game_render`'s `prepass_material` uses it to see whether a prepass
+    pipeline reads the material.
 
 The `shader_cache` patch and the `pipeline_cache` patch's
 `set_wgpu_pipeline_cache` can be removed once upstream Bevy supports
@@ -267,10 +420,19 @@ only where DX12 can run.
 The `renderer/mod.rs` patch can be removed once upstream Bevy's raw Vulkan
 init falls back to the other backends by itself.
 The `gpu_image.rs` patch can be removed once upstream Bevy writes every mip
-level and layer of a replaced image. The reload report, the
+level and layer of a replaced image, and lets a program recover from a
+texture that the graphics card has no memory for. The `render_device.rs`,
+`slab_allocator.rs`, `mesh/allocator.rs`, buffer and `error_handler.rs`
+parts of item 13 can be removed once upstream Bevy lets a program recover
+from a buffer that the graphics card has no memory for. The reload report, the
 declaration-level invalidation and the source hook have no upstream
 counterpart and are carried as they are. The wait at the cache's drop can
-be removed once upstream Bevy waits for its pipeline tasks at exit.
+be removed once upstream Bevy waits for its pipeline tasks at exit. The two
+lanes have no upstream counterpart and are carried as they are.
+Item 14 can be removed once upstream Bevy finishes an encoder when its
+system ends.
+Item 15 can be removed once upstream Bevy reads the descriptor of a queued
+pipeline without a panic.
 
 ## wgpu-core 30.0.1
 
@@ -330,13 +492,18 @@ The copy is `wgpu-core` 30.0.1 from crates.io (`MIT OR Apache-2.0`, with
    members. The entries of resources that are not members keep the value
    that `set_size` gives new entries, as before, so trackers behave as new
    ones.
-5. `src/command/ray_tracing.rs`: implements in-place BLAS refit for
-   `AccelerationStructureUpdateMode::PreferUpdate` when the BLAS carries
-   `ALLOW_UPDATE` and has already been built (`built_index` is set). The scratch
-   allocation reserves `max(build_scratch_size, update_scratch_size)`, `map_blas`
-   passes `AccelerationStructureBuildMode::Update` with
+5. `src/command/ray_tracing.rs` and `src/device/ray_tracing.rs`: implements
+   in-place BLAS refit for `AccelerationStructureUpdateMode::PreferUpdate` when
+   the BLAS carries `ALLOW_UPDATE` and has already been built (`built_index` is
+   set), with staggered periodic full in-place rebuilds. The scratch allocation
+   reserves `max(build_scratch_size, update_scratch_size)`, `map_blas` passes
+   `AccelerationStructureBuildMode::Update` with
    `source_acceleration_structure: Some(raw)`, and the pre-build barrier covers
-   prior `BUILD_OUTPUT` and `SHADER_INPUT` accesses.
+   prior `BUILD_OUTPUT` and `SHADER_INPUT` accesses. `Device::blas_refit_rebuild_period`
+   uses period `6` on AMD integrated Vulkan GPUs (e.g. Steam Deck RADV Van Gogh,
+   where skeletal refit degrades BVH traversal quickly), `300` elsewhere, and
+   honours `KJK_BLAS_REFIT_PERIOD`; `Device::create_blas` staggers `refit_count`
+   evenly across `1..=period` with an atomic counter.
 
 The first change can be removed once upstream `wgpu-core` deduplicates
 repeated `AsAction::UseTlas` tracking within a command encoder. The second

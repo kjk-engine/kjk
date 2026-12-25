@@ -10,7 +10,7 @@ import kjk::odyssey_helpers::{max3};
 import kjk::odyssey_light_list::{light_at, light_count, light_trial, reaches_room};
 import kjk::odyssey_casters::{
     BOXES, BOX_REACH, CASTERS, Near, SHADOW_EASE, box_at, box_distance, capsule_at, capsules_end,
-    caster_at, caster_reach, inside_box, near_box_at, near_box_count, near_count
+    caster_at, caster_reach, inside_box, near_box_at, near_box_count, near_box_slot, near_count
 };
 import kjk::odyssey_shadows::{
     BOX_CONTACT, CONTACT_DARKNESS, CONTACT_REACH, FILL_WEIGHT, OVERHEAD_SOURCE, OVERHEAD_WEIGHT,
@@ -41,10 +41,12 @@ fn room_light_of(model: u32) -> vec4<f32> {
 // `cone_visibility` traces a lamp, from every caster's capsules and every
 // placeable's box. No tile is read.
 fn room_light_visibility(position: vec3<f32>, near: Near) -> f32 {
-    var casters = near.at;
+    var cm = near.caster_mask;
     var kept = 1.0;
-    for (var k = 0u; k < near_count(near); k++) {
-        let caster = caster_at(casters[k]);
+    while cm != 0u {
+        let ci = countTrailingZeros(cm);
+        cm = cm & (cm - 1u);
+        let caster = caster_at(ci);
         let room = room_light_of(caster.lights.w);
         let direction = room.xyz;
         let centre = caster.sphere.xyz - position;
@@ -75,9 +77,8 @@ fn room_light_visibility(position: vec3<f32>, near: Near) -> f32 {
             }
         }
     }
-    var placeables = near.box_at;
     for (var k = 0u; k < near_box_count(near); k++) {
-        let near_box = near_box_at(placeables[k]);
+        let near_box = near_box_at(near_box_slot(near, k));
         let box_idx = near_box.x;
         let box_sphere = boxes.boxes[min(box_idx, BOXES - 1u)].centre;
         let room = room_light_of(near_box.z);
@@ -113,10 +114,11 @@ fn room_light_visibility(position: vec3<f32>, near: Near) -> f32 {
 // character's body nearly meets it. That is under the feet, beside a body
 // lying on the floor, and behind a back against a wall.
 fn contact_shade(position: vec3<f32>, normal: vec3<f32>, near: Near) -> f32 {
-    var casters = near.at;
+    var cm = near.caster_mask;
     var kept = 1.0;
-    for (var k = 0u; k < near_count(near); k++) {
-        let ci = casters[k];
+    while cm != 0u {
+        let ci = countTrailingZeros(cm);
+        cm = cm & (cm - 1u);
         let sphere = shadows.casters[min(ci, CASTERS - 1u)].sphere;
         let reach = sphere.w + CONTACT_REACH;
         let off = position - sphere.xyz;
@@ -151,9 +153,8 @@ fn contact_shade(position: vec3<f32>, normal: vec3<f32>, near: Near) -> f32 {
             kept *= 1.0 - CONTACT_DARKNESS * facing * near_body * seen;
         }
     }
-    var placeables = near.box_at;
     for (var k = 0u; k < near_box_count(near); k++) {
-        let box_idx = near_box_at(placeables[k]).x;
+        let box_idx = near_box_at(near_box_slot(near, k)).x;
         let centre = boxes.boxes[min(box_idx, BOXES - 1u)].centre;
         let reach = centre.w + CONTACT_REACH;
         let to_box = centre.xyz - position;
@@ -232,7 +233,7 @@ fn room_shadow(position: vec3<f32>, normal: vec3<f32>, room: u32, lighting: vec3
     if baked_room {
         cast_near = characters_only(near);
     }
-    if cast_near.count == 0u && cast_near.boxes == 0u {
+    if cast_near.caster_mask == 0u && cast_near.boxes == 0u {
         return lighting;
     }
     var weights = vec3<f32>(FILL_WEIGHT);
@@ -314,7 +315,12 @@ fn room_shadow(position: vec3<f32>, normal: vec3<f32>, room: u32, lighting: vec3
     }
     // Non-casting lights only normalize `taken` when something is actually
     // blocked (or debug mode 2 asks for total weights).
-    if !baked_room && (max3(blocked) > 0.0 || shadows.debug == 2u) {
+@if(SHADOW_DEBUG) {
+    let want_norm = !baked_room && (max3(blocked) > 0.0 || shadows.debug == 2u);
+} @else {
+    let want_norm = !baked_room && max3(blocked) > 0.0;
+}
+    if want_norm {
         let n_lights = light_count();
         for (var i = 0u; i < n_lights; i++) {
             if (cast_mask & (1u << i)) != 0u {
@@ -332,11 +338,13 @@ fn room_shadow(position: vec3<f32>, normal: vec3<f32>, room: u32, lighting: vec3
         }
     }
     let taken = lighting * blocked / weights;
+@if(SHADOW_DEBUG) {
     // `KJK_SHADOW_DEBUG=2`: red is the share of the light blocked, green
     // the weight of all the lights, blue how many characters are near.
     if shadows.debug == 2u {
-        return vec3<f32>(max3(blocked / weights), max3(weights), f32(cast_near.count) / 6.0);
+        return vec3<f32>(max3(blocked / weights), max3(weights), f32(near_count(cast_near)) / 6.0);
     }
+}
     let contact = mix(1.0, contact_shade(position, normal, cast_near), CONTACT_KEPT);
     return max(lighting - taken, lighting * ROOM_KEPT) * contact;
 }

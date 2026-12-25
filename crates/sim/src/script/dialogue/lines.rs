@@ -76,7 +76,10 @@ impl Step<'_> {
         let mut found = None;
         for tagged in crate::script::tagged(self.view, self.out, tag) {
             let squared: f32 = (0..3)
-                .map(|axis| (tagged.at[axis] - origin[axis]).powi(2))
+                .map(|axis| {
+                    let d = tagged.at[axis] - origin[axis];
+                    d * d
+                })
                 .sum();
             if squared <= bar || self.state.always_update.contains(&tagged.id.0) {
                 bar = squared.sqrt();
@@ -229,6 +232,9 @@ impl Step<'_> {
             c.until_ms = now + length;
             c.auto = false;
             c.marks.clear();
+            if is_computer(dlg) {
+                c.asking = ObjectId::INVALID;
+            }
             c.camera = 0;
             c.waits_for = ObjectId::INVALID;
             c.locked |= story_line(library, dlg, entry);
@@ -551,7 +557,7 @@ impl Step<'_> {
             None => (from.persona.as_ref())
                 .map_or(0.0, |persona| self.library.head_arc(persona.appearance)),
         }
-        .max(0.0);
+        .fmax(0.0);
         let yaw =
             if arc == 0.0 || c.lock_head.contains(&who) || self.state.lock_head.contains(&who.0) {
                 aim

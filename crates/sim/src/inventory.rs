@@ -529,26 +529,52 @@ pub fn facts_in_play<'a>(
     known: &'a BTreeMap<String, ItemFacts>,
     template: &str,
 ) -> Option<&'a ItemFacts> {
-    catalog
-        .get(template)
-        .or_else(|| known.get(template))
-        .or_else(|| {
-            known
-                .values()
-                .find(|facts| resref_of(&facts.template) == template)
-        })
+    if let Some(facts) = catalog.get(template) {
+        return Some(facts);
+    }
+    if known.is_empty() {
+        return None;
+    }
+    known.get(template).or_else(|| {
+        known
+            .values()
+            .find(|facts| resref_of(&facts.template) == template)
+    })
+}
+
+/// Deterministic 64-bit FNV-1a hash for [`Catalog`] key lookups.
+#[inline]
+fn catalog_hash(key: &[u8]) -> usize {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for &b in key {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h as usize
 }
 
 /// The item templates scripts may make, by lowercase resref: every one the
 /// game has where the install lists them, else those its module's objects
 /// carry and its scripts name. A module's own (`own_template`) is found by
 /// its template and by its resref.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default)]
 pub struct Catalog {
-    items: BTreeMap<String, ItemFacts>,
-    /// The resrefs of a module's own templates, to their templates.
-    own: BTreeMap<String, String>,
+    /// Sorted by `ItemFacts::template` (same iteration order as a `BTreeMap`).
+    items: Vec<ItemFacts>,
+    /// Lookup entries `(key, item_index)` for both full template names and
+    /// module-own resref aliases (module-own takes precedence).
+    keys: Vec<(String, u32)>,
+    /// Power-of-two open-addressed index into `keys` (`u32::MAX` = empty).
+    table: Vec<u32>,
 }
+
+impl PartialEq for Catalog {
+    fn eq(&self, other: &Self) -> bool {
+        self.items == other.items
+    }
+}
+
+impl Eq for Catalog {}
 
 #[cfg(feature = "probes")]
 impl ItemFacts {
@@ -596,30 +622,60 @@ impl ItemFacts {
 
 impl Catalog {
     pub fn new(items: impl IntoIterator<Item = ItemFacts>) -> Catalog {
-        let items: BTreeMap<String, ItemFacts> = items
+        let map: BTreeMap<String, ItemFacts> = items
             .into_iter()
             .map(|facts| (facts.template.clone(), facts))
             .collect();
-        let own = Self::own_of(&items);
-        Catalog { items, own }
+        Self::from_map(map)
     }
 
-    /// The resrefs of `items`' own templates (`own_template`).
-    fn own_of(items: &BTreeMap<String, ItemFacts>) -> BTreeMap<String, String> {
-        items
-            .keys()
-            .filter(|template| module_of(template).is_some())
-            .map(|template| (resref_of(template).to_string(), template.clone()))
-            .collect()
+    fn from_map(map: BTreeMap<String, ItemFacts>) -> Catalog {
+        let items: Vec<ItemFacts> = map.into_values().collect();
+        if items.is_empty() {
+            return Catalog::default();
+        }
+        let mut by_key: BTreeMap<String, u32> = BTreeMap::new();
+        for (idx, facts) in items.iter().enumerate() {
+            by_key.insert(facts.template.clone(), idx as u32);
+        }
+        for (idx, facts) in items.iter().enumerate() {
+            if module_of(&facts.template).is_some() {
+                by_key.insert(resref_of(&facts.template).to_string(), idx as u32);
+            }
+        }
+        let keys: Vec<(String, u32)> = by_key.into_iter().collect();
+        let cap = (keys.len() * 2).max(8).next_power_of_two();
+        let mask = cap - 1;
+        let mut table = vec![u32::MAX; cap];
+        for (entry_idx, (key, _)) in keys.iter().enumerate() {
+            let mut slot = catalog_hash(key.as_bytes()) & mask;
+            while table[slot] != u32::MAX {
+                slot = (slot + 1) & mask;
+            }
+            table[slot] = entry_idx as u32;
+        }
+        Catalog { items, keys, table }
     }
 
     /// The facts of `template`: a resref names the module's own template
     /// of it first (its archives win over the shared ones).
     pub fn get(&self, template: &str) -> Option<&ItemFacts> {
-        self.own
-            .get(template)
-            .and_then(|own| self.items.get(own))
-            .or_else(|| self.items.get(template))
+        if self.table.is_empty() {
+            return None;
+        }
+        let mask = self.table.len() - 1;
+        let mut slot = catalog_hash(template.as_bytes()) & mask;
+        loop {
+            let entry = self.table[slot];
+            if entry == u32::MAX {
+                return None;
+            }
+            let (key, item_idx) = &self.keys[entry as usize];
+            if key == template {
+                return Some(&self.items[*item_idx as usize]);
+            }
+            slot = (slot + 1) & mask;
+        }
     }
 
     pub fn len(&self) -> usize {
@@ -628,7 +684,7 @@ impl Catalog {
 
     /// Every template, by resref.
     pub fn iter(&self) -> impl Iterator<Item = &ItemFacts> {
-        self.items.values()
+        self.items.iter()
     }
 
     /// This catalog with `more`'s templates, which win over its own of the
@@ -638,13 +694,21 @@ impl Catalog {
     /// catalog is the same whether the shared templates were read through
     /// the module's archives, which hide it, or without them (the import
     /// step's, `session::imported`).
-    pub fn with(mut self, more: Catalog) -> Catalog {
-        for resref in more.own.keys() {
-            self.items.remove(resref);
+    pub fn with(self, more: Catalog) -> Catalog {
+        let mut items: BTreeMap<String, ItemFacts> = self
+            .items
+            .into_iter()
+            .map(|facts| (facts.template.clone(), facts))
+            .collect();
+        for facts in &more.items {
+            if module_of(&facts.template).is_some() {
+                items.remove(resref_of(&facts.template));
+            }
         }
-        self.items.extend(more.items);
-        self.own = Self::own_of(&self.items);
-        self
+        for facts in more.items {
+            items.insert(facts.template.clone(), facts);
+        }
+        Self::from_map(items)
     }
 
     pub fn is_empty(&self) -> bool {
@@ -693,7 +757,7 @@ impl Catalog {
     /// Every template's facts in one fixed encoding, for a digest.
     pub(crate) fn digest_into(&self, out: &mut Writer) {
         out.u32(self.items.len() as u32);
-        for facts in self.items.values() {
+        for facts in &self.items {
             facts.digest(out);
         }
     }

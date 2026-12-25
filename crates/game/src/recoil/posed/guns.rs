@@ -280,7 +280,7 @@ fn each_gun(scene: &mut Scene, body: (&str, &str, &str)) -> Result<String, Strin
 }
 
 /// One gun held in both hands, carried at the low ready on a body seen from
-/// outside (`fp_hands::Hold::outside`).
+/// outside (`fp_hands::Outside::poses`).
 struct Carried {
     /// The least (metres) the trigger arm's upper arm and its forearm stand
     /// outside the body's torso, under 0 when they are inside it. The upper
@@ -361,8 +361,13 @@ fn carried(scene: &Scene, wield: Wield, blaster: Blaster, name: &str) -> Result<
         crate::fp_hands::Hold::Rifle
     };
     let length = (shape.muzzle - shape.seat).dot(shape.barrel).max(0.2);
-    let (muzzle, aim) =
-        crate::fp_hands::carried_outside(hold.outside().relaxed, (length, 1.0), 0.0);
+    let (muzzle, aim) = crate::fp_hands::carried_outside(
+        crate::fp_hands::Outside::of(hold, (false, false), 0.0, true)
+            .poses()
+            .relaxed,
+        (length, 1.0),
+        0.0,
+    );
     // The game's space looks along +X with +Y to its left. A KOTOR body
     // looks along +Y with +X to its right.
     let to_model = |v: Vec3| Vec3::new(-v.y, v.x, v.z);

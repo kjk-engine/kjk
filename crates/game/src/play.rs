@@ -76,6 +76,9 @@ pub struct Options<'a> {
     /// Script globals set before the first step (`--global`): a story's
     /// state by hand until saves carry it (I19).
     pub globals: &'a [(String, i32)],
+    /// The journal entries that quests have reached before the first step, by
+    /// the quests' tags (`--quest`).
+    pub quests: &'a [(String, i32)],
     /// The module's scripts run for the player at the end of the first
     /// step (`--run`), and the tags of its creatures that follow the player
     /// from the start (`--follow`): a story's moment and party by hand.
@@ -87,6 +90,8 @@ pub struct Options<'a> {
     pub xp: Option<i32>,
     /// Items the party carries from the start (`--item`).
     pub items: &'a [(String, u16)],
+    /// Items the player wears from the start, by template (`--equip`).
+    pub equip: &'a [String],
     /// The object the player talks to at the start (`--talk`, `--dialog`).
     pub talk: Option<crate::by_hand::Talk>,
     /// Where the player stands at the start (`--at`).
@@ -131,6 +136,9 @@ pub struct Loaded {
     pub weapons: crate::weapon_sounds::WeaponSounds,
     pub powers: crate::force_fx::Setup,
     pub hud: crate::hud::HudSetup,
+    /// The creatures that play may make in the first module, from its plan
+    /// (`made::Forecast`). A stage that no plan installs has none.
+    pub forecast: Option<crate::made::Forecast>,
 }
 
 /// The party's bodies (body, head) the seats take in turn until the party
@@ -226,6 +234,10 @@ pub fn bodies(body: &str, head: &str) -> Result<Vec<(String, String)>, String> {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Wear {
     pub body: String,
+    /// What it wears as the tables of the game name it, for a character with
+    /// a hero body (`remade`). The name of a body that `--body` gives tells
+    /// what it wears.
+    pub asked: Option<crate::remade::Asked>,
     pub head: String,
     /// The texture its head wears for its alignment (`creature::align`).
     pub head_texture: Option<String>,
@@ -261,6 +273,7 @@ fn wears(
             .map(|(body, head)| Wear {
                 body: body.clone(),
                 head: head.clone(),
+                asked: crate::remade::Asked::named(body),
                 head_texture: None,
                 texture: None,
                 headgear: None,
@@ -289,6 +302,7 @@ fn wears(
                 Wear {
                     body: body.into(),
                     head: head.into(),
+                    asked: crate::remade::Asked::named(body),
                     head_texture: None,
                     texture: None,
                     headgear: None,
@@ -390,6 +404,7 @@ pub fn compose(
     let mut ambient_effects = Vec::new();
     let mut lighting_mode = crate::light_mode::Mode::Off;
     let mut level_data = Arc::new(crate::level_data::LevelData::default());
+    let mut area_data = Arc::default();
     let mut pull_backs = Vec::new();
     let mut map = None;
     let mut own_fx = Vec::new();
@@ -402,12 +417,14 @@ pub fn compose(
     let (mut water_sdf, mut surroundings, mut look) = (None, None, None);
     let mut builds = crate::area_builds::AreaBuilds::default();
     let mut name = body.label.clone();
+    let mut module_provenance = BTreeMap::new();
     // A module's scene comes first: its rooms and doors name their models
     // by index.
     if let Some(module) = module {
         name = format!("{name} in {}", module.name);
         models = module.models;
         textures.extend(module.textures);
+        module_provenance = module.images.clone_provenance();
         ambient = module.ambient;
         fog = module.fog;
         cameras = module.cameras;
@@ -425,6 +442,7 @@ pub fn compose(
         lamps = module.lamps;
         lighting_mode = module.lighting_mode;
         level_data = module.level_data;
+        area_data = module.area_data;
         pull_backs = module.pull_backs;
         map = module.map;
         creature_views = module.creature_views;
@@ -477,11 +495,18 @@ pub fn compose(
         bodies.push(first);
     }
     if let Some((ir, course_textures)) = course {
+        for (tex_name, _) in course_textures {
+            module_provenance.remove(&tex_name.to_ascii_lowercase());
+        }
         textures.extend(course_textures.iter().cloned());
         models.push(Placed {
             is_static: true,
             ..Placed::at(ir.clone(), [0.0; 3])
         });
+    }
+    let images = crate::scene::SharedImages::default();
+    if !module_provenance.is_empty() {
+        images.adopt_provenance(module_provenance);
     }
     let scene = LoadedScene {
         loose: None,
@@ -489,7 +514,7 @@ pub fn compose(
         game,
         models,
         textures,
-        images: Default::default(),
+        images,
         missing,
         missing_body_textures,
         default_envmap: None,
@@ -499,6 +524,7 @@ pub fn compose(
         baked,
         lighting_mode,
         level_data,
+        area_data,
         dark_unlit,
         stored_lightmaps,
         water_sdf,
@@ -693,15 +719,23 @@ pub fn load(discovery: &Discovery, options: &Options) -> Result<Loaded, String> 
     load_for(discovery, options, None, crate::stance_sets::wanted())
 }
 
-/// `load`, the stage's module planned for `players` when given (a joined
-/// player's copy of the host's module, I30 P21). The animations hold Movie
-/// Duels' stance sets when `sets` is true and they are installed. Every
-/// level of the session takes the same animations, so every level holds
-/// the same sets.
+/// A joined player's copy of its host's session. The host decides whether
+/// the session has Jedi Academy (`Options::force_stand_in`), so the
+/// `jedi_academy` of the guest's own profile does not count.
+#[derive(Clone, Copy, Debug)]
+pub struct Guest {
+    /// How many players the host's module was planned for (I30 P21). It is
+    /// `None` on a stage that is no module, such as the proving ground.
+    pub players: Option<u8>,
+}
+
+/// `load`, for a `guest` when given. The animations hold Movie Duels' stance
+/// sets when `sets` is true and they are installed. Every level of the
+/// session takes the same animations, so every level holds the same sets.
 pub fn load_for(
     discovery: &Discovery,
     options: &Options,
-    players: Option<u8>,
+    guest: Option<Guest>,
     sets: bool,
 ) -> Result<Loaded, String> {
     let script = options.moves.map(Script::parse).transpose()?;
@@ -710,6 +744,8 @@ pub fn load_for(
     // without Jedi Academy (`JaAssets::StandIn`). An explicit session policy
     // (`options.force_stand_in`) or a JA-free replay keeps both simulation and
     // presentation strictly JA-free even when Jedi Academy is installed.
+    // The player's own session follows `jedi_academy = false` of its profile
+    // the same way. A guest follows its host, and a replay its recording.
     let ja_installed = discovery.get(vfs::Game::JediAcademy).is_some();
     let replay_stand_in = options.replay.as_ref().is_some_and(|recording| {
         recording.ja_free
@@ -718,20 +754,32 @@ pub fn load_for(
                 .first()
                 .is_some_and(|a| a.digests.anims == sim::motion::AnimTable::stand_in().digest())
     });
-    let force_stand_in = options.force_stand_in || replay_stand_in;
-    if let Some(loaded) = options.profile.as_deref() {
-        crate::installs::check_ja_assets_requirement(
-            &loaded.solved_mods,
-            ja_installed && !force_stand_in,
-        )?;
+    let follows_profile = options.replay.is_none() && guest.is_none();
+    let profile_off = follows_profile
+        && (options.profile.as_deref()).is_some_and(|loaded| loaded.turns_off_jedi_academy());
+    let force_stand_in = options.force_stand_in || replay_stand_in || profile_off;
+    // A recording made with Jedi Academy plays with the same mods or not at
+    // all, so a mod that needs Jedi Academy refuses it instead of pausing.
+    if options.replay.is_some()
+        && !force_stand_in
+        && let Some(loaded) = &options.profile
+    {
+        let recorded = loaded.with_jedi_academy(vfs::profile::JediAcademy::On)?;
+        crate::installs::check_replay_mods(&recorded.solved_mods, ja_installed)?;
     }
+    // The mods that need Jedi Academy pause in a session without it.
+    let profile = &crate::profile::for_session(
+        options.profile.as_ref(),
+        crate::jedi_academy_here(discovery),
+        force_stand_in,
+    )?;
     let proving_ground_stand_in = !ja_installed
         && options.replay.is_none()
         && options.save.is_none()
         && options.story.is_none()
         && options.stage == "course";
     let odyssey_profile =
-        !crate::installs::ja_required_with_modes(options.profile.as_deref(), &options.combat_modes);
+        !crate::installs::ja_required_with_modes(profile.as_deref(), &options.combat_modes);
     let ja_assets = session::odyssey_anim::JaAssets::plan_for(
         ja_installed,
         odyssey_profile || proving_ground_stand_in,
@@ -750,6 +798,11 @@ pub fn load_for(
             bevy::log::info!(
                 target: "installs",
                 "Jedi Academy is not installed: proving ground runs on stand-ins"
+            );
+        } else if ja_installed && profile_off {
+            bevy::log::info!(
+                target: "installs",
+                "Jedi Academy is off in the profile: Classic KOTOR runs on stand-ins"
             );
         } else if ja_installed && force_stand_in {
             bevy::log::info!(
@@ -844,7 +897,7 @@ pub fn load_for(
     // later (I30 P21: a guest counts from the next module planned); a
     // save's for the players its module was planned for; a joined player's
     // for the host's count.
-    let players = players.unwrap_or_else(|| {
+    let players = guest.and_then(|guest| guest.players).unwrap_or_else(|| {
         replay
             .map(|recording| &recording.start)
             .or(saved.map(|(save, ..)| &save.snapshot))
@@ -853,13 +906,12 @@ pub fn load_for(
             .or(story_seats)
             .unwrap_or(1)
     });
-    let active_rules = options
-        .profile
+    let active_rules = profile
         .as_ref()
         .map(|loaded| Arc::clone(&loaded.rules))
         .unwrap_or_else(|| Arc::new(rules::RuleBook::defaults()));
     let (stage, ja) = std::thread::scope(|scope| {
-        let profile = options.profile.as_deref();
+        let profile = profile.as_deref();
         let bake = options.bake.as_deref();
         let combat_modes = &options.combat_modes;
         let stage_anims = Arc::new(anims.clone());
@@ -924,8 +976,7 @@ pub fn load_for(
     // The module stage's installer has the base layers open already.
     let base = timed("kotor resolver", || match &stage.installer {
         Some(installer) => installer.base_resolver().cloned(),
-        None => match options
-            .profile
+        None => match profile
             .as_deref()
             .filter(|loaded| loaded.profile.game == Game::Kotor1)
         {
@@ -1012,6 +1063,7 @@ pub fn load_for(
             let mut world =
                 stage::with_followers(world, options.followers, stage.installer.as_deref())?;
             crate::by_hand::set_globals(&mut world, options.globals);
+            crate::by_hand::set_quests(&mut world, options.quests);
             if options.gold.is_some() || options.xp.is_some() {
                 let mut state = world.script_state().clone();
                 if let Some(gold) = options.gold {
@@ -1025,13 +1077,18 @@ pub fn load_for(
             crate::by_hand::give_items(&mut world, options.items)?;
             // The arena's player carries every item K1 has (`arena::gear`), the
             // saber in hand unless its sheet holds a blaster (`--class
-            // soldier@ROW`).
+            // soldier@ROW`). Of an item that `--item` or `--equip` names, the
+            // player has as many as these options say.
             let blaster = options.sheet.weapons[0]
                 .is_some_and(|w| matches!(w.delivery, sim::combat::Delivery::Blaster(_)));
             if let Some(library) = world.level().scripts().cloned()
                 && world.level().arena_rules().is_some()
             {
-                crate::by_hand::give_items(&mut world, &crate::arena::gear(&library))?;
+                let named: Vec<&str> = (options.items.iter().map(|(name, _)| name))
+                    .chain(options.equip)
+                    .map(String::as_str)
+                    .collect();
+                crate::by_hand::give_items(&mut world, &crate::arena::gear(&library, &named))?;
                 // The guns `--class soldier@ROW,ROW` names, drawn in hand
                 // (`Library::gun_of_row`).
                 let slots = [
@@ -1054,7 +1111,8 @@ pub fn load_for(
                     world.wear_new_items(sim::Seat(0), &guns)?;
                 }
             }
-            if world.level().arena_rules().is_some() && !blaster {
+            let armed = crate::by_hand::wear(&mut world, options.equip)?;
+            if world.level().arena_rules().is_some() && !blaster && !armed {
                 world.wear_new_items(sim::Seat(0), &crate::arena::sabers(&options.sheet))?;
             }
             // A companion talked to (`--party`) is there once it joins; any
@@ -1083,7 +1141,7 @@ pub fn load_for(
             (world, first)
         }
     };
-    if options.profile.is_some() {
+    if profile.is_some() {
         world.set_rules(Arc::clone(&active_rules));
     }
     let bodies_started = std::time::Instant::now();
@@ -1223,7 +1281,7 @@ pub fn load_for(
         .installer
         .as_ref()
         .and_then(|installer| installer.loaded_profile().cloned().map(Arc::new))
-        .or_else(|| options.profile.clone());
+        .or_else(|| profile.clone());
     let odyssey_driver = stand_in
         || crate::installs::presentation_odyssey_driver_with_modes(
             resolved_profile.as_deref(),
@@ -1287,9 +1345,16 @@ pub fn load_for(
         odyssey_driver,
         ja_available: ja_assets.ja_available(),
     };
+    let stage_game = if stage.level.game() == sim::combat::passive::Game::Tsl {
+        Game::Kotor2
+    } else {
+        Game::Kotor1
+    };
     let hud = timed("hud", || {
-        crate::hud::load(discovery, Game::Kotor1, stage.installer.clone())
+        crate::hud::load(discovery, stage_game, stage.installer.clone())
     });
+    let forecast = (stage.plan.as_ref())
+        .map(|plan| crate::made::Forecast::new(stage.level.name(), plan.facts.made.clone()));
     crate::launch_times::mark("loaded");
     Ok(Loaded {
         scene,
@@ -1301,6 +1366,7 @@ pub fn load_for(
         weapons: weapon_sounds,
         powers,
         hud,
+        forecast,
     })
 }
 
@@ -1747,17 +1813,37 @@ pub(crate) fn dress(
     (at, area_envmap): ([f32; 3], Option<&str>),
 ) -> Result<Dressed, String> {
     let detail = crate::scene::character_detail();
-    let (body_name, body_opt) = viewer::load_lod_model(cache, resolver, &wear.body, detail)?;
-    let mut body = body_opt.ok_or_else(|| format!("{body_name}.mdl: not found"))?;
-    viewer::retexture(&mut body, wear.texture.as_deref());
-    viewer::cover(&mut body);
+    // A hero body comes dressed in the outfit for its item, or in its underwear
+    // with the sliders of its person.
+    let asked = wear.asked.as_ref();
+    let remade = asked.and_then(|asked| crate::remade::dressed(resolver, asked));
+    let (body_name, body) = match &remade {
+        Some(made) => {
+            let ir = &made.levels[made.at(detail)].ir;
+            (ir.name.clone(), ir.clone())
+        }
+        None => {
+            let (name, body) = viewer::load_lod_model(cache, resolver, &wear.body, detail)?;
+            let mut body = body.ok_or_else(|| format!("{name}.mdl: not found"))?;
+            viewer::retexture(&mut body, wear.texture.as_deref());
+            viewer::cover(&mut body);
+            (name, body)
+        }
+    };
     let (resolved_head_name, head) = match wear.head.eq_ignore_ascii_case("none") {
         true => (wear.head.clone(), None),
         false => {
-            let (head_name, head_opt) =
-                viewer::load_lod_model(cache, resolver, &wear.head, detail)?;
+            let shaped = (asked.filter(|_| remade.is_some()))
+                .and_then(|asked| crate::remade::head(resolver, asked, &wear.head, detail));
+            let (mut head_name, head_opt) = match shaped {
+                Some(ir) => (ir.name.clone(), Some(ir)),
+                None => viewer::load_lod_model(cache, resolver, &wear.head, detail)?,
+            };
             let mut head = head_opt.ok_or_else(|| format!("{head_name}.mdl: not found"))?;
             viewer::retexture_head(&mut head, wear.head_texture.as_deref());
+            if crate::mask_fit::wear(cache, resolver, &mut head, wear.headgear.as_deref())? {
+                head_name.clone_from(&head.name);
+            }
             let hook_node = body
                 .node_index(hooks::HEAD_HOOK)
                 .ok_or("headhook: not in the body")?;
@@ -1768,20 +1854,18 @@ pub(crate) fn dress(
         }
     };
     let head_rigid = match &head {
-        Some((head, _, _)) => {
-            viewer::head_rigid_in_chain(cache, resolver, resolver.game, &body, head)?
-        }
+        Some((head, _, _)) => viewer::head_rigid_in_chain(cache, resolver, &body, head)?,
         None => viewer::HeadRigid::default(),
     };
-    let hands = viewer::clip(cache, resolver, Game::Kotor1, &body, HANDS)?
+    let hands = viewer::clip(cache, resolver, &body, HANDS)?
         .ok_or(format!("{HANDS}: in no model of {body_name}'s chain"))?;
     let mut clips = [None, None, None];
     for (clip, name) in clips.iter_mut().zip(crate::gait::NAMES) {
-        *clip = viewer::clip(cache, resolver, Game::Kotor1, &body, name)?;
+        *clip = viewer::clip(cache, resolver, &body, name)?;
     }
     // What the engine plays on a player (`acting::clips`: a mine's disarm).
-    let acted = viewer::scripted_clips(cache, resolver, (Game::Kotor1, false), &body)?;
-    let loose = crate::loose_parts::worn(
+    let acted = viewer::scripted_clips(cache, resolver, false, &body)?;
+    let loose = crate::remade::loose(
         (cache, made),
         resolver,
         (&body, Some(resolved_head_name.as_str())),
@@ -1840,4 +1924,206 @@ pub(crate) fn hang(
         });
     }
     held
+}
+
+/// Probes that animation clip caches and `play::dress` stay isolated across
+/// K1 and TSL sessions in the same process, and that synthetic `ModelIr`
+/// instances (`id == 0`) never pollute or hit cached entries
+/// (`approved_tests::rig::return_to_menu`).
+#[cfg(feature = "probes")]
+pub fn cross_campaign_clip_probes() -> sim::probe::Checks {
+    use asset_odyssey::anim::AnimationIr;
+
+    let mut checks = Vec::new();
+
+    // 1. Two synthetic models (`id == 0`) with the same name must never share
+    //    `MODEL_CLIPS` entries.
+    let synthetic = |length: f32| ModelIr {
+        face: None,
+        id: 0,
+        name: "s_male02".into(),
+        supermodel: None,
+        nodes: Vec::new(),
+        meshes: Vec::new(),
+        lights: Vec::new(),
+        emitters: Vec::new(),
+        animations: vec![AnimationIr {
+            name: "pause1".into(),
+            length,
+            transition: 0.25,
+            root: None,
+            tracks: Vec::new(),
+            settings: Vec::new(),
+            events: Vec::new(),
+        }],
+        animation_scale: 1.0,
+        affected_by_fog: true,
+        refusals: Vec::new(),
+        folded: Vec::new(),
+    };
+    let first = synthetic(1.25);
+    let second = synthetic(3.75);
+    let got_first = viewer::clips_for(&first)
+        .get("pause1")
+        .map(|clip| clip.length);
+    let got_second = viewer::clips_for(&second)
+        .get("pause1")
+        .map(|clip| clip.length);
+    checks.push((
+        "synthetic models with id 0 do not collide in MODEL_CLIPS",
+        sim::probe::check(
+            got_first == Some(1.25) && got_second == Some(3.75),
+            format!("first={got_first:?}, second={got_second:?}"),
+        ),
+    ));
+
+    // 2. Real K1 -> TSL -> K1 player dressing in one process.
+    let discovery = crate::discover();
+    let (Ok(k1), Ok(tsl)) = (
+        viewer::resolver(&discovery, Game::Kotor1, None),
+        viewer::resolver(&discovery, Game::Kotor2, None),
+    ) else {
+        checks.push((
+            "cross-campaign dress isolation (K1 -> TSL -> K1)",
+            Ok("skipped: both K1 and TSL installs are required".into()),
+        ));
+        return checks;
+    };
+
+    let make_wear = |body: &str, head: &str| Wear {
+        body: body.into(),
+        asked: crate::remade::Asked::named(body),
+        head: head.into(),
+        head_texture: None,
+        texture: None,
+        headgear: None,
+        strides: STRIDES,
+        head_arc_v: None,
+        envmap: asset_odyssey::creature::EnvMap::default(),
+    };
+
+    let k1_wear = make_wear("pmbal", "pmha01");
+    let tsl_wear = make_wear("pmbam", "pmhc04");
+
+    // Step A: Dress K1 player first, populating K1 supermodels in global caches.
+    let mut k1_cache = BTreeMap::new();
+    let mut k1_made = crate::loose_parts::Wearables::in_play();
+    let k1_first = dress(
+        &k1,
+        (&mut k1_cache, &mut k1_made),
+        &k1_wear,
+        ([0.0; 3], None),
+    );
+    let k1_super = viewer::model(&k1, "s_male02").ok().flatten();
+    let tsl_super = viewer::model(&tsl, "s_male02").ok().flatten();
+
+    // Step B: Dress TSL Exile in the same process.
+    let mut tsl_cache = BTreeMap::new();
+    let mut tsl_made = crate::loose_parts::Wearables::in_play();
+    let tsl_dressed = dress(
+        &tsl,
+        (&mut tsl_cache, &mut tsl_made),
+        &tsl_wear,
+        ([0.0; 3], None),
+    );
+
+    // Step C: Dress K1 player again after TSL.
+    let mut k1_cache_after = BTreeMap::new();
+    let mut k1_made_after = crate::loose_parts::Wearables::in_play();
+    let k1_after = dress(
+        &k1,
+        (&mut k1_cache_after, &mut k1_made_after),
+        &k1_wear,
+        ([0.0; 3], None),
+    );
+
+    let clip_sig = |clip: &AnimationIr| {
+        let track_count = clip.tracks.len();
+        let total_orientations: usize = clip.tracks.iter().map(|t| t.orientations.len()).sum();
+        let total_positions: usize = clip.tracks.iter().map(|t| t.positions.len()).sum();
+        (
+            clip.length.to_bits(),
+            track_count,
+            total_orientations,
+            total_positions,
+        )
+    };
+
+    let (Ok(k1_first), Ok(tsl_dressed), Ok(k1_after), Some(k1_super), Some(tsl_super)) =
+        (k1_first, tsl_dressed, k1_after, k1_super, tsl_super)
+    else {
+        checks.push((
+            "cross-campaign dress isolation (K1 -> TSL -> K1)",
+            Err("failed to load K1 or TSL player models".into()),
+        ));
+        return checks;
+    };
+
+    checks.push((
+        "K1 and TSL s_male02 receive distinct non-zero ModelIr ids",
+        sim::probe::check(
+            k1_super.id != 0 && tsl_super.id != 0 && k1_super.id != tsl_super.id,
+            format!("k1_id={}, tsl_id={}", k1_super.id, tsl_super.id),
+        ),
+    ));
+
+    let kolto_clips = ["cut010l", "cut011l", "cut012", "cut013l", "cut014"];
+    let tsl_missing: Vec<&str> = kolto_clips
+        .iter()
+        .copied()
+        .filter(|want| {
+            !tsl_dressed
+                .acted
+                .iter()
+                .any(|(_, clip)| clip.name.eq_ignore_ascii_case(want))
+        })
+        .collect();
+    checks.push((
+        "TSL Exile resolves Peragus kolto-tank cutscene clips after a K1 session",
+        sim::probe::check(
+            tsl_missing.is_empty(),
+            format!("missing kolto clips: {tsl_missing:?}"),
+        ),
+    ));
+
+    let expected_k1_pause = k1_super
+        .animations
+        .iter()
+        .find(|clip| clip.name == "pause1")
+        .map(clip_sig);
+    let expected_tsl_pause = tsl_super
+        .animations
+        .iter()
+        .find(|clip| clip.name == "pause1")
+        .map(clip_sig);
+    let got_tsl_pause = tsl_dressed.gait.clips[0].as_deref().map(clip_sig);
+    let got_k1_first_pause = k1_first.gait.clips[0].as_deref().map(clip_sig);
+    let got_k1_after_pause = k1_after.gait.clips[0].as_deref().map(clip_sig);
+
+    checks.push((
+        "TSL Exile pause1 comes from TSL s_male02 rather than cached K1 s_male02",
+        sim::probe::check(
+            expected_k1_pause != expected_tsl_pause
+                && got_tsl_pause == expected_tsl_pause
+                && got_k1_first_pause == expected_k1_pause
+                && got_k1_after_pause == expected_k1_pause,
+            format!(
+                "expected_k1={expected_k1_pause:?}, expected_tsl={expected_tsl_pause:?}, got_tsl={got_tsl_pause:?}, got_k1_before={got_k1_first_pause:?}, got_k1_after={got_k1_after_pause:?}"
+            ),
+        ),
+    ));
+
+    let k1_has_cut010l = k1_after
+        .acted
+        .iter()
+        .any(|(_, clip)| clip.name.eq_ignore_ascii_case("cut010l"));
+    checks.push((
+        "K1 player does not inherit TSL cutscene clips after a TSL session",
+        sim::probe::check(
+            !k1_has_cut010l,
+            format!("k1_after has cut010l={k1_has_cut010l}"),
+        ),
+    ));
+
+    checks
 }

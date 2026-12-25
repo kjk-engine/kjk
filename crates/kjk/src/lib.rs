@@ -24,11 +24,13 @@ compile_error!(
 // test `anim_audit_checks`.
 pub mod anim_audit;
 pub mod body_verbs;
+pub mod child_run;
 // The commands that take the most flags, each with its own: a new flag
 // touches its command's file alone.
 pub mod cli_char;
 mod cli_host;
 mod cli_join;
+mod cli_manager;
 pub mod cli_mdl;
 pub mod cli_mod;
 pub mod cli_mod_pkg;
@@ -37,23 +39,45 @@ mod cli_play;
 mod cli_profile;
 pub mod cli_save;
 mod commands_verb;
+mod coop_digests;
 mod golden_verbs;
 mod headless_net;
 mod installs_report;
 mod levels;
 mod lighting_verbs;
 mod loose_args;
+mod mod_checks;
+pub mod mod_find;
+pub mod mod_guide;
+mod mod_letters;
+pub mod mod_making;
+mod mod_names;
+pub mod mod_pictures;
+mod mod_places;
+pub mod mod_preview;
+pub mod mod_reports;
+pub mod mod_scene;
+mod mod_sharing;
+mod mod_template_art;
+pub mod mod_templates;
+pub mod mod_time;
+pub mod mod_tools;
+pub mod mod_trial;
+pub mod mod_try;
+pub mod model_numbers;
 #[cfg(feature = "probes")]
 pub mod probes;
 mod report_verbs;
 mod resources;
 pub mod rig_measure;
+mod room_export;
 mod rules_page;
 mod run_folder;
-#[cfg(feature = "editor_tools")]
+#[cfg_attr(not(feature = "editor_tools"), allow(dead_code))]
 mod script_try;
 mod show;
-#[cfg(feature = "editor_tools")]
+pub mod speed_try;
+#[cfg_attr(not(feature = "editor_tools"), allow(dead_code))]
 mod talk_run;
 mod texture_export;
 
@@ -105,6 +129,8 @@ macro_rules! probes {
 
 // cargo fmt does not follow modules declared through a macro, so new
 // probe modules are declared one by one.
+#[cfg(feature = "probes")]
+mod classic_force_probes;
 #[cfg(feature = "probes")]
 mod grapple_probes;
 #[cfg(feature = "probes")]
@@ -174,8 +200,10 @@ probes!(
     nav_scorecard,
     nav_verbs,
     net_bandwidth_verb,
+    net_cells_verb,
     net_codec_verb,
     net_feel_verb,
+    net_host_cells_verb,
     net_margins_verb,
     net_session_verb,
     net_verbs,
@@ -273,6 +301,10 @@ struct Cli {
     /// ...), as the main menu would load it
     #[arg(long)]
     load: Option<String>,
+    /// Open the main menu of this game, k1 or tsl, and not that of the game
+    /// played last
+    #[arg(long, value_parser = parse_kotor, conflicts_with = "load")]
+    game: Option<Game>,
     /// Open on the main menu without the logos: a game left for it
     /// (`session_flow::restart_into_menu`)
     #[arg(long, hide = true)]
@@ -309,13 +341,33 @@ struct Cli {
     /// resolution put back (when a display setting stops the game starting)
     #[arg(long, global = true)]
     reset_display: bool,
-    /// Virtual mod-staging and runtime rulebook profile (`profiles/<name>.toml`)
+    /// Use this profile (`profiles/<name>.toml`) with its mods and its rules
     #[arg(long, global = true)]
     profile: Option<std::path::PathBuf>,
     /// Load a single area's baked lightmaps from this folder in place of mod
     /// bakes and the official lighting download
     #[arg(long, global = true)]
     bake: Option<std::path::PathBuf>,
+}
+
+/// The game of `--game`.
+fn parse_kotor(text: &str) -> Result<Game, String> {
+    (Game::from_key(text))
+        .filter(|game| *game != Game::JediAcademy)
+        .ok_or("write k1 for KOTOR, or tsl for KOTOR II".into())
+}
+
+impl Cli {
+    /// Whether this is a plain start: the program opens its window, with no
+    /// script and no save, and not on the way back from a game.
+    fn plain_start(&self) -> bool {
+        self.command.is_none()
+            && self.cmds.is_none()
+            && !self.headless
+            && !self.back_to_menu
+            && self.load.is_none()
+            && !session_flow::skips_logos()
+    }
 }
 
 fn parse_size(text: &str) -> Result<(u32, u32), String> {
@@ -360,7 +412,8 @@ enum Command {
         #[command(subcommand)]
         cmd: cli_mdl::MdlCommand,
     },
-    /// Scaffold, validate, pack, sign, verify, and test mods. Opens no window.
+    /// Manage the player's mods and profiles, and scaffold, validate, pack,
+    /// sign, verify and test mods. Opens no window.
     Mod {
         #[command(subcommand)]
         cmd: cli_mod::ModCommand,
@@ -450,6 +503,22 @@ enum Command {
         cmds: Option<String>,
         #[arg(long)]
         headless: bool,
+    },
+    /// Draw the pictures of `kjk mod preview`, which starts this command as a
+    /// second process.
+    #[command(hide = true)]
+    DrawPreview {
+        /// The folder with the job.
+        folder: std::path::PathBuf,
+    },
+    /// Run the game for `kjk mod try`, which starts this command as another
+    /// process.
+    #[command(hide = true)]
+    RunTrial {
+        /// The folder with the job.
+        folder: std::path::PathBuf,
+        /// Which of the trial's runs this is, from 0.
+        run: usize,
     },
     /// Open a model in the viewer (takes --cmds and --headless like a run).
     View {
@@ -593,6 +662,41 @@ enum Command {
         #[arg(long)]
         out: Option<std::path::PathBuf>,
     },
+    /// Write a module's rooms as `.glb` files, to make a mod's
+    /// `rooms/<room>.glb` replacements from. Each file holds the room's
+    /// meshes with both sets of texture coordinates, their normals, their
+    /// `texture|lightmap` materials and their numbers in the room, and the
+    /// room's walkmesh. Opens no window.
+    ExportRoom {
+        /// The module, for example 301nar
+        module: String,
+        /// The room models to write. Every room of the module is written
+        /// when none is given
+        rooms: Vec<String>,
+        /// The game, k1 or tsl
+        #[arg(long, default_value = "tsl")]
+        game: String,
+        /// Where to write. It is a `.glb` file when one room is written,
+        /// and a folder otherwise
+        #[arg(long)]
+        out: Option<std::path::PathBuf>,
+    },
+    /// Write placeable and door models as `.glb` files, to make a mod's
+    /// `models/<model>.glb` replacements from. Opens no window.
+    ExportModel {
+        /// The models' names, for example dor_nar01 plc_metalbox
+        models: Vec<String>,
+        /// A module whose files are searched too, for example 301nar
+        #[arg(long)]
+        module: Option<String>,
+        /// The game, k1 or tsl
+        #[arg(long, default_value = "tsl")]
+        game: String,
+        /// Where to write. It is a `.glb` file when one model is written,
+        /// and a folder otherwise
+        #[arg(long)]
+        out: Option<std::path::PathBuf>,
+    },
     /// List or run Golden KOTOR Scenarios (`data/golden/*.toml`).
     Golden {
         #[command(subcommand)]
@@ -662,6 +766,11 @@ enum Command {
     Report {
         #[command(subcommand)]
         verb: ReportVerb,
+    },
+    /// Co-op session diagnostics
+    Coop {
+        #[command(subcommand)]
+        verb: CoopVerb,
     },
     /// A module played headless goal by goal: walking to what a goal
     /// names, using it, answering, fighting, on into the next module; a
@@ -1002,6 +1111,32 @@ enum GoldenVerb {
 }
 
 #[derive(Subcommand)]
+enum CoopVerb {
+    /// Prints the simulation digests co-op compares for one module so two
+    /// machines can compare their built worlds without joining
+    Digests {
+        /// Module name, such as end_m01aa or 001ebo
+        #[arg(long)]
+        module: String,
+        /// k1 or tsl
+        #[arg(long, default_value = "k1")]
+        game: String,
+        /// Optional arrival door or waypoint tag
+        #[arg(long)]
+        arrival: Option<String>,
+        /// Number of co-op players the module is planned for
+        #[arg(long, default_value_t = 1)]
+        players: u8,
+        /// Build without Jedi Academy animations (KOTOR-only stand-in mode)
+        #[arg(long)]
+        no_ja: bool,
+        /// Print JSON to stdout
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Subcommand)]
 enum ReportVerb {
     /// The build, machine, note, breadcrumbs, crash, log's end, what the
     /// flight segments span, and whether its data is this install's
@@ -1275,6 +1410,12 @@ pub fn parse_global_bake(args: &[&str]) -> Result<Option<std::path::PathBuf>, St
     Ok(cli.bake)
 }
 
+/// Every command of the program with its arguments, for tests that must not
+/// forget a new command.
+pub fn commands() -> clap::Command {
+    on_cli_thread(<Cli as clap::CommandFactory>::command)
+}
+
 /// Parses and dispatches a `kjk` command line through the same command match as
 /// [`run`], for tests verifying that
 /// `--profile` reaches every command handler in `lib.rs` and `verbs.rs`. It
@@ -1296,8 +1437,9 @@ pub fn dispatch_cli_for_test(args: &[&str]) -> Result<ExitCode, String> {
 /// Invokes every profile-aware command handler with `discovery` and `profile`
 /// directly, returning each handler's `Result` so tests can verify that
 /// `LoadedProfile` actually reaches `open_with_profile` / `LevelData` in every
-/// path (`play`, `module`, `collision audit`, `detail-bake`, `try-script`,
-/// `try-conversation`, and `sim`).
+/// path (`module`, `collision audit`, `detail-bake`, `try-script`,
+/// `try-conversation`, and `sim`). `play` is not one of them, because it
+/// pauses a mod that needs Jedi Academy instead of failing.
 #[cfg(feature = "probes")]
 pub fn verify_profile_handlers(
     discovery: &vfs::Discovery,
@@ -1305,44 +1447,6 @@ pub fn verify_profile_handlers(
 ) -> Vec<(&'static str, Result<(), String>)> {
     sim::set_default_stage_plugins(builtin_stage_plugins());
     game_render::runtime::install(&[]);
-    let play_res = play::bodies("", "").and_then(|bodies| {
-        let options = play::Options {
-            aim: None,
-            stage: "001ebo",
-            arrive: None,
-            bodies,
-            moves: None,
-            camera: None,
-            quirks: false,
-            trace: None,
-            hostile: &[],
-            allies: &[],
-            seats: 1,
-            sheet: sim::combat::Sheet::dev_soldier(),
-            guests: sim::Guests::Avatars,
-            sim_blades: false,
-            replay: None,
-            seat: 0,
-            globals: &[],
-            scripts: &[],
-            followers: &[],
-            gold: None,
-            xp: None,
-            items: &[],
-            talk: None,
-            at: None,
-            party: &[],
-            save: None,
-            inexact: None,
-            story: None,
-            made: None,
-            profile: Some(std::sync::Arc::clone(profile)),
-            bake: None,
-            combat_modes: builtin_combat_modes(),
-            force_stand_in: false,
-        };
-        play::load(discovery, &options).map(|_| ())
-    });
     let module_res =
         viewer::load_module_with(discovery, "tsl", "001ebo", Some(profile.as_ref()), None)
             .map(|_| ());
@@ -1379,7 +1483,6 @@ pub fn verify_profile_handlers(
         .get(discovery, "tsl")
         .map(|_| ());
     vec![
-        ("play::load", play_res),
         ("viewer::load_module_with", module_res),
         ("collision_verbs::load_with_profile", collision_res),
         ("detail_bake::install_with", detail_bake_res),
@@ -1482,8 +1585,8 @@ pub fn run(stamp: BuildStamp, systems: &'static [kjk_game::systems::SystemCrate]
     ) {
         installs::warm(&discover());
     }
-    if cli.command.is_none() {
-        kjk_game::screens::open_screens_default();
+    if let Some(game) = cli.game {
+        kjk_game::screens::choose(game);
     }
     if cli.back_to_menu {
         session_flow::came_back();
@@ -1491,7 +1594,37 @@ pub fn run(stamp: BuildStamp, systems: &'static [kjk_game::systems::SystemCrate]
     if let Some(notice) = cli.notice.take() {
         session_flow::notice_at_start(notice);
     }
-    dispatch(cli, size)
+    child_run::end_when_late();
+    let code = dispatch(cli, size);
+    // N1: Cleanly stop any initialized StreamLoader and flush pending async
+    // area-v7 bakes before process exit so short CLI runs keep their bakes.
+    kjk_game::stream_loader::StreamLoader::shutdown_global_if_initialized();
+    session::flush_pending_bakes(std::time::Duration::from_millis(500));
+    code
+}
+
+/// Goes on as the program with the arguments `args` and the profile
+/// `profile`. The arguments must not be options that `run` turns into
+/// variables, such as `--mute`, because other threads run already.
+fn run_line(profile: &std::path::Path, args: Vec<String>) -> ExitCode {
+    let line = [std::ffi::OsString::from("kjk"), "--profile".into()]
+        .into_iter()
+        .chain([profile.as_os_str().to_owned()])
+        .chain(args.into_iter().map(Into::into))
+        .collect::<Vec<_>>();
+    match on_cli_thread(move || Cli::try_parse_from(line)) {
+        Ok(cli) => {
+            if let Some(game) = cli.game {
+                kjk_game::screens::choose(game);
+            }
+            let size = cli.size.unwrap_or(scene::HEADLESS_SIZE);
+            dispatch(cli, size)
+        }
+        Err(error) => {
+            eprintln!("{error}");
+            ExitCode::from(2)
+        }
+    }
 }
 
 fn dispatch(cli: Cli, size: (u32, u32)) -> ExitCode {
@@ -1500,6 +1633,26 @@ fn dispatch(cli: Cli, size: (u32, u32)) -> ExitCode {
     {
         eprintln!("--load {id}: a save's id (quick, 0001, k1-03, …), with no other command");
         return ExitCode::from(2);
+    }
+    if let Some(game) = cli.game {
+        if cli.command.is_some() {
+            eprintln!(
+                "--game {} opens the main menu of {}, so it goes with no other command.",
+                game.key(),
+                mod_manager::issues::game_name(game)
+            );
+            return ExitCode::from(2);
+        }
+        if discover().get(game).is_none() {
+            eprintln!(
+                "{} is not installed, or kjk cannot find its folder. Start kjk in a window to choose the folder.",
+                mod_manager::issues::game_name(game)
+            );
+            // A plain start opens the setup, which asks for the folder.
+            if !cli.plain_start() {
+                return ExitCode::from(2);
+            }
+        }
     }
     match cli.command {
         #[cfg(feature = "checks")]
@@ -1645,13 +1798,7 @@ fn dispatch(cli: Cli, size: (u32, u32)) -> ExitCode {
         #[cfg(feature = "probes")]
         Some(Command::Verb(verb)) => verbs::run(verb, cli.size, cli.profile.as_deref()),
         #[cfg(all(feature = "editor_tools", not(feature = "probes")))]
-        Some(Command::DetailBake(args)) => {
-            let profile = match cli_profile::load_flag(cli.profile.as_deref()) {
-                Ok(loaded) => loaded,
-                Err(code) => return code,
-            };
-            editor_tools::detail_bake(args, profile.as_deref())
-        }
+        Some(Command::DetailBake(args)) => editor_tools::detail_bake(args, cli.profile.as_deref()),
         #[cfg(all(feature = "editor_tools", not(feature = "probes")))]
         Some(Command::Collision {
             verb: editor_tools::CollisionTools::Audit(args),
@@ -1662,51 +1809,51 @@ fn dispatch(cli: Cli, size: (u32, u32)) -> ExitCode {
             };
             editor_tools::audit(args, profile.as_deref())
         }
-        // A plain start (no script, no save, not back from a game) whose
-        // games are not all found, or that never had its setup, opens on
-        // the setup.
-        None if cli.cmds.is_none()
-            && !cli.headless
-            && !cli.back_to_menu
-            && cli.load.is_none()
-            && !session_flow::skips_logos()
-            && setup::needed(&discover()) =>
-        {
-            let profile = match cli.profile.as_deref() {
-                Some(path) => match cli_profile::load_flag(Some(path)) {
-                    Ok(Some(loaded)) => Some((path.to_path_buf(), loaded)),
-                    Ok(None) => unreachable!(),
-                    Err(code) => return code,
-                },
-                None => None,
+        // A plain start whose games are not all found, or that never had its
+        // setup, opens on the setup.
+        None if cli.plain_start() && setup::needed(&discover()) => {
+            let profile = match cli_profile::load_flag_with_file(cli.profile.as_deref()) {
+                Ok(loaded) => loaded,
+                Err(code) => return code,
             };
             play_with_context(
                 "",
                 false,
                 size,
                 runtime::Scene::Setup { start: false },
-                profile,
+                (profile, Vec::new()),
                 cli.bake,
             )
         }
         None => {
-            let profile = match cli.profile.as_deref() {
-                Some(path) => match cli_profile::load_flag(Some(path)) {
-                    Ok(Some(loaded)) => Some((path.to_path_buf(), loaded)),
-                    Ok(None) => unreachable!(),
-                    Err(code) => return code,
-                },
-                None => None,
+            let profile = match cli_profile::load_flag_with_file(cli.profile.as_deref()) {
+                Ok(loaded) => loaded,
+                Err(code) => return code,
             };
             if let Some(id) = cli.load {
                 session_flow::load_at_start(id);
             }
+            // Without --profile, each game plays its active profile from
+            // the mod manager.
+            let active = match &profile {
+                Some(_) => Vec::new(),
+                None => {
+                    let active = kjk_game::profile::active_profiles();
+                    let profiles = active.iter().map(|(_, loaded)| loaded.clone());
+                    installs::play_profiles(profiles.collect());
+                    active
+                }
+            };
+            // The main menu's screens open on a thread while the rest starts.
+            // They need the profile, so they wait until it is known.
+            installs::warm_played();
+            kjk_game::screens::open_screens_default();
             play_with_context(
                 cli.cmds.as_deref().unwrap_or(""),
                 cli.headless,
                 size,
                 runtime::Scene::Empty,
-                profile,
+                (profile, active),
                 cli.bake,
             )
         }
@@ -1739,6 +1886,45 @@ fn dispatch(cli: Cli, size: (u32, u32)) -> ExitCode {
                     size,
                     runtime::Scene::Loaded(Box::new(loaded)),
                 ),
+                Err(error) => {
+                    eprintln!("{error}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        Some(Command::DrawPreview { folder }) => {
+            let _in_use = mod_manager::trials::in_use(&folder);
+            let profile = match cli_profile::load_flag(cli.profile.as_deref()) {
+                Ok(Some(loaded)) => loaded,
+                Ok(None) => return ExitCode::from(2),
+                Err(code) => return code,
+            };
+            match mod_preview::draw(&folder, &profile) {
+                Ok((loaded, script)) => play(
+                    &script,
+                    true,
+                    size,
+                    runtime::Scene::Loaded(Box::new(loaded)),
+                ),
+                Err(error) => {
+                    eprintln!("{error}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        Some(Command::RunTrial { folder, run }) => {
+            let Some(path) = cli.profile else {
+                return ExitCode::from(2);
+            };
+            let _in_use = mod_manager::trials::in_use(&folder);
+            let profile = match cli_profile::load_flag(Some(&path)) {
+                Ok(Some(loaded)) => loaded,
+                Ok(None) => return ExitCode::from(2),
+                Err(code) => return code,
+            };
+            match mod_trial::arguments(&folder, run, &profile) {
+                Ok(Some(args)) => run_line(&path, args),
+                Ok(None) => ExitCode::SUCCESS,
                 Err(error) => {
                     eprintln!("{error}");
                     ExitCode::FAILURE
@@ -1856,9 +2042,9 @@ fn dispatch(cli: Cli, size: (u32, u32)) -> ExitCode {
         Some(Command::Char { cmd }) => cli_char::run_char(cmd),
         Some(Command::Equip { cmd }) => cli_char::run_equip(cmd),
         Some(Command::Mdl { cmd }) => cli_mdl::run(cmd),
-        Some(Command::Mod { cmd }) => cli_mod::run(cmd),
+        Some(Command::Mod { cmd }) => cli_mod::run(cmd, cli.profile.as_deref()),
         Some(Command::Save { cmd }) => cli_save::run(cmd),
-        Some(Command::Profile { cmd }) => cli_profile::run(cmd),
+        Some(Command::Profile { cmd }) => cli_profile::run(cmd, cli.profile.as_deref()),
         Some(Command::Modules { game, module }) => {
             modules::run(&discover(), &game, module.as_deref())
         }
@@ -1940,6 +2126,18 @@ fn dispatch(cli: Cli, size: (u32, u32)) -> ExitCode {
             module,
             out,
         }) => texture_export::run(&discover(), &game, &resref, module.as_deref(), out),
+        Some(Command::ExportRoom {
+            module,
+            rooms,
+            game,
+            out,
+        }) => room_export::run(&discover(), &game, &module, &rooms, out),
+        Some(Command::ExportModel {
+            models,
+            module,
+            game,
+            out,
+        }) => room_export::run_models(&discover(), &game, module.as_deref(), &models, out),
         #[cfg(feature = "editor_tools")]
         Some(Command::TryScript {
             game,
@@ -2005,6 +2203,24 @@ fn dispatch(cli: Cli, size: (u32, u32)) -> ExitCode {
                 frames,
             } => movie_verbs::compare(&discover(), &game, &names, frames),
             MovieVerb::Import { game, names } => movie_verbs::import(&discover(), &game, &names),
+        },
+        Some(Command::Coop { verb }) => match verb {
+            CoopVerb::Digests {
+                module,
+                game,
+                arrival,
+                players,
+                no_ja,
+                json,
+            } => coop_digests::run(
+                &discover(),
+                &game,
+                &module,
+                arrival.as_deref(),
+                players,
+                no_ja,
+                json,
+            ),
         },
         Some(Command::Report { verb }) => match verb {
             ReportVerb::Show { zip } => report_verbs::show(&zip),
@@ -2093,7 +2309,7 @@ fn launch(
             headless,
             size,
             runtime::Scene::Launch(launched),
-            profile,
+            (profile, Vec::new()),
             bake,
         )
     })
@@ -2110,18 +2326,21 @@ pub fn builtin_combat_modes() -> sim::CombatModeRegistry {
 }
 
 fn play(script: &str, headless: bool, size: (u32, u32), scene: runtime::Scene) -> ExitCode {
-    play_with_context(script, headless, size, scene, None, None)
+    play_with_context(script, headless, size, scene, (None, Vec::new()), None)
 }
+
+/// A loaded profile and the file it came from.
+type ProfileFile = (
+    std::path::PathBuf,
+    std::sync::Arc<kjk_game::profile::LoadedProfile>,
+);
 
 fn play_with_context(
     script: &str,
     headless: bool,
     size: (u32, u32),
     scene: runtime::Scene,
-    profile: Option<(
-        std::path::PathBuf,
-        std::sync::Arc<kjk_game::profile::LoadedProfile>,
-    )>,
+    (profile, active_profiles): (Option<ProfileFile>, Vec<ProfileFile>),
     bake: Option<std::path::PathBuf>,
 ) -> ExitCode {
     let commands = match cmds_script(script) {
@@ -2175,6 +2394,7 @@ fn play_with_context(
         tool_window: None,
         sound: false,
         profile,
+        active_profiles,
         bake,
         combat_modes: builtin_combat_modes(),
     };
@@ -2261,7 +2481,7 @@ fn games() -> ExitCode {
         outln!("    store: {:?}", install.store);
         outln!("    data root: {}", install.data_root.display());
         outln!("    markers: {}", install.markers.join(" "));
-        if let Some(note) = install.workshop_note() {
+        if let Some(note) = install.workshop_note(None) {
             outln!("    workshop: {note}");
         }
         if let Some(note) = install.ja_mod_note() {

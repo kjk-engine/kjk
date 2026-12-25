@@ -3,6 +3,9 @@
 //! encoding, which is what makes a hash of it mean "the same state".
 
 use std::fmt;
+use std::ops::RangeInclusive;
+
+use crate::limits::{OutOfLimits, within};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DecodeError {
@@ -25,6 +28,12 @@ pub enum DecodeError {
         what: &'static str,
         at: usize,
     },
+    /// A number is outside of its limits.
+    Limit {
+        format: &'static str,
+        broken: OutOfLimits,
+        at: usize,
+    },
     /// Bytes are left after the last field.
     Trailing { format: &'static str, extra: usize },
 }
@@ -45,6 +54,9 @@ impl fmt::Display for DecodeError {
             } => write!(f, "{format}: truncated, needs {needed} bytes, has {len}"),
             DecodeError::Invalid { format, what, at } => {
                 write!(f, "{format}: invalid {what} at byte {at}")
+            }
+            DecodeError::Limit { format, broken, at } => {
+                write!(f, "{format}: {broken} (at byte {at})")
             }
             DecodeError::Trailing { format, extra } => {
                 write!(f, "{format}: {extra} bytes after the end")
@@ -98,9 +110,16 @@ impl Writer {
         }
     }
 
+    /// Writes `value` as IEEE-754 bits, canonicalizing any NaN to the quiet
+    /// positive NaN (`0x7fc0_0000`) so x86_64 and aarch64 hash NaN alike.
     #[inline]
     pub fn f32(&mut self, value: f32) {
-        self.u32(value.to_bits());
+        let bits = if value.is_nan() {
+            0x7fc0_0000
+        } else {
+            value.to_bits()
+        };
+        self.u32(bits);
     }
 
     #[inline]
@@ -248,6 +267,13 @@ impl<'a> ByteReader<'a> {
         self.take(len)
     }
 
+    /// Every byte that is left.
+    pub fn rest(&mut self) -> &'a [u8] {
+        let rest = &self.bytes[self.at..];
+        self.at = self.bytes.len();
+        rest
+    }
+
     /// A string written by `Writer::string`.
     pub fn string(&mut self) -> Result<String, DecodeError> {
         let at = self.at;
@@ -261,12 +287,37 @@ impl<'a> ByteReader<'a> {
         self.at
     }
 
+    /// How many unread bytes remain in the input slice.
+    pub fn remaining(&self) -> usize {
+        self.bytes.len().saturating_sub(self.at)
+    }
+
     pub fn invalid(&self, what: &'static str, at: usize) -> DecodeError {
         DecodeError::Invalid {
             format: self.format,
             what,
             at,
         }
+    }
+
+    /// The error for a number that starts at byte `at` and breaks its limits.
+    pub fn beyond(&self, broken: OutOfLimits, at: usize) -> DecodeError {
+        DecodeError::Limit {
+            format: self.format,
+            broken,
+            at,
+        }
+    }
+
+    /// Returns `value`, which starts at byte `at`, when it is within `limits`.
+    pub fn within<T: PartialOrd + fmt::Display>(
+        &self,
+        what: &'static str,
+        value: T,
+        limits: RangeInclusive<T>,
+        at: usize,
+    ) -> Result<T, DecodeError> {
+        within(what, value, limits).map_err(|broken| self.beyond(broken, at))
     }
 
     /// Fails unless every byte was read.

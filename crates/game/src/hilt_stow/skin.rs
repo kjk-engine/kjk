@@ -7,7 +7,7 @@
 //! derives on `Surface` and `Surface::moved`. That pull request fits one
 //! fixed place per body with it. Here it sets where a swinging hilt rests.
 
-use asset_odyssey::model::{Matrix, ModelIr, SkinIr};
+use asset_odyssey::model::{Matrix, MeshIr, ModelIr, SkinIr};
 use bevy::prelude::*;
 
 use crate::scene::to_mat4;
@@ -30,12 +30,58 @@ pub(crate) struct BodySkin<'a> {
     parts: Vec<(usize, Vec<[u32; 3]>, Vec<bool>)>,
 }
 
+/// What moves a point of a body's skin: up to four nodes, the share of each, and
+/// where the point is in the space of that node. A share of 0 is an empty place.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Bound {
+    pub by: [(usize, f32, Vec3); 4],
+}
+
 /// The node that moves vertex `vertex` of `skin` the most.
 pub(crate) fn top_joint(skin: &SkinIr, vertex: usize) -> Option<usize> {
     let joints = skin.vertex_joints.get(vertex)?;
     let weights = skin.vertex_weights.get(vertex)?;
     let top = (0..4).max_by(|&a, &b| weights[a].total_cmp(&weights[b]))?;
     skin.joints.get(usize::from(joints[top])).copied()
+}
+
+/// What moves the point `own` of `mesh`, which lies between the vertices `near`
+/// with the share of each.
+fn bind(mesh: &MeshIr, own: Vec3, near: &[(usize, f32)]) -> Bound {
+    let mut shares: Vec<(usize, f32, Vec3)> = Vec::new();
+    for (skin, &(vertex, part)) in mesh
+        .skin
+        .iter()
+        .flat_map(|skin| near.iter().map(move |n| (skin, n)))
+    {
+        let joints = skin.vertex_joints.get(vertex).into_iter().flatten();
+        let weights = skin.vertex_weights.get(vertex).into_iter().flatten();
+        for (&joint, &weight) in joints.zip(weights) {
+            let joint = usize::from(joint);
+            let node = skin.joints.get(joint).zip(skin.inverse_binds.get(joint));
+            let Some((&node, inverse)) = node.filter(|_| weight * part > 0.0) else {
+                continue;
+            };
+            match shares.iter_mut().find(|(other, ..)| *other == node) {
+                Some((_, share, _)) => *share += weight * part,
+                None => {
+                    let at = to_mat4(inverse).transform_point3(own);
+                    shares.push((node, weight * part, at));
+                }
+            }
+        }
+    }
+    shares.sort_by(|a, b| b.1.total_cmp(&a.1));
+    shares.truncate(4);
+    let total: f32 = shares.iter().map(|(_, share, _)| share).sum();
+    let mut by = [(0, 0.0, Vec3::ZERO); 4];
+    if shares.is_empty() {
+        by[0] = (mesh.node, 1.0, own);
+    }
+    for (slot, (node, share, at)) in by.iter_mut().zip(shares) {
+        *slot = (node, share / total, at);
+    }
+    Bound { by }
 }
 
 /// The node `node` and every node under it.
@@ -54,8 +100,9 @@ fn subtree(ir: &ModelIr, node: usize) -> Vec<usize> {
         .collect()
 }
 
-/// The nodes of the arms: each hand and every node above it that carries
-/// that hand alone, the shoulder at the top.
+/// The nodes of the arms: each hand, every node above it that carries that
+/// hand alone, the shoulder at the top, and everything below the shoulder.
+/// The fingers have nodes of their own beside the weapon's.
 fn arm_nodes(ir: &ModelIr) -> Vec<usize> {
     let hands: Vec<usize> = crate::weapons::hand_nodes(ir, None)
         .into_iter()
@@ -64,18 +111,15 @@ fn arm_nodes(ir: &ModelIr) -> Vec<usize> {
         .collect();
     let mut arms = Vec::new();
     for &hand in &hands {
-        let mut at = hand;
-        loop {
-            arms.push(at);
-            let Some(parent) = ir.nodes[at].parent else {
-                break;
-            };
+        let mut shoulder = hand;
+        while let Some(parent) = ir.nodes[shoulder].parent {
             let below = subtree(ir, parent);
             if hands.iter().filter(|other| below.contains(other)).count() > 1 {
                 break;
             }
-            at = parent;
+            shoulder = parent;
         }
+        arms.extend(subtree(ir, shoulder));
     }
     arms
 }
@@ -191,11 +235,78 @@ impl<'a> BodySkin<'a> {
             .collect()
     }
 
+    /// The points of its triangles in the rest pose, and what moves each.
+    pub(crate) fn bound(&self) -> Vec<(Vec3, Bound)> {
+        let rest: Vec<Matrix> = self.ir.nodes.iter().map(|node| node.world).collect();
+        let mut out = Vec::new();
+        for (mesh, triangles, _) in &self.parts {
+            let at = self.positions(*mesh, &rest);
+            let mut drawn = vec![false; at.len()];
+            for &corner in triangles.as_flattened() {
+                drawn[corner as usize] = true;
+            }
+            let mesh = &self.ir.meshes[*mesh];
+            for vertex in (0..at.len()).filter(|&vertex| drawn[vertex]) {
+                let own = Vec3::from_array(mesh.positions[vertex]);
+                out.push((at[vertex], bind(mesh, own, &[(vertex, 1.0)])));
+            }
+        }
+        out
+    }
+
+    /// More points of the rest pose, inside of the triangles and on their edges,
+    /// and what moves each. With the corners (`bound`), the points of a triangle
+    /// then lie at most `apart` metres from each other. A large flat plate has
+    /// few corners.
+    pub(crate) fn bound_inside(&self, apart: f32) -> Vec<(Vec3, Bound)> {
+        /// A side of a triangle is cut into this many parts at the most.
+        const MOST_PARTS: f32 = 16.0;
+        let rest: Vec<Matrix> = self.ir.nodes.iter().map(|node| node.world).collect();
+        let mut out = Vec::new();
+        for (mesh, triangles, _) in &self.parts {
+            let at = self.positions(*mesh, &rest);
+            let mesh = &self.ir.meshes[*mesh];
+            for corners in triangles {
+                let corners = corners.map(|corner| corner as usize);
+                let [a, b, c] = corners.map(|corner| at[corner]);
+                let longest = a.distance(b).max(b.distance(c)).max(c.distance(a));
+                let parts = (longest / apart).ceil().clamp(1.0, MOST_PARTS) as usize;
+                for first in 0..parts {
+                    for second in 0..=(parts - first).min(parts - 1) {
+                        let third = parts - first - second;
+                        if third == parts {
+                            continue;
+                        }
+                        let shares = [first, second, third].map(|n| n as f32 / parts as f32);
+                        let between = |of: [Vec3; 3]| {
+                            of[0] * shares[0] + of[1] * shares[1] + of[2] * shares[2]
+                        };
+                        let own = corners.map(|corner| Vec3::from_array(mesh.positions[corner]));
+                        let near = [0, 1, 2].map(|n| (corners[n], shares[n]));
+                        out.push((between([a, b, c]), bind(mesh, between(own), &near)));
+                    }
+                }
+            }
+        }
+        out
+    }
+
     /// The surface with the nodes at `worlds`.
     pub(crate) fn surface(&self, worlds: &[Matrix]) -> Surface {
+        self.surface_with(worlds, |_, _| ())
+    }
+
+    /// The surface with the nodes at `worlds`. `change` gets the number of each
+    /// mesh and the places of its points in the model's space, and may move them.
+    pub(crate) fn surface_with(
+        &self,
+        worlds: &[Matrix],
+        change: impl Fn(usize, &mut [Vec3]),
+    ) -> Surface {
         let (mut triangles, mut outside) = (Vec::new(), Vec::new());
         for (mesh, ids, flips) in &self.parts {
-            let at = self.positions(*mesh, worlds);
+            let mut at = self.positions(*mesh, worlds);
+            change(*mesh, &mut at);
             for (&[a, b, c], &flip) in ids.iter().zip(flips) {
                 let corners = [at[a as usize], at[b as usize], at[c as usize]];
                 let face = (corners[1] - corners[0])
@@ -218,6 +329,11 @@ impl Surface {
             }
         }
         self
+    }
+
+    /// Its triangles.
+    pub(crate) fn triangles(&self) -> &[[Vec3; 3]] {
+        &self.triangles
     }
 
     /// How many triangles it has.
@@ -296,6 +412,96 @@ impl Surface {
             Some((at, true)) => at,
             _ => 0.0,
         }
+    }
+}
+
+/// A surface with its triangles sorted into the cells of a grid. A question about
+/// one point then tries a few triangles and not all of them.
+#[cfg(feature = "probes")]
+pub(crate) struct Gridded {
+    surface: Surface,
+    cells: bevy::platform::collections::HashMap<[i32; 3], Vec<u32>>,
+}
+
+#[cfg(feature = "probes")]
+impl Gridded {
+    /// The side of a cell, the way from one place to the next at which a line
+    /// looks into its cell, and how far a line goes, in metres.
+    const CELL: f32 = 0.025;
+    const STEP: f32 = 0.0125;
+    const FAR: f32 = 0.30;
+
+    fn cell(point: Vec3) -> [i32; 3] {
+        (point / Self::CELL).floor().to_array().map(|x| x as i32)
+    }
+
+    pub(crate) fn new(surface: Surface) -> Self {
+        let mut cells = bevy::platform::collections::HashMap::<_, Vec<u32>>::default();
+        for (number, corners) in surface.triangles.iter().enumerate() {
+            let [a, b, c] = *corners;
+            // A line that crosses the triangle looks into a cell at most half a
+            // step beside the crossing.
+            let low = Self::cell(a.min(b).min(c) - Self::STEP / 2.0);
+            let high = Self::cell(a.max(b).max(c) + Self::STEP / 2.0);
+            for x in low[0]..=high[0] {
+                for y in low[1]..=high[1] {
+                    for z in low[2]..=high[2] {
+                        cells.entry([x, y, z]).or_default().push(number as u32);
+                    }
+                }
+            }
+        }
+        Self { surface, cells }
+    }
+
+    /// The nearest triangle that the line from `point` along `way` crosses, and
+    /// whether that triangle faces along `way`.
+    fn first(&self, point: Vec3, way: Vec3) -> Option<(f32, bool)> {
+        let mut nearest: Option<(f32, bool)> = None;
+        for step in 0..=(Self::FAR / Self::STEP) as usize {
+            let far = step as f32 * Self::STEP;
+            if nearest.is_some_and(|(at, _)| at < far - Self::STEP) {
+                break;
+            }
+            let here = self.cells.get(&Self::cell(point + way * far));
+            for &number in here.into_iter().flatten() {
+                let number = number as usize;
+                let crossed = crossing(point, way, &self.surface.triangles[number]);
+                if let Some(at) = crossed.filter(|at| nearest.is_none_or(|(best, _)| *at < best)) {
+                    nearest = Some((at, self.surface.outside[number].dot(way) > 0.0));
+                }
+            }
+        }
+        nearest
+    }
+
+    /// How far (metres) `point` lies inside the cloth along `way`, which goes
+    /// out of the body. A point outside the cloth is 0.
+    ///
+    /// A line that meets the edge between two triangles can miss both of them, and
+    /// then ends at a leg far behind the cloth. So two more lines that lean a little
+    /// have to say that the point lies inside, and the shortest way out counts.
+    pub(crate) fn depth_along(&self, point: Vec3, way: Vec3) -> f32 {
+        /// How far the other lines lean, as a slope. This is 3 degrees.
+        const LEAN: f32 = 0.05;
+        let depth = |way: Vec3| {
+            (self.first(point, way)).map_or(0.0, |(at, inside)| if inside { at } else { 0.0 })
+        };
+        let straight = depth(way);
+        if straight == 0.0 {
+            return 0.0;
+        }
+        let (side, up) = way.any_orthonormal_pair();
+        [side, up]
+            .map(|lean| depth((way + lean * LEAN).normalize()))
+            .into_iter()
+            .fold(straight, f32::min)
+    }
+
+    /// How far (metres) `point` stands off the cloth behind it, against `way`,
+    /// which goes out of the body.
+    pub(crate) fn gap_along(&self, point: Vec3, way: Vec3) -> Option<f32> {
+        (self.first(point, -way)).and_then(|(at, inside)| (!inside).then_some(at))
     }
 }
 

@@ -1,4 +1,5 @@
-//! Quest journal editor (own quests and game-quest edits by tag).
+//! Quest journal editor: the project's own quests, and the game's quests to
+//! look at.
 
 #![allow(clippy::too_many_arguments)]
 use bevy_egui::egui;
@@ -6,9 +7,8 @@ use bevy_egui::egui;
 use crate::state::{self, EditorState};
 use crate::ui::{UiState, ViewTab};
 
-/// The project's own quests in its window, and a new one. A quest of the
-/// project names itself; the game's quests take their names from the talk
-/// table and are left out.
+/// The project's own quests in its window, a new one, and the game's quests to
+/// look at.
 pub(crate) fn adventure_quests(
     ui: &mut egui::Ui,
     state: &EditorState,
@@ -16,11 +16,20 @@ pub(crate) fn adventure_quests(
     command: &mut Vec<String>,
 ) {
     let journal = state::journal(state);
-    let quests: Vec<studio_core::journal::Shown> = (studio_core::journal::tags(&journal).iter())
-        .filter_map(|tag| studio_core::journal::quest(&journal, tag))
-        .filter(|(_, name, _)| !name.is_empty())
+    let (own, of_game): (Vec<String>, Vec<String>) = studio_core::journal::tags(&journal)
+        .into_iter()
+        .partition(|tag| state::own_quest(state, tag));
+    let quests: Vec<studio_core::journal::Shown> = (own.iter())
+        .filter_map(|tag| state::shown_quest(state, &journal, tag))
         .collect();
-    if quests.is_empty() {
+    let other_files = (state.setup.of_records(fmt_odyssey::ResType::JRL))
+        .filter(|thing| thing.file != studio_core::project::QUESTS_REC_REL);
+    let mut elsewhere = false;
+    for thing in other_files {
+        elsewhere = true;
+        ui.label(state::by_record("changes to the journal", &thing.file));
+    }
+    if quests.is_empty() && !elsewhere {
         ui.label("No custom quests yet.");
     }
     for (tag, name, entries) in quests {
@@ -29,8 +38,7 @@ pub(crate) fn adventure_quests(
             .show(ui, |ui| {
                 for (id, text, end) in &entries {
                     ui.horizontal(|ui| {
-                        let closes = if *end { " (completes quest)" } else { "" };
-                        ui.label(format!("{id}{closes}"));
+                        ui.label(entry_name(*id, *end));
                         let key = format!("quest entry {tag} {id}");
                         if let Some(typed) =
                             crate::items::kept_text(ui, ui_state, &key, text, (340.0, 2))
@@ -94,6 +102,49 @@ pub(crate) fn adventure_quests(
             ui_state.texts.remove("new quest name");
         }
     });
+    if !of_game.is_empty() {
+        ui.add_space(4.0);
+        game_quests(ui, state, &journal, &of_game);
+    }
+}
+
+/// The quests `tags` of the game and of the mods that this mod needs. Studio
+/// does not change them (`state::journal_to_change`), so their texts have no
+/// fields.
+fn game_quests(
+    ui: &mut egui::Ui,
+    state: &EditorState,
+    journal: &fmt_odyssey::gff::Gff,
+    tags: &[String],
+) {
+    egui::CollapsingHeader::new(format!("Quests of the game ({})", tags.len()))
+        .id_salt("quests of the game")
+        .show(ui, |ui| {
+            ui.label("A mod cannot change these quests. It can add its own quests.");
+            for tag in tags {
+                let Some((tag, name, entries)) = state::shown_quest(state, journal, tag) else {
+                    continue;
+                };
+                let title = if name.is_empty() {
+                    tag.clone()
+                } else {
+                    format!("{name} ({tag})")
+                };
+                egui::CollapsingHeader::new(title)
+                    .id_salt(("quest of the game", &tag))
+                    .show(ui, |ui| {
+                        for (id, text, end) in &entries {
+                            ui.label(format!("{}: {text}", entry_name(*id, *end)));
+                        }
+                    });
+            }
+        });
+}
+
+/// The number of a quest's entry, and whether it completes the quest.
+fn entry_name(id: u32, end: bool) -> String {
+    let closes = if end { " (completes quest)" } else { "" };
+    format!("{id}{closes}")
 }
 
 /// Under a quest's entry: what adds it, each with a button that opens it.

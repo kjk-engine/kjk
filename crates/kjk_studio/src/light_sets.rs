@@ -234,7 +234,10 @@ static LOADED: RwLock<Vec<&'static LightSet>> = RwLock::new(Vec::new());
 
 /// Every set that can be chosen.
 pub(crate) fn all() -> Vec<&'static LightSet> {
-    let loaded = LOADED.read().map(|sets| sets.clone()).unwrap_or_default();
+    let loaded = LOADED
+        .read()
+        .map(|sets| sets.clone())
+        .unwrap_or_else(|_| Vec::new());
     let hidden = |set: &LightSet| loaded.iter().any(|l| l.name == set.name);
     let own = SETS.iter().filter(|set| !hidden(set));
     own.chain(loaded.iter().copied()).collect()

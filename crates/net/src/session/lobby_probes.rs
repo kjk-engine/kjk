@@ -31,6 +31,7 @@ fn credentials(name: &str, build: &str) -> Credentials {
         name: name.to_string(),
         reconnect: None,
         client_mods: crate::wire::ClientModsSummary::default(),
+        target: Default::default(),
     }
 }
 

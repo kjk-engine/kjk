@@ -192,6 +192,9 @@ impl Maker {
             anim: self.anim(),
             timer: self.g.pick(&[0, 0, 1, 8, 50, 150, 400, 1000, 3000]),
             flip: self.g.chance(0.5),
+            // No draw for the speed, so the generator's later picks stay
+            // as they were before parts kept one.
+            speed: 1.0,
         }
     }
 

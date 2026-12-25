@@ -20,7 +20,7 @@ pub fn tangents(part: &MeshIr, kind: SurfaceKind) -> Option<Vec<[f32; 4]>> {
         return None;
     }
     match kind {
-        SurfaceKind::Plain => None,
+        SurfaceKind::Plain | SurfaceKind::Fine => None,
         SurfaceKind::Eye => Some(eye_axes(part)),
         SurfaceKind::WetLine | SurfaceKind::Hair => Some(strand_tangents(part)),
     }

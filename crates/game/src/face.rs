@@ -24,6 +24,25 @@ pub fn hung_head(models: &[Placed], body: usize) -> Option<usize> {
         .position(|placed| placed.attach.is_some() && placed.hook.map(|(on, _)| on) == Some(body))
 }
 
+/// The clips of a body on the head `head` that hangs on it, before the head is
+/// spawned. None for a clip that the head does not play, because the clip would
+/// turn a rigid node of the head too far (`viewer::HeadRigid`).
+pub(crate) fn matcher<'a>(
+    head: &'a asset_odyssey::model::ModelIr,
+    rigid: &'a crate::viewer::HeadRigid,
+) -> impl Fn(&Arc<AnimationIr>) -> Option<Arc<crate::scene::Unbound>> + 'a {
+    move |clip| {
+        let held = crate::viewer::held_at_rest(clip, rigid.rest_turns.as_deref());
+        let is_safe = (rigid.unsafe_nodes.as_deref())
+            .is_none_or(|nodes| asset_odyssey::anim::clip_avoids_nodes(&held, nodes));
+        if !is_safe || held.length <= 0.0 {
+            return None;
+        }
+        let held = crate::model_file::lids(&held, head, rigid.lids);
+        crate::scene::unbound(head, &held).map(Arc::new)
+    }
+}
+
 /// The models hung on body `body` with a place of their own, in order.
 pub fn hung(models: &[Placed], body: usize) -> impl Iterator<Item = usize> + '_ {
     models
@@ -64,7 +83,10 @@ impl Face {
         (head, nodes): (&Placed, &[Entity]),
         clips: impl IntoIterator<Item = &'a Arc<AnimationIr>>,
         idle: [Option<&Arc<AnimationIr>>; 2],
-        rigid: &crate::viewer::HeadRigid,
+        (rigid, ahead): (
+            &crate::viewer::HeadRigid,
+            Option<&crate::clips_ahead::Matched>,
+        ),
         phase: f32,
     ) -> Option<Face> {
         let rest: Vec<(Entity, Vec3, Quat)> = (head.ir.nodes.iter().zip(nodes))
@@ -86,25 +108,17 @@ impl Face {
         if rest.is_empty() {
             return None;
         }
-        let safe = |clip: &AnimationIr| {
-            (rigid.unsafe_nodes.as_deref())
-                .is_none_or(|nodes| asset_odyssey::anim::clip_avoids_nodes(clip, nodes))
-        };
-        let bind = |clip: &Arc<AnimationIr>| {
-            let held = crate::viewer::held_at_rest(clip, rigid.rest_turns.as_deref());
-            safe(&held)
-                .then(|| {
-                    crate::scene::animator(
-                        head,
-                        &crate::model_file::lids(&held, &head.ir, rigid.lids),
-                        nodes,
-                    )
-                })
-                .flatten()
-        };
+        let entities: Arc<[Entity]> = nodes.into();
+        let on_head = matcher(&head.ir, rigid);
+        let bind =
+            |clip: &Arc<AnimationIr>| match ahead.and_then(|ahead| ahead.on_head(&head.ir, clip)) {
+                Some(known) => known.as_ref()?.bind_shared(&entities),
+                None => on_head(clip)?.bind_shared(&entities),
+            };
+        let mut seen = std::collections::HashSet::new();
         let mut bound: Vec<(Arc<AnimationIr>, Animator)> = Vec::new();
         for clip in clips {
-            if !bound.iter().any(|(body, _)| Arc::ptr_eq(body, clip))
+            if seen.insert(Arc::as_ptr(clip) as usize)
                 && let Some(animator) = bind(clip)
             {
                 bound.push((Arc::clone(clip), animator));

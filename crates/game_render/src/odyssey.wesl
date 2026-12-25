@@ -30,11 +30,13 @@ import kjk::odyssey_bindings::{
     VERTEX_LIGHT, VERTEX_LIGHT_ALONE, VIS_ROOMS, WATER, animated, base_sampler, base_texture,
     bump_normal_texture, dir_lightmap_texture, envmap_sampler, envmap_texture, lightmap_sampler,
     lightmap_texture, lights, params, pbr_rm_texture, probe_list, shadows, sphere_sampler,
-    sphere_texture, tile_atlas, tile_sampler, water_spectrum_sampler
+    sphere_texture, water_spectrum_sampler
 };
+@if(SHADOW_DEBUG) import kjk::odyssey_bindings::{tile_atlas, tile_sampler};
 @if(MATERIAL_MAPS) import kjk::odyssey_bindings::{maps, skin_detail_texture};
 @if(MATERIAL_WEATHER) import kjk::odyssey_bindings::{rain_map_params, weather};
-@if(RAY_QUERIES) import kjk::odyssey_bindings::{ddgi, rt_direct};
+@if(RAY_QUERIES || COMPUTE_SHADOW_RAYS) import kjk::odyssey_bindings::{ddgi, rt_direct};
+@if(COMPUTE_SHADOW_RAYS) import kjk::odyssey_bindings::{shadow_rays_out};
 import kjk::odyssey_helpers::{
     lamp_strength, max3, safe_normalize, sanitize_hdr, stored_normal, view_distance
 };
@@ -44,8 +46,10 @@ import kjk::odyssey_helpers::{
 @if(MATERIAL_WEATHER) import kjk::odyssey_weather::{fog_colour_now, fog_range_now, rain_exposure};
 import kjk::odyssey_material_maps::{PbrProps, compute_shading_normal, derive_pbr, tangent_rejected};
 @if(HAS_EMISSIVE_MAP) import kjk::odyssey_material_maps::{add_glow};
-@if(RAY_QUERIES) import kjk::odyssey_ray_gi::{ddgi_sample, rt_direct_sample};
-@if(RAY_QUERIES) import kjk::odyssey_ray_shadows::{ray_debug, ray_pixel};
+@if(RAY_QUERIES || COMPUTE_SHADOW_RAYS) import kjk::odyssey_ray_gi::{ddgi_sample, rt_direct_sample};
+@if(RAY_QUERIES) import kjk::odyssey_ray_shadows::{ray_pixel};
+@if(RAY_QUERIES && RT_DIRECT_SHADING) import kjk::odyssey_ray_shadows::{ray_visibility};
+@if(RAY_QUERIES && SHADOW_DEBUG) import kjk::odyssey_ray_shadows::{ray_debug};
 import kjk::odyssey_light_list::{
     NO_OWNER, light_at, light_count, light_trial, mesh_owner, mesh_room, near_cut
 };
@@ -53,21 +57,22 @@ import kjk::odyssey_shadows::{
     SUN_RAY_SOURCE, characters_only, light_visibility, near_casters, no_casters, untagged_owner
 };
 import kjk::odyssey_probes::{
-    probe_has_light, probe_hybrid_meta, probe_indirect_linear, probe_is_hybrid, probe_light,
-    probe_light_above
+    probe_has_light, probe_hybrid_meta, probe_indirect_linear, probe_is_character, probe_is_hybrid,
+    probe_light, probe_light_above
 };
 import kjk::odyssey_ambient::{
     LIGHTMAP_OCCLUDED, ambient_open, apply_dark_room_lift, dark_room_light, room_light_kept
 };
-import kjk::odyssey_room_shadow::{room_shadow};
+@if(!NON_ROOM_SURFACE && !COMPUTE_SHADOW_RAYS) import kjk::odyssey_room_shadow::{room_shadow};
 import kjk::odyssey_fight_lights::{
     add_fight_light, combat_lights_fused, fight_highlights, fight_highlights_pbr
 };
 import kjk::odyssey_fitted_lights::{FITTED_BOUNCE};
-@if(FITTED_LIGHTS) import kjk::odyssey_fitted_lights::{
-    fitted_lights, fitted_room_scale, fitted_visibility
+@if(FITTED_LIGHTS || RT_DIRECT_SHADING) import kjk::odyssey_fitted_lights::{
+    character_lamp_limit, fitted_lights, fitted_room_scale, fitted_visibility
 };
 import kjk::odyssey_brdf::{ggx_spec, pbr_specular_scale};
+@if(HAS_PBR_RM_TEX) import kjk::odyssey_brdf::{metal_matt_share, metal_mirror, metal_probe_turn, metal_way};
 @if(HAS_PAINT_COAT || WET_SURFACE) import kjk::odyssey_brdf::{COAT_SSR, coat};
 @if(HAS_PAINT_COAT) import kjk::odyssey_skin::{
     MICRO_SCALE, skin_apply_micro, skin_blood, skin_calm, skin_wrinkle_slope, skin_wrinkled, skin_wrinkles_high, skin_curv, skin_diffuse_n, skin_diffuse_weight, skin_geom_n,
@@ -84,6 +89,7 @@ import kjk::odyssey_brdf::{ggx_spec, pbr_specular_scale};
     hair_ambient_mirror, hair_direct, hair_look, hair_shaded, kind_diffuse_weight
 };
 @if(HAIR_SURFACE) import kjk::odyssey_hair_cut::{hair_alpha, hair_kept, hair_samples};
+@if(FINE_SURFACE) import kjk::odyssey_fine::{cloth, cloth_around, fine_painted, fine_surface};
 @if(HAS_HEIGHT_MAP) import kjk::odyssey_parallax::{
     parallax_can_shadow, parallax_hit, parallax_lamp_share, parallax_occlusion, parallax_shadow,
     parallax_uv, parallax_wall, parallax_wall_colour, parallax_wall_level
@@ -110,6 +116,52 @@ var<private> detail_normal: vec3<f32>;
 // Rain's film of water between the puddles (`wet_surface`): x its share,
 // y its roughness, z the paint's own coat under it. Zero where it is dry.
 var<private> wet_film: vec3<f32>;
+}
+
+@if(COMPUTE_SHADOW_RAYS) {
+fn shadow_rays_read(pixel_xy: vec2<f32>) -> vec4<u32> {
+    if (shadow_rays_out.dims_flags.z & 1u) == 0u {
+        return vec4<u32>(0u);
+    }
+    let vp = shadow_rays_out.vp_bounds;
+    if abs(view.main_pass_viewport.z - vp.z) > 1.5
+        || abs(view.main_pass_viewport.w - vp.w) > 1.5
+        || abs(view.main_pass_viewport.x - vp.x) > 1.5
+        || abs(view.main_pass_viewport.y - vp.y) > 1.5
+    {
+        return vec4<u32>(0u);
+    }
+    let dims = shadow_rays_out.dims_flags.xy;
+    let p = vec2<i32>(floor(pixel_xy - vp.xy));
+    if p.x < 0 || p.y < 0 || u32(p.x) >= dims.x || u32(p.y) >= dims.y {
+        return vec4<u32>(0u);
+    }
+    let tiles_x = (dims.x + 7u) >> 3u;
+    let px = u32(p.x);
+    let py = u32(p.y);
+    let idx = (((py >> 3u) * tiles_x + (px >> 3u)) << 6u) | ((py & 7u) << 3u) | (px & 7u);
+    let out_cap = max(arrayLength(&shadow_rays_out.pixels), 1u) - 1u;
+    return shadow_rays_out.pixels[min(idx, out_cap)];
+}
+
+fn shadow_rays_char_vis(sr: vec4<u32>, light_idx: u32) -> f32 {
+    if (sr.x & 0x80000000u) == 0u {
+        return 1.0;
+    }
+    if (sr.z & 0xffu) == light_idx {
+        return f32(sr.y & 0xffu) * (1.0 / 255.0);
+    }
+    if ((sr.z >> 8u) & 0xffu) == light_idx {
+        return f32((sr.y >> 8u) & 0xffu) * (1.0 / 255.0);
+    }
+    if ((sr.z >> 16u) & 0xffu) == light_idx {
+        return f32((sr.y >> 16u) & 0xffu) * (1.0 / 255.0);
+    }
+    if ((sr.z >> 24u) & 0xffu) == light_idx {
+        return f32((sr.y >> 24u) & 0xffu) * (1.0 / 255.0);
+    }
+    return 1.0;
+}
 }
 
 @if(PARTICLE_SURFACE) {
@@ -783,6 +835,9 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
 @if(HAS_PAINT_COAT) {
     need_surface_derivs = need_surface_derivs || maps.skin.y > 0.0;
 }
+@if(FINE_SURFACE) {
+    need_surface_derivs = true;
+}
     if need_surface_derivs {
         dp1 = dpdx(in.world_position.xyz);
         dp2 = dpdy(in.world_position.xyz);
@@ -944,7 +999,12 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                 skin_micro_sample = skin_micro_twice(skin_micro_sample, m_far, m_share);
             }
         }
+@if(FINE_SURFACE) {
+        // The alpha names the material here, and paint has the coat.
+        let coat_share = fine_painted(rm_texel.a, pbr.metalness);
+} @else {
         let coat_share = 1.0 - rm_texel.a;
+}
         skin_mask = 0.0;
         skin_params = vec2<f32>(0.0);
         skin_curv = raw_curv;
@@ -1019,6 +1079,15 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                 skin_thin = maps.tone.w * rm_texel.g * s_mask;
                 skin_open = mouth_light * mix(1.0, skin_mirror_open(max(dot(shade_normal, view_dir), 0.0), skin_fine_open(pbr.cavity), pbr.roughness), s_mask);
             }
+        }
+}
+@if(FINE_SURFACE) {
+        if raw_has_normal {
+            let fine = fine_surface(rm_texel.a, uv, geom_normal, shade_normal, dp1, dp2, duv1, duv2, pbr.roughness, base.rgb);
+            shade_normal = fine.normal;
+            pbr.roughness = fine.roughness;
+            pbr.cavity = pbr.cavity * fine.open;
+            base = vec4<f32>(base.rgb * fine.light, base.a);
         }
 }
 @if(WET_SURFACE) {
@@ -1189,7 +1258,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
     let dom_dir = geom_normal;
     let dir_str = 0.0;
 }
-@if(RAY_QUERIES) {
+@if(RAY_QUERIES && SHADOW_DEBUG) {
     if (shadows.debug == 5u || shadows.debug == 6u) && shadows.rays != 0u {
         return ray_debug(in.world_position.xyz, base.rgb, select(1u, 2u, shadows.debug == 6u));
     }
@@ -1334,10 +1403,16 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
         lighting = min(vec3<f32>(1.0), dull_glow + unlit_kept);
     }
     // The characters whose shadows may fall on this fragment.
+@if(COMPUTE_SHADOW_RAYS) {
+    let sr = shadow_rays_read(in.position.xy);
+    let near = no_casters();
+} @else {
+    let sr = vec4<u32>(0u);
 @if(SHADOWED_SURFACE) {
     var near = no_casters();
 } @else {
     let near = no_casters();
+}
 }
     // Under Enhanced lighting, what a fight's lights give this fragment.
     // It is added to the finished colour as linear light (below). Under
@@ -1417,6 +1492,19 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
         var indirect_lin = vec3<f32>(0.0);
         var indirect_raw = vec3<f32>(0.0);
         var hybrid_ao = vec3<f32>(1.0);
+        var char_ddgi = vec4<f32>(0.0);
+@if(RAY_QUERIES || COMPUTE_SHADOW_RAYS) {
+        let want_char_ddgi = (params.flags & HAS_LIGHTMAP) == 0u
+            && !vertex_lit
+            && (hybrid_probe || !is_static || enhanced_room_foliage)
+            && linear_output
+            && (lights.enhanced & RT_DIRECT_BIT) != 0u
+            && (lights.enhanced & RT_GI_BIT) != 0u
+            && (ddgi.header.near_origin_flags.w & 1) != 0;
+        if want_char_ddgi {
+            char_ddgi = ddgi_sample(in.world_position.xyz, select(vec3<f32>(0.0, 1.0, 0.0), normal, has_normal), view_dir, false);
+        }
+}
         if (params.flags & HAS_LIGHTMAP) != 0u {
             diffuse_sum = self_lit + baked;
         } else if vertex_lit {
@@ -1432,13 +1520,8 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
         } else if hybrid_probe {
             let probe_n = select(vec3<f32>(0.0), normal, has_normal);
             indirect_raw = probe_indirect_linear(owner, probe_n);
-@if(RAY_QUERIES) {
-            if linear_output
-                && (lights.enhanced & RT_DIRECT_BIT) != 0u
-                && (lights.enhanced & RT_GI_BIT) != 0u
-                && (ddgi.header.near_origin_flags.w & 1) != 0
-            {
-                let char_ddgi = ddgi_sample(in.world_position.xyz, select(vec3<f32>(0.0, 1.0, 0.0), normal, has_normal), view_dir, false);
+@if(RAY_QUERIES || COMPUTE_SHADOW_RAYS) {
+            if want_char_ddgi {
                 let gi_strength = ddgi.header.bounce_params.z;
                 indirect_raw = mix(indirect_raw * gi_strength, char_ddgi.rgb, char_ddgi.w);
             }
@@ -1488,13 +1571,8 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                     }
                 }
             }
-@if(RAY_QUERIES) {
-            if linear_output
-                && (lights.enhanced & RT_DIRECT_BIT) != 0u
-                && (lights.enhanced & RT_GI_BIT) != 0u
-                && (ddgi.header.near_origin_flags.w & 1) != 0
-            {
-                let char_ddgi = ddgi_sample(in.world_position.xyz, select(vec3<f32>(0.0, 1.0, 0.0), normal, has_normal), view_dir, false);
+@if(RAY_QUERIES || COMPUTE_SHADOW_RAYS) {
+            if want_char_ddgi {
                 let gi_strength = ddgi.header.bounce_params.z;
                 let amb_lin = mix(decode_22(area_ambient) * gi_strength, char_ddgi.rgb, char_ddgi.w);
                 area_ambient = encode_22(min(amb_lin, vec3<f32>(1.0)));
@@ -1544,14 +1622,14 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
         let origin = get_world_from_local(in.instance_index)[3].xyz;
         // The characters whose shadows fall here, leaving out the mesh's
         // own character.
-@if(!TRANSPARENT_SURFACE) {
+@if(!TRANSPARENT_SURFACE && !COMPUTE_SHADOW_RAYS) {
 @if(SHADOWED_SURFACE) {
         if (params.flags & SHADOWED) != 0u {
             var near_owner = owner;
             if near_owner == NO_OWNER {
                 near_owner = untagged_owner(origin);
             }
-            near = near_casters(position, select(vec3<f32>(0.0), normal, has_normal), VIS_ROOMS, near_owner);
+            near = near_casters(position, select(vec3<f32>(0.0), normal, has_normal), VIS_ROOMS, near_owner, in.position.xy);
         }
 }
 }
@@ -1576,6 +1654,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                 is_static && !enhanced_room_foliage,
                 near,
                 in.position.xy,
+                sr,
             );
             fight = res.lit;
             fused_fight_spec = res.spec;
@@ -1635,7 +1714,11 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
 }
 @if(!TRANSPARENT_SURFACE) {
                     if trace_shadow {
+@if(COMPUTE_SHADOW_RAYS) {
+                        kept = shadow_rays_char_vis(sr, i);
+} @else {
                         kept = light_visibility(i, light, shadow_from, surface_normal, near);
+}
                     }
 }
                     if trace_shadow && max3(strength) > 0.01 {
@@ -1733,7 +1816,11 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
 }
 @if(!TRANSPARENT_SURFACE) {
                 if trace_shadow {
+@if(COMPUTE_SHADOW_RAYS) {
+                    kept = shadow_rays_char_vis(sr, i);
+} @else {
                     kept = light_visibility(i, light, shadow_from, surface_normal, near);
+}
                 }
 }
                 if trace_shadow && max3(strength) > 0.01 {
@@ -1783,6 +1870,9 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                 char_gain = fitted_room_scale(char_room);
             }
             let fitted_res = fitted_lights(position, fight_normal, fight_normal, surface_normal, has_normal, VIS_ROOMS, no_casters(), 1.0, 1.0, COMBAT_WRAP, false, pbr_on && has_normal, true, view_dir, pbr.roughness, pbr.f0);
+            if probe_is_character(owner) {
+                char_gain = char_gain * character_lamp_limit(fitted_res.brightest * char_gain);
+            }
             fight = fight + fitted_res.lit * (params.diffuse.rgb * char_gain);
             if pbr_on {
                 pbr_spec = pbr_spec + fitted_res.spec * char_gain;
@@ -1793,7 +1883,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             // Phase 3 Hybrid Character Lighting: linear indirect 3D probes +
             // live direct fitted lights & twin suns with zero wraparound.
             let hybrid_meta = probe_hybrid_meta(owner);
-            let direct_scale = hybrid_meta.x;
+            var direct_scale = hybrid_meta.x;
             let sun1_vis = hybrid_meta.y;
             let sun2_vis = hybrid_meta.z;
             let model_room = min(u32(hybrid_meta.w + 0.5), VIS_ROOMS);
@@ -1801,6 +1891,12 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             var incident_direct = vec3<f32>(0.0);
 @if(FITTED_LIGHTS) {
             let s_lit = select(1.0, 0.0, probe_list.sun_way.w > 0.5 && probe_list.sun_curve.w < 0.5);
+            var hybrid_block_rooms = true;
+@if(TRANSPARENT_SURFACE) {
+            if (params.flags & EVEN_LIGHT) != 0u {
+                hybrid_block_rooms = false;
+            }
+}
             let fitted_res = fitted_lights(
                 position,
                 fight_normal,
@@ -1812,13 +1908,16 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                 s_lit,
                 s_lit,
                 0.0,
-                true,
+                hybrid_block_rooms,
                 pbr_on && has_normal,
                 true,
                 view_dir,
                 pbr.roughness,
                 pbr.f0,
             );
+            if probe_is_character(owner) {
+                direct_scale = direct_scale * character_lamp_limit(fitted_res.brightest * direct_scale);
+            }
             let fitted_direct = fitted_res.lit * direct_scale;
             if pbr_on {
                 pbr_spec = pbr_spec + fitted_res.spec * direct_scale;
@@ -1833,8 +1932,8 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
 } @else {
                 let s1_seen = s1_face > 0.0;
 }
-                if near.count != 0u && s1_seen {
-                    s1_shadow = fitted_visibility(position, surface_normal, probe_list.sun_way.xyz, 20.0, SUN_RAY_SOURCE, characters_only(near), false);
+                if near.caster_mask != 0u && s1_seen {
+                    s1_shadow = fitted_visibility(position, surface_normal, probe_list.sun_way.xyz, 20.0, SUN_RAY_SOURCE, characters_only(near), false, 0u);
                 }
                 if s1_face > 0.0 {
                     let sw1 = dot(probe_list.sun_colour.rgb, LUMA) * s1_face * sun1_vis;
@@ -1873,8 +1972,8 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
 } @else {
                 let s2_seen = s2_face > 0.0;
 }
-                if near.count != 0u && s2_seen {
-                    s2_shadow = fitted_visibility(position, surface_normal, probe_list.sun2_way.xyz, 20.0, SUN_RAY_SOURCE, characters_only(near), false);
+                if near.caster_mask != 0u && s2_seen {
+                    s2_shadow = fitted_visibility(position, surface_normal, probe_list.sun2_way.xyz, 20.0, SUN_RAY_SOURCE, characters_only(near), false, 1u);
                 }
                 if s2_face > 0.0 {
                     let sw2 = dot(probe_list.sun2_colour.rgb, LUMA) * s2_face * sun2_vis;
@@ -1991,14 +2090,63 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
         }
     }
 }
-@if(!TRANSPARENT_SURFACE) {
+@if((RAY_QUERIES || COMPUTE_SHADOW_RAYS) && !NON_ROOM_SURFACE && RT_DIRECT_SHADING) {
+    let rt_is_water = (params.flags & WATER) != 0u
+        || ((params.flags & OPAQUE_WATER) != 0u && enhanced && (lights.enhanced & MODERN_WATER_BIT) != 0u);
+    let rt_direct_on = enhanced && !rt_is_water && linear_output
+        && (lights.enhanced & RT_DIRECT_BIT) != 0u
+        && (rt_direct.header.dims_flags.z & 1u) != 0u
+        && !is_room_emissive
+        && (params.flags & ON_TOP) == 0u
+        && (params.flags & ROOM) != 0u
+        && (params.flags & PROBED) == 0u;
+    let ddgi_flags = ddgi.header.near_origin_flags.w;
+    let rt_gi_on = (lights.enhanced & RT_GI_BIT) != 0u && (ddgi_flags & 1) != 0;
+    let ddgi_lit_surf = (params.flags & ROOM) != 0u || (params.flags & UNLIT) == 0u;
+    let ddgi_want_dyn = ddgi_lit_surf && linear_output
+        && ((ddgi_flags & 16) != 0 || (!rt_direct_on && (ddgi_flags & 8) == 0 && (ddgi_flags & 33) == 33));
+    let ddgi_want_full = !ddgi_want_dyn && (rt_direct_on || (ddgi_lit_surf && linear_output && (ddgi_flags & 8) != 0));
+    var ddgi_res = vec4<f32>(0.0);
+    if rt_gi_on && (ddgi_want_full || ddgi_want_dyn) {
+        ddgi_res = ddgi_sample(in.world_position.xyz, shade_normal, view_dir, ddgi_want_dyn);
+    }
+}
+@if(!TRANSPARENT_SURFACE && !NON_ROOM_SURFACE) {
 @if(SHADOWED_SURFACE) {
     if run_room_shadow {
+@if(COMPUTE_SHADOW_RAYS) {
+@if(RT_DIRECT_SHADING && !SHADOW_DEBUG) {
+        let skip_room_shadow = rt_direct_on && ddgi_res.w >= 0.999 && !trial
+            && (params.flags & SHORE_WATER) == 0u;
+} @else {
+        let skip_room_shadow = false;
+}
+        if !skip_room_shadow && raw_has_normal && (sr.x & 0x80000000u) != 0u {
+            let mult = vec3<f32>(
+                f32(sr.y & 0xffu),
+                f32((sr.y >> 8u) & 0xffu),
+                f32((sr.y >> 16u) & 0xffu),
+            ) * (1.0 / 255.0);
+            let shaded = lighting * mult;
+            unshadowed = saturate(dot(shaded, LUMA) / max(dot(lighting, LUMA), 1e-4));
+            lighting = shaded;
+        }
+} @else {
         // A room's light is baked, so a shadow takes the blocked lights'
         // share of it. A mesh without normals (some rooms' walls) takes no
         // shadow. A fight's light is shadowed where it is added (below).
         let normal = select(vec3<f32>(0.0), geom_normal, raw_has_normal);
-        near = near_casters(in.world_position.xyz, normal, mesh_room(in.instance_index), NO_OWNER);
+        near = near_casters(in.world_position.xyz, normal, mesh_room(in.instance_index), NO_OWNER, in.position.xy);
+@if(RAY_QUERIES && RT_DIRECT_SHADING && !SHADOW_DEBUG) {
+        // When ReSTIR DI + full-coverage DDGI replace the baked room light
+        // completely (`1.0 - gi_cov == 0.0`), `room_shadow`'s output is
+        // multiplied by zero and discarded; skip its rays/capsules losslessly.
+        let skip_room_shadow = rt_direct_on && ddgi_res.w >= 0.999 && !trial
+            && (params.flags & SHORE_WATER) == 0u;
+} @else {
+        let skip_room_shadow = false;
+}
+        if !skip_room_shadow {
         var shaded = lighting;
         if raw_has_normal {
             let room = mesh_room(in.instance_index);
@@ -2008,6 +2156,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             let sunlit = select(1.0, lightmap_texel.a, baked_room);
             shaded = room_shadow(in.world_position.xyz, geom_normal, room, lighting, near, sunlit, baked_room);
         }
+@if(SHADOW_DEBUG) {
         if shadows.debug == 2u {
             return vec4<f32>(shaded, 1.0);
         }
@@ -2022,6 +2171,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
         if shadows.debug != 0u && !trial {
             return vec4<f32>(vec3<f32>(dot(shaded, LUMA) / max(dot(lighting, LUMA), 1e-4)), 1.0);
         }
+}
         // The area's light fittings lose as much to these shadows as the
         // baked light does (below). With none of the baked light kept
         // (`KJK_SHADOW_DEBUG=9`, the level editor's Lamps only) there is no
@@ -2032,6 +2182,8 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             shadows.debug == 9u,
         );
         lighting = shaded;
+        }
+}
     }
 }
 }
@@ -2039,7 +2191,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
     // a blade's glow on the walls, a deflection's flash.
     // They add as much as the baked light leaves room for: a pool shows in
     // a dark corridor, a lit hall only warms, never washes out to white.
-@if(!TRANSPARENT_SURFACE) {
+@if(!TRANSPARENT_SURFACE && !NON_ROOM_SURFACE) {
     if (params.flags & ROOM) != 0u {
         let room = mesh_room(in.instance_index);
         let has_normal = raw_has_normal;
@@ -2061,6 +2213,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             false,
             near,
             in.position.xy,
+            sr,
         );
         var fight = combat_res.lit;
         fused_fight_spec = combat_res.spec;
@@ -2078,7 +2231,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                 pbr_spec = pbr_spec + fitted_res.spec * unshadowed;
             }
         } else if baked_room {
-            let do_shadow = near.count != 0u;
+            let do_shadow = near.caster_mask != 0u;
             let base_baked_lin = decode_22(min(baked, vec3<f32>(1.0)) * unshadowed)
                 + baked_linear_hdr * unshadowed;
             let want_spec = pbr_on && has_normal && !is_room_emissive
@@ -2188,7 +2341,24 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             lighting + flash(in.world_position.xyz, lights.flash_at, lights.flash_colour.rgb)
         );
     }
-    let diffuse_scale = select(1.0, (1.0 - pbr.metalness * 0.72) * pbr.cavity, pbr_on);
+    var diffuse_scale = select(1.0, (1.0 - pbr.metalness * 0.72) * pbr.cavity, pbr_on);
+    // How much of its light a metal with a map of its own mirrors from around
+    // it (`metal_mirror`). Only the rest of it is lit as other surfaces are.
+    // Studio lights a metal that has an env map with its own studio picture.
+    var mirror_share = 0.0;
+@if(HAS_PBR_RM_TEX) {
+    // Compressed maps of cloth hold a trace of green, which is no metal.
+    var bare = clamp((pbr.metalness - 0.02) / 0.98, 0.0, 1.0);
+@if(HAS_PAINT_COAT) {
+    // Living skin is no metal either, whatever its map says.
+    bare = bare * (1.0 - clamp(skin_mask, 0.0, 1.0));
+}
+    if pbr_on && (params.flags & HAS_PBR_RM) != 0u && bare > 0.0
+        && !(studio_ibl && (params.flags & ENVMAP) != 0u) {
+        mirror_share = (1.0 - metal_matt_share(pbr.roughness)) * bare * pbr.cavity;
+        diffuse_scale = (1.0 - (pbr.metalness - bare) * 0.72) * pbr.cavity - mirror_share;
+    }
+}
     var colour = lighting * base.rgb;
     var env_shine = vec3<f32>(0.0);
     var has_env_shine = false;
@@ -2406,16 +2576,8 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
     }
 }
 @if(HAS_HEIGHT_MAP) {
-    // Ultra's ray-traced direct light draws this surface (`rt_direct_sample`).
-    var rt_direct_on = false;
-@if(RAY_QUERIES) {
-    rt_direct_on = enhanced && !water && !opaque_water && linear_output
-        && (lights.enhanced & RT_DIRECT_BIT) != 0u
-        && (rt_direct.header.dims_flags.z & 1u) != 0u
-        && !is_room_emissive
-        && (params.flags & ON_TOP) == 0u
-        && (params.flags & ROOM) != 0u
-        && (params.flags & PROBED) == 0u;
+@if(!((RAY_QUERIES || COMPUTE_SHADOW_RAYS) && !NON_ROOM_SURFACE && RT_DIRECT_SHADING)) {
+    let rt_direct_on = false;
 }
     // The height map's raised parts shade the baked light from its main
     // direction: the sun where it reaches, else the directional lightmap's.
@@ -2512,6 +2674,10 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                 f_ibl = rough_edge_mirror(pbr.f0, pbr.roughness, ndotv);
             }
 }
+@if(FINE_SURFACE) {
+            // Cloth mirrors no surroundings. It has its soft shine (`cloth_around`).
+            f_ibl = f_ibl * (1.0 - cloth.w);
+}
 @if(EYE_SURFACE || WET_LINE) {
             // The lids, the lashes and the nose hide what a glancing look would mirror.
             f_ibl = pbr.f0 + (f_ibl - pbr.f0) * FILM_EDGE;
@@ -2562,6 +2728,23 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
 }
             extra = extra + ibl_contrib;
         }
+@if(HAS_PBR_RM_TEX) {
+        // Metal mirrors the light of the place it is in, with an env map or
+        // without one. An env map's own picture covers what lies behind it.
+        if mirror_share > 0.0 {
+            var here = decode_22(lighting) + hdr_over;
+            if baked_room {
+                here = decode_22(min(baked, vec3<f32>(1.0)) * (unshadowed * fitted_kept)) + baked_over;
+            }
+            let way = metal_way(view_dir, shade_normal, pbr.roughness);
+            let owner = select(PROBE_SLOTS, mesh_owner(in.instance_index), (params.flags & PROBED) != 0u && raw_has_normal);
+            let turned = metal_probe_turn(owner, way, shade_normal, room_kept, select(1.0, BAKED_GAIN_PROBES, baked_trial));
+            let around = metal_mirror(here, turned, owner, way, max(dot(shade_normal, view_dir), 0.0), pbr.roughness, pbr.f0) * mirror_share;
+            let covered = clamp(max3(ibl_contrib) * 2.0, 0.0, 1.0);
+            ibl_contrib = ibl_contrib + around * (1.0 - covered);
+            extra = extra + around * (1.0 - covered);
+        }
+}
 @if(HAS_PAINT_COAT && !EYE_SURFACE && !WET_LINE && !HAIR_SURFACE) {
         // The film of water on teeth and gums mirrors the room too.
         if pbr_on && skin_film.x > 0.0 {
@@ -2617,79 +2800,63 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
         // alpha masks that as it masks the env map.
         let lit = (params.flags & ROOM) != 0u || (params.flags & UNLIT) == 0u;
         var rt_handled = false;
-@if(RAY_QUERIES) {
-        if lit && linear_output && (lights.enhanced & RT_GI_BIT) != 0u && (ddgi.header.near_origin_flags.w & 8) != 0 {
-            let dbg_gi = ddgi_sample(in.world_position.xyz, shade_normal, view_dir, false);
-            return vec4<f32>(sanitize_hdr(dbg_gi.rgb * dbg_gi.w), 1.0);
+@if(RAY_QUERIES || COMPUTE_SHADOW_RAYS) {
+@if(!NON_ROOM_SURFACE && RT_DIRECT_SHADING) {
+        if lit && linear_output && rt_gi_on && (ddgi_flags & 24) != 0 {
+            return vec4<f32>(sanitize_hdr(ddgi_res.rgb * ddgi_res.w), 1.0);
         }
-        if lit && linear_output && (lights.enhanced & RT_GI_BIT) != 0u && (ddgi.header.near_origin_flags.w & 16) != 0 {
-            let dbg_dyn = ddgi_sample(in.world_position.xyz, shade_normal, view_dir, true);
-            return vec4<f32>(sanitize_hdr(dbg_dyn.rgb * dbg_dyn.w), 1.0);
-        }
-@if(!HAS_HEIGHT_MAP) {
-        let rt_direct_on = lit && linear_output
-            && (lights.enhanced & RT_DIRECT_BIT) != 0u
-            && (rt_direct.header.dims_flags.z & 1u) != 0u
-            && !is_room_emissive
-            && (params.flags & ON_TOP) == 0u
-            && (params.flags & ROOM) != 0u
-            && (params.flags & PROBED) == 0u;
-}
         if rt_direct_on {
             rt_handled = true;
             let room = mesh_room(in.instance_index);
-            var room_gain = 1.0;
-@if(FITTED_LIGHTS) {
-            room_gain = fitted_room_scale(room);
-}
+            let room_gain = fitted_room_scale(room);
             let rt_di = rt_direct_sample(in.position.xy, view_distance(in.position.z), geom_normal, raw_has_normal);
             var rt_fitted = rt_di.irrad * room_gain;
             var rt_dom = rt_di.dom_packed * room_gain;
             var rt_sun1_vis = rt_di.sun1_vis;
             var rt_sun2_vis = rt_di.sun2_vis;
-            var c1_vis = 1.0;
-            var c2_vis = 1.0;
             if rt_di.weight < 0.05 {
                 rt_fitted = vec3<f32>(0.0);
                 rt_dom = vec3<f32>(0.0);
-@if(FITTED_LIGHTS) {
                 let fb_res = fitted_lights(in.world_position.xyz, geom_normal, geom_normal, geom_normal, raw_has_normal, room, near, 1.0, 1.0, 0.0, true, false, true, view_dir, pbr.roughness, pbr.f0);
                 rt_fitted = fb_res.lit * room_gain;
-}
                 rt_sun1_vis = 1.0;
                 rt_sun2_vis = 1.0;
             }
             var rt_sun_irrad = vec3<f32>(0.0);
-            if probe_list.sun_way.w > 0.5 && raw_has_normal {
-                let s1_face = max(0.0, dot(geom_normal, probe_list.sun_way.xyz));
-                if s1_face > 0.0 && rt_sun1_vis > 0.01 {
-@if(FITTED_LIGHTS) {
-                    if near.count != 0u {
-                        c1_vis = fitted_visibility(in.world_position.xyz, geom_normal, probe_list.sun_way.xyz, 20.0, SUN_RAY_SOURCE, characters_only(near), false);
-                    }
+            let sun_iters = select(2u, 0u, shadows.debug == 0xffffffffu);
+            for (var si = 0u; si < sun_iters; si++) {
+                let s_way = select(probe_list.sun_way, probe_list.sun2_way, si == 1u);
+                let s_col_raw = select(probe_list.sun_colour.rgb, probe_list.sun2_colour.rgb, si == 1u);
+                var s_vis = select(rt_sun1_vis, rt_sun2_vis, si == 1u);
+                if s_way.w > 0.5 && raw_has_normal {
+                    let s_face = max(0.0, dot(geom_normal, s_way.xyz));
+                    if s_face > 0.0 && s_vis > 0.01 {
+@if(COMPUTE_SHADOW_RAYS) {
+                        if (sr.x & 0x80000000u) != 0u {
+                            let c_vis = select(
+                                f32((sr.x >> 24u) & 0x7fu) * (1.0 / 127.0),
+                                f32((sr.w >> 24u) & 0xffu) * (1.0 / 255.0),
+                                si == 1u,
+                            );
+                            s_vis = s_vis * c_vis;
+                        }
+} @else {
+                        if near.caster_mask != 0u && shadows.rays != 0u {
+                            let c_vis = ray_visibility(in.world_position.xyz, geom_normal, s_way.xyz, 20.0, SUN_RAY_SOURCE, characters_only(near), 0u, false, 1u);
+                            s_vis = s_vis * c_vis;
+                        }
 }
-                    rt_sun1_vis = rt_sun1_vis * c1_vis;
-                    let s1_col = probe_list.sun_colour.rgb * (s1_face * rt_sun1_vis);
-                    rt_sun_irrad = rt_sun_irrad + s1_col;
-                    rt_dom = rt_dom + probe_list.sun_way.xyz * dot(s1_col, LUMA);
-                } else {
-                    rt_sun1_vis = 0.0;
+                        let s_col = s_col_raw * (s_face * s_vis);
+                        rt_sun_irrad = rt_sun_irrad + s_col;
+                        rt_dom = rt_dom + s_way.xyz * dot(s_col, LUMA);
+                    } else {
+                        s_vis = 0.0;
+                    }
                 }
-            }
-            if probe_list.sun2_way.w > 0.5 && raw_has_normal {
-                let s2_face = max(0.0, dot(geom_normal, probe_list.sun2_way.xyz));
-                if s2_face > 0.0 && rt_sun2_vis > 0.01 {
-@if(FITTED_LIGHTS) {
-                    if near.count != 0u {
-                        c2_vis = fitted_visibility(in.world_position.xyz, geom_normal, probe_list.sun2_way.xyz, 20.0, SUN_RAY_SOURCE, characters_only(near), false);
-                    }
-}
-                    rt_sun2_vis = rt_sun2_vis * c2_vis;
-                    let s2_col = probe_list.sun2_colour.rgb * (s2_face * rt_sun2_vis);
-                    rt_sun_irrad = rt_sun_irrad + s2_col;
-                    rt_dom = rt_dom + probe_list.sun2_way.xyz * dot(s2_col, LUMA);
+                if si == 0u {
+                    rt_sun1_vis = s_vis;
                 } else {
-                    rt_sun2_vis = 0.0;
+                    rt_sun2_vis = s_vis;
                 }
             }
             let rt_irrad = rt_fitted + rt_sun_irrad;
@@ -2712,11 +2879,6 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
 @if(HAS_HEIGHT_MAP) {
                 rt_vis = rt_vis * parallax_shadow(d_dir);
 }
-            }
-            let rt_gi_on = (lights.enhanced & RT_GI_BIT) != 0u && (ddgi.header.near_origin_flags.w & 1) != 0;
-            var ddgi_res = vec4<f32>(0.0);
-            if rt_gi_on {
-                ddgi_res = ddgi_sample(in.world_position.xyz, shade_normal, view_dir, false);
             }
             let gi_cov = ddgi_res.w;
             let ao_full = decode_22(room_kept);
@@ -2768,6 +2930,12 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                 rt_ibl = decode_22(env_shine) * f_ibl * (env_vis * ibl_mask * 0.65);
 }
             }
+@if(HAS_PBR_RM_TEX) {
+            if mirror_share > 0.0 {
+                let way = metal_way(view_dir, shade_normal, pbr.roughness);
+                rt_ibl = rt_ibl + metal_mirror(rt_irrad * rt_vis + gi_lin, vec3<f32>(0.0), PROBE_SLOTS, way, max(dot(shade_normal, view_dir), 0.0), pbr.roughness, pbr.f0) * mirror_share;
+            }
+}
 @if(HAS_HEIGHT_MAP) {
             rt_spec = rt_spec * height_spec_occ;
             var rt_lit = (rt_irrad * rt_dir_mod * rt_vis + gi_lin) * height_occ;
@@ -2783,14 +2951,31 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             debug_diff_lin = base_lin * rt_total_light;
             debug_spec_lin = rt_spec_lin;
             colour = debug_diff_lin + rt_spec_lin;
-        } else if lit && linear_output && (lights.enhanced & RT_GI_BIT) != 0u && (ddgi.header.near_origin_flags.w & 33) == 33 {
-            let dyn_gi = ddgi_sample(in.world_position.xyz, shade_normal, view_dir, true);
-            if max3(dyn_gi.rgb) > 1e-4 && dyn_gi.w > 1e-4 {
-                let dyn_gi_add = decode_22(base.rgb) * diffuse_scale * dyn_gi.rgb * dyn_gi.w * decode_22(room_kept);
+        } else if lit && linear_output && rt_gi_on && ddgi_want_dyn {
+            if max3(ddgi_res.rgb) > 1e-4 && ddgi_res.w > 1e-4 {
+                let dyn_gi_add = decode_22(base.rgb) * diffuse_scale * ddgi_res.rgb * ddgi_res.w * decode_22(room_kept);
                 extra = extra + dyn_gi_add;
                 diffuse_extra = diffuse_extra + dyn_gi_add;
             }
         }
+} @else {
+        let ddgi_flags = ddgi.header.near_origin_flags.w;
+        if lit && linear_output && (lights.enhanced & RT_GI_BIT) != 0u && (ddgi_flags & 1) != 0 {
+            let dbg_gi = (ddgi_flags & 8) != 0;
+            let dbg_dyn = (ddgi_flags & 16) != 0;
+            if dbg_gi || dbg_dyn || (ddgi_flags & 33) == 33 {
+                let s_gi = ddgi_sample(in.world_position.xyz, shade_normal, view_dir, !dbg_gi);
+                if dbg_gi || dbg_dyn {
+                    return vec4<f32>(sanitize_hdr(s_gi.rgb * s_gi.w), 1.0);
+                }
+                if max3(s_gi.rgb) > 1e-4 && s_gi.w > 1e-4 {
+                    let dyn_gi_add = decode_22(base.rgb) * diffuse_scale * s_gi.rgb * s_gi.w * decode_22(room_kept);
+                    extra = extra + dyn_gi_add;
+                    diffuse_extra = diffuse_extra + dyn_gi_add;
+                }
+            }
+        }
+}
 }
         if !rt_handled {
             var direct_spec_lin = vec3<f32>(0.0);
@@ -2821,6 +3006,12 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                     let inside = skin_through_walls(base.rgb, pbr.cavity);
                     extra = extra + inside;
                     diffuse_extra = diffuse_extra + inside;
+}
+@if(FINE_SURFACE) {
+                    if cloth.w > 0.005 {
+                        sheen_lin = cloth_around(view_dir, decode_22(lighting) + hdr_over, pbr.cavity);
+                        extra = extra + sheen_lin;
+                    }
 }
                 } else {
                     direct_spec_lin = fight_spec;

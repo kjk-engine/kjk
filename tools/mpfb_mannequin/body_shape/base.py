@@ -39,8 +39,15 @@ def normals(v: np.ndarray, f: np.ndarray) -> np.ndarray:
 
 
 def edges(f: np.ndarray) -> np.ndarray:
-    e = np.concatenate([f[:, [0, 1]], f[:, [1, 2]], f[:, [2, 0]]])
-    return np.unique(np.sort(e, 1), axis=0)
+    return edges_and_times(f)[0]
+
+
+def edges_and_times(f: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Each edge once, and how many triangles have it."""
+    e = np.sort(np.concatenate([f[:, [0, 1]], f[:, [1, 2]], f[:, [2, 0]]]).astype(np.int64), 1)
+    n = int(e.max()) + 1 if len(e) else 1
+    k, times = np.unique(e[:, 0] * n + e[:, 1], return_counts=True)          # one number for each edge sorts much faster than two
+    return np.stack([k // n, k % n], 1).astype(f.dtype), times
 
 
 def closest_bary(p, a, b, c) -> np.ndarray:

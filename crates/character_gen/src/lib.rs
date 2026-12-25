@@ -4,16 +4,27 @@
 //! `.mdl`/`.mdx` + `_lod1`/`_lod2` + `.tpc` + `models/<head>.toml` + `NOTICE`
 //! mods compiled and contract-checked through `odyssey_mdl`.
 
+pub mod arms_out;
+pub mod bank;
 pub mod body;
+pub mod cloth;
 pub mod dressing;
 pub mod equip;
+pub mod follow;
 pub mod glb_out;
 pub mod head;
+pub mod helper_joints;
 pub mod mhr;
 pub mod notice;
+pub mod people;
+pub mod person;
 pub mod recipe;
+pub mod regions;
+pub mod shape;
 pub mod soft_body;
+pub mod swing;
 pub mod textures;
+pub mod undressed;
 pub mod wardrobe;
 
 use std::fmt::Write as _;

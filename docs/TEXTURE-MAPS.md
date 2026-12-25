@@ -18,10 +18,10 @@ Only kjk reads `bc7` and `bc5`. The original games do not, so a texture for them
 |---|---|---|
 | Colour, also of brows and lashes | `bc7` | |
 | Colour of head hair | `bc7` with `--keep-coverage` | "Hair and other cut-out textures" below says why. |
-| Normal map (`_n`) | `bc5` | The green channel points down the picture, as in every other normal map of kjk. |
+| Normal map (`_n`) | `bc5` | The green channel points up the picture, as in OpenGL. A map from a program that writes the DirectX kind needs its green turned round. |
 | Normal map with a mask in its alpha | `bc7` with `--normal-map` | `bc5` has no alpha, so it would lose the mask. The command warns about that. |
 | Direction of hair strands (`_n` with `hair_flow 1`) | `bc5` | |
-| Roughness map (`_rm`) | `bc7` | The alpha marks skin or paint. It stays exact where a block of 4 by 4 pixels has the value 0 or 255 everywhere. On the edge of a mask it was off by 19 of 255 at most on a character's body. |
+| Roughness map (`_rm`) | `bc7` | The alpha marks skin or paint, or names a material ("Fine surface of cloth, leather, paint and metal"). It stays exact where a block of 4 by 4 pixels has the value 0 or 255 everywhere. On the edge of a mask it was off by 19 of 255 at most on a character's body. |
 | Pictures of 64 by 64 pixels or less | `rgba8` or `rgb8` | They are too small for the format to matter. |
 
 `bc5` stores the red and the green of a normal map, and the graphics card works out the blue. Every detail level of a normal map is normalized again.
@@ -149,7 +149,7 @@ A texture that no TXI and no table tunes is drawn with the area's values, and co
 
 A texture can ask for a surface of its own with keys in the TXI of its `_rm` map. The keys work as the ones under "Tuning one texture" do. Colour keys take three numbers, for red, green and blue, from 0 to 4. A texture takes one of the kinds eye, wet line and hair. When it asks for more than one, the eye wins over the hair, and the hair wins over the wet line.
 
-An eye, a wet line and hair are drawn under Classic lighting too. A texture without an `_rm` map can hold the keys that start with `eye_`, `sclera_`, `wet_` and `hair_` in its own TXI. A material that asks for none of these kinds costs nothing more, because each kind is compiled only into its own variants of the shader.
+An eye, a wet line and hair are drawn under Classic lighting too. A texture without an `_rm` map can hold the keys that start with `eye_`, `sclera_`, `wet_` and `hair_` in its own TXI. A material that asks for none of these kinds costs nothing more, because each kind is compiled only into its own variants of the shader. The fine surface of garments and weapons is one more kind, and it has a section of its own below.
 
 ### Skin
 
@@ -242,6 +242,43 @@ In the `_rm` map, red is the roughness, and 128 leaves `hair_rough` as it is. Gr
 `hair_color 0.10 0.085 0.08` gives black hair. Dark hair lets less light through than fair hair does.
 
 Where shadows are traced with rays, one card of hair stops 36% of the light, and three cards stop all of it.
+
+## Fine surface of cloth, leather, paint and metal
+
+An outfit's texture of 2048 pixels has about 11 pixels for a centimetre of the garment. A thread is thinner than that, so the texture cannot show it. `fine_metres` above 0 in the TXI of the `_rm` map adds these details to a garment or a weapon. The game then lays small repeating pictures of threads, leather grain and scratches over the surface. It works the pictures out from formulas at its first start, so a texture pack does not bring them.
+
+The alpha of the `_rm` map names the material of each pixel. It no longer marks paint.
+
+| Alpha | Material | What the picture shows |
+|---|---|---|
+| 255 | Paint, metal, plastic, glass and rubber | Fine scratches and a very faint uneven surface. The scratches show most on metal and on smooth paint. |
+| 170 | Leather | Small pebbles with creases between them. |
+| 85 | Fine cloth | A plain weave for suits, shirts and trousers. |
+| 0 | Coarse cloth | A thick weave for robes. |
+
+The game takes the material whose number is nearest. The details fade out where the alpha is not close to one of the four numbers, so no wrong threads show on the border between two materials. A program that writes a smaller map should take the alpha of one of the pixels and should not mix two of them, because a mix of 255 and 85 is the number of leather. The smaller detail levels that `kjk mdl tex` makes do mix them, but only along the borders.
+
+Both kinds of cloth also reflect light in their own way. Cloth has no sharp highlight. It has a soft shine at its outline, in the colour of the cloth.
+
+Details that are smaller than a pixel of the screen turn into roughness. The surface then neither flickers nor gets glossy far away.
+
+| Key | Default | Range | What it sets |
+|---|---|---|---|
+| `fine_metres` | 0 | 0 to 100 | How many metres of the surface the texture is wide. 0 turns the fine surface off. |
+| `fine_strength` | 1 | 0 to 2 | How deep the threads, the grain and the scratches are. |
+| `fine_weave_mm` | 0.6 | 0.2 to 10 | The distance between two threads of the fine cloth, in millimetres. |
+| `fine_coarse_mm` | 1.6 | 0.2 to 20 | The distance between two threads of the coarse cloth, in millimetres. |
+| `fine_leather_mm` | 1.4 | 0.2 to 20 | The size of a pebble of the leather, in millimetres. |
+| `fine_scratches` | 1 | 0 to 2 | How deep the scratches in paint and metal are. |
+| `fine_shine` | 1 | 0 to 3 | How bright the soft shine of the cloth is. |
+| `fine_coat` | 0 | 0 to 1 | A clear coat over the paint. It takes the place of the coat that the alpha gives to other textures. |
+| `fine_gaps` | 0 | 0 to 20 | A value above 0 makes the alpha of the colour texture a map of distances to panel gaps. The value is the distance between black and white, in millimetres. |
+
+`fine_gaps` is for panel gaps, slots, screws and the edges of seams. A gap of 2 mm is only two pixels wide in an outfit's texture, so a painted gap always looks soft. With `fine_gaps`, the alpha of the colour texture holds how far each pixel lies from the edge of the nearest gap. A grey of 128 is the edge itself. A darker pixel lies inside the gap, and a brighter pixel lies on the surface beside it. The game draws the gap from these distances, with a small bevel, a steep wall and a dark ground, so its edge is sharp from any distance. A gap needs a width of at least two pixels of the texture. Its colour should be painted half as dark as it would be without the key, because the game darkens the ground too. The normal map should leave the gaps out. The whole texture counts as opaque while `fine_gaps` is above 0.
+
+A texture that is 2.2 metres wide on the garment needs `fine_metres 2.2`. Measure it as the square root of the garment's area in square metres divided by the area that the garment takes in the texture, where the whole texture counts as 1. The parts of the garment should all have about the same scale in the texture, because the key holds one number for the whole texture.
+
+A texture without `fine_metres` looks the same as before and costs nothing more. The keys work in every lighting mode in which the fine relief of skin works.
 
 ## Surroundings for reflections
 

@@ -33,6 +33,7 @@ combat_rules = { path = "crates/combat_rules" }
 combat_rtwp = { path = "crates/combat_rtwp" }
 combat_rtwp_types = { path = "crates/combat_rtwp_types" }
 mod_abi = { path = "crates/mod_abi" }
+mod_assets = { path = "crates/mod_assets" }
 wasm_host = { path = "crates/wasm_host" }
 original_find = { path = "crates/original_find" }
 original_hook = { path = "crates/original_hook" }
@@ -40,6 +41,7 @@ collision = { path = "crates/collision" }
 collision_odyssey = { path = "crates/collision_odyssey" }
 session = { path = "crates/session" }
 net = { path = "crates/net" }
+universe_host = { path = "crates/universe_host" }
 audio = { path = "crates/audio" }
 movie = { path = "crates/movie" }
 bink = { path = "crates/bink" }
@@ -49,6 +51,8 @@ store = { path = "crates/store" }
 fonts = { path = "crates/fonts" }
 patcher = { path = "crates/patcher" }
 record = { path = "crates/record" }
+mod_manager = { path = "crates/mod_manager" }
+agent_guard = { path = "crates/agent_guard" }
 level_data = { path = "crates/level_data" }
 map_build = { path = "crates/map_build" }
 body_fit = { path = "crates/body_fit" }

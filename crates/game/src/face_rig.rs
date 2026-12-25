@@ -25,6 +25,7 @@ use crate::speech::{Envelope, Visemes};
 use crate::transforms::Transforms;
 
 pub use face_act::cues::{self, Cue, Emotion, Fade};
+use face_act::laugh::{Laugh, laugh};
 pub use face_act::{Line, Take, perform};
 use gaze::Axes;
 pub use gaze::Look;
@@ -101,13 +102,16 @@ const SHUT_LOWERS: f32 = 0.85;
 /// weaker the parting of the lips gets.
 const SWAY: f32 = 0.06;
 const SWAY_OPEN: f32 = 0.08;
-/// How far a burst of laughter closes the jaw.
-const LAUGH_SHUTS: f32 = 0.35;
+/// How fast (each second) a face gets into laughing and out of it again.
+const LAUGH_PACE: f32 = 5.0;
+/// How much less the lips part in a laugh than the jaw opens, as a share.
+const LAUGH_PARTS: f32 = 0.8;
+/// How much stronger the strongest "ha" makes the corners of the mouth than no
+/// "ha", as a share, and the same for the cheeks with the nose.
+const LAUGH_SHAKES: [f32; 2] = [0.22, 0.36];
 
 /// The node of a head that turns it (as in `head_look`).
 const HEAD_TURN_BONE: &str = "hturn_g";
-/// How far (degrees) each burst of laughter throws the head back.
-const LAUGH_NODS_DEG: f32 = 1.6;
 
 /// The least that the jaw drops for a tongue that is all the way out.
 const TONGUE_JAW: f32 = 0.4;
@@ -276,6 +280,8 @@ pub struct FaceRig {
     feels: Option<Emotion>,
     /// How strong it is, from 0 to 1.
     felt_by: f32,
+    laughter: Laughter,
+    laugh_moves: LaughMoves,
     /// The smile that began or ended last, whether it began, and when the
     /// face was first posed after that.
     smile: Option<(bool, Option<f64>)>,
@@ -291,6 +297,53 @@ pub struct FaceRig {
     closed: [f32; 2],
     /// The wrinkles that the face's movement makes.
     pub wrinkles: wrinkles::Wrinkles,
+}
+
+/// The controls that a laugh moves besides those of its expression: they
+/// narrow the eyes, raise the brows and lower them. `shakes` holds those of
+/// the expression that shake with each "ha": the corners of the mouth, and the
+/// cheeks with the nose.
+#[derive(Debug, Clone, Default)]
+struct LaughMoves {
+    lids: Vec<usize>,
+    lifts: Vec<usize>,
+    presses: Vec<usize>,
+    shakes: [Vec<usize>; 2],
+}
+
+/// The laugh of a face. It fades in and out, so the head never jumps.
+#[derive(Debug, Clone, Copy, Default)]
+struct Laughter {
+    /// How many laughs there were before this one, how long (seconds) it has
+    /// lasted, and how much of it shows. The second number runs after the
+    /// first, which runs after the strength of the expression.
+    before: u64,
+    age: f32,
+    by: [f32; 2],
+}
+
+impl Laughter {
+    fn advance(&mut self, to: f32, seconds: f32) {
+        if !(seconds.is_finite() && seconds > 0.0) || (to == 0.0 && self.by == [0.0; 2]) {
+            return;
+        }
+        self.age += seconds;
+        let share = 1.0 - (-LAUGH_PACE * seconds).exp();
+        self.by[0] += (to - self.by[0]) * share;
+        self.by[1] += (self.by[0] - self.by[1]) * share;
+        if to == 0.0 && self.by[1] < 1e-3 {
+            *self = Laughter {
+                before: self.before + 1,
+                ..Laughter::default()
+            };
+        }
+    }
+
+    /// How much of the laugh shows, and what it does now.
+    fn now(&self, seed: u64) -> Option<(f32, Laugh)> {
+        let seed = seed.wrapping_add(self.before.wrapping_mul(0x51_7cc1));
+        (self.by[1] > 0.0).then(|| (self.by[1], laugh(seed, self.age)))
+    }
 }
 
 fn smooth(t: f32) -> f32 {
@@ -438,6 +491,35 @@ impl FaceRig {
             felt: vec![Cue::default(); controls],
             feels: None,
             felt_by: 0.0,
+            laughter: Laughter::default(),
+            laugh_moves: {
+                let of = |names: &[&str]| {
+                    (names.iter())
+                        .filter_map(|name| file.control_named(name))
+                        .collect()
+                };
+                LaughMoves {
+                    lids: of(&["lid_tightener_l", "lid_tightener_r"]),
+                    lifts: of(&[
+                        "inner_brow_raiser_l",
+                        "inner_brow_raiser_r",
+                        "outer_brow_raiser_l",
+                        "outer_brow_raiser_r",
+                    ]),
+                    presses: of(&["brow_lowerer_l", "brow_lowerer_r"]),
+                    shakes: [
+                        of(&["lip_corner_puller_l", "lip_corner_puller_r"]),
+                        of(&[
+                            "cheek_raiser_l",
+                            "cheek_raiser_r",
+                            "nose_wrinkler_l",
+                            "nose_wrinkler_r",
+                            "upper_lip_raiser_l",
+                            "upper_lip_raiser_r",
+                        ]),
+                    ],
+                }
+            },
             smile: None,
             playing: None,
             fading: None,
@@ -462,6 +544,7 @@ impl FaceRig {
         self.by_hand = old.by_hand;
         self.feels = old.feels;
         self.felt_by = old.felt_by;
+        self.laughter = old.laughter;
         self.smile = old.smile;
         self.playing = (old.playing.as_ref())
             .map(|was| take::Playing::new(was.take.clone(), self.solver.file(), was.at, false));
@@ -726,6 +809,8 @@ impl FaceRig {
             self.playing = None;
         }
         self.hold_head(seconds);
+        let laughs = self.awake && self.feels == Some(Emotion::Laughing);
+        (self.laughter).advance(if laughs { self.felt_by } else { 0.0 }, seconds);
         if self.said {
             self.said = false;
             self.presence = (self.presence + seconds / SPEECH_RISE_S).min(1.0);
@@ -770,8 +855,10 @@ impl FaceRig {
             for (turn, by) in turn.iter_mut().zip(life::head(self.seed, seconds)) {
                 *turn += by * lively;
             }
-            if self.feels == Some(Emotion::Laughing) {
-                turn[1] += LAUGH_NODS_DEG * lively * life::laugh(self.seed, seconds);
+        }
+        if let Some((by, laugh)) = self.laughter.now(self.seed) {
+            for (turn, swings) in turn.iter_mut().zip(laugh.head) {
+                *turn += swings * by * lively;
             }
         }
         for playing in [&self.fading, &self.playing].into_iter().flatten() {
@@ -854,23 +941,24 @@ impl FaceRig {
         let [held, open] = [(SWAY, 23), (SWAY_OPEN, 24)]
             .map(|(by, salt)| 1.0 - awake * by * life::sway(self.seed, seconds, salt));
         let jaw = self.tongue.or(self.lips).map(|(_, jaw)| jaw);
-        let laugh = if self.feels == Some(Emotion::Laughing) {
-            1.0 - awake * LAUGH_SHUTS * life::laugh(self.seed, seconds)
-        } else {
-            1.0
+        let laugh = self.laughter.now(self.seed);
+        let laughs = |least: f32| {
+            laugh.map_or(1.0, |(by, laugh)| {
+                1.0 + awake * by * (1.0 - least) * (laugh.mouth - 1.0)
+            })
         };
+        let (wide, parted) = (laughs(0.0), laughs(LAUGH_PARTS));
         for (at, weight) in self.weights.iter_mut().enumerate() {
             let mut felt = self.felt[at].level();
             if felt > 0.0 {
                 felt *= self.sides[at].map_or(1.0, |side| sides[side]);
-                felt *= if self.mouth[at] == Mouth::Opens {
-                    open
+                felt *= if jaw == Some(at) {
+                    open * wide
+                } else if self.mouth[at] == Mouth::Opens {
+                    open * parted
                 } else {
                     held
                 };
-                if jaw == Some(at) {
-                    felt *= laugh;
-                }
             }
             let cue = over(self.set[at].level(), felt);
             // An expression neither opens the lips that speech holds shut
@@ -881,6 +969,29 @@ impl FaceRig {
                 Mouth::Shuts => cue * (1.0 - 0.75 * self.presence),
             };
             *weight = over(self.speech[at], cue).clamp(-1.5, 1.5);
+        }
+        if let Some((by, laugh)) = laugh {
+            for close in self.eyes.iter().filter_map(|eye| eye.close) {
+                let squeezed = awake * by * laugh.eyes;
+                self.weights[close] = over(self.weights[close].clamp(0.0, 1.0), squeezed);
+            }
+            let moves = &self.laugh_moves;
+            for ((controls, shakes), most) in
+                (moves.shakes.iter().zip(laugh.shakes)).zip(LAUGH_SHAKES)
+            {
+                for &at in controls {
+                    self.weights[at] *= 1.0 + awake * by * most * (shakes - 0.4);
+                }
+            }
+            for (controls, strength) in [
+                (&moves.lids, laugh.lids),
+                (&moves.lifts, laugh.lifts),
+                (&moves.presses, laugh.presses),
+            ] {
+                for &at in controls {
+                    self.weights[at] = over(self.weights[at], awake * by * strength);
+                }
+            }
         }
         for playing in [&self.fading, &self.playing].into_iter().flatten() {
             playing.mix(&mut self.weights);
@@ -945,7 +1056,7 @@ impl FaceRig {
         let scripted = self.playing.as_ref().map(|playing| {
             (
                 playing.share(),
-                playing.gaze().unwrap_or_default(),
+                playing.gaze().unwrap_or([0.0; 2]),
                 playing.take.blinks,
                 playing.take.darts,
                 playing.take.free_eyes,
@@ -1002,7 +1113,7 @@ impl FaceRig {
             // Without a place to look at, the eyes stay on whoever listens
             // while the take moves the head.
             let head = match &self.playing {
-                Some(playing) if to.is_none() && !free => playing.head().unwrap_or_default(),
+                Some(playing) if to.is_none() && !free => playing.head().unwrap_or([0.0; 3]),
                 _ => [0.0; 3],
             };
             dart = [0, 1].map(|axis| dart[axis] + (by[axis] - head[axis]) * share);

@@ -4,9 +4,12 @@
 use std::collections::BTreeMap;
 
 use fmt_odyssey::dlg::Node;
+use fmt_odyssey::{CodePage, code_page, code_page_bytes};
 use script_ncs::vm::ObjectId;
 use sim::script::Library;
 use sim::script::dialogue::{Line, Said};
+
+use crate::lifecycle::Installer;
 
 /// A strref's text (`Installer::text`).
 pub type Talk<'a> = &'a dyn Fn(u32) -> Option<String>;
@@ -14,7 +17,7 @@ pub type Talk<'a> = &'a dyn Fn(u32) -> Option<String>;
 /// A node's text: its own string, else its strref's.
 pub fn text(talk: Talk, node: &Node) -> String {
     match node.text.strings.first() {
-        Some((_, own)) if !own.is_empty() => own.iter().map(|&b| char::from(b)).collect(),
+        Some((_, own)) if !own.is_empty() => code_page(own),
         _ if node.text.strref == u32::MAX => String::new(),
         _ => talk(node.text.strref).unwrap_or_else(String::new),
     }
@@ -24,9 +27,10 @@ pub fn text(talk: Talk, node: &Node) -> String {
 /// `<CUSTOMn>` filled from `tokens`, the values the report's lines before
 /// it set (`Line::Token`, which updates them and writes nothing), and the
 /// player's own tokens from `player` (`<FirstName>`: the first seat's
-/// player, the party's own character, whoever it drives).
+/// player, the party's own character, whoever it drives). The text has the
+/// letters that the game's bytes stand for.
 pub fn transcript(
-    talk: Talk,
+    installer: &Installer,
     library: &Library,
     names: &BTreeMap<u32, String>,
     (tokens, player): (&mut BTreeMap<i32, String>, Option<&sim::persona::Persona>),
@@ -37,7 +41,9 @@ pub fn transcript(
         return Vec::new();
     }
     let tokens = &*tokens;
-    let talk = |strref| talk(strref).map(|text| filled(&text, tokens, player));
+    let page = installer.code_page();
+    let letters = |text: &str| spoken(text, tokens, player, page);
+    let talk = |strref| installer.text(strref);
     let who = |id: ObjectId| {
         names
             .get(&id.0)
@@ -51,9 +57,7 @@ pub fn transcript(
                 let list = if entry { &dlg.entries } else { &dlg.replies };
                 list.get(index as usize)
             })
-            .map_or_else(String::new, |node| {
-                filled(&text(&talk, node), tokens, player)
-            })
+            .map_or_else(String::new, |node| letters(&text(&talk, node)))
     };
     let at = |ms: u64| format!("{:>8.2}s", ms as f64 / 1000.0);
     match line {
@@ -122,7 +126,9 @@ pub fn transcript(
         } => {
             let said = match text {
                 Said::Entry { dialog, entry } => node(dialog, true, *entry),
-                Said::StrRef(strref) => talk(*strref).unwrap_or_else(String::new),
+                Said::StrRef(strref) => {
+                    talk(*strref).map_or_else(String::new, |text| letters(&text))
+                }
             };
             vec![format!("{} {} (bark): {said:?}", at(*ms), who(*by))]
         }
@@ -156,12 +162,12 @@ pub fn transcript(
                 .and_then(|of| of.entry(*entry as u32))
                 .and_then(|entry| match &entry.text.own {
                     own if own.is_empty() => talk(entry.text.strref),
-                    own => {
-                        let own: String = own.iter().map(|&b| char::from(b)).collect();
-                        Some(filled(&own, tokens, player))
-                    }
+                    own => Some(code_page(own)),
                 })
-                .map_or_else(|| entry.to_string(), |text| format!("{entry} {text:?}"));
+                .map_or_else(
+                    || entry.to_string(),
+                    |text| format!("{entry} {:?}", letters(&text)),
+                );
             vec![format!("{} -- journal: {quest} at {entry}", at(*ms))]
         }
         Line::Token { .. } | Line::Cued { .. } => Vec::new(),
@@ -177,6 +183,17 @@ pub fn tokens(lines: &[Line]) -> BTreeMap<i32, String> {
         }
     }
     tokens
+}
+
+/// The game text `text` as a person reads it: with its tokens filled in
+/// (`filled`), and with the letters that its bytes stand for in `code_page`.
+pub fn spoken(
+    text: &str,
+    tokens: &BTreeMap<i32, String>,
+    player: Option<&sim::persona::Persona>,
+    code_page: CodePage,
+) -> String {
+    code_page.readable(&code_page_bytes(&filled(text, tokens, player)))
 }
 
 /// `text` with each `<CUSTOMn>` that `tokens` holds filled in, and the

@@ -6,13 +6,15 @@
 //! bones that a clip moves. The skin shader reads these strengths and how
 //! far the lips are apart (`odyssey_skin.wesl`).
 
+use std::sync::{Arc, Mutex, PoisonError, Weak};
+
 use asset_odyssey::face::{FaceFile, Opens, PARTS};
 use bevy::asset::uuid_handle;
 use bevy::prelude::*;
 use bevy::render::storage::ShaderBuffer;
 
 use super::{FaceRig, over};
-use crate::scene::{SceneContent, SceneModel};
+use crate::scene::{PrimaryScene, SceneModel};
 
 /// The strengths of every body's face (`FaceWrinkles`), which each skin
 /// with a `_w` picture reads.
@@ -47,22 +49,27 @@ const MADE_BY: [&[(&str, f32)]; GROUPS / 2] = [
 ];
 
 /// How a head's controls and drivers make its wrinkles.
-#[derive(Default)]
 pub struct Wrinkles {
+    by: Arc<Causes>,
+    /// How deep each group is now, from 0 to 1.
+    pub now: [f32; GROUPS],
+    /// The share of the light that the lips keep away from the teeth. It
+    /// stays 0 on a head whose file does not say how its lips come apart.
+    pub shaded: f32,
+}
+
+/// What makes the wrinkles of the heads with one face file.
+#[derive(Default)]
+struct Causes {
     /// The controls of each group, and how much of it each makes.
     controls: [Vec<(usize, f32)>; GROUPS],
     /// The numbers of the drivers that make each group, and how much of it
     /// one unit makes.
     drivers: [Vec<(usize, f32)>; GROUPS],
-    /// How deep each group is now, from 0 to 1.
-    pub now: [f32; GROUPS],
     /// How far the lips come apart for each control and driver.
     opens: Option<Opens>,
     /// The controls that pull the corners of the mouth up in a smile.
     smiles: Vec<usize>,
-    /// The share of the light that the lips keep away from the teeth. It
-    /// stays 0 on a head whose file does not say how its lips come apart.
-    pub shaded: f32,
 }
 
 /// The share of the light that reaches the teeth behind lips that just part.
@@ -82,9 +89,34 @@ const SMILE_LIGHTS: f32 = 0.8;
 /// times as light.
 const SHADE_STAYS: f32 = 0.8;
 
-impl Wrinkles {
-    pub fn new(file: &FaceFile) -> Self {
-        let mut made = Wrinkles {
+/// The causes for each face file that something still uses. To find them takes
+/// 7 ms, so the thread that reads a head does it (`prepare`).
+static CAUSES: Mutex<Vec<(Weak<FaceFile>, Arc<Causes>)>> = Mutex::new(Vec::new());
+
+/// Finds what makes the wrinkles of a head with the face `file`, so that the
+/// frame that spawns it does not have to.
+pub fn prepare(file: &Arc<FaceFile>) {
+    causes(file);
+}
+
+fn causes(file: &Arc<FaceFile>) -> Arc<Causes> {
+    let known = || CAUSES.lock().unwrap_or_else(PoisonError::into_inner);
+    let own = Arc::downgrade(file);
+    let found = (known().iter())
+        .find(|(of, _)| of.ptr_eq(&own))
+        .map(|(_, causes)| causes.clone());
+    found.unwrap_or_else(|| {
+        let causes = Arc::new(Causes::new(file));
+        let mut known = known();
+        known.retain(|(of, _)| of.strong_count() > 0);
+        known.push((own, causes.clone()));
+        causes
+    })
+}
+
+impl Causes {
+    fn new(file: &FaceFile) -> Self {
+        let mut made = Causes {
             opens: file.opens.clone(),
             smiles: (["lip_corner_puller_l", "lip_corner_puller_r"].iter())
                 .filter_map(|name| file.control_named(name))
@@ -113,12 +145,22 @@ impl Wrinkles {
         }
         made
     }
+}
+
+impl Wrinkles {
+    pub fn new(file: &Arc<FaceFile>) -> Self {
+        Wrinkles {
+            by: causes(file),
+            now: [0.0; GROUPS],
+            shaded: 0.0,
+        }
+    }
 
     /// Finds how deep the wrinkles are for the controls' `weights` and the
     /// drivers' `state`.
     pub fn follow(&mut self, weights: &[f32], state: &[f32]) {
         for ((now, controls), drivers) in
-            (self.now.iter_mut().zip(&self.controls)).zip(&self.drivers)
+            (self.now.iter_mut().zip(&self.by.controls)).zip(&self.by.drivers)
         {
             let by_clip: f32 = (drivers.iter())
                 .map(|(number, share)| state[*number] * share)
@@ -127,12 +169,12 @@ impl Wrinkles {
                 over(deep, (weights[*control] * share).clamp(0.0, 1.0))
             });
         }
-        if let Some(opens) = &self.opens {
+        if let Some(opens) = &self.by.opens {
             let sum = |by: &[f32], numbers: &[f32]| -> f32 {
                 by.iter().zip(numbers).map(|(by, number)| by * number).sum()
             };
             let apart = sum(&opens.control, weights) + sum(&opens.follow, state);
-            let smile: f32 = self.smiles.iter().map(|at| weights[*at]).sum::<f32>() * 0.5;
+            let smile: f32 = self.by.smiles.iter().map(|at| weights[*at]).sum::<f32>() * 0.5;
             let lets_in = apart.max(0.0) / WIDE_OPEN * (1.0 + SMILE_LIGHTS * smile.clamp(0.0, 1.0));
             let levels_off = SHADE_STAYS * (1.0 - (-lets_in / SHADE_STAYS).exp());
             let light = levels_off + (lets_in - levels_off) * smile.clamp(0.0, 1.0);
@@ -197,15 +239,18 @@ pub fn packed(of: &Wrinkles) -> UVec4 {
 }
 
 /// Puts each face's wrinkles in the row of the body it hangs on, whose
-/// number the head's meshes carry (`shadows::OWNER_TAG`).
+/// number the head's meshes carry (`shadows::OWNER_TAG`). The numbers count
+/// the models of one area, so only the faces of the primary area have rows.
 pub(super) fn gather(
     rigs: Query<(&FaceRig, &SceneModel)>,
-    scene: Option<Res<SceneContent>>,
+    primary: PrimaryScene,
     mut faces: ResMut<FaceWrinkles>,
 ) {
-    let Some(scene) = scene else { return };
-    for (rig, model) in &rigs {
-        let Some(placed) = scene.0.models.get(model.index) else {
+    let (Some(scene), Some(cell)) = (primary.get(), primary.cell()) else {
+        return;
+    };
+    for (rig, model) in rigs.iter().filter(|(_, model)| model.cell == cell) {
+        let Some(placed) = scene.models.get(model.index) else {
             continue;
         };
         let body = placed.hook.map_or(model.index, |(body, _)| body);

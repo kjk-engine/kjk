@@ -111,6 +111,13 @@ impl LegacyTransparencyMasks {
             .insert(key, tex);
     }
 
+    /// Lets go of the masks of cameras that are gone (`view_cache`). A
+    /// camera's own pass clears its mask only while the camera is there.
+    pub(crate) fn prune(&self, views: &crate::view_cache::LiveViews) {
+        let mut masks = self.0.lock().unwrap_or_else(|poison| poison.into_inner());
+        crate::view_cache::prune(&mut *masks, Some(views));
+    }
+
     #[cfg_attr(not(feature = "fsr"), allow(dead_code))]
     pub(crate) fn get(&self, key: bevy::render::view::RetainedViewEntity) -> Option<wgpu::Texture> {
         self.0

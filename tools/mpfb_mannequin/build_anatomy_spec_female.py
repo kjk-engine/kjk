@@ -16,9 +16,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 V2_DIR = SCRIPT_DIR / "work_mpfb" / "mhr_body_killtest" / "v2"
 MHR_DIR = SCRIPT_DIR / "work_mpfb" / "mhr_v122"
 SPEC_OUT = SCRIPT_DIR / "anatomy_spec_female.json"
-OVERLAY_DIR = Path(
-    r"C:\Users\O2K\.t3\userdata\providers\antigravity\ac0a3dfd6dddb20962cecff6ee5fe65e19d3923be20e52c5ab52ff877f7e4c32\antigravity-acp\brain\b35877c0-50aa-4f7d-8ded-a87ea25fda6e\scratch\female_torso_stage1"
-)
+OVERLAY_DIR = SCRIPT_DIR / "work_mpfb" / "female_torso_stage1"
 
 import sys
 sys.path.insert(0, str(SCRIPT_DIR))

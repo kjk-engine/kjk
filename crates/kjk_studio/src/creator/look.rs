@@ -9,11 +9,8 @@ use fmt_odyssey::texture::Texture;
 use super::file::{Gender, KeyValue, Keys, Look};
 use super::skin::Folders;
 
-/// The `skin_tone` that the packed textures of the head and the body have,
-/// from `SKIN` in `tools/hero_human/stage.py`. The body gets this times the tone
-/// that the face is painted with, so another number here shows as an edge at
-/// the neck.
-pub(crate) const SKIN_TONE: [f32; 3] = [1.0, 0.98, 0.965];
+/// The body gets this times the tone that the face is painted with.
+pub(crate) use character_gen::person::SKIN_TONE;
 
 /// The skin keys that the head and the body share, before a character's own.
 pub(crate) const SKIN_KEYS: [(&str, KeyValue); 7] = [
@@ -163,7 +160,7 @@ impl Library {
         let mut skin: Finished = std::fs::read(dir.join("skin.json"))
             .ok()
             .and_then(|text| serde_json::from_slice(&text).ok())
-            .unwrap_or_default();
+            .unwrap_or_else(Finished::default);
         name.clone_into(&mut skin.name);
         if skin.label.is_empty() {
             let mut letters = name.chars();

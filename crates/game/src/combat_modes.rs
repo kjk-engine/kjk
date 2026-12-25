@@ -574,6 +574,7 @@ pub fn combat_options_view_with_modes(
                 .any(|(id, _)| id == "combat-action"));
     ui::vm::CombatOptionsView {
         ja_missing,
+        ja_off: false,
         action_combat_missing,
         combat_mode_fixed: fixed_combat && modes.is_empty(),
         modes,
@@ -581,9 +582,20 @@ pub fn combat_options_view_with_modes(
     }
 }
 
-/// Whether Jedi Academy's files are found on this machine.
-pub fn ja_missing() -> bool {
-    crate::discover().get(vfs::Game::JediAcademy).is_none()
+/// The Options page's combat modes and mod options for `profile` on this
+/// machine, whose games are `discovery`. Real-time combat is greyed when kjk
+/// cannot find Jedi Academy, and when `profile` turns it off.
+pub fn combat_options_here(
+    profile: Option<&crate::profile::LoadedProfile>,
+    combat_modes: &sim::CombatModeRegistry,
+    discovery: &vfs::Discovery,
+) -> ui::vm::CombatOptionsView {
+    let here = crate::jedi_academy_here(discovery);
+    let state = profile.map_or(here, |loaded| loaded.asked.jedi_academy(here));
+    ui::vm::CombatOptionsView {
+        ja_off: state == vfs::profile::JediAcademy::Off,
+        ..combat_options_view_with_modes(profile, combat_modes, !state.is_on())
+    }
 }
 
 /// The systems that publish which modes are on. The view mods step after
@@ -591,14 +603,17 @@ pub fn ja_missing() -> bool {
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ModesPublished;
 
-/// Tracks the last seen `(scene_generation, mode_epoch)` pair from
-/// `SceneSwap` and `PresentedSnapshot`. `scene_changed` and `mode_changed`
-/// stay set for the single frame on which either value changes.
+/// Tracks the last seen `(scene_generation, session_generation, mode_epoch)`
+/// tuple from `SceneSwap` and `PresentedSnapshot`. `scene_changed`,
+/// `session_changed`, and `mode_changed` stay set for the single frame on which
+/// their respective value changes.
 #[derive(Resource, Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ModeGeneration {
     pub scene_generation: u32,
+    pub session_generation: u32,
     pub mode_epoch: u32,
     pub scene_changed: bool,
+    pub session_changed: bool,
     pub mode_changed: bool,
     initialized: bool,
 }
@@ -808,8 +823,9 @@ fn remote_droid_stim(
     }
 }
 
-/// Compares the current `(SceneSwap.generation, Snapshot.mode_epoch)` pair
-/// with the last seen pair and updates [`ModeGeneration`] for this frame.
+/// Compares the current `(SceneSwap.generation, SceneSwap.session_generation,
+/// Snapshot.mode_epoch)` tuple with the last seen values and updates
+/// [`ModeGeneration`] for this frame.
 pub fn track_mode_generation(
     presented: Option<Res<PresentedSnapshot>>,
     swap: Option<Res<crate::sim_host::SceneSwap>>,
@@ -820,18 +836,23 @@ pub fn track_mode_generation(
         return;
     };
     let scene_gen = swap.as_deref().map_or(0, |s| s.generation);
+    let session_gen = swap.as_deref().map_or(0, |s| s.session_generation);
     let mode_epoch = presented.0.current().mode_epoch;
     if !mode_gen.initialized {
         mode_gen.scene_generation = scene_gen;
+        mode_gen.session_generation = session_gen;
         mode_gen.mode_epoch = mode_epoch;
         mode_gen.scene_changed = false;
+        mode_gen.session_changed = false;
         mode_gen.mode_changed = false;
         mode_gen.initialized = true;
         return;
     }
     mode_gen.scene_changed = scene_gen != mode_gen.scene_generation;
+    mode_gen.session_changed = session_gen != mode_gen.session_generation;
     mode_gen.mode_changed = mode_epoch != mode_gen.mode_epoch;
     mode_gen.scene_generation = scene_gen;
+    mode_gen.session_generation = session_gen;
     mode_gen.mode_epoch = mode_epoch;
 }
 
@@ -839,7 +860,7 @@ pub fn track_mode_generation(
 /// scene change or mode switch. Runs right after `publish_modes` and before
 /// HUD, UI, input, view-mod and camera systems.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
-pub(crate) fn reset_mode_client_state(
+pub fn reset_mode_client_state(
     mode_gen: Res<ModeGeneration>,
     caps: Res<ActiveModeCapabilities>,
     (mut classic_selection, mut classic_target): (
@@ -858,7 +879,7 @@ pub(crate) fn reset_mode_client_state(
         Option<ResMut<crate::view_mods::ViewModRuntime>>,
     ),
 ) {
-    if !mode_gen.scene_changed && !mode_gen.mode_changed {
+    if !mode_gen.scene_changed && !mode_gen.session_changed && !mode_gen.mode_changed {
         return;
     }
     if let Some(sel) = classic_selection.as_deref_mut() {
@@ -881,7 +902,11 @@ pub(crate) fn reset_mode_client_state(
         *picking = Default::default();
     }
     rig.reset(caps.has(ModeCaps::KOTOR_RIG));
-    if mode_gen.scene_changed
+    // Only reset WASM view-mod session circuit breakers on a true session reset
+    // (new game, save reload, menu return). Ordinary module transitions are
+    // handled by `view_mods::step_view_mods` via `on_scene_swap`, which keeps
+    // `disabled_for_session` intact across areas.
+    if mode_gen.session_changed
         && let Some(runtime) = view_runtime.as_deref_mut()
     {
         runtime.reset_session();
@@ -920,6 +945,7 @@ fn publish_modes(
         _ => (Vec::new(), ActiveModeCapabilities::default()),
     };
     if active.0 != now {
+        info!(target: "session", modes = ?now, "the combat modes in use changed");
         active.0 = now;
     }
     if *caps != caps_now {
@@ -1146,7 +1172,9 @@ fn send_mode_switches(
             && !busy
             && let Some(ui) = ui.as_deref_mut()
         {
-            let message = if ui.vm.combat.ja_missing {
+            let message = if ui.vm.combat.ja_off {
+                "Jedi Academy is off in this profile. Turn it on to play real-time combat."
+            } else if ui.vm.combat.ja_missing {
                 "Install Jedi Academy to switch to real-time combat."
             } else {
                 "This session is locked to Classic KOTOR."
@@ -1776,7 +1804,7 @@ fn read_rig_input(
         Option<Res<crate::photo_mode::PhotoMode>>,
         Option<Res<crate::reshade::Overlay>>,
         Option<Res<PresentedSnapshot>>,
-        Option<Res<crate::scene::SceneContent>>,
+        crate::scene::PrimaryScene,
     ),
 ) {
     rig.active = caps.has(ModeCaps::KOTOR_RIG);
@@ -1792,10 +1820,10 @@ fn read_rig_input(
         .as_deref()
         .is_some_and(|p| p.0.current().in_combat);
     rig.sync_area(
-        scene.as_deref().map(|s| s.0.name.as_str()),
+        scene.get().map(|s| s.name.as_str()),
         scene
-            .as_deref()
-            .map_or_else(Default::default, |s| s.0.camera_styles),
+            .get()
+            .map_or_else(Default::default, |s| s.camera_styles),
         in_combat,
     );
     let ui_open = ui.as_deref().is_some_and(|ui| ui.stack.is_open());
@@ -1966,9 +1994,12 @@ pub fn client_mode_reset_probes() -> sim::probe::Checks {
             ))
             .insert_resource(crate::sim_host::SceneSwap {
                 generation: 1,
+                session_generation: 1,
+                cell_rev: 0,
                 body: None,
                 level: sim::Level::arena(),
                 scene: false,
+                resolver: None,
             })
             .insert_resource(PresentedSnapshot(
                 sim::Presented::shared(Arc::new(snap)),
@@ -2238,6 +2269,7 @@ pub fn client_mode_reset_probes() -> sim::probe::Checks {
                     listener: script_ncs::vm::ObjectId(2),
                     joined: Vec::new(),
                     party: true,
+                    runs_on: false,
                     locked: false,
                     asking: script_ncs::vm::ObjectId::INVALID,
                     waits_for: script_ncs::vm::ObjectId::INVALID,

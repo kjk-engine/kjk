@@ -638,6 +638,7 @@ pub fn model(name: &str, md3: &fmt_ja::md3::Md3) -> ModelIr {
         })
         .collect();
     ModelIr {
+        id: 0,
         name: name.to_string(),
         supermodel: None,
         nodes: vec![NodeIr {
@@ -831,6 +832,7 @@ pub fn panel_mesh(texture: &str, size: [f32; 3], tile: f32, offset: [f32; 2]) ->
 /// A model named `name` with one node at rest and nothing else.
 fn one_node(name: &str) -> ModelIr {
     ModelIr {
+        id: 0,
         name: name.to_string(),
         supermodel: None,
         nodes: vec![NodeIr {

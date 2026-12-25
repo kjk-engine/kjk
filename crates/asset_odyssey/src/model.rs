@@ -1,6 +1,9 @@
 //! A model as the renderer needs it: a flat node list with world
 //! transforms, and drawable meshes with their own vertex and index buffers.
 
+use fmt_odyssey::DetFloat as _;
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use fmt_odyssey::mdl::{self, Model, Node};
 use mdl::{
     CONTROLLER_ALPHA as ALPHA, CONTROLLER_LIGHT_COLOR as LIGHT_COLOR,
@@ -18,8 +21,36 @@ pub const IDENTITY: Matrix = [
     [0.0, 0.0, 0.0, 1.0],
 ];
 
+/// Ends the name of the file in the name of a model that was put together from
+/// several files while the program runs, such as a body in its clothes. What
+/// follows is a key for its parts: `p_bastilaba_lod1#5f0c91d2`. Two models
+/// with the same name are therefore always the same model.
+pub const MADE: char = '#';
+
+/// The name of the file that the model `name` was made from (`MADE`). A
+/// model that comes from one file has the name of that file.
+pub fn file_name(name: &str) -> &str {
+    name.split_once(MADE).map_or(name, |(file, _)| file)
+}
+
+static NEXT_MODEL_ID: AtomicU64 = AtomicU64::new(1);
+
+/// An identity (`ModelIr::id`) that no other model has.
+pub fn fresh_id() -> u64 {
+    NEXT_MODEL_ID.fetch_add(1, Ordering::Relaxed)
+}
+
 #[derive(Debug, Clone)]
 pub struct ModelIr {
+    /// Unique non-zero identity assigned when a model is converted from a parsed
+    /// Odyssey `.mdl` (`ModelIr::from_model`). Clones keep the same identity so
+    /// derived clip and rigid-node caches stay bound to the exact source model
+    /// across campaigns, mod profiles, and module overrides. A clone whose nodes
+    /// or meshes are changed gets an identity of its own (`fresh_id`). Zero marks
+    /// a synthetic model that does not share global caches.
+    pub id: u64,
+    /// The name of its file. A model that was put together from several files
+    /// has a key behind it (`MADE`).
     pub name: String,
     pub supermodel: Option<String>,
     pub nodes: Vec<NodeIr>,
@@ -462,8 +493,8 @@ impl ModelIr {
     pub fn bounds(&self, worlds: &[Matrix]) -> Option<[f32; 6]> {
         self.mesh_bounds(worlds).into_iter().reduce(|mut all, b| {
             for axis in 0..3 {
-                all[axis] = all[axis].min(b[axis]);
-                all[axis + 3] = all[axis + 3].max(b[axis + 3]);
+                all[axis] = all[axis].fmin(b[axis]);
+                all[axis + 3] = all[axis + 3].fmax(b[axis + 3]);
             }
             all
         })
@@ -485,8 +516,8 @@ impl ModelIr {
             let mut take = |at: [f32; 3]| {
                 let b = bounds.get_or_insert([at[0], at[1], at[2], at[0], at[1], at[2]]);
                 for axis in 0..3 {
-                    b[axis] = b[axis].min(at[axis]);
-                    b[axis + 3] = b[axis + 3].max(at[axis]);
+                    b[axis] = b[axis].fmin(at[axis]);
+                    b[axis + 3] = b[axis + 3].fmax(at[axis]);
                 }
             };
             match &mesh.skin {
@@ -543,6 +574,7 @@ impl ModelIr {
 
     pub fn from_model(model: &Model) -> ModelIr {
         let mut ir = ModelIr {
+            id: fresh_id(),
             name: model.name.clone(),
             supermodel: model.supermodel.clone(),
             nodes: Vec::new(),

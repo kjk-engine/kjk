@@ -413,14 +413,14 @@ pub struct OdysseyMaterialPlugin;
 /// each one takes the shaders that match. The settings follow the area's
 /// lighting first (`settings::AreaFollowed`).
 fn follow_lights(
-    scene: Option<Res<kjk_game::scene::SceneContent>>,
+    rev: Option<Res<kjk_game::scene::PrimarySceneRev>>,
     materials: Option<ResMut<Assets<OdysseyMaterial>>>,
     mut held: ResMut<FittedHeld>,
 ) {
     let now = kjk_game::light_mode::in_shaders();
     let was = held.0;
     held.set_if_neq(FittedHeld(now));
-    if scene.is_some_and(|scene| scene.is_changed())
+    if rev.is_some_and(|rev| rev.is_changed())
         && was != now
         && let Some(mut materials) = materials
     {
@@ -535,6 +535,10 @@ impl Plugin for OdysseyMaterialPlugin {
             kjk_game::skin_micro::load_or_build_skin_micro_image(),
         );
         let _ = app.world_mut().resource_mut::<Assets<Image>>().insert(
+            &kjk_game::fine_surface::FINE_SURFACE,
+            kjk_game::fine_surface::load_or_build(),
+        );
+        let _ = app.world_mut().resource_mut::<Assets<Image>>().insert(
             &kjk_game::water_sdf::WATER_FOAM,
             kjk_game::water_sdf::load_or_build_cellular_foam_image(),
         );
@@ -573,6 +577,8 @@ impl Plugin for OdysseyMaterialPlugin {
             .add_plugins((
                 MaterialPlugin::<OdysseyMaterial>::default(),
                 crate::motion_proxy::MotionProxyPlugin,
+                crate::prepass_wait::PrepassWaitPlugin,
+                crate::prepass_material::PrepassMaterialPlugin,
             ));
         if let Some(render) = app.get_sub_app_mut(bevy::render::RenderApp) {
             render.add_systems(
@@ -807,6 +813,11 @@ pub struct OdysseyMaterial {
     /// world (the HUD, the loading screen, a movie, the fade) are, so that
     /// those cameras can keep the world's depth for ReShade (`reshade`).
     pub on_top: bool,
+    /// What a substitute replaced, while the material is drawn as one
+    /// (`substitute`), and `None` the rest of the time. A system that reads
+    /// the material's look reads its own look through it (`own_look`), and
+    /// a copy made with `own_look` is drawn with the material's own look.
+    substitution: Option<Box<Replaced>>,
 }
 
 /// A material's look (`Look`): its surface, its shader flags and its fog.
@@ -923,10 +934,12 @@ pub struct MapsBound {
     height_aux: Option<Handle<Image>>,
     #[texture(42)]
     skin_detail: Handle<Image>,
-    #[texture(43)]
+    #[texture(46)]
     wrinkles: Option<Handle<Image>>,
     #[storage(44, read_only)]
     face_wrinkles: Handle<ShaderBuffer>,
+    #[texture(45, dimension = "2d_array")]
+    fine: Handle<Image>,
 }
 
 /// What a material of an area whose look file sets its fog or its rain
@@ -1004,17 +1017,18 @@ fn extended(
 }
 
 /// `MapsBound`'s bindings, read by the fragment stage alone.
-fn maps_entries() -> [BindGroupLayoutEntry; 7] {
-    let texture = |binding| BindGroupLayoutEntry {
+fn maps_entries() -> [BindGroupLayoutEntry; 8] {
+    let picture = |binding, view_dimension| BindGroupLayoutEntry {
         binding,
         visibility: ShaderStages::FRAGMENT,
         ty: BindingType::Texture {
             sample_type: TextureSampleType::Float { filterable: true },
-            view_dimension: TextureViewDimension::D2,
+            view_dimension,
             multisampled: false,
         },
         count: None,
     };
+    let texture = |binding| picture(binding, TextureViewDimension::D2);
     [
         BindGroupLayoutEntry {
             binding: 32,
@@ -1030,7 +1044,7 @@ fn maps_entries() -> [BindGroupLayoutEntry; 7] {
         texture(34),
         texture(35),
         texture(42),
-        texture(43),
+        texture(46),
         BindGroupLayoutEntry {
             binding: 44,
             visibility: ShaderStages::FRAGMENT,
@@ -1041,6 +1055,7 @@ fn maps_entries() -> [BindGroupLayoutEntry; 7] {
             },
             count: None,
         },
+        picture(45, TextureViewDimension::D2Array),
     ]
 }
 
@@ -1133,6 +1148,9 @@ const DDGI_BINDING: u32 = 30;
 /// The binding of Phase 6 live ReSTIR DI half-res direct lighting grid (`odyssey_bindings.wesl`'s `rt_direct`).
 const RT_DIRECT_BINDING: u32 = 31;
 
+/// The binding of pre-main-pass compute shadow-ray outputs (`odyssey_bindings.wesl`'s `shadow_rays_out`).
+const SHADOW_RAYS_OUT_BINDING: u32 = 43;
+
 impl OdysseyMaterial {
     /// The texture and the alpha at or under which the scene draws nothing
     /// of this surface, if its alpha cuts holes in it (`Surface::is_cut`):
@@ -1150,6 +1168,34 @@ impl OdysseyMaterial {
             return None;
         };
         Some((self.base.clone()?, cut))
+    }
+
+    /// Whether this material samples any of the images `ids`.
+    pub fn samples_any(&self, ids: &[AssetId<Image>]) -> bool {
+        let maps = self.maps.as_deref();
+        [
+            &self.base,
+            &self.lightmap,
+            &self.envmap,
+            &self.sphere_envmap,
+            &self.shadow_tiles,
+            &self.bump_normal,
+            &self.pbr_rm,
+            &self.dir_lightmap,
+        ]
+        .into_iter()
+        .flatten()
+        .chain(maps.into_iter().flat_map(|maps| {
+            [
+                &maps.emissive,
+                &maps.height,
+                &maps.height_aux,
+                &maps.wrinkles,
+            ]
+            .into_iter()
+            .flatten()
+        }))
+        .any(|image| ids.contains(&image.id()))
     }
 }
 
@@ -1208,6 +1254,7 @@ impl OdysseyMaterial {
             skin_detail: kjk_game::skin_micro::SKIN_MICRO,
             wrinkles: maps.wrinkles.clone(),
             face_wrinkles: kjk_game::face_rig::wrinkles::FACE_WRINKLES,
+            fine: kjk_game::fine_surface::FINE_SURFACE,
         })
     }
 
@@ -1283,6 +1330,7 @@ impl AsBindGroup for OdysseyMaterial {
         Option<SRes<crate::ray_structures::RayStructures>>,
         Option<SRes<crate::rt_gi::RtGiResources>>,
         Option<SRes<crate::rt_direct::RtDirectResources>>,
+        Option<SRes<crate::shadow_rays::ShadowRaysResources>>,
     );
 
     fn label() -> &'static str {
@@ -1367,9 +1415,12 @@ impl AsBindGroup for OdysseyMaterial {
             })
             .collect();
         if kjk_game::render_options::available() {
-            let (Some(structures), Some(rt_gi), Some(rt_direct)) =
-                (param.1.as_ref(), param.2.as_ref(), param.3.as_ref())
-            else {
+            let (Some(structures), Some(rt_gi), Some(rt_direct), Some(shadow_rays)) = (
+                param.1.as_ref(),
+                param.2.as_ref(),
+                param.3.as_ref(),
+                param.4.as_ref(),
+            ) else {
                 return Err(AsBindGroupError::RetryNextUpdate);
             };
             let can_trace = self.particles.id() == NO_PARTICLES.id()
@@ -1396,6 +1447,10 @@ impl AsBindGroup for OdysseyMaterial {
             entries.push(BindGroupEntry {
                 binding: RT_DIRECT_BINDING,
                 resource: rt_direct.output().as_entire_binding(),
+            });
+            entries.push(BindGroupEntry {
+                binding: SHADOW_RAYS_OUT_BINDING,
+                resource: shadow_rays.output().as_entire_binding(),
             });
         }
         let bind_group = device.create_bind_group(Self::label(), &layout, &entries);
@@ -1442,6 +1497,16 @@ impl AsBindGroup for OdysseyMaterial {
             });
             entries.push(BindGroupLayoutEntry {
                 binding: RT_DIRECT_BINDING,
+                visibility: ShaderStages::FRAGMENT,
+                ty: BindingType::Buffer {
+                    ty: BufferBindingType::Storage { read_only: true },
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            });
+            entries.push(BindGroupLayoutEntry {
+                binding: SHADOW_RAYS_OUT_BINDING,
                 visibility: ShaderStages::FRAGMENT,
                 ty: BindingType::Buffer {
                     ty: BufferBindingType::Storage { read_only: true },
@@ -1748,6 +1813,7 @@ impl OdysseyMaterial {
             listed_quads: false,
             looks: None,
             on_top: false,
+            substitution: None,
         }
     }
 
@@ -1789,18 +1855,30 @@ impl OdysseyMaterial {
     fn with_look(&self, looks: &Looks, whole: bool) -> (Surface, u32, Vec4, Vec4) {
         let look = if whole { looks.whole } else { looks.faded };
         let differ = looks.whole.flags ^ looks.faded.flags;
-        let flags = (self.params.flags & !differ) | (look.flags & differ);
+        let flags = (self.own_flags() & !differ) | (look.flags & differ);
         (look.surface, flags, look.fog_color, look.fog_range)
     }
 
-    /// Whether it is drawn otherwise than `with_look` has it.
+    /// Whether its own look (`own_surface`, `own_flags`) is otherwise than
+    /// `with_look` has it. A substitute (`substitute`) is not a look of its
+    /// own, so a material drawn as one is not drawn anew while its own look
+    /// is the one wanted.
     pub fn wants_look(&self, looks: &Looks, whole: bool) -> bool {
         let p = &self.params;
-        self.with_look(looks, whole) != (self.surface, p.flags, p.fog_color, p.fog_range)
+        self.with_look(looks, whole)
+            != (
+                self.own_surface(),
+                self.own_flags(),
+                p.fog_color,
+                p.fog_range,
+            )
     }
 
-    /// Drawn whole (`whole`) or faded by `looks` (`with_look`).
+    /// Drawn whole (`whole`) or faded by `looks` (`with_look`). A material
+    /// drawn as a substitute first gets its own look back (`put_back`), so
+    /// that the look set here is not undone later.
     pub fn show_look(&mut self, looks: &Looks, whole: bool) {
+        self.put_back();
         let (surface, flags, fog_color, fog_range) = self.with_look(looks, whole);
         self.surface = surface;
         self.params.flags = flags;
@@ -1871,7 +1949,8 @@ impl OdysseyMaterial {
     /// Marks this bare material as a procedural planar wound cross-section cap
     /// (`WOUND_CAP` in `odyssey.wesl`): `age_s` is elapsed seconds since cut
     /// (`< 0.0` for cold blade cuts), `kind` in `0=SaberFlesh, 1=SaberMetal,
-    /// 2=BladeFlesh, 3=BladeMetal`, `noise_lut` is the shared 256×256 dual-channel
+    /// 2=BladeFlesh, 3=BladeMetal, 4=SaberGarment, 5=BladeGarment`. A garment's
+    /// vertex alpha is 1 where it is metal and 0 where it is cloth. `noise_lut` is the shared 256×256 dual-channel
     /// 3D smooth noise LUT bound to `base_texture`.
     pub fn wound_cap(
         mut self,
@@ -1932,6 +2011,9 @@ impl OdysseyMaterial {
     }
 
     pub fn motion_only(mut self) -> OdysseyMaterial {
+        // The proxy follows the look its mesh is drawn with, and it is made
+        // anew when that look changes (`motion_facts`).
+        self.substitution = None;
         self.lightmap = None;
         self.envmap = None;
         self.bump_normal = None;
@@ -1983,6 +2065,15 @@ impl OdysseyMaterial {
         (self.maps.as_ref())
             .filter(|_| self.particles.id() == NO_PARTICLES.id())
             .map_or(SurfaceKind::Plain, |maps| maps.kind)
+    }
+
+    /// Whether it is living skin, which light goes into
+    /// (`MaterialLook::is_flesh`).
+    fn is_flesh(&self) -> bool {
+        self.kind() == SurfaceKind::Plain
+            && self.particles.id() == NO_PARTICLES.id()
+            && (self.maps.as_ref())
+                .is_some_and(|maps| maps.params.glow.z > 0.0 || maps.params.glow.w > 0.0)
     }
 
     /// The fields of this material that affect render pipeline specialization.
@@ -2039,6 +2130,9 @@ impl OdysseyMaterial {
             wet: self.weather.as_deref().is_some_and(WeatherParams::wets),
             slot_tint: self.slot_tint,
             kind: self.kind(),
+            flesh: self.is_flesh(),
+            room: !particles && flag(ROOM),
+            unlit: !particles && flag(UNLIT),
         }
     }
 
@@ -2077,8 +2171,8 @@ impl OdysseyMaterial {
         if spec.water {
             mat.params.flags |= WATER | UNLIT;
         }
-        if spec.room_unlit {
-            mat.params.flags |= ROOM | UNLIT;
+        if spec.room || spec.room_unlit {
+            mat.params.flags |= ROOM;
         } else {
             mat.params.flags &= !ROOM;
         }
@@ -2098,14 +2192,32 @@ impl OdysseyMaterial {
                 mat.params.flags |= bit;
             }
         }
-        // The stand-in starts unlit. When the material it stands for is not
-        // drawn from its texture alone, the stand-in loses `UNLIT`. The key
-        // reads `UNLIT` in one other place, together with `ROOM`, and the
-        // room flag is already set above.
-        if spec.plain_unlit {
+        // The stand-in starts unlit (`overlay`). A stand-in for anything but
+        // particles is unlit exactly when its material is, because the key
+        // tells a lit surface outside a room (`non_room`) from an unlit one.
+        // A particle's pipelines read `UNLIT` only through `plain_unlit`, so
+        // a particle's stand-in loses it only where it would otherwise be
+        // drawn from its texture alone. Lines written before the spec had
+        // `unlit` say it through `plain_unlit`, `water` and `room_unlit`.
+        let unlit = if spec.particles {
+            spec.plain_unlit || mat.params.flags & PLAIN_UNLIT_MASK != UNLIT
+        } else {
+            spec.unlit || spec.plain_unlit || spec.water || spec.room_unlit
+        };
+        if unlit {
             mat.params.flags |= UNLIT;
-        } else if mat.params.flags & PLAIN_UNLIT_MASK == UNLIT {
+        } else {
             mat.params.flags &= !UNLIT;
+        }
+        // Of the flags that make a surface drawn from its texture alone,
+        // only `ENVMAP` is not in the spec. An unlit material that is not
+        // drawn that way, with no other of those flags, has an env map.
+        if unlit
+            && !spec.plain_unlit
+            && !spec.wound_cap
+            && mat.params.flags & PLAIN_UNLIT_MASK == UNLIT
+        {
+            mat.params.flags |= ENVMAP;
         }
         if spec.motion_only {
             mat = mat.motion_only();
@@ -2123,9 +2235,14 @@ impl OdysseyMaterial {
             || spec.packed_height
             || spec.paint_coat
             || spec.kind != SurfaceKind::Plain
+            || spec.flesh
         {
+            let mut params = MapParams::default();
+            if spec.flesh {
+                params.glow.z = 1.0;
+            }
             mat.maps = Some(Box::new(MaterialMaps {
-                params: MapParams::default(),
+                params,
                 emissive: spec.emissive_map.then(Handle::default),
                 height: (spec.height_map || spec.packed_height).then(Handle::default),
                 height_aux: spec.packed_height.then(Handle::default),
@@ -2175,6 +2292,153 @@ impl OdysseyMaterial {
             && !self.motion_only
             && self.particles.id() == NO_PARTICLES.id()
             && ((self.params.flags & SHORE_WATER) == 0 || !modern_water)
+    }
+
+    /// The substitutes a mesh drawn with this material may be drawn with
+    /// while this material's own pipelines compile, the nearest first
+    /// (`substitute::show`). Only the opaque pass's surfaces have them,
+    /// because their pipelines trace rays and take seconds to compile on a
+    /// cold driver cache. A blended opaque surface first stands in for
+    /// itself without its texture maps, then as a cut-out surface, which
+    /// still cuts its texture's alpha at half, and last as a plain opaque
+    /// one. A cut-out surface tries a blended opaque one second. Each is
+    /// tried with the material's own culling first, and then with the
+    /// other.
+    pub(crate) fn substitutes(&self) -> Vec<Substitute> {
+        let surfaces: &[Surface] = match self.surface {
+            Surface::OpaqueAlpha => &[Surface::OpaqueAlpha, Surface::Cutout, Surface::Opaque],
+            Surface::Cutout => &[Surface::Cutout, Surface::OpaqueAlpha, Surface::Opaque],
+            Surface::Opaque => &[Surface::Opaque],
+            Surface::OpaqueEnvMasked => &[Surface::OpaqueEnvMasked, Surface::Opaque],
+            _ => &[],
+        };
+        let own = Substitute {
+            surface: self.surface,
+            culled: self.culled,
+            plain: false,
+            dry: false,
+        };
+        let mut out = Vec::new();
+        for &surface in surfaces {
+            for (plain, dry) in [(false, false), (true, false), (true, true)] {
+                for culled in [self.culled, !self.culled] {
+                    let substitute = Substitute {
+                        surface,
+                        culled,
+                        plain,
+                        dry,
+                    };
+                    if substitute != own
+                        && !out.contains(&substitute)
+                        && self.substituted(substitute).warmup_spec() != self.warmup_spec()
+                    {
+                        out.push(substitute);
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// The same material drawn as `substitute` says. Its own look is the
+    /// start, also when it is drawn as a substitute already.
+    pub(crate) fn substituted(&self, substitute: Substitute) -> OdysseyMaterial {
+        let mut material = self.own_look().as_surface(substitute.surface);
+        material.culled = substitute.culled;
+        if substitute.plain {
+            material.maps = None;
+            material.pbr_rm = None;
+            material.params.flags &= !HAS_PBR_RM;
+            // Rain wets a surface that is not a room's only through its
+            // roughness and metalness map (`spawn::weather_of`). Without
+            // the map it is dry, as the warm-up's creatures are
+            // (`warmup::creature_basis`).
+            if material.params.flags & ROOM == 0
+                && let Some(weather) = material.weather.as_deref_mut()
+            {
+                weather.wet = Vec4::ZERO;
+                weather.rain = Vec4::ZERO;
+            }
+        }
+        if substitute.dry {
+            material.weather = None;
+        }
+        material
+    }
+
+    /// Draws this material as `substitute` says, until `put_back`.
+    pub(crate) fn substitute(&mut self, substitute: Substitute) {
+        let own = self.own_look();
+        let replaced = Replaced {
+            surface: own.surface,
+            flags: own.params.flags & SUBSTITUTE_FLAGS,
+            culled: own.culled,
+            pbr_rm: own.pbr_rm.clone(),
+            maps: own.maps.clone(),
+            weather: own.weather.clone(),
+        };
+        *self = own.substituted(substitute);
+        self.substitution = Some(Box::new(replaced));
+    }
+
+    /// Whether it is drawn as a substitute (`substitute`).
+    pub(crate) fn is_substituted(&self) -> bool {
+        self.substitution.is_some()
+    }
+
+    /// Puts back what a substitute replaced (`substitute`), and returns
+    /// whether it was drawn as one. Everything else keeps the value it has
+    /// now, so a change made meanwhile by another system, such as a fade of
+    /// the tint's alpha, stays.
+    pub(crate) fn put_back(&mut self) -> bool {
+        let Some(replaced) = self.substitution.take() else {
+            return false;
+        };
+        self.surface = replaced.surface;
+        self.params.flags = (self.params.flags & !SUBSTITUTE_FLAGS) | replaced.flags;
+        self.culled = replaced.culled;
+        self.pbr_rm = replaced.pbr_rm;
+        self.maps = replaced.maps;
+        self.weather = replaced.weather;
+        true
+    }
+
+    /// A copy of it with its own look: what a substitute replaced is put
+    /// back in the copy. A system that makes a lasting copy of a mesh's
+    /// material, such as a cut body's halves or a fading creature's
+    /// meshes, copies it with this, so that the copy is not left with a
+    /// substitute that nothing puts back.
+    pub fn own_look(&self) -> OdysseyMaterial {
+        let mut own = self.clone();
+        own.put_back();
+        own
+    }
+
+    /// Its own surface, also while it is drawn as a substitute.
+    pub fn own_surface(&self) -> Surface {
+        self.substitution
+            .as_deref()
+            .map_or(self.surface, |replaced| replaced.surface)
+    }
+
+    /// Its own shader flags, also while it is drawn as a substitute.
+    fn own_flags(&self) -> u32 {
+        self.substitution
+            .as_deref()
+            .map_or(self.params.flags, |replaced| {
+                (self.params.flags & !SUBSTITUTE_FLAGS) | replaced.flags
+            })
+    }
+
+    /// Draws both of its sides at alphas of their own (`sided`), its own
+    /// look too while it is drawn as a substitute, so that putting back the
+    /// substitute does not cull it again.
+    pub fn draw_both_sides(&mut self) {
+        self.culled = false;
+        self.sided = true;
+        if let Some(replaced) = self.substitution.as_deref_mut() {
+            replaced.culled = false;
+        }
     }
 
     /// What of it a motion proxy's material copies (`motion_only`): when
@@ -2317,6 +2581,13 @@ fn surface_flags(surface: Surface) -> u32 {
         Surface::BlendVertex | Surface::Lighten => VERTEX_ALPHA,
         _ => 0,
     }
+}
+
+/// Whether a material of `surface`, as `OdysseyMaterial::new` makes it,
+/// tests its texture's alpha (`WarmupSpec::alpha_test`). A blended opaque
+/// surface and a cut-out surface test it. Every other surface does not.
+pub(crate) fn surface_tests_alpha(surface: Surface) -> bool {
+    surface_flags(surface) & (DISCARD_ZERO_ALPHA | PUNCH_THROUGH) != 0
 }
 
 /// `kjk sim probes`' cut-out group. The prepass decides which pixels a
@@ -2541,10 +2812,97 @@ pub fn hint_probes() -> sim::probe::Checks {
             crate::spawn::background_geometry_probe(),
         ),
         (
-            "warmup CORE_PAIRS parse without skipped lines",
+            "the warm-up's hand-written and basis pairs are the pipelines real meshes draw with",
             crate::warmup::core_pairs_probe(),
         ),
+        (
+            "a stand-in compiles the pipeline its material draws with",
+            stand_in_keys(),
+        ),
     ]
+}
+
+/// A stand-in made from a material's spec (`warmup_stand_in`) has the
+/// pipeline key of the material itself. A lit surface outside a room has
+/// a shader of its own (`non_room`). Before the spec said whether its
+/// material is unlit, the stand-ins of lit bodies and heads stayed unlit,
+/// and issue 1287's Mira was drawn without her head while its pipeline
+/// compiled after she was shown.
+#[cfg(feature = "probes")]
+fn stand_in_keys() -> Result<String, String> {
+    let texture: Handle<Image> = Handle::default();
+    let mut area = AreaLight::ambient([0.5; 3]);
+    area.shadowed = true;
+    let lighting = |is_room: bool, room_flat: bool| Lighting {
+        self_illum: [0.0; 3],
+        ambient: [1.0; 3],
+        diffuse: [1.0; 3],
+        alpha: 1.0,
+        is_static: is_room,
+        is_room,
+        room_flat,
+        fogged: false,
+    };
+    let creature = lighting(false, false);
+    let made = |surface: Surface, lighting: &Lighting, lightmap: bool, envmap: bool| {
+        OdysseyMaterial::new(
+            Vec4::ONE,
+            Some(texture.clone()),
+            lightmap.then(|| texture.clone()),
+            envmap.then(|| texture.clone()),
+            surface,
+            lighting,
+            &area,
+        )
+    };
+    let cases = [
+        ("a lit body", made(Surface::Opaque, &creature, false, false)),
+        (
+            "a lit head with eyelashes",
+            made(Surface::OpaqueAlpha, &creature, false, false),
+        ),
+        ("lit fur", made(Surface::Cutout, &creature, false, false)),
+        (
+            "a lit body that fades",
+            made(Surface::Blend, &creature, false, false),
+        ),
+        (
+            "a lightsaber's core",
+            made(Surface::Opaque, &creature, false, false).unlit_unshadowed(),
+        ),
+        (
+            "an unlit room",
+            made(Surface::Opaque, &lighting(true, false), true, false),
+        ),
+        (
+            "a room lit as creatures are",
+            made(Surface::Opaque, &lighting(true, true), false, false),
+        ),
+        (
+            "an added glow with an env map",
+            made(Surface::Additive, &creature, false, true),
+        ),
+    ];
+    let wrong: Vec<&str> = cases
+        .iter()
+        .filter(|(_, material)| {
+            let stand_in = OdysseyMaterial::warmup_stand_in(material.warmup_spec());
+            OdysseyKey::specialised(&stand_in) != OdysseyKey::specialised(material)
+        })
+        .map(|(name, _)| *name)
+        .collect();
+    if wrong.is_empty() {
+        Ok(format!(
+            "{} materials, split shaders {}",
+            cases.len(),
+            split_shaders_enabled()
+        ))
+    } else {
+        Err(format!(
+            "these stand-ins compile another pipeline: {}",
+            wrong.join(", ")
+        ))
+    }
 }
 
 /// Phase 4 PBR material, bump/normal parsing, directional map encoding, and GGX checks.
@@ -3384,6 +3742,69 @@ pub(crate) struct WarmupSpec {
     pub slot_tint: bool,
     /// What the surface is made of (`SurfaceKind::def`).
     pub kind: SurfaceKind,
+    /// The material is living skin (`OdysseyMaterial::is_flesh`).
+    pub flesh: bool,
+    /// The material is a room's opaque surface (`ROOM`). It is always off
+    /// for particles, because no pipeline of theirs reads the flag.
+    pub room: bool,
+    /// The material is unlit (`UNLIT`). It is always off for particles,
+    /// because their pipelines read the flag only through `plain_unlit`.
+    pub unlit: bool,
+}
+
+/// The flags a substitute may change (`OdysseyMaterial::substituted`): the
+/// surface's own flags and the roughness and metalness map's.
+const SUBSTITUTE_FLAGS: u32 =
+    DISCARD_ZERO_ALPHA | PUNCH_THROUGH | OPAQUE_ALPHA | VERTEX_ALPHA | OPAQUE_SURFACE | HAS_PBR_RM;
+
+/// How a substitute differs from the material it stands in for while that
+/// material's pipelines compile (`OdysseyMaterial::substitutes`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Substitute {
+    pub surface: Surface,
+    pub culled: bool,
+    /// It is drawn without its roughness and metalness map and without its
+    /// glow, height and paint maps.
+    pub plain: bool,
+    /// It is drawn without its area's weather.
+    pub dry: bool,
+}
+
+/// What a substitute replaced in a material, to put back once the
+/// material's own pipelines are compiled (`OdysseyMaterial::put_back`).
+#[derive(Clone, Debug)]
+pub(crate) struct Replaced {
+    surface: Surface,
+    flags: u32,
+    culled: bool,
+    pbr_rm: Option<Handle<Image>>,
+    maps: Option<Box<MaterialMaps>>,
+    weather: Option<Box<WeatherParams>>,
+}
+
+impl WarmupSpec {
+    /// The spec of the motion proxy of a material with this spec, as the
+    /// proxy's own material gives it (`OdysseyMaterial::motion_only`). The
+    /// proxy draws no texture maps and no weather. Its alpha mode is a
+    /// mask, so it is cut exactly when the material discards alpha 0
+    /// (`discards`, `DISCARD_ZERO_ALPHA`).
+    pub(crate) fn motion_proxy(self, discards: bool) -> WarmupSpec {
+        WarmupSpec {
+            cut: discards,
+            motion_only: true,
+            maps: false,
+            emissive_map: false,
+            height_map: false,
+            packed_height: false,
+            paint_coat: false,
+            weather: false,
+            wet: false,
+            // Both are read from the maps (`OdysseyMaterial::kind`).
+            kind: SurfaceKind::Plain,
+            flesh: false,
+            ..self
+        }
+    }
 }
 
 /// What a material's pipeline depends on: its blend and whether it writes
@@ -3417,8 +3838,18 @@ pub struct OdysseyKey {
     enhanced: bool,
     /// Ray-traced acceleration structures are actively traced (`kjk_game::render_options::traced_in_shaders`).
     traced: bool,
+    /// Phase 6 ReSTIR DI (`rt_direct`) is actively shading rooms (`kjk_game::render_options::rt_direct_in_shaders`).
+    rt_direct: bool,
+    /// Full-res RT shadow rays run in the pre-main compute pass (`shadow_rays.wesl`)
+    /// so opaque pipelines compile without `enable wgpu_ray_query;`. Skin, eyes
+    /// and hair trace their own rays, because light reaches past the edge of
+    /// their lit side and that pass leaves out the lights behind a surface.
+    compute_shadows: bool,
     /// Unlit static opaque room surface (`ROOM | UNLIT`), compiling out dynamic character lighting.
     room_unlit: bool,
+    /// Lit non-room surface (`(ROOM | UNLIT) == 0`), compiling out room shadow, room combat,
+    /// and room RT-direct code from characters, robes, weapons, placeables, and doors.
+    non_room: bool,
     /// Blend state multiplies source by `SrcAlpha`, so zero-alpha fragments can discard early.
     src_alpha_blend: bool,
     /// Additive blend state (`dst` kept intact), so zero-RGB fragments with no fog can discard early.
@@ -3465,9 +3896,9 @@ pub struct OdysseyKey {
     /// Its tint is multiplied by its `ANIMATED` slot's colour
     /// (`OdysseyMaterial::slot_tint`, `SLOT_TINT`).
     slot_tint: bool,
-    /// What the surface is made of. An eye, the wet line and hair each have
-    /// a switch of their own (`SurfaceKind::def`), so no other surface holds
-    /// any of their code.
+    /// What the surface is made of. An eye, the wet line, hair and a garment
+    /// with a fine surface each have a switch of their own
+    /// (`SurfaceKind::def`), so no other surface holds any of their code.
     kind: SurfaceKind,
 }
 
@@ -3530,10 +3961,21 @@ impl OdysseyKey {
             fitted: kjk_game::light_mode::in_shaders(),
             enhanced,
             traced: kjk_game::render_options::traced_in_shaders(),
+            rt_direct: kjk_game::render_options::rt_direct_in_shaders()
+                && !particles
+                && material.params.flags & ROOM != 0,
+            compute_shadows: kjk_game::render_options::compute_shadow_rays_in_shaders()
+                && !particles
+                && depth_write
+                && surface_blend.is_none()
+                && !material.on_top
+                && matches!(material.kind(), SurfaceKind::Plain | SurfaceKind::Fine)
+                && !material.is_flesh(),
             room_unlit: material.params.flags & (ROOM | UNLIT) == (ROOM | UNLIT)
                 && !particles
                 && depth_write
                 && surface_blend.is_none(),
+            non_room: split && material.params.flags & (ROOM | UNLIT) == 0 && !particles,
             src_alpha_blend: matches!(
                 surface,
                 Surface::Blend | Surface::BlendVertex | Surface::Additive | Surface::Lighten
@@ -3593,6 +4035,9 @@ impl OdysseyKey {
             shadowed: true,
             plain_unlit: split && !self.wound_cap,
             room_unlit: !self.particles && self.depth_write && self.blend.is_none(),
+            rt_direct: self.traced && !self.particles,
+            compute_shadows: false,
+            non_room: false,
             slot_tint: true,
             emissive_map: mapped,
             packed_height: mapped,
@@ -3732,18 +4177,23 @@ pub fn blend(surface: Surface) -> Option<BlendState> {
     }
 }
 
+/// Gives a mesh that moves in the vertex shader the shader for it. The answer
+/// is whether that shader reads the material. Skin (`skin.wesl`) does not.
 fn swayed(
     descriptor: &mut RenderPipelineDescriptor,
     layout: &MeshVertexBufferLayoutRef,
-) -> Result<(), SpecializedMeshPipelineError> {
+) -> Result<bool, SpecializedMeshPipelineError> {
     if kjk_game::dangly::slot_attribute(descriptor, layout)? {
         descriptor.vertex.shader = DANGLY_SHADER;
     } else if kjk_game::dangly::cloth_attribute(descriptor, layout)? {
         descriptor.vertex.shader = CLOTH_SHADER;
     } else if kjk_game::skin_slopes::attributes(descriptor, layout)? {
         descriptor.vertex.shader = SKIN_SHADER;
+        return Ok(false);
+    } else {
+        return Ok(false);
     }
-    Ok(())
+    Ok(true)
 }
 
 fn list_shader(key: OdysseyKey) -> Handle<Shader> {
@@ -3752,6 +4202,12 @@ fn list_shader(key: OdysseyKey) -> Handle<Shader> {
     } else {
         PARTICLES_SHADER
     }
+}
+
+/// Whether `KJK_SHADOW_DEBUG` is set in the environment, enabling diagnostic
+/// shadow views (`ray_debug`, tile atlas view, weight breakdown) in shaders.
+fn shadow_debug_in_shaders() -> bool {
+    kjk_game::shadows::shadow_debug_active()
 }
 
 fn shader_def_name(def: &ShaderDefVal) -> &str {
@@ -3953,11 +4409,15 @@ impl Material for OdysseyMaterial {
             // What the main pass draws, from the same faces and vertices:
             // the main pass tests against this depth.
             descriptor.primitive.cull_mode = cull_mode;
-            if key.particles {
+            let vertex_reads = if key.particles {
                 descriptor.vertex.shader = list_shader(key);
+                true
             } else {
-                swayed(descriptor, layout)?;
-            }
+                swayed(descriptor, layout)?
+            };
+            let write_surface_id = key.compute_shadows
+                && !key.motion_only
+                && kjk_game::detail_normals::takes_prepass_surface_id(descriptor);
             if let Some(fragment) = descriptor.fragment.as_mut() {
                 prune_fragment_defs(&mut fragment.shader_defs, true);
                 if key.motion_only {
@@ -3983,7 +4443,26 @@ impl Material for OdysseyMaterial {
                 if key.kind == SurfaceKind::Hair {
                     fragment.shader_defs.extend(key.kind.def().map(Into::into));
                 }
+                if write_surface_id {
+                    fragment.shader_defs.push("COMPUTE_SHADOW_RAYS".into());
+                    fragment.targets[2] =
+                        kjk_game::detail_normals::prepass_surface_id_target(ColorWrites::ALL);
+                }
                 canonicalize_shader_defs(&mut fragment.shader_defs);
+            }
+            let fragment_reads = descriptor.fragment.as_ref().is_some_and(|fragment| {
+                fragment
+                    .shader_defs
+                    .iter()
+                    .any(|def| main_shader::PREPASS_MATERIAL_READS.contains(&shader_def_name(def)))
+            });
+            // `draw_without` has a draw function for Bevy's opaque prepass phase only.
+            let other_phase = mesh_key.intersects(
+                bevy::pbr::MeshPipelineKey::MAY_DISCARD
+                    | bevy::pbr::MeshPipelineKey::DEFERRED_PREPASS,
+            );
+            if !vertex_reads && !fragment_reads && !other_phase {
+                crate::prepass_material::leave_out(descriptor);
             }
             return Ok(());
         }
@@ -4027,9 +4506,14 @@ impl Material for OdysseyMaterial {
                 && !key.particles
                 && key.depth_write
                 && !key.on_top;
-            // `RAY_QUERIES` also turns on the shader's
-            // `enable wgpu_ray_query;` line.
-            if use_rays {
+            let use_compute_rays = use_rays && key.compute_shadows;
+            // Under `COMPUTE_SHADOW_RAYS`, opaque surfaces read precomputed RT
+            // shadows from `shadow_rays.wesl` without `enable wgpu_ray_query;`
+            // (`0 B` scratch spills on RADV). `OpaqueAlpha` (`blend.is_some()`)
+            // and other depth-writing blended surfaces still use inline `RAY_QUERIES`.
+            if use_compute_rays {
+                fragment.shader_defs.push("COMPUTE_SHADOW_RAYS".into());
+            } else if use_rays {
                 fragment.shader_defs.push("RAY_QUERIES".into());
             }
             let overdraw = overdraw_debug();
@@ -4077,16 +4561,22 @@ impl Material for OdysseyMaterial {
                 }
             }
             // The fitted lights and their trials, only while the area drawn
-            // may show them (`kjk_game::light_mode::in_shaders`). An emitter's
-            // particles never take them. Every particle is unlit (`new`,
-            // `punch_through`), and the trials change nothing on an unlit
-            // surface that is not a room's. Their code still made the
-            // particles cost more: under Enhanced Lightmaps the crowd
-            // brawl's 930 particles took 0.75 ms of GPU time against 0.15 ms.
-            if (key.fitted || use_rays) && !key.particles {
+            // may show them (`kjk_game::light_mode::in_shaders`). Room ReSTIR DI
+            // (`RT_DIRECT_SHADING`) is gated separately so Enhanced/Ultra rooms
+            // do not compile dead baked/trial `fitted_lights` or `rt_direct` loops.
+            if key.fitted && !key.particles {
                 fragment.shader_defs.push("FITTED_LIGHTS".into());
             }
+            if use_rays && key.rt_direct && !key.non_room && !key.particles {
+                fragment.shader_defs.push("RT_DIRECT_SHADING".into());
+            }
+            if shadow_debug_in_shaders() {
+                fragment.shader_defs.push("SHADOW_DEBUG".into());
+            }
             let split = split_shaders_enabled();
+            if key.non_room {
+                fragment.shader_defs.push("NON_ROOM_SURFACE".into());
+            }
             if key.enhanced {
                 fragment.shader_defs.push("ENHANCED_LIGHTING".into());
             }

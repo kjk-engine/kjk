@@ -123,6 +123,8 @@ struct Raw {
     #[serde(default)]
     blink: Option<RawBlink>,
     #[serde(default)]
+    larger: f32,
+    #[serde(default)]
     meet: BTreeMap<String, String>,
     #[serde(default)]
     tuck: Option<RawTuck>,
@@ -210,6 +212,9 @@ pub fn parse(bytes: &[u8]) -> Result<FaceFile, String> {
             "version {} is not known, this engine reads version {VERSION}",
             raw.version
         ));
+    }
+    if !(-0.5..=0.5).contains(&raw.larger) {
+        return Err(format!("`larger` is {}, not -0.5 to 0.5", raw.larger));
     }
     let lower = |names: Vec<String>| -> Vec<String> {
         (names.iter())
@@ -324,6 +329,7 @@ pub fn parse(bytes: &[u8]) -> Result<FaceFile, String> {
         control,
         visemes: visemes.into_iter().flatten().collect(),
         blink,
+        larger: raw.larger,
         meet,
         tuck,
         opens,

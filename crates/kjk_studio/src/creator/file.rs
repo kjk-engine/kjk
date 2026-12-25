@@ -202,7 +202,7 @@ impl Outfit {
 
     pub(crate) fn set_worn(&mut self, worn: Vec<String>) {
         let mut worn = worn.into_iter();
-        self.id = worn.next().unwrap_or_default();
+        self.id = worn.next().unwrap_or_else(String::new);
         self.over = worn.collect();
     }
 
@@ -314,7 +314,9 @@ impl Person {
     /// skin. The colour can be changed afterwards.
     pub(crate) fn set_base(&mut self, skin: Option<&Finished>) {
         self.look.skin_keys.remove("skin_tone");
-        self.skin.base = skin.map(|skin| skin.name.clone()).unwrap_or_default();
+        self.skin.base = skin
+            .map(|skin| skin.name.clone())
+            .unwrap_or_else(String::new);
         self.skin.tone = skin.map_or([1.0; 3], |skin| skin.tone);
         match skin.map_or(0.0, |skin| skin.folds) {
             folds if folds > 0.0 => {

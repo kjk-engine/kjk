@@ -143,16 +143,23 @@ pub(crate) fn area_cache(install: &Install, from_store: bool) -> session::AreaCa
     let loaded = || {
         let base = install.base().ok()?;
         let (_, templates) = product(&store, game, "templates", &templates, false, || {
-            templates_of(base)
+            Ok(templates_of(base))
         })
         .ok()?;
         let voices = match voices {
             Some(voices_key) => {
-                let (_, bytes) = product(&store, game, "voices", &voices_key, false, || {
+                match product(&store, game, "voices", &voices_key, false, || {
                     voices_of(base)
-                })
-                .ok()?;
-                Some(imported::decode_voices(&bytes)?)
+                }) {
+                    Ok((_, bytes)) => imported::decode_voices(&bytes),
+                    Err(err) => {
+                        bevy::log::warn!(
+                            target: "import",
+                            "failed to load imported voices cache; falling back to live reads: {err}"
+                        );
+                        None
+                    }
+                }
             }
             None => None,
         };
@@ -177,18 +184,18 @@ fn product(
     name: &str,
     key: &Key,
     force: bool,
-    make: impl FnOnce() -> Vec<u8>,
+    make: impl FnOnce() -> Result<Vec<u8>, String>,
 ) -> Result<(bool, Vec<u8>), String> {
     let kind = kind(game, name);
     if force {
-        let bytes = make();
+        let bytes = make()?;
         store.put(&kind, key, &bytes).map_err(|e| e.to_string())?;
         return Ok((true, bytes));
     }
     let mut made = false;
     let bytes = store.get_or_make(&kind, key, || {
         made = true;
-        Ok::<_, String>(make())
+        make()
     })?;
     Ok((made, bytes))
 }
@@ -199,7 +206,13 @@ fn templates_of(base: &Resolver) -> Vec<u8> {
 }
 
 /// Every voiced line's length (ms), by lowercase name, encoded.
-fn voices_of(base: &Resolver) -> Vec<u8> {
+///
+/// Propagates transient I/O errors so a temporary read failure is never stored
+/// in the shared cache as an absent voice file. Permanent per-file errors such
+/// as missing or corrupt entries are treated as absent voices.
+fn voices_of(base: &Resolver) -> Result<Vec<u8>, String> {
+    use std::io::ErrorKind;
+
     // A voiced line is a WAV, or a mod's MP3 (`Resolver::stream`).
     let sounds = [fmt_odyssey::ResType::WAV, fmt_odyssey::ResType::BMU];
     let mut voices = BTreeMap::new();
@@ -212,16 +225,24 @@ fn voices_of(base: &Resolver) -> Vec<u8> {
             if !sounds.contains(restype) {
                 continue;
             }
-            let length = location
-                .read()
-                .ok()
-                .and_then(|file| imported::voice_ms(&file));
-            if let Some(ms) = length {
+            let file = match location.read() {
+                Ok(file) => file,
+                Err(err)
+                    if matches!(
+                        err.kind(),
+                        ErrorKind::NotFound | ErrorKind::InvalidData | ErrorKind::UnexpectedEof
+                    ) =>
+                {
+                    continue;
+                }
+                Err(err) => return Err(format!("{}: {err}", location.path.display())),
+            };
+            if let Some(ms) = imported::voice_ms(&file) {
                 voices.entry(name.to_ascii_lowercase()).or_insert(ms);
             }
         }
     }
-    imported::encode_voices(&voices)
+    Ok(imported::encode_voices(&voices))
 }
 
 fn megabytes(bytes: usize) -> String {
@@ -268,7 +289,7 @@ pub fn prepare(
 
     let started = Instant::now();
     let (made, bytes) = product(&store, game, "templates", &templates_key, force, || {
-        templates_of(base)
+        Ok(templates_of(base))
     })?;
     let templates = sim::pack::Templates::decode(&bytes).map_err(|e| format!("templates: {e}"))?;
     say(format!(
@@ -343,6 +364,9 @@ pub fn import(discovery: &Discovery, game: &str, force: bool, module: &str) -> E
         };
         let (live, live_ms, _) = timed(&installer)?;
         let (first, first_ms, _) = timed(&with)?;
+        // N1: Wait for the background area-v7 bake writer to commit before
+        // reopening a fresh installer to verify store readback.
+        session::flush_pending_bakes(std::time::Duration::from_secs(5));
         let again = Installer::new(discovery, game, anims.clone())?;
         let (stored, stored_ms, from_store) = timed(&again)?;
         let digest = |level: &sim::Level| level.scripts().map(|library| library.digest());

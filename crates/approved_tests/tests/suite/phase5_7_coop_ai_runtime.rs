@@ -667,6 +667,37 @@ fn old_unpause_snapshot_loads() {
                 .position(|(a, b)| a != b)
                 .expect("sheet force_levels offset");
             strip_ranges.push((pos, pos + 5));
+
+            // Strip the sheet's mine pick (1 B, added in `MINE_KIT_PICK`).
+            let mut p = paused.clone();
+            p.entities[idx].sheet.as_mut().unwrap().picks.mine = Some(0);
+            let pos = current
+                .iter()
+                .zip(&p.encode())
+                .position(|(a, b)| a != b)
+                .expect("sheet mine pick offset");
+            strip_ranges.push((pos, pos + 1));
+        }
+        // Strip each body part's `speed` (4 B for the legs and 4 B for the
+        // torso, added in `SABER_POSE_SPEED`). Flipping the lowest bit of the
+        // f32 changes its first byte, so the first difference is its start.
+        if paused.entities[idx].player.is_some() {
+            for torso in [false, true] {
+                let mut p = paused.clone();
+                let player = p.entities[idx].player.as_mut().unwrap();
+                let part = if torso {
+                    &mut player.torso
+                } else {
+                    &mut player.legs
+                };
+                part.speed = f32::from_bits(part.speed.to_bits() ^ 1);
+                let pos = current
+                    .iter()
+                    .zip(&p.encode())
+                    .position(|(a, b)| a != b)
+                    .expect("part speed offset");
+                strip_ranges.push((pos, pos + 4));
+            }
         }
     }
     strip_ranges.sort_by_key(|&(start, _)| start);
@@ -1624,6 +1655,7 @@ mod classic_soak {
             name: name.to_string(),
             reconnect: None,
             client_mods: net::wire::ClientModsSummary::default(),
+            target: Default::default(),
         };
         let mut server = Server::new(
             ServerConfig {

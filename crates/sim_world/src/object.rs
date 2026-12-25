@@ -1,6 +1,7 @@
 //! Shared area object facts, mutable object state, faction reputation, and the
 //! [`Object`] ECS component.
 
+use crate::math::DetFloat as _;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -380,6 +381,10 @@ pub struct ObjectData {
     pub opens: Opens,
     pub state: u8,
     pub ways: Ways,
+    /// How long a door takes to open before a body can pass it, in ms: from
+    /// the start of its opening clip to the moment its open walkmesh takes
+    /// over (`session::door_open_ms`). 0 for a door that opens at once and
+    /// for every other object.
     pub open_ms: u16,
     pub scripts: Vec<(String, String)>,
     pub conversation: String,
@@ -407,6 +412,12 @@ pub struct ObjectData {
     pub interruptable: bool,
     pub not_reorienting: bool,
     pub will_not_render: bool,
+    /// The `portraits.2da` row a creature's template names (`PortraitId`).
+    /// It is `None` for an object that is not a creature, for a template
+    /// without the field, and for a companion's template that a save from
+    /// before the field keeps. Only the views read it: the sim never does,
+    /// so it is not part of the module's digest.
+    pub portrait: Option<u16>,
     pub pitch_variation: f32,
     pub encounter: Option<Box<Encounter>>,
     pub spared_locks: Vec<String>,
@@ -455,7 +466,8 @@ impl ObjectData {
             ]
         };
         let far = |p: &[f32; 3]| {
-            (p[0] - from[0]).powi(2) + (p[1] - from[1]).powi(2) + (p[2] - from[2]).powi(2)
+            let (dx, dy, dz) = (p[0] - from[0], p[1] - from[1], p[2] - from[2]);
+            dx * dx + dy * dy + dz * dz
         };
         let mut points: Vec<[f32; 3]> = self.use_points.iter().map(world).collect();
         points.sort_by(|a, b| far(a).total_cmp(&far(b)));
@@ -468,7 +480,7 @@ impl ObjectData {
         let to = |at: [f32; 3]| math::flat_distance(at, from);
         self.nearest_use_point(from)
             .map_or(f32::INFINITY, to)
-            .min(to(self.position))
+            .fmin(to(self.position))
     }
 
     /// Its tag as its data writes it (a trigger's `GetTag`).
@@ -531,6 +543,7 @@ impl ObjectData {
             interruptable: true,
             not_reorienting: false,
             will_not_render: false,
+            portrait: None,
             pitch_variation: 0.0,
             encounter: None,
             spared_locks: Vec::new(),
@@ -584,7 +597,7 @@ impl ObjectData {
             .geometry
             .iter()
             .fold((f32::MAX, f32::MIN), |(low, high), p| {
-                (low.min(p[2]), high.max(p[2]))
+                (low.fmin(p[2]), high.fmax(p[2]))
             });
         let (low, high) = (low + self.position[2], high + self.position[2]);
         let floors = nav.and_then(|nav| {
@@ -636,12 +649,26 @@ fn inside_ring(outline: &[[f32; 3]], at: [f32; 2]) -> bool {
 /// trigger's place).
 pub fn inside_outline(outline: &[[f32; 3]], at: [f32; 2]) -> bool {
     if let [v0, v1, v2, v3] = *outline {
+        let y = at[1];
+        let above = v0[1] > y;
+        if (v1[1] > y) == above && (v2[1] > y) == above && (v3[1] > y) == above {
+            return false;
+        }
         if segments_cross(v0, v1, v2, v3) {
             return inside_ring(&[v0, v2, v1, v3], at);
         }
         if segments_cross(v1, v2, v3, v0) {
             return inside_ring(&[v0, v1, v3, v2], at);
         }
+        return inside_ring(outline, at);
+    }
+    let Some(first) = outline.first() else {
+        return false;
+    };
+    let y = at[1];
+    let above = first[1] > y;
+    if outline[1..].iter().all(|v| (v[1] > y) == above) {
+        return false;
     }
     inside_ring(outline, at)
 }
@@ -760,7 +787,11 @@ pub struct Standing<'a> {
 impl Standing<'_> {
     #[inline]
     pub fn of(&self, a: u8, b: u8) -> u8 {
-        let by = self.adjusted.get(&cell(a, b)).copied().unwrap_or(0);
+        let by = if self.adjusted.is_empty() {
+            0
+        } else {
+            self.adjusted.get(&cell(a, b)).copied().unwrap_or(0)
+        };
         let highest = i16::from(rules::world::factions::HIGHEST);
         (i16::from(self.table.row(a, b)) + by).clamp(0, highest) as u8
     }
@@ -788,15 +819,20 @@ pub struct Side {
 /// How `a` stands to `b`, the one rule every system asks.
 #[inline]
 pub fn relation(standing: Option<Standing<'_>>, a: Side, b: Side) -> Relation {
-    let (from, to) = (party_faction(a), party_faction(b));
     if a.id == b.id {
         Relation::Itself
     } else if a.party && b.party {
         Relation::Party
-    } else if standing.is_some_and(|standing| standing.hostile(from, to)) {
-        Relation::Hostile
-    } else if standing.is_some_and(|standing| standing.friendly(from, to)) {
-        Relation::Party
+    } else if let Some(standing) = standing {
+        let (from, to) = (party_faction(a), party_faction(b));
+        let score = standing.of(from, to);
+        if score <= rules::world::factions::HOSTILE_AT_MOST {
+            Relation::Hostile
+        } else if score >= rules::world::factions::FRIENDLY_AT_LEAST {
+            Relation::Party
+        } else {
+            Relation::Outsider { aimed: false }
+        }
     } else {
         Relation::Outsider { aimed: false }
     }
@@ -828,6 +864,9 @@ pub struct ObjectState {
     pub hidden: bool,
     pub player_closed: bool,
     pub faction: Option<u8>,
+    /// How many ms an opening door still blocks bodies and sight. It starts
+    /// at the door's `open_ms` when it begins to open and counts down to 0
+    /// (`blocking_opening`).
     pub opening_ms: u16,
 }
 
@@ -974,17 +1013,13 @@ impl ObjectState {
         self.opening_ms = open_ms;
     }
 
-    /// Whether an opening door still blocks collision and visibility until
-    /// `DOOR_CLEAR_FRACTION` of its opening duration has elapsed.
+    /// Whether an opening door still blocks bodies and sight as if it were
+    /// closed. It does until its `open_ms` (`ObjectData::open_ms`) have
+    /// passed since it began to open, which is when the games put in its
+    /// open walkmesh. A door whose `open_ms` is 0 never blocks this way.
     #[inline]
     pub fn blocking_opening(&self, open_ms: u16) -> bool {
-        if self.state == 0 || self.opening_ms == 0 || open_ms == 0 {
-            return false;
-        }
-        let clear_remaining = ((1.0 - rules::interaction::using::DOOR_CLEAR_FRACTION)
-            * f32::from(open_ms))
-        .round() as u16;
-        self.opening_ms > clear_remaining
+        self.state != 0 && self.opening_ms != 0 && open_ms != 0
     }
 
     pub fn open_by_other(&mut self, state: u8, open_ms: u16) {

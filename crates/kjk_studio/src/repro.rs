@@ -290,11 +290,7 @@ pub(crate) fn format_repro(cs: &CharacterState) -> String {
 /// Parses a `KJK-REPRO/1 ...` string (tolerating optional surrounding markdown
 /// backticks or quotes).
 pub(crate) fn parse_repro(raw: &str) -> Result<ReproSnapshot, String> {
-    let cleaned = raw
-        .trim()
-        .trim_matches('`')
-        .trim_matches('"')
-        .trim();
+    let cleaned = raw.trim().trim_matches('`').trim_matches('"').trim();
     let mut tokens = cleaned.split_whitespace();
     let Some(header) = tokens.next() else {
         return Err("empty repro string".into());
@@ -567,7 +563,10 @@ pub(crate) fn apply_recipe_and_view(cs: &mut CharacterState, snap: &ReproSnapsho
 
     for (k, &v) in &snap.morphs {
         let clamped = v.clamp(-1.0, 1.0);
-        if crate::mpfb::CURATED_SLIDERS.iter().any(|d| d.id == k.as_str()) {
+        if crate::mpfb::CURATED_SLIDERS
+            .iter()
+            .any(|d| d.id == k.as_str())
+        {
             rec.bipolar_targets.insert(k.clone(), clamped);
         } else {
             rec.custom_targets.insert(k.clone(), clamped);
@@ -605,8 +604,8 @@ pub(crate) fn apply_recipe_and_view(cs: &mut CharacterState, snap: &ReproSnapsho
     crate::face_cmd::hold(cs, &snap.face);
     let rec = cs.mpfb.active_recipe_mut();
 
-    let swatch_color = (rec.appearance.underwear == "athletic")
-        .then(|| rec.appearance.underwear_color.clone());
+    let swatch_color =
+        (rec.appearance.underwear == "athletic").then(|| rec.appearance.underwear_color.clone());
     cs.physics_enabled = snap.physics_enabled.unwrap_or(true);
     cs.mpfb.live.phys_reset_requested = true;
     cs.mpfb.mark_underwear_toggle_dirty();
@@ -696,7 +695,11 @@ mod tests {
 
         let line = format_repro(&cs);
         assert!(line.starts_with("KJK-REPRO/1 "), "got: {line}");
-        assert!(line.len() < 340, "expected compact line, got {} chars: {line}", line.len());
+        assert!(
+            line.len() < 340,
+            "expected compact line, got {} chars: {line}",
+            line.len()
+        );
         assert!(line.contains("clip=BOTH_A2_T__B_"));
         assert!(line.contains("t=0.420/1.230 f=13"));
         assert!(line.contains("macro=muscle:0.85,height:0.68"));
@@ -756,10 +759,26 @@ mod tests {
         cs.clip_time = 0.24;
 
         let line = format_repro(&cs);
-        assert!(!line.contains("macro="), "default macros should be omitted: {line}");
-        assert!(!line.contains("morph="), "zero morphs should be omitted: {line}");
-        assert!(!line.contains("phys="), "default physics should be omitted: {line}");
-        assert!(!line.contains("skin="), "default skin should be omitted: {line}");
-        assert!(line.len() < 210, "expected ultra-condensed line, got {} chars: {line}", line.len());
+        assert!(
+            !line.contains("macro="),
+            "default macros should be omitted: {line}"
+        );
+        assert!(
+            !line.contains("morph="),
+            "zero morphs should be omitted: {line}"
+        );
+        assert!(
+            !line.contains("phys="),
+            "default physics should be omitted: {line}"
+        );
+        assert!(
+            !line.contains("skin="),
+            "default skin should be omitted: {line}"
+        );
+        assert!(
+            line.len() < 210,
+            "expected ultra-condensed line, got {} chars: {line}",
+            line.len()
+        );
     }
 }

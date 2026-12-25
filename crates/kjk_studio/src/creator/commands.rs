@@ -12,7 +12,7 @@ use crate::character::{CharacterState, MannequinPreset, show_mannequin};
 use crate::state::EditorState;
 
 /// What the creator answers to, and how each command is written.
-const COMMANDS: [(&str, &str); 43] = [
+const COMMANDS: [(&str, &str); 44] = [
     ("sliders", "sliders [face|body]"),
     ("slider", "slider <id> [value]"),
     ("beyond", "beyond <on|off>"),
@@ -68,10 +68,17 @@ const COMMANDS: [(&str, &str); 43] = [
         "tint",
         "tint <clothes or hat> <part> <colour name, three numbers, or reset>",
     ),
-    ("outfit", "outfit <full outfit|none>, or outfit random <number>"),
+    (
+        "outfit",
+        "outfit <full outfit|none>, or outfit random <number>",
+    ),
     (
         "soft",
         "soft <off|subtle|natural|expressive|0 to 1.5|status|freeze|live>",
+    ),
+    (
+        "cloth",
+        "cloth <on|off|live|freeze|step <seconds>|reset|guide <on|off>|status>",
     ),
     (
         "panel",
@@ -84,16 +91,6 @@ pub(crate) fn is_command(words: &[&str]) -> bool {
     words
         .first()
         .is_some_and(|word| COMMANDS.iter().any(|(name, _)| name == word))
-}
-
-/// Whether the creator can run the words after `character` before the
-/// commands that already wait in Studio's queue. `viseme` and `camera` change
-/// the same things as the queued commands `face` and `camera`, so they must
-/// stay behind them.
-pub(crate) fn runs_at_once(words: &[&str], state: &EditorState) -> bool {
-    is_command(words)
-        && (state.pending_char_commands.is_empty()
-            || !matches!(words.first(), Some(&("viseme" | "camera"))))
 }
 
 /// Runs the words after `character` and says what happened.
@@ -110,6 +107,7 @@ pub(crate) fn command(words: &[&str], state: &mut EditorState, cs: &mut Characte
         ["bake", id, names @ ..] => bake::start(id, names, state, cs),
         ["equip", slot, name] => equip(slot, name, state, &mut cs.creator),
         ["soft", how @ ..] if !how.is_empty() => soft(how, cs),
+        ["cloth", how @ ..] => cs.creator.cloth_command(how, cs.physics_enabled),
         ["viseme", which] => viseme(which, cs),
         ["camera", name] => super::view::look(name, state, cs),
         _ => run(words, &mut cs.creator),
@@ -196,7 +194,7 @@ fn load(name: &str, cs: &mut CharacterState) -> Result<String, String> {
     })
 }
 
-fn number(word: &str) -> Result<f32, String> {
+pub(super) fn number(word: &str) -> Result<f32, String> {
     word.parse::<f32>()
         .ok()
         .filter(|x| x.is_finite())
@@ -220,7 +218,7 @@ fn color(words: &[&str], names: &[look::Swatch]) -> Result<[f32; 3], String> {
     }
 }
 
-fn toggled(word: &str) -> Result<bool, String> {
+pub(super) fn toggled(word: &str) -> Result<bool, String> {
     match word {
         "on" | "1" => Ok(true),
         "off" | "0" => Ok(false),
@@ -561,7 +559,11 @@ fn run(words: &[&str], creator: &mut Creator) -> Result<String, String> {
             Ok("nothing is worn over the underwear".into())
         }
         ["undress", name] => {
-            let outfit = creator.person().outfit.clone().unwrap_or_default();
+            let outfit = creator
+                .person()
+                .outfit
+                .clone()
+                .unwrap_or_else(file::Outfit::default);
             if outfit.hat != *name && !outfit.worn().iter().any(|worn| worn == name) {
                 return Err(format!("The character does not wear \"{name}\"."));
             }
@@ -569,7 +571,11 @@ fn run(words: &[&str], creator: &mut Creator) -> Result<String, String> {
             Ok(format!("undress {name}"))
         }
         ["hat", name] => {
-            let mut outfit = creator.person().outfit.clone().unwrap_or_default();
+            let mut outfit = creator
+                .person()
+                .outfit
+                .clone()
+                .unwrap_or_else(file::Outfit::default);
             outfit.hat = if *name == "none" { "" } else { name }.into();
             if *name != "none" && !creator.hats().any(|hat| hat.name == *name) {
                 let names: Vec<&str> = creator.hats().map(|hat| hat.name.as_str()).collect();
@@ -601,7 +607,11 @@ fn run(words: &[&str], creator: &mut Creator) -> Result<String, String> {
                 ["reset"] => None,
                 value => Some(color(value, &look::CLOTH_COLORS)?.map(|x| x.clamp(0.0, 1.0))),
             };
-            let mut outfit = creator.person().outfit.clone().unwrap_or_default();
+            let mut outfit = creator
+                .person()
+                .outfit
+                .clone()
+                .unwrap_or_else(file::Outfit::default);
             outfit.set_tint(thing, part, color);
             creator.person_mut().set_outfit(outfit);
             Ok(format!("tint {}", words[1..].join(" ")))
@@ -663,7 +673,11 @@ fn equip(
             SLOTS.map(|(id, _)| id).join(", ")
         ));
     }
-    let mut outfit = creator.person().outfit.clone().unwrap_or_default();
+    let mut outfit = creator
+        .person()
+        .outfit
+        .clone()
+        .unwrap_or_else(file::Outfit::default);
     if name == "none" {
         outfit.equipment.remove(slot);
     } else {

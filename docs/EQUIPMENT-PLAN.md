@@ -362,12 +362,12 @@ Today the engine chooses the level from the graphics option Character Detail and
 | Need | Why | State |
 |---|---|---|
 | A new rule for stiff plates in the fitter | Closed arm plates grow to twice their size without it. | Tested as a small script in this study, not built into the fitter |
-| A field for loose cloth in the clothes file | Remade robes do not move without it. | Missing |
-| Smaller models by distance | A crowd in armor costs too much without it. | Missing. The smaller models are loaded only by the graphics option. |
-| Soft shine at the outline of cloth | Wool, velvet and leather look like painted plastic without it. | Missing for cloth. It exists for skin. |
-| A small repeating picture of the weave | A texture of 2,048 pixels has only about 12 pixels for a centimetre of cloth. The threads must come from a second picture that repeats. | Missing |
+| A field for loose cloth in the clothes file | Remade robes do not move without it. | Done. The field is named `cloth` (docs/EQUIPMENT-BUILD.md), and the game moves the parts that it names. |
+| Smaller models by distance | A crowd in armor costs too much without it. | Done. A dressed body changes to its second model at about 6 metres and to its third one at about 25 metres, at a picture height of 1080 pixels. Weapons have the same system. |
+| Soft shine at the outline of cloth | Wool, velvet and leather look like painted plastic without it. | Done. Cloth has a soft shine at its outline in its own colour, and no sharp highlight. The key `fine_shine` sets how bright it is (docs/TEXTURE-MAPS.md, "Fine surface of cloth, leather, paint and metal"). |
+| A small repeating picture of the weave | A texture of 2,048 pixels has only about 12 pixels for a centimetre of cloth. The threads must come from a second picture that repeats. | Done. The game lays threads, leather grain and scratches over every texture whose `_rm` map has the key `fine_metres`. The alpha of that map names the material of each pixel. The tools in `tools/equipment` write both. |
 | Several looks for one outfit | 97 looks use 25 meshes. The clothes file knows colors for parts, but not a second set of textures. | To be decided with the helper who writes the clothes file |
-| Closed ends of cut limbs for every layer | An arm in armor is hollow when it is cut off. | Missing |
+| Closed ends of cut limbs for every layer | An arm in armor is hollow when it is cut off. | Done. The limb and each garment get a closed end of their own (docs/RAGDOLLS.md, "Dressed hero bodies"). |
 | Hidden skin at the smaller levels | Skin comes through the clothes at a distance without it. | Written on the branch `h12-clothes-in-engine`, not checked by the author |
 
 ## Limits and prices of Nano Banana
@@ -482,7 +482,7 @@ These entries are proposals. They were not written into the checklist, because o
 - [ ] The simulated sheet has at most 250 points, however fine the visible mesh is
 - [ ] Skin and undersuit below a plate are hidden, and the plate is not pushed outward by them
 - [ ] No plate grows by more than 25% along one axis. Larger ones are split.
-- [ ] Pouches, holsters and hilts move out when a thicker garment is worn
+- [x] Pouches, holsters and hilts move out when a thicker garment is worn
 
 **Textures**
 - [ ] All looks of one design use the same mesh, the same texture layout and the same normal map

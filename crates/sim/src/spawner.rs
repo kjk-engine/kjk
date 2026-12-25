@@ -24,6 +24,7 @@
 //! saved (`Spawn`); the creature's link to its encounter is not, as in the
 //! games (QUIRKS.md Q-0261).
 
+use crate::math::DetFloat as _;
 use std::collections::BTreeMap;
 
 use collision::nav::NavMesh;
@@ -655,8 +656,8 @@ fn qualified(
         .iter()
         .fold((f32::MAX, f32::MIN), |(low, high), p| {
             (
-                low.min(p[0] + facts.position[0]),
-                high.max(p[0] + facts.position[0]),
+                low.fmin(p[0] + facts.position[0]),
+                high.fmax(p[0] + facts.position[0]),
             )
         });
     view.things.iter().any(|thing| {
@@ -877,7 +878,9 @@ impl Ground<'_> {
         let height =
             (collision::player::STAND_HEIGHT - collision::player::SOLE_Z) * collision::UNIT;
         let clear = self.bodies.iter().all(|body| {
-            let apart = ((body.soles[0] - x).powi(2) + (body.soles[1] - y).powi(2)).sqrt();
+            let dx = body.soles[0] - x;
+            let dy = body.soles[1] - y;
+            let apart = (dx * dx + dy * dy).sqrt();
             apart >= radius + body.radius || (body.soles[2] - floor).abs() >= height
         });
         (room && clear).then_some([x, y, floor])
@@ -943,7 +946,7 @@ fn ring<T>(
     first_ring_m: f32,
     mut test: impl FnMut([f32; 3]) -> Option<T>,
 ) -> Option<T> {
-    let step = step.max(LEAST_STEP_M);
+    let step = step.fmax(LEAST_STEP_M);
     let [cx, cy, cz] = center;
     let mut r = first_ring_m;
     while reach > r {

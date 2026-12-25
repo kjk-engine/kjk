@@ -1,0 +1,1 @@
+This file is a reference for the maker of the mod. It is about the template from which the mod started, and not about the mod itself. Players do not need this file, and kjk never installs it. You can delete it. `kjk mod guide templates` prints the same text for every template.

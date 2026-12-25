@@ -10,10 +10,10 @@ use bevy::mesh::{Mesh, VertexAttributeValues};
 use bevy::prelude::{Assets, GlobalTransform, Query};
 use character_gen::dressing::{level_of, to_mat4};
 use character_gen::soft_body::{
-    SoftBodyBodyParams, SoftBodyChestFit, SoftBodyMeshWeights, SoftBodySettings, SoftBodySolver,
-    SoftBodyWeightBank, slopes_of,
+    SoftBodyBodyParams, SoftBodyMeshWeights, SoftBodySettings, SoftBodySolver, SoftBodyWeightBank,
+    slopes_of,
 };
-use kjk_game::scene::SceneContent;
+use kjk_game::viewer::LoadedScene;
 
 use super::Creator;
 use super::clothes::Dressed;
@@ -106,7 +106,7 @@ impl Creator {
     /// in the scene, or when nothing on it can swing.
     pub(crate) fn carriers(
         &self,
-        scene: &SceneContent,
+        scene: &LoadedScene,
         places: &Query<&GlobalTransform>,
     ) -> Option<Carriers> {
         let rig = self.rig.as_ref()?;
@@ -114,7 +114,7 @@ impl Creator {
             return None;
         }
         let on = &rig.parts.as_ref()?.body;
-        let ir = &scene.0.models.get(on.index)?.ir;
+        let ir = &scene.models.get(on.index)?.ir;
         let of = |name: &str| {
             let node = (ir.nodes.iter()).position(|node| node.name.eq_ignore_ascii_case(name))?;
             let place = places.get(*on.nodes.get(node)?).ok()?;
@@ -145,21 +145,8 @@ impl Creator {
             rig.and_then(|rig| Some(rig.weights[*rig.bank.channels.get(channel)?]))
                 .unwrap_or(0.0)
         };
-        // A slider goes from the value at rest to 0 or to 1.
-        let share = |rest: f32, name: &str| {
-            let more = weight(&format!("macro:{name}:max")) * (1.0 - rest);
-            (rest + more - weight(&format!("macro:{name}:min")) * rest).clamp(0.0, 1.0)
-        };
-        SoftBodyBodyParams {
-            is_female: person.gender == super::Gender::Female,
-            cupsize: share(0.65, "cupsize"),
-            firmness: share(0.85, "firmness"),
-            glute_volume: weight("bipolar:glute_volume:pos") - weight("bipolar:glute_volume:neg"),
-            chest_fit: SoftBodyChestFit::from_str_lossy(&person.look.fit),
-            // Only stiff armour would stop the buttocks, and there is none.
-            lower_armored: false,
-            settings,
-        }
+        let female = person.gender == super::Gender::Female;
+        character_gen::swing::params(female, &person.look.fit, weight, settings)
     }
 
     /// Prepares the solver so that nothing sags on a person who stands.
@@ -171,7 +158,7 @@ impl Creator {
     pub(crate) fn show_swing(
         &mut self,
         solver: &SoftBodySolver,
-        scene: &SceneContent,
+        scene: &LoadedScene,
         meshes: &mut Assets<Mesh>,
     ) {
         let Some(rig) = &mut self.rig else { return };
@@ -183,7 +170,7 @@ impl Creator {
             return;
         }
         rig.swing.away = now;
-        let Some(ir) = scene.0.models.get(on.index).map(|placed| &placed.ir) else {
+        let Some(ir) = scene.models.get(on.index).map(|placed| &placed.ir) else {
             return;
         };
         for part in &rig.swing.parts {

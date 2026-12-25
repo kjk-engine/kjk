@@ -227,7 +227,7 @@ fn bc5_block(block: &[u8; 16]) -> [u8; 64] {
     let normals = red.into_iter().zip(green);
     for (texel, (r, g)) in texels.as_chunks_mut::<4>().0.iter_mut().zip(normals) {
         let (x, y) = (r / 127.5 - 1.0, g / 127.5 - 1.0);
-        let z = (1.0 - x * x - y * y).max(0.0).sqrt();
+        let z = crate::fmax(1.0 - x * x - y * y, 0.0).sqrt();
         *texel = [r, g, (z + 1.0) * 127.5, 0.0].map(|value| value.round() as u8);
     }
     texels

@@ -30,6 +30,7 @@
 mod air;
 mod body;
 mod cloth;
+pub mod drape;
 #[cfg(feature = "probes")]
 pub mod probes;
 mod profile;

@@ -20,6 +20,7 @@ KJK_CHECKED_SHADERS=1 kjk …           # kjk's own shaders compiled with wgpu's
 KJK_SHADER_DIR=crates/game_render/src kjk …  # the shaders in that folder read from it instead of the copies built in, and compiled again while kjk runs when a file changes (`game::shader_checks`). The main shader and the rendering hub's shaders are in crates/game_render/src. `src` names this checkout's crates/game/src, which holds the game's own shaders; kjk warns when that folder is named, since it holds none of the hub's
 KJK_WEATHER=rain kjk …                # forces the weather of an area whose look file has a weather profile (rain, snow, clear; roll by default), for pictures and films (docs/WEATHER-AND-FOG.md)
 KJK_WEATHER_ROLL_S=30 kjk …           # rolls the weather of an area whose look file has a weather profile every 30 s instead of every 300, to watch it change
+KJK_CAMERA_CSV=cam.csv kjk …          # writes the scene camera every frame to cam.csv, to find snaps and jitters. Columns `t,dt,x,y,z,fx,fy,fz,fov`: the game's seconds, the frame's length in seconds, the camera's place (y up), its forward direction, and `fov`, the vertical field of view in degrees. Under a `roll` each row is one filmed frame, in order. A path that cannot be created is warned about in the log
 KJK_FOG_GRID=off kjk …                # no fog grid in any area: the volumetrics pass draws the lamps, so a benchmark measures what the grid costs; the perf server can change it while kjk runs (`game_render::fog_grid`)
 KJK_FOG_BEAMS=off kjk …               # the fog grid's beams get no shadow maps or rays, so a benchmark measures what they cost; the perf server can change it while kjk runs (`game_render::fog_beams`)
 KJK_SKY_HAZE=off kjk …                # no sky haze in any area, so a benchmark measures what it costs; the perf server can change it while kjk runs (`game_render::sky_haze`)
@@ -38,6 +39,9 @@ KJK_SKIN_ONCE=on kjk …                # a compute pass skins each character wi
 KJK_EXTRACT_GATES=off kjk …           # every one of Bevy's extract systems runs on every frame, even with nothing to copy (see "Three switches change how kjk runs")
 KJK_DANGLY=off kjk …                  # no danglymesh sways: hair, flaps and hoods stay at rest, to weigh the sway's cost in a bench (`game::dangly`)
 KJK_LOOSE=off kjk …                   # no robe and cape solver: robe skirts and capes play their clips' keys as before, to weigh the solver's cost in a bench (`game::loose_parts`)
+KJK_BODY_LEVEL=1 kjk play …           # dressed hero bodies show this detail level (0 to 2) at every distance, to compare the levels in pictures (`game_render::body_levels`)
+KJK_WEAPON_LEVEL=1 kjk play …         # remade weapons show this detail level (0 to 2) at every distance, to compare the levels in pictures; the perf server can change it while the game runs (`game_render::weapon_levels`)
+KJK_SOFT_BODY=off kjk play …          # the chest and the buttocks of dressed hero bodies do not swing (`game_render::soft_movement`)
 KJK_LOOSE_TUNE=damping=12,cape.bend=5e-4 kjk …  # the robes' and capes' default values changed for the run, for tuning: reach, max_distance, stretch, bend, drive, damping, inertia, radius, hang and link, for robes and capes, or for one kind with robe. or cape. before the name (`asset_ja::loose::physics::tune`)
 KJK_LOOSE_TRACE=t.jsonl kjk play …    # the robe and cape solver writes one JSON line per body per frame, and one per substep from KJK_LOOSE_TRACE_FROM to KJK_LOOSE_TRACE_TO seconds of game time; the log lists each model's points (`game::loose_parts`)
 KJK_LOOSE_RECORD=r.rec kjk play …     # the robe and cape solver writes the animated skeleton it reads, one binary frame per body per frame, for `loose-replay` (`loose_wear::record`)
@@ -93,7 +97,54 @@ cargo run --release -p loose_wear --bin loose-replay -- counts set.txt   # the s
 cargo run --release -p loose_wear --bin loose-replay -- pictures tsl pmbim r.rec --at 8.2,8.5,8.8 --out p.png   # chosen frames of the replay from the side, drawn without the game, with --against's build in a second row
 cargo run --release -p loose_wear --bin loose-replay -- convert r.jsonl r.rec   # an older record of JSON lines turned into a binary record
 kjk gui catalogue --story main_menu/at-rest --at deck --headless --cmds 'wait views; screenshot; quit'   # a UI story on a virtual screen (UI-CATALOGUE.md, "The catalogue in the game")
+KJK_VIDEO_MEMORY_MIB=4096 kjk play --stage 201tel --headless   # the game as on a graphics card with 4 GB of video memory: textures that do not fit are made smaller (`video_memory`)
 ```
+
+`KJK_VIDEO_MEMORY_MIB` caps the video memory budget at that many MiB, on
+any graphics card. It is the one setting for a smaller card. The cap also
+sets the card's size for World Streaming's tier, for the dormant texture
+pool and for the shadow atlas, so a capped run streams and draws shadows as
+a card of that size does. The other streaming and shadow variables only
+override one part for tests. Without the cap, the budget is the one the
+card's driver reports on a discrete card, and there is none on an
+integrated card or on Apple's GPUs. On Linux the card's size is read from
+Vulkan's largest device-local heap.
+
+The game keeps a reserve free for meshes, render targets and ray tracing.
+The reserve is 10% of the budget, at least 256 MiB (384 MiB when ray
+tracing is on) and at most 768 MiB. A budget smaller than three times that
+floor keeps 35% of itself, and at least 64 MiB. The budget less the reserve
+is the usable limit.
+
+The pressure says how close the game is to the usable limit. It is tight
+when less than 128 MiB is left, and normal again when 256 MiB is left. It
+is critical when nothing is left, and an emergency for 16 frames after the
+driver refuses an allocation. Under any pressure the game stops staging the
+next area, drops textures kept for a return to an area, tears departing
+areas down at once and drops hidden areas, in that order. Under critical
+pressure it then makes the largest texture of the current area one mip
+level smaller, one texture every 8 frames. A texture that would go past the
+limit is made without its largest mip levels until it fits. When the
+pressure is normal again, the reduced textures are made whole again,
+smallest first, two in a frame at most, when they leave 128 MiB free. A
+mesh or a ray tracing structure that the driver refuses waits and is tried
+again, and up to 8 frames in a row with an out-of-memory error are logged
+instead of ending the game.
+
+The render facts `vram_budget_mib` and `textures_reduced` and the dump
+facts under `video_memory` show the budget, the reserve, the pressure and
+the counts. `KJK_VIDEO_MEMORY_TRACE=1` adds one log line a second, under
+the target `video_memory_trace`, with the same numbers, for a chart of a
+run. On a capped run on an integrated card or on lavapipe, the
+memory in use is what wgpu has allocated, because lavapipe counts all of
+the system's memory as in use.
+
+`KJK_VIDEO_MEMORY_REFUSE_PERCENT` is for tests of a full graphics card.
+wgpu then refuses any allocation that would take the game past that
+percent of the card's budget, as the driver of a full card does. It works
+on Vulkan with the memory budget extension. lavapipe has the extension, but
+its budget is all of the VM's memory and its use counts every program on
+the VM, so there the percent is a share of the whole VM.
 
 `KJK_HOME` names kjk's folder for its settings, saves and logs. When the
 system's own folder for kjk has a file `moved-to.txt` whose first line is
@@ -111,6 +162,8 @@ ends the run with exit code 1; a script that does not parse exits with 2.
 | `screenshot [name]` | no render pipeline has been compiling for 3 frames (60 s limit), then `<name>.png` exists (10 s) |
 | `film 8s [name]` | as `screenshot`, then every frame for that long (wall time) went to `<name>.rgb` (raw RGB, one frame after another, written on its own thread; about 1.4 GB for 10 s at 1280×720), and `<name>.txt` gives the size (`1280x720`), then each frame's ms since the first |
 | `film 80s name 30fps` | as `film`, but the game's time moves exactly 1/30 of a second for each rendered frame, however long each frame takes to draw, and every frame is recorded. So the same script films the same frames every time. The film clock that `path` plays on starts again at 0 on the film's first frame. The rate must be from 16 to 120 frames a second |
+| `roll name 60fps` | films as `film 80s name 60fps` does, with the same files and disk use. The differences: the commands after it run while it films, so a script can press buttons on film (`ui padbutton hold LeftBumper`) and count time in frames (`wait 30f` is half a second); it films until `cut`, not for a set time; and a `path` or `rain` ramp already playing plays on, rather than starting again at 0. Use `film` for a shot nothing presses on, and `roll` for one the script acts in. One roll at a time, with no `film` inside it (`clip` and `record` work). A script that leaves a roll uncut, or quits during one, is refused before it runs |
+| `cut` | ends the roll. Game time follows real time again. The command finishes when all frames and `<name>.txt` are written |
 | `dump [name]` | `<name>.json` is written: frame, elapsed time, entity count, facts such as the render adapter |
 | `wait world`, `wait loading`, `wait loading_screen` | the state a plugin publishes is true (no module loading; one loading; its screen up) |
 | `module end_m01ab [tag]` | the module is installed (`kjk play`), arriving at the tag's door or waypoint, and the world is up |
@@ -162,6 +215,10 @@ does not load ends the run with exit code 1 and why.
 - `trace.json` with `KJK_PERF=1`: Chrome trace format, with a span per Bevy
   system per frame. Open it at <https://ui.perfetto.dev>. It is large (about
   15 MB per second of running), so it is opt-in.
+- `long.tsv` with `KJK_PERF=long`: one line for each of the same spans that
+  took at least 0.1 ms. A line has the time on the clock and the processor time
+  of the span's thread. Other programs on a busy machine make the first one
+  longer and barely change the second.
 
 ## Where a launch's time goes
 
@@ -355,15 +412,13 @@ closed door stops it. No tile is drawn, and the skin-once pass
 places every casting character for the structures. Ultra needs a card
 with ray queries, and TAA or DLSS. TAA at the window's size and kjk's own
 upscaler both count as TAA. Under MSAA, or on a card without ray
-queries, Ultra draws as High does. The GPU spans
-`ray_structures/characters` and `ray_structures/top_level` time the
-builds. A span `ray_structures/placeables` is there only on a frame that
-builds a placeable's, a door's or a weapon's structure, or the merged
-structures of the placeables or the doors. A span `ray_structures/rooms`
-is there only on a frame that builds the rooms' merged structures, which
-happens once as an area loads.
+queries, Ultra draws as High does. The GPU span `ray_structures` times
+all the builds of a frame together. The rooms' structures are built over
+several frames as an area loads. One structure holds at most 1,024 room
+meshes, or fewer when the graphics card allows fewer.
 A dump's `ray_structures` fact gives the counts, and whether the structures
-are traced. `instances` counts the top-level structure's instances. wgpu
+are traced. `room_builds` counts how often the structures of an area's
+rooms were built anew. `instances` counts the top-level structure's instances. wgpu
 walks every one of them at the frame's submit, once for each time the
 frame sets an Odyssey material. This count is what makes Ultra cost time
 on the CPU.

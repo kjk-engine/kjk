@@ -120,11 +120,23 @@ pub fn conform_equipment(
     if pushed_any {
         // 3 rounds of clearance-preserving Laplacian smoothing so opposing push-outs in
         // tight creases (armpit/crotch) never fold or flip adjacent garment triangles.
-        smooth_preserving_clearance(&mut garment_pos, &body.triangles, &body_sdf, min_target_m, 3);
+        smooth_preserving_clearance(
+            &mut garment_pos,
+            &body.triangles,
+            &body_sdf,
+            min_target_m,
+            3,
+        );
     }
     // Also ensure triangle centroids and edge midpoints clear the body surface so coarse
     // chords (or bridged overlaps) never cut into the underlying mesh between vertices.
-    resolve_triangle_sample_clearance(&mut garment_pos, &body.triangles, &body_sdf, min_target_m, 8);
+    resolve_triangle_sample_clearance(
+        &mut garment_pos,
+        &body.triangles,
+        &body_sdf,
+        min_target_m,
+        8,
+    );
 
     let garment_nrm = compute_welded_vertex_normals(&garment_pos, &body.triangles);
 

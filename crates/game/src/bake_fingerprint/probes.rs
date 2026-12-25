@@ -1,7 +1,8 @@
 //! Checks of a bake's fingerprint, on fingerprints, rooms and models made
 //! here (no install): its text reads back, the verdict follows the parts
 //! that differ, the exact digest of a lightmap follows only the triangles
-//! that draw it, and placeables are matched one by one.
+//! that draw it, placeables are matched one by one, and a room that a mod
+//! replaces needs a bake made with that replacement.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -43,6 +44,10 @@ pub fn exact_probes() -> Checks {
             each_lightmap_falls_back_by_itself(),
         ),
         ("placeables_match_one_by_one", placeables_match_one_by_one()),
+        (
+            "a_replaced_room_needs_its_own_bake",
+            a_replaced_room_needs_its_own_bake(),
+        ),
     ]
 }
 
@@ -197,6 +202,7 @@ fn mesh(
 /// A model of the nodes `nodes` and the meshes `meshes`.
 fn model(name: &str, nodes: Vec<NodeIr>, meshes: Vec<MeshIr>) -> ModelIr {
     ModelIr {
+        id: 0,
         name: name.into(),
         supermodel: None,
         nodes,
@@ -411,6 +417,8 @@ fn current_of(
             .map(|(name, digest)| ((*name).to_string(), (*digest).to_string()))
             .collect(),
         models_approx: BTreeMap::new(),
+        room_names: BTreeSet::new(),
+        replaced: BTreeMap::new(),
     }
 }
 
@@ -639,8 +647,50 @@ fn placeables_match_one_by_one() -> Result<String, String> {
     check(wrong.is_empty(), wrong.join("; "))
 }
 
-/// A fingerprint with exact lines, among them a placeable at -0 and one
-/// facing along a vector, reads back the same from its text. kjk v0.21.0's
+/// A bake is refused when the player's mods replace a room in another way
+/// than the bake was made with, even though every lightmap of the bake
+/// matches. A bake stamped before kjk listed the replaced rooms is taken
+/// when its `rooms` digest is the player's. A bake made with a replacement
+/// that the player does not have is judged lightmap by lightmap.
+fn a_replaced_room_needs_its_own_bake() -> Result<String, String> {
+    let files = |rooms: &str, replaced: Option<&str>| Current {
+        print: plain("101per", rooms, "placeables"),
+        replaced: (replaced.iter())
+            .map(|digest| ("room01".to_string(), (*digest).to_string()))
+            .collect(),
+        ..two_rooms(vec![square_mesh(SQUARE)], sky_model(100.0))
+    };
+    let baked = |files: &Current| stamp(files, &["lm0".to_string()].into()).0;
+    let without_list = |files: &Current| {
+        let mut print = baked(files);
+        if let Some(exact) = print.exact.as_mut() {
+            exact.replaced.clear();
+        }
+        print
+    };
+    let plain_room = files("plain", None);
+    let first = files("first", Some("a"));
+    let second = files("second", Some("b"));
+    let wrong: Vec<&str> = [
+        ("the same replacement", baked(&first), &first, true),
+        ("another replacement", baked(&first), &second, false),
+        ("a new replacement", baked(&plain_room), &first, false),
+        ("a mod taken out", baked(&first), &plain_room, true),
+        ("an older bake with it", without_list(&first), &first, true),
+        ("an older bake", without_list(&plain_room), &first, false),
+    ]
+    .into_iter()
+    .filter(|(_, stamp, current, taken)| {
+        let taken_now = matches!(fit(stamp, current), Some(Ok(found)) if found.baked());
+        taken_now != *taken
+    })
+    .map(|(what, ..)| what)
+    .collect();
+    check(wrong.is_empty(), format!("judged wrong: {wrong:?}"))
+}
+
+/// A fingerprint with exact lines, among them a replaced room, a placeable at
+/// -0 and one facing along a vector, reads back the same from its text. kjk v0.21.0's
 /// reader reads the same area, format and digests from it. Exact lines of
 /// another version, or exact lines that do not read, are left out.
 fn the_exact_lines_read_back_in_both_readers() -> Result<String, String> {
@@ -656,6 +706,7 @@ fn the_exact_lines_read_back_in_both_readers() -> Result<String, String> {
         ]),
         lightmaps_approx: BTreeMap::new(),
         backdrops: ["sky".to_string()].into(),
+        replaced: BTreeMap::from([("room01".into(), "d".repeat(32))]),
         placed,
         models: BTreeMap::from([("crate01".into(), "c".repeat(32))]),
         models_approx: BTreeMap::new(),

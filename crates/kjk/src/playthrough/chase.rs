@@ -394,7 +394,8 @@ impl Chase {
         let foe_origin = at.map(|v| v / UNIT);
         if !here.leads(player.origin, foe_origin) {
             let level = here.level;
-            let down = sim::walk::down_to(level, player.origin, foe_origin)
+            let leading = sim::walk::leading_to(level, foe_origin, &|index| here.to_try(index));
+            let down = sim::walk::down_to_leading(level, player.origin, foe_origin, &leading)
                 .or_else(|| sim::walk::back_on(level, player.origin).map(|spot| back_down(level, player, spot)));
             if let Some(down) = down {
                 return (sim::walk::toward(player, down), true);
@@ -686,7 +687,7 @@ pub(super) type Round = (
     String,
     BTreeMap<String, i32>,
     BTreeMap<String, bool>,
-    BTreeMap<(u32, u8, i32), i32>,
+    BTreeMap<(sim::LocalOwnerKey, u8, i32), i32>,
     i32,
     Vec<(sim::SimId, i32)>,
 );

@@ -12,6 +12,7 @@ use std::sync::Arc;
 use asset_odyssey::model::{Matrix, MeshIr, ModelIr};
 use bevy::math::{Mat3, Quat, Vec3};
 use character_gen::dressing;
+use character_gen::helper_joints::{self, HelperJoint};
 use character_gen::wardrobe::{BodyFile, Hat};
 use fmt_odyssey::ResType;
 use fmt_odyssey::mdl::{CONTROLLER_POSITION, Face, Mesh, Model, Node, Skin, renamed};
@@ -41,6 +42,11 @@ struct Work {
     game: GameTarget,
     base: ModelIr,
     now: ModelIr,
+    /// The place of each node in the file. Clothes can move a bone that only
+    /// they use, and then `base` has the new place too.
+    places: Vec<[f32; 3]>,
+    /// The helper joints of the clothes. The file has no place for them.
+    joints: Vec<HelperJoint>,
 }
 
 /// The bytes of a finished model, and the model as the engine reads it.
@@ -132,8 +138,10 @@ impl Order<'_> {
             let name = format!("{}{}", loaded.file.info.model, LEVELS[level]);
             let own = kjk_game::viewer::model(self.resolver, &name)?
                 .ok_or_else(|| format!("The model {name} was not found."))?;
-            dressing::add_outfit(&mut work.base, &own)?;
-            let at = dressing::add_outfit(&mut work.now, &own)?;
+            let heads = &loaded.file.info.joints;
+            helper_joints::add_outfit(&mut work.base, &own, heads)?;
+            let (at, joints) = helper_joints::add_outfit(&mut work.now, &own, heads)?;
+            work.joints.extend(joints);
             worn.push((Arc::clone(loaded), at));
         }
         Ok(worn)
@@ -182,8 +190,10 @@ impl Order<'_> {
         Ok(Some(Work {
             game: GameTarget::detect(&mdl),
             now: base.clone(),
+            places: base.nodes.iter().map(|node| node.translation).collect(),
             base,
             file,
+            joints: Vec::new(),
         }))
     }
 
@@ -197,6 +207,7 @@ impl Order<'_> {
     ) -> Result<Made, String> {
         let name = format!("{}{}", self.name, LEVELS[level]);
         let failed = |e: String| format!("The model {name} could not be written. {e}");
+        helper_joints::fold(&mut work.now, &work.joints);
         let mut added = self.cut(level, &mut work, worn).map_err(failed)?;
         // A mesh of which nothing is left has one triangle without an area.
         let empty: BTreeSet<String> = (work.now.meshes.iter())
@@ -216,7 +227,12 @@ impl Order<'_> {
             }
             added.extend(worn.meshes.iter().map(|(mesh, _)| *mesh));
         }
-        if let Some(hat) = self.clothes.hat.as_ref().filter(|_| self.side == Side::Head) {
+        if let Some(hat) = self
+            .clothes
+            .hat
+            .as_ref()
+            .filter(|_| self.side == Side::Head)
+        {
             let own = kjk_game::viewer::model(self.resolver, &hat.model)?
                 .ok_or_else(|| failed(format!("The model {} was not found.", hat.model)))?;
             let worn = dressing::add_hat(&mut work.now, hat, &own).map_err(failed)?;
@@ -318,9 +334,9 @@ fn write_back(work: &mut Work) {
         .map(|(at, mesh)| (mesh.node, at))
         .collect();
     let mut at = 0;
-    let (base, now) = (&work.base, &work.now);
+    let (base, now, places) = (&work.base, &work.now, &work.places);
     each(&mut work.file.root, &mut |node| {
-        let (old, new) = (base.nodes[at].translation, now.nodes[at].translation);
+        let (old, new) = (places[at], now.nodes[at].translation);
         let mesh = (meshes.get(&at)).map(|&mesh| (&now.meshes[mesh], &base.meshes[mesh]));
         at += 1;
         if old != new {
@@ -450,6 +466,17 @@ fn file_mesh(mesh: &MeshIr, nodes: usize, like: Option<&Mesh>) -> Option<Mesh> {
     let like = like?.clone();
     let material = like.faces.first().map_or(0, |face| face.material);
     let skin = mesh.skin.as_ref()?;
+    // The parts of one skin have the bones of their neighbours too
+    // (`ModelIr::lend_joints`). A file has only the bones that a point uses,
+    // because it holds at most 16 for each mesh.
+    let mut used = vec![false; skin.joints.len()];
+    for (joints, weights) in skin.vertex_joints.iter().zip(&skin.vertex_weights) {
+        for (&slot, _) in joints.iter().zip(weights).filter(|(_, w)| **w > 0.0) {
+            *used.get_mut(usize::from(slot))? = true;
+        }
+    }
+    let place = |slot: usize| used[..slot].iter().filter(|on| **on).count() as f32;
+    let places: Vec<f32> = (0..used.len()).map(place).collect();
     let mut bones = Skin {
         bone_map: vec![-1.0; nodes],
         q_bones: vec![[1.0, 0.0, 0.0, 0.0]; nodes],
@@ -459,7 +486,7 @@ fn file_mesh(mesh: &MeshIr, nodes: usize, like: Option<&Mesh>) -> Option<Mesh> {
             .map(|(joints, weights)| {
                 let slot = |k: usize| {
                     if weights[k] > 0.0 {
-                        f32::from(joints[k])
+                        places[usize::from(joints[k])]
                     } else {
                         -1.0
                     }
@@ -469,8 +496,11 @@ fn file_mesh(mesh: &MeshIr, nodes: usize, like: Option<&Mesh>) -> Option<Mesh> {
             .collect(),
     };
     for (slot, (&joint, bind)) in skin.joints.iter().zip(&skin.inverse_binds).enumerate() {
+        if !used[slot] {
+            continue;
+        }
         let (turn, place) = parts(bind);
-        *bones.bone_map.get_mut(joint)? = slot as f32;
+        *bones.bone_map.get_mut(joint)? = places[slot];
         bones.q_bones[joint] = [turn.w, turn.x, turn.y, turn.z];
         bones.t_bones[joint] = place;
     }

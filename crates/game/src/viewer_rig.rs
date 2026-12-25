@@ -38,7 +38,7 @@ pub const COMBO: &str =
 
 /// The JA body whose `*r_hand` bolt holds the hilt (every `_humanoid`
 /// model shares the skeleton).
-const JA_BODY: &str = "models/players/kyle/model.glm";
+pub(crate) const JA_BODY: &str = "models/players/kyle/model.glm";
 
 pub struct Options<'a> {
     /// The game whose files the body and head are read from.
@@ -294,7 +294,7 @@ fn load_with(
                 })
                 .collect::<Result<_, _>>()?;
             let pose_name = hand_pose(style);
-            let stance = viewer::clip(&mut cache, &resolver, options.game, &body, pose_name)?
+            let stance = viewer::clip(&mut cache, &resolver, &body, pose_name)?
                 .ok_or(format!("{pose_name}: in no model of the chain"))?;
             let hold: Vec<(String, [f32; 4])> = stance
                 .tracks
@@ -329,7 +329,7 @@ fn load_with(
                 let names: Vec<&str> = options.kotor_clip.split(',').map(str::trim).collect();
                 let mut kotors = Vec::new();
                 for name in &names {
-                    let found = viewer::clip(&mut cache, &resolver, options.game, &body, name)?
+                    let found = viewer::clip(&mut cache, &resolver, &body, name)?
                         .ok_or(format!("{name}: in no model of the chain"))?;
                     notes.push(format!("kotor clip {name}: {:.2} s", found.length));
                     kotors.push(found);
@@ -957,6 +957,7 @@ fn floor() -> (ModelIr, asset_odyssey::texture::TextureIr) {
     use asset_odyssey::model::{IDENTITY, MeshIr, NodeIr};
     let half = 30.0;
     let ir = ModelIr {
+        id: 0,
         name: "floor".into(),
         supermodel: None,
         nodes: vec![NodeIr {

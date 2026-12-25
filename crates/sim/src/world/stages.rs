@@ -118,6 +118,7 @@ pub fn scheduled_systems() -> Vec<ScheduledSystem> {
 /// so they are counted in [`ScheduledSystem::syncs_after`] of the system before
 /// them.
 #[cfg(feature = "probes")]
+#[allow(clippy::disallowed_types)] // Diagnostic schedule inspection only; SystemSetKey/SystemKey are not Ord.
 pub fn scheduled_systems_with(plugins: &[Arc<dyn StagePlugin>]) -> Vec<ScheduledSystem> {
     use std::any::{Any, TypeId};
     use std::collections::{HashMap, HashSet};

@@ -47,7 +47,7 @@ use bevy::prelude::*;
 use bevy::render::storage::ShaderBuffer;
 
 use crate::rain::{RAIN_MAP_PARAMS, RainIntensity, RainMapParams};
-use kjk_game::scene::{SceneContent, game_to_bevy};
+use kjk_game::scene::{PrimaryScene, game_to_bevy, primary_scene_changed};
 
 /// How many fog pockets and steam plumes the fog grid takes.
 pub const MAX_POCKETS: usize = 24;
@@ -491,7 +491,7 @@ impl Plugin for WeatherAirPlugin {
             .add_systems(
                 Update,
                 load.after(crate::spawn::spawn_scene)
-                    .run_if(resource_exists_and_changed::<SceneContent>),
+                    .run_if(primary_scene_changed),
             )
             .add_systems(
                 PostUpdate,
@@ -503,12 +503,15 @@ impl Plugin for WeatherAirPlugin {
 }
 
 /// Reads the new area's profile.
-fn load(scene: Res<SceneContent>, mut area: ResMut<AreaProfile>, mut now: ResMut<AirNow>) {
+fn load(primary: PrimaryScene, mut area: ResMut<AreaProfile>, mut now: ResMut<AirNow>) {
     *now = AirNow::default();
+    let Some(scene) = primary.get() else {
+        *area = AreaProfile::default();
+        return;
+    };
     // An area without a look file has no profile, so its weather, its fog
     // and its clear colour stay as the area file makes them.
     let Some((file, look)) = scene
-        .0
         .look
         .as_deref()
         .and_then(|file| Some((file, file.area.as_ref()?)))
@@ -516,10 +519,9 @@ fn load(scene: Res<SceneContent>, mut area: ResMut<AreaProfile>, mut now: ResMut
         *area = AreaProfile::default();
         return;
     };
-    let module = kjk_game::pipelines::module_of(&scene.0.name);
-    let profile = WeatherProfile::new(&scene.0, look, &file.table);
+    let module = kjk_game::pipelines::module_of(&scene.name);
+    let profile = WeatherProfile::new(scene, look, &file.table);
     let sun = scene
-        .0
         .probes
         .sun
         .map(|sun| (sun.way.normalize_or_zero(), sun.colour));
@@ -533,11 +535,11 @@ fn load(scene: Res<SceneContent>, mut area: ResMut<AreaProfile>, mut now: ResMut
         profile.chances.snow,
         profile.wind.length(),
         profile.density,
-        scene.0.area_light().fog,
+        scene.area_light().fog,
         profile.pockets.len()
     );
     *area = AreaProfile {
-        made_fog: scene.0.area_light().fog,
+        made_fog: scene.area_light().fog,
         made_height_fog: look.height_fog_density,
         look_rain: look.rain.is_some(),
         profile: Some(profile),

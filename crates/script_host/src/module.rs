@@ -508,18 +508,60 @@ impl EventHook for ScriptModule {
         if !self.filter.matches_topic(&event.topic) || !self.has_function("on_event") {
             return Ok(());
         }
+        // Compile-time guard: Rhai `payload_bytes` array can always hold a full
+        // `MAX_EVENT_PAYLOAD_BYTES` event payload without hitting `MAX_ARRAY_SIZE`.
+        const _: () =
+            assert!(sim_core::cold_cx::MAX_EVENT_PAYLOAD_BYTES <= crate::limits::MAX_ARRAY_SIZE);
+        // Leave headroom under `MAX_STRING_SIZE = 1_024` for the 64-byte topic
+        // while keeping lossy-decoded KOTOR cp1252 text readable when invalid UTF-8.
+        const MAX_EVENT_PAYLOAD_STRING_BYTES: usize = 960;
+
         let mut ctx = Map::new();
         ctx.insert("topic".into(), Dynamic::from(event.topic.clone()));
-        ctx.insert(
-            "payload".into(),
-            Dynamic::from(String::from_utf8_lossy(&event.payload).into_owned()),
-        );
+        let payload_bytes: rhai::Array = event
+            .payload
+            .iter()
+            .map(|&b| Dynamic::from(i64::from(b)))
+            .collect();
+        ctx.insert("payload_bytes".into(), Dynamic::from(payload_bytes));
+        match std::str::from_utf8(&event.payload) {
+            Ok(valid) => {
+                ctx.insert("payload".into(), Dynamic::from(valid.to_owned()));
+                ctx.insert("payload_utf8".into(), Dynamic::from(true));
+            }
+            Err(_) => {
+                let mut lossy = String::from_utf8_lossy(&event.payload).into_owned();
+                if lossy.len() > MAX_EVENT_PAYLOAD_STRING_BYTES {
+                    let mut cut = MAX_EVENT_PAYLOAD_STRING_BYTES;
+                    while cut > 0 && !lossy.is_char_boundary(cut) {
+                        cut -= 1;
+                    }
+                    lossy.truncate(cut);
+                }
+                ctx.insert("payload".into(), Dynamic::from(lossy));
+                ctx.insert("payload_utf8".into(), Dynamic::from(false));
+            }
+        }
         ctx.insert("wave".into(), Dynamic::from(i64::from(wave)));
         ctx.insert(
             "emitter_mod_index".into(),
             Dynamic::from(i64::from(event.emitter_mod_index)),
         );
         ctx.insert("sequence".into(), Dynamic::from(i64::from(event.sequence)));
+        ctx.insert(
+            "tick".into(),
+            Dynamic::from(i64::try_from(event.tick).unwrap_or(i64::MAX)),
+        );
+        ctx.insert("cell".into(), Dynamic::from(i64::from(event.cell.0)));
+        let actors: rhai::Array = event
+            .actors
+            .iter()
+            .map(|actor| match actor {
+                Some(id) => Dynamic::from(i64::from(id.0)),
+                None => Dynamic::UNIT,
+            })
+            .collect();
+        ctx.insert("actors".into(), Dynamic::from(actors));
         self.call_hook("on_event", (ctx,), cx, None)
             .map(|_| ())
             .map_err(|e| e.to_string())

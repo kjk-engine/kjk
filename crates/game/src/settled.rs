@@ -17,7 +17,8 @@
 //!   have it.
 //!
 //! A body and a weapon are fitted to each other once (`Fit`), on another
-//! thread. Until that is done the hands are as the clips have them.
+//! thread. Until that is done the hands are as the clips have them. A body in
+//! clothes is measured without them (`character_gen::undressed`).
 //!
 //! `KJK_SETTLE=off` leaves the feet and the hands as the clips have them, to
 //! compare, `KJK_SETTLE=feet` settles the feet alone and `KJK_SETTLE=hands`
@@ -27,12 +28,16 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use asset_odyssey::anim::AnimationIr;
-use asset_odyssey::model::ModelIr;
+use asset_odyssey::model::{MeshIr, ModelIr};
 use bevy::prelude::*;
 use bevy::tasks::AsyncComputeTaskPool;
 use body_fit::{Body, Bones, Fitting, Floor, Grips, Joint, Manner, Weapon, Wound, bodies};
+use character_gen::undressed::undressed;
 
 use crate::transforms::Transforms;
+
+#[cfg(feature = "probes")]
+pub(crate) mod probes;
 
 /// From how far (metres) from the camera a body's feet and hands stay as the
 /// clips have them.
@@ -178,19 +183,32 @@ fn later(work: impl FnOnce() + Send + 'static) {
 impl Fit {
     /// `None` for a body that is not one of the new ones. `ready` has KOTOR's
     /// ready stances by their numbers.
+    ///
+    /// A body in clothes is measured on its whole skin. The game knows the skin
+    /// of the bodies that it dressed itself (`crate::remade`). `skin` is the
+    /// skin of a body that kjk Studio dressed.
     pub fn new(
         ir: impl std::ops::Deref<Target = ModelIr> + Send + 'static,
+        skin: Option<Vec<MeshIr>>,
         ready: HashMap<u8, Arc<AnimationIr>>,
     ) -> Option<Arc<Fit>> {
         let bodies = bodies().filter(|bodies| bodies.knows(&ir))?;
+        let dressed = crate::remade::of(&ir.name);
         let fit = Arc::new(Fit {
             body: OnceLock::new(),
             grips: Mutex::default(),
         });
         let made = fit.clone();
         later(move || {
-            made.body
-                .get_or_init(|| bodies.body(&ir, &|number| ready.get(&number).cloned()));
+            made.body.get_or_init(|| {
+                let whole = match (&dressed, &skin) {
+                    (Some(dressed), _) => dressed.undressed(),
+                    (None, Some(skin)) => Some(undressed(&ir, skin)),
+                    (None, None) => None,
+                };
+                let ir = whole.as_ref().unwrap_or(&ir);
+                bodies.body(ir, &|number| ready.get(&number).cloned())
+            });
         });
         Some(fit)
     }

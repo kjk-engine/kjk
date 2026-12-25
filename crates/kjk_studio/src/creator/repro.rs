@@ -169,7 +169,10 @@ pub(super) fn words(person: &Person) -> Vec<String> {
             (parts.iter()).map(move |(part, color)| format!("{thing}.{part}:{}", three(*color)))
         });
         put("dye", dyes.collect());
-        let gear = outfit.equipment.iter().map(|(slot, name)| format!("{slot}:{name}"));
+        let gear = outfit
+            .equipment
+            .iter()
+            .map(|(slot, name)| format!("{slot}:{name}"));
         put("gear", gear.collect());
     }
     out

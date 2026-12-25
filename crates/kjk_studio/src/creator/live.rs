@@ -10,14 +10,17 @@ use bevy::math::Affine3A;
 use bevy::mesh::VertexAttributeValues;
 use bevy::mesh::skinning::{SkinnedMesh, SkinnedMeshInverseBindposes};
 use bevy::prelude::*;
+use character_gen::helper_joints;
+use game_render::helper_joints::HelperJoints;
 use game_render::material::OdysseyMaterial;
 use game_render::shadow_tiles::{Baked, ShadowMesh};
+use kjk_game::arms_out::ArmsSpread;
 use kjk_game::face_rig::FaceRig;
-use kjk_game::scene::{FlyCamera, SceneContent, SceneModel, game_to_bevy, to_mat4};
+use kjk_game::scene::{ActiveScenes, FlyCamera, PrimaryScene, SceneModel, game_to_bevy, to_mat4};
 use kjk_game::viewer::LoadedScene;
 
 use super::worker::Which;
-use super::{Creator, StyleKind, hair, skin_key, view};
+use super::{Creator, Dressed, StyleKind, hair, skin_key, view};
 use crate::character::{CharacterState, PendingAction, start_speech_preview};
 use crate::state::EditorState;
 
@@ -70,6 +73,12 @@ pub(crate) struct Window<'w, 's> {
     places: Query<'w, 's, &'static GlobalTransform>,
     cameras: Query<'w, 's, Entity, With<FlyCamera>>,
     camera_request: ResMut<'w, console::CameraRequest>,
+}
+
+impl Standing {
+    pub(super) fn root(&self) -> Entity {
+        self.root
+    }
 }
 
 impl Window<'_, '_> {
@@ -128,6 +137,17 @@ impl Window<'_, '_> {
         self.commands.entity(on.root).remove::<ShadowMesh>();
         for part in on.parts.iter().flatten() {
             self.commands.entity(part.entity).remove::<Baked>();
+        }
+    }
+
+    /// Lets the helper joints of the clothes follow the bones of `ir` as these
+    /// are now, and the arms stay out of thick clothes.
+    fn follow_bones(&mut self, on: &Standing, dressed: &Dressed, ir: &ModelIr) {
+        if let Some(joints) = HelperJoints::new(&dressed.joints, &on.nodes) {
+            self.commands.entity(on.root).insert(joints);
+        }
+        if let Some(arms) = ArmsSpread::new(&ir.nodes, &on.nodes, dressed.arms_out()) {
+            arms.put_on(&mut self.commands.entity(on.root));
         }
     }
 
@@ -301,13 +321,13 @@ impl Window<'_, '_> {
 pub(crate) fn apply_live(
     mut state: ResMut<EditorState>,
     mut cs: ResMut<CharacterState>,
-    scene: Option<ResMut<SceneContent>>,
+    mut scenes: Option<ResMut<ActiveScenes>>,
     mut window: Window,
 ) {
     let cs = &mut *cs;
-    let Some(mut scene) = scene else { return };
-    // The scene is spawned anew when it counts as changed.
-    let scene = &mut scene.bypass_change_detection().0;
+    let Some(scene) = scenes.as_deref_mut().and_then(ActiveScenes::primary_mut) else {
+        return;
+    };
     let (Some(body), Some(head)) = (cs.body_model_idx, cs.head_model_idx) else {
         return;
     };
@@ -363,12 +383,12 @@ pub(crate) fn apply_live(
 /// their places for the frame, so an object never trails behind the body.
 pub(crate) fn hold_equipment(
     cs: Res<CharacterState>,
-    scene: Option<Res<SceneContent>>,
+    primary: PrimaryScene,
     models: Query<(Entity, &SceneModel)>,
     children: Query<&Children>,
     mut places: Query<(&mut Transform, &mut GlobalTransform)>,
 ) {
-    let (Some(scene), Some(body)) = (scene, cs.body_model_idx) else {
+    let (Some(scene), Some(body)) = (primary.get(), cs.body_model_idx) else {
         return;
     };
     let Some(rig) = &cs.creator.rig else { return };
@@ -376,7 +396,7 @@ pub(crate) fn hold_equipment(
         return;
     }
     let find = |index: usize| models.iter().find(|(_, model)| model.index == index);
-    let (Some(placed), Some((_, on))) = (scene.0.models.get(body), find(body)) else {
+    let (Some(placed), Some((_, on))) = (scene.models.get(body), find(body)) else {
         return;
     };
     let ir = &placed.ir;
@@ -468,6 +488,7 @@ impl Creator {
         if let Some(parts) = &rig.parts {
             window.cast_alone(&parts.body);
             window.cast_alone(&parts.head);
+            window.follow_bones(&parts.body, &rig.dressed, &on_body.ir);
             let lost = |on: &Standing| on.parts.iter().filter(|part| part.is_none()).count();
             info!(
                 target: "studio",
@@ -504,6 +525,9 @@ impl Creator {
             count += moved.len();
             let ir = &scene.models[parts.body.index].ir;
             window.write_meshes(&parts.body, ir, &moved, scene);
+            if let Some(loose) = &mut rig.loose {
+                loose.shape(&rig.bank, &rig.weights, ir);
+            }
         }
         let ir = &mut scene.models[parts.head.index].ir;
         let mut moved = rig.head.apply(&rig.bank, sum, &changes, false, ir);
@@ -526,6 +550,9 @@ impl Creator {
         let ir = &scene.models[parts.head.index].ir;
         window.write_meshes(&parts.head, ir, &moved, scene);
         if changes.nodes {
+            let ir = &mut scene.models[parts.body.index].ir;
+            helper_joints::settle(ir, &mut rig.dressed.joints);
+            window.follow_bones(&parts.body, &rig.dressed, ir);
             window.write_bones(&parts.body, scene);
             window.write_bones(&parts.head, scene);
             let [body, head] = [&parts.body, &parts.head].map(|on| &scene.models[on.index].ir);
@@ -582,7 +609,7 @@ impl Creator {
         let outfit = self.person().outfit.as_ref();
         let tints = outfit
             .map(|outfit| outfit.tints.clone())
-            .unwrap_or_default();
+            .unwrap_or_else(super::file::Tints::new);
         let Some(rig) = &mut self.rig else { return };
         let Some(parts) = &mut rig.parts else { return };
         rig.dressed.asked.tints = tints;

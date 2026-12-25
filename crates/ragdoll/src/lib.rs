@@ -19,6 +19,7 @@ mod auto;
 mod body;
 pub mod cut;
 pub mod humanoid;
+mod outline;
 #[cfg(feature = "probes")]
 pub mod probes;
 pub mod slice;

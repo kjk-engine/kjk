@@ -4,6 +4,7 @@
 //! draws the same race, a save or recording carries it, and its hash
 //! covers it.
 
+use crate::math::DetFloat as _;
 use std::collections::BTreeMap;
 
 use collision::trig;
@@ -81,7 +82,7 @@ impl Mover {
         for axis in 0..3 {
             let (low, high) = (self.tunnel_neg[axis], self.tunnel_pos[axis]);
             if !rules.player.tunnel_infinite[axis] {
-                self.offset[axis] = self.offset[axis].clamp(low.min(high), high.max(low));
+                self.offset[axis] = self.offset[axis].clamp(low.fmin(high), high.fmax(low));
             }
         }
     }
@@ -213,7 +214,7 @@ pub const LEAVE_WAIT_MS: u64 = rules::minigames::coop::LEAVE_WAIT_MS;
 #[cfg(feature = "probes")]
 pub(super) const START_SPEED: f32 = rules::minigames::speed::START;
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct Course {
     pub time_ms: u64,
     /// Whether the things' create hooks have run.
@@ -1058,9 +1059,9 @@ impl Course {
                 if std::mem::take(&mut self.bumped) {
                     // Held.
                 } else if mover.speed > mover.max_speed {
-                    mover.speed = (mover.speed - step).max(mover.max_speed);
+                    mover.speed = (mover.speed - step).fmax(mover.max_speed);
                 } else {
-                    mover.speed = (mover.speed + step).min(mover.max_speed);
+                    mover.speed = (mover.speed + step).fmin(mover.max_speed);
                 }
                 if rules.movement_per_sec > 0.0 && !creating {
                     mover.speed / rules.movement_per_sec
@@ -1332,7 +1333,7 @@ impl Course {
     /// radii, or the enemy's own `reach` when that is more (QUIRKS.md
     /// Q-0766).
     pub fn pad_reach(&self, n: usize) -> f32 {
-        (self.movers[0].radius + self.movers[n].radius).max(self.movers[n].reach)
+        (self.movers[0].radius + self.movers[n].radius).fmax(self.movers[n].reach)
     }
 
     /// The player meets enemies it may pass through and obstacles, each
@@ -1899,7 +1900,7 @@ fn turn_within(
         if offset[axis] >= low && offset[axis] <= high {
             continue;
         }
-        offset[axis] = offset[axis].clamp(low.min(high), high.max(low));
+        offset[axis] = offset[axis].clamp(low.fmin(high), high.fmax(low));
         if let Some(k) = (0..2).find(|&k| mouse_axis(rules, k) == axis) {
             aim_from_offset(rules, k, offset, command.angles, aim_from);
         }
@@ -1990,8 +1991,8 @@ fn passes_into((from, to): (Vec3, Vec3), centre: Vec3, extent: Vec3) -> bool {
             (low - from[axis]) / way[axis],
             (high - from[axis]) / way[axis],
         );
-        enter = enter.max(a.min(b));
-        leave = leave.min(a.max(b));
+        enter = enter.fmax(a.fmin(b));
+        leave = leave.fmin(a.fmax(b));
         if enter > leave {
             return false;
         }

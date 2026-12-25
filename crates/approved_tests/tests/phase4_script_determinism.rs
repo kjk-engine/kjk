@@ -565,3 +565,173 @@ fn bounty_board_sample_end_to_end_and_deterministic_digest() {
         std::fs::write(&path, report).expect("write KJK_SCRIPT_DIGESTS");
     }
 }
+
+#[test]
+fn seam6_rhai_binary_event_payload_lossless_and_utf8_guarded() {
+    approved_tests::init_stage_plugins();
+    use sim_core::cold_cx::{DeferredModEvent, MAX_EVENT_PAYLOAD_BYTES};
+    use sim_core::events::EventHook;
+
+    let src = r#"
+        fn on_event(ctx) {
+            kv_set("evt.utf8", ctx.payload_utf8);
+            kv_set("evt.text_len", ctx.payload.len());
+            if ctx.payload.len() <= 200 {
+                kv_set("evt.text", ctx.payload);
+            } else {
+                kv_set("evt.text", ctx.payload.sub_string(0, 16));
+            }
+            kv_set("evt.len", ctx.payload_bytes.len());
+            kv_set("evt.b0", ctx.payload_bytes[0]);
+            kv_set("evt.b1", ctx.payload_bytes[1]);
+            kv_set("evt.blast", ctx.payload_bytes[ctx.payload_bytes.len() - 1]);
+        }
+    "#;
+    let module = ScriptModule::load("bin-evt-mod", src, ScriptFilter::default()).expect("loads");
+    let mut kv = ModKvStore::new(7, vec![KvNamespaceSpec::default_for("bin-evt-mod")]);
+    let mut deferred = Vec::new();
+    let mut notices = Vec::new();
+    let mut components = ModComponentTables::new(Vec::new());
+
+    // 1. Worst-case 512-byte non-UTF-8 binary payload (every 0xFF expands to
+    // 3-byte U+FFFD = 1,536 B > MAX_STRING_SIZE = 1,024 if untruncated!).
+    let mut bin_payload = vec![0xFFu8; MAX_EVENT_PAYLOAD_BYTES];
+    bin_payload[1] = 0x00;
+    bin_payload[MAX_EVENT_PAYLOAD_BYTES - 1] = 0xAB;
+    let bin_evt = DeferredModEvent {
+        topic: "bin.packet".into(),
+        payload: bin_payload,
+        emitter_mod_index: 2,
+        emitter_priority: 0,
+        sequence: 11,
+        tick: 100,
+        cell: sim::CellId(3),
+        actors: [Some(sim::SimId(7)), None],
+    };
+    {
+        let mut backend = WorldColdBackend {
+            kv: &mut kv,
+            components: &mut components,
+            events: &mut deferred,
+            notices: &mut notices,
+        };
+        let mut cx = ColdCx::new("bin-evt-mod", 0, 0, false, &mut backend);
+        module
+            .on_event(&bin_evt, 0, &mut cx)
+            .expect("512-byte invalid UTF-8 payload must NOT fail MAX_STRING_SIZE");
+        cx.commit();
+    }
+    assert_eq!(
+        kv.get("bin-evt-mod", KvSync::AuthorityOnly, "evt.utf8"),
+        Some(&KvValue::Bool(false))
+    );
+    match kv.get("bin-evt-mod", KvSync::AuthorityOnly, "evt.text_len") {
+        Some(&KvValue::Int(n)) => {
+            assert!(
+                n > 0 && n <= 960,
+                "lossy payload length must stay bounded under MAX_STRING_SIZE (got {n})"
+            );
+        }
+        other => panic!("expected KvValue::Int for evt.text_len, got {other:?}"),
+    }
+    match kv.get("bin-evt-mod", KvSync::AuthorityOnly, "evt.text") {
+        Some(KvValue::Str(s)) => {
+            assert!(!s.is_empty(), "lossy payload prefix must remain readable");
+        }
+        other => panic!("expected KvValue::Str, got {other:?}"),
+    }
+    assert_eq!(
+        kv.get("bin-evt-mod", KvSync::AuthorityOnly, "evt.len"),
+        Some(&KvValue::Int(MAX_EVENT_PAYLOAD_BYTES as i64))
+    );
+    assert_eq!(
+        kv.get("bin-evt-mod", KvSync::AuthorityOnly, "evt.b0"),
+        Some(&KvValue::Int(0xFF))
+    );
+    assert_eq!(
+        kv.get("bin-evt-mod", KvSync::AuthorityOnly, "evt.b1"),
+        Some(&KvValue::Int(0x00))
+    );
+    assert_eq!(
+        kv.get("bin-evt-mod", KvSync::AuthorityOnly, "evt.blast"),
+        Some(&KvValue::Int(0xAB))
+    );
+
+    // 2. cp1252-like accented text preserves readable lossy text AND exact bytes (`Medium #9`).
+    let cp1252_evt = DeferredModEvent {
+        topic: "tlk.line".into(),
+        payload: b"Caf\xE9".to_vec(),
+        emitter_mod_index: 2,
+        emitter_priority: 0,
+        sequence: 12,
+        tick: 101,
+        cell: sim::CellId(0),
+        actors: [None, None],
+    };
+    {
+        let mut backend = WorldColdBackend {
+            kv: &mut kv,
+            components: &mut components,
+            events: &mut deferred,
+            notices: &mut notices,
+        };
+        let mut cx = ColdCx::new("bin-evt-mod", 0, 0, false, &mut backend);
+        module
+            .on_event(&cp1252_evt, 0, &mut cx)
+            .expect("cp1252 lossy payload succeeds");
+        cx.commit();
+    }
+    assert_eq!(
+        kv.get("bin-evt-mod", KvSync::AuthorityOnly, "evt.utf8"),
+        Some(&KvValue::Bool(false))
+    );
+    assert_eq!(
+        kv.get("bin-evt-mod", KvSync::AuthorityOnly, "evt.text"),
+        Some(&KvValue::Str("Caf\u{FFFD}".to_string()))
+    );
+    assert_eq!(
+        kv.get("bin-evt-mod", KvSync::AuthorityOnly, "evt.blast"),
+        Some(&KvValue::Int(0xE9))
+    );
+
+    // 3. Valid UTF-8 payload keeps `ctx.payload` exact AND populates `payload_bytes`.
+    let utf8_evt = DeferredModEvent {
+        topic: "text.packet".into(),
+        payload: b"hello".to_vec(),
+        emitter_mod_index: 2,
+        emitter_priority: 0,
+        sequence: 13,
+        tick: 102,
+        cell: sim::CellId(0),
+        actors: [None, None],
+    };
+    {
+        let mut backend = WorldColdBackend {
+            kv: &mut kv,
+            components: &mut components,
+            events: &mut deferred,
+            notices: &mut notices,
+        };
+        let mut cx = ColdCx::new("bin-evt-mod", 0, 0, false, &mut backend);
+        module
+            .on_event(&utf8_evt, 0, &mut cx)
+            .expect("UTF-8 event succeeds");
+        cx.commit();
+    }
+    assert_eq!(
+        kv.get("bin-evt-mod", KvSync::AuthorityOnly, "evt.utf8"),
+        Some(&KvValue::Bool(true))
+    );
+    assert_eq!(
+        kv.get("bin-evt-mod", KvSync::AuthorityOnly, "evt.text"),
+        Some(&KvValue::Str("hello".to_string()))
+    );
+    assert_eq!(
+        kv.get("bin-evt-mod", KvSync::AuthorityOnly, "evt.len"),
+        Some(&KvValue::Int(5))
+    );
+    assert_eq!(
+        kv.get("bin-evt-mod", KvSync::AuthorityOnly, "evt.b0"),
+        Some(&KvValue::Int(i64::from(b'h')))
+    );
+}

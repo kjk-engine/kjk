@@ -12,21 +12,21 @@ use std::sync::Arc;
 use std::time::{Instant, SystemTime};
 
 use asset_odyssey::face::FaceFile;
-use asset_odyssey::model::ModelIr;
+use asset_odyssey::model::{MeshIr, ModelIr};
 use asset_odyssey::texture::{TextureFacts, TextureIr};
 use bevy::prelude::*;
+use character_gen::{bank, follow, helper_joints, regions, shape};
 use kjk_game::material_maps::companion_key;
 use kjk_game::viewer::Placed;
 use vfs::resolver::Resolver;
 
 mod bake;
-mod bank;
 mod check;
 mod closet;
+mod cloth;
 mod clothes;
 mod commands;
 mod file;
-mod follow;
 mod glb;
 mod hair;
 mod history;
@@ -39,9 +39,7 @@ mod portrait;
 #[cfg(feature = "probes")]
 pub mod probes;
 mod random;
-mod regions;
 mod repro;
-mod shape;
 mod skin;
 mod swing;
 mod tiles;
@@ -52,10 +50,11 @@ mod worker;
 use bank::{Bank, BankSum, Changes, Side, Slider};
 use check::Check;
 pub(crate) use check::check_clothes;
+pub(crate) use cloth::{draw_guide, move_cloth};
 use clothes::{Dressed, Shaped, Wardrobe};
-pub(crate) use commands::{command, is_command, runs_at_once};
+pub(crate) use commands::{command, is_command};
 use file::KeyValue;
-pub(crate) use file::{Gender, Person};
+pub(crate) use file::{Gender, Person, good_id};
 use hair::{Style, StyleInfo, StyleKind, Worn};
 use history::History;
 use live::Parts;
@@ -91,6 +90,9 @@ struct Rig {
     dressed: Dressed,
     /// The parts of the skin and of the clothes that swing softly.
     swing: Swing,
+    /// The skirts, capes and wide sleeves of the clothes. None when the
+    /// clothes have no loose cloth.
+    loose: Option<cloth::Loose>,
     /// The models' places in the scene, and what stands there. They are
     /// found again after each spawn.
     parts: Option<Parts>,
@@ -202,6 +204,7 @@ pub(crate) struct Creator {
     bake: Option<bake::Running>,
     /// What the last bake said.
     baked: Option<Result<bake::Report, String>>,
+    cloth: cloth::Control,
 }
 
 impl Default for Creator {
@@ -241,6 +244,7 @@ impl Default for Creator {
             aim: None,
             bake: None,
             baked: None,
+            cloth: cloth::Control::default(),
         }
     }
 }
@@ -514,7 +518,11 @@ impl Creator {
             return;
         };
         self.gender = gender;
-        let asked = self.person().outfit.clone().unwrap_or_default();
+        let asked = self
+            .person()
+            .outfit
+            .clone()
+            .unwrap_or_else(file::Outfit::default);
         let start = Instant::now();
         let made = self.rig_of(resolver, (gender, bank), &asked, models, (body, head));
         self.times.clothes_ms = start.elapsed().as_secs_f32() * 1000.0;
@@ -550,6 +558,10 @@ impl Creator {
         }
         let ir = &mut models[body].ir;
         let mut dressed = self.put_outfits(resolver, gender, asked, ir, full_body.as_mut());
+        let loose = cloth::Loose::of(ir, &mut dressed).unwrap_or_else(|why| {
+            self.problem = Some(why);
+            None
+        });
         let on_body = Shaped::new(&bank, Side::Body, ir, full_body, &dressed.outfits);
         let far_head = full_head.is_some();
         let on_head = Shaped::new(&bank, Side::Head, &models[head].ir, full_head, &[])?;
@@ -566,6 +578,7 @@ impl Creator {
             styles: Vec::new(),
             dressed: Dressed::default(),
             swing: Swing::default(),
+            loose,
             parts: None,
             bank,
         };
@@ -577,6 +590,10 @@ impl Creator {
         rig.head.apply(&rig.bank, sum, &all, true, ir);
         if let Some(on_body) = &mut rig.body {
             on_body.apply(&rig.bank, sum, &all, true, &mut models[body].ir);
+        }
+        helper_joints::settle(&mut models[body].ir, &mut dressed.joints);
+        if let Some(loose) = &mut rig.loose {
+            loose.shape(&rig.bank, &rig.weights, &models[body].ir);
         }
         self.hide_covered(&mut dressed, &mut models[body].ir);
         dressed.tint_body(&mut models[body].ir);
@@ -598,6 +615,20 @@ impl Creator {
         self.marks = view::Marks::find(&models[body].ir, &models[head].ir);
         self.shaped = person;
         Ok(rig)
+    }
+
+    /// The skin and the underwear of the shown body `ir`, also where the
+    /// clothes cover them. None for a body without clothes.
+    pub(crate) fn whole_skin(&self, ir: &ModelIr) -> Option<Vec<MeshIr>> {
+        let rig = self.rig.as_ref()?;
+        let clothes = rig.dressed.outfits.iter().map(|(_, at)| at.start).min()?;
+        let file = rig.body.as_ref()?.file();
+        // The clothes only take triangles out of the shown body.
+        let whole = |(now, file): (&MeshIr, &MeshIr)| MeshIr {
+            indices: file.indices.clone(),
+            ..now.clone()
+        };
+        Some((ir.meshes.iter().zip(&file.meshes).take(clothes).map(whole)).collect())
     }
 
     /// Notes that textures were read again from their files, so the creator's
@@ -853,9 +884,7 @@ impl Creator {
 /// sports underwear, and the skin around it is a mesh of its own.
 fn take_bare(ir: &mut ModelIr) {
     let ModelIr { nodes, meshes, .. } = ir;
-    meshes.retain(|mesh| {
-        !(nodes[mesh.node].name.to_ascii_lowercase()).starts_with(model::BARE)
-    });
+    meshes.retain(|mesh| !(nodes[mesh.node].name.to_ascii_lowercase()).starts_with(model::BARE));
 }
 
 impl Rig {

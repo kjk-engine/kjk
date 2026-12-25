@@ -18,6 +18,8 @@ use asset_odyssey::texture::{Encoding, TextureIr, level_rgba};
 use bevy::prelude::*;
 use bevy::render::render_resource::ShaderType;
 
+use crate::fine_surface::Family;
+
 /// What a material with maps reads besides `OdysseyParams`
 /// (`odyssey_bindings.wesl`'s `MapParams`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, ShaderType)]
@@ -56,8 +58,8 @@ pub struct MapParams {
     /// by, w how much light passes through the thin parts that the `_rm`
     /// map's green marks (0 where the green is not a thickness).
     pub tone: Vec4,
-    /// What the surface's kind reads (`SurfaceKind`). `odyssey_eye.wesl` and
-    /// `odyssey_hair.wesl` say what each number is. On skin, x is how many
+    /// What the surface's kind reads (`SurfaceKind`). `odyssey_eye.wesl`,
+    /// `odyssey_hair.wesl` and `odyssey_fine.wesl` say what each number is. On skin, x is how many
     /// metres high the white of the `_w` picture stands above its black, 0
     /// without such a picture, and w the same for the folds of a smile. y is how
     /// much of a film of water lies on the skin, and z how large a lamp's mirror
@@ -84,14 +86,18 @@ pub enum SurfaceKind {
     WetLine,
     /// Hair on cards, brows and lashes (`hair_shader`).
     Hair,
+    /// A garment or a weapon whose threads, grain and scratches are drawn
+    /// from small repeating pictures (`fine_metres`, `fine_surface`).
+    Fine,
 }
 
 impl SurfaceKind {
-    pub const ALL: [SurfaceKind; 4] = [
+    pub const ALL: [SurfaceKind; 5] = [
         SurfaceKind::Plain,
         SurfaceKind::Eye,
         SurfaceKind::WetLine,
         SurfaceKind::Hair,
+        SurfaceKind::Fine,
     ];
 
     /// The switch the main shader draws it under, which its pipeline's defs
@@ -102,6 +108,7 @@ impl SurfaceKind {
             SurfaceKind::Eye => Some("EYE_SURFACE"),
             SurfaceKind::WetLine => Some("WET_LINE"),
             SurfaceKind::Hair => Some("HAIR_SURFACE"),
+            SurfaceKind::Fine => Some("FINE_SURFACE"),
         }
     }
 }
@@ -118,7 +125,7 @@ pub struct MaterialMaps {
     /// (`face_rig::wrinkles`).
     pub wrinkles: Option<Handle<Image>>,
     /// Its `_rm` map has texels with an alpha under 1, which carry the
-    /// paint coat.
+    /// paint coat, or its fine surface has a coat (`fine_coat`).
     pub coat: bool,
     /// What the surface is made of, from its texture's keys.
     pub kind: SurfaceKind,
@@ -271,6 +278,35 @@ pub struct MaterialLook {
     /// 1 blends the strands' edges with what is behind them (brows, lashes
     /// and down), in place of cutting them out. Such hair writes no depth.
     pub hair_soft: f32,
+    /// How many metres of the surface lie across the width of the texture.
+    /// Above 0 it turns the fine surface on (`SurfaceKind::Fine`): the
+    /// threads of cloth, the grain of leather, and the fine scratches of paint
+    /// and metal. The `_rm` map's alpha then names what each texel is made of
+    /// (`fine_surface::Family`).
+    pub fine_metres: f32,
+    /// How strong all of it is, 1 as in life.
+    pub fine_strength: f32,
+    /// How wide a thread of the fine cloth is, in millimetres.
+    pub fine_weave_mm: f32,
+    /// How wide a thread of the coarse cloth is, in millimetres.
+    pub fine_coarse_mm: f32,
+    /// How wide a grain of the leather is, in millimetres.
+    pub fine_leather_mm: f32,
+    /// How strong the scratches and the uneven surface of paint and metal
+    /// are, on top of `fine_strength`.
+    pub fine_scratches: f32,
+    /// How strong the soft shine at the outline of cloth is.
+    pub fine_shine: f32,
+    /// How strong the clear coat over painted plates is, from 0 (none) to 1.
+    /// The other keys of the clear coat shape it as they do elsewhere.
+    pub fine_coat: f32,
+    /// Above 0 the alpha of the colour texture holds how far a dot lies from
+    /// the edge of the nearest panel gap, slot or screw. The value is the
+    /// distance between black and white, in millimetres. Middle grey is the
+    /// edge, darker lies inside the gap and brighter lies on the surface. The
+    /// shader draws the gap from this distance, so it stays sharp however
+    /// near the camera is.
+    pub fine_gaps: f32,
 }
 
 impl Default for MaterialLook {
@@ -333,6 +369,15 @@ impl Default for MaterialLook {
             hair_inside: 1.0,
             hair_flow: 0.0,
             hair_soft: 0.0,
+            fine_metres: 0.0,
+            fine_strength: 1.0,
+            fine_weave_mm: 0.6,
+            fine_coarse_mm: 1.6,
+            fine_leather_mm: 1.4,
+            fine_scratches: 1.0,
+            fine_shine: 1.0,
+            fine_coat: 0.0,
+            fine_gaps: 0.0,
         }
     }
 }
@@ -342,7 +387,7 @@ const UNSET_COLOUR: [f32; 3] = [-1.0; 3];
 
 /// The keys of `MaterialLook`, as a look file and a companion map's TXI
 /// write them.
-pub const KEYS: [&str; 57] = [
+pub const KEYS: [&str; 66] = [
     "emissive_strength",
     "parallax_depth",
     "parallax_shadow",
@@ -400,6 +445,15 @@ pub const KEYS: [&str; 57] = [
     "hair_inside",
     "hair_flow",
     "hair_soft",
+    "fine_metres",
+    "fine_strength",
+    "fine_weave_mm",
+    "fine_coarse_mm",
+    "fine_leather_mm",
+    "fine_scratches",
+    "fine_shine",
+    "fine_coat",
+    "fine_gaps",
 ];
 
 /// The keys of `KEYS` that hold a colour: three numbers, red, green and
@@ -586,11 +640,21 @@ impl MaterialLook {
             hair_inside: unit("hair_inside", base.hair_inside),
             hair_flow: unit("hair_flow", base.hair_flow),
             hair_soft: unit("hair_soft", base.hair_soft),
+            fine_metres: get("fine_metres", base.fine_metres).clamp(0.0, 100.0),
+            fine_strength: get("fine_strength", base.fine_strength).clamp(0.0, 2.0),
+            fine_weave_mm: get("fine_weave_mm", base.fine_weave_mm).clamp(0.2, 10.0),
+            fine_coarse_mm: get("fine_coarse_mm", base.fine_coarse_mm).clamp(0.2, 20.0),
+            fine_leather_mm: get("fine_leather_mm", base.fine_leather_mm).clamp(0.2, 20.0),
+            fine_scratches: get("fine_scratches", base.fine_scratches).clamp(0.0, 2.0),
+            fine_shine: get("fine_shine", base.fine_shine).clamp(0.0, 3.0),
+            fine_coat: unit("fine_coat", base.fine_coat),
+            fine_gaps: get("fine_gaps", base.fine_gaps).clamp(0.0, 20.0),
         }
     }
 
     /// What the surface is made of. A texture that asks for more than one
-    /// kind is an eye before it is hair, and hair before it is water.
+    /// kind is an eye before it is hair, hair before it is water, and skin
+    /// before it is a garment.
     pub fn kind(&self) -> SurfaceKind {
         if self.eye_shader > 0.5 {
             SurfaceKind::Eye
@@ -598,9 +662,17 @@ impl MaterialLook {
             SurfaceKind::Hair
         } else if self.wet_shader > 0.5 {
             SurfaceKind::WetLine
+        } else if self.fine_metres > 0.0 && self.skin_sss <= 0.0 && self.skin_sheen <= 0.0 {
+            SurfaceKind::Fine
         } else {
             SurfaceKind::Plain
         }
+    }
+
+    /// Whether the alpha of the colour texture holds the distance to panel
+    /// gaps (`fine_gaps`), and not what shines through.
+    pub fn has_gaps_in_alpha(&self) -> bool {
+        self.kind() == SurfaceKind::Fine && self.fine_gaps > 0.0
     }
 
     /// Whether it is living skin, which light goes into.
@@ -611,7 +683,14 @@ impl MaterialLook {
     /// Sets what the surface's kind reads in `params` (`MapParams::kind_a`
     /// to `kind_d`). `diffuse` is the surface's texture, which a colour that
     /// takes the texture's place is weighed against.
-    fn set_kind(&self, params: &mut MapParams, diffuse: Option<&TextureIr>) {
+    /// `known` finds the brightness of a part of that texture, and counts it
+    /// when nobody did before.
+    fn set_kind(
+        &self,
+        params: &mut MapParams,
+        diffuse: Option<&TextureIr>,
+        known: &dyn Fn(u32, &dyn Fn() -> Option<f32>) -> Option<f32>,
+    ) {
         let tint = |tint: [f32; 3], colour: [f32; 3], bright: &dyn Fn() -> Option<f32>| {
             if colour[0] < 0.0 {
                 return Vec3::from_array(tint).extend(0.0);
@@ -629,11 +708,14 @@ impl MaterialLook {
                     self.eye_rough,
                     self.eye_ring,
                 );
-                params.kind_b = tint(self.eye_tint, self.eye_color, &|| {
+                let bright = || {
                     mean_brightness(diffuse?, |uv| {
                         let from = uv.distance(Vec2::splat(0.5));
                         from > inner && from < outer
                     })
+                };
+                params.kind_b = tint(self.eye_tint, self.eye_color, &|| {
+                    known(self.eye_iris_r.to_bits(), &bright)
                 });
                 params.kind_c = Vec3::from_array(self.sclera_tint).extend(self.sclera_rough);
                 params.kind_d = Vec4::new(
@@ -659,7 +741,7 @@ impl MaterialLook {
                     self.hair_vary,
                 );
                 params.kind_b = tint(self.hair_tint, self.hair_color, &|| {
-                    mean_brightness(diffuse?, |_| true)
+                    known(0, &|| mean_brightness(diffuse?, |_| true))
                 });
                 params.kind_c = Vec4::new(
                     self.hair_root,
@@ -668,7 +750,41 @@ impl MaterialLook {
                     self.hair_inside,
                 );
             }
+            SurfaceKind::Fine => self.set_fine(params, diffuse),
         }
+    }
+
+    /// Sets what a fine surface reads: how often each picture repeats across
+    /// the texture, how steep its relief is, and how strong its light and
+    /// dark are, each in the order of `Family::ALL`.
+    fn set_fine(&self, params: &mut MapParams, diffuse: Option<&TextureIr>) {
+        // The texels are square, so a texture that is half as high as it is
+        // wide covers half as many metres that way.
+        let high = diffuse
+            .filter(|ir| ir.width > 0 && ir.height > 0)
+            .map_or(1.0, |ir| ir.height as f32 / ir.width as f32);
+        let gaps = self.fine_gaps / 1000.0;
+        params.kind_a = Vec4::new(high, self.fine_shine, self.fine_strength, gaps);
+        let each = |of: &dyn Fn(Family) -> f32| Vec4::from_array(Family::ALL.map(of));
+        params.kind_b = each(&|family| {
+            let one = match family {
+                Family::Hard => 1.0,
+                Family::Leather => self.fine_leather_mm,
+                Family::FineCloth => self.fine_weave_mm,
+                Family::CoarseCloth => self.fine_coarse_mm,
+            };
+            self.fine_metres * 1000.0 / (family.across() * one)
+        });
+        let strong = |family| {
+            self.fine_strength
+                * if family == Family::Hard {
+                    self.fine_scratches
+                } else {
+                    1.0
+                }
+        };
+        params.kind_c = each(&|family| family.steepest() * strong(family));
+        params.kind_d = each(&|family| family.shade() * strong(family));
     }
 
     /// Where the relief starts and ends fading, in metres: the far end is
@@ -721,7 +837,19 @@ pub const WRINKLE_RELIEF: f32 = 0.0012;
 /// under in the area's textures (`companion_key`).
 pub fn companions(texture: &str) -> [(String, String); 5] {
     let lower = texture.to_ascii_lowercase();
-    COMPANION_SUFFIXES.map(|suffix| (format!("{lower}{suffix}"), companion_key(&lower, suffix)))
+    let owner = maps_of(&lower);
+    COMPANION_SUFFIXES.map(|suffix| (format!("{owner}{suffix}"), companion_key(owner, suffix)))
+}
+
+/// The texture whose companion maps `texture` uses. The underwear of the hero
+/// bodies comes in five colours, such as `mpfbm_undw_olive`. All of them have
+/// the maps of `mpfbm_undw`.
+fn maps_of(texture: &str) -> &str {
+    const UNDERWEAR: &str = "_undw";
+    match texture.find("_undw_") {
+        Some(at) if texture.starts_with("mpfb") => &texture[..at + UNDERWEAR.len()],
+        _ => texture,
+    }
 }
 
 /// The key a companion map of `texture` is kept under in an area's
@@ -729,7 +857,7 @@ pub fn companions(texture: &str) -> [(String, String); 5] {
 /// `.kjk`, so a texture the game draws under the companion map's own name,
 /// such as Darth Bandon's head `n_darthband01_h`, is never taken for it.
 pub fn companion_key(texture: &str, suffix: &str) -> String {
-    format!("{}.kjk{suffix}", texture.to_ascii_lowercase())
+    format!("{}.kjk{suffix}", maps_of(&texture.to_ascii_lowercase()))
 }
 
 /// The maps of one area's materials, kept by its `Spawner`.
@@ -744,8 +872,20 @@ pub struct AreaMaps {
     pub prepared: HashMap<String, (Handle<Image>, PreparedHeight)>,
     /// The height maps that are one height everywhere, which are not drawn.
     pub flat: std::collections::HashSet<String>,
+    counted: std::cell::RefCell<Counted>,
+}
+
+/// What the maps ask of the texels of a texture. To read all texels of a
+/// large texture takes milliseconds, so the thread that reads a character
+/// does it before the frame that spawns the character (`AreaMaps::count`).
+#[derive(Debug, Clone, Default)]
+pub struct Counted {
     /// Whether each `_rm` map asked about has a paint coat (`rm_has_coat`).
-    coats: std::cell::RefCell<HashMap<String, bool>>,
+    coats: HashMap<String, bool>,
+    /// How bright each texture is whose brightness a colour is weighed
+    /// against (`mean_brightness`). The second part of the key holds the bits
+    /// of the radius of the iris for an eye, and 0 for any other surface.
+    bright: HashMap<(String, u32), Option<f32>>,
 }
 
 impl AreaMaps {
@@ -801,8 +941,31 @@ impl AreaMaps {
             textures: self.textures.clone(),
             prepared: self.prepared.clone(),
             flat: self.flat.clone(),
-            coats: Default::default(),
+            counted: Default::default(),
         }
+    }
+
+    /// Reads the texels of `textures` that the materials of `ir` ask about.
+    pub fn count(
+        &self,
+        ir: &asset_odyssey::model::ModelIr,
+        textures: &BTreeMap<String, TextureIr>,
+    ) {
+        for texture in ir.meshes.iter().filter_map(|part| part.texture.as_deref()) {
+            let with_rm = textures.contains_key(&companion_key(texture, "_rm"));
+            let there = |name: &str| textures.contains_key(name).then(Handle::default);
+            self.of(texture, with_rm, false, there, textures);
+        }
+    }
+
+    /// What was counted for these maps, for `know`.
+    pub fn counted(&self) -> Counted {
+        self.counted.borrow().clone()
+    }
+
+    /// Takes over what another thread counted for the same textures.
+    pub fn know(&mut self, counted: Counted) {
+        self.counted = counted.into();
     }
 
     /// How the maps of `texture` are drawn: the area's look, under what the
@@ -835,7 +998,8 @@ impl AreaMaps {
     /// map and height map, found by `handle`, and its paint coat when it has
     /// a `_rm` map (`with_rm`) whose texture `irs` holds. Its height map is
     /// left out unless `relief` allows it. A surface of a kind of its own
-    /// (`SurfaceKind`) takes neither a paint coat nor a height map. None when
+    /// (`SurfaceKind`) takes neither a paint coat nor a height map. Only the
+    /// painted plates of a fine surface can have a coat (`fine_coat`). None when
     /// it has no kind and none of the maps, or when `look` turns all of them
     /// off.
     pub fn of(
@@ -855,20 +1019,24 @@ impl AreaMaps {
         let height_map = handle(height.as_str()).filter(|_| {
             plain && relief && look.parallax_depth > 0.0 && !self.flat.contains(&height)
         });
+        let fine_coat = with_rm && kind == SurfaceKind::Fine && look.fine_coat > 0.0;
         let coat = with_rm
             && plain
             && (look.clear_coat > 0.0 || look.skin_sss > 0.0 || look.skin_sheen > 0.0)
-            && *self
-                .coats
-                .borrow_mut()
+            && *(self.counted.borrow_mut().coats)
                 .entry(rm.clone())
-                .or_insert_with(|| irs.get(&rm).is_some_and(rm_has_coat));
+                .or_insert_with(|| irs.get(&rm).is_some_and(rm_has_coat))
+            || fine_coat;
         if emissive.is_none() && height_map.is_none() && !coat && plain {
             return None;
         }
         let mut params = MapParams::default();
         let diffuse = irs.get(&texture.to_ascii_lowercase());
-        look.set_kind(&mut params, diffuse);
+        look.set_kind(&mut params, diffuse, &|part, count| {
+            let mut counted = self.counted.borrow_mut();
+            let key = (texture.to_ascii_lowercase(), part);
+            *counted.bright.entry(key).or_insert_with(count)
+        });
         if emissive.is_some() {
             params.glow.x = look.emissive_strength;
         }
@@ -904,7 +1072,9 @@ impl AreaMaps {
                 );
             }
         }
-        if coat {
+        if fine_coat {
+            params.paint = look.paint().with_x(look.fine_coat);
+        } else if coat {
             if look.skin_sss > 0.0 || look.skin_sheen > 0.0 {
                 // Living skin replaces the default `clear_coat = 1.0` car-paint
                 // layer with the dual-lobe sebum oil specular model so skin never
@@ -1434,7 +1604,7 @@ fn dilate_extrema_3x3(src: &[u8], w: usize, h: usize, clamp_edge: bool, is_max: 
             }
         }
     };
-    let threads = if w * h >= 1_048_576 {
+    let default_threads = if w * h >= 1_048_576 {
         std::thread::available_parallelism()
             .map(std::num::NonZeroUsize::get)
             .unwrap_or(1)
@@ -1442,6 +1612,7 @@ fn dilate_extrema_3x3(src: &[u8], w: usize, h: usize, clamp_edge: bool, is_max: 
     } else {
         1
     };
+    let (threads, _permits) = rules::task_budget::acquire_workers(default_threads);
     if threads <= 1 {
         horiz_rows(&mut horiz, 0);
         vert_rows(&mut out, &horiz, 0);
@@ -1826,7 +1997,7 @@ pub fn prepare_height_aux(ir: &TextureIr, look: &MaterialLook, per_metre: [f32; 
             }
         };
 
-        let threads = if aw0 * ah0 >= 262_144 {
+        let default_threads = if aw0 * ah0 >= 262_144 {
             std::thread::available_parallelism()
                 .map(std::num::NonZeroUsize::get)
                 .unwrap_or(1)
@@ -1834,6 +2005,7 @@ pub fn prepare_height_aux(ir: &TextureIr, look: &MaterialLook, per_metre: [f32; 
         } else {
             1
         };
+        let (threads, _permits) = rules::task_budget::acquire_workers(default_threads);
         if threads <= 1 {
             compute_rows(&mut r0, &mut g0, 0);
         } else {

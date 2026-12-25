@@ -390,7 +390,7 @@ pub(in crate::world) fn apply(
                     .iter()
                     .find(|(id, _)| id.0.0 == who.0)
                     .map(|(_, player)| player.0.origin);
-                let object_states: std::collections::HashMap<u32, crate::snapshot::ObjectState> =
+                let object_states: std::collections::BTreeMap<u32, crate::snapshot::ObjectState> =
                     objects
                         .iter()
                         .filter(|(id, _)| !destroyed_now.contains(&id.0.0))
@@ -445,6 +445,7 @@ pub(in crate::world) fn apply(
                         players.iter_mut().find(|(id, _)| id.0.0 == who.0)
                 {
                     let ps = &mut player.0;
+                    slide::end(ps);
                     ps.origin = free;
                     ps.velocity = [0.0; 3];
                     ps.face(yaw);
@@ -458,6 +459,7 @@ pub(in crate::world) fn apply(
             Change::Halt { who } => {
                 if let Some((_, mut player)) = players.iter_mut().find(|(id, _)| id.0.0 == who.0) {
                     let ps = &mut player.0;
+                    slide::end(ps);
                     ps.velocity = [0.0, 0.0, ps.velocity[2]];
                 }
             }
@@ -768,7 +770,7 @@ pub(in crate::world) fn apply(
                     let opened = (door.0, script::last::OPENED);
                     scripts.state.last.insert(opened, by.0);
                     if let Some(script) = facts.and_then(|facts| Hook::Open.of(facts)) {
-                        scripts.state.pending.push(Pending::new(script, door));
+                        scripts.state.pending.push_back(Pending::new(script, door));
                     }
                 }
             }

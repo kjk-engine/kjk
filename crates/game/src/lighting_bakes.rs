@@ -78,26 +78,12 @@ pub const SETTING_VALUE: &str = "baked";
 const CHECKS: &str = "lighting-check-v4";
 
 /// The files of a bake's set that the game loads, and so the files a
-/// download holds: the lightmaps (PNG / KLM / `.dir.png`), `fill.txt`, `floor.txt`,
-/// `unlit.txt`, `stored.txt`, `placeables.txt`, `props.txt`, `probes-hybrid.bin` and
-/// `fingerprint.txt`. Legacy `probes.txt` / `probes-sun.txt` remain read only
-/// by trial switches, and `detail-bake.txt` is the bake's log.
+/// download holds. A mod's `bakes/<module>/` holds the same files, so one
+/// list names them (`level_data::is_bake_file`). Legacy `probes.txt` /
+/// `probes-sun.txt` remain read only by trial switches, and
+/// `detail-bake.txt` is the bake's log.
 pub fn shipped(file: &str) -> bool {
-    let file = file.to_ascii_lowercase();
-    file.ends_with(".png")
-        || file.ends_with(".klm")
-        || matches!(
-            file.as_str(),
-            "fill.txt"
-                | "floor.txt"
-                | "unlit.txt"
-                | "placeables.txt"
-                | crate::project_props::BAKED_PROPS
-                | crate::light_probes::HYBRID_FILE
-                | crate::light_probes::HYBRID_BIN_FILE
-                | crate::stored_fill::STORED_FILE
-                | bake_fingerprint::FILE
-        )
+    ::level_data::is_bake_file(file)
 }
 
 /// The zip of a download, as its manifest names it.
@@ -897,9 +883,10 @@ fn each_area<T: Send>(
         }
     }
     let next = std::sync::atomic::AtomicUsize::new(0);
-    let threads = std::thread::available_parallelism()
+    let default_threads = std::thread::available_parallelism()
         .map_or(1, std::num::NonZeroUsize::get)
         .clamp(1, 8);
+    let (threads, _permits) = rules::task_budget::acquire_workers(default_threads);
     let (send, receive) = std::sync::mpsc::channel::<(String, T)>();
     let mut answers: BTreeMap<String, T> = BTreeMap::new();
     std::thread::scope(|scope| {
@@ -1601,6 +1588,19 @@ pub fn chosen() -> bool {
 /// (`viewer::module_scene`).
 pub fn next_area() -> bool {
     with_choice(|choice| choice.wanted)
+}
+
+/// Whether the lighting download has an area of `module`, whose name ends
+/// with the area's in both games (`tat_m17aa` holds `m17aa`).
+pub fn may_bake(module: &str) -> bool {
+    let module = module.to_ascii_lowercase();
+    next_area()
+        && folders().iter().any(|folder| {
+            folder
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|area| module.ends_with(&area.to_ascii_lowercase()))
+        })
 }
 
 /// Notes that the player set the options' Lighting, to Enhanced Lightmaps

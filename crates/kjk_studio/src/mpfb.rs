@@ -5,8 +5,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::{Arc, Mutex};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use bevy::mesh::{Indices, VertexAttributeValues};
@@ -17,7 +17,7 @@ use character_gen::soft_body::{
     SoftBodySolver, SoftBodyWeightBank,
 };
 use game_render::material::OdysseyMaterial;
-use kjk_game::scene::{SceneContent, SceneModel};
+use kjk_game::scene::{ActiveScenes, PrimaryScene, SceneModel};
 
 use crate::character::{CharacterState, PendingAction};
 use crate::state::EditorState;
@@ -1532,7 +1532,10 @@ impl MorphMeshRole {
     }
 
     fn is_skin_surface(self) -> bool {
-        matches!(self, Self::BodyClothed | Self::BodyBare | Self::Head | Self::Other)
+        matches!(
+            self,
+            Self::BodyClothed | Self::BodyBare | Self::Head | Self::Other
+        )
     }
 }
 
@@ -2051,7 +2054,7 @@ fn load_swatch_texture_ir(
 pub(crate) fn apply_live_mpfb_morph(
     state: Res<EditorState>,
     mut cs: ResMut<CharacterState>,
-    scene: Option<ResMut<SceneContent>>,
+    mut scenes: Option<ResMut<ActiveScenes>>,
     scene_models: Query<(Entity, &SceneModel)>,
     children_q: Query<&Children>,
     mut mesh_q: Query<&mut Mesh3d>,
@@ -2062,10 +2065,9 @@ pub(crate) fn apply_live_mpfb_morph(
     mut materials: ResMut<Assets<OdysseyMaterial>>,
     mut images: ResMut<Assets<Image>>,
 ) {
-    let Some(mut scene) = scene else {
+    let Some(scene_ref) = scenes.as_deref_mut().and_then(ActiveScenes::primary_mut) else {
         return;
     };
-    let scene_ref = scene.bypass_change_detection();
     // A character with a version 2 bank belongs to the character creator.
     if cs.creator.is_active() {
         return;
@@ -2109,18 +2111,16 @@ pub(crate) fn apply_live_mpfb_morph(
         match cached_ir {
             Ok(capped) => {
                 let key = scene_ref
-                    .0
                     .textures
                     .keys()
                     .find(|k| k.eq_ignore_ascii_case(&base_stem))
                     .cloned()
                     .unwrap_or_else(|| base_stem.clone());
                 if scene_ref
-                    .0
                     .images
                     .replace_variants(&key, &capped, &mut images)
                 {
-                    scene_ref.0.textures.insert(key, capped);
+                    scene_ref.textures.insert(key, capped);
                     let ms = t0.elapsed().as_secs_f32() * 1000.0;
                     eprintln!("[mpfb] swatch {prefix} -> {color} in {ms:.3} ms");
                     cs.mpfb.last_status = format!("Underwear -> {color} ({ms:.2} ms)");
@@ -2222,7 +2222,9 @@ pub(crate) fn apply_live_mpfb_morph(
     }
 
     // 2b. Load / RAM-cache Stage C soft-body weight sidecar (`{prefix}.kjkphys`, optional)
-    let phys_path = mod_dir.join("mpfb_morphs").join(format!("{prefix}.kjkphys"));
+    let phys_path = mod_dir
+        .join("mpfb_morphs")
+        .join(format!("{prefix}.kjkphys"));
     let phys_mtime = std::fs::metadata(&phys_path)
         .and_then(|m| m.modified())
         .ok();
@@ -2318,7 +2320,6 @@ pub(crate) fn apply_live_mpfb_morph(
                     (body_idx, body_sm)
                 };
                 let search_root = scene_ref
-                    .0
                     .models
                     .get(model_idx)
                     .and_then(|placed| {
@@ -2406,7 +2407,6 @@ pub(crate) fn apply_live_mpfb_morph(
         cs.mpfb.live.bound_body_root = Some(body_root);
         cs.mpfb.live.bound_head_root = Some(head_root);
         cs.mpfb.live.phys_bone_cache = scene_ref
-            .0
             .models
             .get(body_idx)
             .map(|placed| build_soft_body_bone_cache(body_root, &placed.ir, body_sm))
@@ -2442,13 +2442,18 @@ pub(crate) fn apply_live_mpfb_morph(
         // The rule goes by the names of the meshes, so the smaller models for
         // a distance follow it too. The bank does not fit their points, and
         // they have no entry in `bound_meshes`.
-        let parts: Vec<(MorphMeshRole, usize)> = (scene_ref.0.models.get(body_idx))
+        let parts: Vec<(MorphMeshRole, usize)> = (scene_ref.models.get(body_idx))
             .map(|placed| {
                 (placed.ir.meshes.iter())
-                    .map(|mesh| (MorphMeshRole::from_name(&placed.ir.nodes[mesh.node].name), mesh.node))
+                    .map(|mesh| {
+                        (
+                            MorphMeshRole::from_name(&placed.ir.nodes[mesh.node].name),
+                            mesh.node,
+                        )
+                    })
                     .collect()
             })
-            .unwrap_or_default();
+            .unwrap_or_else(Vec::new);
         let has = |wanted| parts.iter().any(|(role, _)| *role == wanted);
         let two_bodies = has(MorphMeshRole::BodyClothed) && has(MorphMeshRole::BodyBare);
         for (role, node) in parts {
@@ -2457,7 +2462,8 @@ pub(crate) fn apply_live_mpfb_morph(
                 MorphMeshRole::BodyBare => !underwear_on,
                 _ => continue,
             };
-            let Some(children) = (body_sm.nodes.get(node)).and_then(|node| children_q.get(*node).ok())
+            let Some(children) =
+                (body_sm.nodes.get(node)).and_then(|node| children_q.get(*node).ok())
             else {
                 continue;
             };
@@ -2532,13 +2538,9 @@ pub(crate) fn apply_live_mpfb_morph(
             };
             let cup_scale = (0.35 + 0.85 * cupsize).clamp(0.25, 1.20);
             let firm_scale = (1.18 - 0.36 * firmness).clamp(0.75, 1.18);
-            (0.78 * cup_scale * firm_scale)
-                .clamp(0.20, 1.15)
-                * native_w
-                * chest_fit_scale
+            (0.78 * cup_scale * firm_scale).clamp(0.20, 1.15) * native_w * chest_fit_scale
         } else {
-            (0.72 + 0.24 * pectorals + 0.18 * muscle
-                - 0.45 * ((weight - 0.48).max(0.0) * 2.0))
+            (0.72 + 0.24 * pectorals + 0.18 * muscle - 0.45 * ((weight - 0.48).max(0.0) * 2.0))
                 .clamp(0.28, 1.08)
                 * native_w
         };
@@ -2691,11 +2693,7 @@ fn build_soft_body_bone_cache(
 fn sample_region_from_skin_mat(m_skin: Mat4, pivot_kotor: [f32; 3]) -> RegionBoneSample {
     let attach = m_skin.transform_point3(Vec3::from_array(pivot_kotor));
     // Orthonormalize upper 3x3 columns (KOTOR local -> Bevy world), then transpose rows (Bevy world -> KOTOR local)
-    let x_col = m_skin
-        .x_axis
-        .truncate()
-        .try_normalize()
-        .unwrap_or(Vec3::X);
+    let x_col = m_skin.x_axis.truncate().try_normalize().unwrap_or(Vec3::X);
     let y_raw = m_skin.y_axis.truncate();
     let y_col = (y_raw - x_col * y_raw.dot(x_col))
         .try_normalize()
@@ -2757,7 +2755,7 @@ fn tick_creator_soft_body(
     dt: f32,
     cs: &mut CharacterState,
     globals: &Query<&GlobalTransform>,
-    scene: &kjk_game::scene::SceneContent,
+    scene: &kjk_game::viewer::LoadedScene,
     meshes: &mut Assets<Mesh>,
 ) {
     let Some(on) = cs.creator.carriers(scene, globals) else {
@@ -2782,18 +2780,16 @@ pub(crate) fn tick_soft_body_physics(
     time: Res<Time>,
     mut cs: ResMut<CharacterState>,
     globals: Query<&GlobalTransform>,
-    scene: Option<Res<kjk_game::scene::SceneContent>>,
+    primary: PrimaryScene,
     mut meshes: ResMut<Assets<Mesh>>,
 ) {
     if cs.creator.is_active() {
-        if let Some(scene) = scene {
-            tick_creator_soft_body(time.delta_secs(), &mut cs, &globals, &scene, &mut meshes);
+        if let Some(scene) = primary.get() {
+            tick_creator_soft_body(time.delta_secs(), &mut cs, &globals, scene, &mut meshes);
         }
         return;
     }
-    if !cs.mpfb.live.mhr_instant_mode
-        || cs.mpfb.live.bound_meshes.is_empty()
-    {
+    if !cs.mpfb.live.mhr_instant_mode || cs.mpfb.live.bound_meshes.is_empty() {
         return;
     }
     let Some(phys_bank) = cs.mpfb.live.phys_bank.as_ref().map(Arc::clone) else {
@@ -2813,11 +2809,7 @@ pub(crate) fn tick_soft_body_physics(
         is_female: rec.is_female,
         cupsize: rec.macro_vals.cupsize,
         firmness: rec.macro_vals.firmness,
-        glute_volume: rec
-            .bipolar_targets
-            .get("butt_size")
-            .copied()
-            .unwrap_or(0.0),
+        glute_volume: rec.bipolar_targets.get("butt_size").copied().unwrap_or(0.0),
         chest_fit,
         lower_armored: armored || chest_fit == SoftBodyChestFit::Compressed,
         settings: rec.appearance.soft_body_settings(),
@@ -2845,7 +2837,13 @@ pub(crate) fn tick_soft_body_physics(
         .and_then(|(e, inv_bind)| globals.get(e).ok().map(|gt| gt.to_matrix() * inv_bind))
         .unwrap_or(root_mat);
 
-    step_soft_body(&mut cs.mpfb.live, time.delta_secs(), chest_mat, pelvis_mat, &params);
+    step_soft_body(
+        &mut cs.mpfb.live,
+        time.delta_secs(),
+        chest_mat,
+        pelvis_mat,
+        &params,
+    );
 
     let active_nonzero = cs.mpfb.live.phys_solver.is_non_zero();
     if !active_nonzero && !cs.mpfb.live.phys_applied_nonzero {
@@ -3052,7 +3050,10 @@ pub(crate) fn tick_mpfb_worker(mut state: ResMut<EditorState>, mut cs: ResMut<Ch
     {
         mpfb.last_status = format!(
             "{} has no sliders, so nothing is rebuilt",
-            mod_dir.file_name().unwrap_or_default().to_string_lossy()
+            mod_dir
+                .file_name()
+                .unwrap_or(std::ffi::OsStr::new(""))
+                .to_string_lossy()
         );
         mpfb.pending_build = None;
         return;
@@ -3363,10 +3364,7 @@ pub(crate) fn draw_mpfb_section(
                                     for t in matches {
                                         if ui.small_button(format!("+ {t}")).clicked() {
                                             let w = cs.mpfb.target_weight;
-                                            cs.mpfb
-                                                .active_recipe_mut()
-                                                .custom_targets
-                                                .insert(t, w);
+                                            cs.mpfb.active_recipe_mut().custom_targets.insert(t, w);
                                             blender_changed = true;
                                         }
                                     }
@@ -3507,9 +3505,7 @@ pub(crate) fn draw_mpfb_section(
                                     .text("Breasts"),
                             );
                         }
-                        ui.add(
-                            egui::Slider::new(&mut app.glute_physics, 0.0..=1.5).text("Glutes"),
-                        );
+                        ui.add(egui::Slider::new(&mut app.glute_physics, 0.0..=1.5).text("Glutes"));
                         let d = cs.mpfb.live.last_phys_disp_mm;
                         let ms_txt = cs
                             .mpfb
@@ -3545,7 +3541,8 @@ pub(crate) fn draw_mpfb_section(
                                     .height(240.0)
                                     .show_ui(ui, |ui| {
                                         for opt in opts {
-                                            let name = opt.rsplit('/').nth(1).unwrap_or(opt.as_str());
+                                            let name =
+                                                opt.rsplit('/').nth(1).unwrap_or(opt.as_str());
                                             if ui.selectable_label(*val == *opt, name).clicked() {
                                                 *val = opt.clone();
                                                 c = true;
@@ -4292,7 +4289,10 @@ mod mhr_benchmarks_and_button_tests {
         ] {
             let reply = handle_mpfb_command(&["mpfb", "set", k, v], &mut cs);
             assert!(reply.starts_with("ok:"), "macro {k} failed: {reply}");
-            assert!(cs.mpfb.dirty_since.is_none(), "MHR macro must NEVER schedule Blender");
+            assert!(
+                cs.mpfb.dirty_since.is_none(),
+                "MHR macro must NEVER schedule Blender"
+            );
             assert!(cs.mpfb.live.live_morph_dirty);
         }
         let rsum = cs.mpfb.active_recipe().macro_vals.race.caucasian
@@ -4304,10 +4304,18 @@ mod mhr_benchmarks_and_button_tests {
         assert_eq!(CURATED_SLIDERS.len(), 34);
         for def in CURATED_SLIDERS {
             let r_pos = handle_mpfb_command(&["mpfb", "target", def.id, "0.75"], &mut cs);
-            assert!(r_pos.starts_with("ok:"), "slider +{} failed: {r_pos}", def.id);
+            assert!(
+                r_pos.starts_with("ok:"),
+                "slider +{} failed: {r_pos}",
+                def.id
+            );
             assert!((cs.mpfb.active_recipe().bipolar_targets[def.id] - 0.75).abs() < 1e-4);
             let r_neg = handle_mpfb_command(&["mpfb", "target", def.id, "-0.60"], &mut cs);
-            assert!(r_neg.starts_with("ok:"), "slider -{} failed: {r_neg}", def.id);
+            assert!(
+                r_neg.starts_with("ok:"),
+                "slider -{} failed: {r_neg}",
+                def.id
+            );
             assert!((cs.mpfb.active_recipe().bipolar_targets[def.id] + 0.60).abs() < 1e-4);
             assert!(cs.mpfb.dirty_since.is_none());
         }
@@ -4318,7 +4326,10 @@ mod mhr_benchmarks_and_button_tests {
         assert_eq!(cs.mpfb.active_recipe().appearance.underwear, "none");
         assert_eq!(cs.mpfb.active_recipe().appearance.chest_fit, "natural");
         assert!(cs.mpfb.live.underwear_vis_dirty);
-        assert!(cs.mpfb.dirty_since.is_none(), "MHR underwear toggle must NEVER schedule Blender");
+        assert!(
+            cs.mpfb.dirty_since.is_none(),
+            "MHR underwear toggle must NEVER schedule Blender"
+        );
 
         // 4. Test ALL 5 underwear swatches + invalid rejection
         for &(id, _, _) in UNDERWEAR_COLORS {
@@ -4330,7 +4341,10 @@ mod mhr_benchmarks_and_button_tests {
             assert_eq!(cs.mpfb.live.pending_swatch_color.as_deref(), Some(id));
             assert!(cs.mpfb.dirty_since.is_none());
         }
-        assert!(!handle_mpfb_command(&["mpfb", "underwear", "athletic", "invalid"], &mut cs).starts_with("ok:"));
+        assert!(
+            !handle_mpfb_command(&["mpfb", "underwear", "athletic", "invalid"], &mut cs)
+                .starts_with("ok:")
+        );
 
         // 5. Test ALL 3 ChestFit modes + invalid rejection
         for &(mode, _) in CHEST_FIT_MODES {
@@ -4342,14 +4356,21 @@ mod mhr_benchmarks_and_button_tests {
         assert!(!handle_mpfb_command(&["mpfb", "chest_fit", "bogus"], &mut cs).starts_with("ok:"));
 
         // 6. Test ALL 4 live GPU skin shader sliders + ZERO Blender
-        for (field, val) in [("warmth", "0.45"), ("sss", "0.80"), ("oil", "0.65"), ("micro", "0.50")] {
+        for (field, val) in [
+            ("warmth", "0.45"),
+            ("sss", "0.80"),
+            ("oil", "0.65"),
+            ("micro", "0.50"),
+        ] {
             cs.mpfb.live.skin_shader_dirty = false;
             let r = handle_mpfb_command(&["mpfb", "skin", field, val], &mut cs);
             assert!(r.starts_with("ok:"), "skin {field} failed: {r}");
             assert!(cs.mpfb.live.skin_shader_dirty);
             assert!(cs.mpfb.dirty_since.is_none());
         }
-        assert!(!handle_mpfb_command(&["mpfb", "skin", "unknown", "0.5"], &mut cs).starts_with("ok:"));
+        assert!(
+            !handle_mpfb_command(&["mpfb", "skin", "unknown", "0.5"], &mut cs).starts_with("ok:")
+        );
 
         // 7. Test Save -> Reset -> Load JSON recipe round-trip with ZERO Blender
         let tmp_recipe = std::env::temp_dir().join("kjk_mhr_test_recipe.json");
@@ -4363,7 +4384,10 @@ mod mhr_benchmarks_and_button_tests {
         assert!((cs.mpfb.active_recipe().macro_vals.muscle - def_f.macro_vals.muscle).abs() < 1e-5);
         assert!(cs.mpfb.active_recipe().bipolar_targets.is_empty());
         assert_eq!(cs.mpfb.active_recipe().appearance.underwear, "athletic");
-        assert_eq!(cs.mpfb.active_recipe().appearance.underwear_color, "charcoal");
+        assert_eq!(
+            cs.mpfb.active_recipe().appearance.underwear_color,
+            "charcoal"
+        );
         assert_eq!(cs.mpfb.active_recipe().appearance.chest_fit, "supported");
         assert!((cs.mpfb.active_recipe().appearance.skin_warmth - 0.0).abs() < 1e-5);
         assert!(cs.mpfb.dirty_since.is_none());
@@ -4371,7 +4395,10 @@ mod mhr_benchmarks_and_button_tests {
         let r_load = handle_mpfb_command(&["mpfb", "load", &tmp_str], &mut cs);
         assert!(r_load.starts_with("ok:"), "{r_load}");
         assert!((cs.mpfb.active_recipe().macro_vals.muscle - 0.88).abs() < 1e-4);
-        assert_eq!(cs.mpfb.active_recipe().appearance.underwear_color, "burgundy");
+        assert_eq!(
+            cs.mpfb.active_recipe().appearance.underwear_color,
+            "burgundy"
+        );
         assert_eq!(cs.mpfb.active_recipe().appearance.chest_fit, "compressed");
         assert!((cs.mpfb.active_recipe().appearance.skin_warmth - 0.45).abs() < 1e-4);
         assert!(cs.mpfb.dirty_since.is_none());
@@ -4490,7 +4517,10 @@ mod mhr_benchmarks_and_button_tests {
                     .insert(def.id.into(), if idx % 2 == 0 { 0.85 } else { -0.70 });
             }
 
-            let mut run_bench = |label: &str, rec: &MpfbCharacterRecipe, iters: usize| -> (f64, f64, usize) {
+            let mut run_bench = |label: &str,
+                                 rec: &MpfbCharacterRecipe,
+                                 iters: usize|
+             -> (f64, f64, usize) {
                 let mut samples = Vec::with_capacity(iters);
                 let mut ch_count = 0usize;
                 // Warmup 20 iters
@@ -4555,9 +4585,18 @@ mod mhr_benchmarks_and_button_tests {
             // Assert sub-millisecond performance on release builds!
             #[cfg(not(debug_assertions))]
             {
-                assert!(face_p50 < 0.5, "{prefix} face drag too slow: {face_p50:.3} ms");
-                assert!(body_p50 < 1.0, "{prefix} body drag too slow: {body_p50:.3} ms");
-                assert!(all_p50 < 2.0, "{prefix} all-sliders too slow: {all_p50:.3} ms");
+                assert!(
+                    face_p50 < 0.5,
+                    "{prefix} face drag too slow: {face_p50:.3} ms"
+                );
+                assert!(
+                    body_p50 < 1.0,
+                    "{prefix} body drag too slow: {body_p50:.3} ms"
+                );
+                assert!(
+                    all_p50 < 2.0,
+                    "{prefix} all-sliders too slow: {all_p50:.3} ms"
+                );
             }
             let _ = (face_p50, body_p50, all_p50);
         }
@@ -4614,8 +4653,16 @@ mod mhr_benchmarks_and_button_tests {
 
         // Interior center + its UV-seam duplicate must match identically and tilt smoothly (-Y, +Z).
         assert_eq!(out_nrm[4], out_nrm[9]);
-        assert!(out_nrm[4][1] < -0.15, "expected downward tilt, got {:?}", out_nrm[4]);
-        assert!(out_nrm[4][2] > 0.85, "expected forward-facing normal, got {:?}", out_nrm[4]);
+        assert!(
+            out_nrm[4][1] < -0.15,
+            "expected downward tilt, got {:?}",
+            out_nrm[4]
+        );
+        assert!(
+            out_nrm[4][2] > 0.85,
+            "expected forward-facing normal, got {:?}",
+            out_nrm[4]
+        );
         // Boundary vertex keeps its pre-cut `.mpfbm` normal untouched!
         assert_eq!(out_nrm[0], [0.2, 0.3, 0.9327379]);
     }

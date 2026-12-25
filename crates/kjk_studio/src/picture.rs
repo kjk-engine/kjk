@@ -1,5 +1,5 @@
-//! kjk Studio's pictures of the view, asked by the agent link (`shot`,
-//! `shot view`) or by the command line (`--shot`). The game takes and writes
+//! kjk Studio's pictures of the view, asked by an AI (`shot`, `shot view`) or
+//! by the command line (`--shot`). The game takes and writes
 //! them (`console::Pictures`), each once the view has settled.
 
 use bevy::prelude::*;
@@ -7,12 +7,16 @@ use console::Pictures;
 
 use crate::state::EditorState;
 
+/// Where the queue writes the number of a picture, for whoever asked for it.
+pub(crate) type Ticket = std::sync::Arc<std::sync::Mutex<Option<u64>>>;
+
 /// A picture Studio asks for: whether its panels are left out of it, and
 /// whether Studio quits once it is written (`--shot`).
 pub(crate) struct Asked {
     pub(crate) request: console::PictureRequest,
     pub(crate) bare: bool,
     pub(crate) quit: bool,
+    pub(crate) ticket: Ticket,
 }
 
 /// Where the panels stand with Studio's pictures of the view alone.
@@ -80,6 +84,8 @@ pub(crate) fn hand_over(
     if !reload_pending {
         for asked in state.pictures_asked.drain(..) {
             let ticket = pictures.ask(asked.request);
+            *(asked.ticket.lock()).unwrap_or_else(std::sync::PoisonError::into_inner) =
+                Some(ticket);
             if asked.bare {
                 state.panels.bare.push(ticket);
             }

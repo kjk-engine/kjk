@@ -135,6 +135,10 @@ pub struct Picks {
     pub hands: Melee,
     pub items: [Option<u16>; Shelf::ALL.len()],
     pub player: u16,
+    /// The `traps.2da` row of the mine kit the player picked for the mine
+    /// key, as both games' mine menu lists each kit (`traps::chosen_kit`).
+    /// None lays the deadliest kit the character can set.
+    pub mine: Option<u8>,
 }
 
 impl Picks {

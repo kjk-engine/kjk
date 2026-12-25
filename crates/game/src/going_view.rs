@@ -32,7 +32,7 @@ use sim::module::ObjectKind;
 
 use crate::cast::BodyRoots;
 use crate::made::Made;
-use crate::scene::{SceneContent, SceneModel};
+use crate::scene::{DormantCell, PrimaryScene, SceneModel};
 use crate::sim_host::{PresentedSnapshot, SceneSwap};
 use crate::view_material::ViewMaterial;
 
@@ -78,7 +78,14 @@ pub struct Fading {
     script_hidden: BTreeSet<u32>,
     /// Whether every placeable the module places is in `placed_seen`.
     module_seen: bool,
+    /// The roots of the doors and placeables hidden in this scene.
+    hidden: BTreeSet<Entity>,
+    /// Those of the scene before, to be shown again. That scene may stay for
+    /// the player to come back to (`left_scenes`).
+    show_again: BTreeSet<Entity>,
     lying: Vec<Lying>,
+    /// The dead that lay in the scene before, for `play_view`.
+    pub left_lying: Vec<Lying>,
 }
 
 /// A dead body the sim took away, drawn lying: whose, its root, when it
@@ -98,12 +105,14 @@ pub enum Leaves {
 }
 
 impl Fading {
-    /// For scene swap `generation`: everything from another starts over
-    /// (its bodies went with its scene).
+    /// For scene swap `generation`: everything from another starts over.
     pub fn starts(&mut self, generation: u32) {
         if self.generation != generation {
+            let was = std::mem::take(self);
             *self = Fading {
                 generation,
+                show_again: was.hidden,
+                left_lying: was.lying,
                 ..Fading::default()
             };
         }
@@ -170,16 +179,23 @@ pub fn lies_on(level: &sim::Level, facts: Option<&sim::module::ObjectData>) -> b
 pub fn fade<M: ViewMaterial>(
     presented: Res<PresentedSnapshot>,
     swap: Res<SceneSwap>,
-    scene: Res<SceneContent>,
+    primary: PrimaryScene,
     (roots, made): (Res<BodyRoots>, Option<Res<Made>>),
-    scene_models: Query<(Entity, &SceneModel)>,
+    scene_models: Query<(Entity, &SceneModel), Without<DormantCell>>,
     children: Query<&Children>,
     (mut meshes, mut visibility): (Query<&mut MeshMaterial3d<M>>, Query<&mut Visibility>),
     mut materials: ResMut<Assets<M>>,
     mut fading: ResMut<Fading>,
 ) {
+    let Some(scene) = primary.get() else { return };
+    let primary_cell = primary.cell();
     let snapshot = presented.0.current();
     fading.starts(swap.generation);
+    for root in std::mem::take(&mut fading.show_again) {
+        if let Ok(mut shown) = visibility.get_mut(root) {
+            *shown = Visibility::Inherited;
+        }
+    }
     let objects = sim::Instances::in_snapshot(&swap.level, snapshot);
     // A dead body taken away is drawn whole: it lies on once gone.
     let lies = |entity: &sim::EntityState| {
@@ -188,10 +204,12 @@ pub fn fade<M: ViewMaterial>(
             && lies_on(&swap.level, objects.of_entity(entity))
     };
     let placed_root = |index: u32| {
-        let model = *scene.0.instance_models.get(&index)?;
+        let model = *scene.instance_models.get(&index)?;
         scene_models
             .iter()
-            .find(|(_, scene_model)| scene_model.index == model)
+            .find(|(_, scene_model)| {
+                scene_model.index == model && Some(scene_model.cell) == primary_cell
+            })
             .map(|(root, _)| root)
     };
     // Both doors and placeables placed by the module share `instance_models`
@@ -289,9 +307,12 @@ fn hide_placed_gone(
         .collect();
     // One whose model is not spawned yet is tried again next frame.
     for index in fading.placed_gone(present, || module_placed(level)) {
-        if let Some(mut shown) = placed_root(index).and_then(|root| visibility.get_mut(root).ok()) {
+        if let Some(root) = placed_root(index)
+            && let Ok(mut shown) = visibility.get_mut(root)
+        {
             *shown = Visibility::Hidden;
             fading.placed_hidden.insert(index);
+            fading.hidden.insert(root);
         }
     }
 }
@@ -317,11 +338,12 @@ fn sync_script_hidden(
         .collect();
     for &index in &hidden_now {
         if !fading.script_hidden.contains(&index)
-            && let Some(mut shown) =
-                object_root(index).and_then(|root| visibility.get_mut(root).ok())
+            && let Some(root) = object_root(index)
+            && let Ok(mut shown) = visibility.get_mut(root)
         {
             *shown = Visibility::Hidden;
             fading.script_hidden.insert(index);
+            fading.hidden.insert(root);
         }
     }
     let unhide: Vec<u32> = fading

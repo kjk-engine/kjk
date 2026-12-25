@@ -9,7 +9,7 @@ use fmt_odyssey::mdl::{
     FLAG_SABER, FLAG_SKIN, Model, Node, unpack_quaternion,
 };
 use fmt_odyssey::mdl_write::GameTarget;
-use glam::{Mat4, Quat, Vec3};
+use glam::DMat4;
 
 use crate::coord::{
     kotor_to_gltf_transform, kotor_to_gltf_uv, kotor_to_gltf_vec3, kotor_trs_mat4,
@@ -102,8 +102,8 @@ pub fn unpack_model(
     let mut builder = GlbBuilder::new("kjk-mdl");
 
     // Flatten nodes depth-first with parent links and world rest matrices (KOTOR space).
-    let mut flat_nodes: Vec<(&Node, Option<usize>, Mat4)> = Vec::new();
-    flatten_nodes(&model.root, None, Mat4::IDENTITY, &mut flat_nodes);
+    let mut flat_nodes: Vec<(&Node, Option<usize>, DMat4)> = Vec::new();
+    flatten_nodes(&model.root, None, DMat4::IDENTITY, &mut flat_nodes);
 
     let mut sidecar_nodes = Vec::with_capacity(flat_nodes.len());
     let mut node_name_to_idx: HashMap<String, usize> = HashMap::with_capacity(flat_nodes.len());
@@ -147,6 +147,7 @@ pub fn unpack_model(
             matrix: None,
             mesh: None,
             skin: None,
+            replaces: false,
         });
     }
 
@@ -209,6 +210,7 @@ pub fn unpack_model(
             alpha,
             self_illum,
             backface_offset: None,
+            blade_box: (kind == MeshKind::Saber).then_some(mesh.bounds),
             dangly: dangly_meta,
         });
 
@@ -287,7 +289,7 @@ pub fn unpack_model(
             if !slot_to_node.is_empty() {
                 let mut joints: Vec<usize> = Vec::with_capacity(slot_to_node.len());
                 let mut old_slot_to_joint: HashMap<usize, u16> = HashMap::new();
-                let mut ibms: Vec<Mat4> = Vec::with_capacity(slot_to_node.len());
+                let mut ibms: Vec<DMat4> = Vec::with_capacity(slot_to_node.len());
                 for (old_slot, joint_node_idx) in slot_to_node {
                     let joint_idx = joints.len() as u16;
                     old_slot_to_joint.insert(old_slot, joint_idx);
@@ -297,10 +299,7 @@ pub fn unpack_model(
                         skin.q_bones.get(joint_node_idx),
                         skin.t_bones.get(joint_node_idx),
                     ) {
-                        (Some(&q), Some(&t)) => {
-                            let qq = Quat::from_xyzw(q[1], q[2], q[3], q[0]).normalize();
-                            Mat4::from_rotation_translation(qq, Vec3::from_array(t))
-                        }
+                        (Some(&q), Some(&t)) => kotor_trs_mat4(t, q),
                         _ => flat_nodes[joint_node_idx].2.inverse() * *node_world,
                     };
                     ibms.push(kotor_to_gltf_transform(ibm_kotor));
@@ -406,6 +405,7 @@ pub fn unpack_model(
                 material: Some(mat_idx),
                 mode: Some(4),
             }],
+            replaces: false,
         });
         builder.root.nodes[node_idx].mesh = Some(mesh_idx);
     }
@@ -454,6 +454,9 @@ pub fn unpack_model(
         lod: None,
         nodes: sidecar_nodes,
         meshes: sidecar_meshes,
+        blades: Vec::new(),
+        points: Vec::new(),
+        shapes: Vec::new(),
         animations: sidecar_anims,
         textures: Vec::new(),
     };
@@ -464,8 +467,8 @@ pub fn unpack_model(
 fn flatten_nodes<'a>(
     node: &'a Node,
     parent: Option<usize>,
-    parent_world: Mat4,
-    out: &mut Vec<(&'a Node, Option<usize>, Mat4)>,
+    parent_world: DMat4,
+    out: &mut Vec<(&'a Node, Option<usize>, DMat4)>,
 ) {
     let idx = out.len();
     let world = parent_world * kotor_trs_mat4(node.position, node.orientation);
@@ -516,7 +519,7 @@ fn controller_rows(ctrl: &Controller) -> Vec<(f32, &[f32])> {
 fn collect_anim_channels(
     node: &Node,
     node_name_to_idx: &HashMap<String, usize>,
-    flat_nodes: &[(&Node, Option<usize>, Mat4)],
+    flat_nodes: &[(&Node, Option<usize>, DMat4)],
     anim_scale: f32,
     builder: &mut GlbBuilder,
     channels: &mut Vec<GltfAnimChannel>,

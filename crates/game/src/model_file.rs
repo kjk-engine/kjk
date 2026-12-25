@@ -2,7 +2,11 @@
 //! All changes are on private copies, after the rigid rest corrections.
 use std::sync::Arc;
 
-use asset_odyssey::{anim::AnimationIr, face::Life, model::ModelIr};
+use asset_odyssey::{
+    anim::AnimationIr,
+    face::Life,
+    model::{ModelIr, file_name},
+};
 use bevy::math::Quat;
 use fmt_odyssey::ResType;
 use vfs::resolver::Resolver;
@@ -27,9 +31,10 @@ pub struct LodNames {
 }
 
 /// Strips a `_lod1` or `_lod2` suffix from a model stem (case-insensitively),
-/// returning the lowercase base stem.
+/// returning the lowercase base stem. The key of a body that was put together
+/// (`asset_odyssey::model::MADE`) goes too.
 pub fn base_model_name(model: &str) -> String {
-    let lower = model.to_ascii_lowercase();
+    let lower = file_name(model).to_ascii_lowercase();
     for suffix in ["_lod1", "_lod2"] {
         if let Some(stem) = lower.strip_suffix(suffix)
             && !stem.is_empty()
@@ -117,7 +122,7 @@ fn owned_by_mod(resolver: &Resolver, model: &str, owner: &str) -> bool {
 /// supplied the MDL. A model for a distance (`<model>_lod1`) without a file
 /// of its own uses the one of its base model.
 pub(crate) fn beside(resolver: &Resolver, model: &str, extension: &str) -> Option<Vec<u8>> {
-    let name = model.to_ascii_lowercase();
+    let name = file_name(model).to_ascii_lowercase();
     let base = base_model_name(&name);
     let (owner, bytes) = resolver
         .mod_file(&format!("models/{name}.{extension}"))
@@ -136,6 +141,41 @@ pub(crate) fn beside(resolver: &Resolver, model: &str, extension: &str) -> Optio
 
 pub fn load(resolver: &Resolver, model: &str) -> Option<Settings> {
     parse(std::str::from_utf8(&beside(resolver, model, "toml")?).ok()?)
+}
+
+/// How a mask lies on the head of a hero (`mask_fit`), from the table `[wear]` of
+/// its settings file. Both gaps are in millimetres there and in metres here.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct MaskWear {
+    /// The key `face_gap`: how far the nearest place of the mask lies from the
+    /// skin. None for a mask that stays where it hangs.
+    pub(crate) face_gap: Option<f32>,
+    /// The keys `band` and `band_gap`: the mesh node of the band around the back
+    /// of the head, and how far the band lies from the skin.
+    pub(crate) band: Option<(String, f32)>,
+}
+
+/// How the mask `model` lies on the head of a hero.
+pub(crate) fn mask_wear(resolver: &Resolver, model: &str) -> MaskWear {
+    let read = || {
+        let text = beside(resolver, model, "toml")?;
+        let doc = (std::str::from_utf8(&text).ok()?)
+            .parse::<toml_edit::DocumentMut>()
+            .ok()?;
+        let wear = doc.get("wear")?.as_table()?;
+        let gap = |key: &str| {
+            let gap = crate::look_file::number(wear, key)?;
+            (0.0..=20.0).contains(&gap).then_some(gap / 1000.0)
+        };
+        let band = wear.get("band").and_then(|band| band.as_str());
+        Some(MaskWear {
+            face_gap: gap("face_gap"),
+            band: band
+                .zip(gap("band_gap"))
+                .map(|(band, gap)| (band.to_string(), gap)),
+        })
+    };
+    read().unwrap_or_else(MaskWear::default)
 }
 
 pub fn load_lod_names(resolver: &Resolver, model: &str) -> LodNames {

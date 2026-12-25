@@ -29,6 +29,21 @@ pub enum Command {
         frames: u32,
         fps: u32,
     },
+    /// A film on its own clock that rolls while the script goes on (`roll
+    /// NAME 60fps`): from the next frame on, the game's time moves exactly
+    /// 1/`fps` of a second for each frame it renders, and every frame is
+    /// recorded to `<name>.rgb`, as `FilmFrames` records them. The commands
+    /// after it run meanwhile, so a script can press buttons on film and
+    /// count its time in frames (`wait 30f` is half a second at 60fps).
+    /// It finishes at once.
+    Roll {
+        name: String,
+        fps: u32,
+    },
+    /// Ends a `roll`: the game's time runs with the clock again, and the
+    /// command finishes once every frame rolled is written, with
+    /// `<name>.txt` as a film's.
+    Cut,
     /// Moves the camera along a path on the film clock (`path FILE`), or
     /// lets it go (`path off`).
     Path(Option<crate::path::CameraPath>),
@@ -165,6 +180,8 @@ impl fmt::Display for Command {
             Command::FilmFrames { name, frames, fps } => {
                 write!(f, "film {frames} frames at {fps} fps {name}")
             }
+            Command::Roll { name, fps } => write!(f, "roll {name} {fps}fps"),
+            Command::Cut => f.write_str("cut"),
             Command::Path(Some(path)) => {
                 write!(
                     f,
@@ -375,6 +392,10 @@ pub fn parse_with_edits(script: &str) -> Result<Vec<Command>, ParseError> {
 fn parse_script(script: &str, edits: bool) -> Result<Vec<Command>, ParseError> {
     let mut commands = Vec::new();
     let (mut screenshots, mut dumps, mut films) = (0, 0, 0);
+    // The `roll` not yet cut, for its error: a script never ends, quits or
+    // rolls again with a film still rolling, as its frames would never all
+    // be written.
+    let mut rolling: Option<ParseError> = None;
     let pieces = commands_of(script)?;
     for (index, text) in pieces.into_iter().enumerate() {
         let error = |reason: &str| ParseError {
@@ -448,6 +469,20 @@ fn parse_script(script: &str, edits: bool) -> Result<Vec<Command>, ParseError> {
                 Command::Film(name, duration)
             }
             ("film", _) => return Err(error("film takes a duration like 3s, then a name")),
+            ("roll", [name, fps]) => {
+                let usage = "usage: roll NAME FPSfps (16 to 120, like roll hud 60fps)";
+                let name = file_stem(name)
+                    .ok_or_else(|| error("names use letters, digits, '-' and '_'"))?;
+                let fps = fps
+                    .strip_suffix("fps")
+                    .and_then(|fps| fps.parse::<u32>().ok())
+                    .filter(|fps| (FILM_FPS_LEAST..=120).contains(fps))
+                    .ok_or_else(|| error(usage))?;
+                Command::Roll { name, fps }
+            }
+            ("roll", _) => return Err(error("roll takes a name, then a rate like 60fps")),
+            ("cut", []) => Command::Cut,
+            ("cut", _) => return Err(error("cut takes no arguments")),
             ("path", ["off"]) => Command::Path(None),
             ("path", [file]) => {
                 let text = std::fs::read_to_string(file)
@@ -603,9 +638,32 @@ fn parse_script(script: &str, edits: bool) -> Result<Vec<Command>, ParseError> {
             }
             _ => Command::Line(text.to_string()),
         };
+        match &command {
+            Command::Roll { .. } if rolling.is_some() => {
+                return Err(error("a roll is rolling already: cut it first"));
+            }
+            Command::Roll { .. } => {
+                rolling = Some(error("a roll needs a cut before the script ends"));
+            }
+            Command::Cut if rolling.take().is_none() => {
+                return Err(error("no roll is rolling"));
+            }
+            Command::Quit | Command::Crash if rolling.is_some() => {
+                return Err(error("cut the roll first"));
+            }
+            // A film sets the game's clock of its own and hands it back to
+            // the real one when it ends, under a roll still rolling.
+            Command::Film(..) | Command::FilmFrames { .. } if rolling.is_some() => {
+                return Err(error("cut the roll before another film"));
+            }
+            _ => {}
+        }
         commands.push(command);
     }
-    Ok(commands)
+    match rolling {
+        Some(error) => Err(error),
+        None => Ok(commands),
+    }
 }
 
 /// A recording: game time held at each frame's moment in turn, a

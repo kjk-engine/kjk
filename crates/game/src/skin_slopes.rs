@@ -10,11 +10,14 @@
 //! skin at the vertex, and so its true normal. The slopes come from the mesh
 //! itself as it is made, so a model file needs nothing more.
 
-use std::collections::HashMap;
+use std::hash::{BuildHasher, Hasher};
+use std::sync::{Mutex, PoisonError};
 
 use asset_odyssey::model::{MeshIr, ModelIr, SkinIr};
 use bevy::math::Vec3;
 use bevy::mesh::{Mesh, MeshVertexAttribute, MeshVertexBufferLayoutRef, VertexAttributeValues};
+use bevy::platform::collections::HashMap;
+use bevy::platform::hash::FixedHasher;
 use bevy::render::render_resource::{
     RenderPipelineDescriptor, SpecializedMeshPipelineError, VertexFormat,
 };
@@ -82,23 +85,22 @@ pub fn slopes(ir: &ModelIr, part: &MeshIr) -> Option<Slopes> {
     }
     // A skin with many bones is cut into several meshes. At the cuts, the skin
     // goes on in the next mesh.
-    let mut at: HashMap<[u32; 3], usize> = HashMap::new();
+    let mut at: HashMap<[u32; 3], usize> = HashMap::default();
     let mut places: Vec<Place> = Vec::new();
     let mut pairs: Vec<(usize, usize)> = Vec::new();
-    let mut place_of = |mesh: &MeshIr, skin: &SkinIr| -> Vec<usize> {
-        (mesh.positions.iter().enumerate())
-            .map(|(vertex, position)| {
-                *at.entry(ModelIr::same_place(position)).or_insert_with(|| {
-                    places.push(Place {
-                        at: Vec3::from_array(*position),
-                        shares: shares(skin, vertex).collect(),
-                    });
-                    places.len() - 1
-                })
-            })
-            .collect()
+    let mut place = |at: &mut HashMap<[u32; 3], usize>, mesh: &MeshIr, skin: &SkinIr, vertex| {
+        let position: &[f32; 3] = &mesh.positions[vertex];
+        *at.entry(ModelIr::same_place(position)).or_insert_with(|| {
+            places.push(Place {
+                at: Vec3::from_array(*position),
+                shares: shares(skin, vertex).collect(),
+            });
+            places.len() - 1
+        })
     };
-    let own = place_of(part, skin);
+    let own: Vec<usize> = (0..part.positions.len())
+        .map(|vertex| place(&mut at, part, skin, vertex))
+        .collect();
     let mut is_own = vec![false; own.iter().max().map_or(0, |last| last + 1)];
     for &place in &own {
         is_own[place] = true;
@@ -122,7 +124,30 @@ pub fn slopes(ir: &ModelIr, part: &MeshIr) -> Option<Slopes> {
             && ir.one_skin(part, other)
             && let Some(skin) = whole(other)
         {
-            join(other, &place_of(other, skin));
+            // Only the triangles at the cut count.
+            let shared: Vec<bool> = (other.positions.iter())
+                .map(|position| {
+                    let known = at.get(&ModelIr::same_place(position));
+                    known.is_some_and(|&place| is_own.get(place) == Some(&true))
+                })
+                .collect();
+            let mut near = vec![false; shared.len()];
+            for corners in other.indices.as_chunks::<3>().0 {
+                if (corners.iter()).any(|&corner| shared.get(corner as usize) == Some(&true)) {
+                    for &corner in corners {
+                        if let Some(near) = near.get_mut(corner as usize) {
+                            *near = true;
+                        }
+                    }
+                }
+            }
+            let its: Vec<usize> = (near.iter().enumerate())
+                .map(|(vertex, near)| match near {
+                    true => place(&mut at, other, skin, vertex),
+                    false => usize::MAX,
+                })
+                .collect();
+            join(other, &its);
         }
     }
     pairs.sort_unstable();
@@ -227,6 +252,102 @@ pub fn slopes(ir: &ModelIr, part: &MeshIr) -> Option<Slopes> {
         }
     }
     Some(out)
+}
+
+/// Slopes that a loading thread made, for the frame that shows the model.
+struct Ahead {
+    key: Key,
+    slopes: Slopes,
+    /// How many models that show them are on their way.
+    wanted: usize,
+}
+
+static AHEAD: Mutex<Vec<Ahead>> = Mutex::new(Vec::new());
+
+/// How many meshes can have slopes that no model has taken yet.
+const MOST_AHEAD: usize = 64;
+
+/// What tells the slopes of a mesh from those of every other one.
+#[derive(PartialEq)]
+struct Key {
+    model: String,
+    points: usize,
+    /// Of the mesh with its skin, and of the sizes of the other parts of its
+    /// skin, which come from the same file.
+    hash: u64,
+}
+
+fn key(ir: &ModelIr, part: &MeshIr) -> Option<Key> {
+    let skin = whole(part)?;
+    let mut hash = FixedHasher.build_hasher();
+    for other in ir.meshes.iter().filter(|other| ir.one_skin(part, other)) {
+        hash.write_usize(other.positions.len());
+        hash.write_usize(other.indices.len());
+    }
+    skin.joints
+        .iter()
+        .for_each(|joint| hash.write_usize(*joint));
+    part.indices
+        .iter()
+        .for_each(|corner| hash.write_u32(*corner));
+    let numbers = (part.positions.iter().flatten())
+        .chain(part.normals.iter().flatten())
+        .chain(skin.vertex_weights.iter().flatten());
+    numbers.for_each(|number| hash.write_u32(number.to_bits()));
+    skin.vertex_joints
+        .iter()
+        .flatten()
+        .for_each(|joint| hash.write_u16(*joint));
+    Some(Key {
+        model: ir.name.clone(),
+        points: part.positions.len(),
+        hash: hash.finish(),
+    })
+}
+
+/// Makes the slopes of the mesh `part` of `ir` before the frame that shows it.
+/// They take up to 160 ms for a head, so the thread that loads the model makes
+/// them. `take` then gives them out.
+pub fn prepare(ir: &ModelIr, part: &MeshIr) {
+    let Some(key) = key(ir, part) else { return };
+    let ahead = || AHEAD.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(known) = ahead().iter_mut().find(|known| known.key == key) {
+        known.wanted += 1;
+        return;
+    }
+    let Some(slopes) = slopes(ir, part) else {
+        return;
+    };
+    let mut ahead = ahead();
+    match ahead.iter_mut().find(|known| known.key == key) {
+        Some(known) => known.wanted += 1,
+        None => {
+            // A model that never came to the scene leaves its slopes here.
+            if ahead.len() >= MOST_AHEAD {
+                ahead.remove(0);
+            }
+            ahead.push(Ahead {
+                key,
+                slopes,
+                wanted: 1,
+            });
+        }
+    }
+}
+
+/// The slopes of the mesh `part` of `ir`, from `prepare` or made now.
+pub fn take(ir: &ModelIr, part: &MeshIr) -> Option<Slopes> {
+    if let Some(key) = key(ir, part) {
+        let mut ahead = AHEAD.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(at) = ahead.iter().position(|known| known.key == key) {
+            if ahead[at].wanted > 1 {
+                ahead[at].wanted -= 1;
+                return Some(ahead[at].slopes.clone());
+            }
+            return Some(ahead.remove(at).slopes);
+        }
+    }
+    slopes(ir, part)
 }
 
 fn whole(part: &MeshIr) -> Option<&SkinIr> {

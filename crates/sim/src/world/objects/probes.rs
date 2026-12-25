@@ -868,6 +868,97 @@ fn picks_bash() -> Result<String, String> {
 /// `OnUsed` telling its user "used".
 const PANEL: u32 = 3;
 
+/// Where the use probes' player stands to strike the chest at [-6.5, 3.5]:
+/// 2.7 m from it, within a conversation's range of it (4 m).
+const STRIKING: [f32; 2] = [-4.0, 2.5];
+
+/// What `used_while_attacking` saw, in order. The first value says whether
+/// the panel was used in the first second. The second says whether a use
+/// then waited in the player's queue. The third says whether the script's
+/// attack still stood at the front of the queue. The fourth says whether
+/// the panel was used in the 2 s after the queue was cleared.
+type UsedWhileAttacking = (bool, bool, bool, bool);
+
+/// The player stands at `at` and uses a panel 1 m from it. If `attacking`
+/// is set, a script has first told the player to attack the chest at
+/// [-6.5, 3.5]. After the first second, the probe clears the player's
+/// queue, as a script's `ClearAllActions` on the player does.
+fn used_while_attacking(at: [f32; 2], attacking: bool) -> Result<UsedWhileAttacking, String> {
+    use crate::script::actions::Action as Queued;
+    let mut world = world(|data| {
+        let panel = ObjectData {
+            kind: ObjectKind::Placeable,
+            tag: "panel".into(),
+            useable: true,
+            scripts: vec![("OnUsed".into(), "probe_used".into())],
+            ..ObjectData::unknown("panel", floor_at([at[0], at[1] + 1.0]), 0.0)
+        };
+        data.placements
+            .extend([chest([-6.5, 3.5]), panel].map(Placement::Own));
+        Ok(())
+    })?;
+    let mut ids = world.world.query::<(
+        &super::super::Id,
+        Option<&super::super::Avatar>,
+        Option<&super::super::Object>,
+    )>();
+    let player = ids
+        .iter(&world.world)
+        .find(|(_, avatar, _)| avatar.is_some())
+        .map(|(id, ..)| id.0)
+        .ok_or("no player")?;
+    let chest = ids
+        .iter(&world.world)
+        .find(|(_, _, object)| object.is_some_and(|object| object.index == CHEST))
+        .map(|(id, ..)| id.0)
+        .ok_or("no chest")?;
+    stand(&mut world, at);
+    let who = script_ncs::vm::ObjectId(player.0);
+    type Scripts = super::super::scripts::Scripts;
+    if attacking {
+        world.world.resource_mut::<Scripts>().state.queue(
+            who,
+            Queued::Attack {
+                target: script_ncs::vm::ObjectId(chest.0),
+                passive: false,
+            },
+        );
+    }
+    let mut ticks = 0;
+    let mut used = |world: &mut super::super::SimWorld, ms: u64, using: bool| {
+        let mut said = false;
+        for n in 0..ms / 100 {
+            ticks += 1;
+            let mut input = crate::TickInput::default();
+            if using && n == 0 {
+                input.act(
+                    Seat(0),
+                    Action::Use {
+                        object: PANEL,
+                        verb: Verb::Use,
+                    },
+                );
+            }
+            crate::step(world, ticks, &input, 100, crate::StepReason::Authority);
+            said |= (world.take_notices().into_iter())
+                .any(|(_, notice)| notice == Notice::Said("used".into()));
+        }
+        said
+    };
+    let at_once = used(&mut world, 1000, true);
+    let waiting = (world.world.resource::<Scripts>().state.actions.get(&who.0))
+        .is_some_and(|queue| (queue.iter()).any(|q| matches!(q.action, Queued::UseObject { .. })));
+    let attack_left = world.assigned_strike(player).is_some();
+    world
+        .world
+        .resource_mut::<Scripts>()
+        .state
+        .actions
+        .remove(&who.0);
+    let after = used(&mut world, 2000, false);
+    Ok((at_once, waiting, attack_left, after))
+}
+
 /// A use while a script has the player attacking waits behind the attack,
 /// as KOTOR queues a click behind the character's actions, and a script
 /// clearing the player's actions drops it. Peragus's turbolift console is
@@ -875,92 +966,36 @@ const PANEL: u32 = 3;
 /// clears the player's actions and starts the conversation that unlocks the
 /// door. A use of the console during the attack opened its menu at once,
 /// which refused that conversation, and the door stayed locked for good.
-/// Each run gives whether the panel was used in the first second, whether a
-/// use then waited in the player's queue, and whether the panel was used in
-/// the 2 s after the queue was cleared.
+/// The player here stands within reach of the chest it was told to strike.
 fn use_waits_behind_attack() -> Result<String, String> {
-    use crate::script::actions::Action as Queued;
-    let run = |attacking: bool| -> Result<(bool, bool, bool), String> {
-        let mut world = world(|data| {
-            let panel = ObjectData {
-                kind: ObjectKind::Placeable,
-                tag: "panel".into(),
-                useable: true,
-                scripts: vec![("OnUsed".into(), "probe_used".into())],
-                ..ObjectData::unknown("panel", floor_at([-1.2, 1.0]), 0.0)
-            };
-            data.placements
-                .extend([chest([-6.5, 3.5]), panel].map(Placement::Own));
-            Ok(())
-        })?;
-        let mut ids = world.world.query::<(
-            &super::super::Id,
-            Option<&super::super::Avatar>,
-            Option<&super::super::Object>,
-        )>();
-        let player = ids
-            .iter(&world.world)
-            .find(|(_, avatar, _)| avatar.is_some())
-            .map(|(id, ..)| id.0)
-            .ok_or("no player")?;
-        let chest = ids
-            .iter(&world.world)
-            .find(|(_, _, object)| object.is_some_and(|object| object.index == CHEST))
-            .map(|(id, ..)| id.0)
-            .ok_or("no chest")?;
-        stand(&mut world, NEAR);
-        let who = script_ncs::vm::ObjectId(player.0);
-        type Scripts = super::super::scripts::Scripts;
-        if attacking {
-            world.world.resource_mut::<Scripts>().state.queue(
-                who,
-                Queued::Attack {
-                    target: script_ncs::vm::ObjectId(chest.0),
-                    passive: false,
-                },
-            );
-        }
-        let mut ticks = 0;
-        let mut used = |world: &mut super::super::SimWorld, ms: u64, using: bool| {
-            let mut said = false;
-            for n in 0..ms / 100 {
-                ticks += 1;
-                let mut input = crate::TickInput::default();
-                if using && n == 0 {
-                    input.act(
-                        Seat(0),
-                        Action::Use {
-                            object: PANEL,
-                            verb: Verb::Use,
-                        },
-                    );
-                }
-                crate::step(world, ticks, &input, 100, crate::StepReason::Authority);
-                said |= (world.take_notices().into_iter())
-                    .any(|(_, notice)| notice == Notice::Said("used".into()));
-            }
-            said
-        };
-        let at_once = used(&mut world, 1000, true);
-        let waiting =
-            (world.world.resource::<Scripts>().state.actions.get(&who.0)).is_some_and(|queue| {
-                (queue.iter()).any(|q| matches!(q.action, Queued::UseObject { .. }))
-            });
-        // As a script's `ClearAllActions` on the player clears it.
-        world
-            .world
-            .resource_mut::<Scripts>()
-            .state
-            .actions
-            .remove(&who.0);
-        let after = used(&mut world, 2000, false);
-        Ok((at_once, waiting, after))
-    };
-    let (free, told) = (run(false)?, run(true)?);
+    let free = used_while_attacking(STRIKING, false)?;
+    let told = used_while_attacking(STRIKING, true)?;
     let what = format!(
-        "(used in the first second, a use waiting, used after the queue was cleared): free {free:?}, attacking {told:?}"
+        "(used in the first second, a use waiting, the attack left, used after the queue was cleared): free {free:?}, attacking {told:?}"
     );
-    if free.0 && !told.0 && told.1 && !told.2 {
+    if free.0 && !told.0 && told.1 && told.2 && !told.3 {
+        Ok(what)
+    } else {
+        Err(what)
+    }
+}
+
+/// A use does not wait behind a script's attack on a door or placeable
+/// while the player stands too far away to strike it. The sim never walks
+/// a player's character, so that attack waits until the player walks back,
+/// which may be never. The use goes through at once, and the attack stays
+/// in the queue for when the player returns. On TSL's Peragus, a player
+/// picked "[Destroy the console]" at the dormitory shift console and walked
+/// off before the hidden object beside it broke. Every console and the
+/// workbench in the area then did nothing when used, because each use
+/// waited behind that attack (issue 1267). The player here stands 6.4 m
+/// from the chest it was told to strike.
+fn use_goes_past_attack_out_of_reach() -> Result<String, String> {
+    let told = used_while_attacking(NEAR, true)?;
+    let what = format!(
+        "(used in the first second, a use waiting, the attack left, used after the queue was cleared): {told:?}"
+    );
+    if told.0 && !told.1 && told.2 && !told.3 {
         Ok(what)
     } else {
         Err(what)
@@ -1153,6 +1188,10 @@ pub fn probes() -> Vec<(&'static str, Result<String, String>)> {
             told_strike([-3.0, 3.5]),
         ),
         ("use_waits_behind_attack", use_waits_behind_attack()),
+        (
+            "use_goes_past_attack_out_of_reach",
+            use_goes_past_attack_out_of_reach(),
+        ),
         ("player_picks_bash", picks_bash()),
         (
             "shots_bash",

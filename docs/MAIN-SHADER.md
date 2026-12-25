@@ -16,6 +16,7 @@ The main surface shader draws every Odyssey mesh: rooms, characters, placeables,
 | `odyssey_ambient.wesl`, `odyssey_lightmap.wesl`, `odyssey_contact_shadow.wesl`, `odyssey_brdf.wesl` | ambient occlusion, the lightmap's bicubic sampling, the screen-space contact shadow, and the specular light |
 | `odyssey_material_maps.wesl`, `odyssey_parallax.wesl` | the glow map, the PBR values and the shading normal, and the height map's parallax |
 | `odyssey_skin.wesl` | skin: its scattered light, its fine relief, its two highlights and the light through thin parts |
+| `odyssey_fine.wesl` | the threads, grain and scratches of garments and weapons, and the light on cloth (`FINE_SURFACE`) |
 | `odyssey_eye.wesl` | the eyeball and the wet line along the lids (`EYE_SURFACE`, `WET_LINE`) |
 | `odyssey_hair.wesl`, `odyssey_hair_cut.wesl` | the light on hair, and which pixels a strand covers in the prepass and the main pass (`HAIR_SURFACE`) |
 | `odyssey_water.wesl`, `odyssey_weather.wesl`, `odyssey_wound.wesl` | water and the shore, rain on surfaces and puddles, and the wound cap |

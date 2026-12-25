@@ -2,12 +2,12 @@
 // `odyssey.wesl`, which imports it.
 
 import bevy_pbr::render::mesh_view_bindings::{view, globals};
-import kjk::odyssey_bindings::{BOX_CASTS, CHAR_SELF_SHADOW_BIT, LUMA, boxes, lights};
+import kjk::odyssey_bindings::{BOX_CASTS, CHAR_SELF_SHADOW_BIT, LUMA, boxes, lights, shadows};
 @if(RAY_QUERIES) import kjk::odyssey_bindings::{ray_numbers, scene_rays};
 import kjk::odyssey_light_list::{NO_OWNER};
 import kjk::odyssey_casters::{
     BOXES, BOX_REACH, Near, SHADOW_EASE, box_at, box_distance, caster_at, caster_reach, inside_box,
-    near_box_at, near_box_count, near_count
+    near_box_at, near_box_count, near_box_slot
 };
 
 @if(RAY_QUERIES) {
@@ -53,6 +53,7 @@ fn ray_number(custom: u32, geometry: u32) -> u32 {
     return custom;
 }
 
+@if(SHADOW_DEBUG) {
 // `KJK_SHADOW_DEBUG=5` and 6 under Ultra: a ray from the camera to the
 // fragment, and a bit past it, against the instances of the mask `mask`.
 // Where it meets a structure, the fragment takes a colour from the mesh's
@@ -84,6 +85,7 @@ fn ray_debug(position: vec3<f32>, base: vec3<f32>, mask: u32) -> vec4<f32> {
     return vec4<f32>(colour * shade, 1.0);
 }
 }
+}
 
 @if(RAY_QUERIES) {
 // The fragment's place on the screen, in pixels, for the noise that moves
@@ -100,58 +102,95 @@ const RAY_START: f32 = 0.002;
 // and ends this far short of the light (metres). The surface's own room
 // mesh then does not stop it.
 const RAY_LIFT: f32 = 0.03;
-// The instances' masks. Characters carry bit 4 (`16u`) in addition to bit 0,
-// rooms carry bit 1 (`2u`), placeables carry bits 0|2 (`5u`), and doors carry
-// bits 0|2|3 (`13u`). Narrowing masks lets hardware BVH traversal skip
-// irrelevant geometry classes without waking candidate intersection shaders.
+// The instances' masks. Characters carry one of bits 4..=7 (`16u << (slot & 3)`)
+// in addition to bit 0 (`0xf0u` spans all 4 character buckets), rooms carry
+// bit 1 (`2u`), placeables carry bits 0|2 (`5u`), and doors carry bits 0|2|3
+// (`13u`). Narrowing masks lets hardware BVH traversal skip irrelevant geometry
+// classes and ~75% of non-eligible characters without waking candidate shaders.
 const RAY_CASTERS: u32 = 1u;
 const RAY_WALLS: u32 = 3u;
 const RAY_PROPS: u32 = 4u;
 const RAY_ROOM_DOORS: u32 = 10u;
-const RAY_CHARS: u32 = 16u;
-const RAY_WALLS_CHARS: u32 = 26u;
+const RAY_CHARS: u32 = 0xf0u;
 
-// Conservative sphere-vs-cone test against `near` characters and placeables.
-// Returns bit 0 when any eligible character's padded sphere intersects the
-// shadow cone from `position` along `direction` up to `distance`, and bit 1
-// when any eligible placeable's padded sphere does. `tan_s` is `tan(source)`.
-fn near_cone_hits(
+struct ConeEval {
+    hits: u32,
+    char_mask: u32,
+    eligible_chars: u32,
+    full_chars: u32,
+    t_min: f32,
+    t_max: f32,
+}
+
+// Conservative sphere-vs-cone test against `near` characters and placeables,
+// plus precomputed bitmasks for O(1) candidate evaluation in `ray_blocks` and
+// exact direction-independent `[t_min, t_max]` shell bounds (by the triangle
+// inequality `|C - O| - R <= |P - O| <= |C - O| + R`) so non-fight shadow rays
+// never traverse past the near casters/placeables that can block them.
+fn near_cone_eval(
     position: vec3<f32>,
     direction: vec3<f32>,
     distance: f32,
     tan_s: f32,
     near: Near,
     light_mask: u32,
-) -> u32 {
+) -> ConeEval {
     var hits = 0u;
+    var char_mask = 0u;
+    var eligible_chars = 0u;
+    var full_chars = 0u;
+    var t_min = 1e30;
+    var t_max = 0.0;
     let sec_s = sqrt(1.0 + tan_s * tan_s);
     let allow_self = (lights.enhanced & CHAR_SELF_SHADOW_BIT) != 0u && near.owner != NO_OWNER;
-    var casters = near.at;
-    for (var k = 0u; k < near_count(near); k++) {
-        let caster = caster_at(casters[k]);
+    var cm = near.caster_mask;
+    while cm != 0u {
+        let ci = countTrailingZeros(cm);
+        cm = cm & (cm - 1u);
+        let caster = caster_at(ci);
         if light_mask != 0u && (caster.lights.x & light_mask) == 0u {
             continue;
         }
-        if allow_self && caster.lights.w == near.owner {
-            hits = hits | 1u;
-            break;
-        }
         let centre = caster.sphere.xyz - position;
-        let ahead = dot(centre, direction);
-        let r_sph = caster.sphere.w + 0.15;
-        if ahead <= -r_sph || ahead >= distance + r_sph {
+        if allow_self && caster.lights.w == near.owner {
+            // The fragment lies on this character, so a ray may meet it at
+            // once, and nothing eases its shadow.
+            eligible_chars = eligible_chars | (1u << ci);
+            full_chars = full_chars | (1u << ci);
+            char_mask = char_mask | (16u << (ci & 3u));
+            hits = hits | 1u;
+            t_min = RAY_START;
+            t_max = max(t_max, length(centre) + caster.sphere.w + 0.35);
             continue;
         }
-        let perp = centre - direction * clamp(ahead, 0.0, distance);
-        let r_cone = r_sph * sec_s + max(ahead, 0.0) * tan_s;
-        if dot(perp, perp) <= r_cone * r_cone {
-            hits = hits | 1u;
-            break;
+        let ahead = dot(centre, direction);
+        let r_sph = caster.sphere.w + 0.15;
+        if ahead > -r_sph && ahead < distance + r_sph {
+            let perp = centre - direction * clamp(ahead, 0.0, distance);
+            let r_cone = r_sph * sec_s + max(ahead, 0.0) * tan_s;
+            if dot(perp, perp) <= r_cone * r_cone {
+                let bit = 1u << ci;
+                eligible_chars = eligible_chars | bit;
+                char_mask = char_mask | (16u << (ci & 3u));
+                hits = hits | 1u;
+                let dist2 = dot(centre, centre);
+                let full_r = caster.sphere.w + max(caster_reach(caster) - SHADOW_EASE, 0.0);
+                if dist2 <= full_r * full_r {
+                    full_chars = full_chars | bit;
+                }
+                let dist_c = sqrt(dist2);
+                // Invariant: under Ultra, `shadows.rs` expands `caster.sphere`
+                // with `HeldReach` + `HEM`; the extra 0.35 m slack absorbs any
+                // skinned/cloth vertex swing outside the capsule sphere so
+                // `[t_min, t_max]` stays conservative for non-fight shadow rays.
+                let r_bound = caster.sphere.w + 0.35;
+                t_min = min(t_min, max(dist_c - r_bound, RAY_START));
+                t_max = max(t_max, dist_c + r_bound);
+            }
         }
     }
-    var placeables = near.box_at;
     for (var k = 0u; k < near_box_count(near); k++) {
-        let near_box = near_box_at(placeables[k]);
+        let near_box = near_box_at(near_box_slot(near, k));
         if light_mask != 0u && (near_box.y & light_mask) == 0u {
             continue;
         }
@@ -166,10 +205,15 @@ fn near_cone_hits(
         let r_cone = r_sph * sec_s + max(ahead, 0.0) * tan_s;
         if dot(perp, perp) <= r_cone * r_cone {
             hits = hits | 2u;
-            break;
+            let dist_b = length(centre);
+            // Same 0.35 m bounding slack for placeable meshes overhanging their
+            // simplified bounding sphere `b.w`.
+            let r_bound = b.w + 0.35;
+            t_min = min(t_min, max(dist_b - r_bound, RAY_START));
+            t_max = max(t_max, dist_b + r_bound);
         }
     }
-    return hits;
+    return ConeEval(hits, char_mask, eligible_chars, full_chars, t_min, t_max);
 }
 
 // Interleaved gradient noise of `pixel`: a number from 0 to 1 that changes
@@ -206,6 +250,22 @@ fn ray_noise() -> vec3<f32> {
     );
 }
 
+// Two numbers from 0 to 1 for the shadow ray to one of a fragment's fitted
+// lamps, as the first two of `ray_noise`. `lamp` counts the fragment's traced
+// lamps from 0. The lamps of one strip are blocked by the same body, and with
+// the same numbers their errors added up. Here each lamp has its own numbers.
+// The two also move by different steps from frame to frame. With the step
+// `ray_noise` gives both of them, a pixel met only a narrow part of the lamp,
+// and a soft shadow on a face kept a grid of dots (21 December 2026).
+fn lamp_noise(lamp: u32) -> vec2<f32> {
+    let frame = f32(globals.frame_count % 1024u);
+    let own = f32(lamp);
+    return vec2<f32>(
+        fract(gradient_noise(ray_pixel) + 0.7548777 * frame + 0.3333333 * own),
+        fract(gradient_noise(ray_pixel.yx + vec2<f32>(31.0, 7.0)) + 0.5698403 * frame + 0.618034 * own),
+    );
+}
+
 // Whether a candidate hit on the mesh numbered `number` (`ray_number`)
 // stops a ray from `position` toward the light whose bit is `lights`. This
 // keeps step 2's rules. A hit on the fragment's own model is rejected. A
@@ -219,27 +279,24 @@ fn ray_noise() -> vec3<f32> {
 // the last of its reach, as `ease` against a noise of the frame. A room's
 // mesh, and a door that is not the fragment's own, stop a fight's light
 // (`fight`). A door stops no other light. Only a fight's ray meets a room.
-fn ray_blocks(number: u32, position: vec3<f32>, near: Near, light_mask: u32, fight: bool) -> f32 {
+fn ray_blocks(number: u32, position: vec3<f32>, near: Near, eligible_chars: u32, full_chars: u32, light_mask: u32, fight: bool) -> f32 {
     if (number & RAY_ROOM) != 0u {
         return select(0.0, 1.0, fight);
     }
     let model = number & RAY_MODEL;
     if (number & RAY_PROP) == 0u {
         let slot = (number >> 10u) & 63u;
-        var casters = near.at;
-        for (var k = 0u; k < near_count(near); k++) {
-            if casters[k] != slot {
-                continue;
-            }
-            let caster = caster_at(slot);
-            if light_mask != 0u && (caster.lights.x & light_mask) == 0u {
-                return 0.0;
-            }
-            let gap = max(length(caster.sphere.xyz - position) - caster.sphere.w, 0.0);
-            let reach = caster_reach(caster);
-            return 1.0 - smoothstep(reach - SHADOW_EASE, reach, gap);
+        let bit = 1u << slot;
+        if (eligible_chars & bit) == 0u {
+            return 0.0;
         }
-        return 0.0;
+        if (full_chars & bit) != 0u {
+            return 1.0;
+        }
+        let caster = caster_at(slot);
+        let gap = max(length(caster.sphere.xyz - position) - caster.sphere.w, 0.0);
+        let reach = caster_reach(caster);
+        return 1.0 - smoothstep(reach - SHADOW_EASE, reach, gap);
     }
     // A model number of 1,024 or more keeps only its low 10 bits in the
     // instance's number. A placeable whose low bits are the fragment's own
@@ -251,9 +308,8 @@ fn ray_blocks(number: u32, position: vec3<f32>, near: Near, light_mask: u32, fig
     if (number & RAY_DOOR) != 0u {
         return select(0.0, 1.0, fight);
     }
-    var placeables = near.box_at;
     for (var k = 0u; k < near_box_count(near); k++) {
-        let near_box = near_box_at(placeables[k]);
+        let near_box = near_box_at(near_box_slot(near, k));
         if (near_box.z & RAY_MODEL) != model {
             continue;
         }
@@ -275,15 +331,21 @@ fn ray_visibility(position: vec3<f32>, normal: vec3<f32>, direction: vec3<f32>, 
     // query declared in a nested block.
     var query: ray_query;
     let tan_s = tan(source);
-    let cone_hits = near_cone_hits(position, direction, distance, tan_s, near, light_mask);
+    let eval = near_cone_eval(position, direction, distance, tan_s, near, light_mask);
+    let cone_hits = eval.hits;
+    let eligible_chars = eval.eligible_chars;
+    let full_chars = eval.full_chars;
     if !fight && cone_hits == 0u {
         return 1.0;
     }
     let room_doors_only = fight && cone_hits == 0u;
     let opaque_room_doors = room_doors_only && near.owner == NO_OWNER;
-    let base_mask = select(0u, RAY_CHARS, (cone_hits & 1u) != 0u)
+    let base_mask = eval.char_mask
         | select(0u, RAY_PROPS, (cone_hits & 2u) != 0u)
         | select(0u, RAY_ROOM_DOORS, fight);
+    let ray_flags = select(0u, RAY_FLAG_FORCE_OPAQUE, opaque_room_doors)
+        | RAY_FLAG_TERMINATE_ON_FIRST_HIT;
+    let ray_mask = select(base_mask, RAY_ROOM_DOORS, opaque_room_doors);
     let noise = ray_noise();
     let side = normalize(select(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), abs(direction.x) > 0.9));
     let across = normalize(cross(direction, side));
@@ -302,10 +364,13 @@ fn ray_visibility(position: vec3<f32>, normal: vec3<f32>, direction: vec3<f32>, 
     // Ultra requires temporal AA (FSR/DLSS/TAA), which blends temporally jittered
     // rays (`ray_noise`) across frames. Stationary sun/room shadows and the
     // brightest combat light trace 2 opposed rays; secondary combat lights trace 1;
-    // character self-shadow mode stratifies 4 samples across equal-area annuli
+    // character self-shadow mode stratifies 8 samples across equal-area annuli
     // and quadrants for clean single-frame studio penumbrae.
+    // Keep the trip count uniform-dependent so the shader compiler emits one
+    // BVH traversal loop instead of unrolling two full copies per call site.
+    let n_samples = select(eff_samples, 0u, shadows.debug == 0xffffffffu);
     var vis_sum = 0.0;
-    for (var s = 0u; s < eff_samples; s++) {
+    for (var s = 0u; s < n_samples; s++) {
         var r: vec2<f32>;
         if eff_samples <= 2u {
             r = select(vec2<f32>(noise.x, noise.y), vec2<f32>(1.0 - noise.x, fract(noise.y + 0.5)), s == 1u);
@@ -322,7 +387,6 @@ fn ray_visibility(position: vec3<f32>, normal: vec3<f32>, direction: vec3<f32>, 
         var reach = min(distance * length_of_way, RAY_REACH);
         var origin = position;
         var start = RAY_START;
-        let mask = base_mask;
         if fight {
             // The point of the source this sample's ray goes to, seen from the
             // lifted start.
@@ -338,38 +402,35 @@ fn ray_visibility(position: vec3<f32>, normal: vec3<f32>, direction: vec3<f32>, 
                 vis_sum = vis_sum + 1.0;
                 continue;
             }
-        } else if char_self {
-            if has_n {
-                let ndotl_s = dot(normal, toward);
-                if ndotl_s < 0.0 {
-                    let back_t = clamp(-ndotl_s, 0.0, 0.35);
-                    let t_vec = toward - normal * ndotl_s;
-                    let t_len = length(t_vec);
-                    let tang = select(vec3<f32>(0.0), t_vec / t_len, t_len > 1e-4);
-                    origin = position + normal * (0.004 + back_t * 0.012) + tang * (back_t * 0.020);
-                } else {
-                    origin = position + normal * 0.004;
+        } else {
+            if char_self {
+                if has_n {
+                    let ndotl_s = dot(normal, toward);
+                    if ndotl_s < 0.0 {
+                        let back_t = clamp(-ndotl_s, 0.0, 0.35);
+                        let t_vec = toward - normal * ndotl_s;
+                        let t_len = length(t_vec);
+                        let tang = select(vec3<f32>(0.0), t_vec / t_len, t_len > 1e-4);
+                        origin = position + normal * (0.004 + back_t * 0.012) + tang * (back_t * 0.020);
+                    } else {
+                        origin = position + normal * 0.004;
+                    }
                 }
+                start = 0.0045;
             }
-            start = 0.0045;
+            start = max(start, eval.t_min);
+            reach = min(reach, eval.t_max);
             if reach <= start {
                 vis_sum = vis_sum + 1.0;
                 continue;
             }
         }
-        if opaque_room_doors {
-            rayQueryInitialize(&query, scene_rays, RayDesc(RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_TERMINATE_ON_FIRST_HIT, RAY_ROOM_DOORS, start, reach, origin, toward));
-            _ = rayQueryProceed(&query);
-            let hit = rayQueryGetCommittedIntersection(&query);
-            vis_sum = vis_sum + select(1.0, 0.0, hit.kind != RAY_QUERY_INTERSECTION_NONE);
-            continue;
-        }
         var soft_block = 0.0;
-        rayQueryInitialize(&query, scene_rays, RayDesc(RAY_FLAG_FORCE_NO_OPAQUE | RAY_FLAG_TERMINATE_ON_FIRST_HIT, mask, start, reach, origin, toward));
+        rayQueryInitialize(&query, scene_rays, RayDesc(ray_flags, ray_mask, start, reach, origin, toward));
         while rayQueryProceed(&query) {
             let hit = rayQueryGetCandidateIntersection(&query);
             let number = ray_number(hit.instance_custom_data, hit.geometry_index);
-            let block = ray_blocks(number, position, near, light_mask, fight);
+            let block = ray_blocks(number, position, near, eligible_chars, full_chars, light_mask, fight);
             soft_block = ray_layers(soft_block, block, number);
             if soft_block >= 0.99 {
                 rayQueryConfirmIntersection(&query);
@@ -386,24 +447,24 @@ fn ray_visibility(position: vec3<f32>, normal: vec3<f32>, direction: vec3<f32>, 
 // Whether a candidate ray hit against `scene_rays` stops a fitted light's
 // ray from reaching `position`. When `block_rooms` is true (hybrid characters
 // and dynamic objects), walls/rooms and other closed doors also block rays.
-fn ray_blocks_fitted(number: u32, position: vec3<f32>, direction: vec3<f32>, distance: f32, near: Near, block_rooms: bool) -> f32 {
+fn ray_blocks_fitted(number: u32, position: vec3<f32>, direction: vec3<f32>, distance: f32, near: Near, eligible_chars: u32, full_chars: u32, block_rooms: bool) -> f32 {
     if (number & RAY_ROOM) != 0u {
         return select(0.0, 1.0, block_rooms);
     }
     let model = number & RAY_MODEL;
     if (number & RAY_PROP) == 0u {
         let slot = (number >> 10u) & 63u;
-        var casters = near.at;
-        for (var k = 0u; k < near_count(near); k++) {
-            if casters[k] != slot {
-                continue;
-            }
-            let caster = caster_at(slot);
-            let gap = max(length(caster.sphere.xyz - position) - caster.sphere.w, 0.0);
-            let reach = caster_reach(caster);
-            return 1.0 - smoothstep(reach - SHADOW_EASE, reach, gap);
+        let bit = 1u << slot;
+        if (eligible_chars & bit) == 0u {
+            return 0.0;
         }
-        return 0.0;
+        if (full_chars & bit) != 0u {
+            return 1.0;
+        }
+        let caster = caster_at(slot);
+        let gap = max(length(caster.sphere.xyz - position) - caster.sphere.w, 0.0);
+        let reach = caster_reach(caster);
+        return 1.0 - smoothstep(reach - SHADOW_EASE, reach, gap);
     }
     if near.owner != NO_OWNER && model == (near.owner & RAY_MODEL) {
         return 0.0;
@@ -411,9 +472,8 @@ fn ray_blocks_fitted(number: u32, position: vec3<f32>, direction: vec3<f32>, dis
     if (number & RAY_DOOR) != 0u {
         return select(0.0, 1.0, block_rooms);
     }
-    var placeables = near.box_at;
     for (var k = 0u; k < near_box_count(near); k++) {
-        let near_box = near_box_at(placeables[k]);
+        let near_box = near_box_at(near_box_slot(near, k));
         if (near_box.z & RAY_MODEL) != model {
             continue;
         }

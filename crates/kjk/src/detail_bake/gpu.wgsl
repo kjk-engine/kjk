@@ -6,17 +6,27 @@ enable wgpu_ray_query;
 
 // A room triangle that blocks rays. `normal.w` is its lightmap's number,
 // or -1 when it has none. `uv01` holds the lightmap coordinates of its
-// first two corners and `uv2.xy` those of the third.
+// first two corners and `uv2` those of the third. `twin` is the number
+// plus one of the triangle that lies on it facing the other way, or 0
+// (`one_of_each` in `gpu.rs`). `sides` holds the sides a bake without the
+// placeables meets (`MEASURED_FRONT` and `MEASURED_BACK`). `glow.w` is 1
+// for a placeable's triangle and 0 for any other. `albedo.w` is 1 for a
+// triangle that is solid only in the cells that `solid` marks
+// (`solid_at`), and 0 for one that is solid all over.
 struct Tri {
     normal: vec4<f32>,
     albedo: vec4<f32>,
     glow: vec4<f32>,
     uv01: vec4<f32>,
-    uv2: vec4<f32>,
+    uv2: vec2<f32>,
+    twin: u32,
+    sides: u32,
+    solid: vec4<u32>,
 }
 
-// A place that gathers light. `at.w` holds the number of its cell of the
-// light grid. `normal.w` is 1 when `shading` holds the mesh's own normal
+// A place that gathers light. Its cell of the light grid is in
+// `place_cells`, because the cells depend on the lights and the places do
+// not. `normal.w` is 1 when `shading` holds the mesh's own normal
 // there, which is what the lights' facing reads.
 struct Point {
     at: vec4<f32>,
@@ -40,12 +50,27 @@ struct Params {
     samples: u32,
     rays: u32,
     seed: u32,
-    // Not read. It keeps `lift` and `sun` where `gpu.rs` writes them.
-    unused: f32,
+    // How many places, from the first, the direct pass also tells whether
+    // they count as a bake without the placeables sees them (`counts`).
+    // These are the texels. It is 0 when the bake does not work out the
+    // rooms' levels.
+    first_run: u32,
     lift: f32,
     // The way to the sun, for `MODE_SKY`. `w` is half the sun's width where
     // the area gives one, and 0 for `SUN_WIDTH`.
     sun: vec4<f32>,
+    // The sky's shape, for `MODE_SKY` (`Sun::sky_shape` in `gpu.rs`): x its brightness
+    // at the horizon over its brightness straight up, y what a level
+    // surface under the whole sky sees of that shape, which the light is
+    // divided by. A sky of one brightness has 1 and 1. z is the mist's
+    // reach in metres (`sky_ray`), 0 for none, and w the least share of
+    // the sky a blocked ray brings, 0 for none.
+    sky: vec4<f32>,
+    // More of the sky's shape: x the share of `sky.w` that a wall or a
+    // roof takes (`least_for`), 0 for none, y how bright the lit mist
+    // is against the sky (`sky_ray`), 1 the same, and z 1 when the least
+    // share adds nothing to the main light's direction (`sky_dir`).
+    sky2: vec4<f32>,
 }
 
 @group(0) @binding(0) var scene: acceleration_structure;
@@ -57,7 +82,9 @@ struct Params {
 @group(0) @binding(4) var<storage, read> cells: array<vec2<u32>>;
 @group(0) @binding(5) var<storage, read> cell_lights: array<u32>;
 @group(0) @binding(6) var<uniform> params: Params;
-// The fixed directions of the wall rays, around +Z. Binding 7 is not used.
+// Each place's cell of the light grid (`cells`).
+@group(0) @binding(7) var<storage, read> place_cells: array<u32>;
+// The fixed directions of the wall rays, around +Z.
 @group(0) @binding(8) var<storage, read> wall_dirs: array<vec4<f32>>;
 // Each lightmap: where its texels start in a field, its width, its height,
 // and 1 when it clamps.
@@ -78,13 +105,17 @@ struct Params {
 // data is where its triangles start here.
 @group(0) @binding(15) var<storage, read> ids: array<u32>;
 
-// Every ray query here calls `rayQueryProceed` once, not in a loop. Every
-// triangle of the scene is opaque, so the first call walks the whole
-// structure on Vulkan and returns false, and no hit is ever left for the
-// shader to confirm. On Metal, wgpu 29's naga writes `rayQueryProceed` as a
-// flag that stays true after the walk, so a `while rayQueryProceed` loop
-// never ends there. The card then stops the command buffer, and wgpu waits
-// for it for ever (`ray_structures.rs` in the game has the same note).
+// A ray query of an opaque ray calls `rayQueryProceed` once, not in a
+// loop. Every triangle of the scene is opaque, so the first call walks the
+// whole structure on Vulkan and returns false, and no hit is ever left for
+// the shader to confirm. On Metal, wgpu 29's naga writes `rayQueryProceed`
+// as a flag that stays true after the walk, so a `while rayQueryProceed`
+// loop over an opaque ray never ends there. The card then stops the
+// command buffer, and wgpu waits for it for ever (`ray_structures.rs` in
+// the game has the same note). The one query that loops is
+// `first_but_placeables`, whose ray forces every triangle to be a
+// candidate the shader confirms. That loop ends on Metal and on Vulkan,
+// and every bake that works out its levels runs it.
 
 // The instance masks: the triangles that cast shadows, the lamps' glass,
 // which casts none on the lights, and the props that hold a light, in six
@@ -92,10 +123,24 @@ struct Params {
 // leave out the group of the prop that holds it (`Light::aim`'s w as integer float).
 const BLOCKERS: u32 = 0xfdu;
 
+// `Tri::sides` (`MEASURED_FRONT` and `MEASURED_BACK` in `gpu.rs`).
+const MEASURED_FRONT: u32 = 1u;
+const MEASURED_BACK: u32 = 2u;
+
 const MODE_DIRECT_SOFT: u32 = 1u;
 const MODE_BOUNCE_NEW: u32 = 3u;
 const MODE_SKY: u32 = 4u;
 
+// The cells along each side of a triangle's mask (`MASK_SIDE` in
+// `detail_bake.rs`).
+const MASK_SIDE: u32 = 11u;
+// The most see-through places (`solid_at`) a ray crosses. A ray that
+// crosses more is stopped there.
+const SPARSE_MOST: u32 = 16u;
+// How far past a see-through place the next triangle is looked for
+// (metres), so the same triangle and one beside it on a shared edge are
+// not met again.
+const SPARSE_STEP: f32 = 1e-4;
 // How far a ray to the sun or the sky goes before it counts as free (metres).
 const SKY_REACH: f32 = 400.0;
 // Half the width of the sun as the bake sees it (radians). It is wider than
@@ -176,6 +221,109 @@ fn hit_any(origin: vec3<f32>, toward: vec3<f32>, reach: f32, mask: u32) -> bool 
     return hit.kind != RAY_QUERY_INTERSECTION_NONE;
 }
 
+// Whether `tri` is solid where a ray met it, at `bary`: everywhere on a
+// triangle that is solid all over, and in the cells its mask marks on one
+// that is mostly see-through, such as a shrub's leaves.
+fn solid_at(tri: Tri, bary: vec2<f32>) -> bool {
+    if tri.albedo.w <= 0.0 {
+        return true;
+    }
+    let i = min(u32(bary.x * f32(MASK_SIDE)), MASK_SIDE - 1u);
+    let j = min(u32(bary.y * f32(MASK_SIDE)), MASK_SIDE - 1u);
+    let cell = i * MASK_SIDE + j;
+    return ((tri.solid[cell / 32u] >> (cell % 32u)) & 1u) != 0u;
+}
+
+// The nearest triangle a ray meets between `past` and `reach`.
+fn nearest_hit(origin: vec3<f32>, toward: vec3<f32>, past: f32, reach: f32, mask: u32) -> RayIntersection {
+    var query: ray_query;
+    rayQueryInitialize(&query, scene, RayDesc(RAY_FLAG_NONE, mask, past, reach, origin, toward));
+    _ = rayQueryProceed(&query);
+    return rayQueryGetCommittedIntersection(&query);
+}
+
+// How far along a ray the nearest solid place within `reach` lies
+// (`solid_at`), or -1 where there is none. The triangles are met in order,
+// nearest first, past the see-through places of at most `SPARSE_MOST`.
+fn solid_hit(origin: vec3<f32>, toward: vec3<f32>, reach: f32, mask: u32) -> f32 {
+    var past = 0.0;
+    for (var k = 0u; k < SPARSE_MOST; k++) {
+        let next = nearest_hit(origin, toward, past, reach, mask);
+        if next.kind == RAY_QUERY_INTERSECTION_NONE {
+            return -1.0;
+        }
+        if solid_at(tris[tri_of(next)], next.barycentrics) {
+            return next.t;
+        }
+        past = next.t + SPARSE_STEP;
+    }
+    return past;
+}
+
+// Whether a ray meets a solid place within `reach` (`solid_at`). As a
+// solid sheet, the shrub at the corner of a wall in Anchorhead (tat_m17aa,
+// room m17aa_07) cast a black block on the sunlit wall, where its texture
+// is about 82% see-through. Only a ray whose first hit found is on a
+// triangle that is mostly see-through looks for the nearest solid place.
+fn blocked(origin: vec3<f32>, toward: vec3<f32>, reach: f32, mask: u32) -> bool {
+    if reach <= 0.0 {
+        return false;
+    }
+    var query: ray_query;
+    rayQueryInitialize(&query, scene, RayDesc(RAY_FLAG_TERMINATE_ON_FIRST_HIT, mask, 0.0, reach, origin, toward));
+    _ = rayQueryProceed(&query);
+    let hit = rayQueryGetCommittedIntersection(&query);
+    if hit.kind == RAY_QUERY_INTERSECTION_NONE {
+        return false;
+    }
+    return tris[tri_of(hit)].albedo.w <= 0.0 || solid_hit(origin, toward, reach, mask) >= 0.0;
+}
+
+// The light a sky ray toward `toward` brings, against the sky's mean.
+// A ray that meets nothing within `SKY_REACH` brings the sky's light that
+// way, `shine` (brighter toward the horizon, `params.sky.x`). Without mist
+// (`params.sky.z` 0), a ray that meets anything brings none. With mist, a
+// ray that meets a surface `t` metres away brings the light of the lit
+// mist on its way, `shine * gain * (1 - exp(-t / mist))`, with the mist's
+// gain `params.sky2.y`: a cave's mouth or a
+// canyon's opening, which looks out a long way, glows, and the light falls
+// off inside, where every ray meets rock within a few metres.
+//
+// A ray that meets a surface brings at least `least` (`--sky-least`,
+// `least_for`), whatever its way, so the share does not take the
+// horizon's gain. It may be over 1: a covered floor then takes more than
+// an open one, as the references' corridor floor shows, while open ground
+// keeps the sky's own light.
+//
+// It gives two values: `x` is the light the ray brings itself, and `y` is
+// that light with the least share.
+fn sky_ray(origin: vec3<f32>, toward: vec3<f32>, least: f32) -> vec2<f32> {
+    let shine = mix(params.sky.x, 1.0, toward.z) / params.sky.y;
+    if params.sky.z <= 0.0 {
+        if blocked(origin, toward, SKY_REACH, BLOCKERS) {
+            return vec2<f32>(0.0, least);
+        }
+        return vec2<f32>(shine);
+    }
+    let met = solid_hit(origin, toward, SKY_REACH, BLOCKERS);
+    if met < 0.0 {
+        return vec2<f32>(shine);
+    }
+    let mist = shine * params.sky2.y * (1.0 - exp(-met / params.sky.z));
+    return vec2<f32>(mist, max(mist, least));
+}
+
+// The least share of the sky a blocked ray brings to a surface facing
+// `normal`: the whole of `params.sky.w` on a floor, the share
+// `params.sky2.x` of it on a wall or a roof, and a share between on a
+// slope. It is a fill in the sky's colour
+// for the floors of a roofed canyon, which the references light nearly as
+// brightly as the open ground. The walls and recesses keep only the light
+// that comes in at the openings, so it falls off from the mouths inward.
+fn least_for(normal: vec3<f32>) -> f32 {
+    return params.sky.w * mix(params.sky2.x, 1.0, smoothstep(-0.3, 0.9, normal.z));
+}
+
 // The first triangle a ray meets within `reach`. The query lives in its own
 // function: Naga zeroes a query declared in a loop body on each pass, and
 // Metal refuses to assign to a query.
@@ -194,12 +342,47 @@ fn reaches(at: vec3<f32>, goal: vec3<f32>, short: f32, mask: u32) -> bool {
     if far <= short + params.lift {
         return true;
     }
-    return !hit_any(at, way / far, far - short, mask);
+    return !blocked(at, way / far, far - short, mask);
+}
+
+// The number plus one of the nearest triangle a ray meets within `reach`
+// that a bake without the placeables would meet, or 0 where it meets none.
+// A triangle is left out when no triangle of its own or lying on it is
+// anything but a placeable's (`Tri::sides` is 0). Of two at the same
+// distance, the first one the query gives stays.
+fn first_but_placeables(origin: vec3<f32>, toward: vec3<f32>, reach: f32) -> u32 {
+    var query: ray_query;
+    rayQueryInitialize(&query, scene, RayDesc(RAY_FLAG_FORCE_NO_OPAQUE, 0xffu, 0.0, reach, origin, toward));
+    var nearest = reach;
+    var met = 0u;
+    while rayQueryProceed(&query) {
+        let candidate = rayQueryGetCandidateIntersection(&query);
+        let number = tri_of(candidate);
+        if tris[number].sides != 0u && candidate.t < nearest {
+            nearest = candidate.t;
+            met = number + 1u;
+        }
+    }
+    return met;
 }
 
 // The number in `tris` of the triangle a ray met.
 fn tri_of(hit: RayIntersection) -> u32 {
     return ids[hit.instance_custom_data + hit.primitive_index];
+}
+
+// Whether a ray toward `toward` meets the back of `tri`. A triangle with a
+// twin has no back: a ray from behind meets the twin's front.
+fn facing_away(tri: Tri, toward: vec3<f32>) -> bool {
+    return dot(tri.normal.xyz, toward) >= 0.0 && tri.twin == 0u;
+}
+
+// Whether a ray toward `toward` meets the back of `tri` in a bake without
+// the placeables: no triangle that is not a placeable's, among `tri` and
+// those lying on it, faces the ray. A placeable's twin gives no front here.
+fn measured_back(tri: Tri, toward: vec3<f32>) -> bool {
+    let away = dot(tri.normal.xyz, toward) >= 0.0;
+    return (tri.sides & select(MEASURED_FRONT, MEASURED_BACK, away)) == 0u;
 }
 
 // Two directions across `normal` (`across` in `detail_bake.rs`).
@@ -250,7 +433,12 @@ fn random(seed: ptr<function, u32>) -> f32 {
 // metres above it, and whole triangles of sand were left out and filled
 // from their neighbours, in hard triangles of light and shade (22 November
 // 2026).
-fn counts(at: vec3<f32>, normal: vec3<f32>) -> bool {
+//
+// With `measured`, the placeables are left out. This is how the measuring
+// run of `tools/light-kinds/rebake.sh`, which bakes without the
+// placeables, sees it. A bake that works out the rooms' levels itself
+// measures them over these places, so it gives the levels of that run.
+fn counts(at: vec3<f32>, normal: vec3<f32>, measured: bool) -> bool {
     let side = side_of(normal);
     let up = cross(normal, side);
     let total = arrayLength(&wall_dirs);
@@ -258,9 +446,16 @@ fn counts(at: vec3<f32>, normal: vec3<f32>) -> bool {
     for (var k = 0u; k < total; k++) {
         let d = wall_dirs[k].xyz;
         let direction = side * d.x + up * d.y + normal * d.z;
-        let hit = first_hit(at, direction, WALL_NEAR);
-        if hit.kind != RAY_QUERY_INTERSECTION_NONE && dot(tris[tri_of(hit)].normal.xyz, direction) >= 0.0 {
-            backs += 1u;
+        if measured {
+            let met = first_but_placeables(at, direction, WALL_NEAR);
+            if met != 0u && measured_back(tris[met - 1u], direction) {
+                backs += 1u;
+            }
+        } else {
+            let hit = first_hit(at, direction, WALL_NEAR);
+            if hit.kind != RAY_QUERY_INTERSECTION_NONE && facing_away(tris[tri_of(hit)], direction) {
+                backs += 1u;
+            }
         }
     }
     return f32(backs) < BACK_SHARE * f32(total);
@@ -307,7 +502,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     var seed = hash(index * 9781u + params.seed * 6271u + 1u);
 
     if params.mode == MODE_DIRECT_SOFT {
-        let cell = cells[bitcast<u32>(point.at.w)];
+        let cell = cells[place_cells[index]];
         let has_shading = point.normal.w > 0.5;
         var lit = vec3<f32>(0.0);
         var open = vec3<f32>(0.0);
@@ -332,9 +527,12 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             open += given;
             lit += contrib;
         }
-        results[4u * index] = vec4<f32>(lit, select(0.0, 1.0, counts(at, normal)));
+        results[4u * index] = vec4<f32>(lit, select(0.0, 1.0, counts(at, normal, false)));
         results[4u * index + 1u] = vec4<f32>(open, 0.0);
         results[4u * index + 2u] = vec4<f32>(dir_sum, 0.0);
+        if index < params.first_run {
+            results[4u * index + 3u] = vec4<f32>(select(0.0, 1.0, counts(at, normal, true)), 0.0, 0.0, 0.0);
+        }
         return;
     }
 
@@ -380,7 +578,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
                 let r = width * sqrt(su);
                 let phi = TAU * sv;
                 let direction = normalize(toward + (sun_side * cos(phi) + sun_up * sin(phi)) * r);
-                if !hit_any(start, direction, SKY_REACH, BLOCKERS) {
+                if !blocked(start, direction, SKY_REACH, BLOCKERS) {
                     seen += 1u;
                 }
             }
@@ -395,7 +593,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             let sky_up = cross(normal, sky_side);
             let sky_across = u32(round(sqrt(f32(params.rays))));
             let sky_shift = vec2<f32>(random(&seed), random(&seed));
-            var free = 0u;
+            var free = 0.0;
             for (var k = 0u; k < params.rays; k++) {
                 let u1 = fract((f32(k / sky_across) + 0.5) / f32(sky_across) + sky_shift.x);
                 let u2 = fract((f32(k % sky_across) + 0.5) / f32(sky_across) + sky_shift.y);
@@ -403,12 +601,16 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
                 let phi = TAU * u2;
                 let d = vec3<f32>(r * cos(phi), r * sin(phi), sqrt(1.0 - u1));
                 let direction = sky_side * d.x + sky_up * d.y + normal * d.z;
-                if direction.z > 0.0 && !hit_any(at, direction, SKY_REACH, BLOCKERS) {
-                    free += 1u;
-                    sky_dir += direction;
+                if direction.z > 0.0 {
+                    let shine = sky_ray(at, direction, least_for(face));
+                    free += shine.y;
+                    // Under `--sky-least-undirected` the way takes only the
+                    // light the ray brings itself, not the least share.
+                    let toward = select(shine.y, shine.x, params.sky2.z > 0.5);
+                    sky_dir += direction * toward;
                 }
             }
-            sky = f32(free) / f32(params.rays);
+            sky = free / f32(params.rays);
             sky_dir = sky_dir / f32(params.rays);
         }
         results[4u * index] = vec4<f32>(sun, sky, 0.0, 0.0);
@@ -439,10 +641,16 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         if hit.kind == RAY_QUERY_INTERSECTION_NONE {
             continue;
         }
-        let number = tri_of(hit);
-        let tri = tris[number];
+        var number = tri_of(hit);
+        var tri = tris[number];
         if dot(tri.normal.xyz, direction) >= 0.0 {
-            continue;
+            // A ray that meets a triangle from behind takes its twin's
+            // facts, where it has one.
+            if tri.twin == 0u {
+                continue;
+            }
+            number = tri.twin - 1u;
+            tri = tris[number];
         }
         var from_a = tri_light[number].xyz;
         var from_b = from_a;

@@ -20,7 +20,7 @@ use fmt_odyssey::mdl_write::{
 };
 use fmt_odyssey::texture::{PixelFormat, Texture};
 use fmt_odyssey::tpc_write::{TpcWriteOptions, write_tpc};
-use glam::{Mat4, Quat, Vec3};
+use glam::{DMat4, DQuat, DVec3, Mat4, Quat, Vec3};
 use odyssey_mdl::check::{CheckMode, CheckOptions, check_model};
 use odyssey_mdl::coord::{
     gltf_to_kotor_mat4, gltf_to_kotor_transform, gltf_to_kotor_vec3, gltf_xyzw_to_kotor_wxyz,
@@ -572,7 +572,7 @@ fn coord_transform_conjugation_matches_trs() {
     let pos_g = Vec3::from_array(kotor_to_gltf_vec3(pos));
     let q_g_arr = kotor_wxyz_to_gltf_xyzw(wxyz);
     let q_g = Quat::from_xyzw(q_g_arr[0], q_g_arr[1], q_g_arr[2], q_g_arr[3]);
-    let expected_g = Mat4::from_rotation_translation(q_g, pos_g);
+    let expected_g = Mat4::from_rotation_translation(q_g, pos_g).as_dmat4();
 
     for c in 0..4 {
         assert!((m_g.col(c) - expected_g.col(c)).length() < 1e-5);
@@ -662,11 +662,11 @@ fn mesh_ops_curved_rim_smootherstep_pins_rim_and_ramps() {
     // Build a 24-vert (2x12 grid) main flap in world Z in [0.0, 1.0] plus a 3-vert
     // detached hardware island; rotate both into a tilted local node frame and pass
     // the inverse node_world so world-space evaluation is exercised end-to-end.
-    let node_world = Mat4::from_rotation_translation(
-        Quat::from_rotation_x(std::f32::consts::FRAC_PI_2),
-        Vec3::new(0.2, -0.1, 0.5),
+    let node_world = DMat4::from_rotation_translation(
+        DQuat::from_rotation_x(std::f64::consts::FRAC_PI_2),
+        DVec3::new(0.2, -0.1, 0.5),
     );
-    let inv_world = node_world.inverse();
+    let inv_world = node_world.inverse().as_mat4();
 
     let mut positions = Vec::new();
     let mut triangles = Vec::new();
@@ -1222,10 +1222,10 @@ fn curved_rim_handles_empty_zero_freedom_and_custom_min_comp_verts() {
         max_freedom: 0.0,
         min_comp_verts: 5,
     };
-    assert!(bake_dangly_curved_rim(&[], &[], Mat4::IDENTITY, &cfg).is_empty());
+    assert!(bake_dangly_curved_rim(&[], &[], DMat4::IDENTITY, &cfg).is_empty());
 
     let pts = vec![[0.0, 0.0, 1.0], [0.0, 0.0, 0.5], [0.0, 0.0, 0.0]];
-    let c = bake_dangly_curved_rim(&pts, &[], Mat4::IDENTITY, &cfg);
+    let c = bake_dangly_curved_rim(&pts, &[], DMat4::IDENTITY, &cfg);
     assert_eq!(c.len(), 3);
     assert_eq!(c[0], 0.0);
     // Zero freedom -> constraint 255.0 on non-rim vertices (no clamp panic).

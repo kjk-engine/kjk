@@ -64,8 +64,10 @@ use fmt_odyssey::dxt;
 use serde::{Deserialize, Serialize};
 
 use crate::lights::{AreaLights, GpuLight, LIGHT_COMBAT, LIGHT_DYNAMIC_ALL};
-use crate::scene::{SceneContent, SceneModel};
-use crate::viewer::{Placed, RoomView};
+use crate::scene::{
+    ActiveScenes, DormantCell, PrimaryScene, RenderOrigin, SceneModel, to_game_world,
+};
+use crate::viewer::{LoadedScene, Placed, RoomView};
 
 /// The file in a bake's set that holds indirect-only 3D probes and live sun
 /// metadata for Phase 3 hybrid character lighting.
@@ -1140,33 +1142,61 @@ pub fn bake_rooms(
     let margin = Vec3::splat(SIGHT_REACH.max(FLOOR_REACH) + CELL);
     let level = Level::new(surfaces, (reached.0 - margin, reached.1 + margin));
     const CHUNK: usize = 64;
-    let threads = std::thread::available_parallelism()
+    let default_threads = std::thread::available_parallelism()
         .map_or(1, |n| n.get())
         .min(places.len().div_ceil(CHUNK))
         .max(1);
+    let (threads, _permits) = rules::task_budget::acquire_workers(default_threads);
     let taken = AtomicUsize::new(0);
-    let mut lit: Vec<(usize, Probe)> = std::thread::scope(|scope| {
-        let workers: Vec<_> = (0..threads)
-            .map(|_| {
-                scope.spawn(|| {
-                    let mut out = Vec::new();
-                    loop {
-                        let first = taken.fetch_add(CHUNK, Ordering::Relaxed);
-                        if first >= places.len() {
-                            return out;
+    let inherited = rules::task_budget::current();
+    let mut lit: Vec<(usize, Probe)> = if threads <= 1 {
+        let mut out = Vec::with_capacity(places.len());
+        for &(room, at) in &places {
+            if rules::task_budget::is_cancelled() {
+                break;
+            }
+            out.push((room, light_probe(&level, maps, at)));
+        }
+        out
+    } else {
+        let taken_ref = &taken;
+        let places_ref = &places;
+        let level_ref = &level;
+        std::thread::scope(|scope| {
+            let workers: Vec<_> = (0..threads)
+                .map(|_| {
+                    let inherited = inherited.clone();
+                    scope.spawn(move || {
+                        let _guard = inherited
+                            .as_ref()
+                            .map(rules::task_budget::TaskBudget::enter);
+                        let mut out = Vec::new();
+                        loop {
+                            if rules::task_budget::is_cancelled() {
+                                return out;
+                            }
+                            let first = taken_ref.fetch_add(CHUNK, Ordering::Relaxed);
+                            if first >= places_ref.len() {
+                                return out;
+                            }
+                            for &(room, at) in
+                                &places_ref[first..(first + CHUNK).min(places_ref.len())]
+                            {
+                                if rules::task_budget::is_cancelled() {
+                                    return out;
+                                }
+                                out.push((room, light_probe(level_ref, maps, at)));
+                            }
                         }
-                        for &(room, at) in &places[first..(first + CHUNK).min(places.len())] {
-                            out.push((room, light_probe(&level, maps, at)));
-                        }
-                    }
+                    })
                 })
-            })
-            .collect();
-        workers
-            .into_iter()
-            .flat_map(|worker| worker.join().expect("a probe's thread does not panic"))
-            .collect()
-    });
+                .collect();
+            workers
+                .into_iter()
+                .flat_map(|worker| worker.join().expect("a probe's thread does not panic"))
+                .collect()
+        })
+    };
     lit.sort_by_key(|a| a.0);
     let mut rooms: Vec<Vec<Probe>> = vec![Vec::new(); floors.len()];
     for (room, probe) in lit {
@@ -1567,7 +1597,9 @@ pub fn bake_cached(
             lightmapped: probes.lightmapped,
             unlit: probes.unlit,
         };
-        if let Ok(raw) = serde_json::to_vec(&cached) {
+        if !rules::task_budget::is_tainted_or_cancelled()
+            && let Ok(raw) = serde_json::to_vec(&cached)
+        {
             let compressed = lz4_flex::compress_prepend_size(&raw);
             let _ = store.put(&kind, key, &compressed);
         }
@@ -1723,9 +1755,26 @@ struct Entry {
     room_now: Vec4,
     valid: bool,
     hybrid: bool,
+    /// Whether the model is a creature's body. The light of a room's lamps
+    /// levels off on it (`character_lamp_limit` in
+    /// `odyssey_fitted_lights.wesl`). A door or a placeable is a part of its
+    /// room, so it keeps all of that light, as the walls beside it do.
+    character: bool,
     worked: bool,
     seen: bool,
     why: Option<Fallback>,
+}
+
+/// What a model is, as the shader reads it from its entry: above 0.5 when its
+/// probes are hybrid (`probe_is_hybrid`), and 2 or -1 when it is a character
+/// (`probe_is_character`).
+fn model_kind(hybrid: bool, character: bool) -> f32 {
+    match (hybrid, character) {
+        (true, true) => 2.0,
+        (true, false) => 1.0,
+        (false, true) => -1.0,
+        (false, false) => 0.0,
+    }
 }
 
 /// Midpoint height above a model's origin for 3D probe sampling, clamped to `[0.4, 1.8]` m.
@@ -1750,6 +1799,16 @@ fn model_sample_height(placed: &Placed) -> f32 {
     }
 }
 
+/// The `model_sample_height` of each model of a scene. A cell's scene comes
+/// with them (`cell_loader`), because finding them reads every vertex.
+pub(crate) struct SampleHeights(Vec<f32>);
+
+impl SampleHeights {
+    pub(crate) fn of(models: &[Placed]) -> SampleHeights {
+        SampleHeights(models.iter().map(model_sample_height).collect())
+    }
+}
+
 /// What `light_objects` keeps between frames.
 #[derive(Default)]
 struct ProbeState {
@@ -1768,14 +1827,19 @@ struct ProbeState {
 }
 
 impl ProbeState {
-    fn new(models: &[Placed], rooms: &[RoomView]) -> ProbeState {
+    fn new(loaded: &LoadedScene) -> ProbeState {
+        let models = &loaded.models;
         let mut is_room = vec![false; models.len()];
-        for model in rooms.iter().filter_map(|room| room.model) {
+        for model in loaded.rooms.iter().filter_map(|room| room.model) {
             if let Some(room) = is_room.get_mut(model) {
                 *room = true;
             }
         }
-        let sample_heights: Vec<f32> = models.iter().map(model_sample_height).collect();
+        // The models that play added to the scene come after those.
+        let ready = loaded.builds.get::<SampleHeights>();
+        let mut sample_heights = ready.map_or_else(Vec::new, |heights| heights.0.clone());
+        let added = models.iter().skip(sample_heights.len());
+        sample_heights.extend(added.map(model_sample_height));
         let luma = |c: [f32; 3]| 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2];
         let ambient: Vec<f32> = models
             .iter()
@@ -1802,6 +1866,12 @@ impl ProbeState {
 
 pub struct LightProbesPlugin;
 
+/// Changed when the scene's probes were put in place of others without
+/// spawning the scene again (a new bake in kjk Studio). The objects then take
+/// their light from the new probes, as after a new scene.
+#[derive(Resource, Default)]
+pub struct ProbesSwapped(pub u64);
+
 impl Plugin for LightProbesPlugin {
     fn build(&self, app: &mut App) {
         let _ = app
@@ -1811,6 +1881,7 @@ impl Plugin for LightProbesPlugin {
                 &AREA_PROBES,
                 crate::shader_data::buffer_of(&ProbeList::default()),
             );
+        app.init_resource::<ProbesSwapped>();
         app.add_systems(
             PostUpdate,
             (own_armed_meshes, light_objects)
@@ -1833,10 +1904,10 @@ fn own_armed_meshes(
     meshes: Query<(Entity, Option<&MeshTag>), With<Unowned>>,
     parents: Query<&ChildOf>,
     models: Query<&SceneModel>,
-    scene: Option<Res<SceneContent>>,
+    scenes: Option<Res<ActiveScenes>>,
     mut commands: Commands,
 ) {
-    let Some(scene) = scene else { return };
+    let Some(scenes) = scenes else { return };
     for (mesh, tag) in &meshes {
         let mut at = mesh;
         let mut owner = None;
@@ -1844,7 +1915,8 @@ fn own_armed_meshes(
             let Ok(parent) = parents.get(at) else { break };
             at = parent.parent();
             if let Ok(model) = models.get(at)
-                && let Some(placed) = scene.0.models.get(model.index)
+                && let Some(scene) = scenes.scene_of(model.cell)
+                && let Some(placed) = scene.models.get(model.index)
             {
                 owner = Some(placed.hook.map_or(model.index, |(body, _)| body));
                 break;
@@ -1896,8 +1968,9 @@ pub fn fallback_suns(lights: &[GpuLight]) -> FallbackSuns {
 
 #[allow(clippy::too_many_arguments)]
 fn light_objects(
-    placed: Query<(&SceneModel, &GlobalTransform)>,
-    scene: Option<Res<SceneContent>>,
+    placed: Query<(&SceneModel, &GlobalTransform), Without<DormantCell>>,
+    primary: PrimaryScene,
+    render_origin: Option<Res<RenderOrigin>>,
     (culling, scene_lights, area): (
         Res<crate::scene::Culling>,
         Res<crate::scene::SceneLights>,
@@ -1906,17 +1979,21 @@ fn light_objects(
     time: Res<Time>,
     cameras: Query<&GlobalTransform, With<crate::scene::FlyCamera>>,
     mut state: Local<ProbeState>,
+    mut last_rev: Local<u64>,
     mut last_sun: Local<Option<[Vec4; 5]>>,
     mut buffers: ResMut<Assets<ShaderBuffer>>,
     mut facts: ResMut<DumpFacts>,
+    swapped: Res<ProbesSwapped>,
 ) {
-    let Some(scene) = scene else { return };
-    let loaded = &scene.0;
+    let Some(loaded) = primary.get() else { return };
+    let primary_cell = primary.cell();
+    let rev = primary.rev();
     // A new scene's models take their numbers afresh: the old list goes.
     let mut changed = false;
-    if scene.is_changed() {
+    if *last_rev != rev || swapped.is_changed() {
+        *last_rev = rev;
         changed = state.shown;
-        *state = ProbeState::new(&loaded.models, &loaded.rooms);
+        *state = ProbeState::new(loaded);
     }
     let mode = mode();
     let on = area.0.enhanced != 0 && mode != Mode::Off && !loaded.probes.is_empty();
@@ -1950,7 +2027,15 @@ fn light_objects(
         for entry in &mut state.entries {
             entry.seen = false;
         }
+        let origin_ref = render_origin.as_deref();
+        let to_game_pt = |p: Vec3| match origin_ref {
+            Some(o) => to_game_world(p, Some(o)),
+            None => to_game(p),
+        };
         for (model, at) in &placed {
+            if Some(model.cell) != primary_cell {
+                continue;
+            }
             let index = model.index;
             let Some(model_placed) = loaded.models.get(index) else {
                 continue;
@@ -1968,20 +2053,25 @@ fn light_objects(
             let entry = &mut state.entries[index];
             entry.seen = true;
             let origin = at.translation();
-            if entry.worked && !lamps_changed && origin.distance(entry.at) <= MOVED {
+            let game_origin = to_game_pt(origin);
+            if entry.worked && !lamps_changed && game_origin.distance(entry.at) <= MOVED {
                 continue;
             }
             entry.worked = true;
-            entry.at = origin;
+            entry.character = model_placed.envmap.is_some();
+            entry.at = game_origin;
             let height = state
                 .sample_heights
                 .get(index)
                 .copied()
                 .unwrap_or(SAMPLE_HEIGHT);
             let sample = origin + Vec3::Y * height;
-            let room = culling.fight.room_of(&loaded.rooms, to_game(origin));
+            let room = culling.fight.room_of(&loaded.rooms, game_origin);
             entry.room = room.map_or(crate::lights::VIS_ROOMS as u32, |r| r as u32);
-            match loaded.probes.light_at(&loaded.rooms, room, to_game(sample)) {
+            match loaded
+                .probes
+                .light_at(&loaded.rooms, room, to_game_pt(sample))
+            {
                 Ok(probed) => {
                     if entry.hybrid != probed.hybrid {
                         entry.hybrid = probed.hybrid;
@@ -2142,8 +2232,9 @@ fn light_objects(
         {
             if entry.valid {
                 // Slot metadata in `.w`:
-                // 0: 1.0 (valid), 1: sun1 vis, 2: direct_scale, 3: sun2 vis, 4: room index, 5: hybrid flag.
-                let hybrid_flag = if entry.hybrid { 1.0 } else { 0.0 };
+                // 0: 1.0 (valid), 1: sun1 vis, 2: direct_scale, 3: sun2 vis, 4: room index, 5: the kind
+                // (`model_kind`).
+                let kind = model_kind(entry.hybrid, entry.character);
                 slot.light = std::array::from_fn(|axis| {
                     entry.now[axis].extend(match axis {
                         0 => 1.0,
@@ -2151,7 +2242,7 @@ fn light_objects(
                         2 => entry.direct_scale_now,
                         3 => entry.sun2_now,
                         4 => entry.room as f32,
-                        5 => hybrid_flag,
+                        5 => kind,
                         _ => 0.0,
                     })
                 });

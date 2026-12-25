@@ -13,7 +13,9 @@ use std::time::SystemTime;
 use asset_odyssey::model::ModelIr;
 use bevy::log::warn;
 use bevy::math::{Mat4, Vec3};
+use character_gen::cloth::{WornGuide, worn_guides};
 use character_gen::dressing::{self, Tuck, WornHat};
+use character_gen::helper_joints::{self, HelperJoint};
 use character_gen::soft_body::SoftBodyWeightBank;
 use character_gen::wardrobe::{self, BodyFile, Hat, OutfitFile, OutfitInfo, Preset, SlotFile};
 use kjk_game::viewer::{self, Placed};
@@ -427,6 +429,10 @@ pub(super) struct Dressed {
     /// Each outfit from the inside out, with the places of its meshes in the
     /// shown body.
     pub(super) outfits: Vec<(Arc<Loaded>, Range<usize>)>,
+    /// The helper joints of the stiff plates, on the shown body.
+    pub(super) joints: Vec<HelperJoint>,
+    /// The guides of the loose cloth, until `cloth::Loose` takes them.
+    pub(super) guides: Vec<WornGuide>,
     /// The file of the body that the hide lists count on.
     pub(super) body: Option<Arc<BodyFile>>,
     pub(super) hat: Option<(Arc<Hat>, WornHat)>,
@@ -442,6 +448,13 @@ impl Dressed {
         (self.outfits.iter())
             .filter_map(|(loaded, _)| loaded.file.info.lift.get(slot))
             .fold(0.0, |most, x| most.max(*x))
+    }
+
+    /// By how many degrees the clothes turn the upper arms outward.
+    pub(super) fn arms_out(&self) -> f32 {
+        (self.outfits.iter())
+            .map(|(loaded, _)| loaded.file.info.arms_out)
+            .fold(0.0, f32::max)
     }
 
     /// Writes the colours of the clothes into the shown body.
@@ -482,6 +495,20 @@ impl Dressed {
                 gear.points = slot.shaped(weight);
             }
         }
+    }
+
+    /// The bone that carries most of the slot of an object.
+    pub(super) fn bone_of(&self, gear: &Gear) -> Option<&str> {
+        let slots = self.slots.as_ref()?;
+        let slot = slots.slots.get(&gear.slot)?;
+        let mut sums = vec![0.0; slots.bones.len()];
+        for (bones, weights) in slot.bones.iter().zip(&slot.weights) {
+            for (bone, weight) in bones.iter().zip(weights) {
+                sums[usize::from(*bone)] += *weight;
+            }
+        }
+        let most = (0..sums.len()).max_by(|a, b| sums[*a].total_cmp(&sums[*b]))?;
+        Some(&slots.bones[most])
     }
 
     /// The place of an object in the space of `bone`, which gives the matrix
@@ -556,7 +583,7 @@ impl Creator {
     /// Puts an outfit on. Returns the outfits that had to come off, because
     /// they cannot be worn with it.
     pub(crate) fn put_on(&mut self, name: &str) -> Vec<String> {
-        let mut outfit = self.person().outfit.clone().unwrap_or_default();
+        let mut outfit = self.person().outfit.clone().unwrap_or_else(Outfit::default);
         let (worn, gone) = wardrobe::put_on(&self.wardrobe.outfits, &outfit.worn(), name);
         outfit.set_worn(worn);
         self.person_mut().set_outfit(outfit);
@@ -565,7 +592,7 @@ impl Creator {
 
     /// Takes an outfit or a hat off.
     pub(crate) fn take_off(&mut self, name: &str) {
-        let mut outfit = self.person().outfit.clone().unwrap_or_default();
+        let mut outfit = self.person().outfit.clone().unwrap_or_else(Outfit::default);
         let worn = outfit.worn().into_iter().filter(|worn| worn != name);
         let worn = worn.collect();
         outfit.set_worn(worn);
@@ -582,7 +609,7 @@ impl Creator {
             equipment: set.equipment.clone(),
             settings: (self.person().outfit.as_ref())
                 .map(|outfit| outfit.settings.clone())
-                .unwrap_or_default(),
+                .unwrap_or_else(serde_json::Map::new),
             ..Outfit::default()
         };
         let mut worn = Vec::new();
@@ -602,7 +629,7 @@ impl Creator {
 
     /// What the character wears, in one line.
     pub(crate) fn worn_text(&self) -> String {
-        let outfit = self.person().outfit.clone().unwrap_or_default();
+        let outfit = self.person().outfit.clone().unwrap_or_else(Outfit::default);
         let mut things = outfit.worn();
         if !outfit.hat.is_empty() {
             things.push(outfit.hat.clone());
@@ -670,7 +697,7 @@ impl Creator {
         let hats: Vec<Arc<Hat>> = self.hats().cloned().collect();
         let hat = (random.share() < 0.4 && !hats.is_empty())
             .then(|| Arc::clone(&hats[random.number(hats.len() as u64) as usize]));
-        let old = self.person().outfit.clone().unwrap_or_default();
+        let old = self.person().outfit.clone().unwrap_or_else(Outfit::default);
         let mut outfit = Outfit {
             hat: hat.as_ref().map_or(String::new(), |hat| hat.name.clone()),
             equipment: old.equipment,
@@ -750,14 +777,25 @@ impl Creator {
                 };
                 // Both models are read before either body changes.
                 let (own, far) = (model(level)?, full.is_some().then(|| model(0)).transpose()?);
-                let at = dressing::add_outfit(shown, &own)?;
-                if let (Some(full), Some(far)) = (&mut full, far) {
-                    dressing::add_outfit(full, &far)?;
+                let heads = &loaded.file.info.joints;
+                let (at, joints) = helper_joints::add_outfit(shown, &own, heads)?;
+                if let (Some(full), Some(far)) = (&mut full, &far) {
+                    helper_joints::add_outfit(full, far, heads)?;
                 }
-                Ok((loaded, at))
+                // The guides know the full model of the clothes.
+                let whole = far.as_ref().unwrap_or(&own);
+                let guides = worn_guides(shown, &[(&loaded.file, whole, at.clone())]);
+                Ok(((loaded, at), joints, guides))
             };
             match put() {
-                Ok(outfit) => dressed.outfits.push(outfit),
+                Ok((outfit, joints, guides)) => {
+                    dressed.outfits.push(outfit);
+                    dressed.joints.extend(joints);
+                    match guides {
+                        Ok(guides) => dressed.guides.extend(guides),
+                        Err(why) => self.problem = Some(why),
+                    }
+                }
                 Err(why) => self.problem = Some(why),
             }
         }

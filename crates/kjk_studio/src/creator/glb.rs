@@ -599,7 +599,11 @@ pub(super) fn write(
             .push(json!({"name": whole.name, "mesh": parts.meshes.len() - 1, "skin": 0}));
     }
     let binds: Vec<[f32; 16]> = (skeleton.joints.iter())
-        .map(|(_, bind)| kotor_to_gltf_transform(*bind).to_cols_array())
+        .map(|(_, bind)| {
+            kotor_to_gltf_transform(bind.as_dmat4())
+                .as_mat4()
+                .to_cols_array()
+        })
         .collect();
     let binds = parts.floats(&binds, "MAT4");
     let joints: Vec<usize> = skeleton.joints.iter().map(|(bone, _)| *bone).collect();

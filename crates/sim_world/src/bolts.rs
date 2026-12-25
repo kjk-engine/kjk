@@ -1,6 +1,7 @@
 //! Ballistic grenade flight, throw/launch helpers, and bolt hit resolution
 //! shared by `combat_action`, Classic grenades, and cutscene shots.
 
+use crate::math::DetFloat as _;
 use collision::{Bodies, Body, CollisionWorld as _, Contents, Extents, UNIT};
 use sim_core::SimId;
 
@@ -22,7 +23,7 @@ use crate::world::{
 /// read from `book`.
 #[inline]
 fn homing_speed_with_rules(distance: f32, book: &rules::RuleBook) -> f32 {
-    let metres = (distance * UNIT).max(1.0);
+    let metres = (distance * UNIT).fmax(1.0);
     let launched = &book.grenades.launched;
     (launched.speed_per_log * collision::trig::ln(metres) + launched.speed_base)
         * launched.homing_times
@@ -50,22 +51,115 @@ pub fn disabled_shooter(fighter: &mut Fighter, now: u64) -> bool {
     false
 }
 
+/// Per-step inputs for pulling a grenade throw or wrist-launcher shot from a
+/// fighter's pack.
+pub struct GrenadePull {
+    pub throwing: bool,
+    pub firing_launcher: bool,
+    pub scene_throw: bool,
+    pub numbered: bool,
+    pub now: u64,
+}
+
+/// One grenade throw or wrist-launcher shot pulled from a fighter's pack.
+pub struct PulledShot {
+    pub carried: items::Carried,
+    pub strength: f32,
+    pub scene_throw: bool,
+    /// Whether this throw came from the fighter's inventory (false for an
+    /// unheld cutscene grenade throw via [`grenades::pull_unheld`]).
+    pub spend: bool,
+}
+
+/// Pulls a grenade throw (carried, or unheld in a held scene) or a
+/// wrist-launcher shot from `fighter` when `pull.numbered` allows spawning a
+/// new bolt, shared by `combat_action::fire` and
+/// `sim::world::cutscene_combat::fire`. Returns the shot to spawn (if released
+/// this step) and whether `fighter` is queued for an unheld scene grenade.
+pub fn pull_grenade_shot(
+    fighter: &mut Fighter,
+    sheet: &Sheet,
+    usable: &[Option<items::Carried>; items::KINDS],
+    pull: GrenadePull,
+    book: &rules::RuleBook,
+) -> (Option<PulledShot>, bool) {
+    // A thrower in a held scene that carries none of the grenade its talent
+    // chose throws that grenade all the same, spending nothing
+    // (`grenades::pull_unheld`). A grenade that could not be numbered stays in
+    // the pack.
+    let unheld = grenades::unheld_with_rules(&fighter.pack, usable, pull.scene_throw, book);
+    let shot = pull
+        .numbered
+        .then(|| match unheld {
+            Some(row) => grenades::pull_unheld(
+                &mut fighter.pack,
+                row,
+                fighter.weapon_wait_ms,
+                pull.throwing,
+                pull.now,
+                book,
+            )
+            .map(|(carried, strength)| PulledShot {
+                carried,
+                strength,
+                scene_throw: pull.scene_throw,
+                spend: false,
+            }),
+            None => grenades::pull_with_rules(
+                &mut fighter.pack,
+                (usable, sheet.picks.item(items::Shelf::Grenade)),
+                fighter.weapon_wait_ms,
+                pull.throwing,
+                pull.now,
+                book,
+            )
+            .map(|(carried, strength)| PulledShot {
+                carried,
+                strength,
+                scene_throw: pull.scene_throw,
+                spend: true,
+            }),
+        })
+        .flatten()
+        .or_else(|| {
+            if !pull.firing_launcher || fighter.weapon_wait_ms > 0 {
+                return None;
+            }
+            let (at, carried) = fighter
+                .pack
+                .keyed(sheet, items::Shelf::Launcher, pull.now)?;
+            fighter.pack.spend(at, carried.row, pull.now);
+            Some(PulledShot {
+                carried,
+                strength: 1.0,
+                scene_throw: false,
+                spend: true,
+            })
+        });
+    (shot, unheld.is_some())
+}
+
 /// Returns whether `fighter` is priming a grenade or wrist launcher at `now`.
 #[inline]
 pub fn priming_grenade(
     fighter: &Fighter,
     sheet: &Sheet,
     usable: &[Option<items::Carried>; items::KINDS],
-    throwing: bool,
-    firing_launcher: bool,
+    (throwing, firing_launcher, unheld): (bool, bool, bool),
     now: u64,
+    book: &rules::RuleBook,
 ) -> bool {
     let readying = (throwing
         && !fighter.pack.charge_off
-        && fighter
-            .pack
-            .next(usable, |u| u == items::Use::Grenade)
-            .is_some())
+        && (unheld
+            || fighter
+                .pack
+                .next(usable, |u| u == items::Use::Grenade)
+                .is_some()
+            || fighter.pack.queued.is_some_and(|row| {
+                items::use_of_with_rules(row, book).is_some_and(items::Use::thrown)
+                    && fighter.pack.left_of(usable, row).is_some()
+            })))
         || (firing_launcher
             && fighter
                 .pack
