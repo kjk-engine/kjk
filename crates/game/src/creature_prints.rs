@@ -121,7 +121,7 @@ impl Shape {
                 let p = place(i);
                 // Here and there the wall gave way and ran out into the hole.
                 let slid = smooth(0.58, 0.76, noise(p * wide * 1.6, seed ^ 21));
-                let steep = 0.80 + 0.34 * noise(p * wide, seed) + 0.16 * noise(p * wide * 4.0, seed ^ 7);
+                let steep = 0.76 + 0.24 * noise(p * wide, seed) + 0.10 * noise(p * wide * 4.0, seed ^ 7);
                 REPOSE * steep * (1.0 - 0.48 * slid)
             })
             .collect();
@@ -537,6 +537,8 @@ pub struct Landed {
     pub at: Vec2,
     pub forward: Vec2,
     pub step: Step,
+    /// Whether the foot already stood there when it was first seen.
+    pub stood: bool,
 }
 
 /// One foot over time.
@@ -547,6 +549,8 @@ struct Swing {
     /// that another animation can set its own.
     low: f32,
     down: bool,
+    /// Whether it was ever seen off the ground.
+    lifted: bool,
     printed: Option<Vec2>,
 }
 
@@ -569,6 +573,7 @@ impl Track {
                     last: at.truncate(),
                     low: at.z - body.at.z,
                     down: false,
+                    lifted: false,
                     printed: None,
                 })
                 .collect();
@@ -598,6 +603,7 @@ impl Track {
                 continue;
             }
             if !(still && low) {
+                swing.lifted = true;
                 continue;
             }
             swing.down = true;
@@ -605,11 +611,13 @@ impl Track {
             if near && !fell {
                 continue;
             }
+            let stood = swing.printed.is_none() && !swing.lifted;
             swing.printed = Some(at.truncate());
             landed.push(Landed {
                 table,
                 at: at.truncate(),
                 forward,
+                stood,
                 step: match (fell, body.run) {
                     (true, _) => Step::Landing,
                     (_, true) => Step::Run,
@@ -640,6 +648,10 @@ fn update(
     mut now: ResMut<CreaturePrintsNow>,
     mut uploads: ResMut<PrintUploads>,
     mut assets: ResMut<Assets<Image>>,
+    (mut shakes, held): (
+        ResMut<crate::ground_shake::GroundShakes>,
+        Res<console::AnimationTime>,
+    ),
 ) {
     let scene = primary.get();
     let ground = scene.and_then(|s| s.ground.as_ref());
@@ -663,17 +675,27 @@ fn update(
     if !now.crushed.is_empty() {
         now.crushed.clear();
     }
-    let (Some(g), Some(view)) = (ground.filter(|g| g.ground.sand.is_some()), view) else {
-        return;
-    };
+    let Some(view) = view else { return };
+    let sand = ground.filter(|g| g.ground.sand.is_some());
     let steppers = &view.cast.steppers;
     if steppers.is_empty() && area.prints.prints.is_empty() {
         return;
     }
     let mut changes = PrintUploads::default();
     let area = &mut *area;
+    let clock = crate::scene::animation_seconds(&time, &held);
     for (&id, body) in steppers {
         for foot in area.tracks.entry(id).or_default().walk(body, time.delta_secs()) {
+            if !foot.stood {
+                shakes.step(
+                    foot.at.extend(body.at.z),
+                    body.file.weight_kg,
+                    body.file.step_shake,
+                    foot.step.harder(),
+                    clock,
+                );
+            }
+            let Some(g) = sand else { continue };
             let place = |at| crate::ground_query::ground_at(g, at, 0.0);
             // A large foot may stand beside the walkable ground.
             let Some(here) = place(foot.at).or_else(|| place(body.at.truncate())) else {
@@ -789,6 +811,7 @@ mod tests {
             fill_minutes: None,
             depth: 1.0,
             feet: vec![foot(size_m)],
+            step_shake: None,
         }
     }
 

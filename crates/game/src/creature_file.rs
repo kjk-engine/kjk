@@ -11,6 +11,7 @@ use std::sync::Arc;
 use bevy::math::Vec2;
 use record::ModSource;
 
+use crate::ground_shake::StepShake;
 use crate::level_data::ModFileRef;
 
 /// The most pixels that a sole is kept in, on a side.
@@ -26,6 +27,8 @@ pub struct CreatureFile {
     /// What the depth that the weight gives is multiplied by.
     pub depth: f32,
     pub feet: Vec<Foot>,
+    /// How its steps shake the ground, where its weight does not say it well.
+    pub step_shake: Option<StepShake>,
 }
 
 /// A `[[foot]]` table: one or several feet that leave the same print.
@@ -156,6 +159,7 @@ impl CreatureFile {
             fill_minutes: None,
             depth: 1.0,
             feet: Vec::new(),
+            step_shake: None,
         };
         for (key, value) in &table {
             match key.as_str() {
@@ -189,8 +193,12 @@ impl CreatureFile {
                         }
                     }
                 }
-                // The ground's shaking reads these (`docs/GROUND-SHAKES.md`).
-                "step_shake" | "shake" => {}
+                "step_shake" => match value.clone().try_into::<StepShake>() {
+                    Ok(shake) => file.step_shake = Some(shake),
+                    Err(why) => wrong.push(format!("[step_shake]: {why}")),
+                },
+                // `ground_shake::animation_shakes` reads these.
+                "shake" => {}
                 _ => wrong.push(format!("`{key}` is not known")),
             }
         }
