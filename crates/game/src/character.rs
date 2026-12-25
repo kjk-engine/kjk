@@ -761,6 +761,7 @@ fn view(
     (hp, fp): (i32, i32),
     rules: sim::combat::saber::SaberRules,
     goods: &Goods,
+    cached: Option<Vec<Owned>>,
     (me, bao_dur_met, library, wearer, book): (
         u32,
         bool,
@@ -816,40 +817,42 @@ fn view(
         let row = assets.item_ref(&item.template)?.base_item;
         paired_as(assets, row)
     };
-    // What each set's main hand holds, for the off hands' lists.
-    let mains = sim::inventory::slots::SETS.map(|[right, _]| {
+    let carried = cached.unwrap_or_else(|| {
+        // What each set's main hand holds, for the off hands' lists.
+        let mains = sim::inventory::slots::SETS.map(|[right, _]| {
+            goods
+                .items
+                .iter()
+                .find(|(_, item)| item.holder == me && item.slot == Some(right))
+                .and_then(|(_, item)| weapon_of(assets, item))
+        });
         goods
-            .items
-            .iter()
-            .find(|(_, item)| item.holder == me && item.slot == Some(right))
-            .and_then(|(_, item)| weapon_of(assets, item))
+            .carried(PARTY)
+            .map(|(id, item)| {
+                let off = weapon_of(assets, item);
+                // As the sim weighs an equip (`State::wear_with`): the item's
+                // facts with its upgrades fitted.
+                let facts = catalog.and_then(|catalog| {
+                    let facts = goods.facts(catalog, &item.template)?;
+                    Some(facts.fitted(item.upgrades, &item.fitted, catalog, &goods.known))
+                });
+                let rules = facts.as_ref().zip(wearer);
+                Owned {
+                    unfit: rules.is_some_and(|(facts, wearer)| !facts.fits(wearer.race)),
+                    refused: rules.and_then(|(facts, wearer)| refusal(assets, facts, wearer)),
+                    previews: catalog.map_or(Vec::new(), |catalog| {
+                        previews(sheet, goods, me, item, catalog, game)
+                    }),
+                    unpaired: mains.map(|main| {
+                        !main.zip(off).is_some_and(|(main, off)| {
+                            sim::inventory::pairs_with_rules(&main, &off, book)
+                        })
+                    }),
+                    ..owned(assets, id, item, bao_dur_met)
+                }
+            })
+            .collect()
     });
-    let carried: Vec<Owned> = goods
-        .carried(PARTY)
-        .map(|(id, item)| {
-            let off = weapon_of(assets, item);
-            // As the sim weighs an equip (`State::wear_with`): the item's
-            // facts with its upgrades fitted.
-            let facts = catalog.and_then(|catalog| {
-                let facts = goods.facts(catalog, &item.template)?;
-                Some(facts.fitted(item.upgrades, &item.fitted, catalog, &goods.known))
-            });
-            let rules = facts.as_ref().zip(wearer);
-            Owned {
-                unfit: rules.is_some_and(|(facts, wearer)| !facts.fits(wearer.race)),
-                refused: rules.and_then(|(facts, wearer)| refusal(assets, facts, wearer)),
-                previews: catalog.map_or(Vec::new(), |catalog| {
-                    previews(sheet, goods, me, item, catalog, game)
-                }),
-                unpaired: mains.map(|main| {
-                    !main.zip(off).is_some_and(|(main, off)| {
-                        sim::inventory::pairs_with_rules(&main, &off, book)
-                    })
-                }),
-                ..owned(assets, id, item, bao_dur_met)
-            }
-        })
-        .collect();
     let worn = goods
         .items
         .iter()
@@ -1507,14 +1510,24 @@ fn colour_slot(
     }
 }
 
+/// Inputs to the inventory rows. The rows themselves stay in the VM.
+/// A change of session, rule set, wearer or equipment invalidates them.
+struct BagInputs {
+    goods: std::sync::Arc<Goods>,
+    sheet: Sheet,
+    wearer: Wearer,
+    bao_dur_met: bool,
+}
+
 fn show(
     presented: Option<Res<PresentedSnapshot>>,
     own: Option<Res<OwnSeat>>,
     swap: Option<Res<SceneSwap>>,
     made: Res<Made>,
-    (shown, bench): (
+    (shown, bench, mut bag): (
         Res<crate::script_screens::Shown>,
         Res<crate::workbench_view::OpenBench>,
+        Local<Option<BagInputs>>,
     ),
     (primary, active_rules): (
         crate::scene::PrimaryScene,
@@ -1542,6 +1555,7 @@ fn show(
         ui.vm.viewed = 0;
     }
     if !open {
+        *bag = None;
         return;
     }
     let library_now = swap
@@ -1550,7 +1564,14 @@ fn show(
         .map(|library| &**library);
     let catalog = library_now.map(|library| library.items());
     let bao_dur_met = snapshot.screens.bao_dur_met;
-    ui.vm.upgrades = upgrades(assets, &snapshot.goods, &party, (catalog, bao_dur_met));
+    // TSL expands every compatible component for every upgradeable item.
+    // Only the two upgrade screens consume these rows. A full inventory
+    // otherwise pays that cost on every frame even in Options or the map.
+    if ui.stack.has("upgrade_select") || ui.stack.has("upgrade") {
+        ui.vm.upgrades = upgrades(assets, &snapshot.goods, &party, (catalog, bao_dur_met));
+    } else {
+        ui.vm.upgrades.clear();
+    }
     ui.vm.workbench = bench.0.as_ref().map(|(bench, shop)| {
         crate::workbench_view::view(assets, (bench, shop), snapshot, library_now)
     });
@@ -1558,6 +1579,35 @@ fn show(
         .as_deref()
         .map_or(&rules::DEFAULTS, |rules| &rules.0);
     let viewed = ui.vm.viewed;
+    let mut cached = None;
+    if let Some(member) = party.get(viewed) {
+        let sheet =
+            sim::combat::effects::sheet_now(member.sheet, &member.fighter, snapshot.time_ms);
+        if !swap.as_ref().is_some_and(|swap| swap.is_changed())
+            && !active_rules
+                .as_ref()
+                .is_some_and(|rules| rules.is_changed())
+            && let Some(previous) = bag.as_ref()
+            && previous.sheet == sheet
+            && previous.wearer == member.wearer
+            && previous.bao_dur_met == bao_dur_met
+            && (std::sync::Arc::ptr_eq(&previous.goods, &snapshot.goods)
+                || previous.goods == snapshot.goods)
+            && let Some(old) = ui.vm.character.as_mut().filter(|old| old.id == member.id)
+        {
+            cached = Some(std::mem::take(&mut old.owned));
+        } else {
+            *bag = Some(BagInputs {
+                goods: snapshot.goods.clone(),
+                sheet,
+                wearer: member.wearer.clone(),
+                bao_dur_met,
+            });
+        }
+    } else {
+        *bag = None;
+    }
+    let reused = cached.is_some();
     ui.vm.character = party.get(viewed).map(|member| CharacterView {
         name: member.view.name.clone(),
         classes: member
@@ -1586,6 +1636,7 @@ fn show(
             (member.fighter.hp, member.fighter.fp),
             snapshot.saber_rules,
             &snapshot.goods,
+            cached,
             (
                 member.id,
                 bao_dur_met,
@@ -1603,22 +1654,24 @@ fn show(
         // lists for its user's own use, for its race
         // (`sim::script::items::spell_for`, the host's own rule).
         let race = party.get(viewed).map(|member| member.sheet.race);
-        for owned in &mut me.owned {
-            owned.usable = race
-                .zip(
-                    snapshot
-                        .goods
-                        .items
-                        .iter()
-                        .find(|(id, _)| *id == owned.item),
-                )
-                .and_then(|(race, (_, item))| {
-                    let facts = snapshot.goods.facts(library.items(), &item.template)?;
-                    (facts.slots == 0)
-                        .then(|| sim::script::items::spell_for(library, facts, race, true))
-                        .flatten()
-                })
-                .is_some();
+        if !reused {
+            let by_id: std::collections::HashMap<_, _> = snapshot
+                .goods
+                .items
+                .iter()
+                .map(|(id, item)| (*id, item))
+                .collect();
+            for owned in &mut me.owned {
+                owned.usable = race
+                    .zip(by_id.get(&owned.item))
+                    .and_then(|(race, item)| {
+                        let facts = snapshot.goods.facts(library.items(), &item.template)?;
+                        (facts.slots == 0)
+                            .then(|| sim::script::items::spell_for(library, facts, race, true))
+                            .flatten()
+                    })
+                    .is_some();
+            }
         }
         let classes = library.classes();
         me.xp = progress.xp;
