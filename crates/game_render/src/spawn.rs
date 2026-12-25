@@ -5964,7 +5964,7 @@ fn turn_sun_stencil(
             four([stencil.hub, stencil.widest_from, stencil.opening, width]),
         ])
     });
-    let now = now.unwrap_or_default();
+    let now = now.unwrap_or([Vec4::ZERO; 3]);
     if area.0.stencil != now {
         area.0.stencil = now;
         area.upload(&mut buffers);
