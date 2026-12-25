@@ -8,9 +8,12 @@ up to 1 cm deep into the body.
 an edge longer than a given length would come of it. The skirt of robe I1 then keeps its form with the same number of triangles, because
 short triangles may be wider than long ones.
 
-Narrow pleats need long triangles, because the short ones would be too many. `budget.py` therefore tries the lengths of `LENGTHS` one after
-the other. It takes the first one with which the garment keeps its form and `dents` finds no dents in the light. When none is good enough,
-the triangles stay long, and `shorter.py` cuts them as far as the number of triangles allows.
+Narrow pleats and long coats need long triangles, because the short ones would be too many. `budget.py` therefore takes the short ones only
+when the garment keeps its form with them and `dents` finds no dents in the light. Otherwise the triangles stay long, and `shorter.py` cuts
+them as far as the number of triangles allows.
+
+A length of 45 mm was tried for robe N and left out again. `dents` found only 1.1 % more dents, but the straight folds on the back of the coat
+became wavy, and `check.py` found more clip frames over the limit at levels 1 and 2.
 """
 from __future__ import annotations
 
@@ -26,7 +29,7 @@ import numba as nb
 import numpy as np
 from scipy.spatial import cKDTree
 
-LENGTHS = 0.0345, 0.045  # The longest edge, in metres. `shorter.py` cuts edges from 35 mm on.
+LENGTHS = 0.0345,        # The longest edge, in metres. `shorter.py` cuts edges from 35 mm on.
 WORSE = 1.05             # The whole garment may lose this many times the form that it loses with long triangles.
 DENTS = 0.03             # This share of a part may get a wrong light that has the right one with long triangles.
 WRONG = 0.35             # The light is wrong where its direction is off by more than this, which is an angle of 20 degrees.
