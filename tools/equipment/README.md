@@ -268,9 +268,17 @@ A look that nobody has painted yet does not go into the game, so its item keeps 
 `cloth_layers.py` builds garments of cloth, `drape.py` lays the cloth in folds, and `guides.py` makes the sheets that move in the game.
 `outfits/i_m.json` is the example.
 
-A long flat triangle of moving cloth cuts into a knee or into the seat, although its corners lie outside of the body. So `to_game.py` calls
-`shorter.py`, which puts a new point in the middle of every edge of the moving cloth that is longer than 35 mm. The outfit must not have more
-than 35,000 triangles at the largest level. If it would have more, the program tries 40 mm, 45 mm and so on, and prints the length that fits.
+A long flat triangle of moving cloth cuts into a knee or into the seat, although its corners lie outside of the body. So the largest light
+mesh of a robe gets no edge longer than 34.5 mm in the parts whose names begin with `skirt`, `coat` or `shawl`. `even.py` does this, and
+`budget.py` calls it for the outfits with the field `worth`. The mesh keeps its number of triangles, because short triangles may be wider than
+long ones. The parts that do not hang are simplified as before. `budget.py` compares the result with a mesh with long triangles. When the
+garment would lose more than 5 % more of its form, or when the light on more than 3 % of a part would get dents, it tries 45 mm. When this is
+also not good enough, the mesh keeps its long triangles. The step `light` prints what was taken. Robes B and I have 34.5 mm, robes N and I2
+have 45 mm, and robe J keeps its long triangles because of its narrow pleats.
+
+Where long edges are left, as in robe J and in the scales of M and M2, `to_game.py` calls `shorter.py`. This program puts a new point in the
+middle of every edge of the moving cloth that is longer than 35 mm. The outfit must not have more than 35,000 triangles at the largest level.
+If it would have more, the program tries 40 mm, 45 mm and so on, and prints the length that fits.
 A lower number in the field `largest` of the outfit file leaves more room for these points. `light.npz`, the texture layout and the pictures
 stay as they are. `python shorter.py i_m` proves for a finished garment that its form at rest, its picture, its bones and its sliders stay the
 same, and that no gap opens. This command writes no file.
