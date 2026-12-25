@@ -359,7 +359,16 @@ def there_rebuild(spec: dict) -> dict:
         if not others(rel):
             (HOME / rel).unlink(missing_ok=True)
     numbers = Numbers(ROOT / "numbers.json")
-    lost = [rel for rel, n in spec["want"].items() if not (HOME / rel).is_file() or numbers.of(HOME / rel) != n and not others(rel)]
+    # Many runs write files at the same time. A file of a design that this run has nothing to do with may be a little older or newer, and so
+    # may the table that all garments share. The run of the other garment sends its own files again.
+    designs = {n.rpartition("_")[0] for n in spec["names"]}
+
+    def strange(rel: str) -> bool:
+        p = Path(rel)
+        whose = owner(rel, garments) or (p.stem if p.parent.name == "outfits" and p.stem in garments else "")
+        return rel == TABLE or bool(whose) and whose.rpartition("_")[0] not in designs
+
+    lost = [rel for rel, n in spec["want"].items() if not (HOME / rel).is_file() or numbers.of(HOME / rel) != n and not others(rel) and not strange(rel)]
     if lost:
         return {"lost": lost}
     (ROOT / "busy").mkdir(exist_ok=True)
