@@ -135,7 +135,10 @@ pub fn play<H: RenderHub, N, B, M, R>(
             crate::play_view::PlayViewPlugin::<H>::default(),
             hub.near_cut,
         ),
-        crate::ambient_fx::AmbientFxPlugin,
+        (
+            crate::ambient_fx::AmbientFxPlugin,
+            crate::ground_shake::GroundShakePlugin,
+        ),
         crate::sound::SoundPlugin,
         (
             crate::blade_fx::BladeFxPlugin,

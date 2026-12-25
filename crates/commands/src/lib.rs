@@ -344,6 +344,13 @@ pub enum Effect {
     Ui(Vec<String>),
     /// Words for the view's visual effects, as a script's `vfx` words.
     Vfx(Vec<String>),
+    /// The ground shaken around a place (`docs/GROUND-SHAKES.md`).
+    Shake {
+        at: [f32; 3],
+        strength: f32,
+        reach_m: f32,
+        lasts_s: f32,
+    },
     /// A game started, loaded or joined, or a module loaded in the game.
     Start(Start),
     /// The saves listed in the console's log.

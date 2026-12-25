@@ -1052,7 +1052,8 @@ pub struct OwnFxDrawn;
 
 /// The clips each creature body plays this frame and how far into each
 /// (seconds), by its model's index: written by the cast for the bodies it
-/// poses, read for their emitters (`viewer::Plays::Body`, `own_fx`).
+/// poses, read for their emitters (`viewer::Plays::Body`, `own_fx`) and for
+/// the moments that shake the ground (`ground_shake`).
 #[derive(Resource, Default)]
 pub struct BodyClips(pub BTreeMap<usize, Vec<(Arc<asset_odyssey::anim::AnimationIr>, f32)>>);
 

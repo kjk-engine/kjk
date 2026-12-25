@@ -94,6 +94,7 @@ use sim::{SimId, Snapshot};
 
 use crate::cast::BodyRoots;
 use crate::fx_model::{self, Drawing, Model, Spawned, Spawning};
+use crate::ground_shake::ShakeFile;
 use crate::heat_haze::HeatHazeMaterial;
 use crate::lifecycle::Installer;
 use crate::lifecycle_view::SceneCamera;
@@ -369,6 +370,9 @@ struct Row {
     fire_and_forget: bool,
     /// Its camera shake: after how long, and for how long (ms).
     shake: Option<(u64, u64)>,
+    /// How it shakes the ground where it is shown, when a mod says so
+    /// (`ground_shake`).
+    ground: Option<crate::ground_shake::Numbers>,
     sound: String,
     held: String,
     end_sound: String,
@@ -805,13 +809,13 @@ fn sound_name(resref: &str) -> String {
 
 /// `visualeffects.2da`'s rows that draw or sound anything, by their labels
 /// (the effects' numbers).
-fn table(installer: &Installer, module: &str) -> BTreeMap<u16, Row> {
+fn table(installer: &Installer, module: &str, shakes: &ShakeFile) -> BTreeMap<u16, Row> {
     let read = || installer.resolver(module).ok()?.two_da("visualeffects");
-    read().map_or_else(BTreeMap::new, |table| rows(&table))
+    read().map_or_else(BTreeMap::new, |table| rows(&table, shakes))
 }
 
 /// `visualeffects.2da`'s (`table`) rows that draw or sound anything.
-fn rows(table: &fmt_odyssey::twoda::TwoDa) -> BTreeMap<u16, Row> {
+fn rows(table: &fmt_odyssey::twoda::TwoDa, ground: &ShakeFile) -> BTreeMap<u16, Row> {
     let text = |row: usize, column: Option<usize>| {
         column
             .and_then(|column| table.get(row, column))
@@ -819,7 +823,7 @@ fn rows(table: &fmt_odyssey::twoda::TwoDa) -> BTreeMap<u16, Row> {
             .filter(|cell| !cell.is_empty() && cell != "****")
     };
     let column = |name: &str| table.column(name);
-    let type_fd = column("type_fd");
+    let [type_fd, label] = ["type_fd", "label"].map(column);
     let [begins, lasts] = ["progfx_impact", "progfx_duration"].map(column);
     let progfx = |row: usize, column: Option<usize>| text(row, column)?.parse::<u16>().ok();
     let [shakes, delay, duration] = ["shaketype", "shakedelay", "shakeduration"].map(column);
@@ -870,6 +874,7 @@ fn rows(table: &fmt_odyssey::twoda::TwoDa) -> BTreeMap<u16, Row> {
                 .parse::<u16>()
                 .ok()?;
             found.aimed = AIMED.contains(&id);
+            found.ground = ground.effect(id, text(row, label).as_deref().unwrap_or(""));
             let active = found != Row::default();
             found.fire_and_forget = text(row, type_fd).as_deref() == Some("f");
             active.then_some((id, found))
@@ -885,7 +890,7 @@ pub fn shake_probes() -> sim::probe::Checks {
     use sim::probe::check;
     let shaking: Vec<(u16, (u64, u64))> = crate::k1_resolver()
         .and_then(|resolver| resolver.two_da("visualeffects"))
-        .map_or_else(BTreeMap::new, |table| rows(&table))
+        .map_or_else(BTreeMap::new, |table| rows(&table, &ShakeFile::default()))
         .into_iter()
         .filter_map(|(id, row)| Some((id, row.shake?)))
         .collect();
@@ -946,7 +951,7 @@ pub fn head_node_probes() -> sim::probe::Checks {
     let resolver = crate::k1_resolver();
     let death = (resolver.as_ref())
         .and_then(|resolver| resolver.two_da("visualeffects"))
-        .and_then(|table| rows(&table).remove(&1045))
+        .and_then(|table| rows(&table, &ShakeFile::default()).remove(&1045))
         .map(|row| row.models);
     let rancor = (resolver.as_ref())
         .and_then(|resolver| crate::viewer::model(resolver, "c_rancor").ok().flatten());
@@ -1562,6 +1567,7 @@ fn spawn<H: crate::model_spawn::RenderHub>(
         ResMut<console::VfxRequests>,
         ResMut<HookVisuals>,
         Option<Res<crate::scene::RenderOrigin>>,
+        Shaking,
     ),
     commands: Commands,
 ) {
@@ -1579,6 +1585,14 @@ fn spawn<H: crate::model_spawn::RenderHub>(
         requested_hooked,
         commands,
     )
+}
+
+/// Where the effects shake the ground, and its clock.
+#[derive(bevy::ecs::system::SystemParam)]
+struct Shaking<'w> {
+    shakes: ResMut<'w, crate::ground_shake::GroundShakes>,
+    time: Res<'w, Time>,
+    held: Res<'w, console::AnimationTime>,
 }
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -1603,10 +1617,11 @@ fn spawn_with(
         Query<(Entity, &SceneModel), Without<DormantCell>>,
         Query<&GlobalTransform>,
     ),
-    (mut requested, mut hooked, origin): (
+    (mut requested, mut hooked, origin, mut shaking): (
         ResMut<console::VfxRequests>,
         ResMut<HookVisuals>,
         Option<Res<crate::scene::RenderOrigin>>,
+        Shaking,
     ),
     mut commands: Commands,
 ) {
@@ -1648,8 +1663,10 @@ fn spawn_with(
     let module = swap.level.resources();
     let table = view.table.get_or_insert_with(|| {
         let (installer, module) = (installer.clone(), module.to_string());
+        let area = scene.area_data.clone();
         Loaded::Loading(
-            AsyncComputeTaskPool::get().spawn(async move { table(&installer, &module) }),
+            AsyncComputeTaskPool::get()
+                .spawn(async move { table(&installer, &module, &ShakeFile::read(area.mods())) }),
         )
     });
     let Some(table) = table.poll() else {
@@ -1782,6 +1799,10 @@ fn spawn_with(
                 until: asked.until,
                 kept: asked.kept,
             });
+        }
+        if let Some(ground) = asked.row.ground {
+            let seconds = crate::scene::animation_seconds(&shaking.time, &shaking.held);
+            shaking.shakes.shake(ground.at(base), seconds);
         }
         // The player's camera shaken, wherever it was put.
         if let Some((delay, total)) = asked.row.shake {

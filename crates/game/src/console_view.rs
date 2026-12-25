@@ -1136,6 +1136,11 @@ type Sinks<'w> = (
     ResMut<'w, console::UiRequests>,
     ResMut<'w, console::VfxRequests>,
     ResMut<'w, console::DumpFacts>,
+    (
+        ResMut<'w, crate::ground_shake::GroundShakes>,
+        Res<'w, Time>,
+        Res<'w, console::AnimationTime>,
+    ),
 );
 
 /// Where a session command's effects go: the menu's intents, a warp in a
@@ -1150,7 +1155,7 @@ fn run_lines(
     (mut requests, mut overlay): (ResMut<console::LineRequests>, ResMut<Overlay>),
     (swap, loading, presented, own, targeted): Shown,
     mut ui: Option<ResMut<crate::ui_view::Ui>>,
-    (mut outgoing, mut screens, mut visuals, mut dump): Sinks,
+    (mut outgoing, mut screens, mut visuals, mut dump, (mut shakes, time, held)): Sinks,
     (mut intents, mut later, mut mark): Starts,
     (mut log, mut mods): (ResMut<ConsoleLog>, Local<ModCommands>),
 ) {
@@ -1224,6 +1229,20 @@ fn run_lines(
                     Effect::ClearLog => log.0.clear(),
                     Effect::Ui(words) => screens.0.push(words),
                     Effect::Vfx(words) => visuals.0.push(words),
+                    Effect::Shake {
+                        at,
+                        strength,
+                        reach_m,
+                        lasts_s,
+                    } => shakes.shake(
+                        crate::ground_shake::Shake {
+                            at: Vec3::from_array(at),
+                            strength,
+                            reach_m,
+                            lasts_s,
+                        },
+                        crate::scene::animation_seconds(&time, &held),
+                    ),
                     Effect::Saves => {
                         for text in saves_listed() {
                             info!(target: "console", "{text}");

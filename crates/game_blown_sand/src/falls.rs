@@ -10,6 +10,9 @@
 //! thins to a trickle and stops for some seconds. The streams of an area
 //! never all stop and never all run full, except that a strong gust
 //! (`kjk_game::sand_gust`) lets all of them swell.
+//!
+//! Where the ground shakes (`kjk_game::ground_shake`), sand breaks loose along
+//! the lip, falls as a burst and thins out.
 
 use std::any::Any;
 use std::sync::Arc;
@@ -24,6 +27,7 @@ use bevy::render::render_resource::{
 };
 use bevy::shader::ShaderRef;
 use kjk_game::area_wind::hash;
+use kjk_game::ground_shake::{GroundShakes, Shake};
 use kjk_game::lifecycle_view::SceneCamera;
 use kjk_game::look_file::{number, vec3};
 use kjk_game::rolloff::{LightingMode, linear_main_active};
@@ -44,6 +48,25 @@ const MOST_STREAMS: usize = 16;
 const LEAST_OF_ALL: f32 = 0.4;
 const MOST_OF_ALL: f32 = 0.7;
 
+/// How much loose sand leaves a lip is worked out at this many moments, this
+/// far apart in seconds. Together they are longer than sand falls and its
+/// dust hangs. A jolt is short, so they are closer than `MOMENTS`.
+const JOLTS: usize = 48;
+const JOLT_S: f32 = 0.125;
+/// The seconds from a jolt until sand breaks loose, at least, and how much
+/// later than that a stream may be.
+const BREAKS_S: f32 = 0.10;
+const BREAKS_LATER_S: f32 = 0.18;
+/// The seconds until all of it runs.
+const OPENS_S: f32 = 0.16;
+/// The seconds in which it thins out after a weak and after a strong shake.
+const THINS_S: [f32; 2] = [0.35, 0.95];
+/// The most loose sand, where 1 is what the step of an animal of 50 tonnes
+/// brings down right beside it.
+const MOST_LOOSE: f32 = 3.0;
+/// A weaker shake loosens nothing.
+const LEAST_FELT: f32 = 0.02;
+
 #[derive(Clone, Copy, Debug)]
 struct Stream {
     from: Vec3,
@@ -51,6 +74,8 @@ struct Stream {
     /// The height of the ground it lands on.
     ground: f32,
     strength: f32,
+    /// It runs only when the ground shakes.
+    only_shaken: bool,
     /// The stream above that this one carries on, and the seconds that one
     /// needs to fall.
     after: Option<(usize, f32)>,
@@ -69,6 +94,8 @@ struct AreaFalls {
     rhythm_s: f32,
     /// How much a strong gust adds to every stream.
     gust: f32,
+    /// How much sand a shake of the ground brings down.
+    shake: f32,
     speed: f32,
     spread_m: f32,
     dust: f32,
@@ -91,6 +118,9 @@ pub(crate) fn build(scene: &LoadedScene, _: vfs::Game) -> Option<Arc<dyn Any + S
                 to,
                 ground,
                 strength: number(stream, "strength").unwrap_or(1.0).clamp(0.0, 4.0),
+                only_shaken: (stream.get("only_shaken"))
+                    .and_then(|only| only.as_bool())
+                    .unwrap_or(false),
                 after: number(stream, "after").map(|above| (above as usize, 0.0)),
                 lit: [Vec3::ONE; 2],
             })
@@ -149,6 +179,7 @@ pub(crate) fn build(scene: &LoadedScene, _: vfs::Game) -> Option<Arc<dyn Any + S
         strength: set("strength", 1.0, 0.0, 4.0),
         rhythm_s: set("rhythm_s", 17.0, 4.0, 300.0),
         gust: set("gust", 0.6, 0.0, 2.0),
+        shake: set("shake", 1.0, 0.0, 4.0),
         speed,
         spread_m: set("spread_m", 0.35, 0.0, 3.0),
         dust: set("dust", 1.0, 0.0, 4.0),
@@ -197,20 +228,80 @@ fn rhythm(count: usize, seconds: f32, rhythm_s: f32) -> Vec<f32> {
     runs
 }
 
+/// `rhythm` for an area's streams. Those that run only when the ground shakes
+/// stand still, and the others keep the rhythm they have without them.
+fn calm(streams: &[Stream], seconds: f32, rhythm_s: f32) -> Vec<f32> {
+    let count = streams.iter().filter(|stream| !stream.only_shaken).count();
+    let mut runs = rhythm(count, seconds, rhythm_s).into_iter();
+    (streams.iter())
+        .map(|stream| {
+            if stream.only_shaken {
+                0.0
+            } else {
+                runs.next().unwrap_or(0.0)
+            }
+        })
+        .collect()
+}
+
+/// How much sand leaves the lip of `stream` `since` seconds after `shake`
+/// began. `own` is a number from 0 to 1 that differs from stream to stream.
+fn loosened(stream: &Stream, own: f32, shake: &Shake, since: f32) -> f32 {
+    let since = since - BREAKS_S - BREAKS_LATER_S * own;
+    if since <= 0.0 {
+        return 0.0;
+    }
+    let edge = stream.to - stream.from;
+    let along = (shake.at - stream.from).dot(edge) / edge.length_squared().max(1e-6);
+    let felt = shake.felt(stream.from + edge * along.clamp(0.0, 1.0));
+    if felt < LEAST_FELT {
+        return 0.0;
+    }
+    let opens = (since / OPENS_S).min(1.0);
+    let [weak, strong] = THINS_S;
+    let thins_s = weak + (strong - weak) * felt.min(1.0);
+    felt * opens * opens * (3.0 - 2.0 * opens) * (-(since - shake.lasts_s).max(0.0) / thins_s).exp()
+}
+
+/// How much loose sand leaves each stream's lip at each of `JOLTS`, from the
+/// second `newest` back.
+fn loose(falls: &AreaFalls, newest: f32, shakes: &GroundShakes) -> Vec<[f32; JOLTS]> {
+    let mut out = vec![[0.0; JOLTS]; falls.streams.len()];
+    if falls.shake <= 0.0 || shakes.recent().next().is_none() {
+        return out;
+    }
+    for (n, out) in out.iter_mut().enumerate() {
+        // A stream that carries on another gets that one's sand later.
+        let (from, later) = falls.streams[n].after.unwrap_or((n, 0.0));
+        let own = hash(from as i32 * 53 + 11);
+        for (back, out) in out.iter_mut().enumerate() {
+            let at = newest - back as f32 * JOLT_S - later;
+            let all: f32 = (shakes.recent())
+                .map(|(began, shake)| loosened(&falls.streams[from], own, shake, at - began))
+                .sum();
+            *out = (falls.shake * all).min(MOST_LOOSE);
+        }
+    }
+    out
+}
+
 /// How strongly each stream runs at each of `MOMENTS`, from now back.
 fn runs(falls: &AreaFalls, seconds: f32, gust: Option<(SandGust, f32)>) -> Vec<[f32; MOMENTS]> {
     let mut out = vec![[0.0; MOMENTS]; falls.streams.len()];
     for moment in 0..MOMENTS {
         let ago = moment as f32 * MOMENT_S;
-        let calm = rhythm(falls.streams.len(), seconds - ago, falls.rhythm_s);
+        let now_calm = calm(&falls.streams, seconds - ago, falls.rhythm_s);
         for (n, (out, stream)) in out.iter_mut().zip(&falls.streams).enumerate() {
             // A stream that carries on another runs as that one did when its
             // sand left the lip.
             let (from, later) = stream.after.unwrap_or((n, 0.0));
             let calm = match stream.after {
-                Some(_) => rhythm(falls.streams.len(), seconds - ago - later, falls.rhythm_s)[from],
-                None => calm[n],
+                Some(_) => calm(&falls.streams, seconds - ago - later, falls.rhythm_s)[from],
+                None => now_calm[n],
             };
+            if falls.streams[from].only_shaken || stream.only_shaken {
+                continue;
+            }
             let at = stream.from.midpoint(stream.to).truncate();
             let blows = gust.map_or(0.0, |(gust, now)| gust.strength(at, now - ago - later));
             out[moment] = (calm + falls.gust * blows).min(1.3);
@@ -238,9 +329,11 @@ struct FallParams {
     sun2: Vec4,
     /// rgb the soft light, w 1 when the main pass is linear.
     soft: Vec4,
+    /// w how many seconds from now the newest of `loose` is.
     lit1: Vec4,
     lit2: Vec4,
     ran: [Vec4; MOMENTS / 4],
+    loose: [Vec4; JOLTS / 4],
 }
 
 #[derive(Asset, TypePath, AsBindGroup, Clone, Debug)]
@@ -385,7 +478,7 @@ fn run(
     now: Res<SkyNow>,
     primary: PrimaryScene,
     lighting: Option<Res<LightingMode>>,
-    gust: Option<Res<SandGustNow>>,
+    (gust, shakes): (Option<Res<SandGustNow>>, Res<GroundShakes>),
     cameras: Query<&Msaa, SceneCamera>,
     (time, held): (Res<Time>, Res<console::AnimationTime>),
     mut streams: Query<(&FallOf, &MeshMaterial3d<FallMaterial>, &mut Visibility)>,
@@ -400,8 +493,15 @@ fn run(
     let switch = kjk_game::live_env::var("KJK_SAND_FALL");
     let seconds = animation_seconds(&time, &held);
     let mut runs = runs(falls, seconds, gust.and_then(|gust| gust.0));
+    // The moments stand still on the clock while it runs on, so that a short
+    // jolt keeps its shape on the way down.
+    let newest = (seconds / JOLT_S).floor() * JOLT_S + JOLT_S;
+    let mut loose = loose(falls, newest, &shakes);
     match switch.as_deref() {
-        Some("off") => runs.fill([0.0; MOMENTS]),
+        Some("off") => {
+            runs.fill([0.0; MOMENTS]);
+            loose.fill([0.0; JOLTS]);
+        }
         Some("on") => runs.fill([1.0; MOMENTS]),
         _ => {}
     }
@@ -413,8 +513,10 @@ fn run(
         .powf(kjk_game::stored_fill::GAMMA);
     let linear = linear_main_active(lighting.as_deref(), &cameras);
     for (FallOf(n), material, mut visibility) in &mut streams {
-        let Some(ran) = runs.get(*n) else { continue };
-        let shows = ran.iter().any(|ran| *ran > 0.0);
+        let (Some(ran), Some(loose)) = (runs.get(*n), loose.get(*n)) else {
+            continue;
+        };
+        let shows = ran.iter().chain(loose).any(|ran| *ran > 0.0);
         visibility.set_if_neq(if shows {
             Visibility::Inherited
         } else {
@@ -429,6 +531,8 @@ fn run(
             (params.way1, params.sun1, params.way2, params.sun2) = (way1, sun1, way2, sun2);
             params.soft = soft.extend(if linear { 1.0 } else { 0.0 });
             params.ran = std::array::from_fn(|row| Vec4::from_slice(&ran[row * 4..]));
+            params.loose = std::array::from_fn(|row| Vec4::from_slice(&loose[row * 4..]));
+            params.lit1.w = newest - seconds;
         }
     }
 }
@@ -456,6 +560,84 @@ mod tests {
                 "{count}: one never stops"
             );
         }
+    }
+
+    fn stream(only_shaken: bool) -> Stream {
+        Stream {
+            from: Vec3::new(0.0, 0.0, 10.0),
+            to: Vec3::new(1.0, 0.0, 10.0),
+            ground: 0.0,
+            strength: 1.0,
+            only_shaken,
+            after: None,
+            lit: [Vec3::ONE; 2],
+        }
+    }
+
+    fn falls(streams: Vec<Stream>) -> AreaFalls {
+        AreaFalls {
+            streams,
+            colour: Vec3::ONE,
+            strength: 1.0,
+            rhythm_s: 17.0,
+            gust: 0.6,
+            shake: 1.0,
+            speed: 5.0,
+            spread_m: 0.35,
+            dust: 1.0,
+        }
+    }
+
+    #[test]
+    fn a_dry_crack_stands_still_and_leaves_the_others_their_rhythm() {
+        let without = falls(vec![stream(false); 3]);
+        let with = falls(vec![
+            stream(true),
+            stream(false),
+            stream(false),
+            stream(false),
+        ]);
+        for second in 0..200 {
+            let without = runs(&without, second as f32, None);
+            let with = runs(&with, second as f32, None);
+            assert_eq!(with[0], [0.0; MOMENTS]);
+            assert_eq!(with[1..], without[..]);
+        }
+    }
+
+    #[test]
+    fn a_shake_brings_down_a_burst_that_thins_out() {
+        let falls = falls(vec![stream(true)]);
+        let most = |strength: f32, away: f32| {
+            let mut shakes = GroundShakes::default();
+            let at = Vec3::new(away, 0.0, 10.0);
+            shakes.shake(
+                Shake {
+                    at,
+                    strength,
+                    reach_m: 35.0,
+                    lasts_s: 0.3,
+                },
+                10.0,
+            );
+            // Nothing is loose before the jolt or right with it.
+            assert_eq!(loose(&falls, 10.05, &shakes)[0], [0.0; JOLTS]);
+            let run = loose(&falls, 14.0, &shakes)[0];
+            assert!(run[0] < 0.05, "still runs after 4 s: {}", run[0]);
+            run.into_iter().fold(0.0, f32::max)
+        };
+        assert_eq!(
+            loose(&falls, 10.0, &GroundShakes::default())[0],
+            [0.0; JOLTS]
+        );
+        let [near, far, weak, gone] = [
+            most(1.0, 2.0),
+            most(1.0, 20.0),
+            most(0.3, 2.0),
+            most(1.0, 40.0),
+        ];
+        assert!(near > 0.7 && near > 1.8 * far && near > 2.5 * weak);
+        assert!(far > 0.1 && weak > 0.1 && gone == 0.0);
     }
 
     #[test]

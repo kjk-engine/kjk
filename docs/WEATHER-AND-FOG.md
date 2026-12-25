@@ -334,11 +334,14 @@ The `[sand_fall]` table lets thin curtains of sand run over a lip of rock and fa
 | `strength` | 1 | How dense all streams are, from 0 to 4. |
 | `rhythm_s` | 17 | About how many seconds pass from one swell of a stream to the next. Each stream has a pace of its own near this one. |
 | `gust` | 0.6 | How much a strong gust (`[sand_gust]`) adds to every stream while it passes. |
+| `shake` | 1 | How much sand comes loose when the ground shakes (`docs/GROUND-SHAKES.md`), from 0 to 4. |
 | `speed` | 5 | How fast the sand falls in the end, in metres a second. |
 | `spread_m` | 0.35 | How far the sand spreads on its way down, in metres. |
 | `dust` | 1 | How much dust rises where the sand lands, from 0 to 4. |
 
 A stream has `from` and `to`, the two ends of the edge that the sand leaves, and `ground`, the height at which it lands. Its own `strength` (1) multiplies the table's. An area can have up to 16 streams. A stream that breaks on a ledge can go on under it: `after` is the number of the stream above, counted from 1, and the lower stream then follows its rhythm.
+
+When something shakes the ground, a burst of sand breaks loose from the lip a moment later. It falls and then thins out. A nearer or a stronger shake brings down more, and a stream that stood still starts to run. A stream with `only_shaken = true` is a dry crack. It has no rhythm, no gust reaches it, and sand runs out of it only when the ground shakes.
 
 A stream swells, thins to a trickle, and stops for some seconds. While no strong gust blows, the streams of an area never all stop, and two or more streams never all run full.
 
