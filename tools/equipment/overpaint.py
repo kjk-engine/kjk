@@ -57,6 +57,8 @@ FADE = 0.22              # A picture counts less and less this close to its bord
 # of a garment the painting only adds detail, so a badly seen place keeps our own wear. In the other looks the painting carries the pattern.
 STEEP = {False: (0.25, 0.75), True: (0.15, 0.5)}
 ENOUGH = {False: (0.02, 0.25), True: (0.0008, 0.008)}
+GO_OUT = 0.12            # So softly the painting on the suit ends where the lower pictures are missing, in metres. A plate goes on by itself.
+OURS = 0.85              # How much the surroundings of our own lines decide there. A painted line is never at exactly the same dot as ours.
 GOES_ON = 0.16           # So far the pattern of a plate goes on where no picture shows it, in metres.
 SHINE = 0.045            # The most white shine that a matt or half matt plate shows in our pictures in the middle, as a share of white paint.
 LAMPS = 0.2             # How much more shine the lamps of our pictures give in one colour than in another, at most.
@@ -276,7 +278,7 @@ def diffuse(nor: torch.Tensor) -> torch.Tensor:
 
 def change(was: np.ndarray, now: np.ndarray, wide: float, whole_look: bool = False) -> tuple:
     """The painted detail as the logarithm of a factor on each colour, the same with the broad changes, where the garment is, and for a whole
-    look also how much more light comes from each place. The factor alone is wrong on dark paint, because most of the light there is shine."""
+    look also how much more light comes from each place, and where our own lines are. The factor alone is wrong on dark paint, because most of the light there is shine."""
     lin = light_of if whole_look else lambda a: (a.astype(np.float32) / 255) ** 2.2 + 0.004  # noqa: E731
     seen = (np.abs(was.astype(int) - 128).max(2) > 2).astype(np.float32)
     seen = cv2.erode(seen, np.ones((5, 5)))
@@ -290,26 +292,27 @@ def change(was: np.ndarray, now: np.ndarray, wide: float, whole_look: bool = Fal
     line = np.clip((cv2.dilate(slope, np.ones((3, 3))) - 0.10) / 0.15, 0, 1) * seen
     free = np.maximum(seen * (1 - line), 1e-4)
     around = cv2.GaussianBlur(d * free[..., None], (0, 0), 4) / np.maximum(cv2.GaussianBlur(free, (0, 0), 4), 1e-4)[..., None]
-    d += 0.85 * line[..., None] * (around - d)
-    more *= 1 - 0.85 * line[..., None]
+    d += OURS * line[..., None] * (around - d)
+    more *= 1 - OURS * line[..., None]
     soft = lambda a: cv2.GaussianBlur(a, (0, 0), BROAD / wide * was.shape[1] / 2.5)  # noqa: E731
     whole = np.clip(d, -2 * STRONG, 2 * STRONG) if whole_look else np.clip(d, -STRONG, STRONG)
     d = d - soft(d * seen[..., None]) / np.maximum(soft(seen), 1e-3)[..., None]
     # Colours change less than the brightness. A painter likes to change the hue of the light.
     grey = d.mean(2, keepdims=True)
-    return np.clip(grey + 0.5 * (d - grey), -STRONG, STRONG), whole, seen, more
+    return np.clip(grey + 0.5 * (d - grey), -STRONG, STRONG), whole, seen, more, line
 
 
 def gather(name: str, look: dict | None, auto: bool) -> tuple:
     """Reads the painted pictures: the garment as the painter saw it, and for its dots the fine change, the whole change and how sure it is.
 
-    For a whole look the whole change has twelve numbers. The first three are the factor, and the next three are added to the colour of the
-    paint. The last six are the light from the surface below the painting and from the painting itself."""
+    For a whole look the whole change has thirteen numbers. The first three are the factor, and the next three are added to the colour of the
+    paint. The next six are the light from the surface below the painting and from the painting itself. The last one tells where our own
+    lines are."""
     from render import camera
 
     c, at_home = Seen(name, look), folder(name, look)
-    total, broad, light, both, sharp, weight = (torch.zeros(c.n, *k, device=DEV) for k in ((3,), (3,), (3,), (6,), (), ()))
-    done = []
+    total, broad, light, both, sharp, weight = (torch.zeros(c.n, *k, device=DEV) for k in ((3,), (3,), (3,), (7,), (), ()))
+    done, most, inner = [], torch.zeros(c.n, device=DEV), torch.zeros(c.n, device=DEV)
     for k, tiles in PLACES.items():
         path = at_home / f"{k}_painted.png"
         if not path.is_file():
@@ -323,7 +326,7 @@ def gather(name: str, look: dict | None, auto: bool) -> tuple:
         part, now = big // len(tiles), lined_up(was, now)
         for i, (yaw, pitch, middle, wide) in enumerate(tiles):
             cut = np.s_[:, i * part : (i + 1) * part]
-            d, whole, seen, more = change(was[cut], now[cut], wide, auto)
+            d, whole, seen, more, line = change(was[cut], now[cut], wide, auto)
             m, eye = camera(yaw, pitch, middle, wide, part / big)
             q = torch.cat([c.pos, torch.ones(c.n, 1, device=DEV)], 1) @ T(m).T
             x, y = (q[:, 0] * 0.5 + 0.5) * part, (0.5 - q[:, 1] * 0.5) * big
@@ -345,16 +348,23 @@ def gather(name: str, look: dict | None, auto: bool) -> tuple:
             broad += take(whole) * w[:, None] ** SHARP
             light += take(more) * w[:, None] ** SHARP
             if auto:
-                both += take(np.concatenate([cv2.GaussianBlur(light_of(a[cut]), (0, 0), 1.2) for a in (was, now)], 2)) * w[:, None] ** SHARP
+                both += take(np.concatenate([*(cv2.GaussianBlur(light_of(a[cut]), (0, 0), 1.2) for a in (was, now)), line[..., None]], 2)) * w[:, None] ** SHARP
             sharp += w**SHARP
             weight += w
+            # The upper and the lower pictures meet on the thighs. When one of them is missing, the suit fades out there over a longer way.
+            much = ramp(w, *ENOUGH[auto])
+            most = torch.maximum(most, much)
+            inner = torch.maximum(inner, much * ramp((big - y if k.endswith("top") else y) * wide / part, 0.0, GO_OUT))
         done.append(k)
     if not done:
         raise SystemExit(f"There are no painted pictures in {at_home}.")
     sharp = sharp.clamp_min(1e-12)[:, None]
     white = diffuse(c.nor).clamp_min(0.25)
-    broad = torch.cat([broad / sharp, light / sharp / white, both[:, :3] / sharp / white, both[:, 3:] / sharp / white], 1) if auto else broad / sharp
-    return c, total / sharp, broad, ramp(weight, *ENOUGH[auto]), done
+    broad = torch.cat([broad / sharp, light / sharp / white, both[:, :3] / sharp / white, both[:, 3:6] / sharp / white, both[:, 6:] / sharp], 1) if auto else broad / sharp
+    sure = ramp(weight, *ENOUGH[auto])
+    if auto:
+        sure = sure * torch.where(T(c.part < 0, torch.bool), inner / most.clamp_min(1e-6), 1.0)
+    return c, total / sharp, broad, sure, done
 
 
 def go_on(c: Seen, whole: torch.Tensor, sure: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
@@ -462,7 +472,7 @@ def laid(now: Canvas, name: str, look: dict, who: str) -> tuple[torch.Tensor, to
     c, _, broad, sure, done = gather(who, look, True)
     shown = 100 * float((sure > 0.5).float().mean())
     under, zone = plain(who, look, c)
-    older_, hue = older(zone, broad[:, 6:9], under, sure), another_hue(zone, broad[:, 9:], under, sure)
+    older_, hue = older(zone, broad[:, 6:9], under, sure), another_hue(zone, broad[:, 9:12], under, sure)
     for k in np.unique(c.part[c.part >= 0]):
         mine = T(c.part == k, torch.bool) & (sure > 0.5)
         much = float((older_[mine].abs().max(1).values > 0.3).float().mean()) if int(mine.sum()) > 200 else 0
@@ -470,8 +480,16 @@ def laid(now: Canvas, name: str, look: dict, who: str) -> tuple[torch.Tensor, to
             say(f"    {c.names[k]}: {100 * much:.0f} % had another colour when the pictures were drawn")
     if bool(hue.any()):
         say(f"    fields that take another hue from the painting: {', '.join(sorted({zone_names(who)[k] for k in zone[hue.abs().max(1).values > 0].unique().tolist()}))}")
-    broad, sure = go_on(c, torch.cat([broad[:, :6], older_], 1), sure)
+    broad, sure = go_on(c, torch.cat([broad[:, :6], older_, broad[:, 12:]], 1), sure)
     broad, sure = c.carry(now, torch.cat([broad, hue, under], 1), sure)
+    # On our own lines the painted change came from their surroundings (`change`), so the old colour comes from there too. Otherwise a seam
+    # that was yellow in the picture stays yellow, although the painter has painted it red.
+    line, broad = broad[:, 9].clamp(0, 1), torch.cat([broad[:, :9], broad[:, 10:]], 1)
+    near, changed = now.blur(1 - line, 0.003).clamp_min(1e-4), ramp(broad[:, 6:9].abs().max(1).values, 0.1, 0.3)
+    for k in range(3, 9):
+        around = now.blur(broad[:, k] * (1 - line), 0.003) / near
+        # `change` has already taken the light of the painting away on these lines. It comes back only where the old colour goes away.
+        broad[:, k] += OURS * line * (around * changed if k < 6 else around - broad[:, k])
     if who == name:
         broad[:, -3:] = now.base        # `plain` has just painted this canvas. Its borders between two colours are sharper than carried ones.
     say(f"{name}, {look['name']}: {len(done)} paintings of {who} show {shown:.0f} % of its texture")
