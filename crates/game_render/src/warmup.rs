@@ -1071,7 +1071,7 @@ pub(crate) fn start(
         remember_shown(module, &shown, watched);
         if let Some(scene) = scenes.as_deref().and_then(|scenes| scenes.primary()) {
             remember_light(
-                (module, camera_key.enhanced),
+                (module, camera_key.enhanced, scene.lightmaps),
                 AreaLight {
                     fitted: kjk_game::light_mode::wanted_in_mode(scene.lighting_mode),
                     baked: scene.baked,
@@ -1373,21 +1373,21 @@ fn pairs_key(module: &str) -> store::Key {
 
 /// The key of the note of how `module` was lit. Each Lighting setting has a
 /// note of its own, as it decides whether an area shows its bake.
-fn light_key(module: &str, enhanced: bool) -> store::Key {
+/// `lightmaps` says whether the area loads with Enhanced Lightmaps.
+fn light_key(module: &str, enhanced: bool, lightmaps: bool) -> store::Key {
     let setting = format!(
-        "{enhanced} {} {:?}",
-        kjk_game::lighting_bakes::next_area(),
+        "{enhanced} {lightmaps} {:?}",
         kjk_game::light_mode::variable()
     );
     let module = module.to_ascii_lowercase();
     store::Key::of("warmup-light-v2", &[module.as_bytes(), setting.as_bytes()])
 }
 
-fn remember_light((module, enhanced): (&str, bool), light: AreaLight) {
+fn remember_light((module, enhanced, lightmaps): (&str, bool, bool), light: AreaLight) {
     let Some(store) = store::Store::open() else {
         return;
     };
-    let key = light_key(module, enhanced);
+    let key = light_key(module, enhanced, lightmaps);
     let note = [u8::from(light.fitted), u8::from(light.baked)];
     if store.get(PAIRS, &key).as_deref() != Some(&note[..]) {
         let _ = store.put(PAIRS, &key, &note);
@@ -1395,19 +1395,22 @@ fn remember_light((module, enhanced): (&str, bool), light: AreaLight) {
 }
 
 /// How `module` will likely be lit: as it was the last time. On a first
-/// visit it is taken to be baked when the lighting download has its area.
+/// visit it is taken to be baked when the lighting download has its area,
+/// unless `KJK_FITTED_LIGHTS` decides.
 fn expected_light(module: &str, enhanced: bool) -> AreaLight {
-    let note =
-        store::Store::open().and_then(|store| store.get(PAIRS, &light_key(module, enhanced)));
+    use kjk_game::{light_mode, lighting_bakes};
+    let lightmaps = lighting_bakes::next_area();
+    let key = light_key(module, enhanced, lightmaps);
+    let note = store::Store::open().and_then(|store| store.get(PAIRS, &key));
     match note.as_deref() {
         Some(&[fitted @ (0 | 1), baked @ (0 | 1)]) => AreaLight {
             fitted: fitted == 1,
             baked: baked == 1,
         },
         _ => {
-            let baked = kjk_game::lighting_bakes::may_bake(module);
+            let baked = light_mode::baked_area(lightmaps, lighting_bakes::may_bake(module));
             AreaLight {
-                fitted: baked,
+                fitted: light_mode::wanted_in(baked),
                 baked,
             }
         }
