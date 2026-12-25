@@ -12,7 +12,7 @@
 
 import bevy_pbr::render::mesh_view_bindings::view;
 @if(!PREPASS_PIPELINE) import bevy_pbr::render::mesh_view_bindings::globals;
-import kjk::ground_compose::{ground, ground_surface_sampler, sand_forms, sand_ripples, sand_form, sand_rise, sand_risen, sand_suns, sand_tops};
+import kjk::ground_compose::{ground, ground_surface_sampler, sand_forms, sand_ripples, sand_form, sand_rise, sand_risen, sand_suns, sand_tops, sand_trod};
 import kjk::sand_switches::{SHORT_SEARCH, STORED_HEIGHTS, STORED_SHADE};
 import kjk::ground_stamps::{BOOT_PRINT_HALF_M, boot_age, boot_number, boot_record, boot_row, stamp_f, stamps};
 
@@ -647,10 +647,19 @@ fn sand_found(w: vec3<f32>, bed: vec3<f32>) -> vec3<f32> {
     return sand_trace(w, bed);
 }
 
+// How much a print changes the sand from the height `rested` to `surface`.
+fn sand_in_print(rested: f32, surface: f32) -> f32 {
+    return smoothstep(0.0005, 0.008, abs(rested - surface));
+}
+
 // `sand_pressed` at the world point `at`, for the pixel's grain.
 fn sand_crest(at: vec2<f32>) -> f32 {
+    sand_trod = 0.0;
     if !STORED_HEIGHTS {
-        return sand_pressed(vec2<f32>(at.x, -at.y));
+        let game = vec2<f32>(at.x, -at.y);
+        let pressed = sand_pressed(game);
+        sand_trod = sand_in_print(sand_rest(game), pressed);
+        return pressed;
     }
     var h = sand_stored(at).x;
     let sharp = sand_sharp(at);
@@ -660,7 +669,9 @@ fn sand_crest(at: vec2<f32>) -> f32 {
     if near_count == 0u {
         return h;
     }
-    return sand_trodden(at, h);
+    let trodden = sand_trodden(at, h);
+    sand_trod = sand_in_print(h, trodden);
+    return trodden;
 }
 
 // The height that the light and the normals read at a world point seen from
@@ -861,7 +872,7 @@ fn sand_light(at: vec2<f32>, normal: vec3<f32>, eye: vec3<f32>) -> vec2<f32> {
     let range = distance(view.world_position.xz, at);
     let resolved = smoothstep(1.0,3.8,range)*(1.0-smoothstep(17.0,29.0,range));
     let curvature = clamp(crown*96.0/s,-0.83,0.34);
-    let printed = smoothstep(0.0005, 0.008, abs(rested - surface));
+    let printed = sand_in_print(rested, surface);
     sand_printed = printed;
     sand_pit = smoothstep(0.002, 0.012, cut);
     let grain_light = 1.0 + resolved * mix(0.11,0.415,front) * curvature * (1.0 - 0.6 * printed);

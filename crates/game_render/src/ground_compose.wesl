@@ -921,6 +921,8 @@ fn sand_divide(p: vec2<f32>) -> vec3<f32> {
 var<private> sand_summit: f32;
 // How far a point lies on the steep side of a swell, where no grain glints.
 var<private> sand_shelter: f32;
+// How much of the pixel lies in a boot's print, once `sand_crest` has run.
+var<private> sand_trod: f32;
 var<private> local_wind: vec2<f32>;
 // The untraced terrain is continuous across the rendered ripple field.
 // xyz carries its smooth world normal and w its elevation in metres.
@@ -1075,7 +1077,10 @@ fn sand_grain(game: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, layer: u32, lifted:
     let whole = smoothstep(0.006,0.038,deposit.x);
     let pressed = lifted*max(smoothstep(0.14,0.42,whole-crest),1.0-smoothstep(0.0,0.007,crest));
     let kept = 1.0 - pressed;
-    let relief = resolve * clamp(ridge,-1.0,1.0) * kept;
+    // Ripples that lie flat on a swell's steep side look pressed too, and keep
+    // their tone.
+    let toned = 1.0 - pressed * sand_trod;
+    let relief = resolve * clamp(ridge,-1.0,1.0) * toned;
     let slip = resolve * clamp(deposit.y * 3.2,-1.0,1.0) * (1.0 - traced);
     // Pale, mobile quartz on ridges and a darker ochre lag in the hollows.
     // A longer drift survives between the small near ripples and the
@@ -1126,7 +1131,7 @@ fn sand_grain(game: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, layer: u32, lifted:
     grain = mix(grain, ground_tone, max(0.22*slipped, 0.27*shaded));
     grain *= (1.0 - vec3<f32>(0.25,0.32,0.39)*slipped)*(1.0 - vec3<f32>(0.06,0.07,0.08)*hollow);
     // A boot turns up slightly darker sand under the pale skin.
-    grain *= 1.0 - vec3<f32>(0.10,0.13,0.17)*pressed;
+    grain *= 1.0 - mix(vec3<f32>(0.13,0.17,0.22), vec3<f32>(0.10,0.13,0.17), sand_trod)*pressed;
     // Over many metres the wind leaves paler, finer sand on open ground
     // and a deeper ochre where the coarse grains lag behind.
     let field = 0.62*sand_noise(p*vec2<f32>(0.071,0.052)+vec2<f32>(3.1,8.6))
@@ -1142,7 +1147,7 @@ fn sand_grain(game: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, layer: u32, lifted:
     // The swells carry the ground's light and dark places, so this stays faint.
     grain *= 1.0 + vec3<f32>(0.17,0.21,0.31)*(0.30*sorted_field+0.28*afar);
 
-    let lag = smoothstep(0.001,0.007,0.025-deposit.x)*resolve*kept;
+    let lag = smoothstep(0.001,0.007,0.025-deposit.x)*resolve*toned;
     let sorted = vec3<f32>(0.010,0.024,0.038)*peak - vec3<f32>(0.030,0.040,0.048)*lag;
     grain *= 1.0 + ground.sand_colour.w*sorted;
     // Distant dunes keep elongated tongues of pale drift and narrow
