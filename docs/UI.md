@@ -859,7 +859,9 @@ Running and checking:
   (the view model of that moment as a capture of play; "Captures of play"
   below), `ui press <TAG>` (`ui press <TAG> 300ms`: that long after the
   command, so a `film` that follows it films the press. With no screen
-  open, the press is dropped and the console says so),
+  open, the press is dropped and the console says so), `ui power ROW` (the
+  Force power of that `spells.2da` row chosen in the abilities page's list
+  of powers, which must be open),
   `ui nav up|down|left|right|activate`, `ui type <text>`, `ui back`,
   `ui close`, `ui security [spike]`, `ui use TAG open|close|talk|use` (a
   Use of the nearest object so tagged), `ui wear TEMPLATE` and `ui unwear

@@ -253,7 +253,7 @@ impl Writer {
             term: claim.term,
             number: claim.number,
             is_unsure: written.is_none(),
-            written: written.unwrap_or_default(),
+            written: written.unwrap_or_else(Written::default),
         }
     }
 

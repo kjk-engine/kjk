@@ -11,10 +11,14 @@
 //!   the name becomes "nobody". So a player still sees a conversation in which
 //!   a hidden character takes part.
 //!
-//! Two things can still tell of a hidden entity, and the caller has to know
+//! Three things can still tell of a hidden entity, and the caller has to know
 //! them. The row of an entity that is not hidden can name a hidden one, for
 //! example as its target. The value of a mod's key (`Parts::mod_kv`) is the
-//! mod's own, and the game cannot read it.
+//! mod's own, and the game cannot read it. `Snapshot::spawned` has the name of
+//! the template of every object that was made in play, also of a hidden one. The
+//! name stays, because an entity finds its template by its place in that list. A
+//! snapshot does not know the place, which depends on how many objects the
+//! module has.
 
 use std::borrow::Cow;
 use std::collections::BTreeSet;

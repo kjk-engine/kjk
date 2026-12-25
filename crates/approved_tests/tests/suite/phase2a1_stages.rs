@@ -15,7 +15,7 @@ type Pin = (&'static str, Phase, &'static str, bool);
 
 /// The stages in tick order. A pull request that adds, removes or moves a
 /// system in the tick edits this list, so the change shows in review.
-const PINNED: [Pin; 61] = {
+const PINNED: [Pin; 62] = {
     use Phase::*;
     [
         ("session.breaks", SessionGate, "party::breaks", false),
@@ -231,9 +231,12 @@ const ACTION_COMBAT_BLOCK: [&str; 4] = [
 /// The stages after which `bevy_ecs` applies queued commands, in tick order.
 /// A change to the systems' order or parameters can move these points, and
 /// a moved point can change what the sim computes.
-const SYNCS_AFTER: [&str; 5] = [
+const SYNCS_AFTER: [&str; 8] = [
+    "input.vehicle_controls",
+    "decide.vehicle_pilots",
     "combat.fire",
     "combat.bolts",
+    "combat.vehicle_weapons",
     "world.spawn_wanderers",
     "post.expire",
     "story.apply",

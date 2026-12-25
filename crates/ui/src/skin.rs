@@ -156,7 +156,6 @@ pub fn recolour_palette_with(
     tokens: &crate::tokens::UiTokens,
     color: [f32; 3],
 ) -> Option<[f32; 3]> {
-    let near = |a: [f32; 3], b: [f32; 3]| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 0.03);
     let stock = crate::tokens::UiTokens::embedded();
     let k1 = tokens.k1;
     [stock.tsl, stock.tsl_layout, stock.tsl_engine]
@@ -172,11 +171,47 @@ pub fn recolour_palette_with(
         .map(|(_, to)| to)
 }
 
+/// KOTOR 2's layout colour `color` with the colours of the active mods. A base,
+/// highlight or disabled colour of the stock palettes `tsl`, `tsl_layout` and
+/// `tsl_engine` becomes the colour that a mod's `ui/tokens.json` put in its
+/// place. Every other colour stays as it is, and so does every colour while no
+/// mod changes the palettes.
+pub fn mod_colour(tokens: &crate::tokens::UiTokens, color: [f32; 3]) -> [f32; 3] {
+    let stock = crate::tokens::UiTokens::embedded();
+    [
+        (stock.tsl, tokens.tsl),
+        (stock.tsl_layout, tokens.tsl_layout),
+        (stock.tsl_engine, tokens.tsl_engine),
+    ]
+    .into_iter()
+    .flat_map(|(from, to)| {
+        [
+            (from.base, to.base),
+            (from.hilight, to.hilight),
+            (from.disabled, to.disabled),
+        ]
+    })
+    .filter(|(from, _)| near(color, *from))
+    // Two of the stock palettes have almost the same green.
+    .min_by(|(a, _), (b, _)| apart(color, *a).total_cmp(&apart(color, *b)))
+    .filter(|(from, to)| from != to)
+    .map_or(color, |(_, to)| to)
+}
+
+/// The largest difference between the parts of two colours.
+fn apart(a: [f32; 3], b: [f32; 3]) -> f32 {
+    (a.iter().zip(b)).fold(0.0, |most: f32, (x, y)| most.max((x - y).abs()))
+}
+
+/// Whether two colours look the same.
+fn near(a: [f32; 3], b: [f32; 3]) -> bool {
+    apart(a, b) < 0.03
+}
+
 /// Whether `color` is a highlight colour of the stock palettes: KOTOR 2's
 /// pale highlight (any of `tsl`, `tsl_layout` or `tsl_engine`), or KOTOR
 /// 1's yellow. A layout writes a selected or a lit button's words so.
 pub fn is_hilight(color: [f32; 3]) -> bool {
-    let near = |a: [f32; 3], b: [f32; 3]| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 0.03);
     let stock = crate::tokens::UiTokens::embedded();
     [stock.tsl, stock.tsl_layout, stock.tsl_engine, stock.k1]
         .into_iter()

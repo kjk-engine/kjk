@@ -395,7 +395,7 @@ fn trades() -> Result<String, String> {
         format!(
             "in 12 hours {fleets} traders arrived {trips} times and sold {sold} units at {} stations. There were {ore} units of ore before and {after} after it, and the ring has {brought:.0} of them instead of {empty:.0}. A trader has {mean} credits on average, and the poorest one {}. The stations have {has_food:?} units of food",
             seen.len(),
-            poorest.unwrap_or_default(),
+            poorest.unwrap_or(0),
         ),
     )
 }
@@ -1229,7 +1229,7 @@ fn repeats_war() -> Result<String, String> {
     let replayed = UniverseRecording::decode(&recording.encode())
         .map_err(|error| error.to_string())?
         .replay(|cell| level_for(cell, &level));
-    let why = replayed.as_ref().err().cloned().unwrap_or_default();
+    let why = replayed.as_ref().err().cloned().unwrap_or_else(String::new);
     let fights = plain.drive.universe.traffic().fights().count();
     check(
         plain.hash == saved.hash && plain.hash == turned.hash && replayed.is_ok() && fights > 0,
@@ -1270,7 +1270,7 @@ fn repeats() -> Result<String, String> {
     let replayed = UniverseRecording::decode(&recording.encode())
         .map_err(|error| error.to_string())?
         .replay(|cell| level_for(cell, &level));
-    let why = replayed.as_ref().err().cloned().unwrap_or_default();
+    let why = replayed.as_ref().err().cloned().unwrap_or_else(String::new);
     check(
         plain.hash == saved.hash && plain.hash == turned.hash && replayed.is_ok(),
         format!(

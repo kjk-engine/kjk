@@ -40,6 +40,8 @@ const _: () = {
 
 /// The answers in the output of a call.
 pub(crate) fn answers<A: Take>(output: &[u8]) -> Vec<A> {
+    // `as_chunks` cannot take the size of a type parameter.
+    #[allow(clippy::chunks_exact_to_as_chunks)]
     let rows = output.chunks_exact(size_of::<A>());
     rows.map(A::take).collect()
 }

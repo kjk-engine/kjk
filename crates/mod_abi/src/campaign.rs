@@ -154,8 +154,8 @@ impl Name {
 
     pub fn as_str(&self) -> &str {
         let end = 1 + usize::from(self.0[0]);
-        let bytes = self.0.get(1..end).unwrap_or_default();
-        core::str::from_utf8(bytes).unwrap_or_default()
+        let bytes = self.0.get(1..end).unwrap_or(&[]);
+        core::str::from_utf8(bytes).unwrap_or("")
     }
 }
 
@@ -290,10 +290,8 @@ pub fn put_trade(
     out[0..4].copy_from_slice(&number.to_le_bytes());
     out[4..8].copy_from_slice(&actor.to_le_bytes());
     out[8..12].copy_from_slice(&(legs.len() as u32).to_le_bytes());
-    for (leg, at) in legs
-        .iter()
-        .zip(out[TRADE_HEAD..].chunks_exact_mut(LEG_BYTES))
-    {
+    let (places, _) = out[TRADE_HEAD..].as_chunks_mut::<LEG_BYTES>();
+    for (leg, at) in legs.iter().zip(places) {
         leg.write(at);
     }
     Some(TRADE_HEAD + legs.len() * LEG_BYTES)
@@ -308,8 +306,11 @@ pub fn trade_head(bytes: &[u8]) -> Option<(u32, u32)> {
 
 /// The parts of a trade that [`put_trade`] wrote. A part is `None` when nobody could read it.
 pub fn trade_legs(bytes: &[u8]) -> impl Iterator<Item = Option<Leg>> + '_ {
-    let legs = bytes.get(TRADE_HEAD..).unwrap_or_default();
-    legs.chunks_exact(LEG_BYTES).map(Leg::read)
+    let legs = bytes.get(TRADE_HEAD..).unwrap_or(&[]);
+    legs.as_chunks::<LEG_BYTES>()
+        .0
+        .iter()
+        .map(|leg| Leg::read(leg))
 }
 
 /// Some equal items of an owner.
@@ -365,7 +366,7 @@ impl Place {
         let mut out = [0; Self::BYTES];
         out[..32].copy_from_slice(&self.module.0);
         out[32..36].copy_from_slice(&self.cell.to_le_bytes());
-        for (at, value) in out[36..48].chunks_exact_mut(4).zip(self.at_m) {
+        for (at, value) in out[36..48].as_chunks_mut::<4>().0.iter_mut().zip(self.at_m) {
             at.copy_from_slice(&value.to_bits().to_le_bytes());
         }
         out

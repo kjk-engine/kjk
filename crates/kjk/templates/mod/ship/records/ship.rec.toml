@@ -4,10 +4,11 @@ schema = 1
 record = "{{ID}}:vehicle/my_ship"
 
 [fields]
-name = "{{NAME}}"
+name = {{NAME_TOML}}
 # The model from the game's files. A ship without a model is drawn as the boxes of
 # its hull, and its parts are drawn as boxes too.
-{{SHIP_MODEL}}
+{{K1}}model = "mgf_sithfighter"
+{{TSL}}# model = "my_model"
 # The middle of this model is behind the middle of the ship.
 model_at = [-1.75, 0.0, 0.4]
 mass_kg = 9000

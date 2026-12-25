@@ -14,8 +14,10 @@ use bevy::prelude::*;
 use bevy_egui::{EguiContexts, EguiPlugin, EguiPrimaryContextPass, egui};
 use fmt_odyssey::ResType;
 use kjk_game::scene::FlyControls;
+use mod_manager::issues::game_name;
 use vfs::Game;
 
+use crate::file::Closed;
 use crate::theme;
 
 struct Module {
@@ -31,8 +33,34 @@ pub(crate) struct Found {
     pub(crate) name: String,
     pub(crate) folder: PathBuf,
     pub(crate) game: String,
-    pub(crate) module: String,
+    /// The level that opens first, when the mod's files name one.
+    pub(crate) module: Option<String>,
+    /// Whether Studio has nothing to show of the mod.
+    nothing: bool,
     changed: Option<std::time::SystemTime>,
+}
+
+impl Found {
+    /// Whether Studio opens it as a mod. The rooms cut from a level of Jedi
+    /// Academy open in a view of their own.
+    pub(crate) fn is_mod(&self) -> bool {
+        self.game != Game::JediAcademy.key()
+    }
+}
+
+/// What the picker opens.
+enum Opening {
+    /// A level of a game, for the project named so. With `base`, a new map
+    /// that takes its light from that level.
+    Level {
+        game: Game,
+        module: String,
+        project: String,
+        folder: Option<PathBuf>,
+        base: Option<String>,
+    },
+    /// The mod in a folder.
+    Mod(PathBuf),
 }
 
 /// Picker state when kjk Studio starts with no project/level arguments.
@@ -52,7 +80,8 @@ pub(crate) struct Picker {
     new_map_open: bool,
     new_map_error: Option<String>,
     message: Option<String>,
-    fonts_set: bool,
+    /// A mod that did not open, for the window about it.
+    closed: Option<Closed>,
 }
 
 fn recent_file() -> Option<PathBuf> {
@@ -113,26 +142,30 @@ fn load_recent_paths() -> Vec<PathBuf> {
 }
 
 fn read_project_found(path: &Path) -> Option<Found> {
-    if !path.join(studio_core::project::MOD_MANIFEST_FILE).is_file() {
-        return None;
-    }
-    let project = studio_core::Project::open(path).ok()?;
+    let look = studio_core::Look::of(path).ok()?;
+    // A save replaces the files, which changes the time of their folder.
     let changed = [
-        path.join(studio_core::project::MOD_MANIFEST_FILE),
-        path.join(studio_core::project::STUDIO_DIR)
-            .join(studio_core::project::STUDIO_PROJECT_FILE),
-        path.join("areas").join(format!("{}.toml", project.module)),
-        path.join("override").join(format!("{}.git", project.area)),
+        studio_core::project::MOD_MANIFEST_FILE,
+        studio_core::project::STUDIO_DIR,
+        "areas",
+        "maps",
+        "override",
+        "records",
     ]
     .iter()
-    .filter_map(|file| std::fs::metadata(file).and_then(|m| m.modified()).ok())
+    .filter_map(|file| {
+        std::fs::metadata(path.join(file))
+            .and_then(|m| m.modified())
+            .ok()
+    })
     .max();
     Some(Found {
-        id: project.id,
-        name: project.name,
+        nothing: look.nothing().is_some(),
+        id: look.id,
+        name: look.name,
         folder: path.to_path_buf(),
-        game: project.game,
-        module: project.module,
+        game: look.game,
+        module: look.module,
         changed,
     })
 }
@@ -141,20 +174,9 @@ fn ja_cut_projects(folder: &Path) -> Vec<Found> {
     let mut out = Vec::new();
     for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
         let project_dir = entry.path();
-        let cuts_dir = project_dir.join("ja").join("cuts");
-        if !cuts_dir.is_dir() {
-            continue;
-        }
         let name = entry.file_name().to_string_lossy().into_owned();
-        for cut_entry in std::fs::read_dir(&cuts_dir).into_iter().flatten().flatten() {
-            let cut_path = cut_entry.path();
-            if cut_path.extension().and_then(|e| e.to_str()) != Some("toml") {
-                continue;
-            }
-            let Ok(text) = std::fs::read_to_string(&cut_path) else {
-                continue;
-            };
-            let Ok(cut) = level_data::cut::CutFile::parse(&text) else {
+        for (cut_path, cut) in studio_core::project::cut_files(&project_dir) {
+            let Ok(cut) = cut else {
                 continue;
             };
             let changed = std::fs::metadata(&cut_path).and_then(|m| m.modified()).ok();
@@ -163,7 +185,8 @@ fn ja_cut_projects(folder: &Path) -> Vec<Found> {
                 name: name.clone(),
                 folder: project_dir.clone(),
                 game: Game::JediAcademy.key().to_string(),
-                module: level_data::cut::file_stem(&cut.level),
+                module: Some(level_data::cut::file_stem(&cut.level)),
+                nothing: false,
                 changed,
             });
         }
@@ -200,8 +223,9 @@ pub(crate) fn projects() -> Vec<Found> {
     found
 }
 
-/// Installs the picker UI into the Bevy app.
-pub fn install(app: &mut App, headless: bool) {
+/// Installs the picker UI into the Bevy app. `closed` is a mod that did not
+/// open.
+pub(crate) fn install(app: &mut App, ai: crate::ai::Ai, headless: bool, closed: Option<Closed>) {
     let discovery = kjk_game::discover();
     let mut games = Vec::new();
     let mut indexes = Vec::new();
@@ -261,8 +285,9 @@ pub fn install(app: &mut App, headless: bool) {
         new_map_open: false,
         new_map_error: None,
         message: None,
-        fonts_set: false,
+        closed,
     })
+    .insert_resource(ai)
     .insert_resource(crate::file::Headless(headless))
     .insert_resource(kjk_game::rolloff::LightingMode::Enhanced)
     .insert_resource(FlyControls {
@@ -279,7 +304,9 @@ pub fn install(app: &mut App, headless: bool) {
     .add_systems(Update, crate::ui::attach_egui)
     .add_systems(
         Update,
-        (take_names, commands, publish).run_if(resource_exists::<Picker>),
+        // `commands` removes the picker when it opens a project, so each
+        // system asks for it again.
+        (take_names, commands, publish).distributive_run_if(resource_exists::<Picker>),
     )
     .add_systems(
         EguiPrimaryContextPass,
@@ -388,12 +415,12 @@ fn validate_open(
     if !is_course && !picker.games.iter().any(|(g, _)| *g == game) {
         return Err(format!(
             "{} is not installed on this computer.",
-            game_label(game)
+            game_name(game)
         ));
     }
     if base.is_some() {
         if game == Game::JediAcademy {
-            return Err("Select a KOTOR 1 or KOTOR 2 level as the base for a new map.".to_string());
+            return Err("Select a KOTOR or KOTOR II level as the base for a new map.".to_string());
         }
         if let Some(problem) = studio_core::file_name_problem(module) {
             return Err(problem);
@@ -405,7 +432,7 @@ fn validate_open(
         if has_game_module(picker, game, module) {
             return Err(format!(
                 "{} already has a module named \"{module}\".",
-                game_label(game)
+                game_name(game)
             ));
         }
     }
@@ -414,76 +441,127 @@ fn validate_open(
         None => studio_core::folder_of(project, |var| std::env::var(var).ok())?,
     };
     if game != Game::JediAcademy
-        && let Ok(found) = studio_core::Project::open(&folder)
+        && let Ok(found) = studio_core::Look::of(&folder)
         && found.game != game.key()
     {
         return Err(format!(
-            "Project \"{project}\" already uses {} {}. Choose another name.",
-            found.game, found.module
+            "The project \"{project}\" is a mod for {}. Choose another name.",
+            crate::file::game_title(&found.game)
         ));
     }
     Ok(folder)
+}
+
+/// Opens the mod in `folder` in place of the picker, or says why Studio does
+/// not open it. The picker shows that too.
+pub(crate) fn open_mod(
+    picker: &mut Picker,
+    commands: &mut Commands,
+    camera_request: &mut console::CameraRequest,
+    folder: PathBuf,
+) -> Result<(), String> {
+    picker.closed = None;
+    open(picker, commands, camera_request, Opening::Mod(folder));
+    match &picker.closed {
+        Some(closed) => Err(closed.why.clone()),
+        None => Ok(()),
+    }
 }
 
 fn open(
     picker: &mut Picker,
     commands: &mut Commands,
     camera_request: &mut console::CameraRequest,
-    (game, module, project): (Game, &str, &str),
-    folder: Option<&Path>,
-    base: Option<&str>,
+    opening: Opening,
 ) {
-    let resolved_folder = match validate_open(picker, game, module, project, folder, base) {
-        Ok(f) => f,
-        Err(why) => {
-            picker.message = Some(why);
-            return;
+    let (folder, is_mod, setup) = match opening {
+        Opening::Mod(folder) => {
+            let setup = crate::setup_folder(&folder);
+            (folder, true, setup)
+        }
+        Opening::Level {
+            game,
+            module,
+            project,
+            folder,
+            base,
+        } => {
+            let base = base.as_deref();
+            let folder =
+                match validate_open(picker, game, &module, &project, folder.as_deref(), base) {
+                    Ok(folder) => folder,
+                    Err(why) => {
+                        picker.message = Some(why);
+                        return;
+                    }
+                };
+            if game == Game::JediAcademy {
+                open_ja(
+                    picker,
+                    commands,
+                    camera_request,
+                    (&module, &project),
+                    &folder,
+                );
+                return;
+            }
+            let new_map = base.map(|base| (base, module.as_str()));
+            let setup = crate::setup(
+                game.key(),
+                &module,
+                Some(&folder.to_string_lossy()),
+                new_map,
+            );
+            (folder, false, setup)
         }
     };
-    if game == Game::JediAcademy {
-        let project_name = resolved_folder
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or(project);
-        match crate::ja_rooms::Rooms::open(module, Some(project_name)) {
-            Ok((rooms, scene)) => {
-                if let Some((position, direction)) = scene.entry {
-                    camera_request.0 = Some(console::CameraPose {
-                        position: [position[0], position[1], position[2] + 1.6],
-                        yaw: direction[1].atan2(direction[0]).to_degrees(),
-                        pitch: -5.0,
-                        fov: None,
-                    });
-                }
-                kjk_game::scene::set_primary_scene_commands(commands, Box::new(scene));
-                commands.insert_resource(rooms);
-                commands.remove_resource::<Picker>();
-            }
-            Err(why) => picker.message = Some(format!("Failed to open Jedi Academy level: {why}")),
-        }
-        return;
-    }
-    let folder_str = resolved_folder.to_string_lossy().into_owned();
-    let new_map = base.map(|b| (b, module));
-    match crate::setup(game.key(), module, Some(&folder_str), new_map)
-        .and_then(crate::state::EditorState::new)
-    {
+    match setup.and_then(crate::state::EditorState::new) {
         Ok((state, scene)) => {
-            record_recent(&resolved_folder);
-            if let Some((position, direction)) = scene.entry {
-                camera_request.0 = Some(console::CameraPose {
-                    position: [position[0], position[1], position[2] + 1.6],
-                    yaw: direction[1].atan2(direction[0]).to_degrees(),
-                    pitch: -5.0,
-                    fov: None,
-                });
-            }
+            record_recent(&folder);
+            look_from_entry(camera_request, &scene);
             kjk_game::scene::set_primary_scene_commands(commands, Box::new(scene));
             commands.insert_resource(state);
             commands.insert_resource(crate::ui::UiState::default());
             commands.remove_resource::<Picker>();
         }
+        Err(why) if is_mod => picker.closed = Some(Closed { why, folder }),
         Err(why) => picker.message = Some(format!("Failed to open project: {why}")),
+    }
+}
+
+/// Opens the rooms of the project that are cut from the Jedi Academy level
+/// `module`.
+fn open_ja(
+    picker: &mut Picker,
+    commands: &mut Commands,
+    camera_request: &mut console::CameraRequest,
+    (module, project): (&str, &str),
+    folder: &Path,
+) {
+    let name = (folder.file_name().and_then(|name| name.to_str())).unwrap_or(project);
+    match crate::ja_rooms::Rooms::open(module, Some(name)) {
+        Ok((rooms, scene)) => {
+            look_from_entry(camera_request, &scene);
+            kjk_game::scene::set_primary_scene_commands(commands, Box::new(scene));
+            commands.insert_resource(rooms);
+            commands.remove_resource::<Picker>();
+        }
+        Err(why) => picker.message = Some(format!("Failed to open Jedi Academy level: {why}")),
+    }
+}
+
+/// Puts the camera where `scene` starts, at the height of a person's eyes.
+pub(crate) fn look_from_entry(
+    camera_request: &mut console::CameraRequest,
+    scene: &kjk_game::viewer::LoadedScene,
+) {
+    if let Some((position, direction)) = scene.entry {
+        camera_request.0 = Some(console::CameraPose {
+            position: [position[0], position[1], position[2] + 1.6],
+            yaw: direction[1].atan2(direction[0]).to_degrees(),
+            pitch: -5.0,
+            fov: None,
+        });
     }
 }
 
@@ -497,6 +575,10 @@ fn commands(
     for words in std::mem::take(&mut requests.0) {
         let words: Vec<&str> = words.iter().map(String::as_str).collect();
         match words.as_slice() {
+            ["open", folder] => {
+                let opening = Opening::Mod(PathBuf::from(folder));
+                open(&mut picker, &mut commands, &mut camera_request, opening);
+            }
             ["open", game, module, rest @ ..] => {
                 let Some(game) = Game::from_key(game) else {
                     picker.message = Some(format!("{game} is not k1, tsl or ja"));
@@ -508,29 +590,23 @@ fn commands(
                 let folder = (explicit_folder.is_absolute()
                     || project.contains(std::path::MAIN_SEPARATOR)
                     || project.contains('/'))
-                .then_some(explicit_folder);
-                open(
-                    &mut picker,
-                    &mut commands,
-                    &mut camera_request,
-                    (game, module, &project),
+                .then(|| explicit_folder.to_path_buf());
+                let opening = Opening::Level {
+                    game,
+                    module: (*module).to_string(),
+                    project,
                     folder,
-                    None,
-                );
+                    base: None,
+                };
+                open(&mut picker, &mut commands, &mut camera_request, opening);
             }
             ["new", game, base, name] => {
                 let Some(game) = Game::from_key(game) else {
                     picker.message = Some(format!("{game} is not k1 or tsl"));
                     continue;
                 };
-                open(
-                    &mut picker,
-                    &mut commands,
-                    &mut camera_request,
-                    (game, name, name),
-                    None,
-                    Some(base),
-                );
+                let opening = new_map_opening(game, base, name);
+                open(&mut picker, &mut commands, &mut camera_request, opening);
             }
             ["search", rest @ ..] => picker.search = rest.join(" "),
             ["close"] => {
@@ -546,16 +622,19 @@ fn commands(
     }
 }
 
-fn project_for(level: &str) -> String {
-    level.replace('/', "-")
+/// The new map `name` in a project of that name.
+fn new_map_opening(game: Game, base: &str, name: &str) -> Opening {
+    Opening::Level {
+        game,
+        module: name.to_string(),
+        project: name.to_string(),
+        folder: None,
+        base: Some(base.to_string()),
+    }
 }
 
-fn game_label(game: Game) -> &'static str {
-    match game {
-        Game::Kotor1 => "KOTOR 1",
-        Game::Kotor2 => "KOTOR 2",
-        Game::JediAcademy => "Jedi Academy",
-    }
+fn project_for(level: &str) -> String {
+    level.replace('/', "-")
 }
 
 fn window(
@@ -564,16 +643,13 @@ fn window(
     mut commands: Commands,
     mut camera_request: ResMut<console::CameraRequest>,
     mut exit: MessageWriter<AppExit>,
+    mut ai: ResMut<crate::ai::Ai>,
 ) {
     let Ok(ctx) = contexts.ctx_mut() else { return };
     let ctx = ctx.clone();
     let picker = &mut *picker;
-    if !picker.fonts_set {
-        picker.fonts_set = true;
-        theme::apply(&ctx);
-        if let Ok(fonts) = ::fonts::system() {
-            crate::ui::use_fonts(&ctx, fonts);
-        }
+    if !theme::ready(&ctx) {
+        return;
     }
     let mut root = egui::Ui::new(
         ctx.clone(),
@@ -582,34 +658,25 @@ fn window(
             .layer_id(egui::LayerId::background())
             .max_rect(ctx.viewport_rect()),
     );
-    let mut opening: Option<(Game, String, String, Option<PathBuf>)> = None;
-    let mut making: Option<(Game, String, String)> = None;
+    let mut opening: Option<Opening> = None;
     let mut quit = ctx.input(|input| input.modifiers.command && input.key_pressed(egui::Key::Q));
-    top_bar(&mut root, &mut quit);
+    if let Some(on) = top_bar(&mut root, &mut quit, ai.on()) {
+        picker.message = Some(ai.switch(on));
+    }
     egui::Panel::left("projects")
         .resizable(true)
         .default_size(320.0)
-        .frame(egui::Frame::new().fill(theme::PANEL).inner_margin(12))
+        .frame(egui::Frame::new().fill(theme::SURFACE).inner_margin(12))
         .show(&mut root, |ui| {
             theme::section(ui, "Projects");
             ui.horizontal(|ui| {
                 if ui
-                    .button("Open folder…")
-                    .on_hover_text("Open any kjk Studio mod folder on disk.")
+                    .button("Open mod…")
+                    .on_hover_text("Open the folder of any mod on this computer.")
                     .clicked()
                     && let Some(folder) = rfd::FileDialog::new().pick_folder()
                 {
-                    match studio_core::Project::open(&folder) {
-                        Ok(proj) => {
-                            record_recent(&folder);
-                            if let Some(game) = Game::from_key(&proj.game) {
-                                opening = Some((game, proj.module, proj.name, Some(folder)));
-                            }
-                        }
-                        Err(why) => {
-                            picker.message = Some(format!("Could not open folder: {why}"));
-                        }
-                    }
+                    opening = Some(Opening::Mod(folder));
                 }
                 if ui
                     .button("Import old project…")
@@ -620,9 +687,8 @@ fn window(
                     .clicked()
                     && let Some(src) = rfd::FileDialog::new().pick_folder()
                 {
-                    match import_folder_interactive(&src) {
+                    match crate::new_mod::import(&src, None, None) {
                         Ok(report) => {
-                            record_recent(&report.dest_folder);
                             picker.projects = projects();
                             picker.message = Some(format!(
                                 "Imported \"{}\" to {}.",
@@ -640,7 +706,7 @@ fn window(
             if picker.projects.is_empty() {
                 ui.label(
                     egui::RichText::new("No projects yet. Select a level to create one.")
-                        .color(theme::TEXT_DIM),
+                        .color(theme::INK_MUTED),
                 );
             }
             egui::ScrollArea::vertical().show(ui, |ui| {
@@ -652,24 +718,32 @@ fn window(
                         .iter()
                         .find(|(g, _)| Some(*g) == game)
                         .and_then(|(_, modules)| {
-                            modules.iter().find(|m| m.resref == project.module)
+                            modules
+                                .iter()
+                                .find(|m| Some(&m.resref) == project.module.as_ref())
                         })
                         .and_then(|m| m.name.clone());
-                    let under = format!(
-                        "{}  ·  {}{}",
-                        game.map_or(project.game.clone(), |game| game_label(game).to_string()),
-                        level.map_or(String::new(), |name| format!("{name}, ")),
-                        project.module
-                    );
+                    let what = match (&project.module, level) {
+                        _ if project.nothing => "Nothing to show in kjk Studio".to_string(),
+                        (Some(module), Some(level)) => format!("{level}, {module}"),
+                        (Some(module), None) => module.clone(),
+                        (None, _) => "No level".to_string(),
+                    };
+                    let under = format!("{}  ·  {what}", crate::file::game_title(&project.game),);
                     if theme::card_row(ui, &project.name, &under).clicked()
                         && let Some(game) = game
                     {
-                        opening = Some((
-                            game,
-                            project.module.clone(),
-                            project.name.clone(),
-                            Some(project.folder.clone()),
-                        ));
+                        let folder = project.folder.clone();
+                        opening = Some(match &project.module {
+                            Some(module) if !project.is_mod() => Opening::Level {
+                                game,
+                                module: module.clone(),
+                                project: project.name.clone(),
+                                folder: Some(folder),
+                                base: None,
+                            },
+                            _ => Opening::Mod(folder),
+                        });
                     }
                 }
             });
@@ -681,11 +755,11 @@ fn window(
             ui.horizontal_centered(|ui| level_bar(ui, picker, &mut opening));
         });
     egui::CentralPanel::default()
-        .frame(egui::Frame::new().fill(theme::PANEL).inner_margin(12))
+        .frame(egui::Frame::new().fill(theme::SURFACE).inner_margin(12))
         .show(&mut root, |ui| {
             ui.horizontal(|ui| {
                 for at in 0..picker.games.len() {
-                    let label = game_label(picker.games[at].0);
+                    let label = game_name(picker.games[at].0);
                     if theme::chip(ui, picker.tab == at, label).clicked() {
                         picker.tab = at;
                     }
@@ -700,7 +774,7 @@ fn window(
             });
             ui.add_space(4.0);
             let Some((game, modules)) = picker.games.get(picker.tab) else {
-                ui.label("No supported games found (KOTOR 1, KOTOR 2, or Jedi Academy).");
+                ui.label("No supported games found (KOTOR, KOTOR II or Jedi Academy).");
                 return;
             };
             let game = *game;
@@ -750,58 +824,31 @@ fn window(
                     } else {
                         picker.project.clone()
                     };
-                    opening = Some((game, resref, project, None));
+                    opening = Some(Opening::Level {
+                        game,
+                        module: resref,
+                        project,
+                        folder: None,
+                        base: None,
+                    });
                 }
             }
         });
     if picker.new_map_open {
-        new_map_dialog(&ctx, picker, &mut making);
+        new_map_dialog(&ctx, picker, &mut opening);
     }
+    crate::file::closed_dialog(&ctx, &mut picker.closed);
     if quit {
         exit.write(AppExit::Success);
     }
-    if let Some((game, base, name)) = making {
-        open(
-            picker,
-            &mut commands,
-            &mut camera_request,
-            (game, &name, &name),
-            None,
-            Some(&base),
-        );
-    }
-    if let Some((game, module, project, folder)) = opening {
-        open(
-            picker,
-            &mut commands,
-            &mut camera_request,
-            (game, &module, &project),
-            folder.as_deref(),
-            None,
-        );
+    if let Some(opening) = opening {
+        open(picker, &mut commands, &mut camera_request, opening);
     }
 }
 
-/// Imports either a legacy 0.20.x project folder or an `override/kjk-*` export
-/// folder into `<studio/projects>/<mod-id>/` (decision D10).
-pub(crate) fn import_folder_interactive(
-    src: &Path,
-) -> Result<studio_core::import::ImportReport, String> {
-    let default_root = studio_core::projects_folder(|var| std::env::var(var).ok())
-        .ok_or("No projects folder found: set KJK_HOME or KJK_STUDIO_PROJECTS.")?;
-    let stem = src
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("imported-mod");
-    let dest = default_root.join(stem);
-    if src.join("project.toml").is_file() {
-        studio_core::import::import_old_project(src, &dest, None)
-    } else {
-        studio_core::import::import_override_export(src, &dest, "k1", None)
-    }
-}
-
-fn top_bar(root: &mut egui::Ui, quit: &mut bool) {
+/// The bar at the top. It answers what the player chose for AI access.
+fn top_bar(root: &mut egui::Ui, quit: &mut bool, ai_on: bool) -> Option<bool> {
+    let mut wanted = None;
     let quit_hint = if cfg!(target_os = "macos") {
         format!("Close {} (Cmd+Q).", crate::NAME)
     } else {
@@ -812,21 +859,20 @@ fn top_bar(root: &mut egui::Ui, quit: &mut bool) {
         .frame(theme::bar_frame())
         .show(root, |ui| {
             ui.horizontal_centered(|ui| {
-                ui.label(egui::RichText::new(crate::NAME).strong());
+                ui.heading(crate::NAME);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.button("Quit").on_hover_text(quit_hint).clicked() {
                         *quit = true;
                     }
+                    ui.separator();
+                    wanted = crate::agent_ws::access_box(ui, ai_on);
                 });
             });
         });
+    wanted
 }
 
-fn level_bar(
-    ui: &mut egui::Ui,
-    picker: &mut Picker,
-    opening: &mut Option<(Game, String, String, Option<PathBuf>)>,
-) {
+fn level_bar(ui: &mut egui::Ui, picker: &mut Picker, opening: &mut Option<Opening>) {
     let selected = picker.picked.as_ref().map(|(game, module)| {
         let name = picker
             .games
@@ -841,10 +887,10 @@ fn level_bar(
     });
     match &selected {
         Some(level) => ui.label(egui::RichText::new(level).strong()),
-        None => ui.label(egui::RichText::new("No level selected").color(theme::TEXT_DIM)),
+        None => ui.label(egui::RichText::new("No level selected").color(theme::INK_MUTED)),
     };
     if let Some(message) = &picker.message {
-        ui.label(egui::RichText::new(message).color(theme::TEXT_DIM));
+        ui.label(egui::RichText::new(message).color(theme::INK_MUTED));
     }
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
         let ready = picker.picked.is_some() && studio_core::valid_name(&picker.project);
@@ -855,7 +901,13 @@ fn level_bar(
             .clicked()
             && let Some((game, module)) = picker.picked.clone()
         {
-            *opening = Some((game, module, picker.project.clone(), None));
+            *opening = Some(Opening::Level {
+                game,
+                module,
+                project: picker.project.clone(),
+                folder: None,
+                base: None,
+            });
         }
         let field = ui.add(
             egui::TextEdit::singleline(&mut picker.project)
@@ -865,7 +917,7 @@ fn level_bar(
         if field.changed() {
             picker.project_edited = !picker.project.is_empty();
         }
-        ui.label(egui::RichText::new("Project").color(theme::TEXT_DIM));
+        ui.label(egui::RichText::new("Project").color(theme::INK_MUTED));
         ui.add_space(12.0);
         if ui
             .button("New map…")
@@ -878,16 +930,12 @@ fn level_bar(
     });
 }
 
-fn new_map_dialog(
-    ctx: &egui::Context,
-    picker: &mut Picker,
-    making: &mut Option<(Game, String, String)>,
-) {
+fn new_map_dialog(ctx: &egui::Context, picker: &mut Picker, opening: &mut Option<Opening>) {
     let modal = egui::Modal::new(egui::Id::new("new map"))
         .frame(
             egui::Frame::new()
-                .fill(theme::RAISED)
-                .stroke(egui::Stroke::new(1.0, theme::BORDER))
+                .fill(theme::SURFACE_RAISED)
+                .stroke(egui::Stroke::new(1.0, theme::CONTROL_BORDER))
                 .corner_radius(8)
                 .inner_margin(20),
         )
@@ -903,11 +951,11 @@ fn new_map_dialog(
                 Some((game, module)) => ui.label(format!(
                     "The map starts with no rooms. Its lighting, fog, and audio start as those \
                      of {} {module}.",
-                    game_label(*game)
+                    game_name(*game)
                 )),
                 None => ui.colored_label(
                     theme::WARN,
-                    "Select a KOTOR 1 or KOTOR 2 level first. The map takes its lighting, fog, \
+                    "Select a KOTOR or KOTOR II level first. The map takes its lighting, fog, \
                      and audio from that level.",
                 ),
             };
@@ -929,7 +977,7 @@ fn new_map_dialog(
                     base.as_ref()
                         .filter(|(g, _)| has_game_module(picker, *g, name))
                         .map(|(g, _)| {
-                            format!("{} already has a module named \"{name}\".", game_label(*g))
+                            format!("{} already has a module named \"{name}\".", game_name(*g))
                         })
                 })
             };
@@ -941,7 +989,8 @@ fn new_map_dialog(
                 ui.colored_label(theme::ERROR, problem);
             } else {
                 ui.label(
-                    egui::RichText::new("1–12 characters: a–z, 0–9, and _.").color(theme::TEXT_DIM),
+                    egui::RichText::new("1–12 characters: a–z, 0–9, and _.")
+                        .color(theme::INK_MUTED),
                 );
             }
             ui.add_space(12.0);
@@ -952,7 +1001,7 @@ fn new_map_dialog(
                 if (create.clicked() || (enter && ready))
                     && let Some((game, module)) = base
                 {
-                    *making = Some((game, module, name.to_string()));
+                    *opening = Some(new_map_opening(game, &module, name));
                     picker.new_map_open = false;
                 }
                 if ui.button("Cancel").clicked() {
@@ -979,8 +1028,10 @@ fn publish(picker: Res<Picker>, mut facts: ResMut<console::DumpFacts>) {
             })).collect::<Vec<_>>(),
             "projects": picker.projects.iter().map(|p| serde_json::json!({
                 "id": p.id, "name": p.name, "folder": p.folder, "game": p.game, "module": p.module,
+                "nothing": p.nothing,
             })).collect::<Vec<_>>(),
             "message": picker.message,
+            "closed": picker.closed.as_ref().map(|closed| &closed.why),
         }),
     );
 }

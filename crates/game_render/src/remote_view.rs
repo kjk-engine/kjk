@@ -91,7 +91,7 @@ pub(crate) fn uninstall(world: &mut World) {
 
 /// TSL's remote and its textures, from TSL's own data.
 fn read_remote() -> Read {
-    let install = kjk_game::installs::open(&kjk_game::discover(), vfs::Game::Kotor2).ok()?;
+    let install = kjk_game::installs::open_played(&kjk_game::discover(), vfs::Game::Kotor2).ok()?;
     let resolver = install.base().ok()?;
     let table = resolver.two_da("appearance")?;
     let row = (0..table.cells.len())

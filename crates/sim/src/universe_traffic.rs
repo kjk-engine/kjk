@@ -18,6 +18,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use sim_core::math::fmax_f64;
 use sim_core::quat::{DVec3, dot};
 use sim_core::{CellId, CraftPos, DetQuat, InternId, SimId, SimRng, UniverseId};
 use sim_world::craft::{Cargo, Choice, CraftPilot, Order, RigidState, Wing};
@@ -369,7 +370,7 @@ impl Universe {
                 continue;
             }
             let turn = turned(station.record.turn_deg);
-            let Some((at, rot)) = self.into_cell(watcher.cell, watcher.middle) else {
+            let Some((at, rot)) = self.place_in_cell(watcher.cell, watcher.middle) else {
                 continue;
             };
             let new = Coming {
@@ -386,7 +387,7 @@ impl Universe {
 
     /// The place `at` of the universe in `cell`, and the turn from the axes of the universe to
     /// those of the cell.
-    pub(crate) fn into_cell(&self, cell: CellId, at: Place) -> Option<(CraftPos, DetQuat)> {
+    pub(crate) fn place_in_cell(&self, cell: CellId, at: Place) -> Option<(CraftPos, DetQuat)> {
         let frame = self.frames().get(&cell)?;
         let away = std::array::from_fn(|axis| (at[axis] - frame.origin_mm[axis]) as f64 / MM_PER_M);
         let rot = frame.rot.inverse();
@@ -680,7 +681,7 @@ impl Universe {
         let Some((_, middle)) = self.zone_at(cell) else {
             return;
         };
-        let Some((at, _)) = self.into_cell(cell, moved(middle, way)) else {
+        let Some((at, _)) = self.place_in_cell(cell, moved(middle, way)) else {
             return;
         };
         if let Some(cell) = self.cell_mut(cell) {
@@ -872,7 +873,7 @@ impl Universe {
     fn make_real(&mut self, skies: Skies<'_>, traffic: &Traffic, near: &Nearing) -> Vec<Craft> {
         let def = (traffic.fleet(near.fleet))
             .and_then(|fleet| Some((fleet.clone(), skies.catalog.traffic_of(fleet.of)?)));
-        let (Some((fleet, def)), Some((at, turn))) = (def, self.into_cell(near.cell, near.at))
+        let (Some((fleet, def)), Some((at, turn))) = (def, self.place_in_cell(near.cell, near.at))
         else {
             return Vec::new();
         };
@@ -940,7 +941,7 @@ impl Universe {
         let places: Vec<DVec3> = (fighters.iter())
             .map(|ship| {
                 let way = [(); 3].map(|()| f64::from(dice.range(-FIGHT_M, FIGHT_M)));
-                let share = FLED_M / long(way).max(1.0);
+                let share = FLED_M / fmax_f64(long(way), 1.0);
                 match ship.end.fate {
                     Fate::Fled => way.map(|part| part * share),
                     _ => way,
@@ -963,12 +964,12 @@ impl Universe {
                 Some(def) if !is_out => f64::from(def.speed_m_s) * FIGHT_SPEED,
                 _ => 0.0,
             };
-            let fast = (speed / long(ahead).max(1.0)) as f32;
+            let fast = (speed / fmax_f64(long(ahead), 1.0)) as f32;
             let first = (fighters.iter().zip(&crafts))
                 .find(|(other, _)| other.fleet == ship.fleet && other.end.fate != Fate::Down)
                 .and_then(|(_, id)| *id);
             let id = def.and_then(|def| {
-                let (at, turn) = self.into_cell(near.cell, moved(near.at, places[nth]))?;
+                let (at, turn) = self.place_in_cell(near.cell, moved(near.at, places[nth]))?;
                 let ahead = turn.turn(ahead).map(|part| part as f32);
                 let pilot = CraftPilot {
                     wing: first.map(|leader| Wing {

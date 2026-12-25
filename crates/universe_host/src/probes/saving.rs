@@ -75,6 +75,8 @@ fn stops(probes: &mut Probes) {
     let level = |cell| levels[&cell].clone();
     let loaded = Universe::from_head(&head, level, UniverseLoadPolicy::default());
     let mut universe = loaded.expect("the head is good").universe;
+    // The host turns this on when it starts, and the recording begins before that.
+    universe.set_portals_wait(true);
     let after = [A, B].map(|cell| universe.cell_mut(cell).map(|cell| cell.snapshot()));
     let same = before == after;
     probes.check(

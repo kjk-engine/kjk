@@ -42,7 +42,7 @@ fn flight(
     let hashes = Rc::new(RefCell::new(Vec::new()));
     let kept = Rc::clone(&hashes);
     trip.after = Some(Box::new(move |universe, step| {
-        kept.borrow_mut().push(step.universe_hash);
+        kept.borrow_mut().push(step.universe_hash());
         after(universe, step.tick)
     }));
     trip.flies_to_tatooine()?;
@@ -360,7 +360,7 @@ fn a_folder() -> Result<String, String> {
             copy_folder(&scratch.0, &elsewhere.0)?;
             let all = elsewhere.files()?;
             let is_commit = |name: &&String| name.ends_with(".commit");
-            let last = all.iter().filter(is_commit).next_back();
+            let last = all.iter().rfind(is_commit);
             let has_state = all.iter().any(|name| {
                 name.starts_with(&format!("{:012}-", made.claim.number)) && name.ends_with("state")
             });

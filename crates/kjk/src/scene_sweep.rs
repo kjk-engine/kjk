@@ -90,6 +90,8 @@ impl Hint {
             read_ms: READ_MS,
             added: None,
             placed_party: Vec::new(),
+            quests: Vec::new(),
+            after_ms: None,
         })
     }
 

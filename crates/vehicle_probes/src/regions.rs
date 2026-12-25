@@ -199,7 +199,7 @@ impl Pair {
         input.insert(SECOND, commands[1]);
         let mut hash = SnapshotHash([0; 32]);
         for _ in 0..(seconds * TICKS_A_SECOND as f32) as u64 {
-            hash = self.tick(&input)?.universe_hash;
+            hash = self.tick(&input)?.universe_hash();
         }
         Ok(hash)
     }
@@ -345,7 +345,7 @@ fn repeats() -> Result<String, String> {
     let replayed = UniverseRecording::decode(&bytes)
         .map_err(|error| error.to_string())?
         .replay(|_| level.clone());
-    let why = replayed.as_ref().err().cloned().unwrap_or_default();
+    let why = replayed.as_ref().err().cloned().unwrap_or_else(String::new);
     check(
         loaded && backwards && replayed.is_ok(),
         format!(

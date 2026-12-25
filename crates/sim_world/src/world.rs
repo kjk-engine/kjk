@@ -514,7 +514,7 @@ impl Targets {
         let both = [shooter, target];
         let of_party = (both.iter()).all(|id| self.party.binary_search(id).is_ok());
         let is_boarded = || {
-            let met = self.boarded(shooter).unwrap_or_default();
+            let met = self.boarded(shooter).unwrap_or(&[]);
             met.iter().any(|body| body.entity & !BODY == target.0)
         };
         self.friendly_fire != FriendlyFire::Off || !of_party || is_boarded()

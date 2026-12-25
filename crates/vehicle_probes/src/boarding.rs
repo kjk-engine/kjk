@@ -136,7 +136,7 @@ impl Group {
             watched.look(crew, &others);
             let [a, b, c, d] = each(crew)?;
             let [e, f] = [0, 1].map(|nth| Doing {
-                command: flies_around(crew, nth, others[nth]).unwrap_or_default(),
+                command: flies_around(crew, nth, others[nth]).unwrap_or_else(Command::default),
                 is_done: true,
                 ..Doing::default()
             });

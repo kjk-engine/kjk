@@ -8,15 +8,20 @@ use net::session::msg::{Message, Welcome};
 use session::lobby::{Collision, Lobby};
 use session::odyssey_anim::JaAssets;
 use sim::action::Action;
+use sim::combat::Sheath;
+use sim::combat::force::PendingCast;
+use sim::combat::grab::Grapple;
+use sim::combat::saber::blades::{Posed, Shown};
 use sim::combat::sheet::Sheet;
 use sim::hooks::{
     CombatStepCtx, CombatTickHook, HookKey, Hooks, ModHooks, ModeCaps, SimCmdDealCombatBlow,
     SimCmdUseConsumable, SimModeSpec, SimV7Host, ValidatedSimCmd, consumable_flags, sim_cmd,
 };
-use sim::motion::{AnimInfo, AnimTable};
+use sim::motion::{Anim, AnimInfo, AnimTable, motion_flags};
+use sim::skeleton::{Playback, Played};
 use sim::{
-    Command, Level, Recorder, Recording, Seat, SimWorld, Snapshot, StepReason, TickInput,
-    WorldConfig, step,
+    CellId, Command, Level, Place, Recorder, Recording, Save, Seat, SimId, SimWorld, Snapshot,
+    Stash, Stashed, StepReason, TickInput, TickRate, WorldConfig, step,
 };
 
 const DT_MS: u32 = 16;
@@ -250,6 +255,155 @@ fn ja_free_save_and_area_transition_do_not_retrigger_reconcile() {
     );
 }
 
+/// A module that the party left keeps its characters as they were. When the
+/// combat mode changes, the moves of the old mode end there too, so that no
+/// character is in the middle of one when the party comes back. That
+/// includes a Force power of Classic combat whose cast point is still to
+/// come. Without a change of the mode, the module left stays exactly the
+/// same. (proposed 2026-12-22, awaiting approval)
+#[test]
+fn a_module_left_follows_a_change_of_the_combat_mode() {
+    approved_tests::init_stage_plugins();
+    let play_classic = |world: &mut SimWorld, tick, active| {
+        let mut input = TickInput::default();
+        let mod_index = combat_rtwp::MOD_INDEX;
+        input.act(Seat(0), Action::SetModMode { mod_index, active });
+        step_at(world, tick, &input);
+        step_at(world, tick + 1, &TickInput::default())
+    };
+    // Whether the save is made without Jedi Academy, whether it is made in
+    // Classic, whether it loads without Jedi Academy, whether the player then
+    // switches between Classic and real-time combat, and whether the moves of
+    // the old mode end.
+    for (saved_without, saved_in_classic, loaded_without, switches, ends) in [
+        (false, false, true, false, true),
+        (false, false, false, true, true),
+        (false, true, false, true, true),
+        (false, false, false, false, false),
+        (true, true, true, false, false),
+    ] {
+        let case = format!("{saved_without} {saved_in_classic} {loaded_without} {switches}");
+        let level = arena_level(AnimTable::stand_in(), saved_without);
+        let mut world = SimWorld::new(WorldConfig::one_seat(), level).expect("a world");
+        let mut snapshot = play_classic(&mut world, 1, saved_in_classic);
+        let mut held = snapshot.entities[0];
+        held.id = SimId(4000);
+        let holder = SimId(4001);
+        let fighter = held.fighter.as_mut().expect("a fighter");
+        fighter.grapple = Some(Grapple {
+            partner: holder,
+            ..Grapple::BLANK
+        });
+        fighter.force.gripped_by = Some(holder);
+        fighter.force.pending_cast = Some(PendingCast::BLANK);
+        fighter.sheath = Sheath::Holstered;
+        fighter.saber.out_until = snapshot.time_ms + 5000;
+        held.player.as_mut().expect("a movement state").flags |= motion_flags::CARRIED;
+        snapshot.stash = Stash::new(vec![Stashed {
+            place: Place {
+                game: "tsl".into(),
+                module: "102per".into(),
+                digest: [0x55; 32],
+                players: 1,
+                cell: CellId(7),
+            },
+            entities: vec![held],
+            spawned: Vec::new(),
+            roster: None,
+            mod_components: Vec::new(),
+            authority_components: Vec::new(),
+            awaited: Vec::new(),
+            crafts: Vec::new(),
+        }]);
+
+        let level = arena_level(AnimTable::stand_in(), loaded_without);
+        let mut world = SimWorld::from_snapshot(&snapshot, level).expect("loads");
+        if switches {
+            play_classic(&mut world, 3, !saved_in_classic);
+        }
+        let classic = world.active_sim_modes().caps;
+        let plays_classic = saved_in_classic != ends;
+        assert_eq!(
+            classic.contains(ModeCaps::COMBAT_ACTION),
+            plays_classic,
+            "{case}"
+        );
+        let left = world.snapshot().stash.to_vec().remove(0).entities.remove(0);
+        if !ends {
+            assert_eq!(left, held, "{case}");
+            continue;
+        }
+        let fighter = left.fighter.expect("a fighter");
+        assert_eq!(fighter.grapple, None, "{case}");
+        assert_eq!(fighter.force.gripped_by, None, "{case}");
+        assert_eq!(fighter.force.pending_cast, None, "{case}");
+        assert_eq!(fighter.sheath, Sheath::Fight, "{case}");
+        // Only real-time combat has the timer that keeps a weapon out.
+        assert_eq!(fighter.saber.out_until == 0, plays_classic, "{case}");
+        let flags = left.player.expect("a movement state").flags;
+        assert_eq!(flags & motion_flags::CARRIED, 0, "{case}");
+    }
+}
+
+/// A save made with Jedi Academy records which frames of its skeleton each
+/// character played. A session without Jedi Academy has no skeleton, and kjk
+/// crashed when it drew such a frame. The load therefore drops every pose
+/// there. A level that has the frames keeps them. (proposed and approved
+/// 2026-12-22)
+#[test]
+fn a_save_made_with_jedi_academy_loads_without_its_poses() {
+    approved_tests::init_stage_plugins();
+    let mut world = SimWorld::new(
+        WorldConfig::one_seat(),
+        arena_level(AnimTable::stand_in(), false),
+    )
+    .expect("world with Jedi Academy");
+    let mut snapshot = step_at(&mut world, 1, &TickInput::default());
+    let shown = Some(Shown {
+        anim: Anim::BOTH_STAND1,
+        flip: false,
+        playback: Playback {
+            start_frame: 100,
+            end_frame: 120,
+            speed: 1.0,
+            start_ms: 0,
+            looping: false,
+            blend: None,
+        },
+        plays: Played::OWN,
+    });
+    let posed = Posed {
+        legs: shown,
+        torso: shown,
+    };
+    let pose_of = |snapshot: &Snapshot| snapshot.entities[0].fighter.expect("seat 0 fighter").pose;
+    snapshot.entities[0]
+        .fighter
+        .as_mut()
+        .expect("seat 0 fighter")
+        .pose = posed;
+
+    let mut fitted = snapshot.clone();
+    fitted.fit_stances(&[], &[], 200);
+    assert_eq!(pose_of(&fitted), posed, "the level owns the frames");
+
+    let without = arena_level(AnimTable::stand_in(), true);
+    let save = Save {
+        hz: TickRate::default().hz(),
+        level: without.id(),
+        snapshot,
+        script: world.script_state().clone(),
+        stances: world.stance_ids(),
+        power_labels: world.power_labels(),
+        feat_labels: world.feat_labels(),
+        mods: world.saved_mods(),
+    };
+    let mut loaded = save
+        .world(&without, 1, None)
+        .expect("the save loads without Jedi Academy");
+    assert_eq!(pose_of(&loaded.snapshot()), Posed::default());
+}
+
 #[test]
 fn lock_odyssey_mode_specs_keeps_only_one_combat_mode() {
     let mut specs = vec![
@@ -381,15 +535,20 @@ fn classic_timing_parity_across_anim_tables() {
     );
 }
 
+/// A recording without ticks of a session in the arena. The session is free
+/// of Jedi Academy when `odyssey_only` is true.
+pub(crate) fn empty_recording(odyssey_only: bool) -> Recording {
+    let level = arena_level(AnimTable::stand_in(), odyssey_only);
+    let mut world = SimWorld::new(WorldConfig::one_seat(), level.clone()).expect("world");
+    let start = world.snapshot();
+    Recorder::new(60, start.clone(), &level, 60, Vec::new()).finish(&start)
+}
+
 #[test]
 fn replay_ja_free_tag_roundtrip() {
     approved_tests::init_stage_plugins();
     for odyssey_only in [false, true] {
-        let level = arena_level(AnimTable::stand_in(), odyssey_only);
-        let mut world = SimWorld::new(WorldConfig::one_seat(), level.clone()).expect("world");
-        let start = world.snapshot();
-        let recorder = Recorder::new(60, start.clone(), &level, 60, Vec::new());
-        let recording = recorder.finish(&start);
+        let recording = empty_recording(odyssey_only);
         assert_eq!(recording.ja_free, odyssey_only);
         let bytes = recording.encode();
         let decoded = Recording::decode(&bytes).expect("decode recording");

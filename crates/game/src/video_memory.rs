@@ -311,6 +311,8 @@ static PRESSURE: AtomicU8 = AtomicU8::new(0);
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 static HEADROOM: AtomicU64 = AtomicU64::new(u64::MAX);
 static USABLE: AtomicU64 = AtomicU64::new(u64::MAX);
+/// The bytes of the textures in the dormant pool (`note_dormant`).
+static DORMANT: AtomicU64 = AtomicU64::new(0);
 static RESERVE: AtomicU64 = AtomicU64::new(0);
 static TRIM: AtomicBool = AtomicBool::new(false);
 static REFUSALS: AtomicU64 = AtomicU64::new(0);
@@ -503,6 +505,22 @@ pub fn can_stage_texture(bytes: u64) -> bool {
     }
     let (enter, _) = margins(USABLE.load(Ordering::Relaxed));
     pressure() == Pressure::Normal && headroom() >= bytes.saturating_add(enter)
+}
+
+/// Notes the bytes of the textures in the dormant pool, for `fits_hidden`.
+pub fn note_dormant(bytes: usize) {
+    DORMANT.store(bytes as u64, Ordering::Relaxed);
+}
+
+/// Whether the scene of a cell that nobody sees may take `bytes` on the
+/// graphics card: the pressure is `Normal`, and the scene leaves at least the
+/// room at which the pressure goes back to `Normal`. The dormant textures
+/// count as room, because they are dropped first when memory runs short. A run
+/// without a budget looks only at the pressure.
+pub fn fits_hidden(bytes: u64) -> bool {
+    let room = || headroom().saturating_add(DORMANT.load(Ordering::Relaxed));
+    let fits = |usable| room() >= bytes.saturating_add(margins(usable).1);
+    pressure() == Pressure::Normal && usable_limit().is_none_or(fits)
 }
 
 /// The bytes the dormant texture pool may keep, out of the `wanted` bytes
@@ -1000,6 +1018,7 @@ impl Drop for TestBudget {
         PRESSURE.store(Pressure::Normal as u8, Ordering::Relaxed);
         HEADROOM.store(u64::MAX, Ordering::Relaxed);
         USABLE.store(u64::MAX, Ordering::Relaxed);
+        DORMANT.store(0, Ordering::Relaxed);
         REFUSED_AT.store(0, Ordering::Relaxed);
         take_reduced();
     }
@@ -1174,8 +1193,10 @@ fn pressure_probe() -> Result<String, String> {
 
 /// Under a test budget of 2 GiB (a usable limit of 1792 MiB), 1000 MiB in
 /// use leaves room to stage a 64 MiB texture and lets the dormant pool keep
-/// half the room. 1700 MiB in use stops both. A refusal makes the pressure
-/// an emergency.
+/// half the room. 1700 MiB in use stops both. A hidden cell must leave 256 MiB
+/// of the 792 MiB free, so one of 536 MiB fits and one of 537 MiB does not.
+/// With 100 MiB of dormant textures, one of 636 MiB fits. A refusal makes the
+/// pressure an emergency.
 #[cfg(feature = "probes")]
 fn allowance_probe() -> Result<String, String> {
     let _budget = install_test_budget(2048 * MIB, false);
@@ -1183,24 +1204,29 @@ fn allowance_probe() -> Result<String, String> {
     for used in [1000, 1700] {
         set_test_used(used * MIB);
         track(None, None);
+        let largest_hidden = [0, 100].map(|dormant| {
+            note_dormant((dormant * MIB) as usize);
+            (0..2048).rev().find(|&size| fits_hidden(size * MIB))
+        });
         seen.push((
             used,
             pressure(),
             can_stage_texture(64 * MIB),
             dormant_allowance(usize::MAX) as u64 / MIB,
+            largest_hidden,
         ));
     }
     record_refusal();
     track(None, None);
     let refused = pressure();
     let wanted = [
-        (1000, Pressure::Normal, true, 396),
-        (1700, Pressure::Tight, false, 0),
+        (1000, Pressure::Normal, true, 396, [Some(536), Some(636)]),
+        (1700, Pressure::Tight, false, 0, [None, None]),
     ];
     sim::probe::check(
         seen == wanted && refused == Pressure::Emergency && usable_limit() == Some(1792 * MIB),
         format!(
-            "in use, pressure, may stage, dormant MiB: {seen:?} (wanted {wanted:?}), after a \
+            "in use, pressure, may stage, dormant MiB, largest hidden cells: {seen:?} (wanted {wanted:?}), after a \
              refusal {}, usable {:?} MiB",
             refused.name(),
             usable_limit().map(|usable| usable / MIB)
@@ -1517,10 +1543,10 @@ fn forgive_probe() -> Result<String, String> {
 
 /// A graphics device for the probes, with the errors it did not catch.
 #[cfg(feature = "probes")]
-struct ProbeDevice {
-    device: wgpu::Device,
+pub(crate) struct ProbeDevice {
+    pub(crate) device: wgpu::Device,
     queue: wgpu::Queue,
-    name: String,
+    pub(crate) name: String,
     errors: std::sync::Arc<Mutex<Vec<String>>>,
 }
 
@@ -1581,8 +1607,8 @@ impl ProbeDevice {
     }
 
     /// `probe` run on a device from `open`. A machine without a graphics
-    /// card passes with a note, as there is no texture to make there.
-    fn with(
+    /// card passes with a note, as there is nothing to make there.
+    pub(crate) fn with(
         refuse_over: Option<u8>,
         probe: impl FnOnce(ProbeDevice) -> Result<String, String>,
     ) -> Result<String, String> {

@@ -4,7 +4,7 @@ schema = 1
 record = "{{ID}}:vehicle/my_rover"
 
 [fields]
-name = "{{NAME}}"
+name = {{NAME_TOML}}
 # This vehicle has no model, so the game draws the boxes of its hull and its
 # wheels. Add `model` with the name of a model to change that.
 mass_kg = 1400

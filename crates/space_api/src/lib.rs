@@ -77,10 +77,22 @@ pub struct SpacePlugins {
 impl SpacePlugins {
     pub fn of(engine: &Engine) -> Self {
         Self {
-            generators: engine.registry().cloned().unwrap_or_default(),
-            travels: engine.registry().cloned().unwrap_or_default(),
-            economies: engine.registry().cloned().unwrap_or_default(),
-            encounters: engine.registry().cloned().unwrap_or_default(),
+            generators: engine
+                .registry()
+                .cloned()
+                .unwrap_or_else(GeneratorRegistry::default),
+            travels: engine
+                .registry()
+                .cloned()
+                .unwrap_or_else(TravelRegistry::default),
+            economies: engine
+                .registry()
+                .cloned()
+                .unwrap_or_else(EconomyRegistry::default),
+            encounters: engine
+                .registry()
+                .cloned()
+                .unwrap_or_else(OwnEncounters::default),
         }
     }
 }

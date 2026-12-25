@@ -316,7 +316,7 @@ fn plays() -> Result<String, String> {
             won_s = f64::from(frames) * crate::crew::FRAME_S;
         }
         let shoots = Doing {
-            command: fires(crew, &foes).unwrap_or_default(),
+            command: fires(crew, &foes).unwrap_or_else(Command::default),
             is_done: is_won,
             ..Doing::default()
         };

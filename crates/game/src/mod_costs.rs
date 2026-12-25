@@ -103,7 +103,7 @@ impl Watch {
                 said.push(format!(
                     "The code of the mod \"{id}\" failed {faults} times. What a failed call did \
                      was undone.{}",
-                    last.unwrap_or_default()
+                    last.unwrap_or_else(String::new)
                 ));
             }
             let late = before.map_or(0, |old| old.system.late);
@@ -140,7 +140,7 @@ impl Watch {
             let before = from.of(cost.mod_index);
             let used = cost
                 .cost
-                .since(before.map(|old| old.cost).unwrap_or_default());
+                .since(before.map(|old| old.cost).unwrap_or_else(Default::default));
             let sent = |look: &Look| look.sent.get(&cost.mod_index).copied().unwrap_or(0);
             Line {
                 id: cost.mod_id.clone(),

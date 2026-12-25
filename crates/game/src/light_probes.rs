@@ -67,7 +67,7 @@ use crate::lights::{AreaLights, GpuLight, LIGHT_COMBAT, LIGHT_DYNAMIC_ALL};
 use crate::scene::{
     ActiveScenes, DormantCell, PrimaryScene, RenderOrigin, SceneModel, to_game_world,
 };
-use crate::viewer::{Placed, RoomView};
+use crate::viewer::{LoadedScene, Placed, RoomView};
 
 /// The file in a bake's set that holds indirect-only 3D probes and live sun
 /// metadata for Phase 3 hybrid character lighting.
@@ -1774,6 +1774,16 @@ fn model_sample_height(placed: &Placed) -> f32 {
     }
 }
 
+/// The `model_sample_height` of each model of a scene. A cell's scene comes
+/// with them (`cell_loader`), because finding them reads every vertex.
+pub(crate) struct SampleHeights(Vec<f32>);
+
+impl SampleHeights {
+    pub(crate) fn of(models: &[Placed]) -> SampleHeights {
+        SampleHeights(models.iter().map(model_sample_height).collect())
+    }
+}
+
 /// What `light_objects` keeps between frames.
 #[derive(Default)]
 struct ProbeState {
@@ -1792,14 +1802,19 @@ struct ProbeState {
 }
 
 impl ProbeState {
-    fn new(models: &[Placed], rooms: &[RoomView]) -> ProbeState {
+    fn new(loaded: &LoadedScene) -> ProbeState {
+        let models = &loaded.models;
         let mut is_room = vec![false; models.len()];
-        for model in rooms.iter().filter_map(|room| room.model) {
+        for model in loaded.rooms.iter().filter_map(|room| room.model) {
             if let Some(room) = is_room.get_mut(model) {
                 *room = true;
             }
         }
-        let sample_heights: Vec<f32> = models.iter().map(model_sample_height).collect();
+        // The models that play added to the scene come after those.
+        let ready = loaded.builds.get::<SampleHeights>();
+        let mut sample_heights = ready.map_or_else(Vec::new, |heights| heights.0.clone());
+        let added = models.iter().skip(sample_heights.len());
+        sample_heights.extend(added.map(model_sample_height));
         let luma = |c: [f32; 3]| 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2];
         let ambient: Vec<f32> = models
             .iter()
@@ -1953,7 +1968,7 @@ fn light_objects(
     if *last_rev != rev || swapped.is_changed() {
         *last_rev = rev;
         changed = state.shown;
-        *state = ProbeState::new(&loaded.models, &loaded.rooms);
+        *state = ProbeState::new(loaded);
     }
     let mode = mode();
     let on = area.0.enhanced != 0 && mode != Mode::Off && !loaded.probes.is_empty();

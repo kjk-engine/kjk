@@ -90,7 +90,7 @@ impl Universe {
         if !went.is_empty()
             && let Some(cell) = self.cell_mut(to)
         {
-            craft_seats::put_beside(cell.peek(), over.sim_id, place);
+            craft_seats::put_beside(&mut cell.sim_mut().world, over.sim_id, place);
         }
         went
     }

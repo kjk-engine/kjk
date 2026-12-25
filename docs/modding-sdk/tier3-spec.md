@@ -23,7 +23,7 @@ happens when it faults. The sample mod Sith Bleed
 | `wasm/.cargo/config.toml` | The link options every module needs (`docs/WASM.md`). |
 | `wasm/rust-toolchain.toml` | The Rust version the module is built with, and the target `wasm32-unknown-unknown`. Two builds with the same version make the same bytes. |
 | `wasm/src/lib.rs` | The module's code. |
-| The module file, for example `sith_bleed.wasm` | The built module. `kjk mod build` writes it. A mod that is shared carries it, so that players do not need Rust. |
+| The module file, for example `sith_bleed.wasm` | The built module. `kjk mod build` writes it. A mod that is shared includes it, so that players do not need Rust. |
 
 The rest of the folder is a Tier-1 mod: `rules/`, `records/`, `text/`,
 `override/` and `styles/`.
@@ -70,6 +70,7 @@ The hook functions are these:
 | `kjk_eval_move` | lightsaber move | The damage, the swing time and the block cost of a lightsaber move (also reads the mod's own held input bits in `MoveActor::inputs`). |
 | `kjk_on_action` | mod action | Handles an `Action::Mod` declared in `[inputs.<id>]`, returning up to 8 `EffectCmd`s. It can use every capability that the mod requires, for example `kjk.vehicle@1` (section "Keys for a seat"). |
 | `kjk_component_tick` | component tick | Runs once per step on the host for each declared component table that has rows; may mutate rows, remove them (`COMP_FLAG_REMOVE`), and return vitality/Force `StatDelta`s. |
+| `kjk_move_tick` | motion | How a character moves in each step, just before the character moves. It runs for the players' characters and for each character with a row in one of the mod's `all_peers` component tables. It runs on the host and in a client's prediction. Sim ABI v5 and later. |
 | `kjk_combat_tick` | combat tick | Runs once per step on the host while the game is running. It reads characters through the `"kjk_sim"` imports and sends commands such as blows, paired combat exchanges, walks and Force Leaps. Sim ABI v7 only. |
 | `kjk_on_mode_change` | mode change | Runs on the host when a player turns the mod's switchable `[sim]` mode on or off. Sim ABI v7 only. |
 | `kjk_on_event` | event | Runs on the host when an event of `[events.subscribe]` happens, for example when a creature dies. It can keep values in the save and send events of its own (`docs/WASM.md`, "Values, events and services"). |

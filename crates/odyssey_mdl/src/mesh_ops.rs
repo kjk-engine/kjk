@@ -8,12 +8,15 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use glam::{Mat4, Vec2, Vec3};
+use collision::libm::{acos, pow};
+use fmt_odyssey::{DetFloat as _, fmin};
+use glam::{DMat4, DVec2, DVec3};
 
+use crate::coord::{narrow, wide};
 use crate::sidecar::CurvedRimMeta;
 
 /// Intermediate mesh representation in KOTOR Z-up space used during `pack`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct PreparedMesh {
     pub positions: Vec<[f32; 3]>,
     pub normals: Vec<[f32; 3]>,
@@ -174,15 +177,13 @@ pub fn deduplicate_mesh(mesh: &PreparedMesh) -> PreparedMesh {
 
 /// Computes smooth area-weighted vertex normals if a mesh lacks normals.
 pub fn compute_vertex_normals(positions: &[[f32; 3]], triangles: &[[u32; 3]]) -> Vec<[f32; 3]> {
-    let mut accum = vec![Vec3::ZERO; positions.len()];
+    let mut accum = vec![DVec3::ZERO; positions.len()];
     for &[a, b, c] in triangles {
         let (ia, ib, ic) = (a as usize, b as usize, c as usize);
         if ia >= positions.len() || ib >= positions.len() || ic >= positions.len() {
             continue;
         }
-        let pa = Vec3::from_array(positions[ia]);
-        let pb = Vec3::from_array(positions[ib]);
-        let pc = Vec3::from_array(positions[ic]);
+        let [pa, pb, pc] = [ia, ib, ic].map(|v| wide(positions[v]));
         let cross = (pb - pa).cross(pc - pa);
         accum[ia] += cross;
         accum[ib] += cross;
@@ -193,7 +194,7 @@ pub fn compute_vertex_normals(positions: &[[f32; 3]], triangles: &[[u32; 3]]) ->
         .map(|n| {
             let len = n.length();
             if len.is_finite() && len > 1e-12 {
-                (n / len).to_array()
+                narrow(n / len)
             } else {
                 [0.0, 0.0, 1.0]
             }
@@ -213,8 +214,8 @@ pub fn compute_tangent_basis(
     triangles: &[[u32; 3]],
 ) -> (Vec<[[f32; 3]; 3]>, Vec<[f32; 4]>) {
     let n = positions.len();
-    let mut tan_accum = vec![Vec3::ZERO; n];
-    let mut bitan_accum = vec![Vec3::ZERO; n];
+    let mut tan_accum = vec![DVec3::ZERO; n];
+    let mut bitan_accum = vec![DVec3::ZERO; n];
 
     if uvs.len() == n {
         for &[ia, ib, ic] in triangles {
@@ -222,12 +223,8 @@ pub fn compute_tangent_basis(
             if a >= n || b >= n || c >= n {
                 continue;
             }
-            let p0 = Vec3::from_array(positions[a]);
-            let p1 = Vec3::from_array(positions[b]);
-            let p2 = Vec3::from_array(positions[c]);
-            let uv0 = Vec2::from_array(uvs[a]);
-            let uv1 = Vec2::from_array(uvs[b]);
-            let uv2 = Vec2::from_array(uvs[c]);
+            let [p0, p1, p2] = [a, b, c].map(|v| wide(positions[v]));
+            let [uv0, uv1, uv2] = [a, b, c].map(|v| DVec2::from_array(uvs[v].map(f64::from)));
 
             let e1 = p1 - p0;
             let e2 = p2 - p0;
@@ -260,7 +257,7 @@ pub fn compute_tangent_basis(
                 ),
             ];
             for (vi, d1, d2) in corners {
-                let angle = d1.dot(d2).clamp(-1.0, 1.0).acos();
+                let angle = acos(d1.dot(d2).clamp(-1.0, 1.0));
                 if angle.is_finite() && angle > 0.0 {
                     tan_accum[vi] += face_t * angle;
                     bitan_accum[vi] += face_b * angle;
@@ -275,14 +272,8 @@ pub fn compute_tangent_basis(
         let normal = normals
             .get(i)
             .copied()
-            .map(Vec3::from_array)
-            .unwrap_or(Vec3::Z)
-            .normalize_or_zero();
-        let normal = if normal.length_squared() < 1e-6 {
-            Vec3::Z
-        } else {
-            normal
-        };
+            .map_or(DVec3::Z, wide)
+            .normalize_or(DVec3::Z);
 
         let raw_t = tan_accum[i];
         let ortho_t = raw_t - normal * normal.dot(raw_t);
@@ -291,9 +282,9 @@ pub fn compute_tangent_basis(
         } else {
             // Deterministic orthogonal fallback for degenerate UVs.
             let ref_axis = if normal.z.abs() < 0.9 {
-                Vec3::Z
+                DVec3::Z
             } else {
-                Vec3::X
+                DVec3::X
             };
             ref_axis.cross(normal).normalize()
         };
@@ -305,8 +296,8 @@ pub fn compute_tangent_basis(
         };
         let bitangent = normal.cross(tangent) * sign;
 
-        mdx_basis.push([bitangent.to_array(), tangent.to_array(), normal.to_array()]);
-        gltf_tangents.push([tangent.x, tangent.y, tangent.z, sign]);
+        mdx_basis.push([bitangent, tangent, normal].map(narrow));
+        gltf_tangents.push([tangent.x, tangent.y, tangent.z, sign].map(|v| v as f32));
     }
 
     (mdx_basis, gltf_tangents)
@@ -327,6 +318,18 @@ pub struct SkinPartition {
 #[derive(Debug, Clone)]
 pub struct SkinLimitError {
     pub bone_vertex_counts: Vec<(u16, usize)>,
+}
+
+/// The most meshes that one skinned mesh is split into.
+pub const MAX_SKIN_PARTS: usize = 64;
+
+/// The error for a mesh with the bones `counts`, the most used bone first.
+fn limit_error(counts: BTreeMap<u16, usize>) -> SkinLimitError {
+    let mut list: Vec<(u16, usize)> = counts.into_iter().collect();
+    list.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    SkinLimitError {
+        bone_vertex_counts: list,
+    }
 }
 
 /// Partitions a skinned [`PreparedMesh`] into one or more [`SkinPartition`]s, each
@@ -363,11 +366,7 @@ pub fn partition_skin_mesh(
     }
 
     if !auto_split {
-        let mut list: Vec<(u16, usize)> = bone_counts.into_iter().collect();
-        list.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-        return Err(SkinLimitError {
-            bone_vertex_counts: list,
-        });
+        return Err(limit_error(bone_counts));
     }
 
     // Compute per-triangle bone set (up to 12 bones per triangle).
@@ -396,6 +395,9 @@ pub fn partition_skin_mesh(
     let mut partitions: Vec<SkinPartition> = Vec::new();
 
     while !remaining.is_empty() {
+        if partitions.len() == MAX_SKIN_PARTS {
+            return Err(limit_error(bone_counts));
+        }
         let mut current_bones: BTreeSet<u16> = BTreeSet::new();
         let mut current_tris: Vec<usize> = Vec::new();
 
@@ -600,9 +602,10 @@ pub fn optimize_vertex_cache(vertex_count: usize, triangles: &[[u32; 3]]) -> Vec
             0.75
         } else {
             let s = 1.0 - (cache_pos - 3) as f32 / (CACHE_SIZE - 3) as f32;
-            s.max(0.0).powf(1.5)
+            let s = s.fmax(0.0);
+            s * s.sqrt()
         };
-        score += 2.0 * (active_tris as f32).powf(-0.5);
+        score += 2.0 / (active_tris as f32).sqrt();
         score
     };
 
@@ -770,7 +773,7 @@ pub fn smootherstep(t: f32) -> f32 {
 pub fn bake_dangly_curved_rim(
     positions: &[[f32; 3]],
     triangles: &[[u32; 3]],
-    node_world: Mat4,
+    node_world: DMat4,
     cfg: &CurvedRimMeta,
 ) -> Vec<f32> {
     if positions.is_empty() {
@@ -778,9 +781,6 @@ pub fn bake_dangly_curved_rim(
     }
 
     const WELD_M: f32 = 1e-4;
-    const TOP_WINDOW_M: f32 = 0.018;
-    const SMOOTH_SIGMA_M: f32 = 0.015;
-    const SMOOTH_CUTOFF_M: f32 = SMOOTH_SIGMA_M * 6.0;
     const LINEAR_BLEND: f32 = 0.15;
     const MIN_FREEDOM: f32 = 0.008;
 
@@ -793,7 +793,7 @@ pub fn bake_dangly_curved_rim(
 
     let wpts: Vec<[f32; 3]> = positions
         .iter()
-        .map(|&p| node_world.transform_point3(Vec3::from_array(p)).to_array())
+        .map(|&p| narrow(node_world.transform_point3(wide(p))))
         .collect();
 
     let comps = if triangles.is_empty() {
@@ -811,65 +811,19 @@ pub fn bake_dangly_curved_rim(
             // Tiny hardware/strap islands stay rigidly pinned (`0.0`).
             continue;
         }
-        let n = comp.len();
         let cu: Vec<f32> = comp.iter().map(|&vi| wpts[vi][width_idx]).collect();
         let cz: Vec<f32> = comp.iter().map(|&vi| wpts[vi][drop_idx]).collect();
-        let zmin = cz.iter().copied().fold(f32::INFINITY, f32::min);
+        let zmin = cz.iter().copied().fold(f32::INFINITY, fmin);
 
-        // Sort local indices by width coordinate so both the 18 mm local-max
-        // window and the 15 mm Gaussian smooth run in O(N log N) time.
-        let mut order: Vec<usize> = (0..n).collect();
-        order.sort_by(|&a, &b| cu[a].total_cmp(&cu[b]));
+        let z_top = top_line(&cu, &cz);
 
-        let mut raw_top = vec![f32::NEG_INFINITY; n];
-        let mut left = 0usize;
-        let mut right = 0usize;
-        for &k in &order {
-            let uk = cu[k];
-            while left < n && cu[order[left]] < uk - TOP_WINDOW_M {
-                left += 1;
-            }
-            while right < n && cu[order[right]] <= uk + TOP_WINDOW_M {
-                right += 1;
-            }
-            let mut local_max = cz[k];
-            for &j in &order[left..right] {
-                if cz[j] > local_max {
-                    local_max = cz[j];
-                }
-            }
-            raw_top[k] = local_max;
-        }
-
-        let mut z_top = vec![0.0f32; n];
-        let mut g_left = 0usize;
-        let mut g_right = 0usize;
-        for &k in &order {
-            let uk = cu[k];
-            while g_left < n && cu[order[g_left]] < uk - SMOOTH_CUTOFF_M {
-                g_left += 1;
-            }
-            while g_right < n && cu[order[g_right]] <= uk + SMOOTH_CUTOFF_M {
-                g_right += 1;
-            }
-            let mut w_sum = 0.0f64;
-            let mut wz_sum = 0.0f64;
-            for &j in &order[g_left..g_right] {
-                let du = f64::from((cu[j] - uk) / SMOOTH_SIGMA_M);
-                let gw = (-0.5 * du * du).exp();
-                w_sum += gw;
-                wz_sum += gw * f64::from(raw_top[j]);
-            }
-            z_top[k] = (wz_sum / w_sum.max(1e-12)) as f32;
-        }
-
-        let floor_freedom = MIN_FREEDOM.min(max_freedom);
+        let floor_freedom = MIN_FREEDOM.fmin(max_freedom);
         for (k, &vi) in comp.iter().enumerate() {
             let top_line = z_top[k] - cfg.pin_rim_m;
             if cz[k] >= top_line {
                 constraints[vi] = 0.0;
             } else {
-                let hang_len = (top_line - zmin).max(1e-4);
+                let hang_len = (top_line - zmin).fmax(1e-4);
                 let d = ((top_line - cz[k]) / hang_len).clamp(0.0, 1.0);
                 let s = smootherstep(d / ramp_frac);
                 let u = (1.0 - LINEAR_BLEND) * s + LINEAR_BLEND * d;
@@ -886,10 +840,99 @@ pub fn bake_dangly_curved_rim(
     constraints
 }
 
+/// The smoothed height of the top edge of a piece of cloth above each of its
+/// vertices. `across` has the place of each vertex along the edge and `height`
+/// its height, in metres.
+///
+/// The vertices are put into strips of 1 mm along the edge. The work for a
+/// strip depends on the number of strips near it, and not on the number of
+/// vertices, so a mesh with all its vertices in one place takes no longer than
+/// another mesh.
+fn top_line(across: &[f32], height: &[f32]) -> Vec<f32> {
+    const STRIPS_PER_M: f64 = 1_000.0;
+    /// The strips to each side whose highest vertex counts.
+    const TOP_REACH: i64 = 18;
+    /// The strips to each side that take part in the smoothing, and the
+    /// strips after which a height counts much less.
+    const SMOOTH_REACH: i64 = 90;
+    const SMOOTH_SIGMA: f64 = 15.0;
+
+    struct Strip {
+        at: i64,
+        top: f32,
+        vertices: f64,
+    }
+
+    let strip_of = |&u: &f32| (f64::from(u) * STRIPS_PER_M).floor() as i64;
+    let places: Vec<i64> = across.iter().map(strip_of).collect();
+    let mut order: Vec<usize> = (0..places.len()).collect();
+    order.sort_by_key(|&k| places[k]);
+    let mut strips: Vec<Strip> = Vec::new();
+    for &k in &order {
+        match strips.last_mut() {
+            Some(last) if last.at == places[k] => {
+                last.top = last.top.fmax(height[k]);
+                last.vertices += 1.0;
+            }
+            _ => strips.push(Strip {
+                at: places[k],
+                top: height[k],
+                vertices: 1.0,
+            }),
+        }
+    }
+
+    // The strips at most `reach` to each side of each strip.
+    let near = |reach: i64| {
+        let (mut left, mut right) = (0usize, 0usize);
+        let strips = &strips;
+        (strips.iter()).map(move |strip| {
+            while strips[left].at < strip.at.saturating_sub(reach) {
+                left += 1;
+            }
+            while right < strips.len() && strips[right].at <= strip.at.saturating_add(reach) {
+                right += 1;
+            }
+            left..right
+        })
+    };
+    let tops: Vec<f32> = near(TOP_REACH)
+        .map(|window| (strips[window].iter()).fold(f32::NEG_INFINITY, |top, s| top.fmax(s.top)))
+        .collect();
+    let weights: Vec<f64> = (0..=SMOOTH_REACH)
+        .map(|away| {
+            let far = away as f64 / SMOOTH_SIGMA;
+            pow(std::f64::consts::E, -0.5 * far * far)
+        })
+        .collect();
+    let smooth: Vec<f32> = near(SMOOTH_REACH)
+        .zip(&strips)
+        .map(|(window, strip)| {
+            let (mut sum, mut total) = (0.0f64, 0.0f64);
+            for (other, &top) in strips[window.clone()].iter().zip(&tops[window]) {
+                let weight = other.vertices * weights[other.at.abs_diff(strip.at) as usize];
+                total += weight;
+                sum += weight * f64::from(top);
+            }
+            (sum / total) as f32
+        })
+        .collect();
+
+    let mut out = vec![0.0f32; places.len()];
+    let mut strip = 0usize;
+    for &k in &order {
+        while strips[strip].at < places[k] {
+            strip += 1;
+        }
+        out[k] = smooth[strip];
+    }
+    out
+}
+
 /// Connected components after welding duplicate UV-seam vertices at `weld_m`
 /// (matches `loose::tress::WELD` and `body_physics.py::_welded_components`).
 fn welded_components(wpts: &[[f32; 3]], triangles: &[[u32; 3]], weld_m: f32) -> Vec<Vec<usize>> {
-    let inv_weld = 1.0 / weld_m.max(1e-9);
+    let inv_weld = 1.0 / weld_m.fmax(1e-9);
     let mut place_of: HashMap<[i64; 3], usize> = HashMap::with_capacity(wpts.len());
     let mut welded: Vec<usize> = Vec::with_capacity(wpts.len());
     let mut members: HashMap<usize, Vec<usize>> = HashMap::new();
@@ -947,6 +990,8 @@ fn welded_components(wpts: &[[f32; 3]], triangles: &[[u32; 3]], weld_m: f32) -> 
                 }
             }
         }
+        // A hash set lists its members in a different order in each run.
+        comp_verts.sort_unstable();
         comps.push(comp_verts);
     }
     comps

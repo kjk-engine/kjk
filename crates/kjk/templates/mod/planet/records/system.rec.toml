@@ -34,6 +34,8 @@ look = "{{ID}}:look/my_planet"
 [[records]]
 record = "{{ID}}:look/my_planet"
 [records.fields]
-model = "{{PLANET_MODEL}}"
-icon = "{{PLANET_ICON}}"
+{{K1}}model = "planet_05"
+{{K1}}icon = "lbl_imana"
+{{TSL}}model = "planet_04"
+{{TSL}}icon = "gal_dxun_2"
 color = [0.25, 0.45, 0.6]

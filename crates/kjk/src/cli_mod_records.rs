@@ -35,7 +35,7 @@ pub(crate) fn with(
     files: ContentFiles,
 ) -> Result<ContentRecords, String> {
     let own = crate::engine().registry::<ContentRecords>();
-    let mut own = own.cloned().unwrap_or_default();
+    let mut own = own.cloned().unwrap_or_else(ContentRecords::default);
     own.add(space_kotor::records(game)?)?;
     Ok(own.with(patches)?.with_files(files))
 }
@@ -93,7 +93,8 @@ pub(crate) fn of_mod(dir: Option<&Path>) -> Result<OfMod, String> {
     let changed = changed.collect();
     let named = files(&[(&manifest, dir)])?;
     let records = with(manifest.game, &[(manifest.id.clone(), patches)], named)?;
-    crate::cli_mod::validate_mod_rules(dir, &manifest.id, &mut book)?;
+    let source = ModSource::Dir(dir.to_path_buf());
+    kjk_game::profile::apply_rule_files(&source, dir, Some(&manifest.id), &mut book)?;
     let solved = record::SolvedMod {
         manifest,
         root: dir.to_path_buf(),
@@ -175,7 +176,7 @@ pub(crate) fn check(
     let known: Vec<&str> = kinds.iter().map(|(kind, _)| *kind).collect();
     for (_, patches) in &content {
         for patch in patches {
-            let kind = patch.record.content_kind().unwrap_or_default();
+            let kind = patch.record.content_kind().unwrap_or("");
             if !known.contains(&kind) {
                 return Err(format!(
                     "{} ({}): there is no kind of record `{kind}`. The kinds are {}",

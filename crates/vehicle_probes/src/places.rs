@@ -338,7 +338,7 @@ fn provided() -> Result<String, String> {
         engine.encounter_provider(More)?;
         engine.encounter_provider(More)
     });
-    let refused = twice.err().unwrap_or_default();
+    let refused = twice.err().unwrap_or_else(String::new);
     check(
         first.len() == 3
             && first.values().all(|ship| ship.faction == Some(5))
@@ -412,7 +412,7 @@ fn repeats() -> Result<String, String> {
     let replayed = UniverseRecording::decode(&recording.encode())
         .map_err(|error| error.to_string())?
         .replay(|cell| level_for(cell, &level));
-    let why = replayed.as_ref().err().cloned().unwrap_or_default();
+    let why = replayed.as_ref().err().cloned().unwrap_or_else(String::new);
     let ships = real(&plain).len();
     check(
         plain.hash == saved.hash && plain.hash == turned.hash && replayed.is_ok() && ships > 0,

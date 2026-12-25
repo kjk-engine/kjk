@@ -470,7 +470,7 @@ fn same_ticks(voyage: &mut Voyage, mut loaded: Universe) -> Result<u64, String> 
     for nth in (0..behind).rev() {
         let tick = voyage.drive.tick - nth;
         let step = loaded.step(tick, &input, crate::TICK_MS, sim::StepReason::Authority);
-        hash = Some(step.universe_hash);
+        hash = Some(step.universe_hash());
     }
     for nth in 0..TICKS_A_SECOND {
         let own = voyage.drive.step(Command::default(), None);
@@ -480,7 +480,7 @@ fn same_ticks(voyage: &mut Voyage, mut loaded: Universe) -> Result<u64, String> 
             crate::TICK_MS,
             sim::StepReason::Authority,
         );
-        if own.universe_hash != step.universe_hash {
+        if own.universe_hash() != step.universe_hash() {
             return Err(format!(
                 "the loaded game differs after {nth} ticks, {hash:?}"
             ));

@@ -384,7 +384,13 @@ pub(crate) fn limits(scratch: &Scratch, modules: &Modules) -> Result<(bool, Stri
     let roots = write_all(scratch, modules)?;
     let fought = battle(Profile::of(&roots)?, true)?;
     let again = battle(Profile::of(&roots)?, true)?;
-    let of = |role: Role| fought.used.get(&role).cloned().unwrap_or_default();
+    let of = |role: Role| {
+        fought
+            .used
+            .get(&role)
+            .cloned()
+            .unwrap_or_else(Used::default)
+    };
     let limits = [
         (Role::Script, MOST_FUEL_OF_EVENTS),
         // The hits have an event function too.
@@ -531,7 +537,7 @@ pub fn cost(modules: &Modules) -> Result<String, String> {
         })
         .collect();
     let [mean, middle, slow] = spread(&with.mods_ms);
-    let most = with.mods_ms.last().copied().unwrap_or_default();
+    let most = with.mods_ms.last().copied().unwrap_or(0.0);
     let [with, _, with_slow] = spread(&with.ticks_ms);
     let [alone, _, alone_slow] = spread(&alone.ticks_ms);
     let reads = cost_of_reads()?;

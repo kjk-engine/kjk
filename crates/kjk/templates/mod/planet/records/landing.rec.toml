@@ -5,7 +5,8 @@ record = "{{ID}}:site/landing"
 [fields]
 # "module" is an area of the game. "map" is an area that was made in kjk Studio.
 kind = "module"
-module = "{{PLANET_AREA}}"
+{{K1}}module = "tat_m18aa"
+{{TSL}}module = "402dxn"
 # The tag of the waypoint where the party stands. Without it the party stands where
 # the area starts.
 # waypoint = "wp_landing"

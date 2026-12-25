@@ -29,10 +29,11 @@ pub(super) const OF_SYSTEMS: u16 = vehicle_buttons::COUNTERMEASURES | vehicle_bu
 
 /// The numbers of `book` about the parts of crafts.
 pub fn part_rules(book: &RuleBook) -> PartRules {
-    let rules = &book.vehicles;
-    let power = &rules.power;
+    let power = &book.vehicles.power;
+    let heat = &book.vehicles.heat;
+    let effects = &book.vehicles.effects;
     PartRules {
-        worn_at: rules.guns.worn_at,
+        worn_at: book.vehicles.guns.worn_at,
         gain: [
             power.engine_gain,
             power.shield_gain,
@@ -40,11 +41,11 @@ pub fn part_rules(book: &RuleBook) -> PartRules {
             power.sensor_gain,
         ],
         favoured: power.favoured_pips,
-        cool_per_s: rules.heat.cool_per_s,
-        cooled_at: rules.heat.cooled_at,
-        burst: [rules.effects.burst_speed, rules.effects.burst_push],
-        overcharge: rules.effects.overcharge,
-        cloaked: rules.effects.cloaked,
+        cool_per_s: heat.cool_per_s,
+        cooled_at: heat.cooled_at,
+        burst: [effects.burst_speed, effects.burst_push],
+        overcharge: effects.overcharge,
+        cloaked: effects.cloaked,
     }
 }
 

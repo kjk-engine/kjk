@@ -2,6 +2,7 @@
 
 #[allow(unused_imports)]
 use super::*;
+use crate::run::Job;
 
 /// Template resource type for a GIT object kind.
 pub(crate) fn kind_restype(kind: Kind) -> ResType {
@@ -18,14 +19,17 @@ pub(crate) fn kind_restype(kind: Kind) -> ResType {
 }
 
 /// Returns the project's kept bake directory (`<project>/bakes/<module>`) if it
-/// contains at least one baked lightmap file.
+/// contains at least one baked lightmap file. A bake with a link to a place
+/// outside the mod is not shown, because the game's code reads its files.
 pub(crate) fn kept_bake_dir(folder: &Path, module: &str) -> Option<PathBuf> {
     let dir = studio_core::project::kept_bake_path(folder, module);
-    let lit = std::fs::read_dir(&dir).ok()?.flatten().any(|entry| {
-        let name = entry.file_name();
-        entry.path().is_file() && name.to_str().is_some_and(level_data::is_baked_lightmap)
+    let files = mod_files::list(folder, &dir);
+    let inside = |file: &PathBuf| mod_files::check(folder, file, mod_files::To::Read).is_ok();
+    let lit = files.iter().any(|file| {
+        let name = file.file_name().and_then(|name| name.to_str());
+        file.is_file() && name.is_some_and(level_data::is_baked_lightmap)
     });
-    lit.then_some(dir)
+    (lit && files.iter().all(inside)).then_some(dir)
 }
 
 /// Metadata path storing what a project's kept bake was made from. Kept inside
@@ -921,32 +925,31 @@ pub(crate) fn redraw(
             Ok(bake) => {
                 // What the bake was made from, for telling a stale one.
                 if let Some(from) = state.bake_from.take() {
-                    let _ = crate::write_atomic(
-                        &made_from_path(&state.editor.project.folder, &state.editor.project.module),
-                        from.as_bytes(),
-                    );
+                    note_made_from(&state, &from);
                 }
                 forget_bake(&state);
                 state.setup.bakes.retain(|had| *had != bake);
                 state.setup.bakes.insert(0, bake.clone());
                 state.bake = Some(bake);
                 state.light_view = kjk_game::light_mode::Mode::Baked;
-                state.say(format!(
-                    "Bake \"{}\" finished in {seconds} s ({}).",
-                    job.label, job.status
-                ));
+                state.end(
+                    Job::Bake,
+                    Ok(format!(
+                        "Bake \"{}\" finished in {seconds} s ({}).",
+                        job.label, job.status
+                    )),
+                );
                 if std::mem::take(&mut state.bake_renew)
                     && let Err(why) = keep_shown_bake(&mut state)
                 {
-                    state.say(format!("Failed to save bake to project: {why}"));
+                    let why = format!("Failed to save bake to project: {why}");
+                    state.end(Job::Bake, Err(why));
                 }
             }
             Err(why) => {
                 state.bake_renew = false;
-                state.say(format!(
-                    "Bake \"{}\" failed after {seconds} s: {why}",
-                    job.label
-                ));
+                let why = format!("Bake \"{}\" failed after {seconds} s: {why}", job.label);
+                state.end(Job::Bake, Err(why));
             }
         }
     }
@@ -967,7 +970,7 @@ pub(crate) fn redraw(
             (state.audit_job.take()).map_or(0, |(started, _)| started.elapsed().as_secs());
         match audited {
             Ok(output) => finish_audit(&mut state, &output, seconds),
-            Err(why) => state.say(why),
+            Err(why) => state.end(Job::Audit, Err(why)),
         }
     }
     // A try that ended is shown.
@@ -984,10 +987,11 @@ pub(crate) fn redraw(
                 } else {
                     "finished with errors"
                 };
-                state.say(format!("{} {how}", outcome.script));
+                let says = format!("{} {how}", outcome.script);
                 state.tried = Some(outcome);
+                state.end(Job::Script, Ok(says));
             }
-            Err(why) => state.say(why),
+            Err(why) => state.end(Job::Script, Err(why)),
         }
     }
     if state.character_mode {
@@ -995,6 +999,7 @@ pub(crate) fn redraw(
         // in `character::tick_hot_reload` and never runs level-editor `redraw`.
         return;
     }
+    crate::problems::follow(&mut state);
     // A bake asked for while the shown scene is drawn from the project as it
     // is starts from that scene's lights. Drawing the area again first would
     // give the same lights, and took 0.8 seconds on tat_m18aa.
@@ -1123,7 +1128,8 @@ pub(crate) fn redraw(
             if state.bake_request.take().is_some() {
                 state.bake_from = None;
                 state.bake_renew = false;
-                state.say("Failed to start bake: area failed to render.");
+                let why = "Failed to start bake: area failed to render.";
+                state.end(Job::Bake, Err(why.into()));
             }
         }
     }
@@ -1616,10 +1622,13 @@ pub(super) fn bake_facts(state: &EditorState) -> (Option<PathBuf>, bool) {
     let project = &state.editor.project;
     let kept = kept_bake_dir(&project.folder, &project.module);
     let stale = kept.as_ref().is_some_and(|bake| {
-        let marker = std::fs::read_to_string(made_from_path(&project.folder, &project.module))
-            .or_else(|_| std::fs::read_to_string(bake.join(".made-from")))
-            .ok();
-        marker.is_some_and(|from| from.trim() != light_digest(state))
+        let markers = [
+            made_from_path(&project.folder, &project.module),
+            bake.join(".made-from"),
+        ];
+        (markers.iter())
+            .find_map(|marker| mod_files::read_text(&project.folder, marker).ok())
+            .is_some_and(|from| from.trim() != light_digest(state))
     });
     if let Some(seen) = seen.as_deref_mut() {
         *seen = Some((std::time::Instant::now(), changes, kept.clone(), stale));
@@ -1635,6 +1644,13 @@ pub(super) fn forget_bake(state: &EditorState) {
     }
 }
 
+/// Notes what the bake of the edited level was made from.
+fn note_made_from(state: &EditorState, from: &str) {
+    let project = &state.editor.project;
+    let note = made_from_path(&project.folder, &project.module);
+    let _ = mod_files::write(&project.folder, &note, from.as_bytes());
+}
+
 /// Copies the bake that is shown into `<project>/bakes/<module>/`, in place
 /// of the bake kept there before (`studio_core::project::keep_bake`).
 pub(super) fn keep_shown_bake(state: &mut EditorState) -> Result<(), String> {
@@ -1642,10 +1658,7 @@ pub(super) fn keep_shown_bake(state: &mut EditorState) -> Result<(), String> {
         .ok_or("No bake previewed. Run a bake or choose one in Lighting first.")?;
     let project = &state.editor.project;
     let (kept, count) = studio_core::project::keep_bake(&shown, &project.folder, &project.module)?;
-    let _ = crate::write_atomic(
-        &made_from_path(&project.folder, &project.module),
-        light_digest(state).as_bytes(),
-    );
+    note_made_from(state, &light_digest(state));
     forget_bake(state);
     state.setup.bakes.retain(|had| *had != kept);
     state.setup.bakes.insert(0, kept.clone());
@@ -1874,13 +1887,6 @@ pub(super) fn drop_to_floor(state: &mut EditorState) -> Result<(), String> {
     Ok(())
 }
 
-/// The text of the project's script `name` as its `override/` folder holds it.
-pub(crate) fn script_text_on_disk(state: &EditorState, name: &str) -> Option<String> {
-    let file = studio_core::scripts::file(&state.editor.project.override_dir(), name, "nss")?;
-    let bytes = std::fs::read(file).ok()?;
-    Some(bytes.into_iter().map(char::from).collect())
-}
-
 /// Where a new thing goes: the level under the screen's centre, else a
 /// few metres ahead of the camera.
 pub(crate) fn place_point(
@@ -2005,7 +2011,7 @@ fn begin_bake(state: &mut EditorState, scene: &LoadedScene, label: String) {
         Err(why) => {
             state.bake_from = None;
             state.bake_renew = false;
-            state.say(format!("Failed to start bake: {why}"));
+            state.end(Job::Bake, Err(format!("Failed to start bake: {why}")));
         }
     }
 }

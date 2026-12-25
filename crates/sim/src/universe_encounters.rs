@@ -341,7 +341,7 @@ impl Universe {
                     seed: mix64(mix64(skies.seed ^ place.0) ^ u64::from(scene.times)),
                 };
                 let groups = skies.catalog.encounters().create(&visit);
-                scene.ships = ships_of(skies, &groups.unwrap_or_default(), now_ms);
+                scene.ships = ships_of(skies, &groups.unwrap_or_else(BTreeMap::new), now_ms);
                 scene.ships.extend(objects_of(&visit));
                 scene.times = scene.times.saturating_add(1);
             }
@@ -453,7 +453,7 @@ impl Universe {
                 other.craft.filter(|_| is_mate).map(|(id, _)| id)
             });
             let at = std::array::from_fn(|axis| middle[axis] + ship.at[axis]);
-            let Some((pos, turn)) = self.into_cell(cell, at) else {
+            let Some((pos, turn)) = self.place_in_cell(cell, at) else {
                 continue;
             };
             let pilot = CraftPilot {

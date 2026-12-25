@@ -1,0 +1,30 @@
+wasm = true
+kv = true
+
+# The parts of the engine that the code uses.
+[requires]
+interfaces = ["kjk.systems@1", "kjk.store@1", "kjk.economy@1"]
+
+# What each shop has earned and the party did not get yet. The table is a part of the save.
+[tables.shops]
+key = "str32"
+value = "fixed:8"
+max_rows = 16
+
+[events.subscribe]
+"module.entered" = true
+"trade.refused" = true
+
+# `kjk mod build .` builds the module from the Rust code in `wasm`.
+[wasm]
+module = "system.wasm"
+
+[wasm.hooks]
+kjk_system_tick = 0
+kjk_on_time_advance = 0
+kjk_on_event = 0
+
+# `kjk_system_tick` runs once a second. `kjk_on_time_advance` runs when time is skipped.
+[wasm.system]
+cadence = "hz1"
+on_time_advance = true

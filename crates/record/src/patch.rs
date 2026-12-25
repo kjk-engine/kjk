@@ -19,6 +19,7 @@ use std::path::Path;
 use toml_edit::{Array, Document, Item, Key, Table, TableLike, Value};
 
 use crate::content::RECORD_SCHEMA;
+use crate::db::is_locstring_table;
 use crate::id::RecordId;
 
 /// Parsed record-level value, including nested `{ ref_row = "<table>:<label>" }`.
@@ -54,6 +55,59 @@ pub struct RecordPatch {
     /// The line of each field in the file, for the messages about a record of
     /// new content. Records of a game's own data have no lines here.
     pub lines: BTreeMap<String, u32>,
+}
+
+impl RecordPatch {
+    /// The fields in the order in which the game applies them. A whole field
+    /// comes before its parts, so that `"Stats.Str"` counts more than `Stats`
+    /// in the same record.
+    pub(crate) fn in_order(&self) -> Vec<(&String, &FieldOp)> {
+        let mut fields: Vec<_> = self.fields.iter().collect();
+        fields.sort_by_key(|(name, _)| name.matches('.').count());
+        fields
+    }
+
+    /// The smallest fields that the patch changes, in the order of
+    /// [`Self::in_order`]. `Stats = { Str = 18 }` and `"Stats.Str" = 18` are
+    /// the same change of a GFF file, so both are the field `Stats.Str`.
+    pub(crate) fn smallest_fields(&self) -> Vec<(String, FieldOp)> {
+        let is_gff = is_gff(&self.record);
+        let mut found = Vec::new();
+        for (name, op) in self.in_order() {
+            match op {
+                FieldOp::Set(value) if is_gff => add_smallest(name, value, &mut found),
+                _ => found.push((name.clone(), op.clone())),
+            }
+        }
+        found
+    }
+}
+
+/// Whether the fields of `record` can have parts, such as `Stats` with
+/// `Stats.Str`.
+pub(crate) fn is_gff(record: &RecordId) -> bool {
+    matches!(
+        record,
+        RecordId::OverrideGff { .. } | RecordId::ModuleGff { .. }
+    )
+}
+
+/// Adds the field `name` with the value `value` to `found`, or its parts when
+/// it has some. A name with a dot inside a table is no path, so such a table
+/// stays whole.
+fn add_smallest(name: &str, value: &FieldValue, found: &mut Vec<(String, FieldOp)>) {
+    match value {
+        FieldValue::Table(parts)
+            if !parts.is_empty()
+                && !is_locstring_table(parts)
+                && parts.keys().all(|part| !part.contains('.')) =>
+        {
+            for (part, value) in parts {
+                add_smallest(&format!("{name}.{part}"), value, found);
+            }
+        }
+        _ => found.push((name.to_string(), FieldOp::Set(value.clone()))),
+    }
 }
 
 /// Parses one `*.rec.toml` document (single top-level record or `[[records]]` array).
@@ -217,10 +271,7 @@ fn parse_entry_table(
         source_file: source_file.to_string(),
         lines,
     };
-    if matches!(
-        patch.record,
-        RecordId::OverrideGff { .. } | RecordId::ModuleGff { .. }
-    ) {
+    if is_gff(&patch.record) {
         validate_gff_patch_labels(&patch, context)?;
     }
 

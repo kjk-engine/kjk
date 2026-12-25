@@ -106,6 +106,7 @@ mod universe_encounters;
 mod universe_handoff;
 pub mod universe_io;
 mod universe_landing;
+mod universe_near;
 mod universe_news;
 mod universe_ramps;
 mod universe_riders;
@@ -113,6 +114,7 @@ mod universe_space;
 pub mod universe_stash;
 mod universe_traffic;
 mod universe_travel;
+mod universe_traveller;
 mod universe_waits;
 pub mod visitors;
 pub mod visuals;
@@ -153,7 +155,7 @@ pub use sim_core::{
     LocalOwnerKey, MAX_ACTIVE_CELLS, MAX_ORIGIN_MM, Medium, ModuleTransition, OutOfLimits,
     PartInstanceId, Portal, PortalSpec, Rebase, RigidXform, SimId, SimRng, SnapshotHash, Tier,
     TimeRule, TransitionRule, UniverseId, UniverseMode, derive_cell_rng_streams, frame_xform,
-    id_space, within,
+    id_space, within, world_origin_mm,
 };
 pub use sim_world::contacts;
 pub use sim_world::craft;

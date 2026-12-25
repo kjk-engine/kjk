@@ -1,6 +1,6 @@
 # kjk Modding SDK
 
-`kjk` mounts every mod virtually over untouched game installs using profiles (`profiles/<name>.toml`). Your base KOTOR, TSL, and Jedi Academy folders are never modified, and co-op players verify identical rules, simulation files, and merged records before a session starts.
+`kjk` mounts every mod virtually over untouched game installs using profiles (`profiles/<name>.toml`). Your base KOTOR, KOTOR II, and Jedi Academy folders are never modified, and co-op players verify identical rules, simulation files, and merged records before a session starts.
 
 ## The Four Parts of the SDK
 
@@ -11,17 +11,19 @@
 | **CLI tools** | `kjk mod` and `kjk profile` inside `kjk` | Modders, agents, and CI |
 | **kjk Studio** | The `kjk-studio` program, in its own release package (`kjk-studio-<os>-<arch>-<version>`) | Modders who want a visual level, script, and lighting editor |
 
-kjk Studio creates ordinary kjk mods. A mod authored in Studio uses the same `mod.toml` manifest, loads through the same profiles, and passes the same `kjk mod check`, `kjk mod pack`, `kjk mod sign`, and `kjk mod verify` commands as any hand-authored mod.
+kjk Studio creates ordinary kjk mods. A mod authored in Studio uses the same `mod.toml` manifest, loads through the same profiles, and passes the same `kjk mod check` as any hand-authored mod.
 
 ## Guides and Specifications
 
 - [Tier-1 Modding Specification](tier1-spec.md) — `mod.toml` (`engine_api = "0.1"` through `"0.4"`), rule overlays, record patches, powers, styles, text tables, scripts, and `engine_api = "0.4"` level folders (`areas/`, `maps/`, `lighting/`, `bakes/`, `ja/`).
+- [Making a Mod](making-a-mod.md) — the templates of `kjk mod new`, the folder of a mod, and the way from a new mod to a mod on GitHub.
+- [Models and Pictures](models-and-pictures.md) — `.glb` models, `.kjkmdl.toml` files, models from shapes, lightsaber blades and `.png` pictures in a mod folder.
 - [Tier-2 Modding Specification](tier2-spec.md) — scripts (`[scripts]`) that react to the story, events (`[events.subscribe]`), values in the save (`[kv]`), conditions of conversations, and services of other mods.
 - [Vehicles in the Scripts of KOTOR Mods](vehicle-scripts.md) — the functions that kjk adds to NWScript for vehicles and ships, and the scripts that a vehicle runs when something happens to it.
 - [Tier-3 Modding Specification](tier3-spec.md) — WebAssembly modules (`[wasm]`), systems that run at a fixed rate, `kjk mod build`, and co-op/replay verification.
 - [Tables, Trades and the Campaign's Clock](campaign.md) — tables in the save (`[tables]`), owners and trades, prices, groups of creatures (`[encounters]`), skips of time, and the rules of a project (`[session]`), for scripts and modules.
-- [kjk Studio Guide](studio/GUIDE.md) — editing existing areas, building new maps, placing props and lights, baking lightmaps, authoring quests/scripts/conversations, test play, and exporting `.kjkmod` archives.
-- [kjk Studio Agent Link](studio/AGENT.md) — driving kjk Studio through the unified command bus and Agent workspace.
+- [kjk Studio Guide](studio/GUIDE.md) — editing existing areas, building new maps, placing props and lights, baking lightmaps, authoring quests/scripts/conversations, test play, and sharing the mod.
+- [AI Access in kjk Studio](studio/AGENT.md) — how an AI works in the open Studio through `kjk mod mcp`, what it may do, and every command.
 - [Importing Legacy Projects](studio/IMPORT.md) — converting `kjk-editor` 0.20.x projects and legacy exports into kjk Studio mod folders.
 
 ## What Mods and Profiles Support
@@ -37,7 +39,7 @@ A mod folder (`mod.toml`) can combine declarative and visual layers:
 5. **Scripts (Tier 2)** — text files in the language Rhai that react to deaths, triggers, quests, items and conversations, covered in [tier2-spec.md](tier2-spec.md).
 6. **WebAssembly Modules (Tier 3)** — custom simulation and view hooks in `[wasm]`, covered in [tier3-spec.md](tier3-spec.md).
 
-A staging profile (`profiles/<name>.toml`) can mount mod folders (`kind = "mod_folder"`), packed archives (`kind = "kjkmod"`), and legacy TSLPatcher / HoloPatcher mods (`kind = "tsl_patch"`). Folders and packed `.kjkmod` archives behave identically and produce the same simulation digest.
+A profile (`profiles/<name>.toml`) can mount mod folders (`kind = "mod_folder"`), packed archives (`kind = "kjkmod"`), and legacy TSLPatcher / HoloPatcher mods (`kind = "tsl_patch"`). Folders and packed `.kjkmod` archives behave identically and produce the same simulation digest.
 
 ### Precedence Model
 
@@ -49,23 +51,23 @@ A staging profile (`profiles/<name>.toml`) can mount mod folders (`kind = "mod_f
 ## Quickstart
 
 ```sh
-# 1. Scaffold a starter mod (tier1-rules, tier1-records, tier1-hybrid, or studio)
-kjk mod new ./my-adventure --template studio --game k1
+# 1. Make a new mod from a template. "Making a Mod" lists every template.
+#    A bare ID makes the mod in My mods (<kjk>/studio/projects/my-adventure)
+#    and turns it on in the active profile.
+kjk mod new my-adventure --template studio --game k1
 
 # 2. Open and edit the mod folder visually in kjk Studio
 kjk-studio
 
 # 3. Validate a mod folder or an entire profile
-kjk mod check ./my-adventure --json
+kjk mod check my-adventure --json
 kjk profile check ./profiles/my_run.toml --json
 
-# 4. Pack into a redistributable .kjkmod archive and verify it
-kjk mod pack ./my-adventure --out ./my-adventure.kjkmod
-kjk mod verify ./my-adventure.kjkmod
-
-# 5. Play with a profile (global --profile flag works with any subcommand)
+# 4. Play with a profile (global --profile flag works with any subcommand)
 kjk --profile ./profiles/my_run.toml play --stage ebo_m12aa
 
-# 6. Compare a virtual overlay against a legacy HoloPatcher/TSLPatcher-patched folder
+# 5. Compare a virtual overlay against a legacy HoloPatcher/TSLPatcher-patched folder
 kjk mod legacy-parity ./virtual_overlay --against ./legacy_patched --only-source --json
 ```
+
+The mod folder is the finished mod. Share it as a git repository or as a `.zip` file. [Making a Mod](making-a-mod.md) describes both, and it also describes `kjk mod pack` for a maker who wants one signed file.

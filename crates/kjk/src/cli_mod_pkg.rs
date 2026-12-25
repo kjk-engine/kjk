@@ -2,12 +2,18 @@
 //! verification commands (`keygen`, `pack`, `sign`, `verify`, `test`) with
 //! structured `KJK-*` diagnostic codes and fix hints.
 
+use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use map_build::copied::{CopiedRoomError, check_dir_copied_stock_rooms};
+use map_build::copied::CopiedRoomError;
+use mod_assets::Converted;
+use mod_manager::ErrorCode;
+use mod_manager::fsio::WriteFolder;
+use mod_manager::issues::count;
+use mod_manager::text::size;
 use record::pkg::{Compression, KjkmArchive, ModSource};
 use record::trust::{
     TofuStore, TrustRing, generate_signing_key, hex_encode, read_key_file, sign_kjkm, verify_kjkm,
@@ -15,8 +21,12 @@ use record::trust::{
 };
 use serde_json::{Value, json};
 use vfs::Discovery;
+use vfs::kjkm::{
+    KjkmError, MAX_ARCHIVE_BYTES, MAX_ENTRIES, MAX_ENTRY_UNCOMPRESSED, MAX_PATH_BYTES,
+    MAX_TOTAL_UNCOMPRESSED,
+};
 
-use crate::cli_mod::OutputFormat;
+use crate::cli_mod::{Among, OutputFormat, exec_check_among};
 
 /// Compression CLI selector for `kjk mod pack`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
@@ -36,17 +46,33 @@ impl From<PackCompression> for Compression {
     }
 }
 
+/// The hint for a mod with a mistake in its files.
+const CORRECT: &str =
+    "Correct the files that the error names. `kjk mod check <dir>` finds the same mistakes.";
+
+/// The error of a command, with the code `code` in `diagnostics`. The fields
+/// `error_code`, `message` and `hint` are those of every other `kjk mod`
+/// command.
 fn diag_error(
     format: OutputFormat,
     code: &str,
     message: impl AsRef<str>,
     hint: &str,
 ) -> (ExitCode, String) {
-    let message = message.as_ref();
+    let message = crate::mod_reports::one_line_each(message.as_ref());
+    let general = match code {
+        "KJK-P001" => ErrorCode::Io,
+        "KJK-P002" => ErrorCode::BadRequest,
+        _ => ErrorCode::ModInvalid,
+    };
     let out = match format {
         OutputFormat::Json => json!({
             "schema_version": 1,
+            "ok": false,
             "status": "error",
+            "error_code": general.as_str(),
+            "message": message,
+            "hint": hint,
             "diagnostics": [{
                 "code": code,
                 "severity": "error",
@@ -85,6 +111,7 @@ pub fn exec_keygen(out_path: &Path, format: OutputFormat) -> (ExitCode, String) 
     let out = match format {
         OutputFormat::Json => json!({
             "schema_version": 1,
+            "ok": true,
             "status": "ok",
             "key_file": out_path.display().to_string(),
             "public_key": pubkey,
@@ -96,6 +123,25 @@ pub fn exec_keygen(out_path: &Path, format: OutputFormat) -> (ExitCode, String) 
         ),
     };
     (ExitCode::SUCCESS, out)
+}
+
+/// The file of `kjk mod pack` without `--out`, in the folder `dist` of the mod's
+/// folder `dir`. That folder is not part of the mod. The name has only text that
+/// kjk checked.
+pub(crate) fn default_package(
+    manifest: &record::ModManifest,
+    dir: &Path,
+) -> Result<PathBuf, String> {
+    Ok(dir.join("dist").join(record::package_name(manifest)?))
+}
+
+/// The folder and the name of the package `target`.
+fn package_place(target: &Path) -> Result<(WriteFolder, &OsStr), String> {
+    let name = (target.file_name()).ok_or("the path of the package has no file name")?;
+    let parent = (target.parent()).filter(|parent| !parent.as_os_str().is_empty());
+    let folder = WriteFolder::at(parent.unwrap_or(Path::new(".")))
+        .map_err(|error| format!("the package's folder: {error}"))?;
+    Ok((folder, name))
 }
 
 /// Packs a mod folder into a canonical `KJKM` v1 `.kjkmod` archive (`kjk mod pack`),
@@ -122,6 +168,9 @@ pub fn exec_pack_with_discovery(
     format: OutputFormat,
     discovery: &Discovery,
 ) -> (ExitCode, String) {
+    if let Err(err) = record::limits::check_files(dir) {
+        return diag_error(format, "KJK-M002", err, CORRECT);
+    }
     let manifest_path = dir.join("mod.toml");
     let manifest = match record::ModManifest::from_file(&manifest_path) {
         Ok(m) => m,
@@ -132,6 +181,23 @@ pub fn exec_pack_with_discovery(
                 err,
                 "Fix mod.toml schema errors (`kjk mod check <dir>`) before packing.",
             );
+        }
+    };
+    let default = match default_package(&manifest, dir) {
+        Ok(default) => default,
+        Err(err) => {
+            let hint = "Correct the version in mod.toml before packing.";
+            return diag_error(format, "KJK-M001", err, hint);
+        }
+    };
+    let target = out_path.map_or(default, Path::to_path_buf);
+    // The conversion of the models takes time. The package goes to the folder
+    // that the path means now.
+    let (folder, name) = match package_place(&target) {
+        Ok(place) => place,
+        Err(err) => {
+            let hint = "Name a file in a folder that kjk can write to.";
+            return diag_error(format, "KJK-P001", err, hint);
         }
     };
     if let Err(err) = record::check_level_files(&manifest, &ModSource::Dir(dir.to_path_buf())) {
@@ -168,19 +234,27 @@ pub fn exec_pack_with_discovery(
     if let Err((code, err, hint)) = check_redistributable_mod_archives(&manifest, dir, discovery) {
         return diag_error(format, code, err, hint);
     }
-    if matches!(format, OutputFormat::Text) {
-        eprintln!("{}", pack_limits_text());
-    }
-    let mut bytes = match KjkmArchive::pack_dir(dir, compression.into()) {
-        Ok(b) => b,
+    // The package gets the modules that are there. Packing runs no code of
+    // the mod.
+    let outdated = match crate::cli_mod_wasm::ready(&manifest, dir) {
+        Ok(outdated) => outdated,
         Err(err) => {
-            return diag_error(
-                format,
-                "KJK-M002",
-                err.to_string(),
-                "Ensure all entry paths are lowercase ASCII without Windows reserved names or symlinks escaping the mod folder.",
-            );
+            let hint = "Build the mod's modules with `kjk mod build <mod>` before packing.";
+            return diag_error(format, "KJK-W001", err, hint);
         }
+    };
+    let converted = match convert_all(dir, manifest.game) {
+        Ok(converted) => converted,
+        Err((code, err, hint)) => return diag_error(format, code, err, hint),
+    };
+    if let Some(err) = mistake_in(dir, discovery) {
+        return diag_error(format, "KJK-M001", err, CORRECT);
+    }
+    let packed = package_files(dir, &converted)
+        .and_then(|files| KjkmArchive::pack_entries(&files, compression.into()));
+    let mut bytes = match packed {
+        Ok(b) => b,
+        Err(err) => return diag_error(format, "KJK-M002", err.to_string(), &pack_hint(&err)),
     };
     let mut signed_pubkey: Option<String> = None;
     if let Some(kp) = key_path {
@@ -211,30 +285,14 @@ pub fn exec_pack_with_discovery(
     let parsed = match KjkmArchive::from_bytes(Arc::from(bytes.as_slice())) {
         Ok(a) => Arc::new(a),
         Err(err) => {
-            return diag_error(
-                format,
-                "KJK-P001",
-                err.to_string(),
-                "Packed archive failed self-verification.",
-            );
+            let hint = match err {
+                KjkmError::LimitExceeded(_) => pack_limits_text(),
+                _ => "Packed archive failed self-verification.".to_string(),
+            };
+            return diag_error(format, "KJK-P001", err.to_string(), &hint);
         }
     };
-    let target: PathBuf = out_path.map(Path::to_path_buf).unwrap_or_else(|| {
-        let parent = dir.parent().unwrap_or_else(|| Path::new("."));
-        parent.join(format!("{}-{}.kjkmod", manifest.id, manifest.version))
-    });
-    if let Some(parent) = target.parent()
-        && !parent.as_os_str().is_empty()
-        && let Err(err) = fs::create_dir_all(parent)
-    {
-        return diag_error(
-            format,
-            "KJK-P001",
-            format!("creating {}: {err}", parent.display()),
-            "Ensure the output parent directory is writable.",
-        );
-    }
-    if let Err(err) = fs::write(&target, &bytes) {
+    if let Err(err) = folder.write(name, &bytes) {
         return diag_error(
             format,
             "KJK-P001",
@@ -242,6 +300,7 @@ pub fn exec_pack_with_discovery(
             "Check disk space and permissions for the output path.",
         );
     }
+    folder.remove_left(name);
     let digest = hex_encode(&parsed.mod_digest());
     let affects_sim = record::classify_mod_sim_impact_in(
         &manifest,
@@ -251,16 +310,20 @@ pub fn exec_pack_with_discovery(
         None,
     )
     .is_sim_affecting();
-    let warnings = pack_sync_warnings(&manifest, &parsed, bytes.len() as u64, affects_sim);
+    let sync = pack_sync_warnings(&manifest, &parsed, bytes.len() as u64, affects_sim);
+    let warnings: Vec<String> = outdated.into_iter().chain(sync).collect();
     let out = match format {
         OutputFormat::Json => json!({
             "schema_version": 1,
+            "ok": true,
             "status": "ok",
             "mod_id": manifest.id,
             "version": manifest.version,
             "output": target.display().to_string(),
             "bytes": bytes.len(),
             "entries": parsed.entries().len(),
+            "converted": converted_names(&converted),
+            "left_out": converted.sources,
             "mod_digest": digest,
             "signed_by": signed_pubkey,
             "redistributable": manifest.redistributable,
@@ -276,12 +339,13 @@ pub fn exec_pack_with_discovery(
         })
         .to_string(),
         OutputFormat::Text => format!(
-            "Packed {} v{} ({} entries, {} bytes) -> {}\nmod_digest = {digest}{}{}",
+            "Packed {} v{} ({}, {}) into {}.{}\nmod_digest = {digest}{}{}",
             manifest.id,
             manifest.version,
-            parsed.entries().len(),
-            bytes.len(),
+            count(parsed.entries().len(), "file"),
+            size(bytes.len() as u64),
             target.display(),
+            left_out_text(&converted),
             signed_pubkey
                 .as_deref()
                 .map_or_else(String::new, |pk| format!("\nsigned_by  = {pk}")),
@@ -294,22 +358,155 @@ pub fn exec_pack_with_discovery(
     (ExitCode::SUCCESS, out)
 }
 
+/// The errors that `kjk mod check` finds in the mod folder `dir`, or `None`
+/// when a game loads the mod. The check runs no code of the mod.
+fn mistake_in(dir: &Path, discovery: &Discovery) -> Option<String> {
+    let among = Among {
+        paths: None,
+        may_build: &crate::cli_mod_wasm::never,
+        // `check_redistributable_mod_archives` looked for them.
+        rooms: false,
+    };
+    let (code, report) = exec_check_among(dir, OutputFormat::Json, false, discovery, &among);
+    let report: Value = serde_json::from_str(&report).unwrap_or(Value::Null);
+    let wrong = || {
+        report["message"]
+            .as_str()
+            .unwrap_or("The check of the mod failed.")
+    };
+    (code != ExitCode::SUCCESS).then(|| wrong().to_string())
+}
+
+/// The game files that kjk makes from the models and pictures of the mod
+/// folder `dir`, or the error code, the message and the hint for the first
+/// step that failed.
+fn convert_all(
+    dir: &Path,
+    game: vfs::Game,
+) -> Result<Converted, (&'static str, String, &'static str)> {
+    let converted = mod_assets::convert_folder(dir, game, &kjk_game::installs::mod_store())
+        .map_err(|error| {
+            let message = format!("reading {}: {error}", dir.display());
+            (
+                "KJK-M002",
+                message,
+                "Check that the mod folder can be read.",
+            )
+        })?;
+    if converted.failures.is_empty() {
+        return Ok(converted);
+    }
+    let failures: Vec<String> = converted.failures.iter().map(ToString::to_string).collect();
+    Err(("KJK-M004", failures.join("\n"), CORRECT))
+}
+
+/// The files for the package of the mod folder `dir`. The files that kjk
+/// `converted` take the place of the models and pictures that they were made
+/// from, so a packed mod loads without converting anything.
+fn package_files(dir: &Path, converted: &Converted) -> Result<Vec<(String, Vec<u8>)>, KjkmError> {
+    let mut files = KjkmArchive::dir_files(dir)?;
+    files.retain(|(rel, _)| {
+        let consumed = |source: &String| source.eq_ignore_ascii_case(rel);
+        !converted.sources.iter().any(consumed)
+    });
+    for (rel, path) in &converted.files {
+        files.push((rel.clone(), fs::read(path)?));
+    }
+    Ok(files)
+}
+
+/// The paths in the mod of the files that kjk made.
+fn converted_names(converted: &Converted) -> Vec<&str> {
+    converted
+        .files
+        .iter()
+        .map(|(rel, _)| rel.as_str())
+        .collect()
+}
+
+/// The line that says which files of the mod are not in its package.
+fn left_out_text(converted: &Converted) -> String {
+    if converted.sources.is_empty() {
+        return String::new();
+    }
+    format!(
+        "\nThe package has {} instead of {}.",
+        converted_names(converted).join(", "),
+        converted.sources.join(", ")
+    )
+}
+
+/// `kjk mod build`: converts the models and pictures of the mod folder `dir`
+/// ahead of time, and builds its WASM modules. A mod without any of them
+/// needs no build step, and the answer says so.
+pub fn exec_build(dir: &Path, format: OutputFormat) -> (ExitCode, String) {
+    if let Err(err) = record::limits::check_files(dir) {
+        return diag_error(format, "KJK-M002", err, CORRECT);
+    }
+    let manifest = match record::ModManifest::from_file(&dir.join("mod.toml")) {
+        Ok(manifest) => manifest,
+        Err(err) => {
+            let hint = "Fix mod.toml schema errors (`kjk mod check <dir>`) before building.";
+            return diag_error(format, "KJK-M001", err, hint);
+        }
+    };
+    let converted = match convert_all(dir, manifest.game) {
+        Ok(converted) => converted,
+        Err((code, err, hint)) => return diag_error(format, code, err, hint),
+    };
+    let has_modules = manifest.wasm.is_some() || manifest.view_wasm.is_some();
+    let modules = match has_modules.then(|| crate::cli_mod_wasm::build(dir)) {
+        None => None,
+        Some(Ok(report)) => Some(report),
+        Some(Err(err)) => {
+            let hint = "Correct the Rust crate in the mod's wasm/ or view_wasm/ folder.";
+            return diag_error(format, "KJK-W001", err, hint);
+        }
+    };
+    let names = converted_names(&converted);
+    let out = match format {
+        OutputFormat::Json => json!({
+            "schema_version": 1,
+            "ok": true,
+            "status": "ok",
+            "mod_id": manifest.id,
+            "converted": names,
+            "made_now": converted.made,
+            "modules": modules.iter().flat_map(|report| report.lines()).collect::<Vec<_>>(),
+        })
+        .to_string(),
+        OutputFormat::Text => {
+            let models = (!names.is_empty()).then(|| {
+                format!(
+                    "Converted {} to {}. kjk keeps these files outside the mod's folder and uses them when it loads the mod.",
+                    converted.sources.join(", "),
+                    names.join(", ")
+                )
+            });
+            let lines: Vec<String> = models.into_iter().chain(modules).collect();
+            if lines.is_empty() {
+                format!(
+                    "{} has no models, pictures or WASM modules to build. kjk uses its files as they are.",
+                    manifest.id
+                )
+            } else {
+                lines.join("\n")
+            }
+        }
+    };
+    (ExitCode::SUCCESS, out)
+}
+
 /// Checks that a redistributable KOTOR mod does not contain copied stock room
 /// files (models, walkmeshes or lightmap textures), delegating to the shared
-/// checker in `map_build::copied` (plan section 5.10, decision D26).
+/// checker in `map_build::copied` (plan section 5.10, decision D26). `kjk mod
+/// check` finds the same mistakes.
 fn check_redistributable_mod_archives(
     manifest: &record::ModManifest,
     dir: &Path,
     discovery: &Discovery,
 ) -> Result<(), (&'static str, String, &'static str)> {
-    check_dir_copied_stock_rooms(
-        &manifest.id,
-        manifest.game,
-        manifest.redistributable,
-        dir,
-        discovery,
-    )
-    .map_err(|err| match err {
+    crate::mod_sharing::copied_rooms(manifest, dir, discovery).map_err(|err| match err {
         CopiedRoomError::MissingInstall { .. } => (
             "KJK-M003",
             err.to_string(),
@@ -333,22 +530,27 @@ fn check_redistributable_mod_archives(
     })
 }
 
-/// The hard limits of a packed mod, which `kjk mod pack` names before it
-/// starts.
-fn pack_limits_text() -> String {
-    const MIB: u64 = 1024 * 1024;
+/// The limits of a packed mod. `kjk mod pack --help` shows them, and so does
+/// the error about a mod that goes beyond one of them.
+pub fn pack_limits_text() -> String {
     format!(
-        "A packed mod may be at most {} MiB packed and {} MiB unpacked. \
-         One file in it may be at most {} MiB. \
-         It may hold at most {} files, and a file's path may be at most {} bytes long. \
-         Co-op lobby sync sends redistributable mods up to {} MiB.",
-        vfs::kjkm::MAX_ARCHIVE_BYTES as u64 / MIB,
-        vfs::kjkm::MAX_TOTAL_UNCOMPRESSED / MIB,
-        vfs::kjkm::MAX_ENTRY_UNCOMPRESSED as u64 / MIB,
-        vfs::kjkm::MAX_ENTRIES,
-        vfs::kjkm::MAX_PATH_BYTES,
-        net::mod_sync::MAX_SYNC_ARCHIVE_BYTES / MIB,
+        "A packed mod can have at most {}. \
+         Its files can have at most {} together before kjk packs them, and one file can have at most {}. \
+         The mod can have at most {MAX_ENTRIES} files, and the path of a file can have at most {MAX_PATH_BYTES} bytes. \
+         In co-op, kjk sends a mod of at most {} to the other players, and only when the mod is redistributable.",
+        size(MAX_ARCHIVE_BYTES as u64),
+        size(MAX_TOTAL_UNCOMPRESSED),
+        size(MAX_ENTRY_UNCOMPRESSED as u64),
+        size(net::mod_sync::MAX_SYNC_ARCHIVE_BYTES),
     )
+}
+
+/// The hint for a mod whose files do not fit into a package.
+fn pack_hint(error: &KjkmError) -> String {
+    match error {
+        KjkmError::LimitExceeded(_) => pack_limits_text(),
+        _ => "Ensure all entry paths are lowercase ASCII without Windows reserved names or symlinks escaping the mod folder.".to_string(),
+    }
 }
 
 /// Advisory co-op sync warnings for a packed redistributable mod:
@@ -462,6 +664,7 @@ pub fn exec_sign(
     let out = match format {
         OutputFormat::Json => json!({
             "schema_version": 1,
+            "ok": true,
             "status": "ok",
             "output": target.display().to_string(),
             "mod_digest": digest,
@@ -534,7 +737,10 @@ pub fn exec_verify(
                 foreign.len(),
                 foreign[0]
             ),
-            "Re-pack the mod with `kjk mod pack`, which leaves out system files, .git/, .claude/, .kjk-studio/, a top-level target/ folder and *.ndb files.",
+            &format!(
+                "Re-pack the mod with `kjk mod pack`, which leaves out {}.",
+                vfs::LEFT_OUT_OF_MODS
+            ),
         );
     }
     if let Err(err) = record::check_level_files(&manifest, &source) {
@@ -600,6 +806,7 @@ pub fn exec_verify(
     let out = match format {
         OutputFormat::Json => json!({
             "schema_version": 1,
+            "ok": true,
             "status": "ok",
             "mod_id": manifest.id,
             "version": manifest.version,
@@ -673,7 +880,8 @@ pub fn exec_test(
         {
             Ok(exports) => checks.push(json!({
                 "check": "wasm_stateless_sandbox",
-                "status": "ok",
+                "ok": true,
+            "status": "ok",
                 "exports": exports,
             })),
             Err(err) => failures.push(json!({
@@ -700,7 +908,8 @@ pub fn exec_test(
         {
             Ok(()) => checks.push(json!({
                 "check": "view_wasm_sandbox",
-                "status": "ok",
+                "ok": true,
+            "status": "ok",
             })),
             Err(err) => failures.push(json!({
                 "code": "KJK-W002",
@@ -726,7 +935,8 @@ pub fn exec_test(
         match (step_world(), step_world()) {
             (Ok(a), Ok(b)) if a == b => checks.push(json!({
                 "check": "determinism",
-                "status": "ok",
+                "ok": true,
+            "status": "ok",
                 "ticks": 60,
                 "hash": a.0.to_string(),
                 "authority_hash": a.1.to_string(),
@@ -772,7 +982,8 @@ pub fn exec_test(
         match run_rollback() {
             Ok(true) => checks.push(json!({
                 "check": "rollback_rewind",
-                "status": "ok",
+                "ok": true,
+            "status": "ok",
                 "rewind_ticks": 20,
             })),
             Ok(false) => failures.push(json!({
@@ -792,13 +1003,18 @@ pub fn exec_test(
 
     let ok = failures.is_empty();
     let out = match format {
-        OutputFormat::Json => json!({
+        OutputFormat::Json => crate::mod_reports::checked(json!({
             "schema_version": 1,
             "status": if ok { "ok" } else { "error" },
             "mod_id": manifest.id,
+            "error": (!ok).then(|| {
+                let all = checks.len() + failures.len();
+                format!("{} of {all} tests of the mod failed.", failures.len())
+            }),
+            "hint": (!ok).then_some("read `diagnostics`, which has the reason for each test"),
             "checks": checks,
             "diagnostics": failures,
-        })
+        }))
         .to_string(),
         OutputFormat::Text => {
             if ok {

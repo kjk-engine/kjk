@@ -147,6 +147,13 @@ impl AnimationIr {
     /// `p_kreiastunt` names its clips' root `p_kreiastunt01`, and Kreia
     /// gets up from the morgue's slab on them (`101kreia`).
     pub fn bind(&self, model: &ModelIr) -> Vec<Option<usize>> {
+        self.bind_under(model, None)
+    }
+
+    /// Like [`Self::bind`], but restricts binding to nodes at or under
+    /// `root_override` when provided (falling back to `self.root`), avoiding a
+    /// full `AnimationIr` clone when binding upper-body variants.
+    pub fn bind_under(&self, model: &ModelIr, root_override: Option<&str>) -> Vec<Option<usize>> {
         let n_nodes = model.nodes.len();
         let mut bound = vec![None; n_nodes];
         if self.tracks.is_empty() || n_nodes == 0 {
@@ -160,9 +167,8 @@ impl AnimationIr {
             }
             h
         };
-        let root = self
-            .root
-            .as_deref()
+        let root = root_override
+            .or(self.root.as_deref())
             .filter(|r| model.node_index(r).is_some());
         let table = (self.tracks.len().saturating_mul(n_nodes) > 128
             && n_nodes <= (u16::MAX as usize))

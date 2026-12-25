@@ -334,11 +334,8 @@ fn economy(scratch: &Scratch, modules: &Modules) -> Result<PathBuf, String> {
 fn stocks(game: &Game) -> Vec<Vec<u32>> {
     let table = game.world.mod_kv().data().tables.named(MARKETS, "markets");
     let rows = table.into_iter().flat_map(|table| table.from(&[]));
-    let percent = |bytes: &[u8]| {
-        let bytes = bytes.try_into().unwrap_or_default();
-        u32::from_le_bytes(bytes) / 10_000
-    };
-    rows.map(|(_, value)| value.chunks_exact(4).map(percent).collect())
+    let percent = |bytes: &[u8; 4]| u32::from_le_bytes(*bytes) / 10_000;
+    rows.map(|(_, value)| value.as_chunks().0.iter().map(percent).collect())
         .collect()
 }
 
@@ -616,7 +613,7 @@ pub fn cost_of_fuel(modules: &Modules) -> Result<String, String> {
     let spent = |game: &Game| {
         let costs = game.world.mod_costs();
         let own = costs.into_iter().find(|cost| cost.mod_id == "broker");
-        own.map(|own| own.cost).unwrap_or_default()
+        own.map(|own| own.cost).unwrap_or_else(Default::default)
     };
     let mut lines = Vec::new();
     for (name, topic) in WORK {
@@ -692,7 +689,7 @@ fn on_event(ctx) {
                     .into_iter()
                     .map(|cost| cost.cost)
                     .next()
-                    .unwrap_or_default()
+                    .unwrap_or_else(Default::default)
             };
             let before = spent(&game);
             tell(&mut game, topic, [None, None]);
@@ -718,6 +715,7 @@ fn on_event(ctx) {
 /// The checks of the group "mod campaigns".
 pub fn probes(modules: &Modules) -> Checks {
     let mut checks = Checks::new();
+    #[allow(clippy::type_complexity)]
     let mut run = |name: &'static str, of: &dyn Fn(&Scratch) -> Result<(bool, String), String>| {
         let result = Scratch::new("campaign")
             .and_then(|scratch| of(&scratch))

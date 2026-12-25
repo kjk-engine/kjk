@@ -1,0 +1,670 @@
+//! What is drawn of the host's snapshots, in a session with several active
+//! cells.
+//!
+//! Each cell has its own picture: its two snapshots around remote time, in the
+//! cell's own frame, and the way from there to the view, the frame that
+//! everything is shown in. The view is a frame of the cell with the player's
+//! body. Most entities are drawn from these snapshots as they are.
+//!
+//! An entity is **moved** when the snapshots alone would draw it twice, never,
+//! or at an old place: it goes from one cell to another (`crossings`), its row
+//! waits (`codec::CellRebuilt::newest`), or two cells have it. Such an entity
+//! is taken out of all pictures and put into the picture of the cell that
+//! `crossings::drawn` names. It goes in a straight line from its last known
+//! place to its next one. Each place is converted with the frames of its own
+//! tick, so an entity that steps off a moving ship does not jump.
+//!
+//! When the client learns later than it drew where a moved entity was, the
+//! picture does not jump either: the difference shrinks to nothing within
+//! `SMOOTH_US`.
+//!
+//! Places are compared in metres from where the origin of a cell was before it
+//! ever moved (`CellFrame::moved_steps`), so a moved origin changes nothing.
+//!
+//! A snapshot with moved entities is a copy, which takes time. So a picture
+//! that has the same moved entities at the same places as before is not made
+//! again (`Painted`).
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+use sim::{
+    CellFrame, CellId, DetQuat, EntityState, FRAME_STEP_MM, Presented, Rebase, RigidXform, SimId,
+    Snapshot, TickRate,
+};
+
+use super::super::cells_msg::MAX_CELLS;
+use super::super::crossings::{ClientCrossings, drawn};
+use super::super::spots::Spot;
+use super::{SNAP_UNITS, UNITS_PER_METRE, tick_at, time_us};
+use crate::codec::{CellRebuilt, ClientRing};
+
+/// How long the picture of an entity needs to reach a place that the client
+/// learned late.
+const SMOOTH_US: i64 = 100_000;
+/// A smaller difference than this is not smoothed, in metres.
+const SAME_M: f64 = 0.001;
+
+/// A cell as it is drawn, besides the one with the player's body.
+#[derive(Debug, Clone)]
+pub struct CellPicture {
+    pub cell: CellId,
+    /// The host's snapshots around remote time, in the cell's own frame.
+    pub shown: Presented,
+    /// The way from there to the view, at remote time.
+    pub way: RigidXform,
+}
+
+/// A place in metres, seen from where the origin of a cell was before it ever
+/// moved.
+type Place = [f64; 3];
+
+fn plus(a: Place, b: Place) -> Place {
+    std::array::from_fn(|axis| a[axis] + b[axis])
+}
+
+/// The way from `b` to `a`.
+fn minus(a: Place, b: Place) -> Place {
+    std::array::from_fn(|axis| a[axis] - b[axis])
+}
+
+fn blend(from: Place, to: Place, alpha: f64) -> Place {
+    std::array::from_fn(|axis| from[axis] + (to[axis] - from[axis]) * alpha)
+}
+
+fn length(way: Place) -> f64 {
+    way.iter().map(|axis| axis * axis).sum::<f64>().sqrt()
+}
+
+fn is_same(a: Place, b: Place) -> bool {
+    length(minus(a, b)) <= SAME_M
+}
+
+fn metres(mm: [i64; 3]) -> Place {
+    mm.map(|mm| mm as f64 / 1000.0)
+}
+
+fn way_of(metres: Place) -> RigidXform {
+    RigidXform::by_mm(metres.map(|axis| (axis * 1000.0).round() as i64))
+}
+
+/// Where a frame is in another one or in the universe.
+#[derive(Debug, Clone, Copy, Default)]
+struct Pose {
+    at: Place,
+    rot: DetQuat,
+}
+
+impl Pose {
+    /// The frame of a cell in the frame of its parent.
+    fn of(frame: &CellFrame) -> Pose {
+        let less = frame.origin_um.map(|um| f64::from(um) / 1e6);
+        Pose {
+            at: plus(metres(frame.origin_mm), less),
+            rot: frame.rot,
+        }
+    }
+
+    /// A place in this frame, seen from the outer one.
+    fn apply(self, place: Place) -> Place {
+        plus(self.at, self.rot.turn(place))
+    }
+
+    /// This frame, when the outer one is itself at `outer`.
+    fn within(self, outer: Pose) -> Pose {
+        Pose {
+            at: outer.apply(self.at),
+            rot: outer.rot.after(self.rot),
+        }
+    }
+
+    /// This frame seen from the frame `to`, when both are in the same outer one.
+    fn seen_from(self, to: Pose) -> Pose {
+        let back = to.rot.inverse();
+        Pose {
+            at: back.turn(minus(self.at, to.at)),
+            rot: match self.rot == to.rot {
+                true => DetQuat::IDENTITY,
+                false => back.after(self.rot),
+            },
+        }
+    }
+
+    fn towards(self, to: Pose, alpha: f64) -> Pose {
+        Pose {
+            at: blend(self.at, to.at, alpha),
+            rot: match self.rot == to.rot {
+                true => self.rot,
+                false => self.rot.towards(to.rot, alpha),
+            },
+        }
+    }
+}
+
+/// The way from a frame whose origin was moved by `steps` to the frame as it
+/// was before.
+fn back(steps: [i32; 3]) -> Place {
+    metres(steps.map(|steps| i64::from(steps) * FRAME_STEP_MM))
+}
+
+/// How far `at_us` is on the way from the time `from` to the time `to`, from 0
+/// to 1.
+fn alpha(at_us: i64, from: i64, to: i64) -> f64 {
+    ((at_us - from) as f64 / (to - from).max(1) as f64).clamp(0.0, 1.0)
+}
+
+/// What the client has of all cells.
+pub(super) struct Known<'a> {
+    pub rate: TickRate,
+    pub rings: Vec<(CellId, &'a ClientRing<CellRebuilt>)>,
+    pub crossings: &'a ClientCrossings,
+}
+
+/// The two snapshots that the picture of a cell is between. They are the same
+/// one when the client has none on one side.
+type Ends<'a> = [&'a CellRebuilt; 2];
+
+/// Which state of an entity it is: the one in this cell at this tick.
+type Source = (CellId, u64);
+
+/// The two states that an entity is drawn between.
+type Way = (Source, Option<Source>);
+
+/// The state of an entity in one snapshot.
+#[derive(Clone, Copy)]
+struct Seen<'a> {
+    source: Source,
+    /// The time of that tick.
+    us: i64,
+    state: &'a EntityState,
+    place: Place,
+    /// It turns the axes of the cell of `source` into those of `place`.
+    rot: DetQuat,
+}
+
+/// The way of a moved entity from its last known place to the next, in the
+/// frame of the cell where it was last.
+struct Line<'a> {
+    from: Seen<'a>,
+    to: Option<Seen<'a>>,
+}
+
+impl Line<'_> {
+    fn at(&self, us: i64) -> Place {
+        self.to.as_ref().map_or(self.from.place, |to| {
+            blend(self.from.place, to.place, alpha(us, self.from.us, to.us))
+        })
+    }
+
+    fn cell(&self) -> CellId {
+        self.from.source.0
+    }
+
+    fn sources(&self) -> Way {
+        (self.from.source, self.to.as_ref().map(|to| to.source))
+    }
+}
+
+impl<'a> Known<'a> {
+    fn ring(&self, cell: CellId) -> Option<&'a ClientRing<CellRebuilt>> {
+        let mut rings = self.rings.iter();
+        rings.find(|(id, _)| *id == cell).map(|(_, ring)| *ring)
+    }
+
+    fn ends(&self, cell: CellId, us: i64) -> Option<Ends<'a>> {
+        let (before, after) = self.ring(cell)?.around(tick_at(self.rate, us));
+        Some([before.or(after)?, after.or(before)?])
+    }
+
+    /// Where the origin of `cell` is in the universe at `tick`, if it had never
+    /// been moved. The client needs the frames of all its parents at the same
+    /// tick, because a parent whose origin moves changes the places in it.
+    fn origin_at(&self, cell: CellId, tick: u64) -> Option<Pose> {
+        let mut frame = &self.ring(cell)?.get(tick)?.frame;
+        let mut origin = Pose::of(frame);
+        origin.at = origin.apply(back(frame.moved_steps).map(|axis| -axis));
+        // More parents than cells would go in a circle.
+        for _ in 0..MAX_CELLS {
+            let Some(parent) = frame.parent else {
+                return Some(origin);
+            };
+            frame = &self.ring(parent)?.get(tick)?.frame;
+            origin = origin.within(Pose::of(frame));
+        }
+        None
+    }
+
+    /// The same at `us`, between the two nearest ticks at which it is known.
+    fn origin(&self, cell: CellId, us: i64) -> Option<Pose> {
+        let at = |made: &CellRebuilt| {
+            let tick = made.state.tick;
+            Some((time_us(self.rate, tick), self.origin_at(cell, tick)?))
+        };
+        let (ring, tick) = (self.ring(cell)?, tick_at(self.rate, us));
+        let before = ring.before(tick + 1).find_map(at);
+        let after = ring.after(tick).find_map(at);
+        let [from, to] = [before.or(after)?, after.or(before)?];
+        Some(from.1.towards(to.1, alpha(us, from.0, to.0)))
+    }
+
+    /// The frame of `cell` seen from that of `to` at `us`, both as they were
+    /// before their origins ever moved.
+    fn way(&self, cell: CellId, to: CellId, us: i64) -> Option<Pose> {
+        if cell == to {
+            return Some(Pose::default());
+        }
+        Some(self.origin(cell, us)?.seen_from(self.origin(to, us)?))
+    }
+
+    /// The way from one frame to another at `us`.
+    fn way_between(&self, from: Spot, to: Spot, us: i64) -> Option<RigidXform> {
+        let way = self.way(from.cell?, to.cell?, us)?;
+        let at = minus(way.apply(back(from.moved_steps)), back(to.moved_steps));
+        Some(RigidXform {
+            from: way.rot,
+            ..way_of(at)
+        })
+    }
+
+    /// The snapshots of the cell of `view` after the tick `last` and before
+    /// `next`, in that frame.
+    pub fn between(&self, view: Spot, last: u64, next: u64) -> impl Iterator<Item = Arc<Snapshot>> {
+        let later = view.cell.and_then(|cell| self.ring(cell)).into_iter();
+        let later = later.flat_map(move |ring| ring.after(last));
+        (later.take_while(move |made| made.state.tick < next))
+            .map(move |made| paint(made, view, &[], &[]))
+    }
+
+    /// The last snapshot of the cell of `view` before `next`, in that frame.
+    pub fn before(&self, view: Spot, next: u64) -> Option<Arc<Snapshot>> {
+        let made = self.ring(view.cell?)?.before(next).next()?;
+        Some(paint(made, view, &[], &[]))
+    }
+
+    /// The newest state of `id` in the snapshot of `cell` at `tick`.
+    fn seen(&self, id: SimId, cell: CellId, tick: u64) -> Option<Seen<'a>> {
+        let made = self.ring(cell)?.get(tick)?;
+        let (since, state) = made.newest(id)?;
+        let place = made.newest_place(id)?;
+        Some(Seen {
+            source: (cell, since),
+            us: time_us(self.rate, since),
+            state,
+            place: plus(place.at.map(f64::from), back(place.moved_steps)),
+            rot: DetQuat::IDENTITY,
+        })
+    }
+
+    /// The way of `id` at `us`, or nothing when it is in no cell then.
+    fn line(&self, id: SimId, us: i64) -> Option<Line<'a>> {
+        let find = |tick| {
+            let shown = |made: &CellRebuilt, id| Some(made.newest(id)?.0);
+            drawn(id, tick, self.crossings, &self.rings, shown)
+        };
+        let tick = tick_at(self.rate, us);
+        let now = find(tick)?;
+        let from = self.seen(id, now.cell, now.tick)?;
+        let crosses = || self.crossings.entities().any(|other| other == id);
+        let to = match now.next {
+            Some(next) => self.seen(id, now.cell, next),
+            None if crosses() => {
+                let later = self.rings.iter().flat_map(|(_, ring)| ring.after(tick));
+                let ticks: BTreeSet<u64> = later.map(|made| made.state.tick).collect();
+                let mut later = ticks.into_iter().filter_map(find);
+                let there = later.find(|there| there.cell != now.cell);
+                there.and_then(|there| self.seen(id, there.cell, there.tick))
+            }
+            None => None,
+        };
+        let to = to.and_then(|to| {
+            let way = self.way(to.source.0, now.cell, to.us)?;
+            Some(Seen {
+                place: way.apply(to.place),
+                rot: way.rot,
+                ..to
+            })
+        });
+        Some(Line { from, to })
+    }
+}
+
+/// How far an entity is drawn from its real place.
+#[derive(Debug, Clone, Copy)]
+struct Offset {
+    begun_us: i64,
+    way: Place,
+}
+
+impl Offset {
+    fn at(&self, us: i64) -> Place {
+        let left = 1.0 - (us - self.begun_us) as f64 / SMOOTH_US as f64;
+        self.way.map(|axis| axis * left.max(0.0))
+    }
+}
+
+/// A moved entity in a snapshot of its picture.
+#[derive(Clone, Copy)]
+struct Put<'a> {
+    id: SimId,
+    source: Source,
+    state: &'a EntityState,
+    /// In the frame of the picture.
+    place: Place,
+    /// It turns the axes of the cell of `source` into those of the picture.
+    rot: DetQuat,
+}
+
+/// A snapshot of a picture, and what was changed in it.
+#[derive(Debug, Clone)]
+struct Painted {
+    tick: u64,
+    moved_steps: [i32; 3],
+    /// The entities that were put into it, by rising id.
+    put: Vec<(SimId, Source, Place)>,
+    /// The entities that were taken out of it, by rising id.
+    gone: Vec<SimId>,
+    snapshot: Arc<Snapshot>,
+}
+
+impl Painted {
+    fn new(made: &CellRebuilt, spot: Spot, put: &[Put<'_>], gone: Vec<SimId>) -> Painted {
+        Painted {
+            tick: made.state.tick,
+            moved_steps: spot.moved_steps,
+            put: (put.iter())
+                .map(|put| (put.id, put.source, put.place))
+                .collect(),
+            snapshot: paint(made, spot, put, &gone),
+            gone,
+        }
+    }
+
+    /// Whether a new one with these parts would be the same.
+    fn is(&self, tick: u64, spot: Spot, put: &[Put<'_>], gone: &[SimId]) -> bool {
+        self.tick == tick
+            && self.moved_steps == spot.moved_steps
+            && self.gone == gone
+            && self.put.len() == put.len()
+            && (self.put.iter().zip(put)).all(|((id, source, place), put)| {
+                (*id, *source) == (put.id, put.source) && is_same(*place, put.place)
+            })
+    }
+}
+
+/// The snapshot `made` in the frame `spot` of the same cell, with the entities
+/// of `put` and without those of `gone`.
+fn paint(made: &CellRebuilt, spot: Spot, put: &[Put<'_>], gone: &[SimId]) -> Arc<Snapshot> {
+    let way = spot.since(made.frame.moved_steps);
+    if way == RigidXform::IDENTITY && put.is_empty() && gone.is_empty() {
+        return made.snapshot.clone();
+    }
+    let mut snapshot = (*made.snapshot).clone();
+    if way != RigidXform::IDENTITY {
+        snapshot.rebase(way);
+    }
+    let entities = &mut snapshot.entities;
+    if !gone.is_empty() {
+        entities.retain(|entity| gone.binary_search(&entity.id).is_err());
+    }
+    for put in put {
+        let mut state = *put.state;
+        if put.rot != DetQuat::IDENTITY {
+            state.rebase(RigidXform {
+                from: put.rot,
+                ..RigidXform::IDENTITY
+            });
+        }
+        let way = minus(put.place, state.position.map(f64::from));
+        state.rebase(way_of(way));
+        match entities.binary_search_by_key(&put.id, |entity| entity.id) {
+            Ok(at) => entities[at] = state,
+            Err(at) => entities.insert(at, state),
+        }
+    }
+    Arc::new(snapshot)
+}
+
+/// The picture of one cell between two of its snapshots.
+#[derive(Debug, Clone)]
+struct Picture {
+    cell: CellId,
+    /// The frame that both snapshots are in. It is the view for the cell that
+    /// is shown, and for the others their frame in the later snapshot.
+    spot: Spot,
+    ends: [Painted; 2],
+}
+
+impl Picture {
+    fn ticks(&self) -> [u64; 2] {
+        self.ends.each_ref().map(|end| end.tick)
+    }
+
+    /// How far the picture is from the first snapshot to the second at `us`.
+    fn alpha(&self, rate: TickRate, us: i64) -> f64 {
+        let [begins, stops] = self.ticks().map(|tick| time_us(rate, tick));
+        alpha(us, begins, stops)
+    }
+
+    /// Where the picture has `id` at `us`.
+    fn place(&self, rate: TickRate, id: SimId, us: i64) -> Option<Place> {
+        let to = self.ends[1].snapshot.get(id)?;
+        let from = self.ends[0].snapshot.get(id).unwrap_or(to);
+        let [from, to] = [from, to].map(|state| state.position.map(f64::from));
+        let place = blend(from, to, self.alpha(rate, us));
+        Some(plus(place, back(self.spot.moved_steps)))
+    }
+}
+
+/// A cell whose picture is made, the two snapshots of it, and the frame that
+/// they are painted in.
+type Pair<'a> = (CellId, Ends<'a>, Spot);
+
+/// The entities that two lists of rows have both. Both lists rise by id.
+fn in_both<'a>(a: &'a CellRebuilt, b: &'a CellRebuilt) -> impl Iterator<Item = SimId> + 'a {
+    let ids = |made: &'a CellRebuilt| made.state.parts.entities.iter().map(|row| row.id);
+    let mut others = ids(b).peekable();
+    ids(a).filter(move |id| {
+        while others.next_if(|other| other < id).is_some() {}
+        others.peek() == Some(id)
+    })
+}
+
+/// The pictures of all cells at one time.
+#[derive(Debug, Default)]
+pub(super) struct Pictures {
+    cells: Vec<Picture>,
+    /// How the moved entities of `cells` went.
+    ways: BTreeMap<SimId, Way>,
+    offsets: BTreeMap<SimId, Offset>,
+    /// What the client knew when it made `cells`.
+    news: u64,
+    /// Goes up when the pictures are made again.
+    pub version: u64,
+    /// The time of the last `draw`.
+    us: i64,
+    /// The cells besides the one with the player's body.
+    pub others: Vec<CellPicture>,
+}
+
+impl Pictures {
+    /// Moves the pictures on to `us`. `news` changes whenever the client learns
+    /// something. The cell of `view` is painted in that frame.
+    pub fn draw(&mut self, known: &Known<'_>, news: u64, us: i64, view: Spot) {
+        let pair = |(cell, _): &(CellId, _)| {
+            let ends = known.ends(*cell, us)?;
+            let spot = match view.cell == Some(*cell) {
+                true => view,
+                false => Spot::of(&ends[1].frame),
+            };
+            Some((*cell, ends, spot))
+        };
+        let pairs: Vec<Pair<'_>> = known.rings.iter().filter_map(pair).collect();
+        let drawn = self.cells.iter().map(|one| (one.spot, one.ticks()));
+        let wanted = (pairs.iter()).map(|(_, ends, spot)| (*spot, ends.map(|end| end.state.tick)));
+        if !drawn.eq(wanted) || (self.news != news && self.is_elsewhere(known, us)) {
+            self.make(known, &pairs, us);
+            self.version += 1;
+        }
+        self.news = news;
+        self.us = us;
+        self.show_others(known, us, view);
+    }
+
+    /// Whether an entity is now in another cell than in its picture. Everything
+    /// else that is new can wait for the next two snapshots.
+    fn is_elsewhere(&self, known: &Known<'_>, us: i64) -> bool {
+        known.crossings.entities().any(|id| {
+            let now = known.line(id, us).map(|line| line.cell());
+            now != self.ways.get(&id).map(|((cell, _), _)| *cell)
+        })
+    }
+
+    /// The two snapshots of the picture that is painted in the frame `view`.
+    pub fn of(&self, view: Spot) -> Option<[&Arc<Snapshot>; 2]> {
+        let picture = self.cells.iter().find(|one| one.spot == view)?;
+        Some(picture.ends.each_ref().map(|end| &end.snapshot))
+    }
+
+    /// The entities that the snapshots of `pairs` alone would draw wrong, by
+    /// rising id.
+    fn moved(&self, known: &Known<'_>, pairs: &[Pair<'_>]) -> Vec<SimId> {
+        let mut moved: Vec<SimId> = known.crossings.entities().collect();
+        moved.extend(self.offsets.keys());
+        for (at, (_, ends, _)) in pairs.iter().enumerate() {
+            for end in ends {
+                let rows = &end.state.parts.entities;
+                moved.extend(end.state.waiting().map(|at| rows[at as usize].id));
+                for (_, others, _) in &pairs[..at] {
+                    moved.extend(others.iter().flat_map(|other| in_both(end, other)));
+                }
+            }
+        }
+        moved.sort_unstable();
+        moved.dedup();
+        moved
+    }
+
+    /// Makes the picture of each cell of `pairs`.
+    fn make(&mut self, known: &Known<'_>, pairs: &[Pair<'_>], us: i64) {
+        let moved = self.moved(known, pairs);
+        let mut put: Vec<[Vec<Put<'_>>; 2]> = vec![Default::default(); pairs.len()];
+        let mut ways = BTreeMap::new();
+        for id in &moved {
+            let line = known.line(*id, us);
+            let offset = line
+                .as_ref()
+                .and_then(|line| self.offset(known, *id, line, us));
+            match offset {
+                Some(offset) => self.offsets.insert(*id, offset),
+                None => self.offsets.remove(id),
+            };
+            let Some(line) = line else {
+                continue;
+            };
+            ways.insert(*id, line.sources());
+            let Some(at) = pairs.iter().position(|(cell, ..)| *cell == line.cell()) else {
+                continue;
+            };
+            let (_, ends, spot) = &pairs[at];
+            for (end, put) in ends.iter().zip(&mut put[at]) {
+                let there = time_us(known.rate, end.state.tick);
+                let smooth = offset.map_or(Place::default(), |offset| offset.at(there));
+                let seen = line.to.filter(|to| to.us <= there).unwrap_or(line.from);
+                put.push(Put {
+                    id: *id,
+                    source: seen.source,
+                    state: seen.state,
+                    rot: seen.rot,
+                    place: minus(plus(line.at(there), smooth), back(spot.moved_steps)),
+                });
+            }
+        }
+        let pictures = (pairs.iter().zip(&put))
+            .map(|(pair, put)| self.picture(pair, put, &moved))
+            .collect();
+        self.cells = pictures;
+        self.ways = ways;
+    }
+
+    /// The picture of `pair` without the entities `moved`, but with those of
+    /// `put`.
+    fn picture(&self, pair: &Pair<'_>, put: &[Vec<Put<'_>>; 2], moved: &[SimId]) -> Picture {
+        let (cell, ends, spot) = *pair;
+        let mut had: Vec<&Painted> = (self.cells.iter())
+            .filter(|one| one.cell == cell)
+            .flat_map(|one| &one.ends)
+            .collect();
+        let paint = |end: usize, had: &[&Painted]| {
+            let (made, put) = (ends[end], &put[end][..]);
+            let is_put = |id: &SimId| put.binary_search_by_key(id, |put| put.id).is_ok();
+            let is_gone = |id: &&SimId| !is_put(id) && made.newest(**id).is_some();
+            let gone: Vec<SimId> = moved.iter().filter(is_gone).copied().collect();
+            // Those that the snapshot has just so stay as they are.
+            let way = spot.since(made.frame.moved_steps);
+            let is_there = |put: &&Put<'_>| {
+                let there = way.apply_metres(put.state.position).map(f64::from);
+                put.source == (cell, made.state.tick) && is_same(put.place, there)
+            };
+            let put: Vec<Put<'_>> = put.iter().filter(|put| !is_there(put)).copied().collect();
+            let mut had = had.iter();
+            let same = had.find(|had| had.is(made.state.tick, spot, &put, &gone));
+            same.map_or_else(
+                || Painted::new(made, spot, &put, gone),
+                |same| (*same).clone(),
+            )
+        };
+        let later = paint(1, &had);
+        had.push(&later);
+        let earlier = paint(0, &had);
+        Picture {
+            cell,
+            spot,
+            ends: [earlier, later],
+        }
+    }
+
+    /// How far `id` has to be drawn from its real place, so that it does not
+    /// jump from where it was drawn until now. `line` is its way from now on.
+    fn offset(&self, known: &Known<'_>, id: SimId, line: &Line<'_>, us: i64) -> Option<Offset> {
+        let old = self.offsets.get(&id).copied();
+        let has = |one: &&Picture| one.ends[1].snapshot.get(id).is_some();
+        let changed = || {
+            let picture = self.cells.iter().find(has)?;
+            let ticks = picture.ticks();
+            let plain = ((picture.cell, ticks[0]), Some((picture.cell, ticks[1])));
+            let went = self.ways.get(&id).copied().unwrap_or(plain);
+            let goes_on = went.1 == Some(line.from.source) && line.from.us <= us;
+            if went == line.sources() || goes_on {
+                return None;
+            }
+            // The last time at which the old picture was right.
+            let last = self.us.max(time_us(known.rate, ticks[1]).min(us));
+            let line = known.line(id, last)?;
+            let way = known.way(picture.cell, line.cell(), last)?;
+            let was = way.apply(picture.place(known.rate, id, last)?);
+            let way = minus(was, line.at(last));
+            let expected = old.map_or(Place::default(), |old| old.at(last));
+            (!is_same(way, expected)).then_some(Offset {
+                begun_us: last,
+                way,
+            })
+        };
+        let far = f64::from(SNAP_UNITS / UNITS_PER_METRE);
+        let is_left = |offset: &Offset| us - offset.begun_us < SMOOTH_US;
+        (changed().or(old)).filter(|offset| is_left(offset) && length(offset.way) < far)
+    }
+
+    fn show_others(&mut self, known: &Known<'_>, us: i64, view: Spot) {
+        let show = |one: &Picture| {
+            let way = known.way_between(one.spot, view, us)?;
+            let [from, current] = one.ends.each_ref().map(|end| end.snapshot.clone());
+            Some(CellPicture {
+                cell: one.cell,
+                shown: Presented::between(from, current, one.alpha(known.rate, us) as f32),
+                way,
+            })
+        };
+        let others = self.cells.iter().filter(|one| view.cell != Some(one.cell));
+        self.others = others.filter_map(show).collect();
+    }
+}

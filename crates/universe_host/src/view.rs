@@ -27,6 +27,8 @@ pub struct Asks {
 /// A script sends players to another module.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Leaving {
+    /// Only the players in this cell go. None when all of them do.
+    pub cell: Option<CellId>,
     pub module: String,
     pub waypoint: String,
     /// The seats that go, by rising number.
@@ -52,13 +54,13 @@ pub struct UniverseView {
     /// The ships that are on their way to a place of another universe of the server, each
     /// with the number of that universe (`Universe::bound_elsewhere`).
     pub departing: Vec<(SimId, u16)>,
-    /// The cells with the character of a player, who can have lost the connection
-    /// (`Universe::held_cells`).
-    pub held: BTreeSet<CellId>,
     /// The portals that each player's character can go through now.
     pub gates: BTreeMap<Seat, Vec<u32>>,
     /// The cells of each player, when they were wanted.
     pub interest: Option<Vec<SeatInterest>>,
+    /// The cells with the character of a seat, also of a seat without a player
+    /// (`Universe::cells_with_characters`). They are read with `interest`.
+    pub inhabited: BTreeSet<CellId>,
     /// Who holds the game, if anybody does.
     pub paused_by: Option<Seat>,
     pub leaving: Vec<Leaving>,
@@ -96,7 +98,11 @@ impl Viewer {
         }
         let wanted_sites = universe.wanted_sites();
         let departing = universe.bound_elsewhere();
-        let held = universe.held_cells();
+        let interest = asks.interest || crossed;
+        let inhabited = match interest {
+            true => universe.cells_with_characters(),
+            false => BTreeSet::new(),
+        };
         let events = universe.take_mod_events();
         let copy = asks.copy.then(|| Box::new(universe.checkpoint()));
         let universe = &*universe;
@@ -107,7 +113,6 @@ impl Viewer {
             frame.is_some_and(|frame| frame.kind != CellKind::Space)
         };
         let doors = Doors::of(universe);
-        let interest = asks.interest || crossed;
         let of_seat = |seat: &Seat| doors.interest(*seat, snapshots, &asks.added);
         UniverseView {
             frames: (snapshots.keys())
@@ -121,14 +126,15 @@ impl Viewer {
             living,
             wanted_sites,
             departing,
-            held,
             gates: (asks.seats.iter())
                 .map(|seat| (*seat, doors.gates(*seat, snapshots)))
                 .collect(),
             interest: interest.then(|| asks.seats.iter().map(of_seat).collect()),
+            inhabited,
             paused_by: universe.campaign().paused_by,
             leaving: (universe.module_transitions().iter())
                 .map(|transition| Leaving {
+                    cell: transition.cell,
                     module: transition.module.clone(),
                     waypoint: transition.waypoint.clone(),
                     movers: universe.movers(transition),

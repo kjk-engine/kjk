@@ -178,7 +178,7 @@ fn as_text(value: wasm_host::ViewBusValue) -> String {
         Value::Ratio(part, whole) => format!("{part}/{whole}"),
         Value::Text(text) => text,
         Value::Color(color) => format!("{color:?}"),
-        Value::Icon(icon) => icon.unwrap_or_default(),
+        Value::Icon(icon) => icon.unwrap_or_else(String::new),
         Value::Vec2 { x, y, visible } if visible => format!("{x:.0},{y:.0}"),
         Value::Vec2 { .. } => "hidden".into(),
     }
@@ -591,9 +591,9 @@ fn on_event(ctx) {
         format!(
             "The script failed {} time ({}). The module failed {} times ({}). Nothing that they did stayed, and both heard the next event.",
             script.events.faults,
-            script.events.last_fault.unwrap_or_default(),
+            script.events.last_fault.unwrap_or_else(String::new),
             module.events.faults,
-            module.events.last_fault.unwrap_or_default(),
+            module.events.last_fault.unwrap_or_else(String::new),
         ),
     ))
 }
@@ -858,6 +858,7 @@ fn native(scratch: &Scratch) -> Result<(bool, String), String> {
 /// The checks of the group "mod events".
 pub fn probes(modules: &Modules) -> Checks {
     let mut checks = Checks::new();
+    #[allow(clippy::type_complexity)]
     let mut run = |name: &'static str, of: &dyn Fn(&Scratch) -> Result<(bool, String), String>| {
         let result = Scratch::new("interop")
             .and_then(|scratch| of(&scratch))

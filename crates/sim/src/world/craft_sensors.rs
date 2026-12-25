@@ -166,6 +166,7 @@ pub(super) fn look_around(
     let between_ms = every_ticks * u64::from(clock.msec);
     // With mods, all crafts look first, and then the mods are asked about all looks together.
     let mut looks: Vec<SensorLook<'_>> = Vec::new();
+    #[allow(clippy::type_complexity)]
     let mut waiting: Vec<(SimId, Vec<(f32, SensorContact)>, Vec<Found>)> = Vec::new();
     for own in crafts.iter().filter(|craft| is_due(craft.id)) {
         if own.senses.sensors_m <= 0.0 || own.is_disabled {

@@ -23,7 +23,7 @@ pub mod fog_beams;
 pub mod fog_grid;
 pub mod fx_looks;
 mod gui_scene_view;
-mod lanes;
+pub mod lanes;
 pub mod legacy_blend;
 #[cfg(feature = "probes")]
 pub mod m2_stream_probes;
@@ -34,9 +34,12 @@ pub use entity_cull::probes as entity_cull_probes;
 #[cfg(feature = "probes")]
 pub use first_pose_probes::probes as first_pose_probes;
 #[cfg(feature = "probes")]
+pub use lanes::stuck_probes;
+#[cfg(feature = "probes")]
 pub use legacy_blend::probes as legacy_blend_probes;
 #[cfg(feature = "probes")]
 pub use mesh_shapes::probes as mesh_shapes_probes;
+mod long_spans;
 #[cfg(feature = "disk-shaders")]
 pub(crate) mod lookdev;
 mod loose_sim;
@@ -47,6 +50,8 @@ pub mod mesh_shapes;
 pub mod motion_proxy;
 mod near_cut;
 pub mod own_fx;
+mod parted_spawn;
+mod prepass_material;
 mod prepass_wait;
 pub mod quad_list;
 pub mod rain;

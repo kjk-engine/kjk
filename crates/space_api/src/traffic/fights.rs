@@ -169,7 +169,7 @@ struct Party {
 impl Party {
     fn of(fleet: &super::Fleet) -> Self {
         let hulls = || fleet.ships.iter().map(|ship| u32::from(ship.hull));
-        let (weakest, sum) = (hulls().min().unwrap_or_default(), hulls().sum::<u32>());
+        let (weakest, sum) = (hulls().min().unwrap_or(0), hulls().sum::<u32>());
         let others = (fleet.ships.len() as u32).saturating_sub(1).max(1);
         Self {
             of: fleet.of,
@@ -211,7 +211,7 @@ impl Party {
     /// The ships lose the same share of their hulls as those of the party.
     fn scale(&self, ships: &[FleetShip], ends: &mut [ShipEnd]) {
         let weakest = (0..ships.len()).min_by_key(|nth| ships[*nth].hull);
-        let weakest = weakest.unwrap_or_default();
+        let weakest = weakest.unwrap_or(0);
         if weakest < ends.len() {
             ends.swap(0, weakest);
         }
@@ -256,7 +256,7 @@ impl Meeting {
         while !fight.is_over() && fight.seconds() < LONGEST_S {
             if let Some((side, _)) = helps.filter(|(_, at_s)| *at_s == fight.seconds()) {
                 let ships = self.friends[side].and_then(|friend| friend.entrants(skies));
-                fight.join(vehicles, side, &ships.unwrap_or_default());
+                fight.join(vehicles, side, &ships.unwrap_or_else(Vec::new));
                 has_come = Some(side);
             }
             let called = fight.step(vehicles, has_friends);
@@ -344,7 +344,7 @@ impl Traffic {
         let mut has_come = None;
         while !course.is_over() && course.seconds() < seconds {
             if let Some(helper) = helper.filter(|helper| helper.at_s == course.seconds()) {
-                let ships = self.entrants(skies, helper.fleet).unwrap_or_default();
+                let ships = self.entrants(skies, helper.fleet).unwrap_or_else(Vec::new);
                 course.join(vehicles, helper.side, &ships);
                 has_come = Some(helper);
             }
@@ -644,13 +644,12 @@ impl Traffic {
             friends: friends.map(|friend| friend.and_then(party)),
             nth: SimRng::new(seed, 0).below(COURSES) as u8,
         };
-        if !self.plans.fights.contains_key(&meeting) {
-            let Some(course) = meeting.course(skies) else {
-                return;
-            };
-            self.plans.fights.insert(meeting, course);
-        }
-        let Some(mut course) = self.plans.fights.get(&meeting).cloned() else {
+        let known = self.plans.fights.get(&meeting).cloned();
+        let Some(mut course) = known.or_else(|| {
+            let course = meeting.course(skies)?;
+            self.plans.fights.insert(meeting, course.clone());
+            Some(course)
+        }) else {
             return;
         };
         told.push(TrafficEvent {

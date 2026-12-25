@@ -342,7 +342,7 @@ fn goes_on() -> Result<String, String> {
         let own = fight.drive.step(Command::default(), None);
         let tick = fight.drive.tick;
         let step = saved.step(tick, &input, TICK_MS, StepReason::Authority);
-        if step.universe_hash != own.universe_hash {
+        if step.universe_hash() != own.universe_hash() {
             return Err(format!("the loaded game differs in tick {tick}"));
         }
         shots += fired(&mut fight)?.len();

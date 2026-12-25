@@ -503,7 +503,7 @@ pub fn changed_mod_bytes(before: &[u8], now: &[u8]) -> BTreeMap<String, usize> {
     if before == now {
         return changed;
     }
-    let read = |bytes| decode_kv_sections_blob(bytes, false).unwrap_or_default();
+    let read = |bytes| decode_kv_sections_blob(bytes, false).unwrap_or_else(|_| Vec::new());
     let (before, now) = (read(before), read(now));
     let none: &[(String, KvValue)] = &[];
     let of = |sections: &[KvSection], id: &str| {

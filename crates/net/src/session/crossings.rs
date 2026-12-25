@@ -32,7 +32,7 @@ use crate::wire::varint_len;
 
 /// The most crossings that a host lists for one client, and that a client
 /// remembers. The oldest are left out beyond it.
-const MAX_LISTED: usize = 1024;
+pub const MAX_LISTED: usize = 1024;
 
 /// The crossings that one client has not confirmed. They are numbered from 1
 /// on for each connection.
@@ -206,6 +206,20 @@ impl ClientCrossings {
     pub fn entities(&self) -> impl Iterator<Item = SimId> {
         let needed = self.known.values().filter(|(_, step)| *step != Step::Done);
         needed.map(|(crossing, _)| crossing.entity)
+    }
+
+    /// Whether a crossing of `entity` waits for snapshots, so that the newest
+    /// snapshots may have the entity in no cell.
+    pub fn waits(&self, entity: SimId) -> bool {
+        let mut known = self.known.values();
+        known.any(|(crossing, step)| crossing.entity == entity && *step == Step::Waits)
+    }
+
+    /// The tick of the last known crossing of `entity` up to `tick`.
+    pub fn last(&self, entity: SimId, tick: u64) -> Option<u64> {
+        let known = self.known.values().map(|(crossing, _)| crossing);
+        let of = known.filter(|crossing| crossing.entity == entity && crossing.tick <= tick);
+        of.map(|crossing| crossing.tick).max()
     }
 
     /// The crossings of `entity` in their order, and whether each is applied.

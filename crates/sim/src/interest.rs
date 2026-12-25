@@ -11,12 +11,17 @@ use collision::UNIT;
 use sim_core::universe::{CellFrame, FramePos, Portal};
 use sim_core::{CellId, SimId};
 
+use crate::Instances;
+use crate::anchor;
+pub use crate::anchor::{Moving, moving_with};
 use crate::input::Seat;
-
-use crate::snapshot::Snapshot;
+use crate::snapshot::{EntityState, Snapshot};
 use crate::universe::Universe;
 pub use crate::universe_band::goes_through;
-use crate::universe_band::{Band, fighter_of};
+use crate::universe_band::{Band, Combatant, Place, leads_on};
+pub use crate::universe_near::near;
+pub use crate::universe_traveller::take_through;
+use crate::universe_waits::with_locked;
 
 /// The most cells that one player is sent.
 pub const MAX_SEEN_CELLS: usize = 4;
@@ -26,7 +31,9 @@ pub const MAX_ALWAYS: usize = 16;
 /// cell behind it. A character that runs at 5 m/s needs 6 seconds for this way.
 const PORTAL_M: f32 = 30.0;
 
-/// Why a player is sent a cell. A cell with an earlier reason goes first.
+/// Why a player is sent a cell. A cell with an earlier reason goes first. Only
+/// a cell for which the character waits goes before the windows, because the
+/// character cannot go on without it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Why {
     /// The character that the player plays is there.
@@ -51,8 +58,9 @@ pub struct CellInterest {
     /// The entities there whose changes are always sent, at most `MAX_ALWAYS`.
     /// The player's own body and craft are the first of them.
     pub always: Vec<SimId>,
-    /// The character stands in a doorway to the cell. Until the player's client
-    /// has the cell, it cannot go through, so this cell is sent before others.
+    /// The character stands in a doorway to the cell, or has walked on behind
+    /// it. Until the player's client has the cell, it cannot go through, so this
+    /// cell is sent before others.
     pub waited_for: bool,
 }
 
@@ -114,14 +122,17 @@ impl<'a> Doors<'a> {
     /// The craft that carries the character `body` of the cell `home`: the one in
     /// whose seat it sits, or the one whose inside the cell is.
     fn carrier(&self, body: SimId, home: CellId, snapshots: &Snapshots) -> Option<SimId> {
+        self.sits_in(body, home, snapshots).or_else(|| {
+            let mut insides = self.insides.iter();
+            insides.find_map(|(craft, inside)| (*inside == home).then_some(*craft))
+        })
+    }
+
+    /// The craft of the cell `home` in whose seat the character `body` sits.
+    fn sits_in(&self, body: SimId, home: CellId, snapshots: &Snapshots) -> Option<SimId> {
         let crafts = &snapshots.get(&home)?.crafts;
-        let at = crafts.binary_search_by_key(&body, |(id, _)| *id).ok();
-        at.and_then(|at| crafts[at].1.attached)
-            .map(|on| on.parent)
-            .or_else(|| {
-                let mut insides = self.insides.iter();
-                insides.find_map(|(craft, inside)| (*inside == home).then_some(*craft))
-            })
+        let at = crafts.binary_search_by_key(&body, |(id, _)| *id).ok()?;
+        crafts[at].1.attached.map(|on| on.parent)
     }
 
     /// The cell that a character is in after it stood up from a seat of `craft`. It is the
@@ -154,17 +165,23 @@ impl<'a> Doors<'a> {
     /// The numbers of the portals through which the character of `seat` can go
     /// now. A closed portal is not one of them, and neither is one to a cell
     /// that the player's client has not loaded, when portals wait for clients.
-    /// Neither is one at which an enemy keeps the character in its cell. The
-    /// client moves its character ahead of the host, and asks `goes_through`
-    /// where it goes.
+    /// Neither is one at which an enemy keeps the character in its cell, nor one
+    /// to a cell that moves with the character. The client moves its character
+    /// ahead of the host, and asks `goes_through` where it goes.
     pub fn gates(&self, seat: Seat, snapshots: &Snapshots) -> Vec<u32> {
         let Some(cell) = self.universe.seat_cell(seat) else {
             return Vec::new();
         };
+        let body = snapshots.get(&cell).and_then(|there| there.body(seat));
+        // Who sits in a craft goes where the craft goes.
+        if body.is_some_and(|body| self.sits_in(body.id, cell, snapshots).is_some()) {
+            return Vec::new();
+        }
         let mut gates: Vec<u32> = self
             .out_of(cell)
             .filter(|(portal, other)| portal.spec.open && self.universe.lets_through(seat, *other))
             .filter(|(portal, _)| portal.is_seamless())
+            .filter(|(_, other)| self.can_enter(body, *other))
             .filter(|(portal, _)| !self.is_kept(seat, cell, portal, snapshots))
             .map(|(portal, _)| portal.spec.id)
             .collect();
@@ -172,22 +189,43 @@ impl<'a> Doors<'a> {
         gates
     }
 
+    /// Whether `cell` moves neither with `body` nor with somebody who is locked
+    /// together with it.
+    fn can_enter(&self, body: Option<&EntityState>, cell: CellId) -> bool {
+        body.is_none_or(|body| {
+            with_locked(body.id, body.fighter.as_ref())
+                .all(|one| !anchor::moves(self.universe.frames(), one, cell))
+        })
+    }
+
     /// Whether an enemy at `portal` keeps the character of `seat` in `cell`.
     fn is_kept(&self, seat: Seat, cell: CellId, portal: &Portal, snapshots: &Snapshots) -> bool {
+        if cell != portal.spec.band_owner() {
+            return false;
+        }
         let (Some(there), Some(world)) = (snapshots.get(&cell), self.universe.cell(cell)) else {
             return false;
         };
-        let Some((at, own)) = there.body(seat).and_then(fighter_of) else {
+        let is_near = |body: &EntityState| {
+            let at = body.player.as_ref().map(|player| player.origin);
+            at.is_some_and(|at| portal.in_seam_band(cell, at))
+        };
+        let Some(own) = there.body(seat).filter(|body| is_near(body)) else {
             return false;
         };
-        if cell != portal.spec.band_owner() || !portal.in_seam_band(cell, at) {
-            return false;
-        }
-        let fighters = there.entities.iter().filter_map(fighter_of);
         let level = world.sim().level().clone();
+        let instances = Instances::in_snapshot(&level, there);
+        let combatant = |entity| Combatant::of_entity(there, &instances, entity);
+        let place = Place {
+            doors: level.states_in(there),
+            reputation: Arc::clone(&there.standing),
+            level,
+        };
         let now_ms = self.universe.campaign().clock.time_ms;
-        Band::of(portal, self.universe.frames(), level, fighters, now_ms)
-            .is_some_and(|band| band.enemy_keeps(own, at))
+        let fighters = there.entities.iter().filter_map(combatant);
+        Band::of(portal, self.universe.frames(), place, fighters, now_ms)
+            .zip(combatant(own))
+            .is_some_and(|(band, own)| band.enemy_keeps(own))
     }
 
     /// What `seat` is sent after a tick with these `snapshots`.
@@ -223,6 +261,22 @@ impl<'a> Doors<'a> {
             let there = from.seen_from(frames, cell);
             set.add(cell, Why::Craft, eye(frames, cell, there));
         }
+        let at = body.map(|body| body.position);
+        let near = at.map_or_else(Vec::new, |at| self.nearest_open(home, at));
+        let level = self.universe.cell(home).map(|cell| cell.sim().level());
+        let (waits, others): (Vec<_>, Vec<_>) = near.into_iter().partition(|(portal, other)| {
+            let there = at.map(|at| at.map(units)).zip(level);
+            there.is_some_and(|(at, level)| leads_on(portal, frames, level, home, at).is_some())
+                && self.can_enter(body, *other)
+        });
+        let add_near = |set: &mut Set, near: &[(&Portal, CellId)]| {
+            for (portal, other) in near {
+                let there = (from.seen_from(frames, *other))
+                    .or_else(|| Some(portal.middle(*other)?.map(|units| units * UNIT)));
+                set.add(*other, Why::Portal, eye(frames, *other, there));
+            }
+        };
+        add_near(&mut set, &waits);
         for cell in added.windows.get(&seat).into_iter().flatten() {
             set.add(
                 *cell,
@@ -230,13 +284,9 @@ impl<'a> Doors<'a> {
                 eye(frames, *cell, from.seen_from(frames, *cell)),
             );
         }
-        if let Some(body) = body {
-            for (portal, other) in self.nearest_open(home, body.position) {
-                let there = (from.seen_from(frames, other))
-                    .or_else(|| Some(portal.middle(other)?.map(|units| units * UNIT)));
-                set.add(other, Why::Portal, eye(frames, other, there));
-                set.wait_for(portal.crossing_target(home, body.position.map(units)));
-            }
+        add_near(&mut set, &others);
+        for has in &mut set.0 {
+            has.waited_for = waits.iter().any(|(_, other)| *other == has.cell);
         }
 
         let own = body.map(|body| body.id);
@@ -303,12 +353,6 @@ impl Set {
     fn see_from(&mut self, eye: FramePos) {
         for has in self.0.iter_mut().filter(|has| has.cell == eye.cell) {
             has.eye = eye;
-        }
-    }
-
-    fn wait_for(&mut self, cell: Option<CellId>) {
-        for has in self.0.iter_mut().filter(|has| Some(has.cell) == cell) {
-            has.waited_for = true;
         }
     }
 

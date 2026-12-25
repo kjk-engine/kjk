@@ -242,7 +242,7 @@ mod jams;
 pub mod made_waypoint_probes;
 use jams::Jams;
 mod level;
-mod modes;
+pub(crate) mod modes;
 mod movement;
 mod rewind;
 pub use rewind::RewindPoint;
@@ -251,6 +251,7 @@ pub use rewind::RewindPoint;
 pub mod push_probes;
 mod shut_in;
 pub(crate) mod sim_v7;
+mod slide;
 mod stages;
 pub(crate) mod state;
 #[cfg(feature = "probes")]
@@ -496,6 +497,20 @@ pub(crate) struct Module {
     /// The scripts' visual effects on its doors and placeables
     /// (`crate::visuals`).
     visuals: Vec<crate::visuals::OnObject>,
+}
+
+impl Module {
+    /// Changes the entities of the modules left (`stash`). The stash is made
+    /// anew only when one of them changed.
+    fn change_left(&mut self, change: impl FnMut(&mut EntityState)) {
+        let mut left = self.stash.to_vec();
+        left.iter_mut()
+            .flat_map(|stashed| stashed.entities.iter_mut())
+            .for_each(change);
+        if left[..] != self.stash[..] {
+            self.stash = Stash::new(left);
+        }
+    }
 }
 
 /// What happened as a world loaded or entered its module, for the host to tell
@@ -763,6 +778,15 @@ pub(crate) fn stopped_by(world: &mut World, shooter: SimId) -> Vec<u32> {
 }
 
 pub use sim_world::{body, bulk_of, personal_space_of};
+
+/// Whether `object` is a creature that its appearance does not let move
+/// (`moverate` NOMOVE): a turret.
+fn immobile(object: Option<&Object>) -> bool {
+    object
+        .and_then(|object| object.facts.as_ref()?.body)
+        .is_some_and(|body| body.immobile())
+}
+
 pub(crate) use sim_world::{body_with, object_bulk};
 
 /// `creaturespeed.2da`'s `PLAYER` and `DEFAULT` rows, as the level's
@@ -968,6 +992,11 @@ impl SimWorld {
     /// This world's cell identity (`CellId::ROOT` in single-cell mode).
     pub fn cell_id(&self) -> crate::CellId {
         self.cell_id
+    }
+
+    /// The time after the last tick, in milliseconds.
+    pub fn time_ms(&self) -> u64 {
+        self.world.resource::<Clock>().time_ms
     }
 
     /// Assigns this world's cell identity.

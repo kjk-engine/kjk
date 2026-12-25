@@ -75,7 +75,7 @@ impl Form<'_> {
         let label = egui::RichText::new(name.replace('_', " ")).color(if is_wrong {
             theme::ERROR
         } else {
-            theme::TEXT
+            theme::INK
         });
         if is_group(shape) {
             egui::CollapsingHeader::new(label)
@@ -171,7 +171,8 @@ impl Form<'_> {
                     self.row(ui, &path, name, "", item, false);
                 }
                 let id = ui.id().with((path, "new name"));
-                let mut name = ui.data_mut(|data| data.get_temp::<String>(id).unwrap_or_default());
+                let mut name =
+                    ui.data_mut(|data| data.get_temp::<String>(id).unwrap_or_else(String::new));
                 ui.horizontal(|ui| {
                     ui.add(
                         egui::TextEdit::singleline(&mut name)
@@ -193,13 +194,13 @@ impl Form<'_> {
     fn control(&mut self, ui: &mut egui::Ui, path: &str, value: &Json, shape: &Shape) {
         match shape {
             Shape::Flag => {
-                let mut flag = value.as_bool().unwrap_or_default();
+                let mut flag = value.as_bool().unwrap_or(false);
                 if ui.checkbox(&mut flag, "").changed() {
                     self.set(path, Json::from(flag));
                 }
             }
             Shape::Whole(least, most) => {
-                let mut number = value.as_i64().unwrap_or_default();
+                let mut number = value.as_i64().unwrap_or(0);
                 let drag = egui::DragValue::new(&mut number)
                     .range(*least..=*most)
                     .update_while_editing(false);
@@ -213,7 +214,7 @@ impl Form<'_> {
                 }
             }
             Shape::Choice(words) => {
-                let now = value.as_str().unwrap_or_default();
+                let now = value.as_str().unwrap_or("");
                 egui::ComboBox::from_id_salt(path)
                     .selected_text(now)
                     .show_ui(ui, |ui| {
@@ -243,7 +244,7 @@ impl Form<'_> {
             }
             Shape::Text | Shape::Either(..) => self.text(ui, path, value),
             _ => {
-                ui.label(egui::RichText::new("Change this in the file.").color(theme::TEXT_DIM));
+                ui.label(egui::RichText::new("Change this in the file.").color(theme::INK_MUTED));
             }
         }
     }
@@ -253,7 +254,7 @@ impl Form<'_> {
             // A line of the game's talk table.
             let line = at(value, "strref").and_then(Json::as_u64);
             let says = line.map_or_else(|| value.to_string(), |line| format!("line {line}"));
-            ui.label(egui::RichText::new(says).color(theme::TEXT_DIM));
+            ui.label(egui::RichText::new(says).color(theme::INK_MUTED));
             return;
         };
         let is_node = path.ends_with(".socket") || path.ends_with(".node");
@@ -293,7 +294,7 @@ fn is_group(shape: &Shape) -> bool {
 
 /// A number that can be dragged or typed. It gives the new one.
 fn number(ui: &mut egui::Ui, value: &Json) -> Option<Json> {
-    let mut number = value.as_f64().unwrap_or_default();
+    let mut number = value.as_f64().unwrap_or(0.0);
     // A large number changes faster than a small one.
     let speed = (number.abs() * 0.01).clamp(0.01, 100.0);
     let drag = egui::DragValue::new(&mut number)

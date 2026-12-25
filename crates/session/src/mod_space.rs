@@ -678,7 +678,7 @@ mod deciders {
                 if !name.starts_with(&begins) {
                     return Err(wrong(format!("Its id has to begin with `{begins}`")));
                 }
-                let kind = id.content_kind().unwrap_or_default();
+                let kind = id.content_kind().unwrap_or("");
                 if !kinds.contains(&kind) {
                     return Err(wrong(format!(
                         "A generator writes only records of the kinds {}",
@@ -727,7 +727,7 @@ mod deciders {
                 cursor: [0; 16],
             };
             let read = |text: &str| self.read(text, galaxy, sector);
-            self.guests.sector(ctx, read).unwrap_or_default()
+            self.guests.sector(ctx, read).unwrap_or_else(Vec::new)
         }
     }
 }

@@ -1069,6 +1069,74 @@ pub fn anims(discovery: &Discovery) -> (AnimTable, String) {
     }
 }
 
+/// What a session without a picture builds its levels from. A session
+/// without Jedi Academy plays Classic KOTOR on the stand-in animations, and
+/// the mods that need Jedi Academy pause, as in a session with a picture
+/// (`play::load`).
+pub struct SessionAssets {
+    /// The animations of every level of the session.
+    pub anims: Arc<AnimTable>,
+    /// The profile with the mods that the session plays.
+    pub profile: Option<Arc<crate::profile::LoadedProfile>>,
+    /// Whether the session has Jedi Academy.
+    pub ja_assets: bool,
+}
+
+impl SessionAssets {
+    /// The assets of a session with Jedi Academy (`ja_assets`) or without
+    /// it. The host decides that (`lobby_host::host_has_jedi_academy`).
+    pub fn new(
+        discovery: &Discovery,
+        profile: Option<&Arc<crate::profile::LoadedProfile>>,
+        ja_assets: bool,
+    ) -> Result<SessionAssets, String> {
+        let here = crate::jedi_academy_here(discovery);
+        let profile = crate::profile::for_session(profile, here, !ja_assets)?;
+        let anims = if ja_assets {
+            anims(discovery).0
+        } else {
+            AnimTable::stand_in()
+        };
+        Ok(SessionAssets {
+            anims: Arc::new(anims),
+            profile,
+            ja_assets,
+        })
+    }
+
+    /// The rules of the session's mods.
+    pub fn rules(&self) -> Arc<rules::RuleBook> {
+        self.profile.as_ref().map_or_else(
+            || Arc::new(rules::RuleBook::defaults()),
+            |loaded| Arc::clone(&loaded.rules),
+        )
+    }
+
+    /// The stage `name` of the session, without its scene.
+    pub fn stage(
+        &self,
+        discovery: &Discovery,
+        name: &str,
+        arrive: Option<&str>,
+        (seats, players): (u8, u8),
+        combat_modes: &sim::CombatModeRegistry,
+    ) -> Result<Stage, String> {
+        let stage = Stage::named_with_profile_and_modes(
+            discovery,
+            name,
+            arrive,
+            Arc::clone(&self.anims),
+            false,
+            seats,
+            players,
+            self.profile.as_deref(),
+            None,
+            combat_modes,
+        )?;
+        Ok(stage.with_odyssey_only(!self.ja_assets))
+    }
+}
+
 /// `anims`' table from `stack`, and what it holds besides the lengths. The
 /// table and its skeleton come from JA's own files alone (`Files::base`),
 /// so a mod folder (Movie Duels) never changes them. With `sets`, Movie

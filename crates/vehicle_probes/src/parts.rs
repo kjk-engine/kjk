@@ -632,7 +632,7 @@ fn goes_on() -> Result<String, String> {
         let mut input = TickInput::default();
         input.insert(PLAYER, hot(nth));
         let step = saved.step(fight.drive.tick, &input, TICK_MS, StepReason::Authority);
-        if step.universe_hash != own.universe_hash {
+        if step.universe_hash() != own.universe_hash() {
             return Err(format!("the loaded game differs in step {nth}"));
         }
         if nth < 260 {

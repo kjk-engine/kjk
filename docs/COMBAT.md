@@ -643,7 +643,10 @@ impact script's own `ResistForce`, `ReflexSave` and
 throw's rolls (`script::Cast::rolled`, Q-0734), so no target rolls twice.
 A target that is still knocked down, held by Force Whirlwind, or held by a
 state that one of these powers' scripts applied is skipped by the next
-throw, which the caster still pays for (Q-0735). Force Pull costs what
+throw, which the caster still pays for (Q-0735). All of this is real-time
+combat's. In Classic combat the impact script finds its targets, rolls and
+pushes them back by itself (`docs/SCRIPTS.md`, `EffectForcePushed`). Force
+Pull costs what
 Force Push costs (Q-0732). Cure, Heal and Master Heal need a free hand and
 hold it out for the cast (Q-0731). A character under Force Resistance or
 Force Immunity gains half of what the caster paid for a throw, or for one
@@ -1171,7 +1174,11 @@ either game) goes at any distance: 55° up, charged to land on the target
 (`grenades::lob_strength`), meeting nothing on the way and bursting as it
 lands, as KOTOR's projectile moves to its position on a timer. A mind out of
 a fight keeps a scripted throw's charge (end_m01aa's thrower is out of combat
-by `CancelCombat`). Any other grenade bounces and bursts on its fuse.
+by `CancelCombat`). In a held scene, the thrower throws the talent's grenade
+even if it carries none of that kind, as KOTOR's scene thrower does (the
+Endar Spire's Sith trooper carries none). A grenade that the thrower does not
+carry is not spent (`grenades::pull_unheld`). Any other grenade bounces and
+bursts on its fuse.
 
 A player readies a grenade before throwing it (`world::movement::ready_grenades`,
 `Pack::readied`). The grenades' bar slot or wheel entry sends `Action::Grenade`,

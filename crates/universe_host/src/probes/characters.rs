@@ -21,7 +21,11 @@ const FIRST_HP: i32 = 10;
 fn who(world: &Snapshot, seat: u8) -> Option<(String, u8, i32)> {
     let sheet = world.body(Seat(seat))?.sheet?;
     let name = persona::of(&world.personas, Seat(seat)).map(|own| own.name.clone());
-    Some((name.unwrap_or_default(), sheet.level, sheet.max_hp.into()))
+    Some((
+        name.unwrap_or_else(String::new),
+        sheet.level,
+        sheet.max_hp.into(),
+    ))
 }
 
 fn own(probes: &mut Probes) {

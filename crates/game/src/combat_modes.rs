@@ -574,6 +574,7 @@ pub fn combat_options_view_with_modes(
                 .any(|(id, _)| id == "combat-action"));
     ui::vm::CombatOptionsView {
         ja_missing,
+        ja_off: false,
         action_combat_missing,
         combat_mode_fixed: fixed_combat && modes.is_empty(),
         modes,
@@ -581,9 +582,20 @@ pub fn combat_options_view_with_modes(
     }
 }
 
-/// Whether Jedi Academy's files are found on this machine.
-pub fn ja_missing() -> bool {
-    crate::discover().get(vfs::Game::JediAcademy).is_none()
+/// The Options page's combat modes and mod options for `profile` on this
+/// machine, whose games are `discovery`. Real-time combat is greyed when kjk
+/// cannot find Jedi Academy, and when `profile` turns it off.
+pub fn combat_options_here(
+    profile: Option<&crate::profile::LoadedProfile>,
+    combat_modes: &sim::CombatModeRegistry,
+    discovery: &vfs::Discovery,
+) -> ui::vm::CombatOptionsView {
+    let here = crate::jedi_academy_here(discovery);
+    let state = profile.map_or(here, |loaded| loaded.asked.jedi_academy(here));
+    ui::vm::CombatOptionsView {
+        ja_off: state == vfs::profile::JediAcademy::Off,
+        ..combat_options_view_with_modes(profile, combat_modes, !state.is_on())
+    }
 }
 
 /// The systems that publish which modes are on. The view mods step after
@@ -933,6 +945,7 @@ fn publish_modes(
         _ => (Vec::new(), ActiveModeCapabilities::default()),
     };
     if active.0 != now {
+        info!(target: "session", modes = ?now, "the combat modes in use changed");
         active.0 = now;
     }
     if *caps != caps_now {
@@ -1159,7 +1172,9 @@ fn send_mode_switches(
             && !busy
             && let Some(ui) = ui.as_deref_mut()
         {
-            let message = if ui.vm.combat.ja_missing {
+            let message = if ui.vm.combat.ja_off {
+                "Jedi Academy is off in this profile. Turn it on to play real-time combat."
+            } else if ui.vm.combat.ja_missing {
                 "Install Jedi Academy to switch to real-time combat."
             } else {
                 "This session is locked to Classic KOTOR."

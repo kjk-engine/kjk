@@ -24,9 +24,9 @@ use std::sync::Arc;
 use net::NetTime;
 use net::session::cells_msg::CellPlace;
 use net::session::msg::Message;
-use net::session::server::{CellAbout, CellsStep, GroupMove, MAX_WAITING_ACTIONS, Server};
+use net::session::server::{CellAbout, CellsStep, GroupMove, Server, limit_waiting};
 use sim::action::Action;
-use sim::interest::{AddedInterest, SeatInterest};
+use sim::interest::{AddedInterest, SeatInterest, Why};
 use sim::notice::Notice;
 use sim::{
     CellFrame, CellId, CrossingEntry, InternId, Level, Seat, Snapshot, StepReason, TickInput,
@@ -34,7 +34,7 @@ use sim::{
 };
 
 use crate::keeper::{Keeper, Kept};
-use crate::stepper::{UniverseSlot, UniverseStepped, UniverseStepper};
+use crate::stepper::{Failure, Tried, UniverseSlot, UniverseStepped, UniverseStepper};
 use crate::storage::{Guest, Reason};
 use crate::view::{Asks, Leaving, UniverseView, Viewer};
 
@@ -47,10 +47,22 @@ const MAX_BEHIND_US: u64 = 200_000;
 /// A cell that players have or need.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Used {
-    /// The character of a player is there.
+    /// The character of a seat is there. It stays there when its player loses
+    /// the connection, and the simulation refuses to store the cell.
     pub occupied: bool,
-    /// The character of a player stands in a doorway to it.
+    /// The character of a player waits for it (`CellInterest::waited_for`).
     pub waited_for: bool,
+    /// A player's craft is there, or a player sees it through a window.
+    pub seen: bool,
+}
+
+impl Used {
+    /// Whether players are sent the cell only because an open doorway to it is
+    /// near, or was. Such a cell can be stored when a character waits for
+    /// another one.
+    pub fn is_only_near(self) -> bool {
+        self == Used::default()
+    }
 }
 
 /// A cell that becomes active.
@@ -66,7 +78,8 @@ pub struct NewCell {
 /// What changes before the next tick.
 pub enum CellChange {
     Activate(Box<NewCell>),
-    /// The cell is stored. The host does not do it while a player uses the cell.
+    /// The cell is stored. The host does not do it while a player uses the cell,
+    /// unless the cell is only near (`Used::is_only_near`).
     Store(CellId),
     /// The origin of the cell moves by so many steps (`Universe::rebase_frame`).
     MoveOrigin {
@@ -97,8 +110,19 @@ pub trait Cells: Send {
         let _ = sites;
     }
 
-    /// `cell` did not become active, or was not stored.
+    /// `cell` could not become active.
     fn failed(&mut self, cell: CellId, error: &str);
+
+    /// `cell` was not stored, although `choose` asked for it. It still runs, and
+    /// `choose` can ask for it again. A game that keeps no account of the cells
+    /// that it stores has nothing to do here.
+    fn not_stored(&mut self, _cell: CellId, _error: &str) {}
+
+    /// Whether `cell` cannot run, because as many cells run as may, and none of
+    /// them can be stored for it. A game without such a limit always has room.
+    fn has_no_room(&self, _cell: CellId) -> bool {
+        false
+    }
 
     /// Whether an action of a player is taken while somebody holds the game. A
     /// game with mods also lets through the actions of its mods that may.
@@ -110,7 +134,8 @@ pub trait Cells: Send {
 /// What the caller has to know.
 #[derive(Debug)]
 pub enum HostEvent {
-    /// A cell did not become active, or was not stored. If a step panicked, the
+    /// A cell did not become active, or was not stored, or its origin did not
+    /// move. A cell that was not stored still runs. If a step panicked, the
     /// error is for the root cell, and the universe takes no more ticks. The
     /// caller then stops this host.
     Failed { cell: CellId, error: String },
@@ -118,8 +143,14 @@ pub enum HostEvent {
     /// The caller stops this host (`UniverseHost::stop`) and installs the module.
     NewModule { module: String, waypoint: String },
     /// A script wanted to start a new module for some of the players. They stay
-    /// where they are, and everybody plays on.
+    /// where they are, and everybody plays on. The request is gone, so the
+    /// script has to ask again.
     Refused { module: String, why: GroupMove },
+    /// The character of `seat` waits for `cell`, which cannot run.
+    /// Every cell that runs has a character in it, or a player sees it, or a
+    /// character waits for it too. The character goes on when one of them is
+    /// stored.
+    NoRoom { seat: Seat, cell: CellId },
     /// Something to tell a player in words, which only the game has.
     Notice {
         seat: Seat,
@@ -179,11 +210,18 @@ pub struct UniverseHost {
     after_break: Vec<(Seat, Action)>,
     /// What the project says about trades of mods, for the next tick.
     approvals: Vec<Action>,
+    /// The connection of each player (`Server::connection_in`) when the actions
+    /// were read last.
+    players: BTreeMap<Seat, u64>,
     asks: Arc<Asks>,
     /// The cells of the players are read after the next tick in any case.
     asks_now: bool,
     /// The cells of the players in the last interest.
     needed: BTreeMap<CellId, Used>,
+    /// The players whose characters wait for a cell in the last interest, each
+    /// with that cell. And those of them whose cell has no room.
+    waits: BTreeSet<(Seat, CellId)>,
+    no_room: BTreeSet<(Seat, CellId)>,
     /// The cells that the server knows.
     described: BTreeSet<CellId>,
     active: BTreeSet<CellId>,
@@ -192,9 +230,8 @@ pub struct UniverseHost {
     living: BTreeMap<CellId, CellId>,
     /// Those of them that are like an area but are open space.
     over_areas: BTreeSet<CellId>,
-    /// The cells with the character of a player, who can have lost the connection.
-    held: BTreeSet<CellId>,
-    refused: Vec<Leaving>,
+    /// The modules that were refused after the last tick.
+    refused: Vec<(String, GroupMove)>,
     events: VecDeque<HostEvent>,
     keeper: Option<Keeper>,
 }
@@ -245,14 +282,16 @@ impl UniverseHost {
             queued: VecDeque::new(),
             after_break: Vec::new(),
             approvals: Vec::new(),
+            players: BTreeMap::new(),
             asks,
             asks_now: false,
             needed: BTreeMap::new(),
+            waits: BTreeSet::new(),
+            no_room: BTreeSet::new(),
             described: BTreeSet::new(),
             active: BTreeSet::new(),
             living: BTreeMap::new(),
             over_areas: BTreeSet::new(),
-            held: BTreeSet::new(),
             refused: Vec::new(),
             events: VecDeque::new(),
             keeper: None,
@@ -479,6 +518,7 @@ impl UniverseHost {
     /// The players' actions for the next tick. While `paused` holds the game,
     /// the others wait until somebody resumes it.
     fn actions(&mut self, server: &mut Server, paused: Option<Seat>) -> Vec<(Seat, Action)> {
+        self.forget_who_left(server);
         let mut actions = std::mem::take(&mut self.after_break);
         actions.extend(server.actions());
         let ends = paused.is_none() || sim::party::take_calls(paused, &actions).is_none();
@@ -487,17 +527,20 @@ impl UniverseHost {
         }
         let (now, mut later): (Vec<_>, Vec<_>) =
             (actions.into_iter()).partition(|(seat, action)| self.passes(*seat, action));
-        // Each action that passes takes the waiting ones out of the server, so
-        // the server's limit does not hold for a whole break.
-        let mut waiting: BTreeMap<Seat, usize> = BTreeMap::new();
-        later.retain(|(seat, action)| {
-            let own = matches!(action, Action::CellReady { .. });
-            let count = waiting.entry(*seat).or_default();
-            *count += usize::from(!own);
-            own || *count <= MAX_WAITING_ACTIONS
-        });
+        limit_waiting(&mut later);
         self.after_break = later;
         now
+    }
+
+    /// Drops what waits of the players who are gone, because the next player in
+    /// the seat did not ask for it. The host's own word on the cells stays.
+    fn forget_who_left(&mut self, server: &Server) {
+        let seats = (0..server.seats()).map(Seat);
+        let players = seats.filter_map(|seat| Some((seat, server.connection_in(seat)?)));
+        let before = std::mem::replace(&mut self.players, players.collect());
+        self.after_break.retain(|(seat, action)| {
+            matches!(action, Action::CellReady { .. }) || before.get(seat) == self.players.get(seat)
+        });
     }
 
     /// Whether an action is taken while somebody holds the game. The server
@@ -544,8 +587,12 @@ impl UniverseHost {
                 frames,
             });
         }
-        for (cell, error) in self.stepper.take_errors() {
-            self.cells.failed(cell, &error);
+        for Failure { cell, tried, error } in self.stepper.take_errors() {
+            match tried {
+                Tried::Activate => self.cells.failed(cell, &error),
+                Tried::Store => self.cells.not_stored(cell, &error),
+                Tried::MoveOrigin | Tried::RefuseModule | Tried::Step => {}
+            }
             self.events.push_back(HostEvent::Failed { cell, error });
         }
         if !self.stepper.has_universe() {
@@ -574,9 +621,8 @@ impl UniverseHost {
         self.active = moment.snapshots.keys().copied().collect();
         self.living = view.living;
         self.over_areas = view.over_areas;
-        self.held = view.held;
         if let Some(interest) = &view.interest {
-            self.need(server, interest);
+            self.need(server, interest, &view.inhabited);
         }
         self.tell_notices(server, moment.tick, view.notices);
         let told = CellsStep {
@@ -603,13 +649,25 @@ impl UniverseHost {
     }
 
     /// Notes the cells of the players, and describes them to the server.
-    fn need(&mut self, server: &mut Server, interest: &[SeatInterest]) {
+    /// `inhabited` are the cells with the character of a seat.
+    fn need(
+        &mut self,
+        server: &mut Server,
+        interest: &[SeatInterest],
+        inhabited: &BTreeSet<CellId>,
+    ) {
         self.needed.clear();
+        self.waits.clear();
+        for cell in inhabited {
+            self.needed.entry(*cell).or_default().occupied = true;
+        }
         for seat in interest {
-            for (at, cell) in seat.cells.iter().enumerate() {
+            for cell in &seat.cells {
                 let used = self.needed.entry(cell.cell).or_default();
-                used.occupied |= at == 0;
                 used.waited_for |= cell.waited_for;
+                used.seen |= cell.why != Why::Portal;
+                let waits = cell.waited_for.then_some((seat.seat, cell.cell));
+                self.waits.extend(waits);
             }
         }
         for cell in self.needed.keys() {
@@ -655,24 +713,33 @@ impl UniverseHost {
 
     /// A script starts a new module.
     fn note_leaving(&mut self, server: &Server, leaving: Vec<Leaving>) {
-        for left in &leaving {
-            if self.refused.contains(left) {
-                continue;
-            }
-            let module = left.module.clone();
-            match server.can_move(&left.movers) {
+        let before = std::mem::take(&mut self.refused);
+        for left in leaving {
+            let module = left.module;
+            let why = match server.can_move(&left.movers) {
                 Ok(()) => {
                     self.state = State::Over;
                     self.events.push_back(HostEvent::NewModule {
                         module,
-                        waypoint: left.waypoint.clone(),
+                        waypoint: left.waypoint,
                     });
                     break;
                 }
-                Err(why) => (self.events).push_back(HostEvent::Refused { module, why }),
+                Err(why) => why,
+            };
+            // Otherwise the players of the cell would be moved later, when
+            // nobody expects it. A request for everybody waits for the players
+            // who have no character yet.
+            if let Some(cell) = left.cell {
+                self.stepper.queue_refuse_module(cell);
             }
+            let refused = (module, why);
+            if !before.contains(&refused) {
+                let (module, why) = refused.clone();
+                self.events.push_back(HostEvent::Refused { module, why });
+            }
+            self.refused.push(refused);
         }
-        self.refused = leaving;
     }
 
     /// Holds the players' worlds while somebody pauses the game.
@@ -695,9 +762,7 @@ impl UniverseHost {
     /// Lets the game say which cells change before the next tick.
     fn change_cells(&mut self, server: &Server, tick: u64) {
         let mut used = self.needed.clone();
-        // Somebody who lost the connection finds the character where it was, so its cell
-        // goes on running.
-        for cell in server.cells_in_use().into_iter().chain(self.held.clone()) {
+        for cell in server.cells_in_use() {
             used.entry(cell).or_default();
         }
         // The universe itself runs the others.
@@ -716,7 +781,9 @@ impl UniverseHost {
                     } = *new;
                     (self.stepper).queue_activate_cell(cell, frame, level, config, digest);
                 }
-                CellChange::Store(cell) if !used.contains_key(&cell) => {
+                CellChange::Store(cell)
+                    if used.get(&cell).is_none_or(|used| used.is_only_near()) =>
+                {
                     self.stepper.queue_demote_cell(cell);
                 }
                 CellChange::Store(_) => {}
@@ -725,6 +792,12 @@ impl UniverseHost {
                 }
             }
         }
+        let full = |(_, cell): &&(Seat, CellId)| self.cells.has_no_room(*cell);
+        let no_room: BTreeSet<_> = self.waits.iter().filter(full).copied().collect();
+        for (seat, cell) in no_room.difference(&self.no_room).copied() {
+            self.events.push_back(HostEvent::NoRoom { seat, cell });
+        }
+        self.no_room = no_room;
     }
 }
 

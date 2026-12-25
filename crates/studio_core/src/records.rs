@@ -139,7 +139,7 @@ pub fn first_value(shape: &Shape) -> Json {
         Shape::Whole(least, most) => Json::from(0.clamp(*least, *most)),
         Shape::Number => Json::from(0.0),
         Shape::Text => Json::from(""),
-        Shape::Choice(words) => Json::from(words.first().copied().unwrap_or_default()),
+        Shape::Choice(words) => Json::from(words.first().copied().unwrap_or("")),
         Shape::List(_) => Json::Array(Vec::new()),
         Shape::Fixed(item, count) => Json::Array(vec![first_value(item); *count]),
         Shape::Named(_) | Shape::Open => Json::Object(Default::default()),
@@ -278,7 +278,7 @@ fn text_before(list: &Array, nth: usize) -> String {
         None => Some(list.trailing()),
     };
     text.and_then(|text| text.as_str())
-        .unwrap_or_default()
+        .unwrap_or("")
         .to_string()
 }
 
@@ -290,7 +290,7 @@ fn end_with_comma(list: &mut Array) {
         last.decor_mut().set_suffix("");
         Some(behind)
     });
-    let text = behind.unwrap_or_default() + &text_before(list, list.len());
+    let text = behind.unwrap_or_else(String::new) + &text_before(list, list.len());
     list.set_trailing_comma(!list.is_empty() && text.contains('\n'));
     list.set_trailing(text);
 }
@@ -653,7 +653,7 @@ impl ContentMod {
             shape: Shape::Text,
             required: true,
         };
-        let keys = keys.unwrap_or_default().iter().map(|key| FieldShape {
+        let keys = keys.unwrap_or(&[]).iter().map(|key| FieldShape {
             name: key.name,
             summary: key.summary,
             shape: if key.words.is_empty() {
@@ -705,7 +705,7 @@ impl ContentMod {
             }
             (ENCOUNTER, ["ship", "seat"]) => {
                 let ship = self.get(entry, "ship.ship").and_then(Json::as_str);
-                self.seats_of(ship.unwrap_or_default())
+                self.seats_of(ship.unwrap_or(""))
             }
             (ENCOUNTER, ["groups", _, "pilot"]) => ids(PILOT),
             (ENCOUNTER, ["groups", own, "attacks"]) => {
@@ -719,7 +719,7 @@ impl ContentMod {
             (LOADOUT, ["vehicle"]) => ids(VEHICLE),
             (LOADOUT, ["parts", hardpoint]) => {
                 let vehicle = self.get(entry, "vehicle").and_then(Json::as_str);
-                self.fitting(vehicle.unwrap_or_default(), hardpoint)
+                self.fitting(vehicle.unwrap_or(""), hardpoint)
             }
             (PART, ["gun", "shot"]) => ids(SHOT),
             (SHOT, ["damage_type"]) => ids(DAMAGE_TYPE),

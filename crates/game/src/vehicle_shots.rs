@@ -84,7 +84,7 @@ fn drawn(shot: &CraftShot, (at, age_ms): (DVec3, f64)) -> DrawnShot {
 fn known(history: &[Arc<Snapshot>], ms: f64) -> BTreeMap<ShotKey, CraftShot> {
     let next = history.partition_point(|snapshot| (snapshot.time_ms as f64) < ms);
     // A shot that hits something is gone from the snapshot after that.
-    let shown = history.get(next.saturating_sub(1)..).unwrap_or_default();
+    let shown = history.get(next.saturating_sub(1)..).unwrap_or(&[]);
     (shown.iter())
         .flat_map(|snapshot| &snapshot.shots)
         .map(|shot| (key(shot), *shot))
@@ -198,6 +198,7 @@ pub(crate) fn missiles(
 /// Where the shots of vehicles are at the moment `ms` of `history`. The shots of
 /// `steered`, the craft that the player steers, come from the player's own
 /// predictions as well.
+#[allow(clippy::type_complexity)]
 pub(crate) fn drawn_shots(
     (history, ms): (&[Arc<Snapshot>], f64),
     (steered, shots): (Option<(SimId, &[Arc<Snapshot>])>, &mut OwnShots),

@@ -14,11 +14,12 @@ use super::effects::{self, Applied, Effect, Hold};
 use super::items;
 use super::maths::Maths;
 use super::party;
+use super::shapes::Shape;
 use super::state::{SPELL_EVENT, global, set_global};
 use super::{
-    AREA, Change, Character, Criterion, Event, HUNDREDTHS, Hook, Library, MODULE, MOST_NESTED, Out,
-    Pending, Report, State, Thing, View, finish, flat, key, name, nearest_first, nth_nearest,
-    perception, resref, tagged, twice_average,
+    AREA, CastDelivery, Change, Character, Criterion, Event, HUNDREDTHS, Hook, Library, MODULE,
+    MOST_NESTED, Out, Pending, Report, State, Thing, View, finish, flat, key, name, nearest_first,
+    nth_nearest, perception, resref, tagged, twice_average,
 };
 use crate::combat::effects::{ALL_SAVES, Lasting, Modifies, POISON_ID, state};
 use crate::combat::sheet::{Feats, Powers, flags};
@@ -670,10 +671,7 @@ pub(super) fn surrender(
     if view.main_characters(&state.party).contains(&caller) {
         return;
     }
-    out.changes.push(Change::Faction {
-        who: caller,
-        faction: crate::combat::sheet::factions::NEUTRAL,
-    });
+    out.set_faction(caller, crate::combat::sheet::factions::NEUTRAL);
     let after = state.applied.len() as u32;
     let reach = book.scripts.fights.surrender_reach;
     for thing in view.things {
@@ -1063,8 +1061,15 @@ impl Engine<'_> {
     }
 
     pub(super) fn trace(&mut self, text: &str) {
-        let line = format!("{:>8.2}s {}", self.view.now_ms as f64 / 1000.0, text);
+        let line = format!("{} {text}", super::trace_log::time(self.view.now_ms));
         self.report.line(line);
+    }
+
+    /// Traces that `script` starts for `caller`, as `deferred` code or not.
+    pub(super) fn trace_run(&mut self, script: &str, caller: ObjectId, deferred: bool) {
+        self.report
+            .trace
+            .run(self.view.now_ms, script, caller, deferred);
     }
 
     /// The `nth` (from 0) object tagged `tag` (`script::tagged`), of
@@ -1352,14 +1357,16 @@ impl Engine<'_> {
         let mask = category as u32;
         let powers = (0..Powers::ROWS).map(Use::Power);
         let feats = (0..Feats::ROWS).map(Use::Feat);
+        // The category is asked first, because it rules out most talents in
+        // less time than it takes to find out whether the character has one.
         powers
             .chain(feats)
-            .filter(|talent| self.has_talent(who, *talent))
             .filter_map(|talent| {
                 let facts = self.facts(talent);
                 let code = u32::from(facts.category);
                 (code != 0 && code & mask == code).then_some((talent, facts.maxcr))
             })
+            .filter(|(talent, _)| self.has_talent(who, *talent))
             .filter(|(talent, _)| {
                 let (Use::Power(row) | Use::Feat(row)) = *talent;
                 let (kind, id) = (talent_type(self.library, *talent), i32::from(row));
@@ -2053,12 +2060,13 @@ impl Engine<'_> {
     /// (`rules::scripts::moves::away`'s steps), snapped onto the walkmesh if
     /// an edge lies near (`spot`), until a way leads outside `range`, else
     /// shorter or the farthest reachable step away; none when it is that far
-    /// already or no way leads anywhere further.
+    /// already or no way leads anywhere further. A creature that stands where
+    /// no walk can begin has no way in any direction.
     fn away(&self, from: [f32; 3], threat: [f32; 3], range: f32) -> Option<([f32; 3], f32)> {
         let arrival_floor = self.book.scripts.moves.arrival_floor;
         let away = &self.book.scripts.moves.away;
         let here = flat(from, threat);
-        if here >= range {
+        if here >= range || !(self.view.leads)(None, from, from) {
             return None;
         }
         let goal = range + 2.0 * arrival_floor;
@@ -2928,7 +2936,7 @@ impl Engine<'_> {
                 if let (true, Some(faction), false, false) =
                     (self.is_creature(who), faction, own(who), own(to))
                 {
-                    self.out.changes.push(Change::Faction { who, faction });
+                    self.out.set_faction(who, faction);
                 }
                 Value::Int(0)
             }
@@ -3684,11 +3692,11 @@ impl Engine<'_> {
                 });
                 match (self.is_creature(who), faction, own) {
                     (true, Ok(faction), false) => {
-                        self.out.changes.push(Change::Faction { who, faction });
+                        self.out.set_faction(who, faction);
                     }
                     (false, Ok(faction), _) if situated => {
                         self.state.factions.insert(who.0, faction);
-                        self.out.changes.push(Change::Faction { who, faction });
+                        self.out.set_faction(who, faction);
                     }
                     _ => {}
                 }
@@ -3705,10 +3713,7 @@ impl Engine<'_> {
                         if thing.character.is_some_and(|c| !c.party)
                             && self.out.faction(view, thing.id) == Some(from)
                         {
-                            self.out.changes.push(Change::Faction {
-                                who: thing.id,
-                                faction,
-                            });
+                            self.out.set_faction(thing.id, faction);
                         }
                     }
                 }
@@ -3983,12 +3988,33 @@ impl Engine<'_> {
                     // emitter kills the firaxan sharks round its user). So
                     // is a power JA has no shape for (`force::scripted`):
                     // its script's own shape, radius and origin decide.
+                    // Classic combat has no delivery at all, so its casts
+                    // find their targets as the original games do.
                     _ if let Some(cast) = self.spell.filter(|cast| {
-                        !own_item_use(view, cast)
+                        cast.delivery != CastDelivery::Script
+                            && !own_item_use(view, cast)
                             && !crate::combat::force::scripted(Some(self.library), cast.row)
                     }) =>
                     {
                         (walk::SHAPE, cast.caught.clone())
+                    }
+                    _ if self
+                        .spell
+                        .is_some_and(|cast| cast.delivery == CastDelivery::Script) =>
+                    {
+                        let at = self.place(args, 2).map_or([0.0; 3], |(at, _)| at);
+                        let filter = int(args, 4);
+                        let shape = Shape::new(
+                            self.library,
+                            int(args, 0),
+                            float(args, 1),
+                            at,
+                            (self.position(caller).unwrap_or(at), vector(args, 5)),
+                            self.book,
+                        );
+                        let things =
+                            (view.things.iter()).filter(|t| !t.away && self.of_type(t, filter));
+                        (walk::SHAPE, shape.of(things))
                     }
                     _ => {
                         let at = self.place(args, 2).map_or([0.0; 3], |(at, _)| at);
@@ -4766,8 +4792,12 @@ impl Engine<'_> {
             // A push outside a cast (a scene's blast, a story's shove) is
             // the script's alone: it throws its target down, away from its
             // centre or its maker. In a cast's impact (a power, a grenade's
-            // burst) the shove is the delivery's, JA's (I22 C10).
-            EffectForcePushed | EffectForcePushTargeted if self.spell.is_none() => {
+            // burst) the shove is the delivery's, JA's (I22 C10), except where
+            // the script pushes (`Cast::script_pushes`): in Classic combat, and
+            // in a mod's power that does not push by itself.
+            EffectForcePushed | EffectForcePushTargeted
+                if (self.spell).is_none_or(|cast| cast.script_pushes(self.library.shapes())) =>
+            {
                 let from = (bound == EffectForcePushTargeted)
                     .then(|| self.place(args, 0).map(|(at, _)| at))
                     .flatten();
@@ -4777,12 +4807,13 @@ impl Engine<'_> {
                 target: object(args, 0),
                 advanced: int(args, 1),
             }),
-            // A deliberate deviation (I22 C10: JA delivers, KOTOR decides):
-            // the shove and the thrown blade are JA's own delivery, so these
-            // change nothing here. The fizzle's and the resist's own looks
-            // (K1's exe: `v_fizzle_imp` on the hand's `fxfail` hook,
-            // `v_fresist_imp` on `fxresist`, with the resist's animation)
-            // are not drawn yet [verify].
+            // A deliberate deviation (I22 C10: JA delivers, KOTOR decides): in
+            // real-time combat the shove (except in `Cast::script_pushes`) and
+            // the thrown blade are JA's own delivery, so these change nothing
+            // here. The fizzle's and the resist's own looks (K1's exe:
+            // `v_fizzle_imp` on the hand's `fxfail` hook, `v_fresist_imp` on
+            // `fxresist`, with the resist's animation) are not drawn yet
+            // [verify].
             EffectForceFizzle
             | EffectForceResisted
             | EffectForcePushed
@@ -5149,7 +5180,7 @@ impl Engine<'_> {
                 // fought her through `506kreia` [verify in K1's exe].
                 if let Some(who) = spawned {
                     let faction = crate::combat::sheet::factions::PLAYER;
-                    self.out.changes.push(Change::Faction { who, faction });
+                    self.out.set_faction(who, faction);
                 }
                 Value::Object(spawned.unwrap_or(ObjectId::INVALID))
             }
@@ -5678,10 +5709,7 @@ impl Engine<'_> {
                         if thing.character.as_ref().is_some_and(|c| !c.party)
                             && self.out.faction(view, thing.id) == Some(from)
                         {
-                            self.out.changes.push(Change::Faction {
-                                who: thing.id,
-                                faction,
-                            });
+                            self.out.set_faction(thing.id, faction);
                             self.stop(thing.id);
                         }
                     }
@@ -6189,8 +6217,8 @@ impl Engine<'_> {
                 .push(format!("{script}: nested too deep"));
             return;
         }
-        *self.report.runs.entry(script.to_string()).or_insert(0) += 1;
-        self.trace(&format!("run {script} for {}", name(caller)));
+        counted(&mut self.report.runs, script);
+        self.trace_run(script, caller, false);
         let mut nested = Engine {
             library,
             view: self.view,
@@ -7336,7 +7364,7 @@ impl Engine<'_> {
                             && available.is_none()
                         {
                             let faction = PUPPETS_FACTION;
-                            self.out.changes.push(Change::Faction { who, faction });
+                            self.out.set_faction(who, faction);
                         }
                         template
                     }
@@ -7667,9 +7695,9 @@ impl Engine<'_> {
     }
 }
 
-/// Counts one more call of the routine `name` in `counts`. The name is
-/// copied only the first time the routine is counted.
-fn counted(counts: &mut std::collections::BTreeMap<String, usize>, name: &str) {
+/// Counts one more call of the routine or run of the script `name` in
+/// `counts`. The name is copied only the first time it is counted.
+pub(super) fn counted(counts: &mut std::collections::BTreeMap<String, usize>, name: &str) {
     match counts.get_mut(name) {
         Some(count) => *count += 1,
         None => {
@@ -7759,29 +7787,14 @@ impl Host for Engine<'_> {
             true => super::rows::value_out(self.library, &routine.name, talent(&args, 0), value),
             false => value,
         };
-        // Kept as its parts, written out only if the trace keeps it
-        // (`super::Traced`).
         let shown = match &value {
             Value::Int(_) if routine.ret == script_ncs::Type::Void => None,
-            Value::Int(_) | Value::Float(_) | Value::Object(_) | Value::String(_) => {
-                Some(value.clone())
-            }
+            Value::Int(_) | Value::Float(_) | Value::Object(_) | Value::String(_) => Some(&value),
             _ => None,
         };
-        let call = super::CallLine {
-            ms: self.view.now_ms,
-            routine: routine.name.clone(),
-            args: args
-                .into_iter()
-                .map(|arg| match arg {
-                    Value::Action(_) => None,
-                    arg => Some(arg),
-                })
-                .collect(),
-            gap,
-            value: shown,
-        };
-        self.report.keep(super::Traced::Call(Box::new(call)));
+        self.report
+            .trace
+            .call(self.view.now_ms, &routine.name, &args, gap, shown);
         Ok(value)
     }
 }

@@ -3131,3 +3131,159 @@ open, and its menu offers Close.
 - The approved tests `door_opens_at_its_door_event` and
   `manaan_facility_doors_open_at_their_door_event` and the probe
   `door_opening_blocks_until_clear` check it.
+
+## Force powers that push their targets back (23 December 2026)
+
+An agent that tested the Classic mode saw that Force Push hurts its target but
+does not move it. The fix is made on branch `fix/classic-force-push`. This
+section covers both games. K1 was read in the decompilation, and TSL was read
+in the disassembly of its Mac binary. Both games do the same unless a line
+says otherwise.
+
+### P1. Force Push does not move its target, and area powers miss
+
+#### 1. Reported problem
+
+- In the Classic mode, Force Push deals its damage and stuns, but the target
+  stays where it stands.
+- Force Storm hurt neither of two troopers in one run.
+- Force Whirlwind and Force Wave were suspected of the same two faults.
+
+#### 2. What we think the problem is
+
+There are four causes. The fourth one is only in the picture.
+
+- **The script's push was switched off.** kjk's real-time combat pushes a
+  power's targets back itself, before the power's script runs. The script
+  engine therefore ignored `EffectForcePushed` inside every cast. The Classic
+  mode does not push them itself, so nobody was pushed.
+- **The script found only the aimed target.** For the same reason, a cast's
+  script got the creatures that the real-time delivery had caught, and not
+  the creatures in the shape that it asks for. A Classic cast named only the
+  creature that the caster aimed at. A Jedi who casts Force Wave or Force
+  Storm aims at itself, so the script found the Jedi alone and hurt nobody.
+- **Classic movement dropped the push.** The Classic mode's ground movement
+  puts a creature where its walk takes it and ignores any speed that a push
+  adds. A push from a scene's script, outside any cast, was lost for this
+  reason.
+- **The fall was not drawn.** The Classic mode's animations asked for a clip
+  named `kdbck` when a character is knocked down. Neither game has a clip
+  with that name. A character that was knocked down therefore stood on its
+  feet with its head down.
+
+#### 3. How the original game does it
+
+**The push.** K1's push starts in `CSWSEffectListHandler::OnApplyForcePush`
+(`matching/src/a/effect_list_handler7.cpp`). The script commands are
+`ExecuteCommandEffectForcePushed` and
+`ExecuteCommandEffectForcePushTargeted`
+(`matching/src/b/vm_commands_effect.cpp`). TSL has functions with the same
+names.
+
+- Only a creature can be pushed, and only while the effect's creator exists.
+- The push starts at the creator, or at the location that
+  `EffectForcePushTargeted` names. The target turns to face that place.
+- The target slides 5 m straight away from it at 25 m/s, which takes 0.2
+  seconds. It stays on the floor. There is no arc.
+- The 5 m are measured in a straight line between the two places. When one of
+  them is higher than the other, the slide along the floor is shorter.
+  A target right on the place slides the whole 5 m along the area's X axis.
+- The game looks along the whole way when the push begins, and again at every
+  step of the slide. A blocked face of the walkmesh, a door, a placeable or
+  another creature in the way shortens the slide. The target stops when it is
+  within its walking radius of such a face, which is 0.35 m for a person. The
+  second argument of `EffectForcePushTargeted` skips the look at the beginning.
+- The look at the beginning follows the walkmesh (`CSWSArea::TestDirectLine`).
+  When the way leaves the walkmesh at an edge that has no blocked face, door,
+  placeable or creature beside it, the target does not slide at all. It still
+  falls down. In half of the areas of both games, less than 3% of the walkmesh's
+  outline is open like this. It is much more outdoors, such as 79% in K1's
+  `m28ad` and 91% in TSL's `107per`.
+- The scripts of the powers leave out turrets and other creatures that never
+  move. K1's `k_sup_grenade` has no such check.
+- When the script's effect ends, the target needs another 2.55 seconds to
+  get up. It cannot act before that.
+- The push does not look at immunities, or at whether the target is already
+  down. A dead creature does not slide.
+- The target plays the clip `g1x1` while the push lasts
+  (`matching/src/k/sw_c_anim_base_anim_map.cpp`). Then it plays `g1y1`, which
+  drops it to the floor, and `g1z1`, which stands it up again
+  (`src/units/1473/24af6f5b4e-m15e_anim.cpp`). These two clips are 1.07 and
+  1.47 seconds long, which is the time to get up. A creature model plays
+  `ckdbcklp`, `ckdbck` and `cgustandb`. TSL has the same clips under the same
+  names. Its client code was not read for this point.
+
+**The search.** K1's `ExecuteCommandGetObjectInShape`
+(`src/units/1720/1e5dde9fb0-claude_vm_actions_world.cpp`) does the search for
+`GetFirstObjectInShape` and `GetNextObjectInShape`.
+
+- It walks the area's objects in the order of their X coordinate and returns
+  each one that has the asked type and stands in the shape.
+- A sphere contains everything within its size. A cube contains everything
+  within its size on each axis. `SHAPE_SPELLCYLINDER` contains everything in
+  front of the caller, within its size and within 1.5 m of the line.
+  `SHAPE_SPELLCONE` contains everything whose direction from the caller has a
+  cosine of at least 0.866 to the aimed direction, up to its size.
+- It ignores the line of sight argument. It does not leave out the caster or
+  the dead. The scripts do that.
+
+**The scripts.** Each game's own compiled scripts decide who is pushed.
+
+| Power | Whom it reaches | Who is pushed |
+|---|---|---|
+| Force Push | the aimed target | A target that does not resist. K1 also pushes a target that makes its Reflex save, and it takes half the damage. TSL does not push it. |
+| Force Wave | enemies within 15 m of the caster | The same rule as for Force Push, in each game. |
+| Force Whirlwind | the aimed target and the enemies within 5 m of it | The other enemies, if they neither resist nor save. The aimed target is lifted and stays in place. |
+| Force Storm | enemies within 12 m of the target, or of the caster | Nobody. A Will save halves the damage. |
+| Thermal detonator | everyone who is not neutral within 4 m of the burst | Everyone it reaches, whether they save or not. |
+
+#### 4. How kjk does it now
+
+- Each cast says who finds its targets and who pushes them back
+  (`script::CastDelivery`). A real-time cast is marked `RealTime`, and its
+  script's push still does nothing. A Classic cast and a Classic grenade are
+  marked `Script`. Their script finds the targets in the shape that it names
+  (`script::shapes`), and its push moves them.
+- `world::slide` slides a pushed creature under Classic movement. It looks for
+  walls and doors at every step. It looks for objects, other creatures, blocked
+  faces beside the way and open edges of the floor only when the push begins.
+  The slide goes up every step of a stair that a run goes up. The three numbers
+  are rules, `force.push.classic` in `data/rules/force.toml`.
+- The slide is as long as in both games. It is 5 m on level floor, and shorter
+  when one of the two stands higher than the other. A creature does not slide
+  over an open edge of the floor (`slide::over_open_edge`).
+- This was compared with the original's look on the walkmeshes of 15 areas,
+  seven from K1 and eight from TSL, with 44,694 pushes. 90% of the slides were
+  equally long, to within 0.35 m. 9% were shorter in kjk. Most of these met a
+  placeable, a door or a drawn object. The comparison knew only the walkmesh.
+  340 slides (0.8%) were longer in kjk. 56 of these were pushes over an open
+  edge, where the original does not move the target. kjk agreed on the other 783
+  pushes over an open edge.
+- A Classic cast is aimed at the target's feet, as in both games. A grenade's
+  script gets the floor below the place where the grenade bursts.
+- A person or a creature that is knocked down in the Classic mode plays its
+  three clips in the same order (`odyssey_anim::Fall`). They are timed back
+  from the moment the character is up again. A hit or a stun does not take
+  their place. A creature model that lacks one of the three clips, such as a
+  bantha or a rancor, does not play them.
+- A pushed creature lies where its slide ended. A script's walk, and the walk
+  to an enemy in Classic combat, wait until the creature is up again.
+- A creature that is up again no longer shows an attack for that. It raises its
+  weapon again at that moment, and its drawing took this for an attack. In
+  real-time combat this is still so.
+- Real-time combat is not changed.
+- These differences from the original games remain.
+  - A slide goes down a ledge that is less than 1 m high, as a walk in kjk
+    does. In K1 the edge of such a ledge is an open edge.
+  - A wall or an object that is drawn, but that the walkmesh does not have,
+    still stops a slide in the middle of the floor.
+  - A creature that never moves, such as a turret, is neither pushed nor
+    knocked down by any script. In K1 a grenade's script does not check this.
+  - kjk ignores the second argument of `EffectForcePushTargeted`.
+  - A creature that walks into the way of a slide after it began does not
+    stop it.
+  - `EffectForceJump` in a Classic cast's script does not move the caster.
+- The probes `classic force`, `classic force scripts` and `knocked down clips`
+  check it. The second group casts each game's own scripts. The probe
+  `script_push_slides_in_classic` checks a push outside a cast. The approved
+  tests are `classic_force_powers` and `classic_knockdown_clips`.

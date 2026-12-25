@@ -91,7 +91,8 @@ pub(crate) fn launch(
 ) -> Result<SimId, Notice> {
     let level = world.resource::<Static>().0.clone();
     let catalog = &**level.vehicles();
-    let rules = world.resource::<RuleBookRes>().0.vehicles.clone();
+    let book = &world.resource::<RuleBookRes>().0;
+    let (speed_m_s, reach_m) = (book.vehicles.pods.speed_m_s, book.vehicles.seats.reach_m);
     let mut all = world.query::<(&Id, &CraftBody, &CraftSystems)>();
     let craft = (all.iter(world)).find(|(own, ..)| own.0 == id);
     let (_, craft, systems) = craft.ok_or(Notice::CannotUse)?;
@@ -104,7 +105,7 @@ pub(crate) fn launch(
     if let Some(from) = from {
         let far = |(hardpoint, _): &Ready<'_>| {
             let way = sub(hardpoint.record.enter_at?, from);
-            Some(dot(way, way)).filter(|far| *far <= rules.seats.reach_m * rules.seats.reach_m)
+            Some(dot(way, way)).filter(|far| *far <= reach_m * reach_m)
         };
         pods.retain(|ready| far(ready).is_some());
         pods.sort_by(|a, b| {
@@ -119,7 +120,7 @@ pub(crate) fn launch(
     }
     let hulls = craft_spawn::hulls(world, &level);
     let found = pods.iter().find_map(|ready| {
-        let place = way_out(&hulls, *ready, &body, rules.pods.speed_m_s)?;
+        let place = way_out(&hulls, *ready, &body, speed_m_s)?;
         Some((*ready, place))
     });
     let ((hardpoint, pod), place) = found.ok_or(Notice::CannotUse)?;
@@ -198,7 +199,7 @@ pub(super) fn break_up(world: &mut World) {
         let is_empty =
             !(seats.into_iter().flat_map(|seats| &seats.0)).any(|seat| seat.occupant.is_some());
         // A wreck that another craft holds stays there.
-        let is_wreck = is_out && on.is_none() && !insides.0.contains(&id.0);
+        let is_wreck = is_out && on.is_none() && !insides.has(id.0);
         if is_out && systems.spent_ms == CraftSystems::OLD_WRECK {
             continue;
         }

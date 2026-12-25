@@ -19,6 +19,7 @@ use fmt_odyssey::twoda::TwoDa;
 use rules::rows::INSTALL_COLUMN;
 use script_ncs::Catalog;
 use script_ncs::compile::{compile_items, defines_entry, items, lexer, parse};
+use vfs::check_time::CheckTime;
 use vfs::kjkm::KjkmArchive;
 use vfs::resolver::{Layer, Location, Resolver};
 use vfs::{DirIndex, Game};
@@ -325,12 +326,20 @@ pub fn compile_mod_scripts_in(
         return Ok(compiled);
     }
     let compiler = Compiler::new(resolver, scripts)?;
-    for (by, scripts) in &compiler.mods {
-        for script in scripts.iter().filter(|script| compiler.serves(script)) {
-            if let Some(bytes) = compiler.compile(script, by)? {
-                compiled.insert(script.resref.clone(), bytes);
-            }
+    let served: Vec<(&String, &ModScript)> = (compiler.mods.iter())
+        .flat_map(|(by, scripts)| scripts.iter().map(move |script| (by, script)))
+        .filter(|(_, script)| compiler.serves(script))
+        .collect();
+    // A check that has no time left leaves the other scripts out.
+    let time = CheckTime::now();
+    for (at, (by, script)) in served.iter().enumerate() {
+        if time.leaves_out(&script.rel) {
+            continue;
         }
+        if let Some(bytes) = compiler.compile(script, by)? {
+            compiled.insert(script.resref.clone(), bytes);
+        }
+        time.done(at + 1, served.len(), "scripts");
     }
     Ok(compiled)
 }

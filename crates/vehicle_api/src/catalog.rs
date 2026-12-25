@@ -716,7 +716,7 @@ impl VehicleCatalog {
                 .map(|(_, name)| *name)
                 .max();
             errors.push(CatalogError {
-                record: last.unwrap_or_default().to_string(),
+                record: last.unwrap_or("").to_string(),
                 field: FieldError::new(
                     "",
                     format!(

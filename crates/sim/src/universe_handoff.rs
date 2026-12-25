@@ -463,7 +463,7 @@ impl Universe {
             return;
         }
         if let Some(cell) = self.cell_mut(cell) {
-            craft_seats::let_out(cell.peek(), id);
+            craft_seats::let_out(&mut cell.sim_mut().world, id);
         }
         if let Some(carrier) = self.carrier_beside(cell) {
             self.rehome_one(id, cell, carrier);
@@ -626,7 +626,7 @@ impl Universe {
             .is_some_and(|entity| entity.player.is_some())
         {
             let origin = math::scale(arrival.at.metres_f32(), 1.0 / UNIT);
-            craft_seats::put_down(cell.peek(), lead, origin);
+            craft_seats::put_down(&mut cell.sim_mut().world, lead, origin);
         }
     }
 }

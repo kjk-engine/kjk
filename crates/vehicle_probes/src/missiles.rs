@@ -470,7 +470,7 @@ fn goes_on() -> Result<String, String> {
     for _ in 0..6 * TICKS_A_SECOND {
         let own = fight.drive.step(Command::default(), None);
         let step = saved.step(fight.drive.tick, &input, TICK_MS, StepReason::Authority);
-        if step.universe_hash != own.universe_hash {
+        if step.universe_hash() != own.universe_hash() {
             return Err(format!(
                 "the loaded game differs in tick {}",
                 fight.drive.tick
@@ -589,6 +589,7 @@ fn fight_at_station(moves: bool) -> Result<(Course, Busy), String> {
                 Some((*id, systems.hull, systems.shields))
             })
             .collect();
+        #[allow(clippy::type_complexity)]
         let lost = |(old, new): (&(SimId, i32, [i32; 4]), &(SimId, i32, [i32; 4]))| {
             new.1 < old.1 || (0..4).any(|side| new.2[side] < old.2[side])
         };

@@ -1111,7 +1111,7 @@ pub fn at_random(wanted: u32, has_books: bool) -> Result<String, String> {
                 def,
                 craft.body.ok_or("no body")?.body,
                 Medium::Vacuum,
-                || sim_core::PartInstanceId::default(),
+                sim_core::PartInstanceId::default,
             )
             .seats;
         if let Some(body) = &mut craft.body {
@@ -1301,7 +1301,7 @@ fn repeats() -> Result<String, String> {
                 let (now, reason) = (server.tick, StepReason::Authority);
                 let step = universe.step_with_order(now, &input, TICK_MS, reason, is_backwards);
                 let done = std::mem::take(&mut done[nth]);
-                hashes.push(step.universe_hash);
+                hashes.push(step.universe_hash());
                 record.push_tick(now, TICK_MS, input, done, &step);
             }
         }

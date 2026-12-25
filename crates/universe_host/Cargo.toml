@@ -17,7 +17,7 @@ sim_core.workspace = true
 
 # Only the example `sessions` needs a combat system. The game chooses its own.
 [dev-dependencies]
-combat_builtin.workspace = true
+combat_builtin = { workspace = true, features = ["combat-action"] }
 
 [features]
 # The probes (`kjk net probes`): checks, not the game.

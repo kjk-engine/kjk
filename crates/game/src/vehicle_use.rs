@@ -648,7 +648,7 @@ fn take_keys(
     if vehicle(&now) != vehicle(&used.seated) {
         used.use_was_up = false;
         let front = (now.as_ref()).and_then(|now| turn_to_the_front(snapshot, seat.0, now.rot));
-        actions.look += front.unwrap_or_default();
+        actions.look += front.unwrap_or_else(Vec2::default);
     }
     used.seated = now;
     (used.fires, used.docks, used.picks) = ([false; 2], false, false);
@@ -732,7 +732,7 @@ fn take_keys(
     let share = 1.0 - (-VIEW_FOLLOWS_HZ * time.delta_secs()).exp();
     if used.by_stick {
         // The mouse finds the view where the nose is.
-        let front = turn_to_the_front(snapshot, seat.0, now.rot).unwrap_or_default();
+        let front = turn_to_the_front(snapshot, seat.0, now.rot).unwrap_or_else(Vec2::default);
         actions.look += front * share * 0.5;
     }
     let view = (snapshot.body(seat.0)).and_then(|body| Some(body.player?.view));
@@ -991,7 +991,7 @@ fn between(
         rot: quat(start.rot).slerp(quat(end_body.rot), t),
         vel: Vec3::from_array(start.vel).lerp(Vec3::from_array(end_body.vel), t),
         moving: catalog.moving(&end),
-        aims: aims.unwrap_or_default(),
+        aims: aims.unwrap_or_else(Vec::new),
     })
 }
 

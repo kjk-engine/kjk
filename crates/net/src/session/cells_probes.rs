@@ -1,8 +1,10 @@
 //! The evidence for sessions with several active cells (`cells_msg`), part of
 //! `kjk net probes`: every new message and frame written and read again,
-//! damaged bytes in every new reader, and the actions that a host refuses.
+//! damaged bytes in every new reader, the actions that a host refuses, and the
+//! game's client against a host that lies (`liar`).
 
 mod crossings;
+mod liar;
 mod sends;
 mod table;
 pub(crate) mod viewer;
@@ -14,7 +16,9 @@ use std::thread;
 use std::time::Instant;
 
 use sim::action::Action;
+use sim::contacts::ContactLevel;
 use sim::determinism as pinned;
+use sim::module::ObjectKind;
 use sim::{
     Announcement, CellFrame, CellId, CellKind, Command, DetQuat, FrameMotion, Level, MAX_ORIGIN_MM,
     Portal, PortalSpec, RigidXform, SimId, SimRng, SimWorld,
@@ -25,6 +29,7 @@ use super::cells_msg::{
     CellNotice, CellPiece, CellPlace, CellPrepare, CellStay, Cells, Crossing, CrossingRun,
     MAX_CELLS, MAX_CROSSINGS, MAX_GATES, ROOM, UniversePart, admit_without_cell,
 };
+use super::contacts::SeatContacts;
 use super::msg::{
     CommandRun, InstallRequest, MAX_COMMANDS, Message, Payload, cells_hold, read_cells_hold,
 };
@@ -53,6 +58,7 @@ pub(crate) fn probes() -> Probes {
     sends::probes(&mut probes);
     waits::probes(&mut probes);
     table::probes(&mut probes);
+    liar::probes(&mut probes);
     probes
 }
 
@@ -209,9 +215,30 @@ fn level(rng: &mut SimRng, sample: Option<&Announcement>) -> Option<Announcement
     Some(level)
 }
 
-/// A message that can be inside message 32: type 11, 12, 15 or 24.
+/// What the sensors of a player's craft have found.
+fn contacts(rng: &mut SimRng) -> SeatContacts {
+    let levels = [
+        ContactLevel::Detected,
+        ContactLevel::Identified,
+        ContactLevel::Scanned,
+    ];
+    let craft = yes(rng).then(|| SimId(number32(rng)));
+    let count = craft.map_or(0, |_| rng.below(5));
+    let mut found: Vec<(SimId, ContactLevel)> = (0..count)
+        .map(|_| (SimId(number32(rng)), levels[rng.below(3) as usize]))
+        .collect();
+    found.sort_unstable();
+    found.dedup_by_key(|(id, _)| *id);
+    SeatContacts {
+        epoch: epoch(rng),
+        craft,
+        found,
+    }
+}
+
+/// A message that can be inside message 32: type 11, 12, 15, 24 or 33.
 fn notice(rng: &mut SimRng) -> Message<'static> {
-    match rng.below(4) {
+    match rng.below(5) {
         0 => Message::Screen(sim::notice::Screen::MessageBox {
             strref: number32(rng) as i32,
         }),
@@ -221,6 +248,7 @@ fn notice(rng: &mut SimRng) -> Message<'static> {
             rng.next_u32() as u8,
             std::array::from_fn(|_| rng.range(-500.0, 500.0)),
         )),
+        3 => Message::SeatContacts(contacts(rng)),
         _ => Message::ModNotices {
             tick: number(rng),
             epoch: epoch(rng),
@@ -271,6 +299,7 @@ fn message(rng: &mut SimRng, sample: Option<&Announcement>) -> Message<'static> 
         _ => Message::CellAction(CellAction {
             cell,
             epoch,
+            object: yes(rng).then(|| SimId(number32(rng))),
             action: action(rng),
         }),
     }
@@ -669,13 +698,20 @@ fn refused_actions(probes: &mut Probes) {
         cell: CellId(2),
         ready: true,
     };
-    let told = |epoch, action| CellAction {
-        cell: CellId(2),
-        epoch,
-        action,
+    let told = |epoch, action| CellAction::new(CellId(2), epoch, action, None);
+    // In the cell is an object with the number that `take` names.
+    let mut there = sends::Running::new(2, 4).world.snapshot();
+    there.entities[1].kind = sim::Kind::Object(ObjectKind::Placeable, 3);
+    let seen = CellAction::new(CellId(2), 7, take(), Some(&there));
+    let another = CellAction {
+        object: Some(SimId(u32::MAX)),
+        ..seen.clone()
     };
+    let named = seen.object == Some(there.entities[1].id);
     let of_a_cell = [
         (told(7, take()), Some(now), true, Ok(wrapped())),
+        (seen, Some(now), true, Ok(wrapped())),
+        (another, Some(now), true, Err(Refusal::Object)),
         (told(7, take()), None, true, Err(Refusal::Cell)),
         (told(6, take()), Some(now), true, Err(Refusal::Epoch)),
         (told(7, take()), Some(coming), true, Err(Refusal::NotLoaded)),
@@ -706,7 +742,7 @@ fn refused_actions(probes: &mut Probes) {
     );
     let mut wrong = Vec::new();
     for (action, stay, room, expected) in of_a_cell {
-        let found = action.clone().admit(stay, room);
+        let found = action.clone().admit(stay, Some(&there), room);
         if found != expected {
             wrong.push(format!("{action:?}: {found:?}, not {expected:?}"));
         }
@@ -721,10 +757,10 @@ fn refused_actions(probes: &mut Probes) {
     }
     probes.check(
         "cells: actions that the host refuses",
-        "message 31 with an old epoch, an unknown cell, a cell that is not loaded, a cell inside the action, an action for the universe, or too many waiting ones is refused, and nothing reaches the universe; message 7 takes only actions for the universe in the cell form; no client may say that a cell is ready",
-        wrong.is_empty(),
+        "message 31 with an old epoch, an unknown cell, a cell that is not loaded, a cell inside the action, an action for the universe, another object than the one that the player saw, or too many waiting ones is refused, and nothing reaches the universe; message 7 takes only actions for the universe in the cell form; no client may say that a cell is ready",
+        wrong.is_empty() && named,
         match wrong.is_empty() {
-            true => judged,
+            true => format!("{judged}; the client names the object: {named}"),
             false => wrong.join("; "),
         },
     );
@@ -733,7 +769,11 @@ fn refused_actions(probes: &mut Probes) {
 fn can_be_inside(message: &Message<'_>) -> bool {
     matches!(
         message,
-        Message::Screen(_) | Message::Sound(_) | Message::Explosion(_) | Message::ModNotices { .. }
+        Message::Screen(_)
+            | Message::Sound(_)
+            | Message::Explosion(_)
+            | Message::ModNotices { .. }
+            | Message::SeatContacts(_)
     )
 }
 
@@ -781,7 +821,7 @@ fn notices_of_a_cell(probes: &mut Probes) {
         .filter(|bytes| Message::decode(bytes).is_ok())
         .count();
     probes.check(
-        "cells: a sound, a screen, an explosion or a mod's notice in a cell",
+        "cells: a sound, a screen, an explosion, a mod's notice or a craft's contacts in a cell",
         "message 32 has the classic message inside; a client takes it only while it has the cell with the same epoch; no other message can be inside",
         wrong.is_empty() && taken == 0,
         format!(

@@ -514,7 +514,7 @@ impl Vehicles for ForScripts<'_> {
 
     fn way_in(&self, craft: SimId, seat: InternId, from: Vec3) -> Option<WayIn> {
         // Nobody gets into a ship with an inside of its own from here.
-        if self.cell.insides.0.contains(&craft) {
+        if self.cell.insides.has(craft) {
             return None;
         }
         let row = self.seen().row(craft)?;
@@ -962,8 +962,8 @@ fn remove(world: &mut World, mod_id: &str, craft: SimId) -> Result<(), Refusal> 
         return Err(refusals::VEHICLE);
     }
     let mut others = world.query::<&Attached>();
-    let is_used = others.iter(world).any(|on| on.parent == craft)
-        || world.resource::<Insides>().0.contains(&craft);
+    let is_used =
+        others.iter(world).any(|on| on.parent == craft) || world.resource::<Insides>().has(craft);
     if is_used {
         return Err(refusals::NOT_NOW);
     }

@@ -50,7 +50,10 @@ pub(crate) struct Seen {
 pub(crate) fn look(world: &mut World, ids: &BTreeSet<SimId>) -> BTreeMap<SimId, Seen> {
     let level = world.resource::<Static>().0.clone();
     let catalog = level.vehicles();
-    let insides = world.get_resource::<Insides>().cloned().unwrap_or_default();
+    let insides = world
+        .get_resource::<Insides>()
+        .cloned()
+        .unwrap_or_else(Insides::default);
     let mut targets = BTreeSet::new();
     let mut pilots = world.query::<&CraftPilot>();
     targets.extend(pilots.iter(world).filter_map(|pilot| pilot.target));
@@ -82,7 +85,7 @@ pub(crate) fn look(world: &mut World, ids: &BTreeSet<SimId>) -> BTreeMap<SimId, 
                 is_busy: targets.contains(&id.0)
                     || pilot.is_some_and(|pilot| pilot.target.is_some()),
                 target: pilot.and_then(|pilot| pilot.target),
-                is_bound: joined.contains(&id.0) || insides.0.contains(&id.0),
+                is_bound: joined.contains(&id.0) || insides.has(id.0),
                 is_taken: taken.contains(&id.0),
                 cargo: pilot.map_or(Cargo::None, |pilot| pilot.cargo),
                 has_given_up: pilot.is_some_and(|pilot| pilot.choice == Choice::Surrender),
@@ -100,7 +103,7 @@ pub(crate) fn wars(world: &World) -> impl Fn(u8, u8) -> bool + use<> {
     let repute = (world.get_resource::<CombatLevel>()).and_then(|level| level.repute.clone());
     let repute = repute.filter(|repute| !repute.rows.is_empty());
     let changed = world.get_resource::<FactionReputation>().cloned();
-    let changed = changed.unwrap_or_default();
+    let changed = changed.unwrap_or_else(FactionReputation::default);
     move |a, b| (repute.as_ref()).is_some_and(|repute| repute.with(&changed.0).hostile(a, b))
 }
 

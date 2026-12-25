@@ -415,7 +415,7 @@ fn read_rows<T: Put>(
     let first = first as u32 as usize;
     let (bytes, count, all) = crafts(caller, |crafts| {
         let all = read(crafts);
-        let rows = all.get(first..).unwrap_or_default();
+        let rows = all.get(first..).unwrap_or(&[]);
         let rows = &rows[..rows.len().min(cap)];
         let size = rows.first().map_or(0, Put::size);
         let mut bytes = vec![0; size * rows.len()];
@@ -598,7 +598,7 @@ impl PartHook for WasmParts {
                     head.put(first);
                     for (row, into) in parts
                         .iter()
-                        .zip(rows.chunks_exact_mut(size_of::<PartRow>()))
+                        .zip(rows.as_chunks_mut::<{ size_of::<PartRow>() }>().0)
                     {
                         row.put(into);
                     }

@@ -377,7 +377,10 @@ pub(super) fn step(step: &mut Step) {
             table.wager - held,
             table.advance_with_rules(now, step.rng, step.book),
         );
-        state.add_gold(purse, -more);
+        // `add_gold` never leaves less than no gold, so it is only for a change.
+        if more != 0 {
+            state.add_gold(purse, -more);
+        }
         let Some(won) = won else {
             continue;
         };

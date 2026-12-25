@@ -76,7 +76,7 @@ impl Universe {
         let mut wanted = Vec::new();
         for cell in self.active_cell_ids() {
             let ships = (self.cell_mut(cell)).map(|cell| craft_travel::travelling(cell.peek()));
-            let ships = ships.unwrap_or_default();
+            let ships = ships.unwrap_or_else(Vec::new);
             if ships.is_empty() {
                 continue;
             }

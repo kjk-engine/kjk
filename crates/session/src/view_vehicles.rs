@@ -136,8 +136,11 @@ pub fn lock_of(
     let nth = usize::from(seat);
     let seat = seats.0.get(nth)?;
     let launcher = catalog.launcher(vehicle, (systems, &supply), (nth, seat.aim))?;
-    let whole = f32::from(launcher.guidance.lock_ms).max(1.0);
-    Some((seat.lock?, (f32::from(seat.lock_ms) / whole).min(1.0)))
+    let whole = sim_core::math::fmax(f32::from(launcher.guidance.lock_ms), 1.0);
+    Some((
+        seat.lock?,
+        sim_core::math::fmin(f32::from(seat.lock_ms) / whole, 1.0),
+    ))
 }
 
 /// Where a vehicle is drawn in this frame. The simulation has fewer steps than there are frames.
@@ -208,7 +211,7 @@ impl Look<'_> {
         let on_foot = (self.who.and_then(|who| snapshot.get(who)))
             .and_then(|who| who.player.as_ref())
             .map(|body| body.origin.map(|units| units * collision::UNIT))
-            .unwrap_or_default();
+            .unwrap_or([0.0; 3]);
         let from = (own_id.and_then(|id| self.pose(id))).map_or(on_foot, |pose| pose.at);
         let target = seat.map_or(NO_ID, |seat| seat.target);
         let mut crafts: Vec<(f32, ViewCraft)> = (snapshot.crafts.iter())
@@ -224,7 +227,7 @@ impl Look<'_> {
             at: (own.and_then(|(.., craft)| craft.body))
                 .map(|body| body.body.pos)
                 .or_else(|| CraftPos::from_metres(on_foot.map(f64::from)))
-                .unwrap_or_default(),
+                .unwrap_or_else(CraftPos::default),
             travel: own.and_then(|(.., craft)| craft.travel.as_ref()),
             level,
             is_in_space: level.is_open_space(),
@@ -245,7 +248,7 @@ impl Look<'_> {
             crafts: crafts.into_iter().map(|(_, row)| row).collect(),
             parts: (own.and_then(|(.., craft)| craft.systems.as_ref()))
                 .map(|systems| self.parts(systems))
-                .unwrap_or_default(),
+                .unwrap_or_else(Vec::new),
             space,
             galaxy_ms,
             vehicles: Arc::clone(level.vehicles()),
@@ -535,7 +538,7 @@ impl Shown {
             place: place.id.0,
             system: place.system.0,
             parent: place.parent.map_or(0, |parent| parent.0),
-            at_km: km((self.stars.place_mm(place.id, self.galaxy_ms)).unwrap_or_default()),
+            at_km: km((self.stars.place_mm(place.id, self.galaxy_ms)).unwrap_or([0; 3])),
             radius_km: self.stars.radius_mm(place.id) as f64 / 1.0e6,
             kind: match place.kind {
                 PlaceKind::Body(BodyKind::Star) => place_kind::STAR,
@@ -564,7 +567,7 @@ impl Shown {
             lane: lane.id.0,
             from: from.0,
             to: to.0,
-            danger: lane.record.danger_thousandths.try_into().unwrap_or(0),
+            danger: u32::from(lane.record.danger_thousandths),
             is_one_way: u32::from(lane.record.one_way),
         };
         match InternId(system) {

@@ -49,7 +49,22 @@ const AT_SEAT_M: f32 = 0.1;
 /// The crafts that have an inside of their own, which is another cell. The
 /// universe says it before each tick, so no snapshot has it.
 #[derive(Debug, Clone, Default, Resource)]
-pub(crate) struct Insides(pub Arc<BTreeSet<SimId>>);
+pub(crate) struct Insides(Option<Arc<BTreeSet<SimId>>>);
+
+impl Insides {
+    /// A list without any craft needs no memory, because every rewind of a client makes one.
+    pub fn new(crafts: BTreeSet<SimId>) -> Self {
+        Self((!crafts.is_empty()).then(|| Arc::new(crafts)))
+    }
+
+    pub fn has(&self, craft: SimId) -> bool {
+        (self.0.as_ref()).is_some_and(|crafts| crafts.contains(&craft))
+    }
+
+    pub fn crafts(&self) -> impl Iterator<Item = SimId> {
+        self.0.iter().flat_map(|crafts| crafts.iter().copied())
+    }
+}
 
 /// A character that sits in a seat or wants to.
 #[derive(Clone, Copy)]
@@ -141,7 +156,7 @@ pub(super) fn vehicle_seats(world: &mut World) {
         let Some(on) = (person.on).filter(|on| matches!(on.slot, AttachSlot::Seat(_))) else {
             continue;
         };
-        if insides.0.contains(&on.parent) {
+        if insides.has(on.parent) {
             continue;
         }
         let leaves =
@@ -296,7 +311,7 @@ fn seat_for(
         Some(_) => return Err(Notice::CannotUse),
         None => {
             let from = scale(person.origin, UNIT);
-            let has_inside = world.resource::<Insides>().0.contains(&vehicle.id);
+            let has_inside = world.resource::<Insides>().has(vehicle.id);
             let near = match body {
                 Some(body) => def.in_reach_inside(usize::from(nth), body, from, reach),
                 // Nobody gets in from outside. Who comes from inside is at the
@@ -391,7 +406,7 @@ pub(super) fn board(
     let vehicle = vehicles.iter().find(|vehicle| vehicle.id == craft);
     let vehicle = vehicle.ok_or(refusals::VEHICLE)?;
     let sits_elsewhere = people[at].on.is_some_and(|on| on.parent != craft);
-    if world.resource::<Insides>().0.contains(&craft) || sits_elsewhere || !people[at].is_free() {
+    if world.resource::<Insides>().has(craft) || sits_elsewhere || !people[at].is_free() {
         return Err(refusals::NOT_NOW);
     }
     let level = world.resource::<Static>().0.clone();
@@ -425,7 +440,7 @@ pub(super) fn alight(world: &mut World, who: SimId) -> Result<(), Refusal> {
     let mut vehicles = vehicles(world);
     let at = (people.iter().position(|person| person.id == who)).ok_or(refusals::ACTOR)?;
     let craft = people[at].on.map(|on| on.parent).ok_or(refusals::SEAT)?;
-    if world.resource::<Insides>().0.contains(&craft) {
+    if world.resource::<Insides>().has(craft) {
         return Err(refusals::NOT_NOW);
     }
     leave(world, &mut people, at, &mut vehicles, false);
@@ -775,11 +790,11 @@ pub(crate) fn let_out(world: &mut World, who: SimId) {
     let seats = vehicles(world)
         .into_iter()
         .find(|craft| craft.id == on.parent);
-    if let (Some(mut vehicle), AttachSlot::Seat(nth)) = (seats, on.slot) {
-        if let Some(seat) = vehicle.seats.0.get_mut(usize::from(nth)) {
-            seat.occupant = None;
-            put_seats(world, &vehicle);
-        }
+    if let (Some(mut vehicle), AttachSlot::Seat(nth)) = (seats, on.slot)
+        && let Some(seat) = vehicle.seats.0.get_mut(usize::from(nth))
+    {
+        seat.occupant = None;
+        put_seats(world, &vehicle);
     }
 }
 

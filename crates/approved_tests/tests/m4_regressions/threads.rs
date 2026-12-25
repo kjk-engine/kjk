@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, ThreadId};
+use std::time::{Duration, Instant};
 
 use bevy_ecs::prelude::{Res, Schedule};
 use sim::inventory::PARTY;
@@ -21,12 +22,24 @@ use crate::{
 
 const D: CellId = CellId(3);
 const CELLS: [CellId; 4] = [A, B, C, D];
+/// How long a cell waits for another one before the test fails.
+const PATIENCE: Duration = Duration::from_secs(20);
 
-/// Notes on which thread each cell steps, and panics in the cell `fails`.
+/// Notes on which thread each cell steps, and panics in the cell `fails`. The
+/// first cell of `waits` stands still until the second one has stepped as often.
 #[derive(Clone, Default)]
 struct Watcher {
     seen: Arc<Mutex<Vec<(CellId, ThreadId)>>>,
     fails: Arc<Mutex<Option<CellId>>>,
+    waits: Option<(CellId, CellId)>,
+}
+
+impl Watcher {
+    /// How often `cell` has stepped.
+    fn steps(&self, cell: CellId) -> usize {
+        let seen = self.seen.lock().expect("no panic with the lock");
+        seen.iter().filter(|(stepped, _)| *stepped == cell).count()
+    }
 }
 
 impl SimPlugin for Watcher {
@@ -38,6 +51,15 @@ impl SimPlugin for Watcher {
             assert_ne!(fails, Some(cell), "this cell is told to fail");
             let mut seen = watcher.seen.lock().expect("no panic with the lock");
             seen.push((cell, thread::current().id()));
+            drop(seen);
+            let Some((_, other)) = watcher.waits.filter(|(waits, _)| *waits == cell) else {
+                return;
+            };
+            let began = Instant::now();
+            while watcher.steps(other) < watcher.steps(cell) {
+                assert!(began.elapsed() < PATIENCE, "no thread took {other:?}");
+                thread::yield_now();
+            }
         });
     }
 }
@@ -45,7 +67,10 @@ impl SimPlugin for Watcher {
 /// A universe with all of [`CELLS`] that steps them on up to `threads` threads,
 /// and what watches them.
 fn watched(threads: usize) -> (Universe, Watcher) {
-    let watcher = Watcher::default();
+    watched_by(threads, Watcher::default())
+}
+
+fn watched_by(threads: usize, watcher: Watcher) -> (Universe, Watcher) {
     let mut plugins = approved_tests::stage_plugins().to_vec();
     plugins.push(Arc::new(watcher.clone()));
     let level = Level::arena().with_stage_plugins(plugins);
@@ -54,22 +79,42 @@ fn watched(threads: usize) -> (Universe, Watcher) {
     (universe, watcher)
 }
 
-/// Every cell stays on one thread while the same cells are active. The first
-/// one is on the thread of the caller.
+/// Every cell steps once a tick, on no more threads than there may be. With one
+/// thread, that is the thread of the caller.
 #[test]
-fn each_cell_keeps_its_thread() {
-    for (threads, used) in [(1, 1), (3, 3), (8, CELLS.len())] {
+fn the_cells_step_on_the_threads_there_are() {
+    const TICKS: u64 = 20;
+    for threads in [1, 3, 8] {
         let (mut universe, watcher) = watched(threads);
-        for tick in 1..20 {
+        for tick in 1..=TICKS {
             step(&mut universe, tick);
         }
+        for cell in CELLS {
+            assert_eq!(watcher.steps(cell), TICKS as usize, "{threads}, {cell:?}");
+        }
         let seen = watcher.seen.lock().expect("no panic with the lock");
-        let homes: HashSet<_> = seen.iter().copied().collect();
-        let different: HashSet<_> = homes.iter().map(|(_, thread)| thread).collect();
-        assert_eq!(homes.len(), CELLS.len(), "{threads} threads, {homes:?}");
-        assert_eq!(different.len(), used, "{threads} threads, {homes:?}");
-        assert!(homes.contains(&(A, thread::current().id())));
+        let used: HashSet<_> = seen.iter().map(|(_, thread)| *thread).collect();
+        assert!(
+            used.len() <= threads.min(CELLS.len()),
+            "{threads}, {used:?}"
+        );
+        assert!(threads > 1 || used.contains(&thread::current().id()));
     }
+}
+
+/// With three threads, the first and the last cell belong to the same one. When
+/// the first one takes long, another thread takes the last one.
+#[test]
+fn an_idle_thread_takes_a_waiting_cell() {
+    let watcher = Watcher {
+        waits: Some((A, D)),
+        ..Watcher::default()
+    };
+    let (mut universe, watcher) = watched_by(3, watcher);
+    for tick in 1..20 {
+        step(&mut universe, tick);
+    }
+    assert_eq!(watcher.steps(A), watcher.steps(D));
 }
 
 /// When a cell panics, the caller hears of it and still has all the cells.

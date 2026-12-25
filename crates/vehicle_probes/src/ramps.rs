@@ -290,7 +290,7 @@ fn repeats() -> Result<String, String> {
     let replayed = UniverseRecording::decode(&recording.encode())
         .map_err(|error| error.to_string())?
         .replay(|cell| level_for(cell, &level));
-    let why = replayed.as_ref().err().cloned().unwrap_or_default();
+    let why = replayed.as_ref().err().cloned().unwrap_or_else(String::new);
     let [loaded, backwards] = [&saved, &turned].map(|other| other.hash == plain.hash);
     check(
         loaded && backwards && replayed.is_ok(),

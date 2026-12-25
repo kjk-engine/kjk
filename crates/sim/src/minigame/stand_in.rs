@@ -125,7 +125,8 @@ impl ShipFight {
         let hit_points = (0..count)
             .map(|_| {
                 let is_alive = input.u8()? != 0;
-                Ok(Some(input.u32()? as i32).filter(|_| is_alive))
+                let points = input.u32()? as i32;
+                Ok(is_alive.then_some(points))
             })
             .collect::<Result<_, DecodeError>>()?;
         Ok(Self {

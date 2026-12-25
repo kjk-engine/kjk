@@ -3,9 +3,11 @@
 //!
 //! [`StreamPolicy`] decides. A cell that a player is sent or needs is pinned. A
 //! cell that nobody needs any more goes through the policy's cooldown first, so
-//! it is not loaded again when a player comes back soon. The policy's barrier at
-//! a portal is not used here: in a session with several cells every portal
-//! waits for the players' clients (`sim::Universe::set_portals_wait`).
+//! it is not loaded again when a player comes back soon. When a character waits
+//! for a cell and every place is taken, a cell that is only near a player goes
+//! at once. It is loaded again, and runs when there is room. The policy's
+//! barrier at a portal is not used here: in a session with several cells every
+//! portal waits for the players' clients (`sim::Universe::set_portals_wait`).
 //!
 //! No game mode starts this loop yet. The probes and the city experiment do.
 //!
@@ -62,6 +64,8 @@ pub struct GameCells {
     sites: BTreeMap<InternId, CellId>,
     /// The cells of the areas that ships fly down to.
     wanted: BTreeSet<CellId>,
+    /// The last tick after which `choose` was asked.
+    tick: u64,
 }
 
 impl GameCells {
@@ -87,6 +91,7 @@ impl GameCells {
             broken: BTreeSet::new(),
             sites: BTreeMap::new(),
             wanted: BTreeSet::new(),
+            tick: 0,
         }
     }
 
@@ -108,8 +113,12 @@ impl GameCells {
     /// Tells the policy what happened since the last tick.
     fn note(&mut self, tick: u64, active: &BTreeSet<CellId>) {
         for (cell, loaded) in self.loader.finished() {
+            // An answer to a load that was cancelled comes too late, also when
+            // it is an error.
+            if self.policy.state(cell) != CellResidencyState::Preparing {
+                continue;
+            }
             match loaded {
-                Ok(_) if self.policy.state(cell) != CellResidencyState::Preparing => {}
                 Ok(loaded) => {
                     self.loaded.insert(cell, loaded);
                     self.policy.notify_cpu_ready(cell);
@@ -145,7 +154,9 @@ impl GameCells {
         known
             .map(|(cell, known)| {
                 let used = used.get(&cell);
-                let is_needed = used.is_some() || self.wanted.contains(&cell);
+                let is_wanted = self.wanted.contains(&cell);
+                let near = !is_wanted && used.is_some_and(|used| used.is_only_near());
+                let is_needed = used.is_some() || is_wanted;
                 CellApproachSample {
                     cell_id: cell,
                     key: known.key.clone(),
@@ -153,7 +164,8 @@ impl GameCells {
                     mandatory_seam_reached: used.is_some_and(|used| used.waited_for),
                     pins: CellKeepAlivePins {
                         occupied_seats: used.is_some_and(|used| used.occupied),
-                        in_a_players_set: is_needed,
+                        in_a_players_set: is_needed && !near,
+                        near_a_player: near,
                         ..CellKeepAlivePins::default()
                     },
                 }
@@ -173,6 +185,7 @@ impl Cells for GameCells {
         used: &BTreeMap<CellId, Used>,
         active: &BTreeSet<CellId>,
     ) -> Vec<CellChange> {
+        self.tick = tick;
         self.note(tick, active);
         let samples = self.samples(used);
         self.wanted.clear();
@@ -219,5 +232,14 @@ impl Cells for GameCells {
         bevy::log::error!("cell {}: {error}", cell.0);
         self.policy.notify_activation_failed(cell);
         self.broken.insert(cell);
+    }
+
+    fn not_stored(&mut self, cell: CellId, error: &str) {
+        bevy::log::warn!("cell {} still runs: {error}", cell.0);
+        self.policy.notify_demotion_refused(cell, self.tick);
+    }
+
+    fn has_no_room(&self, cell: CellId) -> bool {
+        self.policy.has_no_room(cell)
     }
 }

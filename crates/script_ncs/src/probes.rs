@@ -916,7 +916,7 @@ fn vehicles(p: &mut Probes) {
             .map(|(name, ..)| name.as_str())
             .collect();
         let args = host.calls.first().map(|(.., args)| args.clone());
-        let args = args.unwrap_or_default();
+        let args = args.unwrap_or_else(Vec::new);
         p.check(
             "the machine runs the routines of the include",
             outcome.is_ok()

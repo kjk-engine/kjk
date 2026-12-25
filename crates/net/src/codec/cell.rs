@@ -17,10 +17,10 @@
 
 use sim::Parts;
 
-use super::frame::rebuilt;
+use super::frame::{pack_into, rebuilt};
 use super::{
     Check, CodecError, FrameHeader, Reader, Rebuilt, decode, decode_blob, encode, encode_blob,
-    pack, put_varint, rebuild, unpack,
+    put_varint, rebuild, unpack,
 };
 
 /// The frame of a classic session's only cell: 51 fixed bytes that both sides
@@ -79,17 +79,25 @@ pub fn encode_cell(
     let mut exact = Vec::new();
     encode_blob(base.map(|_| &ROOT_FRAME[..]), &ROOT_FRAME, &mut exact);
     encode(base.map(|(_, parts)| parts), now, &mut exact);
-    put_part(base.map_or(0, |(at, _)| tick - at), made, &exact, out)
+    let back = base.map_or(0, |(at, _)| tick - at);
+    put_part(back, made, &exact, &mut Vec::new(), out)
 }
 
 /// Appends a snapshot in the cell form from its parts. Returns the length of
-/// `exact`, which was not packed yet.
-pub(super) fn put_part(back: u64, check: Check, exact: &[u8], out: &mut Vec<u8>) -> usize {
+/// `exact`, which was not packed yet. `packed` is memory for the packed bytes.
+pub(super) fn put_part(
+    back: u64,
+    check: Check,
+    exact: &[u8],
+    packed: &mut Vec<u8>,
+    out: &mut Vec<u8>,
+) -> usize {
     put_varint(out, back);
     out.extend_from_slice(&check.0);
-    let packed = pack(exact);
+    packed.clear();
+    pack_into(exact, packed);
     put_varint(out, packed.len() as u64);
-    out.extend_from_slice(&packed);
+    out.extend_from_slice(packed);
     exact.len()
 }
 

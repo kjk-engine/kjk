@@ -15,6 +15,10 @@ crates/sim_world/src/object.rs ObjectData  # facts from a template, in the numbe
 
 # The shape of a body, measured from the body itself.
 crates/sim_world/src/motion.rs MotionState.maxs_z  # a body's height
+crates/sim_world/src/craft.rs Attached.local  # seen from the craft that it is attached to
+crates/sim_world/src/craft.rs CraftHit.at  # seen from the craft that was hit
+crates/sim_world/src/craft.rs CraftStats.turn  # how fast a craft turns about its own axes
+crates/sim_world/src/craft.rs RigidState.spin  # how fast a body turns about its own axes
 crates/sim_world/src/skeleton/data.rs SkeletonData  # a shape
 
 # What `SimWorld::rebase` moves in the snapshot, from which the cell is then made again.
@@ -26,6 +30,7 @@ crates/sim/src/world/remote.rs Remotes.0  # moved as `Snapshot::remotes`
 crates/sim_world/src/combat/fighter.rs Fighting.0  # moved as `EntityState::fighter`
 crates/sim_world/src/combat/missiles.rs Bolt.0  # moved as `EntityState::missile`
 crates/sim_world/src/craft.rs CraftShots.0  # moved as `Snapshot::shots`
+crates/sim_world/src/ground_nav.rs ModFacingGoals.0  # moved as `Snapshot::mod_facing_goals`
 crates/sim_world/src/ground_nav.rs ModNavGoals.0  # moved as `Snapshot::mod_nav_goals`
 crates/sim_world/src/motion.rs Player.0  # moved as `EntityState::player`
 
@@ -36,6 +41,7 @@ crates/sim/src/world/scripts.rs Gathered  # compared with the state, and then wo
 crates/sim/src/world/scripts.rs Scripts.notices  # empty between two ticks
 crates/sim/src/world/scripts.rs Scripts.state  # moved by the scripts' state
 crates/sim/src/world/scripts.rs ShapedCasts.0  # moved with what a snapshot does not have
+crates/sim/src/world/scripts.rs StandIns.0  # moved with what a snapshot does not have
 crates/sim_world/src/notice.rs Notices.0  # moved one by one
 
 # What belongs to the campaign, to the universe, to another area or to the player.
@@ -47,7 +53,22 @@ crates/sim/src/script/state.rs State.places  # the campaign's
 crates/sim/src/snapshot.rs Stashed  # an area that the party left, in the numbers of its own cell
 crates/sim_core/src/universe.rs PortalSpec  # `Portal::ride` works out where its boxes are now
 
+# The past of the crafts. A cell whose origin moved starts it again (`history::crafts_of`), and
+# `CraftHistory::take` moves the part of a craft that crosses.
+crates/sim_world/src/craft_history.rs Moment.crafts  # as above
+
+# No places that anybody reads.
+crates/sim/src/cell_world.rs CellWorld.spare  # memory for the next snapshot, which writes over it
+crates/sim/src/world.rs SimWorld.craft_rows  # a query, which has no values of its own
+crates/sim/src/world.rs SimWorld.restore_rows  # a query, which has no values of its own
+
+# Types that nothing keeps. The check finds them because `space_api::Spot`, a place in the
+# galaxy, has the same name.
+crates/sim/src/module.rs Spot.position  # as above
+crates/sim/src/target.rs Spot.at  # as above
+
 # What is worked out again in every tick.
+crates/sim_world/src/craft.rs CraftHit.shot  # the hits of a tick are gone before the next one
 crates/sim/src/script/mod.rs Change  # carried out in the tick in which a script asked for it
 crates/sim/src/script/mod.rs Made  # put into the world in the tick in which a script made it
 crates/sim/src/script/mod.rs Thing  # gathered again before the scripts run

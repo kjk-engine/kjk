@@ -8,6 +8,7 @@ use std::process::ExitCode;
 use sim::probe::Checks;
 
 fn main() -> ExitCode {
+    #[allow(clippy::type_complexity)]
     let groups: [(&str, fn() -> Checks); 54] = [
         ("seats", vehicle_probes::seats),
         ("hover", vehicle_probes::hover),
