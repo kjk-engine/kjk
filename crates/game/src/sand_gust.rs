@@ -135,6 +135,12 @@ impl SandGust {
     /// How hard the gust blows at `at`, from 0 to 1, as `strong_gust` in
     /// `gusts.wesl`.
     pub fn strength(&self, at: Vec2, seconds: f32) -> f32 {
+        self.blows(at, seconds, false)
+    }
+
+    /// `strength`, or how hard the gust would blow at `at` if it were as wide
+    /// as the area.
+    fn blows(&self, at: Vec2, seconds: f32, everywhere: bool) -> f32 {
         let rel = at - self.centre;
         let over = rel.dot(self.wind.perp());
         let (n, since) = self.since(rel.dot(self.wind), seconds);
@@ -157,7 +163,11 @@ impl SandGust {
             )
         };
         let aside = (over - middle).abs() + 9.0 * wave(over * 0.21 + n * 3.1);
-        let aside = 1.0 - smooth(0.7 * half, half, aside);
+        let aside = if everywhere {
+            1.0
+        } else {
+            1.0 - smooth(0.7 * half, half, aside)
+        };
         let waves = wave(since * 0.8 + 0.6 * (over * 0.17).sin() + n * 11.0);
         let waves = 0.82 + 0.18 * smooth(0.25, 0.7, waves);
         let front = (-since * 0.6).exp();
@@ -202,15 +212,8 @@ impl SandGust {
     pub fn smoke(&self, at: Vec2, seconds: f32) -> f32 {
         let rel = at - self.centre;
         let along = rel.dot(self.wind);
-        let seen = if along < -40.0 {
-            0.3 * (along + 40.0) - 40.0
-        } else {
-            along
-        };
-        let at = at + self.wind * (seen - along);
-        let blows = |ago: f32| self.strength(at, seconds - ago);
-        // It takes the wind some seconds to raise it to its full height.
-        let grown = 0.4 * blows(0.0) + 0.3 * blows(1.2) + 0.3 * blows(2.4);
+        let at = self.seen_from(at);
+        let grown = self.grown(at, seconds, false);
         let across = rel.dot(self.wind.perp());
         // The crest beside the crawler would lay a strip of dust along its foot.
         let far = smooth(24.0, 38.0, rel.length()) * smooth(-35.0, -12.0, along);
@@ -221,6 +224,32 @@ impl SandGust {
         // Their plume stays low, where it is thick and golden. Thin sand before
         // the sky looks white.
         grown * (0.55 + 0.45 * self.surge(at, seconds)) * ends * (1.0 - 0.42 * clear * far)
+    }
+
+    /// Where the gust's front is when it takes the sand up at `at`. Far up the
+    /// wind that is later than it passes there, as `smoke` says.
+    fn seen_from(&self, at: Vec2) -> Vec2 {
+        let along = (at - self.centre).dot(self.wind);
+        let seen = if along < -40.0 {
+            0.3 * (along + 40.0) - 40.0
+        } else {
+            along
+        };
+        at + self.wind * (seen - along)
+    }
+
+    /// It takes the wind some seconds to raise the sand to its full height.
+    fn grown(&self, at: Vec2, seconds: f32, everywhere: bool) -> f32 {
+        let blows = |ago: f32| self.blows(at, seconds - ago, everywhere);
+        0.4 * blows(0.0) + 0.3 * blows(1.2) + 0.3 * blows(2.4)
+    }
+
+    /// How hard the high edge at `at`, of a rock or a roof, smokes. It starts
+    /// with the dunes' crests around it. Every gust reaches it, and the calm
+    /// places of the open sand do not count up there.
+    pub fn smoke_off_edge(&self, at: Vec2, seconds: f32) -> f32 {
+        let at = self.seen_from(at);
+        self.grown(at, seconds, true) * (0.55 + 0.45 * self.surge(at, seconds))
     }
 
     /// `strength` averaged over the time from one gust to the next.

@@ -760,8 +760,8 @@ fn update_walls(
         let pbr = walls.map_or_else(crate::ground::empty_surfaces, |w| {
             w.surfaces.image(&w.surfaces.pbr)
         });
-        let _ = images.insert(&WALL_SURFACES, colour);
-        let _ = images.insert(&WALL_SURFACES_PBR, pbr);
+        crate::video_memory::replace_shared(&mut images, &WALL_SURFACES, colour);
+        crate::video_memory::replace_shared(&mut images, &WALL_SURFACES_PBR, pbr);
     }
     let params = walls.map_or_else(GroundParams::default, |w| w.params(*view));
     if let Some(mut buffer) = buffers.get_mut(&WALL_PARAMS) {

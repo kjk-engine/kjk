@@ -343,7 +343,7 @@ fn spawn(
 
 /// Hands the clock, the gust, the suns and the camera's place now to the
 /// rush, and hides it while no gust is near.
-#[allow(clippy::type_complexity)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn blow(
     (now, time): (Res<SkyNow>, Res<Time>),
     primary: PrimaryScene,

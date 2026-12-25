@@ -1580,6 +1580,35 @@ impl OdysseyMaterial {
                 .flatten()
         }))
         .any(|image| ids.contains(&image.id()))
+            || self.samples_shared(ids)
+    }
+
+    /// Whether it samples one of the images `ids` among those that the
+    /// ground, the rock walls or the bark of every area share
+    /// (`kjk_game::video_memory::replace_shared`).
+    fn samples_shared(&self, ids: &[AssetId<Image>]) -> bool {
+        let any = |images: &[Handle<Image>]| images.iter().any(|image| ids.contains(&image.id()));
+        self.ground_bound().is_some_and(|g| {
+            any(&[
+                g.mask,
+                g.surfaces,
+                g.surfaces_pbr,
+                g.cover,
+                g.cover_data,
+                g.canvas,
+                g.water,
+                g.stamp_pictures,
+                g.stamp_data,
+                g.sand_ripples,
+                g.sand_tops,
+                g.sand_forms,
+                g.sand_slopes,
+                g.sand_suns,
+                g.sand_rises,
+                g.sand_cells,
+                g.lines,
+            ])
+        }) || self.wall_bound().is_some_and(|w| any(&[w.surfaces, w.surfaces_pbr]))
     }
 }
 

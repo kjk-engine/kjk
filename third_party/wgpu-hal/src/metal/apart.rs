@@ -13,6 +13,8 @@ struct Marks {
     /// Text that only the shader in question holds.
     shader: &'static str,
     functions: &'static [&'static str],
+    /// Those of `functions` that only some texts of the shader hold.
+    in_some: &'static [&'static str],
 }
 
 static MARKS: OnceLock<Marks> = OnceLock::new();
@@ -27,9 +29,18 @@ const ENOUGH: u32 = 30;
 const MARK: &str = "__attribute__((noinline)) ";
 
 /// Keeps `functions` (at most 32) apart in every fragment shader whose text
-/// holds `shader` and that traces no rays. The first call counts.
-pub fn keep_apart(shader: &'static str, functions: &'static [&'static str]) {
-    let _ = MARKS.set(Marks { shader, functions });
+/// holds `shader` and that traces no rays. A function that is also in `in_some`
+/// may be missing without an error in the log. The first call counts.
+pub fn keep_apart(
+    shader: &'static str,
+    functions: &'static [&'static str],
+    in_some: &'static [&'static str],
+) {
+    let _ = MARKS.set(Marks {
+        shader,
+        functions,
+        in_some,
+    });
 }
 
 /// Whether `line` begins the definition of `function`: a type, then the name
@@ -68,7 +79,7 @@ pub(super) fn marked(source: String) -> String {
     let before = HELD.fetch_or(held, Ordering::Relaxed);
     if LOOKED_AT.fetch_add(1, Ordering::Relaxed) + 1 == ENOUGH {
         for (at, function) in marks.functions.iter().enumerate() {
-            if (before | held) & (1 << at) == 0 {
+            if (before | held) & (1 << at) == 0 && !marks.in_some.contains(function) {
                 log::error!(
                     "none of the first {ENOUGH} main shaders holds the function `{function}`, \
                      which is kept apart so that Apple's shader compiler does not crash: was it \

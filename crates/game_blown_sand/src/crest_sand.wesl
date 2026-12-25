@@ -40,6 +40,9 @@ struct Sand {
 
 // This share of the quads is dust, the others are grains.
 const DUST_SHARE: f32 = 0.55;
+// The same strength lies on an edge of a rock or a roof, which is far shorter
+// than a stretch of a crest (`edge`).
+const EDGE_OPACITY: f32 = 0.17;
 // Seconds between two of `blew`.
 const MOMENT_S: f32 = 0.5;
 // How fast the sand flies once the wind has it, in metres a second.
@@ -88,6 +91,12 @@ struct Varyings {
     @location(4) @interpolate(flat) flew: f32,
     // Its colour before the sky.
     @location(5) @interpolate(flat) gold: vec3<f32>,
+}
+
+// Whether this is a high edge of the `[blown_sand]` table and no dune's crest.
+// Its sand is one thin stream that widens on its way.
+fn edge() -> bool {
+    return sand.sun2.w > 0.5;
 }
 
 fn pcg(v: u32) -> u32 {
@@ -155,24 +164,28 @@ fn flown(age: f32) -> f32 {
 
 // Where a piece of sand is, `age` seconds after it left the edge.
 fn place(f: Flight, age: f32) -> vec3<f32> {
-    let edge = sand.to_seed.xyz - sand.from_reach.xyz;
-    let wide = max(length(edge), 0.1);
+    let line = sand.to_seed.xyz - sand.from_reach.xyz;
+    let wide = max(length(line), 0.1);
     let way = sand.wind_clock.xyz;
     let side = vec3<f32>(-way.z, 0.0, way.x);
     let s = flown(age);
-    var at = sand.from_reach.xyz + edge * (f.along / wide) + way * (s - 0.25);
+    var at = sand.from_reach.xyz + line * (f.along / wide) + way * (s - 0.25);
     // Neighbours in place and moment of birth wander together.
     let q = vec3<f32>(crest_at(f.along) * 0.75, f.born * 1.9, age * 1.15);
     let broad = vec2<f32>(noise(q), noise(q + 31.0)) - 0.5;
     let fine = vec2<f32>(noise(q * 2.7 + 7.0), noise(q * 2.7 + 53.0)) - 0.5;
-    let sway = broad * (0.05 + 0.16 * s) + fine * (0.04 + 0.12 * s);
+    let sway = (broad * (0.05 + 0.16 * s) + fine * (0.04 + 0.12 * s)) * select(1.0, 1.4, edge());
     // It skips up off the edge, and its weight takes it down behind it.
     let size = sand.from_reach.w / 3.6;
     // The sand of a high dune stands in the sky over its edge.
     let skip = 0.015 + size * (0.05 + 0.33 * f.stray.x * f.stray.x) * (1.0 - exp(-1.5 * s / size)) * (1.0 - 0.8 * f.sinks);
-    let fall = mix(0.05, 0.62, f.sinks) * age * age + 0.05 * age;
+    let fall = mix(0.05, 0.62, f.sinks) * age * age + select(0.05, 0.35, edge()) * age;
     at += vec3<f32>(0.0, skip - fall + sway.x * 0.75, 0.0) + side * sway.y;
-    at += (f.stray - 0.5) * vec3<f32>(0.10 + 0.08 * s, 0.02 + 0.03 * s, 0.10 + 0.08 * s);
+    if edge() {
+        at += (f.stray - 0.5) * vec3<f32>(0.3 + 0.38 * s, 0.25 + 0.26 * s, 0.3 + 0.38 * s);
+    } else {
+        at += (f.stray - 0.5) * vec3<f32>(0.10 + 0.08 * s, 0.02 + 0.03 * s, 0.10 + 0.08 * s);
+    }
     return at;
 }
 
@@ -216,7 +229,12 @@ fn vertex(@location(0) corner: vec3<f32>) -> Varyings {
     let blew = blew_at(age);
     let near_end = min(own.w + 1.0 - sand.lit1.w, 2.0 - own.w - sand.lit2.w);
     let ends = smoothstep(0.0, 0.5, near_end + 0.2 * shred);
-    let gives = 0.9 * smoothstep(0.70 - 0.19 * blew, 0.84 - 0.19 * blew, shred) * ends * smoothstep(0.0, 0.35, blew);
+    var gives = 0.9 * smoothstep(0.70 - 0.19 * blew, 0.84 - 0.19 * blew, shred) * ends * smoothstep(0.0, 0.35, blew);
+    if edge() {
+        // Sand that starts side by side stays in one thread.
+        let thread = noise(vec3<f32>(f.stray.y * 5.5, f.born * 1.7 + sand.to_seed.w, (f.stray.x + f.stray.z) * 2.6));
+        gives = 0.9 * smoothstep(0.46, 0.66, 0.8 * thread + 0.2 * shred) * smoothstep(0.02, 0.75, blew);
+    }
     if r.y >= gives {
         return out;
     }
@@ -225,7 +243,7 @@ fn vertex(@location(0) corner: vec3<f32>) -> Varyings {
     // thins because the grains fall out one after another. Half-clear grains
     // would mix with a blue sky to pink.
     let left = select(pow(1.0 - share, 1.8), 1.0 - 0.9 * smoothstep(0.25, 1.0, share), grain);
-    var opacity = sand.colour.w * smoothstep(0.0, 0.05, share) * left;
+    var opacity = sand.colour.w * smoothstep(0.0, 0.05, share) * left * select(1.0, EDGE_OPACITY, edge() && !grain);
     // All of the sand is still together at the edge, and would glow there.
     opacity *= mix(0.75, 1.0, smoothstep(0.1, 1.0, flown(age))) * smoothstep(9.0, 24.0, distance(view.world_position, sand.from_reach.xyz));
     let at = place(f, age);
@@ -271,6 +289,9 @@ fn vertex(@location(0) corner: vec3<f32>) -> Varyings {
         half_long *= pow(fewer, 0.22);
         // Dust beside the lens would be a wall of fog.
         opacity *= smoothstep(0.4, 2.0, far);
+    }
+    if !grain && edge() {
+        half_wide *= 0.75;
     }
     if !grain && sand.from_reach.w > 14.0 {
         // Off a high dune the sand is thickest at the edge that it leaves.
@@ -331,7 +352,13 @@ fn fragment(in: Varyings) -> @location(0) vec4<f32> {
     // crest and gone a few metres on. Nothing hangs there on its own.
     // It is torn there, or its top would be round like a cloud's.
     let torn = smoothstep(0.22, 0.68, noise(vec3<f32>(in.grit * 0.37 + 40.0, 2.5)));
-    cover *= mix(1.9 * torn * exp(-in.flew / 4.5) * (1.0 - smoothstep(7.0, 12.0, in.flew)), 1.0, before.y);
+    if edge() {
+        // Seen from down the wind the whole stream lies over its rock, and would
+        // be a ball there.
+        cover *= mix(2.4 * (0.35 + 0.65 * torn) * exp(-in.flew / 8.0) * (1.0 - smoothstep(9.0, 16.0, in.flew)), smoothstep(0.2, 6.0, in.flew), before.y);
+    } else {
+        cover *= mix(1.9 * torn * exp(-in.flew / 4.5) * (1.0 - smoothstep(7.0, 12.0, in.flew)), 1.0, before.y);
+    }
     // One puff alone is never solid, or it would be a pale ball.
     cover = min(cover, mix(1.0, 0.5, smoothstep(50.0, 110.0, in.at.w)));
     var colour = mix(in.gold, colour_there, before.y);

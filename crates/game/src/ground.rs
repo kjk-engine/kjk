@@ -186,6 +186,7 @@ use serde::Deserialize;
 
 use crate::flora_rules::{Expr, MEASURES, Names};
 use crate::grass_blades::{FieldMap, Gate};
+use crate::video_memory::replace_shared;
 
 /// The mask of the loaded area, bound to the floors the ground takes over.
 pub const GROUND_MASK: Handle<Image> = uuid_handle!("8b2c4e61-7d3f-4a95-b0c6-2e1f9d8a7b54");
@@ -2134,7 +2135,7 @@ fn plan_canvas(
         .is_some_and(|g| g.canvas_allowed());
     let (side, levels) = if allowed { canvas_size() } else { (0, 0) };
     if *made != Some((side, levels)) {
-        let _ = images.insert(&GROUND_CANVAS, canvas_image(side, levels));
+        replace_shared(&mut images, &GROUND_CANVAS, canvas_image(side, levels));
         *made = Some((side, levels));
     }
     let camera = cameras.iter().next();
@@ -2297,40 +2298,46 @@ fn update_ground(
     }
     if again && uploaded.renew(ground) {
         let image = ground.map_or_else(empty_image, |g| g.mask.image());
-        let _ = images.insert(&GROUND_MASK, image);
+        replace_shared(&mut images, &GROUND_MASK, image);
         let cover = ground.and_then(|g| g.cover.as_ref());
-        let _ = images.insert(
+        replace_shared(
+            &mut images,
             &GROUND_COVER,
             cover.map_or_else(empty_surfaces, |c| c.colour.image()),
         );
-        let _ = images.insert(
+        replace_shared(
+            &mut images,
             &GROUND_COVER_DATA,
             cover.map_or_else(empty_surfaces, |c| c.data.image()),
         );
         let surfaces = ground.and_then(|g| g.surfaces.as_ref());
         let colour = surfaces.map_or_else(empty_surfaces, |s| s.image(&s.colour));
         let pbr = surfaces.map_or_else(empty_surfaces, |s| s.image(&s.pbr));
-        let _ = images.insert(&GROUND_SURFACES, colour);
-        let _ = images.insert(&GROUND_SURFACES_PBR, pbr);
+        replace_shared(&mut images, &GROUND_SURFACES, colour);
+        replace_shared(&mut images, &GROUND_SURFACES_PBR, pbr);
         let stamps = ground.and_then(|g| g.stamps.as_ref());
-        let _ = images.insert(
+        replace_shared(
+            &mut images,
             &crate::ground_stamps::GROUND_STAMP_PICTURES,
             stamps.map_or_else(empty_surfaces, |s| s.colour.image()),
         );
-        let _ = images.insert(
+        replace_shared(
+            &mut images,
             &crate::ground_stamps::GROUND_STAMP_DATA,
             stamps.map_or_else(empty_surfaces, |s| s.data.image()),
         );
         let ripples = ground.and_then(|g| g.ground.sand.as_ref());
-        let _ = images.insert(
+        replace_shared(
+            &mut images,
             &crate::sand_relief::SAND_RIPPLES,
             ripples.map_or_else(crate::sand_relief::no_ripples, |s| s.field.image()),
         );
         for (handle, image) in crate::sand_relief::maps(ripples.map(|s| s.field.width)) {
-            let _ = images.insert(&handle, image);
+            replace_shared(&mut images, &handle, image);
         }
         let lines = ground.and_then(|g| g.ground.line_map.as_ref());
-        let _ = images.insert(
+        replace_shared(
+            &mut images,
             &crate::line_map::GROUND_LINES,
             lines.map_or_else(crate::line_map::no_lines, |l| l.image()),
         );
@@ -2341,7 +2348,7 @@ fn update_ground(
     }
     let water = scene.floor_shapes.as_ref().and_then(|f| f.water.as_ref());
     if again {
-        let _ = images.insert(&GROUND_WATER, water.map_or_else(empty_water, water_image));
+        replace_shared(&mut images, &GROUND_WATER, water.map_or_else(empty_water, water_image));
     }
     let mut params = ground.map_or_else(GroundParams::default, |g| g.params(*view));
     if let Some(w) = water {

@@ -104,7 +104,8 @@ fn find_suns(
     });
     if primary.is_changed() || *held != side {
         *held = side;
-        let _ = images.insert(&SAND_SUNS, kjk_game::sand_relief::map(&SAND_SUNS, side));
+        let map = kjk_game::sand_relief::map(&SAND_SUNS, side);
+        kjk_game::video_memory::replace_shared(&mut images, &SAND_SUNS, map);
     }
 }
 

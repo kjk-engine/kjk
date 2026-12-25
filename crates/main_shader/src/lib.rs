@@ -172,7 +172,16 @@ pub const ONE_COMBINATION: &str = "ONE_COMBINATION";
 /// Metal text of a variant that traces no rays (docs/MAIN-SHADER.md, "On a
 /// Mac"). Copied into their callers, they make Apple's shader compiler crash.
 /// The hub's build script refuses a name that no module declares.
-pub const KEPT_APART: [&str; 3] = ["near_casters", "combat_lights_fused", "room_shadow"];
+pub const KEPT_APART: [&str; 4] = [
+    "near_casters",
+    "combat_lights_fused",
+    "room_shadow",
+    "ground_surface_at",
+];
+
+/// Those of [`KEPT_APART`] that only some variants hold. An area without a
+/// ground has no `ground_surface_at`, and the log reports no error there.
+pub const KEPT_APART_IN_SOME: [&str; 1] = ["ground_surface_at"];
 
 /// Text that every variant of the main shader for a surface holds in Metal's
 /// language, and no other shader: a call of the root's `finish_surface`.
