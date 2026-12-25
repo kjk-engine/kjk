@@ -384,8 +384,21 @@ def patch(q: Sheet) -> dict:
         s = np.cumsum(np.r_[0, np.linalg.norm(np.diff(q.point(q.angle(grid, level), level)[0], axis=0), axis=1)])
         a[:, j] = np.interp(xx[:, j], s - s[80], grid)
     seam = np.exp(-(((edge - 0.0065) / 0.0009) ** 2))
-    high = THICK + 0.0004 + 0.0022 * (0.35 + 0.65 * STEP(0, 0.002, edge)) - 0.0008 * seam
+    high = THICK + 0.0004 + 0.0032 * (0.35 + 0.65 * STEP(0, 0.002, edge)) - 0.0008 * seam
     return grid_part(q, a, yy, high, np.full(xx.shape, THICK - 0.0004), edge)
+
+
+def below(m: dict, piece: dict, inset: float = 0.010) -> dict:
+    """The skirt `m` without its outer side where the flat `piece` covers it, more than `inset` metres inside the edge of the piece.
+
+    The two lie only a few millimetres apart. In the light meshes the skirt came through the piece at every step."""
+    top = np.unique(piece["f"][piece["face"] == 0])
+    far, near = core.B.cKDTree(piece["v"][top]).query(m["v"])
+    hidden = (far < 0.012) & (piece["deep"][top][near] > inset)
+    keep = ~((m["face"] == 0) & hidden[m["f"]].all(1))
+    used, f = np.unique(m["f"][keep], return_inverse=True)
+    same = np.arange(len(used))
+    return {**{k: m[k][used] for k in ("v", "source", "deep", "at")}, "f": f.reshape(-1, 3), "face": m["face"][keep], "merge": same, "foot": same, "flat": same}
 
 
 def add(o: dict, out: dict) -> dict:
@@ -397,7 +410,10 @@ def add(o: dict, out: dict) -> dict:
     on_top = np.array([k for k, n in enumerate(names) if n.startswith(("belt", "glove"))])
     q = Sheet(o, out["v"][~np.isin(out["point_part"], on_top)])
     if "cloth" in p:
-        made = [("skirt", p.get("material", "skirt"), cloth(q))] + ([("patch", p["cloth"].get("patch_material", "patch"), patch(q))] if "patch" in p["cloth"] else [])
+        made = [("skirt", p.get("material", "skirt"), cloth(q))]
+        if "patch" in p["cloth"]:
+            piece = patch(q)
+            made = [(*made[0][:2], below(made[0][2], piece)), ("patch", p["cloth"].get("patch_material", "patch"), piece)]
     else:
         made = [("skirt", p.get("material", "scale"), scales(q)), ("staple", p.get("staple", "staple"), staples(q, p.get("inner", True)))]
     out = {**out, "thighs": np.full((len(out["v"]), 2), np.nan), "sheet": np.full((len(out["v"]), 2), np.nan)}
