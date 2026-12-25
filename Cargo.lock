@@ -128,6 +128,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "agent_guard"
+version = "0.0.0"
+
+[[package]]
 name = "ahash"
 version = "0.8.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -322,10 +326,13 @@ dependencies = [
  "level_data",
  "loose",
  "loose_wear",
+ "lz4_flex",
  "main_shader",
  "map_build",
  "miniz_oxide 0.9.1",
  "mod_abi",
+ "mod_assets",
+ "mod_manager",
  "naga",
  "net",
  "odyssey_mdl",
@@ -345,9 +352,11 @@ dependencies = [
  "script_ncs",
  "serde_json",
  "session",
+ "sevenz-rust2",
  "shader_lookdev",
  "sim",
  "sim_core",
+ "skrifa",
  "store",
  "studio_core",
  "syn 2.0.119",
@@ -355,6 +364,7 @@ dependencies = [
  "tungstenite",
  "ui",
  "ui_probes",
+ "universe_host",
  "vfs",
  "wasm-encoder",
  "wasm_host",
@@ -3994,6 +4004,8 @@ dependencies = [
  "main_shader",
  "map_build",
  "mod_abi",
+ "mod_assets",
+ "mod_manager",
  "movie",
  "net",
  "notify",
@@ -4015,6 +4027,7 @@ dependencies = [
  "sysinfo",
  "toml_edit",
  "ui",
+ "universe_host",
  "vfs",
  "wasm_host",
  "wgpu",
@@ -4073,7 +4086,6 @@ dependencies = [
  "game",
  "game_render",
  "serde_json",
- "sim",
  "vfs",
 ]
 
@@ -4969,6 +4981,8 @@ dependencies = [
  "lz4_flex",
  "map_build",
  "mod_abi",
+ "mod_assets",
+ "mod_manager",
  "movie",
  "net",
  "odyssey_mdl",
@@ -4985,8 +4999,10 @@ dependencies = [
  "sha2",
  "sim",
  "store",
+ "studio_core",
  "ui",
  "ui_probes",
+ "universe_host",
  "vfs",
  "wgpu",
  "zip",
@@ -5014,8 +5030,8 @@ dependencies = [
  "glam 0.33.11",
  "level_data",
  "map_build",
+ "mod_manager",
  "notify",
- "record",
  "resvg",
  "rfd",
  "script_ncs",
@@ -5338,6 +5354,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "lzma-rust2"
+version = "0.26.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "77b1ef24c57b441d91c7f70c72848ba55b1cf17838843d0a4ea75a9115284221"
+
+[[package]]
 name = "mach2"
 version = "0.4.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5462,6 +5484,39 @@ dependencies = [
 [[package]]
 name = "mod_abi"
 version = "0.0.0"
+
+[[package]]
+name = "mod_assets"
+version = "0.0.0"
+dependencies = [
+ "fmt_odyssey",
+ "odyssey_mdl",
+ "store",
+ "vfs",
+]
+
+[[package]]
+name = "mod_manager"
+version = "0.0.0"
+dependencies = [
+ "agent_guard",
+ "blake3",
+ "combat_rtwp_types",
+ "image",
+ "libc",
+ "mod_assets",
+ "notify",
+ "patcher",
+ "record",
+ "serde",
+ "serde_json",
+ "sevenz-rust2",
+ "store",
+ "toml_edit",
+ "vfs",
+ "windows-sys 0.61.2",
+ "zip",
+]
 
 [[package]]
 name = "movie"
@@ -6210,6 +6265,7 @@ name = "odyssey_mdl"
 version = "0.0.0"
 dependencies = [
  "asset_odyssey",
+ "collision",
  "fmt_odyssey",
  "glam 0.33.11",
  "image",
@@ -6865,10 +6921,10 @@ dependencies = [
  "getrandom 0.3.4",
  "level_data",
  "mod_abi",
+ "mod_assets",
  "rules",
  "script_ncs",
  "serde",
- "serde_json",
  "toml_edit",
  "vfs",
 ]
@@ -7472,10 +7528,10 @@ dependencies = [
  "collision",
  "collision_odyssey",
  "combat_api",
+ "fmt_ja",
  "fmt_odyssey",
  "level_data",
  "lz4_flex",
- "miniz_oxide 0.9.1",
  "record",
  "rules",
  "script_host",
@@ -7483,6 +7539,18 @@ dependencies = [
  "sim",
  "store",
  "wasm_host",
+]
+
+[[package]]
+name = "sevenz-rust2"
+version = "0.28.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2ab5b2612d7dfdab380507d98c3264f332cd4a4a125de4d853f258c455acdbd0"
+dependencies = [
+ "crc32fast",
+ "js-sys",
+ "lzma-rust2",
+ "wasm-bindgen",
 ]
 
 [[package]]
@@ -7552,6 +7620,7 @@ dependencies = [
  "combat_api",
  "combat_rules",
  "fmt_odyssey",
+ "lz4_flex",
  "rules",
  "script_ncs",
  "sim_core",
@@ -7857,6 +7926,7 @@ name = "store"
 version = "0.0.0"
 dependencies = [
  "blake3",
+ "rules",
 ]
 
 [[package]]
@@ -7887,17 +7957,16 @@ dependencies = [
 name = "studio_core"
 version = "0.0.0"
 dependencies = [
+ "agent_guard",
  "asset_odyssey",
- "blake3",
  "collision",
  "collision_odyssey",
  "fmt_ja",
  "fmt_odyssey",
  "level_data",
- "map_build",
  "record",
  "script_ncs",
- "serde",
+ "serde_json",
  "store",
  "toml_edit",
  "vfs",
@@ -8579,7 +8648,6 @@ dependencies = [
  "asset_odyssey",
  "fmt_odyssey",
  "image",
- "rules",
  "serde_json",
  "ui",
  "vfs",
@@ -8629,6 +8697,15 @@ checksum = "fc1de2c688dc15305988b563c3854064043356019f97a4b46276fe734c4f07ea"
 dependencies = [
  "crypto-common 0.1.7",
  "subtle",
+]
+
+[[package]]
+name = "universe_host"
+version = "0.0.0"
+dependencies = [
+ "collision",
+ "net",
+ "sim",
 ]
 
 [[package]]

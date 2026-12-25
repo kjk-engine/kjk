@@ -27,9 +27,9 @@ use game_render::shell::{
 };
 use kjk_game::hud_api::{
     ActionDuelBar, ActiveModeCapabilities, Body, BodyHeads, BodyHeights, BodyRoots, DuelOptions,
-    HEAD_M, HudShown, OwnSeat, PlayViewDrawn, PresentedSnapshot, SWAY, SceneCamera, SceneSwap,
-    Targeted, Ui, UiFloated, bodies_and_blows, body_sheet, game_to_bevy, gauges, hostility,
-    hud_installed, me as own_me, sheet as cast_sheet, weapon as cast_weapon,
+    HEAD_M, HudShown, OwnSeat, PlayViewDrawn, PresentedSnapshot, RenderOrigin, SWAY, SceneCamera,
+    SceneSwap, Targeted, Ui, UiFloated, bodies_and_blows, body_sheet, gauges, hostility,
+    hud_installed, me as own_me, sheet as cast_sheet, to_bevy_world, weapon as cast_weapon,
 };
 
 /// The Stamina bar's colours, from few points to many (`hud::GAUGE_BANDS`
@@ -382,13 +382,19 @@ fn drawn(
     entity: &sim::EntityState,
     roots: &BodyRoots,
     places: &Query<&GlobalTransform>,
+    origin: Option<&RenderOrigin>,
 ) -> (Vec3, f32) {
     roots
         .0
         .get(&entity.id)
         .and_then(|root| places.get(*root).ok())
         .map_or_else(
-            || (game_to_bevy() * Vec3::from_array(entity.position), 1.0),
+            || {
+                (
+                    to_bevy_world(Vec3::from_array(entity.position), origin),
+                    1.0,
+                )
+            },
             |root| (root.translation(), root.to_scale_rotation_translation().0.y),
         )
 }
@@ -412,7 +418,10 @@ fn overhead(
     (swap, seat): (Option<Res<SceneSwap>>, Option<Res<OwnSeat>>),
     targeted: Option<Res<Targeted>>,
     (roots, heights, heads): (Res<BodyRoots>, Res<BodyHeights>, Res<BodyHeads>),
-    session_gen: Option<Res<kjk_game::hud_api::SessionGen>>,
+    (session_gen, origin): (
+        Option<Res<kjk_game::hud_api::SessionGen>>,
+        Option<Res<RenderOrigin>>,
+    ),
     (mut followed, mut seen_session): (Local<BTreeMap<SimId, f32>>, Local<u64>),
     places: Query<&GlobalTransform>,
     cameras: Query<(&GlobalTransform, &Camera), SceneCamera>,
@@ -458,7 +467,7 @@ fn overhead(
                 return None;
             }
             let sheet = cast_sheet(entity, &objects);
-            let (feet, scale) = drawn(entity, &roots, &places);
+            let (feet, scale) = drawn(entity, &roots, &places, origin.as_deref());
             let height = heights.0.get(&entity.id).copied().unwrap_or(HEAD_M);
             let alpha = 1.0 - ((eye.distance(feet) - NEAR_M) / (FAR_M - NEAR_M)).clamp(0.0, 1.0);
             if alpha <= 0.0 {
@@ -518,12 +527,59 @@ pub(crate) fn uninstall(world: &mut World) {
     }
 }
 
+/// Which of `candidates`, each a fighter whose swing cannot be blocked with
+/// the one it aims at, can hurt the player who looks on, whose body is
+/// `mine`:
+///
+/// - one hostile to that body;
+/// - one outside the party that aims at that body, whatever its faction: its
+///   attack does full damage to whom it aims at
+///   (`sim_world::combat::damage::strike_relation`), as a script sets a
+///   neutral character on the player;
+/// - one of the party, with friendly fire on for every attack. With it on for
+///   area attacks only, an ally's swing does no damage
+///   (`sim_world::combat::damage`), so it is no threat.
+///
+/// A player with no body (dead, or driving the remote droid) is shown those
+/// that can hurt a living member of the party in the first two ways.
+fn filter_warned(
+    candidates: &[(SimId, Option<SimId>)],
+    bodies: &BTreeMap<u32, Body>,
+    mine: Option<&Body>,
+    party_ids: &[SimId],
+    friendly_fire: sim::combat::FriendlyFire,
+    hostile: &impl Fn(&Body, &Body) -> bool,
+) -> Vec<SimId> {
+    let party_hurts = friendly_fire == sim::combat::FriendlyFire::Full;
+    let mut out = Vec::new();
+    for &(id, target) in candidates {
+        let Some(attacker) = bodies.get(&id.0) else {
+            continue;
+        };
+        let ally = party_ids.contains(&id);
+        let hurts =
+            |body: &Body| hostile(attacker, body) || (!ally && target == Some(SimId(body.id)));
+        let threatens = match mine {
+            Some(mine) => hurts(mine) || (party_hurts && ally),
+            None => party_ids
+                .iter()
+                .filter_map(|p| bodies.get(&p.0))
+                .any(|member| member.alive && hurts(member)),
+        };
+        if threatens {
+            out.push(id);
+        }
+    }
+    out
+}
+
 /// Each frame: the warning's shells over those newly swinging an
 /// unblockable attack, none over those done, with the option on in a duel
 /// mode.
 #[allow(clippy::too_many_arguments)]
 fn warning(
     presented: Res<PresentedSnapshot>,
+    swap: Option<Res<SceneSwap>>,
     options: Res<DuelOptions>,
     combat_modes: Option<Res<ActiveModeCapabilities>>,
     seat: Option<Res<OwnSeat>>,
@@ -549,20 +605,48 @@ fn warning(
         .and_then(|me| snapshot.get(me))
         .and_then(|entity| entity.fighter.as_ref())
         .is_some_and(|fighter| fighter.effects.sees_invisible(snapshot.time_ms));
-    let swinging: Vec<SimId> = snapshot
+    // Fast path: collect fighters with `duel.warn` first (almost always empty),
+    // and only build `Instances` and standings when at least one is swinging.
+    let candidates: Vec<(SimId, Option<SimId>)> = snapshot
         .entities
         .iter()
         .filter(|entity| shown && Some(entity.id) != me)
-        .filter(|entity| {
-            entity.fighter.is_some_and(|fighter| {
-                fighter.saber.duel.warn
-                    && !fighter.hidden
-                    && !fighter.covert.stealth
-                    && (!fighter.effects.invisible(snapshot.time_ms).0 || sees_invisible)
-            })
+        .filter_map(|entity| Some((entity.id, entity.fighter.as_ref()?)))
+        .filter(|(_, fighter)| {
+            fighter.saber.duel.warn
+                && !fighter.hidden
+                && !fighter.covert.stealth
+                && (!fighter.effects.invisible(snapshot.time_ms).0 || sees_invisible)
         })
-        .map(|entity| entity.id)
+        .map(|(id, fighter)| (id, fighter.target))
         .collect();
+    let swinging: Vec<SimId> = if candidates.is_empty() {
+        Vec::new()
+    } else if let Some(swap) = swap.as_deref() {
+        let objects = Instances::in_snapshot(&swap.level, snapshot);
+        let standing = swap.level.module().map(|module| snapshot.standings(module));
+        let hostile = hostility(standing);
+        let (bodies_vec, _) = bodies_and_blows(snapshot, &objects);
+        let bodies: BTreeMap<u32, Body> = bodies_vec.into_iter().map(|b| (b.id, b)).collect();
+        let mine = me.and_then(|id| bodies.get(&id.0));
+        let party_ids: Vec<SimId> = snapshot
+            .entities
+            .iter()
+            .filter(|entity| snapshot.in_party(entity))
+            .map(|entity| entity.id)
+            .collect();
+        let friendly_fire = swap.level.friendly_fire();
+        filter_warned(
+            &candidates,
+            &bodies,
+            mine,
+            &party_ids,
+            friendly_fire,
+            &hostile,
+        )
+    } else {
+        Vec::new()
+    };
     let material = warned
         .material
         .get_or_insert_with(|| {
@@ -912,6 +996,68 @@ pub fn probes() -> sim::probe::Checks {
                 ),
             ),
         ),
+        ("warning_respects_hostility_and_friendly_fire", {
+            let body_map: BTreeMap<u32, Body> =
+                bodies.iter().map(|body| (body.id, *body)).collect();
+            let party_ids = vec![SimId(1), SimId(2)];
+            // Body 5 is of neither side. It aims at no one, then at the
+            // player, then at a companion.
+            let candidates = vec![(SimId(2), None), (SimId(3), None), (SimId(5), None)];
+            let aims = |at: u32| vec![(SimId(5), Some(SimId(at)))];
+            let sym_hostile = |a: &Body, b: &Body| {
+                (a.faction == Some(2) && b.faction == Some(1))
+                    || (a.faction == Some(1) && b.faction == Some(2))
+            };
+            let mine = body_map.get(&1);
+            let ff_off = filter_warned(
+                &candidates,
+                &body_map,
+                mine,
+                &party_ids,
+                sim::combat::FriendlyFire::Off,
+                &sym_hostile,
+            );
+            let ff_area = filter_warned(
+                &candidates,
+                &body_map,
+                mine,
+                &party_ids,
+                sim::combat::FriendlyFire::Area,
+                &sym_hostile,
+            );
+            let ff_full = filter_warned(
+                &candidates,
+                &body_map,
+                mine,
+                &party_ids,
+                sim::combat::FriendlyFire::Full,
+                &sym_hostile,
+            );
+            let no_body = filter_warned(
+                &candidates,
+                &body_map,
+                None,
+                &party_ids,
+                sim::combat::FriendlyFire::Off,
+                &sym_hostile,
+            );
+            let neutral = |mine: Option<&Body>, at: u32| {
+                let off = sim::combat::FriendlyFire::Off;
+                filter_warned(&aims(at), &body_map, mine, &party_ids, off, &sym_hostile)
+            };
+            let aimed = [neutral(mine, 1), neutral(mine, 2), neutral(None, 2)];
+            let ok = ff_off == vec![SimId(3)]
+                && ff_area == vec![SimId(3)]
+                && ff_full == vec![SimId(2), SimId(3)]
+                && no_body == vec![SimId(3)]
+                && aimed == [vec![SimId(5)], vec![], vec![SimId(5)]];
+            check(
+                ok,
+                format!(
+                    "ff_off={ff_off:?}, ff_area={ff_area:?}, ff_full={ff_full:?}, no_body={no_body:?}, a neutral aiming at the player, at a companion, and at a companion of a player with no body: {aimed:?}"
+                ),
+            )
+        }),
         ("enemy_stamina_bar_only_when_used", {
             use sim::combat::sheet::{Blaster, SaberShape};
             let cases = [

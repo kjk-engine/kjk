@@ -1,7 +1,7 @@
 //! A window's fonts: the system's own, read where each OS keeps them. No
-//! font ships with the save editor or the level editor (a font's licence
-//! is not kjk's), so none of its licences is in a package. Both editors
-//! read their fonts here.
+//! font ships with the save editor. kjk Studio ships the fonts of the
+//! launcher, and it uses the system's fonts for the signs that those lack.
+//! Both editors read the system's fonts here.
 
 use std::path::{Path, PathBuf};
 

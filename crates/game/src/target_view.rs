@@ -41,7 +41,7 @@ use crate::loot::{Outgoing, Told, words};
 use asset_odyssey::hooks;
 
 use crate::play_view::Aim;
-use crate::scene::{SceneContent, SceneModel};
+use crate::scene::{DormantCell, PrimaryScene, RenderCell, SceneModel};
 use crate::sim_host::{OwnSeat, PresentedSnapshot, SceneSwap};
 use crate::ui_view::Ui;
 
@@ -210,6 +210,7 @@ pub fn camera_turn(
     middle: [f32; 3],
     pivot: Option<Vec3>,
     cameras: &Query<(&GlobalTransform, &Camera), crate::lifecycle_view::SceneCamera>,
+    origin: Option<&crate::scene::RenderOrigin>,
 ) -> Option<Vec2> {
     use collision::trig::atan2_deg;
     use sim::combat::mind::turn;
@@ -226,7 +227,7 @@ pub fn camera_turn(
     };
     let target = Vec3::from_array(middle);
     let (pitch, yaw) = angles(to_game * *place.forward());
-    let camera = to_game * place.translation();
+    let camera = crate::scene::to_game_world(place.translation(), origin);
     let pivot = pivot.unwrap_or(camera);
     // The camera's offset from the pivot in the view's own frame, which
     // the turn carries round.
@@ -553,18 +554,20 @@ fn menu_model(
 /// dummy, is the model's look-at hook node. A model with neither node gives
 /// the middle of the box around its meshes, as they rest. `None` while the
 /// model is not drawn.
+#[allow(clippy::type_complexity)]
 fn model_point(
     menu: MenuModel,
-    scene: &SceneContent,
+    scene: &crate::viewer::LoadedScene,
+    primary_cell: RenderCell,
     made: Option<&crate::made::Made>,
     (models, children, globals): (
-        &Query<(Entity, &SceneModel)>,
+        &Query<(Entity, &SceneModel), Without<DormantCell>>,
         &Query<&Children>,
         &Query<&GlobalTransform>,
     ),
 ) -> Option<Vec3> {
-    let (root, model) = object_model(menu, scene, made, (models, children))?;
-    let ir = &scene.0.models.get(model.index)?.ir;
+    let (root, model) = object_model(menu, scene, primary_cell, made, (models, children))?;
+    let ir = &scene.models.get(model.index)?.ir;
     match menu_node(ir, menu.corpse) {
         Ok(node) => Some(globals.get(*model.nodes.get(node)?).ok()?.translation()),
         Err(middle) => Some(globals.get(root).ok()?.transform_point(middle)),
@@ -573,13 +576,18 @@ fn model_point(
 
 /// The drawn model of the door or placeable `menu`: the entity that holds
 /// it and the model. `None` while it is not drawn.
+#[allow(clippy::type_complexity)]
 fn object_model<'a>(
     menu: MenuModel,
-    scene: &SceneContent,
+    scene: &crate::viewer::LoadedScene,
+    primary_cell: RenderCell,
     made: Option<&crate::made::Made>,
-    (models, children): (&'a Query<(Entity, &SceneModel)>, &Query<&Children>),
+    (models, children): (
+        &'a Query<(Entity, &SceneModel), Without<DormantCell>>,
+        &Query<&Children>,
+    ),
 ) -> Option<(Entity, &'a SceneModel)> {
-    let root = model_root(menu.object, scene, made, models)?;
+    let root = model_root(menu.object, scene, primary_cell, made, models)?;
     std::iter::once(root)
         .chain(children.iter_descendants(root))
         .find_map(|entity| models.get(entity).ok())
@@ -589,18 +597,20 @@ fn object_model<'a>(
 /// space): the middle of the box around its meshes as they rest, where the
 /// model stands now. `None` while the model is not drawn, or has no
 /// meshes (a corpse's remains, whose body lies under them).
+#[allow(clippy::type_complexity)]
 fn object_middle(
     menu: MenuModel,
-    scene: &SceneContent,
+    scene: &crate::viewer::LoadedScene,
+    primary_cell: RenderCell,
     made: Option<&crate::made::Made>,
     (models, children, globals): (
-        &Query<(Entity, &SceneModel)>,
+        &Query<(Entity, &SceneModel), Without<DormantCell>>,
         &Query<&Children>,
         &Query<&GlobalTransform>,
     ),
 ) -> Option<Vec3> {
-    let (entity, model) = object_model(menu, scene, made, (models, children))?;
-    let bounds = scene.0.models.get(model.index)?.ir.rest_bounds()?;
+    let (entity, model) = object_model(menu, scene, primary_cell, made, (models, children))?;
+    let bounds = scene.models.get(model.index)?.ir.rest_bounds()?;
     let middle = (Vec3::from_slice(&bounds[..3]) + Vec3::from_slice(&bounds[3..])) / 2.0;
     Some(globals.get(entity).ok()?.transform_point(middle))
 }
@@ -849,9 +859,9 @@ fn drawn_targets(
         Option<Res<crate::cast::BodyRoots>>,
         Option<Res<crate::cast::BodyHeights>>,
     ),
-    (scene, made): (Option<Res<SceneContent>>, Option<Res<crate::made::Made>>),
+    (primary, made): (PrimaryScene, Option<Res<crate::made::Made>>),
     (models, children, globals): (
-        Query<(Entity, &SceneModel)>,
+        Query<(Entity, &SceneModel), Without<DormantCell>>,
         Query<&Children>,
         Query<&GlobalTransform>,
     ),
@@ -859,7 +869,9 @@ fn drawn_targets(
     mut drawn: ResMut<DrawnTargets>,
     mut radii: Local<BTreeMap<u16, Option<f32>>>,
 ) {
-    let (Some(presented), Some(swap), Some(scene)) = (presented, swap, scene) else {
+    let (Some(presented), Some(swap), Some((primary_cell, scene))) =
+        (presented, swap, primary.cell().zip(primary.get()))
+    else {
         if *drawn != DrawnTargets::default() {
             *drawn = DrawnTargets::default();
         }
@@ -883,7 +895,7 @@ fn drawn_targets(
             let irs = posed
                 .iter()
                 .enumerate()
-                .filter_map(|(at, model)| Some((&scene.0.models.get(model.index)?.ir, at)));
+                .filter_map(|(at, model)| Some((&scene.models.get(model.index)?.ir, at)));
             let point = reticle_node(irs)
                 .and_then(|(model, node)| at(*posed.get(model)?.nodes.get(node)?));
             if let (Some(point), Some(base)) = (point, at(root)) {
@@ -911,10 +923,11 @@ fn drawn_targets(
         let Some(menu) = menu_model(entity, facts, level) else {
             continue;
         };
-        let root = model_root(menu.object, &scene, made.as_deref(), &models);
+        let root = model_root(menu.object, scene, primary_cell, made.as_deref(), &models);
         let point = model_point(
             menu,
-            &scene,
+            scene,
+            primary_cell,
             made.as_deref(),
             (&models, &children, &globals),
         );
@@ -932,18 +945,18 @@ fn drawn_targets(
 /// object number `object`.
 fn model_root(
     object: u32,
-    scene: &SceneContent,
+    scene: &crate::viewer::LoadedScene,
+    primary_cell: RenderCell,
     made: Option<&crate::made::Made>,
-    models: &Query<(Entity, &SceneModel)>,
+    models: &Query<(Entity, &SceneModel), Without<DormantCell>>,
 ) -> Option<Entity> {
     scene
-        .0
         .instance_models
         .get(&object)
         .and_then(|&index| {
             models
                 .iter()
-                .find(|(_, model)| model.index == index)
+                .find(|(_, model)| model.cell == primary_cell && model.index == index)
                 .map(|(root, _)| root)
         })
         .or_else(|| made?.prop_root(object))
@@ -964,13 +977,14 @@ pub(crate) fn project(
         ResMut<GlowTarget>,
     ),
     cameras: Query<(&GlobalTransform, &Camera), crate::lifecycle_view::SceneCamera>,
-    (scene, made, roots): (
-        Option<Res<SceneContent>>,
+    (primary, made, roots, origin): (
+        PrimaryScene,
         Option<Res<crate::made::Made>>,
         Option<Res<crate::cast::BodyRoots>>,
+        Option<Res<crate::scene::RenderOrigin>>,
     ),
     (models, children, globals): (
-        Query<(Entity, &SceneModel)>,
+        Query<(Entity, &SceneModel), Without<DormantCell>>,
         Query<&Children>,
         Query<&GlobalTransform>,
     ),
@@ -1039,7 +1053,7 @@ pub(crate) fn project(
         // With no target, the reticle before still fades out where it last
         // stood.
         ui.vm.reticle_fading = fade.step(None, (None, None), false, dt_ms, |body| {
-            reticle_on_screen(body, &cameras)
+            reticle_on_screen(body, &cameras, origin.as_deref())
         });
         if glow.0.is_some() {
             glow.0 = None;
@@ -1048,12 +1062,19 @@ pub(crate) fn project(
     };
     let drawn = targeted
         .menu_model
-        .zip(scene.as_deref())
-        .and_then(|(menu, scene)| {
-            model_point(menu, scene, made.as_deref(), (&models, &children, &globals))
+        .zip(primary.cell().zip(primary.get()))
+        .and_then(|(menu, (primary_cell, scene))| {
+            model_point(
+                menu,
+                scene,
+                primary_cell,
+                made.as_deref(),
+                (&models, &children, &globals),
+            )
         });
     // Back in the game's space, for the dumps.
-    let game = |at: Vec3| (crate::scene::game_to_bevy().inverse() * at).to_array();
+    let origin_ref = origin.as_deref();
+    let game = |at: Vec3| crate::scene::to_game_world(at, origin_ref).to_array();
     // The reticle marks what may be used or talked to, while
     // "Interaction reticle on non-enemies" is on (it is unless set off).
     // A foe has one only while "Reticle on enemies" is on. Suppressed while
@@ -1074,13 +1095,20 @@ pub(crate) fn project(
     let drawn_body = targeted
         .creature
         .zip(roots.as_deref())
-        .zip(scene.as_deref())
+        .zip(primary.get())
         .and_then(|((id, roots), scene)| {
             body_middle(id, roots, scene, (&models, &children, &globals))
         })
         .or_else(|| {
-            let (menu, scene) = targeted.menu_model.zip(scene.as_deref())?;
-            object_middle(menu, scene, made.as_deref(), (&models, &children, &globals))
+            let (menu, (primary_cell, scene)) =
+                targeted.menu_model.zip(primary.cell().zip(primary.get()))?;
+            object_middle(
+                menu,
+                scene,
+                primary_cell,
+                made.as_deref(),
+                (&models, &children, &globals),
+            )
         });
     let body = targeted
         .body
@@ -1102,8 +1130,8 @@ pub(crate) fn project(
         && let Some((middle, _)) = body
     {
         targeted.look_due = false;
-        look_turn.0 = (!moving && !target.hostile && !seen_on_screen(middle, &cameras))
-            .then(|| camera_turn(middle, pivot, &cameras))
+        look_turn.0 = (!moving && !target.hostile && !seen_on_screen(middle, &cameras, origin_ref))
+            .then(|| camera_turn(middle, pivot, &cameras, origin_ref))
             .flatten()
             .map(Turning::new);
     }
@@ -1139,7 +1167,7 @@ pub(crate) fn project(
         .object
         .and(reticle_body)
         .filter(|_| shown && vanilla)
-        .and_then(|body| reticle_on_screen(body, &cameras))
+        .and_then(|body| reticle_on_screen(body, &cameras, origin_ref))
         .map(|reticle| ui::vm::TargetReticle {
             style,
             pulse: lock_point.map_or(0.0, |_| crate::hud_api::lock_swap_pulse(since_swap)),
@@ -1155,7 +1183,7 @@ pub(crate) fn project(
         (target.reticle.as_mut(), targeted.object.and(reticle_body)),
         fades,
         dt_ms,
-        |body| reticle_on_screen(body, &cameras),
+        |body| reticle_on_screen(body, &cameras, origin_ref),
     );
     // The off-screen arrow, while the target has a reticle or a glow: for a
     // non-enemy while "Interaction reticle on non-enemies" is on, for an
@@ -1168,8 +1196,8 @@ pub(crate) fn project(
             ..ArrowState::default()
         };
     }
-    target.arrow =
-        arrow_body.and_then(|(middle, _)| offscreen_arrow(middle, &cameras, &mut arrow_state));
+    target.arrow = arrow_body
+        .and_then(|(middle, _)| offscreen_arrow(middle, &cameras, &mut arrow_state, origin_ref));
     if arrow_body.is_none() {
         arrow_state.shown = false;
     }
@@ -1184,9 +1212,16 @@ pub(crate) fn project(
                 .zip(roots.as_deref())
                 .and_then(|(id, roots)| roots.0.get(&id).copied());
             body.or_else(|| {
-                let (menu, scene) = targeted.menu_model.zip(scene.as_deref())?;
-                object_model(menu, scene, made.as_deref(), (&models, &children))
-                    .map(|(entity, _)| entity)
+                let (menu, (primary_cell, scene)) =
+                    targeted.menu_model.zip(primary.cell().zip(primary.get()))?;
+                object_model(
+                    menu,
+                    scene,
+                    primary_cell,
+                    made.as_deref(),
+                    (&models, &children),
+                )
+                .map(|(entity, _)| entity)
             })
         })
         .map(|root| (root, target.hostile));
@@ -1222,7 +1257,7 @@ pub(crate) fn project(
             }),
         );
     }
-    let projected = on_screen(&targeted, drawn, &cameras);
+    let projected = on_screen(&targeted, drawn, &cameras, origin_ref);
     if projected.is_some() {
         *last = projected;
     }
@@ -1261,11 +1296,12 @@ const HEAD_NODE_LIFTS: &[(&str, f32)] = &[("head_g", 0.07), ("headsml_g", 0.035)
 /// it rests, where it stands now: the head on a body's `headhook`. It is
 /// the middle of the box round the model across, and `HUNG_HEAD_UP` of the
 /// way up it.
+#[allow(clippy::type_complexity)]
 fn hung_middle(
     node: Entity,
-    scene: &SceneContent,
+    scene: &crate::viewer::LoadedScene,
     (models, children, globals): (
-        &Query<(Entity, &SceneModel)>,
+        &Query<(Entity, &SceneModel), Without<DormantCell>>,
         &Query<&Children>,
         &Query<&GlobalTransform>,
     ),
@@ -1273,7 +1309,7 @@ fn hung_middle(
     crate::first_person::hung(node, children, models)
         .into_iter()
         .find_map(|(entity, index)| {
-            let bounds = scene.0.models.get(index)?.ir.rest_bounds()?;
+            let bounds = scene.models.get(index)?.ir.rest_bounds()?;
             let (low, high) = (
                 Vec3::from_slice(&bounds[..3]),
                 Vec3::from_slice(&bounds[3..]),
@@ -1288,12 +1324,13 @@ fn hung_middle(
 /// as it is posed now (`HEAD_NODES`), or, for a model with none (a droid,
 /// a beast), the middle of the box around its meshes as they rest, where
 /// the model stands now. `None` while the body is not drawn.
+#[allow(clippy::type_complexity)]
 fn body_middle(
     id: sim::SimId,
     roots: &crate::cast::BodyRoots,
-    scene: &SceneContent,
+    scene: &crate::viewer::LoadedScene,
     (models, children, globals): (
-        &Query<(Entity, &SceneModel)>,
+        &Query<(Entity, &SceneModel), Without<DormantCell>>,
         &Query<&Children>,
         &Query<&GlobalTransform>,
     ),
@@ -1302,7 +1339,7 @@ fn body_middle(
     let (entity, model) = std::iter::once(root)
         .chain(children.iter_descendants(root))
         .find_map(|entity| models.get(entity).ok())?;
-    let ir = &scene.0.models.get(model.index)?.ir;
+    let ir = &scene.models.get(model.index)?.ir;
     // The head node, as it is posed now (`HEAD_NODES`, or the model's own,
     // `MODEL_HEAD_NODES`).
     let own = MODEL_HEAD_NODES
@@ -1343,11 +1380,12 @@ fn body_middle(
 fn seen_on_screen(
     middle: [f32; 3],
     cameras: &Query<(&GlobalTransform, &Camera), crate::lifecycle_view::SceneCamera>,
+    origin: Option<&crate::scene::RenderOrigin>,
 ) -> bool {
     let Ok((place, camera)) = cameras.single() else {
         return true;
     };
-    let at = crate::scene::game_to_bevy() * Vec3::from_array(middle);
+    let at = crate::scene::to_bevy_world(Vec3::from_array(middle), origin);
     if place.affine().inverse().transform_point3(at).z > 0.0 {
         return false;
     }
@@ -1480,9 +1518,10 @@ fn offscreen_arrow(
     middle: [f32; 3],
     cameras: &Query<(&GlobalTransform, &Camera), crate::lifecycle_view::SceneCamera>,
     state: &mut ArrowState,
+    origin: Option<&crate::scene::RenderOrigin>,
 ) -> Option<ui::vm::TargetArrow> {
     let (place, camera) = cameras.single().ok()?;
-    let at = crate::scene::game_to_bevy() * Vec3::from_array(middle);
+    let at = crate::scene::to_bevy_world(Vec3::from_array(middle), origin);
     // In the camera's own frame, which looks down -z.
     let local = place.affine().inverse().transform_point3(at);
     let depth = -local.z;
@@ -1533,9 +1572,10 @@ fn offscreen_arrow(
 fn reticle_on_screen(
     (middle, width): ([f32; 3], f32),
     cameras: &Query<(&GlobalTransform, &Camera), crate::lifecycle_view::SceneCamera>,
+    origin: Option<&crate::scene::RenderOrigin>,
 ) -> Option<ui::vm::TargetReticle> {
     let (place, camera) = cameras.single().ok()?;
-    let at = crate::scene::game_to_bevy() * Vec3::from_array(middle);
+    let at = crate::scene::to_bevy_world(Vec3::from_array(middle), origin);
     if place.affine().inverse().transform_point3(at).z > 0.0 {
         return None;
     }
@@ -1557,10 +1597,11 @@ fn on_screen(
     targeted: &Targeted,
     drawn: Option<Vec3>,
     cameras: &Query<(&GlobalTransform, &Camera), crate::lifecycle_view::SceneCamera>,
+    origin: Option<&crate::scene::RenderOrigin>,
 ) -> Option<ui::vm::TargetPoint> {
     let menu = targeted.menu?;
     let (place, camera) = cameras.single().ok()?;
-    let at = drawn.unwrap_or(crate::scene::game_to_bevy() * Vec3::from_array(menu));
+    let at = drawn.unwrap_or_else(|| crate::scene::to_bevy_world(Vec3::from_array(menu), origin));
     let ndc = camera.world_to_ndc(place, at)?;
     let seen = place.affine().inverse().transform_point3(at);
     Some(ui::vm::TargetPoint {
@@ -1602,24 +1643,34 @@ struct FloatCheck {
 fn float_check(
     targeted: Res<Targeted>,
     cameras: Query<(&GlobalTransform, &Camera), crate::lifecycle_view::SceneCamera>,
-    (scene, made): (Option<Res<SceneContent>>, Option<Res<crate::made::Made>>),
+    (primary, made): (PrimaryScene, Option<Res<crate::made::Made>>),
     (models, children, globals): (
-        Query<(Entity, &SceneModel)>,
+        Query<(Entity, &SceneModel), Without<DormantCell>>,
         Query<&Children>,
         Query<&GlobalTransform>,
     ),
-    (ui, drawn): (Res<Ui>, Res<crate::ui_view::Drawn>),
+    (ui, drawn, origin): (
+        Res<Ui>,
+        Res<crate::ui_view::Drawn>,
+        Option<Res<crate::scene::RenderOrigin>>,
+    ),
     mut facts: ResMut<DumpFacts>,
     mut check: Local<FloatCheck>,
 ) {
     let placed = ui.block_point();
     let over = targeted
         .menu_model
-        .zip(scene.as_deref())
-        .and_then(|(menu, scene)| {
-            model_point(menu, scene, made.as_deref(), (&models, &children, &globals))
+        .zip(primary.cell().zip(primary.get()))
+        .and_then(|(menu, (primary_cell, scene))| {
+            model_point(
+                menu,
+                scene,
+                primary_cell,
+                made.as_deref(),
+                (&models, &children, &globals),
+            )
         });
-    let seen = placed.and_then(|_| on_screen(&targeted, over, &cameras));
+    let seen = placed.and_then(|_| on_screen(&targeted, over, &cameras, origin.as_deref()));
     let apart = |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).hypot(a[1] - b[1]);
     if let (Some(placed), Some(seen)) = (placed, seen) {
         check.frames += 1;
@@ -1731,7 +1782,7 @@ fn classic_menu(kind: ObjectKind, choice: Choice) -> bool {
 /// The Classic mode's selected target and what its selection rules
 /// remember between frames (`session::view_rig::classic_select`).
 #[derive(Resource, Default)]
-pub(crate) struct ClassicSelection {
+pub struct ClassicSelection {
     /// The selected object's sim id, as `target` left it last frame. When
     /// `combat_modes::ClassicTarget` differs from it, Q or E changed the
     /// selection.
@@ -1984,8 +2035,8 @@ fn target(
     let cursor_pick = mod_cursor.as_deref().and_then(|c| c.pick);
     let world_click = mod_cursor.as_deref().is_some_and(|c| c.world_click);
     // Locked on, the target is the enemy locked onto (`lock_on`), and the
-    // step keys and the mouse wheel step from enemy to enemy there, not
-    // through the target's interactions.
+    // step keys step from enemy to enemy there, not through the target's
+    // interactions.
     let locked = lock.as_deref().and_then(|lock| lock.object);
     // Swap to previous and next interaction (the comma and the period, the
     // D-pad's left and right by default) turn it as the mouse wheel does.
@@ -1994,6 +2045,10 @@ fn target(
         i8::from(actions.pressed(Action::NextInteraction))
             - i8::from(actions.pressed(Action::PreviousInteraction))
     });
+    // Only these keys step to another object. The mouse wheel moves through
+    // the target's own interactions alone, because a wheel turned by
+    // accident changed the target (owner, 2026-12-21).
+    let keyed = cycled != 0;
     let turned: f32 = wheel.read().map(|event| event.y).sum::<f32>() - f32::from(cycled);
     // An item key held has the wheel (`pick_view`), the camera's orbit held
     // zooms with it (`camera_tune`), and the power wheel open steps with it
@@ -2358,13 +2413,15 @@ fn target(
     let walking = targeted.walk.as_ref().map(|walk| walk.object);
     let reviving = targeted.reviving.as_ref().map(|hold| hold.object);
     // "Interaction Stepping" on the Reticle Settings page. Off (or under a
-    // view mod's free cursor), the keys and the mouse wheel only move through
-    // the target's own interactions, and no object stepped to is kept.
+    // view mod's free cursor), the keys only move through the target's own
+    // interactions, and no object stepped to is kept. The mouse wheel never
+    // steps to another object (`keyed`).
     let stepping_on = !view_cursor_active && ui::draw::interaction_stepping(&ui.vm.settings);
     if !stepping_on {
         targeted.stepped = None;
         targeted.look_due = false;
     }
+    let steps_away = stepping_on && keyed;
     // What the view picks, unless an object stepped to overrides it while
     // the view still picks what it did then.
     let mut natural = None;
@@ -2420,14 +2477,14 @@ fn target(
             })
         })
     };
-    // With no target, Swap to previous or next interaction (or the mouse
-    // wheel) takes the object nearest the way the view faces, as a step
-    // would (`sim::target::nearest_step`), and turns the view onto it when
-    // the camera does not see it. With Interaction Stepping off, they do
-    // nothing without a target, as on `main`.
+    // With no target, Swap to previous or next interaction takes the object
+    // nearest the way the view faces, as a step would
+    // (`sim::target::nearest_step`), and turns the view onto it when the
+    // camera does not see it. With Interaction Stepping off, the keys do
+    // nothing without a target, as on `main`. The mouse wheel never does.
     if object.is_none()
         && turned != 0.0
-        && stepping_on
+        && steps_away
         && walking.is_none()
         && reviving.is_none()
         && let Some(nearest) = sim::target::nearest_step(&steps())
@@ -2789,17 +2846,17 @@ fn target(
     }
     // A target with no interactions (an enemy) steps straight on to the
     // next object, with Interaction Stepping on. With it off, as on `main`,
-    // the keys do nothing there.
-    if turned != 0.0 && (!choices.is_empty() || stepping_on) {
+    // the keys do nothing there. The mouse wheel does nothing there either.
+    if turned != 0.0 && (!choices.is_empty() || steps_away) {
         let step = if turned > 0.0 { -1 } else { 1 };
         let count = choices.len() as i64;
         let next = targeted.selected as i64 + step;
         // Past the first or the last interaction, the next object along
         // (left to right as the view sees them), else round again.
         let past = !(0..count).contains(&next);
-        // With Interaction Stepping off, round again within the target's
-        // own interactions, as on `main`.
-        let other = (past && stepping_on && walking.is_none() && reviving.is_none())
+        // With Interaction Stepping off, or for a turn of the mouse wheel,
+        // round again within the target's own interactions, as on `main`.
+        let other = (past && steps_away && walking.is_none() && reviving.is_none())
             .then(|| sim::target::step_order(&steps()))
             .and_then(|order| step_object(&order, index, step));
         match other {

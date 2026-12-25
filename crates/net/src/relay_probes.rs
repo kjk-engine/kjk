@@ -45,6 +45,36 @@ pub fn probes() -> Probes {
         ),
     );
 
+    // The join screen types every letter as a capital, so `steam:` and
+    // `code:` must be read in any case.
+    let steam_ids = [
+        "steam:76561197960287930",
+        "STEAM:76561197960287930",
+        "Steam:76561197960287930",
+        "STEAM:0",
+        "STEAM:SPACEWAR",
+        "STEAM",
+        "é",
+    ]
+    .map(crate::parse_steam);
+    let capital_code = crate::parse_relay_code("CODE:K7P-4MX");
+    probes.check(
+        "relay: steam: and code: addresses in any case",
+        "steam:<id> parses in small letters, capitals or mixed case; a zero, a word or a cut-off prefix does not; CODE:XXX-XXX parses",
+        steam_ids
+            == [
+                Some(76_561_197_960_287_930),
+                Some(76_561_197_960_287_930),
+                Some(76_561_197_960_287_930),
+                None,
+                None,
+                None,
+                None,
+            ]
+            && capital_code.as_deref() == Some("K7P-4MX"),
+        format!("steam={steam_ids:?} code={capital_code:?}"),
+    );
+
     // 2. Pure STUN Binding codec (IPv4 & IPv6) + malformed input safety.
     let tx_id = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
     let req = stun::encode_binding_request(tx_id);

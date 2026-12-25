@@ -334,6 +334,9 @@ fn snapshot_authority_hash_and_net_isolation() {
         emitter_mod_index: 0,
         emitter_priority: 0,
         sequence: 1,
+        tick: 0,
+        cell: sim::CellId::ROOT,
+        actors: [None, None],
         topic: "extra".to_string(),
         payload: vec![9],
     });

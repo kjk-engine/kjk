@@ -777,6 +777,39 @@ fn no_kick_under_ja() -> Result<String, String> {
     )
 }
 
+/// A player's character holds a block at its last hit point as at any
+/// other. The Endar Spire keeps the player at 1 HP or more, so a level 1
+/// character there often stands at exactly 1 HP. A companion that was
+/// knocked out gets up with 1 HP. Seat 0 is a level 1 fighter with a
+/// vibroblade and no saber feats. It is set to 1 HP, and in a second bout
+/// to 2 HP, and holds block for one second each time.
+fn block_held_at_last_hit_point() -> Result<String, String> {
+    let held = |hundredths: i32| -> Result<bool, String> {
+        let text = format!(
+            "scenario probe\nrules advanced\nseed 7\n\
+             fighter 0 vibroblade x=0 level=1 tiers=0 defence=0 hp=10\n\
+             begin\ntick 1\nstat 0 hp {hundredths}\ntick 60\ntick 120 h0=block\n"
+        );
+        let ticks = play(&text)?;
+        let fighter = ticks
+            .last()
+            .and_then(|tick| tick.own(Seat(0)))
+            .and_then(|entity| entity.fighter)
+            .ok_or("no fighter")?;
+        Ok(fighter.saber.duel.block_held)
+    };
+    let mut refused = Vec::new();
+    for hundredths in [100, 200] {
+        if !held(hundredths)? {
+            refused.push(hundredths);
+        }
+    }
+    check(
+        refused.is_empty(),
+        format!("no block held at these hundredths of a hit point: {refused:?}"),
+    )
+}
+
 /// The pace and keys of `count` thinks of a Skilled fighter whose sight is
 /// `sight(look)` and whose `way_clear` returns `clear_way`.
 fn charging_looks(
@@ -1684,6 +1717,10 @@ pub fn probes() -> Checks {
         ),
         ("kick_breaks_a_long_block", kick_breaks_a_long_block()),
         ("no_kick_under_ja", no_kick_under_ja()),
+        (
+            "block_held_at_last_hit_point",
+            block_held_at_last_hit_point(),
+        ),
         ("pacing_is_saved", pacing_is_saved()),
         ("special_cost_table", special_cost_table()),
         ("tired_starts_no_special", tired_starts_no_special()),

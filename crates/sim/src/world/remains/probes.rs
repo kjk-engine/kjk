@@ -5,6 +5,7 @@ use super::super::{Fighting, Id, Object, SimWorld};
 use super::*;
 use crate::action::Action;
 use crate::input::Seat;
+use crate::math::DetFloat as _;
 use crate::module::{Body, Placement};
 use crate::probe::check;
 use crate::snapshot::{EntityState, Kind, Snapshot, Spawned};
@@ -436,7 +437,7 @@ pub fn wave_probes() -> Vec<(&'static str, Result<String, String>)> {
                 .find_map(|(step, look)| (*step == tick).then_some(look))
             {
                 let mut state = world.script_state().clone();
-                state.pending.push(crate::script::Pending::new(
+                state.pending.push_back(crate::script::Pending::new(
                     script,
                     script_ncs::vm::ObjectId(player),
                 ));
@@ -823,13 +824,13 @@ fn walked_through() -> Result<(bool, f32), String> {
             .iter()
             .find(|entity| matches!(entity.kind, Kind::Avatar(_)))
         {
-            furthest = furthest.max(player.position[0]);
+            furthest = furthest.fmax(player.position[0]);
         }
         let Some(body) = creature(&snapshot, first).filter(|_| tick > KILL_STEP) else {
             continue;
         };
         let at = *lay.get_or_insert(body.position);
-        drift = drift.max(crate::math::length(crate::math::sub(body.position, at)));
+        drift = drift.fmax(crate::math::length(crate::math::sub(body.position, at)));
     }
     let passed = lay.is_some_and(|lay| furthest > lay[0] + 1.0);
     Ok((passed, drift))
@@ -868,7 +869,7 @@ fn scenario() -> Result<Ran, String> {
         }
         if tick == DESTROY_AGAIN_STEP {
             let mut state = world.script_state().clone();
-            state.pending.push(crate::script::Pending::new(
+            state.pending.push_back(crate::script::Pending::new(
                 "probe_destroy",
                 script_ncs::vm::ObjectId(player),
             ));

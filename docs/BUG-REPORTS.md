@@ -12,7 +12,9 @@ issue, and we can replay what happened on our machine, tick for tick.
    (`kjk-engine/kjk`, *Bug report*). Attach the zip there.
 
 After a crash, the next main menu says kjk stopped unexpectedly. Press F12
-there to report the run that crashed.
+there to report the run that crashed. If you start a game instead, for
+example to load the save again and see the crash once more, the next report
+you make contains the crash of the run before as well.
 
 **Nothing is uploaded.** The zip stays on your disk until you attach it
 yourself.
@@ -34,6 +36,7 @@ What a zip holds:
 | `system.txt` | kjk's release and commit, the OS, CPU, memory, the window mode |
 | `manifest.json`, `kjk.log` | how the game was started, and its log |
 | `crash.txt` | after a crash: the error, its backtrace, where you were |
+| `previous-crash.txt`, `previous-kjk.log`, `previous-breadcrumbs.txt`, `previous-hang.txt` | in a report made after the run before crashed: that run's error, its log, where you were in it, and its freeze report when it froze |
 | `breadcrumbs.txt` | where you were: tick, module, conversation, screen |
 | `flight-<n>.kjkf` | the flight recorder: your inputs from the current module's start (and the one before) |
 | `data.txt` | a digest of each recorded module's data, to tell another edition or a mod |
@@ -53,7 +56,8 @@ kjk report show kjk-report-20261028-181837.zip
 
 `show` prints the report's build and whether it is this one, the system,
 the note, the breadcrumbs, the crash's message and the top 15 lines of its
-backtrace, the log's last 40 lines, each flight segment's module and ticks,
+backtrace, the same for the crash of the run before when the report
+contains one, the log's last 40 lines, each flight segment's module and ticks,
 and, for each module recorded, whether its data is this install's or
 **other data (edition or mod)**.
 

@@ -969,7 +969,7 @@ fn routines() -> Result<String, String> {
     let mut state = run.world.script_state().clone();
     state
         .pending
-        .push(crate::script::Pending::new(ROUTINES, crate::script::MODULE));
+        .push_back(crate::script::Pending::new(ROUTINES, crate::script::MODULE));
     run.world.set_script_state(state);
     run.step(MSEC);
     let got: Vec<i32> = [

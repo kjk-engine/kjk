@@ -43,7 +43,9 @@ pub(crate) fn register(schedule: &mut Schedule) {
     schedule.add_systems(fire.in_set(StageSet(Stage::CombatFire)));
 }
 
-use sim_world::bolts::{GrenadeThrow, disabled_shooter, priming_grenade, throw_grenade};
+use sim_world::bolts::{
+    GrenadePull, GrenadeThrow, disabled_shooter, priming_grenade, pull_grenade_shot, throw_grenade,
+};
 
 /// Advances blaster raise-to-aim state for `msec` while the player's aim input
 /// is active. Creatures never aim.
@@ -235,29 +237,26 @@ pub fn fire(
         {
             items::stow_grenade(fighter, items::Readied::Off, false);
         }
-        let firing_launcher =
-            launcher && fighter.alive() && fighter.last_command.holds & holds::LAUNCHER != 0;
-        let shot = grenades::pull_with_rules(
-            &mut fighter.pack,
-            (&usable, sheet.picks.item(items::Shelf::Grenade)),
-            fighter.weapon_wait_ms,
-            throwing,
-            clock.time_ms,
+        // A grenade that could not be numbered stays in the pack.
+        let numbered = next_id.any_left();
+        let firing_launcher = numbered
+            && launcher
+            && fighter.alive()
+            && fighter.last_command.holds & holds::LAUNCHER != 0;
+        let (shot, unheld) = pull_grenade_shot(
+            fighter,
+            &sheet,
+            &usable,
+            GrenadePull {
+                throwing,
+                firing_launcher,
+                scene_throw,
+                numbered,
+                now: clock.time_ms,
+            },
             rulebook,
-        )
-        .map(|(carried, strength)| (carried, strength, scene_throw))
-        .or_else(|| {
-            if !firing_launcher || fighter.weapon_wait_ms > 0 {
-                return None;
-            }
-            let (at, carried) =
-                fighter
-                    .pack
-                    .keyed(&sheet, items::Shelf::Launcher, clock.time_ms)?;
-            fighter.pack.spend(at, carried.row, clock.time_ms);
-            Some((carried, 1.0, false))
-        });
-        if let Some((carried, strength, scene_throw)) = shot {
+        );
+        if let Some(shot) = shot {
             let missile = throw_grenade(
                 &level,
                 states.as_deref(),
@@ -268,19 +267,21 @@ pub fn fire(
                 &mut player.0,
                 fighter,
                 GrenadeThrow {
-                    carried,
-                    strength,
+                    carried: shot.carried,
+                    strength: shot.strength,
                     launcher,
-                    scene_throw,
+                    scene_throw: shot.scene_throw,
                     readied,
                     now: clock.time_ms,
-                    authority,
+                    // A grenade that the thrower did not carry is not spent.
+                    authority: authority && shot.spend,
                 },
                 &mut spent.0,
                 rulebook,
             );
-            commands.spawn((Id(SimId(next_id.0)), Bolt(missile)));
-            next_id.0 += 1;
+            if let Some(id) = next_id.take() {
+                commands.spawn((Id(id), Bolt(missile)));
+            }
             continue;
         }
         let weapon = held_with_rules(&sheet, fighter, rulebook);
@@ -288,9 +289,9 @@ pub fn fire(
             fighter,
             &sheet,
             &usable,
-            throwing,
-            firing_launcher,
+            (throwing, firing_launcher, unheld),
             clock.time_ms,
+            rulebook,
         ) {
             if weapon.delivery.ranged() {
                 weapons::count_down(&mut fighter.weapon_wait_ms, clock.msec);
@@ -695,8 +696,9 @@ pub fn fire(
                                 continue;
                             }
                         }
-                        commands.spawn((Id(SimId(next_id.0)), Bolt(bolt)));
-                        next_id.0 += 1;
+                        if let Some(id) = next_id.take() {
+                            commands.spawn((Id(id), Bolt(bolt)));
+                        }
                     }
                 }
             }

@@ -34,6 +34,7 @@ use crate::combat::Sheet;
 use crate::combat::effects::{self, Lasting, Modifies, state};
 use crate::combat::force::crowd::immunity;
 use crate::input::{Seat, TickInput};
+use crate::math::DetFloat as _;
 use crate::module::{ObjectKind, Placement, Repute};
 use crate::probe::{Checks, check};
 use crate::script::actions::{Action, Target};
@@ -602,7 +603,7 @@ fn scene_round_unheard() -> Result<String, String> {
         let caller = ObjectId(target.0);
         state
             .pending
-            .push(Pending::new("probe_scene_attack", caller));
+            .push_back(Pending::new("probe_scene_attack", caller));
     });
     let scene = tokens(&wait(&mut world, 7000), 31..=31);
     script(&mut world, |state| {
@@ -719,7 +720,7 @@ fn effect_icon() -> Result<String, String> {
     script(&mut world, |state| {
         state
             .pending
-            .push(Pending::new("probe_icon", crate::script::MODULE));
+            .push_back(Pending::new("probe_icon", crate::script::MODULE));
     });
     let seen = |world: &mut SimWorld, now: u64| {
         fighter(world, target).map_or((Vec::new(), false), |f| {
@@ -928,7 +929,7 @@ fn whirlwind_takes_sentinel() -> Result<String, String> {
     script(&mut world, |state| {
         state
             .pending
-            .push(Pending::new("probe_link", crate::script::MODULE));
+            .push_back(Pending::new("probe_link", crate::script::MODULE));
     });
     let immune = tokens(&wait(&mut world, 300), 50..=51);
     put(&mut world, target, Effect::Hold(Hold::Stun), 2000, 1);
@@ -1017,7 +1018,7 @@ fn routines() -> Result<String, String> {
     script(&mut world, |state| {
         state
             .pending
-            .push(Pending::new("probe_apply", crate::script::MODULE));
+            .push_back(Pending::new("probe_apply", crate::script::MODULE));
     });
     wait(&mut world, 300);
     // Turned across first, so that turning away is seen.
@@ -1033,7 +1034,7 @@ fn routines() -> Result<String, String> {
     script(&mut world, |state| {
         state
             .pending
-            .push(Pending::new("probe_read", crate::script::MODULE));
+            .push_back(Pending::new("probe_read", crate::script::MODULE));
     });
     let read = wait(&mut world, 300);
     let types = tokens(&read, 1..=9);
@@ -1440,7 +1441,7 @@ fn use_skill_stealth() -> Result<String, String> {
     script(&mut world, |state| {
         state
             .pending
-            .push(Pending::new("probe_stealth", ObjectId(target.0)));
+            .push_back(Pending::new("probe_stealth", ObjectId(target.0)));
     });
     wait(&mut world, 300);
     let after = fighter(&mut world, target).is_some_and(|f| f.covert.stealth);
@@ -1465,7 +1466,7 @@ fn lasting_at_once_stays() -> Result<String, String> {
     script(&mut world, |state| {
         state
             .pending
-            .push(Pending::new("probe_assure_now", crate::script::MODULE));
+            .push_back(Pending::new("probe_assure_now", crate::script::MODULE));
     });
     wait(&mut world, 300);
     let at_once = assured(&mut world);
@@ -1504,7 +1505,7 @@ fn recast_after_end() -> Result<String, String> {
     script(&mut world, |state| {
         state
             .pending
-            .push(Pending::new("probe_recast", crate::script::MODULE));
+            .push_back(Pending::new("probe_recast", crate::script::MODULE));
     });
     let read = wait(&mut world, 300);
     let has = tokens(&read, 40..=40);
@@ -1527,7 +1528,7 @@ fn assured_deflection_and_force_jump() -> Result<String, String> {
 
     let (mut world, player, target, _) = world(soldier(&[]))?;
     script(&mut world, |state| {
-        state.pending.push(Pending::new(
+        state.pending.push_back(Pending::new(
             "probe_assured_deflection",
             crate::script::MODULE,
         ));
@@ -1560,15 +1561,12 @@ fn assured_deflection_and_force_jump() -> Result<String, String> {
     let unit = collision::UNIT;
     let dx = target_units[0] - pc_units[0];
     let dy = target_units[1] - pc_units[1];
-    let len = (dx * dx + dy * dy).sqrt().max(1.0);
+    let len = (dx * dx + dy * dy).sqrt().fmax(1.0);
     let weapon = Sheet::dev_soldier().weapons[0].ok_or("no blaster")?;
     let hp_before = fighter(&mut world, target).map_or(0, |f| f.hp);
     for step_offset in 0..2u16 {
-        let id = {
-            let mut next = world.world.resource_mut::<crate::world::NextId>();
-            next.0 += 1;
-            next.0 - 1
-        };
+        let mut ids = world.world.resource_mut::<crate::world::NextId>();
+        let id = ids.take().ok_or("no entity ids left")?;
         let dist = 1.5 / unit + f32::from(step_offset) * (0.4 / unit);
         let base = [
             target_units[0] - (dx / len) * dist,
@@ -1577,7 +1575,7 @@ fn assured_deflection_and_force_jump() -> Result<String, String> {
         ];
         let speed = 25.0 / unit;
         world.world.spawn((
-            Id(SimId(id)),
+            Id(id),
             Bolt(Missile {
                 owner: player,
                 weapon,
@@ -1607,14 +1605,14 @@ fn assured_deflection_and_force_jump() -> Result<String, String> {
     });
 
     // Apply Knockdown alongside ForceJump: target must still leap toward caster.
-    let dist_before = ((target_origin[0] - pc_origin[0]).powi(2)
-        + (target_origin[1] - pc_origin[1]).powi(2))
-    .sqrt();
+    let dx = target_origin[0] - pc_origin[0];
+    let dy = target_origin[1] - pc_origin[1];
+    let dist_before = (dx * dx + dy * dy).sqrt();
     put(&mut world, target, Effect::Knockdown, 3000, 999);
     script(&mut world, |state| {
         state
             .pending
-            .push(Pending::new("probe_force_jump", crate::script::MODULE));
+            .push_back(Pending::new("probe_force_jump", crate::script::MODULE));
     });
     let at_launch = wait(&mut world, 2 * u64::from(MSEC));
     let vz = world
@@ -1629,7 +1627,9 @@ fn assured_deflection_and_force_jump() -> Result<String, String> {
         .iter()
         .find(|e| e.id == target)
         .map_or(f32::MAX, |e| {
-            ((e.position[0] - pc_origin[0]).powi(2) + (e.position[1] - pc_origin[1]).powi(2)).sqrt()
+            let dx = e.position[0] - pc_origin[0];
+            let dy = e.position[1] - pc_origin[1];
+            (dx * dx + dy * dy).sqrt()
         });
     let _ = at_launch;
     let gaps = world.script_report().gaps.clone();

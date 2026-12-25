@@ -1,9 +1,12 @@
 //! Unified world-scoped mod KV store and per-mod isolated deterministic RNG (PR 4.3).
 
 use std::collections::BTreeMap;
+use std::sync::{Mutex, PoisonError};
 
 use bevy_ecs::prelude::Resource;
 use sim_core::cold_cx::{KvError, KvNamespaceSpec, KvSync, KvValue, MAX_KV_KEY_BYTES};
+
+use crate::shared_sections::SharedSections;
 
 /// One mod's serialized KV section in a snapshot (either `all_peers` or `authority_only`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -50,14 +53,48 @@ impl KvNamespace {
     }
 }
 
+type CachedKvSlot = Option<(u64, SharedSections<KvSection>)>;
+
+#[derive(Default, Debug)]
+struct KvSectionCacheInner {
+    all_peers: CachedKvSlot,
+    authority: CachedKvSlot,
+}
+
+#[derive(Default, Debug)]
+struct KvSectionCache(Mutex<KvSectionCacheInner>);
+
+impl Clone for KvSectionCache {
+    fn clone(&self) -> Self {
+        let guard = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        Self(Mutex::new(KvSectionCacheInner {
+            all_peers: guard.all_peers.clone(),
+            authority: guard.authority.clone(),
+        }))
+    }
+}
+
 /// Per-world ECS resource holding every mod's world-scoped KV namespace and
 /// isolated deterministic RNG counter.
-#[derive(Resource, Default, Clone, Debug, PartialEq, Eq)]
+#[derive(Resource, Default, Clone, Debug)]
 pub struct ModKvStore {
     world_seed: u64,
     specs: BTreeMap<String, KvNamespaceSpec>,
     namespaces: BTreeMap<String, KvNamespace>,
+    all_peers_gen: u64,
+    authority_gen: u64,
+    cache: KvSectionCache,
 }
+
+impl PartialEq for ModKvStore {
+    fn eq(&self, other: &Self) -> bool {
+        self.world_seed == other.world_seed
+            && self.specs == other.specs
+            && self.namespaces == other.namespaces
+    }
+}
+
+impl Eq for ModKvStore {}
 
 impl ModKvStore {
     pub fn new(world_seed: u64, specs: Vec<KvNamespaceSpec>) -> Self {
@@ -69,7 +106,54 @@ impl ModKvStore {
             world_seed,
             specs: spec_map,
             namespaces: BTreeMap::new(),
+            all_peers_gen: 0,
+            authority_gen: 0,
+            cache: KvSectionCache::default(),
         }
+    }
+
+    #[inline]
+    pub fn all_peers_generation(&self) -> u64 {
+        self.all_peers_gen
+    }
+
+    #[inline]
+    pub fn authority_generation(&self) -> u64 {
+        self.authority_gen
+    }
+
+    #[inline]
+    fn bump_all_peers(&mut self) {
+        self.all_peers_gen = self.all_peers_gen.wrapping_add(1);
+        if self.all_peers_gen == 0 {
+            self.cache
+                .0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .all_peers = None;
+        }
+    }
+
+    #[inline]
+    fn bump_authority(&mut self) {
+        self.authority_gen = self.authority_gen.wrapping_add(1);
+        if self.authority_gen == 0 {
+            self.cache
+                .0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .authority = None;
+        }
+    }
+
+    /// Test helper for verifying `u64` generation wrap-around cache invalidation (`M5`).
+    #[doc(hidden)]
+    pub fn set_generations_for_test(&mut self, all_peers_gen: u64, authority_gen: u64) {
+        self.all_peers_gen = all_peers_gen;
+        self.authority_gen = authority_gen;
+        let mut cache = self.cache.0.lock().unwrap_or_else(PoisonError::into_inner);
+        cache.all_peers = None;
+        cache.authority = None;
     }
 
     pub fn set_specs(&mut self, specs: Vec<KvNamespaceSpec>) {
@@ -80,7 +164,10 @@ impl ModKvStore {
     }
 
     pub fn set_world_seed(&mut self, world_seed: u64) {
-        self.world_seed = world_seed;
+        if self.world_seed != world_seed {
+            self.world_seed = world_seed;
+            self.bump_authority();
+        }
     }
 
     pub fn world_seed(&self) -> u64 {
@@ -186,7 +273,15 @@ impl ModKvStore {
             KvSync::AllPeers => &mut ns.all_peers,
             KvSync::AuthorityOnly => &mut ns.authority_only,
         };
-        Ok(map.insert(key.to_string(), value))
+        let changed = map.get(key) != Some(&value);
+        let prev = map.insert(key.to_string(), value);
+        if changed {
+            match sync {
+                KvSync::AllPeers => self.bump_all_peers(),
+                KvSync::AuthorityOnly => self.bump_authority(),
+            }
+        }
+        Ok(prev)
     }
 
     pub fn remove(&mut self, mod_id: &str, sync: KvSync, key: &str) -> Option<KvValue> {
@@ -198,6 +293,12 @@ impl ModKvStore {
         if ns.is_empty() {
             self.namespaces.remove(mod_id);
         }
+        if prev.is_some() {
+            match sync {
+                KvSync::AllPeers => self.bump_all_peers(),
+                KvSync::AuthorityOnly => self.bump_authority(),
+            }
+        }
         prev
     }
 
@@ -206,6 +307,9 @@ impl ModKvStore {
     }
 
     pub fn set_rng_counter(&mut self, mod_id: &str, counter: u64) {
+        if self.rng_counter(mod_id) == counter {
+            return;
+        }
         if counter == 0 {
             if let Some(ns) = self.namespaces.get_mut(mod_id) {
                 ns.rng_counter = 0;
@@ -213,12 +317,14 @@ impl ModKvStore {
                     self.namespaces.remove(mod_id);
                 }
             }
+            self.bump_authority();
             return;
         }
         self.namespaces
             .entry(mod_id.to_string())
             .or_default()
             .rng_counter = counter;
+        self.bump_authority();
     }
 
     /// Draws the next deterministic 32-bit random number for `mod_id` keyed by
@@ -228,7 +334,9 @@ impl ModKvStore {
         let ns = self.namespaces.entry(mod_id.to_string()).or_default();
         let draw = ns.rng_counter;
         ns.rng_counter = draw.wrapping_add(1);
-        mod_rng_draw(self.world_seed, mod_id, draw)
+        let world_seed = self.world_seed;
+        self.bump_authority();
+        mod_rng_draw(world_seed, mod_id, draw)
     }
 
     /// Replaces all live KV namespaces from a snapshot's `(all_peers, authority_only)` sections.
@@ -247,6 +355,81 @@ impl ModKvStore {
                 ns.authority_only.insert(k.clone(), v.clone());
             }
         }
+        self.all_peers_gen = self.all_peers_gen.wrapping_add(1);
+        self.authority_gen = self.authority_gen.wrapping_add(1);
+        let mut cache = self.cache.0.lock().unwrap_or_else(PoisonError::into_inner);
+        cache.all_peers = None;
+        cache.authority = None;
+    }
+
+    /// Returns Arc-shared `(all_peers, authority_only)` KV sections (`Seam 7+`).
+    /// Clean ticks return cached `SharedSections` in O(1) (`Arc::clone`).
+    pub fn to_shared_sections(&self) -> (SharedSections<KvSection>, SharedSections<KvSection>) {
+        let cached_all = {
+            let cache = self.cache.0.lock().unwrap_or_else(PoisonError::into_inner);
+            cache
+                .all_peers
+                .as_ref()
+                .filter(|(g, _)| *g == self.all_peers_gen)
+                .map(|(_, s)| s.clone())
+        };
+        let all_peers = match cached_all {
+            Some(s) => s,
+            None => {
+                let mut sections = Vec::new();
+                for (mod_id, ns) in &self.namespaces {
+                    if !ns.all_peers.is_empty() {
+                        sections.push(KvSection {
+                            mod_id: mod_id.clone(),
+                            rng_counter: 0,
+                            entries: ns
+                                .all_peers
+                                .iter()
+                                .map(|(k, v)| (k.clone(), v.clone()))
+                                .collect(),
+                        });
+                    }
+                }
+                let shared = SharedSections::from_vec(sections);
+                let mut cache = self.cache.0.lock().unwrap_or_else(PoisonError::into_inner);
+                cache.all_peers = Some((self.all_peers_gen, shared.clone()));
+                shared
+            }
+        };
+
+        let cached_auth = {
+            let cache = self.cache.0.lock().unwrap_or_else(PoisonError::into_inner);
+            cache
+                .authority
+                .as_ref()
+                .filter(|(g, _)| *g == self.authority_gen)
+                .map(|(_, s)| s.clone())
+        };
+        let authority = match cached_auth {
+            Some(s) => s,
+            None => {
+                let mut sections = Vec::new();
+                for (mod_id, ns) in &self.namespaces {
+                    if !ns.authority_only.is_empty() || ns.rng_counter != 0 {
+                        sections.push(KvSection {
+                            mod_id: mod_id.clone(),
+                            rng_counter: ns.rng_counter,
+                            entries: ns
+                                .authority_only
+                                .iter()
+                                .map(|(k, v)| (k.clone(), v.clone()))
+                                .collect(),
+                        });
+                    }
+                }
+                let shared = SharedSections::from_vec(sections);
+                let mut cache = self.cache.0.lock().unwrap_or_else(PoisonError::into_inner);
+                cache.authority = Some((self.authority_gen, shared.clone()));
+                shared
+            }
+        };
+
+        (all_peers, authority)
     }
 
     /// Serializes all non-empty namespaces into `(all_peers, authority_only)` sections.

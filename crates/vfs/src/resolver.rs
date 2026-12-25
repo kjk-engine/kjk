@@ -209,6 +209,39 @@ fn is_archive_path(path: &Path) -> bool {
         })
 }
 
+#[cfg(windows)]
+fn open_bg_archive(path: &Path) -> io::Result<(Arc<File>, u64)> {
+    const STREAM_ARCHIVE_FILES_KEPT: usize = 8;
+    std::thread_local! {
+        static STREAM_FILES: std::cell::RefCell<Vec<(PathBuf, Arc<File>, u64)>> =
+            const { std::cell::RefCell::new(Vec::new()) };
+    }
+    if let Some(found) = STREAM_FILES.with(|cell| {
+        let mut files = cell.borrow_mut();
+        let pos = files.iter().position(|(p, ..)| p == path)?;
+        let last = files.len() - 1;
+        if pos != last {
+            let entry = files.remove(pos);
+            files.push(entry);
+        }
+        let (_, file, len) = &files[last];
+        Some((file.clone(), *len))
+    }) {
+        return Ok(found);
+    }
+    let file = File::open(path)?;
+    let len = file.metadata()?.len();
+    let file = Arc::new(file);
+    STREAM_FILES.with(|cell| {
+        let mut files = cell.borrow_mut();
+        if files.len() >= STREAM_ARCHIVE_FILES_KEPT {
+            files.remove(0);
+        }
+        files.push((path.to_path_buf(), file.clone(), len));
+    });
+    Ok((file, len))
+}
+
 fn open_archive(path: &Path) -> io::Result<(Arc<File>, u64)> {
     if let Ok(mut files) = ARCHIVE_FILES.lock()
         && let Some(pos) = files.iter().position(|(p, ..)| p == path)
@@ -359,7 +392,32 @@ impl Location {
                 .read_entry_bounded(entry_path, crate::kjkm::MAX_ENTRY_UNCOMPRESSED as u64)
                 .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err.to_string()));
         }
+        if rules::task_budget::is_cancelled() {
+            rules::task_budget::mark_tainted();
+            return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
+        }
+        let delay_ms = rules::task_budget::vfs_read_delay_ms();
+        if delay_ms > 0 {
+            let mut left = delay_ms;
+            while left > 0 {
+                if rules::task_budget::is_cancelled() {
+                    rules::task_budget::mark_tainted();
+                    return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
+                }
+                let step = left.min(2);
+                std::thread::sleep(std::time::Duration::from_millis(step));
+                left -= step;
+            }
+        }
         if (self.offset > 0 || is_archive_path(&self.path)) && cfg!(any(unix, windows)) {
+            let background = rules::task_budget::is_background();
+            #[cfg(windows)]
+            let (file, len) = if background {
+                open_bg_archive(&self.path)?
+            } else {
+                open_archive(&self.path)?
+            };
+            #[cfg(not(windows))]
             let (file, len) = open_archive(&self.path)?;
             if self.offset.saturating_add(self.size) > len {
                 return Err(io::Error::new(
@@ -371,17 +429,45 @@ impl Location {
                 ));
             }
             let mut bytes = vec![0; self.size as usize];
+            const STREAM_READ_SLICE: usize = 256 * 1024;
             #[cfg(unix)]
             {
                 use std::os::unix::fs::FileExt;
-                file.read_exact_at(&mut bytes, self.offset)?;
+                if background && bytes.len() > STREAM_READ_SLICE {
+                    let mut filled = 0usize;
+                    while filled < bytes.len() {
+                        if rules::task_budget::yield_for_audio_io() {
+                            rules::task_budget::mark_tainted();
+                            return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
+                        }
+                        let end = (filled + STREAM_READ_SLICE).min(bytes.len());
+                        file.read_exact_at(&mut bytes[filled..end], self.offset + filled as u64)?;
+                        filled = end;
+                    }
+                } else {
+                    if background && rules::task_budget::yield_for_audio_io() {
+                        rules::task_budget::mark_tainted();
+                        return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
+                    }
+                    file.read_exact_at(&mut bytes, self.offset)?;
+                }
             }
             #[cfg(windows)]
             {
                 use std::os::windows::fs::FileExt;
                 let mut filled = 0usize;
                 while filled < bytes.len() {
-                    let read = file.seek_read(&mut bytes[filled..], self.offset + filled as u64)?;
+                    if background && rules::task_budget::yield_for_audio_io() {
+                        rules::task_budget::mark_tainted();
+                        return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
+                    }
+                    let end = if background {
+                        (filled + STREAM_READ_SLICE).min(bytes.len())
+                    } else {
+                        bytes.len()
+                    };
+                    let read =
+                        file.seek_read(&mut bytes[filled..end], self.offset + filled as u64)?;
                     if read == 0 {
                         return Err(io::Error::new(
                             io::ErrorKind::UnexpectedEof,
@@ -394,6 +480,9 @@ impl Location {
             return Ok(bytes);
         }
         let read_loose = || -> io::Result<Vec<u8>> {
+            if rules::task_budget::yield_for_audio_io() {
+                return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
+            }
             let mut file = File::open(&self.path)?;
             let len = file.metadata()?.len();
             if self.offset.saturating_add(self.size) > len {
@@ -412,11 +501,21 @@ impl Location {
         };
         let mut attempt = 0u8;
         loop {
+            if rules::task_budget::is_cancelled() {
+                rules::task_budget::mark_tainted();
+                return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
+            }
             match read_loose() {
                 Ok(bytes) => return Ok(bytes),
                 Err(err) if attempt < 5 && is_transient_loose_io(&err) => {
                     attempt += 1;
-                    std::thread::sleep(std::time::Duration::from_millis(40));
+                    for _ in 0..8 {
+                        if rules::task_budget::is_cancelled() {
+                            rules::task_budget::mark_tainted();
+                            return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                    }
                 }
                 Err(err) => return Err(err),
             }
@@ -934,7 +1033,7 @@ impl Resolver {
             mod_layers.push(match layer {
                 MountedMod::Folder(path) => ModLayer::Folder {
                     name: name.to_string(),
-                    files: Arc::new(DirIndex::of_mod_folder(path).map_err(|err| {
+                    files: Arc::new(mount.folder_index(path).map_err(|err| {
                         ResolveError::Profile(format!(
                             "failed indexing virtual mod folder {name:?} ({}): {err}",
                             path.display()
@@ -973,7 +1072,7 @@ impl Resolver {
             mod_layers.push(match layer {
                 MountedMod::Folder(path) => ModLayer::Folder {
                     name: name.to_string(),
-                    files: Arc::new(DirIndex::of_mod_folder(path).map_err(|err| {
+                    files: Arc::new(mount.folder_index(path).map_err(|err| {
                         ResolveError::Profile(format!(
                             "failed indexing virtual mod folder {name:?} ({}): {err}",
                             path.display()

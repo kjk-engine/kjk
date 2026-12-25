@@ -61,7 +61,7 @@
 //! set (`Client::give_up_after`).
 
 use crate::wire::{COOKIE_LEN, Handshake, PROOF_LEN, PROTOCOL_VERSION, WireError, peek_prefix};
-pub use crate::wire::{ClientModsSummary, Credentials, GameFingerprint, Refusal};
+pub use crate::wire::{ClientModsSummary, Credentials, GameFingerprint, PeerTarget, Refusal};
 use crate::{MAX_DATAGRAM, NetTime, Peer};
 use std::net::{IpAddr, SocketAddr};
 

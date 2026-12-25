@@ -1,5 +1,6 @@
 //! Model bounding box (`Bulk`) for non-JA-posed bodies and placeables.
 
+use crate::math::{DetFloat as _, fmax};
 use sim_core::wire::{ByteReader, DecodeError, Writer};
 
 /// Where a model is drawn, in its own axes (metres; `ObjectData::body`,
@@ -61,8 +62,8 @@ impl Bulk {
         ] {
             let turned = [x * cos - y * sin, x * sin + y * cos];
             for axis in 0..2 {
-                min[axis] = min[axis].min(soles[axis] + turned[axis]);
-                max[axis] = max[axis].max(soles[axis] + turned[axis]);
+                min[axis] = min[axis].fmin(soles[axis] + turned[axis]);
+                max[axis] = max[axis].fmax(soles[axis] + turned[axis]);
             }
         }
         (min[2], max[2]) = (soles[2] + self.min[2], soles[2] + self.max[2]);
@@ -74,7 +75,7 @@ impl Bulk {
     #[inline]
     pub fn reach(&self) -> f32 {
         (0..2)
-            .map(|axis| self.min[axis].abs().max(self.max[axis].abs()))
-            .fold(0.0, f32::max)
+            .map(|axis| self.min[axis].abs().fmax(self.max[axis].abs()))
+            .fold(0.0, fmax)
     }
 }

@@ -87,14 +87,18 @@ pub fn finished() -> bool {
     FINISHED.load(Ordering::Acquire)
 }
 
-/// This program again with no arguments (its main menu), in place of this
-/// process (on Windows, beside it as this one ends).
+/// This program again on its main menu, in place of this process (on
+/// Windows, beside it as this one ends). The only argument it keeps is the
+/// game of `kjk --game`.
 pub fn restart() -> std::io::Error {
     let program = match std::env::current_exe() {
         Ok(program) => program,
         Err(error) => return error,
     };
     let mut command = std::process::Command::new(program);
+    if let Some(game) = crate::screens::chosen() {
+        command.args(["--game", game.key()]);
+    }
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt as _;
@@ -306,7 +310,7 @@ fn status(discovery: &Discovery, game: Game) -> (String, Color) {
             }
         };
         let workshop = install
-            .workshop_note()
+            .workshop_note(None)
             .map_or_else(String::new, |note| format!("\n{note}"));
         return (
             format!("{}  ({how}){workshop}", install.root.display()),
@@ -582,7 +586,7 @@ fn navigate(
     mut stick_was: Local<f32>,
 ) {
     if setup.editing.is_some() {
-        let pad = |button| gamepads.iter().any(|(pad, _)| pad.just_pressed(button));
+        let pad = |button| gamepads.iter().any(|(_, pad, _)| pad.just_pressed(button));
         if keys.just_pressed(KeyCode::Enter) || keys.just_pressed(KeyCode::NumpadEnter) {
             setup.pending.push(Act::Accept);
         } else if keys.just_pressed(KeyCode::Escape) || pad(GamepadButton::East) {
@@ -617,7 +621,7 @@ fn navigate(
         press = true;
     }
     let mut stick = 0.0f32;
-    for (pad, sticks) in &gamepads {
+    for (_, pad, sticks) in &gamepads {
         if pad.just_pressed(GamepadButton::DPadUp) || pad.just_pressed(GamepadButton::DPadLeft) {
             step = -1;
         }

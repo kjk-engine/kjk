@@ -1,16 +1,19 @@
 //! What scripts keep between runs (`State`), and its encoding in a save.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 
 use script_ncs::vm::{Deferred, Handle, ObjectId, Value};
+use sim_core::{EffectIds, ItemIds};
 
 use super::actions::{Action, Goal, Intent, Queued, Target, Use};
 use super::dialogue::Talk;
 use super::effects::{Applied, Effect, Strike};
+use super::hooks::Hook;
 use super::party::Party;
 use super::{Cast, SpellEvent, key};
 use crate::inventory::Item;
+use crate::module::ObjectData;
 use crate::remains::Corpse;
 use crate::wire::{DecodeError, Reader, Writer};
 
@@ -45,6 +48,8 @@ pub struct Delayed {
     /// Deferred by a run after it showed the upgrade bench: it waits while
     /// the bench is up (`State::bench_up`), as both games pause under it.
     pub bench: bool,
+    /// The cell whose script library owns this deferred closure (`PR 4.0b` / `M1`).
+    pub origin_cell: crate::CellId,
 }
 
 /// A script to run from its start, for an event: its caller, the object
@@ -80,6 +85,8 @@ pub struct Pending {
     /// read in the run: the parameters a console command gave the script
     /// (`CheatOrder::Script`); none for any other run.
     pub params: Option<Arc<fmt_odyssey::dlg::Call>>,
+    /// The cell whose script library owns this pending script run (`PR 4.0b` / `M1`).
+    pub origin_cell: crate::CellId,
 }
 
 impl Pending {
@@ -95,6 +102,7 @@ impl Pending {
             asker: None,
             script_var: 0,
             params: None,
+            origin_cell: crate::CellId::ROOT,
         }
     }
 }
@@ -143,15 +151,17 @@ pub struct State {
     pub strings: BTreeMap<String, String>,
     /// Location globals by name (`SetGlobalLocation`): a place and facing.
     pub places: BTreeMap<String, ([f32; 3], f32)>,
+    /// Cell qualification for `places` (`PR 4.0b` / `B6`, defaults to `CellId::ROOT`).
+    pub place_cells: BTreeMap<String, crate::CellId>,
     /// The modules whose area the party may not leave for the Ebon Hawk
     /// (`SetAreaUnescapable`).
     pub unescapable: BTreeSet<String>,
     /// What scripts left waiting in each module the party left, by
     /// lowercase name (`Left`).
     pub left: BTreeMap<String, Left>,
-    /// Objects' locals: (object, 0 for booleans or 1 for numbers, index).
-    pub locals: BTreeMap<(u32, u8, i32), i32>,
-    pub pending: Vec<Pending>,
+    /// Objects' locals: (collision-free owner key, 0 for booleans or 1 for numbers, index).
+    pub locals: BTreeMap<(crate::LocalOwnerKey, u8, i32), i32>,
+    pub pending: VecDeque<Pending>,
     pub delayed: Vec<Delayed>,
     /// The next `Delayed::order`.
     pub next: u64,
@@ -163,6 +173,8 @@ pub struct State {
     /// Location values (position in metres, facing in degrees): a
     /// `Value::Location(Handle(n))` is `locations[n - 1]`.
     pub locations: Vec<([f32; 3], f32)>,
+    /// Cell qualification for `locations` (`PR 4.0b` / `B6`, defaults to `CellId::ROOT`).
+    pub location_cells: Vec<crate::CellId>,
     /// Who last opened, used, damaged or killed an object
     /// (`engine::last`), for `GetLast…`.
     pub last: BTreeMap<(u32, u8), u32>,
@@ -203,21 +215,21 @@ pub struct State {
     /// Effects applied, for the next step's damage pipeline, and lasting
     /// effects to take off (an object, one id or all of them, and how many
     /// applied effects came before: they are carried out in the scripts'
-    /// order); the next lasting effect's id.
+    /// order); the counter of the lasting effects' ids.
     pub applied: Vec<Applied>,
     pub removed: Vec<(u32, Option<u32>, u32)>,
     /// Scripts' bashes struck this step (`Action::Bash`: the door, the
     /// striker), for the next step's blows on objects (`world::objects`).
     pub bashes: Vec<(u32, u32)>,
-    pub next_effect: u32,
+    pub next_effect: EffectIds,
     /// Who listens to shouts (`SetListening`), and the patterns each
     /// hears with their numbers (`SetListenPattern`).
     pub listening: BTreeSet<u32>,
     pub patterns: BTreeMap<u32, Vec<(String, i32)>>,
-    /// The items in play by object id (`inventory::Item`, I19), the next
-    /// one's number (`inventory::FIRST_ITEM` + it), and the party's gold.
+    /// The items in play by object id (`inventory::Item`, I19), the counter
+    /// of their numbers (`State::take_item_id`), and the party's gold.
     pub items: crate::inventory::Items,
-    pub next_item: u32,
+    pub next_item: ItemIds,
     pub gold: i32,
     /// The gold of creatures outside the party, by id
     /// (`GiveGoldToCreature`): left with their remains (`world::remains`).
@@ -381,6 +393,553 @@ pub struct State {
     /// run. A save keeps it, because a restored world can be saved before
     /// its first step.
     pub load_from_save: bool,
+    /// Active cell currently stepping this script state (`B2` Opus review; not saved).
+    pub current_cell: crate::CellId,
+    /// Whether this cell never stops for a conversation (`TimeRule::Shared`;
+    /// not saved, because the cell's frame says it).
+    pub time_runs_on: bool,
+}
+
+/// Universe-global campaign partition of [`State`] (`PR 4.0a`).
+///
+/// Survives across cell activations, demotions, and `StartNewModule` barriers.
+/// Every field of [`State`] belongs to **either** [`CampaignScriptState`] or
+/// [`CellScriptState`], enforced at compile time via exhaustive destructuring
+/// in [`State::split_campaign_cell`] / [`State::join_campaign_cell`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CampaignScriptState {
+    pub numbers: BTreeMap<String, i32>,
+    pub booleans: BTreeMap<String, bool>,
+    pub strings: BTreeMap<String, String>,
+    pub places: BTreeMap<String, ([f32; 3], f32)>,
+    pub place_cells: BTreeMap<String, crate::CellId>,
+    pub unescapable: BTreeSet<String>,
+    pub left: BTreeMap<String, Left>,
+    pub next: u64,
+    pub spawned: BTreeSet<String>,
+    pub next_effect: EffectIds,
+    pub items: crate::inventory::Items,
+    pub next_item: ItemIds,
+    pub gold: i32,
+    pub party: Party,
+    pub talk: super::dialogue::TalkCampaign,
+    pub journal: Vec<(String, i32)>,
+    pub xp: BTreeMap<u32, i32>,
+    pub careers: BTreeMap<u32, crate::levels::Career>,
+    pub unspent: BTreeMap<u32, u8>,
+    pub levelling: Vec<(u32, crate::levels::Choices)>,
+    pub known: BTreeMap<String, crate::inventory::ItemFacts>,
+    pub galaxy: Galaxy,
+    pub reputation: std::sync::Arc<crate::module::Adjustments>,
+    pub hints: Hints,
+    pub stealth_xp: BTreeMap<String, StealthXp>,
+    pub pazaak_won: bool,
+    pub components: i32,
+    pub chemicals: i32,
+    pub hoards: BTreeMap<u32, (i32, i32)>,
+    pub transit: BTreeMap<String, bool>,
+    pub movies: Vec<(String, bool)>,
+    pub movie_runs: u16,
+    pub no_clicks_until: u64,
+    pub keep_stealth: bool,
+    pub summary_owed: bool,
+    pub return_button: (bool, u32, u32),
+    pub cost_multipliers: BTreeMap<u16, f32>,
+    pub button_mash: i32,
+    pub subscreen: u8,
+    pub credits_started: bool,
+    pub seen_templates: BTreeSet<String>,
+    pub(crate) seed_seen_datapads: bool,
+    pub load_from_save: bool,
+}
+
+/// Per-cell script state partition of [`State`] (`PR 4.0a`).
+///
+/// Owned independently by each active [`crate::CellWorld`]. Entity-keyed maps
+/// here are migrated cleanly by `rehome()` when an entity crosses cells.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CellScriptState {
+    pub locals: BTreeMap<(crate::LocalOwnerKey, u8, i32), i32>,
+    pub pending: VecDeque<Pending>,
+    pub delayed: Vec<Delayed>,
+    pub bench_up: Option<u64>,
+    pub actions: BTreeMap<u32, Vec<Queued>>,
+    pub locations: Vec<([f32; 3], f32)>,
+    pub location_cells: Vec<crate::CellId>,
+    pub last: BTreeMap<(u32, u8), u32>,
+    pub uncommandable: BTreeSet<u32>,
+    pub orient_on_click: BTreeMap<u32, bool>,
+    pub lock_turn: BTreeSet<u32>,
+    pub lock_head: BTreeSet<u32>,
+    pub always_update: BTreeSet<u32>,
+    pub occupants: BTreeMap<u32, Vec<u32>>,
+    pub perceived: BTreeMap<u32, Perceived>,
+    pub rounds: BTreeMap<u32, u64>,
+    pub effects: Vec<Effect>,
+    pub spell_events: Vec<SpellEvent>,
+    pub applied: Vec<Applied>,
+    pub removed: Vec<(u32, Option<u32>, u32)>,
+    pub bashes: Vec<(u32, u32)>,
+    pub listening: BTreeSet<u32>,
+    pub patterns: BTreeMap<u32, Vec<(String, i32)>>,
+    pub purses: BTreeMap<u32, i32>,
+    pub talk: super::dialogue::TalkCell,
+    pub heartless: BTreeSet<u32>,
+    pub trades: BTreeMap<u32, crate::inventory::Trade>,
+    pub strikes: Vec<Strike>,
+    pub swung: BTreeMap<u32, u64>,
+    pub kept: BTreeSet<u32>,
+    pub corpses: BTreeMap<u32, Corpse>,
+    pub goals: BTreeMap<u32, Goal>,
+    pub intents: BTreeMap<u32, Intent>,
+    pub watch: Watch,
+    pub traps: BTreeMap<u32, TrapState>,
+    pub skill_uses: BTreeMap<u8, SkillUse>,
+    pub door_mines: BTreeMap<u32, DoorMine>,
+    pub last_detect_ms: u64,
+    pub factions: BTreeMap<u32, u8>,
+    pub perception: BTreeMap<u32, (u64, crate::stealth::Rolls)>,
+    pub stealth_loss: BTreeMap<u32, u64>,
+    pub pazaak: Vec<crate::pazaak::Match>,
+    pub beats: BTreeMap<u32, u64>,
+    pub encounters: BTreeMap<u32, crate::spawner::Spawn>,
+    pub encounter_creatures: BTreeMap<u32, crate::spawner::Link>,
+    pub floor: BTreeMap<u32, (String, crate::inventory::Lying)>,
+    /// Active cell currently stepping this cell script state (`B2`; not saved).
+    pub current_cell: crate::CellId,
+    /// [`State::time_runs_on`].
+    pub time_runs_on: bool,
+    /// This cell's own `next`, `next_item` and `next_effect`. In a universe of
+    /// several cells each counts through its own numbers, so what is kept of a
+    /// cell must keep them too.
+    pub next: u64,
+    pub next_item: ItemIds,
+    pub next_effect: EffectIds,
+}
+
+impl CellScriptState {
+    /// Resets cell-transient script queues and runtime tables when entering a
+    /// new module in single-cell mode, returning the count of scripts/queues
+    /// left behind. Preserves carried party entity records (`locals`, etc.).
+    pub fn reset_for_module_entry(&mut self) -> usize {
+        let left =
+            self.pending.len() + self.delayed.len() + self.actions.len() + self.strikes.len();
+        self.pending.clear();
+        self.delayed.clear();
+        for id in self.actions.keys() {
+            self.uncommandable.remove(id);
+        }
+        self.actions.clear();
+        self.occupants.clear();
+        self.perceived.clear();
+        self.rounds.clear();
+        self.beats.clear();
+        self.goals.clear();
+        self.intents.clear();
+        self.watch = Watch::default();
+        self.strikes.clear();
+        self.kept.clear();
+        self.talk.conversations.clear();
+        self.talk.asked.clear();
+        self.talk.barks.clear();
+        self.talk.picked = None;
+        self.trades.clear();
+        left
+    }
+}
+
+impl State {
+    /// Exhaustively splits [`State`] into its campaign-global and per-cell halves.
+    pub fn split_campaign_cell(self) -> (CampaignScriptState, CellScriptState) {
+        let State {
+            numbers,
+            booleans,
+            strings,
+            places,
+            place_cells,
+            unescapable,
+            left,
+            locals,
+            pending,
+            delayed,
+            next,
+            bench_up,
+            actions,
+            locations,
+            location_cells,
+            last,
+            uncommandable,
+            orient_on_click,
+            lock_turn,
+            lock_head,
+            always_update,
+            occupants,
+            spawned,
+            perceived,
+            rounds,
+            effects,
+            spell_events,
+            applied,
+            removed,
+            bashes,
+            next_effect,
+            listening,
+            patterns,
+            items,
+            next_item,
+            gold,
+            purses,
+            party,
+            talk,
+            heartless,
+            trades,
+            journal,
+            xp,
+            careers,
+            unspent,
+            levelling,
+            strikes,
+            swung,
+            known,
+            kept,
+            galaxy,
+            corpses,
+            goals,
+            intents,
+            watch,
+            reputation,
+            traps,
+            skill_uses,
+            door_mines,
+            last_detect_ms,
+            factions,
+            hints,
+            perception,
+            stealth_xp,
+            stealth_loss,
+            pazaak,
+            pazaak_won,
+            components,
+            chemicals,
+            hoards,
+            beats,
+            transit,
+            movies,
+            movie_runs,
+            no_clicks_until,
+            keep_stealth,
+            summary_owed,
+            return_button,
+            encounters,
+            encounter_creatures,
+            floor,
+            cost_multipliers,
+            button_mash,
+            subscreen,
+            credits_started,
+            seen_templates,
+            seed_seen_datapads,
+            load_from_save,
+            current_cell,
+            time_runs_on,
+        } = self;
+        let (talk_campaign, talk_cell) = talk.split_campaign_cell();
+        (
+            CampaignScriptState {
+                numbers,
+                booleans,
+                strings,
+                places,
+                place_cells,
+                unescapable,
+                left,
+                next,
+                spawned,
+                next_effect,
+                items,
+                next_item,
+                gold,
+                party,
+                talk: talk_campaign,
+                journal,
+                xp,
+                careers,
+                unspent,
+                levelling,
+                known,
+                galaxy,
+                reputation,
+                hints,
+                stealth_xp,
+                pazaak_won,
+                components,
+                chemicals,
+                hoards,
+                transit,
+                movies,
+                movie_runs,
+                no_clicks_until,
+                keep_stealth,
+                summary_owed,
+                return_button,
+                cost_multipliers,
+                button_mash,
+                subscreen,
+                credits_started,
+                seen_templates,
+                seed_seen_datapads,
+                load_from_save,
+            },
+            CellScriptState {
+                locals,
+                pending,
+                delayed,
+                bench_up,
+                actions,
+                locations,
+                location_cells,
+                last,
+                uncommandable,
+                orient_on_click,
+                lock_turn,
+                lock_head,
+                always_update,
+                occupants,
+                perceived,
+                rounds,
+                effects,
+                spell_events,
+                applied,
+                removed,
+                bashes,
+                listening,
+                patterns,
+                purses,
+                talk: talk_cell,
+                heartless,
+                trades,
+                strikes,
+                swung,
+                kept,
+                corpses,
+                goals,
+                intents,
+                watch,
+                traps,
+                skill_uses,
+                door_mines,
+                last_detect_ms,
+                factions,
+                perception,
+                stealth_loss,
+                pazaak,
+                beats,
+                encounters,
+                encounter_creatures,
+                floor,
+                current_cell,
+                time_runs_on,
+                next,
+                next_item,
+                next_effect,
+            },
+        )
+    }
+
+    /// Rejoins [`CampaignScriptState`] and [`CellScriptState`] losslessly into
+    /// [`State`]. The counters are the cell's own (`CellScriptState::next`).
+    pub fn join_campaign_cell(campaign: CampaignScriptState, cell: CellScriptState) -> Self {
+        let CampaignScriptState {
+            numbers,
+            booleans,
+            strings,
+            places,
+            place_cells,
+            unescapable,
+            left,
+            next: _,
+            spawned,
+            next_effect: _,
+            items,
+            next_item: _,
+            gold,
+            party,
+            talk: talk_campaign,
+            journal,
+            xp,
+            careers,
+            unspent,
+            levelling,
+            known,
+            galaxy,
+            reputation,
+            hints,
+            stealth_xp,
+            pazaak_won,
+            components,
+            chemicals,
+            hoards,
+            transit,
+            movies,
+            movie_runs,
+            no_clicks_until,
+            keep_stealth,
+            summary_owed,
+            return_button,
+            cost_multipliers,
+            button_mash,
+            subscreen,
+            credits_started,
+            seen_templates,
+            seed_seen_datapads,
+            load_from_save,
+        } = campaign;
+        let CellScriptState {
+            locals,
+            pending,
+            delayed,
+            bench_up,
+            actions,
+            locations,
+            location_cells,
+            last,
+            uncommandable,
+            orient_on_click,
+            lock_turn,
+            lock_head,
+            always_update,
+            occupants,
+            perceived,
+            rounds,
+            effects,
+            spell_events,
+            applied,
+            removed,
+            bashes,
+            listening,
+            patterns,
+            purses,
+            talk: talk_cell,
+            heartless,
+            trades,
+            strikes,
+            swung,
+            kept,
+            corpses,
+            goals,
+            intents,
+            watch,
+            traps,
+            skill_uses,
+            door_mines,
+            last_detect_ms,
+            factions,
+            perception,
+            stealth_loss,
+            pazaak,
+            beats,
+            encounters,
+            encounter_creatures,
+            floor,
+            current_cell,
+            time_runs_on,
+            next,
+            next_item,
+            next_effect,
+        } = cell;
+        Self {
+            numbers,
+            booleans,
+            strings,
+            places,
+            place_cells,
+            unescapable,
+            left,
+            locals,
+            pending,
+            delayed,
+            next,
+            bench_up,
+            actions,
+            locations,
+            location_cells,
+            last,
+            uncommandable,
+            orient_on_click,
+            lock_turn,
+            lock_head,
+            always_update,
+            occupants,
+            spawned,
+            perceived,
+            rounds,
+            effects,
+            spell_events,
+            applied,
+            removed,
+            bashes,
+            next_effect,
+            listening,
+            patterns,
+            items,
+            next_item,
+            gold,
+            purses,
+            party,
+            talk: super::dialogue::Talk::join_campaign_cell(talk_campaign, talk_cell),
+            heartless,
+            trades,
+            journal,
+            xp,
+            careers,
+            unspent,
+            levelling,
+            strikes,
+            swung,
+            known,
+            kept,
+            galaxy,
+            corpses,
+            goals,
+            intents,
+            watch,
+            reputation,
+            traps,
+            skill_uses,
+            door_mines,
+            last_detect_ms,
+            factions,
+            hints,
+            perception,
+            stealth_xp,
+            stealth_loss,
+            pazaak,
+            pazaak_won,
+            components,
+            chemicals,
+            hoards,
+            beats,
+            transit,
+            movies,
+            movie_runs,
+            no_clicks_until,
+            keep_stealth,
+            summary_owed,
+            return_button,
+            encounters,
+            encounter_creatures,
+            floor,
+            cost_multipliers,
+            button_mash,
+            subscreen,
+            credits_started,
+            seen_templates,
+            seed_seen_datapads,
+            load_from_save,
+            current_cell,
+            time_runs_on,
+        }
+    }
 }
 
 /// Where the loading screen's hints stand, as the games save them. Each
@@ -525,7 +1084,9 @@ pub struct Watch {
     /// last ran (C15).
     pub attacked: BTreeMap<(u32, u32), u64>,
     pub spelled: BTreeMap<(u32, u32), u64>,
-    /// The party's items as last seen: what acquire events are told from.
+    /// The items the party's store and the party members in this cell held
+    /// as last seen: what acquire events are told from. Each cell tells its
+    /// own, so one item is told once however many cells are active.
     pub held: Option<BTreeSet<u32>>,
 }
 
@@ -589,6 +1150,14 @@ pub struct Perceived {
 }
 
 impl State {
+    /// Whether the spawn script of the object `id` still waits. In a cell that
+    /// spreads its first scripts (`spreads_first_scripts`), a creature does
+    /// nothing before that script has run.
+    pub(crate) fn spawn_script_waits(&self, id: u32, facts: Option<&ObjectData>) -> bool {
+        let mut own = (self.pending.iter()).filter(|event| event.caller.0 == id);
+        own.any(|event| facts.and_then(|facts| Hook::Spawn.of(facts)) == Some(&event.script))
+    }
+
     /// Whether a conversation has been requested (`talk.asked`) or queued via
     /// `Action::Converse`, so a script-lit lightsaber on a party member is
     /// kept lit across the gap tick before the conversation opens.
@@ -609,6 +1178,32 @@ impl State {
             .get(&who)
             .copied()
             .unwrap_or(!not_reorienting)
+    }
+
+    /// The locals of object `of`, each as its kind (0 for a boolean, 1 for
+    /// a number), its index and its value.
+    pub(crate) fn locals_of(&self, of: u32) -> impl Iterator<Item = (u8, i32, i32)> + '_ {
+        self.locals_of_owner(crate::LocalOwnerKey::Entity(of))
+    }
+
+    /// The locals of collision-free owner `owner`.
+    pub(crate) fn locals_of_owner(
+        &self,
+        owner: crate::LocalOwnerKey,
+    ) -> impl Iterator<Item = (u8, i32, i32)> + '_ {
+        self.locals
+            .range((owner.clone(), u8::MIN, i32::MIN)..=(owner, u8::MAX, i32::MAX))
+            .map(|((_, kind, index), &value)| (*kind, *index, value))
+    }
+
+    /// Copies the local booleans and numbers of object `from` to object
+    /// `to`. Object `from` keeps its own.
+    pub(super) fn copy_locals(&mut self, from: u32, to: u32) {
+        let copied: Vec<((crate::LocalOwnerKey, u8, i32), i32)> = self
+            .locals_of(from)
+            .map(|(kind, index, value)| ((crate::LocalOwnerKey::Entity(to), kind, index), value))
+            .collect();
+        self.locals.extend(copied);
     }
 
     pub(super) fn defer(
@@ -639,6 +1234,7 @@ impl State {
             ai,
             code,
             bench: false,
+            origin_cell: self.current_cell,
         });
         self.next += 1;
     }
@@ -798,23 +1394,17 @@ impl State {
 
     /// Every deferred stack (waiting code and queued code).
     fn stacks(&mut self) -> impl Iterator<Item = &mut Deferred> {
-        fn code(queued: &mut Queued) -> Option<&mut Deferred> {
-            match &mut queued.action {
-                Action::Code { deferred, .. } => Some(deferred),
-                _ => None,
-            }
-        }
         // The modules left keep theirs too.
         let left = self.left.values_mut().flat_map(|left| {
             left.delayed
                 .iter_mut()
                 .map(|delayed| &mut delayed.deferred)
-                .chain(left.actions.values_mut().flatten().filter_map(code))
+                .chain(left.actions.values_mut().flatten().filter_map(queued_code))
         });
         self.delayed
             .iter_mut()
             .map(|delayed| &mut delayed.deferred)
-            .chain(self.actions.values_mut().flatten().filter_map(code))
+            .chain(self.actions.values_mut().flatten().filter_map(queued_code))
             .chain(left)
     }
 
@@ -824,24 +1414,87 @@ impl State {
     pub(super) fn compact(&mut self) {
         if self.locations.len() > VALUES_KEPT {
             let old = std::mem::take(&mut self.locations);
-            self.locations = compact(old, self.stacks(), 0, |cell| match cell {
-                Value::Location(handle) => Some(handle),
-                _ => None,
-            });
+            self.locations = compact(old, self.stacks(), 0, location_handle);
         }
         if self.effects.len() > VALUES_KEPT {
             let old = std::mem::take(&mut self.effects);
-            self.effects = compact(old, self.stacks(), 0, |cell| match cell {
-                Value::Effect(handle) => Some(handle),
-                _ => None,
-            });
+            self.effects = compact(old, self.stacks(), 0, effect_handle);
         }
         if self.spell_events.len() > VALUES_KEPT {
             let old = std::mem::take(&mut self.spell_events);
-            self.spell_events = compact(old, self.stacks(), SPELL_EVENT, |cell| match cell {
-                Value::Event(handle) if handle.0 & SPELL_EVENT != 0 => Some(handle),
-                _ => None,
-            });
+            self.spell_events = compact(old, self.stacks(), SPELL_EVENT, spell_event_handle);
+        }
+    }
+
+    /// Copies the location, effect and spell event values that `actions` and
+    /// `delayed` refer to, and renumbers the references to match the copy.
+    /// Each cell numbers its own values, so code that goes to another cell
+    /// takes them along (`put_values`).
+    pub(crate) fn take_values(
+        &self,
+        actions: &mut [Queued],
+        delayed: &mut [Delayed],
+    ) -> CodeValues {
+        CodeValues {
+            locations: compact(
+                self.locations.clone(),
+                code_stacks(actions, delayed),
+                0,
+                location_handle,
+            ),
+            effects: compact(
+                self.effects.clone(),
+                code_stacks(actions, delayed),
+                0,
+                effect_handle,
+            ),
+            spell_events: compact(
+                self.spell_events.clone(),
+                code_stacks(actions, delayed),
+                SPELL_EVENT,
+                spell_event_handle,
+            ),
+        }
+    }
+
+    /// Adds `values` to this state's own, and points `actions` and `delayed`,
+    /// which refer to them, at their numbers here.
+    pub(crate) fn put_values(
+        &mut self,
+        values: CodeValues,
+        actions: &mut [Queued],
+        delayed: &mut [Delayed],
+    ) {
+        let CodeValues {
+            locations,
+            effects,
+            spell_events,
+        } = values;
+        let locations: Vec<Handle> = locations
+            .into_iter()
+            .map(|(at, yaw)| self.location(at, yaw))
+            .collect();
+        let effects: Vec<Handle> = effects.into_iter().map(|e| self.effect(e)).collect();
+        let spell_events: Vec<Handle> = spell_events
+            .into_iter()
+            .map(|event| self.spell_event(event))
+            .collect();
+        let here = |handle: &mut Handle, numbers: &[Handle], bits: u32| {
+            let n = usize::try_from(handle.0 & !bits).ok();
+            if let Some(now) = n.and_then(|n| numbers.get(n.checked_sub(1)?)) {
+                *handle = *now;
+            }
+        };
+        for deferred in code_stacks(actions, delayed) {
+            for value in deferred.globals.iter_mut().chain(&mut deferred.locals) {
+                if let Some(handle) = location_handle(value) {
+                    here(handle, &locations, 0);
+                } else if let Some(handle) = effect_handle(value) {
+                    here(handle, &effects, 0);
+                } else if let Some(handle) = spell_event_handle(value) {
+                    here(handle, &spell_events, SPELL_EVENT);
+                }
+            }
         }
     }
 
@@ -904,8 +1557,8 @@ impl State {
             left.encode(out);
         }
         out.u32(self.locals.len() as u32);
-        for ((object, kind, index), value) in &self.locals {
-            out.u32(*object);
+        for ((owner, kind, index), value) in &self.locals {
+            encode_local_owner_key(out, owner);
             out.u8(*kind);
             out.u32(*index as u32);
             out.u32(*value as u32);
@@ -1000,7 +1653,7 @@ impl State {
             out.u32(*door);
             out.u32(*by);
         }
-        out.u32(self.next_effect);
+        out.u32(self.next_effect.peek());
         out.u32(self.listening.len() as u32);
         for id in &self.listening {
             out.u32(*id);
@@ -1019,7 +1672,7 @@ impl State {
             out.u32(*id);
             item.encode(out);
         }
-        out.u32(self.next_item);
+        out.u32(self.next_item.peek());
         out.u32(self.gold as u32);
         self.party.encode(out);
         self.talk.encode(out);
@@ -1210,6 +1863,15 @@ impl State {
         out.u8(self.galaxy.current.unwrap_or(u8::MAX));
         out.u8(u8::from(self.seed_seen_datapads));
         out.u8(u8::from(self.load_from_save));
+        out.u32(self.place_cells.len() as u32);
+        for (name, cell) in &self.place_cells {
+            out.string(name);
+            out.u32(cell.0);
+        }
+        out.u32(self.location_cells.len() as u32);
+        for cell in &self.location_cells {
+            out.u32(cell.0);
+        }
     }
 
     /// An item template's facts in play (`inventory::facts_in_play`).
@@ -1278,8 +1940,20 @@ impl State {
             let module = input.string()?;
             state.left.insert(module, Left::decode(input)?);
         }
+        let has_m4 = input.since(crate::since::save::M4_WORLD_STREAMING);
         for _ in 0..input.u32()? {
-            let key = (input.u32()?, input.u8()?, input.u32()? as i32);
+            let owner = if has_m4 {
+                decode_local_owner_key(input)?
+            } else {
+                let raw = input.u32()?;
+                if (sim_core::id_space::FIRST_ITEM..=sim_core::id_space::ITEM_ID_MAX).contains(&raw)
+                {
+                    crate::LocalOwnerKey::LegacyHash(raw)
+                } else {
+                    crate::LocalOwnerKey::Entity(raw)
+                }
+            };
+            let key = (owner, input.u8()?, input.u32()? as i32);
             state.locals.insert(key, input.u32()? as i32);
         }
         state.pending = decode_pendings(input)?;
@@ -1356,7 +2030,7 @@ impl State {
         for _ in 0..input.u32()? {
             state.bashes.push((input.u32()?, input.u32()?));
         }
-        state.next_effect = input.u32()?;
+        state.next_effect = EffectIds::alone(input.u32()?);
         for _ in 0..input.u32()? {
             state.listening.insert(input.u32()?);
         }
@@ -1371,7 +2045,7 @@ impl State {
             let id = input.u32()?;
             state.items.insert(id, Item::decode(input)?);
         }
-        state.next_item = input.u32()?;
+        state.next_item = ItemIds::alone(input.u32()?);
         state.gold = input.u32()? as i32;
         state.party = Party::decode(input)?;
         state.talk = Talk::decode(input)?;
@@ -1579,6 +2253,34 @@ impl State {
         if input.since(crate::since::save::VANILLA_IMPORT_PHASE_2A_STORY) {
             state.load_from_save = input.u8()? != 0;
         }
+        if input.since(crate::since::save::M4_WORLD_STREAMING) {
+            for _ in 0..input.u32()? {
+                let name = input.string()?;
+                state.place_cells.insert(name, crate::CellId(input.u32()?));
+            }
+            for _ in 0..input.u32()? {
+                state.location_cells.push(crate::CellId(input.u32()?));
+            }
+        } else {
+            let promoted: Vec<((crate::LocalOwnerKey, u8, i32), i32)> = state
+                .locals
+                .iter()
+                .filter_map(|((owner, kind, idx), &val)| match owner {
+                    crate::LocalOwnerKey::LegacyHash(raw) if state.items.contains_key(raw) => {
+                        Some(((crate::LocalOwnerKey::Entity(*raw), *kind, *idx), val))
+                    }
+                    _ => None,
+                })
+                .collect();
+            for ((new_owner, kind, idx), val) in promoted {
+                if let crate::LocalOwnerKey::Entity(raw) = new_owner {
+                    state
+                        .locals
+                        .remove(&(crate::LocalOwnerKey::LegacyHash(raw), kind, idx));
+                }
+                state.locals.insert((new_owner, kind, idx), val);
+            }
+        }
         Ok(state)
     }
 }
@@ -1659,6 +2361,54 @@ fn decode_ids(input: &mut Reader) -> Result<Vec<u32>, DecodeError> {
     (0..input.u32()?).map(|_| input.u32()).collect()
 }
 
+/// The values that a character's queued and deferred code refers to
+/// (`State::take_values`).
+#[derive(Default)]
+pub(crate) struct CodeValues {
+    pub locations: Vec<([f32; 3], f32)>,
+    effects: Vec<Effect>,
+    spell_events: Vec<SpellEvent>,
+}
+
+fn queued_code(queued: &mut Queued) -> Option<&mut Deferred> {
+    match &mut queued.action {
+        Action::Code { deferred, .. } => Some(deferred),
+        _ => None,
+    }
+}
+
+/// The stacks of one character's queued and deferred code.
+fn code_stacks<'a>(
+    actions: &'a mut [Queued],
+    delayed: &'a mut [Delayed],
+) -> impl Iterator<Item = &'a mut Deferred> {
+    actions
+        .iter_mut()
+        .filter_map(queued_code)
+        .chain(delayed.iter_mut().map(|delayed| &mut delayed.deferred))
+}
+
+fn location_handle(value: &mut Value) -> Option<&mut Handle> {
+    match value {
+        Value::Location(handle) => Some(handle),
+        _ => None,
+    }
+}
+
+fn effect_handle(value: &mut Value) -> Option<&mut Handle> {
+    match value {
+        Value::Effect(handle) => Some(handle),
+        _ => None,
+    }
+}
+
+fn spell_event_handle(value: &mut Value) -> Option<&mut Handle> {
+    match value {
+        Value::Event(handle) if handle.0 & SPELL_EVENT != 0 => Some(handle),
+        _ => None,
+    }
+}
+
 /// Keeps only the values of `old` a deferred stack holds (`pick` gives a
 /// cell's handle into them: `bits` and the value's number from 1),
 /// renumbered there.
@@ -1726,6 +2476,7 @@ fn encode_cast(out: &mut Writer, cast: Option<&Cast>) {
         }
         None => out.u8(0),
     }
+    out.u8(u8::from(cast.delivery == super::CastDelivery::Script));
 }
 
 fn decode_cast(input: &mut Reader) -> Result<Option<Cast>, DecodeError> {
@@ -1759,6 +2510,12 @@ fn decode_cast(input: &mut Reader) -> Result<Option<Cast>, DecodeError> {
     } else {
         (false, None)
     };
+    let by_script = input.since(crate::since::save::CLASSIC_FORCE_PUSH) && input.u8()? != 0;
+    let delivery = if by_script {
+        super::CastDelivery::Script
+    } else {
+        super::CastDelivery::RealTime
+    };
     Ok(Some(Cast {
         caster,
         row,
@@ -1768,6 +2525,7 @@ fn decode_cast(input: &mut Reader) -> Result<Option<Cast>, DecodeError> {
         rolled: Vec::new(),
         from_item,
         area_effect,
+        delivery,
     }))
 }
 
@@ -1847,12 +2605,14 @@ fn encode_action(out: &mut Writer, action: &Action) {
             deferred,
             ai,
             code,
+            origin_cell,
         } => {
             out.u8(0);
             out.string(script);
             encode_deferred(out, deferred);
             out.u8(u8::from(*ai));
             encode_code(out, *code);
+            out.u32(origin_cell.0);
         }
         Action::Wait { ms } => {
             out.u8(1);
@@ -2011,6 +2771,11 @@ fn decode_action(input: &mut Reader) -> Result<Action, DecodeError> {
             deferred: decode_deferred(input)?,
             ai: input.since(crate::since::save::DRIVEN_AI_DEFERRED) && input.u8()? != 0,
             code: decode_code(input)?,
+            origin_cell: if input.since(crate::since::save::M4_WORLD_STREAMING) {
+                crate::CellId(input.u32()?)
+            } else {
+                crate::CellId::ROOT
+            },
         },
         1 => Action::Wait { ms: input.u32()? },
         9 => Action::Animate {
@@ -2167,7 +2932,7 @@ fn decode_value(input: &mut Reader) -> Result<Value, DecodeError> {
     })
 }
 
-fn encode_pendings(out: &mut Writer, pendings: &[Pending]) {
+fn encode_pendings(out: &mut Writer, pendings: &VecDeque<Pending>) {
     out.u32(pendings.len() as u32);
     for pending in pendings {
         out.string(&pending.script);
@@ -2189,10 +2954,48 @@ fn encode_pendings(out: &mut Writer, pendings: &[Pending]) {
                 out.string(&fmt_odyssey::code_page(&call.string));
             }
         }
+        out.u32(pending.origin_cell.0);
     }
 }
 
-fn decode_pendings(input: &mut Reader) -> Result<Vec<Pending>, DecodeError> {
+fn encode_local_owner_key(out: &mut Writer, owner: &crate::LocalOwnerKey) {
+    match owner {
+        crate::LocalOwnerKey::Entity(id) => {
+            out.u8(0);
+            out.u32(*id);
+        }
+        crate::LocalOwnerKey::Module(name) => {
+            out.u8(1);
+            out.string(name);
+        }
+        crate::LocalOwnerKey::Area(name) => {
+            out.u8(2);
+            out.string(name);
+        }
+        crate::LocalOwnerKey::CellArea(cell) => {
+            out.u8(3);
+            out.u32(cell.0);
+        }
+        crate::LocalOwnerKey::LegacyHash(raw) => {
+            out.u8(4);
+            out.u32(*raw);
+        }
+    }
+}
+
+fn decode_local_owner_key(input: &mut Reader) -> Result<crate::LocalOwnerKey, DecodeError> {
+    let at = input.at();
+    match input.u8()? {
+        0 => Ok(crate::LocalOwnerKey::Entity(input.u32()?)),
+        1 => Ok(crate::LocalOwnerKey::Module(input.string()?)),
+        2 => Ok(crate::LocalOwnerKey::Area(input.string()?)),
+        3 => Ok(crate::LocalOwnerKey::CellArea(crate::CellId(input.u32()?))),
+        4 => Ok(crate::LocalOwnerKey::LegacyHash(input.u32()?)),
+        _ => Err(input.invalid("local owner key", at)),
+    }
+}
+
+fn decode_pendings(input: &mut Reader) -> Result<VecDeque<Pending>, DecodeError> {
     (0..input.u32()?)
         .map(|_| {
             let script = input.string()?;
@@ -2213,9 +3016,13 @@ fn decode_pendings(input: &mut Reader) -> Result<Vec<Pending>, DecodeError> {
                     0
                 },
                 params: None,
+                origin_cell: crate::CellId::ROOT,
             };
             if input.since(crate::since::save::CONSOLE_MOD_COMMANDS) {
                 pending.params = decode_params(input, &pending.script)?;
+            }
+            if input.since(crate::since::save::M4_WORLD_STREAMING) {
+                pending.origin_cell = crate::CellId(input.u32()?);
             }
             Ok(pending)
         })
@@ -2262,6 +3069,7 @@ fn encode_delayeds(out: &mut Writer, delayeds: &[Delayed]) {
         out.u8(u8::from(delayed.ai));
         encode_code(out, delayed.code);
         out.u8(u8::from(delayed.bench));
+        out.u32(delayed.origin_cell.0);
     }
 }
 
@@ -2332,6 +3140,11 @@ fn decode_delayeds(input: &mut Reader) -> Result<Vec<Delayed>, DecodeError> {
                 ai: input.since(crate::since::save::DRIVEN_AI_DEFERRED) && input.u8()? != 0,
                 code: decode_code(input)?,
                 bench: input.since(crate::since::save::FIX_JEDI_FROM_THE_START) && input.u8()? != 0,
+                origin_cell: if input.since(crate::since::save::M4_WORLD_STREAMING) {
+                    crate::CellId(input.u32()?)
+                } else {
+                    crate::CellId::ROOT
+                },
             })
         })
         .collect()
@@ -2374,7 +3187,7 @@ fn decode_queues(input: &mut Reader) -> Result<BTreeMap<u32, Vec<Queued>>, Decod
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Left {
     pub at_ms: u64,
-    pub pending: Vec<Pending>,
+    pub pending: VecDeque<Pending>,
     pub delayed: Vec<Delayed>,
     pub actions: BTreeMap<u32, Vec<Queued>>,
     pub uncommandable: BTreeSet<u32>,
@@ -2455,7 +3268,7 @@ impl State {
             at_ms: now,
             ..Left::default()
         };
-        let (pending, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.pending)
+        let (pending, kept): (VecDeque<_>, VecDeque<_>) = std::mem::take(&mut self.pending)
             .into_iter()
             .partition(|p| its(p.caller));
         (left.pending, self.pending) = (pending, kept);

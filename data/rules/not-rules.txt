@@ -68,6 +68,7 @@ crates/sim/src/action.rs NEXT_FEAT  # a player action's wire tag
 crates/sim/src/action.rs OPEN  # a player action's wire tag
 crates/sim/src/action.rs PAZAAK  # a player action's wire tag
 crates/sim/src/action.rs PICK_ITEM  # a player action's wire tag
+crates/sim/src/action.rs PICK_MINE  # a player action's wire tag
 crates/sim/src/action.rs PUT  # a player action's wire tag
 crates/sim/src/action.rs PUT_SOME  # a player action's wire tag
 crates/sim/src/action.rs READY  # a player action's wire tag
@@ -103,6 +104,9 @@ crates/sim_world/src/combat/bar.rs EMPTY  # an empty slot's wire tag
 crates/sim_world/src/combat/bar.rs FILLED  # the action bar's layout: the slots its own fill uses
 crates/sim_world/src/combat/bar.rs KEPT  # the action bar's layout: the slots the HUD always shows
 crates/sim_world/src/combat/bar.rs MINE  # format bit index: preserves Contents::others bit layout across older saves
+crates/sim/src/campaign_merge.rs AMOUNT  # the range of the integer that keeps an amount, from nothing up
+crates/sim/src/campaign_merge.rs INFLUENCE  # the range of an influence value, up to script::party::MAX_INFLUENCE
+crates/sim/src/cell_pool.rs MAX_THREADS  # the most threads that step the cells of a universe
 crates/sim/src/combat/bar.rs SHELVES  # table width: the Shelf enum's variants, in the wheel's order
 crates/sim_world/src/combat/bar.rs SLOTS  # the action bar's layout: its number of slots
 crates/sim_world/src/combat/damage.rs WHOLE_CADENCE_MS  # derived: the round over the pace
@@ -431,12 +435,17 @@ crates/sim/src/install.rs JUMP_FLOOR_STEPS  # jump placement: the floor search's
 crates/sim/src/install.rs JUMP_LINE_DROP_M  # jump placement: the walk back's tolerance
 crates/sim/src/install.rs JUMP_LINE_STEP_M  # jump placement: the walk back's sampling
 crates/sim/src/install.rs LIFTS  # arrival placement: drop heights tried
+crates/sim/src/install.rs MAX_ANNOUNCEMENT_VOICES  # a wire limit: the most voice lengths an install announcement may carry
 crates/sim/src/install.rs OWN_FLOOR_M  # arrival placement: the own-floor search's reach
 crates/sim/src/install.rs RINGS  # arrival placement: candidate rings
 crates/sim/src/install.rs RING_STEP  # arrival placement: candidate rings' spacing
 crates/sim/src/install.rs VERSION  # format version
+crates/sim/src/install.rs VOICE_AND_ANIM_PARTS_SINCE  # format version threshold: install version that added split animation digests and voice lengths
 crates/sim/src/install.rs WALKER_HALF_WIDTH_M  # jump placement: the tested column (KOTOR's walker is a point)
 crates/sim/src/install.rs WIDE_TOP_BUMP_M  # jump placement: how far a drawn floor's top may stray from its plane under a body's edge
+crates/sim/src/interest.rs MAX_ALWAYS  # what a co-op client is sent, not what happens: the most entities of one cell whose changes always go
+crates/sim/src/interest.rs MAX_SEEN_CELLS  # what a co-op client is sent, not what happens: the most cells for one player
+crates/sim/src/interest.rs PORTAL_M  # what a co-op client is sent, not what happens: how near a portal is when the cell behind it goes to the player's client
 crates/sim/src/instance.rs KEPT_TABLES  # a buffer's size: the instance tables a thread keeps
 crates/sim/src/inventory.rs BELT  # an equipment slot number
 crates/sim/src/inventory.rs BODY  # an equipment slot number
@@ -510,6 +519,7 @@ crates/sim_world/src/motion.rs LAND_HOLD  # bit flag: motion_flags
 crates/sim_world/src/motion.rs NO_POWER  # bit flag: a step's events
 crates/sim/src/motion/mod.rs NUDGES  # a search grid: the 27 one-unit nudges' offsets
 crates/sim_world/src/motion.rs PACED  # bit flag: motion_flags
+crates/sim_world/src/motion.rs PUSHED  # bit flag: motion_flags
 crates/sim_world/src/motion.rs ROLL  # bit flag: a step's events
 crates/sim_world/src/motion.rs ROLLING  # bit flag: motion_flags
 crates/sim_world/src/motion.rs RUNNING_BACK  # bit flag: motion_flags
@@ -571,12 +581,17 @@ crates/sim/src/script/dialogue.rs WAIT_ANIMS  # bit flag: the DLG's WaitFlags
 crates/sim/src/script/dialogue.rs WAIT_FADE  # bit flag: WaitFlags
 crates/sim/src/script/dialogue.rs WAIT_VOICE  # bit flag: the DLG's WaitFlags
 crates/sim/src/script/dialogue/fixes.rs ENTRY_FAILURE  # an entry's index in dan14_cutscene.dlg
+crates/sim/src/script/dialogue/fixes.rs ENTRY_IMPRISON  # an entry's index in TSL's handmaiden.dlg
 crates/sim/src/script/dialogue/fixes.rs ENTRY_RAHASIA  # an entry's index in dan14_cutscene.dlg
 crates/sim/src/script/dialogue/fixes.rs ENTRY_STRREFS  # talk-table strrefs that identify dan14_cutscene.dlg's entries
 crates/sim/src/script/dialogue/fixes.rs ENTRY_SUCCESS  # an entry's index in dan14_cutscene.dlg
+crates/sim/src/script/dialogue/fixes.rs NO_HARM_STRREF  # talk-table strref that identifies a reply of TSL's handmaiden.dlg
 crates/sim/src/script/dialogue/fixes.rs PERSUADE_STRREF  # talk-table strref that identifies dan14_cutscene.dlg's persuade reply
+crates/sim/src/script/dialogue/fixes.rs REPLY_NO_HARM  # a reply's index in TSL's handmaiden.dlg
 crates/sim/src/script/dialogue/fixes.rs REPLY_PERSUADE  # a reply's index in dan14_cutscene.dlg
 crates/sim/src/script/dialogue/fixes.rs REPLY_SILENT  # a reply's index in dan14_cutscene.dlg
+crates/sim/src/script/dialogue/fixes.rs REPLY_VERY_WELL  # a reply's index in TSL's handmaiden.dlg
+crates/sim/src/script/dialogue/fixes.rs VERY_WELL_STRREF  # talk-table strref that identifies a reply of TSL's handmaiden.dlg
 crates/sim_world/src/combat/force.rs ALL  # enum order for the wire encoding
 crates/sim_world/src/combat/blows.rs GUARD  # animation code space offset, an id
 crates/sim_world/src/combat/blows.rs HURT  # animation code space offset, an id
@@ -652,10 +667,12 @@ crates/sim/src/script/locks.rs DOOR_ACTIONS  # DOOR_ACTION_* script constants' n
 crates/sim/src/script/maths.rs DEGREES_PER_RADIAN  # a unit's conversion, 180/π
 crates/sim/src/script/mod.rs CRITERIA  # script constants: CREATURE_TYPE_* names
 crates/sim/src/script/mod.rs FIRST_DIALOG_ANIMATION  # DLG value range: dialoganimations.2da rows
+crates/sim/src/script/mod.rs FIRST_SCRIPTS_PER_STEP  # engine guard: a new area's first scripts a step
 crates/sim/src/script/mod.rs FLOOR_SEARCH_M  # placement: a place's floor search
 crates/sim/src/script/mod.rs HEARD  # perception kind id
 crates/sim/src/script/mod.rs HUNDREDTHS  # units: hundredths of a point
 crates/sim/src/script/mod.rs INAUDIBLE  # perception kind id
+crates/sim/src/script/mod.rs MAX_ADOPTED_VOICE_MS  # a wire limit: the longest voice line a guest takes from the host
 crates/sim/src/script/mod.rs MOST_NESTED  # engine guard: ExecuteScript's nesting
 crates/sim/src/script/mod.rs PERCEPTIONS  # script constants: PERCEPTION_* names
 crates/sim/src/script/mod.rs RESREF_LEN  # format: the characters a resref holds
@@ -665,6 +682,7 @@ crates/sim/src/script/mod.rs SEEN  # perception kind id
 crates/sim/src/script/mod.rs TRACE_LINES  # report buffer size
 crates/sim/src/script/mod.rs TRACE_TAIL  # report buffer size
 crates/sim/src/script/mod.rs VANISHED  # perception kind id
+crates/sim/src/script/trace_log.rs TRACE_BLOCK  # report buffer size
 crates/sim/src/script/xp.rs OWN_NPC_XP_BASE  # an experience holder id
 crates/sim/src/script/xp.rs SWITCHED_OUT  # an experience holder id
 crates/sim/src/script/party.rs ACCEPTED  # the party selection screen's exit script var, accepted
@@ -717,6 +735,8 @@ crates/sim_world/src/object.rs DEFAULT  # snapshot field value
 crates/sim_world/src/object.rs DISABLED  # bit flag
 crates/sim_world/src/object.rs HOSTILE  # bit flag
 crates/sim/src/snapshot.rs KEPT_MS  # transport: how long a status waits for every view
+crates/sim/src/snapshot.rs MOST  # how many bytes are collected before they are hashed at once
+crates/sim/src/snapshot.rs MOST_AT_ONCE  # room for entities before they are read, against a count that is a lie
 crates/sim_world/src/object.rs LOCKED  # snapshot field value
 crates/sim_world/src/object.rs OFF  # snapshot field value
 crates/sim_world/src/object.rs ON  # snapshot field value
@@ -813,6 +833,9 @@ crates/sim/src/world/locks.rs SUCCESS  # a talk table strref
 crates/sim/src/world/locks.rs TAKE_20  # a talk table strref
 crates/sim/src/world/movement.rs SUITED  # a talk table strref
 crates/sim/src/world/movement.rs TOUCH  # the trace's surface epsilon twice over: a move's stopping gap, no rule
+crates/sim/src/world/slide.rs PIECE  # the length of one piece of a slide, which only decides how closely it follows the floor
+crates/sim/src/world/slide.rs UNDER_FLOOR  # how far under the floor both games look for a blocked face
+crates/sim/src/world/slide.rs ON_CENTRE  # how near the start of a push counts as on it, a tolerance of a grenade's flight
 crates/sim_world/src/world.rs DOOR_BODY  # derived from sim::target's pick volumes
 crates/sim_world/src/world.rs PLACEABLE_BODY  # derived from sim::target's pick volumes
 crates/sim/src/world/powers.rs HELD  # the held powers' list, no number
@@ -919,6 +942,7 @@ crates/sim/src/action.rs RETIRED_UNPAUSE  # retired player action wire tag kept 
 crates/sim/src/action.rs AI_STYLE  # a player action's wire tag
 crates/sim/src/action.rs CROSS_LINK  # a player action's wire tag
 crates/sim/src/replay.rs CONVERTING_OLDEST  # oldest replay format version the converting replay reader decodes, a format version
+crates/sim/src/replay.rs CLASSIC_FORCE_PUSH  # the recording version of one bump, a format version
 crates/mod_abi/src/wasm.rs ABI_VERSION_V3  # previous mod ABI version still accepted for backward compatibility, a format version
 crates/mod_abi/src/wasm.rs MAX_MOD_NOTICE_PAYLOAD  # mod notice wire payload cap (bytes), an ABI limit
 crates/mod_abi/src/wasm.rs MAX_MOD_NOTICES_PER_MOD_TICK  # per-mod per-tick notice count cap, an ABI limit
@@ -1392,6 +1416,7 @@ crates/combat_rtwp_types/src/rows.rs FORCE_JUMP_TRIED  # bit flag in ActorState:
 crates/combat_rtwp_types/src/rows.rs FREE  # bit flag in Slot::flags marking a free inventory item
 crates/combat_rtwp_types/src/rows.rs FREE_ITEM_USED  # bit flag in ActorState::flags marking a spent free item this round
 crates/combat_rtwp_types/src/rows.rs FROM_SCRIPT  # bit flag in ActorState::flags marking a script-driven round
+crates/combat_rtwp_types/src/rows.rs GRENADE  # Sim ABI v7 consumable kind tag, as in crates/mod_abi/src/sim_v7.rs
 crates/combat_rtwp_types/src/rows.rs HAS_CONVERSATIONS  # bit flag in PartyMemory wire encoding marking a stored conversation count
 crates/combat_rtwp_types/src/rows.rs HUD_BYTES  # byte length of an rtwp_hud_sync component row
 crates/combat_rtwp_types/src/rows.rs INEFFECTIVE  # bit flag in Blow::flags marking a zero-damage landed blow
@@ -1424,3 +1449,41 @@ crates/combat_rtwp_types/src/rows.rs TSL  # bit flag in hud_flags indicating KOT
 crates/combat_rtwp_types/src/rows.rs VERSION  # schema version byte (1) of the rtwp_hud_sync binary layout
 crates/combat_rtwp_types/src/rows.rs WALK  # bit flag in Slot::flags marking a walking script move
 crates/sim_world/src/combat/sheet.rs UNARMED_WIELD  # KOTOR wield animation class number for bare hands (same as combat::rounds::UNARMED)
+crates/mod_abi/src/wasm.rs EVENT_CTX_HAS_CELL_ACTORS  # bit flag in EventCtx::flags indicating populated cell_id and actor_cells
+crates/sim/src/action.rs IN_CELL  # wire discriminant tag for Action::InCell
+crates/sim/src/action.rs CELL_READY  # wire discriminant tag for Action::CellReady
+crates/sim/src/universe_band.rs LETS_GO  # in which of two cells a fight at a portal is, not what happens in it: how much farther an enemy is when it no longer keeps a character
+crates/sim/src/universe_io.rs CELL_PARTS_FORMAT  # format version for KJKC standalone cell-parts blobs
+crates/sim/src/universe_io.rs UNIVERSE_HEAD_FORMAT  # format version for KJKU multi-cell universe head blobs
+crates/sim/src/universe_io.rs UNIVERSE_REC_FORMAT  # format version for KJRU multi-cell universe recordings
+crates/sim/src/universe_near.rs MOST_NEAR  # what a client restores to predict its own character: the most things that are only near it
+crates/sim/src/universe_near.rs MOST_TIED  # what a client restores to predict its own character: the most things that it has to do with
+crates/sim/src/universe_near.rs REACH_M  # what a client restores to predict its own character: how near a thing has to be, in metres
+crates/sim/src/universe_stash.rs MAX_CELL_BYTES  # the most bytes that a stored cell may take unpacked
+crates/sim/src/visitors.rs MAX_VISITORS  # the most visitors from other cells that one cell has
+crates/sim/src/visitors.rs MAX_VISITOR_BYTES  # the most bytes that are read as the visitors of one cell
+crates/sim_core/src/id.rs AREA_ID_BASE  # reserved SimId band start for area pseudo-IDs
+crates/sim_core/src/id.rs AREA_ID_MAX  # reserved SimId band end for area pseudo-IDs
+crates/sim_core/src/id.rs BODY_TAG_BIT  # high bit distinguishing tagged body handles from raw SimIds
+crates/sim_core/src/id.rs ENTITY_ID_LIMIT  # exclusive upper bound for dynamic entity SimIds before reserved bands
+crates/sim_core/src/id.rs FIRST_ITEM  # first reserved SimId for item instances
+crates/sim_core/src/id.rs ITEM_ID_MAX  # upper bound for item instance SimIds
+crates/sim_core/src/id.rs LEGACY_AREA_ID  # fixed NWScript sentinel ID for the legacy single-cell area object
+crates/sim_core/src/id.rs LEGACY_MODULE_ID  # fixed NWScript sentinel ID for the module object
+crates/sim_core/src/id.rs SCRIPT_INVALID_ID  # NWScript OBJECT_INVALID sentinel value
+crates/sim_core/src/id.rs SCRIPT_SENTINEL_BASE  # start of reserved NWScript sentinel SimId range
+crates/sim_core/src/id.rs SPELL_EVENT_BIT  # high bit tagging synthetic spell event handles
+crates/sim_core/src/id.rs SYNTHETIC_PROBE_BASE  # start of reserved SimId band for synthetic probe entities
+crates/sim_core/src/id.rs SYNTHETIC_PROBE_MAX  # end of reserved SimId band for synthetic probe entities
+crates/sim_core/src/id_counter.rs ALL  # the list of the kinds of ids
+crates/sim_core/src/id_counter.rs ID_BLOCK # how many ids a cell leases at once
+crates/sim_core/src/id_counter.rs ORDER_RANGE  # how many numbers for deferred commands each cell has for itself
+crates/sim_core/src/id_counter.rs SPANS  # how many runs of ids a counter has at most
+crates/sim_core/src/universe.rs CALLERS_GROUP  # saved number, reserved for a rule that no universe has yet
+crates/sim_core/src/universe.rs DEFAULT_ACTIVE_CELLS  # how many cells a new universe steps at once
+crates/sim_core/src/universe.rs FRAME_STEP_MM  # the step by which a frame origin moves, exactly 40,000 sim units
+crates/sim_core/src/universe.rs LEAST_APART  # a guard against a portal without a direction
+crates/sim_core/src/universe.rs MAX_ACTIVE_CELLS  # the most cells that a universe can step at once
+crates/sim_core/src/universe.rs MAX_ORIGIN_MM  # how far from zero the origin of a cell can be
+crates/sim_core/src/universe.rs MM_PER_5_UNITS  # unit conversion, 5 inches are exactly 127 mm
+crates/sim_world/src/step.rs SHARED_IDS  # a bit flag on the saved next entity id of a universe with several cells

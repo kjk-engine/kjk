@@ -289,11 +289,14 @@ impl Blocks {
             .map(|k| {
                 let [p, q] = [&corners[k].position, &corners[(k + 1) % 3].position];
                 (0..3)
-                    .map(|axis| (p[axis] - q[axis]).powi(2))
+                    .map(|axis| {
+                        let d = p[axis] - q[axis];
+                        d * d
+                    })
                     .sum::<f32>()
                     .sqrt()
             })
-            .fold(0.0f32, f32::max)
+            .fold(0.0f32, collision::vector::fmax)
             * collision::UNIT;
         let mut side =
             ((longest / BLOCK_METRES).ceil() as usize + 1).clamp(BLOCK_LEAST, BLOCK_MOST);
@@ -491,16 +494,29 @@ pub(crate) fn rests(bsp: &Bsp) -> BTreeMap<usize, [f32; 3]> {
         .collect()
 }
 
-fn start(bsp: &Bsp) -> Option<([f32; 3], [f32; 2])> {
+/// Player start position (in metres at the soles) and facing angle (in degrees),
+/// read directly from `info_player_start` or the first `info_player_deathmatch`.
+/// Carrying degrees directly avoids platform `cos`/`sin`/`atan2` drift.
+pub fn start_pose(bsp: &Bsp) -> Option<([f32; 3], f32)> {
     let of = |class: &str| bsp.entities.iter().find(|entity| entity.class() == class);
     let entity = of("info_player_start").or_else(|| of("info_player_deathmatch"))?;
     let origin = entity.vector("origin")?;
-    let yaw = (entity.get("angle"))
+    let raw_deg = (entity.get("angle"))
         .and_then(|angle| angle.trim().parse::<f32>().ok())
-        .unwrap_or(0.0)
-        .to_radians();
+        .unwrap_or(0.0);
+    // Normalize into (-180, 180] to match the previous `atan2().to_degrees()` range.
+    let mut yaw_deg = raw_deg.rem_euclid(360.0);
+    if yaw_deg > 180.0 {
+        yaw_deg -= 360.0;
+    }
     let feet = [origin[0], origin[1], origin[2] + collision::player::SOLE_Z];
-    Some((feet.map(|v| v * collision::UNIT), [yaw.cos(), yaw.sin()]))
+    Some((feet.map(|v| v * collision::UNIT), yaw_deg))
+}
+
+fn start(bsp: &Bsp) -> Option<([f32; 3], [f32; 2])> {
+    let (feet, yaw_deg) = start_pose(bsp)?;
+    let (sin, cos) = collision::trig::sin_cos_deg(yaw_deg);
+    Some((feet, [cos, sin]))
 }
 
 /// A static model's entity: where it stands (units), its three axes

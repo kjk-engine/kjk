@@ -4,7 +4,7 @@
 
 Every number the game's own rules use, and what it does. The game reads these very values: change one in `data/rules/`, build, and the game plays by it. The numbers a game's data holds (a weapon's dice, a power's cost, a feat's row) are the game install's own; `kjk rules` lists them as the game reads them, beside these.
 
-Edition `c55802027e75c43f`.
+Edition `39b2f76c25bb16cc`.
 
 ## Contents
 
@@ -356,6 +356,7 @@ Edition `c55802027e75c43f`.
   - [Random Walk](#scripts-wander)
   - [Scripted Attacks and Surrender](#scripts-fights)
   - [Line of Sight](#scripts-sight)
+  - [Areas of Force Powers in Classic Combat](#scripts-shapes)
   - [Scripted Animations](#scripts-animations)
   - [Game Time](#scripts-clock)
   - [Placing Characters](#scripts-jumps)
@@ -465,8 +466,16 @@ Critical Strike to the medium style and Power Attack to the strong style.
 
 With a double-bladed lightsaber, [Saber style or pistol grip] turns the
 second blade off and on. With one blade lit, it fights like a single
-lightsaber. It then has no special attacks except the fast style's lunge. A
-character with two weapons always fights in the dual style.
+lightsaber in the medium style. A character who cannot use the medium style
+fights in the first style it knows. The character makes every special attack
+and the kata of that style.
+
+With two lightsabers, [Saber style or pistol grip] turns the second
+lightsaber off and on. With one lightsaber lit, the character fights in the
+fast style. A character without Flurry fights in the medium style, or else in
+the first style it knows. The character then makes no special attack except
+the fast style's lunge and the kata of the style it fights in. With both lit,
+a character with two weapons always fights in the dual style.
 
 A style change made during a swing takes effect when the swing ends. 
 [Next feat attack] chooses which melee feat a character with two weapons or a
@@ -488,7 +497,10 @@ Press [Attack] and [Alt attack] together while standing on the ground with no
 movement key held. This works from the ready stance or at the start of a
 swing. Each style has its own kata. A character with two weapons spins to
 protect itself, but only if it is a Force user. A double-bladed lightsaber
-makes the Soulcal attack. The character can walk during the fast style's
+makes the Soulcal attack, or the kata of its single style with one blade lit.
+Two lightsabers with one of them off make the kata of the style the character
+fights in, which is usually the fast style. Jedi Academy gives two lightsabers
+with one of them off no kata. The character can walk during the fast style's
 kata. The other katas move the character's body on their own. A kata uses up
 50% of the second bar.
 
@@ -906,8 +918,13 @@ If the player presses neither, the character gets up on its own.
 
 [Stealth mode] requires a stealth unit and ranks in the Stealth skill, and
 works only out of combat. Attacking ends Stealth Mode. A mines slot on the
-action bar, or the mines entry on the power wheel, lays the best mine in the
-inventory. It works only while the character stands still.
+action bar, or the mines entry on the power wheel, lays a mine. It works only
+while the character stands still. When the party carries two or more kinds of
+mine, the mines entry on the power wheel opens an arc that lists each kind,
+and the player chooses which kind to lay. The character keeps laying the
+chosen kind until the party has none of it left. Until the player chooses,
+and after the chosen kind runs out, the character lays the best mine in the
+inventory.
 Holding [Use] over an unconscious party member revives them.
 
 ## <a id="combat"></a>Combat
@@ -1946,7 +1963,7 @@ Kick raises the aim by at most 4 degrees. Once 80 ms pass without a shot, the ai
 
 walking **0.51 meters per second** · running **4.1 meters per second**
 
-For the spread of its shots, a character counts as walking when it moves faster than 0.51 meters per second. It counts as running when it moves faster than 4.1 meters per second. A character runs at 6.4 meters per second in combat.
+For the spread of its shots, a character counts as walking when it moves faster than 0.51 meters per second. It counts as running when it moves faster than 4.1 meters per second. When the Same Speed in Combat option is off, a character in combat runs at 6.4 meters per second.
 
 <sub>Source: kjk. Code: `sim::combat::bloom::stance`.</sub>
 
@@ -4794,8 +4811,11 @@ instead.
 [Strafe left] or [Strafe right] with [Jump] and [Attack] makes a cartwheel.
 A character with a double-bladed weapon makes a butterfly instead.
 
-A character with two blades or a double-bladed weapon who fights in a
-single-blade style can make only the lunge with [Forward].
+A character with a double-bladed lightsaber and one blade lit makes the
+special attacks of its single-blade style. A character with two lightsabers
+and one of them off makes no special attack except the fast style's lunge and
+the kata of the style it fights in. [Forward] with [Attack] then makes the
+plain downward swing.
 
 <a id="saber-moves-specials-jump-ground"></a>**Jump Attack Height** = **1 meter** (`40 units`) · `saber_moves.specials.jump_ground`
 
@@ -5953,6 +5973,49 @@ Force Whirlwind deals damage equal to the Jedi's level divided by 3.
 Force Whirlwind always deals at least 1 point of damage.
 
 <sub>Source: ours. Code: `sim::world::powers::Cast::whirlwind`.</sub>
+
+#### <a id="force-push-classic"></a>Force Push in Classic Combat
+
+In Classic combat, a pushed character slides
+5 meters along the ground, straight away
+from the one who pushed it, at 25 meters per
+second. The character then needs 2.6 seconds to get up,
+and cannot act until it stands. A wall, a closed door, an object or another
+character in the way stops the slide. A character that would slide over an
+open edge of the floor, such as a cliff, falls down where it stands.
+
+Force Push, Force Whirlwind, Force Wave and thermal detonators push their
+targets this way. The game's own script for each of them decides who is
+pushed. In KOTOR, a target that makes its Reflex save against Force Push or
+Force Wave is still pushed. In KOTOR 2, such a target is not pushed. Force
+Whirlwind pushes the enemies near its target, and an enemy that makes its
+Reflex save is not pushed in either game. A target that resists the Force is
+never pushed. A turret is never pushed or knocked down. The scripts of the
+Force powers also leave out very large creatures. A target that is already
+knocked down slides as well. A target that
+stands exactly where the push starts slides along the area's X axis.
+
+<a id="force-push-classic-distance-m"></a>**Classic Push Distance** = **5 m** · `force.push.classic.distance_m`
+
+In Classic combat, a pushed character slides 5 meters.
+
+The distance is measured in a straight line away from the one who pushed. When one of the two characters stands higher than the other, that line slopes, and the slide along the ground is shorter. At a slope of 30 degrees it is 87% of the distance.
+
+<sub>Source: K1's and TSL's executables (the apply routine of `EffectForcePushed`). Code: `sim::world::slide::start`.</sub>
+
+<a id="force-push-classic-speed-mps"></a>**Classic Push Speed** = **25 m/s** · `force.push.classic.speed_mps`
+
+In Classic combat, a pushed character slides at 25 meters per second.
+
+<sub>Source: K1's and TSL's executables (the pushed creature's walk). Code: `sim::world::slide::start`.</sub>
+
+<a id="force-push-classic-rise-ms"></a>**Classic Push Recovery** = **2.6 seconds** (`2550 ms`) · `force.push.classic.rise_ms`
+
+In Classic combat, a pushed character needs 2.6 seconds to get up after the push ends.
+
+The script of the power says how long the push itself lasts. It is 0.1 seconds for Force Push, and 0.2 seconds for Force Whirlwind and Force Wave.
+
+<sub>Source: K1's and TSL's executables (the remove routine of `EffectForcePushed`). Code: `sim::world::slide::start`.</sub>
 
 ### <a id="force-lightning"></a>Shock, Force Lightning and Force Storm
 
@@ -10470,12 +10533,6 @@ A character can use a target up to 2.5 meters above or below it.
 
 <sub>Source: ours. Code: `sim::world::uses::may_use`.</sub>
 
-<a id="interaction-using-door-clear-fraction"></a>**Door Clear Fraction** = **0.75** · `interaction.using.door_clear_fraction`
-
-Fraction (0.75) of a door's opening animation that elapses before its closed collision and line of sight clear.
-
-<sub>Source: ours. Code: `sim::snapshot::ObjectState::blocking_opening`.</sub>
-
 ### <a id="interaction-bashing"></a>Bashing
 
 A locked door or container can be broken open by attacking it with a
@@ -11576,7 +11633,7 @@ A dead body sliding on the ground loses an extra 0.51 meters per second of speed
 
 The base run speed is 6.4 meters per second. The speeds for walking, crouching, running backward and Force Speed are all worked out from this speed. A character that has no walking speeds of its own runs at this speed.
 
-When the Same Speed in Combat option is off, every character in combat runs at this speed.
+In KOTOR and KOTOR II, the player's character, the companions and almost every creature have walking and running speeds of their own in the table `creaturespeed.2da`. This number does not change how fast they run. The player's character uses the row `PC_Movement`, and a mod changes its `runrate` with a record. When the Same Speed in Combat option is off, every character in combat runs at this speed.
 
 <sub>Source: JA: base speed. Code: `collision::player::BASE_SPEED`.</sub>
 
@@ -11897,7 +11954,7 @@ A character stands in a crevice only if it is standing still, or moving within 6
 
 <a id="movement-fine-unbury-reach"></a>**Freed from a Wall** = **1.2 meters** (`48 units`) · `movement.fine.unbury_reach`
 
-A character that is pushed into a wall is moved to the nearest free spot within 1.2 meters. The free spot can be up to one step higher.
+A character whose body is stuck inside a wall or a ceiling is moved to the nearest free spot within 1.2 meters. This also happens when the body is only a fraction of a unit inside, if the character cannot move out of it. The free spot can be up to one step higher. When there is no such spot, it can be up to one step lower, so a character stuck in a ceiling is moved down under it. The character's middle must be able to reach the free spot in a straight line, so the character is not moved through a wall, a floor or a ceiling. A character whose middle is shut inside something, such as a ramp, can reach no spot. That character is moved to the nearest spot level with it or up to one step higher.
 
 <sub>Source: ours. Code: `sim::motion::Move::free_spot`.</sub>
 
@@ -15797,6 +15854,32 @@ floor. An open door does not block it, and a closed door does.
 A gunner's line of sight runs 0.1 meters above the floor.
 
 <sub>Source: ours. Code: `sim::script::engine::Engine::call (HasLineOfSight)`.</sub>
+
+### <a id="scripts-shapes"></a>Areas of Force Powers in Classic Combat
+
+In Classic combat, the game's own script for a Force power names the area
+that the power reaches. Most powers reach a circle around the target or
+around the Jedi. Some powers reach a straight line that is
+1.5 meters wide to each side, or a cone
+in front of the Jedi. Walls do not protect a character inside the area.
+
+The script names a sphere, a cube, a line or a cone, and its size. A
+character is inside when its feet are inside. The script then checks each
+character it found, and most powers leave out everyone who is not an enemy.
+
+<a id="scripts-shapes-line-half-width"></a>**Line Width** = **1.5 m** · `scripts.shapes.line_half_width`
+
+A power that reaches a straight line hits characters within 1.5 meters of the line.
+
+<sub>Source: K1's and TSL's executables (`GetFirstObjectInShape`, `SHAPE_SPELLCYLINDER`). Code: `sim::script::shapes::Shape::holds`.</sub>
+
+<a id="scripts-shapes-cone-cosine"></a>**Cone Width** = **0.866** · `scripts.shapes.cone_cosine`
+
+A power that reaches a cone hits a character when the cosine of the angle between the direction the Jedi aims and the direction to the character is at least 0.866.
+
+A smaller number makes the cone wider.
+
+<sub>Source: K1's and TSL's executables (`GetFirstObjectInShape`, `SHAPE_SPELLCONE`). Code: `sim::script::shapes::Shape::holds`.</sub>
 
 ### <a id="scripts-animations"></a>Scripted Animations
 

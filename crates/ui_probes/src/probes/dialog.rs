@@ -107,6 +107,7 @@ pub(super) fn all() -> Vec<Check> {
             (glyphs(&WORD[..2]), glyphs(&WORD[2..])),
             (glyphs(&WORD[1..3]), glyphs(&WORD[3..])),
         ],
+        computers: Vec::new(),
         accept: glyphs(&WORD[..1]),
         end: glyphs(&WORD[1..2]),
         waiting: None,
@@ -568,7 +569,7 @@ fn campaign_colours() -> Result<String, String> {
     let wrong: Vec<String> = cases
         .iter()
         .filter_map(|(campaign, base, hilight)| {
-            let shown = crate::screens::dialog::palette(*campaign, screens);
+            let shown = crate::screens::dialog::palette(*campaign, screens, tsl_engine());
             let right = shown.base == *base
                 && shown.hilight == *hilight
                 && shown.disabled == screens.disabled;

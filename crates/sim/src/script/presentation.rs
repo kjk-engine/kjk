@@ -212,14 +212,15 @@ impl super::Step<'_> {
     /// player waits on it headless [verify in the exe]).
     pub(super) fn summary_closed(&mut self) {
         self.state.summary_owed |= !self.out.statuses.is_empty();
-        let talking = self.state.talk.holds_world(&self.view.seat_bodies());
-        if !self.state.summary_owed || talking || self.out.new_module.is_some() {
+        let later =
+            self.first_scripts_wait || self.state.talk.holds_world(&self.view.seat_bodies());
+        if !self.state.summary_owed || later || self.out.new_module.is_some() {
             return;
         }
         self.state.summary_owed = false;
         if self.library.program(SUMMARY_CLOSED).is_some() {
             let closed = super::Pending::new(SUMMARY_CLOSED, super::MODULE);
-            self.state.pending.push(closed);
+            self.state.pending.push_back(closed);
             self.run_pending();
         }
         self.level_up_dlg();
@@ -230,13 +231,14 @@ impl super::Step<'_> {
     /// player's own character (not a switched-in companion) can level up,
     /// `000_Level_Dlg_Fired` is 0, and no conversation holds the world.
     pub(super) fn level_up_dlg(&mut self) {
-        if self.out.new_module.is_some() || !level_up_dlg_due(self.library, self.state, self.view) {
+        let later = self.first_scripts_wait || self.out.new_module.is_some();
+        if later || !level_up_dlg_due(self.library, self.state, self.view) {
             return;
         }
         set_global(&mut self.state.numbers, LEVEL_DLG_FIRED, 1);
         self.state
             .pending
-            .push(super::Pending::new(LEVEL_UP_DLG, super::MODULE));
+            .push_back(super::Pending::new(LEVEL_UP_DLG, super::MODULE));
         self.run_pending();
     }
 }
@@ -412,7 +414,9 @@ impl Engine<'_> {
                 let template = self.state.items.get(&item.0).map(|i| i.template.clone());
                 match template {
                     Some(template) => {
-                        self.state.locals.insert((item.0, 0, DATAPAD_READ), 1);
+                        self.state
+                            .locals
+                            .insert((crate::LocalOwnerKey::Entity(item.0), 0, DATAPAD_READ), 1);
                         self.tell_all(Notice::Show(Screen::Datapad { template }))
                     }
                     None => Value::Int(0),

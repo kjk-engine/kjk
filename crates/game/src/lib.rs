@@ -48,6 +48,7 @@ pub fn build_stamp() -> BuildStamp {
 }
 
 pub mod acting;
+pub mod active_scenes;
 mod aim_assist_tune;
 mod aim_pose;
 #[cfg(feature = "probes")]
@@ -59,8 +60,10 @@ pub mod ambient_occlusion;
 pub mod anim_audit_log;
 pub mod app_plugins;
 pub mod area_builds;
+pub mod area_data;
 pub mod arena;
 mod armory;
+pub mod asset_shelf;
 pub mod bake_fingerprint;
 pub mod bark_view;
 pub mod battle_music;
@@ -69,8 +72,11 @@ pub mod blaster_view;
 mod blasts;
 pub mod bolt_hits;
 pub mod by_hand;
+pub mod camera_trace;
 pub mod camera_tune;
 pub mod cast;
+pub mod cell_frames;
+pub mod cell_loader;
 pub mod character;
 pub mod clip_events;
 pub mod combat_modes;
@@ -119,12 +125,14 @@ mod gait;
 pub mod gait_probes;
 pub mod going_view;
 mod gpu_load;
+pub use gpu_load::{GpuLoad, gpu_pressure_bps, set_test_gpu_pressure_bps_override};
 pub mod graphics_guard;
 pub mod grapple_view;
 mod grenade_view;
 mod ground_lean;
 pub mod grunts;
 pub mod gui_scene;
+pub mod hardware_budget;
 mod head_look;
 #[cfg(feature = "probes")]
 pub mod head_look_probes;
@@ -133,9 +141,11 @@ pub mod heat_haze;
 pub mod hilt_stow;
 pub mod holdings;
 pub mod holster_view;
+pub mod host_cells;
 mod hud;
 pub mod hud_api;
 pub mod import_verbs;
+pub mod input_devices;
 pub mod installs;
 mod ja_footsteps;
 pub mod lamps;
@@ -143,6 +153,7 @@ mod landing_fx;
 pub mod latency;
 pub mod launch_times;
 pub mod leader_view;
+pub mod left_scenes;
 pub mod level_data;
 pub mod lifecycle;
 pub mod lifecycle_view;
@@ -167,8 +178,11 @@ pub mod made;
 mod map_view;
 pub mod material_maps;
 mod menu_figure;
+pub mod model_glb;
 #[cfg(feature = "probes")]
 pub use menu_figure::probes as menu_figure_probes;
+#[cfg(feature = "probes")]
+pub mod m4_stream_probes;
 mod merchant;
 mod message_log;
 #[cfg(feature = "checks")]
@@ -181,6 +195,7 @@ pub mod model_spawn;
 pub mod modules;
 pub mod movie_verbs;
 mod movie_view;
+pub mod net_cells;
 pub mod net_feel;
 mod net_graph;
 pub mod net_join;
@@ -200,21 +215,29 @@ pub mod placeable_light;
 pub mod play;
 pub mod play_view;
 mod power_fx;
+pub mod preload;
 pub mod prepasses;
+pub mod presented_universe;
 #[cfg(feature = "probes")]
 pub mod probe_kit;
 pub mod profile;
+pub mod profile_mode;
 pub mod progress;
 pub mod project_props;
 pub mod quad_batch;
 pub mod ragdolls;
 pub mod recoil;
+pub mod replacement;
 pub mod report;
 pub mod report_perf;
 mod rulebook_text;
 pub mod screens;
 pub mod scripted_input;
 pub mod splash;
+pub mod stream_loader;
+pub mod stream_policy;
+#[cfg(feature = "probes")]
+pub mod stream_probes;
 pub mod sun;
 pub mod surface;
 pub mod surroundings;
@@ -222,6 +245,7 @@ pub mod systems;
 pub mod teardown;
 pub mod tone;
 pub mod view_mods;
+pub mod vram_pool;
 pub mod water_sdf;
 pub mod water_spectrum;
 pub use minigame_view::takes_view;
@@ -234,6 +258,7 @@ pub use ragdolls::{
 };
 #[cfg(feature = "probes")]
 pub use ui_view::{hide_probes, in_game_screens_probes, world_rest_probes};
+pub use universe_host::stepper as universe_worker;
 pub mod catalogue_view;
 pub mod story_watch;
 
@@ -242,6 +267,7 @@ pub mod held_probes;
 #[cfg(feature = "probes")]
 pub use loose_parts::probes as loose_turn_probes;
 pub mod live_env;
+pub mod neutral_stage;
 pub mod particle_light;
 mod particle_surfaces;
 pub mod pass_times;
@@ -313,6 +339,8 @@ pub mod ui_view;
 pub mod upscale;
 mod use_view;
 pub mod video_effect;
+pub mod video_memory;
+pub mod view_cache;
 pub mod view_clock;
 pub mod view_material;
 pub mod view_rng;
@@ -333,6 +361,7 @@ pub mod workbench_view;
 use std::path::Path;
 
 use vfs::Game;
+use vfs::profile::JediAcademy;
 
 /// The memory is kept only where both kinds of things have the same size and
 /// alignment. Otherwise the new list starts with no memory.
@@ -378,11 +407,13 @@ fn net_play_options<'a>(
         guests: sim::Guests::Avatars,
         sim_blades: false,
         globals: &[],
+        quests: &[],
         scripts: &[],
         followers: &[],
         gold: None,
         xp: None,
         items: &[],
+        equip: &[],
         talk: None,
         at: None,
         party: &[],
@@ -527,8 +558,12 @@ pub fn host_session(
         xp,
         globals,
     } = spec.party;
-    let active_rules = spec
-        .profile
+    // The credentials below name the mods of the profile that the session
+    // plays, where the mods that need Jedi Academy pause without it.
+    let off = spec.force_stand_in
+        || (spec.profile.as_deref()).is_some_and(|loaded| loaded.turns_off_jedi_academy());
+    let profile = profile::for_session(spec.profile.as_ref(), jedi_academy_here(discovery), off)?;
+    let active_rules = profile
         .as_ref()
         .map(|loaded| std::sync::Arc::clone(&loaded.rules))
         .unwrap_or_else(|| std::sync::Arc::new(rules::RuleBook::defaults()));
@@ -543,7 +578,7 @@ pub fn host_session(
         xp,
         globals,
         made: spec.made.map(persona::Made::Desc),
-        profile: spec.profile.clone(),
+        profile: profile.clone(),
         bake: spec.bake.clone(),
         combat_modes: spec.combat_modes.clone(),
         force_stand_in: spec.force_stand_in,
@@ -569,7 +604,7 @@ pub fn host_session(
         .allow_client_mods
         .unwrap_or_else(|| default_allow_client_mods(&loaded.sim.level));
     let (data, client_only_mods) =
-        world_data_and_client_mods(discovery, &games, spec.profile.as_deref(), spec.status)?;
+        world_data_and_client_mods(discovery, &games, profile.as_deref(), spec.status)?;
     let advertised_client_mods = if allow_client_mods {
         client_only_mods.as_slice()
     } else {
@@ -727,21 +762,57 @@ pub fn world_data_and_client_mods(
     profile: Option<&profile::LoadedProfile>,
     status: &dyn Fn(String),
 ) -> Result<(Vec<net::handshake::GameFingerprint>, Vec<String>), String> {
-    let mut client_only_mods: Option<Vec<String>> = None;
+    let profiles: Vec<&profile::LoadedProfile> = profile.into_iter().collect();
+    let (fingerprints, mut client_mods) = world_data_by_game(discovery, games, &profiles, status)?;
+    let client_only_mods = profile
+        .map(|loaded| {
+            client_mods
+                .remove(&loaded.profile.game)
+                .unwrap_or_else(|| loaded.client_only_mods())
+        })
+        .unwrap_or_else(Vec::new);
+    Ok((fingerprints, client_only_mods))
+}
+
+/// The name of `game` as players know it.
+fn game_title(game: Game) -> &'static str {
+    match game {
+        Game::Kotor1 => "KOTOR",
+        Game::Kotor2 => "KOTOR 2",
+        Game::JediAcademy => "Jedi Academy",
+    }
+}
+
+/// The client-only mod IDs of each game that opened with a profile.
+pub type ClientModsByGame = std::collections::BTreeMap<Game, Vec<String>>;
+
+/// The fingerprint of each of `games`, each opened with its own profile
+/// among `profiles`, and the client-only mod IDs of each game that opened
+/// with a profile.
+pub fn world_data_by_game(
+    discovery: &vfs::Discovery,
+    games: &[Game],
+    profiles: &[&profile::LoadedProfile],
+    status: &dyn Fn(String),
+) -> Result<(Vec<net::handshake::GameFingerprint>, ClientModsByGame), String> {
+    let mut client_only_mods = std::collections::BTreeMap::new();
     let fingerprints = games
         .iter()
         .filter_map(|&game| discovery.get(game))
         .map(|install| {
             let started = std::time::Instant::now();
             let game = install.game;
-            let matching_profile = profile.filter(|loaded| loaded.profile.game == game);
+            let matching_profile = profiles
+                .iter()
+                .copied()
+                .find(|loaded| loaded.profile.game == game);
             let opened = match matching_profile {
                 Some(loaded) => installs::open_with_profile(discovery, game, loaded, None),
                 None => installs::open(discovery, game),
             }
             .map_err(|error| format!("{}: {error}", install.data_root.display()))?;
             if matching_profile.is_some() {
-                client_only_mods = Some(opened.client_only_mods().to_vec());
+                client_only_mods.insert(game, opened.client_only_mods().to_vec());
             }
             // Told in tenths, so the loading screen shows it moving.
             let mut told = None;
@@ -750,13 +821,9 @@ pub fn world_data_and_client_mods(
                 if told != Some(tenth) {
                     told = Some(tenth);
                     bevy::log::info!(target: "session", game = game.key(), done, total, "checking the game data");
-                    let name = match game {
-                        Game::Kotor1 => "KOTOR",
-                        Game::Kotor2 => "KOTOR 2",
-                        Game::JediAcademy => "Jedi Academy",
-                    };
                     status(format!(
-                        "Checking the {name} game data (only the first time): {}%",
+                        "Checking the {} game data (only the first time): {}%",
+                        game_title(game),
                         tenth * 10
                     ));
                 }
@@ -791,9 +858,6 @@ pub fn world_data_and_client_mods(
             })
         })
         .collect::<Result<Vec<_>, String>>()?;
-    let client_only_mods = client_only_mods
-        .or_else(|| profile.map(profile::LoadedProfile::client_only_mods))
-        .unwrap_or_else(Vec::new);
     Ok((fingerprints, client_only_mods))
 }
 
@@ -813,8 +877,11 @@ pub struct JoinSpec<'a> {
     pub remember: bool,
     /// Where what takes a while is told (the loading screen's line).
     pub status: &'a (dyn Fn(String) + Sync),
-    /// Optional validated mod staging profile and runtime rulebook overlay.
-    pub profile: Option<std::sync::Arc<profile::LoadedProfile>>,
+    /// The profiles that the join may play, at most one per game: the
+    /// `--profile` file's, or each game's active profile. The game that the
+    /// host plays decides which one plays. Without one for that game, the
+    /// session plays no profile.
+    pub profiles: Vec<std::sync::Arc<profile::LoadedProfile>>,
     /// Optional `--bake <folder>` override for baked lightmaps.
     pub bake: Option<std::path::PathBuf>,
     /// Built-in native combat modes compiled into this build.
@@ -827,20 +894,16 @@ pub fn join_session(
     discovery: &vfs::Discovery,
     spec: JoinSpec<'_>,
 ) -> Result<play::Loaded, String> {
-    let active_rules = spec
-        .profile
-        .as_ref()
-        .map(|loaded| std::sync::Arc::clone(&loaded.rules))
-        .unwrap_or_else(|| std::sync::Arc::new(rules::RuleBook::defaults()));
     // Every game this machine has: the host's check names the ones its
-    // world needs.
+    // world needs. Each game is fingerprinted with its own profile.
     let games: Vec<Game> = discovery
         .installs
         .iter()
         .map(|install| install.game)
         .collect();
-    let (mut data, client_only_mods) =
-        world_data_and_client_mods(discovery, &games, spec.profile.as_deref(), spec.status)?;
+    let profiles: Vec<&profile::LoadedProfile> =
+        spec.profiles.iter().map(|loaded| &**loaded).collect();
+    let (mut data, client_mods) = world_data_by_game(discovery, &games, &profiles, spec.status)?;
     // A guest with stance sets names them, for a host under MDA that plays
     // stance sets to compare with its own. Skip when JA is absent.
     if discovery.get(Game::JediAcademy).is_some() && stance_sets::wanted() {
@@ -854,43 +917,102 @@ pub fn join_session(
             });
         }
     }
-    let credentials = solo::credentials_with_rules_and_client_mods(
-        spec.name,
-        data,
-        &active_rules,
-        &client_only_mods,
-    )
-    .with_combat_modes(spec.combat_modes.mode_versions());
+    // The host's game is not known before it answers. The guest offers the
+    // rules and client-only mods of each profile in turn, and then those of
+    // no profile, until the host takes one.
+    let mods = |loaded: &std::sync::Arc<profile::LoadedProfile>,
+                client_mods: &ClientModsByGame,
+                data: &[net::handshake::GameFingerprint]| {
+        let game = loaded.profile.game;
+        net_join::ProfileMods {
+            loaded: std::sync::Arc::clone(loaded),
+            data: (data.iter().find(|data| data.game == game.key())).cloned(),
+            client_mods: (client_mods.get(&game).cloned())
+                .unwrap_or_else(|| loaded.client_only_mods()),
+        }
+    };
+    let here = jedi_academy_here(discovery);
+    let mut profiles = Vec::new();
+    for loaded in &spec.profiles {
+        let mut lists = vec![mods(loaded, &client_mods, &data)];
+        // A mod that needs Jedi Academy plays only in a session with Jedi
+        // Academy, and the host decides that. The guest offers such a
+        // profile with those mods and without them.
+        if loaded.needs_jedi_academy && here.is_on() {
+            let other = if loaded.jedi_academy.is_on() {
+                here.turned_off()
+            } else {
+                here
+            };
+            let other = loaded.with_jedi_academy(other)?;
+            let (changed, client_mods) =
+                world_data_by_game(discovery, &[other.profile.game], &[&other], spec.status)?;
+            lists.push(mods(&other, &client_mods, &changed));
+        }
+        profiles.push(lists);
+    }
+    let ways = net_join::join_ways(&profiles, data);
+    let credentials = |way: &net_join::JoinWay| {
+        solo::credentials_with_rules_and_client_mods(
+            spec.name,
+            way.data.clone(),
+            &way.rules,
+            &way.client_mods,
+        )
+        .with_combat_modes(spec.combat_modes.mode_versions())
+    };
     (spec.status)(format!("Connecting to {}", spec.host));
     if solo::dirty() {
         outln!(
             "a dirty build ({}): only the same dirty build can host",
-            credentials.build
+            crate::build_stamp().git_sha
         );
     }
-    let mut joining = net_join::peer(spec.host)
+    let (mut joining, accepted) = net_join::peer(spec.host)
         .and_then(|address| {
             let key = spec.password.map(net::handshake::JoinKey::new);
-            net_join::connect_with_rules_and_client_mods(
+            net_join::connect_with_ways(
                 address,
-                credentials,
+                &ways,
+                &credentials,
                 key,
                 spec.conditions,
                 spec.remember,
-                active_rules,
-                client_only_mods,
             )
         })
         .map_err(|error| format!("join: {error}"))?;
-    let (stage, arrive, seats, players) = match &joining.request {
-        net::session::LevelRequest::Module(announcement) => {
-            let install = net::session::InstallRequest::of(announcement);
-            let request = net_join::planned(&install);
+    let (stage, arrive, seats, players, announced) = match &joining.begins {
+        net_join::Begins::Module(install) | net_join::Begins::Cell(_, install) => {
+            let request = net_join::planned(install);
             let players = Some(request.players);
-            (request.module, request.arrival, request.seats, players)
+            let game = Game::from_key(&install.game);
+            (
+                request.module,
+                request.arrival,
+                request.seats,
+                players,
+                game,
+            )
         }
-        net::session::LevelRequest::Stage(id) => (id.name.clone(), None, joining.seats, None),
+        net_join::Begins::Stage(name) => (name.clone(), None, joining.seats, None, None),
     };
+    // The session plays the profile of the host's game, with the mods that
+    // need Jedi Academy exactly when the host's session has Jedi Academy.
+    // The host must agree with those mods.
+    let host = net_join::HostSession {
+        game: announced,
+        ja_assets: joining.ja_assets,
+        allow_client_mods: joining.allow_client_mods,
+    };
+    let way = net_join::way_for(&ways, &host, accepted);
+    if !net_join::checked(&ways, way, &host, accepted) {
+        let game = announced.or(ways[way].game).map_or("this game", game_title);
+        return Err(format!(
+            "join: the host plays {game} with other mods than your active {game} profile. Make that profile's mods match the host's mods, or switch to a profile without mods, and join again."
+        ));
+    }
+    let profile = ways[way].profile.clone();
+    joining.set_rules(std::sync::Arc::clone(&ways[way].rules));
     outln!("joined as seat {}: loading {stage}", joining.seat.0);
     joining.plan_delay = spec.plan_delay;
     // The net thread keeps the connection answered while the stage loads;
@@ -899,7 +1021,7 @@ pub fn join_session(
         aim: None,
         trace: spec.trace,
         sim_blades: spec.sim_blades,
-        profile: spec.profile,
+        profile,
         bake: spec.bake,
         combat_modes: spec.combat_modes,
         force_stand_in: !joining.ja_assets,
@@ -915,7 +1037,8 @@ pub fn join_session(
     // under JA's rules, or under MDA without Movie Duels), so the fighters
     // here stand in no set as the host's do.
     let sets = joining.stances && joining.ja_assets;
-    let mut loaded = play::load_for(discovery, &options, players, sets)?;
+    let guest = play::Guest { players };
+    let mut loaded = play::load_for(discovery, &options, Some(guest), sets)?;
     loaded.sim.net = sim_host::Net::Join(Box::new(joining));
     Ok(loaded)
 }
@@ -1013,17 +1136,44 @@ pub fn no_ja_enabled() -> bool {
     })
 }
 
-/// The installs, with `default` for a variable that nothing else sets.
-fn discover_with(default: impl Fn(&str) -> Option<String>) -> vfs::Discovery {
+/// The state of Jedi Academy on this computer, whose games are `discovery`.
+/// `--no-ja` turns it off, so that a mod that needs it says so. A profile can
+/// turn it off too ([`vfs::profile::Profile::jedi_academy`]).
+pub fn jedi_academy_here(discovery: &vfs::Discovery) -> JediAcademy {
+    if no_ja_enabled() {
+        return JediAcademy::Off;
+    }
+    JediAcademy::installed(discovery.get(Game::JediAcademy).is_some())
+}
+
+/// Reads a variable about the installs from the environment, the player's
+/// choice or the `.env` file, in this order.
+fn install_var() -> impl Fn(&str) -> Option<String> {
     let chosen = settings::chosen_installs();
     let env_file = dotenv::load(Path::new(".env"));
-    let mut discovery = vfs::discover(|name| {
+    move |name| {
         std::env::var(name)
             .ok()
             .or_else(|| chosen.get(name).cloned())
             .or_else(|| env_file.get(name).cloned())
-            .or_else(|| default(name))
-    });
+    }
+}
+
+/// The variables with which another process finds the same installs as this
+/// one, whatever its settings and its working folder are.
+pub fn install_vars() -> Vec<(&'static str, String)> {
+    let var = install_var();
+    let names = Game::ALL.into_iter().map(Game::env_var);
+    names
+        .chain([vfs::JA_MOD_VAR, vfs::WORKSHOP_VAR])
+        .filter_map(|name| Some((name, var(name)?)))
+        .collect()
+}
+
+/// The installs, with `default` for a variable that nothing else sets.
+fn discover_with(default: impl Fn(&str) -> Option<String>) -> vfs::Discovery {
+    let var = install_var();
+    let mut discovery = vfs::discover(|name| var(name).or_else(|| default(name)));
     if no_ja_enabled() {
         discovery
             .installs

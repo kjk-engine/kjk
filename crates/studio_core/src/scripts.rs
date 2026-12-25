@@ -13,6 +13,8 @@ use std::path::{Path, PathBuf};
 
 use script_ncs::Catalog;
 
+use crate::mod_files::{self, write_atomic};
+
 /// The longest name a KOTOR resource has.
 const NAME_LENGTH: usize = 16;
 
@@ -41,14 +43,15 @@ pub fn file(folder: &Path, name: &str, extension: &str) -> Option<PathBuf> {
         .then(|| folder.join(format!("{name}.{extension}")))
 }
 
-/// The `.nss` files at the top of `folder`, by lowercase name.
+/// The folder of the mod that has the scripts of `folder`, its `override/`.
+fn mod_of(folder: &Path) -> &Path {
+    folder.parent().unwrap_or(folder)
+}
+
+/// The `.nss` files at the top of `folder`, the `override/` of a mod, by
+/// lowercase name.
 pub fn sources(folder: &Path) -> Vec<(String, PathBuf)> {
-    let Ok(entries) = std::fs::read_dir(folder) else {
-        return Vec::new();
-    };
-    let mut found: Vec<(String, PathBuf)> = entries
-        .filter_map(Result::ok)
-        .map(|entry| entry.path())
+    let mut found: Vec<(String, PathBuf)> = (mod_files::list(mod_of(folder), folder).into_iter())
         .filter(|path| path.is_file())
         .filter_map(|path| {
             let extension = path.extension()?.to_str()?.to_ascii_lowercase();
@@ -74,7 +77,8 @@ fn check_has_entry(name: &str, source: &[u8]) -> Result<bool, String> {
     }))
 }
 
-/// Compiles every script in `source_folder` that has a body, reporting lexer
+/// Compiles every script in `source_folder`, the `override/` of a mod, that has
+/// a body, reporting lexer
 /// errors as failed outcomes instead of silently skipping them (finding 32).
 /// An include is read from `source_folder` first, then from `install` (the
 /// game's own includes).
@@ -91,36 +95,29 @@ pub fn compile_all(
     catalog: &Catalog,
 ) -> Vec<Compiled> {
     let own = sources(source_folder);
+    let folder = mod_of(source_folder);
     let read = |name: &str| {
         let name = name.to_ascii_lowercase();
         own.iter()
             .find(|(own_name, _)| *own_name == name)
-            .and_then(|(_, path)| std::fs::read(path).ok())
+            .and_then(|(_, path)| mod_files::read(folder, path).ok())
             .or_else(|| install(&name))
     };
     let mut compiled = Vec::new();
     for (name, path) in &own {
-        let source = match std::fs::read(path) {
-            Ok(bytes) => bytes,
-            Err(err) => {
+        let read_whole = mod_files::read(folder, path)
+            .and_then(|source| Ok((check_has_entry(name, &source)?, source)));
+        let source = match read_whole {
+            Ok((true, source)) => source,
+            Ok((false, _)) => continue,
+            Err(why) => {
                 compiled.push(Compiled {
                     name: name.clone(),
-                    outcome: Err(format!("{}: {err}", path.display())),
+                    outcome: Err(why),
                 });
                 continue;
             }
         };
-        match check_has_entry(name, &source) {
-            Ok(false) => continue,
-            Err(err) => {
-                compiled.push(Compiled {
-                    name: name.clone(),
-                    outcome: Err(err),
-                });
-                continue;
-            }
-            Ok(true) => {}
-        }
         let outcome = if name.len() > NAME_LENGTH || !crate::resource_name(name) {
             Err(format!(
                 "{name}.nss: a script's name must be 1–{NAME_LENGTH} valid resource characters"
@@ -130,10 +127,10 @@ pub fn compile_all(
                 .map_err(|error| error.to_string())
                 .and_then(|(ncs, debug)| {
                     let notes = debug_folder.join(format!("{name}.ndb"));
-                    crate::project::write_atomic(&notes, debug.write().as_bytes())?;
+                    mod_files::write(folder, &notes, debug.write().as_bytes())?;
                     if let Some(out_dir) = ncs_folder {
                         let out = out_dir.join(format!("{name}.ncs"));
-                        crate::project::write_atomic(&out, &ncs.write())?;
+                        write_atomic(&out, &ncs.write())?;
                         Ok(out)
                     } else {
                         Ok(notes)

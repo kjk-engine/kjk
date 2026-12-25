@@ -46,24 +46,35 @@ merges it. What has gone wrong before, and the rule that prevents it:
 * **Contract first.** When two agents' work meets (collision and movement),
   the parent commits the shared interface before either starts, and both
   code against it. Additions are fine; changing it is reported.
-* **The gate before every commit**, run from the worktree root:
-  `cargo fmt --all -- --check && cargo clippy -q --workspace --all-targets
-  --all-features -- -D warnings`, then `cargo test --release -p approved_tests
-  --test approved` (the owner-approved scenarios; `--features rig` adds the
-  timeline jolt ceilings, which need the game installs). The tests build the
-  layers with `probes`, and the default `kjk` builds them without it, so the
-  two builds don't share the sim. CI runs the plain `-p approved_tests`.
-  The launcher's default
-  features include `checks` (`kjk chain`, `kjk playthrough`, `kjk golden`,
-  `kjk report replay`) without `probes`; verbs that run the layers' probes
-  (`kjk sim probes`, `kjk gui probes`, `kjk combat …`, `kjk script …`,
-  `kjk bench`) need `--features probes` (`cargo probes …` or
-  `cargo kjk-probes`). A change to what the verbs
-  share with play also gets `cargo clippy -q -p launcher --all-targets
-  --no-default-features -- -D warnings`: the game without `checks` or
-  `probes`.
+* **The checks before every commit**, run from the worktree root:
+  1. `cargo fmt --all -- --check`
+  2. `cargo check -p <crate>` for each crate you changed.
+  3. The approved tests that cover the change, for example
+     `cargo test --release -p approved_tests --test approved -- <name>`.
+
   Chain them so a failure stops the commit. Write files with LF endings: a
   CRLF edit once failed the fmt check after it was committed.
+
+  Do not run clippy on the whole workspace or all the approved tests before
+  each commit. CI runs both on every pull request that changes more than
+  documentation, and on draft pull requests too. The parent opens a draft pull
+  request and reads its checks before the merge. This list is for agents, and it
+  replaces "The gate, before every commit" in `CONTRIBUTING.md`.
+* **The same build commands as everybody else.** The compile cache can use a
+  crate again only when it was compiled with the same features. Another set of
+  `-p` packages or `--features` compiles the game and many dependencies again.
+
+  | What you need | Command |
+  |---|---|
+  | The program `kjk` | `cargo build --release -p launcher --bin kjk` |
+  | `kjk` with the verbs that run the layers' probes (`kjk sim probes`, `kjk gui probes`, `kjk combat …`, `kjk script …`, `kjk bench`) | `cargo kjk-probes` |
+  | The approved tests | `cargo test --release -p approved_tests --test <file> -- <name>` |
+  | The approved tests that read the game's library or the game installs | The same command with `--features rig` |
+
+  The default `kjk` already has `kjk chain`, `kjk playthrough`, `kjk golden` and
+  `kjk report replay` (the feature `checks`). Use `--features rig` only for tests
+  that need it, because it also compiles the game. Run `cargo check -p <crate>`
+  before a release build. It shows a compile error much earlier.
 * **The sim hash and format versions are numbered at merge.** Never edit
   `bumps/SIM_HASH` or a `VERSION` number on a branch: say the change in
   `bumps/<branch>.toml` (`sim = "why"`, `[formats] snapshot = "…"`) and
@@ -99,10 +110,11 @@ merges it. What has gone wrong before, and the rule that prevents it:
   taken with `--shot` can be compared pixel by pixel. They still differ a
   little between runs where something moves with time, such as rain,
   plants in the wind or a flickering light.
-* **A worktree's own build folder, seeded.** A new worktree's `target/`
-  starts as a clone of the shared build seed (`docs/BUILD.md`), made
-  before its first `cargo` command.
-  Never a shared `CARGO_TARGET_DIR`: builds then wait on each other's lock.
+* **A build folder for each worktree.** Merge `origin/main` into an older branch
+  before you build there. The compile cache then has most crates already. On a
+  machine without a compile cache, start from the build seed (`docs/BUILD.md`,
+  "Rebuild times"). Never copy another worktree's `target/`, and never share one
+  through `CARGO_TARGET_DIR`: builds then wait on each other's lock.
 * **Wait on notices, not loops.** A long build, test or playthrough runs in
   the background and its completion notice says when it ended; never a
   `sleep`/`pgrep` loop, nor waiting on another agent's build. Never touch
@@ -142,6 +154,6 @@ merges it. What has gone wrong before, and the rule that prevents it:
 * A **fresh-eyes review** of the branch by a separate agent: bugs, dead or
   duplicated code, idiom, docs matching code, and closeness to reference
   code (behaviour in our words, never a translation).
-* The gate, the pinned hash, the area's probes and measures rerun on the
+* The checks, the pinned hash, the area's probes and measures rerun on the
   merged tree, and renders looked at, not just produced.
 * CI read with `gh run list` / `gh run view` after pushing.

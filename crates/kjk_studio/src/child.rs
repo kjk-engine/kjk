@@ -12,6 +12,8 @@ use std::process::{Child, Command, Output, Stdio};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
+use mod_manager::access;
+
 /// The `--profile=...` argument passed to `kjk` child processes so they mount
 /// the Studio project's temporary profile directly without modifying any game
 /// install.
@@ -25,11 +27,15 @@ pub fn profile_arg(path: &std::path::Path) -> std::ffi::OsString {
 /// spawns cannot leak past shutdown or project switch (finding 49).
 struct Running {
     stopped: bool,
+    /// How many times `stop_all` ran. A run that started before a
+    /// `stop_all` and its `reset_stopped` both ended is stopped too.
+    stops: u64,
     children: Vec<Arc<Mutex<Child>>>,
 }
 
 static RUNNING: Mutex<Running> = Mutex::new(Running {
     stopped: false,
+    stops: 0,
     children: Vec::new(),
 });
 
@@ -57,8 +63,19 @@ fn read_all<R: Read + Send + 'static>(pipe: Option<R>) -> std::thread::JoinHandl
 /// Runs `command` to its end and gives what it wrote, as `Command::output`
 /// does. Hides any console window on Windows (finding 43) and honors
 /// `stop_all()` without spawning leaks (finding 49).
+///
+/// Studio reads the answer itself, also when an AI started Studio. So the
+/// program must not take Studio for an AI, whose answers have another form.
 pub fn output(mut command: Command) -> std::io::Result<Output> {
-    if lock(&RUNNING).stopped {
+    for (name, _) in access::AI_TOOL_VARS {
+        command.env_remove(name);
+    }
+    command.env("KJK_ACTOR", access::PROGRAMS[0]);
+    let (stops, stopped) = {
+        let running = lock(&RUNNING);
+        (running.stops, running.stopped)
+    };
+    if stopped {
         return Err(std::io::Error::new(
             std::io::ErrorKind::Interrupted,
             "Studio is stopping child processes",
@@ -80,7 +97,7 @@ pub fn output(mut command: Command) -> std::io::Result<Output> {
     let child = Arc::new(Mutex::new(child));
     {
         let mut running = lock(&RUNNING);
-        if running.stopped {
+        if running.stopped || running.stops != stops {
             drop(running);
             let mut guard = lock(&child);
             let _ = guard.kill();
@@ -109,6 +126,60 @@ pub fn output(mut command: Command) -> std::io::Result<Output> {
     })
 }
 
+/// Starts `command` with its input and its outputs piped, and keeps it
+/// with the runs that `stop_all` stops, for a child that stays open, such
+/// as a bake that stays open for its area. Hides any console window on
+/// Windows.
+pub fn spawn_kept(mut command: Command) -> std::io::Result<Arc<Mutex<Child>>> {
+    let (stops, stopped) = {
+        let running = lock(&RUNNING);
+        (running.stops, running.stopped)
+    };
+    if stopped {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::Interrupted,
+            "Studio is stopping child processes",
+        ));
+    }
+    command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    let child = Arc::new(Mutex::new(command.spawn()?));
+    // `stop_all` may have run while the child started. It is then stopped
+    // here, as `output` does, so that no run outlives the switch or the
+    // close that stopped the others.
+    let mut running = lock(&RUNNING);
+    if running.stopped || running.stops != stops {
+        drop(running);
+        let mut guard = lock(&child);
+        let _ = guard.kill();
+        let _ = guard.wait();
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::Interrupted,
+            "Studio stopped child processes",
+        ));
+    }
+    running.children.push(child.clone());
+    Ok(child)
+}
+
+/// Stops a child that `spawn_kept` started, and forgets it.
+pub fn stop_kept(child: &Arc<Mutex<Child>>) {
+    lock(&RUNNING)
+        .children
+        .retain(|kept| !Arc::ptr_eq(kept, child));
+    let mut guard = lock(child);
+    let _ = guard.kill();
+    let _ = guard.wait();
+}
+
 /// Stops every run still going, waits for each killed child outside the
 /// `RUNNING` lock, and latches `stopped` so concurrent threads cannot spawn
 /// new children until `reset_stopped()` is called (finding 49).
@@ -116,6 +187,7 @@ pub fn stop_all() {
     let children = {
         let mut running = lock(&RUNNING);
         running.stopped = true;
+        running.stops += 1;
         std::mem::take(&mut running.children)
     };
     for child in children {

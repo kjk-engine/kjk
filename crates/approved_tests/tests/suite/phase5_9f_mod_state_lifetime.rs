@@ -484,7 +484,7 @@ fn save_load_resets_area_and_classic_pause_while_realtime_and_late_join_preserve
     // --- B2. Save with active built-in Classic mode is refused when a build lacks it ---
     let mut builtin_snap = classic_snap.clone();
     builtin_snap.active_sim_modes = vec![combat_rtwp::MOD_INDEX];
-    for sec in &mut builtin_snap.authority_components {
+    for sec in builtin_snap.authority_components.as_mut_vec() {
         sec.mod_id = combat_rtwp::MOD_ID.to_string();
     }
     let builtin_save = Save {

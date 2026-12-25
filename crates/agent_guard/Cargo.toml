@@ -1,0 +1,11 @@
+[package]
+name = "agent_guard"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "The path checks for commands that an AI sends, used by kjk Studio's agent link and by the mod service. It has no dependencies."
+
+[lints]
+workspace = true

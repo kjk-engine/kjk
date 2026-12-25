@@ -366,6 +366,8 @@ sync = "all_peers"
         game: Game::Kotor2,
         rules_override: None,
         layers,
+        foundation: Default::default(),
+        manager: Default::default(),
     };
     let host_profile = make_profile(vec![ProfileLayer {
         name: "sith-bleed".into(),
@@ -373,6 +375,7 @@ sync = "all_peers"
         enabled: true,
         path: Some(sim_mod_dir_host.clone()),
         namespace: None,
+        hidden_files: Vec::new(),
     }]);
     let guest_profile = make_profile(vec![
         ProfileLayer {
@@ -381,6 +384,7 @@ sync = "all_peers"
             enabled: true,
             path: Some(client_mod_dir.clone()),
             namespace: None,
+            hidden_files: Vec::new(),
         },
         ProfileLayer {
             name: "sith-bleed".into(),
@@ -388,6 +392,7 @@ sync = "all_peers"
             enabled: true,
             path: Some(sim_mod_dir_guest.clone()),
             namespace: None,
+            hidden_files: Vec::new(),
         },
     ]);
     let host_mount = ProfileMount::stage(host_profile, None, &game_root, None).unwrap();
@@ -409,6 +414,7 @@ sync = "all_peers"
         enabled: true,
         path: Some(client_mod_dir),
         namespace: None,
+        hidden_files: Vec::new(),
     }]);
     let client_mount = ProfileMount::stage(client_only_profile, None, &game_root, None).unwrap();
     let (client_digest, client_txi) = client_mount
@@ -525,6 +531,7 @@ fn duel_policy_refuses_client_mods_while_coop_accepts() {
         name: "host".into(),
         reconnect: None,
         client_mods: ClientModsSummary::default(),
+        target: Default::default(),
     };
     let guest = Credentials {
         name: "guest".into(),
@@ -605,6 +612,7 @@ fn connect_packet_fits_max_datagram_with_sixteen_long_client_mod_ids() {
         name: "player-with-sixteen-client-mods".into(),
         reconnect: Some(0xDEAD_BEEF_CAFE_BABE),
         client_mods: ClientModsSummary::from_ids(&long_ids),
+        target: Default::default(),
     };
     assert_eq!(creds.client_mods.count, 16);
 
@@ -661,6 +669,7 @@ fn server_duel_policy_refuses_guest_and_lobby_receives_client_mod_names_reliably
         name: name.into(),
         reconnect: None,
         client_mods: ClientModsSummary::from_ids(mods),
+        target: Default::default(),
     };
 
     // Case 1: duel server (`allow_client_mods = false`) refuses guest with client-only mods.
@@ -837,8 +846,11 @@ module = "missing.wasm"
             enabled: true,
             path: Some(mod_dir),
             namespace: None,
+            hidden_files: Vec::new(),
         }],
         rules_override: None,
+        foundation: Default::default(),
+        manager: Default::default(),
     };
     let loaded = kjk_game::profile::LoadedProfile::from_profile(profile, Some(tmp.path())).unwrap();
     assert_eq!(loaded.client_only_mods(), vec!["hud-mod".to_string()]);
@@ -1175,8 +1187,11 @@ fn stacked_module_archives_refuse_join_on_lower_copy_diff_and_lips_checks_restyp
                     enabled: true,
                     path: Some(dir.to_path_buf()),
                     namespace: None,
+                    hidden_files: Vec::new(),
                 })
                 .collect(),
+            foundation: Default::default(),
+            manager: Default::default(),
         };
         let mount = ProfileMount::stage(profile, None, &game_root, None).unwrap();
         mount.sim_content_digest_with(&BTreeMap::new()).unwrap().0
@@ -1240,6 +1255,7 @@ fn stacked_module_archives_refuse_join_on_lower_copy_diff_and_lips_checks_restyp
             name: "peer".into(),
             reconnect: None,
             client_mods: ClientModsSummary::default(),
+            target: Default::default(),
         };
         let refusal = Credentials::check(&creds(host_world), &creds(guest_world))
             .expect_err("join must be refused when stacked module conversations differ");
@@ -1698,6 +1714,7 @@ assets = true
                 enabled: true,
                 path: None,
                 namespace: None,
+                hidden_files: Vec::new(),
             },
             ProfileLayer {
                 name: "override".into(),
@@ -1705,6 +1722,7 @@ assets = true
                 enabled: true,
                 path: None,
                 namespace: None,
+                hidden_files: Vec::new(),
             },
             ProfileLayer {
                 name: "workshop".into(),
@@ -1712,6 +1730,7 @@ assets = true
                 enabled: true,
                 path: None,
                 namespace: None,
+                hidden_files: Vec::new(),
             },
             ProfileLayer {
                 name: "saber-recolour".into(),
@@ -1719,8 +1738,11 @@ assets = true
                 enabled: true,
                 path: Some(recolour_dir.clone()),
                 namespace: None,
+                hidden_files: Vec::new(),
             },
         ],
+        foundation: Default::default(),
+        manager: Default::default(),
     };
     let recolour_loaded = LoadedProfile::from_profile(recolour_profile, Some(tmp.path())).unwrap();
     let recolour_install =
@@ -1769,6 +1791,7 @@ assets = true
                     enabled: true,
                     path: None,
                     namespace: None,
+                    hidden_files: Vec::new(),
                 },
                 ProfileLayer {
                     name: "override".into(),
@@ -1776,6 +1799,7 @@ assets = true
                     enabled: true,
                     path: None,
                     namespace: None,
+                    hidden_files: Vec::new(),
                 },
                 ProfileLayer {
                     name: "workshop".into(),
@@ -1783,6 +1807,7 @@ assets = true
                     enabled: true,
                     path: None,
                     namespace: None,
+                    hidden_files: Vec::new(),
                 },
                 ProfileLayer {
                     name: tag.into(),
@@ -1790,8 +1815,11 @@ assets = true
                     enabled: true,
                     path: Some(dir),
                     namespace: None,
+                    hidden_files: Vec::new(),
                 },
             ],
+            foundation: Default::default(),
+            manager: Default::default(),
         };
         let loaded = LoadedProfile::from_profile(profile, Some(tmp.path())).unwrap();
         open_with_profile_in_store(&discovery, Game::Kotor2, &loaded, None, &store).unwrap()
@@ -1856,6 +1884,7 @@ sync = "all_peers"
                 enabled: true,
                 path: None,
                 namespace: None,
+                hidden_files: Vec::new(),
             },
             ProfileLayer {
                 name: "override".into(),
@@ -1863,6 +1892,7 @@ sync = "all_peers"
                 enabled: true,
                 path: None,
                 namespace: None,
+                hidden_files: Vec::new(),
             },
             ProfileLayer {
                 name: "workshop".into(),
@@ -1870,6 +1900,7 @@ sync = "all_peers"
                 enabled: true,
                 path: None,
                 namespace: None,
+                hidden_files: Vec::new(),
             },
             ProfileLayer {
                 name: "saber-recolour".into(),
@@ -1877,6 +1908,7 @@ sync = "all_peers"
                 enabled: true,
                 path: Some(recolour_dir),
                 namespace: None,
+                hidden_files: Vec::new(),
             },
             ProfileLayer {
                 name: "bleed-sim".into(),
@@ -1884,8 +1916,11 @@ sync = "all_peers"
                 enabled: true,
                 path: Some(sim_dir),
                 namespace: None,
+                hidden_files: Vec::new(),
             },
         ],
+        foundation: Default::default(),
+        manager: Default::default(),
     };
     let combo_loaded = LoadedProfile::from_profile(combo_profile, Some(tmp.path())).unwrap();
     let combo_install =

@@ -195,6 +195,7 @@ fn vfs_profile_staging_and_dirty_install_detection() {
                 path: None,
                 namespace: None,
                 enabled: true,
+                hidden_files: Vec::new(),
             },
             ProfileLayer {
                 name: "base-override".into(),
@@ -202,6 +203,7 @@ fn vfs_profile_staging_and_dirty_install_detection() {
                 path: None,
                 namespace: None,
                 enabled: true,
+                hidden_files: Vec::new(),
             },
             ProfileLayer {
                 name: "workshop".into(),
@@ -209,6 +211,7 @@ fn vfs_profile_staging_and_dirty_install_detection() {
                 path: None,
                 namespace: None,
                 enabled: true,
+                hidden_files: Vec::new(),
             },
             ProfileLayer {
                 name: "alpha".into(),
@@ -216,6 +219,7 @@ fn vfs_profile_staging_and_dirty_install_detection() {
                 path: Some(PathBuf::from("mods/alpha")),
                 namespace: None,
                 enabled: true,
+                hidden_files: Vec::new(),
             },
             ProfileLayer {
                 name: "beta".into(),
@@ -223,6 +227,7 @@ fn vfs_profile_staging_and_dirty_install_detection() {
                 path: Some(PathBuf::from("mods/beta")),
                 namespace: None,
                 enabled: true,
+                hidden_files: Vec::new(),
             },
             ProfileLayer {
                 name: "disabled".into(),
@@ -230,8 +235,11 @@ fn vfs_profile_staging_and_dirty_install_detection() {
                 path: Some(PathBuf::from("mods/disabled")),
                 namespace: None,
                 enabled: false,
+                hidden_files: Vec::new(),
             },
         ],
+        foundation: Default::default(),
+        manager: Default::default(),
     };
     let parsed_profile = Profile::from_toml(&profile.to_toml()).expect("profile TOML roundtrip");
     assert_eq!(profile, parsed_profile);
@@ -839,6 +847,7 @@ fn net_client_handshake_and_prediction_with_runtime_rulebook() {
         name: name.to_string(),
         reconnect: None,
         client_mods: net::handshake::ClientModsSummary::default(),
+        target: Default::default(),
     };
 
     let host_peer = net::Peer::Local(0);
@@ -1137,6 +1146,7 @@ fn game_loaded_profile_rules_and_install_isolation() {
             path: None,
             namespace: None,
             enabled: true,
+            hidden_files: Vec::new(),
         },
         ProfileLayer {
             name: "override".into(),
@@ -1144,6 +1154,7 @@ fn game_loaded_profile_rules_and_install_isolation() {
             path: None,
             namespace: None,
             enabled: true,
+            hidden_files: Vec::new(),
         },
         ProfileLayer {
             name: "mod-01".into(),
@@ -1151,6 +1162,7 @@ fn game_loaded_profile_rules_and_install_isolation() {
             path: Some(PathBuf::from("mods/01_base")),
             namespace: None,
             enabled: true,
+            hidden_files: Vec::new(),
         },
         ProfileLayer {
             name: "mod-02".into(),
@@ -1158,6 +1170,7 @@ fn game_loaded_profile_rules_and_install_isolation() {
             path: Some(PathBuf::from("mods/02_balance")),
             namespace: None,
             enabled: true,
+            hidden_files: Vec::new(),
         },
     ];
 
@@ -1168,6 +1181,8 @@ fn game_loaded_profile_rules_and_install_isolation() {
         game: Game::Kotor1,
         rules_override: None,
         layers: mod_layers.clone(),
+        foundation: Default::default(),
+        manager: Default::default(),
     };
     let mods_only_path = root.join("mods_only.toml");
     std::fs::write(&mods_only_path, mods_only_profile.to_toml()).expect("write mods_only");
@@ -1183,6 +1198,8 @@ fn game_loaded_profile_rules_and_install_isolation() {
         game: Game::Kotor1,
         rules_override: Some(PathBuf::from("rules_final.toml")),
         layers: mod_layers.clone(),
+        foundation: Default::default(),
+        manager: Default::default(),
     };
     let full_path = root.join("full.toml");
     std::fs::write(&full_path, full_profile.to_toml()).expect("write full profile");
@@ -1198,6 +1215,8 @@ fn game_loaded_profile_rules_and_install_isolation() {
         game: Game::Kotor1,
         rules_override: Some(PathBuf::from("bad_override.toml")),
         layers: mod_layers,
+        foundation: Default::default(),
+        manager: Default::default(),
     };
     let bad_path = root.join("bad.toml");
     std::fs::write(&bad_path, bad_profile.to_toml()).expect("write bad profile");
@@ -1357,6 +1376,7 @@ fn vfs_profile_world_data_coop_fingerprint() {
             path: None,
             namespace: None,
             enabled: true,
+            hidden_files: Vec::new(),
         },
         ProfileLayer {
             name: "override".into(),
@@ -1364,6 +1384,7 @@ fn vfs_profile_world_data_coop_fingerprint() {
             path: None,
             namespace: None,
             enabled: true,
+            hidden_files: Vec::new(),
         },
         ProfileLayer {
             name: "workshop".into(),
@@ -1371,6 +1392,7 @@ fn vfs_profile_world_data_coop_fingerprint() {
             path: None,
             namespace: None,
             enabled: true,
+            hidden_files: Vec::new(),
         },
     ];
 
@@ -1381,6 +1403,8 @@ fn vfs_profile_world_data_coop_fingerprint() {
         game: Game::Kotor1,
         rules_override: None,
         layers: stock_layers.clone(),
+        foundation: Default::default(),
+        manager: Default::default(),
     };
     let stock_mount =
         ProfileMount::stage(stock_profile, Some(&root), &install_dir, None).expect("stage stock");
@@ -1396,6 +1420,8 @@ fn vfs_profile_world_data_coop_fingerprint() {
         game: Game::Kotor1,
         rules_override: None,
         layers: no_ovr_layers,
+        foundation: Default::default(),
+        manager: Default::default(),
     };
     let no_ovr_mount =
         ProfileMount::stage(no_ovr_profile, Some(&root), &install_dir, None).expect("no override");
@@ -1413,6 +1439,7 @@ fn vfs_profile_world_data_coop_fingerprint() {
                 path: Some(path.clone()),
                 namespace: None,
                 enabled: true,
+                hidden_files: Vec::new(),
             });
         }
         ProfileMount::stage(
@@ -1422,6 +1449,8 @@ fn vfs_profile_world_data_coop_fingerprint() {
                 game: Game::Kotor1,
                 rules_override: None,
                 layers,
+                foundation: Default::default(),
+                manager: Default::default(),
             },
             Some(&root),
             &install_dir,
@@ -1488,6 +1517,7 @@ fn vfs_profile_world_data_coop_fingerprint() {
         name: name.to_string(),
         reconnect: None,
         client_mods: net::handshake::ClientModsSummary::default(),
+        target: Default::default(),
     };
 
     let host_peer = net::Peer::Local(0);
@@ -1605,5 +1635,59 @@ fn vfs_profile_world_data_coop_fingerprint() {
     );
     assert_eq!(ok_client.seat(), Some(Seat(0)));
 
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// The Default profile that the mod manager makes for each game loads what
+/// no profile loads. An install opened with it has the digests of an install
+/// opened without a profile, so co-op, the area caches and the patch cache
+/// see no change for a player who never touches mods (plan section 25).
+/// It opens the install through the game crate, which only the `rig` feature
+/// links, as `game_loaded_profile_rules_and_install_isolation` does.
+#[cfg(feature = "rig")]
+#[test]
+fn default_profile_matches_no_profile() {
+    approved_tests::init_stage_plugins();
+    let root = std::env::temp_dir().join(format!("kjk-default-profile-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    // The program's name tells the two games apart.
+    for (game, program) in [
+        (Game::Kotor1, "swkotor.exe"),
+        (Game::Kotor2, "swkotor2.exe"),
+    ] {
+        let install_dir = root.join(game.key());
+        write_fixture_files(
+            &install_dir,
+            &[
+                ("chitin.key", &empty_chitin_key()),
+                ("dialog.tlk", b"TLK V3.0"),
+                ("modules/placeholder.txt", b"module-data"),
+                ("override/base.dlg", b"BASE_DLG"),
+                (program, b"MZ"),
+            ],
+        );
+        let profile = Profile::stock("Default", game);
+        assert!(profile.is_stock_equivalent(), "{game:?}");
+        let path = root.join(format!("default-{}.toml", game.key()));
+        std::fs::write(&path, profile.to_toml()).expect("write the Default profile");
+        let loaded =
+            kjk_game::profile::LoadedProfile::from_file(&path).expect("load the Default profile");
+        let discovery = vfs::Discovery {
+            installs: vec![vfs::install_at(game, &install_dir).expect("synthetic install")],
+            refusals: Vec::new(),
+        };
+        let plain = kjk_game::installs::open(&discovery, game).expect("open without a profile");
+        let profiled = kjk_game::installs::open_with_profile(&discovery, game, &loaded, None)
+            .expect("open with the Default profile");
+        assert_eq!(
+            profiled.fast_world_digest(),
+            plain.fast_world_digest(),
+            "{game:?}"
+        );
+        assert_eq!(profiled.sim_profile_digest(), None, "{game:?}");
+        assert_eq!(plain.sim_profile_digest(), None, "{game:?}");
+        assert_eq!(profiled.full_profile_digest(), None, "{game:?}");
+        assert_eq!(plain.full_profile_digest(), None, "{game:?}");
+    }
     let _ = std::fs::remove_dir_all(&root);
 }

@@ -195,8 +195,12 @@ pub fn movers(bsp: &Bsp) -> Vec<Mover> {
                 let model = &bsp.models[*index];
                 let rest = rests.get(index).copied().unwrap_or([0.0; 3]);
                 (
-                    std::array::from_fn(|axis| min[axis].min(model.min[axis] + rest[axis])),
-                    std::array::from_fn(|axis| max[axis].max(model.max[axis] + rest[axis])),
+                    std::array::from_fn(|axis| {
+                        collision::vector::fmin(min[axis], model.min[axis] + rest[axis])
+                    }),
+                    std::array::from_fn(|axis| {
+                        collision::vector::fmax(max[axis], model.max[axis] + rest[axis])
+                    }),
                 )
             },
         );

@@ -334,7 +334,7 @@ impl Prop {
         if !sides.iter().any(|side| *side >= SMALLEST_SIDE) {
             return None;
         }
-        let size = sides.map(|side| side.max(SMALLEST_SIDE));
+        let size = sides.map(|side| crate::fmax(side, SMALLEST_SIDE));
         let local = [0, 1, 2].map(|axis| (low[axis] + high[axis]) * 0.5 * self.scale);
         let (sin, cos) = sin_cos_deg(self.yaw);
         let centre = [
@@ -382,7 +382,7 @@ impl Panel {
         if !sides.iter().any(|side| *side >= SMALLEST_SIDE) {
             return None;
         }
-        let size = sides.map(|side| side.max(SMALLEST_SIDE));
+        let size = sides.map(|side| crate::fmax(side, SMALLEST_SIDE));
         let centre = [
             self.position[0],
             self.position[1],
@@ -400,6 +400,9 @@ impl Panel {
 
 impl Effect {
     /// The way this effect points, of length 1 (game space).
+    ///
+    /// Visual emitter direction only; never enters simulation state or digests.
+    #[allow(clippy::disallowed_methods)]
     pub fn forward(&self) -> [f32; 3] {
         let (yaw_sin, yaw_cos) = self.yaw.to_radians().sin_cos();
         let (pitch_sin, pitch_cos) = self.pitch.to_radians().sin_cos();
@@ -541,8 +544,23 @@ pub struct AreaFile {
     pub sun: Option<Sun>,
 }
 
+impl AreaFile {
+    /// The name and the place of each thing that the file puts into the area.
+    pub fn places(&self) -> impl Iterator<Item = (&str, [f32; 3])> {
+        let props = self.props.iter().map(|prop| (&prop.name, prop.position));
+        let panels = (self.panels.iter()).map(|panel| (&panel.name, panel.position));
+        let effects = self.effects.iter().map(|effect| (&effect.name, effect.at));
+        let lights = self.lights.iter().map(|light| (&light.name, light.at));
+        let lamps = self.lamps.iter().map(|lamp| (&lamp.name, lamp.at));
+        (props.chain(panels).chain(effects))
+            .chain(lights)
+            .chain(lamps)
+            .map(|(name, at)| (name.as_str(), at))
+    }
+}
+
 /// `the <kind> "<name>"`, the owner named in an entry's errors.
-fn owner(kind: EntryKind, name: &str) -> String {
+pub fn owner(kind: EntryKind, name: &str) -> String {
     format!("the {} {name:?}", kind.word())
 }
 

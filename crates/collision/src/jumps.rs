@@ -11,6 +11,7 @@ use crate::player::{
     BASE_SPEED, GRAVITY, HALF_WIDTH, SOLE_Z, STAND_HEIGHT, STEP_HEIGHT,
     WALKABLE_NORMAL_Z as WALK_NORMAL,
 };
+use crate::vector::DetFloat as _;
 use crate::{CollisionWorld, Contents, Extents, UNIT};
 
 /// JA's step height in metres (`18 * 0.0254 = 0.4572` m).
@@ -75,7 +76,7 @@ pub fn airtime(height: f32, rise: f32) -> Option<f32> {
 /// without crouch lift.
 pub fn jump_reach(height: f32, run_speed_mps: f32) -> (f32, f32) {
     let rise = max_jump_rise(height);
-    let flat = airtime(height, 0.0).unwrap_or(0.0) * run_speed_mps.max(0.0);
+    let flat = airtime(height, 0.0).unwrap_or(0.0) * run_speed_mps.fmax(0.0);
     (rise, flat)
 }
 
@@ -187,7 +188,7 @@ pub fn link_lands_with_lip(
     let lift = if drop {
         STEP
     } else {
-        rise.max(0.0) + arc_lip_m
+        rise.fmax(0.0) + arc_lip_m
     };
     let up = trace(start, [start[0], start[1], start[2] + lift]);
     if up.start_solid {

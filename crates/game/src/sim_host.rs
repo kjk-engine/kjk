@@ -19,7 +19,7 @@
 //! and plans the module on a thread of its own (the sim's level and the
 //! scene: `lifecycle::Installer`). Once it is ready the plan is committed
 //! (the world swaps in one call, recorded as an install), the new scene
-//! replaces the old (`SceneContent`, `SceneSwap`), and stepping goes on
+//! replaces the old (`ActiveScenes`, `SceneSwap`), and stepping goes on
 //! from the tick it stopped at. A transition that fails to plan (its
 //! module, arriving at its tag) is not asked for again; the world goes on
 //! where it is. A replay installs the modules its recording did, after
@@ -55,7 +55,7 @@ use sim::{
 use crate::lifecycle::{HintAsk, Installer, Prepared};
 use crate::pad::Actions;
 use crate::play::BodyScene;
-use crate::scene::{Headless, SceneContent};
+use crate::scene::{Headless, set_primary_scene_commands};
 use crate::settings::{Action, MouseFeel};
 use crate::sim_worker::{HostLink, Order, OrderInput, Prepare, Stepper, Wait, WorldSlot};
 use crate::solo::Solo;
@@ -567,9 +567,28 @@ pub fn shown_ms(presented: &Presented, waited: Option<&Waited>) -> f64 {
 #[derive(Resource)]
 pub struct SceneSwap {
     pub generation: u32,
+    /// Monotonic session counter: increments ONLY on a true session reset
+    /// (new game, save reload, menu return), NOT on ordinary module transitions.
+    pub session_generation: u32,
+    /// Seamless primary-cell promotion counter (`PR 4.3a` / `M4-9` / `M4-10`):
+    /// increments when primary cell changes across an open portal seam WITHOUT
+    /// incrementing `generation`, preserving camera rig, lock-on, FX, severing,
+    /// and Classic RTwP HUD state.
+    pub cell_rev: u64,
     pub body: Option<Vec<usize>>,
     pub level: Level,
     pub scene: bool,
+    /// Module archive resolver already opened off-thread by `Installer::prepare`,
+    /// handed straight to `dialogue_view` to avoid main-thread archive opens.
+    pub resolver: Option<Arc<vfs::resolver::Resolver>>,
+}
+
+impl SceneSwap {
+    /// Seamlessly updates `level` and bumps `cell_rev` without incrementing `generation`.
+    pub fn promote_primary_cell(&mut self, level: Level) {
+        self.level = level;
+        self.cell_rev = self.cell_rev.wrapping_add(1);
+    }
 }
 
 /// The loading screen's state, for the view that draws it
@@ -595,6 +614,40 @@ pub struct Loading {
     /// When the install started, and whether its screen (image) came.
     pub started: Option<Instant>,
     pub screen: bool,
+}
+
+impl Loading {
+    /// The loading screen of `module`, which begins to load now. `screen` is
+    /// what it shows, if that is here. `images` is how many images were set
+    /// before.
+    pub(crate) fn of_module(
+        module: String,
+        screen: Option<crate::lifecycle::LoadingScreen>,
+        images: u32,
+    ) -> Loading {
+        let mut loading = Loading {
+            active: true,
+            module,
+            images,
+            started: Some(Instant::now()),
+            ..Loading::default()
+        };
+        if let Some(screen) = screen {
+            loading.show(screen);
+        }
+        loading
+    }
+
+    /// What the screen shows is here.
+    fn show(&mut self, screen: crate::lifecycle::LoadingScreen) {
+        self.image = screen.image;
+        self.image_name = screen.name;
+        self.bar = screen.bar;
+        self.images += 1;
+        self.title = screen.title;
+        self.screen = true;
+        self.progress = self.progress.max(0.1);
+    }
 }
 
 enum Source {
@@ -941,6 +994,7 @@ enum JobMessage {
 pub(crate) struct Job {
     pub request: Request,
     receiver: Mutex<Receiver<JobMessage>>,
+    cancel: Arc<std::sync::atomic::AtomicBool>,
     pub started: Instant,
     /// A `module` command asked for it.
     commanded: bool,
@@ -952,10 +1006,17 @@ pub(crate) struct Job {
     hints: Mutex<Option<sim::script::Hints>>,
 }
 
+impl Drop for Job {
+    fn drop(&mut self) {
+        self.cancel
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+}
+
 impl Job {
-    /// Starts planning `request` with `installer` on a thread of its own
-    /// (with its scene when `scene`, `delay` late), and shows the loading
-    /// screen for it, with a hint when `ask` is given.
+    /// Starts planning `request` with `installer` through `StreamLoader` at
+    /// `P0Critical` (with its scene when `scene`, `delay` late), and shows the
+    /// loading screen for it, with a hint when `ask` is given.
     pub(crate) fn spawn(
         installer: Arc<Installer>,
         request: Request,
@@ -966,35 +1027,57 @@ impl Job {
     ) -> Job {
         let (sender, receiver) = channel();
         let job_request = request.clone();
-        std::thread::spawn(move || {
-            let mut ask = ask;
-            let screen = installer.loading_screen(&job_request.module, ask.as_mut());
-            let hints = ask.map(|ask| ask.hints);
-            let _ = sender.send(JobMessage::Screen(Box::new(screen), hints));
-            let progress = sender.clone();
-            std::thread::sleep(delay);
-            let prepared = installer.prepare_with(&job_request, scene, &move |done| {
-                let _ = progress.send(JobMessage::Progress(done));
-            });
-            let _ = sender.send(JobMessage::Prepared(Box::new(prepared)));
-        });
+        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let key = crate::stream_loader::CellKey::module(installer.game, &request.module);
+        let loader = Arc::clone(crate::stream_loader::StreamLoader::global());
+        let cancel_worker = Arc::clone(&cancel);
+        let loader_for_work = Arc::clone(&loader);
+        loader.spawn_foreground(
+            key,
+            Duration::ZERO,
+            Arc::clone(&cancel),
+            move |warm, _budget| {
+                let mut ask = ask;
+                // Always compute loading screen and hints fresh from live world
+                // state at transition start (never from a speculative preload),
+                // and send Screen BEFORE any non-zero delay (L1).
+                let screen = installer.loading_screen(&job_request.module, ask.as_mut());
+                let hints = ask.map(|ask| ask.hints);
+                let _ = sender.send(JobMessage::Screen(Box::new(screen), hints));
+                if !delay.is_zero() {
+                    let deadline = Instant::now() + delay;
+                    while Instant::now() < deadline {
+                        if cancel_worker.load(std::sync::atomic::Ordering::Acquire) {
+                            if let Some(w) = warm {
+                                crate::stream_loader::drop_off_thread(w);
+                            }
+                            return;
+                        }
+                        let rem = deadline.saturating_duration_since(Instant::now());
+                        std::thread::sleep(rem.min(Duration::from_millis(5)));
+                    }
+                }
+                let progress = sender.clone();
+                let prepared = crate::stream_loader::prepare_foreground(
+                    &loader_for_work,
+                    &installer,
+                    &job_request,
+                    scene,
+                    warm,
+                    &cancel_worker,
+                    &move |done| {
+                        let _ = progress.send(JobMessage::Progress(done));
+                    },
+                );
+                let _ = sender.send(JobMessage::Prepared(Box::new(prepared)));
+            },
+        );
         info!(target: "lifecycle", module = %request.module, arrival = ?request.arrival, "installing");
-        *loading = Loading {
-            active: true,
-            module: request.module.clone(),
-            title: None,
-            image: None,
-            images: loading.images,
-            image_name: None,
-            bar: None,
-            progress: 0.0,
-            committed: None,
-            started: Some(Instant::now()),
-            screen: false,
-        };
+        *loading = Loading::of_module(request.module.clone(), None, loading.images);
         Job {
             request,
             receiver: Mutex::new(receiver),
+            cancel,
             started: Instant::now(),
             commanded: false,
             expect: None,
@@ -1015,13 +1098,7 @@ impl Job {
             match message {
                 Ok(JobMessage::Screen(screen, hints)) => {
                     *self.hints.lock().expect("the job hints lock") = hints;
-                    loading.image = screen.image;
-                    loading.image_name = screen.name;
-                    loading.bar = screen.bar;
-                    loading.images += 1;
-                    loading.title = screen.title;
-                    loading.screen = true;
-                    loading.progress = loading.progress.max(0.1);
+                    loading.show(*screen);
                 }
                 Ok(JobMessage::Progress(progress)) => {
                     loading.progress = loading.progress.max(progress);
@@ -1100,6 +1177,7 @@ struct Authority {
     metrics: StepMetrics,
     lifecycle: Option<Lifecycle>,
     job: Option<Job>,
+    preload: crate::preload::PreloadController,
     /// Transitions that failed to plan, as (module, arrival): not asked
     /// for again while the step still asks for one, so a player pressing
     /// into a door does not reload it every step. A step that asks for none
@@ -1108,6 +1186,7 @@ struct Authority {
     declined: Vec<(String, Option<String>)>,
     installs: Vec<Installed>,
     generation: u32,
+    session_generation: u32,
     /// The session: the server, the player's client, the loopback.
     solo: Solo,
     /// A live world's ticks streamed to the run's folder (a replay's are
@@ -1350,6 +1429,7 @@ impl Plugin for SimHostPlugin {
         app.add_plugins((crate::pad::PadPlugin, crate::camera_tune::CameraTunePlugin))
             .init_resource::<Waited>()
             .init_resource::<CameraAim>()
+            .init_resource::<crate::preload::PreloadIntent>()
             .init_resource::<ReloadRequest>()
             .init_resource::<crate::save_view::SaveRequest>()
             .init_resource::<crate::save_view::SaveOutcome>()
@@ -1375,7 +1455,11 @@ impl Plugin for SimHostPlugin {
                         (duel, advance, save_world, autosave, script_music)
                             .chain()
                             .run_if(resource_exists::<Authority>),
-                        (crate::net_join::advance, crate::net_join::leave_ended)
+                        (
+                            crate::net_join::advance,
+                            crate::net_cells::follow,
+                            crate::net_join::leave_ended,
+                        )
                             .chain()
                             .run_if(crate::net_join::joined),
                     )
@@ -1393,12 +1477,18 @@ impl Plugin for SimHostPlugin {
                     .chain(),
             )
             .add_systems(
+                First,
+                crate::net_cells::begin_frame.run_if(crate::net_join::joined),
+            )
+            .add_systems(
                 Last,
                 (
                     (write_transcript, write_session)
                         .chain()
                         .run_if(resource_exists::<Authority>),
-                    crate::net_join::flush.run_if(crate::net_join::joined),
+                    (crate::net_join::flush, crate::net_cells::end_frame)
+                        .chain()
+                        .run_if(crate::net_join::joined),
                 ),
             )
             .add_systems(Update, grab_cursor.run_if(resource_exists::<PlayerCursor>));
@@ -1444,6 +1534,12 @@ pub fn install(app: &mut World, setup: SimSetup) -> Result<(), String> {
             level.combat_modes(),
         ));
         app.insert_resource(crate::profile::ActiveRules(Arc::clone(&rulebook)));
+        app.insert_resource(crate::profile::SavedLayers(
+            view_profile
+                .as_ref()
+                .map(|loaded| loaded.saved_layers.clone())
+                .unwrap_or_else(Vec::new),
+        ));
         if let Some(mut ui) = app.get_resource_mut::<crate::ui_view::Ui>() {
             ui.vm.bus.clear_all_mods();
         }
@@ -1492,6 +1588,8 @@ pub fn install(app: &mut World, setup: SimSetup) -> Result<(), String> {
         {
             warn!(target: "mods", "failed to mount view_wasm mods: {err}");
         }
+        // The session's profile alone plays from now on.
+        crate::installs::play_profiles(view_profile.iter().cloned().collect());
         let campaign = level
             .module()
             .and_then(|module| vfs::Game::from_key(&module.game))
@@ -1640,12 +1738,26 @@ pub fn install(app: &mut World, setup: SimSetup) -> Result<(), String> {
             Presented::shared(last.clone()),
             vec![last.clone()],
         ));
+        // The first module's resolver, as a later area change hands in its
+        // own. Without it, the video memory pressure system could not read a
+        // texture of the first area again, and dialogue would open the
+        // module's archives on the main thread at its first line.
+        let resolver = (lifecycle.as_ref())
+            .zip(world.level().module())
+            .and_then(|(lifecycle, module)| lifecycle.installer.resolver(&module.name).ok())
+            .map(Arc::new);
         app.insert_resource(SceneSwap {
             generation: 0,
+            session_generation: 1,
+            cell_rev: 0,
             body: None,
             level: world.level().clone(),
             scene: false,
+            resolver,
         });
+        app.init_resource::<crate::presented_universe::PresentedUniverse>();
+        app.init_resource::<crate::presented_universe::ActiveLevels>();
+        app.init_resource::<crate::stream_policy::StreamPolicy>();
         app.get_resource_or_insert_with(States::default)
             .0
             .extend(states.0);
@@ -1681,9 +1793,11 @@ pub fn install(app: &mut World, setup: SimSetup) -> Result<(), String> {
             metrics: StepMetrics::default(),
             lifecycle,
             job: None,
+            preload: crate::preload::PreloadController::new(),
             declined: Vec::new(),
             installs: Vec::new(),
             generation: 0,
+            session_generation: 1,
             solo,
             flight,
             autosave_asked: false,
@@ -2667,6 +2781,7 @@ impl Authority {
         if !commanded && expect.is_none() && self.declined.contains(&key) {
             return false;
         }
+        self.preload.on_transition(&request.module);
         let installer = lifecycle.installer.clone();
         let scene = lifecycle.body.is_some();
         info!(
@@ -2677,18 +2792,17 @@ impl Authority {
             "planning"
         );
         self.solo.installing(&request);
-        self.job = Some(Job {
-            commanded,
-            expect,
-            ..Job::spawn(
-                installer,
-                request,
-                Some(ask),
-                scene,
-                Duration::ZERO,
-                loading,
-            )
-        });
+        let mut job = Job::spawn(
+            installer,
+            request,
+            Some(ask),
+            scene,
+            Duration::ZERO,
+            loading,
+        );
+        job.commanded = commanded;
+        job.expect = expect;
+        self.job = Some(job);
         true
     }
 
@@ -2726,6 +2840,29 @@ impl Authority {
     }
 }
 
+/// What a save records beside the world. That is the time played and the
+/// layers of the profile that the session loaded (`saves::Meta::profile_layers`).
+#[derive(bevy::ecs::system::SystemParam)]
+struct SaveRecord<'w> {
+    played: Option<Res<'w, crate::save_view::Played>>,
+    layers: Option<Res<'w, crate::profile::SavedLayers>>,
+}
+
+impl SaveRecord<'_> {
+    /// The time played now, in whole seconds. None when it is unknown.
+    fn played(&self) -> Option<u64> {
+        self.played.as_ref().and_then(|played| played.now())
+    }
+
+    /// The profile's layers. A session without a profile records none.
+    fn layers(&self) -> Vec<saves::ProfileLayerMeta> {
+        self.layers
+            .as_ref()
+            .map(|layers| layers.0.clone())
+            .unwrap_or_else(Vec::new)
+    }
+}
+
 /// A save asked for (`save_view`), made between ticks: the world as it
 /// stands and the script VM's state, written with what the screens show of
 /// it, unless KOTOR would refuse it now (`saves::refusal`, a module
@@ -2734,10 +2871,7 @@ fn save_world(
     mut authority: ResMut<Authority>,
     mut request: ResMut<crate::save_view::SaveRequest>,
     mut outcome: ResMut<crate::save_view::SaveOutcome>,
-    (made, played): (
-        Option<Res<crate::character::Made>>,
-        Option<Res<crate::save_view::Played>>,
-    ),
+    (made, record): (Option<Res<crate::character::Made>>, SaveRecord),
     showing: Option<Res<crate::movie_view::Showing>>,
     own: Option<Res<OwnSeat>>,
     settings: Option<Res<crate::settings::Settings>>,
@@ -2758,8 +2892,9 @@ fn save_world(
         Recorded {
             character,
             party: asked.party,
-            played: played.and_then(|played| played.now()),
+            played: record.played(),
             shot: asked.shot,
+            layers: record.layers(),
         },
         movie,
         seat,
@@ -2816,6 +2951,8 @@ struct Recorded {
     played: Option<u64>,
     /// The screenshot written beside the save (`save_shot`).
     shot: Option<std::sync::Arc<crate::save_shot::Picture>>,
+    /// The profile's layers that were on (`saves::Meta::profile_layers`).
+    layers: Vec<saves::ProfileLayerMeta>,
 }
 
 /// The world saved into `slot`, named `name`, in the area called `area`,
@@ -2875,6 +3012,7 @@ fn store(
             .iter()
             .map(saves::SavedModMeta::from_record)
             .collect(),
+        profile_layers: made.layers,
         ..saves::Meta::default()
     };
     let tick = snapshot.tick;
@@ -3052,6 +3190,7 @@ fn probe_host_clock_offset(
         .init_resource::<MenuHush>()
         .init_resource::<ReloadRequest>()
         .init_resource::<CameraAim>()
+        .init_resource::<crate::preload::PreloadIntent>()
         .init_resource::<States>()
         .insert_resource(RunFolder(dir.clone()));
 
@@ -3219,10 +3358,7 @@ fn autosave(
         Option<Res<FromSave>>,
         Commands,
     ),
-    (ui, played): (
-        Option<Res<crate::ui_view::Ui>>,
-        Option<Res<crate::save_view::Played>>,
-    ),
+    (ui, record): (Option<Res<crate::ui_view::Ui>>, SaveRecord),
 ) {
     // The newest module came from a save: the game's first, loaded from
     // the menu, or a save loaded in place.
@@ -3286,8 +3422,9 @@ fn autosave(
         Recorded {
             character,
             party,
-            played: played.and_then(|played| played.now()),
+            played: record.played(),
             shot: None,
+            layers: record.layers(),
         },
         movie,
         seat,
@@ -3335,6 +3472,8 @@ fn reload_start(
          or the save is not in one.",
     )?;
     info!(target: "saves", id, module = %request.module, "reloading");
+    authority.preload.clear();
+    crate::stream_loader::StreamLoader::global().cancel_all();
     let ask = HintAsk {
         hints: save.script.hints,
         visited: save.snapshot.visited(&request.module),
@@ -3570,13 +3709,26 @@ fn advance(
         Res<CameraAim>,
         Option<Res<crate::lifecycle_view::Picture>>,
     ),
-    (bar_use, wheel, mut replay, mut mod_logs, mut mod_floaties, mut stealth_latch): (
+    (
+        bar_use,
+        wheel,
+        mut replay,
+        mut mod_logs,
+        mut mod_floaties,
+        mut stealth_latch,
+        last_cam,
+        mod_cursor,
+        preload_intent,
+    ): (
         Option<Res<crate::hud_api::BarUse>>,
         Option<Res<crate::hud_api::ActionWheelState>>,
         Option<ResMut<crate::photo_mode::Replay>>,
         Option<ResMut<crate::message_log::IncomingModCombatLogs>>,
         Option<ResMut<crate::floaty_view::IncomingModFloatingFeedback>>,
         Option<ResMut<crate::combat_modes::StealthToggleLatch>>,
+        Option<Res<crate::view_mods::LastSceneCamera>>,
+        Option<Res<crate::view_mods::ModCursor>>,
+        Option<Res<crate::preload::PreloadIntent>>,
     ),
 ) {
     let authority = &mut *authority;
@@ -3794,9 +3946,8 @@ fn advance(
         match committed {
             Ok((prepared, announcement, commit_ms)) => {
                 let after = authority.world.snapshot();
-                authority
-                    .solo
-                    .installed(announcement.clone(), &after, authority.world.level());
+                let level = authority.world.level();
+                (authority.solo).installed(announcement.clone(), &after, level, was_reload);
                 if was_reload {
                     // A reload does not replay.
                     authority.record_anew(&after, &folder.0);
@@ -3855,6 +4006,9 @@ fn advance(
                 authority.reset_clock(after.tick);
                 authority.last = after;
                 authority.generation += 1;
+                if was_reload {
+                    authority.session_generation += 1;
+                }
                 let mut body = None;
                 let scene = prepared.scene.is_some();
                 if let Some(scene) = prepared.scene {
@@ -3866,13 +4020,20 @@ fn advance(
                         }
                         None => scene,
                     };
-                    commands.insert_resource(SceneContent(Box::new(scene)));
+                    set_primary_scene_commands(&mut commands, Box::new(scene));
                 }
+                commands.insert_resource(crate::made::Forecast::new(
+                    authority.world.level().name(),
+                    prepared.plan.facts.made,
+                ));
                 *swap = SceneSwap {
                     generation: authority.generation,
+                    session_generation: authority.session_generation,
+                    cell_rev: swap.cell_rev,
                     body,
                     level: authority.world.level().clone(),
                     scene,
+                    resolver: prepared.resolver,
                 };
                 loading.progress = 1.0;
                 loading.committed = Some(Instant::now());
@@ -4265,7 +4426,6 @@ fn advance(
     let mut orders = Vec::new();
     let due_len = due.len();
     let last_due = due.last().map(|(tick, _)| *tick);
-    let module = authority.world.level().name().to_owned();
     let queued = matches!(step_mode, StepMode::Queued);
     for (tick, msec) in due {
         let start_ms = rate.time_ms(tick - 1);
@@ -4588,23 +4748,62 @@ fn advance(
         held_while_waiting =
             caught.held_up && (authority.job.is_some() || (live && authority.on_break()));
     }
+    // Opportunistic KOTOR transition preloading (PR 1.3 + Guardrail): disabled
+    // during replays, paused in combat on Potato, respects low-memory floor,
+    // zero Snapshot::clone per frame (`M6`), frame-time dwell (`H8`), live
+    // `LastSceneCamera` yaw/pitch in radians (`High #4`), and explicit RTwP
+    // cursor hover (`ModCursor::pick`, `High #5`, `Medium #6`, `Low #15`).
+    if authority.job.is_none()
+        && let Some(lifecycle) = &authority.lifecycle
+    {
+        let is_replay = matches!(authority.source, Source::Replay { .. });
+        // Under video memory pressure, the next area's scene is not built
+        // ahead: its textures would only be freed again (`video_memory`).
+        let want_scene = lifecycle.body.is_some()
+            && crate::video_memory::pressure() == crate::video_memory::Pressure::Normal;
+        let installer = lifecycle.installer.clone();
+        let seat = authority.seat;
+        let cam_angles = last_cam
+            .as_deref()
+            .filter(|c| c.viewport_w > 0.0)
+            .map(|c| (c.yaw.to_radians(), c.pitch.to_radians()));
+        // When `ModCursor` is present (live play), cursor pick is authoritative
+        // (`None` when not hovering anything, avoiding stale fallback hover, `Low #15`).
+        // Automatic crosshair targeting (`Targeted::object`) is intentionally NOT
+        // treated as an explicit hover so walk-past `DWELL_SECS` stays intact (`Medium #6`).
+        let hovered_entity = match mod_cursor.as_deref() {
+            Some(cursor) => cursor
+                .pick
+                .filter(|p| p.entity_id != mod_abi::NO_ID)
+                .map(|p| sim::SimId(p.entity_id)),
+            None => preload_intent.as_deref().and_then(|i| i.hovered_entity),
+        };
+        let intent = crate::preload::PreloadIntent {
+            camera_yaw: cam_angles
+                .map(|(yaw, _)| yaw)
+                .or_else(|| preload_intent.as_deref().and_then(|i| i.camera_yaw)),
+            camera_pitch: cam_angles
+                .map(|(_, pitch)| pitch)
+                .or_else(|| preload_intent.as_deref().and_then(|i| i.camera_pitch)),
+            hovered_entity,
+        };
+        authority.preload.tick_with_intent(
+            &installer,
+            &authority.last,
+            &swap.level,
+            seat,
+            is_replay,
+            want_scene,
+            time.delta_secs(),
+            &intent,
+        );
+    }
     // Where the play is, for a crash's report.
-    let last = &authority.last;
-    crate::crash::note(|crumbs| {
-        crumbs.tick = last.tick;
-        if crumbs.module != module {
-            module.clone_into(&mut crumbs.module);
-        }
-        let talk = last.talk.conversations.first();
-        if crumbs
-            .conversation
-            .as_ref()
-            .map(|(dialog, entry)| (dialog.as_str(), *entry))
-            != talk.map(|talk| (talk.dialog.as_str(), talk.entry))
-        {
-            crumbs.conversation = talk.map(|talk| (talk.dialog.clone(), talk.entry));
-        }
-    });
+    crate::crash::note_play(
+        &authority.last,
+        authority.world.level(),
+        Some(authority.seat),
+    );
     let tick_ms = 1000.0 / f64::from(rate.hz());
     let dt_ms = time.delta_secs_f64() * 1000.0;
     let issued_tick = authority
@@ -4828,23 +5027,18 @@ fn write_transcript_for(authority: &Authority, folder: &std::path::Path, written
         return;
     };
     let installer = &lifecycle.installer;
-    let strref = |strref| installer.text(strref);
     let names = crate::transcript::speakers(&authority.last, level);
     let mut text = String::new();
     let mut tokens = crate::transcript::tokens(&talk[..*written]);
     for line in &talk[*written..] {
         let player = sim::persona::of(&authority.last.personas, sim::Seat(0));
         for written in
-            crate::transcript::transcript(&strref, library, &names, (&mut tokens, player), line)
+            crate::transcript::transcript(installer, library, &names, (&mut tokens, player), line)
         {
             text.push_str(&written);
             text.push('\n');
         }
     }
-    // The file holds the letters the game's bytes stand for.
-    let text = installer
-        .code_page()
-        .readable(&fmt_odyssey::code_page_bytes(&text));
     *written = talk.len();
     let path = folder.join("transcript.txt");
     let appended = std::fs::OpenOptions::new()

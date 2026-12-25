@@ -5,6 +5,7 @@
 //! split strikes to each side on alternate frames), with a reach and the
 //! toss's push. Whether a kick floors the one it hits is decided here too.
 
+use sim_core::math::DetFloat as _;
 use sim_world::math::{self, Vec3};
 use sim_world::motion::is_knockdown;
 use sim_world::motion::{Anim, AnimTable, MotionState};
@@ -67,7 +68,7 @@ pub fn kick(ps: &MotionState, anims: &AnimTable, now: u64) -> Option<Kick> {
 /// How far (percent) the split kick has played at `timer` ms left, at its
 /// slowed speed (`motion::clip_speed`).
 pub fn split_pct(anims: &AnimTable, timer: i32, book: &rules::RuleBook) -> i32 {
-    let speed = sim_world::motion::clip_speed_with_rules(BOTH_A7_KICK_RL, book).max(f32::EPSILON);
+    let speed = sim_world::motion::clip_speed_with_rules(BOTH_A7_KICK_RL, book).fmax(f32::EPSILON);
     let total = (anims.get(BOTH_A7_KICK_RL).length_ms() as f32 / speed).round() as i32;
     if total > 0 {
         (total - timer) * 100 / total

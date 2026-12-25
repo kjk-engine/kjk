@@ -484,6 +484,21 @@ item gone leaves the slots empty. The
 recoloured saber is drawn by its own template (`weapons::sheet_models`:
 the worn item's `ModelVariation`).
 
+The bench names who has each item equipped. This is kjk's own addition,
+and neither game does it. A player asked for it on 20 December 2026,
+because they keep every lightsaber they find and could not tell which one
+each companion holds. When a party member has an item equipped in one of
+their slots, the second weapon set included, the item's row in the list
+shows the member's name in parentheses after the item's name, as in
+"Lightsaber (Visas Marr)". The slot screen's title shows the same words.
+The name is the one the party screens show for that member. An item in
+the party's inventory, an item that a member holds without having it
+equipped, and an item whose wearer has no name show the item's name
+alone. On a base such as the Ebon Hawk, the bench also lists the items of
+the companions who wait there, so their items show their names too
+(`character::upgrades`, `UpgradeItem::worn_by` and `UpgradeItem::label`).
+UI probe `upgrade_wearer`.
+
 Party selection (`party`, KOTOR 2's `partyselect_p`, `game::script_screens`)
 is KOTOR's over the party table the host tells (`vm::PartySelectionView`,
 `docs/WORLD-STATE.md`, "The selection screen"): each available companion's
@@ -669,7 +684,10 @@ of more than one seat:
   while a guest asks the host in, each "Carth asks you to join:
   Garouk", then "Y: accept   N: end" in the highlight colour, the bound
   keys named (key mapping "Accept a join request" Y, "End a join
-  request" N). It stands in the top bar's bottom right corner while the
+  request" N). A guest at a computer needs the host for one reply only,
+  so its card reads "Carth asks you to approve a choice: Terminal", then
+  "Y: approve   N: decline". It stands in the top bar's bottom right
+  corner while the
   host walks, under the top bar while the host talks, never wider than
   half the replies, on a black backing. The keys answer the first
   guest asking (`Action::Request`) while no screen is open; while an
@@ -841,7 +859,9 @@ Running and checking:
   (the view model of that moment as a capture of play; "Captures of play"
   below), `ui press <TAG>` (`ui press <TAG> 300ms`: that long after the
   command, so a `film` that follows it films the press. With no screen
-  open, the press is dropped and the console says so),
+  open, the press is dropped and the console says so), `ui power ROW` (the
+  Force power of that `spells.2da` row chosen in the abilities page's list
+  of powers, which must be open),
   `ui nav up|down|left|right|activate`, `ui type <text>`, `ui back`,
   `ui close`, `ui security [spike]`, `ui use TAG open|close|talk|use` (a
   Use of the nearest object so tagged), `ui wear TEMPLATE` and `ui unwear
@@ -1084,10 +1104,12 @@ Running and checking:
   uses (`play_view::Hands`, `ui::draw::RETICLES`):
   - Interaction Stepping (`display.interaction_stepping`): it starts on,
     and an unset setting counts as on (`draw::interaction_stepping`). On,
-    Swap to previous and next interaction and the mouse wheel step past the
-    target's interactions to other objects ("Targeting and use", "The
-    block"). Off, they only move through the target's own interactions
-    and go round again, as in v0.25.0. With no target, they do nothing.
+    Swap to previous and next interaction step past the target's
+    interactions to other objects ("Targeting and use", "The block"). Off,
+    they only move through the target's own interactions and go round
+    again, as in v0.25.0. With no target, they do nothing. The mouse wheel
+    always works as these keys do with the option off, and it never steps
+    to another object or, locked on, to another enemy.
     A revision 1 settings file saved it off, and its first load drops that
     value (`camera_tune::retire_old_defaults`, `MOVEMENT.md`).
   - Interaction reticle on non-enemies (`display.interact_reticle`): the
@@ -1521,7 +1543,13 @@ The story's progress (`docs/WORLD-STATE.md`) rides in the snapshot
   the character no more until the player lets go of them. The camera does not turn while the
   wheel is open. An item kind with two or more different items carried
   opens an outer arc that lists every item of that kind the character
-  carries, and its entry shows a stack of frames behind it. The mouse
+  carries, and its entry shows a stack of frames behind it. The mines
+  entry does the same when the party carries two or more kinds of mine
+  kit (`sim::carried_mine_kits`). Its arc lists each kind with the number
+  of kits of it, and opens on the kind the mine key lays now. Letting go on
+  another kind sends `Action::PickMine`, waits for the snapshot to show the
+  choice, and then lays that kind. The mines slot on the bar and the next
+  lay keep the chosen kind until the party has none of it left. The mouse
   wheel, or LB on a pad, steps through the arc. The ring shows up to
   28 entries at once (`RING_SHOWN`) and grows with the number of entries.
   When the character has more than 28 entries, each notch of the mouse

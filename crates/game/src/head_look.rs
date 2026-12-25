@@ -388,7 +388,12 @@ pub(crate) struct HeadBone {
     face: Option<(Entity, Quat)>,
     /// The head model's neck and face (`neck_g`, `head_g`), which its
     /// standing clip turns as the head looks about, each with its own turn
-    /// at rest: held near rest while a gun is raised (`AIM_STILL`).
+    /// at rest: held near rest while a gun is raised (`AIM_STILL`). A
+    /// humanoid body with its head in its own model has them too (Sith
+    /// armour, Mandalorian armour), and JA's clips turn them. JA's aiming
+    /// pose lays its head far over onto the stock. Holding them near rest
+    /// keeps such a body's helmet upright while it aims a rifle, instead of
+    /// leaning over on a stretched neck.
     still: Vec<(Entity, Quat)>,
     /// The bottom of the face's jaw in the face's own node's space
     /// (`aim_pose::jaw_of`), for the cheek on a rifle's stock.
@@ -663,13 +668,25 @@ pub(crate) fn head_bone(body: (&ModelIr, &[Entity]), hung: Option<Hung>) -> Opti
                     let chain = ancestors(body, index);
                     let chest = chain.len().checked_sub(1)?;
                     let face = face_of(body, index);
+                    // A humanoid body with its head in its own model has a
+                    // neck and a face too (`neck_g`, `head_g`), and JA's
+                    // clips turn them. A raised gun holds them near rest
+                    // as it holds a hung head's (`still`).
+                    let necked = (body.0.nodes.get(index))
+                        .and_then(|n| n.parent)
+                        .and_then(|parent| body.0.nodes.get(parent))
+                        .is_some_and(|parent| parent.name.eq_ignore_ascii_case(NECK));
+                    let still = match (necked, chain.last().copied()) {
+                        (true, Some(neck)) => std::iter::once(neck).chain(face).collect(),
+                        _ => Vec::new(),
+                    };
                     (
                         chain,
                         at_rest_of(body, index)?,
                         chest,
                         index,
                         face,
-                        Vec::new(),
+                        still,
                         (jaw_of(body.0, index), None),
                     )
                 }
@@ -895,11 +912,17 @@ pub(crate) const SEATED: f32 = 0.999;
 /// What a head is held level by (`HeadBone::level`): JA's head's heading
 /// (`ja_head_heading`), the JA pose's share of the body, whether the body
 /// lives, whether its legs crouch, and whether it has a weapon out.
+/// `down` says that the body is knocked down, thrown, or getting up. A body
+/// that is down lets go of the hold as a dying body does, so its head moves
+/// with its chest. Held level while the body got up, the head stayed upright
+/// as the chest rose from the floor. It looked folded into the chest, and
+/// it seemed to follow the body late.
 #[derive(Clone, Copy)]
 pub(crate) struct Hold {
     pub(crate) heading: Option<f32>,
     pub(crate) share: f32,
     pub(crate) alive: bool,
+    pub(crate) down: bool,
     pub(crate) crouched: bool,
     pub(crate) armed: bool,
 }
@@ -922,6 +945,30 @@ pub(crate) fn crouches(state: &MotionState) -> bool {
 }
 
 impl Head {
+    /// Lets the head go at once at `ms`, for a body that falls as a ragdoll
+    /// or eases up out of one (`cast::Figure::limp_until`). It takes back
+    /// what it wrote on the last frame and writes nothing: no look, no
+    /// level hold, no lean and no look down a gun's sight. The head then
+    /// moves only as the ragdoll moves the node it hangs from.
+    ///
+    /// The look and the hold are worked out under the body's own animation,
+    /// before the ragdoll places the body. On a ragdoll they turned the head
+    /// by angles that suited the animation's pose and not the fallen body.
+    /// A rifle's cheek weld also moved the neck down and back toward a stock
+    /// that was no longer at the shoulder. The head of a knocked-down enemy
+    /// then sank into its chest, or trailed behind the body as the eased
+    /// turns caught up. So all of them let go at once.
+    ///
+    /// The look starts again from straight ahead once the body is up, and
+    /// the level hold comes back over `LEVEL_FADE_S`.
+    pub(crate) fn go_limp<T: Transforms>(&mut self, bone: &HeadBone, ms: f64, transforms: &mut T) {
+        self.ms = Some(ms);
+        self.undo(bone, transforms);
+        (self.yaw, self.pitch) = (0.0, 0.0);
+        self.let_go = 1.0;
+        self.dropped = Vec3::ZERO;
+    }
+
     /// Restores the transforms this `Head` wrote on the previous frame when no
     /// pose has overwritten them since. Called before `cast::at_rest` and clip
     /// posing so `Animator::pose_over` blends from the posed node rather than
@@ -1003,7 +1050,15 @@ impl Head {
             .map_or(0.0, |was| ((ms - was) / 1000.0).clamp(0.0, 0.25)) as f32;
         self.ms = Some(ms);
         self.undo(bone, transforms);
-        let neck = (bone.above.len().checked_sub(1)).map(|at| (at, bone.above[at]));
+        // The cheek weld turns and moves the neck of a head model hung on
+        // its body (`HeadBone::neck`). A body whose head is part of its own
+        // model gets no weld: Sith armour, Mandalorian armour and every
+        // other body with its helmet built in. Its neck, its trunk and its
+        // helmet are one mesh, and a helmet cannot be laid on a stock. A
+        // weld would turn that body's neck toward the stock, and the helmet
+        // would lean over on a stretched neck. Such a head only turns to
+        // look down the sight.
+        let neck = bone.neck.map(|at| (at, bone.above[at]));
         let (yaw, pitch) = gaze
             .and_then(|gaze| {
                 let (head, _) = bone.facing(transforms)?;
@@ -1023,7 +1078,7 @@ impl Head {
             *at += (f32::from(u8::from(to)) - *at).clamp(-step, step);
         };
         let level = level.filter(|_| !audit_off("head")).and_then(|hold| {
-            ease(&mut self.let_go, !hold.alive, LEVEL_FADE_S);
+            ease(&mut self.let_go, !hold.alive || hold.down, LEVEL_FADE_S);
             ease(&mut self.crouch, hold.crouched, CROUCH_EASE_S);
             let share = hold.share * (1.0 - self.let_go);
             (share > 0.0).then_some((hold, (share, self.crouch)))
@@ -1218,6 +1273,7 @@ pub fn straighten_probes() -> crate::probe_kit::Checks {
             heading: None,
             share: 1.0,
             alive: true,
+            down: false,
             crouched: false,
             armed,
         };

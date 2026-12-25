@@ -364,7 +364,7 @@ impl Engine<'_> {
                     .is_some_and(|thing| thing.kind == Some(ObjectKind::Creature))
                 {
                     if let Some(script) = self.view.hook(who, super::Hook::Heartbeat) {
-                        self.state.pending.push(Pending::new(&script, who));
+                        self.state.pending.push_back(Pending::new(&script, who));
                     }
                     self.state.beats.insert(who.0, self.view.now_ms);
                 }

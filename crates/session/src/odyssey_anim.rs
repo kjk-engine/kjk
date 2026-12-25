@@ -366,8 +366,9 @@ pub fn quat_slerp(a: [f32; 4], b: [f32; 4], t: f32) -> [f32; 4] {
     // The angle between the two rotations comes from `atan2(sin, cos)`, because
     // the platform's own `acos` and `sin` differ in their last bits between C
     // libraries (see this crate's `clippy.toml`).
-    let theta = collision::trig::atan2_deg((1.0 - dot * dot).max(0.0).sqrt(), dot).to_radians();
-    let sin_theta = collision::trig::sin_cos(theta).0.max(1e-6);
+    let theta =
+        collision::trig::atan2_deg(sim::math::fmax(1.0 - dot * dot, 0.0).sqrt(), dot).to_radians();
+    let sin_theta = sim::math::fmax(collision::trig::sin_cos(theta).0, 1e-6);
     let w0 = collision::trig::sin_cos((1.0 - t) * theta).0 / sin_theta;
     let w1 = collision::trig::sin_cos(t * theta).0 / sin_theta;
     safe_normalize([
@@ -435,6 +436,21 @@ impl OdysseyActorState {
     /// the injured clips off.
     pub fn injured(&self) -> bool {
         !self.injured_anim_off && self.hp_ratio < INJURED_BELOW
+    }
+
+    /// The character as it is once a knockdown is over: it stands still. Its
+    /// fall is drawn over that (`knocked_down_clips`). A character whose body
+    /// has no clips of a fall keeps the status, and `select_base_clip` finds
+    /// it another clip.
+    pub fn under_its_fall(mut self, catalog: &OdysseyClipCatalog) -> Self {
+        if self.status == OdysseyStatusLoop::Knockdown {
+            self.speed_mps = 0.0;
+            self.running = false;
+            if knocked_down_clips(|clip| catalog.has(clip)).is_some() {
+                self.status = OdysseyStatusLoop::None;
+            }
+        }
+        self
     }
 
     /// Whether the character moves over the ground fast enough to walk.
@@ -645,8 +661,9 @@ impl OdysseyClipCatalog {
             "horror",
             "choke",
             "whirlwind",
-            "kdbck",
-            "kdbckloop",
+            "g1x1",
+            "g1y1",
+            "g1z1",
             "paralyzed",
             "sleep",
             "disabled",
@@ -836,6 +853,20 @@ pub fn weapon_draw_candidates(grip: WeaponGripStyle, is_k1: bool) -> &'static [&
     }
 }
 
+/// KOTOR's clips of a body that is knocked down: the first of the two sets of
+/// which the body `has` every clip. It plays the first clip for as long as a
+/// push moves it. Then it drops to the floor with the second, and gets up with
+/// the third. A person has the clips of `animations.2da` rows 84 to 86, and a
+/// creature or a droid those of rows 271 to 273, in both games.
+pub fn knocked_down_clips(has: impl Fn(&str) -> bool) -> Option<[&'static str; 3]> {
+    [
+        ["g1x1", "g1y1", "g1z1"],
+        ["ckdbcklp", "ckdbck", "cgustandb"],
+    ]
+    .into_iter()
+    .find(|set| set.iter().all(|clip| has(clip)))
+}
+
 /// Ordered candidate status-effect loop clips.
 pub fn status_loop_candidates(
     status: OdysseyStatusLoop,
@@ -859,9 +890,9 @@ pub fn status_loop_candidates(
         }
         OdysseyStatusLoop::Knockdown => {
             if is_creature {
-                &["kdbck", "cdamages", "cpause1", "pause1"]
+                &["ckdbcklp", "cdamages", "cpause1", "pause1"]
             } else {
-                &["kdbck", "kdbckloop", "sleep", "dead1", "pause1"]
+                &["g1x1", "sleep", "dead1", "pause1"]
             }
         }
         OdysseyStatusLoop::Fear => {
@@ -1510,12 +1541,7 @@ pub fn select_paired_exchange_clips(
             let def = if exchange.defender_grip.is_creature() {
                 vec!["cdamages".into(), "cpause1".into()]
             } else {
-                vec![
-                    "kdbck".into(),
-                    "pausepsn".into(),
-                    "cdamages".into(),
-                    "pause1".into(),
-                ]
+                vec!["pausepsn".into(), "cdamages".into(), "pause1".into()]
             };
             (att, def)
         }
@@ -1656,7 +1682,7 @@ pub fn sample_odyssey_clip(
     time_s: f32,
     looping: bool,
 ) -> Vec<BonePose> {
-    let len = clip.length.max(1e-4);
+    let len = sim::math::fmax(clip.length, 1e-4);
     let t = if looping {
         time_s.rem_euclid(len)
     } else {
@@ -1701,7 +1727,7 @@ fn sample_vec3_track(keys: &[(f32, [f32; 3])], t: f32) -> Option<[f32; 3]> {
         .clamp(1, keys.len() - 1);
     let (t0, v0) = keys[idx - 1];
     let (t1, v1) = keys[idx];
-    let alpha = ((t - t0) / (t1 - t0).max(1e-6)).clamp(0.0, 1.0);
+    let alpha = ((t - t0) / sim::math::fmax(t1 - t0, 1e-6)).clamp(0.0, 1.0);
     Some([
         v0[0] + (v1[0] - v0[0]) * alpha,
         v0[1] + (v1[1] - v0[1]) * alpha,
@@ -1723,7 +1749,7 @@ fn sample_quat_track(keys: &[(f32, [f32; 4])], t: f32) -> Option<[f32; 4]> {
         .clamp(1, keys.len() - 1);
     let (t0, q0) = keys[idx - 1];
     let (t1, q1) = keys[idx];
-    let alpha = ((t - t0) / (t1 - t0).max(1e-6)).clamp(0.0, 1.0);
+    let alpha = ((t - t0) / sim::math::fmax(t1 - t0, 1e-6)).clamp(0.0, 1.0);
     Some(quat_slerp(q0, q1, alpha))
 }
 
@@ -1932,8 +1958,15 @@ impl OdysseyAnimRuntime {
                 })
         });
 
+        // A knockdown breaks off a character's own attack or cast, and one that
+        // is down shows no reaction to a blow. KOTOR's knocked-down clips take
+        // the place of both.
+        let down = state.status == OdysseyStatusLoop::Knockdown;
+
         let chosen = if state.alive {
-            paired.or_else(|| select_base_clip(state, catalog))
+            paired
+                .filter(|_| !down)
+                .or_else(|| select_base_clip(state, catalog))
         } else {
             // Dead actors play death/corpse clips (or Death exchange).
             paired
@@ -1957,15 +1990,16 @@ impl OdysseyAnimRuntime {
     pub fn synthetic_clip(name: &str, length: f32, node: &str, rot_z_rad: f32) -> Arc<AnimationIr> {
         let q0 = QUAT_IDENTITY;
         let q1 = quat_from_rotation_z(rot_z_rad);
+        let len = sim::math::fmax(length, 0.1);
         Arc::new(AnimationIr {
             name: name.to_string(),
-            length: length.max(0.1),
+            length: len,
             transition: CROSS_FADE_DURATION_S,
             root: None,
             tracks: vec![NodeTrack {
                 node: node.to_string(),
-                positions: vec![(0.0, [0.0, 0.0, 0.0]), (length.max(0.1), [0.0, 0.0, 0.0])],
-                orientations: vec![(0.0, q0), (length.max(0.1), q1)],
+                positions: vec![(0.0, [0.0, 0.0, 0.0]), (len, [0.0, 0.0, 0.0])],
+                orientations: vec![(0.0, q0), (len, q1)],
             }],
             settings: Vec::new(),
             events: Vec::new(),

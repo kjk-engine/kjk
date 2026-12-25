@@ -23,15 +23,17 @@ use super::client::{
     Client, ClientConfig, ClientEvent, ClientStats, ClockView, Memory, REBASE_EVERY_US, RebaseOn,
 };
 use super::clock::Margins;
+use super::crowd::ChurnMod;
+use super::digest::{PacketDigest, PacketLog};
 use super::msg::{
     ClockReport, Commands, CopyAssembly, Fragment, InstallRequest, LevelRequest, MAX_SAVE_PARTS,
     Message, Payload, SAVE_PART, SavePart,
 };
+use super::parts::{CellPart, PART, Part};
 use super::server::{
     CopyRefusal, CopySent, EncodeJob, Server, ServerConfig, ServerEvent, ServerStats,
     TAKEOVER_QUIET_US,
 };
-use crate::codec::FrameHeader;
 use crate::handshake::{self, Credentials, Refusal};
 use crate::io::SimNet;
 use crate::link::{self, Config, Link};
@@ -39,6 +41,9 @@ use crate::netem::Conditions;
 use crate::probes::quietly;
 use crate::wire::{self, Class, HEADER_LEN, frame};
 use crate::{NetTime, Peer};
+
+mod transport;
+pub(super) use transport::explored;
 
 /// How far behind the next tick a client's view reads its predictions
 /// whole (`Client::set_view_from`), as a game's view about does.
@@ -85,6 +90,12 @@ pub struct Joiner {
 pub struct Setup {
     pub name: String,
     pub clients: Vec<Joiner>,
+    /// The first client is the host's own, in the host's process: its link
+    /// has no conditions and no send rate.
+    pub own_first: bool,
+    /// The host filters its snapshots (`filter_parts_for_seat`), so a client
+    /// rebuilds the view made for its seat and not the host's own snapshot.
+    pub filtered: bool,
     /// Each way, host to every client and back.
     pub conditions: Conditions,
     pub seconds: u64,
@@ -205,6 +216,9 @@ pub struct ClientReport {
     /// frame before while the clocks ran, and the most by which (ms).
     pub view_backs: u64,
     pub view_back_max_ms: f64,
+    /// Every packet the host sent it, and every packet it sent the host.
+    pub down: PacketDigest,
+    pub up: PacketDigest,
 }
 
 /// One run of a client's clocks, from a start (a join, a resume) to the
@@ -267,17 +281,26 @@ pub struct Report {
     pub saves: Vec<Vec<u8>>,
     /// Of `installs`, the reloads (`Scenario::restored`).
     pub reloads: u64,
+    /// How often a client told the host it has another state after an
+    /// install.
+    pub differed: u64,
     /// How the cut client came back, if one was cut.
     pub comeback: Option<Comeback>,
+    /// The session is the same each time, so its packet digests can be
+    /// compared. It is not when the clients rewind on threads.
+    pub repeats: bool,
+    /// The host filtered its snapshots (`Setup::filtered`).
+    pub filtered: bool,
 }
 
 impl Report {
     /// Every client's rebuilt snapshots matched the host's (and there were
-    /// some), and no rebuild failed its check.
+    /// some), and no rebuild failed its check. A filtered snapshot differs
+    /// from the host's, so there only the frames' own checks count.
     pub fn exact(&self) -> bool {
-        self.clients
-            .iter()
-            .all(|c| c.checked > 0 && c.wrong == 0 && c.stats.check_failures == 0)
+        self.clients.iter().all(|c| {
+            c.checked > 0 && (c.wrong == 0 || self.filtered) && c.stats.check_failures == 0
+        })
     }
 
     pub fn replayed(&self) -> bool {
@@ -296,6 +319,7 @@ enum Host {
     Waiting,
 }
 
+#[allow(clippy::large_enum_variant)]
 enum Pending {
     Join(LevelRequest),
     Install(InstallRequest),
@@ -344,6 +368,8 @@ struct Player {
     view_last: Option<f64>,
     view_backs: u64,
     view_back_max_ms: f64,
+    down: PacketLog,
+    up: PacketLog,
 }
 
 /// A client's clocks stop (an install, a new start, the end).
@@ -359,7 +385,7 @@ const SAMPLES: usize = 12;
 const REJOIN_US: u64 = 30_000_000;
 const SAMPLE_TICKS: usize = 25;
 
-fn credentials(name: &str) -> Credentials {
+pub fn credentials(name: &str) -> Credentials {
     Credentials {
         build: "session-probe".to_string(),
         rules_edition: 0,
@@ -369,10 +395,11 @@ fn credentials(name: &str) -> Credentials {
         name: name.to_string(),
         reconnect: None,
         client_mods: crate::wire::ClientModsSummary::default(),
+        target: Default::default(),
     }
 }
 
-fn wider(max: &mut Memory, now: Memory) {
+pub(super) fn wider(max: &mut Memory, now: Memory) {
     max.ring = max.ring.max(now.ring);
     max.seat_commands = max.seat_commands.max(now.seat_commands);
     max.reassembly = max.reassembly.max(now.reassembly);
@@ -475,7 +502,7 @@ pub fn run(scenario: &mut dyn Scenario, setup: &Setup) -> Report {
     // each with the level it starts in, and its end.
     let mut recordings: Vec<(sim::Recording, Level)> = Vec::new();
     let mut recording_level = start_level.clone();
-    let mut reloads = 0;
+    let (mut reloads, mut differed) = (0, 0);
     let mut level_now = start_level.clone();
     let mut installed_levels: Vec<Level> = Vec::new();
     let mut epoch = 0u16;
@@ -496,9 +523,14 @@ pub fn run(scenario: &mut dyn Scenario, setup: &Setup) -> Report {
     let mut players: Vec<Player> = setup
         .clients
         .iter()
-        .map(|joiner| {
+        .enumerate()
+        .map(|(index, joiner)| {
             let at = net.endpoint();
-            net.set_link(host_at, at, setup.conditions);
+            if setup.own_first && index == 0 {
+                server.in_process(at);
+            } else {
+                net.set_link(host_at, at, setup.conditions);
+            }
             Player {
                 joiner: *joiner,
                 at,
@@ -526,6 +558,8 @@ pub fn run(scenario: &mut dyn Scenario, setup: &Setup) -> Report {
                 view_last: None,
                 view_backs: 0,
                 view_back_max_ms: 0.0,
+                down: PacketLog::default(),
+                up: PacketLog::default(),
             }
         })
         .collect();
@@ -717,18 +751,22 @@ pub fn run(scenario: &mut dyn Scenario, setup: &Setup) -> Report {
                 let restored = scenario.restored(&request);
                 let reload = restored.is_some();
                 let committed = scenario.plan(&request).and_then(|level| {
-                    let after = match restored {
+                    let (made, after) = match restored {
                         Some(mut snapshot) => {
                             snapshot.tick = last.tick;
                             world = SimWorld::from_snapshot(&snapshot, level.clone())
                                 .map_err(|error| error.to_string())?;
-                            world.snapshot()
+                            let after = world.snapshot();
+                            (after.clone(), after)
                         }
-                        None => world
-                            .install(level.clone(), request.arrival())
-                            .map_err(|error| error.to_string())?,
+                        None => {
+                            let made = world
+                                .install(level.clone(), request.arrival())
+                                .map_err(|error| error.to_string())?;
+                            (made, world.snapshot())
+                        }
                     };
-                    let announcement = sim::Announcement::new(&level, request.arrival(), &after)
+                    let announcement = sim::Announcement::new(&level, request.arrival(), &made)
                         .ok_or("the plan has no module")?;
                     Ok((level, after, announcement))
                 });
@@ -752,7 +790,11 @@ pub fn run(scenario: &mut dyn Scenario, setup: &Setup) -> Report {
                         }
                         epoch = epoch.wrapping_add(1);
                         hashes.insert((epoch, after.tick), after.hash());
-                        server.installed(now, announcement, &after);
+                        if reload {
+                            server.reloaded(now, announcement, &after);
+                        } else {
+                            server.installed(now, announcement, &after);
+                        }
                         installed_levels.push(level.clone());
                         level_now = level;
                         last = after;
@@ -789,10 +831,13 @@ pub fn run(scenario: &mut dyn Scenario, setup: &Setup) -> Report {
                 ServerEvent::Joined { peer, seat, .. } => {
                     events.push(format!("{:.0} ms: {peer:?} took seat {}", ms(now), seat.0));
                 }
-                ServerEvent::InstallDiffers { peer, epoch } => events.push(format!(
-                    "{:.0} ms: {peer:?}'s install of epoch {epoch} differs",
-                    ms(now)
-                )),
+                ServerEvent::InstallDiffers { peer, epoch } => {
+                    differed += 1;
+                    events.push(format!(
+                        "{:.0} ms: {peer:?}'s install of epoch {epoch} differs",
+                        ms(now)
+                    ));
+                }
                 ServerEvent::Left { peer, why, .. } => {
                     events.push(format!("{:.0} ms: {peer:?} left: {why}", ms(now)));
                     for player in &mut players {
@@ -826,8 +871,10 @@ pub fn run(scenario: &mut dyn Scenario, setup: &Setup) -> Report {
                         seat.0
                     ));
                 }
-                // This harness has no lobby, so its host never moves seat.
+                // This harness has no lobby, so its host never moves seat. It has
+                // one cell.
                 ServerEvent::Loaded { .. }
+                | ServerEvent::CellRefused { .. }
                 | ServerEvent::Asked { .. }
                 | ServerEvent::LobbyJoined { .. }
                 | ServerEvent::LobbyLeft { .. }
@@ -850,6 +897,12 @@ pub fn run(scenario: &mut dyn Scenario, setup: &Setup) -> Report {
                     client_config.clone(),
                 )
                 .ok();
+                if let Some(client) = &mut player.client
+                    && setup.own_first
+                    && index == 0
+                {
+                    client.in_process();
+                }
             }
             let Some(client) = &mut player.client else {
                 continue;
@@ -992,11 +1045,18 @@ pub fn run(scenario: &mut dyn Scenario, setup: &Setup) -> Report {
 
         // Sending.
         while let Some((to, bytes)) = server.poll_transmit(now) {
+            if let Some(player) = players
+                .iter_mut()
+                .find(|player| player.at == to || player.old_at == Some(to))
+            {
+                player.down.sent(now, &bytes);
+            }
             net.send(host_at, to, &bytes);
         }
         for player in &mut players {
             if let Some(client) = &mut player.client {
                 while let Some((to, bytes)) = client.poll_transmit(now) {
+                    player.up.sent(now, &bytes);
                     net.send(player.at, to, &bytes);
                 }
             }
@@ -1110,6 +1170,8 @@ pub fn run(scenario: &mut dyn Scenario, setup: &Setup) -> Report {
                 threads_lost: client.is_some_and(Client::threads_lost),
                 view_backs: player.view_backs,
                 view_back_max_ms: player.view_back_max_ms,
+                down: player.down.clone().finish(now),
+                up: player.up.clone().finish(now),
             }
         })
         .collect();
@@ -1148,7 +1210,10 @@ pub fn run(scenario: &mut dyn Scenario, setup: &Setup) -> Report {
             .collect(),
         saves,
         reloads,
+        differed,
         comeback: cut.map(|cut| cut.comeback),
+        repeats: setup.rewinds.on == RebaseOn::Caller,
+        filtered: setup.filtered,
     }
 }
 
@@ -1279,9 +1344,12 @@ pub fn decoder_mutations(count: u64, seed: u64) -> Mutations {
             }
             Decoder::Clock => ClockReport::decode(&bytes).is_ok(),
             Decoder::Payload => Payload::read(&bytes)
+                .and_then(|payload| payload.read_seats(&base))
+                .is_ok(),
+            Decoder::Cell => Payload::read_cell(0, 1, &bytes)
                 .and_then(|payload| {
-                    let _ = FrameHeader::read(payload.frame);
-                    payload.read_seats(&base)
+                    let _ = payload.form.rebuild(&payload.header, payload.packed, None);
+                    payload.read_behind(&base)
                 })
                 .is_ok(),
             Decoder::Fragment => Fragment::decode(&bytes).is_ok(),
@@ -1333,6 +1401,8 @@ enum Decoder {
     Commands,
     Clock,
     Payload,
+    /// The joined parts of a large snapshot of tick 1.
+    Cell,
     Fragment,
 }
 
@@ -1390,6 +1460,7 @@ fn corpus() -> Vec<(Decoder, Vec<u8>)> {
             collision: 0,
             allow_client_mods: true,
             ja_assets: true,
+            host_target: crate::wire::PeerTarget::current(),
         }),
         Message::Level(LevelRequest::Stage(Level::arena().id())),
         Message::Snapshot(&payloads[0]),
@@ -1442,11 +1513,34 @@ fn corpus() -> Vec<(Decoder, Vec<u8>)> {
     ];
     if let Some(announcement) = &announcement {
         messages.push(Message::Level(LevelRequest::Module(announcement.clone())));
-        messages.push(Message::Installed {
+        messages.extend([false, true].map(|keyframe| Message::Installed {
             epoch: 1,
+            keyframe,
             announcement: announcement.clone(),
-        });
+        }));
     }
+    let none: &[u32] = &[];
+    let cells = [
+        (None, none),
+        (Some((a.tick, a.parts())), none),
+        (Some((a.tick, a.parts())), &[0, 1, 5, 300]),
+    ]
+    .map(|(base, waiting)| {
+        let mut bytes = Vec::new();
+        crate::codec::encode_cell(b.tick, b.parts(), base, &mut bytes);
+        let waiting = waiting.iter().copied();
+        super::msg::put_cell_seats(&mut bytes, &input, &TickInput::default(), None, waiting);
+        bytes
+    });
+    let large = vec![7; PART + 10];
+    messages.extend((0..).map_while(|part| Part::of(&large, part)).map(|part| {
+        Message::CellSnapshot(CellPart {
+            cell: 0,
+            epoch: 1,
+            tick: 300,
+            part,
+        })
+    }));
     let mut corpus: Vec<(Decoder, Vec<u8>)> = messages
         .iter()
         .map(|message| (Decoder::Message, message.to_bytes()))
@@ -1471,6 +1565,7 @@ fn corpus() -> Vec<(Decoder, Vec<u8>)> {
     }
     .encode(&mut bytes);
     corpus.push((Decoder::Clock, bytes));
+    corpus.extend(cells.map(|cell| (Decoder::Cell, cell)));
     for payload in &payloads {
         corpus.push((Decoder::Payload, payload.clone()));
         let chunk = &payload[..payload.len().min(super::msg::FRAGMENT)];
@@ -1614,11 +1709,13 @@ const HOST: Peer = Peer::Local(0);
 
 /// A peer driven by hand: its handshake, then a link of its own; what the
 /// host's welcome said.
-struct Hand {
+pub(super) struct Hand {
     at: Peer,
     link: Link,
     seat: Option<Seat>,
     token: Option<u64>,
+    /// The clock reports heard.
+    reports: usize,
 }
 
 impl Hand {
@@ -1665,9 +1762,10 @@ impl Hand {
             link: Link::new(session, now),
             seat: None,
             token: None,
+            reports: 0,
         };
         for bytes in early {
-            let _ = hand.link.receive(now, &bytes);
+            hand.take(now, &bytes);
         }
         hand.pump(server, now);
         Ok(hand)
@@ -1678,8 +1776,16 @@ impl Hand {
     fn pump(&mut self, server: &mut Server, now: NetTime) {
         while let Some((to, bytes)) = server.poll_transmit(now) {
             if to == self.at {
-                let _ = self.link.receive(now, &bytes);
+                self.take(now, &bytes);
             }
+        }
+    }
+
+    /// Takes one of the host's packets and reads what it is told.
+    fn take(&mut self, now: NetTime, bytes: &[u8]) {
+        if let Ok(received) = self.link.receive(now, bytes) {
+            let is_report = |frame: &wire::Frame<'_>| frame.kind == frame::CLOCK;
+            self.reports += received.frames().filter(is_report).count();
         }
         for message in self.link.take_messages() {
             if let Ok(Message::Welcome(welcome)) = Message::decode(&message) {
@@ -1690,9 +1796,23 @@ impl Hand {
     }
 
     /// Sends `message` reliably, straight into `server`.
-    fn send(&mut self, server: &mut Server, now: NetTime, message: &Message<'_>) {
+    pub(super) fn send(&mut self, server: &mut Server, now: NetTime, message: &Message<'_>) {
         let _ = self.link.send_reliable(&message.to_bytes());
         self.keep(server, now);
+    }
+
+    /// Sends a frame of `kind`, straight into `server`, and hears what the
+    /// host answers.
+    pub(super) fn send_frame(
+        &mut self,
+        server: &mut Server,
+        now: NetTime,
+        kind: u8,
+        payload: &[u8],
+    ) {
+        let _ = self.link.queue_unreliable(kind, payload);
+        self.keep(server, now);
+        self.pump(server, now);
     }
 
     /// Sends what its link has due at `now` (a keepalive when idle).
@@ -1826,6 +1946,58 @@ fn held_actions(probes: &mut crate::probes::Probes) {
     );
 }
 
+/// `try_start` respects `hold_loaded(true)` (withholding `Message::Loaded`
+/// until released), and timing out into `rejoin_attempt` clears any withheld
+/// `Loaded` bytes so an old epoch's `Loaded` never reaches a new session.
+fn rejoin_withheld_loaded(probes: &mut crate::probes::Probes) {
+    let arena = Level::arena();
+    let ground = pinned::proving_ground();
+    let at = Peer::Local(1);
+    let (mut server, _) = one_seat();
+    let mut now = NetTime(0);
+    let config = ClientConfig {
+        rejoin_us: REJOIN_US,
+        ..ClientConfig::default()
+    };
+    let client = Client::connect(credentials("own"), HOST, 9, now, config);
+    let ok = client.ok().map(|mut client| {
+        client.hold_loaded(true);
+        let levels = (&arena, &ground);
+        exchange((&mut server, &mut client, at), &mut now, levels, 20);
+        // With `hold_loaded(true)`, `try_start` must withhold `Loaded` so
+        // `act` stays queued until `hold_loaded(false)`.
+        client.act(sim::action::Action::TakeAll(11));
+        exchange((&mut server, &mut client, at), &mut now, levels, 5);
+        let held_while_locked = server.actions().is_empty();
+        // Now let the link time out while `withheld` is still set.
+        let mut timed_out = false;
+        for _ in 0..80 {
+            now = now.plus(100_000);
+            while client.poll_transmit(now).is_some() {}
+            while let Some(ev) = client.poll_event() {
+                if matches!(ev, ClientEvent::Rejoining { .. }) {
+                    timed_out = true;
+                }
+            }
+            if timed_out {
+                break;
+            }
+        }
+        // Drain any reconnect handshake packet, then release `hold_loaded`:
+        // no stale `Loaded` packet should be queued.
+        while client.poll_transmit(now).is_some() {}
+        client.hold_loaded(false);
+        let stale_unsent = client.poll_transmit(now);
+        (held_while_locked, timed_out, stale_unsent.is_none())
+    });
+    probes.check(
+        "rejoin: try_start holds Loaded and timeout clears withheld Loaded",
+        "try_start withholds Loaded while hold_loaded is true, and rejoin_attempt clears withheld Loaded on timeout",
+        ok == Some((true, true, true)),
+        format!("{ok:?}"),
+    );
+}
+
 /// An install the host abandons, as it does when the module fails to load,
 /// leaves the world as it was. The host's own player then switches the
 /// party's leader, and the host takes that action at once. Before, the
@@ -1872,33 +2044,35 @@ fn one_seat() -> (Server, Snapshot) {
     host_of(1)
 }
 
+/// What a probe's host of `seats` seats is set to.
+pub fn config_of(seats: u8) -> ServerConfig {
+    ServerConfig {
+        seats,
+        rate: TickRate::default(),
+        every: 2,
+        link: Config::default(),
+        load_wait_us: 1_000_000,
+        secret: [3; 32],
+        join_key: None,
+        credentials: credentials("host"),
+        stances: Vec::new(),
+        collision: 1,
+        quorum_percent: if seats > 4 { 80 } else { 100 },
+    }
+}
+
 /// A host of `seats` seats, its world stepped once.
 fn host_of(seats: u8) -> (Server, Snapshot) {
     let mut world = SimWorld::new(pinned::Setup::pinned().world, Level::arena())
         .unwrap_or_else(|error| panic!("the determinism world: {error}"));
     let snapshot = world.snapshot();
-    let mut server = Server::new(
-        ServerConfig {
-            seats,
-            rate: TickRate::default(),
-            every: 2,
-            link: Config::default(),
-            load_wait_us: 1_000_000,
-            secret: [3; 32],
-            join_key: None,
-            credentials: credentials("host"),
-            stances: Vec::new(),
-            collision: 1,
-            quorum_percent: if seats > 4 { 80 } else { 100 },
-        },
-        LevelRequest::Stage(Level::arena().id()),
-    );
+    let mut server = Server::new(config_of(seats), LevelRequest::Stage(Level::arena().id()));
     server.stepped(NetTime(0), &TickInput::default(), &snapshot);
     (server, snapshot)
 }
 
 /// A one-seat host with a player in it, loaded in its epoch.
-fn loaded_host() -> Option<(Server, Hand, Snapshot)> {
+pub(super) fn loaded_host() -> Option<(Server, Hand, Snapshot)> {
     let (mut server, snapshot) = one_seat();
     let mut hand = Hand::join(&mut server, NetTime(0), Peer::Local(1), None).ok()?;
     let check = crate::codec::Stepped::new(&snapshot).check();
@@ -2152,6 +2326,7 @@ pub fn seat_probes() -> crate::probes::Probes {
     );
     held_actions(&mut probes);
     abandoned_install_actions(&mut probes);
+    rejoin_withheld_loaded(&mut probes);
 
     // A slow player still builds the level it joined in when the host
     // installs the next one.
@@ -2273,6 +2448,7 @@ pub fn transport_fix_probes() -> crate::probes::Probes {
     probe_rebuild_beside_install_resumes(&mut probes);
     probe_hold_before_keyframe_resumes(&mut probes);
     probe_in_process_unpaced_on_hosted_server(&mut probes);
+    transport::run(&mut probes);
     probes
 }
 
@@ -3402,6 +3578,8 @@ pub struct Determinism {
     stash_at: Option<u64>,
     idle: bool,
     start_in_ground: bool,
+    /// Every character has a row of the crowd's mod (`with_churn`).
+    churn: bool,
     /// The host saves after this tick (`with_save`).
     save_at: Option<u64>,
     /// The host keeps the world after the first tick and reloads it in
@@ -3421,6 +3599,7 @@ impl Determinism {
             stash_at: None,
             idle: false,
             start_in_ground: false,
+            churn: false,
             save_at: None,
             reload: None,
             kept: None,
@@ -3451,6 +3630,15 @@ impl Determinism {
             stashed: self.stashed.with_mods(Some(Arc::clone(&mods))),
             ground: self.ground.with_mods(Some(mods)),
             ..self
+        }
+    }
+
+    /// Attaches the crowd's mod, which changes 32 bytes of every character
+    /// at every tick.
+    pub fn with_churn(self) -> Determinism {
+        Determinism {
+            churn: true,
+            ..self.with_mods(Arc::new(ChurnMod::default()))
         }
     }
 
@@ -3494,6 +3682,9 @@ impl Scenario for Determinism {
         };
         let mut world = SimWorld::new(self.setup.world, level.clone())
             .unwrap_or_else(|error| panic!("the determinism world: {error}"));
+        if self.churn {
+            ChurnMod::seed(&mut world);
+        }
         let request = if self.start_in_ground {
             let snapshot = world.snapshot();
             let announcement =
@@ -3607,6 +3798,8 @@ fn slow_first_level() -> Setup {
     Setup {
         name: "slow_first_level".into(),
         clients,
+        own_first: false,
+        filtered: false,
         conditions: conditions(1, 0, 0, 1),
         seconds: 14,
         every: 2,
@@ -3622,6 +3815,18 @@ fn slow_first_level() -> Setup {
         rewinds: Rewinds::default(),
         kill_threads_at_us: None,
     }
+}
+
+/// `count` clients that join half a second apart, at 60, 144 and 120 frames
+/// a second in turn.
+pub fn crowd_joiners(count: u64, plan_us: u64) -> Vec<Joiner> {
+    (0..count)
+        .map(|index| Joiner {
+            at_us: index * 500_000,
+            frame_us: [16_667, 6_944, 8_333][index as usize % 3],
+            plan_us,
+        })
+        .collect()
 }
 
 /// Clients at 60, 144 and 120 frames a second; the third joins at

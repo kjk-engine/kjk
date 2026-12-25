@@ -1,0 +1,22 @@
+[mod]
+id = "{{ID}}"
+name = {{NAME_TOML}}
+version = "{{VERSION}}"
+game = "{{GAME}}"
+engine_api = "{{ENGINE_API}}"
+# What the mod does, in one or two sentences.
+description = "{{DESCRIPTION}}"
+# Your name as other players see it, such as authors = ["Your name"].
+authors = [{{AUTHORS}}]
+# Set this to true only when everything in the mod is your own work, or when
+# its makers allow you to share it.
+redistributable = false
+# The short name of the licence that you choose, such as "MIT" or "CC-BY-4.0".
+# It says what others may do with the mod. Put the text of the licence into a
+# file with the name LICENSE.
+# license = "MIT"
+# The web address of the mod's repository.
+# repository = "https://github.com/your-name/{{ID}}"
+
+[capabilities]
+{{CAPABILITIES}}

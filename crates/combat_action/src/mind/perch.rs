@@ -5,6 +5,7 @@
 //! pushes the target off, switches to a ranged weapon, or hides.
 
 use sim_core::SimId;
+use sim_core::math::{DetFloat as _, fmin};
 use sim_world::combat::ai::{self, Mind};
 use sim_world::input::{Command, buttons};
 use sim_world::math::{self, Vec3};
@@ -118,7 +119,7 @@ fn perch_plan(
         .into_iter()
         .flatten()
         .map(|at| math::length(math::sub(target.ps.origin, at)) - facts.weapon)
-        .fold(f32::MAX, f32::min);
+        .fold(f32::MAX, fmin);
     let rise = target.ps.origin[2] - ps.origin[2];
     let how = pace::reach_with_rules(
         false,
@@ -201,7 +202,7 @@ pub(super) fn jump(
     let run_up_dist = RUN_UP * reach.jump_from;
     let toward = math::sub(spot, ps.origin);
     let apart = math::flat_length(toward);
-    let rise = (target.ps.origin[2] - ps.origin[2] - reach.jump_rise).max(0.0);
+    let rise = (target.ps.origin[2] - ps.origin[2] - reach.jump_rise).fmax(0.0);
     let takeoff = reach.jump_from + FORCE_RUN * rise;
     let mut leap = face(ps, target, msec, book);
     if ps.ground.is_none() {
@@ -217,7 +218,7 @@ pub(super) fn jump(
     }
     let along = math::dot(
         [ps.velocity[0], ps.velocity[1], 0.0],
-        math::scale(toward, 1.0 / apart.max(f32::EPSILON)),
+        math::scale(toward, 1.0 / apart.fmax(f32::EPSILON)),
     );
     if mind.pace.run_up
         && apart >= takeoff + run_up_dist - reach.jump_from - walk::REACHED
@@ -236,7 +237,7 @@ pub(super) fn jump(
         mind.pace.run_up = true;
     }
     if mind.pace.run_up {
-        let away = math::scale(toward, -1.0 / apart.max(f32::EPSILON));
+        let away = math::scale(toward, -1.0 / apart.fmax(f32::EPSILON));
         let run_up = takeoff + run_up_dist - reach.jump_from;
         let back = math::mad(spot, run_up, [away[0], away[1], 0.0]);
         if apart >= run_up - walk::REACHED {

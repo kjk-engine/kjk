@@ -43,6 +43,7 @@ commands.workspace = true
 console.workspace = true
 golden.workspace = true
 mod_abi.workspace = true
+mod_assets.workspace = true
 sim.workspace = true
 wasm_host = { workspace = true, optional = true }
 collision.workspace = true
@@ -53,6 +54,7 @@ loose_wear.workspace = true
 session.workspace = true
 rules.workspace = true
 net.workspace = true
+universe_host.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 # The duel stances' table (`data/duel_stances.toml`) and the areas' look
@@ -65,6 +67,7 @@ wgpu = { version = "30", default-features = false }
 # a frame's queries in the vendored wgpu-core (`third_party/wgpu-core`).
 wgpu-core = { version = "30.0.1", default-features = false }
 saves.workspace = true
+mod_manager.workspace = true
 image.workspace = true
 # The shadow maps' view matrix (`glam::camera::rh::view::look_at_mat4`),
 # which Bevy does not re-export. It is the glam Bevy itself uses.

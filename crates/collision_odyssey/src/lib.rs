@@ -36,6 +36,7 @@
 //! [`build_module`] does it for a module's entry area with the module's
 //! built-in clip file ([`built_in_clip`]); [`set_doors`] opens its doors.
 
+use collision::vector::{DetFloat as _, fmax};
 use std::collections::BTreeMap;
 
 use asset_odyssey::model::ModelIr;
@@ -507,22 +508,29 @@ fn par_map<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> 
     if items.len() <= 1 {
         return items.iter().map(f).collect();
     }
-    let workers = std::thread::available_parallelism()
+    let default_workers = std::thread::available_parallelism()
         .map(std::num::NonZeroUsize::get)
         .unwrap_or(4)
         .min(items.len())
         .min(12);
+    let (workers, _permits) = collision::task_budget::acquire_workers(default_workers);
+    let workers = workers.min(items.len());
     if workers <= 1 {
         return items.iter().map(f).collect();
     }
     let next = std::sync::atomic::AtomicUsize::new(0);
     let mut out: Vec<Option<R>> = std::iter::repeat_with(|| None).take(items.len()).collect();
+    let inherited = collision::task_budget::current();
     std::thread::scope(|scope| {
         let f = &f;
         let next = &next;
         let mut handles = Vec::with_capacity(workers);
         for _ in 0..workers {
+            let inherited = inherited.clone();
             handles.push(scope.spawn(move || {
+                let _guard = inherited
+                    .as_ref()
+                    .map(collision::task_budget::TaskBudget::enter);
                 let mut local = Vec::new();
                 loop {
                     let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -545,13 +553,41 @@ fn par_map<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> 
         .collect()
 }
 
+fn empty_cancelled(stats: BuildStats) -> AreaCollision {
+    AreaCollision {
+        level: LevelBuilder::new().build(),
+        walkable: Vec::new(),
+        doorways: Vec::new(),
+        triangles: Vec::new(),
+        entities: Vec::new(),
+        stats,
+        islands: Vec::new(),
+    }
+}
+
+/// How far an area's collision build has got, from 0 to 1, when it has
+/// read the rooms' walkmeshes, read their drawn triangles, sorted those
+/// triangles onto the walkmesh, and found which floors are indoors. The
+/// doors and placeables then take the build to [`BUILT_PLACED`], one
+/// after another, and the walls along the floor's edges to
+/// [`BUILT_EDGES`]. The walls round high tops take it to the end.
+const BUILT_WALKMESH: f32 = 0.05;
+const BUILT_DRAWN: f32 = 0.2;
+const BUILT_SORTED: f32 = 0.4;
+const BUILT_INDOORS: f32 = 0.5;
+const BUILT_PLACED: f32 = 0.7;
+const BUILT_EDGES: f32 = 0.85;
+
 /// Builds an area's collision. `clip` adds the module's clip brushes.
+/// `progress` is told how far the build has got (see [`BUILT_WALKMESH`]),
+/// so a loading screen's bar keeps moving through a long build.
 pub fn build_area(
     loader: &Loader,
     area: &AreaIr,
     surfaces: &Surfaces,
     clip: Option<&ClipFile>,
     options: &BuildOptions,
+    progress: &dyn Fn(f32),
 ) -> AreaCollision {
     let mut stats = BuildStats {
         rooms: area.rooms.len(),
@@ -568,6 +604,9 @@ pub fn build_area(
     let mut face_rooms = Vec::new();
     let mut walkable_rooms = Vec::new();
     for (index, room) in area.rooms.iter().enumerate() {
+        if collision::task_budget::is_cancelled() {
+            return empty_cancelled(stats);
+        }
         let Some(walkmesh) = loader.walkmesh(&room.model, ResType::WOK) else {
             stats.rooms_without_walkmesh.push(room.model.clone());
             continue;
@@ -585,10 +624,12 @@ pub fn build_area(
         }
     }
     let walk_level = walk_builder.build();
+    progress(BUILT_WALKMESH);
     // The rooms' drawn triangles, each with the walkmesh material it lies
     // on and the ground its texture shows there.
     let mut additive = BTreeMap::new();
     let drawn = drawn_triangles(loader, area, &mut additive, &mut stats);
+    progress(BUILT_DRAWN);
     let floors: Vec<([[f32; 3]; 3], usize)> = walk_faces
         .iter()
         .zip(&face_rooms)
@@ -607,7 +648,15 @@ pub fn build_area(
             kept_drawn.push((corners, texture));
         }
     }
-    let classified = par_map(&kept_drawn, |(corners, _)| classify(&walk_level, corners));
+    let classified = par_map(&kept_drawn, |(corners, _)| {
+        if collision::task_budget::is_cancelled() {
+            return None;
+        }
+        classify(&walk_level, corners)
+    });
+    if collision::task_budget::is_cancelled() {
+        return empty_cancelled(stats);
+    }
     let drawn: Vec<([[f32; 3]; 3], Option<u32>, collision::Ground)> = kept_drawn
         .into_iter()
         .zip(classified)
@@ -632,11 +681,18 @@ pub fn build_area(
         }
     }
     let look_level = look_builder.build();
+    progress(BUILT_SORTED);
     let face_grounds = par_map(&walk_faces, |(corners, _)| {
+        if collision::task_budget::is_cancelled() {
+            return None;
+        }
         lies_on(&look_level, corners)
             .map(|surface| surface.ground)
             .filter(|&ground| ground != collision::Ground::Unknown)
     });
+    if collision::task_budget::is_cancelled() {
+        return empty_cancelled(stats);
+    }
     for ((&(corners, material), &room), face_ground) in
         walk_faces.iter().zip(&face_rooms).zip(face_grounds)
     {
@@ -661,8 +717,14 @@ pub fn build_area(
         }
     }
     let clutter = par_map(&drawn, |(corners, material, _)| {
+        if collision::task_budget::is_cancelled() {
+            return false;
+        }
         material.is_none() && floor_clutter(&walk_level, surfaces, corners)
     });
+    if collision::task_budget::is_cancelled() {
+        return empty_cancelled(stats);
+    }
     for ((corners, material, ground), is_clutter) in drawn.into_iter().zip(clutter) {
         if is_clutter {
             *stats
@@ -711,11 +773,16 @@ pub fn build_area(
             .map(|&room| edges::indoors(roofed[room], floor[room]))
             .collect()
     });
+    progress(BUILT_INDOORS);
 
     let mut islands = Vec::new();
     let mut entities = Vec::new();
     let mut doorways = Vec::new();
     for (index, instance) in area.instances.iter().enumerate() {
+        progress(
+            BUILT_INDOORS
+                + (BUILT_PLACED - BUILT_INDOORS) * index as f32 / area.instances.len() as f32,
+        );
         let (walkmeshes, origin): (Vec<(u8, Walkmesh)>, Origin) = match instance.kind {
             Kind::Door => {
                 stats.doors += 1;
@@ -868,7 +935,7 @@ pub fn build_area(
                 .solid
                 .iter()
                 .flat_map(|(corners, _, _)| corners.iter().map(|c| c[2]))
-                .fold(instance.position[2], f32::max)
+                .fold(instance.position[2], fmax)
         });
         let mut footprint_walls = 0;
         let mut post = false;
@@ -932,6 +999,7 @@ pub fn build_area(
         });
     }
 
+    progress(BUILT_PLACED);
     if let Some(walls) = &options.edge_walls {
         let tag = Tag::level(Contents::WALK_CLIP, 0);
         let roofs_wanted = options.roof_walls && area.minigame.is_none();
@@ -949,6 +1017,7 @@ pub fn build_area(
         let (edge_walls, lowered) =
             edges::walls_and_islands(&walkable, &walk_level, furniture, surfaces, walls);
         islands = lowered;
+        progress(BUILT_EDGES);
         // The walls round high tops look at what a body rests on: the
         // rooms, the doors and the placeables' shapes (the walls round
         // placeables' footprints are left out by their contents). An area
@@ -1019,8 +1088,8 @@ fn footprint_of(
             .vertices
             .map(|v| pose.apply(walkmesh.vertices[v as usize]));
         for corner in &corners {
-            low = low.min(corner[2]);
-            high = high.max(corner[2]);
+            low = low.fmin(corner[2]);
+            high = high.fmax(corner[2]);
         }
         let up =
             normal(&corners).is_some_and(|n| n[2].abs() >= collision::player::WALKABLE_NORMAL_Z);
@@ -1028,7 +1097,7 @@ fn footprint_of(
             footprint.push(corners);
         }
     }
-    ((high - low).max(0.0), footprint)
+    ((high - low).fmax(0.0), footprint)
 }
 
 /// Whether an open door's walkmesh is a placeholder: no thicker than a
@@ -1045,8 +1114,8 @@ pub fn placeholder(walkmesh: &Walkmesh) -> bool {
     let mut max = [f32::NEG_INFINITY; 2];
     for v in &walkmesh.vertices {
         for i in 0..2 {
-            min[i] = min[i].min(v[i]);
-            max[i] = max[i].max(v[i]);
+            min[i] = min[i].fmin(v[i]);
+            max[i] = max[i].fmax(v[i]);
         }
     }
     let flat = walkmesh.faces.iter().any(|face| {
@@ -1299,11 +1368,11 @@ fn floor_clutter(walkmesh: &Level, surfaces: &Surfaces, corners: &[[f32; 3]; 3])
             return false;
         }
         if hit.fraction >= 1.0 {
-            over_hole = over_hole.max(p[2]);
+            over_hole = over_hole.fmax(p[2]);
         } else if hit.plane.normal[2] >= collision::player::WALKABLE_NORMAL_Z
             && surfaces.walkable(u32::from(hit.surface.material))
         {
-            floor = floor.max(hit.end[2]);
+            floor = floor.fmax(hit.end[2]);
         }
     }
     let flat_on_floor = normal(corners).is_some_and(|n| n[2] >= FLAT)
@@ -1323,8 +1392,8 @@ pub fn drop_footprintless_base(footprint_empty: bool, shape: &mut Shape) {
     let (mut low, mut high) = (f32::INFINITY, f32::NEG_INFINITY);
     for (corners, _, _) in &shape.solid {
         for c in corners {
-            low = low.min(c[2]);
-            high = high.max(c[2]);
+            low = low.fmin(c[2]);
+            high = high.fmax(c[2]);
         }
     }
     if shape.solid.iter().all(|(_, _, base)| *base) || high - low <= step {
@@ -1374,12 +1443,8 @@ pub fn placeable_shape(
             .min_by(|a, b| a[2].total_cmp(&b[2]))
             .expect("three corners")
     };
-    let highest = |corners: &[[f32; 3]; 3]| {
-        corners
-            .iter()
-            .map(|c| c[2])
-            .fold(f32::NEG_INFINITY, f32::max)
-    };
+    let highest =
+        |corners: &[[f32; 3]; 3]| corners.iter().map(|c| c[2]).fold(f32::NEG_INFINITY, fmax);
     let low: Vec<bool> = drawn
         .iter()
         .map(|(corners, _)| {
@@ -1411,7 +1476,7 @@ pub fn placeable_shape(
         if corner[2] < low_corner[2] {
             *low_corner = corner;
         }
-        *high = high.max(highest(corners));
+        *high = high.fmax(highest(corners));
     }
     let base = |index: usize| {
         low[index]
@@ -1465,13 +1530,13 @@ impl Span {
                 .enumerate()
             {
                 let range = &mut self.range[axis];
-                *range = [range[0].min(at), range[1].max(at)];
+                *range = [range[0].fmin(at), range[1].fmax(at)];
             }
         }
     }
 
     fn size(&self) -> [f32; 2] {
-        self.range.map(|[low, high]| (high - low).max(0.0))
+        self.range.map(|[low, high]| (high - low).fmax(0.0))
     }
 }
 
@@ -1563,11 +1628,11 @@ fn above(
         } => (z[1] > bottom).then_some(ClipShape::Wall {
             from,
             to,
-            z: [z[0].max(bottom), z[1]],
+            z: [z[0].fmax(bottom), z[1]],
             thickness,
         }),
         ClipShape::Box { min, max } => (max[2] > bottom).then_some(ClipShape::Box {
-            min: [min[0], min[1], min[2].max(bottom)],
+            min: [min[0], min[1], min[2].fmax(bottom)],
             max,
         }),
     }
@@ -1588,12 +1653,12 @@ fn below(
         } => (z[0] < top).then_some(ClipShape::Wall {
             from,
             to,
-            z: [z[0], z[1].min(top)],
+            z: [z[0], z[1].fmin(top)],
             thickness,
         }),
         ClipShape::Box { min, max } => (min[2] < top).then_some(ClipShape::Box {
             min,
-            max: [max[0], max[1], max[2].min(top)],
+            max: [max[0], max[1], max[2].fmin(top)],
         }),
     }
 }

@@ -7,6 +7,7 @@
 //! samples the same texels the games did. DXT blocks are stored in that
 //! same row order, so they upload unchanged.
 
+use fmt_odyssey::DetFloat as _;
 use fmt_odyssey::dxt;
 use fmt_odyssey::texture::{Mip, PixelFormat, Texture};
 use fmt_odyssey::txi::Txi;
@@ -93,7 +94,7 @@ impl FrameStrip {
     /// renderer picks it): none before it starts, a one-shot's last
     /// once it is over, else round again.
     pub fn frame(&self, seconds: f32) -> u32 {
-        let index = (seconds * self.fps).floor().max(0.0) as u32;
+        let index = (seconds * self.fps).floor().fmax(0.0) as u32;
         if self.once {
             index.min(self.frames.saturating_sub(1))
         } else {
@@ -393,7 +394,7 @@ impl TextureIr {
             encoding: Encoding::Rgba8,
             mips: chain(&self.mips),
             frame_mips: self.frame_mips.iter().map(chain).collect(),
-            faces: self.faces.clone(),
+            faces: self.faces.iter().map(chain).collect(),
             facts: self.facts.clone(),
             ..*self
         }
@@ -698,7 +699,7 @@ fn rescale_chain(
     if target <= 0.0 || target >= 1.0 {
         return;
     }
-    let max_scale = max_scale.max(1.0);
+    let max_scale = max_scale.fmax(1.0);
     for (level, data) in chain.iter_mut().enumerate().skip(1) {
         let mw = (width >> level).max(1);
         let mh = (height >> level).max(1);
@@ -796,7 +797,7 @@ pub fn looks_like_tangent_normal_map(ir: &TextureIr) -> bool {
     let mean_r = sum_r as f32 / count as f32;
     let mean_g = sum_g as f32 / count as f32;
     let mean_b = sum_b as f32 / count as f32;
-    mean_b > 175.0 && (mean_b - mean_r.max(mean_g)) > 45.0
+    mean_b > 175.0 && (mean_b - mean_r.fmax(mean_g)) > 45.0
 }
 
 /// An RGBA8 level of `width` × `height` at half its size (one texel at

@@ -24,6 +24,7 @@
 //! What a seat asked and could not have is a notice for its player
 //! (`crate::notice`). A save loads with none held open (`let_go`).
 
+use crate::math::DetFloat as _;
 use bevy_ecs::prelude::*;
 
 use super::party::bit;
@@ -58,7 +59,7 @@ pub fn ahead_with_rules(
     let (dx, dy) = (at[0] - me[0], at[1] - me[1]);
     let distance = crate::math::flat_distance(at, me);
     let length = (forward[0] * forward[0] + forward[1] * forward[1]).sqrt();
-    let facing = (dx * forward[0] + dy * forward[1]) / (distance * length).max(f32::EPSILON);
+    let facing = (dx * forward[0] + dy * forward[1]) / (distance * length).fmax(f32::EPSILON);
     let c = &book.items.containers;
     (distance <= c.reach && facing >= c.facing).then_some(distance)
 }
@@ -67,7 +68,7 @@ pub fn ahead_with_rules(
 /// container, who did it, and the event (`Hook::Closed`, `Hook::Disturbed`); and each
 /// item taken (the container, the item's script id, how many: none for
 /// its whole stack).
-#[derive(Resource, Default)]
+#[derive(Resource, Default, Clone)]
 pub(crate) struct Containers {
     pub events: Vec<(SimId, SimId, Hook)>,
     pub taken: Vec<(SimId, u32, Option<u16>)>,
@@ -308,6 +309,7 @@ pub(super) fn containers(
             | Action::Form(_)
             | Action::NextFeat { .. }
             | Action::PickItem { .. }
+            | Action::PickMine { .. }
             | Action::Bar { .. }
             | Action::Feat { .. }
             | Action::Grenade(_)
@@ -364,7 +366,9 @@ pub(super) fn containers(
             Action::Mod { .. }
             | Action::SetModMode { .. }
             | Action::AiStyle { .. }
-            | Action::CrossLink { .. } => continue,
+            | Action::CrossLink { .. }
+            | Action::InCell { .. }
+            | Action::CellReady { .. } => continue,
         };
         if count == Some(0) {
             refuse(&mut notices, Notice::CannotUse);

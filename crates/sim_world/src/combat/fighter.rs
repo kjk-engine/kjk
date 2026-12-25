@@ -1,6 +1,7 @@
 //! Mutable character combat state ([`Fighter`]) and the [`Fighting`] ECS
 //! component.
 
+use crate::math::DetFloat as _;
 use bevy_ecs::prelude::Component;
 use sim_core::SimId;
 
@@ -55,7 +56,7 @@ impl Revive {
     #[inline]
     pub fn done(&self, now_ms: u64) -> f32 {
         let held = now_ms.saturating_sub(self.from_ms) as f32;
-        (held / self.needs_ms.max(1) as f32).min(1.0)
+        (held / self.needs_ms.max(1) as f32).fmin(1.0)
     }
 
     pub fn encode(&self, out: &mut sim_core::wire::Writer) {

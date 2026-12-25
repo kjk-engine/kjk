@@ -46,7 +46,7 @@ use kjk_game::prepasses::{
 };
 use kjk_game::render_options::RayQueries;
 use kjk_game::rolloff::LightingMode;
-use kjk_game::scene::{BladeLights, SceneContent, SceneLights};
+use kjk_game::scene::{BladeLights, PrimaryScene, SceneLights};
 
 const SHADER: Handle<Shader> = crate::shaders::VOLUMETRICS.handle();
 const MAX_LIGHTS: usize = 32;
@@ -176,7 +176,7 @@ fn mark(
 fn gather_volumetric_lights(
     lighting: Option<Res<LightingMode>>,
     visual: Option<Res<kjk_game::visual_settings::VisualSettings>>,
-    scene: Option<Res<SceneContent>>,
+    primary: PrimaryScene,
     fitted: Res<FittedVolumeLights>,
     scene_lights: Option<Res<SceneLights>>,
     blades: Option<Res<BladeLights>>,
@@ -208,8 +208,8 @@ fn gather_volumetric_lights(
         .as_ref()
         .and_then(|air| air.air.as_ref())
         .map_or(Vec3::ONE, |air| air.colour);
-    let (sun_dir, sun_color, sun2_dir, sun2_color) = if let Some(loaded) = scene.as_ref() {
-        let has_both = loaded.0.probes.sun.is_some() && loaded.0.probes.sun2.is_some();
+    let (sun_dir, sun_color, sun2_dir, sun2_color) = if let Some(loaded) = primary.get() {
+        let has_both = loaded.probes.sun.is_some() && loaded.probes.sun2.is_some();
         let sun_scale = if has_both { 0.62 } else { 1.0 };
         let compress_sun = |rgb: Vec3| -> Vec4 {
             let luma = rgb.x * 0.299 + rgb.y * 0.587 + rgb.z * 0.114;
@@ -219,14 +219,13 @@ fn gather_volumetric_lights(
                 (rgb * (sun_scale / (1.0 + luma * 0.85)) * air_colour).extend(0.0)
             }
         };
-        let s1 = loaded.0.probes.sun.map_or((Vec4::ZERO, Vec4::ZERO), |sun| {
+        let s1 = loaded.probes.sun.map_or((Vec4::ZERO, Vec4::ZERO), |sun| {
             (
                 sun.way.normalize_or_zero().extend(1.0),
                 compress_sun(sun.colour),
             )
         });
         let s2 = loaded
-            .0
             .probes
             .sun2
             .map_or((Vec4::ZERO, Vec4::ZERO), |(way, col)| {
@@ -816,9 +815,13 @@ fn pass(
     device: Res<RenderDevice>,
     queue: Res<RenderQueue>,
     pass_times: Option<Res<kjk_game::pass_times::PassTimes>>,
-    mut view_cache: Local<HashMap<RetainedViewEntity, ViewVolumetricsCache>>,
+    (live_views, mut view_cache): (
+        Option<Res<kjk_game::view_cache::LiveViews>>,
+        Local<HashMap<RetainedViewEntity, ViewVolumetricsCache>>,
+    ),
     mut ctx: RenderContext,
 ) {
+    kjk_game::view_cache::prune(&mut view_cache, live_views.as_deref());
     let (extracted, camera, target, view_offset, prepass, resolution, id) = view.into_inner();
     if kjk_game::render_options::overdraw_debug() != 0 {
         return;

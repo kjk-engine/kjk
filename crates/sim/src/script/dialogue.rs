@@ -14,6 +14,7 @@
 //! for the conversation's owner. The end runs `EndConversation`, an end
 //! cut short `EndConverAbort`.
 
+use crate::math::DetFloat as _;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -207,6 +208,9 @@ pub struct Conversation {
     /// It holds every seat (R1): the game started it, or the host accepted a
     /// request.
     pub party: bool,
+    /// It began in a cell that never stops (`TimeRule::Shared`), such as open
+    /// space. It then stops nobody but the bodies that stand in it.
+    pub runs_on: bool,
     /// A story step happened in it, or it is a cutscene (R6): no Leave.
     pub locked: bool,
     /// The body asking the host in (R5), `INVALID` for none.
@@ -344,13 +348,15 @@ pub(super) fn bark(
 
 /// Whether one of `conversations` holds the world (S1): one holds every
 /// seat (`party`), or each of the seats' bodies (`seat_bodies`, at least
-/// one) stands in one.
+/// one) stands in one. One in a cell that never stops (`runs_on`) does not
+/// count.
 fn holds_world(conversations: &[Conversation], seat_bodies: &[ObjectId]) -> bool {
-    conversations.iter().any(|c| c.party)
+    let stopping = conversations.iter().filter(|c| !c.runs_on);
+    stopping.clone().any(|c| c.party)
         || !seat_bodies.is_empty()
             && seat_bodies
                 .iter()
-                .all(|body| conversations.iter().any(|c| c.holds(*body)))
+                .all(|body| stopping.clone().any(|c| c.holds(*body)))
 }
 
 /// How long the line `node` lasts (ms): with a `Delay`, that delay; with
@@ -428,7 +434,7 @@ fn fade_ms_with_rules(fade: &NodeFade, book: &rules::RuleBook) -> u64 {
         NodeFade::COVER | NodeFade::UNCOVER => 0.0,
         _ => fade.length,
     };
-    let ms = ((fade.delay + length).max(0.0) * 1000.0) as u64;
+    let ms = ((fade.delay + length).fmax(0.0) * 1000.0) as u64;
     ms.saturating_sub(book.dialogue.lines.fade_starts_ms)
 }
 
@@ -522,6 +528,130 @@ pub struct Talk {
     /// not carry it. The snapshot does, and `SimWorld::set_script_state`
     /// takes it from there.
     pub picked: Option<PickedReply>,
+}
+
+/// Universe-global campaign fields of [`Talk`] (`PR 4.0a`).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TalkCampaign {
+    pub tokens: BTreeMap<i32, String>,
+    pub next: u32,
+    pub heard: BTreeMap<u32, u8>,
+    pub quiet: BTreeSet<u8>,
+    pub screens: BTreeSet<u8>,
+    pub hide_replies: bool,
+}
+
+/// Per-cell fields of [`Talk`] (`PR 4.0a`).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TalkCell {
+    pub conversations: Vec<Conversation>,
+    pub asked: Vec<Start>,
+    pub barks: Vec<Bark>,
+    pub(super) running: Option<ObjectId>,
+    pub(super) current: Option<u32>,
+    pub(super) user: Option<ObjectId>,
+    pub(super) ending: Option<ObjectId>,
+    pub(super) pending_entry: BTreeMap<u32, u32>,
+    pub(super) missed_script: BTreeMap<u32, String>,
+    pub(crate) hurt: Vec<ObjectId>,
+    pub(crate) released: Vec<(ObjectId, Release)>,
+    pub picked: Option<PickedReply>,
+}
+
+impl Talk {
+    /// Exhaustively splits [`Talk`] into its campaign-global and per-cell halves.
+    pub fn split_campaign_cell(self) -> (TalkCampaign, TalkCell) {
+        let Talk {
+            conversations,
+            asked,
+            barks,
+            tokens,
+            next,
+            heard,
+            quiet,
+            screens,
+            hide_replies,
+            running,
+            current,
+            user,
+            ending,
+            pending_entry,
+            missed_script,
+            hurt,
+            released,
+            picked,
+        } = self;
+        (
+            TalkCampaign {
+                tokens,
+                next,
+                heard,
+                quiet,
+                screens,
+                hide_replies,
+            },
+            TalkCell {
+                conversations,
+                asked,
+                barks,
+                running,
+                current,
+                user,
+                ending,
+                pending_entry,
+                missed_script,
+                hurt,
+                released,
+                picked,
+            },
+        )
+    }
+
+    /// Rejoins [`TalkCampaign`] and [`TalkCell`] losslessly into [`Talk`].
+    pub fn join_campaign_cell(campaign: TalkCampaign, cell: TalkCell) -> Self {
+        let TalkCampaign {
+            tokens,
+            next,
+            heard,
+            quiet,
+            screens,
+            hide_replies,
+        } = campaign;
+        let TalkCell {
+            conversations,
+            asked,
+            barks,
+            running,
+            current,
+            user,
+            ending,
+            pending_entry,
+            missed_script,
+            hurt,
+            released,
+            picked,
+        } = cell;
+        Self {
+            conversations,
+            asked,
+            barks,
+            tokens,
+            next,
+            heard,
+            quiet,
+            screens,
+            hide_replies,
+            running,
+            current,
+            user,
+            ending,
+            pending_entry,
+            missed_script,
+            hurt,
+            released,
+            picked,
+        }
+    }
 }
 
 /// Why a seat let go of the body it drove (`world::drivers`), for the
@@ -645,6 +775,7 @@ impl Default for Conversation {
             listener: ObjectId::INVALID,
             joined: Vec::new(),
             party: false,
+            runs_on: false,
             locked: false,
             asking: ObjectId::INVALID,
             waits_for: ObjectId::INVALID,
@@ -695,13 +826,8 @@ pub const REPLY_ANGLE: u16 = 0x8000;
 /// the games divide; an odd hash walks forward.
 fn angle_walk(name: &str) -> (i8, u8, bool) {
     let name = name.to_ascii_lowercase();
-    let hash = name.bytes().zip(0..).fold(0i32, |hash, (c, i)| {
-        let power = 10f64.powi(i);
-        let power = if power < 2_147_483_648.0 {
-            power as i32
-        } else {
-            i32::MIN
-        };
+    let hash = name.bytes().zip(0u32..).fold(0i32, |hash, (c, i)| {
+        let power = 10i32.checked_pow(i).unwrap_or(i32::MIN);
         let c = i32::from(c as i8);
         hash.wrapping_add(c.wrapping_mul(power.wrapping_add(1)))
     });
@@ -1218,23 +1344,56 @@ pub const STORY_ROUTINES: &[&str] = &[
     "ModifyWillSavingThrowBase",
 ];
 
+/// Item and credit routines exempt from host approval on computer screens, so
+/// a guest's companion can spend computer spikes or repair parts and take
+/// strongbox loot directly while globals, quests, alignment, faction changes,
+/// party changes and area travel still ask the host.
+const COMPUTER_EXEMPT_ROUTINES: &[&str] = &[
+    "ActionGiveItem",
+    "ActionTakeItem",
+    "CreateItemOnFloor",
+    "CreateItemOnObject",
+    "GiveGoldToCreature",
+    "GiveItem",
+    "SetItemStackSize",
+    "TakeGoldFromCreature",
+];
+
+/// The routines that move the story on a computer screen: [`STORY_ROUTINES`]
+/// minus [`COMPUTER_EXEMPT_ROUTINES`], derived once so additions to
+/// [`STORY_ROUTINES`] are never missed.
+static COMPUTER_STORY_ROUTINES: std::sync::LazyLock<Vec<&'static str>> =
+    std::sync::LazyLock::new(|| {
+        STORY_ROUTINES
+            .iter()
+            .copied()
+            .filter(|name| !COMPUTER_EXEMPT_ROUTINES.contains(name))
+            .collect()
+    });
+
 /// The routines of a minigame anyone may sit down to: a script that may
 /// call one is not the story's, whatever else it calls (K1's pazaak
 /// launchers set their wager's global, `k_ptar_pazup`).
 const OWN_GAME: &[&str] = &["PlayPazaak"];
 
-/// Whether `script` may move the story: it may call one of
-/// `STORY_ROUTINES`, and none of `OWN_GAME`.
-fn moves(library: &super::Library, script: &str) -> bool {
-    library.may_call(script, STORY_ROUTINES) && !library.may_call(script, OWN_GAME)
+/// Whether `script` may move the story in `dlg`: it may call one of the
+/// story routines for `dlg` (`COMPUTER_STORY_ROUTINES` for a computer
+/// screen, `STORY_ROUTINES` otherwise), and none of `OWN_GAME`.
+fn moves(library: &super::Library, dlg: &Dlg, script: &str) -> bool {
+    let routines: &[&str] = if is_computer(dlg) {
+        &COMPUTER_STORY_ROUTINES
+    } else {
+        STORY_ROUTINES
+    };
+    library.may_call(script, routines) && !library.may_call(script, OWN_GAME)
 }
 
-/// Whether `node` moves the story as it plays: a script of its own that
-/// may (`moves`), its quest, or its plot's XP.
-fn node_moves(library: &super::Library, node: &Node) -> bool {
+/// Whether `node` moves the story as it plays in `dlg`: a script of its own
+/// that may (`moves`), its quest, or its plot's XP.
+fn node_moves(library: &super::Library, dlg: &Dlg, node: &Node) -> bool {
     [&node.script, &node.script2]
         .iter()
-        .any(|call| moves(library, &call.script))
+        .any(|call| moves(library, dlg, &call.script))
         || !node.quest.is_empty()
         || node.plot_index >= 0 && node.plot_xp > 0.0
 }
@@ -1260,7 +1419,7 @@ pub fn story_with_rules(
 ) -> bool {
     // A node that moves it, or the last before an end script that does.
     let acts = |node: &&Node| {
-        node_moves(library, node) || node.links.is_empty() && moves(library, &dlg.on_end)
+        node_moves(library, dlg, node) || node.links.is_empty() && moves(library, dlg, &dlg.on_end)
     };
     let Some(node) = dlg.replies.get(reply as usize) else {
         return false;
@@ -1304,13 +1463,13 @@ pub fn story_with_rules(
 pub fn story_line(library: &super::Library, dlg: &Dlg, entry: u32) -> bool {
     dlg.entries
         .get(entry as usize)
-        .is_some_and(|node| node_moves(library, node))
+        .is_some_and(|node| node_moves(library, dlg, node))
 }
 
 /// Its `EndConverAbort` may call one of `STORY_ROUTINES` (R6): leaving
 /// would move the story itself.
 pub fn story_abort(library: &super::Library, dlg: &Dlg) -> bool {
-    moves(library, &dlg.on_abort)
+    moves(library, dlg, &dlg.on_abort)
 }
 
 /// Whether a conversation with the character `id` is the party's. It is when

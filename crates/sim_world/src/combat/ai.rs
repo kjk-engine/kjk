@@ -1,5 +1,6 @@
 //! Creature AI mind state carried on `Fighter`.
 
+use crate::math::DetFloat as _;
 use sim_core::SimId;
 
 use super::pace::Pace;
@@ -136,7 +137,7 @@ pub fn hash(window: u64, id: SimId, salt: u64) -> f32 {
 /// A number in [0, 1) from a window's number, `id` and `salt`: a mind's dice.
 #[inline]
 pub fn dice(window: u64, id: SimId, salt: u64) -> f32 {
-    ((hash(window, id, salt) + 1.0) * 0.5).min(0.999_999)
+    ((hash(window, id, salt) + 1.0) * 0.5).fmin(0.999_999)
 }
 
 /// The pitch and yaw (degrees) a view at `player`'s turns to in `msec` on

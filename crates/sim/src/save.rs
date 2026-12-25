@@ -303,7 +303,33 @@ const MAGIC: &[u8; 4] = b"KJKV";
 /// two non-players converse (`Conversation::partner`, `Start::partner`). Old
 /// saves: an old save's conversations and starts read `partner = INVALID`:
 /// their lines fall back to the player, as they did when the game was saved.
-pub const VERSION: u32 = 111 + crate::pending::SAVE;
+/// 112: script `locals` use collision-free `LocalOwnerKey`;
+/// `Delayed`/`Pending`/`Action::Code` carry `origin_cell`; `places`/`locations`
+/// carry `CellId`; optional `UniverseHead` & per-cell incremental stash. A
+/// cell's frame keeps its origin in millimetres, what moves the origin, how
+/// time passes, how often the origin was moved and how far. A universe keeps
+/// which ids each cell has, which ids are left, how far the box of each portal
+/// was moved, until when a character that went through a portal may not go
+/// back, whom `StartNewModule` moves, which modules players wait for, and once
+/// for all cells which modules the party left. A universe and each of its
+/// stored cells name the versions of the save, snapshot and pack formats that
+/// they are in. A cell keeps the facts and the numbers of the characters who
+/// came from another cell, and which of its own characters are in another cell.
+/// Old saves: old saves decode u32 `locals` keys into
+/// `LocalOwnerKey::Entity`/`LegacyHash` (resolving live item IDs), default
+/// `origin_cell = CellId(0)` and `location`/`place` cells to `CellId(0)`, and
+/// load as single-cell.
+/// 113: a cast that deferred code keeps says who finds its targets and pushes
+/// them back: a real-time delivery or its own script
+/// (`script::Cast::delivery`). Old saves: old saves read `delivery =
+/// CastDelivery::RealTime`: a power cast before the save goes on as it began,
+/// and its script's push moves nobody.
+/// 114: a universe with several cells keeps whether its portals wait for the
+/// players' clients, and which cells each client has loaded. A game that is
+/// loaded begins without either of them, because only its host knows its
+/// clients. Old saves: no released build saved a universe with several cells,
+/// so every older save is a save of one cell and has neither..
+pub const VERSION: u32 = 114 + crate::pending::SAVE;
 /// The version this build writes, for a save's meta to name.
 pub const FORMAT: u32 = VERSION;
 
@@ -946,7 +972,8 @@ fn read_row_labels(input: &mut Reader) -> Result<Vec<(u16, String)>, DecodeError
 /// Fits `snapshot`, made with the sets `was`, to `level`'s sets
 /// (`Snapshot::fit_stances`). The sets it is fitted to are the level's when
 /// the snapshot's rules are MDA, and none under JA's rules, as
-/// `SimWorld::stance_ids` gives them. Returns those sets and the names of the
+/// `SimWorld::stance_ids` gives them. In a level without Jedi Academy's
+/// skeleton no fighter keeps a pose. Returns those sets and the names of the
 /// sets that are gone.
 fn fit_snapshot(
     snapshot: &mut Snapshot,
@@ -1084,13 +1111,13 @@ fn fit_components(snapshot: &mut Snapshot, level: &Level) -> Vec<String> {
     }
     let mut gone = Vec::new();
     crate::components::fit_sections(
-        &mut snapshot.mod_components,
+        snapshot.mod_components.as_mut_vec(),
         crate::hooks::ComponentSync::AllPeers,
         &descriptors,
         &mut gone,
     );
     crate::components::fit_sections(
-        &mut snapshot.authority_components,
+        snapshot.authority_components.as_mut_vec(),
         crate::hooks::ComponentSync::AuthorityOnly,
         &descriptors,
         &mut gone,
@@ -1469,7 +1496,7 @@ impl Save {
                         }
                     }
                 }
-                let (mod_kv, authority_kv) = kv.to_sections();
+                let (mod_kv, authority_kv) = kv.to_shared_sections();
                 snapshot.mod_kv = mod_kv;
                 snapshot.authority_kv = authority_kv;
                 let (mod_comp, auth_comp) = components.to_sections();
@@ -1533,7 +1560,7 @@ impl Save {
                 roster: &mut roster,
                 // Only a module left lists creatures to make.
                 awaited: &mut Vec::new(),
-                next_id: &mut snapshot.next_id,
+                ids: &mut snapshot.ids,
                 snap: restamp.is_some(),
             };
             let report = reconcile(held, &level, &party);
@@ -1673,7 +1700,8 @@ impl Save {
         let members = self.script.party.members.clone();
         for npc in members.iter().filter(|npc| !wanted.contains(npc)) {
             let name = calls::dismiss(*npc)?;
-            (self.script.pending).push(crate::script::Pending::new(&name, crate::script::MODULE));
+            (self.script.pending)
+                .push_back(crate::script::Pending::new(&name, crate::script::MODULE));
         }
         for npc in wanted.iter().filter(|npc| !members.contains(npc)) {
             let npc = i32::from(*npc);
@@ -1686,7 +1714,8 @@ impl Save {
                 Call::Routine("AddPartyMember", 2),
             ];
             let name = calls::queued(&[step])?;
-            (self.script.pending).push(crate::script::Pending::new(&name, crate::script::MODULE));
+            (self.script.pending)
+                .push_back(crate::script::Pending::new(&name, crate::script::MODULE));
         }
         Ok(())
     }

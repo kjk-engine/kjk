@@ -1,5 +1,5 @@
-[movement.ground]
-base_speed = 300.0
+[force.pool]
+refill_ms = 10000
 
 [combat.damage]
 pace = 2

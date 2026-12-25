@@ -15,7 +15,7 @@ use crate::glow_shell::{Glow, GlowMaterial, SceneMeshes};
 use game_render::material::OdysseyMaterial;
 use kjk_game::cast::BodyRoots;
 use kjk_game::made::Made;
-use kjk_game::scene::SceneContent;
+use kjk_game::scene::PrimaryScene;
 use kjk_game::sim_host::PresentedSnapshot;
 
 /// Draws the holograms in play.
@@ -74,7 +74,7 @@ pub fn holograms(snapshot: &sim::Snapshot, views: &[kjk_game::viewer::CreatureVi
 #[allow(clippy::too_many_arguments)]
 fn draw(
     presented: Res<PresentedSnapshot>,
-    scene: Option<Res<SceneContent>>,
+    primary: PrimaryScene,
     roots: Res<BodyRoots>,
     made: Res<Made>,
     (children, meshes): (Query<&Children>, SceneMeshes),
@@ -86,9 +86,9 @@ fn draw(
     mut drawn: ResMut<Holograms>,
     mut commands: Commands,
 ) {
-    let views = scene
-        .as_ref()
-        .map_or(&[][..], |scene| &scene.0.creature_views[..]);
+    let views = primary
+        .get()
+        .map_or(&[][..], |scene| &scene.creature_views[..]);
     let wanted = holograms(presented.0.current(), views);
     drawn.by.retain(|id, glow| {
         let kept = wanted.contains(id) && roots.0.contains_key(id);

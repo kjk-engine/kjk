@@ -142,19 +142,30 @@ struct DdgiHeader {
     sky_ambient: vec4<f32>,
     bounce_params: vec4<f32>,
     far_params: vec4<f32>,
+    origin_blocks: vec4<i32>,
 }
 
 struct DdgiProbe {
-    irrad: array<vec4<f32>, 6>,
-    dyn_irrad: array<vec4<f32>, 6>,
-    vis: array<vec4<f32>, 6>,
     cell_state: vec4<i32>,
     reloc: vec4<f32>,
+    vis: array<vec2<f32>, 6>,
+    irrad: array<vec2<u32>, 6>,
+}
+
+struct DdgiDyn {
+    faces: array<vec2<u32>, 6>,
 }
 
 struct DdgiVolume {
     header: DdgiHeader,
     probes: array<DdgiProbe, 6144>,
+    dyn_irrad: array<DdgiDyn, 2048>,
+}
+
+fn ddgi_unpack_rgb(p: vec2<u32>) -> vec3<f32> {
+    let rg = unpack2x16float(p.x);
+    let ba = unpack2x16float(p.y);
+    return vec3<f32>(rg.x, rg.y, ba.x);
 }
 
 struct GpuLight {
@@ -205,6 +216,11 @@ fn rt_ddgi_sample_cascade(is_far: bool, world_pos: vec3<f32>, n: vec3<f32>) -> v
         edge_fade = 1.0 - smoothstep(0.65, 1.0, r);
     }
     let nw = n * n;
+    let cell_bias = ddgi.header.origin_blocks.xyz * select(
+        vec3<i32>(32, 12, 32),
+        vec3<i32>(9, 6, 9),
+        is_far,
+    );
     let ax = select(1u, 0u, n.x > 0.0);
     let ay = select(3u, 2u, n.y > 0.0);
     let az = select(5u, 4u, n.z > 0.0);
@@ -229,26 +245,27 @@ fn rt_ddgi_sample_cascade(is_far: bool, world_pos: vec3<f32>, n: vec3<f32>) -> v
                 if tri <= 1e-4 {
                     continue;
                 }
-                let sx = u32(cell.x) & 15u;
-                let sz = u32(cell.z) & 15u;
+                let abs_cell = cell + cell_bias;
+                let sx = u32(abs_cell.x) & 15u;
+                let sz = u32(abs_cell.z) & 15u;
                 let slot = select(
-                    sx | ((u32(cell.y) & 7u) << 4u) | (sz << 7u),
-                    DDGI_FAR_BASE + (sx | ((u32(cell.y) & 15u) << 4u) | (sz << 8u)),
+                    sx | ((u32(abs_cell.y) & 7u) << 4u) | (sz << 7u),
+                    DDGI_FAR_BASE + (sx | ((u32(abs_cell.y) & 15u) << 4u) | (sz << 8u)),
                     is_far,
                 );
                 let cs = ddgi.probes[min(slot, DDGI_TOTAL_COUNT - 1u)].cell_state;
-                if cs.w <= 0 || any(cs.xyz != cell) {
+                if cs.w <= 0 || any(cs.xyz != abs_cell) {
                     continue;
                 }
-                let back_r = ddgi.probes[min(slot, DDGI_TOTAL_COUNT - 1u)].vis[0].w;
+                let back_r = unpack2x16float(ddgi.probes[min(slot, DDGI_TOTAL_COUNT - 1u)].irrad[0].y).y;
                 let valid_w = 1.0 - smoothstep(0.25, 0.45, back_r);
                 if valid_w <= 1e-4 {
                     continue;
                 }
                 let w = tri * valid_w;
-                let x = ddgi.probes[min(slot, DDGI_TOTAL_COUNT - 1u)].irrad[ax].rgb;
-                let y = ddgi.probes[min(slot, DDGI_TOTAL_COUNT - 1u)].irrad[ay].rgb;
-                let z = ddgi.probes[min(slot, DDGI_TOTAL_COUNT - 1u)].irrad[az].rgb;
+                let x = ddgi_unpack_rgb(ddgi.probes[min(slot, DDGI_TOTAL_COUNT - 1u)].irrad[ax]);
+                let y = ddgi_unpack_rgb(ddgi.probes[min(slot, DDGI_TOTAL_COUNT - 1u)].irrad[ay]);
+                let z = ddgi_unpack_rgb(ddgi.probes[min(slot, DDGI_TOTAL_COUNT - 1u)].irrad[az]);
                 acc = acc + (x * nw.x + y * nw.y + z * nw.z) * w;
                 w_sum = w_sum + w;
             }

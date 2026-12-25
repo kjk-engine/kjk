@@ -325,7 +325,9 @@ fn jump_onto_destroyed() -> Result<String, String> {
         .find(|entity| entity.id == SimId(jumper))
         .ok_or("the jumper is gone")?
         .position;
-    let off = ((stood[0] - mark[0]).powi(2) + (stood[1] - mark[1]).powi(2)).sqrt();
+    let dx = stood[0] - mark[0];
+    let dy = stood[1] - mark[1];
+    let off = (dx * dx + dy * dy).sqrt();
     let gone = drawn_as(&last, first).is_none_or(|(in_world, _)| !in_world);
     check(
         gone && off <= ON_MARK_M,
@@ -551,7 +553,9 @@ fn player(world: &mut SimWorld) -> Result<u32, String> {
 /// Runs `script` in `world`'s next step, called by `caller`.
 fn run(world: &mut SimWorld, script: &str, caller: u32) {
     let mut state = world.script_state().clone();
-    state.pending.push(Pending::new(script, ObjectId(caller)));
+    state
+        .pending
+        .push_back(Pending::new(script, ObjectId(caller)));
     world.set_script_state(state);
 }
 
@@ -908,7 +912,7 @@ pub fn departing_object_dropped_from_stash_probes() -> Checks {
         // removed as a world object with `Going::Departs`.
         let mut st = world.script_state().clone();
         st.pending
-            .push(Pending::new("probe_plain", ObjectId(b4d4_id)));
+            .push_back(Pending::new("probe_plain", ObjectId(b4d4_id)));
         world.set_script_state(st);
         tick += 1;
         let after_destroy = step(&mut world, tick, &TickInput::default());

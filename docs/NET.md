@@ -6,7 +6,7 @@ their own seat. All sans-IO: state machines fed bytes and a `NetTime`.
 Co-op on top of it (seats and bodies, holds, save copies): `COOP.md`.
 
 ## Layers (`crates/net`)
-- `wire`, `link`: the 19-byte header, frames, acks, RTT and loss, one
+- `wire`, `link`: the 23-byte header, frames, acks, RTT and loss, one
   reliable ordered channel (sliced, paced), keepalive, timeout.
 - `handshake`: hello, cookie, connect with the build and each game's world
   data (`vfs::fingerprint` groups that build worlds); a typed `Refusal`.
@@ -55,17 +55,56 @@ Co-op on top of it (seats and bodies, holds, save copies): `COOP.md`.
   command, so it sends the commands not acked yet). After 16 frames in a
   row against a baseline it no longer holds, it asks for a keyframe. A
   frame against a baseline newer than every snapshot it holds is not
-  counted: that is the keyframe the host pinned, still on its way over the
-  reliable channel. A keyframe of a big module takes over a second at the
-  link's 256 KB/s, and asking again each time pinned a newer one, so the
-  client never held the keyframe its frames named.
-- The link keeps a record of its last 256 packets. A packet still in
+  counted: that is a keyframe of at most 16 KiB, still on its way over the
+  reliable channel. After a larger one the host sends no difference before
+  the client has it.
+- Large snapshots (`session::parts`, protocol 24): a keyframe of more than
+  16 KiB, and a difference that needs more than 16 fragments, go in parts of
+  16 KiB over the reliable channel. At most one round trip of data and one
+  part are on their way at a time. A notice, a screen or a save's end is sent
+  between two parts, so it does not wait for the whole snapshot. The host
+  sends a player no difference until the player has the large snapshot, so
+  two of them are never on their way to one player. The player's clock
+  reports go by themselves meanwhile, one for each snapshot interval. A
+  snapshot may have up to 32 MiB (2,048 parts). A player who needs a larger
+  one is removed, and is told its size and the limit. The host's own player
+  gets a large snapshot in one message of at most 4 MiB.
+- The link keeps a record of its last 1,024 packets. A packet still in
   flight when its slot is taken is declared lost then, and the walks over
   the records (resend, loss, the oldest in flight) skip a slot that holds
   another packet. Before, a peer that went quiet for more than 256 of our
   packets (a hitch, a burst of lost acks) left the walk reading newer
   packets' records as older ones: the reliable channel stopped resending
   and never delivered again.
+- The send rate of the reliable channel (`link::Rate`) starts at 256 KiB/s
+  and never goes above that. The link counts what arrives in windows of at
+  least 200 ms, one round trip and 32 packets. Two rules lower the rate to
+  90% of what arrived in a second. The first applies after two windows in a
+  row in which 25% more packets were lost than the path loses at any rate.
+  It stops at 16 KiB/s. The second applies when the smoothed round trip is
+  75 ms longer than it was. It stops at 64 KiB/s, and applies again only
+  once the round trip has grown by 75 ms more. After either rule the rate
+  stays for 1 s. What is lost in that second counts as the path's own loss.
+  When that loss explains why the rate was lowered, the old rate comes back.
+  A window without trouble raises the rate by 3%. The link of the host's own
+  player has no rate.
+- Messages that wait for the link: a client keeps up to 512 messages while
+  the window of its reliable channel is full. An action that finds no room
+  is dropped and counted (`ClientStats::actions_dropped`). `Loaded` and
+  `Resync` always find room, because the host waits for the first and the
+  player's picture for the second. The host keeps up to 64 messages for
+  each player. It removes a player only when messages wait and the player
+  has confirmed nothing for 4 s (`CONTROL_STALL_US`). While messages wait
+  for a player, new sounds and explosions are not sent to it. At most 320
+  actions of one player wait for a tick (`MAX_WAITING_ACTIONS`). One
+  `Resume` of that player always has room, because during a break the others
+  wait until it comes.
+- Keyframes a player asks for: the host sends at most one every 2 s
+  (`KEYFRAME_EVERY_US`). From the request until that keyframe, a
+  confirmation of an older snapshot does not make it a baseline again. A
+  `Loaded` that names a snapshot the host no longer has is accepted when
+  the player has confirmed a newer one of the same epoch. Otherwise it is
+  answered with a keyframe.
 - The own character (`play_view`): a prediction that changes what its legs
   or torso play at a tick already shown (the host's hit, parry or bounce,
   which the client never predicts) is a rewrite (`play.own_rewrites` in a
@@ -74,9 +113,18 @@ Co-op on top of it (seats and bodies, holds, save copies): `COOP.md`.
   so the animation the host started shows as far in as the host has it
   (QUIRKS.md Q-0072); its place is corrected
   as before (50 ms half-life, a snap past 64 units).
-- Installs: clients plan in parallel, commit locally, `check_after`;
-  the world resumes when all loaded or after 30 s (a late loader catches
-  up). Each `Installer` keeps built areas (`session::AreaCache`). A
+- Installs: clients plan in parallel, commit locally, `check_after`, and
+  go on from the state after the party entered the module, as the host
+  does. The world resumes when all loaded or after 30 s (a late loader
+  catches up). A guest cannot compute the result when the host loads a save
+  in place. It cannot either when it was sent a keyframe and the world keeps
+  modules it left before, because a keyframe has only the digest of those.
+  `Installed` tells such a guest that the result's keyframe follows, and the
+  host sends it at once, while the guest builds the level. The guest starts
+  from that keyframe, so it plays at the resume. When the world waits only
+  for such downloads, it waits at most 6 s more (`KEYFRAME_WAIT_US`). Then
+  it goes on, and the guest plays when its keyframe has arrived. Each
+  `Installer` keeps built areas (`session::AreaCache`). A
   player still building the level it joined in when an install starts
   hands that level over first, then the install's (`provide_level`). A
   world made from a snapshot alone, as a guest's is, takes back what the
@@ -290,6 +338,367 @@ Co-op on top of it (seats and bodies, holds, save copies): `COOP.md`.
   while a pool is full), player state and place, last command and timers
   (`kjk net bandwidth`).
 
+## Several active cells (`session::cells_msg`)
+A cell is one of the places that a universe simulates at once, such as a
+module, a ship's inside or a sector of space. This is the format for a session
+in which a player sees up to 4 cells (protocol 25). The server uses it when its
+universe has several active cells, and the next two sections say how the host and
+the client work. No game mode starts such a session yet. A session with one
+module has the same bytes as before.
+
+- Frames: the host sends `CELLS` (type 6) in place of `SNAPSHOT`, and the client
+  sends `CELL_COMMANDS` (type 7) in place of `COMMANDS`. The messages 26 to 32
+  prepare a cell, activate it, confirm that it is loaded, bring its keyframe in
+  parts, end it, ask for an action in it, and say in which cell a notice is. The
+  layouts are in the module's comment. Message 26 goes before the first message
+  27 of every stay, also for the module in which the client already plays when
+  the session goes over to this form. It is the only message that says what the
+  place of the cell is, so a client that left the cell can load it again.
+- An epoch counts the cells that one player was told to activate. It names one
+  stay of a cell in the player's set. A cell that comes back has a new epoch.
+- Portals: when a portal of an active cell comes, goes or changes, the host sends
+  message 27 again with the epoch that the cell has already. The client replaces
+  the portals and does nothing else (`CellActivate::only_portals`). The portals
+  and the open portals go in the order of their numbers. The door of a ship
+  moves with the ship, and every portal of a cell moves when the cell's origin
+  moves. The host leaves that movement out (`Portal::at_rest`), because each
+  datagram has the frames of its cells. The client adds it again
+  (`Portal::placed`). So a flying ship needs no new message.
+- Datagrams (`datagrams`): each one starts with the tick, the campaign's time,
+  the open portals and the crossings, so it can be used without the others. The
+  cell of the player's body goes first. A cell's change that does not fit in one
+  datagram is cut into at most 16 fragments. A longer one goes in parts. A
+  datagram has at most 1,120 bytes, also with 4 cells, 8 portals and a full list
+  of crossings.
+- Rows (`cells_rows`): in each send the cell of the body has 3,600 bytes for
+  changed rows, or 900 in a session with more than 4 seats. Every other cell has
+  300. All other cells together have 2,000 bytes for entities that the player
+  does not know yet, the nearest first. In a fight with 12 creatures at 250 ms, a
+  limit of 900 bytes made 70% of the characters next to the player old, by 80
+  ticks on average, and the client predicted its character wrongly twice as often
+  as in the classic form. With 3,600 bytes it predicts as well as there. On a slow
+  link the limit falls to 900 bytes and rises again over 1,800
+  (`cells_rows::OwnLimit`). A link is slow when packets wait on their way or when
+  more than 20% of them are lost in 8 seconds. In the same fight 3,600 bytes need a link of 2
+  Mbit/s for each player. A changed row that does not fit waits. A row that waited for 4 sends, or whose
+  state in the client's confirmed snapshot is 1 second old, goes before nearer
+  ones. A row whose state there is 2 seconds old always goes. When the list of
+  mod component sections differs from the confirmed snapshot's list, every row
+  goes, because a row names its sections by their places in that list.
+- Rows that wait: the snapshot has such a row as it is in the client's confirmed
+  snapshot. This can be an older state than the client drew last, because the
+  confirmed snapshot is several sends old. The host therefore lists the rows
+  that wait behind the seats' commands (`Payload::read_behind`). A listed row
+  takes 1 byte, or 2 when 128 or more rows are between it and the one before. The
+  client keeps the newest state that it has seen of each entity and draws that
+  one (`CellRebuilt::newest`), so nothing that is drawn goes back. This was
+  measured with 100 walking creatures in another cell than the player's, and a
+  confirmed snapshot that is 1 to 8 sends old. The oldest state that is drawn is
+  0.45 s old when nothing is lost, and 1.35 s old when 10% of the sends are lost.
+- States (`codec::CellState`): the check of a cell's snapshot is made of one hash
+  for each row, and it covers the cell's frame. A row that did not change is the
+  same memory in the next state. The host does not hash it again, and the client
+  does not decode it again. `codec::RowCache` encodes a changed row once for all
+  players who have the same earlier row. A cell can have at most 200 creatures
+  and 8 portals (`cells_rows::fits`). Each side remembers the last 64 snapshots
+  of a cell (`codec::CELL_RING`).
+- Hidden entities: a view leaves out the row of an entity that the player may not
+  know of, and every place in the rest of the snapshot that names it
+  (`Snapshot::redacted`). The rows of other entities and the values that a mod
+  stores can still name it. The names of the templates of all objects that were
+  made in play are sent too (`Snapshot::spawned`), without saying which of them
+  is hidden.
+- Crossings (`crossings`): the datagrams of two cells can be lost one without the
+  other. The host lists each entity that went from one cell to another until the
+  client confirms it. The client draws the entity in the first cell until it has
+  a snapshot from after the crossing of both cells. A row that waits counts as
+  the older state that it shows. A datagram lists at most 256 bytes of crossings,
+  and none from after its own tick. The host remembers at most 1,024 for each
+  player.
+- The keyframe of a cell in which the body is not (`Large::send_beside`): each
+  part waits for twice the time that the part before it needs at the link's rate.
+  It also waits until less than a quarter of a round trip of data is on its way.
+  At 1 Mbps a keyframe of 300 KiB so needs 3.5 to 3.9 s. A notice then arrives
+  within 0.6 s, and the body's cell waits at most 133 ms for a snapshot.
+- Actions: an action for a cell names the cell and its epoch in message 31. The
+  host drops and counts one for an unknown cell, an old epoch or a cell that the
+  client has not loaded (`CellAction::admit`). An action such as `Bash` names an
+  object by its number, and the number of a visitor that left is used again. So the
+  message also says which entity had the number when the player acted, and the host
+  drops the action when another one has it now. In every session the host refuses
+  an action in message 7 that names a cell. An action for the whole universe, such
+  as a pause, still goes in message 7.
+- Visitors (`codec::visitors`): a creature that a module placed can walk into a
+  cell with another level. The client has the level of that cell, which lacks the
+  creature's name, appearance and other facts. The host therefore sends these
+  facts beside the rows (`Snapshot::visitors`). They are sent only when they are
+  not those of the client's confirmed snapshot. A cell without visitors has no
+  byte more. The host sends only the visitors whose rows the player gets. A cell
+  can have at most 256 visitors with 1 MiB of facts. The host logs a cell with
+  more and does not send it. `Instances::in_snapshot` finds the facts, so all code
+  that reads a snapshot has them.
+- Notices: the messages 11, 12, 15 and 24 (a screen, a sound, an explosion and a
+  mod's notices) do not name a cell. In this form each goes inside message 32,
+  which names the cell and its epoch. A client that does not have the cell with
+  that epoch drops the message (`CellNotice::admit`).
+- Hold: message 14 stops the world. In a session with one module it has the whole
+  last snapshot. In this form it has only the tick (`msg::cells_hold`), and
+  each reader refuses the other form. The host first sends the last state of every
+  cell that the client has in message 29. It is filtered for that client. It is a
+  difference when the client has a snapshot to make it against, and a keyframe
+  otherwise. The hold goes behind the last part of the last cell, on the same
+  ordered stream. The client therefore has the last state of all its cells when
+  it reads the hold. A cell that the client has not loaded yet gets no last state.
+  An action that a break lets through makes one more tick, and a new hold after
+  it. A last state that is on its way then goes to its end, and the difference to
+  the newer one goes after it. A player with a slow link therefore gets new states
+  while others act in a break, and the hold after the last of them.
+
+## A host with several active cells (`session::server`, crate `universe_host`)
+The crate `universe_host` has no window and no renderer. `UniverseHost::turn` is
+the loop of a host. It steps the universe on a worker thread, passes each tick to
+the server (`Server::stepped_universe`) and tells it which cells each player
+needs (`Server::set_interest`).
+
+- Which cells: `sim::interest` finds them. A player is sent the cell of the
+  character, the cell of the craft that the player flies, the cells that the host
+  adds as windows, and the cells behind open portals that are at most 30 m from
+  the character. There are at most 4, in this order. Only the cell for which the
+  character waits goes before the windows, because the character cannot go on
+  without it. The character waits for a cell when it stands in the doorway to it,
+  or has walked on behind that doorway. The host reads the cells every 8 ticks,
+  after every crossing, and at once when the list of players changes.
+- Which cells run: a cell runs while a player is sent it, and while the character
+  of a seat is in it. The character of a player who lost the connection counts
+  too. The game can let fewer cells run at once than the players need (`Cells`).
+  When a character then waits for a cell, the game can store another cell that is
+  only near a player (`Used::is_only_near`). When every cell that runs has to
+  stay, the host tells the game once who waits for which cell
+  (`HostEvent::NoRoom`).
+- Stages: a cell that the host does not run yet is `Preparing`. When it runs, the
+  host sends its activation and its keyframe, and the cell is `Sending`. When the
+  client reports it with the right check (`CELL_LOADED`), it is `Live`. A cell
+  whose reason has ended leaves the set 5 seconds later. When a new cell needs its
+  place, it leaves at once.
+- Portals wait for the client: a portal lets a character through only when the
+  cell behind it is live for the character's player. The server orders this with
+  `Action::CellReady`, so it is in every recording. A client that never reports a
+  cell keeps its character on its side of the portal. The character is hurt there
+  as usual. In a game that was just loaded no portal waits, until a host turns
+  this on (`Universe::set_portals_wait`).
+- A fight at a portal: fighters reach each other only in the same cell. Whoever
+  is near an enemy at an open portal, or attacks near anybody there, is taken into
+  one of its two cells and is kept there until the fight is over
+  (`sim::universe_band`). An enemy behind a wall or a closed door does not count.
+  The gates of a snapshot leave out a portal at which an
+  enemy keeps the character. The client knows the attacks of its own character,
+  and `sim::interest::goes_through` tells it where the character goes. A character
+  that was kept, or whose client loaded the cell late, can have left the doorway's
+  box on the far side. It goes over when nothing keeps it any more and it is still
+  near the box. Behind the box and to each side of it this is twice the half depth
+  of the band in which fighters are kept (`Portal::passed`), so 8 m when that is
+  4 m.
+- Bolts: a bolt goes through a portal when it flies towards the other cell. It
+  stays while somebody who stays in the doorway is in front of it.
+- Which form: a session starts in the classic form. After the first step with two
+  active cells the host tells every loaded player that its module is now a cell.
+  The host sends a player the classic form until the first `CELL_COMMANDS` of
+  that player arrives, and it takes both kinds of commands until then. A player
+  who joins later starts in the cell form with a keyframe. An install of another
+  module ends the cell form.
+- Encoding: one job makes a send for all players whose characters are in the same
+  cell (`cells_job`). Players who have the same snapshot and are sent the same
+  rows get the same bytes. A changed row is encoded once for all players in the
+  job who have the same earlier row.
+- Keyframes: a player gets a keyframe of one cell at most every 2 seconds. When
+  the snapshot that a player confirmed is older than the last 64 snapshots of the
+  cell, the host sends a new keyframe.
+- What a client has to know of keyframes:
+  - A confirmation without a tick says that the client has no snapshot of the
+    cell. The host believes it only when the next keyframe could start, which is
+    2 seconds after the client got the last part of the one before. Until then
+    the client may still be rebuilding that one. A client that lost its
+    snapshots waits for the same time.
+  - The host does not read `CELL_LOADED` for a cell while it still sends parts of
+    that cell's keyframe or of a large difference, and it does not answer. The
+    client therefore sends the message again after each reliable snapshot of the
+    cell (`CELL_PART`).
+  - `CELL_LOADED` names the tick of a snapshot that the client has. When that is
+    not among the last 64 snapshots of the cell, or its check is wrong, the host
+    sends a new keyframe. A client that loads a level slowly names the newest
+    snapshot that it has, and not the first one.
+- Idle cells: a cell in which nothing has changed for 64 ticks goes in one of 8
+  sends. This is counted for each cell. In the classic form it is counted for the
+  one cell that those players see, and it changes nothing for a player in the
+  cell form. When the gates of a player change, that player's next 4 sends go
+  without this wait, because the gates are in the same datagram.
+- Too large cells: a cell with more than 200 creatures that can fight, or with
+  more than 8 portals, is sent to nobody (`ServerEvent::CellRefused`). The
+  creatures are counted once, when the cell begins to run.
+- Hidden entities: `AddedInterest::hidden` lists for each player the entities that
+  the player may not know of. `Server::set_hidden` is told before a player joins,
+  so the first keyframe does not name them either. The list works in both forms
+  and also in a session with one cell. It is empty in KOTOR and TSL. The sounds
+  and the explosions of hidden entities are not sent. A screen that a script opens
+  for a player, and the notices of a mod, are sent as they are.
+- Commands: with more than 4 seats a player gets only the own command back.
+- Highest rate: `Server::set_highest_rate` limits the bytes per second for one
+  player. The lowest limit is 10,000. The bytes of the UDP and IP headers are not
+  counted.
+- What a client can do: every cell and every epoch that a client names is looked
+  up in its own set of at most 4 cells. The host drops and counts an action for
+  another cell. A client can make at most 320 actions wait at the server, and at
+  most 320 more at the host's loop while a conversation or a menu stops the world.
+  When the player leaves in that time, all of them are dropped except one that
+  ends the break. The next player in the seat did not ask for them.
+- New modules: a script that starts a new module moves everybody. A universe
+  whose rule moves only the players in the script's cell is told that this is not
+  possible while another player is elsewhere (`HostEvent::Refused`), and everybody
+  plays on. The host then takes the request out of the universe before the next
+  tick, and the recording has that (`RecordedCellLifecycle::RefuseModule`). So the
+  players are not moved later, and the script has to ask again. The conversations,
+  the trades and the pazaak matches of the cell end once, in the tick of the
+  request.
+
+`kjk net probes` plays whole sessions with this loop over links that lose, delay
+and reorder packets (`universe_host::probes`). `--only TEXT` plays only those with
+the text in their name. `kjk net host-time` measures the
+step, the search for the cells and the encoding. `kjk net cells` plays the two
+long experiments:
+
+- `--only bad_link --minutes 10`: four players with a round trip of 250 ms, 30 ms
+  of jitter and 8% lost packets fight in a module and on board a ship that flies.
+  Their corrections are sorted by what caused them, and compared with those of the
+  same fights in the classic form. A client cannot avoid a correction after a blow,
+  so the probe allows as many large ones as the classic form has, and a quarter
+  more.
+- `--only hostile_cells --seed 1..200`: an honest and a hostile player are in a
+  session with three cells. The hostile one sends 13 kinds of lies
+  (`universe_host::probes::liar`). The probe looks at the times of the host's
+  ticks, at what the host keeps in memory, at the hashes of the world, at the
+  entities that the hostile player may not know of, and at the corrections of the
+  honest player. It compares them with sessions in which nobody lies.
+
+## A client with several active cells (`session::client::cells`)
+`Client` plays in both forms. The caller gets the same `Frame` in both. Only its
+field `cell` says which cell it shows.
+
+- Records: the client has a record for each cell of its set, at most 4. A record
+  has the cell's level, its scene and its stay with the snapshots. Message 26
+  makes a record and the event `ClientEvent::NeedCell`. The caller loads the level
+  on its own thread and gives it to the client with `Client::provide_cell`. A
+  caller that draws also calls `Client::scene_ready`. `ClientEvent::CellLeft` says
+  that the cell is not needed any more. A fifth cell ends the session.
+- Loaded: the client sends `CELL_LOADED` when it has the level, a snapshot and, if
+  the caller draws, the scene. The first gate opens after that. When the level
+  differs from the host's or cannot be loaded, the session ends if a character
+  waits for the cell or is in it.
+- Keyframes: the parts of a keyframe are put together as they arrive. The bytes
+  are rebuilt on a thread of their own. Changes that arrive before the keyframe
+  wait. At most 8 snapshots and 32 MiB of one cell wait.
+- A lost base: the client confirms the cell without a tick until a new keyframe
+  arrives. The cell form has no `Resync`.
+- From the classic form: message 27 with the start byte 1 turns the snapshots that
+  the client has into snapshots of the cell. The client plays on without a
+  keyframe. A client that joins later gets no message `Level` and waits for the
+  keyframe of the cell with its character.
+- One picture (`client::pictures`, `crossings`): each cell has its own two
+  snapshots between which the client draws, both in the frame of the shown cell at
+  their own tick. An entity that crossed is drawn in one cell only. It goes in a
+  straight line from its last known place to the next one. When news of a crossing
+  comes late, the difference is taken away over 100 ms.
+- Prediction (`client::doorways`, `sim::universe_near`): the client moves its own
+  character ahead through a portal with the host's rule
+  (`sim::interest::goes_through`). It makes the world of the cell behind the
+  portal in the tick of the crossing, on the thread that corrects. A correction
+  restores the players, everything that touches the own character, and the 6
+  nearest others within 12 m. The rest of the cell does not move in the predicted
+  world. `kjk net pilot SPACE INTERIOR` measures it with recordings of two modules,
+  once for corrections in one cell and once for those that go through a portal.
+- Not predicted: a portal of the new cell that the host has not named yet, a
+  character that a power throws or that is on a link, and the rule that takes a
+  fighter at a portal into the cell of its enemy.
+- What a host can do: a player can join the game of a stranger, so the client does
+  not trust the host. Every tick, epoch, cell and length is checked. A tick that
+  is more than 60 seconds ahead is malformed, also in a hold or a resume. The bytes
+  of a snapshot are freed when its cell leaves the set, and no thread rebuilds it
+  then. When a thread panics over a snapshot, the client asks for a keyframe.
+  `cells_probes::liar` plays a host that lies, to a client that does everything in
+  its frame and to one that uses threads as the game does.
+- Known limit: the client can predict a crossing that the host then takes back,
+  because a creature stopped the character in the doorway. This lasted 24 to 280
+  ms. An action that the player sends in this time names the new cell. The host
+  drops it, and the player is not told.
+- Known limit: when the origin of the shown cell moves, a frame says so
+  (`Kept::moved`, `Kept::drop_earlier`), but no view of the game reads it. A
+  character would then be drawn between two origins until the next snapshot. No
+  cell of the game has an origin that moves yet. This has to be done before the
+  first ship flies.
+- Memory: each cell has 64 snapshots, and the classic form has 128. After the
+  switch the client lets the snapshots of the classic form go. With 75 creatures
+  in each cell it needs 73 MB in the classic form, 78 MB with two cells and 143 MB
+  with four. `kjk net client-time` measures the work of a frame.
+
+## The cells in a joined game (`game::net_cells`)
+The game of a joined player loads the cells that the client names, spawns their
+scenes hidden, and shows the scene of the cell with the player's character. A
+session in the classic form does not run this code.
+
+- Loading (`game::cell_loader`): each module is loaded on the workers of the
+  `StreamLoader`. A cell for which a character waits is loaded first. The main
+  thread only takes what is ready.
+- Which scenes: the hardware tier allows 1 to 3 scenes with entities
+  (`HardwareBudget::max_resident_render_cells`). The scene of a cell that has no
+  room is loaded, and is spawned at the crossing behind the loading screen.
+- A crossing puts the other scene in and starts the views over, as a module change
+  does. The scene that was left stays, hidden, with the creatures, clothes and
+  weapons that the views put into it (`game::left_scenes`). A player who turns
+  round sees it again without a loading screen. When there is no room for it, it is
+  taken down, and its cell is loaded once more. A cell for which a character waits
+  takes the place of a hidden scene that nobody waits for.
+- When video memory is short (`game::video_memory`): no hidden scene is spawned, and
+  the hidden scenes are taken down before the shown scene loses any detail. A
+  hidden scene that has only some of its entities goes too, after 32 frames without
+  room. The next try comes after 2 seconds, and only when the bytes of the scene
+  fit. The pause doubles each time, up to 64 seconds, and starts over when the
+  player was in the cell. Until then the player comes into the cell behind the
+  loading screen.
+- What is drawn: only the cell with the player's own character. The level and the
+  creatures behind a doorway are not drawn yet, and the sounds and explosions of
+  other cells are not played.
+- The loading screen: when a cell for which the character waits is not ready after
+  4 seconds, the player sees the loading screen of its module. The same happens
+  when the character is in a cell whose scene is not there.
+- A scene that cannot be loaded again: when a scene was taken down and its second
+  load fails, the client keeps the level of the cell. The game tries the scene
+  again after 2 seconds, and at most 3 times. The tries start over when the
+  character waits for the cell or comes into it. When the character is in the cell
+  and the last try failed, the session ends with a message.
+- A place that is no module (`CellPlace::Record`, `CellPlace::Space`) cannot be
+  loaded yet. When a character needs such a place, the session ends with a message.
+- Known limits: the client cannot tell the host that the scene of a cell is gone. The
+  host then opens the doorway, and the player sees a loading screen. When the
+  player goes into a cell before its pipelines are made, the surfaces that need them
+  are missing for up to 1.5 seconds. A hidden scene that is made while the player
+  changes the texture size or the texture filter can keep the old setting.
+- What a run writes: `net.json` has under `cells` how often the player came into
+  another cell, how many of the scenes were spawned before, and how often there was
+  a loading screen. Under `crossings` it has the times of the frames around each
+  crossing. They are the frames before it, those in which a hidden scene waited for
+  its entities, the one that shows the cell, and those of the second after it.
+  `rebuilt.txt` has a line `cell <cell> <epoch> <tick> <check>` for each snapshot of
+  a cell.
+
+`kjk net host-cells` is a host without a picture for such a game. It runs two
+modules as two cells and makes a doorway between them, because no module has one.
+`cargo xtask duo --cells` starts it with three headless games. Each player walks
+through the doorway and back three times. The second one has a slow disk and a bad
+link. The third one turns round at once after each way. The run compares the
+players' snapshots with the host's worlds, and it measures the work of each tick in
+the replay of the host's recording. It fails when a player saw a loading screen,
+when a scene was not spawned before its crossing, and when a frame around a
+crossing was too long.
+
 ## Mod component bandwidth and limits
 
 Synced mod components (`sync = "all_peers"`) are XOR-diffed per snapshot frame in `Parts::mod_components`. To keep co-op traffic within the game's framing and bandwidth budgets, profile mount (`session::mod_hooks::resolve_components`) and `kjk mod check` enforce three hard caps:
@@ -344,5 +753,9 @@ kjk join 127.0.0.1[:29170] [--password P] [--moves …] [--plan-delay S] [--trac
 cargo xtask duo [--netem …] [--connect ::1] [--plan-delay 35] [--profile HOST] [--guest-profile GUEST]   # or: make duo
 #   host + player as processes: rebuilds, replay, installs, avatars, net-feel.md
 cargo xtask duo --stage duel   # two Jedi facing off, fighting
+cargo xtask duo --cells [--modules korr_m33ab,tat_m17aa] [--rounds 3]   # three games walk through a doorway between two modules
+kjk net cells [--only bad_link --minutes 10 | --only hostile_cells --seed 1..200]   # the long experiments with several cells
+kjk net client-time | kjk net host-time   # the work of a client's frame, and of a host's tick, with several cells
+kjk net pilot SPACE.kjkr INTERIOR.kjkr --ping 250 --count 300   # the time of one correction, with recordings of two modules
 cargo xtask refusals [--old-build PATH]   # each refusal, as processes
 ```

@@ -6,7 +6,9 @@ use crate::sabers::meter;
 use sim_world::combat::fighter::Sheath;
 use sim_world::input::{buttons, holds};
 use sim_world::math;
-use sim_world::motion::anim::{self, Parts, is_kata, is_kick, is_spin, play_flags};
+use sim_world::motion::anim::{
+    self, Parts, is_kata, is_kick, is_leap, is_spin, play_flags, roll_playing,
+};
 use sim_world::motion::{Anim, Arms, Ground, MotionStepCtx, gun_ready};
 use sim_world::saber::duel::{self, Turn};
 use sim_world::saber::{Block, Change, Held, Move as SaberMove, Style};
@@ -367,8 +369,8 @@ impl Step<'_, '_> {
             return;
         }
 
-        let power_throw = self.power_throw(arms);
-        self.0.weapon_draw_and_sheath(arms, power_throw);
+        let power_throw_ready = self.can_power_throw_now(arms);
+        self.0.weapon_draw_and_sheath(arms, power_throw_ready);
 
         let Some(blade) = arms.kit.blade(hand) else {
             self.plain_step(arms);
@@ -378,7 +380,7 @@ impl Step<'_, '_> {
             // No change of weapons mid-move.
             self.cmd.weapon = hand;
         }
-        if self.0.blade_goes_dark(arms, blade.saber) {
+        if self.0.blade_goes_dark(arms, blade.saber, power_throw_ready) {
             // The blade goes off, and the hilt stays in hand. It counts as
             // the player's draw only on a body a seat's keys act through. On
             // any other body, such as a creature a script put in Stealth
@@ -386,7 +388,7 @@ impl Step<'_, '_> {
             // plays the put-away flourish that the holster key's put-away
             // plays, but stays in hand. In Stealth Mode it goes off with no
             // flourish.
-            let flourish = blade.saber && !self.dark(arms);
+            let flourish = blade.saber && !self.0.blade_dark(arms, power_throw_ready);
             arms.fighter.saber.on = false;
             if arms.keyed {
                 arms.fighter.sheath = Sheath::Drawn;
@@ -399,19 +401,23 @@ impl Step<'_, '_> {
                 }
             }
         }
-        if self.0.blade_sheathes(arms, power_throw) {
+        if self.0.blade_sheathes(arms, power_throw_ready) {
             self.put_away(arms);
         }
-        if self.0.blade_draws(arms, blade.saber) {
+        if self.0.blade_draws(arms, blade.saber, power_throw_ready) {
             // The attack that ends Stealth Mode swings at once. So does an
             // attack or a block that ends a player's low ready, so that the
             // swing or the block is not late. A lightsaber its player takes
-            // out of the low ready with the key plays its draw flourish as
-            // it lights (`light`).
+            // out of the low ready with the key plays its draw flourish as it
+            // lights (`light`). A throw that can start now lights the blade
+            // at once from the belt too: a tap lasts a step, and is over
+            // before the flourish is.
             let pressed = self.cmd.buttons & (buttons::ATTACK | buttons::ALT_ATTACK) != 0
-                || self.cmd.holds & holds::BLOCK != 0;
+                || self.cmd.holds & holds::BLOCK != 0
+                || power_throw_ready;
             let drawn = arms.fighter.sheath == Sheath::Drawn;
-            if drawn && (!blade.saber || arms.fighter.covert.stealth || (arms.keyed && pressed)) {
+            let at_once = !blade.saber || arms.fighter.covert.stealth || (arms.keyed && pressed);
+            if power_throw_ready || (drawn && at_once) {
                 // A put-away flourish still playing is cut short, as an
                 // attack cuts it on an unlit blade (`unlit_step`).
                 if pressed {
@@ -726,13 +732,36 @@ impl Step<'_, '_> {
         true
     }
 
-    /// Whether the command asks to throw the lightsaber in hand via the
-    /// Force power button (`throw::by_power`).
-    pub(super) fn power_throw(&self, arms: &Arms) -> bool {
-        arms.kit.blade(arms.fighter.hand).is_some_and(|b| b.saber)
-            && arms.kit.throw.is_some_and(|known| {
-                crate::sabers::throw::by_power(self.cmd) && self.cmd.force == known.row
-            })
+    /// Whether there is unobstructed room ahead for a saber throw to launch.
+    pub(super) fn has_throw_room(&self) -> bool {
+        let (ahead, _, _) = math::angle_vectors(self.ps.view);
+        let o = self.ps.origin;
+        let half = [self.rules.saber_throw.hits.half_size; 3];
+        let hit = self.trace(
+            o,
+            math::mad(o, self.rules.saber_throw.out.clear_ahead, ahead),
+            math::scale(half, -1.0),
+            half,
+        );
+        hit.fraction >= 1.0 && !hit.all_solid
+    }
+
+    /// Whether the command asks to throw the lightsaber in hand with the
+    /// Force power button and the throw would leave on this step: the
+    /// character knows it, can pay for it, wears nothing that bars it, is
+    /// not held or stunned, has the blade in hand and room ahead of it, waits
+    /// on no other weapon move but a put-away, and is not down, rolling or in
+    /// a leap, where `saber_step` starts nothing new.
+    pub(super) fn can_power_throw_now(&self, arms: &Arms) -> bool {
+        let ready = arms.fighter.weapon_wait_ms < 1 || arms.fighter.saber.current_move == PUTAWAY;
+        let legs = self.ps.legs.anim;
+        ready
+            && !is_leap(legs)
+            && !roll_playing(self.ps, legs)
+            && !self.floor_anim_held()
+            && arms.kit.blade(arms.fighter.hand).is_some_and(|b| b.saber)
+            && self.0.can_power_throw(arms)
+            && self.has_throw_room()
     }
 
     /// The blade in hand goes away (`blade_sheathes`): a lightsaber out, the
@@ -751,7 +780,7 @@ impl Step<'_, '_> {
 
     /// Whether a lightsaber in hand is kept unlit in Stealth Mode.
     pub(super) fn dark(&self, arms: &Arms) -> bool {
-        self.0.blade_dark(arms)
+        self.0.blade_dark(arms, self.can_power_throw_now(arms))
     }
 
     /// A weapon that is not a blade (a blaster's cadence is `fire`'s): its

@@ -864,20 +864,17 @@ where
             return;
         };
 
-        let old_buffer = slab.buffer.take();
-
-        if old_buffer.is_some() {
-            self.displaced_keys
-                .extend(slab.resident_allocations.keys().cloned());
-        }
-
         let buffer_usages = BufferUsages::COPY_SRC
             | BufferUsages::COPY_DST
             | slab.element_layout.buffer_usages()
             | self.extra_buffer_usages;
 
         // Create the buffer.
-        let new_buffer = render_device.create_buffer(&BufferDescriptor {
+        // kjk: when the graphics card has no memory for the larger buffer,
+        // the slab keeps its old buffer and size. The data allocated past the
+        // old size is not written (`copy_element_data`), and its meshes wait
+        // and are allocated again later (`MeshAllocator::deferred`).
+        let Some(new_buffer) = render_device.try_create_buffer(&BufferDescriptor {
             label: Some(&format!(
                 "general {} slab {} ({}buffer)",
                 I::label(),
@@ -887,9 +884,17 @@ where
             size: slab.current_slot_capacity as u64 * slab.element_layout.slot_size(),
             usage: buffer_usages,
             mapped_at_creation: false,
-        });
+        }) else {
+            slab.current_slot_capacity = slab_to_grow.old_slot_capacity;
+            return;
+        };
 
-        slab.buffer = Some(new_buffer.clone());
+        let old_buffer = slab.buffer.replace(new_buffer.clone());
+
+        if old_buffer.is_some() {
+            self.displaced_keys
+                .extend(slab.resident_allocations.keys().cloned());
+        }
 
         let Some(old_buffer) = old_buffer else { return };
 
@@ -991,6 +996,11 @@ where
     /// `len` specifies the size of the data to be copied *in bytes*. The given
     /// `fill_data` callback is expected to write the data into the given slice;
     /// this callback approach avoids a copy.
+    ///
+    /// kjk: returns false when the data was not written because the graphics
+    /// card had no memory for the slab's buffer, or for a slab grown to hold
+    /// it (`reallocate_slab`). The allocation then stays pending, and the
+    /// caller frees it and tries again later.
     pub fn copy_element_data(
         &mut self,
         key: &I::Key,
@@ -998,26 +1008,35 @@ where
         fill_data: impl Fn(WriteOnly<[u8]>),
         render_device: &RenderDevice,
         render_queue: &RenderQueue,
-    ) {
+    ) -> bool {
         let Some(slab_id) = self.key_to_slab.get(key) else {
             error!("Use-after-free: attempted to copy element data for an unallocated key");
-            return;
+            return true;
         };
         let Some(slab) = self.slabs.get_mut(slab_id) else {
             error!("Use-after-free: attempted to copy element data into a nonexistent slab");
-            return;
+            return true;
         };
 
         match *slab {
             Slab::General(ref mut general_slab) => {
-                let (Some(buffer), Some(allocated_range)) = (
-                    &general_slab.buffer,
-                    general_slab.pending_allocations.remove(key),
-                ) else {
-                    return;
+                let Some(allocated_range) = general_slab.pending_allocations.remove(key) else {
+                    return true;
                 };
 
                 let slot_size = general_slab.element_layout.slot_size();
+                let end = (allocated_range.allocation.offset as u64 * slot_size)
+                    + (len as u64).next_multiple_of(slot_size);
+                let Some(buffer) = general_slab
+                    .buffer
+                    .as_ref()
+                    .filter(|buffer| end <= buffer.size())
+                else {
+                    general_slab
+                        .pending_allocations
+                        .insert(key.clone(), allocated_range);
+                    return false;
+                };
 
                 // round up size to a multiple of the slot size to satisfy wgpu
                 // alignment requirements
@@ -1037,6 +1056,7 @@ where
                 general_slab
                     .resident_allocations
                     .insert(key.clone(), allocated_range);
+                true
             }
 
             Slab::LargeObject(ref mut large_object_slab) => {
@@ -1046,7 +1066,9 @@ where
                 let buffer_usages = large_object_slab.element_layout.buffer_usages()
                     | BufferUsages::COPY_DST
                     | self.extra_buffer_usages;
-                let buffer = render_device.create_buffer(&BufferDescriptor {
+                // kjk: a buffer the graphics card has no memory for is not
+                // made, and its mapping, which would panic, is not asked for.
+                let Some(buffer) = render_device.try_create_buffer(&BufferDescriptor {
                     label: Some(&format!(
                         "large {} slab {} ({}buffer)",
                         I::label(),
@@ -1056,7 +1078,9 @@ where
                     size: len as u64,
                     usage: buffer_usages,
                     mapped_at_creation: true,
-                });
+                }) else {
+                    return false;
+                };
                 {
                     let mut slice = buffer.slice(..).get_mapped_range_mut().unwrap();
 
@@ -1064,6 +1088,7 @@ where
                 }
                 buffer.unmap();
                 large_object_slab.buffer = Some(buffer);
+                true
             }
         }
     }

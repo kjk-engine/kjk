@@ -83,7 +83,7 @@ value = 250.0
 unit = "units/s"
 range = [100.0, 600.0]
 summary = "The base run speed is {movement.ground.base_speed:m}. The speeds for walking, crouching, running backward and Force Speed are all worked out from this speed. A character that has no walking speeds of its own runs at this speed."
-detail = "When the Same Speed in Combat option is off, every character in combat runs at this speed."
+detail = "In KOTOR and KOTOR II, the player's character, the companions and almost every creature have walking and running speeds of their own in the table `creaturespeed.2da`. This number does not change how fast they run. The player's character uses the row `PC_Movement`, and a mod changes its `runrate` with a record. When the Same Speed in Combat option is off, every character in combat runs at this speed."
 source = "JA: base speed"
 see = "collision::player::BASE_SPEED"
 applies = ["kind:player", "kind:companion", "kind:creature"]
@@ -541,7 +541,7 @@ name = "Freed from a Wall"
 value = 48.0
 unit = "units"
 range = [0.0, 256.0]
-summary = "A character that is pushed into a wall is moved to the nearest free spot within {movement.fine.unbury_reach:m}. The free spot can be up to one step higher."
+summary = "A character whose body is stuck inside a wall or a ceiling is moved to the nearest free spot within {movement.fine.unbury_reach:m}. This also happens when the body is only a fraction of a unit inside, if the character cannot move out of it. The free spot can be up to one step higher. When there is no such spot, it can be up to one step lower, so a character stuck in a ceiling is moved down under it. The character's middle must be able to reach the free spot in a straight line, so the character is not moved through a wall, a floor or a ceiling. A character whose middle is shut inside something, such as a ramp, can reach no spot. That character is moved to the nearest spot level with it or up to one step higher."
 source = "ours"
 see = "sim::motion::Move::free_spot"
 

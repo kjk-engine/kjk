@@ -31,7 +31,7 @@ pub use styles::{Bound, MAX_STYLE_UNLOCKS, ModStyle, ModStyles, StyleUnlock, Sty
 pub use throw::{Flight, Thrown};
 
 /// The tick's saber boxes (units), by holder: what bolts clip against for `fly`.
-#[derive(Resource, Default)]
+#[derive(Resource, Default, Clone)]
 pub struct Blades(pub Vec<(SimId, Vec3, Vec3)>);
 
 /// Per-style combat metadata so every subsystem reads one exhaustive table
@@ -565,6 +565,21 @@ impl Kit {
         Self::of_with_rules(sheet, book).with_style_unlocks(sheet, unlocks)
     }
 
+    /// The throw as the wearer can use it where it stands: none when its
+    /// items bar it (`barred`), else at `cost` whole Force points, where the
+    /// module lists one.
+    pub fn resolve_throw(&mut self, barred: bool, cost: Option<i32>) {
+        if barred {
+            self.throw = None;
+            return;
+        }
+        if let Some(throw) = self.throw.as_mut()
+            && let Some(cost) = cost
+        {
+            throw.cost = cost * 100;
+        }
+    }
+
     #[inline]
     pub fn held(&self, hand: u8) -> Held {
         self.hands
@@ -642,8 +657,24 @@ impl Kit {
 
     #[inline]
     pub fn style_for(&self, hand: u8, last: Option<Style>) -> Option<Style> {
-        self.forced_style(hand)
-            .or_else(|| self.single_for(hand, last))
+        self.lit_style(hand, false, last)
+    }
+
+    /// The style the blades lit in `hand` fight in. This is the one place
+    /// that decides it. A staff or a pair with both blades lit fights in
+    /// its own style. A staff with its second blade off fights in a single
+    /// style, the medium style when the character knows it. A pair with its
+    /// second saber off fights in the fast style when the character knows
+    /// it, as Jedi Academy's pair does. A single blade keeps `last` when the
+    /// character knows that style.
+    #[inline]
+    pub fn lit_style(&self, hand: u8, second_off: bool, last: Option<Style>) -> Option<Style> {
+        match self.forced_style(hand) {
+            Some(Style::Dual) if second_off => self.single_for(hand, Some(Style::Fast)),
+            Some(Style::Staff) if second_off => self.single_for(hand, None),
+            Some(both) => Some(both),
+            None => self.single_for(hand, last),
+        }
     }
 
     #[inline]
@@ -672,10 +703,22 @@ impl Kit {
         )
     }
 
+    /// Whether the blades lit in `hand` fight in Jedi Academy's secondary
+    /// style. Only a pair with its second saber off does. Such a fighter
+    /// makes no special attack except the fast style's lunge, but a plain
+    /// swing in every direction. It still makes the kata of the style it
+    /// fights in. Jedi Academy refuses the secondary style a kata, and kjk
+    /// allows it by the owner's decision for issue 1286.
+    ///
+    /// A staff with its second blade off fights as a single lightsaber,
+    /// with every move of its single style. Jedi Academy's single player
+    /// takes those moves from a staff only when the staff's saber file
+    /// forces a one-blade style that the staff allows nowhere else.
+    /// KOTOR's double-bladed lightsabers have no saber file and allow every
+    /// style.
     #[inline]
-    pub fn secondary(&self, hand: u8, style: Style) -> bool {
-        self.forced_style(hand)
-            .is_some_and(|forced| forced != style)
+    pub fn secondary(&self, hand: u8, saber: &SaberState) -> bool {
+        saber.second_off && self.forced_style(hand) == Some(Style::Dual)
     }
 
     #[inline]

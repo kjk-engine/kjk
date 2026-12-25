@@ -41,7 +41,7 @@ use kjk_game::particle_light::sprite_takes_light;
 use kjk_game::particle_light::{ParticleLight, SpriteLight};
 use kjk_game::quad_batch::Batch;
 use kjk_game::scene::SceneEntity;
-use kjk_game::scene_camera::{Eye, eye_of};
+use kjk_game::scene_camera::Eye;
 use kjk_game::surface::Surface;
 use kjk_game::viewer::{Effect, EffectBlend, Effects};
 
@@ -80,25 +80,39 @@ impl Plugin for EffectsPlugin {
             spawn_laid_out
                 .after(kjk_game::scene::SceneSpawn)
                 .before(kjk_game::pipelines::WarmupStart)
-                .run_if(resource_exists_and_changed::<kjk_game::scene::SceneContent>),
+                .run_if(kjk_game::scene::primary_scene_changed),
         );
     }
 }
+
+/// Marker on entities spawned by [`spawn_laid_out`] so primary-cell swaps can
+/// cleanly despawn the departing primary cell's laid-out effect meshes.
+#[derive(Component)]
+struct LaidOutEffect;
 
 /// Spawns the scene's laid-out effects (`spawn`), with the textures the
 /// spawner loaded for the scene (`spawn::SceneTextures`).
 fn spawn_laid_out(
     mut commands: Commands,
-    scene: Res<kjk_game::scene::SceneContent>,
+    primary: kjk_game::scene::PrimaryScene,
+    old: Query<Entity, With<LaidOutEffect>>,
     textures: Res<game_render::spawn::SceneTextures>,
     mut stores: SprayStores,
     mut refractions: ResMut<Assets<RefractionMaterial>>,
 ) {
-    let loaded = &scene.0;
+    for entity in &old {
+        commands.entity(entity).despawn();
+    }
+    let Some((cell, loaded)) = primary.cell().zip(primary.get()) else {
+        commands.remove_resource::<EffectMeshes>();
+        return;
+    };
+    let empty = BTreeMap::new();
+    let cell_textures = textures.for_cell(cell).unwrap_or(&empty);
     spawn(
         &mut commands,
         &loaded.effects,
-        (&textures.0, &loaded.textures),
+        (cell_textures, &loaded.textures),
         stores.assets(),
         &mut refractions,
         loaded.ambient,
@@ -357,6 +371,7 @@ pub fn spawn(
                 NoAutoAabb,
                 kjk_game::passes::DynamicLegacyBounds::Empty,
                 SceneEntity,
+                LaidOutEffect,
             ))
             .id();
         let strip = irs.get(name).and_then(|texture| texture.facts.strip);
@@ -371,6 +386,7 @@ pub fn spawn(
             Transform::IDENTITY,
             NoFrustumCulling,
             SceneEntity,
+            LaidOutEffect,
         ));
         mesh
     });
@@ -492,8 +508,13 @@ pub(crate) struct View {
 }
 
 impl View {
-    /// The view of a scene camera.
-    pub(crate) fn of(camera: &GlobalTransform, projection: &Projection, info: &Camera) -> View {
+    /// The view of a scene camera placed in shifted Bevy space (`origin`).
+    pub(crate) fn of_with_origin(
+        camera: &GlobalTransform,
+        projection: &Projection,
+        info: &Camera,
+        origin: Option<&kjk_game::scene::RenderOrigin>,
+    ) -> View {
         let to_game = kjk_game::scene::game_to_bevy().inverse();
         let (fov_y, aspect) = match projection {
             Projection::Perspective(p) => (p.fov, p.aspect_ratio),
@@ -502,7 +523,7 @@ impl View {
         let size = info
             .physical_viewport_size()
             .map_or((640.0, 480.0), |s| (s.x as f32, s.y as f32));
-        let Eye { eye, left, up } = eye_of(camera);
+        let Eye { eye, left, up } = kjk_game::scene_camera::eye_of_with_origin(camera, origin);
         View {
             eye,
             forward: to_game * camera.forward().as_vec3(),
@@ -562,12 +583,13 @@ impl Puff {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn draw_effects(
     time: Res<Time>,
     held: Res<AnimationTime>,
     drawn: Option<ResMut<EffectMeshes>>,
     cameras: Query<(&GlobalTransform, &Projection, &Camera), kjk_game::lifecycle_view::SceneCamera>,
+    origin: Option<Res<kjk_game::scene::RenderOrigin>>,
     mut stores: SprayStores,
     room_light: ParticleLight,
     mut shader_vis: Query<(
@@ -587,8 +609,9 @@ fn draw_effects(
     // The client frame showing: the last one by now.
     let frame = effects.frame_ms.max(1.0);
     let now = effects.frame_origin_ms + ((at - effects.frame_origin_ms) / frame).floor() * frame;
-    let to_bevy = |p: Vec3| kjk_game::scene::game_to_bevy() * (p * UNIT);
-    let view = View::of(camera, projection, camera_info);
+    let origin_ref = origin.as_deref();
+    let to_bevy = |p: Vec3| kjk_game::scene::to_bevy_world(p * UNIT, origin_ref);
+    let view = View::of_with_origin(camera, projection, camera_info, origin_ref);
     let mut batches: BTreeMap<String, Batch> = BTreeMap::new();
     let mut refraction = Batch::default();
     let mut refraction_indices: Vec<u32> = Vec::new();

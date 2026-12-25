@@ -568,6 +568,28 @@ pub struct UpgradeItem {
     /// The headings of requirements in the order this game lists them
     /// (`assets::with_fitted_requirements`).
     pub headings: Vec<Vec<u8>>,
+    /// The name of the party member who has it equipped, as the party
+    /// screens show that member. It is `None` for an item that nobody has
+    /// equipped.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub worn_by: Option<Vec<u8>>,
+}
+
+impl UpgradeItem {
+    /// The item's name as the bench shows it. When a party member has the
+    /// item equipped, the member's name follows in parentheses, as in
+    /// "Lightsaber (Visas Marr)". This is kjk's own addition, which a player
+    /// asked for. An empty name adds nothing.
+    pub fn label(&self) -> Vec<u8> {
+        let mut label = self.item.name.clone();
+        let wearer = self.worn_by.as_deref().map(<[u8]>::trim_ascii);
+        if let Some(wearer) = wearer.filter(|wearer| !wearer.is_empty()) {
+            label.extend_from_slice(b" (");
+            label.extend_from_slice(wearer);
+            label.push(b')');
+        }
+        label
+    }
 }
 
 /// An item's description in parts, as KOTOR 2's upgrade bench writes it
@@ -1132,6 +1154,12 @@ pub struct TargetAction {
 pub struct ComputerView {
     pub message: Vec<u8>,
     pub replies: Vec<Vec<u8>>,
+    /// Replies that only the host may take directly (story replies, R5):
+    /// shown dimmed to a guest, matching `DialogView::host_only`.
+    pub host_only: Vec<bool>,
+    /// True while a guest has clicked a host-only reply and is waiting for
+    /// the host to approve or decline the request (R5).
+    pub asking: bool,
     pub computer_use: i32,
     pub spikes: u32,
     pub repair: i32,
@@ -1291,6 +1319,9 @@ pub struct LobbyView {
     pub host_has_ja: bool,
     /// Names of lobby players who do not have Jedi Academy installed.
     pub missing_ja: Vec<String>,
+    /// Names of the guests who have other mods than the host in the session
+    /// that the lobby is set to. Only the host's lobby knows them.
+    pub other_mods: Vec<String>,
     pub collision: String,
     /// Whether a reply a player takes is shown to the other players in a
     /// conversation before it runs ("Show chosen replies").
@@ -1613,6 +1644,10 @@ pub fn parse_reply_tag(text: &str) -> (Option<String>, String) {
 #[serde(default)]
 pub struct RequestsView {
     pub asks: Vec<(Vec<u8>, Vec<u8>)>,
+    /// Which of `asks` come from a computer's screen, in the same order (one
+    /// missing does not). Accepting such a request lets the guest's choice
+    /// run and brings the host nowhere, so the card says so.
+    pub computers: Vec<bool>,
     pub accept: Vec<u8>,
     pub end: Vec<u8>,
     #[serde(with = "answer_wait")]
@@ -1786,6 +1821,9 @@ pub struct CombatOptionsView {
     /// Jedi Academy's files are not mounted. The Jedi Academy and Advanced
     /// combat modes are greyed, and the first mod mode is the default.
     pub ja_missing: bool,
+    /// Jedi Academy is installed, and the player turned it off for the
+    /// active profile or for this run. `ja_missing` is true then too.
+    pub ja_off: bool,
     /// Real-time combat (`combat-action`) is not compiled into this build, so
     /// Jedi Academy and Advanced are omitted from the combat mode choices.
     pub action_combat_missing: bool,

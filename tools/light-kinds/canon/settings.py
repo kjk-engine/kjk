@@ -53,9 +53,9 @@ if source in entries or walked.get(source, 'no') == 'no':
         flags.append('--every-room')
     if own.get('backdrop') == 'stored':
         flags.append('--stored-backdrop')
-    for key in ('least', 'most', 'floor'):
+    for key in ('least', 'most', 'models_most', 'floor'):
         if key in own:
-            flags += ['--' + key, str(own[key])]
+            flags += ['--' + key.replace('_', '-'), str(own[key])]
     say('FLAGS', ' '.join(flags))
     say('DARK_UNLIT', '1' if own.get('dark_unlit') else '')
 else:

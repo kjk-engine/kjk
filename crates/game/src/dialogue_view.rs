@@ -64,10 +64,11 @@ use ui::vm::{DialogView, RequestsView};
 use vfs::resolver::Resolver;
 use vfs::{Discovery, Game};
 
+use crate::input_devices::{Echoes, Source};
 use crate::lifecycle::Installer;
 use crate::made::Made;
 use crate::pad::{PadPresses, Prompts};
-use crate::scene::{Animator, SceneContent, SceneModel};
+use crate::scene::{Animator, DormantCell, PrimaryScene, SceneModel};
 use crate::settings::{Action as KeyAction, KeyMap};
 use crate::sim_host::{AuthoritySnapshot, OwnSeat, PresentedSnapshot, SceneSwap, view_ms};
 use crate::sound::{Added, Cue, Cues, Forget, Hush, HushAll};
@@ -85,6 +86,16 @@ const DIGITS: [(KeyCode, KeyCode); 9] = [
     (KeyCode::Digit9, KeyCode::Numpad9),
 ];
 pub(crate) const CONFIRM: [KeyCode; 3] = [KeyCode::Enter, KeyCode::NumpadEnter, KeyCode::Space];
+
+/// What a press does in a conversation, as `Echoes` tells a press from its
+/// echo: confirm (an answer, or a skip), leave, or a move of the highlight.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Reply {
+    Confirm,
+    Leave,
+    Up,
+    Down,
+}
 
 /// Whether the conversation screen reads `key` itself: a reply's number,
 /// a key that picks the reply in focus or moves on the line (`CONFIRM`),
@@ -119,18 +130,43 @@ pub struct ReplyInput {
     wheel_accum: f32,
     pointed: Option<(Line, u8)>,
     answered: Option<Line>,
-    host_only: Option<(Line, Vec<bool>)>,
+    host_only: Option<(Offer, Vec<bool>)>,
 }
 
 /// A line: its conversation, and when it was shown.
 type Line = (u32, u64);
 
+/// The replies a line offers: the line, and the replies themselves. A line
+/// is shown with none and offers them once it has played, or once a party
+/// member it waited on is free, so what is worked out for its replies is
+/// worked out anew when they change.
+#[derive(Debug, PartialEq)]
+pub(crate) struct Offer {
+    line: Line,
+    replies: Vec<u32>,
+}
+
+impl Offer {
+    pub(crate) fn of(talk: &Conversation) -> Offer {
+        Offer {
+            line: (talk.id, talk.shown_ms),
+            replies: talk.replies.clone(),
+        }
+    }
+
+    /// Whether `talk` still offers these.
+    pub(crate) fn is(&self, talk: &Conversation) -> bool {
+        self.line == (talk.id, talk.shown_ms) && self.replies == talk.replies
+    }
+}
+
 impl ReplyInput {
     /// The replies of the line `talk` shows that this player only points
-    /// at, as last worked out for it (`answer` works it out once a line).
+    /// at, as last worked out for them (`answer` works it out once an
+    /// offer).
     fn host_only(&self, talk: &Conversation) -> &[bool] {
         match &self.host_only {
-            Some((line, only)) if *line == (talk.id, talk.shown_ms) => only,
+            Some((offer, only)) if offer.is(talk) => only,
             _ => &[],
         }
     }
@@ -649,7 +685,7 @@ fn words(
 /// (`Snapshot::takes_story`: the conversation's player, or the host); else
 /// the story's (`dialogue::story`), and every one for a seat with no body
 /// (watching).
-fn host_only(
+pub(crate) fn host_only(
     talk: &Conversation,
     snapshot: &Snapshot,
     seat: sim::Seat,
@@ -731,6 +767,14 @@ fn requests(
         asks: asking
             .iter()
             .map(|talk| (name(talk.asking), name(talk.owner)))
+            .collect(),
+        computers: asking
+            .iter()
+            .map(|talk| {
+                (swap.level.scripts())
+                    .and_then(|library| library.dialogue(&talk.dialog))
+                    .is_some_and(|dlg| dlg.kind == fmt_odyssey::dlg::Kind::Computer)
+            })
             .collect(),
         accept: map.shown(KeyAction::AcceptCall),
         end: map.shown(KeyAction::EndCall),
@@ -1181,6 +1225,7 @@ fn show(
         let resolver = resolver.clone();
         let other = other.clone();
         let task = AsyncComputeTaskPool::get().spawn(async move {
+            let _audio_io = rules::task_budget::enter_audio_io();
             let clip = if load_clip {
                 voice_clip(&resolver, &task_name)
             } else {
@@ -1340,20 +1385,25 @@ fn answer(
     mut wheel: MessageReader<MouseWheel>,
     mut last: Local<Option<Vec2>>,
     pad: Res<PadPresses>,
+    (reading, time, mut echoes): (
+        Option<Res<crate::input_devices::Reading>>,
+        Res<Time>,
+        Local<Echoes<Reply>>,
+    ),
 ) {
+    echoes.tick(time.delta_secs());
     let Some(own) = own else {
         return;
     };
     let snapshot = authority_or_presented(authority.as_deref(), &presented);
     let talk = shown(snapshot, own.0, watching.0);
     let active = talk.is_some();
-    // The line's replies this player only points at, once a line.
+    // The line's replies this player only points at, once an offer.
     let shared = snapshot.seats() > 1;
-    if let (Some(talk), Some(swap), true) = (talk, swap.as_deref(), shared) {
-        let line = (talk.id, talk.shown_ms);
-        if input.host_only.as_ref().is_none_or(|(of, _)| *of != line) {
-            input.host_only = Some((line, host_only(talk, snapshot, own.0, swap)));
-        }
+    if let (Some(talk), Some(swap), true) = (talk, swap.as_deref(), shared)
+        && (input.host_only.as_ref()).is_none_or(|(offer, _)| !offer.is(talk))
+    {
+        input.host_only = Some((Offer::of(talk), host_only(talk, snapshot, own.0, swap)));
     }
     if active != input.active {
         input.active = active;
@@ -1391,9 +1441,19 @@ fn answer(
     }
     // A pad's A confirms, B leaves, the D-pad or the stick moves the
     // highlight (what it held is taken as the conversation lets it go,
-    // `pad::sample`).
+    // `pad::sample`). One press heard from the keyboard and from a pad is
+    // one press (`input_devices::Echoes`). `PadPresses` has already merged
+    // the pads into one.
+    let pads = Source::Pad(Entity::PLACEHOLDER);
+    let mut once = |reply: Reply, by_keys: bool, by_pad: bool| {
+        (by_keys && echoes.fresh(reply, Source::Keys)) | (by_pad && echoes.fresh(reply, pads))
+    };
     let pressed = |codes: &[KeyCode]| codes.iter().any(|code| keys.just_pressed(*code));
-    let confirmed = pressed(&CONFIRM) || pad.any(&[GamepadButton::South]);
+    let confirmed = once(
+        Reply::Confirm,
+        pressed(&CONFIRM),
+        pad.any(&[GamepadButton::South]),
+    );
     let clicked = buttons
         .as_ref()
         .is_some_and(|b| b.just_pressed(MouseButton::Left));
@@ -1409,8 +1469,12 @@ fn answer(
     };
     // The screen as it was last drawn, and the pointer in window pixels.
     let window_size = windows.iter().next().map(|(window, _)| window.size());
+    // "Controller only" leaves the pointer out too, so a trackpad that
+    // moves the mouse does not move the highlight.
+    let pointing = reading.as_deref().is_none_or(|reading| reading.keys);
     let pointer = windows
         .iter()
+        .filter(|_| pointing)
         .find_map(|(window, _)| Some((window.cursor_position()?, window.size())));
     let custom_dialog = ui
         .as_deref()
@@ -1445,9 +1509,11 @@ fn answer(
     let leave_key = map.key(KeyAction::LeaveTalk);
     let on_leave = pointer_hit == Some(ui::over_play::DialogHit::Leave);
     if snapshot.may_leave(own.0, talk) == Some(true)
-        && (map.key_pressed(KeyAction::LeaveTalk, &keys)
-            || pad.any(&[GamepadButton::East])
-            || clicked && on_leave)
+        && (once(
+            Reply::Leave,
+            map.key_pressed(KeyAction::LeaveTalk, &keys),
+            pad.any(&[GamepadButton::East]),
+        ) || clicked && on_leave)
     {
         input.pick = Some(Pick::Leave);
         take(&mut swallowed);
@@ -1551,10 +1617,17 @@ fn answer(
         take(&mut swallowed);
         return;
     }
-    let step =
-        i32::from(keys.just_pressed(KeyCode::ArrowDown) || pad.any(&[GamepadButton::DPadDown]))
-            - i32::from(keys.just_pressed(KeyCode::ArrowUp) || pad.any(&[GamepadButton::DPadUp]))
-            - pad.flick.y;
+    let down = once(
+        Reply::Down,
+        keys.just_pressed(KeyCode::ArrowDown),
+        pad.any(&[GamepadButton::DPadDown]),
+    );
+    let up = once(
+        Reply::Up,
+        keys.just_pressed(KeyCode::ArrowUp),
+        pad.any(&[GamepadButton::DPadUp]),
+    );
+    let step = i32::from(down) - i32::from(up) - pad.flick.y;
     input.focus = (i32::from(input.focus) + step).rem_euclid(i32::from(offered)) as u8;
     if step != 0
         && let Some((placed, _)) = &placed
@@ -1655,14 +1728,35 @@ impl Screen {
     }
 }
 
-/// The module's resolver for the scene swap shown, made once a swap.
-fn module_resolver(screen: &mut Screen, swap: &SceneSwap) -> Option<Resolver> {
+/// Counts fallback main-thread archive opens in [`module_resolver`] (when
+/// `swap.resolver` was not pre-opened off-thread). Used by M3-3 probes to prove
+/// zero main-thread archive opening during module transitions.
+static MAIN_THREAD_RESOLVER_OPENS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+
+/// Returns how many times `dialogue_view::module_resolver` fell back to opening
+/// module archives on the main thread.
+pub fn main_thread_resolver_opens() -> u64 {
+    MAIN_THREAD_RESOLVER_OPENS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The module's resolver for the scene swap shown, reused from the off-thread
+/// `Prepared::resolver` handed in via `SceneSwap` without opening archives on
+/// the main thread.
+pub(crate) fn module_resolver(screen: &mut Screen, swap: &SceneSwap) -> Option<Resolver> {
     if let Some((generation, resolver)) = &screen.module
         && *generation == swap.generation
     {
         return Some(resolver.clone());
     }
+    if let Some(resolver) = &swap.resolver {
+        let cloned = (**resolver).clone();
+        screen.models.clear();
+        screen.module = Some((swap.generation, cloned.clone()));
+        return Some(cloned);
+    }
     let module = swap.level.module()?;
+    MAIN_THREAD_RESOLVER_OPENS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let resolver = screen.install.as_ref()?.resolver(&module.name).ok()?;
     // What was read through another module's resources is not kept.
     screen.models.clear();
@@ -1695,12 +1789,12 @@ fn lips(
     screen: Option<ResMut<Screen>>,
     presented: Res<PresentedSnapshot>,
     (own, watching): (Option<Res<OwnSeat>>, Res<Watching>),
-    (scene, swap, made): (Option<Res<SceneContent>>, Res<SceneSwap>, Option<Res<Made>>),
-    models: Query<(Entity, &SceneModel)>,
+    (primary, swap, made): (PrimaryScene, Res<SceneSwap>, Option<Res<Made>>),
+    models: Query<(Entity, &SceneModel), Without<DormantCell>>,
     mut transforms: Query<&mut Transform>,
     mut facts: ResMut<console::DumpFacts>,
 ) {
-    let (Some(mut screen), Some(own), Some(scene)) = (screen, own, scene) else {
+    let (Some(mut screen), Some(own), Some(scene)) = (screen, own, primary.get()) else {
         return;
     };
     // The speaker's mouth as last bound and posed, for dumps.
@@ -1713,7 +1807,7 @@ fn lips(
     let screen = &mut *screen;
     let snapshot = presented.0.current();
     let speaker = shown(snapshot, own.0, watching.0).map(|talk| SimId(talk.speaker.0));
-    let body = speaker.and_then(|speaker| drawn_body(made.as_deref(), &scene.0, snapshot, speaker));
+    let body = speaker.and_then(|speaker| drawn_body(made.as_deref(), scene, snapshot, speaker));
     if screen.face.as_ref().map(|face| (face.speaker, face.body)) != speaker.map(|s| (s, body)) {
         if let Some(Face {
             talk: Some((talk, rig)),
@@ -1736,10 +1830,10 @@ fn lips(
     if let Some(face) = screen.face.as_ref()
         && let Some(body) = face.body
         && face.talk.is_none()
-        && face.models != scene.0.models.len()
+        && face.models != scene.models.len()
     {
-        let count = scene.0.models.len();
-        let talk = head_talk(screen, (&scene.0, &swap), &models, body);
+        let count = scene.models.len();
+        let talk = head_talk(screen, (scene, &swap), &models, body);
         if let Some(face) = screen.face.as_mut() {
             face.talk = talk;
             face.models = count;
@@ -1813,7 +1907,7 @@ fn drawn_body(
 fn head_talk(
     screen: &mut Screen,
     (scene, swap): (&crate::viewer::LoadedScene, &SceneSwap),
-    models: &Query<(Entity, &SceneModel)>,
+    models: &Query<(Entity, &SceneModel), Without<DormantCell>>,
     body: usize,
 ) -> Option<(Animator, Option<crate::speech::Rig>)> {
     let resolver = module_resolver(screen, swap)?;

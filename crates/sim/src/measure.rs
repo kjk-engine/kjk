@@ -6,6 +6,7 @@
 //! The measuring is not sim state: it may use the platform's `tan` to
 //! build its ramps and `powi` for distances.
 
+use crate::math::{DetFloat as _, fmax};
 use std::sync::Arc;
 
 use collision::{Brush, BrushWorld, UNIT};
@@ -54,7 +55,9 @@ impl Track {
     /// Distance covered per second over ticks `from..to` (units/s).
     pub fn mean_speed(&self, from: usize, to: usize) -> f32 {
         let (a, b) = (self.feet(from), self.feet(to));
-        let d = ((b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2)).sqrt();
+        let dx = b[0] - a[0];
+        let dy = b[1] - a[1];
+        let d = (dx * dx + dy * dy).sqrt();
         let t = (self.states[to].0 - self.states[from].0) as f32 / 1000.0;
         d / t
     }
@@ -79,9 +82,11 @@ impl Track {
                 let z0 = self.feet(start)[2];
                 let apex = (start..=i)
                     .map(|k| self.feet(k)[2] - z0)
-                    .fold(f32::MIN, f32::max);
+                    .fold(f32::MIN, fmax);
                 let (a, b) = (self.feet(start), self.feet(i));
-                let d = ((b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2)).sqrt();
+                let dx = b[0] - a[0];
+                let dy = b[1] - a[1];
+                let d = (dx * dx + dy * dy).sqrt();
                 let (from, to) = (self.states[start].0, self.states[i].0);
                 if !self.moved_at.iter().any(|ms| (from..=to).contains(ms)) {
                     flights.push((from, to, apex, d));
@@ -164,7 +169,7 @@ pub fn ja_jump() -> (f32, u32) {
         z += (v + end) * 0.5 * 0.008;
         v = end.round_ties_even();
         ms += 8;
-        apex = apex.max(z);
+        apex = apex.fmax(z);
         if z <= 0.0 {
             return (apex, ms);
         }
@@ -300,12 +305,14 @@ pub fn measure(table: &AnimTable) -> Measures {
         );
         let v = track.speeds();
         let held = 3000 / 8;
-        let top = v[..=held].iter().copied().fold(0.0, f32::max);
+        let top = v[..=held].iter().copied().fold(0.0, fmax);
         let mean = track.mean_speed(held - 125, held);
         let rise_ms = v.iter().position(|&s| s >= 0.95 * top).unwrap_or(0) * 8;
         let a = track.feet(held);
         let b = track.feet(v.len() - 1);
-        let stop = ((b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2)).sqrt();
+        let dx = b[0] - a[0];
+        let dy = b[1] - a[1];
+        let stop = (dx * dx + dy * dy).sqrt();
         speeds.push(Speed {
             name,
             expected,
@@ -361,7 +368,7 @@ pub fn measure(table: &AnimTable) -> Measures {
         );
         let highest = (0..track.states.len())
             .map(|i| track.feet(i)[2])
-            .fold(f32::MIN, f32::max);
+            .fold(f32::MIN, fmax);
         let step_event = track
             .states
             .iter()
@@ -402,7 +409,7 @@ pub fn measure(table: &AnimTable) -> Measures {
             .states
             .iter()
             .map(|(_, s)| (s.origin[2] + motion::SOLE_Z) * UNIT)
-            .fold(0.0, f32::max);
+            .fold(0.0, fmax);
         // Along the ramp going up: the horizontal speed.
         let on_ramp: Vec<usize> = (1..track.states.len())
             .filter(|&i| {
@@ -451,7 +458,9 @@ pub fn measure(table: &AnimTable) -> Measures {
             (false, Some(from)) => {
                 let (i, j) = ((from / 8) as usize, (*ms / 8) as usize);
                 let (a, b) = (track.feet(i), track.feet(j));
-                let distance = ((b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2)).sqrt();
+                let dx = b[0] - a[0];
+                let dy = b[1] - a[1];
+                let distance = (dx * dx + dy * dy).sqrt();
                 rolls.push(Roll {
                     from,
                     to: *ms,

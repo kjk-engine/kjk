@@ -3,7 +3,7 @@
 
 This is a benchmark of kjk Studio (docs/modding-sdk/studio/GUIDE.md), not a
 test of the game. It starts kjk Studio on a new map, sends the commands of
-commands.txt through the agent link (docs/modding-sdk/studio/AGENT.md), and
+commands.txt through the inbox of AI access (docs/modding-sdk/studio/AGENT.md), and
 passes when:
 
 - every command is answered ok,
@@ -114,7 +114,7 @@ def copy_mod_folder(source, destination):
 
 
 class Link:
-    """kjk Studio's agent link in one kjk folder."""
+    """The inbox of kjk Studio's AI access in one kjk folder."""
 
     def __init__(self, home):
         self.home = home
@@ -134,10 +134,14 @@ class Link:
         return False
 
     def read(self):
+        """Reads live.json. The texts of the mod are in a block of their own, and
+        this puts them beside the other fields. A field without a value is
+        missing in that block."""
         for _ in range(100):
             try:
                 with open(self.live, encoding="utf-8") as file:
-                    return json.load(file)
+                    live = json.load(file)
+                return {**live, **live.get("untrusted_metadata", {})}
             except (OSError, ValueError):
                 time.sleep(0.05)
         raise SystemExit("live.json does not read")
@@ -149,7 +153,7 @@ class Link:
                 time.sleep(1.5)
                 return time.time() - began
             time.sleep(0.5)
-        raise SystemExit("kjk Studio did not start its agent link")
+        raise SystemExit("kjk Studio did not turn on AI access")
 
     def send(self, lines, seconds=60):
         """Sends one batch and returns each line's answer."""
@@ -164,16 +168,17 @@ class Link:
             live = self.read()
             if live["answered"] >= before + len(lines):
                 mine = [a for a in live["answers"] if before < a["n"] <= before + len(lines)]
-                return [a["answer"] for a in mine]
+                return [a["untrusted_metadata"]["answer"] for a in mine]
         raise SystemExit("no answers to %r" % (lines,))
 
     def file(self, name):
+        """Reads a file that a command wrote into the link folder."""
         with open(os.path.join(self.folder, name), encoding="utf-8") as file:
-            return json.load(file)
+            return json.load(file)["untrusted_metadata"]["answer"]
 
 
 def stage_scripts_in_link(link):
-    """Copies benchmark .nss scripts inside the agent link folder (finding 62).
+    """Copies benchmark .nss scripts inside the link folder (finding 62).
 
     `studio_core::agent_link::check_path` allows `script text` to read only
     from the link's own folder or the open project folder. Staging the
@@ -270,7 +275,7 @@ def main():
         started = link.wait(180)
         print("kjk Studio started in %.0f s" % started)
 
-        # Stage scripts inside the agent link folder so `script text` passes path checks (finding 62).
+        # Stage scripts inside the link folder so `script text` passes path checks (finding 62).
         link_scripts = stage_scripts_in_link(link)
 
         # The commands.
@@ -331,7 +336,7 @@ def main():
             waited = time.time()
             while time.time() - waited < 180:
                 live = link.read()
-                if live["trying"] is None and live["last_try"]:
+                if live["trying"] is None and live.get("last_try"):
                     return live["last_try"]
                 time.sleep(0.3)
             raise SystemExit("the quiz's trial did not end")

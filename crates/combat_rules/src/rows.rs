@@ -77,7 +77,14 @@ impl<const WORDS: usize> Rows<WORDS> {
     /// The rows in the set, lowest first.
     #[inline]
     pub fn rows(&self) -> impl Iterator<Item = u16> + '_ {
-        (0..Self::ROWS).filter(|row| self.has(*row))
+        (self.0.iter().zip(0..)).flat_map(|(word, at): (&u64, u16)| {
+            let mut left = *word;
+            std::iter::from_fn(move || {
+                let row = (left != 0).then(|| at * 64 + left.trailing_zeros() as u16);
+                left &= left.wrapping_sub(1);
+                row
+            })
+        })
     }
 
     /// Rebuilds the set by mapping each row through `map`, dropping unmapped rows.

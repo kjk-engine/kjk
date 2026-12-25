@@ -65,7 +65,7 @@ use vfs::Game;
 use vfs::resolver::Resolver;
 
 use crate::installs::Install;
-use crate::scene::SceneContent;
+use crate::scene::PrimaryScene;
 use crate::sim_host::{OwnSeat, PresentedSnapshot, SceneSwap, view_ms};
 use crate::sound::{Added, Beds, Cue, Cues, Forget, Hold, Loops, Sounding};
 use collision::{Contents, Extents};
@@ -525,9 +525,10 @@ impl Worker {
             .name("ambience".into())
             .spawn(move || {
                 // The install, the process's (`installs`).
-                let mut install: Option<Arc<Install>> = None;
+                let mut install = Reading::default();
                 let mut module: Option<Resolver> = None;
                 while let Ok(ask) = asked.recv() {
+                    let _audio_io = rules::task_budget::enter_audio_io();
                     match ask {
                         Ask::Module { game, module: name } => {
                             module = open(&mut install, &game, &name);
@@ -555,17 +556,16 @@ impl Worker {
                         }
                         Ask::Menu(game) => {
                             module = None;
-                            if install.as_ref().is_none_or(|had| had.game != game) {
-                                install = opened(game);
-                            }
+                            install.open(game);
                         }
                         Ask::Files(keep, names) => {
                             // The module's, else the install's (the menu's
                             // game, K1 until one is told).
-                            if module.is_none() && install.is_none() {
-                                install = opened(Game::Kotor1);
+                            if module.is_none() && install.opened.is_none() {
+                                install.open(Game::Kotor1);
                             }
-                            let base = install.as_ref().and_then(|install| install.base().ok());
+                            let base =
+                                (install.opened.as_ref()).and_then(|install| install.base().ok());
                             let Some(resolver) = module.as_ref().or(base) else {
                                 continue;
                             };
@@ -600,18 +600,36 @@ impl Worker {
     }
 }
 
-fn opened(game: Game) -> Option<Arc<Install>> {
-    crate::installs::open(&crate::discover(), game).ok()
+/// The install that the thread reads, and the profile that it was opened
+/// with.
+#[derive(Default)]
+struct Reading {
+    opened: Option<Arc<Install>>,
+    profile: Option<Arc<crate::profile::LoadedProfile>>,
+}
+
+impl Reading {
+    /// `game`'s install with the profile that the game plays now, opened
+    /// again when the game or its profile changed.
+    fn open(&mut self, game: Game) -> Option<&Arc<Install>> {
+        let profile = crate::installs::played(game);
+        let same_profile = match (&self.profile, &profile) {
+            (Some(had), Some(now)) => Arc::ptr_eq(had, now),
+            (had, now) => had.is_none() && now.is_none(),
+        };
+        if !same_profile || (self.opened.as_ref()).is_none_or(|had| had.game != game) {
+            self.opened = crate::installs::open_played(&crate::discover(), game).ok();
+            self.profile = profile;
+        }
+        self.opened.as_ref()
+    }
 }
 
 /// Module `name` of game `game` (a key), `install` made that game's first:
 /// `None` when either is not found.
-fn open(install: &mut Option<Arc<Install>>, game: &str, name: &str) -> Option<Resolver> {
-    let game = Game::from_key(game)?;
-    if install.as_ref().is_none_or(|had| had.game != game) {
-        *install = opened(game);
-    }
-    install.as_ref()?.resolver(Some(name)).ok()
+fn open(install: &mut Reading, game: &str, name: &str) -> Option<Resolver> {
+    let install = install.open(Game::from_key(game)?)?;
+    install.resolver(Some(name)).ok()
 }
 
 /// A sound object's turn: the next sound's moment (view ms), and which
@@ -974,7 +992,7 @@ fn row(track: &Track, night: bool, day_row: u16, night_row: u16) -> u16 {
 
 #[allow(clippy::too_many_arguments)]
 fn play(
-    (swap, scene): (Res<SceneSwap>, Option<Res<SceneContent>>),
+    (swap, primary): (Res<SceneSwap>, PrimaryScene),
     presented: Res<PresentedSnapshot>,
     seat: Option<Res<OwnSeat>>,
     showing: Option<Res<crate::movie_view::Showing>>,
@@ -1049,9 +1067,9 @@ fn play(
         // later are its (a TSL creature's sound-set row read in K1's
         // table is another character's voice).
         let worker = ambience.worker.as_ref().expect("started above");
-        let carried = scene
-            .as_ref()
-            .and_then(|scene| scene.0.sound.as_ref())
+        let carried = primary
+            .get()
+            .and_then(|scene| scene.sound.as_ref())
             .filter(|read| {
                 module
                     .as_ref()
@@ -1112,9 +1130,9 @@ fn play(
                 let dlg = scripts.and_then(|scripts| scripts.dialogue(&talk.dialog));
                 (talk.id, dlg.map_or("", |dlg| dlg.ambient_track.as_str()))
             }));
-        let views = scene
-            .as_ref()
-            .map_or(&[][..], |scene| &scene.0.creature_views[..]);
+        let views = primary
+            .get()
+            .map_or(&[][..], |scene| &scene.creature_views[..]);
         let instances = Instances::in_snapshot(&swap.level, current);
         scripted(ambience, (current, views, &instances), now, &mut cues);
         let seat = seat.map_or(sim::Seat(0), |seat| seat.0);
