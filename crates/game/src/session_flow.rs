@@ -1281,6 +1281,9 @@ fn install(world: &mut World, loaded: play::Loaded) -> Result<(), String> {
             crate::screens::set_campaign(&mut ui, campaign);
         }
     }
+    // The camera is made before the scene is set, and takes its features
+    // from how the area is expected to be lit.
+    crate::light_mode::expect_baked(scene.baked);
     crate::scene_camera::replace_camera(world, &scene);
     crate::scene::set_primary_scene_world(world, Box::new(scene));
     // An area change sets the forecast at its commit (`sim_host`). The
