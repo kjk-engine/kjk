@@ -1543,10 +1543,10 @@ fn forgive_probe() -> Result<String, String> {
 
 /// A graphics device for the probes, with the errors it did not catch.
 #[cfg(feature = "probes")]
-struct ProbeDevice {
-    device: wgpu::Device,
+pub(crate) struct ProbeDevice {
+    pub(crate) device: wgpu::Device,
     queue: wgpu::Queue,
-    name: String,
+    pub(crate) name: String,
     errors: std::sync::Arc<Mutex<Vec<String>>>,
 }
 
@@ -1607,8 +1607,8 @@ impl ProbeDevice {
     }
 
     /// `probe` run on a device from `open`. A machine without a graphics
-    /// card passes with a note, as there is no texture to make there.
-    fn with(
+    /// card passes with a note, as there is nothing to make there.
+    pub(crate) fn with(
         refuse_over: Option<u8>,
         probe: impl FnOnce(ProbeDevice) -> Result<String, String>,
     ) -> Result<String, String> {

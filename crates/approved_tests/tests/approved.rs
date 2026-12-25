@@ -744,6 +744,24 @@ fn bolt_burns() {
     probed("bolt burns", &game_effects::body_marks::probes(), 11);
 }
 
+/// A pipeline that waits in the background lane is compiled as soon as a
+/// camera needs it (`kjk_game::pipelines::background_probes`). Without this,
+/// the target glow stayed invisible until the pipeline's turn came. Needs
+/// `--features rig` and a graphics card; no installs (proposed and approved
+/// 2026-12-25).
+#[test]
+fn background_pipeline_needed_now() {
+    approved_tests::init_stage_plugins();
+    #[cfg(not(feature = "rig"))]
+    println!("background_pipeline_needed_now skipped: run with --features rig");
+    #[cfg(feature = "rig")]
+    probed(
+        "background pipelines",
+        &kjk_game::pipelines::background_probes(),
+        1,
+    );
+}
+
 /// A bolt burn on armour (`game_effects::body_marks::armour_probes`). The Sith
 /// trooper (`g_sithtroop01`) is loaded as the scene loads it and posed at
 /// rest, and a pistol's bolt strikes its chest from the front. The burn is
