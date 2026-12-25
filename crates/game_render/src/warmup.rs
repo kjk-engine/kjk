@@ -2890,26 +2890,16 @@ struct PrewarmStands<'a, 'w, 's, 'm> {
 }
 
 impl PrewarmStands<'_, '_, '_, '_> {
-    /// Draws `pairs` through a camera of their own that carries the scene's
-    /// camera features and draws into `target` (none: the window). The
-    /// first `PREWARM_BATCH` pairs are drawn now, and `prewarm_more` draws
-    /// the rest, a batch a frame. The pairs in `later` go in the background
-    /// lane, and the pre-warm does not wait for them. `module` is the module
-    /// the pairs are remembered for. Returns the camera.
-    #[allow(clippy::too_many_arguments)]
-    fn begin(
-        self,
-        compiled: &Compiled,
+    /// Draws the pairs in `later` in the background lane, which no loading
+    /// screen waits for.
+    fn draw_later(
+        &mut self,
         features: &kjk_game::scene_camera::SceneCameraFeatures,
-        target: Option<RenderTarget>,
-        module: Option<String>,
-        pairs: Vec<String>,
-        include_ui: bool,
-        phase: &'static str,
-        (later, drawing, watch): (Vec<String>, &mut HeldStandIns, &PipelineWatch),
-    ) -> Entity {
+        later: &[String],
+        (drawing, watch): (&mut HeldStandIns, &PipelineWatch),
+    ) {
         drawing.for_camera(self.commands, watch, features.pipeline_key());
-        drawing.draw(self.commands, &later, true, watch, |commands, pairs| {
+        drawing.draw(self.commands, later, true, watch, |commands, pairs| {
             spawn_pair_stand_ins(
                 commands,
                 pairs,
@@ -2919,6 +2909,27 @@ impl PrewarmStands<'_, '_, '_, '_> {
                 self.materials,
             )
         });
+    }
+
+    /// Draws `pairs` through a camera of their own that carries the scene's
+    /// camera features and draws into `target` (none: the window). The
+    /// first `PREWARM_BATCH` pairs are drawn now, and `prewarm_more` draws
+    /// the rest, a batch a frame. The pairs in `later` go in the background
+    /// lane, and the pre-warm does not wait for them. `module` is the module
+    /// the pairs are remembered for. Returns the camera.
+    #[allow(clippy::too_many_arguments)]
+    fn begin(
+        mut self,
+        compiled: &Compiled,
+        features: &kjk_game::scene_camera::SceneCameraFeatures,
+        target: Option<RenderTarget>,
+        module: Option<String>,
+        pairs: Vec<String>,
+        include_ui: bool,
+        phase: &'static str,
+        (later, drawing, watch): (Vec<String>, &mut HeldStandIns, &PipelineWatch),
+    ) -> Entity {
+        self.draw_later(features, &later, (&mut *drawing, watch));
         // The area left may still draw some of the pairs in the background.
         let mut taken = drawing.take(self.commands, watch, |pair| {
             pairs.iter().any(|wanted| wanted == pair)
@@ -3045,12 +3056,17 @@ fn prewarm_install(
         return;
     };
     let target = target.cloned();
-    let stands = PrewarmStands {
+    let mut stands = PrewarmStands {
         commands: &mut commands,
         meshes: &mut meshes,
         bindposes: &mut bindposes,
         materials: &mut materials,
     };
+    if pairs.is_empty() {
+        // The scene's camera draws these, so no camera is made for them.
+        stands.draw_later(&features, &later, (&mut *drawing, &watch));
+        return;
+    }
     let camera = stands.begin(
         &compiled,
         &features,
