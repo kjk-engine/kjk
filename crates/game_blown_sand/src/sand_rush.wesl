@@ -250,7 +250,7 @@ fn shadow(game: vec2<f32>) -> f32 {
     let eye = vec2<f32>(view.world_position.x, -view.world_position.z);
     // Far off its lobes would stand as a winding band, so there it is blurred to
     // the sides too, and weak.
-    let far = smoothstep(8.0, 20.0, length(game - eye));
+    let far = smoothstep(5.5, 12.0, length(game - eye));
     let side = beside * (0.35 + 1.3 * far);
     var over = 0.0;
     for (var n = 0; n < 5; n++) {
@@ -259,7 +259,7 @@ fn shadow(game: vec2<f32>) -> f32 {
         over += 0.2 * foot_open(at, at);
     }
     let torn = streaks(lanes(game - wind * (0.8 * SHADOW_AHEAD_M)), 0.02);
-    return SHADE * (1.0 - 0.62 * far) * smoothstep(0.02, 0.50 + 0.16 * far, over * mix(mix(0.76, 1.20, torn), 1.0, far));
+    return SHADE * (1.0 - 0.60 * far) * smoothstep(0.02, 0.50 + 0.16 * far, over * mix(mix(0.76, 1.20, torn), 1.0, far));
 }
 
 // How far a swell's side at `game` turns away from the wind, from 0 to 1. The
@@ -441,13 +441,16 @@ fn streaks(at: vec2<f32>, pixel: f32) -> f32 {
     let seconds = rush.strong.time.x;
     var c = vec2<f32>(at.x - CLUMPS_MPS * seconds, at.y);
     c.y += 0.26 * noise(vec3<f32>(c.x * 1.0, c.y * 1.4, 0.5 * seconds + 110.0)) + 0.045 * noise(vec3<f32>(c.x * 3.1, c.y * 4.0, 0.9 * seconds + 120.0));
-    let hand = noise(vec3<f32>(c.x / 0.40, c.y / 0.135, 130.0 + 0.8 * seconds));
-    let two = noise(vec3<f32>(c.x / 0.20, c.y / 0.062, 140.0 + 1.3 * seconds));
-    let finger = noise(vec3<f32>(c.x / 0.11, c.y / 0.030, 150.0 + 2.0 * seconds));
+    let hand = noise(vec3<f32>(c.x / 0.27, c.y / 0.135, 130.0 + 0.8 * seconds));
+    let two = noise(vec3<f32>(c.x / 0.15, c.y / 0.062, 140.0 + 1.3 * seconds));
+    let finger = noise(vec3<f32>(c.x / 0.09, c.y / 0.030, 150.0 + 2.0 * seconds));
     let lumps = noise(vec3<f32>(c.x / 0.75, c.y / 0.50, 160.0 + 0.5 * seconds));
-    let sum = 0.5 + 0.50 * (lumps - 0.5)
-        + 0.62 * (hand - 0.5) * (1.0 - smoothstep(0.030, 0.075, pixel))
-        + 0.46 * (two - 0.5) * (1.0 - smoothstep(0.014, 0.035, pixel))
+    // They are strong in some places and nearly gone in others, or many would lie
+    // side by side like drawn lines.
+    let here = mix(0.25, 1.15, smoothstep(0.30, 0.65, noise(vec3<f32>(c.x / 0.45, c.y / 0.38, 170.0 + 0.6 * seconds))));
+    let sum = 0.5 + 0.60 * (lumps - 0.5)
+        + 0.62 * here * (hand - 0.5) * (1.0 - smoothstep(0.030, 0.075, pixel))
+        + 0.46 * here * (two - 0.5) * (1.0 - smoothstep(0.014, 0.035, pixel))
         + 0.34 * (finger - 0.5) * (1.0 - smoothstep(0.007, 0.018, pixel));
     return smoothstep(0.30, 0.68, sum);
 }
