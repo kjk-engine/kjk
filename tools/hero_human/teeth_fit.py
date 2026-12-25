@@ -1,6 +1,7 @@
-"""Moves the teeth, the gums and the tongue of a face back until no expression pushes them through the skin.
+"""Moves the teeth, the gums and the tongue of a face down until the upper teeth show, and back until no expression pushes them through the skin.
 
-A picture does not show where the teeth of a face sit, so a face from a picture may have them too close to its lips or its chin.
+A picture of a closed mouth does not show where the teeth of a face sit. A face from a picture may have them too close to its lips
+or its chin, or hidden behind a long upper lip, and then its mouth looks toothless when it speaks.
 `settle.settle` uses this for every head. `python teeth_fit.py [female male]` prints how far the base heads need it.
 """
 from __future__ import annotations
@@ -11,12 +12,17 @@ import numpy as np
 
 import check_mouth
 import common as c
+import crowns
+import face_measures as ms
 
 # The skin over the gums must be at least this thick, in mm, and the teeth never move back further than the second number.
 KEEP, MOST = 0.45, 4.0
 # Only teeth and gums this close (metres) behind the front teeth count. What lies further back shows in no face, and moving all
 # teeth back does not help there.
 FRONT = 0.035
+# When the jaw opens a little and the lips are loose, at least this much (mm) of the upper middle teeth shows. Real women show about
+# 3.4 mm and real men about 1.9 mm, and people over fifty show less than 1 mm (Vig and Brundo 1978). The teeth never move down further than the second number.
+SHOWS, DOWN_MOST = 1.2, 2.5
 
 
 @lru_cache(maxsize=1)
@@ -63,6 +69,28 @@ def _setback(rig, rest: np.ndarray, eyes: np.ndarray, matrices: np.ndarray) -> t
         short = np.where(out > 0, out + KEEP, np.clip(KEEP - front, 0, None))
         need = np.maximum(need, [short[~k.lower].max(), short[k.lower].max()])
     return tuple(np.clip(need, 0, MOST) * 1e-3)
+
+
+def lowering(rig, rest: np.ndarray, eyes: np.ndarray, matrices: np.ndarray) -> float:
+    """How far in metres the teeth must move down, so that the upper ones show below the lip."""
+    k = crowns.crowns()
+    t = k.points(rest)[: len(k.near)]
+    edge = min(t[k.owner[k.near] == n][:, 1].min() for n in (crowns.FRONT, crowns.FRONT - 1)) * 1000
+    w = np.zeros(len(rig.names))
+    w[rig.names.index("jaw_drop")] = 0.2
+    v = rig.pose(rest, eyes, matrices, w) * 1000
+    p, at = ms.place_matrix(v), {n: i for i, n in enumerate(ms.places()[0])}
+    middle = 0.5 * (p[at["l48"], 0] + p[at["l54"], 0])
+    lip = ms.lips().seen(v, middle + np.array([-4.0, 0.0, 4.0]), p[at["l57"], 1] - 6, p[at["l51"], 1] + 6)[:, 1]
+    return float(np.clip(SHOWS - (np.nanmean(lip) - edge), 0, DOWN_MOST)) * 1e-3 if np.isfinite(lip).any() else 0.0
+
+
+def lowered(rest: np.ndarray, down: float) -> np.ndarray:
+    """What the lowering adds to the points of a head. Both rows keep their bite."""
+    g = c.gnm()
+    out = np.zeros_like(rest)
+    out[g.group("upper_teeth_and_gums") | g.group("lower_teeth_and_gums") | g.group("tongue"), 1] = -down
+    return out
 
 
 def moved(rest: np.ndarray, back: tuple[float, float]) -> np.ndarray:

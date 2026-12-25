@@ -35,6 +35,8 @@ var<private> skin_oil: vec2<f32>;
 var<private> skin_thin: f32;
 // The mesh's own normal, which says where a highlight is behind the surface.
 var<private> skin_geom_n: vec3<f32>;
+// The light at this place, as stored values, whatever stands in its way.
+var<private> skin_lamps: vec3<f32>;
 // How open a recess is to a mirrored light, from 0 to 1 (`skin_mirror_open`).
 var<private> skin_open: f32;
 
@@ -158,14 +160,24 @@ fn skin_wrinkled(owner: u32, u: f32) -> vec4<f32> {
     if owner >= 1024u {
         return vec4<f32>(0.0);
     }
-    let row = face_wrinkles[owner];
+    let brows = unpack4x8unorm(face_wrinkles[owner].x);
+    let below = unpack4x8unorm(face_wrinkles[owner].y);
     let left = smoothstep(0.46, 0.54, u);
-    return vec4<f32>(
-        mix(unpack2x16unorm(row.x).yx, unpack2x16unorm(row.x), left).x,
-        mix(unpack2x16unorm(row.y).yx, unpack2x16unorm(row.y), left).x,
-        mix(unpack2x16unorm(row.z).yx, unpack2x16unorm(row.z), left).x,
-        mix(unpack2x16unorm(row.w).yx, unpack2x16unorm(row.w), left).x,
-    );
+    return mix(vec4<f32>(brows.yw, below.yw), vec4<f32>(brows.xz, below.xz), left);
+}
+
+// The colour of the light that gets in between lips that nearly touch. Most of
+// it has come back from the lips, so it is warm.
+const MOUTH_WARM: vec3<f32> = vec3<f32>(1.08, 0.94, 0.86);
+
+// The share of the light that reaches a wet tooth or gum in the mouth of the
+// face `owner`. Lips that are nearly closed keep most of it out
+// (`face_rig::wrinkles`).
+fn skin_mouth_light(owner: u32) -> f32 {
+    if owner >= 1024u {
+        return 1.0;
+    }
+    return 1.0 - unpack2x16unorm(face_wrinkles[owner].z).x;
 }
 
 // Above this height of a head's texture, the red of the wrinkles' picture
@@ -388,6 +400,17 @@ fn skin_dry() -> f32 {
 // on it is pi times as strong.
 fn skin_lamp(strength: vec3<f32>) -> vec3<f32> {
     return PI * decode_22(strength);
+}
+
+// How much of the light comes through the wings of the nose and the walls
+// of the ear into a recess that no lamp reaches. In photographs, the inside of a
+// nostril is a dark red brown with 3 to 50 percent of the light of the skin
+// around it, and never black.
+const THROUGH_WALLS: vec3<f32> = vec3<f32>(0.095, 0.050, 0.037);
+
+fn skin_through_walls(own: vec3<f32>, cavity: f32) -> vec3<f32> {
+    let deep = skin_dry() * (1.0 - smoothstep(0.05, 0.30, cavity));
+    return decode_22(own) * decode_22(min(skin_lamps, vec3<f32>(1.2))) * THROUGH_WALLS * deep;
 }
 
 // The light that the teeth and the lower lip throw on the underside of the upper

@@ -35,8 +35,8 @@ def _poses(face) -> tuple[np.ndarray, np.ndarray]:
     p, out = rig.pivots(v, eyes), []
     for w in check_smile.emotions().values():
         w = ex.both_sides(w, rig.names)
-        for mm, ww in ((m, w), (np.concatenate([m, meet], 2), np.concatenate(lids_meet.closing(rig.names, m, w)))):
-            x = mm @ ww
+        for blink in (0, 1):
+            x = np.concatenate([m, meet], 2) @ np.concatenate(lids_meet.closing(rig.names, w, blink))
             r = ex.rotation(x[:, 3:])
             out.append(np.concatenate([r.reshape(-1, 9), p + x[:, :3] - np.einsum("bij,bj->bi", r, p)], 1))
     return v, np.stack(out)

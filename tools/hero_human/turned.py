@@ -89,6 +89,34 @@ def turned(v: np.ndarray, rest: np.ndarray) -> np.ndarray:
     return out
 
 
+class Room:
+    """How far triangles are from turning over. `settle.py` and `smooth_sliders.py` move skin by it until they have room.
+
+    `rest` are the points at rest in millimetres. A triangle that is `strict` must stay within 56 degrees of its direction at rest,
+    because `turned` never calls such a triangle a fault. The others only keep some area.
+    """
+
+    def __init__(self, rest: np.ndarray, tris: np.ndarray) -> None:
+        n = np.cross(*(rest[tris[:, k]] - rest[tris[:, 0]] for k in (1, 2)))
+        size = np.linalg.norm(n, axis=1)
+        self.t, self.n, self.size = tris, n / np.maximum(size, 1e-9)[:, None], np.maximum(size, 0.02)
+
+    def corners(self, v: np.ndarray) -> list[np.ndarray]:
+        return [v[..., self.t[:, k], :] for k in range(3)]
+
+    def left(self, a, b, c, strict: np.ndarray, some=slice(None)) -> tuple[np.ndarray, np.ndarray]:
+        """The share of its area that each triangle has left, and how that changes with twice the triangle's own area vector."""
+        x = np.cross(b - a, c - a)
+        long = np.sqrt((x**2).sum(-1)) + 1e-12
+        n, size, lean = self.n[some], self.size[some], np.where(strict, 0.56, 0.0)
+        return ((x * n).sum(-1) - lean * long) / size, (n - (lean / long)[..., None] * x) / size[:, None]
+
+    @staticmethod
+    def pull(a, b, c, m) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """How a cost changes with the three corners, when `m` is how it changes with the area vector."""
+        return np.cross(b - c, m), np.cross(c - a, m), np.cross(a - b, m)
+
+
 def area(v: np.ndarray, which: np.ndarray) -> float:
     """The size of the triangles `which` of the skin, in the unit of `v` squared."""
     f = triangles()[1][which]

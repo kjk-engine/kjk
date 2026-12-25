@@ -11,7 +11,7 @@ use crate::lips::{MEASURES, Mouth};
 
 /// How exactly each measure has to be met: the error that counts as one.
 const FINE: Mouth = [
-    0.014, 0.025, 0.022, 0.050, 0.022, 0.030, 0.060, 0.080, 0.080,
+    0.014, 0.018, 0.022, 0.050, 0.022, 0.015, 0.060, 0.080, 0.080,
 ];
 /// What a control's whole strength away from the feeling's counts as.
 const HOLDS: f32 = 1.1;
@@ -24,7 +24,8 @@ const TEETH_LIP: f32 = 0.7;
 /// Muscles that do not work together in speech. Those that make the mouth
 /// narrow stand against those that make it wide, and those that raise its
 /// corners against the one that lowers them. Rounded lips with low corners or
-/// a raised upper lip are the mouth of a small child who cries.
+/// a raised upper lip are the mouth of a small child who cries. Rounded lips
+/// with a lowered lower lip are a square mouth that shows the lower teeth.
 const OPPOSED: [(&[&str], &[&str]); 3] = [
     (
         &["lip_pucker", "lip_funneler", "lip_tightener"],
@@ -33,12 +34,19 @@ const OPPOSED: [(&[&str], &[&str]); 3] = [
     (&["lip_corner_puller"], &["lip_corner_depressor"]),
     (
         &["lip_pucker", "lip_funneler"],
-        &["lip_corner_depressor", "upper_lip_raiser", "lip_suck"],
+        &[
+            "lip_corner_depressor",
+            "upper_lip_raiser",
+            "lower_lip_depressor",
+            "lip_suck",
+        ],
     ),
 ];
 /// What both sides at full strength count as, beyond taking away the gain
 /// that they have from working against each other.
 const AGAINST: f32 = 6.0;
+/// How firmly a control keeps the strength that `solve` is told to give it.
+const TOLD: f32 = 900.0;
 
 #[derive(Debug, Deserialize)]
 struct Table {
@@ -124,9 +132,25 @@ impl Muscles {
 
     /// The strengths (0 to 1, one for each of `names`) that make `mouth` and
     /// stay near `felt`. `teeth` is how far the teeth are held together.
-    pub fn solve(&mut self, mouth: &Mouth, felt: &[f32], teeth: f32) -> &[f32] {
+    /// `told` are controls with a strength of their own, and how much of it
+    /// counts. The others then do the rest.
+    pub fn solve(
+        &mut self,
+        mouth: &Mouth,
+        felt: &[f32],
+        teeth: f32,
+        told: &[(&str, f32, f32)],
+    ) -> &[f32] {
         let count = self.columns.len();
         let mut holds = self.holds.clone();
+        let mut felt = felt.to_vec();
+        for (name, strength, share) in told {
+            if let Some(at) = names().position(|control| control == *name) {
+                let firm = TOLD * share * share;
+                felt[at] = (felt[at] * holds[at] + strength * firm) / (holds[at] + firm);
+                holds[at] += firm;
+            }
+        }
         for (at, most) in [(self.jaw, TEETH_JAW), (self.lip, TEETH_LIP)] {
             if let Some(at) = at {
                 holds[at] *= (1.0 + (most - 1.0) * teeth).powi(2);
@@ -164,7 +188,7 @@ mod tests {
         let none = vec![0.0; names().count()];
         assert!(
             muscles
-                .solve(&[0.0; MEASURES], &none, 0.0)
+                .solve(&[0.0; MEASURES], &none, 0.0, &[])
                 .iter()
                 .all(|x| *x < 1e-3)
         );
@@ -176,7 +200,7 @@ mod tests {
         let none = vec![0.0; names().count()];
         // Full lips and low corners at an ordinary width.
         let mouth = [0.0, 0.0, 0.0, 0.0, 0.0, -0.1, 0.0, 0.1, 0.1];
-        let found = muscles.solve(&mouth, &none, 0.0).to_vec();
+        let found = muscles.solve(&mouth, &none, 0.0, &[]).to_vec();
         let of = |name: &str| found[names().position(|control| control == name).unwrap()];
         assert!(of("lip_pucker").min(of("lip_stretcher")) < 0.1, "{found:?}");
     }
@@ -190,7 +214,7 @@ mod tests {
         let mouth = muscles.shape(&done);
         assert!(mouth[GAP] > 0.1 && mouth[JAW] > 0.08);
         let found = muscles
-            .solve(&mouth, &vec![0.0; names().count()], 0.0)
+            .solve(&mouth, &vec![0.0; names().count()], 0.0, &[])
             .to_vec();
         let again = muscles.shape(&found);
         assert!((again[GAP] - mouth[GAP]).abs() < 0.02, "{found:?}");

@@ -37,10 +37,11 @@ SIZES = {True: ((8.4, 10.4), (6.5, 8.8), (7.4, 10.2), (7.3, 7.9)), False: ((5.2,
 # How round the two corners of the biting edge are in mm: on the side of the middle of the mouth, and on the other side. The canine and the
 # premolar have a point in the middle and no edge, so for them it is the height of the slopes beside it. The inner corners of the two teeth in
 # the middle stay small. Rounder ones leave a hole between them, and a lower tooth shows through it in a smile.
-CORNERS = {True: ((0.45, 1.9), (1.0, 2.3), (2.1, 2.9), (2.0, 2.2), (2.2, 2.2)), False: ((0.45, 0.5), (0.45, 0.8), (1.9, 2.6), (2.0, 2.4), (2.2, 2.2))}
+CORNERS = {True: ((0.45, 1.9), (1.0, 2.3), (2.1, 2.9), (2.0, 2.2), (2.2, 2.2)), False: ((0.45, 0.5), (0.45, 0.8), (1.2, 1.7), (1.5, 1.8), (1.8, 1.8))}
 # The row of the upper teeth is an arc, not a straight line. This is how far in mm the lowest point of each tooth lies above the lowest one of
-# the middle teeth, for the teeth from the right premolar to the left one. The two sides differ a little, as in every real mouth.
-LEVELS = (2.0, 1.4, 0.45, 1.0, 0.0, 0.1, 0.85, 0.35, 1.5, 1.9)
+# the middle teeth, for the teeth from the right premolar to the left one. The two sides differ a little, as in every real mouth. The lower
+# row is nearly level at the front. Its canines would look like fangs behind the lower lip if they stood up over the teeth beside them.
+LEVELS = {True: (2.0, 1.4, 0.45, 1.0, 0.0, 0.1, 0.85, 0.35, 1.5, 1.9), False: (1.4, 0.8, 0.0, 0.1, 0.0, 0.05, 0.0, -0.1, 0.7, 1.3)}
 # How much higher in mm the outer end of a biting edge lies than its lowest place, which is `LOWEST` of half the tooth's width nearer to the
 # middle of the mouth. The canine and the premolar have a point instead.
 BOWS, LOWEST = {True: (0.95, 1.2, 0.0, 0.0, 0.0), False: (0.2, 0.3, 0.0, 0.0, 0.0)}, 0.25
@@ -318,7 +319,7 @@ class Crowns:
         out = np.zeros((self.s.shape[0], 3))
         of = self.owner[self.first]
         e = np.unique(np.sort(np.concatenate([np.stack([quads[:, i], quads[:, (i + 1) % 4]], 1) for i in range(4)]), 1), axis=0)
-        lowest = min(v[: len(of)][of == k][:, 1].min() for k in (FRONT - 1, FRONT))
+        lowest = {up: min(((1 if up else -1) * v[: len(of)][of == first + k][:, 1]).min() for k in (FRONT - 1, FRONT)) for up, first in ((True, 0), (False, 2 * FRONT))}
         for k, x in enumerate(self.teeth):
             up, place = k < 2 * FRONT, k % (2 * FRONT)
             kind = FRONT - 1 - place if place < FRONT else place - FRONT
@@ -354,8 +355,7 @@ class Crowns:
             # The edge gets its curve and its place in the row. The gum line stays where it is.
             outwards = (a - mid) / (0.5 * np.ptp(a)) * (1 if place >= FRONT else -1)
             lift = BOWS[up][kind] * ((outwards + LOWEST) / (1 + LOWEST)) ** 2 * (1 - c.smoothstep(0, 0.45, h / height))
-            if up:
-                lift += (LEVELS[place] - (v[own, 1].min() - lowest)) * (1 - c.smoothstep(0, 0.85, h / height))
+            lift += (LEVELS[up][place] - (y.min() - lowest[up])) * (1 - c.smoothstep(0, 0.85, h / height))
             out[own, 1] += lift if up else -lift
         return out
 

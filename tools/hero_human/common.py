@@ -32,6 +32,10 @@ LINING = HERO / "lining.npy"
 LID_FOLD = HERO / "lid_fold.npy"
 
 
+# Off while a test works on random faces. Nobody asks for such a face again, and 500 of them took 4 GB.
+KEEP = True
+
+
 def kept(name: str, key: tuple, make):
     """The result of `make()`. It stays on disk, so the same work is never done twice.
 
@@ -52,6 +56,8 @@ def kept(name: str, key: tuple, make):
     if path.is_file():
         return pickle.loads(path.read_bytes())
     out = make()
+    if not KEEP:
+        return out
     path.parent.mkdir(parents=True, exist_ok=True)
     part = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.new")
     part.write_bytes(pickle.dumps(out, protocol=5))

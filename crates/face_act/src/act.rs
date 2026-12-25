@@ -6,6 +6,7 @@
 use std::collections::BTreeMap;
 
 use crate::cues::Emotion;
+use crate::direct::direct;
 use crate::line::{Line, Moment};
 use crate::lips::{
     self, CORNER, GAP, JAW, LOWER, OUT, THICK_LOWER, THICK_UPPER, UPPER, WIDTH, plateau, smooth,
@@ -72,8 +73,8 @@ fn tone(emotion: Emotion) -> Option<(Tone, f32)> {
         Emotion::Afraid | Emotion::Surprised => (AFRAID, 1.0),
         Emotion::Angry | Emotion::Disgusted | Emotion::Pain => (ANGRY, 1.0),
         Emotion::Happy | Emotion::Grin | Emotion::Laughing => (GLAD, 1.0),
-        Emotion::Smile => (GLAD, 0.75),
-        Emotion::Polite => (GLAD, 0.45),
+        Emotion::Smile => (GLAD, 1.05),
+        Emotion::Polite => (GLAD, 0.7),
         _ => return None,
     })
 }
@@ -114,7 +115,7 @@ const OPENS_UNDIRECTED: f32 = 1.25;
 /// The sound tells little about the rest, and a guess that is too large looks
 /// worse than one that is too small. So the opening varies this much less, and
 /// the corners of the mouth move apart only this far.
-const VARIES_UNDIRECTED: f32 = 0.85;
+const VARIES_UNDIRECTED: f32 = 0.72;
 const WIDTH_UNDIRECTED: f32 = 0.7;
 
 /// Whether a script says what the character feels.
@@ -143,20 +144,54 @@ const SMILE_STAYS: f32 = 0.9;
 /// changing slowly. Nobody's face is quite even.
 const UNEVEN: (f32, f32) = (0.07, 0.08);
 /// The share of this that a mouth keeps while it speaks.
-const UNEVEN_SPEECH: f32 = 0.4;
+const UNEVEN_SPEECH: f32 = 0.2;
+/// How much of it a silent mouth keeps. Closed lips with one corner higher look
+/// like a smirk that nobody meant.
+const UNEVEN_SILENT: f32 = 0.5;
+/// The share of a one-sided pull on the mouth, as in a smirk, that goes as the
+/// lips open, and over what opening (eye distances). Open lips that are pulled
+/// to one side look like a slanted hole.
+const SLANT_GOES: (f32, f32) = (0.8, 0.09);
 
 /// A speaker parts the lips to breathe in before the voice begins: how long
 /// (seconds) before the first sound they start to, and when they are open.
 const PARTS_S: (f32, f32) = (0.42, 0.03);
-/// How far they part for a breath of depth 1.
-const BREATH_GAP: f32 = 0.16;
+/// How far they part for a breath of depth 1. Filmed speakers have the mouth
+/// about 60% as open just before the voice as in their widest vowels.
+const BREATH_GAP: f32 = 0.11;
 /// How far a deep breath raises the head (degrees) and the brows.
 const BREATH_DEG: f32 = 1.2;
-const BREATH_BROWS: f32 = 0.12;
+const BREATH_BROWS: f32 = 0.2;
+/// The voice, the phrases and the breath lift the brows freely up to this
+/// strength, or up to that of the script. Above it only this part counts.
+/// Blind judges found brows that rose twice as far exaggerated.
+const BROWS_FREELY: (f32, f32) = (0.5, 0.35);
+/// How much of the weaker one goes when the inner brows rise under a frown.
+const BROWS_YIELD: f32 = 0.55;
+
+/// Speakers change the face from phrase to phrase, not only on single words.
+/// In 8 filmed conversations most of the movement of the brows is slower than
+/// one change a second. How strongly a phrase raises the brows, how strongly
+/// it lowers them, and how long (seconds) they take to get there.
+const PHRASE_BROWS: (f32, f32) = (0.36, 0.24);
+/// The share of the lowering that a speaker without anger shows. The brows of
+/// friendly speakers hardly go below their resting place, because that is a
+/// glare.
+const LOWERS_KINDLY: f32 = 0.25;
+const PHRASE_BROWS_S: f32 = 0.6;
+/// How much stronger or weaker a phrase makes the smile and the cheeks, as a
+/// share of what is there and as a strength of its own.
+const PHRASE_CHEEKS: (f32, f32) = (0.22, 0.06);
+/// How far a phrase that is a semitone higher than the line raises the brows.
+const PHRASE_PITCH: f32 = 0.22;
+/// A stressed word raises the inner and the outer ends of the brows so far.
+/// They go up faster (seconds) than they come down.
+const STRESS_BROWS: (f32, f32) = (0.2, 0.25);
+const STRESS_BROWS_S: (f32, f32) = (0.13, 0.24);
 
 /// Every syllable moves the brows and the lids a little, now one way and now
 /// the other: how strongly the controls, and for how long (seconds).
-const BEAT_BROWS: f32 = 0.05;
+const BEAT_BROWS: f32 = 0.07;
 const BEAT_LIDS: f32 = 0.05;
 const BEAT_S: f32 = 0.09;
 
@@ -170,10 +205,52 @@ const FACE_SOFT_S: f32 = 0.05;
 const HEAD_LIVELY: f32 = 0.4;
 /// How far (eye distances) the lips stay apart in a pause within a line. The
 /// mouth of a speaker who goes on in a moment does not shut.
-const PAUSE_GAP: f32 = 0.035;
+const PAUSE_GAP: f32 = 0.055;
+/// A pause longer than the second number (seconds) shuts the lips softly, and
+/// one shorter than the first does not. Lips that stay a hair apart show a thin
+/// white strip of the teeth.
+const PAUSE_SHUTS_S: (f32, f32) = (0.5, 0.9);
+/// How far the lips come together in the middle of a pause, how long (seconds)
+/// they take for it and to part again, and from what length of the pause on
+/// they do. Lips that stand still through a pause look as if the face had
+/// stopped.
+const PAUSE_DIPS: f32 = 0.8;
+const PAUSE_DIPS_S: (f32, f32) = (0.3, 0.26);
+const PAUSE_DIPS_FROM_S: (f32, f32) = (0.24, 0.42);
+/// How much of the open mouth of a feeling is gone a second after the last
+/// word. Teeth that go on showing look as if the face had stopped.
+const ENDS_SHUT: f32 = 0.85;
+/// How much of a smile that showed the teeth goes as the lips close over them
+/// after the last word. Filmed speakers who shut their lips after a glad line
+/// keep a mouth 0.04 to 0.08 eye distances wider than at rest, and those whose
+/// teeth still show 0.08 to 0.17. A full smile on shut lips is a long slit.
+const SMILE_EASES: f32 = 0.6;
+/// How much of a broad smile closes neither way. The smile counts as broad from
+/// the first to the second opening (eye distances) that the feeling gives the
+/// lips. Two thirds of the filmed glad speakers still show their teeth 0.6
+/// seconds after the last word.
+const BEAMS: f32 = 0.8;
+/// How long (seconds) such a mouth takes from the last sound to that smile. It
+/// goes there directly and does not close in between.
+const BEAMS_OVER_S: f32 = 0.22;
+const BEAMS_FROM: (f32, f32) = (0.06, 0.11);
 /// How far the corners of a speaking mouth sink with closed lips, and how
 /// much further for each eye distance that it opens.
-const CORNERS_LOWEST: (f32, f32) = (0.012, 0.14);
+const CORNERS_LOWEST: (f32, f32) = (-0.004, 0.05);
+/// How much lower the corners go with the opening mouth of someone who is sad
+/// or angry. In 87 films of sad speech they are 0.017 lower with the lips 0.25
+/// apart than with the lips 0.05 apart.
+const CORNERS_FALL: f32 = 0.05;
+/// From how far apart the lips are on a wide sound draws the corners apart
+/// less, over what distance, and how much less.
+const SPREAD_GAP: (f32, f32) = (0.08, 0.09);
+const SPREAD_LESS: f32 = 0.75;
+/// How much of the opening goes from the upper lip to the lower one. Real
+/// speakers open the mouth mostly downwards. An upper lip that rises over low
+/// corners looks sulky.
+const LIPS_LOWER: f32 = 0.016;
+/// How far the corners rise with an open mouth against the pull of the jaw.
+const CORNERS_LIFT: f32 = 0.012;
 /// While the lips are shut for a B, M or P, the mouth is no narrower than this
 /// and its corners are no lower than the second number. Lips that are narrow,
 /// thick and low at the corners are the pout of a small child.
@@ -192,8 +269,48 @@ const UPPER_LOWEST: f32 = 0.03;
 /// it every open mouth looks like an O.
 const SPREAD_WIDE: f32 = 0.075;
 const SPREAD_UP: f32 = 0.018;
-/// How narrow a rounded mouth is at most.
-const ROUND_NARROW: f32 = 0.16;
+/// A grieving speaker widens the lips this much less, and the corners do not go
+/// up. Otherwise an "ee" looks like a smile.
+const GRIEF_SPREADS_LESS: f32 = 0.5;
+/// How much of these two lifts of the corners is missing in someone who is sad,
+/// angry or afraid. With the whole of it a word such as "dead" gets a smile.
+const GRIM_LEVEL: (f32, f32) = (0.6, 0.9);
+/// How narrow a mouth is at most without a muscle that pushes the lips
+/// forward: with closed lips, and further for each eye distance that they are
+/// apart. Closed narrow lips are a pout.
+const NARROW: (f32, f32) = (0.015, 1.0);
+const NARROW_MOST: f32 = 0.1;
+/// How much of the push of a round sound stays in a full smile.
+const PURSE_SMILES: f32 = 0.55;
+/// How much of the width of a smile stays under a round sound. The round sounds
+/// of glad speakers are 0.1 eye distances wider than those of the same speakers
+/// without a feeling. A smile that goes on every "oo" looks switched off.
+const ROUND_SMILES: f32 = 0.33;
+/// How little the corners and the upper lip of a smiling speaker move with the
+/// sounds. In the "door" of 48 glad sentences the mouth got narrower, but the
+/// corners, the cheeks and the sides of the nose stayed up.
+const SMILE_STEADIES: f32 = 0.75;
+/// How far the lips move toward each other for a W, against what shuts them,
+/// and how far apart (eye distances) they stay.
+const COVER_TOWARD: f32 = 0.34;
+const COVER_GAP: f32 = 0.05;
+/// The same for a mouth that is closed and silent, which just meets. A smile
+/// lifts the upper lip a hair, and the teeth would show as a thin white line.
+const CLOSED_TOWARD: (f32, f32) = (0.13, 1.4);
+/// How far `lips_toward` goes until the lips of a closed mouth meet, and how
+/// much further for each eye distance that the other muscles hold them apart.
+const LIPS_MEET: (f32, f32) = (0.16, 2.7);
+/// How the nostrils and the cheeks go along with a speaking mouth. The first
+/// number is there all the time, and the others are for each eye distance that
+/// the lips are apart and that the upper lip is raised. The cheeks rise with
+/// the corners of the mouth. In 8 filmed conversations the nose moves by 0.05
+/// and the cheeks by 0.047 of their full strength while people speak. A face
+/// where only the lips move looks like a mask.
+const NOSE_SPEAKS: [f32; 3] = [0.03, 0.5, 1.2];
+const CHEEKS_SPEAK: f32 = 1.0;
+/// How far a speaker draws the corners of the mouth in, always and with a full
+/// smile. In the same films it is 0.17, and 0.24 more in a glad voice.
+const DIMPLES_SPEAK: (f32, f32) = (0.06, 0.24);
 /// The share of the opening that an S, a T or an SH keeps. The lower lip
 /// covers the lower teeth.
 const TEETH_OPEN: f32 = 0.7;
@@ -205,40 +322,80 @@ const OPENS_DIRECTED: (f32, f32) = (0.85, 0.95);
 /// Speakers begin a line with the head raised a little and end it with the
 /// head lowered: how far (degrees) each way.
 const FALLS_DEG: f32 = 2.0;
+/// How loud (dB) a breath in a silence is from which on the lips part for it,
+/// over how many dB they go on to part, and how far (eye distances). A sigh
+/// or a gasp in the recording needs an open mouth, and no word tells of it.
+const SIGH_DB: (f32, f32) = (-38.0, 18.0);
+const SIGH_GAP: f32 = 0.125;
+/// A silence this long (seconds) may hold one.
+const SILENCE_S: f32 = 0.25;
+/// A sigh that the head and the eyes go along with is louder than this (dB).
+const SIGH_LOUD_DB: f32 = -27.0;
+/// How much more the head drifts after the last word than under the voice.
+const ENDS_DRIFTING: f32 = 1.2;
 
 /// A speaker who looks at someone looks from one eye to the other and at the
 /// mouth. These are the places (degrees), and how often each has its turn.
 const GLANCES: [([f32; 2], f32); 3] =
     [([-2.3, 0.5], 0.42), ([2.3, 0.4], 0.42), ([0.2, -4.2], 0.16)];
+/// How long (seconds) a look away lasts at least, and from how far (degrees)
+/// it is one.
+const LOOK_LEAST_S: f32 = 0.8;
+const LOOK_AWAY_DEG: f32 = 6.0;
 /// How long (seconds) the eyes stay at one of them.
-const GLANCE_S: (f32, f32) = (0.3, 1.5);
+const GLANCE_S: (f32, f32) = (0.55, 2.2);
 
 /// A pause of this length (seconds) ends a phrase, and one of the second
 /// length lets the character take a breath.
 const PHRASE_S: f32 = 0.16;
 const BREATH_S: f32 = 0.42;
 
+/// Actors who say one short sentence hold the head rather still, and people who
+/// tell something do not. In 8 filmed conversations the head nods over 8
+/// degrees in 2 seconds and over 18 degrees in 8 seconds. The first of the two
+/// numbers of each movement below is for a line that takes no longer than the
+/// first of these times (seconds), and the second is for one that takes at
+/// least the second.
+const LONG_S: (f32, f32) = (3.0, 5.5);
 /// How far (degrees) an ordinary stress moves the head, how far each phrase
 /// turns, raises and tilts it, and how far a semitone of the voice does.
 const STRESS_DEG: f32 = 2.4;
-const PHRASE_DEG: [f32; 3] = [2.5, 1.2, 1.7];
-const SEMITONE_DEG: [f32; 3] = [0.2, 0.45, 0.25];
+const PHRASE_DEG: [(f32, f32); 3] = [(4.8, 5.2), (1.9, 1.9), (3.6, 4.6)];
+/// How long (seconds) the head takes for such a turn. Real speakers turn and
+/// tilt the head far, but slowly.
+const PHRASE_TURN_S: f32 = 1.05;
+const SEMITONE_DEG: [f32; 3] = [0.36, 0.7, 0.5];
+/// A phrase longer than this (seconds) takes a second pose on the way.
+const POSE_S: f32 = 1.7;
 /// The same for 1 dB of its loudness.
-const DECIBEL_DEG: [f32; 3] = [0.0, 0.11, 0.06];
+const DECIBEL_DEG: [f32; 3] = [0.05, 0.2, 0.13];
+/// The height of the voice, its loudness and the stresses add up to a nod
+/// that comes near to this many degrees, but not over it. In short sentences
+/// with a strong feeling, filmed speakers nod 3 to 16 degrees from the highest
+/// to the lowest place.
+const NODS_MOST: (f32, f32) = (6.0, 16.0);
+/// The same for how far the voice tilts the head to the side.
+const TILTS_MOST: (f32, f32) = (2.5, 8.0);
 /// Quieter than this (decibels) moves the head no further.
 const QUIET_DB: f32 = -20.0;
 /// The share of a look that the head goes along with, to the side and up or
 /// down.
-const HEAD_LOOKS: [f32; 2] = [0.34, 0.2];
+const HEAD_LOOKS: [f32; 2] = [0.5, 0.36];
 
 /// Blinks while speaking: about one in this many seconds, and never two
 /// within the second number.
 const BLINK_EVERY_S: f32 = 2.6;
-const BLINK_LEAST_S: f32 = 1.6;
-/// How often a second blink follows at once, and how much slower than the
-/// fastest the slowest blink is.
-const BLINK_TWICE: f32 = 0.06;
+const BLINK_LEAST_S: f32 = 1.15;
+/// The longest time without a blink, against the first number.
+const BLINK_MOST: f32 = 1.5;
+/// How much slower than the fastest the slowest blink is, and how much slower
+/// all of them are for someone who is very sad.
 const BLINK_SLOWER: f32 = 0.6;
+const BLINK_HEAVY: f32 = 0.45;
+/// How much longer the least time between two blinks is in someone who grieves.
+const BLINK_SELDOM: f32 = 0.9;
+/// Nobody blinks on the word that they stress: how far (seconds) from it.
+const BLINK_STRESS_S: f32 = 0.22;
 
 /// How much further a vowel opens the mouth under a full stress.
 const STRESS_OPENS: f32 = 0.3;
@@ -253,18 +410,98 @@ const TREMBLES_FROM: f32 = 0.7;
 const TREMBLES: f32 = 0.16;
 const TREMBLE_HZ: f32 = 6.3;
 
+/// The mouth opens freely up to the first size, in eye distances. Above it,
+/// louder syllables open it less and less, and never by more than the second
+/// size. The widest openings of the filmed speakers lie between 0.14 and 0.36.
+const OPENS_FREELY: (f32, f32) = (0.25, 0.11);
+/// Averages make every mouth lazy. The sounds of the table that open the mouth
+/// further than the first number open it by the second number more for each eye
+/// distance above that. The "a" of "has" then opens the lips about 0.27, as in
+/// the films, and between two closed sounds they move as far as those of the
+/// speakers.
+const WIDENS: (f32, f32) = (0.09, 0.4);
+/// The share of this that is gone in grief, because a sad speaker hardly opens
+/// the mouth.
+const WIDENS_GRIEF: f32 = 0.8;
+/// The same for a line without a script. Nothing says there how lively the
+/// speaker is, so the mouth stays closer to the average.
+const WIDENS_UNDIRECTED: f32 = 0.25;
+
+/// How much of a silent expression's open jaw and raised chin is left around
+/// the words. A speaker who is surprised parts the lips when the line ends,
+/// and the mouth does not hang open. A chin that pushes up the lower lip after
+/// sad words looks like the pout of a child.
+const FELT_AROUND: [(&str, f32); 2] = [("jaw_drop", 0.35), ("chin_raiser_b", 0.3)];
+
 /// How far apart the lips stay after the last word, or in a pause, of someone
 /// with these feelings. The expressions that open the mouth do so themselves.
 fn parted(feel: &BTreeMap<String, f32>) -> f32 {
     let of = |name: &String| match Emotion::named(name) {
-        Some(Emotion::Angry | Emotion::Pain) => 0.1,
-        Some(Emotion::Sad) => 0.045,
-        Some(Emotion::Afraid | Emotion::Surprised) => 0.05,
+        Some(Emotion::Pain) => 0.1,
+        Some(Emotion::Afraid | Emotion::Surprised) => 0.06,
         _ => 0.0,
     };
     feel.iter()
         .map(|(name, amount)| amount.min(1.0) * of(name))
         .sum()
+}
+
+/// How the brows, the eyes, the cheeks and the nose show a feeling while the
+/// character speaks, where that differs from the silent expression. A silent
+/// face shows sadness with heavy lids. The filmed actors keep their eyes open
+/// as they speak, and a glad speaker's cheeks stay up (docs/FACE.md).
+fn spoken(emotion: Emotion) -> &'static [(&'static str, f32)] {
+    match emotion {
+        // The slanted brows carry the grief. A frown over heavy lids looks
+        // tired or annoyed, so the muscle that lowers the brows does little.
+        Emotion::Sad => &[
+            ("eyes_closed", 0.1),
+            ("lid_tightener", 0.05),
+            ("inner_brow_raiser", 1.2),
+            ("brow_lowerer", 0.32),
+        ],
+        Emotion::Angry => &[
+            ("lid_tightener", 0.42),
+            ("upper_lid_raiser", 0.42),
+            ("cheek_raiser", 0.12),
+            ("nose_wrinkler", 0.24),
+            ("lip_pressor", 0.3),
+        ],
+        Emotion::Afraid => &[
+            ("lid_tightener", 0.28),
+            ("brow_lowerer", 0.4),
+            ("inner_brow_raiser", 1.1),
+            ("outer_brow_raiser", 0.2),
+        ],
+        Emotion::Polite => &[
+            ("cheek_raiser", 0.22),
+            ("lid_tightener", 0.1),
+            ("inner_brow_raiser", 0.1),
+            ("outer_brow_raiser", 0.09),
+        ],
+        // The cheeks of a glad speaker rise, but the eyes hardly get narrower.
+        Emotion::Smile => &[
+            ("cheek_raiser", 0.42),
+            ("lid_tightener", 0.04),
+            ("upper_lid_raiser", 0.1),
+        ],
+        Emotion::Happy => &[
+            ("cheek_raiser", 0.52),
+            ("lid_tightener", 0.0),
+            ("upper_lid_raiser", 0.25),
+        ],
+        Emotion::Smirk => &[("cheek_raiser_r", 0.08), ("lid_tightener_r", 0.08)],
+        Emotion::Disgusted => &[("eyes_closed", 0.12), ("lid_tightener", 0.2)],
+        // A pain that somebody talks about is grief more than an ache.
+        Emotion::Pain => &[
+            ("eyes_closed", 0.04),
+            ("lid_tightener", 0.2),
+            ("cheek_raiser", 0.18),
+            ("nose_wrinkler", 0.12),
+            ("inner_brow_raiser", 0.9),
+        ],
+        _ => &[],
+    }
 }
 
 /// The strength of every control at one moment, by its name with its side.
@@ -293,6 +530,25 @@ fn sides(name: &str) -> Vec<String> {
     }
 }
 
+/// The strength of a control as the mean of its sides.
+fn mean(now: &Strengths, name: &str) -> f32 {
+    let of = sides(name);
+    let sum: f32 = of.iter().filter_map(|side| now.get(side)).sum();
+    sum / of.len() as f32
+}
+
+/// How strong a control gets at most. The inner ends of the brows of a grieving
+/// actor stand 5% of the eye distance higher against the outer ends than in
+/// the same actor's glad lines. The whole of the muscle reaches only two thirds
+/// of that together with a small frown.
+fn most(name: &str) -> f32 {
+    if name.starts_with("inner_brow_raiser") {
+        1.3
+    } else {
+        1.0
+    }
+}
+
 /// The part of the face that a control belongs to: the brows, the eyes and
 /// cheeks, or the mouth.
 fn part(name: &str) -> usize {
@@ -306,10 +562,10 @@ fn part(name: &str) -> usize {
 }
 
 /// Numbers that look random and are the same for the same line every time.
-struct Dice(u64);
+pub(crate) struct Dice(pub(crate) u64);
 
 impl Dice {
-    fn new(line: &Line) -> Dice {
+    pub(crate) fn new(line: &Line) -> Dice {
         let text = (line.text.bytes()).chain(line.sounds.iter().flat_map(|s| s.0.bytes()));
         Dice(text.fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
             (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
@@ -317,7 +573,7 @@ impl Dice {
     }
 
     /// From 0 to 1.
-    fn roll(&mut self) -> f32 {
+    pub(crate) fn roll(&mut self) -> f32 {
         self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
         let mut z = self.0;
         z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
@@ -326,7 +582,7 @@ impl Dice {
     }
 
     /// From -1 to 1, and never close to 0.
-    fn side(&mut self) -> f32 {
+    pub(crate) fn side(&mut self) -> f32 {
         let size = 0.45 + 0.55 * self.roll();
         if self.roll() < 0.5 { -size } else { size }
     }
@@ -382,8 +638,9 @@ impl<const N: usize> Level<N> {
     }
 }
 
-/// The strengths of the feelings in `feel`, and the strongest of them.
-fn feelings(feel: &BTreeMap<String, f32>) -> (Strengths, Option<Emotion>) {
+/// The strengths of the feelings in `feel`, and the strongest of them. `aloud`
+/// is for a face that speaks.
+fn feelings(feel: &BTreeMap<String, f32>, aloud: bool) -> (Strengths, Option<Emotion>) {
     let mut all = Strengths::new();
     let mut most: Option<(f32, Emotion)> = None;
     for (name, amount) in feel {
@@ -394,7 +651,11 @@ fn feelings(feel: &BTreeMap<String, f32>) -> (Strengths, Option<Emotion>) {
             most = Some((*amount, emotion));
         }
         // The script says where the eyes look.
-        let own = (emotion.controls().iter()).filter(|(name, _)| !name.starts_with("eyes_look"));
+        let aloud = if aloud { spoken(emotion) } else { &[] };
+        let told = |name: &str| aloud.iter().any(|(of, _)| *of == name);
+        let own = (emotion.controls().iter())
+            .filter(|(name, _)| !name.starts_with("eyes_look") && !told(name))
+            .chain(aloud);
         for (control, strength) in own {
             for name in sides(control) {
                 let value = all.entry(name).or_default();
@@ -407,16 +668,16 @@ fn feelings(feel: &BTreeMap<String, f32>) -> (Strengths, Option<Emotion>) {
 
 /// A syllable that the voice stresses.
 #[derive(Debug, Clone, Copy)]
-struct Stress {
-    at: f32,
+pub(crate) struct Stress {
+    pub at: f32,
     /// 1 is an ordinary stress.
-    by: f32,
+    pub by: f32,
     /// Whether it is the strongest of its phrase.
-    main: bool,
+    pub main: bool,
 }
 
 /// The stretches of a line between its pauses.
-fn phrases(line: &Line) -> Vec<(f32, f32)> {
+pub(crate) fn phrases(line: &Line) -> Vec<(f32, f32)> {
     let mut out: Vec<(f32, f32)> = Vec::new();
     let mut paused = f32::INFINITY;
     for (name, start, end) in line.spans() {
@@ -435,7 +696,7 @@ fn phrases(line: &Line) -> Vec<(f32, f32)> {
 
 /// The syllables that stand out by their loudness, their pitch and their
 /// length, changed as the script says.
-fn stresses(line: &Line, phrases: &[(f32, f32)]) -> Vec<Stress> {
+pub(crate) fn stresses(line: &Line, phrases: &[(f32, f32)]) -> Vec<Stress> {
     let vowels: Vec<(f32, [f32; 3])> = line
         .spans()
         .filter(|(name, ..)| name.starts_with(['A', 'E', 'I', 'O', 'U']))
@@ -528,13 +789,14 @@ fn bell(t: f32, at: f32, wide: f32) -> f32 {
 const TUCK_CLOSES: f32 = 0.4;
 
 /// How far a blink that began `since` seconds ago closes the eye. The lids
-/// close in 0.065 seconds, stay shut for 0.02 and open in 0.16.
+/// close in 0.065 seconds, stay shut for 0.02 and open in 0.17. They open fast
+/// and arrive slowly. Lids that stay half open look sleepy or drunk.
 fn blinked(since: f32) -> f32 {
     if since < 0.085 {
         smooth(since / 0.065)
     } else {
-        let left = 1.0 - ((since - 0.085) / 0.16).clamp(0.0, 1.0);
-        left * left * (3.0 - 2.0 * left)
+        let left = 1.0 - ((since - 0.085) / 0.17).clamp(0.0, 1.0);
+        left * left
     }
 }
 
@@ -549,6 +811,11 @@ fn slowly(of: impl Fn(f32) -> f32, t: f32, wide: f32) -> f32 {
         total += weight;
     }
     sum / total
+}
+
+/// The value itself when it is small, and never more than `most`.
+fn limited(value: f32, most: f32) -> f32 {
+    value / (1.0 + (value / most).powi(2)).sqrt()
 }
 
 /// Two digits after the point.
@@ -578,8 +845,40 @@ fn softened(curve: &[f32], wide: f32) -> Vec<f32> {
         .collect()
 }
 
+/// The silences of the line that may hold a breath, with the one at its end.
+fn silences(line: &Line) -> Vec<(f32, f32)> {
+    (line.spans())
+        .filter(|(name, start, end)| *name == lips::PAUSE && end - start > SILENCE_S)
+        .map(|(_, start, end)| (start, end))
+        .collect()
+}
+
+/// When the character sighs or gasps aloud between the words.
+pub(crate) fn sighs(line: &Line) -> Vec<f32> {
+    (silences(line).into_iter())
+        .filter(|(start, _)| *start > 0.0)
+        .filter_map(|(start, end)| {
+            // The first moments still belong to the last sound.
+            let steps = ((end - start - 0.14) / 0.02).max(0.0) as usize;
+            (0..steps)
+                .map(|n| start + 0.14 + 0.02 * n as f32)
+                .find(|t| slowly(|t| line.loudness_at(t), *t, 0.05) > SIGH_LOUD_DB)
+        })
+        .collect()
+}
+
 struct Acting {
     felt: Track,
+    /// The same feelings on a face that speaks.
+    voiced: Track,
+    /// How angry the character is. Stress deepens an angry frown.
+    glares: Level<1>,
+    /// How sad the character is. The blinks of a sad person are slow.
+    grieves: Level<1>,
+    /// How much grief or fear slants the brows.
+    mourns: Level<1>,
+    /// How little the character has to smile about.
+    grim: Level<1>,
     held: Track,
     speak: Level<1>,
     /// What the feeling does to the mouth's movements: the gain, the shift
@@ -595,6 +894,8 @@ struct Acting {
     /// How much the face trembles.
     trembles: Level<1>,
     lively: Level<1>,
+    /// Whether the character laughs at the end of the line.
+    laughs: bool,
     head: Level<3>,
     shake: Level<1>,
     /// Where the eyes look: when they leave, and where they go.
@@ -617,6 +918,26 @@ fn when(line: &Line, moment: &Moment) -> Option<f32> {
     })
 }
 
+/// Lets every look away last for a while. Eyes that leave for a moment and jump
+/// back look like a fault: people who talk look away for 0.8 seconds and more
+/// in most of the time that they look away.
+fn held_looks(looks: &[(f32, [f32; 2])]) -> Vec<(f32, [f32; 2])> {
+    let mut held: Vec<(f32, [f32; 2])> = Vec::new();
+    for (n, &(start, to)) in looks.iter().enumerate() {
+        let least = held.last().map_or(start, |&(from, was)| {
+            let away = was[0].hypot(was[1]) > LOOK_AWAY_DEG;
+            if away { from + LOOK_LEAST_S } else { start }
+        });
+        let start = start.max(least);
+        // A later look has begun by then.
+        if looks.get(n + 1).is_some_and(|next| next.0 <= start) {
+            continue;
+        }
+        held.push((start, to));
+    }
+    held
+}
+
 impl Acting {
     fn read(line: &Line) -> Acting {
         let begins = -line.lead - 1.0;
@@ -629,6 +950,11 @@ impl Acting {
         }
         let mut acting = Acting {
             felt: Track::default(),
+            voiced: Track::default(),
+            glares: Level(vec![(begins, 0.0, [0.0])]),
+            grieves: Level(vec![(begins, 0.0, [0.0])]),
+            mourns: Level(vec![(begins, 0.0, [0.0])]),
+            grim: Level(vec![(begins, 0.0, [0.0])]),
             held: Track::default(),
             speak: Level(vec![(begins, 0.0, [1.0])]),
             toned: [PLAIN.gain, PLAIN.shift, size].map(|of| Level(vec![(begins, 0.0, of)])),
@@ -638,6 +964,7 @@ impl Acting {
             apart: Level(vec![(begins, 0.0, [0.0])]),
             trembles: Level(vec![(begins, 0.0, [0.0])]),
             lively: Level(vec![(begins, 0.0, [1.0])]),
+            laughs: false,
             head: Level(Vec::new()),
             shake: Level(Vec::new()),
             looks: Vec::new(),
@@ -652,7 +979,20 @@ impl Acting {
             };
             let (over, first) = (moment.over, moment.at.is_empty());
             if let Some(feel) = &moment.feel {
-                let (to, of) = feelings(feel);
+                let (mut to, of) = feelings(feel, false);
+                acting.laughs = of == Some(Emotion::Laughing);
+                if !acting.laughs {
+                    for (name, share) in FELT_AROUND {
+                        if let Some(value) = to.get_mut(name) {
+                            *value *= share;
+                        }
+                    }
+                }
+                let glares = |(name, by): (&String, &f32)| match Emotion::named(name) {
+                    Some(Emotion::Angry | Emotion::Disgusted) => *by,
+                    _ => 0.0,
+                };
+                let glares: f32 = feel.iter().map(glares).sum();
                 // What the character feels from the start is there already.
                 let start = if first { begins - over } else { start };
                 let (all, known) = toned(feel);
@@ -661,6 +1001,34 @@ impl Acting {
                 }
                 acting.known.0.push((start, over, [known]));
                 acting.heat.0.push((start, over, [heat(feel)]));
+                acting.glares.0.push((start, over, [glares.min(1.0)]));
+                let grieves =
+                    (feel.iter()).filter(|(name, _)| Emotion::named(name) == Some(Emotion::Sad));
+                let grieves: f32 = grieves.map(|(_, by)| by).sum();
+                acting.grieves.0.push((start, over, [grieves.min(1.0)]));
+                let mourns = |(name, by): (&String, &f32)| match Emotion::named(name)? {
+                    Emotion::Sad | Emotion::Pain => Some(*by),
+                    Emotion::Afraid => Some(0.7 * by),
+                    _ => None,
+                };
+                let mourns: f32 = feel.iter().filter_map(mourns).sum();
+                acting.mourns.0.push((start, over, [mourns.min(1.0)]));
+                let grim = |(name, by): (&String, &f32)| match Emotion::named(name)? {
+                    Emotion::Sad
+                    | Emotion::Angry
+                    | Emotion::Afraid
+                    | Emotion::Disgusted
+                    | Emotion::Pain => Some(*by),
+                    _ => None,
+                };
+                let grim: f32 = feel.iter().filter_map(grim).sum();
+                acting.grim.0.push((start, over, [(grim / 0.6).min(1.0)]));
+                acting.voiced.0.push(Change {
+                    start,
+                    over,
+                    to: feelings(feel, true).0,
+                    of,
+                });
                 acting.parted.0.push((start, over, [parted(feel)]));
                 let shakes: f32 = (feel.iter())
                     .filter(|(name, _)| {
@@ -731,17 +1099,20 @@ impl Acting {
             match moment.blink {
                 Some(true) => acting.blinks.push(start),
                 Some(false) => {
-                    let (from, to) = line.place(&moment.at).unwrap_or_default();
-                    acting.stares.push((from - 0.5, to + 0.35));
+                    let (from, to) = line.place(&moment.at).unwrap_or((0.0, 0.0));
+                    // At the end of the line it holds for the silence after it.
+                    let after = if moment.at == "." { 1.2 } else { 0.35 };
+                    acting.stares.push((from - 0.5, to + after));
                 }
                 None => {}
             }
         }
+        acting.looks = held_looks(&acting.looks);
         acting
     }
 
     /// Adds the breaths and the blinks that the script leaves to the actor.
-    fn fill(&mut self, line: &Line, phrases: &[(f32, f32)], dice: &mut Dice) {
+    fn fill(&mut self, line: &Line, phrases: &[(f32, f32)], stresses: &[Stress], dice: &mut Dice) {
         let mut ended = f32::NEG_INFINITY;
         for (start, end) in phrases {
             let told = self.breaths.iter().any(|(at, _)| (at - start).abs() < 0.4);
@@ -752,20 +1123,28 @@ impl Acting {
         }
         let far =
             |blinks: &[f32], at: f32, least: f32| blinks.iter().all(|b| (b - at).abs() > least);
+        // Someone who grieves blinks slowly and seldom.
+        let grieves = Level(self.grieves.0.clone());
+        let least = |at: f32| BLINK_LEAST_S * (1.0 + BLINK_SELDOM * grieves.at(at)[0]);
         let stares = self.stares.clone();
         let free = |at: f32| stares.iter().all(|(from, to)| at < *from || at > *to);
         // With a large movement of the eyes, and where a phrase ends.
         let mut from = [0.0f32; 2];
         for (at, to) in &self.looks {
             let way = (to[0] - from[0]).hypot(to[1] - from[1]);
-            if way > 8.0 && free(*at) && far(&self.blinks, *at, BLINK_LEAST_S) {
+            let large = way > 14.0 || (way > 8.0 && dice.roll() < 0.4);
+            if large && free(*at) && far(&self.blinks, *at, least(*at)) {
                 self.blinks.push(at - 0.02);
             }
             from = *to;
         }
-        for (_, end) in phrases {
-            let at = end + 0.02 + 0.12 * dice.roll();
-            if free(at) && far(&self.blinks, at, BLINK_LEAST_S) && dice.roll() < 0.85 {
+        for (n, (_, end)) in phrases.iter().enumerate() {
+            // A blink with every last word would look like a habit. It comes a
+            // little later then, while the face comes to rest.
+            let last = n + 1 == phrases.len();
+            let (after, often) = if last { (0.2, 0.55) } else { (0.02, 0.85) };
+            let at = end + after + (0.12 + 0.4 * f32::from(last)) * dice.roll();
+            if free(at) && far(&self.blinks, at, least(at)) && dice.roll() < often {
                 self.blinks.push(at);
             }
         }
@@ -777,12 +1156,16 @@ impl Acting {
                 .chain(self.blinks.iter().copied());
             let next = (self.blinks.iter().copied()).chain([line.length + 0.8]);
             let wide = (edges.zip(next))
-                .filter(|(a, b)| b - a > 1.55 * BLINK_EVERY_S)
+                .filter(|(a, b)| b - a > BLINK_MOST * BLINK_EVERY_S)
                 .find_map(|(a, b)| {
                     let middle = a + (0.38 + 0.24 * dice.roll()) * (b - a);
                     (line.words.iter())
                         .map(|(_, start, _)| start - 0.03)
                         .filter(|at| at - a > BLINK_LEAST_S && b - at > BLINK_LEAST_S && free(*at))
+                        .filter(|at| {
+                            let far = |stress: &Stress| (stress.at - at).abs() > BLINK_STRESS_S;
+                            stresses.iter().filter(|stress| stress.by > 0.9).all(far)
+                        })
                         .min_by(|x, y| (x - middle).abs().total_cmp(&(y - middle).abs()))
                 });
             match wide {
@@ -793,21 +1176,16 @@ impl Acting {
     }
 
     /// When each blink begins, and how much longer than the fastest it takes.
-    /// No two are alike, and now and then a second one follows at once.
+    /// No two are alike.
     fn lids(&self, dice: &mut Dice) -> Vec<(f32, f32)> {
-        let mut lids = Vec::new();
-        for at in &self.blinks {
-            let slower = dice.roll();
-            let pace = 0.9 + BLINK_SLOWER * slower * slower;
-            lids.push((*at, pace));
-            if dice.roll() < BLINK_TWICE {
-                lids.push((
-                    at + 0.25 * pace + 0.12 * dice.roll(),
-                    0.9 + 0.2 * dice.roll(),
-                ));
-            }
-        }
-        lids
+        (self.blinks.iter())
+            .map(|at| {
+                let slower = dice.roll();
+                let heavy = self.grieves.at(*at)[0];
+                let pace = 1.05 + BLINK_SLOWER * slower * slower;
+                (*at, pace * (1.0 + BLINK_HEAVY * heavy))
+            })
+            .collect()
     }
 
     /// Lets the eyes go from one part of the listener's face to another.
@@ -852,7 +1230,7 @@ impl Acting {
     fn along(&self, t: f32) -> [f32; 2] {
         let mut now = [0.0; 2];
         for (start, to) in &self.looks {
-            let share = smooth((t - start - 0.05) / 0.5);
+            let share = smooth((t - start - 0.03) / 0.45);
             for ((now, to), along) in now.iter_mut().zip(to).zip(HEAD_LOOKS) {
                 *now += (to * along - *now) * share;
             }
@@ -861,15 +1239,23 @@ impl Acting {
     }
 }
 
-/// Plays `line` as its script says.
+/// Plays `line` as its script says. A line that has only notes about its moods
+/// gets a script made from them.
 pub fn perform(line: &Line) -> Take {
+    if line.acting.is_empty() && !line.moods.is_empty() {
+        return perform(&Line {
+            acting: direct(line),
+            moods: Vec::new(),
+            ..line.clone()
+        });
+    }
     let count = ((line.lead + line.length + AFTER_S) * RATE).ceil() as usize + 1;
     let times: Vec<f32> = (0..count).map(|n| n as f32 / RATE - line.lead).collect();
     let mut dice = Dice::new(line);
     let phrases = phrases(line);
     let stresses = stresses(line, &phrases);
     let mut acting = Acting::read(line);
-    acting.fill(line, &phrases, &mut dice);
+    acting.fill(line, &phrases, &stresses, &mut dice);
     let lids = if directed(line) {
         acting.glance(line, &mut dice);
         acting.lids(&mut dice)
@@ -882,11 +1268,29 @@ pub fn perform(line: &Line) -> Take {
     let mut stands = Level::<3>(Vec::new());
     if directed(line) {
         // Nobody waits for their line with the head quite straight.
-        let to = [2.0, 1.2, 1.4].map(|most| most * dice.side());
+        let to = [2.8, 1.2, 2.6].map(|most| most * dice.side());
         stands.0.push((-line.lead - 2.0, 0.1, to));
     }
+    let takes = match (phrases.first(), phrases.last()) {
+        (Some(first), Some(last)) => last.1 - first.0,
+        _ => 0.0,
+    };
+    let long = smooth((takes - LONG_S.0) / (LONG_S.1 - LONG_S.0));
+    let far = |(short, long_line): (f32, f32)| short + (long_line - short) * long;
     let mut before = 1.0f32;
-    for (start, _) in &phrases {
+    let mut poses: Vec<(f32, f32)> = Vec::new();
+    for (start, end) in &phrases {
+        poses.push((*start - 0.22, 1.0));
+        if directed(line) && end - start > POSE_S {
+            // On to the next pose with the stress nearest to the middle.
+            let middle = 0.5 * (start + end);
+            let near = (stresses.iter().map(|stress| stress.at))
+                .min_by(|a, b| (a - middle).abs().total_cmp(&(b - middle).abs()))
+                .filter(|at| (at - middle).abs() < 0.3 * (end - start));
+            poses.push((near.unwrap_or(middle) - 0.35, 0.7));
+        }
+    }
+    for &(start, size) in &poses {
         let turn = if dice.roll() < 0.72 {
             -before.signum()
         } else {
@@ -894,14 +1298,51 @@ pub fn perform(line: &Line) -> Take {
         } * dice.side().abs();
         before = turn;
         let to = [
-            turn * PHRASE_DEG[0],
-            dice.side() * PHRASE_DEG[1],
-            dice.side() * PHRASE_DEG[2],
+            turn * far(PHRASE_DEG[0]),
+            dice.side() * far(PHRASE_DEG[1]),
+            dice.side() * far(PHRASE_DEG[2]),
         ];
-        stands.0.push((start - 0.22, 0.62, to));
+        stands
+            .0
+            .push((start, PHRASE_TURN_S, to.map(|to| to * size)));
     }
-    let after = [2.0, 1.0, 1.4].map(|most| most * dice.side());
-    stands.0.push((line.length - 0.05, 0.9, after));
+    // The brows and the cheeks change with the phrases too. They have numbers
+    // of their own, so the head does not depend on them.
+    let mut own = Dice(Dice::new(line).0 ^ 0x5bd1_e995_7b7d_159d);
+    let mut tints = Level::<2>(Vec::new());
+    if directed(line) {
+        let height = |from: f32, to: f32| {
+            let steps = 24;
+            let at = |n: usize| from + (to - from) * (n as f32 + 0.5) / steps as f32;
+            (0..steps).map(|n| line.pitch_at(at(n))).sum::<f32>() / steps as f32
+        };
+        tints
+            .0
+            .push((-line.lead - 2.0, 0.1, [0.35 * own.side(), 0.5 * own.side()]));
+        let mut before = own.side();
+        for (n, (start, _)) in poses.iter().enumerate() {
+            let end = poses.get(n + 1).map_or(line.length, |next| next.0);
+            // Now up and now down, and up with a high voice.
+            let turn = if own.roll() < 0.7 {
+                -before.signum()
+            } else {
+                before.signum()
+            } * own.side().abs();
+            before = turn;
+            let brows = 0.75 * turn + PHRASE_PITCH * height(*start + 0.2, end);
+            let to = [brows.clamp(-1.0, 1.0), own.side()];
+            tints.0.push((start + 0.05, PHRASE_BROWS_S, to));
+        }
+        let last = tints.at(line.length);
+        let after = [0.35 * last[0], 0.3 * last[1]];
+        tints.0.push((line.length + 0.15, 1.3, after));
+    }
+    // After the last word the head stays about where it is and goes on
+    // drifting. Nobody returns to a middle place.
+    let last = stands.at(line.length);
+    let after = [1.6, 1.0, 1.6].map(|most| most * dice.side());
+    let after = std::array::from_fn(|axis| 0.7 * last[axis] + after[axis]);
+    stands.0.push((line.length - 0.1, 1.7, after));
     let ways: Vec<(f32, f32, f32)> = (stresses.iter())
         .map(|stress| {
             let nods = stress.main || dice.roll() < 0.3;
@@ -926,6 +1367,11 @@ pub fn perform(line: &Line) -> Take {
         .fold((line.length, 0.0f32), |talk, (_, start, end)| {
             (talk.0.min(start), talk.1.max(end))
         });
+    // The pauses between the first sound and the last.
+    let gaps: Vec<(f32, f32)> = (phrases.windows(2))
+        .map(|pair| (pair[0].1, pair[1].0))
+        .collect();
+    let silences = silences(line);
     // Every syllable, with the small movements that go with it.
     let beats: Vec<(f32, [f32; 3])> = (line.spans())
         .filter(|(name, ..)| name.starts_with(['A', 'E', 'I', 'O', 'U']))
@@ -964,6 +1410,18 @@ pub fn perform(line: &Line) -> Take {
         let speaks = moved.speaks[n];
         let lively = acting.lively.at(t)[0];
         let mut now = acting.felt.at(t);
+        // Between the first sound and the last it is the mouth of a speaker.
+        // The brows and the eyes are those of a speaker all the time, so the
+        // feeling neither jumps nor fades with the last word.
+        let aloud = plateau(t, talk.0, talk.1, 0.45);
+        let share = |name: &str| if part(name) == 2 { aloud } else { 1.0 };
+        for (name, value) in &mut now {
+            *value *= 1.0 - share(name);
+        }
+        for (name, value) in acting.voiced.at(t) {
+            let share = share(&name);
+            *now.entry(name).or_default() += value * share;
+        }
         // The feeling follows the voice, and each part of the face wavers in
         // its own way.
         let heat = acting.heat.at(t)[0];
@@ -972,7 +1430,7 @@ pub fn perform(line: &Line) -> Take {
         for (name, value) in &mut now {
             let part = part(name);
             let wavers = 0.6 * wave(part, t) + 0.4 * wave(3 + part, t);
-            *value = (*value * (1.0 + WAVERS * wavers + swell)).min(1.0);
+            *value = (*value * (1.0 + WAVERS * wavers + swell)).min(most(name));
         }
         let lay = |now: &mut Strengths, name: &str, value: f32| {
             for name in sides(name) {
@@ -993,26 +1451,85 @@ pub fn perform(line: &Line) -> Take {
             lay(&mut now, &name, value);
         }
 
+        let told = now.clone();
+
         // The brows go up with some of the stresses, also out of a frown.
         let frown = now.get("brow_lowerer_l").copied().unwrap_or(0.0);
+        let glares = smooth(acting.glares.at(t)[0] / 0.6);
+        // Raised outer ends would wipe the grief off the brows.
+        let mourns = smooth(acting.mourns.at(t)[0] / 0.6);
         for (stress, (_, _, roll)) in stresses.iter().zip(&ways) {
             if stress.by < 0.85 || (!stress.main && *roll > 0.45) {
                 continue;
             }
-            let by = stress.by * lively * (1.2 + heat) * bell(t, stress.at - 0.01, 0.105);
+            let wide = if t < stress.at {
+                STRESS_BROWS_S.0
+            } else {
+                STRESS_BROWS_S.1
+            };
+            let by = stress.by * lively * (1.2 + heat) * bell(t, stress.at, wide);
             if by < 0.01 {
                 continue;
             }
+            // Someone who is angry frowns harder on the word and opens the
+            // eyes at it.
+            lay(&mut now, "brow_lowerer", 0.2 * by * glares);
+            lay(&mut now, "upper_lid_raiser", 0.12 * by * glares);
+            let by = by * (1.0 - glares);
             if frown > 0.3 {
                 for side in sides("brow_lowerer") {
                     if let Some(value) = now.get_mut(&side) {
-                        *value *= 1.0 - (0.35 * by).min(0.7);
+                        *value *= 1.0 - (0.35 * by).min(0.7) * (1.0 - mourns);
                     }
                 }
             }
-            lay(&mut now, "inner_brow_raiser", 0.15 * by);
-            lay(&mut now, "outer_brow_raiser", 0.2 * by);
+            let stern = smooth(frown / 0.25) * (1.0 - mourns);
+            let inner = STRESS_BROWS.0 * by * (1.0 - 0.6 * stern);
+            lay(&mut now, "inner_brow_raiser", inner);
+            lay(
+                &mut now,
+                "outer_brow_raiser",
+                STRESS_BROWS.1 * by * (1.0 - mourns),
+            );
         }
+        let [brows, cheeks] = tints.at(t).map(|tint| tint * lively.min(1.3));
+        let (up, down) = (brows.max(0.0), (-brows).max(0.0));
+        let mut scale = |name: &str, by: f32| {
+            for side in sides(name) {
+                if let Some(value) = now.get_mut(&side) {
+                    *value = (*value * by).min(most(&side));
+                }
+            }
+        };
+        // A frown gets weaker as the brows rise, and it gets stronger where
+        // others would only lower them.
+        scale("brow_lowerer", 1.0 - 0.45 * up + 0.3 * down * glares);
+        scale("inner_brow_raiser", 1.0 - (0.35 - 0.2 * mourns) * down);
+        scale("outer_brow_raiser", 1.0 - 0.5 * down);
+        for name in ["lip_corner_puller", "cheek_raiser", "dimpler"] {
+            scale(name, 1.0 + PHRASE_CHEEKS.0 * cheeks);
+        }
+        let raised = PHRASE_BROWS.0 * up * (1.0 - glares);
+        // Raised inner ends over a frown would beg for pity.
+        let stern = smooth(frown / 0.25) * (1.0 - mourns);
+        let inner = raised * (1.0 - 0.3 * mourns) * (1.0 - 0.8 * stern);
+        lay(&mut now, "inner_brow_raiser", inner);
+        lay(&mut now, "outer_brow_raiser", raised * (1.0 - mourns));
+        lay(&mut now, "upper_lid_raiser", 0.2 * raised);
+        // Grief that turns into a frown looks like suspicion.
+        let lowered = PHRASE_BROWS.1
+            * down
+            * (LOWERS_KINDLY + (1.0 - LOWERS_KINDLY) * glares)
+            * (1.0 - mourns);
+        lay(&mut now, "brow_lowerer", lowered);
+        lay(&mut now, "lid_tightener", 0.4 * lowered);
+        let lifted = PHRASE_CHEEKS.1 * cheeks.max(0.0);
+        lay(&mut now, "cheek_raiser", lifted);
+        lay(
+            &mut now,
+            "lip_corner_puller",
+            0.7 * lifted * (1.0 - glares.max(mourns)),
+        );
 
         let (mut air, mut lifts) = (0.0f32, 0.0f32);
         for (start, depth) in &acting.breaths {
@@ -1022,10 +1539,10 @@ pub fn perform(line: &Line) -> Take {
         }
         let lift = BREATH_BROWS * lifts.min(1.2);
         if frown > 0.3 {
-            lay(&mut now, "outer_brow_raiser", 0.5 * lift);
+            lay(&mut now, "outer_brow_raiser", 0.5 * lift * (1.0 - mourns));
         } else {
             lay(&mut now, "inner_brow_raiser", lift);
-            lay(&mut now, "outer_brow_raiser", lift);
+            lay(&mut now, "outer_brow_raiser", lift * (1.0 - mourns));
         }
         let mut beat = [0.0f32; 3];
         for (at, by) in beats.iter().filter(|(at, _)| (t - at).abs() < 0.3) {
@@ -1042,6 +1559,28 @@ pub fn perform(line: &Line) -> Take {
         ] {
             if by > 0.002 {
                 lay(&mut now, name, by);
+            }
+        }
+
+        // The voice, a new phrase and a breath may all lift the brows at once.
+        for name in ["inner_brow_raiser", "outer_brow_raiser"] {
+            for side in sides(name) {
+                if let Some(value) = now.get_mut(&side) {
+                    let free = told.get(&side).copied().unwrap_or(0.0).max(BROWS_FREELY.0);
+                    *value = value.min(free + BROWS_FREELY.1 * (*value - free).max(0.0));
+                }
+            }
+        }
+        // Raised inner ends and a frown wipe each other out, and the face looks
+        // as if it felt nothing. The stronger of the two wins.
+        let [inner, frowns] = [sides("inner_brow_raiser"), sides("brow_lowerer")];
+        for (inner, frowns) in inner.iter().zip(&frowns) {
+            let [up, down] = [inner, frowns].map(|side| now.get(side).copied().unwrap_or(0.0));
+            let wins = (up - down) / (up + down).max(0.05);
+            for (side, wins) in [(frowns, wins), (inner, -wins)] {
+                if let Some(value) = now.get_mut(side) {
+                    *value *= 1.0 - BROWS_YIELD * smooth(wins / 0.35);
+                }
             }
         }
 
@@ -1062,14 +1601,38 @@ pub fn perform(line: &Line) -> Take {
 
         // The mouth: speech, the feeling and the breath together.
         let shut = moved.seal[n].max(moved.tuck[n]);
-        let both = |name: &str| {
-            let of = sides(name);
-            let sum: f32 = of
-                .iter()
-                .map(|side| now.get(side).copied().unwrap_or(0.0))
-                .sum();
-            sum / of.len() as f32
+        let ended = if acting.laughs {
+            0.0
+        } else {
+            smooth((t - talk.1 - 0.25) / 0.5)
         };
+        let mut beams = 0.0;
+        if t > talk.1 && !acting.laughs {
+            let felt: Vec<f32> = mouth_names.iter().map(|name| mean(&now, name)).collect();
+            let teeth = smooth(muscles.shape(&felt)[GAP] / 0.1);
+            // The smile lets go with the voice, before the lips meet.
+            let broad = (muscles.shape(&felt)[GAP] - BEAMS_FROM.0) / (BEAMS_FROM.1 - BEAMS_FROM.0);
+            beams = BEAMS * smooth(broad) * smooth(mean(&now, "lip_corner_puller") / 0.3);
+            let eases = (1.0 - beams)
+                * smooth((t - talk.1) / 0.5)
+                * teeth
+                * smooth(mean(&now, "lip_corner_puller") / 0.3);
+            // Only a smile with open lips stretches them.
+            for (name, by) in [
+                ("lip_corner_puller", SMILE_EASES),
+                ("dimpler", SMILE_EASES),
+                ("cheek_raiser", SMILE_EASES),
+                ("lip_stretcher", 1.0),
+            ] {
+                for side in sides(name) {
+                    if let Some(value) = now.get_mut(&side) {
+                        *value *= 1.0 - by * eases;
+                    }
+                }
+            }
+        }
+        let ended = ENDS_SHUT * ended * (1.0 - beams);
+        let both = |name: &str| mean(&now, name);
         let of_feeling: Vec<f32> = mouth_names.iter().map(|name| both(name)).collect();
         let shape = muscles.shape(&of_feeling);
         let speak = acting.speak.at(t)[0];
@@ -1105,10 +1668,21 @@ pub fn perform(line: &Line) -> Take {
             let mut own = around + (moved.mouth[n][m] - around) * size[m] * speak * stressed;
             if m == WIDTH && own < 0.0 {
                 own *= 1.0 - SMILE_STAYS * smile;
+            } else if m == WIDTH {
+                own *= 1.0 - GRIEF_SPREADS_LESS * mourns;
+            } else if [CORNER, UPPER].contains(&m) {
+                own -= (own - around) * SMILE_STEADIES * smile * speaks * (1.0 - shut);
             }
             let shift = shift[m] * (1.0 - 0.6 * round * f32::from(!opens));
             own * gain[m] + shift * speaks + shape[m] * stays
         });
+        for m in [GAP, UPPER, LOWER, JAW] {
+            mouth[m] *= 1.0 - ended;
+        }
+        let beaming = beams / BEAMS * smooth((t - talk.1) / BEAMS_OVER_S);
+        for m in 0..mouth.len() {
+            mouth[m] += (shape[m] - mouth[m]) * beaming;
+        }
         if directed(line) {
             let opens = OPENS_DIRECTED.0 + (OPENS_DIRECTED.1 - OPENS_DIRECTED.0) * heat;
             let opens = opens * (1.0 - (1.0 - TEETH_OPEN) * moved.teeth[n]);
@@ -1116,16 +1690,71 @@ pub fn perform(line: &Line) -> Take {
                 mouth[m] *= 1.0 - (1.0 - opens) * speaks;
             }
         }
-        mouth[GAP] = lips::above_nothing(mouth[GAP]);
+        if mouth[GAP] > WIDENS.0 {
+            let by = if directed(line) {
+                WIDENS.1 * (1.0 - WIDENS_GRIEF * mourns)
+            } else {
+                WIDENS_UNDIRECTED
+            };
+            let widens = 1.0 + by * (mouth[GAP] - WIDENS.0) / mouth[GAP];
+            for m in [GAP, UPPER, LOWER, JAW] {
+                mouth[m] *= 1.0 + (widens - 1.0) * speaks;
+            }
+        }
+        let (free, rest) = OPENS_FREELY;
+        if mouth[GAP] > free {
+            let eased = free + rest * (1.0 - (-(mouth[GAP] - free) / rest).exp());
+            let eased = eased / mouth[GAP];
+            for m in [GAP, UPPER, LOWER, JAW] {
+                mouth[m] *= 1.0 - (1.0 - eased) * speaks;
+            }
+        }
+        // Someone who is silent with a closed mouth has it quite closed.
+        // The mouth of the last sound closes slowly, so it is not shut yet.
+        let opens = shape[GAP].max(moved.mouth[n][GAP]) * (1.0 - ended);
+        let closes = (1.0 - speaks) * (1.0 - smooth((opens - 0.002) / 0.022));
+        mouth[GAP] = lips::above_nothing(mouth[GAP]) * (1.0 - closes);
+        // For a W the jaw goes down a little behind lips that nearly touch.
+        let cover = moved.cover[n] * speaks;
+        let open = smooth(mouth[GAP] / 0.07) * speaks * (1.0 - cover);
+        mouth[UPPER] -= LIPS_LOWER * open;
+        mouth[LOWER] += LIPS_LOWER * open;
+        let grim = acting.grim.at(t)[0];
+        mouth[CORNER] += CORNERS_LIFT * open * (1.0 - GRIM_LEVEL.0 * grim);
         if speaks > 0.5 {
             // No lips come closer together or lower than this.
-            mouth[WIDTH] = mouth[WIDTH].max(-ROUND_NARROW);
-            let lowest = CORNERS_LOWEST.0 + CORNERS_LOWEST.1 * mouth[GAP];
+            let narrow = NARROW.0 + NARROW.1 * mouth[GAP];
+            mouth[WIDTH] = mouth[WIDTH].max(-narrow.min(NARROW_MOST));
+            let slope = CORNERS_LOWEST.1 + CORNERS_FALL * grim;
+            let lowest = CORNERS_LOWEST.0 + slope * mouth[GAP];
             mouth[CORNER] = mouth[CORNER].max(-lowest);
         }
-        let spread = moved.spread[n] * speaks * speak;
-        mouth[WIDTH] += SPREAD_WIDE * spread;
-        mouth[CORNER] += SPREAD_UP * spread;
+        // An open mouth is hardly wider than a closed one, except in a smile.
+        // Drawn far apart, open lips look like a grin.
+        let far_open = smooth((mouth[GAP] - SPREAD_GAP.0) / SPREAD_GAP.1) * (1.0 - smile);
+        let spread = moved.spread[n] * speaks * speak * (1.0 - SPREAD_LESS * far_open);
+        mouth[WIDTH] += SPREAD_WIDE * spread * (1.0 - GRIEF_SPREADS_LESS * mourns);
+        mouth[CORNER] += SPREAD_UP * spread * (1.0 - (GRIM_LEVEL.1 * grim).max(mourns));
+        // Every round sound pushes the lips forward, also next to a wide one or
+        // in a smile. The rest of the mouth is found around that.
+        let [purse, draws, turns] = moved.purse[n];
+        let purse = purse * speaks * (1.0 - moved.tuck[n]);
+        let stays = speak.min(1.15) * (1.0 - (1.0 - PURSE_SMILES) * smile);
+        let told = [
+            ("lip_pucker", draws * stays, purse),
+            ("lip_funneler", turns * stays, purse),
+        ];
+        let pushed: Vec<f32> = (mouth_names.iter())
+            .map(|name| told.iter().find(|of| of.0 == *name).map_or(0.0, |of| of.1))
+            .collect();
+        let pushed = muscles.shape(&pushed);
+        for m in [WIDTH, OUT, THICK_UPPER, THICK_LOWER] {
+            mouth[m] += (pushed[m] - mouth[m]) * purse;
+        }
+        mouth[WIDTH] += ROUND_SMILES * shape[WIDTH].max(0.0) * smooth(smile / 0.3) * purse;
+        // The jaw makes room for the lips that come together over it.
+        mouth[GAP] += cover * COVER_TOWARD / LIPS_MEET.1;
+        mouth[LOWER] += cover * COVER_TOWARD / LIPS_MEET.1;
         // Lips that shut for a sound do so at about their resting width.
         let sealed = moved.seal[n];
         mouth[WIDTH] += (-SHUT_NARROW - mouth[WIDTH]).max(0.0) * sealed;
@@ -1141,9 +1770,42 @@ pub fn perform(line: &Line) -> Take {
         // feeling they do not quite close after it.
         let breathes = 1.0 + 0.3 * wave(0, 1.3 * t);
         let rests = acting.parted.at(t)[0] * smooth((t - talk.0) / 0.2);
-        let goes_on = PAUSE_GAP * plateau(t, talk.0, talk.1, 0.2) * smooth(1.6 * breathes - 0.7);
-        let rests = rests.max(acting.apart.at(t)[0]).max(goes_on) * (1.0 - speaks);
-        let least = (BREATH_GAP * air * (1.0 + 0.6 * heat)).max(rests * breathes);
+        let long = (gaps.iter())
+            .map(|(start, end)| {
+                let long = (end - start - PAUSE_SHUTS_S.0) / (PAUSE_SHUTS_S.1 - PAUSE_SHUTS_S.0);
+                smooth(long) * plateau(t, *start, *end, 0.1)
+            })
+            .fold(0.0, f32::max);
+        let dips = (gaps.iter())
+            .map(|(start, end)| {
+                let (from, to) = PAUSE_DIPS_FROM_S;
+                let dips = PAUSE_DIPS * smooth((end - start - from) / (to - from));
+                let (shuts, parts) = PAUSE_DIPS_S;
+                dips * smooth((t - start) / shuts) * smooth((end - t) / parts)
+            })
+            .fold(0.0, f32::max);
+        let goes_on = plateau(t, talk.0, talk.1, 0.2) * (1.0 - long) * (1.0 - dips);
+        let goes_on = PAUSE_GAP * goes_on;
+        // A smile that stays open after the last word does not close first.
+        let stays = smooth((t - talk.1 + 0.1) / BEAMS_OVER_S) * smooth(smile / 0.3);
+        let quiet = (1.0 - speaks).max(stays);
+        let rests = rests.max(acting.apart.at(t)[0]).max(goes_on) * quiet;
+        // After the last word the lips come together again, slowly.
+        let rests = rests * (1.0 - ended);
+        let sighs = (silences.iter())
+            .map(|(start, end)| smooth((t - start - 0.05) / 0.1) * smooth((end + 0.1 - t) / 0.12))
+            .fold(0.0, f32::max);
+        let sighs = if sighs > 0.0 {
+            let loud = slowly(|t| line.loudness_at(t), t, 0.06);
+            sighs * smooth((loud - SIGH_DB.0) / SIGH_DB.1)
+        } else {
+            0.0
+        };
+        // Nobody opens the mouth wide for a breath and only then rounds the
+        // lips for the W that comes after it.
+        let least = (BREATH_GAP * air * (1.0 + 0.6 * heat) * (1.0 - 0.7 * purse))
+            .max(rests * breathes)
+            .max(SIGH_GAP * sighs);
         let least = least.max(moved.least[n]);
         let more = (least - mouth[GAP]).max(0.0) * (1.0 - shut);
         mouth[GAP] += more;
@@ -1164,21 +1826,62 @@ pub fn perform(line: &Line) -> Take {
                 if ["lip_pressor", "lip_tightener"].contains(name) {
                     // Someone who presses the lips together does so most of all
                     // while they are shut.
-                    value * (1.0 - 0.6 * speaks * (1.0 - moved.seal[n]))
+                    value * (1.0 - 0.9 * speaks * (1.0 - moved.seal[n]))
                 } else if ["jaw_drop", "lower_lip_depressor", "upper_lip_raiser"].contains(name) {
-                    value * (1.0 - 0.6 * speaks) * (1.0 - shut)
+                    value * (1.0 - 0.6 * speaks) * (1.0 - shut) * (1.0 - ended)
                 } else {
                     value * (1.0 - (0.25 + 0.45 * round) * speaks)
                 }
             })
             .collect();
-        let found = muscles.solve(&mouth, &near, moved.teeth[n]).to_vec();
+        let found = (muscles.solve(&mouth, &near, moved.teeth[n], &told)).to_vec();
+        let slant = 1.0 - SLANT_GOES.0 * smooth(mouth[GAP] / SLANT_GOES.1);
         for (c, name) in mouth_names.iter().enumerate() {
             // What the feeling does to one side more than to the other stays.
             for side in sides(name) {
                 let more = now.get(&side).copied().unwrap_or(0.0) - of_feeling[c];
+                let more = more * slant;
                 now.insert(side, (found[c] + more).clamp(0.0, 1.0));
             }
+        }
+        let along = [
+            (
+                "nose_wrinkler",
+                NOSE_SPEAKS[0]
+                    + NOSE_SPEAKS[1] * mouth[GAP].max(0.0)
+                    + NOSE_SPEAKS[2] * mouth[UPPER].max(0.0)
+                    + 0.015 * wave(3, 1.7 * t),
+            ),
+            (
+                "cheek_raiser",
+                CHEEKS_SPEAK * mouth[CORNER].max(0.0) + 0.02 + 0.02 * wave(7, 1.4 * t),
+            ),
+            (
+                "dimpler",
+                (DIMPLES_SPEAK.0 + DIMPLES_SPEAK.1 * smile + 0.03 * wave(6, 1.9 * t))
+                    * (1.0 - moved.round[n]),
+            ),
+        ];
+        for (name, by) in along {
+            for side in sides(name) {
+                let value = now.entry(side).or_default();
+                *value += by.max(0.0) * speaks * (1.0 - *value);
+            }
+        }
+        let closes = closes * (1.0 - smooth(least / 0.03));
+        if cover > 0.0 || closes > 0.0 {
+            let jaw = now.get("jaw_drop").copied().unwrap_or(0.0);
+            let toward = cover * COVER_TOWARD + closes * (CLOSED_TOWARD.0 + CLOSED_TOWARD.1 * jaw);
+            let whole = now.entry("lips_toward".into()).or_default();
+            *whole += toward;
+            // Closed lips stop where they meet. Further on, they would slide
+            // over each other.
+            let apart = muscles.shape(&found)[GAP].max(0.0);
+            let meets = LIPS_MEET.0 + LIPS_MEET.1 * apart;
+            *whole -= (*whole - meets).max(0.0) * (1.0 - speaks);
+            // Those of a speaker stay a little apart, or a W looks like a B.
+            let nears = (meets - LIPS_MEET.1 * COVER_GAP).max(0.0);
+            *whole -= (*whole - nears).max(0.0) * speaks;
         }
         for (name, value) in &mut now {
             let left = match name.as_bytes() {
@@ -1188,12 +1891,12 @@ pub fn perform(line: &Line) -> Take {
             };
             let part = part(name);
             let keeps = if part == 2 {
-                1.0 - (1.0 - UNEVEN_SPEECH) * speaks
+                UNEVEN_SILENT - (UNEVEN_SILENT - UNEVEN_SPEECH) * speaks
             } else {
                 1.0
             };
             let lean = keeps * (leans[part] + UNEVEN.1 * wave(6 + part, t));
-            *value = (*value * (1.0 + left * lean * lively.min(1.3))).clamp(0.0, 1.0);
+            *value = (*value * (1.0 + left * lean * lively.min(1.3))).clamp(0.0, most(name));
         }
         for (name, value) in &now {
             let curve = (take.controls.entry(name.clone())).or_insert_with(|| vec![0.0; count]);
@@ -1210,17 +1913,25 @@ pub fn perform(line: &Line) -> Take {
         let loud = (slowly(|t| line.loudness_at(t).max(QUIET_DB), t, 0.4) + 9.0) * talks;
         let along = acting.along(t);
         let posed = acting.head.at(t);
+        // Someone who has said the last word still breathes and moves.
+        let drifts = 1.0 + ENDS_DRIFTING * smooth((t - talk.1) / 0.5);
         let mut head = [
-            stand[0] + SEMITONE_DEG[0] * height * before + 0.7 * wave(1, t) + 0.15 * wave(4, t),
-            stand[1]
-                + SEMITONE_DEG[1] * height
-                + DECIBEL_DEG[1] * loud
-                + 0.6 * wave(2, t)
-                + 0.15 * wave(5, t),
+            stand[0]
+                + SEMITONE_DEG[0] * height * before
+                + drifts * (0.7 * wave(1, t) + 0.15 * wave(4, t)),
+            stand[1] + drifts * (0.6 * wave(2, t) + 0.15 * wave(5, t)),
             stand[2]
-                + (SEMITONE_DEG[2] * height + DECIBEL_DEG[2] * loud) * side_of_voice
-                + 0.5 * wave(0, t),
+                + limited(
+                    SEMITONE_DEG[2] * height + DECIBEL_DEG[2] * loud,
+                    if directed(line) {
+                        far(TILTS_MOST)
+                    } else {
+                        f32::INFINITY
+                    },
+                ) * side_of_voice
+                + drifts * 0.5 * wave(0, t),
         ];
+        let mut nods = SEMITONE_DEG[1] * height + DECIBEL_DEG[1] * loud;
         for (stress, (way, side, roll)) in stresses.iter().zip(&ways) {
             // Only some of the stresses move the head.
             let share = if stress.main || stress.by > 1.1 {
@@ -1235,20 +1946,22 @@ pub fn perform(line: &Line) -> Take {
             } else {
                 way * bell(t, stress.at + 0.05, 0.19)
             };
-            head[1] += by * moves;
+            nods += by * moves;
             head[0] += 0.6 * by * side * bell(t, stress.at + 0.07, 0.22);
             head[2] += 0.22 * by * (roll - 0.5) * 2.0 * bell(t, stress.at + 0.1, 0.25);
         }
+        if directed(line) {
+            let through = ((t - talk.0) / (talk.1 - talk.0).max(0.1)).clamp(0.0, 1.0);
+            let shows = smooth((t - talk.0 + 0.4) / 0.4) * (1.0 - smooth((t - talk.1 - 0.1) / 0.9));
+            nods += FALLS_DEG * (1.0 - 2.0 * through) * shows;
+            nods = limited(nods, far(NODS_MOST));
+        }
+        head[1] += nods;
         let lively = 1.0 + HEAD_LIVELY * (lively - 1.0);
         for (axis, head) in head.iter_mut().enumerate() {
             *head = *head * lively + posed[axis] + if axis < 2 { along[axis] } else { 0.0 };
         }
         head[1] += BREATH_DEG * lifts;
-        if directed(line) {
-            let through = ((t - talk.0) / (talk.1 - talk.0).max(0.1)).clamp(0.0, 1.0);
-            let shows = smooth((t - talk.0 + 0.4) / 0.4) * (1.0 - smooth((t - talk.1 - 0.1) / 0.9));
-            head[1] += FALLS_DEG * (1.0 - 2.0 * through) * shows;
-        }
         let shake = acting.shake.at(t)[0];
         let swing = shake.abs() * (t * std::f32::consts::TAU * 1.7).sin();
         head[usize::from(shake < 0.0)] += swing;

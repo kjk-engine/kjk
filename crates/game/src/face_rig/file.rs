@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 
-use asset_odyssey::face::{FaceFile, LIP_SHAPES, Meet, PARTS, Tuck};
+use asset_odyssey::face::{FaceFile, LIP_SHAPES, Meet, Opens, PARTS, Tuck};
 use bevy::log::warn;
 use vfs::resolver::Resolver;
 
@@ -123,9 +123,17 @@ struct Raw {
     #[serde(default)]
     blink: Option<RawBlink>,
     #[serde(default)]
-    meet: Option<RawMeet>,
+    meet: BTreeMap<String, String>,
     #[serde(default)]
     tuck: Option<RawTuck>,
+    #[serde(default)]
+    opens: Option<RawOpens>,
+}
+
+#[derive(serde::Deserialize)]
+struct RawOpens {
+    control: Vec<f32>,
+    follow: Vec<f32>,
 }
 
 #[derive(serde::Deserialize)]
@@ -133,19 +141,13 @@ struct RawTuck {
     toward: (f32, f32),
     jaw: f32,
     suck: f32,
+    lift: Option<(f32, f32)>,
 }
 
 #[derive(serde::Deserialize)]
 struct RawBlink {
     left: Option<String>,
     right: Option<String>,
-}
-
-#[derive(serde::Deserialize)]
-struct RawMeet {
-    left: String,
-    right: String,
-    by: BTreeMap<String, (f32, f32)>,
 }
 
 /// The numbers of `rows` column after column, `rows` having to be `height`
@@ -252,25 +254,35 @@ pub fn parse(bytes: &[u8]) -> Result<FaceFile, String> {
             *place = Some(at.ok_or(format!("`blink` names {name}, which is not in `controls`"))?);
         }
     }
-    let mut meet = [None, None];
-    if let Some(raw) = raw.meet {
+    let mut meet = [Vec::new(), Vec::new()];
+    for (control, muscle) in &raw.meet {
         let find = |name: &str| {
             let name = control_name(name);
             let at = controls.iter().position(|control| *control == name);
             at.ok_or(format!("`meet` names {name}, which is not in `controls`"))
         };
-        for (place, (name, side)) in meet.iter_mut().zip([(raw.left, "_l"), (raw.right, "_r")]) {
-            let mut by = Vec::new();
-            for (name, &(way, strength)) in raw.by.iter().filter(|(name, _)| name.ends_with(side)) {
-                if !(0.0..=1.0).contains(&way) || !(0.0..=1.0).contains(&strength) {
-                    return Err(format!("`meet` needs numbers from 0 to 1 for {name}"));
-                }
-                by.push((find(name)?, way, strength));
+        let side = match muscle {
+            name if name.ends_with("_l") => 0,
+            name if name.ends_with("_r") => 1,
+            name => return Err(format!("`meet` needs the control of one side, not {name}")),
+        };
+        meet[side].push(Meet {
+            control: find(control)?,
+            muscle: find(muscle)?,
+        });
+    }
+    let mut opens = raw.opens.map(|raw| Opens {
+        control: raw.control,
+        follow: raw.follow,
+    });
+    if let Some(opens) = &opens {
+        for (what, numbers, needs) in [
+            ("control", &opens.control, controls.len()),
+            ("follow", &opens.follow, drivers.len() * PARTS),
+        ] {
+            if numbers.len() != needs || !numbers.iter().all(|number| number.is_finite()) {
+                return Err(format!("`{what}` of `opens` needs {needs} finite numbers"));
             }
-            *place = Some(Meet {
-                control: find(&name)?,
-                by,
-            });
         }
     }
     // A look control that the file leaves out moves the eyeball alone.
@@ -278,6 +290,9 @@ pub fn parse(bytes: &[u8]) -> Result<FaceFile, String> {
         if !controls.iter().any(|name| name == look) {
             controls.push(look.to_string());
             control.resize(control.len() + rows, 0.0);
+            if let Some(opens) = &mut opens {
+                opens.control.push(0.0);
+            }
             for shape in &mut visemes {
                 shape.push(0.0);
             }
@@ -287,8 +302,16 @@ pub fn parse(bytes: &[u8]) -> Result<FaceFile, String> {
         toward: tuck.toward,
         jaw: tuck.jaw,
         suck: tuck.suck,
+        lift: tuck.lift.unwrap_or(Tuck::default().lift),
     });
-    let numbers = [tuck.toward.0, tuck.toward.1, tuck.jaw, tuck.suck];
+    let numbers = [
+        tuck.toward.0,
+        tuck.toward.1,
+        tuck.jaw,
+        tuck.suck,
+        tuck.lift.0,
+        tuck.lift.1,
+    ];
     if !numbers.iter().all(|number| number.is_finite()) || !(0.0..=1.0).contains(&tuck.jaw) {
         return Err("`tuck` needs finite numbers and a `jaw` between 0 and 1".into());
     }
@@ -303,6 +326,7 @@ pub fn parse(bytes: &[u8]) -> Result<FaceFile, String> {
         blink,
         meet,
         tuck,
+        opens,
     })
 }
 

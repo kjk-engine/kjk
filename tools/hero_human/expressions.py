@@ -20,6 +20,15 @@ LIDS = {
 }
 
 
+# The two mixes of muscles that narrow the eyes most in the engine's emotions, a grin and a shy smile that looks down.
+NARROWEST = (
+    {"lip_corner_puller": 0.96, "cheek_raiser": 0.8, "nose_wrinkler": 0.12, "lid_tightener": 0.2},
+    {"lip_corner_puller": 0.75, "cheek_raiser": 0.4, "nose_wrinkler": 0.12, "lid_tightener": 0.06, "eyes_look_down": 0.5},
+)
+# How far (metres) the lids stay apart in them.
+LEAST_OPEN = 0.0003
+
+
 def rotation(w: np.ndarray) -> np.ndarray:
     """Rotation matrices from rotation vectors `(..., 3)`."""
     a = np.linalg.norm(w, axis=-1, keepdims=True)
@@ -180,22 +189,43 @@ def lid_halves(side: str) -> tuple[np.ndarray, np.ndarray]:
     return parts[0], parts[1]
 
 
-def rim_gap(points: np.ndarray, centre: np.ndarray, side: str) -> np.ndarray:
+def rim_lines(side: str) -> list[tuple[np.ndarray, np.ndarray]]:
+    """Three lines along the wet rim of the lids, as `lid_line` gives them. The first one is the edge that touches the eyeball."""
+    ring = lid_ring(side)
+    return [(ring[:, None], np.ones((len(ring), 1))), lid_line(side, 1), lid_line(side, 2)]
+
+
+def _between(at: np.ndarray, x: np.ndarray, y: np.ndarray) -> np.ndarray:
+    """`np.interp` for many lines at once: the height at `at` of each line through the points `x`, `y`."""
+    o = np.argsort(x, -1)
+    x, y = np.take_along_axis(x, o, -1), np.take_along_axis(y, o, -1)
+    k = np.clip((x[..., None, :] <= at[..., None]).sum(-1), 1, x.shape[-1] - 1)
+    x0, x1, y0, y1 = (np.take_along_axis(v, i, -1) for v in (x, y) for i in (k - 1, k))
+    return y0 + (y1 - y0) * np.clip((at - x0) / np.maximum(x1 - x0, 1e-12), 0, 1)
+
+
+def rim_gap(points: np.ndarray, centre: np.ndarray, side: str, lines=None) -> np.ndarray:
     """The angle between the lids, seen from the eye's centre, at each point of the upper lid's edge. Negative values overlap.
 
     A lid is about 2 mm thick, and its rim bulges. So the lids touch first somewhere on their rims, not where they lie on the eyeball.
+    `points` may hold many heads: `(..., points, 3)`. `lines` are `rim_lines` for a head that holds only some of the points.
     """
     lower, upper = lid_halves(side)
     gaps = []
-    for step in (0, 1, 2):
-        a, w = lid_line(side, step) if step else (lid_ring(side)[:, None], np.ones((len(lid_ring(side)), 1)))
-        q = (points[a] * w[..., None]).sum(1) - centre
-        x, y = np.arctan2(q[:, 0], q[:, 2]), np.arcsin(np.clip(q[:, 1] / np.linalg.norm(q, axis=1), -1, 1))
-        o = np.argsort(x[lower])
-        gaps.append(y[upper] - np.interp(x[upper], x[lower][o], y[lower][o]))
+    for a, w in lines or rim_lines(side):
+        q = (points[..., a, :] * w[..., None]).sum(-2) - centre
+        x, y = np.arctan2(q[..., 0], q[..., 2]), np.arcsin(np.clip(q[..., 1] / np.linalg.norm(q, axis=-1), -1, 1))
+        gaps.append(y[..., upper] - _between(x[..., upper], x[..., lower], y[..., lower]))
     # Near the corners the lines around the opening run together, so only the edge itself counts there.
     share = c.smoothstep(0.0, 4.0, np.minimum(np.arange(len(upper)), np.arange(len(upper))[::-1]).astype(float))
     return gaps[0] + (np.min(gaps, 0) - gaps[0]) * share
+
+
+def lid_gap(points: np.ndarray, centre: np.ndarray, side: str, lines=None) -> np.ndarray:
+    """The distance between the upper and the lower lid edge along the opening, in the unit of `points`. Negative values overlap."""
+    edge = (lines or rim_lines(side))[0][0][lid_halves(side)[1], 0]
+    r = np.linalg.norm(points[..., edge, :] - centre, axis=-1)
+    return (rim_gap(points, centre, side, lines) * r)[..., 1:-1]
 
 
 @lru_cache(maxsize=1)
@@ -227,6 +257,7 @@ class Face:
         # The scans' own movement is only half of that. The rest is a part of the movement that closes the eye.
         for side in "lr":
             self.basis[self.at[f"eyes_look_down_{side}"]] += LID_FOLLOWS * self.basis[self.at[f"eyes_closed_{side}"]]
+        self._keep_open()
         # The jaw's turn at full opening, from the lower teeth.
         t = np.nonzero(g.group("lower_teeth_and_gums") & g.group("teeth"))[0]
         self.jaw = {}
@@ -266,6 +297,40 @@ class Face:
                 up = np.stack([-np.sin(y[near]) * np.sin(x[near]), np.cos(y[near]), -np.sin(y[near]) * np.cos(x[near])], 1)
                 self.basis[i][near] += up * (turn * r[near])[:, None]
 
+    def _keep_open(self):
+        """Lets the muscles that narrow the eyes move the lids of a narrow eye less, so the lids do not go through each other.
+
+        A strong smile brings the lids of any eye about 4 mm closer. That is more than a very narrow eye is open.
+        """
+        skin = np.nonzero(c.gnm().group("skin"))[0]
+        for side, centre in zip("lr", self.eyes):
+            lines = rim_lines(side)
+            ids = np.unique(np.concatenate([a.ravel() for a, _ in lines]))
+            at = np.full(len(self.rest), -1)
+            at[ids] = np.arange(len(ids))
+            lines = [(at[a], k) for a, k in lines]
+            upper = self.rest[lid_ring(side)[lid_halves(side)[1]][1:-1]] - centre
+            to_side = np.arctan2(upper[:, 0], upper[:, 2])
+            order = np.argsort(to_side)
+            near = skin[np.linalg.norm(self.rest[skin] - centre, axis=1) < 0.05]
+            far = np.linalg.norm(self.rest[near][:, None] - self.rest[lid_ring(side)][None], axis=2).min(1)
+            fade = 1.0 - c.smoothstep(0.003, 0.03, far)
+            p = self.rest[near] - centre
+            across = np.arctan2(p[:, 0], p[:, 2])
+            opening = lid_gap(self.rest[ids], centre, side, lines)
+            for _ in range(4):
+                part = self.only(ids)
+                left = np.min([lid_gap(part.pose({f"{n}_{side}": x for n, x in w.items()}), centre, side, lines) for w in NARROWEST], 0)
+                share = np.clip((opening - np.minimum(LEAST_OPEN, 0.5 * opening)) / np.maximum(opening - left, 1e-6), 0.2, 1.0)[order]
+                if share.min() == 1:
+                    break
+                # Beside a place that needs less, the lids move a little less as well.
+                share = np.min([share, np.r_[share[1:], 1], np.r_[1, share[:-1]]], 0)
+                share = np.convolve(np.pad(share, 1, mode="edge"), [0.25, 0.5, 0.25], "valid")
+                less = 1 - fade * (1 - np.interp(across, to_side[order], share))
+                for n in {n for w in NARROWEST for n in w}:
+                    self.basis[self.at[f"{n}_{side}"]][near] *= less[:, None]
+
     def only(self, ids: np.ndarray) -> "Face":
         """The same face with only these points. `pose` is much faster on it."""
         out = copy.copy(self)
@@ -274,9 +339,7 @@ class Face:
 
     def lid_gap(self, points: np.ndarray, side: str) -> np.ndarray:
         """Millimetres between the upper and the lower lid edge along the opening. Negative values overlap."""
-        centre = self.eyes[0 if side == "l" else 1]
-        r = np.linalg.norm(points[lid_ring(side)[lid_halves(side)[1]]] - centre, axis=1)
-        return (rim_gap(points, centre, side) * r * 1000)[1:-1]
+        return lid_gap(points, self.eyes[0 if side == "l" else 1], side) * 1000
 
     def pose(self, weights: dict | np.ndarray) -> np.ndarray:
         """The head's points for one set of control weights."""

@@ -80,12 +80,15 @@ def measure(h) -> dict:
 def main() -> None:
     import build_head
     import character
+    import lip_tuck
 
     todo = [(g, lambda g=g: build_head.Head(g)) for g in c.GENDERS] if len(sys.argv) == 1 else []
     for f in map(Path, sys.argv[1:]):
         todo.append((f.stem, lambda f=f: character.head(json.loads(f.read_text(encoding="utf8")), f.parent)))
     for name, make in todo:
-        m = measure(make())
+        h = make()
+        lip_tuck.fit_smile(h)
+        m = measure(h)
         print(f"{name}: pupils {m['apart']:.1f} mm apart, mouth at rest {m['mouth at rest']:.1f} mm")
         for n, (w, high) in m["crowns"].items():
             print(f"  {n:28s} {w:5.1f} x {high:4.1f} mm, real {CROWNS[n][0]:.1f} x {CROWNS[n][1]:.1f}")

@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use asset_odyssey::face::FaceFile;
+use asset_odyssey::face::{FaceFile, Tuck};
 use face_act::take::{Take, sample, sample_all};
 
 use super::file::control_name;
@@ -17,9 +17,14 @@ const RISE_S: f32 = 0.2;
 /// What the lips do for a B, M or P besides meeting. They press only a little
 /// and stay full, as those of filmed speakers do.
 const SHUT_SHAPE: [(&str, f32); 1] = [("lip_pressor", 0.08)];
-/// How far the upper lip lifts off the teeth for an F or V. The lower lip
-/// rolls in as far as the head needs (`FaceFile::tuck`).
-const TUCK_LIFTS: f32 = 0.28;
+/// How far the upper lip lifts off the teeth for an F or V at most. Each head
+/// says how far its own one has to rise (`FaceFile::tuck`), so that only the
+/// edge of the teeth shows. More of them looks like a white bar, and none of
+/// them like a B.
+const TUCK_LIFTS_MOST: f32 = 0.8;
+/// The share that stays of what the sounds nearby and a feeling lift it
+/// further.
+const TUCK_LIFTS_MORE: f32 = 0.35;
 
 /// A take that a face plays.
 #[derive(Debug, Clone)]
@@ -141,7 +146,13 @@ impl Playing {
 /// while the lower lip is at the teeth for an F or V. None for a control that
 /// a held mouth leaves as it is.
 #[derive(Debug, Clone)]
-pub(super) struct Holds([Vec<Option<f32>>; 2]);
+pub(super) struct Holds {
+    shapes: [Vec<Option<f32>>; 2],
+    /// The two halves of the muscle that lifts the upper lip, and the jaw.
+    lifts: Vec<usize>,
+    jaw: Option<usize>,
+    tuck: Tuck,
+}
 
 impl Holds {
     /// `concerns` tells the controls that open or shut the mouth, and `jaw`
@@ -150,10 +161,14 @@ impl Holds {
         let tuck = [
             ("lip_suck_lb", file.tuck.suck),
             ("lip_suck_rb", file.tuck.suck),
-            ("upper_lip_raiser", TUCK_LIFTS),
+            // A raised chin would push the lower lip over the teeth and shut
+            // the mouth as for a B.
+            ("chin_raiser_b", 0.0),
+            ("chin_raiser_t", 0.0),
         ];
         let shapes: [&[(&str, f32)]; 2] = [&SHUT_SHAPE, &tuck];
-        Holds(shapes.map(|shape| {
+        let lifts = places(file, "upper_lip_raiser");
+        let shapes = shapes.map(|shape| {
             (file.controls.iter().enumerate())
                 .map(|(at, name)| {
                     let whole = name.strip_suffix("_l").or(name.strip_suffix("_r"));
@@ -163,19 +178,32 @@ impl Holds {
                     told.or((Some(at) != jaw && concerns(name)).then_some(0.0))
                 })
                 .collect()
-        }))
+        });
+        Holds {
+            shapes,
+            lifts,
+            jaw,
+            tuck: file.tuck,
+        }
     }
 
     /// Brings the mouth to these shapes as far as `held` says.
     pub fn hold(&self, held: (f32, f32), weights: &mut [f32]) {
-        let [shut, tuck] = &self.0;
+        let [shut, tuck] = &self.shapes;
         for (weight, to) in weights.iter_mut().zip(shut) {
             *weight += to.map_or(0.0, |to| (to - *weight) * held.0);
         }
+        let raised: Vec<f32> = self.lifts.iter().map(|at| weights[*at]).collect();
         for (weight, to) in weights.iter_mut().zip(tuck) {
-            // An upper lip that a feeling lifts further stays there.
+            // A lip that rolls in further already stays there.
             let to = to.map(|to| if to > 0.0 { to.max(*weight) } else { to });
             *weight += to.map_or(0.0, |to| (to - *weight) * held.1);
+        }
+        let jaw = self.jaw.map_or(0.0, |jaw| weights[jaw]).min(self.tuck.jaw);
+        let lift = (self.tuck.lift.0 + self.tuck.lift.1 * jaw).clamp(0.0, TUCK_LIFTS_MOST);
+        for (at, was) in self.lifts.iter().zip(raised) {
+            let to = lift + TUCK_LIFTS_MORE * (was - lift).max(0.0);
+            weights[*at] = was + (to - was) * held.1;
         }
     }
 }

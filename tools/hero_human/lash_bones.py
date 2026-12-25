@@ -118,7 +118,7 @@ class Lashes:
 
     def engine(self, w: np.ndarray) -> np.ndarray:
         """The weights that the engine makes of the weights `w` of the controls."""
-        return np.concatenate(lids_meet.closing(self.rig.names, self.plain, w, 0.0))
+        return np.concatenate(lids_meet.closing(self.rig.names, w, 0.0))
 
     def start(self) -> np.ndarray:
         """Each new bone begins as the mean of the lid's bones that carry the edge there now."""

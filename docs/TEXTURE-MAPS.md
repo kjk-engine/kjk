@@ -170,6 +170,8 @@ An eye, a wet line and hair are drawn under Classic lighting too. A texture with
 | `skin_thin` | 0 | 0 to 1 | How much light shines through thin parts, such as ears and nostrils. The green of the `_rm` map is then the thinness. 255 is the thinnest, and 0 lets nothing through. It does nothing together with `skin_def_masks`. |
 | `wrinkles` | 1 | 0 to 3 | How deep the wrinkles of a moving face are. The `_w` picture holds their shape. 0 turns them off. |
 
+A deep recess in the skin, such as the inside of a nostril, is never fully black. The shader adds a little dark red light there, which stands for the light that comes through the walls of the nose.
+
 A small change of `skin_tone` shows clearly. On the light skin of the mannequin, `skin_tone 0.55 0.54 0.52` gives a dark brown skin. A red of 0.58 looks too red there, and a red of 0.50 looks green.
 
 The alpha of a skin's `_rm` map is 0. Many image programs multiply the colours by the alpha when they resize a picture, which turns the whole map black. Resize each channel on its own.

@@ -41,8 +41,9 @@ use the file of the head when they have none of their own.
 | `control` | 6 rows for each face bone. Each row has one number for each control. |
 | `visemes` | 16 rows, one for each mouth shape of a `.lip` file. Each row has one strength for each control. This key may be left out. |
 | `blink` | `{"left": …, "right": …}`, the controls that close the left and the right eye. This key may be left out. |
-| `meet` | `{"left": A, "right": B, "by": {control: [way, strength], …}}`, how the lids meet while a smile or a wrinkled nose pushes the lower lid up. `A` and `B` are controls that hold the upper lid back where the lower lid already stands. Their names are `lids_meet_l` and `lids_meet_r`, and the engine sets their strength itself. For every control in `by`, `way` is how much of the way it brings the lids at full strength, and `strength` is how strong `A` or `B` is then on a closed eye. `tools/hero_human/lids_meet.py` makes these numbers. This key may be left out. |
-| `tuck` | `{"toward": [A, B], "jaw": J, "suck": S}`, how the lower lip of this head reaches its upper teeth for F and V. The jaw opens to `J` at most, `lips_toward` gets `A + B * jaw`, and `lip_suck` gets `S`. `tools/hero_human/lip_tuck.py` measures these numbers. This key may be left out. |
+| `meet` | `{movement: muscle, …}`, how the lids of a closed eye still meet while a muscle moves the skin around it. Each `movement` is a control of its own, for example `lids_meet_cheek_raiser_l` for the muscle `cheek_raiser_l`. It puts the lids back in their place. The engine sets its strength itself: how far the eye is closed times the strength of the muscle. The names of the muscles end in `_l` or `_r`, which tells the engine the eye. `tools/hero_human/lids_meet.py` makes these movements. This key may be left out. |
+| `tuck` | `{"toward": [A, B], "jaw": J, "suck": S, "lift": [C, D]}`, how the lower lip of this head reaches its upper teeth for F and V. The jaw opens to `J` at most, `lips_toward` gets `A + B * jaw`, `lip_suck` gets `S`, and `upper_lip_raiser` gets `C + D * jaw`, so that 1.5 mm of the upper teeth shows. The lower lip rolls in so far that about a fifth of its red goes out of sight. The chin stays down, because a raised chin pushes the lower lip over the teeth. Without `lift`, the upper lip rises by 0.2. `tools/hero_human/lip_tuck.py` measures these numbers. This key may be left out. |
+| `opens` | `{"control": [...], "follow": [...]}`, how far in metres the middle of the lips comes apart for one unit of each control and of each number of the drivers. The skin shader makes the teeth darker while the lips are close together, as in films of real people. This key may be left out. The teeth then always get the full light. |
 
 Six numbers describe how a bone moved from its rest. The first three are its
 position minus its rest position, in metres. The last three are the rotation
@@ -113,9 +114,11 @@ The file is JSON.
 | `lead` | How long before the recording the performance begins. It is 0.6 seconds when the file does not say it. |
 | `effort` | How much further the mouth opens than in an ordinary voice. It is 1 when the file does not say it. |
 | `acting` | What the actor does at which word. |
+| `moods` | How the parts of the line are meant. The program writes the script from these when `acting` is empty. |
 
 The sounds, the loudness and the pitch are measured in the voice recording.
-Only `acting` is written by hand. Each entry of `acting` belongs to one word.
+Only `acting` is written by hand, or `moods` in its place. Each entry of
+`acting` belongs to one word.
 Everything in it stays until a later entry changes it.
 
 | Key | What it does |
@@ -145,6 +148,74 @@ This is an example.
 ]
 ```
 
+### Lines without a handwritten script
+
+The two games have more than 26,000 recorded lines. Nobody writes a script for
+each of them. `moods` says how the line is meant, and the program makes the
+script from it (`face_act::direct`). Each entry has up to three keys.
+
+| Key | What it holds |
+|---|---|
+| `at` | The number of the word with which this part begins. The first word is 0. |
+| `feel` | The feelings and their strengths, as in `acting`. An empty list is a calm face. |
+| `way` | In which way the character says it: `recalls`, `hesitates`, `orders`, `threatens`, `confides` or `mocks`. An entry does not need one. |
+
+This is an example.
+
+```json
+"moods": [
+  {"at": 0, "feel": {"sad": 0.4}, "way": "recalls"},
+  {"at": 14, "feel": {"angry": 0.5}}
+]
+```
+
+The program follows these rules. Dice decide between them, and the same line
+always throws the same dice.
+
+- The eyes begin with the listener, except for a character who is sad, afraid or
+  shy, or who remembers something or hesitates. Such a character looks a little
+  to the side at the start, and the eyes come to the listener within one second.
+- The eyes may leave the listener where a new thought begins. They do so two
+  thirds as often in a phrase that follows without a pause. They stay with the
+  listener when the word that counts comes in the first half second of the
+  phrase. They come back with the word
+  that the voice stresses, or with the next phrase when the character remembers
+  something or speaks about their own feelings. A sad or shy character looks
+  down, and one who remembers something looks up and to the side. A character
+  who gives an order or a threat does not look away.
+- The brows go up for a question that wants a yes or a no. They come down a
+  little for a question that begins with a word such as "who" or "why".
+- A character who mocks smiles on one side, raises one brow and narrows the eyes.
+- A line that begins neutrally already shows 45% of its first feeling.
+- The head shakes on some of the words such as "no" and "never", and it nods on
+  some of the words such as "yes". It does this at most once in 4 seconds.
+- A line begins with the head turned a little to one side and tilted.
+- The head is held lower in sadness and anger, and it tilts in warm lines. It
+  takes a new pose in every phrase, and it turns a little with eyes that leave
+  the listener.
+- A sad, shy or frightened character bows the head and looks down on about half
+  of the words that count.
+- The eyes of a sad, shy or frightened character go down after the last word. Half
+  of the characters who feel scorn look away then. Everyone else keeps looking at
+  the listener.
+- At an audible sigh a character who feels scorn or anger rolls the eyes, and
+  everyone else looks down. This happens once in a line at most.
+- A third of the last feeling stays when the next one begins, and also when the
+  line ends. A face that drops a feeling at once looks like a switch.
+- A smile grows by a quarter after the last word, because the lips are free
+  again. The inner brows of a sad or frightened character stay raised then.
+- The stress of an order, a threat or a sentence with `!` is stronger, and the
+  character does not blink on it.
+
+`cargo run -p face_act -- --script LINE.json SCRIPT.json` writes the script that
+the program made, so that somebody can improve it by hand.
+
+The tools in [tools/face_lines](../tools/face_lines/README.md) make the line
+files for all recordings of a game. One process handles about 65 recordings a
+minute, and 728 finished lines need 2.8 MB. They list the recordings, listen to them,
+prepare the questions for the agents, check every performance and pack the
+result into a mod.
+
 ### What the engine adds
 
 A script stays short because the program does the rest.
@@ -155,24 +226,115 @@ A script stays short because the program does the rest.
   of "sue". A louder syllable opens the mouth more. The lips meet on every B, M
   and P, and the lower lip meets the upper teeth on every F and V. The lips
   part again for each vowel and between two such sounds, also when the feeling
-  pulls them together.
+  pulls them together. In films of speakers they come apart by about a tenth of
+  the distance between the eyes even when the two sounds follow each other
+  within 0.15 seconds, as in "you make me".
   A smiling speaker rounds the lips less and keeps the smile.
 - **Head.** The head follows the pitch and the loudness of the voice slowly. It
-  nods only on the strongest word of each phrase. A small, slow movement goes on
-  in the pauses, so the head never stands still.
-- **Pauses.** The mouth takes about half a second to come to rest after a
-  phrase. It stays a little open in a pause within the line, and it gets ready
-  for the next sound about a third of a second before the voice.
+  nods only on the strongest word of each phrase. However high or loud the voice
+  gets, the movement has a limit. In a sentence of up to 3 seconds the voice and
+  the stresses together nod the head by at most 6 degrees, and the voice tilts it
+  to the side by at most 2.5 degrees. From 5.5 seconds on these limits are 16 and
+  8 degrees. Actors who say one short sentence hold the head rather still, but
+  people who tell something do not. In 8 filmed conversations the head nods over
+  8 degrees in 2 seconds and over 18 degrees in 8 seconds. A small, slow movement
+  goes on in the pauses, so the head never stands still.
+- **Pauses.** After the last sound of a phrase the mouth keeps its shape and
+  closes softly. After 0.1 seconds it is about 45% as open as in the widest
+  vowels, and after 0.3 seconds the lips are shut. A quarter of 977 filmed
+  speakers close their mouth that fast, and half of them do not close it within
+  half a second. A mouth on a computer-made face that stays open that long looks
+  as if it had stopped, so ours always closes. The mouth gets ready for the next
+  sound about a third of a second before the voice. In a pause of more than a
+  quarter of a second, the lips come softly together and part again before the
+  next word.
 - **Opposed muscles.** Speech never uses muscles strongly together that pull the
-  lips opposite ways, such as the pucker and the stretcher.
+  lips opposite ways, such as the pucker and the stretcher. The muscle that pulls
+  the lower lip down also gives way while the lips are round.
+- **Wide open mouth.** The mouth opens freely up to a quarter of the distance
+  between the eyes. Above that each further step gets smaller, and the opening
+  stays below 0.36 of that distance.
+- **Silent faces around the words.** The expression of a feeling takes over
+  before the first word and after the last one. Only a third of its open jaw and
+  of its pushed-up chin is used there, so a character does not end a line with a
+  hanging mouth or a pout. Laughter keeps all of it.
+- **Speaking faces.** A feeling looks different on a face that speaks. The
+  filmed actors keep their eyes open while they say something sad, and a glad
+  speaker's cheeks stay up during the words. An angry speaker frowns harder on
+  the stressed words. `spoken` in `act.rs` holds these values. The control that
+  raises the inner ends of the brows may go up to 1.3 for grief.
+- **Corners of the mouth.** They rise a little with every open sound and more
+  with a wide one. A sad, angry or frightened speaker loses most of that rise,
+  so a word such as "dead" does not get a smile.
+- **Round sounds.** Two muscles push the lips forward in a round sound. One of
+  them draws the corners in, and the other one turns the lips out. `PURSES` in
+  `lips.rs` says how strongly each of them works in each sound. The numbers are
+  higher than the average of the filmed speakers. With the average, blind judges
+  said that the lips of our faces stay flat on "who", "do" and "you".
+- **W.** The lips come close in every W, however loud the voice is. A small hole
+  stays between them. In half of 739 filmed W sounds, the lips were only 0.015
+  eye distances apart. With that value, blind judges said that our faces pinch the
+  lips shut, so `NEARS_IN_W` in `lips.rs` keeps about 0.05.
+- **Round vowels.** The mouth stays open in a round vowel. There the filmed lips
+  were 0.1 eye distances apart. Closed lips are never narrow, because that is a
+  pout. An R, SH, CH, J or Y is round only when a round vowel is near, so "shoe"
+  and "she" begin with different lips. An R at the end of a syllable, as in
+  "door", keeps most of the shape of the vowel. The smile of a glad speaker does
+  not go away in a round vowel. The filmed glad speakers kept the mouth about 0.1
+  eye distances wider there than the same people without a feeling.
+- **The vowel of "talk".** The sounds of "talk", "all" and "thought" have the same
+  name as the one of "door" (`AO`). Only the R makes the mouth small and round. In
+  the films, the lips were 0.18 eye distances apart in "almost" and 0.03 in "for".
+  Without an R, the program opens the mouth like in "father" with 45% of the round
+  vowel, and the corners come in as far as in the round vowel. An R before the
+  vowel, as in "strong" and "across", also keeps it round.
+- A smiling speaker moves the corners and the upper lip only a quarter as far with
+  the sounds. In the "door" of 48 filmed glad sentences only the width of the mouth
+  got smaller, and the corners, the cheeks and the sides of the nose stayed up.
+- A smile that shows the teeth after the last word goes on without closing first.
+- A grieving speaker widens the lips only half as much in sounds like "ee", and the
+  corners of the mouth do not go up. Otherwise the sound looks like a smile.
+- **Uneven mouths.** One side of the mouth moves a little further than the other
+  one. A smirk or a scornful corner gets weaker as the lips open, because an open
+  mouth that is pulled to one side looks like a slanted hole.
 - **Wide sounds.** The corners of the mouth move apart for the vowels of "see",
   "say", "sit" and "bed", and half as far for S, Z, F and V.
 - **Eyes.** The eyes move before the head. They leave the listener now and
-  then, and come back.
+  then, and come back. A look away lasts at least 0.8 seconds, and the head goes
+  half of the way to the side and a third of the way up or down.
+- **Brows and cheeks in each phrase.** Each phrase raises or lowers the brows a
+  little and makes the smile and the cheeks a little stronger or weaker. A phrase
+  with a higher voice raises the brows more often. The change takes 0.6 seconds.
+  A character who frowns raises only the outer ends, because raised inner ends
+  look as if they beg. In 8 filmed conversations most of the movement of the
+  brows was that slow, and
+  a face without it looks like a mask. The brows of a speaker who is not angry
+  hardly go below their resting place, because that is a glare. A stressed word
+  raises the brows as well.
+  They go up in about 0.15 seconds and come down in about 0.3 seconds. The voice,
+  the phrases and the breath lift the brows freely only up to half of their
+  range. Above that, only a third of the movement counts, unless the script asks
+  for more.
+- **Frowns and raised inner brows.** These two muscles work against each other. A
+  face that uses both strongly looks neutral. When a feeling changes from anger to
+  grief, the weaker one of the two loses up to 55% of its strength.
+- **Grief.** A sad, frightened or hurting speaker keeps the inner ends of the
+  brows up on every word. The outer ends do not rise with the stressed words.
 - **Blinks.** The eyes blink about 26 times a minute. Most blinks come in a
-  pause, at the end of a phrase, or with a large movement of the eyes.
+  pause, at the end of a phrase, or with a large movement of the eyes. The lids
+  open fast and arrive slowly. Someone who grieves blinks more slowly and with
+  more time between two blinks.
 - **Breath.** Before a phrase the lips part, and the head and the brows rise a
-  little.
+  little. The lips also part when a breath, a sigh or a gasp is loud enough to
+  hear in a pause.
+- **The end of a line.** The last blink often comes just after the last word. The
+  lips close softly, also when the feeling holds them open, and the head drifts
+  on until the take ends. A laughing character keeps an open mouth. A character
+  with a strong happy feeling goes on beaming with open lips, as two thirds of
+  the filmed glad speakers did. A weaker smile that showed the teeth gets smaller
+  as the lips close, because a full smile on shut lips is a long slit. Filmed
+  speakers who shut their lips after a glad line keep a mouth 0.04 to 0.08 eye
+  distances wider than at rest.
 - **Life.** The strength of a feeling goes up and down a little. A character who
   is very sad or very afraid trembles in the lips and the chin.
 
@@ -224,6 +386,9 @@ taken twice at the same time is the same. The simulation knows nothing of it.
   `eyes_look_up`, `eyes_look_down`, `eyes_look_left` and `eyes_look_right`
   controls from how far the eyeballs are turned. The lids stop following as
   the eye closes, so closed lids meet in the same place wherever the eye looks.
+  When the eyes of a head with `meet` look down by less than 10 degrees, the
+  lids come down by only 60% of that. From 24 degrees on they follow fully. Lids that always follow
+  fully cover so much of the eye that the character looks sleepy.
 - **Look controls turn the eyeballs.** A look control at full strength turns
   its eye 15 degrees up, 30 degrees down, 30 degrees toward the nose or 35
   degrees away from it. `control` must therefore not turn the eyeballs again.
@@ -283,8 +448,10 @@ to 14%. One side of the face shows it up to 10% weaker than the other. Laughter
 comes in bouts of short bursts, which close the jaw by up to 35%. A face with
 `saccades = 0` does none of this.
 
-A smile brings the eyelids closer together. A blink then closes only the rest
-of the way, so the lids meet and do not cross.
+A smile, a wrinkled nose and the brows move the eyelids. While an eye closes,
+the engine adds the movements of `meet` for these muscles, so the lids meet
+along their whole length and do not cross. A head without `meet` closes its
+eyes by less while it smiles.
 
 ## Trying it in Studio
 

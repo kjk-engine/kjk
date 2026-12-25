@@ -65,6 +65,39 @@ pub struct Moment {
     pub shake: Option<f32>,
 }
 
+/// How the character means what they say, as far as it changes where they look
+/// and how they hold themselves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Way {
+    /// Tells of something that they see before them again.
+    Recalls,
+    /// Searches for words, or is not sure.
+    Hesitates,
+    /// Tells someone what to do.
+    Orders,
+    Threatens,
+    /// Speaks quietly of something that not everyone may hear.
+    Confides,
+    /// Does not mean it, or makes fun of someone.
+    Mocks,
+}
+
+/// A note about how a part of the line is meant. `direct::direct` makes the
+/// script from these where nobody has written one.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Mood {
+    /// The number of the word with which it begins. The first is 0.
+    #[serde(default)]
+    pub at: usize,
+    /// The feelings and how strong each is. None at all is a calm face.
+    #[serde(default)]
+    pub feel: BTreeMap<String, f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub way: Option<Way>,
+}
+
 fn early() -> f32 {
     0.12
 }
@@ -130,6 +163,10 @@ pub struct Line {
     pub effort: f32,
     #[serde(default)]
     pub acting: Vec<Moment>,
+    /// How the parts of the line are meant, in order. They only count where
+    /// `acting` is empty.
+    #[serde(default)]
+    pub moods: Vec<Mood>,
 }
 
 fn ordinary() -> f32 {

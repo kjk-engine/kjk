@@ -40,7 +40,7 @@ class Head:
         self.scale, self.turn, self.move = float(base["scale"]), base["turn"], base["move"]
         self.join = NeckJoin(gender, base["placed"])
         self.parts = HeadParts(self.join, self.join.blend(base["placed"], self.join.body["v"]))
-        self.rig = shared_rig()
+        self.rig = shared_rig(gender)
         g = c.gnm()
         z = base["identity"] if identity is None else identity
         self.placed = self.place(g.shape(z)) if placed is None else placed
@@ -168,15 +168,7 @@ def build(gender: str, mod: Path, head: Head | None = None, stem: str | None = N
     new_world = mhr.refit_glb_skeleton_translations(gb, parents, at, targets)
     rig = h.rig
     if own_lashes:
-        k = lip_tuck.smile_scale(h)
-        if k < 1:
-            h.matrices = np.array(h.matrices)
-            h.matrices[..., [i for i, n in enumerate(rig.names) if n.startswith("lip_corner_puller")]] *= k
-            h.matrices, h.meet = lids_meet.fit(rig, h.unplace(h.placed), h.unplace(h.eyes), h.matrices)
-        k = lip_tuck.lower_scale(h)
-        if k < 1:
-            h.matrices = np.array(h.matrices)
-            h.matrices[..., [i for i, n in enumerate(rig.names) if n.startswith("lower_lip_depressor")]] *= k
+        lip_tuck.fit_smile(h)
     lashes = lash_bones.add(h, next(p for p in parts if p.name == "hd_lash")) if own_lashes else None
     pivots = np.concatenate([h.pivots, lashes["pivots"]]) if lashes else h.pivots
     head_m = new_world[at["head_g"]]
@@ -286,6 +278,7 @@ def write_face_file(h: Head, path: Path, names, at, world, lashes: dict | None =
     ctrl = bone_rows(h, np.concatenate([m, lashes["m"]]) if lashes else m, world[at["head_g"]])
     mix = dr.control_mix(h.gender, face)
     follow = ctrl[:, : len(rig.names)] @ mix
+    apart = np.r_[lip_tuck.opens(h), np.zeros(ctrl.shape[1] - len(rig.names))]
     data = {
         "version": 1,
         "drivers": dr.DRIVERS,
@@ -294,10 +287,11 @@ def write_face_file(h: Head, path: Path, names, at, world, lashes: dict | None =
         "follow": short(follow),
         "controls": rig.names + lids_meet.NAMES,
         "control": short(ctrl),
-        "visemes": short(np.stack([np.r_[ex.both_sides(v, rig.names), 0, 0] for _, v in ex.VISEMES]), 3),
+        "visemes": short(np.stack([np.r_[ex.both_sides(v, rig.names), np.zeros(len(lids_meet.NAMES))] for _, v in ex.VISEMES]), 3),
         "blink": {"left": "eyes_closed_l", "right": "eyes_closed_r"},
-        "meet": lids_meet.entry(rig.names, h.matrices),
+        "meet": lids_meet.entry(),
         "tuck": lip_tuck.tuck(h),
+        "opens": {"control": short([apart], 5)[0], "follow": short([apart[: len(rig.names)] @ mix], 5)[0]},
     }
     path.write_text(json.dumps(data, separators=(",", ":")), encoding="utf-8")
 

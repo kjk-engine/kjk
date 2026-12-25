@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import sys
+from itertools import chain
 
 import numpy as np
 from scipy.spatial import cKDTree
@@ -37,8 +38,25 @@ def poses(names: list[str]) -> dict[str, np.ndarray]:
     # so it is checked as far as it can go for each opening.
     for j in (0.15, 0.35, 0.7, 1.0):
         put(f"jaw {j} + lips_toward", jaw_drop=j, lips_toward=1.0)
+    # The two muscles that push the lips forward in a W and an "oo", as strong as `PURSES` in `crates/face_act/src/lips.rs` has them.
+    for j in (0.15, 0.25, 0.4):
+        put(f"jaw {j} + round lips", jaw_drop=j, lip_pucker=0.5, lip_funneler=0.4, lips_toward=0.34)
     for w in out.values():
         w[at["lips_toward"]] = min(w[at["lips_toward"]], 0.5 + 0.8 * w[at["jaw_drop"]])
+    return out
+
+
+def tucks(names: list[str], tuck: dict) -> dict[str, np.ndarray]:
+    """The mouth of an F or V, as the engine makes it from the entry `tuck` of a head."""
+    at = {n: i for i, n in enumerate(names)}
+    out = {}
+    for jaw in sorted({0.0, tuck["jaw"] / 2, tuck["jaw"]}):
+        w = np.zeros(len(names))
+        w[at["jaw_drop"]] = jaw
+        w[at["lips_toward"]] = max(0.0, tuck["toward"][0] + tuck["toward"][1] * jaw)
+        w[[at["lip_suck_lb"], at["lip_suck_rb"]]] = tuck["suck"]
+        w[[at["upper_lip_raiser_l"], at["upper_lip_raiser_r"]]] = np.clip(tuck["lift"][0] + tuck["lift"][1] * jaw, 0, 0.8)
+        out[f"F or V with the jaw at {jaw:.2f}"] = w
     return out
 
 
@@ -71,8 +89,8 @@ class Check:
         # Only triangles whose circle around the middle holds the point can cover it.
         mid = t.mean(1)[:, :2]
         near = cKDTree(p[:, :2]).query_ball_point(mid[ok], np.linalg.norm(t[ok][..., :2] - mid[ok][:, None], axis=2).max(1) + 1e-7)
-        i = np.concatenate([np.asarray(x, np.int64) for x in near])
-        k = np.repeat(np.nonzero(ok)[0], [len(x) for x in near])
+        i = np.fromiter(chain.from_iterable(near), np.int64)
+        k = np.repeat(np.nonzero(ok)[0], np.fromiter(map(len, near), np.int64, len(near)))
         d = p[i, :2] - a[k, :2]
         s = (d[:, 0] * e2[k, 1] - d[:, 1] * e2[k, 0]) / area[k]
         u = (e1[k, 0] * d[:, 1] - e1[k, 1] * d[:, 0]) / area[k]
@@ -102,6 +120,7 @@ class Check:
 
 if __name__ == "__main__":
     import build_head as bh
+    import lip_tuck
 
     k = Check()
     for gender in [a for a in sys.argv[1:] if a[0] != "-"] or c.GENDERS:
@@ -111,7 +130,7 @@ if __name__ == "__main__":
         if "--shapes" in sys.argv:
             # Other programs add up straight moves instead of turning bones.
             units = np.stack([r.pose(rest, eyes, h.matrices, w) - rest for w in np.eye(len(r.names))]).reshape(len(r.names), -1)
-        rows = poses(r.names)
+        rows = {**poses(r.names), **tucks(r.names, lip_tuck.tuck(h))}
         bad = 0
         print(gender, "at rest", round(float(k.outside(rest).max()), 2), "mm", flush=True)
         for label, w in rows.items():

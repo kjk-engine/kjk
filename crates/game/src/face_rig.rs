@@ -14,7 +14,7 @@ pub mod wrinkles;
 
 use std::time::Instant;
 
-use asset_odyssey::face::{FaceFile, FaceIr, Life, MOUTH_DRIVERS, PARTS, Tuck};
+use asset_odyssey::face::{FaceFile, FaceIr, Life, MOUTH_DRIVERS, Meet, PARTS, Tuck};
 use asset_odyssey::model::ModelIr;
 use bevy::camera::{Camera, Projection};
 use bevy::prelude::*;
@@ -85,6 +85,14 @@ const LIPS_JAW: f32 = 0.8;
 /// How much `lips_toward` brings the lips of a closed jaw together for a B, M
 /// or P, and how much more each whole `jaw_drop` needs.
 const LIPS_MEET: (f32, f32) = (0.14, 1.4);
+/// The lids do not come down all the way with eyes that look down a little: the
+/// share that they follow, and from where to where (degrees) it grows to the
+/// whole. The lids of 8 filmed speakers cover half as much of a lowered eye as
+/// lids that follow it fully, which look sleepy. In a deep look down the white
+/// would show above the iris. Only a head whose file has `meet` does this,
+/// because its lids are measured.
+const LIDS_LAG: f32 = 0.6;
+const LIDS_LAG_DEG: (f32, f32) = (10.0, 24.0);
 /// How much of the way up the eyes give up while the lids are shut. They
 /// would show nothing but white under lids that are half open.
 const SHUT_LOWERS: f32 = 0.85;
@@ -201,13 +209,13 @@ struct Eye {
     /// The controls that open it wide and squint it. They let go as it
     /// closes, so the lids still meet.
     against: [Option<usize>; 2],
-    /// The controls that bring the lids closer, how much of the way each
-    /// brings them, and how strong `meet` is with each. The eye closes the
-    /// rest of the way, so the lids meet and do not cross.
-    narrows: Vec<(usize, f32, f32)>,
-    /// The control that holds the upper lid back where the lower lid already
-    /// stands.
-    meet: Option<usize>,
+    /// The controls that put the lids of the closed eye back in their place
+    /// while a muscle moves the skin around it.
+    meet: Vec<Meet>,
+    /// For a head without `meet`, the controls that bring the lids closer and
+    /// how much of the way each brings them. The eye closes the rest of the
+    /// way.
+    narrows: Vec<(usize, f32)>,
     /// The lid's driver.
     lid: Option<usize>,
     /// How much each number of the lid's driver closes the eye, 1 being as
@@ -362,18 +370,15 @@ impl FaceRig {
                     reach: [left, right, LOOK_UP_DEG, LOOK_DOWN_DEG],
                     close: file.blink[side],
                     against: [control("upper_lid_raiser"), control("lid_tightener")],
-                    narrows: match &file.meet[side] {
-                        Some(meet) => meet.by.clone(),
-                        None => (NARROWS.iter())
-                            .filter_map(|(name, share)| {
-                                let (at, close) = control(name).zip(file.blink[side])?;
-                                let [by, whole] =
-                                    [at, close].map(|at| size(file.control_column(at)));
-                                (whole > 0.0).then_some((at, share * by / whole, 0.0))
-                            })
-                            .collect(),
-                    },
-                    meet: file.meet[side].as_ref().map(|meet| meet.control),
+                    meet: file.meet[side].clone(),
+                    narrows: (NARROWS.iter())
+                        .filter(|_| file.meet[side].is_empty())
+                        .filter_map(|(name, share)| {
+                            let (at, close) = control(name).zip(file.blink[side])?;
+                            let [by, whole] = [at, close].map(|at| size(file.control_column(at)));
+                            (whole > 0.0).then_some((at, share * by / whole))
+                        })
+                        .collect(),
                     lid,
                     lid_closes: lid
                         .zip(file.blink[side])
@@ -955,18 +960,16 @@ impl FaceRig {
             *closed = shut;
             if let Some(close) = eye.close {
                 // What the clip and a smile already closed is not closed again.
-                let (mut narrowed, mut held) = (0.0f32, 0.0f32);
-                for &(at, share, strength) in &eye.narrows {
-                    let weight = self.weights[at].clamp(0.0, 1.0);
-                    narrowed += weight * share;
-                    held += weight * strength;
-                }
+                let narrowed = (eye.narrows.iter())
+                    .map(|&(at, share)| self.weights[at].clamp(0.0, 1.0) * share)
+                    .sum::<f32>();
                 let more = over(self.weights[close].clamp(0.0, 1.0), blink) * (1.0 - shut);
                 self.weights[close] = more * (1.0 - narrowed.min(1.0));
-                if let Some(meet) = eye.meet {
-                    self.weights[meet] = more * held.min(1.0);
-                }
                 *closed = shut + more;
+                for meet in &eye.meet {
+                    let muscle = self.weights[meet.muscle].clamp(0.0, 1.0);
+                    self.weights[meet.control] = *closed * muscle;
+                }
             }
             for against in eye.against.into_iter().flatten() {
                 self.weights[against] *= 1.0 - *closed;
@@ -1029,7 +1032,13 @@ impl FaceRig {
             };
 
             // Closed lids meet in one place, wherever the eye looks.
-            let follow = life.lid_follow * (1.0 - closed);
+            let deep = smooth((-up - LIDS_LAG_DEG.0) / (LIDS_LAG_DEG.1 - LIDS_LAG_DEG.0));
+            let lag = if up < 0.0 && !eye.meet.is_empty() {
+                LIDS_LAG + (1.0 - LIDS_LAG) * deep
+            } else {
+                1.0
+            };
+            let follow = life.lid_follow * (1.0 - closed) * lag;
             if self.lids_follow {
                 if let Some(driver) = ball.driver {
                     let rest = (Vec3::ZERO, ball.bone.rest.1);

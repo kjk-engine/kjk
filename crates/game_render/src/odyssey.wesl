@@ -72,7 +72,7 @@ import kjk::odyssey_brdf::{ggx_spec, pbr_specular_scale};
 @if(HAS_PAINT_COAT) import kjk::odyssey_skin::{
     MICRO_SCALE, skin_apply_micro, skin_blood, skin_calm, skin_wrinkle_slope, skin_wrinkled, skin_wrinkles_high, skin_curv, skin_diffuse_n, skin_diffuse_weight, skin_geom_n,
     SKIN_FILM_F0, rough_edge_mirror, skin_film, skin_film_n, skin_dry, skin_fine_open, skin_from_teeth, skin_grazing_sheen, skin_lamp, skin_macro_n, skin_mask, skin_micro_place, skin_micro_twice,
-    skin_mirror_open, skin_oil, skin_open, skin_params, skin_reached, skin_shaded, skin_shadow_from, skin_stored, skin_thin,
+    skin_mirror_open, MOUTH_WARM, skin_lamps, skin_mouth_light, skin_oil, skin_open, skin_params, skin_reached, skin_shaded, skin_shadow_from, skin_stored, skin_thin, skin_through_walls,
     skin_warm_probe_fill
 };
 @if(HAS_PAINT_COAT && !EYE_SURFACE && !WET_LINE) import kjk::odyssey_eye::{FILM_EDGE, film_around};
@@ -953,6 +953,8 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
         skin_geom_n = geom_normal;
         skin_thin = 0.0;
         skin_open = 1.0;
+        skin_lamps = vec3<f32>(0.0);
+        var mouth_light = 1.0;
         skin_oil = vec2<f32>(0.28, 0.0);
         skin_film = vec3<f32>(0.0);
         skin_film_n = shade_normal;
@@ -989,6 +991,11 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                 skin_oil = vec2<f32>(maps.skin.z, clamp(0.15 * maps.skin.w * s_mask, 0.0, 0.5));
                 skin_film = vec3<f32>(maps.kind_a.y * rm_texel.g * s_mask, maps.kind_a.z, 0.03 + normal_px);
                 skin_film_n = safe_normalize(mix(geom_normal, shade_normal, 0.6), geom_normal);
+                if skin_film.x > 0.0 {
+                    // Little light gets in between lips that are nearly closed.
+                    mouth_light = mix(1.0, skin_mouth_light(mesh_owner(in.instance_index)), min(skin_film.x, 1.0));
+                    base = vec4<f32>(base.rgb * pow(mouth_light, 0.8) * mix(MOUTH_WARM, vec3<f32>(1.0), mouth_light), base.a);
+                }
                 if raw_has_normal && maps.skin.y > 0.0 {
                     let micro_res = skin_apply_micro(
                         geom_normal,
@@ -1010,7 +1017,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                 }
                 base = vec4<f32>(base.rgb * mix(vec3<f32>(1.0), maps.tone.xyz, s_mask), base.a);
                 skin_thin = maps.tone.w * rm_texel.g * s_mask;
-                skin_open = mix(1.0, skin_mirror_open(max(dot(shade_normal, view_dir), 0.0), skin_fine_open(pbr.cavity), pbr.roughness), s_mask);
+                skin_open = mouth_light * mix(1.0, skin_mirror_open(max(dot(shade_normal, view_dir), 0.0), skin_fine_open(pbr.cavity), pbr.roughness), s_mask);
             }
         }
 }
@@ -1642,6 +1649,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                     if skin_params.x > 0.001 && !even {
                         let s_w = skin_diffuse_weight(skin_diffuse_n, direction, view_dir, 0.0, skin_params.x, skin_curv);
                         lamp_contrib = (strength * skin_stored(s_w * skin_shaded(kept))) * params.diffuse.rgb;
+                        skin_lamps = skin_lamps + strength * params.diffuse.rgb;
                     }
 }
 @if(EYE_SURFACE || HAIR_SURFACE) {
@@ -1739,6 +1747,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                 if skin_params.x > 0.001 && !even {
                     let s_w = skin_diffuse_weight(skin_diffuse_n, direction, view_dir, 0.0, skin_params.x, skin_curv);
                     lamp_contrib = (strength * skin_stored(s_w * skin_shaded(kept))) * params.diffuse.rgb;
+                    skin_lamps = skin_lamps + strength * params.diffuse.rgb;
                 }
 }
 @if(EYE_SURFACE || HAIR_SURFACE) {
@@ -1916,6 +1925,9 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             // The diffuse sum never goes below black; the total stops at full.
             skin_direct_lit = max(vec3<f32>(0.0), diffuse_sum) + fight;
             let raw_lit = ambient_sum + max(vec3<f32>(0.0), diffuse_sum);
+@if(HAS_PAINT_COAT) {
+            skin_lamps = skin_lamps + ambient_sum;
+}
             lighting = min(vec3<f32>(1.0), raw_lit);
             if linear_output && pbr_on && !trial {
                 ordinary_over = max(decode_22(max(raw_lit, vec3<f32>(0.0))) - vec3<f32>(1.0), vec3<f32>(0.0));
@@ -2806,6 +2818,9 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                         );
                         extra = extra + sheen_lin;
                     }
+                    let inside = skin_through_walls(base.rgb, pbr.cavity);
+                    extra = extra + inside;
+                    diffuse_extra = diffuse_extra + inside;
 }
                 } else {
                     direct_spec_lin = fight_spec;

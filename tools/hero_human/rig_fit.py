@@ -8,21 +8,32 @@ import copy
 from functools import lru_cache
 
 import numpy as np
+from scipy.sparse import csr_matrix
 
 import common as c
 import expressions as ex
 import face_bones as fb
+import face_measures as ms
+import muscles
 
 RIG = c.HERO / "face_rig.npz"
 # The bones place the lid edges with an error of up to half a millimetre. The lids aim to overlap by this much,
 # so that the error never leaves an opening.
 OVERLAP = 0.00055
+# The muscles that make the mouth wider flatten the lower lip, and in a wide smile their effects add up. The lip then kept 71% of
+# its height, while the lower lips of 15 filmed women keep 84% and those of 15 men 93%. This share of the flattening is taken away.
+FULLER = {"female": 0.8, "male": 1.05}
+WIDER = ("lip_corner_puller", "lip_stretcher")
+# The places along the line where the lips meet and along the lower edge of the red, from one corner to the other.
+WET, RED = ("l60", "l67", "l66", "l65", "l64"), ("l48", "l59", "l58", "l57", "l56", "l55", "l54")
+# The skin below the red follows less and less and rests from this far (metres) on.
+FOLLOWS = 0.012
 
 
 class Rig:
-    """The face bones and their weights, shared by all heads. All places are in the head model's own space."""
+    """The face bones, shared by all heads of a gender. Only the lower lip differs between them. All places are in the head model's own space."""
 
-    def __init__(self) -> None:
+    def __init__(self, gender: str) -> None:
         d = np.load(RIG)
         self.names = [str(n) for n in d["names"]]
         self.w = d["w"].astype(np.float64)  # head points x bones, bone 0 is the head itself
@@ -45,7 +56,54 @@ class Rig:
             near |= g.group("skin") & (d2 < 0.004)
         share = self.w[near].sum(0)
         self.eye_bones = [b for b in range(1, self.skin_bones) if share[b] > 1.0]
+        self._shares = None
+        self.m += self._fuller_lip(f, gender)
         self.eye_controls = [self.names.index(n) for s in "lr" for n in ex.LIDS[s]]
+
+    def _fuller_lip(self, f: ex.Face, gender: str) -> np.ndarray:
+        """What the bones do besides `m`, so that a wider mouth flattens the lower lip less. The line where the lips meet keeps still."""
+        g, out = c.gnm(), np.zeros_like(self.m)
+        names, _, _ = ms.places()
+        wet, red = ([names.index(n) for n in x] for x in (WET, RED))
+        p = ms.place_matrix(f.rest)
+        skin = np.nonzero(g.group("skin_exterior"))[0]
+        v = f.rest[skin]
+        x, half = v[:, 0], p[red[-1], 0]
+        high, low = np.interp(x, p[wet, 0], p[wet, 1]), np.interp(x, p[red, 0], p[red, 1])
+        # Nothing at the line where the lips meet, everything at the edge of the red, and less and less below it.
+        share = c.smoothstep(0, 1, (high - v[:, 1]) / np.maximum(high - low, 1e-4)) * (1 - c.smoothstep(0, FOLLOWS, low - v[:, 1]))
+        # The lining of the mouth stays where it is.
+        share *= (x > p[red[0], 0]) & (x < half) & (v[:, 2] > np.interp(x, p[red, 0], p[red, 2]) - 0.006)
+        at, left = np.linspace(-half, half, 41), muscles.side_share(g.template[:, 0])
+        for n in WIDER:
+            d = ms.place_matrix(sum(f.basis[f.at[f"{n}_{s}"]] for s in "lr"))[:, 1]
+            flat = np.interp(at, p[red, 0], d[red]) - np.interp(at, p[wet, 0], d[wet])
+            flat = np.maximum(0.5 * (flat + flat[::-1]), 0) * np.clip((1 - np.abs(at) / half) / 0.25, 0, 1)
+            down = np.zeros_like(f.rest)
+            down[skin, 1] = -FULLER[gender] * np.interp(x, at, flat) * share
+            for s, k in (("l", left), ("r", 1 - left)):
+                out[..., self.names.index(f"{n}_{s}")] = self._bones_for(f, down * k[:, None])
+        return out
+
+    def _bones_for(self, f: ex.Face, move: np.ndarray) -> np.ndarray:
+        """The small movements of the bones that move the points by `move`. Bones that hold teeth keep still."""
+        n, hard = self.skin_bones, ~c.gnm().group("skin")
+        near = np.linalg.norm(move, axis=1) > 2e-5
+        bones = [b for b in range(1, n) if self.w[near, b].sum() > 0.3 and self.w[hard, b].max() < 0.01]
+        points = np.nonzero(self.w[:, bones].sum(1) > 1e-3)[0]
+        pivot = self.pivots(f.rest, f.eyes)
+        a = np.zeros((len(points), 3, len(bones), 6))
+        for k, b in enumerate(bones):
+            w = self.w[points, b][:, None]
+            for i, e in enumerate(np.eye(3)):
+                a[:, i, k, i] = w[:, 0]
+                # A turn of 0.01 counts as much as a way of one unit.
+                a[:, :, k, 3 + i] = 0.01 * w * np.cross(e, f.rest[points] - pivot[b])
+        a = a.reshape(3 * len(points), -1)
+        x = np.linalg.solve(a.T @ a + 1e-5 * len(points) * np.eye(a.shape[1]), a.T @ move[points].ravel())
+        out = np.zeros((len(self.kind), 6))
+        out[bones] = x.reshape(-1, 6) * [1, 1, 1, 0.01, 0.01, 0.01]
+        return out
 
     def hinge(self, rest: np.ndarray) -> np.ndarray:
         """The jaw's joint keeps its place in relation to the lower teeth."""
@@ -67,12 +125,15 @@ class Rig:
         """The head's points when the bones move them, as the engine does."""
         p = self.pivots(rest, eyes)
         x = m @ np.asarray(weights)
-        r = ex.rotation(x[:, 3:])
-        out = np.zeros_like(rest)
-        for b in range(len(self.kind)):
-            k = np.nonzero(self.w[:, b] > 0)[0]
-            out[k] += self.w[k, b][:, None] * ((rest[k] - p[b]) @ r[b].T + p[b] + x[b, :3])
-        return out
+        if self._shares is None or self._shares[0] is not self.w:
+            # A point follows only a few bones, so most of the shares are nothing. A changed `w` is always a new array.
+            w = csr_matrix(self.w)
+            row = np.repeat(np.arange(len(self.w)), np.diff(w.indptr))
+            self._shares = self.w, w, row, (3 * w.indices[:, None] + np.arange(3)).ravel(), 3 * w.indptr
+        _, w, row, col, starts = self._shares
+        arm = (w.data[:, None] * (rest[row] - p[w.indices])).ravel()
+        turn = np.swapaxes(ex.rotation(x[:, 3:]), 1, 2).reshape(-1, 3)
+        return csr_matrix((arm, col, starts), (len(self.w), len(turn))) @ turn + w @ (p + x[:, :3])
 
     @lru_cache(maxsize=1)
     def _bones(self) -> fb.Bones:
@@ -102,7 +163,7 @@ class Rig:
 
     def fit(self, rest: np.ndarray, eyes: np.ndarray, every: bool = False, toward=None, ridge=2e-3) -> np.ndarray:
         """New matrices for the face `rest`. Only the lids are fitted unless `every` is set. A face that was fitted before comes from the disk."""
-        key = (*c.code("expressions", "face_bones", "rig_fit"), RIG, rest, eyes, every, toward, ridge)
+        key = (*c.code("expressions", "face_bones", "rig_fit"), RIG, self.m, rest, eyes, every, toward, ridge)
         return c.kept("fit", key, lambda: self._fit(rest, eyes, every, toward, ridge))
 
     def _fit(self, rest, eyes, every, toward, ridge) -> np.ndarray:
@@ -138,8 +199,8 @@ class Rig:
 
 
 @lru_cache(maxsize=1)
-def rig() -> Rig:
-    return Rig()
+def rig(gender: str = "female") -> Rig:
+    return Rig(gender)
 
 
 def lid_report(r: Rig, rest, eyes, m, label="") -> None:
@@ -168,7 +229,7 @@ if __name__ == "__main__":
         z = np.load(c.HERO / f"base_{gender}.npz")["identity"]
         rest, eyes = g.shape(z), g.joint_places(z)[2:4]
         lid_report(r, rest, eyes, r.m, f"{gender}, shared")
-        t = time.time()
+        r, t = rig(gender), time.time()
         m = r.fit(rest, eyes)
         print(f"fit {time.time()-t:.1f} s")
         lid_report(r, rest, eyes, m, f"{gender}, fitted")
