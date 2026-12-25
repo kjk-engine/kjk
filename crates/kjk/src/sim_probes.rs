@@ -236,6 +236,10 @@ const GROUPS: &[Group] = &[
     ("block reticle view", game_action_hud::block_reticle_view::probes),
     ("equip numbers", kjk_game::character::probes),
     (
+        "kept item lists",
+        kjk_game::character::kept_item_probes::probes,
+    ),
+    (
         "target block point",
         kjk_game::target_view::menu_node_probes,
     ),

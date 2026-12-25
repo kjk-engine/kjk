@@ -109,7 +109,10 @@ impl Plugin for LootPlugin {
             .add_systems(
                 Update,
                 (
-                    show.before(crate::ui_view::Stepped),
+                    // Before the pages list the items, which a module entered
+                    // may have templates of its own for.
+                    show.before(crate::character::Viewed)
+                        .before(crate::ui_view::Stepped),
                     send.after(crate::ui_view::HudEventsDispatched),
                     park_pointer.after(crate::ui_view::Stepped),
                 ),
