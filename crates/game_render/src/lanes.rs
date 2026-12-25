@@ -208,3 +208,130 @@ pub(crate) fn lane_probe() -> Result<String, String> {
     }
     Ok("only the main pass and prepass pipelines no mesh on screen draws with are in the background lane, and a queued one stays there after its stand-ins go".into())
 }
+
+/// `kjk sim probes --only "background shaders"`, and the approved test
+/// `background_shaders_after_stuck`.
+#[cfg(feature = "probes")]
+pub fn stuck_probes() -> sim::probe::Checks {
+    vec![(
+        "a stuck urgent pipeline no longer holds back the background ones",
+        stuck_probe(),
+    )]
+}
+
+/// An urgent pipeline whose shader never loads holds back a background one
+/// until `pipelines::watch` finds it stuck, and no longer. It runs on wgpu's
+/// empty backend, so it needs no graphics card.
+#[cfg(feature = "probes")]
+fn stuck_probe() -> Result<String, String> {
+    use bevy::render::render_resource::{
+        FragmentState, RenderPipelineDescriptor, TextureFormat, VertexState,
+    };
+    use bevy::render::view::RetainedViewEntity;
+    use std::time::{Duration, Instant};
+
+    /// `watch` finds such a pipeline stuck after 2 seconds.
+    const HELD: Duration = Duration::from_secs(1);
+    const PATIENCE: Duration = Duration::from_secs(60);
+
+    bevy::tasks::AsyncComputeTaskPool::get_or_init(bevy::tasks::TaskPool::new);
+    let mut cache = PipelineCache::new(empty_device()?, false);
+    let [missing, loaded] =
+        [1, 2].map(|n| Handle::<Shader>::from(bevy::asset::uuid::Uuid::from_u128(n)));
+    cache.set_shader(
+        loaded.id(),
+        Shader::from_wgsl(
+            "@vertex fn vertex() -> @builtin(position) vec4<f32> { return vec4(0.0); }
+             @fragment fn fragment() -> @location(0) vec4<f32> { return vec4(0.0); }",
+            "lanes_probe.wgsl",
+        ),
+    );
+    let [urgent, late] = [missing, loaded].map(|shader| {
+        cache.queue_render_pipeline(RenderPipelineDescriptor {
+            vertex: VertexState {
+                shader: shader.clone(),
+                ..default()
+            },
+            fragment: Some(FragmentState {
+                shader,
+                targets: vec![Some(TextureFormat::Rgba8Unorm.into())],
+                ..default()
+            }),
+            ..default()
+        })
+    });
+
+    let mut render = SubApp::new();
+    render.add_schedule(Render::base_schedule());
+    kjk_game::pipelines::watch_render_world(&mut render, Compiled::default());
+    render.add_systems(
+        Render,
+        (
+            sort.in_set(RenderSystems::Queue),
+            (|mut cache: ResMut<PipelineCache>| cache.process_queue())
+                .in_set(RenderSystems::Render),
+        ),
+    );
+    let world = render.world_mut();
+    let [mesh, stand_in, camera] = [(); 3].map(|()| MainEntity::from(world.spawn_empty().id()));
+    let mut main = SpecializedMaterialPipelineCache::default();
+    let view = main
+        .entry(RetainedViewEntity::new(camera, None, 0))
+        .or_default();
+    view.insert(mesh, urgent);
+    view.insert(stand_in, late);
+    world.insert_resource(main);
+    world.insert_resource(BackgroundStandIns([stand_in].into_iter().collect()));
+    world.insert_resource(cache);
+
+    let started = Instant::now();
+    loop {
+        world.run_schedule(Render);
+        let waited = started.elapsed();
+        let cache = world.resource::<PipelineCache>();
+        if !pending(cache.get_render_pipeline_state(urgent)) {
+            return Err("the pipeline without a shader does not wait for it".into());
+        }
+        match cache.get_render_pipeline_state(late) {
+            CachedPipelineState::Err(error) => {
+                return Err(format!("the background pipeline failed: {error}"));
+            }
+            CachedPipelineState::Queued if waited > PATIENCE => {
+                return Err(format!(
+                    "the background pipeline still waits after {} s",
+                    PATIENCE.as_secs()
+                ));
+            }
+            CachedPipelineState::Queued => {}
+            _ if waited < HELD => {
+                return Err(format!(
+                    "the background pipeline started after {waited:?}, beside an urgent one"
+                ));
+            }
+            _ => break,
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    Ok("the background pipeline waited for the urgent one, and started once that was stuck".into())
+}
+
+/// A device on wgpu's empty backend, which draws nothing.
+#[cfg(feature = "probes")]
+fn empty_device() -> Result<bevy::render::renderer::RenderDevice, String> {
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+        backends: wgpu::Backends::NOOP,
+        backend_options: wgpu::BackendOptions {
+            noop: wgpu::NoopBackendOptions {
+                enable: true,
+                ..default()
+            },
+            ..default()
+        },
+        ..wgpu::InstanceDescriptor::new_without_display_handle()
+    });
+    let adapter = bevy::tasks::block_on(instance.request_adapter(&default()))
+        .map_err(|error| format!("no empty backend: {error}"))?;
+    let (device, _) = bevy::tasks::block_on(adapter.request_device(&default()))
+        .map_err(|error| format!("no device on the empty backend: {error}"))?;
+    Ok(device.into())
+}

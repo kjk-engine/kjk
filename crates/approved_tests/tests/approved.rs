@@ -534,6 +534,21 @@ fn ray_room_table() {
     );
 }
 
+/// An urgent shader that never gets ready holds back the background shaders
+/// (`game_render::stuck_probes`) only until the game has given it up. Needs
+/// `--features rig`; no installs and no graphics card (proposed and approved
+/// 2026-12-25).
+#[test]
+fn background_shaders_after_stuck() {
+    approved_tests::init_stage_plugins();
+    #[cfg(not(feature = "rig"))]
+    println!(
+        "background_shaders_after_stuck skipped: run with --features rig (builds the game's library)"
+    );
+    #[cfg(feature = "rig")]
+    probed("background shaders", &game_render::stuck_probes(), 1);
+}
+
 /// Which lines of a computer's conversation show a camera feed
 /// (`kjk_game::terminal::feed_probes`). A line shows the feed only while a
 /// placed camera films it (camera angle 6 and still playing or paused by a
