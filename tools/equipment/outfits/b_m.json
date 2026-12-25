@@ -37,6 +37,35 @@
    "texture": "n_commm01",
    "details": [
     {
+     "in": "boot",
+     "on": "shin",
+     "only": [
+      "shin",
+      "foot"
+     ],
+     "do": "step",
+     "height": 0,
+     "material": "boot_low",
+     "outline": [
+      [
+       -220,
+       46
+      ],
+      [
+       220,
+       46
+      ],
+      [
+       220,
+       500
+      ],
+      [
+       -220,
+       500
+      ]
+     ]
+    },
+    {
      "in": "tunic",
      "do": "step",
      "inset": 14,
@@ -48,11 +77,7 @@
      "do": "stitch",
      "inset": 11.6,
      "pitch": 4.4,
-     "colour": [
-      0.62,
-      0.5,
-      0.32
-     ]
+     "colour": "cloth"
     },
     {
      "in": "skirt",
@@ -66,11 +91,7 @@
      "do": "stitch",
      "inset": 17.2,
      "pitch": 4.4,
-     "colour": [
-      0.62,
-      0.5,
-      0.32
-     ]
+     "colour": "cloth"
     },
     {
      "in": "belt",
@@ -175,10 +196,9 @@
       ]
      ],
      "width": 10,
-     "colour": [
-      0.62,
-      0.5,
-      0.32
+     "colour": "cloth",
+     "only": [
+      "upperarm"
      ]
     },
     {
@@ -196,10 +216,10 @@
       ]
      ],
      "width": 10,
-     "colour": [
-      0.62,
-      0.5,
-      0.32
+     "colour": "cloth",
+     "only": [
+      "trunk",
+      "upperarm"
      ]
     },
     {
@@ -217,10 +237,10 @@
       ]
      ],
      "width": 10,
-     "colour": [
-      0.62,
-      0.5,
-      0.32
+     "colour": "cloth",
+     "only": [
+      "trunk",
+      "upperarm"
      ]
     },
     {
@@ -238,10 +258,9 @@
       ]
      ],
      "width": 9,
-     "colour": [
-      0.62,
-      0.5,
-      0.32
+     "colour": "cloth",
+     "only": [
+      "trunk"
      ]
     },
     {
@@ -259,10 +278,9 @@
       ]
      ],
      "width": 9,
-     "colour": [
-      0.62,
-      0.5,
-      0.32
+     "colour": "cloth",
+     "only": [
+      "trunk"
      ]
     },
     {
@@ -280,10 +298,9 @@
       ]
      ],
      "width": 8,
-     "colour": [
-      0.62,
-      0.5,
-      0.32
+     "colour": "cloth",
+     "only": [
+      "forearm"
      ]
     },
     {
@@ -301,10 +318,10 @@
       ]
      ],
      "width": 8,
-     "colour": [
-      0.62,
-      0.5,
-      0.32
+     "colour": "cloth",
+     "only": [
+      "thigh",
+      "shin"
      ]
     },
     {
@@ -322,10 +339,10 @@
       ]
      ],
      "width": 8,
-     "colour": [
-      0.62,
-      0.5,
-      0.32
+     "colour": "cloth",
+     "only": [
+      "thigh",
+      "shin"
      ]
     },
     {
@@ -644,7 +661,8 @@
      ],
      "height": 1.6,
      "corner": 3,
-     "soft": 1.0
+     "soft": 1.0,
+     "group": "straps"
     },
     {
      "in": "boot",
@@ -767,7 +785,8 @@
      "corner": 3,
      "width": 2.4,
      "depth": 1.0,
-     "dark": 0.6
+     "dark": 0.6,
+     "group": "straps"
     },
     {
      "in": "boot",
@@ -877,7 +896,8 @@
       0.33,
       0.19
      ],
-     "round": 3
+     "round": 3,
+     "group": "straps"
     },
     {
      "in": "boot",
@@ -915,7 +935,8 @@
      ],
      "height": 2.2,
      "corner": 3,
-     "soft": 1.0
+     "soft": 1.0,
+     "group": "straps"
     },
     {
      "in": "boot",
@@ -954,7 +975,8 @@
      "corner": 3,
      "width": 2.4,
      "depth": 1.1,
-     "dark": 0.6
+     "dark": 0.6,
+     "group": "straps"
     },
     {
      "in": "boot",
@@ -996,7 +1018,8 @@
       0.33,
       0.19
      ],
-     "round": 2
+     "round": 2,
+     "group": "straps"
     },
     {
      "in": "boot",
@@ -1007,7 +1030,8 @@
       13
      ],
      "size": 9,
-     "material": "brass"
+     "material": "brass",
+     "group": "straps"
     },
     {
      "in": "boot",
@@ -1045,7 +1069,8 @@
      ],
      "height": 2.0,
      "corner": 2,
-     "soft": 0.9
+     "soft": 0.9,
+     "group": "straps"
     },
     {
      "in": "boot",
@@ -1084,7 +1109,8 @@
      "corner": 2,
      "width": 2.4,
      "depth": 1.0,
-     "dark": 0.6
+     "dark": 0.6,
+     "group": "straps"
     },
     {
      "in": "boot",
@@ -1111,7 +1137,8 @@
      "height": 2.4,
      "corner": 2,
      "soft": 0.8,
-     "material": "brass"
+     "material": "brass",
+     "group": "straps"
     },
     {
      "in": "boot",
@@ -1138,7 +1165,8 @@
      "height": -1.8,
      "corner": 1.2,
      "soft": 0.6,
-     "material": "boot"
+     "material": "boot",
+     "group": "straps"
     },
     {
      "in": "boot",
@@ -1165,7 +1193,8 @@
      "corner": 2,
      "width": 2.4,
      "depth": 1.0,
-     "dark": 0.7
+     "dark": 0.7,
+     "group": "straps"
     },
     {
      "in": "boot",
@@ -1184,7 +1213,8 @@
      "width": 2.6,
      "height": 1.8,
      "soft": 0.6,
-     "material": "brass"
+     "material": "brass",
+     "group": "straps"
     },
     {
      "in": "boot",
@@ -1195,7 +1225,8 @@
       31
      ],
      "size": 6,
-     "material": "brass"
+     "material": "brass",
+     "group": "straps"
     },
     {
      "in": "boot",
@@ -1233,7 +1264,8 @@
      ],
      "height": 2.0,
      "corner": 2,
-     "soft": 0.9
+     "soft": 0.9,
+     "group": "straps"
     },
     {
      "in": "boot",
@@ -1272,7 +1304,8 @@
      "corner": 2,
      "width": 2.4,
      "depth": 1.0,
-     "dark": 0.6
+     "dark": 0.6,
+     "group": "straps"
     },
     {
      "in": "boot",
@@ -1299,7 +1332,8 @@
      "height": 2.4,
      "corner": 2,
      "soft": 0.8,
-     "material": "brass"
+     "material": "brass",
+     "group": "straps"
     },
     {
      "in": "boot",
@@ -1326,7 +1360,8 @@
      "height": -1.8,
      "corner": 1.2,
      "soft": 0.6,
-     "material": "boot"
+     "material": "boot",
+     "group": "straps"
     },
     {
      "in": "boot",
@@ -1353,7 +1388,8 @@
      "corner": 2,
      "width": 2.4,
      "depth": 1.0,
-     "dark": 0.7
+     "dark": 0.7,
+     "group": "straps"
     },
     {
      "in": "boot",
@@ -1372,7 +1408,8 @@
      "width": 2.6,
      "height": 1.8,
      "soft": 0.6,
-     "material": "brass"
+     "material": "brass",
+     "group": "straps"
     },
     {
      "in": "boot",
@@ -1383,7 +1420,8 @@
       45
      ],
      "size": 6,
-     "material": "brass"
+     "material": "brass",
+     "group": "straps"
     },
     {
      "in": "boot",
@@ -1421,7 +1459,8 @@
      ],
      "height": 2.0,
      "corner": 2,
-     "soft": 0.9
+     "soft": 0.9,
+     "group": "straps"
     },
     {
      "in": "boot",
@@ -1460,7 +1499,8 @@
      "corner": 2,
      "width": 2.4,
      "depth": 1.0,
-     "dark": 0.6
+     "dark": 0.6,
+     "group": "straps"
     },
     {
      "in": "boot",
@@ -1487,7 +1527,8 @@
      "height": 2.4,
      "corner": 2,
      "soft": 0.8,
-     "material": "brass"
+     "material": "brass",
+     "group": "straps"
     },
     {
      "in": "boot",
@@ -1514,7 +1555,8 @@
      "height": -1.8,
      "corner": 1.2,
      "soft": 0.6,
-     "material": "boot"
+     "material": "boot",
+     "group": "straps"
     },
     {
      "in": "boot",
@@ -1541,7 +1583,8 @@
      "corner": 2,
      "width": 2.4,
      "depth": 1.0,
-     "dark": 0.7
+     "dark": 0.7,
+     "group": "straps"
     },
     {
      "in": "boot",
@@ -1560,7 +1603,8 @@
      "width": 2.6,
      "height": 1.8,
      "soft": 0.6,
-     "material": "brass"
+     "material": "brass",
+     "group": "straps"
     },
     {
      "in": "boot",
@@ -1571,7 +1615,8 @@
       59
      ],
      "size": 6,
-     "material": "brass"
+     "material": "brass",
+     "group": "straps"
     },
     {
      "in": "boot",
@@ -1609,7 +1654,8 @@
      ],
      "height": 2.0,
      "corner": 2,
-     "soft": 0.9
+     "soft": 0.9,
+     "group": "straps"
     },
     {
      "in": "boot",
@@ -1648,7 +1694,8 @@
      "corner": 2,
      "width": 2.4,
      "depth": 1.0,
-     "dark": 0.6
+     "dark": 0.6,
+     "group": "straps"
     },
     {
      "in": "boot",
@@ -1675,7 +1722,8 @@
      "height": 2.4,
      "corner": 2,
      "soft": 0.8,
-     "material": "brass"
+     "material": "brass",
+     "group": "straps"
     },
     {
      "in": "boot",
@@ -1702,7 +1750,8 @@
      "height": -1.8,
      "corner": 1.2,
      "soft": 0.6,
-     "material": "boot"
+     "material": "boot",
+     "group": "straps"
     },
     {
      "in": "boot",
@@ -1729,7 +1778,8 @@
      "corner": 2,
      "width": 2.4,
      "depth": 1.0,
-     "dark": 0.7
+     "dark": 0.7,
+     "group": "straps"
     },
     {
      "in": "boot",
@@ -1748,7 +1798,8 @@
      "width": 2.6,
      "height": 1.8,
      "soft": 0.6,
-     "material": "brass"
+     "material": "brass",
+     "group": "straps"
     },
     {
      "in": "boot",
@@ -1759,7 +1810,8 @@
       73
      ],
      "size": 6,
-     "material": "brass"
+     "material": "brass",
+     "group": "straps"
     },
     {
      "in": "boot",
@@ -1797,7 +1849,8 @@
      ],
      "height": 2.0,
      "corner": 2,
-     "soft": 0.9
+     "soft": 0.9,
+     "group": "straps"
     },
     {
      "in": "boot",
@@ -1836,7 +1889,8 @@
      "corner": 2,
      "width": 2.4,
      "depth": 1.0,
-     "dark": 0.6
+     "dark": 0.6,
+     "group": "straps"
     },
     {
      "in": "boot",
@@ -1863,7 +1917,8 @@
      "height": 2.4,
      "corner": 2,
      "soft": 0.8,
-     "material": "brass"
+     "material": "brass",
+     "group": "straps"
     },
     {
      "in": "boot",
@@ -1890,7 +1945,8 @@
      "height": -1.8,
      "corner": 1.2,
      "soft": 0.6,
-     "material": "boot"
+     "material": "boot",
+     "group": "straps"
     },
     {
      "in": "boot",
@@ -1917,7 +1973,8 @@
      "corner": 2,
      "width": 2.4,
      "depth": 1.0,
-     "dark": 0.7
+     "dark": 0.7,
+     "group": "straps"
     },
     {
      "in": "boot",
@@ -1936,7 +1993,8 @@
      "width": 2.6,
      "height": 1.8,
      "soft": 0.6,
-     "material": "brass"
+     "material": "brass",
+     "group": "straps"
     },
     {
      "in": "boot",
@@ -1947,7 +2005,8 @@
       86.5
      ],
      "size": 6,
-     "material": "brass"
+     "material": "brass",
+     "group": "straps"
     },
     {
      "in": "boot",
@@ -1985,7 +2044,8 @@
      ],
      "height": 2.0,
      "corner": 2,
-     "soft": 0.9
+     "soft": 0.9,
+     "group": "straps"
     },
     {
      "in": "boot",
@@ -2024,7 +2084,8 @@
      "corner": 2,
      "width": 2.4,
      "depth": 1.0,
-     "dark": 0.6
+     "dark": 0.6,
+     "group": "straps"
     },
     {
      "in": "boot",
@@ -2035,7 +2096,8 @@
       14.5
      ],
      "size": 7,
-     "material": "brass"
+     "material": "brass",
+     "group": "straps"
     },
     {
      "in": "boot",
@@ -2073,7 +2135,8 @@
      ],
      "height": 2.0,
      "corner": 2,
-     "soft": 0.9
+     "soft": 0.9,
+     "group": "straps"
     },
     {
      "in": "boot",
@@ -2112,7 +2175,8 @@
      "corner": 2,
      "width": 2.4,
      "depth": 1.0,
-     "dark": 0.6
+     "dark": 0.6,
+     "group": "straps"
     },
     {
      "in": "boot",
@@ -2123,7 +2187,8 @@
       82
      ],
      "size": 7,
-     "material": "brass"
+     "material": "brass",
+     "group": "straps"
     },
     {
      "in": "boot",
@@ -2335,6 +2400,86 @@
       0.5
      ],
      "rough": 0.54
+    },
+    "boot_low": {
+     "like": "leather",
+     "colour": [
+      0.46,
+      0.32,
+      0.17
+     ],
+     "rough": 0.5,
+     "folds": 0.4,
+     "stains": 0.5
+    }
+   },
+   "layers_hang": true,
+   "always": [
+    "tunic",
+    "skirt",
+    "trousers",
+    "boot"
+   ],
+   "colour_of": {
+    "loop_side/loop": "belt/belt",
+    "loop_hip/loop": "belt/belt",
+    "loop_back/loop": "belt/belt",
+    "loop_spine/loop": "belt/belt",
+    "loop_front/loop": "belt/belt",
+    "boot/boot_low": "boot/boot"
+   },
+   "by_hand": {
+    "k1_02": {
+     "trousers/trousers": [
+      0.64,
+      0.52,
+      0.36
+     ]
+    },
+    "tsl_02": {
+     "trousers/trousers": [
+      0.64,
+      0.52,
+      0.36
+     ]
+    },
+    "k1_03": {
+     "buckle/brass": [
+      0.55,
+      0.55,
+      0.55
+     ],
+     "boot/boot": [
+      0.45,
+      0.31,
+      0.28
+     ]
+    },
+    "k1_04": {
+     "buckle/brass": [
+      0.5,
+      0.47,
+      0.43
+     ]
+    },
+    "k1_06": {
+     "buckle/brass": [
+      0.52,
+      0.48,
+      0.42
+     ],
+     "boot/boot_low": [
+      0.13,
+      0.2,
+      0.26
+     ]
+    },
+    "k1_07": {
+     "boot/boot": [
+      0.36,
+      0.24,
+      0.18
+     ]
     }
    }
   }
