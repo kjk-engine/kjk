@@ -40,6 +40,7 @@ pub(crate) fn undressed(worn: &ModelIr, skin: &[MeshIr]) -> ModelIr {
         .map(hang);
     let skin = (skin.iter().cloned()).map(|mesh| if bare(&mesh) { hang(mesh) } else { mesh });
     ModelIr {
+        id: asset_odyssey::model::fresh_id(),
         name: worn.name.clone(),
         supermodel: worn.supermodel.clone(),
         nodes: nodes.clone(),

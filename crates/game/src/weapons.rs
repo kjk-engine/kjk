@@ -2463,6 +2463,9 @@ struct Wield {
     hip: Option<HipMount>,
     /// For a hilt on the belt of a dressed body, how it stands off the clothes.
     stand_off: Option<StandOff>,
+    /// The clothes on that side, until `stand_off` is made of them. It needs
+    /// the hilt's fit, which a thread works out (`fit::ready`).
+    beside: Option<ClothesMount>,
     /// Its swing on the belt loop while it hangs there (`hilt_stow::swing`).
     swing: Option<Swing>,
     /// It was just put on the belt from the hand: its swing starts by
@@ -2472,6 +2475,19 @@ struct Wield {
     shape: Option<Arc<Shape>>,
     /// A hand had it as last drawn, at its own size.
     grasped: bool,
+}
+
+impl Wield {
+    /// Whether the place of a hilt on the belt is worked out for `slot`'s
+    /// side (`fit::ready`). Any other weapon needs none.
+    fn fitted(&self, slot: usize) -> bool {
+        match (&self.stow, &self.hip) {
+            (Some(shape), Some(hip)) => {
+                crate::hilt_stow::fit::ready(hip.rig, shape, usize::from(slot == 1))
+            }
+            _ => true,
+        }
+    }
 }
 
 /// Where a weapon model hangs: the hand that holds it in a fight, where it
@@ -2856,14 +2872,17 @@ impl Wielded {
             let hip = hands
                 .hip
                 .filter(|_| stow == Some(Stow::Hip) && armed.stow.is_some() && belt.is_some());
-            let stand_off = (hands.beside[at].zip(hip).zip(armed.stow.as_ref()))
-                .map(|((clothes, hip), shape)| StandOff::new(clothes, hip.rig, shape, at));
             let holster = hands.holsters[at]
                 .filter(|_| stow == Some(Stow::Thigh))
                 .map(|(node, place)| (node, laid(place)));
             let rest = hands.held[1]
                 .filter(|_| !dual && !pair && !hybrid && slot == 1)
                 .map(|(node, place)| (node, place * Transform::from_translation(-middle)));
+            // Its fit is begun now, so that it is most often done before the
+            // hilt is first drawn.
+            if let (Some(hip), Some(shape)) = (hip, &armed.stow) {
+                crate::hilt_stow::fit::ready(hip.rig, shape, usize::from(slot == 1));
+            }
             Some(Wield {
                 root: armed.root,
                 name: armed.name,
@@ -2886,7 +2905,8 @@ impl Wielded {
                 follow,
                 stow: armed.stow,
                 hip,
-                stand_off,
+                beside: hands.beside[at].filter(|_| hip.is_some()),
+                stand_off: None,
                 swing: None,
                 settle: false,
                 shape: armed.shape,
@@ -3187,8 +3207,11 @@ impl Wielded {
                 && at.alive
                 && saber.thrown.is_none()
                 && wield.belt.is_some();
+            // A hilt is not shown on the belt before its fit is worked out
+            // (`fit::ready`), as it would then jump to its place.
+            let fitted = !belted || wield.fitted(slot);
             if let Ok(mut visibility) = props.visibility.get_mut(wield.root) {
-                visibility.set_if_neq(if shown || belted {
+                visibility.set_if_neq(if shown || (belted && fitted) {
                     Visibility::Inherited
                 } else {
                     Visibility::Hidden
@@ -3365,7 +3388,7 @@ impl Wielded {
             let (Some(shape), Some(hip)) = (wield.stow, wield.hip) else {
                 continue;
             };
-            if wield.hung != Hung::Belt || wield.away {
+            if wield.hung != Hung::Belt || wield.away || !wield.fitted(slot) {
                 wield.swing = None;
                 continue;
             }
@@ -3402,6 +3425,9 @@ impl Wielded {
                     pose
                 }
             };
+            if let Some(clothes) = wield.beside.take() {
+                wield.stand_off = Some(StandOff::new(clothes, hip.rig, &shape, side));
+            }
             let pose = match &wield.stand_off {
                 Some(clothes) => {
                     clothes.clear(&shape, pose, |node, _| transforms.get(node).ok().copied())

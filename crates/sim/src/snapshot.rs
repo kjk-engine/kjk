@@ -599,7 +599,11 @@ const MAGIC: &[u8; 4] = b"KJKS";
 /// 157: a character keeps the mine kit picked for its mine key (`Picks::mine`).
 /// Old saves: old saves read no mine kit picked: the mine key lays the
 /// deadliest kit the character can set, as before.
-pub const VERSION: u32 = 157 + crate::pending::SNAPSHOT;
+/// 158: Seam 6 `DeferredModEvent` carries `tick`, `cell`, and `actors`. A
+/// conversation says whether it began in a cell that never stops. Old saves:
+/// old snapshots read `DeferredModEvent` with `tick = 0`, `cell = CellId(0)`,
+/// `actors = [None, None]`.
+pub const VERSION: u32 = 158 + crate::pending::SNAPSHOT;
 /// The version this build writes, for a save's meta to name.
 pub const FORMAT: u32 = VERSION;
 

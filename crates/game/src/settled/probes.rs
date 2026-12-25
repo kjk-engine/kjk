@@ -164,6 +164,7 @@ fn bodies_made() -> (ModelIr, Dressed, [usize; 3]) {
             .collect()
     };
     let body = |meshes: Vec<MeshIr>| ModelIr {
+        id: asset_odyssey::model::fresh_id(),
         name: format!("p_probe{MADE}stands"),
         supermodel: None,
         nodes: bones.nodes(),

@@ -39,6 +39,7 @@ toml_edit = { version = "0.25", default-features = false, features = ["parse"] }
 image.workspace = true
 lz4_flex.workspace = true
 tracing-chrome.workspace = true
+wgpu = { version = "30", default-features = false, optional = true }
 
 [target.'cfg(any(windows, target_os = "linux"))'.dependencies]
 bevy_render = { version = "0.20.1", default-features = false, features = ["raw_vulkan_init"] }
@@ -48,7 +49,8 @@ bevy_render = { version = "0.20.1", default-features = false, features = ["raw_v
 main_shader.workspace = true
 
 [features]
-probes = ["game/probes"]
+# The probe of the ray tracing structures runs on wgpu's empty backend.
+probes = ["game/probes", "dep:wgpu", "wgpu/noop"]
 disk-shaders = ["game/disk-shaders", "dep:shader_lookdev"]
 dlss = ["game/dlss"]
 
