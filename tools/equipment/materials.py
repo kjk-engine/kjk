@@ -405,6 +405,21 @@ def scarf(c, i, p):
 
 
 def glove(c, i, p):
+    """A worn work glove of leather: seams with stitches, creases at the joints, rubbed knuckles and a smooth palm.
+
+    `seams` says how strong all of this is. The usual value is 1. With 0 the glove is thin plain leather, for a garment whose original
+    clearly shows something else. `thread` is the colour of the stitches. Without it they are paler than the leather. All places come from
+    the joints of the hand (`glove_lines.py`). The mean brightness stays that of the plain glove."""
+    seams = p.get("seams", 1.0)
+    thin_glove(c, i, p)
+    if seams <= 0:
+        return
+    for k in torch.unique(c.part[i]).tolist():
+        if k >= 0 and c.names[k] in ("glove_l", "glove_r"):
+            sewn_glove(c, i[c.part[i] == k], p, seams, k)
+
+
+def thin_glove(c, i, p):
     """Thin worn leather with creases at the knuckles."""
     cell, mid = c.noise(i, 0.0030, 151, 2), c.noise(i, 0.02, 152)
     crease = ramp((cell - 0.5).abs(), 0.10, 0.0)
@@ -414,6 +429,45 @@ def glove(c, i, p):
     c.roughen(i, (mid - 0.5) * 0.20 + 0.08 * crease)
     c.height[i] -= 0.00012 * crease
     grime(c, i, p, 0.6)
+
+
+def sewn_glove(c, i, p, seams: float, part: int):
+    """The seams, the creases and the wear of one glove, over the plain leather."""
+    import glove_lines
+
+    f = glove_lines.form(c, part)
+    at = torch.searchsorted(f["dots"], i)
+    height, gap, sewn, stitch, hole, worn, sleek, line, low = (f[k][at] for k in ("height", "gap", "sewn", "stitch", "hole", "worn", "sleek", "line", "low"))
+    bright = lambda: ((c.base[i] * (1 - 0.35 * c.line[i, None])).clamp(0, 1) ** (1 / 2.2)).mean()          # as the screen shows it  # noqa: E731
+    plain = bright()
+    # The game draws the narrow grooves from their distance. A weaker glove has narrower ones, and its creases run out first.
+    away = gap + (0.0010 - 0.0004 * sewn) * (1 - seams)
+    ground = ramp(away, 0.0003, -0.0003)
+    c.height[i] += seams * height - torch.clamp(0.0012 * ground - c.cut[i], min=0)
+    c.cut[i] = torch.maximum(c.cut[i], 0.0012 * ground)
+    c.gap[i] = torch.minimum(c.gap[i], away)
+    c.line[i] = torch.maximum(c.line[i], (0.25 + 0.55 * sewn) * ground)
+    # The hollows of this relief, as `settle` works them out for the drawn details.
+    crest, low = ramp(-low, 0.00010, 0.00070) * seams, (seams * low / 0.0008).clamp(0, 1.3)
+    c.hollow[i] = torch.maximum(c.hollow[i], low)
+    beside = ramp(away, 0.0014, 0.0) * seams
+    c.shade[i] = torch.minimum(c.shade[i], 1 - 0.5 * torch.maximum(low.clamp(0, 1), beside))
+    big, mid, small = c.noise(i, 0.030, 154, 3, 2.0), c.noise(i, 0.009, 155, 3, 1.8), c.noise(i, 0.0028, 156, 2)
+    # The dye is uneven, and it is darker where the leather is never touched. On the crests and the knuckles it is rubbed away.
+    c.tint(i, 1 + seams * (0.42 * (big - 0.5) + 0.26 * (mid - 0.5)))
+    c.tint(i, 1 - seams * (0.45 * low.clamp(0, 1) + 0.28 * sewn * ramp(gap, 0.0024, 0.0) + 0.42 * line).clamp(0, 0.72))
+    rub = (ramp(0.75 * worn + 0.55 * (mid - 0.5) + 0.35 * (small - 0.5), 0.12, 0.80) * 0.75 + 0.55 * crest * ramp(mid + 0.4 * small, 0.35, 0.9)).clamp(0, 1) * (1 - low.clamp(0, 1)) * seams
+    c.mix(i, 0.75 * rub, pale_of(p), None, None)
+    c.roughen(i, seams * (0.10 * rub - (0.16 - 0.10 * (mid - 0.5)) * sleek * (1 - 0.5 * low.clamp(0, 1)) + 0.06 * (big - 0.5)))
+    c.tint(i, 1 - 0.10 * seams * sleek)
+    # Dirt dulls the leather beside the grooves, or their edges would shine.
+    c.mix(i, 0.8 * beside, None, 0.85, None)
+    # The threads are paler than the leather, and dirt lies between them.
+    c.tint(i, 1 - 0.45 * seams * hole)
+    dye = lin(p["colour"])
+    thread = lin(p["thread"]) if "thread" in p else 1.4 * dye + np.array((0.135, 0.112, 0.081)) * min(1.0, float(dye.mean()) / 0.05) ** 0.35
+    c.mix(i, seams * stitch * (0.88 + 0.3 * (mid - 0.5)), thread, 0.72, None)
+    c.base[i] *= (plain / bright().clamp_min(1e-6)) ** 2.2
 
 
 def leather(c, i, p):

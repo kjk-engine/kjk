@@ -228,6 +228,8 @@ A material in an outfit file can have these numbers for its wear.
 - `faded` from 0 to 1 makes cloth and leather paler where the sun and long wear reach them. These places are the thighs, the
   seat, the shoulders and the upper back. `faded_colour` is the colour of worn places. `seat` from 0 to 1 makes the seat paler than the
   rest. The trousers of the scoundrel (BS) have 0.8 for the man and 0.7 for the woman.
+- Gloves have seams with stitches, creases at the joints and worn knuckles (`glove_lines.py` finds their places from the bones of the hand). `seams`
+  says how strong all of this is. The usual value is 1, and with 0 the glove is plain thin leather. `thread` is the colour of the stitches.
 - `creases` adds fine creases where the body bends, for cloth that sits close. A usual value is 1, and the denim of the scout (BM) has 1.5.
   On leather it gives a jacket the creases of years. They fan out from the armpits over the chest and the back, and they wind along the
   sleeves. The red suede jacket of the scoundrel (BS) has 1.
