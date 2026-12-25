@@ -644,6 +644,16 @@ impl PipelineCache {
             self.process_queue();
         }
 
+        // kjk: a queued background pipeline may be waiting for its turn
+        // (`set_background`). The caller needs it now, so it becomes urgent
+        // and starts here. Otherwise there would be no task to wait for.
+        if matches!(self.pipelines[id.id()].state, CachedPipelineState::Queued) {
+            self.background.remove(&id.id());
+            let mut pipelines = mem::take(&mut self.pipelines);
+            self.process_pipeline(&mut pipelines[id.id()], id.id());
+            self.pipelines = pipelines;
+        }
+
         let state = &mut self.pipelines[id.id()].state;
         if let CachedPipelineState::Creating(task) = state {
             *state = match bevy_tasks::block_on(task) {
