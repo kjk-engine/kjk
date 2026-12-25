@@ -414,7 +414,7 @@ pub(crate) fn update(
     let ground = primary.get().and_then(|s| s.ground.as_ref());
     if list.area.renew(ground) || view.as_ref().is_some_and(|v| v.is_added()) {
         let area = std::mem::take(&mut list.area);
-        let wind = primary.get().map(AreaWind::of).unwrap_or_default();
+        let wind = primary.get().map_or_else(AreaWind::default, AreaWind::of);
         *list = List {
             area,
             wind: AreaWind {

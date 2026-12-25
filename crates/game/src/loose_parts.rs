@@ -71,8 +71,8 @@ use vfs::resolver::Resolver;
 
 use crate::blasts::Blasts;
 use crate::loose_view::Loose;
-use crate::scene::DrawnBlades;
 use crate::sand_gust::SandGust;
+use crate::scene::DrawnBlades;
 use crate::wind::Wind;
 
 mod comb;
@@ -523,7 +523,7 @@ impl State {
         (transforms, histories, (wind, strong, blasts)): (
             &Query<&mut Transform>,
             &Histories,
-            (&Wind, Option<(SandGust, f32)>, &Blasts),
+            Blowing,
         ),
     ) {
         let Ok(placed) = transforms.get(worn.root) else {
@@ -782,6 +782,9 @@ struct Totals {
 /// which no robe shows. The games do not read them as metres a second
 /// either: their sway takes 20 times them (`dangly`).
 const CLOTH_WIND_GAIN: f32 = 5.0;
+/// All that blows on cloth: the area's wind, the strong gust over its sand with
+/// the time in seconds, and the blasts.
+type Blowing<'a> = (&'a Wind, Option<(SandGust, f32)>, &'a Blasts);
 /// How fast the strong gust over an area's sand (`sand_gust`) blows on cloth
 /// at its height, in metres a second.
 const STRONG_WIND_MPS: f32 = 11.0;
