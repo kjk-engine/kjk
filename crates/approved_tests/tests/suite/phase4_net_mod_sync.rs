@@ -1115,8 +1115,11 @@ engine_api = "0.2"
             path: Some(bad_path),
             namespace: None,
             enabled: true,
+            hidden_files: Vec::new(),
         }],
         rules_override: None,
+        foundation: Default::default(),
+        manager: Default::default(),
     };
     let err = match LoadedProfile::from_profile_with_trust(
         profile,
@@ -1146,8 +1149,11 @@ engine_api = "0.2"
             path: Some(revoked_path),
             namespace: None,
             enabled: true,
+            hidden_files: Vec::new(),
         }],
         rules_override: None,
+        foundation: Default::default(),
+        manager: Default::default(),
     };
     let err = match LoadedProfile::from_profile_with_trust(
         profile,

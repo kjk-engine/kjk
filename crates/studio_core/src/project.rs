@@ -119,6 +119,10 @@ pub struct Project {
     pub authors: Vec<String>,
     /// Optional description written to `[mod].description`.
     pub description: Option<String>,
+    /// The short name of the licence, written to `[mod].license`.
+    pub license: Option<String>,
+    /// The address of the mod's repository, written to `[mod].repository`.
+    pub repository: Option<String>,
     /// Whether co-op hosts may redistribute the packed `.kjkmod` archive.
     pub redistributable: bool,
     /// Required mod ids (`[requires].mods`).
@@ -205,6 +209,8 @@ impl Project {
             version: "0.1.0".to_string(),
             authors: Vec::new(),
             description: None,
+            license: None,
+            repository: None,
             redistributable: true,
             requires_mods: Vec::new(),
             folder,
@@ -825,10 +831,15 @@ impl Project {
             let list: Vec<String> = self.authors.iter().map(|a| crate::quoted(a)).collect();
             out.push_str(&format!("authors = [{}]\n", list.join(", ")));
         }
-        if let Some(desc) = &self.description
-            && !desc.trim().is_empty()
-        {
-            out.push_str(&format!("description = {}\n", crate::quoted(desc)));
+        let described = [
+            ("description", &self.description),
+            ("license", &self.license),
+            ("repository", &self.repository),
+        ];
+        for (key, text) in described {
+            if let Some(text) = text.as_ref().filter(|text| !text.trim().is_empty()) {
+                out.push_str(&format!("{key} = {}\n", crate::quoted(text)));
+            }
         }
         if !self.requires_mods.is_empty() {
             let list: Vec<String> = self
@@ -1245,6 +1256,8 @@ impl Project {
             version: manifest.version,
             authors: manifest.authors,
             description: manifest.description,
+            license: manifest.license,
+            repository: manifest.repository,
             redistributable: manifest.redistributable,
             requires_mods: manifest.requires_mods,
             folder: folder.to_path_buf(),

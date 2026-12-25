@@ -83,23 +83,10 @@ fn sdk_docs_and_skill_exist_with_tier1_contracts() {
 #[test]
 fn tier1_templates_and_parity_contracts_validate() {
     approved_tests::init_stage_plugins();
-    let rules_mod = ModManifest::from_toml(
-        include_str!("../../../kjk/templates/mod/tier1-rules/mod.toml")
-            .replace("{{ID}}", "sample.rules")
-            .replace("{{NAME}}", "Sample Rules")
-            .replace("{{GAME}}", "k1")
-            .as_str(),
-    )
-    .expect("tier1-rules manifest");
     let recs_mod = ModManifest::from_toml(
-        &include_str!("../../../kjk/templates/mod/tier1-records/mod.toml")
-            .replace("{{ID}}", "sample.records")
-            .replace("{{NAME}}", "Sample Records")
-            .replace("{{GAME}}", "tsl"),
+        "[mod]\nid = \"sample.records\"\nname = \"Sample Records\"\nversion = \"0.1.0\"\ngame = \"tsl\"\nengine_api = \"0.1\"\n[capabilities]\nrecords = true\n",
     )
-    .expect("tier1-records manifest");
-    assert_eq!(rules_mod.engine_api, "0.1");
-    assert_eq!(recs_mod.game, Game::Kotor2);
+    .expect("a manifest with records");
 
     let mut book = RuleBook::defaults();
     let changed = book
@@ -121,6 +108,7 @@ fn tier1_templates_and_parity_contracts_validate() {
             profile_index: Some(0),
         }],
         Some(Game::Kotor2),
+        &approved_tests::engine(Some(Game::Kotor2)),
     )
     .expect("solve single");
     assert_eq!(solved.mods.len(), 1);

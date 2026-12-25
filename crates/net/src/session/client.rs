@@ -161,6 +161,7 @@ pub struct ClientConfig {
     pub rules: Arc<sim::RuleBook>,
     /// Client-only mod display IDs sent over the reliable stream after join
     /// so the host's lobby can display them without inflating `Connect`.
+    /// [`Client::set_client_mods`] changes them.
     pub client_mod_names: Vec<String>,
     /// How long each handshake waits for the host before it gives up
     /// (`handshake::GIVE_UP_US` by default). A join by code waits longer.
@@ -1778,6 +1779,17 @@ impl Client {
         self.send_lobby(&Message::Ready(on));
     }
 
+    /// Tells the host's lobby which client-only mods this player has in the
+    /// session that the lobby is set to. It sends nothing when the lobby
+    /// already knows them.
+    pub fn set_client_mods(&mut self, mods: &[String]) {
+        if self.config.client_mod_names == mods {
+            return;
+        }
+        self.config.client_mod_names = mods.to_vec();
+        self.send_lobby(&Message::ClientMods(mods.to_vec()));
+    }
+
     fn send_lobby(&mut self, message: &Message<'_>) {
         if let State::Connected(session) = &mut self.state {
             session.send(message);
@@ -1870,6 +1882,16 @@ impl Client {
     /// The rule book this client's worlds play by (`ClientConfig::rules`).
     pub fn rules(&self) -> Arc<sim::RuleBook> {
         Arc::clone(&self.config.rules)
+    }
+
+    /// Plays this client's worlds by `rules`. A guest does not know which of
+    /// its mods the host's session has until the host starts it, and the mods
+    /// decide the rules. Call it before the first level is provided.
+    pub fn set_rules(&mut self, rules: Arc<sim::RuleBook>) {
+        if let State::Connected(session) = &mut self.state {
+            session.rules = Arc::clone(&rules);
+        }
+        self.config.rules = rules;
     }
 
     /// The token that takes this seat back after a timeout

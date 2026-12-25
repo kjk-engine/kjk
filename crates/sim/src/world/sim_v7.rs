@@ -2474,6 +2474,21 @@ fn finish_classic_cast(
         delivery: CastDelivery::Script,
     };
     if to_shaped {
+        let own_row = level.scripts().and_then(|library| {
+            let shapes = crate::combat::force::Shapes::of(Some(&**library));
+            let (power, rank) = shapes.of_mod_row(pending.spell_row)?;
+            crate::combat::force::own_row(power, rank, library)
+        });
+        if let Some(row) = own_row {
+            let stand_in = Cast {
+                row,
+                ..cast.clone()
+            };
+            world
+                .resource_mut::<super::scripts::StandIns>()
+                .0
+                .push(stand_in);
+        }
         world
             .resource_mut::<super::scripts::ShapedCasts>()
             .0
@@ -3777,18 +3792,9 @@ pub(crate) fn cleanup_deactivated_mod(world: &mut World, mod_index: u16) {
         .resource_mut::<ModFacingGoals>()
         .0
         .retain(|_, entry| entry.owner_mod != mod_index);
-    let mine = |l: &Lasting| l.spell == MOD_ROUND_SPELL && l.third == u32::from(mod_index);
     let mut q = world.query::<&mut Fighting>();
     for mut fighting in q.iter_mut(world) {
-        let f = &mut fighting.0;
-        for slot in &mut f.effects.lasting {
-            if slot.as_ref().is_some_and(mine) {
-                *slot = None;
-            }
-        }
-        if f.pack.shield.is_some_and(|s| s.row == MOD_ROUND_SPELL) {
-            f.pack.shield = None;
-        }
+        end_mod_rounds(&mut fighting.0, mod_index);
     }
     world
         .resource_mut::<crate::components::ModComponentTables>()
@@ -3797,6 +3803,20 @@ pub(crate) fn cleanup_deactivated_mod(world: &mut World, mod_index: u16) {
     if mod_pause.owner_mod == Some(u32::from(mod_index)) {
         mod_pause.owner_mod = None;
         mod_pause.reason_tag = None;
+    }
+}
+
+/// Ends the temporary round modifiers of the mod `mod_index` on `f`, and its
+/// round spell shield.
+pub(super) fn end_mod_rounds(f: &mut Fighter, mod_index: u16) {
+    let mine = |l: &Lasting| l.spell == MOD_ROUND_SPELL && l.third == u32::from(mod_index);
+    for slot in &mut f.effects.lasting {
+        if slot.as_ref().is_some_and(mine) {
+            *slot = None;
+        }
+    }
+    if f.pack.shield.is_some_and(|s| s.row == MOD_ROUND_SPELL) {
+        f.pack.shield = None;
     }
 }
 

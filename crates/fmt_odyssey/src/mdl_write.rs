@@ -871,12 +871,11 @@ impl<'a> Writer<'a> {
         self.put_u32(header, fn1);
         self.put_u32(header + 4, fn2);
 
-        let (bounds, radius, average) = if self.options.recompute_bounds {
-            compute_points_bounds(&mesh.positions)
-        } else {
-            let (_, r, avg) = compute_points_bounds(&mesh.positions);
-            (mesh.bounds, r, avg)
-        };
+        // A lightsaber blade without vertices has nothing to compute a box
+        // from. Its box is the only place that has the blade's length.
+        let keep_box = !self.options.recompute_bounds || (mesh.saber && vcount == 0);
+        let (computed, radius, average) = compute_points_bounds(&mesh.positions);
+        let bounds = if keep_box { mesh.bounds } else { computed };
         for (i, &v) in bounds.iter().enumerate() {
             self.put_f32(header + 20 + i * 4, v);
         }

@@ -544,6 +544,21 @@ pub struct AreaFile {
     pub sun: Option<Sun>,
 }
 
+impl AreaFile {
+    /// The name and the place of each thing that the file puts into the area.
+    pub fn places(&self) -> impl Iterator<Item = (&str, [f32; 3])> {
+        let props = self.props.iter().map(|prop| (&prop.name, prop.position));
+        let panels = (self.panels.iter()).map(|panel| (&panel.name, panel.position));
+        let effects = self.effects.iter().map(|effect| (&effect.name, effect.at));
+        let lights = self.lights.iter().map(|light| (&light.name, light.at));
+        let lamps = self.lamps.iter().map(|lamp| (&lamp.name, lamp.at));
+        (props.chain(panels).chain(effects))
+            .chain(lights)
+            .chain(lamps)
+            .map(|(name, at)| (name.as_str(), at))
+    }
+}
+
 /// `the <kind> "<name>"`, the owner named in an entry's errors.
 fn owner(kind: EntryKind, name: &str) -> String {
     format!("the {} {name:?}", kind.word())

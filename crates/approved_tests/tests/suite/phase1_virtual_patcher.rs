@@ -1007,8 +1007,11 @@ fn store_cache_manifest_collision_extra_files_and_invalidation() {
             path: None,
             namespace: None,
             enabled: true,
+            hidden_files: Vec::new(),
         }],
         rules_override: None,
+        foundation: Default::default(),
+        manager: Default::default(),
     };
     let mount = ProfileMount::stage(profile, None, &install_dir, None).expect("stage mount");
     let index = DirIndex::build(&install_dir).expect("index");
@@ -1381,6 +1384,30 @@ fn negative_and_utf8_safety_regressions() {
     );
     let err = run_mod(&world, &bad_tlk_mod, None).expect_err("missing TLK must fail cleanly");
     assert!(matches!(err, PatchError::MissingModFile(_)), "got {err:?}");
+
+    // 6. An include file in [CompileList] is skipped, as nwnnsscomp and
+    // HoloPatcher skip it. Spice of Life lists its include file this way.
+    let include_mod = root.join("compile_include");
+    write_fixture_files(
+        &include_mod,
+        &[
+            (
+                "tslpatchdata/changes.ini",
+                b"[CompileList]\nReplace0=inc_spice.nss\nReplace1=use_spice.nss\n",
+            ),
+            (
+                "tslpatchdata/inc_spice.nss",
+                b"int SpiceDose() { return 3; }\n",
+            ),
+            (
+                "tslpatchdata/use_spice.nss",
+                b"#include \"inc_spice\"\nvoid main() { int dose = SpiceDose(); }\n",
+            ),
+        ],
+    );
+    let out = run_mod(&world, &include_mod, None).expect("an include file must not fail the mod");
+    assert!(out.files.contains_key("override/use_spice.ncs"));
+    assert!(!out.files.contains_key("override/inc_spice.ncs"));
 
     let _ = fs::remove_dir_all(&root);
 }

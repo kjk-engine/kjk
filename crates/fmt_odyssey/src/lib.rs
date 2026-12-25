@@ -201,7 +201,7 @@ pub fn module_of(template: &str) -> Option<&str> {
     template.split_once(OWN).map(|(_, module)| module)
 }
 
-pub use text::{CodePage, code_page, code_page_bytes};
+pub use text::{CodePage, code_page, code_page_bytes, written_bytes};
 
 /// Whether a field of the games' text tables holds nothing: empty, or
 /// `****`, which a 2DA writes for an empty cell and a layout for a room it

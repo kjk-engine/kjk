@@ -14,6 +14,7 @@ fmt_odyssey.workspace = true
 getrandom.workspace = true
 level_data.workspace = true
 mod_abi.workspace = true
+mod_assets.workspace = true
 rules.workspace = true
 script_ncs.workspace = true
 serde.workspace = true

@@ -169,13 +169,23 @@ impl ProvenanceTracker {
         }
     }
 
+    /// The known fields of `record` from the name `first` on, in the order of
+    /// their names. The fields of all records are in one sorted map, and a mod
+    /// can have many thousands of records, so this does not look at the others.
+    fn fields_from<'a>(
+        &'a self,
+        record: &'a RecordId,
+        first: &str,
+    ) -> impl Iterator<Item = (&'a (RecordId, String), &'a FieldOrigin)> {
+        self.provenance
+            .range((record.clone(), first.to_string())..)
+            .take_while(move |((r, _), _)| r == record)
+    }
+
     fn record_delete(&mut self, record: &RecordId, mod_id: &str, file: &str) {
         let del_key = Self::delete_key(record);
-        let keys: Vec<(RecordId, String)> = self
-            .provenance
-            .keys()
-            .filter(|(r, _)| r == record)
-            .cloned()
+        let keys: Vec<(RecordId, String)> = (self.fields_from(record, ""))
+            .map(|(key, _)| key.clone())
             .collect();
         let mut reported_mods = BTreeSet::new();
         for key in keys {
@@ -194,7 +204,14 @@ impl ProvenanceTracker {
                 });
             }
         }
-        self.keyed_list_items.retain(|(r, _, _), _| r != record);
+        let first = (record.clone(), String::new(), String::new());
+        let items: Vec<_> = (self.keyed_list_items.range(first..))
+            .map(|(key, _)| key.clone())
+            .take_while(|(r, _, _)| r == record)
+            .collect();
+        for item in items {
+            self.keyed_list_items.remove(&item);
+        }
         self.provenance.insert(
             (record.clone(), del_key.to_string()),
             FieldOrigin {
@@ -305,18 +322,19 @@ impl ProvenanceTracker {
                 }
             }
             let prefix = format!("{field_lower}.");
-            for ((r, k), prev) in &self.provenance {
-                if r == record && k.starts_with(&prefix) && prev.mod_id != mod_id {
-                    self.conflicts.push(ConflictDiagnostic {
-                        record: record.clone(),
-                        field: k.clone(),
-                        winner_mod: mod_id.to_string(),
-                        winner_file: file.to_string(),
-                        previous_mod: prev.mod_id.clone(),
-                        previous_file: prev.file.clone(),
-                    });
-                }
-            }
+            let below: Vec<ConflictDiagnostic> = (self.fields_from(record, &prefix))
+                .take_while(|((_, k), _)| k.starts_with(&prefix))
+                .filter(|(_, prev)| prev.mod_id != mod_id)
+                .map(|((_, k), prev)| ConflictDiagnostic {
+                    record: record.clone(),
+                    field: k.clone(),
+                    winner_mod: mod_id.to_string(),
+                    winner_file: file.to_string(),
+                    previous_mod: prev.mod_id.clone(),
+                    previous_file: prev.file.clone(),
+                })
+                .collect();
+            self.conflicts.extend(below);
         }
 
         self.provenance.insert(
@@ -1731,7 +1749,7 @@ fn update_existing_gff_value(
             Ok(())
         }
         (GffValue::String(bytes), FieldValue::Str(s)) => {
-            *bytes = fmt_odyssey::code_page_bytes(s);
+            *bytes = fmt_odyssey::written_bytes(s);
             Ok(())
         }
         (GffValue::ResRef(bytes), FieldValue::Str(s)) => {
@@ -1739,7 +1757,7 @@ fn update_existing_gff_value(
             Ok(())
         }
         (GffValue::LocString(loc), FieldValue::Str(s)) => {
-            loc.strings = vec![(0, fmt_odyssey::code_page_bytes(s))];
+            loc.strings = vec![(0, fmt_odyssey::written_bytes(s))];
             Ok(())
         }
         (GffValue::LocString(loc), FieldValue::Table(map)) => {
@@ -1789,7 +1807,7 @@ fn new_gff_value(val: &FieldValue, label: &str) -> Result<GffValue, String> {
             }
         }
         FieldValue::Float(f) => Ok(GffValue::Float((*f as f32).to_bits())),
-        FieldValue::Str(s) => Ok(GffValue::String(fmt_odyssey::code_page_bytes(s))),
+        FieldValue::Str(s) => Ok(GffValue::String(fmt_odyssey::written_bytes(s))),
         FieldValue::Array(items) => {
             let mut structs = Vec::with_capacity(items.len());
             for item in items {
@@ -1860,7 +1878,7 @@ fn table_to_locstring(
         let FieldValue::Str(s) = text_val else {
             return Err(format!("`{label}.text` must be a string"));
         };
-        strings.push((0u32, fmt_odyssey::code_page_bytes(s)));
+        strings.push((0u32, fmt_odyssey::written_bytes(s)));
     }
     Ok(LocString { strref, strings })
 }
@@ -1977,10 +1995,10 @@ fn gff_value_equals(val: &GffValue, expected: &FieldValue) -> bool {
         (v, FieldValue::Int(i)) => v.int() == Some(*i),
         (GffValue::Float(bits), FieldValue::Float(f)) => (*f as f32).to_bits() == *bits,
         (GffValue::Double(bits), FieldValue::Float(f)) => f.to_bits() == *bits,
-        (GffValue::String(bytes), FieldValue::Str(s)) => bytes == &fmt_odyssey::code_page_bytes(s),
+        (GffValue::String(bytes), FieldValue::Str(s)) => bytes == &fmt_odyssey::written_bytes(s),
         (GffValue::ResRef(bytes), FieldValue::Str(s)) => bytes == s.as_bytes(),
         (GffValue::LocString(loc), FieldValue::Str(s)) => {
-            let encoded = fmt_odyssey::code_page_bytes(s);
+            let encoded = fmt_odyssey::written_bytes(s);
             loc.strings.iter().any(|(_, text)| text == &encoded)
         }
         _ => false,

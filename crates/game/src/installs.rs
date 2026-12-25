@@ -29,6 +29,10 @@ pub struct Install {
     /// log is set up, so a line logged there is lost.
     notes: Vec<String>,
     patch_errors: Vec<String>,
+    patch_failures: Vec<PatchFailure>,
+    asset_failures: Vec<AssetFailure>,
+    /// Where the converted models and pictures of the profile's mods are.
+    asset_store: Option<store::Store>,
     profile_mount: Option<ProfileMount>,
     /// Sim-only profile digest used for multiplayer join checks and replays.
     sim_profile_digest: Option<[u8; 32]>,
@@ -82,7 +86,9 @@ fn find_install(discovery: &Discovery, game: Game) -> Result<&vfs::Install, Stri
         })
 }
 
-fn default_vpatch_store() -> store::Store {
+/// The store of the files that kjk makes from mods: patched game files, and
+/// converted models and pictures.
+pub fn mod_store() -> store::Store {
     crate::store_verbs::opened()
         .unwrap_or_else(|_| store::Store::at(std::env::temp_dir().join("kjk-vpatch-store")))
 }
@@ -189,6 +195,26 @@ pub fn check_ja_assets_requirement(
     Ok(())
 }
 
+/// Refuses to replay a recording that was made with Jedi Academy when
+/// Jedi Academy is not installed and one of the recording's mods needs it.
+/// Without that mod, the replay would differ from the recording. A mod that
+/// requires such a mod is never there alone, so the message names the mod
+/// that needs Jedi Academy itself.
+pub fn check_replay_mods(
+    solved_mods: &[record::SolvedMod],
+    ja_installed: bool,
+) -> Result<(), String> {
+    let needs = (solved_mods.iter()).find(|solved| solved.manifest.needs_jedi_academy());
+    match needs {
+        Some(solved) if !ja_installed => Err(format!(
+            "The recording was made with the mod {:?}, which needs Jedi Academy, and kjk cannot find Jedi Academy (set {}).",
+            solved.manifest.id,
+            Game::JediAcademy.env_var()
+        )),
+        _ => Ok(()),
+    }
+}
+
 /// `game`'s install, opened once a process (a caller asking while another
 /// thread opens it waits for that one; one that failed is tried again).
 /// A game not found says why its folder was refused, when one was.
@@ -205,7 +231,7 @@ pub fn open_with_profile(
     loaded: &crate::profile::LoadedProfile,
     manifest: Option<&CleanManifest>,
 ) -> Result<Arc<Install>, String> {
-    let store = default_vpatch_store();
+    let store = mod_store();
     open_with_profile_in_store(discovery, game, loaded, manifest, &store)
 }
 
@@ -254,6 +280,69 @@ pub fn open_with_profile_in_store_with_ja(
     )
 }
 
+/// The profiles that the games play now, at most one for each game.
+static PLAYED: Mutex<Vec<Arc<crate::profile::LoadedProfile>>> = Mutex::new(Vec::new());
+
+/// Tells the readers that no session hands a profile to which profiles the
+/// games play now ([`open_played`]). A run starts with the profile of
+/// `--profile`, or with the active profile of each game. A session then
+/// plays its own profile alone. Back on the main menu, the games play the
+/// profiles of the start again (`session_flow::play_menu_profiles`).
+pub fn play_profiles(profiles: Vec<Arc<crate::profile::LoadedProfile>>) {
+    *PLAYED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = profiles;
+}
+
+/// The profile that `game` plays now ([`play_profiles`]).
+pub fn played(game: Game) -> Option<Arc<crate::profile::LoadedProfile>> {
+    let profiles = PLAYED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let loaded = profiles.iter().find(|loaded| loaded.profile.game == game);
+    loaded.cloned()
+}
+
+/// `game`'s install with the profile that it plays now, for the readers that
+/// no session hands a profile to: the main menu, the character creation, the
+/// music and the movies. A profile that does not open leaves the game alone,
+/// so that the main menu still opens.
+pub fn open_played(discovery: &Discovery, game: Game) -> Result<Arc<Install>, String> {
+    let Some(loaded) = played(game) else {
+        return open(discovery, game);
+    };
+    open_with_profile(discovery, game, &loaded, None).or_else(|why| {
+        bevy::log::warn!(target: "installs", game = game.key(), %why, "the profile does not open, so its mods are left out");
+        open(discovery, game)
+    })
+}
+
+/// Opens the profile of each game that plays one, each on a thread of its
+/// own, so that the main menu changes between the games at once.
+pub fn warm_played() {
+    for game in [Game::Kotor1, Game::Kotor2] {
+        if played(game).is_some() {
+            std::thread::spawn(move || {
+                if let Ok(install) = open_played(&crate::discover(), game) {
+                    let _ = install.base();
+                }
+            });
+        }
+    }
+}
+
+/// Forgets every opened install, so that the next caller reads the files
+/// again. A program that opens the profile of the mod manager many times
+/// calls this after each time. Otherwise it would keep an install for every
+/// profile that the player ever had, and it would not see a file that was
+/// added to the game folder.
+pub fn close_all() {
+    OPENED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clear();
+}
+
 /// The campaigns this machine may begin a new game of: the KOTOR games
 /// found, K1's first.
 pub fn campaigns(discovery: &Discovery) -> Vec<Game> {
@@ -268,6 +357,12 @@ pub fn campaigns(discovery: &Discovery) -> Vec<Game> {
 /// (whose installer then says the module is missing). No module name is
 /// in both games.
 pub fn game_of_module(discovery: &Discovery, module: &str) -> Game {
+    base_game_of_module(discovery, module).unwrap_or(Game::Kotor1)
+}
+
+/// The KOTOR game whose install has module `module`, K1's first. It is
+/// `None` when neither install has it, as for a module that a mod adds.
+pub fn base_game_of_module(discovery: &Discovery, module: &str) -> Option<Game> {
     let has = |game| {
         open(discovery, game).is_ok_and(|install| {
             Resolver::modules_of_install(&install.index)
@@ -278,7 +373,6 @@ pub fn game_of_module(discovery: &Discovery, module: &str) -> Game {
     [Game::Kotor1, Game::Kotor2]
         .into_iter()
         .find(|game| has(*game))
-        .unwrap_or(Game::Kotor1)
 }
 
 /// The KOTOR game for `module`, preferring `profile`'s declared game when a
@@ -337,7 +431,12 @@ fn opened(
         return Ok(install.clone());
     }
     let started = Instant::now();
-    let index = Arc::new(DirIndex::of_install(found).map_err(|error| error.to_string())?);
+    let own_files = profile.as_ref().map(|(_, mount, ..)| mount.profile.clone());
+    let index = match &own_files {
+        Some(profile) => DirIndex::of_install_for(found, profile),
+        None => DirIndex::of_install(found),
+    };
+    let index = Arc::new(index.map_err(|error| error.to_string())?);
     let index_ms = started.elapsed().as_secs_f64() * 1000.0;
     let (
         profile_mount,
@@ -351,10 +450,13 @@ fn opened(
         client_only_mods,
         loaded,
         purity,
-        patch_errors,
+        patch_failures,
+        asset_failures,
+        asset_store,
         pre_base,
     ) = match profile {
         Some((_, mut mount, loaded, store)) => {
+            let asset_failures = convert_mod_assets(found.game, &mut mount, store)?;
             let mut level_data = crate::level_data::LevelData::from_profile(
                 &loaded.solved_mods,
                 &loaded.sources,
@@ -388,7 +490,7 @@ fn opened(
             // classification and sim overlay hashing reuse the same walk.
             for (_, dir) in mount.overlay_dirs() {
                 if !materialization.built_indices.contains_key(dir) {
-                    let built = DirIndex::of_mod_folder(dir).map_err(|error| error.to_string())?;
+                    let built = mount.folder_index(dir).map_err(|error| error.to_string())?;
                     materialization
                         .built_indices
                         .insert(dir.to_path_buf(), Arc::new(built));
@@ -536,9 +638,11 @@ fn opened(
                 wasm_mods,
                 level_data,
                 client_only_mods,
-                Some(refined),
+                Some(refined.without_failed_patches(&materialization.errors)),
                 purity,
                 materialization.errors,
+                asset_failures,
+                Some(store.clone()),
                 pre_base,
             )
         }
@@ -555,14 +659,17 @@ fn opened(
             None,
             InstallPurity::Unknown,
             Vec::new(),
+            Vec::new(),
+            None,
             None,
         ),
     };
-    let mut notes: Vec<String> = [found.workshop_note(), found.ja_mod_note()]
+    let mut notes: Vec<String> = [found.workshop_note(own_files.as_ref()), found.ja_mod_note()]
         .into_iter()
         .flatten()
         .collect();
-    notes.extend(patch_errors.iter().cloned());
+    notes.extend(patch_failures.iter().map(PatchFailure::message));
+    notes.extend(asset_failures.iter().map(AssetFailure::message));
     notes.extend(level_data.changes.iter().map(ToString::to_string));
     notes.extend(level_data.notes.iter().cloned());
     let install = Arc::new(Install {
@@ -570,7 +677,10 @@ fn opened(
         index,
         index_ms,
         notes,
-        patch_errors,
+        patch_errors: patch_failures.iter().map(PatchFailure::message).collect(),
+        patch_failures,
+        asset_failures,
+        asset_store,
         profile_mount,
         sim_profile_digest,
         full_profile_digest: OnceLock::new(),
@@ -679,21 +789,82 @@ fn content_stamp(
     *hasher.finalize().as_bytes()
 }
 
+/// A `tsl_patch` layer that failed or panicked while kjk built it. The run
+/// skips the layer (issue `M107`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PatchFailure {
+    pub layer: String,
+    pub panicked: bool,
+    pub error: String,
+}
+
+impl PatchFailure {
+    /// The note that the run logs for the failure.
+    pub fn message(&self) -> String {
+        let what = if self.panicked { "panicked" } else { "failed" };
+        format!(
+            "tsl_patch layer {:?} {what} and was skipped: {}",
+            self.layer, self.error
+        )
+    }
+}
+
 #[derive(Default)]
 struct PatchMaterialization {
-    errors: Vec<String>,
+    errors: Vec<PatchFailure>,
     built_indices: BTreeMap<PathBuf, Arc<DirIndex>>,
     reusable_pre_base: Option<Resolver>,
 }
 
-fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
-    if let Some(s) = payload.downcast_ref::<&str>() {
-        (*s).to_string()
-    } else if let Some(s) = payload.downcast_ref::<String>() {
-        s.clone()
-    } else {
-        "unknown panic".to_string()
+/// A model or a picture of a mod folder that kjk could not convert. The game
+/// goes on without that file (issue `M209`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AssetFailure {
+    pub layer: String,
+    pub failure: mod_assets::Failure,
+}
+
+impl AssetFailure {
+    /// The note that the run logs for the failure.
+    pub fn message(&self) -> String {
+        format!(
+            "kjk leaves out a file of the mod {:?}. {}",
+            self.layer, self.failure
+        )
     }
+}
+
+/// Converts the models and pictures of each mod folder of `mount` and adds
+/// them to the folder's files. It runs before the patchers do, because a
+/// patcher works on the files of the mods before it.
+fn convert_mod_assets(
+    game: Game,
+    mount: &mut ProfileMount,
+    store: &store::Store,
+) -> Result<Vec<AssetFailure>, String> {
+    let mut failures = Vec::new();
+    let folders = (mount.active_layers.iter_mut()).filter(|l| l.kind == LayerKind::ModFolder);
+    for layer in folders {
+        let done = mod_assets::convert_folder(&layer.path, game, store)
+            .map_err(|error| format!("reading the mod {:?}: {error}", layer.name))?;
+        if done.made > 0 {
+            bevy::log::info!(
+                target: "installs",
+                layer = %layer.name,
+                "converted {} model(s) and picture(s) of the mod",
+                done.made
+            );
+        }
+        layer.converted = done.files;
+        failures.extend(done.failures.into_iter().map(|failure| AssetFailure {
+            layer: layer.name.clone(),
+            failure,
+        }));
+    }
+    for failure in &failures {
+        bevy::log::warn!(target: "installs", game = game.key(), "{}", failure.message());
+    }
+    Ok(failures)
 }
 
 fn materialize_profile_patches(
@@ -782,7 +953,7 @@ fn materialize_profile_patches(
             patcher::materialize_cached(store, &base, &[step])
         }));
 
-        match outcome {
+        let (panicked, error) = match outcome {
             Ok(Ok(cached)) => {
                 bevy::log::info!(
                     target: "installs",
@@ -796,22 +967,19 @@ fn materialize_profile_patches(
                 );
                 mount.attach_tsl_patch_overlay(active_idx, cached.dir);
                 last_resolver = None;
+                continue;
             }
-            Ok(Err(error)) => {
-                let msg = format!("tsl_patch layer {layer_name:?} failed and was skipped: {error}");
-                bevy::log::warn!(target: "installs", game = game.key(), "{msg}");
-                out.errors.push(msg);
-                mount.profile.layers[profile_idx].enabled = false;
-            }
-            Err(panic_payload) => {
-                let detail = panic_message(&*panic_payload);
-                let msg =
-                    format!("tsl_patch layer {layer_name:?} panicked and was skipped: {detail}");
-                bevy::log::warn!(target: "installs", game = game.key(), "{msg}");
-                out.errors.push(msg);
-                mount.profile.layers[profile_idx].enabled = false;
-            }
-        }
+            Ok(Err(error)) => (false, error.to_string()),
+            Err(panic_payload) => (true, mod_assets::panic_message(&*panic_payload)),
+        };
+        let failure = PatchFailure {
+            layer: layer_name,
+            panicked,
+            error,
+        };
+        bevy::log::warn!(target: "installs", game = game.key(), "{}", failure.message());
+        out.errors.push(failure);
+        mount.profile.layers[profile_idx].enabled = false;
     }
 
     mount
@@ -1292,7 +1460,12 @@ impl Install {
     /// [`Self::full_profile_digest`].
     #[doc(hidden)]
     pub fn full_profile_digest_at_edition(&self, edition: u64) -> Option<[u8; 32]> {
-        let mount = self.profile_mount.as_ref()?;
+        // A profile that loads only the game, such as the mod manager's
+        // Default profile, has no digest, as no profile has none.
+        let mount = self
+            .profile_mount
+            .as_ref()
+            .filter(|mount| !mount.is_stock_equivalent())?;
         let overlay_digest = mount.content_digest().ok().flatten();
         let rec_digest = self.record_db.as_deref().map(record::RecordDB::digest);
         let has_powers = !self.power_shapes.is_empty();
@@ -1454,13 +1627,17 @@ impl Install {
     pub fn fast_world_digest(&self) -> Option<[u8; 32]> {
         let mut world = vfs::fingerprint::fast_world_digest(self.game, &self.index).ok()?;
         let lent = self.base().ok().and_then(Resolver::lent_digest);
-        if lent.is_some() || self.profile_mount.is_some() {
+        // A profile that loads what no profile loads (such as the `Default`
+        // profile) keeps the digest of an unprofiled install, so its caches
+        // are shared with runs without a profile.
+        let profiled = (self.profile_mount.as_ref()).filter(|mount| !mount.is_stock_equivalent());
+        if lent.is_some() || profiled.is_some() {
             let mut hasher = blake3::Hasher::new();
             hasher.update(&world);
             if let Some(lent) = lent {
                 hasher.update(&lent);
             }
-            if let Some(mount) = &self.profile_mount {
+            if let Some(mount) = profiled {
                 hasher.update(b"kjk-profile-v2");
                 hasher.update(&mount.profile.digest());
                 hasher.update(&[
@@ -1468,7 +1645,7 @@ impl Install {
                     u8::from(mount.profile.uses_workshop()),
                 ]);
                 for (layer_name, dir) in mount.overlay_dirs() {
-                    let index = DirIndex::of_mod_folder(dir).ok()?;
+                    let index = mount.folder_index(dir).ok()?;
                     hasher.update(&(layer_name.len() as u64).to_le_bytes());
                     hasher.update(layer_name.as_bytes());
                     for (rel, path, size, modified) in index.iter_with_meta() {
@@ -1529,12 +1706,26 @@ impl Install {
         current: &Resolver,
         restack_tables: bool,
     ) -> Result<Resolver, String> {
-        let Some(mount) = &self.profile_mount else {
+        let Some((mount, _)) = self.fresh_mount()? else {
             return Ok(current.clone());
         };
         current
-            .remount_mod_folders(mount, restack_tables)
+            .remount_mod_folders(&mount, restack_tables)
             .map_err(|error| error.to_string())
+    }
+
+    /// This install's mount with the models and pictures of its mod folders
+    /// converted again, and those that failed. A file that did not change
+    /// comes from the store.
+    fn fresh_mount(&self) -> Result<Option<(ProfileMount, Vec<AssetFailure>)>, String> {
+        let Some(mut mount) = self.profile_mount.clone() else {
+            return Ok(None);
+        };
+        let failures = match &self.asset_store {
+            Some(store) => convert_mod_assets(self.game, &mut mount, store)?,
+            None => Vec::new(),
+        };
+        Ok(Some((mount, failures)))
     }
 
     /// Re-mounts the profile's loose `ModFolder` layers into a fresh [`Install`]
@@ -1542,8 +1733,12 @@ impl Install {
     /// clearing the cached `base` resolver so `Rows`, `Rulebook`, and
     /// `mod_txi_impact` rebuild cleanly when requested.
     pub fn remount_mods(&self) -> Result<Install, String> {
+        let (profile_mount, asset_failures) = match self.fresh_mount()? {
+            Some((mount, failures)) => (Some(mount), failures),
+            None => (None, Vec::new()),
+        };
         let pre_base = match self.base.get() {
-            Some((Ok(existing), _)) => match &self.profile_mount {
+            Some((Ok(existing), _)) => match &profile_mount {
                 Some(mount) => Some(
                     existing
                         .remount_mod_folders(mount, true)
@@ -1553,7 +1748,7 @@ impl Install {
             },
             _ => None,
         };
-        let mod_txi_impact = match &self.profile_mount {
+        let mod_txi_impact = match &profile_mount {
             Some(mount) => {
                 let stock = match pre_base.as_ref() {
                     Some(resolver) => vfs::resolver::StockTxiLookup::from_resolver(resolver),
@@ -1572,7 +1767,10 @@ impl Install {
             index_ms: self.index_ms,
             notes: self.notes.clone(),
             patch_errors: self.patch_errors.clone(),
-            profile_mount: self.profile_mount.clone(),
+            patch_failures: self.patch_failures.clone(),
+            asset_failures,
+            asset_store: self.asset_store.clone(),
+            profile_mount,
             sim_profile_digest: self.sim_profile_digest,
             full_profile_digest: OnceLock::new(),
             mod_txi_impact,
@@ -1674,8 +1872,18 @@ impl Install {
 
     /// Diagnostics for any `tsl_patch` layers that failed or panicked while
     /// opening this profile and were skipped so the game can still start.
+    pub fn patch_failures(&self) -> &[PatchFailure] {
+        &self.patch_failures
+    }
+
     pub fn patch_errors(&self) -> &[String] {
         &self.patch_errors
+    }
+
+    /// The models and pictures of the profile's mods that kjk could not
+    /// convert when it opened this profile.
+    pub fn asset_failures(&self) -> &[AssetFailure] {
+        &self.asset_failures
     }
 
     /// Merged Tier-1 [`record::RecordDB`] attached via the active profile, if any.

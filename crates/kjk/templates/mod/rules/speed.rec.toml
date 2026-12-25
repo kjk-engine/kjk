@@ -1,0 +1,14 @@
+# How fast the player's character walks and runs, in metres per second. The
+# game has these numbers in its table creaturespeed.2da, and the player's
+# character uses the row PC_Movement. The companions use it too while they
+# follow the player.
+[[records]]
+record = "{{GAME}}:2da/creaturespeed/PC_Movement"
+
+[records.fields]
+# 5.40 is the game's own running speed, and 6.48 is 20% faster.
+runrate = "6.48"
+{{K1}}# The game's own walking speed is 3.20.
+{{TSL}}# The game's own walking speed is 1.70.
+{{K1}}# walkrate = "3.84"
+{{TSL}}# walkrate = "2.04"

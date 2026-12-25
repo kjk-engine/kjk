@@ -302,7 +302,8 @@ fn at(
     if let Some(block) = &block {
         posed.torso = Some(block.drawn);
     }
-    let msec = sim::TickRate::default().msec(a.tick);
+    // The first snapshot is the start of the world, before its first step.
+    let msec = sim::TickRate::default().msec(a.tick.max(1));
     let doing = (&fighter.saber, fighter.alive());
     let (pose, legs_yaw) = posed.pose(data, &ps, doing, now)?;
     let placement = blades::placement(&ps, msec, legs_yaw);

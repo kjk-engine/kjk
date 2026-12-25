@@ -879,6 +879,10 @@ pub struct Server {
     /// Whether this session uses Jedi Academy assets (`true`) or runs strictly
     /// JA-free on `AnimTable::stand_in()` (`false`).
     ja_assets: bool,
+    /// The host's credentials for the other value of `ja_assets`, while the
+    /// host can still switch its co-op lobby (`switch_lobby`). It is `None`
+    /// when the host has no Jedi Academy and so cannot switch.
+    other_side: Option<Credentials>,
     /// What the host stepped last, while the session has several active cells.
     cells: Option<Box<HostCells>>,
     /// What the host said of its cells (`describe_cell`).
@@ -932,6 +936,7 @@ impl Server {
             pending_mod_notices: std::collections::BTreeMap::new(),
             allow_client_mods: true,
             ja_assets: true,
+            other_side: None,
             cells: None,
             abouts: BTreeMap::new(),
             newest_whole: None,
@@ -967,6 +972,34 @@ impl Server {
     /// Updates whether this session uses Jedi Academy assets.
     pub fn set_ja_assets(&mut self, ja_assets: bool) {
         self.ja_assets = ja_assets;
+    }
+
+    /// Gives the co-op lobby the host's credentials for the other value of
+    /// `ja_assets`. A player whose mods fit one of the two can join, as a
+    /// player without Jedi Academy can join a lobby with it. The host can
+    /// start only when every player fits (`slot_refusal`).
+    pub fn set_other_side(&mut self, other: Option<Credentials>) {
+        self.other_side = other;
+    }
+
+    /// Switches the co-op lobby to a session with Jedi Academy (`ja_assets`)
+    /// or without it, with the host's mods for that session.
+    pub fn switch_lobby(&mut self, ja_assets: bool) {
+        if self.ja_assets == ja_assets {
+            return;
+        }
+        self.ja_assets = ja_assets;
+        if let Some(other) = &mut self.other_side {
+            std::mem::swap(other, &mut self.config.credentials);
+        }
+    }
+
+    /// Why the game cannot start with the lobby player in `slot`, when that
+    /// player's build, files or mods do not fit the session that the lobby
+    /// is set to now.
+    pub fn slot_refusal(&self, slot: usize) -> Option<Refusal> {
+        let theirs = self.connections.get(slot)?.as_ref()?.conn.theirs.as_ref()?;
+        self.refusal(theirs)
     }
 
     /// Returns the client-only mod list reported by the connection in `slot`
@@ -1101,6 +1134,7 @@ impl Server {
         self.config = ServerConfig { secret, ..config };
         self.level = level;
         self.lobby = None;
+        self.other_side = None;
         let seat_of = |slot: usize| {
             (seats.iter())
                 .find(|(of, _)| *of == slot)
@@ -1188,6 +1222,7 @@ impl Server {
             &self.config.stances,
             theirs,
             self.allow_client_mods,
+            self.ja_assets,
         )
         .err()
     }
@@ -1450,6 +1485,8 @@ impl Server {
         let reserved = &self.reserved;
         let seats = self.config.seats;
         let allow_client_mods = self.allow_client_mods;
+        let ja_assets = self.ja_assets;
+        let other_side = &self.other_side;
         let outcome = self
             .handshake
             .receive(now, from, bytes, |peer, session, theirs| {
@@ -1460,12 +1497,14 @@ impl Server {
                 {
                     return Ok(());
                 }
-                check(
-                    host,
-                    stances,
-                    theirs,
-                    allow_client_mods || in_process.contains(&peer),
-                )?;
+                let fits = |host, ja_assets| {
+                    let allow = allow_client_mods || in_process.contains(&peer);
+                    check(host, stances, theirs, allow, ja_assets)
+                };
+                fits(host, ja_assets).or_else(|refusal| match other_side {
+                    Some(other) if fits(other, !ja_assets).is_ok() => Ok(()),
+                    _ => Err(refusal),
+                })?;
                 let token = theirs.reconnect;
                 let live = token.and_then(|token| holder(connections, in_process, token));
                 if let Some((_, connection)) = live
@@ -3980,18 +4019,23 @@ fn feed_copy(connection: &mut Connection) {
     }
 }
 
-/// Whether `host`'s build and data take a player with `theirs`. A player
-/// refused for the stance entry is told the host's `stances`.
+/// Whether `host`'s build and data take a player with `theirs` in a session
+/// with Jedi Academy (`ja_assets`) or without it. A player refused for the
+/// stance entry is told the host's `stances`.
 fn check(
     host: &Credentials,
     stances: &[(String, [u8; 32])],
     theirs: &Credentials,
     allow_client_mods: bool,
+    ja_assets: bool,
 ) -> Result<(), Refusal> {
-    Credentials::check_with_policy(host, theirs, allow_client_mods).map_err(|refusal| match refusal
-    {
-        Refusal::GameData { game, .. } if game == wire::STANCE_GAME => Refusal::stances(stances),
-        refusal => refusal,
+    Credentials::check_in_session(host, theirs, allow_client_mods, ja_assets).map_err(|refusal| {
+        match refusal {
+            Refusal::GameData { game, .. } if game == wire::STANCE_GAME => {
+                Refusal::stances(stances)
+            }
+            refusal => refusal,
+        }
     })
 }
 

@@ -1,0 +1,1 @@
+The examples are about a mod with the ID `my-mod`. kjk makes the short name `my_mod` from this ID and uses it in the names of files. Run the commands in the folder of the mod. In another folder, replace `.` with the ID of a mod in My mods, or with the path of its folder.

@@ -132,7 +132,9 @@ const TEXT_CASES: [(&str, Result<&[&str], &str>); 6] = [
     ),
     (
         "[lines]\nname = \"\u{6f22}\"\n",
-        Err("no code page of the games can write"),
+        Err(
+            "m/text/a.toml: line 2: the text `name` has the character '\u{6f22}', which no code page of the games can write",
+        ),
     ),
 ];
 
@@ -647,6 +649,7 @@ mod scripts {
             path,
             namespace: None,
             enabled,
+            hidden_files: Vec::new(),
         };
         let mut layers = vec![
             layer("base", LayerKind::Install, None, true),
@@ -683,12 +686,15 @@ mod scripts {
             game,
             layers,
             rules_override: None,
+            foundation: Default::default(),
+            manager: Default::default(),
         };
         let mount = ProfileMount::stage(profile, Some(root), install, None)
             .map_err(|err| err.to_string())?;
         let base = Resolver::base_with_profile(game, index, TextureQuality::High, &mount)
             .map_err(|err| err.to_string())?;
-        let solved = solve_order(&entries, Some(game)).map_err(|err| err.to_string())?;
+        let solved = solve_order(&entries, Some(game), &approved_tests::engine(Some(game)))
+            .map_err(|err| err.to_string())?;
         let db =
             RecordDB::build(game, index, &base, &solved.mods).map_err(|err| err.to_string())?;
         Ok(match db.global_layer() {

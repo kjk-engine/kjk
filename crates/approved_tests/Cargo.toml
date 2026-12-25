@@ -55,6 +55,11 @@ map_build.workspace = true
 miniz_oxide.workspace = true
 zip = { version = "9", default-features = false, features = ["deflate"] }
 mod_abi.workspace = true
+mod_assets.workspace = true
+# The mod service, its importer and its text commands (`mod_manager_m1`).
+mod_manager.workspace = true
+# `mod_manager_m1` builds a 7z archive that unpacks to far more than its size.
+sevenz-rust2 = { version = "0.28", default-features = false, features = ["compress"] }
 net = { workspace = true, features = ["probes", "relay"] }
 # `relay_e2e`: the signaling mock's WebSocket end.
 tungstenite.workspace = true

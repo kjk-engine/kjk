@@ -1,0 +1,109 @@
+# The lightsaber's hilt and its blades. All numbers are in metres. X points to
+# the right, Y points forward and Z points up. The hand holds the hilt at
+# [0.0, 0.0, 0.0], and the main blade points up.
+#
+# The game's own hilts of this kind are 0.33 long and 0.05 thick.
+{{SINGLE}}# They reach from 0.2 below the hand to 0.13 above it, and the blade starts 0.12
+{{SINGLE}}# to 0.14 above the hand.
+{{SHORT}}# They reach from 0.16 below the hand to 0.18 above it, and the blade starts 0.1
+{{SHORT}}# to 0.16 above the hand.
+# The hand closes around the part from -0.05 to 0.05, so put no large shape
+# there.
+#
+# To use a hilt from a modelling program, put {{CLASS}}_{{NUMBER3}}.glb into this
+# folder and delete every [[shapes]] table. Keep the [[blades]] tables.
+
+# The main blade starts inside the top of the hilt. Every blade of one hilt has
+# the same texture, and the texture decides the colour: w_lsabrered01,
+# w_lsabreblue01, w_lsabregren01, w_lsabreyelo01, w_lsabrepurp01,
+# w_lsabregold01 (orange) or w_lsabreturq01 (cyan).
+#
+# The blade points up. For a curved hilt, "direction" lets it lean by up to 45
+# degrees, for example direction = [0.0, 0.3, 0.95].
+#
+# The game decides how long the main blade is.
+{{SINGLE}}# It is 1.02 metres on every hilt whose "length" is more than 0.94. Leave the
+{{SINGLE}}# "length" at 1.0. The blade of a hilt with a smaller number is 0.85 metres long.
+{{SHORT}}# It is 0.85 metres on every hilt whose "length" is less than 0.94. Leave the
+{{SHORT}}# "length" at 0.85. The blade of a hilt with a larger number is 1.02 metres long.
+[[blades]]
+name = "main"
+start = [0.0, 0.0, 0.11]
+{{SINGLE}}length = 1.0
+{{SHORT}}length = 0.85
+texture = "w_lsabrered01"
+
+# The two short side blades of a crossguard. Remove the # signs here and at the
+# shape "crossguard" below to turn this hilt into a crossguard lightsaber.
+#
+# [[blades]]
+# name = "left"
+# start = [0.0, 0.055, 0.1]
+# direction = [0.0, 1.0, 0.0]
+# length = 0.18
+# texture = "w_lsabrered01"
+#
+# [[blades]]
+# name = "right"
+# start = [0.0, -0.055, 0.1]
+# direction = [0.0, -1.0, 0.0]
+# length = 0.18
+# texture = "w_lsabrered01"
+
+# [[shapes]]
+# name = "crossguard"
+# kind = "cylinder"
+# from = [0.0, -0.06, 0.1]
+# to = [0.0, 0.06, 0.1]
+# radius = 0.013
+# texture = "{{BASE}}_metal"
+
+[[shapes]]
+name = "emitter"
+kind = "cylinder"
+from = [0.0, 0.0, 0.075]
+to = [0.0, 0.0, 0.125]
+radius = 0.021
+end_radius = 0.018
+texture = "{{BASE}}_metal"
+
+[[shapes]]
+name = "neck"
+kind = "cylinder"
+from = [0.0, 0.0, 0.05]
+to = [0.0, 0.0, 0.075]
+radius = 0.014
+texture = "{{BASE}}_grip"
+
+[[shapes]]
+name = "body"
+kind = "cylinder"
+from = [0.0, 0.0, -0.18]
+to = [0.0, 0.0, 0.05]
+radius = 0.018
+repeat = [1.0, 4.0]
+texture = "{{BASE}}_grip"
+
+[[shapes]]
+name = "ring"
+kind = "cylinder"
+from = [0.0, 0.0, 0.05]
+to = [0.0, 0.0, 0.06]
+radius = 0.02
+texture = "{{BASE}}_metal"
+
+[[shapes]]
+name = "button"
+kind = "box"
+center = [0.0, 0.017, 0.066]
+size = [0.01, 0.01, 0.014]
+texture = "{{BASE}}_metal"
+
+[[shapes]]
+name = "pommel"
+kind = "cylinder"
+from = [0.0, 0.0, -0.205]
+to = [0.0, 0.0, -0.18]
+radius = 0.016
+end_radius = 0.02
+texture = "{{BASE}}_metal"

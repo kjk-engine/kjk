@@ -462,6 +462,20 @@ pub(crate) struct Module {
     visuals: Vec<crate::visuals::OnObject>,
 }
 
+impl Module {
+    /// Changes the entities of the modules left (`stash`). The stash is made
+    /// anew only when one of them changed.
+    fn change_left(&mut self, change: impl FnMut(&mut EntityState)) {
+        let mut left = self.stash.to_vec();
+        left.iter_mut()
+            .flat_map(|stashed| stashed.entities.iter_mut())
+            .for_each(change);
+        if left[..] != self.stash[..] {
+            self.stash = Stash::new(left);
+        }
+    }
+}
+
 /// What happened as a world loaded or entered its module, for the host to tell
 /// the players. This is not state.
 #[derive(Default)]

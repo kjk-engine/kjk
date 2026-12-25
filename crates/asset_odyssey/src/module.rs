@@ -3,6 +3,8 @@
 //! their templates checked). Files come through a `Source`, so this module
 //! does no I/O of its own.
 
+use std::fmt;
+
 use fmt_odyssey::ResType;
 use fmt_odyssey::gff::{Gff, GffStruct, GffValue};
 use fmt_odyssey::lyt::{Layout, Placed};
@@ -620,6 +622,26 @@ pub enum ModuleRefusal {
     BadAre(String, String),
     NoGit(String),
     BadGit(String, String),
+}
+
+/// The reason as a part of a sentence, such as "the game has no file
+/// module.ifo for it".
+impl fmt::Display for ModuleRefusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ModuleRefusal::NoIfo => f.write_str("the game has no file module.ifo for it"),
+            ModuleRefusal::BadIfo(why) => write!(f, "its file module.ifo is damaged ({why})"),
+            ModuleRefusal::NoAreas => f.write_str("its file module.ifo names no area"),
+            ModuleRefusal::NoAre(area) => write!(f, "the file {area}.are is missing"),
+            ModuleRefusal::BadAre(area, why) => {
+                write!(f, "the file {area}.are is damaged ({why})")
+            }
+            ModuleRefusal::NoGit(area) => write!(f, "the file {area}.git is missing"),
+            ModuleRefusal::BadGit(area, why) => {
+                write!(f, "the file {area}.git is damaged ({why})")
+            }
+        }
+    }
 }
 
 /// The appearance tables doors and placeables name their models through.

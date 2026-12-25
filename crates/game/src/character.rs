@@ -257,6 +257,12 @@ fn entry(assets: &mut GuiAssets, table: &str, row: usize, columns: [&str; 3]) ->
     }
 }
 
+/// The Force power of row `row` of `spells.2da`, as the abilities page lists
+/// it.
+pub fn power(assets: &mut GuiAssets, row: usize) -> Entry {
+    entry(assets, "spells", row, POWER)
+}
+
 /// Row `row`'s description in column `column` of `table`, followed by the
 /// rulebook's lines for it (`rulebook_text`). The character pages and the
 /// action bar setup both show this text.
@@ -807,7 +813,7 @@ fn view(
         |row| sheet.powers.has(row),
         sim::combat::sheet::Powers::ROWS,
     )
-    .map(|row| entry(assets, "spells", row, ["name", "iconresref", "spelldesc"]))
+    .map(|row| power(assets, row))
     .collect();
     let feats = listed_feats(|row| sheet.feats.has(row), tsl)
         .map(|row| entry(assets, "feat", row, ["name", "icon", "description"]))

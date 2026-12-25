@@ -8,6 +8,7 @@ publish.workspace = true
 description = "kjk Studio core editing data, mod-folder project lifecycle, command bus, and checks with no Bevy or egui."
 
 [dependencies]
+agent_guard.workspace = true
 asset_odyssey.workspace = true
 collision.workspace = true
 collision_odyssey.workspace = true

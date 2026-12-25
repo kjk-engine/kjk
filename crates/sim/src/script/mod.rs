@@ -2788,6 +2788,20 @@ impl Cast {
         }
     }
 
+    /// Whether a push that this cast's script makes (`EffectForcePushed`,
+    /// `EffectForcePushTargeted`) moves its target. It always does in Classic
+    /// combat, where nothing else pushes ([`CastDelivery::Script`]). In
+    /// real-time combat it does in a power that a mod added, unless the power
+    /// has the shape of Force Push and `shapes` therefore pushes for it. The
+    /// game's own powers and every item, such as a grenade, leave the push to
+    /// Jedi Academy's delivery there.
+    pub fn script_pushes(&self, shapes: &crate::combat::force::Shapes) -> bool {
+        self.delivery == CastDelivery::Script
+            || rules::rows::spells::added_by_mod(self.row)
+                && !self.from_item
+                && !shapes.is_throw(self.row)
+    }
+
     /// The delivery's roll for `them`, if it made one: whether it saved.
     pub fn rolled_for(&self, them: ObjectId) -> Option<bool> {
         self.rolled

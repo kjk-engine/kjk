@@ -4785,13 +4785,11 @@ impl Engine<'_> {
             // A push outside a cast (a scene's blast, a story's shove) is
             // the script's alone: it throws its target down, away from its
             // centre or its maker. In a cast's impact (a power, a grenade's
-            // burst) the shove is the delivery's, JA's (I22 C10), when a
-            // real-time delivery ran. In Classic combat none does, and the
-            // script's push knocks the target back as in the original games.
+            // burst) the shove is the delivery's, JA's (I22 C10), except where
+            // the script pushes (`Cast::script_pushes`): in Classic combat, and
+            // in a mod's power that does not push by itself.
             EffectForcePushed | EffectForcePushTargeted
-                if self
-                    .spell
-                    .is_none_or(|cast| cast.delivery == CastDelivery::Script) =>
+                if (self.spell).is_none_or(|cast| cast.script_pushes(self.library.shapes())) =>
             {
                 let from = (bound == EffectForcePushTargeted)
                     .then(|| self.place(args, 0).map(|(at, _)| at))
@@ -4803,11 +4801,12 @@ impl Engine<'_> {
                 advanced: int(args, 1),
             }),
             // A deliberate deviation (I22 C10: JA delivers, KOTOR decides): in
-            // real-time combat the shove and the thrown blade are JA's own
-            // delivery, so these change nothing here. The fizzle's and the
-            // resist's own looks (K1's exe: `v_fizzle_imp` on the hand's
-            // `fxfail` hook, `v_fresist_imp` on `fxresist`, with the resist's
-            // animation) are not drawn yet [verify].
+            // real-time combat the shove (except in `Cast::script_pushes`) and
+            // the thrown blade are JA's own delivery, so these change nothing
+            // here. The fizzle's and the resist's own looks (K1's exe:
+            // `v_fizzle_imp` on the hand's `fxfail` hook, `v_fresist_imp` on
+            // `fxresist`, with the resist's animation) are not drawn yet
+            // [verify].
             EffectForceFizzle
             | EffectForceResisted
             | EffectForcePushed

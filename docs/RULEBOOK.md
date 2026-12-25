@@ -4,7 +4,7 @@
 
 Every number the game's own rules use, and what it does. The game reads these very values: change one in `data/rules/`, build, and the game plays by it. The numbers a game's data holds (a weapon's dice, a power's cost, a feat's row) are the game install's own; `kjk rules` lists them as the game reads them, beside these.
 
-Edition `06c2f86d67e4c53d`.
+Edition `39b2f76c25bb16cc`.
 
 ## Contents
 
@@ -1963,7 +1963,7 @@ Kick raises the aim by at most 4 degrees. Once 80 ms pass without a shot, the ai
 
 walking **0.51 meters per second** · running **4.1 meters per second**
 
-For the spread of its shots, a character counts as walking when it moves faster than 0.51 meters per second. It counts as running when it moves faster than 4.1 meters per second. A character runs at 6.4 meters per second in combat.
+For the spread of its shots, a character counts as walking when it moves faster than 0.51 meters per second. It counts as running when it moves faster than 4.1 meters per second. When the Same Speed in Combat option is off, a character in combat runs at 6.4 meters per second.
 
 <sub>Source: kjk. Code: `sim::combat::bloom::stance`.</sub>
 
@@ -11633,7 +11633,7 @@ A dead body sliding on the ground loses an extra 0.51 meters per second of speed
 
 The base run speed is 6.4 meters per second. The speeds for walking, crouching, running backward and Force Speed are all worked out from this speed. A character that has no walking speeds of its own runs at this speed.
 
-When the Same Speed in Combat option is off, every character in combat runs at this speed.
+In KOTOR and KOTOR II, the player's character, the companions and almost every creature have walking and running speeds of their own in the table `creaturespeed.2da`. This number does not change how fast they run. The player's character uses the row `PC_Movement`, and a mod changes its `runrate` with a record. When the Same Speed in Combat option is off, every character in combat runs at this speed.
 
 <sub>Source: JA: base speed. Code: `collision::player::BASE_SPEED`.</sub>
 

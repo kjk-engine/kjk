@@ -1,0 +1,19 @@
+[package]
+name = "{{CRATE}}"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# The mod is a workspace of its own, so that cargo does not look for one in the
+# folders above it.
+[workspace]
+
+[lib]
+crate-type = ["cdylib"]
+path = "src/lib.rs"
+
+[profile.release]
+opt-level = "z"
+lto = true
+panic = "abort"
+strip = true

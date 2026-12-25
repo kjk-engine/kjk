@@ -25,8 +25,10 @@ use collision::UNIT;
 use kjk_game::cell_loader::HostLoader;
 use kjk_game::host_cells::{GameCells, KnownCell};
 use kjk_game::lifecycle::Installer;
+use kjk_game::lobby_host;
 use kjk_game::run_files::{create_run_folder, write_facts_in};
 use kjk_game::solo;
+use kjk_game::stage::SessionAssets;
 use kjk_game::stream_loader::CellKey;
 use kjk_game::stream_policy::StreamPolicyConfig;
 use net::Transport;
@@ -37,7 +39,6 @@ use net::probes::worked_us;
 use net::session::cells_msg::CellPlace;
 use net::session::msg::{InstallRequest, LevelRequest};
 use net::session::server::{CellAbout, Server};
-use rules::RuleBook;
 use serde_json::{Value, json};
 use sim::interest::AddedInterest;
 use sim::{
@@ -121,12 +122,14 @@ impl HostCellsArgs {
 /// Hosts the two modules until every player has left, or until the time is over.
 pub(crate) fn host_cells(args: &HostCellsArgs) -> ExitCode {
     let discovery = crate::discover();
+    let ja_assets = lobby_host::host_has_jedi_academy(&discovery, None);
     let planned = args.spec().and_then(|spec| {
-        let installer = Installers::default().get(&discovery, &args.game)?;
+        let assets = SessionAssets::new(&discovery, None, ja_assets)?;
+        let installer = Installers::of_session(&assets).get(&discovery, &args.game)?;
         let planned = Planned::new(&spec, &installer, &args.modules)?;
-        Ok((spec, planned))
+        Ok((spec, assets, planned))
     });
-    let (spec, planned) = match planned {
+    let (spec, assets, planned) = match planned {
         Ok(planned) => planned,
         Err(error) => {
             eprintln!("{error}");
@@ -134,8 +137,8 @@ pub(crate) fn host_cells(args: &HostCellsArgs) -> ExitCode {
         }
     };
     let request = LevelRequest::Module(planned.announced[0].clone());
-    let (level, rules) = (&planned.levels[0], RuleBook::defaults());
-    let link = listen(&discovery, &spec, level, request, &rules, false);
+    let level = &planned.levels[0];
+    let link = listen(&discovery, &spec, level, request, &assets, false);
     match link.map(|link| play(&spec, planned, link)) {
         Ok(Ok(true)) => ExitCode::SUCCESS,
         Ok(Ok(false)) => ExitCode::FAILURE,

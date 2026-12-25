@@ -264,6 +264,22 @@ impl Shapes {
     }
 }
 
+/// The game's own power whose impact script a mod's row of the shape `power`
+/// at `level` runs in Classic combat, where a power does what its script
+/// says. It is the first row of that shape and level with a script in
+/// `library`. A shape without such a row takes the next lower level, else the
+/// next higher one.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the search is for a first-party row"
+)]
+pub fn own_row(power: Power, level: u8, library: &crate::script::Library) -> Option<u16> {
+    (1..=level).rev().chain(level + 1..=3).find_map(|level| {
+        (0..Powers::ROWS)
+            .find(|&row| of_row(row) == Some((power, level)) && library.impact(row).is_some())
+    })
+}
+
 /// Whether `power` is cast on the caster or the caster's side rather than
 /// on an enemy: the heals, speed, protection, absorption, valor, energy
 /// resistance, rage and sight. Push, pull, lightning, drain, grip, mind

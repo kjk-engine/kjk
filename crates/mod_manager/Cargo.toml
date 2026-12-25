@@ -1,0 +1,29 @@
+[package]
+name = "mod_manager"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "The mod service: the mod library, profile edits through one command bus, history with undo, issues, the importer, live.json and the serve protocol. It uses no Bevy and no egui."
+
+[dependencies]
+agent_guard.workspace = true
+blake3.workspace = true
+# Only for the ID of the built-in Classic combat mode.
+combat_rtwp_types.workspace = true
+notify.workspace = true
+mod_assets.workspace = true
+patcher.workspace = true
+record.workspace = true
+serde.workspace = true
+# Apache-2.0. Only LZMA and LZMA2 are on, which are pure Rust.
+sevenz-rust2 = { version = "0.28", default-features = false, features = ["util"] }
+serde_json.workspace = true
+store.workspace = true
+toml_edit = { version = "0.25", default-features = false, features = ["parse"] }
+vfs.workspace = true
+zip = { version = "9", default-features = false, features = ["deflate"] }
+
+[lints]
+workspace = true

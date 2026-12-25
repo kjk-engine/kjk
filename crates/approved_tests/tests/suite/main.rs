@@ -11,6 +11,32 @@ mod companion_maps;
 mod dialogue_voices;
 mod loose_cloth;
 mod main_shader_soft_switches;
+mod mod_manager_check;
+mod mod_manager_export;
+mod mod_manager_m1;
+mod mod_manager_m2;
+mod mod_manager_m4;
+mod mod_manager_m4_coop;
+#[cfg(feature = "rig")]
+mod mod_manager_m5_content;
+#[cfg(feature = "rig")]
+mod mod_manager_m5_find;
+mod mod_manager_m5_folders;
+#[cfg(feature = "rig")]
+mod mod_manager_m5_guide;
+#[cfg(feature = "rig")]
+mod mod_manager_m5_limits;
+mod mod_manager_m5_models;
+#[cfg(feature = "rig")]
+mod mod_manager_m5_preview;
+#[cfg(feature = "rig")]
+mod mod_manager_m5_safety;
+#[cfg(feature = "rig")]
+mod mod_manager_m5_templates;
+#[cfg(feature = "rig")]
+mod mod_manager_m5_tools;
+#[cfg(feature = "rig")]
+mod mod_manager_m5_try;
 mod mod_ui_surfaces_radial_wheel;
 mod optional_ja;
 mod perf_job_areas;

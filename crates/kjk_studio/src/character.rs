@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
-use asset_odyssey::model::{IDENTITY, LightIr, MeshIr, ModelIr, NodeIr};
+use asset_odyssey::model::{IDENTITY, MeshIr, ModelIr, NodeIr};
 use asset_odyssey::texture::{Encoding, TextureFacts, TextureIr};
 use bevy::ecs::system::StaticSystemParam;
 use bevy::prelude::*;
@@ -384,104 +384,12 @@ fn neutral_stage_models(light_yaw_deg: f32) -> (Vec<Placed>, BTreeMap<String, Te
         frame_mips: Vec::new(),
     };
 
-    // Clean 3-point PBR light rig aligned to character facing (+X at yaw=0) and
-    // rotating around Z by `light_yaw_deg`.
-    let yaw = light_yaw_deg.to_radians();
-    let rot_xy = |x: f32, y: f32, z: f32| -> [f32; 3] {
-        let (s, c) = yaw.sin_cos();
-        [x * c - y * s, x * s + y * c, z]
-    };
-    let light_specs = [
-        // Key light: front-right-high (35° off character front +X), warm daylight
-        (
-            "key_light",
-            rot_xy(3.1, -1.7, 2.5),
-            [1.0, 0.97, 0.93],
-            18.0,
-            1.55,
-        ),
-        // Fill light: front-left-mid, cool soft fill eliminating crushed shadows
-        (
-            "fill_light",
-            rot_xy(2.4, 2.6, 1.8),
-            [0.84, 0.90, 1.0],
-            18.0,
-            0.95,
-        ),
-        // Rim light: back-left-high, crisp hair/shoulder separation
-        (
-            "rim_light",
-            rot_xy(-2.6, 1.6, 2.4),
-            [0.95, 0.98, 1.0],
-            16.0,
-            1.15,
-        ),
-        // Soft front-low bounce so under-chin / eye sockets / floor read cleanly
-        (
-            "bounce_light",
-            rot_xy(2.6, 0.0, 0.75),
-            [0.94, 0.92, 0.90],
-            14.0,
-            0.45,
-        ),
-    ];
-    let mut light_nodes = vec![NodeIr {
-        name: "rig_root".into(),
-        parent: None,
-        translation: [0.0; 3],
-        rotation: [0.0, 0.0, 0.0, 1.0],
-        world: IDENTITY,
-        animated: false,
-    }];
-    let mut lights = Vec::with_capacity(light_specs.len());
-    for (i, (name, pos, color, radius, multiplier)) in light_specs.into_iter().enumerate() {
-        let node_idx = i + 1;
-        let mut world = IDENTITY;
-        world[0][3] = pos[0];
-        world[1][3] = pos[1];
-        world[2][3] = pos[2];
-        light_nodes.push(NodeIr {
-            name: name.into(),
-            parent: Some(0),
-            translation: pos,
-            rotation: [0.0, 0.0, 0.0, 1.0],
-            world,
-            animated: false,
-        });
-        lights.push(LightIr {
-            node: node_idx,
-            color,
-            radius,
-            multiplier,
-            ambient_only: false,
-            dynamic_type: 1,
-            shadow: i == 0,
-        });
-    }
-    let rig_ir = ModelIr {
-        id: 0,
-        name: "kjk_studio_light_rig".into(),
-        supermodel: None,
-        nodes: light_nodes,
-        meshes: Vec::new(),
-        lights,
-        emitters: Vec::new(),
-        animations: Vec::new(),
-        animation_scale: 1.0,
-        affected_by_fog: false,
-        refusals: Vec::new(),
-        folded: Vec::new(),
-    };
-
     let models = vec![
         Placed {
             is_static: false,
             ..Placed::at(floor_ir, [0.0; 3])
         },
-        Placed {
-            is_static: true,
-            ..Placed::at(rig_ir, [0.0; 3])
-        },
+        kjk_game::neutral_stage::light_rig(light_yaw_deg, [0.0; 3], 1.0),
     ];
     let mut textures = BTreeMap::new();
     textures.insert("kjk_studio_grid".into(), grid_tex);
@@ -565,7 +473,7 @@ pub(crate) fn build_character_scene(
             missing_clips: Vec::new(),
             creature_notes: Vec::new(),
             weapons: 0,
-            ambient: [0.38, 0.38, 0.40],
+            ambient: kjk_game::neutral_stage::AMBIENT,
             fog: Some(kjk_game::lights::Fog {
                 color: [0.16, 0.17, 0.19],
                 near: 40.0,
