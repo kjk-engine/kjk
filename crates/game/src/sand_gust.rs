@@ -25,7 +25,7 @@ use crate::sand_relief::RippleField;
 pub const LIVE_M: f32 = 16.0;
 /// How far a swept stretch lies over the field's mean height, in the field's
 /// own steps.
-const SWEPT: f32 = 3100.0;
+const SWEPT: f32 = 2300.0;
 /// The middle of the widest stretch that a gust sweeps, in metres along and
 /// across the wind from the field's centre.
 const WIDE_AT: Vec2 = Vec2::new(2.65, -2.85);
@@ -209,7 +209,9 @@ impl SandGust {
         // The crest beside the crawler would lay a strip of dust along its foot.
         let far = smooth(24.0, 38.0, rel.length()) * smooth(-35.0, -12.0, along);
         let rise = smooth(11.0, 20.0, -across) * smooth(-6.0, 5.0, along);
-        let ends = (1.0 - far) * (1.0 - rise);
+        // The high crests far off to the side stand clear of it.
+        let clear = smooth(45.0, 60.0, across);
+        let ends = (1.0 - far * (1.0 - clear)) * (1.0 - rise);
         grown * (0.55 + 0.45 * self.surge(at, seconds)) * ends
     }
 
@@ -297,7 +299,7 @@ fn patch(p: Vec2) -> f32 {
         + 0.15 * noise(p / Vec2::new(0.30, 1.3), 5);
     // One wide stretch in the open always goes.
     let off = (p - WIDE_AT) / Vec2::new(2.0, 2.7);
-    let wide = 1.0 - smooth(0.72, 1.12, off.length() + 0.9 * (v - 0.5));
+    let wide = 1.0 - smooth(0.84, 1.03, off.length() + 0.9 * (v - 0.5));
     edge * (smooth(0.47, 0.61, v) * (1.0 - smooth(0.55, 0.67, stays))).max(wide)
 }
 
