@@ -14,7 +14,7 @@
 @if(AFTER) import bevy_render::view::View;
 @if(!AFTER) import bevy_pbr::render::mesh_view_bindings::view;
 @if(!AFTER) import bevy_pbr::render::view_transformations::{position_world_to_clip, depth_ndc_to_view_z};
-@if(DEPTH_PREPASS && !MULTISAMPLED) import bevy_pbr::render::mesh_view_bindings::depth_prepass_texture;
+@if(DEPTH_PREPASS) import bevy_pbr::render::mesh_view_bindings::depth_prepass_texture;
 import kjk::gusts::{StrongGust, strong_gust, strong_surge};
 import kjk::tone::encode_22;
 
@@ -551,7 +551,7 @@ fn stream(clip: vec4<f32>) -> vec4<f32> {
     var end = FAR_M;
     var sky = false;
     var behind = 0.0;
-@if(DEPTH_PREPASS && !MULTISAMPLED) {
+@if(DEPTH_PREPASS) {
     let depth = textureLoad(depth_prepass_texture, vec2<i32>(clip.xy), 0);
     sky = depth <= 0.0;
     if depth > 0.0 {
@@ -685,7 +685,12 @@ fn stream(clip: vec4<f32>) -> vec4<f32> {
     // Shaded sand keeps its warmth.
     var warm = rush.colour.rgb * ground * vec3<f32>(0.17, 0.07, 0.0) * shade;
     if rush.soft.w < 0.5 {
-        warm = vec3<f32>(0.0);
+        // There the picture holds encoded colour, in which the same share taken
+        // away would leave the ground black.
+        let lit = rush.colour.rgb * ground;
+        let left = encode_22(vec3<f32>(1.0 - shade)).x;
+        warm = max(encode_22(min(lit * (1.0 - shade) + warm, vec3<f32>(1.0))) - encode_22(min(lit, vec3<f32>(1.0))) * left, vec3<f32>(0.0));
+        shade = 1.0 - left;
     }
     if tau <= 0.0 {
         return vec4<f32>(warm, shade);
@@ -724,7 +729,7 @@ fn fragment(in: Varyings) -> @location(0) vec4<f32> {
     if in.at.z > 2.5 {
         return stream(in.position);
     }
-@if(DEPTH_PREPASS && !MULTISAMPLED) {
+@if(DEPTH_PREPASS) {
     // Before the sky a single grain would hang there as a pale dot.
     if textureLoad(depth_prepass_texture, vec2<i32>(in.position.xy), 0) <= 0.0 {
         discard;

@@ -10,7 +10,7 @@
 
 import bevy_pbr::render::mesh_view_bindings::view;
 import bevy_pbr::render::view_transformations::{position_world_to_clip, depth_ndc_to_view_z};
-@if(DEPTH_PREPASS && !MULTISAMPLED) import bevy_pbr::render::mesh_view_bindings::depth_prepass_texture;
+@if(DEPTH_PREPASS) import bevy_pbr::render::mesh_view_bindings::depth_prepass_texture;
 import kjk::tone::encode_22;
 
 struct Sand {
@@ -302,7 +302,7 @@ fn vertex(@location(0) corner: vec3<f32>) -> Varyings {
 
 // How much of a puff `thick` metres deep lies before the scene.
 fn before_scene(clip: vec4<f32>, depth: f32, thick: f32) -> vec2<f32> {
-@if(DEPTH_PREPASS && !MULTISAMPLED) {
+@if(DEPTH_PREPASS) {
     let ndc = textureLoad(depth_prepass_texture, vec2<i32>(clip.xy), 0);
     if ndc <= 0.0 {
         return vec2<f32>(1.0, 0.0);
@@ -338,6 +338,6 @@ fn fragment(in: Varyings) -> @location(0) vec4<f32> {
     if sand.soft.w < 0.5 {
         colour = encode_22(min(colour, vec3<f32>(1.0)));
     }
-    let taken = min(cover * select(mix(1.38, SWALLOWS, before.y), GRAIN_SWALLOWS, in.at.z > 0.5), 1.0);
+    let taken = min(cover * select(mix(select(SWALLOWS, 1.38, sand.soft.w >= 0.5), SWALLOWS, before.y), GRAIN_SWALLOWS, in.at.z > 0.5), 1.0);
     return vec4<f32>(colour * cover, taken);
 }

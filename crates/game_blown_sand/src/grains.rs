@@ -80,8 +80,9 @@ pub(crate) fn add(app: &mut App) {
         );
 }
 
-/// Chooses the cameras, and asks for the depth that hides a grain behind a
-/// body.
+/// Chooses the cameras, and asks for the depth that hides the sand behind a
+/// body. Under multisampling nothing else asks for it. It is asked for as long
+/// as the area has strong gusts, so that it does not switch when one comes.
 #[allow(clippy::type_complexity)]
 fn mark(
     now: Res<GrainsNow>,
@@ -92,9 +93,9 @@ fn mark(
 ) {
     let on = now.wanted && temporal.used.temporal();
     for (camera, marked) in &cameras {
-        if on {
+        if now.wanted {
             needs.declare(
-                "sand grains",
+                "strong gust",
                 Need {
                     depth: DepthCoverage::Full,
                     normals: false,
