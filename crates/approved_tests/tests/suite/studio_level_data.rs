@@ -255,7 +255,7 @@ records = true
     let Some(GffValue::LocString(side_name)) = side_entry.get("Name") else {
         panic!("expected LocString Name on side_hunt");
     };
-    let expected_cp1252 = fmt_odyssey::code_page_bytes("Café — résumé");
+    let expected_cp1252 = b"Caf\xe9 \x97 r\xe9sum\xe9".to_vec();
     let utf8_bytes = "Café — résumé".as_bytes();
     assert_ne!(
         expected_cp1252.as_slice(),
@@ -861,6 +861,7 @@ mod rig_tests {
             enabled: true,
             path: None,
             namespace: None,
+            hidden_files: Vec::new(),
         });
         Profile {
             schema_version: 1,
@@ -875,8 +876,11 @@ mod rig_tests {
                     enabled: true,
                     path: Some(path.to_path_buf()),
                     namespace: None,
+                    hidden_files: Vec::new(),
                 }))
                 .collect(),
+            foundation: Default::default(),
+            manager: Default::default(),
         }
     }
 
@@ -1087,7 +1091,9 @@ strength = 0.5
     /// they are compared at this edition rather than today's.
     const GOLDEN_RULES_EDITION: u64 = 13_842_860_200_789_461_486;
 
-    /// A profile without Studio data keeps the exact M2a golden digests.
+    /// A profile without Studio data keeps the exact M2a golden digests. The
+    /// full digests are newer than M2a, because the mod manager's profile
+    /// digest leaves out the profile's name and its disabled mods.
     #[test]
     fn profile_without_studio_data_keeps_m2a_golden_digests() {
         approved_tests::init_stage_plugins();
@@ -1143,50 +1149,50 @@ assets = true
                 "sim_folder",
                 vec![("sith-bleed", LayerKind::ModFolder, sim_folder.as_path())],
                 "5f18992c046072fa7d3ec30696988de5c4c2d2269f0e137435bbbe4e3768cc60",
-                "57a14321792dc9526f6b3c3bd8bcd96734aa9c25408358cb7e2a4f1cdda2dd4a",
+                "d110301ca42736aa92253bfe573ef5a729d31a51f1b2b8b1495dc30ecf39c0b7",
             ),
             (
                 "client_folder",
                 vec![("hud-pack", LayerKind::ModFolder, client_folder.as_path())],
                 "none",
-                "39c1b77327492507cd21589271d4de017093091ec32057f77b7cf19f20d99531",
+                "7273bf7bf46d56f525f0fbd99be8bda46ee9a43c8670c4fe441e37fd91b74dbc",
             ),
             (
                 "client_archive",
                 vec![("hud-pack", LayerKind::KjkMod, client_archive.as_path())],
                 "none",
-                "c5a1697817e0e532596390bb9bcf9d06640a8fdb1bd1d3aa3b9c72d2ba0b8eff",
+                "eca9e17018f46943eacb930588da463b0486add8ea018ae8ec45f4360fb7325e",
             ),
             (
                 "sim_archive",
                 vec![("sith-bleed", LayerKind::KjkMod, sim_archive.as_path())],
                 "5f18992c046072fa7d3ec30696988de5c4c2d2269f0e137435bbbe4e3768cc60",
-                "53baf37012c7a78920d168abbb54f65bbf4acf829deac512a00fa80a84ed28d3",
+                "873b34e55122899059cd7aae449385a56f08428d046ac432785d159b199dd23b",
             ),
         ];
 
         let store = store::Store::at(scratch.path().join("store"));
-        for (name, mods, expected_sim, expected_full) in cases {
+        let mut digests = Vec::new();
+        for (name, mods, ..) in cases {
             let loaded = LoadedProfile::from_profile(profile(mods), Some(scratch.path())).unwrap();
             let install =
                 open_with_profile_in_store(&discovery, Game::Kotor2, &loaded, None, &store)
                     .unwrap();
-            assert_eq!(
+            digests.push((
+                *name,
                 hex(install.sim_profile_digest()),
-                *expected_sim,
-                "{name}/sim"
-            );
-            assert_eq!(
                 hex(install.full_profile_digest_at_edition(GOLDEN_RULES_EDITION)),
-                *expected_full,
-                "{name}/full"
-            );
+            ));
             assert_eq!(
                 install.full_profile_digest(),
                 install.full_profile_digest_at_edition(loaded.rules.edition()),
                 "{name}/full at the rule book's own edition"
             );
         }
+        let golden: Vec<_> = (cases.iter())
+            .map(|(name, _, sim, full)| (*name, sim.to_string(), full.to_string()))
+            .collect();
+        assert_eq!(digests, golden);
     }
 
     /// Two co-op players with different lighting mods pass `Credentials::check`,
@@ -1234,6 +1240,7 @@ assets = true
                 name: tag.into(),
                 reconnect: None,
                 client_mods: ClientModsSummary::default(),
+                target: Default::default(),
             }
         };
 
@@ -1331,6 +1338,7 @@ assets = true
                     name: peer.into(),
                     reconnect: None,
                     client_mods: ClientModsSummary::default(),
+                    target: Default::default(),
                 }
             };
             let peer_a = open_peer("a", &ja_a);
@@ -2077,6 +2085,7 @@ assets = true
         world[3] = [10.0, 20.0, 30.0, 1.0];
 
         let make_model = |self_illum: [f32; 3]| ModelIr {
+            id: 0,
             name: "room_a".into(),
             supermodel: None,
             nodes: vec![
@@ -2334,6 +2343,7 @@ assets = true
         // 4. Finding 87: `lay_out` skips out-of-range triangle indices safely without panicking.
         let mut placed = kjk_game::viewer::Placed {
             ir: ModelIr {
+                id: 0,
                 name: "bad".into(),
                 supermodel: None,
                 nodes: vec![NodeIr {
@@ -2435,36 +2445,56 @@ assets = true
         assert!(found.has_lightmaps());
     }
 
-    /// On the main `play`/`host`/`join` path (`play::load`), a profile whose
-    /// active mod declares `ja_assets` fails with a message naming that mod
-    /// when Jedi Academy is absent, even under Odyssey-native locomotion (D25).
+    /// On the main `play`/`host`/`join` path (`play::load`), a mod that needs
+    /// Jedi Academy pauses when Jedi Academy is absent. The game then opens
+    /// the install, and the error is about the module that the install does
+    /// not have. A replay of a recording that was made with Jedi Academy
+    /// needs that mod, so it is refused with a message naming the mod. A mod
+    /// can say in three ways that it needs Jedi Academy (D25, changed by the
+    /// mod manager's milestone M4).
     #[test]
-    fn play_load_names_ja_assets_mod_when_ja_missing() {
+    fn play_load_pauses_a_mod_that_needs_jedi_academy_and_refuses_its_replay() {
         approved_tests::init_stage_plugins();
         let scratch = Scratch::new("play-ja-missing");
         let discovery = discovery_only(Game::Kotor2, &tsl_install(&scratch));
-        let manifest = concat!(
-            "[mod]\n",
-            "id = \"odyssey-ja-mod\"\n",
-            "name = \"Odyssey JA Mod\"\n",
-            "version = \"0.1.0\"\n",
-            "game = \"tsl\"\n",
-            "engine_api = \"0.4\"\n",
-            "[capabilities]\n",
-            "areas = true\n",
-            "ja_assets = true\n",
-            "sim_replace = true\n",
-            "[sim]\n",
-            "replaces = [\"combat.action\"]\n",
-            "locomotion_mode = \"ground_nav\"\n",
-        );
-        let mod_dir = scratch.folder("odyssey-ja-mod", &[("mod.toml", manifest.as_bytes())]);
-        let rel = mod_dir.strip_prefix(scratch.path()).unwrap();
-        let mods = [("odyssey-ja-mod", LayerKind::ModFolder, rel)];
-        let loaded = std::sync::Arc::new(
-            LoadedProfile::from_profile(profile(&mods), Some(scratch.path())).unwrap(),
-        );
-        let options = kjk_game::play::Options {
+        let needs = [
+            "[capabilities]\nareas = true\nja_assets = true\n",
+            "[requires]\ngames = [\"ja\"]\n",
+            "[requires]\ninterfaces = [\"combat.realtime@1\"]\n",
+        ];
+        for (at, needs) in needs.into_iter().enumerate() {
+            let id = format!("odyssey-ja-mod-{at}");
+            let manifest = format!(
+                "[mod]\nid = {id:?}\nname = \"Odyssey JA Mod\"\nversion = \"0.1.0\"\ngame = \"tsl\"\nengine_api = \"0.4\"\n{needs}"
+            );
+            let mod_dir = scratch.folder(&id, &[("mod.toml", manifest.as_bytes())]);
+            let rel = mod_dir.strip_prefix(scratch.path()).unwrap();
+            let mods = [(id.as_str(), LayerKind::ModFolder, rel)];
+            let loaded = LoadedProfile::from_profile(profile(&mods), Some(scratch.path()));
+            let loaded = std::sync::Arc::new(loaded.expect(needs));
+            let recording = crate::optional_ja::empty_recording(false);
+            for (replay, expected) in [
+                (None, "001ebo"),
+                (Some(recording), "The recording was made with the mod"),
+            ] {
+                let replays = replay.is_some();
+                let options = options_of_module(&loaded, replay);
+                let Err(err) = kjk_game::play::load(&discovery, &options) else {
+                    panic!("play::load must refuse an install without modules");
+                };
+                assert!(err.contains(expected), "{needs}: {err}");
+                assert!(!err.contains("is required"), "{needs}: {err}");
+                assert_eq!(err.contains(&id), replays, "{needs}: {err}");
+            }
+        }
+    }
+
+    /// What starts the module `001ebo` with the profile `loaded`.
+    fn options_of_module(
+        loaded: &std::sync::Arc<LoadedProfile>,
+        replay: Option<sim::Recording>,
+    ) -> kjk_game::play::Options<'static> {
+        kjk_game::play::Options {
             aim: None,
             stage: "001ebo",
             arrive: None,
@@ -2479,14 +2509,16 @@ assets = true
             sheet: sim::combat::Sheet::dev_soldier(),
             guests: sim::Guests::Avatars,
             sim_blades: false,
-            replay: None,
+            replay,
             seat: 0,
             globals: &[],
+            quests: &[],
             scripts: &[],
             followers: &[],
             gold: None,
             xp: None,
             items: &[],
+            equip: &[],
             talk: None,
             at: None,
             party: &[],
@@ -2494,21 +2526,11 @@ assets = true
             inexact: None,
             story: None,
             made: None,
-            profile: Some(loaded),
+            profile: Some(std::sync::Arc::clone(loaded)),
             bake: None,
-            combat_modes: sim::CombatModeRegistry::new(),
+            combat_modes: approved_tests::combat_modes(),
             force_stand_in: false,
-        };
-        let err = match kjk_game::play::load(&discovery, &options) {
-            Ok(_) => {
-                panic!("play::load must refuse ja_assets profile when Jedi Academy is missing")
-            }
-            Err(err) => err,
-        };
-        assert!(
-            err.contains("odyssey-ja-mod"),
-            "play::load missing-JA error must name the mod, got: {err}"
-        );
+        }
     }
 
     /// `detail_bake::probes` verifies opacity-only alpha colour weighting, and

@@ -10,6 +10,7 @@ pub mod audit;
 pub mod page;
 pub mod rows;
 pub mod shown;
+pub mod task_budget;
 
 /// Skill points granted by a level of a class with base `base` and
 /// Intelligence modifier `intelligence`.

@@ -302,6 +302,9 @@ fn fill(save: &mut Save, ground: &Level) {
         emitter_mod_index: 0,
         emitter_priority: 0,
         sequence: 1,
+        tick: 12,
+        cell: crate::CellId(2),
+        actors: [Some(crate::SimId(1)), None],
         topic: "fixture.ping".into(),
         payload: vec![1, 2],
     });
@@ -321,9 +324,17 @@ fn fill(save: &mut Save, ground: &Level) {
     script
         .places
         .insert("K_FIXTURE_PLACE".into(), ([1.0, 2.0, 0.0], 90.0));
+    script
+        .place_cells
+        .insert("K_FIXTURE_PLACE".into(), crate::CellId(1));
+    script.location_cells.push(crate::CellId(1));
     script.unescapable.insert(GROUND.into());
-    script.locals.insert((1, 0, 3), 1);
-    script.locals.insert((1, 1, 4), 12);
+    script
+        .locals
+        .insert((crate::LocalOwnerKey::Entity(1), 0, 3), 1);
+    script
+        .locals
+        .insert((crate::LocalOwnerKey::Entity(1), 1, 4), 12);
     script.spawned.insert(LEFT.into());
     script.journal.push(("k_fixture_quest".into(), 20));
     script.xp.insert(crate::inventory::PARTY, 1_500);
@@ -350,7 +361,7 @@ fn fill(save: &mut Save, ground: &Level) {
     script.seen_templates.insert("g_i_datapad001".into());
     script.last_detect_ms = 2_000;
     script.next = 9;
-    script.next_effect = 3;
+    script.next_effect = sim_core::EffectIds::alone(3);
     script.return_button = (true, 42_000, 42_001);
     script.swung.insert(2, 1_500);
     script.rounds.insert(2, 3_000);
@@ -373,7 +384,7 @@ fn fill(save: &mut Save, ground: &Level) {
     script.last.insert((2, 0), 1);
     script.occupants.insert(5, vec![1]);
     script.patterns.insert(2, vec![("HELP".into(), 1)]);
-    script.next_item = 5;
+    script.next_item = sim_core::ItemIds::alone(5);
     script.left.insert(
         LEFT.into(),
         crate::script::Left {
@@ -384,8 +395,8 @@ fn fill(save: &mut Save, ground: &Level) {
     );
     // A companion made available by template, kept with it
     // (`Npc::template_data`): the ground's door as a creature's facts will
-    // do, as only its encoding matters here.
-    let facts = ground
+    // do, as only its encoding matters here. It names a portrait.
+    let mut facts = ground
         .module()
         .and_then(|module| {
             module
@@ -397,6 +408,7 @@ fn fill(save: &mut Save, ground: &Level) {
                 })
         })
         .expect("the proving ground places its door");
+    facts.portrait = Some(61);
     script.party.available.insert(
         0,
         Npc {
@@ -406,6 +418,234 @@ fn fill(save: &mut Save, ground: &Level) {
             template_data: Some(crate::pack::creature_bytes(&facts).into()),
         },
     );
+}
+
+/// Puts a second player's character with the number `who` in `snapshot`, and
+/// names it in every place of the tail, the goods and the progress that can
+/// name an entity (`Snapshot::redacted`). `who` is above every number there.
+pub fn name_everywhere(snapshot: &mut Snapshot, who: crate::SimId) {
+    use crate::script::dialogue::{Bark, Chosen, Conversation, PickedReply, Said};
+    use crate::{Seat, ground_nav, inventory, minigame, pazaak, snapshot as shot, visuals};
+    let (id, name) = (who.0, script_ncs::vm::ObjectId(who.0));
+    let seat = Seat(1);
+    let is_avatar = |entity: &&crate::EntityState| matches!(entity.kind, shot::Kind::Avatar(_));
+    let mut body = *(snapshot.entities.iter().find(is_avatar)).expect("the first player's body");
+    let other = body.id;
+    (body.id, body.kind) = (who, shot::Kind::Avatar(seat));
+    snapshot.ids = sim_world::NextId::alone(id + 1);
+    snapshot.entities.push(body);
+
+    snapshot.transition = Some(shot::Transition {
+        seat,
+        via: who,
+        module: "next".into(),
+        tag: String::new(),
+    });
+    snapshot.ready = Some(shot::ReadyCheck {
+        module: "next".into(),
+        tag: String::new(),
+        via: who,
+        asked_by: seat,
+        ready: 0,
+        since_ms: 0,
+    });
+    snapshot.talk.barks = vec![Bark {
+        who: name,
+        text: Said::StrRef(1),
+        until_ms: 1,
+    }];
+    snapshot.talk.conversations = vec![Conversation {
+        owner: name,
+        pc: name,
+        asker: name,
+        partner: name,
+        speaker: name,
+        listener: name,
+        asking: name,
+        waits_for: name,
+        dealt: name,
+        listener_now: name,
+        pair: (name, name),
+        joined: vec![name],
+        lock_turn: vec![name],
+        lock_head: vec![name],
+        replies: vec![0],
+        chosen: Some(Chosen {
+            nth: 0,
+            by: name,
+            from_ms: 0,
+            until_ms: 1,
+        }),
+        ..Conversation::default()
+    }];
+    snapshot.talk.picked = Some(PickedReply {
+        seq: 1,
+        id: 0,
+        dialog: String::new(),
+        reply: 0,
+        by: name,
+    });
+    snapshot.leading = Some(who);
+    let run = minigame::Course {
+        voices: vec![minigame::Voice {
+            object: id,
+            state: None,
+            volume: None,
+            pitch: None,
+            plays: 1,
+            fade: None,
+        }],
+        ..minigame::Course::default()
+    };
+    snapshot.minigame = Some(minigame::Course {
+        leaving: Some(minigame::Leaving {
+            run: 0,
+            by: id,
+            module: "next".into(),
+            tag: String::new(),
+            movies: Vec::new(),
+            since: 0,
+        }),
+        runs: vec![run.clone()],
+        ..run
+    });
+    let card = pazaak::Card::parse("+1").expect("a card of the side deck");
+    let table = |player: crate::SimId, others: u32| {
+        let deck = [card; pazaak::SIDE_DECK];
+        let mut table =
+            pazaak::Match::new(deck, Vec::new(), (0, 0), false, (String::new(), others));
+        table.player = player.0;
+        table.watchers = vec![others];
+        table
+    };
+    snapshot.pazaak = vec![table(other, id), table(who, other.0)];
+    let visual = |id, on, by| visuals::OnObject {
+        id,
+        on,
+        by,
+        visual: sim_world::combat::damage::Visual::BLANK,
+        since: 1,
+    };
+    snapshot.visuals = vec![visual(1, who, other), visual(2, other, who)];
+    snapshot.departing = vec![shot::Departing {
+        entity: crate::EntityState {
+            life_ms: None,
+            ..body
+        },
+        left_ms: 100,
+        fade_ms: 50,
+    }];
+    snapshot.remotes = vec![crate::remote::Remote::new(seat, body.position, 0.0)];
+    snapshot.puppets = vec![who];
+    snapshot.waiting = vec![who];
+    let exchange = |exchange_id, attacker, defender| crate::CombatExchange {
+        exchange_id,
+        kind: crate::CombatExchangeKind::MeleeStrike,
+        attacker,
+        defender: Some(defender),
+        swing_row: 0,
+        answer_row: 0,
+        attacker_grip: crate::WeaponGripStyle::SingleSaber,
+        defender_grip: crate::WeaponGripStyle::SingleSaber,
+        start_tick: snapshot.tick,
+        start_ms: snapshot.time_ms,
+        hit_ms: 1,
+        duration_ms: 2,
+        flags: 0,
+        bolt_style: 0,
+        bolt_color: 0,
+    };
+    snapshot.combat_exchanges = vec![exchange(1, who, other), exchange(2, other, who)];
+    let leap = |actor, target| ground_nav::ForceLeapArc {
+        actor,
+        target,
+        start_origin: [1.0, 2.0, 3.0],
+        land_origin: body.position,
+        start_ms: snapshot.time_ms,
+        duration_ms: 400,
+        apex_units: 60.0,
+        yaw_deg: 90.0,
+        defender_grip: crate::WeaponGripStyle::SingleSaber,
+        mod_index: 0,
+    };
+    snapshot.force_leaps = vec![leap(who, other), leap(other, who)];
+    snapshot.ai_styles = vec![(who, 1)];
+    let goal = |target| ground_nav::NavGoalEntry {
+        goal: crate::script::actions::Goal {
+            point: body.position,
+            range: 1.0,
+            run: false,
+        },
+        target: Some(target),
+        face_target: false,
+        owner_mod: 0,
+    };
+    snapshot.mod_nav_goals = vec![(other, goal(who)), (who, goal(other))];
+    snapshot.mod_facing_goals = vec![(
+        who,
+        ground_nav::FacingGoalEntry {
+            yaw_deg: 45.0,
+            owner_mod: 0,
+        },
+    )];
+    snapshot.link_crossings = vec![(
+        who,
+        crate::walk::LinkCrossing::in_transit_arc(
+            0,
+            false,
+            collision::nav::LinkKind::Jump,
+            [16.0, 0.0, 0.0],
+            [96.0, 0.0, 12.0],
+            [16.0, 0.0, 0.0],
+            snapshot.time_ms,
+            4.0,
+            &rules::DEFAULTS,
+        ),
+    )];
+
+    let goods = Arc::make_mut(&mut snapshot.goods);
+    let trade = |store: crate::SimId| inventory::Trade {
+        store: store.0,
+        terms: inventory::Terms {
+            markup: 100,
+            markdown: 100,
+            sells: true,
+            buys: true,
+        },
+    };
+    goods.items = vec![(
+        1,
+        inventory::Item {
+            template: "g_i_medeqpmnt01".into(),
+            holder: id,
+            slot: None,
+            stack: 1,
+            charges: 0,
+            droppable: true,
+            plot: false,
+            identified: true,
+            infinite: false,
+            non_equippable: false,
+            upgrades: 0,
+            fitted: Vec::new(),
+        },
+    )];
+    goods.trades = vec![(other.0, trade(who)), (id, trade(other))];
+    goods.empty = vec![id];
+    let progress = Arc::make_mut(&mut snapshot.progress);
+    progress.careers.insert(id, vec![(0, 1)]);
+    progress.unspent.insert(id, 1);
+    progress.companions.insert(id, 1);
+    progress.kills.push(shot::Kill {
+        dead: id,
+        xp: 10,
+        at_ms: 0,
+    });
+    progress.feedback.push(shot::Feedback {
+        over: id,
+        strref: 1,
+        at_ms: 0,
+    });
 }
 
 /// The kitchen sink `sink` as v0.25.0-rc.2 saved a game that it had loaded
@@ -453,6 +693,8 @@ pub const LEFT_AT_START: &[&str] = &[
     "snapshot.authority",
     // Never saved: the world makes the droids again (`crate::remote`).
     "snapshot.remotes",
+    // Beside the snapshot in what keeps a cell (`crate::visitors`).
+    "snapshot.visitors",
     // Need a module's sounds, a conversation, a minigame, pazaak,
     // a map, scripts' visuals.
     "snapshot.area_sound",
@@ -534,6 +776,7 @@ pub fn left_at_start(save: &Save) -> Vec<&'static str> {
         talk: _,
         goods: _,
         spawned: _,
+        visitors: _,
         roster: _,
         progress: _,
         personas: _,
@@ -569,7 +812,7 @@ pub fn left_at_start(save: &Save) -> Vec<&'static str> {
         link_crossings: _,
         shared: _,
         authority: _,
-        next_id: _,
+        ids: _,
         next_cell: _,
         active_sim_modes: _,
         mode_epoch: _,
@@ -582,10 +825,10 @@ pub fn left_at_start(save: &Save) -> Vec<&'static str> {
     } = &save.snapshot;
     check!("snapshot", save.snapshot, start;
         tick, time_ms, place, entities, transition, stash, area_sound, fade,
-        world_fade_in, video_effect, talk, goods, spawned, roster, progress, personas,
+        world_fade_in, video_effect, talk, goods, spawned, visitors, roster, progress, personas,
         seats_held, lost, in_combat, paused_by, ready, kept, leading, solo, minigame,
         pazaak, explored, visuals, departing, screens, remotes, standing, puppets, saber_rules,
-        targeted_blocks, waiting, damage_taken, cheats, combat_exchanges, force_leaps, mod_pause, world_conversations, ai_styles, mod_nav_goals, mod_facing_goals, link_crossings, shared, authority, next_id, next_cell,
+        targeted_blocks, waiting, damage_taken, cheats, combat_exchanges, force_leaps, mod_pause, world_conversations, ai_styles, mod_nav_goals, mod_facing_goals, link_crossings, shared, authority, ids, next_cell,
         active_sim_modes, mode_epoch, pending_mode_switch, mod_components, authority_components, mod_kv, authority_kv, deferred_mod_events,
     );
     let State {
@@ -675,6 +918,10 @@ pub fn left_at_start(save: &Save) -> Vec<&'static str> {
         seen_templates: _,
         seed_seen_datapads: _,
         load_from_save: _,
+        place_cells: _,
+        location_cells: _,
+        current_cell: _,
+        time_runs_on: _,
     } = &save.script;
     check!("script", save.script, blank;
         numbers, booleans, strings, places, unescapable, left, locals, pending,

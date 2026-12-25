@@ -210,6 +210,13 @@ const SLOTS: [(&str, &str, &str, u32, u32, u8); 11] = [
     ),
 ];
 
+/// The tag of the button for the first slot in `slots`, which has one bit for
+/// each slot. An item for either hand is in the right one.
+pub fn slot_button(slots: u32) -> Option<&'static str> {
+    let fits = |slot: &&(_, _, _, _, _, u8)| slots & (1 << slot.5) != 0;
+    SLOTS.iter().rev().find(fits).map(|slot| slot.1)
+}
+
 /// KOTOR's slashed circle, the icon of a slot's "None" row.
 const NONE_ICON: &str = "inone";
 
@@ -1414,6 +1421,9 @@ impl Page for Abilities {
             "BTN_SKILLS" => pick(Kind::Skills),
             "BTN_POWERS" => pick(Kind::Powers),
             "BTN_FEATS" => pick(Kind::Feats),
+            // A game built on kjk that leaves the action bar setup out hides
+            // the button that opens it.
+            BAR_SETUP if vm.shut(<crate::screens::action_bar::ActionBar as Page>::NAME) => hidden(),
             BAR_SETUP => text(BAR_SETUP_WORDS),
             _ => ControlState::default(),
         }

@@ -47,6 +47,7 @@ pub fn probes() -> Checks {
         ),
         ("hung head's neck shares the turn", neck_share()),
         ("head with nothing to look at", no_look()),
+        ("a ragdoll's head is let go at once", limp()),
         ("glance never through a wall", glance_wall()),
         ("glance never at a player in stealth", glance_stealth()),
         ("glance never at a hidden player", glance_hidden()),
@@ -148,6 +149,7 @@ impl Made {
             heading: None,
             share: 1.0,
             alive: true,
+            down: false,
             crouched: false,
             armed: false,
         };
@@ -157,6 +159,19 @@ impl Made {
             &self.bone,
             &mut transforms,
         );
+    }
+
+    /// One frame at `ms` of a body that falls as a ragdoll: the pose put
+    /// back at rest, then the head let go (`Head::go_limp`).
+    fn limp_frame(&mut self, head: &mut Head, ms: f64) {
+        let mut state: SystemState<Query<&mut Transform>> = SystemState::new(&mut self.world);
+        let mut transforms = state.get_mut(&mut self.world).expect("transforms");
+        for &(entity, at) in &self.rest {
+            if let Ok(mut t) = transforms.get_mut(entity) {
+                *t = at;
+            }
+        }
+        head.go_limp(&self.bone, ms, &mut transforms);
     }
 
     /// The head's place and the way its face looks (the model's space).
@@ -189,6 +204,49 @@ fn settle(
         ms += FRAME_MS;
     }
     ms
+}
+
+/// A head that hangs on its body looks 60° to the left for 2 seconds. On
+/// the first frame its body falls as a ragdoll, the head is let go: its
+/// face looks straight ahead as the pose has it, with nothing of the look
+/// left. Half a second later it still does. When the body is up and the
+/// head looks at the same point again, it starts from straight ahead: after
+/// one frame it has turned less than 5°. A look or another turn that stayed
+/// on a ragdoll would put the head of a knocked-down enemy out of line with
+/// its body.
+fn limp() -> Result<String, String> {
+    let mut made = Made::new(true);
+    let mut head = Head::default();
+    let (eyes, _) = made.facing();
+    let gaze = Gaze {
+        at: eyes + Vec3::NEG_X * 1.5,
+        arc: (60.0, 25.0),
+        speed: TALK_TURN_DEG_S,
+    };
+    let turned = |made: &mut Made| {
+        let (_, face) = made.facing();
+        Vec3::Y.angle_between(face.with_z(0.0)).to_degrees()
+    };
+    let ms = settle(&mut made, &mut head, Some(gaze), (0.0, 2.0));
+    let looking = turned(&mut made);
+    made.limp_frame(&mut head, ms);
+    let at_once = turned(&mut made);
+    let mut now = ms;
+    while now < ms + 500.0 {
+        now += FRAME_MS;
+        made.limp_frame(&mut head, now);
+    }
+    let later = turned(&mut made);
+    made.frame(&mut head, Some(gaze), now + FRAME_MS);
+    let again = turned(&mut made);
+    check(
+        looking > 55.0 && at_once < 0.5 && later < 0.5 && again < 5.0,
+        format!(
+            "the face stands off straight ahead: looking {looking:.1}°, on the first limp frame \
+             {at_once:.2}°, half a second later {later:.2}°, one frame into looking again \
+             {again:.2}°"
+        ),
+    )
 }
 
 fn arcs() -> Result<String, String> {

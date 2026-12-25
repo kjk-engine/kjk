@@ -443,8 +443,11 @@ instead.
 [Strafe left] or [Strafe right] with [Jump] and [Attack] makes a cartwheel.
 A character with a double-bladed weapon makes a butterfly instead.
 
-A character with two blades or a double-bladed weapon who fights in a
-single-blade style can make only the lunge with [Forward].
+A character with a double-bladed lightsaber and one blade lit makes the
+special attacks of its single-blade style. A character with two lightsabers
+and one of them off makes no special attack except the fast style's lunge and
+the kata of the style it fights in. [Forward] with [Attack] then makes the
+plain downward swing.
 """
 applies = ["kind:lightsaber", "kind:melee"]
 

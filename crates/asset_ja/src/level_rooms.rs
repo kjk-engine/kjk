@@ -48,6 +48,10 @@ const ON_PLANE: f64 = 1e-4;
 /// degrees of one plane (`Solid::shallow`).
 pub const SHALLOW: f32 = 25.0;
 
+/// Exact cosine of `SHALLOW` (25 degrees) as an `f64` constant so face
+/// classification does not depend on platform `libm`.
+const SHALLOW_COS: f64 = 0.906_307_787_036_649_9;
+
 /// The most points a shape takes. Finding a shape's faces tries every
 /// three of its points, each raised and lowered too.
 pub const MOST_POINTS: usize = 32;
@@ -166,7 +170,7 @@ impl Shape {
             .collect();
         let mut edges = Vec::new();
         let mut shallow = Vec::new();
-        let flat = f64::from(SHALLOW).to_radians().cos();
+        let flat = SHALLOW_COS;
         for a in 0..corners.len() {
             for b in a + 1..corners.len() {
                 let shared: Vec<usize> = (corners[a].1.iter())
@@ -212,8 +216,8 @@ impl Shape {
                         .all(|(normal, dist)| dot(*normal, corner) - dist <= ON_PLANE)
                     {
                         for axis in 0..3 {
-                            min[axis] = min[axis].min(corner[axis]);
-                            max[axis] = max[axis].max(corner[axis]);
+                            min[axis] = collision::vector::fmin_f64(min[axis], corner[axis]);
+                            max[axis] = collision::vector::fmax_f64(max[axis], corner[axis]);
                         }
                     }
                 }
@@ -222,8 +226,8 @@ impl Shape {
         // Never smaller than the box round the points with the margin.
         for point in &points {
             for axis in 0..3 {
-                min[axis] = min[axis].min(point[axis] - margin);
-                max[axis] = max[axis].max(point[axis] + margin);
+                min[axis] = collision::vector::fmin_f64(min[axis], point[axis] - margin);
+                max[axis] = collision::vector::fmax_f64(max[axis], point[axis] + margin);
             }
         }
         Some(Solid {
@@ -363,10 +367,10 @@ impl Cutter {
             corners
                 .iter()
                 .map(|c| c[axis])
-                .fold(f32::INFINITY, f32::min)
+                .fold(f32::INFINITY, collision::vector::fmin)
         });
         let max: [f32; 3] = std::array::from_fn(|axis| {
-            (corners.iter().map(|c| c[axis])).fold(f32::NEG_INFINITY, f32::max)
+            (corners.iter().map(|c| c[axis])).fold(f32::NEG_INFINITY, collision::vector::fmax)
         });
         if !self.solids.iter().any(|(_, solid)| solid.near(min, max)) {
             return whole(0);

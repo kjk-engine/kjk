@@ -250,6 +250,7 @@ fn textures_incremental_skips_unchanged_and_reloads_dirty() {
     };
     let placed = viewer::Placed::at(
         asset_odyssey::model::ModelIr {
+            id: 0,
             name: "test_model".into(),
             supermodel: None,
             nodes: vec![asset_odyssey::model::NodeIr {

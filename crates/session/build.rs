@@ -9,7 +9,9 @@
 use std::path::Path;
 
 /// Writes `$OUT_DIR/<out>`: `FILES`, every `data/<folder>/<game>/<module>.<extension>`
-/// as (game, module, text), sorted.
+/// as (game, module, text), sorted. It holds the files' texts and not their
+/// paths, so that every worktree writes the same source and can use the same
+/// compiled crate (docs/BUILD.md).
 fn embed(folder: &str, extension: &str, out: &str) {
     let manifest = std::env::var("CARGO_MANIFEST_DIR").expect("cargo sets it");
     let root = Path::new(&manifest).join("../../data").join(folder);
@@ -37,16 +39,14 @@ fn embed(folder: &str, extension: &str, out: &str) {
         }
     }
     files.sort();
-    let mut text = String::from("pub(crate) const FILES: &[(&str, &str, &str)] = &[\n");
+    let mut source = String::from("pub(crate) const FILES: &[(&str, &str, &str)] = &[\n");
     for (game, module, path) in &files {
-        text.push_str(&format!(
-            "    ({game:?}, {module:?}, include_str!({:?})),\n",
-            path.display().to_string()
-        ));
+        let text = std::fs::read_to_string(path).expect("an override file is readable text");
+        source.push_str(&format!("    ({game:?}, {module:?}, {text:?}),\n"));
     }
-    text.push_str("];\n");
+    source.push_str("];\n");
     let target = Path::new(&std::env::var("OUT_DIR").expect("cargo sets it")).join(out);
-    std::fs::write(target, text).expect("OUT_DIR is writable");
+    std::fs::write(target, source).expect("OUT_DIR is writable");
 }
 
 fn main() {

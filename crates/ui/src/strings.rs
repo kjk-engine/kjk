@@ -57,10 +57,10 @@ pub const CAMERA_HEIGHT_HELP: &str = "The camera's height.";
 pub const CAMERA_SHOULDER_HELP: &str =
     "Moves the camera to the left or right of your character. Press {swap_shoulder} to swap sides.";
 pub const CAMERA_FOV_HELP: &str = "The camera's viewing angle.";
-pub const CAMERA_FOLLOW_HELP: &str = "How closely the camera follows your character as it moves. Loose trails slightly behind, Tight less, and Locked not at all.\n\nTurning the camera is not smoothed: in every mode it turns at once and stops where you stop, unless Camera Sway is on.\n\nDefault: Tight.";
+pub const CAMERA_FOLLOW_HELP: &str = "How closely the camera follows your character as it moves. Loose trails slightly behind, Tight less, and Locked not at all.\n\nWhile Camera Sway is on, this option also sets how far the camera trails behind a turn. While Camera Sway is off, the camera turns at once in every mode and stops where you stop.\n\nDefault: Tight.";
 pub const CAMERA_SWAY_ON: &str = "Camera Sway: On";
 pub const CAMERA_SWAY_OFF: &str = "Camera Sway: Off";
-pub const CAMERA_SWAY_HELP: &str = "When on, the camera sways: it trails behind a turn, then swings round to catch up after you stop turning. Camera Follow sets how far it trails: Loose the most, Tight less, and Locked not at all.\n\nWhen off, the camera turns with you at once and stops where you stop.\n\nDefault: Off.";
+pub const CAMERA_SWAY_HELP: &str = "When on, the camera sways. It trails behind a turn, then swings round to catch up after you stop turning. Camera Follow sets how far it trails. Loose trails the most, Tight less, and Locked not at all.\n\nWhen off, the camera turns with you at once and stops where you stop. When a wall has pushed the camera in close, the camera also eases back out instead of jumping back.\n\nWhile you are locked on to an enemy, the camera always eases back out from a wall, whether this option is on or off.\n\nDefault: Off.";
 pub const BODY_FADE_HELP: &str = "Fades your character when a wall pushes the camera up close.";
 pub const HEALTH_EFFECTS: &str = "Health Screen Effects";
 pub const HEALTH_EFFECTS_HELP: &str = "Choose the effects drawn over the screen as your health changes: the red vignette at low health, the cyan surge when a medpac heals you or a stim takes effect, and the calm glow when a Force Heal lands on you.";
@@ -77,19 +77,20 @@ pub const DEFAULT_CAMERA_OPTIONS: &str = "Default Camera Options";
 pub const DEFAULT_CAMERA_HELP: &str = "The camera while your weapons are put away. The melee and guns cameras can use these settings too.";
 pub const MELEE_CAMERA: &str = "Melee Camera";
 pub const MELEE_CAMERA_OPTIONS: &str = "Melee Camera Options";
-pub const MELEE_CAMERA_HELP: &str = "The camera while a lightsaber, vibroblade, stun baton or your fists are ready. The camera moves to it when you ready one, and back to the default camera when you put it away: it glides there while Camera Glide is on, and jumps there while it is off.";
+pub const MELEE_CAMERA_HELP: &str = "The camera while a lightsaber, vibroblade, stun baton or your fists are ready. The camera moves to it when you ready one, and back to the default camera when you put it away. It glides there while Camera Glide is On or Steady, and jumps there while Camera Glide is Off.";
 pub const GUN_CAMERA: &str = "Guns Camera";
 pub const GUN_CAMERA_OPTIONS: &str = "Guns Camera Options";
-pub const GUN_CAMERA_HELP: &str = "The camera while a blaster is ready. The camera moves to it when you ready one, and back to the default camera when you put it away: it glides there while Camera Glide is on, and jumps there while it is off.";
+pub const GUN_CAMERA_HELP: &str = "The camera while a blaster is ready. The camera moves to it when you ready one, and back to the default camera when you put it away. It glides there while Camera Glide is On or Steady, and jumps there while Camera Glide is Off.";
 pub const USE_DEFAULT_CAMERA_ON: &str = "Use Default Camera Settings: On";
 pub const USE_DEFAULT_CAMERA_OFF: &str = "Use Default Camera Settings: Off";
 pub const USE_DEFAULT_CAMERA_HELP: &str = "When this is on, this camera uses the Default Camera's settings, and the settings below are grayed out. When it is off, this camera uses the settings below.";
 pub const CAMERA_GLIDE_ON: &str = "Camera Glide: On";
+pub const CAMERA_GLIDE_STEADY: &str = "Camera Glide: Steady";
 pub const CAMERA_GLIDE_OFF: &str = "Camera Glide: Off";
-pub const CAMERA_GLIDE_HELP: &str = "When this is on, the camera glides smoothly between the Default, Melee and Guns cameras as you draw, swap and put away weapons. When it is off, the camera jumps to the new view at once.";
+pub const CAMERA_GLIDE_HELP: &str = "How the camera moves between the Default, Melee and Guns cameras as you draw, swap and put away weapons.\n\nON: The camera glides to a weapon's camera in 0.3 seconds when you ready the weapon. It glides back to the Default Camera in 1.2 seconds when you put the weapon away. It also glides back while your character puts the weapon away for a moment, to throw a grenade, to open a lock with Security, or to set, disarm or recover a mine. This is the camera of version 0.25.\n\nSTEADY: The camera glides to a weapon's camera in half a second. When you put the weapon away, the camera glides back for as long as a single-bladed lightsaber takes to be put away. A swap between a melee weapon and a blaster glides straight from one camera to the other. The camera keeps the weapon's camera while you throw a grenade, open a lock with Security, or set, disarm or recover a mine.\n\nOFF: The camera jumps to the new camera at once.\n\nDefault: Steady.";
 pub const FACE_FORWARD_ON: &str = "Always Face Forward: On";
 pub const FACE_FORWARD_OFF: &str = "Always Face Forward: Off";
-pub const FACE_FORWARD_HELP: &str = "When this is on, your character always turns to face where the camera looks.\n\nWhen it is off and your weapons are put away, your character faces the direction they are moving. This emulates the original KOTOR movement.\n\nWhile you are locked on to an enemy, your character always faces where the camera looks, whatever this option says.";
+pub const FACE_FORWARD_HELP: &str = "When this is on, your character always turns to face where the camera looks.\n\nWhen it is off and your weapons are put away, your character faces the direction they are moving. This emulates the original KOTOR movement.\n\nWhile you are locked on to an enemy, your character always faces where the camera looks, whatever this option says.\n\nDefault: On.";
 pub const BODY_FADE_ON: &str = "Body Fade Up Close: On";
 pub const BODY_FADE_OFF: &str = "Body Fade Up Close: Off";
 pub const ANTI_ALIASING: &str = "Anti-Aliasing";
@@ -213,6 +214,10 @@ pub const ADS_LOOK_SPEED: &str = "ADS Look Speed";
 pub const LOOK_CURVE_NONLINEAR: &str = "Look Curve: Non-linear";
 pub const LOOK_CURVE_LINEAR: &str = "Look Curve: Linear";
 pub const LOOK_CURVE_EXPONENTIAL: &str = "Look Curve: Exponential";
+pub const INPUT_DEVICES_AUTO: &str = "Input Device: Automatic";
+pub const INPUT_DEVICES_PAD: &str = "Input Device: Controller Only";
+pub const INPUT_DEVICES_KEYS: &str = "Input Device: Keyboard and Mouse Only";
+pub const INPUT_DEVICES_HELP: &str = "This setting chooses which devices the game listens to.\n\nAutomatic: The keyboard, the mouse and every controller all work, and the button prompts follow the device you used last. Automatic is the default.\n\nController Only: The game ignores the keyboard and the mouse while a controller is connected. Choose this when Steam Input makes one controller press reach the game twice, once as a controller button and once as a key or a mouse click. Text typed into a text box still arrives, so Steam's on-screen keyboard works. With no controller connected, the keyboard and the mouse work again.\n\nKeyboard and Mouse Only: The game ignores every controller.";
 pub const LOOK_CURVE_HELP: &str = "How the right stick's push becomes the speed the view turns at.\n\nNon-linear: A small push turns the view slowly, for fine aim, and the speed quickens toward the stick's edge. The default.\n\nLinear: The speed grows evenly with the push, from the middle to the edge.\n\nExponential: Finer still near the middle; the speed stays low until the stick nears its edge.";
 pub const ADS_LOOK_SPEED_HELP: &str = "How fast the right stick looks around while you aim a blaster down its sights, relative to the screen's zoom: 0% to 150%.\n\nAt 100% the sensitivity decrease is proportional to the amount of zoom, so it moves at the same relative speed. Above 100% it moves faster than that, and below 100% slower.\n\nDefault: 100%.";
 pub const AIM_ASSIST: &str = "Aim Assist";
@@ -615,7 +620,7 @@ pub const INTERACT_RETICLE: &str = "Interaction reticle on non-enemies";
 pub const INTERACT_RETICLE_HELP: &str = "ON: The door, container, corpse or character you can talk to that is your target is marked, as \"Non-enemy reticle style\" says: the original game's reticle, a glow around its outline, or a white dot.\n\nOFF: A door, a container, a corpse or a character you can talk to is not marked. The target's name and actions still show.\n\nDefault: On.";
 pub const ENEMY_RETICLE: &str = "Reticle on enemies";
 pub const INTERACTION_STEPPING: &str = "Interaction Stepping";
-pub const INTERACTION_STEPPING_HELP: &str = "ON: Swap to previous and next interaction, and the mouse wheel, move through your target's actions and then on to the next object within reach, in any direction. With no target, they pick the object nearest to where you are looking. When you stand still, the camera turns quickly to an object that is off the screen. It does not turn while you move, and it never turns to an enemy. Moving, or turning the camera yourself, stops the turn. While an enemy is within reach, only enemies can be stepped to.\n\nOFF: Swap to previous and next interaction, and the mouse wheel, only move through your target's actions, such as Open and Security on a door. They never move to another object.\n\nWhile you are locked on to an enemy, these keys step between enemies instead, whether this option is on or off.\n\nDefault: On.";
+pub const INTERACTION_STEPPING_HELP: &str = "ON: The Swap to previous and next interaction keys move through your target's actions and then on to the next object within reach, in any direction. With no target, they pick the object nearest to where you are looking. When you stand still, the camera turns quickly to an object that is off the screen. It does not turn while you move, and it never turns to an enemy. Moving, or turning the camera yourself, stops the turn. While an enemy is within reach, only enemies can be stepped to.\n\nOFF: The Swap to previous and next interaction keys only move through your target's actions, such as Open and Security on a door. They never move to another object.\n\nWhile you are locked on to an enemy, these keys step between enemies instead, whether this option is on or off.\n\nThe mouse wheel also moves through your target's actions. It never moves to another object or to another enemy, whether this option is on or off.\n\nDefault: On.";
 pub const INTERACT_RETICLE_STYLE: &str = "Non-enemy reticle style";
 pub const INTERACT_RETICLE_STYLE_HELP: &str = "Vanilla: The door, container, corpse or character you can talk to that you are looking at has the original game's reticle around it.\n\nGlow Outline: The reticle is replaced by a thin glow around the outline of the door, container, corpse or character, in the colour of the menus.\n\nDot: A white dot the size of the crosshair's is drawn on the target, on a character's chest and on the middle of a door, container or corpse, with a thin white glow around the dot.\n\nThis option does nothing while \"Interaction reticle on non-enemies\" is off.\n\nDefault: Vanilla.";
 pub const INTERACT_RETICLE_VANILLA: &str = "Vanilla";
@@ -784,6 +789,8 @@ pub const LOBBY_READY: &str = "Ready";
 pub const LOBBY_CONNECTING: &str = "Connecting";
 pub const LOBBY_OPEN: &str = "Open";
 pub const LOBBY_WAITING: &str = "Waiting for a player";
+pub const COMPUTER_WAITING_HOST: &str = "Waiting for the host...";
+pub const RECONNECTING_HOST: &str = "Connection to the host lost. Reconnecting...";
 pub const LOBBY_DROID: &str = "Remote droid";
 pub const LOBBY_SAVE: &str = "Save";
 pub const LOBBY_AREA: &str = "Area";
@@ -806,12 +813,24 @@ pub const LOBBY_OTHER_GAME: &str =
 pub const LOBBY_COMBAT_CLASSIC_NO_JA: &str = "Classic KOTOR (No JA)";
 pub const LOBBY_COMBAT_LOCKED_NO_JA: &str =
     "Classic KOTOR without Jedi Academy. Install Jedi Academy to host real-time combat.";
+pub const LOBBY_COMBAT_LOCKED_JA_OFF: &str = "Classic KOTOR without Jedi Academy. Jedi Academy is off in this profile. Turn it on to host real-time combat.";
 pub const LOBBY_COMBAT_CLASSIC_HELP: &str = "Classic KOTOR without Jedi Academy. Players without Jedi Academy can join. Press to switch to real-time and Classic combat (requires Jedi Academy).";
 /// Shown on the host's Start button when real-time combat is selected and one
 /// or more joined guests do not have Jedi Academy installed.
 pub fn lobby_missing_ja(players: &str) -> String {
     format!(
         "{players} does not have Jedi Academy. Switch Combat Rules to Classic KOTOR (No JA) to start."
+    )
+}
+/// Shown on the host's Start button when one or more guests have other mods
+/// than the host in a session with Jedi Academy (`ja_assets`) or without it.
+pub fn lobby_other_mods(players: &str, ja_assets: bool) -> String {
+    let (here, other) = match ja_assets {
+        true => ("in real-time combat", LOBBY_COMBAT_CLASSIC_NO_JA),
+        false => ("in Classic KOTOR without Jedi Academy", "real-time combat"),
+    };
+    format!(
+        "The mods of {players} differ from the host's mods {here}. Switch Combat Rules to {other} to start."
     )
 }
 /// The word before a character's level in a lobby slot ("Soldier, level 4").
@@ -977,6 +996,17 @@ pub fn pazaak_result(name: &[u8], won: Option<bool>, whole: bool) -> Vec<u8> {
 /// A guest asking the host in (R5): "Carth asks you to join: Davik".
 pub fn asks(name: &[u8], npc: &[u8]) -> Vec<u8> {
     [name, b" asks you to join: ", npc].concat()
+}
+
+/// A guest at a computer asking the host to approve the reply it picked:
+/// "Carth asks you to approve a choice: Security Terminal".
+pub fn asks_computer(name: &[u8], terminal: &[u8]) -> Vec<u8> {
+    [name, b" asks you to approve a choice: ", terminal].concat()
+}
+
+/// The keys that answer a request from a computer: "Y: approve   N: decline".
+pub fn answers_computer(accept: &[u8], end: &[u8]) -> Vec<u8> {
+    [accept, b": approve   ", end, b": decline"].concat()
 }
 
 /// The keys that answer a request (R5): "Y: accept   N: end".

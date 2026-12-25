@@ -864,7 +864,6 @@ impl JaRigContext {
         &self,
         body: &ModelIr,
         resolver: &Resolver,
-        game: Game,
         clip_id: &str,
     ) -> Result<Arc<AnimationIr>, String> {
         let curated = find_ja_clip(clip_id);
@@ -899,7 +898,7 @@ impl JaRigContext {
             }
         };
 
-        let hold = sample_kotor_finger_hold(body, resolver, game, grip.kotor_pose_clip());
+        let hold = sample_kotor_finger_hold(body, resolver, grip.kotor_pose_clip());
         // An MHR body's own style and collar limits come from the retargeter
         // (`asset_ja::rig::body_traits`): its name is a retail body's.
         let style = infer_move_style(&body.name);
@@ -995,11 +994,10 @@ fn is_finger_node(name: &str) -> bool {
 fn sample_kotor_finger_hold(
     body: &ModelIr,
     resolver: &Resolver,
-    game: Game,
     pose_name: &str,
 ) -> Vec<(String, [f32; 4])> {
     let mut cache = BTreeMap::new();
-    let Ok(Some(stance)) = kjk_game::viewer::clip(&mut cache, resolver, game, body, pose_name)
+    let Ok(Some(stance)) = kjk_game::viewer::clip(&mut cache, resolver, body, pose_name)
     else {
         return Vec::new();
     };

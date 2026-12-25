@@ -97,8 +97,8 @@ use vfs::resolver::Resolver;
 use crate::hilt_stow::swing::{self, Swing};
 use crate::hilt_stow::{HiltStowShape, HipMount};
 use crate::scene::LiveBlades;
-use crate::stow_fit::{ClothesMount, Follow, Rests, StandOff};
 use crate::settled::{InHand, InHands, Shape};
+use crate::stow_fit::{ClothesMount, Follow, Rests, StandOff};
 use crate::viewer::{self, BladeSpec, Placed, SaberColor};
 use crate::viewer_ja::{self, Files};
 
@@ -168,7 +168,23 @@ pub struct Armed {
     pub shape: Option<Arc<Shape>>,
 }
 
+/// Where the hand holds a weapon whose blades leave it at `ends`, in its
+/// model's space. A double-bladed hilt is held at its middle, where JA's is
+/// (its model's origin, where KOTOR holds it, is at one end). Every other
+/// weapon is held at its origin.
+fn middle(ends: &[BladeEnd]) -> Vec3 {
+    match ends {
+        [(first, _), (second, _), ..] => (*first + *second) / 2.0,
+        _ => Vec3::ZERO,
+    }
+}
+
 impl Held {
+    /// Where the hand holds it, in its model's space.
+    pub fn middle(&self) -> Vec3 {
+        middle(&self.ends)
+    }
+
     /// The weapon as spawned, `models` being the scene's by index.
     pub fn armed(&self, models: &[Option<(Entity, Vec<Entity>)>]) -> Option<Armed> {
         let (root, nodes) = models.get(self.model)?.as_ref()?;
@@ -447,11 +463,21 @@ fn seat(
 }
 
 impl GunShape {
-    pub fn of(model: &ModelIr) -> Option<GunShape> {
-        let hooked = ["bullethook", "muzzlehook"].iter().find_map(|hook| {
+    /// Where the model itself says that its shots leave it.
+    fn hook(model: &ModelIr) -> Option<Vec3> {
+        ["bullethook", "muzzlehook"].iter().find_map(|hook| {
             let node = model.node(hook)?;
             Some(crate::scene::to_mat4(&node.world).w_axis.truncate())
-        });
+        })
+    }
+
+    /// Whether the model itself says where its shots leave it.
+    pub fn has_muzzle(model: &ModelIr) -> bool {
+        GunShape::hook(model).is_some()
+    }
+
+    pub fn of(model: &ModelIr) -> Option<GunShape> {
+        let hooked = GunShape::hook(model);
         // Its triangles in its own space.
         let triangles: Vec<[Vec3; 3]> = model
             .meshes
@@ -888,6 +914,11 @@ pub struct Sabers {
     pub hilts: BTreeMap<String, Arc<JaHilt>>,
 }
 
+/// How far (metres) from the hand each blade of JA's `dual_1` starts. The
+/// blades of a double-bladed lightsaber reach as far from the hand as JA's do
+/// (`arm`), so `Sabers::stand_in` needs this number.
+const STAFF_BLADE_START: f32 = 0.292;
+
 /// The settings that draw a KOTOR lightsaber with a JA hilt:
 /// `saber.hilt.<key> = <.sab name>` (`Sabers::hilts` has the keys).
 pub const HILT_SETTING: &str = "saber.hilt.";
@@ -999,20 +1030,21 @@ impl Sabers {
     /// own files, any other from a mod folder's too (Movie Duels').
     /// The sabers of a session without Jedi Academy
     /// (`session::odyssey_anim::JaAssets::StandIn`), matching JA's `single_1`
-    /// (40 units) and `dual_1` (two 32-unit blades), each with a radius of 3
-    /// along the hilt's axis. No JA hilt replaces a KOTOR hilt.
+    /// (40 units) and `dual_1` (two 32-unit blades that start
+    /// `STAFF_BLADE_START` from the hand), each with a radius of 3 along the
+    /// hilt's axis. No JA hilt replaces a KOTOR hilt.
     pub fn stand_in() -> Sabers {
-        let blade = |up: f32| ([0.0; 3], [0.0, 0.0, up]);
+        let blade = |start: f32, up: f32| ([0.0, 0.0, start * up], [0.0, 0.0, up]);
         Sabers {
             single: JaSaber {
                 lengths: vec![40.0],
                 radius: 3.0,
-                ends: vec![blade(1.0)],
+                ends: vec![blade(0.0, 1.0)],
             },
             staff: JaSaber {
                 lengths: vec![32.0, 32.0],
                 radius: 3.0,
-                ends: vec![blade(1.0), blade(-1.0)],
+                ends: [1.0, -1.0].map(|up| blade(STAFF_BLADE_START, up)).into(),
             },
             hilts: BTreeMap::new(),
         }
@@ -1304,8 +1336,10 @@ fn texture_colour(texture: &TextureIr) -> Option<[f32; 3]> {
 /// are dropped, and a JA blade is drawn for each group of planes and saber
 /// mesh boxes: those above the grip run up +Z, those below it (a
 /// double-bladed hilt's second blade) down −Z, each from its end nearest
-/// the grip, as long. A blade the mod ships (see the module documentation)
-/// takes its meshes on its side of the grip, and the hilt loses them too.
+/// the grip, as long. A main blade whose node leans, and whose planes lean
+/// with it, runs along its node's line instead. A blade the mod ships (see
+/// the module documentation) takes its meshes on its side of the grip, and
+/// the hilt loses them too.
 ///
 /// A crossguard hilt has more blades: short ones whose nodes run across
 /// the hilt (their +Z more than 45° off the hilt's). Each node place and
@@ -1568,6 +1602,31 @@ pub fn kotor_blades(mut ir: ModelIr) -> Option<(ModelIr, Vec<BladeSpec>)> {
                 ..spec
             }
         };
+    // The line of a main blade that leans: where it starts, which way it
+    // runs and how long it is. `None` for an upright blade.
+    let leaning = |below: usize, centre: Vec3| {
+        let ours: Vec<&(usize, Vec<Vec3>)> = (pieces.iter())
+            .filter(|(node, points)| !across(*node) && group_of(points) == below)
+            .collect();
+        let (at, along) = node_line(ours.first()?.0);
+        let one_way = (ours.iter()).all(|(node, _)| node_line(*node).1.dot(along) > SIDE_SAME_WAY);
+        if along.z.abs() > UPRIGHT || !one_way {
+            return None;
+        }
+        // Some hilts have a turned node and planes that stand upright all
+        // the same, so the planes decide.
+        let points = || ours.iter().flat_map(|(_, points)| points);
+        let off = |from: Vec3, way: Vec3| {
+            (points().map(|&p| (p - from).reject_from_normalized(way).length())).fold(0.0, f32::max)
+        };
+        if off(at, along) >= off(centre, Vec3::Z) {
+            return None;
+        }
+        let dir = along * if below == 0 { 1.0 } else { -1.0 } * along.z.signum();
+        let (low, high) = (points().map(|&p| (p - at).dot(dir)))
+            .fold((f32::MAX, f32::MIN), |(lo, hi), x| (lo.min(x), hi.max(x)));
+        Some((at + dir * low, dir, high - low))
+    };
     let mut mains = Vec::new();
     let mut blades: Vec<BladeSpec> = Vec::new();
     for (below, (low, high)) in groups.iter().enumerate() {
@@ -1575,12 +1634,15 @@ pub fn kotor_blades(mut ir: ModelIr) -> Option<(ModelIr, Vec<BladeSpec>)> {
             continue;
         }
         let centre = (*low + *high) / 2.0;
-        let (start, dir) = if below == 0 {
-            (low.z, Vec3::Z)
-        } else {
-            (high.z, Vec3::NEG_Z)
-        };
-        let raw_origin = Vec3::new(centre.x, centre.y, start);
+        let (raw_origin, dir, long) = leaning(below, centre).unwrap_or_else(|| {
+            let (start, dir) = if below == 0 {
+                (low.z, Vec3::Z)
+            } else {
+                (high.z, Vec3::NEG_Z)
+            };
+            let origin = Vec3::new(centre.x, centre.y, start);
+            (origin, dir, high.z - low.z)
+        });
         let meshes: Vec<MeshIr> = (parts.iter())
             .filter(|mesh| !across(mesh.node) && group_of(&points(mesh)) == below)
             .cloned()
@@ -1590,9 +1652,7 @@ pub fn kotor_blades(mut ir: ModelIr) -> Option<(ModelIr, Vec<BladeSpec>)> {
         mains.push((below, size));
         // A hilt resting with its planes shrunk to nothing is as long as
         // its grown planes.
-        let raw_length = Some(high.z - low.z)
-            .filter(|&length| length > 0.0)
-            .unwrap_or(size.1);
+        let raw_length = Some(long).filter(|&length| length > 0.0).unwrap_or(size.1);
         // KOTOR's saber blade planes (especially short and double-bladed hilts)
         // often start several centimetres inside the metal emitter sleeve.
         // Advance the blade origin to the closed emitter mouth so the 3D
@@ -1667,6 +1727,10 @@ pub fn kotor_blades(mut ir: ModelIr) -> Option<(ModelIr, Vec<BladeSpec>)> {
         .retain(|m| !is_blade(m) && !grown.contains(&m.node));
     Some((ir, blades))
 }
+
+/// The cosine of the angle off the hilt's own line up to which a main blade
+/// is an upright one: 1 degree.
+const UPRIGHT: f32 = 0.999_85;
 
 /// Two side blade pieces whose nodes are closer than this (metres) and
 /// run the same way (`SIDE_SAME_WAY`) are one blade.
@@ -2597,6 +2661,30 @@ pub fn armed_for(fighter: &Fighter, ms: f64, targeted: bool, equipped: bool, hid
     held || out || (targeted && sheath == Sheath::Fight)
 }
 
+/// Whether a living fighter holds a lightsaber hilt in its hand with no
+/// blade lit. This happens when the fight has drawn the hilt but nothing has
+/// lit it yet, for example when an enemy targets the character, or after a
+/// change of weapons, or in the player's low ready (`holster_view`). Such a
+/// body stands, walks and runs on KOTOR's own clips, as a body with its
+/// weapons put away does (`cast`'s gait), and not on JA's plain stand, walk
+/// and run (the owner's ruling, 2026-12-17).
+///
+/// `blade` is the blade weapon in the hand out (`Wielded::blade`). `hybrid`
+/// says that a blaster is held in the other hand as well (`Wielded::hybrid`).
+/// Such a body keeps JA's pose, because KOTOR's run would swing the blaster.
+/// A sword or a vibroblade is no lightsaber and keeps JA's pose too.
+pub fn unlit_hilt(
+    fighter: &Fighter,
+    blade: Option<sim::combat::saber::Blade>,
+    hybrid: bool,
+) -> bool {
+    fighter.alive()
+        && !fighter.saber.on
+        && fighter.saber.thrown.is_none()
+        && !hybrid
+        && blade.is_some_and(|blade| blade.saber)
+}
+
 /// What weapons draw with: the transforms (shared with the bodies), the
 /// models' visibility, their parents, the live blades, and the scene's root
 /// to hang a saber away from the hand from.
@@ -2732,12 +2820,7 @@ impl Wielded {
                 unhung[slot] = Some(armed);
                 return None;
             };
-            // A double-bladed hilt is held at its middle, where JA's is (its
-            // model's origin, where KOTOR holds it, is at one end).
-            let middle = match armed.ends.as_slice() {
-                [(first, _), (second, _), ..] => (*first + *second) / 2.0,
-                _ => Vec3::ZERO,
-            };
+            let middle = middle(&armed.ends);
             let local = local * Transform::from_translation(-middle);
             hang(commands, armed.root, hand, Some(local));
             // Not in hand, it is carried on its side (`Stow`).
@@ -2844,6 +2927,22 @@ impl Wielded {
         self.hold.pair
     }
 
+    /// A single pistol out, with nothing in the other hand: the gun that the
+    /// Combat option "Pistol grip" is for (any one-handed blaster, including
+    /// disruptor, ion, and sonic pistols).
+    pub fn single_pistol(&self) -> bool {
+        !self.hold.pair
+            && !self.hold.hybrid
+            && matches!(
+                self.kit.held(0),
+                sim::combat::saber::Held::Blaster(gun) if gun.one_handed
+            )
+            && matches!(
+                self.kit.held(1),
+                sim::combat::saber::Held::Nothing | sim::combat::saber::Held::Other
+            )
+    }
+
     /// Hybrid stance: single lightsaber in right hand, blaster pistol in left.
     pub fn hybrid(&self) -> bool {
         self.hold.hybrid
@@ -2864,7 +2963,7 @@ impl Wielded {
             .map(|armed| (armed.root, &armed.blades));
         held.chain(unhung)
             .flat_map(|(root, blades)| {
-                commands.entity(root).despawn();
+                commands.entity(root).try_despawn();
                 blades.iter().copied()
             })
             .collect()
@@ -3059,6 +3158,17 @@ impl Wielded {
         let mut drawn = Drawn::default();
         for (slot, wield) in self.slots.iter_mut().enumerate() {
             let Some(wield) = wield else { continue };
+            // Its model is gone (or not spawned yet): nothing is hung or
+            // shown, and its blades go out. The slot stays, as `retire` and
+            // `into_arms` give its blades' numbers back.
+            if !transforms.contains(wield.root) {
+                for &spec in &wield.blades {
+                    if let Some(live) = props.lives.0.get_mut(spec) {
+                        *live = crate::scene::LiveBlade::default();
+                    }
+                }
+                continue;
+            }
             let lowering = at.torso == "TORSO_DROPWEAP1";
             let hiding = at.hiding;
             let held = match (at.guns_in_hand, wield.holster) {
@@ -3441,6 +3551,10 @@ pub fn view_probes() -> sim::probe::Checks {
     checks.push((
         "loose cloth keeps off both ends of a staff",
         cloth_keeps_off_a_staff(),
+    ));
+    checks.push((
+        "a saber with no model goes dark and gives its blade back",
+        lost_saber_goes_dark_and_gives_its_blade_back(),
     ));
     checks.push((
         "procedural blade textures cover every saber shader",
@@ -3967,6 +4081,7 @@ fn cloth_keeps_off_a_staff() -> Result<String, String> {
             lay: [Transform::IDENTITY; 2],
             stow: None,
             outline: points.collect(),
+            shape: None,
         };
         let commands = &mut state.get_mut(&mut world).map_err(|why| why.to_string())?;
         let wielded = Wielded::new(&sheet, [Some(armed), None], &hands, commands);
@@ -4081,6 +4196,7 @@ fn crystal_blades_in(
             let ja = Arc::new(JaHilt {
                 sab: "probe".into(),
                 ir: ModelIr {
+                    id: 0,
                     meshes: Vec::new(),
                     folded: Vec::new(),
                     face: None,
@@ -4439,67 +4555,87 @@ pub fn worn(
     crate::armory::worn(snapshot, objects, catalog, (entity, sheet))
 }
 
-/// A thrown lightsaber returning on the same frame the character is holstered
-/// must hang from the pelvis, not get overwritten back onto the hand; and any
-/// `ChildOf` drift onto the hand while holstered heals on the next draw.
 #[cfg(feature = "probes")]
-fn thrown_saber_returning_to_belt_stays_on_pelvis() -> Result<String, String> {
-    use bevy::ecs::system::SystemState;
-    use sim::combat::saber::Thrown;
+type HiltQueries = bevy::ecs::system::SystemState<(
+    Query<'static, 'static, &'static mut Transform>,
+    Query<'static, 'static, &'static mut Visibility>,
+    Query<'static, 'static, &'static ChildOf>,
+    Commands<'static, 'static>,
+)>;
 
-    type DrawState = SystemState<(
-        Query<'static, 'static, &'static mut Transform>,
-        Query<'static, 'static, &'static mut Visibility>,
-        Query<'static, 'static, &'static ChildOf>,
-        Commands<'static, 'static>,
-    )>;
+/// One lightsaber hung in a world of its own, for the probes of
+/// `Wielded::draw`. Its blade is live blade 0, lit from the start.
+#[cfg(feature = "probes")]
+struct ProbeHilt {
+    world: World,
+    queries: HiltQueries,
+    wielded: Wielded,
+    lives: LiveBlades,
+    fighter: Fighter,
+    scene_root: Entity,
+    hand: Entity,
+    pelvis: Entity,
+    hilt: Entity,
+}
 
-    let mut world = World::new();
-    let scene_root = world.spawn(Transform::IDENTITY).id();
-    let hand = world.spawn(Transform::IDENTITY).id();
-    let pelvis = world.spawn(Transform::IDENTITY).id();
-    let hilt = world
-        .spawn((Transform::IDENTITY, Visibility::Inherited))
-        .id();
+#[cfg(feature = "probes")]
+impl ProbeHilt {
+    fn new() -> Result<ProbeHilt, String> {
+        let mut world = World::new();
+        let [scene_root, hand, pelvis] =
+            std::array::from_fn(|_| world.spawn(Transform::IDENTITY).id());
+        let hilt = world
+            .spawn((Transform::IDENTITY, Visibility::Inherited))
+            .id();
+        let sheet = Sheet::dev_jedi();
+        let hands = Hands {
+            carries: true,
+            held: [Some((hand, Transform::IDENTITY)), None],
+            hips: [Some((pelvis, Transform::IDENTITY)), None],
+            ..Hands::default()
+        };
+        let armed = Armed {
+            root: hilt,
+            name: "saber".into(),
+            blades: vec![0],
+            follows: vec![0],
+            ends: Vec::new(),
+            gun: None,
+            power: None,
+            lay: [Transform::IDENTITY; 2],
+            stow: None,
+            outline: Arc::default(),
+            shape: None,
+        };
+        let mut queries = HiltQueries::new(&mut world);
+        let wielded = {
+            let (_, _, _, mut commands) = queries
+                .get_mut(&mut world)
+                .map_err(|e| format!("state: {e}"))?;
+            Wielded::new(&sheet, [Some(armed), None], &hands, &mut commands)
+        };
+        queries.apply(&mut world);
+        let lit = crate::scene::LiveBlade {
+            lit: true,
+            trail_ms: 1.0,
+        };
+        Ok(ProbeHilt {
+            world,
+            queries,
+            wielded,
+            lives: LiveBlades(vec![lit]),
+            fighter: Fighter::of(&sheet),
+            scene_root,
+            hand,
+            pelvis,
+            hilt,
+        })
+    }
 
-    let sheet = Sheet::dev_jedi();
-    let hands = Hands {
-        carries: true,
-        held: [Some((hand, Transform::IDENTITY)), None],
-        hips: [Some((pelvis, Transform::IDENTITY)), None],
-        ..Hands::default()
-    };
-    let armed = Armed {
-        root: hilt,
-        name: "saber".into(),
-        blades: Vec::new(),
-        follows: Vec::new(),
-        ends: Vec::new(),
-        gun: None,
-        power: None,
-        lay: [Transform::IDENTITY; 2],
-        stow: None,
-        outline: Arc::default(),
-        shape: None,
-    };
-    let mut state = DrawState::new(&mut world);
-    let mut wielded = {
-        let (_, _, _, mut commands) = state
-            .get_mut(&mut world)
-            .map_err(|e| format!("state: {e}"))?;
-        Wielded::new(&sheet, [Some(armed), None], &hands, &mut commands)
-    };
-    state.apply(&mut world);
-
-    let mut lives = LiveBlades::default();
-    let mut draw_step = |world: &mut World,
-                         wielded: &mut Wielded,
-                         fighter: &Fighter,
-                         armed: bool,
-                         thrown_at: Option<[f32; 3]>|
-     -> Result<Option<Entity>, String> {
+    /// Draws one frame. What the hilt hangs from after it.
+    fn draw(&mut self, armed: bool, thrown_at: Option<[f32; 3]>) -> Result<Option<Entity>, String> {
         let moment = Moment {
-            fighter,
+            fighter: &self.fighter,
             alive: true,
             ms: 1000.0,
             origin: [0.0; 3],
@@ -4513,48 +4649,77 @@ fn thrown_saber_returning_to_belt_stays_on_pelvis() -> Result<String, String> {
             hiding: false,
             odyssey_trail_ms: 0.0,
         };
-        let (mut transforms, mut visibility, parents, mut commands) =
-            state.get_mut(world).map_err(|e| format!("state: {e}"))?;
+        let (mut transforms, mut visibility, parents, mut commands) = self
+            .queries
+            .get_mut(&mut self.world)
+            .map_err(|e| format!("state: {e}"))?;
         let mut props = Props {
             visibility: &mut visibility,
             parents: &parents,
-            lives: &mut lives,
+            lives: &mut self.lives,
             commands: &mut commands,
-            root: Some(scene_root),
+            root: Some(self.scene_root),
         };
-        wielded.draw(&moment, &mut transforms, &mut props);
-        state.apply(world);
-        Ok(world.get::<ChildOf>(hilt).map(ChildOf::parent))
-    };
+        self.wielded.draw(&moment, &mut transforms, &mut props);
+        self.queries.apply(&mut self.world);
+        Ok(self.world.get::<ChildOf>(self.hilt).map(ChildOf::parent))
+    }
+}
 
-    let mut fighter = Fighter::of(&sheet);
-    fighter.saber.thrown = Some(Thrown {
+/// A thrown lightsaber returning on the same frame the character is holstered
+/// must hang from the pelvis, not get overwritten back onto the hand; and any
+/// `ChildOf` drift onto the hand while holstered heals on the next draw.
+#[cfg(feature = "probes")]
+fn thrown_saber_returning_to_belt_stays_on_pelvis() -> Result<String, String> {
+    use sim::combat::saber::Thrown;
+
+    let mut hung = ProbeHilt::new()?;
+    let at = [10.0, 0.0, 0.0];
+    hung.fighter.saber.thrown = Some(Thrown {
         flight: Flight::Out,
-        at: [10.0, 0.0, 0.0],
+        at,
         velocity: [1.0, 0.0, 0.0],
         since: 0,
         aim_at: 0,
         hit_until: 0,
         level: 1,
     });
-    let flying = draw_step(
-        &mut world,
-        &mut wielded,
-        &fighter,
-        true,
-        Some([10.0, 0.0, 0.0]),
-    )?;
-    fighter.saber.thrown = None;
-    fighter.sheath = Sheath::Holstered;
-    let returned = draw_step(&mut world, &mut wielded, &fighter, false, None)?;
-    world.entity_mut(hilt).insert(ChildOf(hand));
-    let healed = draw_step(&mut world, &mut wielded, &fighter, false, None)?;
+    let flying = hung.draw(true, Some(at))?;
+    hung.fighter.saber.thrown = None;
+    hung.fighter.sheath = Sheath::Holstered;
+    let returned = hung.draw(false, None)?;
+    let (hand, pelvis, scene_root) = (hung.hand, hung.pelvis, hung.scene_root);
+    hung.world.entity_mut(hung.hilt).insert(ChildOf(hand));
+    let healed = hung.draw(false, None)?;
 
     sim::probe::check(
         flying == Some(scene_root) && returned == Some(pelvis) && healed == Some(pelvis),
         format!(
             "flying={flying:?} (want {scene_root:?}), returned={returned:?} (want {pelvis:?}), healed={healed:?} (want {pelvis:?})"
         ),
+    )
+}
+
+/// A lightsaber whose model is despawned under it (its body went with an
+/// area) lights no blade in the empty air, and the number of its blade is
+/// given back when it is retired.
+#[cfg(feature = "probes")]
+fn lost_saber_goes_dark_and_gives_its_blade_back() -> Result<String, String> {
+    let mut hung = ProbeHilt::new()?;
+    hung.world.despawn(hung.hilt);
+    hung.draw(true, None)?;
+    let lit = hung.lives.get(0);
+    let retired = {
+        let (_, _, _, mut commands) = hung
+            .queries
+            .get_mut(&mut hung.world)
+            .map_err(|e| format!("state: {e}"))?;
+        hung.wielded.retire(&mut commands)
+    };
+    hung.queries.apply(&mut hung.world);
+    sim::probe::check(
+        lit == crate::scene::LiveBlade::default() && retired == [0],
+        format!("blade {lit:?}, blades given back {retired:?}"),
     )
 }
 

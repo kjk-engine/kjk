@@ -3,6 +3,8 @@
 //! their templates checked). Files come through a `Source`, so this module
 //! does no I/O of its own.
 
+use std::fmt;
+
 use fmt_odyssey::ResType;
 use fmt_odyssey::gff::{Gff, GffStruct, GffValue};
 use fmt_odyssey::lyt::{Layout, Placed};
@@ -622,6 +624,26 @@ pub enum ModuleRefusal {
     BadGit(String, String),
 }
 
+/// The reason as a part of a sentence, such as "the game has no file
+/// module.ifo for it".
+impl fmt::Display for ModuleRefusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ModuleRefusal::NoIfo => f.write_str("the game has no file module.ifo for it"),
+            ModuleRefusal::BadIfo(why) => write!(f, "its file module.ifo is damaged ({why})"),
+            ModuleRefusal::NoAreas => f.write_str("its file module.ifo names no area"),
+            ModuleRefusal::NoAre(area) => write!(f, "the file {area}.are is missing"),
+            ModuleRefusal::BadAre(area, why) => {
+                write!(f, "the file {area}.are is damaged ({why})")
+            }
+            ModuleRefusal::NoGit(area) => write!(f, "the file {area}.git is missing"),
+            ModuleRefusal::BadGit(area, why) => {
+                write!(f, "the file {area}.git is damaged ({why})")
+            }
+        }
+    }
+}
+
 /// The appearance tables doors and placeables name their models through.
 struct Appearances {
     placeables: Option<TwoDa>,
@@ -962,8 +984,23 @@ fn instance(kind: Kind, item: &GffStruct) -> Instance {
 
 impl ModuleIr {
     /// Builds the module from `module.ifo` and each area's ARE, GIT, LYT and
-    /// VIS.
+    /// VIS, checking both room models (`MDL`) and walkmeshes (`WOK`).
     pub fn build(name: &str, source: &dyn Source) -> Result<ModuleIr, ModuleRefusal> {
+        Self::build_inner(name, source, true)
+    }
+
+    /// Builds the module for simulation planning (`Seam 10`): identical to
+    /// [`Self::build`] except it does not probe `ResType::MDL` room-model
+    /// existence, keeping warm sim planning 100% free of presentation art reads.
+    pub fn build_for_sim(name: &str, source: &dyn Source) -> Result<ModuleIr, ModuleRefusal> {
+        Self::build_inner(name, source, false)
+    }
+
+    fn build_inner(
+        name: &str,
+        source: &dyn Source,
+        check_room_models: bool,
+    ) -> Result<ModuleIr, ModuleRefusal> {
         let ifo = source
             .read("module", ResType::IFO)
             .ok_or(ModuleRefusal::NoIfo)?;
@@ -980,7 +1017,7 @@ impl ModuleIr {
         }
         let mut areas = Vec::new();
         for area in &area_names {
-            areas.push(Self::area(area, source)?);
+            areas.push(Self::area(area, source, check_room_models)?);
         }
         Ok(ModuleIr {
             name: name.to_ascii_lowercase(),
@@ -1001,7 +1038,11 @@ impl ModuleIr {
         })
     }
 
-    fn area(area: &str, source: &dyn Source) -> Result<AreaIr, ModuleRefusal> {
+    fn area(
+        area: &str,
+        source: &dyn Source,
+        check_room_models: bool,
+    ) -> Result<AreaIr, ModuleRefusal> {
         let are = source
             .read(area, ResType::ARE)
             .ok_or(ModuleRefusal::NoAre(area.into()))?;
@@ -1064,11 +1105,10 @@ impl ModuleIr {
             .collect();
         let mut rooms = Vec::new();
         for placed in &placed_rooms {
-            let has_model = source.exists(&placed.model, ResType::MDL);
-            let has_walkmesh = source.exists(&placed.model, ResType::WOK);
-            if !has_model {
+            if check_room_models && !source.exists(&placed.model, ResType::MDL) {
                 missing.push(Missing::RoomModel(placed.model.clone()));
             }
+            let has_walkmesh = source.exists(&placed.model, ResType::WOK);
             if !has_walkmesh {
                 missing.push(Missing::RoomWalkmesh(placed.model.clone()));
             }

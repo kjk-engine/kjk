@@ -5,7 +5,8 @@ use crate::action::{Action, Verb};
 use crate::combat::Sheet;
 use crate::combat::sheet::factions::{FRIENDLY_1, HOSTILE_1, PLAYER};
 use crate::input::Seat;
-use crate::inventory::{Catalog, FIRST_ITEM, Item, PARTY};
+use crate::inventory::{Catalog, Item, PARTY};
+use crate::math::DetFloat as _;
 use crate::module::{ObjectData, ObjectKind, Placement, Repute};
 use crate::notice::Notice;
 use crate::probe::check;
@@ -609,8 +610,9 @@ fn mark(world: &mut crate::world::SimWorld, index: u32, bits: u8) {
 /// Gives the party the key.
 fn give_key(world: &mut crate::world::SimWorld) {
     let mut state = world.script_state().clone();
-    let id = FIRST_ITEM + state.next_item;
-    state.next_item += 1;
+    let Some(id) = state.take_item_id() else {
+        return;
+    };
     state.items.insert(
         id,
         Item {
@@ -1731,6 +1733,54 @@ pub(crate) fn laying() -> Vec<(&'static str, Result<String, String>)> {
             format!("shown {shown:?}, {line:?}"),
         ))
     });
+    // Both games' mine menu lists each kit the party carries, and the player
+    // lays the one they choose (#1184). With Demolitions 10 the player can
+    // set both kits, so with no pick the wheel shows the deadly kit. A pick
+    // of a row the party carries no kit of changes nothing. A pick of the
+    // minor kit (`Action::PickMine`) makes the wheel show it, a saved
+    // snapshot keeps the pick, and the lay sets the minor kit and keeps the
+    // deadly one. Once the picked kit is used up, the wheel shows the deadly
+    // kit again.
+    run("lay_picked_kit", &|| {
+        let mut world = world_shaped("probe_sprung", skilled(0, 10), 1, 15, with_deadly_row)?;
+        give_kits(&mut world, 1);
+        give(&mut world, DEADLY_KIT, 1);
+        let mut shown_after = |tick, acts: &[(Seat, Action)]| {
+            let last = stretch(&mut world, tick, 1, LAY_AT, acts).last;
+            shown_kit(&world, &last).map(|kit| kit.template)
+        };
+        let pick = |row| [(Seat(0), Action::PickMine { row })];
+        let unpicked = shown_after(1, &[]);
+        let stray = shown_after(2, &pick(4));
+        let picked = shown_after(3, &pick(3));
+        let saved = world.snapshot();
+        let loaded = crate::Snapshot::decode(&saved.encode()).map_err(|error| error.to_string())?;
+        let kept = shown_kit(&world, &loaded).map(|kit| kit.template);
+        let done = lay_stretch(&mut world, 4, lay_ms, LAY_AT, ALLY_AT);
+        let left = |template: &str| {
+            (world.script_state().items.values()).any(|item| item.template == template)
+        };
+        let (minor_left, deadly_left) = (left("g_i_trapkit004"), left(DEADLY_KIT));
+        let line = checked(&done.notices, lines::SET_MINE);
+        let after = shown_kit(&world, &done.last).map(|kit| kit.template);
+        let deadly = Some(DEADLY_KIT);
+        Ok((
+            unpicked.as_deref() == deadly
+                && stray.as_deref() == deadly
+                && picked.as_deref() == Some("g_i_trapkit004")
+                && kept == picked
+                && laid(&world, &done.last).len() == 1
+                && !minor_left
+                && deadly_left
+                && line == Some((None, true))
+                && after.as_deref() == deadly,
+            format!(
+                "shown {unpicked:?}, after a stray pick {stray:?}, picked {picked:?}, \
+                 loaded {kept:?}, minor left {minor_left}, deadly left {deadly_left}, \
+                 {line:?}, after the lay {after:?}"
+            ),
+        ))
+    });
     // No kit: refused, nothing laid.
     run("lay_no_kit", &|| {
         let mut world = world_for("probe_sprung", skilled(0, 3), 1)?;
@@ -2732,7 +2782,7 @@ fn mine_walk(stand: [f32; 2], run_in: usize) -> Result<MineWalk, String> {
             .iter()
             .find(|entity| entity.kind == crate::Kind::Avatar(Seat(0)))
         {
-            nearest = nearest.min(crate::math::flat_distance(me.position, middle));
+            nearest = nearest.fmin(crate::math::flat_distance(me.position, middle));
         }
         let told: Vec<(Seat, Notice)> = notices.to_vec();
         sprung |= told
@@ -2933,13 +2983,9 @@ fn shoot(aim: Aim) -> Result<Shot, String> {
     let velocity = crate::math::scale(way, SHOT_SPEED);
     let weapon = Sheet::dev_soldier().main_weapon();
     for _ in 0..aim.bolts {
-        let id = {
-            let mut next = world.world.resource_mut::<NextId>();
-            next.0 += 1;
-            next.0 - 1
-        };
+        let id = (world.world.resource_mut::<NextId>().take()).ok_or("no entity ids left")?;
         world.world.spawn((
-            Id(crate::SimId(id)),
+            Id(id),
             Bolt(crate::combat::missiles::Missile {
                 owner,
                 weapon,
@@ -3145,13 +3191,9 @@ fn shot_past_companion_saber(middle: &[f32; 3]) -> Result<String, String> {
         StepReason::Authority,
     );
     let base = [floor[0], floor[1], floor[2] + SHOT_LIFT_M].map(|m| m / collision::UNIT);
-    let id = {
-        let mut next = world.world.resource_mut::<NextId>();
-        next.0 += 1;
-        next.0 - 1
-    };
+    let id = (world.world.resource_mut::<NextId>().take()).ok_or("no entity ids left")?;
     world.world.spawn((
-        Id(crate::SimId(id)),
+        Id(id),
         Bolt(crate::combat::missiles::Missile {
             owner: player,
             weapon: Sheet::dev_soldier().main_weapon(),

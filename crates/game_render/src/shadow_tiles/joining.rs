@@ -15,11 +15,11 @@ use asset_odyssey::model::ModelIr;
 use bevy::prelude::*;
 use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, poll_once};
 use kjk_game::remade::Remade;
-use kjk_game::scene::SceneContent;
+use kjk_game::scene::PrimaryScene;
 
-use super::{Group, shadow_mesh, shelf_key, stand_in};
+use super::{Drawn, Group, shadow_mesh, shelf_key, stand_in};
 
-/// A model that a thread may keep.
+/// A model that a thread may keep, drawn with the meshes it was read with.
 pub(crate) enum KeptModel {
     /// A model of the character itself.
     Own(Arc<ModelIr>),
@@ -73,9 +73,9 @@ impl Joining {
         let task = AsyncComputeTaskPool::get().spawn(async move {
             (groups.into_iter())
                 .map(|group| {
-                    let ir: &ModelIr = &models[group.model];
-                    let key = shelf_key(ir, &group, &named);
-                    let mesh = shadow_mesh(ir, &group, &mut named);
+                    let drawn = Drawn::whole(&models[group.model]);
+                    let key = shelf_key(drawn, &group, &named);
+                    let mesh = shadow_mesh(drawn.meshes, &group, &mut named);
                     Joined {
                         group,
                         key,
@@ -101,7 +101,7 @@ pub(super) fn take_over(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut bodies: Query<(Entity, &mut Joining)>,
-    scene: Option<Res<SceneContent>>,
+    primary: PrimaryScene,
 ) {
     let mut free = true;
     for (root, mut joining) in &mut bodies {
@@ -114,9 +114,9 @@ pub(super) fn take_over(
         if joining.task.is_some() {
             continue;
         }
-        let shelf = scene.as_ref().map(|scene| &scene.0.images.body_shadows);
+        let shelf = primary.get().map(|scene| &scene.images.body_shadows);
         while let Some(next) = joining.made.pop_front() {
-            let found = shelf.and_then(|shelf| shelf.find(&next.key, &mut meshes));
+            let found = shelf.and_then(|shelf| shelf.find(&next.key, &mut *meshes));
             let mesh = match (found, next.mesh) {
                 (Some((mesh, _)), _) => mesh,
                 (None, None) => continue,
@@ -129,7 +129,7 @@ pub(super) fn take_over(
                     let mesh = meshes.add(mesh);
                     if let Some(shelf) = shelf {
                         let fact = (mesh.id(), next.palette.clone());
-                        shelf.remember(next.key, fact, &mut meshes);
+                        shelf.remember(next.key, fact, &mut *meshes);
                     }
                     mesh
                 }

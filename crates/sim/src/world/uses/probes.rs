@@ -3593,9 +3593,11 @@ void ActionUnlockObject(object oTarget);
     )]
 }
 
-/// G5 probe: an opening door keeps its closed collision and visibility
-/// checks while its opening animation plays, then clears once
-/// `DOOR_CLEAR_FRACTION` has elapsed.
+/// G5 probe: an opening door whose `open_ms` is 1000 keeps its closed
+/// collision and line of sight for all of those 1000 ms, as the games keep
+/// a door's closed walkmesh until its model's `door` event or the end of
+/// its opening clip (`session::door_open_ms`). Then the walker pressing
+/// against it walks through.
 pub fn door_opening_blocks_probes() -> Vec<(&'static str, Result<String, String>)> {
     use crate::action::{Action, Verb};
     use crate::determinism::TURN_DEGREES;
@@ -3663,23 +3665,30 @@ pub fn door_opening_blocks_probes() -> Vec<(&'static str, Result<String, String>
     );
     let (sin, cos) = TURN_DEGREES.to_radians().sin_cos();
     let local_x = |pos: [f32; 3]| (pos[0] - door[0]) * cos + (pos[1] - door[1]) * sin;
-    // Walk for 320 ms (< 750 ms of 1000 ms default): door should still block passage.
     let mut tick = 1u64;
-    let mut early = opened.clone();
-    for _ in 0..40 {
-        tick += 1;
-        early = crate::step(&mut world, tick, &walk, 8, StepReason::Authority);
-    }
-    let blocked_walk = early
-        .own(Seat(0))
-        .is_some_and(|e| local_x(e.position) < 0.0);
-
-    // Advance past 750 ms total so the opening clears and the player walks through.
-    let mut later = early;
-    for _ in 0..140 {
-        tick += 1;
-        later = crate::step(&mut world, tick, &walk, 8, StepReason::Authority);
-    }
+    let mut walk_for = |ticks: u32, world: &mut super::super::SimWorld| {
+        let mut last = None;
+        for _ in 0..ticks {
+            tick += 1;
+            last = Some(crate::step(world, tick, &walk, 8, StepReason::Authority));
+        }
+        last.expect("at least one tick")
+    };
+    let short_of_door = |snapshot: &crate::Snapshot| {
+        snapshot
+            .own(Seat(0))
+            .is_some_and(|e| local_x(e.position) < 0.0)
+    };
+    // 320 ms into the door's 1000 ms: it blocks the walker.
+    let early = walk_for(40, &mut world);
+    let blocked_walk = short_of_door(&early);
+    // 880 ms in, past three quarters of its 1000 ms: it still blocks the
+    // walker and the line through it.
+    let late = walk_for(70, &mut world);
+    let held_walk = short_of_door(&late);
+    let held_ray = !ray_clear(world.level(), &late);
+    // 1680 ms in: the door let the walker through.
+    let later = walk_for(100, &mut world);
     let cleared_ray = ray_clear(world.level(), &later);
     let walked_through = later.own(Seat(0)).is_some_and(|e| {
         let _ = scale(e.position, 1.0);
@@ -3689,9 +3698,15 @@ pub fn door_opening_blocks_probes() -> Vec<(&'static str, Result<String, String>
     vec![(
         "door_opening_blocks_until_clear",
         check(
-            is_open && blocked_ray && blocked_walk && cleared_ray && walked_through,
+            is_open
+                && blocked_ray
+                && blocked_walk
+                && held_walk
+                && held_ray
+                && cleared_ray
+                && walked_through,
             format!(
-                "is_open={is_open}, blocked_ray={blocked_ray}, blocked_walk={blocked_walk}, cleared_ray={cleared_ray}, walked_through={walked_through}"
+                "is_open={is_open}, blocked_ray={blocked_ray}, blocked_walk={blocked_walk}, held_walk={held_walk}, held_ray={held_ray}, cleared_ray={cleared_ray}, walked_through={walked_through}"
             ),
         ),
     )]

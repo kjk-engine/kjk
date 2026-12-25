@@ -22,7 +22,8 @@ use bevy::prelude::*;
 use character_gen::cloth::{WornGuide, shape_guides};
 use character_gen::dressing::{self, to_mat4};
 use console::Pictures;
-use kjk_game::scene::{SceneContent, game_to_bevy};
+use kjk_game::scene::{PrimaryScene, game_to_bevy};
+use kjk_game::viewer::LoadedScene;
 use loose::Frame;
 use loose::drape::Prop;
 use loose_wear::dressed::BodySurface;
@@ -312,14 +313,14 @@ fn blend(moves: &[Affine3A], ids: [u16; 4], weights: [f32; 4]) -> Affine3A {
 
 /// The objects on the slots of the body, as capsules that the cloth keeps
 /// off.
-fn props(dressed: &Dressed, body: usize, scene: &SceneContent, ir: &ModelIr) -> Vec<Prop> {
+fn props(dressed: &Dressed, body: usize, scene: &LoadedScene, ir: &ModelIr) -> Vec<Prop> {
     let find = |name: &str| (ir.nodes.iter()).position(|node| node.name.eq_ignore_ascii_case(name));
     (dressed.gear.iter())
         .filter_map(|gear| {
             let node = find(dressed.bone_of(gear)?)?;
             let place = dressed.place_of(gear, |_| Mat4::IDENTITY)?;
             let to_node = to_mat4(&ir.nodes[node].world).inverse() * place;
-            let own = &scene.0.models.get(body + gear.after)?.ir;
+            let own = &scene.models.get(body + gear.after)?.ir;
             let points = dressing::points(own);
             let mut low = Vec3::MAX;
             let mut high = Vec3::MIN;
@@ -356,7 +357,7 @@ pub(crate) fn move_cloth(
     state: Res<EditorState>,
     pictures: Option<Res<Pictures>>,
     mut cs: ResMut<CharacterState>,
-    scene: Option<Res<SceneContent>>,
+    primary: PrimaryScene,
     transforms: Query<&Transform>,
     places: Query<&GlobalTransform>,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -367,12 +368,12 @@ pub(crate) fn move_cloth(
     let control = &mut creator.cloth;
     let parts = (creator.rig.as_mut())
         .and_then(|rig| Some((rig.loose.as_mut()?, rig.parts.as_ref()?, &rig.dressed)));
-    let (Some((loose, parts, dressed)), Some(scene)) = (parts, scene) else {
+    let (Some((loose, parts, dressed)), Some(scene)) = (parts, primary.get()) else {
         (control.step, control.reset) = (None, false);
         return;
     };
     let on = &parts.body;
-    let Some(ir) = scene.0.models.get(on.index).map(|placed| &placed.ir) else {
+    let Some(ir) = scene.models.get(on.index).map(|placed| &placed.ir) else {
         return;
     };
     if control.off || !cs.physics_enabled {
@@ -406,7 +407,7 @@ pub(crate) fn move_cloth(
     if std::mem::take(&mut loose.stale_props)
         && let Some(wearing) = &mut loose.wearing
     {
-        wearing.set_props(&props(dressed, on.index, &scene, ir));
+        wearing.set_props(&props(dressed, on.index, scene, ir));
     }
     let floor = cs.at[2];
     let wind = Vec3::new(cs.wind_x, 0.0, 0.0);

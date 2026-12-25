@@ -65,6 +65,7 @@ fn add_node(model: &mut ModelIr, name: &str, parent: Option<usize>, world_pos: [
 
 fn base_humanoid() -> (ModelIr, SkeletonIds) {
     let mut model = ModelIr {
+        id: 0,
         name: "pmbjm".to_string(),
         supermodel: None,
         nodes: Vec::new(),

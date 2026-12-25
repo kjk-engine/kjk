@@ -201,6 +201,9 @@ pub(super) fn start(
         ));
     }
     let names = Names::read(id, words)?;
+    if state.from_link && !names.folder.is_empty() {
+        return Err("An AI bakes a character only into the open mod.".into());
+    }
     let creator = &mut cs.creator;
     if creator.bake.is_some() {
         return Err("Another bake is still running.".into());

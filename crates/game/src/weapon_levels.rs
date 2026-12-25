@@ -143,6 +143,7 @@ fn without_blades(full: &ModelIr, mut smaller: ModelIr) -> ModelIr {
     });
     smaller.folded.clear();
     smaller.name.clone_from(&full.name);
+    smaller.id = asset_odyssey::model::fresh_id();
     smaller
 }
 

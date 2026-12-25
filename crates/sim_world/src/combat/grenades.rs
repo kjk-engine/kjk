@@ -1,5 +1,6 @@
 //! Grenade physics, flight, throw, and blast metadata.
 
+use crate::math::DetFloat as _;
 use sim_core::wire::{ByteReader, DecodeError, Writer};
 
 use crate::combat::items::{self, Carried, KINDS, Pack, Use};
@@ -287,7 +288,7 @@ pub fn strength(held_ms: u64) -> f32 {
 pub fn strength_with_rules(held_ms: u64, book: &rules::RuleBook) -> f32 {
     let t = &book.grenades.throw;
     let charged = held_ms.saturating_sub(t.prime_ms).min(t.charge_ms);
-    (charged as f32 / t.charge_ms as f32).max(t.min_strength)
+    (charged as f32 / t.charge_ms as f32).fmax(t.min_strength)
 }
 
 #[inline]
@@ -319,7 +320,7 @@ pub fn lob_strength_with_rules(distance: f32, book: &rules::RuleBook) -> f32 {
     let (forward, ..) = crate::math::angle_vectors([-t.lob_degrees, 0.0, 0.0]);
     let steep = forward[2] / forward[0];
     let g = book.movement.air.gravity;
-    let d = distance.max(1.0);
+    let d = distance.fmax(1.0);
     let root = (t.lift * t.lift * d * d + 2.0 * g * d * d * d * steep).sqrt();
     let flat = g * d * d / (t.lift * d + root);
     (flat / (t.speed * forward[0])).clamp(t.min_strength, 1.0)
@@ -331,7 +332,7 @@ pub fn lob_seconds(velocity_up: f32, drop: f32) -> f32 {
 
 pub fn lob_seconds_with_rules(velocity_up: f32, drop: f32, book: &rules::RuleBook) -> f32 {
     let g = book.movement.air.gravity;
-    (velocity_up + (velocity_up * velocity_up + 2.0 * g * drop.max(0.0)).sqrt()) / g
+    (velocity_up + (velocity_up * velocity_up + 2.0 * g * drop.fmax(0.0)).sqrt()) / g
 }
 
 pub fn reflex(target: &Sheet, dc: u8, d20: i32) -> bool {
@@ -425,6 +426,10 @@ pub fn pull_with_rules(
     let unthrowable = |row: u16| thrown(row) && pack.left_of(items, row).is_none();
     if pack.queued.is_some_and(unthrowable) {
         pack.queued = None;
+        pack.charging_from = None;
+        if held {
+            pack.charge_off = true;
+        }
     }
     if pack.charge_off {
         pack.charge_off = held;
@@ -466,6 +471,66 @@ pub fn pull_with_rules(
                         .queued
                         .is_some_and(|row| thrown(row) && pack.left_of(items, row).is_some()))
             {
+                pack.charging_from = Some(now);
+            }
+            None
+        }
+    }
+}
+
+/// The grenade that a thrower in a held scene throws without carrying it.
+/// This is the kind its script's talent chose (`Pack::queued`), when that
+/// kind is a grenade and the thrower carries none of it. KOTOR's scene
+/// thrower throws the talent's grenade whether or not it carries one. The
+/// Sith trooper in the Endar Spire's cutscene (`k_pend_cut2_3`) carries
+/// none. The answer is None outside a held scene and for a kind the thrower
+/// carries.
+pub fn unheld_with_rules(
+    pack: &Pack,
+    items: &[Option<Carried>; KINDS],
+    scene_throw: bool,
+    book: &rules::RuleBook,
+) -> Option<u16> {
+    pack.queued
+        .filter(|_| scene_throw)
+        .filter(|&row| items::use_of_with_rules(row, book) == Some(Use::Grenade))
+        .filter(|&row| pack.left_of(items, row).is_none())
+}
+
+/// `pull_with_rules` for a thrower in a held scene that carries none of
+/// `row`, the grenade its script's talent chose (`unheld_with_rules`). The
+/// charge and the release work as they do in `pull_with_rules`. The release
+/// throws `row` and spends nothing from the pack.
+pub fn pull_unheld(
+    pack: &mut Pack,
+    row: u16,
+    timer_ms: i32,
+    held: bool,
+    now: u64,
+    book: &rules::RuleBook,
+) -> Option<(Carried, f32)> {
+    if pack.charge_off {
+        pack.charge_off = held;
+        return None;
+    }
+    match pack.charging_from {
+        Some(_) if held => None,
+        Some(from) if !primed_with_rules(now.saturating_sub(from), book) => {
+            pack.charging_from = None;
+            pack.queued = None;
+            None
+        }
+        Some(from) => {
+            pack.charging_from = None;
+            pack.queued = None;
+            pack.last = (row, now);
+            Some((
+                Carried { row, count: 1 },
+                strength_with_rules(now.saturating_sub(from), book),
+            ))
+        }
+        None => {
+            if held && timer_ms <= 0 {
                 pack.charging_from = Some(now);
             }
             None

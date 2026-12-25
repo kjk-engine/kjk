@@ -74,6 +74,12 @@ struct LightList {
     tile_viewport: vec4<f32>,
     // 32x18 screen-space tile bitmasks of overlapping combat lights (4 tiles/vec4).
     tile_masks: array<vec4<u32>, 144>,
+    // Current RenderOrigin in Bevy Y-up metres (xyz, w=0).
+    world_origin: vec4<f32>,
+    // Precision-safe f64-wrapped Bevy XYZ offset in [-2048, +2048) for procedural shader noise.
+    world_phase_xz: vec4<f32>,
+    // Precomputed sRGB-decoded linear color per light (`xyz = decode(rgb)`, `w = max3(rgb)*mult`).
+    linear_colors: array<vec4<f32>, 32>,
 }
 
 // A character casting shadows (`shadows.rs`'s `GpuCaster`).
@@ -147,6 +153,12 @@ struct ShadowList {
     // the list plus 1, or 0 when that light is not in the list now.
     near_boxes: array<vec4<u32>, 64>,
     tiles: array<GpuTile, 64>,
+    // Main-camera physical viewport [min_x, min_y, width, height] for 32x18 caster/box tile lookup.
+    tile_viewport: vec4<f32>,
+    // 32x18 screen-space tile bitmasks of overlapping casters and near boxes (4 tiles/vec4).
+    tile_casters: array<vec4<u32>, 144>,
+    tile_boxes_lo: array<vec4<u32>, 144>,
+    tile_boxes_hi: array<vec4<u32>, 144>,
 }
 
 // A placeable's box (`shadows.rs`'s `GpuBox`). The centre's w is the
@@ -313,6 +325,11 @@ const CHAR_SELF_SHADOW_BIT: u32 = 1024u;
 const STUDIO_IBL_BIT: u32 = 2048u;
 const CHAR_DEBUG_SHIFT: u32 = 12u;
 const CHAR_DEBUG_MASK: u32 = 15u;
+// The light of a room's lamps on a character (`character_lamp_limit`), as
+// linear light: up to the first number it is kept whole, and it never passes
+// the second. A texture shows its own colour at 1.
+const CHAR_LAMPS_FULL: f32 = 1.0;
+const CHAR_LAMPS_MOST: f32 = 1.5;
 const DDGI_NEAR_DIM_X: u32 = 16u;
 const DDGI_NEAR_DIM_Y: u32 = 8u;
 const DDGI_NEAR_DIM_Z: u32 = 16u;
@@ -324,7 +341,10 @@ const DDGI_FAR_BASE: u32 = 2048u;
 const DDGI_TOTAL_COUNT: u32 = 6144u;
 const RT_DI_W: u32 = 960u;
 const RT_DI_H: u32 = 540u;
-const RT_DI_PIXELS: u32 = 518400u;
+// 8x8 tiled capacity covering 960x544 (120 x 68 tiles x 64 texels/tile).
+const RT_DI_PIXELS: u32 = 522240u;
+// 8x8 tiled full-res capacity covering 2560x1440 (320 x 180 tiles x 64 texels/tile).
+const RT_DI_FULL_PIXELS: u32 = 3686400u;
 const PI: f32 = 3.14159265;
 const BUMP_STRENGTH: f32 = 1.25;
 const PBR_SPEC_CAP: f32 = 12.0;
@@ -447,7 +467,7 @@ struct MapParams {
 // The relief of the wrinkles that a moving face makes (`<diffuse>_w`): R on
 // the forehead, G between the brows and on the nose, B beside and under the
 // eyes, A beside the nose and the mouth. Half is the skin at rest.
-@group(constants::MATERIAL_BIND_GROUP) @binding(43) var wrinkle_texture: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(46) var wrinkle_texture: texture_2d<f32>;
 // How deep they are on the face of each body (`face_rig::wrinkles`), by the
 // body's number (`mesh_owner`): x to w the picture's four channels, each with
 // the character's left side in its low half and the right side in its high one.
@@ -489,7 +509,7 @@ struct WeatherParams {
 // (`fitted_lights::NO_GRID`). A grid whose first word is 0 holds no light,
 // and nothing past it is read. Only a run that may show the fitted lights
 // reads it (`FITTED_LIGHTS`, `fitted_lights::in_shaders`).
-@if(FITTED_LIGHTS) {
+@if(FITTED_LIGHTS || RT_DIRECT_SHADING) {
 @group(constants::MATERIAL_BIND_GROUP) @binding(20) var<storage, read> fitted: array<vec4<u32>>;
 }
 @if(RAY_QUERIES) {
@@ -503,7 +523,8 @@ struct WeatherParams {
 // structures, as the mesh's own instance would carry it
 // (`ray_structures.rs`'s `numbers`).
 @group(constants::MATERIAL_BIND_GROUP) @binding(18) var<storage, read> ray_numbers: array<u32>;
-
+}
+@if(RAY_QUERIES || COMPUTE_SHADOW_RAYS) {
 struct DdgiHeader {
     near_origin_flags: vec4<i32>,
     near_spacing_frame: vec4<f32>,
@@ -513,19 +534,24 @@ struct DdgiHeader {
     sky_ambient: vec4<f32>,
     bounce_params: vec4<f32>,
     far_params: vec4<f32>,
+    origin_blocks: vec4<i32>,
 }
 
 struct DdgiProbe {
-    irrad: array<vec4<f32>, 6>,
-    dyn_irrad: array<vec4<f32>, 6>,
-    vis: array<vec4<f32>, 6>,
     cell_state: vec4<i32>,
     reloc: vec4<f32>,
+    vis: array<vec2<f32>, 6>,
+    irrad: array<vec2<u32>, 6>,
+}
+
+struct DdgiDyn {
+    faces: array<vec2<u32>, 6>,
 }
 
 struct DdgiVolume {
     header: DdgiHeader,
     probes: array<DdgiProbe, 6144>,
+    dyn_irrad: array<DdgiDyn, 2048>,
 }
 
 struct RtDirectHeader {
@@ -535,19 +561,31 @@ struct RtDirectHeader {
     sun1_col_sun2: vec4<f32>,
 }
 
-struct RtDirectTexel {
-    irrad_depth: vec4<f32>,
-    dom_sun: vec4<f32>,
-    normal_sun2: vec4<f32>,
-}
-
+// Packed 16-byte ReSTIR DI texel stored in 8x8 tile order.
+// When `(header.dims_flags.z & 32u) != 0u`, pre-upsampled at full resolution:
+//   x = f16(irrad.x, irrad.y), y = f16(irrad.z, acc_w),
+//   z = snorm8(dom_dir.xyz) | unorm8(sqrt(dom_len / 16)) << 24,
+//   w = unorm8(sun1_vis) << 16 | unorm8(sun2_vis) << 24.
+// Otherwise half-resolution (960x540):
+//   x = f16(rad.x, rad.y), y = f16(rad.z, lin_depth),
+//   z = snorm8(dom_dir.xyz) | unorm8(sqrt(dom_len / 16)) << 24,
+//   w = oct8(surf_n) | unorm8(sun1_vis) << 16 | unorm8(sun2_vis) << 24.
 struct RtDirectGrid {
     header: RtDirectHeader,
-    texels: array<RtDirectTexel, 518400>,
+    texels: array<vec4<u32>, 3686400>,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(30) var<storage, read> ddgi: DdgiVolume;
 @group(constants::MATERIAL_BIND_GROUP) @binding(31) var<storage, read> rt_direct: RtDirectGrid;
+}
+@if(COMPUTE_SHADOW_RAYS) {
+struct ShadowRaysOut {
+    vp_bounds: vec4<f32>,
+    dims_flags: vec4<u32>,
+    pixels: array<vec4<u32>>,
+}
+
+@group(constants::MATERIAL_BIND_GROUP) @binding(43) var<storage, read> shadow_rays_out: ShadowRaysOut;
 }
 const MAX_LIGHTS: u32 = 32u;
 const TILE_MASK_WORDS: u32 = 144u;

@@ -276,6 +276,9 @@ pub(super) fn conversation_command(
         }
         ["copy", name] => {
             let name = name.to_ascii_lowercase();
+            if let Some(file) = state.setup.record_file(ResType::DLG, &name) {
+                return Err(by_record("this conversation", file));
+            }
             let bytes = state
                 .setup
                 .resolver
@@ -562,7 +565,7 @@ pub(crate) fn try_conversation(
     }
     command(state, &["save"], cameras)?;
     let project = &state.editor.project;
-    let profile = crate::write_project_profile(project)?;
+    let profile = crate::test_play::write_work_profile(project)?;
     let plan = crate::script_edit::Plan {
         program: state.setup.program.clone(),
         profile,
@@ -584,8 +587,7 @@ pub(crate) fn script_text(state: &EditorState, name: &str) -> Option<String> {
     if let Some(draft) = state.drafts.get(name) {
         return Some(draft.text.clone());
     }
-    let file = studio_core::scripts::file(&state.editor.project.override_dir(), name, "nss")?;
-    let bytes = std::fs::read(file).ok()?;
+    let bytes = state.editor.project.source_now(name)?;
     Some(bytes.into_iter().map(char::from).collect())
 }
 
@@ -635,7 +637,7 @@ pub(crate) fn set_blocks(
         let series = own_series(&state.editor.project.name);
         let taken = |name: &str| {
             outside_series(name, "kjb_", series)
-                || state.project_scripts.contains(name)
+                || state.has_own_script(name)
                 || state.drafts.contains_key(name)
                 || state.setup.scripts.binary_search(&name.to_string()).is_ok()
         };
@@ -759,7 +761,7 @@ pub(crate) fn set_check(
         let prefix = if payment { "kjp_" } else { "kjc_" };
         checks::fresh_name(payment, |candidate| {
             outside_series(candidate, prefix, series)
-                || state.project_scripts.contains(candidate)
+                || state.has_own_script(candidate)
                 || state.drafts.contains_key(candidate)
                 || state
                     .setup
@@ -1365,7 +1367,7 @@ pub(super) fn property_of(
     param: u16,
 ) -> Result<studio_core::item_props::Property, String> {
     let kind = property_kind(state, row).ok_or(format!(
-        "the game has no item property {row}: the link's `properties` lists them"
+        "the game has no item property {row}: the command `properties` lists them"
     ))?;
     match &kind.subtypes {
         Some(table) if usize::from(subtype) >= table_len(state, table) => {
@@ -1475,8 +1477,7 @@ pub(crate) fn properties_shown(state: &EditorState, item: &fmt_odyssey::gff::Gff
         .collect()
 }
 
-/// Every kind of item property the game has, for the agent link's
-/// `properties.json`: each kind with the tables its subtype, value and
+/// Every kind of item property the game has, for `properties.json`: each kind with the tables its subtype, value and
 /// parameter are rows of, and those tables' rows by name.
 pub(crate) fn property_catalog(state: &EditorState) -> serde_json::Value {
     let mut kinds = Vec::new();
@@ -1531,24 +1532,103 @@ pub(super) fn change_item(
     Ok(())
 }
 
-/// The journal as the project has it: its own, else the game's, else an
-/// empty one.
-pub(crate) fn journal(state: &EditorState) -> fmt_odyssey::gff::Gff {
-    state
-        .template_gff(studio_core::journal::NAME, ResType::JRL)
-        .unwrap_or_else(studio_core::journal::empty)
+/// The quests of the game and of the mods that this mod needs, without the
+/// quests of the project itself. The opened game has the saved quests of the
+/// project too, so they are taken out. A quest of the project can have the tag
+/// of a quest of the game. The game's quest is then put back.
+pub(super) fn game_journal(setup: &EditSetup) -> fmt_odyssey::gff::Gff {
+    use studio_core::journal::{NAME, category_by_tag, drop_quest, empty, upsert_category};
+    let parsed = |bytes: Vec<u8>| fmt_odyssey::gff::Gff::parse(&bytes).ok();
+    let all = setup.resolver.read(NAME, ResType::JRL).and_then(parsed);
+    let mut jrl = all.unwrap_or_else(empty);
+    let own = &setup.project.own_quest_tags;
+    if own.is_empty() {
+        return jrl;
+    }
+    let stock = (setup.resolver.read_base(NAME, ResType::JRL)).and_then(parsed);
+    for tag in own {
+        match stock.as_ref().and_then(|stock| category_by_tag(stock, tag)) {
+            Some(quest) => {
+                upsert_category(&mut jrl, quest.clone());
+            }
+            // An error says that the quest is not there, as it must be.
+            None => {
+                let _ = drop_quest(&mut jrl, tag);
+            }
+        }
+    }
+    jrl
 }
 
-/// Makes `jrl` the project's journal.
-pub(super) fn set_journal(state: &mut EditorState, jrl: fmt_odyssey::gff::Gff) {
-    state.apply(Edit::SetTemplate {
+/// The journal as a player sees it with the project: the quests of the game,
+/// and the project's own quests as they are now.
+pub(crate) fn journal(state: &EditorState) -> fmt_odyssey::gff::Gff {
+    let mut jrl = state.game_journal.clone();
+    for quest in state.editor.project.own_quest_categories() {
+        studio_core::journal::upsert_category(&mut jrl, quest);
+    }
+    jrl
+}
+
+/// The quest `tag` of `jrl`, with the lines of the talk table that a quest of
+/// the game names.
+pub(crate) fn shown_quest(
+    state: &EditorState,
+    jrl: &fmt_odyssey::gff::Gff,
+    tag: &str,
+) -> Option<studio_core::journal::Shown> {
+    let talk = |line| crate::choose::talk_text(state, line);
+    studio_core::journal::quest_with(jrl, tag, &talk)
+}
+
+/// Whether the project has the quest `tag` itself.
+pub(crate) fn own_quest(state: &EditorState, tag: &str) -> bool {
+    let own = &state.editor.project.own_quest_tags;
+    own.contains(&tag.to_ascii_lowercase())
+}
+
+/// The journal, for a change of the quest `tag`. A record takes the place of a
+/// whole quest and cannot change one entry of it. A changed quest of the game
+/// would therefore be saved as a copy that hides what other mods change in it,
+/// so only the project's own quests can be changed.
+pub(super) fn journal_to_change(
+    state: &EditorState,
+    tag: &str,
+) -> Result<fmt_odyssey::gff::Gff, String> {
+    let jrl = journal(state);
+    if !own_quest(state, tag) && studio_core::journal::category_by_tag(&jrl, tag).is_some() {
+        return Err(format!(
+            "The quest {tag} belongs to the game or to another mod, so kjk Studio does not \
+             change it. A mod cannot change one part of such a quest. It can only replace the \
+             whole quest, and that would remove the changes that other mods make to it. Make a \
+             new quest instead."
+        ));
+    }
+    Ok(jrl)
+}
+
+/// Says which file of records makes a thing that Studio only shows.
+pub(crate) fn by_record(what: &str, file: &str) -> String {
+    format!("The file {file} defines {what}. Edit that file to change this.")
+}
+
+/// Makes `jrl` the project's journal, in which the quest `tag` was made,
+/// changed or deleted. A save writes only the quests that are the project's
+/// own, so the quest becomes one, or stops being one when it was deleted.
+pub(super) fn set_journal(state: &mut EditorState, jrl: fmt_odyssey::gff::Gff, tag: &str) {
+    let own = match studio_core::journal::quest(&jrl, tag) {
+        Some(_) => Edit::MarkQuestOwned(tag.to_string()),
+        None => Edit::UnmarkQuestOwned(tag.to_string()),
+    };
+    let changed = Edit::SetTemplate {
         name: studio_core::journal::NAME.to_string(),
         template: Box::new(studio_core::Template {
             restype: ResType::JRL,
             from: studio_core::journal::NAME.to_string(),
             gff: jrl,
         }),
-    });
+    };
+    state.apply_many(vec![own, changed]);
 }
 
 /// Adds a trigger to `module`'s entry area that leads into this project's
@@ -1627,7 +1707,7 @@ pub(super) fn new_script(
 /// A new script of the project, `name`, with the text `text`, opened in
 /// the viewer. The next save writes and compiles it.
 pub(super) fn add_script(state: &mut EditorState, name: &str, text: String) -> Result<(), String> {
-    if state.project_scripts.contains(name) || state.drafts.contains_key(name) {
+    if state.has_own_script(name) || state.drafts.contains_key(name) {
         return Err(format!("the project has a script {name} already"));
     }
     if let Some(problem) = crate::script_edit::name_problem(name) {
@@ -1645,7 +1725,7 @@ pub(super) fn add_script(state: &mut EditorState, name: &str, text: String) -> R
 /// number (`kje_vessk_b30`).
 pub(super) fn quest_script_name(state: &EditorState, tag: &str, id: u32) -> Result<String, String> {
     let taken = |name: &str| {
-        state.project_scripts.contains(name)
+        state.has_own_script(name)
             || state.drafts.contains_key(name)
             || state.setup.scripts.binary_search(&name.to_string()).is_ok()
     };

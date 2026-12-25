@@ -275,7 +275,7 @@ pub(crate) fn spring(
     if let Some(script) = script {
         let mut pending = Pending::new(&script, trap.id);
         pending.entering = Some(creature.id);
-        state.pending.push(pending);
+        state.pending.push_back(pending);
     }
     explode(view, out, trap);
     if character.party {
@@ -374,7 +374,7 @@ pub(crate) fn shot(view: &View, state: &mut State, out: &mut Out, shot: &[crate:
         };
         let row = (facts.trap.as_ref()).and_then(|found| traps.get(usize::from(found.row)));
         if let Some(row) = row {
-            state.pending.push(Pending::new(&row.script, trap.id));
+            state.pending.push_back(Pending::new(&row.script, trap.id));
         }
         explode(view, out, trap);
         gone(out, trap.id);
@@ -611,7 +611,8 @@ fn disarmable(view: &View, state: &State, target: &Thing, book: &rules::RuleBook
 }
 
 /// The kit a character lays next, as the lay picks it
-/// (`traps::laid_kit`): the deadliest kit the character can set. `worn` is
+/// (`traps::laid_kit`): the kit the player picked for it while the party
+/// carries one, else the deadliest kit the character can set. `worn` is
 /// the character's own sheet, and `fighter` holds what changes it at
 /// `now_ms`. The catalog and `traps.2da` are those of `level`.
 pub fn next_kit(
@@ -625,7 +626,18 @@ pub fn next_kit(
     let now = crate::combat::effects::sheet_now_with_rules(*worn, fighter, now_ms, book);
     let in_combat = fighter.in_combat(now_ms);
     let reach = character_reach(library, (worn, &now), in_combat, book);
-    crate::traps::laid_kit(goods, library.items(), &module.traps, reach)
+    let picked = worn.picks.mine;
+    crate::traps::laid_kit(goods, library.items(), &module.traps, (reach, picked))
+}
+
+/// Each kind of mine kit the party carries (`traps::carried_kits`), with
+/// the catalog and `traps.2da` of `level`: what the power wheel's mine arc
+/// lists.
+pub fn carried_kits(goods: &crate::inventory::Goods, level: &Level) -> Vec<crate::traps::LaidKit> {
+    let Some((library, module)) = level.scripts().zip(level.module()) else {
+        return Vec::new();
+    };
+    crate::traps::carried_kits(goods, library.items(), &module.traps)
 }
 
 /// A character's best check to lay a mine (`traps::lay_reach`), or none
@@ -765,8 +777,11 @@ fn begin_laying(
         });
         let kits = kits(state, library.items());
         let rows = kits.iter().map(|(_, row)| *row);
-        let best = crate::traps::best_kit(&view.module.traps, rows, reach);
-        let kit = best.and_then(|best| kits.iter().find(|(_, row)| *row == best));
+        let picked = user
+            .character
+            .and_then(|character| character.worn.picks.mine);
+        let chosen = crate::traps::chosen_kit(&view.module.traps, rows, reach, picked);
+        let kit = chosen.and_then(|chosen| kits.iter().find(|(_, row)| *row == chosen));
         let (Some(&(item, _)), Some(_)) = (kit, reach) else {
             refuse(out, tell);
             continue;
@@ -816,6 +831,10 @@ fn lay(
     else {
         return;
     };
+    // A mine that could not be numbered is not laid, and its kit is kept.
+    if !out.ids.any_left() {
+        return;
+    }
     let row = state
         .items
         .get(&item)
@@ -876,7 +895,7 @@ fn make_mine(
     )?;
     let mut facts = (*template).clone();
     facts.position = feet;
-    let id = ObjectId(view.next_id + out.made.len() as u32);
+    let id = out.number()?;
     out.made.push(Made {
         id,
         facts: std::sync::Arc::new(facts),
@@ -1016,7 +1035,7 @@ fn mine_door(
     else {
         return false;
     };
-    if state.door_mines.contains_key(&door.id.0) {
+    if state.door_mines.contains_key(&door.id.0) || !out.ids.any_left() {
         return false;
     }
     let ranks = character.worn.skills[skills::DEMOLITIONS];

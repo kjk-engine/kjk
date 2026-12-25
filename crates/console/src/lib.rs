@@ -12,6 +12,8 @@
 mod gpu_times;
 mod path;
 mod picture;
+#[cfg(feature = "probes")]
+pub mod probes;
 mod rain;
 mod script;
 mod video;
@@ -231,6 +233,7 @@ impl Plugin for ConsolePlugin {
             settled: 0,
             finished: None,
             clip: None,
+            rolling: None,
         })
         .insert_resource(pipelines.clone())
         .init_resource::<DumpFacts>()
@@ -339,6 +342,8 @@ struct Queue {
     /// A clip being made: the game's time it started, and each screenshot's
     /// since.
     clip: Option<(f64, Vec<f64>)>,
+    /// A `roll` filming while the script goes on.
+    rolling: Option<Rolling>,
 }
 
 struct Active {
@@ -353,8 +358,9 @@ struct Active {
     making: Option<std::thread::JoinHandle<Result<bool, String>>>,
     /// For a film: its frames so far.
     recording: Option<Recording>,
-    /// For a film on its own clock: its frames so far.
-    stepped: Option<Stepped>,
+    /// For a `cut`, or a film on its own clock that has all its frames:
+    /// the roll it ends.
+    rolled: Option<Rolling>,
 }
 
 /// A `film`'s frames: when it started, each frame's ms since, and the
@@ -362,7 +368,9 @@ struct Active {
 struct Recording {
     started: Instant,
     times: Vec<u128>,
-    frames: std::sync::mpsc::SyncSender<Image>,
+    /// Each frame with its number: the graphics card may hand back two
+    /// frames in another order than the one they were asked for in.
+    frames: std::sync::mpsc::SyncSender<(usize, Image)>,
     /// Frames written so far, and the size of the first.
     written: Arc<AtomicUsize>,
     size: Arc<std::sync::Mutex<Option<UVec2>>>,
@@ -375,7 +383,44 @@ struct Recording {
 /// never fills the memory (a 1080p frame is about 8 MB).
 const QUEUED_FRAMES: usize = 8;
 
-/// A film on its own clock (`Command::FilmFrames`): its frames so far.
+/// A film on its own clock, filming every frame from the one after it
+/// started: a `roll` while the script goes on, or a `film … FPS`, which is
+/// a roll that stops at its count of frames.
+struct Rolling {
+    name: String,
+    fps: u32,
+    /// A film's count of frames; a roll has none and films until `cut`.
+    until: Option<u32>,
+    stepped: Stepped,
+}
+
+impl Rolling {
+    /// Starts the game's time moving one frame's share of a second a frame
+    /// (`step`), from the next frame on.
+    fn start(
+        step: &mut bevy::time::TimeUpdateStrategy,
+        folder: &std::path::Path,
+        name: &str,
+        fps: u32,
+        until: Option<u32>,
+    ) -> Self {
+        *step = bevy::time::TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(
+            1.0 / f64::from(fps),
+        ));
+        Self {
+            name: name.to_string(),
+            fps,
+            until,
+            stepped: Stepped {
+                recording: Recording::new(folder.join(format!("{name}.rgb"))),
+                shot: 0,
+                progress: (0, Instant::now()),
+            },
+        }
+    }
+}
+
+/// A rolling film's frames so far.
 struct Stepped {
     recording: Recording,
     /// Frames asked for so far.
@@ -384,11 +429,43 @@ struct Stepped {
     progress: (usize, Instant),
 }
 
+impl Stepped {
+    /// Whether every frame asked for is written, and then `<name>.txt`
+    /// in `folder` with them (the frame size, then each frame's moment in
+    /// ms): `Ok(false)` while frames are still being written, or why the
+    /// film failed (a frame or the list not written, or no frame written
+    /// for 30 s). Both `film … FPS` and `cut` end this way.
+    fn finished(&mut self, folder: &std::path::Path, name: &str) -> Result<bool, String> {
+        let recording = &self.recording;
+        let written = recording.written.load(Ordering::Acquire);
+        if written != self.progress.0 {
+            self.progress = (written, Instant::now());
+        }
+        if let Some(why) = recording.failure() {
+            return Err(why);
+        }
+        if written < recording.times.len() {
+            return if self.progress.1.elapsed() > CAPTURE_LIMIT * 3 {
+                Err("no frame was written for 30 s".into())
+            } else {
+                Ok(false)
+            };
+        }
+        let size = recording.size.lock().expect("the recording's size");
+        let size = size.map_or(String::from("0x0"), |s| format!("{}x{}", s.x, s.y));
+        let times: Vec<String> = recording.times.iter().map(u128::to_string).collect();
+        let path = folder.join(format!("{name}.txt"));
+        let text = format!("{size}\n{}\n", times.join("\n"));
+        std::fs::write(&path, text).map_err(|error| format!("{}: {error}", path.display()))?;
+        Ok(true)
+    }
+}
+
 impl Recording {
     /// A recording whose frames go to `path` as raw RGB, one after another,
     /// on a thread of its own (encoding a frame takes longer than one).
     fn new(path: PathBuf) -> Recording {
-        let (frames, incoming) = std::sync::mpsc::sync_channel::<Image>(QUEUED_FRAMES);
+        let (frames, incoming) = std::sync::mpsc::sync_channel::<(usize, Image)>(QUEUED_FRAMES);
         let written = Arc::new(AtomicUsize::new(0));
         let size = Arc::new(std::sync::Mutex::new(None));
         let failed = Arc::new(std::sync::Mutex::new(None));
@@ -409,7 +486,7 @@ impl Recording {
                     None
                 }
             };
-            for (at, image) in incoming.into_iter().enumerate() {
+            for (at, image) in in_order(incoming) {
                 if let Some(out) = file.as_mut() {
                     match image.try_into_dynamic() {
                         Ok(image) => {
@@ -447,10 +524,35 @@ impl Recording {
         }
     }
 
+    /// Asks for the next frame, which the film shows at `ms`.
+    fn shoot(&mut self, commands: &mut Commands, target: &CaptureTarget, ms: u128) {
+        let (at, frames) = (self.times.len(), self.frames.clone());
+        commands
+            .spawn(screenshot(target))
+            .observe(move |captured: On<ScreenshotCaptured>| {
+                let _ = frames.send((at, captured.image.clone()));
+            });
+        self.times.push(ms);
+    }
+
     /// Why the film failed, once a frame could not be converted or written.
     fn failure(&self) -> Option<String> {
         self.failed.lock().expect("the recording's failure").clone()
     }
+}
+
+/// The numbered items of `incoming` by their number, from 0. One that comes
+/// too early waits for those before it.
+fn in_order<T>(incoming: impl IntoIterator<Item = (usize, T)>) -> impl Iterator<Item = (usize, T)> {
+    let mut incoming = incoming.into_iter();
+    let mut early = std::collections::BTreeMap::new();
+    (0..).map_while(move |next| {
+        while !early.contains_key(&next) {
+            let (at, item) = incoming.next()?;
+            early.insert(at, item);
+        }
+        early.remove(&next).map(|item| (next, item))
+    })
 }
 
 /// The screenshot of `target`'s next frame.
@@ -530,6 +632,23 @@ fn run_queue(
         );
     }
 
+    // A roll records every frame from the one after it started, whatever
+    // command runs meanwhile, and a film until it has its frames, when the
+    // game's time runs with the clock again.
+    if let Some(rolling) = &mut queue.rolling
+        && let Some(target) = target.as_deref()
+        && rolling
+            .until
+            .is_none_or(|until| rolling.stepped.shot < until)
+    {
+        let ms = u128::from(rolling.stepped.shot) * 1000 / u128::from(rolling.fps);
+        rolling.stepped.recording.shoot(&mut commands, target, ms);
+        rolling.stepped.shot += 1;
+        if rolling.until == Some(rolling.stepped.shot) {
+            *step = bevy::time::TimeUpdateStrategy::Automatic;
+        }
+    }
+
     if queue.active.is_none() {
         let Some(command) = queue.pending.pop_front() else {
             // The pictures asked are all written before the run ends, for at
@@ -549,7 +668,7 @@ fn run_queue(
             return;
         };
         info!(target: "console", "start: {command}");
-        let active = Active {
+        let mut active = Active {
             command: command.clone(),
             since: Instant::now(),
             since_frame: frame,
@@ -557,10 +676,13 @@ fn run_queue(
             taken_at: None,
             making: None,
             recording: None,
-            stepped: None,
+            rolled: None,
         };
         match &command {
-            Command::Screenshot(_) | Command::Film(..) | Command::FilmFrames { .. }
+            Command::Screenshot(_)
+            | Command::Film(..)
+            | Command::FilmFrames { .. }
+            | Command::Roll { .. }
                 if target.is_none() =>
             {
                 fail(&mut exit, &command, "nothing renders in this run");
@@ -652,6 +774,24 @@ fn run_queue(
                     ..active
                 });
                 return;
+            }
+            Command::Roll { .. } => {
+                if queue.rolling.is_some() {
+                    fail(
+                        &mut exit,
+                        &command,
+                        "a roll is rolling already: cut it first",
+                    );
+                    return;
+                }
+            }
+            Command::Cut => {
+                let Some(rolling) = queue.rolling.take() else {
+                    fail(&mut exit, &command, "no roll is rolling");
+                    return;
+                };
+                *step = bevy::time::TimeUpdateStrategy::Automatic;
+                active.rolled = Some(rolling);
             }
             Command::Anim(seconds) => animation.0 = *seconds,
             Command::Tick(tick) => held.0 = *tick,
@@ -819,15 +959,8 @@ fn run_queue(
                     false
                 }
                 Some(recording) if recording.started.elapsed() < *duration => {
-                    let frames = recording.frames.clone();
-                    commands.spawn(screenshot(target)).observe(
-                        move |captured: On<ScreenshotCaptured>| {
-                            let _ = frames.send(captured.image.clone());
-                        },
-                    );
-                    recording
-                        .times
-                        .push(recording.started.elapsed().as_millis());
+                    let ms = recording.started.elapsed().as_millis();
+                    recording.shoot(&mut commands, target, ms);
                     false
                 }
                 Some(recording) => {
@@ -861,85 +994,44 @@ fn run_queue(
             }
         }
         Command::FilmFrames { name, frames, fps } => {
-            let target = target.as_deref().expect("checked at start");
-            match &mut active.stepped {
-                None if settled >= SETTLED_FRAMES => {
-                    // From the next frame on, the game's time moves one
-                    // frame's share of a second a frame. The film clock
-                    // starts here, so `follow_path` puts the camera at the
-                    // path's start for the first frame filmed.
-                    *step = bevy::time::TimeUpdateStrategy::ManualDuration(
-                        Duration::from_secs_f64(1.0 / f64::from(*fps)),
-                    );
-                    timeline.0 = Some(0.0);
-                    active.stepped = Some(Stepped {
-                        recording: Recording::new(folder.0.join(format!("{name}.rgb"))),
-                        shot: 0,
-                        progress: (0, Instant::now()),
-                    });
-                    false
-                }
-                None => {
-                    if active.since.elapsed() > PIPELINE_LIMIT {
-                        let command = active.command.clone();
-                        fail(
-                            &mut exit,
-                            &command,
-                            &format!("{waiting} render pipelines still compiling after 60 s"),
-                        );
-                    }
-                    false
-                }
-                Some(stepped) if stepped.shot < *frames => {
-                    let sent = stepped.recording.frames.clone();
-                    commands.spawn(screenshot(target)).observe(
-                        move |captured: On<ScreenshotCaptured>| {
-                            let _ = sent.send(captured.image.clone());
-                        },
-                    );
-                    let ms = u128::from(stepped.shot) * 1000 / u128::from(*fps);
-                    stepped.recording.times.push(ms);
-                    stepped.shot += 1;
-                    if stepped.shot == *frames {
-                        *step = bevy::time::TimeUpdateStrategy::Automatic;
-                    }
-                    false
-                }
-                Some(stepped) => {
-                    let recording = &stepped.recording;
-                    let written = recording.written.load(Ordering::Acquire);
-                    if written != stepped.progress.0 {
-                        stepped.progress = (written, Instant::now());
-                    }
-                    if let Some(why) = recording.failure() {
+            if let Some(rolled) = active.rolled.as_mut() {
+                match rolled.stepped.finished(&folder.0, &rolled.name) {
+                    Ok(done) => done,
+                    Err(why) => {
                         let command = active.command.clone();
                         fail(&mut exit, &command, &why);
                         return;
                     }
-                    if written >= recording.times.len() {
-                        let size = recording.size.lock().expect("the recording's size");
-                        let size = size.map_or(String::from("0x0"), |s| format!("{}x{}", s.x, s.y));
-                        let times: Vec<String> =
-                            recording.times.iter().map(u128::to_string).collect();
-                        let path = folder.0.join(format!("{name}.txt"));
-                        let text = format!("{size}\n{}\n", times.join("\n"));
-                        if let Err(error) = std::fs::write(&path, text) {
-                            let command = active.command.clone();
-                            fail(&mut exit, &command, &format!("{}: {error}", path.display()));
-                            return;
-                        }
-                        true
-                    } else {
-                        if stepped.progress.1.elapsed() > CAPTURE_LIMIT * 3 {
-                            let command = active.command.clone();
-                            fail(&mut exit, &command, "no frame was written for 30 s");
-                        }
-                        false
-                    }
                 }
+            } else if let Some(rolling) = &queue.rolling {
+                if rolling.stepped.shot >= *frames {
+                    active.rolled = queue.rolling.take();
+                }
+                false
+            } else if settled >= SETTLED_FRAMES {
+                // The film clock starts here, so `follow_path` puts the
+                // camera at the path's start for the first frame filmed.
+                timeline.0 = Some(0.0);
+                queue.rolling = Some(Rolling::start(
+                    &mut step,
+                    &folder.0,
+                    name,
+                    *fps,
+                    Some(*frames),
+                ));
+                false
+            } else {
+                if active.since.elapsed() > PIPELINE_LIMIT {
+                    let command = active.command.clone();
+                    fail(
+                        &mut exit,
+                        &command,
+                        &format!("{waiting} render pipelines still compiling after 60 s"),
+                    );
+                }
+                false
             }
         }
-
         Command::Tick(None) => true,
         Command::Tick(Some(tick)) => {
             if let Some(now) = world_tick.0.filter(|now| now > tick) {
@@ -1041,6 +1133,40 @@ fn run_queue(
                 false
             } else {
                 false
+            }
+        }
+        // As a film, the roll starts once no pipeline has waited for
+        // `SETTLED_FRAMES` frames, so its first frames miss nothing that
+        // was still compiling.
+        Command::Roll { name, fps } if settled >= SETTLED_FRAMES => {
+            // A camera path or a rain ramp already playing plays on: the
+            // roll leaves their clock alone, and one started after it
+            // starts its own (`Command::Path`, `Command::Rain`).
+            queue.rolling = Some(Rolling::start(&mut step, &folder.0, name, *fps, None));
+            true
+        }
+        Command::Roll { .. } => {
+            if active.since.elapsed() > PIPELINE_LIMIT {
+                let command = active.command.clone();
+                fail(
+                    &mut exit,
+                    &command,
+                    &format!("{waiting} render pipelines still compiling after 60 s"),
+                );
+            }
+            false
+        }
+        Command::Cut => {
+            let Some(rolled) = active.rolled.as_mut() else {
+                return;
+            };
+            match rolled.stepped.finished(&folder.0, &rolled.name) {
+                Ok(done) => done,
+                Err(why) => {
+                    let command = active.command.clone();
+                    fail(&mut exit, &command, &why);
+                    return;
+                }
             }
         }
         Command::Quit | Command::Crash => unreachable!("quit and crash never become active"),

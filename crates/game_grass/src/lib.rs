@@ -70,7 +70,9 @@ use bevy::mesh::{MeshVertexAttribute, VertexFormat};
 use kjk_game::display::Display;
 #[cfg(feature = "probes")]
 use kjk_game::probe_kit::{Checks, check, not_installed};
-use kjk_game::scene::{self, Culling, SceneContent, SceneRoot};
+use kjk_game::scene::{
+    self, ActiveScenes, CellMember, Culling, DormantCell, PrimaryScene, RenderCell,
+};
 use kjk_game::viewer::{LoadedScene, SceneGrass};
 
 /// Each vertex's share of the sway: 0 at the bottom edge, 1 at the top.
@@ -147,8 +149,10 @@ const PROBES: &[kjk_game::systems::ProbeGroup] = &[];
 /// motion vectors, then the mesh's shape.
 const WARMUP_KIND: &str = "grass";
 
-/// All four grass pipelines warmed for a patch's mesh: `(motion, vertex_lit)`.
-const WARMUP_PAIRS: &[&str] = &["grass 0 0", "grass 1 0", "grass 0 1", "grass 1 1"];
+/// Grass pipelines warmed for a lightmapped patch (`!vertex_lit`): `(motion, 0)`.
+const WARMUP_LIGHTMAPPED: &[&str] = &["grass 0 0", "grass 1 0"];
+/// Grass pipelines warmed for a vertex-lit patch (`vertex_lit`, carries `ATTRIBUTE_COLOR`): `(motion, 1)`.
+const WARMUP_VERTEX_LIT: &[&str] = &["grass 0 1", "grass 1 1"];
 
 /// The lightning's flash (`weather::Flash`) into the grass's few
 /// materials, when it changes, as the weather puts it into the area's
@@ -186,6 +190,23 @@ fn stand_in(words: &[&str], entity: Entity, world: &mut World) {
         ["1", "1"] => (true, true),
         _ => return,
     };
+    // Skip stale remembered `vertex_lit` pairs whose stand-in mesh lacks
+    // `Mesh::ATTRIBUTE_COLOR` (older stores learned `grass _ 1` on lightmapped
+    // patches that have no vertex colour attribute).
+    if vertex_lit {
+        let has_color = world
+            .get::<Mesh3d>(entity)
+            .and_then(|mesh| world.resource::<Assets<Mesh>>().get(&mesh.0))
+            .is_some_and(|mesh| {
+                mesh.try_attribute_option(Mesh::ATTRIBUTE_COLOR)
+                    .ok()
+                    .flatten()
+                    .is_some()
+            });
+        if !has_color {
+            return;
+        }
+    }
     let idx = usize::from(motion) + usize::from(vertex_lit) * 2;
     let material = {
         let made = world.get_resource_or_init::<StandInMaterials>();
@@ -229,6 +250,11 @@ impl Plugin for GrassPlugin {
         game_render::warmup::register_stand_ins(app, WARMUP_KIND, 2, stand_in);
         game_render::extract_gates::gate_material::<GrassMaterial>(app);
         app.add_plugins(MaterialPlugin::<GrassMaterial>::default())
+            .add_systems(
+                Update,
+                game_render::vram_pressure::rebind_material::<GrassMaterial>
+                    .after(game_render::vram_pressure::rebind_replaced),
+            )
             .add_systems(
                 Update,
                 // Before the warm-up, which reads the patches' meshes.
@@ -299,6 +325,15 @@ pub struct GrassMaterial {
     pub clock: Handle<ShaderBuffer>,
     /// A motion twin's (see the module docs): drawn in the prepass alone.
     pub motion: bool,
+}
+
+impl game_render::vram_pressure::SamplesImages for GrassMaterial {
+    fn samples_any(&self, ids: &[AssetId<Image>]) -> bool {
+        [&self.art, &self.lightmap]
+            .into_iter()
+            .flatten()
+            .any(|image| ids.contains(&image.id()))
+    }
 }
 
 /// What the pipeline differs by: the twin's vs the patch's, and whether the
@@ -720,120 +755,150 @@ fn chunk_range(bounds: &Aabb) -> VisibilityRange {
     }
 }
 
-/// The grass under the new scene's root: under Classic lighting one entity
-/// per room patch, as before, and under Enhanced lighting one per square of
-/// each patch (`chunks`). A change between the two lighting kinds spawns
-/// the grass again, with the texture that kind draws (`grass_art`).
+/// The grass under each resident cell's root (`ActiveScenes`): under Classic
+/// lighting one entity per room patch, and under Enhanced lighting one per
+/// square of each patch (`chunks`). A change between the two lighting kinds
+/// spawns the grass again, with the texture that kind draws (`grass_art`).
 #[allow(clippy::too_many_arguments)]
 fn spawn(
     mut commands: Commands,
-    scene: Option<Res<SceneContent>>,
+    scenes: Option<Res<ActiveScenes>>,
     culling: Res<Culling>,
     display: Option<Res<Display>>,
     lighting: Option<Res<kjk_game::rolloff::LightingMode>>,
-    roots: Query<Entity, With<SceneRoot>>,
-    old: Query<Entity, With<GrassOf>>,
+    old: Query<(Entity, Option<&CellMember>), With<GrassOf>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<GrassMaterial>>,
     mut images: ResMut<Assets<Image>>,
-    mut spawned_enhanced: Local<Option<bool>>,
+    mut spawned_cells: Local<std::collections::BTreeMap<RenderCell, (Entity, bool)>>,
 ) {
-    let Some(scene) = scene else { return };
+    let Some(scenes) = scenes else {
+        if !spawned_cells.is_empty() {
+            spawned_cells.clear();
+            for (patch, _) in &old {
+                commands.entity(patch).try_despawn();
+            }
+        }
+        return;
+    };
     let enhanced = lighting.is_some_and(|lighting| lighting.enhanced());
-    if !scene.is_changed() && *spawned_enhanced == Some(enhanced) {
-        return;
-    }
-    *spawned_enhanced = Some(enhanced);
-    for patch in &old {
-        commands.entity(patch).try_despawn();
-    }
-    let loaded = &scene.0;
-    let (Some(grass), Ok(root)) = (&loaded.grass, roots.single()) else {
-        return;
-    };
-    // A texture that did not decode draws nothing rather than white quads.
-    let Some(art) = loaded.textures.get(&grass.texture) else {
-        return;
-    };
-    let art = images.add(grass_art(art, enhanced));
+    spawned_cells.retain(|cell, _| scenes.contains(*cell));
+
     let side = chunk_side().filter(|_| enhanced);
     let grass_on = display.is_none_or(|display| display.grass);
-    let mut lightmaps = std::collections::BTreeMap::new();
-    for patch in &grass.patches {
-        if patch.tufts.is_empty() {
+
+    for (&cell, entry) in scenes.iter() {
+        let Some(root) = entry.root else {
+            continue;
+        };
+        if spawned_cells.get(&cell) == Some(&(root, enhanced)) {
             continue;
         }
-        let initial_visibility = if grass_on && culling.shows(patch.room) {
-            Visibility::Inherited
-        } else {
-            Visibility::Hidden
+        // Despawn any prior grass patches belonging to this cell (e.g. LightingMode toggle).
+        for (patch, member) in &old {
+            if member.is_none_or(|m| m.0 == cell) {
+                commands.entity(patch).try_despawn();
+            }
+        }
+        spawned_cells.insert(cell, (root, enhanced));
+
+        let loaded = &entry.scene;
+        let Some(grass) = &loaded.grass else {
+            continue;
         };
-        let lightmap = patch.lightmap.as_ref().and_then(|name| {
-            let texture = loaded.textures.get(name)?;
-            Some(
-                lightmaps
-                    .entry(name)
-                    .or_insert_with(|| images.add(scene::material_image(texture)))
-                    .clone(),
-            )
-        });
-        let linear_lightmap = patch.lightmap.as_ref().is_some_and(|name| {
-            loaded
-                .textures
-                .get(name)
-                .is_some_and(|t| t.encoding == asset_odyssey::texture::Encoding::Rgba16Float)
-        });
-        let vertex_lit = lightmap.is_none() && loaded.lightmaps && !loaded.probes.rooms.is_empty();
-        let colors: Option<Vec<[f32; 4]>> = vertex_lit.then(|| {
-            patch
-                .tufts
-                .iter()
-                .map(|tuft| unlightmapped_tuft_color(loaded, patch.room, tuft.position))
-                .collect()
-        });
-        let material = materials.add(GrassMaterial {
-            params: params(
-                grass,
-                loaded,
-                lightmap.is_some(),
-                linear_lightmap,
-                vertex_lit,
-            ),
-            art: Some(art.clone()),
-            lightmap,
-            clock: CLOCK,
-            motion: false,
-        });
-        let Some(side) = side else {
-            let entity = commands
-                .spawn(patch_bundle(
+        // A texture that did not decode draws nothing rather than white quads.
+        let Some(art) = loaded.textures.get(&grass.texture) else {
+            continue;
+        };
+        let art = images.add(grass_art(art, enhanced));
+        let is_dormant = entry.state != scene::CellRenderState::Active;
+        let mut lightmaps = std::collections::BTreeMap::new();
+        for patch in &grass.patches {
+            if patch.tufts.is_empty() {
+                continue;
+            }
+            let initial_visibility = if grass_on && (is_dormant || culling.shows(patch.room)) {
+                Visibility::Inherited
+            } else {
+                Visibility::Hidden
+            };
+            let lightmap = patch.lightmap.as_ref().and_then(|name| {
+                let texture = loaded.textures.get(name)?;
+                Some(
+                    lightmaps
+                        .entry(name)
+                        .or_insert_with(|| images.add(scene::material_image(texture)))
+                        .clone(),
+                )
+            });
+            let linear_lightmap = patch.lightmap.as_ref().is_some_and(|name| {
+                loaded
+                    .textures
+                    .get(name)
+                    .is_some_and(|t| t.encoding == asset_odyssey::texture::Encoding::Rgba16Float)
+            });
+            let vertex_lit =
+                lightmap.is_none() && loaded.lightmaps && !loaded.probes.rooms.is_empty();
+            let colors: Option<Vec<[f32; 4]>> = vertex_lit.then(|| {
+                patch
+                    .tufts
+                    .iter()
+                    .map(|tuft| unlightmapped_tuft_color(loaded, patch.room, tuft.position))
+                    .collect()
+            });
+            let material = materials.add(GrassMaterial {
+                params: params(
+                    grass,
+                    loaded,
+                    lightmap.is_some(),
+                    linear_lightmap,
+                    vertex_lit,
+                ),
+                art: Some(art.clone()),
+                lightmap,
+                clock: CLOCK,
+                motion: false,
+            });
+            let Some(side) = side else {
+                let mut ec = commands.spawn((
+                    patch_bundle(
+                        patch.room,
+                        &patch.tufts,
+                        colors.as_deref(),
+                        grass,
+                        initial_visibility,
+                        (&mut meshes, &material),
+                    ),
+                    CellMember(cell),
+                ));
+                if is_dormant {
+                    ec.insert(DormantCell);
+                }
+                let entity = ec.id();
+                commands.entity(root).add_child(entity);
+                continue;
+            };
+            for chunk in chunks(&patch.tufts, side) {
+                let tufts: Vec<Tuft> = chunk.iter().map(|&index| patch.tufts[index]).collect();
+                let colors: Option<Vec<[f32; 4]>> = colors
+                    .as_ref()
+                    .map(|colors| chunk.iter().map(|&index| colors[index]).collect());
+                let bundle = patch_bundle(
                     patch.room,
-                    &patch.tufts,
+                    &tufts,
                     colors.as_deref(),
                     grass,
                     initial_visibility,
                     (&mut meshes, &material),
-                ))
-                .id();
-            commands.entity(root).add_child(entity);
-            continue;
-        };
-        for chunk in chunks(&patch.tufts, side) {
-            let tufts: Vec<Tuft> = chunk.iter().map(|&index| patch.tufts[index]).collect();
-            let colors: Option<Vec<[f32; 4]>> = colors
-                .as_ref()
-                .map(|colors| chunk.iter().map(|&index| colors[index]).collect());
-            let bundle = patch_bundle(
-                patch.room,
-                &tufts,
-                colors.as_deref(),
-                grass,
-                initial_visibility,
-                (&mut meshes, &material),
-            );
-            let range = chunk_range(&bundle.3);
-            let entity = commands.spawn((bundle, range)).id();
-            commands.entity(root).add_child(entity);
+                );
+                let range = chunk_range(&bundle.3);
+                let mut ec = commands.spawn((bundle, range, CellMember(cell)));
+                if is_dormant {
+                    ec.insert(DormantCell);
+                }
+                let entity = ec.id();
+                commands.entity(root).add_child(entity);
+            }
         }
     }
 }
@@ -873,7 +938,11 @@ fn patch_bundle(
         NoAutoAabb,
         Transform::IDENTITY,
         visibility,
-        game_render::warmup::WarmupMesh(WARMUP_PAIRS),
+        game_render::warmup::WarmupMesh(if colors.is_some() {
+            WARMUP_VERTEX_LIT
+        } else {
+            WARMUP_LIGHTMAPPED
+        }),
     )
 }
 
@@ -881,20 +950,23 @@ fn patch_bundle(
 /// it is off `option` keeps every patch hidden), and the grass in the dump.
 #[allow(clippy::type_complexity)]
 fn show(
-    scene: Option<Res<SceneContent>>,
+    primary: PrimaryScene,
     culling: Res<Culling>,
     display: Option<Res<Display>>,
-    mut patches: Query<(
-        &GrassOf,
-        &mut Visibility,
-        &GlobalTransform,
-        &Aabb,
-        Option<&VisibilityRange>,
-    )>,
+    mut patches: Query<
+        (
+            &GrassOf,
+            &mut Visibility,
+            &GlobalTransform,
+            &Aabb,
+            Option<&VisibilityRange>,
+        ),
+        Without<DormantCell>,
+    >,
     cameras: Query<&GlobalTransform, With<scene::FlyCamera>>,
     (mut facts, dump_due): (ResMut<DumpFacts>, Res<DumpDue>),
 ) {
-    let Some(scene) = scene else { return };
+    let Some(scene) = primary.get() else { return };
     let on = display.is_none_or(|display| display.grass);
     let eye = cameras.single().ok().map(GlobalTransform::translation);
     let (mut entities, mut shown, mut in_range) = (0, 0, 0);
@@ -923,9 +995,9 @@ fn show(
         }
     }
     if dump_due.0
-        && let Some(grass) = &scene.0.grass
+        && let Some(grass) = &scene.grass
     {
-        let art = scene.0.textures.get(&grass.texture);
+        let art = scene.textures.get(&grass.texture);
         facts.0.insert(
             "grass".into(),
             serde_json::json!({
@@ -1076,8 +1148,9 @@ fn blow(
     mut buffers: ResMut<Assets<ShaderBuffer>>,
     (time, held): (Res<Time>, Res<AnimationTime>),
     lighting: Option<Res<kjk_game::rolloff::LightingMode>>,
+    origin: Option<Res<scene::RenderOrigin>>,
     cameras: Query<&Msaa, kjk_game::scene_view::SceneCamera>,
-    mut written: Local<Vec3>,
+    mut written: Local<Vec4>,
 ) {
     if patches.is_empty() {
         return;
@@ -1088,11 +1161,19 @@ fn blow(
     } else {
         0.0
     };
-    let clock = Vec3::new(seconds, written.x, linear);
+    let grass_phase = origin.as_deref().map_or(0.0, |o| {
+        if o.origin_mm == [0, 0, 0] {
+            return 0.0;
+        }
+        let [gx, gy, _] = o.origin_game_m_f64();
+        // `base.x + base.z` in Bevy space equals `gx - gy` in game space.
+        ((gx - gy) * 0.3).rem_euclid(std::f64::consts::TAU) as f32
+    });
+    let clock = Vec4::new(seconds, written.x, linear, grass_phase);
     if clock != *written
         && let Some(mut buffer) = buffers.get_mut(&CLOCK)
     {
-        kjk_game::shader_data::set(&mut buffer, &clock.extend(0.0));
+        kjk_game::shader_data::set(&mut buffer, &clock);
         *written = clock;
     }
 }
@@ -1242,6 +1323,10 @@ pub fn culling_probes() -> Checks {
         ("grass_no_auto_aabb_keeps_sway_margin", kept_bounds_probe()),
         ("grass_distance_cull_respects_far_m", far_range_probe()),
         ("grass_mips_use_040_cutoff_and_restore_classic", art_probe()),
+        (
+            "grass_warmup_pairs_match_vertex_color_attribute",
+            warmup_pairs_probe(),
+        ),
     ]
 }
 
@@ -1471,6 +1556,84 @@ fn art_probe() -> Result<String, String> {
         classic_same && first_same && enhanced_far > stock_far,
         format!(
             "classic stock {classic_same}, first level kept {first_same}, level 2 texels over the cut: stock {stock_far}, enhanced {enhanced_far}"
+        ),
+    )
+}
+
+/// Lightmapped grass patches have no `ATTRIBUTE_COLOR` and must only warm
+/// `grass _ 0` pairs; vertex-lit patches warm `grass _ 1`; and `stand_in`
+/// skips a stale `grass _ 1` pair when its stand-in mesh lacks vertex colour.
+#[cfg(feature = "probes")]
+fn warmup_pairs_probe() -> Result<String, String> {
+    let tufts = sample_tufts();
+    let colors = vec![[1.0f32, 1.0, 1.0, 1.0]; tufts.len()];
+    let grass = SceneGrass {
+        texture: "probe".into(),
+        quad_size: 1.0,
+        ambient: Vec3::ZERO,
+        diffuse: Vec3::ZERO,
+        emissive: Vec3::ZERO,
+        wind: 1.0,
+        patches: Vec::new(),
+        missing_texture: false,
+    };
+    let mut world = World::new();
+    world.init_resource::<Assets<Mesh>>();
+    world.init_resource::<Assets<GrassMaterial>>();
+    let material = world
+        .resource_mut::<Assets<GrassMaterial>>()
+        .add(GrassMaterial {
+            params: GrassParams::default(),
+            art: None,
+            lightmap: None,
+            clock: CLOCK,
+            motion: false,
+        });
+    let (lightmapped_bundle, vertex_lit_bundle) =
+        world.resource_scope(|_, mut meshes: Mut<Assets<Mesh>>| {
+            (
+                patch_bundle(
+                    0,
+                    &tufts,
+                    None,
+                    &grass,
+                    Visibility::Inherited,
+                    (&mut meshes, &material),
+                ),
+                patch_bundle(
+                    0,
+                    &tufts,
+                    Some(&colors),
+                    &grass,
+                    Visibility::Inherited,
+                    (&mut meshes, &material),
+                ),
+            )
+        });
+    let lm_pairs = lightmapped_bundle.7.0;
+    let vl_pairs = vertex_lit_bundle.7.0;
+    let lm_ok = lm_pairs == WARMUP_LIGHTMAPPED;
+    let vl_ok = vl_pairs == WARMUP_VERTEX_LIT;
+
+    // A stale remembered `grass 0 1` against a mesh without ATTRIBUTE_COLOR must
+    // be skipped by `stand_in` rather than inserting a vertex-lit material.
+    let no_color_entity = world.spawn(lightmapped_bundle.1).id();
+    stand_in(&["0", "1"], no_color_entity, &mut world);
+    let skipped_stale = world
+        .get::<MeshMaterial3d<GrassMaterial>>(no_color_entity)
+        .is_none();
+
+    // A valid `grass 0 1` against a mesh with ATTRIBUTE_COLOR must install its material.
+    let color_entity = world.spawn(vertex_lit_bundle.1).id();
+    stand_in(&["0", "1"], color_entity, &mut world);
+    let kept_valid = world
+        .get::<MeshMaterial3d<GrassMaterial>>(color_entity)
+        .is_some();
+
+    check(
+        lm_ok && vl_ok && skipped_stale && kept_valid,
+        format!(
+            "lightmapped pairs ok={lm_ok}, vertex-lit pairs ok={vl_ok}, stale skipped={skipped_stale}, valid kept={kept_valid}"
         ),
     )
 }

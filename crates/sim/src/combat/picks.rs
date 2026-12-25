@@ -95,6 +95,9 @@ impl PicksWire for Picks {
             hands,
             items,
             player,
+            // The snapshot keeps it after the sheet's other parts
+            // (`snapshot::encode_sheet_as`).
+            mine: None,
         })
     }
 }

@@ -93,21 +93,6 @@ pub(crate) fn is_command(words: &[&str]) -> bool {
         .is_some_and(|word| COMMANDS.iter().any(|(name, _)| name == word))
 }
 
-/// Whether the creator can run the words after `character` before the
-/// commands that already wait in Studio's queue. `viseme` and `camera` change
-/// the same things as the queued commands `face` and `camera`, so they must
-/// stay behind them. The same is true for `cloth`, because the queued command
-/// `clip` changes the pose. The commands behind `cloth step` and
-/// `cloth reset` have to wait until the cloth has moved, so these two always
-/// go through the queue.
-pub(crate) fn runs_at_once(words: &[&str], state: &EditorState) -> bool {
-    match words {
-        ["cloth", "step" | "reset", ..] => false,
-        ["viseme" | "camera" | "cloth", ..] => state.pending_char_commands.is_empty(),
-        _ => is_command(words),
-    }
-}
-
 /// Runs the words after `character` and says what happened.
 pub(crate) fn command(words: &[&str], state: &mut EditorState, cs: &mut CharacterState) -> String {
     let done = match words {

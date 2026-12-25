@@ -80,6 +80,7 @@ pub fn model(level: &str, pictures: [String; 6], half: f32) -> ModelIr {
         })
         .collect();
     ModelIr {
+        id: 0,
         name: name.clone(),
         supermodel: None,
         nodes: vec![NodeIr {

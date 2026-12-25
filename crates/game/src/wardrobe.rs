@@ -31,7 +31,7 @@ use crate::arrival::{Cargo, Coming, Room};
 use crate::lifecycle::ModuleResolver;
 use crate::model_spawn::{Batch, ModelsParam, RenderHub, SpawnModels};
 use crate::play::{Dressed, Redressed, Wear};
-use crate::scene::{SceneContent, SceneRoot};
+use crate::scene::{ActiveScenes, SceneRoot};
 use crate::sim_host::{PresentedSnapshot, SceneSwap};
 use crate::viewer::Placed;
 
@@ -181,7 +181,7 @@ impl Wardrobe {
 pub fn dress<H: RenderHub>(
     wardrobe: ResMut<Wardrobe>,
     presented: Res<PresentedSnapshot>,
-    scene: (Res<SceneSwap>, ResMut<SceneContent>),
+    scene: (Res<SceneSwap>, Option<ResMut<ActiveScenes>>),
     roots: Query<Entity, With<SceneRoot>>,
     mut models: StaticSystemParam<H::Models>,
     commands: Commands,
@@ -201,7 +201,7 @@ pub fn dress<H: RenderHub>(
 fn dress_with(
     mut wardrobe: ResMut<Wardrobe>,
     presented: Res<PresentedSnapshot>,
-    (swap, mut content): (Res<SceneSwap>, ResMut<SceneContent>),
+    (swap, mut scenes): (Res<SceneSwap>, Option<ResMut<ActiveScenes>>),
     roots: Query<Entity, With<SceneRoot>>,
     models: &mut dyn SpawnModels,
     mut commands: Commands,
@@ -244,12 +244,20 @@ fn dress_with(
         {
             continue;
         }
-        if let Some(task) = wardrobe.load(wanted.clone(), content.0.default_envmap.clone()) {
+        let Some(default_envmap) = scenes
+            .as_deref()
+            .and_then(ActiveScenes::primary)
+            .map(|scene| scene.default_envmap.clone())
+        else {
+            continue;
+        };
+        if let Some(task) = wardrobe.load(wanted.clone(), default_envmap) {
             wardrobe.loading.insert(seat, (wanted, Coming::new(task)));
         }
     }
-    if let Some(root) = roots.iter().next() {
-        let scene = &mut *content.bypass_change_detection().0;
+    if let Some(root) = roots.iter().next()
+        && let Some(scene) = scenes.as_deref_mut().and_then(ActiveScenes::primary_mut)
+    {
         let mut room = Room::default();
         let mut finished = Vec::new();
         for (&seat, (_, coming)) in &mut wardrobe.loading {

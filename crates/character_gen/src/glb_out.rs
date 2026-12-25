@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use fmt_odyssey::mdl::Model;
-use glam::{Mat4, Quat, Vec3};
+use glam::{DMat4, Mat4, Quat, Vec3};
 use odyssey_mdl::coord::{kotor_to_gltf_vec3, kotor_trs_mat4, kotor_wxyz_to_gltf_xyzw};
 use serde_json::{Value, json};
 
@@ -62,7 +62,7 @@ fn flatten_model_nodes(model: &Model) -> Vec<(&fmt_odyssey::mdl::Node, Option<us
 /// Computes world `Mat4` in glTF Y-up space for every node of a parsed KOTOR `Model`.
 pub fn reference_world_mats_gltf(model: &Model) -> HashMap<String, Mat4> {
     let nodes = flatten_model_nodes(model);
-    let mut world_kotor = vec![Mat4::IDENTITY; nodes.len()];
+    let mut world_kotor = vec![DMat4::IDENTITY; nodes.len()];
     let conv = odyssey_mdl::coord::kotor_to_gltf_mat4();
     let conv_inv = odyssey_mdl::coord::gltf_to_kotor_mat4();
     let mut map = HashMap::with_capacity(nodes.len());
@@ -74,7 +74,7 @@ pub fn reference_world_mats_gltf(model: &Model) -> HashMap<String, Mat4> {
         };
         world_kotor[i] = mk;
         let mg = conv * mk * conv_inv;
-        map.insert(n.name.to_ascii_lowercase(), mg);
+        map.insert(n.name.to_ascii_lowercase(), mg.as_mat4());
     }
     map
 }

@@ -220,7 +220,7 @@ fn underwear(ui: &mut Ui, creator: &mut Creator) {
                     .fill(paint(swatch.value))
                     .stroke(egui::Stroke::new(
                         if now { 2.0 } else { 1.0 },
-                        if now { theme::ACCENT } else { theme::DIVIDER },
+                        if now { theme::INK_BRIGHT } else { theme::LINE },
                     ));
                 if ui.add(button).clicked() {
                     creator.person_mut().look.underwear = id.into();

@@ -2,6 +2,7 @@ use std::path::{Path, PathBuf};
 
 use crate::Game;
 use crate::ja::BASE;
+use crate::profile::Profile;
 
 #[derive(Debug, Clone)]
 pub struct Install {
@@ -125,7 +126,19 @@ pub struct WorkshopItems {
     pub order_from: Option<PathBuf>,
     /// The installed items past the game's limit (`MAX_WORKSHOP_ITEMS`),
     /// which the game does not load, in the same order.
-    pub dropped: Vec<u64>,
+    pub dropped: Vec<WorkshopItem>,
+}
+
+/// An installed Workshop item as a profile has it (`Install::workshop_in`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProfileWorkshopItem {
+    pub item: WorkshopItem,
+    /// Whether the profile has the item on.
+    pub on: bool,
+    /// Whether the game loads the item. An item that is on does not load
+    /// while the profile's Workshop layer or `KJK_WORKSHOP` is off, or past
+    /// the game's limit (`MAX_WORKSHOP_ITEMS`).
+    pub loads: bool,
 }
 
 impl Install {
@@ -136,6 +149,53 @@ impl Install {
             return WorkshopItems::default();
         }
         self.workshop_installed()
+    }
+
+    /// The Workshop items that the game loads with `profile`, lowest first.
+    pub fn workshop_items_for(&self, profile: &Profile) -> WorkshopItems {
+        let mut items = self.workshop_items();
+        if !profile.uses_workshop() {
+            return WorkshopItems::default();
+        }
+        if profile.foundation.arranges_workshop() {
+            let (loads, past): (Vec<_>, Vec<_>) = (self.workshop_in(profile).into_iter())
+                .filter(|choice| choice.on)
+                .partition(|choice| choice.loads);
+            items.items = loads.into_iter().map(|choice| choice.item).collect();
+            items.dropped = past.into_iter().map(|choice| choice.item).collect();
+        }
+        items
+    }
+
+    /// Every Workshop item that is installed for this game, in the order of
+    /// `profile`, lowest first (`Profile::workshop_order`). The game loads at
+    /// most the first `MAX_WORKSHOP_ITEMS` of the items that are on. KOTOR's
+    /// executable reads no Workshop items, so KOTOR has none here.
+    pub fn workshop_in(&self, profile: &Profile) -> Vec<ProfileWorkshopItem> {
+        if !self.game.reads_workshop() {
+            return Vec::new();
+        }
+        let WorkshopItems { items, dropped, .. } = self.workshop_installed();
+        let first = items.len();
+        let mut installed: Vec<WorkshopItem> = items.into_iter().chain(dropped).collect();
+        let ids: Vec<u64> = installed.iter().map(|item| item.id).collect();
+        let on = self.workshop && profile.uses_workshop();
+        let mut room = match profile.foundation.arranges_workshop() {
+            true => MAX_WORKSHOP_ITEMS,
+            false => first,
+        };
+        (profile.workshop_order(&ids).into_iter())
+            .filter_map(|switch| {
+                let at = installed.iter().position(|item| item.id == switch.id)?;
+                let fits = switch.on && room > 0;
+                room -= usize::from(fits);
+                Some(ProfileWorkshopItem {
+                    item: installed.swap_remove(at),
+                    on: switch.on,
+                    loads: fits && on,
+                })
+            })
+            .collect()
     }
 
     /// The Workshop items installed for this game in the library the
@@ -179,11 +239,7 @@ impl Install {
         };
         let past = ids.get(MAX_WORKSHOP_ITEMS..).unwrap_or(&[]);
         WorkshopItems {
-            dropped: past
-                .iter()
-                .filter_map(|id| installed(*id))
-                .map(|item| item.id)
-                .collect(),
+            dropped: past.iter().filter_map(|id| installed(*id)).collect(),
             items: ids
                 .into_iter()
                 .take(MAX_WORKSHOP_ITEMS)
@@ -191,6 +247,18 @@ impl Install {
                 .collect(),
             order_from,
         }
+    }
+
+    /// How many files the game's `override/` folder has, with its folders.
+    /// The files that a file browser leaves in a folder do not count.
+    pub fn override_files(&self) -> usize {
+        find_child(&self.data_root, "override")
+            .and_then(|folder| crate::DirIndex::build(&folder).ok())
+            .map_or(0, |files| {
+                (files.iter())
+                    .filter(|(key, _)| !crate::system_file(key.rsplit('/').next().unwrap_or(key)))
+                    .count()
+            })
     }
 
     /// The mod folder `ja_mod` names, found beside `base/` in any case: its
@@ -379,15 +447,37 @@ impl Install {
     }
 
     /// What a player is told when Workshop items are installed for this
-    /// game: the items played, in load order (the last one wins), or why
-    /// they are not.
-    pub fn workshop_note(&self) -> Option<String> {
+    /// game: the items played with `profile`, in load order (the last one
+    /// wins), or why they are not.
+    pub fn workshop_note(&self, profile: Option<&Profile>) -> Option<String> {
+        let numbers = |items: &[WorkshopItem]| -> Vec<String> {
+            items.iter().map(|item| item.id.to_string()).collect()
+        };
+        let arranged = profile.filter(|profile| {
+            self.workshop && profile.uses_workshop() && profile.foundation.arranges_workshop()
+        });
+        if let Some(profile) = arranged {
+            let all = self.workshop_in(profile);
+            let ids = |loads: bool| {
+                let ids: Vec<String> = (all.iter())
+                    .filter(|choice| choice.loads == loads)
+                    .map(|choice| choice.item.id.to_string())
+                    .collect();
+                match ids.is_empty() {
+                    true => "none".to_string(),
+                    false => ids.join(", "),
+                }
+            };
+            return (!all.is_empty()).then(|| {
+                format!(
+                    "Steam Workshop items loaded in the profile's order, the last winning: {}; not loaded: {}",
+                    ids(true),
+                    ids(false)
+                )
+            });
+        }
         let installed = self.workshop_installed();
-        let ids: Vec<String> = installed
-            .items
-            .iter()
-            .map(|item| item.id.to_string())
-            .collect();
+        let ids = numbers(&installed.items);
         if ids.is_empty() {
             return None;
         }
@@ -404,6 +494,8 @@ impl Install {
             )
         } else if !self.workshop {
             format!("{items} not loaded ({ids}): {WORKSHOP_VAR} is off")
+        } else if profile.is_some_and(|profile| !profile.uses_workshop()) {
+            format!("{items} not loaded ({ids}): the Workshop is off in the profile")
         } else {
             let order = match installed.order_from {
                 Some(_) => "in Steam's subscription order",
@@ -412,7 +504,7 @@ impl Install {
             let dropped = if installed.dropped.is_empty() {
                 String::new()
             } else {
-                let past: Vec<String> = installed.dropped.iter().map(u64::to_string).collect();
+                let past = numbers(&installed.dropped);
                 format!(
                     "; {} more not loaded, past the game's limit of {MAX_WORKSHOP_ITEMS}: {}",
                     past.len(),

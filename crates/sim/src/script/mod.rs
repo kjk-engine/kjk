@@ -22,6 +22,7 @@
 //! A routine without a binding here is a gap: it returns its type's empty
 //! value and is counted (`Report`).
 
+use crate::math::DetFloat as _;
 pub mod actions;
 pub mod calls;
 pub mod dialogue;
@@ -29,6 +30,7 @@ pub mod dialogue;
 pub mod dialogue_probes;
 pub mod effects;
 mod engine;
+pub use engine::legacy_local_owner_hash;
 mod force;
 #[cfg(feature = "probes")]
 pub(crate) use force::random_destination;
@@ -67,8 +69,12 @@ pub mod party_choice;
 pub mod presentation;
 mod rare;
 mod rows;
+mod shapes;
+#[cfg(feature = "probes")]
+pub use shapes::probes as shape_probes;
 mod state;
 mod stores;
+mod trace_log;
 mod traps;
 pub mod unbound;
 pub mod workbench;
@@ -95,8 +101,8 @@ use script_ncs::catalog::Catalog;
 use script_ncs::vm::{self, Deferred, ObjectId, Program, Routines};
 
 pub use state::{
-    Delayed, DoorMine, Hints, Left, Pending, Perceived, SkillUse, State, StealthXp, TrapState,
-    UseKind, Watch, Watched, global, set_global,
+    CampaignScriptState, CellScriptState, Delayed, DoorMine, Galaxy, Hints, Left, Pending,
+    Perceived, SkillUse, State, StealthXp, TrapState, UseKind, Watch, Watched, global, set_global,
 };
 
 /// `GetNearestCreature`'s criteria (`CREATURE_TYPE_*`).
@@ -252,7 +258,10 @@ fn party_apart(view: &View, party: &[ObjectId]) -> bool {
     };
     party.iter().filter_map(|id| view.thing(*id)).any(|thing| {
         let d: f32 = (0..3)
-            .map(|axis| (thing.position[axis] - from[axis]).powi(2))
+            .map(|axis| {
+                let delta = thing.position[axis] - from[axis];
+                delta * delta
+            })
             .sum();
         d > TOGETHER_M * TOGETHER_M
     })
@@ -381,6 +390,22 @@ pub const TRAVEL_SCRIPT: &str = "k_sup_galaxymap";
 const MOST_NESTED: u8 = 8;
 /// The most scripts and deferred blocks one step runs; the rest wait.
 const RUNS_PER_STEP: usize = 256;
+/// The most first scripts that a step runs in a cell in which no player has a
+/// body, when the universe can have several cells. A first script is the spawn
+/// script of a creature or the load script of the module. In a new cell they all
+/// wait at once, and in one step they took several milliseconds too long for the
+/// players in the other cells.
+pub const FIRST_SCRIPTS_PER_STEP: usize = 8;
+
+/// Whether a cell runs its first scripts over several steps
+/// (`FIRST_SCRIPTS_PER_STEP`).
+pub(crate) fn spreads_first_scripts(
+    universe: Option<&sim_world::UniversePartyView>,
+    has_a_player: bool,
+) -> bool {
+    !has_a_player && universe.is_some_and(|view| view.several_cells)
+}
+
 /// Trace lines a report keeps: its first, and its last (a blocker's
 /// lines are the last; heartbeats fill thousands a minute).
 const TRACE_LINES: usize = 4000;
@@ -606,7 +631,7 @@ impl HealthRegeneration {
             rate += book.force.tsl_regeneration.healing_feat_rate
                 / book.force.k1_regeneration.healing_time_s;
         }
-        ((1000.0 / rate.max(book.world.healing.least_hp_per_s)) as u64).max(1)
+        ((1000.0 / rate.fmax(book.world.healing.least_hp_per_s)) as u64).max(1)
     }
 }
 
@@ -825,13 +850,13 @@ pub struct Library {
     workshop: Arc<crate::inventory::workshop::Workshop>,
     /// The pazaak decks and cards (`crate::pazaak::Decks`).
     pazaak: Arc<crate::pazaak::Decks>,
+    /// Compositional base digest covering scripts, dialogues, templates, and tables
+    /// (excluding talk-table lines and voice durations so voice tables can be adopted
+    /// from the host without rebuilding scripts).
     digest: [u8; 32],
     /// The digest of the talk-table lines it may read (`with_talk`). It is
     /// zeros without a talk table.
     text_digest: [u8; 32],
-    /// The digest before the talk-table lines were added to it
-    /// (`with_talk`). It is zeros without a talk table.
-    untalked: [u8; 32],
     /// `spells.2da` and `feat.2da` `(row, lowercase label)` tables captured for
     /// save-game remapping across mod load-order changes (not part of the level digest).
     power_labels: Vec<(u16, String)>,
@@ -1015,7 +1040,6 @@ impl Library {
             talk: None,
             digest: *hasher.finalize().as_bytes(),
             text_digest: [0; 32],
-            untalked: [0; 32],
             power_labels: Vec::new(),
             feat_labels: Vec::new(),
             shapes: crate::combat::force::Shapes::new(),
@@ -1112,13 +1136,73 @@ impl Library {
             hasher.update(&out.0);
             self.dialogues.insert(name, dlg);
         }
-        for (name, ms) in &voices {
-            hasher.update(name.as_bytes());
-            hasher.update(&ms.to_le_bytes());
-        }
         self.voices = voices;
         self.digest = *hasher.finalize().as_bytes();
         self
+    }
+
+    /// Maximum single voice duration (10 minutes) accepted when adopting a
+    /// host's voice-length table in co-op.
+    pub const MAX_ADOPTED_VOICE_MS: u32 = 10 * 60 * 1000;
+
+    /// Deterministic sorted list of every voice resref referenced by this
+    /// library's conversations and TSL alien speech variants.
+    pub fn referenced_voice_names(&self) -> Vec<String> {
+        let mut names = std::collections::BTreeSet::new();
+        for dlg in self.dialogues.values() {
+            for node in dlg.entries.iter().chain(&dlg.replies) {
+                for name in [&node.sound, &node.vo] {
+                    if !name.is_empty() {
+                        names.insert(name.clone());
+                    }
+                }
+            }
+            for node in &dlg.entries {
+                if let Some(sound) = alien_sound(&self.alien_voices, dlg, node) {
+                    for variant in 1..=3 {
+                        names.insert(format!("{sound}{variant}"));
+                    }
+                }
+            }
+        }
+        names.into_iter().collect()
+    }
+
+    /// Ordered voice durations matching `referenced_voice_names()`, for
+    /// transmission in co-op install announcements.
+    pub fn voice_durations_table(&self) -> Vec<Option<u32>> {
+        self.referenced_voice_names()
+            .into_iter()
+            .map(|name| self.voices.get(&name).copied())
+            .collect()
+    }
+
+    /// Replaces this library's voice-length map with `durations` aligned to
+    /// `referenced_voice_names()`. Keeps absent (`None`) entries absent rather
+    /// than merging local lengths, and rejects mismatched counts or durations
+    /// exceeding `MAX_ADOPTED_VOICE_MS`.
+    pub fn with_adopted_voices(&self, durations: &[Option<u32>]) -> Option<Library> {
+        let names = self.referenced_voice_names();
+        if durations.len() != names.len() {
+            return None;
+        }
+        let mut voices = BTreeMap::new();
+        for (name, &entry) in names.into_iter().zip(durations) {
+            if let Some(ms) = entry {
+                if ms > Self::MAX_ADOPTED_VOICE_MS {
+                    return None;
+                }
+                voices.insert(name, ms);
+            }
+        }
+        let mut adopted = self.clone();
+        adopted.voices = voices;
+        Some(adopted)
+    }
+
+    /// The voice lengths currently loaded in this library, by resref.
+    pub fn voices_map(&self) -> &BTreeMap<String, u32> {
+        &self.voices
     }
 
     /// This library with the conversation `name` added, or put in place of
@@ -1804,10 +1888,6 @@ impl Library {
     /// no line, so both tables make the same levels there too. Called after
     /// `with_items`, whose names it reads.
     pub fn with_talk(self, talk: Arc<Tlk>) -> Library {
-        let mut hasher = blake3::Hasher::new();
-        hasher.update(&self.digest);
-        hasher.update(b"talk used");
-        // The same lines on their own (`LibraryDigests::text`).
         let mut lines = blake3::Hasher::new();
         for strref in self.talk_used() {
             let text = talk_line(&talk, strref);
@@ -1815,38 +1895,50 @@ impl Library {
                 .map_or(u32::MAX, |text| text.len() as u32)
                 .to_le_bytes();
             for part in [&strref.to_le_bytes()[..], &length, text.unwrap_or(&[])] {
-                hasher.update(part);
                 lines.update(part);
             }
         }
         Library {
             talk: Some(talk),
             text_digest: *lines.finalize().as_bytes(),
-            untalked: self.digest,
-            digest: *hasher.finalize().as_bytes(),
             ..self
         }
     }
 
-    /// The library's digest, and the digests of the two parts of it that
-    /// come from files a co-op join does not compare.
-    pub fn digests(&self) -> LibraryDigests {
+    /// Digest of this library's measured voice durations alone.
+    pub fn voices_digest(&self) -> [u8; 32] {
         let mut voices = blake3::Hasher::new();
         for (name, ms) in &self.voices {
             voices.update(name.as_bytes());
             voices.update(&[0]);
             voices.update(&ms.to_le_bytes());
         }
+        *voices.finalize().as_bytes()
+    }
+
+    /// The library's digest, and the digests of the two parts of it that
+    /// come from files a co-op join does not compare.
+    pub fn digests(&self) -> LibraryDigests {
+        let voices = self.voices_digest();
+        let whole = self.compose_digest(&voices);
         LibraryDigests {
-            whole: self.digest,
-            code: if self.talk.is_some() {
-                self.untalked
-            } else {
-                self.digest
-            },
+            whole,
+            code: self.digest,
             text: self.text_digest,
-            voices: *voices.finalize().as_bytes(),
+            voices,
         }
+    }
+
+    fn compose_digest(&self, voices: &[u8; 32]) -> [u8; 32] {
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(b"KJKS-composed");
+        hasher.update(&self.digest);
+        hasher.update(voices);
+        if self.talk.is_some() {
+            hasher.update(b"talk");
+            hasher.update(&self.text_digest);
+        }
+        *hasher.finalize().as_bytes()
     }
 
     /// The talk-table lines this library's levels may read, in order: its
@@ -2076,7 +2168,8 @@ impl Library {
     }
 
     pub fn digest(&self) -> [u8; 32] {
-        self.digest
+        let voices = self.voices_digest();
+        self.compose_digest(&voices)
     }
 
     pub fn dialogue(&self, name: &str) -> Option<&Dlg> {
@@ -2350,6 +2443,9 @@ pub struct Thing {
     /// Who a player is (`persona`): a seat's own character's, never a
     /// companion's it drives.
     pub persona: Option<crate::persona::Persona>,
+    /// Whether it is out of the area while its player plays another
+    /// character. No search of a shape finds it.
+    pub away: bool,
 }
 
 impl Thing {
@@ -2537,6 +2633,8 @@ pub struct Character {
 /// players by seat.
 pub struct View<'a> {
     pub things: &'a [Thing],
+    /// Sorted `ObjectId`s mirroring `things` for cache-friendly binary search.
+    pub thing_ids: &'a [ObjectId],
     pub party: &'a [ObjectId],
     /// Each seat's body, the one it acts through (`world::acting_body`:
     /// its avatar, the companion it drives, or for the first seat the
@@ -2545,9 +2643,6 @@ pub struct View<'a> {
     pub module: &'a ModuleData,
     /// Every object of the area, by number (`Thing::index`).
     pub instances: &'a crate::instance::Instances,
-    /// The id the next entity made gets (objects scripts make take the
-    /// next ones in order).
-    pub next_id: u32,
     pub now_ms: u64,
     /// Whom objects fight and what talent they use, from the last step's
     /// scripts (`GetAttemptedSpellTarget`).
@@ -2590,6 +2685,8 @@ pub struct View<'a> {
     pub world_fade_in: crate::snapshot::WorldFadeIn,
     /// Whether a way leads a character standing at the first place to the
     /// second (metres), through the doors as they stand (`walk::route`).
+    /// With no character named, a way leads from a place to itself if a walk
+    /// can begin there. Where that is false, no way leads from there at all.
     pub leads: &'a dyn Fn(Option<ObjectId>, [f32; 3], [f32; 3]) -> bool,
     /// Whether sight runs clear from the first place to the second
     /// (metres), through the doors as they stand.
@@ -2613,9 +2710,17 @@ pub struct View<'a> {
     /// instead of leaving them to the game's real-time chooser
     /// (`Engine::leaves_talent_to_chooser`).
     pub combat_ai_replaced: bool,
+    /// Who delivers a cast that a script or an item makes now. In Classic
+    /// combat (an active `[sim]` mod replaces `"force.cast"`) it is the cast's
+    /// own script, also while a conversation stops the world.
+    pub delivery: CastDelivery,
     /// Whether the active level's navigation mesh carries off-mesh links
     /// (enabling height-aware move arrival on stacked storeys, Finding 22).
     pub has_nav_links: bool,
+    /// Cell identity of the executing world (`CellId::ROOT` in `SingleCell`).
+    pub cell_id: crate::CellId,
+    /// Frozen Step 1 universe entity/party read view (`None` in `SingleCell` fast path).
+    pub party_view: Option<&'a sim_world::UniversePartyView>,
 }
 
 /// Area-of-effect origin carried by a [`Cast`] so `GetSpellSaveDC` asks the
@@ -2627,6 +2732,22 @@ pub struct AreaEffectCast {
     pub stored_dc: i32,
     pub last_power: Option<u16>,
     pub level: u8,
+}
+
+/// Who finds the targets of a [`Cast`] and pushes them back. It is a real-time
+/// delivery or the impact script itself. It decides what the script's
+/// `GetFirstObjectInShape` and `EffectForcePushed` do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CastDelivery {
+    /// Real-time combat. The delivery found the targets (`Cast::caught`) and
+    /// pushed them. The script reads those targets, and its own push moves
+    /// nobody.
+    #[default]
+    RealTime,
+    /// Classic combat. Nothing was delivered. The script finds the
+    /// creatures in its own shape (`script::shapes`), and its push knocks
+    /// them back. The script of a thrown grenade does the same.
+    Script,
 }
 
 /// A power cast this step (`world::powers`), for its impact script (I22
@@ -2653,6 +2774,8 @@ pub struct Cast {
     /// When this cast runs on behalf of an area effect, its creator, fallback
     /// DC, power row, and caster level.
     pub area_effect: Option<AreaEffectCast>,
+    /// Who finds this cast's targets and pushes them back.
+    pub delivery: CastDelivery,
 }
 
 impl Cast {
@@ -2663,6 +2786,20 @@ impl Cast {
             rolled: Vec::new(),
             ..self.clone()
         }
+    }
+
+    /// Whether a push that this cast's script makes (`EffectForcePushed`,
+    /// `EffectForcePushTargeted`) moves its target. It always does in Classic
+    /// combat, where nothing else pushes ([`CastDelivery::Script`]). In
+    /// real-time combat it does in a power that a mod added, unless the power
+    /// has the shape of Force Push and `shapes` therefore pushes for it. The
+    /// game's own powers and every item, such as a grenade, leave the push to
+    /// Jedi Academy's delivery there.
+    pub fn script_pushes(&self, shapes: &crate::combat::force::Shapes) -> bool {
+        self.delivery == CastDelivery::Script
+            || rules::rows::spells::added_by_mod(self.row)
+                && !self.from_item
+                && !shapes.is_throw(self.row)
     }
 
     /// The delivery's roll for `them`, if it made one: whether it saved.
@@ -2683,11 +2820,27 @@ pub type SpellEvent = (ObjectId, i32, bool);
 pub(super) type Iterators = BTreeMap<(u32, u8), (Vec<ObjectId>, usize)>;
 
 impl View<'_> {
+    /// Whether this cell runs its first scripts over several steps.
+    pub(crate) fn spreads_first_scripts(&self) -> bool {
+        spreads_first_scripts(self.party_view, !self.seats.is_empty())
+    }
+
+    /// Whether `event` is a first script (`FIRST_SCRIPTS_PER_STEP`).
+    fn is_first_script(&self, event: &Pending) -> bool {
+        let hook = match event.caller {
+            MODULE => Hook::ModuleLoad,
+            _ => Hook::Spawn,
+        };
+        self.hook(event.caller, hook).as_deref() == Some(&event.script)
+    }
+
     pub fn thing(&self, id: ObjectId) -> Option<&Thing> {
-        self.things
-            .binary_search_by_key(&id, |thing| thing.id)
-            .ok()
-            .map(|at| &self.things[at])
+        let found = if self.thing_ids.len() == self.things.len() {
+            self.thing_ids.binary_search(&id)
+        } else {
+            self.things.binary_search_by_key(&id, |thing| thing.id)
+        };
+        found.ok().map(|at| &self.things[at])
     }
 
     /// Where minigame thing `id` is (metres), if it is one
@@ -2752,12 +2905,38 @@ impl View<'_> {
         hook.in_scripts(holder, scripts).map(str::to_string)
     }
 
+    /// Where a cast that is made now is aimed at `thing` (metres). Both games
+    /// aim it at an object's position, which is at a creature's feet. A
+    /// real-time delivery starts from the middle of the body.
+    fn aimed_at(&self, thing: &Thing) -> [f32; 3] {
+        match self.delivery {
+            CastDelivery::Script => thing.feet(),
+            CastDelivery::RealTime => thing.position,
+        }
+    }
+
     /// Where `target` is: metres and facing.
     fn place(&self, target: Target) -> Option<([f32; 3], f32)> {
         match target {
             Target::Object(id) => self.thing(id).map(|thing| (thing.position, thing.yaw)),
             Target::Point(at, yaw) => Some((at, yaw)),
         }
+    }
+
+    /// Whether a player's body `who` stands close enough to strike the door
+    /// or placeable `target` that a script's attack told it to strike
+    /// (`Action::Attack`). That is within a conversation's range of it, the
+    /// farthest the player may have chosen the reply that told it from. The
+    /// sim never walks a player's body, so farther away the attack waits
+    /// until the player walks up to the object.
+    pub(crate) fn strikes_object(
+        &self,
+        who: &Thing,
+        target: ObjectId,
+        book: &rules::RuleBook,
+    ) -> bool {
+        self.place(Target::Object(target))
+            .is_some_and(|(at, _)| flat(who.position, at) <= book.scripts.talk.conversation_range)
     }
 }
 
@@ -2787,8 +2966,12 @@ pub struct Out {
     /// What each character whose equipment changed this step wore before
     /// (slot, template), until `items::dress_changed` dresses it anew.
     pub worn_before: BTreeMap<u32, Vec<items::Worn>>,
-    /// Objects scripts made this step, in id order from `View::next_id`.
+    /// Objects scripts made this step, in the order they were made.
     pub made: Vec<Made>,
+    /// Numbers those objects (`Out::number`).
+    pub ids: sim_world::NextId,
+    /// Semantic campaign-level mutations emitted during Step 2 for Step 3 merge (`B1`/`S1`).
+    pub campaign_intents: Vec<sim_world::CampaignIntent>,
     /// Objects the executable deletes at once rather than as the step
     /// ends, so no script or conversation finds them for the rest of it
     /// (TSL's `RemoveNPCFromPartyToBase`: `CSWPartyTable::KillNPCObject`
@@ -2816,9 +2999,24 @@ pub struct Out {
     /// The code `AssignCommand` handed out this step and not yet run, by
     /// its `Delayed::order` (`Step::run_assigned`).
     pub assigned: Vec<u64>,
+    /// Mirrors `Change::Faction` entries pushed this step so `Out::faction`
+    /// avoids scanning all of `self.changes` on the common path.
+    pub(super) faction_overrides: Vec<(ObjectId, u8)>,
 }
 
 impl Out {
+    /// Records a standard faction change for `who` in both `changes` and the
+    /// fast lookup list.
+    pub(super) fn set_faction(&mut self, who: ObjectId, faction: u8) {
+        self.changes.push(Change::Faction { who, faction });
+        self.faction_overrides.push((who, faction));
+    }
+    /// The id of one more object, or `None` when this world has none left.
+    /// Take it before changing anything.
+    pub(crate) fn number(&mut self) -> Option<ObjectId> {
+        self.ids.take().map(|id| ObjectId(id.0))
+    }
+
     /// The screen's fade as this step's scripts leave it so far.
     pub(super) fn fade(&self, view: &View) -> Option<crate::snapshot::Fade> {
         self.fade.or(view.fade)
@@ -2876,10 +3074,15 @@ impl Out {
             return Some(set.unwrap_or(made_sheet(made, &self.changes).faction));
         };
         let now = thing.character?.faction;
-        let set = last_change(&self.changes, |change| match *change {
-            Change::Faction { who, faction } if who == id => Some(faction),
-            _ => None,
-        });
+        let set = if self.faction_overrides.is_empty() {
+            None
+        } else {
+            self.faction_overrides
+                .iter()
+                .rev()
+                .find(|(who, _)| *who == id)
+                .map(|(_, faction)| *faction)
+        };
         Some(set.unwrap_or(now))
     }
 
@@ -3273,11 +3476,8 @@ pub struct Report {
     /// Conversations' lines, offers, picks and ends, and the journal's
     /// updates, in order (I18, I19).
     pub talk: Vec<dialogue::Line>,
-    /// One line a run and a call: the first `TRACE_LINES`, then the last
-    /// `TRACE_TAIL` (`tail`), those between dropped.
-    pub trace: Vec<String>,
-    pub tail: std::collections::VecDeque<Traced>,
-    pub trace_dropped: usize,
+    /// One line a run and a call (`first_lines`, `trace_lines`).
+    trace: trace_log::TraceLog,
     /// Every script jump, where it was asked and where it landed
     /// (`kjk dialogue check`).
     #[cfg(feature = "probes")]
@@ -3408,97 +3608,29 @@ impl Report {
         program
     }
 
-    fn line(&mut self, text: String) {
-        self.keep(Traced::Line(text));
+    /// Adds a line of text to the trace.
+    pub(crate) fn line(&mut self, text: String) {
+        self.trace.text(&text);
     }
 
-    /// A line kept: among the first written out, else into the tail as it
-    /// is (a call written out only when the trace is read).
-    fn keep(&mut self, traced: Traced) {
-        if self.trace.len() < TRACE_LINES {
-            self.trace.push(traced.text());
-        } else {
-            self.tail.push_back(traced);
-            if self.tail.len() > TRACE_TAIL {
-                self.tail.pop_front();
-                self.trace_dropped += 1;
-            }
-        }
+    /// The trace's first lines, as many as `most`.
+    pub fn first_lines(&self, most: usize) -> Vec<String> {
+        self.trace.first_lines(most)
     }
 
     /// The trace kept: its first lines, how many were dropped, its last.
     pub fn trace_lines(&self) -> Vec<String> {
-        let mut lines = self.trace.clone();
-        if self.trace_dropped > 0 {
-            lines.push(format!("… {} lines dropped …", self.trace_dropped));
+        let mut lines = self.first_lines(usize::MAX);
+        if self.trace_dropped() > 0 {
+            lines.push(format!("… {} lines dropped …", self.trace_dropped()));
         }
-        lines.extend(self.tail.iter().map(Traced::text));
+        lines.extend(self.trace.last_lines());
         lines
     }
-}
 
-/// A line of the trace's tail (`Report::tail`): written, or a routine's
-/// call kept as its parts, written out only when the trace is read
-/// (`Report::trace_lines`). Most calls fall out of the tail unread, and
-/// writing each out as it was made was much of a long run's trace.
-#[derive(Debug, Clone)]
-pub enum Traced {
-    Line(String),
-    Call(Box<CallLine>),
-}
-
-/// A routine's call for the trace (`Traced::Call`): when (sim ms), the
-/// routine, its arguments (`None`: deferred code), whether it is a gap, and
-/// what it gave (`None` for a routine that gives nothing).
-#[derive(Debug, Clone)]
-pub struct CallLine {
-    pub ms: u64,
-    pub routine: String,
-    pub args: Vec<Option<vm::Value>>,
-    pub gap: bool,
-    pub value: Option<vm::Value>,
-}
-
-impl Traced {
-    /// The line as the trace shows it.
-    fn text(&self) -> String {
-        match self {
-            Traced::Line(text) => text.clone(),
-            Traced::Call(call) => call.text(),
-        }
-    }
-}
-
-impl CallLine {
-    /// The call as the trace shows it: when, the routine and its
-    /// arguments, and what it gave.
-    fn text(&self) -> String {
-        use std::fmt::Write as _;
-        let call = self;
-        let mut line = format!("{:>8.2}s   {}(", call.ms as f64 / 1000.0, call.routine);
-        for (n, arg) in call.args.iter().enumerate() {
-            let comma = if n > 0 { ", " } else { "" };
-            let _ = match arg {
-                Some(vm::Value::String(text)) => write!(line, "{comma}{text:?}"),
-                Some(vm::Value::Object(id)) => write!(line, "{comma}{}", name(*id)),
-                Some(vm::Value::Int(v)) => write!(line, "{comma}{v}"),
-                Some(vm::Value::Float(v)) => write!(line, "{comma}{v}"),
-                Some(other) => write!(line, "{comma}{other:?}"),
-                None => write!(line, "{comma}<code>"),
-            };
-        }
-        line.push(')');
-        if call.gap {
-            line.push_str("  (gap)");
-        }
-        let _ = match &call.value {
-            Some(vm::Value::Int(v)) => write!(line, " = {v}"),
-            Some(vm::Value::Float(v)) => write!(line, " = {v}"),
-            Some(vm::Value::Object(id)) => write!(line, " = {}", name(*id)),
-            Some(vm::Value::String(text)) if !text.is_empty() => write!(line, " = {text:?}"),
-            _ => Ok(()),
-        };
-        line
+    /// How many lines the trace dropped between its first and its last.
+    pub fn trace_dropped(&self) -> usize {
+        self.trace.dropped()
     }
 }
 
@@ -3577,6 +3709,10 @@ struct Step<'a> {
     book: &'a rules::RuleBook,
     iterators: Iterators,
     runs: usize,
+    /// Whether first scripts are left for the next steps
+    /// (`FIRST_SCRIPTS_PER_STEP`). Deferred code, action queues, conversations
+    /// and the status summary then wait too, because they come after them.
+    first_scripts_wait: bool,
     /// The seats whose Leave stopped their watching this step (R9a,
     /// `pazaak::asked_to_watch`): spent, it leaves no conversation.
     left_watching: Vec<u8>,
@@ -3829,8 +3965,7 @@ impl Step<'_> {
         } else {
             &mut self.report.runs
         };
-        *counts.entry(script.to_string()).or_insert(0) += 1;
-        let what = if code.is_some() { "deferred" } else { "run" };
+        engine::counted(counts, script);
         let ai_script =
             (event.ai).map(|_| (event.ai_script.clone()).unwrap_or_else(|| script.to_string()));
         let event = Event { ai_script, ..event };
@@ -3850,7 +3985,7 @@ impl Step<'_> {
             benched: false,
             failed: Vec::new(),
         };
-        engine.trace(&format!("{what} {script} for {}", name(caller)));
+        engine.trace_run(script, caller, code.is_some());
         let outcome = match code {
             Some(deferred) => vm::resume(program, routines, caller, deferred, &mut engine),
             None => vm::run(program, routines, caller, &mut engine),
@@ -3858,9 +3993,31 @@ impl Step<'_> {
         finish(self.report, script, outcome)
     }
 
+    /// Whether code that was deferred from `script` in cell `origin` can go on
+    /// here. Such code is a place in a compiled script. Somebody who came from
+    /// another cell can have code of a script that this module has in another
+    /// version, and then it is dropped.
+    fn resumes(&mut self, script: &str, code: Option<[u8; 32]>, origin: crate::CellId) -> bool {
+        if origin == self.state.current_cell || code.is_none() {
+            return true;
+        }
+        let here = self.library.script_digest(script);
+        // `run_as` reports a script that is missing.
+        let resumes = here.is_none() || here == code;
+        if !resumes {
+            let line =
+                format!("deferred code of {script} dropped, this module has another version");
+            self.report.line(line);
+        }
+        resumes
+    }
+
     /// Runs deferred code `due` for its caller, with what its deferral
     /// carried.
     fn run_delayed(&mut self, due: &Delayed) {
+        if !self.resumes(&due.script, due.code, due.origin_cell) {
+            return;
+        }
         let event = Event {
             talk: due.talk,
             cue: due.cue,
@@ -3977,14 +4134,17 @@ impl Step<'_> {
                         script,
                         deferred,
                         ai,
-                        ..
+                        code,
+                        origin_cell,
                     } => {
                         pop(self.state);
                         let event = Event {
                             ai: ai.then_some(who),
                             ..Event::default()
                         };
-                        self.run(script, who, event, Some(deferred));
+                        if self.resumes(script, *code, *origin_cell) {
+                            self.run(script, who, event, Some(deferred));
+                        }
                         *self.report.actions.entry("code").or_insert(0) += 1;
                         break;
                     }
@@ -4048,7 +4208,7 @@ impl Step<'_> {
                         Some((at, _))
                             if flat(thing.position, at)
                                 <= (self.arrival(thing, to, *range))
-                                    .max(self.book.scripts.moves.arrival_floor)
+                                    .fmax(self.book.scripts.moves.arrival_floor)
                                 && (!self.view.has_nav_links
                                     || (-self.book.walking.searches.floor_above_m
                                         ..=self.book.walking.searches.floor_below_m)
@@ -4283,9 +4443,8 @@ impl Step<'_> {
                                 }
                             }
                             let near = match self.view.place(Target::Object(target)) {
-                                Some((at, _)) if player => {
-                                    flat(thing.position, at)
-                                        <= self.book.scripts.talk.conversation_range
+                                Some(_) if player => {
+                                    self.view.strikes_object(thing, target, self.book)
                                 }
                                 Some(_) => self.within_reach(id, thing, false, target, |_| {}),
                                 None => false,
@@ -4661,10 +4820,9 @@ impl Step<'_> {
                 self.out.changes.push(Change::Pay { who, cost });
             }
             let (object, at) = match target {
-                Target::Object(id) => (
-                    id,
-                    self.view.thing(id).map_or(thing.position, |t| t.position),
-                ),
+                Target::Object(id) => {
+                    (id, self.view.aimed_at(self.view.thing(id).unwrap_or(thing)))
+                }
                 Target::Point(at, _) => (ObjectId::INVALID, at),
             };
             let caught = Some(object)
@@ -4680,6 +4838,7 @@ impl Step<'_> {
                 rolled: Vec::new(),
                 from_item: false,
                 area_effect: None,
+                delivery: self.view.delivery,
             });
         }
         now >= started + u64::from(ms)
@@ -4940,8 +5099,30 @@ impl Step<'_> {
     /// Runs the events waiting (`State::pending`), in order, while the
     /// step has runs left.
     fn run_pending(&mut self) {
-        while self.runs < RUNS_PER_STEP && !self.state.pending.is_empty() {
-            let pending = self.state.pending.remove(0);
+        self.run_pending_until(|_, _| false);
+    }
+
+    /// `run_pending`, but at most `FIRST_SCRIPTS_PER_STEP` first scripts in a
+    /// cell that spreads them. Returns whether it stopped before another one.
+    fn run_pending_and_few_first_scripts(&mut self) -> bool {
+        let spreads = self.view.spreads_first_scripts();
+        let mut first_scripts = 0;
+        self.run_pending_until(|view, event| {
+            first_scripts += usize::from(spreads && view.is_first_script(event));
+            first_scripts > FIRST_SCRIPTS_PER_STEP
+        })
+    }
+
+    /// `run_pending` until `stops` says so of the next event. Returns whether
+    /// it did.
+    fn run_pending_until(&mut self, mut stops: impl FnMut(&View, &Pending) -> bool) -> bool {
+        while self.runs < RUNS_PER_STEP
+            && let Some(pending) = self.state.pending.pop_front()
+        {
+            if stops(self.view, &pending) {
+                self.state.pending.push_front(pending);
+                return true;
+            }
             if self.gone(pending.caller) {
                 continue;
             }
@@ -5012,6 +5193,7 @@ impl Step<'_> {
                     .after_death_script(pending.caller, deferred_from, self.view.now_ms);
             }
         }
+        false
     }
 
     /// Whether `thing` is a party member while a conversation holds the
@@ -5226,6 +5408,7 @@ pub fn run_due_with_rules(
         book,
         iterators: Iterators::new(),
         runs: 0,
+        first_scripts_wait: false,
         left_watching: Vec::new(),
     };
     let exit = step.choose_party();
@@ -5333,7 +5516,7 @@ pub fn run_due_with_rules(
     for cast in casts {
         step.impact(cast);
     }
-    step.run_pending();
+    step.first_scripts_wait = step.run_pending_and_few_first_scripts();
     // Code already due when its object is destroyed still runs: KOTOR's
     // `DestroyObject` posts its event behind those due before it, so
     // TSL's `a_atrissis`, which defers Atris' own destruction, her
@@ -5345,7 +5528,7 @@ pub fn run_due_with_rules(
         .collect();
     let destroyed_before = step.out.destroyed.len();
     let mut dropped_story_delayed = false;
-    while step.runs < RUNS_PER_STEP {
+    while !step.first_scripts_wait && step.runs < RUNS_PER_STEP {
         let Some(due) = step.state.next_due(view.now_ms) else {
             break;
         };
@@ -5359,8 +5542,14 @@ pub fn run_due_with_rules(
         }
         step.run_delayed(&due);
     }
-    step.advance();
-    dialogue::advance(&mut step);
+    if step.first_scripts_wait {
+        // What the queues began earlier goes on.
+        step.out.goals.clone_from(&step.state.goals);
+        step.out.intents.clone_from(view.intents);
+    } else {
+        step.advance();
+        dialogue::advance(&mut step);
+    }
     // QUIRKS.md Q-0767: if a destroyed caller dropped a non-AI delayed command
     // (for example a cutscene NPC destroyed before its delayed `SetGlobalFadeIn`
     // fired) and no conversations, transitions, or story work remain, lift any
@@ -5399,7 +5588,7 @@ pub fn run_due_with_rules(
     for &(player, planet) in view.travels {
         if state.galaxy.travels_to(planet) {
             state.galaxy.selected = Some(planet);
-            state.pending.push(Pending::new(TRAVEL_SCRIPT, player));
+            state.pending.push_back(Pending::new(TRAVEL_SCRIPT, player));
         }
     }
 }
@@ -5529,7 +5718,6 @@ pub(super) fn beside(at: [f32; 3], yaw: f32, side: f32) -> [f32; 3] {
 /// the next), its id the step's next.
 pub(crate) fn make(
     library: &Library,
-    view: &View,
     state: &mut State,
     out: &mut Out,
     template: &str,
@@ -5547,7 +5735,7 @@ pub(crate) fn make(
             (Arc::new(facts), yaw)
         }
     };
-    Some(make_of(library, view, state, out, facts, at, yaw))
+    make_of(library, state, out, facts, at, yaw)
 }
 
 /// A waypoint or a store of `facts` (its template's) made at `at` facing
@@ -5558,29 +5746,28 @@ pub(crate) fn make(
 /// makes its store at the player and opens it).
 pub(crate) fn make_placed(
     library: &Library,
-    view: &View,
     state: &mut State,
     out: &mut Out,
     facts: &ObjectData,
     at: [f32; 3],
     yaw: f32,
-) -> ObjectId {
+) -> Option<ObjectId> {
     let mut facts = facts.clone();
     (facts.position, facts.yaw) = (at, yaw);
-    make_of(library, view, state, out, Arc::new(facts), at, yaw)
+    make_of(library, state, out, Arc::new(facts), at, yaw)
 }
 
-/// An object of `facts` made at `at` facing `yaw` (`make`).
+/// An object of `facts` made at `at` facing `yaw` (`make`). None is made when
+/// it cannot be numbered (`Out::number`).
 fn make_of(
     library: &Library,
-    view: &View,
     state: &mut State,
     out: &mut Out,
     facts: Arc<ObjectData>,
     at: [f32; 3],
     yaw: f32,
-) -> ObjectId {
-    let id = ObjectId(view.next_id + out.made.len() as u32);
+) -> Option<ObjectId> {
+    let id = out.number()?;
     let creature = facts.kind == crate::module::ObjectKind::Creature;
     state.stock(library, id.0, &facts.inventory, creature);
     out.made.push(Made {
@@ -5591,13 +5778,22 @@ fn make_of(
         kept: None,
         reach: crate::install::JUMP,
     });
-    id
+    Some(id)
 }
 
 /// Companion `npc` made at `at` facing `yaw` (`SpawnAvailableNPC`, the
 /// party selection's pick): as the party table kept it, when it did (its
 /// items, career and XP moved on from the creature it was, its sheet and
-/// points as they stood), else as its template.
+/// points as they stood, its locals copied from it), else as its template.
+///
+/// KOTOR's party table keeps a companion's whole creature, its local
+/// booleans and numbers with it, and the creature made from the table has
+/// them before its spawn script runs. Conversations remember what a
+/// companion has said through these locals. Without them, TSL's Bao-Dur
+/// greeted the player as a stranger again each time the Ebon Hawk made him
+/// anew, and Atton commented on the player's alignment on every arrival.
+/// The creature the table kept keeps its own locals too, because the
+/// module it stands in may bring it back.
 fn make_npc(
     library: &Library,
     view: &View,
@@ -5610,14 +5806,14 @@ fn make_npc(
     let slot = state.party.available.get(&npc)?.clone();
     // Of a template this module lacks, the one the table kept.
     let id = match library.creature(&slot.template) {
-        Some(_) => make(library, view, state, out, &slot.template, at, yaw)?,
+        Some(_) => make(library, state, out, &slot.template, at, yaw)?,
         None => {
             let facts = crate::pack::creature_of(
                 slot.template_data.as_deref()?,
                 crate::wire::Versions::THIS_BUILD,
             )
             .ok()?;
-            make_of(library, view, state, out, Arc::new(facts), at, yaw)
+            make_of(library, state, out, Arc::new(facts), at, yaw)?
         }
     };
     if let Some(kept) = slot.kept {
@@ -5648,6 +5844,7 @@ fn make_npc(
         if let Some(style) = state.party.ai_styles.remove(&kept.from) {
             state.party.ai_styles.insert(id.0, style);
         }
+        state.copy_locals(kept.from, id.0);
         if let Some(made) = out.made.last_mut() {
             made.kept = Some(kept);
         }
@@ -5714,7 +5911,7 @@ fn puppet_joins(
             out.changes.push(Change::Jump { who, to: at, yaw });
             Some(who)
         }
-        None => make(library, view, state, out, &puppet.template, at, yaw),
+        None => make(library, state, out, &puppet.template, at, yaw),
     };
     if let (Some(who), Some(slot)) = (who, state.party.puppets.get_mut(&pup)) {
         slot.object = Some(who.0);
@@ -5758,7 +5955,7 @@ pub(crate) fn forfeit(view: &View, state: &mut State, broken: u32) {
     if let Some(script) = view.hook(AREA, Hook::UserDefined) {
         let mut pending = Pending::new(&script, AREA);
         pending.number = party::forfeit::EVENT;
-        state.pending.push(pending);
+        state.pending.push_back(pending);
     }
 }
 

@@ -395,10 +395,18 @@ pub fn classify_mod_sim_impact_in(
     };
 
     let built;
+    let mut made_textures = BTreeMap::new();
     let index = match cached_index {
         Some(index) => Some(index),
         None if root.is_dir() => match vfs::DirIndex::of_mod_folder(root) {
             Ok(index) => {
+                // A cached index has the models and the textures that kjk
+                // makes from the mod's own files. This one does not.
+                let sources = mod_assets::Sources::of(&index);
+                if sources.has_models() {
+                    return ModSimImpact::SimAffecting;
+                }
+                made_textures = sources.textures();
                 built = index;
                 Some(&built)
             }
@@ -408,8 +416,14 @@ pub fn classify_mod_sim_impact_in(
     };
     if let Some(index) = index
         && (index.iter().any(|(rel, _)| is_mod_data(rel))
-            || vfs::profile::dir_sim_file_impact_with_stock(game, root, Some(index), stock)
-                .map_or(true, |(has_sim, _)| has_sim))
+            || vfs::profile::dir_sim_file_impact_with_made(
+                game,
+                root,
+                Some(index),
+                made_textures,
+                stock,
+            )
+            .map_or(true, |(has_sim, _)| has_sim))
     {
         return ModSimImpact::SimAffecting;
     }
@@ -428,11 +442,16 @@ pub fn classify_mod_sim_impact_in(
 }
 
 /// Returns whether the mod at `root` contains any `.txi` or `.tpc` files (in
-/// `override/`, the mod root, or `tslpatchdata/`). Used by `kjk mod check` to
+/// `override/`, the mod root, or `tslpatchdata/`), or a picture with a `.txi`
+/// in `textures/`. Used by `kjk mod check` to
 /// warn when no game install is available to compare texture additive flags
 /// against the stock layers.
 pub fn mod_has_txi_or_tpc_files(manifest: &ModManifest, root: &Path) -> bool {
     if vfs::profile::dir_has_txi_or_tpc(manifest.game, root).unwrap_or(false) {
+        return true;
+    }
+    let sources = vfs::DirIndex::of_mod_folder(root).map(|index| mod_assets::Sources::of(&index));
+    if sources.is_ok_and(|sources| sources.has_texture_settings()) {
         return true;
     }
     if manifest.capabilities.tsl_patch {
@@ -951,6 +970,11 @@ pub struct ModComponentSpec {
     pub sync: ModComponentSync,
     pub mirror: Option<ModComponentMirror>,
     pub lifetime: ModComponentLifetime,
+    /// The bytes of a row at which its places begin, each three little-endian
+    /// `f32` in metres (`[components.<id>].places`). `None` when the mod does
+    /// not say.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub places: Option<Vec<u16>>,
 }
 
 /// What the game does with a mod action that a player sends while the game
@@ -1324,6 +1348,12 @@ pub struct ModManifest {
     pub engine_api: String,
     pub authors: Vec<String>,
     pub description: Option<String>,
+    /// The short name of the mod's licence, such as `CC-BY-4.0`. It is one
+    /// word of at most 64 bytes.
+    pub license: Option<String>,
+    /// The web address of the mod's repository. It starts with `https://` and
+    /// has at most 200 bytes.
+    pub repository: Option<String>,
     pub requires_mods: Vec<String>,
     pub requires_interfaces: Vec<String>,
     pub optional_requires_interfaces: Vec<String>,
@@ -1361,6 +1391,29 @@ pub struct ModManifest {
     pub presentation: Option<PresentationSection>,
     /// Typed settings declared in `[settings.<key>]` in declaration order (PR 5.2).
     pub settings: Vec<ModSettingSpec>,
+    /// Optional `[streaming]` section declaring multi-cell compatibility (`PR 4.0b` / `H8`).
+    pub streaming: StreamingSection,
+}
+
+/// Optional `[streaming]` section in `mod.toml` (`PR 4.0b` / `H8`).
+///
+/// Defaults to `multi_cell = false` so untagged third-party mods safely keep a
+/// campaign in `UniverseMode::SingleCell` unless they opt in explicitly.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct StreamingSection {
+    pub multi_cell: bool,
+}
+
+/// Built-in engine combat modes that are natively multi-cell compatible (`H8`).
+pub const BUILTIN_MULTI_CELL_MODES: &[&str] = &["combat_action", "combat_rtwp"];
+
+/// Returns `true` when `mod_id` is explicitly cleared for `UniverseMode::MultiCell`
+/// (either a built-in multi-cell engine mode or a mod declaring `[streaming] multi_cell = true`).
+pub fn is_multi_cell_allowed(mod_id: &str, streaming: Option<&StreamingSection>) -> bool {
+    BUILTIN_MULTI_CELL_MODES
+        .iter()
+        .any(|id| id.eq_ignore_ascii_case(mod_id))
+        || streaming.is_some_and(|s| s.multi_cell)
 }
 
 /// One slot kind of KOTOR's personal action bar declared in `[client].hud_slots`
@@ -1475,6 +1528,7 @@ impl ModManifest {
                     | "client"
                     | "presentation"
                     | "settings"
+                    | "streaming"
             ) {
                 return Err(format!("unknown top-level section {key:?} in mod.toml"));
             }
@@ -1497,6 +1551,8 @@ impl ModManifest {
                     | "engine_api"
                     | "authors"
                     | "description"
+                    | "license"
+                    | "repository"
                     | "replaces"
                     | "overrides"
             ) {
@@ -1562,14 +1618,11 @@ impl ModManifest {
         }
 
         let authors = optional_str_array(mod_tbl, "authors", "[mod]", false)?;
-        let description = match mod_tbl.get("description") {
-            None => None,
-            Some(item) => Some(
-                item.as_str()
-                    .ok_or_else(|| "mod.toml `[mod].description` must be a string".to_string())?
-                    .to_string(),
-            ),
-        };
+        let description = optional_str(mod_tbl, "description")?;
+        let license = optional_str(mod_tbl, "license")?;
+        license.as_deref().map_or(Ok(()), validate_license)?;
+        let repository = optional_str(mod_tbl, "repository")?;
+        repository.as_deref().map_or(Ok(()), validate_repository)?;
         let replaces = optional_str_array(mod_tbl, "replaces", "[mod]", true)?;
         for surface in &replaces {
             if !matches!(surface.as_str(), "ui.hud" | "ui.dialog") {
@@ -1585,14 +1638,14 @@ impl ModManifest {
             overrides.push(crate::id::validate_interface_id(&iface)?);
         }
 
-        let (requires_mods, requires_interfaces, conflicts) = match doc.get("requires") {
+        let (requires_mods, mut requires_interfaces, conflicts) = match doc.get("requires") {
             None => (Vec::new(), Vec::new(), Vec::new()),
             Some(item) => {
                 let tbl = item
                     .as_table_like()
                     .ok_or_else(|| "mod.toml `[requires]` must be a table".to_string())?;
                 for (key, _) in tbl.iter() {
-                    if !matches!(key, "mods" | "interfaces" | "conflicts") {
+                    if !matches!(key, "mods" | "interfaces" | "games" | "conflicts") {
                         return Err(format!("unknown key `{key}` in `[requires]`"));
                     }
                 }
@@ -1600,6 +1653,14 @@ impl ModManifest {
                 let mut req_ifaces = Vec::with_capacity(raw_ifaces.len());
                 for iface in raw_ifaces {
                     req_ifaces.push(crate::id::validate_interface_id(&iface)?);
+                }
+                for key in optional_str_array(tbl, "games", "[requires]", true)? {
+                    let game = Game::from_key(&key).ok_or_else(|| {
+                        format!(
+                            "mod.toml `[requires].games` names {key:?}, which is not \"k1\", \"tsl\" or \"ja\""
+                        )
+                    })?;
+                    require_interface(&mut req_ifaces, crate::engine::game_interface(game));
                 }
                 (
                     validate_id_list(optional_str_array(tbl, "mods", "[requires]", true)?)?,
@@ -1690,6 +1751,9 @@ impl ModManifest {
                 caps
             }
         };
+        if capabilities.ja_assets {
+            require_interface(&mut requires_interfaces, crate::engine::GAME_JA);
+        }
         let api = EngineApi::parse(&engine_api).ok_or_else(|| {
             format!("`[mod].engine_api` {engine_api:?} is not a version such as \"0.4\"")
         })?;
@@ -1917,6 +1981,31 @@ impl ModManifest {
             Some(item) => settings_section(item)?,
         };
 
+        let streaming = match doc.get("streaming") {
+            None => StreamingSection::default(),
+            Some(item) => {
+                let tbl = item
+                    .as_table_like()
+                    .ok_or_else(|| "`[streaming]` must be a table".to_string())?;
+                let mut section = StreamingSection::default();
+                for (k, v) in tbl.iter() {
+                    match k {
+                        "multi_cell" => {
+                            section.multi_cell = v.as_bool().ok_or_else(|| {
+                                "`[streaming].multi_cell` must be a bool".to_string()
+                            })?;
+                        }
+                        other => {
+                            return Err(format!(
+                                "unknown key {other:?} in `[streaming]` section of mod.toml"
+                            ));
+                        }
+                    }
+                }
+                section
+            }
+        };
+
         Ok(ModManifest {
             id,
             name,
@@ -1928,6 +2017,8 @@ impl ModManifest {
             engine_api,
             authors,
             description,
+            license,
+            repository,
             requires_mods,
             requires_interfaces,
             optional_requires_interfaces,
@@ -1950,13 +2041,16 @@ impl ModManifest {
             client_hud_slots,
             presentation,
             settings,
+            streaming,
         })
     }
 
     /// Reads and validates a `mod.toml` manifest file on disk.
     pub fn from_file(path: &Path) -> Result<Self, String> {
-        let src = fs::read_to_string(path)
-            .map_err(|err| format!("failed reading {}: {err}", path.display()))?;
+        let failed = |err: &dyn fmt::Display| format!("failed reading {}: {err}", path.display());
+        let bytes = path.metadata().map_err(|err| failed(&err))?.len();
+        crate::limits::text_files_checked([("mod.toml", bytes)]).map_err(|err| failed(&err))?;
+        let src = fs::read_to_string(path).map_err(|err| failed(&err))?;
         Self::from_toml(&src).map_err(|err| format!("{}: {err}", path.display()))
     }
 }
@@ -1966,6 +2060,74 @@ impl ModManifest {
 /// of a peer's game data, whose group names are at most 96 bytes. With 64
 /// bytes, an ID and a prefix such as `wasm/` fit in both.
 pub const MOST_MOD_ID_BYTES: usize = 64;
+
+/// The longest version of a mod, in bytes.
+pub const MOST_VERSION_BYTES: usize = 32;
+
+/// Refuses a version that kjk does not put into a file name or into an answer
+/// to an AI. A version has letters, digits, `.`, `-`, `+` and `_`, no `..`,
+/// and at most `MOST_VERSION_BYTES` bytes. A profile still loads a mod with
+/// another version, because older mods have such versions.
+pub fn validate_mod_version(version: &str) -> Result<(), String> {
+    let allowed = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'+' | b'_');
+    if version.is_empty()
+        || version.len() > MOST_VERSION_BYTES
+        || version.contains("..")
+        || !version.bytes().all(allowed)
+    {
+        return Err(format!(
+            "mod.toml `[mod].version` is {version:?}. A version may have letters, digits, `.`, `-`, `+` and `_`, at most {MOST_VERSION_BYTES} of them, and no `..`. An example is \"1.0.0\""
+        ));
+    }
+    Ok(())
+}
+
+/// The longest short name of a licence, in bytes.
+const MOST_LICENSE_BYTES: usize = 64;
+
+/// Refuses a licence that is not a short name. A short name has letters,
+/// digits, `.`, `-` and `+`, at least one letter, and at most
+/// `MOST_LICENSE_BYTES` bytes. The names of the SPDX list have only these. The
+/// text of the licence belongs in a file of the mod and not in `mod.toml`.
+fn validate_license(license: &str) -> Result<(), String> {
+    let allowed = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'+');
+    let letter = license.bytes().any(|b| b.is_ascii_alphabetic());
+    if !letter || license.len() > MOST_LICENSE_BYTES || !license.bytes().all(allowed) {
+        return Err(format!(
+            "mod.toml `[mod].license` is {license:?}. It is the short name of a licence, such as \"MIT\" or \"CC-BY-4.0\". It may have letters, digits, `.`, `-` and `+`, and at most {MOST_LICENSE_BYTES} of them"
+        ));
+    }
+    Ok(())
+}
+
+/// The longest web address of a repository, in bytes.
+const MOST_REPOSITORY_BYTES: usize = 200;
+
+/// Refuses an address of a repository that is not a plain `https` address. The
+/// address has a host with a dot, and only letters, digits and `-._~/%:`. It
+/// has no `@`, so it never has a name or a password for a login in it, and it
+/// has at most `MOST_REPOSITORY_BYTES` bytes.
+fn validate_repository(address: &str) -> Result<(), String> {
+    let allowed = |b: u8| b.is_ascii_alphanumeric() || b"-._~/%:".contains(&b);
+    let host = (address.strip_prefix("https://"))
+        .and_then(|rest| rest.split(['/', ':']).next())
+        .filter(|host| host.split('.').count() > 1 && host.split('.').all(|part| !part.is_empty()));
+    if host.is_none() || address.len() > MOST_REPOSITORY_BYTES || !address.bytes().all(allowed) {
+        return Err(format!(
+            "mod.toml `[mod].repository` is {address:?}. It is the web address of the mod's repository, such as \"https://github.com/name/my-mod\". It starts with https://, it has no login in it, and it has at most {MOST_REPOSITORY_BYTES} letters"
+        ));
+    }
+    Ok(())
+}
+
+/// The name of the package of the mod `manifest`, such as
+/// `my-mod-1.0.0.kjkmod`. The ID and the version are checked first, so the
+/// name is always the name of one file and never a path.
+pub fn package_name(manifest: &ModManifest) -> Result<String, String> {
+    validate_mod_version(&manifest.version)?;
+    let id = validate_mod_id(&manifest.id)?;
+    Ok(format!("{id}-{}.kjkmod", manifest.version))
+}
 
 /// Validates and lowercases a mod identifier (`[a-z0-9._-]`, at most
 /// `MOST_MOD_ID_BYTES` bytes).
@@ -2666,6 +2828,37 @@ fn inputs_section(item: &Item, sim_api: bool) -> Result<Vec<ModInputSpec>, Strin
     Ok(out)
 }
 
+/// How many bytes of a row one of its places takes.
+const PLACE_BYTES: u16 = 12;
+
+/// Reads `places` of a component: the bytes at which the places of a row begin.
+fn component_places(
+    item: &Item,
+    section: &str,
+    size: ModComponentSize,
+    lifetime: ModComponentLifetime,
+) -> Result<Vec<u16>, String> {
+    let (ModComponentSize::Fixed(bytes) | ModComponentSize::Variable(bytes)) = size;
+    let list = item
+        .as_array()
+        .ok_or_else(|| format!("mod.toml `{section}.places` must be a list of byte offsets"))?;
+    if lifetime == ModComponentLifetime::Game && !list.is_empty() {
+        return Err(format!(
+            "mod.toml `{section}` lasts the whole game, so its rows belong to no area and cannot store places"
+        ));
+    }
+    let fits = |at: &u16| (at.checked_add(PLACE_BYTES)).is_some_and(|end| end <= bytes);
+    let offset = |value: &toml_edit::Value| {
+        let at = value.as_integer().and_then(|at| u16::try_from(at).ok());
+        at.filter(fits).ok_or_else(|| {
+            format!(
+                "mod.toml `{section}.places` has {value}, but a place takes {PLACE_BYTES} bytes of a row of {bytes} bytes"
+            )
+        })
+    };
+    list.iter().map(offset).collect()
+}
+
 fn components_section(item: &Item) -> Result<Vec<ModComponentSpec>, String> {
     let tbl = item
         .as_table_like()
@@ -2678,7 +2871,10 @@ fn components_section(item: &Item) -> Result<Vec<ModComponentSpec>, String> {
             .as_table_like()
             .ok_or_else(|| format!("mod.toml `{section}` must be a table"))?;
         for (key, _) in sub.iter() {
-            if !matches!(key, "size" | "max" | "sync" | "mirror" | "lifetime") {
+            if !matches!(
+                key,
+                "size" | "max" | "sync" | "mirror" | "lifetime" | "places"
+            ) {
                 return Err(format!("unknown key `{key}` in `{section}`"));
             }
         }
@@ -2782,12 +2978,16 @@ fn components_section(item: &Item) -> Result<Vec<ModComponentSpec>, String> {
                 })?
             }
         };
+        let places = (sub.get("places"))
+            .map(|item| component_places(item, &section, size, lifetime))
+            .transpose()?;
         out.push(ModComponentSpec {
             id,
             size,
             sync,
             mirror,
             lifetime,
+            places,
         });
     }
     Ok(out)
@@ -2984,6 +3184,21 @@ fn setting_text<'t>(text: &'t str, section: &str, field: &str) -> Result<&'t str
     Ok(text)
 }
 
+impl ModManifest {
+    /// Whether the mod itself needs Jedi Academy: it requires an interface
+    /// that the engine provides only while Jedi Academy is on.
+    pub fn needs_jedi_academy(&self) -> bool {
+        (self.requires_interfaces.iter()).any(|name| crate::engine::needs_jedi_academy(name))
+    }
+}
+
+/// Adds `interface` to `required` when it is not there yet.
+fn require_interface(required: &mut Vec<String>, interface: &str) {
+    if !required.iter().any(|known| known == interface) {
+        required.push(interface.to_string());
+    }
+}
+
 fn validate_id_list(items: Vec<String>) -> Result<Vec<String>, String> {
     let mut out = Vec::with_capacity(items.len());
     for item in items {
@@ -3000,6 +3215,15 @@ fn required_str(tbl: &dyn TableLike, key: &str, section: &str) -> Result<String,
         .filter(|s| !s.is_empty())
         .ok_or_else(|| format!("mod.toml `{section}` missing non-empty string `{key}`"))?;
     Ok(val.to_string())
+}
+
+/// The text `[mod].key`, or `None` when it is not there.
+fn optional_str(mod_tbl: &dyn TableLike, key: &str) -> Result<Option<String>, String> {
+    let text = |item: &Item| {
+        let text = item.as_str().map(str::to_string);
+        text.ok_or_else(|| format!("mod.toml `[mod].{key}` must be a string"))
+    };
+    mod_tbl.get(key).map(text).transpose()
 }
 
 fn optional_str_array(

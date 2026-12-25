@@ -19,6 +19,7 @@
 //! leg is tested against each face on its own, not against the outline of
 //! a whole group, so a walk can leave a clearing through its open side.
 
+use crate::vector::{DetFloat as _, fmax, fmin};
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{LEG_ABOVE, LEG_BELOW, NavMesh, NavProfile, SegmentWalk, Vec3, key};
@@ -87,14 +88,31 @@ pub struct Obstacle {
 }
 
 impl Obstacle {
+    /// Approximate heap memory footprint (bytes) of this obstacle's outlines.
+    pub(crate) fn memory_bytes(&self) -> usize {
+        let walls_bytes: usize = self
+            .walls
+            .iter()
+            .map(|w| w.capacity() * std::mem::size_of::<Vec2>())
+            .sum::<usize>()
+            + self.walls.capacity() * std::mem::size_of::<Vec<Vec2>>();
+        let widened_bytes: usize = self
+            .widened
+            .iter()
+            .map(|w| w.capacity() * std::mem::size_of::<Vec2>())
+            .sum::<usize>()
+            + self.widened.capacity() * std::mem::size_of::<Vec<Vec2>>();
+        walls_bytes + widened_bytes
+    }
+
     /// The obstacle made of `walls`, for a walker of `radius` metres.
     pub(super) fn new(walls: Vec<Vec<Vec2>>, low: f32, high: f32, radius: f32) -> Obstacle {
         let widened: Vec<Vec<Vec2>> = walls.iter().map(|wall| grown(wall, radius)).collect();
         let mut bounds = [[f32::MAX; 2], [f32::MIN; 2]];
         for point in widened.iter().flatten() {
             for axis in 0..2 {
-                bounds[0][axis] = bounds[0][axis].min(point[axis]);
-                bounds[1][axis] = bounds[1][axis].max(point[axis]);
+                bounds[0][axis] = bounds[0][axis].fmin(point[axis]);
+                bounds[1][axis] = bounds[1][axis].fmax(point[axis]);
             }
         }
         Obstacle {
@@ -146,7 +164,15 @@ impl NavMesh {
     /// cannot be walked on. Faces that share a corner make one obstacle.
     /// Returns how many obstacles the mesh has.
     pub fn add_obstacles(&mut self, faces: &[[Vec3; 3]]) -> usize {
-        let standing: Vec<&[Vec3; 3]> = faces.iter().filter(|face| self.stands(face)).collect();
+        let mut standing: Vec<&[Vec3; 3]> = Vec::new();
+        for (idx, face) in faces.iter().enumerate() {
+            if (idx & 127) == 0 && crate::task_budget::is_cancelled() {
+                return 0;
+            }
+            if self.stands(face) {
+                standing.push(face);
+            }
+        }
         let mut parent: Vec<usize> = (0..standing.len()).collect();
         let mut first_at: BTreeMap<[i32; 3], usize> = BTreeMap::new();
         for (at, face) in standing.iter().enumerate() {
@@ -163,8 +189,8 @@ impl NavMesh {
         }
         for faces in groups.into_values() {
             let heights = || faces.iter().flat_map(|face| face.iter().map(|c| c[2]));
-            let low = heights().fold(f32::MAX, f32::min);
-            let high = heights().fold(f32::MIN, f32::max);
+            let low = heights().fold(f32::MAX, fmin);
+            let high = heights().fold(f32::MIN, fmax);
             // The two halves of an upright quad have one outline.
             let mut seen = BTreeSet::new();
             let walls: Vec<Vec<Vec2>> = (faces.iter())
@@ -190,8 +216,8 @@ impl NavMesh {
             return false;
         }
         let (x, y) = (normal[0] / across, normal[1] / across);
-        let low = a[2].min(b[2]).min(c[2]);
-        let high = a[2].max(b[2]).max(c[2]);
+        let low = a[2].fmin(b[2]).fmin(c[2]);
+        let high = a[2].fmax(b[2]).fmax(c[2]);
         let middle = [(a[0] + b[0] + c[0]) / 3.0, (a[1] + b[1] + c[1]) / 3.0];
         // The floor beside the face, anywhere from a little under its
         // lowest corner to its highest. A face may be sunk into the ground,
@@ -204,7 +230,7 @@ impl NavMesh {
         };
         match (floor(SIDE), floor(-SIDE)) {
             (Some(one), Some(other)) => {
-                (one - other).abs() <= SAME_FLOOR && high - one.max(other) >= RISE
+                (one - other).abs() <= SAME_FLOOR && high - one.fmax(other) >= RISE
             }
             _ => false,
         }
@@ -213,8 +239,8 @@ impl NavMesh {
     /// The obstacle that a leg from `p` to `q` (metres, on the floor) meets
     /// first, if any.
     pub(super) fn first_obstacle(&self, p: Vec3, q: Vec3) -> Option<usize> {
-        let low = p[2].min(q[2]) - UNDER_FLOOR;
-        let high = p[2].max(q[2]) + OVER_FLOOR;
+        let low = p[2].fmin(q[2]) - UNDER_FLOOR;
+        let high = p[2].fmax(q[2]) + OVER_FLOOR;
         (self.obstacles.iter().enumerate())
             .filter(|(_, obstacle)| obstacle.low < high && obstacle.high > low)
             .filter_map(|(at, obstacle)| Some((obstacle.met_at(p, q)?, at)))
@@ -271,8 +297,8 @@ impl NavMesh {
         // The floor round an obstacle may slope. It is looked for nearest
         // the walk's height, anywhere the floor beside the obstacle's faces
         // may lie (`stands`).
-        let below = (height - (obstacle.low - STAND)).max(LEG_BELOW);
-        let above = (obstacle.high - height).max(LEG_ABOVE);
+        let below = (height - (obstacle.low - STAND)).fmax(LEG_BELOW);
+        let above = (obstacle.high - height).fmax(LEG_ABOVE);
         let mut points = vec![p, q];
         for wall in &obstacle.walls {
             for [x, y] in grown(wall, self.walk_radius + MARGIN) {
@@ -408,7 +434,7 @@ fn outline(points: &[Vec2]) -> Vec<Vec2> {
 /// outline.
 fn outward(a: Vec2, b: Vec2) -> Vec2 {
     let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
-    let length = (dx * dx + dy * dy).sqrt().max(1e-6);
+    let length = (dx * dx + dy * dy).sqrt().fmax(1e-6);
     [dy / length, -dx / length]
 }
 
@@ -443,7 +469,7 @@ fn grown(outline: &[Vec2], by: f32) -> Vec<Vec2> {
         let length = (x * x + y * y).sqrt();
         let middle = if length < 1e-6 {
             let (dx, dy) = (here[0] - before[0], here[1] - before[1]);
-            let along = (dx * dx + dy * dy).sqrt().max(1e-6);
+            let along = (dx * dx + dy * dy).sqrt().fmax(1e-6);
             [dx / along, dy / along]
         } else {
             [x / length, y / length]
@@ -482,9 +508,9 @@ fn clip(hull: &[Vec2], p: Vec3, q: Vec3) -> Option<(f32, f32)> {
         }
         let share = ahead / toward;
         if toward < 0.0 {
-            enter = enter.max(share);
+            enter = enter.fmax(share);
         } else {
-            leave = leave.min(share);
+            leave = leave.fmin(share);
         }
         if enter > leave {
             return None;

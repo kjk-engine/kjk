@@ -30,8 +30,11 @@ anim_retarget.workspace = true
 # screenshot job builds kjk. kjk already builds Bevy, so this adds nothing.
 bevy.workspace = true
 
-[build-dependencies]
-# kjk.exe's icon (`kjk.rc`), through the toolchain's resource compiler.
+# kjk.exe's icon (`kjk.rc`), through the toolchain's resource compiler. Only
+# on Windows: anywhere else it would do nothing, and it would turn on features
+# of `memchr` and `toml_datetime` that the approved tests build without. The
+# tests would then compile a second copy of the whole game (docs/BUILD.md).
+[target.'cfg(windows)'.build-dependencies]
 embed-resource = "3.0.12"
 
 [features]

@@ -99,13 +99,19 @@ pub struct Bodies<'a, 'w, 's> {
     pub roots: &'a BodyRoots,
     pub children: &'a Query<'w, 's, &'static Children>,
     pub meshes: &'a ShellMeshes<'w, 's>,
+    pub mesh_assets: &'a Assets<Mesh>,
+    pub shapes: Option<&'a crate::mesh_shapes::Shapes>,
 }
 
 /// The meshes a shell may cover: an Odyssey mesh, skinned or not.
 pub type ShellMeshes<'w, 's> = Query<
     'w,
     's,
-    (&'static Mesh3d, Option<&'static SkinnedMesh>),
+    (
+        &'static Mesh3d,
+        Option<&'static SkinnedMesh>,
+        Option<&'static crate::mesh_shapes::HeldSkin>,
+    ),
     With<MeshMaterial3d<OdysseyMaterial>>,
 >;
 
@@ -126,9 +132,7 @@ pub fn follow(
         .collect();
     for id in ended {
         for entity in by.remove(&id).into_iter().flatten() {
-            if let Ok(mut shell) = commands.get_entity(entity) {
-                shell.despawn();
-            }
+            commands.entity(entity).try_despawn();
         }
     }
     for &id in wanted {
@@ -140,16 +144,29 @@ pub fn follow(
         }
         let mut drawn = Vec::new();
         for entity in bodies.children.iter_descendants(root) {
-            let Ok((mesh, skinned)) = bodies.meshes.get(entity) else {
+            let Ok((mesh, skinned, held_skin)) = bodies.meshes.get(entity) else {
                 continue;
             };
+            let copy_skin = crate::mesh_shapes::skin_for_copy(
+                bodies.mesh_assets,
+                bodies.shapes,
+                &mesh.0,
+                skinned,
+                held_skin,
+            );
+            if copy_skin.is_none()
+                && crate::mesh_shapes::is_jointed(bodies.mesh_assets, bodies.shapes, &mesh.0)
+                    == Some(true)
+            {
+                continue;
+            }
             let mut shell = commands.spawn((
                 Mesh3d(mesh.0.clone()),
                 MeshMaterial3d(material.clone()),
                 Transform::IDENTITY,
                 ChildOf(entity),
             ));
-            if let Some(skinned) = skinned {
+            if let Some(skinned) = copy_skin {
                 shell.insert(skinned.clone());
             }
             drawn.push(shell.id());

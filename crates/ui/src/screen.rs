@@ -540,6 +540,12 @@ struct Entry {
     /// KOTOR 2's popups (`popup`): `gui` is then stretched to the window
     /// from it (`stretch`).
     stretched: Option<Stretched>,
+    /// Whether the layout is one of KOTOR 2's popups (`popup_named`), as
+    /// it was read. It is decided before the layout is stretched, because
+    /// `popup` tests the layout against KOTOR 2's 800 × 600 frame. In a wide
+    /// window the stretch makes the frame larger, and a centred popup such
+    /// as the message box can then reach past 800 across.
+    popup: bool,
     /// How much wider and taller `stretch` made the layout than it was
     /// read: (1, 1) when it was not stretched.
     stretch: (f32, f32),
@@ -1367,6 +1373,7 @@ impl Stack {
             loaded: (String::new(), None),
             text_size: 0.0,
             stretched: None,
+            popup: false,
             stretch: (1.0, 1.0),
             dock: None,
             beside: None,
@@ -1563,6 +1570,53 @@ impl Stack {
             return Vec::new();
         };
         links_among(&entry.focusables(gui, vm))
+    }
+
+    /// Carries out the screens' `intents` of one frame. The stack's own
+    /// (open, swap, close, a sound) change the stack or go to `frame`'s
+    /// sounds, and the others go to `frame.intents` for the game.
+    ///
+    /// A screen that a game built on kjk leaves out (`ViewModel::shut`)
+    /// neither opens nor is swapped to here, whichever screen's button,
+    /// tab or key asked for it. The refusal goes to `frame.refusals`. A
+    /// screen the game itself opens (`Stack::open`) is not checked.
+    ///
+    /// `step` is the only caller in play. The method is public so that the
+    /// probes (`kjk sim probes`, group "in-game screens") can run a screen's
+    /// intents through the same code without a window or a frame.
+    pub fn follow(&mut self, intents: Vec<Intent>, vm: &ViewModel, frame: &mut Frame) {
+        for intent in intents {
+            match intent {
+                Intent::Open(name) | Intent::Swap(name) if vm.shut(name) => {
+                    frame.refusals.push(format!("screen {name} left out"));
+                }
+                Intent::OpenFor(name, what) if vm.shut(name) => {
+                    frame
+                        .refusals
+                        .push(format!("screen {name} for {what} left out"));
+                }
+                Intent::Open(name) => {
+                    if !self.open(name, vm) {
+                        frame.refusals.push(format!("screen {name}"));
+                    }
+                }
+                Intent::OpenFor(name, what) => {
+                    if !self.open(&format!("{name}:{what}"), vm) {
+                        frame.refusals.push(format!("screen {name} for {what}"));
+                    }
+                }
+                Intent::Close => self.pop(),
+                Intent::Swap(name) => {
+                    if !self.switch(name, vm) {
+                        frame.refusals.push(format!("screen {name}"));
+                    }
+                }
+                Intent::CloseAll => self.clear(),
+                Intent::Remember(chose) => self.visit.remember(chose),
+                Intent::Sound(sound) => frame.sounds.push(sound),
+                other => frame.intents.push(other),
+            }
+        }
     }
 
     /// Back pressed on the top screen for one frame of `quiet` input. The
@@ -1868,6 +1922,7 @@ impl Stack {
                         // KOTOR 2 does not stretch its box either.
                         let name = entry.screen.layout();
                         let popup = popup_named(&gui, name);
+                        entry.popup = popup;
                         let stretches =
                             name != crate::screens::dialog::LAYOUT && (full_screen(&gui) || popup);
                         let centred = popup && CENTRED.contains(&name);
@@ -2042,30 +2097,7 @@ impl Stack {
                 }
             }
         }
-        for intent in intents {
-            match intent {
-                Intent::Open(name) => {
-                    if !self.open(name, vm) {
-                        frame.refusals.push(format!("screen {name}"));
-                    }
-                }
-                Intent::OpenFor(name, what) => {
-                    if !self.open(&format!("{name}:{what}"), vm) {
-                        frame.refusals.push(format!("screen {name} for {what}"));
-                    }
-                }
-                Intent::Close => self.pop(),
-                Intent::Swap(name) => {
-                    if !self.switch(name, vm) {
-                        frame.refusals.push(format!("screen {name}"));
-                    }
-                }
-                Intent::CloseAll => self.clear(),
-                Intent::Remember(chose) => self.visit.remember(chose),
-                Intent::Sound(sound) => frame.sounds.push(sound),
-                other => frame.intents.push(other),
-            }
-        }
+        self.follow(intents, vm, &mut frame);
         // A screen opened or swapped to this frame is drawn this frame: a
         // tab's swap must not show the world between.
         self.load(assets, vm, placed, &mut frame, false);
@@ -2139,9 +2171,12 @@ impl Stack {
             painter.bus = Some(&vm.bus);
             painter.pulse = pulse;
             // A menu's descriptions show their scroll bars at all times. A
-            // popup's message shows its bar only while it does not fit.
-            painter.menu =
-                (entry.gui.as_ref()).is_some_and(|gui| !popup_named(gui, entry.screen.layout()));
+            // popup's message shows its bar only while it does not fit. The
+            // layout is a popup as it was read (`Entry::popup`). Tested on
+            // the stretched layout, the message box failed the test in a
+            // 16:9 window, because its right edge stood past 800. Its
+            // message then showed a scroll bar though all its words fit.
+            painter.menu = entry.gui.is_some() && !entry.popup;
             entry.draw(vm, at + 1 == count, blink, &mut painter, &mut out);
             out.left = entry.dock == Some(Dock::Left);
             out.centre = entry.beside;

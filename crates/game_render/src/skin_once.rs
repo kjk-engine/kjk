@@ -526,7 +526,9 @@ impl SkinOnce {
             .as_ref()
             .is_none_or(|held| held.size() < needed)
         {
-            self.skinned = Some(device.create_buffer(&BufferDescriptor {
+            // Made at its whole size, or the refusal reaches the error
+            // handler, as for Bevy's buffer vectors (`create_buffer_freeing`).
+            self.skinned = Some(device.create_buffer_freeing(&BufferDescriptor {
                 label: Some("skin_once"),
                 size: needed.next_power_of_two(),
                 // The characters' acceleration structures are built from

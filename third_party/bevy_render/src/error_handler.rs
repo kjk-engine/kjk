@@ -137,7 +137,21 @@ impl DeviceErrorHandler {
             });
             device.on_uncaptured_error(Arc::new(move |e| {
                 bevy_log::error!("Caught rendering error: {e}");
-                uncaptured.lock().unwrap().get_or_insert(WgpuError::new(e));
+                // kjk: a validation or internal error replaces an
+                // out-of-memory error of the same frame. kjk forgives an
+                // out-of-memory error for a few frames, and must not forgive
+                // a program error behind it.
+                let mut stored = uncaptured.lock().unwrap();
+                let replace = match stored.as_deref() {
+                    None => true,
+                    Some(wgpu::Error::OutOfMemory { .. }) => {
+                        !matches!(e, wgpu::Error::OutOfMemory { .. })
+                    }
+                    Some(_) => false,
+                };
+                if replace {
+                    *stored = Some(WgpuError::new(e));
+                }
             }));
         }
         Self {

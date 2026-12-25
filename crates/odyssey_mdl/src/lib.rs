@@ -5,8 +5,11 @@
 pub mod check;
 pub mod coord;
 pub mod glb;
+pub mod limits;
 pub mod mesh_ops;
+pub mod mod_source;
 pub mod pack;
+pub mod shapes;
 pub mod sidecar;
 pub mod tex;
 pub mod unpack;

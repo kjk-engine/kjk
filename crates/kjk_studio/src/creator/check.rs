@@ -17,7 +17,8 @@ use bevy::render::storage::ShaderBuffer;
 use character_gen::dressing::to_mat4;
 use game_render::helper_joints::HelperJoints;
 use game_render::material::OdysseyMaterial;
-use kjk_game::scene::SceneContent;
+use kjk_game::scene::PrimaryScene;
+use kjk_game::viewer::LoadedScene;
 
 use super::Creator;
 use super::live::Standing;
@@ -303,7 +304,7 @@ fn hidden_of(all: &[u32], kept: &[u32]) -> Vec<[u32; 3]> {
 /// the bones and the soft parts have their places for the frame.
 pub(crate) fn check_clothes(
     mut cs: ResMut<CharacterState>,
-    scene: Option<Res<SceneContent>>,
+    primary: PrimaryScene,
     places: Query<&GlobalTransform>,
     meshes: Res<Assets<Mesh>>,
     (drawn, joints): (Query<&Mesh3d>, Query<&HelperJoints>),
@@ -314,9 +315,9 @@ pub(crate) fn check_clothes(
     if !cs.creator.check.asked {
         return;
     }
-    let Some(scene) = scene else { return };
+    let Some(scene) = primary.get() else { return };
     let started = Instant::now();
-    if let Some(mut found) = cs.creator.look_through(&scene, &places, &meshes) {
+    if let Some(mut found) = cs.creator.look_through(scene, &places, &meshes) {
         for joints in &joints {
             found += &format!(
                 "; the plates on helper joints are {:.3} mm from their places",
@@ -344,7 +345,7 @@ impl Creator {
     /// while it still has to change its clothes.
     fn look_through(
         &self,
-        scene: &SceneContent,
+        scene: &LoadedScene,
         places: &Query<&GlobalTransform>,
         meshes: &Assets<Mesh>,
     ) -> Option<String> {
@@ -361,7 +362,7 @@ impl Creator {
         };
         let base = rig.body.as_ref().map(super::clothes::Shaped::file);
         for (on, body) in [(&parts.body, true), (&parts.head, false)] {
-            let ir = &scene.0.models.get(on.index)?.ir;
+            let ir = &scene.models.get(on.index)?.ir;
             for (at, own) in ir.meshes.iter().enumerate() {
                 if let Some(Some(part)) = on.parts.get(at)
                     && let Some(mesh) = meshes.get(&part.mesh)

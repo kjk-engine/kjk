@@ -193,7 +193,7 @@ const ATTACKS: u16 = buttons::ATTACK | buttons::ALT_ATTACK;
 /// The bodies whose holster key put a readied grenade away this step. The
 /// key then leaves the weapon in its holster (`move_actors`), since the
 /// player asked for it holstered.
-#[derive(Resource, Default)]
+#[derive(Resource, Default, Clone)]
 pub(crate) struct GrenadeHolsterKeys(pub Vec<SimId>);
 
 pub(crate) use sim_world::combat::items::stow_grenade;
@@ -467,6 +467,30 @@ pub(super) fn move_actors(
         bodies.extend(props.iter().copied());
         bodies.sort_by_key(|body| body.entity);
     }
+    // How far the way is clear for each body that a script's push has just
+    // begun to slide back under Classic movement (`slide`). Everyone still
+    // stands where the push found them, so the order of the bodies does not
+    // matter.
+    if modes.ground_nav() {
+        for (id, _, _, _, player, _) in &mut actors {
+            if !slide::unmeasured(&player.0) {
+                continue;
+            }
+            let mine = body_with(id.0, &player.0, None, rulebook);
+            let inside = clear_of(&met_as(&mine, false), &everyone);
+            level.0.with(states.as_deref(), |world| {
+                let masked = motion::walker_world_with_rules(
+                    world,
+                    level.0.nav().is_some(),
+                    player.0.origin,
+                    player.0.maxs_z,
+                    rulebook,
+                );
+                let world = Bodies::new(&masked, &inside.bodies).skipping(id.0.0 | BODY);
+                slide::measure(&level.0, &world, &mut player.0, rulebook);
+            });
+        }
+    }
     // What the dead's moves meet: what play made alone. A corpse passes
     // through bodies (JA's `PmoveSingle` takes `CONTENTS_BODY` out of the
     // mask of one with no health left), so the living walking through it
@@ -586,10 +610,11 @@ pub(super) fn move_actors(
     // standing, by id: those `spaced` keeps apart.
     let mut scene_party: Vec<Spaced> = actors
         .iter()
-        .filter(|(id, avatar, .., fighting)| {
+        .filter(|(id, avatar, .., player, fighting)| {
             fighting.0.alive()
                 && in_party(*avatar, &fighting.0)
                 && fighting.0.mind.walker.is_none()
+                && !slide::sliding(&player.0)
                 && !driven.0.contains(&id.0)
                 && held.scene(&talking.0, id.0)
         })
@@ -977,11 +1002,15 @@ pub(super) fn move_actors(
             && mind
                 .walker
                 .is_some_and(|walker| walker.stage >= 1 || !walker.stuck());
+        // Under Classic movement a body that a push slides, or that lies on the
+        // floor or gets up, does not walk. The rest of the Classic step holds
+        // such a body still too.
         let kotor = (active_link.is_none()
             && (held || script_walk)
             && routed
             && fighting.0.alive()
             && !fighting.0.force.stunned(clock.time_ms)
+            && !(modes.ground_nav() && slide::helpless(ps, &fighting.0))
             && ps.ground.is_some()
             && ps.flags & (motion::motion_flags::KNOCKBACK_HOLD | motion::motion_flags::DEAD) == 0)
             .then(rates)
@@ -1221,7 +1250,32 @@ pub(super) fn move_actors(
             && command.right == 0
             && command.up == 0;
         let actor_sheet = sheet_of(sheet, object);
-        let kit = Kit::of_with_styles(&actor_sheet, rulebook, level.0.style_unlocks());
+        let mut kit = Kit::of_with_styles(&actor_sheet, rulebook, level.0.style_unlocks());
+        // The throw costs what the bar shows for it and any other power would
+        // (`ModuleData::power_cost`: TSL's Forms and rooms change it), and
+        // the items worn may bar it. Asked only while a button that throws is
+        // held.
+        if let Some(throw) = kit.throw
+            && command.buttons & (buttons::FORCE_POWER | buttons::ALT_ATTACK) != 0
+            && let Some(module) = level.0.module()
+        {
+            let barred = module.power_barred(throw.row, actor_sheet.gear.force_items);
+            let caster = crate::combat::effects::sheet_now_with_rules(
+                actor_sheet,
+                &fighting.0,
+                clock.time_ms,
+                rulebook,
+            );
+            let cost = module.power_cost_with_rules(
+                throw.row,
+                &caster,
+                super::in_party(avatar, &fighting.0),
+                scale(player.0.origin, UNIT),
+                crate::combat::force::Shapes::of(level.0.scripts().map(|library| &**library)),
+                rulebook,
+            );
+            kit.resolve_throw(barred, cost);
+        }
         let motion_out = if !hooks.motion.is_empty() && fighting.0.alive() && kotor.is_none() {
             use crate::hooks::motion_cc_flags;
             let mut cc_flags = 0u16;
@@ -1368,6 +1422,25 @@ pub(super) fn move_actors(
                     world.trace(from, below, &feet, Contents::SOLID | Contents::PLAYER_CLIP);
                 !trace.start_solid && trace.fraction >= 1.0
             });
+        // A script's push slides the body back, whatever else it was doing.
+        // Death ends the slide.
+        if !arms.fighter.alive() {
+            slide::end(&mut player.0);
+        }
+        let slid = slide::sliding(&player.0).then(|| {
+            force_leaps.0.remove(&id.0.0);
+            level.0.with(states.as_deref(), |world| {
+                let masked = motion::walker_world_with_rules(
+                    world,
+                    level.0.nav().is_some(),
+                    player.0.origin,
+                    player.0.maxs_z,
+                    rulebook,
+                );
+                slide::step(&level.0, &masked, &mut player.0, clock.msec, rulebook)
+            })
+        });
+        let stepped = slid.or(stepped);
         // Idle bystanders nudged aside (`Mind::yield_step`) glide smoothly to
         // their yield spot over `walking.yield.duration_ms` rather than
         // snapping 0.72 m in a single tick.
@@ -2067,7 +2140,7 @@ pub(super) fn move_actors(
             let at_goal = fighting.0.mind.walker.is_some_and(|w| w.arrived_beside)
                 || scripts.state.goals.get(&id.0.0).is_some_and(|goal| {
                     let target = walk::on_floor_with_rules(&level.0, goal.point, rulebook);
-                    let reach = goal.range.max(rulebook.scripts.moves.arrival_floor / UNIT);
+                    let reach = goal.range.fmax(rulebook.scripts.moves.arrival_floor / UNIT);
                     math::flat_distance(player.0.origin, target) <= reach
                 });
             if at_door {
@@ -2088,7 +2161,7 @@ pub(super) fn move_actors(
                 &player.0,
                 super::bulk_of(placed_object.and_then(|o| o.facts.as_deref())),
             );
-            let radius = space.min(rulebook.movement.body.half_width * UNIT);
+            let radius = space.fmin(rulebook.movement.body.half_width * UNIT);
             let chest_box = Extents {
                 mins: [-radius, -radius, -0.1],
                 maxs: [radius, radius, 0.1],
@@ -2235,32 +2308,45 @@ pub(crate) fn opens_doors(fighter: &crate::combat::Fighter) -> bool {
 /// KOTOR's creatures keep their personal space round them.
 pub(crate) fn clear_of<'b>(mine: &Body, bodies: &'b [Body]) -> Inside<'b> {
     let (centre, reach) = round_of(mine);
-    let overlaps = |other: &Body| {
+    let overlap_centre = |other: &Body| -> Option<[f32; 2]> {
+        if other.contents != Contents::BODY
+            || other.entity == mine.entity
+            || !(other.min[2] < mine.max[2] && mine.min[2] < other.max[2])
+        {
+            return None;
+        }
         let (theirs, radius) = round_of(other);
-        other.contents == Contents::BODY
-            && other.entity != mine.entity
-            && other.min[2] < mine.max[2]
-            && mine.min[2] < other.max[2]
-            && math::flat_length([theirs[0] - centre[0], theirs[1] - centre[1], 0.0])
-                < reach + radius
+        let dx = theirs[0] - centre[0];
+        let dy = theirs[1] - centre[1];
+        let sum = reach + radius;
+        if !(dx.abs() <= sum && dy.abs() <= sum) {
+            return None;
+        }
+        (math::flat_length([dx, dy, 0.0]) < sum).then_some(theirs)
     };
-    if !bodies.iter().any(overlaps) {
+    let Some((first, first_centre)) = bodies
+        .iter()
+        .enumerate()
+        .find_map(|(i, other)| overlap_centre(other).map(|theirs| (i, theirs)))
+    else {
         return Inside {
             bodies: std::borrow::Cow::Borrowed(bodies),
             centres: Vec::new(),
         };
+    };
+    let mut kept = Vec::with_capacity(bodies.len().saturating_sub(1));
+    kept.extend_from_slice(&bodies[..first]);
+    let mut centres = vec![(first_centre, bodies[first].entity)];
+    for other in &bodies[first + 1..] {
+        if let Some(theirs) = overlap_centre(other) {
+            centres.push((theirs, other.entity));
+        } else {
+            kept.push(*other);
+        }
     }
     Inside {
-        bodies: bodies
-            .iter()
-            .filter(|other| !overlaps(other))
-            .copied()
-            .collect(),
-        centres: bodies
-            .iter()
-            .filter(|other| overlaps(other))
-            .map(|other| (round_of(other).0, other.entity))
-            .collect(),
+        bodies: std::borrow::Cow::Owned(kept),
+        centres,
     }
 }
 
@@ -2325,7 +2411,10 @@ impl Inside<'_> {
             .map(|(centre, entity)| {
                 let rel = [before[0] - centre[0], before[1] - centre[1]];
                 let near = rel[0] * rel[0] + rel[1] * rel[1];
-                let near = spaces.map_or(near, |spaces| near.min(spaces(*entity).powi(2)));
+                let near = spaces.map_or(near, |spaces| {
+                    let s = spaces(*entity);
+                    near.fmin(s * s)
+                });
                 (rel, near)
             })
             .collect();

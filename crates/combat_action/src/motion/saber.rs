@@ -2,6 +2,7 @@
 //! melee weapon in hand.
 
 use collision::Contents;
+use sim_core::math::DetFloat as _;
 
 use crate::sabers::{duel_rules, meter, power, throw};
 use sim_world::combat::fighter::keep_out;
@@ -348,7 +349,9 @@ impl Step<'_, '_> {
         }
         let unlit = !arms.fighter.saber.on;
         if unlit {
-            self.unlit_step(arms);
+            if self.unlit_step(arms, blade) {
+                return;
+            }
         } else if self.lit_step(arms, blade, pair) {
             return;
         }
@@ -424,7 +427,7 @@ impl Step<'_, '_> {
         }
         if !saber.second_off {
             saber.second_off = true;
-            saber.style = arms.kit.single_for(arms.fighter.hand, saber.style);
+            saber.style = arms.kit.lit_style(arms.fighter.hand, true, saber.style);
             saber.queued = None;
         }
     }
@@ -440,6 +443,15 @@ impl Step<'_, '_> {
     /// ends. A new press opens a new full window. Held
     /// while running, without walk or attack, it blocks only with the
     /// running block's points in the meter (`duel_rules::runs_blocking`).
+    ///
+    /// A player's character may block at its last hit point
+    /// (`duel_rules::LAST_HEALTH`), unlike in Movie Duels. In KOTOR a
+    /// character often stays at exactly 1 HP: a script's protection keeps
+    /// it there (the Endar Spire keeps the player at 1 HP or more), and a
+    /// companion that was knocked out gets up with 1 HP. Without this, such
+    /// a character could not block again until it was healed. A creature
+    /// the AI fights for still stops guarding at its last hit point
+    /// (`sabers::duel`), so a script that ends a fight there still runs.
     fn duel_block(&mut self, arms: &mut Arms, blade: Blade) {
         let now = self.time_ms;
         let fighter = &*arms.fighter;
@@ -459,7 +471,6 @@ impl Step<'_, '_> {
             || current.attack()
             || current.kick()
             || roll_playing(self.ps, self.ps.legs.anim)
-            || fighter.hp <= duel_rules::LAST_HEALTH
             || self.cmd.buttons & others != 0;
         let hold = duel_rules::Hold {
             blade: saber.thrown.is_none(),
@@ -592,14 +603,9 @@ impl Step<'_, '_> {
         if held && !saber.cycle_held {
             match forced {
                 Some(Style::Staff) if saber.second_off && saber.thrown.is_some() => {}
-                Some(both @ (Style::Staff | Style::Dual)) => {
+                Some(Style::Staff | Style::Dual) => {
                     saber.second_off = !saber.second_off;
-                    let single = (both == Style::Dual).then_some(Style::Fast);
-                    saber.style = if saber.second_off {
-                        kit.single_for(hand, single)
-                    } else {
-                        Some(both)
-                    };
+                    saber.style = kit.lit_style(hand, saber.second_off, saber.style);
                     saber.queued = None;
                 }
                 _ => {
@@ -629,8 +635,11 @@ impl Step<'_, '_> {
     }
 
     /// The unlit blade: ready (unless a put-away still plays), the torso
-    /// with the legs, and an attack lights it once the timer is out.
-    fn unlit_step(&mut self, arms: &mut Arms) {
+    /// with the legs, and an attack lights it once the timer is out. A ready
+    /// Force-power saber throw ignites and throws on the same step so a quick
+    /// tap or low-ready press never loops in a draw flourish. Returns true when
+    /// a throw launched on this step.
+    fn unlit_step(&mut self, arms: &mut Arms, blade: Blade) -> bool {
         let putting_away = arms.fighter.saber.current_move == PUTAWAY && self.ps.torso.timer > 0;
         if !(arms.fighter.saber.current_move == READY || putting_away) {
             self.begin_saber_move(arms, READY);
@@ -638,7 +647,16 @@ impl Step<'_, '_> {
         if self.ps.torso.timer <= 0 {
             self.torso_follows_legs();
         }
-        let wants = self.either_held() || self.power_throw(arms);
+        if self.can_power_throw_now(arms) {
+            self.cut_put_away(arms);
+            if arms.fighter.weapon_wait_ms < 1 {
+                self.ignite(arms);
+                if self.throw(arms, blade) {
+                    return true;
+                }
+            }
+        }
+        let wants = self.either_held();
         if putting_away && wants {
             arms.fighter.weapon_wait_ms = 0;
             self.ps.torso.timer = 0;
@@ -649,6 +667,7 @@ impl Step<'_, '_> {
         if arms.fighter.weapon_wait_ms > 0 {
             arms.fighter.weapon_wait_ms -= self.ms;
         }
+        false
     }
 
     /// The lit blade's checks before anything new: out of the hand, the
@@ -768,19 +787,7 @@ impl Step<'_, '_> {
             && fighter.force.gripped_by.is_none()
             && !fighter.force.stunned(self.time_ms)
             && fighter.fp >= known.cost;
-        if !can {
-            return false;
-        }
-        let (ahead, _, _) = math::angle_vectors(self.ps.view);
-        let o = self.ps.origin;
-        let half = [self.rules.saber_throw.hits.half_size; 3];
-        let hit = self.trace(
-            o,
-            math::mad(o, self.rules.saber_throw.out.clear_ahead, ahead),
-            math::scale(half, -1.0),
-            half,
-        );
-        if hit.fraction < 1.0 || hit.all_solid {
+        if !can || !self.has_throw_room() {
             return false;
         }
         arms.fighter.fp -= known.cost;
@@ -875,6 +882,10 @@ impl Step<'_, '_> {
     /// swing) on the ground with both attacks held and no keys, and the
     /// Force to pay for it. The pair's kata sends both blades about the
     /// body, so it is a Force user's alone (stamina pays for the others).
+    /// A pair with its second saber off makes the kata of the single style
+    /// it fights in, at the same cost. Jedi Academy refuses that pair a
+    /// kata (`Kit::secondary`), and kjk allows it by the owner's decision
+    /// for issue 1286.
     fn kata_possible(&mut self, arms: &Arms) -> bool {
         let saber = &arms.fighter.saber;
         let Some(style) = saber.style else {
@@ -882,7 +893,6 @@ impl Step<'_, '_> {
         };
         let current = saber.current_move;
         (style != Style::Dual || arms.kit.max_fp > 0)
-            && !arms.kit.secondary(arms.fighter.hand, style)
             && (current == READY || current.start())
             && !current.kata()
             && !is_kata(self.ps.legs.anim)
@@ -1140,13 +1150,14 @@ impl Step<'_, '_> {
     }
 
     /// The swing the keys ask for, with the specials they call up, then the
-    /// pair's mirror attacks.
+    /// pair's mirror attacks. A pair with its second saber off calls up no
+    /// special but the fast lunge (`Kit::secondary`).
     fn keys_attack(&mut self, arms: &mut Arms, current: SaberMove) -> SaberMove {
         let Some(style) = arms.fighter.saber.style else {
             return NONE;
         };
         let hand = arms.fighter.hand;
-        let secondary = arms.kit.secondary(hand, style);
+        let secondary = arms.kit.secondary(hand, &arms.fighter.saber);
         let torso = self.ps.torso.anim;
 
         let mut next = if self.cmd.right != 0 {
@@ -1375,10 +1386,9 @@ impl Step<'_, '_> {
             return m;
         }
 
-        if secondary {
-            return NONE;
-        }
-        if !self.on_ground() {
+        // The secondary style stabs no one down, but swings the plain
+        // downward slash, as Jedi Academy's single player does.
+        if secondary || !self.on_ground() {
             return A_T2B;
         }
         if arms.player {
@@ -1459,7 +1469,7 @@ impl Step<'_, '_> {
         let (forward, right, up) = self.flat_view();
         let d = math::sub(enemy, self.ps.origin);
         let distance = math::length(d);
-        let n = math::scale(d, 1.0 / distance.max(f32::EPSILON));
+        let n = math::scale(d, 1.0 / distance.fmax(f32::EPSILON));
         let facing = math::dot(n, forward);
         let low = self.ps.ducked() || self.cmd.up < 0;
         let creatures = &self.rules.saber_moves.creatures;
@@ -1632,6 +1642,10 @@ impl Step<'_, '_> {
         // winds it up and the attack itself (`hooks::MoveSite`). A move at
         // speed `s` is held for `2 - s` of its frames (`move_hold_ms`), so
         // the speed that holds it `k` times as long is `2 - k * (2 - s)`.
+        // Its clip plays at `s / k`, so the stretched swing is the
+        // unstretched one played `k` times as slowly, and shows as much of
+        // its clip. At `2 - k * (2 - s)` the clip would cover only part of
+        // its arc (about half at `k` 1.5 and `s` 0.85) and miss.
         let stretched = (next.attack() || next.start())
             .then(|| {
                 arms.moves.eval_for_kit(
@@ -1644,11 +1658,16 @@ impl Step<'_, '_> {
                 )
             })
             .flatten();
-        let speed = match stretched {
-            Some(moves) => 2.0 - moves.swing_time_permille as f32 / 1000.0 * (2.0 - speed),
-            None => speed,
+        let (held_speed, clip_speed) = match stretched {
+            Some(moves) => {
+                let k = moves.swing_time_permille as f32 / 1000.0;
+                (2.0 - k * (2.0 - speed), speed / k)
+            }
+            None => (speed, speed),
         };
-        self.0.animator.play_at(self.0.ps, parts, anim, set, speed);
+        self.0
+            .animator
+            .play_paced(self.0.ps, parts, anim, set, held_speed, clip_speed);
         if parts != Parts::LOWER
             && matches!(self.ps.legs.anim, BOTH_ARIAL_LEFT | BOTH_ARIAL_RIGHT)
             && self.ps.legs.timer > self.ps.torso.timer

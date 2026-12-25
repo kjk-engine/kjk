@@ -69,7 +69,7 @@ use std::num::NonZero;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Instant;
 
-use asset_odyssey::model::{MADE, ModelIr};
+use asset_odyssey::model::{MADE, MeshIr, ModelIr};
 
 use bevy::asset::RenderAssetUsages;
 use bevy::asset::uuid_handle;
@@ -102,7 +102,7 @@ use bevy::render::render_resource::{
     RenderPassDescriptor, RenderPipeline, RenderPipelineDescriptor, SamplerBindingType,
     ShaderModuleDescriptor, ShaderSource, ShaderStages, StoreOp, TextureDimension, TextureFormat,
     TextureId, TextureSampleType, TextureUsages, TextureView, TextureViewDescriptor,
-    TextureViewDimension, VertexFormat, VertexState, VertexStepMode,
+    TextureViewDimension, TextureViewId, VertexFormat, VertexState, VertexStepMode,
 };
 use bevy::render::renderer::{
     RenderContext, RenderDevice, RenderGraph, RenderGraphSystems, RenderQueue,
@@ -113,6 +113,7 @@ use bevy::render::{ExtractSchedule, Render, RenderApp, RenderStartup, RenderSyst
 
 use crate::material::OdysseyMaterial;
 use crate::skin_once::{self, SkinOnce};
+use kjk_game::asset_shelf::Shelf;
 use kjk_game::scene::to_mat4;
 use kjk_game::shadows::{
     CHARACTERS_LAYER, CasterSlots, HeldReach, KEPT_LAYER, KeptPlan, OWNER_TAG, PLACE_1, PLACE_2,
@@ -252,7 +253,7 @@ struct TileDraw {
 /// world fills it, and the render world swaps it for its own each frame,
 /// so its lists are never copied.
 #[derive(Resource, Default)]
-struct TileJobs {
+pub(crate) struct TileJobs {
     tiles: Vec<(UVec4, Mat4)>,
     draws: Vec<TileDraw>,
     /// Every matrix the pass's shaders read. First come two for each tile:
@@ -267,6 +268,17 @@ struct TileJobs {
     /// before. While it stays, the render world keeps the draw calls it
     /// made.
     generation: u64,
+}
+
+impl TileJobs {
+    /// The places among the casters, one bit for each, of the characters with
+    /// hair on cards. A ray has to test each hit on them, because a card stops
+    /// only a part of the light.
+    pub(crate) fn haired(&self) -> u32 {
+        (self.rays.iter())
+            .filter(|ray| ray.number & crate::ray_structures::HAIR != 0)
+            .fold(0, |found, ray| found | 1 << ((ray.number >> 10) & 31))
+    }
 }
 
 /// One mesh of a casting character, for its acceleration structure
@@ -377,7 +389,7 @@ pub struct Baked {
     cut: Option<AssetId<Image>>,
 }
 
-/// One mesh of a model as the scene spawned it: its place in the model's
+/// One mesh of a model as the scene spawned it: its place in the drawn
 /// meshes, its entity, its mesh, its material and whether it got a skin.
 pub(crate) struct SpawnedPart {
     pub part: usize,
@@ -385,6 +397,24 @@ pub(crate) struct SpawnedPart {
     pub mesh: AssetId<Mesh>,
     pub material: Handle<OdysseyMaterial>,
     pub skinned: bool,
+}
+
+/// The meshes that a model is drawn with, and its name. A mod's replacement
+/// has meshes of its own under the same name (`replacement`).
+#[derive(Clone, Copy)]
+pub(crate) struct Drawn<'a> {
+    pub name: &'a str,
+    pub meshes: &'a [MeshIr],
+}
+
+impl<'a> Drawn<'a> {
+    /// The model `ir` with the meshes it was read with.
+    pub fn whole(ir: &'a ModelIr) -> Self {
+        Self {
+            name: &ir.name,
+            meshes: &ir.meshes,
+        }
+    }
 }
 
 /// Meshes of a model that one shadow mesh stands for: the number of the model
@@ -406,31 +436,33 @@ struct Piece {
 }
 
 /// Makes the shadow meshes of the model spawned at `root`, whose nodes are
-/// `nodes`. `models` has its meshes. A dressed body has several models on the
-/// same nodes, of which one is shown at a time (`body_levels`), and each of
-/// them gets shadow meshes of its own. The meshes that cast are
-/// grouped by the texture that cuts them, and each group of `LEAST_BAKED`
-/// or more becomes one shadow mesh. A danglymesh is left out, because its
-/// vertices move. So is a cut mesh with no texture coordinates.
+/// `nodes`. `models` has the meshes it is drawn with, which are a mod's
+/// meshes where a mod replaces the model, and the entities spawned for them.
+/// A dressed body has several models on the same nodes, of which one is shown
+/// at a time (`body_levels`), and each of them gets shadow meshes of its own.
+/// The meshes that cast are grouped by the texture that cuts them, and each
+/// group of `LEAST_BAKED` or more becomes one shadow mesh. A danglymesh is
+/// left out, because its vertices move. So is a cut mesh with no texture
+/// coordinates.
 ///
 /// A dressed body has `shelf`, where the shadow meshes of the other characters
 /// with the same body are. When `kept` has the same models for a thread, the
 /// shadow meshes that are not there are made off the frame (`joining`).
 pub(crate) fn bake(
     commands: &mut Commands,
-    (meshes, materials): (&mut Assets<Mesh>, &Assets<OdysseyMaterial>),
+    (meshes, materials): (&mut dyn Shelf<Mesh>, &dyn Shelf<OdysseyMaterial>),
     (nodes, root): (&[Entity], Entity),
-    models: &[(&ModelIr, Vec<SpawnedPart>)],
+    models: &[(Drawn, Vec<SpawnedPart>)],
     shelf: Option<&kjk_game::scene::MeshShelf<Vec<usize>>>,
     kept: Option<Vec<KeptModel>>,
 ) {
     let mut groups: Vec<Group> = Vec::new();
-    for (number, (ir, parts)) in models.iter().enumerate() {
+    for (number, (drawn, parts)) in models.iter().enumerate() {
         for part in parts {
-            let Some(cut) = materials.get(&part.material).and_then(casts) else {
+            let Some(cut) = materials.get(part.material.id()).and_then(casts) else {
                 continue;
             };
-            let source = &ir.meshes[part.part];
+            let source = &drawn.meshes[part.part];
             if source.dangly.is_some()
                 || (cut.is_some() && source.uv1.len() != source.positions.len())
             {
@@ -460,8 +492,8 @@ pub(crate) fn bake(
     let mut palette: Vec<usize> = Vec::new();
     let mut done = Vec::new();
     while let Some(group) = groups.pop_front() {
-        let ir = models[group.model].0;
-        let key = shelf.map(|_| shelf_key(ir, &group, &palette));
+        let drawn = models[group.model].0;
+        let key = shelf.map(|_| shelf_key(drawn, &group, &palette));
         let found = (shelf.zip(key)).and_then(|(shelf, key)| shelf.find(&key, meshes));
         if let Some((mesh, nodes)) = found {
             palette = nodes;
@@ -474,7 +506,7 @@ pub(crate) fn bake(
             commands.entity(root).insert(joining);
             return;
         }
-        let Some(mesh) = shadow_mesh(ir, &group, &mut palette) else {
+        let Some(mesh) = shadow_mesh(drawn.meshes, &group, &mut palette) else {
             continue;
         };
         let mesh = meshes.add(mesh);
@@ -525,16 +557,16 @@ fn stand_in(
 /// What the shadow mesh of `group` depends on: the model, the places of the
 /// points of its meshes, and the nodes that the shadow meshes before this one
 /// named. The name of a dressed body says where its points are.
-fn shelf_key(ir: &ModelIr, group: &Group, palette: &[usize]) -> [u8; 32] {
+fn shelf_key(model: Drawn, group: &Group, palette: &[usize]) -> [u8; 32] {
     use std::hash::{BuildHasher, Hash, Hasher};
 
     use bevy::platform::hash::FixedHasher;
 
     let parts: Vec<_> = (group.parts.iter())
         .map(|part| {
-            let mesh = &ir.meshes[part.part];
+            let mesh = &model.meshes[part.part];
             let mut places = FixedHasher.build_hasher();
-            if !ir.name.contains(MADE) {
+            if !model.name.contains(MADE) {
                 for place in &mesh.positions {
                     place.map(f32::to_bits).hash(&mut places);
                 }
@@ -543,11 +575,12 @@ fn shelf_key(ir: &ModelIr, group: &Group, palette: &[usize]) -> [u8; 32] {
             (part.part, part.joints > 0, mesh.indices.len(), places)
         })
         .collect();
-    let facts = format!("{} {:?} {parts:?} {palette:?}", ir.name, group.cut);
+    let facts = format!("{} {:?} {parts:?} {palette:?}", model.name, group.cut);
     *blake3::hash(facts.as_bytes()).as_bytes()
 }
 
-/// The meshes of `group` of the model `ir` joined into one shadow mesh. Each
+/// The meshes of `group`, which are among the drawn meshes `draw` of its
+/// model, joined into one shadow mesh. Each
 /// vertex names up to four of the model's nodes by their places in
 /// `palette`, which grows as nodes are first named, and has a weight for
 /// each. It also has its place as each of the four nodes sees it: a
@@ -558,7 +591,7 @@ fn shelf_key(ir: &ModelIr, group: &Group, palette: &[usize]) -> [u8; 32] {
 /// shadow matches the body. None when a mesh's skin cannot be joined so: an
 /// inverse bind pose that is not a plain placement, or a weighted joint the
 /// skin does not have.
-fn shadow_mesh(ir: &ModelIr, group: &Group, palette: &mut Vec<usize>) -> Option<Mesh> {
+fn shadow_mesh(draw: &[MeshIr], group: &Group, palette: &mut Vec<usize>) -> Option<Mesh> {
     let cut = group.cut.is_some();
     let mut slot = |node: usize| -> u16 {
         let at = palette
@@ -576,7 +609,7 @@ fn shadow_mesh(ir: &ModelIr, group: &Group, palette: &mut Vec<usize>) -> Option<
     let mut uvs: Vec<[f32; 2]> = Vec::new();
     let mut indices: Vec<u32> = Vec::new();
     for part in &group.parts {
-        let source = &ir.meshes[part.part];
+        let source = &draw[part.part];
         let first = places[0].len() as u32;
         let count = source.positions.len() as u32;
         match source.skin.as_ref().filter(|_| part.joints > 0) {
@@ -1296,14 +1329,86 @@ struct Batch {
 
 /// The pass's bindings and its pipelines, one for each vertex layout, each
 /// way of placing its vertices (`Kind`), with and without an alpha cut, and
-/// the bindings of each texture that cuts.
+/// the bindings of each texture that cuts, with the view they were made of
+/// (`refresh_cuts`).
 #[derive(Resource)]
 pub(crate) struct Pipelines {
     layout: BindGroupLayoutDescriptor,
     cut_layout: BindGroupLayoutDescriptor,
     clear_pipeline: RenderPipeline,
     ids: HashMap<(MeshVertexBufferLayoutRef, Kind, bool), Option<CachedRenderPipelineId>>,
-    cuts: HashMap<AssetId<Image>, BindGroup>,
+    cuts: HashMap<AssetId<Image>, (TextureViewId, BindGroup)>,
+}
+
+/// What `refresh_cuts` does with one texture's bindings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CutFate {
+    Keep,
+    /// The texture is another one now.
+    Remake,
+    /// The texture is gone, and no draw call uses it.
+    Drop,
+}
+
+/// What becomes of bindings made of view `made`: the texture has view `now`,
+/// `None` when it is unloaded, and `used` tells whether a draw call of either
+/// layer still cuts by it.
+fn cut_fate<T: PartialEq>(made: &T, now: Option<&T>, used: impl FnOnce() -> bool) -> CutFate {
+    match now {
+        Some(now) if now == made => CutFate::Keep,
+        Some(_) => CutFate::Remake,
+        None if used() => CutFate::Keep,
+        None => CutFate::Drop,
+    }
+}
+
+/// The bindings of a texture that cuts.
+fn cut_bindings(
+    gpu: &GpuImage,
+    layout: &BindGroupLayoutDescriptor,
+    (cache, device): (&PipelineCache, &RenderDevice),
+) -> (TextureViewId, BindGroup) {
+    let bindings = device.create_bind_group(
+        "shadow_tiles_cut",
+        &cache.get_bind_group_layout(layout),
+        &BindGroupEntries::sequential((&gpu.texture_view, &gpu.sampler)),
+    );
+    (gpu.texture_view.id(), bindings)
+}
+
+/// Lets go of the bindings of the textures that are unloaded, so their
+/// memory is freed, and makes them anew for those that were replaced, for
+/// which both layers are drawn again. Draw calls are kept from frame to
+/// frame, and one whose texture has no bindings is left out. So an unloaded
+/// texture's bindings stay while a draw call uses them.
+fn refresh_cuts(
+    pipelines: &mut Pipelines,
+    images: &RenderAssets<GpuImage>,
+    (ready, kept): (&mut Ready, &mut Kept),
+    on: (&PipelineCache, &RenderDevice),
+) {
+    let Pipelines {
+        cuts, cut_layout, ..
+    } = pipelines;
+    let cuts_by = |layer: &Layer, id| layer.batches.iter().any(|batch| batch.cut == Some(id));
+    cuts.retain(|&id, made| {
+        let now = images.get(id);
+        let view = now.map(|gpu| gpu.texture_view.id());
+        let used = || cuts_by(&ready.layer, id) || cuts_by(&kept.layer, id);
+        match cut_fate(&made.0, view.as_ref(), used) {
+            CutFate::Keep => true,
+            CutFate::Drop => false,
+            CutFate::Remake => {
+                if let Some(gpu) = now {
+                    *made = cut_bindings(gpu, cut_layout, on);
+                }
+                ready.made_of = None;
+                ready.slot_hashes = [None; kjk_game::shadows::TILES];
+                kept.redraw |= cuts_by(&kept.layer, id);
+                true
+            }
+        }
+    });
 }
 
 /// One layer's draw calls, and what its shaders read on the GPU: the
@@ -1494,7 +1599,6 @@ pub(crate) struct RayPiece {
     pub mesh: AssetId<Mesh>,
     pub placed: RayPlaced,
     pub number: u32,
-    pub opaque: bool,
     pub dirty: bool,
     first_mat: u32,
     mat_count: u16,
@@ -1569,7 +1673,6 @@ fn pieces_of(
             mesh: draw.mesh,
             placed,
             number: draw.number,
-            opaque: draw.cut.is_none(),
             dirty: true,
             first_mat: draw.first,
             mat_count: draw.mat_count,
@@ -1841,11 +1944,8 @@ fn batches_of(
                 waiting += 1;
                 continue;
             };
-            let bindings = finder.device.create_bind_group(
-                "shadow_tiles_cut",
-                &finder.cache.get_bind_group_layout(&pipelines.cut_layout),
-                &BindGroupEntries::sequential((&gpu.texture_view, &gpu.sampler)),
-            );
+            let on = (finder.cache, finder.device);
+            let bindings = cut_bindings(gpu, &pipelines.cut_layout, on);
             pipelines.cuts.insert(image, bindings);
         }
         if finder.cache.get_render_pipeline(id).is_none() {
@@ -1944,6 +2044,12 @@ fn prepare(
     ),
 ) {
     let started = Instant::now();
+    refresh_cuts(
+        &mut pipelines,
+        &images,
+        (&mut ready, &mut kept),
+        (&cache, &device),
+    );
     let list = lists
         .get(kjk_game::dangly::SWAY.id())
         .map(|list| &list.buffer);
@@ -2359,7 +2465,7 @@ fn draw_batches<'a>(
             continue;
         }
         if let Some(image) = batch.cut {
-            let Some(cut) = drawer.pipelines.cuts.get(&image) else {
+            let Some((_, cut)) = drawer.pipelines.cuts.get(&image) else {
                 continue;
             };
             pass.set_bind_group(1, cut, &[]);
@@ -2504,4 +2610,32 @@ pub(crate) fn draw(
     }
     time_span.end(ctx.command_encoder());
     DRAW.add(started);
+}
+
+/// The probe of the bindings of the textures that cut (`kjk sim probes`,
+/// group "shadow cutouts"): what becomes of them when a texture stays, is
+/// replaced or is unloaded.
+#[cfg(feature = "probes")]
+pub fn probes() -> sim::probe::Checks {
+    let cases = [
+        ("a texture that stays", Some(1), true, CutFate::Keep),
+        ("a texture replaced", Some(2), true, CutFate::Remake),
+        (
+            "a texture unloaded that a kept draw call still cuts by",
+            None,
+            true,
+            CutFate::Keep,
+        ),
+        ("a texture unloaded", None, false, CutFate::Drop),
+    ];
+    cases
+        .into_iter()
+        .map(|(name, now, used, want)| {
+            let fate = cut_fate(&1, now.as_ref(), || used);
+            (
+                name,
+                sim::probe::check(fate == want, format!("{fate:?}, {want:?} wanted")),
+            )
+        })
+        .collect()
 }

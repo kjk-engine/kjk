@@ -13,7 +13,7 @@ use character_gen::soft_body::{
     SoftBodyBodyParams, SoftBodyMeshWeights, SoftBodySettings, SoftBodySolver, SoftBodyWeightBank,
     slopes_of,
 };
-use kjk_game::scene::SceneContent;
+use kjk_game::viewer::LoadedScene;
 
 use super::Creator;
 use super::clothes::Dressed;
@@ -106,7 +106,7 @@ impl Creator {
     /// in the scene, or when nothing on it can swing.
     pub(crate) fn carriers(
         &self,
-        scene: &SceneContent,
+        scene: &LoadedScene,
         places: &Query<&GlobalTransform>,
     ) -> Option<Carriers> {
         let rig = self.rig.as_ref()?;
@@ -114,7 +114,7 @@ impl Creator {
             return None;
         }
         let on = &rig.parts.as_ref()?.body;
-        let ir = &scene.0.models.get(on.index)?.ir;
+        let ir = &scene.models.get(on.index)?.ir;
         let of = |name: &str| {
             let node = (ir.nodes.iter()).position(|node| node.name.eq_ignore_ascii_case(name))?;
             let place = places.get(*on.nodes.get(node)?).ok()?;
@@ -158,7 +158,7 @@ impl Creator {
     pub(crate) fn show_swing(
         &mut self,
         solver: &SoftBodySolver,
-        scene: &SceneContent,
+        scene: &LoadedScene,
         meshes: &mut Assets<Mesh>,
     ) {
         let Some(rig) = &mut self.rig else { return };
@@ -170,7 +170,7 @@ impl Creator {
             return;
         }
         rig.swing.away = now;
-        let Some(ir) = scene.0.models.get(on.index).map(|placed| &placed.ir) else {
+        let Some(ir) = scene.models.get(on.index).map(|placed| &placed.ir) else {
             return;
         };
         for part in &rig.swing.parts {

@@ -2847,6 +2847,7 @@ fn nav_links_coop_rollback_save_and_replay() {
             count: visual_mods,
             digest: [visual_mods as u8; 32],
         },
+        target: Default::default(),
     };
     let host_peer = Peer::Local(0);
     let arena = approved_tests::arena();

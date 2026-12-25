@@ -14,7 +14,7 @@ use bevy::prelude::*;
 use bevy::render::storage::ShaderBuffer;
 
 use super::{FaceRig, over};
-use crate::scene::{SceneContent, SceneModel};
+use crate::scene::{PrimaryScene, SceneModel};
 
 /// The strengths of every body's face (`FaceWrinkles`), which each skin
 /// with a `_w` picture reads.
@@ -239,15 +239,18 @@ pub fn packed(of: &Wrinkles) -> UVec4 {
 }
 
 /// Puts each face's wrinkles in the row of the body it hangs on, whose
-/// number the head's meshes carry (`shadows::OWNER_TAG`).
+/// number the head's meshes carry (`shadows::OWNER_TAG`). The numbers count
+/// the models of one area, so only the faces of the primary area have rows.
 pub(super) fn gather(
     rigs: Query<(&FaceRig, &SceneModel)>,
-    scene: Option<Res<SceneContent>>,
+    primary: PrimaryScene,
     mut faces: ResMut<FaceWrinkles>,
 ) {
-    let Some(scene) = scene else { return };
-    for (rig, model) in &rigs {
-        let Some(placed) = scene.0.models.get(model.index) else {
+    let (Some(scene), Some(cell)) = (primary.get(), primary.cell()) else {
+        return;
+    };
+    for (rig, model) in rigs.iter().filter(|(_, model)| model.cell == cell) {
+        let Some(placed) = scene.models.get(model.index) else {
             continue;
         };
         let body = placed.hook.map_or(model.index, |(body, _)| body);

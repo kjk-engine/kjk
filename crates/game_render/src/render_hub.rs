@@ -15,6 +15,7 @@ use bevy::prelude::*;
 use crate::fx_looks::FxMaterials;
 use crate::material::OdysseyMaterial;
 use crate::spawn::{AnimatedMaterials, ModelAssets, Spawner, Stores};
+use kjk_game::asset_shelf::Shelf;
 use kjk_game::heat_haze::HeatHazeMaterial;
 use kjk_game::lights::{AreaLight, Lighting};
 use kjk_game::model_fx::{Chunk, FxLooks, ModelFx, Spray};
@@ -22,9 +23,10 @@ use kjk_game::model_spawn::{
     Batch as SpawnBatch, LooksParam, ModelsParam, RenderHub, SpawnModel, SpawnModels,
 };
 use kjk_game::quad_batch::Batch;
-use kjk_game::scene::{LiveBlades, SharedImages};
+use kjk_game::scene::{LiveBlades, RenderCell, SharedImages};
 use kjk_game::surface::Surface;
 use kjk_game::viewer::{BladeSpec, Placed};
+use kjk_game::vram_pool::PrimaryStreamSlot;
 
 /// The rendering hub, as the run gives it to the views' plugins.
 pub struct Hub;
@@ -41,6 +43,7 @@ impl RenderHub for Hub {
 pub struct ModelSpawning<'w> {
     assets: ModelAssets<'w>,
     animated: Option<ResMut<'w, AnimatedMaterials>>,
+    primary_slot: Option<Res<'w, PrimaryStreamSlot>>,
 }
 
 impl ModelsParam for ModelSpawning<'static> {
@@ -63,14 +66,25 @@ impl SpawnModels for ModelSpawning<'_> {
         batch: SpawnBatch,
     ) -> Box<dyn SpawnModel + 'a> {
         let animated = self.animated.as_deref_mut();
-        batch_spawner(&mut self.assets, (textures, shared), area, batch, animated)
+        let render_cell = self
+            .primary_slot
+            .as_deref()
+            .map_or(RenderCell::NONE, |slot| RenderCell(slot.0));
+        batch_spawner(
+            &mut self.assets,
+            (textures, shared),
+            area,
+            batch,
+            animated,
+            render_cell,
+        )
     }
 
     fn images(&mut self) -> &mut Assets<Image> {
         self.assets.split().0
     }
 
-    fn stores(&mut self) -> (&mut Assets<Image>, &mut Assets<Mesh>) {
+    fn stores(&mut self) -> (&mut Assets<Image>, &mut dyn Shelf<Mesh>) {
         let (images, stores) = self.assets.split();
         (images, stores.meshes)
     }
@@ -128,6 +142,7 @@ pub(crate) fn batch_spawner<'a>(
     area: AreaLight,
     batch: SpawnBatch,
     animated: Option<&'a mut AnimatedMaterials>,
+    render_cell: RenderCell,
 ) -> Box<dyn SpawnModel + 'a> {
     let (images, stores) = assets.split();
     let mut spawner = match shared {
@@ -137,6 +152,7 @@ pub(crate) fn batch_spawner<'a>(
     spawner.bakes = batch.bakes;
     spawner.unowned = batch.unowned;
     spawner.arrived = batch.arrived;
+    spawner.render_cell = render_cell;
     Box::new(BatchSpawner {
         spawner,
         stores,

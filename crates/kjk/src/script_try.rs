@@ -6,7 +6,9 @@
 //!
 //! The command exists only in builds with the `editor_tools` feature. The
 //! default features and the `probes` feature both turn `editor_tools` on.
-//! The player's kjk is built without it, so it has no `try-script`.
+//! The player's kjk is built without it, so it has no `try-script`. It runs
+//! the scripts of a mod with `kjk mod try --script`, which uses the same code
+//! (`tried_lines`).
 //!
 //! The script is read through the module's layers, as the game would read
 //! it: the module's own archives and the install's shared ones. It is added to the module's
@@ -26,6 +28,7 @@
 //! starts, with the functions called to get there, the locals living there
 //! and the script's globals, which the level editor steps through.
 
+#[cfg(feature = "editor_tools")]
 use std::process::ExitCode;
 
 use fmt_odyssey::ResType;
@@ -40,6 +43,7 @@ pub(crate) fn script_name(given: &str) -> String {
 
 /// `kjk try-script`. `all` prints the whole trace, the module's other
 /// scripts' too.
+#[cfg(feature = "editor_tools")]
 pub fn run(
     discovery: &Discovery,
     (game, module, script): (&str, &str, &str),
@@ -64,14 +68,47 @@ pub fn run(
     }
 }
 
-/// Whether the script ran without a fault.
+/// Runs the script and prints what happened. Answers whether the script ran
+/// without a fault.
+#[cfg(feature = "editor_tools")]
 pub(crate) fn tried(
+    discovery: &Discovery,
+    script: (&str, &str, &str),
+    on: (Option<&str>, f32),
+    shown: (Option<&str>, bool),
+    profile: Option<&kjk_game::profile::LoadedProfile>,
+) -> Result<bool, String> {
+    let (debug, all) = shown;
+    let trace = if all { Trace::All } else { Trace::OwnAndCount };
+    let (well, lines) = tried_lines(discovery, script, on, (debug, trace), profile)?;
+    for line in lines {
+        outln!("{line}");
+    }
+    Ok(well)
+}
+
+/// Which lines of the scripts' trace [`tried_lines`] answers with.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Trace {
+    /// Those of the script and of the scripts that it runs.
+    Own,
+    /// The same, with the number of the others and the conversations that
+    /// started in the module.
+    OwnAndCount,
+    /// All of them.
+    All,
+}
+
+/// Whether the script ran without a fault, and the lines that say what
+/// happened.
+pub(crate) fn tried_lines(
     discovery: &Discovery,
     (game, module, script): (&str, &str, &str),
     (on, seconds): (Option<&str>, f32),
-    (debug, all): (Option<&str>, bool),
+    (debug, shown): (Option<&str>, Trace),
     profile: Option<&kjk_game::profile::LoadedProfile>,
-) -> Result<bool, String> {
+) -> Result<(bool, Vec<String>), String> {
+    let mut said = Vec::new();
     let debug = debug
         .map(|path| {
             std::fs::read_to_string(path)
@@ -148,7 +185,7 @@ pub(crate) fn tried(
     );
     let mut state = world.script_state().clone();
     state.pending.clear();
-    state.pending.push(sim::script::Pending::new(
+    state.pending.push_back(sim::script::Pending::new(
         &script,
         script_ncs::vm::ObjectId(caller.0),
     ));
@@ -191,39 +228,39 @@ pub(crate) fn tried(
 
     drop(watching);
     let report = world.script_report();
-    outln!(
+    said.push(format!(
         "{script} ran for {named} in {module}, then {:.1} s stepped",
         ticks as f32 / sim::TICK_HZ as f32
-    );
+    ));
     let ran = report.runs.get(&script).copied().unwrap_or(0);
     if ran == 0 {
-        outln!("  it did not run");
+        said.push("  it did not run".into());
     }
-    outln!("  trace:");
+    said.push("  trace:".into());
     let trace = report.trace_lines();
     let since = &trace[before.0.min(trace.len())..];
-    if all {
+    if shown == Trace::All {
         for line in since {
-            outln!("    {line}");
+            said.push(format!("    {line}"));
         }
     } else {
         let (own, others) = own_lines(since, &script);
         for line in own {
-            outln!("    {line}");
+            said.push(format!("    {line}"));
         }
-        if others.0 > 0 {
-            outln!(
+        if others.0 > 0 && shown == Trace::OwnAndCount {
+            said.push(format!(
                 "  the module's other scripts wrote {} more lines in {} runs, left out (--all prints them)",
                 others.0,
                 others.1
-            );
+            ));
         }
     }
     let talk: Vec<_> = report.talk.iter().skip(before.1).collect();
-    if !talk.is_empty() {
-        outln!("  conversation:");
+    if !talk.is_empty() && shown != Trace::Own {
+        said.push("  conversation:".into());
         for line in talk {
-            outln!("    {line:?}");
+            said.push(format!("    {line:?}"));
         }
     }
     let mut bad = false;
@@ -243,9 +280,9 @@ pub(crate) fn tried(
         let new: Vec<&String> = list.iter().skip(from).collect();
         if !new.is_empty() {
             bad = true;
-            outln!("  {title}:");
+            said.push(format!("  {title}:"));
             for each in new {
-                outln!("    {each}");
+                said.push(format!("    {each}"));
             }
         }
     }
@@ -256,26 +293,29 @@ pub(crate) fn tried(
         .map(|(name, _)| name.as_str())
         .collect();
     if !missing.is_empty() {
-        outln!(
+        said.push(format!(
             "  scripts named that the module does not have: {}",
             missing.join(", ")
-        );
+        ));
     }
     let stops = stops.borrow();
     if !stops.is_empty() {
-        outln!("  debug: {} stops", stops.len());
+        said.push(format!("  debug: {} stops", stops.len()));
         for stop in stops.iter() {
-            outln!("    stop {} {} {}", stop.file, stop.line, stop.function);
-            outln!("      calls {}", stop.calls.join(" > "));
+            said.push(format!(
+                "    stop {} {} {}",
+                stop.file, stop.line, stop.function
+            ));
+            said.push(format!("      calls {}", stop.calls.join(" > ")));
             for (name, ty, value) in &stop.locals {
-                outln!("      local {name} {ty} = {value}");
+                said.push(format!("      local {name} {ty} = {value}"));
             }
             for (name, ty, value) in &stop.globals {
-                outln!("      global {name} {ty} = {value}");
+                said.push(format!("      global {name} {ty} = {value}"));
             }
         }
     }
-    Ok(ran > 0 && !bad)
+    Ok((ran > 0 && !bad, said))
 }
 
 /// The run a line of the trace starts: its script and the object it runs

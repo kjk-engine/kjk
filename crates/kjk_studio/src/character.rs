@@ -4,7 +4,7 @@
 //! - **Tier 0 (`models/*.toml`):** reloads eyelid/speech sidecar config in `< 2 ms`.
 //! - **Tier 1 (existing `.tpc`/`.tga` edit):** decodes ONLY the changed image(s)
 //!   and swaps GPU handles in place via `SharedImages::replace_variants` while
-//!   bypassing `SceneContent` change detection (`~10–35 ms`, even for 4K maps).
+//!   updating `ActiveScenes`'s primary scene without bumping `PrimarySceneRev` (`~10–35 ms`, even for 4K maps).
 //! - **Tier 2 (`.mdl`/`.mdx`, new companion map, `.txi`, `.2da`, equipment swap):**
 //!   remounts ONLY loose mod layers (`< 1 ms`), evicts changed paths via
 //!   `viewer::forget`, loads ONLY the character + missing/dirty textures via
@@ -25,7 +25,10 @@ use bevy_egui::egui;
 use fmt_odyssey::ResType;
 use game_render::render_hub::Hub;
 use kjk_game::model_spawn::{Batch, ModelsParam, RenderHub, SpawnModels};
-use kjk_game::scene::{Animator, LiveBlades, SceneContent, SceneModel, SceneRoot, game_to_bevy};
+use kjk_game::scene::{
+    ActiveScenes, Animator, LiveBlades, PrimaryScene, SceneModel, SceneRoot, game_to_bevy,
+    set_primary_scene_commands,
+};
 use kjk_game::viewer::{
     CharacterPreviewSpec, CreatureLoad, HeadRigid, LoadedScene, Placed, ResolverSource,
 };
@@ -180,6 +183,27 @@ pub(crate) struct TriptychCapture {
     pub(crate) saved_pitch_deg: f32,
     pub(crate) step: usize,
     pub(crate) pending_ticket: Option<u64>,
+}
+
+/// Starts the picture `out` of 3 angles next to each other, `size` pixels
+/// large in all.
+pub(crate) fn start_triptych(cs: &mut CharacterState, out: PathBuf, size: (u32, u32)) {
+    let stem = (out.file_stem()).map_or("triptych".into(), |stem| stem.to_string_lossy());
+    let panel = |at: usize| out.with_file_name(format!(".{stem}_panel{at}.png"));
+    let panel_paths = [panel(0), panel(1), panel(2)];
+    cs.last_triptych = None;
+    cs.triptych = Some(TriptychCapture {
+        out_path: out,
+        final_size: size,
+        panel_size: ((size.0 / 3).max(1), size.1),
+        panel_paths,
+        saved_target: cs.orbit_target,
+        saved_distance: cs.orbit_distance,
+        saved_yaw_deg: cs.orbit_yaw_deg,
+        saved_pitch_deg: cs.orbit_pitch_deg,
+        step: 0,
+        pending_ticket: None,
+    });
 }
 
 /// Active speech preview state (Phase 3 `.lip` + `.wav` + coarticulation).
@@ -834,6 +858,7 @@ fn neutral_stage_models(
     // 10 m x 10 m dark-neutral matte floor at z = 0 so cast shadows read cleanly.
     let half = 5.0_f32;
     let floor_ir = ModelIr {
+        id: 0,
         name: "kjk_studio_neutral_floor".into(),
         supermodel: None,
         nodes: vec![NodeIr {
@@ -988,6 +1013,7 @@ fn neutral_stage_models(
         });
     }
     let rig_ir = ModelIr {
+        id: 0,
         name: "kjk_studio_light_rig".into(),
         supermodel: None,
         nodes: light_nodes,
@@ -1107,6 +1133,7 @@ pub(crate) fn build_character_scene(
             baked: false,
             lighting_mode,
             level_data: Arc::clone(install.level_data()),
+            area_data: Default::default(),
             dark_unlit: false,
             stored_lightmaps: BTreeMap::new(),
             water_sdf: None,
@@ -1507,13 +1534,8 @@ fn run_tier2_character_respawn(
         };
         kjk_game::viewer::retexture_head(&mut head_ir, char_state.spec.head_tex.as_deref());
         let mut cache = BTreeMap::new();
-        let rigid = kjk_game::viewer::head_rigid_in_chain(
-            &mut cache,
-            resolver,
-            char_state.game,
-            &body_placed.ir,
-            &head_ir,
-        )?;
+        let rigid =
+            kjk_game::viewer::head_rigid_in_chain(&mut cache, resolver, &body_placed.ir, &head_ir)?;
         let head_clip = body_placed.clip.as_ref().map(|body_clip| {
             let lids = char_state
                 .eyelid_override
@@ -1769,18 +1791,17 @@ fn run_tier2_character_respawn(
 pub(crate) fn bind_initial_entities(
     mut char_state: ResMut<CharacterState>,
     models: Query<(Entity, &SceneModel)>,
-    scene: Option<Res<SceneContent>>,
+    primary: PrimaryScene,
 ) {
     if char_state.initial_entities_bound {
         return;
     }
-    let Some(scene) = scene else { return };
+    let Some(scene) = primary.get() else { return };
     let stage_base = char_state.stage_model_count;
     let mut found = Vec::new();
     for (entity, model) in &models {
         if model.index >= stage_base
             && scene
-                .0
                 .models
                 .get(model.index)
                 .is_some_and(|p| p.hook.is_none())
@@ -1818,7 +1839,7 @@ pub(crate) fn change_stage(
     }
     match build_character_scene(&state.setup.resolver, &install, cs, state.light_view) {
         Ok(new_scene) => {
-            commands.insert_resource(SceneContent(Box::new(new_scene)));
+            set_primary_scene_commands(&mut commands, Box::new(new_scene));
             let ms = started.elapsed().as_secs_f64() * 1000.0;
             state.reload_generation += 1;
             state.last_reload_ms = ms;
@@ -1844,7 +1865,7 @@ pub(crate) fn tick_hot_reload(
     mut state: ResMut<EditorState>,
     mut char_state: Option<ResMut<CharacterState>>,
     mut watcher: Option<ResMut<AssetWatcher>>,
-    mut content: Option<ResMut<SceneContent>>,
+    mut scenes: Option<ResMut<ActiveScenes>>,
     roots: Query<Entity, With<SceneRoot>>,
     mut lives: ResMut<LiveBlades>,
     mut models_param: StaticSystemParam<<Hub as RenderHub>::Models>,
@@ -1960,8 +1981,9 @@ pub(crate) fn tick_hot_reload(
             let Some(scene_root) = roots.iter().next() else {
                 return;
             };
-            let Some(mut content) = content else { return };
-            let scene = &mut *content.bypass_change_detection().0;
+            let Some(scene) = scenes.as_deref_mut().and_then(ActiveScenes::primary_mut) else {
+                return;
+            };
             let models_dyn = <Hub as RenderHub>::Models::models(&mut models_param);
             // Mark every character texture (and companion map) dirty so
             // `textures_incremental` reloads and re-caps them under the new
@@ -2030,8 +2052,9 @@ pub(crate) fn tick_hot_reload(
             let Some(scene_root) = roots.iter().next() else {
                 return;
             };
-            let Some(mut content) = content else { return };
-            let scene = &mut *content.bypass_change_detection().0;
+            let Some(scene) = scenes.as_deref_mut().and_then(ActiveScenes::primary_mut) else {
+                return;
+            };
             let models_dyn = <Hub as RenderHub>::Models::models(&mut models_param);
             let empty = BTreeSet::new();
             match run_tier2_character_respawn(
@@ -2100,9 +2123,9 @@ pub(crate) fn tick_hot_reload(
             // Tier 0: ONLY `models/*.toml` or `models/*.kjkface` changed -> update the
             // eyelid/speech config and the face file live (< 2 ms)!
             if is_toml_only
-                && let Some(ref mut content) = content
+                && let Some(scene) = scenes.as_deref().and_then(ActiveScenes::primary)
                 && let Some(head_idx) = cs.head_model_idx
-                && let Some(head_placed) = content.0.models.get(head_idx)
+                && let Some(head_placed) = scene.models.get(head_idx)
             {
                 let head_name = head_placed.ir.name.clone();
                 let model_cfg = kjk_game::model_file::load(&state.setup.resolver, &head_name);
@@ -2111,8 +2134,7 @@ pub(crate) fn tick_hot_reload(
                         .and_then(|(g, m)| kjk_game::model_file::LidGain::new(g, m))
                 });
                 if let Some(body_idx) = cs.body_model_idx
-                    && let Some(body_clip) =
-                        content.0.models.get(body_idx).and_then(|m| m.clip.clone())
+                    && let Some(body_clip) = scene.models.get(body_idx).and_then(|m| m.clip.clone())
                 {
                     let head_clip = kjk_game::model_file::lids(
                         &kjk_game::viewer::held_at_rest(
@@ -2148,8 +2170,9 @@ pub(crate) fn tick_hot_reload(
             let Some(scene_root) = roots.iter().next() else {
                 return;
             };
-            let Some(mut content) = content else { return };
-            let scene = &mut *content.bypass_change_detection().0;
+            let Some(scene) = scenes.as_deref_mut().and_then(ActiveScenes::primary_mut) else {
+                return;
+            };
             let models_dyn = <Hub as RenderHub>::Models::models(&mut models_param);
 
             // Tier 1: Existing `.tpc`/`.tga` edit -> in-place GPU pixel swap!
@@ -2295,7 +2318,7 @@ pub(crate) fn apply_clip_live(
         is_ja = true;
         resolve_ja_clip_cached(cs, &body_placed.ir, resolver, clip_name)?
     } else if let Some(found) =
-        kjk_game::viewer::clip(&mut cache, resolver, cs.game, &body_placed.ir, clip_name)?
+        kjk_game::viewer::clip(&mut cache, resolver, &body_placed.ir, clip_name)?
     {
         found
     } else if cs.ja_available {
@@ -2376,10 +2399,9 @@ fn resolve_ja_clip_cached(
     if let Some(cached) = cs.ja_clip_cache.get(&key) {
         return Ok(Arc::clone(cached));
     }
-    let game = cs.game;
     let clip = {
         let rig = cs.ensure_ja_rig()?;
-        rig.retarget_clip(body, resolver, game, clip_name)?
+        rig.retarget_clip(body, resolver, clip_name)?
     };
     cs.ja_clip_cache.insert(key, Arc::clone(&clip));
     Ok(clip)
@@ -2424,7 +2446,7 @@ pub(crate) fn start_speech_preview(
         (None, None)
     } else {
         let mut cache = BTreeMap::new();
-        let talk_clip = kjk_game::viewer::clip(&mut cache, resolver, cs.game, &placed.ir, "talk")?
+        let talk_clip = kjk_game::viewer::clip(&mut cache, resolver, &placed.ir, "talk")?
             .ok_or_else(|| format!("no `talk` clip found on {}", placed.ir.name))?;
         (
             kjk_game::scene::animator(placed, &talk_clip, nodes),
@@ -2737,20 +2759,20 @@ fn build_character_capsules(
 /// hooked head mesh in `ModelMeshes` / `ShadowTiles` / `RayStructures` BLAS builds.
 pub(crate) fn sync_character_shadow_casters(
     cs: Res<CharacterState>,
-    scene: Option<Res<SceneContent>>,
+    primary: PrimaryScene,
     scene_models: Query<(Entity, &SceneModel, &GlobalTransform, &InheritedVisibility)>,
     globals: Query<&GlobalTransform>,
     mut casters: ResMut<kjk_game::shadows::Casters>,
 ) {
     casters.bodies.clear();
     casters.sight = None;
-    let Some(scene) = scene else { return };
+    let Some(scene) = primary.get() else { return };
     let stage_base = cs.stage_model_count;
     for (root, sm, root_gt, shown) in &scene_models {
         if sm.index < stage_base || !shown.get() {
             continue;
         }
-        let Some(placed) = scene.0.models.get(sm.index) else {
+        let Some(placed) = scene.models.get(sm.index) else {
             continue;
         };
         if placed.hook.is_some() {
@@ -2769,7 +2791,7 @@ pub(crate) fn sync_character_shadow_casters(
 /// System: keeps `kjk_game::render_options::CharacterLookDev` synced with
 /// `CharacterState` every frame, and keeps Character Preview XeGTAO enabled after
 /// `VisualSettingsPlugin`'s `follow_area_without_settings` resets defaults on
-/// `SceneContent` changes.
+/// changes of the primary scene.
 pub(crate) fn sync_character_lookdev(
     cs: Res<CharacterState>,
     mut lookdev: ResMut<kjk_game::render_options::CharacterLookDev>,
@@ -2990,7 +3012,7 @@ fn classify_debug_bones(ir: &ModelIr) -> Vec<DebugBoneKind> {
 /// bones/hooks, dangly constraint heatmap, live shadow capsules) with Bevy `Gizmos`.
 pub(crate) fn draw_character_debug(
     cs: Res<CharacterState>,
-    scene: Option<Res<SceneContent>>,
+    primary: PrimaryScene,
     scene_models: Query<(Entity, &SceneModel)>,
     globals: Query<&GlobalTransform>,
     mut gizmos: Gizmos,
@@ -3001,12 +3023,12 @@ pub(crate) fn draw_character_debug(
     ) {
         return;
     }
-    let Some(scene) = scene else { return };
+    let Some(scene) = primary.get() else { return };
     for (root_ent, sm) in &scene_models {
         if sm.index < cs.stage_model_count {
             continue;
         }
-        let Some(placed) = scene.0.models.get(sm.index) else {
+        let Some(placed) = scene.models.get(sm.index) else {
             continue;
         };
         match cs.debug {
@@ -3278,7 +3300,7 @@ pub(crate) fn orbit_camera(
     }
 }
 
-/// Handles all Character Preview Mode agent-link / console commands (`character`,
+/// Handles all Character Preview Mode commands of an AI and of the console (`character`,
 /// `stage`, `light_yaw`, `clip`, `talk`, `speech`, `eyelids`, `physics`,
 /// `debug`, `camera preset`, `lighting`, `reload`). Returns `Some(answer)` if
 /// handled, `None` to fall through to standard level-editor commands.
@@ -3290,7 +3312,7 @@ pub(crate) fn handle_command(
     camera_request: &mut console::CameraRequest,
     lighting_mode: Option<&mut kjk_game::rolloff::LightingMode>,
     commands: &mut Commands,
-    content: Option<&mut ResMut<SceneContent>>,
+    scenes: Option<&mut ActiveScenes>,
     scene_models: &Query<(Entity, &SceneModel)>,
     transforms: &mut Query<&mut Transform>,
     images: &mut Assets<Image>,
@@ -3508,78 +3530,24 @@ pub(crate) fn handle_command(
                 .copied()
                 .filter(|s| !s.contains('x'))
                 .unwrap_or("triptych.png");
-            let (w, h) = rest
+            let size = rest
                 .iter()
                 .find_map(|s| crate::parse_size(s).ok())
                 .unwrap_or((1920, 1080));
-            let out = if Path::new(name).is_absolute() {
-                PathBuf::from(name)
-            } else {
-                state.setup.project.folder.join(name)
-            };
-            let panel_w = (w / 3).max(1);
-            let stem = out
-                .file_stem()
-                .map(|s| s.to_string_lossy().into_owned())
-                .unwrap_or_else(|| "triptych".into());
-            let dir = out.parent().unwrap_or_else(|| Path::new("."));
-            let panel_paths = [
-                dir.join(format!(".{stem}_panel0.png")),
-                dir.join(format!(".{stem}_panel1.png")),
-                dir.join(format!(".{stem}_panel2.png")),
-            ];
-            cs.triptych = Some(TriptychCapture {
-                out_path: out.clone(),
-                final_size: (w, h),
-                panel_size: (panel_w, h),
-                panel_paths,
-                saved_target: cs.orbit_target,
-                saved_distance: cs.orbit_distance,
-                saved_yaw_deg: cs.orbit_yaw_deg,
-                saved_pitch_deg: cs.orbit_pitch_deg,
-                step: 0,
-                pending_ticket: None,
-            });
-            Some(format!(
-                "ok: triptych queued -> {} ({w}x{h})",
-                out.display()
-            ))
-        }
-        ["__triptych", out_path, w_str, h_str] => {
-            let (Ok(w), Ok(h)) = (w_str.parse::<u32>(), h_str.parse::<u32>()) else {
-                return Some("triptych: invalid size".into());
-            };
-            let out = PathBuf::from(out_path);
-            let panel_w = (w / 3).max(1);
-            let stem = out
-                .file_stem()
-                .map(|s| s.to_string_lossy().into_owned())
-                .unwrap_or_else(|| "triptych".into());
-            let dir = out.parent().unwrap_or_else(|| Path::new("."));
-            let panel_paths = [
-                dir.join(format!(".{stem}_panel0.png")),
-                dir.join(format!(".{stem}_panel1.png")),
-                dir.join(format!(".{stem}_panel2.png")),
-            ];
-            cs.triptych = Some(TriptychCapture {
-                out_path: out,
-                final_size: (w, h),
-                panel_size: (panel_w, h),
-                panel_paths,
-                saved_target: cs.orbit_target,
-                saved_distance: cs.orbit_distance,
-                saved_yaw_deg: cs.orbit_yaw_deg,
-                saved_pitch_deg: cs.orbit_pitch_deg,
-                step: 0,
-                pending_ticket: None,
-            });
-            Some(format!("ok: triptych started ({w}x{h})"))
+            // A plain name goes to the project's folder.
+            let out = state.setup.project.folder.join(name);
+            start_triptych(cs, out, size);
+            Some(format!("ok: triptych {name} is written after 3 angles"))
         }
         ["repro"] | ["repro", "copy"] => {
             let line = crate::repro::format_repro(cs);
-            state.copied = Some(line.clone());
-            cs.repro_copied_at = Some(Instant::now());
-            Some(line)
+            // An AI reads the line in the answer, and the clipboard stays the
+            // player's.
+            if !state.from_link {
+                state.copied = Some(line.clone());
+                cs.repro_copied_at = Some(Instant::now());
+            }
+            Some(format!("ok: {line}"))
         }
         ["repro", "apply", rest @ ..] => {
             let raw = rest.join(" ");
@@ -3590,7 +3558,7 @@ pub(crate) fn handle_command(
                     cs,
                     camera_request,
                     commands,
-                    content,
+                    scenes,
                     scene_models,
                     transforms,
                 )),
@@ -3658,10 +3626,9 @@ pub(crate) fn handle_command(
                 cs.clip_time = 0.0;
                 cs.clip_playing = true;
             }
-            let Some(content) = content else {
+            let Some(scene) = scenes.and_then(ActiveScenes::primary_mut) else {
                 return Some("no scene loaded".into());
             };
-            let scene = &mut *content.bypass_change_detection().0;
             match apply_clip_live(
                 commands,
                 &state.setup.resolver,
@@ -3681,11 +3648,10 @@ pub(crate) fn handle_command(
         }
         ["talk", vo, rest @ ..] => {
             let at = rest.first().and_then(|s| s.parse::<f32>().ok());
-            let Some(content) = content else {
+            let Some(scene) = scenes.and_then(|s| s.primary()) else {
                 return Some("no scene loaded".into());
             };
-            match start_speech_preview(&state.setup.resolver, cs, vo, at, &content.0, scene_models)
-            {
+            match start_speech_preview(&state.setup.resolver, cs, vo, at, scene, scene_models) {
                 Ok(msg) => Some(msg),
                 Err(why) => Some(why),
             }
@@ -3701,16 +3667,15 @@ pub(crate) fn handle_command(
             ))
         }
         ["face", rest @ ..] => {
-            let scene = content.map(|content| &**content);
+            let scene = scenes.as_deref().and_then(ActiveScenes::primary);
             Some(crate::face_cmd::command(rest, cs, scene))
         }
         ["eyelids", gain, max_deg] => match (gain.parse::<f32>(), max_deg.parse::<f32>()) {
             (Ok(g), Ok(m)) if g.is_finite() && m.is_finite() => {
                 cs.eyelid_override = Some((g, m));
                 if let Some(active) = cs.active_clip.clone()
-                    && let Some(content) = content
+                    && let Some(scene) = scenes.and_then(ActiveScenes::primary_mut)
                 {
-                    let scene = &mut *content.bypass_change_detection().0;
                     let _ = apply_clip_live(
                         commands,
                         &state.setup.resolver,
@@ -3766,8 +3731,7 @@ pub(crate) fn handle_command(
             }
         }
         ["debug", "off"] => {
-            if let Some(content) = content {
-                let scene = &mut *content.bypass_change_detection().0;
+            if let Some(scene) = scenes.and_then(ActiveScenes::primary_mut) {
                 let _ = apply_channel_view(cs, None, scene, images);
             } else {
                 cs.debug = DebugMode::Off;
@@ -3776,9 +3740,8 @@ pub(crate) fn handle_command(
         }
         ["debug", "wireframe"] => {
             if !cs.channel_backup.is_empty()
-                && let Some(content) = content
+                && let Some(scene) = scenes.and_then(ActiveScenes::primary_mut)
             {
-                let scene = &mut *content.bypass_change_detection().0;
                 let _ = apply_channel_view(cs, None, scene, images);
             }
             cs.debug = DebugMode::Wireframe;
@@ -3786,9 +3749,8 @@ pub(crate) fn handle_command(
         }
         ["debug", "bones"] => {
             if !cs.channel_backup.is_empty()
-                && let Some(content) = content
+                && let Some(scene) = scenes.and_then(ActiveScenes::primary_mut)
             {
-                let scene = &mut *content.bypass_change_detection().0;
                 let _ = apply_channel_view(cs, None, scene, images);
             }
             cs.debug = DebugMode::Bones;
@@ -3796,9 +3758,8 @@ pub(crate) fn handle_command(
         }
         ["debug", "dangly"] => {
             if !cs.channel_backup.is_empty()
-                && let Some(content) = content
+                && let Some(scene) = scenes.and_then(ActiveScenes::primary_mut)
             {
-                let scene = &mut *content.bypass_change_detection().0;
                 let _ = apply_channel_view(cs, None, scene, images);
             }
             cs.debug = DebugMode::Dangly;
@@ -3806,9 +3767,8 @@ pub(crate) fn handle_command(
         }
         ["debug", "capsules"] => {
             if !cs.channel_backup.is_empty()
-                && let Some(content) = content
+                && let Some(scene) = scenes.and_then(ActiveScenes::primary_mut)
             {
-                let scene = &mut *content.bypass_change_detection().0;
                 let _ = apply_channel_view(cs, None, scene, images);
             }
             cs.debug = DebugMode::Capsules;
@@ -3845,9 +3805,8 @@ pub(crate) fn handle_command(
             ) =>
         {
             if !cs.channel_backup.is_empty()
-                && let Some(content) = content
+                && let Some(scene) = scenes.and_then(ActiveScenes::primary_mut)
             {
-                let scene = &mut *content.bypass_change_detection().0;
                 let _ = apply_channel_view(cs, None, scene, images);
             }
             let (id, label) = match mode.to_ascii_lowercase().as_str() {
@@ -3865,10 +3824,9 @@ pub(crate) fn handle_command(
             Some(format!("ok: debug {label}"))
         }
         ["debug", "channel", ch] => {
-            let Some(content) = content else {
+            let Some(scene) = scenes.and_then(ActiveScenes::primary_mut) else {
                 return Some("no scene loaded".into());
             };
-            let scene = &mut *content.bypass_change_detection().0;
             match apply_channel_view(cs, Some(ch), scene, images) {
                 Ok(msg) => Some(msg),
                 Err(why) => Some(why),
@@ -4143,20 +4101,51 @@ pub(crate) fn run_builder_command(
     }
 }
 
+/// Whether the queue of the character preview runs `words`. `shot` and `film`
+/// share their first word with other commands or run in [`crate::film`], so
+/// [`takes`] does not know them.
+pub(crate) fn queues(words: &[&str]) -> bool {
+    matches!(words, ["shot", "triptych", ..] | ["film", _])
+        || words.first().is_some_and(|first| takes(first))
+}
+
+/// Whether a command that begins with `first` is one of the character
+/// preview's own.
+pub(crate) fn takes(first: &str) -> bool {
+    matches!(
+        first,
+        "reload"
+            | "lighting"
+            | "light_yaw"
+            | "light_set"
+            | "stage"
+            | "character"
+            | "char"
+            | "mpfb"
+            | "lod"
+            | "clip"
+            | "talk"
+            | "speech"
+            | "eyelids"
+            | "face"
+            | "physics"
+            | "debug"
+            | "camera"
+            | "repro"
+    )
+}
+
 /// System: drains queued Character Preview Mode commands (`state.pending_char_commands`)
 /// right before `tick_hot_reload` and `picture::hand_over`.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn run_pending_commands(
-    mut commands: Commands,
     mut state: ResMut<EditorState>,
-    mut cs: ResMut<CharacterState>,
+    mut stage: crate::stage::Stage,
     mut camera_request: ResMut<console::CameraRequest>,
-    mut lighting_mode: Option<ResMut<kjk_game::rolloff::LightingMode>>,
-    mut content: Option<ResMut<SceneContent>>,
-    scene_models: Query<(Entity, &SceneModel)>,
-    mut transforms: Query<&mut Transform>,
-    mut images: ResMut<Assets<Image>>,
 ) {
+    let stage = &mut stage;
+    let Some(cs) = stage.character.as_deref_mut() else {
+        return;
+    };
     // Finish any deferred `repro apply` once an appearance/character reload finishes.
     if cs.pending_reload.is_none()
         && let Some(snap) = cs.pending_repro.take()
@@ -4164,12 +4153,12 @@ pub(crate) fn run_pending_commands(
         let reply = apply_repro_now(
             &snap,
             &mut state,
-            &mut cs,
+            cs,
             &mut camera_request,
-            &mut commands,
-            content.as_mut(),
-            &scene_models,
-            &mut transforms,
+            &mut stage.commands,
+            stage.scenes.as_deref_mut(),
+            &stage.models,
+            &mut stage.transforms,
         );
         state.say(reply);
     }
@@ -4177,20 +4166,19 @@ pub(crate) fn run_pending_commands(
     // Apply any Showcase Reel step (or post-reload JA clip resume) cleanly
     // before draining interactive commands.
     if let Some(reel_clip) = cs.pending_reel_clip.take()
-        && let Some(ref mut content_res) = content
+        && let Some(scene) = (stage.scenes.as_deref_mut()).and_then(ActiveScenes::primary_mut)
     {
         if !std::mem::take(&mut cs.resumes_clip) {
             cs.clip_time = 0.0;
         }
-        let scene = &mut *content_res.bypass_change_detection().0;
         match apply_clip_live(
-            &mut commands,
+            &mut stage.commands,
             &state.setup.resolver,
-            &mut cs,
+            cs,
             &reel_clip,
             scene,
-            &scene_models,
-            &mut transforms,
+            &stage.models,
+            &mut stage.transforms,
         ) {
             Ok(_) => {
                 // Tighten reel dwell if an on-demand JA clip revealed its exact baked length.
@@ -4233,23 +4221,12 @@ pub(crate) fn run_pending_commands(
     let mut queued = std::mem::take(&mut state.pending_char_commands).into_iter();
     while let Some(owned) = queued.next() {
         let words: Vec<&str> = owned.iter().map(String::as_str).collect();
-        if let Some(reply) = handle_command(
-            &words,
-            &mut state,
-            &mut cs,
-            &mut camera_request,
-            lighting_mode.as_deref_mut(),
-            &mut commands,
-            content.as_mut(),
-            &scene_models,
-            &mut transforms,
-            &mut images,
-        ) {
+        if let Some(reply) = stage.run(&words, &mut state, &mut camera_request) {
             state.say(reply);
         }
         // The next command may change the pose, and the cloth moves only at
         // the end of the frame.
-        if cs.creator.cloth_waits() {
+        if stage.cloth_waits() {
             state.pending_char_commands.splice(0..0, queued);
             return;
         }
@@ -4270,7 +4247,7 @@ pub(crate) fn character_panel(
         egui::Panel::top("character_reload_error").show(root, |ui| {
             ui.horizontal(|ui| {
                 ui.colored_label(
-                    egui::Color32::from_rgb(255, 110, 95),
+                    crate::theme::ERROR,
                     format!("Reload error (kept previous asset): {err}"),
                 );
                 if ui.button("Retry (F5)").clicked() {
@@ -4298,7 +4275,7 @@ pub(crate) fn character_panel(
                         egui::Button::new(
                             egui::RichText::new("Copied!")
                                 .strong()
-                                .color(theme::ON_ACCENT),
+                                .color(theme::ON_INK),
                         )
                         .fill(theme::OK)
                     } else {
@@ -4605,7 +4582,7 @@ fn apply_repro_snapshot(
     cs: &mut CharacterState,
     camera_request: &mut console::CameraRequest,
     commands: &mut Commands,
-    content: Option<&mut ResMut<SceneContent>>,
+    scenes: Option<&mut ActiveScenes>,
     scene_models: &Query<(Entity, &SceneModel)>,
     transforms: &mut Query<&mut Transform>,
 ) -> String {
@@ -4648,7 +4625,7 @@ fn apply_repro_snapshot(
         cs,
         camera_request,
         commands,
-        content,
+        scenes,
         scene_models,
         transforms,
     )
@@ -4661,7 +4638,7 @@ fn apply_repro_now(
     cs: &mut CharacterState,
     camera_request: &mut console::CameraRequest,
     commands: &mut Commands,
-    content: Option<&mut ResMut<SceneContent>>,
+    scenes: Option<&mut ActiveScenes>,
     scene_models: &Query<(Entity, &SceneModel)>,
     transforms: &mut Query<&mut Transform>,
 ) -> String {
@@ -4737,10 +4714,9 @@ fn apply_repro_now(
     cs.clip_time = snap.time_s;
     cs.clip_playing = false;
 
-    let Some(content) = content else {
+    let Some(scene) = scenes.and_then(ActiveScenes::primary_mut) else {
         return "repro apply: no scene loaded".into();
     };
-    let scene = &mut *content.bypass_change_detection().0;
     match apply_clip_live(
         commands,
         &state.setup.resolver,
@@ -4779,21 +4755,21 @@ fn draw_animation_section(ui: &mut egui::Ui, state: &mut EditorState, cs: &mut C
             let active_len = cs.active_clip_len;
 
             egui::Frame::group(ui.style())
-                .fill(theme::BACKGROUND)
-                .stroke(egui::Stroke::new(1.0, theme::DIVIDER))
+                .fill(theme::GROUND)
+                .stroke(egui::Stroke::new(1.0, theme::LINE))
                 .corner_radius(egui::CornerRadius::same(4))
                 .inner_margin(egui::Margin::symmetric(8, 6))
                 .show(ui, |ui| {
                     ui.label(
                         egui::RichText::new(&active_title)
                             .strong()
-                            .color(theme::TEXT),
+                            .color(theme::INK),
                     );
                     ui.horizontal(|ui| {
                         let badge_color = match active_source {
                             ClipSource::JediAcademy => theme::OK,
-                            ClipSource::Kotor => theme::TEXT_DIM,
-                            ClipSource::Rest => theme::TEXT_DIM,
+                            ClipSource::Kotor => theme::INK_MUTED,
+                            ClipSource::Rest => theme::INK_MUTED,
                         };
                         ui.label(
                             egui::RichText::new(active_source.badge())
@@ -4805,7 +4781,7 @@ fn draw_animation_section(ui: &mut egui::Ui, state: &mut EditorState, cs: &mut C
                             egui::RichText::new(&active_id)
                                 .small()
                                 .monospace()
-                                .color(theme::TEXT_DIM),
+                                .color(theme::INK_MUTED),
                         );
                         if active_len > 0.01 {
                             let phase = cs.clip_time.rem_euclid(active_len);
@@ -4818,7 +4794,7 @@ fn draw_animation_section(ui: &mut egui::Ui, state: &mut EditorState, cs: &mut C
                                         ))
                                         .small()
                                         .monospace()
-                                        .color(theme::TEXT_DIM),
+                                        .color(theme::INK_MUTED),
                                     );
                                 },
                             );
@@ -4859,7 +4835,7 @@ fn draw_animation_section(ui: &mut egui::Ui, state: &mut EditorState, cs: &mut C
                                     egui::RichText::new("Copied!")
                                         .small()
                                         .strong()
-                                        .color(theme::ON_ACCENT),
+                                        .color(theme::ON_INK),
                                 )
                                 .fill(theme::OK)
                             } else {
@@ -4889,16 +4865,16 @@ fn draw_animation_section(ui: &mut egui::Ui, state: &mut EditorState, cs: &mut C
                     egui::Button::new(
                         egui::RichText::new("Stop Reel")
                             .strong()
-                            .color(theme::ON_ACCENT),
+                            .color(theme::ON_INK),
                     )
                     .fill(theme::WARN)
                 } else {
                     egui::Button::new(
                         egui::RichText::new(format!("Play {} Reel", cs.reel.preset.label()))
                             .strong()
-                            .color(theme::ON_ACCENT),
+                            .color(theme::ON_INK),
                     )
-                    .fill(theme::ACCENT)
+                    .fill(theme::INK)
                 };
                 if ui
                     .add(reel_btn)
@@ -4932,7 +4908,7 @@ fn draw_animation_section(ui: &mut egui::Ui, state: &mut EditorState, cs: &mut C
             });
 
             ui.horizontal_wrapped(|ui| {
-                ui.label(egui::RichText::new("Reel:").small().color(theme::TEXT_DIM));
+                ui.label(egui::RichText::new("Reel:").small().color(theme::INK_MUTED));
                 for &preset in ReelPreset::ALL {
                     let selected = cs.reel.preset == preset;
                     if ui.selectable_label(selected, preset.label()).clicked() {
@@ -5097,7 +5073,7 @@ fn draw_animation_section(ui: &mut egui::Ui, state: &mut EditorState, cs: &mut C
                     }
                 ))
                 .small()
-                .color(theme::TEXT_DIM),
+                .color(theme::INK_MUTED),
             );
 
             // --- 6. Dual-Label Scrollable Animation List ---
@@ -5110,19 +5086,19 @@ fn draw_animation_section(ui: &mut egui::Ui, state: &mut EditorState, cs: &mut C
                         ui.label(
                             egui::RichText::new("No matching animations. Try 'draw', 'slash', 'run', 'strafe', or clear filters.")
                                 .small()
-                                .color(theme::TEXT_DIM),
+                                .color(theme::INK_MUTED),
                         );
                     }
                     for &(_, idx) in &matches {
                         let meta = &cs.clip_catalog[idx];
                         let is_active = active_id.eq_ignore_ascii_case(&meta.id);
                         let row_fill = if is_active {
-                            theme::RAISED
+                            theme::SURFACE_RAISED
                         } else {
                             egui::Color32::TRANSPARENT
                         };
                         let row_stroke = if is_active {
-                            egui::Stroke::new(1.0, theme::ACCENT)
+                            egui::Stroke::new(1.0, theme::INK_BRIGHT)
                         } else {
                             egui::Stroke::NONE
                         };
@@ -5137,9 +5113,9 @@ fn draw_animation_section(ui: &mut egui::Ui, state: &mut EditorState, cs: &mut C
                                     egui::RichText::new(&meta.title)
                                         .strong()
                                         .color(if is_active {
-                                            theme::ACCENT
+                                            theme::INK_BRIGHT
                                         } else {
-                                            theme::TEXT
+                                            theme::INK
                                         }),
                                 );
                                 ui.horizontal(|ui| {
@@ -5155,20 +5131,20 @@ fn draw_animation_section(ui: &mut egui::Ui, state: &mut EditorState, cs: &mut C
                                         egui::RichText::new(&meta.id)
                                             .small()
                                             .monospace()
-                                            .color(theme::TEXT_DIM),
+                                            .color(theme::INK_MUTED),
                                     );
                                     if meta.length_s > 0.01 {
                                         ui.label(
                                             egui::RichText::new(format!("• {:.2}s", meta.length_s))
                                                 .small()
-                                                .color(theme::TEXT_DIM),
+                                                .color(theme::INK_MUTED),
                                         );
                                     }
                                     if let Some(weapon) = meta.weapon_tag {
                                         ui.label(
                                             egui::RichText::new(format!("• {weapon}"))
                                                 .small()
-                                                .color(theme::TEXT_DIM),
+                                                .color(theme::INK_MUTED),
                                         );
                                     }
                                 });
@@ -5525,6 +5501,7 @@ pub mod probes {
 
     fn model(nodes: Vec<NodeIr>, meshes: Vec<MeshIr>, lights: Vec<LightIr>) -> ModelIr {
         ModelIr {
+            id: 0,
             name: "test".to_string(),
             supermodel: None,
             nodes,

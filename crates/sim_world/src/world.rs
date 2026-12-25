@@ -1,6 +1,7 @@
 //! Shared combat world resources and deterministic targeting/geometry helpers
 //! needed by `combat.bolts` and later extracted combat stages.
 
+use crate::math::DetFloat as _;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -408,7 +409,7 @@ impl Reached {
         Reached {
             id,
             chest,
-            bottom: bottom.min(chest[2]),
+            bottom: bottom.fmin(chest[2]),
         }
     }
 

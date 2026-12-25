@@ -452,13 +452,7 @@ pub(crate) fn run(
                 (free, free_keep, free_dark)
             },
         ),
-        Verb::DetailBake(args) => {
-            let profile = match crate::cli_profile::load_flag(profile_flag) {
-                Ok(loaded) => loaded,
-                Err(code) => return code,
-            };
-            crate::editor_tools::detail_bake(args, profile.as_deref())
-        }
+        Verb::DetailBake(args) => crate::editor_tools::detail_bake(args, profile_flag),
         Verb::Clips { game } => clips::run(&discover(), &game),
         Verb::Sweep {
             game,
@@ -612,6 +606,7 @@ pub(crate) fn run(
                     powers: _,
                     force_points: _,
                     items,
+                    equip: _,
                     talk,
                     dialog,
                     party,
@@ -633,6 +628,8 @@ pub(crate) fn run(
                         read_ms: 0,
                         added: None,
                         placed_party: Vec::new(),
+                        quests: Vec::new(),
+                        after_ms: None,
                     },
                 )
             }
@@ -970,7 +967,8 @@ pub(crate) fn run(
             CombatVerb::Bosses { verb } => boss_verbs::bosses(&discover(), &verb),
         },
         Verb::Net { verb } => match verb {
-            NetVerb::Probes => net_verbs::probes(),
+            NetVerb::Probes { only } => net_verbs::probes(only.as_deref()),
+            NetVerb::Cells(args) => net_verbs::cells(&args),
             NetVerb::Feel { host, player } => net_feel_verb::feel_verb(&host, &player),
             NetVerb::Margins { seconds, rtt, only } => {
                 net_margins_verb::margins(seconds, &rtt, only.as_deref())
@@ -982,6 +980,42 @@ pub(crate) fn run(
                 back,
                 sample,
             } => net_bandwidth_verb::bandwidth(&discover(), &recording, (every, &back, sample)),
+            NetVerb::Crafts {
+                ships,
+                loss,
+                seconds,
+                seed,
+            } => net_cells_verb::crafts(&ships, &loss, seconds, seed),
+            NetVerb::Pilot {
+                space,
+                interior,
+                ping,
+                count,
+            } => net_cells_verb::pilot(&discover(), &space, &interior, ping, count),
+            NetVerb::SnapshotTime {
+                recording,
+                entities,
+                rounds,
+            } => net_cells_verb::snapshot_time(&discover(), &recording, &entities, rounds),
+            NetVerb::HostTime { creatures } => net_cells_verb::host_time(&creatures),
+            NetVerb::ClientTime { creatures } => net_cells_verb::client_time(&creatures),
+            NetVerb::HostCells(args) => net_host_cells_verb::host_cells(&args),
+            NetVerb::Places {
+                game,
+                modules,
+                characters,
+                seconds,
+                threads,
+                at_real_speed,
+            } => {
+                let plan = universe_host::probes::Plan {
+                    characters,
+                    seconds,
+                    threads,
+                    at_real_speed,
+                };
+                net_cells_verb::places(&discover(), &game, &modules, &plan)
+            }
             NetVerb::Session { only, soak_minutes } => {
                 net_session_verb::session(&discover(), only.as_deref(), soak_minutes)
             }
@@ -1548,7 +1582,14 @@ pub(crate) enum CombatVerb {
 pub(crate) enum NetVerb {
     /// The network core's probes: reliable delivery under loss, RTT, the
     /// handshake and its refusals, decoders against corrupt bytes.
-    Probes,
+    Probes {
+        /// Only the groups and the sessions with cells whose name contains this
+        #[arg(long)]
+        only: Option<String>,
+    },
+    /// The long experiments on sessions with several cells: four players with a
+    /// bad connection, and a player who sends lies
+    Cells(net_verbs::CellsArgs),
     /// The snapshot codec over recorded runs: every snapshot rebuilt from
     /// every baseline, delta sizes, and corrupt frames.
     Codec,
@@ -1581,6 +1622,83 @@ pub(crate) enum NetVerb {
     Feel {
         host: std::path::PathBuf,
         player: std::path::PathBuf,
+    },
+    /// The bytes that a battle with many ships takes, for one player
+    Crafts {
+        /// How many ships
+        #[arg(long, value_delimiter = ',', default_value = "64,300")]
+        ships: Vec<usize>,
+        /// How many datagrams are lost
+        #[arg(long, default_value = "5%")]
+        loss: String,
+        #[arg(long, default_value_t = 60)]
+        seconds: u64,
+        #[arg(long, default_value_t = 1)]
+        seed: u64,
+    },
+    /// How long a client's correction takes when it predicts in one cell and
+    /// a second cell is active
+    Pilot {
+        /// A recording that stands for the cell round the ship
+        space: std::path::PathBuf,
+        /// A recording that stands for the ship's interior
+        interior: std::path::PathBuf,
+        /// Round trip, ms
+        #[arg(long, default_value_t = 250)]
+        ping: u64,
+        /// How many corrections
+        #[arg(long, default_value_t = 1000)]
+        count: usize,
+    },
+    /// How long each step takes from a world's snapshot to the world that a
+    /// client restores, by the number of entities
+    SnapshotTime {
+        /// A recording with creatures
+        recording: std::path::PathBuf,
+        #[arg(long, value_delimiter = ',', default_value = "100,500,1000,5000")]
+        entities: Vec<usize>,
+        #[arg(long, default_value_t = 200)]
+        rounds: usize,
+    },
+    /// How long a host with two cells takes for a step and for the sends to one
+    /// player and to eight, by the number of creatures
+    HostTime {
+        #[arg(long, value_delimiter = ',', default_value = "6,50,190")]
+        creatures: Vec<u32>,
+    },
+    /// How long the game's client takes for a frame with one cell, with two and
+    /// with four, by the number of creatures in each of them
+    ClientTime {
+        #[arg(long, value_delimiter = ',', default_value = "4,75,150")]
+        creatures: Vec<u32>,
+    },
+    /// A host without a picture, whose players walk through a doorway from one
+    /// module into another (`cargo xtask duo --cells`)
+    HostCells(net_host_cells_verb::HostCellsArgs),
+    /// How long a host takes for a tick when every player is in a module of
+    /// their own
+    Places {
+        /// `k1` or `tsl`
+        #[arg(long, default_value = "k1")]
+        game: String,
+        /// One player plays in each of these modules
+        #[arg(
+            long,
+            value_delimiter = ',',
+            default_value = "tar_m02aa,danm13,tat_m17aa,kas_m22aa,manm26aa,korr_m33aa"
+        )]
+        modules: Vec<String>,
+        /// The characters that are alive in each module at least
+        #[arg(long, default_value_t = 40)]
+        characters: usize,
+        #[arg(long, default_value_t = 30.0)]
+        seconds: f64,
+        /// The threads that step the modules, or as many as the game uses
+        #[arg(long)]
+        threads: Option<usize>,
+        /// Each tick begins when it would in a game
+        #[arg(long)]
+        at_real_speed: bool,
     },
     /// What a host's snapshots cost a client, from one of its recordings:
     /// KB/s by baseline age, by entity kind and by record field group

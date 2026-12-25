@@ -82,7 +82,7 @@ impl<'a> Row<'a> {
         if ui.is_rect_visible(rect) {
             let painter = ui.painter();
             let moved = (*value - self.rest).abs() > 1e-4;
-            let color = if moved { theme::TEXT } else { theme::TEXT_DIM };
+            let color = if moved { theme::INK } else { theme::INK_MUTED };
             painter.with_clip_rect(name).text(
                 name.left_center(),
                 Align2::LEFT_CENTER,
@@ -94,7 +94,7 @@ impl<'a> Row<'a> {
             let line = |from: f32, to: f32, half: f32| {
                 Rect::from_min_max(pos2(from.min(to), y - half), pos2(from.max(to), y + half))
             };
-            painter.rect_filled(line(bar.min.x, bar.max.x, 1.5), 1.5, theme::DIVIDER);
+            painter.rect_filled(line(bar.min.x, bar.max.x, 1.5), 1.5, theme::LINE);
             let tick = |x: f32, half: f32, color: Color32| {
                 painter.vline(x, (y - half)..=(y + half), Stroke::new(1.0, color));
             };
@@ -103,15 +103,15 @@ impl<'a> Row<'a> {
                     tick(place(edge), 5.0, theme::WARN);
                 }
             }
-            tick(place(self.rest), 4.0, theme::BORDER);
+            tick(place(self.rest), 4.0, theme::CONTROL_BORDER);
             let far = *value < self.natural.0 - 1e-4 || *value > self.natural.1 + 1e-4;
-            let color = if far { theme::WARN } else { theme::ACCENT };
+            let color = if far { theme::WARN } else { theme::INK_BRIGHT };
             painter.rect_filled(line(place(self.rest), place(*value), 1.5), 1.5, color);
             let held = on_bar.hovered() || on_bar.dragged();
             let handle = if moved || held {
                 color
             } else {
-                theme::TEXT_DIM
+                theme::INK_MUTED
             };
             painter.circle_filled(pos2(place(*value), y), if held { 6.5 } else { 5.5 }, handle);
         }
@@ -152,7 +152,7 @@ pub(super) fn group(
             toggled = ui.add(name).clicked();
             if changed {
                 let (dot, _) = ui.allocate_exact_size(vec2(6.0, 6.0), Sense::hover());
-                ui.painter().circle_filled(dot.center(), 3.0, theme::ACCENT);
+                ui.painter().circle_filled(dot.center(), 3.0, theme::INK_BRIGHT);
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if changed {
@@ -206,11 +206,11 @@ pub(super) fn colors(
             let (rect, on) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::click());
             let chosen = (0..3).all(|i| (swatch.value[i] - now[i]).abs() < 0.004);
             let edge = if chosen {
-                Stroke::new(2.0, theme::ACCENT)
+                Stroke::new(2.0, theme::INK_BRIGHT)
             } else if on.hovered() {
-                Stroke::new(1.0, theme::TEXT_DIM)
+                Stroke::new(1.0, theme::INK_MUTED)
             } else {
-                Stroke::new(1.0, theme::DIVIDER)
+                Stroke::new(1.0, theme::LINE)
             };
             ui.painter().rect(
                 rect,
@@ -250,20 +250,20 @@ pub(super) fn tile(
     }
     let painter = ui.painter().with_clip_rect(rect.expand(1.0));
     let face = Rect::from_min_size(rect.min, size);
-    painter.rect_filled(face, 4.0, theme::RAISED);
+    painter.rect_filled(face, 4.0, theme::SURFACE_RAISED);
     if let Some(picture) = picture {
         let whole = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
         painter.image(picture.id(), face.shrink(1.0), whole, Color32::WHITE);
     }
     let edge = if chosen {
-        Stroke::new(2.0, theme::ACCENT)
+        Stroke::new(2.0, theme::INK_BRIGHT)
     } else if on.hovered() {
-        Stroke::new(1.0, theme::TEXT)
+        Stroke::new(1.0, theme::INK)
     } else {
-        Stroke::new(1.0, theme::DIVIDER)
+        Stroke::new(1.0, theme::LINE)
     };
     painter.rect_stroke(face, 4.0, edge, StrokeKind::Inside);
-    let color = if chosen { theme::TEXT } else { theme::TEXT_DIM };
+    let color = if chosen { theme::INK } else { theme::INK_MUTED };
     // A long name is written smaller, so that all of it can be read.
     let written = |size| painter.layout_no_wrap(label.into(), FontId::proportional(size), color);
     let mut text = written(12.0);

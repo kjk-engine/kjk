@@ -30,15 +30,16 @@ pub fn hung_head(models: &[Placed], body: usize) -> Option<usize> {
 pub(crate) fn matcher<'a>(
     head: &'a asset_odyssey::model::ModelIr,
     rigid: &'a crate::viewer::HeadRigid,
-) -> impl FnMut(&Arc<AnimationIr>) -> Option<crate::scene::Unbound> + 'a {
-    let mut on_nodes = crate::scene::matcher(head);
+) -> impl Fn(&Arc<AnimationIr>) -> Option<Arc<crate::scene::Unbound>> + 'a {
     move |clip| {
         let held = crate::viewer::held_at_rest(clip, rigid.rest_turns.as_deref());
         let is_safe = (rigid.unsafe_nodes.as_deref())
             .is_none_or(|nodes| asset_odyssey::anim::clip_avoids_nodes(&held, nodes));
-        is_safe
-            .then(|| on_nodes(&crate::model_file::lids(&held, head, rigid.lids)))
-            .flatten()
+        if !is_safe || held.length <= 0.0 {
+            return None;
+        }
+        let held = crate::model_file::lids(&held, head, rigid.lids);
+        crate::scene::unbound(head, &held).map(Arc::new)
     }
 }
 
@@ -108,15 +109,16 @@ impl Face {
             return None;
         }
         let entities: Arc<[Entity]> = nodes.into();
-        let mut on_head = matcher(&head.ir, rigid);
-        let mut bind =
+        let on_head = matcher(&head.ir, rigid);
+        let bind =
             |clip: &Arc<AnimationIr>| match ahead.and_then(|ahead| ahead.on_head(&head.ir, clip)) {
-                Some(known) => known.as_ref()?.bind_to(&entities),
-                None => on_head(clip)?.bind_to(&entities),
+                Some(known) => known.as_ref()?.bind_shared(&entities),
+                None => on_head(clip)?.bind_shared(&entities),
             };
+        let mut seen = std::collections::HashSet::new();
         let mut bound: Vec<(Arc<AnimationIr>, Animator)> = Vec::new();
         for clip in clips {
-            if !bound.iter().any(|(body, _)| Arc::ptr_eq(body, clip))
+            if seen.insert(Arc::as_ptr(clip) as usize)
                 && let Some(animator) = bind(clip)
             {
                 bound.push((Arc::clone(clip), animator));
@@ -125,7 +127,7 @@ impl Face {
         Some(Face {
             rest,
             clips: bound,
-            idle: idle.map(|clip| clip.and_then(&mut bind)),
+            idle: idle.map(|clip| clip.and_then(&bind)),
             phase,
         })
     }

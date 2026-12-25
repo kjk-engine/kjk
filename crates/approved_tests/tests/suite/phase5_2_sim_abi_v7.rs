@@ -1511,7 +1511,7 @@ fn temp_round_mod_changes_all_saves_damage_and_attacks() {
     approved_tests::init_stage_plugins();
     let (mut world, a, _) = arena_two_fighters();
     let mut driver = ModDriver::install(&mut world, Hooks::default());
-    let first_id = world.script_state().next_effect;
+    let first_id = world.script_state().next_effect.peek();
     let (before, _) = driver.step(&mut world, move |_, host| {
         host.emit_sim_cmd(
             0,
@@ -1526,7 +1526,7 @@ fn temp_round_mod_changes_all_saves_damage_and_attacks() {
         host.read_combat_sheet(a.0).expect("sheet")
     });
     // Four bonuses, four effect ids.
-    assert_eq!(world.script_state().next_effect, first_id.wrapping_add(4));
+    assert_eq!(world.script_state().next_effect.peek(), first_id + 4);
     let (after, snap) = driver.step(&mut world, move |_, host| {
         host.read_combat_sheet(a.0).expect("sheet")
     });

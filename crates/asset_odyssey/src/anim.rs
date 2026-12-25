@@ -13,6 +13,7 @@
 //!   colour) is kept as its first row, by node: what a pose clip sets
 //!   (`charrec_light`'s alignment backdrops are clips of length 0).
 
+use fmt_odyssey::DetFloat as _;
 use fmt_odyssey::mdl::{self, Controller, Node};
 
 use crate::model::{Matrix, ModelIr};
@@ -146,29 +147,79 @@ impl AnimationIr {
     /// `p_kreiastunt` names its clips' root `p_kreiastunt01`, and Kreia
     /// gets up from the morgue's slab on them (`101kreia`).
     pub fn bind(&self, model: &ModelIr) -> Vec<Option<usize>> {
-        self.bind_by(&mut Names::of(model))
+        self.bind_under(model, None)
     }
 
-    /// `bind` for the model that `names` was made of. A character binds more
-    /// than 300 clips to its body and to its head, so one table for all of
-    /// them saves most of the time.
-    pub fn bind_by(&self, names: &mut Names) -> Vec<Option<usize>> {
-        let nodes = &names.model.nodes;
-        let mut bound = vec![None; nodes.len()];
-        let root = (self.root.as_deref()).filter(|root| names.find(root).is_some());
-        let found: Vec<Option<usize>> = (self.tracks.iter().enumerate())
-            .map(|(at, keys)| names.find_near(at, &keys.node))
-            .collect();
-        let under = root.map(|root| names.under(root));
-        for (track, node) in found.iter().enumerate() {
-            let Some(node) = *node else {
+    /// Like [`Self::bind`], but restricts binding to nodes at or under
+    /// `root_override` when provided (falling back to `self.root`), avoiding a
+    /// full `AnimationIr` clone when binding upper-body variants.
+    pub fn bind_under(&self, model: &ModelIr, root_override: Option<&str>) -> Vec<Option<usize>> {
+        let n_nodes = model.nodes.len();
+        let mut bound = vec![None; n_nodes];
+        if self.tracks.is_empty() || n_nodes == 0 {
+            return bound;
+        }
+        let ascii_hash = |s: &str| -> u32 {
+            let mut h = 0x811c_9dc5u32;
+            for b in s.bytes() {
+                h ^= u32::from(b.to_ascii_lowercase());
+                h = h.wrapping_mul(0x0100_0193);
+            }
+            h
+        };
+        let root = root_override
+            .or(self.root.as_deref())
+            .filter(|r| model.node_index(r).is_some());
+        let table = (self.tracks.len().saturating_mul(n_nodes) > 128
+            && n_nodes <= (u16::MAX as usize))
+            .then(|| {
+                let cap = (n_nodes * 2).next_power_of_two().max(16);
+                let mask = cap - 1;
+                let mut table = vec![u16::MAX; cap];
+                for (idx, node) in model.nodes.iter().enumerate() {
+                    let mut slot = (ascii_hash(&node.name) as usize) & mask;
+                    loop {
+                        let cur = table[slot];
+                        if cur == u16::MAX {
+                            table[slot] = idx as u16;
+                            break;
+                        }
+                        // Keep the first node with a given case-insensitive name, matching `position`.
+                        if model.nodes[cur as usize]
+                            .name
+                            .eq_ignore_ascii_case(&node.name)
+                        {
+                            break;
+                        }
+                        slot = (slot + 1) & mask;
+                    }
+                }
+                (table, mask)
+            });
+        for (track, keys) in self.tracks.iter().enumerate() {
+            let found = if let Some((ref table, mask)) = table {
+                let mut slot = (ascii_hash(&keys.node) as usize) & mask;
+                loop {
+                    let cur = table[slot];
+                    if cur == u16::MAX {
+                        break None;
+                    }
+                    let idx = cur as usize;
+                    if model.nodes[idx].name.eq_ignore_ascii_case(&keys.node) {
+                        break Some(idx);
+                    }
+                    slot = (slot + 1) & mask;
+                }
+            } else {
+                model.node_index(&keys.node)
+            };
+            let Some(node) = found else {
                 continue;
             };
-            if nodes[node].animated && under.is_none_or(|under| under[node]) {
+            if model.nodes[node].animated && root.is_none_or(|r| model.under(node, r)) {
                 bound[node] = Some(track);
             }
         }
-        names.last = found;
         bound
     }
 
@@ -193,76 +244,6 @@ impl AnimationIr {
             .and_then(|track| sample_orientation(&track.orientations, at))
             .unwrap_or(rest_turn);
         (place, turn)
-    }
-}
-
-/// The nodes of a model by their names, for many clips in a row
-/// (`AnimationIr::bind_by`). It answers as `ModelIr::node_index` and
-/// `ModelIr::under` do.
-pub struct Names<'a> {
-    model: &'a ModelIr,
-    /// Every node by the sum of its name (`name_sum`), then by its number.
-    sums: Vec<(u64, usize)>,
-    /// The nodes of the last clip's tracks. The clips of one model mostly
-    /// list the same nodes in the same order.
-    last: Vec<Option<usize>>,
-    /// For each root that a clip asked for, whether a node is at or under it.
-    under: Vec<(String, Vec<bool>)>,
-}
-
-/// A sum of the letters of `name`, the same for capital and small letters.
-fn name_sum(name: &str) -> u64 {
-    name.bytes().fold(0xcbf2_9ce4_8422_2325, |sum, letter| {
-        (sum ^ u64::from(letter.to_ascii_lowercase())).wrapping_mul(0x0100_0000_01b3)
-    })
-}
-
-impl<'a> Names<'a> {
-    pub fn of(model: &'a ModelIr) -> Names<'a> {
-        let mut sums: Vec<(u64, usize)> = (model.nodes.iter().enumerate())
-            .map(|(index, node)| (name_sum(&node.name), index))
-            .collect();
-        sums.sort_unstable();
-        Names {
-            model,
-            sums,
-            last: Vec::new(),
-            under: Vec::new(),
-        }
-    }
-
-    fn is(&self, node: usize, name: &str) -> bool {
-        self.model.nodes[node].name.eq_ignore_ascii_case(name)
-    }
-
-    /// The first node named `name`.
-    fn find(&self, name: &str) -> Option<usize> {
-        let sum = name_sum(name);
-        let first = self.sums.partition_point(|&(own, _)| own < sum);
-        (self.sums[first..].iter())
-            .take_while(|&&(own, _)| own == sum)
-            .map(|&(_, node)| node)
-            .find(|&node| self.is(node, name))
-    }
-
-    /// `find`, which looks first at the node that track `at` of the last clip
-    /// had. That node was the first one of its name.
-    fn find_near(&self, at: usize, name: &str) -> Option<usize> {
-        let near = self.last.get(at).copied().flatten();
-        near.filter(|&node| self.is(node, name))
-            .or_else(|| self.find(name))
-    }
-
-    /// Whether each node is at or under a node named `root`.
-    fn under(&mut self, root: &str) -> &[bool] {
-        let known = self.under.iter().position(|(name, _)| name == root);
-        let at = known.unwrap_or_else(|| {
-            let nodes = 0..self.model.nodes.len();
-            let under = nodes.map(|node| self.model.under(node, root)).collect();
-            self.under.push((root.to_string(), under));
-            self.under.len() - 1
-        });
-        &self.under[at].1
     }
 }
 
@@ -569,7 +550,7 @@ pub fn sample_position(keys: &[(f32, [f32; 3])], time: f32) -> Option<[f32; 3]> 
     }
     let next = keys.iter().position(|(t, _)| *t > time)?;
     let (a, b) = (keys[next - 1], keys[next]);
-    let f = (time - a.0) / (b.0 - a.0).max(f32::EPSILON);
+    let f = (time - a.0) / (b.0 - a.0).fmax(f32::EPSILON);
     Some([0, 1, 2].map(|i| a.1[i] + (b.1[i] - a.1[i]) * f))
 }
 
@@ -585,7 +566,7 @@ pub fn sample_orientation(keys: &[(f32, [f32; 4])], time: f32) -> Option<[f32; 4
     }
     let next = keys.iter().position(|(t, _)| *t > time)?;
     let (a, b) = (keys[next - 1], keys[next]);
-    let f = (time - a.0) / (b.0 - a.0).max(f32::EPSILON);
+    let f = (time - a.0) / (b.0 - a.0).fmax(f32::EPSILON);
     let dot: f32 = (0..4).map(|i| a.1[i] * b.1[i]).sum();
     let sign = if dot < 0.0 { -1.0 } else { 1.0 };
     let q = [0, 1, 2, 3].map(|i| a.1[i] * (1.0 - f) + sign * b.1[i] * f);
@@ -594,6 +575,6 @@ pub fn sample_orientation(keys: &[(f32, [f32; 4])], time: f32) -> Option<[f32; 4
         .map(|v| v * v)
         .sum::<f32>()
         .sqrt()
-        .max(f32::EPSILON);
+        .fmax(f32::EPSILON);
     Some(q.map(|v| v / length))
 }

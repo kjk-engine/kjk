@@ -587,7 +587,7 @@ impl Plugin for VisualSettingsPlugin {
                 Update,
                 follow_area_without_settings
                     .run_if(not(resource_exists::<crate::settings::Settings>))
-                    .run_if(resource_exists_and_changed::<crate::scene::SceneContent>),
+                    .run_if(crate::scene::primary_scene_changed),
             );
     }
 }
@@ -596,11 +596,12 @@ impl Plugin for VisualSettingsPlugin {
 /// file still tunes the default visual settings. With the settings,
 /// `settings::follow_area` does this.
 fn follow_area_without_settings(
-    scene: Res<crate::scene::SceneContent>,
+    primary: crate::scene::PrimaryScene,
     mut visual: ResMut<VisualSettings>,
     mut area_visual: ResMut<AreaVisual>,
 ) {
-    let area = (scene.0.look.as_ref()).map_or_else(AreaVisual::default, |look| look.visual);
+    let Some(scene) = primary.get() else { return };
+    let area = (scene.look.as_ref()).map_or_else(AreaVisual::default, |look| look.visual);
     area_visual.set_if_neq(area);
     visual.set_if_neq(resolve(VisualSettings::defaults(), &area));
 }

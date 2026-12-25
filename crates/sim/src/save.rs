@@ -946,7 +946,8 @@ fn read_row_labels(input: &mut Reader) -> Result<Vec<(u16, String)>, DecodeError
 /// Fits `snapshot`, made with the sets `was`, to `level`'s sets
 /// (`Snapshot::fit_stances`). The sets it is fitted to are the level's when
 /// the snapshot's rules are MDA, and none under JA's rules, as
-/// `SimWorld::stance_ids` gives them. Returns those sets and the names of the
+/// `SimWorld::stance_ids` gives them. In a level without Jedi Academy's
+/// skeleton no fighter keeps a pose. Returns those sets and the names of the
 /// sets that are gone.
 fn fit_snapshot(
     snapshot: &mut Snapshot,
@@ -1084,13 +1085,13 @@ fn fit_components(snapshot: &mut Snapshot, level: &Level) -> Vec<String> {
     }
     let mut gone = Vec::new();
     crate::components::fit_sections(
-        &mut snapshot.mod_components,
+        snapshot.mod_components.as_mut_vec(),
         crate::hooks::ComponentSync::AllPeers,
         &descriptors,
         &mut gone,
     );
     crate::components::fit_sections(
-        &mut snapshot.authority_components,
+        snapshot.authority_components.as_mut_vec(),
         crate::hooks::ComponentSync::AuthorityOnly,
         &descriptors,
         &mut gone,
@@ -1469,7 +1470,7 @@ impl Save {
                         }
                     }
                 }
-                let (mod_kv, authority_kv) = kv.to_sections();
+                let (mod_kv, authority_kv) = kv.to_shared_sections();
                 snapshot.mod_kv = mod_kv;
                 snapshot.authority_kv = authority_kv;
                 let (mod_comp, auth_comp) = components.to_sections();
@@ -1533,7 +1534,7 @@ impl Save {
                 roster: &mut roster,
                 // Only a module left lists creatures to make.
                 awaited: &mut Vec::new(),
-                next_id: &mut snapshot.next_id,
+                ids: &mut snapshot.ids,
                 snap: restamp.is_some(),
             };
             let report = reconcile(held, &level, &party);
@@ -1673,7 +1674,8 @@ impl Save {
         let members = self.script.party.members.clone();
         for npc in members.iter().filter(|npc| !wanted.contains(npc)) {
             let name = calls::dismiss(*npc)?;
-            (self.script.pending).push(crate::script::Pending::new(&name, crate::script::MODULE));
+            (self.script.pending)
+                .push_back(crate::script::Pending::new(&name, crate::script::MODULE));
         }
         for npc in wanted.iter().filter(|npc| !members.contains(npc)) {
             let npc = i32::from(*npc);
@@ -1686,7 +1688,8 @@ impl Save {
                 Call::Routine("AddPartyMember", 2),
             ];
             let name = calls::queued(&[step])?;
-            (self.script.pending).push(crate::script::Pending::new(&name, crate::script::MODULE));
+            (self.script.pending)
+                .push_back(crate::script::Pending::new(&name, crate::script::MODULE));
         }
         Ok(())
     }

@@ -16,6 +16,7 @@
 //!   Whirlwind, or stunned by an effect of Force Whirlwind's script takes no
 //!   damage from Force Wave, and the Jedi is still charged.
 
+use crate::math::DetFloat as _;
 use script_ncs::asm::{Expr, call, script};
 use script_ncs::catalog::Catalog;
 
@@ -313,7 +314,7 @@ impl Ground {
         }
     }
 
-    fn body(&mut self, who: SimId) -> Result<crate::motion::MotionState, String> {
+    pub(super) fn body(&mut self, who: SimId) -> Result<crate::motion::MotionState, String> {
         let mut bodies = self.world.world.query::<(&Id, &Player)>();
         bodies
             .iter(&self.world.world)
@@ -394,7 +395,7 @@ fn jump_cost(rank: u8, pool: u16) -> Result<(i32, f32), String> {
         for _ in 0..ms / u64::from(MSEC) {
             ground.no_regeneration(me);
             ground.step(command);
-            peak = peak.max(ground.body(me)?.origin[2] - floor);
+            peak = peak.fmax(ground.body(me)?.origin[2] - floor);
         }
     }
     Ok((full - ground.fighter(me)?.fp, peak))
@@ -830,7 +831,7 @@ fn husk_ground(powers: &[u16], extra_cost: i32) -> Result<Ground, String> {
 
 fn run_script(ground: &mut Ground, name: &str) {
     let mut state = ground.world.script_state().clone();
-    state.pending.push(crate::script::Pending::new(
+    state.pending.push_back(crate::script::Pending::new(
         name,
         script_ncs::vm::ObjectId(ground.jedi.0),
     ));

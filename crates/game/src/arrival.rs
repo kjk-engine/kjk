@@ -27,6 +27,7 @@ use bevy::platform::hash::FixedHasher;
 use bevy::prelude::*;
 use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, poll_once};
 
+use crate::asset_shelf::Shelf;
 use crate::material_maps::{AreaMaps, Counted, SurfaceKind};
 use crate::scene::{MeshShelf, SharedImages};
 use crate::viewer::Placed;
@@ -88,10 +89,12 @@ pub fn mesh_of(ir: &ModelIr, part: &MeshIr, purpose: Purpose) -> Mesh {
 
 /// The key of the mesh `part` of `ir` in `SharedImages::body_meshes`. The name
 /// of a dressed body says what its meshes hold. Any other model may change
-/// under the same name, so its key also holds a sum of the mesh.
+/// under the same name, so its key also holds a sum of the mesh. So does the
+/// key of a mesh that a mod draws in the place of the model's own
+/// (`replacement`).
 pub fn key(ir: &ModelIr, part: &MeshIr, purpose: Purpose) -> [u8; 32] {
     let number = ir.meshes.iter().position(|own| std::ptr::eq(own, part));
-    let sum = (!ir.name.contains(MADE)).then(|| {
+    let sum = (number.is_none() || !ir.name.contains(MADE)).then(|| {
         let mut sum = FixedHasher.build_hasher();
         let mut numbers = |numbers: &[f32]| {
             numbers
@@ -168,6 +171,37 @@ pub(crate) fn keep(kept: &mut BTreeMap<String, TextureIr>, new: BTreeMap<String,
         }
     }
     let_go(spare);
+}
+
+/// Adds the textures `new` of models that `scene` spawned in play to its
+/// textures, without their pixels, which the graphics card has. An emitter or
+/// another effect of a model still reads the pixels, so the textures of those
+/// keep them. A texture that `scene` kept without pixels gets them back when
+/// such an effect needs them now. What is left over is let go.
+pub(crate) fn keep_drawn(scene: &mut crate::viewer::LoadedScene, new: BTreeMap<String, TextureIr>) {
+    let effects: std::collections::HashSet<String> = (scene.own_fx.iter())
+        .flat_map(|own| crate::model_fx::texture_names((&own.fx, &own.chunks)))
+        .cloned()
+        .collect();
+    let (mut pixels, mut spare) = (Vec::new(), Vec::new());
+    for (name, mut texture) in new {
+        let needed = effects.contains(name.as_str());
+        if !needed {
+            pixels.push(crate::viewer::take_texture_pixels(&mut texture));
+        }
+        match scene.textures.entry(name) {
+            Entry::Vacant(place) => {
+                place.insert(texture);
+            }
+            Entry::Occupied(mut place)
+                if needed && place.get().mips.is_empty() && place.get().faces.is_empty() =>
+            {
+                spare.push(place.insert(texture));
+            }
+            Entry::Occupied(_) => spare.push(texture),
+        }
+    }
+    let_go((pixels, spare));
 }
 
 /// A character on its way into the scene. It is read on another thread first,
@@ -336,7 +370,7 @@ impl Cargo {
         &mut self,
         textures: &BTreeMap<String, TextureIr>,
         shared: &SharedImages,
-        (images, meshes): (&mut Assets<Image>, &mut Assets<Mesh>),
+        (images, meshes): (&mut Assets<Image>, &mut dyn Shelf<Mesh>),
         room: &mut Room,
     ) -> bool {
         if !self.portions {

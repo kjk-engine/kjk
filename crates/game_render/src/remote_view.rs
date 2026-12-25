@@ -33,7 +33,7 @@ use kjk_game::fx_model::{Spawned, Spawning};
 use kjk_game::heat_haze::HeatHazeMaterial;
 use kjk_game::model_spawn::Batch;
 use kjk_game::play_view::OwnRemote;
-use kjk_game::scene::{SceneContent, SceneRoot};
+use kjk_game::scene::{PrimaryScene, SceneRoot};
 use kjk_game::script_fx::{HookVisual, HookVisuals, Loaded, Place, Read};
 use kjk_game::sim_host::{OwnSeat, PresentedSnapshot, SceneSwap, view_ms};
 use kjk_game::sound::{Cue, Cues};
@@ -91,7 +91,7 @@ pub(crate) fn uninstall(world: &mut World) {
 
 /// TSL's remote and its textures, from TSL's own data.
 fn read_remote() -> Read {
-    let install = kjk_game::installs::open(&kjk_game::discover(), vfs::Game::Kotor2).ok()?;
+    let install = kjk_game::installs::open_played(&kjk_game::discover(), vfs::Game::Kotor2).ok()?;
     let resolver = install.base().ok()?;
     let table = resolver.two_da("appearance")?;
     let row = (0..table.cells.len())
@@ -129,7 +129,7 @@ fn draw(
     mut view: ResMut<RemoteView>,
     presented: Res<PresentedSnapshot>,
     swap: Res<SceneSwap>,
-    scene: Res<SceneContent>,
+    primary: PrimaryScene,
     roots: Query<Entity, With<SceneRoot>>,
     (mut assets, mut hazes): (ModelAssets, ResMut<Assets<HeatHazeMaterial>>),
     mut transforms: Query<&mut Transform>,
@@ -224,7 +224,9 @@ fn draw(
         Loaded::Loading(AsyncComputeTaskPool::get().spawn(async { read_remote() }))
     });
     let model = model.poll().cloned().flatten();
-    if let (Some((model, textures)), Some(root)) = (&model, roots.iter().next()) {
+    if let (Some(scene), Some((model, textures)), Some(root)) =
+        (primary.get(), &model, roots.iter().next())
+    {
         for seat in flying.keys() {
             if view.live.contains_key(seat) {
                 continue;
@@ -232,14 +234,15 @@ fn draw(
             let mut spawning = Spawning {
                 spawner: crate::render_hub::batch_spawner(
                     &mut assets,
-                    (textures, Some(&scene.0.images)),
-                    scene.0.area_light(),
+                    (textures, Some(&scene.images)),
+                    scene.area_light(),
                     Batch::default(),
                     None,
+                    primary.cell().unwrap_or(kjk_game::scene::RenderCell::NONE),
                 ),
                 hazes: &mut hazes,
                 textures,
-                lit: scene.0.lit,
+                lit: scene.lit,
                 root,
                 seed: u32::from(seat.0) | 1,
                 commands: &mut commands,

@@ -219,6 +219,7 @@ fn solver_honors_profile_order_tie_breaking_dependencies_and_errors() {
             },
         ],
         Some(Game::Kotor1),
+        &approved_tests::engine(Some(Game::Kotor1)),
     )
     .expect("profile index 0 first");
     assert_eq!(order1.mods[0].manifest.id, "zeta");
@@ -239,6 +240,7 @@ fn solver_honors_profile_order_tie_breaking_dependencies_and_errors() {
             },
         ],
         Some(Game::Kotor1),
+        &approved_tests::engine(Some(Game::Kotor1)),
     )
     .expect("profile index 2 first");
     assert_eq!(order2.mods[0].manifest.id, "alpha");
@@ -261,6 +263,7 @@ fn solver_honors_profile_order_tie_breaking_dependencies_and_errors() {
             },
         ],
         Some(Game::Kotor1),
+        &approved_tests::engine(Some(Game::Kotor1)),
     )
     .expect("optional_after enforces second before first");
     assert_eq!(dep_order.mods[0].manifest.id, "second");
@@ -274,6 +277,7 @@ fn solver_honors_profile_order_tie_breaking_dependencies_and_errors() {
             profile_index: Some(0),
         }],
         Some(Game::Kotor1),
+        &approved_tests::engine(Some(Game::Kotor1)),
     )
     .expect_err("missing dep");
     assert!(matches!(err_missing, SolveError::MissingDependency { .. }));
@@ -293,6 +297,7 @@ fn solver_honors_profile_order_tie_breaking_dependencies_and_errors() {
             },
         ],
         Some(Game::Kotor1),
+        &approved_tests::engine(Some(Game::Kotor1)),
     )
     .expect_err("conflict");
     assert!(matches!(err_conflict, SolveError::Conflict { .. }));
@@ -312,6 +317,7 @@ fn solver_honors_profile_order_tie_breaking_dependencies_and_errors() {
             },
         ],
         Some(Game::Kotor1),
+        &approved_tests::engine(Some(Game::Kotor1)),
     )
     .expect_err("cycle");
     assert!(matches!(err_cycle, SolveError::Cycle(_)));
@@ -324,6 +330,7 @@ fn solver_honors_profile_order_tie_breaking_dependencies_and_errors() {
             profile_index: Some(0),
         }],
         Some(Game::Kotor1),
+        &approved_tests::engine(Some(Game::Kotor1)),
     )
     .expect_err("wrong game");
     assert!(matches!(err_game, SolveError::WrongGame { .. }));
@@ -903,6 +910,42 @@ fn gff_field_label_validation_and_offline_patch_checks() {
     let _ = fs::remove_dir_all(&root);
 }
 
+/// The work for one record does not grow with the number of the other records.
+/// Each field used to look at the fields of every record, and a mod with
+/// 40,000 records took 43 seconds. Now it takes less than 2 seconds.
+#[test]
+fn many_records_merge_in_a_short_time() {
+    let root = make_temp_root("many-records");
+    let index = build_synthetic_install(&root.join("install"));
+    let base = Resolver::base(Game::Kotor1, &index, TextureQuality::High).expect("base");
+    let records: String = (0..40_000)
+        .map(|at| {
+            format!(
+                "[[records]]\nrecord = \"k1:override/uti/it_{at:06}\"\n[records.fields]\nBaseItem = 10\nCost = {at}\n"
+            )
+        })
+        .collect();
+    let patches = parse_record_toml(&records, "many.rec.toml").expect("the records");
+    let begun = std::time::Instant::now();
+    let db = RecordDB::build_from_patches(
+        Game::Kotor1,
+        &index,
+        &base,
+        &[],
+        &[("ours".into(), patches)],
+    )
+    .expect("merges the records");
+    let took = begun.elapsed();
+    assert!(took.as_secs() < 20, "{took:?}");
+    assert!(db.conflicts().is_empty());
+    let last = RecordId::parse("k1:override/uti/it_039999").expect("an id");
+    let origin = db
+        .provenance(&last, "cost")
+        .expect("where the field is from");
+    assert_eq!(origin.mod_id, "ours");
+    let _ = fs::remove_dir_all(&root);
+}
+
 #[test]
 fn conflict_detection_delete_edit_nested_paths_and_clean_list_add() {
     approved_tests::init_stage_plugins();
@@ -1105,6 +1148,47 @@ fn conflict_detection_delete_edit_nested_paths_and_clean_list_add() {
     let _ = fs::remove_dir_all(&root);
 }
 
+/// One record can set a whole field and a part of it. The game applies the
+/// whole field first, whatever the capitals of the names are, so the part
+/// always counts.
+#[test]
+fn a_whole_field_applies_before_its_parts() {
+    approved_tests::init_stage_plugins();
+    let root = make_temp_root("whole-first");
+    let index = build_synthetic_install(&root.join("install"));
+    let base = Resolver::base(Game::Kotor1, &index, TextureQuality::High).unwrap();
+    for fields in [
+        "sub = { Leaf = 1, Other = 2, __struct_id = 7 }\n\"Sub.Leaf\" = 3",
+        "Sub = { Leaf = 1, Other = 2 }\n\"sub.leaf\" = 3\n\"sub.__struct_id\" = 7",
+    ] {
+        let text = format!("record = \"k1:override/uti/global_sword\"\n[fields]\n{fields}\n");
+        let patches = parse_record_toml(&text, "a.rec.toml").unwrap();
+        let mods = [("mod_a".to_string(), patches)];
+        let db = RecordDB::build_from_patches(Game::Kotor1, &index, &base, &[], &mods).unwrap();
+        assert!(db.conflicts().is_empty(), "{:?}", db.conflicts());
+        let layer = db.global_layer().unwrap();
+        let bytes = base.with_layer(layer).read("global_sword", ResType::UTI);
+        let sword = Gff::parse(&bytes.unwrap()).unwrap();
+        let sub = (sword.root.fields.iter())
+            .find(|field| field.label.eq_ignore_ascii_case(b"sub"))
+            .expect("the field");
+        let GffValue::Struct(sub) = &sub.value else {
+            panic!("{sub:?}");
+        };
+        assert_eq!(
+            (
+                sub.id,
+                sub.uint("Leaf"),
+                sub.uint("Other"),
+                sub.fields.len()
+            ),
+            (7, Some(3), Some(2), 2),
+            "{fields}"
+        );
+    }
+    let _ = fs::remove_dir_all(&root);
+}
+
 #[test]
 fn override_gff_refuses_module_only_and_module_gff_propagates_typo_error() {
     approved_tests::init_stage_plugins();
@@ -1181,6 +1265,7 @@ fn loaded_profile_preserves_plain_folder_rules_precedence() {
                 path: None,
                 namespace: None,
                 enabled: true,
+                hidden_files: Vec::new(),
             },
             ProfileLayer {
                 name: "manifest_mod".into(),
@@ -1188,6 +1273,7 @@ fn loaded_profile_preserves_plain_folder_rules_precedence() {
                 path: Some(PathBuf::from("mods/manifest_mod")),
                 namespace: None,
                 enabled: true,
+                hidden_files: Vec::new(),
             },
             ProfileLayer {
                 name: "plain_after".into(),
@@ -1195,8 +1281,11 @@ fn loaded_profile_preserves_plain_folder_rules_precedence() {
                 path: Some(PathBuf::from("mods/plain_after")),
                 namespace: None,
                 enabled: true,
+                hidden_files: Vec::new(),
             },
         ],
+        foundation: Default::default(),
+        manager: Default::default(),
     };
 
     let loaded =
@@ -1249,6 +1338,7 @@ engine_api = "0.1"
             profile_index: Some(0),
         }],
         Some(Game::Kotor1),
+        &approved_tests::engine(Some(Game::Kotor1)),
     )
     .expect_err("missing hard `after` must fail");
     assert!(matches!(
@@ -1271,6 +1361,7 @@ engine_api = "0.1"
             },
         ],
         Some(Game::Kotor1),
+        &approved_tests::engine(Some(Game::Kotor1)),
     )
     .expect("optional_after cycle against hard edge must be skipped cleanly");
     assert_eq!(order.mods[0].manifest.id, "b");
@@ -1291,6 +1382,7 @@ engine_api = "0.1"
             },
         ],
         Some(Game::Kotor1),
+        &approved_tests::engine(Some(Game::Kotor1)),
     )
     .expect("mutual optional_after must not fail");
     assert_eq!(mutual.mods.len(), 2);
@@ -1494,6 +1586,7 @@ fn record_db_profile_coop_parity_and_module_isolation_end_to_end() {
                 path: None,
                 namespace: None,
                 enabled: true,
+                hidden_files: Vec::new(),
             },
             ProfileLayer {
                 name: "pack".into(),
@@ -1501,8 +1594,11 @@ fn record_db_profile_coop_parity_and_module_isolation_end_to_end() {
                 path: Some(path),
                 namespace: None,
                 enabled: true,
+                hidden_files: Vec::new(),
             },
         ],
+        foundation: Default::default(),
+        manager: Default::default(),
     };
 
     let found = vfs::install_at(Game::Kotor1, &install_dir).expect("install");
@@ -1573,6 +1669,7 @@ fn record_db_profile_coop_parity_and_module_isolation_end_to_end() {
         name: name.to_string(),
         reconnect: None,
         client_mods: net::handshake::ClientModsSummary::default(),
+        target: Default::default(),
     };
 
     let host_peer = net::Peer::Local(0);

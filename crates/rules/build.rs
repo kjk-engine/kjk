@@ -55,7 +55,8 @@ const RULE_KEYS: [&str; 11] = [
 const APPLIES: [&str; 6] = ["spell", "feat", "skill", "baseitem", "class", "kind"];
 
 fn main() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/rules");
+    let manifest = std::env::var("CARGO_MANIFEST_DIR").expect("cargo sets it");
+    let root = Path::new(&manifest).join("../../data/rules");
     println!("cargo:rerun-if-changed={}", root.display());
     let mut files: Vec<PathBuf> = std::fs::read_dir(&root)
         .unwrap_or_else(|error| panic!("{}: {error}", root.display()))

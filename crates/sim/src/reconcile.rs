@@ -48,7 +48,7 @@
 //! them; a dropped entity's are left as a destroyed object's are (its queue
 //! goes at the next step, its locals and goods are not read again).
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::Arc;
 
@@ -133,14 +133,14 @@ fn key(kind: ObjectKind, template: &str, tag: &str) -> (ObjectKind, String, Stri
 /// n-th of it in `new`, so two alike keep their order. One marked `ANEW`
 /// counts among its alike but maps to nothing: its match is added.
 pub fn renumber(old: &[Origin], new: &[Arc<ObjectData>]) -> Renumber {
-    let mut found: HashMap<_, Vec<u32>> = HashMap::new();
+    let mut found: BTreeMap<_, Vec<u32>> = BTreeMap::new();
     for (at, object) in new.iter().enumerate() {
         found
             .entry(key(object.kind, &object.template, &object.tag))
             .or_default()
             .push(at as u32);
     }
-    let mut seen: HashMap<_, usize> = HashMap::new();
+    let mut seen: BTreeMap<_, usize> = BTreeMap::new();
     let map: Vec<Option<u32>> = old
         .iter()
         .map(|origin| {
@@ -152,7 +152,7 @@ pub fn renumber(old: &[Origin], new: &[Arc<ObjectData>]) -> Renumber {
             matched.filter(|_| !anew)
         })
         .collect();
-    let taken: HashSet<u32> = map.iter().flatten().copied().collect();
+    let taken: BTreeSet<u32> = map.iter().flatten().copied().collect();
     Renumber {
         added: (0..new.len() as u32)
             .filter(|at| !taken.contains(at))
@@ -170,8 +170,8 @@ pub struct Held<'a> {
     /// The creatures a story restore kept, which reconciling makes
     /// (`make_awaited`) and empties.
     pub awaited: &'a mut Vec<Awaited>,
-    /// The world's next id, which the new placements' entities take.
-    pub next_id: &'a mut u32,
+    /// Numbers the new placements' entities.
+    pub ids: &'a mut sim_world::NextId,
     /// Whether the level's data moved since the objects were saved
     /// (`Restamp`), which is when bodies it left unsupported are put back
     /// on the ground (`onto_ground`).
@@ -385,7 +385,8 @@ pub fn onto_ground(
         player.ground = rest.ground;
         player.in_air_anim = rest.in_air_anim;
         player.hold_ms = rest.hold_ms;
-        player.flags &= !(motion_flags::LAND_HOLD | motion_flags::KNOCKBACK_HOLD);
+        player.flags &=
+            !(motion_flags::LAND_HOLD | motion_flags::KNOCKBACK_HOLD | motion_flags::PUSHED);
         entity.position = math::scale(to, UNIT);
         entity.velocity = [0.0; 3];
     }
@@ -457,13 +458,7 @@ pub fn apply(
         held.entities.push(entity);
     }
     let instances = Instances::of(level, held.spawned);
-    let anew = crate::install::anew(
-        level,
-        &instances,
-        &renumber.added,
-        held.next_id,
-        held.entities,
-    );
+    let anew = crate::install::anew(level, &instances, &renumber.added, held.ids, held.entities);
     report.added = anew.iter().map(|entity| entity.id).collect();
     held.entities.extend(anew);
     report

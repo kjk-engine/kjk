@@ -61,9 +61,11 @@ fn plugin(app: &mut App) {
 #[cfg(feature = "probes")]
 const PROBES: &[ProbeGroup] = &[
     ("holograms", crate::glow_shell::hologram_probes),
+    ("glow shells", crate::glow_shell::probes),
     ("target glow", crate::target_glow::probes),
     ("bolt burns", crate::body_marks::probes),
     ("armour burns", crate::body_marks::armour_probes::probes),
+    ("severing", crate::severing::probes),
 ];
 #[cfg(not(feature = "probes"))]
 const PROBES: &[ProbeGroup] = &[];

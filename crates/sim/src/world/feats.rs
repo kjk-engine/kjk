@@ -227,7 +227,7 @@ fn scenario() -> Result<Ran, String> {
     for (at, actions) in steps.into_iter().enumerate() {
         let mut state = world.script_state().clone();
         match at {
-            1 => state.pending.push(crate::script::Pending::new(
+            1 => state.pending.push_back(crate::script::Pending::new(
                 GRANT,
                 script_ncs::vm::ObjectId(ally),
             )),
@@ -2540,7 +2540,7 @@ fn dialogue_feats() -> (&'static str, Result<String, String>) {
         for (slot, tag) in ["t3", "mand", "plain"].into_iter().enumerate() {
             let id = id_of(tag)?;
             let mut state = world.script_state().clone();
-            state.pending.push(crate::script::Pending::new(
+            state.pending.push_back(crate::script::Pending::new(
                 SCRIPT_NAME,
                 script_ncs::vm::ObjectId(id),
             ));

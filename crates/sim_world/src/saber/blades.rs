@@ -1,5 +1,6 @@
 //! Server skeleton playback state and blade trail types carried on `Fighter`.
 
+use crate::math::DetFloat as _;
 use crate::math::{self, Vec3};
 use crate::motion::{Anim, MotionState};
 use crate::saber::look::{self, Doing};
@@ -365,7 +366,7 @@ pub fn bolt_boxes_with_rules(
 ) -> impl Iterator<Item = (Vec3, Vec3)> {
     let reach = book.sabers.bolts.blade_reach;
     let along = math::sub(blade.tip, blade.muzzle);
-    let pieces = (math::length(along) / reach).ceil().max(1.0) as usize;
+    let pieces = (math::length(along) / reach).ceil().fmax(1.0) as usize;
     (0..=pieces).map(move |at| {
         let point = math::mad(blade.muzzle, at as f32 / pieces as f32, along);
         (point.map(|v| v - reach), point.map(|v| v + reach))

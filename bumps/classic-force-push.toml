@@ -1,0 +1,8 @@
+sim = "in Classic combat a Force power's own script finds its targets and knocks them back (`CastDelivery`, `world::slide`)"
+
+[formats]
+save = "a cast that deferred code keeps says who finds its targets and pushes them back: a real-time delivery or its own script (`script::Cast::delivery`)"
+replay = "a recording's scripts are in the new save format"
+
+[migrations]
+save = "old saves read `delivery = CastDelivery::RealTime`: a power cast before the save goes on as it began, and its script's push moves nobody"

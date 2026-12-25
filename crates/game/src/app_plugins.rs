@@ -38,6 +38,7 @@ pub fn engine<S, G>(
     #[cfg(feature = "fsr")]
     app.add_plugins(crate::fsr_pass::FsrPlugin);
     app.add_plugins(crate::frame_gen::FrameGenPlugin);
+    app.add_plugins(crate::view_cache::ViewCachePlugin);
     app.add_plugins(crate::latency::LatencyPlugin);
     app.add_plugins(crate::pass_times::PassTimesPlugin);
     laps.lap("engine (window, render device)");
@@ -205,7 +206,7 @@ pub fn screens<H: RenderHub, O>(app: &mut App, screens: Screens, menu_offers: im
             .world()
             .get_resource::<crate::session_flow::RunContext>()
             .and_then(|ctx| ctx.profile.as_ref().map(|(_, loaded)| loaded.profile.game))
-            .or_else(crate::menu_figure::newest_campaign)
+            .or_else(crate::screens::first_campaign)
             == Some(vfs::Game::Kotor2);
         let mut mod_inputs = session::mod_hooks::ModInputs::default();
         mod_inputs.merge_combat_modes(screens.combat_modes, initial_tsl);
@@ -285,9 +286,9 @@ pub fn screens<H: RenderHub, O>(app: &mut App, screens: Screens, menu_offers: im
 }
 
 /// The console with the run's commands (`commands`), the launch's
-/// timings, the lost device's report, the render facts, the perf server,
-/// the frames in flight and the pictures. A headless run with commands
-/// exits when they are done.
+/// timings, the lost device's report, the render facts, the video memory
+/// budget, the perf server, the frames in flight and the pictures. A
+/// headless run with commands exits when they are done.
 pub fn tools(app: &mut App, commands: Vec<console::Command>, headless: bool) {
     app.insert_resource(crate::console_view::Scripted(!commands.is_empty()));
     let exit_when_done = headless && !commands.is_empty();
@@ -299,6 +300,7 @@ pub fn tools(app: &mut App, commands: Vec<console::Command>, headless: bool) {
         crate::launch_times::LaunchTimesPlugin,
         crate::crash::DeviceLostPlugin,
         crate::render_facts::RenderFactsPlugin,
+        crate::video_memory::VideoMemoryPlugin,
         crate::perf_server::PerfServerPlugin,
         crate::frames_in_flight::FramesInFlightPlugin { headless },
         crate::picture::PicturePlugin,

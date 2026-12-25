@@ -407,7 +407,7 @@ fn mix(ui: &mut Ui, panel: &mut Panel, bank: &Arc<Bank>, creator: &mut Creator) 
                     let tab = ui.selectable_value(&mut panel.region, Some(region), capital(region));
                     if own {
                         let dot = tab.rect.right_top() + egui::vec2(-4.0, 5.0);
-                        ui.painter().circle_filled(dot, 2.5, theme::ACCENT);
+                        ui.painter().circle_filled(dot, 2.5, theme::INK_BRIGHT);
                         tab.on_hover_text("This region has faces of its own.");
                     }
                 }

@@ -290,11 +290,11 @@ fn none_in_a_grapple() -> Result<String, String> {
             ],
         );
         let mut state = ground.world.script_state().clone();
-        state.pending.push(Pending::new(MELEE, ObjectId(ally)));
+        state.pending.push_back(Pending::new(MELEE, ObjectId(ally)));
         ground.world.set_script_state(state);
         ground.step(&[Action::SwitchWeapons]);
         let mut state = ground.world.script_state().clone();
-        state.pending.push(Pending::new(SWAP, ObjectId(ally)));
+        state.pending.push_back(Pending::new(SWAP, ObjectId(ally)));
         ground.world.set_script_state(state);
         ground.step(&[]);
         ground.step(&[]);
@@ -578,7 +578,7 @@ fn routine() -> Result<String, String> {
             });
         }
         let mut state = ground.world.script_state().clone();
-        state.pending.push(Pending::new(SWAP, ObjectId(me)));
+        state.pending.push_back(Pending::new(SWAP, ObjectId(me)));
         ground.world.set_script_state(state);
         ground.step(&[]);
         let queue = ground

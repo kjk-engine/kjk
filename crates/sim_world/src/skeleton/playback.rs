@@ -2,6 +2,7 @@
 //! Ghoul2's timing as `docs/G2-SPEC.md` specifies it (without the
 //! reference's playback quirks), in whole milliseconds.
 
+use crate::math::DetFloat as _;
 /// An `animation.cfg` sequence as a part is handed it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Sequence {
@@ -183,7 +184,7 @@ impl Playback {
         }
         let (start, bound) = (self.start_frame as f32, self.end_frame as f32);
         let elapsed = now_ms.saturating_sub(self.start_ms) as f32 / 50.0;
-        let place = start + elapsed.max(0.0) * self.speed;
+        let place = start + elapsed.fmax(0.0) * self.speed;
         let length = bound - start;
         let wrapped = |place: f32| bound + (place - bound) % length - length;
         let past_end = if forward {

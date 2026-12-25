@@ -35,7 +35,7 @@ use console::{CameraRequest, DumpDue, DumpFacts};
 use ragdoll::{Group, Solid, Template};
 
 use crate::lifecycle_view::SceneCamera;
-use crate::scene::{FlyCamera, SceneContent, SceneModel, camera_transform, game_to_bevy, to_mat4};
+use crate::scene::{ActiveScenes, FlyCamera, SceneModel, camera_transform, to_mat4};
 use crate::sim_blades::Quads;
 use crate::view_material::ViewMaterial;
 use console::CameraPose;
@@ -208,16 +208,19 @@ fn distance_to_segment(p: Vec3, a: Vec3, b: Vec3) -> f32 {
 /// Each body that has a scene's first model gets its parts worked out once.
 fn start(
     mut commands: Commands,
-    scene: Option<Res<SceneContent>>,
+    scenes: Option<Res<ActiveScenes>>,
     added: Query<(Entity, &SceneModel), Added<SceneModel>>,
 ) {
-    let Some(scene) = scene else { return };
-    let Some(loose) = &scene.0.loose else { return };
+    let Some(scenes) = scenes else { return };
     for (entity, model) in &added {
         if model.index != 0 {
             continue;
         }
-        let placed = &scene.0.models[0];
+        let Some(scene) = scenes.scene_of(model.cell) else {
+            continue;
+        };
+        let Some(loose) = &scene.loose else { continue };
+        let placed = &scene.models[0];
         let ir = &placed.ir;
         commands.insert_resource(Slow(loose.slow));
         let fitted = (loose.capsules || loose.marks)
@@ -385,19 +388,23 @@ fn garment_marks(
 /// The body's surfaces drawn faint, once its meshes exist.
 fn ghost<M: ViewMaterial>(
     mut commands: Commands,
-    scene: Option<Res<SceneContent>>,
+    scenes: Option<Res<ActiveScenes>>,
     bodies: Query<(Entity, &SceneModel), Without<Ghosted>>,
     children: Query<&Children>,
     mut meshes: Query<&mut MeshMaterial3d<M>>,
     mut materials: ResMut<Assets<M>>,
 ) {
-    let Some(alpha) = scene.and_then(|scene| scene.0.loose.as_ref()?.ghost) else {
-        return;
-    };
+    let Some(scenes) = scenes else { return };
     for (entity, model) in &bodies {
         if model.index != 0 {
             continue;
         }
+        let Some(alpha) = scenes
+            .scene_of(model.cell)
+            .and_then(|scene| scene.loose.as_ref()?.ghost)
+        else {
+            continue;
+        };
         for descendant in children.iter_descendants(entity) {
             let Ok(mut worn) = meshes.get_mut(descendant) else {
                 continue;
@@ -612,6 +619,7 @@ pub fn orbit(
     bodies: Query<(&Drawn, &SceneModel)>,
     globals: Query<&GlobalTransform>,
     mut cameras: Query<(&mut Transform, &mut FlyCamera)>,
+    origin: Option<Res<crate::scene::RenderOrigin>>,
 ) {
     let Some(mut orbit) = orbit else { return };
     if request.0.is_some() {
@@ -639,7 +647,7 @@ pub fn orbit(
         .get(drawn.follow)
         .and_then(|&entity| globals.get(entity).ok())
         .map_or(Vec3::ZERO, GlobalTransform::translation);
-    let followed = game_to_bevy().inverse() * followed;
+    let followed = crate::scene::to_game_world(followed, origin.as_deref());
     let target = followed.with_z(followed.z.max(orbit.height * 0.5));
     let (yaw, pitch) = (orbit.yaw.to_radians(), orbit.pitch.to_radians());
     let eye = target
@@ -651,12 +659,14 @@ pub fn orbit(
     for (mut transform, mut fly) in &mut cameras {
         fly.yaw = orbit.yaw + 180.0;
         fly.pitch = -orbit.pitch;
-        *transform = camera_transform(&CameraPose {
+        let mut cam_tf = camera_transform(&CameraPose {
             position: eye.to_array(),
             yaw: fly.yaw,
             pitch: fly.pitch,
             fov: None,
         });
+        cam_tf.translation = crate::scene::to_bevy_world(eye, origin.as_deref());
+        *transform = cam_tf;
     }
 }
 
@@ -724,6 +734,7 @@ pub(crate) fn debug_overlay<M: ViewMaterial>(
     children: Query<&Children>,
     mut worn: Query<&mut MeshMaterial3d<M>>,
     mut odyssey: ResMut<Assets<M>>,
+    origin: Option<Res<crate::scene::RenderOrigin>>,
 ) {
     if !overlaid() {
         return;
@@ -761,7 +772,7 @@ pub(crate) fn debug_overlay<M: ViewMaterial>(
     let right = camera.right().as_vec3();
     let mut quads = Quads::default();
     if let Some(view) = &debug.view {
-        let world = |p: Vec3| game_to_bevy() * view.anchor.point(p);
+        let world = |p: Vec3| crate::scene::to_bevy_world(view.anchor.point(p), origin.as_deref());
         for &(ends, radius, leg) in &view.capsules {
             let colour = if leg {
                 [0.2, 1.0, 0.3, 1.0]

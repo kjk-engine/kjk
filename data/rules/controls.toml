@@ -107,8 +107,16 @@ Critical Strike to the medium style and Power Attack to the strong style.
 
 With a double-bladed lightsaber, [Saber style or pistol grip] turns the
 second blade off and on. With one blade lit, it fights like a single
-lightsaber. It then has no special attacks except the fast style's lunge. A
-character with two weapons always fights in the dual style.
+lightsaber in the medium style. A character who cannot use the medium style
+fights in the first style it knows. The character makes every special attack
+and the kata of that style.
+
+With two lightsabers, [Saber style or pistol grip] turns the second
+lightsaber off and on. With one lightsaber lit, the character fights in the
+fast style. A character without Flurry fights in the medium style, or else in
+the first style it knows. The character then makes no special attack except
+the fast style's lunge and the kata of the style it fights in. With both lit,
+a character with two weapons always fights in the dual style.
 
 A style change made during a swing takes effect when the swing ends. 
 [Next feat attack] chooses which melee feat a character with two weapons or a
@@ -136,7 +144,10 @@ Press [Attack] and [Alt attack] together while standing on the ground with no
 movement key held. This works from the ready stance or at the start of a
 swing. Each style has its own kata. A character with two weapons spins to
 protect itself, but only if it is a Force user. A double-bladed lightsaber
-makes the Soulcal attack. The character can walk during the fast style's
+makes the Soulcal attack, or the kata of its single style with one blade lit.
+Two lightsabers with one of them off make the kata of the style the character
+fights in, which is usually the fast style. Jedi Academy gives two lightsabers
+with one of them off no kata. The character can walk during the fast style's
 kata. The other katas move the character's body on their own. A kata uses up
 {saber_moves.costs.kata} of the second bar.
 """
@@ -607,7 +618,12 @@ If the player presses neither, the character gets up on its own.
 
 [Stealth mode] requires a stealth unit and ranks in the Stealth skill, and
 works only out of combat. Attacking ends Stealth Mode. A mines slot on the
-action bar, or the mines entry on the power wheel, lays the best mine in the
-inventory. It works only while the character stands still.
+action bar, or the mines entry on the power wheel, lays a mine. It works only
+while the character stands still. When the party carries two or more kinds of
+mine, the mines entry on the power wheel opens an arc that lists each kind,
+and the player chooses which kind to lay. The character keeps laying the
+chosen kind until the party has none of it left. Until the player chooses,
+and after the chosen kind runs out, the character lays the best mine in the
+inventory.
 Holding [Use] over an unconscious party member revives them.
 """

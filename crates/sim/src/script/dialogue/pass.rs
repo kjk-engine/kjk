@@ -25,6 +25,9 @@ pub(in crate::script) fn advance(step: &mut Step) {
     for (body, why) in std::mem::take(&mut step.state.talk.released) {
         step.released(body, why);
     }
+    // The first seat's own conversation moves to the body the seat acts
+    // through now (`follow_lead`).
+    step.follow_lead();
     for start in std::mem::take(&mut step.state.talk.asked) {
         step.begin(start);
     }
@@ -38,7 +41,9 @@ pub(in crate::script) fn advance(step: &mut Step) {
     // first, so one sent with the answer that moves the line goes with
     // that line.
     for (&seat, answer) in view.picks {
-        if let Pick::Point(nth) = answer.pick {
+        if let Pick::Point(nth) = answer.pick
+            && !step.asks_computer(answer.by)
+        {
             step.mark(seat, answer.by, nth);
         }
     }
@@ -278,6 +283,27 @@ impl Step<'_> {
     }
 }
 
+/// Who uses `dialog` when a script starts it with `named` and `asker` is who
+/// asked (`View::speakers`): `named` itself, where no one asked, it is a
+/// seat's body and `dialog` runs on a computer's screen. Taris's strongbox
+/// starts its password screen half a second after its own conversation ends,
+/// naming `GetLastUsedBy()` (`k_ptar_boxconv`). For a guest's companion
+/// `speakers` names the host's character as the PC, so without this the
+/// screen opened for the host alone.
+fn named_user(
+    (library, view): (&crate::script::Library, &View),
+    dialog: &str,
+    named: ObjectId,
+    asker: ObjectId,
+) -> ObjectId {
+    let computer = || library.dialogue(dialog).is_some_and(is_computer);
+    if asker == ObjectId::INVALID && view.seat_of(named).is_some() && computer() {
+        named
+    } else {
+        asker
+    }
+}
+
 impl Engine<'_> {
     /// The conversation routines (`docs/DIALOGUE.md`).
     pub(in crate::script) fn talk(
@@ -394,6 +420,7 @@ impl Engine<'_> {
                     return truth(false);
                 };
                 let (pc, asker) = view.speakers(&self.state.party, named, self.event.asker);
+                let asker = named_user((self.library, view), &dialog, named, asker);
                 self.state.talk.asked.push(Start {
                     owner: caller,
                     pc,
@@ -642,8 +669,10 @@ impl Step<'_> {
                     .or_else(|| view.conversation(who).map(str::to_string)),
             ),
         };
+        let named = pc;
         let (pc, asker) = view.speakers(&self.state.party, pc, asker);
         if let Some(dialog) = dialog {
+            let asker = named_user((self.library, view), &dialog, named, asker);
             self.state.talk.asked.push(Start {
                 owner,
                 pc,

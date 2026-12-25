@@ -66,18 +66,16 @@ const RIGHT_TOP: i32 = align::RIGHT | align::TOP;
 /// The palette the conversation screen is painted with in `campaign`.
 /// KOTOR 2's own code sets the line's colour and the replies' colours
 /// itself. The line and the replies are its text green, and the reply the
-/// player points at is its pale grey highlight (`skin::TSL_ENGINE`), not
-/// the screens' own `palette`. Any other campaign keeps `palette`.
-pub fn palette(campaign: Option<vfs::Game>, palette: Palette) -> Palette {
+/// player points at is its pale grey highlight, not the screens' own
+/// `palette`. `engine` has these two colours (`UiTokens::tsl_engine`). Any
+/// other campaign keeps `palette`.
+pub fn palette(campaign: Option<vfs::Game>, palette: Palette, engine: Palette) -> Palette {
     match campaign {
-        Some(vfs::Game::Kotor2) => {
-            let tsl = crate::skin::tsl_engine();
-            Palette {
-                base: tsl.base,
-                hilight: tsl.hilight,
-                ..palette
-            }
-        }
+        Some(vfs::Game::Kotor2) => Palette {
+            base: engine.base,
+            hilight: engine.hilight,
+            ..palette
+        },
         _ => palette,
     }
 }
@@ -331,14 +329,23 @@ impl Dialog {
         let font = message.text.as_ref()?.font.clone();
         let bar = larger(message.extent.height) as f32;
         let (_, measured) = textures.font(self.source, &font)?;
+        let at_computer = |nth: usize| view.computers.get(nth).copied().unwrap_or(false);
         let keys = match view.waiting {
             Some(why) => strings::bytes(why),
+            None if at_computer(0) => strings::answers_computer(&view.accept, &view.end),
             None => strings::answers(&view.accept, &view.end),
         };
         let lines: Vec<Vec<u8>> = view
             .asks
             .iter()
-            .map(|(name, npc)| strings::asks(name, npc))
+            .enumerate()
+            .map(|(nth, (name, owner))| {
+                if at_computer(nth) {
+                    strings::asks_computer(name, owner)
+                } else {
+                    strings::asks(name, owner)
+                }
+            })
             .chain([keys])
             .collect();
         let (wide, tall) = self.frame(window);

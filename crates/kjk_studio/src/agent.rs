@@ -1,57 +1,55 @@
-//! Working with an agent (Claude, or any program on this machine): the
-//! selection copied as text, and the agent link.
+//! The link folder of AI access: `live.json`, which shows what Studio works
+//! on, and the inbox, where a program without MCP writes commands.
 //!
-//! The link is off until the toolbar's Agent link (or `KJK_EDITOR_LINK=1`)
-//! turns it on. While it is on, the editor keeps `live.json` in
-//! `<kjk's folder>/studio/editor-link/` up to date: the project, the level, the
-//! selection as the details panel describes it, the camera, the last
-//! messages, and the answers to the agent's commands. And it runs each line
-//! an agent writes to `inbox.txt` there as a command, as `--cmds` runs
-//! them. A line is an `edit` command (`docs/LEVEL-EDIT.md`, "Commands"), a
-//! `ui` command, or one of the link's own, which `run_inbox` matches and
-//! `docs/LEVEL-EDIT-AGENT.md` describes. Those are `camera`, `frame` and
-//! `pick` for the view, `begin` and `end` for a batch that is one undo
-//! step, `ground` and `floor` for heights, and the ones that write a file
-//! of the folder (`list`, `level`, `details`, `catalog`, `properties`,
-//! `floormap`, `conversation NAME show` and `shot`). Only programs that
-//! can write to the user's own folder can reach it. Nothing listens on the
+//! AI access is off until the player turns it on ([`crate::ai`]). While it is
+//! on, Studio keeps `live.json` in `<kjk's folder>/studio/editor-link/` up to
+//! date: the project, the level, the selection as the details panel describes
+//! it, the camera, the last messages, and the answers to the commands of AIs.
+//! And it runs each line of the files `inbox*.txt` there as a command
+//! ([`crate::run`]).
+//! `docs/modding-sdk/studio/AGENT.md` describes both. Only programs that can
+//! write to the user's own folder can reach the inbox. Nothing listens on the
 //! network.
 
 use std::collections::{BTreeMap, VecDeque};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use bevy::prelude::*;
 use fmt_odyssey::ResType;
 use kjk_game::scene::{FlyCamera, game_to_bevy};
+use mod_manager::studio;
+use mod_manager::untrusted::{self, metadata};
+use serde_json::{Value, json};
 use studio_core::Target;
+use studio_core::agent_link::{self, SET_ASIDE, inboxes, set_aside};
+use studio_core::bus::{Command, CommandSource};
+use studio_core::table::Effect;
+use studio_core::tools::words_of;
 
+use crate::run::{self, Desk, Entry, INBOX, Log, No};
 use crate::state::{self, EditorState};
 
-/// The variable that turns the link on as the editor starts (`1`), or
-/// turns it on with a folder of its own (any other name, `Link::folder`).
-pub const VAR: &str = "KJK_EDITOR_LINK";
-
-/// How often the link writes the state and reads the inbox.
+/// How often Studio writes the state and reads the inbox.
 const EVERY: Duration = Duration::from_millis(250);
 
-/// How many answers to commands `live.json` keeps.
-const ANSWERS: usize = 200;
+/// The file `README.md` of the link folder.
+const README: &str = "\
+# AI access of kjk Studio
 
-/// Built-in quick reference written to `README.md` inside the agent link folder.
-const GUIDE: &str = "\
-# kjk Studio Agent Link\n\n\
-Write one command per line into `inbox.txt` inside this folder. kjk Studio\n\
-polls `inbox.txt`, runs each command through its unified command bus, and\n\
-writes the results to `live.json` (plus `objects.json` for the current level).\n\n\
-Use `begin` and `end` around a batch of edits so they collapse into a single\n\
-undo step and stop cleanly on the first error.\n\n\
-See `docs/modding-sdk/studio/AGENT.md` and `docs/modding-sdk/studio/GUIDE.md`\n\
-for the complete command reference.\n";
+An AI app with MCP needs nothing from this folder. Set it up once with
+`kjk mod mcp`, and it has the tools of kjk Studio, such as `studio_run`.
 
-fn readme() -> String {
-    GUIDE.to_string()
-}
+A program without MCP writes its commands into a file of this folder with a
+name such as `inbox-20261223-1.txt`, one command on each line. The first line
+can be `id` and a text, and every answer then repeats that text. kjk Studio
+runs the lines and writes the answers to `live.json`.
+
+`kjk mod guide studio-commands` shows the list of all commands.
+";
+
+/// The file of the link folder that shows what Studio works on.
+const LIVE: &str = "live.json";
 
 /// The selected object, or the level when nothing is selected, as text to
 /// paste to an agent: what it is, where it is, the command that selects it
@@ -95,10 +93,26 @@ pub fn selection_text(
     out
 }
 
+/// The kind and the number of `target`, as `select` takes them.
+pub(crate) fn place_words(target: Target) -> String {
+    match target {
+        Target::Sun => "sun".to_string(),
+        Target::Entry => "entry".to_string(),
+        Target::Object(kind, index) => format!("{} {index}", state::kind_name(kind)),
+        Target::Prop(n) => format!("prop {n}"),
+        Target::Panel(n) => format!("panel {n}"),
+        Target::Box(n) => format!("box {n}"),
+        Target::Room(n) => format!("room {n}"),
+        Target::Light(n) => format!("light {n}"),
+        Target::Fitted(n) => format!("fitted {n}"),
+        Target::Lamp(n) => format!("lamp {n}"),
+        Target::Effect(n) => format!("effect {n}"),
+    }
+}
+
 /// The command that selects `target` again, where there is one.
 fn select_command(state: &EditorState, target: Target) -> Option<String> {
-    Some(match target {
-        Target::Sun => "select sun".to_string(),
+    let words = match target {
         Target::Object(kind, index) => {
             let entry = state.editor.entry(kind, index)?;
             let tag = state.tag_of(&entry);
@@ -111,21 +125,14 @@ fn select_command(state: &EditorState, target: Target) -> Option<String> {
                 .is_some_and(|other| other.kind == kind && other.index == index);
             // An object no tag names alone is named by its kind and place.
             if tag.is_empty() || tag.contains(' ') || !first {
-                format!("edit select {} {index}", state::kind_name(kind))
+                place_words(target)
             } else {
-                format!("edit select {tag}")
+                tag
             }
         }
-        Target::Prop(n) => format!("edit select prop {n}"),
-        Target::Panel(n) => format!("edit select panel {n}"),
-        Target::Box(n) => format!("edit select box {n}"),
-        Target::Room(n) => format!("edit select room {n}"),
-        Target::Entry => "edit select entry".to_string(),
-        Target::Light(n) => format!("edit select light {n}"),
-        Target::Fitted(n) => format!("edit select fitted {n}"),
-        Target::Lamp(n) => format!("edit select lamp {n}"),
-        Target::Effect(n) => format!("edit select effect {n}"),
-    })
+        _ => place_words(target),
+    };
+    Some(format!("edit select {words}"))
 }
 
 /// Where the camera is (game space), and its yaw and pitch in degrees.
@@ -143,834 +150,595 @@ fn camera_pose(
     ))
 }
 
-/// The agent link, while it is on.
-pub struct Link {
-    pub folder: PathBuf,
+/// Where the camera is, for `live.json` and `studio_status`.
+pub(crate) fn camera(
+    cameras: &Query<(&Camera, &GlobalTransform), With<FlyCamera>>,
+) -> Option<Value> {
+    let (at, yaw, pitch) = camera_pose(cameras)?;
+    Some(json!({
+        "at": at,
+        "yaw": yaw,
+        "pitch": pitch,
+        "command": format!("camera {:.2} {:.2} {:.2} {yaw:.1} {pitch:.1}", at[0], at[1], at[2]),
+    }))
+}
+
+/// The link folder of this Studio, inside kjk's own folder. A Studio that
+/// started with `KJK_EDITOR_LINK=NAME` has one of its own
+/// ([`studio::instance`]), so two of them can be open at once.
+pub(crate) fn link_folder() -> Option<PathBuf> {
+    let var = |name: &str| std::env::var(name).ok();
+    let named = var(studio::VAR);
+    Some(studio::link_folder(
+        &studio_core::studio_folder(var)?,
+        studio::instance(named.as_deref()),
+    ))
+}
+
+/// The fields of `live.json` with more than names, in which no text of a mod can
+/// be. The camera and the selection have numbers and kjk's own words, and
+/// `mcp_socket` is a place in kjk's own folder.
+const KEPT: &[&str] = &[
+    "camera",
+    "guide",
+    "last_change_by",
+    "mcp_socket",
+    "selected",
+    "selection",
+];
+
+/// Writes `answer` as the file `name` of the link folder. An AI reads these
+/// files, so each of them goes through the same function as an answer through
+/// the pipe ([`untrusted::for_ai`]).
+pub(crate) fn write_for_ai(folder: &Path, name: &str, answer: Value) -> Result<(), String> {
+    write(folder, name, &for_ai(answer))
+}
+
+fn for_ai(answer: Value) -> Value {
+    untrusted::for_ai(answer, None, KEPT)
+}
+
+fn write(folder: &Path, name: &str, value: &Value) -> Result<(), String> {
+    let text = serde_json::to_string_pretty(value).map_err(|error| error.to_string())?;
+    let path = folder.join(name);
+    crate::write_atomic(&path, text.as_bytes()).map_err(|why| format!("{}: {why}", path.display()))
+}
+
+/// The answers of `log`, as `live.json` has them.
+fn answers(log: &Log) -> Vec<Value> {
+    (log.entries())
+        .map(|entry| {
+            json!({
+                "n": entry.n,
+                "ok": entry.ok,
+                untrusted::KEY: metadata([
+                    ("who", json!(entry.who)),
+                    ("id", json!(entry.id)),
+                    ("command", json!(entry.line)),
+                    ("answer", json!(entry.answer)),
+                ]),
+            })
+        })
+        .collect()
+}
+
+/// Writes `live.json` for the time while AI access is off. It says so, and
+/// where the pipe is.
+pub(crate) fn write_off(folder: &Path, place: Option<&Path>, log: &Log) {
+    let live = json!({
+        "ai_access": false,
+        "mcp_socket": place,
+        "answered": log.count(),
+        "answers": answers(log),
+    });
+    if let Err(why) = write_for_ai(folder, LIVE, live) {
+        warn!(target: "studio", "live.json of the link folder is not written: {why}");
+    }
+}
+
+/// The most that a line of the inbox may change, as a line of `studio_run`.
+const MOST: Effect = Effect::Writes;
+
+/// The link folder while AI access is on.
+pub(crate) struct Link {
+    pub(crate) folder: PathBuf,
     written: String,
     last: Instant,
-    /// The last answers: each command's number, its line and its answer.
-    answers: VecDeque<(u64, String, String)>,
-    /// How many commands the link has answered since it was turned on: the
-    /// number of the last one.
-    answered: u64,
-    /// Per-instance agent-link state (batch tracking, stopped-batch guard, and
-    /// inbox retention; findings 46 and 47).
-    link_state: studio_core::agent_link::AgentLinkState,
-    /// A command turned the link off (`ui link off`): the window drops it
-    /// once this turn's answers are written.
-    pub(crate) off: bool,
+    /// The file of the inbox whose lines run.
+    file: Option<Inbox>,
+    /// How often Studio tried to take each file that it could not take yet.
+    blocked: BTreeMap<PathBuf, u32>,
 }
 
-/// The file and size of a picture the link asks for (`shot [view] [NAME.png]
-/// [WIDTHxHEIGHT]`): a file of the link's folder, `view.png` when none is
-/// named, and the size for a run without a window, the current one when
-/// none is named.
-fn picture_words(words: &[&str]) -> Result<(String, Option<(u32, u32)>), String> {
-    let usage = "shot takes a file of the link's folder ending in .png and a size like \
-                 1920x1080, both optional: shot view rock.png 1920x1080";
-    let mut name = None;
-    let mut size = None;
-    for word in words {
-        if let Ok(parsed) = crate::parse_size(word) {
-            size = Some(parsed);
-        } else if word.ends_with(".png")
-            && word.len() > 4
-            && word
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
-            && !word.starts_with('.')
-            && name.is_none()
-        {
-            name = Some((*word).to_string());
-        } else {
-            return Err(usage.to_string());
-        }
-    }
-    Ok((name.unwrap_or_else(|| "view.png".to_string()), size))
-}
+/// After how many tries Studio says that it cannot take a file of the inbox.
+/// It tries 4 times a second. The program that writes the file can still have
+/// it open at the first try.
+const STUCK: u32 = 8;
 
-/// A line's words. A part between double quotes is one word, spaces and
-/// all, so a value can have a space in it.
-fn words_of(line: &str) -> Vec<String> {
-    let mut words: Vec<String> = Vec::new();
-    let mut word = String::new();
-    let (mut quoted, mut any) = (false, false);
-    for c in line.chars() {
-        match c {
-            '"' => {
-                quoted = !quoted;
-                any = true;
-            }
-            c if c.is_whitespace() && !quoted => {
-                if any {
-                    words.push(std::mem::take(&mut word));
-                    any = false;
-                }
-            }
-            c => {
-                word.push(c);
-                any = true;
-            }
-        }
-    }
-    if any {
-        words.push(word);
-    }
-    words
+/// What the Agent log says about a file of the inbox that is no text.
+const NO_TEXT: &str =
+    "This file is not UTF-8 text, so none of its lines ran. Write the lines again as UTF-8.";
+
+/// The lines of one file of the inbox that did not run yet. Some stay while
+/// Studio opens the project that one of the lines asked for.
+struct Inbox {
+    id: Option<String>,
+    lines: VecDeque<String>,
+    /// The project that the lines are for ([`EditorState::session`]).
+    session: u64,
+    /// The line that made Studio leave the project, and whether a batch was
+    /// open then.
+    left: Option<(String, bool)>,
 }
 
 impl Link {
-    /// The link's folder: `studio/editor-link` in kjk's own folder. An editor
-    /// started with `KJK_EDITOR_LINK=NAME` (any name but `1`, of letters,
-    /// digits, `-` and `_`) has `studio/editor-link-NAME`, so two editors open
-    /// at once each have a folder of their own.
-    pub fn folder() -> Option<PathBuf> {
-        let named = std::env::var(VAR).ok().filter(|name| {
-            !name.is_empty()
-                && name != "1"
-                && name.len() <= 32
-                && (name.bytes()).all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-        });
-        let name = match named {
-            Some(name) => format!("editor-link-{name}"),
-            None => "editor-link".to_string(),
-        };
-        studio_core::studio_folder(|var| std::env::var(var).ok()).map(|folder| folder.join(name))
-    }
-
-    /// Turns the link on: its folder made, with the README for agents.
+    /// Makes the folder ready, with the README for AIs.
     ///
-    /// The lines written to `inbox.txt` while the link was off do not run
-    /// (`studio_core::agent_link::set_aside`), unless `keep_inbox` is true on
-    /// this instance's [`studio_core::agent_link::AgentLinkState`]. Answer
-    /// number 0 says that they were set aside.
-    pub fn open(keep_inbox: bool) -> Result<Link, String> {
-        let folder = Link::folder().ok_or("kjk's folder is not known (set KJK_HOME)")?;
-        std::fs::create_dir_all(&folder)
-            .map_err(|error| format!("{}: {error}", folder.display()))?;
-        std::fs::write(folder.join("README.md"), readme())
-            .map_err(|error| format!("{}: {error}", folder.display()))?;
-        let link_state = studio_core::agent_link::AgentLinkState::new(keep_inbox);
-        let mut answers = VecDeque::new();
-        if studio_core::agent_link::set_aside(&folder, link_state.keep_inbox)? {
-            answers.push_back((
-                0,
-                "inbox.txt".to_string(),
-                studio_core::agent_link::SET_ASIDE.to_string(),
-            ));
+    /// The lines that were written to the inbox while AI access was off do not
+    /// run ([`set_aside`]). A line in `log` says that.
+    pub(crate) fn open(log: &mut Log) -> Result<Link, String> {
+        let folder = link_folder().ok_or("kjk's folder is not known (set KJK_HOME)")?;
+        let named = |error: std::io::Error| format!("{}: {error}", folder.display());
+        std::fs::create_dir_all(&folder).map_err(named)?;
+        std::fs::write(folder.join("README.md"), README).map_err(named)?;
+        if set_aside(&folder)? {
+            log.note("inbox", SET_ASIDE);
         }
         Ok(Link {
             folder,
             written: String::new(),
             last: Instant::now() - EVERY,
-            answers,
-            answered: 0,
-            link_state,
-            off: false,
+            file: None,
+            blocked: BTreeMap::new(),
         })
     }
 
-    /// Number of inbox commands answered in this session.
-    pub(crate) fn answered_count(&self) -> u64 {
-        self.answered
-    }
-
-    /// Whether a `begin`/`end` undo batch is currently open.
-    pub(crate) fn batch_open(&self) -> bool {
-        self.link_state.batch_start.is_some()
-    }
-
-    /// Recent `(sequence, command, answer)` entries for the Agent workspace log.
-    pub(crate) fn recent_answers(&self) -> &VecDeque<(u64, String, String)> {
-        &self.answers
-    }
-
-    /// Runs the inbox's commands and writes the state, at most every
-    /// `EVERY`.
-    pub fn tick(
-        &mut self,
-        state: &mut EditorState,
-        ui: &mut crate::ui::UiState,
-        cameras: &Query<(&Camera, &GlobalTransform), With<FlyCamera>>,
-        camera_request: &mut console::CameraRequest,
-        mut char_state: Option<&mut crate::character::CharacterState>,
-    ) {
-        if self.last.elapsed() < EVERY {
+    /// Runs the commands of the inbox and writes the state, at most every
+    /// [`EVERY`].
+    pub(crate) fn tick(&mut self, desk: &mut Desk, log: &mut Log, place: Option<&Path>) {
+        // Studio leaves the project at the end of this frame, so the next
+        // lines wait for what is open then.
+        if self.last.elapsed() < EVERY || desk.ui.file.leaves() {
             return;
         }
         self.last = Instant::now();
-        self.run_inbox(
-            state,
-            ui,
-            cameras,
-            camera_request,
-            char_state.as_deref_mut(),
-        );
-        self.write_state(state, cameras, char_state.as_deref());
+        self.run_inbox(desk, log);
+        self.write_state(desk, log, place);
     }
 
-    fn run_inbox(
-        &mut self,
-        state: &mut EditorState,
-        ui: &mut crate::ui::UiState,
-        cameras: &Query<(&Camera, &GlobalTransform), With<FlyCamera>>,
-        camera_request: &mut console::CameraRequest,
-        mut char_state: Option<&mut crate::character::CharacterState>,
-    ) {
-        let inbox = self.folder.join("inbox.txt");
-        // Taken first, so lines the agent writes meanwhile wait for the
-        // next turn.
-        let taken = self.folder.join("inbox.taken");
-        if std::fs::rename(&inbox, &taken).is_err() {
-            return;
+    /// Runs the files of the inbox in the order of their names. Two programs
+    /// that write at once each write a file of their own.
+    fn run_inbox(&mut self, desk: &mut Desk, log: &mut Log) {
+        if let Some(file) = self.file.take() {
+            self.run_file(desk, log, file);
         }
-        let text = std::fs::read_to_string(&taken).unwrap_or_else(|_| String::new());
+        for inbox in inboxes(&self.folder) {
+            // `ui link off` ends AI access, so the lines after it do not run.
+            if desk.ui.file.leaves() || desk.ui.ai_wanted == Some(false) {
+                return;
+            }
+            let name =
+                (inbox.file_name()).map_or_else(String::new, |name| name.display().to_string());
+            match self.take(&inbox) {
+                Ok(text) => {
+                    self.blocked.remove(&inbox);
+                    match text {
+                        Ok(text) => {
+                            self.run_file(desk, log, Inbox::of(&text, desk.state.session));
+                        }
+                        Err(why) => log.push(entry(None, &name, Err(why))),
+                    }
+                }
+                // The file is still there, so Studio tries again.
+                Err(why) => {
+                    let tries = self.blocked.entry(inbox.clone()).or_insert(0);
+                    *tries += 1;
+                    if *tries == STUCK {
+                        log.note(&name, &format!("kjk Studio cannot take this file: {why}"));
+                    }
+                }
+            }
+        }
+    }
+
+    /// Takes the file `inbox` out of the link folder, and answers with its
+    /// text, or with why it has none.
+    ///
+    /// It is renamed first, so lines that a program writes meanwhile wait for
+    /// the next turn.
+    fn take(&self, inbox: &Path) -> Result<Result<String, String>, String> {
+        let taken = agent_link::taken(&self.folder)?;
+        std::fs::rename(inbox, &taken).map_err(|why| why.to_string())?;
+        let read = std::fs::read(&taken).map_err(|why| why.to_string());
         let _ = std::fs::remove_file(&taken);
-        for line in text.lines().map(str::trim).filter(|line| !line.is_empty()) {
-            let owned = words_of(line);
-            let words: Vec<&str> = owned.iter().map(String::as_str).collect();
-            let words = match words.as_slice() {
-                ["edit", rest @ ..] => rest.to_vec(),
-                _ => words,
+        Ok(read.and_then(|bytes| String::from_utf8(bytes).map_err(|_| NO_TEXT.to_string())))
+    }
+
+    /// Runs the lines of `file`. The ones that come after a line that leaves
+    /// the project wait here for the project that opens.
+    fn run_file(&mut self, desk: &mut Desk, log: &mut Log, mut file: Inbox) {
+        if let Some((left, batch)) = file.left.take() {
+            // Studio did not open what the lines after it are for.
+            let failed = match &desk.ui.file.left {
+                _ if desk.state.session != file.session => None,
+                Some(Ok(())) => None,
+                Some(Err(why)) => Some(why.clone()),
+                None => Some(run::asks_player().message.to_string()),
             };
-            // Check stopped-batch guard, nested `begin`, and agent refusals
-            // BEFORE `camera` and `begin` (finding 47).
-            let answer = if let Err(why) = self.link_state.allow_command(&words) {
-                if studio_core::agent_link::refusal(&words).is_some() {
-                    self.link_state.record_error(line);
+            if let Some(why) = failed {
+                // The first answer to the line was that Studio opens it.
+                log.push(entry(file.id.as_deref(), &left, Err(why.clone())));
+                return file.stops(log, &left, &why);
+            }
+            file.session = desk.state.session;
+            if batch {
+                let _ = dispatch(desk, Command::BeginBatch);
+            }
+        }
+        while let Some(line) = file.lines.pop_front() {
+            let done = run_line(desk, log, file.id.as_deref(), &line);
+            if desk.ui.ai_wanted == Some(false) {
+                break;
+            }
+            let batch = desk.state.bus.agent.batch_start.is_some();
+            match done {
+                _ if desk.ui.file.leaves() => {
+                    file.left = Some((line, batch));
+                    self.file = Some(file);
+                    break;
                 }
-                why
+                Err(why) if leaves_project(&line) => {
+                    file.stops(log, &line, &why);
+                    break;
+                }
+                _ => {}
+            }
+        }
+        // A batch left open closes with the file.
+        if desk.state.bus.agent.batch_start.is_some() {
+            let _ = end(desk);
+        }
+    }
+}
+
+impl Inbox {
+    /// The lines of `text`, for the project that is open as `session`.
+    fn of(text: &str, session: u64) -> Inbox {
+        let (id, lines) = batch_of(text);
+        Inbox {
+            id,
+            lines,
+            session,
+            left: None,
+        }
+    }
+
+    /// Drops the lines that are left, because they are for the project that
+    /// `line` did not open, and says so in `log`.
+    fn stops(self, log: &mut Log, line: &str, why: &str) {
+        for left in self.lines {
+            let why = format!("did not run, because `{line}` did not open another project: {why}");
+            log.push(entry(self.id.as_deref(), &left, Err(why)));
+        }
+    }
+}
+
+/// Whether `line` opens another level or project.
+fn leaves_project(line: &str) -> bool {
+    let words = words_of(line);
+    matches!(words.as_slice(), [ui, file, ..] if ui == "ui" && file == "file")
+}
+
+/// Runs one line of the inbox. `begin` and `end` are the inbox's own: every
+/// call through MCP is one undo step by itself.
+fn run_line(desk: &mut Desk, log: &mut Log, id: Option<&str>, line: &str) -> Result<(), String> {
+    let owned = words_of(line);
+    let words: Vec<&str> = owned.iter().map(String::as_str).collect();
+    let done = match (words.as_slice(), &desk.state.bus.agent.stopped) {
+        (["end"], _) => {
+            // The batch ends also when the player has paused AIs since.
+            let allowed = run::permit(desk.state, &words, MOST);
+            end(desk).and_then(|says| allowed.map(|_| says).map_err(|why| No::from(why).shown()))
+        }
+        (_, Some(why)) => Err(format!("did not run, because the batch stopped: {why}")),
+        (["begin"], _) => match run::permit(desk.state, &words, MOST) {
+            Ok(_) => dispatch(desk, Command::BeginBatch),
+            Err(why) => Err(No::from(why).shown()),
+        },
+        _ => {
+            let done = run::line(desk, log, (INBOX, id), line, MOST).map_err(|no| no.shown());
+            if let Err(why) = &done {
+                desk.state.bus.agent.record_error(why);
+            }
+            return done.map(|_| ());
+        }
+    };
+    let ended = done.as_ref().map(|_| ()).map_err(String::clone);
+    log.push(entry(id, line, done));
+    ended
+}
+
+/// The line of the Agent log about `line` of the inbox.
+fn entry(id: Option<&str>, line: &str, done: Result<String, String>) -> Entry {
+    let ran = if done.is_ok() { "ran" } else { "could not run" };
+    Entry {
+        n: 0,
+        who: INBOX.to_string(),
+        id: id.map(str::to_string),
+        line: line.to_string(),
+        ok: done.is_ok(),
+        answer: done.map_or_else(|why| why, |says| format!("ok: {says}")),
+        says: format!("{INBOX} {ran} {line}"),
+    }
+}
+
+/// Joins the edits since `begin` into one undo step.
+fn end(desk: &mut Desk) -> Result<String, String> {
+    let done = dispatch(desk, Command::EndBatch);
+    desk.state.sync_drafts_from_editor();
+    done
+}
+
+/// The longest id of a batch, in characters.
+const ID: usize = 64;
+
+/// The id of a file of the inbox, when its first line is `id <text>`, and its
+/// command lines.
+fn batch_of(text: &str) -> (Option<String>, VecDeque<String>) {
+    // Some programs on Windows begin a UTF-8 file with this mark.
+    let text = text.trim_start_matches('\u{feff}');
+    let mut lines: VecDeque<String> = (text.lines().map(str::trim))
+        .filter(|line| !line.is_empty())
+        .map(str::to_string)
+        .collect();
+    let id = (lines.front())
+        .and_then(|line| line.strip_prefix("id "))
+        .map(|id| id.trim().chars().take(ID).collect());
+    if id.is_some() {
+        lines.pop_front();
+    }
+    (id, lines)
+}
+
+fn dispatch(desk: &mut Desk, command: Command) -> Result<String, String> {
+    run::as_actor(desk.state, INBOX, |state| {
+        (state.bus)
+            .dispatch(&mut state.editor, CommandSource::AgentLink, command)
+            .map(|outcome| outcome.message)
+    })
+}
+
+/// The lamps of the game's rooms that Studio found so far, each with the
+/// command that places it.
+pub(crate) fn lamps(state: &EditorState) -> Vec<Value> {
+    (state.lamp_library.found.iter())
+        .map(|lamp| {
+            let mesh = if lamp.mesh.is_empty() {
+                "-"
             } else {
-                match words.as_slice() {
-                    ["reload"] => {
-                        state.manual_reload_requested = true;
-                        "ok: reloading assets".to_string()
-                    }
-                    ["camera", "preset", name] if state.character_mode => {
-                        state.pending_char_commands.push(vec![
-                            "camera".into(),
-                            "preset".into(),
-                            (*name).into(),
-                        ]);
-                        format!("ok: camera preset {name}")
-                    }
-                    ["char", ..] if state.character_mode => {
-                        if let Some(cs) = char_state.as_deref_mut() {
-                            match crate::character::run_builder_command(
-                                &words,
-                                state,
-                                cs,
-                                Some(&self.folder),
-                            ) {
-                                Ok(msg) => msg,
-                                Err(why) => {
-                                    self.link_state.record_error(line);
-                                    why
-                                }
-                            }
-                        } else {
-                            self.link_state.record_error(line);
-                            "char commands require Character Preview mode".to_string()
-                        }
-                    }
-                    ["repro"] | ["repro", "copy"] if state.character_mode => {
-                        if let Some(cs) = char_state.as_deref() {
-                            crate::repro::format_repro(cs)
-                        } else {
-                            "repro requires Character Preview mode".to_string()
-                        }
-                    }
-                    // The creator answers at once, so the agent reads what
-                    // really happened.
-                    ["character", rest @ ..]
-                        if state.character_mode && crate::creator::runs_at_once(rest, state) =>
-                    {
-                        let answer = match char_state.as_deref_mut() {
-                            Some(cs) => crate::creator::command(rest, state, cs),
-                            None => "no character is loaded".to_string(),
-                        };
-                        if !answer.starts_with("ok") {
-                            self.link_state.record_error(line);
-                        }
-                        answer
-                    }
-                    ["lighting", ..]
-                    | ["light_yaw", ..]
-                    | ["light_set", ..]
-                    | ["stage", ..]
-                    | ["character", ..]
-                    | ["lod", ..]
-                    | ["clip", ..]
-                    | ["talk", ..]
-                    | ["speech", ..]
-                    | ["eyelids", ..]
-                    | ["face", ..]
-                    | ["film", ..]
-                    | ["physics", ..]
-                    | ["debug", ..]
-                    | ["mpfb", ..]
-                    | ["repro", ..]
-                        if state.character_mode =>
-                    {
-                        state
-                            .pending_char_commands
-                            .push(words.iter().map(|w| (*w).to_string()).collect());
-                        format!("ok: {}", words.join(" "))
-                    }
-                    ["camera", numbers @ ..] if numbers.len() == 5 => {
-                        let parsed: Vec<f32> =
-                            numbers.iter().filter_map(|n| n.parse().ok()).collect();
-                        if parsed.len() == 5 && parsed.iter().all(|n| n.is_finite()) {
-                            camera_request.0 = Some(console::CameraPose {
-                                position: [parsed[0], parsed[1], parsed[2]],
-                                yaw: parsed[3],
-                                pitch: parsed[4],
-                                fov: None,
-                            });
-                            "ok".to_string()
-                        } else {
-                            self.link_state.record_error(line);
-                            "camera takes five numbers: X Y Z YAW PITCH".to_string()
-                        }
-                    }
-                    // The edits from `begin` to `end` are one undo step (routed through
-                    // AgentLinkState and CommandBus, finding 47).
-                    ["begin"] => match self.link_state.begin_batch(state.editor.state_id()) {
-                        Ok(()) => match state.bus.dispatch(
-                            &mut state.editor,
-                            studio_core::bus::CommandSource::AgentLink,
-                            studio_core::bus::Command::BeginBatch,
-                        ) {
-                            Ok(_) => "ok".to_string(),
-                            Err(why) => {
-                                self.link_state.batch_start = None;
-                                why
-                            }
-                        },
-                        Err(why) => why,
-                    },
-                    ["end"] => match self.link_state.end_batch() {
-                        Ok((_start, stopped)) => {
-                            let outcome = state.bus.dispatch(
-                                &mut state.editor,
-                                studio_core::bus::CommandSource::AgentLink,
-                                studio_core::bus::Command::EndBatch,
-                            );
-                            let summary = outcome.map(|o| o.message).unwrap_or_else(|e| e);
-                            match stopped {
-                                None => format!("ok: {summary}"),
-                                Some(line) => format!(
-                                    "the batch stopped at `{line}`: {summary}, and the commands \
-                                     after it did not run"
-                                ),
-                            }
-                        }
-                        Err(why) => why,
-                    },
-                    ["catalog"] => match self.write_catalog(state) {
-                        Ok(count) => format!("ok: {count} names listed in catalog.json"),
-                        Err(why) => {
-                            self.link_state.record_error(line);
-                            why
-                        }
-                    },
-                    ["properties"] => {
-                        match self.write_json("properties.json", &state::property_catalog(state)) {
-                            Ok(()) => "ok: properties.json is written".to_string(),
-                            Err(why) => {
-                                self.link_state.record_error(line);
-                                why
-                            }
-                        }
-                    }
-                    ["level"] => match self.write_json("level.json", &state::facts_of(state)) {
-                        Ok(()) => "ok: level.json is written".to_string(),
-                        Err(why) => why,
-                    },
-                    // The walkable floor as places a thing can stand on, and a
-                    // new map's rooms by their bounds.
-                    ["floormap", rest @ ..] => {
-                        let cell = match rest {
-                            [] => Ok(2.0),
-                            [cell] => state::number(cell),
-                            _ => {
-                                Err("floormap takes how far apart the places are, in metres".into())
-                            }
-                        };
-                        match cell.and_then(|cell| state::floor_map(state, cell)) {
-                            Ok(map) => {
-                                let places = map["places"].as_array().map_or(0, Vec::len);
-                                let rooms = map["rooms"].as_array().map_or(0, Vec::len);
-                                match self.write_json("floor.json", &map) {
-                                    Ok(()) => format!(
-                                        "ok: {places} places of the floor and {rooms} rooms listed in floor.json"
-                                    ),
-                                    Err(why) => why,
-                                }
-                            }
-                            Err(why) => why,
-                        }
-                    }
-                    // The details of a thing, named as `select` names it,
-                    // without selecting it.
-                    ["details", rest @ ..] if !rest.is_empty() => {
-                        let kept = state.editor.kept_selection();
-                        let mut select = vec!["select"];
-                        select.extend(rest.iter().copied());
-                        let found = state::command(state, &select, cameras).and_then(|()| {
-                            state.editor.selected.ok_or("nothing is named so".into())
-                        });
-                        let answer = match found {
-                            Ok(target) => {
-                                let facts = state::describe(state, target);
-                                match self.write_json("details.json", &facts) {
-                                    Ok(()) => "ok: details.json is written".to_string(),
-                                    Err(why) => why,
-                                }
-                            }
-                            Err(why) => why,
-                        };
-                        state.editor.set_selection(kept);
-                        answer
-                    }
-                    // A conversation of the project as its nodes, to read back
-                    // what the commands built.
-                    ["conversation", name, "show"] => {
-                        match (state.editor.project.conversations)
-                            .get(&name.to_ascii_lowercase())
-                            .map(conversation_json)
-                        {
-                            Some(shown) => match self.write_json("conversation.json", &shown) {
-                                Ok(()) => "ok: conversation.json is written".to_string(),
-                                Err(why) => why,
-                            },
-                            None => format!("the project has no conversation {name}"),
-                        }
-                    }
-                    // Stitched 3-angle character triptych (`yaw+0°`, `yaw+35°`, `yaw+90°`)
-                    // with final dimensions `WxH` (`W/3 x H` per panel, default `1536x512`).
-                    ["shot", "triptych", rest @ ..] => {
-                        if !state.character_mode {
-                            self.link_state.record_error(line);
-                            "shot triptych is only available in Character Preview mode".to_string()
-                        } else {
-                            match picture_words(rest) {
-                                Ok((raw_name, size)) => {
-                                    let name =
-                                        if raw_name == "view.png" && !rest.contains(&"view.png") {
-                                            "triptych.png".to_string()
-                                        } else {
-                                            raw_name
-                                        };
-                                    let (w, h) = size.unwrap_or((1536, 512));
-                                    if w < 3 || h < 1 {
-                                        self.link_state.record_error(line);
-                                        "shot triptych size must be at least 3x1".to_string()
-                                    } else {
-                                        let path = self.folder.join(&name);
-                                        state.pending_char_commands.push(vec![
-                                            "__triptych".into(),
-                                            path.to_string_lossy().into_owned(),
-                                            w.to_string(),
-                                            h.to_string(),
-                                        ]);
-                                        format!(
-                                            "ok: triptych {name} ({w}x{h}) queued across 3 angles"
-                                        )
-                                    }
-                                }
-                                Err(why) => {
-                                    self.link_state.record_error(line);
-                                    why
-                                }
-                            }
-                        }
-                    }
-                    // A picture of the view alone, with no panel over it
-                    // (`shot view`), or of the window as the person sees it
-                    // (`shot`), to a file of the link's folder, at a size.
-                    ["shot", rest @ ..] => {
-                        let (bare, rest) = match rest {
-                            ["view", rest @ ..] => (true, rest),
-                            rest => (false, rest),
-                        };
-                        match picture_words(rest) {
-                            Ok((name, size)) => {
-                                let path = self.folder.join(&name);
-                                state.pictures_asked.push(crate::picture::Asked {
-                                    request: console::PictureRequest {
-                                        path,
-                                        of: None,
-                                        size,
-                                        settle: console::Settle::View,
-                                    },
-                                    bare,
-                                    quit: false,
-                                });
-                                format!(
-                                    "ok: {name} is written once the view has settled{}",
-                                    if bare { ", without the panels" } else { "" }
-                                )
-                            }
-                            Err(why) => {
-                                self.link_state.record_error(line);
-                                why
-                            }
-                        }
-                    }
-                    ["ground", x, y] => match (state::number(x), state::number(y)) {
-                        (Ok(x), Ok(y)) => match state::surfaces_at(state, x, y) {
-                            Some(found) if found.is_empty() => {
-                                format!("nothing of the level is at {x} {y}")
-                            }
-                            Some(found) => {
-                                let heights: Vec<String> =
-                                    found.iter().map(|z| format!("{z:.2}")).collect();
-                                format!("ok: {}", heights.join(" "))
-                            }
-                            None => "the level's collision does not build".to_string(),
-                        },
-                        _ => "ground takes a place of the level in metres: X Y".to_string(),
-                    },
-                    ["ground", ..] => {
-                        "ground takes a place of the level in metres: X Y".to_string()
-                    }
-                    // The floor that can be walked on there, without the
-                    // furniture, walls and roofs `ground` also finds.
-                    ["floor", x, y] => match (state::number(x), state::number(y)) {
-                        (Ok(x), Ok(y)) => {
-                            let found = state::walkable_at(state, x, y, None);
-                            if found.is_empty() {
-                                format!("no walkable floor is at {x} {y}")
-                            } else {
-                                let heights: Vec<String> =
-                                    found.iter().map(|z| format!("{z:.2}")).collect();
-                                format!("ok: {}", heights.join(" "))
-                            }
-                        }
-                        _ => "floor takes a place of the level in metres: X Y".to_string(),
-                    },
-                    ["floor", ..] => "floor takes a place of the level in metres: X Y".to_string(),
-                    ["list"] => match self.write_objects(state) {
-                        Ok(count) => format!("ok: {count} things listed in objects.json"),
-                        Err(why) => why,
-                    },
-                    ["frame"] => {
-                        let placed = (state.editor.selected)
-                            .and_then(|target| state.editor.placement(target));
-                        if placed.is_some() {
-                            crate::ui::frame_selection(state, camera_request, cameras);
-                            "ok".to_string()
-                        } else {
-                            "nothing is selected".to_string()
-                        }
-                    }
-                    // A click of the view, as `--cmds` takes it: picked once
-                    // this frame's panels are done.
-                    ["pick", x, y] => match (state::number(x), state::number(y)) {
-                        (Ok(x), Ok(y)) => {
-                            state.pending_pick = Some(Vec2::new(x, y));
-                            state.pending_pick_adds = false;
-                            "ok".to_string()
-                        }
-                        _ => "pick takes a point of the view in pixels: X Y".to_string(),
-                    },
-                    // The window's own state, set at once, so the answer says
-                    // whether the words were the window's. Refused words stop
-                    // their batch as a refused edit does.
-                    ["ui", rest @ ..] if !rest.is_empty() => {
-                        match crate::ui::ui_command(state, ui, rest) {
-                            Ok(()) => {
-                                if rest == ["link", "off"] {
-                                    self.off = true;
-                                }
-                                "ok".to_string()
-                            }
-                            Err(why) => {
-                                self.link_state.record_error(line);
-                                why
-                            }
-                        }
-                    }
-                    words => {
-                        state.answer = None;
-                        // The command's paths are kept to kjk's folder and the
-                        // project's, and it does not publish (`link_path`).
-                        state.from_link = true;
-                        let done = state::command(state, words, cameras);
-                        state.from_link = false;
-                        match done {
-                            Ok(()) => match state.answer.take() {
-                                Some(more) => format!("ok: {more}"),
-                                None => "ok".to_string(),
-                            },
-                            Err(why) => {
-                                self.link_state.record_error(line);
-                                why
-                            }
-                        }
-                    }
-                }
+                &lamp.mesh
             };
-            state.say(format!("agent: {line}: {answer}"));
-            self.answered += 1;
-            self.answers
-                .push_back((self.answered, line.to_string(), answer));
-            while self.answers.len() > ANSWERS {
-                self.answers.pop_front();
-            }
-        }
-        // A batch left open closes cleanly through both AgentLinkState and
-        // CommandBus so neither is left stuck open at EOF (finding 47).
-        if self.link_state.batch_start.is_some() {
-            let _ = self.link_state.end_batch();
-            let _ = state.bus.dispatch(
-                &mut state.editor,
-                studio_core::bus::CommandSource::AgentLink,
-                studio_core::bus::Command::EndBatch,
-            );
-            state.sync_drafts_from_editor();
-        }
-    }
+            json!({
+                "add_command": format!("edit add lamp {} {mesh}", lamp.model),
+                "texture": lamp.texture,
+            })
+        })
+        .collect()
+}
 
-    /// Writes `value` as the file `name` of the link's folder, beside then
-    /// over the old one.
-    fn write_json(&self, name: &str, value: &serde_json::Value) -> Result<(), String> {
-        let text = serde_json::to_string_pretty(value).map_err(|error| error.to_string())?;
-        let path = self.folder.join(name);
-        let fresh = self.folder.join(format!("{name}.new"));
-        std::fs::write(&fresh, text)
-            .and_then(|()| std::fs::rename(&fresh, &path))
-            .map_err(|error| format!("{}: {error}", path.display()))
+/// Every name that a command can add or set, by what it is, and how many
+/// names there are (`catalog.json`).
+#[allow(clippy::too_many_lines)]
+pub(crate) fn catalog(state: &EditorState) -> (Value, usize) {
+    let setup = &state.setup;
+    let rooms: Vec<serde_json::Value> = (setup.rooms.iter())
+        .map(|room| match &room.ja {
+            Some(ja) => serde_json::json!({
+                "model": room.model,
+                "ja_level": ja.level,
+                "ja_room": ja.room,
+            }),
+            None => serde_json::json!({"model": room.model, "area": room.area}),
+        })
+        .collect();
+    let lamps = lamps(state);
+    // Templates, each with the name the game shows for it. One only
+    // another level has says which level: adding it copies it into the
+    // project.
+    let templates: [(&str, &Vec<String>, ResType); 9] = [
+        ("placeables", &setup.placeables, ResType::UTP),
+        ("creatures", &setup.creatures, ResType::UTC),
+        ("doors", &setup.doors, ResType::UTD),
+        ("waypoints", &setup.waypoints, ResType::UTW),
+        ("triggers", &setup.triggers, ResType::UTT),
+        ("sounds", &setup.sounds, ResType::UTS),
+        ("stores", &setup.stores, ResType::UTM),
+        ("encounters", &setup.encounters, ResType::UTE),
+        ("items", &setup.items, ResType::UTI),
+    ];
+    let lists: [(&str, &Vec<String>); 3] = [
+        ("scripts", &setup.scripts),
+        ("modules", &setup.modules),
+        ("props", &setup.models),
+    ];
+    let mut count =
+        lists.iter().map(|(_, names)| names.len()).sum::<usize>() + rooms.len() + lamps.len();
+    let mut catalog = serde_json::Map::new();
+    let elsewhere = state.elsewhere();
+    let discovery = kjk_game::discover();
+    let mut opened: BTreeMap<String, Option<vfs::resolver::Resolver>> = BTreeMap::new();
+    for (list, names, restype) in templates {
+        let mut entries = Vec::with_capacity(names.len());
+        for name in names {
+            let gff = state.template_gff(name, restype);
+            entries.push(template_entry(state, name, restype, gff.as_ref(), None));
+        }
+        for (name, module) in elsewhere.names(restype) {
+            let source = opened.entry(module.to_string()).or_insert_with(|| {
+                kjk_game::viewer::resolver(&discovery, setup.game, Some(module)).ok()
+            });
+            let gff = (source.as_ref())
+                .and_then(|source| source.read(name, restype))
+                .and_then(|bytes| fmt_odyssey::gff::Gff::parse(&bytes).ok());
+            entries.push(template_entry(
+                state,
+                name,
+                restype,
+                gff.as_ref(),
+                Some(module),
+            ));
+        }
+        count += entries.len();
+        catalog.insert(list.to_string(), serde_json::json!(entries));
     }
-
-    /// Writes `catalog.json`: every name a command can add or set, by what
-    /// it is. How many names it lists.
-    #[allow(clippy::too_many_lines)]
-    fn write_catalog(&self, state: &EditorState) -> Result<usize, String> {
-        let setup = &state.setup;
-        let rooms: Vec<serde_json::Value> = (setup.rooms.iter())
-            .map(|room| match &room.ja {
-                Some(ja) => serde_json::json!({
-                    "model": room.model,
-                    "ja_level": ja.level,
-                    "ja_room": ja.room,
-                }),
-                None => serde_json::json!({"model": room.model, "area": room.area}),
+    for (name, names) in lists {
+        catalog.insert(name.to_string(), serde_json::json!(names));
+    }
+    // The kinds of logic block, each with the values it takes in order.
+    let blocks: Vec<serde_json::Value> = (studio_core::blocks::KINDS.iter())
+        .map(|kind| {
+            let values: Vec<&str> = kind.params.iter().map(|(name, _)| *name).collect();
+            serde_json::json!({
+                "kind": kind.key,
+                "does": kind.title,
+                "values": values,
+                "command": format!(
+                    "edit blocks EVENT add {}{}",
+                    kind.key,
+                    values.iter().map(|_| " VALUE").collect::<String>()
+                ),
             })
-            .collect();
-        let lamps: Vec<serde_json::Value> = (state.lamp_library.found.iter())
-            .map(|lamp| {
-                let mesh = if lamp.mesh.is_empty() {
-                    "-"
-                } else {
-                    &lamp.mesh
-                };
-                serde_json::json!({
-                    "add_command": format!("edit add lamp {} {mesh}", lamp.model),
-                    "texture": lamp.texture,
-                })
-            })
-            .collect();
-        // Templates, each with the name the game shows for it. One only
-        // another level has says which level: adding it copies it into the
-        // project.
-        let templates: [(&str, &Vec<String>, ResType); 9] = [
-            ("placeables", &setup.placeables, ResType::UTP),
-            ("creatures", &setup.creatures, ResType::UTC),
-            ("doors", &setup.doors, ResType::UTD),
-            ("waypoints", &setup.waypoints, ResType::UTW),
-            ("triggers", &setup.triggers, ResType::UTT),
-            ("sounds", &setup.sounds, ResType::UTS),
-            ("stores", &setup.stores, ResType::UTM),
-            ("encounters", &setup.encounters, ResType::UTE),
-            ("items", &setup.items, ResType::UTI),
-        ];
-        let lists: [(&str, &Vec<String>); 3] = [
-            ("scripts", &setup.scripts),
-            ("modules", &setup.modules),
-            ("props", &setup.models),
-        ];
-        let mut count =
-            lists.iter().map(|(_, names)| names.len()).sum::<usize>() + rooms.len() + lamps.len();
-        let mut catalog = serde_json::Map::new();
-        let elsewhere = state.elsewhere();
-        let discovery = kjk_game::discover();
-        let mut opened: BTreeMap<String, Option<vfs::resolver::Resolver>> = BTreeMap::new();
-        for (list, names, restype) in templates {
-            let mut entries = Vec::with_capacity(names.len());
-            for name in names {
-                let gff = state.template_gff(name, restype);
-                entries.push(template_entry(state, name, restype, gff.as_ref(), None));
-            }
-            for (name, module) in elsewhere.names(restype) {
-                let source = opened.entry(module.to_string()).or_insert_with(|| {
-                    kjk_game::viewer::resolver(&discovery, setup.game, Some(module)).ok()
-                });
-                let gff = (source.as_ref())
-                    .and_then(|source| source.read(name, restype))
-                    .and_then(|bytes| fmt_odyssey::gff::Gff::parse(&bytes).ok());
-                entries.push(template_entry(
-                    state,
-                    name,
-                    restype,
-                    gff.as_ref(),
-                    Some(module),
-                ));
-            }
-            count += entries.len();
-            catalog.insert(list.to_string(), serde_json::json!(entries));
-        }
-        for (name, names) in lists {
-            catalog.insert(name.to_string(), serde_json::json!(names));
-        }
-        // The kinds of logic block, each with the values it takes in order.
-        let blocks: Vec<serde_json::Value> = (studio_core::blocks::KINDS.iter())
-            .map(|kind| {
-                let values: Vec<&str> = kind.params.iter().map(|(name, _)| *name).collect();
-                serde_json::json!({
-                    "kind": kind.key,
-                    "does": kind.title,
-                    "values": values,
-                    "command": format!(
-                        "edit blocks EVENT add {}{}",
-                        kind.key,
-                        values.iter().map(|_| " VALUE").collect::<String>()
-                    ),
-                })
-            })
-            .collect();
-        catalog.insert("blocks".into(), serde_json::json!(blocks));
-        catalog.insert(
+        })
+        .collect();
+    catalog.insert("blocks".into(), serde_json::json!(blocks));
+    catalog.insert(
             "blocks_note".into(),
             serde_json::json!(
                 "EVENT is one of the selected object's events: `details` lists them under behaviour.events. The blocks of an event run in order from the first, and a block that begins with `if` or is `once` stops the rest when it does not hold."
             ),
         );
-        catalog.insert(
+    catalog.insert(
             "templates_note".into(),
             serde_json::json!(
                 "Each template has its name, which a command takes, and `shown`, the name the game shows for it. One with `level` is in that level's files only: adding it copies it into the project with the items, the conversation and the scripts it names."
             ),
         );
-        catalog.insert("rooms".into(), serde_json::json!(rooms));
-        catalog.insert("ja_skies".into(), serde_json::json!(setup.ja_skies));
-        catalog.insert("lamps".into(), serde_json::json!(lamps));
-        catalog.insert(
-            "lamps_note".into(),
-            serde_json::json!(
-                "The lamps found so far. Send `lamps list` first to look through the whole install."
-            ),
-        );
-        self.write_json("catalog.json", &serde_json::Value::Object(catalog))?;
-        Ok(count)
-    }
+    catalog.insert("rooms".into(), serde_json::json!(rooms));
+    catalog.insert("ja_skies".into(), serde_json::json!(setup.ja_skies));
+    catalog.insert("lamps".into(), serde_json::json!(lamps));
+    catalog.insert(
+        "lamps_note".into(),
+        serde_json::json!(
+            "The lamps found so far. Send `lamps list` first to look through the whole install."
+        ),
+    );
+    (Value::Object(catalog), count)
+}
 
-    /// Writes `objects.json`: everything the level holds that a command
-    /// can select, each with the command that selects it. How many it
-    /// lists.
-    fn write_objects(&self, state: &EditorState) -> Result<usize, String> {
-        let mut listed: Vec<serde_json::Value> = Vec::new();
-        // Finding 60: precompute tag counts once so building `objects.json` is O(N)
-        // instead of O(N^2).
-        let entries = state.editor.entries();
-        let mut first_by_tag: BTreeMap<String, (studio_core::Kind, usize)> = BTreeMap::new();
-        for entry in &entries {
-            let tag = state.tag_of(entry);
-            if !tag.is_empty() {
-                first_by_tag
-                    .entry(tag.to_ascii_lowercase())
-                    .or_insert((entry.kind, entry.index));
-            }
+/// Everything of the level that a command can select, each with the command
+/// that selects it, and how many things there are (`objects.json`).
+pub(crate) fn objects(state: &EditorState) -> (Value, usize) {
+    let mut listed: Vec<serde_json::Value> = Vec::new();
+    // Finding 60: precompute tag counts once so building `objects.json` is O(N)
+    // instead of O(N^2).
+    let entries = state.editor.entries();
+    let mut first_by_tag: BTreeMap<String, (studio_core::Kind, usize)> = BTreeMap::new();
+    for entry in &entries {
+        let tag = state.tag_of(entry);
+        if !tag.is_empty() {
+            first_by_tag
+                .entry(tag.to_ascii_lowercase())
+                .or_insert((entry.kind, entry.index));
         }
-        for entry in &entries {
-            let target = Target::Object(entry.kind, entry.index);
-            let tag = state.tag_of(entry);
-            let is_first = !tag.is_empty()
-                && !tag.contains(' ')
-                && first_by_tag.get(&tag.to_ascii_lowercase()) == Some(&(entry.kind, entry.index));
-            let select = if is_first {
-                format!("edit select {tag}")
-            } else {
-                format!(
-                    "edit select {} {}",
-                    state::kind_name(entry.kind),
-                    entry.index
-                )
-            };
-            listed.push(serde_json::json!({
-                "target": format!("{target:?}"),
-                "name": format!("{tag} ({})", entry.template),
-                "position": entry.position,
-                "facing": entry.facing,
-                "select_command": select,
-            }));
-        }
-        let mut list = |target: Target, name: String| {
-            let placed = state.editor.placement(target);
-            listed.push(serde_json::json!({
-                "target": format!("{target:?}"),
-                "name": name,
-                "position": placed.map(|(at, _)| at),
-                "facing": placed.map(|(_, facing)| facing),
-                "select_command": select_command(state, target),
-            }));
+    }
+    for entry in &entries {
+        let target = Target::Object(entry.kind, entry.index);
+        let tag = state.tag_of(entry);
+        let is_first = !tag.is_empty()
+            && !tag.contains(' ')
+            && first_by_tag.get(&tag.to_ascii_lowercase()) == Some(&(entry.kind, entry.index));
+        let select = if is_first {
+            format!("edit select {tag}")
+        } else {
+            format!(
+                "edit select {} {}",
+                state::kind_name(entry.kind),
+                entry.index
+            )
         };
-        let project = &state.editor.project;
-        for (at, prop) in project.area_file.props.iter().enumerate() {
-            list(Target::Prop(at), format!("{} ({})", prop.name, prop.model));
-        }
-        for (at, panel) in project.area_file.panels.iter().enumerate() {
+        listed.push(serde_json::json!({
+            "target": format!("{target:?}"),
+            "name": format!("{tag} ({})", entry.template),
+            "position": entry.position,
+            "facing": entry.facing,
+            "select_command": select,
+        }));
+    }
+    let mut list = |target: Target, name: String| {
+        let placed = state.editor.placement(target);
+        listed.push(serde_json::json!({
+            "target": format!("{target:?}"),
+            "name": name,
+            "position": placed.map(|(at, _)| at),
+            "facing": placed.map(|(_, facing)| facing),
+            "select_command": select_command(state, target),
+        }));
+    };
+    let project = &state.editor.project;
+    for (at, prop) in project.area_file.props.iter().enumerate() {
+        list(Target::Prop(at), format!("{} ({})", prop.name, prop.model));
+    }
+    for (at, panel) in project.area_file.panels.iter().enumerate() {
+        list(
+            Target::Panel(at),
+            format!("{} ({})", panel.name, panel.texture),
+        );
+    }
+    for (at, shape) in project.area_file.boxes.iter().enumerate() {
+        list(Target::Box(at), shape.name.clone());
+    }
+    for (at, lamp) in project.area_file.lamps.iter().enumerate() {
+        list(Target::Lamp(at), lamp.name.clone());
+    }
+    for (at, light) in project.area_file.lights.iter().enumerate() {
+        let label = if light.reason.is_empty() {
+            light.name.clone()
+        } else {
+            light.reason.clone()
+        };
+        list(Target::Light(at), label);
+    }
+    if let Some(map) = &project.map {
+        for (at, room) in map.rooms.iter().enumerate() {
             list(
-                Target::Panel(at),
-                format!("{} ({})", panel.name, panel.texture),
+                Target::Room(at),
+                map_build::kotor::source_model(&room.source),
             );
         }
-        for (at, shape) in project.area_file.boxes.iter().enumerate() {
-            list(Target::Box(at), shape.name.clone());
-        }
-        for (at, lamp) in project.area_file.lamps.iter().enumerate() {
-            list(Target::Lamp(at), lamp.name.clone());
-        }
-        for (at, light) in project.area_file.lights.iter().enumerate() {
-            let label = if light.reason.is_empty() {
-                light.name.clone()
-            } else {
-                light.reason.clone()
-            };
-            list(Target::Light(at), label);
-        }
-        if let Some(map) = &project.map {
-            for (at, room) in map.rooms.iter().enumerate() {
-                list(
-                    Target::Room(at),
-                    map_build::kotor::source_model(&room.source),
-                );
-            }
-            list(Target::Entry, "entry".to_string());
-        }
-        let count = listed.len();
-        self.write_json("objects.json", &serde_json::Value::Array(listed))?;
-        Ok(count)
+        list(Target::Entry, "entry".to_string());
     }
+    let count = listed.len();
+    (Value::Array(listed), count)
+}
 
-    fn write_state(
-        &mut self,
-        state: &EditorState,
-        cameras: &Query<(&Camera, &GlobalTransform), With<FlyCamera>>,
-        char_state: Option<&crate::character::CharacterState>,
-    ) {
+/// How the last test of a script or a conversation went.
+pub(crate) fn last_try(state: &EditorState) -> Option<Value> {
+    let tried = state.tried.as_ref()?;
+    Some(json!({
+        "script": tried.script,
+        "on": tried.on,
+        "ok": tried.ok,
+        "lines": tried.lines.iter().take(200).collect::<Vec<_>>(),
+        "debug_stops": tried.stops.len(),
+    }))
+}
+
+impl Link {
+    fn write_state(&mut self, desk: &Desk, log: &Log, place: Option<&Path>) {
+        let state = &*desk.state;
         let project = &state.editor.project;
         let selected = state.editor.selected;
-        let camera = camera_pose(cameras).map(|(at, yaw, pitch)| {
-            serde_json::json!({
-                "at": at,
-                "yaw": yaw,
-                "pitch": pitch,
-                "command": format!("camera {:.2} {:.2} {:.2} {yaw:.1} {pitch:.1}", at[0], at[1], at[2]),
-            })
-        });
-        let character_json = char_state.map(|cs| {
+        let character_json = desk.stage.character.as_deref().map(|cs| {
             let reload_history: Vec<serde_json::Value> = cs
                 .reload_history_ms
                 .iter()
@@ -1025,9 +793,25 @@ impl Link {
                 },
             })
         });
-        let live = serde_json::json!({
-            "project": project.name,
-            "folder": project.folder,
+        let pictures: Vec<Value> = (state.pictures.iter().rev())
+            .map(|outcome| {
+                let file = outcome.path.file_name();
+                json!({
+                    "file": file.map(|name| name.to_string_lossy().into_owned()),
+                    "error": outcome.error,
+                    "note": outcome.note,
+                })
+            })
+            .collect();
+        let timings = json!({
+            "frame_ms": (state.timings.frame_ms * 10.0).round() / 10.0,
+            "frame_worst_ms": (state.timings.frame_worst_ms * 10.0).round() / 10.0,
+            "redraw_ms": state.timings.redraw_ms.round(),
+            "save_ms": state.timings.save_ms.round(),
+        });
+        let mut live = json!({
+            "ai_access": true,
+            "mcp_socket": place,
             "game": project.game,
             "module": project.module,
             "area": project.area,
@@ -1040,25 +824,11 @@ impl Link {
                 .iter()
                 .map(|target| format!("{target:?}"))
                 .collect::<Vec<_>>(),
-            "select_command": selected.and_then(|target| select_command(state, target)),
-            "details": selected.map(|target| state::describe(state, target)),
-            "camera": camera,
-            "messages": state.messages,
-            "script_errors": state.script_errors,
-            "last_try": state.tried.as_ref().map(|tried| serde_json::json!({
-                "script": tried.script,
-                "on": tried.on,
-                "ok": tried.ok,
-                "lines": tried.lines.iter().take(200).collect::<Vec<_>>(),
-                "debug_stops": tried.stops.len(),
-            })),
+            "camera": camera(&desk.stage.cameras),
+            "last_change_by": state.editor.last_by(),
             "trying": state.script_try.as_ref().map(|run| run.script.clone()),
             "recovery_found": state.recovery.is_some(),
             "lights_own": state::lights_own(state),
-            "kinds_own": state::kinds_own(state)
-                .iter()
-                .map(|kind| format!("{} on {}s", kind.texture, kind.on.word()))
-                .collect::<Vec<_>>(),
             "levels_own": state::levels_own(state),
             "markers_hidden": state
                 .hidden
@@ -1066,54 +836,48 @@ impl Link {
                 .map(|kind| state::kind_name(*kind))
                 .collect::<Vec<_>>(),
             "auditing": state.audit_job.is_some(),
-            "audit": state.audit,
-            "baking": state.bake_job.as_ref().map(|job| serde_json::json!({
-                "label": job.label,
-                "status": job.status,
-            })),
-            "bake_shown": state.bake.as_ref().map(|bake| bake.display().to_string()),
-            "bake_kept": state::bake_kept(state).map(|bake| bake.display().to_string()),
+            "baking": state.bake_job.is_some(),
             "bake_stale": state::bake_stale(state),
-            "timings": {
-                "frame_ms": (state.timings.frame_ms * 10.0).round() / 10.0,
-                "frame_worst_ms": (state.timings.frame_worst_ms * 10.0).round() / 10.0,
-                "redraw_ms": state.timings.redraw_ms.round(),
-                "save_ms": state.timings.save_ms.round(),
-            },
+            "timings": timings,
             "light_view": format!("{:?}", state.light_view),
             "reload_generation": state.reload_generation,
             "last_reload_ms": (state.last_reload_ms * 100.0).round() / 100.0,
             "last_reload_tier": state.last_reload_tier,
-            "reload_error": state.reload_error,
-            "character": character_json,
-            "pictures": state
-                .pictures
-                .iter()
-                .rev()
-                .map(|outcome| serde_json::json!({
-                    "file": outcome.path.file_name().map(|name| name.to_string_lossy().into_owned()),
-                    "error": outcome.error,
-                    "note": outcome.note,
-                }))
-                .collect::<Vec<_>>(),
-            "answered": self.answered,
-            "answers": self
-                .answers
-                .iter()
-                .map(|(n, command, answer)| serde_json::json!({"n": n, "command": command, "answer": answer}))
-                .collect::<Vec<_>>(),
-            "guide": "README.md in this folder (docs/modding-sdk/studio/AGENT.md)",
+            "answered": log.count(),
+            "answers": answers(log),
+            "guide": "Run kjk mod guide studio-commands to see the list of all commands.",
         });
-        let text = serde_json::to_string_pretty(&live).unwrap_or_else(|_| live.to_string());
-        if text == self.written {
-            return;
-        }
-        let path = self.folder.join("live.json");
-        let fresh = self.folder.join("live.json.new");
-        if std::fs::write(&fresh, &text)
-            .and_then(|()| std::fs::rename(&fresh, &path))
-            .is_ok()
-        {
+        let kinds_own: Vec<String> = (state::kinds_own(state).iter())
+            .map(|kind| format!("{} on {}s", kind.texture, kind.on.word()))
+            .collect();
+        let bake_job = (state.bake_job.as_ref())
+            .map(|job| json!({ "label": job.label, "status": job.status }));
+        live[untrusted::KEY] = metadata([
+            ("project", json!(project.name)),
+            ("folder", json!(project.folder)),
+            (
+                "select_command",
+                json!(selected.and_then(|target| select_command(state, target))),
+            ),
+            (
+                "details",
+                json!(selected.map(|target| state::describe(state, target))),
+            ),
+            ("messages", json!(state.messages)),
+            ("script_errors", json!(state.script_errors)),
+            ("last_try", json!(last_try(state))),
+            ("kinds_own", json!(kinds_own)),
+            ("audit", json!(state.audit)),
+            ("bake_job", json!(bake_job)),
+            ("bake_shown", json!(state.bake)),
+            ("bake_kept", json!(state::bake_kept(state))),
+            ("reload_error", json!(state.reload_error)),
+            ("character", json!(character_json)),
+            ("pictures", json!(pictures)),
+        ]);
+        let live = for_ai(live);
+        let text = live.to_string();
+        if text != self.written && write(&self.folder, LIVE, &live).is_ok() {
             self.written = text;
         }
     }
@@ -1158,10 +922,10 @@ fn template_entry(
     serde_json::Value::Object(entry)
 }
 
-/// A conversation as the agent link shows it (`conversation.json`): its
+/// A conversation as an AI sees it (`conversation.json`): its
 /// starting lines, and every line and reply by its number, with its text,
 /// its scripts, its journal entry and where it leads.
-fn conversation_json(gff: &fmt_odyssey::gff::Gff) -> serde_json::Value {
+pub(crate) fn conversation_json(gff: &fmt_odyssey::gff::Gff) -> serde_json::Value {
     let dlg = fmt_odyssey::dlg::Dlg::read(&gff.root);
     let own = |text: &fmt_odyssey::gff::LocString| {
         (text.strings.first()).map_or_else(String::new, |(_, bytes)| studio_core::game_text(bytes))

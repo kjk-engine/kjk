@@ -4,6 +4,7 @@
 //! [`sim_world::combat::pace`].
 
 use sim_core::SimId;
+use sim_core::math::DetFloat as _;
 use sim_world::combat::Missile;
 use sim_world::math::{self, Vec3};
 use sim_world::motion::HALF_WIDTH;
@@ -1663,7 +1664,7 @@ impl PacePriv for Pace {
     /// `ai.choices.specials.drift_ms`.
     fn note_drift(&mut self, sight: &Sight, book: &rules::RuleBook) {
         let share =
-            (book.ai.tempo.think_ms as f32 / book.ai.choices.specials.drift_ms as f32).min(1.0);
+            (book.ai.tempo.think_ms as f32 / book.ai.choices.specials.drift_ms as f32).fmin(1.0);
         let seen = [sight.foe_away, sight.foe_around.abs()];
         for (kept, now) in self.drift.iter_mut().zip(seen) {
             *kept += share * (now - *kept);

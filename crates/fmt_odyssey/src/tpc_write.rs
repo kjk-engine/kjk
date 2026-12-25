@@ -7,6 +7,8 @@
 //! Mirrors [`crate::texture::Texture::parse_tpc`] and [`crate::dxt::decode`]
 //! with zero external image or GPU dependencies.
 
+use std::borrow::Cow;
+
 use crate::FormatError;
 use crate::texture::{CHECKSUM_AT, PixelFormat, pixel_checksum};
 
@@ -114,42 +116,24 @@ pub fn write_tpc_with(
         (_, encoder) => encoder,
     };
 
-    // Build top-down RGBA mip chain.
-    let mut mips: Vec<(usize, usize, Vec<u8>)> = Vec::new();
-    let mip0 = if normal_map {
-        renormalize_normal_rgba(rgba_top_down)
-    } else {
-        rgba_top_down.to_vec()
-    };
-    mips.push((width, height, mip0));
-
     let max_side = extras.max_side.unwrap_or(usize::MAX).max(1);
-    if options.mipmaps || width.max(height) > max_side {
-        while let Some(&(w, h, _)) = mips.last() {
-            if w == 1 && h == 1 {
-                break;
-            }
-            let nw = (w / 2).max(1);
-            let nh = (h / 2).max(1);
-            let prev = &mips.last().expect("non-empty").2;
-            let next = downsample_rgba(prev, w, h, nw, nh, normal_map);
-            mips.push((nw, nh, next));
-            if mips.len() == 255 {
-                break;
-            }
-        }
-    }
-
-    if let Some(cutoff) = extras.coverage {
-        keep_coverage(&mut mips, cutoff);
-    }
-    mips.retain(|&(w, h, _)| w.max(h) <= max_side);
-    if !options.mipmaps {
-        mips.truncate(1);
-    }
-    let (width, height) = (mips[0].0, mips[0].1);
-
-    let mip_count = mips.len();
+    let smaller = options.mipmaps || width.max(height) > max_side;
+    let half = |&(w, h): &(usize, usize)| {
+        (smaller && w.max(h) > 1).then(|| ((w / 2).max(1), (h / 2).max(1)))
+    };
+    let every: Vec<(usize, usize)> = std::iter::successors(Some((width, height)), half)
+        .take(255)
+        .collect();
+    // The levels that go into the file. The ones before them only serve to
+    // make them.
+    let left_out = (every.iter())
+        .take_while(|&&(w, h)| w.max(h) > max_side)
+        .count();
+    let written = if options.mipmaps { usize::MAX } else { 1 };
+    let last = left_out.saturating_add(written).min(every.len());
+    let every = &every[..last];
+    let levels = &every[left_out..];
+    let (width, height) = levels[0];
     let compressed = options.format.block_bytes().is_some();
     let encoding: u8 = match options.format {
         PixelFormat::Grey8 => 1,
@@ -163,70 +147,119 @@ pub fn write_tpc_with(
     } else {
         0
     };
-
-    // Encode each mip in TPC's bottom-up row order.
-    let mut pixel_data = Vec::new();
-    for (mw, mh, top_down) in &mips {
-        let bottom_up = flip_vertical(top_down, *mw, *mh);
-        match options.format {
-            PixelFormat::Grey8 => {
-                pixel_data.reserve(mw * mh);
-                for px in bottom_up.as_chunks::<4>().0 {
-                    let luma = (u32::from(px[0]) * 77
-                        + u32::from(px[1]) * 150
-                        + u32::from(px[2]) * 29
-                        + 128)
-                        >> 8;
-                    pixel_data.push(luma as u8);
-                }
-            }
-            PixelFormat::Rgb8 => {
-                pixel_data.reserve(mw * mh * 3);
-                for px in bottom_up.as_chunks::<4>().0 {
-                    pixel_data.extend_from_slice(&px[..3]);
-                }
-            }
-            PixelFormat::Rgba8 => {
-                pixel_data.extend_from_slice(&bottom_up);
-            }
-            PixelFormat::Dxt1 => {
-                encode_dxt1_into(&bottom_up, *mw, *mh, &mut pixel_data);
-            }
-            PixelFormat::Dxt5 => {
-                encode_dxt5_into(&bottom_up, *mw, *mh, &mut pixel_data);
-            }
-            PixelFormat::Bc5 => pixel_data.extend(encode_bc5(&bottom_up, *mw, *mh)),
-            PixelFormat::Bc7 => {
-                let blocks = bc7.map_or_else(Vec::new, |encode| encode(&bottom_up, *mw, *mh));
-                let expected = options.format.size(*mw, *mh);
-                if blocks.len() != expected {
-                    return Err(unsupported(format!(
-                        "BC7 encoder output of {} bytes, expected {expected}",
-                        blocks.len()
-                    )));
-                }
-                pixel_data.extend(blocks);
-            }
-        }
-    }
-
-    let txi_bytes = options.txi.as_deref().map(str::as_bytes).unwrap_or(&[]);
-    let mut out = Vec::with_capacity(TPC_HEADER_LEN + pixel_data.len() + txi_bytes.len());
     let mut header = [0u8; TPC_HEADER_LEN];
     header[0..4].copy_from_slice(&first_size.to_le_bytes());
     header[4..8].copy_from_slice(&header_key.to_le_bytes());
     header[8..10].copy_from_slice(&(width as u16).to_le_bytes());
     header[10..12].copy_from_slice(&(height as u16).to_le_bytes());
     header[12] = encoding;
-    header[13] = mip_count as u8;
-    if options.format.is_modern() {
-        header[CHECKSUM_AT].copy_from_slice(&pixel_checksum(&pixel_data).to_le_bytes());
-    }
+    header[13] = levels.len() as u8;
+
+    let txi_bytes = options.txi.as_deref().map(str::as_bytes).unwrap_or(&[]);
+    let pixel_bytes: usize = (levels.iter())
+        .map(|&(w, h)| options.format.size(w, h))
+        .sum();
+    let mut out = Vec::with_capacity(TPC_HEADER_LEN + pixel_bytes + txi_bytes.len());
     out.extend_from_slice(&header);
-    out.extend_from_slice(&pixel_data);
+    // Each level is made from the one above it, and only those two are in
+    // memory at the same time.
+    let mut level = if normal_map {
+        Cow::Owned(renormalize_normal_rgba(rgba_top_down))
+    } else {
+        Cow::Borrowed(rgba_top_down)
+    };
+    let coverage =
+        (extras.coverage).map(|cutoff| (covered(&alpha_histogram(&level), 1.0, cutoff), cutoff));
+    for (at, &(w, h)) in every.iter().enumerate() {
+        if at >= left_out {
+            // The next level is made from the pixels before this scaling.
+            let scaled = coverage
+                .filter(|_| at > 0)
+                .and_then(|(target, cutoff)| keep_coverage(&level, target, cutoff));
+            // A TPC has its rows from the bottom to the top.
+            let rows = Rows {
+                rgba: scaled.as_deref().unwrap_or(&level),
+                width: w,
+                height: h,
+                from_bottom: true,
+            };
+            rows.encode_into(options.format, bc7, &mut out)?;
+        }
+        if let Some(&(nw, nh)) = every.get(at + 1) {
+            level = Cow::Owned(downsample_rgba(&level, w, h, nw, nh, normal_map));
+        }
+    }
+    if options.format.is_modern() {
+        let checksum = pixel_checksum(&out[TPC_HEADER_LEN..]);
+        out[CHECKSUM_AT].copy_from_slice(&checksum.to_le_bytes());
+    }
     out.extend_from_slice(txi_bytes);
 
     Ok(out)
+}
+
+/// An RGBA8 picture whose rows are read from the top or from the bottom.
+struct Rows<'a> {
+    rgba: &'a [u8],
+    width: usize,
+    height: usize,
+    from_bottom: bool,
+}
+
+impl Rows<'_> {
+    /// The pixels of the row `y`, counted from the side that is read first.
+    fn row(&self, y: usize) -> &[[u8; 4]] {
+        let y = if self.from_bottom {
+            self.height - 1 - y
+        } else {
+            y
+        };
+        let start = y * self.width * 4;
+        self.rgba[start..start + self.width * 4].as_chunks::<4>().0
+    }
+
+    /// The whole picture as RGBA8, with the row that is read first on top.
+    fn in_order(&self) -> Vec<u8> {
+        let mut rgba = Vec::with_capacity(self.width * self.height * 4);
+        for y in 0..self.height {
+            rgba.extend_from_slice(self.row(y).as_flattened());
+        }
+        rgba
+    }
+
+    fn encode_into(
+        &self,
+        format: PixelFormat,
+        bc7: Option<Bc7Encoder>,
+        out: &mut Vec<u8>,
+    ) -> Result<(), FormatError> {
+        let pixels = || (0..self.height).flat_map(|y| self.row(y));
+        match format {
+            PixelFormat::Grey8 => out.extend(pixels().map(|px| {
+                let luma = u32::from(px[0]) * 77 + u32::from(px[1]) * 150 + u32::from(px[2]) * 29;
+                ((luma + 128) >> 8) as u8
+            })),
+            PixelFormat::Rgb8 => pixels().for_each(|px| out.extend_from_slice(&px[..3])),
+            PixelFormat::Rgba8 => pixels().for_each(|px| out.extend_from_slice(px)),
+            PixelFormat::Dxt1 => encode_dxt1_into(self, out),
+            PixelFormat::Dxt5 => encode_dxt5_into(self, out),
+            PixelFormat::Bc5 => out.extend(encode_bc5(&self.in_order(), self.width, self.height)),
+            PixelFormat::Bc7 => {
+                let blocks = bc7.map_or_else(Vec::new, |encode| {
+                    encode(&self.in_order(), self.width, self.height)
+                });
+                let expected = format.size(self.width, self.height);
+                if blocks.len() != expected {
+                    return Err(unsupported(format!(
+                        "BC7 encoder output of {} bytes, expected {expected}",
+                        blocks.len()
+                    )));
+                }
+                out.extend(blocks);
+            }
+        }
+        Ok(())
+    }
 }
 
 fn compute_header_key(rgba: &[u8], format: PixelFormat) -> f32 {
@@ -272,49 +305,36 @@ fn alpha_histogram(rgba: &[u8]) -> [u32; 256] {
     histogram
 }
 
-/// Scales the alpha of every level after the first, so that the share of its
-/// texels above `cutoff` is as near as it can be to the first level's. A level
-/// is scaled up or down, by at most four times.
-fn keep_coverage(mips: &mut [(usize, usize, Vec<u8>)], cutoff: f32) {
-    let Some(((_, _, first), rest)) = mips.split_first_mut() else {
-        return;
-    };
-    let target = covered(&alpha_histogram(first), 1.0, cutoff);
+/// A smaller level with its alpha scaled, so that the share of its texels
+/// above `cutoff` is as near as it can be to `target`, the first level's
+/// share. A level is scaled up or down, by at most four times. `None` when
+/// the level stays as it is.
+fn keep_coverage(level: &[u8], target: f32, cutoff: f32) -> Option<Vec<u8>> {
     if target <= 0.0 || target >= 1.0 {
-        return;
+        return None;
     }
-    for (_, _, level) in rest {
-        let histogram = alpha_histogram(level);
-        let miss = |scale: f32| (covered(&histogram, scale, cutoff) - target).abs();
-        // 1 comes first, so a level that no scale improves stays as it is.
-        // 201 scales from a quarter to four, each 1.4% over the one before.
-        let scales = std::iter::successors(Some(0.25f32), |scale| Some(scale * 1.013_959_5));
-        // How far a scale is from 1, the same for a half and for two.
-        let far = |scale: f32| scale.max(1.0 / scale);
-        let mut best = (1.0, miss(1.0));
-        for scale in scales.take(201) {
-            let missed = miss(scale);
-            if missed < best.1 || (missed == best.1 && far(scale) < far(best.0)) {
-                best = (scale, missed);
-            }
-        }
-        if best.0 != 1.0 {
-            for px in level.as_chunks_mut::<4>().0 {
-                px[3] = scaled_alpha(px[3], best.0);
-            }
+    let histogram = alpha_histogram(level);
+    let miss = |scale: f32| (covered(&histogram, scale, cutoff) - target).abs();
+    // 1 comes first, so a level that no scale improves stays as it is.
+    // 201 scales from a quarter to four, each 1.4% over the one before.
+    let scales = std::iter::successors(Some(0.25f32), |scale| Some(scale * 1.013_959_5));
+    // How far a scale is from 1, the same for a half and for two.
+    let far = |scale: f32| scale.max(1.0 / scale);
+    let mut best = (1.0, miss(1.0));
+    for scale in scales.take(201) {
+        let missed = miss(scale);
+        if missed < best.1 || (missed == best.1 && far(scale) < far(best.0)) {
+            best = (scale, missed);
         }
     }
+    (best.0 != 1.0).then(|| {
+        let mut scaled = level.to_vec();
+        for px in scaled.as_chunks_mut::<4>().0 {
+            px[3] = scaled_alpha(px[3], best.0);
+        }
+        scaled
+    })
 }
-
-fn flip_vertical(rgba: &[u8], width: usize, height: usize) -> Vec<u8> {
-    let row = width * 4;
-    let mut out = Vec::with_capacity(rgba.len());
-    for y in (0..height).rev() {
-        out.extend_from_slice(&rgba[y * row..(y + 1) * row]);
-    }
-    out
-}
-
 fn renormalize_normal_rgba(rgba: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(rgba.len());
     for px in rgba.as_chunks::<4>().0 {
@@ -404,49 +424,46 @@ fn downsample_rgba(
 /// Encodes an RGBA8 buffer (`width * height * 4` bytes) into DXT1 (BC1) 4-color
 /// opaque blocks (never emitting transparent-hole index 3).
 pub fn encode_dxt1(rgba: &[u8], width: usize, height: usize) -> Vec<u8> {
-    let mut out = Vec::with_capacity(PixelFormat::Dxt1.size(width, height));
-    encode_dxt1_into(rgba, width, height, &mut out);
-    out
+    encode_top_down(rgba, width, height, encode_dxt1_into)
 }
 
 /// Encodes an RGBA8 buffer (`width * height * 4` bytes) into DXT5 (BC3) blocks.
 pub fn encode_dxt5(rgba: &[u8], width: usize, height: usize) -> Vec<u8> {
-    let mut out = Vec::with_capacity(PixelFormat::Dxt5.size(width, height));
-    encode_dxt5_into(rgba, width, height, &mut out);
+    encode_top_down(rgba, width, height, encode_dxt5_into)
+}
+
+fn encode_top_down(
+    rgba: &[u8],
+    width: usize,
+    height: usize,
+    encode: fn(&Rows, &mut Vec<u8>),
+) -> Vec<u8> {
+    let mut out = Vec::new();
+    let rows = Rows {
+        rgba,
+        width,
+        height,
+        from_bottom: false,
+    };
+    encode(&rows, &mut out);
     out
 }
 
-fn encode_dxt1_into(rgba: &[u8], width: usize, height: usize, out: &mut Vec<u8>) {
-    let blocks_x = width.div_ceil(4);
-    let blocks_y = height.div_ceil(4);
-    out.reserve(blocks_x * blocks_y * 8);
-    let mut block_px = [[0u8; 4]; 16];
-    for by in 0..blocks_y {
-        for bx in 0..blocks_x {
-            extract_block(rgba, width, height, bx, by, &mut block_px);
-            out.extend_from_slice(&encode_color_block(&block_px));
-        }
-    }
+fn encode_dxt1_into(rows: &Rows, out: &mut Vec<u8>) {
+    for_blocks(rows, |block| {
+        out.extend_from_slice(&encode_color_block(block));
+    });
 }
 
-fn encode_dxt5_into(rgba: &[u8], width: usize, height: usize, out: &mut Vec<u8>) {
-    let blocks_x = width.div_ceil(4);
-    let blocks_y = height.div_ceil(4);
-    out.reserve(blocks_x * blocks_y * 16);
-    let mut block_px = [[0u8; 4]; 16];
-    let mut alphas = [0u8; 16];
-    for by in 0..blocks_y {
-        for bx in 0..blocks_x {
-            extract_block(rgba, width, height, bx, by, &mut block_px);
-            for (dst, px) in alphas.iter_mut().zip(&block_px) {
-                *dst = px[3];
-            }
-            out.extend_from_slice(&encode_alpha_block(&alphas));
-            out.extend_from_slice(&encode_color_block(&block_px));
-        }
-    }
+fn encode_dxt5_into(rows: &Rows, out: &mut Vec<u8>) {
+    for_blocks(rows, |block| {
+        out.extend_from_slice(&encode_alpha_block(&block.map(|px| px[3])));
+        out.extend_from_slice(&encode_color_block(block));
+    });
 }
 
+/// Reads the block `(bx, by)` of 4 x 4 pixels. A block at the edge repeats the
+/// last pixels of the picture.
 fn extract_block(
     rgba: &[u8],
     width: usize,
@@ -461,6 +478,22 @@ fn extract_block(
             let sx = (bx * 4 + px).min(width - 1);
             let idx = (sy * width + sx) * 4;
             out[py * 4 + px] = [rgba[idx], rgba[idx + 1], rgba[idx + 2], rgba[idx + 3]];
+        }
+    }
+}
+
+/// Calls `each` with every block of 4 x 4 pixels. A block at the edge repeats
+/// the last pixels of the picture.
+fn for_blocks(rows: &Rows, mut each: impl FnMut(&[[u8; 4]; 16])) {
+    let mut block = [[0u8; 4]; 16];
+    for by in 0..rows.height.div_ceil(4) {
+        let four: [&[[u8; 4]]; 4] =
+            std::array::from_fn(|py| rows.row((by * 4 + py).min(rows.height - 1)));
+        for bx in 0..rows.width.div_ceil(4) {
+            for (at, px) in block.iter_mut().enumerate() {
+                *px = four[at / 4][(bx * 4 + at % 4).min(rows.width - 1)];
+            }
+            each(&block);
         }
     }
 }

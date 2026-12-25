@@ -441,6 +441,44 @@ summary = "A gunner's line of sight runs {scripts.sight.clear_m:bare} meters abo
 source = "ours"
 see = "sim::script::engine::Engine::call (HasLineOfSight)"
 
+[shapes]
+title = "Areas of Force Powers in Classic Combat"
+summary = """
+In Classic combat, the game's own script for a Force power names the area
+that the power reaches. Most powers reach a circle around the target or
+around the Jedi. Some powers reach a straight line that is
+{scripts.shapes.line_half_width:bare} meters wide to each side, or a cone
+in front of the Jedi. Walls do not protect a character inside the area.
+"""
+detail = """
+The script names a sphere, a cube, a line or a cone, and its size. A
+character is inside when its feet are inside. The script then checks each
+character it found, and most powers leave out everyone who is not an enemy.
+"""
+applies = ["kind:force"]
+
+[shapes.line_half_width]
+name = "Line Width"
+type = "f32"
+value = 1.5
+unit = "m"
+range = [0.0, 20.0]
+summary = "A power that reaches a straight line hits characters within {scripts.shapes.line_half_width:bare} meters of the line."
+source = "K1's and TSL's executables (`GetFirstObjectInShape`, `SHAPE_SPELLCYLINDER`)"
+see = "sim::script::shapes::Shape::holds"
+applies = ["kind:force"]
+
+[shapes.cone_cosine]
+name = "Cone Width"
+type = "f32"
+value = 0.866
+range = [-1.0, 1.0]
+summary = "A power that reaches a cone hits a character when the cosine of the angle between the direction the Jedi aims and the direction to the character is at least {scripts.shapes.cone_cosine}."
+detail = "A smaller number makes the cone wider."
+source = "K1's and TSL's executables (`GetFirstObjectInShape`, `SHAPE_SPELLCONE`)"
+see = "sim::script::shapes::Shape::holds"
+applies = ["kind:force"]
+
 [animations]
 title = "Scripted Animations"
 summary = """

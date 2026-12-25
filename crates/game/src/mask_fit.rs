@@ -1039,6 +1039,7 @@ fn pressed(
     let press = Press::new(skin, mask, &on_hair(&hair.points, &hair.triangles))?;
     let mut made = ir.clone();
     made.name = name;
+    made.id = asset_odyssey::model::fresh_id();
     let (mut before, mut after) = (0, 0);
     for (number, mesh) in hairs() {
         let place = place(mesh);

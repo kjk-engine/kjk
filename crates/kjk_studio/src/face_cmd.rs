@@ -7,7 +7,8 @@ use asset_odyssey::face::{FaceFile, Life};
 use bevy::prelude::*;
 use kjk_game::face_rig::file::{CONTROLS, control_name};
 use kjk_game::face_rig::{Emotion, FaceCost, FaceRig, Fade, Look, Take};
-use kjk_game::scene::{SceneContent, SceneModel};
+use kjk_game::scene::{ActiveScenes, SceneModel};
+use kjk_game::viewer::LoadedScene;
 
 use crate::character::CharacterState;
 use crate::state::EditorState;
@@ -105,11 +106,11 @@ fn face_model(cs: &CharacterState) -> Option<usize> {
 pub(crate) fn command(
     words: &[&str],
     cs: &mut CharacterState,
-    scene: Option<&SceneContent>,
+    scene: Option<&LoadedScene>,
 ) -> String {
     let file = face_model(cs)
         .zip(scene)
-        .and_then(|(index, scene)| scene.0.models.get(index)?.ir.face.as_ref())
+        .and_then(|(index, scene)| scene.models.get(index)?.ir.face.as_ref())
         .map(|face| Arc::clone(&face.file));
     order(words, cs, file.as_deref())
 }
@@ -283,7 +284,7 @@ pub(crate) fn hold(cs: &mut CharacterState, face: &std::collections::BTreeMap<St
 pub(crate) fn tick(
     mut state: ResMut<EditorState>,
     mut cs: ResMut<CharacterState>,
-    mut content: Option<ResMut<SceneContent>>,
+    mut scenes: Option<ResMut<ActiveScenes>>,
     scene_models: Query<(Entity, &SceneModel)>,
     mut rigs: Query<&mut FaceRig>,
     cost: Res<FaceCost>,
@@ -306,8 +307,8 @@ pub(crate) fn tick(
     };
 
     if std::mem::take(&mut cs.face.reload)
-        && let Some(content) = &mut content
-        && let Some(placed) = (content.bypass_change_detection().0.models).get_mut(model.index)
+        && let Some(scene) = scenes.as_deref_mut().and_then(ActiveScenes::primary_mut)
+        && let Some(placed) = scene.models.get_mut(model.index)
     {
         let mut fresh = placed.ir.clone();
         fresh.face = None;

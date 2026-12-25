@@ -16,7 +16,7 @@ use game_render::material::OdysseyMaterial;
 use game_render::shadow_tiles::{Baked, ShadowMesh};
 use kjk_game::arms_out::ArmsSpread;
 use kjk_game::face_rig::FaceRig;
-use kjk_game::scene::{FlyCamera, SceneContent, SceneModel, game_to_bevy, to_mat4};
+use kjk_game::scene::{ActiveScenes, FlyCamera, PrimaryScene, SceneModel, game_to_bevy, to_mat4};
 use kjk_game::viewer::LoadedScene;
 
 use super::worker::Which;
@@ -321,13 +321,13 @@ impl Window<'_, '_> {
 pub(crate) fn apply_live(
     mut state: ResMut<EditorState>,
     mut cs: ResMut<CharacterState>,
-    scene: Option<ResMut<SceneContent>>,
+    mut scenes: Option<ResMut<ActiveScenes>>,
     mut window: Window,
 ) {
     let cs = &mut *cs;
-    let Some(mut scene) = scene else { return };
-    // The scene is spawned anew when it counts as changed.
-    let scene = &mut scene.bypass_change_detection().0;
+    let Some(scene) = scenes.as_deref_mut().and_then(ActiveScenes::primary_mut) else {
+        return;
+    };
     let (Some(body), Some(head)) = (cs.body_model_idx, cs.head_model_idx) else {
         return;
     };
@@ -383,12 +383,12 @@ pub(crate) fn apply_live(
 /// their places for the frame, so an object never trails behind the body.
 pub(crate) fn hold_equipment(
     cs: Res<CharacterState>,
-    scene: Option<Res<SceneContent>>,
+    primary: PrimaryScene,
     models: Query<(Entity, &SceneModel)>,
     children: Query<&Children>,
     mut places: Query<(&mut Transform, &mut GlobalTransform)>,
 ) {
-    let (Some(scene), Some(body)) = (scene, cs.body_model_idx) else {
+    let (Some(scene), Some(body)) = (primary.get(), cs.body_model_idx) else {
         return;
     };
     let Some(rig) = &cs.creator.rig else { return };
@@ -396,7 +396,7 @@ pub(crate) fn hold_equipment(
         return;
     }
     let find = |index: usize| models.iter().find(|(_, model)| model.index == index);
-    let (Some(placed), Some((_, on))) = (scene.0.models.get(body), find(body)) else {
+    let (Some(placed), Some((_, on))) = (scene.models.get(body), find(body)) else {
         return;
     };
     let ir = &placed.ir;

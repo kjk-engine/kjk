@@ -484,6 +484,21 @@ item gone leaves the slots empty. The
 recoloured saber is drawn by its own template (`weapons::sheet_models`:
 the worn item's `ModelVariation`).
 
+The bench names who has each item equipped. This is kjk's own addition,
+and neither game does it. A player asked for it on 20 December 2026,
+because they keep every lightsaber they find and could not tell which one
+each companion holds. When a party member has an item equipped in one of
+their slots, the second weapon set included, the item's row in the list
+shows the member's name in parentheses after the item's name, as in
+"Lightsaber (Visas Marr)". The slot screen's title shows the same words.
+The name is the one the party screens show for that member. An item in
+the party's inventory, an item that a member holds without having it
+equipped, and an item whose wearer has no name show the item's name
+alone. On a base such as the Ebon Hawk, the bench also lists the items of
+the companions who wait there, so their items show their names too
+(`character::upgrades`, `UpgradeItem::worn_by` and `UpgradeItem::label`).
+UI probe `upgrade_wearer`.
+
 Party selection (`party`, KOTOR 2's `partyselect_p`, `game::script_screens`)
 is KOTOR's over the party table the host tells (`vm::PartySelectionView`,
 `docs/WORLD-STATE.md`, "The selection screen"): each available companion's
@@ -669,7 +684,10 @@ of more than one seat:
   while a guest asks the host in, each "Carth asks you to join:
   Garouk", then "Y: accept   N: end" in the highlight colour, the bound
   keys named (key mapping "Accept a join request" Y, "End a join
-  request" N). It stands in the top bar's bottom right corner while the
+  request" N). A guest at a computer needs the host for one reply only,
+  so its card reads "Carth asks you to approve a choice: Terminal", then
+  "Y: approve   N: decline". It stands in the top bar's bottom right
+  corner while the
   host walks, under the top bar while the host talks, never wider than
   half the replies, on a black backing. The keys answer the first
   guest asking (`Action::Request`) while no screen is open; while an
@@ -737,6 +755,75 @@ Running and checking:
   player who forgets the key gets the HUD back. Headless runs press it
   with `ui hotkey hide_interface`, and `dump` writes `hud_hidden` in the
   `ui` fact.
+- A game built on kjk that draws its own menu and its own play screens can
+  choose which of kjk's in-game screens the player may open in play. It
+  inserts the resource `game::ui_view::InGameScreens`, which has two
+  fields.
+  - `menu` says whether Escape (or a pad's Start), with no screen open,
+    opens kjk's menu. It also covers the HUD's options button and the
+    options tab on the bar at the top of kjk's in-game screens. When it is
+    false, none of them opens the menu. Instead, each press of Escape or
+    Start, and each click on the HUD's options button, sends the message
+    `MenuKeyPressed` once, for the game to open its own menu. The click
+    makes the HUD's click sound. A held Escape is one press, because the
+    screens' input (`ui_input::gather`) ignores the operating system's
+    repeats of Escape. That filter covers kjk's screens and the summary
+    box. The console and photo mode read the keyboard themselves and do
+    not go through it. Escape during a conversation sends the message
+    too, so the game decides what Escape does there. A press of Escape or
+    Start sends the message only when no screen is open. It sends nothing
+    in photo mode, while the console is open, or during a movie or the
+    startup splash. The HUD's options button stays shown, because its
+    click asks for the game's menu.
+  - kjk also sends `MenuKeyPressed` while the game's own menu is open,
+    because kjk cannot see that menu. Escape and the HUD's options button
+    send it the same way as before. A game should treat the message as a
+    toggle, so a second press closes its menu.
+  - `screens` is the set of `InGameScreen`s that may open: the inventory,
+    equipment, character, messages, journal, map, party, abilities and
+    action bar setup. A screen left out opens neither from its key nor
+    from the HUD.
+  - kjk writes the screens left out, and `options_in_game` when `menu` is
+    false, to the view model's `shut_screens` list. The screen stack
+    (`ui::screen::Stack::follow`) refuses every request from a screen to
+    open or turn to a screen on that list. That covers the bar's tabs,
+    the journal's Messages button and the abilities page's Action bar
+    button. The bar hides the tab of a screen left out, and the bar's
+    shoulder buttons (a pad's LB and RB) pass over it. The journal hides
+    its Messages button when the messages are left out. The abilities
+    page hides its Action bar button when the action bar setup is left
+    out. Back on the action bar setup normally turns to the abilities
+    page. When the abilities page is left out, Back closes the setup
+    instead.
+  - On the HUD, a menu button for a screen left out is hidden. The
+    minimap and the leader's portrait stay shown, because they show the
+    area and the leader. When their screen is left out, they do not light
+    up under the pointer, make no sound, and open nothing. A button that a
+    view mod makes with `@hud:open:<screen>` is different. It stays drawn
+    and still lights up under the pointer, because kjk does not know which
+    of a view mod's controls open a screen. Only its click follows the
+    setting, and a click on it for a screen left out opens nothing and
+    makes no sound. The decision for each HUD click is one function,
+    `ui_view::hud_click`, which says whether the click opens a screen,
+    asks for the game's menu, or does nothing.
+  - A screen's key still closes the screen when the screen is open.
+  - Without the resource, or with its default, every screen opens.
+  - kjk does not clear the keys' presses. `pad::Actions` keeps the
+    screens' keys while a screen, a movie or a conversation has the keys.
+    A game that reads them must check for itself whether kjk's screens are
+    open (`UiOpen`), a movie plays, or a conversation runs.
+  - The setting does not cover the settings screens, the save and load
+    screens, any other screen that a view mod opens with
+    `@hud:open:<name>`, the console, conversations, loading screens, or
+    a screen that a script or the game opens. `Stack::open`, which kjk
+    calls itself, is not checked.
+  - The Escape that skips a movie sends nothing, with or without the
+    resource. This also changes kjk's own game. Before, the Escape that
+    skipped a movie also reached play and opened kjk's menu behind the
+    movie. Now it only skips the movie. While a movie or the startup
+    splash plays, Back is removed for every screen, not only for play, so
+    a screen that is open at that moment does not get Back either.
+  - The probes are `kjk sim probes`, group "in-game screens".
 - Breaks and ready checks (`game::party_calls`, `PARTY.md`): Z calls
   or ends a break (during another's, it asks and is told it is not its
   own), Y is ready (the host's after 5 s: go now), the in-game
@@ -772,7 +859,9 @@ Running and checking:
   (the view model of that moment as a capture of play; "Captures of play"
   below), `ui press <TAG>` (`ui press <TAG> 300ms`: that long after the
   command, so a `film` that follows it films the press. With no screen
-  open, the press is dropped and the console says so),
+  open, the press is dropped and the console says so), `ui power ROW` (the
+  Force power of that `spells.2da` row chosen in the abilities page's list
+  of powers, which must be open),
   `ui nav up|down|left|right|activate`, `ui type <text>`, `ui back`,
   `ui close`, `ui security [spike]`, `ui use TAG open|close|talk|use` (a
   Use of the nearest object so tagged), `ui wear TEMPLATE` and `ui unwear
@@ -831,12 +920,12 @@ Running and checking:
 - The options (`ui::screens::options`, a table per page): gameplay's
   inverted camera and its Camera page (ours, on TSL's unused second
   reverse box, drawn as the Mouse Settings button is; `optsound`'s layout
-  with its sliders hidden and eight copies of its Advanced button in their
-  place, `screens::stack_under` and `screens::raise_to`). The eight buttons
+  with its sliders hidden and nine copies of its Advanced button in their
+  place, `screens::stack_under` and `screens::raise_to`). The nine buttons
   open the Default Camera, Melee Camera and Guns Camera pages and the
-  Reticle Settings page (below), set whether the camera glides between
-  the cameras, how closely the camera follows and the body's fade
-  (`MOVEMENT.md`), and turn the Low Health Vignette on or off
+  Reticle Settings page (below), set how the camera glides between
+  the cameras (On, Steady or Off), how closely the camera follows, whether
+  it sways after a turn and the body's fade (`MOVEMENT.md`), and turn the Low Health Vignette on or off
   (`display.low_health_vignette`, on by default). While it is on, no menu,
   conversation or photo mode is open, and the HUD shows the player alive with
   health at a quarter of its most or less, a red vignette comes in from the
@@ -1015,10 +1104,14 @@ Running and checking:
   uses (`play_view::Hands`, `ui::draw::RETICLES`):
   - Interaction Stepping (`display.interaction_stepping`): it starts on,
     and an unset setting counts as on (`draw::interaction_stepping`). On,
-    Swap to previous and next interaction and the mouse wheel step past the
-    target's interactions to other objects ("Targeting and use", "The
-    block"). Off, they only move through the target's own interactions
-    and go round again, as on `main`. With no target, they do nothing.
+    Swap to previous and next interaction step past the target's
+    interactions to other objects ("Targeting and use", "The block"). Off,
+    they only move through the target's own interactions and go round
+    again, as in v0.25.0. With no target, they do nothing. The mouse wheel
+    always works as these keys do with the option off, and it never steps
+    to another object or, locked on, to another enemy.
+    A revision 1 settings file saved it off, and its first load drops that
+    value (`camera_tune::retire_old_defaults`, `MOVEMENT.md`).
   - Interaction reticle on non-enemies (`display.interact_reticle`): the
     reticle round a target that is not hostile ("Targeting and use",
     "The reticle"). It starts on, and an unset setting counts as on
@@ -1450,7 +1543,13 @@ The story's progress (`docs/WORLD-STATE.md`) rides in the snapshot
   the character no more until the player lets go of them. The camera does not turn while the
   wheel is open. An item kind with two or more different items carried
   opens an outer arc that lists every item of that kind the character
-  carries, and its entry shows a stack of frames behind it. The mouse
+  carries, and its entry shows a stack of frames behind it. The mines
+  entry does the same when the party carries two or more kinds of mine
+  kit (`sim::carried_mine_kits`). Its arc lists each kind with the number
+  of kits of it, and opens on the kind the mine key lays now. Letting go on
+  another kind sends `Action::PickMine`, waits for the snapshot to show the
+  choice, and then lays that kind. The mines slot on the bar and the next
+  lay keep the chosen kind until the party has none of it left. The mouse
   wheel, or LB on a pad, steps through the arc. The ring shows up to
   28 entries at once (`RING_SHOWN`) and grows with the number of entries.
   When the character has more than 28 entries, each notch of the mouse

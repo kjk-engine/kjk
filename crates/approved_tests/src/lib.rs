@@ -7,6 +7,7 @@
 //! the sim, the collision and their readers alone. The rig's timelines
 //! need kjk's library: `--features rig`.
 
+pub mod dialogue;
 pub mod sim_areas;
 pub mod studio_fixture;
 
@@ -31,6 +32,12 @@ pub fn stage_plugins() -> std::sync::Arc<[std::sync::Arc<dyn sim::StagePlugin>]>
 /// The built-in combat modes, the same registry the launcher registers.
 pub fn combat_modes() -> combat_api::CombatModeRegistry {
     combat_builtin::combat_modes()
+}
+
+/// The interfaces that the engine provides to a profile for `game` on a
+/// computer that has Jedi Academy, for tests that solve a load order.
+pub fn engine(game: Option<Game>) -> record::EngineInterfaces {
+    record::EngineInterfaces::new(game, vfs::profile::JediAcademy::On)
 }
 
 /// Sets the built-in stage plugins as the process default, for tests and

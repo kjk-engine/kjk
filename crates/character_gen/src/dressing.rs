@@ -719,6 +719,7 @@ mod tests {
         };
         let (half, still) = (0.5f32.sqrt(), [0.0, 0.0, 0.0, 1.0]);
         let mut ir = ModelIr {
+            id: 0,
             name: name.into(),
             supermodel: None,
             nodes: vec![

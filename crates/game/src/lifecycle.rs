@@ -75,6 +75,7 @@ pub struct HintAsk {
 
 /// What a loading screen shows: the module's image, the progress bar's
 /// fill, a title.
+#[derive(Clone, Default)]
 pub struct LoadingScreen {
     pub image: Option<TextureIr>,
     /// The image's resref, for the game's own screen (`ui_view`).
@@ -214,10 +215,50 @@ pub fn module_resolver_probes() -> sim::probe::Checks {
     ]
 }
 
+/// Campaign-independent static cell data prepared off-thread (`PR 4.2` / `B4`).
+///
+/// Reads zero `CampaignState`, allocates zero `SimId`s, and executes zero spawn
+/// scripts, so it can be constructed in parallel on background loader workers and
+/// handed straight to `UniverseSlot` for deterministic in-band activation.
+pub struct PreparedCellData {
+    pub plan: Plan,
+    pub open_ms: f64,
+    pub plan_ms: f64,
+    /// Deterministic BLAKE3 digest of this prepared cell's static level identity.
+    pub digest: [u8; 32],
+}
+
+impl PreparedCellData {
+    pub fn from_plan(plan: Plan, open_ms: f64, plan_ms: f64) -> Self {
+        let mut h = blake3::Hasher::new();
+        h.update(b"kjk-prepared-cell-v1\0");
+        h.update(plan.level.name().as_bytes());
+        h.update(plan.level.resources().as_bytes());
+        let digest = *h.finalize().as_bytes();
+        Self {
+            plan,
+            open_ms,
+            plan_ms,
+            digest,
+        }
+    }
+}
+
+/// Presentation-side prepared assets decoupled from [`PreparedCellData`] (`PR 4.2` / `B4`).
+pub struct PreparedRender {
+    pub scene: Option<LoadedScene>,
+    pub resolver: Option<Arc<Resolver>>,
+    pub scene_ms: f64,
+}
+
 /// A module planned, with its scene when the host draws one.
 pub struct Prepared {
     pub plan: Plan,
     pub scene: Option<LoadedScene>,
+    /// The module's archive resolver, already opened off-thread during
+    /// `prepare_with_warm_scene`, handed straight into `SceneSwap` so
+    /// `dialogue_view` never opens `.rim`/`.mod`/`.erf` archives on the main thread.
+    pub resolver: Option<Arc<Resolver>>,
     /// Milliseconds: opening the module's archives, the plan, the scene.
     pub open_ms: f64,
     pub plan_ms: f64,
@@ -225,6 +266,29 @@ pub struct Prepared {
 }
 
 impl Prepared {
+    /// Splits a combined [`Prepared`] bundle into campaign-independent sim data
+    /// ([`PreparedCellData`]) and presentation assets ([`PreparedRender`]).
+    pub fn split(self) -> (PreparedCellData, PreparedRender) {
+        let cell = PreparedCellData::from_plan(self.plan, self.open_ms, self.plan_ms);
+        let render = PreparedRender {
+            scene: self.scene,
+            resolver: self.resolver,
+            scene_ms: self.scene_ms,
+        };
+        (cell, render)
+    }
+
+    /// Recombines [`PreparedCellData`] and [`PreparedRender`] into [`Prepared`].
+    pub fn from_parts(cell: PreparedCellData, render: PreparedRender) -> Self {
+        Self {
+            plan: cell.plan,
+            scene: render.scene,
+            resolver: render.resolver,
+            open_ms: cell.open_ms,
+            plan_ms: cell.plan_ms,
+            scene_ms: render.scene_ms,
+        }
+    }
     /// Its parts as launch phases under `under` (`launch_times`).
     pub fn record(&self, under: &str) {
         let facts = &self.plan.facts;
@@ -331,6 +395,7 @@ impl Installer {
             None => installs::open(discovery, game)?,
         };
         let areas = crate::import_verbs::area_cache(&install, imported);
+        areas.set_max_bytes(crate::hardware_budget::HardwareBudget::current().area_cache_bytes);
         Ok(Installer {
             game,
             install,
@@ -401,7 +466,7 @@ impl Installer {
     }
 
     /// What its plans apply over the module's own data.
-    fn overrides(&self, encounters: bool) -> session::Overrides {
+    pub(crate) fn overrides(&self, encounters: bool) -> session::Overrides {
         session::Overrides {
             encounters,
             playtest_links: self.links || PLAYTEST_LINKS.load(Ordering::Relaxed),
@@ -471,7 +536,7 @@ impl Installer {
 
     /// Studio collision and navigation additions for `module` from this
     /// install's `LevelData`.
-    fn area_additions(&self, module: &str) -> Option<session::AreaAdditions> {
+    pub(crate) fn area_additions(&self, module: &str) -> Option<session::AreaAdditions> {
         let level_data = self.install.level_data();
         let area = level_data.area(module).cloned().map(Arc::new);
         let ja_prop_triangles = level_data.ja_prop_triangles(module).to_vec();
@@ -524,6 +589,197 @@ impl Installer {
         self.prepare_with(request, scene, &|_| {})
     }
 
+    /// Direct read-only access to the underlying `AreaCache` (for telemetry and
+    /// battle-test spikes).
+    pub fn area_cache(&self) -> &session::AreaCache {
+        &self.areas
+    }
+
+    /// Optional `--bake <folder>` override for scenes loaded by this installer.
+    pub fn bake_folder(&self) -> Option<&std::path::Path> {
+        self.bake_folder.as_deref()
+    }
+
+    /// Stable pointer identity of the merged Studio `LevelData` snapshot.
+    pub fn level_data_identity(&self) -> usize {
+        Arc::as_ptr(self.install.level_data()) as usize
+    }
+
+    /// Cheap stamp of `override/` (directory mtimes + entry count, plus per-file
+    /// `(len, mtime)` when `files.len() <= 2048` so in-place modder edits
+    /// invalidate a parked `WarmScene` while 50k-file packs stay O(dirs), B2/N8).
+    ///
+    /// Explicit hot-reloads also bump `viewer::forget_generation()`.
+    pub fn loose_override_stamp(&self) -> u64 {
+        const MAX_INDIVIDUAL_STATS: usize = 2048;
+        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+        let files = self.install.index.files_in("override");
+        hash = (hash ^ files.len() as u64).wrapping_mul(0x0100_0000_01b3);
+        let mut dirs: std::collections::BTreeSet<&std::path::Path> =
+            std::collections::BTreeSet::new();
+        for (_, path) in &files {
+            if let Some(parent) = path.parent() {
+                dirs.insert(parent);
+            }
+        }
+        for dir in dirs {
+            if let Ok(meta) = std::fs::metadata(dir)
+                && let Ok(mod_time) = meta.modified()
+                && let Ok(since) = mod_time.duration_since(std::time::UNIX_EPOCH)
+            {
+                hash = (hash ^ since.as_nanos() as u64).wrapping_mul(0x0100_0000_01b3);
+            }
+        }
+        if files.len() <= MAX_INDIVIDUAL_STATS {
+            for (_, path) in files {
+                if let Ok(meta) = std::fs::metadata(path) {
+                    hash = (hash ^ meta.len()).wrapping_mul(0x0100_0000_01b3);
+                    if let Ok(mod_time) = meta.modified()
+                        && let Ok(since) = mod_time.duration_since(std::time::UNIX_EPOCH)
+                    {
+                        hash = (hash ^ since.as_nanos() as u64).wrapping_mul(0x0100_0000_01b3);
+                    }
+                }
+            }
+        }
+        hash
+    }
+
+    /// Cheap O(1) stamp covering combat-mode and stage-plugin profile state (L4).
+    pub fn profile_stamp(&self) -> u64 {
+        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+        hash = (hash ^ self.combat_modes.len() as u64).wrapping_mul(0x0100_0000_01b3);
+        let plugins_ptr = self
+            .stage_plugins
+            .as_ref()
+            .map_or(0usize, |p| Arc::as_ptr(p) as *const () as usize);
+        hash = (hash ^ plugins_ptr as u64).wrapping_mul(0x0100_0000_01b3);
+        hash
+    }
+
+    /// Schedules background cache-warming for `module` on the global
+    /// `StreamLoader` at `priority`.
+    pub fn plan_ahead(
+        self: &Arc<Self>,
+        module: &str,
+        priority: crate::stream_loader::StreamPriority,
+        want_scene: bool,
+    ) -> crate::stream_loader::PlanTicket {
+        crate::stream_loader::StreamLoader::global().plan_ahead(
+            crate::stream_loader::PlanTarget {
+                installer: Arc::clone(self),
+                key: crate::stream_loader::CellKey::module(self.game, module),
+                want_scene,
+            },
+            priority,
+        )
+    }
+
+    /// Warms `AreaCache` (collision + nav) and `StaticExtras` on a fresh
+    /// ticket-private `Resolver` (never shared across tickets).
+    pub(crate) fn warm_area_with_resolver(
+        &self,
+        module: &str,
+    ) -> Result<(Resolver, ModuleIr, usize, bool), session::PlanError> {
+        let resolver = self.resolver(module).map_err(session::PlanError::Data)?;
+        let request = self.request(module, None, 1);
+        let additions = self.area_additions(module);
+        let (ir, area, was_cached) =
+            self.areas
+                .warm_area(&ResolverSource(&resolver), &request, additions.as_ref())?;
+        Ok((resolver, ir, area, was_cached))
+    }
+
+    /// Builds a `LoadedScene` + `ambience::Preread` from an already-parsed
+    /// `ModuleIr`, honoring background `TaskBudget` thread limits.
+    pub(crate) fn build_scene_from_ir(
+        &self,
+        resolver: &Resolver,
+        ir: &ModuleIr,
+        area: usize,
+    ) -> Result<(LoadedScene, f64), String> {
+        let started = Instant::now();
+        let module = ir.name.as_str();
+        let resref = &ir.areas[area].resref;
+        let (scene, sound) = if rules::task_budget::is_background() {
+            let helper = rules::task_budget::try_acquire_one_helper();
+            if let Some(permit) = helper {
+                let inherited = rules::task_budget::current();
+                std::thread::scope(|scope| {
+                    // N10: Move `permit` into the sound thread so the helper
+                    // slot returns to WorkerSemaphore as soon as ambience::preread
+                    // finishes instead of being held across the entire scene build.
+                    let sound = scope.spawn(move || {
+                        let _permit = permit;
+                        let _g = inherited
+                            .as_ref()
+                            .map(rules::task_budget::TaskBudget::enter);
+                        crate::launch_times::timed("kotor stage/sound", || {
+                            crate::ambience::preread(resolver, module, resref)
+                        })
+                    });
+                    let scene = viewer::module_scene_with(
+                        resolver,
+                        self.game,
+                        ir,
+                        area,
+                        Arc::clone(self.install.level_data()),
+                        self.bake_folder.as_deref(),
+                    );
+                    (
+                        scene,
+                        sound.join().expect("the sound's thread does not panic"),
+                    )
+                })
+            } else {
+                // Potato bg_workers == 1: run strictly on the calling worker thread.
+                let scene = viewer::module_scene_with(
+                    resolver,
+                    self.game,
+                    ir,
+                    area,
+                    Arc::clone(self.install.level_data()),
+                    self.bake_folder.as_deref(),
+                );
+                let sound = if rules::task_budget::is_cancelled() {
+                    None
+                } else {
+                    crate::launch_times::timed("kotor stage/sound", || {
+                        crate::ambience::preread(resolver, module, resref)
+                    })
+                };
+                (scene, sound)
+            }
+        } else {
+            let inherited = rules::task_budget::current();
+            std::thread::scope(|scope| {
+                let sound = scope.spawn(move || {
+                    let _g = inherited
+                        .as_ref()
+                        .map(rules::task_budget::TaskBudget::enter);
+                    crate::launch_times::timed("kotor stage/sound", || {
+                        crate::ambience::preread(resolver, module, resref)
+                    })
+                });
+                let scene = viewer::module_scene_with(
+                    resolver,
+                    self.game,
+                    ir,
+                    area,
+                    Arc::clone(self.install.level_data()),
+                    self.bake_folder.as_deref(),
+                );
+                (
+                    scene,
+                    sound.join().expect("the sound's thread does not panic"),
+                )
+            })
+        };
+        let mut scene = scene?;
+        scene.sound = sound;
+        Ok((scene, started.elapsed().as_secs_f64() * 1000.0))
+    }
+
     /// The same, saying how far it got (0 to 1) as it goes.
     pub fn prepare_with(
         &self,
@@ -531,15 +787,37 @@ impl Installer {
         scene: bool,
         progress: &dyn Fn(f32),
     ) -> Result<Prepared, String> {
+        self.prepare_with_warm_scene(request, scene, None, progress)
+    }
+
+    /// Like `prepare_with`, optionally consuming a pre-validated warm
+    /// `(LoadedScene, scene_ms)` from `StreamLoader` while always running the
+    /// exact normal `session::plan_with_additions` for `request`.
+    pub(crate) fn prepare_with_warm_scene(
+        &self,
+        request: &Request,
+        scene: bool,
+        warm_scene: Option<(LoadedScene, f64)>,
+        progress: &dyn Fn(f32),
+    ) -> Result<Prepared, String> {
         let started = Instant::now();
         let resolver = self.resolver(&request.module)?;
         let open_ms = started.elapsed().as_secs_f64() * 1000.0;
         progress(OPENED);
         let additions = self.area_additions(&request.module);
-        // The scene needs only the module's IR, read again for it (a few
-        // milliseconds): it is built beside the plan rather than after.
-        let ((plan, plan_ms), scene) = std::thread::scope(|scope| {
-            let scene = scene.then(|| scope.spawn(|| self.scene(&resolver, &request.module)));
+        let need_scene_build = scene && warm_scene.is_none();
+        let inherited = rules::task_budget::current();
+        let resolver_ref = &resolver;
+        let ((plan, plan_ms), built_scene) = std::thread::scope(|scope| {
+            let scene_handle = need_scene_build.then(|| {
+                let inherited = inherited.clone();
+                scope.spawn(move || {
+                    let _g = inherited
+                        .as_ref()
+                        .map(rules::task_budget::TaskBudget::enter);
+                    self.scene(resolver_ref, &request.module)
+                })
+            });
             let started = Instant::now();
             let plan = session::plan_with_additions(
                 &ResolverSource(&resolver),
@@ -551,9 +829,9 @@ impl Installer {
                 &|done| progress(OPENED + done * (PLANNED - OPENED)),
             );
             let plan_ms = started.elapsed().as_secs_f64() * 1000.0;
-            let scene =
-                scene.map(|building| building.join().expect("the scene's thread does not panic"));
-            ((plan, plan_ms), scene)
+            let built_scene = scene_handle
+                .map(|building| building.join().expect("the scene's thread does not panic"));
+            ((plan, plan_ms), built_scene)
         });
         let mut plan = plan.map_err(|error| error.to_string())?;
         plan.level = plan
@@ -565,18 +843,27 @@ impl Installer {
         if let Some(plugins) = &self.stage_plugins {
             plan.level = plan.level.with_stage_plugins(Arc::clone(plugins));
         }
-        let (scene, scene_ms) = match scene {
-            Some(built) => {
-                let (mut scene, ms) = built?;
-                scene.cutscene_models = self.cutscene_models(&resolver, &plan.level);
-                (Some(scene), ms)
+        let (scene, scene_ms) = if let Some((mut warm, ms)) = warm_scene {
+            // Warm speculative scenes skipped `note_played` so cancelled
+            // preloads never mutate global state; record it now on commit.
+            crate::lighting_bakes::note_played(self.game);
+            warm.cutscene_models = self.cutscene_models(&resolver, &plan.level);
+            (Some(warm), ms)
+        } else {
+            match built_scene {
+                Some(built) => {
+                    let (mut scene, ms) = built?;
+                    scene.cutscene_models = self.cutscene_models(&resolver, &plan.level);
+                    (Some(scene), ms)
+                }
+                None => (None, 0.0),
             }
-            None => (None, 0.0),
         };
         progress(PLANNED);
         Ok(Prepared {
             plan,
             scene,
+            resolver: Some(Arc::new(resolver)),
             open_ms,
             plan_ms,
             scene_ms,
@@ -625,34 +912,14 @@ impl Installer {
             .position(|area| area.resref == ir.entry_area)
             .or((!ir.areas.is_empty()).then_some(0))
             .ok_or(format!("{module}: no area"))?;
-        let resref = &ir.areas[area].resref;
-        let (scene, sound) = std::thread::scope(|scope| {
-            let sound = scope.spawn(|| {
-                crate::launch_times::timed("kotor stage/sound", || {
-                    crate::ambience::preread(resolver, module, resref)
-                })
-            });
-            let scene = viewer::module_scene_with(
-                resolver,
-                self.game,
-                &ir,
-                area,
-                Arc::clone(self.install.level_data()),
-                self.bake_folder.as_deref(),
-            );
-            (
-                scene,
-                sound.join().expect("the sound's thread does not panic"),
-            )
-        });
-        let mut scene = scene?;
-        scene.sound = sound;
+        let (scene, _) = self.build_scene_from_ir(resolver, &ir, area)?;
         Ok((scene, started.elapsed().as_secs_f64() * 1000.0))
     }
 
     /// The level an announcement names, built here and checked against it.
     pub fn level_for(&self, announcement: &sim::Announcement) -> Result<sim::Level, String> {
-        let prepared = self.prepare(&Request::of(announcement), false)?;
+        let mut prepared = self.prepare(&Request::of(announcement), false)?;
+        prepared.plan.adopt_voices(announcement);
         prepared
             .plan
             .check(announcement)

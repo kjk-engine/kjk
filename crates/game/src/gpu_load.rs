@@ -6,7 +6,7 @@
 //! texture, which makes it wait for the passes that draw into it.
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -44,8 +44,45 @@ const READING: u8 = 2;
 
 const RECENT_CAP: usize = 2048;
 
-#[derive(Resource, Clone, Default)]
-pub(crate) struct GpuLoad(Arc<Mutex<Measured>>);
+/// Sentinel stored in [`GpuLoad::pressure_bps`] when no GPU timestamp readings
+/// are available (e.g., GPU lacks `TIMESTAMP_QUERY` or no timed frame yet).
+const PRESSURE_UNKNOWN: u32 = u32::MAX;
+
+/// Test override encoding for [`gpu_pressure_bps`]:
+/// - `0`: override disabled
+/// - `1`: force `None` (simulate missing `TIMESTAMP_QUERY`)
+/// - `2 + bps`: force `Some(bps)` (basis points `0..=10000`)
+static TEST_GPU_PRESSURE_OVERRIDE: AtomicU32 = AtomicU32::new(0);
+
+/// Sets (or clears with `None`) a synthetic GPU pressure override for probes.
+/// `Some(None)` forces missing-timestamp mode; `Some(Some(bps))` forces a
+/// specific pressure in basis points (`0..=10000`, where `8000` = 80%).
+pub fn set_test_gpu_pressure_bps_override(override_val: Option<Option<u32>>) {
+    let encoded = match override_val {
+        None => 0,
+        Some(None) => 1,
+        Some(Some(bps)) => 2 + bps.min(10_000),
+    };
+    TEST_GPU_PRESSURE_OVERRIDE.store(encoded, Ordering::Relaxed);
+}
+
+#[derive(Resource, Clone)]
+pub struct GpuLoad {
+    measured: Arc<Mutex<Measured>>,
+    /// Lock-free EMA of `gpu_ms / render_frame_ms` in basis points (`0..=10000`),
+    /// or `PRESSURE_UNKNOWN` when no timestamp readings are available. Updated
+    /// passively without draining `measured` so `LoadCheck::take()` is unaffected.
+    pressure_bps: Arc<AtomicU32>,
+}
+
+impl Default for GpuLoad {
+    fn default() -> Self {
+        Self {
+            measured: Arc::new(Mutex::new(Measured::default())),
+            pressure_bps: Arc::new(AtomicU32::new(PRESSURE_UNKNOWN)),
+        }
+    }
+}
 
 #[derive(Default, Clone, Debug)]
 pub(crate) struct Measured {
@@ -104,7 +141,7 @@ impl Measured {
 
 impl GpuLoad {
     pub(crate) fn take(&self) -> Measured {
-        let Ok(mut measured) = self.0.lock() else {
+        let Ok(mut measured) = self.measured.lock() else {
             return Measured::default();
         };
         let recent = std::mem::take(&mut measured.recent);
@@ -114,12 +151,55 @@ impl GpuLoad {
             recent,
             ..Measured::default()
         };
-        std::mem::replace(&mut *measured, kept)
+        let taken = std::mem::replace(&mut *measured, kept);
+        self.note_pressure(&taken);
+        taken
+    }
+
+    /// Passively updates the lock-free GPU pressure EMA from `taken` without
+    /// modifying or stealing any samples from `LoadCheck`.
+    fn note_pressure(&self, taken: &Measured) {
+        if !taken.timed {
+            self.pressure_bps.store(PRESSURE_UNKNOWN, Ordering::Relaxed);
+            return;
+        }
+        if taken.gpu_ms.is_empty() || taken.render_frames == 0 || taken.render_ms <= 0.0 {
+            return;
+        }
+        let mean_gpu = taken.gpu_ms.iter().sum::<f64>() / taken.gpu_ms.len() as f64;
+        let mean_render = taken.render_ms / f64::from(taken.render_frames);
+        if mean_render <= 0.0 || !mean_gpu.is_finite() {
+            return;
+        }
+        let sample_bps = ((mean_gpu / mean_render).clamp(0.0, 1.0) * 10_000.0).round() as u32;
+        let prev = self.pressure_bps.load(Ordering::Relaxed);
+        let next = if prev == PRESSURE_UNKNOWN {
+            sample_bps
+        } else {
+            // Smooth 3/4 previous + 1/4 new sample.
+            (prev.saturating_mul(3) + sample_bps) / 4
+        };
+        self.pressure_bps.store(next.min(10_000), Ordering::Relaxed);
+    }
+
+    /// Lock-free non-destructive GPU load ratio in basis points (`0..=10000`,
+    /// where `8000` = 80% of render frame time), or `None` when GPU timestamps
+    /// are unavailable.
+    pub fn pressure_bps(&self) -> Option<u32> {
+        let test = TEST_GPU_PRESSURE_OVERRIDE.load(Ordering::Relaxed);
+        if test == 1 {
+            return None;
+        }
+        if test >= 2 {
+            return Some(test - 2);
+        }
+        let raw = self.pressure_bps.load(Ordering::Relaxed);
+        (raw != PRESSURE_UNKNOWN).then_some(raw)
     }
 
     /// Unfiltered GPU frame-time spread over the last `seconds`.
     pub(crate) fn recent_spread(&self, seconds: f32) -> Option<console::Spread> {
-        let Ok(measured) = self.0.lock() else {
+        let Ok(measured) = self.measured.lock() else {
             return None;
         };
         let cutoff = Instant::now().checked_sub(Duration::from_secs_f32(seconds))?;
@@ -133,10 +213,23 @@ impl GpuLoad {
     }
 
     fn with(&self, change: impl FnOnce(&mut Measured)) {
-        if let Ok(mut measured) = self.0.lock() {
+        if let Ok(mut measured) = self.measured.lock() {
             change(&mut measured);
         }
     }
+}
+
+/// Reads the current lock-free GPU load ratio in basis points (`0..=10000`),
+/// honoring probe overrides even when `GpuLoad` resource is absent.
+pub fn gpu_pressure_bps(load: Option<&GpuLoad>) -> Option<u32> {
+    let test = TEST_GPU_PRESSURE_OVERRIDE.load(Ordering::Relaxed);
+    if test == 1 {
+        return None;
+    }
+    if test >= 2 {
+        return Some(test - 2);
+    }
+    load.and_then(GpuLoad::pressure_bps)
 }
 
 pub(crate) struct GpuLoadPlugin;

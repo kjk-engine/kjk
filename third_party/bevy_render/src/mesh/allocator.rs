@@ -12,6 +12,7 @@ use bevy_ecs::{
 };
 use bevy_log::warn;
 use bevy_mesh::Indices;
+use bevy_platform::collections::HashMap;
 use bevy_shape::{Aabb2d, BoundingVolume};
 use glam::Vec4;
 use wgpu::{BufferUsages, DownlevelFlags, COPY_BUFFER_ALIGNMENT};
@@ -56,7 +57,20 @@ pub struct MeshAllocator {
     /// WebGL 2. On this platform, we must give each vertex array its own
     /// buffer, because we can't adjust the first vertex when we perform a draw.
     general_vertex_slabs_supported: bool,
+
+    /// kjk: the meshes whose data did not fit because the graphics card had
+    /// no memory for their slab, with the frames until they are allocated
+    /// again. They are not drawn meanwhile (`copy_element_data`).
+    deferred: HashMap<AssetId<Mesh>, Mesh>,
+    deferred_wait: u32,
+    /// kjk: the meshes that waited for memory and were allocated this frame.
+    /// The entities that use them must be extracted again, because their
+    /// first vertex and index were read while the mesh had none.
+    allocated_late: Vec<AssetId<Mesh>>,
 }
+
+/// kjk: the frames between two tries of the meshes whose slab had no memory.
+const DEFERRED_EVERY: u32 = 8;
 
 /// Tunable parameters that customize the behavior of the allocator.
 ///
@@ -240,6 +254,9 @@ impl FromWorld for MeshAllocator {
         Self {
             slab_allocator,
             general_vertex_slabs_supported,
+            deferred: HashMap::default(),
+            deferred_wait: 0,
+            allocated_late: Vec::new(),
         }
     }
 }
@@ -270,6 +287,15 @@ pub fn allocate_and_free_meshes(
     );
 }
 
+/// kjk: every class of data a mesh can be allocated.
+const MESH_CLASSES: &[ElementClass] = &[
+    ElementClass::Metadata,
+    ElementClass::Vertex,
+    ElementClass::Index,
+    #[cfg(feature = "morph")]
+    ElementClass::MorphTarget,
+];
+
 impl MeshAllocator {
     /// Returns the buffer and range within that buffer of the metadata for
     /// the mesh with the given ID.
@@ -295,11 +321,20 @@ impl MeshAllocator {
     /// Morph target and metadata allocations are filtered out.
     ///
     /// See [`SlabAllocator::keys_displaced_by_slab_growth`], which this wraps.
+    ///
+    /// kjk: the meshes that waited for memory and were allocated this frame
+    /// are in [`Self::meshes_allocated_late`], not here.
     pub fn meshes_displaced_by_slab_growth(&self) -> impl Iterator<Item = AssetId<Mesh>> {
         self.keys_displaced_by_slab_growth()
             .iter()
             .filter(|key| matches!(key.class, ElementClass::Vertex | ElementClass::Index))
             .map(|key| key.mesh_id)
+    }
+
+    /// kjk: the meshes that waited because the graphics card had no memory
+    /// for their slab, and that were allocated this frame.
+    pub fn meshes_allocated_late(&self) -> &[AssetId<Mesh>] {
+        &self.allocated_late
     }
 
     /// Returns the buffer and range within that buffer of the vertex data for
@@ -425,10 +460,25 @@ impl MeshAllocator {
         render_device: &RenderDevice,
         render_queue: &RenderQueue,
     ) {
+        // kjk: the meshes that waited for memory are tried again with the
+        // ones extracted this frame, every `DEFERRED_EVERY` frames.
+        let retried = if self.deferred_wait == 0 {
+            core::mem::take(&mut self.deferred)
+        } else {
+            self.deferred_wait -= 1;
+            HashMap::default()
+        };
+        let meshes: Vec<(&AssetId<Mesh>, &Mesh)> = extracted_meshes
+            .extracted
+            .iter()
+            .map(|(id, mesh)| (id, mesh))
+            .chain(retried.iter())
+            .collect();
+
         let mut allocation_stage = self.slab_allocator.stage_allocation();
 
         // Loop over each mesh that was extracted this frame.
-        for (mesh_id, mesh) in &extracted_meshes.extracted {
+        for &(mesh_id, mesh) in &meshes {
             let vertex_buffer_size = mesh.get_vertex_buffer_size() as u64;
             if vertex_buffer_size == 0 {
                 warn!("Mesh {:?} contains no vertices.", mesh_id);
@@ -498,17 +548,52 @@ impl MeshAllocator {
         allocation_stage.commit(render_device, render_queue);
 
         // Copy new mesh data in.
-        for (mesh_id, mesh) in &extracted_meshes.extracted {
+        let mut unfit = Vec::new();
+        for &(mesh_id, mesh) in &meshes {
             let vertex_buffer_size = mesh.get_vertex_buffer_size() as u64;
             if vertex_buffer_size == 0 {
                 continue;
             }
-            self.copy_mesh_metadata(mesh_id, mesh, render_device, render_queue);
-            self.copy_mesh_vertex_data(mesh_id, mesh, render_device, render_queue);
-            self.copy_mesh_index_data(mesh_id, mesh, render_device, render_queue);
+            let mut fit = self.copy_mesh_metadata(mesh_id, mesh, render_device, render_queue);
+            fit &= self.copy_mesh_vertex_data(mesh_id, mesh, render_device, render_queue);
+            fit &= self.copy_mesh_index_data(mesh_id, mesh, render_device, render_queue);
             #[cfg(feature = "morph")]
-            self.copy_mesh_morph_target_data(mesh_id, mesh, render_device, render_queue);
+            {
+                fit &= self.copy_mesh_morph_target_data(mesh_id, mesh, render_device, render_queue);
+            }
+            if !fit {
+                unfit.push((*mesh_id, mesh.clone()));
+            }
         }
+        self.allocated_late.clear();
+        self.allocated_late.extend(
+            retried
+                .keys()
+                .filter(|id| !unfit.iter().any(|(unfit_id, _)| unfit_id == *id)),
+        );
+        if unfit.is_empty() {
+            return;
+        }
+        // kjk: a mesh whose slab had no memory gives back what it was
+        // allocated, waits, and is allocated again later.
+        let mut deallocation_stage = self.slab_allocator.stage_deallocation();
+        for (mesh_id, _) in &unfit {
+            for &class in MESH_CLASSES {
+                deallocation_stage.free(&MeshAllocationKey::new(*mesh_id, class));
+            }
+        }
+        deallocation_stage.commit();
+        warn!(
+            "the graphics card had no memory for {} meshes, so they are not drawn until there is",
+            unfit.len()
+        );
+        // A mesh that waits already keeps its turn: the wait starts only when
+        // no mesh waited, so that new refusals each frame cannot put the
+        // waiting meshes off for ever.
+        if self.deferred.is_empty() {
+            self.deferred_wait = DEFERRED_EVERY;
+        }
+        self.deferred.extend(unfit);
     }
 
     /// Copies vertex array data from a mesh into the appropriate spot in the
@@ -519,10 +604,10 @@ impl MeshAllocator {
         mesh: &Mesh,
         render_device: &RenderDevice,
         render_queue: &RenderQueue,
-    ) {
+    ) -> bool {
         const UV_RANGES_NONE: [Option<Aabb2d>; 2] = [None; 2];
         let metadata = match (mesh.final_aabb, mesh.final_uv_ranges) {
-            (None, UV_RANGES_NONE) => return,
+            (None, UV_RANGES_NONE) => return true,
             _ => {
                 let (aabb_center, aabb_half_extents) = mesh
                     .final_aabb
@@ -555,7 +640,7 @@ impl MeshAllocator {
             |mut slice| slice.copy_from_slice(bytemuck::cast_slice(&[metadata])),
             render_device,
             render_queue,
-        );
+        )
     }
 
     /// Copies vertex array data from a mesh into the appropriate spot in the
@@ -566,7 +651,7 @@ impl MeshAllocator {
         mesh: &Mesh,
         render_device: &RenderDevice,
         render_queue: &RenderQueue,
-    ) {
+    ) -> bool {
         // Call the generic function.
         self.copy_element_data(
             &MeshAllocationKey::new(*mesh_id, ElementClass::Vertex),
@@ -574,7 +659,7 @@ impl MeshAllocator {
             |slice| mesh.write_packed_vertex_buffer_data(slice),
             render_device,
             render_queue,
-        );
+        )
     }
 
     /// Copies index array data from a mesh into the appropriate spot in the
@@ -585,9 +670,9 @@ impl MeshAllocator {
         mesh: &Mesh,
         render_device: &RenderDevice,
         render_queue: &RenderQueue,
-    ) {
+    ) -> bool {
         let Some(index_data) = mesh.get_index_buffer_bytes() else {
-            return;
+            return true;
         };
 
         // Call the generic function.
@@ -597,7 +682,7 @@ impl MeshAllocator {
             |mut slice| slice.copy_from_slice(index_data),
             render_device,
             render_queue,
-        );
+        )
     }
 
     /// Copies morph target array data from a mesh into the appropriate spot in
@@ -609,9 +694,9 @@ impl MeshAllocator {
         mesh: &Mesh,
         render_device: &RenderDevice,
         render_queue: &RenderQueue,
-    ) {
+    ) -> bool {
         let Some(morph_targets) = mesh.get_morph_targets() else {
-            return;
+            return true;
         };
 
         // Call the generic function.
@@ -621,7 +706,7 @@ impl MeshAllocator {
             |mut slice| slice.copy_from_slice(bytemuck::cast_slice(morph_targets)),
             render_device,
             render_queue,
-        );
+        )
     }
 
     /// Frees allocations for meshes that were removed, modified, or re-extracted
@@ -644,11 +729,11 @@ impl MeshAllocator {
             .chain(extracted_meshes.added.iter());
 
         for mesh_id in meshes_to_free {
-            deallocation_stage.free(&MeshAllocationKey::new(*mesh_id, ElementClass::Metadata));
-            deallocation_stage.free(&MeshAllocationKey::new(*mesh_id, ElementClass::Vertex));
-            deallocation_stage.free(&MeshAllocationKey::new(*mesh_id, ElementClass::Index));
-            #[cfg(feature = "morph")]
-            deallocation_stage.free(&MeshAllocationKey::new(*mesh_id, ElementClass::MorphTarget));
+            // kjk: a mesh removed or written anew no longer waits for memory.
+            self.deferred.remove(mesh_id);
+            for &class in MESH_CLASSES {
+                deallocation_stage.free(&MeshAllocationKey::new(*mesh_id, class));
+            }
         }
 
         deallocation_stage.commit();

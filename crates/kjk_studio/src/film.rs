@@ -42,7 +42,7 @@ pub(crate) struct Job {
     seconds: f64,
     /// Commands of Character Preview, each with its time (seconds). The ones
     /// at 0 run before the lead.
-    commands: Vec<(f64, String)>,
+    pub(crate) commands: Vec<(f64, String)>,
     /// A sound file for it, and when (seconds) the sound starts.
     #[serde(default)]
     sound: Option<PathBuf>,
@@ -89,18 +89,23 @@ impl Films {
     pub(crate) fn busy(&self) -> bool {
         self.now.is_some() || !self.queue.is_empty()
     }
+
+    /// Makes `job` after the films that already wait.
+    pub(crate) fn add(&mut self, job: Job) {
+        self.queue.push_back(job);
+    }
 }
 
 /// The file `name` of the link's folder. None for a name that leads out of it.
 pub(crate) fn link_file(name: &str) -> Option<PathBuf> {
     let plain = std::path::Path::new(name).file_name()? == name;
-    crate::agent::Link::folder()
+    crate::agent::link_folder()
         .filter(|_| plain)
         .map(|folder| folder.join(name))
 }
 
 /// Reads the job `name`, a file of the link's folder.
-fn read(name: &str) -> Result<Job, String> {
+pub(crate) fn read(name: &str) -> Result<Job, String> {
     let path = link_file(name).ok_or("a job is a file of the link's folder")?;
     let text = std::fs::read_to_string(path).map_err(|error| error.to_string())?;
     let mut job: Job = serde_json::from_str(&text).map_err(|error| error.to_string())?;
@@ -204,7 +209,7 @@ pub(crate) fn direct(
     for words in waiting {
         match words.as_slice() {
             [film, name] if film == "film" => match read(name) {
-                Ok(job) => films.queue.push_back(job),
+                Ok(job) => films.add(job),
                 Err(why) => {
                     let why = format!("film {name}: {why}");
                     state.reload_error = Some(why.clone());

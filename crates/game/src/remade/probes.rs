@@ -71,6 +71,7 @@ fn model(meshes: Vec<MeshIr>) -> ModelIr {
         animated: true,
     };
     ModelIr {
+        id: 0,
         name: "p_probe".into(),
         supermodel: None,
         nodes: vec![

@@ -15,6 +15,91 @@ fn pbr_specular_scale() -> f32 {
     return select(f32(raw - 1u) * 0.001, 1.0, raw == 0u);
 }
 
+struct GgxSurface {
+    a2: f32,
+    k: f32,
+    omk: f32,
+    g1_v: f32,
+    f0: vec3<f32>,
+    coat_on: f32,
+    coat_keep: f32,
+    coat_scale: f32,
+    ca2: f32,
+    ck: f32,
+    comk: f32,
+    cg1_v: f32,
+}
+
+// Precomputes view- and roughness-dependent GGX (and clear-coat) terms once
+// per pixel so multi-light loops avoid repeating them up to 32 times.
+fn ggx_surface_prep(n: vec3<f32>, v: vec3<f32>, roughness: f32, f0: vec3<f32>) -> GgxSurface {
+    let ndotv = max(dot(n, v), 1e-4);
+    let a = roughness * roughness;
+    let a2 = max(a * a, 1e-4);
+    let k = (roughness + 1.0) * (roughness + 1.0) * 0.125;
+    let omk = 1.0 - k;
+    let g1_v = ndotv * omk + k;
+    var coat_on = 0.0;
+    var coat_keep = 1.0;
+    var coat_scale = 0.0;
+    var ca2 = 1e-4;
+    var ck = 0.0;
+    var comk = 1.0;
+    var cg1_v = 1.0;
+@if(HAS_PAINT_COAT || WET_SURFACE) {
+    if coat.x > 0.0 {
+        coat_on = 1.0;
+        let omv = 1.0 - ndotv;
+        let omv2 = omv * omv;
+        let coat_f = COAT_F0 + (1.0 - COAT_F0) * (omv2 * omv2 * omv);
+        coat_keep = 1.0 - coat.x * coat_f;
+        coat_scale = coat.x * coat.z;
+        let cr = max(coat.y, COAT_LIGHT_ROUGH);
+        let ca = cr * cr;
+        ca2 = max(ca * ca, 1e-4);
+        ck = (cr + 1.0) * (cr + 1.0) * 0.125;
+        comk = 1.0 - ck;
+        cg1_v = ndotv * comk + ck;
+    }
+}
+    return GgxSurface(a2, k, omk, g1_v, f0, coat_on, coat_keep, coat_scale, ca2, ck, comk, cg1_v);
+}
+
+fn ggx_spec_fast(s: GgxSurface, n: vec3<f32>, v: vec3<f32>, l: vec3<f32>) -> vec3<f32> {
+    let ndotl = max(dot(n, l), 0.0);
+    if ndotl <= 1e-4 {
+        return vec3<f32>(0.0);
+    }
+    let h_raw = v + l;
+    let h_len2 = dot(h_raw, h_raw);
+    if h_len2 <= 1e-8 {
+        return vec3<f32>(0.0);
+    }
+    let h = h_raw * inverseSqrt(h_len2);
+    let ndoth = max(dot(n, h), 0.0);
+    let vdoth = max(dot(v, h), 0.0);
+    let ndoth2 = ndoth * ndoth;
+    let denom = ndoth2 * (s.a2 - 1.0) + 1.0;
+    let d = s.a2 / (PI * denom * denom);
+    let vis = 0.25 / max(s.g1_v * (ndotl * s.omk + s.k), 1e-4);
+    let omv = max(1.0 - vdoth, 0.0);
+    let omv2 = omv * omv;
+    let omh5 = omv2 * omv2 * omv;
+    let fresnel = s.f0 + (vec3<f32>(1.0) - s.f0) * omh5;
+    let spec = min((d * vis * ndotl) * fresnel, vec3<f32>(PBR_SPEC_CAP));
+@if(HAS_PAINT_COAT || WET_SURFACE) {
+    if s.coat_on > 0.0 {
+        let cdenom = ndoth2 * (s.ca2 - 1.0) + 1.0;
+        let cd = s.ca2 / (PI * cdenom * cdenom);
+        let cvis = 0.25 / max(s.cg1_v * (ndotl * s.comk + s.ck), 1e-4);
+        let cfres = COAT_F0 + (1.0 - COAT_F0) * omh5;
+        let lobe = min(vec3<f32>((cd * cvis * ndotl) * cfres), vec3<f32>(PBR_SPEC_CAP));
+        return spec * s.coat_keep + lobe * s.coat_scale;
+    }
+}
+    return spec;
+}
+
 // Cook-Torrance GGX microfacet specular term including NdotL cosine factor.
 // Every light asks here for its highlight, so an eye, a wet line and hair
 // answer with their own (`material_maps::SurfaceKind`).
@@ -178,7 +263,7 @@ fn room_contrast(way: vec3<f32>, lamp: vec2<f32>, roughness: f32) -> f32 {
 fn metal_mirror(here: vec3<f32>, turned: vec3<f32>, owner: u32, way: vec3<f32>, ndotv: f32, roughness: f32, f0: vec3<f32>) -> vec3<f32> {
     var lamp = vec2<f32>(0.6, 0.8);
     if owner < PROBE_SLOTS {
-        let light = probe_list.room_lights[owner];
+        let light = probe_list.room_lights[min(owner, PROBE_SLOTS - 1u)];
         let flat_len = length(light.xz);
         if light.w > 0.0 && flat_len > 0.05 {
             lamp = light.xz / flat_len;

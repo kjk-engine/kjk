@@ -186,6 +186,17 @@ impl StoredTexels {
         })
     }
 
+    /// The mean stored level of the texels, from 0 to 1, in red, green and
+    /// blue.
+    pub fn mean(&self) -> [f32; 3] {
+        let texels = &self.rgba.as_chunks::<4>().0[..self.width * self.height];
+        let n = texels.len().max(1) as f32;
+        let sum = texels.iter().fold([0.0f32; 3], |sum, texel| {
+            std::array::from_fn(|channel| sum[channel] + f32::from(texel[channel]) / 255.0)
+        });
+        sum.map(|v| v / n)
+    }
+
     /// The stored level at `u`, `v`, from 0 to 1, read between the four
     /// nearest texels.
     pub fn at(&self, u: f32, v: f32) -> Vec3 {

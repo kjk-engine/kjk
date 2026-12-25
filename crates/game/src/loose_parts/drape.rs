@@ -31,7 +31,7 @@ use bevy::prelude::*;
 
 use super::Solving;
 use super::sewn::Sewn;
-use crate::dangly::{NO_SLOT, SLOT, SwaySlots};
+use crate::dangly::{NO_SLOT, SLOT, SwaySlots, SwaySpace};
 
 /// A skinned mesh (or split body/head sibling pair) of a body replaced by
 /// copies sharing the same sway slots.
@@ -112,6 +112,18 @@ impl Draping {
     /// the same frame).
     pub fn detach_for_sever(&mut self, root: Entity) {
         self.draped.remove(&root);
+    }
+
+    /// Shifts cached previous Bevy-world vertex positions by `-shift_bevy` on a
+    /// `RenderOrigin` rebase so skinned cloth motion vectors stay continuous (`B7`).
+    pub fn shift_origin(&mut self, shift_bevy: Vec3) {
+        for draped in self.draped.values_mut() {
+            for sheet in &mut draped.was {
+                for p in sheet {
+                    *p -= shift_bevy;
+                }
+            }
+        }
     }
 
     /// Whether `entity` is currently draped with swapped mesh asset `mesh_id`.
@@ -197,7 +209,7 @@ fn attach(
             let handle = meshes.add(copy);
             let copy_id = handle.id();
             if idx == 0 {
-                slots.hold_run(copy_id, next, count);
+                slots.hold_run_with_space(copy_id, next, count, SwaySpace::World);
             }
             commands
                 .entity(entity)

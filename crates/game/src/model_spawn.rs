@@ -67,7 +67,7 @@ pub trait SpawnModels {
     /// them, so a view adds the images of its own textures here.
     fn images(&mut self) -> &mut Assets<Image>;
     /// The images and the meshes, for a character that comes in portions.
-    fn stores(&mut self) -> (&mut Assets<Image>, &mut Assets<Mesh>);
+    fn stores(&mut self) -> (&mut Assets<Image>, &mut dyn crate::asset_shelf::Shelf<Mesh>);
     /// Spawns under `parent` the mesh of a GUI scene's emitter, hidden and
     /// with no quads yet, drawn unlit with `texture` as `surface`, `rank`th
     /// in the emitters' order (`OdysseyMaterial::emitted`): the entity and

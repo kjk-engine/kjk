@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 use std::sync::Arc;
 
-use asset_odyssey::model::{MADE, MeshIr, ModelIr, file_name};
+use asset_odyssey::model::{MADE, MeshIr, ModelIr, file_name, fresh_id};
 use serde::{Deserialize, Serialize};
 
 use crate::bank::{Bank, BankSum, Changes, Side};
@@ -443,6 +443,7 @@ impl Tailor<'_> {
         made.insert(0, full);
         for ir in &mut made {
             ir.name = format!("{}{MADE}{key}", file_name(&ir.name));
+            ir.id = fresh_id();
         }
         Ok(Some(made))
     }
@@ -560,6 +561,7 @@ impl Tailor<'_> {
             }
         }
         let (kept, outfits) = compact(&mut ir, &outfits);
+        ir.id = fresh_id();
         if let Some(key) = self.key(Side::Body) {
             ir.name = format!("{}{MADE}{key}", file_name(&ir.name));
         }

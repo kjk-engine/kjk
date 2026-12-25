@@ -33,7 +33,7 @@ use crate::heat_haze::HeatHazeMaterial;
 use crate::lifecycle::Installer;
 use crate::lifecycle_view::SceneCamera;
 use crate::model_spawn::{Batch, SpawnModels};
-use crate::scene::{SceneContent, SceneRoot, game_to_bevy};
+use crate::scene::{PrimaryScene, RenderOrigin, SceneRoot, game_to_bevy, to_game_world};
 use crate::script_fx::{Loaded, Read, ask_for, read};
 use crate::sim_host::{PresentedSnapshot, SceneSwap, view_ms};
 
@@ -206,19 +206,19 @@ fn glow_sprite(
 fn spawn_model(
     read: &Read,
     (models, hazes): (&mut dyn SpawnModels, &mut Assets<HeatHazeMaterial>),
-    (scene, root, seed): (&SceneContent, Entity, u32),
+    (scene, root, seed): (&crate::viewer::LoadedScene, Entity, u32),
     commands: &mut Commands,
 ) -> Option<Spawned> {
     let (model, textures) = read.as_ref()?;
     let mut spawning = Spawning {
         spawner: models.spawner(
-            (textures, Some(&scene.0.images)),
-            scene.0.area_light(),
+            (textures, Some(&scene.images)),
+            scene.area_light(),
             Batch::default(),
         ),
         hazes,
         textures,
-        lit: scene.0.lit,
+        lit: scene.lit,
         root,
         seed,
         commands,
@@ -262,7 +262,7 @@ fn draw<H: crate::model_spawn::RenderHub>(
     view: ResMut<GrenadeView>,
     presented: Res<PresentedSnapshot>,
     swap: Res<SceneSwap>,
-    scene: Res<SceneContent>,
+    primary: PrimaryScene,
     hitboxes: Option<Res<Hitboxes>>,
     roots: Query<Entity, With<SceneRoot>>,
     mut models: StaticSystemParam<H::Models>,
@@ -272,6 +272,7 @@ fn draw<H: crate::model_spawn::RenderHub>(
         Query<&GlobalTransform, SceneCamera>,
         Option<Res<crate::first_person::Eyes>>,
         Option<Res<crate::play_view::ShotTaken>>,
+        Option<Res<RenderOrigin>>,
     ),
     visibility: Query<&mut Visibility>,
     added_facts_dump_due: (
@@ -286,7 +287,7 @@ fn draw<H: crate::model_spawn::RenderHub>(
         view,
         presented,
         swap,
-        scene,
+        primary,
         hitboxes,
         roots,
         models,
@@ -304,16 +305,17 @@ fn draw_with(
     mut view: ResMut<GrenadeView>,
     presented: Res<PresentedSnapshot>,
     swap: Res<SceneSwap>,
-    scene: Res<SceneContent>,
+    primary: PrimaryScene,
     hitboxes: Option<Res<Hitboxes>>,
     roots: Query<Entity, With<SceneRoot>>,
     models: &mut dyn crate::model_spawn::SpawnModels,
     mut hazes: ResMut<Assets<HeatHazeMaterial>>,
     mut posing: ParamSet<(TransformHelper, Query<&mut Transform>)>,
-    (cameras, looked, shot): (
+    (cameras, looked, shot, origin): (
         Query<&GlobalTransform, SceneCamera>,
         Option<Res<crate::first_person::Eyes>>,
         Option<Res<crate::play_view::ShotTaken>>,
+        Option<Res<RenderOrigin>>,
     ),
     mut visibility: Query<&mut Visibility>,
     (mut added, mut facts, dump_due): (
@@ -327,7 +329,7 @@ fn draw_with(
     if swap.generation != view.generation {
         view.generation = swap.generation;
         view.table = None;
-        view.models.clear();
+        crate::stream_loader::drop_off_thread(std::mem::take(&mut view.models));
         // Their entities went with the old scene.
         view.live.clear();
         view.held.clear();
@@ -371,6 +373,9 @@ fn draw_with(
     let Some(root) = roots.iter().next() else {
         return;
     };
+    let Some(scene) = primary.get() else {
+        return;
+    };
     for (&id, missile) in &flying {
         if view.live.contains_key(&id) {
             continue;
@@ -379,7 +384,7 @@ fn draw_with(
         else {
             continue;
         };
-        let place = (&*scene, root, id.0 | 1);
+        let place = (scene, root, id.0 | 1);
         let Some(spawned) = spawn_model(read, (&mut *models, &mut hazes), place, &mut commands)
         else {
             continue;
@@ -423,12 +428,13 @@ fn draw_with(
         else {
             continue;
         };
-        let place = (&*scene, root, id.0 | 1);
+        let place = (scene, root, id.0 | 1);
         if let Some(spawned) = spawn_model(read, (&mut *models, &mut hazes), place, &mut commands) {
             view.held.insert(id, (spawned, row));
         }
     }
     let now = view_ms(&presented.0) as f32;
+    let origin_ref = origin.as_deref();
     // Where each holder's right hand is drawn and how it turns (game
     // metres), for the grenades readied.
     let holding: BTreeMap<SimId, (Vec3, Quat)> = {
@@ -442,7 +448,10 @@ fn draw_with(
                 let to_game = game_to_bevy().inverse();
                 Some((
                     *owner,
-                    (to_game * global.translation(), to_game * global.rotation()),
+                    (
+                        to_game_world(global.translation(), origin_ref),
+                        to_game * global.rotation(),
+                    ),
                 ))
             })
             .collect()
@@ -457,7 +466,7 @@ fn draw_with(
                 let spots = hitboxes.as_ref()?.0.get(&live.owner)?;
                 let hand = spots[Location::HandRight as usize]?;
                 let global = helper.compute_global_transform(hand).ok()?;
-                Some((live.owner, game_to_bevy().inverse() * global.translation()))
+                Some((live.owner, to_game_world(global.translation(), origin_ref)))
             })
             .collect()
     };
@@ -472,14 +481,17 @@ fn draw_with(
     let gripped: Option<(Vec3, Quat)> = seen.and_then(|seen| {
         let global = posing.p0().compute_global_transform(seen.hook?).ok()?;
         let to_game = game_to_bevy().inverse();
-        Some((to_game * global.translation(), to_game * global.rotation()))
+        Some((
+            to_game_world(global.translation(), origin_ref),
+            to_game * global.rotation(),
+        ))
     });
     let earlier = lobs(previous);
     // Where the camera is (game units).
     let eye = cameras
         .iter()
         .next()
-        .map(|camera| game_to_bevy().inverse() * camera.translation() / UNIT);
+        .map(|camera| to_game_world(camera.translation(), origin_ref) / UNIT);
     let mut transforms = posing.p1();
     // A readied grenade is unlit in the hand. It glows yellow from the
     // moment it is primed (`grenades::primed`), as it glows in flight. The

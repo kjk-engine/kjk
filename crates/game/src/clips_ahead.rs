@@ -12,7 +12,7 @@ use asset_odyssey::anim::AnimationIr;
 use asset_odyssey::model::ModelIr;
 use bevy::prelude::Entity;
 
-use crate::acting;
+use crate::acting::{self, UnboundActs};
 use crate::scene::Unbound;
 use crate::viewer::{HeadRigid, Placed};
 
@@ -20,7 +20,7 @@ use crate::viewer::{HeadRigid, Placed};
 pub struct Matched {
     /// The body and how many nodes it has.
     body: (String, usize),
-    acted: Vec<(u16, Unbound)>,
+    acted: UnboundActs,
     head: Option<Head>,
 }
 
@@ -29,7 +29,7 @@ struct Head {
     nodes: usize,
     /// The body's clips on the head, by their addresses. None for a clip that
     /// the head does not play.
-    clips: HashMap<usize, Option<Unbound>>,
+    clips: HashMap<usize, Option<Arc<Unbound>>>,
     /// Those clips. While they are kept, no other clip gets their addresses.
     _kept: Vec<Arc<AnimationIr>>,
 }
@@ -48,14 +48,14 @@ impl Matched {
         rigid: &HeadRigid,
     ) -> Option<Arc<Matched>> {
         let ir = &models.get(body)?.ir;
-        let acted = acting::matched(ir, acted);
+        let acted = acting::unbound(ir, acted);
         let head = crate::face::hung_head(models, body).map(|head| {
             let head = &models[head].ir;
-            let kept: Vec<Arc<AnimationIr>> = (acted.iter().map(|(_, clip)| clip.clip()))
+            let kept: Vec<Arc<AnimationIr>> = (acted.clips())
                 .chain(others.iter().filter_map(|clip| clip.as_ref()))
                 .cloned()
                 .collect();
-            let mut on_head = crate::face::matcher(head, rigid);
+            let on_head = crate::face::matcher(head, rigid);
             Head {
                 name: head.name.clone(),
                 nodes: head.nodes.len(),
@@ -74,7 +74,7 @@ impl Matched {
     /// that body.
     pub(crate) fn bound(&self, ir: &ModelIr, nodes: &[Entity]) -> Option<acting::Bound> {
         let fits = self.body.0 == ir.name && self.body.1 == ir.nodes.len();
-        fits.then(|| acting::bound(&self.acted, nodes))
+        fits.then(|| self.acted.bind(&nodes.into()))
     }
 
     /// The body's clip `clip` on the head `ir`. None when it is not known, and
@@ -83,7 +83,7 @@ impl Matched {
         &self,
         ir: &ModelIr,
         clip: &Arc<AnimationIr>,
-    ) -> Option<&Option<Unbound>> {
+    ) -> Option<&Option<Arc<Unbound>>> {
         let head = self.head.as_ref()?;
         (head.name == ir.name && head.nodes == ir.nodes.len())
             .then(|| head.clips.get(&address(clip)))

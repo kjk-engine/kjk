@@ -34,6 +34,7 @@
 //! are solid for every body and every shot, as a room is.
 
 use crate::brush::normalize;
+use crate::vector::DetFloat as _;
 use crate::{Contents, LevelBuilder, Tag};
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -174,8 +175,8 @@ impl ClipFile {
                     name,
                     line,
                     shape: ClipShape::Box {
-                        min: [x0.min(x1), y0.min(y1), z0.min(z1)],
-                        max: [x0.max(x1), y0.max(y1), z0.max(z1)],
+                        min: [x0.fmin(x1), y0.fmin(y1), z0.fmin(z1)],
+                        max: [x0.fmax(x1), y0.fmax(y1), z0.fmax(z1)],
                     },
                 }),
                 ("wall", &[x0, y0, x1, y1, z0, z1, ref thickness @ ..]) if thickness.len() <= 1 => {
@@ -189,7 +190,7 @@ impl ClipFile {
                         shape: ClipShape::Wall {
                             from: [x0, y0],
                             to: [x1, y1],
-                            z: [z0.min(z1), z0.max(z1)],
+                            z: [z0.fmin(z1), z0.fmax(z1)],
                             thickness,
                         },
                     });
@@ -203,8 +204,8 @@ impl ClipFile {
                 ("leave", &[x0, y0, z0, x1, y1, z1]) => file.leaves.push(Region {
                     name,
                     line,
-                    min: [x0.min(x1), y0.min(y1), z0.min(z1)],
-                    max: [x0.max(x1), y0.max(y1), z0.max(z1)],
+                    min: [x0.fmin(x1), y0.fmin(y1), z0.fmin(z1)],
+                    max: [x0.fmax(x1), y0.fmax(y1), z0.fmax(z1)],
                 }),
                 ("box" | "wall" | "accept" | "leave", _) => {
                     return Err(error(format!("{keyword} takes other numbers")));

@@ -44,6 +44,7 @@ use perf_job::{Block, BlockResult, Clock, Job, JobResult, PassSums, Variant, pla
 use serde_json::json;
 use ui::intent::Intent;
 
+use crate::perf::thread_cpu_ms;
 use crate::visual_settings::VisualSettings;
 
 /// The folder the server serves, when `KJK_PERF_SERVE` names one.
@@ -601,24 +602,6 @@ fn count_pipelines(cache: Res<PipelineCache>, shared: Res<Shared>) {
 #[derive(Resource, Default)]
 struct RenderClock(Option<(Instant, Option<f64>, u64)>);
 
-/// This thread's CPU time so far, in ms (`None` where it cannot be read).
-fn thread_cpu_ms() -> Option<f64> {
-    #[cfg(unix)]
-    {
-        let mut now = libc::timespec {
-            tv_sec: 0,
-            tv_nsec: 0,
-        };
-        // SAFETY: `now` is a valid timespec for the call to fill.
-        let read = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut now) };
-        (read == 0).then(|| now.tv_sec as f64 * 1000.0 + now.tv_nsec as f64 / 1.0e6)
-    }
-    #[cfg(not(unix))]
-    {
-        None
-    }
-}
-
 /// Exclusive, so it runs before every system of the later render sets.
 fn render_started(world: &mut World) {
     let tag = world.get_resource::<Tag>().map_or(0, |tag| tag.id);
@@ -976,7 +959,7 @@ struct Reach<'w> {
     shader_edits: crate::shader_checks::Edits<'w>,
     step_time: ResMut<'w, bevy::time::TimeUpdateStrategy>,
     target: Option<Res<'w, console::CaptureTarget>>,
-    scene: Option<Res<'w, crate::scene::SceneContent>>,
+    primary: crate::scene::PrimaryScene<'w>,
     photo: Option<ResMut<'w, crate::photo_mode::PhotoMode>>,
 }
 
@@ -1002,9 +985,9 @@ impl Reach<'_> {
     }
 
     fn module(&self) -> Option<String> {
-        self.scene
-            .as_ref()
-            .map(|scene| crate::pipelines::module_of(&scene.0.name))
+        self.primary
+            .get()
+            .map(|scene| crate::pipelines::module_of(&scene.name))
     }
 
     fn graphics_options(&self) -> BTreeMap<String, String> {

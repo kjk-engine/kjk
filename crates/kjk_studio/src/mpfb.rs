@@ -17,7 +17,7 @@ use character_gen::soft_body::{
     SoftBodySolver, SoftBodyWeightBank,
 };
 use game_render::material::OdysseyMaterial;
-use kjk_game::scene::{SceneContent, SceneModel};
+use kjk_game::scene::{ActiveScenes, PrimaryScene, SceneModel};
 
 use crate::character::{CharacterState, PendingAction};
 use crate::state::EditorState;
@@ -2051,7 +2051,7 @@ fn load_swatch_texture_ir(
 pub(crate) fn apply_live_mpfb_morph(
     state: Res<EditorState>,
     mut cs: ResMut<CharacterState>,
-    scene: Option<ResMut<SceneContent>>,
+    mut scenes: Option<ResMut<ActiveScenes>>,
     scene_models: Query<(Entity, &SceneModel)>,
     children_q: Query<&Children>,
     mut mesh_q: Query<&mut Mesh3d>,
@@ -2062,10 +2062,9 @@ pub(crate) fn apply_live_mpfb_morph(
     mut materials: ResMut<Assets<OdysseyMaterial>>,
     mut images: ResMut<Assets<Image>>,
 ) {
-    let Some(mut scene) = scene else {
+    let Some(scene_ref) = scenes.as_deref_mut().and_then(ActiveScenes::primary_mut) else {
         return;
     };
-    let scene_ref = scene.bypass_change_detection();
     // A character with a version 2 bank belongs to the character creator.
     if cs.creator.is_active() {
         return;
@@ -2109,18 +2108,16 @@ pub(crate) fn apply_live_mpfb_morph(
         match cached_ir {
             Ok(capped) => {
                 let key = scene_ref
-                    .0
                     .textures
                     .keys()
                     .find(|k| k.eq_ignore_ascii_case(&base_stem))
                     .cloned()
                     .unwrap_or_else(|| base_stem.clone());
                 if scene_ref
-                    .0
                     .images
                     .replace_variants(&key, &capped, &mut images)
                 {
-                    scene_ref.0.textures.insert(key, capped);
+                    scene_ref.textures.insert(key, capped);
                     let ms = t0.elapsed().as_secs_f32() * 1000.0;
                     eprintln!("[mpfb] swatch {prefix} -> {color} in {ms:.3} ms");
                     cs.mpfb.last_status = format!("Underwear -> {color} ({ms:.2} ms)");
@@ -2318,7 +2315,6 @@ pub(crate) fn apply_live_mpfb_morph(
                     (body_idx, body_sm)
                 };
                 let search_root = scene_ref
-                    .0
                     .models
                     .get(model_idx)
                     .and_then(|placed| {
@@ -2406,7 +2402,6 @@ pub(crate) fn apply_live_mpfb_morph(
         cs.mpfb.live.bound_body_root = Some(body_root);
         cs.mpfb.live.bound_head_root = Some(head_root);
         cs.mpfb.live.phys_bone_cache = scene_ref
-            .0
             .models
             .get(body_idx)
             .map(|placed| build_soft_body_bone_cache(body_root, &placed.ir, body_sm))
@@ -2442,7 +2437,7 @@ pub(crate) fn apply_live_mpfb_morph(
         // The rule goes by the names of the meshes, so the smaller models for
         // a distance follow it too. The bank does not fit their points, and
         // they have no entry in `bound_meshes`.
-        let parts: Vec<(MorphMeshRole, usize)> = (scene_ref.0.models.get(body_idx))
+        let parts: Vec<(MorphMeshRole, usize)> = (scene_ref.models.get(body_idx))
             .map(|placed| {
                 (placed.ir.meshes.iter())
                     .map(|mesh| (MorphMeshRole::from_name(&placed.ir.nodes[mesh.node].name), mesh.node))
@@ -2757,7 +2752,7 @@ fn tick_creator_soft_body(
     dt: f32,
     cs: &mut CharacterState,
     globals: &Query<&GlobalTransform>,
-    scene: &kjk_game::scene::SceneContent,
+    scene: &kjk_game::viewer::LoadedScene,
     meshes: &mut Assets<Mesh>,
 ) {
     let Some(on) = cs.creator.carriers(scene, globals) else {
@@ -2782,12 +2777,12 @@ pub(crate) fn tick_soft_body_physics(
     time: Res<Time>,
     mut cs: ResMut<CharacterState>,
     globals: Query<&GlobalTransform>,
-    scene: Option<Res<kjk_game::scene::SceneContent>>,
+    primary: PrimaryScene,
     mut meshes: ResMut<Assets<Mesh>>,
 ) {
     if cs.creator.is_active() {
-        if let Some(scene) = scene {
-            tick_creator_soft_body(time.delta_secs(), &mut cs, &globals, &scene, &mut meshes);
+        if let Some(scene) = primary.get() {
+            tick_creator_soft_body(time.delta_secs(), &mut cs, &globals, scene, &mut meshes);
         }
         return;
     }
