@@ -376,6 +376,20 @@ The copies are `bevy_render` 0.20.1 and `bevy_shader` 0.20.1 from crates.io
       replaces an out-of-memory error of the same frame, so that kjk never
       forgives a program error that came after an out-of-memory error.
 
+14. `bevy_render/src/renderer/render_context.rs` and
+    `bevy_render/src/render_phase/draw_state.rs`: a command encoder with 32
+    draw calls or more (`FINISH_EARLY_DRAWS`) is finished as soon as its
+    system ends. Finishing an encoder is where wgpu checks and translates its
+    commands, and it takes longer than recording them. Upstream finishes
+    every encoder of a frame together, just before the frame is submitted,
+    and the render thread waits for the longest one. A camera's schedule
+    applies its systems' deferred state only at its end, so
+    `RenderContext` hands a large encoder to one of two threads of its own
+    (`finishers`) when it is dropped. The compute task pool would do this
+    too, but the main thread's systems wait for that pool. `TrackedRenderPass`
+    counts the draw calls. The command buffer keeps its place in the order,
+    and smaller encoders are finished as before.
+
 The `shader_cache` patch and the `pipeline_cache` patch's
 `set_wgpu_pipeline_cache` can be removed once upstream Bevy supports
 persistent `wgpu::PipelineCache` and parallel `ShaderCache` compilation.
@@ -398,6 +412,8 @@ declaration-level invalidation and the source hook have no upstream
 counterpart and are carried as they are. The wait at the cache's drop can
 be removed once upstream Bevy waits for its pipeline tasks at exit. The two
 lanes have no upstream counterpart and are carried as they are.
+Item 14 can be removed once upstream Bevy finishes an encoder when its
+system ends.
 
 ## wgpu-core 30.0.1
 
