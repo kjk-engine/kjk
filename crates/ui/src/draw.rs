@@ -660,6 +660,16 @@ pub fn vanilla_reticle(settings: &std::collections::BTreeMap<String, String>) ->
     settings.get(INTERACT_RETICLE_STYLE).map(String::as_str) != Some("glow")
 }
 
+/// Whether any target can have a glow round its outline under `settings`: a
+/// reticle that is drawn has the Glow style. The target glow keeps nothing
+/// ready while this is `false` (`game_effects::target_glow`).
+pub fn glow_reticle(settings: &std::collections::BTreeMap<String, String>) -> bool {
+    use crate::vm::ReticleStyle::Glow;
+    (interact_reticle(settings) && !vanilla_reticle(settings))
+        || (kjk_option(settings, ENEMY_RETICLE) && enemy_reticle_style(settings) == Glow)
+        || lock_reticle_style(settings) == Glow
+}
+
 /// Whether "Non-enemy reticle style" is Dot in `settings`: a white dot on the
 /// target in the reticle's place.
 pub fn interact_dot(settings: &std::collections::BTreeMap<String, String>) -> bool {

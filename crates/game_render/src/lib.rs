@@ -23,7 +23,7 @@ pub mod fog_beams;
 pub mod fog_grid;
 pub mod fx_looks;
 mod gui_scene_view;
-mod lanes;
+pub mod lanes;
 pub mod legacy_blend;
 #[cfg(feature = "probes")]
 pub mod m2_stream_probes;

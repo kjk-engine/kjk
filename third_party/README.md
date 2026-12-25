@@ -321,7 +321,10 @@ The copies are `bevy_render` 0.20.1 and `bevy_shader` 0.20.1 from crates.io
     is not being created any more. A shader reload (`set_shader`,
     `remove_shader`) queues a pipeline that is being created again.
     Without this, that pipeline kept its place in the set for good, and no
-    background pipeline started again.
+    background pipeline started again. `block_on_render_pipeline` makes a
+    pipeline that is still queued urgent and starts it before it waits.
+    Upstream waits only for a pipeline that is being created, so it would
+    return without one that is waiting for its turn in the background lane.
 
 13. Buffers and textures that the graphics card has no memory for no longer
     end the program (issue 1310). Upstream sent such a refusal to the

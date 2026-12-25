@@ -17,6 +17,9 @@
 //! in the background lane holds back no warm-up and no picture
 //! (`pipelines::watch`).
 //!
+//! A pipeline that no mesh draws with, such as a camera's last pass, goes
+//! into the background lane through `Ahead`.
+//!
 //! A background pipeline stays in the background lane while it is queued
 //! or being compiled, also after its stand-ins are gone, such as after a
 //! switch of the lighting or the end of a session. Otherwise all those
@@ -41,6 +44,7 @@ pub(crate) fn add_to(app: &mut App) {
     };
     render
         .init_resource::<BackgroundStandIns>()
+        .init_resource::<Ahead>()
         .add_systems(ExtractSchedule, extract)
         .add_systems(Render, sort.in_set(RenderSystems::Queue));
 }
@@ -48,6 +52,18 @@ pub(crate) fn add_to(app: &mut App) {
 /// The stand-ins marked `Background`, by their entities in the main world.
 #[derive(Resource, Default)]
 struct BackgroundStandIns(MainEntityHashSet);
+
+/// Pipelines queued ahead of need that no mesh draws with. Each goes into
+/// the background lane until it is compiled.
+#[derive(Resource, Default)]
+pub struct Ahead(Vec<CachedRenderPipelineId>);
+
+impl Ahead {
+    /// Has `id`, queued in this frame, compiled in the background lane.
+    pub fn compile(&mut self, id: CachedRenderPipelineId) {
+        self.0.push(id);
+    }
+}
 
 fn extract(
     mut background: ResMut<BackgroundStandIns>,
@@ -58,11 +74,13 @@ fn extract(
 }
 
 /// Puts the main pass and prepass pipelines of each background stand-in
-/// into the background lane, unless another mesh draws with them too, and
-/// keeps there each background pipeline still queued or being compiled
-/// (`next_lane`). Every other pipeline is in the urgent lane.
+/// into the background lane, unless another mesh draws with them too, adds
+/// those of `Ahead`, and keeps there each background pipeline still queued
+/// or being compiled (`next_lane`). Every other pipeline is in the urgent
+/// lane.
 fn sort(
     background: Res<BackgroundStandIns>,
+    mut ahead: ResMut<Ahead>,
     (main, prepass): (
         Option<Res<SpecializedMaterialPipelineCache>>,
         Option<Res<SpecializedPrepassMaterialPipelineCache>>,
@@ -70,13 +88,14 @@ fn sort(
     mut cache: ResMut<PipelineCache>,
     mut lane_now: Local<HashSet<CachedRenderPipelineId>>,
 ) {
-    if background.0.is_empty() && lane_now.is_empty() {
+    if background.0.is_empty() && ahead.0.is_empty() && lane_now.is_empty() {
         return;
     }
-    let (lane, shared) = lane(
+    let (mut lane, shared) = lane(
         &background.0,
         drawn_with(main.as_deref(), prepass.as_deref()),
     );
+    lane.extend(ahead.0.drain(..));
     let next = next_lane(&lane_now, lane, &shared, |id| {
         pending(cache.get_render_pipeline_state(id))
     });
