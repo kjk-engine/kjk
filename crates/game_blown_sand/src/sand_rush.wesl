@@ -51,7 +51,7 @@ struct Rush {
 
 const PI: f32 = 3.14159265;
 // The share of the leaping grains that a full surge throws up.
-const LEAPS: f32 = 0.60;
+const LEAPS: f32 = 0.42;
 // A grain is this wide at most, and never drawn narrower than the pixels.
 const GRAIN_M: f32 = 0.0032;
 const LEAST_PX: f32 = 1.35;
@@ -71,6 +71,9 @@ const NO_LAND: f32 = -500.0;
 const SHADE: f32 = 0.76;
 // How far before the sand its shadow runs, in metres.
 const SHADOW_AHEAD_M: f32 = 2.6;
+// How much the wall of sand hides at the height of a surge: 0 is no wall, 1 is
+// the wall of the judged rounds. The one number to change for a thinner one.
+const WALL: f32 = 1.0;
 // The foot of a surge is there from this much of it on, and full at that much.
 const FOOT_FROM: f32 = 0.16;
 const FOOT_FULL: f32 = 0.56;
@@ -78,7 +81,7 @@ const FOOT_FULL: f32 = 0.56;
 const FOOT_M: f32 = 0.20;
 // The most that it hides, and how thick it is on a metre of way.
 const FOOT_MOST: f32 = 0.84;
-const FOOT_THICK: f32 = 6.0;
+const FOOT_THICK: f32 = 7.0;
 // The calm ground around a body, in metres to each side of it, and how many
 // times as far it reaches up and down the wind. It is much larger than a body
 // would make it: the player's camera looks over the shoulder and sees no ground
@@ -212,6 +215,12 @@ fn thick(game: vec2<f32>, surge: f32) -> f32 {
 // the ground all read this one value, so none of them can lie where the others
 // do not.
 fn foot(game: vec2<f32>) -> f32 {
+    let around = parted(game);
+    return foot_open(game, around.came, around.rim) * around.left_at_peak;
+}
+
+// The same without the calm lane around a body.
+fn foot_open(game: vec2<f32>, came: vec2<f32>, rim: f32) -> f32 {
     let blows = strong_gust(rush.strong, game, 0.0) * left_down_wind(game);
     if blows <= 0.0 {
         return 0.0;
@@ -220,41 +229,37 @@ fn foot(game: vec2<f32>) -> f32 {
     if peak <= 0.0 {
         return 0.0;
     }
-    let around = parted(game);
-    // At its height it runs over the boots too. The lane behind them stays calm.
-    let left = max(around.left, peak * around.before);
     // Far off its gaps would be small brown stains, so there it closes.
     let eye = vec2<f32>(view.world_position.x, -view.world_position.z);
-    let closes = 0.8 * smoothstep(9.0, 24.0, length(game - eye));
+    let closes = smoothstep(9.0, 24.0, length(game - eye));
     // Right behind its edge a surge is a closed wall. With holes there, a single
     // thick part would lay a round dark spot on the ground.
     let edge = 1.0 - smoothstep(0.10, 0.60, strong_surge(rush.strong, game + rush.strong.place.zw * 2.2));
-    let full = max(smoothstep(0.40, 0.62, broad_raw(around.came)), edge * smoothstep(0.18, 0.46, broad_raw(around.came)));
-    return blows * peak * left * mix(mix(0.05, 1.0, full), 0.50, closes);
+    let raw = broad_raw(came);
+    let full = max(max(smoothstep(0.40, 0.62, raw), edge * smoothstep(0.18, 0.46, raw)), 0.9 * rim);
+    return blows * peak * mix(mix(0.05, 1.0, full), 0.50, closes);
 }
 
 // The shade of the foot on the ground at `game`. The suns stand high, so the
-// true one lies under the bright sand that hides it. This one falls farther down
-// the wind: a dark edge runs over the ripples before each surge.
+// true one lies under the bright sand that hides it. This one begins under the
+// sand's edge and reaches farther down the wind, where it fades out: a dark edge
+// runs over the ripples before each surge. It is torn as the sand is.
 fn shadow(game: vec2<f32>) -> f32 {
-    // Two suns and a layer with some height: its border fades out over a metre.
-    // Far off a border of a metre is a thin dark line, so there it is broader.
+    let wind = rush.strong.place.zw;
+    let beside = vec2<f32>(-wind.y, wind.x);
     let eye = vec2<f32>(view.world_position.x, -view.world_position.z);
+    // Far off its lobes would stand as a winding band, so there it is blurred to
+    // the sides too, and weak.
     let far = smoothstep(8.0, 20.0, length(game - eye));
-    let ahead = rush.strong.place.zw * (SHADOW_AHEAD_M * (1.0 + 1.6 * far));
-    let over = 0.30 * foot(game - 0.45 * ahead) + 0.40 * foot(game - 0.85 * ahead) + 0.30 * foot(game - 1.25 * ahead);
-    return SHADE * (1.0 - 0.50 * far) * smoothstep(0.0, 0.58 + 0.25 * far, over);
-}
-
-// The heap of sand before a body lays its own shade on the calm ground behind
-// it, so that its edge stands out.
-fn heap_shadow(game: vec2<f32>) -> f32 {
-    let before = game - rush.strong.place.zw * 0.55;
-    let heap = parted(before).heap;
-    if heap <= 0.0 {
-        return 0.0;
+    let side = beside * (0.35 + 1.3 * far);
+    var over = 0.0;
+    for (var n = 0; n < 5; n++) {
+        let on = f32(n) / 4.0;
+        let at = game - wind * (SHADOW_AHEAD_M * 1.25 * on) + side * select(-1.0, 1.0, (n & 1) == 1) * min(f32(n), 1.0);
+        over += 0.2 * foot_open(at, at, 0.0);
     }
-    return 0.52 * heap * strong_gust(rush.strong, before, 0.0) * smoothstep(0.15, 0.7, strong_surge(rush.strong, before));
+    let torn = streaks(lanes(game - wind * (0.8 * SHADOW_AHEAD_M)), 0.02);
+    return SHADE * (1.0 - 0.62 * far) * smoothstep(0.02, 0.50 + 0.16 * far, over * mix(mix(0.76, 1.20, torn), 1.0, far));
 }
 
 // How far a swell's side at `game` turns away from the wind, from 0 to 1. The
@@ -284,6 +289,13 @@ struct Parted {
     heap: f32,
     // 1 at a body's feet and up the wind of them, 0 in the lane behind.
     before: f32,
+    // How much of a surge's foot is left here at its height. It runs over the
+    // boots too, and the lane behind them stays calm.
+    left_at_peak: f32,
+    // The inner edge of the two streams beside a body, from 0 to 1.
+    rim: f32,
+    // As `left`, with a border that fades over more than a metre.
+    left_soft: f32,
 }
 
 // The sand parts around whoever stands in it, as water does around a post, and
@@ -291,7 +303,7 @@ struct Parted {
 fn parted(game: vec2<f32>) -> Parted {
     let wind = rush.strong.place.zw;
     let beside = vec2<f32>(-wind.y, wind.x);
-    var out = Parted(game, 1.0, 0.0, 0.0);
+    var out = Parted(game, 1.0, 0.0, 0.0, 1.0, 0.0, 1.0);
     for (var n = 0u; n < 4u; n++) {
         let who = rush.stands[n];
         let rel = game - who.xy;
@@ -313,8 +325,16 @@ fn parted(game: vec2<f32>) -> Parted {
         let edge = far + 0.30 * frays;
         out.left *= mix(0.06, 1.0, smoothstep(0.70, 1.02, edge));
         out.before = max(out.before, 1.0 - smoothstep(0.05, 0.75, down));
+        out.left_soft *= mix(0.12, 1.0, smoothstep(0.45, 1.75, far));
+        let inner = (edge - 1.30) / 0.24;
+        out.rim = max(out.rim, exp(-inner * inner) * smoothstep(-0.9, -0.2, at.x) * (1.0 - smoothstep(0.8, 1.3, at.x)));
         let ring = (edge - 1.16) / 0.26;
         out.heap = max(out.heap, exp(-ring * ring) * smoothstep(0.75, -0.45, at.x));
+    }
+    if out.before > 0.0 {
+        out.left_at_peak = max(out.left, out.before * smoothstep(FOOT_FROM, FOOT_FULL, strong_surge(rush.strong, game)));
+    } else {
+        out.left_at_peak = out.left;
     }
     return out;
 }
@@ -417,6 +437,25 @@ fn clumps(at: vec2<f32>) -> f32 {
     return smoothstep(0.55 - 0.30 * rare, 0.90 - 0.24 * rare, torn);
 }
 
+// The fine structure of the thick sand, from 0 in a gap to 1 on a streak: short
+// uneven streaks along the wind, from a hand down to a finger wide, that fly with
+// the sand. `pixel` is the size of a pixel there, and what is finer than a few of
+// them fades out.
+fn streaks(at: vec2<f32>, pixel: f32) -> f32 {
+    let seconds = rush.strong.time.x;
+    var c = vec2<f32>(at.x - CLUMPS_MPS * seconds, at.y);
+    c.y += 0.40 * noise(vec3<f32>(c.x * 1.3, c.y * 1.4, 0.5 * seconds + 110.0)) + 0.09 * noise(vec3<f32>(c.x * 3.1, c.y * 4.0, 0.9 * seconds + 120.0));
+    let hand = noise(vec3<f32>(c.x / 0.40, c.y / 0.135, 130.0 + 0.8 * seconds));
+    let two = noise(vec3<f32>(c.x / 0.20, c.y / 0.062, 140.0 + 1.3 * seconds));
+    let finger = noise(vec3<f32>(c.x / 0.11, c.y / 0.030, 150.0 + 2.0 * seconds));
+    let lumps = noise(vec3<f32>(c.x / 0.75, c.y / 0.50, 160.0 + 0.5 * seconds));
+    let sum = 0.5 + 0.50 * (lumps - 0.5)
+        + 0.62 * (hand - 0.5) * (1.0 - smoothstep(0.030, 0.075, pixel))
+        + 0.46 * (two - 0.5) * (1.0 - smoothstep(0.014, 0.035, pixel))
+        + 0.34 * (finger - 0.5) * (1.0 - smoothstep(0.007, 0.018, pixel));
+    return smoothstep(0.30, 0.68, sum);
+}
+
 struct Grain {
     world: vec3<f32>,
     // Its light, and its opacity in w. No grain is there where that is 0.
@@ -461,7 +500,7 @@ fn grain(id: u32, corner: vec2<f32>) -> Grain {
     }
     let blows = strong_gust(rush.strong, game, 0.0) * left_down_wind(game) * inside * min(rush.land.w, 1.5);
     let surge = strong_surge(rush.strong, game);
-    if blows * (mix(0.10, 1.90, surge) + 1.6 * smoothstep(FOOT_FROM, FOOT_FULL, surge)) <= own.z {
+    if blows * (mix(0.10, 1.90, surge) + 1.9 * smoothstep(FOOT_FROM, FOOT_FULL, surge)) <= own.z {
         return out;
     }
     game = pushed(game, select(1.0, 0.26, tall));
@@ -470,7 +509,7 @@ fn grain(id: u32, corner: vec2<f32>) -> Grain {
     let gather = clumps(lanes(game));
     let dense = blows * left * mix(0.10, 1.90, surge) * select(0.06 + 0.94 * gather, 0.05 + 0.30 * gather, tall)
         // The foot is full of them, also where the soft sand has a gap.
-        + select(1.6, 0.20, tall) * foot(game) * (0.30 + 0.70 * gather);
+        + select(1.9, 0.20, tall) * foot(game) * (0.15 + 0.85 * max(gather, streaks(lanes(game), 0.0)));
     let seen = smoothstep(own.z, own.z + 0.10, dense);
     if seen <= 0.0 {
         return out;
@@ -554,11 +593,11 @@ fn streak(at: vec3<f32>, way: vec3<f32>, seen: f32, more: vec4<f32>, corner: vec
     let tops = smoothstep(0.24, 0.42, eye.y);
     // Some show their shaded side, or none could be made out over lit sand.
     let dark = fract(more.w * 7.0) > 0.74 && flash <= 0.0;
-    let lit = select(mix(vec3<f32>(1.0, 0.86, 0.66), vec3<f32>(1.0, 0.93, 0.78), tops) * (mix(mix(0.50, 1.35, pow(fract(more.w * 41.0), 3.5)), 1.10 + 0.7 * pow(fract(more.w * 41.0), 2.0), tops) + 3.0 * mix(1.0, 0.35, smoothstep(4.0, 10.0, far)) * flash), vec3<f32>(0.56, 0.40, 0.24), dark);
+    let lit = select(mix(vec3<f32>(1.0, 0.86, 0.66), vec3<f32>(1.0, 0.93, 0.78), tops) * (mix(mix(0.42, 1.10, pow(fract(more.w * 41.0), 4.0)), 1.10 + 0.7 * pow(fract(more.w * 41.0), 2.0), tops) + 3.0 * mix(1.0, 0.35, smoothstep(4.0, 10.0, far)) * flash), vec3<f32>(0.56, 0.40, 0.24), dark);
     // A grain drawn wider than it is hides less.
     let share = pow(min(size / (2.0 * half_wide), 1.0), 0.80);
     // Beside the lens it would look like a straw.
-    let fades = smoothstep(0.9, 2.0, far) * (1.0 - smoothstep(15.0, 26.0, far))
+    let fades = smoothstep(1.5, 3.0, far) * (1.0 - smoothstep(15.0, 26.0, far))
         // Seen at a low angle, those far off pile up and glitter like gold dust.
         * mix(1.0, mix(0.10, 0.75, fract(more.w * 23.0)) * smoothstep(0.02, 0.30, eye.y), smoothstep(3.5, 8.0, far) * (1.0 - 0.7 * tops));
     out.light = vec4<f32>(rush.colour.rgb * ground * lit, seen * fades * max(share * mix(mix(0.70, 0.20, smoothstep(4.0, 8.0, far) * (1.0 - tops)), 1.0, pow(fract(more.w * 19.0), 2.0)), flash));
@@ -750,25 +789,24 @@ fn stream(clip: vec4<f32>) -> vec4<f32> {
             }
             // It runs over the calm ground beside a body too, until the surge is there.
             let here = strong_surge(rush.strong, game);
-            let calm = mix(1.0, parted(game).left, smoothstep(0.10, 0.60, here));
+            let calm = mix(1.0, parted(game).left_soft, smoothstep(0.10, 0.60, here));
             // Right behind its edge a surge is thickest.
             crisp = here * (1.0 - smoothstep(0.15, 0.75, strong_surge(rush.strong, game + wind * 1.3)));
-            shade = shadow(game) * calm * (1.0 - smoothstep(0.6 * FAR_M, FAR_M, end));
-            // Over ground that lies in shade the sand is darker, and its holes
-            // are clearer.
             shaded = lee(game);
-            // Ground in shade already gets little of the heap's shadow, or it shows
-            // as a dark spot.
-            shade = max(shade, heap_shadow(game) * (1.0 - 0.8 * shaded) * (1.0 - smoothstep(14.0, 24.0, end)));
+            // Ground that lies in its own shade gets little more of it, or the two
+            // make a dark spot there.
+            shade = shadow(game) * calm * (1.0 - 0.78 * shaded) * (1.0 - smoothstep(0.6 * FAR_M, FAR_M, end));
             heaped = around.heap;
             let q = flown(lanes(game), 0.0, rush.strong.time.x);
             let fine = 0.6 * noise(vec3<f32>(q.x / 0.62, q.y / 0.50, 4.0)) + 0.4 * noise(vec3<f32>(q.x / 0.21, q.y / 0.17, 6.0));
-            holes = mix(1.0, (0.24 + 0.81 * broad(game)) * mix(0.40 + 1.15 * smoothstep(0.25, 0.75, fine), 1.0, smoothstep(18.0, 34.0, end)), shaded);
+            holes = mix(1.0, (0.24 + 0.81 * broad(game)) * mix(0.40 + 1.15 * smoothstep(0.25, 0.75, fine), 1.0, smoothstep(18.0, 34.0, end)), shaded * (1.0 - 0.8 * smoothstep(9.0, 18.0, end)));
+            // Over shaded ground the sand is darker, and its holes are clearer.
         }
     }
     // The dense foot, on the last of the way before the ground or a boot.
     var dense = 0.0;
     var dense_top = 0.0;
+    var streak_there = 0.5;
     if !sky && end < FAR_M {
         let hit = view.world_position + ray * end;
         let floor_z = land_at(vec2<f32>(hit.x, -hit.z)).x;
@@ -777,12 +815,15 @@ fn stream(clip: vec4<f32>) -> vec4<f32> {
             let down = max(-ray.y, 0.05);
             // From a low camera the ground would lie behind a wall of fog.
             let way = min((2.0 * FOOT_M - up) / down, select(2.4, 1.3, on_ground));
+            // It flies on a smooth sheet over the ripples, or they would bend it like
+            // folded cloth.
+            let sheet = select(0.0, clamp((floor_z - hit.y) / down, -0.9, 0.9), on_ground);
             for (var n = 0; n < 4; n++) {
                 let back = way * (f32(n) + 0.5) / 4.0;
-                let p = hit - ray * back;
+                let p = hit - ray * (back + sheet);
                 let game = vec2<f32>(p.x, -p.z);
                 // Its top is torn, and flies with the wind.
-                let gather = clumps(lanes(game));
+                let gather = mix(clumps(lanes(game)), 0.45, smoothstep(7.0, 14.0, end));
                 let high = (up + back * down) / (FOOT_M * mix(0.45, 1.5, gather));
                 let one = foot(game) * (0.18 + 1.35 * gather) * exp(-high * high) * way / 4.0;
                 dense += one;
@@ -790,7 +831,17 @@ fn stream(clip: vec4<f32>) -> vec4<f32> {
             }
             dense_top /= max(dense, 1e-4);
             // Beside the lens it would be a smooth fog.
-            dense = FOOT_MOST * (1.0 - exp(-dense * FOOT_THICK)) * mix(0.45, 1.0, smoothstep(1.2, 3.6, end));
+            dense = WALL * FOOT_MOST * (1.0 - exp(-dense * FOOT_THICK)) * mix(0.45, 1.0, smoothstep(1.2, 3.6, end));
+            // It is made of streaks, and the ground shows sharp between them.
+            let middle = hit - ray * (sheet + min(max(0.07 - up, 0.0) / down, 1.0));
+            streak_there = streaks(lanes(vec2<f32>(middle.x, -middle.z)), wide * end);
+            // Beside the lens a streak would be a long line.
+            streak_there = mix(streak_there, 0.55, 0.55 * (1.0 - smoothstep(2.0, 4.5, end)));
+            // On a slope that faces the camera they would stand upright as smears.
+            streak_there = mix(streak_there, 0.55, 0.75 * shaded * smoothstep(4.0, 8.0, end));
+            dense *= mix(0.50, 1.12, streak_there);
+            // A crest near the camera keeps its shape.
+            dense *= 1.0 - 0.5 * select(0.0, 1.0, on_ground) * (1.0 - smoothstep(0.05, 0.24, -ray.y)) * (1.0 - smoothstep(11.0, 18.0, end));
         }
     }
     let ground = rush.sun1.rgb * max(rush.way1.y, 0.0) + rush.sun2.rgb * max(rush.way2.y, 0.0) + rush.soft.rgb;
@@ -829,7 +880,7 @@ fn stream(clip: vec4<f32>) -> vec4<f32> {
     }
     if dense > 0.0 {
         // Umber at its foot, and the pale gold of the lit ripples on top.
-        let foot_colour = rush.colour.rgb * ground * mix(vec3<f32>(0.62, 0.44, 0.26), vec3<f32>(1.50, 1.45, 1.75), dense_top) * mix(1.0, 0.62, shaded);
+        let foot_colour = rush.colour.rgb * ground * mix(vec3<f32>(0.62, 0.44, 0.26), vec3<f32>(1.50, 1.45, 1.75), dense_top) * mix(0.76, 1.16, streak_there) * mix(1.0, 0.62, shaded);
         let both = shown + dense * (1.0 - shown);
         colour = (colour * shown + foot_colour * dense * (1.0 - shown)) / max(both, 1e-4);
         taken = 1.0 - (1.0 - taken) * (1.0 - dense);
