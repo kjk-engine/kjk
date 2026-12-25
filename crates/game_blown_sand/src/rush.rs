@@ -336,12 +336,11 @@ fn spawn(
 /// rush, and hides it while no gust is near.
 #[allow(clippy::type_complexity)]
 fn blow(
-    now: Res<SkyNow>,
+    (now, time): (Res<SkyNow>, Res<Time>),
     primary: PrimaryScene,
     lighting: Option<Res<LightingMode>>,
     cameras: Query<&Msaa, SceneCamera>,
     eyes: Query<&GlobalTransform, SceneCamera>,
-    time: Res<Time>,
     mut rushes: Query<(&MeshMaterial3d<RushMaterial>, &mut Visibility), With<SandRush>>,
     mut materials: ResMut<Assets<RushMaterial>>,
 ) {
