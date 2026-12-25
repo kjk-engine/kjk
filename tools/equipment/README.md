@@ -57,6 +57,7 @@ designs, and `python item_list.py open` lists the ones that are not finished.
    front and from the back. It needs no graphics card and shows dents and folds best. With `--frame "kneel 1.0000"` it draws the mesh of the game
    in this frame. `$Q --gb 3 -- $PY closeup.py h_m out.png -1 0 1.3 0 0.9` draws the fine form with its colours. `$PY overpaint.py views h_m k1_01`
    draws the finished garment and the original from the same six places.
+   `$PY buried.py h_m 4` lists parts that come through a part which lies on them. It is a report without a limit, so look at each pair in a picture.
 5. Compare every part with the original from all four sides, and correct the outlines until number, form, place and colour match.
 
 ## Clothing, pockets and belts of an armor
