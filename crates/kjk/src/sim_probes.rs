@@ -114,6 +114,8 @@ const GROUPS: &[Group] = &[
         kjk_game::dialogue_view::subtitle_chunk_probes,
     ),
     ("bark range", kjk_game::bark_view::probes),
+    ("immersive camera", kjk_game::immersive_camera::probes),
+    ("immersive conversation", kjk_game::immersive::probes),
     ("transcript tokens", kjk_game::transcript::probes),
     ("dialogue check", crate::scene_check::probes),
     ("falls", sim::falls::probes),

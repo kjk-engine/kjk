@@ -643,7 +643,10 @@ Forfeit does).
 A cinematic conversation (`dialog`, `game::dialogue_view`) is
 KOTOR's conversation screen, drawn under the screens and not one of them
 (`docs/DIALOGUE.md`): the line in the bottom bar while it plays, in the
-top bar with the replies below on the player's turn. A seat sees the
+top bar with the replies below on the player's turn. With the Interface
+option "Conversation Style" at Immersive it is subtitles over the world
+instead (`ui::screens::subtitles`; `docs/DIALOGUE.md`, "The Immersive
+conversation style"). A seat sees the
 conversation its body stands in, else a party one; a watching seat the
 one holding the member it follows (`dialogue_view::shown`). In a session
 of more than one seat:
@@ -952,8 +955,8 @@ Running and checking:
   check box. A click, Enter, the pad's A or the X key steps it to its next
   value, and the last value wraps to the first. Left and Right on the
   keyboard and the pad step it back and on while it is the list's cursor
-  row. The Feedback page itself is KOTOR 2's and is unchanged. The
-  Interface page's eight rows are all deliberate additions to KOTOR 2:
+  row. The Feedback page itself is KOTOR 2's and is unchanged. These
+  options are all deliberate additions to KOTOR 2:
   - Menu width (`display.menu_width`): Fill the screen, Up to 16:9 or 4:3.
   - Maintain image aspect ratio (`display.image_aspect`).
   - Text size (`display.small_fonts`): KOTOR 2's "Use Small Fonts", which
@@ -981,6 +984,9 @@ Running and checking:
     it.
   - Notifications in the corner (`display.corner_notices`).
   - Target block at the top centre (`display.target_top`).
+  - Conversation Style (`display.conversation_style`): Original or
+    Immersive (`docs/DIALOGUE.md`, "The Immersive conversation style"). It
+    starts at Original.
   - Frame rate limit (`display.frame_limit`): Off, 30, 60, 90, 120, 144,
     165 or 240 frames per second. KOTOR 2 has no frame rate limit, and it
     starts off. A rate written in the settings file by hand, such as 75,
@@ -2096,6 +2102,12 @@ both games' executables drop them), from the snapshot's barks
   turret: `BarkString(OBJECT_INVALID, …)`; a minigame hides everyone).
   The real game's placement over a speaker is [verify]: reone draws the
   bubble at its layout's place only.
+- **As subtitles**: with the Conversation Style at Immersive there is no
+  bubble. The barks near the player are subtitles with their speakers' names
+  in the lower middle, one over the other, the newest at the bottom and at
+  most three at once (`ui::screens::subtitles::barks`). Their text is 85% as
+  large as a conversation's, so they cover less of the play. Each fades in
+  and out in 0.2 seconds.
 - **Its voice** (`SOUND.md`, "What plays when").
 
 ```bash

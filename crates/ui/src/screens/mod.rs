@@ -45,6 +45,7 @@ pub mod save_groups;
 pub mod save_load;
 pub mod status_summary;
 pub mod store;
+pub mod subtitles;
 pub mod tab;
 pub mod tabs;
 pub mod transition;

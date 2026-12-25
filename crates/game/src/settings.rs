@@ -1392,7 +1392,7 @@ const V0_24_0_EFFECTS: [(&str, &str); 5] = [
     ("display.rt_reflections", "true"),
 ];
 
-const DEFAULTS: [(&str, &str); 96] = [
+const DEFAULTS: [(&str, &str); 97] = [
     ("mouse.sensitivity", "0.50"),
     ("pad.sensitivity", "0.50"),
     (ui::screens::options::ADS_SENSITIVITY, "1"),
@@ -1452,6 +1452,7 @@ const DEFAULTS: [(&str, &str); 96] = [
     (ui::draw::IMAGE_ASPECT, "true"),
     (ui::draw::CORNER_NOTICES, "true"),
     (ui::draw::TARGET_TOP, "true"),
+    (ui::draw::ConversationStyle::SETTING, "original"),
     (ui::draw::RETICLE_AWAY, "false"),
     (ui::draw::RETICLE_MELEE, "false"),
     (ui::draw::RETICLE_BLASTER, "true"),
@@ -1925,6 +1926,7 @@ fn page_keys(page: &str) -> &'static [&'static str] {
             ui::draw::TextScale::SETTING,
             ui::draw::CORNER_NOTICES,
             ui::draw::TARGET_TOP,
+            ui::draw::ConversationStyle::SETTING,
         ],
         "options_health_fx" => &[
             ui::draw::LOW_HEALTH_VIGNETTE,

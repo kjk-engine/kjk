@@ -4,7 +4,8 @@
 //! - KOTOR's conversation screen (`ui::screens::dialog`, drawn by
 //!   `ui_view`): the line, developer notes (`{…}`) left out and `<CUSTOMn>`
 //!   tokens filled in, in the bottom bar while it plays, in the top bar
-//!   with the replies below once it has played;
+//!   with the replies below once it has played; the Immersive conversation
+//!   style shows the same as subtitles over the world (`crate::immersive`);
 //! - the player's way through it (`ReplyInput`, sent by
 //!   `sim_host::Controls`), as reone's: while the line plays, a left
 //!   click anywhere, Enter or Space ends it (where the conversation allows
@@ -59,10 +60,11 @@ use script_ncs::vm::ObjectId;
 use sim::action::Action;
 use sim::script::dialogue::{Conversation, Pick, Told};
 use sim::{Kind, SimId, Snapshot};
-use ui::vm::{DialogView, RequestsView};
+use ui::vm::{DialogView, RequestsView, SpokenView};
 use vfs::resolver::Resolver;
 use vfs::{Discovery, Game};
 
+use crate::immersive::{Immersive, Talk};
 use crate::lifecycle::Installer;
 use crate::made::Made;
 use crate::pad::{PadPresses, Prompts};
@@ -118,6 +120,9 @@ pub struct ReplyInput {
     wheel_accum: f32,
     pointed: Option<(Line, u8)>,
     answered: Option<Line>,
+    /// The reply this player last took, until another line offers some
+    /// (`crate::immersive`).
+    taken: Option<u8>,
     host_only: Option<(Line, Vec<bool>)>,
 }
 
@@ -195,6 +200,9 @@ pub(crate) fn uninstall(world: &mut World) {
     world.remove_resource::<Screen>();
     if let Some(mut r) = world.get_resource_mut::<ReplyInput>() {
         *r = ReplyInput::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<Immersive>() {
+        *r = Immersive::default();
     }
     if let Some(mut r) = world.get_resource_mut::<Watching>() {
         *r = Watching::default();
@@ -714,6 +722,12 @@ pub(crate) fn name_of(snapshot: &Snapshot, objects: &sim::Instances, id: ObjectI
     named.map_or_else(Vec::new, |name| shown_name(&name, Fill::party(snapshot)))
 }
 
+/// Whether a player's character is `id`.
+pub(crate) fn by_player(snapshot: &Snapshot, id: ObjectId) -> bool {
+    let entity = snapshot.get(SimId(id.0));
+    entity.is_some_and(|entity| matches!(entity.kind, Kind::Avatar(_)))
+}
+
 /// The conversations asking the host in (R5), in order, as the host's card
 /// shows them: the asking guest's name and the NPC's, and the keys that
 /// answer the first; none when none asks or this player is not the host.
@@ -883,6 +897,7 @@ fn show(
     mut hush_all: ResMut<HushAll>,
     (input, watching, map): (Res<ReplyInput>, Res<Watching>, Prompts),
     mut log_state: ResMut<DialogueLogState>,
+    (mut immersive, time): (ResMut<Immersive>, Res<Time>),
 ) {
     let DialogueLogState {
         logged,
@@ -1043,6 +1058,23 @@ fn show(
         }
         let page_size = ui.dialog_page_size();
         let vm = &mut ui.vm;
+        let stands = match (talk, &view) {
+            (None, _) => Talk::None,
+            (Some(_), None) => Talk::Computer,
+            (Some(talk), _) if answering(talk) => Talk::Replies,
+            _ => Talk::Line,
+        };
+        immersive.follow(vm, stands, time.delta_secs());
+        let spoken = line.filter(|(_, said)| view.is_some() && !said.is_empty());
+        let spoken = spoken.map(|(by, words)| SpokenView {
+            speaker: name_of(snapshot, &objects, by),
+            player: by_player(snapshot, by),
+            words,
+            opacity: 0.0,
+        });
+        let taken = talk.and_then(|talk| talk.chosen).map(|chosen| chosen.nth);
+        let taken = taken.or(input.taken);
+        vm.immersive = immersive.shown(view.as_ref(), spoken, taken, time.delta_secs());
         vm.dialog = view;
         vm.bus
             .populate_dialog_with_page_size(vm.dialog.as_ref(), page_size);
@@ -1328,9 +1360,10 @@ fn answer(
         Option<ResMut<crate::ui_view::UiIntents>>,
     ),
     mut input: ResMut<ReplyInput>,
-    (showing, overlay): (
+    (showing, overlay, immersive): (
         Option<Res<crate::movie_view::Showing>>,
         Option<Res<crate::reshade::Overlay>>,
+        Res<Immersive>,
     ),
     mut swallowed: ResMut<crate::swallow::Swallowed>,
     mut wheel: MessageReader<MouseWheel>,
@@ -1372,7 +1405,9 @@ fn answer(
             } else {
                 bevy::window::CursorGrabMode::Locked
             };
-            cursor.visible = active;
+            // In the Immersive style the pointer shows with the replies
+            // (`Immersive::holds_mouse`).
+            cursor.visible = active && !immersive.on;
         }
     }
     // A movie over the conversation, or a screen (the menu), takes the
@@ -1494,6 +1529,7 @@ fn answer(
     let line = (talk.id, talk.shown_ms);
     if input.line != Some(line) {
         input.line = Some(line);
+        input.taken = None;
         input.scroll = 0;
         input.wheel_accum = 0.0;
     }
@@ -1620,6 +1656,7 @@ fn commit_reply(
     } else {
         input.pick = Some(Pick::Reply(nth));
         input.answered = Some(line);
+        input.taken = Some(nth);
     }
 }
 

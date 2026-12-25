@@ -255,6 +255,13 @@ pub fn fade(list: &mut DrawList, opacity: f32) {
     }
 }
 
+/// `list` with every quad drawn at `opacity` of its own.
+pub fn faded(list: &DrawList, opacity: f32) -> DrawList {
+    let mut list = list.clone();
+    fade(&mut list, opacity);
+    list
+}
+
 /// Whether the motion's parts start, end and pass where the flow page has
 /// them, as a list of faults.
 pub fn faults() -> Vec<String> {

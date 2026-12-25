@@ -479,6 +479,35 @@ impl MenuWidth {
     }
 }
 
+/// How conversations and barks are shown, kjk's Interface option
+/// "Conversation Style". It changes this player's own screen and nothing in
+/// the world, so the players of one session may each choose their own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ConversationStyle {
+    /// `original`: the original game's black bars, bark box and cameras.
+    #[default]
+    Original,
+    /// `immersive`: subtitles and replies over the world
+    /// (`screens::subtitles`), and a camera that moves without cuts.
+    Immersive,
+}
+
+impl ConversationStyle {
+    /// The setting that holds it: `original` or `immersive`.
+    pub const SETTING: &'static str = "display.conversation_style";
+
+    /// The setting's values.
+    pub const VALUES: [&'static str; 2] = ["original", "immersive"];
+
+    /// The option a setting's value names; `Original` for any other value.
+    pub fn named(value: &str) -> ConversationStyle {
+        match value {
+            "immersive" => ConversationStyle::Immersive,
+            _ => ConversationStyle::Original,
+        }
+    }
+}
+
 /// The setting of kjk's Interface option "Maintain image aspect ratio":
 /// `true` keeps the pictures of the game's own menus in shape when they are
 /// stretched, `false` stretches them as KOTOR 2 does (`screen::stretch`).

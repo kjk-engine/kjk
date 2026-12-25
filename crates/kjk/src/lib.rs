@@ -311,6 +311,11 @@ struct Cli {
     /// `KJK_LIGHTING` does the same
     #[arg(long, global = true, value_parser = kjk_game::rolloff::LIGHTING_VALUES)]
     lighting: Option<String>,
+    /// Show this run's conversations in this style, whatever the options'
+    /// Conversation Style holds. The options are not changed.
+    /// `KJK_CONVERSATION_STYLE` does the same
+    #[arg(long, global = true, value_parser = ui::draw::ConversationStyle::VALUES)]
+    conversation_style: Option<String>,
     /// Open in a window of the default size: the settings' screen
     /// resolution put back (when a display setting stops the game starting)
     #[arg(long, global = true)]
@@ -1677,6 +1682,10 @@ pub fn run(stamp: BuildStamp, systems: &'static [kjk_game::systems::SystemCrate]
         // An environment variable, so a restart into the menu keeps it.
         // SAFETY: set before any thread is started.
         unsafe { std::env::set_var(kjk_game::rolloff::LIGHTING_VAR, lighting) };
+    }
+    if let Some(style) = &cli.conversation_style {
+        // SAFETY: set before any thread is started.
+        unsafe { std::env::set_var(kjk_game::immersive::STYLE_VAR, style) };
     }
     #[cfg(target_os = "linux")]
     linux_environment();

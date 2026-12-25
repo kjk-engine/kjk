@@ -193,7 +193,7 @@ fn is_ready_stance(name: &str) -> bool {
 }
 
 /// `angle` (degrees) wrapped into −180 to 180.
-fn wrap(angle: f32) -> f32 {
+pub(crate) fn wrap(angle: f32) -> f32 {
     (angle + 180.0).rem_euclid(360.0) - 180.0
 }
 

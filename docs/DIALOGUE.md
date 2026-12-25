@@ -1252,6 +1252,70 @@ kjk play --stage end_m01aa --headless --moves '7s; 10s reply 1; 3s reply 1' \
   --cmds 'wait world; anim 9; screenshot; quit'
 ```
 
+### The Immersive conversation style
+
+The option "Conversation Style" on the Interface page chooses between
+Original, which is everything above and the default, and Immersive
+(`display.conversation_style`, `original` or `immersive`). `kjk
+--conversation-style immersive`, or `KJK_CONVERSATION_STYLE=immersive`, plays
+one run in that style and leaves the options as they are. The style changes
+only what this player's own screen shows. The sim never learns of it, so the
+partners of a co-op session may each have their own style, and a recording
+replays the same with either (`game::immersive`).
+
+- **No bars.** The world fills the whole window.
+- **The HUD** fades out in 0.25 seconds as the conversation starts, and in
+  again as it ends (`Immersive::dimmed`, `PlayState::dimmed`). Barks fade out
+  too. A computer's screen is the same in both styles.
+- **The line** is a subtitle in the lower middle of the window, over the
+  world, with the speaker's name small above it (`ui::screens::subtitles`). A
+  player's character has a blue name and everyone else a warm one. A line of
+  text has about 60 characters. The words have a dark edge and a soft shadow
+  behind them, and no box.
+- **The replies** stand to the right of the middle, over the subtitle, so
+  they cover neither face. They fade in one after another, 0.05 seconds
+  apart. The highlighted reply is white with a bar at its left, and the
+  others are dimmer. A skill tag such as `[Persuade]` has a colour of its
+  own. The reply the player takes stays for 0.45 seconds while the others
+  fade out. When there are more replies than fit, the list scrolls as the
+  original's does, and a thin bar at its right shows which part is in view.
+- **The input** is the original's: the keys, the pad, the wheel and the
+  pointer pick replies the same way, and so do the Leave row, the marks of
+  the other players and the host's request card. Only the mouse differs.
+  While a line plays, the mouse is held, and moving it turns the view up to 20
+  degrees to a side and up to 10 degrees up or down. The right stick does the
+  same. The view swings back half a second after the mouse last moved, or
+  when the stick is let go. The pointer is free while the replies are up.
+- **The camera** films the lines that would have the engine's own dialog
+  camera (`ShotKind::Dialog`) over the shoulder of the player's character
+  (`game::immersive_camera`). It eases there from the gameplay camera in 0.8
+  seconds and back in 0.7 seconds, around the character's head. It never cuts
+  between lines. It moves a little nearer while the replies are up, and turns
+  to whoever speaks next. At each line it takes the shoulder and the distance
+  from which no wall and nobody else stands in the way, and it does so again
+  when someone stays in its way for 0.4 seconds. In a window narrower than
+  16:9 it stands less far to the side, so the player's head stays whole in
+  the picture.
+- **The story's cameras** stay. A line with a placed camera or a camera
+  model's clip is filmed from there, and the change to it and from it is a
+  cut. When a conversation ends on such a camera, the view eases back if the
+  camera stands within 8 meters of the gameplay camera with no wall between,
+  and cuts otherwise. A line whose speaker stands more than 7 meters from the
+  player's character, and every line for a player without a body of their own,
+  keeps the engine's own shot.
+- **Barks** near the player are subtitles with their speakers' names, over
+  the HUD's lower edge, the newest at the bottom and at most three at once
+  (`docs/UI.md`, "Barks").
+
+The sizes and the colours are design tokens: `dialog.immersive` and
+`color.immersive` in `data/ui/tokens.json`. The text follows the player's
+text size. A mod that replaces `ui/dialog.toml` draws its own screen in
+either style.
+
+`kjk sim probes --only "immersive camera"` checks that the camera never jumps
+and that it stays clear of walls and people. `kjk sim probes --only
+"immersive conversation"` checks the look to the sides and the fades.
+
 ## End to end
 - Talking to a creature: target it and press E (Dialog; `docs/UI.md`,
   "Targeting and use"), walking there when it is further than 3.2 m (four

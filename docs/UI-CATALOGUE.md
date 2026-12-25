@@ -252,7 +252,11 @@ conversation with the game's first companion. `banner break` shows the
 banner of a break the second player called, and `banner ready` the
 banner of a ready check the second player asked for. `reply N`
 focuses the conversation's Nth reply, counting from 1, as the arrows or
-the pad do. The wheel takes three
+the pad do. `reply marks` shows the conversation as a session of more
+than one player does, with the second player's name beside the first
+reply, a second reply that only the host can take, and the Leave row.
+`immersive` shows the conversation in the Immersive conversation style,
+and the bark as the barks of three people. The wheel takes three
 steps of its own. `wheel at N` highlights entry N, counting from 0.
 `wheel pick NAME` highlights the first entry whose name holds NAME,
 such as `wheel pick Stun`. `wheel close` shuts the wheel. The pointer

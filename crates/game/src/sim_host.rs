@@ -1961,6 +1961,19 @@ pub(crate) struct CursorState {
     was_overlay: bool,
 }
 
+/// Holds and hides `cursor`, or frees and shows it.
+fn hold(cursor: &mut Mut<CursorOptions>, held: bool) {
+    let grab = if held {
+        CursorGrabMode::Locked
+    } else {
+        CursorGrabMode::None
+    };
+    if cursor.grab_mode != grab || cursor.visible == held {
+        cursor.grab_mode = grab;
+        cursor.visible = !held;
+    }
+}
+
 /// In a window, the mouse turns the player: the cursor is held and hidden;
 /// a screen opening lets it go, the last one closing (or a click) takes it
 /// again; a conversation's screen frees it meanwhile (`dialogue_view`).
@@ -1973,11 +1986,12 @@ pub(crate) fn grab_cursor(
     mut swallowed: ResMut<crate::swallow::Swallowed>,
     mut cursor_state: ResMut<CursorState>,
     mut windows: Query<&mut CursorOptions, With<PrimaryWindow>>,
-    (photo, overlay, mod_cursor, presented): (
+    (photo, overlay, mod_cursor, presented, immersive): (
         Option<Res<crate::photo_mode::PhotoMode>>,
         Option<Res<crate::reshade::Overlay>>,
         Option<Res<crate::view_mods::ModCursor>>,
         Option<Res<PresentedSnapshot>>,
+        Option<Res<crate::immersive::Immersive>>,
     ),
 ) {
     if headless.0 {
@@ -2006,19 +2020,20 @@ pub(crate) fn grab_cursor(
     let talking = replies.is_some_and(|input| input.active);
     if let Some(held) = photo_cursor(photo, &mut cursor_state.was_photo, talking) {
         for mut cursor in &mut windows {
-            cursor.grab_mode = if held {
-                CursorGrabMode::Locked
-            } else {
-                CursorGrabMode::None
-            };
-            cursor.visible = !held;
+            hold(&mut cursor, held);
         }
         return;
     }
+    let open = screens.is_some_and(|screens| screens.0);
     if talking {
+        // In the Immersive style the mouse looks around while a line plays.
+        if let Some(held) = immersive.and_then(|immersive| immersive.holds_mouse()) {
+            for mut cursor in &mut windows {
+                hold(&mut cursor, held && !open);
+            }
+        }
         return;
     }
-    let open = screens.is_some_and(|screens| screens.0);
     // A view mod's free cursor while its combat mode is on (View ABI v3).
     // An open screen, a conversation and photo mode come before it in the
     // cursor stack (`session::view_rig::cursor_owner`). While the mod holds
@@ -2037,16 +2052,8 @@ pub(crate) fn grab_cursor(
     };
     if session::view_rig::cursor_owner(context) == session::view_rig::CursorOwner::ViewMod {
         let shown = session::view_rig::mod_cursor_free(context);
-        let grab = if shown {
-            CursorGrabMode::None
-        } else {
-            CursorGrabMode::Locked
-        };
         for mut cursor in &mut windows {
-            if cursor.grab_mode != grab || cursor.visible != shown {
-                cursor.grab_mode = grab;
-                cursor.visible = shown;
-            }
+            hold(&mut cursor, !shown);
         }
         cursor_state.was_open = None;
         return;

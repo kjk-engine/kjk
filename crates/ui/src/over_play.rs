@@ -15,8 +15,9 @@ use fmt_odyssey::gui::Gui;
 use crate::assets::{GuiAssets, Surface};
 use crate::draw::{DrawList, Textures, fit};
 use crate::hud_layer::{Frame, Hud, sized};
+use crate::motion::fade;
 use crate::screens::{
-    arena_line, arena_panel, bark, dialog, floaty, photo, status_summary, transition,
+    arena_line, arena_panel, bark, dialog, floaty, photo, status_summary, subtitles, transition,
 };
 use crate::skin::Source;
 
@@ -159,6 +160,9 @@ impl OverPlay {
         self.follow_overrides(frame.assets);
         let view = frame.vm.dialog.as_ref()?;
         let assets = &mut *frame.assets;
+        if frame.vm.immersive.is_some() && !assets.replaces(Surface::Dialog) {
+            return subtitles::place(assets, view, window, frame.scale_factor);
+        }
         let read = self
             .dialog
             .get_or_insert_with(|| dialog::Dialog::read(assets))
@@ -387,6 +391,11 @@ impl OverPlay {
     /// The bark bubble for a window of `window` pixels, while there is a
     /// bark and its layout reads (`crate::screens::bark`).
     fn bark(&mut self, frame: &mut Frame<'_>, window: (f32, f32)) -> Option<DrawList> {
+        if !frame.vm.barks.is_empty() {
+            let (barks, factor) = (&frame.vm.barks, frame.scale_factor);
+            let mut painter = frame.brush.painter(frame.assets, Source::Campaign);
+            return Some(subtitles::barks(&mut painter, barks, window, factor));
+        }
         let said = frame.vm.bark.as_ref()?;
         let brush = frame.brush;
         let assets = &mut *frame.assets;
@@ -411,8 +420,25 @@ impl OverPlay {
     /// The conversation screen for a window of `window` pixels, while the
     /// main character is in a cinematic conversation
     /// (`crate::screens::dialog`). Uses a replacement `ui/dialog.toml` when
-    /// an active mod declares `replaces = ["ui.dialog"]`.
+    /// an active mod declares `replaces = ["ui.dialog"]`. The Immersive
+    /// conversation style draws its own (`crate::screens::subtitles`).
     fn dialog(&mut self, frame: &mut Frame<'_>, window: (f32, f32)) -> Option<DrawList> {
+        if let Some(immersive) = &frame.vm.immersive
+            && !frame.assets.replaces(Surface::Dialog)
+        {
+            let placed = self.dialog_placed(frame, window);
+            let shown = (frame.vm.dialog.as_ref(), immersive);
+            let factor = frame.scale_factor;
+            let mut painter = frame.painter(Source::Campaign);
+            let placed = placed.as_ref();
+            return Some(subtitles::conversation(
+                &mut painter,
+                shown,
+                placed,
+                window,
+                factor,
+            ));
+        }
         let view = frame.vm.dialog.as_ref()?;
         if frame.assets.replaces(Surface::Dialog)
             && let Some(gui) = self.custom_surface(frame.assets, Surface::Dialog)
@@ -606,7 +632,9 @@ impl OverPlay {
     ///
     /// The HUD and what stands with it give way to a conversation, to a
     /// minigame's own HUD and to a fade, as KOTOR's do. So do the status
-    /// summaries. A bark gives way to a conversation only. The Hide
+    /// summaries. A bark gives way to a conversation only. In the Immersive
+    /// conversation style the HUD, what stands with it and barks give way to
+    /// a conversation as `PlayState::dimmed` says. The Hide
     /// interface key hides the HUD, the words floating over creatures, the
     /// transition panel, the arena's line and panel, and barks. The power
     /// wheel still shows while its key is held, so that whoever holds it
@@ -718,11 +746,13 @@ impl OverPlay {
             (self.hud.layer(frame, window, false, block), HUD)
         };
         let covered = state.talking || state.minigame || state.faded;
+        let dimmed = state.dimmed.unwrap_or(f32::from(u8::from(state.talking)));
+        let talked_over = dimmed >= 1.0;
         let shows = Shows {
-            hud: hud.is_some() && !covered,
+            hud: hud.is_some() && !talked_over && !state.minigame && !state.faded,
             hidden: state.hidden || state.photo.is_some(),
             in_play: state.photo.is_none(),
-            talking: state.talking,
+            talked_over,
             covered,
         };
         let mut composed = Composed {
@@ -747,14 +777,23 @@ impl OverPlay {
             state: &state,
             ok: None,
         };
+        // The layers that go with the HUD fade with it.
+        let without_hud = Shows {
+            hud: false,
+            ..shows
+        };
+        if dimmed > 0.0 {
+            for (.., list) in &mut layers {
+                list.iter_mut().for_each(|list| fade(list, 1.0 - dimmed));
+            }
+        }
         let mut drawn = |layers: &mut Vec<_>, list: &[Layer]| {
             for layer in list.iter().filter(|layer| (layer.shows)(&shows)) {
-                layers.push((
-                    layer.role,
-                    layer.screen,
-                    layer.layout,
-                    (layer.draw)(&mut drawing),
-                ));
+                let mut list = (layer.draw)(&mut drawing);
+                if dimmed > 0.0 && !(layer.shows)(&without_hud) {
+                    list.iter_mut().for_each(|list| fade(list, 1.0 - dimmed));
+                }
+                layers.push((layer.role, layer.screen, layer.layout, list));
             }
         };
         drawn(&mut layers, UNDER);
@@ -771,14 +810,15 @@ impl OverPlay {
 /// What a frame shows of the layers over play (`OverPlay::compose`).
 struct Shows {
     /// KOTOR's HUD was drawn, and no conversation, minigame or fade covers
-    /// it.
+    /// it whole.
     hud: bool,
     /// The Hide interface key or photo mode hides the interface.
     hidden: bool,
     /// Photo mode is off.
     in_play: bool,
-    /// The main character is in a cinematic conversation.
-    talking: bool,
+    /// A cinematic conversation of the main character covers the HUD whole
+    /// (`PlayState::dimmed`).
+    talked_over: bool,
     /// A conversation, a minigame or a fade covers the view.
     covered: bool,
 }
@@ -871,7 +911,7 @@ const UNDER: &[Layer] = &[
         role: LayerRole::Under,
         screen: "bark",
         layout: bark::LAYOUT,
-        shows: |shows| !shows.talking && !shows.hidden,
+        shows: |shows| !shows.talked_over && !shows.hidden,
         draw: |drawing| drawing.over.bark(drawing.frame, drawing.window),
     },
     Layer {
@@ -949,6 +989,10 @@ fn named(layers: Vec<(LayerRole, &'static str, &'static str, Option<DrawList>)>)
 pub struct PlayState<'a> {
     /// The main character is in a cinematic conversation.
     pub talking: bool,
+    /// How far the HUD is faded out, from 0 to 1, as a conversation of the
+    /// Immersive style starts and ends. Without it, a conversation covers
+    /// the HUD at once.
+    pub dimmed: Option<f32>,
     /// A minigame shows, with its own HUD.
     pub minigame: bool,
     /// A fade covers the view, as the black between a cutscene's

@@ -13,6 +13,9 @@
 //!   `rules::dialogue::lines::BARK_SHOWN_WITHIN_M` of the player's body, as
 //!   both games draw it (`heard_from`). A bark from farther away runs its
 //!   time unseen. A bark with no speaker in the area always shows.
+//! - The Immersive conversation style shows the latest barks as subtitles
+//!   with their speakers' names instead (`ui::screens::subtitles::barks`),
+//!   up to `SUBTITLES` of them at once, from the same distance.
 //! - Its voice plays once, from when it was barked (`Bark::began_ms`): an
 //!   entry's as its conversation's line would, a talk-table line's its
 //!   entry's sound (K1's `BarkString` lines name theirs:
@@ -31,9 +34,11 @@ use fmt_odyssey::tlk::SOUND_PRESENT;
 use script_ncs::vm::ObjectId;
 use sim::script::dialogue::{Bark, Said};
 use sim::{SimId, Snapshot};
+use ui::vm::SpokenView;
 
 use crate::cast::Hitboxes;
-use crate::dialogue_view::{Fill, Screen, node_text, said, speaker_at};
+use crate::dialogue_view::{Fill, Screen, by_player, name_of, node_text, said, speaker_at};
+use crate::immersive::Immersive;
 use crate::lifecycle_view::SceneCamera;
 use crate::scene::game_to_bevy;
 use crate::sim_host::{PresentedSnapshot, SceneSwap};
@@ -46,6 +51,10 @@ const OVER_FEET: f32 = 2.0;
 /// How fast the bubble follows its speaker on the screen: the time it takes
 /// to cover most of the way (seconds), so a walk moves it smoothly.
 const FOLLOW_S: f32 = 0.12;
+/// The most barks shown as subtitles at once, and how long one takes to
+/// fade in and out (seconds).
+const SUBTITLES: usize = 3;
+const SUBTITLE_FADE_S: f32 = 0.2;
 
 pub struct BarkViewPlugin;
 
@@ -134,6 +143,23 @@ pub(crate) fn over(
     (on(share.x) && on(share.y)).then_some([share.x, share.y])
 }
 
+/// Moves the barks shown as subtitles, `shown`, on by `seconds`: the latest
+/// `SUBTITLES` of `now` fade in, and the others fade out.
+fn subtitles(shown: &mut Vec<(Bark, SpokenView)>, mut now: Vec<(Bark, SpokenView)>, seconds: f32) {
+    now.drain(..now.len().saturating_sub(SUBTITLES));
+    for (bark, view) in &mut *shown {
+        let said = now.iter().any(|(new, _)| new == bark);
+        let step = seconds / SUBTITLE_FADE_S * if said { 1.0 } else { -1.0 };
+        view.opacity = (view.opacity + step).min(1.0);
+    }
+    shown.retain(|(_, view)| view.opacity > 0.0);
+    for (bark, view) in now {
+        if !shown.iter().any(|(old, _)| *old == bark) {
+            shown.push((bark, view));
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn show(
     presented: Res<PresentedSnapshot>,
@@ -150,17 +176,20 @@ fn show(
     own: Option<Res<crate::sim_host::OwnSeat>>,
     session_gen: Option<Res<crate::session_flow::SessionGen>>,
     mut seen_gen: Local<u64>,
+    (immersive, mut spoken): (Res<Immersive>, Local<Vec<(Bark, SpokenView)>>),
 ) {
     let generation = session_gen.map_or(0, |session| session.0);
     if *seen_gen != generation {
         *seen_gen = generation;
         heard.clear();
+        spoken.clear();
         *followed = None;
     }
     let snapshot = presented.0.current();
     let seat = own.map_or(sim::Seat(0), |own| own.0);
     let (Some(swap), Some(mut screen)) = (swap, screen) else {
         ui.vm.bark = None;
+        ui.vm.barks.clear();
         return;
     };
     let told = &snapshot.talk;
@@ -244,7 +273,31 @@ fn show(
             None => facts.0.remove("bark"),
         };
     }
-    ui.vm.bark = shown.map(|(view, _)| view);
+    if immersive.on {
+        let objects = sim::Instances::in_snapshot(&swap.level, snapshot);
+        let mut now: Vec<(Bark, SpokenView)> = Vec::new();
+        for bark in &told.barks {
+            // Conversations have the lower middle to themselves.
+            let hidden = immersive.talking() || !heard_from(snapshot, seat, bark.who);
+            if hidden || now.iter().any(|(said, _)| said == bark) {
+                continue;
+            }
+            let view = SpokenView {
+                speaker: name_of(snapshot, &objects, bark.who),
+                words: words(bark, &swap, &screen, fill).0,
+                player: by_player(snapshot, bark.who),
+                opacity: 0.0,
+            };
+            now.push((bark.clone(), view));
+        }
+        subtitles(&mut spoken, now, time.delta_secs());
+        ui.vm.bark = None;
+        ui.vm.barks = spoken.iter().map(|(_, view)| view.clone()).collect();
+    } else {
+        spoken.clear();
+        ui.vm.bark = shown.map(|(view, _)| view);
+        ui.vm.barks.clear();
+    }
 }
 
 /// The bark range's probes (`kjk sim probes --only "bark range"`, issue

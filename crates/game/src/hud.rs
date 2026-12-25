@@ -165,6 +165,7 @@ impl<M: ViewMaterial> Plugin for HudPlugin<M> {
     fn build(&self, app: &mut App) {
         app.add_plugins((
             crate::dialogue_view::DialogueViewPlugin,
+            crate::immersive::ImmersivePlugin,
             crate::net_graph::NetGraphPlugin,
             crate::scripted_input::ScriptedInputPlugin,
         ));

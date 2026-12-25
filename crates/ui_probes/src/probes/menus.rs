@@ -5264,13 +5264,14 @@ fn settings_of(intents: &[Intent]) -> Vec<(String, String)> {
 
 /// kjk's Interface page: the Display section of the unified graphics page opens
 /// it from its `Interface` row. It is a list on the Feedback page's layout
-/// under its own title, containing ONLY the six UI/HUD settings (`Menu width`,
-/// `Maintain image aspect ratio`, `Text size`, `Text scale`, `Notifications in
-/// the corner`, `Target block at the top centre`).
+/// under its own title, containing ONLY the seven UI/HUD settings (`Menu
+/// width`, `Maintain image aspect ratio`, `Text size`, `Text scale`,
+/// `Notifications in the corner`, `Target block at the top centre`,
+/// `Conversation Style`).
 pub(super) fn interface_options() -> Vec<Check> {
     use crate::draw::{
-        CORNER_NOTICES, IMAGE_ASPECT, MenuWidth, SmallFonts, TARGET_TOP, TextScale, image_aspect,
-        kjk_option,
+        CORNER_NOTICES, ConversationStyle, IMAGE_ASPECT, MenuWidth, SmallFonts, TARGET_TOP,
+        TextScale, image_aspect, kjk_option,
     };
     let mut assets = Fake::new();
     assets.layouts.insert("optfeedback", option_list_layout());
@@ -5322,6 +5323,7 @@ pub(super) fn interface_options() -> Vec<Check> {
         ("Text scale: 100%", false, true),
         ("Notifications in the corner", false, false),
         ("Target block at the top centre", true, false),
+        ("Conversation Style: Original", false, true),
     ]
     .map(|(words, checked, unmarked)| (words.to_string(), checked, unmarked));
     // Each row activated once over the settings above, from the first row
@@ -5333,6 +5335,7 @@ pub(super) fn interface_options() -> Vec<Check> {
         (TextScale::SETTING, "110"),
         (CORNER_NOTICES, "true"),
         (TARGET_TOP, "false"),
+        (ConversationStyle::SETTING, "immersive"),
     ]
     .map(|(key, value)| (key.to_string(), value.to_string()));
     let mut activated = Vec::new();
@@ -5391,7 +5394,7 @@ pub(super) fn interface_options() -> Vec<Check> {
         })
         .and_then(|()| {
             expect(
-                &format!("the six UI/HUD rows, their boxes ticked or left out: {shown:?}"),
+                &format!("the seven UI/HUD rows, their boxes ticked or left out: {shown:?}"),
                 shown == rows,
             )
         })

@@ -1,0 +1,31 @@
+# The stories of the screens in crates/ui/src/screens/subtitles.rs (docs/UI-CATALOGUE.md, "UI catalogue").
+status = "not started"
+notes = "It is the conversation screen and the bark of the Immersive conversation style, drawn over play and outside the screen stack. Its stories use the captures of the `dialog` and `bark` stories, and the step `immersive` turns the style on. A capture does not hold the speaker's name, so the step names everyone `Speaker`. The names of other players, the reply of the host and the Leave row come from the step `reply marks`, because they need a second player."
+
+[[story]]
+name = "A line playing"
+screen = "play"
+capture = { k1 = "endar-spire-conversation", tsl = "telos-conversation" }
+pad_capture = { k1 = "endar-spire-conversation-pad", tsl = "telos-conversation-pad" }
+steps = ["immersive"]
+
+[[story]]
+name = "Second reply focused"
+screen = "play"
+capture = { k1 = "endar-spire-replies", tsl = "telos-replies" }
+pad_capture = { k1 = "endar-spire-replies-pad", tsl = "telos-replies-pad" }
+steps = ["immersive", "reply 2"]
+
+[[story]]
+name = "Replies in a co-op session"
+screen = "play"
+capture = { k1 = "endar-spire-replies", tsl = "telos-replies" }
+pad_capture = { k1 = "endar-spire-replies-pad", tsl = "telos-replies-pad" }
+steps = ["immersive", "reply marks", "request card"]
+
+[[story]]
+name = "Three barks at once"
+screen = "play"
+capture = { k1 = "taris-ithorian-bark", tsl = "nar-shaddaa-c9t9-bark" }
+pad_capture = { k1 = "taris-ithorian-bark-pad", tsl = "nar-shaddaa-c9t9-bark-pad" }
+steps = ["immersive"]

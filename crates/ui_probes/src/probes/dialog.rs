@@ -454,55 +454,44 @@ pub(super) fn all() -> Vec<Check> {
         ),
         check("dialog_colours_by_campaign", campaign_colours()),
         check("dialog_long_replies_scroll", long_replies_scroll(&mut fake)),
+        check(
+            "dialog_immersive_replies_scroll",
+            immersive_replies_scroll(&mut fake),
+        ),
     ]
 }
 
-/// Many replies overflowing half the window scroll (`Placed::scroll_to`,
-/// `Placed::row_at`, `DialogView::scroll`) so later replies and the Leave
-/// row can be seen, hovered and clicked, with scrollbar room kept when a
-/// scrollbar is present.
-fn long_replies_scroll(fake: &mut Fake) -> Result<String, String> {
-    let mut with_bar = layout();
-    if let Some(list) = with_bar.controls.iter_mut().find(|c| c.tag == "LB_REPLIES") {
-        let mut bar = button("SCROLLBAR", [0, 0, 16, 64], b"");
-        bar.kind = Kind::ScrollBar;
-        list.scrollbar = Some(Box::new(bar));
-    }
-    let dialog = Dialog {
-        gui: with_bar,
-        source: Source::Skin,
-    };
-    let mut view = DialogView {
+/// Thirty replies and the Leave row, which no window shows at once.
+fn long_view() -> DialogView {
+    DialogView {
         said: words(4),
         replies: (0..30).map(|_| words(20)).collect(),
         leave: Some(true),
         leave_key: b"L".to_vec(),
         marks: Some(vec![(0, b"< A".to_vec()), (29, b"< B".to_vec())]),
         ..DialogView::default()
-    };
-    let placed = dialog.place(fake, &view, NARROW).ok_or("not placed")?;
+    }
+}
+
+/// The replies of `long_view`, placed by `place` in a `NARROW` window,
+/// scroll (`Placed::scroll_to`, `Placed::row_at`, `DialogView::scroll`) so
+/// that the last one and the Leave row can be seen, hovered and clicked.
+/// Returns the replies as first placed, and the scroll that shows the last
+/// one.
+fn last_reply_reached(
+    mut place: impl FnMut(&DialogView) -> Option<Placed>,
+) -> Result<(Placed, usize), String> {
+    let mut view = long_view();
+    let placed = place(&view).ok_or("not placed")?;
     expect(
         &format!(
-            "overflows bottom bar: max_scroll={} visible={} rows={}",
+            "overflows its room: max_scroll={} visible={} rows={}",
             placed.max_scroll,
             placed.visible,
             placed.rows.len()
         ),
         placed.max_scroll > 0 && placed.visible < 30 && placed.leave.is_none(),
     )?;
-    let bar = placed
-        .gui
-        .find("LB_REPLIES")
-        .and_then(|list| list.scrollbar.as_deref())
-        .ok_or("no scrollbar")?;
-    expect(
-        &format!(
-            "scrollbar inside bar, clear of replies: across={:?} bar={:?}",
-            placed.across, bar.extent
-        ),
-        placed.across[1] < bar.extent.left as f32 && bar.extent.height > 100,
-    )?;
-
     let scrolled = placed.scroll_to(29);
     expect(
         &format!("scroll_to(29)={scrolled} within 1..={}", placed.max_scroll),
@@ -510,7 +499,7 @@ fn long_replies_scroll(fake: &mut Fake) -> Result<String, String> {
     )?;
     view.scroll = scrolled;
     view.focus = 29;
-    let at_last = dialog.place(fake, &view, NARROW).ok_or("not placed")?;
+    let at_last = place(&view).ok_or("not placed")?;
     let last_span = at_last.rows.last().copied().ok_or("no visible rows")?;
     let tall_f = at_last.gui.extent.height as f32;
     let scale = NARROW.1 / tall_f;
@@ -523,23 +512,8 @@ fn long_replies_scroll(fake: &mut Fake) -> Result<String, String> {
         ),
         at_last.first == scrolled && hit == Some(29),
     )?;
-    let list_state = state(
-        at_last.gui.find("LB_REPLIES").ok_or("no list")?,
-        &view,
-        [0.0; 3],
-    )
-    .list
-    .ok_or("no list view")?;
-    expect(
-        &format!(
-            "ListView first={} focused={:?}",
-            list_state.first, list_state.focused
-        ),
-        list_state.first == scrolled && list_state.focused == Some(29),
-    )?;
-
     view.scroll = 999;
-    let at_end = dialog.place(fake, &view, NARROW).ok_or("not placed")?;
+    let at_end = place(&view).ok_or("not placed")?;
     expect(
         &format!(
             "clamped to max_scroll={}, leave={:?}",
@@ -547,10 +521,61 @@ fn long_replies_scroll(fake: &mut Fake) -> Result<String, String> {
         ),
         at_end.first == at_end.max_scroll && at_end.leave.is_some(),
     )?;
-    Ok(format!(
+    Ok((placed, scrolled))
+}
+
+/// What a scrolling check found.
+fn scrolls(placed: &Placed, scrolled: usize) -> String {
+    format!(
         "30 replies scroll: visible={}, max_scroll={}, scroll_to(29)={scrolled}",
         placed.visible, placed.max_scroll
-    ))
+    )
+}
+
+/// Many replies overflowing half the window scroll, with scrollbar room kept
+/// when a scrollbar is present.
+fn long_replies_scroll(fake: &mut Fake) -> Result<String, String> {
+    let mut with_bar = layout();
+    if let Some(list) = with_bar.controls.iter_mut().find(|c| c.tag == "LB_REPLIES") {
+        let mut bar = button("SCROLLBAR", [0, 0, 16, 64], b"");
+        bar.kind = Kind::ScrollBar;
+        list.scrollbar = Some(Box::new(bar));
+    }
+    let dialog = Dialog {
+        gui: with_bar,
+        source: Source::Skin,
+    };
+    let (placed, scrolled) = last_reply_reached(|view| dialog.place(fake, view, NARROW))?;
+    let list = placed.gui.find("LB_REPLIES").ok_or("no list")?;
+    let bar = list.scrollbar.as_deref().ok_or("no scrollbar")?;
+    expect(
+        &format!(
+            "scrollbar inside bar, clear of replies: across={:?} bar={:?}",
+            placed.across, bar.extent
+        ),
+        placed.across[1] < bar.extent.left as f32 && bar.extent.height > 100,
+    )?;
+    let view = DialogView {
+        scroll: scrolled,
+        focus: 29,
+        ..long_view()
+    };
+    let list_state = state(list, &view, [0.0; 3]).list.ok_or("no list view")?;
+    expect(
+        &format!(
+            "ListView first={} focused={:?}",
+            list_state.first, list_state.focused
+        ),
+        list_state.first == scrolled && list_state.focused == Some(29),
+    )?;
+    Ok(scrolls(&placed, scrolled))
+}
+
+/// The replies of the Immersive conversation style scroll the same way.
+fn immersive_replies_scroll(fake: &mut Fake) -> Result<String, String> {
+    let place = |view: &DialogView| crate::screens::subtitles::place(fake, view, NARROW, 1.0);
+    let (placed, scrolled) = last_reply_reached(place)?;
+    Ok(scrolls(&placed, scrolled))
 }
 
 /// In KOTOR 2 the conversation's line and replies are KOTOR 2's own text

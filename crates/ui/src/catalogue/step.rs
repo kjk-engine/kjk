@@ -305,6 +305,34 @@ pub const STEPS: &[Form] = &[
         talk.focus = u8::try_from(nth - 1).map_err(|_| format!("{step}: too many replies"))?;
         Ok(None)
     }),
+    // The conversation as it stands in a session of more than one seat: the
+    // second player points at the first reply, the second reply is the
+    // host's, and this player may leave.
+    Form::new("reply marks", |_, stage| {
+        let talk = (stage.vm.dialog.as_mut()).ok_or("reply marks: no conversation is up")?;
+        talk.marks = Some(vec![(0, b"Player 2".to_vec())]);
+        talk.host_only = vec![false, true];
+        talk.leave = Some(true);
+        Ok(None)
+    }),
+    // The conversation in the Immersive conversation style, with nothing
+    // fading, and the bark as three people's, the most that show at once.
+    Form::new("immersive", |_, stage| {
+        let vm = &mut *stage.vm;
+        let spoken = |words: &[u8]| crate::vm::SpokenView {
+            speaker: b"Speaker".to_vec(),
+            words: words.to_vec(),
+            player: false,
+            opacity: 1.0,
+        };
+        vm.immersive = vm.dialog.as_ref().map(|talk| crate::vm::ImmersiveView {
+            line: Some(spoken(&talk.said)),
+            replies: vec![1.0; talk.replies.len() + 1],
+            answered: None,
+        });
+        vm.barks = (vm.bark.take()).map_or_else(Vec::new, |bark| vec![spoken(&bark.text); 3]);
+        Ok(None)
+    }),
     // A break the second player called.
     Form::new("banner break", |_, stage| {
         banner(stage, Banner::Break);

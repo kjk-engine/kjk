@@ -109,9 +109,9 @@ pub struct Placed {
     pub max_scroll: usize,
     /// Letterbox bar opacity/scale (`0.0..=1.0`) from `UiTokens::dialog_letterbox`.
     pub letterbox: f32,
-    heights: Vec<i32>,
-    room: i32,
-    padding: i32,
+    pub(super) heights: Vec<i32>,
+    pub(super) room: i32,
+    pub(super) padding: i32,
 }
 
 /// The host's request card (R5): its lines (each ask, then the keys or why
@@ -236,23 +236,7 @@ impl Dialog {
         if !overflows {
             list.scrollbar = None;
         }
-        let max_scroll = if !overflows || rows.is_empty() {
-            0
-        } else {
-            let mut used = 0;
-            let mut tail = rows.len();
-            while tail > 0 {
-                let next = used + rows[tail - 1];
-                if next - padding > room {
-                    break;
-                }
-                used = next;
-                tail -= 1;
-            }
-            tail.min(rows.len() - 1)
-        };
-        let first = view.scroll.min(max_scroll);
-        let visible = count_fit(&rows, first, room, padding);
+        let (max_scroll, first, visible) = scrolled(&rows, view.scroll, (room, padding));
         let end = (first + visible).min(rows.len());
         let mut spans = Vec::with_capacity(end - first);
         let mut at = proto.extent.top as f32;
@@ -373,6 +357,24 @@ impl Dialog {
     }
 }
 
+/// The rows of `heights` that show in `room`, scrolled to `scroll`: the
+/// largest first row there is (0 when they all fit), the first row shown,
+/// and how many show.
+pub(super) fn scrolled(
+    heights: &[i32],
+    scroll: usize,
+    (room, padding): (i32, i32),
+) -> (usize, usize, usize) {
+    let mut used = 0;
+    let tail = heights.iter().rev().take_while(|&&height| {
+        used += height;
+        used - padding <= room
+    });
+    let max_scroll = (heights.len() - tail.count()).min(heights.len().saturating_sub(1));
+    let first = scroll.min(max_scroll);
+    (max_scroll, first, count_fit(heights, first, room, padding))
+}
+
 /// How many rows fit whole in `room` starting from `start` (at least one
 /// when `start` is within `heights`), matching `paint::Painter::list`.
 fn count_fit(heights: &[i32], start: usize, room: i32, padding: i32) -> usize {
@@ -396,7 +398,7 @@ fn larger(side: i32) -> i32 {
 }
 
 /// The Leave row's words, where the view offers one.
-fn leave_row(view: &DialogView) -> Option<Vec<u8>> {
+pub(super) fn leave_row(view: &DialogView) -> Option<Vec<u8>> {
     view.leave.map(|_| strings::leave(&view.leave_key))
 }
 

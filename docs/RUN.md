@@ -8,6 +8,7 @@ kjk --load quick                      # opens on a save (`quick`, `0001`, …), 
 KJK_PERF=1 kjk --cmds '…'             # also writes a trace
 kjk play --mute …                     # no sound (or KJK_MUTE=1); the settings' volumes untouched
 kjk play --lighting enhanced …        # lit as classic, enhanced or baked for this run (or KJK_LIGHTING); the options untouched
+kjk --conversation-style immersive …  # conversations as subtitles over the world, filmed over the player's shoulder, for this run (or original; or KJK_CONVERSATION_STYLE); the options untouched
 kjk --reset-display                   # opens in a window: the settings' screen resolution put back
 KJK_MOVIES=1 kjk play --headless …    # movies played headless too (SOUND.md)
 KJK_AA=taa kjk play --headless …      # anti-aliasing for the run (1, 2, 4, taa, dlaa, dlss_quality, …; `game::temporal`)

@@ -52,6 +52,8 @@ use crate::cast::{
 use crate::fight_effects::{Contact, Contacts};
 use crate::first_person::{self, FirstPerson};
 use crate::going_view::{Fading, Leaves};
+use crate::immersive::Immersive;
+use crate::immersive_camera::{self, ImmersiveCamera};
 use crate::lifecycle_view::SceneCamera;
 use crate::made::Made;
 use crate::scene::{LiveBlades, RetiredBlades, SceneContent, SceneModel, SceneRoot, game_to_bevy};
@@ -817,6 +819,8 @@ pub struct View {
     /// (`(held_drop, target_drop, last_ms)`), suppressing breathing jitter
     /// while still lowering for crouched/combat stances.
     head_drops: std::sync::Mutex<std::collections::HashMap<SimId, (f32, f32, f64)>>,
+    /// The Immersive conversation style's camera.
+    shoulder: ImmersiveCamera,
     /// Cutscene stunt clips taken out of their models, by model and clip.
     stunt_clips: std::sync::Mutex<StuntClips>,
     /// The copies of stunt clips that a hung head plays
@@ -1183,6 +1187,7 @@ pub fn install(app: &mut World, setup: PlayViewSetup) {
             dialog_shot: std::sync::Mutex::default(),
             sides: std::sync::Mutex::default(),
             head_drops: std::sync::Mutex::default(),
+            shoulder: ImmersiveCamera::default(),
         });
         crate::minigame_view::install(app, setup.made.installer.clone());
         crate::script_fx::install(app, setup.made.installer.clone());
@@ -2203,6 +2208,7 @@ impl View {
             gun: self.camera.gun,
             ..ThirdPerson::default()
         };
+        self.shoulder = ImmersiveCamera::default();
         self.first.restart();
         self.me = None;
         self.watched = None;
@@ -2591,6 +2597,7 @@ fn draw(
             mut mod_cam_active,
             mod_rig,
             mut host_rig,
+            immersive,
         ),
     ): (
         ResMut<LiveBlades>,
@@ -2612,6 +2619,7 @@ fn draw(
             Option<ResMut<crate::view_mods::ModCameraActive>>,
             Option<Res<crate::view_mods::ModRigCamera>>,
             Option<ResMut<crate::combat_modes::HostCameraRig>>,
+            Option<Res<Immersive>>,
         ),
     ),
     mut cameras: Query<(Entity, &mut Projection), SceneCamera>,
@@ -3196,6 +3204,10 @@ fn draw(
         + stim
             .as_deref()
             .map_or(0.0, crate::stim_fx::StimFx::fov_kick);
+    let drawn_at = |node| {
+        let placed = globals.get(node).ok()?;
+        Some(game_to_bevy().inverse() * placed.translation())
+    };
     let talk = (!view.fixed)
         .then(|| {
             talk_camera(
@@ -3206,16 +3218,31 @@ fn draw(
                     placed: &scene.0.cameras,
                     pull_backs: &scene.0.pull_backs,
                     models: &scene.0.cutscene_models,
-                    drawn: &|node| {
-                        globals
-                            .get(node)
-                            .ok()
-                            .map(|placed| game_to_bevy().inverse() * placed.translation())
-                    },
+                    drawn: &drawn_at,
                 },
             )
         })
         .flatten();
+    // The Immersive conversation style's camera, with the own head it stands
+    // by, while the player has a body of its own.
+    let mut shoulder = std::mem::take(&mut view.shoulder);
+    let immersive = immersive.as_deref().filter(|style| style.on && !watching);
+    let aspect = cameras.iter().find_map(|(_, projection)| match projection {
+        Projection::Perspective(lens) => Some(lens.aspect_ratio),
+        _ => None,
+    });
+    let own_head =
+        (immersive.and(view.me)).and_then(|me| head_point(view, me, (soles, ms), &drawn_at));
+    let talk = talk.map(|(kind, shot)| {
+        let own = own_head.zip(immersive);
+        let filmed = own.and_then(|(own, style)| {
+            let scene = (kind, own, style.look, aspect?, time.delta_secs());
+            over_shoulder(view, seat.0, &mut shoulder, scene, &|id| {
+                head_point(view, id, (soles, ms), &drawn_at)
+            })
+        });
+        filmed.unwrap_or(shot)
+    });
     // The own eyes while the player looks through them: its own body, not
     // watching (down or bodiless), no conversation, `camera` command or
     // photo mode holding the view.
@@ -3231,8 +3258,10 @@ fn draw(
         .as_deref()
         .and_then(|rig| rig.paused_first_person_view())
         .unwrap_or(at.view);
+    // On its way back from a conversation, the Immersive style's camera sees
+    // the own body whole until it reaches the eyes.
+    let returning = talk.is_none() && shoulder.eye().is_some();
     let first = body.and_then(|body| {
-        let planning = planning.as_ref()?;
         let mut eye_height = at.origin;
         eye_height[2] += at.state.eye_height;
         let angles = if free_look {
@@ -3240,6 +3269,10 @@ fn draw(
         } else {
             first_view
         };
+        if returning {
+            return Some((eye_height.map(|x| x * UNIT), angles));
+        }
+        let planning = planning.as_ref()?;
         let drawn = first_person::Drawn {
             place: &|entity| first_person::place(entity, &transforms, &parents),
             hung: &|node| first_person::hung(node, &children, &scene_models),
@@ -3271,11 +3304,11 @@ fn draw(
         );
         Some((eye.map(|x| x * UNIT), angles))
     });
-    if first.is_none() {
+    view.own_eyes = first.is_some() && !returning;
+    if !view.own_eyes {
         view.first.show(&mut commands);
     }
-    view.own_eyes = first.is_some();
-    eyes.0 = view.me.filter(|_| first.is_some());
+    eyes.0 = view.me.filter(|_| view.own_eyes);
     // Looking through the own eyes with a blade in hand, the view is wider,
     // so more of each swing shows (`first_person::FirstPerson::widening`).
     let fov = if first.is_some() {
@@ -3352,13 +3385,16 @@ fn draw(
     if !following {
         view.clear_owed();
     }
-    near.0 = view.me.filter(|_| following && view.tuned).map(|me| {
+    // So does the Immersive conversation style's camera.
+    let beside = shoulder.eye().map(|eye| eye.map(|x| x / UNIT));
+    let near_own = following || beside.is_some();
+    near.0 = view.me.filter(|_| near_own && view.tuned).map(|me| {
         let eye = [
             at.origin[0],
             at.origin[1],
             at.origin[2] + at.state.eye_height,
         ];
-        let shown = view.camera.shown;
+        let shown = beside.unwrap_or(view.camera.shown);
         let apart: [f32; 3] = std::array::from_fn(|i| shown[i] - eye[i]);
         (me, sim::math::dot(apart, apart).sqrt())
     });
@@ -3398,15 +3434,26 @@ fn draw(
         None => (0.0, 0.0),
     };
     view.sand_lift = lift.0;
+    let mut ease = |shot: TalkShot| match own_head.filter(|_| photo.is_none()) {
+        Some(head) => {
+            let stop = |from, to| camera_stop(view, from, to);
+            shoulder.eased((shot, talk.is_some()), head, &stop, time.delta_secs())
+        }
+        None => {
+            shoulder = ImmersiveCamera::default();
+            shot
+        }
+    };
     let (shot, aimed, mod_active) = place_camera(
         view,
         (photo, talk, first, watching),
         (camera_soles, fov, shaken, lift.1),
         (mod_pose, time.elapsed_secs(), rig_shot, eye_m),
-        wall_trace,
+        (wall_trace, &mut ease),
         &mut transforms,
         &mut cameras,
     );
+    view.shoulder = shoulder;
     if let Some(active) = mod_cam_active.as_deref_mut() {
         active.0 = mod_active;
     }
@@ -4630,7 +4677,7 @@ fn talk_camera(
     seat: sim::Seat,
     (soles, ms): (Vec3, f64),
     scene: &TalkScene,
-) -> Option<TalkShot> {
+) -> Option<(ShotKind, TalkShot)> {
     let latest = view.history.last()?;
     let talk = talk_shown(view, seat)?;
     let mut current = view
@@ -4648,7 +4695,72 @@ fn talk_camera(
         &|id| head_point(view, id, (soles, ms), scene.drawn),
         &|from, to| blocked(view, from, to),
     )
-    .map(|(_, shot)| shot)
+}
+
+/// Where the camera's box stops on its way between two points (game space,
+/// metres).
+fn camera_stop(view: &View, from: Vec3, to: Vec3) -> Vec3 {
+    let walls = (&view.level, view.doors.as_deref());
+    let [from, to] = [from, to].map(|at| (at / UNIT).to_array());
+    Vec3::from_array(stop_short(walls, from, to)) * UNIT
+}
+
+/// The conversation `seat`'s screen shows filmed over the shoulder of the
+/// player's own character, whose head is `own`, for the Immersive
+/// conversation style. `None` for a shot of another `kind` than the engine's
+/// own dialog camera, and for people too far apart.
+fn over_shoulder(
+    view: &View,
+    seat: sim::Seat,
+    shoulder: &mut ImmersiveCamera,
+    (kind, own, look, aspect, seconds): (ShotKind, Vec3, Vec2, f32, f32),
+    head: &dyn Fn(SimId) -> Option<Vec3>,
+) -> Option<TalkShot> {
+    let filmed = || {
+        let latest = view.history.last()?;
+        let talk = talk_shown(view, seat)?;
+        let ShotKind::Dialog(..) = kind else {
+            return None;
+        };
+        let pair = cast::line_pair(latest, talk);
+        let speaks = view.me == Some(pair.speaker);
+        let other = if speaks { pair.listener } else { pair.speaker };
+        let part = match (pair.offered, speaks) {
+            (true, _) => immersive_camera::Part::Answers,
+            (false, true) => immersive_camera::Part::Speaks,
+            (false, false) => immersive_camera::Part::Listens,
+        };
+        let person = |entity: &&sim::EntityState| {
+            let body = matches!(
+                entity.kind,
+                sim::Kind::Avatar(_) | sim::Kind::Object(ObjectKind::Creature, _)
+            );
+            let stands = entity.fighter.is_none_or(|fighter| fighter.alive());
+            body && stands && Some(entity.id) != view.me && entity.id != other
+        };
+        let soles = |entity: &sim::EntityState| match entity.player {
+            Some(player) => cast::soles(player.origin),
+            None => Vec3::from_array(entity.position),
+        };
+        let people: Vec<Vec3> = latest.entities.iter().filter(person).map(soles).collect();
+        let heads = [own, head(other)?];
+        let line = (talk.id, talk.shown_ms, pair.offered);
+        Some((heads, part, line, people))
+    };
+    let Some((heads, part, line, people)) = filmed() else {
+        shoulder.rest();
+        return None;
+    };
+    shoulder.film(&immersive_camera::Scene {
+        heads,
+        part,
+        line,
+        people: &people,
+        stop: &|from, to| camera_stop(view, from, to),
+        look: look.to_array(),
+        aspect,
+        seconds,
+    })
 }
 
 /// Where a line is filmed from (`talk_camera`), and how.
@@ -6006,7 +6118,9 @@ fn sand_lift(
 /// The camera where the view has it: the `photo` camera's shot while photo
 /// mode is on, a conversation's `talk` shot while the player is in one,
 /// else its mode's (`first`, the eye and view angles, for `First`), unless
-/// a `camera` command took it. The shot taken, and the line aimed along.
+/// a `camera` command took it. `ease` has the last word on where it stands,
+/// for the way into a conversation and out of it (`ImmersiveCamera::eased`).
+/// The shot taken, and the line aimed along.
 fn place_camera(
     view: &View,
     (photo, talk, first, watching): (Option<TalkShot>, Option<TalkShot>, Option<EyeShot>, bool),
@@ -6017,7 +6131,10 @@ fn place_camera(
         Option<session::mod_hooks::CameraShot>,
         [f32; 3],
     ),
-    wall_trace: impl FnOnce([f32; 3], [f32; 3]) -> [f32; 3],
+    (wall_trace, ease): (
+        impl FnOnce([f32; 3], [f32; 3]) -> [f32; 3],
+        &mut dyn FnMut(TalkShot) -> TalkShot,
+    ),
     transforms: &mut Query<&mut Transform>,
     cameras: &mut Query<(Entity, &mut Projection), SceneCamera>,
 ) -> (Option<TalkShot>, Option<sim::target::Look>, bool) {
@@ -6063,7 +6180,8 @@ fn place_camera(
     // The line aimed along stays the sim's, whose floor is flat.
     let ([x, y, z], angles, fov) = shot;
     let location = [x, y, z + lift];
-    let shot = (location, angles, fov);
+    let shot = ease((location, angles, fov));
+    let (location, angles, fov) = shot;
     let own_eyes = photo.is_none() && talk.is_none() && first.is_some();
     // A screen shake turns the camera, not where it aims, and not the
     // photo camera.

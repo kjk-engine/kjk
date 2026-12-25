@@ -48,6 +48,7 @@ use ui::vm::ViewModel;
 
 use console::UiRequests;
 
+use crate::immersive::Immersive;
 use crate::lifecycle_view::OverlayCamera;
 use crate::ui_composite::{UiComposite, UiCompositePlugin};
 use crate::ui_input::{Held, gather};
@@ -152,6 +153,8 @@ struct Floating {
     point: Option<ui::vm::TargetPoint>,
     /// `float_layers` changed this frame's layers.
     changed: bool,
+    /// The HUD's opacity (`Immersive::dimmed`), which these fade with.
+    opacity: f32,
 }
 
 impl Ui {
@@ -1308,10 +1311,13 @@ fn step(
         ResMut<KotorHud>,
         ResMut<CampaignSwitch>,
     ),
-    (mut exit, mut facts, replies, mut hold, headless, scenes, scripted_ptr): (
+    (mut exit, mut facts, (replies, immersive), mut hold, headless, scenes, scripted_ptr): (
         MessageWriter<AppExit>,
         ResMut<console::DumpFacts>,
-        Option<Res<crate::dialogue_view::ReplyInput>>,
+        (
+            Option<Res<crate::dialogue_view::ReplyInput>>,
+            Option<Res<Immersive>>,
+        ),
         ResMut<crate::progress::SummaryHold>,
         Option<Res<crate::scene::Headless>>,
         Option<Res<crate::gui_scene::GuiScenes>>,
@@ -1554,6 +1560,8 @@ fn step(
                 }),
         );
         let corner = ui.corner_notices();
+        let dimmed = immersive.as_deref().and_then(Immersive::dimmed);
+        ui.floating.opacity = 1.0 - dimmed.unwrap_or(0.0);
         let hover_pointer = ui
             .float_pointer
             .filter(|_| !ui.stack.is_open() && !talking && !minigame && !faded);
@@ -1583,6 +1591,7 @@ fn step(
         }
         let state = ui::over_play::PlayState {
             talking,
+            dimmed,
             minigame,
             faded,
             // The HUD hides behind a docked menu, as behind any menu, until
@@ -1782,7 +1791,7 @@ fn drawing<'a>(
 fn float_layers(mut ui: ResMut<Ui>) {
     let ui = &mut *ui;
     let window = ui.floating.window;
-    let shown = ui.floating.shown;
+    let (shown, opacity) = (ui.floating.shown, ui.floating.opacity);
     let before = ui.floating.block.take();
     ui.floating.point = None;
     ui.floating.changed = false;
@@ -1803,7 +1812,10 @@ fn float_layers(mut ui: ResMut<Ui>) {
             && let Some(hud) = hud_idx.and_then(|idx| ui.layers.get_mut(idx))
         {
             let was = before.map_or(0, |block| block.quads.len());
-            let quads = block.iter().flat_map(|block| block.quads.iter().cloned());
+            let block = block
+                .as_ref()
+                .map(|block| ui::motion::faded(block, opacity));
+            let quads = block.into_iter().flat_map(|block| block.quads);
             hud.quads.splice(at..at + was, quads);
             ui.floating.changed = true;
         }
@@ -1823,7 +1835,7 @@ fn float_layers(mut ui: ResMut<Ui>) {
             .iter()
             .position(|&role| role == ui::over_play::LayerRole::Floaty);
         match (floaty_idx, &words) {
-            (Some(idx), Some(words)) => ui.layers[idx] = words.clone(),
+            (Some(idx), Some(words)) => ui.layers[idx] = ui::motion::faded(words, opacity),
             (Some(idx), None) => {
                 ui.layers.remove(idx);
                 ui.layer_roles.remove(idx);
@@ -1835,7 +1847,8 @@ fn float_layers(mut ui: ResMut<Ui>) {
                     .position(|&role| role == ui::over_play::LayerRole::Hud)
                     .map_or(0, |idx| idx + 1)
                     .min(ui.layers.len());
-                ui.layers.insert(insert_at, words.clone());
+                let words = ui::motion::faded(words, opacity);
+                ui.layers.insert(insert_at, words);
                 ui.layer_roles
                     .insert(insert_at, ui::over_play::LayerRole::Floaty);
             }

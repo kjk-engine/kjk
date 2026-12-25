@@ -20,10 +20,10 @@
 use fmt_odyssey::gui::Control;
 
 use crate::draw::{
-    CORNER_NOTICES, ENEMY_RETICLE, ENEMY_RETICLE_STYLE, IMAGE_ASPECT, INTERACT_RETICLE,
-    INTERACT_RETICLE_STYLE, INTERACTION_STEPPING, LOCK_RETICLE_STYLE, MenuWidth, RETICLE_AWAY,
-    RETICLE_BLASTER, RETICLE_BLASTER_ADS, RETICLE_FIRST_PERSON, RETICLE_FORCE, RETICLE_GRENADE,
-    RETICLE_MELEE, SmallFonts, TARGET_TOP, TextScale, Textures,
+    CORNER_NOTICES, ConversationStyle, ENEMY_RETICLE, ENEMY_RETICLE_STYLE, IMAGE_ASPECT,
+    INTERACT_RETICLE, INTERACT_RETICLE_STYLE, INTERACTION_STEPPING, LOCK_RETICLE_STYLE, MenuWidth,
+    RETICLE_AWAY, RETICLE_BLASTER, RETICLE_BLASTER_ADS, RETICLE_FIRST_PERSON, RETICLE_FORCE,
+    RETICLE_GRENADE, RETICLE_MELEE, SmallFonts, TARGET_TOP, TextScale, Textures,
 };
 use crate::feedback::{self, Choice};
 use crate::input::Key;
@@ -918,6 +918,11 @@ const MENU_WIDTHS: &[(&str, &str)] = &[
     ("4x3", strings::MENU_WIDTH_4X3),
 ];
 
+const CONVERSATION_STYLES: &[(&str, &str)] = &[
+    ("original", strings::CONVERSATION_ORIGINAL),
+    ("immersive", strings::CONVERSATION_IMMERSIVE),
+];
+
 /// How the reticle on the enemy locked onto is drawn
 /// (`draw::LOCK_RETICLE_STYLE`): Dot while unset.
 const LOCK_RETICLE_STYLES: &[(&str, &str)] = &[
@@ -1627,9 +1632,9 @@ const PAGES: [Spec; 17] = [
 
 /// The Interface page's rows: the menu width, whether pictures keep their
 /// shape, the text size, the text scale, the notifications in the corner,
-/// and the target block at the top centre. Each one is off or at KOTOR 2's
-/// value while its setting is unset.
-const INTERFACE: [Line; 6] = [
+/// the target block at the top centre, and the conversation style. Each one
+/// is off or at KOTOR 2's value while its setting is unset.
+const INTERFACE: [Line; 7] = [
     stepped(
         strings::MENU_WIDTH,
         strings::MENU_WIDTH_HELP,
@@ -1659,6 +1664,12 @@ const INTERFACE: [Line; 6] = [
         strings::CORNER_NOTICES_HELP,
     ),
     ticked_by(TARGET_TOP, strings::TARGET_TOP, strings::TARGET_TOP_HELP),
+    stepped(
+        strings::CONVERSATION_STYLE,
+        strings::CONVERSATION_STYLE_HELP,
+        ConversationStyle::SETTING,
+        Values::Named(CONVERSATION_STYLES),
+    ),
 ];
 
 /// The setting that turns aim assist on or off (`game::aim_assist`). It is

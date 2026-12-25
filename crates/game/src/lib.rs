@@ -135,6 +135,8 @@ pub mod grass_blades;
 pub mod grass_load;
 pub mod hanging;
 pub mod hanging_bake;
+pub mod immersive;
+pub mod immersive_camera;
 pub mod impostor;
 pub mod impostor_bake;
 pub mod impostor_band;

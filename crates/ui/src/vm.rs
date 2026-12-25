@@ -1440,6 +1440,36 @@ pub struct BarkView {
     pub over: Option<[f32; 2]>,
 }
 
+/// Words someone says, as the Immersive conversation style shows them
+/// (`screens::subtitles`): a conversation's line, or a bark.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SpokenView {
+    /// The speaker's name, in the game's code page; empty when nobody the
+    /// player can name says it.
+    pub speaker: Vec<u8>,
+    /// The words, in the game's code page.
+    pub words: Vec<u8>,
+    /// Whether a player's character says it.
+    pub player: bool,
+    /// How far the words are faded in, from 0 to 1.
+    pub opacity: f32,
+}
+
+/// The conversation as the Immersive conversation style shows it this frame
+/// (`screens::subtitles::Clock`), beside what `DialogView` says of it.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ImmersiveView {
+    /// The line said, none when nobody speaks.
+    pub line: Option<SpokenView>,
+    /// How far each reply is faded in, from 0 to 1, then the Leave row.
+    pub replies: Vec<f32>,
+    /// The replies of the line before while they fade out, each with its
+    /// opacity: the one the player took stays a moment longer.
+    pub answered: Option<(DialogView, Vec<f32>)>,
+}
+
 /// The combat arena's panel (`screens::arena_panel`): its title and a row
 /// per key, in the game's code page.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -2037,6 +2067,14 @@ pub struct ViewModel {
     pub summaries: Vec<SummaryView>,
     /// The cinematic conversation this player is in.
     pub dialog: Option<DialogView>,
+    /// How the Immersive conversation style shows it; none in the Original
+    /// style.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub immersive: Option<ImmersiveView>,
+    /// The barks near the player in the Immersive conversation style, oldest
+    /// first. The Original style shows the last one in `bark`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub barks: Vec<SpokenView>,
     /// The guests asking the host in (R5), on the host's card whether it
     /// talks or walks (`screens::dialog::Dialog::card`); none elsewhere.
     pub requests: Option<RequestsView>,
