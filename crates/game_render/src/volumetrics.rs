@@ -792,6 +792,7 @@ pub(crate) fn cull_volumetrics(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn pack_uniform(
     state: &VolumetricState,
     culled: Option<&CulledVolumetrics>,
