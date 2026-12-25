@@ -212,6 +212,7 @@ pub(crate) struct RushParams {
     focus: Vec4,
     stands: [Vec4; 4],
     calm: Vec4,
+    still: Vec4,
     look: kjk_game::shading_file::FlyingSandLook,
 }
 
@@ -444,6 +445,7 @@ fn blow(
         let params = &mut material.params;
         params.strong = gust.rows(seconds);
         params.calm = Vec4::from((gust.sand_ends_m, gust.calm_side_m));
+        params.still = Vec4::from((gust.still_at, gust.still_m));
         let [(way1, sun1), (way2, sun2)] = now.suns(Reader::BlownSand).packed();
         (params.way1, params.sun1, params.way2, params.sun2) = (way1, sun1, way2, sun2);
         let soft = (now.file().and_then(|sky| sky.soft_light))

@@ -323,7 +323,7 @@ The `[sand_fall]` table lets thin curtains of sand run over a lip of rock and fa
 | `spread_m` | 0.35 | How far the sand spreads on its way down, in metres. |
 | `dust` | 1 | How much dust rises where the sand lands, from 0 to 4. |
 
-A stream has `from` and `to`, the two ends of the edge that the sand leaves, and `ground`, the height at which it lands. Its own `strength` (1) multiplies the table's. An area can have up to 16 streams.
+A stream has `from` and `to`, the two ends of the edge that the sand leaves, and `ground`, the height at which it lands. Its own `strength` (1) multiplies the table's. An area can have up to 16 streams. A stream that breaks on a ledge can go on under it: `after` is the number of the stream above, counted from 1, and the lower stream then follows its rhythm.
 
 A stream swells, thins to a trickle, and stops for some seconds. While no strong gust blows, the streams of an area never all stop, and two or more streams never all run full.
 
@@ -349,6 +349,8 @@ The centre is the middle of the ripples' field, `centre` in `[sand]`. Distances 
 | `crests_end_m` | 24, 38 | The same for the smoke off the crests of the dunes. |
 | `calm_side_m` | 11, 20 | To the right of the wind, down the wind from the centre, a strip is calm. It starts this far to the side and is fully calm at the second distance. |
 | `swept_at` | 2.65, -2.85 | The middle of a wide stretch of ripples that every gust sweeps, in metres down the wind and to the left of it. |
+| `still_at` | none | A place in the area, as its X and Y, where no sand of the gust flies, such as the mouth of a cave. |
+| `still_m` | 10, 20 | How far from `still_at` the flying sand starts, and where all of it is there. |
 
 The defaults fit the Dune Sea, where the sandcrawler stands down the wind. Another area most likely wants `calm_places = false`, or distances of its own.
 
