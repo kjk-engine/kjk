@@ -33,7 +33,7 @@
     "hip_suit": {"like": "leather", "colour": [0.171, 0.147, 0.190], "rough": 0.45, "grain": 0.4, "folds": 0.4, "dirt": 0.5, "least_light": 0.4},
     "latch": {"like": "steel", "metal": "iron", "tone": 0.28}},
    "unpainted": ["glove", "yoke", "hip_suit"], "unpainted_in": {"k1_02": ["belt", "apron/yellow", "apron_panel/yellow"]}, "colour_of": {"suit/hip_suit": "suit/suit", "apron/yellow": "belt/yellow", "apron_panel/yellow": "belt/yellow", "apron_panel/keeper": "belt/keeper"},
-   "by_hand": {"k1_02": {"suit/yoke": [0.502, 0.386, 0.124]}, "k1_03": {"suit/yoke": [0.184, 0.228, 0.195]}, "k1_04": {"suit/yoke": [0.472, 0.348, 0.438]},
+   "by_hand": {"k1_02": {"suit/yoke": [0.502, 0.386, 0.124], "boot_flap/flap": [0.63, 0.47, 0.13]}, "k1_03": {"suit/yoke": [0.184, 0.228, 0.195]}, "k1_04": {"suit/yoke": [0.472, 0.348, 0.438]},
     "k1_06": {"suit/yoke": [0.255, 0.213, 0.184]}, "k1_08": {"suit/yoke": [0.184, 0.228, 0.206]}, "tsl_09": {"suit/yoke": [0.142, 0.187, 0.172]}},
    "details": [
     {"in": "suit", "on": "trunk", "do": "step", "group": "hips", "outline": [[-6, 37], [76.6, 37], [75.9, 32], [75.6, 28], [74.2, 24], [72.4, 21], [70.6, 18], [69, 15], [67.6, 12], [30, 12], [18, 16], [16, 25], [-6, 25]], "height": 0, "corner": 0, "material": "hip_suit"},
