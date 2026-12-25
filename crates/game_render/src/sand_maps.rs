@@ -618,7 +618,7 @@ fn blow(
         gust.rows(seconds)[0],
         gust.rows(seconds)[1],
         Vec4::new(corner, corner, gust.mean_height, side as f32),
-        Vec4::new(gust.ripples, 0.0, 0.0, 0.0),
+        Vec4::new(gust.ripples, 0.0, gust.swept_at.x, gust.swept_at.y),
     ]
     .iter()
     .flat_map(|row| row.to_array())

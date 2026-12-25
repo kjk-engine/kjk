@@ -36,6 +36,9 @@ struct Rush {
     focus: vec4<f32>,
     // xy where a character stands in game space, w 1 when there is one.
     stands: array<vec4<f32>, 4>,
+    // xy from where to where the sand ends beside and behind the open ground, zw
+    // from where to where the strip to the right of the wind gets calm, in metres.
+    calm: vec4<f32>,
 }
 
 @if(AFTER) @group(0) @binding(0) var<uniform> view: View;
@@ -274,9 +277,9 @@ fn lee(game: vec2<f32>) -> f32 {
 // large things that stand there.
 fn left_down_wind(game: vec2<f32>) -> f32 {
     let at = lanes(game);
-    let far = smoothstep(42.0, 58.0, length(at)) * smoothstep(-35.0, -12.0, at.x);
-    // The rise before the crawler would keep a strip of dust along it.
-    let rise = smoothstep(11.0, 20.0, -at.y) * smoothstep(-6.0, 5.0, at.x);
+    let far = smoothstep(rush.calm.x, rush.calm.y, length(at)) * smoothstep(-35.0, -12.0, at.x);
+    // A rise before something large would keep a strip of dust along it.
+    let rise = smoothstep(rush.calm.z, rush.calm.w, -at.y) * smoothstep(-6.0, 5.0, at.x);
     return (1.0 - far) * (1.0 - rise);
 }
 

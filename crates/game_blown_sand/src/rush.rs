@@ -184,6 +184,7 @@ pub(crate) struct RushParams {
     soft: Vec4,
     focus: Vec4,
     stands: [Vec4; 4],
+    calm: Vec4,
 }
 
 #[derive(Asset, TypePath, AsBindGroup, Clone, Debug)]
@@ -393,6 +394,7 @@ fn blow(
         };
         let params = &mut material.params;
         params.strong = gust.rows(seconds);
+        params.calm = Vec4::from((gust.sand_ends_m, gust.calm_side_m));
         let [(way1, sun1), (way2, sun2)] = now.suns(Reader::BlownSand).packed();
         (params.way1, params.sun1, params.way2, params.sun2) = (way1, sun1, way2, sun2);
         let soft = (now.file().and_then(|sky| sky.soft_light))
