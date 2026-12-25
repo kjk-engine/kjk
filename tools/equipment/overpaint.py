@@ -592,6 +592,9 @@ def lay_whole(c: Canvas, look: dict) -> None:
     around = torch.stack([c.blur(d[:, k], 0.05) for k in range(3)], 1)
     mark = ramp((d - around).mean(1), 0.5, 1.1)[:, None]        # A line or a sign on cloth is much lighter than a painted fold.
     bold = patterned(c, d - around, sure, hard[:, 0] > 0)[:, None]
+    if look.get("patterned"):
+        # Clothes in several colours, such as a teal shirt below a light blue jacket on one part. They take the painting whole on all their cloth.
+        bold = torch.where(hard > 0, bold, 1.0)
     most = SOFT + (STRONG - SOFT) * bold
     d = torch.where(hard > 0, d, torch.minimum(torch.maximum(d - (0.7 - 0.6 * bold) * around, -most), most) * (0.6 + 0.4 * bold))
     mark = torch.maximum(mark, bold)
@@ -618,8 +621,26 @@ def lay_whole(c: Canvas, look: dict) -> None:
         painted_on = torch.where(more > 0, torch.maximum(painted_on, lighter), torch.where(hard > 0, torch.maximum(torch.minimum(painted_on, own), 0.5 * painted_on), painted_on))
     painted_on = painted_on.clamp(0, 0.85) * (worn / new.clamp_min(1e-3)).clamp(0.2, 1.4) ** 0.5
     c.base = (worn * (1 - sure[:, None]) + painted_on * sure[:, None]).clamp(0, 1)
+    if look["name"] in look.get("tones", {}):
+        toned(c, look["tones"][look["name"]], hard[:, 0] * sure)
     if look["name"] in look.get("lights", {}):
         light_up(c, look["lights"][look["name"]], sure)
+
+
+def toned(c: Canvas, tones: dict, much: torch.Tensor) -> None:
+    """Makes the painting of the plates darker or brighter, dark places by another factor than bright ones. A painter leaves some shine on
+    black paint, so the dark places of a painting are always too bright. `"tones": {"k1_02": {"": [[36, 25], [84, 71], [163, 143]],
+    "greave_outer/plate": 0.85}}` says that the brightness 36 (from 0 to 255) becomes 25 on all plates, and that the outer greave also gets
+    0.85 times as bright. `tones.py` finds these numbers."""
+    light = 255 * (c.base @ T(np.float32([0.2126, 0.7152, 0.0722]))).clamp_min(1e-6) ** (1 / 2.2)
+    x, y = np.array(tones[""], np.float32).T
+    k = torch.tensor(np.interp(np.arange(256), x, y / x).astype(np.float32), device=DEV)
+    low = light.floor().long().clamp(0, 254)
+    factor = k[low] + (light - low).clamp(0, 1) * (k[low + 1] - k[low])
+    for name, more in tones.items():
+        if name:
+            factor = torch.where(bare_of_paint(c, name), factor * more, factor)
+    c.base *= torch.exp(2.2 * torch.log(factor) * much)[:, None]
 
 
 def bare_of_paint(c: Canvas, name: str) -> torch.Tensor:

@@ -63,6 +63,8 @@
  ],
  "looks": [
   {"name": "k1_01", "label": "White", "items": [["k1", 1], ["tsl", 1]], "texture": "pfbg01",
+   "unpainted_in": {"k1_03": ["vest", "side_patch", "greave_front", "greave_back", "boot"], "k1_04": ["vest", "side_patch", "greave_front", "greave_back"], "k1_05": ["suit/suit"]},
+   "by_hand": {"k1_03": {"greave_front/plate": [0.315, 0.34, 0.37], "greave_back/plate": [0.315, 0.345, 0.385], "boot/plate": [0.27, 0.295, 0.33]}, "k1_04": {"greave_front/plate": [0.235, 0.25, 0.4], "greave_back/plate": [0.33, 0.33, 0.47]}, "k1_05": {"suit/suit": [0.1, 0.1, 0.16]}},
    "materials": {
     "plate": {"colour": [0.83, 0.835, 0.845], "rough": 0.4, "wear": 0.3, "dirt": 0.6, "stained": 0.8}, 
     "ivory": {"like": "plate", "colour": [0.76, 0.73, 0.69], "rough": 0.42, "wear": 0.35, "stained": 0.8}, 

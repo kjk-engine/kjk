@@ -33,6 +33,12 @@ def read(path: Path) -> dict:
     return over(b, o)
 
 
+def used_less(first: dict, name: str) -> dict:
+    """The field `use_in` of the first look names looks that are worn less or more than the first one, such as {"k1_02": {"hem": 0.1}}."""
+    here = first.get("use_in", {}).get(name)
+    return {"use": {**first.get("use", {}), **here}} if here else {}
+
+
 def others(path: Path, first: dict, plain: list | str = ()) -> list:
     """The looks that `looks.py` has found for this outfit. They take everything that they do not name from the first look.
 
@@ -45,7 +51,7 @@ def others(path: Path, first: dict, plain: list | str = ()) -> list:
             raise SystemExit(f"The details of {path.stem} changed. Run `looks.py {path.stem}` again.")
         # The stains of the first look are its own. Whoever paints this look also paints its stains.
         clean = {k: {**m, "stained": 0} if m.get("stained") else m for k, m in first["materials"].items()}
-        out.append({**first, "materials": clean, **{k: v for k, v in x.items() if k not in ("of", "keep")}, "details": [all_of[k] for k in x["keep"]], "auto": not (plain == "all" or x["name"] in plain)})
+        out.append({**first, "materials": clean, **{k: v for k, v in x.items() if k not in ("of", "keep")}, "details": [all_of[k] for k in x["keep"]], **used_less(first, x["name"]), "auto": not (plain == "all" or x["name"] in plain)})
     return out
 
 

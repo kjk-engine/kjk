@@ -62,6 +62,8 @@
  ],
  "looks": [
   {"name": "k1_01", "label": "White", "items": [["k1", 1], ["tsl", 1]], "texture": "pmbg01",
+   "unpainted_in": {"k1_03": ["side_patch"], "k1_04": ["back_panel"], "k1_05": ["pocket", "pocket_flap"], "k1_06": ["pocket", "pocket_flap", "side_patch"], "tsl_07": ["pocket", "pocket_flap"]},
+   "by_hand": {"k1_03": {"side_patch/vest": [0.275, 0.25, 0.2]}, "k1_04": {"back_panel/trim": [0.58, 0.545, 0.53], "back_panel/plate": [0.15, 0.165, 0.23]}, "k1_06": {"side_patch/vest": [0.13, 0.1, 0.12]}},
    "materials": {
     "plate": {"colour": [0.83, 0.835, 0.845], "rough": 0.4, "wear": 0.3, "stained": 0.8}, 
     "ivory": {"like": "plate", "colour": [0.76, 0.73, 0.69], "rough": 0.42, "wear": 0.35, "stained": 0.8}, 
@@ -198,6 +200,9 @@
     {"in": "knee_cap", "do": "groove", "inset": 6, "width": 2.0, "depth": 0.8},
     {"in": "sole", "do": "groove", "line": [[-179, 1.4], [179, 1.4]], "width": 2.4, "depth": 1.2},
     {"in": "suit", "do": "stitch", "on": "upperarm", "line": [[-85, 10], [-85, 100]], "pitch": 5},
-    {"in": "suit", "do": "stitch", "on": "trunk", "line": [[180, 36], [180, 4]], "pitch": 5}]}
+    {"in": "suit", "do": "stitch", "on": "trunk", "line": [[180, 36], [180, 4]], "pitch": 5},
+    {"in": "side_patch", "do": "step", "outline": [[80, 80], [96, 80], [96, 48], [80, 48]], "height": 0, "corner": 0, "material": "vest", "looks": ["k1_03", "k1_06"]},
+    {"in": "back_panel", "do": "step", "outline": [[190, 90.5], [130, 90.5], [130, 104], [190, 104]], "height": 0, "corner": 0, "material": "plate", "looks": ["k1_04"]},
+    {"in": "back_panel", "do": "groove", "line": [[190, 90.5], [130, 90.5]], "width": 2.4, "depth": 1.0, "looks": ["k1_04"]}]}
  ]
 }
