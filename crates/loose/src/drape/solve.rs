@@ -408,9 +408,9 @@ impl Drape {
             self.touch_cores(pattern, part);
             self.ease(pattern);
             self.watch.lap(|spent| &mut spent.contacts);
-            self.relax(pattern, part, self.wool.passes);
+            self.relax(pattern, part, self.wool.passes, floor);
             if self.catch(pattern, part) {
-                self.relax(pattern, part, LATE_PASSES);
+                self.relax(pattern, part, LATE_PASSES, floor);
             }
             self.leave(pattern, part);
             self.watch.lap(|spent| &mut spent.passes);

@@ -12,6 +12,7 @@ use wide::f32x4;
 
 use super::bent::Bones as Bent;
 use super::cut::{Cut, Dress, Hangs, LIMBS, NONE, PATCH, Part, Skinned, WORN, ball};
+use super::gown::{Strut, open, struts};
 use super::limb::smooth;
 use super::limb::{BENT, PIECES, across};
 use super::orthogonal;
@@ -186,15 +187,21 @@ pub struct Pattern {
     /// The guide points at rest and what carries them.
     pub(super) guide: Vec<Vec3A>,
     pub(super) guide_load: Loads,
+    /// The length of each edge, in a long skirt with open pleats.
     pub(super) edges: Vec<f32>,
     pub(super) folds: Vec<f32>,
     /// The lengths of the edges and the folds in the order of `Cut::fours` and
     /// `Cut::flats`.
     pub(super) fours: Vec<f32x4>,
+    /// The lengths of the edges at rest, as a share of the ones in `fours`. They differ only
+    /// where pleats can open.
+    pub(super) closed: Vec<f32x4>,
     pub(super) flats: Vec<f32x4>,
     pub(super) tethers: Vec<f32>,
     /// The length of the cloth between each guide point and its `Cut::root`, in metres.
     pub(super) hang: Vec<f32>,
+    /// For each guide, what keeps a long skirt from folding up along its length.
+    pub(super) struts: Vec<Vec<Strut>>,
     /// The ways to the neighbours in `Cut::ring` at rest, and the normals.
     pub(super) ring: Vec<Vec3A>,
     pub(super) guide_normal: Vec<Vec3A>,
@@ -343,7 +350,9 @@ impl Pattern {
                 })
                 .collect(),
             hang: vec![0.0; guide.len()],
+            struts: Vec::new(),
             fours: Vec::new(),
+            closed: Vec::new(),
             flats: Vec::new(),
             ring: Vec::with_capacity(cut.ring.len()),
             guide_normal: Vec::new(),
@@ -393,6 +402,11 @@ impl Pattern {
                 out.hang[free] = *length;
             }
         }
+        out.struts = struts(cut, &out.guide, &out.hang);
+        let closed = open(cut, &out.guide, &out.hang, &mut out.edges);
+        out.closed = (cut.fours.iter())
+            .map(|four| four.lengths(&closed, 1.0))
+            .collect();
         out.fours = cut
             .fours
             .iter()
