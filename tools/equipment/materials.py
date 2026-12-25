@@ -253,6 +253,55 @@ def creased(c, i, deep: float, where, seed: int):
     return out
 
 
+def pulled(c, i, deep: float, seed: int, wide: float = 0.0065):
+    """Creases of a jacket that has been worn for years. On the chest and the back they fan out from the armpits, and they end after about
+    20 cm. On the sleeves they wind around the arm at about 30 degrees. They are `wide` metres wide. The numbers go from 0 in a valley to 1 on a crest."""
+    import charts
+    from canvas import raw_noise
+
+    x, count = c.pos[i], len(charts.LIMBS)
+    names, left = c.limb[i] % count, c.limb[i] >= count
+    of = lambda *a: torch.isin(names, torch.tensor([charts.LIMBS.index(n) for n in a], device=i.device))  # noqa: E731
+    out, some = torch.full((len(i),), 0.5, device=i.device), ramp(c.noise(i, 0.06, seed + 5, 2), 0.25, 0.65)
+
+    def lay(j, q, much):
+        n = raw_noise(q, seed, turn=False) * 0.7 + raw_noise(q * T([1.9, 1.3, 1.3]), seed + 1, turn=False) * 0.3
+        out[j] = 0.5 + (ramp(n, 0.25, 0.75) - 0.5) * much * (0.35 + 0.65 * some[j])
+
+    for sleeve in (of("upperarm", "forearm") & left, of("upperarm", "forearm") & ~left):
+        j = torch.nonzero(sleeve)[:, 0]
+        if len(j) < 99:
+            continue
+        p = x[j]
+        out_there = torch.sign(p[:, 0].mean())
+        way = torch.linalg.eigh((p - p.mean(0)).T @ (p - p.mean(0)))[1][:, 2]
+        way = way * torch.sign(way[0]) * out_there                     # from the shoulder to the hand
+        v = p @ way
+        v = v - v.min()
+        # The middle of the sleeve, for every 4 cm of its length, because an arm is a little bent.
+        bins = int(v.max() / 0.04) + 1
+        k = (v / v.max() * (bins - 1)).round().long()
+        mid = torch.zeros((bins, 3), device=i.device).index_add_(0, k, p) / torch.bincount(k, minlength=bins).clamp(min=1)[:, None]
+        at = v / v.max() * (bins - 1)
+        low = at.floor().long().clamp(max=max(bins - 2, 0))
+        q = p - torch.lerp(mid[low], mid[(low + 1).clamp(max=bins - 1)], (at - low)[:, None])
+        e1 = torch.linalg.cross(way, T([0.0, 0.0, 1.0]))
+        e1 = e1 / e1.norm()
+        e2 = torch.linalg.cross(way, e1)
+        turn = torch.atan2(q @ e2, q @ e1) + 10.0 * out_there * v      # a crease follows this line around the arm
+        lay(j, torch.stack([torch.cos(turn) * 0.055 / wide, torch.sin(turn) * 0.055 / wide, v / 0.10], 1), 0.45 + 0.55 * ramp(v, 0.42, 0.30))
+        near = p[v < 0.10]
+        inner = near @ T([-float(out_there), -1.0, 0.0])
+        pit = near[inner > torch.quantile(inner[:: max(1, len(inner) // 100000)], 0.97)].mean(0)
+        t = torch.nonzero(of("trunk") & (torch.sign(x[:, 0]) == out_there))[:, 0]
+        d = x[t] - pit
+        far, angle = d[:, :2].norm(dim=1), torch.atan2(d[:, 1], -d[:, 0] * out_there)
+        fan = torch.stack([angle * 0.09 / wide, far / 0.12, torch.sign(d[:, 2]) * 9.0 + float(out_there)], 1)
+        lay(t, fan, ramp(far, 0.02, 0.05) * ramp(far, 0.24, 0.09))
+    c.height[i] += deep * out
+    return out
+
+
 def pale_of(p):
     """The colour of worn places in cloth and leather."""
     return lin(p["faded_colour"]) if "faded_colour" in p else lin(p["colour"]) * 2.3 + 0.012
@@ -374,7 +423,8 @@ def leather(c, i, p):
     dark blotches from oil and sweat, and pale places where it is rubbed, for work clothes. `grain` says how strong the fine
     creases are. The usual value is 1, and smooth leather has less. `dry` is the colour of the
     pale places of `stains`, for leather with a strong colour that would turn grey there. `clouds` from 0 to 1 gives it large soft dark
-    clouds, about 15 cm wide. For `faded` see the function with this name.
+    clouds, about 15 cm wide. `creases` gives a jacket the creases of years, at the armpits and along the sleeves, with dark valleys and
+    crests in the colour `dry`. A usual value is 1. For `faded` see the function with this name.
     """
     cell, mid = c.noise(i, 0.0035, 161, 2), c.noise(i, 0.03, 162)
     crease = p.get("grain", 1.0) * ramp((cell - 0.5).abs(), 0.10, 0.0)
@@ -396,6 +446,10 @@ def leather(c, i, p):
     if p.get("clouds"):
         dark = ramp(0.85 * c.noise(i, 0.16, 167, 3, 2.2) + 0.15 * c.noise(i, 0.03, 168, 3), 0.44, 0.74) * p["clouds"]
         c.mix(i, 0.75 * dark, lin(p["colour"]) * 0.26, None, None)
+    if p.get("creases"):
+        f = pulled(c, i, 0.0016 * p["creases"], 169)
+        c.mix(i, (0.80 * p["creases"] * ramp(f, 0.50, 0.05)).clamp(0, 1), lin(p["colour"]) * 0.26, None, None)
+        c.mix(i, (0.20 * p["creases"] * ramp(f, 0.62, 0.95)).clamp(0, 1), lin(p["dry"]) if "dry" in p else lin(p["colour"]) * 1.45 + 0.02, None, None)
     faded(c, i, p)
     e = c.edge(0.002, 25, 140)[i]
     c.mix(i, 0.4 * e * c.noise(i, 0.012, 163), lin(p["colour"]) * 2.2 + 0.02, None, None)

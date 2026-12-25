@@ -229,6 +229,8 @@ A material in an outfit file can have these numbers for its wear.
   seat, the shoulders and the upper back. `faded_colour` is the colour of worn places. `seat` from 0 to 1 makes the seat paler than the
   rest. The trousers of the scoundrel (BS) have 0.8 for the man and 0.7 for the woman.
 - `creases` adds fine creases where the body bends, for cloth that sits close. A usual value is 1, and the denim of the scout (BM) has 1.5.
+  On leather it gives a jacket the creases of years. They fan out from the armpits over the chest and the back, and they wind along the
+  sleeves. The red suede jacket of the scoundrel (BS) has 1.
 - `crests` says how much lighter the crests of large folds are painted. The usual value is 1. A small value such as 0.2 keeps large folds
   from looking like painted stripes.
 - `threads` says how strongly the bundles of threads differ from each other. The usual value is 1, and denim has 3 to 4.
