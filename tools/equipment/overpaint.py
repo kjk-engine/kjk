@@ -575,8 +575,9 @@ def lay_whole(c: Canvas, look: dict) -> None:
         for k in c.part[hard[:, 0] > 0].unique():
             mine = (c.part == k) & (hard[:, 0] > 0) & (sure > 0.5)
             if int(mine.sum()) > 400:
-                ratio = (new[mine].median(0).values / lent[mine].median(0).values.clamp_min(1e-3)).clamp(0.5, 2)
-                under[mine] = lent[mine] * ratio
+                ratio = torch.log(new[mine].median(0).values.clamp_min(1e-3) / lent[mine].median(0).values.clamp_min(1e-3))
+                # Only the brightness has limits. With limits for red, green and blue alone, white boots over blue ones would turn light blue.
+                under[mine] = lent[mine] * torch.exp(ratio - ratio.mean() + ratio.mean().clamp(-1.1, 1.1))
     painted_on = under * torch.exp(d)
     if more.shape[1]:
         # On dark paint a line of gold is much lighter than the factor says, and a black line on red paint is darker.
