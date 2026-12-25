@@ -547,13 +547,14 @@ def outer_sheet(ch, v, f, n) -> np.ndarray:
     return keep
 
 
-def plate(part: pt.Part, ch, s, high, way, height, hidden=None, moved=None):
+def plate(part: pt.Part, ch, s, high, way, height, hidden=None, moved=None, lower=None):
     """One part as a mesh: its rounded outside and the wall at its edge.
 
     `s.v` is the plain form without any steps, `way` its direction outward, and `high` how far the original stands out from
     it at each point. `height` is where the inner side of the part begins. It is a number, or a function of places on `s.v`.
     `hidden` is 1 where a hard plate covers the part. A layer of clothing is drawn smoothly through there, so it does not bulge at
     the edge of the plate. `moved` is how far `sheet_form` has moved the part away from the clothes. The wall goes down as much farther.
+    `lower` is the finished part below a part with `clears`.
     """
     p = part.p
     bent, height = (height, 0.0) if callable(height) else (None, height)
@@ -566,11 +567,12 @@ def plate(part: pt.Part, ch, s, high, way, height, hidden=None, moved=None):
         raise SystemExit(f"{part.name}: nothing of the surface lies inside its outline.")
     none = np.zeros(len(s.v))
     v, f, (h, n, edge, free, gone), _ = tidy(s.v, f, [high, way, chart_edge(ch, s), 1 - 0.99 * (none if hidden is None else hidden), none if moved is None else moved])
-    long = 0.012 if part.p["hard"] else 0.009
+    # A part with `clears` needs points close together, because a large triangle would cut through a sharp edge below it.
+    long = 0.012 if part.p["hard"] else 0.002 if lower else 0.009
 
     def most(q):
-        d = np.abs(part.depth(ch, q))
-        return np.clip(0.003 + 0.5 * np.maximum(d - 0.002, 0), 0.003, long)
+        d, least = np.abs(part.depth(ch, q)), 0.0015 if p.get("across") else 0.003
+        return np.clip(least + 0.5 * np.maximum(d - 0.002, 0), least, long)
 
     v, f, _, (h, n, edge, free, gone), _ = fine.split(v, f, np.zeros((len(f), 3, 2)), [h, n, edge, free, gone], most)
     n = core.unit(even(v, f, core.unit(n), 0.012))
@@ -579,7 +581,10 @@ def plate(part: pt.Part, ch, s, high, way, height, hidden=None, moved=None):
     d = part.depth(ch, v)
     edge = even(v, f, edge, 0.012)
     # Where the outline runs beyond the end of the chart, the part ends at a smooth line there.
-    d = one_line(v, f, np.where(edge < 0.008, np.minimum(d, edge), d))
+    d = np.where(edge < 0.008, np.minimum(d, edge), d)
+    if not p.get("across"):
+        # A single cord is so narrow that the smoothing would leave only crumbs of it.
+        d = one_line(v, f, d)
     down = core.B.cKDTree(v), gone
     # The form of a part comes only from the original inside its outline, so a step at its edge does not bend it.
     hold = np.where(d > 0, 0.05 + 0.95 * STEP(0.001, 0.008, d), 0.004 + 0.046 * STEP(-0.012, 0, d))
@@ -627,7 +632,22 @@ def plate(part: pt.Part, ch, s, high, way, height, hidden=None, moved=None):
     t = np.clip(deep / max(r, 1e-5), 0, 1)
     up = lift + (thick - np.interp(deep, *slope(r)) if sharp else thick * (0.35 + 0.65 * np.sqrt(np.maximum(1 - (1 - t) ** 2, 0))))
     if bent:
-        below = fine.fair(bent(v)[:, None], f, 0.004, None, x)
+        if lower:
+            # The evened form lies below the edges of a thick pouch, and the pouch would come through. So the higher one of both counts.
+            # Evening out the step takes a little of the height away again, and a few rounds bring it back.
+            real = np.maximum(bent(v), above(x, n, lower, thick + 0.001))[:, None]
+            # At the wall of the pouch the edge would jump up and down from point to point. It takes the highest value within 4 mm, which is
+            # evened out along the edge, and the points beside the edge are at least as high.
+            line = np.unique(rim := layout.rim_of(f))
+            real[line, 0] = [real[line[k], 0].max() for k in core.B.cKDTree(x[line]).query_ball_point(x[line], 0.004)]
+            real = np.where(np.isin(np.arange(len(x)), line)[:, None], along(rim, x, real, 0.006), real)
+            far, k = core.B.cKDTree(x[line]).query(x)
+            real = np.where(far[:, None] < 0.005, np.maximum(real, real[line[k]]), real)
+            below = real
+            for _ in range(4):
+                below = fine.fair(np.maximum(below, real), f, p["clears"] / 1000, None, x)
+        else:
+            below = fine.fair(bent(v)[:, None], f, 0.004, None, x)
         up = up + below[:, 0]
     outer = x + n * up[:, None]
     # The wall goes down into the suit, so no gap shows between the two.
@@ -803,12 +823,12 @@ def build(name: str) -> dict:
         if p.p.get("taut"):
             over = bridge(s.v, over, np.nonzero(inside[ps.index(p)] > -0.03)[0], p.p["taut"] / 1000)
         overs[p.name] = over
-        moved = None
+        moved, lower = None, next(q for k, q in made if k.name == base) if below and p.p.get("drape") and p.p.get("clears") else None
         if p.p["hard"] and p.limb != "hand":
             moved = sheet_form(p, pt.chart_of(p, ch), s, over, n, inside[ps.index(p)])
             overs[p.name] = over = over + moved
         # A plate on the back of the hand lies on the glove, because the original hand is taken away.
-        made.append((p, plate(p, *hands[p.sign], height) if p.limb == "hand" else plate(p, pt.chart_of(p, ch), s, over, n, height, STEP(-0.014, -0.004, stiff) if p.p.get("layer") else None, moved)))
+        made.append((p, plate(p, *hands[p.sign], height) if p.limb == "hand" else plate(p, pt.chart_of(p, ch), s, over, n, height, STEP(-0.014, -0.004, stiff) if p.p.get("layer") else None, moved, lower)))
     # An outline on a chart can also reach places that the part does not cover, such as the sleeve beside a chest plate.
     for p, q in made:
         k = ps.index(p)
@@ -900,6 +920,36 @@ def bridge(v, high, i, reach: float):
     # The mean of these heights is nowhere lower than the height at the place itself.
     out[i] = np.maximum(np.bincount(a, top[b], len(i)) / np.bincount(a, minlength=len(i)), high[i])
     return out
+
+
+def above(x, n, part: dict, far: float) -> np.ndarray:
+    """How high the outside of a finished part lies above the places `x` in the directions `n`, and -1 where it does not lie above them.
+
+    The highest value within `far` metres counts. A lid that hangs down the wall of a pouch lies outside of that wall by its own thickness,
+    so it goes down that much later than the pouch."""
+    v, f = part["v"], part["f"][part["face"] == 0]
+    a, b, c = (v[f[:, k]] for k in range(3))
+    b, c = b - a, c - a
+    middle, size = a + (b + c) / 3, np.sqrt(np.maximum((b**2).sum(1), (c**2).sum(1)).max())
+    # Only the triangles near the line through a place can lie on it. The search runs in the plane across the mean direction.
+    out, way = np.full(len(x), -1.0), core.unit(n.mean(0))
+    flat = lambda q: q - (q @ way)[:, None] * way  # noqa: E731
+    lean = np.linalg.norm(flat(n), axis=1).max() / max((n @ way).min(), 0.2)
+    reach = size + lean * np.ptp(np.r_[x, v] @ way)
+    near = core.B.cKDTree(flat(middle)).query_ball_point(flat(x), reach)
+    for i, k in enumerate(near):
+        if not k:
+            continue
+        to, q = x[i] - a[k], np.cross(n[i], c[k])
+        turn = (b[k] * q).sum(1)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            r = np.cross(to, b[k])
+            u, w, h = (to * q).sum(1) / turn, (r @ n[i]) / turn, (c[k] * r).sum(1) / turn
+            # Only triangles that look outward count, so the wall and the inner side of the part do not.
+            on = (turn < 0) & (u >= -1e-6) & (w >= -1e-6) & (u + w <= 1 + 1e-6)
+        if on.any():
+            out[i] = h[on].max()
+    return np.array([out[k].max() for k in core.B.cKDTree(x).query_ball_point(x, far)])
 
 
 def top_of(p: pt.Part, ch: dict, tops: dict):
@@ -1210,6 +1260,56 @@ def join(v, f):
     return f
 
 
+def mended(s, half: float, low: float, high: float, back: float = -0.04):
+    """Replaces a window at the back of the original by one smooth sheet.
+
+    A plate of the original can end in a pocket there, with the hem of the trousers hidden behind it. The surface then has three sheets on
+    top of each other, and a strap that lies across them gets a dent. The window reaches `half` metres to both sides of the middle and from
+    the height `low` to the height `high`. New cloth joins its lower edge with its upper edge, and it goes on from the cloth around it.
+    Both edges have to lie where the original has only one sheet. `close_holes` closes the two sides afterwards."""
+    v0, f, v, w = s.v0, s.f, s.v, s.w
+    for side in (lambda x: x[:, 0] - half, lambda x: -half - x[:, 0], lambda x: x[:, 1] - high, lambda x: low - x[:, 1]):
+        v0, f, (v, w), _ = cut(v0, f, [v, w], np.where(v[:, 2] < back + 0.02, side(v), 9.0), 1e-4)
+    m = v[f].mean(1)
+    gone = (np.abs(m[:, 0]) < half) & (m[:, 1] > low) & (m[:, 1] < high) & (m[:, 2] < back)
+    on, f = np.unique(f[gone]), f[~gone]
+    rim = layout.rim_of(f)
+    rim = rim[np.isin(rim, on).all(1)]
+    a, b = (np.unique(rim[(np.abs(v[rim][:, :, 1] - y) < 1e-3).all(1) & (np.abs(v[rim][:, :, 0]) < half + 1e-3).all(1)]) for y in (high, low))
+    a, b = a[np.argsort(v[a, 0])], b[np.argsort(v[b, 0])]
+    if min(len(a), len(b)) < 2 or max(np.abs(np.abs(v[q[[0, -1]], 0]) - half).max() for q in (a, b)) > 2e-3:
+        raise SystemExit(f"The window from {100 * low:.1f} to {100 * high:.1f} cm does not end on one whole sheet of the original.")
+    new, i, j = [], 0, 0
+    while i < len(a) - 1 or j < len(b) - 1:
+        if j == len(b) - 1 or i < len(a) - 1 and v[a[i + 1], 0] <= v[b[j + 1], 0]:
+            new.append([a[i], b[j], a[i + 1]])
+            i += 1
+        else:
+            new.append([a[i], b[j], b[j + 1]])
+            j += 1
+    new = np.array(new)
+    if np.median(np.cross(v[new[:, 1]] - v[new[:, 0]], v[new[:, 2]] - v[new[:, 0]])[:, 2]) > 0:
+        new = new[:, ::-1]
+    n0 = len(v)
+    used, at = np.unique(new, return_inverse=True)
+    p, g, _, (p0, q), _ = fine.split(v[used], at.reshape(-1, 3), np.zeros((len(new), 3, 2)), [v0[used], w[used]], 0.006)
+    g = np.r_[used, n0 + np.arange(len(p) - len(used))][g]
+    v, v0, w = np.r_[v, p[len(used):]], np.r_[v0, p0[len(used):]], np.r_[w, q[len(used):]]
+    f = join(v, np.r_[f, g])
+    fresh = np.arange(len(v)) >= n0
+    k = np.nonzero((core.B.cKDTree(v[fresh]).query(v)[0] < 0.03)[f].any(1))[0]
+    ids, h = np.unique(f[k], return_inverse=True)
+    h = h.reshape(-1, 3)
+    hold = np.where(fresh[ids], 1e-5, 1.0)
+    hold[np.unique(layout.rim_of(h))] = 1e3
+    hold[np.isin(ids, np.intersect1d(g, layout.rim_of(f)))] = 1e-5          # the two sides of the new sheet are free
+    for x in (v, v0):
+        x[ids] = np.where(fresh[ids, None], fine.fair(x[ids], h, 0.05, hold, v[ids]), x[ids])
+    v, f, (v0, w), _ = tidy(v, f, [v0, w])
+    say(f"  new cloth took the place of a window from {100 * low:.1f} to {100 * high:.1f} cm at the back")
+    return fine.Surface(v0, v, f, np.zeros((len(f), 3, 2), np.float32), np.zeros(len(f), int), core.pieces(f, len(v)), w, s.bones)
+
+
 def without_flaps(s):
     """Leaves out small sheets that are glued to the inside or the outside of the original along a line, such as the rim of a cuff.
 
@@ -1254,6 +1354,8 @@ def surface(o: dict):
         v, f, (v0, w), _ = tidy(s.v, s.f[s.piece[s.f[:, 0]] == size.argmax()], [s.v0, s.w])
         say(f"  left out {np.count_nonzero(size) - 1} loose pieces of the original")
         s = fine.Surface(v0, v, f, np.zeros((len(f), 3, 2), np.float32), np.zeros(len(f), int), core.pieces(f, len(v)), w, s.bones)
+    for half, low, high in o.get("windows", []):
+        s = mended(s, half / 100, low / 100, high / 100)
     s = without_flaps(close_holes(s, twice=o.get("sew_slits", False)))
     if "mirror" in o:
         s = same_halves(s, {"left": 1, "right": -1}[o["mirror"]])

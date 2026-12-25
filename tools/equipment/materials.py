@@ -510,6 +510,31 @@ def leather(c, i, p):
     grime(c, i, p, 0.6)
 
 
+def hide(c, i, p):
+    """Rough hide with short strands, such as the leather piece at the back of armor M2. The strands run down and outward from the middle line
+    of the body. They follow the place in space, so a part without a chart can have them too.
+
+    `lean` is the angle between the strands and the straight way down, in degrees. The usual value is 35. `long` is their length in
+    millimetres, and the usual value is 16. `strands` says how strong they are, and the usual value is 1."""
+    from canvas import raw_noise
+
+    x, y, much = c.pos[i, 0], c.pos[i, 1], p.get("strands", 1.0)
+    side, mid = torch.where(x < 0, -1.0, 1.0), c.noise(i, 0.03, 201)
+    # A slow wobble bends the strands a little, so they do not lie like the teeth of a comb.
+    bent = 0.007 * (c.noise(i, 0.028, 202, 2) - 0.5)
+    hair = torch.zeros(len(i), device=i.device)
+    for k, (turn, wide, long, share) in enumerate(((0, 0.0017, 1.0, 1.0), (11, 0.0021, 0.8, 0.9), (-10, 0.0014, 0.7, 0.9))):
+        a = np.radians(p.get("lean", 35) + turn)
+        across, along = np.cos(a) * x.abs() + np.sin(a) * y + bent, np.sin(a) * x.abs() - np.cos(a) * y
+        n = raw_noise(torch.stack([across / wide, along / (long * p.get("long", 16) / 1000), 3.7 * side], 1), 203 + k, turn=False)
+        hair = torch.maximum(hair, share * ramp(n, 0.45, 0.95))
+    c.fill(i, lin(p["colour"]), p.get("rough", 0.9), 0.0)
+    c.tint(i, (0.80 + 0.40 * mid) * (1 + much * (1.1 * hair - 0.42)))
+    c.roughen(i, -0.08 * much * hair)
+    c.height[i] += 0.00030 * much * hair
+    grime(c, i, p, 0.5)
+
+
 def webbing(c, i, p):
     """A woven belt with a rib along its length."""
     c.fill(i, lin(p["colour"]), 0.85, 0.0)
@@ -532,12 +557,26 @@ def rubber(c, i, p):
 
 
 KINDS = {"plate": plate, "paint": plate, "steel": steel, "dark": dark, "glass": glass, "suit": suit, "cloth": cloth, "scarf": scarf, "glove": glove, "leather": leather,
-         "webbing": webbing, "rubber": rubber, "ribbed": rubber}
+         "hide": hide, "webbing": webbing, "rubber": rubber, "ribbed": rubber}
 
 # What the game draws over each material from its small repeating pictures (docs/TEXTURE-MAPS.md, "Fine surface of cloth, leather, paint
 # and metal"). The number goes into the alpha of the `_rm` map. A material that is not named here is hard: fine scratches.
 HARD, GRAIN, FINE_CLOTH, COARSE_CLOTH = 1.0, 2 / 3, 1 / 3, 0.0
-FAMILIES = {"glove": GRAIN, "leather": GRAIN, "rubber": GRAIN, "ribbed": GRAIN, "suit": FINE_CLOTH, "cloth": FINE_CLOTH, "scarf": COARSE_CLOTH, "webbing": COARSE_CLOTH}
+FAMILIES = {"glove": GRAIN, "leather": GRAIN, "hide": GRAIN, "rubber": GRAIN, "ribbed": GRAIN, "suit": FINE_CLOTH, "cloth": FINE_CLOTH, "scarf": COARSE_CLOTH, "webbing": COARSE_CLOTH}
+
+
+def of_worn(name: str):
+    """A material of `worn.py`. That file needs this one, so it is loaded when somebody paints with it."""
+    def lay(c, i, p):
+        import worn
+
+        getattr(worn, name)(c, i, p)
+
+    return lay
+
+
+KINDS.update({x: of_worn(x) for x in ("woven", "worn_leather", "worn_steel")})
+FAMILIES.update(woven=FINE_CLOTH, worn_leather=GRAIN)
 
 
 def family(kind: str, p: dict) -> float:

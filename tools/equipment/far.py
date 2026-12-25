@@ -211,7 +211,8 @@ sys.modules["msvcrt"] = types.SimpleNamespace(LK_NBLCK=2, locking=lambda file, m
 import rebuild
 del sys.modules["msvcrt"]          # other libraries take this module for a sign of Windows
 steps = rebuild.steps
-rebuild.steps = lambda name: [x for x in steps(name) if x[0] not in {AT_HOME if CARD else AT_HOME + DRAWING}]
+import os
+rebuild.steps = lambda name: [x for x in steps(name) if x[0] not in {AT_HOME if CARD else AT_HOME + DRAWING} and x[0] not in os.environ.get("WITHOUT", "").split()]
 alone = rebuild.run_here
 def shared(argv, stamp, log):
     if argv[0] not in {HUNGRY}:
@@ -353,6 +354,7 @@ def there_rebuild(spec: dict) -> dict:
     print(f"  files ready after {time.time() - began:.0f} s", flush=True)
     env = os.environ | {"GPUQ_HELD": "1", "PYTHONUTF8": "1", "WINEDEBUG": "-all", "WINEPREFIX": str(ROOT / "wine"), "LD_LIBRARY_PATH": "/usr/lib64-nvidia", "PYTHONPATH": str(HOME / "tools/equipment")}
     env.pop("MPLBACKEND", None)
+    env["WITHOUT"] = " ".join(spec.get("without", ()))
 
     def run(name: str) -> None:
         with place(spec["at_once"]):
@@ -1007,8 +1009,8 @@ def merge(path: Path, theirs: dict, name: str) -> None:
         os.replace(new, path)
 
 
-def build(side: Side, session: str, names: list[str], always: bool, at_once: int) -> dict:
-    """Builds garments on one session. Gives for each garment whether it passes its tests."""
+def build(side: Side, session: str, names: list[str], always: bool, at_once: int, without: tuple = ()) -> dict:
+    """Builds garments on one session. Gives for each garment whether it passes its tests. The steps in `without` are left out."""
     r, label, began = side.r, f"{session} ({' '.join(names)})", time.time()
     locks = {n: r.alone(n) for n in names}           # a run on this computer waits until the results are back
     short(side, names)
@@ -1046,7 +1048,7 @@ def build(side: Side, session: str, names: list[str], always: bool, at_once: int
                 have.pop(rel, None)
             side.memory(session, have)
         passed[n] = got["code"] == 0
-        say(f"{n}: {'passes its tests' if passed[n] else 'NOT FINISHED'} on {session}. The steps took {got['seconds']} s, and {got['bytes'] / 1e6:.0f} MB of results came back in {time.time() - t:.0f} s.")
+        say(f"{n}: {'NOT FINISHED' if not passed[n] else f"is ready without {' and '.join(without)}" if without else 'passes its tests'} on {session}. The steps took {got['seconds']} s, and {got['bytes'] / 1e6:.0f} MB of results came back in {time.time() - t:.0f} s.")
 
     for again in range(4):
         send = [rel for rel, n in want.items() if have.get(rel) != n]
@@ -1060,7 +1062,7 @@ def build(side: Side, session: str, names: list[str], always: bool, at_once: int
             del have[rel]
         have.update(want)
         try:
-            got = side.ask(session, "rebuild", {"token": token, "folder": folder, "send": files, "gone": gone, "want": want, "names": names, "all": sorted(fresh), "at_once": at_once}, lambda got: jobs.append(takers.submit(fetch, got)))
+            got = side.ask(session, "rebuild", {"token": token, "folder": folder, "send": files, "gone": gone, "want": want, "names": names, "all": sorted(fresh), "at_once": at_once, "without": without}, lambda got: jobs.append(takers.submit(fetch, got)))
         finally:
             over.set()
             takers.shutdown()               # waits for the results
@@ -1109,7 +1111,8 @@ def short(side: Side, names: list[str]) -> None:
             new.replace(p)
 
 
-def rebuild(side: Side, names: list[str], sessions: list[str], always: bool, at_once: int, home: bool = False) -> int:
+def rebuild(side: Side, names: list[str], sessions: list[str], always: bool, at_once: int, home: bool = False, without: tuple = ()) -> int:
+    """`without` names steps that wait for a later run, such as the test when new poses are on their way. They stay due."""
     r = side.r
     unknown = [n for n in names if n not in r.garments()]
     if unknown:
@@ -1127,6 +1130,7 @@ def rebuild(side: Side, names: list[str], sessions: list[str], always: bool, at_
     r.fresh_body(False)
     passed: dict = {}
     later = set(AT_HOME) if any(side.known(s).get("card", "yes") for s in sessions) else set(AT_HOME + DRAWING)
+    later |= set(without)
     # A second round is for the woman's garment when the man's garment has changed after she had started.
     for turn in range(2):
         todo = [n for n in names if (always and not turn) or (passed.get(n, not turn) and set(side.due(n)) - later)]
@@ -1148,7 +1152,7 @@ def rebuild(side: Side, names: list[str], sessions: list[str], always: bool, at_
                     return
                 passed.update(dict.fromkeys(mine, False))
                 try:
-                    passed.update(build(side, session, mine, always and not turn, many))
+                    passed.update(build(side, session, mine, always and not turn, many, without))
                 except (Exception, SystemExit) as e:  # noqa: BLE001
                     say(f"{session} ({' '.join(mine)}): NOT FINISHED. {e}")
 
@@ -1157,16 +1161,16 @@ def rebuild(side: Side, names: list[str], sessions: list[str], always: bool, at_
             j.start()
         for j in jobs:
             j.join()
-        for n in names if later == set(AT_HOME) else ():
+        for n in names if later - set(without) == set(AT_HOME) else ():
             if (due := side.due(n)) and set(due) <= set(AT_HOME):
                 passed[n] = at_home(side, n) if home else False
     left = [n for n in names if (due := side.due(n)) and set(due) <= set(AT_HOME)]
     if left:
         say(f"The moving cloth of these garments still has to be tested on this computer: rebuild.py {' '.join(left)}")
-    if later > set(AT_HOME):
+    if later - set(without) > set(AT_HOME):
         say(f"These machines have no graphics card. `rebuild.py {' '.join(names)}` does the rest here, from `check` on.")
     good = [n for n in names if passed.get(n)]
-    say(f"{len(good)} of {len(names)} garments pass their tests")
+    say(f"{len(good)} of {len(names)} garments {f'are ready, and {chr(32).join(without)} is still due' if without else 'pass their tests'}")
     return len(good) < len(names)
 
 
@@ -1578,6 +1582,7 @@ def main() -> int:
     q.add_argument("--session", action="append", default=[])
     q.add_argument("--all", action="store_true")
     q.add_argument("--at-once", type=int, default=0, help="how many garments one session builds at the same time. All rounds on a machine share these places, and a round with 1 only takes the first one, so use the same number for rounds that run together")
+    q.add_argument("--without", nargs="+", default=[], metavar="STEP", help="leaves out these steps, such as `check`. They stay due for a later run")
     q.add_argument("--cloth", action="store_true", help="also waits for the test of moving cloth, which runs in the job queue of this computer")
     q = s.add_parser("give")
     q.add_argument("names", nargs="*")
@@ -1605,7 +1610,7 @@ def main() -> int:
     if a.what == "up":
         return up(side, a.sessions, a.gpu, a.small)
     if a.what == "rebuild":
-        return rebuild(side, a.names, a.session, a.all, a.at_once, a.cloth)
+        return rebuild(side, a.names, a.session, a.all, a.at_once, a.cloth, tuple(a.without))
     if a.what == "give":
         return give(side, a.session, a.names)
     if a.what == "try":

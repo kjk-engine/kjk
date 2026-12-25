@@ -597,9 +597,19 @@ def join(out: dict, more: dict) -> dict:
     return {key: np.concatenate([out.get(key, plain.get(key)), a + move.get(key, 0) if key in move else a]) for key, a in more.items()}
 
 
+def metal(go):
+    """Runs `go` while parts with `"straight": true` are made as flat pieces of metal by `cl.crisp`."""
+    plain = build.plate
+    build.plate = lambda p, ch, s, over, n, height, *more: cl.crisp(p, ch, s, over, n, height) if p.p.get("straight") else plain(p, ch, s, over, n, height, *more)
+    try:
+        return go()
+    finally:
+        build.plate = plain
+
+
 def plates(name: str, o: dict) -> dict:
     """The parts that `build.py` makes, without its legs."""
-    return without_legs(only(o, o["gown"]["leave"], lambda: build.build(name), sleeve=o["gown"].get("sleeve", 0)), o["gown"]["skirt"]["top"] / 100 - 0.04)
+    return without_legs(only(o, o["gown"]["leave"], lambda: metal(lambda: build.build(name)), sleeve=o["gown"].get("sleeve", 0)), o["gown"]["skirt"]["top"] / 100 - 0.04)
 
 
 def make(name: str, o: dict, keep: dict | None = None) -> dict:

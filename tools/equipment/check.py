@@ -41,6 +41,7 @@ from scipy.spatial import cKDTree
 import arms_out
 import bind
 import bound
+import parts as pt
 from common import BUILD, core, read_json, say, write_json
 from only_one import one_of
 from render import camera, sheet
@@ -147,10 +148,14 @@ class Check:
         f, x = self.skin_f, self.body
         lo, hi = x.min(0), x.max(0)
         cams = [camera(y, p, (lo + hi) / 2, float(np.linalg.norm(hi - lo)) * 1.02)[0] for y, p in VIEWS + [(y, p) for y in range(0, 360, 30) for p in (-60, -20, 20, 60)]]
+        # One looks behind a narrow piece of cloth that hangs down, so an outfit can name parts that cover no skin: "no_cover": ["skirt"]
+        # stands for all parts whose names begin with `skirt`.
+        gone = tuple(pt.load(self.name).get("no_cover", ()))
+        g = self.f[~np.array([n.startswith(gone) for n in self.b.parts] + [False])[self.b.point[self.f[:, 0]]]] if gone else self.f
         shown, bare = np.zeros(len(f)), np.zeros(len(f))
         for i in range(0, len(cams), 8):
-            tri, _ = self.r.numbers([(self.v, self.f), (x, f)], cams[i : i + 8], 1024)
-            shown += seen(tri, len(self.f), len(self.f) + len(f))
+            tri, _ = self.r.numbers([(self.v, g), (x, f)], cams[i : i + 8], 1024)
+            shown += seen(tri, len(g), len(g) + len(f))
             tri, _ = self.r.numbers([(x, f)], cams[i : i + 8], 1024)
             bare += seen(tri, 0, len(f))
         area = np.linalg.norm(np.cross(x[f[:, 1]] - x[f[:, 0]], x[f[:, 2]] - x[f[:, 0]]), axis=1) / 2

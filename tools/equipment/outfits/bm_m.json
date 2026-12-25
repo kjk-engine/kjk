@@ -1,4 +1,5 @@
 {
+"arms_out": 4,
  "name": "bm",
  "label": "Scout clothes",
  "game": "k1",
@@ -57,6 +58,7 @@
    "forearm": 22
   }
  },
+ "cut": {"turn": {"suit": 0, "tunic": 0, "coat": 0, "robe": 0, "shirt": 0, "skirt": 0, "trousers": 0}},
  "looks": [
   {
    "name": "k1_01",
@@ -1194,7 +1196,7 @@
       ],
       [
        0,
-       13
+       -0.5
       ]
      ],
      "width": 9,
@@ -1245,7 +1247,7 @@
       ],
       [
        180,
-       6
+       -0.5
       ]
      ],
      "width": 9,
@@ -1590,190 +1592,27 @@
      ]
     }
    ],
+   "fine": {"fine_coarse_mm": 0.65, "fine_weave_mm": 0.5},
    "materials": {
-    "suit": {
-     "colour": [
-      0.77,
-      0.685,
-      0.58
-     ],
-     "dirt": 0.4,
-     "creases": 0.25
-    },
-    "shirt": {
-     "like": "cloth",
-     "colour": [
-      0.1,
-      0.085,
-      0.075
-     ],
-     "weave": "fine"
-    },
-    "shirt_in": {
-     "like": "suit",
-     "colour": [
-      0.77,
-      0.685,
-      0.58
-     ]
-    },
-    "pants": {
-     "like": "suit",
-     "colour": [
-      0.165,
-      0.16,
-      0.13
-     ],
-     "weave": "coarse",
-     "dirt": 0.5,
-     "creases": 1.5,
-     "crests": 0.4,
-     "wear": 0.15,
-     "threads": 5.5,
-     "faded": 0.55,
-     "faded_colour": [
-      0.297,
-      0.298,
-      0.238
-     ],
-     "seat": 0.4,
-     "dyed": 1.0
-    },
-    "zip": {
-     "like": "cloth",
-     "colour": [
-      0.1,
-      0.085,
-      0.075
-     ],
-     "weave": "coarse"
-    },
-    "vest": {
-     "like": "leather",
-     "colour": [
-      0.166,
-      0.1,
-      0.061
-     ],
-     "rough": 0.5,
-     "stains": 0.7,
-     "folds": 0.5,
-     "faded": 0.75,
-     "faded_colour": [
-      0.31,
-      0.25,
-      0.165
-     ]
-    },
-    "rust": {
-     "like": "leather",
-     "colour": [
-      0.46,
-      0.215,
-      0.09
-     ],
-     "rough": 0.45,
-     "stains": 0.7
-    },
-    "black": {
-     "like": "leather",
-     "colour": [
-      0.092,
-      0.066,
-      0.054
-     ],
-     "rough": 0.42,
-     "stains": 0.3
-    },
-    "taupe": {
-     "like": "leather",
-     "colour": [
-      0.33,
-      0.27,
-      0.225
-     ],
-     "rough": 0.7,
-     "stains": 0.5
-    },
-    "pouch": {
-     "like": "leather",
-     "colour": [
-      0.385,
-      0.185,
-      0.1
-     ],
-     "rough": 0.42,
-     "stains": 0.6
-    },
-    "lid": {
-     "like": "leather",
-     "colour": [
-      0.33,
-      0.17,
-      0.155
-     ],
-     "rough": 0.45,
-     "stains": 0.8
-    },
-    "brown": {
-     "like": "leather",
-     "colour": [
-      0.24,
-      0.115,
-      0.07
-     ],
-     "rough": 0.46,
-     "stains": 0.4
-    },
-    "holster": {
-     "like": "leather",
-     "colour": [
-      0.36,
-      0.175,
-      0.09
-     ],
-     "rough": 0.42,
-     "stains": 0.6
-    },
-    "boot": {
-     "like": "leather",
-     "colour": [
-      0.045,
-      0.044,
-      0.044
-     ],
-     "rough": 0.43,
-     "stains": 0.3,
-     "folds": 0.6
-    },
-    "rubber": {
-     "colour": [
-      0.03,
-      0.03,
-      0.03
-     ],
-     "dirt": 0.15
-    },
-    "glove": {
-     "colour": [
-      0.055,
-      0.06,
-      0.052
-     ]
-    },
-    "steel": {
-     "tone": 0.6
-    },
-    "iron": {
-     "like": "steel",
-     "metal": "iron",
-     "tone": 0.28
-    },
-    "teeth": {
-     "like": "steel",
-     "metal": "iron",
-     "tone": 0.3
-    }
+    "suit": {"colour": [0.77, 0.685, 0.58], "dirt": 0.4, "creases": 0.25, "threads": 0.3, "thin": 0.7},
+    "shirt": {"like": "cloth", "colour": [0.1, 0.085, 0.075], "weave": "fine", "threads": 0.3},
+    "shirt_in": {"like": "suit", "colour": [0.77, 0.685, 0.58]},
+    "pants": {"like": "suit", "colour": [0.165, 0.16, 0.13], "weave": "coarse", "dirt": 0.5, "creases": 1.5, "crests": 0.4, "wear": 0.15, "threads": 5.5, "faded": 0.55, "faded_colour": [0.297, 0.298, 0.238], "seat": 0.4, "dyed": 1.0, "thin": 0.7},
+    "zip": {"like": "cloth", "colour": [0.1, 0.085, 0.075], "weave": "coarse", "threads": 0.3},
+    "vest": {"like": "leather", "colour": [0.166, 0.1, 0.061], "rough": 0.5, "stains": 0.7, "folds": 0.5, "faded": 0.75, "faded_colour": [0.31, 0.25, 0.165]},
+    "rust": {"like": "leather", "colour": [0.46, 0.215, 0.09], "rough": 0.45, "stains": 0.7},
+    "black": {"like": "leather", "colour": [0.092, 0.066, 0.054], "rough": 0.42, "stains": 0.3},
+    "taupe": {"like": "leather", "colour": [0.33, 0.27, 0.225], "rough": 0.7, "stains": 0.5},
+    "pouch": {"like": "leather", "colour": [0.385, 0.185, 0.1], "rough": 0.42, "stains": 0.6},
+    "lid": {"like": "leather", "colour": [0.33, 0.17, 0.155], "rough": 0.45, "stains": 0.8},
+    "brown": {"like": "leather", "colour": [0.24, 0.115, 0.07], "rough": 0.46, "stains": 0.4},
+    "holster": {"like": "leather", "colour": [0.36, 0.175, 0.09], "rough": 0.42, "stains": 0.6},
+    "boot": {"like": "leather", "colour": [0.045, 0.044, 0.044], "rough": 0.43, "stains": 0.3, "folds": 0.6},
+    "rubber": {"colour": [0.03, 0.03, 0.03], "dirt": 0.15},
+    "glove": {"colour": [0.055, 0.06, 0.052]},
+    "steel": {"tone": 0.6},
+    "iron": {"like": "steel", "metal": "iron", "tone": 0.28},
+    "teeth": {"like": "steel", "metal": "iron", "tone": 0.3}
    }
   }
  ],
@@ -3707,7 +3546,7 @@
    "fair": 60,
    "outline": [
     [
-     33.4,
+     33.8,
      66.6
     ],
     [
@@ -3719,18 +3558,19 @@
      63
     ],
     [
-     57,
+     56.7,
      66.2
     ],
     [
-     57,
+     56.7,
      73
     ],
     [
-     33.2,
+     33.7,
      73.4
     ]
-   ]
+   ],
+   "clears": 2
   },
   {
    "name": "pouch_tongue",
@@ -3920,7 +3760,7 @@
     41,
     80.6
    ],
-   "lift": 22,
+   "lift": 10,
    "turn": [
     0,
     0,

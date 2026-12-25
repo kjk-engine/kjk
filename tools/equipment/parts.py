@@ -8,6 +8,8 @@ An outfit file lists parts from the inside to the outside. Each part has these f
     line       places along a strap, with "width" in millimetres
     kind       plate, box, strap, cloth, layer, pad, zone or solid; the kind gives the usual numbers of `KINDS`
     side       "both" mirrors the part (the usual case), "left" and "right" make one side only
+    across     true for a part of the trunk that crosses the middle line and has another form on each side, such as one cord of a lacing.
+               Without it, such a part is drawn on one half and mirrored into one piece
     lift       millimetres between the suit and the inner side of the part
     thick      millimetres of thickness
     round      millimetres of the rounded edge. At a hard part it is the width of the slope between the wall and the face, at most 2.5
@@ -23,6 +25,9 @@ An outfit file lists parts from the inside to the outside. Each part has these f
     over       names of parts that lie partly below this one, which lift it there
     taut       millimetres; a belt is pulled tight over the parts below it, so it bridges gaps of this size between them
     drape      true for a soft part that hangs over the rounded edge of the part it lies on, such as the flap of a pocket
+    clears     millimetres, for a part with `drape`. The part stays above the real outside of the part below it, such as a lid on a pouch. The
+               bumps over these edges are evened out over this distance, and 2 is a good number. Without this field the form below is evened
+               out over 4 mm, so the sharp edge of a pouch comes through its lid
     fair       millimetres; bends smaller than this are taken out of the form that the part gets from the original
     snug       millimetres; the cloth lies this far above the skin here, although the original is wider. A sleeve needs it at the elbow, where
                a wide sleeve would stand off like a fin when the arm bends. In a zone it pulls the suit
@@ -73,6 +78,9 @@ The file itself can say `"mirror": "right"`. Then the right half of the original
 original is torn on the other side. The parts are not mirrored by this.
 The file itself can say `"patch_folds": true`. Then the suit gets new cloth where the original folds over itself, such as at a hem, in the
 crotch or below a shoulder pad (`build.patch_folds`). New garments should say it. Garments without it keep their form.
+The file itself can have `windows`, a list of places at the back where the original has several sheets on top of each other. A plate of the
+original can end in a pocket there, and a strap that lies across the pocket gets a dent. `"windows": [[6, 96.2, 102.2]]` replaces the cloth
+of the suit from 96.2 to 102.2 cm above the floor by one smooth sheet. The sheet reaches 6 cm to both sides of the middle (`build.mended`).
 The file itself can say `"sew_slits": true`. Many originals have a slit around the arm below the shoulder, and its edge often passes one point
 twice. With this field such a slit is sewn together. Without it, the slit gets a cover like a hole, and the suit is torn there when it is
 lifted off the skin. New garments should say it. Garments without it keep their form.
@@ -175,6 +183,9 @@ class Part:
         u = np.asarray(u, float)
         if self.limb == "trunk":
             u = np.abs(u) if self.joined else u * self.sign
+            if self.p.get("across"):
+                middle = np.degrees(self.line[:, 0].mean() / ch.radius)
+                u = middle + (u - middle + 180) % 360 - 180
         elif self.limb == "top":
             u = np.abs(u) if self.joined else u * self.sign
         elif self.limb not in ("shoulder", "hand"):
@@ -245,12 +256,14 @@ def drawing(d: dict, p: dict, charts: dict) -> tuple:
         ring = float(raw[:, 0].min() + raw[:, 0].max()) / 2
         q = outlines.endless(q, 2 * np.pi * ch.radius, np.radians(ring) * ch.radius)
     q = outlines.rounded(q, p["corner"] / 1000)
-    return q, ring, limb in ("trunk", "top") and (raw[:, 0].min() < 0 or limb == "trunk" and raw[:, 0].max() > 180)
+    return q, ring, not d.get("across") and limb in ("trunk", "top") and (raw[:, 0].min() < 0 or limb == "trunk" and raw[:, 0].max() > 180)
 
 
 def make(outfit: dict, charts: dict) -> list[Part]:
     out = []
     for d in outfit["parts"]:
+        if "form" in d and d.get("kind") != "solid" and not ("outline" in d or "line" in d):
+            continue          # `costume.py` makes cords, studs and beads without a drawing on a chart
         kind = d.get("kind", "plate")
         p = {**KINDS[kind], **{k: v for k, v in d.items() if k not in ("outline", "line")}}
         limb, side = d.get("on", "trunk") if kind == "solid" else d["on"], d.get("side", "both")

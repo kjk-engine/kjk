@@ -220,6 +220,19 @@ pictures of the finished mesh. A painter works only on a garment that has passed
 
 The paintings survive a change of the body or of an outline. Run only step 3 again after such a change.
 
+Loose clothes of cloth use the material `woven` from `worn.py` (`"like": "woven"`). The older `cloth` paints bundles of threads that are 1.6 mm
+wide, and from 1 metre they look like a net. `woven` leaves the threads to the game and has creases in the relief instead of painted shade.
+The heads of `worn.py` and `cut.py` describe all fields. These are the important ones.
+
+- `"fine": {"fine_coarse_mm": 0.65, "fine_weave_mm": 0.5}` in the first look says how thick the threads are that the game draws. Fine wool and
+  linen have 0.4 to 0.7 mm. Without the field a coarse cloth has threads of 1.6 mm.
+- `cut` at the top of the outfit file says which way the threads of each panel run, and which layers show their sewn seams. After a
+  change of `cut` the texture has another layout. Run `light.py`, `guides.py` for hanging cloth, and `overpaint.py back` for painted looks again.
+- `creases` in a material of the kind `woven` says how high the wide creases are, and the usual value is 1. A garment whose shape has these
+  folds already takes `"creases": 0, "thin": 1`, which leaves only creases of about 5 mm.
+- `"thin": 1` also works on the suit below other clothes.
+- `use` in a look says how much the garment has been worn. Without it nothing is worn.
+
 A material in an outfit file can have these numbers for its wear.
 
 - `wear` says how much paint has come off and how many scratches there are. The usual value is 0.5.

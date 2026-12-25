@@ -1,4 +1,5 @@
 {
+"arms_out": 4,
  "name": "b",
  "label": "Common clothes",
  "game": "k1",
@@ -20,6 +21,7 @@
    ]
   ]
  ],
+ "cut": {"armhole": ["tunic"], "sewn": ["tunic"], "turn": {"suit": 0, "tunic": 0, "coat": 0, "robe": 0, "shirt": 0, "skirt": 0, "trousers": 0}},
  "looks": [
   {
    "name": "k1_01",
@@ -2424,133 +2426,21 @@
      ]
     }
    ],
+   "fine": {"fine_coarse_mm": 0.65, "fine_weave_mm": 0.5},
    "materials": {
-    "robe": {
-     "like": "cloth",
-     "colour": [
-      0.615,
-      0.49,
-      0.358
-     ],
-     "weave": "coarse",
-     "folds": 0.5,
-     "wear": 0.4
-    },
-    "trousers": {
-     "like": "cloth",
-     "colour": [
-      0.53,
-      0.385,
-      0.288
-     ],
-     "weave": "fine",
-     "folds": 0.5,
-     "wear": 0.4
-    },
-    "shirt": {
-     "like": "cloth",
-     "colour": [
-      0.61,
-      0.395,
-      0.33
-     ],
-     "weave": "fine",
-     "folds": 0.7,
-     "wear": 0.4
-    },
-    "glove": {
-     "colour": [
-      0.23,
-      0.105,
-      0.075
-     ]
-    },
-    "boot": {
-     "like": "leather",
-     "colour": [
-      0.29,
-      0.14,
-      0.09
-     ],
-     "rough": 0.5,
-     "folds": 0.4,
-     "stains": 0.4
-    },
-    "sole": {
-     "like": "rubber",
-     "colour": [
-      0.12,
-      0.07,
-      0.055
-     ],
-     "dirt": 0.25
-    },
-    "belt": {
-     "like": "leather",
-     "colour": [
-      0.285,
-      0.142,
-      0.115
-     ],
-     "rough": 0.48
-    },
-    "loop": {
-     "like": "leather",
-     "colour": [
-      0.31,
-      0.14,
-      0.095
-     ],
-     "rough": 0.48
-    },
-    "pouch": {
-     "like": "leather",
-     "colour": [
-      0.29,
-      0.125,
-      0.085
-     ],
-     "rough": 0.5
-    },
-    "collar": {
-     "like": "leather",
-     "colour": [
-      0.215,
-      0.095,
-      0.065
-     ],
-     "rough": 0.52
-    },
-    "brass": {
-     "like": "steel",
-     "colour": [
-      0.52,
-      0.36,
-      0.27
-     ],
-     "rough": 0.42
-    },
-    "rose": {
-     "like": "plate",
-     "colour": [
-      0.66,
-      0.36,
-      0.42
-     ],
-     "rough": 0.42,
-     "wear": 0.25
-    },
-    "sleeve": {
-     "like": "cloth",
-     "colour": [
-      0.615,
-      0.49,
-      0.358
-     ],
-     "weave": "coarse",
-     "folds": 0.5,
-     "wear": 0.4
-    }
+    "robe": {"like": "woven", "colour": [0.615, 0.49, 0.358], "weave": "coarse"},
+    "trousers": {"like": "woven", "colour": [0.53, 0.385, 0.288], "weave": "fine"},
+    "shirt": {"like": "woven", "colour": [0.61, 0.395, 0.33], "weave": "fine"},
+    "glove": {"colour": [0.23, 0.105, 0.075]},
+    "boot": {"like": "leather", "colour": [0.29, 0.14, 0.09], "rough": 0.5, "folds": 0.4, "stains": 0.4},
+    "sole": {"like": "rubber", "colour": [0.12, 0.07, 0.055], "dirt": 0.25},
+    "belt": {"like": "leather", "colour": [0.285, 0.142, 0.115], "rough": 0.48},
+    "loop": {"like": "leather", "colour": [0.31, 0.14, 0.095], "rough": 0.48},
+    "pouch": {"like": "leather", "colour": [0.29, 0.125, 0.085], "rough": 0.5},
+    "collar": {"like": "leather", "colour": [0.215, 0.095, 0.065], "rough": 0.52},
+    "brass": {"like": "steel", "colour": [0.52, 0.36, 0.27], "rough": 0.42},
+    "rose": {"like": "plate", "colour": [0.66, 0.36, 0.42], "rough": 0.42, "wear": 0.25},
+    "sleeve": {"like": "woven", "colour": [0.615, 0.49, 0.358], "weave": "coarse"}
    },
    "layers_hang": true,
    "always": [

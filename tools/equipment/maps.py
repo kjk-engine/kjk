@@ -27,6 +27,9 @@ detail are then millimetres to the right of this point and above it. Only the fa
     stitch   a line of stitches
     seam     a flat sewn seam: a strip of doubled cloth, `width` wide, with stitches along both sides
     fray     loose threads at the edge of cloth, about `width` wide
+    hem      an edge that is folded over and sewn down, `width` wide. `height` is how far it stands up. The fold is worn to the colour `colour`,
+             and `thread` is the colour of its stitches
+    rivet    the round head of a rivet at the place `at`, with the diameter `size`
 
 A detail with `looks`, such as "looks": ["k1_03", "tsl_09"], is only drawn in these looks. It is for a thing that only some of the originals
 have, such as a belt that runs over a plate. In the other details `looks.py` finds out which looks have them.
@@ -35,6 +38,8 @@ The layers of a robe, such as "skirt" or "lapel", have no chart of their own. Th
 A layer can consist of two kinds of cloth, such as a tunic with other sleeves. `only` keeps a detail on some limbs, so an outline around the
 arm does not reach the chest: {"in": "tunic", "on": "upperarm", "only": ["upperarm", "forearm", "hand"], "do": "step", "height": 0, "material":
 "sleeve", "outline": ...}. In the other looks this material gets its own colour.
+
+With "along": "panels" the `inset` of a layer runs beside the seams between its panels (`cut.py`), on both sides. A layer without panels is left out.
 
 The `inset` of a layer runs along the real edge of its cloth. This also holds for a layer that has an entry in `parts` with an `outline`, such
 as the tunic of b_m. Its outline is only a place for the tools that build it, so no hem is drawn along it.
@@ -50,6 +55,7 @@ import numpy as np
 import torch
 from PIL import Image
 
+import cut
 import materials
 import outlines
 import parts as pt
@@ -120,6 +126,43 @@ def soft_line(q: np.ndarray, closed: bool, times: int) -> np.ndarray:
     return q
 
 
+def level(c: Canvas, i: torch.Tensor, e: torch.Tensor, metres: float) -> torch.Tensor:
+    """Smooths a value of the dots `i` over `metres`, also at the border of a piece of the texture.
+
+    At a border all neighbours lie on one side. Their average belongs to a place farther inside, so a line would jump there by up to
+    `metres`. So a flat plane is fitted to the neighbours, and its value at the dot itself counts. Far from a border both are the same.
+    A piece that is only a few dots wide does not say how the plane is tilted. The value stays as it is there."""
+    dots = metres * c.per_metre()
+    r = max(1, int(np.ceil(2.5 * dots)))
+    y, x = (q[i] for q in torch.nonzero(c.index >= 0, as_tuple=True))
+    y, x = y - y.min(), x - x.min()
+    a = torch.arange(-r, r + 1, device=DEV) / max(dots, 1e-3)
+    k = torch.exp(-0.5 * a**2)
+    k = k / k.sum()
+    there = torch.zeros(int(y.max()) + 1, int(x.max()) + 1, device=DEV)
+    full = there.clone()
+    there[y, x], full[y, x] = 1.0, e.float()
+
+    def sums(image, most: int) -> dict:
+        """The sums over the neighbours, each times the distance to the right and downward to the powers of its name."""
+        out = {}
+        for p in range(most + 1):
+            row = torch.nn.functional.conv2d(image[None, None], (k * a**p)[None, None, None, :], padding=(0, r))
+            for q in range(most + 1 - p):
+                out[p, q] = torch.nn.functional.conv2d(row, (k * a**q)[None, None, :, None], padding=(r, 0))[0, 0][y, x]
+        return out
+
+    m, v = sums(there, 2), sums(full, 1)
+    n = m[0, 0].clamp_min(1e-4)
+    mx, my, z = m[1, 0] / n, m[0, 1] / n, v[0, 0] / n
+    xx, yy, xy = m[2, 0] / n - mx**2, m[0, 2] / n - my**2, m[1, 1] / n - mx * my
+    zx, zy, wide = v[1, 0] / n - z * mx, v[0, 1] / n - z * my, xx * yy - xy**2
+    safe = wide.clamp_min(1e-6)
+    plane = z - (zx * yy - zy * xy) / safe * mx - (zy * xx - zx * xy) / safe * my
+    sure = ((wide - 0.01) / 0.03).clamp(0, 1)
+    return sure * plane + (1 - sure) * e
+
+
 def relief(c: Canvas, details: list) -> list:
     """Cuts the details into the height, and gives the places that need another colour later."""
     later = []
@@ -137,9 +180,7 @@ def relief(c: Canvas, details: list) -> list:
         has a clean course there too. The flat numbers of `seen` have no wobble."""
         if "seen" in d:
             return e
-        full, there = torch.zeros(c.n, device=DEV), torch.zeros(c.n, device=DEV)
-        full[i], there[i] = e, 1.0
-        return (c.blur(full, metres) / c.blur(there, metres).clamp_min(1e-3))[i]
+        return level(c, i, e, metres)
 
     for d in details:
         mm = lambda k, x, d=d: d.get(k, x) / 1000  # noqa: E731
@@ -151,7 +192,11 @@ def relief(c: Canvas, details: list) -> list:
             top = c.face_top[i]
             i, xy, run = i[top], xy[top], None
             if "inset" in d and (n not in c.parts or c.parts[n][1].p.get("form") == "layer"):          # drawn as a layer, so its outline says nothing
-                e, run = c.rim(n, i)
+                if d.get("along") == "panels":
+                    lines = cut.seams(c, n)
+                    if not len(lines[0]):
+                        continue
+                e, run = c.rim(n, i, *lines) if d.get("along") == "panels" else c.rim(n, i)
                 e = e - mm("inset", 0)
             elif "inset" in d:
                 part, at = c.parts[n][1], c.source[i].cpu().numpy().astype(float)
@@ -171,6 +216,9 @@ def relief(c: Canvas, details: list) -> list:
                     e = even(i, e, float(np.clip(size.min() / 12, 0.001, 0.005))) if lined or do == "slot" else e
                 elif lined:
                     e, beyond = (T(x) for x in outlines.beside(xy.cpu().numpy(), q))
+                    if "seen" not in d and np.abs(np.abs(np.array(d["line"], float)[:, 0] - 90) - 90).max() < 0.5 and not n.endswith(("_l", "_r")):
+                        # The chart of the trunk folds along its middle line, so both sides would be above 0 and smoothing would lift the line.
+                        e = e.abs() * torch.where(c.pos[i][:, 0] < 0, -1.0, 1.0)
                     e = torch.where(beyond > 0.5, e.abs(), even(i, e, float(np.clip(np.linalg.norm(size) / 12, 0.001, 0.005))))
                 else:
                     e = distance(xy, q, closed)
@@ -261,6 +309,15 @@ def relief(c: Canvas, details: list) -> list:
                 m = ramp(e, mm("width", 6) * (0.4 + 0.9 * c.noise(i, 0.011, 72, 2)), 0)
                 c.height[i] += 0.0012 * (thread - 0.5) * m
                 later.append(("stitch", i, m * (0.25 + 0.75 * thread), d))
+            elif do == "hem":
+                import worn
+
+                later.append(("hem", i, worn.hem(c, i, e, run, d), d))
+            elif do == "rivet":
+                r = mm("size", 5) / 2
+                gap(i, (e + 0.0002).abs() - 0.0005, 0.0005, 0.7)
+                c.height[i] += mm("height", 1.1) * (1 - ((r - e) / r).clamp(0, 1) ** 2).sqrt() * (e > 0)
+                c.kind[i[e > 0]] = c.add_kind(d.get("material", "steel"))
             else:
                 raise SystemExit(f"unknown detail {do}")
     return later
@@ -290,7 +347,7 @@ def paint(c: Canvas, look: dict) -> None:
     """All materials of a look, from the relief to the wear."""
     colours = look["materials"]
     here = look["name"].removesuffix("_clean")
-    later = relief(c, [d for d in look.get("details", []) if here in d.get("looks", [here])])
+    later = relief(c, [d for d in look.get("details", []) if here in d.get("looks", [here])] + cut.sewn(c))
     c.settle()
     for k, kind in enumerate(c.kinds):
         i = torch.nonzero(c.kind == k)[:, 0]
@@ -298,10 +355,16 @@ def paint(c: Canvas, look: dict) -> None:
             continue
         # Markings are painted before the wear, so the wear goes over both.
         p = colours.get(kind, {})
-        if "colour" not in p and p.get("like", kind) not in ("dark", "steel", "glass"):
+        if "use" in look:
+            p = {**p, "use": look["use"]}
+        if "colour" not in p and p.get("like", kind) not in ("dark", "steel", "glass", "worn_steel"):
             raise SystemExit(f"{c.name}, {look['name']}: the material {kind} has no colour")
         for j, q in by_colour(c, kind, i, p, look):
             materials.KINDS[q.get("like", kind)](c, j, q)
+            if q.get("thin") and q.get("like", kind) != "woven":
+                import worn
+
+                worn.pressed(c, j, q)
         c.family[i] = materials.family(p.get("like", kind), p)
     for what, i, m, d in later:
         if what == "groove" and d.get("dark", 0.55):
@@ -316,6 +379,10 @@ def paint(c: Canvas, look: dict) -> None:
             c.mix(i, keep, flat[None] * wear[:, None], None, None)
         elif what == "lamp":
             c.glow[i] = torch.maximum(c.glow[i], m[:, None] * T(materials.lin(d.get("glow", (1, 0.1, 0.05)))) * d.get("strength", 1.0))
+        elif what == "hem":
+            import worn
+
+            worn.hem_colour(c, i, m, d, look)
         elif what == "stitch":
             thread = c.base[i] * 0.7 + 0.05 if d.get("colour") == "cloth" else materials.lin(d.get("colour", (0.35, 0.32, 0.27)))
             c.mix(i, m * 0.8, thread, 0.8, 0.0)

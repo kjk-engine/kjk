@@ -57,7 +57,7 @@ TOGETHER = 0.12          # All details of one group stay in a look when more tha
 FEW = 120                # A part with fewer dots than this takes the colour of its material.
 MATCH = 0.55             # A place of the first texture shows a material when its colour is this close to the written one (`apart`).
 PLACES = 80              # So many places of the original are enough to tell the colour of a part.
-DYED = "leather", "webbing", "cloth", "rubber", "ribbed", "scarf", "glove"          # Steel and dark slots look the same in all looks.
+DYED = "leather", "worn_leather", "webbing", "cloth", "woven", "rubber", "ribbed", "scarf", "glove"          # Steel and dark slots look the same in all looks.
 PALE = 0.05              # A colour whose logarithms differ less than this in their squares counts as grey, and then a strap on it takes the whole change (`follow`).
 NEAR = 0.35              # The average colours of the man's and the woman's plate count as the same up to this logarithm of their ratio, and those of cloth up to half of it.
 
