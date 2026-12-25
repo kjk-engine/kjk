@@ -10,7 +10,15 @@ When several mods have a file for the same model, the last mod in the load order
 
 ## What works today
 
-Nothing yet.
+These parts are written, and the krayt dragon uses them in the game:
+
+- `weight_kg`, `[[foot]]` and `[prints]`. The prints appear only in areas whose sand has real height. They do not appear on mud or on other ground yet.
+- `[step_shake]` and `[[shake]]`. The steps' own shakes have not been watched in the game yet.
+
+These parts are not built yet. kjk reads past them:
+
+- `[[drag]]`
+- `[[track]]`
 
 ## The bantha
 
