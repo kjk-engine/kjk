@@ -1,0 +1,26 @@
+[package]
+name = "life_clips"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "The clips of ordinary life (leaning, sitting, working, reacting), written as targets for hips, hands and feet and solved onto each body's own bones, with the checks of what they touch."
+
+[dependencies]
+asset_odyssey.workspace = true
+glam.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# The bin alone: a body model read from a file or from an install without the game.
+fmt_odyssey.workspace = true
+loose_wear.workspace = true
+vfs.workspace = true
+clap.workspace = true
+
+[[bin]]
+name = "life-clips"
+path = "src/bin/life-clips.rs"
+
+[lints]
+workspace = true
