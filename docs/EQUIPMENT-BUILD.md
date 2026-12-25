@@ -166,7 +166,7 @@ A picture of a paused clip always shows cloth at rest. To make pictures of a mov
 
 ### The test program
 
-`cloth-check` plays clips on a dressed hero body without a window and measures the cloth in every frame against the posed triangles of the body.
+`cloth-check` plays clips on a dressed hero body without a window and measures the cloth in every frame against the posed triangles of the body. Helper joints follow their bones there in the same way as in the game.
 
 ```bash
 cargo build --release -p loose_wear --bin cloth-check --target-dir target/cloth

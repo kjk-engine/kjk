@@ -11,6 +11,7 @@ use asset_odyssey::model::ModelIr;
 use character_gen::bank::{Bank, BankSum, Changes, Side};
 use character_gen::cloth::{self, WornGuide};
 use character_gen::dressing;
+use character_gen::helper_joints::{self, HelperJoint};
 use character_gen::shape::Bound;
 use character_gen::wardrobe::{BodyFile, OutfitFile};
 use glam::{Affine3A, Vec3};
@@ -70,6 +71,8 @@ pub struct Cast {
     pub ir: ModelIr,
     /// The places of the meshes of each outfit.
     pub outfits: Vec<Range<usize>>,
+    /// The helper joints of the outfits, which carry stiff plates such as knee guards.
+    pub joints: Vec<HelperJoint>,
     pub guides: Vec<WornGuide>,
     pub model: Model,
     /// For each mesh, the triangles that the game draws on the full model.
@@ -118,14 +121,16 @@ impl Cast {
             }
         }
         let mut ir = model(order.folder, &body.model)?;
-        let mut outfits = Vec::new();
+        let (mut outfits, mut joints) = (Vec::new(), Vec::new());
         let mut files = Vec::new();
         for name in order.outfits {
             let file =
                 OutfitFile::from_bytes(&read(&gear.join(format!("{name}.kjkgear")))?, &body)?;
             let own = model(order.folder, &file.info.model)?;
             let own_bank = Bank::from_bytes(&read(&gear.join(format!("{name}.mpfbm")))?)?;
-            outfits.push(dressing::add_outfit(&mut ir, &own)?);
+            let (at, more) = helper_joints::add_outfit(&mut ir, &own, &file.info.joints)?;
+            outfits.push(at);
+            joints.extend(more);
             files.push((file, own, own_bank));
         }
         let base = Arc::new(ir.clone());
@@ -175,6 +180,7 @@ impl Cast {
             };
             bound.apply(own, &sum, &changes, &mut ir);
         }
+        helper_joints::settle(&mut ir, &mut joints);
         cloth::shape_guides(&mut guides, weight);
         let mut pattern_ms = f64::MAX;
         for _ in 0..5 {
@@ -198,6 +204,7 @@ impl Cast {
             ir,
             drawn,
             outfits,
+            joints,
             guides,
             model,
             cut_ms,

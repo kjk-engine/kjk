@@ -3,9 +3,10 @@
 use asset_ja::rig::{MoveStyle, Options, retarget_with};
 use asset_odyssey::anim::{AnimationIr, sample_orientation};
 use asset_odyssey::model::ModelIr;
+use character_gen::helper_joints::HelperJoint;
 use fmt_ja::animation_cfg::{AnimationConfig, Sequence};
 use fmt_ja::ghoul2::{Gla, Glm};
-use glam::{Quat, Vec3};
+use glam::{Affine3A, Quat, Vec3};
 use loose::Frame;
 use loose_wear::load::Models;
 use vfs::Game;
@@ -21,6 +22,8 @@ pub struct Clip {
     pub name: String,
     pub ir: AnimationIr,
     bound: Vec<Option<usize>>,
+    /// The helper joints of the outfits on the body.
+    joints: Vec<HelperJoint>,
     scale: f32,
     /// How fast the character walks through the world meanwhile, in metres
     /// per second.
@@ -34,7 +37,7 @@ pub struct Clip {
 }
 
 impl Clip {
-    fn new(name: &str, ir: AnimationIr, body: &ModelIr) -> Clip {
+    fn new(name: &str, ir: AnimationIr, body: &ModelIr, joints: &[HelperJoint]) -> Clip {
         let (speed, times) = match name {
             "walk" => (1.75, 3),
             "run" => (5.4, 4),
@@ -43,6 +46,7 @@ impl Clip {
         Clip {
             name: name.into(),
             bound: ir.bind(body),
+            joints: joints.to_vec(),
             scale: body.animation_scale,
             ir,
             speed,
@@ -79,6 +83,7 @@ impl Clip {
                     own.rotation = own.rotation.slerp(then.rotation, over);
                 }
             }
+            self.follow(body, &mut pose);
             pose
         };
         let at = if time >= self.plays() {
@@ -96,11 +101,43 @@ impl Clip {
             .collect();
         last(pose)
     }
+
+    /// Puts the helper joints at their places. No clip moves them, because they follow the other
+    /// bones.
+    fn follow(&self, body: &ModelIr, pose: &mut [Frame]) {
+        if self.joints.is_empty() {
+            return;
+        }
+        let mut worlds: Vec<Frame> = Vec::with_capacity(pose.len());
+        for (node, local) in body.nodes.iter().zip(&*pose) {
+            let above = node.parent.map(|parent| worlds[parent]);
+            worlds.push(above.map_or(*local, |above| above.then(*local)));
+        }
+        let place = |node: usize| {
+            let Frame {
+                rotation,
+                translation,
+            } = worlds[node];
+            Affine3A::from_rotation_translation(rotation, translation)
+        };
+        for joint in &self.joints {
+            if let Some(own) = joint.follow(|bone| Some(place(joint.bones[bone].node))) {
+                let local = place(joint.main()).inverse() * own;
+                let (_, turn, way) = local.to_scale_rotation_translation();
+                pose[joint.node] = Frame::new(way, turn);
+            }
+        }
+    }
 }
 
-/// Reads the clips `names` for the body. `ja:` before a name means Jedi
-/// Academy.
-pub fn load(body: &ModelIr, names: &[String], game: Game) -> Result<Vec<Clip>, String> {
+/// Reads the clips `names` for the body with the helper joints `joints`. `ja:` before a name
+/// means Jedi Academy.
+pub fn load(
+    body: &ModelIr,
+    joints: &[HelperJoint],
+    names: &[String],
+    game: Game,
+) -> Result<Vec<Clip>, String> {
     let discovery = vfs::discover(|name| std::env::var(name).ok());
     let mut models = Models::open(&discovery, game)?;
     let kotor = models.chain_clips(body)?;
@@ -124,7 +161,7 @@ pub fn load(body: &ModelIr, names: &[String], game: Game) -> Result<Vec<Clip>, S
                 academy.clip(body, sequence, &find)?
             }
         };
-        out.push(Clip::new(name, ir, body));
+        out.push(Clip::new(name, ir, body, joints));
     }
     Ok(out)
 }
