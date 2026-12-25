@@ -180,6 +180,20 @@ fn land_at(game: vec2<f32>) -> vec4<f32> {
     return mix(mix(a, b, u.x), mix(d, e, u.x), u.y);
 }
 
+// 1 on level ground, and 0 before the slope gets so steep that the land map
+// ends there (`Land::of` in `rush.rs`). Without it the sand would stop at the
+// map's cells, in steps.
+fn gentle(game: vec2<f32>) -> f32 {
+    let e = land_at(game + vec2<f32>(0.75, 0.0)).x;
+    let w = land_at(game - vec2<f32>(0.75, 0.0)).x;
+    let n = land_at(game + vec2<f32>(0.0, 0.75)).x;
+    let s = land_at(game - vec2<f32>(0.0, 0.75)).x;
+    if min(min(e, w), min(n, s)) <= NO_LAND {
+        return 0.0;
+    }
+    return 1.0 - smoothstep(0.45, 0.70, length(vec2<f32>(e - w, n - s)) / 1.5);
+}
+
 // Metres along and across the wind from the ripples' centre.
 fn lanes(game: vec2<f32>) -> vec2<f32> {
     let rel = game - rush.strong.place.xy;
@@ -841,7 +855,8 @@ fn stream(clip: vec4<f32>) -> vec4<f32> {
         let up = select(max(hit.y - floor_z, 0.0), 0.0, on_ground);
         // The land map is seen from above. Under a roof, such as in a cave, it holds
         // the roof, and no sand of the gust runs there.
-        if floor_z > NO_LAND && hit.y > floor_z - 0.5 && up < 2.0 * FOOT_M {
+        let level = gentle(vec2<f32>(hit.x, -hit.z));
+        if level > 0.0 && floor_z > NO_LAND && hit.y > floor_z - 0.5 && up < 2.0 * FOOT_M {
             let down = max(-ray.y, 0.05);
             // From a low camera the ground would lie behind a wall of fog.
             let way = min((2.0 * FOOT_M - up) / down, select(2.4, 1.3, on_ground));
@@ -870,6 +885,7 @@ fn stream(clip: vec4<f32>) -> vec4<f32> {
             // On a slope that faces the camera they would stand upright as smears.
             streak_there = mix(streak_there, 0.55, 0.75 * shaded * smoothstep(4.0, 8.0, end));
             dense *= mix(0.50, 1.12, streak_there);
+            dense *= level;
             // A crest near the camera keeps its shape.
             dense *= 1.0 - 0.5 * select(0.0, 1.0, on_ground) * (1.0 - smoothstep(0.05, 0.24, -ray.y)) * (1.0 - smoothstep(11.0, 18.0, end));
         }
