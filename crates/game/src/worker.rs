@@ -54,3 +54,40 @@ impl Worker {
         }
     }
 }
+
+/// `kjk sim probes --only "worker thread"`, and the approved test
+/// `worker_after_panic`.
+#[cfg(feature = "probes")]
+pub fn probes() -> sim::probe::Checks {
+    vec![(
+        "a job runs on the thread of the job that panicked before it",
+        panic_probe(),
+    )]
+}
+
+#[cfg(feature = "probes")]
+fn panic_probe() -> Result<String, String> {
+    const PATIENCE: std::time::Duration = std::time::Duration::from_secs(60);
+    let worker = Worker::new("worker probe");
+    let (send, threads) = channel();
+    let first = send.clone();
+    worker.run(move || {
+        let _ = first.send(std::thread::current().id());
+        panic!("the panic that the worker probe makes on purpose");
+    });
+    let panicked = threads
+        .recv_timeout(PATIENCE)
+        .map_err(|error| format!("the first job did not run: {error}"))?;
+    worker.run(move || {
+        let _ = send.send(std::thread::current().id());
+    });
+    let next = threads
+        .recv_timeout(PATIENCE)
+        .map_err(|error| format!("the job after the panic did not run: {error}"))?;
+    if next != panicked || next == std::thread::current().id() {
+        return Err(format!(
+            "the job that panicked ran on {panicked:?}, and the next one on {next:?}"
+        ));
+    }
+    Ok("the second job ran on the worker's own thread".into())
+}

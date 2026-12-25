@@ -549,6 +549,18 @@ fn background_shaders_after_stuck() {
     probed("background shaders", &game_render::stuck_probes(), 1);
 }
 
+/// A job that panics on a `Worker` thread (`kjk_game::worker::probes`). The
+/// next job still runs on that thread. Needs `--features rig`; no installs
+/// and no graphics card (proposed and approved 2026-12-25).
+#[test]
+fn worker_after_panic() {
+    approved_tests::init_stage_plugins();
+    #[cfg(not(feature = "rig"))]
+    println!("worker_after_panic skipped: run with --features rig (builds the game's library)");
+    #[cfg(feature = "rig")]
+    probed("worker thread", &kjk_game::worker::probes(), 1);
+}
+
 /// Which lines of a computer's conversation show a camera feed
 /// (`kjk_game::terminal::feed_probes`). A line shows the feed only while a
 /// placed camera films it (camera angle 6 and still playing or paused by a
