@@ -3,18 +3,23 @@
 
 use std::collections::BTreeMap;
 
+use sim_core::rng::hashed;
 use sim_world::math;
 
 use crate::area::{Activity, Place};
 use crate::book::Entry;
+use crate::danger::off_leg;
 use crate::heed::{short_of, toward};
 use crate::plugin::Day;
 use crate::scene::WAITS;
-use crate::state::{Doing, Load, NONE, NOTHING, QUEUE, Stage};
+use crate::state::{Doing, Load, NONE, NOTHING, Person, QUEUE, Stage};
 use crate::view::{ARRIVES, FLOOR, Order, Who, flat, floor, stands_at};
 
 /// How long (ms) one has the word in a conversation, about.
 const WORD_MS: u64 = 11_000;
+/// By how much of that a turn begins later, at most. So nobody can foresee
+/// when the next one has it.
+const WORD_LATE: f32 = 0.6;
 /// How often one who has the word is heard, and not only seen, to talk.
 const SPEAKS_UP: f32 = 0.7;
 /// How long (s) a clip goes on before the next of its activity's.
@@ -852,8 +857,7 @@ impl Day<'_> {
     pub fn lets_in(&self, actor: usize) -> bool {
         /// Who is nearer (metres) than this to where they begin comes first.
         const COMES: f32 = 1.3;
-        self.on_steps(actor).is_some_and(|(place, _)| {
-            let begins = place.begins();
+        self.on_steps(actor).is_some_and(|(begins, _)| {
             self.steps_used(actor, begins)
                 || self.others(actor).any(|other| {
                     self.actors[other].person.doing == Doing::Walk
@@ -873,7 +877,7 @@ impl Day<'_> {
         self.others(actor).any(|other| {
             let used = match self.actors[other].person.doing {
                 Doing::Settle => self.steps_begin(other),
-                _ if self.body(other).goes => self.on_steps(other).map(|(place, _)| place.begins()),
+                _ if self.body(other).goes => self.on_steps(other).map(|(begins, _)| begins),
                 _ => None,
             };
             used == Some(begins)
@@ -888,36 +892,67 @@ impl Day<'_> {
             .map(Place::begins)
     }
 
-    /// The steps between things (`Place::steps`) that `actor` stands on: the
-    /// place they lead to, and the next point on the way out.
-    pub fn on_steps(&self, actor: usize) -> Option<(&Place, math::Vec3)> {
+    /// The steps between things (`Place::ways`) that `actor` stands on: where
+    /// they begin, and the next point on the way out.
+    pub fn on_steps(&self, actor: usize) -> Option<(math::Vec3, math::Vec3)> {
         /// Farther (metres) than the first from every step it is not on one,
         /// and nearer than the second to a point it goes on to the next.
         const OFF: f32 = 0.6;
         const PASSES: f32 = 0.06;
         /// Who is nearer (metres) than this to the ways has left them.
         const LEFT: f32 = 0.1;
+        /// Nearer (metres) than this to a place it can still take each of the
+        /// ways out of it.
+        const AT: f32 = 0.2;
         let body = self.body(actor);
         let onto = self.way_onto(body.at_floor());
         if self.on_ways(body.at_floor()) || onto.is_some_and(|(gap, _)| gap < LEFT) {
             return None;
         }
-        let legs = self.area.places.iter().flat_map(|place| {
-            let inner = place.steps.iter().skip(1).chain([&place.at]);
-            let legs = place.steps.iter().zip(inner);
-            legs.map(move |(&out, &inner)| (place, out, inner))
+        let place = (self.area.places.iter())
+            .find(|place| !place.out.is_empty() && body.way(place.at).0 < AT);
+        if let Some(way) = place.and_then(|place| self.leaves_by(actor, place)) {
+            return Some((*way.first()?, *way.last()?));
+        }
+        let legs = (self.area.places.iter()).flat_map(|place| {
+            place.ways().flat_map(|way| {
+                let inner = way.iter().skip(1).chain([&place.at]);
+                let legs = way.iter().zip(inner);
+                legs.map(|(&out, &inner)| (way[0], out, inner))
+            })
         });
         legs.filter(|(_, out, _)| body.way(*out).0 > PASSES)
-            .map(|(place, out, [x, y, _])| {
+            .map(|(begins, out, [x, y, _])| {
                 let ([dx, dy], [bx, by]) =
                     ([out[0] - x, out[1] - y], [body.at[0] - x, body.at[1] - y]);
                 let along = (bx * dx + by * dy) / (dx * dx + dy * dy).max(0.001);
                 let along = along.clamp(0.0, 1.0);
-                (flat(bx - along * dx, by - along * dy), (place, out))
+                (flat(bx - along * dx, by - along * dy), (begins, out))
             })
             .filter(|(off, _)| *off < OFF)
             .min_by(|a, b| a.0.total_cmp(&b.0))
             .map(|(_, steps)| steps)
+    }
+
+    /// The way out of `place` that `actor` takes: the one that keeps farthest
+    /// from whom it fears, or else the one that begins nearest to where it
+    /// goes.
+    fn leaves_by<'b>(&self, actor: usize, place: &'b Place) -> Option<&'b [math::Vec3]> {
+        let danger = self.dangers(actor).next();
+        let to = self.actors[actor].person.to;
+        let far = |[x, y, _]: math::Vec3| flat(x - to[0], y - to[1]);
+        let cost = |way: &[math::Vec3]| match danger {
+            Some(of) => {
+                let inner = way.iter().skip(1).chain([&place.at]);
+                let legs = way.iter().zip(inner);
+                let near = legs.map(|(&out, &inner)| off_leg(inner, out, of.at));
+                -near.fold(f32::MAX, f32::min) - of.way(way[0]).0
+            }
+            None => far(way[0]),
+        };
+        (place.ways())
+            .filter(|way| self.on_ways(way[0]))
+            .min_by(|a, b| cost(a).total_cmp(&cost(b)))
     }
 
     /// The point ahead of the place it was at last where a body's box is
@@ -945,7 +980,8 @@ impl Day<'_> {
 
     /// A step to where its way goes on, for one whom a corner of the room
     /// holds up: right beside it the way may lead a centimetre inside the
-    /// wall, and straight into it.
+    /// wall, and straight into it. It never steps back for that: from there
+    /// the way would lead it here again.
     fn past_corner(&self, actor: usize) -> Option<Order> {
         /// How far off (metres) it looks for that.
         const NEAR: [f32; 5] = [0.03, 0.06, 0.1, 0.16, 0.25];
@@ -958,9 +994,11 @@ impl Day<'_> {
         if free(from) {
             return None;
         }
+        let [on_x, on_y, _] = toward([0.0; 3], math::sub(corner, from), 1.0);
+        let back = |[x, y, _]: math::Vec3| (x - from[0]) * on_x + (y - from[1]) * on_y < -0.01;
         (NEAR.into_iter())
             .flat_map(|far| round(from, far, 16))
-            .find(|&point| self.on_ways(point) && free(point))
+            .find(|&point| !back(point) && self.on_ways(point) && free(point))
             .map(|to| Order::Step {
                 to,
                 leaves: false,
@@ -997,6 +1035,7 @@ impl Day<'_> {
         }
         let over = self.play(actor, first);
         self.person(actor).turn = over;
+        self.is_greeted(actor);
     }
 
     fn stay(&mut self, actor: usize) {
@@ -1137,27 +1176,52 @@ impl Day<'_> {
     /// word and listens when another has, alone it changes what it does now
     /// and then.
     fn go_on(&mut self, actor: usize, does: &Activity) {
+        /// So near (ms) to its end a loop is over.
+        const ENDS: u64 = 100;
         if does.faces && !self.faces_talk(actor) {
             // It turns to them first.
             self.person(actor).turn = self.now;
             return;
         }
         let now = self.now;
-        let word = (self.group(actor)).and_then(|group| self.word(actor, group));
+        // Who has nothing to say here goes on as if it were alone.
+        let word = (self.group(actor))
+            .filter(|_| !does.speak.is_empty())
+            .and_then(|group| self.word(actor, group));
         let speaks = word.is_some_and(|(speaker, _)| speaker == actor);
         let (names, ms) = match word {
-            Some((_, left)) if !does.speak.is_empty() => {
+            Some((_, left)) => {
                 let names = if speaks { &does.speak } else { &does.listen };
                 let names = if names.is_empty() { &does.clips } else { names };
                 (names, left)
             }
-            _ => (&does.clips, self.some_ms(actor, 41, CHANGES_S)),
+            None => (&does.clips, self.some_ms(actor, 41, CHANGES_S)),
         };
-        // Every other time what it began with, so that one short gesture
-        // does not follow another.
-        let first = does.clips.first().map(|name| self.book.family(name));
-        let playing = self.actors[actor].person.clip;
-        let gestured = (self.book.played_by(playing)).is_some_and(|clip| !clip.loops);
+        let Person {
+            clip: playing,
+            began,
+            ..
+        } = self.actors[actor].person;
+        let plays = self.book.played_by(playing);
+        // Who is alone, or sits and does not have the word, comes to the end
+        // of a loop before it goes on with another.
+        let ends_it = word.is_none() || does.seated && !speaks;
+        if let Some(round) = (plays.filter(|clip| clip.loops && ends_it))
+            .map(|clip| u64::from(clip.ms.max(1)))
+            .filter(|round| (ENDS..round - ENDS).contains(&((now - began) % round)))
+        {
+            self.person(actor).turn = now + ms.min(round - (now - began) % round);
+            return;
+        }
+        let gestured = plays.is_some_and(|clip| !clip.loops);
+        // Every other time one of its loops, so that one short gesture does
+        // not follow another.
+        let loops: Vec<_> = (does.clips.iter())
+            .map(|name| self.book.family(name))
+            .filter(|family| family.goes_on.is_some_and(|clip| clip.loops))
+            .collect();
+        let pick = (self.roll(actor, 44) * loops.len() as f32) as usize;
+        let between = loops.get(pick).copied();
         // Something else than it does now, when there is anything.
         let families: Vec<_> = (names.iter()).map(|name| self.book.family(name)).collect();
         let others = families.iter().filter(|family| {
@@ -1167,10 +1231,7 @@ impl Day<'_> {
         let count = others.clone().count();
         let pick = (self.roll(actor, 42) * count as f32) as usize;
         let family = others.copied().nth(pick).or(families.first().copied());
-        let family = match first {
-            Some(first) if gestured && first.goes_on.is_some() => Some(first),
-            _ => family,
-        };
+        let family = between.filter(|_| gestured).or(family);
         let Some(clip) = family.and_then(|family| family.goes_on.or(family.start)) else {
             self.person(actor).turn = now + ms.max(1_000);
             return;
@@ -1219,11 +1280,16 @@ impl Day<'_> {
         }
         let late = u64::from(self.body(actor).id % 7) * 130;
         let salt = u64::from(self.body(members[0]).id);
-        let time = self.now.saturating_sub(late) + salt * 977;
+        let time = self.now.saturating_sub(late) + salt * 977 + WORD_MS;
+        let some = |nth: u64, of: u64| hashed(nth, members[0] as u32, salt + of);
+        let begins = |nth: u64| nth * WORD_MS + (some(nth, 0) * WORD_LATE * WORD_MS as f32) as u64;
         let turn = time / WORD_MS;
-        let has = sim_core::rng::hashed(turn, members[0] as u32, salt) * members.len() as f32;
-        let left = WORD_MS - time % WORD_MS;
-        Some((*members.get(has as usize)?, left))
+        let turn = turn - u64::from(time < begins(turn));
+        // It goes round, and each round begins with somebody else.
+        let count = members.len() as u64;
+        let first = (some(turn / count, 1) * count as f32) as u64;
+        let has = (first + turn % count) % count;
+        Some((*members.get(has as usize)?, begins(turn + 1) - time))
     }
 
     /// It ends what it does at its place.

@@ -19,7 +19,7 @@ impl Body {
 }
 
 /// How near (metres) the straight way from `a` to `b` comes to `point`.
-fn off_leg(a: Vec3, b: Vec3, point: Vec3) -> f32 {
+pub fn off_leg(a: Vec3, b: Vec3, point: Vec3) -> f32 {
     let [dx, dy] = [b[0] - a[0], b[1] - a[1]];
     let [px, py] = [point[0] - a[0], point[1] - a[1]];
     let along = ((px * dx + py * dy) / (dx * dx + dy * dy).max(0.001)).clamp(0.0, 1.0);
@@ -58,7 +58,7 @@ impl Day<'_> {
     }
 
     /// Those who are dangerous now and whom `actor` keeps away from.
-    fn dangers(&self, actor: usize) -> impl Iterator<Item = &Body> {
+    pub fn dangers(&self, actor: usize) -> impl Iterator<Item = &Body> {
         let shunned = self.shuns(actor).map(|(of, _)| of);
         (self.feared(actor).into_iter())
             .chain(shunned)
@@ -88,12 +88,13 @@ impl Day<'_> {
     fn passes_by(&self, actor: usize, to: Vec3, of: &Body, nearer: f32) -> bool {
         const MATTERS: f32 = 6.0;
         const REACH: f32 = 2.2;
+        let steps = self.on_steps(actor).map(|(begins, out)| [out, begins]);
         let way = self.way_of(actor, to);
         let away = self.body(actor).way(of.at).0;
         let least = (away.min(MATTERS) - nearer).max((away - 0.1).min(REACH));
         let mut from = self.body(actor).at_floor();
         !way.is_empty()
-            && way.into_iter().chain([to]).all(|corner| {
+            && (steps.into_iter().flatten().chain(way).chain([to])).all(|corner| {
                 let clear = off_leg(from, corner, of.at) >= least;
                 from = corner;
                 clear

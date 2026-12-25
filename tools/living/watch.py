@@ -37,6 +37,8 @@ ONCE, LOOP, OVER = 16_000, 26_000, 1_000
 NEAR_SOLID, NEAR_BODY = 0.15, 0.3
 # How far beside its place somebody may sit or lean (m).
 BESIDE = 0.03
+# Who is this near to a place (m) is about to take it.
+TAKES_IT = 0.3
 # How far from the way it faces (degrees) somebody may walk.
 ASKEW = 70
 # In these clips a push moves the body, and the feet step after it.
@@ -80,14 +82,14 @@ def load(path):
         return tomllib.load(file)
 
 
-def inside(box, x, y):
-    """Whether a body's middle is as good as in a solid box."""
+def inside(box, x, y, near):
+    """Whether a body's middle is in a solid box, or `near` (m) one."""
     (cx, cy, _), (wide, deep, _) = box["centre"], box["size"]
     turn = math.radians(-box["yaw"])
     dx, dy = x - cx, y - cy
     ahead = dx * math.cos(turn) - dy * math.sin(turn)
     aside = dx * math.sin(turn) + dy * math.cos(turn)
-    return abs(ahead) < wide / 2 + NEAR_SOLID and abs(aside) < deep / 2 + NEAR_SOLID
+    return abs(ahead) < wide / 2 + near and abs(aside) < deep / 2 + near
 
 
 class Episodes:
@@ -228,12 +230,15 @@ def main():
             ways.stands(who)
         elif t % 96 == 0:
             ways.walks(who, t, x, y)
-        if any(inside(box, x, y) for box in boxes):
+        beside = min(math.dist((x, y), spot[:2]) for spot in spots)
+        # A place may be near a solid thing: the knees are under the table.
+        near = 0 if beside < TAKES_IT else NEAR_SOLID
+        if any(inside(box, x, y, near) for box in boxes):
             faults.note("stands in something solid", who, t, (x, y))
         above = float(step["z"] or 0) - floor - ORIGIN > ABOVE
         if step["ground"] == "None" and t > FALLS and above:
             faults.note("has no ground", who, t, (x, y))
-        if clip in still and min(math.dist((x, y), spot[:2]) for spot in spots) > BESIDE:
+        if clip in still and beside > BESIDE:
             faults.note(f"is beside its place ({clip})", who, t, (x, y))
         yaw = int(step["yaw"])
         if t % 96 == 0:

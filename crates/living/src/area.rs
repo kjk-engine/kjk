@@ -103,6 +103,9 @@ pub struct Activity {
     /// fright. It ends where the loop of `guard` begins.
     #[serde(default)]
     pub jumps: Option<String>,
+    /// The same for the proud and the rough, who take their time.
+    #[serde(default)]
+    pub rises: Option<String>,
     /// It carries something from here to a place with the tag `to`: `lift`
     /// here, `carry` over its walk, `put` there.
     #[serde(default)]
@@ -113,6 +116,10 @@ pub struct Activity {
     /// Somebody else at the same things has to hand it over first.
     #[serde(default)]
     pub served: Option<Served>,
+    /// The clip with which one greets whoever comes to a place of the same
+    /// group.
+    #[serde(default)]
+    pub greets: Option<String>,
     /// They turn to whoever has the word.
     #[serde(default)]
     pub faces: bool,
@@ -227,6 +234,10 @@ pub struct Place {
     /// close around it: from the one where there is a way inward.
     #[serde(default)]
     pub steps: Vec<[f32; 3]>,
+    /// Other ways out from there, each like `steps`: one leaves on the side
+    /// where one goes, or away from what one fears.
+    #[serde(default)]
+    pub out: Vec<Vec<[f32; 3]>>,
     /// What one can do here (`Area::activities`).
     pub does: Vec<String>,
     /// The kinds of people who use it; empty for everybody.
@@ -256,6 +267,14 @@ impl Place {
     /// Where the way to it ends.
     pub fn begins(&self) -> [f32; 3] {
         self.steps.first().copied().unwrap_or(self.at)
+    }
+
+    /// The ways between it and where people walk: the one its user comes in by
+    /// and the others that lead out.
+    pub fn ways(&self) -> impl Iterator<Item = &[[f32; 3]]> {
+        (std::iter::once(&self.steps).chain(&self.out))
+            .filter(|way| !way.is_empty())
+            .map(Vec::as_slice)
     }
 
     /// Where its user steps next who has come to `point`, one of `steps`.
@@ -655,6 +674,8 @@ impl Area {
                 .chain(haul.flat_map(|haul| [&haul.lift, &haul.carry, &haul.put]))
                 .chain(activity.takes.iter().map(|takes| &takes.back))
                 .chain(&activity.jumps)
+                .chain(&activity.rises)
+                .chain(&activity.greets)
         });
         let of_things = (self.things.values()).flat_map(|thing| &thing.walk);
         let of_scenes = (self.scenes.iter())

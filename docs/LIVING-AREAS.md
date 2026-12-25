@@ -65,7 +65,10 @@ say with `spots` where its people go.
 A place is for one person. A bench for two people is two places. `at` is where
 the feet are, and `yaw` is the way the person faces. When objects stand close
 around a place, `steps` names the points that the person steps along, from the
-free ground inward. The person takes the same steps back when they leave.
+free ground inward. The person takes the same steps back when they leave. `out`
+lists more ways to leave, each from the free ground inward. The person then leaves
+on the way that is nearest to where they go, and somebody who is afraid leaves on
+the way that is farthest from the danger.
 
 A person who sits, leans or kneels stays exactly at the place, also when the
 furniture is nearer than their collision box is wide. Nobody else takes the place
@@ -156,7 +159,11 @@ stay. These keys need an explanation:
   already, or takes a neighbour along. A person whose company has left goes away
   as well after 6 to 15 seconds.
 - `jumps` is the animation with which a person who sits or leans is on their feet
-  in a fright. It ends in the first pose of `guard_loop`.
+  in a fright. It ends in the first pose of `guard_loop`. `rises` is the animation
+  with which somebody proud or rough gets up from the same seat. It ends in the
+  first pose of `braced_loop`.
+- `greets` is the animation that a person plays when somebody comes to a place of
+  the same furniture. The cook greets a guest with it.
 - `clips` can name more than one animation. The first one is a loop, and the
   others are played once now and then between two rounds of it. A person leans, for
   example, and rubs the neck after the first or the second round. Without the
@@ -281,6 +288,9 @@ such as a cook, goes back to it as soon as the danger is gone.
 The `[law]` table names who hears of a crime. `told` are the tags of the game's
 own characters that a witness runs to, and `sends` is the role of the people who
 then look for the player. An area without this table has no crimes.
+
+A file in `tools/living/talks` has the conversation with those people. `moves` on a
+line is the gesture of the speaker: `talks`, `insists`, `nods` or `points`.
 
 ## Animations
 

@@ -65,13 +65,16 @@ const CALM: f32 = 60.0;
 /// stand beside it and farther off.
 const HEARS_DRAWN: f32 = 10.0;
 const DRAWN: f32 = 330.0;
-const TURNS_TO_IT: [[f32; 2]; 2] = [[90.0, 380.0], [250.0, 900.0]];
+const TURNS_TO_IT: [[f32; 2]; 2] = [[90.0, 1_000.0], [250.0, 1_500.0]];
 /// How often one stands frozen for a moment before one runs.
 const FREEZES: f32 = 0.5;
 /// The clip that pushes somebody, which has an event of that name when the
 /// hands meet the other's chest, and how hard (metres a second) they push.
 pub const SHOVES: &str = "shove";
 const SHOVE: f32 = 3.4;
+/// The clip of one who has had enough of somebody: it steps up to them, chest
+/// out, and tells them to go.
+const THREATENS_BACK: &str = "square_up";
 
 /// How people get away, by `Person::tries`: what the upper body does, and
 /// whether they run.
@@ -329,7 +332,7 @@ impl Day<'_> {
         };
         match () {
             () if native => self.brushed(actor, &contact),
-            () if bumps >= most => self.has_enough(actor, &contact),
+            () if bumps >= most => self.has_enough(actor, &contact, bumps > most),
             () if contact.hard => self.stumbles(actor, &contact, seated),
             () if seated => {}
             () => self.brushed(actor, &contact),
@@ -419,12 +422,18 @@ impl Day<'_> {
         self.voice(actor, if seated { "annoyed" } else { "hurt" });
     }
 
-    /// Once too often: what it does now depends on who it is.
-    fn has_enough(&mut self, actor: usize, contact: &Contact) {
-        self.person(actor).bumps = 1;
+    /// Once too often: what it does now depends on who it is, and on whether
+    /// it has done that before (`again`).
+    fn has_enough(&mut self, actor: usize, contact: &Contact, again: bool) {
+        /// How long (ms) it keeps its eyes on them after that.
+        const STARES: u32 = 5_000;
         let toward = (contact.yaw, self.now);
         let temper = self.temper(actor);
         match temper {
+            Temper::Rough | Temper::Proud if again => {
+                self.answers(actor, &[THREATENS_BACK, "wait_crossed"], STARES, toward);
+                self.side_with_it(actor, contact.id);
+            }
             Temper::Rough => self.answers(actor, &[SHOVES, "glare"], 0, toward),
             Temper::Proud => self.answers(actor, &["argue_a"], 4_200, toward),
             Temper::Calm => self.answers(actor, &["glare", "wave_off"], 0, toward),
@@ -437,8 +446,34 @@ impl Day<'_> {
         if matches!(temper, Temper::Calm | Temper::Timid) {
             let now = self.now;
             let person = self.person(actor);
+            person.bumps = 1;
             person.leaves();
             person.frighten(now, CALM * 2.0, WARY - 1.0, contact.id);
+        }
+    }
+
+    /// The friends of `actor` who stand beside it turn to `whom`, with whom it
+    /// has a quarrel.
+    fn side_with_it(&mut self, actor: usize, whom: u32) {
+        /// How near (metres) they are, and how soon (seconds) they do it.
+        const BESIDE: f32 = 4.0;
+        const SOON: [f32; 2] = [0.4, 1.3];
+        /// How long (ms) they watch them.
+        const WATCH: u32 = 7_000;
+        let (body, kind) = (self.body(actor).clone(), self.kind(actor));
+        let friends: Vec<usize> = (self.others(actor))
+            .filter(|&other| self.kind(other) == kind && self.temper(other) == Temper::Rough)
+            .filter(|&other| matches!(self.doing(other), Doing::Stay | Doing::Stand))
+            .filter(|&other| body.way(self.body(other).at).0 < BESIDE)
+            .collect();
+        for friend in friends {
+            let Some(whom) = self.body_with(whom).map(|whom| whom.at) else {
+                return;
+            };
+            let yaw = self.body(friend).way(whom).1;
+            let soon = self.now + self.some_ms(friend, 189, SOON);
+            self.answers(friend, &["glare", "hands_hips"], WATCH, (yaw, self.now));
+            self.person(friend).turn = soon;
         }
     }
 

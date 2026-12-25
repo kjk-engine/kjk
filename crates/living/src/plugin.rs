@@ -162,7 +162,7 @@ pub(crate) struct Actor {
 
 /// The clip families that people play in every area, whatever its file says:
 /// how they walk, take a fright, and see to a crime.
-const REACTS: [&str; 43] = [
+const REACTS: [&str; 44] = [
     "aid",
     "argue_a",
     "back_off",
@@ -194,6 +194,7 @@ const REACTS: [&str; 43] = [
     "out_of_breath",
     "point_call",
     SHOVES,
+    "square_up",
     "startled",
     "stumble_back",
     "stumble_fwd",

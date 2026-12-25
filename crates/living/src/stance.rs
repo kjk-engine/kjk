@@ -32,8 +32,8 @@ const FAR: f32 = 12.0;
 const EASES: [f32; 2] = [0.6, 2.8];
 /// How long (seconds) one stands so before the first step back, and between
 /// one step and the next.
-const FIRST: [f32; 2] = [1.0, 3.6];
-const NEXT: [f32; 2] = [2.4, 6.0];
+const FIRST: [f32; 2] = [0.4, 2.4];
+const NEXT: [f32; 2] = [2.0, 5.0];
 
 impl Temper {
     /// The stances of one of this temper, who has seen the worst or not.
@@ -118,7 +118,10 @@ impl<'a> Day<'a> {
             return None;
         }
         let does = self.activity(actor)?;
-        let jumps = (does.jumps.as_ref()).and_then(|name| self.book.get(name));
+        let slow = matches!(self.temper(actor), Temper::Proud | Temper::Rough);
+        let jumps = (does.rises.as_ref().filter(|_| slow))
+            .or(does.jumps.as_ref())
+            .and_then(|name| self.book.get(name));
         let ends = || self.book.family(does.clips.first()?).end;
         jumps
             .map(|clip| (clip, true))

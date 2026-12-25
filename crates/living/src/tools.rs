@@ -393,6 +393,36 @@ impl<'a> Day<'a> {
         true
     }
 
+    /// `actor` has just begun something at its place: whoever works there and
+    /// has a greeting (`Activity::greets`) looks up from the work once the
+    /// round of its loop is over.
+    pub fn is_greeted(&mut self, actor: usize) {
+        /// How long (s) it takes to notice them.
+        const NOTICES_S: [f32; 2] = [0.4, 1.8];
+        let greets = self.group(actor).and_then(|group| {
+            self.members(group)
+                .filter(|who| *who != actor)
+                .find_map(|who| {
+                    let clip = self.book.get(self.activity(who)?.greets.as_ref()?)?;
+                    Some((who, clip.animation))
+                })
+        });
+        let notices = self.now + self.some_ms(actor, 45, NOTICES_S);
+        let Some((who, greets)) = greets else {
+            return;
+        };
+        let person = self.actors[who].person;
+        let Some(work) = self.book.played_by(person.clip).filter(|clip| clip.loops) else {
+            return;
+        };
+        if person.queue[0] == NONE {
+            let round = u64::from(work.ms.max(1));
+            let turn = person.began + (notices - person.began).div_ceil(round) * round;
+            let person = self.person(who);
+            (person.turn, person.queue[0]) = (turn, greets);
+        }
+    }
+
     /// Boxes and tools that were dropped are where they belong again after a
     /// while, once no player is near enough to see how. One that has been
     /// replaced is cleared away.

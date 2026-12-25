@@ -10,31 +10,37 @@ spoken = { kjkl_exchg_gran = 11, kjkl_exchg_tran = 22 }
 [line.stop]
 text = "Stop right there. Somebody saw what you did to one of the people on this landing, and told us."
 sounds = "angry"
+moves = "insists"
 answers = ["what", "way", "threat"]
 
 [line.price]
 text = "The Exchange looks after this landing. Scared people do not work, and they do not pay us. So you pay us instead. 300 credits, and we forget your face."
 sounds = "comment_long"
+moves = "talks"
 answers = ["pay", "poor", "persuade", "refuse"]
 
 [line.again]
 text = "Nice try. 300 credits, or you find out what happens to people who do not pay."
 sounds = "angry"
+moves = "insists"
 answers = ["pay", "poor", "refuse"]
 
 [line.paid]
 text = "Good doing business with you. Keep that weapon where it belongs, and nobody has to remember today."
 sounds = "comment"
+moves = "nods"
 does = [["a_takecredits", 300], ["a_local_set", 1]]
 
 [line.talked]
 text = "Few enough ships land here since the war. All right. Put the weapon away and keep it there. We will not talk a second time."
 sounds = "comment_long"
+moves = "talks"
 does = [["a_local_set", 2]]
 
 [line.fight]
 text = "Then we do this the other way."
 sounds = "angry_short"
+moves = "points"
 does = [["a_local_set", 3]]
 
 [answer.what]

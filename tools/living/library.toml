@@ -34,17 +34,19 @@ solid = [[[0, 0, 0.24], [0.28, 0.28, 0.48]]]
 [model.life_cardtable]
 solid = [[[0, 0, 0.37], [1.1, 1.1, 0.74]]]
 closed = [[[0, 0], [4.1, 4.1]]]
+# Between the table and a stool one steps in from the side, and out to
+# whichever side is the safe one.
 places = [
-    { id = "s", at = [0, -0.97], steps = [[2.25, -1.2]], yaw = 90, does = ["cards_a"] },
-    { id = "e", at = [0.97, 0], steps = [[2.25, -1.2], [1.1, -0.85]], yaw = 180, does = ["cards_b"] },
-    { id = "n", at = [0, 0.97], steps = [[-2.25, 1.2]], yaw = -90, does = ["cards_a"] },
-    { id = "w", at = [-0.97, 0], steps = [[-2.25, 1.2], [-1.1, 0.85]], yaw = 0, does = ["cards_b"] },
+    { id = "s", at = [0, -0.72], steps = [[2.25, -1.2], [0.55, -0.76]], out = [[[-2.25, -1.2], [-0.55, -0.76]]], yaw = 90, does = ["cards_a"] },
+    { id = "e", at = [0.72, 0], steps = [[2.25, -1.2], [0.76, -0.55]], out = [[[2.25, 1.2], [0.76, 0.55]]], yaw = 180, does = ["cards_b"] },
+    { id = "n", at = [0, 0.72], steps = [[-2.25, 1.2], [-0.55, 0.76]], out = [[[2.25, 1.2], [0.55, 0.76]]], yaw = -90, does = ["cards_a"] },
+    { id = "w", at = [-0.72, 0], steps = [[-2.25, 1.2], [-0.76, 0.55]], out = [[[-2.25, -1.2], [-0.76, -0.55]]], yaw = 0, does = ["cards_b"] },
 ]
 with = [
-    { model = "life_stool", at = [0, -1.5] },
-    { model = "life_stool", at = [1.5, 0], yaw = 20 },
-    { model = "life_stool", at = [0, 1.5], yaw = 50 },
-    { model = "life_stool", at = [-1.5, 0], yaw = 5 },
+    { model = "life_stool", at = [0, -0.96] },
+    { model = "life_stool", at = [0.96, 0], yaw = 20 },
+    { model = "life_stool", at = [0, 0.96], yaw = 50 },
+    { model = "life_stool", at = [-0.96, 0], yaw = 5 },
 ]
 
 [model.life_barrel]
@@ -283,6 +285,7 @@ listen = ["sit_easy", "sit_easy_shift"]
 stay = [80, 240]
 seated = true
 jumps = "jump_up"
+rises = "rise_up"
 eases = true
 
 [activity.sit_r]
@@ -292,6 +295,7 @@ listen = ["sit_easy", "sit_easy_shift"]
 stay = [80, 240]
 seated = true
 jumps = "jump_up"
+rises = "rise_up"
 eases = true
 
 [activity.sit_tired]
@@ -301,6 +305,7 @@ listen = ["sit_tired", "sit_tired_shift"]
 stay = [80, 240]
 seated = true
 jumps = "jump_up"
+rises = "rise_up"
 eases = true
 
 [activity.sit_drink]
@@ -308,6 +313,7 @@ clips = ["sit_tired", "drink_sit", "sit_tired_shift"]
 stay = [80, 220]
 seated = true
 jumps = "jump_up"
+rises = "rise_up"
 
 [activity.sit_ground]
 clips = ["sit_ground"]
@@ -317,20 +323,20 @@ eases = true
 
 # The word goes round the table: who has it plays a card.
 [activity.cards_a]
-clips = ["cards_a"]
-speak = ["cards_play"]
-listen = ["cards_a"]
+clips = ["cards_a", "cards_wait_a"]
+speak = ["cards_play", "cards_play", "cards_pass_a", "cards_gather_a"]
 stay = [150, 240]
 seated = true
-jumps = "jump_up"
+jumps = "cards_jump"
+rises = "cards_rise"
 
 [activity.cards_b]
-clips = ["cards_b"]
-speak = ["cards_throw"]
-listen = ["cards_b"]
+clips = ["cards_b", "cards_wait_b"]
+speak = ["cards_throw", "cards_throw", "cards_pass_b", "cards_gather_b"]
 stay = [150, 240]
 seated = true
-jumps = "jump_up"
+jumps = "cards_jump"
+rises = "cards_rise"
 
 [activity.warm]
 clips = ["warm_hands"]
@@ -385,8 +391,9 @@ listen = ["wait_crossed", "listen"]
 stay = [120, 240]
 
 [activity.cook]
-clips = ["counter_work"]
+clips = ["counter_work", "counter_taste", "counter_food", "counter_wipe"]
 stay = [180, 400]
+greets = "counter_greet"
 
 # The bowl stands on the counter. Nobody eats while there is no cook.
 [activity.eat]
@@ -408,6 +415,7 @@ clips = ["eat_sit"]
 stay = [60, 120]
 seated = true
 jumps = "jump_up"
+rises = "rise_up"
 brought = "bowl"
 
 [activity.eat_lean]

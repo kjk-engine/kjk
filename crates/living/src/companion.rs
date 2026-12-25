@@ -4,11 +4,11 @@
 
 use crate::plugin::Day;
 use crate::state::{Doing, NONE};
-use crate::view::{Body, Who, flat};
+use crate::view::{Body, Order, Who, flat};
 
 /// How long (seconds) the player has stood still before one of them settles
 /// down.
-const SETTLES: [f32; 2] = [5.0, 14.0];
+const SETTLES: [f32; 2] = [3.0, 8.0];
 /// How long they do something on the spot.
 const LOOKS: [f32; 2] = [12.0, 32.0];
 /// How far (metres) from the player a place may be that one of them goes to,
@@ -37,13 +37,25 @@ impl Day<'_> {
         }
         let person = self.actors[actor].person;
         match person.doing {
+            // Between a table and a stool it finds no way to follow anybody.
+            Doing::Stand if free && let Some(to) = self.first_steps(actor) => {
+                self.order(
+                    actor,
+                    Order::Step {
+                        to,
+                        leaves: true,
+                        anew: true,
+                        runs: true,
+                    },
+                );
+            }
             Doing::Stand => {
                 let until = self.now + self.some_ms(actor, 111, SETTLES);
                 self.person(actor).until = until;
             }
             // It gets up, unless it is wanted at once.
             Doing::Stay if free => self.get_up(actor),
-            Doing::Leave if free && self.now < person.until => {}
+            Doing::Leave if free && self.now < person.until => self.finishes(actor),
             _ => {
                 self.halt(actor);
                 self.person(actor).leaves();
@@ -51,6 +63,17 @@ impl Day<'_> {
             }
         }
         false
+    }
+
+    /// It ends what it did, though it follows somebody already: a walk would
+    /// break the clip off and carry it away.
+    fn finishes(&mut self, actor: usize) {
+        let person = self.actors[actor].person;
+        let (at, yaw) = (self.body(actor).at, self.body(actor).yaw);
+        if let Some(clip) = self.book.played_by(person.clip) {
+            self.order(actor, Order::play(clip, person.began));
+        }
+        self.order(actor, Order::Hold { at, yaw });
     }
 
     /// The player it goes with: the nearest one.

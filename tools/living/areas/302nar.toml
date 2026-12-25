@@ -6,7 +6,7 @@
 area = "302nar"
 floor = 7.2
 refuges = [[-20.0, 108.0], [4.0, 97.0], [-27.0, 126.0], [-13.0, 152.0], [-1.0, 119.0]]
-companions = ["idle", "wait", "watch"]
+companions = ["wait", "watch"]
 
 [room.302nars]
 at = [-27.5, 117.5, 0.0]

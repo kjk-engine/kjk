@@ -14,7 +14,7 @@ use sim_world::motion::{HALF_WIDTH, SOLE_Z, STAND_HEIGHT};
 use crate::area::Temper;
 use crate::plugin::Day;
 use crate::react::HEARS;
-use crate::state::{Doing, NOBODY, Stage};
+use crate::state::{Doing, Lies, NOBODY, Stage};
 use crate::view::{Body, FLOOR, Who, flat, turn};
 
 /// How far (metres) from the middle of those who talk with each other one of
@@ -126,8 +126,9 @@ impl Day<'_> {
             Temper::Calm => 4.6,
             Temper::Timid => 5.6,
         };
-        // Nor does anybody stay beside the Exchange while it has stopped one.
-        let wary = self.now < self.trouble.wary || self.trouble.stage == Stage::Talk;
+        // Nor does anybody go near one whom the Exchange looks for.
+        let wanted = matches!(self.trouble.stage, Stage::Hunt | Stage::Talk);
+        let wary = self.now < self.trouble.wary || wanted;
         let person = &self.actors[actor].person;
         let armed = |other: &Body| {
             other.armed
@@ -353,7 +354,7 @@ impl Day<'_> {
         let from = body.at_floor();
         // Who comes out from between things starts where the steps end.
         let from = match self.on_steps(actor) {
-            Some((place, _)) => place.begins(),
+            Some((begins, _)) => begins,
             None => self.way_onto(from).map_or(from, |(_, onto)| onto),
         };
         let shortest = self.way(from, onto);
@@ -486,21 +487,37 @@ impl Day<'_> {
         (points, left + self.body(actor).way(last).0)
     }
 
-    /// Who has just struck, been struck or fired where `body` hears it: every
-    /// head turns to that, a little sooner or later.
-    fn noise(&self, body: &Body) -> Option<&Body> {
-        /// How soon (ms) after it one looks up, and for how long.
+    /// Whether `body` looks up from what it does for something loud that
+    /// happened at the time `loud`: each does a little sooner or later.
+    fn looks_up(&self, body: &Body, loud: u64) -> bool {
+        /// How soon (ms) after it, and for how long.
         const SOON: f32 = 120.0;
         const LATE: f32 = 700.0;
         const LOOKS: f32 = 3_200.0;
+        let since = self.now.saturating_sub(loud) as f32;
+        let starts = SOON + LATE * hashed(loud, body.id, 187);
+        loud != 0 && (starts..starts + LOOKS).contains(&since)
+    }
+
+    /// Who has just struck, been struck or fired where `body` hears it.
+    fn noise(&self, body: &Body) -> Option<&Body> {
         self.bodies.iter().find(|other| {
-            let since = self.now.saturating_sub(other.loud) as f32;
-            let starts = SOON + LATE * hashed(other.loud, body.id, 187);
-            other.loud != 0
-                && other.id != body.id
-                && (starts..starts + LOOKS).contains(&since)
-                && body.way(other.at).0 < HEARS
+            other.id != body.id && self.looks_up(body, other.loud) && body.way(other.at).0 < HEARS
         })
+    }
+
+    /// Who has just let something fall near `body`.
+    fn clumsy(&self, body: &Body) -> Option<&Body> {
+        /// How near (metres) that is.
+        const FELL: f32 = 7.0;
+        (self.boxes.iter())
+            .filter(|lies| lies.lies == Lies::Fallen && self.looks_up(body, lies.since))
+            .filter(|lies| body.way(lies.at).0 < FELL)
+            .filter_map(|lies| {
+                let away = |other: &Body| other.way(lies.at).0;
+                (self.bodies.iter()).min_by(|a, b| away(a).total_cmp(&away(b)))
+            })
+            .find(|other| other.id != body.id)
     }
 
     /// Whom `actor` looks at now, by id.
@@ -550,6 +567,9 @@ impl Day<'_> {
             .map(|other| self.body(other))
             .find(|other| body.way(other.at).0 < HURT && ahead(other, 100.0));
         if let Some(other) = hurt.filter(|_| looks < 0.75) {
+            return other.id;
+        }
+        if let Some(other) = self.clumsy(body).filter(|other| ahead(other, 115.0)) {
             return other.id;
         }
         // Whoever runs into one of them has the eyes of those beside them.

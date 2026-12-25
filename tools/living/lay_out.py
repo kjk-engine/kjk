@@ -14,7 +14,8 @@ the same name replaces one. A `[[scene]]` is the library's scene of that `id`
 A `[model.<name>]` says of one of `shared/<name>.glb`: `solid` boxes (middle
 and size), `closed` boxes (the same, where nobody plans a way, round seats that
 stand close to a table), `places` for its users (`id`, `at`, `yaw`, `does`, ...; `steps`, the
-points one steps along between things that stand close, inward), `lamps`
+points one steps along between things that stand close, inward; `out`, other
+such ways that lead out), `lamps`
 (`at`, `colour`, `reach`, `strength`, `waver`), `embers` and `shimmers` (as a
 fires file has them), `noises` (`at`, `sounds`, `every`) and `effects` (`at`,
 `effect`, `every`), and which other models stand `with` it, all in the
@@ -197,8 +198,12 @@ def lay_out(source, out, voices):
                 continue
             own = {**place, **thing.get("places", {}), "id": f"{name}_{place['id']}"}
             own["at"] = [*turned((x, y), place["at"], yaw), z]
+            def way(steps):
+                return [[*turned((x, y), step, yaw), z] for step in steps]
             if "steps" in place:
-                own["steps"] = [[*turned((x, y), step, yaw), z] for step in place["steps"]]
+                own["steps"] = way(place["steps"])
+            if "out" in place:
+                own["out"] = [way(steps) for steps in place["out"]]
             own["yaw"] = (place["yaw"] + yaw) % 360
             own.setdefault("group", name)
             places.append(own)

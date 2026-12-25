@@ -2,8 +2,8 @@
 
 `spoken` names the conversations, each with the row of `alienvo.2da` whose
 speech is heard in it. `start` names the lines it can begin with. A
-`[line.<name>]` has its `text`, how it `sounds` (a row of `emotion.2da`), the
-`answers` to choose from and what it `does`, an `[answer.<name>]` the lines
+`[line.<name>]` has its `text`, how it `sounds` (a row of `emotion.2da`), how
+the speaker `moves` (a row of `dialoganimations.2da`), the `answers` to choose from and what it `does`, an `[answer.<name>]` the lines
 it leads `to`, of which the first that may be said is. `if` and `unless` name
 a script that decides whether an answer or a line may be said.
 """
@@ -12,6 +12,7 @@ import tomllib
 import gff
 
 NOBODY = 0xFFFFFFFF
+MOVES = {"talks": 10038, "insists": 10040, "nods": 10466, "points": 10468}
 EMOTIONS = {"angry": 1, "angry_short": 2, "comment_long": 3, "comment": 4}
 
 
@@ -47,7 +48,8 @@ def node(number, entry, way, to):
         ("Delay", "dword", NOBODY),
         ("WaitFlags", "dword", 0),
         ("CameraAngle", "dword", 0),
-        ("AnimList", "list", []),
+        ("AnimList", "list", [(0, [("Participant", "string", "OWNER"), ("Animation", "word", MOVES[move])])
+                              for move in [entry.get("moves")] if move]),
         ("Emotion", "int", EMOTIONS.get(entry.get("sounds"), 0)),
         (way, "list", to),
     ])
