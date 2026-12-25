@@ -70,6 +70,25 @@ const FORESHADOWS: f32 = 0.45;
 /// What mockery adds to the face: a smile on one side, one raised brow and
 /// narrow eyes.
 const MOCKS_SMIRK: f32 = 0.22;
+/// Scorn and a smirk lift one side of the mouth. A character who does that in
+/// every other line looks like a caricature. So only this share of the lines
+/// that call for it has it, and of the lines that mock someone. The note must
+/// give the feeling at least the third number.
+const SNEERS: [f32; 3] = [0.35, 0.6, 0.25];
+/// The least length (seconds) of a pause in which it shows.
+const SNEERS_PAUSE_S: f32 = 0.3;
+/// How long (seconds) it takes to come, how long after the start of that it
+/// begins to go, and how long that takes.
+const SNEERS_S: [f32; 3] = [0.35, 0.75, 0.6];
+/// What the face shows of it in the rest of the time: how much of the
+/// one-sided mouth, and how much of feelings that move both sides alike.
+const LEVEL: f32 = 0.18;
+const LEVEL_SCORN: [(&str, f32); 2] = [("angry", 0.35), ("disgusted", 0.2)];
+const LEVEL_SMIRK: [(&str, f32); 1] = [("smile", 0.45)];
+/// How much a character on duty looks away, turns the head to a new pose, moves
+/// the brows, how lively the voice makes the face, and how far the head moves
+/// besides its poses, as shares of the usual.
+const ON_DUTY: [f32; 5] = [0.3, 0.45, 0.6, 0.8, 0.5];
 const MOCKS_BROWS: [f32; 3] = [0.2, 0.5, 0.1];
 const MOCKS_LIDS: f32 = 0.18;
 /// How often the brows go along with a new thought, and with a phrase that
@@ -176,7 +195,12 @@ fn shown(mood: &Mood) -> BTreeMap<String, f32> {
             Some(Emotion::Sad | Emotion::Pain | Emotion::Afraid)
         )
     });
-    let fits = |name: &String| !(grave && Emotion::named(name) == Some(Emotion::Shy));
+    let on_duty = mood.way == Some(Way::Formal);
+    let fits = |name: &String| match Emotion::named(name) {
+        Some(Emotion::Shy) => !grave && !on_duty,
+        Some(Emotion::Smile | Emotion::Polite | Emotion::Smirk) => !on_duty,
+        _ => true,
+    };
     let mut all: BTreeMap<String, f32> = (feel.iter())
         .filter(|(name, _)| fits(name))
         .map(shown)
@@ -190,6 +214,83 @@ fn shown(mood: &Mood) -> BTreeMap<String, f32> {
     all.into_iter()
         .map(|(name, by)| (name, by * less))
         .collect()
+}
+
+/// `feel` with both sides of the mouth nearly alike. Scorn becomes a cold look,
+/// and a smirk becomes a small smile.
+fn level(mut feel: BTreeMap<String, f32>) -> BTreeMap<String, f32> {
+    for (one_sided, both) in [
+        ("contempt", LEVEL_SCORN.as_slice()),
+        ("smirk", LEVEL_SMIRK.as_slice()),
+    ] {
+        let Some(by) = feel.get_mut(one_sided) else {
+            continue;
+        };
+        let was = *by;
+        *by *= LEVEL;
+        for (name, share) in both {
+            let by = feel.entry((*name).to_string()).or_insert(0.0);
+            *by = by.max(share * was);
+        }
+    }
+    feel
+}
+
+/// The moment in which one side of the mouth goes up, and the one in which it
+/// comes down again: at most once in a line. While someone speaks, the sounds
+/// need the lips. So it comes in the pause after a phrase or after the last
+/// word, as with people who enjoy what they have just said.
+fn sneer(line: &Line, phrases: &[(f32, f32)], dice: &mut Dice) -> Vec<Moment> {
+    let [share, mocking, least] = SNEERS;
+    let (chance, which) = (dice.roll(), dice.roll());
+    // The end of a phrase, and when the lips are needed again.
+    let free = phrases.iter().enumerate().filter_map(|(n, (_, end))| {
+        let next = phrases.get(n + 1).map_or(f32::INFINITY, |next| next.0);
+        (next - end >= SNEERS_PAUSE_S).then_some((*end, next))
+    });
+    let free: Vec<(f32, f32)> = free.collect();
+    let mut fits = Vec::new();
+    for (n, mood) in line.moods.iter().enumerate() {
+        let strong = ["contempt", "smirk"].map(|name| mood.feel.get(name).copied().unwrap_or(0.0));
+        let mocks = mood.way == Some(Way::Mocks);
+        let calls = mocks || strong[0].max(strong[1]) >= least;
+        let chances = if mocks { mocking } else { share };
+        if !calls || mood.way == Some(Way::Formal) || chance > chances {
+            continue;
+        }
+        let starts = |mood: &Mood| line.words.get(mood.at).map(|word| word.1);
+        let Some(begins) = starts(mood) else { continue };
+        let ends = (line.moods.get(n + 1).and_then(starts)).unwrap_or(f32::INFINITY);
+        let inside = |(at, _): &&(f32, f32)| begins < *at && *at < ends;
+        fits.extend(
+            free.iter()
+                .filter(inside)
+                .map(|&(at, next)| (n, at, next.min(ends))),
+        );
+    }
+    let Some(&(n, at, next)) = fits.get((which * fits.len() as f32) as usize) else {
+        return Vec::new();
+    };
+    let feel = match n {
+        0 => shown(&line.moods[0]),
+        n => after(&line.moods[n - 1], &line.moods[n]),
+    };
+    let moment = |at: f32, over: f32, feel| Moment {
+        at: format!("@{:.2}", at.max(0.0)),
+        early: 0.0,
+        over,
+        feel: Some(feel),
+        ..Moment::default()
+    };
+    let comes = at - 0.4 * SNEERS_S[0];
+    let goes = comes + SNEERS_S[1];
+    let mut moments = vec![moment(comes, SNEERS_S[0], feel.clone())];
+    // A feeling that begins with the next phrase ends it as well.
+    let another = (line.moods.get(n + 1)).and_then(|mood| line.words.get(mood.at));
+    if another.is_none_or(|word| word.1 > next.min(goes) + 0.3) {
+        moments.push(moment(goes, SNEERS_S[2], level(feel)));
+    }
+    moments
 }
 
 /// The feelings of `now` with what is left of those in `before`.
@@ -263,6 +364,7 @@ pub fn direct(line: &Line) -> Vec<Moment> {
             .or(line.moods.first())
     };
     let mut script: Vec<Moment> = opens(line).into_iter().collect();
+    let sneer = sneer(line, &phrases, &mut Dice(dice.0 ^ 0x51ee_7a11_0c0c_a11f));
     let mut side = if dice.roll() < 0.5 { -1.0f32 } else { 1.0 };
     let first = mood_at(0);
     let shy = first.is_some_and(|mood| {
@@ -306,7 +408,13 @@ pub fn direct(line: &Line) -> Vec<Moment> {
         let mood = mood_at(from);
         let (emotion, strength) = mood.map_or((None, 0.0), |mood| strongest(&mood.feel));
         let way = mood.and_then(|mood| mood.way);
-        let manner = manner(emotion);
+        let mut manner = manner(emotion);
+        let on_duty = way == Some(Way::Formal);
+        let moves = if on_duty { ON_DUTY[1] } else { 1.0 };
+        if on_duty {
+            manner.brows = manner.brows.map(|by| by * ON_DUTY[2]);
+            manner.head = [0.5, 0.0];
+        }
         let paused = n == 0 || start - phrases[n - 1].1 > THOUGHT_S;
         let main = (stresses.iter())
             .filter(|stress| stress.main && *start <= stress.at && stress.at <= *end)
@@ -330,8 +438,9 @@ pub fn direct(line: &Line) -> Vec<Moment> {
                 at: called(line, mood.at),
                 early: 0.22,
                 over: 0.45,
-                feel: Some(after(&two[0], mood)),
+                feel: Some(level(after(&two[0], mood))),
                 lively: Some(to.lively),
+                sways: sways(two[0].way, mood.way),
                 head: Some([2.5 * dice.side(), to.head[0], to.head[1] * dice.side()]),
                 ..Moment::default()
             });
@@ -344,6 +453,7 @@ pub fn direct(line: &Line) -> Vec<Moment> {
             Some(Way::Orders | Way::Threatens) => 0.0,
             Some(Way::Recalls | Way::Hesitates) => manner.leaves + 0.3,
             Some(Way::Confides) => manner.leaves + 0.1,
+            Some(Way::Formal) => manner.leaves * ON_DUTY[0],
             _ => manner.leaves,
         };
         let leaves = leaves * if paused { 1.0 } else { LEAVES_LESS };
@@ -372,9 +482,9 @@ pub fn direct(line: &Line) -> Vec<Moment> {
         }
         let pose = |turn: f32, dice: &mut Dice| {
             [
-                turn * (0.7 + 0.6 * dice.roll()),
-                manner.head[0] + POSES_DEG[2] * dice.side(),
-                manner.head[1] * tilt + POSES_DEG[3] * dice.side(),
+                moves * turn * (0.7 + 0.6 * dice.roll()),
+                manner.head[0] + moves * POSES_DEG[2] * dice.side(),
+                manner.head[1] * tilt + moves * POSES_DEG[3] * dice.side(),
             ]
         };
         if n > 0 && long > POSES_S {
@@ -492,6 +602,7 @@ pub fn direct(line: &Line) -> Vec<Moment> {
         if let Some([inner, outer, lowers]) = brows {
             // A smirk raises one brow, and an ordinary face nearly the same.
             let one = mocks || matches!(emotion, Some(Emotion::Smirk | Emotion::Contempt));
+            let one = one && !sneer.is_empty();
             let right = if one { 0.25 } else { 1.0 };
             let hold = [
                 ("inner_brow_raiser_l", inner),
@@ -649,13 +760,26 @@ pub fn direct(line: &Line) -> Vec<Moment> {
             over: 1.1,
             look,
             head: Some([side, up - 1.0 - 1.5 * strength - sinks, tilts * tilt]),
-            feel: Some(feel),
+            feel: Some(level(feel)),
             hold: Some(hold),
             blink: (dice.roll() < 0.4).then_some(true),
             ..Moment::default()
         });
     }
+    // A script lists its feelings in the order of their times.
+    for moment in sneer {
+        let time = |moment: &Moment| line.place(&moment.at).map(|(at, _)| at - moment.early);
+        let before = |other: &Moment| other.feel.is_some() && time(other) <= time(&moment);
+        let after = script.iter().rposition(before).map_or(0, |n| n + 1);
+        script.insert(after, moment);
+    }
     script
+}
+
+/// How far the head moves from here on, if that changes.
+fn sways(before: Option<Way>, now: Option<Way>) -> Option<f32> {
+    let on_duty = |way| way == Some(Way::Formal);
+    (on_duty(before) || on_duty(now)).then_some(if on_duty(now) { ON_DUTY[4] } else { 1.0 })
 }
 
 /// The start of the line: the first feeling, and the breath before the voice.
@@ -670,12 +794,15 @@ fn opens(line: &Line) -> Option<Moment> {
     }
     let (emotion, strength) = strongest(&mood.feel);
     let manner = manner(emotion);
-    let quiet = matches!(mood.way, Some(Way::Confides | Way::Hesitates));
+    let quiet = match mood.way {
+        Some(Way::Confides | Way::Hesitates) => 0.85,
+        Some(Way::Formal) => ON_DUTY[3],
+        _ => 1.0,
+    };
     Some(Moment {
-        feel: Some(feel),
-        lively: Some(
-            (1.0 + (manner.lively - 1.0) * (0.5 + strength)) * if quiet { 0.85 } else { 1.0 },
-        ),
+        feel: Some(level(feel)),
+        lively: Some((1.0 + (manner.lively - 1.0) * (0.5 + strength)) * quiet),
+        sways: sways(None, mood.way),
         breath: Some(manner.breath * (0.75 + 0.35 * strength)),
         head: Some([0.0, manner.head[0], manner.head[1]]),
         early: 0.12,
@@ -722,6 +849,56 @@ mod tests {
             script.iter().filter_map(asks).any(|by| by > 0.3),
             "{script:?}"
         );
+    }
+
+    fn told(name: &str, by: f32, way: Option<Way>) -> Line {
+        let feel = BTreeMap::from([(name.to_string(), by)]);
+        Line {
+            moods: vec![Mood { at: 0, feel, way }],
+            ..line()
+        }
+    }
+
+    #[test]
+    fn one_side_of_the_mouth_goes_up_at_most_once_and_not_for_long() {
+        let most = |moment: &Moment| {
+            let feel = moment.feel.as_ref()?;
+            feel.get("contempt").copied()
+        };
+        let mut lines = 0;
+        for n in 0..200 {
+            let mut line = told("contempt", 0.6, None);
+            line.text.push_str(&" ".repeat(n));
+            let script = direct(&line);
+            let strong: Vec<usize> = (0..script.len())
+                .filter(|n| most(&script[*n]).is_some_and(|by| by > 0.3))
+                .collect();
+            assert!(strong.len() <= 1, "{script:?}");
+            if let [at] = strong[..] {
+                lines += 1;
+                let time = |n: usize| line.place(&script[n].at).unwrap().0;
+                let next = (at + 1..script.len()).find(|n| script[*n].feel.is_some());
+                assert!(time(next.unwrap()) - time(at) < 1.0, "{script:?}");
+            }
+        }
+        assert!((40..100).contains(&lines), "{lines} of 200 lines");
+    }
+
+    #[test]
+    fn somebody_on_duty_holds_the_head_rather_still() {
+        let sways = |way| direct(&told("angry", 0.3, way))[0].sways;
+        assert_eq!(sways(Some(Way::Formal)), Some(ON_DUTY[4]));
+        assert_eq!(sways(None), None);
+        assert_eq!(super::sways(Some(Way::Formal), None), Some(1.0));
+    }
+
+    #[test]
+    fn nobody_smiles_on_duty() {
+        for name in ["polite", "smile", "smirk"] {
+            let script = direct(&told(name, 0.6, Some(Way::Formal)));
+            let feels = script.iter().filter_map(|moment| moment.feel.as_ref());
+            assert!(feels.flatten().all(|(_, by)| *by < 0.01), "{script:?}");
+        }
     }
 
     #[test]

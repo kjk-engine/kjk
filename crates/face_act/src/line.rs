@@ -49,6 +49,10 @@ pub struct Moment {
     /// How lively the head follows the voice from here on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lively: Option<f32>,
+    /// How far the head moves on its own and with the voice from here on. 1 is
+    /// ordinary. Someone on duty holds it rather still.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sways: Option<f32>,
     /// Blinks here (true), or does not blink near here (false).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blink: Option<bool>,
@@ -81,6 +85,8 @@ pub enum Way {
     Confides,
     /// Does not mean it, or makes fun of someone.
     Mocks,
+    /// Is on duty and keeps a serious face, as a guard or an officer does.
+    Formal,
 }
 
 /// A note about how a part of the line is meant. `direct::direct` makes the

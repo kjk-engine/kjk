@@ -894,6 +894,8 @@ struct Acting {
     /// How much the face trembles.
     trembles: Level<1>,
     lively: Level<1>,
+    /// How far the head moves, as a share of the usual.
+    sways: Level<1>,
     /// Whether the character laughs at the end of the line.
     laughs: bool,
     head: Level<3>,
@@ -964,6 +966,7 @@ impl Acting {
             apart: Level(vec![(begins, 0.0, [0.0])]),
             trembles: Level(vec![(begins, 0.0, [0.0])]),
             lively: Level(vec![(begins, 0.0, [1.0])]),
+            sways: Level(vec![(begins, 0.0, [1.0])]),
             laughs: false,
             head: Level(Vec::new()),
             shake: Level(Vec::new()),
@@ -1079,6 +1082,10 @@ impl Acting {
             }
             if let Some(lively) = moment.lively {
                 acting.lively.0.push((start, over, [lively]));
+            }
+            if let Some(sways) = moment.sways {
+                let start = if first { begins - over } else { start };
+                acting.sways.0.push((start, over, [sways]));
             }
             if let Some(head) = moment.head {
                 let start = if first { begins - over } else { start };
@@ -1958,6 +1965,7 @@ pub fn perform(line: &Line) -> Take {
         }
         head[1] += nods;
         let lively = 1.0 + HEAD_LIVELY * (lively - 1.0);
+        let lively = lively * acting.sways.at(t)[0];
         for (axis, head) in head.iter_mut().enumerate() {
             *head = *head * lively + posed[axis] + if axis < 2 { along[axis] } else { 0.0 };
         }
