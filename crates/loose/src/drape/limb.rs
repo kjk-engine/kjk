@@ -5,14 +5,18 @@
 //! also when the arm swings faster than the sleeve can follow. And no line may
 //! go through any cloth, so a leg stays below its skirt.
 
-use glam::{Quat, Vec3A};
+use glam::{Quat, Vec3, Vec3A};
 use wide::f32x4;
 
 use super::cut::{LIMBS, NONE, Part};
 use super::pattern::Pattern;
-use super::skin::{Found, Seen, dot, measure, on_line};
-use super::solve::{AWAY, Contact, Facing, NEAR, Ride, SLACK, free};
+use super::skin::{Found, Seen, at_least, dot, measure, on_line};
+use super::solve::{AWAY, Contact, EVERY, Facing, HIDDEN, NEAR, Ride, SLACK, free};
 use super::{Drape, TICK};
+
+/// A search looks this many steps ahead, because the steps before the next one only know
+/// what this one finds.
+const AHEAD: f32 = EVERY as f32;
 
 /// The line through a limb has at most this many pieces. The arm of a hero body
 /// has five: two for the upper arm, the forearm, the hand and the fingers.
@@ -76,6 +80,12 @@ pub(super) struct Core {
     normal: Vec3A,
     plane: f32,
     scale: f32,
+    /// The limb and the piece of its line, the place on this piece, and how high the plane is
+    /// over that.
+    piece: [u8; 2],
+    share: f32,
+    above: f32,
+    on: Vec3A,
 }
 
 /// The inner side of a bent elbow. The forearm and the upper arm are pressed together
@@ -274,7 +284,7 @@ impl Drape {
                 }
                 return;
             }
-            Seen::Lost => {}
+            Seen::Perhaps(..) | Seen::Lost => {}
         }
         self.found_beyond[s] = Found::NOTHING;
         let line = &self.lines[limb - 1];
@@ -298,7 +308,8 @@ impl Drape {
         if start == NONE {
             return;
         }
-        let point = self.nearby.nearest(limb, Facing::ANY, start, p);
+        let near = self.near(pattern, s, limb);
+        let point = self.nearby.nearest(near, Facing::ANY, start, p);
         let k = usize::from(point);
         if along(line, usize::from(pattern.skin_piece[k])).dot(own) > SAME_WAY {
             return;
@@ -313,6 +324,101 @@ impl Drape {
             self.contacts.push(contact);
         }
         self.found_beyond[s] = Found::new(&self.skin, point, p, (far, normal));
+    }
+
+    /// When a character kneels, the heel comes to the thigh and the seat. The skirt lies
+    /// between them, and it touches two parts of the same leg. A sample has found one of them
+    /// already, and its contacts start at `first`. This finds the skin of the leg that faces
+    /// it.
+    pub(super) fn touch_bent_leg(
+        &mut self,
+        pattern: &Pattern,
+        s: usize,
+        first: usize,
+        was: Vec3A,
+        p: Vec3A,
+        base: &Contact,
+    ) {
+        /// A sample lies at most this deep in the other part, in metres.
+        const INSIDE: f32 = 0.04;
+        let last = std::mem::replace(&mut self.found_beyond[s], Found::NOTHING);
+        let deep = |contact: &Contact| contact.plane - p.dot(contact.normal);
+        let Some(own) = (self.contacts[first..].iter())
+            .filter(|contact| {
+                matches!(contact.limb, 3 | 4) && self.is_bent(usize::from(contact.limb))
+            })
+            .max_by(|a, b| deep(a).total_cmp(&deep(b)))
+        else {
+            return;
+        };
+        let (limb, way) = (usize::from(own.limb), -own.normal);
+        let room = pattern.sample_room[s][limb].max(0.0);
+        let trust = self.trust();
+        let (point, far, normal) = match last.seen_with(&self.skin, p, room + SLACK, &trust) {
+            Seen::Away => {
+                self.found_beyond[s] = last;
+                return;
+            }
+            Seen::At(far, normal) => {
+                self.found_beyond[s] = last;
+                (last.point, far, normal)
+            }
+            // The step between two searches does not look for a new part of the leg.
+            Seen::Perhaps(..) | Seen::Lost if self.is_quick() && !last.is_known() => return,
+            Seen::Perhaps(..) | Seen::Lost => {
+                let side = Facing {
+                    way,
+                    least: 0.0,
+                    hem: f32::MIN,
+                };
+                let near = self.near(pattern, s, limb);
+                let point = self.nearby.nearest(near, side, self.seeds[s][limb], p);
+                let (k, skin) = (usize::from(point), &pattern.cut.skin);
+                // Even the nearest skin that faces this side may be far away.
+                let seems = self.nearby.seems(side, &self.skin, point, p);
+                let clear = at_least(seems.min(NEAR), skin.reach[k]);
+                if clear > room + SLACK {
+                    self.found_beyond[s] = Found::away(&self.skin, point, p, clear);
+                    return;
+                }
+                let (far, normal) = measure(&self.skin, &skin.patch[k], skin.reach[k], p);
+                if self.skin.normal[k].dot(way) < 0.0 || normal.dot(way) < 0.0 || far < -INSIDE {
+                    return;
+                }
+                self.found_beyond[s] = Found::new(&self.skin, point, p, (far, normal));
+                (point, far, normal)
+            }
+        };
+        if far <= room + SLACK {
+            let contact = Contact {
+                normal,
+                from: was + self.slid[usize::from(point)],
+                plane: p.dot(normal) - far + room,
+                limb: limb as u8,
+                firm: pattern.skin_firm[usize::from(point)],
+                ..*base
+            };
+            self.contacts
+                .push(contact.gently(self.wool.out * self.haste));
+        }
+    }
+
+    /// Whether the knee of a leg is bent by more than 90 degrees.
+    pub(super) fn is_bent(&self, limb: usize) -> bool {
+        matches!(&self.lines[limb - 1][..], [thigh, shin, ..]
+            if thigh.along.dot(shin.along) < 0.0)
+    }
+
+    /// Whether the body stands on one of its legs at least. The skirt of a character who sits on
+    /// the heels lies on them, much higher than the bones would carry it, and it belongs there.
+    pub(super) fn stands(&self) -> bool {
+        /// The cosine of the angle between the thigh and the shin of a leg that stands.
+        const STRAIGHT: f32 = 0.2;
+        let legs = &self.lines[2..LIMBS - 1];
+        legs.iter().any(|line| match &line[..] {
+            [thigh, shin, ..] => thigh.along.dot(shin.along) > STRAIGHT,
+            _ => true,
+        })
     }
 
     /// Keeps the sleeves from sliding up over the elbows.
@@ -354,11 +460,18 @@ impl Drape {
                     let left = f32x4::new(*clear) - last.against(&gone);
                     *clear = left.to_array();
                     Moves {
-                        near: left.simd_le(now.against(&goes)).to_bitmask(),
+                        near: left.simd_le(now.against(&goes) * AHEAD).to_bitmask(),
                         ..goes
                     }
                 }),
         );
+        // The step between two searches goes on with what the last one found.
+        if self.is_quick() {
+            let moved = (self.kept_cores[guide].iter()).filter_map(|core| core.moved(&self.lines));
+            self.cores.extend(moved);
+            self.give_way_in_folds(pattern);
+            return;
+        }
         for limb in 1..LIMBS {
             // In some clips a hand lies in the hip. The line through it goes through the
             // skirt there, and this is right.
@@ -372,6 +485,36 @@ impl Drape {
                 self.stirred = self.stirred.max(0.7);
             }
         }
+        self.kept_cores[guide].clone_from(&self.cores);
+        self.give_way_in_folds(pattern);
+    }
+
+    /// Lets a limb give way in the same places as its skin. A character who kneels presses the
+    /// skirt with the thigh into the calf, and the cloth lies in the calf there.
+    fn give_way_in_folds(&mut self, pattern: &Pattern) {
+        /// The place of the foot in the line through a leg.
+        const FOOT: u8 = 2;
+        let mut cores = std::mem::take(&mut self.cores);
+        for core in &mut cores {
+            let samples = core
+                .points
+                .map(|k| usize::from(pattern.cut.guide_sample[usize::from(k)]));
+            let gave: Vec3A = (samples.iter().zip(core.whole))
+                .filter_map(|(&s, w)| Some(*self.gave.get(s)? * w))
+                .sum();
+            let mut gives = -gave.dot(core.normal);
+            // The foot of a character who sits on the heels lies in the seat, between the
+            // places of the samples.
+            let most = (core.above - BENT).max(0.0);
+            let closest = (0..3).max_by(|&a, &b| core.whole[a].total_cmp(&core.whole[b]));
+            let s = samples[closest.unwrap_or(0)];
+            if core.piece[0] > 2 && core.piece[1] == FOOT && gives < most && s < self.gave.len() {
+                let on = core.on + core.normal * core.above;
+                gives = gives.max(self.in_flesh(pattern, &self.skin, s, on) - HIDDEN);
+            }
+            core.plane -= gives.clamp(0.0, most);
+        }
+        self.cores = cores;
     }
 
     /// Does this for one limb, and keeps the side of the cloth that each piece of the line
@@ -393,7 +536,7 @@ impl Drape {
             let sides = &mut self.sides[t][limb - 1];
             if moves.near & (1 << (limb - 1)) == 0 {
                 if sure && !sleeve {
-                    *sides = [Side::Unknown; PIECES];
+                    *sides = [Past::UNKNOWN; PIECES];
                 }
                 continue;
             }
@@ -418,7 +561,7 @@ impl Drape {
                 let round = ids.map(|k| self.normal[usize::from(k)]);
                 (face + mix(round, weights)).normalize_or(face) * cut.outward[guide]
             };
-            let mut push = |weights: [f32; 3], normal: Vec3A, plane: f32| {
+            let mut push = |(at, on): (usize, Vec3A), weights: [f32; 3], normal: Vec3A, plane| {
                 let sum: f32 = (0..3).map(|k| weights[k] * weights[k] * free[k]).sum();
                 if sum >= 0.02 {
                     self.cores.push(Core {
@@ -428,13 +571,17 @@ impl Drape {
                         normal,
                         plane,
                         scale: (1.0 / sum).min(4.0),
+                        piece: [limb as u8, at as u8],
+                        share: share(line[at].now, on),
+                        above: plane - on.dot(normal),
+                        on,
                     });
                 }
             };
             let mut least = f32::MAX;
             let far = rows.distances(middle);
             for (at, piece) in line.iter().take(PIECES).enumerate() {
-                let side = &mut sides[at];
+                let Past { side, way: last } = &mut sides[at];
                 let room = pattern.cores[t][limb - 1][at];
                 // The cloth always lies around the pieces that run the same way as its own.
                 let around = encloses && at < bare && own.dot(piece.along) > SAME_WAY;
@@ -445,7 +592,7 @@ impl Drape {
                 }
                 let passed = matches!(side, Side::Passed(_));
                 let gap = far[at] - size - room - SLACK;
-                if gap > moves.apart + moves.long + piece.most && !passed {
+                if gap > (moves.apart + moves.long + piece.most) * AHEAD && !passed {
                     least = least.min(gap);
                     side.leave(sure && !around);
                     continue;
@@ -454,7 +601,7 @@ impl Drape {
                 let went = moves.apart
                     + (piece.strays.map(|way| way.distance(moves.way)).into_iter())
                         .fold(0.0, f32::max);
-                if gap > went && !passed {
+                if gap > went * AHEAD && !passed {
                     least = least.min(gap);
                     side.leave(sure && !around);
                     continue;
@@ -466,7 +613,7 @@ impl Drape {
                 let low = was[0].dot(up).min(was[1].dot(up)).min(was[2].dot(up));
                 let top = piece.was[0].dot(up).max(piece.was[1].dot(up));
                 let gap = low - top - room - SLACK;
-                if gap > went && !passed {
+                if gap > went * AHEAD && !passed {
                     least = least.min(gap);
                     side.leave(sure && !around);
                     continue;
@@ -492,7 +639,14 @@ impl Drape {
                     }
                     *side = Side::Known(1.0);
                 } else {
-                    side.look(gap.dot(normal), far, (open, sure, around));
+                    // The limb went through the cloth only when the way between the two turned
+                    // round. A flap that folds over in front of a leg shows it its other side too.
+                    let turned =
+                        far <= CROSSED || *last == Vec3::ZERO || gap.dot((*last).into()) < 0.0;
+                    side.look(gap.dot(normal), far, (open, sure, around), turned);
+                    if !matches!(side, Side::Passed(_)) {
+                        *last = gap.into();
+                    }
                 }
                 if let Side::Passed(own) = *side {
                     // The cloth goes back past the line to its own side.
@@ -506,14 +660,16 @@ impl Drape {
                         BENT - gap.dot(normal)
                     };
                     let up = (piece.turn * gap).dot(normal) + deep.min(back);
-                    push(weights, normal, piece.moved(from).dot(normal) + up);
+                    let on = piece.moved(from);
+                    push((at, on), weights, normal, on.dot(normal) + up);
                     continue;
                 }
                 least = least.min(far - room - SLACK);
-                if far - room - SLACK > went || far <= CROSSED {
+                if far - room - SLACK > went * AHEAD || far <= CROSSED {
                     continue;
                 }
                 let place = ids.map(|k| self.place[usize::from(k)]);
+                let way_was = gap;
                 // The line may go through another place of the triangle in this step.
                 if let Side::Known(own) = *side
                     && far < went
@@ -522,19 +678,23 @@ impl Drape {
                     let gap = mix(place, weights) - from;
                     let normal = outer(place, weights) * own;
                     let up = gap.dot(normal);
+                    let turned = gap.dot(piece.turn * way_was) < 0.0;
                     let crossed = gap.length() <= CROSSED;
-                    if !at_rim(cut.rims[t], weights) && (crossed || up < -0.5 * gap.length()) {
+                    if !at_rim(cut.rims[t], weights)
+                        && (crossed || turned && up < -0.5 * gap.length())
+                    {
                         let beyond = piece.now.map(|end| (end - from).dot(normal));
                         let beyond = beyond[0].max(beyond[1]).clamp(0.0, went);
                         let deep = if crossed { beyond } else { 0.0 };
                         let plane = from.dot(normal) + deep + room.min(far + slow);
-                        push(weights, normal, plane);
+                        push((at, from), weights, normal, plane);
                     }
                 }
                 let way = piece.turn * (gap / far);
-                let height = piece.moved(from).dot(way) + room.min(far + slow);
-                if mix(place, weights).dot(way) <= height + SLACK {
-                    push(weights, way, height);
+                let on = piece.moved(from);
+                let height = on.dot(way) + room.min(far + slow);
+                if mix(place, weights).dot(way) <= height + SLACK + went * (AHEAD - 1.0) {
+                    push((at, on), weights, way, height);
                 }
             }
             self.core_clear[t][limb - 1] = least;
@@ -570,11 +730,30 @@ pub(super) enum Side {
     Passed(f32),
 }
 
+/// The side of a triangle as the last search saw it.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Past {
+    side: Side,
+    /// The way from the line to the triangle when it was last on its own side, or zero.
+    pub way: Vec3,
+}
+
+impl Past {
+    const UNKNOWN: Past = Past {
+        side: Side::Unknown,
+        way: Vec3::ZERO,
+    };
+    const BELOW: Past = Past {
+        side: Side::Known(1.0),
+        way: Vec3::ZERO,
+    };
+}
+
 /// The sides of one triangle for each limb and each piece of its line.
-pub(super) type Sides = [[Side; PIECES]; LIMBS - 1];
+pub(super) type Sides = [[Past; PIECES]; LIMBS - 1];
 
 /// Cloth that was just put on lies around the body.
-pub(super) const BELOW: Sides = [[Side::Known(1.0); PIECES]; LIMBS - 1];
+pub(super) const BELOW: Sides = [[Past::BELOW; PIECES]; LIMBS - 1];
 
 impl Side {
     /// Forgets the side after a clear separation.
@@ -588,8 +767,9 @@ impl Side {
     /// Looks where the triangle lies now. It is `far` away from the line, and `up` of that
     /// is along its normal. `open` tells whether the closest place lies at an open edge of
     /// the cloth or at an end of the limb, `sure` whether the limb went through the cloth
-    /// nowhere else, and `around` whether the cloth always lies around this piece.
-    fn look(&mut self, up: f32, far: f32, (open, sure, around): (bool, bool, bool)) {
+    /// nowhere else, and `around` whether the cloth always lies around this piece. `turned`
+    /// tells whether the line may have gone through the triangle since the last look.
+    fn look(&mut self, up: f32, far: f32, (open, sure, around): (bool, bool, bool), turned: bool) {
         let crossed = far <= CROSSED;
         let own = match *self {
             Side::Known(own) | Side::Passed(own) => own,
@@ -601,6 +781,11 @@ impl Side {
             up if up.abs() > 0.5 * far => up.signum(),
             _ => 0.0,
         };
+        if !turned && now != 0.0 && *self != Side::Unknown {
+            // Cloth that always lies around the limb will fold back.
+            *self = Side::Known(if around { 1.0 } else { now });
+            return;
+        }
         *self = if around {
             // Cloth that hangs beside a raised leg may face the other way than the leg
             // lies. So only a line that was on the right side can have gone through.
@@ -716,9 +901,28 @@ impl Piece {
 
     /// Where a place on the piece is at the end of the step.
     fn moved(&self, p: Vec3A) -> Vec3A {
-        let [a, b] = self.was;
-        let share = (p - a).dot(b - a) / (b - a).length_squared().max(1e-12);
-        self.now[0].lerp(self.now[1], share)
+        self.now[0].lerp(self.now[1], share(self.was, p))
+    }
+}
+
+/// Where a place lies on the way from `a` to `b`: 0 at the first one, and 1 at the second one.
+fn share([a, b]: [Vec3A; 2], p: Vec3A) -> f32 {
+    (p - a).dot(b - a) / (b - a).length_squared().max(1e-12)
+}
+
+impl Core {
+    /// The same place of the cloth, after the limb moved on for a step.
+    fn moved(&self, lines: &[Vec<Piece>; LIMBS - 1]) -> Option<Core> {
+        let [limb, at] = self.piece.map(usize::from);
+        let piece = lines[limb - 1].get(at)?;
+        let normal = piece.turn * self.normal;
+        let on = piece.now[0].lerp(piece.now[1], self.share);
+        Some(Core {
+            normal,
+            plane: on.dot(normal) + self.above,
+            on,
+            ..*self
+        })
     }
 }
 

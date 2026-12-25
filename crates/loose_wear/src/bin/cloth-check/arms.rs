@@ -35,11 +35,78 @@ struct Belt {
     side: Vec3,
 }
 
+/// The hip lies at most this far out beside the loop, in metres.
+const HIP: f32 = 0.05;
+
+/// The thigh turns the hilt by at most this angle, in radians. What lies farther around the
+/// loop belongs to the belly.
+const TURNS: f32 = 1.9;
+
 /// The room between the hilt and the garment below the loose cloth, in metres. The
 /// loose cloth lies in it.
 const GAP: f32 = 0.012;
 
+/// The way of a weapon on the back through a clip, as `kjk stow-check --cloth` writes it to
+/// the file of `KJK_STOW_TRACKS`.
+#[derive(serde::Deserialize)]
+struct Track {
+    weapon: String,
+    clip: String,
+    node: String,
+    radius: f32,
+    /// Frames in a second.
+    rate: f32,
+    /// Both ends in the space of the node, for each frame.
+    ends: Vec<[[f32; 3]; 2]>,
+}
+
+/// The ways of one weapon on the back, for each clip.
+pub struct Back(Vec<(usize, Track)>);
+
+impl Back {
+    /// Reads the ways of the weapon whose name has `name` in it.
+    pub fn read(path: &std::path::Path, name: &str, ir: &ModelIr) -> Result<Back, String> {
+        let text = std::fs::read_to_string(path).map_err(|why| why.to_string())?;
+        let mut tracks = Vec::new();
+        for line in text.lines() {
+            let track: Track = serde_json::from_str(line).map_err(|why| why.to_string())?;
+            if track.weapon.contains(name) {
+                let node = (ir.node_index(&track.node)).ok_or("the body has no such bone")?;
+                tracks.push((node, track));
+            }
+        }
+        if tracks.is_empty() {
+            return Err(format!("{} has no weapon {name}", path.display()));
+        }
+        Ok(Back(tracks))
+    }
+
+    /// The weapon at a time of a clip, in seconds. None for a clip that the file does not
+    /// have.
+    fn at(&self, clip: &str, time: f64) -> Option<Prop> {
+        let (node, track) = self.0.iter().find(|(_, track)| track.clip == clip)?;
+        let last = track.ends.len().checked_sub(1)?;
+        let frame = time as f32 * track.rate;
+        // A clip that goes on starts again after its last frame.
+        let frame = if last > 0 && frame > last as f32 && matches!(clip, "walk" | "run") {
+            frame % last as f32
+        } else {
+            frame.min(last as f32)
+        };
+        let from = frame as usize;
+        let [a, b] = [from, (from + 1).min(last)].map(|k| track.ends[k]);
+        let share = frame - from as f32;
+        Some(Prop {
+            node: *node,
+            ends: [0, 1].map(|end| Vec3::from(a[end]).lerp(Vec3::from(b[end]), share)),
+            radius: track.radius,
+        })
+    }
+}
+
 pub struct Arms {
+    /// The weapon on the back takes the place of the hilt on the belt.
+    pub back: Option<Back>,
     hand: Option<usize>,
     /// The left side and the right side.
     belts: [Option<Belt>; 2],
@@ -72,6 +139,7 @@ impl Arms {
             })
         };
         Arms {
+            back: None,
             hand: node(asset_odyssey::hooks::RIGHT_HAND),
             belts: ["lthigh_g", "rthigh_g"].map(belt),
             swap,
@@ -83,13 +151,17 @@ impl Arms {
     pub fn props(
         &self,
         world: &[Affine3A],
-        time: f64,
+        (clip, time): (&str, f64),
         solid: impl Iterator<Item = Vec3>,
     ) -> Vec<Prop> {
         let mut out = Vec::new();
         let changed = self.swap && (time / SWAP) as u64 % 2 == 1;
         if let Some(node) = self.hand.filter(|_| !changed) {
             out.extend([HILT, BLADE].map(|(ends, radius)| Prop { node, ends, radius }));
+        }
+        if let Some(back) = &self.back {
+            out.extend(back.at(clip, time));
+            return out;
         }
         if let Some(belt) = &self.belts[usize::from(changed)] {
             let top = world[belt.pelvis].transform_point3(belt.loop_at);
@@ -101,24 +173,30 @@ impl Arms {
             let turn = Quat::from_rotation_arc(own, Vec3::NEG_Z);
             let (axis, angle) = turn.to_axis_angle();
             let way = Quat::from_axis_angle(axis, angle.min(1.05)) * own;
-            // How far the upper and the lower half of the hilt have to go to the side.
+            // The hip pushes the loop to the side, and the thigh turns the hilt about the loop.
             let near = HILT.1 + GAP;
-            let mut out_by = [0.0f32; 2];
-            for p in solid {
-                let d = p - top;
-                let along = d.dot(way).clamp(0.0, LONG);
-                let off = d - way * along;
-                let far = off.dot(side);
-                let beside = (off - side * far).length_squared();
-                if beside < near * near && (-0.02..0.15).contains(&far) {
-                    let half = usize::from(along > 0.5 * LONG);
-                    out_by[half] = out_by[half].max(far + (near * near - beside).sqrt());
-                }
-            }
-            let [upper, lower] = out_by;
+            let solid: Vec<Vec3> = solid.map(|p| p - top).collect();
+            let across = side.cross(way);
+            let aside = (side - way * side.dot(way)).normalize();
+            let shift = (solid.iter())
+                .filter(|d| d.dot(way).abs() < near && (-0.02..HIP).contains(&d.dot(side)))
+                .filter(|d| d.dot(across).abs() < near)
+                .map(|d| d.dot(side) + near)
+                .fold(0.0, f32::max);
+            let turn = (solid.iter())
+                .map(|d| *d - side * shift)
+                .filter_map(|d| {
+                    let beside = d.dot(across);
+                    let far = d.dot(way).hypot(d.dot(aside));
+                    let room = (near * near - beside * beside).max(0.0).sqrt();
+                    let angle = d.dot(aside).atan2(d.dot(way));
+                    (room > 0.0 && (near..LONG).contains(&far) && (0.0..TURNS).contains(&angle))
+                        .then(|| angle + (room / far).min(1.0).asin())
+                })
+                .fold(0.0, f32::max);
             let ends = [
-                top + side * upper.max(0.5 * lower),
-                top + way * LONG + side * lower.max(0.5 * upper),
+                top + side * shift,
+                top + side * shift + (way * turn.cos() + aside * turn.sin()) * LONG,
             ];
             let back = world[belt.pelvis].inverse();
             out.push(Prop {

@@ -38,9 +38,12 @@ mod bent;
 mod clock;
 mod cut;
 mod fine;
+mod foot;
+mod lead;
 mod limb;
 mod nearby;
 mod pattern;
+mod press;
 mod relax;
 mod skin;
 mod solve;
@@ -265,6 +268,7 @@ pub struct Drape {
     // The body at the time of the last step.
     world: Vec<Frame>,
     bones: Vec<Affine3A>,
+    wide: Vec<skin::Wide>,
     anchor: Frame,
     skin: Field,
     /// How far each point of the skin moved in the last step.
@@ -274,8 +278,6 @@ pub struct Drape {
     nearby: Nearby,
     clock: u32,
     capsules: Vec<solve::Capsule>,
-    /// Whether each weapon hangs on the trunk or on a leg.
-    belted: Vec<bool>,
     /// The line through the middle of each arm and leg.
     axes: [Vec<Vec3A>; LIMBS - 1],
     /// The pieces of these lines and how they moved in this step.
@@ -306,8 +308,8 @@ pub struct Drape {
     // The samples.
     /// For each guide point and limb, the group of the skin next to it.
     beside: Vec<[u16; LIMBS]>,
-    /// The least distance of each limb from the cloth around each guide point.
-    gap: Vec<[f32; LIMBS]>,
+    /// How far each limb is from the cloth around each guide point.
+    room: Vec<[nearby::Room; LIMBS]>,
     /// For each sample and limb, the point of the skin next to it.
     seeds: Vec<[u16; LIMBS]>,
     /// The way out of each limb in the last step.
@@ -315,8 +317,17 @@ pub struct Drape {
     /// How far each sample may lie inside each limb, because another limb presses the
     /// cloth into it.
     ceded: Vec<[f32; LIMBS]>,
+    /// The way by which surfaces gave way at each sample in this step, because another part of
+    /// the body presses the cloth into them.
+    gave: Vec<Vec3A>,
     /// The middle of each group of the skin.
     middles: Vec<Vec3A>,
+    /// The middles and the turns of the groups in the step before.
+    lay: (Vec<Vec3A>, Vec<Mat3A>),
+    /// Whether `Field::bent` holds what they did until this step.
+    bent: bool,
+    /// How far the cloth around each guide point is below the roof at least, in metres.
+    below_roof: Vec<f32>,
     best: Vec<[solve::Beside; LIMBS]>,
     /// The guide points in groups of four, as their x, y and z.
     rows: Vec<[wide::f32x4; 4]>,
@@ -337,6 +348,10 @@ pub struct Drape {
     aside: Vec<Vec3>,
     cloth: Field,
     sample_slid: Vec<Vec3A>,
+    /// Where each sample is before the passes of a step.
+    sample_free: Vec<Vec3A>,
+    /// How far from a limb each sample may be and still be tested against it, in metres.
+    slack: Vec<f32>,
     /// The part of each sample's place that its guide points do not move in
     /// a step.
     offsets: Vec<Vec3A>,
@@ -345,6 +360,10 @@ pub struct Drape {
     found: Vec<[Found; LIMBS]>,
     /// The same for the skin of the other half of a bent arm.
     found_beyond: Vec<Found>,
+    /// The corners of the feet next to each guide.
+    feet: Vec<foot::Feet>,
+    /// The cloth as the feet meet it in this step.
+    ahead: Field,
     /// How far each guide point of a skirt can go toward the body in this step, in metres.
     /// It is not a number until something asks for it.
     behind: Vec<f32>,
@@ -355,9 +374,15 @@ pub struct Drape {
     /// Where cloth lay on other cloth in the last step.
     layers: Vec<fine::Layer>,
     presses: Vec<relax::Press>,
+    /// Those of them that are close to their sample.
+    close_presses: Vec<relax::Press>,
     /// The guide points while the passes move them, with two more points at the end.
     work: Vec<Vec3A>,
     cores: Vec<limb::Core>,
+    /// What each garment had in it after its last search.
+    kept_cores: Vec<Vec<limb::Core>>,
+    /// The arms that the last search found beside each skirt.
+    kept_arms: Vec<Vec<solve::Arm>>,
     /// The least distance between each triangle of the guides and each limb beyond the
     /// one that matters, where it is known.
     core_clear: Vec<[f32; LIMBS - 1]>,
@@ -421,6 +446,7 @@ impl Drape {
             goes_along: false,
             world: Vec::new(),
             bones: Vec::new(),
+            wide: Vec::new(),
             anchor: Frame::IDENTITY,
             skin: pattern.skin.clone(),
             slid: vec![Vec3A::ZERO; pattern.skin.place.len()],
@@ -428,7 +454,6 @@ impl Drape {
             nearby: Nearby::new(&pattern.cut.skin, &pattern.skin.place),
             clock: 1,
             capsules: Vec::new(),
-            belted: Vec::new(),
             axes: Default::default(),
             lines: Default::default(),
             creases: Default::default(),
@@ -446,15 +471,21 @@ impl Drape {
             short: Vec::new(),
             felt: Felt::default(),
             beside: vec![[NONE; LIMBS]; count],
-            gap: vec![[0.0; LIMBS]; count],
+            room: vec![[nearby::Room::default(); LIMBS]; count],
             seeds: vec![[NONE; LIMBS]; samples],
             ways: vec![[Vec3::ZERO; LIMBS]; samples],
             ceded: vec![[0.0; LIMBS]; samples],
+            gave: vec![Vec3A::ZERO; samples],
             middles: vec![Vec3A::ZERO; pattern.cut.skin.groups.len()],
+            lay: Default::default(),
+            bent: false,
+            below_roof: Vec::new(),
             best: Vec::new(),
             rows: Vec::new(),
             found: vec![[Found::NOTHING; LIMBS]; samples],
             found_beyond: vec![Found::NOTHING; samples],
+            feet: vec![foot::Feet::default(); pattern.cut.hangs.len()],
+            ahead: Field::default(),
             behind: Vec::new(),
             found_below: vec![Found::NOTHING; below.len()],
             found_above: vec![
@@ -475,14 +506,20 @@ impl Drape {
                 normal: vec![Vec3A::Z; samples],
                 group: Vec::new(),
                 back: vec![Mat3A::IDENTITY],
+                bent: vec![[0.0; 2]],
             },
             sample_slid: vec![Vec3A::ZERO; samples],
+            sample_free: vec![Vec3A::ZERO; samples],
+            slack: vec![solve::SLACK; samples],
             offsets: vec![Vec3A::ZERO; samples],
             contacts: Vec::new(),
             layers: Vec::new(),
             presses: Vec::new(),
+            close_presses: Vec::new(),
             work: Vec::new(),
             cores: Vec::new(),
+            kept_cores: vec![Vec::new(); pattern.cut.hangs.len()],
+            kept_arms: vec![Vec::new(); pattern.cut.hangs.len()],
             core_clear: vec![[0.0; LIMBS - 1]; pattern.cut.triangles.len()],
             sides: vec![limb::BELOW; pattern.cut.triangles.len()],
             astray: vec![[false; LIMBS - 1]; pattern.cut.hangs.len()],
@@ -616,9 +653,6 @@ impl Drape {
                     }
                 }
             })
-            .collect();
-        self.belted = (self.props.iter())
-            .map(|hung| !matches!(pattern.limbs[usize::from(hung.above)], 1 | 2))
             .collect();
         self.capsules.clear();
         self.now.hung.clear();
@@ -847,6 +881,8 @@ impl Drape {
         move_all(&mut self.before);
         move_all(&mut self.skin.place);
         move_all(&mut self.cloth.place);
+        move_all(&mut self.middles);
+        self.nearby.bring(way);
         self.axes.iter_mut().for_each(|line| move_all(line));
         turn_all(&mut self.speed);
         turn_all(&mut self.gone);
@@ -856,6 +892,9 @@ impl Drape {
         turn_all(&mut self.normal);
         turn_all(&mut self.skin.normal);
         turn_all(&mut self.cloth.normal);
+        for past in self.sides.iter_mut().flatten().flatten() {
+            past.way = way.rotation * past.way;
+        }
         for capsule in &mut self.capsules {
             move_all(&mut capsule.was);
             move_all(&mut capsule.now);
@@ -943,10 +982,14 @@ impl Drape {
         self.sample_slid.fill(Vec3A::ZERO);
     }
 
-    /// Lets every sample look for the surfaces around it again.
+    /// Lets every sample look for the surfaces around it again, in the next step.
     fn forget(&mut self) {
+        self.clock = self.clock - self.clock % solve::EVERY + solve::EVERY - 2;
         self.found.fill([Found::NOTHING; LIMBS]);
         self.found_beyond.fill(Found::NOTHING);
+        self.feet.iter_mut().for_each(foot::Feet::forget);
+        self.kept_cores.iter_mut().for_each(Vec::clear);
+        self.kept_arms.iter_mut().for_each(Vec::clear);
         self.found_below.fill(Found::NOTHING);
         self.found_above.fill(Found::NOTHING);
         self.layers.clear();

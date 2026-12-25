@@ -15,7 +15,8 @@ use super::cut::{Cut, Dress, Hangs, LIMBS, NONE, PATCH, Part, Skinned, WORN, bal
 use super::limb::smooth;
 use super::limb::{BENT, PIECES, across};
 use super::orthogonal;
-use super::skin::{Field, Loads, far_squared, measure, on_line};
+use super::press::THICKEST;
+use super::skin::{Field, Loads, SkinRows, far_squared, measure, on_line};
 use super::solve::free;
 use crate::Frame;
 
@@ -32,6 +33,9 @@ pub(super) const SOFT: f32 = 0.0015;
 
 /// The distance that a sample keeps from cloth below it, in metres.
 pub(super) const LAYER: f32 = 0.009;
+
+/// The skin of a leg up to this height above the sole belongs to the foot, in metres.
+const FOOT: f32 = 0.09;
 
 /// The deepest that a sample may lie in the widest part of a body, in metres.
 const DEEP: f32 = 0.16;
@@ -202,10 +206,22 @@ pub struct Pattern {
     /// The points that stand for the body.
     pub(super) skin: Field,
     pub(super) skin_load: Loads,
+    /// The same points at rest, ready for the bones.
+    pub(super) skin_rows: SkinRows,
     /// How much each of them was raised for bent arms and legs, in metres.
     pub(super) skin_up: Vec<f32>,
     /// The piece of the line through its limb that each of them lies next to at rest.
     pub(super) skin_piece: Vec<u8>,
+    /// How far the skin of each piece of an arm reaches from the line through its middle at
+    /// most, in metres.
+    pub(super) arm_thick: [[f32; PIECES]; 2],
+    /// The skin at the last piece of each arm, and the skin of each foot.
+    pub(super) hands: [Vec<u16>; 2],
+    pub(super) feet: [Vec<u16>; 2],
+    /// Whether each of them belongs to a foot. A boot is hard, and flesh gives way to it.
+    pub(super) skin_firm: Vec<bool>,
+    /// The corners of the feet, each with the end of a foot to which it belongs.
+    pub(super) corners: Vec<(u16, usize)>,
     /// How deep a sample may lie below each of them, in metres. A deeper one
     /// is closer to the far side of the body.
     pub(super) skin_deep: Vec<f32>,
@@ -290,6 +306,11 @@ impl Pattern {
             sample_around: Vec::new(),
             sample_home: Vec::new(),
             skin_piece: Vec::new(),
+            arm_thick: [[0.0; PIECES]; 2],
+            hands: Default::default(),
+            feet: Default::default(),
+            skin_firm: Vec::new(),
+            corners: Vec::new(),
             slides: Vec::new(),
             limbs: nodes
                 .iter()
@@ -338,6 +359,7 @@ impl Pattern {
                     (1.1 * radius + 0.01).min(DEEP)
                 })
                 .collect(),
+            skin_rows: SkinRows::new(&cut.skin, &skin, &skin_load),
             skin,
             skin_load,
             skin_up,
@@ -472,12 +494,29 @@ impl Pattern {
     /// The room between the triangles of the guides and the lines through the
     /// arms and the legs.
     fn cores(&mut self) {
+        /// An arm gets thicker than at rest when it bends, by this factor.
+        const SWELLS: f32 = 1.25;
+        /// The thinnest arm that counts, in metres.
+        const THIN: f32 = 0.03;
         let cut = self.cut.clone();
         self.cores = vec![[[0.0; PIECES]; LIMBS - 1]; cut.triangles.len()];
         self.around = vec![[0; LIMBS - 1]; cut.triangles.len()];
         self.sample_around = vec![0; cut.samples.len()];
         self.sample_home = vec![NONE; cut.samples.len()];
         self.skin_piece = vec![0; self.skin.place.len()];
+        self.corners.clear();
+        self.skin_firm = vec![false; self.skin.place.len()];
+        for limb in 3..LIMBS {
+            let own = |k: &usize| usize::from(cut.skin.limb[*k]) == limb;
+            let own = || (0..self.skin.place.len()).filter(own);
+            let sole = own().map(|k| self.skin.place[k].z).fold(f32::MAX, f32::min);
+            for k in own() {
+                self.skin_firm[k] = self.skin.place[k].z < sole + FOOT;
+            }
+            let firm = own().filter(|&k| self.skin_firm[k]).map(|k| k as u16);
+            self.feet[limb - 3] = firm.collect();
+            self.find_corners(&cut, limb);
+        }
         self.hem = (cut.hangs.iter().enumerate())
             .map(|(guide, hangs)| {
                 let own = (self.guide.iter().zip(&cut.of))
@@ -513,6 +552,16 @@ impl Pattern {
                 if let Some((far, at)) = best {
                     near[at].push(far);
                     self.skin_piece[k] = at as u8;
+                }
+            }
+            if limb < 3 {
+                let last = near.len().saturating_sub(1);
+                let end = |k: &usize| usize::from(self.skin_piece[*k]) == last;
+                let hand = (0..self.skin.place.len()).filter(own).filter(end);
+                self.hands[limb - 1] = hand.map(|k| k as u16).collect();
+                for (thick, list) in self.arm_thick[limb - 1].iter_mut().zip(&near) {
+                    let most = list.iter().copied().fold(0.0, f32::max);
+                    *thick = (most * SWELLS).clamp(THIN, THICKEST);
                 }
             }
             let thick: Vec<f32> = (near.iter_mut())
@@ -911,6 +960,7 @@ fn body(cut: &Cut, dress: &Dress, slot: &[u16]) -> (Field, Loads) {
     let mut field = Field {
         group: cut.skin.group.clone(),
         back: vec![Mat3A::IDENTITY; cut.skin.groups.len()],
+        bent: vec![[0.0; 2]; cut.skin.groups.len()],
         ..Field::default()
     };
     let mut load = Loads::default();

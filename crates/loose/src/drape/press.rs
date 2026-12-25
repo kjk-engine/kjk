@@ -1,0 +1,553 @@
+//! Arms and weapons that press a skirt against the body, in the drawn cloth.
+//!
+//! The solver knows the cloth at one place for every 4 cm. A hand and a hilt are not much
+//! wider than that, so the drawn cloth beside them would still stand up and go through their
+//! sides. Real cloth lies in a shallow valley there: it goes below the arm, and it leaves the
+//! arm at a slope.
+
+use glam::{Affine3A, Vec3A, Vec4};
+use wide::f32x4;
+
+use super::Drape;
+use super::cut::{Hangs, LIMBS, NONE};
+use super::fine::{BESIDE, Placed};
+use super::limb::smooth;
+use super::pattern::{Pattern, line, walk};
+use super::skin::{Field, Found, Patch, dot, on_line};
+use super::solve::{AWAY, ends};
+use crate::Frame;
+
+/// The slope at which the cloth leaves the arm or the weapon, as the sine, the cosine and the
+/// tangent of its angle.
+const SLOPE: [f32; 3] = [0.707, 0.707, 1.0];
+
+/// No arm is thicker than this, from its middle to its skin, in metres.
+pub(super) const THICKEST: f32 = 0.065;
+
+/// The valley ends this far beside the arm or the weapon, and it gets flatter over the last
+/// part of the way, in metres.
+const WIDE: f32 = 0.08;
+const FADES: f32 = 0.03;
+
+/// How far from the cloth the body still counts, in metres.
+const DEEP: f32 = 0.07;
+
+/// Cloth that is less than this far below the arm goes down too. All of it lies in a layer of
+/// half this thickness then, and it keeps the order of its folds there. In metres.
+const LAYER: f32 = 0.004;
+
+/// The thickness of the same layer on the body, where the folds are pressed flat, in metres.
+const FLAT: f32 = 0.0005;
+
+/// The outer side of the cloth keeps this distance from the arm or the weapon, in metres.
+const CLEAR: f32 = 0.0012;
+
+/// A straight piece of an arm, or a weapon.
+pub(super) struct Rod {
+    ends: [Vec3A; 2],
+    along: Vec3A,
+    radius: f32,
+    /// The arm that it belongs to, and 0 for a weapon.
+    limb: usize,
+}
+
+/// The plane that touches the body below a sample.
+#[derive(Clone, Copy)]
+struct Ground {
+    point: u16,
+    middle: Vec3A,
+    normal: Vec3A,
+    height: f32,
+}
+
+/// What a sample tells the drawn points about the body below it.
+#[derive(Clone, Copy)]
+struct Below {
+    ground: Option<Ground>,
+    /// The plane of the ground: its normal, and its height over the origin.
+    plane: Vec4,
+    /// 1 when there is a ground, and 0 when there is none.
+    counts: f32,
+}
+
+impl Below {
+    fn of(ground: Option<Ground>) -> Below {
+        let plane = ground.map_or(Vec4::ZERO, |ground| {
+            (ground.normal).extend(ground.height - ground.middle.dot(ground.normal))
+        });
+        Below {
+            ground,
+            plane,
+            counts: f32::from(u8::from(ground.is_some())),
+        }
+    }
+}
+
+impl Rod {
+    fn new(ends: [Vec3A; 2], radius: f32, limb: usize) -> Rod {
+        Rod {
+            ends,
+            along: (ends[1] - ends[0]).normalize_or_zero(),
+            radius,
+            limb,
+        }
+    }
+
+    /// Where a place lies as the rod sees it. `up` is the direction in which its valley opens,
+    /// away from the body for cloth below the rod.
+    #[inline]
+    fn sees(&self, p: Vec3A, up: Vec3A) -> Seat {
+        let way = p - on_line(p, self.ends);
+        let (high, far) = (way.dot(up), way.length_squared());
+        Seat {
+            far,
+            high,
+            beside: (far - high * high).max(0.0).sqrt(),
+        }
+    }
+
+    /// Whether each of four places lies in the valley or less than `LAYER` below it, one bit for
+    /// each. `up` is as in `sees`, for each of them.
+    #[inline]
+    fn takes(&self, p: &[f32x4; 3], up: &[f32x4; 3]) -> u32 {
+        let same = f32x4::splat;
+        let from = self.ends[0].to_array();
+        let whole = (self.ends[1] - self.ends[0]).to_array();
+        let per = 1.0 / (self.ends[1] - self.ends[0]).length_squared().max(1e-12);
+        let gap: [f32x4; 3] = std::array::from_fn(|k| p[k] - same(from[k]));
+        let at = (dot(gap, whole.map(same)) * same(per))
+            .fast_max(f32x4::ZERO)
+            .fast_min(f32x4::ONE);
+        let way: [f32x4; 3] = std::array::from_fn(|k| gap[k] - same(whole[k]) * at);
+        let high = dot(way, *up);
+        let beside = (dot(way, way) - high * high).fast_max(f32x4::ZERO);
+        // The round part of the valley, and its slope. The valley is the lower one of the two.
+        let radius = self.radius + CLEAR;
+        let [_, cosine, tangent] = SLOPE;
+        let slope = beside.sqrt() * same(tangent) - same(radius / cosine);
+        let round = same(radius * radius) - beside;
+        let inside = beside.simd_lt(same((radius * SLOPE[0]) * (radius * SLOPE[0])));
+        let valley = inside.select(-round.fast_max(f32x4::ZERO).sqrt(), slope);
+        let near = beside.simd_lt(same((radius + WIDE) * (radius + WIDE)));
+        (near & (high - valley).simd_gt(same(-LAYER))).to_bitmask()
+    }
+
+    /// How much the valley counts at a place, when `radius` is the distance from the middle of
+    /// the rod to the cloth on it.
+    #[inline]
+    fn counts(&self, seat: &Seat, up: Vec3A, radius: f32) -> f32 {
+        // A rod that points at the body has no valley.
+        smooth((radius + WIDE - seat.beside) / FADES)
+            * smooth((0.9 - self.along.dot(up).abs()) / 0.3)
+    }
+}
+
+/// A place next to a rod.
+#[derive(Clone, Copy)]
+struct Seat {
+    /// The square of the distance from the middle of the rod.
+    far: f32,
+    /// How high it lies over the middle of the rod, and how far beside it.
+    high: f32,
+    beside: f32,
+}
+
+impl Seat {
+    /// How high the place lies over the valley. `radius` is the distance from the middle of the
+    /// rod to the cloth on it.
+    #[inline]
+    fn over(&self, radius: f32) -> f32 {
+        let [sine, cosine, tangent] = SLOPE;
+        let valley = if self.beside < radius * sine {
+            -(radius * radius - self.beside * self.beside).sqrt()
+        } else {
+            self.beside * tangent - radius / cosine
+        };
+        self.high - valley
+    }
+}
+
+impl Drape {
+    /// The arms and the weapons that may press a skirt, for the pose with these bones and
+    /// this skin.
+    pub(super) fn rods(
+        &self,
+        pattern: &Pattern,
+        (bones, skin): (&[Affine3A], &Field),
+        world: &[Frame],
+    ) -> Vec<Rod> {
+        let mut rods = Vec::new();
+        if !pattern.cut.hangs.contains(&Hangs::Skirt) {
+            return rods;
+        }
+        for limb in 1..3 {
+            let line = line(&pattern.axes[limb - 1], |bone, rest| {
+                bones[usize::from(bone)].transform_point3a(rest)
+            });
+            let thick = pattern.arm_thick[limb - 1].iter();
+            rods.extend(
+                (line.windows(2).zip(thick)).map(|(w, r)| Rod::new([w[0], w[1]], *r, limb)),
+            );
+            // The last piece ends at the tips of the fingers.
+            let Some(hand) = rods.last_mut().filter(|_| line.len() > 1) else {
+                continue;
+            };
+            let far = (pattern.hands[limb - 1].iter())
+                .map(|&k| skin.place[usize::from(k)])
+                .filter(|p| p.x < 0.5 * AWAY)
+                .map(|p| (p - hand.ends[0]).dot(hand.along))
+                .fold(f32::MIN, f32::max);
+            if far > 0.0 {
+                hand.ends[1] = hand.ends[0] + hand.along * far;
+            }
+        }
+        rods.extend((self.props.iter().zip(&self.now.hung)).map(|(hung, own)| {
+            let frame = world[usize::from(hung.above)].then(*own);
+            Rod::new(ends(frame, hung.prop.ends), hung.prop.radius, 0)
+        }));
+        rods
+    }
+
+    /// The body below a sample.
+    fn ground_of(
+        &self,
+        pattern: &Pattern,
+        skin: &Field,
+        (s, middle): (usize, Vec3A),
+        found: &mut [Found; LIMBS],
+    ) -> Option<Ground> {
+        // Only a part of the body that is nearer than the last one counts.
+        let mut far = pattern.flock_size[s] + DEEP;
+        let mut ground = None;
+        for limb in [0, 3, 4] {
+            if self.is_away(pattern, s, limb, far) {
+                continue;
+            }
+            let own = &mut found[limb];
+            if let Some((point, height, normal)) =
+                self.surface(pattern, skin, (s, limb), middle, far, own)
+            {
+                far = height;
+                ground = Some(Ground {
+                    point: point as u16,
+                    middle,
+                    normal,
+                    height,
+                });
+            }
+        }
+        ground
+    }
+
+    /// Lays the drawn cloth of a skirt over the heels and the toes like a tent. A boot has
+    /// corners that are smaller than the way between two samples. If each point only went to
+    /// the nearest side of the boot, the corner would stick out between them. `normals` are
+    /// those of the guide points.
+    pub(super) fn cover_feet(
+        &self,
+        pattern: &Pattern,
+        skin: &Field,
+        normals: &[Vec3A],
+        prime: &mut [Placed],
+    ) {
+        /// The cloth is level this far around a corner, and then it falls off as steeply as
+        /// this, in metres and as a tangent.
+        const LEVEL: f32 = 0.010;
+        const FALLS: f32 = 2.0;
+        /// The boot sticks out at most this far. When it sticks out twice as far, it goes
+        /// through an opening, and the cloth is not pushed at all. In metres.
+        const OUT: f32 = 0.035;
+        /// A corner that lies this deep in the flesh cannot be seen, in metres.
+        const HIDES: f32 = 0.006;
+        /// The middle of the foot must lie this far on one side of the cloth, in metres.
+        const SIDE: f32 = 0.02;
+        let cut = &pattern.cut;
+        if !cut.hangs.contains(&Hangs::Skirt) {
+            return;
+        }
+        let outer = |s: usize| {
+            let sample = &cut.samples[s];
+            normals[usize::from(sample.main)] * cut.outward[usize::from(sample.guide)]
+        };
+        let mut near: Vec<[f32x4; 3]> = Vec::new();
+        let mut hidden: Vec<Option<bool>> = Vec::new();
+        let mut points: Vec<(usize, Vec3A, [f32x4; 3], [f32x4; 3])> = Vec::new();
+        // How high the corners reach over a place, next to it.
+        let reach = |near: &[[f32x4; 3]], own: &[f32x4; 3], up: &[f32x4; 3]| {
+            let over = (near.iter())
+                .map(|q| {
+                    let gap: [f32x4; 3] = std::array::from_fn(|k| q[k] - own[k]);
+                    let high = dot(gap, *up);
+                    let beside = (dot(gap, gap) - high * high).fast_max(f32x4::ZERO);
+                    let falls = (beside.sqrt() - f32x4::splat(LEVEL)).fast_max(f32x4::ZERO);
+                    high - f32x4::splat(FALLS) * falls
+                })
+                .fold(f32x4::splat(f32::MIN), f32x4::fast_max);
+            over.to_array().into_iter().fold(f32::MIN, f32::max)
+        };
+        // Four corners of the foot at a time.
+        let fours = |list: &mut dyn Iterator<Item = Vec3A>, near: &mut Vec<[f32x4; 3]>| {
+            near.clear();
+            while let Some(first) = list.next() {
+                let mut four = [first; 4].map(|p| f32x4::new(p.extend(0.0).to_array()));
+                for own in &mut four[1..] {
+                    let Some(p) = list.next() else { break };
+                    *own = f32x4::new(p.extend(0.0).to_array());
+                }
+                let [x, y, z, _] = f32x4::transpose(four);
+                near.push([x, y, z]);
+            }
+        };
+        for limb in 3..LIMBS {
+            let foot: Vec<Vec3A> = (pattern.feet[limb - 3].iter())
+                .map(|&k| skin.place[usize::from(k)])
+                .filter(|p| p.x < 0.5 * AWAY)
+                .collect();
+            hidden.clear();
+            hidden.resize(foot.len(), None);
+            if foot.is_empty() {
+                continue;
+            }
+            let middle = foot.iter().sum::<Vec3A>() / foot.len() as f32;
+            let long = (foot.iter().map(|p| p.distance_squared(middle))).fold(0.0, f32::max);
+            let long = long.sqrt();
+            for (s, &(start, end)) in cut.flocks.iter().enumerate() {
+                if start == end || cut.hangs[usize::from(cut.samples[s].guide)] != Hangs::Skirt {
+                    continue;
+                }
+                let place = prime[cut.samples[s].prime as usize].place;
+                let size = pattern.flock_size[s];
+                if place.distance(middle) > long + size + 2.0 * OUT {
+                    continue;
+                }
+                let way = outer(s);
+                let side = (place - middle).dot(way);
+                if side.abs() < SIDE {
+                    continue;
+                }
+                let far = size + LEVEL + 2.0 * OUT;
+                let close = |p: &Vec3A| p.distance_squared(place) < far * far;
+                fours(&mut foot.iter().copied().filter(close), &mut near);
+                if near.is_empty() {
+                    continue;
+                }
+                let counts = side.signum() * smooth((side.abs() - SIDE) / SIDE);
+                points.clear();
+                for at in start as usize..end as usize {
+                    let (samples, weights) = &cut.blend[at];
+                    let way = (samples.iter().zip(weights).filter(|(s, _)| **s != NONE))
+                        .map(|(&s, &w)| outer(usize::from(s)) * w)
+                        .sum::<Vec3A>()
+                        .normalize_or(way)
+                        * side.signum();
+                    let (p, rest) = (prime[at].place, &pattern.prime[at]);
+                    let ([px, py, pz], up) = (p.to_array(), way.to_array().map(f32x4::splat));
+                    let own = [px, py, pz].map(f32x4::splat);
+                    if reach(&near, &own, &up) + rest.room > 0.0 {
+                        points.push((at, way, own, up));
+                    }
+                }
+                if points.is_empty() {
+                    continue;
+                }
+                // Only the corners that can be seen count.
+                let mut seen = (foot.iter().zip(&mut hidden))
+                    .filter(|(p, _)| close(p))
+                    .filter_map(|(p, hidden)| {
+                        let deep = || self.in_flesh(pattern, skin, s, *p) > HIDES;
+                        (!*hidden.get_or_insert_with(deep)).then_some(*p)
+                    });
+                fours(&mut seen, &mut near);
+                for &(at, way, own, up) in &points {
+                    let rest = &pattern.prime[at];
+                    let over = reach(&near, &own, &up) + rest.room;
+                    if over > 0.0 {
+                        let share = ((2.0 * OUT - over) / OUT).clamp(0.0, 1.0);
+                        prime[at].place += way * (over * share * counts.abs() * rest.share);
+                    }
+                }
+            }
+        }
+    }
+
+    /// How deep a point of a boot lies inside the trunk or a leg, as the heel of a character who
+    /// sits on it. The answer is 0 outside of both. `s` is a sample close to it.
+    pub(super) fn in_flesh(&self, pattern: &Pattern, skin: &Field, s: usize, p: Vec3A) -> f32 {
+        let own = &pattern.cut.skin;
+        let deep = |limb: usize| {
+            let seed = self.seeds[s][limb];
+            if seed == NONE {
+                return 0.0;
+            }
+            let k = usize::from(walk(&own.near, &skin.place, seed, p, 16));
+            let (far, _, aside) = Patch::of(skin, &own.patch[k], own.reach[k]).measure(p);
+            let counts = !pattern.skin_firm[k] && aside <= BESIDE * own.reach[k];
+            if counts { -far } else { 0.0 }
+        };
+        [0, 3, 4].map(deep).into_iter().fold(0.0, f32::max)
+    }
+
+    /// Puts the drawn cloth of a skirt below the arms and the weapons.
+    pub(super) fn press(
+        &self,
+        pattern: &Pattern,
+        (skin, rods): (&Field, &[Rod]),
+        prime: &mut [Placed],
+        found: &mut [[Found; LIMBS]],
+    ) {
+        /// The way over the valley grows at most this much faster than the way between two
+        /// places. The body turns a little from sample to sample, which adds the second number,
+        /// in metres.
+        const STEEP: f32 = 1.5;
+        const TURNS: f32 = 0.02;
+        if rods.is_empty() {
+            return;
+        }
+        let cut = &pattern.cut;
+        let middles: Vec<Vec3A> = (cut.samples.iter())
+            .map(|sample| prime[sample.prime as usize].place)
+            .collect();
+        let mut grounds: Vec<Option<Below>> = vec![None; middles.len()];
+        let mut seats: Vec<(&Rod, Seat)> = Vec::with_capacity(rods.len());
+        let mut close: Vec<&Rod> = Vec::with_capacity(rods.len());
+        // The points that a rod may take down, with the plane of the body below each of them.
+        let mut low: Vec<(usize, Vec4, f32)> = Vec::new();
+        for (s, &(start, end)) in cut.leads.iter().enumerate() {
+            let guide = usize::from(cut.samples[s].guide);
+            if start == end || cut.hangs[guide] != Hangs::Skirt {
+                continue;
+            }
+            let (middle, size) = (middles[s], pattern.flock_size[s]);
+            close.clear();
+            close.extend(rods.iter().filter(|rod| {
+                let far = size + rod.radius + WIDE;
+                on_line(middle, rod.ends).distance_squared(middle) < far * far
+            }));
+            if close.is_empty() {
+                continue;
+            }
+            let mut ground_at = |s: usize| {
+                let own = &mut found[s];
+                *grounds[s].get_or_insert_with(|| {
+                    Below::of(self.ground_of(pattern, skin, (s, middles[s]), own))
+                })
+            };
+            let Some(ground) = ground_at(s).ground else {
+                continue;
+            };
+            close.retain(|rod| {
+                let seat = rod.sees(middle, ground.normal);
+                seat.over(rod.radius + CLEAR) > -LAYER - STEEP * size - TURNS
+            });
+            if close.is_empty() {
+                continue;
+            }
+            let below = usize::from(ground.point);
+            let mut patch = None;
+            let mut arms = [const { None }; 2];
+            low.clear();
+            for first in (start as usize..end as usize).step_by(4) {
+                // The body goes smoothly from sample to sample.
+                let count = (end as usize - first).min(4);
+                let mut planes = [(Vec4::ZERO, 0.0); 4];
+                for (at, (plane, sum)) in (first..first + count).zip(&mut planes) {
+                    let (samples, weights) = &cut.blend[at];
+                    for (&s, &w) in samples.iter().zip(weights) {
+                        if s == NONE || w <= 0.0 {
+                            continue;
+                        }
+                        let below = ground_at(usize::from(s));
+                        *plane += below.plane * w;
+                        *sum += below.counts * w;
+                    }
+                }
+                let [x, y, z, _] =
+                    f32x4::transpose(planes.map(|(plane, _)| f32x4::new(plane.to_array())));
+                let long = dot([x, y, z], [x, y, z]).fast_max(f32x4::splat(1e-12));
+                let scale = f32x4::ONE / long.sqrt();
+                let up = [x * scale, y * scale, z * scale];
+                let [x, y, z, _] = f32x4::transpose(std::array::from_fn(|k| {
+                    let p = prime[(first + k).min(end as usize - 1)].place;
+                    f32x4::new(p.extend(0.0).to_array())
+                }));
+                let takes = close.iter().map(|rod| rod.takes(&[x, y, z], &up));
+                let any = takes.fold(0, |all, own| all | own);
+                low.extend((0..count).filter_map(|k| {
+                    let (plane, sum) = planes[k];
+                    (any & (1 << k) != 0 && sum > 0.0).then_some((first + k, plane, sum))
+                }));
+            }
+            for &(at, plane, sum) in &low {
+                let (placed, rest) = (&mut prime[at], &pattern.prime[at]);
+                let p = placed.place;
+                let (up, mut far) = (Vec3A::from_vec4(plane), plane.dot(p.extend(1.0)) / sum);
+                let up = up.normalize_or(Vec3A::Z);
+                seats.clear();
+                seats.extend(close.iter().filter_map(|&rod| {
+                    let seat = rod.sees(p, up);
+                    let radius = rod.radius + CLEAR;
+                    (seat.beside < radius + WIDE && seat.over(radius) > -LAYER)
+                        .then_some((rod, seat))
+                }));
+                // The planes of the samples lie above a round thigh between them. So the skin
+                // below the point counts.
+                let around = |k: usize| Patch::of(skin, &cut.skin.patch[k], cut.skin.reach[k]);
+                let (mut own, mut normal, aside) =
+                    patch.get_or_insert_with(|| around(below)).measure(p);
+                let mut k = below;
+                if aside > BESIDE * cut.skin.reach[k] {
+                    k = usize::from(walk(&cut.skin.near, &skin.place, ground.point, p, 12));
+                    (own, normal, _) = around(k).measure(p);
+                }
+                if normal.dot(up) > 0.5 && cut.encloses(guide, usize::from(cut.skin.limb[k])) {
+                    far = own;
+                }
+                // The heights go into the layer below the valley, and none of them changes
+                // places with another one.
+                let into = |over: f32, layer: f32| over.max(0.0).powi(2) / (over.max(0.0) + layer);
+                // The body holds the cloth up.
+                let most = into(far - rest.room, FLAT);
+                if most <= 0.0 {
+                    continue;
+                }
+                let mut drop = 0.0f32;
+                // How far the point is from the skin of each arm.
+                let mut apart = [None; 2];
+                for (rod, seat) in &seats {
+                    let mut radius = rod.radius;
+                    if rod.limb > 0 {
+                        let arm = arms[rod.limb - 1].get_or_insert_with(|| {
+                            let far = size + THICKEST + WIDE;
+                            let seed = self.seeds[s][rod.limb];
+                            (seed != NONE)
+                                .then(|| walk(&cut.skin.near, &skin.place, seed, middle, 12))
+                                .filter(|&k| {
+                                    let place = skin.place[usize::from(k)];
+                                    place.distance_squared(middle) < far * far
+                                })
+                                .map(|k| (k, around(usize::from(k))))
+                        });
+                        let Some((k, patch)) = arm.as_mut() else {
+                            continue;
+                        };
+                        let far = *apart[rod.limb - 1].get_or_insert_with(|| {
+                            let (far, _, aside) = patch.measure(p);
+                            if aside > BESIDE * cut.skin.reach[usize::from(*k)] {
+                                // The points next to this one mostly lie on the same skin.
+                                *k = walk(&cut.skin.near, &skin.place, *k, p, 12);
+                                *patch = around(usize::from(*k));
+                                return patch.measure(p).0;
+                            }
+                            far
+                        });
+                        radius = (seat.far.sqrt() - far).clamp(0.01, THICKEST);
+                    }
+                    let over = seat.over(radius + CLEAR);
+                    let counts = rod.counts(seat, up, radius + CLEAR);
+                    drop = drop.max(into(over + LAYER, 0.5 * LAYER).min(most) * counts);
+                }
+                placed.place -= up * (drop * rest.share);
+            }
+        }
+    }
+}

@@ -7,6 +7,7 @@ use std::ops::Range;
 use glam::{Mat4, Vec3};
 use wide::f32x4;
 
+use super::lead::{Follows, Spot, lead};
 use super::relax::{Four, Pair};
 use super::solve::free;
 
@@ -183,6 +184,8 @@ pub(super) struct Prime {
     pub like: u32,
     /// The sample that lies closest on the same side of the cloth.
     pub sample: u16,
+    /// Whether it is tested against the body on its own. See `lead`.
+    pub leads: bool,
 }
 
 /// A drawn point of a fine mesh: its number in the mesh, and the prime point
@@ -277,6 +280,12 @@ pub struct Cut {
     pub(super) prime: Vec<Prime>,
     /// The prime points of each sample are a range of `prime`.
     pub(super) flocks: Vec<(u32, u32)>,
+    /// The leading points of each sample, at the start of its range in `flocks`.
+    pub(super) leads: Vec<(u32, u32)>,
+    /// For each prime point that does not lead, the leading points around it.
+    pub(super) follows: Vec<Follows>,
+    /// The samples whose leading points take points of each sample along.
+    pub(super) led_by: Vec<Vec<u16>>,
     /// For each prime point, the samples around it and how much each of them
     /// counts. The first one is its own sample.
     pub(super) blend: Vec<([u16; 4], [f32; 4])>,
@@ -297,7 +306,7 @@ pub struct Cut {
 const TWIN: f32 = 0.0026;
 
 /// The distance between the samples, in metres.
-pub(super) const SAMPLE: f32 = 0.042;
+pub(super) const SAMPLE: f32 = 0.052;
 
 /// How far a garment may stand off the skin and still make the body thicker,
 /// in metres.
@@ -572,6 +581,7 @@ impl Cut {
                         point: i as u32,
                         like: i as u32,
                         sample: NONE,
+                        leads: false,
                     });
                     let new = self.prime.len() as u32 - 1;
                     boxes.entry(at).or_default().push(new);
@@ -618,6 +628,7 @@ impl Cut {
                         point: i as u32,
                         like: beside[i] as u32,
                         sample: NONE,
+                        leads: false,
                     });
                 }
             }
@@ -633,10 +644,13 @@ impl Cut {
         Ok(())
     }
 
-    /// Puts the prime points of each sample side by side.
+    /// Puts the prime points of each sample side by side, and the leading ones first.
     fn sort(&mut self) {
         let mut order: Vec<u32> = (0..self.prime.len() as u32).collect();
-        order.sort_by_key(|&k| (self.prime[k as usize].sample, k));
+        order.sort_by_key(|&k| {
+            let prime = &self.prime[k as usize];
+            (prime.sample, !prime.leads, k)
+        });
         let mut new = vec![0u32; order.len()];
         for (at, &k) in order.iter().enumerate() {
             new[k as usize] = at as u32;
@@ -648,16 +662,36 @@ impl Cut {
         for drawn in self.drawn.iter_mut().flatten() {
             drawn.prime = new[drawn.prime as usize];
         }
+        self.follows = (order.iter())
+            .map(|&k| self.follows[k as usize])
+            .map(|(links, weights)| (links.map(|k| new[k as usize]), weights))
+            .collect();
         self.flocks = vec![(0, 0); self.samples.len()];
+        self.leads = self.flocks.clone();
         for (at, prime) in self.prime.iter().enumerate() {
-            let Some(range) = self.flocks.get_mut(usize::from(prime.sample)) else {
+            let s = usize::from(prime.sample);
+            let Some(range) = self.flocks.get_mut(s) else {
                 continue;
             };
             if range.0 == range.1 {
                 *range = (at as u32, at as u32);
+                self.leads[s] = *range;
             }
             range.1 = at as u32 + 1;
+            if prime.leads {
+                self.leads[s].1 = range.1;
+            }
         }
+        self.led_by = (self.leads.iter().zip(&self.flocks))
+            .map(|(&(_, start), &(_, end))| {
+                let links = (self.follows[start as usize..end as usize].iter())
+                    .flat_map(|(links, _)| links.map(|k| self.prime[k as usize].sample));
+                let mut samples: Vec<u16> = links.collect();
+                samples.sort_unstable();
+                samples.dedup();
+                samples
+            })
+            .collect();
     }
 
     /// Finds the samples around each prime point. The weights go to 0 at the
@@ -775,6 +809,39 @@ impl Cut {
         normals
     }
 
+    /// The slits that end inside the cloth, such as the vent at the back of a skirt. Two
+    /// open edges meet at the end of such a slit, and the cloth lies all around it.
+    fn slits(&self, points: &[Vec3], normals: &[Vec3]) -> Vec<Slit> {
+        /// The end of a slit has more cloth around it than this, in radians. A point at a
+        /// straight edge has half a turn, and a corner of the cloth has less.
+        const AROUND: f32 = 5.0;
+        let mut angle = vec![0.0f32; points.len()];
+        let mut edges: HashMap<[u16; 2], u32> = HashMap::new();
+        for t in &self.triangles {
+            for k in 0..3 {
+                let [a, b, c] = [0, 1, 2].map(|by| t[(k + by) % 3]);
+                let way = |to: u16| points[usize::from(to)] - points[usize::from(a)];
+                angle[usize::from(a)] += way(b).angle_between(way(c));
+                *edges.entry([a.min(b), a.max(b)]).or_default() += 1;
+            }
+        }
+        (0..points.len())
+            .filter(|&k| angle[k] > AROUND)
+            .filter_map(|k| {
+                let sides = (edges.iter())
+                    .filter(|(ends, count)| **count == 1 && ends.contains(&(k as u16)))
+                    .map(|(ends, _)| usize::from(ends[0] + ends[1]) - k)
+                    .map(|to| (points[to] - points[k]).normalize_or_zero());
+                let along = sides.sum::<Vec3>().normalize_or_zero();
+                (along != Vec3::ZERO).then(|| Slit {
+                    end: points[k],
+                    along,
+                    across: along.cross(normals[k]).normalize_or_zero(),
+                })
+            })
+            .collect()
+    }
+
     /// The guide points that are no more than two edges away from each one, in order. The
     /// two sides of a slit lie close to each other at rest, but they move apart.
     fn joined(&self) -> Vec<Vec<u16>> {
@@ -797,9 +864,19 @@ impl Cut {
     /// cloth. A sample stands only for the cloth that it is connected to.
     fn pick(&mut self, dress: &Dress) {
         let guides = dress.guides.len();
-        let joined = self.joined();
-        let joined = |a: u16, b: u16| joined[usize::from(a)].binary_search(&b).is_ok();
+        let points: Vec<Vec3> = (dress.guides.iter())
+            .flat_map(|g| g.sheet.points.iter().copied())
+            .collect();
         let away = self.away(dress);
+        let slits = self.slits(&points, &away);
+        let joined = self.joined();
+        // Whether two places on the cloth hang together. Each has its main guide point and
+        // its place on the guide, because the two sides of a slit may lie on each other in
+        // the fine mesh.
+        let joined = |(a, p): (u16, Vec3), (b, q): (u16, Vec3)| {
+            joined[usize::from(a)].binary_search(&b).is_ok()
+                && !slits.iter().any(|slit| slit.parts(p, q))
+        };
         let place = |prime: &Prime| {
             let fine = &dress.fine[usize::from(prime.mesh)];
             let i = prime.point as usize;
@@ -817,7 +894,7 @@ impl Cut {
                 fine.mesh.points[i],
                 fine.mesh.normals[i] * outer,
                 outer,
-                main as u16,
+                (main as u16, on_guide(links, carry, &points)),
             )
         };
         let mut members: Vec<Vec<u32>> = vec![Vec::new(); guides];
@@ -826,6 +903,7 @@ impl Cut {
             let guide = self.of[fine.links[prime.point as usize][0] as usize];
             members[usize::from(guide)].push(at as u32);
         }
+        self.follows = vec![([0; 4], [0.0; 4]); self.prime.len()];
         let mut near = Vec::new();
         let mut patch = Vec::new();
         for (guide, members) in members.iter().enumerate() {
@@ -851,7 +929,7 @@ impl Cut {
                 .map(|&k| (near_rim(place(&self.prime[k as usize]).0), k))
                 .collect();
             order.sort_by(|a, b| a.0.total_cmp(&b.0));
-            let mut taken: HashMap<[i32; 3], Vec<(Vec3, u16)>> = HashMap::new();
+            let mut taken: HashMap<[i32; 3], Vec<(Vec3, (u16, Vec3))>> = HashMap::new();
             for (_, k) in order {
                 let (p, _, outer, main) = place(&self.prime[k as usize]);
                 let cell = (p / SAMPLE).floor().as_ivec3().to_array();
@@ -869,13 +947,13 @@ impl Cut {
                 self.samples.push(Sample {
                     prime: k,
                     guide: guide as u16,
-                    main,
+                    main: main.0,
                     outer,
                 });
             }
             let prime = &self.prime;
             self.samples[start..].sort_by_key(|s| along(place(&prime[s.prime as usize]).0));
-            let own: Vec<(Vec3, Vec3, u16)> = (self.samples[start..].iter())
+            let own: Vec<(Vec3, Vec3, (u16, Vec3))> = (self.samples[start..].iter())
                 .map(|s| place(&self.prime[s.prime as usize]))
                 .map(|(p, n, _, main)| (p, n, main))
                 .collect();
@@ -890,6 +968,26 @@ impl Cut {
                     })
                     .min_by(|a, b| a.0.total_cmp(&b.0));
                 self.prime[k as usize].sample = best.map_or(NONE, |(_, at)| (start + at) as u16);
+            }
+            let spots: Vec<Spot> = (members.iter())
+                .map(|&k| place(&self.prime[k as usize]))
+                .map(|(place, normal, outer, main)| Spot {
+                    place,
+                    normal: normal * outer,
+                    main,
+                })
+                .collect();
+            // The samples lead, and then the points at the open edges come first.
+            let sampled: Vec<u32> = self.samples[start..].iter().map(|s| s.prime).collect();
+            let mut order: Vec<(bool, f32, u32)> = (members.iter().zip(&spots).enumerate())
+                .map(|(at, (k, spot))| (!sampled.contains(k), near_rim(spot.place), at as u32))
+                .collect();
+            order.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
+            let order: Vec<u32> = order.iter().map(|x| x.2).collect();
+            let follows = lead(&spots, &order, |a, b| joined(a, b));
+            for (at, (&k, (links, weights))) in members.iter().zip(follows).enumerate() {
+                self.prime[k as usize].leads = links[0] as usize == at;
+                self.follows[k as usize] = (links.map(|k| members[k as usize]), weights);
             }
             for (p, n, main) in &own {
                 let mut list: Vec<(f32, u16)> = (own.iter().enumerate())
@@ -915,7 +1013,11 @@ impl Cut {
                 let p = dress.guides[guide].sheet.points[k - first];
                 let best = (own.iter().enumerate())
                     .map(|(at, (q, _, main))| {
-                        let apart = if joined(k as u16, *main) { 0.0 } else { 1.0 };
+                        let apart = if joined((k as u16, p), *main) {
+                            0.0
+                        } else {
+                            1.0
+                        };
                         (q.distance_squared(p) + apart, at)
                     })
                     .min_by(|a, b| a.0.total_cmp(&b.0))
@@ -1203,6 +1305,30 @@ impl Ord for Next {
     }
 }
 
+/// A slit that ends inside the cloth.
+struct Slit {
+    end: Vec3,
+    /// The way from its end to the edge of the cloth, and the way from one side to the other.
+    along: Vec3,
+    across: Vec3,
+}
+
+impl Slit {
+    /// Whether the slit lies between two places on the guide.
+    fn parts(&self, p: Vec3, q: Vec3) -> bool {
+        let (p, q) = (p - self.end, q - self.end);
+        let (a, b) = (p.dot(self.across), q.dot(self.across));
+        a * b < 0.0 && p.lerp(q, a / (a - b)).dot(self.along) > 0.0
+    }
+}
+
+/// The place on the guide of a point that these guide points carry.
+fn on_guide(links: &[u32; 4], carry: &[f32; 4], points: &[Vec3]) -> Vec3 {
+    let all = links.iter().zip(carry);
+    let sum: Vec3 = all.clone().map(|(&k, &w)| points[k as usize] * w).sum();
+    sum / all.map(|(_, w)| w).sum::<f32>().max(1e-6)
+}
+
 /// The first numbers of a list in an array of fixed size.
 fn first_of<const N: usize>(list: impl Iterator<Item = u16>) -> [u16; N] {
     let mut out = [NONE; N];
@@ -1225,7 +1351,7 @@ fn along(p: Vec3) -> u32 {
 }
 
 /// The boxes around a box, with the box itself.
-fn cube([x, y, z]: [i32; 3]) -> impl Iterator<Item = [i32; 3]> {
+pub(super) fn cube([x, y, z]: [i32; 3]) -> impl Iterator<Item = [i32; 3]> {
     (x - 1..=x + 1).flat_map(move |x| {
         (y - 1..=y + 1).flat_map(move |y| (z - 1..=z + 1).map(move |z| [x, y, z]))
     })

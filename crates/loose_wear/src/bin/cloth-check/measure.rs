@@ -1,7 +1,6 @@
 //! Plays one clip at one frame rate and measures the cloth in every frame.
 
 use std::collections::BTreeSet;
-use std::time::Instant;
 
 use character_gen::cloth::Kind;
 use glam::{Affine3A, Vec3};
@@ -11,9 +10,10 @@ use loose::drape::{Prop, TICK};
 use loose_wear::Wearing;
 use loose_wear::skin::to_mat4;
 
-use crate::arms::Arms;
+use crate::arms::{Arms, Back};
 use crate::cast::Cast;
 use crate::clips::Clip;
+use crate::cost::{Costs, Watch};
 use crate::draw::Piece;
 use crate::seen::{DOT, Eyes, LIMIT, Look, Paper, Weapon};
 use crate::surface::{Skin, Surface};
@@ -129,6 +129,11 @@ pub struct Seen {
     /// The mean number of dots with a fault in a frame, by what shows there and by how
     /// deep it lies (`seen::Sorts`).
     pub sorts: [[f32; 5]; 6],
+    /// The largest share, the frames over the limit in percent and the longest time over it
+    /// in seconds, when the skin below the floor is left out.
+    pub worst_above_floor: f32,
+    pub frames_above_floor: f32,
+    pub longest_above_floor_s: f32,
 }
 
 #[derive(Default, Clone, serde::Serialize)]
@@ -383,7 +388,7 @@ impl<'a> Stage<'a> {
     }
 
     /// Gives the body its weapons. `swap` tells whether they change all the time.
-    pub fn arm(&mut self, swap: bool) {
+    pub fn arm(&mut self, swap: bool, back: Option<Back>) {
         let ir = &self.cast.ir;
         let world: Vec<Affine3A> = (ir.nodes.iter())
             .map(|node| Affine3A::from_mat4(to_mat4(&node.world)))
@@ -392,7 +397,9 @@ impl<'a> Stage<'a> {
             .flat_map(|skin| &ir.meshes[skin.mesh].positions)
             .map(|p| Vec3::from_array(*p))
             .collect();
-        self.arms = Some(Arms::new(ir, &world, &points, swap));
+        let mut arms = Arms::new(ir, &world, &points, swap);
+        arms.back = back;
+        self.arms = Some(arms);
     }
 
     /// Gives the cloth the poses at the times of its steps in the frame that ends at
@@ -440,7 +447,12 @@ impl<'a> Stage<'a> {
     }
 
     /// The weapons in a pose.
-    fn props(&self, world: &[Affine3A], time: f64, posed: &[Vec<(Vec3, Vec3)>]) -> Vec<Prop> {
+    fn props(
+        &self,
+        world: &[Affine3A],
+        time: (&str, f64),
+        posed: &[Vec<(Vec3, Vec3)>],
+    ) -> Vec<Prop> {
         let Some(arms) = &self.arms else {
             return Vec::new();
         };
@@ -513,6 +525,7 @@ impl<'a> Stage<'a> {
         let mut raised = (0usize, 0.0f32, 0usize);
         let mut paper = Paper::new(self.names.len());
         let (mut seen_sum, mut over, mut over_since) = (0.0f64, 0usize, None::<f64>);
+        let (mut over_above, mut above_since) = (0usize, None::<f64>);
         for frame in 0..=frames {
             let time = frame as f64 / f64::from(fps);
             let locals = clip.pose(&cast.ir, time as f32);
@@ -523,7 +536,8 @@ impl<'a> Stage<'a> {
             for skin in &self.skins {
                 posed[skin.mesh] = skin.posed(&world);
             }
-            let props = self.props(&world, time, &posed);
+            posed.extend(cast.head.iter().map(|head| head.posed(&world)));
+            let props = self.props(&world, (&clip.name, time), &posed);
             wearing.set_props(&props);
             wearing.set_wind(if GUST.contains(&time) {
                 self.gust
@@ -688,6 +702,15 @@ impl<'a> Stage<'a> {
             } else {
                 over_since = None;
             }
+            let above = look.share_above_floor();
+            report.seen.worst_above_floor = report.seen.worst_above_floor.max(above * 100.0);
+            if above > LIMIT {
+                over_above += 1;
+                let long = (time - *above_since.get_or_insert(time)) as f32 + 1.0 / fps as f32;
+                report.seen.longest_above_floor_s = report.seen.longest_above_floor_s.max(long);
+            } else {
+                above_since = None;
+            }
             report.seen.spot = report.seen.spot.max(look.spot);
             for (all, own) in report.seen.sorts.iter_mut().zip(look.sorts) {
                 all.iter_mut().zip(own).for_each(|(a, b)| *a += b as f32);
@@ -845,6 +868,7 @@ impl<'a> Stage<'a> {
         report.climbs_mm = raised.1 / raised.2.max(1) as f32 * 1000.0;
         report.seen.mean = (seen_sum / (frames + 1) as f64) as f32 * 100.0;
         report.seen.frames = over as f32 / (frames + 1) as f32 * 100.0;
+        report.seen.frames_above_floor = over_above as f32 / (frames + 1) as f32 * 100.0;
         for all in report.seen.sorts.iter_mut().flatten() {
             *all /= (frames + 1) as f32;
         }
@@ -880,25 +904,30 @@ impl<'a> Stage<'a> {
             .collect()
     }
 
-    /// Steps the cloth through the clip three times without any measurement,
-    /// and returns the least time that each frame took, in milliseconds. The
-    /// least time leaves out the moments when other programs held this one up. The
-    /// second list has the pose, the skin, the contacts, the passes and the drawing, each
-    /// as the sum of all frames.
-    pub fn time(&self, clip: &Clip, fps: u32) -> (Vec<f32>, [f32; 5]) {
+    /// Steps the cloth through the clip several times without any measurement, and tells how
+    /// long that took.
+    pub fn time(&self, clip: &Clip, fps: u32, runs: usize) -> Costs {
         let least = |a: &mut [f32], b: &[f32]| {
             a.iter_mut().zip(b).for_each(|(a, b)| *a = a.min(*b));
         };
-        let mut out = self.run(clip, fps);
-        for _ in 0..2 {
-            let next = self.run(clip, fps);
-            least(&mut out.0, &next.0);
-            least(&mut out.1, &next.1);
+        let mut out: Option<Costs> = None;
+        for _ in 0..runs.max(1) {
+            let (took, parts) = self.run(clip, fps);
+            let [clock, own] = [0, 1].map(|k| took.iter().map(|took| took[k]).collect::<Vec<_>>());
+            let all = out.get_or_insert_with(|| Costs {
+                clock: clock.clone(),
+                runs: Vec::new(),
+                parts,
+            });
+            least(&mut all.clock, &clock);
+            least(&mut all.parts, &parts);
+            all.runs.push(own);
         }
-        out
+        out.expect("the clip ran")
     }
 
-    fn run(&self, clip: &Clip, fps: u32) -> (Vec<f32>, [f32; 5]) {
+    /// The time of each frame by the clock and on the processor, and the sums of the parts.
+    fn run(&self, clip: &Clip, fps: u32) -> (Vec<[f32; 2]>, [f32; 5]) {
         let mut wearing = Wearing::new(&self.cast.model);
         let nodes: Vec<usize> = (0..self.cast.ir.nodes.len()).collect();
         let frames = (clip.length() * fps as f32).ceil() as usize;
@@ -914,12 +943,12 @@ impl<'a> Stage<'a> {
                     for skin in &self.skins {
                         posed[skin.mesh] = skin.posed(&world);
                     }
-                    wearing.set_props(&self.props(&world, f64::from(time), &posed));
+                    wearing.set_props(&self.props(&world, (&clip.name, f64::from(time)), &posed));
                 }
                 self.between(&mut wearing, clip, step, f64::from(time), &nodes);
-                let start = Instant::now();
+                let watch = Watch::start();
                 wearing.step(step, (place, Some(0.0), 0.0), &nodes, |n| Some(locals[n]));
-                let took = start.elapsed().as_secs_f32() * 1e3;
+                let took = watch.stop();
                 if frame == 0 {
                     wearing.watch();
                 }

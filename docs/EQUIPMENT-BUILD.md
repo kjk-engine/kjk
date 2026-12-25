@@ -130,18 +130,23 @@ These functions change a model or its cloth later.
 - `share` goes from 0 to 1 over 3 to 5 cm at the seam. A point in between lies between the place that the bones give it and the place that the guide gives it.
 - The guide lies in the middle of the cloth. The lining and the outer side follow the same guide points with the same weights, so they keep their distance.
 - The guide has its folds only as width. Small folds belong into the fine mesh.
+- The edges of the fine mesh are at most about 35 mm long. A flat triangle with an edge of 10 cm goes up to 1 cm deep into a knee or the seat, although all of its corners lie outside. The light meshes of the robes B and I have no longer edges, see `even.py`. `to_game.py` cuts the long edges of all other moving cloth, see `shorter.py`.
 - A point with a `share` of 0 needs no links. If its links are missing, the engine takes those of the nearest loose point of the same mesh, so that the seam stays closed.
 
 ### How the cloth finds the body
 
 - The engine knows the skin and the garments below the cloth as a smooth surface through about 1200 points. Each arm and each leg is one part of it, and the trunk with the neck and the head is another part.
 - This surface is fitted to the body at rest and in three other poses, with bent elbows, hips and knees and with turned and raised arms. In all of them it covers the true skin.
-- Each guide has test points about 42 mm apart. Each of them keeps its distance from the surface, from weapons, from the floor and from the cloth below it.
-- The engine also knows a line through the middle of each arm and each leg. A skirt remembers on which side of its cloth a leg belongs. When the leg gets to the other side, the cloth goes back past it.
+- Each guide has test points about 52 mm apart. Each of them keeps its distance from the surface, from weapons, from the floor and from the cloth below it.
+- The engine works in steps of 1/120 second. The test points look for the nearest place of the body in every third step. In the two steps between, they keep the place that they found and move with it. A test point that was pulled farther than it had looked is tested a second time in the same step. This happens when the body gets faster within one step and the belt pulls the skirt after it.
+- The heel and the toes of each boot have corners of their own, because a heel is narrower than the distance between two test points. Each boot remembers on which side of the cloth it stands. A boot that stood beside a flap comes under it as soon as one of its corners lies more than 10 mm below the cloth, for example when the flap swings up over the heel in a sprint.
+- The engine also knows a line through the middle of each arm and each leg. A skirt remembers on which side of its cloth a leg belongs. When the leg gets to the other side, the cloth goes back past it. The leg counts as gone through only when the way from the leg to the cloth has turned round. A flap that folds over on top of a lifted thigh also shows its other side to the leg, but the way to it stays the same, so the cloth may lie there.
 - The skirt of an upright body stays below a cone around the belt. The cone opens upwards by 30 degrees. A kick or a jump can therefore lift the skirt to the side, but the first rows of the cloth cannot turn over the belt and stay there.
-- An arm that hangs partly in the hip, or a weapon on the belt, presses the skirt only towards the skin of the body and never upwards. Cloth that is pressed between two things slides without friction there. Without these two rules, each swing of an arm pulled the skirt of a wide body a little higher.
+- An arm that hangs partly in the hip, or a weapon on the belt, presses the skirt only towards the skin of the body and never upwards. Cloth that is pressed between two things slides without friction there. The arm may push a test point only so far that none of the guide points around it goes into the body. Without these three rules, each swing of an arm pulled the skirt of a wide body a little higher.
 - A gust or a roll can fold a skirt up in spite of this. A point of the skirt counts as folded when two things are true. It lies higher than the bones or the floor would put it, by at least 50% of the length of the cloth between it and the belt. It is also closer to the belt than 70% of that length. When more than 5% of the points have been folded for 0.5 seconds, the skirt glides back to its pose at up to 1.5 metres per second, for at most 0.6 seconds. If a part of it folds again within 0.5 seconds after that, the pose itself folds it, as in a deep lunge. The next try then waits four times as long. The cloth of a body that stands perfectly still, as in a paused clip, is not moved again once it has nearly come to rest.
 - No edge of a guide grows by more than 4.5% in a step. Where the cloth has no room at all, for example between a kneeling thigh and the belly, the edges keep their length and the cloth goes a little into the body.
+- Only some of the drawn points are compared with the body. They lie at most about 14 mm apart, and the points between them follow with fixed weights.
+- The drawn points of the fine mesh come out of the skin once more, by a few millimetres, and their normals turn a little towards the way out. A point that lies beside the skin of a limb and not above it stays as it is. At the seat, the skin of the thighs ends below the trunk and faces down. Without this rule, the cloth there turned its light downwards and showed a dark spot.
 
 ### Cloth in Studio
 
@@ -179,7 +184,8 @@ target/cloth/release/cloth-check.exe --mod <mod folder> --body female --outfit <
 | `--size 420` | Sets the height of a picture in pixels. |
 | `--rest 3` | Sets how long the last pose is held after the clip, in seconds. |
 | `--head <file.mdl>` | Gives the head the shape of this model. |
-| `--bare` | Leaves out the weapons. Without it, the body holds a lit lightsaber in the right hand and has a hilt on the left side of its belt. This hilt is stiff, and a raised thigh goes through it. In the game the hilt moves out of the way of the thigh. |
+| `--bare` | Leaves out the weapons. Without it, the body holds a lit lightsaber in the right hand and has a hilt on the left side of its belt. The hilt turns about its loop when the thigh pushes it, as in the game. |
+| `--back <file>`, `--carry dblswrd` | Puts a staff or a sword on the back, in place of the hilt on the belt. The game writes the file with the ways of the weapons when `KJK_STOW_TRACKS=<file>` is set for `kjk stow-check --cloth`. `--carry` is a part of the weapon's name. The file has one body and the clips of that run. |
 | `--mix` | Gives the cloth only the poses of the frames, as the game does. Without it, each step of the cloth gets the pose of its own time. |
 | `--swap` | Changes the weapons every 0.7 seconds, from the hand to the belt and back. It does not work together with `--bare`. |
 | `--then g6r1` | After each clip, the body goes to the first pose of this clip within 0.25 seconds and stays there. The game goes from an attack to a stance in this way. |
@@ -189,6 +195,8 @@ target/cloth/release/cloth-check.exe --mod <mod folder> --body female --outfit <
 | `--wool damping=2` | Tries another value of the cloth. |
 | `--no-time` | Leaves out the time of the simulation, so the numbers come sooner. |
 | `--time` | Measures only the time of the simulation, without other work beside it. |
+| `--alone` | Measures the time on one processor core that the program takes for itself. Without it, other programs on the same core make the numbers larger. |
+| `--runs 5` | How many times each clip runs to measure its time. |
 | `--record <file>` | Plays a record of the game on the dressed body in place of the clips. The game writes a record when the variable `KJK_LOOSE_RECORD` holds the name of a file. The program prints one line for each frame with the highest point of the guide, the speed of the fastest point and the stretch of the longest edge. The last three numbers of a line tell how many points of the skirt are more than 2 cm above the waist, how many are folded up, and how much higher the skirt lies than the bones alone would put it. A record of the game holds all characters near the player. The program takes the one with the most steps, and it uses the wind of the record. |
 | `--until 2` | How many seconds of the record the program plays. |
 | `--weapon rhand:0,0,0,0,0.9,0,0.02` | Adds a weapon to a record, because a record does not contain them. The text holds a bone, both ends of the weapon in the space of that bone, and its radius in metres. |
@@ -216,9 +224,9 @@ The table has these columns.
 | `ms`, `p99` | The mean time of a frame, and the time that 99% of the frames stay below. |
 | `cape`, `share%`, `worst%` | The points of a skirt that lie outside of the cape above it. A cape that is twisted gives large numbers here without a fault. |
 
-The end of a row names what shows in the worst frame and when. In the pictures, the last view of each clip has these dots in red. Some faults have no answer, because the body itself is in an impossible pose. An example is a hand that lies in the hip, or a hilt that a raised thigh goes through. The cloth cannot lie between the two then.
+The end of a row names what shows in the worst frame and when. It also gives `seen%` without the skin below the floor. In some landings the clip puts the belly or the back of the body itself below the floor, while the cloth lies on the floor. The floor hides this skin in the game. The columns count it, and the numbers `worst_above_floor`, `frames_above_floor` and `longest_above_floor_s` of the file from `--json` leave it out. In the pictures, the last view of each clip has these dots in red. Some faults have no answer, because the body itself is in an impossible pose. An example is a hand that lies in the hip, or a hilt that a raised thigh goes through. The cloth cannot lie between the two then.
 
-The lines at the end tell the time of a frame for each frame rate. `pose` is the movement of the bones and the free fall of the cloth. `skin` is the movement of the body's surface. `contacts` is the search for everything that the cloth touches. `passes` is the work on the lengths and the contacts, and `drawing` is the fine mesh.
+The lines at the end tell the time of a frame for each frame rate. `pose` is the movement of the bones and the free fall of the cloth. `skin` is the movement of the body's surface. `contacts` is the search for everything that the cloth touches. `passes` is the work on the lengths and the contacts, and `drawing` is the fine mesh. The program also prints the time on the processor, which does not contain the pauses that other programs cause. It names the slowest clip, its usual frame and its slowest frame, as the middle of all runs. In the file from `--json` these are `cpu_median` and `cpu_most`.
 
 `tools/equipment/cloth_test.py` makes two plain test outfits, a robe with cape and sleeves and a coat with tails.
 

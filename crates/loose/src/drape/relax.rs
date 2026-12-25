@@ -31,6 +31,16 @@ const GOOD: f32 = 0.001;
 const PINCHED: f32 = 0.020;
 const STAYS: f32 = 0.9;
 
+/// The rounds also stop when neither the depth nor the lengths get better by the rest of this
+/// share.
+const SAME: f32 = 0.97;
+
+/// A sample that is this far above a surface does not reach it within a few passes, in metres.
+const ABOVE: f32 = 0.006;
+
+/// So many rounds go by until all contacts are looked at again.
+const ALL: u32 = 4;
+
 /// Where both cannot hold, the lengths count. These are the most passes for them alone,
 /// and the greatest length after them, as a share of the length at rest.
 pub(super) const LAST: u32 = 40;
@@ -156,15 +166,26 @@ impl Press {
 }
 
 /// Pushes the samples out of the surfaces that they met, and lets them rub. The answer
-/// is the greatest depth of a sample.
-fn push_out(presses: &[Press], place: &mut [Vec3A], pushed: &mut [Vec3A]) -> f32 {
+/// is the greatest depth of a sample. `close` gets the contacts that count in the next passes.
+fn push_out(
+    presses: &[Press],
+    place: &mut [Vec3A],
+    pushed: &mut [Vec3A],
+    mut close: Option<&mut Vec<Press>>,
+) -> f32 {
     let mut deepest = 0.0f32;
+    if let Some(close) = &mut close {
+        close.clear();
+    }
     for press in presses {
         let ids = press.links.map(usize::from);
         let w = &press.weights;
         let p = (place[ids[0]] * w[0] + place[ids[1]] * w[1])
             + (place[ids[2]] * w[2] + place[ids[3]] * w[3]);
         let depth = press.height - p.dot(press.normal);
+        if let Some(close) = close.as_mut().filter(|_| depth > -ABOVE) {
+            close.push(*press);
+        }
         if depth <= 0.0 {
             continue;
         }
@@ -256,7 +277,7 @@ pub(super) fn strain(
 impl Drape {
     /// Brings the edges of a guide back to their lengths, and its samples out of
     /// everything that they met.
-    pub(super) fn relax(&mut self, pattern: &Pattern, part: &Part) {
+    pub(super) fn relax(&mut self, pattern: &Pattern, part: &Part, passes: u32) {
         let cut = &pattern.cut;
         let wool = self.wool;
         let mut place = std::mem::take(&mut self.work);
@@ -270,6 +291,7 @@ impl Drape {
                 .map(|contact| Press::new(pattern, contact, self.offsets[contact.sample as usize])),
         );
         let (presses, cores): (&[Press], &[Core]) = (&self.presses, &self.cores);
+        let close = &mut self.close_presses;
         let pushed = &mut self.pushed;
         let own = part.fours.clone();
         let (edges, down) = (&cut.fours[own.clone()], &cut.fours_down[own.clone()]);
@@ -277,7 +299,7 @@ impl Drape {
         let folds = part.flats.clone();
         let folds = (&cut.flats[folds.clone()], &pattern.flats[folds]);
         let most = 1.0 + wool.stretch;
-        for pass in 0..wool.passes {
+        for pass in 0..passes {
             // The tethers carry the weight up to the held points at once. They
             // change little after that.
             let tethers = if pass % 3 == 0 {
@@ -304,28 +326,40 @@ impl Drape {
             };
             straighten(&mut place, (edges, short), folds, &wool);
             // The passes at the start only bring the sheet together.
-            if pass > 0 || wool.passes < 3 {
-                push_out(presses, &mut place, pushed);
+            if pass > 0 || passes < 3 {
+                if pass <= 1 {
+                    push_out(presses, &mut place, pushed, Some(close));
+                } else {
+                    push_out(close, &mut place, pushed, None);
+                }
                 push_cores(cores, &mut place, pushed);
             }
         }
         let most = 1.0 + 1.6 * wool.stretch;
-        let mut before = f32::MAX;
+        // The depth and the length of the last two rounds.
+        let mut before = [(f32::MAX, f32::MAX); 2];
         for round in 0..ENDS {
             let way = Some(down).filter(|_| round % 2 == 0);
             let long = strain(&mut place, edges, way, short, most);
-            let deep = push_out(presses, &mut place, pushed);
+            let all = round.is_multiple_of(ALL);
+            let deep = if all {
+                push_out(presses, &mut place, pushed, Some(close))
+            } else {
+                push_out(close, &mut place, pushed, None)
+            };
             let deep = deep.max(push_cores(cores, &mut place, pushed));
             if long <= LONGEST && deep < GOOD {
                 break;
             }
             // The two kinds of rounds take turns, and each is compared with the last one of
             // its kind.
+            let over = (long - LONGEST).max(0.0);
+            let last = std::mem::replace(&mut before[round as usize % 2], (deep, over));
             if round % 2 == 1 {
-                if deep > PINCHED && deep > STAYS * before {
+                let stays = deep > SAME * last.0 && over >= SAME * last.1;
+                if stays || (deep > PINCHED && deep > STAYS * last.0) {
                     break;
                 }
-                before = deep;
             }
         }
         for pass in 0..LAST {

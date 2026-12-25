@@ -1,10 +1,12 @@
 //! Points on bones, and the smooth surface through a few points that stand
 //! for a body or for a layer of cloth.
 
+use std::ops::Range;
+
 use glam::{Affine3A, Mat3A, Vec3, Vec3A};
 use wide::f32x4;
 
-use super::cut::{NONE, PATCH};
+use super::cut::{NONE, PATCH, Skin};
 use super::solve::{AWAY, NEAR};
 
 /// Which bones carry each point of a list. The strongest bone comes first.
@@ -33,23 +35,6 @@ impl Loads {
                 0
             }
         }));
-    }
-
-    /// Where the bones carry the point `k` with the normal `n`. This takes all four bones,
-    /// because a question about each of them takes longer.
-    #[inline]
-    pub(super) fn carry(&self, k: usize, bones: &[Affine3A], p: Vec3A, n: Vec3A) -> (Vec3A, Vec3A) {
-        let w = self.weights[k];
-        let [a, b, c, d] = self.bones[k].map(|bone| &bones[usize::from(bone)]);
-        let sum = |get: fn(&Affine3A) -> Vec3A| {
-            (get(a) * w[0] + get(b) * w[1]) + (get(c) * w[2] + get(d) * w[3])
-        };
-        let turn = Mat3A::from_cols(
-            sum(|m| m.matrix3.x_axis),
-            sum(|m| m.matrix3.y_axis),
-            sum(|m| m.matrix3.z_axis),
-        );
-        (turn * p + sum(|m| m.translation), turn * n)
     }
 
     /// The matrix that carries the point `k`.
@@ -90,6 +75,119 @@ pub(super) fn add(out: &mut Affine3A, m: &Affine3A, w: f32) {
     out.translation += m.translation * w;
 }
 
+/// The axes and the place of a bone, for four points at a time.
+pub(super) type Wide = [[f32x4; 3]; 4];
+
+/// Works out the bones for `SkinRows::carry`.
+pub(super) fn widen(bones: &[Affine3A], wide: &mut Vec<Wide>) {
+    wide.clear();
+    wide.extend(bones.iter().map(|bone| {
+        let m = &bone.matrix3;
+        [m.x_axis, m.y_axis, m.z_axis, bone.translation].map(|v| [v.x, v.y, v.z].map(f32x4::splat))
+    }));
+}
+
+/// The points of the skin at rest in rows of four, so that the bones carry four at once. The
+/// points of a group lie side by side. The last one fills up a row with fewer than four.
+#[derive(Debug, Clone, Default)]
+pub(super) struct SkinRows {
+    rows: Vec<Row>,
+    /// The rows of each group.
+    pub of_group: Vec<Range<usize>>,
+    /// The bones of all rows, with the share of each point.
+    shares: Vec<(u16, f32x4)>,
+}
+
+#[derive(Debug, Clone)]
+struct Row {
+    ids: [u16; 4],
+    place: [f32x4; 3],
+    normal: [f32x4; 3],
+    /// Its bones in `shares`.
+    bones: Range<usize>,
+}
+
+impl SkinRows {
+    pub(super) fn new(skin: &Skin, field: &Field, load: &Loads) -> SkinRows {
+        let mut out = SkinRows::default();
+        for (_, all) in &skin.groups {
+            let first = out.rows.len();
+            for own in all.chunks(4) {
+                let ids: [u16; 4] = std::array::from_fn(|k| own[k.min(own.len() - 1)]);
+                let start = out.shares.len();
+                let mut bones: Vec<u16> = (ids.iter())
+                    .flat_map(|&k| {
+                        let k = usize::from(k);
+                        (load.bones[k].into_iter().zip(load.weights[k]))
+                            .filter(|(_, w)| *w > 0.0)
+                            .map(|(bone, _)| bone)
+                    })
+                    .collect();
+                bones.sort_unstable();
+                bones.dedup();
+                out.shares.extend(bones.into_iter().map(|bone| {
+                    let share = ids.map(|k| {
+                        let k = usize::from(k);
+                        (load.bones[k].iter().zip(load.weights[k]))
+                            .filter(|(own, _)| **own == bone)
+                            .map(|(_, w)| w)
+                            .sum()
+                    });
+                    (bone, f32x4::new(share))
+                }));
+                out.rows.push(Row {
+                    ids,
+                    place: four(&field.place, &ids, Vec3A::ZERO),
+                    normal: four(&field.normal, &ids, Vec3A::Z),
+                    bones: start..out.shares.len(),
+                });
+            }
+            out.of_group.push(first..out.rows.len());
+        }
+        out
+    }
+
+    /// The points of a row.
+    #[inline]
+    pub(super) fn ids(&self, row: usize) -> &[u16; 4] {
+        &self.rows[row].ids
+    }
+
+    /// Where the bones carry the points of a row, and their normals.
+    #[inline]
+    pub(super) fn carry(&self, row: usize, bones: &[Wide]) -> ([f32x4; 3], [f32x4; 3]) {
+        let row = &self.rows[row];
+        let mut mean = [[f32x4::ZERO; 3]; 4];
+        for (bone, share) in &self.shares[row.bones.clone()] {
+            for (mean, own) in mean.iter_mut().zip(&bones[usize::from(*bone)]) {
+                for (mean, own) in mean.iter_mut().zip(own) {
+                    *mean += *own * *share;
+                }
+            }
+        }
+        let [x, y, z, place] = mean;
+        let turn = |v: &[f32x4; 3]| -> [f32x4; 3] {
+            std::array::from_fn(|k| x[k] * v[0] + y[k] * v[1] + z[k] * v[2])
+        };
+        let (way, normal) = (turn(&row.place), turn(&row.normal));
+        let long = dot(normal, normal).fast_max(f32x4::splat(1e-12));
+        let scale = f32x4::ONE / long.sqrt();
+        (
+            std::array::from_fn(|k| way[k] + place[k]),
+            normal.map(|v| v * scale),
+        )
+    }
+}
+
+/// Writes four vectors to their places in a list.
+#[inline]
+pub(super) fn spread(list: &mut [Vec3A], ids: &[u16; 4], [x, y, z]: [f32x4; 3]) {
+    let rows = f32x4::transpose([x, y, z, f32x4::ZERO]);
+    for (&k, v) in ids.iter().zip(rows) {
+        list[usize::from(k)] = Vec3A::from_vec4(v.to_array().into());
+    }
+}
+
 /// Points with normals that a smooth surface goes through.
 #[derive(Debug, Clone, Default)]
 pub(super) struct Field {
@@ -99,6 +197,85 @@ pub(super) struct Field {
     /// rest. Cloth has a single group that never turns.
     pub group: Vec<u16>,
     pub back: Vec<Mat3A>,
+    /// How far the other groups of the same limb moved against each group so far, in metres,
+    /// and the same for the groups around it alone. The knee can stand still while the foot
+    /// below it swings.
+    pub bent: Vec<[f64; 2]>,
+}
+
+/// A sample that was closer to the skin than this when it found it only asks how the groups
+/// around that skin moved, in metres.
+const CLOSE: f32 = 0.06;
+
+/// Groups with a gap between them that is wider than this do not reach a sample that is
+/// `CLOSE` to one of them, in metres.
+const APART: f32 = CLOSE + NEAR;
+
+/// Adds to `bent` how far the groups of each limb moved against each other. `was` and `now`
+/// are the middles of the groups with the turns that bring them back to rest, and `size` is
+/// the distance from the middle of a group to its farthest point.
+pub(super) fn bend(
+    skin: &Skin,
+    size: &[f32],
+    awake: &[u32],
+    was: (&[Vec3A], &[Mat3A]),
+    now: (&[Vec3A], &[Mat3A]),
+    bent: &mut [[f64; 2]],
+) {
+    /// The end of a group moves farther than its middle.
+    const ENDS: f32 = 1.5;
+    /// Four groups: where they were, where they are, their sizes, and 1 for those that count.
+    type Row = ([f32x4; 3], [f32x4; 3], f32x4, f32x4);
+    let mut rows: Vec<Row> = Vec::new();
+    for limb in &skin.of_limb {
+        rows.clear();
+        rows.extend(limb.clone().step_by(4).map(|first| {
+            let counts = |k: usize| first + k < limb.end && awake[first + k] != 0;
+            let get = |list: &[Vec3A]| {
+                let four = std::array::from_fn(|k| {
+                    let place = if counts(k) {
+                        list[first + k]
+                    } else {
+                        Vec3A::ZERO
+                    };
+                    f32x4::new(place.extend(0.0).to_array())
+                });
+                let [x, y, z, _] = f32x4::transpose(four);
+                [x, y, z]
+            };
+            let size = std::array::from_fn(|k| if counts(k) { size[first + k] } else { 0.0 });
+            let mask = std::array::from_fn(|k| f32::from(u8::from(counts(k))));
+            (get(was.0), get(now.0), f32x4::new(size), f32x4::new(mask))
+        }));
+        for own in limb.clone().filter(|&own| awake[own] != 0) {
+            // Where another place is as the own group sees it.
+            let seen = |(middle, back): (Vec3A, &Mat3A), at: &[f32x4; 3]| -> [f32x4; 3] {
+                let m = middle.to_array();
+                let way: [f32x4; 3] = std::array::from_fn(|k| at[k] - f32x4::splat(m[k]));
+                let axes = [back.x_axis, back.y_axis, back.z_axis].map(|axis| axis.to_array());
+                std::array::from_fn(|row| {
+                    (way[0] * f32x4::splat(axes[0][row]) + way[1] * f32x4::splat(axes[1][row]))
+                        + way[2] * f32x4::splat(axes[2][row])
+                })
+            };
+            let reach = f32x4::splat(size[own] + APART);
+            let (mut all, mut close) = (f32x4::ZERO, f32x4::ZERO);
+            for (before, after, size, counts) in &rows {
+                let before = seen((was.0[own], &was.1[own]), before);
+                let after = seen((now.0[own], &now.1[own]), after);
+                let went: [f32x4; 3] = std::array::from_fn(|k| after[k] - before[k]);
+                let went = dot(went, went) * *counts;
+                let reach = reach + *size;
+                let near = dot(after, after).simd_lt(reach * reach);
+                all = all.fast_max(went);
+                close = close.fast_max(near.select(went, f32x4::ZERO));
+            }
+            for (bent, most) in bent[own].iter_mut().zip([all, close]) {
+                let most = most.to_array().into_iter().fold(0.0, f32::max);
+                *bent += f64::from(ENDS * most.sqrt());
+            }
+        }
+    }
 }
 
 /// As `Patch::measure`, for a single question. `patch` names the points of the
@@ -112,6 +289,7 @@ pub(super) fn measure(field: &Field, patch: &[u16; PATCH], reach: f32, p: Vec3A)
 
 /// The points of a patch side by side, for many questions about the same
 /// place.
+#[derive(Debug, Clone)]
 pub(super) struct Patch {
     /// Four points in each entry, as their x, y and z.
     place: [[f32x4; 3]; PATCH / 4],
@@ -213,10 +391,31 @@ pub(super) fn at_least(far: f32, reach: f32) -> f32 {
     far - 0.5 * reach
 }
 
-/// A surface is looked for again when the sample moved this much against it, in metres,
-/// or when its normal turned this much, in radians.
-const SAME: f32 = 0.010;
-const TURNED: f32 = 0.1;
+/// How long a sample goes on with the surface that it found.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Trust {
+    /// The surface is looked for again when the sample moved this much against it, in metres,
+    /// or when its normal turned this much, in radians.
+    same: f32,
+    turned: f32,
+}
+
+/// The trust of a step that looks for the surfaces.
+pub(super) const EXACT: Trust = Trust {
+    same: 0.010,
+    turned: 0.1,
+};
+
+/// The trust of the step between two such steps. A search takes much longer than everything
+/// else that a sample needs, and the surface goes on nearly straight for 25 mm.
+pub(super) const QUICK: Trust = Trust {
+    same: 0.025,
+    turned: 0.25,
+};
+
+/// What a sample knows about a limb counts until other parts of the limb moved this much, in
+/// metres. From the first length on, a search must tell that no other part is closer.
+const BENDS: [f32; 2] = [0.010, 0.03];
 
 /// What a sample knows about a surface without looking for it again.
 #[derive(Debug, Clone, Copy)]
@@ -225,6 +424,8 @@ pub(super) enum Seen {
     Away,
     /// The sample is this far above it, and this is the way out.
     At(f32, Vec3A),
+    /// The same, but the limb bent, and another part of it may be closer now.
+    Perhaps(f32, Vec3A),
     /// The two moved so far that the sample must look again.
     Lost,
 }
@@ -249,6 +450,9 @@ pub(super) struct Found {
     up: Vec3,
     /// The whole surface was at least this far away then. 0 when that is not known.
     pub clear: f32,
+    /// `Field::bent` of the group at that time, and which of the two numbers counts.
+    bent: f64,
+    close: bool,
 }
 
 impl Found {
@@ -261,12 +465,15 @@ impl Found {
         way: Vec3::ZERO,
         up: Vec3::ZERO,
         clear: 0.0,
+        bent: 0.0,
+        close: false,
     };
 
     pub(super) fn new(field: &Field, point: u16, p: Vec3A, (far, normal): (f32, Vec3A)) -> Found {
         let k = usize::from(point);
         let group = field.group.get(k).copied().unwrap_or(0);
         let back = field.back[usize::from(group)];
+        let close = p.distance_squared(field.place[k]) < CLOSE * CLOSE;
         Found {
             point,
             group,
@@ -281,6 +488,8 @@ impl Found {
             } else {
                 0.0
             },
+            bent: field.bent[usize::from(group)][usize::from(close)],
+            close,
         }
     }
 
@@ -293,6 +502,11 @@ impl Found {
         }
     }
 
+    /// Whether anything is known about the surface.
+    pub(super) fn is_known(&self) -> bool {
+        self.point != NONE
+    }
+
     /// Whether the surface was away from the sample.
     pub(super) fn is_away(&self) -> bool {
         !self.known && self.clear > 0.0
@@ -302,6 +516,12 @@ impl Found {
     /// matters.
     #[inline]
     pub(super) fn seen(&self, field: &Field, p: Vec3A, most: f32) -> Seen {
+        self.seen_with(field, p, most, &EXACT)
+    }
+
+    /// Does this with another trust in what was found.
+    #[inline]
+    pub(super) fn seen_with(&self, field: &Field, p: Vec3A, most: f32, trust: &Trust) -> Seen {
         if self.point == NONE {
             return Seen::Lost;
         }
@@ -310,10 +530,13 @@ impl Found {
         // How the sample moved against the surface since then.
         let moved = *back * (p - field.place[k]) - Vec3A::from(self.way);
         let way = moved.length_squared();
-        let left = self.clear - most;
+        // The limb may have bent since then, and another part of it came closer.
+        let bent = field.bent[usize::from(self.group)][usize::from(self.close)];
+        let bent = (bent - self.bent) as f32;
+        let left = self.clear - most - bent;
         let (away, at) = (
             left > 0.0 && way < left * left,
-            self.known && way < SAME * SAME,
+            self.known && way < trust.same * trust.same && bent < BENDS[1],
         );
         if !away && !at {
             return Seen::Lost;
@@ -323,9 +546,15 @@ impl Found {
         let angle = turn.length_squared();
         if away && left - self.clear * angle.sqrt() > way.sqrt() {
             Seen::Away
-        } else if at && angle < TURNED * TURNED {
+        } else if at && angle < trust.turned * trust.turned {
             let normal = Vec3A::from(self.normal);
-            Seen::At(self.far + moved.dot(normal), back.transpose() * normal)
+            let far = self.far + moved.dot(normal);
+            let normal = back.transpose() * normal;
+            if bent < BENDS[0] || far <= most {
+                Seen::At(far, normal)
+            } else {
+                Seen::Perhaps(far, normal)
+            }
         } else {
             Seen::Lost
         }

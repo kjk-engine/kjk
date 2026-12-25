@@ -8,6 +8,7 @@
 mod arms;
 mod cast;
 mod clips;
+mod cost;
 mod draw;
 mod measure;
 mod replay;
@@ -97,6 +98,13 @@ struct Cli {
     /// node:x,y,z,x,y,z,radius with both ends in the space of the node
     #[arg(long)]
     weapon: Vec<String>,
+    /// The file that `KJK_STOW_TRACKS=<file> kjk stow-check --cloth` wrote. A weapon on the
+    /// back then takes the place of the hilt on the belt
+    #[arg(long)]
+    back: Option<PathBuf>,
+    /// The weapon of this file, by a part of its name, such as dblswrd or vbroswrd
+    #[arg(long, default_value = "dblswrd")]
+    carry: String,
     /// Values of the cloth to try out, such as drag=0.6,passes=8
     #[arg(long, default_value = "")]
     wool: String,
@@ -107,6 +115,12 @@ struct Cli {
     /// other
     #[arg(long)]
     no_time: bool,
+    /// Measure the time on a processor core that no other program uses meanwhile
+    #[arg(long)]
+    alone: bool,
+    /// How many times each clip runs to measure its time
+    #[arg(long, default_value_t = 5)]
+    runs: usize,
     /// Give the cloth only the poses of the frames, as the game does. Without this, each
     /// step of the cloth gets the pose of its own time
     #[arg(long)]
@@ -219,7 +233,10 @@ fn run(cli: &Cli) -> Result<(), String> {
         .for_each(|clip| clip.yaw = cli.yaw.to_radians());
     let mut stage = Stage::new(&cast)?;
     if !cli.bare {
-        stage.arm(cli.swap);
+        let back = (cli.back.as_ref())
+            .map(|path| arms::Back::read(path, &cli.carry, &cast.ir))
+            .transpose()?;
+        stage.arm(cli.swap, back);
     }
     stage.mixes = cli.mix;
     stage.quick = cli.quick;
@@ -304,6 +321,8 @@ fn run(cli: &Cli) -> Result<(), String> {
     // The time that the cloth takes, without anything beside it.
     let mut times: BTreeMap<u32, Vec<f32>> = BTreeMap::new();
     let mut parts: BTreeMap<u32, [f32; 5]> = BTreeMap::new();
+    // The slowest clip: its usual frame, its slowest frame, and its name.
+    let mut slow: BTreeMap<u32, (f32, f32, &str)> = BTreeMap::new();
     let mut rows = Vec::new();
     println!(
         "{:<28}{:>4} | {:>6} {:>6} {:>5} {:>5} {:>5} | {:>6} {:>6} | {:>6} {:>6} | {:>6} {:>6} {:>6} | {:>6} {:>6} | {:>5} | {:>5} | {:>6} {:>5} {:>6} {:>5} {:>5} | {:>5} {:>6} | {:>5} | {:>6} {:>6} | {:>5} {:>5} | {:>6} {:>6} {:>6}",
@@ -341,12 +360,25 @@ fn run(cli: &Cli) -> Result<(), String> {
         "share%",
         "worst%"
     );
+    let alone = (cli.alone && !cli.no_time).then(cost::Alone::new);
     for (&(c, fps), (report, marks)) in &done {
-        let (mut took, spent) = match cli.no_time {
-            true => (vec![0.0], [0.0; 5]),
-            false => stage.time(&clips[c], fps),
+        let costs = match cli.no_time {
+            true => cost::Costs {
+                clock: vec![0.0],
+                runs: Vec::new(),
+                parts: [0.0; 5],
+            },
+            false => stage.time(&clips[c], fps, cli.runs),
         };
-        (parts.entry(fps).or_default().iter_mut().zip(spent)).for_each(|(sum, own)| *sum += own);
+        let half = costs.middle(|run| run[run.len() / 2]);
+        let slowest = costs.middle(|run| run[run.len() - 1]);
+        let own = slow.entry(fps).or_insert((0.0, 0.0, ""));
+        if half > own.0 {
+            *own = (half, slowest, &report.clip);
+        }
+        let mut took = costs.clock;
+        (parts.entry(fps).or_default().iter_mut().zip(costs.parts))
+            .for_each(|(sum, own)| *sum += own);
         times.entry(fps).or_default().extend(&took);
         took.sort_by(f32::total_cmp);
         let at = |share: f32| {
@@ -410,7 +442,10 @@ fn run(cli: &Cli) -> Result<(), String> {
             } else {
                 String::new()
             } + &if report.seen.worst > 100.0 * seen::LIMIT {
-                format!("  {} at {:.2} s", report.seen.what, report.seen.time)
+                format!(
+                    "  {} at {:.2} s, {:.2} without the skin below the floor",
+                    report.seen.what, report.seen.time, report.seen.worst_above_floor
+                )
             } else {
                 String::new()
             },
@@ -421,8 +456,12 @@ fn run(cli: &Cli) -> Result<(), String> {
         row["ms_median"] = json!(at(0.5));
         row["ms_99"] = json!(at(0.99));
         row["ms_most"] = json!(at(1.0));
+        // The time on the processor, without the pauses that other programs cause.
+        row["cpu_median"] = json!(half);
+        row["cpu_most"] = json!(slowest);
         rows.push(row);
     }
+    drop(alone);
     // What showed through the cloth, in all frames.
     println!("dots with a fault in a frame, by depth: 5 mm, 10 mm, 20 mm, 45 mm, more");
     for (what, name) in seen::SORTS.iter().enumerate() {
@@ -450,9 +489,14 @@ fn run(cli: &Cli) -> Result<(), String> {
         println!(
             "        pose {pose:.3}, skin {skin:.3}, contacts {contacts:.3}, passes {passes:.3}, drawing {drawing:.3}"
         );
+        let (half, slowest, clip) = slow[&fps];
+        println!(
+            "        on the processor: {half:.2} ms in {clip}, its slowest frame {slowest:.2}"
+        );
         speed.insert(
             fps,
             json!({
+                "slowest_clip": clip, "slowest_clip_ms": half, "slowest_frame_ms": slowest,
                 "mean": mean, "median": at(0.5), "p99": at(0.99), "most": at(1.0),
                 "pose": parts[0], "skin": parts[1], "contacts": parts[2],
                 "passes": parts[3], "drawing": parts[4],

@@ -714,6 +714,47 @@ fn in_moving_cloth(
     Some(most)
 }
 
+/// Adds the way of `weapon` through `clip` to the file that `KJK_STOW_TRACKS` names, as a
+/// line of JSON. It has the node, the radius of the rod, and both ends of the rod in the
+/// space of the node for every frame at `RATE`. `cloth-check --back` plays this file.
+fn track(
+    body: &Remade,
+    weapon: &Weapon,
+    clip: &Clip,
+    rests: Option<&'static Rests>,
+    rod: [Vec3; 2],
+) -> Result<(), String> {
+    let Some(path) = std::env::var_os("KJK_STOW_TRACKS") else {
+        return Ok(());
+    };
+    let ir = &body.levels[0].ir;
+    let Some((node, laid)) = weapon.place(ir, rests) else {
+        return Ok(());
+    };
+    let follow = weapon.follow(ir, rests);
+    let frames = (clip.ir.length * RATE).ceil() as usize;
+    let ends: Vec<[[f32; 3]; 2]> = (0..=frames)
+        .map(|frame| {
+            let (locals, _) = clip.pose(ir, (frame as f32 / RATE).min(clip.ir.length));
+            let place = (follow.as_ref())
+                .and_then(|follow| follow.place(|_, node| locals.get(node).copied()))
+                .unwrap_or(laid);
+            rod.map(|end| place.transform_point(end).to_array())
+        })
+        .collect();
+    let line = serde_json::json!({
+        "weapon": weapon.label, "clip": clip.name, "node": ir.nodes[node].name,
+        "radius": ROD, "rate": RATE, "ends": ends,
+    });
+    let mut file = (std::fs::File::options()
+        .create(true)
+        .append(true)
+        .open(path))
+    .map_err(|why| why.to_string())?;
+    std::io::Write::write_all(&mut file, format!("{line}\n").as_bytes())
+        .map_err(|why| why.to_string())
+}
+
 /// The part of the table of `run` about loose cloth that moves.
 fn moving_cloth(
     body: &Remade,
@@ -732,6 +773,9 @@ fn moving_cloth(
             Some(gun) => Some([gun.butt, gun.muzzle]),
             None => rod(&weapon.held.outline),
         };
+        for (clip, rod) in clips.iter().filter_map(|clip| Some((clip, known?))) {
+            track(body, weapon, clip, rests, rod)?;
+        }
         for (what, rod) in [("unknown", None), ("known", known)] {
             let seen: Vec<_> = std::thread::scope(|scope| {
                 let jobs: Vec<_> = (clips.iter())

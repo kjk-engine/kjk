@@ -6,14 +6,17 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
 
+use asset_odyssey::hooks::HEAD_HOOK;
 use asset_odyssey::model::ModelIr;
 use character_gen::bank::{Bank, BankSum, Changes, Side};
 use character_gen::cloth::{self, WornGuide};
 use character_gen::dressing;
 use character_gen::shape::Bound;
 use character_gen::wardrobe::{BodyFile, OutfitFile};
+use glam::{Affine3A, Vec3};
 use loose_wear::Model;
 use loose_wear::dressed::BodySurface;
+use loose_wear::skin::to_mat4;
 use loose_wear::skull::Skull;
 
 /// What the program is asked to dress.
@@ -28,8 +31,42 @@ pub struct Order<'a> {
     pub sliders: &'a BTreeMap<String, f32>,
 }
 
+/// A head as the pictures need it. The body model ends in an open neck, but in the game
+/// nobody looks into it.
+pub struct Head {
+    /// The node that carries the head.
+    hook: usize,
+    points: Vec<(Vec3, Vec3)>,
+    pub triangles: Vec<[u32; 3]>,
+}
+
+impl Head {
+    fn of(ir: &ModelIr, skull: Skull) -> Option<Head> {
+        let hook = ir.node_index(HEAD_HOOK)?;
+        let rest = Affine3A::from_mat4(to_mat4(&ir.nodes[hook].world));
+        let mesh = skull.mesh(rest.translation.into(), hook as u32);
+        let back = rest.inverse();
+        Some(Head {
+            hook,
+            points: (mesh.points.iter().zip(&mesh.normals))
+                .map(|(p, n)| (back.transform_point3(*p), back.transform_vector3(*n)))
+                .collect(),
+            triangles: mesh.triangles,
+        })
+    }
+
+    /// The points and normals in a pose of the skeleton.
+    pub fn posed(&self, world: &[Affine3A]) -> Vec<(Vec3, Vec3)> {
+        let place = world[self.hook];
+        (self.points.iter())
+            .map(|(p, n)| (place.transform_point3(*p), place.transform_vector3(*n)))
+            .collect()
+    }
+}
+
 /// A dressed body with its sliders.
 pub struct Cast {
+    pub head: Option<Head>,
     pub ir: ModelIr,
     /// The places of the meshes of each outfit.
     pub outfits: Vec<Range<usize>>,
@@ -157,6 +194,7 @@ impl Cast {
             .map(|mesh| mesh.indices.as_chunks::<3>().0.to_vec())
             .collect();
         Ok(Cast {
+            head: Head::of(&ir, skull),
             ir,
             drawn,
             outfits,

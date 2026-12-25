@@ -39,6 +39,10 @@ const PRESSED: f32 = 0.010;
 /// Cloth this deep below the floor is hidden by it, in metres.
 const SUNK: f32 = 0.0015;
 
+/// The height of the floor in the clips, in metres. Some landings put a part of the body
+/// itself below it.
+const GROUND: f32 = 0.0;
+
 /// The ways from the body to the viewer: four sides, and two raised ones.
 fn views() -> [Vec3; 6] {
     let raised = |x: f32, y: f32| Vec3::new(x, y, 1.0).normalize();
@@ -90,6 +94,9 @@ pub struct Look {
     /// The dots with a fault, and the dots of the garment, in all six views.
     pub faults: usize,
     pub garment: usize,
+    /// The dots with a fault where the skin that shows lies below the floor. The floor hides
+    /// this skin in the game.
+    pub hidden: usize,
     /// The largest connected spot, in dots.
     pub spot: usize,
     /// The view with the most faults.
@@ -121,6 +128,11 @@ fn sort(what: u16) -> usize {
 impl Look {
     pub fn share(&self) -> f32 {
         self.faults as f32 / self.garment.max(1) as f32
+    }
+
+    /// The same without the skin below the floor.
+    pub fn share_above_floor(&self) -> f32 {
+        (self.faults - self.hidden) as f32 / self.garment.max(1) as f32
     }
 }
 
@@ -212,6 +224,15 @@ impl Side {
             d.dot(self.way),
         )
     }
+
+    /// The height of what lies at a dot at this depth, in metres.
+    #[inline]
+    fn height(&self, at: usize, depth: f32) -> f32 {
+        let half = SIZE as f32 / 2.0;
+        let across = ((at % SIZE) as f32 + 0.5 - half) * DOT;
+        let up = (half - (at / SIZE) as f32 - 0.5) * DOT;
+        (self.middle + self.across * across + self.up * up + self.way * depth).z
+    }
 }
 
 /// A weapon as a tube with eight sides.
@@ -262,6 +283,8 @@ pub struct Paper {
     dots: Vec<u32>,
     pub fault: Vec<bool>,
     pub sorts: Sorts,
+    /// The dots with a fault where the skin lies below the floor (`Look::hidden`).
+    hidden: usize,
 }
 
 impl Paper {
@@ -276,6 +299,7 @@ impl Paper {
             dots: Vec::new(),
             fault: vec![false; SIZE * SIZE],
             sorts: Sorts::default(),
+            hidden: 0,
         }
     }
 }
@@ -320,7 +344,7 @@ impl Eyes {
         let outside: Vec<Vec<(Vec3, Vec3)>> = (0..arm.len())
             .map(|guide| pattern.outside(guide).collect())
             .collect();
-        let meshes = (used.iter())
+        let mut meshes: Vec<Mesh> = (used.iter())
             .map(|&mesh| {
                 let own = &cast.ir.meshes[mesh];
                 let place = |k: u32| Vec3::from_array(own.positions[k as usize]);
@@ -380,6 +404,15 @@ impl Eyes {
                 }
             })
             .collect();
+        // The head comes after all meshes of the body.
+        if let Some(head) = &cast.head {
+            let triangles = head.triangles.iter().map(|t| (*t, Kind::Body(0)));
+            meshes.push(Mesh {
+                mesh: cast.ir.meshes.len(),
+                triangles: triangles.collect(),
+                garment: false,
+            });
+        }
         Some(Eyes { meshes, arm, over })
     }
 
@@ -396,6 +429,7 @@ impl Eyes {
         let mut out = Look::default();
         let mut most = 0;
         paper.sorts = Sorts::default();
+        paper.hidden = 0;
         for (number, way) in views().into_iter().enumerate() {
             let side = Side::new(way, middle);
             let (faults, garment, spot, what) = self.side(paper, posed, weapons, &side, floor);
@@ -411,6 +445,7 @@ impl Eyes {
             }
         }
         out.sorts = paper.sorts;
+        out.hidden = paper.hidden;
         out
     }
 
@@ -487,7 +522,7 @@ impl Eyes {
             );
         }
         for guide in 0..paper.cloth.len() {
-            let found = self.crossed(paper, guide);
+            let found = self.crossed(paper, guide, side);
             faults += found.0;
             if found.1 > spot {
                 (spot, worst) = (found.1, (guide, found.2));
@@ -497,18 +532,13 @@ impl Eyes {
         if side.way.z > 0.1 {
             let mut hidden = 0;
             for at in paper.dots.iter().map(|&at| at as usize) {
-                let (x, y) = (at % SIZE, at / SIZE);
                 let front = (paper.cloth.iter()).fold(f32::MIN, |far, l| far.max(l.depth[at]));
                 if front < paper.body.depth[at] || paper.fault[at] {
                     continue;
                 }
-                let half = SIZE as f32 / 2.0;
-                let p = side.middle
-                    + side.across * ((x as f32 + 0.5 - half) * DOT)
-                    + side.up * ((half - y as f32 - 0.5) * DOT)
-                    + side.way * front;
-                if p.z < floor - SUNK {
-                    let row = GAPS.iter().filter(|&&most| floor - p.z > most).count();
+                let height = side.height(at, front);
+                if height < floor - SUNK {
+                    let row = GAPS.iter().filter(|&&most| floor - height > most).count();
                     paper.sorts[4][row] += 1;
                     paper.fault[at] = true;
                     hidden += 1;
@@ -524,7 +554,7 @@ impl Eyes {
 
     /// The faults of one guide: how many dots they have, the largest spot, and what
     /// shows there.
-    fn crossed(&self, paper: &mut Paper, guide: usize) -> (usize, usize, u16) {
+    fn crossed(&self, paper: &mut Paper, guide: usize, side: &Side) -> (usize, usize, u16) {
         /// The other thing lies in front of the cloth, or behind it, or the dot does not
         /// matter.
         const FRONT: u8 = 1;
@@ -542,6 +572,7 @@ impl Eyes {
             dots,
             fault,
             sorts,
+            hidden: below_floor,
         } = paper;
         // The nearest thing beside this cloth at a dot.
         let other = |at: usize| -> (f32, u16) {
@@ -658,6 +689,8 @@ impl Eyes {
                 if !std::mem::replace(&mut fault[at], true) {
                     faults += 1;
                     let (far, what) = other(at);
+                    let skin = (BODY..WEAPON).contains(&what) && !hidden;
+                    *below_floor += usize::from(skin && side.height(at, far) < GROUND);
                     let gap = (far - own.depth[at]).abs();
                     let row = GAPS.iter().filter(|&&most| gap > most).count();
                     sorts[sort(what)][row] += 1;

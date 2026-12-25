@@ -11,11 +11,41 @@ use glam::{Mat3A, Vec3A};
 use wide::f32x4;
 
 use super::cut::{LIMBS, Skin};
-use super::skin::{Field, dot, four};
+use super::skin::{Field, at_least, dot};
 use super::solve::{AWAY, Facing, NEAR};
+use crate::Frame;
 
 /// How much farther away skin seems that faces the other way, in square metres.
 const TURNED: f32 = 0.05;
+
+/// Close to the skin, the boxes are not good enough, in metres.
+const ROUGH: f32 = 0.015;
+
+/// The most rows of four groups that a limb can have.
+const ROWS: usize = 16;
+
+/// What the search tells about the skin of a limb next to a sample.
+pub(super) enum Look {
+    /// All of it is at least this far away, and this is the point of it that tells that.
+    Apart(u16, f32),
+    /// The nearest point of it.
+    Near(u16),
+}
+
+/// What a guide point knows about the skin of a limb around its cloth.
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct Room {
+    /// All of it is at least this far away.
+    pub gap: f32,
+    /// The rows of boxes with a group that is closer than `NEAR`, one bit for each.
+    pub rows: u32,
+}
+
+/// A vector four times.
+#[inline]
+fn same(v: Vec3A) -> [f32x4; 3] {
+    [v.x, v.y, v.z].map(f32x4::splat)
+}
 
 /// Four groups: the box around each of them in this step.
 #[derive(Debug, Clone, Copy)]
@@ -106,6 +136,10 @@ impl Nearby {
                 out.boxes[row].reach[lane] = skin.reach[usize::from(middle)];
             }
             out.of_limb[limb] = first..out.boxes.len();
+            assert!(
+                out.of_limb[limb].len() <= ROWS,
+                "the skin has too many groups"
+            );
         }
         for (_, all) in &skin.groups {
             let first = out.points.len();
@@ -124,16 +158,30 @@ impl Nearby {
         out
     }
 
-    /// Takes the points of a group from `skin`. `turn` tells how the group turned since rest,
-    /// and `slid` how far its middle moved in this step.
-    pub(super) fn put(&mut self, g: usize, skin: &Field, turn: Mat3A, slid: Vec3A) {
+    /// Takes the points of a group in this step. `turn` tells how the group turned since rest.
+    /// `carry` works out the places and the normals of a row of four points, and `tell` gets
+    /// them with their numbers and with the way that they went in this step. When the group was
+    /// far away until now, `was` is false and that way is not known.
+    #[inline]
+    pub(super) fn put(
+        &mut self,
+        g: usize,
+        turn: Mat3A,
+        was: bool,
+        carry: impl Fn(usize) -> ([f32x4; 3], [f32x4; 3]),
+        mut tell: impl FnMut(&[u16; 4], [[f32x4; 3]; 3]),
+    ) {
+        let kept = f32x4::splat(if was { 1.0 } else { 0.0 });
         let axes = [turn.x_axis, turn.y_axis, turn.z_axis];
         let along = axes.map(|axis| [axis.x, axis.y, axis.z].map(f32x4::splat));
         let mut low = [f32x4::splat(f32::MAX); 3];
         let mut high = [f32x4::splat(f32::MIN); 3];
-        for row in &mut self.points[self.of_group[g].clone()] {
-            row.place = four(&skin.place, &row.ids, Vec3A::splat(AWAY));
-            row.normal = four(&skin.normal, &row.ids, Vec3A::ZERO);
+        for at in self.of_group[g].clone() {
+            let row = &mut self.points[at];
+            let before = row.place;
+            (row.place, row.normal) = carry(at);
+            let slid = std::array::from_fn(|k| (row.place[k] - before[k]) * kept);
+            tell(&row.ids, [row.place, row.normal, slid]);
             for axis in 0..3 {
                 let at = dot(row.place, along[axis]);
                 low[axis] = low[axis].fast_min(at);
@@ -150,10 +198,17 @@ impl Nearby {
         for axis in 0..3 {
             own.middle[axis][lane] = middle[axis];
             own.half[axis][lane] = 0.5 * (high[axis] - low[axis]);
-            own.slid[axis][lane] = slid[axis];
             for k in 0..3 {
                 own.axes[axis][k][lane] = axes[axis][k];
             }
+        }
+    }
+
+    /// Notes how far the middle of a group moved in this step.
+    pub(super) fn slide(&mut self, g: usize, slid: Vec3A) {
+        let (row, lane) = self.slot[g];
+        for axis in 0..3 {
+            self.boxes[row].slid[axis][lane] = slid[axis];
         }
     }
 
@@ -169,51 +224,150 @@ impl Nearby {
         }
     }
 
+    /// Moves the points through the world with the body, as in a teleport.
+    pub(super) fn bring(&mut self, way: Frame) {
+        let turn = Mat3A::from_quat(way.rotation);
+        let axes = [turn.row(0), turn.row(1), turn.row(2)].map(same);
+        let to = same(way.translation.into());
+        for row in &mut self.points {
+            if row.place[0].to_array()[0] < 0.5 * AWAY {
+                let place = row.place;
+                row.place = std::array::from_fn(|k| dot(axes[k], place) + to[k]);
+            }
+        }
+    }
+
     /// Leaves out all groups.
     pub(super) fn clear(&mut self) {
         (0..self.slot.len()).for_each(|g| self.leave(g));
     }
 
-    /// The least distance that a sample can have from the skin of a limb, and the point of
-    /// this skin that tells it. None when the sample may have come closer than `least` to the
-    /// limb on its way from `was` to `p`.
-    pub(super) fn apart(
+    /// The row of boxes of a limb that holds a group.
+    pub(super) fn row(&self, g: usize, limb: usize) -> usize {
+        self.slot[g].0 - self.of_limb[limb].start
+    }
+
+    /// The skin of a limb next to a sample that went from `was` to `p`. The sample may have come
+    /// closer than `least` to the limb on its way, and then the nearest point is searched from
+    /// `seed` on. Otherwise the boxes tell enough. Only the boxes in `near_rows` are closer than
+    /// `NEAR` to the cloth there, one bit for each row.
+    pub(super) fn look(
         &self,
-        limb: usize,
+        (limb, near_rows): (usize, u32),
         (was, p): (Vec3A, Vec3A),
         least: f32,
-    ) -> Option<(u16, f32)> {
-        /// Close to the skin, the boxes are not good enough, in metres.
-        const ROUGH: f32 = 0.015;
-        let same = |v: Vec3A| [v.x, v.y, v.z].map(f32x4::splat);
-        let (path, p) = (same(p - was), same(p));
-        let (least, rough) = (f32x4::splat(least), f32x4::splat(ROUGH));
-        let mut best = None;
-        let mut clear = f32::MAX;
-        for row in self.of_limb[limb].clone() {
-            let own = &self.boxes[row];
-            let far = own.far_squared(p).sqrt() - f32x4::new(own.reach) * f32x4::splat(0.5);
+        (skin, slid, reach): (&Field, &[Vec3A], &[f32]),
+        seed: u16,
+    ) -> Look {
+        let (path, at) = (same(p - was), same(p));
+        let first = self.of_limb[limb].start;
+        let mut known = [f32x4::splat(AWAY); ROWS];
+        let (mut best, mut clear) = (seed, NEAR);
+        let mut near = false;
+        let mut left = near_rows;
+        while left != 0 {
+            let slot = left.trailing_zeros() as usize;
+            left &= left - 1;
+            let own = &self.boxes[first + slot];
+            known[slot] = own.far_squared(at);
+            let clears = known[slot].sqrt() - f32x4::new(own.reach) * f32x4::splat(0.5);
             // Only the way against the skin counts. In a flip, the cloth and the body move
             // together, and much faster than against each other.
             let way: [f32x4; 3] = std::array::from_fn(|k| path[k] - f32x4::new(own.slid[k]));
-            let went = dot(way, way).sqrt();
-            if far.simd_lt(least + went.fast_max(rough)).any() {
-                return None;
-            }
-            for (lane, far) in far.to_array().into_iter().enumerate() {
-                if far < clear && far < 0.5 * AWAY {
-                    (clear, best) = (far, Some(self.middle[row][lane]));
+            let went = dot(way, way).sqrt().fast_max(f32x4::splat(ROUGH));
+            near |= clears.simd_lt(f32x4::splat(least) + went).any();
+            if clears.simd_lt(f32x4::splat(clear)).any() {
+                for (far, point) in clears.to_array().into_iter().zip(self.middle[first + slot]) {
+                    if far < clear {
+                        (clear, best) = (far, point);
+                    }
                 }
             }
         }
-        best.map(|point| (point, clear))
+        if near {
+            let point = self.closest((limb, near_rows), Some(&known), seed, at);
+            let k = usize::from(point);
+            let gap = p - skin.place[k];
+            let went = (p - was).distance(slid[k]);
+            let far = at_least(gap.length(), reach[k]);
+            // The nearest skin of all tells enough when even that is too far away.
+            if far > least + went && gap.dot(skin.normal[k]) > 0.0 {
+                return Look::Apart(point, far);
+            }
+            return Look::Near(point);
+        }
+        Look::Apart(best, clear)
     }
 
-    /// The point of a limb's skin that is nearest to a place. Skin that faces the wrong side
-    /// seems farther away. The search starts in the group of `seed`, and this is the answer
-    /// when no skin is near.
-    pub(super) fn nearest(&self, limb: usize, side: Facing, seed: u16, p: Vec3A) -> u16 {
-        let same = |v: Vec3A| [v.x, v.y, v.z].map(f32x4::splat);
+    /// The point of a limb's skin that is nearest to a place. The search starts in the group of
+    /// `seed`, and this is the answer when no skin is near.
+    #[inline]
+    pub(super) fn next_to(&self, near: (usize, u32), seed: u16, p: Vec3A) -> u16 {
+        self.closest(near, None, seed, same(p))
+    }
+
+    /// Does this. The squares of the distances from the boxes may be `known`.
+    #[inline]
+    fn closest(
+        &self,
+        (limb, mut rows): (usize, u32),
+        known: Option<&[f32x4; ROWS]>,
+        seed: u16,
+        at: [f32x4; 3],
+    ) -> u16 {
+        let (mut best, mut cost) = (seed, f32::MAX);
+        let mut look = |g: usize| {
+            for row in &self.points[self.of_group[g].clone()] {
+                let gap: [f32x4; 3] = std::array::from_fn(|k| row.place[k] - at[k]);
+                let own = dot(gap, gap);
+                if own.simd_lt(f32x4::splat(cost)).any() {
+                    for (own, k) in own.to_array().into_iter().zip(row.ids) {
+                        if own < cost {
+                            (cost, best) = (own, k);
+                        }
+                    }
+                }
+            }
+            cost.min(NEAR * NEAR)
+        };
+        let first = usize::from(self.group[usize::from(seed)]);
+        let mut most = look(first);
+        while rows != 0 {
+            let slot = rows.trailing_zeros() as usize;
+            rows &= rows - 1;
+            let row = self.of_limb[limb].start + slot;
+            let far = known.map_or_else(|| self.boxes[row].far_squared(at), |known| known[slot]);
+            if far.simd_ge(f32x4::splat(most)).all() {
+                continue;
+            }
+            for (lane, far) in far.to_array().into_iter().enumerate() {
+                if far < most {
+                    let g = usize::from(self.group[usize::from(self.middle[row][lane])]);
+                    if g != first {
+                        most = look(g);
+                    }
+                }
+            }
+        }
+        best
+    }
+
+    /// How far away a point of the skin seems to `nearest`. All skin that faces the right side
+    /// is at least this far away when the point is the nearest one. This needs no hem.
+    pub(super) fn seems(&self, side: Facing, skin: &Field, point: u16, p: Vec3A) -> f32 {
+        let k = usize::from(point);
+        let wrong = (side.least - skin.normal[k].dot(side.way)).max(0.0);
+        (p.distance_squared(skin.place[k]) + wrong * TURNED).sqrt()
+    }
+
+    /// As `next_to`, but skin that faces the wrong side seems farther away.
+    pub(super) fn nearest(
+        &self,
+        (limb, mut rows): (usize, u32),
+        side: Facing,
+        seed: u16,
+        p: Vec3A,
+    ) -> u16 {
         let (at, way) = (same(p), same(side.way));
         let (least, hem) = (f32x4::splat(side.least), f32x4::splat(side.hem));
         let (mut best, mut cost) = (seed, f32::MAX);
@@ -235,10 +389,14 @@ impl Nearby {
         };
         let first = usize::from(self.group[usize::from(seed)]);
         let mut most = look(self.of_group[first].clone());
-        let limb = self.of_limb[limb].clone();
-        for row in limb {
-            let far = self.boxes[row].far_squared(at).to_array();
-            for (lane, far) in far.into_iter().enumerate() {
+        while rows != 0 {
+            let row = self.of_limb[limb].start + rows.trailing_zeros() as usize;
+            rows &= rows - 1;
+            let far = self.boxes[row].far_squared(at);
+            if far.simd_ge(f32x4::splat(most)).all() {
+                continue;
+            }
+            for (lane, far) in far.to_array().into_iter().enumerate() {
                 if far < most {
                     let g = usize::from(self.group[usize::from(self.middle[row][lane])]);
                     if g != first {
