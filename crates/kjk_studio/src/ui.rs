@@ -433,7 +433,7 @@ pub(crate) fn register_systems(app: &mut App) {
             crate::assets::make_thumbnails,
             state::publish,
             (
-                crate::film::shoot,
+                crate::film::shoot.run_if(resource_exists::<crate::character::CharacterState>),
                 crate::picture::hand_over,
                 crate::picture::quit_when_written,
             )
