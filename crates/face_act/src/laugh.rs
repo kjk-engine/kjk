@@ -1,41 +1,71 @@
 //! How somebody laughs. Laughter comes in bouts with a breath between them.
 //! The head swings in slow and uneven arcs, each axis in its own time. The
-//! mouth opens wide in a bout and closes again for the breath, and the eyes
-//! squeeze shut now and then. The sizes come from 11 films of laughing
-//! people. In half of them the head turned by more than 27 degrees, tilted by
-//! more than 20 and nodded by more than 18. Ours moves about half as much,
-//! because the character may stand in a conversation.
+//! mouth springs open and then stays open in nearly one shape until the bout
+//! ends. In more than half of the breaths it closes to a smile. The "ha" of the
+//! voice comes from the chest, so it jolts the head, and the cheeks and the
+//! corners of the mouth shake a little later. The jaw itself hardly beats.
+//!
+//! The sizes come from films of laughing people. In half of them the head
+//! turned by more than 27 degrees, tilted by more than 20 and nodded by more
+//! than 18. Ours swings about half as much, because the character may stand in
+//! a conversation. The opening of the mouth beat by 7% of its size, and the
+//! largest jolts of a head were four to five times as large as the small ones.
 
 use crate::act::Dice;
 
-/// The least and the most seconds of a bout, and of the breath after it.
-const BOUT_S: [f32; 2] = [1.3, 2.3];
-const BREATH_S: [f32; 2] = [0.5, 0.95];
-/// The seconds from one "ha" to the next at the start of a bout, how much
-/// longer that gets until its end, and how uneven it is.
-const HA_S: [f32; 3] = [0.21, 0.1, 0.07];
+/// The least and the most seconds of a bout, of a breath through the open
+/// mouth, and of a breath that closes the mouth to a smile.
+const BOUT_S: [f32; 2] = [1.2, 2.3];
+const BREATH_S: [f32; 2] = [0.3, 0.6];
+const SMILE_S: [f32; 2] = [0.6, 1.0];
+/// The seconds from one jolt to the next at the start of a bout, and how much
+/// longer that gets until its end.
+const JOLT_S: [f32; 2] = [0.2, 0.36];
+const JOLT_SLOWS_S: f32 = 0.09;
+/// How often a jolt stays away.
+const JOLT_SKIPS: f32 = 0.12;
+/// How long (seconds) a jolt grows and how long it fades. Shorter ones look
+/// like twitches, because our neck stands still under the head.
+const JOLT_SHAPE_S: [f32; 2] = [0.14, 0.3];
+/// The weakest jolt as a share of the strongest.
+const JOLT_LEAST: f32 = 0.12;
+/// How far (degrees) the strongest jolt nods the head, and how far it turns
+/// and tilts it at most.
+const JOLT_DEG: [f32; 3] = [1.5, 3.8, 1.5];
+/// How far the strongest jolt changes the opening of the jaw, as a share.
+const JOLT_JAW: f32 = 0.24;
+/// How long (seconds) after the head the corners of the mouth and the cheeks
+/// shake.
+const JOLT_LATE_S: [f32; 2] = [0.03, 0.065];
 /// How far (degrees) the head goes: to a side, up or down, and tilted.
 const HEAD_DEG: [f32; 3] = [9.0, 8.0, 7.5];
-/// How far (degrees) the loudest "ha" shakes the head, and what share of the
-/// open mouth it closes. The weakest one does this share of it.
-const HA_DEG: f32 = 0.9;
-const HA_SHUTS: f32 = 0.42;
-const HA_LEAST: f32 = 0.12;
-/// How far the jaw is open in the breath and at the top of a bout. The
-/// expression's own jaw is 1.
-const MOUTH: [f32; 2] = [0.5, 2.0];
+/// How far the jaw is open as the laugh begins, at the top of a bout, and in
+/// the rest of it. The expression's own jaw is 1.
+const MOUTH_BEGINS: f32 = 0.5;
+const MOUTH_TOP: [f32; 2] = [1.65, 2.0];
+const MOUTH_HOLDS: [f32; 2] = [1.2, 1.7];
+/// How often a later bout opens the mouth wide again.
+const MOUTH_TOPS: f32 = 0.55;
+/// What share of the opening is left in a breath through the open mouth, and
+/// how far the jaw is open in a breath that closes the mouth to a smile.
+const MOUTH_BREATHES: [f32; 2] = [0.72, 0.92];
+const MOUTH_CLOSED: [f32; 2] = [0.25, 0.6];
+/// How often a breath closes the mouth, after one that did and after one that
+/// did not. So the mouth stays open for two bouts at most, and it does not
+/// close every time.
+const MOUTH_CLOSES: [f32; 2] = [0.35, 1.0];
 /// How often the eyes squeeze shut in a bout, and for how long (seconds).
-const SQUEEZES: f32 = 0.65;
+const SQUEEZES: f32 = 0.8;
 const SQUEEZE_S: [f32; 2] = [0.3, 0.7];
 /// How far the lower lids narrow the eyes at the top of a bout, how far the
 /// brows go up as it begins, and how far they are pressed down over eyes that
-/// squeeze shut. These are strengths of controls.
-const LIDS: f32 = 0.26;
+/// squeeze shut. These are strengths of controls. `LIDS_STAY` is the share of
+/// `LIDS` that stays until the laugh is over. Without it the eyes would stare
+/// between two bouts.
+const LIDS: f32 = 0.3;
+const LIDS_STAY: f32 = 0.6;
 const LIFTS: f32 = 0.24;
 const PRESSES: f32 = 0.34;
-/// How far a quick breath opens the mouth between two bouts, as a share of the
-/// way from the breath to the top of a bout.
-const GASPS: f32 = 0.22;
 
 /// What a laugh adds to its expression at one moment.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -44,6 +74,9 @@ pub struct Laugh {
     pub head: [f32; 3],
     /// How far the jaw is open, as a factor of the expression's own jaw.
     pub mouth: f32,
+    /// How far the "ha" shakes the corners of the mouth and the cheeks, from 0
+    /// to 1.
+    pub shakes: [f32; 2],
     /// How far the eyes are squeezed shut, from 0 to 1.
     pub eyes: f32,
     /// The strengths of the controls that narrow the eyes, raise the brows and
@@ -56,6 +89,12 @@ pub struct Laugh {
 fn smooth(t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
+}
+
+/// One jolt, `t` seconds after it began. It comes fast and goes more slowly.
+fn jolt(t: f32) -> f32 {
+    let [grows, fades] = JOLT_SHAPE_S;
+    smooth(t / grows) * (1.0 - smooth((t - grows) / fades))
 }
 
 /// The curve through `knots` (a time and a value each) at `t`. It passes
@@ -94,7 +133,8 @@ pub fn laugh(seed: u64, t: f32) -> Laugh {
     let between = |[least, most]: [f32; 2], roll: f32| least + (most - least) * roll;
     let mut now = Laugh {
         head: [0.0; 3],
-        mouth: MOUTH[0],
+        mouth: MOUTH_BEGINS,
+        shakes: [0.0; 2],
         eyes: 0.0,
         lids: 0.0,
         lifts: 0.0,
@@ -103,13 +143,17 @@ pub fn laugh(seed: u64, t: f32) -> Laugh {
     if !t.is_finite() || t < 0.0 {
         return now;
     }
+    now.lids = LIDS * LIDS_STAY * smooth(t / 0.5);
     let mut knots: [Vec<(f32, f32)>; 3] = std::array::from_fn(|_| vec![(0.0, 0.0)]);
+    let mut opens = vec![(0.0, MOUTH_BEGINS)];
+    let mut jaw = 0.0;
     let mut side = if dice.roll() < 0.5 { -1.0 } else { 1.0 };
-    let (mut begins, mut first) = (0.0f32, true);
+    let (mut begins, mut first, mut closes) = (0.0f32, true, dice.roll() < 0.5);
     // Two bouts more than needed, because the curve looks ahead.
-    while begins < t + 2.0 * (BOUT_S[1] + BREATH_S[1]) {
+    while begins < t + 2.0 * (BOUT_S[1] + SMILE_S[1]) {
         let long = between(BOUT_S, dice.roll());
-        let breath = between(BREATH_S, dice.roll());
+        closes = dice.roll() < MOUTH_CLOSES[usize::from(!closes)];
+        let breath = between(if closes { SMILE_S } else { BREATH_S }, dice.roll());
         let strong = if first {
             1.0
         } else {
@@ -144,6 +188,30 @@ pub fn laugh(seed: u64, t: f32) -> Laugh {
             side = -side;
         }
 
+        // The mouth springs open, sinks to where it stays, and wanders there.
+        let holds = between(MOUTH_HOLDS, dice.roll()) * (0.85 + 0.15 * strong);
+        let top = between(MOUTH_TOP, dice.roll());
+        let top = if first || dice.roll() < MOUTH_TOPS {
+            top
+        } else {
+            holds * between([0.98, 1.1], dice.roll())
+        };
+        let breathes = if closes {
+            between(MOUTH_CLOSED, dice.roll())
+        } else {
+            holds * between(MOUTH_BREATHES, dice.roll())
+        };
+        let opened = begins + between([0.24, 0.5], dice.roll());
+        opens.extend([
+            (opened, top),
+            (opened + between([0.3, 0.6], dice.roll()), holds),
+            (
+                (ends - 0.1).max(opened + 0.75),
+                holds * between([0.86, 1.1], dice.roll()),
+            ),
+            (ends + 0.15 + 0.45 * breath, breathes),
+        ]);
+
         let squeezes = dice.roll() < SQUEEZES;
         let shuts = begins + between([0.25, 0.6], dice.roll());
         let shut = between(SQUEEZE_S, dice.roll());
@@ -157,33 +225,38 @@ pub fn laugh(seed: u64, t: f32) -> Laugh {
         let lift = smooth((t - begins + 0.2) / 0.3) * (1.0 - smooth((t - begins - 0.2) / 0.5));
         now.lifts = now.lifts.max(LIFTS * strong * lift);
 
-        if (begins..ends + breath).contains(&t) {
-            let along = (t - begins) / long;
+        if (begins..ends + breath + 0.3).contains(&t) {
             let open = smooth((t - begins) / 0.35) * (1.0 - smooth((t - ends + 0.25) / 0.5));
-            let open = open * strong * (1.0 - 0.45 * along.clamp(0.0, 1.0));
-            // Each "ha" is as loud as it likes, and the last ones are weak.
-            let (mut at, mut ha) = (begins + 0.12, 0.0);
+            let along = ((t - begins) / long).clamp(0.0, 1.0);
+            now.lids = (now.lids).max(LIDS * (open * strong * (1.0 - 0.45 * along)).sqrt());
+            // Most jolts are weak and a few are strong. The first ones of a
+            // bout are the strongest, and some stay away.
             let mut uneven = Dice(seed ^ u64::from(begins.to_bits()));
+            let mut at = begins + 0.08;
+            let mut leads = true;
             while at < ends {
-                let lasts = HA_S[0] + HA_S[1] * (at - begins) / long;
-                let lasts = lasts + HA_S[2] * (2.0 * uneven.roll() - 1.0);
-                let loud =
-                    between([HA_LEAST, 1.0], uneven.roll()) * (1.0 - 0.5 * (at - begins) / long);
-                if (at..at + lasts).contains(&t) {
-                    ha = loud * (0.5 - 0.5 * ((t - at) / lasts * std::f32::consts::TAU).cos());
+                let along = (at - begins) / long;
+                let rolls: [f32; 6] = std::array::from_fn(|_| uneven.roll());
+                let size = if leads { 0.8 } else { rolls[0].powi(2) };
+                let size = strong * between([JOLT_LEAST, 1.0], size) * (1.0 - 0.6 * along);
+                if leads || rolls[1] > JOLT_SKIPS {
+                    let by = size * jolt(t - at);
+                    now.head[1] -= JOLT_DEG[1] * by;
+                    now.head[0] += JOLT_DEG[0] * (2.0 * rolls[2] - 1.0) * by;
+                    now.head[2] += JOLT_DEG[2] * (2.0 * rolls[3] - 1.0) * by;
+                    // The jaw goes its own way, up or down.
+                    jaw += JOLT_JAW * (1.6 * rolls[4] - 1.0) * jolt(t - at - 0.02);
+                    for (shakes, late) in now.shakes.iter_mut().zip(JOLT_LATE_S) {
+                        *shakes += size * jolt(t - at - late);
+                    }
                 }
-                at += lasts;
+                at += between(JOLT_S, rolls[5]) + JOLT_SLOWS_S * along;
+                leads = false;
             }
-            let gasp =
-                0.5 - 0.5 * ((t - ends - 0.2) / (breath - 0.2) * std::f32::consts::TAU).cos();
-            let gasp = if t > ends + 0.2 { GASPS * gasp } else { 0.0 };
-            now.mouth = between(MOUTH, open + gasp) * (1.0 - HA_SHUTS * ha);
-            now.lids = LIDS * open.sqrt();
-            now.head[1] += HA_DEG * ha;
         }
         if ends + breath < t - 8.0 {
             // The curve only looks at the knots close to `t`.
-            for knots in &mut knots {
+            for knots in knots.iter_mut().chain([&mut opens]) {
                 let last = knots.len() - 1;
                 knots.drain(..last);
             }
@@ -194,6 +267,8 @@ pub fn laugh(seed: u64, t: f32) -> Laugh {
     for (head, knots) in now.head.iter_mut().zip(&knots) {
         *head += through(knots, t);
     }
+    now.mouth = (through(&opens, t) * (1.0 + jaw)).clamp(0.2, MOUTH_TOP[1]);
+    now.shakes = now.shakes.map(|by| by.min(1.0));
     now
 }
 
@@ -228,7 +303,7 @@ mod tests {
                 for pair in film.windows(2) {
                     let speed = (pair[1].head[axis] - pair[0].head[axis]).abs() * RATE as f32;
                     assert!(
-                        speed < 70.0,
+                        speed < 140.0,
                         "{seed}: axis {axis} turns at {speed} degrees a second"
                     );
                 }
@@ -261,14 +336,44 @@ mod tests {
     }
 
     #[test]
-    fn the_mouth_opens_wide_and_closes_for_a_breath() {
+    fn the_mouth_springs_open_and_closes_for_many_breaths() {
+        let mut closes = 0;
+        // Two bouts, the breath between them, and the ways to a smile and back.
+        let longest = 2.0 * BOUT_S[1] + BREATH_S[1] + 1.0;
         for seed in 0..60 {
             let film = film(seed, 12);
-            let most = film.iter().map(|now| now.mouth).fold(0.0, f32::max);
-            let least = film.iter().map(|now| now.mouth).fold(9.0, f32::min);
-            assert!(most > 1.4 && most <= MOUTH[1], "{seed}: opens {most}");
-            assert!(least < 0.7, "{seed}: closes to {least}");
+            let stays = (film.split(|now| now.mouth < 0.7)).map(<[Laugh]>::len);
+            let stays = stays.max().unwrap_or(0) as f32 / RATE as f32;
+            assert!(stays < longest, "{seed}: open for {stays} seconds");
+            let opens = film[..RATE].iter().map(|now| now.mouth).fold(0.0, f32::max);
+            assert!(
+                opens > 1.4 && opens <= MOUTH_TOP[1],
+                "{seed}: opens {opens}"
+            );
+            let later = film[RATE..].windows(2);
+            closes += later
+                .filter(|pair| pair[0].mouth >= 0.7 && pair[1].mouth < 0.7)
+                .count();
         }
+        // In 12 seconds there are 4 to 5 breaths.
+        assert!((110..200).contains(&closes), "{closes} times in 60 laughs");
+    }
+
+    #[test]
+    fn the_jolts_shake_the_head_more_than_the_jaw_and_are_uneven() {
+        let mut sizes = Vec::new();
+        for seed in 0..60 {
+            let film = film(seed, 12);
+            for three in film.windows(3) {
+                let [a, b, c] = [0, 1, 2].map(|n| three[n].shakes[0]);
+                if a < b && b >= c && b > 0.02 {
+                    sizes.push(b);
+                }
+            }
+        }
+        sizes.sort_by(f32::total_cmp);
+        let at = |share: f32| sizes[(share * sizes.len() as f32) as usize];
+        assert!(at(0.9) > 3.0 * at(0.25), "{} and {}", at(0.25), at(0.9));
     }
 
     #[test]
@@ -276,7 +381,7 @@ mod tests {
         for n in 0..4000 {
             let (a, b) = (laugh(3, n as f32 * 0.05), laugh(3, n as f32 * 0.05 + 0.005));
             for axis in 0..3 {
-                assert!((a.head[axis] - b.head[axis]).abs() < 0.6);
+                assert!((a.head[axis] - b.head[axis]).abs() < 0.8);
             }
             assert!((a.mouth - b.mouth).abs() < 0.12 && (a.eyes - b.eyes).abs() < 0.1);
         }

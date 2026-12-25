@@ -106,6 +106,9 @@ const SWAY_OPEN: f32 = 0.08;
 const LAUGH_PACE: f32 = 5.0;
 /// How much less the lips part in a laugh than the jaw opens, as a share.
 const LAUGH_PARTS: f32 = 0.8;
+/// How much stronger the strongest "ha" makes the corners of the mouth than no
+/// "ha", as a share, and the same for the cheeks with the nose.
+const LAUGH_SHAKES: [f32; 2] = [0.22, 0.36];
 
 /// The node of a head that turns it (as in `head_look`).
 const HEAD_TURN_BONE: &str = "hturn_g";
@@ -297,12 +300,15 @@ pub struct FaceRig {
 }
 
 /// The controls that a laugh moves besides those of its expression: they
-/// narrow the eyes, raise the brows and lower them.
+/// narrow the eyes, raise the brows and lower them. `shakes` holds those of
+/// the expression that shake with each "ha": the corners of the mouth, and the
+/// cheeks with the nose.
 #[derive(Debug, Clone, Default)]
 struct LaughMoves {
     lids: Vec<usize>,
     lifts: Vec<usize>,
     presses: Vec<usize>,
+    shakes: [Vec<usize>; 2],
 }
 
 /// The laugh of a face. It fades in and out, so the head never jumps.
@@ -501,6 +507,17 @@ impl FaceRig {
                         "outer_brow_raiser_r",
                     ]),
                     presses: of(&["brow_lowerer_l", "brow_lowerer_r"]),
+                    shakes: [
+                        of(&["lip_corner_puller_l", "lip_corner_puller_r"]),
+                        of(&[
+                            "cheek_raiser_l",
+                            "cheek_raiser_r",
+                            "nose_wrinkler_l",
+                            "nose_wrinkler_r",
+                            "upper_lip_raiser_l",
+                            "upper_lip_raiser_r",
+                        ]),
+                    ],
                 }
             },
             smile: None,
@@ -959,6 +976,13 @@ impl FaceRig {
                 self.weights[close] = over(self.weights[close].clamp(0.0, 1.0), squeezed);
             }
             let moves = &self.laugh_moves;
+            for ((controls, shakes), most) in
+                (moves.shakes.iter().zip(laugh.shakes)).zip(LAUGH_SHAKES)
+            {
+                for &at in controls {
+                    self.weights[at] *= 1.0 + awake * by * most * (shakes - 0.4);
+                }
+            }
             for (controls, strength) in [
                 (&moves.lids, laugh.lids),
                 (&moves.lifts, laugh.lifts),
