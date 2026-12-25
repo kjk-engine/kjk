@@ -13,6 +13,8 @@ For the outfit h_m and its look k1_01, the command writes these files. `docs/EQU
 A stiff plate over a joint of the body can hang on a helper joint (joints.py). The three models then have one more node for it, and the
 .kjkgear file has the list "joints" with the bones that it follows. An outfit without helper joints has neither.
 
+The long triangles of moving cloth are cut into shorter ones on the way (shorter.py), so the full model has more points than light.npz.
+
 The mod folder has to hold the bodies already. The rows of other outfits in equipment.json stay as they are.
 """
 from __future__ import annotations
@@ -312,6 +314,12 @@ def outfit(name: str, mod: Path, with_textures: bool = True) -> dict:
     n = names(o)
     with np.load(BUILD / name / "light.npz") as z:
         m = {k: z[k] for k in z.files}
+    cloth = []
+    if (BUILD / name / "cloth.npz").is_file():
+        import guides
+        import shorter
+
+        m, cloth = shorter.fit(m, guides.sheets(name))
     rows = models(name, m, n, mod)
     channels = bank(name, m, rows[0], mod / "mpfb_gear" / f"{n.outfit}.mpfbm")
     gear = wardrobe.GearFile()
@@ -330,10 +338,9 @@ def outfit(name: str, mod: Path, with_textures: bool = True) -> dict:
     }
     if extra := helpers([str(x) for x in m["bones"]], n):
         head["joints"] = [{k: x for k, x in one.items() if k != "bone"} for one in extra]
-    if (BUILD / name / "cloth.npz").is_file():
-        import guides
-
-        head["cloth"] = guides.entries(name, rows[0], bare(GENDER[o["side"]], set())[2], gear)
+    if cloth:
+        joints = bare(GENDER[o["side"]], set())[2]
+        head["cloth"] = [guides.entry(name, c, rows[0], joints, gear) for c in cloth]
     gear.write(mod / "mpfb_gear" / f"{n.outfit}.kjkgear", head)
     if with_textures:
         textures(name, o["looks"], n, mod)

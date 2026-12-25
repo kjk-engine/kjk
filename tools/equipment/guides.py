@@ -228,12 +228,16 @@ def make(name: str) -> dict | None:
     return out
 
 
-def entries(name: str, rows: list, joints: dict, gear) -> list:
-    """The field `cloth` of the outfit's file. `rows` are the meshes of the full model, as `to_game.models` gives them, and
+def sheets(name: str) -> list:
+    """The guides of an outfit, made anew, so that they always belong to the light meshes of today. `coat.py`, `gown.py` and `scales.py` put
+    their own function in the place of `make`, and the one of `coat.py` gives a list."""
+    got = make(name)
+    return got if isinstance(got, list) else [got] if got else []
+
+
+def entry(name: str, c: dict, rows: list, joints: dict, gear) -> dict:
+    """One guide in the field `cloth` of the outfit's file. `rows` are the meshes of the full model, as `to_game.models` gives them, and
     `joints` the numbers of the bones in the packed model."""
-    c = make(name)           # made anew, so that it always belongs to the light meshes of today
-    if not c:
-        return []
     from to_game import four
 
     j, w = four(c["weight"].astype(float), [str(x) for x in c["bones"]], joints, name)
@@ -241,9 +245,9 @@ def entries(name: str, rows: list, joints: dict, gear) -> list:
     for mesh, count, _, at in rows:
         if (c["share"][at] > 0).any():
             meshes.append({"mesh": mesh, "points": count, "links": gear.add(c["links"][at], "<u4"), "weights": gear.add(c["link_weights"][at], "<f4"), "share": gear.add(c["share"][at], "<f4")})
-    return [{"name": str(c["name"]), "kind": str(c["kind"]), "points": gear.add(c["points"], "<f4"), "triangles": gear.add(c["triangles"], "<u4"), "held": gear.add(c["held"], "<f4"),
-             "bones": sorted(joints, key=joints.get), "joints": gear.add(j, "<u4"), "weights": gear.add(w, "<f4"), "channels": [str(x) for x in c["channels"]],
-             "moves": gear.add(c["moves"], "<f4"), "thickness": float(c["thickness"]), "meshes": meshes}]
+    return {"name": str(c["name"]), "kind": str(c["kind"]), "points": gear.add(c["points"], "<f4"), "triangles": gear.add(c["triangles"], "<u4"), "held": gear.add(c["held"], "<f4"),
+            "bones": sorted(joints, key=joints.get), "joints": gear.add(j, "<u4"), "weights": gear.add(w, "<f4"), "channels": [str(x) for x in c["channels"]],
+            "moves": gear.add(c["moves"], "<f4"), "thickness": float(c["thickness"]), "meshes": meshes}
 
 
 if __name__ == "__main__":

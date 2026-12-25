@@ -497,7 +497,9 @@ def layers(o: dict, out: dict, keep: dict) -> cl.Pile:
         if m["name"] in ("trousers", "skirt", "cowl") or m["name"].startswith("boot_"):
             m["cloth"] = True
             kind = m["name"].rsplit("_", 1)[0]
-            m["worth"], m["sink"] = {**cl.SOFT, "cowl": 0.4}.get(kind, 1.0), cl.SINK.get(kind, 0.0)
+            # A layer of the outfit file may ask for a more exact shape of its own in the light meshes with `worth`.
+            own = o["gown"].get({"boot": "boots"}.get(kind, kind), {}).get("worth")
+            m["worth"], m["sink"] = own or {**cl.SOFT, "cowl": 0.4}.get(kind, 1.0), cl.SINK.get(kind, 0.0)
     return pile
 
 

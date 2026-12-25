@@ -10,12 +10,14 @@
 from __future__ import annotations
 
 import copy
+import re
 import sys
 import time
 from pathlib import Path
 
 import numpy as np
 from scipy import ndimage
+from scipy import sparse as sp
 
 import build
 import charts
@@ -55,6 +57,10 @@ class Coat:
     arm_room  the same for the sleeves
     below     points of the clothes below the coat. The coat hangs around them with `clear` millimetres of room
     above     millimetres between the coat and the outside of the tunic, the belt and the skirt below it (default 3)
+    full      makes the tunic fuller where the coat hides it: the millimetres that stay free below the coat, and the two heights between
+              which it does so. Through a wide gap one looks past the tunic and sees the bare arm in the sleeve
+    tunic_to  the height where the tunic ends below the coat (default 5 above the top of the guide). When it is too low, one looks
+              through the open front past the side of the tunic and sees the bare arm in the sleeve
     lining    closes the sleeves inside with gathered cloth, see `lining`
     join      two heights. Below the first one the coat hangs free, and above the second one it lies on the shoulders
     """
@@ -110,6 +116,17 @@ class Coat:
             if self.grid_y[k] < p.get("waist", 115) / 100:
                 got[:, k] = np.maximum(got[:, k], got[:, k + 1])
         self.radius = ndimage.gaussian_filter(got, (3, 5), mode="nearest")
+
+    def filled(self, x, coat, room, low, high):
+        """The points `x` of the tunic, moved out until they lie `room` millimetres below the points `coat`, but only where the coat hides them."""
+        u, r = self.polar(x)
+        a, y = np.abs(u), x[:, 1]
+        share = STEP(2, 14, a - self.edge(y)) * (1 - STEP(100, 125, a)) * STEP(low - 6, low, 100 * y) * (1 - STEP(high, high + 6, 100 * y))
+        coat = coat[(cl.arm_place(self.w.side, coat) < 0.02) & (np.abs(coat[:, 0]) < 0.24)]
+        v, wide = self.polar(coat)
+        d, i = core.B.cKDTree(np.c_[np.radians(v) * 0.2, coat[:, 1]]).query(np.c_[np.radians(u) * 0.2, y], k=12)
+        more = np.clip(wide[i].min(1) - room / 1000 - r, 0, 0.012) * share * (d[:, 0] < 0.01)
+        return x + (x - self.axis) * [1, 0, 1] / np.maximum(r, 1e-6)[:, None] * more[:, None]
 
     def reach(self, u, y):
         at = [np.abs(u) / 3, np.clip((y - self.grid_y[0]) / 0.01, 0, len(self.grid_y) - 1.001)]
@@ -222,7 +239,9 @@ class Coat:
                 out.append(fo.Fold(fo.bent([a - 0.09, c + 0.012 * turn], [a + 0.09, c - 0.012 * turn], rng.normal(0.05, 0.05)), 0.016, rng.uniform(0.5, 0.8) * high, start=0.05, end=0.08, grow=0.4))
                 turn = -turn
             lift[on] = cl.around(m, out, "arm") * STEP(0.15, 0.35, at) * STEP(0.055, 0.095, end[on]) * (1 - STEP(-0.03, 0.0, self.shawl_inside(x[on])[0]))
-        return lift
+        # The folds fade out before the cloth of the body begins. Otherwise they end in a jagged step in the armpit.
+        body = self.whole[0][~self.end(self.whole[0])[0]]
+        return lift * STEP(0.0, 0.035, core.B.cKDTree(body).query(x, distance_upper_bound=0.04)[0].clip(max=0.04))
 
     # ---- the parts
 
@@ -426,7 +445,7 @@ def make(name: str, o: dict, keep: dict | None = None) -> dict:
     p = layers["coat"]
     beside = [ski.v, top[1][cl.arm_place(side, top[1]) < 0.02], *[hoop.axis + np.c_[np.sin(np.radians(hoop.u)) * (r + 0.007), 0 * r + y, np.cos(np.radians(hoop.u)) * (r + 0.007)]
               for r, y in ((hoop.r_low, hoop.low), (0.5 * (hoop.r_low + hoop.r_high), 0.5 * (hoop.low + hoop.high)), (hoop.r_high, hoop.top))]]
-    c = once("coat", ({k: v for k, v in p.items() if k not in ("hang", "guide", "legs", "cuff_thick", "arm_fold", "lining", "above")}, layers["skirt"], layers["tunic"], rings), lambda: Coat(whole, p, np.concatenate(beside)))
+    c = once("coat", ({k: v for k, v in p.items() if k not in ("hang", "guide", "legs", "cuff_thick", "arm_fold", "lining", "above", "tunic_to", "full")}, layers["skirt"], layers["tunic"], rings), lambda: Coat(whole, p, np.concatenate(beside)))
     c.p = p
 
     # ---- thickness
@@ -443,7 +462,7 @@ def make(name: str, o: dict, keep: dict | None = None) -> dict:
     cl.tunic_parts(w, tun, top, layers["tunic"], pile)
     # The sleeves of the coat hide the arms, so the tunic ends at the shoulders. Below the upper part of the coat, which never lifts off
     # the body, the layers are left out as well. A strip at the neck stays, because one can look down behind the collar.
-    held, collar = p["guide"]["top"] / 100 + 0.05, cl.joints(side)["neck"][1] - 0.06
+    held, collar = p.get("tunic_to", p["guide"]["top"] + 5) / 100, cl.joints(side)["neck"][1] - 0.06
     for k, m in enumerate(pile.rows):
         if m["name"] in ("tunic", "shirt"):
             q = m["v"]
@@ -484,14 +503,24 @@ def make(name: str, o: dict, keep: dict | None = None) -> dict:
             f = f[(cl.arm_place(side, m["v"])[f] < 0.02).all(1)]
             over.append((*build.tidy(m["v"], f, [])[:2], p.get("above", 3) / 1000 + p["thick"] / 2000))
     coat_parts(c, p, over, pile)
+    if "full" in p:
+        x = next(m["v"] for m in pile.rows if m["name"] == "coat")
+        for m in pile.rows:
+            if m["name"].startswith(("tunic", "lapel")):
+                m["v"] = c.filled(m["v"], x, *p["full"])
     for k, m in enumerate(pile.rows):
         m.pop("face_points", None)
         m.pop("sheet", None)
+        own = next((q["worth"] for q in o["parts"] if q["name"] in (m["name"], re.sub("_[lr]$", "", m["name"])) and "worth" in q), None)
         if k < count or m["name"].startswith(("coat", "shawl", "cuff", "lining")):
             m["cloth"] = True
             kind = m["name"].rsplit("_", 1)[0]
-            own = next((q["worth"] for q in o["parts"] if q["name"] == m["name"] and "worth" in q), None)
+            # A layer may ask for a more exact shape of its own as well. The shawl, the cuffs and the lining belong to the coat.
+            ask = {"lapel": {"worth": layers["tunic"].get("lapel_worth")}, "boot": layers["boots"], "shawl": p["shawl"], "lining": p.get("lining")}.get(kind, layers.get(kind))
+            own = own or (ask or {}).get("worth")
             m["worth"], m["sink"] = own or {**cl.SOFT, "coat": 0.7, "shawl": 0.5, "cuff": 0.5, "lining": 0.5, "collar": 0.4}.get(kind, 1.0), {**cl.SINK, "collar": 0.003}.get(kind, 0.0)
+        elif own:
+            m["worth"] = own
     if o.get("gloves"):
         import gloves
 
@@ -555,7 +584,60 @@ def lining(c: Coat, x, f, thick: float, p: dict, around: int = 72, rows: int = 9
     n = np.cross(v[g[:, 1]] - v[g[:, 0]], v[g[:, 2]] - v[g[:, 0]])
     g = g if (n @ way).sum() > 0 else g[:, ::-1]          # It is seen from the hand.
     v, g, _ = sh.finer(v, g, [])
+    # The folds of the sleeve reach in between the rays. So each point stays 3 mm inside the nearest cloth of the sleeve.
+    two = np.cross(way, one)
+
+    def around_arm(x):
+        s = (x - start) @ way
+        off = x - start - s[:, None] * way
+        r = np.linalg.norm(off, axis=1)
+        flat = off / np.maximum(r, 1e-9)[:, None]
+        return s, flat, r, np.c_[s, 0.08 * (flat @ one), 0.08 * (flat @ two)]
+
+    _, _, wide, at = around_arm(x[np.unique(coat)])
+    s, flat, r, mine = around_arm(v)
+    d, i = core.B.cKDTree(at).query(mine, k=12)
+    r = np.where(d[:, 0] < 0.01, np.minimum(r, wide[i].min(1) - thick / 2 - 0.003), r)
+    v = start + s[:, None] * way + flat * r[:, None]
     return sh.thicken(v, g, 0.0016, 0.0008, inside=np.zeros(len(v), bool), source=v, body=0.5)
+
+
+def even_rim(x, f, reach: float, far: float = 0.015):
+    """Takes the small steps out of the edge of a sheet. The cloth beside the edge moves along, up to about `far` metres away, so it does not crumple."""
+    rim = layout.rim_of(f)
+    move = build.along(rim, x, x, reach) - x
+    long = float(np.median(np.linalg.norm(x[f[:, 0]] - x[f[:, 1]], axis=1)))
+    held = np.ones(len(x))
+    held[rim.ravel()] = 1e4
+    return x + cl.solver(sp.diags(held) + (far / long) ** 2 / 6 * core.edge_laplacian(x, f)).solve(held[:, None] * move)
+
+
+def spread(x, f, n, lift, flat: float = 0.015, end: float = 0.06):
+    """Turns the places where the coat was lifted over a layer below it into wide, soft swells.
+
+    Where only the hem of the skirt touches a fold of the coat, `cl.above` leaves a sharp peak. Each point gets the highest lift around it, in full
+    up to `flat` metres away and fading out until `end` metres. Points that look another way, such as the sleeve beside the body, do not count."""
+    high = np.nonzero(lift > 2e-4)[0]
+    out = np.maximum(lift, 0)
+    if not len(high):
+        return out
+    tree = core.B.cKDTree(x[high])
+    for some in np.array_split(np.arange(len(x)), len(x) // 2000 + 1):
+        near = tree.sparse_distance_matrix(core.B.cKDTree(x[some]), end, output_type="coo_matrix")
+        i, k = high[near.row], some[near.col]
+        ok = (n[i] * n[k]).sum(1) > 0.5
+        np.maximum.at(out, k[ok], (lift[i] * (1 - STEP(flat, end, near.data)))[ok])
+    return build.even(x, f, out, 0.012)
+
+
+def usual(x, lift, reach: float = 0.025, more: float = 0.002):
+    """The lift of each point, but at most `more` metres above the lift that most points up to `reach` metres away have. At the edge of a
+    sheet `cl.above` lifts single points much too far."""
+    tree, out, ends = core.B.cKDTree(x), lift.copy(), np.r_[lift, np.nan]
+    for some in np.array_split(np.arange(len(x)), len(x) // 2000 + 1):
+        near = ends[tree.query(x[some], k=300, distance_upper_bound=reach)[1]]
+        out[some] = np.minimum(lift[some], np.nanquantile(near, 0.75, axis=1) + more)
+    return out
 
 
 def coat_parts(c: Coat, p: dict, over: list, pile) -> None:
@@ -567,8 +649,10 @@ def coat_parts(c: Coat, p: dict, over: list, pile) -> None:
     corner = (1 - STEP(0.12, 0.28, np.abs(at - 1))) * (at > 0)
     lift = lift * (1 - corner) + build.even(plain, f, lift, 0.014) * corner
     x = plain + core.normals(plain, f) * (c.hang(plain) + lift)[:, None]
+    low, n = x, core.normals(x, f)
     for g, h, room in over:
         x = cl.above(x, f, g, h, room)
+    x = even_rim(low + n * spread(low, f, n, ((x - low) * n).sum(1))[:, None], f, 0.007)
     thick = p["thick"] / 1000
     # The inner side is made only where one can look at it: at the edges and in the hanging part. Below the arms it would come through the
     # outer side when an arm is raised.
@@ -578,18 +662,21 @@ def coat_parts(c: Coat, p: dict, over: list, pile) -> None:
     m["pair"] = m["sheet"].copy()
     pile.add("coat", "coat", m)
     if "lining" in p:
-        m = lining(c, x, f, thick, p["lining"])
-        for tag, go in (("l", dict), ("r", cl.mirrored)):
-            pile.add(f"lining_{tag}", "coat", go(m))
+        # The folds of the two sleeves differ. So the lining of the right arm is made in the mirrored coat, and then mirrored back.
+        pile.add("lining_l", "coat", lining(c, x, f, thick, p["lining"]))
+        pile.add("lining_r", "coat", cl.mirrored(lining(c, x * [-1, 1, 1], f[:, ::-1], thick, p["lining"])))
     outer = x + core.normals(x, f) * thick / 2
     q = p["shawl"]
     for name, (v, g), lift, own in [("shawl", c.shawl(), c.shawl_lift, q["thick"] / 1000)] + [(f"cuff_{t}", a, None, p.get("cuff_thick", 4) / 1000) for t, a in zip("lr", c.cuffs())]:
         # They follow the folds of the coat, and stay 1.5 mm above its outer side, or `above` mm for the collar. With less room the coat comes through them in the light meshes.
         room = (q.get("above", 1.5) if name == "shawl" else 1.5) / 1000
         n = core.unit(build.even(v, g, core.normals(v, g), 0.012))
-        y = cl.above(v + n * (thick / 2 + own / 2 + room + 0.0005), g, outer, f, room + own / 2, 0.02)
+        low = v + n * (thick / 2 + own / 2 + room + 0.0005)
+        # Steep peaks would turn the cloth over at its edge and leave knobs there.
+        y = low + n * spread(low, g, n, usual(low, ((cl.above(low, g, outer, f, room + own / 2, 0.02) - low) * n).sum(1)))[:, None]
         n = core.unit(build.even(y, g, core.normals(y, g), 0.012))
         y = y + n * (lift(v) if lift else np.zeros(len(v)))[:, None]
+        y = even_rim(y, g, 0.007)
         m = sh.thicken(y, g, own, own / 2.2, source=v)
         m["pair"] = m["sheet"].copy()
         pile.add(name, "coat", m)
@@ -782,24 +869,15 @@ def build_all(name: str) -> dict:
 
 
 def game(mod: str, name: str) -> None:
-    """`to_game.py`, which asks `guides.py` for one guide. Here it gets both, one after the other."""
+    """`to_game.py`, which asks `guides.py` for the guide of a robe. Here it gets both guides."""
     import runpy
 
-    plain, entries = guides.make, guides.entries
-
-    def both(name, rows, joints, gear):
-        out = []
-        for c in guide(name):
-            guides.make = lambda n, c=c: c
-            out += entries(name, rows, joints, gear)
-        return out
-
-    guides.entries = both
+    robe, guides.make = guides.make, guide
     sys.argv = ["to_game.py", mod, name]
     try:
         runpy.run_path(str(HERE / "to_game.py"), run_name="__main__")
     finally:
-        guides.make, guides.entries = plain, entries
+        guides.make = robe
 
 
 if __name__ == "__main__":
