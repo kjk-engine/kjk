@@ -167,7 +167,7 @@ fn run_shader(
     prints: &BootPrints,
     points: &[Vec2],
 ) -> Vec<f32> {
-    let linked = link();
+    let linked = link(PROBE, DEFS);
     let module = naga::front::wgsl::parse_str(&linked).expect("the linked text parses");
     let instance = wgpu::Instance::default();
     let adapter = block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
@@ -351,7 +351,7 @@ fn run_shader(
 
 /// The size of the struct bound at `group` and `binding` in `module`, and
 /// the offset of its member `name`.
-fn member(module: &naga::Module, group: u32, binding: u32, name: &str) -> (usize, usize) {
+pub fn member(module: &naga::Module, group: u32, binding: u32, name: &str) -> (usize, usize) {
     let (_, global) = module
         .global_variables
         .iter()
@@ -374,9 +374,9 @@ fn member(module: &naga::Module, group: u32, binding: u32, name: &str) -> (usize
     }
 }
 
-/// The probe linked with the game's shaders and Bevy's, as the shader cache
+/// The shader `probe` linked with the game's shaders and Bevy's, as the shader cache
 /// links the main shader (`main_shader_soft_switches`).
-fn link() -> String {
+pub fn link(probe: &str, defs: &str) -> String {
     let here = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut files = Vec::new();
     for entry in std::fs::read_dir(here.join("../game_render/src"))
@@ -390,8 +390,8 @@ fn link() -> String {
         }
     }
     files.push((
-        "embedded://kjk/sand_relief_probe.wesl".to_owned(),
-        PROBE.to_owned(),
+        "embedded://kjk/probe.wesl".to_owned(),
+        probe.to_owned(),
     ));
     for (package, root) in [
         (
@@ -408,7 +408,7 @@ fn link() -> String {
             ));
         }
     }
-    let defs: Vec<ShaderDefVal> = DEFS
+    let defs: Vec<ShaderDefVal> = defs
         .split_whitespace()
         .map(|name| match name.split_once('=') {
             Some((name, value)) => {
@@ -428,7 +428,7 @@ fn link() -> String {
     }
     let root = files
         .iter()
-        .position(|(path, _)| path.ends_with("sand_relief_probe.wesl"))
+        .position(|(path, _)| path.ends_with("probe.wesl"))
         .expect("the probe");
     cache
         .get(0, id(root), &defs)
@@ -469,7 +469,7 @@ fn wesl_files(root: &Path) -> Vec<PathBuf> {
 }
 
 /// Runs `future` to its end. wgpu's native requests are ready at once.
-fn block_on<F: Future>(future: F) -> F::Output {
+pub fn block_on<F: Future>(future: F) -> F::Output {
     let mut future = std::pin::pin!(future);
     let mut context = std::task::Context::from_waker(std::task::Waker::noop());
     loop {
