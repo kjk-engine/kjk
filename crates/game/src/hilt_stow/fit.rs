@@ -154,6 +154,20 @@ fn nearest(
         .min_by(|a, b| a.0.total_cmp(&b.0))
 }
 
+/// `shape` hung on `side` from its measured place with its kind's own lean,
+/// without a look at the skin.
+fn unfitted(rig: &HipRig, shape: &HiltStowShape, side: usize) -> Fit {
+    let (belt, lean) = (rig.belt(side, shape.kind), hang::lean(shape.kind, side));
+    Fit {
+        belt,
+        top: hung(shape, rig, side, belt, lean).top,
+        lean,
+        narrower: [0.0; 3],
+        clears_arm: true,
+        gap: None,
+    }
+}
+
 /// The fit of `shape` on `side` of `rig`, worked out in the rest pose.
 pub fn fit(rig: &HipRig, shape: &HiltStowShape, side: usize) -> Fit {
     let base = rig.belt(side, shape.kind);
@@ -258,6 +272,13 @@ pub fn ready(rig: &'static HipRig, shape: &HiltStowShape, side: usize) -> bool {
         fitted.push((key, None));
     }
     let shape = *shape;
-    FITTER.run(move || keep(key, fit(rig, &shape, side)));
+    FITTER.run(move || {
+        let fit = crate::crash::catch_panic(|| fit(rig, &shape, side)).unwrap_or_else(|error| {
+            // Without any fit the hilt would stay hidden for good.
+            bevy::log::error!("a hilt hangs from its measured place, as its fit panicked: {error}");
+            unfitted(rig, &shape, side)
+        });
+        keep(key, fit);
+    });
     false
 }

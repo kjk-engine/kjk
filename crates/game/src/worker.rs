@@ -23,14 +23,22 @@ impl Worker {
         }
     }
 
-    /// Runs `job` after the jobs given before it. Without a thread it runs
+    /// Runs `job` after the jobs given before it. A job that panics on the
+    /// thread is logged, and the next one runs. Without a thread `job` runs
     /// at once, before this returns.
     pub fn run(&self, job: impl FnOnce() + Send + 'static) {
         let jobs = self.jobs.get_or_init(|| {
             let (send, jobs) = channel::<Job>();
+            let name = self.name;
             std::thread::Builder::new()
                 .name(self.name.into())
-                .spawn(move || jobs.into_iter().for_each(|job| job()))
+                .spawn(move || {
+                    for job in jobs {
+                        if let Err(error) = crate::crash::catch_panic(job) {
+                            bevy::log::error!("a job for {name} panicked: {error}");
+                        }
+                    }
+                })
                 .inspect_err(|error| bevy::log::warn!("no thread for {}: {error}", self.name))
                 .is_ok()
                 .then_some(send)
