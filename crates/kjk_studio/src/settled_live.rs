@@ -120,7 +120,8 @@ pub(crate) fn follow(
                 Some((number, clip.ok()??))
             })
             .collect();
-        fitted.body = Some((root, Fit::new(Arc::new(ir.clone()), ready)));
+        let skin = cs.creator.whole_skin(ir);
+        fitted.body = Some((root, Fit::new(Arc::new(ir.clone()), skin, ready)));
     }
     let Some((_, Some(fit))) = &fitted.body else {
         return;

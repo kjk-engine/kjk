@@ -610,7 +610,7 @@ impl BodyRig {
             .map(|(animation, clip)| ((animation - acting::READY) as u8, clip.clone()))
             .collect();
         BodyRig {
-            fit: crate::settled::Fit::new(self.ir, ready),
+            fit: crate::settled::Fit::new(self.ir, None, ready),
             acted,
             held,
             fingers,
