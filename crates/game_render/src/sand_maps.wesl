@@ -164,7 +164,7 @@ fn gust_noise(p: vec2<f32>, salt: i32) -> f32 {
 fn gust_patch(p: vec2<f32>) -> f32 {
     let edge = 1.0 - smoothstep(LIVE_M - 2.5, LIVE_M - 0.7, max(abs(p.x), abs(p.y)));
     let v = 0.50 * gust_noise(p / vec2<f32>(1.3, 2.3), 5) + 0.50 * gust_noise(p / vec2<f32>(0.4, 1.1), 6);
-    return edge * smoothstep(0.51, 0.65, v);
+    return edge * smoothstep(0.56, 0.67, v);
 }
 
 fn gust_bend(p: vec2<f32>, part: f32, n: f32) -> vec2<f32> {
@@ -177,18 +177,18 @@ fn gust_bend(p: vec2<f32>, part: f32, n: f32) -> vec2<f32> {
     return part * vec2<f32>(along, across);
 }
 
-// How much of the old (x) and of the new ripples (y) stands. Every stretch of
-// crest has a moment of its own.
-fn gust_weights(p: vec2<f32>, part: f32, since: f32) -> vec2<f32> {
+// How much of the old (x), of the new (y) and of the small fresh ripples (z)
+// stands. Every stretch of crest has a moment of its own.
+fn gust_weights(p: vec2<f32>, part: f32, since: f32) -> vec3<f32> {
     let wander = gust_noise(p / vec2<f32>(0.7, 0.5), 9);
     let wander2 = gust_noise(p / vec2<f32>(0.5, 0.7), 11);
     let any = gust_noise(vec2<f32>(p.x / 0.15 + 1.0 * wander, p.y / 0.45 + 0.8 * wander2), 7);
     let own = clamp((any - 0.12) / 0.76, 0.0, 1.0);
     let sunk = smoothstep(0.0, 3.5, since - 0.8 - 5.0 * own);
     let late = gust_noise(p / vec2<f32>(0.35, 1.1), 10);
-    let risen = smoothstep(0.0, 15.0, since - 13.0 - 22.0 * late);
+    let risen = smoothstep(0.0, 13.0, since - 5.0 - 15.0 * late);
     let inside = smoothstep(0.0, 0.45, part);
-    return vec2<f32>((1.0 - risen) * (1.0 - inside) + (1.0 - 0.74 * sunk - 0.26 * risen) * inside, risen);
+    return vec3<f32>((1.0 - risen) * (1.0 - inside) + (1.0 - 0.80 * sunk - 0.20 * risen) * inside, risen, 0.04 * sunk * (1.0 - risen) * inside);
 }
 
 // The kept field between its samples, at sample `q` of the whole field.
@@ -219,5 +219,9 @@ fn draw_field(in: FullscreenVertexOutput) -> @location(0) u32 {
     let share = gust_weights(p, part, last.y);
     let old = kept_at(at + gust_bend(p, part, n) * ground.sand_field.z) - gust.kept.z;
     let new_one = kept_at(at + gust_bend(p, part, n + 1.0) * ground.sand_field.z) - gust.kept.z;
-    return u32(max(gust.kept.z + old * share.x + new_one * share.y, 0.0) + 0.5);
+    // A swept stretch has small fresh ripples: the same ones, 3 times finer.
+    let q = p * 3.0 / 20.0;
+    let finer = abs(q - 2.0 * floor(q * 0.5 + 0.5)) * 20.0 - 10.0;
+    let fine = kept_at(at + (finer - p) * ground.sand_field.z) - gust.kept.z;
+    return u32(max(gust.kept.z + old * share.x + new_one * share.y + fine * share.z, 0.0) + 0.5);
 }

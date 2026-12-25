@@ -38,18 +38,17 @@ const WARMUP_KIND: &str = "crest_sand";
 /// The quads of a stretch by how near the camera is, and the metres up to
 /// which each is taken. A stretch keeps its quads for a whole gust.
 const QUADS: [(u32, f32); 4] = [
-    (14000, 13.0),
-    (7000, 26.0),
-    (5000, 55.0),
-    (4500, f32::INFINITY),
+    (9000, 45.0),
+    (6000, 80.0),
+    (4500, 130.0),
+    (3000, f32::INFINITY),
 ];
-/// How far the sand of a swell and of a dune flies, in metres.
-const SWELL_REACH_M: f32 = 3.6;
+/// How far the sand of a dune flies, in metres.
 const DUNE_REACH_M: f32 = 13.0;
 /// The texture of the ground whose crests give off sand.
 const SAND: &str = "lta_flr01a";
 /// The most stretches of dunes.
-const MOST_DUNES: usize = 160;
+const MOST_DUNES: usize = 420;
 
 /// A stretch of a crest, in game space.
 #[derive(Clone, Copy, Debug)]
@@ -119,52 +118,10 @@ fn stretches(
     found
 }
 
-fn smooth(lo: f32, hi: f32, v: f32) -> f32 {
-    let t = ((v - lo) / (hi - lo)).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
-}
-
-fn swells(gust: &SandGust, rise: &SandRise, tops: &Tops, sand: &Tops) -> Vec<Stretch> {
-    const LANE_M: f32 = 0.5;
-    const STEP_M: f32 = 0.08;
-    let reach = rise.reach_m[1];
-    let side = (reach / LANE_M) as i32;
-    let steps = (reach / STEP_M) as i32;
-    let lanes = (-side..=side)
-        .map(|lane| {
-            let at = |step: i32| {
-                gust.centre
-                    + gust.wind * (step as f32 * STEP_M)
-                    + gust.wind.perp() * (lane as f32 * LANE_M)
-            };
-            (-steps..=steps)
-                .filter_map(|step| {
-                    let p = at(step);
-                    let here = rise.at(p);
-                    let crest = here > 0.10
-                        && here > rise.at(at(step - 1))
-                        && here >= rise.at(at(step + 1))
-                        // The lee side falls away.
-                        && here - rise.at(p + gust.wind * 0.9) > 0.04;
-                    let floor = tops.at(p);
-                    // Nothing stands on it, such as the crawler.
-                    let bare = [-0.6, 0.6]
-                        .iter()
-                        .all(|m| (tops.at(p + gust.wind * *m) - floor).abs() < 0.35);
-                    let sandy = floor.is_finite() && (floor - sand.at(p)).abs() < 0.1;
-                    (crest && bare && sandy).then(|| p.extend(floor + here))
-                })
-                .collect()
-        })
-        .collect();
-    let of = |p: Vec3| smooth(0.05, 0.28, rise.at(p.truncate()));
-    stretches(lanes, LANE_M, 6, of, SWELL_REACH_M)
-}
-
-fn dunes(gust: &SandGust, tops: &Tops, sand: &Tops) -> Vec<Stretch> {
+fn dunes(gust: &SandGust, over: Vec2, tops: &Tops, sand: &Tops) -> Vec<Stretch> {
     const LANE_M: f32 = 1.5;
     const STEP_M: f32 = 0.5;
-    const FAR_M: f32 = 170.0;
+    const FAR_M: f32 = 300.0;
     let side = (FAR_M / LANE_M) as i32;
     let steps = (FAR_M / STEP_M) as i32;
     let lanes = (-side..=side)
@@ -172,19 +129,20 @@ fn dunes(gust: &SandGust, tops: &Tops, sand: &Tops) -> Vec<Stretch> {
             (-steps..=steps)
                 .filter_map(|step| {
                     let p = gust.centre
-                        + gust.wind * (step as f32 * STEP_M)
-                        + gust.wind.perp() * (lane as f32 * LANE_M);
+                        + over * (step as f32 * STEP_M)
+                        + over.perp() * (lane as f32 * LANE_M);
                     let here = tops.at(p);
-                    let on = |m: f32| tops.at(p + gust.wind * m);
-                    let highest = (1..=6).all(|i| {
+                    let on = |m: f32| tops.at(p + over * m);
+                    // The broad dunes have no sharp edge, only a highest line.
+                    let highest = (1..=8).all(|i| {
                         let m = 0.5 * i as f32;
                         here >= on(m) && here > on(-m) - 0.02
                     });
-                    // A rounded dune, and no wall or rock.
+                    // No wall or rock.
                     let soft = [-1.0_f32, -0.5, 0.5, 1.0]
                         .iter()
                         .all(|m| (on(*m) - here).abs() < 1.0 * m.abs());
-                    let falls = here - on(5.0) > 0.45;
+                    let falls = here - on(10.0) > 0.35 && here > on(-10.0);
                     // Not the roof of the crawler, nor a rock.
                     let bare = (here - sand.at(p)).abs() < 0.1;
                     (here.is_finite() && bare && highest && soft && falls).then(|| p.extend(here))
@@ -192,11 +150,7 @@ fn dunes(gust: &SandGust, tops: &Tops, sand: &Tops) -> Vec<Stretch> {
                 .collect()
         })
         .collect();
-    let mut found = stretches(lanes, LANE_M, 4, |_| 1.7, DUNE_REACH_M);
-    let far = |s: &Stretch| s.from.truncate().distance(gust.centre);
-    found.sort_by(|a, b| far(a).total_cmp(&far(b)));
-    found.truncate(MOST_DUNES);
-    found
+    stretches(lanes, LANE_M, 4, |_| 1.35, DUNE_REACH_M)
 }
 
 pub(crate) fn build(scene: &LoadedScene, _: vfs::Game) -> Option<Arc<dyn Any + Send + Sync>> {
@@ -209,15 +163,29 @@ pub(crate) fn build(scene: &LoadedScene, _: vfs::Game) -> Option<Arc<dyn Any + S
         .ok()?;
     let tops = Tops::of(&rooms, &|_| false)?;
     let sand = Tops::of(&rooms, &|name| !name.eq_ignore_ascii_case(SAND))?;
-    let mut found = swells(&gust, rise, &tops, &sand);
-    let of_swells = found.len();
-    found.extend(dunes(&gust, &tops, &sand));
+    // The dunes stand across the area's wind, and some across a second one.
+    let mut ridges = dunes(&gust, gust.wind, &tops, &sand);
+    if let Some(turn) = ground.dunes.as_ref().and_then(|dunes| dunes.turn) {
+        let more = dunes(&gust, Vec2::from_array(turn.wind).normalize(), &tops, &sand);
+        let middle = |s: &Stretch| s.from.midpoint(s.to);
+        for s in more {
+            if ridges.iter().all(|r| middle(r).distance(middle(&s)) > 3.0) {
+                ridges.push(s);
+            }
+        }
+    }
+    ridges.sort_by(|a, b| {
+        let far = |s: &Stretch| s.from.truncate().distance(gust.centre);
+        far(a).total_cmp(&far(b))
+    });
+    ridges.truncate(MOST_DUNES);
+    let found = ridges;
     info!(
-        "crest sand: {of_swells} stretches of swells and {} of dunes in {} ms",
-        found.len() - of_swells,
+        "crest sand: {} stretches of dunes in {} ms",
+        found.len(),
         started.elapsed().as_millis()
     );
-    for s in found.iter().skip(of_swells).take(12) {
+    for s in found.iter().take(12) {
         debug!("crest sand: a dune from {:.1} to {:.1}", s.from, s.to);
     }
     Some(Arc::new(Crests {
@@ -343,12 +311,9 @@ fn spawn(
         commands.entity(entity).try_despawn();
     }
     let gust = scene.ground.as_ref().and_then(|g| g.ground.sand_gust);
-    let (Some(crests), Some(gust), Some(root), true) = (
-        scene.builds.get::<Crests>(),
-        gust,
-        primary.root(),
-        enhanced,
-    ) else {
+    let (Some(crests), Some(gust), Some(root), true) =
+        (scene.builds.get::<Crests>(), gust, primary.root(), enhanced)
+    else {
         kept.0.clear();
         return;
     };
@@ -421,10 +386,9 @@ fn blow(
     else {
         return;
     };
-    let eye = eyes
-        .iter()
-        .next()
-        .map_or(Vec3::ZERO, |eye| game_to_bevy().inverse() * eye.translation());
+    let eye = eyes.iter().next().map_or(Vec3::ZERO, |eye| {
+        game_to_bevy().inverse() * eye.translation()
+    });
     let [(way1, sun1), (way2, sun2)] = now.suns(Reader::BlownSand).packed();
     let soft = (now.file().and_then(|sky| sky.soft_light))
         .map_or(Vec3::from_array(scene.ambient), |soft| {
@@ -438,7 +402,13 @@ fn blow(
         };
         let at = s.from.midpoint(s.to);
         let blew: [f32; MOMENTS] = std::array::from_fn(|moment| {
-            gust.strength(at.truncate(), seconds - moment as f32 * MOMENT_S)
+            // A crest smokes on for a while, until the next one has caught.
+            let ago = moment as f32 * MOMENT_S;
+            (0..=5).fold(0.0_f32, |most, n| {
+                let late = n as f32;
+                let left = 1.0 - 0.09 * late;
+                most.max(left * gust.strength(at.truncate(), seconds - ago - late))
+            })
         });
         let shows = blew.iter().any(|blew| *blew > 0.0);
         if shows && *visibility == Visibility::Hidden {

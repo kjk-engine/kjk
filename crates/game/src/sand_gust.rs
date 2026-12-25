@@ -70,13 +70,20 @@ pub struct SandGust {
 }
 
 impl SandGust {
-    pub(crate) fn read(table: SandGustToml, sand: &crate::sand_relief::Sand, wind: [f32; 2]) -> Result<SandGust, String> {
+    pub(crate) fn read(
+        table: SandGustToml,
+        sand: &crate::sand_relief::Sand,
+        wind: [f32; 2],
+    ) -> Result<SandGust, String> {
         let wind = Vec2::from_array(wind);
         if wind.length() < 0.1 {
             return Err("`[sand_gust]` needs a `sand_wind`".into());
         }
         if !(table.first_s >= 0.0 && table.every_s >= SETTLED_S + 20.0 && table.lasts_s >= 2.0) {
-            return Err(format!("`[sand_gust]`: `first_s` is at least 0, `lasts_s` 2 and `every_s` {}", SETTLED_S + 20.0));
+            return Err(format!(
+                "`[sand_gust]`: `first_s` is at least 0, `lasts_s` 2 and `every_s` {}",
+                SETTLED_S + 20.0
+            ));
         }
         Ok(SandGust {
             first_s: table.first_s,
@@ -94,7 +101,11 @@ impl SandGust {
     /// The area's seconds at which gust `n` reaches the ripples' centre, as
     /// `strong_when` in `gusts.wesl`.
     fn when(&self, n: f32) -> f32 {
-        let late = if n > 0.5 { 0.22 * self.every_s * random(n as i32 * 7 + 3) } else { 0.0 };
+        let late = if n > 0.5 {
+            0.22 * self.every_s * random(n as i32 * 7 + 3)
+        } else {
+            0.0
+        };
         self.first_s + n * self.every_s + late
     }
 
@@ -175,7 +186,11 @@ impl SandGust {
         } else {
             0.62 + 0.38 * random(n as i32 * 7 + 4)
         };
-        [since + self.centre.dot(self.wind) / GUST_SPEED, force, self.lasts_s]
+        [
+            since + self.centre.dot(self.wind) / GUST_SPEED,
+            force,
+            self.lasts_s,
+        ]
     }
 
     /// The field's height at sample `at` in its own steps, as `gust_field`
@@ -200,8 +215,10 @@ impl SandGust {
             low + (high - low) * u.y
         };
         let flat = self.mean_height;
-        let [old, new] = weights(p, part, since);
-        flat + (read(bend(p, part, n)) - flat) * old + (read(bend(p, part, n + 1.0)) - flat) * new
+        let [old, new, fine] = weights(p, part, since);
+        flat + (read(bend(p, part, n)) - flat) * old
+            + (read(bend(p, part, n + 1.0)) - flat) * new
+            + (read(finer(p) - p) - flat) * fine
     }
 }
 
@@ -212,7 +229,7 @@ fn patch(p: Vec2) -> f32 {
         return 0.0;
     }
     let v = 0.50 * noise(p / Vec2::new(1.3, 2.3), 5) + 0.50 * noise(p / Vec2::new(0.4, 1.1), 6);
-    edge * smooth(0.51, 0.65, v)
+    edge * smooth(0.56, 0.67, v)
 }
 
 /// How far the field is bent after `n` gusts, in metres.
@@ -221,24 +238,35 @@ fn bend(p: Vec2, part: f32, n: f32) -> Vec2 {
         return Vec2::ZERO;
     }
     let salt = n as i32 * 2;
-    let along = 0.068 * n.rem_euclid(2.0) + 0.05 * (noise(p / Vec2::new(2.0, 2.4), 40 + salt) - 0.5);
+    let along =
+        0.068 * n.rem_euclid(2.0) + 0.05 * (noise(p / Vec2::new(2.0, 2.4), 40 + salt) - 0.5);
     let across = 0.30 * (noise(p / 3.0, 41 + salt) - 0.5);
     part * Vec2::new(along, across)
 }
 
+/// Where the small fresh ripples of a swept stretch are read in the field: the
+/// same ripples, 3 times finer, and mirrored so that they stay near its middle.
+fn finer(p: Vec2) -> Vec2 {
+    let q = p * 3.0 / 20.0;
+    (q - 2.0 * (q * 0.5 + 0.5).floor()).abs() * 20.0 - 10.0
+}
+
 /// How much of the old and of the new ripples stands, `since` seconds after
 /// the gust came. Every stretch of crest has a moment of its own.
-fn weights(p: Vec2, part: f32, since: f32) -> [f32; 2] {
+fn weights(p: Vec2, part: f32, since: f32) -> [f32; 3] {
     let wander = noise(p / Vec2::new(0.7, 0.5), 9);
     let wander2 = noise(p / Vec2::new(0.5, 0.7), 11);
-    let own = noise(Vec2::new(p.x / 0.15 + 1.0 * wander, p.y / 0.45 + 0.8 * wander2), 7);
+    let own = noise(
+        Vec2::new(p.x / 0.15 + 1.0 * wander, p.y / 0.45 + 0.8 * wander2),
+        7,
+    );
     let own = ((own - 0.12) / 0.76).clamp(0.0, 1.0);
     let sunk = smooth(0.0, 3.5, since - 0.8 - 5.0 * own);
     let late = noise(p / Vec2::new(0.35, 1.1), 10);
-    let risen = smooth(0.0, 15.0, since - 13.0 - 22.0 * late);
+    let risen = smooth(0.0, 13.0, since - 5.0 - 15.0 * late);
     let inside = smooth(0.0, 0.45, part);
-    let old = (1.0 - risen) * (1.0 - inside) + (1.0 - 0.74 * sunk - 0.26 * risen) * inside;
-    [old, risen]
+    let old = (1.0 - risen) * (1.0 - inside) + (1.0 - 0.80 * sunk - 0.20 * risen) * inside;
+    [old, risen, 0.04 * sunk * (1.0 - risen) * inside]
 }
 
 use crate::area_wind::hash as random;
@@ -272,12 +300,15 @@ static NOW: RwLock<Option<(SandGust, f32)>> = RwLock::new(None);
 
 /// Starts the clock of an area's gusts, or stops it.
 pub(crate) fn start(gust: Option<SandGust>, clock: f32) {
-    *NOW.write().unwrap_or_else(std::sync::PoisonError::into_inner) = gust.map(|g| (g, clock));
+    *NOW.write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = gust.map(|g| (g, clock));
 }
 
 /// The gusts of the area that is drawn, and its own seconds at `clock`.
 pub fn at(clock: f32) -> Option<(SandGust, f32)> {
-    let now = *NOW.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let now = *NOW
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     now.map(|(g, from)| (g, (clock - from).rem_euclid(3600.0)))
 }
 
@@ -285,20 +316,32 @@ pub fn at(clock: f32) -> Option<(SandGust, f32)> {
 static STANDS: RwLock<Vec<Vec2>> = RwLock::new(Vec::new());
 
 pub(crate) fn stand(at: impl Iterator<Item = Vec2>) {
-    let mut stands = STANDS.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut stands = STANDS
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     stands.clear();
     stands.extend(at);
 }
 
 /// The four characters nearest to `near`, with 1 in w for each that there is.
 pub fn standing(near: Vec2) -> [Vec4; 4] {
-    let stands = STANDS.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let stands = STANDS
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut all: Vec<Vec2> = stands.clone();
-    all.sort_by(|a, b| a.distance_squared(near).total_cmp(&b.distance_squared(near)));
-    std::array::from_fn(|n| all.get(n).map_or(Vec4::ZERO, |p| Vec4::new(p.x, p.y, 0.0, 1.0)))
+    all.sort_by(|a, b| {
+        a.distance_squared(near)
+            .total_cmp(&b.distance_squared(near))
+    });
+    std::array::from_fn(|n| {
+        all.get(n)
+            .map_or(Vec4::ZERO, |p| Vec4::new(p.x, p.y, 0.0, 1.0))
+    })
 }
 
 /// The gusts now, for the render world.
-#[derive(Resource, bevy::render::extract_resource::ExtractResource, Clone, Copy, Debug, Default)]
+#[derive(
+    Resource, bevy::render::extract_resource::ExtractResource, Clone, Copy, Debug, Default,
+)]
 #[extract_app(bevy::render::RenderApp)]
 pub struct SandGustNow(pub Option<(SandGust, f32)>);

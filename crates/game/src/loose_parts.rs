@@ -783,7 +783,7 @@ struct Totals {
 const CLOTH_WIND_GAIN: f32 = 5.0;
 /// How fast the strong gust over an area's sand (`sand_gust`) blows on cloth
 /// at its height, in metres a second.
-const STRONG_WIND_MPS: f32 = 8.0;
+const STRONG_WIND_MPS: f32 = 11.0;
 
 /// The area's wind that a body at `at` (game space) meets (metres a
 /// second). `KJK_WIND_GAIN` replaces `CLOTH_WIND_GAIN`, a tuning aid.

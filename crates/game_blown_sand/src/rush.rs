@@ -29,7 +29,7 @@ use crate::crests::{Crests, quads};
 use crate::edges::Tops;
 
 const WARMUP_KIND: &str = "sand_rush";
-const QUADS: u32 = 130000;
+const QUADS: u32 = 16000;
 /// Half the side of the ground that is covered, in metres, and how far its
 /// middle lies ahead of the camera.
 const HALF_SIDE_M: f32 = 23.0;
@@ -39,7 +39,9 @@ const AHEAD_M: f32 = 16.0;
 pub(crate) struct Land {
     low: Vec2,
     side: u32,
-    heights: Vec<f32>,
+    /// Each place's height, that of the sand that streams over it, and how
+    /// much the place stands out into the wind, from 0 to 1.
+    heights: Vec<[f32; 4]>,
 }
 
 impl Land {
@@ -69,7 +71,7 @@ impl Land {
         let of = |x: i32, y: i32| {
             floors[(y.clamp(0, side_i - 1) * side_i + x.clamp(0, side_i - 1)) as usize]
         };
-        let heights = (0..side_i)
+        let ground: Vec<f32> = (0..side_i)
             .flat_map(|y| (0..side_i).map(move |x| (x, y)))
             .map(|(x, y)| {
                 let here = of(x, y);
@@ -83,6 +85,58 @@ impl Land {
                 }
             })
             .collect();
+        // How much the ground `far` metres up the wind stands over its own
+        // surroundings along the wind.
+        let stands_out = |x: i32, y: i32, far: f32| {
+            let height = |m: f32| {
+                let q = Vec2::new(x as f32, y as f32) + gust.wind * Land::PER_M * m;
+                let (qx, qy) = (q.x.round() as i32, q.y.round() as i32);
+                let inside = qx >= 0 && qy >= 0 && qx < side_i && qy < side_i;
+                let h = inside.then(|| ground[(qy * side_i + qx) as usize]);
+                h.filter(|h| *h > Land::NONE)
+            };
+            let (Some(here), Some(before), Some(behind)) =
+                (height(-far), height(-far - 3.0), height(3.0 - far))
+            else {
+                return 0.0;
+            };
+            let over = ((here - 0.5 * (before + behind) - 0.06) / 0.26).clamp(0.0, 1.0);
+            over * over * (3.0 - 2.0 * over)
+        };
+        // The sand leaves a crest and comes down slowly behind it.
+        let back = gust.wind * Land::PER_M;
+        let stream = |x: i32, y: i32, here: f32| {
+            (1..=14).fold(here, |top, n| {
+                let far = 0.5 * n as f32;
+                let q = Vec2::new(x as f32, y as f32) - back * far;
+                let (qx, qy) = (q.x.round() as i32, q.y.round() as i32);
+                if qx < 0 || qy < 0 || qx >= side_i || qy >= side_i {
+                    return top;
+                }
+                let there = ground[(qy * side_i + qx) as usize];
+                let height = there - 0.05 * far - 0.030 * far * far;
+                if there <= Land::NONE {
+                    top
+                } else {
+                    top.max(height.min(here + 2.0))
+                }
+            })
+        };
+        let heights = (0..side_i)
+            .flat_map(|y| (0..side_i).map(move |x| (x, y)))
+            .map(|(x, y)| {
+                let here = ground[(y * side_i + x) as usize];
+                if here <= Land::NONE {
+                    return [here; 4];
+                }
+                // The sand that a crest gives flies on behind it.
+                let out = (0..=8).fold(0.0_f32, |most, n| {
+                    let far = 0.5 * n as f32;
+                    most.max(stands_out(x, y, far) * (-far / 2.4).exp())
+                });
+                [here, stream(x, y, here), out, 0.0]
+            })
+            .collect();
         Land { low, side, heights }
     }
 
@@ -94,8 +148,12 @@ impl Land {
                 depth_or_array_layers: 1,
             },
             TextureDimension::D2,
-            self.heights.iter().flat_map(|h| h.to_le_bytes()).collect(),
-            TextureFormat::R32Float,
+            self.heights
+                .iter()
+                .flatten()
+                .flat_map(|h| h.to_le_bytes())
+                .collect(),
+            TextureFormat::Rgba32Float,
             RenderAssetUsages::RENDER_WORLD,
         )
     }
@@ -120,8 +178,15 @@ struct RushParams {
 struct RushMaterial {
     #[uniform(0)]
     params: RushParams,
-    #[texture(1, sample_type = "float", filterable = false, visibility(vertex, fragment))]
+    #[texture(
+        1,
+        sample_type = "float",
+        filterable = false,
+        visibility(vertex, fragment)
+    )]
     land: Handle<Image>,
+    #[texture(2, sample_type = "u_int", visibility(fragment))]
+    ripples: Handle<Image>,
 }
 
 impl Material for RushMaterial {
@@ -166,15 +231,23 @@ fn stand_in(_words: &[&str], entity: Entity, world: &mut World) {
         Land {
             low: Vec2::ZERO,
             side: 1,
-            heights: vec![Land::NONE],
+            heights: vec![[Land::NONE; 4]],
         }
         .image(),
     );
+    let ripples = world.resource_mut::<Assets<Image>>().add(Image::new(
+        Extent3d::default(),
+        TextureDimension::D2,
+        vec![0; 2],
+        TextureFormat::R16Uint,
+        RenderAssetUsages::RENDER_WORLD,
+    ));
     let material = world
         .resource_mut::<Assets<RushMaterial>>()
         .add(RushMaterial {
             params: RushParams::default(),
             land,
+            ripples,
         });
     world.entity_mut(entity).insert(MeshMaterial3d(material));
 }
@@ -233,6 +306,7 @@ fn spawn(
             ..default()
         },
         land: images.add(land.image()),
+        ripples: kjk_game::sand_relief::SAND_RIPPLES,
     });
     commands.spawn((
         SandRush,
