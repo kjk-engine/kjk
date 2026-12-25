@@ -214,7 +214,7 @@ pub const LEAVE_WAIT_MS: u64 = rules::minigames::coop::LEAVE_WAIT_MS;
 #[cfg(feature = "probes")]
 pub(super) const START_SPEED: f32 = rules::minigames::speed::START;
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct Course {
     pub time_ms: u64,
     /// Whether the things' create hooks have run.

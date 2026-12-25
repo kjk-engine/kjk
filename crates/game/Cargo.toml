@@ -54,6 +54,7 @@ loose_wear.workspace = true
 session.workspace = true
 rules.workspace = true
 net.workspace = true
+universe_host.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 # The duel stances' table (`data/duel_stances.toml`) and the areas' look

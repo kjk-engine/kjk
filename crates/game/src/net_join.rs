@@ -13,7 +13,9 @@
 //! and what it shows: the host's snapshots, rebuilt, in
 //! `PresentedSnapshot`, and its own predictions in `OwnView`. Every
 //! snapshot it rebuilt goes into `rebuilt.txt` (epoch, tick, hash), to be
-//! compared with the host's `hashes.txt`.
+//! compared with the host's `hashes.txt`. In a session with several cells the
+//! file has a line for each snapshot of a cell (`cell`, its id, epoch, tick and
+//! check), and `net_cells` loads and shows the cells.
 //!
 //! A connection that times out joins again by itself with its seat's
 //! token for `REJOIN` (the host keeps the seat a minute): the player is
@@ -29,10 +31,12 @@ use bevy::prelude::*;
 use console::{DumpFacts, RunFolder, States};
 use net::io::{PublicAddresses, Socket, Udp};
 use net::netem::{Conditions, Netem};
+use net::session::cells_msg::CellPlace;
 use net::session::{Cause, Client, ClientConfig, ClientEvent, InstallRequest, LevelRequest};
 use net::{NetTime, Peer, Transport};
-use sim::{Level, Presented, Seat, Snapshot, TickRate};
+use sim::{CellId, Level, Presented, Seat, Snapshot, TickRate};
 
+use crate::net_cells::NetCells;
 use crate::net_thread::{NetThread, Shared, lock};
 use crate::scene::set_primary_scene_commands;
 use crate::sim_host::{
@@ -54,15 +58,50 @@ const CODE_JOIN_TIMEOUT: Duration = Duration::from_secs(25);
 /// the host's `RECONNECT_US`, which starts at about the same moment.
 const REJOIN: Duration = Duration::from_secs(45);
 
+/// What a joined player's run loads before it starts.
+pub enum Begins {
+    /// The host's stage.
+    Stage(String),
+    /// The host's module.
+    Module(InstallRequest),
+    /// The cell with the player's character, in a session with several cells.
+    Cell(CellId, InstallRequest),
+}
+
+impl Begins {
+    /// `event` as the thing that the run waits for. None when it is another one.
+    fn of(event: &ClientEvent) -> Option<Result<Begins, String>> {
+        Some(match event {
+            ClientEvent::NeedLevel(LevelRequest::Stage(id)) => Ok(Begins::Stage(id.name.clone())),
+            ClientEvent::NeedLevel(LevelRequest::Module(announcement)) => {
+                Ok(Begins::Module(InstallRequest::of(announcement)))
+            }
+            ClientEvent::NeedCell {
+                cell,
+                place,
+                urgent: true,
+            } => match place {
+                CellPlace::Module(install) => Ok(Begins::Cell(*cell, install.clone())),
+                CellPlace::Record(_) | CellPlace::Space { .. } => {
+                    Err(crate::net_cells::CANNOT_LOAD.to_string())
+                }
+            },
+            _ => return None,
+        })
+    }
+}
+
 /// A connection that has joined: the client, shared with the net thread
 /// that pumps it.
 pub struct Joining {
     client: Shared<Client>,
     net: Option<NetThread>,
     host: Peer,
-    /// The host's level (the stage the run loaded), and the host's seat
-    /// for this player.
-    pub request: LevelRequest,
+    /// Where the host's world is (the stage the run loaded), and the host's
+    /// seat for this player.
+    pub begins: Begins,
+    /// The cells that the host named before the one in `begins`.
+    announced: Vec<ClientEvent>,
     pub seat: Seat,
     /// How many seats the host's world has.
     pub seats: u8,
@@ -86,12 +125,12 @@ pub struct Joining {
 }
 
 impl Joining {
-    fn now(&self) -> NetTime {
+    pub(crate) fn now(&self) -> NetTime {
         crate::solo::now()
     }
 
     /// The client, locked from the net thread.
-    fn client(&self) -> MutexGuard<'_, Client> {
+    pub(crate) fn client(&self) -> MutexGuard<'_, Client> {
         lock(&self.client)
     }
 
@@ -104,7 +143,7 @@ impl Joining {
     }
 
     /// Wakes the net thread immediately so outbound packets leave without delay.
-    fn wake(&self) {
+    pub(crate) fn wake(&self) {
         if let Some(net) = &self.net {
             net.wake();
         }
@@ -127,7 +166,7 @@ pub fn planned(install: &InstallRequest) -> session::Request {
 /// Logs the digests of the level this machine built for the host's world,
 /// as the host logs its own when it installs. When the host refuses the
 /// level, the two logs show which data the machines read differently.
-fn log_built(level: &Level) {
+pub(crate) fn log_built(level: &Level) {
     info!(
         target: "net",
         level = level.name(),
@@ -739,6 +778,7 @@ fn attempt_through_lobby(
             rules: Arc::clone(&way.rules),
             client_mod_names: way.client_mods.clone(),
             give_up_us: give_up.as_micros() as u64,
+            cell_scenes: true,
             ..ClientConfig::default()
         },
     )
@@ -750,6 +790,7 @@ fn attempt_through_lobby(
     // game, for as long as the connection lasts: the timeout covers the
     // handshake only.
     let mut in_lobby = false;
+    let mut announced = Vec::new();
     let result = loop {
         if !in_lobby && started.elapsed() >= join_timeout {
             break None;
@@ -761,7 +802,31 @@ fn attempt_through_lobby(
         pump(&mut client, &mut socket);
         let mut done = None;
         while let Some(event) = client.poll_event() {
+            if let Some(begins) = Begins::of(&event) {
+                let begins = begins?;
+                let recv_buffer = socket.inner().recv_buffer();
+                let client = Arc::new(Mutex::new(client));
+                let net = NetThread::spawn(socket, client.clone(), clock)
+                    .map_err(|error| format!("the net thread: {error}"))?;
+                return Ok(Joining {
+                    client,
+                    net: Some(net),
+                    host,
+                    begins,
+                    announced,
+                    seat,
+                    seats,
+                    stances,
+                    epoch,
+                    allow_client_mods,
+                    ja_assets,
+                    rules: Arc::clone(&way.rules),
+                    plan_delay: Duration::ZERO,
+                    recv_buffer,
+                });
+            }
             match event {
+                ClientEvent::NeedCell { .. } => announced.push(event),
                 ClientEvent::LobbyState { slot, lobby } => {
                     in_lobby = true;
                     // The host may have taken the mods of another game, and
@@ -792,27 +857,6 @@ fn attempt_through_lobby(
                                 .to_string()
                         })?;
                     session::set_collision(collision);
-                }
-                ClientEvent::NeedLevel(request) => {
-                    let recv_buffer = socket.inner().recv_buffer();
-                    let client = Arc::new(Mutex::new(client));
-                    let net = NetThread::spawn(socket, client.clone(), clock)
-                        .map_err(|error| format!("the net thread: {error}"))?;
-                    return Ok(Joining {
-                        client,
-                        net: Some(net),
-                        host,
-                        request,
-                        seat,
-                        seats,
-                        stances,
-                        epoch,
-                        allow_client_mods,
-                        ja_assets,
-                        rules: Arc::clone(&way.rules),
-                        plan_delay: Duration::ZERO,
-                        recv_buffer,
-                    });
                 }
                 ClientEvent::Ended(net::handshake::Refusal::Timeout) => {
                     let unreachable = socket
@@ -920,16 +964,19 @@ fn no_answer(
 /// The joined player's state in the app.
 #[derive(Resource)]
 pub(crate) struct Joined {
-    joining: Joining,
-    /// The level the client plays in now (the stage's, then each install's).
-    level: Level,
+    pub(crate) joining: Joining,
+    /// The level the client plays in now (the stage's, then each install's, or
+    /// that of the cell with the player's character).
+    pub(crate) level: Level,
     driver: Driver,
     look: Look,
     controls: Controls,
-    lifecycle: Option<Lifecycle>,
+    pub(crate) lifecycle: Option<Lifecycle>,
     job: Option<Job>,
-    generation: u32,
-    session_generation: u32,
+    /// The cells of a session with several.
+    pub(crate) cells: NetCells,
+    pub(crate) generation: u32,
+    pub(crate) session_generation: u32,
     welcome_epoch: u16,
     /// The level is still to be handed over (the stage finished loading).
     provide: bool,
@@ -958,7 +1005,7 @@ pub(crate) fn joined(joined: Option<Res<Joined>>) -> bool {
 /// `Net::Join` run here; its systems are `sim_host`'s plugin's).
 pub fn install(
     app: &mut World,
-    joining: Joining,
+    mut joining: Joining,
     level: Level,
     start: Snapshot,
     driver: Driver,
@@ -1020,6 +1067,17 @@ pub fn install(
         .extend(states.0);
     app.insert_resource(waiting_screen(&level, lifecycle.as_ref()));
     let initial_epoch = joining.epoch;
+    let mut cells = NetCells::of(lifecycle.as_ref());
+    for event in joining.announced.drain(..) {
+        cells.hear(&event);
+    }
+    let begins_in_cell = match &joining.begins {
+        Begins::Cell(cell, install) => {
+            cells.begin_in(*cell, CellPlace::Module(install.clone()), level.clone());
+            true
+        }
+        Begins::Stage(_) | Begins::Module(_) => false,
+    };
     app.insert_resource(Joined {
         joining,
         level,
@@ -1031,10 +1089,11 @@ pub fn install(
         controls: Controls::default(),
         lifecycle,
         job: None,
+        cells,
         generation: 0,
         session_generation: 1,
         welcome_epoch: initial_epoch,
-        provide: true,
+        provide: !begins_in_cell,
         rebuilt,
         folder,
         ended: None,
@@ -1059,37 +1118,44 @@ pub fn install(
 /// part of the host's world, which the guest has not got yet, and the host's
 /// own screen advances them.
 fn waiting_screen(level: &Level, lifecycle: Option<&Lifecycle>) -> Loading {
-    let screen = level
+    let module = level
         .module()
-        .zip(lifecycle)
-        .map(|(module, lifecycle)| lifecycle.installer.loading_screen(&module.name, None));
-    let (image, image_name, bar) = screen.map_or((None, None, None), |screen| {
-        (screen.image, screen.name, screen.bar)
-    });
+        .map_or(String::new(), |module| module.name.clone());
+    let screen = lifecycle
+        .filter(|_| !module.is_empty())
+        .map(|lifecycle| lifecycle.installer.loading_screen(&module, None));
     Loading {
-        active: true,
-        module: level
-            .module()
-            .map_or(String::new(), |module| module.name.clone()),
         title: Some(WAITING_FOR_HOST.to_string()),
-        images: u32::from(image.is_some()),
-        image,
-        image_name,
-        bar,
         progress: 1.0,
-        committed: None,
-        started: Some(Instant::now()),
         screen: true,
+        ..Loading::of_module(module, screen, 0)
     }
 }
 
 impl Joined {
-    /// Live network facts + `feel` samples for bug reports (`report::make`)
-    /// before the run exits and writes `net.json` to disk.
+    /// Live network facts, the frames around the crossings and the `feel`
+    /// samples, for bug reports (`report::make`) and for the run's `net.json`.
     pub fn live_net_json(&mut self) -> serde_json::Value {
         let mut report = self.facts.clone();
+        report["crossings"] = serde_json::json!(self.cells.crossings());
         report["feel"] = self.feel.report();
         report
+    }
+
+    /// Ends the session from this side. The host is told that the player left,
+    /// and the player reads `why`. Does nothing when the session ended before.
+    pub(crate) fn end(&mut self, why: String, told: Option<&mut crate::loot::Told>) {
+        if self.ended.is_some() {
+            return;
+        }
+        error!(target: "net", "{why}");
+        if let Some(told) = told {
+            told.0.push(format!("Session ended: {why}."));
+        }
+        let now = self.joining.now();
+        let left = net::handshake::Refusal::Left;
+        self.joining.client().leave(now, left);
+        self.ended = Some(why);
     }
 
     /// Non-blocking snapshot of client network counters for `net_graph`.
@@ -1219,6 +1285,7 @@ pub(crate) fn advance(
         joined.joining.wake();
     }
     for event in events {
+        joined.cells.hear(&event);
         match event {
             ClientEvent::Installing(request) => {
                 info!(
@@ -1367,15 +1434,7 @@ pub(crate) fn advance(
                     "the host gave this player seat {} on joining again, not its seat {}: join again",
                     welcome.seat.0, joined.joining.seat.0
                 );
-                error!(target: "net", "{why}");
-                if let Some(told) = told.as_deref_mut() {
-                    told.0.push(format!("Session ended: {why}."));
-                }
-                joined
-                    .joining
-                    .client()
-                    .leave(now, net::handshake::Refusal::Left);
-                joined.ended = Some(why);
+                joined.end(why, told.as_deref_mut());
             }
             ClientEvent::Welcome(welcome) => {
                 joined.rejoining = false;
@@ -1517,6 +1576,7 @@ pub(crate) fn advance(
         (client.running(), client.next_tick())
     };
     let waiting = joined.generation == 0 && joined.ended.is_none();
+    let waiting = waiting || joined.cells.waits();
     let shown_loading = loading.active && (joined.job.is_some() || !running || waiting);
     states.0.insert("loading".into(), shown_loading);
     states.0.insert("world".into(), !shown_loading);
@@ -1658,7 +1718,9 @@ pub(crate) fn advance(
     let frame = client.frame(now, command);
     let stepped = frame.as_ref().map_or(0, |f| f.stepped);
     drop(span);
-    if let Some(frame) = frame {
+    let home = frame.as_ref().and_then(|frame| frame.cell);
+    let shows = joined.cells.shows(home, &joined.level);
+    if let Some(frame) = frame.filter(|_| shows) {
         // The same snapshots, not ones of the same ticks: an install's
         // first snapshot has the tick of the last one before it.
         let same = |a: &Presented, b: &Presented| {
@@ -1675,7 +1737,7 @@ pub(crate) fn advance(
         own.presented.set_alpha(frame.predicted.alpha());
         own.correction = frame.correction;
     }
-    if let Some(snap) = client.authority_arc() {
+    if let Some(snap) = client.authority_arc().filter(|_| shows) {
         authority.0 = snap;
     }
     // A break holds the host's world: the sounds wait with it, the beds go
@@ -1687,13 +1749,17 @@ pub(crate) fn advance(
     if let Some(mut frozen) = frozen {
         frozen.0 = on_break;
     }
-    let kept = client.take_snapshots();
+    let mut kept = client.take_snapshots();
+    if !shows {
+        kept.rebuilt.clear();
+        kept.predicted.clear();
+    }
     presented.1 = kept.rebuilt;
     own.fresh = kept.predicted;
-    let audit = if joined.rebuilt.is_some() {
-        client.take_audit()
+    let (audit, cell_audit) = if joined.rebuilt.is_some() {
+        (client.take_audit(), client.take_cell_audit())
     } else {
-        Vec::new()
+        (Vec::new(), Vec::new())
     };
 
     #[cfg(feature = "steam")]
@@ -1775,6 +1841,11 @@ pub(crate) fn advance(
         for (epoch, tick, hash) in audit {
             let _ = writeln!(file, "{epoch} {tick} {hash}");
         }
+        for made in cell_audit {
+            let check = u64::from_be_bytes(made.check.0);
+            let (cell, epoch, tick) = (made.cell.0, made.epoch, made.tick);
+            let _ = writeln!(file, "cell {cell} {epoch} {tick} {check:016x}");
+        }
     }
     let path = match joined.joining.host {
         Peer::Steam(_) => "steam",
@@ -1818,6 +1889,7 @@ pub(crate) fn advance(
             "view_lag_ticks": clock.map(|c| c.delay),
             "rtt_ms": link.map(|l| l.rtt_us as f64 / 1000.0),
             "loss_percent": link.map(|l| l.loss_ppm as f64 / 10_000.0),
+            "cells": joined.cells.counts(),
             "bytes_up": link.map(|l| l.bytes_sent),
             "bytes_down": link.map(|l| l.bytes_received),
     });
@@ -1883,9 +1955,7 @@ fn flush_joined(joined: &mut Joined, folder: &std::path::Path) {
     if let Some(file) = &mut joined.rebuilt {
         let _ = file.flush();
     }
-    let mut report = joined.facts.clone();
-    report["feel"] = joined.feel.report();
-    crate::solo::write_json(&folder.join("net.json"), &report);
+    crate::solo::write_json(&folder.join("net.json"), &joined.live_net_json());
 }
 
 /// Flushes and removes the joined client state when returning to the main

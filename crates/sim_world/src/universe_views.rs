@@ -12,6 +12,7 @@ use bevy_ecs::prelude::Resource;
 use sim_core::cold_cx::{DeferredModEvent, KvSync, KvValue};
 use sim_core::{CellId, RigidXform, SimId};
 
+use crate::combat::Life;
 use crate::input::Seat;
 use crate::level::CombatLevel;
 use crate::object::Side;
@@ -259,6 +260,9 @@ pub struct PartyFacts {
     pub any_in_combat: bool,
     /// True if universe Step 1 decided the world is paused/frozen this tick (`B1`).
     pub universe_paused: bool,
+    /// A switch of the combat mode is asked for or waits, and one of the cells
+    /// blocks it, for example with a conversation. It waits in every cell then.
+    pub mode_switch_waits: bool,
 }
 
 /// The [`PartyFacts`] of a tick, as one cell sees them. All cells share them.
@@ -319,10 +323,9 @@ pub struct SeamEntityPose {
     pub cell: CellId,
     /// Position already transformed into the *observing* cell's local sim units!
     pub pos_in_observer_units: [f32; 3],
-    pub alive: bool,
     pub hp: i32,
     pub max_hp: i32,
-    pub life: u8,
+    pub life: Life,
     pub side: Side,
 }
 

@@ -2014,7 +2014,7 @@ impl NavMesh {
         link_penalties: LinkPenalties,
         link_ok: &dyn Fn(Vec3) -> bool,
     ) -> Option<PlannedRoute> {
-        let start = self.locate_profile(from, 1.0, 0.5, profile)?;
+        let start = self.first_face(from, profile)?;
         let goal = self.locate_profile(to, 1.0, 0.5, profile)?;
         let use_links = !self.links.is_empty() && link_caps.allows_any();
         if !use_links
@@ -2254,9 +2254,15 @@ impl NavMesh {
         Ok(())
     }
 
+    /// The face that a route or a leg from `from` begins on. Without one,
+    /// there is no route from there.
+    pub fn first_face(&self, from: Vec3, profile: NavProfile) -> Option<u32> {
+        self.locate_profile(from, 1.0, 0.5, profile)
+    }
+
     /// Whether every leg of `corners` from `from` keeps to the mesh (`keeps`).
     pub fn keeps_route_profile(&self, from: Vec3, corners: &[Vec3], profile: NavProfile) -> bool {
-        self.locate_profile(from, 1.0, 0.5, profile)
+        self.first_face(from, profile)
             .is_some_and(|start| self.keeps_profile(start, from, corners, profile).is_ok())
     }
 
@@ -2267,7 +2273,7 @@ impl NavMesh {
 
     /// Whether a straight leg from `from` to `to` keeps to the mesh for `profile`.
     pub fn keeps_to_profile(&self, from: Vec3, to: Vec3, profile: NavProfile) -> bool {
-        self.locate_profile(from, 1.0, 0.5, profile)
+        self.first_face(from, profile)
             .is_some_and(|face| self.cross_profile(face, from, to, profile).is_ok())
     }
 
@@ -2293,7 +2299,7 @@ impl NavMesh {
         walled: &dyn Fn(u32) -> bool,
         profile: NavProfile,
     ) -> bool {
-        let Some(start) = self.locate_profile(from, 1.0, 0.5, profile) else {
+        let Some(start) = self.first_face(from, profile) else {
             return false;
         };
         let allowed = |f: u32| {
@@ -2941,8 +2947,23 @@ impl NavMesh {
 
     /// What shuts in the faces a walker at `from` reaches (`JaBox`).
     pub fn frontier(&self, from: Vec3, passable: &dyn Fn(u32) -> bool) -> Vec<(Vec3, Option<u32>)> {
+        self.flood(from, passable).1
+    }
+
+    /// The faces a walker at `from` reaches (`JaBox`), a flag for each face
+    /// of the mesh. Empty with no face under `from`.
+    pub fn reached(&self, from: Vec3, passable: &dyn Fn(u32) -> bool) -> Vec<bool> {
+        self.flood(from, passable).0
+    }
+
+    /// `reached`, and what shuts those faces in (`frontier`).
+    fn flood(
+        &self,
+        from: Vec3,
+        passable: &dyn Fn(u32) -> bool,
+    ) -> (Vec<bool>, Vec<(Vec3, Option<u32>)>) {
         let Some(start) = self.locate(from, 1.0, 0.5) else {
-            return Vec::new();
+            return Default::default();
         };
         let blocked = |face: &Face| face.covered || face.entity.is_some_and(|e| !passable(e));
         let mut seen = vec![false; self.faces.len()];
@@ -2963,7 +2984,7 @@ impl NavMesh {
                 }
             }
         }
-        shut.into_values().collect()
+        (seen, shut.into_values().collect())
     }
 
     fn pull_profile(

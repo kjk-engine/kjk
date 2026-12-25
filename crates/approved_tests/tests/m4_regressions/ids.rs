@@ -80,7 +80,7 @@ fn a_character_from_another_cell_survives_a_save() {
     }
     for tick in 2..20 {
         let [before, after] = [&mut universe, &mut after].map(|one| step(one, tick));
-        assert_eq!(before.universe_hash, after.universe_hash, "tick {tick}");
+        assert_eq!(before.universe_hash(), after.universe_hash(), "tick {tick}");
     }
 }
 
@@ -111,7 +111,7 @@ fn a_save_keeps_who_has_which_ids() {
         let mut made = vec![old];
         made.extend([A, B, C, A, B, C].map(|cell| commoner(universe, cell)));
         assert_all_different(made);
-        hashes.push(step(universe, 2).universe_hash);
+        hashes.push(step(universe, 2).universe_hash());
     }
     assert_eq!(hashes[0], hashes[1]);
 
@@ -119,7 +119,7 @@ fn a_save_keeps_who_has_which_ids() {
     // No cell can tell the difference until one more starts.
     assert!(head.id_allocator.open_orders().is_some());
     let mut other = load(&head, &ground);
-    let [other, after] = [&mut other, &mut after].map(|one| step(one, 3).universe_hash);
+    let [other, after] = [&mut other, &mut after].map(|one| step(one, 3).universe_hash());
     assert_ne!(other, after, "what is left to lease belongs to the hash");
 }
 
@@ -171,7 +171,7 @@ fn a_cell_without_ids_makes_nothing_more() {
         assert_eq!(nobody, None);
         assert!(universe.spawn_bolt_in_cell(B, bolt).is_some());
         let input = TickInput::default();
-        (universe.step_with_order(2, &input, 8, StepReason::Authority, reversed)).universe_hash
+        (universe.step_with_order(2, &input, 8, StepReason::Authority, reversed)).universe_hash()
     });
     assert_eq!(hashes[0], hashes[1]);
 }
@@ -210,7 +210,7 @@ fn a_universe_goes_on_without_ids() {
     let mut after = load(&save(&mut universe), &Level::arena());
     for tick in tick + 1..tick + 20 {
         let [before, after] = [&mut universe, &mut after].map(|one| step(one, tick));
-        assert_eq!(before.universe_hash, after.universe_hash, "tick {tick}");
+        assert_eq!(before.universe_hash(), after.universe_hash(), "tick {tick}");
     }
 }
 

@@ -22,7 +22,9 @@ pub(super) type EntityRow = (
     Option<&'static Benched>,
 );
 
-/// An entity's state as plain values at `time_ms`.
+/// An entity's state as plain values at `time_ms`. Inlined, so that a list of
+/// them is made in place: a state is more than 5 KB.
+#[inline(always)]
 pub(super) fn entity_state(
     row: bevy_ecs::query::QueryItem<'_, '_, EntityRow>,
     time_ms: u64,
@@ -230,6 +232,7 @@ impl SimWorld {
             world_fade_in: crate::snapshot::WorldFadeIn::Done,
             video_effect: None,
             spawned: Arc::default(),
+            visitors: Arc::default(),
             roster: None,
             progress: Arc::default(),
             personas: Arc::default(),
@@ -378,11 +381,11 @@ impl SimWorld {
         level: Level,
         rules: Arc<rules::RuleBook>,
     ) -> Result<Self, InstallError> {
-        Self::from_snapshot_with_visitors(snapshot, &Visitors::default(), level, rules)
+        Self::from_snapshot_with_visitors(snapshot, &snapshot.visitors, level, rules)
     }
 
-    /// [`Self::from_snapshot_with_rules`] for a cell of a universe, with those
-    /// who came to it from another cell.
+    /// [`Self::from_snapshot_with_rules`] for what keeps the visitors of a cell
+    /// beside its snapshot.
     pub(crate) fn from_snapshot_with_visitors(
         snapshot: &Snapshot,
         visitors: &Visitors,
@@ -827,18 +830,24 @@ impl SimWorld {
     /// mods, or both have none, the world keeps the hooks it has, including
     /// hooks a caller set with `set_hooks`.
     ///
-    /// The world keeps the facts of those who came from another cell when
-    /// `snapshot` has the same objects as the world has now.
+    /// The world keeps what it knows of those who came and left, which is more
+    /// than the visitors of `snapshot`, when it has the same objects as
+    /// `snapshot`.
     pub fn restore_from(&mut self, snapshot: &Snapshot, level: &Level) -> Result<(), InstallError> {
-        let instances = &self.world.resource::<Module>().instances;
-        let mut visitors = instances.visitors();
-        if !visitors.is_empty()
-            && !(Arc::ptr_eq(&self.level().placed, &level.placed)
-                && instances.made() == snapshot.spawned.as_slice())
-        {
-            visitors = Visitors::default();
-        }
-        let instances = validate_snapshot(snapshot, &visitors, level)?;
+        let now = &self.world.resource::<Module>().instances;
+        let own = now.visitors();
+        let same_objects = || {
+            Arc::ptr_eq(&self.level().placed, &level.placed)
+                && now.made() == snapshot.spawned.as_slice()
+                && own.have_all_of(&snapshot.visitors)
+        };
+        let known = (!own.is_empty() && same_objects())
+            .then(|| validate_snapshot(snapshot, &own, level).ok())
+            .flatten();
+        let instances = match known {
+            Some(instances) => instances,
+            None => validate_snapshot(snapshot, &snapshot.visitors, level)?,
+        };
         self.restore_with(snapshot, level, &instances);
         Ok(())
     }
@@ -1072,11 +1081,12 @@ impl SimWorld {
             module.world_fade_in,
             module.video_effect,
         );
-        let (place, transition, stash, spawned, roster, explored, visuals) = (
+        let (place, transition, stash, spawned, visitors, roster, explored, visuals) = (
             module.place.clone(),
             module.pending.clone(),
             module.stash.clone(),
             module.instances.made_shared().clone(),
+            module.instances.shown(),
             module.roster.clone(),
             module.explored.clone(),
             module.visuals.clone(),
@@ -1176,6 +1186,7 @@ impl SimWorld {
             world_fade_in,
             video_effect,
             spawned,
+            visitors,
             roster,
             progress,
             personas,

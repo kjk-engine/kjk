@@ -22,7 +22,7 @@
 //!   received nothing yet, so its ack fields are zero and mean nothing).
 //!   Generation 4 would read as the magic's `K` (0x4B) and is never used.
 //!
-//! A session packet is the 19-byte `Header` followed by frames, each a
+//! A session packet is the 23-byte `Header` followed by frames, each a
 //! type byte, a varint length and that many bytes of payload, until the
 //! end of the datagram. A frame of a type this build does not know is
 //! skipped by its length, so a newer peer can add frames.
@@ -81,7 +81,15 @@ pub const MAGIC: [u8; 4] = *b"KJKN";
 /// `Lobby::ja_assets`, and per-slot `Slot::has_ja`).
 /// 23: peer platform target (`PeerTarget`) in `Credentials::target` and
 /// `Welcome::host_target` for cross-platform refusal diagnostics.
-pub const PROTOCOL_VERSION: u16 = 23;
+/// 24: a snapshot of more than 16 KiB, and a difference of more than 16
+/// fragments, goes in parts (`Message::CellSnapshot`, tag 29).
+/// `Message::Installed` says whether the host sends the keyframe of the
+/// install's result.
+/// 25: the format for a session with several active cells: the frames
+/// `frame::CELLS` and `frame::CELL_COMMANDS`, and the messages 26 to 28, 30
+/// and 31 (`session::cells_msg`). A session with one active cell has the same
+/// bytes as before.
+pub const PROTOCOL_VERSION: u16 = 25;
 /// The protocol generation in every session packet's kind byte (high
 /// nibble). Never 4: see the module docs.
 pub const GENERATION: u8 = 1;
@@ -159,6 +167,13 @@ pub mod frame {
     /// Either side: the session ends, for this reason (a `Refusal`); sent
     /// in three packets of its own, as nothing answers it.
     pub const DISCONNECT: u8 = 5;
+    /// Host to client: the state of the universe and the changes of the
+    /// player's cells, in a session with several active cells
+    /// (`session::cells_msg`).
+    pub const CELLS: u8 = 6;
+    /// Client to host: commands, and the newest snapshot of each cell, in a
+    /// session with several active cells.
+    pub const CELL_COMMANDS: u8 = 7;
 }
 
 /// Why bytes could not be decoded (or encoded). Received bytes that fail
@@ -282,6 +297,15 @@ impl<'a> Reader<'a> {
         Ok(self.take(1, what)?[0])
     }
 
+    /// A byte that is 0 for no and 1 for yes.
+    pub fn flag(&mut self, what: &'static str) -> Result<bool, WireError> {
+        match self.u8(what)? {
+            0 => Ok(false),
+            1 => Ok(true),
+            _ => Err(WireError::Invalid { what }),
+        }
+    }
+
     pub fn u16(&mut self, what: &'static str) -> Result<u16, WireError> {
         Ok(u16::from_le_bytes(self.array(what)?))
     }
@@ -302,6 +326,11 @@ impl<'a> Reader<'a> {
         })?;
         self.at += len;
         Ok(value)
+    }
+
+    /// A varint that fits a u32.
+    pub fn varint32(&mut self, what: &'static str) -> Result<u32, WireError> {
+        u32::try_from(self.varint(what)?).map_err(|_| WireError::Invalid { what })
     }
 
     /// A zigzag-coded signed varint.

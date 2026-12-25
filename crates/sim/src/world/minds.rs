@@ -1237,6 +1237,9 @@ pub(super) fn think(
             driven.0.push(id.0);
         }
     }
+    let has_a_player = actors.iter().any(|(_, avatar, ..)| avatar.is_some());
+    let spreads_first_scripts =
+        crate::script::spreads_first_scripts(party_view.as_deref(), has_a_player);
     let mut minds: Vec<_> = actors
         .iter_mut()
         .filter(|(_, avatar, .., fighting)| {
@@ -1280,9 +1283,13 @@ pub(super) fn think(
         if fighter.force.confused_until > now {
             fighter.target = None;
         }
+        let facts = object.and_then(|object| object.facts.as_deref());
+        let spawn_script_waits =
+            spreads_first_scripts && scripts.state.spawn_script_waits(id.0.0, facts);
         // In a grapple finisher, holding or held, it starts nothing new
         // either: no shot, no talent and no change of weapons.
         if fighter.pain_until > now
+            || spawn_script_waits
             || fighter.force.stunned(now)
             || fighter.force.confused_until > now
             || fighter.grapple.is_some()
@@ -1339,7 +1346,6 @@ pub(super) fn think(
         // strikes within its own reach (`strikes`): each walks up and stands
         // there attacking, as KOTOR's creatures do, not stepping about as a
         // swing's keys would.
-        let facts = object.and_then(|object| object.facts.as_ref());
         let space = facts.map_or(0.0, |facts| facts.personal_space);
         // Its personal space as bodies keep it (`scene_stop`).
         let kept_space = super::movement::personal_space(object);

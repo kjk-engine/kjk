@@ -529,10 +529,10 @@ const SPANNING: [&str; 6] = [
 ];
 
 /// The log's filter: Bevy's, and the spanning crates' spans off unless a
-/// trace is wanted (`RUST_LOG` still overrides it all).
+/// trace or the long spans are wanted (`RUST_LOG` still overrides it all).
 fn log_filter() -> String {
     let mut filter = bevy::log::DEFAULT_FILTER.trim_end_matches(',').to_string();
-    if !perf_enabled() {
+    if !perf_enabled() && !perf_is("long") {
         for target in SPANNING {
             filter.push_str(&format!(",{target}=warn"));
         }
@@ -541,11 +541,15 @@ fn log_filter() -> String {
 }
 
 fn perf_enabled() -> bool {
-    std::env::var("KJK_PERF").is_ok_and(|value| value == "1")
+    perf_is("1")
 }
 
-/// The run's log file, and with `KJK_PERF=1` a Chrome/Perfetto trace, as
-/// extra layers beside the console output.
+fn perf_is(wanted: &str) -> bool {
+    std::env::var("KJK_PERF").is_ok_and(|value| value == wanted)
+}
+
+/// The run's log file, and with `KJK_PERF=1` a Chrome/Perfetto trace, or with
+/// `KJK_PERF=long` the long spans, as extra layers beside the console output.
 fn run_layers(app: &mut App) -> Option<BoxedLayer> {
     let folder = app.world().resource::<RunFolder>().0.clone();
     let mut layers: Vec<BoxedLayer> = Vec::new();
@@ -565,6 +569,12 @@ fn run_layers(app: &mut App) -> Option<BoxedLayer> {
         app.insert_resource(TraceGuard(std::sync::Mutex::new(guard)));
         kjk_game::perf::start();
         layers.push(Box::new(chrome));
+    }
+    if perf_is("long") {
+        match crate::long_spans::LongSpans::create(&folder.join("long.tsv")) {
+            Ok(spans) => layers.push(Box::new(spans)),
+            Err(error) => eprintln!("cannot create long.tsv: {error}"),
+        }
     }
     Some(Box::new(layers))
 }

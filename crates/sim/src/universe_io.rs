@@ -20,6 +20,7 @@ use crate::universe::Universe;
 use crate::universe_stash::{
     IncrementalStash, StashedCellEntry, decode_cell_frame, encode_cell_frame,
 };
+use crate::universe_waits::PortalWaits;
 use crate::wire::{Reader, Versions, Writer};
 use crate::world::scripts::Scripts;
 use crate::world::{Level, StepReason, WorldConfig};
@@ -195,6 +196,10 @@ pub struct UniverseHead {
     pub transitions: Vec<ModuleTransition>,
     pub frames: BTreeMap<CellId, CellFrame>,
     pub portals: Vec<Portal>,
+    /// Whether portals wait for the players' clients, and what the clients have.
+    /// A replay goes on with both. A loaded game keeps only the first, because
+    /// its players' clients have loaded nothing yet.
+    pub waits: PortalWaits,
     pub campaign_scripts_bytes: Vec<u8>,
     /// The modules that the party left before it had several cells. The
     /// snapshots of the cells do not repeat them.
@@ -270,6 +275,7 @@ impl UniverseHead {
         for portal in &self.portals {
             encode_portal(portal, out);
         }
+        self.waits.encode(out);
 
         out.section(&self.campaign_scripts_bytes);
         out.section(self.modules_left.bytes());
@@ -354,6 +360,7 @@ impl UniverseHead {
         for _ in 0..portal_count {
             portals.push(decode_portal(r)?);
         }
+        let waits = PortalWaits::decode(r)?;
 
         let campaign_scripts_bytes = r.section()?.to_vec();
         let modules_left = Stash::decode_stored(r.section()?, versions)?;
@@ -391,6 +398,7 @@ impl UniverseHead {
             transitions,
             frames,
             portals,
+            waits,
             campaign_scripts_bytes,
             modules_left,
             active_cells,
@@ -477,6 +485,11 @@ pub enum RecordedCellLifecycle {
         cell: CellId,
         steps: [i32; 3],
     },
+    /// The host does not move the players of a cell to the module that a script
+    /// there asked for (`Universe::refuse_module_transition`).
+    RefuseModule {
+        cell: CellId,
+    },
 }
 
 /// Per-cell Step 3 received-result stream (`M10` / `M4-12`): lets any single cell
@@ -529,7 +542,7 @@ impl UniverseRecording {
         step: &crate::universe::UniverseStep,
     ) {
         let mut step3_deltas = BTreeMap::new();
-        for (&cid, snap) in &step.snapshots {
+        for &cid in step.snapshots.keys() {
             let inbound_crossings = step
                 .crossings
                 .iter()
@@ -546,7 +559,7 @@ impl UniverseRecording {
                 cid,
                 CellStep3Delta {
                     cell_id: cid,
-                    cell_hash: snap.hash(),
+                    cell_hash: step.cell_hash(cid).expect("cell snapshot present"),
                     inbound_crossings,
                     outbound_crossings,
                 },
@@ -559,7 +572,7 @@ impl UniverseRecording {
             lifecycle,
             step3_deltas,
             leased: step.leased,
-            universe_hash: step.universe_hash,
+            universe_hash: step.universe_hash(),
         });
     }
 
@@ -601,6 +614,10 @@ impl UniverseRecording {
                         for steps in steps {
                             out.u32(*steps as u32);
                         }
+                    }
+                    RecordedCellLifecycle::RefuseModule { cell } => {
+                        out.u8(5);
+                        out.u32(cell.0);
                     }
                 }
             }
@@ -661,6 +678,9 @@ impl UniverseRecording {
                         cell: CellId(r.u32()?),
                         steps: [r.u32()? as i32, r.u32()? as i32, r.u32()? as i32],
                     }),
+                    5 => lifecycle.push(RecordedCellLifecycle::RefuseModule {
+                        cell: CellId(r.u32()?),
+                    }),
                     _ => {
                         return Err(DecodeError::Invalid {
                             format: "UniverseRecording",
@@ -717,7 +737,20 @@ impl UniverseRecording {
     /// Replays every recorded tick (honoring the persisted `UniverseMode` &
     /// recorded `ActivateCell`/`DemoteCell` actions regardless of replay machine
     /// hardware tier — `S9`!) and verifies bit-identical `universe_hash` on every tick.
-    pub fn replay<F>(&self, mut level_for_cell: F) -> Result<Universe, String>
+    pub fn replay<F>(&self, level_for_cell: F) -> Result<Universe, String>
+    where
+        F: FnMut(CellId) -> Level,
+    {
+        self.replay_each(level_for_cell, |_, _| {})
+    }
+
+    /// Does what `replay` does, and calls `after` after every tick with the
+    /// universe and the number of the tick.
+    pub fn replay_each<F>(
+        &self,
+        mut level_for_cell: F,
+        mut after: impl FnMut(&mut Universe, u64),
+    ) -> Result<Universe, String>
     where
         F: FnMut(CellId) -> Level,
     {
@@ -728,6 +761,7 @@ impl UniverseRecording {
         )
         .map_err(|e| e.to_string())?;
         let mut universe = outcome.universe;
+        universe.waits = self.initial_head.waits.clone();
         for rec in &self.ticks {
             for lc in &rec.lifecycle {
                 match lc {
@@ -744,15 +778,22 @@ impl UniverseRecording {
                     RecordedCellLifecycle::RebaseFrame { cell, steps } => {
                         universe.rebase_frame(*cell, *steps)?;
                     }
+                    RecordedCellLifecycle::RefuseModule { cell } => {
+                        if !universe.refuse_module_transition(*cell) {
+                            return Err(format!("no script of cell {} asks for a module", cell.0));
+                        }
+                    }
                 }
             }
             let step = universe.step(rec.tick, &rec.input, rec.msec, StepReason::Replay);
-            if step.universe_hash != rec.universe_hash {
+            let actual = step.universe_hash();
+            if actual != rec.universe_hash {
                 return Err(format!(
                     "replay divergence at tick {}: expected {:?}, got {:?}",
-                    rec.tick, rec.universe_hash, step.universe_hash
+                    rec.tick, rec.universe_hash, actual
                 ));
             }
+            after(&mut universe, rec.tick);
         }
         Ok(universe)
     }
@@ -884,6 +925,7 @@ impl Universe {
             transitions: self.module_transitions().to_vec(),
             frames: self.frames().clone(),
             portals: self.portals().to_vec(),
+            waits: self.waits.clone(),
             campaign_scripts_bytes: cw.0,
             modules_left: self.modules_left(),
             active_cells,
@@ -1144,4 +1186,41 @@ fn decode_crossing(r: &mut Reader<'_>) -> Result<CrossingEntry, DecodeError> {
         sim_id: SimId(r.u32()?),
         portal_id: r.u32()?,
     })
+}
+
+// ---------------------------------------------------------------------------
+// Frames and portals in co-op messages. They have the bytes of a save.
+
+/// `frame` as a save stores it.
+pub fn cell_frame_bytes(frame: &CellFrame) -> Vec<u8> {
+    let mut out = Writer::default();
+    encode_cell_frame(frame, &mut out);
+    out.0
+}
+
+/// Reads what `cell_frame_bytes` wrote.
+pub fn read_cell_frame(bytes: &[u8]) -> Result<CellFrame, DecodeError> {
+    let mut input = Reader::new("CellFrame", bytes);
+    let frame = decode_cell_frame(&mut input)?;
+    input.finish()?;
+    Ok(frame)
+}
+
+/// `portals` as a save stores them, one after the other.
+pub fn portals_bytes(portals: &[Portal]) -> Vec<u8> {
+    let mut out = Writer::default();
+    for portal in portals {
+        encode_portal(portal, &mut out);
+    }
+    out.0
+}
+
+/// Reads `count` portals from the start of `bytes`. Returns them and the
+/// number of bytes they took.
+pub fn read_portals(bytes: &[u8], count: usize) -> Result<(Vec<Portal>, usize), DecodeError> {
+    let mut input = Reader::new("Portal", bytes);
+    let portals = (0..count)
+        .map(|_| decode_portal(&mut input))
+        .collect::<Result<_, _>>()?;
+    Ok((portals, input.at()))
 }

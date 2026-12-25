@@ -233,6 +233,7 @@ fn run_cast_global(
     let walks = |_, _| true;
     let view = View {
         things,
+        thing_ids: &[],
         party: &[],
         seats: &[],
         module,

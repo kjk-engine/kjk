@@ -125,7 +125,7 @@ fn m4_12_oscillation_zero_drift_save_reload_full_and_isolated_replay() {
         let input = TickInput::default();
         let step = u.step(tick, &input, 8, StepReason::Authority);
         rec.push_tick(tick, 8, input, Vec::new(), &step);
-        live_hashes.push(step.universe_hash);
+        live_hashes.push(step.universe_hash());
     }
 
     // Encode/decode `.kjkr` multi-cell recording and replay!
@@ -154,10 +154,10 @@ fn m4_12_oscillation_zero_drift_save_reload_full_and_isolated_replay() {
     for tick in 22..=31 {
         let h_live = u
             .step(tick, &TickInput::default(), 8, StepReason::Authority)
-            .universe_hash;
+            .universe_hash();
         let h_reload = reloaded
             .step(tick, &TickInput::default(), 8, StepReason::Authority)
-            .universe_hash;
+            .universe_hash();
         assert_eq!(
             h_live, h_reload,
             "M4-12: reloaded UniverseHead diverged from live run at tick {tick}"
@@ -186,10 +186,10 @@ fn m4_13_standalone_cell_parts_checkpoint_instant_and_50_tick_absence() {
     for tick in 6..=25 {
         let h_ref = u_ref
             .step(tick, &TickInput::default(), 8, StepReason::Authority)
-            .universe_hash;
+            .universe_hash();
         let h_chk = u_chk
             .step(tick, &TickInput::default(), 8, StepReason::Authority)
-            .universe_hash;
+            .universe_hash();
         assert_eq!(
             h_ref, h_chk,
             "M4-13 instant CellParts checkpoint/restore must match uninterrupted run at tick {tick}"
