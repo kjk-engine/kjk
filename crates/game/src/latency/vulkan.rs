@@ -69,17 +69,111 @@ type AntiLagUpdate = unsafe extern "system" fn(vk::Device, *const AntiLagData);
 /// `VK_NV_low_latency2`.
 const NVIDIA_EXTENSIONS: [&CStr; 2] = [ash::nv::low_latency2::NAME, ash::khr::present_id::NAME];
 
-/// Turns on both extensions when the render device is made, if the driver
-/// offers them.
+/// Whether the Vulkan device was created with a second queue in Family 0
+/// (index 1) for frame generation's independent present queue (`Q_pres`).
+static HAS_PRESENT_QUEUE: AtomicBool = AtomicBool::new(false);
+/// Whether `VK_KHR_present_id` was enabled with its `presentId` feature.
+static HAS_PRESENT_ID: AtomicBool = AtomicBool::new(false);
+/// Whether `VK_KHR_present_wait` was enabled with its `presentWait` feature.
+static HAS_PRESENT_WAIT: AtomicBool = AtomicBool::new(false);
+
+#[cfg(feature = "fsr")]
+pub(crate) fn has_present_queue() -> bool {
+    HAS_PRESENT_QUEUE.load(Ordering::Acquire)
+}
+
+pub(crate) fn has_present_id() -> bool {
+    HAS_PRESENT_ID.load(Ordering::Acquire)
+}
+
+#[cfg(feature = "fsr")]
+pub(crate) fn has_present_wait() -> bool {
+    HAS_PRESENT_WAIT.load(Ordering::Acquire)
+}
+
+fn multi_queue_disabled_by_env() -> bool {
+    matches!(
+        std::env::var("KJK_FG_MULTI_QUEUE")
+            .ok()
+            .map(|v| v.trim().to_ascii_lowercase())
+            .as_deref(),
+        Some("0" | "false" | "off")
+    )
+}
+
+/// Turns on low-latency extensions, `VK_KHR_present_id`/`present_wait`, and a
+/// second queue in Family 0 (for `Q_pres`) when the adapter supports them.
 pub(super) fn configure_device(app: &mut App) {
     let mut raw_vulkan = app
         .world_mut()
         .get_resource_or_init::<RawVulkanInitSettings>();
-    // SAFETY: adds only extensions and features that the adapter supports,
-    // and turns nothing off.
+    // SAFETY: adds only extensions, features, and queue counts that the adapter
+    // supports, and turns nothing off.
     unsafe {
         raw_vulkan.add_create_device_callback(|args, adapter, _| {
             let caps = adapter.physical_device_capabilities();
+            let instance = adapter.shared_instance().raw_instance();
+            let phd = adapter.raw_physical_device();
+
+            // Reserve a second queue in Family 0 (index 1) for FG's dedicated
+            // present queue `Q_pres` so swapchain copies & presents never wait
+            // behind the next real frame's render graph on Queue 0. Mutate the
+            // existing Family 0 create-info in-place (never push a duplicate
+            // entry for the same queue family).
+            if !multi_queue_disabled_by_env() {
+                let families = instance.get_physical_device_queue_family_properties(phd);
+                if let Some(qci) = args
+                    .queue_create_infos
+                    .iter_mut()
+                    .find(|q| q.queue_family_index == 0)
+                    && families.first().is_some_and(|props| props.queue_count >= 2)
+                {
+                    let priorities: &'static [f32] = Box::leak(Box::new([1.0f32, 1.0f32]));
+                    *qci = qci.queue_priorities(priorities);
+                    HAS_PRESENT_QUEUE.store(true, Ordering::Release);
+                    info!(
+                        target: "latency",
+                        "reserved Vulkan Family 0 queue index 1 for frame-generation Q_pres"
+                    );
+                }
+            }
+
+            // Enable `VK_KHR_present_id` + its `presentId` feature (required
+            // by Vulkan spec for any non-zero `VkPresentIdKHR` value).
+            if caps.supports_extension(ash::khr::present_id::NAME)
+                && present_id_feature(instance, phd)
+            {
+                if !args.extensions.contains(&ash::khr::present_id::NAME) {
+                    args.extensions.push(ash::khr::present_id::NAME);
+                }
+                let features = Box::leak(Box::new(
+                    vk::PhysicalDevicePresentIdFeaturesKHR::default().present_id(true),
+                ));
+                features.p_next = args.create_info.p_next.cast_mut();
+                args.create_info.p_next =
+                    std::ptr::from_mut(features).cast::<c_void>().cast_const();
+                HAS_PRESENT_ID.store(true, Ordering::Release);
+            }
+
+            // Enable `VK_KHR_present_wait` + its `presentWait` feature when
+            // offered, for hardware-synced VBlank/VRR pacing on `Q_pres`.
+            if HAS_PRESENT_ID.load(Ordering::Acquire)
+                && caps.supports_extension(ash::khr::present_wait::NAME)
+                && present_wait_feature(instance, phd)
+            {
+                if !args.extensions.contains(&ash::khr::present_wait::NAME) {
+                    args.extensions.push(ash::khr::present_wait::NAME);
+                }
+                let features = Box::leak(Box::new(
+                    vk::PhysicalDevicePresentWaitFeaturesKHR::default().present_wait(true),
+                ));
+                features.p_next = args.create_info.p_next.cast_mut();
+                args.create_info.p_next =
+                    std::ptr::from_mut(features).cast::<c_void>().cast_const();
+                HAS_PRESENT_WAIT.store(true, Ordering::Release);
+                info!(target: "latency", "enabling VK_KHR_present_wait");
+            }
+
             if NVIDIA_EXTENSIONS
                 .iter()
                 .all(|name| caps.supports_extension(name))
@@ -108,6 +202,24 @@ pub(super) fn configure_device(app: &mut App) {
             }
         });
     }
+}
+
+fn present_id_feature(instance: &ash::Instance, phd: vk::PhysicalDevice) -> bool {
+    let mut features = vk::PhysicalDevicePresentIdFeaturesKHR::default();
+    let mut features2 = vk::PhysicalDeviceFeatures2::default().push_next(&mut features);
+    unsafe {
+        instance.get_physical_device_features2(phd, &mut features2);
+    }
+    features.present_id == vk::TRUE
+}
+
+fn present_wait_feature(instance: &ash::Instance, phd: vk::PhysicalDevice) -> bool {
+    let mut features = vk::PhysicalDevicePresentWaitFeaturesKHR::default();
+    let mut features2 = vk::PhysicalDeviceFeatures2::default().push_next(&mut features);
+    unsafe {
+        instance.get_physical_device_features2(phd, &mut features2);
+    }
+    features.present_wait == vk::TRUE
 }
 
 /// Whether the adapter's `antiLag` feature is there.
@@ -159,10 +271,18 @@ struct Nvidia {
 #[derive(Default)]
 struct NvidiaState {
     swapchain: Option<vk::SwapchainKHR>,
+    /// Owned swapchain override when FG's `Q_pres` owns the surface swapchain.
+    override_swapchain: Option<vk::SwapchainKHR>,
     /// The semaphore's newest value.
     value: u64,
     /// The sleep mode last set on the swapchain.
     applied: Option<SleepMode>,
+}
+
+impl NvidiaState {
+    fn active_swapchain(&self) -> Option<vk::SwapchainKHR> {
+        self.override_swapchain.or(self.swapchain)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -272,7 +392,7 @@ pub(super) fn support() -> DriverSupport {
     };
     DriverSupport {
         amd: vendor.amd.is_some(),
-        nvidia: nvidia().is_some_and(|nvidia| locked(&nvidia.state).swapchain.is_some()),
+        nvidia: nvidia().is_some_and(|nvidia| locked(&nvidia.state).active_swapchain().is_some()),
     }
 }
 
@@ -331,21 +451,71 @@ fn amd_update(mode: i32, max_fps: Option<u32>, stage: Option<(i32, u64)>) {
     unsafe { (amd.update)(vendor.device.handle(), &data) };
 }
 
-/// Marks frame `frame` for NVIDIA's driver.
-pub(super) fn marker(frame: u64, marker: vk::LatencyMarkerNV) {
+/// Marks `present_id` for NVIDIA's driver.
+pub(super) fn marker(present_id: u64, marker: vk::LatencyMarkerNV) {
     let Some(nvidia) = nvidia() else {
         return;
     };
     let state = locked(&nvidia.state);
-    let Some(swapchain) = state.swapchain else {
+    let Some(swapchain) = state.active_swapchain() else {
         return;
     };
     let info = vk::SetLatencyMarkerInfoNV::default()
-        .present_id(frame)
+        .present_id(present_id)
         .marker(marker);
     // SAFETY: the swapchain is the window's current one, read after its
     // last configure under this lock.
     unsafe { nvidia.calls.set_latency_marker(swapchain, &info) };
+}
+
+/// Registers an independent Vulkan present queue (`Q_pres`) with NVIDIA's
+/// `VK_NV_low_latency2` driver so `OUT_OF_BAND_PRESENT_*` markers on that
+/// queue are valid per specification.
+#[cfg(feature = "fsr")]
+pub(crate) fn notify_out_of_band_present_queue(queue: vk::Queue) {
+    let Some(nvidia) = nvidia() else {
+        return;
+    };
+    let info =
+        vk::OutOfBandQueueTypeInfoNV::default().queue_type(vk::OutOfBandQueueTypeNV::PRESENT);
+    // SAFETY: `queue` is a valid device queue created on this device.
+    unsafe { nvidia.calls.queue_notify_out_of_band(queue, &info) };
+    info!(target: "latency", "registered Q_pres with vkQueueNotifyOutOfBandNV(PRESENT)");
+}
+
+/// Sets or clears the swapchain handle owned by frame generation's `Q_pres`.
+#[cfg(feature = "fsr")]
+pub(crate) fn set_override_swapchain(swapchain: Option<vk::SwapchainKHR>) {
+    let Some(vendor) = VENDOR.get() else {
+        return;
+    };
+    let Some(nvidia) = &vendor.nvidia else {
+        return;
+    };
+    let mut state = locked(&nvidia.state);
+    state.override_swapchain = swapchain;
+    state.applied = None;
+}
+
+/// Tags the next `vkQueueSubmit` on the calling thread with
+/// `VkLatencySubmissionPresentIdNV` when NVIDIA low-latency mode is active.
+pub(crate) fn set_next_submission_present_id(present_id: Option<u64>) {
+    if nvidia().is_some() && has_present_id() {
+        wgpu::hal::vulkan::set_next_submission_present_id(present_id);
+    } else {
+        wgpu::hal::vulkan::set_next_submission_present_id(None);
+    }
+}
+
+/// Tags the next `vkQueuePresentKHR` on `surface` with `VkPresentIdKHR`.
+#[cfg(feature = "fsr")]
+pub(crate) fn set_next_surface_present_id(surface: &wgpu::Surface<'static>, present_id: u64) {
+    if !has_present_id() || present_id == 0 {
+        return;
+    }
+    if let Some(hal) = unsafe { surface.as_hal::<Vulkan>() } {
+        hal.set_next_present_id(present_id);
+    }
 }
 
 /// NVIDIA's latency sleep before the next frame starts. The driver signals
@@ -363,7 +533,7 @@ pub(super) fn nv_before_input(boost: bool, limit: u32) {
     };
     let value = {
         let mut state = locked(&nvidia.state);
-        let Some(swapchain) = state.swapchain else {
+        let Some(swapchain) = state.active_swapchain() else {
             return;
         };
         if state.applied != Some(mode) {
@@ -425,7 +595,7 @@ pub(super) fn turn_off_unused(method: Method) {
         && let Some(nvidia) = &vendor.nvidia
     {
         let mut state = locked(&nvidia.state);
-        if let Some(swapchain) = state.swapchain
+        if let Some(swapchain) = state.active_swapchain()
             && state.applied.is_some_and(|applied| applied.on)
         {
             // SAFETY: as in `marker`. This turns the mode and Boost off and
@@ -452,7 +622,7 @@ pub(super) fn turn_off_unused(method: Method) {
 pub(super) fn driver_times() -> Option<(f32, f32)> {
     let nvidia = nvidia()?;
     let state = locked(&nvidia.state);
-    let swapchain = state.swapchain?;
+    let swapchain = state.active_swapchain()?;
     let mut count = vk::GetLatencyMarkerInfoNV::default();
     // SAFETY: as in `marker`. A call with no reports asks for their count.
     unsafe { nvidia.calls.get_latency_timings(swapchain, &mut count) };

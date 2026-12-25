@@ -474,7 +474,8 @@ fn install_menu(app: &mut World) {
 
 /// A mixer on `output`, or `None` with a warning when it cannot open. The
 /// sound device it opened is logged, so a player's report says which one
-/// it was and how it was fed.
+/// it was and how it was fed. A mixer that found no device still opens and
+/// logs why, and plays once a device appears.
 fn open_mixer(output: Output) -> Option<Mixer> {
     Mixer::new(output)
         .inspect(|mixer| {
@@ -791,7 +792,7 @@ fn clock(
     clock.0 = presented.map(|presented| shown_ms(&presented.0, waited.as_deref()));
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn mix(
     (presented, swap): (
         Option<Res<PresentedSnapshot>>,
@@ -818,10 +819,11 @@ fn mix(
     (waited, showing): (Option<Res<Waited>>, Option<Res<crate::movie_view::Showing>>),
     frozen: Option<Res<crate::sim_host::Frozen>>,
     (volumes, mut marks): (Res<Volumes>, ResMut<AudioMarks>),
-    (scene_clock, scene_time, held): (
+    (scene_clock, scene_time, held, origin): (
         Option<Res<SceneClock>>,
         Res<Time>,
         Option<Res<console::AnimationTime>>,
+        Option<Res<crate::scene::RenderOrigin>>,
     ),
 ) {
     let mixing = &mut *mixing;
@@ -840,9 +842,14 @@ fn mix(
             }
         }
     }
-    for name in forget.0.drain(..) {
-        mixing.bank.clips.remove(&name);
-        mixing.one_shot.forget(&name);
+    if !forget.0.is_empty() {
+        let mut gone = Vec::new();
+        for name in forget.0.drain(..) {
+            gone.extend(mixing.bank.clips.remove(&name));
+            mixing.one_shot.forget(&name);
+        }
+        // The sounds of a whole area are many megabytes.
+        crate::stream_loader::drop_off_thread(gone);
     }
     let Some(mixer) = &mut mixing.mixer else {
         added.0.clear();
@@ -854,6 +861,11 @@ fn mix(
         heard_now.0.clear();
         return;
     };
+    // The mix moves to a new default device by itself. Each move is logged,
+    // so a player's report says which device the sound went to and when.
+    if let Some(device) = mixer.device_changed() {
+        info!(target: "sound", "{device}");
+    }
     mixing.bank.clips.extend(added.0.drain(..));
     let muted = muted();
     for (bus, volume) in &volumes.0 {
@@ -891,7 +903,7 @@ fn mix(
     let mut listener_eye_m = None;
     let mut listener_entity = None;
     if let Some(camera) = cameras.iter().next() {
-        let eye = crate::scene_camera::eye_of(camera);
+        let eye = crate::scene_camera::eye_of_with_origin(camera, origin.as_deref());
         let seat = seat.map_or(Seat(0), |seat| seat.0);
         let entity = current
             .and_then(|current| crate::cast::me(current, seat))

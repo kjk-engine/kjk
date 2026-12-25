@@ -343,6 +343,30 @@ Each component sets either `size = N` (fixed width, 1 to 64 bytes) or `max = N`
   lacks or resized a component logs a warning naming the mod and clears that
   section so play continues.
 
+### Places in component rows
+
+Each area that is loaded at the same time as others measures from its own
+origin. A place that a mod stores in a row has to move when the character
+walks into another area, and when the game moves the origin of an area in
+space. A mod therefore says where its rows store places:
+
+```toml
+[components.beacon]
+size = 24
+sync = "authority_only"
+places = [8]
+```
+
+- `places` lists the bytes of a row at which a place begins. A place is three
+  little-endian `f32` in metres, so it takes 12 bytes.
+- `places = []` says that the rows store no place.
+- A mod without `places` works as before. The game refuses to move the origin
+  of an area while the area has rows of such a component.
+- A component with `lifetime = "game"` belongs to no area, so it can store no
+  place.
+- The game does not know what a mod keeps in its key-value store. A mod must
+  not keep places there when its characters can go into space.
+
 ### Component bandwidth limits and design advice
 
 Profile mount and `kjk mod check` enforce per-character byte limits:
@@ -570,9 +594,11 @@ files in its mod folder or packed `.kjkmod` archive:
   overrides how glowing textures on rooms and placeables emit light, merged by
   texture and fixture.
 - **`bakes/<module>/`** (requires `capabilities.lighting = true`): ships baked
-  lightmaps (`.klm`, `.dir.png`, `fill.txt`, `floor.txt`, `unlit.txt`,
-  `props.txt`, `probes-hybrid.bin`). Packed bakes are read directly from
-  `.kjkmod` archives without unpacking to disk.
+  lightmaps (`.klm`, `.png`, `.dir.png`) and the files that belong to them
+  (`fill.txt`, `floor.txt`, `unlit.txt`, `stored.txt`, `placeables.txt`,
+  `props.txt`, `probes-hybrid.txt`, `probes-hybrid.bin`, `fingerprint.txt`).
+  Packed bakes are read directly from `.kjkmod` archives without unpacking to
+  disk.
 - **Co-op lobby sync and copied-room checks:** A packed Studio `.kjkmod`
   archive that changes the simulation and sets `redistributable = true` can be
   sent to joining players in the co-op lobby up to the 64 MiB per-archive sync

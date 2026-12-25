@@ -317,16 +317,19 @@ dependencies = [
  "game_render",
  "game_rtwp_hud",
  "glam 0.33.11",
+ "image",
  "kjk",
  "level_data",
  "loose",
  "loose_wear",
+ "lz4_flex",
  "main_shader",
  "map_build",
  "miniz_oxide 0.9.1",
  "mod_abi",
  "naga",
  "net",
+ "odyssey_mdl",
  "original_find",
  "patcher",
  "perf_job",
@@ -353,6 +356,7 @@ dependencies = [
  "tungstenite",
  "ui",
  "ui_probes",
+ "universe_host",
  "vfs",
  "wasm-encoder",
  "wasm_host",
@@ -4013,6 +4017,7 @@ dependencies = [
  "sysinfo",
  "toml_edit",
  "ui",
+ "universe_host",
  "vfs",
  "wasm_host",
  "wgpu",
@@ -4071,7 +4076,6 @@ dependencies = [
  "game",
  "game_render",
  "serde_json",
- "sim",
  "vfs",
 ]
 
@@ -4969,6 +4973,7 @@ dependencies = [
  "mod_abi",
  "movie",
  "net",
+ "odyssey_mdl",
  "original_hook",
  "patcher",
  "record",
@@ -4982,8 +4987,10 @@ dependencies = [
  "sha2",
  "sim",
  "store",
+ "studio_core",
  "ui",
  "ui_probes",
+ "universe_host",
  "vfs",
  "wgpu",
  "zip",
@@ -5011,7 +5018,7 @@ dependencies = [
  "glam 0.33.11",
  "level_data",
  "map_build",
- "record",
+ "notify",
  "resvg",
  "rfd",
  "script_ncs",
@@ -6202,6 +6209,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "odyssey_mdl"
+version = "0.0.0"
+dependencies = [
+ "asset_odyssey",
+ "fmt_odyssey",
+ "glam 0.33.11",
+ "image",
+ "serde",
+ "serde_json",
+ "toml_edit",
+]
+
+[[package]]
 name = "offset-allocator"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6851,7 +6871,6 @@ dependencies = [
  "rules",
  "script_ncs",
  "serde",
- "serde_json",
  "toml_edit",
  "vfs",
 ]
@@ -7455,10 +7474,10 @@ dependencies = [
  "collision",
  "collision_odyssey",
  "combat_api",
+ "fmt_ja",
  "fmt_odyssey",
  "level_data",
  "lz4_flex",
- "miniz_oxide 0.9.1",
  "record",
  "rules",
  "script_host",
@@ -7535,6 +7554,7 @@ dependencies = [
  "combat_api",
  "combat_rules",
  "fmt_odyssey",
+ "lz4_flex",
  "rules",
  "script_ncs",
  "sim_core",
@@ -7840,6 +7860,7 @@ name = "store"
 version = "0.0.0"
 dependencies = [
  "blake3",
+ "rules",
 ]
 
 [[package]]
@@ -7871,16 +7892,13 @@ name = "studio_core"
 version = "0.0.0"
 dependencies = [
  "asset_odyssey",
- "blake3",
  "collision",
  "collision_odyssey",
  "fmt_ja",
  "fmt_odyssey",
  "level_data",
- "map_build",
  "record",
  "script_ncs",
- "serde",
  "store",
  "toml_edit",
  "vfs",
@@ -8562,7 +8580,6 @@ dependencies = [
  "asset_odyssey",
  "fmt_odyssey",
  "image",
- "rules",
  "serde_json",
  "ui",
  "vfs",
@@ -8612,6 +8629,15 @@ checksum = "fc1de2c688dc15305988b563c3854064043356019f97a4b46276fe734c4f07ea"
 dependencies = [
  "crypto-common 0.1.7",
  "subtle",
+]
+
+[[package]]
+name = "universe_host"
+version = "0.0.0"
+dependencies = [
+ "collision",
+ "net",
+ "sim",
 ]
 
 [[package]]

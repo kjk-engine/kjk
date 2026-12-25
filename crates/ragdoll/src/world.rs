@@ -1427,6 +1427,15 @@ impl World {
         self.physics.insert_collider(collider, Some(handle));
     }
 
+    /// World-space translation of part 0 (the pelvis / primary root body)
+    /// without allocating, or `None` when `id` has no live bodies.
+    pub fn root_translation(&self, id: Id) -> Option<Vec3> {
+        let ragdoll = self.ragdolls.get(id.0 as usize)?.as_ref()?;
+        let &handle = ragdoll.bodies.first()?;
+        let body = self.physics.bodies.get(handle)?;
+        Some(vec3(body.position().translation))
+    }
+
     /// World-space translation of one representative body per active island
     /// (for multi-island level triangle gathering so sliding halves never clip
     /// through stairs or distant floors).

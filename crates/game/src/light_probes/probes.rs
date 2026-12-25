@@ -9,7 +9,7 @@
 use bevy::prelude::*;
 
 use super::{
-    AreaProbes, Fallback, Pixels, Probe, ProbeSample, RoomProbes, Surface, bake_rooms,
+    AreaProbes, Fallback, Pixels, Probe, ProbeSample, RoomProbes, Surface, bake_rooms, model_kind,
     without_lamps,
 };
 use crate::lights::{GpuLight, LIGHT_COMBAT};
@@ -31,7 +31,28 @@ pub fn probes() -> Checks {
         ("outside_keeps_flat_ambient", outside_keeps_flat_ambient()),
         ("room_light_direction", room_light_direction()),
         ("fallback_room_brightness", fallback_room_brightness()),
+        ("characters_are_marked", characters_are_marked()),
     ]
+}
+
+/// The shader tells a character from a door or a placeable by the kind in its
+/// entry (`model_kind`), and reads the same number for whether its probes are
+/// hybrid. The four kinds pass both of its tests (`probe_is_hybrid` and
+/// `probe_is_character` in `odyssey_probes.wesl`).
+fn characters_are_marked() -> Result<String, String> {
+    let read = |hybrid: bool, character: bool| {
+        let kind = model_kind(hybrid, character);
+        (kind > 0.5, kind > 1.5 || kind < -0.5)
+    };
+    let all = [(true, true), (true, false), (false, true), (false, false)];
+    check(
+        all.iter()
+            .all(|&(hybrid, character)| read(hybrid, character) == (hybrid, character)),
+        format!(
+            "{:?}",
+            all.map(|(hybrid, character)| read(hybrid, character))
+        ),
+    )
 }
 
 /// A fallback room in a hybrid baked area keeps its stored half-level probes

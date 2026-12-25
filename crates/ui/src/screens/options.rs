@@ -711,6 +711,17 @@ const LOOK_CURVES: &[(&str, &str)] = &[
     ("exponential", strings::LOOK_CURVE_EXPONENTIAL),
 ];
 
+/// The setting of the devices the game reads (`game::input_devices`):
+/// `auto` (the default), `pad` or `keys`.
+pub const INPUT_DEVICES: &str = "input.devices";
+
+/// The input devices the controller page offers (`INPUT_DEVICES`).
+const INPUT_DEVICE_CHOICES: &[(&str, &str)] = &[
+    ("auto", strings::INPUT_DEVICES_AUTO),
+    ("pad", strings::INPUT_DEVICES_PAD),
+    ("keys", strings::INPUT_DEVICES_KEYS),
+];
+
 /// The stick dead zones offered (a share of the stick's travel round its
 /// middle), 0% to 100% in steps of 1% (at 100% the stick does not move). 13%, the default, is Battlefield
 /// 2042's default centre dead zone (13 on its 0 to 99 slider).
@@ -828,10 +839,12 @@ const CAMERA_PRESETS: &[(&str, &str)] = &[
 ];
 
 /// How closely the camera follows: JA's damping, a stiffer one, none.
+/// Tight first, since the first choice shows while unset. Pressed, it
+/// cycles Tight, Locked, Loose.
 const CAMERA_FOLLOW: &[(&str, &str)] = &[
-    ("ja", strings::CAMERA_LAG_JA),
     ("tight", strings::CAMERA_LAG_TIGHT),
     ("off", strings::CAMERA_LAG_OFF),
+    ("ja", strings::CAMERA_LAG_JA),
 ];
 
 /// The setting of Collision (`session::Collision`), on the gameplay page.
@@ -867,9 +880,11 @@ const ON_OFF: &[(&str, &str)] = &[
     ("false", strings::BODY_FADE_OFF),
 ];
 
-/// Whether the camera glides between the default, melee and guns cameras
-/// (`camera_tune::GLIDE`).
+/// How the camera moves between the default, melee and guns cameras
+/// (`camera_tune::Glide`), Steady while unset. Pressed, it cycles Steady,
+/// On, Off.
 const CAMERA_GLIDE: &[(&str, &str)] = &[
+    ("steady", strings::CAMERA_GLIDE_STEADY),
     ("true", strings::CAMERA_GLIDE_ON),
     ("false", strings::CAMERA_GLIDE_OFF),
 ];
@@ -882,12 +897,12 @@ const CAMERA_SWAY: &[(&str, &str)] = &[
 ];
 
 /// Whether the character always faces where the camera looks with its
-/// weapons put away (`camera_tune::FACE_FORWARD`), or stands still while
-/// the camera turns around it until it moves.
+/// weapons put away (`camera_tune::FACE_FORWARD`), on while unset, or
+/// stands still while the camera turns around it until it moves.
 const FACE_FORWARD: &str = "camera.face_forward";
 const FACE_FORWARD_CHOICES: &[(&str, &str)] = &[
-    ("false", strings::FACE_FORWARD_OFF),
     ("true", strings::FACE_FORWARD_ON),
+    ("false", strings::FACE_FORWARD_OFF),
 ];
 
 /// Whether the melee or guns camera uses the default camera's settings.
@@ -1011,7 +1026,7 @@ enum Reshape {
 /// boxes. Its Invert camera box is hidden (the Mouse Settings page has it),
 /// and its Controller Settings button stands outside the box, under Mouse
 /// Settings.
-const RESHAPED: [(&str, Reshape); 40] = [
+const RESHAPED: [(&str, Reshape); 42] = [
     ("options", Reshape::Below("BTN_SOUND", INTERFACE_BUTTON)),
     (
         "options_camera",
@@ -1149,7 +1164,15 @@ const RESHAPED: [(&str, Reshape); 40] = [
     ),
     (
         "options_controller",
+        Reshape::Shorter("LBL_BAR4", "BTN_RESOLUTION"),
+    ),
+    (
+        "options_controller",
         Reshape::Stack(("BTN_RESOLUTION", "LBL_BAR4"), &["BTN_CURVE"]),
+    ),
+    (
+        "options_controller",
+        Reshape::Stack(("BTN_RESOLUTION", "BTN_CURVE"), &["BTN_INPUT"]),
     ),
     ("options_controller", Reshape::Unlinked),
 ];
@@ -1171,8 +1194,8 @@ const GAMEPLAY_ROWS: &[&str] = &[
 ];
 
 /// The controller page's check boxes, moved down under the ADS Look Speed
-/// button added under Look Speed. The Look Curve button is added under
-/// them.
+/// button added under Look Speed. The box round them is two buttons
+/// shorter, and the Look Curve and Input Device buttons are added under it.
 const CONTROLLER_BOXES: &[&str] = &["CB_SHADOWS", "CB_GRASS", "CB_FORCESPEED"];
 /// The controller page's own check box, "Toggle crouch", a copy of the
 /// layout's under Aim Assist.
@@ -1283,6 +1306,7 @@ const PAGES: [Spec; 17] = [
             ("BTN_ADS", Dial(ADS_SENSITIVITY, ADS_SPEEDS, "1")),
             ("BTN_RESOLUTION", Dial("pad.deadzone", DEAD_ZONES, "0.13")),
             ("BTN_CURVE", Cycle(LOOK_CURVE, LOOK_CURVES)),
+            ("BTN_INPUT", Cycle(INPUT_DEVICES, INPUT_DEVICE_CHOICES)),
             ("CB_SHADOWS", ToggleAs("pad.invert", strings::INVERT_LOOK)),
             ("CB_GRASS", ToggleAs("pad.rumble", strings::VIBRATION)),
             ("CB_FORCESPEED", ToggleAs(AIM_ASSIST, strings::AIM_ASSIST)),
@@ -1300,6 +1324,7 @@ const PAGES: [Spec; 17] = [
             ("BTN_ADS", Ours(strings::ADS_LOOK_SPEED_HELP)),
             ("BTN_RESOLUTION", Ours(strings::DEAD_ZONE_HELP)),
             ("BTN_CURVE", Ours(strings::LOOK_CURVE_HELP)),
+            ("BTN_INPUT", Ours(strings::INPUT_DEVICES_HELP)),
             ("CB_SHADOWS", Told(42453)),
             ("CB_GRASS", Told(42290)),
             ("CB_FORCESPEED", Ours(strings::AIM_ASSIST_HELP)),
@@ -2128,7 +2153,7 @@ pub const SHOW_REPLIES: &str = "game.show_replies";
 pub const AIM_SIGHTS: &str = "game.aim_sights";
 
 /// The persisted setting key for first-person single-pistol grip
-/// (`game::fp_hands::pistol_grip`): `two` or `one`, two while unset.
+/// (`game::fp_hands::pistol_grip`): `two` or `one`, one while unset.
 /// Toggled in play via the Saber style / pistol grip key (`game::grip_view`).
 pub const PISTOL_GRIP: &str = "game.pistol_hip_hands";
 

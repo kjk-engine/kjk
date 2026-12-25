@@ -20,11 +20,14 @@
 //! - `link_rules`: keepalive, timeout, packet numbers far ahead, the
 //!   reliable limits and hostile
 //!   peers that break them;
+//! - `rate`: the reliable channel's rate over slow, lossy and changing links;
 //! - `loopback`: two links over `io::Loopback`;
 //! - `determinism`: the same seed gives the same bytes;
 //! - `mutation`: a million seeded corruptions of recorded packets through
 //!   every decoder and both state machines, counting panics (must be 0)
 //!   and limits broken (must be 0).
+
+mod rate;
 
 use crate::handshake::{
     self, Client, Credentials, Dropped, Event, GameFingerprint, JoinKey, Refusal,
@@ -63,6 +66,29 @@ pub struct Measure {
     pub name: String,
     pub value: f64,
     pub unit: &'static str,
+}
+
+/// The time that this thread has worked so far, in microseconds. The time in
+/// which it waited for another thread or for a free core does not count, except
+/// on Windows.
+pub fn worked_us() -> f64 {
+    #[cfg(unix)]
+    {
+        let mut now = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // SAFETY: `now` is a valid timespec for the call to fill.
+        let read = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut now) };
+        assert_eq!(read, 0, "every thread has this clock");
+        now.tv_sec as f64 * 1e6 + now.tv_nsec as f64 / 1e3
+    }
+    #[cfg(not(unix))]
+    {
+        static BEGUN: std::sync::LazyLock<std::time::Instant> =
+            std::sync::LazyLock::new(std::time::Instant::now);
+        BEGUN.elapsed().as_secs_f64() * 1e6
+    }
 }
 
 /// Checks and measures in the order they ran.
@@ -109,13 +135,14 @@ pub type Group = (&'static str, fn() -> Probes);
 
 /// Every group, in the order `all` runs them.
 pub fn groups() -> Vec<Group> {
-    let mut list: Vec<Group> = vec![
+    let list: Vec<Group> = vec![
         ("wire", wire_probes),
         ("reliable", || reliable(RELIABLE_SECONDS)),
         ("rtt", rtt),
         ("handshake", handshake),
         ("netem", netem),
         ("link rules", link_rules),
+        ("rate", rate::probe_rate_adapts),
         ("loopback", loopback),
         ("determinism", determinism),
         ("mutation", || mutation(MUTATIONS)),
@@ -126,9 +153,14 @@ pub fn groups() -> Vec<Group> {
             crate::session::probes::transport_fix_probes,
         ),
         ("rewinds", crate::session::rewind_probes::probes),
+        ("cells", crate::session::cells_probes::probes),
+        ("rows", crate::codec::rows_probes::probes),
     ];
     #[cfg(feature = "relay")]
-    list.push(("relay", crate::relay_probes::probes));
+    let list = {
+        let relay: Group = ("relay", crate::relay_probes::probes);
+        list.into_iter().chain([relay]).collect()
+    };
     list
 }
 
@@ -168,6 +200,9 @@ struct Duo {
     /// Times a link's deadline was already past after it had sent all it
     /// would (a busy loop in a real driver).
     stalls: u64,
+    /// The program of link 1 stands still: it reads and sends nothing, and
+    /// what arrives waits.
+    still: bool,
 }
 
 const SESSION: u64 = 0x6b6a_6b5f_6e65_7431;
@@ -192,6 +227,7 @@ impl Duo {
             tap: Vec::new(),
             tap_limit: 0,
             stalls: 0,
+            still: false,
         }
     }
 
@@ -199,9 +235,14 @@ impl Duo {
         self.net.now()
     }
 
+    /// The links whose programs run.
+    fn awake(&self) -> std::ops::Range<usize> {
+        0..if self.still { 1 } else { 2 }
+    }
+
     /// Hands every datagram that arrived to its link.
     fn receive_all(&mut self) {
-        for side in 0..2 {
+        for side in self.awake() {
             while let Some(datagram) = self.net.recv(self.peers[side]) {
                 let seen = &mut self.seen[side];
                 match self.links[side].receive(datagram.at, &datagram.bytes) {
@@ -217,7 +258,7 @@ impl Duo {
     /// Sends everything both links have to send now.
     fn transmit(&mut self) {
         let now = self.now();
-        for side in 0..2 {
+        for side in self.awake() {
             while self.links[side].poll_transmit_into(now, &mut self.buf) {
                 self.digest.update(&self.buf);
                 if self.tap.len() < self.tap_limit {
@@ -237,7 +278,7 @@ impl Duo {
         if let Some(arrival) = self.net.next_arrival() {
             next = next.min(arrival);
         }
-        for link in &self.links {
+        for link in &self.links[self.awake()] {
             match link.next_deadline() {
                 Some(deadline) if deadline <= now => self.stalls += 1,
                 Some(deadline) => next = next.min(deadline),
@@ -857,6 +898,7 @@ fn host_credentials() -> Credentials {
         name: "host".to_string(),
         reconnect: None,
         client_mods: crate::wire::ClientModsSummary::default(),
+        target: Default::default(),
     }
 }
 
@@ -1614,6 +1656,7 @@ pub fn handshake() -> Probes {
         reconnect: Some(u64::MAX),
         games: (0..MAX_GAMES).map(game).collect(),
         client_mods: crate::wire::ClientModsSummary::default(),
+        target: Default::default(),
     };
     let trimmed = Credentials {
         games: vec![GameFingerprint {
@@ -2460,7 +2503,7 @@ fn corpus() -> Vec<Vec<u8>> {
 const NONCE: u64 = 0x0bad_c0ff_ee00_d00d;
 
 /// One corruption of a corpus packet.
-fn mutate(rng: &mut SimRng, corpus: &[Vec<u8>], out: &mut Vec<u8>) {
+pub fn mutate(rng: &mut SimRng, corpus: &[Vec<u8>], out: &mut Vec<u8>) {
     let pick = |rng: &mut SimRng| &corpus[rng.below(corpus.len() as u32) as usize];
     out.clear();
     out.extend_from_slice(pick(rng));

@@ -7,8 +7,8 @@
 //! only) holds the party's memory of the Enemy Sighted pause and door delay.
 //! Every integer is encoded in little-endian byte order.
 
-use sim_core::ComponentRow;
 use sim_core::hooks::NO_ID;
+use sim_core::{ComponentRow, RigidXform};
 
 /// Local component index for `rtwp_actor`.
 pub const COMP_ACTOR: u16 = 0;
@@ -351,6 +351,13 @@ impl Slot {
         }
     }
 
+    /// Whether the action goes to [`Self::point_dm`]. A move or a power without
+    /// a target always does. Any other action has zeros when it has no point.
+    pub fn has_point(&self) -> bool {
+        let needs_one = matches!(self.kind, kind::MOVE | kind::POWER) && self.target == NO_ID;
+        needs_one || self.point_dm != [0; 3]
+    }
+
     /// Returns the stored point converted from decimetres to metres.
     pub fn point_m(&self) -> [f32; 3] {
         self.point_dm.map(|dm| f32::from(dm) / 10.0)
@@ -417,6 +424,10 @@ pub mod blow_bits {
     pub const REFLECT_IMPACT: u8 = 1 << 7;
 }
 
+/// The [`PendingItem::item_kind`] of a grenade
+/// (`mod_abi::sim_v7::consumable_kind::GRENADE`).
+const GRENADE: u8 = 4;
+
 /// A Classic consumable use or grenade throw waiting for its impact or release moment.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct PendingItem {
@@ -435,6 +446,12 @@ pub struct PendingItem {
 }
 
 impl PendingItem {
+    /// Whether it goes to [`Self::at`]. A grenade always does. An item that is
+    /// used on somebody has zeros.
+    fn has_point(&self) -> bool {
+        self.item_kind == GRENADE || self.at_bits != [0; 3]
+    }
+
     /// Decodes the fallback target position in metres.
     #[inline]
     pub fn at(&self) -> [f32; 3] {
@@ -790,7 +807,7 @@ impl ActorState {
                 target: u32_at(b, ACTOR_BYTES + 8),
                 item_id: 0,
                 spell_row: u16_at(b, ACTOR_BYTES + 12),
-                item_kind: 4, // consumable_kind::GRENADE
+                item_kind: GRENADE,
                 at_bits: [
                     u32_at(b, ACTOR_BYTES + 16),
                     u32_at(b, ACTOR_BYTES + 20),
@@ -800,6 +817,38 @@ impl ActorState {
         }
         Some(s)
     }
+}
+
+/// Moves the places of an encoded `rtwp_actor` row along `way`: the points of
+/// its queued moves and powers, and where a pending throw goes. It returns
+/// `false` and leaves the row as it is when a point no longer fits into the
+/// `i16` that it is stored in.
+pub fn rebase_actor_row(row: &mut Vec<u8>, way: RigidXform) -> bool {
+    let Some(mut state) = ActorState::decode(row) else {
+        return true;
+    };
+    for slot in state.queue.iter_mut().filter(|slot| slot.has_point()) {
+        for (dm, mm) in slot.point_dm.iter_mut().zip(way.delta_mm) {
+            let moved = (i64::from(*dm) * 100 + 50).saturating_add(mm);
+            let Ok(moved) = i16::try_from(moved.div_euclid(100)) else {
+                return false;
+            };
+            *dm = moved;
+        }
+        if !slot.has_point() {
+            // Zeros would now say that the point is not known. One decimetre
+            // above it is close enough.
+            slot.point_dm[2] = 1;
+        }
+    }
+    if let Some(item) = &mut state.pending_item
+        && item.has_point()
+    {
+        item.at_bits = way.apply_metres(item.at()).map(f32::to_bits);
+    }
+    row.clear();
+    row.extend_from_slice(state.encode_bytes().as_ref());
+    true
 }
 
 impl ComponentRow for ActorState {

@@ -230,7 +230,7 @@ pub fn talk_to(world: &mut sim::SimWorld, talk: &Talk, from: Option<Spot>) -> Re
             pending.entering = Some(me);
             pending.number = -1;
             pending.asker = Some(me);
-            state.pending.push(pending);
+            state.pending.push_back(pending);
         }
         None if dialog.is_empty() => return Err(format!("{tag}: has no conversation")),
         None => state.talk.asked.push(sim::script::dialogue::Start {
@@ -433,7 +433,7 @@ pub fn queue_scripts(world: &mut sim::SimWorld, scripts: &[String]) -> Result<()
             .ok_or(format!("{script}: not among the module's scripts"))?;
         state
             .pending
-            .push(sim::script::Pending::new(script, ObjectId(me.0)));
+            .push_back(sim::script::Pending::new(script, ObjectId(me.0)));
     }
     world.set_script_state(state);
     Ok(())

@@ -1083,7 +1083,9 @@ fn members(
             ),
             (None, None, None) => (Vec::new(), Vec::new(), None),
         };
-        let portrait = portrait.or_else(|| assets.portrait_of(&data?.template, step));
+        let portrait = portrait.or_else(|| {
+            data.and_then(|data| assets.creature_portrait(&data.template, data.portrait, step))
+        });
         let dresses =
             at == 0 || (own == sim::Seat(0) && fighter.mind.driver.is_none_or(|seat| seat == own));
         let may_level = dresses
@@ -1218,7 +1220,10 @@ fn effect_icons(
 
 /// What an upgrade bench lists: what the party carries and what its
 /// members wear that takes upgrades (`ItemFacts::upgrades`) or a colour
-/// crystal (a lightsaber), with its slots (`upgrade_slots`).
+/// crystal (a lightsaber), with its slots (`upgrade_slots`). An item that
+/// a member has equipped in a slot, the second weapon set's included,
+/// names that member (`UpgradeItem::worn_by`). An item that a member holds
+/// without a slot names nobody.
 fn upgrades(
     assets: &mut GuiAssets,
     goods: &Goods,
@@ -1241,6 +1246,9 @@ fn upgrades(
             let kind = assets.item_ref(&item.template)?.upgrade?;
             let slots = upgrade_slots(assets, goods, catalog, item)?;
             let look = assets.item(&item.template)?;
+            let worn_by = (item.slot)
+                .and_then(|_| party.iter().find(|member| member.id == item.holder))
+                .map(|member| member.view.name.clone());
             Some(UpgradeItem {
                 id: *id,
                 item: owned(assets, *id, item, bao_dur_met).entry,
@@ -1249,6 +1257,7 @@ fn upgrades(
                 slots,
                 text: bench_text(assets, &look, Some(item), bao_dur_met),
                 headings: headings.clone(),
+                worn_by,
             })
         })
         .collect()
@@ -1507,8 +1516,8 @@ fn show(
         Res<crate::script_screens::Shown>,
         Res<crate::workbench_view::OpenBench>,
     ),
-    (scene, active_rules): (
-        Option<Res<crate::scene::SceneContent>>,
+    (primary, active_rules): (
+        crate::scene::PrimaryScene,
         Option<Res<crate::profile::ActiveRules>>,
     ),
     mut ui: ResMut<Ui>,
@@ -1658,7 +1667,7 @@ fn show(
             crate::dialogue_view::Fill::party(snapshot),
         )
     });
-    let map = scene.as_ref().and_then(|scene| scene.0.map.as_ref());
+    let map = primary.get().and_then(|scene| scene.map.as_ref());
     ui.vm.map =
         swap.and_then(|swap| crate::map_view::page(assets, map, &swap.level, snapshot, own.0));
 }

@@ -57,9 +57,17 @@ const PROBES: &[Probe] = &[
     ("cutscene_shot_rounds", cutscene_shot_rounds),
     ("cutscene_shot_at_object", cutscene_shot_at_object),
     ("script_push_throws", script_push_throws),
+    (
+        "script_push_slides_in_classic",
+        script_push_slides_in_classic,
+    ),
     ("script_push_ends_linked", script_push_ends_linked),
     ("creature_lob_lands_on_target", creature_lob_lands_on_target),
     ("scene_grenade_not_carried", scene_grenade_not_carried),
+    (
+        "scene_grenade_not_carried_while_refiring",
+        scene_grenade_not_carried_while_refiring,
+    ),
     ("assured_shot_rounds", assured_shot_rounds),
     ("assured_shot_once_a_round", assured_shot_once_a_round),
     ("scene_shots_follow_clip", scene_shots_follow_clip),
@@ -106,6 +114,7 @@ const PROBES: &[Probe] = &[
     ),
     ("scene_fights_same_by_rules", scene_fights_same_by_rules),
     ("talk_moves_leader", talk_moves_leader),
+    ("lead_handed_back_in_talk", lead_handed_back_in_talk),
     ("solo_click_holds", solo_click_holds),
     ("coop_private_free", coop_private_free),
     ("private_talk_kotor_blows", private_talk_kotor_blows),
@@ -443,6 +452,12 @@ talent TalentFeat(int nFeat);
 // 47
 void ActionUseTalentOnObject(talent tChosenTalent, object oTarget);
 // 48
+void SetGlobalFadeIn(float fWait=0.0, float fLength=0.0, float fR=0.0, float fG=0.0, float fB=0.0);
+// 49
+int SetPartyLeader(int nNPC);
+// 50
+void ActionDoCommand(action aActionToDo);
+// 51
 talent TalentSpell(int nSpell);
 "#;
 
@@ -769,6 +784,60 @@ fn library(dialog: &str, talk: Dlg, voices: BTreeMap<String, u32>) -> crate::scr
         asm.op(call(27, 2)).op(Op::Retn);
         asm.build()
     };
+    // A call of `SetGlobalFadeOut` (42) or `SetGlobalFadeIn` (48), with
+    // black as the colour.
+    let fade = |routine, wait: f32, length: f32| {
+        [0.0, 0.0, 0.0, length, wait]
+            .into_iter()
+            .map(Const::Float)
+            .map(Op::Const)
+            .chain([call(routine, 5)])
+    };
+    // What K1's `k_ptar_candtlk` does when a companion leads the party to
+    // Canderous in the Taris cantina. It blacks the screen out at once and
+    // hands the lead back with `SetPartyLeader(NPC_PLAYER)`. With
+    // `talker_lifts`, it then has the talker queue
+    // `ActionDoCommand(SetGlobalFadeIn(0.5, 2.0))` and
+    // `ActionStartConversation(GetFirstPC(), dialog, FALSE, 0, TRUE)`.
+    // Without it, nothing is left that would lift the fade. The players'
+    // saves of issue 1210 were in that state.
+    let hand_back = |talker_lifts: bool| {
+        let mut asm = script_ncs::probes::Asm::default();
+        for op in fade(42, 0.0, 0.0) {
+            asm.op(op);
+        }
+        asm.op(Op::Const(Const::Int(-1))).op(call(49, 1));
+        if talker_lifts {
+            asm.op(Op::StoreState { bp: 0, sp: 0 })
+                .to(Op::Jmp, "assign_fade")
+                .op(Op::StoreState { bp: 0, sp: 0 })
+                .to(Op::Jmp, "do_fade");
+            for op in fade(48, 0.5, 2.0) {
+                asm.op(op);
+            }
+            asm.op(Op::Retn)
+                .label("do_fade")
+                .op(call(50, 1))
+                .op(Op::Retn)
+                .label("assign_fade");
+            for op in tagged("talker") {
+                asm.op(op);
+            }
+            asm.op(call(27, 2))
+                .op(Op::StoreState { bp: 0, sp: 0 })
+                .to(Op::Jmp, "assign_talk");
+            for op in converse_to(&first_main_character, 0, 1) {
+                asm.op(op);
+            }
+            asm.op(Op::Retn).label("assign_talk");
+            for op in tagged("talker") {
+                asm.op(op);
+            }
+            asm.op(call(27, 2));
+        }
+        asm.op(Op::Retn);
+        asm.build()
+    };
     let dialogues: BTreeMap<String, Dlg> = [(dialog.to_string(), talk)].into();
     // K1's `creaturespeed.2da` rows `PLAYER` and `DEFAULT`.
     let rates = crate::script::MoveRates {
@@ -947,7 +1016,7 @@ fn library(dialog: &str, talk: Dlg, voices: BTreeMap<String, u32>) -> crate::scr
                 program(
                     &[
                         &tagged("dummy")[..],
-                        &[Op::Const(Const::Int(i32::from(FRAG))), call(48, 1)],
+                        &[Op::Const(Const::Int(i32::from(FRAG))), call(51, 1)],
                         &[call(47, 2)],
                     ]
                     .concat(),
@@ -969,16 +1038,11 @@ fn library(dialog: &str, talk: Dlg, voices: BTreeMap<String, u32>) -> crate::scr
             ("probe_pause_spar", pause_spar),
             (
                 "probe_fade_out",
-                program(
-                    &[0.0, 0.0, 0.0, 0.2, 0.0]
-                        .into_iter()
-                        .map(Const::Float)
-                        .map(Op::Const)
-                        .chain([call(42, 5)])
-                        .collect::<Vec<_>>(),
-                ),
+                program(&fade(42, 0.0, 0.2).collect::<Vec<_>>()),
             ),
             ("probe_clear", program(&[call(21, 0)])),
+            ("probe_hand_back", hand_back(true)),
+            ("probe_hand_back_dark", hand_back(false)),
             (
                 GENERIC_AI,
                 program(
@@ -1552,7 +1616,7 @@ impl Ground {
         let mut state = self.world.script_state().clone();
         state
             .pending
-            .push(crate::script::Pending::new(script, ObjectId(caller.0)));
+            .push_back(crate::script::Pending::new(script, ObjectId(caller.0)));
         self.world.set_script_state(state);
         self.step();
     }
@@ -1611,8 +1675,8 @@ impl Ground {
         }
     }
 
-    /// Seat `seat`'s body clicks the talker (a player's own conversation).
-    fn click_talker(&mut self, seat: u8) -> Result<(), String> {
+    /// Seat `seat`'s body clicks the talker, for one step.
+    fn use_talker(&mut self, seat: u8) {
         let mut input = TickInput::default();
         let verb = Verb::Talk;
         input.act(
@@ -1623,6 +1687,11 @@ impl Ground {
             },
         );
         self.step_with(input);
+    }
+
+    /// Seat `seat`'s body clicks the talker (a player's own conversation).
+    fn click_talker(&mut self, seat: u8) -> Result<(), String> {
+        self.use_talker(seat);
         let body = ObjectId(self.body(seat)?.0);
         match self.last.talk.holding(body) {
             Some(_) => Ok(()),
@@ -2546,12 +2615,126 @@ fn scene_grenade_not_carried() -> Found {
     )
 }
 
+/// A blaster-wielding thrower in a held scene that is actively shooting a
+/// rival (`weapon_wait_ms > 0`) still pauses its blaster to prime and throw an
+/// unheld cutscene grenade rather than looping shots across the refire window.
+fn scene_grenade_not_carried_while_refiring() -> Found {
+    let mut ground = Ground::staged(
+        1,
+        Stage {
+            feud: true,
+            ..Stage::default()
+        },
+    )?;
+    let host = ground.body(0)?;
+    ground.put(host, [-6.0, -3.0]);
+    ground.place(TALKER, [-7.0, -3.0])?;
+    let foe = ground.place(FOE, GUNNER_AT)?;
+    ground.place(DUMMY, DUMMY_AT)?;
+    // Arm the thrower with a blaster and no grenades, as the Endar Spire's
+    // Sith trooper is armed.
+    let gunner = Sheet {
+        items: [None; crate::combat::items::KINDS],
+        faction: FEUD[0],
+        ..sturdy(Sheet::dev_soldier())
+    };
+    let foe_entity = {
+        let mut ids = ground
+            .world
+            .world
+            .query::<(bevy_ecs::entity::Entity, &Id)>();
+        ids.iter(&ground.world.world)
+            .find(|(_, id)| id.0 == foe)
+            .map(|(entity, _)| entity)
+            .ok_or("no foe entity")?
+    };
+    ground
+        .world
+        .world
+        .entity_mut(foe_entity)
+        .insert(super::super::PlayerSheet(gunner));
+    // Let the gunner attack the dummy and fire a blaster shot before the
+    // cutscene starts, so it is actively engaging with `weapon_wait_ms > 0`
+    // when the cutscene orders the unheld grenade.
+    ground.run_script("probe_attack_dummy", FOE)?;
+    let mut fired_blaster = false;
+    for _ in 0..steps(3000) {
+        ground.step();
+        let wait = ground
+            .fighter(foe, |fighter| fighter.weapon_wait_ms)
+            .unwrap_or(0);
+        if wait > 0 {
+            fired_blaster = true;
+            break;
+        }
+    }
+    ground.run_script("probe_clear", FOE)?;
+    ground.cutscene()?;
+    let wait_at_order = ground
+        .fighter(foe, |fighter| fighter.weapon_wait_ms)
+        .unwrap_or(0);
+    let carried = ground
+        .entity(foe)
+        .and_then(|entity| entity.fighter)
+        .map(|fighter| fighter.pack.used);
+    ground.run_script("probe_cutscene_grenade", FOE)?;
+    let mut thrown = None;
+    let mut extra_blaster_bolts = 0usize;
+    for step in 1..=steps(6000) {
+        ground.step();
+        let at = ground.last.time_ms;
+        let lobbed = (ground.last.entities.iter())
+            .filter_map(|entity| entity.missile)
+            .any(|bolt| bolt.owner == foe && bolt.lob.is_some_and(|lob| lob.row == FRAG));
+        if lobbed && thrown.is_none() {
+            thrown = Some(step as u64 * STEP_MS);
+        }
+        if thrown.is_none() {
+            extra_blaster_bolts += (ground.last.entities.iter())
+                .filter_map(|entity| entity.missile)
+                .filter(|bolt| bolt.owner == foe && bolt.lob.is_none() && bolt.from_ms == at)
+                .count();
+        }
+    }
+    let used = ground
+        .entity(foe)
+        .and_then(|entity| entity.fighter)
+        .map(|fighter| fighter.pack.used);
+    let up = ground.last.talk.party().is_some();
+    check(
+        fired_blaster
+            && wait_at_order > 0
+            && extra_blaster_bolts == 0
+            && thrown.is_some()
+            && used == carried
+            && up,
+        format!(
+            "blaster fired {fired_blaster}, wait at order {wait_at_order} ms, extra bolts {extra_blaster_bolts}, grenade flew after {thrown:?} ms; uses before {carried:?}, after {used:?}; conversation up {up}"
+        ),
+    )
+}
+
 /// A script's push outside a cast (`EffectForcePushTargeted`: the Endar
 /// Spire's blast throwing a soldier) knocks its target down and throws it
 /// away from the centre.
 fn script_push_throws() -> Found {
-    let pushed = pushed_dummy("probe_push_dummy")?;
+    let pushed = pushed_dummy("probe_push_dummy", Stage::default())?;
     check(pushed.thrown(), pushed.to_string())
+}
+
+/// The same push under Classic movement slides its target straight back along
+/// the floor to the wall behind it, which is closer than a whole push.
+fn script_push_slides_in_classic() -> Found {
+    let classic = Stage {
+        ground_nav: true,
+        ..Stage::default()
+    };
+    let pushed = pushed_dummy("probe_push_dummy", classic)?;
+    let went = pushed.after - pushed.before;
+    check(
+        pushed.thrown() && (3.2..3.8).contains(&went) && pushed.highest_m < 0.02,
+        format!("{pushed}, {:.2} m off the floor at most", pushed.highest_m),
+    )
 }
 
 /// A script's push applied permanently, linked to a stasis field's look
@@ -2561,7 +2744,7 @@ fn script_push_throws() -> Found {
 /// pushed it brings ends, and that state lasts as long as the push was
 /// applied for (none, applied permanently).
 fn script_push_ends_linked() -> Found {
-    let pushed = pushed_dummy("probe_hold_push_dummy")?;
+    let pushed = pushed_dummy("probe_hold_push_dummy", Stage::default())?;
     check(pushed.thrown() && !pushed.held, pushed.to_string())
 }
 
@@ -2573,6 +2756,8 @@ struct Pushed {
     before: f32,
     after: f32,
     held: bool,
+    /// How far it rose over where it stood.
+    highest_m: f32,
 }
 
 impl Pushed {
@@ -2589,6 +2774,7 @@ impl std::fmt::Display for Pushed {
             before,
             after,
             held,
+            ..
         } = self;
         write!(
             f,
@@ -2598,20 +2784,24 @@ impl std::fmt::Display for Pushed {
     }
 }
 
-/// The dummy pushed away from the talker by `script`, in a cutscene.
-fn pushed_dummy(script: &str) -> Result<Pushed, String> {
-    let mut ground = Ground::new(1)?;
+/// The dummy pushed away from the talker by `script`, in a cutscene on a
+/// ground staged as `stage` has it.
+fn pushed_dummy(script: &str, stage: Stage) -> Result<Pushed, String> {
+    let mut ground = Ground::staged(1, stage)?;
     let host = ground.body(0)?;
     ground.put(host, [-6.0, -3.0]);
     let talker = ground.place(TALKER, [-5.0, 2.0])?;
     let dummy = ground.place(DUMMY, [-4.0, 2.0])?;
     ground.cutscene()?;
-    let before = between(ground.at(talker), ground.at(dummy));
+    let stood = ground.at(dummy);
+    let before = between(ground.at(talker), stood);
     ground.run_script(script, TALKER)?;
     let mut down = false;
     let mut held = false;
+    let mut highest_m = 0.0f32;
     for _ in 0..steps(500) {
         ground.step();
+        highest_m = highest_m.max((ground.at(dummy)[2] - stood[2]) * UNIT);
         let now = ground.last.time_ms;
         let mut fighters = ground.world.world.query::<(&Id, &Fighting)>();
         let Some((_, fighting)) = fighters
@@ -2629,6 +2819,7 @@ fn pushed_dummy(script: &str) -> Result<Pushed, String> {
         before,
         after,
         held,
+        highest_m,
     })
 }
 
@@ -3195,7 +3386,7 @@ fn generic_ai_run(
         .remove(&(foe.0, crate::script::last::COMBAT_FEAT));
     let mut pending = crate::script::Pending::new(GENERIC_AI, ObjectId(foe.0));
     pending.ai = true;
-    state.pending.push(pending);
+    state.pending.push_back(pending);
     ground.world.set_script_state(state);
     ground.step();
     let state = ground.world.script_state();
@@ -4325,6 +4516,54 @@ fn talk_moves_leader() -> Found {
         found.iter().all(|&(.., left)| left <= range + 0.05),
         format!(
             "(seats, a companion leads, held, m left of the place, {range} m at most) {found:?}"
+        ),
+    )
+}
+
+/// A companion leads, and the player clicks the talker. The talker's first
+/// line runs a script that does what K1's `k_ptar_candtlk` does for
+/// Canderous in the Taris cantina (issue 1210). The script blacks the
+/// screen out and hands the lead back to the player's own character.
+/// `probe_hand_back` then has the talker fade the screen back in and start
+/// its conversation with that character. `probe_hand_back_dark` leaves
+/// nothing that would lift the fade, as in the players' saves. With either
+/// script, four seconds later the player's own character stands in the
+/// conversation and the screen is clear.
+fn lead_handed_back_in_talk() -> Found {
+    let mut found = Vec::new();
+    for script in ["probe_hand_back", "probe_hand_back_dark"] {
+        let talk = crate::script::dialogue_probes::talking(2, script);
+        let mut ground = Ground::staged(
+            1,
+            Stage {
+                talk,
+                ..Stage::default()
+            },
+        )?;
+        let host = ground.body(0)?;
+        let buddy = ground.befriend(BUDDY)?;
+        ground.put(host, [-7.0, -3.0]);
+        ground.put(buddy, WALK_FROM);
+        ground.lead(buddy);
+        ground.place(TALKER, [-1.0, -5.0])?;
+        ground.use_talker(0);
+        let listener = |ground: &Ground| {
+            let talks = &ground.last.talk.conversations;
+            talks.first().map(|c| c.listener.0)
+        };
+        let clicked = listener(&ground);
+        ground.idle(4000);
+        let body = ground.body(0)?;
+        let held = ground.last.talk.holding(ObjectId(body.0)).is_some();
+        let covered = (ground.last.fade).map_or(0.0, |fade| fade.alpha(ground.last.time_ms));
+        let good = body == host && held && covered == 0.0;
+        found.push((script, good, clicked, listener(&ground), covered));
+    }
+    check(
+        found.iter().all(|&(_, good, ..)| good),
+        format!(
+            "(script, the player's own character talks on a clear screen, the listener at \
+             the click, the listener 4 s later, how far the screen is covered) {found:?}"
         ),
     )
 }
@@ -5647,6 +5886,7 @@ fn orphaned_fade_lifts_on_end() -> Found {
                 },
                 ai: true,
                 code: None,
+                origin_cell: crate::CellId::ROOT,
             },
             started_ms: None,
         });
@@ -5700,6 +5940,7 @@ fn delayed_story_work_holds_fade_on_end() -> Found {
             ai: false,
             code: None,
             bench: false,
+            origin_cell: crate::CellId::ROOT,
         });
     ground.cutscene()?;
     ground.idle(3000);
@@ -5765,6 +6006,7 @@ fn dropped_delayed_lifts_orphaned_fade() -> Found {
                 ai: false,
                 code: None,
                 bench: false,
+                origin_cell: crate::CellId::ROOT,
             });
         ground.idle(u64::from(LIFT_MS) + 200);
         let fade = ground.last.fade.ok_or("no fade")?;

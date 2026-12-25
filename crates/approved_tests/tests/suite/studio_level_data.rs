@@ -1234,6 +1234,7 @@ assets = true
                 name: tag.into(),
                 reconnect: None,
                 client_mods: ClientModsSummary::default(),
+                target: Default::default(),
             }
         };
 
@@ -1331,6 +1332,7 @@ assets = true
                     name: peer.into(),
                     reconnect: None,
                     client_mods: ClientModsSummary::default(),
+                    target: Default::default(),
                 }
             };
             let peer_a = open_peer("a", &ja_a);
@@ -2077,6 +2079,7 @@ assets = true
         world[3] = [10.0, 20.0, 30.0, 1.0];
 
         let make_model = |self_illum: [f32; 3]| ModelIr {
+            id: 0,
             name: "room_a".into(),
             supermodel: None,
             nodes: vec![
@@ -2333,6 +2336,7 @@ assets = true
         // 4. Finding 87: `lay_out` skips out-of-range triangle indices safely without panicking.
         let mut placed = kjk_game::viewer::Placed {
             ir: ModelIr {
+                id: 0,
                 name: "bad".into(),
                 supermodel: None,
                 nodes: vec![NodeIr {

@@ -571,9 +571,12 @@ pub fn probes() -> sim::probe::Checks {
             ))
             .insert_resource(crate::sim_host::SceneSwap {
                 generation: 1,
+                session_generation: 1,
+                cell_rev: 0,
                 body: None,
                 level,
                 scene: true,
+                resolver: None,
             });
         app
     }

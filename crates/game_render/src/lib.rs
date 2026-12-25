@@ -10,32 +10,46 @@ include!(concat!(env!("OUT_DIR"), "/spare_slots_scanned.rs"));
 
 pub mod air_light;
 pub mod atmosphere;
+pub mod bake_swap;
 mod blade_debug;
+pub mod cell_streamer;
 pub mod effects_quality;
 mod entity_cull;
 pub mod extract_gates;
+#[cfg(feature = "probes")]
+mod first_pose_probes;
 pub mod fitted_lights;
 pub mod fog_beams;
 pub mod fog_grid;
 pub mod fx_looks;
 mod gui_scene_view;
+mod lanes;
 pub mod legacy_blend;
 #[cfg(feature = "probes")]
+pub mod m2_stream_probes;
+#[cfg(feature = "probes")]
+pub mod m3_stream_probes;
+#[cfg(feature = "probes")]
 pub use entity_cull::probes as entity_cull_probes;
+#[cfg(feature = "probes")]
+pub use first_pose_probes::probes as first_pose_probes;
 #[cfg(feature = "probes")]
 pub use legacy_blend::probes as legacy_blend_probes;
 #[cfg(feature = "probes")]
 pub use mesh_shapes::probes as mesh_shapes_probes;
+mod long_spans;
 #[cfg(feature = "disk-shaders")]
 pub(crate) mod lookdev;
 mod loose_sim;
 mod made_view;
 pub mod material;
 mod menu_offers;
-mod mesh_shapes;
-mod motion_proxy;
+pub mod mesh_shapes;
+pub mod motion_proxy;
 mod near_cut;
 pub mod own_fx;
+mod parted_spawn;
+mod prepass_wait;
 pub mod quad_list;
 pub mod rain;
 pub mod rain_fall;
@@ -50,6 +64,7 @@ pub mod rt_gi;
 pub mod runtime;
 pub mod saber_capsule;
 pub mod shaders;
+pub mod shadow_rays;
 pub mod shadow_tiles;
 pub mod shell;
 mod skin_once;
@@ -57,8 +72,10 @@ mod sky_box;
 pub mod sky_haze;
 pub mod spawn;
 pub mod ssr;
+mod substitute;
 mod view_materials;
 pub mod volumetrics;
+pub mod vram_pressure;
 pub mod warmup;
 pub mod weather;
 pub mod weather_air;

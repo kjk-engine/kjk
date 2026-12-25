@@ -178,6 +178,14 @@ fn show_text(report: &Report, discovery: &vfs::Discovery) -> Result<String, Stri
             .map(|crash| crash_top(&crash))
             .as_deref(),
     );
+    // A report made in the run after a crash also contains that crash.
+    if let Some(crash) = report.text("previous-crash.txt") {
+        section(
+            &mut out,
+            "crash of the run before",
+            Some(&crash_top(&crash)),
+        );
+    }
     section(
         &mut out,
         &format!("log (its last {LOG_LINES} lines)"),

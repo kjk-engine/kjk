@@ -4,6 +4,7 @@
 //! While the world holds (`super::holds`) it waits hidden where it is, and
 //! comes back behind the leader as the hold ends.
 
+use crate::math::DetFloat as _;
 use bevy_ecs::prelude::*;
 use collision::{Contents, Extents, UNIT};
 
@@ -75,8 +76,9 @@ pub(crate) fn cleared_with_rules(
     if trace.start_solid { from } else { trace.end }
 }
 
-/// Behind the leader at `lead`, but on the leader's side
-/// of any wall or door there: traced from over the leader to that spot.
+/// Behind the leader at `lead`, but on the leader's side of any wall, door or
+/// low ceiling there: traced upward from the leader's center first, then
+/// horizontally at that clear height toward the spot behind the leader.
 pub(crate) fn behind_with_rules(
     level: &Level,
     states: Option<&[u8]>,
@@ -84,16 +86,15 @@ pub(crate) fn behind_with_rules(
     book: &rules::RuleBook,
 ) -> ([f32; 3], f32) {
     let (spot, yaw) = super::placed_behind_with_rules(lead, book);
-    (
-        cleared_with_rules(
-            level,
-            states,
-            super::lifted_with_rules(lead.0, book),
-            spot,
-            book,
-        ),
-        yaw,
-    )
+    let lifted = cleared_with_rules(
+        level,
+        states,
+        lead.0,
+        super::lifted_with_rules(lead.0, book),
+        book,
+    );
+    let at = cleared_with_rules(level, states, lifted, [spot[0], spot[1], lifted[2]], book);
+    (at, yaw)
 }
 
 /// Whether a droid's box at `at` (m) is inside the level.
@@ -180,7 +181,7 @@ pub(in crate::world) fn fly(
             (ahead * sin - right * cos) * flight_rules.speed_m,
             up * flight_rules.climb_m,
         ];
-        let closing = (flight_rules.response * dt).min(1.0);
+        let closing = (flight_rules.response * dt).fmin(1.0);
         for (v, want) in remote.velocity.iter_mut().zip(wanted) {
             *v += (want - *v) * closing;
         }
@@ -194,7 +195,23 @@ pub(in crate::world) fn fly(
             world.trace(remote.at, horiz, &bounds, DROID_SOLID)
         });
         if trace.start_solid {
+            let before = remote.at;
             back(remote);
+            let still_solid = level.with(states, |world| {
+                world
+                    .trace(remote.at, remote.at, &bounds, DROID_SOLID)
+                    .start_solid
+            });
+            if !still_solid {
+                continue;
+            }
+            // When the leader's own spot is also inside solid (such as a
+            // scripted jump into geometry), hold in place with zero velocity
+            // instead of snapping into the leader's solid spot or moving
+            // without collision checks. Once the leader returns to open space,
+            // the next tick's `back` call moves the droid out cleanly.
+            remote.at = before;
+            remote.velocity = [0.0; 3];
             continue;
         }
         if trace.fraction >= 1.0 {
@@ -238,8 +255,8 @@ pub(in crate::world) fn fly(
         let up = level.with(states, |world| {
             world.trace(from, to, &Extents::POINT, Contents::SOLID)
         });
-        let high = (up.end[2] - 2.0 * flight_rules.half_size_m).max(low);
-        let target_z = next[2].clamp(low, high.min(floor + flight_rules.floor_max_m));
+        let high = (up.end[2] - 2.0 * flight_rules.half_size_m).fmax(low);
+        let target_z = next[2].clamp(low, high.fmin(floor + flight_rules.floor_max_m));
         let vert = [remote.at[0], remote.at[1], target_z];
         let part = level.with(states, |world| {
             world.trace(remote.at, vert, &bounds, DROID_SOLID)
@@ -261,7 +278,14 @@ pub(crate) fn leashed(party: &[[f32; 3]], at: [f32; 3]) -> [f32; 3] {
 
 /// [`leashed`] using a configured leash radius.
 pub(crate) fn leashed_with_rules(party: &[[f32; 3]], at: [f32; 3], leash_m: f32) -> [f32; 3] {
-    let apart = |of: &[f32; 3]| (0..3).map(|i| (of[i] - at[i]).powi(2)).sum::<f32>();
+    let apart = |of: &[f32; 3]| {
+        (0..3)
+            .map(|i| {
+                let d = of[i] - at[i];
+                d * d
+            })
+            .sum::<f32>()
+    };
     let Some(anchor) = party
         .iter()
         .copied()

@@ -33,6 +33,7 @@ use crate::combat::sheet::{Sheet, feats};
 use crate::combat::specials::Special;
 use crate::combat::troop::{Troop, TroopWire as _};
 use crate::input::{Seat, buttons};
+use crate::math::DetFloat as _;
 use crate::script::{Menu, Talent};
 use crate::snapshot::SimId;
 use crate::walk::{Walker, WalkerWire as _};
@@ -332,7 +333,7 @@ pub fn pull_reach(level: u8) -> f32 {
 pub fn pull_reach_with_rules(level: u8, book: &rules::RuleBook) -> f32 {
     let push = &book.force.push;
     let shoves = push.strength * f32::from(level) / push.falloff;
-    shoves.min(force::push_pull_reach_with_rules(level, book))
+    shoves.fmin(force::push_pull_reach_with_rules(level, book))
 }
 
 /// How near its target a mind casts `row` (units). A mind casts grip
@@ -433,7 +434,7 @@ pub fn power_cast_with_rules(
             && fighter.saber.thrown.is_none()
             && fighter.weapon_wait_ms < 1
             && fighter.force.gripped_by.is_none();
-        let affords = fighter.fp >= known.cost && cost(row).is_some_and(|cost| fighter.fp >= cost);
+        let affords = cost(known.row).is_some_and(|cost| fighter.fp >= cost);
         return (ready && affords).then_some(Cast::Press(row));
     }
     let affords = cost(row).is_some_and(|cost| fighter.fp >= cost);

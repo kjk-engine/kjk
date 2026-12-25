@@ -28,6 +28,7 @@
 use super::{Fighting, Id, SimWorld};
 use crate::combat::Sheet;
 use crate::input::{Seat, TickInput};
+use crate::math::DetFloat as _;
 use crate::probe::{Checks, check};
 use crate::script::{Pending, Regeneration};
 use crate::snapshot::{Kind, SimId, Snapshot, StatusKind};
@@ -686,7 +687,7 @@ fn run(world: &mut SimWorld, script: &str) {
 
 fn run_as(world: &mut SimWorld, script: &str, caller: ObjectId) {
     let mut state = world.script_state().clone();
-    state.pending.push(Pending::new(script, caller));
+    state.pending.push_back(Pending::new(script, caller));
     world.set_script_state(state);
 }
 
@@ -1330,7 +1331,7 @@ fn restrict_holds() -> Result<String, String> {
             let z = body
                 .and_then(|body| body.player)
                 .map_or(floor, |ps| ps.origin[2]);
-            rise = rise.max(z - floor);
+            rise = rise.fmax(z - floor);
             sheath = body
                 .and_then(|body| body.fighter)
                 .map(|fighter| fighter.sheath);

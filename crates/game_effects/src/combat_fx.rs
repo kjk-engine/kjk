@@ -71,6 +71,7 @@ use std::sync::Arc;
 
 use asset_ja::fx::{self, Rng, Spawned};
 use bevy::prelude::*;
+use bevy::tasks::AsyncComputeTaskPool;
 use collision::{Bodies, CollisionWorld as _, Contents, Extents};
 use console::DumpFacts;
 use sim::combat::specials::Special;
@@ -91,8 +92,8 @@ use kjk_game::fight_effects::{
 };
 use kjk_game::lifecycle_view::SceneCamera;
 use kjk_game::quad_batch::Batch;
-use kjk_game::scene::{SceneContent, game_to_bevy};
-use kjk_game::script_fx::{HookVisual, HookVisuals, Place};
+use kjk_game::scene::{PrimaryScene, game_to_bevy};
+use kjk_game::script_fx::{HookVisual, HookVisuals, Loaded, Place};
 use kjk_game::shots::{self, Fate, Handover, OwnBolt, OwnFire, Shot};
 use kjk_game::sim_host::{PresentedSnapshot, SceneSwap, view_ms};
 use kjk_game::sound::{Cue, Cues};
@@ -315,12 +316,12 @@ struct Cried {
 fn cries(
     presented: Option<Res<PresentedSnapshot>>,
     swap: Option<Res<SceneSwap>>,
-    scene: Option<Res<SceneContent>>,
+    primary: PrimaryScene,
     mut cried: ResMut<Cried>,
     mut cues: ResMut<Cues>,
     mut bank: ResMut<kjk_game::sound::Added>,
 ) {
-    let (Some(presented), Some(swap), Some(scene)) = (presented, swap, scene) else {
+    let (Some(presented), Some(swap), Some(scene)) = (presented, swap, primary.get()) else {
         return;
     };
     if cried.generation != swap.generation {
@@ -342,7 +343,6 @@ fn cries(
                 continue;
             }
             let Some((name, clip)) = scene
-                .0
                 .creature_views
                 .iter()
                 .find(|view| view.object == index)
@@ -506,7 +506,7 @@ fn seed(a: u32, b: u32) -> Rng {
     kjk_game::view_rng::ja_seed(a, b.wrapping_mul(0x85eb_ca6b))
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn draw(
     presented: Res<PresentedSnapshot>,
     swap: Res<SceneSwap>,
@@ -536,10 +536,11 @@ fn draw(
         Option<ResMut<HookVisuals>>,
         ResMut<BlasterShots>,
     ),
-    (rooms, mut level, doors): (
+    (rooms, mut level, doors, origin): (
         Option<Res<kjk_game::shadows::RoomSurfaces>>,
-        Local<DrawnLevel>,
+        Local<Option<Loaded<DrawnLevel>>>,
         Res<kjk_game::sim_host::PresentedDoors>,
+        Option<Res<kjk_game::scene::RenderOrigin>>,
     ),
 ) {
     let Some(mut drawn) = drawn else { return };
@@ -639,25 +640,33 @@ fn draw(
     // A KOTOR level's marks lie on its walls as drawn, moved there from the
     // blade's contact with the collision (none where no drawn wall is near:
     // an open doorway the collision closes); a level without drawn rooms
-    // (JA's stages) lays them on the collision's faces.
-    if rooms.as_ref().is_none_or(|rooms| rooms.is_changed()) {
-        let to_game = kjk_game::scene::game_to_bevy().inverse();
-        let triangles = rooms.iter().flat_map(|rooms| rooms.0.iter().flatten());
-        *level =
-            DrawnLevel::new(triangles.map(|surface| surface.corners.map(|p| to_game * p / UNIT)));
+    // (JA's stages) lays them on the collision's faces. Another thread sorts
+    // the walls, which takes several milliseconds.
+    if let Some(rooms) = rooms.filter(|rooms| rooms.is_changed()) {
+        let rooms = rooms.0.clone();
+        let sorted = AsyncComputeTaskPool::get().spawn(async move {
+            let to_game = kjk_game::scene::game_to_bevy().inverse();
+            let triangles = rooms.iter().flatten();
+            DrawnLevel::new(triangles.map(|surface| surface.corners.map(|p| to_game * p / UNIT)))
+        });
+        *level = Some(Loaded::Loading(sorted));
     }
-    let _span = (!cuts.0.is_empty()).then(|| bevy::log::info_span!("saber_marks.lay").entered());
-    let level = (!level.is_empty()).then_some(&*level);
-    for cut in cuts.0.drain(..) {
-        match level {
-            Some(level) => {
-                if let Some(moved) = level.onto(&cut) {
-                    drawn
-                        .saber_marks
-                        .lay(&moved, &|least, most| level.faces(least, most));
+    if !cuts.0.is_empty() {
+        let _span = bevy::log::info_span!("saber_marks.lay").entered();
+        let level = (level.as_mut())
+            .map(Loaded::wait)
+            .filter(|level| !level.is_empty());
+        for cut in cuts.0.drain(..) {
+            match level {
+                Some(level) => {
+                    if let Some(moved) = level.onto(&cut) {
+                        drawn
+                            .saber_marks
+                            .lay(&moved, &|least, most| level.faces(least, most));
+                    }
                 }
+                None => drawn.saber_marks.lay(&cut, &faces),
             }
-            None => drawn.saber_marks.lay(&cut, &faces),
         }
     }
     // Own time: where the own character is drawn, ahead of the view's.
@@ -783,8 +792,9 @@ fn draw(
     let Some(camera) = cameras.iter().next() else {
         return;
     };
-    let eye = kjk_game::scene_camera::eye_of(camera);
-    let to_bevy = |p: Vec3| game_to_bevy() * (p * UNIT);
+    let origin_ref = origin.as_deref();
+    let eye = kjk_game::scene_camera::eye_of_with_origin(camera, origin_ref);
+    let to_bevy = |p: Vec3| kjk_game::scene::to_bevy_world(p * UNIT, origin_ref);
     // The host's copies of own bolts: each drawn as far off as the own bolt
     // was when it took over, closing; none for one that stopped.
     let mut offsets: BTreeMap<SimId, Option<Vec3>> = BTreeMap::new();

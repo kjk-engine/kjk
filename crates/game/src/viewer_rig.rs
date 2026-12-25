@@ -157,7 +157,6 @@ fn load_with(
     let (glm, gla, gla_path) = viewer_ja::glm_and_gla(&files, JA_BODY)?;
     let mut notes = Vec::new();
     let mut cache = BTreeMap::new();
-    crate::loose_parts::solve_in_viewer(options.loose.as_ref());
     let body = viewer::cached(&mut cache, &resolver, options.body)?
         .ok_or(format!("{}.mdl: not found", options.body))?;
     let loose = crate::loose_parts::viewed(options.loose.as_ref(), &mut cache, &resolver, &body)?;
@@ -295,7 +294,7 @@ fn load_with(
                 })
                 .collect::<Result<_, _>>()?;
             let pose_name = hand_pose(style);
-            let stance = viewer::clip(&mut cache, &resolver, options.game, &body, pose_name)?
+            let stance = viewer::clip(&mut cache, &resolver, &body, pose_name)?
                 .ok_or(format!("{pose_name}: in no model of the chain"))?;
             let hold: Vec<(String, [f32; 4])> = stance
                 .tracks
@@ -329,7 +328,7 @@ fn load_with(
                 let names: Vec<&str> = options.kotor_clip.split(',').map(str::trim).collect();
                 let mut kotors = Vec::new();
                 for name in &names {
-                    let found = viewer::clip(&mut cache, &resolver, options.game, &body, name)?
+                    let found = viewer::clip(&mut cache, &resolver, &body, name)?
                         .ok_or(format!("{name}: in no model of the chain"))?;
                     notes.push(format!("kotor clip {name}: {:.2} s", found.length));
                     kotors.push(found);
@@ -957,6 +956,7 @@ fn floor() -> (ModelIr, asset_odyssey::texture::TextureIr) {
     use asset_odyssey::model::{IDENTITY, MeshIr, NodeIr};
     let half = 30.0;
     let ir = ModelIr {
+        id: 0,
         name: "floor".into(),
         supermodel: None,
         nodes: vec![NodeIr {

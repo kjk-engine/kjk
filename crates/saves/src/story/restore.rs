@@ -295,7 +295,9 @@ struct Restore<'a> {
 impl Restore<'_> {
     /// A new id, as the world's next.
     fn next_id(&mut self) -> u32 {
-        self.snapshot.take_id().0
+        (self.snapshot.take_id())
+            .expect("a story has far fewer characters than there are ids")
+            .0
     }
 
     /// The facts of the items `label` wears, by slot.
@@ -429,16 +431,22 @@ impl Restore<'_> {
                 .into_iter()
                 .zip([&kept.module_locals, &kept.area_locals])
             {
-                self.locals(owner, locals);
+                self.locals_for_owner(owner, locals);
             }
         }
     }
 
     /// `locals` under `owner` in the scripts' state.
     fn locals(&mut self, owner: u32, locals: &Locals) {
+        self.locals_for_owner(sim::LocalOwnerKey::Entity(owner), locals);
+    }
+
+    fn locals_for_owner(&mut self, owner: sim::LocalOwnerKey, locals: &Locals) {
         for &(kind, index, value) in locals {
             if let Ok(index) = i32::try_from(index) {
-                self.state.locals.insert((owner, kind, index), value);
+                self.state
+                    .locals
+                    .insert((owner.clone(), kind, index), value);
             }
         }
     }
@@ -1009,7 +1017,9 @@ impl Restore<'_> {
                 continue;
             };
             let id = self.snapshot.entities[at].id.0;
-            self.state.locals.insert((id, *kind, index), *value);
+            self.state
+                .locals
+                .insert((sim::LocalOwnerKey::Entity(id), *kind, index), *value);
         }
         let leader = self.leader_id();
         for (key, items) in kept.contents.iter().chain(&kept.stores) {
@@ -1183,7 +1193,7 @@ impl Restore<'_> {
         for companion in companions {
             let mut pending = Pending::new(script, AREA);
             pending.entering = Some(ObjectId(companion));
-            self.state.pending.push(pending);
+            self.state.pending.push_back(pending);
         }
     }
 
@@ -1294,7 +1304,9 @@ impl Restore<'_> {
                 continue;
             };
             if let Some(id) = self.left_holder(&mut left, module, "local's object", key) {
-                self.state.locals.insert((id, *kind, index), *value);
+                self.state
+                    .locals
+                    .insert((sim::LocalOwnerKey::Entity(id), *kind, index), *value);
             }
         }
         self.left_made(&mut left, module, kept);

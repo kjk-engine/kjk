@@ -12,6 +12,7 @@
 //!   `OnEnter` trigger polygon around `p_exit` (`(7.2, 0.0, 0.0)`),
 //! - Eight idle cantina patrons.
 
+use crate::math::DetFloat as _;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -351,7 +352,7 @@ fn probe_1_pinch_reroute() -> Result<String, String> {
     for _ in 0..160 {
         c.step_ticks(1);
         let [px, py, _] = c.pos_m(mover);
-        max_y = max_y.max(py);
+        max_y = max_y.fmax(py);
         if (-1.15..=1.15).contains(&px) && (-1.88..=-1.22).contains(&py) {
             walked_through_table = true;
         }
@@ -411,7 +412,7 @@ fn probe_2_beside_cutout_rejected() -> Result<String, String> {
     for _ in 0..80 {
         c.step_ticks(1);
         let pos = c.pos_m(mover);
-        max_y = max_y.max(pos[1]);
+        max_y = max_y.fmax(pos[1]);
         if let Some(w) = c
             .last
             .get(mover)
@@ -712,7 +713,7 @@ fn probe_8_random_walk_no_stage2() -> Result<String, String> {
     let mut saw_stage2 = false;
     for _ in 0..160 {
         c.step_ticks(1);
-        max_x = max_x.max(c.pos_m(wanderer)[0]);
+        max_x = max_x.fmax(c.pos_m(wanderer)[0]);
         if let Some(w) = c
             .last
             .get(wanderer)
@@ -920,7 +921,7 @@ fn probe_11_smooth_bystander_yield() -> Result<String, String> {
         c.step_ticks(1);
         let now_by = c.pos_m(bystander);
         let step_m = math::flat_distance(prev_by, now_by);
-        max_by_step_m = max_by_step_m.max(step_m);
+        max_by_step_m = max_by_step_m.fmax(step_m);
         prev_by = now_by;
         if let Some(m) = c
             .world
@@ -1043,7 +1044,7 @@ fn probe_13_walkmesh_aisle_and_steep() -> Result<String, String> {
     for _ in 0..120 {
         c.step_ticks(1);
         let [px, py, _] = c.pos_m(mover);
-        min_y = min_y.min(py);
+        min_y = min_y.fmin(py);
         if (-0.9..=0.9).contains(&px) && (1.92..=2.68).contains(&py) {
             entered_pinch = true;
         }
@@ -1154,8 +1155,8 @@ fn probe_14_predicted_reroute_and_stage2() -> Result<String, String> {
         );
         let pa = auth_a.pos_m(mover_a);
         let pc = client_snap_a.get(mover_a).map_or([0.0; 3], |e| e.position);
-        max_detour_y = max_detour_y.max(pc[1]);
-        worst_reroute_m = worst_reroute_m.max(math::length(math::sub(pa, pc)));
+        max_detour_y = max_detour_y.fmax(pc[1]);
+        worst_reroute_m = worst_reroute_m.fmax(math::length(math::sub(pa, pc)));
         if client_snap_a
             .get(mover_a)
             .and_then(|e| e.fighter.as_ref()?.mind.walker)
@@ -1217,7 +1218,7 @@ fn probe_14_predicted_reroute_and_stage2() -> Result<String, String> {
         );
         let pa = auth_b.pos_m(mover_b);
         let pc = client_snap_b.get(mover_b).map_or([0.0; 3], |e| e.position);
-        worst_stage2_m = worst_stage2_m.max(math::length(math::sub(pa, pc)));
+        worst_stage2_m = worst_stage2_m.fmax(math::length(math::sub(pa, pc)));
         if client_snap_b
             .get(mover_b)
             .and_then(|e| e.fighter.as_ref()?.mind.walker)
@@ -1484,8 +1485,8 @@ fn probe_16_predicted_yield_and_deflect() -> Result<String, String> {
         let mc = client_snap.get(mover).map_or([0.0; 3], |e| e.position);
         let ba = auth.pos_m(bystander);
         let bc = client_snap.get(bystander).map_or([0.0; 3], |e| e.position);
-        worst_mover_m = worst_mover_m.max(math::length(math::sub(ma, mc)));
-        worst_bystander_m = worst_bystander_m.max(math::length(math::sub(ba, bc)));
+        worst_mover_m = worst_mover_m.fmax(math::length(math::sub(ma, mc)));
+        worst_bystander_m = worst_bystander_m.fmax(math::length(math::sub(ba, bc)));
         if client_snap
             .get(bystander)
             .and_then(|e| e.fighter.as_ref()?.mind.yield_step)

@@ -692,6 +692,9 @@ impl Page for ActionBar {
                 self.held = None;
                 self.jump = self.from.take();
             }
+            // Back goes to the abilities page the setup opens from. When a
+            // game built on kjk leaves that page out, Back closes the setup.
+            (Key::Back, _) if vm.shut(<Abilities as Page>::NAME) => out.push(Intent::CloseAll),
             (Key::Back, _) => out.push(Intent::Swap(<Abilities as Page>::NAME)),
             (Key::Up | Key::Down | Key::Left | Key::Right, _) => {
                 self.keyed = true;

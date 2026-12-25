@@ -1392,7 +1392,7 @@ const V0_24_0_EFFECTS: [(&str, &str); 5] = [
     ("display.rt_reflections", "true"),
 ];
 
-const DEFAULTS: [(&str, &str); 93] = [
+const DEFAULTS: [(&str, &str); 94] = [
     ("mouse.sensitivity", "0.50"),
     ("pad.sensitivity", "0.50"),
     (ui::screens::options::ADS_SENSITIVITY, "1"),
@@ -1401,6 +1401,7 @@ const DEFAULTS: [(&str, &str); 93] = [
     ("pad.deadzone", "0.13"),
     ("pad.rumble", "true"),
     (ui::screens::options::CROUCH_TOGGLE, "false"),
+    (ui::screens::options::INPUT_DEVICES, "auto"),
     ("camera.invert", "false"),
     ("camera.view", "third"),
     ("sound.music", "1.00"),
@@ -1483,7 +1484,7 @@ const DEFAULTS: [(&str, &str); 93] = [
     (DISMEMBER_HITSTOP, "true"),
     (CAMERA_SHAKE, "true"),
     (AIM_SIGHTS, "true"),
-    (PISTOL_GRIP, "two"),
+    (PISTOL_GRIP, "one"),
     (LOW_READY_AUTO, "4"),
     (ui::screens::options::JOIN_TALKS, "true"),
     (ui::screens::options::SHOW_REPLIES, "true"),
@@ -1564,7 +1565,7 @@ impl DismemberMode {
 /// (`fp_hands::sights_on`): `true` or `false`, true while unset.
 const AIM_SIGHTS: &str = ui::screens::options::AIM_SIGHTS;
 /// How a single pistol is held in the first-person view, at the hip and at
-/// the sights alike (`fp_hands::pistol_grip`): `two` or `one`, two while
+/// the sights alike (`fp_hands::pistol_grip`): `two` or `one`, one while
 /// unset.
 const PISTOL_GRIP: &str = ui::screens::options::PISTOL_GRIP;
 /// How many seconds a player's own gun waits, out of a fight, before it
@@ -1697,8 +1698,10 @@ pub(crate) const HOST_ID: &str = "host.id";
 /// put the controller's stick dead zone in whole percents, 0% to 100%, the
 /// old Medium (15%, the default then) on the new default, 13%
 /// (`dead_zone_percent`). It put the ADS look speed in whole percents
-/// too, 0% to 150% (`ads_percent`). And it moved Camera Follow from Loose, its
-/// default then, to Tight.
+/// too, 0% to 150% (`ads_percent`). The release candidates of v0.26.0 also
+/// moved Camera Follow from Loose to Tight here. Tight is the default, and
+/// `camera_tune::retire_old_defaults` moves a file of v0.25.0 still on
+/// Loose to it.
 /// Layout 15 gave LB with the D-pad's right to Kick, as `main` binds it,
 /// and moved Saber style off it onto the camera's orbit chord, LB with the
 /// D-pad's left, which the two share (`ADDED_15`).
@@ -1864,6 +1867,7 @@ fn page_keys(page: &str) -> &'static [&'static str] {
             "pad.rumble",
             ui::screens::options::CROUCH_TOGGLE,
             crate::aim_assist_tune::ON,
+            ui::screens::options::INPUT_DEVICES,
         ],
         "options_aim_assist" => &crate::aim_assist_tune::TUNING_KEYS,
         "options_aim_hip" => &crate::aim_assist_tune::HIP_KEYS,
@@ -2063,6 +2067,10 @@ impl Settings {
             values.insert(format!("key.{name}"), key);
         }
         values.insert(KEY_LAYOUT.0.into(), KEY_LAYOUT.1.into());
+        values.insert(
+            camera_tune::REVISION.0.into(),
+            camera_tune::REVISION.1.into(),
+        );
         values
     }
 
@@ -2102,7 +2110,8 @@ impl Settings {
                         | migrate_ambient_occlusion(&mut read)
                         | retire_v0_24_0_effects(&mut read)
                         | retire_coop_unpause(&mut read);
-                    changed |= camera_tune::retire_same(&mut read);
+                    changed |= camera_tune::retire_same(&mut read)
+                        | camera_tune::retire_old_defaults(&mut read);
                     settings.values.extend(read);
                     changed |= settings.refresh_preset();
                     settings.name_aim_preset();
@@ -2640,6 +2649,16 @@ impl Settings {
         )
     }
 
+    /// The devices the game reads, as the controller page sets them
+    /// (`input_devices`).
+    pub fn input_devices(&self) -> crate::input_devices::InputDevices {
+        crate::input_devices::InputDevices::named(
+            self.values
+                .get(ui::screens::options::INPUT_DEVICES)
+                .map_or("auto", String::as_str),
+        )
+    }
+
     /// How the pad turns the view: 0.4 to 1.6 times the default rate, the
     /// default halfway; its sticks' dead zone as the options set it.
     pub fn pad(&self) -> crate::pad::PadFeel {
@@ -2721,12 +2740,13 @@ impl Settings {
     }
 
     /// Whether a single pistol is held in both hands in the first-person
-    /// view (`fp_hands::pistol_grip`), the "Pistol grip" option. Anything
-    /// but `one` counts as two hands.
+    /// view (`fp_hands::pistol_grip`), the "Pistol grip" option. Only `two`
+    /// counts as two hands, so a single pistol is held in one hand until the
+    /// player switches the grip.
     pub fn pistol_grip(&self) -> bool {
         self.values
             .get(PISTOL_GRIP)
-            .is_none_or(|value| value != "one")
+            .is_some_and(|value| value == "two")
     }
 
     /// How long (ms) a player's own gun waits, out of a fight, before it
@@ -3446,14 +3466,6 @@ fn relayout(read: &mut BTreeMap<String, String>) -> bool {
     if saved < 14 {
         dead_zone_percent(read);
         ads_percent(read);
-        // Camera Follow's default moved from Loose to Tight when follow
-        // stopped smoothing turns: a file still on Loose takes Tight.
-        if read
-            .get(crate::camera_tune::TRACKING)
-            .is_some_and(|value| value == "ja")
-        {
-            read.insert(crate::camera_tune::TRACKING.into(), "tight".into());
-        }
     }
     if saved < 15 {
         // Each still on its old default chord takes its new one, Saber style
@@ -3717,6 +3729,7 @@ impl Plugin for SettingsPlugin {
             .insert_resource(settings.mouse())
             .insert_resource(settings.pads())
             .insert_resource(settings.pad())
+            .insert_resource(settings.input_devices())
             .insert_resource(settings.aim_assist())
             .insert_resource(settings.volumes())
             .insert_resource(settings.display())
@@ -3802,7 +3815,7 @@ impl Settings {
 
 /// The screens' setting changes, applied, saved and shown back.
 pub(crate) fn apply(
-    (mut intents, scene): (ResMut<UiIntents>, Option<Res<crate::scene::SceneContent>>),
+    (mut intents, primary): (ResMut<UiIntents>, crate::scene::PrimaryScene),
     (mut settings, area_visual): (ResMut<Settings>, Res<crate::visual_settings::AreaVisual>),
     (mut keys, mut mod_keys, mod_inputs, mut mouse): (
         ResMut<KeyMap>,
@@ -3828,10 +3841,11 @@ pub(crate) fn apply(
         ResMut<crate::visual_settings::EffectsQuality>,
         ResMut<DuelOptions>,
     ),
-    (mut occlusion, mut cloth, ui): (
+    (mut occlusion, mut cloth, ui, mut devices): (
         ResMut<crate::ambient_occlusion::AmbientOcclusion>,
         ResMut<crate::loose_parts::ClothPhysics>,
         Option<ResMut<Ui>>,
+        ResMut<crate::input_devices::InputDevices>,
     ),
 ) {
     let mut changed = false;
@@ -3852,12 +3866,13 @@ pub(crate) fn apply(
         *mouse = settings.mouse();
         pads.set_if_neq(settings.pads());
         pad.set_if_neq(settings.pad());
+        devices.set_if_neq(settings.input_devices());
         assist.set_if_neq(settings.aim_assist());
         volumes.set_if_neq(settings.volumes());
         display.set_if_neq(settings.display());
         shadows.set_if_neq(settings.shadows());
         duel.set_if_neq(settings.duel());
-        crate::lighting_bakes::note_picked(settings.lightmaps_picked(), scene.is_some());
+        crate::lighting_bakes::note_picked(settings.lightmaps_picked(), primary.get().is_some());
         lighting.set_if_neq(settings.lighting());
         effects.set_if_neq(settings.effects());
         occlusion.set_if_neq(settings.ambient_occlusion());
@@ -3883,23 +3898,28 @@ pub struct AreaFollowed;
 /// the shaders hold the fitted lights (`crate::light_mode::in_shaders`). The
 /// renderer then prepares its materials again (`material::follow_lights`).
 fn follow_area(
-    scene: Option<Res<crate::scene::SceneContent>>,
+    primary: crate::scene::PrimaryScene,
     settings: Res<Settings>,
     mut lighting: ResMut<crate::rolloff::LightingMode>,
     (mut visual, mut area_visual): (
         ResMut<crate::visual_settings::VisualSettings>,
         ResMut<crate::visual_settings::AreaVisual>,
     ),
+    mut last_rev: Local<u64>,
 ) {
-    let Some(scene) = scene.filter(|scene| scene.is_changed()) else {
+    let rev = primary.rev();
+    if *last_rev == rev {
+        return;
+    }
+    *last_rev = rev;
+    let Some(scene) = primary.get() else {
         return;
     };
-    crate::lighting_bakes::note_shown(scene.0.lightmaps);
-    crate::light_mode::note_scene_mode(scene.0.lighting_mode);
+    crate::lighting_bakes::note_shown(scene.lightmaps);
+    crate::light_mode::note_scene_mode(scene.lighting_mode);
     lighting.set_if_neq(settings.lighting());
     // The area's look file tunes the visual settings while it is drawn.
     let area = scene
-        .0
         .look
         .as_ref()
         .map_or_else(Default::default, |look| look.visual);

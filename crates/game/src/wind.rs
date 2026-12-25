@@ -26,7 +26,7 @@ use bevy::prelude::*;
 use bevy::transform::TransformSystems;
 use console::AnimationTime;
 
-use crate::scene::SceneContent;
+use crate::scene::{PrimaryScene, primary_scene_changed};
 
 /// A field's side, in cells.
 const CELLS: usize = 16;
@@ -52,10 +52,7 @@ pub struct WindPlugin;
 impl Plugin for WindPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Wind>()
-            .add_systems(
-                Update,
-                blow_in.run_if(resource_exists_and_changed::<SceneContent>),
-            )
+            .add_systems(Update, blow_in.run_if(primary_scene_changed))
             .add_systems(PostUpdate, blow.before(TransformSystems::Propagate));
     }
 }
@@ -80,6 +77,15 @@ impl Default for Wind {
 }
 
 impl Wind {
+    /// Overrides the steady wind vector (game space, m/s) for Studio's physics
+    /// sandbox preview.
+    pub fn set_steady(&mut self, steady: Vec3) {
+        self.steady = steady;
+        if steady.length_squared() > 0.0 && self.turn == [0.0, 0.0] {
+            self.turn = [15.0_f32.to_radians(), 2.0_f32.to_radians()];
+        }
+    }
+
     /// The wind an ARE's `WindPower` blows (0 to 2; anything else is 0).
     pub fn of_power(power: i32) -> Wind {
         let power = usize::try_from(power)
@@ -184,8 +190,10 @@ fn blow(
 }
 
 /// A new scene's wind, from its ARE.
-fn blow_in(scene: Res<SceneContent>, mut wind: ResMut<Wind>) {
-    *wind = Wind::of_power(scene.0.weather.area.wind);
+fn blow_in(primary: PrimaryScene, mut wind: ResMut<Wind>) {
+    if let Some(scene) = primary.get() {
+        *wind = Wind::of_power(scene.weather.area.wind);
+    }
 }
 
 /// The wind without an app: none in a still area, a steady one along +X+Y

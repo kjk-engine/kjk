@@ -225,6 +225,7 @@ fn object(instance: &Instance, talk: Option<&Tlk>, tsl: bool) -> ObjectData {
         interruptable: true,
         not_reorienting: false,
         will_not_render: false,
+        portrait: None,
         // A sound object's is read with its UTS (`crate::sheets::fill`).
         pitch_variation: 0.0,
         // Read with the module's 2DAs, after (`encounters`).

@@ -5,6 +5,7 @@
 //! sheet's alignment backdrops, `charrec_light`'s `evil`, `align1`..`align19`,
 //! `good`). Controller numbers: `mdl::emitter_controller`.
 
+use fmt_odyssey::DetFloat as _;
 use fmt_odyssey::mdl;
 
 /// How particles are made.
@@ -275,7 +276,7 @@ pub fn look(params: &Params, grid: [u32; 2], particle: &Particle) -> Look {
     let [alpha] = through(params.alpha.map(|v| [v]), mid, t);
     let frames = (grid[0].max(1) * grid[1].max(1)) as f32;
     let [first, last] = params.frames.map(|f| f.clamp(0.0, frames - 1.0));
-    let span = (last - first).max(0.0);
+    let span = (last - first).fmax(0.0);
     let frame = if params.fps > 0.0 {
         first + (particle.age * params.fps).floor() % (span + 1.0)
     } else {
@@ -348,10 +349,10 @@ impl Stream {
             return;
         }
         let rate = params.birthrate + params.random_birthrate * self.random();
-        self.owed += rate.max(0.0) * dt;
+        self.owed += rate.fmax(0.0) * dt;
         // A step longer than a life gives no more than a life's worth.
-        let most = (rate * life.max(0.0)).ceil().max(1.0);
-        self.owed = self.owed.min(most);
+        let most = (rate * life.fmax(0.0)).ceil().fmax(1.0);
+        self.owed = self.owed.fmin(most);
         while self.owed >= 1.0 {
             self.owed -= 1.0;
             let born = self.born(params, to_model);

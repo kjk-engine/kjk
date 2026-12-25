@@ -507,7 +507,7 @@ pub fn levels_told() -> Checks {
     let mut world = world(scripts, catalog, Catalog::default());
     let made = world.create(&made(vec![PICKED]));
     let mut state = world.script_state().clone();
-    state.pending.push(Pending::new("probe_xp", MODULE));
+    state.pending.push_back(Pending::new("probe_xp", MODULE));
     world.set_script_state(state);
     let after = step(&mut world, None);
     let state = world.script_state();
@@ -562,7 +562,11 @@ fn tell_player(asm: &mut script_ncs::probes::Asm) {
 /// The player's local number `TOLD`, as the probes' scripts left it.
 fn player_local(world: &SimWorld, me: Option<u32>) -> Option<i32> {
     let me = me?;
-    world.script_state().locals.get(&(me, 1, TOLD)).copied()
+    world
+        .script_state()
+        .locals
+        .get(&(crate::LocalOwnerKey::Entity(me), 1, TOLD))
+        .copied()
 }
 
 /// A class `AddMultiClass` gives counts at once: the same script's
@@ -599,7 +603,7 @@ pub fn class_at_once() -> Checks {
     );
     let made = world.create(&made(vec![PICKED]));
     let mut state = world.script_state().clone();
-    state.pending.push(Pending::new("probe_class", MODULE));
+    state.pending.push_back(Pending::new("probe_class", MODULE));
     world.set_script_state(state);
     let after = step(&mut world, None);
     let class = player_local(&world, after.body(Seat(0)).map(|me| me.id.0));
@@ -645,7 +649,7 @@ pub fn bench_holds() -> Checks {
     );
     let made = world.create(&made(vec![PICKED]));
     let mut state = world.script_state().clone();
-    state.pending.push(Pending::new("probe_bench", MODULE));
+    state.pending.push_back(Pending::new("probe_bench", MODULE));
     world.set_script_state(state);
     let mut last = step(&mut world, None);
     let me = last.body(Seat(0)).map(|me| me.id.0);
@@ -710,7 +714,7 @@ void AddMultiClass(int nClassType, object oSource);
         SimWorld::new(WorldConfig::one_seat(), level).map_err(|error| error.to_string())?;
     let stranger = super::talk_end_probes::id_of(&mut world, first)?;
     let mut state = world.script_state().clone();
-    state.pending.push(Pending::new(
+    state.pending.push_back(Pending::new(
         "probe_multiclass",
         script_ncs::vm::ObjectId(stranger),
     ));
@@ -780,7 +784,9 @@ object GetFirstPC();
 /// What `probe_persona` tells of seat 0's player in `world`.
 fn told(world: &mut SimWorld) -> Vec<String> {
     let mut state = world.script_state().clone();
-    state.pending.push(Pending::new("probe_persona", MODULE));
+    state
+        .pending
+        .push_back(Pending::new("probe_persona", MODULE));
     world.set_script_state(state);
     let after = step(world, None);
     (1..=3)

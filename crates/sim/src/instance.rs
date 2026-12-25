@@ -9,18 +9,23 @@
 //!   level's templates;
 //! - the party: its companions, carried into the next module.
 //!
+//! In a universe of several cells there is a fourth source: characters who come
+//! from another cell with their facts (`crate::visitors`).
+//!
 //! An object's number in the table is what `Kind::Object` names, and
 //! numbers are never reused while the area lasts (its stay in the stash
-//! included). The table is not state of its own: the placements are the
-//! level's, what play made is the snapshot's (`Snapshot::spawned`, by
-//! template), and the world, a client, a save and a view all build the
-//! same table from the two (`Instances::of`), at the cost of looking up
-//! what play made.
+//! included), except for the number of an object that left for another
+//! cell. The table is not state of its own: the placements are the level's,
+//! what play made is the snapshot's (`Snapshot::spawned`, by template), and
+//! the world, a client, a save and a view all build the same table from the
+//! two (`Instances::of`), at the cost of looking up what play made.
 
-use std::sync::Arc;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, OnceLock};
 
 use crate::module::{ObjectData, ObjectKind};
-use crate::snapshot::{EntityState, Kind, Snapshot, Spawned};
+use crate::snapshot::{EntityState, Kind, SimId, Snapshot, Spawned};
+use crate::visitors::{MAX_VISITORS, Visitor, Visitors};
 use crate::world::{Level, TemplateSources};
 
 /// Every object of an area, by number (see the module documentation).
@@ -36,11 +41,26 @@ pub struct Instances {
     /// one of them makes an instance.
     made: Arc<Vec<Spawned>>,
     made_facts: Arc<Vec<Option<Arc<ObjectData>>>>,
+    crossed: Arc<Crossed>,
+    /// What `shown` made of `crossed`, until it changes.
+    shown: OnceLock<Arc<Visitors>>,
+}
+
+/// Who came into the area from another cell, and which objects of its module
+/// are in another cell. A world alone has neither.
+#[derive(Debug, Clone, Default)]
+struct Crossed {
+    /// The visitor with each number. `None` stands for a number that is free,
+    /// because its visitor has left.
+    here: BTreeMap<u32, Option<SimId>>,
+    /// The number that waits for each placement that left.
+    away: BTreeMap<SimId, u32>,
 }
 
 /// How many tables a thread keeps (`Instances::of`). Two cover the
-/// snapshots of one frame on either side of an object being made.
-const KEPT_TABLES: usize = 2;
+/// snapshots of one frame on either side of an object being made. With
+/// visitors each of them has a table without the visitors too.
+const KEPT_TABLES: usize = 4;
 
 thread_local! {
     /// The tables this thread made last, each with the template sources it
@@ -68,10 +88,8 @@ impl Instances {
     /// level's templates and an equal list is that one, shared.
     pub fn of(level: &Level, made: &[Spawned]) -> Instances {
         let sources = level.template_sources();
-        let kept = TABLES.with_borrow(|tables| {
-            (tables.iter())
-                .find(|(from, table)| *from == sources && table.made.as_slice() == made)
-                .map(|(_, table)| table.clone())
+        let kept = Instances::kept(|from, table| {
+            *from == sources && table.made.as_slice() == made && !table.has_visitors()
         });
         if let Some(table) = kept {
             return table;
@@ -82,22 +100,64 @@ impl Instances {
             placed: level.placed().clone(),
             made: Arc::new(Vec::with_capacity(made.len())),
             made_facts: Arc::new(Vec::with_capacity(made.len())),
+            ..Instances::default()
         };
         for spawned in made {
             instances.make(level, spawned.clone());
         }
+        instances.keep(sources);
+        instances
+    }
+
+    /// The table that this thread keeps and `is_it` accepts.
+    fn kept(is_it: impl Fn(&TemplateSources, &Instances) -> bool) -> Option<Instances> {
+        TABLES.with_borrow(|tables| {
+            let found = tables.iter().find(|(from, table)| is_it(from, table));
+            found.map(|(_, table)| table.clone())
+        })
+    }
+
+    /// Keeps this table, which was made from `sources`, for this thread.
+    fn keep(&self, sources: TemplateSources) {
         TABLES.with_borrow_mut(|tables| {
             // A table of another level is let go at once.
             tables.retain(|(from, _)| *from == sources);
             if tables.len() >= KEPT_TABLES {
                 tables.remove(0);
             }
-            tables.push((sources, instances.clone()));
+            tables.push((sources, self.clone()));
         });
-        instances
     }
 
-    /// The table of the area `snapshot` is in, made in `level`.
+    /// The table of the area `snapshot` is in, made in `level`. It has the facts
+    /// of those who came from another cell (`Snapshot::visitors`), because
+    /// `level` lacks the templates of another module. Visitors who do not fit
+    /// the snapshot are left out.
+    pub fn in_snapshot(level: &Level, snapshot: &Snapshot) -> Instances {
+        let (list, visitors) = (&snapshot.spawned, &snapshot.visitors);
+        if visitors.is_empty() {
+            return Instances::without_visitors(level, list);
+        }
+        let has = |table: &Instances| {
+            let shown = table.shown.get();
+            shown.is_some_and(|shown| Arc::ptr_eq(shown, visitors))
+        };
+        let kept = Instances::kept(|from, table| {
+            Arc::ptr_eq(&table.made, list) && has(table) && from.are_of(level)
+        });
+        if let Some(table) = kept {
+            return table;
+        }
+        let Some(mut table) = Instances::with_visitors(level, snapshot, visitors) else {
+            return Instances::without_visitors(level, list);
+        };
+        table.shown = OnceLock::from(visitors.clone());
+        table.keep(level.template_sources());
+        table
+    }
+
+    /// The table of what play made (`Snapshot::spawned`), as if nobody came from
+    /// another cell.
     ///
     /// A kept table that holds the snapshot's own list is the table
     /// wanted. The list cannot have changed while both hold it, because a
@@ -105,26 +165,198 @@ impl Instances {
     /// table is found as `of` finds it. That table then holds the
     /// snapshot's list, so the next snapshot with the same list finds it
     /// at once.
-    pub fn in_snapshot(level: &Level, snapshot: &Snapshot) -> Instances {
-        let list = &snapshot.spawned;
-        let kept = TABLES.with_borrow(|tables| {
-            (tables.iter())
-                .find(|(from, table)| Arc::ptr_eq(&table.made, list) && from.are_of(level))
-                .map(|(_, table)| table.clone())
-        });
+    fn without_visitors(level: &Level, list: &Arc<Vec<Spawned>>) -> Instances {
+        let is_of =
+            |table: &Instances, list| Arc::ptr_eq(&table.made, list) && !table.has_visitors();
+        let kept = Instances::kept(|from, table| is_of(table, list) && from.are_of(level));
         if let Some(table) = kept {
             return table;
         }
         let mut table = Instances::of(level, list);
         let made = std::mem::replace(&mut table.made, list.clone());
         TABLES.with_borrow_mut(|tables| {
-            if let Some((_, kept)) =
-                (tables.iter_mut()).find(|(_, kept)| Arc::ptr_eq(&kept.made, &made))
-            {
+            if let Some((_, kept)) = (tables.iter_mut()).find(|(_, kept)| is_of(kept, &made)) {
                 kept.made = list.clone();
             }
         });
         table
+    }
+
+    /// [`Self::in_snapshot`] with `visitors`, for what keeps them beside the
+    /// snapshot. `None` when they are not those of this snapshot.
+    pub fn with_visitors(
+        level: &Level,
+        snapshot: &Snapshot,
+        visitors: &Visitors,
+    ) -> Option<Instances> {
+        let mut table = Instances::without_visitors(level, &snapshot.spawned);
+        if visitors.is_empty() {
+            return Some(table);
+        }
+        let mut facts = (*table.made_facts).clone();
+        let mut crossed = Crossed::default();
+        for visitor in &visitors.here {
+            let at = table.made_at(visitor.number)?;
+            let kind = table.made[at].kind;
+            if (visitor.facts.as_ref()).is_some_and(|facts| facts.kind != kind) {
+                return None;
+            }
+            facts[at] = visitor.facts.clone();
+            crossed.here.insert(visitor.number, visitor.who);
+        }
+        for &(id, number) in &visitors.away {
+            table.placed.get(number as usize)?;
+            crossed.away.insert(id, number);
+        }
+        (table.made_facts, table.crossed) = (Arc::new(facts), Arc::new(crossed));
+        table.shown = OnceLock::new();
+        table.fits(snapshot).then_some(table)
+    }
+
+    /// Whether every visitor is in this table once, and every object of
+    /// `snapshot` has the number that it has in this table.
+    fn fits(&self, snapshot: &Snapshot) -> bool {
+        let Crossed { here, away } = &*self.crossed;
+        let ids: BTreeSet<SimId> = here.values().flatten().copied().collect();
+        let left: BTreeSet<u32> = away.values().copied().collect();
+        ids.len() == here.values().flatten().count()
+            && left.len() == away.len()
+            && snapshot.entities.iter().all(|entity| match entity.kind {
+                Kind::Object(_, number) => {
+                    let who = here.get(&number);
+                    who.is_none_or(|who| *who == Some(entity.id)) && !left.contains(&number)
+                }
+                _ => true,
+            })
+    }
+
+    /// Who came from another cell and who left for one.
+    pub fn visitors(&self) -> Visitors {
+        let Crossed { here, away } = &*self.crossed;
+        Visitors {
+            here: (here.iter())
+                .map(|(&number, &who)| Visitor {
+                    number,
+                    who,
+                    facts: self.facts(number).cloned(),
+                })
+                .collect(),
+            away: away.iter().map(|(&id, &number)| (id, number)).collect(),
+        }
+    }
+
+    /// `Snapshot::visitors` of the cell with this table. It is the same in
+    /// memory until a visitor comes, leaves or is turned.
+    pub(crate) fn shown(&self) -> Arc<Visitors> {
+        let make = || {
+            let mut all = self.visitors();
+            all.here.retain(|visitor| visitor.who.is_some());
+            all.away.clear();
+            Arc::new(all)
+        };
+        self.shown.get_or_init(make).clone()
+    }
+
+    /// Whether somebody came from another cell and has not left yet.
+    pub(crate) fn has_visitors(&self) -> bool {
+        self.crossed.here.values().any(Option::is_some)
+    }
+
+    /// Whether `id` can come in from another cell.
+    pub(crate) fn has_room_for(&self, id: SimId) -> bool {
+        let Crossed { here, away } = &*self.crossed;
+        here.len() < MAX_VISITORS || here.values().any(Option::is_none) || away.contains_key(&id)
+    }
+
+    /// The object `id`, which has `number`, leaves for another cell. The result
+    /// is what it was made from and its facts. The number of a placement waits
+    /// for it. Any other number is free from now on.
+    pub(crate) fn leave(
+        &mut self,
+        id: SimId,
+        number: u32,
+    ) -> Option<(Spawned, Option<Arc<ObjectData>>)> {
+        if let Some(facts) = self.placed.get(number as usize) {
+            Arc::make_mut(&mut self.crossed).away.insert(id, number);
+            let made = Spawned {
+                kind: facts.kind,
+                template: facts.template.clone(),
+                yaw: facts.yaw,
+                holds: Vec::new(),
+            };
+            return Some((made, Some(Arc::clone(facts))));
+        }
+        let at = self.made_at(number)?;
+        let left = (self.made[at].clone(), self.made_facts[at].clone());
+        self.free(at);
+        Some(left)
+    }
+
+    /// The object `id` comes in from another cell. The result is its number
+    /// here: the one that waits for it, else the lowest free one, else a new one.
+    pub(crate) fn arrive(
+        &mut self,
+        id: SimId,
+        made: Spawned,
+        facts: Option<Arc<ObjectData>>,
+    ) -> u32 {
+        self.shown = OnceLock::new();
+        let crossed = Arc::make_mut(&mut self.crossed);
+        if let Some(number) = crossed.away.remove(&id) {
+            return number;
+        }
+        let free = crossed.here.iter().find(|(_, who)| who.is_none());
+        let next = (self.placed.len() + self.made.len()) as u32;
+        let number = free.map_or(next, |(number, _)| *number);
+        crossed.here.insert(number, Some(id));
+        let all_made = Arc::make_mut(&mut self.made);
+        let all_facts = Arc::make_mut(&mut self.made_facts);
+        if number == next {
+            all_made.push(made);
+            all_facts.push(facts);
+        } else {
+            let at = number as usize - self.placed.len();
+            (all_made[at], all_facts[at]) = (made, facts);
+        }
+        number
+    }
+
+    /// Frees the numbers of the visitors who are not among `living`.
+    pub(crate) fn free_others(&mut self, living: &BTreeSet<SimId>) {
+        let gone = |who: &Option<SimId>| who.is_some_and(|id| !living.contains(&id));
+        let all: Vec<usize> = (self.crossed.here.iter())
+            .filter(|(_, who)| gone(who))
+            .filter_map(|(&number, _)| self.made_at(number))
+            .collect();
+        for at in all {
+            self.free(at);
+        }
+    }
+
+    /// Nobody has the number at `at` of `made` any more. The free numbers at the
+    /// end of the list are cut off.
+    fn free(&mut self, at: usize) {
+        self.shown = OnceLock::new();
+        let made = Arc::make_mut(&mut self.made);
+        let facts = Arc::make_mut(&mut self.made_facts);
+        let here = &mut Arc::make_mut(&mut self.crossed).here;
+        let first = self.placed.len();
+        made[at] = Spawned {
+            kind: ObjectKind::Creature,
+            template: String::new(),
+            yaw: 0.0,
+            holds: Vec::new(),
+        };
+        facts[at] = None;
+        here.insert((first + at) as u32, None);
+        while let Some(last) = here.last_entry()
+            && last.get().is_none()
+            && *last.key() as usize + 1 == first + made.len()
+        {
+            last.remove();
+            made.pop();
+            facts.pop();
+        }
     }
 
     /// An instance `made` in play, from `level`'s templates: its number. A
@@ -157,6 +389,7 @@ impl Instances {
         let Some(at) = self.made_at(number) else {
             return;
         };
+        self.shown = OnceLock::new();
         Arc::make_mut(&mut self.made)[at].yaw = yaw;
         if let Some(facts) = &mut Arc::make_mut(&mut self.made_facts)[at] {
             Arc::make_mut(facts).yaw = yaw;

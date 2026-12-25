@@ -582,7 +582,7 @@ fn navigate(
     mut stick_was: Local<f32>,
 ) {
     if setup.editing.is_some() {
-        let pad = |button| gamepads.iter().any(|(pad, _)| pad.just_pressed(button));
+        let pad = |button| gamepads.iter().any(|(_, pad, _)| pad.just_pressed(button));
         if keys.just_pressed(KeyCode::Enter) || keys.just_pressed(KeyCode::NumpadEnter) {
             setup.pending.push(Act::Accept);
         } else if keys.just_pressed(KeyCode::Escape) || pad(GamepadButton::East) {
@@ -617,7 +617,7 @@ fn navigate(
         press = true;
     }
     let mut stick = 0.0f32;
-    for (pad, sticks) in &gamepads {
+    for (_, pad, sticks) in &gamepads {
         if pad.just_pressed(GamepadButton::DPadUp) || pad.just_pressed(GamepadButton::DPadLeft) {
             step = -1;
         }

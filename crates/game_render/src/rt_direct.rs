@@ -41,22 +41,30 @@ use kjk_game::lifecycle_view::SceneCamera;
 use kjk_game::light_probes::fallback_suns;
 use kjk_game::render_options::RayQueries;
 use kjk_game::rolloff::{LightingMode, rt_direct_active_for};
-use kjk_game::scene::{SceneContent, SceneLights};
+use kjk_game::scene::{PrimaryScene, SceneLights};
 
 const SHADER: Handle<Shader> = crate::shaders::RT_DIRECT.handle();
 
 pub const RT_DI_W: u32 = 960;
 pub const RT_DI_H: u32 = 540;
-pub const RT_DI_PIXELS: u32 = RT_DI_W * RT_DI_H;
+/// 8x8 tiled half-res capacity covering 960x544 (120 x 68 tiles x 64 texels/tile).
+pub const RT_DI_PIXELS: u32 = 960 * 544;
+/// 8x8 tiled full-res capacity covering 2560x1440 (320 x 180 tiles x 64 texels/tile).
+pub const RT_DI_FULL_PIXELS: u32 = 2560 * 1440;
 
 const HEADER_BYTES: u64 = 64;
-const TEXEL_BYTES: u64 = 48;
+const TEXEL_BYTES: u64 = 16;
 const RESERVOIR_BYTES: u64 = 32;
 const HISTORY_BYTES: u64 = 32;
-pub(crate) const OUTPUT_BYTES: u64 = HEADER_BYTES + (RT_DI_PIXELS as u64) * TEXEL_BYTES;
+const HALF_OUTPUT_BYTES: u64 = (RT_DI_PIXELS as u64) * TEXEL_BYTES;
+pub(crate) const OUTPUT_BYTES: u64 = HEADER_BYTES + (RT_DI_FULL_PIXELS as u64) * TEXEL_BYTES;
 const RESERVOIRS_BYTES: u64 = (RT_DI_PIXELS as u64) * RESERVOIR_BYTES;
 const IRRAD_HIST_BYTES: u64 = (RT_DI_PIXELS as u64) * HISTORY_BYTES;
 const PARAMS_BYTES: usize = 128;
+
+fn tiled_pixels(w: u32, h: u32) -> u64 {
+    (w.div_ceil(8) as u64) * 8 * (h.div_ceil(8) as u64) * 8
+}
 
 fn debug_mode() -> u32 {
     static DEBUG: OnceLock<u32> = OnceLock::new();
@@ -70,13 +78,71 @@ fn debug_mode() -> u32 {
 
 type RtDirectBindKey = (usize, [TextureViewId; 3], [BufferId; 2]);
 
+/// Lazily allocated temporal reservoir and irradiance history buffers (~83 MiB),
+/// created only while ReSTIR DI is actually active on an unbaked or forced area.
+struct RtDirectHistory {
+    res_temp: Buffer,
+    res_history: [Buffer; 2],
+    irrad_history: [Buffer; 2],
+    half_grid: Buffer,
+}
+
+impl RtDirectHistory {
+    fn new(device: &RenderDevice) -> Self {
+        let res_temp = device.create_buffer(&BufferDescriptor {
+            label: Some("rt_direct_res_temp"),
+            size: RESERVOIRS_BYTES,
+            usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let res_history = [
+            device.create_buffer(&BufferDescriptor {
+                label: Some("rt_direct_res_a"),
+                size: RESERVOIRS_BYTES,
+                usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+            device.create_buffer(&BufferDescriptor {
+                label: Some("rt_direct_res_b"),
+                size: RESERVOIRS_BYTES,
+                usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+        ];
+        let irrad_history = [
+            device.create_buffer(&BufferDescriptor {
+                label: Some("rt_direct_irrad_a"),
+                size: IRRAD_HIST_BYTES,
+                usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+            device.create_buffer(&BufferDescriptor {
+                label: Some("rt_direct_irrad_b"),
+                size: IRRAD_HIST_BYTES,
+                usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+        ];
+        let half_grid = device.create_buffer(&BufferDescriptor {
+            label: Some("rt_direct_half_grid"),
+            size: HALF_OUTPUT_BYTES,
+            usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        Self {
+            res_temp,
+            res_history,
+            irrad_history,
+            half_grid,
+        }
+    }
+}
+
 /// GPU buffers and compute pipelines for ReSTIR DI.
 #[derive(Resource)]
 pub struct RtDirectResources {
     output: Buffer,
-    res_temp: Buffer,
-    res_history: [Buffer; 2],
-    irrad_history: [Buffer; 2],
+    history: Option<RtDirectHistory>,
     params_buf: Buffer,
     parity: usize,
     last_gen: u32,
@@ -85,6 +151,7 @@ pub struct RtDirectResources {
     layout: BindGroupLayoutDescriptor,
     initial_pipeline: CachedComputePipelineId,
     spatial_pipeline: CachedComputePipelineId,
+    upsample_pipeline: CachedComputePipelineId,
     bind_groups: Vec<(RtDirectBindKey, BindGroup)>,
 }
 
@@ -142,16 +209,16 @@ fn update_state(
     lighting: Option<Res<LightingMode>>,
     visual: Option<Res<kjk_game::visual_settings::VisualSettings>>,
     queries: Option<Res<RayQueries>>,
-    scene: Option<Res<SceneContent>>,
+    primary: PrimaryScene,
     scene_lights: Option<Res<SceneLights>>,
     cameras: Query<(Entity, Has<bevy::camera::Hdr>, &Msaa, Has<RtDirectEnabled>), SceneCamera>,
-    mut last_gen: Local<(u32, bool)>,
+    mut last_gen: Local<(u32, bool, u64)>,
     mut state: ResMut<RtDirectState>,
     mut commands: Commands,
 ) {
     let visual = kjk_game::visual_settings::active(visual.as_deref());
     let traced = queries.is_some_and(|q| q.traced);
-    let baked = scene.as_ref().is_some_and(|s| s.0.baked);
+    let baked = primary.get().is_some_and(|s| s.baked);
     let lighting_mode = lighting
         .as_deref()
         .copied()
@@ -171,7 +238,10 @@ fn update_state(
         }
     }
 
-    if scene.as_ref().is_some_and(DetectChanges::is_changed) || (any_on && !last_gen.1) {
+    let rev = primary.rev();
+    let rev_changed = last_gen.2 != rev;
+    last_gen.2 = rev;
+    if rev_changed || (any_on && !last_gen.1) {
         last_gen.0 = last_gen.0.wrapping_add(1);
     }
     last_gen.1 = any_on;
@@ -183,10 +253,9 @@ fn update_state(
         return;
     }
 
-    let (sun1_dir_on, sun1_col, sun2_dir_on, sun2_col) = if let Some(loaded) = scene.as_ref() {
-        if let Some(sun) = loaded.0.probes.sun {
+    let (sun1_dir_on, sun1_col, sun2_dir_on, sun2_col) = if let Some(loaded) = primary.get() {
+        if let Some(sun) = loaded.probes.sun {
             let s2 = loaded
-                .0
                 .probes
                 .sun2
                 .map_or((Vec4::ZERO, Vec4::ZERO), |(way, col)| {
@@ -230,40 +299,6 @@ fn init(mut commands: Commands, device: Res<RenderDevice>, cache: Res<PipelineCa
         usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
         mapped_at_creation: false,
     });
-    let res_temp = device.create_buffer(&BufferDescriptor {
-        label: Some("rt_direct_res_temp"),
-        size: RESERVOIRS_BYTES,
-        usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
-        mapped_at_creation: false,
-    });
-    let res_history = [
-        device.create_buffer(&BufferDescriptor {
-            label: Some("rt_direct_res_a"),
-            size: RESERVOIRS_BYTES,
-            usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        }),
-        device.create_buffer(&BufferDescriptor {
-            label: Some("rt_direct_res_b"),
-            size: RESERVOIRS_BYTES,
-            usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        }),
-    ];
-    let irrad_history = [
-        device.create_buffer(&BufferDescriptor {
-            label: Some("rt_direct_irrad_a"),
-            size: IRRAD_HIST_BYTES,
-            usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        }),
-        device.create_buffer(&BufferDescriptor {
-            label: Some("rt_direct_irrad_b"),
-            size: IRRAD_HIST_BYTES,
-            usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        }),
-    ];
     let layout = BindGroupLayoutDescriptor::new(
         "rt_direct",
         &BindGroupLayoutEntries::sequential(
@@ -282,6 +317,7 @@ fn init(mut commands: Commands, device: Res<RenderDevice>, cache: Res<PipelineCa
                 storage_buffer_sized(false, NonZero::new(OUTPUT_BYTES)),
                 storage_buffer_read_only::<[Vec4; 2]>(false),
                 storage_buffer::<[Vec4; 2]>(false),
+                storage_buffer_sized(false, NonZero::new(HALF_OUTPUT_BYTES)),
             ),
         ),
     );
@@ -302,8 +338,16 @@ fn init(mut commands: Commands, device: Res<RenderDevice>, cache: Res<PipelineCa
         label: Some("rt_direct_spatial_resolve".into()),
         layout: vec![layout.clone()],
         shader: SHADER,
-        shader_defs,
+        shader_defs: shader_defs.clone(),
         entry_point: Some("spatial_resolve".into()),
+        ..default()
+    });
+    let upsample_pipeline = cache.queue_compute_pipeline(ComputePipelineDescriptor {
+        label: Some("rt_direct_upsample_full".into()),
+        layout: vec![layout.clone()],
+        shader: SHADER,
+        shader_defs,
+        entry_point: Some("upsample_full".into()),
         ..default()
     });
     let params_buf = device.create_buffer(&BufferDescriptor {
@@ -314,9 +358,7 @@ fn init(mut commands: Commands, device: Res<RenderDevice>, cache: Res<PipelineCa
     });
     commands.insert_resource(RtDirectResources {
         output,
-        res_temp,
-        res_history,
-        irrad_history,
+        history: None,
         params_buf,
         parity: 0,
         last_gen: 0,
@@ -325,6 +367,7 @@ fn init(mut commands: Commands, device: Res<RenderDevice>, cache: Res<PipelineCa
         layout,
         initial_pipeline,
         spatial_pipeline,
+        upsample_pipeline,
         bind_groups: Vec::with_capacity(4),
     });
 }
@@ -336,11 +379,14 @@ fn write_words(bytes: &mut [u8], at: &mut usize, words: [u32; 4]) {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn pack_params(
     state: &RtDirectState,
     active_dims: UVec2,
     bounds: Vec4,
     tex_dims: UVec2,
+    vp_dims: UVec2,
+    full_upsample: bool,
     frame: u32,
     reset: bool,
 ) -> [u8; PARAMS_BYTES] {
@@ -390,7 +436,11 @@ fn pack_params(
         &mut at,
         [tex_dims.x, tex_dims.y, u32::from(reset), frame],
     );
-    write_words(&mut out, &mut at, [0u32; 4]);
+    write_words(
+        &mut out,
+        &mut at,
+        [vp_dims.x, vp_dims.y, u32::from(full_upsample), 0u32],
+    );
     out
 }
 
@@ -424,6 +474,7 @@ fn pass(
         (
             compiled.compute(&cache, res.initial_pipeline),
             compiled.compute(&cache, res.spatial_pipeline),
+            compiled.compute(&cache, res.upsample_pipeline),
         )
     });
     if !state.active || !queries.traced || queries.held {
@@ -431,11 +482,17 @@ fn pass(
             queue.write_buffer(&res.output, 0, &[0u8; HEADER_BYTES as usize]);
             res.was_active = false;
         }
+        if !state.active && res.history.is_some() {
+            res.bind_groups.clear();
+            res.history = None;
+        }
         return;
     }
     // The view is optional so that the header reset above still runs after the marker
     // leaves the scene camera. Only the marked camera traces.
-    let (Some(view), Some((Some(init_pipe), Some(spat_pipe)))) = (view, pipelines) else {
+    let (Some(view), Some((Some(init_pipe), Some(spat_pipe), Some(upsample_pipe)))) =
+        (view, pipelines)
+    else {
         return;
     };
     let (camera, view_offset, prepass, resolution) = view.into_inner();
@@ -489,6 +546,8 @@ fn pass(
     res.last_dims = active_dims;
     res.was_active = true;
 
+    let full_upsample =
+        vp_w > 0 && vp_h > 0 && tiled_pixels(vp_w, vp_h) <= RT_DI_FULL_PIXELS as u64;
     let prev_idx = res.parity & 1;
     let next_idx = prev_idx ^ 1;
     let params_bytes = pack_params(
@@ -496,11 +555,16 @@ fn pass(
         active_dims,
         vp_bounds,
         UVec2::new(depth_size.width, depth_size.height),
+        UVec2::new(vp_w, vp_h),
+        full_upsample,
         frame.0,
         reset,
     );
     queue.write_buffer(&res.params_buf, 0, &params_bytes);
     let res = &mut *res;
+    let history = res
+        .history
+        .get_or_insert_with(|| RtDirectHistory::new(&device));
     let key = (
         prev_idx,
         [
@@ -533,12 +597,13 @@ fn pass(
                     &motion.texture.default_view,
                     structures.tlas().as_binding(),
                     fitted_buf.buffer.as_entire_binding(),
-                    res.res_history[prev_idx].as_entire_binding(),
-                    res.res_temp.as_entire_binding(),
-                    res.res_history[next_idx].as_entire_binding(),
+                    history.res_history[prev_idx].as_entire_binding(),
+                    history.res_temp.as_entire_binding(),
+                    history.res_history[next_idx].as_entire_binding(),
                     res.output.as_entire_binding(),
-                    res.irrad_history[prev_idx].as_entire_binding(),
-                    res.irrad_history[next_idx].as_entire_binding(),
+                    history.irrad_history[prev_idx].as_entire_binding(),
+                    history.irrad_history[next_idx].as_entire_binding(),
+                    history.half_grid.as_entire_binding(),
                 )),
             ),
         ));
@@ -573,6 +638,21 @@ fn pass(
         p2.dispatch_workgroups(wg_x, wg_y, 1);
     }
     time_span.end(ctx.command_encoder());
+    if full_upsample {
+        let up_span = diagnostics.time_span(ctx.command_encoder(), "rt_direct_upsample");
+        {
+            let mut p3 = ctx
+                .command_encoder()
+                .begin_compute_pass(&ComputePassDescriptor {
+                    label: Some("rt_direct_upsample"),
+                    timestamp_writes: None,
+                });
+            p3.set_pipeline(upsample_pipe);
+            p3.set_bind_group(0, bind_group, &[view_offset.offset]);
+            p3.dispatch_workgroups(vp_w.div_ceil(8), vp_h.div_ceil(8), 1);
+        }
+        up_span.end(ctx.command_encoder());
+    }
     res.parity = next_idx;
 }
 
@@ -630,9 +710,10 @@ pub fn probes() -> sim::probe::Checks {
         && (spatial_big_w - 1.0).abs() < 1e-5
         && spatial_big_w <= 4.0;
 
-    let size_ok = OUTPUT_BYTES == 64 + 518400 * 48
-        && RESERVOIRS_BYTES == 518400 * 32
-        && IRRAD_HIST_BYTES == 518400 * 32;
+    let size_ok = HALF_OUTPUT_BYTES == 522240 * 16
+        && OUTPUT_BYTES == 64 + 3686400 * 16
+        && RESERVOIRS_BYTES == 522240 * 32
+        && IRRAD_HIST_BYTES == 522240 * 32;
 
     vec![
         (

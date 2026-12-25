@@ -10,6 +10,7 @@
 //! first. KOTOR asks again every frame: nothing holds.
 
 use crate::instance::Instances;
+use crate::math::DetFloat as _;
 use crate::math::{self, Vec3};
 use crate::module::{Link, ObjectKind};
 use crate::target::{DOOR_RADIUS, Looker, in_sight};
@@ -99,7 +100,7 @@ pub fn faced(
 fn meets_circle(from: [f32; 2], to: [f32; 2], centre: Vec3, radius: f32) -> bool {
     let (dx, dy) = (to[0] - from[0], to[1] - from[1]);
     let (px, py) = (centre[0] - from[0], centre[1] - from[1]);
-    let along = ((px * dx + py * dy) / (dx * dx + dy * dy).max(f32::EPSILON)).clamp(0.0, 1.0);
+    let along = ((px * dx + py * dy) / (dx * dx + dy * dy).fmax(f32::EPSILON)).clamp(0.0, 1.0);
     let (cx, cy) = (px - dx * along, py - dy * along);
     cx * cx + cy * cy <= radius * radius
 }

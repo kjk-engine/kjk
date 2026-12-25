@@ -29,7 +29,7 @@ use vfs::Discovery;
 
 use crate::cli_mod::{OutputFormat, exec_check};
 use crate::sample_mods::{
-    SAMPLES, Scratch, copy_dir, saved_and_loaded, scratch, stepped, world, write_files,
+    Scratch, copy_dir, samples, saved_and_loaded, scratch, stepped, world, write_files,
 };
 use crate::scenes::{Stage, seat0};
 
@@ -73,7 +73,7 @@ pub fn probes() -> Checks {
 
 /// The sample mod's folder in the repository.
 fn mod_dir() -> PathBuf {
-    Path::new(SAMPLES).join("form-zero")
+    samples().join("form-zero")
 }
 
 /// The stage of `202tel` with the mod folder `folder`.

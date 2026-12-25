@@ -20,7 +20,6 @@ asset_odyssey.workspace = true
 bevy.workspace = true
 console.workspace = true
 serde_json.workspace = true
-sim.workspace = true
 vfs.workspace = true
 
 [features]

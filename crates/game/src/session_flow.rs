@@ -24,7 +24,6 @@ use ui::intent::{Intent, SessionIntent};
 use ui::vm::SessionView;
 
 use crate::play;
-use crate::scene::SceneContent;
 use crate::ui_view::{Ui, UiIntents};
 
 /// A game left for the main menu: the program starts again, on it.
@@ -1118,6 +1117,7 @@ fn install(world: &mut World, loaded: play::Loaded) -> Result<(), String> {
         weapons,
         powers,
         hud,
+        forecast,
     } = loaded;
     info!(target: "session", "installed");
     crate::sim_host::log_undeclared_globals(&sim.level);
@@ -1140,7 +1140,15 @@ fn install(world: &mut World, loaded: play::Loaded) -> Result<(), String> {
         }
     }
     crate::scene_camera::replace_camera(world, &scene);
-    world.insert_resource(SceneContent(Box::new(scene)));
+    crate::scene::set_primary_scene_world(world, Box::new(scene));
+    // An area change sets the forecast at its commit (`sim_host`). The
+    // first area of a session sets it here, and a session without one
+    // drops the last session's.
+    if let Some(forecast) = forecast {
+        world.insert_resource(forecast);
+    } else {
+        world.remove_resource::<crate::made::Forecast>();
+    }
     crate::sim_host::install(world, sim)?;
     crate::play_view::install(world, view);
     crate::fight_effects::install(world, effects);
@@ -1290,6 +1298,7 @@ pub(crate) fn uninstall(world: &mut World, notice: Option<String>) {
     crate::teardown::run(world, crate::teardown::Step::Scene);
 
     // 8. Reset per-process session statics, menu hold, DLSS retry, and UI back to MainMenu.
+    crate::stream_loader::StreamLoader::global().cancel_all();
     crate::lighting_bakes::return_to_menu();
     crate::crash::clear_session();
     crate::temporal::retry_dlss(world);
@@ -1411,7 +1420,7 @@ pub fn return_to_menu_probes() -> sim::probe::Checks {
         ),
     ));
 
-    // 2. `uninstall` removes SceneContent, despawns SceneEntity / FlyCamera /
+    // 2. `uninstall` clears ActiveScenes, despawns SceneEntity / FlyCamera /
     //    MenuPrewarmCamera, restores one Camera2d, bumps SessionGen, clears
     //    Hold, and archives per-session files into session-NNN without
     //    skipping numbers on empty teardowns.
@@ -1438,7 +1447,7 @@ pub fn return_to_menu_probes() -> sim::probe::Checks {
         world.insert_resource(console::Hold(true));
         world.insert_resource(console::States::default());
         world.insert_resource(crate::scene::Headless(true));
-        world.insert_resource(crate::scene::SceneContent(Box::default()));
+        crate::scene::set_primary_scene_world(&mut world, Box::default());
 
         world.spawn(crate::scene::SceneEntity);
         world.spawn((
@@ -1452,8 +1461,11 @@ pub fn return_to_menu_probes() -> sim::probe::Checks {
 
         uninstall(&mut world, Some("disconnected".into()));
 
-        if world.contains_resource::<crate::scene::SceneContent>() {
-            return Err("SceneContent not removed".into());
+        if world
+            .get_resource::<crate::scene::ActiveScenes>()
+            .is_some_and(|scenes| !scenes.is_empty())
+        {
+            return Err("ActiveScenes not cleared".into());
         }
         let scene_entities = world
             .query_filtered::<Entity, With<crate::scene::SceneEntity>>()

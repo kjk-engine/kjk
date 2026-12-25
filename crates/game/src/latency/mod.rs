@@ -242,6 +242,51 @@ pub(crate) fn wait_before_input(due: Instant) -> bool {
     true
 }
 
+/// Maps real frame `frame` (1-based) to a strictly monotonic `VkPresentIdKHR` /
+/// `VK_NV_low_latency2` present identifier: `2*N - 1` for the generated frame
+/// preceding real frame `N`, and `2*N` for real frame `N` itself.
+#[inline]
+pub(crate) fn present_id_for(frame: u64, generated: bool) -> u64 {
+    let base = frame.saturating_mul(2);
+    if generated {
+        base.saturating_sub(1).max(1)
+    } else {
+        base.max(2)
+    }
+}
+
+#[cfg(all(feature = "fsr", any(windows, target_os = "linux")))]
+pub(crate) use vulkan::{
+    has_present_id, has_present_queue, has_present_wait, notify_out_of_band_present_queue,
+    set_next_submission_present_id, set_next_surface_present_id, set_override_swapchain,
+};
+
+#[cfg(not(any(windows, target_os = "linux")))]
+#[allow(dead_code)]
+pub(crate) fn has_present_queue() -> bool {
+    false
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+#[allow(dead_code)]
+pub(crate) fn has_present_id() -> bool {
+    false
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+#[allow(dead_code)]
+pub(crate) fn has_present_wait() -> bool {
+    false
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+#[allow(dead_code)]
+pub(crate) fn set_next_submission_present_id(_present_id: Option<u64>) {}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+#[allow(dead_code)]
+pub(crate) fn set_next_surface_present_id(_surface: &wgpu::Surface<'static>, _present_id: u64) {}
+
 /// The main schedule's work for this frame is done (`display::pace`).
 /// `frame_gen` says whether frame generation made frames, and `limit` is
 /// the frame rate limit for real frames.
@@ -251,8 +296,9 @@ pub(crate) fn simulation_end(frame_gen: bool, limit: Option<u32>) {
     shared.limit.store(limit.unwrap_or(0), Ordering::Release);
     #[cfg(any(windows, target_os = "linux"))]
     if shared.method() == Method::NvLowLatency {
+        let frame = shared.main_frame.load(Ordering::Acquire);
         vulkan::marker(
-            shared.main_frame.load(Ordering::Acquire),
+            present_id_for(frame, false),
             ash::vk::LatencyMarkerNV::SIMULATION_END,
         );
     }
@@ -278,7 +324,10 @@ pub(crate) fn presenter_present_start(frame: u64, generated: bool) {
     #[cfg(any(windows, target_os = "linux"))]
     match shared().method() {
         Method::NvLowLatency => {
-            vulkan::marker(frame, ash::vk::LatencyMarkerNV::OUT_OF_BAND_PRESENT_START);
+            vulkan::marker(
+                present_id_for(frame, generated),
+                ash::vk::LatencyMarkerNV::OUT_OF_BAND_PRESENT_START,
+            );
         }
         Method::AmdAntiLag if !generated => vulkan::amd_present(frame),
         _ => {}
@@ -294,7 +343,10 @@ pub(crate) fn presenter_present_end(frame: u64, generated: bool) {
     let shared = shared();
     #[cfg(any(windows, target_os = "linux"))]
     if shared.method() == Method::NvLowLatency {
-        vulkan::marker(frame, ash::vk::LatencyMarkerNV::OUT_OF_BAND_PRESENT_END);
+        vulkan::marker(
+            present_id_for(frame, generated),
+            ash::vk::LatencyMarkerNV::OUT_OF_BAND_PRESENT_END,
+        );
     }
     if !generated {
         shared.frames().mark(frame, Delay::Present, Instant::now());
@@ -365,7 +417,7 @@ pub(crate) struct LatencyPlugin;
 impl Plugin for LatencyPlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(First, frame_start)
-            .add_systems(Last, (choose_method, log_delays));
+            .add_systems(Last, (choose_method, log_delays, dump_facts));
         if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
             render_app.add_systems(ExtractSchedule, note_render_frame);
         }
@@ -418,8 +470,9 @@ fn frame_start() {
     // and the input sample just before the game reads input.
     #[cfg(any(windows, target_os = "linux"))]
     if shared.method() == Method::NvLowLatency {
-        vulkan::marker(frame, ash::vk::LatencyMarkerNV::SIMULATION_START);
-        vulkan::marker(frame, ash::vk::LatencyMarkerNV::INPUT_SAMPLE);
+        let pid = present_id_for(frame, false);
+        vulkan::marker(pid, ash::vk::LatencyMarkerNV::SIMULATION_START);
+        vulkan::marker(pid, ash::vk::LatencyMarkerNV::INPUT_SAMPLE);
     }
 }
 
@@ -525,6 +578,72 @@ fn log_delays(mut last: Local<Option<Instant>>) {
     );
 }
 
+/// Publishes low-latency queue depth and delay percentiles into
+/// `DumpFacts["latency"]` whenever a console dump asks for facts.
+fn dump_facts(mut facts: ResMut<console::DumpFacts>) {
+    if !facts.wanted() {
+        return;
+    }
+    let shared = shared();
+    let frame_gen = shared.frame_gen.load(Ordering::Acquire);
+    let submitted = shared.submitted.load(Ordering::Acquire);
+    let gpu_finished = shared.gpu_done.load(Ordering::Acquire);
+    let spread_json = |s: Option<Spread>| {
+        s.map(|s| {
+            serde_json::json!({
+                "p50": s.p50,
+                "p95": s.p95,
+                "p99": s.p99,
+                "max": s.max,
+                "count": s.count,
+            })
+        })
+    };
+    let frames = shared.frames();
+    let present_fg_off = spread_json(frames.spread(Delay::Present, false));
+    let present_fg_on = spread_json(frames.spread(Delay::Present, true));
+    let gpu_fg_off = spread_json(frames.spread(Delay::GpuDone, false));
+    let gpu_fg_on = spread_json(frames.spread(Delay::GpuDone, true));
+    drop(frames);
+    let averages = shared.queue().averages();
+    facts.0.insert(
+        "latency".into(),
+        serde_json::json!({
+            "method": shared.method().name(),
+            "frame_gen": frame_gen,
+            "submitted": submitted,
+            "gpu_finished": gpu_finished,
+            "in_flight": submitted.saturating_sub(gpu_finished),
+            "queued_limit": shared.queued.load(Ordering::Acquire),
+            "submit_ms": averages.submit_ms,
+            "period_ms": averages.period_ms,
+            "wait_ms": averages.wait_ms,
+            "render_ms": averages.render_ms,
+            "present_fg_off": present_fg_off,
+            "present_fg_on": present_fg_on,
+            "gpu_done_fg_off": gpu_fg_off,
+            "gpu_done_fg_on": gpu_fg_on,
+            "driver_ms": driver_times(),
+        }),
+    );
+}
+
+/// Whether `kjk`'s own 1-frame GPU backlog cap runs while frame generation is
+/// active even when NVIDIA or AMD driver low-latency mode is selected
+/// (`KJK_FG_QUEUE_CAP=0` disables it for A/B measurement; default `true`).
+fn fg_queue_cap_enabled() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| {
+        !matches!(
+            std::env::var("KJK_FG_QUEUE_CAP")
+                .ok()
+                .map(|v| v.trim().to_ascii_lowercase())
+                .as_deref(),
+            Some("0" | "false" | "off")
+        )
+    })
+}
+
 /// The render world notes which frame it draws.
 fn note_render_frame() {
     let shared = shared();
@@ -561,9 +680,20 @@ fn before_input() {
     } else {
         0
     };
+    // With frame generation active, always bound GPU backlog to at most 1
+    // in-flight real frame before reading input (even when NVIDIA/AMD driver
+    // sleep is active) so a driver sleep miss can never build a multi-frame
+    // latency queue ahead of the presenter.
+    if frame_gen && method != Method::None && fg_queue_cap_enabled() {
+        shared.wait_for_gpu(handed_off.saturating_sub(1));
+    }
     match method {
         Method::None => {}
-        Method::Own => shared.wait_for_gpu(handed_off.saturating_sub(own_queue(shared))),
+        Method::Own => {
+            if !frame_gen || !fg_queue_cap_enabled() {
+                shared.wait_for_gpu(handed_off.saturating_sub(own_queue(shared)));
+            }
+        }
         #[cfg(any(windows, target_os = "linux"))]
         Method::AmdAntiLag => vulkan::amd_input(handed_off + 1, limit),
         #[cfg(any(windows, target_os = "linux"))]
@@ -587,7 +717,9 @@ impl RenderLatencyHooks for Hooks {
         shared.queue().render_started(Instant::now());
         #[cfg(any(windows, target_os = "linux"))]
         if shared.method() == Method::NvLowLatency {
-            vulkan::marker(render_frame(), ash::vk::LatencyMarkerNV::RENDERSUBMIT_START);
+            let pid = present_id_for(render_frame(), false);
+            vulkan::marker(pid, ash::vk::LatencyMarkerNV::RENDERSUBMIT_START);
+            vulkan::set_next_submission_present_id(Some(pid));
         }
     }
 
@@ -596,7 +728,11 @@ impl RenderLatencyHooks for Hooks {
         let frame = shared.render_frame.load(Ordering::Acquire);
         #[cfg(any(windows, target_os = "linux"))]
         if shared.method() == Method::NvLowLatency {
-            vulkan::marker(frame, ash::vk::LatencyMarkerNV::RENDERSUBMIT_END);
+            vulkan::set_next_submission_present_id(None);
+            vulkan::marker(
+                present_id_for(frame, false),
+                ash::vk::LatencyMarkerNV::RENDERSUBMIT_END,
+            );
         }
         shared.submitted.fetch_max(frame, Ordering::AcqRel);
         let input = shared.frames().input_at(frame);
@@ -610,7 +746,10 @@ impl RenderLatencyHooks for Hooks {
         #[cfg(any(windows, target_os = "linux"))]
         match shared().method() {
             Method::NvLowLatency => {
-                vulkan::marker(render_frame(), ash::vk::LatencyMarkerNV::PRESENT_START);
+                vulkan::marker(
+                    present_id_for(render_frame(), false),
+                    ash::vk::LatencyMarkerNV::PRESENT_START,
+                );
             }
             Method::AmdAntiLag if !handed_off => vulkan::amd_present(render_frame()),
             _ => {}
@@ -624,7 +763,10 @@ impl RenderLatencyHooks for Hooks {
         let frame = shared.render_frame.load(Ordering::Acquire);
         #[cfg(any(windows, target_os = "linux"))]
         if shared.method() == Method::NvLowLatency {
-            vulkan::marker(frame, ash::vk::LatencyMarkerNV::PRESENT_END);
+            vulkan::marker(
+                present_id_for(frame, false),
+                ash::vk::LatencyMarkerNV::PRESENT_END,
+            );
         }
         shared.queue().presented(Instant::now());
         // A frame handed to the frame generation presenter is presented

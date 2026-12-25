@@ -16,6 +16,7 @@
 //!   same everywhere; no `sin`, `cos` or `powf` from the platform library
 //!   (`crate::math` has the sim's own).
 
+use crate::math::DetFloat as _;
 use std::sync::{Arc, OnceLock};
 
 use bevy_ecs::prelude::*;
@@ -83,6 +84,8 @@ pub(crate) mod covert;
 mod minds;
 #[cfg(feature = "probes")]
 pub use minds::{battle_ring_probes, probes as minds_probes, tactic_probes};
+#[cfg(feature = "probes")]
+pub mod academy_surrender_probes;
 #[cfg(feature = "probes")]
 #[allow(
     clippy::disallowed_methods,
@@ -175,7 +178,7 @@ use scene::HeldExt as _;
 #[cfg(feature = "probes")]
 pub use scene::probes as scene_probes;
 pub(crate) use scene::seat_bodies;
-mod scripts;
+pub(crate) mod scripts;
 pub use scripts::HEARTBEAT_MS;
 #[cfg(feature = "probes")]
 pub mod spawner_probes;
@@ -203,12 +206,16 @@ mod jams;
 pub mod made_waypoint_probes;
 use jams::Jams;
 mod level;
-mod modes;
+pub(crate) mod modes;
 mod movement;
+mod rewind;
+pub use rewind::RewindPoint;
+
 #[cfg(feature = "probes")]
 pub mod push_probes;
 mod shut_in;
 pub(crate) mod sim_v7;
+mod slide;
 mod stages;
 pub(crate) mod state;
 #[cfg(feature = "probes")]
@@ -386,7 +393,7 @@ const USE_EVERY_MS: u64 = rules::interaction::using::EVERY_MS;
 use sim_world::NextId;
 
 #[derive(Resource)]
-struct NextCell(u32);
+pub(crate) struct NextCell(pub(crate) u32);
 
 use sim_world::mod_state::{DamageTaken, InCombat, SeatsHeld};
 
@@ -395,7 +402,7 @@ use sim_world::mod_state::{DamageTaken, InCombat, SeatsHeld};
 #[derive(Resource, Default, Clone, Copy)]
 pub(crate) struct CheatState(pub(crate) cheats::Cheats);
 
-#[derive(Resource, Default)]
+#[derive(Resource, Default, Clone)]
 struct Inputs(TickInput);
 
 /// The conversations as everyone sees them (`Snapshot::talk`): the
@@ -407,12 +414,12 @@ struct Talking(Told);
 /// What players see of the items in play (`Snapshot::goods`): the
 /// authority's scripts gather it, a snapshot restores it.
 #[derive(Resource, Default)]
-struct Holding(pub std::sync::Arc<crate::inventory::Goods>);
+pub(crate) struct Holding(pub std::sync::Arc<crate::inventory::Goods>);
 
 /// The story's progress as everyone sees it (`Snapshot::progress`): the
 /// authority's scripts write it, a snapshot restores it.
 #[derive(Resource, Default)]
-struct Progressed(pub std::sync::Arc<crate::snapshot::Progress>);
+pub(crate) struct Progressed(pub std::sync::Arc<crate::snapshot::Progress>);
 
 /// The pazaak matches as everyone sees them (`Snapshot::pazaak`): the
 /// authority's scripts write them, a snapshot restores them.
@@ -429,54 +436,59 @@ struct Static(Level);
 
 /// The module the world is in, the transition asked for, the modules left.
 #[derive(Resource)]
-struct Module {
-    place: Option<Place>,
-    pending: Option<Transition>,
-    stash: Stash,
+pub(crate) struct Module {
+    pub(crate) place: Option<Place>,
+    pub(crate) pending: Option<Transition>,
+    pub(crate) stash: Stash,
     /// The area's sound as scripts set it (`snapshot::AreaSound`).
-    sound: crate::snapshot::AreaSound,
+    pub(crate) sound: crate::snapshot::AreaSound,
     /// The screen's fade as scripts set it (`snapshot::Fade`).
-    fade: Option<crate::snapshot::Fade>,
+    pub(crate) fade: Option<crate::snapshot::Fade>,
     /// The engine's fade in at the module's beginning.
-    world_fade_in: crate::snapshot::WorldFadeIn,
+    pub(crate) world_fade_in: crate::snapshot::WorldFadeIn,
     /// The video effect scripts enabled (`Snapshot::video_effect`).
-    video_effect: Option<u16>,
+    pub(crate) video_effect: Option<u16>,
     /// Every object of the area, by number: its placements and what play
     /// made (`crate::instance`).
     pub(super) instances: Instances,
     /// Its placements as first installed (`Snapshot::roster`).
     roster: Option<Arc<Vec<crate::reconcile::Origin>>>,
-    /// What reconciling the saved objects did as the world loaded or
-    /// entered the module (`SimWorld::reconciled`): not state.
-    reconciled: Option<crate::reconcile::Report>,
-    /// The saved continuations dropped as the world loaded or entered the
-    /// module, one line each (`reconcile::drop_stale_code`): not state.
-    dropped_code: Vec<String>,
-    /// The names of the stance sets the save named and the level lacks, as
-    /// the world loaded from a save (`SimWorld::stances_gone`). This is not
-    /// state.
-    stances_gone: Vec<String>,
-    /// The lowercase labels of the Force powers and feats the save named
-    /// that this level lacks (`SimWorld::powers_gone`, `SimWorld::feats_gone`).
-    /// This is not state.
-    powers_gone: Vec<String>,
-    feats_gone: Vec<String>,
-    /// Warnings for mod component sections cleared on save load because the
-    /// current profile lacks or resized them (`SimWorld::components_gone`).
-    components_gone: Vec<String>,
-    /// Where the party stood instead of an arrival over no floor, as it
-    /// entered the module (`SimWorld::arrival_fallback`): not state.
-    arrival_fallback: Option<String>,
+    /// What happened as the world loaded or entered the module.
+    arrival: Arrival,
     /// What the party explored of each area's map (`crate::fog`).
-    explored: Arc<Vec<crate::fog::Explored>>,
+    pub(crate) explored: Arc<Vec<crate::fog::Explored>>,
     /// The scripts' visual effects on its doors and placeables
     /// (`crate::visuals`).
     visuals: Vec<crate::visuals::OnObject>,
 }
 
+/// What happened as a world loaded or entered its module, for the host to tell
+/// the players. This is not state.
+#[derive(Default)]
+struct Arrival {
+    /// What reconciling the saved objects did (`SimWorld::reconciled`).
+    reconciled: Option<crate::reconcile::Report>,
+    /// The saved continuations dropped, one line each
+    /// (`reconcile::drop_stale_code`).
+    dropped_code: Vec<String>,
+    /// The names of the stance sets the save named and the level lacks
+    /// (`SimWorld::stances_gone`).
+    stances_gone: Vec<String>,
+    /// The lowercase labels of the Force powers and feats the save named
+    /// that this level lacks (`SimWorld::powers_gone`, `SimWorld::feats_gone`).
+    powers_gone: Vec<String>,
+    feats_gone: Vec<String>,
+    /// Warnings for mod component sections cleared because the current
+    /// profile lacks or resized them (`SimWorld::components_gone`).
+    components_gone: Vec<String>,
+    /// Where the party stood instead of an arrival over no floor
+    /// (`SimWorld::arrival_fallback`).
+    fallback: Option<String>,
+}
+
 /// Who ran into which entity this step, in move order: a closed door
 /// that opens opens for that creature, its opener (`interact`). Not state.
-#[derive(Resource, Default)]
+#[derive(Resource, Default, Clone)]
 struct Bumped(Vec<(SimId, u32)>);
 
 /// The faces of the navigation mesh under the placeables play made
@@ -496,30 +508,30 @@ pub struct WorkedOut {
 /// The players a script walks this step (a move it queued while they are
 /// held in a conversation, a cinematic's), their minds' commands in place
 /// of their seats' (`minds::think`). Not state.
-#[derive(Resource, Default)]
+#[derive(Resource, Default, Clone)]
 pub(super) struct Driven(pub Vec<SimId>);
 
 use sim_world::TorsoSent;
 
 use sim_world::{Away, Benched};
 
-#[derive(Component)]
-struct Wanderer {
-    retarget_ms: u32,
+#[derive(Component, Clone, Copy)]
+pub(crate) struct Wanderer {
+    pub(crate) retarget_ms: u32,
 }
 
-#[derive(Component)]
-struct Motion {
-    position: [f32; 3],
-    velocity: [f32; 3],
+#[derive(Component, Clone, Copy)]
+pub(crate) struct Motion {
+    pub(crate) position: [f32; 3],
+    pub(crate) velocity: [f32; 3],
 }
 
 /// Milliseconds until the entity is removed, and how it is drawn going
 /// (`Going`; none: it is not).
-#[derive(Component)]
-struct Lifetime {
-    left_ms: u32,
-    going: Option<Going>,
+#[derive(Component, Clone, Copy)]
+pub(crate) struct Lifetime {
+    pub(crate) left_ms: u32,
+    pub(crate) going: Option<Going>,
 }
 
 /// The things out of the world still drawn going, by id (`Departing`).
@@ -635,11 +647,11 @@ fn thrown(
     if distance == 0.0 {
         return;
     }
-    let speed = (strength - push.falloff * distance).max(push.least_shove);
+    let speed = (strength - push.falloff * distance).fmax(push.least_shove);
     ps.velocity = [
         direction[0] * speed,
         direction[1] * speed,
-        ps.velocity[2].max(push.least_lift),
+        ps.velocity[2].fmax(push.least_lift),
     ];
 }
 
@@ -714,6 +726,15 @@ pub(crate) fn stopped_by(world: &mut World, shooter: SimId) -> Vec<u32> {
 }
 
 pub use sim_world::{body, bulk_of, personal_space_of};
+
+/// Whether `object` is a creature that its appearance does not let move
+/// (`moverate` NOMOVE): a turret.
+fn immobile(object: Option<&Object>) -> bool {
+    object
+        .and_then(|object| object.facts.as_ref()?.body)
+        .is_some_and(|body| body.immobile())
+}
+
 pub(crate) use sim_world::{body_with, object_bulk};
 
 /// `creaturespeed.2da`'s `PLAYER` and `DEFAULT` rows, as the level's
@@ -823,8 +844,8 @@ fn made_bodies(
             ] {
                 let turned = [at[0] + x * cos - y * sin, at[1] + x * sin + y * cos];
                 for axis in 0..2 {
-                    min[axis] = min[axis].min(turned[axis]);
-                    max[axis] = max[axis].max(turned[axis]);
+                    min[axis] = min[axis].fmin(turned[axis]);
+                    max[axis] = max[axis].fmax(turned[axis]);
                 }
             }
             // A wall from a body's soles below where it was made (a
@@ -881,8 +902,8 @@ fn made_footprint(id: SimId, object: &Object, at: [f32; 3], placed: usize) -> Op
             .iter()
             .fold(([f32::MAX; 2], [f32::MIN; 2]), |(least, most), p| {
                 (
-                    [least[0].min(p[0]), least[1].min(p[1])],
-                    [most[0].max(p[0]), most[1].max(p[1])],
+                    [least[0].fmin(p[0]), least[1].fmin(p[1])],
+                    [most[0].fmax(p[0]), most[1].fmax(p[1])],
                 )
             });
     (least[0] <= most[0]).then_some(Footprint {
@@ -904,7 +925,8 @@ type RestoreRow = (
 );
 
 pub struct SimWorld {
-    world: World,
+    pub(crate) cell_id: crate::CellId,
+    pub(crate) world: World,
     schedule: Schedule,
     rows: QueryState<EntityRow, bevy_ecs::query::Allow<Away>>,
     restore_rows: QueryState<RestoreRow, bevy_ecs::query::Allow<Away>>,
@@ -913,6 +935,31 @@ pub struct SimWorld {
 }
 
 impl SimWorld {
+    /// This world's cell identity (`CellId::ROOT` in single-cell mode).
+    pub fn cell_id(&self) -> crate::CellId {
+        self.cell_id
+    }
+
+    /// The time after the last tick, in milliseconds.
+    pub fn time_ms(&self) -> u64 {
+        self.world.resource::<Clock>().time_ms
+    }
+
+    /// Assigns this world's cell identity.
+    pub fn set_cell_id(&mut self, cell_id: crate::CellId) {
+        self.cell_id = cell_id;
+    }
+
+    /// Extracts the universe-global [`crate::CampaignState`] from this world.
+    pub fn extract_campaign(&self) -> crate::CampaignState {
+        crate::CampaignState::extract_from_world(&self.world)
+    }
+
+    /// Applies universe-global [`crate::CampaignState`] onto this world without
+    /// disturbing cell-local entities or `CellScriptState`.
+    pub fn apply_campaign(&mut self, campaign: &crate::CampaignState) {
+        campaign.apply_to_world(&mut self.world);
+    }
     /// Takes over what `old` worked out from what it showed and keeps
     /// across steps without it being state (the faces under the made
     /// placeables, `MadeFaces`), when both stand in the same level: each
@@ -1844,14 +1891,15 @@ fn wander(
             streams.shared.range(-1.0, 1.0),
             streams.shared.range(-1.0, 1.0),
         );
-        let length = (x * x + y * y).sqrt().max(1e-3);
+        let length = (x * x + y * y).sqrt().fmax(1e-3);
         motion.velocity = [x / length * WANDER_SPEED, y / length * WANDER_SPEED, 0.0];
         wanderer.retarget_ms = 500 + streams.shared.below(1500);
     }
 }
 
 /// Authority only: a new wanderer each time sim time passes a multiple of
-/// `SPAWN_EVERY_MS`, in the placeholder world (a module has none).
+/// `SPAWN_EVERY_MS`, in the placeholder world. A module has none, and open
+/// space neither, because the walls that they turn at stay at the origin.
 fn spawn_wanderers(
     clock: Res<Clock>,
     level: Res<Static>,
@@ -1859,7 +1907,7 @@ fn spawn_wanderers(
     mut next_id: ResMut<NextId>,
     mut commands: Commands,
 ) {
-    if level.0.module.is_some() {
+    if level.0.module.is_some() || level.0.is_open_space() {
         return;
     }
     let before = clock.time_ms - u64::from(clock.msec);
@@ -1867,8 +1915,11 @@ fn spawn_wanderers(
         let rng = &mut streams.authority;
         let position = [rng.range(-ARENA, ARENA), rng.range(-ARENA, ARENA), 0.0];
         let life = LIFE_MS.0 + rng.below(LIFE_MS.1 - LIFE_MS.0);
+        let Some(id) = next_id.take() else {
+            return;
+        };
         commands.spawn((
-            Id(SimId(next_id.0)),
+            Id(id),
             Motion {
                 position,
                 velocity: [0.0; 3],
@@ -1879,7 +1930,6 @@ fn spawn_wanderers(
                 going: None,
             },
         ));
-        next_id.0 += 1;
     }
 }
 

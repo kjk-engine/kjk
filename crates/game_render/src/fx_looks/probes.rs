@@ -26,6 +26,7 @@ const LENGTH: f32 = 2.0;
 /// A door model of one node, `FIELD`, whose mesh is opaque at rest.
 fn field_model() -> ModelIr {
     ModelIr {
+        id: 0,
         name: "probe_door".into(),
         supermodel: None,
         nodes: vec![NodeIr {

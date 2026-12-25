@@ -131,6 +131,9 @@ pub struct Loaded {
     pub weapons: crate::weapon_sounds::WeaponSounds,
     pub powers: crate::force_fx::Setup,
     pub hud: crate::hud::HudSetup,
+    /// The creatures that play may make in the first module, from its plan
+    /// (`made::Forecast`). A stage that no plan installs has none.
+    pub forecast: Option<crate::made::Forecast>,
 }
 
 /// The party's bodies (body, head) the seats take in turn until the party
@@ -390,6 +393,7 @@ pub fn compose(
     let mut ambient_effects = Vec::new();
     let mut lighting_mode = crate::light_mode::Mode::Off;
     let mut level_data = Arc::new(crate::level_data::LevelData::default());
+    let mut area_data = Arc::default();
     let mut pull_backs = Vec::new();
     let mut map = None;
     let mut own_fx = Vec::new();
@@ -402,12 +406,14 @@ pub fn compose(
     let (mut water_sdf, mut surroundings, mut look) = (None, None, None);
     let mut builds = crate::area_builds::AreaBuilds::default();
     let mut name = body.label.clone();
+    let mut module_provenance = BTreeMap::new();
     // A module's scene comes first: its rooms and doors name their models
     // by index.
     if let Some(module) = module {
         name = format!("{name} in {}", module.name);
         models = module.models;
         textures.extend(module.textures);
+        module_provenance = module.images.clone_provenance();
         ambient = module.ambient;
         fog = module.fog;
         cameras = module.cameras;
@@ -425,6 +431,7 @@ pub fn compose(
         lamps = module.lamps;
         lighting_mode = module.lighting_mode;
         level_data = module.level_data;
+        area_data = module.area_data;
         pull_backs = module.pull_backs;
         map = module.map;
         creature_views = module.creature_views;
@@ -477,11 +484,18 @@ pub fn compose(
         bodies.push(first);
     }
     if let Some((ir, course_textures)) = course {
+        for (tex_name, _) in course_textures {
+            module_provenance.remove(&tex_name.to_ascii_lowercase());
+        }
         textures.extend(course_textures.iter().cloned());
         models.push(Placed {
             is_static: true,
             ..Placed::at(ir.clone(), [0.0; 3])
         });
+    }
+    let images = crate::scene::SharedImages::default();
+    if !module_provenance.is_empty() {
+        images.adopt_provenance(module_provenance);
     }
     let scene = LoadedScene {
         loose: None,
@@ -489,7 +503,7 @@ pub fn compose(
         game,
         models,
         textures,
-        images: Default::default(),
+        images,
         missing,
         missing_body_textures,
         default_envmap: None,
@@ -499,6 +513,7 @@ pub fn compose(
         baked,
         lighting_mode,
         level_data,
+        area_data,
         dark_unlit,
         stored_lightmaps,
         water_sdf,
@@ -1097,7 +1112,7 @@ pub fn load_for(
     let (mut textures, mut missing) = (BTreeMap::new(), Vec::new());
     let (mut seat_models, mut body_rigs) = (Vec::new(), Vec::new());
     let weapon_sabers = crate::weapons::sheet_lightsabers(&options.sheet);
-    let mut made = crate::loose_parts::Wearables::new();
+    let mut made = crate::loose_parts::Wearables::in_play();
     let stand_in_body = stage.name == "course" && resolver.is_err() && options.bodies.is_empty();
     for wear in &wears {
         let ja = wear.body.eq_ignore_ascii_case("ja");
@@ -1287,9 +1302,16 @@ pub fn load_for(
         odyssey_driver,
         ja_available: ja_assets.ja_available(),
     };
+    let stage_game = if stage.level.game() == sim::combat::passive::Game::Tsl {
+        Game::Kotor2
+    } else {
+        Game::Kotor1
+    };
     let hud = timed("hud", || {
-        crate::hud::load(discovery, Game::Kotor1, stage.installer.clone())
+        crate::hud::load(discovery, stage_game, stage.installer.clone())
     });
+    let forecast = (stage.plan.as_ref())
+        .map(|plan| crate::made::Forecast::new(stage.level.name(), plan.facts.made.clone()));
     crate::launch_times::mark("loaded");
     Ok(Loaded {
         scene,
@@ -1301,6 +1323,7 @@ pub fn load_for(
         weapons: weapon_sounds,
         powers,
         hud,
+        forecast,
     })
 }
 
@@ -1763,19 +1786,17 @@ pub(crate) fn dress(
         }
     };
     let head_rigid = match &head {
-        Some((head, _, _)) => {
-            viewer::head_rigid_in_chain(cache, resolver, resolver.game, &body, head)?
-        }
+        Some((head, _, _)) => viewer::head_rigid_in_chain(cache, resolver, &body, head)?,
         None => viewer::HeadRigid::default(),
     };
-    let hands = viewer::clip(cache, resolver, Game::Kotor1, &body, HANDS)?
+    let hands = viewer::clip(cache, resolver, &body, HANDS)?
         .ok_or(format!("{HANDS}: in no model of {body_name}'s chain"))?;
     let mut clips = [None, None, None];
     for (clip, name) in clips.iter_mut().zip(crate::gait::NAMES) {
-        *clip = viewer::clip(cache, resolver, Game::Kotor1, &body, name)?;
+        *clip = viewer::clip(cache, resolver, &body, name)?;
     }
     // What the engine plays on a player (`acting::clips`: a mine's disarm).
-    let acted = viewer::scripted_clips(cache, resolver, (Game::Kotor1, false), &body)?;
+    let acted = viewer::scripted_clips(cache, resolver, false, &body)?;
     let loose = crate::loose_parts::worn((cache, made), resolver, (&body, Some(head_name)))?;
     let envmap = Some(viewer::WornEnvMap(wear.envmap.resolve(area_envmap)));
     let mut models = vec![Placed {
@@ -1831,4 +1852,204 @@ pub(crate) fn hang(
         });
     }
     held
+}
+
+/// Probes that animation clip caches and `play::dress` stay isolated across
+/// K1 and TSL sessions in the same process, and that synthetic `ModelIr`
+/// instances (`id == 0`) never pollute or hit cached entries
+/// (`approved_tests::rig::return_to_menu`).
+#[cfg(feature = "probes")]
+pub fn cross_campaign_clip_probes() -> sim::probe::Checks {
+    use asset_odyssey::anim::AnimationIr;
+
+    let mut checks = Vec::new();
+
+    // 1. Two synthetic models (`id == 0`) with the same name must never share
+    //    `MODEL_CLIPS` entries.
+    let synthetic = |length: f32| ModelIr {
+        id: 0,
+        name: "s_male02".into(),
+        supermodel: None,
+        nodes: Vec::new(),
+        meshes: Vec::new(),
+        lights: Vec::new(),
+        emitters: Vec::new(),
+        animations: vec![AnimationIr {
+            name: "pause1".into(),
+            length,
+            transition: 0.25,
+            root: None,
+            tracks: Vec::new(),
+            settings: Vec::new(),
+            events: Vec::new(),
+        }],
+        animation_scale: 1.0,
+        affected_by_fog: true,
+        refusals: Vec::new(),
+        folded: Vec::new(),
+    };
+    let first = synthetic(1.25);
+    let second = synthetic(3.75);
+    let got_first = viewer::clips_for(&first)
+        .get("pause1")
+        .map(|clip| clip.length);
+    let got_second = viewer::clips_for(&second)
+        .get("pause1")
+        .map(|clip| clip.length);
+    checks.push((
+        "synthetic models with id 0 do not collide in MODEL_CLIPS",
+        sim::probe::check(
+            got_first == Some(1.25) && got_second == Some(3.75),
+            format!("first={got_first:?}, second={got_second:?}"),
+        ),
+    ));
+
+    // 2. Real K1 -> TSL -> K1 player dressing in one process.
+    let discovery = crate::discover();
+    let (Ok(k1), Ok(tsl)) = (
+        viewer::resolver(&discovery, Game::Kotor1, None),
+        viewer::resolver(&discovery, Game::Kotor2, None),
+    ) else {
+        checks.push((
+            "cross-campaign dress isolation (K1 -> TSL -> K1)",
+            Ok("skipped: both K1 and TSL installs are required".into()),
+        ));
+        return checks;
+    };
+
+    let make_wear = |body: &str, head: &str| Wear {
+        body: body.into(),
+        head: head.into(),
+        head_texture: None,
+        texture: None,
+        headgear: None,
+        strides: STRIDES,
+        head_arc_v: None,
+        envmap: asset_odyssey::creature::EnvMap::default(),
+    };
+
+    let k1_wear = make_wear("pmbal", "pmha01");
+    let tsl_wear = make_wear("pmbam", "pmhc04");
+
+    // Step A: Dress K1 player first, populating K1 supermodels in global caches.
+    let mut k1_cache = BTreeMap::new();
+    let mut k1_made = crate::loose_parts::Wearables::in_play();
+    let k1_first = dress(
+        &k1,
+        (&mut k1_cache, &mut k1_made),
+        &k1_wear,
+        ([0.0; 3], None),
+    );
+    let k1_super = viewer::model(&k1, "s_male02").ok().flatten();
+    let tsl_super = viewer::model(&tsl, "s_male02").ok().flatten();
+
+    // Step B: Dress TSL Exile in the same process.
+    let mut tsl_cache = BTreeMap::new();
+    let mut tsl_made = crate::loose_parts::Wearables::in_play();
+    let tsl_dressed = dress(
+        &tsl,
+        (&mut tsl_cache, &mut tsl_made),
+        &tsl_wear,
+        ([0.0; 3], None),
+    );
+
+    // Step C: Dress K1 player again after TSL.
+    let mut k1_cache_after = BTreeMap::new();
+    let mut k1_made_after = crate::loose_parts::Wearables::in_play();
+    let k1_after = dress(
+        &k1,
+        (&mut k1_cache_after, &mut k1_made_after),
+        &k1_wear,
+        ([0.0; 3], None),
+    );
+
+    let clip_sig = |clip: &AnimationIr| {
+        let track_count = clip.tracks.len();
+        let total_orientations: usize = clip.tracks.iter().map(|t| t.orientations.len()).sum();
+        let total_positions: usize = clip.tracks.iter().map(|t| t.positions.len()).sum();
+        (
+            clip.length.to_bits(),
+            track_count,
+            total_orientations,
+            total_positions,
+        )
+    };
+
+    let (Ok(k1_first), Ok(tsl_dressed), Ok(k1_after), Some(k1_super), Some(tsl_super)) =
+        (k1_first, tsl_dressed, k1_after, k1_super, tsl_super)
+    else {
+        checks.push((
+            "cross-campaign dress isolation (K1 -> TSL -> K1)",
+            Err("failed to load K1 or TSL player models".into()),
+        ));
+        return checks;
+    };
+
+    checks.push((
+        "K1 and TSL s_male02 receive distinct non-zero ModelIr ids",
+        sim::probe::check(
+            k1_super.id != 0 && tsl_super.id != 0 && k1_super.id != tsl_super.id,
+            format!("k1_id={}, tsl_id={}", k1_super.id, tsl_super.id),
+        ),
+    ));
+
+    let kolto_clips = ["cut010l", "cut011l", "cut012", "cut013l", "cut014"];
+    let tsl_missing: Vec<&str> = kolto_clips
+        .iter()
+        .copied()
+        .filter(|want| {
+            !tsl_dressed
+                .acted
+                .iter()
+                .any(|(_, clip)| clip.name.eq_ignore_ascii_case(want))
+        })
+        .collect();
+    checks.push((
+        "TSL Exile resolves Peragus kolto-tank cutscene clips after a K1 session",
+        sim::probe::check(
+            tsl_missing.is_empty(),
+            format!("missing kolto clips: {tsl_missing:?}"),
+        ),
+    ));
+
+    let expected_k1_pause = k1_super
+        .animations
+        .iter()
+        .find(|clip| clip.name == "pause1")
+        .map(clip_sig);
+    let expected_tsl_pause = tsl_super
+        .animations
+        .iter()
+        .find(|clip| clip.name == "pause1")
+        .map(clip_sig);
+    let got_tsl_pause = tsl_dressed.gait.clips[0].as_deref().map(clip_sig);
+    let got_k1_first_pause = k1_first.gait.clips[0].as_deref().map(clip_sig);
+    let got_k1_after_pause = k1_after.gait.clips[0].as_deref().map(clip_sig);
+
+    checks.push((
+        "TSL Exile pause1 comes from TSL s_male02 rather than cached K1 s_male02",
+        sim::probe::check(
+            expected_k1_pause != expected_tsl_pause
+                && got_tsl_pause == expected_tsl_pause
+                && got_k1_first_pause == expected_k1_pause
+                && got_k1_after_pause == expected_k1_pause,
+            format!(
+                "expected_k1={expected_k1_pause:?}, expected_tsl={expected_tsl_pause:?}, got_tsl={got_tsl_pause:?}, got_k1_before={got_k1_first_pause:?}, got_k1_after={got_k1_after_pause:?}"
+            ),
+        ),
+    ));
+
+    let k1_has_cut010l = k1_after
+        .acted
+        .iter()
+        .any(|(_, clip)| clip.name.eq_ignore_ascii_case("cut010l"));
+    checks.push((
+        "K1 player does not inherit TSL cutscene clips after a TSL session",
+        sim::probe::check(
+            !k1_has_cut010l,
+            format!("k1_after has cut010l={k1_has_cut010l}"),
+        ),
+    ));
+
+    checks
 }

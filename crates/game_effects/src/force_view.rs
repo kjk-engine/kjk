@@ -28,7 +28,6 @@ use kjk_game::cast::Hitboxes;
 use kjk_game::force_fx::Pending;
 use kjk_game::lifecycle_view::SceneCamera;
 use kjk_game::scene::ForceLights;
-use kjk_game::scene::game_to_bevy;
 use kjk_game::shots::OwnFire;
 use kjk_game::sim_host::{PresentedSnapshot, SceneSwap};
 
@@ -186,7 +185,7 @@ fn frames(from: f32, to: f32) -> impl Iterator<Item = f32> {
         .take_while(move |&t| t <= to)
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn draw(
     presented: Res<PresentedSnapshot>,
     swap: Res<SceneSwap>,
@@ -201,7 +200,11 @@ fn draw(
         &mut bevy::camera::primitives::Aabb,
         &mut kjk_game::passes::DynamicLegacyBounds,
     )>,
-    (mut lights, mut facts): (ResMut<ForceLights>, ResMut<DumpFacts>),
+    (mut lights, mut facts, origin): (
+        ResMut<ForceLights>,
+        ResMut<DumpFacts>,
+        Option<Res<kjk_game::scene::RenderOrigin>>,
+    ),
 ) {
     let Some(mut drawn) = drawn else { return };
     let mut lit = Vec::new();
@@ -209,7 +212,8 @@ fn draw(
     let Ok((camera, projection, info)) = cameras.single() else {
         return;
     };
-    let view = View::of(camera, projection, info);
+    let origin_ref = origin.as_deref();
+    let view = View::of_with_origin(camera, projection, info, origin_ref);
     let (previous, current) = (presented.0.previous(), presented.0.current());
     let now = previous.time_ms as f64
         + (current.time_ms as f64 - previous.time_ms as f64) * f64::from(presented.0.alpha());
@@ -240,8 +244,7 @@ fn draw(
         });
         from + (to - from) * hit.fraction
     };
-    let to_game = game_to_bevy().inverse();
-    let to_bevy = |p: Vec3| game_to_bevy() * (p * UNIT);
+    let to_bevy = |p: Vec3| kjk_game::scene::to_bevy_world(p * UNIT, origin_ref);
     let eye = view.eye();
     let mut batches = BTreeMap::new();
     for (entity, t) in casters {
@@ -266,7 +269,7 @@ fn draw(
                 .and_then(|node| places.get(node).ok())
                 .map_or_else(
                     || Vec3::from_array(sim::combat::mind::chest(ps)),
-                    |place| to_game * place.translation() / UNIT,
+                    |place| kjk_game::scene::to_game_world(place.translation(), origin_ref) / UNIT,
                 )
         };
         // A character with no weapon casts with both hands (JA's two-handed

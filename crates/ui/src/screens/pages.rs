@@ -1414,6 +1414,9 @@ impl Page for Abilities {
             "BTN_SKILLS" => pick(Kind::Skills),
             "BTN_POWERS" => pick(Kind::Powers),
             "BTN_FEATS" => pick(Kind::Feats),
+            // A game built on kjk that leaves the action bar setup out hides
+            // the button that opens it.
+            BAR_SETUP if vm.shut(<crate::screens::action_bar::ActionBar as Page>::NAME) => hidden(),
             BAR_SETUP => text(BAR_SETUP_WORDS),
             _ => ControlState::default(),
         }

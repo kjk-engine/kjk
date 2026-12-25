@@ -10,8 +10,8 @@ use bevy::render::render_resource::{TextureFormat, TextureUsages};
 use console::{CameraPose, CameraRequest, CaptureTarget};
 
 use crate::scene::{
-    AREA_FAR, EYE_HEIGHT, FlyCamera, FrameSize, Headless, SceneContent, bounds, camera_transform,
-    camera_view,
+    AREA_FAR, ActiveScenes, EYE_HEIGHT, FlyCamera, FrameSize, Headless, PrimaryScene, RenderOrigin,
+    bounds, camera_transform, camera_view, to_bevy_world, to_game_world,
 };
 use crate::viewer::LoadedScene;
 
@@ -47,6 +47,8 @@ pub struct CameraPipelineKey {
     volumetrics: bool,
     exposure: bool,
     rt_direct: bool,
+    rt_direct_in_shaders: bool,
+    compute_shadow_rays_in_shaders: bool,
     rt_gi: bool,
     fitted_in_shaders: bool,
 }
@@ -54,6 +56,7 @@ pub struct CameraPipelineKey {
 #[derive(bevy::ecs::system::SystemParam)]
 pub struct SceneCameraFeatures<'w> {
     temporal: Res<'w, crate::temporal::Temporal>,
+    force_hdr: Option<Res<'w, crate::temporal::ForceHdrTarget>>,
     display: Option<Res<'w, crate::display::Display>>,
     lighting: Option<Res<'w, crate::rolloff::LightingMode>>,
     visual: Option<Res<'w, crate::visual_settings::VisualSettings>>,
@@ -62,7 +65,7 @@ pub struct SceneCameraFeatures<'w> {
     forced: Res<'w, crate::prepasses::Forced>,
     load_check: Res<'w, crate::prepasses::LoadCheck>,
     ray_queries: Option<Res<'w, crate::render_options::RayQueries>>,
-    scene: Option<Res<'w, SceneContent>>,
+    scenes: Option<Res<'w, ActiveScenes>>,
 }
 
 struct DerivedCameraFlags {
@@ -111,7 +114,7 @@ impl SceneCameraFeatures<'_> {
         );
         let fsr_hdr = fsr || self.temporal.fsr_starting.is_some();
         let enhanced = self.lighting.as_deref().is_some_and(|l| l.enhanced());
-        let hdr = dlss || fsr_hdr || enhanced;
+        let hdr = dlss || fsr_hdr || enhanced || self.force_hdr.as_deref().is_some_and(|f| f.0);
         let msaa = used.msaa();
         let visual = crate::visual_settings::active(self.visual.as_deref());
         let ao_level = crate::ambient_occlusion::active_level(
@@ -123,7 +126,11 @@ impl SceneCameraFeatures<'_> {
             msaa,
         );
         let traced = self.ray_queries.as_deref().is_some_and(|q| q.traced);
-        let baked = self.scene.as_deref().is_some_and(|s| s.0.baked);
+        let baked = self
+            .scenes
+            .as_deref()
+            .and_then(ActiveScenes::primary)
+            .is_some_and(|s| s.baked);
         let wanted = enhanced && hdr;
         let legacy_blend = wanted && msaa == Msaa::Off;
         let decode_before_bloom = wanted && msaa != Msaa::Off;
@@ -223,6 +230,8 @@ impl SceneCameraFeatures<'_> {
             volumetrics: d.vol_on,
             exposure: d.exposure_on,
             rt_direct: d.rt_direct_on,
+            rt_direct_in_shaders: crate::render_options::rt_direct_in_shaders(),
+            compute_shadow_rays_in_shaders: crate::render_options::compute_shadow_rays_in_shaders(),
             rt_gi: d.rt_gi_on,
             fitted_in_shaders: crate::light_mode::in_shaders(),
         }
@@ -294,7 +303,8 @@ pub fn spawn_camera(
     mut images: ResMut<Assets<Image>>,
     headless: Res<Headless>,
     size: Res<FrameSize>,
-    scene: Option<Res<SceneContent>>,
+    primary: PrimaryScene,
+    origin: Option<Res<RenderOrigin>>,
     features: SceneCameraFeatures,
 ) {
     let target = if headless.0 {
@@ -309,14 +319,14 @@ pub fn spawn_camera(
     } else {
         None
     };
-    let Some(scene) = scene else {
+    let Some(scene) = primary.get() else {
         let mut camera = commands.spawn((Camera2d, CompositingSpace::Srgb));
         if let Some(target) = target {
             camera.insert(target);
         }
         return;
     };
-    let mut camera = commands.spawn(scene_camera(&scene.0));
+    let mut camera = commands.spawn(scene_camera_with_origin(scene, origin.as_deref()));
     if let Some(target) = target {
         camera.insert(target);
     }
@@ -335,8 +345,9 @@ pub(crate) fn replace_camera(world: &mut World, scene: &LoadedScene) {
     for (entity, _) in old {
         world.despawn(entity);
     }
+    let origin = world.get_resource::<RenderOrigin>().copied();
     let entity = {
-        let mut camera = world.spawn(scene_camera(scene));
+        let mut camera = world.spawn(scene_camera_with_origin(scene, origin.as_ref()));
         if let Some(target) = target {
             camera.insert(target);
         }
@@ -345,8 +356,8 @@ pub(crate) fn replace_camera(world: &mut World, scene: &LoadedScene) {
     attach_camera_features_world(world, entity);
 }
 
-/// A scene's camera, at its entry (or framing it all).
-fn scene_camera(scene: &LoadedScene) -> impl Bundle {
+/// A scene's camera, at its entry (or framing it all), shifted by `origin` when active.
+fn scene_camera_with_origin(scene: &LoadedScene, origin: Option<&RenderOrigin>) -> impl Bundle {
     let pose = match scene.entry {
         Some((position, direction)) => CameraPose {
             position: [position[0], position[1], position[2] + EYE_HEIGHT],
@@ -356,9 +367,13 @@ fn scene_camera(scene: &LoadedScene) -> impl Bundle {
         },
         None => framing(scene),
     };
+    let mut transform = camera_transform(&pose);
+    if let Some(origin) = origin {
+        transform.translation = to_bevy_world(Vec3::from_array(pose.position), Some(origin));
+    }
     (
         camera_view(),
-        camera_transform(&pose),
+        transform,
         FlyCamera {
             yaw: pose.yaw,
             pitch: pose.pitch,
@@ -370,17 +385,25 @@ fn scene_camera(scene: &LoadedScene) -> impl Bundle {
 /// stand farther than 1,000 m, such as the Refugee Landing Pad's sky dome
 /// at about 1,105 m.
 pub fn area_far_plane(
-    scene: Res<SceneContent>,
+    primary: PrimaryScene,
     mut cameras: Query<&mut Projection, crate::lifecycle_view::SceneCamera>,
 ) {
+    let Some(scene) = primary.get() else { return };
+    apply_area_far_plane(scene, &mut cameras);
+}
+
+/// Applies `scene`'s far plane to all active scene cameras and updates `AREA_FAR`.
+pub fn apply_area_far_plane(
+    scene: &LoadedScene,
+    cameras: &mut Query<&mut Projection, crate::lifecycle_view::SceneCamera>,
+) {
     let far = scene
-        .0
         .look
         .as_deref()
         .and_then(|look| look.view_far)
         .unwrap_or(PerspectiveProjection::default().far);
     AREA_FAR.store(far.to_bits(), std::sync::atomic::Ordering::Relaxed);
-    for mut projection in &mut cameras {
+    for mut projection in cameras.iter_mut() {
         if matches!(&*projection, Projection::Perspective(p) if p.far != far)
             && let Projection::Perspective(perspective) = &mut *projection
         {
@@ -391,11 +414,16 @@ pub fn area_far_plane(
 
 pub fn apply_camera_request(
     mut request: ResMut<CameraRequest>,
+    origin: Option<Res<RenderOrigin>>,
     mut cameras: Query<(&mut Transform, &mut FlyCamera, &mut Projection)>,
 ) {
     let Some(pose) = request.0 else { return };
     for (mut transform, mut fly, mut projection) in &mut cameras {
-        *transform = camera_transform(&pose);
+        let mut next = camera_transform(&pose);
+        if let Some(origin) = origin.as_deref() {
+            next.translation = to_bevy_world(Vec3::from_array(pose.position), Some(origin));
+        }
+        *transform = next;
         fly.yaw = pose.yaw;
         fly.pitch = pose.pitch;
         if let (Some(fov), Projection::Perspective(perspective)) = (pose.fov, &mut *projection) {
@@ -417,9 +445,19 @@ pub struct Eye {
 
 /// The eye of a camera placed in Bevy's space.
 pub fn eye_of(camera: &GlobalTransform) -> Eye {
+    eye_of_with_origin(camera, None)
+}
+
+/// The eye of a camera placed in shifted Bevy space, converted back to
+/// unshifted game-space coordinates using `origin`.
+pub fn eye_of_with_origin(camera: &GlobalTransform, origin: Option<&RenderOrigin>) -> Eye {
     let to_game = crate::scene::game_to_bevy().inverse();
+    let eye = match origin {
+        Some(origin) => to_game_world(camera.translation(), Some(origin)) / asset_ja::UNIT,
+        None => to_game * camera.translation() / asset_ja::UNIT,
+    };
     Eye {
-        eye: to_game * camera.translation() / asset_ja::UNIT,
+        eye,
         left: to_game * -camera.right().as_vec3(),
         up: to_game * camera.up().as_vec3(),
     }

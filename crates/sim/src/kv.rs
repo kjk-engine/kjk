@@ -215,13 +215,18 @@ pub fn empty_deferred_events_bytes() -> Arc<[u8]> {
         .clone()
 }
 
-/// Encodes authority-only deferred mod events (PR 4.5 `ModEventBus` overflow).
+/// Encodes authority-only deferred mod events (PR 4.5 `ModEventBus` + Seam 6).
 pub fn encode_deferred_events(events: &[DeferredModEvent], out: &mut Writer) {
     out.u32(u32::try_from(events.len()).expect("fewer than 2^32 deferred events"));
     for ev in events {
         out.u32(ev.emitter_mod_index);
         out.u32(ev.emitter_priority as u32);
         out.u32(ev.sequence);
+        out.u64(ev.tick);
+        out.u32(ev.cell.0);
+        for actor in ev.actors {
+            out.u32(actor.map_or(u32::MAX, |id| id.0));
+        }
         out.string(&ev.topic);
         out.u16(u16::try_from(ev.payload.len()).expect("event payload fits u16"));
         out.bytes(&ev.payload);
@@ -240,13 +245,30 @@ pub fn encode_deferred_events_arc(events: &[DeferredModEvent]) -> Arc<[u8]> {
 }
 
 pub fn decode_deferred_events_blob(bytes: &[u8]) -> Result<Vec<DeferredModEvent>, DecodeError> {
+    decode_deferred_events_blob_versioned(bytes, true)
+}
+
+pub fn decode_deferred_events_blob_versioned(
+    bytes: &[u8],
+    has_seam6: bool,
+) -> Result<Vec<DeferredModEvent>, DecodeError> {
     let mut input = Reader::new("deferred_mod_events", bytes);
-    let events = decode_deferred_events(&mut input)?;
+    let events = decode_deferred_events_with_seam6(&mut input, has_seam6)?;
     input.finish()?;
     Ok(events)
 }
 
-pub fn decode_deferred_events(input: &mut Reader) -> Result<Vec<DeferredModEvent>, DecodeError> {
+pub fn decode_deferred_events(
+    input: &mut Reader,
+    has_seam6: bool,
+) -> Result<Vec<DeferredModEvent>, DecodeError> {
+    decode_deferred_events_with_seam6(input, has_seam6)
+}
+
+fn decode_deferred_events_with_seam6(
+    input: &mut Reader,
+    has_seam6: bool,
+) -> Result<Vec<DeferredModEvent>, DecodeError> {
     let count = usize::try_from(input.u32()?).expect("u32 fits usize");
     if count > 4096 {
         return Err(input.invalid("deferred event count", input.at()));
@@ -257,6 +279,16 @@ pub fn decode_deferred_events(input: &mut Reader) -> Result<Vec<DeferredModEvent
         let emitter_mod_index = input.u32()?;
         let emitter_priority = input.u32()? as i32;
         let sequence = input.u32()?;
+        let (tick, cell, actors) = if has_seam6 {
+            let tick = input.u64()?;
+            let cell = crate::CellId(input.u32()?);
+            let a0 = input.u32()?;
+            let a1 = input.u32()?;
+            let opt = |raw: u32| (raw != u32::MAX).then_some(SimId(raw));
+            (tick, cell, [opt(a0), opt(a1)])
+        } else {
+            (0, crate::CellId::ROOT, [None, None])
+        };
         let topic = input.string()?;
         if topic.is_empty() || topic.len() > MAX_EVENT_TOPIC_BYTES {
             return Err(input.invalid("deferred event topic", at));
@@ -270,6 +302,9 @@ pub fn decode_deferred_events(input: &mut Reader) -> Result<Vec<DeferredModEvent
             emitter_mod_index,
             emitter_priority,
             sequence,
+            tick,
+            cell,
+            actors,
             topic,
             payload,
         });

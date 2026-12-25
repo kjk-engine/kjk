@@ -17,6 +17,7 @@
 //! Not yet: pushing bolts back and pull's disarm (with I24's bolt
 //! deflection), rage and sight (KOTOR has no rows for them).
 
+use crate::math::DetFloat as _;
 use collision::{Bodies, Extents, UNIT};
 
 use super::scene::HeldExt as _;
@@ -296,10 +297,10 @@ impl Scene<'_> {
                 continue;
             }
             let (a, b) = ((min[axis] - origin) / dir, (max[axis] - origin) / dir);
-            enter = enter.max(a.min(b));
-            leave = leave.min(a.max(b));
+            enter = enter.fmax(a.fmin(b));
+            leave = leave.fmin(a.fmax(b));
         }
-        (enter <= leave).then(|| math::mad(from, enter.max(0.0), forward))
+        (enter <= leave).then(|| math::mad(from, enter.fmax(0.0), forward))
     }
 
     /// Nearest hostile placeable aimed at by `caster` from `from` within `range`
@@ -443,7 +444,8 @@ pub(super) fn force(
         })
         .collect();
     let mut bodies: Vec<MotionState> = people.iter().map(|person| person.ps).collect();
-    let mut fighters: Vec<Fighter> = actors.iter().map(|row| row.5.0).collect();
+    // Not copies: a fighter is more than 4 KB.
+    let mut fighters: Vec<&mut Fighter> = actors.iter_mut().map(|row| &mut row.5.0).collect();
     let states = level.0.states(
         objects
             .iter()
@@ -554,7 +556,7 @@ pub(super) fn force(
                 &inputs.0,
                 seats[at].as_ref(),
                 &people[at].ps,
-                &cast.fighters[at],
+                cast.fighters[at],
                 clock.time_ms,
             );
             cast.turn(at, command.buttons, command.force);
@@ -563,9 +565,8 @@ pub(super) fn force(
     for at in 0..people.len() {
         cast.upkeep(at);
     }
-    for (at, row) in actors.iter_mut().enumerate() {
-        row.4.0 = bodies[at];
-        row.5.0 = fighters[at];
+    for (row, body) in actors.iter_mut().zip(bodies) {
+        row.4.0 = body;
     }
 }
 
@@ -596,7 +597,7 @@ fn regenerate(
     if !fighter.alive() || fighter.hp <= 0 || fighter.hp >= max {
         return;
     }
-    let every = (table.time_per_hp.max(0.0001) * 1000.0) as u64;
+    let every = (table.time_per_hp.fmax(0.0001) * 1000.0) as u64;
     if every == 0 || now / every == now.saturating_sub(u64::from(msec)) / every {
         return;
     }
@@ -650,11 +651,11 @@ fn regenerate_k1(
     fighter.hp = fighter.hp.saturating_add(gained).min(max);
 }
 
-/// One step's casting over copies of everyone's movement and fight.
+/// One step's casting over a copy of everyone's movement and over their fights.
 struct Cast<'a, 'b> {
     scene: &'a Scene<'b>,
     bodies: &'a mut [MotionState],
-    fighters: &'a mut [Fighter],
+    fighters: &'a mut [&'b mut Fighter],
     hits: &'a mut Vec<Hit>,
     /// Whom powers reached (`scripts::SpellsAt`), and the `spells.2da` row
     /// the one acting now uses.
@@ -819,6 +820,7 @@ impl Cast<'_, '_> {
             rolled: Vec::new(),
             from_item: false,
             area_effect: None,
+            delivery: crate::script::CastDelivery::RealTime,
         }
     }
 
@@ -1728,7 +1730,7 @@ impl Cast<'_, '_> {
         let now = self.now;
         if until == 0 {
             effects::end_power(
-                &mut self.fighters[at],
+                self.fighters[at],
                 power,
                 now,
                 force::Shapes::of(self.library),
@@ -1972,10 +1974,10 @@ impl Cast<'_, '_> {
         if pull {
             direction = scale(direction, -1.0);
         }
-        let speed = (strength - push.falloff * distance).max(push.least_shove);
+        let speed = (strength - push.falloff * distance).fmax(push.least_shove);
         let up = direction[2] * speed;
         let rise = if body.velocity[2] == 0.0 {
-            up.max(push.least_lift)
+            up.fmax(push.least_lift)
         } else {
             up
         };
@@ -2557,11 +2559,11 @@ impl Cast<'_, '_> {
                 if self.scripted() {
                     self.cast_at(at, Some(them), &[them]);
                     if level >= 2 {
-                        effects::end_mod_bonuses(&mut self.fighters[them]);
+                        effects::end_mod_bonuses(self.fighters[them]);
                     }
                 } else {
                     effects::dispel_with_rules(
-                        &mut self.fighters[them],
+                        self.fighters[them],
                         level >= 2,
                         self.now,
                         self.book,
@@ -2751,7 +2753,7 @@ impl Cast<'_, '_> {
             && let Some(regeneration) = self.regeneration
         {
             regenerate(
-                &mut self.fighters[at],
+                self.fighters[at],
                 &sheet,
                 regeneration,
                 (now, self.msec),
@@ -2762,7 +2764,7 @@ impl Cast<'_, '_> {
             && let Some(rates) = self.health_regeneration
         {
             regenerate_k1(
-                &mut self.fighters[at],
+                self.fighters[at],
                 &sheet,
                 rates,
                 (now, self.msec),

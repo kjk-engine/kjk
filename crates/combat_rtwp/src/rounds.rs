@@ -13,6 +13,7 @@ use mod_abi::sim_v7::{
     combatant_flags, consumable_kind, exchange_flags, feedback_kind, relation, sim_cmd,
 };
 use sim_core::hooks::ValidatedSimCmd;
+use sim_core::math::DetFloat as _;
 
 use crate::ai_bridge;
 use crate::autopause::{self, Pending, Triggers};
@@ -182,7 +183,7 @@ fn step(
     // given yet is left to the game's own walk.
     if st.front().is_some_and(|slot| slot.kind == kind::MOVE) {
         let slot = st.pop().unwrap_or(Slot::default());
-        if slot.target == NO_ID || slot.point_dm != [0; 3] {
+        if slot.has_point() {
             let run = slot.flags & slot_flags::WALK == 0;
             cmd::walk_to(host, id, slot.point_m(), slot.range_m(), run);
             st.start_nav();
@@ -1174,7 +1175,7 @@ fn start_round(
                     if !st.has(flags::NAV) {
                         cmd::combat_until(host, id, cx.now + rules.combat_hold_ms);
                         let chase_m = if has_los {
-                            (rules.grenade_range_m * 0.85).max(1.0)
+                            (rules.grenade_range_m * 0.85).fmax(1.0)
                         } else {
                             rules.out_of_sight_chase_m
                         };
@@ -1295,7 +1296,7 @@ fn attack_round(
     // the attacker's personal space plus the 0.75 m object use range from the
     // nearest action point. A standing attacker may swing up to 0.5 m farther
     // (`MaxAttackRange = DesiredAttackRange + 0.5`).
-    let desired_object_m = me.personal_space_m.max(0.0) + host.rules().object_use_range_m;
+    let desired_object_m = me.personal_space_m.fmax(0.0) + host.rules().object_use_range_m;
     let reach_cm = if object_melee {
         let limit_m = if st.has(flags::NAV) {
             desired_object_m
@@ -1334,7 +1335,7 @@ fn attack_round(
                     if object_melee {
                         desired_object_m
                     } else {
-                        (me.main_range_m * 0.9).max(0.5)
+                        (me.main_range_m * 0.9).fmax(0.5)
                     }
                 } else {
                     host.rules().out_of_sight_chase_m

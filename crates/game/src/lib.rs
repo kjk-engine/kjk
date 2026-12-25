@@ -48,6 +48,7 @@ pub fn build_stamp() -> BuildStamp {
 }
 
 pub mod acting;
+pub mod active_scenes;
 mod aim_assist_tune;
 mod aim_pose;
 #[cfg(feature = "probes")]
@@ -59,8 +60,10 @@ pub mod ambient_occlusion;
 pub mod anim_audit_log;
 pub mod app_plugins;
 pub mod area_builds;
+pub mod area_data;
 pub mod arena;
 mod armory;
+pub mod asset_shelf;
 pub mod bake_fingerprint;
 pub mod bark_view;
 pub mod battle_music;
@@ -71,6 +74,8 @@ pub mod bolt_hits;
 pub mod by_hand;
 pub mod camera_tune;
 pub mod cast;
+pub mod cell_frames;
+pub mod cell_loader;
 pub mod character;
 pub mod clip_events;
 pub mod combat_modes;
@@ -91,7 +96,7 @@ pub mod drawn_floor;
 pub mod emitter_view;
 mod executors;
 pub mod exposure;
-mod face;
+pub mod face;
 mod fade_view;
 pub mod fight_effects;
 pub mod fight_rooms;
@@ -119,12 +124,14 @@ mod gait;
 pub mod gait_probes;
 pub mod going_view;
 mod gpu_load;
+pub use gpu_load::{GpuLoad, gpu_pressure_bps, set_test_gpu_pressure_bps_override};
 pub mod graphics_guard;
 pub mod grapple_view;
 mod grenade_view;
 mod ground_lean;
 pub mod grunts;
 pub mod gui_scene;
+pub mod hardware_budget;
 mod head_look;
 #[cfg(feature = "probes")]
 pub mod head_look_probes;
@@ -133,9 +140,11 @@ pub mod heat_haze;
 pub mod hilt_stow;
 pub mod holdings;
 pub mod holster_view;
+pub mod host_cells;
 mod hud;
 pub mod hud_api;
 pub mod import_verbs;
+pub mod input_devices;
 pub mod installs;
 mod ja_footsteps;
 pub mod lamps;
@@ -143,6 +152,7 @@ mod landing_fx;
 pub mod latency;
 pub mod launch_times;
 pub mod leader_view;
+pub mod left_scenes;
 pub mod level_data;
 pub mod lifecycle;
 pub mod lifecycle_view;
@@ -159,14 +169,19 @@ pub mod look_file;
 pub mod loose_parts;
 pub mod loose_view;
 mod loot;
+pub mod model_file;
+pub mod speech;
 #[cfg(feature = "probes")]
 pub use loot::pointer_probes as loot_pointer_probes;
 pub mod made;
 mod map_view;
 pub mod material_maps;
 mod menu_figure;
+pub mod model_glb;
 #[cfg(feature = "probes")]
 pub use menu_figure::probes as menu_figure_probes;
+#[cfg(feature = "probes")]
+pub mod m4_stream_probes;
 mod merchant;
 mod message_log;
 #[cfg(feature = "checks")]
@@ -179,6 +194,7 @@ pub mod model_spawn;
 pub mod modules;
 pub mod movie_verbs;
 mod movie_view;
+pub mod net_cells;
 pub mod net_feel;
 mod net_graph;
 pub mod net_join;
@@ -198,7 +214,9 @@ pub mod placeable_light;
 pub mod play;
 pub mod play_view;
 mod power_fx;
+pub mod preload;
 pub mod prepasses;
+pub mod presented_universe;
 #[cfg(feature = "probes")]
 pub mod probe_kit;
 pub mod profile;
@@ -207,12 +225,17 @@ pub mod project_props;
 pub mod quad_batch;
 pub mod ragdolls;
 pub mod recoil;
+pub mod replacement;
 pub mod report;
 pub mod report_perf;
 mod rulebook_text;
 pub mod screens;
 pub mod scripted_input;
 pub mod splash;
+pub mod stream_loader;
+pub mod stream_policy;
+#[cfg(feature = "probes")]
+pub mod stream_probes;
 pub mod sun;
 pub mod surface;
 pub mod surroundings;
@@ -220,6 +243,7 @@ pub mod systems;
 pub mod teardown;
 pub mod tone;
 pub mod view_mods;
+pub mod vram_pool;
 pub mod water_sdf;
 pub mod water_spectrum;
 pub use minigame_view::takes_view;
@@ -231,7 +255,8 @@ pub use ragdolls::{
     resolve_blade_local_plane,
 };
 #[cfg(feature = "probes")]
-pub use ui_view::{hide_probes, world_rest_probes};
+pub use ui_view::{hide_probes, in_game_screens_probes, world_rest_probes};
+pub use universe_host::stepper as universe_worker;
 pub mod catalogue_view;
 pub mod story_watch;
 
@@ -300,7 +325,7 @@ pub mod target_view;
 pub mod temporal;
 pub mod terminal;
 pub mod transcript;
-mod transforms;
+pub mod transforms;
 #[cfg(feature = "probes")]
 pub mod transition_probes;
 pub mod ui_composite;
@@ -311,6 +336,8 @@ pub mod ui_view;
 pub mod upscale;
 mod use_view;
 pub mod video_effect;
+pub mod video_memory;
+pub mod view_cache;
 pub mod view_clock;
 pub mod view_material;
 pub mod view_rng;
@@ -880,14 +907,13 @@ pub fn join_session(
             )
         })
         .map_err(|error| format!("join: {error}"))?;
-    let (stage, arrive, seats, players) = match &joining.request {
-        net::session::LevelRequest::Module(announcement) => {
-            let install = net::session::InstallRequest::of(announcement);
-            let request = net_join::planned(&install);
+    let (stage, arrive, seats, players) = match &joining.begins {
+        net_join::Begins::Module(install) | net_join::Begins::Cell(_, install) => {
+            let request = net_join::planned(install);
             let players = Some(request.players);
             (request.module, request.arrival, request.seats, players)
         }
-        net::session::LevelRequest::Stage(id) => (id.name.clone(), None, joining.seats, None),
+        net_join::Begins::Stage(name) => (name.clone(), None, joining.seats, None),
     };
     outln!("joined as seat {}: loading {stage}", joining.seat.0);
     joining.plan_delay = spec.plan_delay;

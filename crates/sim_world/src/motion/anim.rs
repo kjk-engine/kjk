@@ -1090,6 +1090,25 @@ pub struct AnimTable {
     /// The stance sets whose frames the skeleton lends, if the level has
     /// any. The digest leaves them out.
     stances: Option<Arc<StanceSets>>,
+    /// True only when constructed via [`AnimTable::stand_in`].
+    stand_in: bool,
+}
+
+/// The separate parts of an `AnimTable`'s digest, carried in co-op install
+/// announcements so a mismatch names whether the frame lengths, sole
+/// positions, skeleton, or stand-in mode differed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AnimDigests {
+    /// Whole table digest (`AnimTable::digest`).
+    pub whole: [u8; 32],
+    /// First frames, frame counts, millisecond rates, and looping flags.
+    pub lengths: [u8; 32],
+    /// Sole positions (`AnimInfo::feet`), hashed as IEEE-754 bits.
+    pub soles: [u8; 32],
+    /// `SkeletonData::digest`, if a skeleton is attached.
+    pub skeleton: Option<[u8; 32]>,
+    /// True when built as a stand-in table without Jedi Academy animations.
+    pub stand_in: bool,
 }
 
 impl AnimTable {
@@ -1102,6 +1121,7 @@ impl AnimTable {
                 .collect(),
             skeleton: None,
             stances: None,
+            stand_in: false,
         }
     }
 
@@ -1123,6 +1143,7 @@ impl AnimTable {
     pub fn with_skeleton(self, skeleton: Arc<SkeletonData>) -> AnimTable {
         AnimTable {
             skeleton: Some(skeleton),
+            stand_in: false,
             ..self
         }
     }
@@ -1146,7 +1167,7 @@ impl AnimTable {
     /// A made-up table for runs without JA's data (the placeholder world,
     /// CI): every animation 20 frames of 50 ms, feet 6 units either side.
     pub fn stand_in() -> AnimTable {
-        AnimTable::from_lookup(|_| {
+        let mut table = AnimTable::from_lookup(|_| {
             Some(AnimInfo {
                 first_frame: 1,
                 frames: 20,
@@ -1154,7 +1175,9 @@ impl AnimTable {
                 feet: Some([[0.0, 6.0], [0.0, -6.0]]),
                 looping: false,
             })
-        })
+        });
+        table.stand_in = true;
+        table
     }
 
     #[inline]
@@ -1190,6 +1213,38 @@ impl AnimTable {
         }
         *hasher.finalize().as_bytes()
     }
+
+    /// The animation table's whole digest together with separate sub-digests
+    /// for its frame lengths, sole positions, skeleton, and stand-in flag.
+    pub fn digests(&self) -> AnimDigests {
+        let mut lengths = collision::Digester::new();
+        let mut soles = collision::Digester::new();
+        for info in &self.infos {
+            for value in [info.first_frame, info.frames, info.frame_lerp] {
+                lengths.update(&value.to_le_bytes());
+            }
+            lengths.update(&[u8::from(info.looping)]);
+            match info.feet {
+                Some(feet) => {
+                    soles.update(&[1]);
+                    for value in feet.iter().flatten() {
+                        soles.update(&value.to_bits().to_le_bytes());
+                    }
+                }
+                None => {
+                    soles.update(&[0]);
+                }
+            }
+        }
+        let skeleton = self.skeleton.as_ref().map(|s| s.digest());
+        AnimDigests {
+            whole: self.digest(),
+            lengths: *lengths.finalize().as_bytes(),
+            soles: *soles.finalize().as_bytes(),
+            skeleton,
+            stand_in: self.stand_in,
+        }
+    }
 }
 
 /// Which parts of the body an animation is set on.
@@ -1222,7 +1277,7 @@ pub mod play_flags {
 }
 
 /// What one part of the body plays.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Part {
     pub anim: Anim,
     /// Milliseconds before another animation may take the part; −1 holds it
@@ -1231,16 +1286,36 @@ pub struct Part {
     /// Toggled at every start of the animation the part already plays (or
     /// last sent), so a client sees it start over.
     pub flip: bool,
+    /// How fast the part plays its animation, 1 being the clip's own rate.
+    /// A saber move whose speed set the part's timer (`play_flags::HOLD_MOVE`)
+    /// plays at that speed, or at the clip speed `Animator::play_paced` was
+    /// given for a mod style's stretched swing; anything else at 1. The
+    /// blades' pose plays the
+    /// clip at this speed (`sabers::Step::pose`), so the body and the blade
+    /// move as the timer counts.
+    pub speed: f32,
+}
+
+impl Default for Part {
+    fn default() -> Part {
+        Part {
+            anim: Anim::default(),
+            timer: 0,
+            flip: false,
+            speed: 1.0,
+        }
+    }
 }
 
 impl Part {
-    /// The part starts `anim`; `sent` is what the last snapshot showed it
-    /// playing. The timer is left alone.
+    /// The part starts `anim` at the clip's own rate; `sent` is what the
+    /// last snapshot showed it playing. The timer is left alone.
     fn start(&mut self, anim: Anim, sent: Anim) {
         if self.anim == anim || sent == anim {
             self.flip = !self.flip;
         }
         self.anim = anim;
+        self.speed = 1.0;
     }
 }
 
@@ -1276,9 +1351,27 @@ impl Animator<'_> {
         self.play_at(ps, parts, anim, set, 1.0);
     }
 
-    /// Sets `anim` on `parts` with the flags `set`; `speed` only shortens a
-    /// saber move's held time (`play_flags::HOLD_MOVE`).
+    /// Sets `anim` on `parts` with the flags `set`; `speed` only changes a
+    /// saber move's held time (`play_flags::HOLD_MOVE`) and the rate its
+    /// clip plays at.
     pub fn play_at(&self, ps: &mut MotionState, parts: Parts, anim: Anim, set: u8, speed: f32) {
+        self.play_paced(ps, parts, anim, set, speed, speed);
+    }
+
+    /// [`Self::play_at`] with a saber move's clip played at `clip_speed`
+    /// instead of the `speed` its held time comes from. A mod style that
+    /// makes a swing take longer or shorter (`hooks::MoveSite`) changes the
+    /// held time and the clip's rate by the same factor, so the swing shows
+    /// as much of its clip as the unchanged swing does.
+    pub fn play_paced(
+        &self,
+        ps: &mut MotionState,
+        parts: Parts,
+        anim: Anim,
+        set: u8,
+        speed: f32,
+        clip_speed: f32,
+    ) {
         let has = |flag: u8| set & flag != 0;
 
         // A skeleton without the backward walk and runs or the plain run
@@ -1305,10 +1398,13 @@ impl Animator<'_> {
             }
         }
 
-        let held = if has(play_flags::HOLD_MOVE) {
-            info.move_hold_ms(speed)
+        // A move held for its sped-up hold plays at its clip speed. One held
+        // for the clip's whole length plays at the clip's own rate, so it
+        // ends as its timer runs out.
+        let (held, played) = if has(play_flags::HOLD_MOVE) {
+            (info.move_hold_ms(speed), clip_speed)
         } else {
-            info.length_ms()
+            (info.length_ms(), 1.0)
         };
         // A part takes the animation when it is new to it (or restarted)
         // and either the set overrides or the part's own timer has run out
@@ -1320,12 +1416,14 @@ impl Animator<'_> {
 
         if torso && takes(&ps.torso) {
             ps.begin_torso(anim, self.sent_torso);
+            ps.torso.speed = played;
             if has(play_flags::HOLD_FULL) {
                 ps.torso.timer = held;
             }
         }
         if legs && takes(&ps.legs) {
             ps.begin_legs(anim, self.sent_legs);
+            ps.legs.speed = played;
             if has(play_flags::HOLD_FULL) {
                 ps.legs.timer = held;
             }

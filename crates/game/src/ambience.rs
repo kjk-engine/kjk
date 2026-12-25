@@ -65,7 +65,7 @@ use vfs::Game;
 use vfs::resolver::Resolver;
 
 use crate::installs::Install;
-use crate::scene::SceneContent;
+use crate::scene::PrimaryScene;
 use crate::sim_host::{OwnSeat, PresentedSnapshot, SceneSwap, view_ms};
 use crate::sound::{Added, Beds, Cue, Cues, Forget, Hold, Loops, Sounding};
 use collision::{Contents, Extents};
@@ -528,6 +528,7 @@ impl Worker {
                 let mut install: Option<Arc<Install>> = None;
                 let mut module: Option<Resolver> = None;
                 while let Ok(ask) = asked.recv() {
+                    let _audio_io = rules::task_budget::enter_audio_io();
                     match ask {
                         Ask::Module { game, module: name } => {
                             module = open(&mut install, &game, &name);
@@ -974,7 +975,7 @@ fn row(track: &Track, night: bool, day_row: u16, night_row: u16) -> u16 {
 
 #[allow(clippy::too_many_arguments)]
 fn play(
-    (swap, scene): (Res<SceneSwap>, Option<Res<SceneContent>>),
+    (swap, primary): (Res<SceneSwap>, PrimaryScene),
     presented: Res<PresentedSnapshot>,
     seat: Option<Res<OwnSeat>>,
     showing: Option<Res<crate::movie_view::Showing>>,
@@ -1049,9 +1050,9 @@ fn play(
         // later are its (a TSL creature's sound-set row read in K1's
         // table is another character's voice).
         let worker = ambience.worker.as_ref().expect("started above");
-        let carried = scene
-            .as_ref()
-            .and_then(|scene| scene.0.sound.as_ref())
+        let carried = primary
+            .get()
+            .and_then(|scene| scene.sound.as_ref())
             .filter(|read| {
                 module
                     .as_ref()
@@ -1112,9 +1113,9 @@ fn play(
                 let dlg = scripts.and_then(|scripts| scripts.dialogue(&talk.dialog));
                 (talk.id, dlg.map_or("", |dlg| dlg.ambient_track.as_str()))
             }));
-        let views = scene
-            .as_ref()
-            .map_or(&[][..], |scene| &scene.0.creature_views[..]);
+        let views = primary
+            .get()
+            .map_or(&[][..], |scene| &scene.creature_views[..]);
         let instances = Instances::in_snapshot(&swap.level, current);
         scripted(ambience, (current, views, &instances), now, &mut cues);
         let seat = seat.map_or(sim::Seat(0), |seat| seat.0);

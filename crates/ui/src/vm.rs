@@ -568,6 +568,28 @@ pub struct UpgradeItem {
     /// The headings of requirements in the order this game lists them
     /// (`assets::with_fitted_requirements`).
     pub headings: Vec<Vec<u8>>,
+    /// The name of the party member who has it equipped, as the party
+    /// screens show that member. It is `None` for an item that nobody has
+    /// equipped.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub worn_by: Option<Vec<u8>>,
+}
+
+impl UpgradeItem {
+    /// The item's name as the bench shows it. When a party member has the
+    /// item equipped, the member's name follows in parentheses, as in
+    /// "Lightsaber (Visas Marr)". This is kjk's own addition, which a player
+    /// asked for. An empty name adds nothing.
+    pub fn label(&self) -> Vec<u8> {
+        let mut label = self.item.name.clone();
+        let wearer = self.worn_by.as_deref().map(<[u8]>::trim_ascii);
+        if let Some(wearer) = wearer.filter(|wearer| !wearer.is_empty()) {
+            label.extend_from_slice(b" (");
+            label.extend_from_slice(wearer);
+            label.push(b')');
+        }
+        label
+    }
 }
 
 /// An item's description in parts, as KOTOR 2's upgrade bench writes it
@@ -1132,6 +1154,12 @@ pub struct TargetAction {
 pub struct ComputerView {
     pub message: Vec<u8>,
     pub replies: Vec<Vec<u8>>,
+    /// Replies that only the host may take directly (story replies, R5):
+    /// shown dimmed to a guest, matching `DialogView::host_only`.
+    pub host_only: Vec<bool>,
+    /// True while a guest has clicked a host-only reply and is waiting for
+    /// the host to approve or decline the request (R5).
+    pub asking: bool,
     pub computer_use: i32,
     pub spikes: u32,
     pub repair: i32,
@@ -1613,6 +1641,10 @@ pub fn parse_reply_tag(text: &str) -> (Option<String>, String) {
 #[serde(default)]
 pub struct RequestsView {
     pub asks: Vec<(Vec<u8>, Vec<u8>)>,
+    /// Which of `asks` come from a computer's screen, in the same order (one
+    /// missing does not). Accepting such a request lets the guest's choice
+    /// run and brings the host nowhere, so the card says so.
+    pub computers: Vec<bool>,
     pub accept: Vec<u8>,
     pub end: Vec<u8>,
     #[serde(with = "answer_wait")]
@@ -2080,6 +2112,23 @@ pub struct ViewModel {
     /// (View ABI v2, projected in `PostUpdate` before `ui_view::Floated`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub world_markers: Vec<WorldMarkerView>,
+    /// The in-game screens, by name, that a game built on kjk leaves out
+    /// (`kjk_game::ui_view::InGameScreens`). No screen's button, tab or key
+    /// opens or switches to one of them (`ViewModel::shut`), and the bar
+    /// at the top of the in-game screens and the HUD show no button for
+    /// them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shut_screens: Vec<String>,
+}
+
+impl ViewModel {
+    /// Whether the screen `name` is one that a game built on kjk leaves
+    /// out (`shut_screens`). A name with words after a colon
+    /// (`inventory:7`) counts as the screen before the colon.
+    pub fn shut(&self, name: &str) -> bool {
+        let name = name.split(':').next().unwrap_or(name);
+        self.shut_screens.iter().any(|shut| shut == name)
+    }
 }
 
 /// One projected screen-space marker emitted by a `[view_wasm]` mod.

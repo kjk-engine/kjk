@@ -19,7 +19,7 @@ use console::{CaptureTarget, Command, DumpFacts, RunFolder};
 use kjk_game::display::game_window;
 use kjk_game::render_options::parse_vulkan_extra_exts;
 use kjk_game::run_files::create_run_folder;
-use kjk_game::scene::{FrameSize, Headless, SceneContent};
+use kjk_game::scene::{FrameSize, Headless, set_primary_scene_world};
 use kjk_game::screens::{add_games, back_saves_up};
 use kjk_game::viewer::LoadedScene;
 
@@ -274,7 +274,7 @@ pub fn run(options: RunOptions) -> AppExit {
             None
         }
         Scene::Loaded(scene) => {
-            app.insert_resource(SceneContent(scene));
+            set_primary_scene_world(app.world_mut(), scene);
             None
         }
         Scene::Sim(setup) => Some(setup),
@@ -286,16 +286,17 @@ pub fn run(options: RunOptions) -> AppExit {
         ..default()
     };
     // `KJK_RAYS=off` makes the render device without ray queries, as on a
-    // card that has none (`ray_structures`).
+    // card that has none (`ray_structures`). `KJK_VIDEO_MEMORY_REFUSE_PERCENT`
+    // makes wgpu refuse allocations as a full card does (`video_memory`).
+    let mut wgpu_settings = bevy::render::settings::WgpuSettings::default();
+    if kjk_game::render_options::asked() == Some(false) {
+        wgpu_settings.disabled_features = Some(kjk_game::render_options::RAY_FEATURES);
+    }
+    wgpu_settings
+        .instance_memory_budget_thresholds
+        .for_resource_creation = kjk_game::video_memory::refuse_over();
     let render = bevy::render::RenderPlugin {
-        render_creation: match kjk_game::render_options::asked() {
-            Some(false) => bevy::render::settings::WgpuSettings {
-                disabled_features: Some(kjk_game::render_options::RAY_FEATURES),
-                ..default()
-            }
-            .into(),
-            _ => default(),
-        },
+        render_creation: wgpu_settings.into(),
         ..default()
     };
     let mut laps = kjk_game::launch_times::Laps::new("app");
@@ -305,17 +306,32 @@ pub fn run(options: RunOptions) -> AppExit {
     app.insert_resource(kjk_game::temporal::dlss_project_id());
     configure_vulkan_extra_exts(&mut app);
     kjk_game::latency::configure_device(&mut app);
-    // Bevy caps `async_compute` at 4 threads by default, throttling parallel
-    // shader & Vulkan pipeline compilation on multi-core CPUs while `compute`
-    // threads sit idle (our schedules run single-threaded via `ExecutorsPlugin`).
-    let async_threads = std::thread::available_parallelism()
-        .map_or(4, |cores| cores.get().saturating_sub(2).clamp(2, 12));
+    // Balance Bevy's thread pools so `ComputeTaskPool` (culling, animations,
+    // grass, physics) is never starved to 1 thread while `AsyncComputeTaskPool`
+    // still has ample workers for parallel shader and Vulkan pipeline builds.
+    let cores = std::thread::available_parallelism().map_or(8, std::num::NonZero::get);
+    let compute_threads = (cores / 2).clamp(3, 8);
+    let async_threads = (cores / 2).clamp(2, 6);
     let task_pools = bevy::app::TaskPoolPlugin {
         task_pool_options: bevy::app::TaskPoolOptions {
+            compute: bevy::app::TaskPoolThreadAssignmentPolicy {
+                min_threads: 2,
+                max_threads: compute_threads,
+                percent: 0.50,
+                on_thread_spawn: None,
+                on_thread_destroy: None,
+            },
             async_compute: bevy::app::TaskPoolThreadAssignmentPolicy {
                 min_threads: 2,
                 max_threads: async_threads,
-                percent: 0.75,
+                percent: 0.30,
+                on_thread_spawn: None,
+                on_thread_destroy: None,
+            },
+            io: bevy::app::TaskPoolThreadAssignmentPolicy {
+                min_threads: 1,
+                max_threads: 4,
+                percent: 0.20,
                 on_thread_spawn: None,
                 on_thread_destroy: None,
             },
@@ -486,10 +502,10 @@ const SPANNING: [&str; 6] = [
 ];
 
 /// The log's filter: Bevy's, and the spanning crates' spans off unless a
-/// trace is wanted (`RUST_LOG` still overrides it all).
+/// trace or the long spans are wanted (`RUST_LOG` still overrides it all).
 fn log_filter() -> String {
     let mut filter = bevy::log::DEFAULT_FILTER.trim_end_matches(',').to_string();
-    if !perf_enabled() {
+    if !perf_enabled() && !perf_is("long") {
         for target in SPANNING {
             filter.push_str(&format!(",{target}=warn"));
         }
@@ -498,11 +514,15 @@ fn log_filter() -> String {
 }
 
 fn perf_enabled() -> bool {
-    std::env::var("KJK_PERF").is_ok_and(|value| value == "1")
+    perf_is("1")
 }
 
-/// The run's log file, and with `KJK_PERF=1` a Chrome/Perfetto trace, as
-/// extra layers beside the console output.
+fn perf_is(wanted: &str) -> bool {
+    std::env::var("KJK_PERF").is_ok_and(|value| value == wanted)
+}
+
+/// The run's log file, and with `KJK_PERF=1` a Chrome/Perfetto trace, or with
+/// `KJK_PERF=long` the long spans, as extra layers beside the console output.
 fn run_layers(app: &mut App) -> Option<BoxedLayer> {
     let folder = app.world().resource::<RunFolder>().0.clone();
     let mut layers: Vec<BoxedLayer> = Vec::new();
@@ -522,6 +542,12 @@ fn run_layers(app: &mut App) -> Option<BoxedLayer> {
         app.insert_resource(TraceGuard(std::sync::Mutex::new(guard)));
         kjk_game::perf::start();
         layers.push(Box::new(chrome));
+    }
+    if perf_is("long") {
+        match crate::long_spans::LongSpans::create(&folder.join("long.tsv")) {
+            Ok(spans) => layers.push(Box::new(spans)),
+            Err(error) => eprintln!("cannot create long.tsv: {error}"),
+        }
     }
     Some(Box::new(layers))
 }

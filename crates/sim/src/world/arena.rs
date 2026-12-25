@@ -156,7 +156,7 @@ pub(super) fn orders(
                 let ahead = book.world.arena.spawn_ahead_m;
                 let at = [x + cos * ahead, y + sin * ahead, z];
                 let yaw = body.yaw + 180.0;
-                let Some(made) = script::make(library, view, state, out, &template, at, yaw) else {
+                let Some(made) = script::make(library, state, out, &template, at, yaw) else {
                     continue;
                 };
                 cheats.used |= rules.is_none();
@@ -249,7 +249,7 @@ fn place_terminal(library: &Library, view: &View, state: &mut State, rules: &Rul
     if !made {
         let facts = &terminal.facts;
         let yaw = facts.kind.yaw_facing(terminal.yaw);
-        script::make_placed(library, view, state, out, facts, terminal.at, yaw);
+        script::make_placed(library, state, out, facts, terminal.at, yaw);
     }
 }
 

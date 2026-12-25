@@ -522,7 +522,7 @@ fn build(
 /// marks or the grid's tuning no longer match what the loader drew.
 #[allow(clippy::too_many_arguments)]
 fn make_maps(
-    scene: Option<Res<kjk_game::scene::SceneContent>>,
+    primary: kjk_game::scene::PrimaryScene,
     fitted: Res<FittedVolumeLights>,
     grid: Res<crate::fog_grid::FogGridArea>,
     visual: Option<Res<kjk_game::visual_settings::VisualSettings>>,
@@ -530,8 +530,12 @@ fn make_maps(
     mut images: ResMut<Assets<Image>>,
     mut marks: Local<(u32, Vec<BeamMark>)>,
     mut switches: Local<Option<(bool, bool, bool)>>,
+    mut last_rev: Local<u64>,
 ) {
-    let Some(scene) = scene else { return };
+    let Some(scene) = primary.get() else { return };
+    let rev = primary.rev();
+    let rev_changed = *last_rev != rev;
+    *last_rev = rev;
     // `KJK_FOG_BEAMS`, `KJK_FOG_GRID` and the Volumetrics setting can
     // change while the game runs (`live_env`), as between a benchmark's
     // variants.
@@ -547,7 +551,7 @@ fn make_maps(
     );
     let switched = *switches != Some(now);
     *switches = Some(now);
-    if !(switched || fitted.is_changed() || grid.is_changed() || scene.is_changed()) {
+    if !(switched || fitted.is_changed() || grid.is_changed() || rev_changed) {
         return;
     }
     let tuning = grid.tuning().filter(|_| used && !switched_off());
@@ -566,7 +570,6 @@ fn make_maps(
         *marks = (
             grid.generation,
             scene
-                .0
                 .look
                 .as_deref()
                 .map_or_else(Vec::new, |look| parse_marks(&look.table)),
@@ -575,7 +578,7 @@ fn make_maps(
     let key: BuiltKey = (
         fitted.0.len(),
         marks.1.clone(),
-        scene_sun(&scene.0),
+        scene_sun(scene),
         tuning.beam_cone,
         tuning.reach,
     );
@@ -584,13 +587,12 @@ fn make_maps(
         return;
     }
     let built = match scene
-        .0
         .builds
         .shared::<Built>()
         .filter(|built| built.key == made_for.1)
     {
         Some(built) => built,
-        None => std::sync::Arc::new(build(&scene.0, &fitted.0, &marks.1, &tuning)),
+        None => std::sync::Arc::new(build(scene, &fitted.0, &marks.1, &tuning)),
     };
     let image = if built.faces.is_empty() {
         map_image(1, &[OPEN])

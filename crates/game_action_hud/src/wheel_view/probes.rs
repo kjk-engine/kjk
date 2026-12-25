@@ -26,6 +26,7 @@ pub fn probes() -> Checks {
         ),
         ("a mine is laid at a run", sim::traps::lay_while_running()),
         ("a mine stops the run", mine_stops_run()),
+        ("the mine kits have an arc", mine_kit_arc()),
         ("picks are queued in order", picks_queued()),
         ("uses wait for a free hand", ready_table()),
         ("the centre uses nothing", centre_cancels()),
@@ -50,7 +51,7 @@ const SEEN: Seen = Seen {
 
 /// A use of `content` that the character can make, with the arc item
 /// `pick` picked first.
-fn due(content: Content, pick: Option<(Shelf, u16)>) -> Due {
+fn due(content: Content, pick: Option<Pick>) -> Due {
     Due {
         content,
         choices: POWERS.to_vec(),
@@ -104,7 +105,7 @@ fn grenades_readied() -> Result<String, String> {
         .filter_map(|(name, pick, want, done)| {
             let mut due = due(
                 Content::Item(Shelf::Grenade),
-                pick.map(|row| (Shelf::Grenade, row)),
+                pick.map(|row| Pick::Item(Shelf::Grenade, row)),
             );
             let (sent, held) = due.step(SEEN, 0.01);
             let right = sent == *want && held.buttons == 0 && due.done() == *done;
@@ -305,7 +306,10 @@ fn arc_choice_is_remembered() -> Result<String, String> {
         arc_at: Some(3),
     }];
     let row = 42;
-    let mut due = due(Content::Item(Shelf::Stim), Some((Shelf::Stim, row)));
+    let mut due = due(
+        Content::Item(Shelf::Stim),
+        Some(Pick::Item(Shelf::Stim, row)),
+    );
     let first = due.step(SEEN, 0.01);
     let second = due.step(
         Seen {
@@ -663,6 +667,46 @@ fn mine_stops_run() -> Result<String, String> {
     )
 }
 
+/// The mine entry's arc lists each kind of mine kit the party carries, as
+/// both games' mine menu does. The arc opens on the kit the mine key lays
+/// now. Letting go on another kit sends its pick (`Action::PickMine`),
+/// waits for the snapshot to show it, and then presses the mine key.
+/// Letting go on the kit laid now, or with no arc open, sends no pick.
+fn mine_kit_arc() -> Result<String, String> {
+    let kit = |row: u8, left| sim::traps::LaidKit {
+        template: format!("g_i_trapkit{:03}", row + 1),
+        row,
+        left,
+    };
+    let mines = vec![kit(0, 2), kit(15, 1), kit(16, 3)];
+    let listed = Listed {
+        list: vec![Content::Power(POWERS[0]), Content::Mine],
+        groups: vec![0, 0],
+        kinds: Default::default(),
+        chosen: [None; Shelf::ALL.len()],
+        mine: Some(mines[2].clone()),
+        mines,
+    };
+    let arcs = listed.arcs();
+    let picks = [Some(0), Some(2), None].map(|arc_at| listed.release(Release { at: 1, arc_at }));
+    let want = [Some(Pick::Mine(0)), None, None].map(|pick| Some((Content::Mine, pick)));
+    let mut due = due(Content::Mine, Some(Pick::Mine(0)));
+    let first = due.step(SEEN, 0.01);
+    let second = due.step(
+        Seen {
+            confirmed: true,
+            ..SEEN
+        },
+        0.01,
+    );
+    let picked_first = first == (vec![Action::PickMine { row: 0 }], BarUse::default());
+    let laid_after = second.0.is_empty() && second.1.buttons == sim::buttons::LAY_MINE;
+    check(
+        arcs == [(0, 0), (3, 2)] && picks == want && picked_first && laid_after,
+        format!("arcs {arcs:?}, releases {picks:?}, first frame {first:?}, once picked {second:?}"),
+    )
+}
+
 /// How the player's hand comes back to the wheel's centre after pointing
 /// at an entry.
 #[derive(Clone, Copy, Debug)]
@@ -715,7 +759,7 @@ fn wrist_launcher_arc_and_use() -> Result<String, String> {
     let dart = sim::combat::spells::ITEM_ABILITY_DART_POISON;
     let mut queued = due(
         Content::Item(Shelf::Launcher),
-        Some((Shelf::Launcher, dart)),
+        Some(Pick::Item(Shelf::Launcher, dart)),
     );
     let first = queued.step(SEEN, 0.01);
     let second = queued.step(

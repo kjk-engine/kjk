@@ -18,6 +18,7 @@
 //! short of the face, and misses past an edge or a corner where it does
 //! not.
 
+use crate::vector::{DetFloat as _, fmax};
 use crate::{CONTACT_GAP, Contents, Plane, Surface, Trace};
 
 pub(crate) use crate::vector::{cross, dot, normalize, sub};
@@ -47,7 +48,7 @@ pub(crate) fn planes(
         points
             .iter()
             .map(|&p| dot(normal, p))
-            .fold(f32::NEG_INFINITY, f32::max)
+            .fold(f32::NEG_INFINITY, fmax)
     };
     let mut out: Vec<Plane> = Vec::new();
     // A normal all but equal to one already kept adds nothing: the kept
@@ -69,8 +70,8 @@ pub(crate) fn planes(
     let scale = points
         .iter()
         .flatten()
-        .fold(1.0f32, |largest, &c| largest.max(c.abs()));
-    let near = (scale * 8.0 * f32::EPSILON).max(1e-5);
+        .fold(1.0f32, |largest, &c| largest.fmax(c.abs()));
+    let near = (scale * 8.0 * f32::EPSILON).fmax(1e-5);
     for &face in faces {
         if let Some(normal) = normalize(face) {
             add(normal);
@@ -233,12 +234,12 @@ impl Crossing {
             // Where the path comes to the gap short of the plane; one that
             // starts already within it enters at once.
             let fraction = (h0 - CONTACT_GAP) / (h0 - h1);
-            Crossing::Enters(fraction.max(0.0))
+            Crossing::Enters(fraction.fmax(0.0))
         } else if h1 > 0.0 {
             // Counted out to the gap in front, so a start just behind the
             // plane may leave before 0; never after the end.
             let fraction = (h0 + CONTACT_GAP) / (h0 - h1);
-            Crossing::Leaves(fraction.min(1.0))
+            Crossing::Leaves(fraction.fmin(1.0))
         } else {
             Crossing::Unbounded
         }
@@ -326,12 +327,12 @@ pub(crate) fn clip_round(
         // further on; else clear of it.
         let closing = a[0] * d[0] + a[1] * d[1] < 0.0;
         match at_distance(reach + CONTACT_GAP) {
-            Some((enter, _)) if closing && enter <= 1.0 => Crossing::Enters(enter.max(0.0)),
+            Some((enter, _)) if closing && enter <= 1.0 => Crossing::Enters(enter.fmax(0.0)),
             _ => Crossing::Clear,
         }
     } else if h1 > 0.0 {
         match at_distance(reach - CONTACT_GAP) {
-            Some((_, leave)) => Crossing::Leaves(leave.min(1.0)),
+            Some((_, leave)) => Crossing::Leaves(leave.fmin(1.0)),
             None => Crossing::Leaves(0.0),
         }
     } else {

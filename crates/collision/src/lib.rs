@@ -58,6 +58,7 @@ pub use level::{
     ALWAYS, BrushView, DropIndex, GONE, Level, LevelBuilder, LevelStats, Stated, TRIANGLE_DEPTH,
     Tag,
 };
+pub use rules::task_budget;
 
 /// A JA unit (an inch) in metres.
 pub const UNIT: f32 = 0.0254;
@@ -392,5 +393,11 @@ pub trait CollisionWorld {
     /// entities' states (the sim) traces it `with_states` of its own.
     fn level(&self) -> Option<&Level> {
         None
+    }
+
+    /// Whether this world has nothing at all to run into, as open space. A
+    /// world that does not know says no.
+    fn is_empty(&self) -> bool {
+        false
     }
 }

@@ -91,6 +91,12 @@ fn stacks(assets: &mut GuiAssets, goods: &Goods, pc: u32) -> (u32, u32) {
     (spikes.unwrap_or(0), parts.unwrap_or(0))
 }
 
+#[derive(Default)]
+struct ShowCache {
+    line: Option<Line>,
+    host_only: Option<(crate::dialogue_view::Offer, Vec<bool>)>,
+}
+
 /// This player's computer conversation as the screen shows it, and its
 /// line; none when it is in none, or its line is a camera feed.
 fn view(
@@ -99,6 +105,7 @@ fn view(
     (seat, followed): (sim::Seat, Option<sim::SimId>),
     swap: &SceneSwap,
     map: &KeyMap,
+    cache: &mut ShowCache,
 ) -> Option<(ComputerView, Line)> {
     let talk = shown(snapshot, seat, followed)?;
     let dlg = swap.level.scripts()?.dialogue(&talk.dialog)?;
@@ -146,9 +153,26 @@ fn view(
             })
     };
     let (spikes, parts) = stacks(assets, &snapshot.goods, first.map_or(0, |pc| pc.id.0));
+    let host_only = if talk.auto || snapshot.seats() <= 1 {
+        Vec::new()
+    } else {
+        if (cache.host_only.as_ref()).is_none_or(|(offer, _)| !offer.is(talk)) {
+            cache.host_only = Some((
+                crate::dialogue_view::Offer::of(talk),
+                crate::dialogue_view::host_only(talk, snapshot, seat, swap),
+            ));
+        }
+        cache
+            .host_only
+            .as_ref()
+            .map_or_else(Vec::new, |(_, flags)| flags.clone())
+    };
+    let asking = talk.asking != script_ncs::vm::ObjectId::INVALID;
     let computer = ComputerView {
         message,
         replies,
+        host_only,
+        asking,
         computer_use: rank(skills::COMPUTER_USE),
         spikes,
         repair: rank(skills::REPAIR),
@@ -204,7 +228,7 @@ fn show(
     map: Option<Res<KeyMap>>,
     swap: Option<Res<SceneSwap>>,
     mut ui: ResMut<Ui>,
-    mut line: Local<Option<Line>>,
+    mut cache: Local<ShowCache>,
 ) {
     let ui = &mut *ui;
     let map = map.as_deref().unwrap_or(KeyMap::defaults());
@@ -223,14 +247,18 @@ fn show(
             (own.0, watching.and_then(|watching| watching.0)),
             &swap,
             map,
+            &mut cache,
         ),
         _ => None,
     };
     let now = shown.as_ref().map(|(_, line)| *line);
-    if now.is_some() && now != *line {
+    if now.is_none() {
+        cache.host_only = None;
+    }
+    if now.is_some() && now != cache.line {
         ui.stack.rewind(SCREEN);
     }
-    *line = now;
+    cache.line = now;
     ui.vm.computer = shown.map(|(computer, _)| computer);
     ui.stack.sync(SCREEN, ui.vm.computer.is_some(), &ui.vm);
 }

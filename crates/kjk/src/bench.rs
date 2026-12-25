@@ -252,7 +252,7 @@ pub const SCENES: &[Scene] = &[
         why: "K1 arena@unk_m44aa, 8 foes: lightsaber combat in Rakata Temple (Discord RT report)",
         args: &["play", "--stage", "arena@unk_m44aa", "--class", "jedi"],
         setup: concat!("wait 20s; arena god; ", eight_foes!(), "wait 3s"),
-        held_out: true,
+        held_out: false,
     },
     Scene {
         name: "crowd_brawl",
@@ -335,6 +335,13 @@ pub const SCENES: &[Scene] = &[
         why: "K1 tar_m02ae, held out: 41 in the Upper City Cantina, seen from above",
         args: &["play", "--stage", "tar_m02ae"],
         setup: "wait 4s; camera 108 95 18 90 -50 60",
+        held_out: true,
+    },
+    Scene {
+        name: "peragus_shields",
+        why: "TSL 102per --walk, held out: fixed quiet camera facing the Peragus force fields (isolates fixed GPU/RT cost from crowd scaling)",
+        args: &["play", "--stage", "102per", "--walk"],
+        setup: "wait 3s; camera -33.6 48.1 2.0 0 10 90",
         held_out: true,
     },
 ];
@@ -512,11 +519,85 @@ fn preset(name: &str) -> Option<Value> {
             "display.contact_shadows": "true",
             "display.pbr": "true",
         }),
+        "rt-native-1080p" => json!({
+            "display.size": "1920x1080",
+            "display.msaa": "fsr_native",
+            "display.lighting": "baked",
+            "display.shadows": "ultra",
+            "display.rt_direct": "auto",
+            "display.rt_gi": "true",
+            "display.rt_reflections": "true",
+            "display.ssr": "full",
+            "display.volumetrics": "high",
+            "display.ambient_occlusion": "high",
+            "display.contact_shadows": "true",
+            "display.pbr": "true",
+        }),
+        "rt-native-1440p" => json!({
+            "display.size": "2560x1440",
+            "display.msaa": "fsr_native",
+            "display.lighting": "baked",
+            "display.shadows": "ultra",
+            "display.rt_direct": "auto",
+            "display.rt_gi": "true",
+            "display.rt_reflections": "true",
+            "display.ssr": "full",
+            "display.volumetrics": "high",
+            "display.ambient_occlusion": "high",
+            "display.contact_shadows": "true",
+            "display.pbr": "true",
+        }),
+        "rt-native-4k" => json!({
+            "display.size": "3840x2160",
+            "display.msaa": "fsr_native",
+            "display.lighting": "baked",
+            "display.shadows": "ultra",
+            "display.rt_direct": "auto",
+            "display.rt_gi": "true",
+            "display.rt_reflections": "true",
+            "display.ssr": "full",
+            "display.volumetrics": "high",
+            "display.ambient_occlusion": "high",
+            "display.contact_shadows": "true",
+            "display.pbr": "true",
+        }),
+        // Steam Deck 1280x800 profiles: in-game Ultra (`rt_direct=auto`) and
+        // true max (`rt_direct=all`), with every visual option pinned explicitly.
+        "deck-ultra" => deck_preset("fsr_native", "auto"),
+        "deck-max" => deck_preset("fsr_native", "all"),
+        "deck-max-taa" => deck_preset("taa", "all"),
         _ => return None,
     };
     let mut all = common.as_object().cloned().unwrap_or_else(serde_json::Map::new);
     all.extend(extra.as_object().cloned().unwrap_or_else(serde_json::Map::new));
     Some(Value::Object(all))
+}
+
+fn deck_preset(msaa: &str, rt_direct: &str) -> Value {
+    json!({
+        "display.size": "1280x800",
+        "display.msaa": msaa,
+        "display.lighting": "enhanced",
+        "display.bloom": "1.00",
+        "display.pbr": "true",
+        "display.shadows": "ultra",
+        "display.contact_shadows": "true",
+        "display.ambient_occlusion": "high",
+        "display.rt_direct": rt_direct,
+        "display.rt_gi": "true",
+        "display.rt_reflections": "true",
+        "display.water": "enhanced",
+        "display.ssr": "full",
+        "display.volumetrics": "high",
+        "display.soft_particles": "true",
+        "display.effects": "high",
+        "display.cloth": "high",
+        "display.grass": "true",
+        "display.anisotropy": "16",
+        "display.frame_gen": "off",
+        "display.low_latency": "off",
+        "display.sharpening": "0.35",
+    })
 }
 
 /// What one scene measured.
@@ -540,6 +621,10 @@ struct Measured {
     /// whole run, since the bench deletes the run's folder and its log.
     /// They include the pipelines compiled before the bench measured.
     late_lines: Vec<String>,
+    /// Frame-generation telemetry (`DumpFacts["frame_gen"]`) from the last dump.
+    frame_gen: Option<Value>,
+    /// Low-latency telemetry (`DumpFacts["latency"]`) from the last dump.
+    latency: Option<Value>,
 }
 
 #[derive(Clone, Copy)]
@@ -928,6 +1013,8 @@ fn run_scene(
             .filter(|line| line.contains(kjk_game::LATE_PIPELINE))
             .map(str::to_string)
             .collect(),
+        frame_gen: last["facts"].get("frame_gen").cloned(),
+        latency: last["facts"].get("latency").cloned(),
     })
 }
 
@@ -1344,7 +1431,7 @@ pub fn bench(options: BenchOptions) -> ExitCode {
                         );
                     }
                 }
-                json!({
+                let mut row = json!({
                     "label": options.label,
                     "view_particles": particles,
                     "level_particles": level_particles,
@@ -1386,7 +1473,10 @@ pub fn bench(options: BenchOptions) -> ExitCode {
                     "gpu_ms": gpu_ms,
                     "gpu_fragments": measured.gpu("fragments"),
                     "cameras": measured.windows.last().map(|window| window["cameras"].clone()),
-                })
+                });
+                row["frame_gen"] = json!(measured.frame_gen);
+                row["latency"] = json!(measured.latency);
+                row
             }
             Err(error) => {
                 outln!("  {:<16} failed: {error}", scene.name);

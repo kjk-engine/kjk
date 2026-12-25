@@ -213,7 +213,7 @@ pub fn run(discovery: &Discovery, game: &str) -> ExitCode {
                     let acted = match viewer::scripted_clips(
                         &mut cache,
                         &resolver,
-                        (game, creature_type),
+                        creature_type,
                         &body,
                     ) {
                             Ok(acted) => acted,
@@ -260,18 +260,18 @@ pub fn run(discovery: &Discovery, game: &str) -> ExitCode {
                 };
                 death_census(&mut tally, (name, &instance.template), (&look, &body), |c, s| {
                     matches!(
-                        viewer::creature_clip(&mut cache, &resolver, game, &body, creature_type, c, s),
+                        viewer::creature_clip(&mut cache, &resolver, &body, creature_type, c, s),
                         Ok(Some(_))
                     )
                 });
                 if creature_type {
                     let at = format!("{name}:{}", instance.template);
-                    combat.add((&mut cache, &resolver, game), &look.body, &body, at);
+                    combat.add((&mut cache, &resolver), &look.body, &body, at);
                 }
                 if humanoid && creature_type {
                     creature_names_census(&mut tally, (name, &instance.template), &look, |n| {
                         matches!(
-                            viewer::creature_clip(&mut cache, &resolver, game, &body, false, n, n),
+                            viewer::creature_clip(&mut cache, &resolver, &body, false, n, n),
                             Ok(Some(_))
                         )
                     });
@@ -286,7 +286,6 @@ pub fn run(discovery: &Discovery, game: &str) -> ExitCode {
                     let found = viewer::creature_clip(
                         &mut cache,
                         &resolver,
-                        game,
                         &body,
                         creature_type,
                         clip_name,
@@ -364,7 +363,7 @@ pub fn run(discovery: &Discovery, game: &str) -> ExitCode {
             for instance in area.instances.iter().filter(|i| i.kind == Kind::Placeable) {
                 placeable_look(
                     &mut tally,
-                    (&mut cache, &resolver, game),
+                    (&mut cache, &resolver),
                     name,
                     instance,
                 );
@@ -383,7 +382,7 @@ pub fn run(discovery: &Discovery, game: &str) -> ExitCode {
                 };
                 if creature::creature_model(&look.model_type) {
                     let at = format!("{name}:{} (encounter)", spawn.template);
-                    combat.add((&mut cache, &resolver, game), &look.body, &body, at);
+                    combat.add((&mut cache, &resolver), &look.body, &body, at);
                 }
             }
         }
@@ -406,7 +405,7 @@ struct Combat(BTreeMap<String, (Vec<&'static str>, BTreeSet<String>)>);
 impl Combat {
     fn add(
         &mut self,
-        (cache, resolver, game): (&mut BTreeMap<String, Option<ModelIr>>, &Resolver, Game),
+        (cache, resolver): (&mut BTreeMap<String, Option<ModelIr>>, &Resolver),
         name: &str,
         body: &ModelIr,
         at: String,
@@ -418,7 +417,7 @@ impl Combat {
                 .copied()
                 .filter(|clip| {
                     !matches!(
-                        viewer::creature_clip(cache, resolver, game, body, true, clip, clip),
+                        viewer::creature_clip(cache, resolver, body, true, clip, clip),
                         Ok(Some(_))
                     )
                 })
@@ -452,7 +451,7 @@ const COMBAT_CLIPS: &[&str] =
 /// in its bind pose.
 fn placeable_look(
     tally: &mut Tally,
-    (cache, resolver, game): (&mut BTreeMap<String, Option<ModelIr>>, &Resolver, Game),
+    (cache, resolver): (&mut BTreeMap<String, Option<ModelIr>>, &Resolver),
     module: &str,
     instance: &asset_odyssey::module::Instance,
 ) {
@@ -466,7 +465,7 @@ fn placeable_look(
     let skinned = ir.meshes.iter().any(|mesh| mesh.skin.is_some());
     let kind = if skinned { "skinned" } else { "rigid" };
     let own = ir.animations.iter().any(|clip| clip.name == wanted);
-    let chain = !own && matches!(viewer::clip(cache, resolver, game, &ir, &wanted), Ok(Some(_)));
+    let chain = !own && matches!(viewer::clip(cache, resolver, &ir, &wanted), Ok(Some(_)));
     let found = match (own, chain) {
         (true, _) => "own",
         (false, true) => "through its supermodel",

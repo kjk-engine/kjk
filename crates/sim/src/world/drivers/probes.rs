@@ -1360,7 +1360,7 @@ fn guest_pushes() -> Result<String, String> {
         talk.next += 1;
         world.set_script_state(state);
         let story = Pending::new(STORY, script_ncs::vm::ObjectId(a.0));
-        scripts_of(&mut world).state.pending.push(story);
+        scripts_of(&mut world).state.pending.push_back(story);
         let mut last = first.clone();
         for _ in 0..STEPS {
             last = run(&mut world, &stand);
@@ -1472,7 +1472,7 @@ fn guest_private_scene_walks_and_resumes() -> Result<String, String> {
     scripts_of(&mut world)
         .state
         .pending
-        .push(Pending::new(STORY, guest_listener));
+        .push_back(Pending::new(STORY, guest_listener));
     let mut last = first.clone();
     for _ in 0..STEPS {
         last = run(&mut world, &stand);
@@ -1484,7 +1484,7 @@ fn guest_private_scene_walks_and_resumes() -> Result<String, String> {
     scripts_of(&mut world)
         .state
         .pending
-        .push(Pending::new(RESUME_FIRST_PC, owner));
+        .push_back(Pending::new(RESUME_FIRST_PC, owner));
     let mut after_resume = last.clone();
     for _ in 0..4 {
         after_resume = run(&mut world, &stand);
@@ -1717,7 +1717,7 @@ fn own_ai() -> Result<String, String> {
             state.patterns.insert(a.0, vec![(HEARD.to_string(), 1)]);
             state
                 .pending
-                .push(Pending::new(script, script_ncs::vm::ObjectId(caller.0)));
+                .push_back(Pending::new(script, script_ncs::vm::ObjectId(caller.0)));
         }
         // Queued and steered at any step: a deferred move is queued once its
         // delay ends, and may be over by the last.
@@ -1980,7 +1980,7 @@ fn scenario() -> Result<Ran, String> {
     for tick in 2..=51 {
         if tick == 30 {
             let check = Pending::new(PARTY, MODULE);
-            scripts_of(&mut world).state.pending.push(check);
+            scripts_of(&mut world).state.pending.push_back(check);
         }
         if tick >= 32 {
             // A scripted move 3 m off (`ActionMoveToPoint`'s goal).

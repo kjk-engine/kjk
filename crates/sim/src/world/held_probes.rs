@@ -114,7 +114,7 @@ fn run(world: &mut SimWorld, script: &str, steps: usize) -> String {
     let mut state = world.script_state().clone();
     state
         .pending
-        .push(Pending::new(script, crate::script::MODULE));
+        .push_back(Pending::new(script, crate::script::MODULE));
     world.set_script_state(state);
     let mut last = step(world);
     for _ in 1..steps {

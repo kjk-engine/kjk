@@ -57,7 +57,7 @@ use bevy::render::{Render, RenderApp, RenderSystems};
 
 use kjk_game::passes::{VolumetricsEnabled, VolumetricsPass};
 use kjk_game::rolloff::LightingMode;
-use kjk_game::scene::SceneContent;
+use kjk_game::scene::{PrimaryScene, primary_scene_changed};
 
 const SHADER: Handle<Shader> = crate::shaders::SKY_HAZE.handle();
 
@@ -119,10 +119,7 @@ impl Plugin for SkyHazePlugin {
         app.init_resource::<SkyHazeArea>()
             .init_resource::<SkyHazeFrame>()
             .add_plugins(ExtractResourcePlugin::<SkyHazeFrame>::default())
-            .add_systems(
-                Update,
-                load.run_if(resource_exists_and_changed::<SceneContent>),
-            )
+            .add_systems(Update, load.run_if(primary_scene_changed))
             .add_systems(
                 Last,
                 gather
@@ -158,12 +155,15 @@ impl Plugin for SkyHazePlugin {
     }
 }
 
-fn load(scene: Res<SceneContent>, mut area: ResMut<SkyHazeArea>) {
+fn load(primary: PrimaryScene, mut area: ResMut<SkyHazeArea>) {
     *area = SkyHazeArea {
         generation: area.generation.wrapping_add(1),
         ..default()
     };
-    let Some(look) = kjk_game::look_file::Look::area(scene.0.look.as_deref()) else {
+    let Some(scene) = primary.get() else {
+        return;
+    };
+    let Some(look) = kjk_game::look_file::Look::area(scene.look.as_deref()) else {
         return;
     };
     area.made_density = look.fog_grid.as_ref().map_or(
@@ -347,8 +347,14 @@ fn prepare(
     frame: Res<SkyHazeFrame>,
     mut pipeline: ResMut<Pipeline>,
     views: Query<(Entity, &ExtractedView), With<VolumetricsEnabled>>,
-    mut hazes: ResMut<ViewHazes>,
+    (live_views, mut hazes, mut pending): (
+        Option<Res<kjk_game::view_cache::LiveViews>>,
+        ResMut<ViewHazes>,
+        ResMut<SkyHazePending>,
+    ),
 ) {
+    kjk_game::view_cache::prune(&mut hazes.0, live_views.as_deref());
+    kjk_game::view_cache::prune(&mut pending.0, live_views.as_deref());
     if frame.look.is_none() || views.is_empty() {
         // An area without a haze, or a view without volumetrics, lets the
         // views' textures go.

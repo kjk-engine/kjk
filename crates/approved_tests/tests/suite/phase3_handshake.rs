@@ -525,6 +525,7 @@ fn duel_policy_refuses_client_mods_while_coop_accepts() {
         name: "host".into(),
         reconnect: None,
         client_mods: ClientModsSummary::default(),
+        target: Default::default(),
     };
     let guest = Credentials {
         name: "guest".into(),
@@ -605,6 +606,7 @@ fn connect_packet_fits_max_datagram_with_sixteen_long_client_mod_ids() {
         name: "player-with-sixteen-client-mods".into(),
         reconnect: Some(0xDEAD_BEEF_CAFE_BABE),
         client_mods: ClientModsSummary::from_ids(&long_ids),
+        target: Default::default(),
     };
     assert_eq!(creds.client_mods.count, 16);
 
@@ -661,6 +663,7 @@ fn server_duel_policy_refuses_guest_and_lobby_receives_client_mod_names_reliably
         name: name.into(),
         reconnect: None,
         client_mods: ClientModsSummary::from_ids(mods),
+        target: Default::default(),
     };
 
     // Case 1: duel server (`allow_client_mods = false`) refuses guest with client-only mods.
@@ -1240,6 +1243,7 @@ fn stacked_module_archives_refuse_join_on_lower_copy_diff_and_lips_checks_restyp
             name: "peer".into(),
             reconnect: None,
             client_mods: ClientModsSummary::default(),
+            target: Default::default(),
         };
         let refusal = Credentials::check(&creds(host_world), &creds(guest_world))
             .expect_err("join must be refused when stacked module conversations differ");

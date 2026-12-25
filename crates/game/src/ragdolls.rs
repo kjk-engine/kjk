@@ -58,6 +58,9 @@ const WAIST_COLLAPSE_MS: f64 = 120.0;
 const DEFER_MAX_MS: f64 = 150.0;
 /// How much of the killing blow (`blow`) is upward.
 const BLOW_LIFT: f32 = 0.15;
+/// How long a living body takes to ease from its fall's last pose into its
+/// own pose as it gets up (ms, `Ragdolls::rise_eased`).
+pub(crate) const RISE_MS: f64 = 300.0;
 
 /// How strongly a body still follows its death animation `since_ms` into
 /// it (`length_ms` long).
@@ -830,6 +833,17 @@ struct Fall {
     cut_locals: Option<Vec<Frame>>,
 }
 
+/// A living body getting up from its fall (`Ragdolls::rise_eased`): its
+/// doll, its parts' and riders' last places (game space), and when it began
+/// to get up (ms). The drawn body eases from those places into the pose its
+/// own animation gives it over `RISE_MS` (`ease_up`).
+struct Rise {
+    doll: Arc<Doll>,
+    body: Vec<(usize, Side, Frame)>,
+    riders: Vec<(usize, Side, Frame)>,
+    from_ms: f64,
+}
+
 /// A body model's ragdoll: its template, and its skeleton's rest pose (each
 /// node's parent and place on it), which the ragdoll's poses are drawn on.
 pub struct Doll {
@@ -860,6 +874,16 @@ pub struct Dying {
     pub length_ms: Option<f64>,
 }
 
+/// Reusable scratch buffers for `ease_up`, avoiding per-frame allocations
+/// while living bodies ease out of ragdolls.
+#[derive(Default)]
+struct RiseScratch {
+    fallen: Vec<Option<Frame>>,
+    locals: Vec<Frame>,
+    posed: Vec<Frame>,
+    mixed: Vec<Frame>,
+}
+
 /// Every ragdoll of a world.
 #[derive(Default)]
 pub struct Ragdolls {
@@ -868,6 +892,11 @@ pub struct Ragdolls {
     /// skeleton has no ragdoll).
     dolls: BTreeMap<(String, &'static str), Option<Arc<Doll>>>,
     falls: BTreeMap<SimId, Fall>,
+    /// Living bodies getting up from their falls, by character
+    /// (`rise_eased`).
+    rises: BTreeMap<SimId, Rise>,
+    /// Scratch buffers reused across frames by `ease_up`.
+    rise_scratch: RiseScratch,
     /// A floor put under a level that has no faces (the course's boxes).
     floor: bool,
     stepped_ms: Option<f64>,
@@ -1068,10 +1097,39 @@ impl Ragdolls {
         Some((self.world.active_solids(fall.id), fall.pos_nodes.as_deref()))
     }
 
-    /// Lets `id`'s fall go, if it has one.
+    /// Lets `id`'s fall go at once, if it has one, and ends any rise from
+    /// one.
     pub fn rise(&mut self, id: SimId) {
         if let Some(fall) = self.falls.remove(&id) {
             self.world.remove(fall.id);
+        }
+        self.rises.remove(&id);
+    }
+
+    /// Lets the fall of `id`, a living body, go as the body gets up at `ms`
+    /// (ms), if it has one. The drawn body then eases from where its fall
+    /// left it into the pose its own animation gives it, over `RISE_MS`
+    /// (`draw`). A body thrown by a blast falls so while it is down, and
+    /// gets up from the ground where it lies. A fall that a cut split goes at
+    /// once.
+    pub fn rise_eased(&mut self, id: SimId, ms: f64) {
+        let Some(fall) = self.falls.remove(&id) else {
+            return;
+        };
+        let whole = !self.world.is_sliced(fall.id);
+        let body = self.world.body_frames(fall.id);
+        let riders = self.world.rider_frames(fall.id).unwrap_or_else(Vec::new);
+        self.world.remove(fall.id);
+        if let (true, Some(body)) = (whole, body) {
+            self.rises.insert(
+                id,
+                Rise {
+                    doll: fall.doll,
+                    body,
+                    riders,
+                    from_ms: ms,
+                },
+            );
         }
     }
 
@@ -1122,6 +1180,12 @@ impl Ragdolls {
         if let Some(fall) = self.falls.get(&id) {
             self.world.add_extra_solid(fall.id, orig_part, side, solid);
         }
+    }
+
+    /// Takes over the dolls that `other` fitted. They fit the body models, and
+    /// do not depend on what happened in the world.
+    pub fn take_dolls(&mut self, other: &mut Ragdolls) {
+        self.dolls = std::mem::take(&mut other.dolls);
     }
 
     /// A humanoid body's doll, by KOTOR's humanoid plan, fitted once per model.
@@ -1694,6 +1758,13 @@ impl Ragdolls {
         StrikeCut::Immediate(pending, ahead)
     }
 
+    /// The world position of an active ragdoll's pelvis (part 0),
+    /// or `None` when `id` has no ragdoll.
+    pub fn pelvis(&self, id: SimId) -> Option<Vec3> {
+        let fall = self.falls.get(&id)?;
+        self.world.root_translation(fall.id)
+    }
+
     /// Places all fallen bodies (both original `-`-side nodes and `+`-side
     /// sibling nodes) as their ragdolls lie.
     pub fn draw<'a>(
@@ -1703,6 +1774,21 @@ impl Ragdolls {
         transforms: &mut Query<&mut Transform>,
     ) {
         for (id, root, nodes) in bodies {
+            if let Some(from_ms) = self.rises.get(&id).map(|rise| rise.from_ms) {
+                let share = ((ms - from_ms) / RISE_MS) as f32;
+                if share >= 1.0 || self.falls.contains_key(&id) {
+                    self.rises.remove(&id);
+                } else if let Some(rise) = self.rises.get(&id) {
+                    ease_up(
+                        rise,
+                        share.max(0.0),
+                        (root, nodes),
+                        &mut self.rise_scratch,
+                        transforms,
+                    );
+                    continue;
+                }
+            }
             let Some(fall) = self.falls.get_mut(&id) else {
                 continue;
             };
@@ -1797,6 +1883,95 @@ enum StrikeCut {
     None,
     Immediate(PendingSlice, f32),
     Deferred(PendingSlice),
+}
+
+/// Draws a living body getting up from its fall, `share` of the way from
+/// where its fall left it (at 0) to the pose its own animation gave it this
+/// frame (at 1, its nodes' transforms as posed, `rise`). Both poses are
+/// taken in the body's model space as its root now stands, so the body also
+/// moves from where its fall lay to where it stands. Each node the fall
+/// placed (a part or a rider) has its place and turn there mixed, eased in
+/// and out, and its local transform written from the mix.
+///
+/// Every other node keeps its local transform as posed and is carried by
+/// the node above it. A mix of two places in model space is not where a
+/// node hangs from a mix of its parent's, so writing every node from such
+/// a mix would bring each node nearer its parent than it hangs. A node no
+/// clip puts back each frame (`cast::held_nodes`) would keep that, and be
+/// mixed again from it on the next frame. Sith armour's `necklwr_g` is such
+/// a node and carries the helmet, which would sink into the chest as the
+/// soldier got up.
+fn ease_up(
+    rise: &Rise,
+    share: f32,
+    (root, nodes): (Entity, &[Entity]),
+    scratch: &mut RiseScratch,
+    transforms: &mut Query<&mut Transform>,
+) {
+    let Doll { template, rest } = &*rise.doll;
+    let Ok(root_now) = transforms.get(root) else {
+        return;
+    };
+    let to_model = Frame::new(root_now.translation, root_now.rotation).inverse();
+    scratch.fallen.clear();
+    scratch.fallen.resize(rest.len(), None);
+    for &(part, side, place) in &rise.body {
+        if side == Side::Neg
+            && let Some(part) = template.parts.get(part)
+            && let Some(slot) = scratch.fallen.get_mut(part.node)
+        {
+            *slot = Some(to_model.then(place));
+        }
+    }
+    for (rider, &(_, side, place)) in template.riders.iter().zip(&rise.riders) {
+        if side == Side::Neg
+            && let Some(slot) = scratch.fallen.get_mut(rider.node)
+        {
+            *slot = Some(to_model.then(place).then(rider.on_part));
+        }
+    }
+    scratch.locals.clear();
+    scratch.posed.clear();
+    scratch.mixed.clear();
+    for (index, &(parent, translation, rotation)) in rest.iter().enumerate() {
+        let rest_local = Frame::new(translation, rotation);
+        let local = nodes
+            .get(index)
+            .and_then(|&entity| transforms.get(entity).ok())
+            .map_or(rest_local, |t| Frame::new(t.translation, t.rotation));
+        let above = parent
+            .and_then(|parent| scratch.posed.get(parent).copied())
+            .unwrap_or(Frame::IDENTITY);
+        scratch.locals.push(local);
+        scratch.posed.push(above.then(local));
+    }
+    let w = share * share * (3.0 - 2.0 * share);
+    // Parents first: each node's place in model space as the rise draws it,
+    // writing back local transforms for the nodes the fall placed.
+    for (index, &(parent, _, _)) in rest.iter().enumerate() {
+        let above = parent
+            .and_then(|parent| scratch.mixed.get(parent).copied())
+            .unwrap_or(Frame::IDENTITY);
+        let here = match scratch.fallen.get(index).copied().flatten() {
+            Some(from) => {
+                let to = scratch.posed[index];
+                let here = Frame::new(
+                    from.translation.lerp(to.translation, w),
+                    from.rotation.slerp(to.rotation, w).normalize(),
+                );
+                let local = above.inverse().then(here);
+                if let Some(&entity) = nodes.get(index)
+                    && let Ok(mut t) = transforms.get_mut(entity)
+                {
+                    t.translation = local.translation;
+                    t.rotation = local.rotation;
+                }
+                here
+            }
+            None => above.then(scratch.locals[index]),
+        };
+        scratch.mixed.push(here);
+    }
 }
 
 /// Reconstructs model-space node poses from world-space ragdoll part frames

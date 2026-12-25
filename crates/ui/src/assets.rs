@@ -4,6 +4,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::thread::JoinHandle;
 
 use crate::draw::{Sizing, TextureId, Textures};
 use crate::raster::Pixels;
@@ -19,7 +20,7 @@ use fmt_odyssey::texture::{Texture, texture_txi};
 use fmt_odyssey::tlk::Tlk;
 use fmt_odyssey::twoda::TwoDa;
 use fmt_odyssey::txi::Txi;
-use vfs::resolver::{Location, Resolver, TextureQuality};
+use vfs::resolver::{Location, ResolveError, Resolver, TextureQuality};
 use vfs::{DirIndex, Discovery, Game};
 
 type ParsedModLayer = (String, String, layout_files::File);
@@ -410,6 +411,9 @@ pub struct GuiAssets {
     index: Arc<DirIndex>,
     base: Resolver,
     module: Option<String>,
+    /// The files of the modules that the player may enter next
+    /// (`expect_modules`).
+    next: BTreeMap<String, JoinHandle<Result<Resolver, ResolveError>>>,
     /// Items looked up so far, by template.
     items: BTreeMap<String, Option<ItemLook>>,
     /// What fills an item's name and description in (`fill_items`), and
@@ -613,6 +617,7 @@ impl GuiAssets {
             skin: None,
             index,
             module: None,
+            next: BTreeMap::new(),
             items: BTreeMap::new(),
             item_words: None,
             item_owners: None,
@@ -946,6 +951,7 @@ impl GuiAssets {
         self.code_page = code_page(self.tlk.as_deref());
         self.resolver = base.clone();
         self.base = base;
+        self.next.clear();
         if let Some(skin_resolver) = skin_base {
             self.skin_overlay_stamp = new_skin_stamp;
             let skin_game = self
@@ -1005,6 +1011,7 @@ impl GuiAssets {
         self.code_page = code_page(self.tlk.as_deref());
         self.resolver = base.clone();
         self.base = base;
+        self.next.clear();
         self.module = None;
         self.items.clear();
         self.item_owners = None;
@@ -1640,7 +1647,8 @@ impl GuiAssets {
         if self.module.as_deref() == Some(module) {
             return;
         }
-        match self.base.with_module(&self.index, module) {
+        let expected = self.next.remove(module).and_then(|read| read.join().ok());
+        match expected.unwrap_or_else(|| self.base.with_module(&self.index, module)) {
             Ok(resolver) => {
                 self.resolver = resolver;
                 self.module = Some(module.to_string());
@@ -1650,6 +1658,23 @@ impl GuiAssets {
                 self.release_module_art();
             }
             Err(error) => self.module = Some(format!("{module}: {error}")),
+        }
+    }
+
+    /// `modules` are all that the player may enter next without a loading
+    /// screen. Another thread reads their files, so that `enter_module` does
+    /// not take several milliseconds then.
+    pub fn expect_modules(&mut self, modules: &[&str]) {
+        self.next
+            .retain(|module, _| modules.contains(&module.as_str()));
+        for &module in modules {
+            if self.next.contains_key(module) || self.module.as_deref() == Some(module) {
+                continue;
+            }
+            let (base, index) = (self.base.clone(), self.index.clone());
+            let name = module.to_string();
+            let read = std::thread::spawn(move || base.with_module(&index, &name));
+            self.next.insert(module.to_string(), read);
         }
     }
 
@@ -1959,6 +1984,24 @@ impl GuiAssets {
             }
         };
         self.portrait(row?, step)
+    }
+
+    /// A creature's portrait at dark step `step`. `row` is the
+    /// `portraits.2da` row the creature's facts name (the sim's
+    /// `ObjectData::portrait`), read from the template it was made from,
+    /// which may be another module's. When the facts name none, the
+    /// portrait is that of `template` (`portrait_of`), read from the files
+    /// of the module entered.
+    pub fn creature_portrait(
+        &mut self,
+        template: &str,
+        row: Option<u16>,
+        step: u8,
+    ) -> Option<String> {
+        match row {
+            Some(row) => self.portrait(usize::from(row), step),
+            None => self.portrait_of(template, step),
+        }
     }
 
     /// `portraits.2da` row `row`'s portrait at dark step `step`

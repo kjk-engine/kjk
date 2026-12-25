@@ -2,6 +2,7 @@
 //! `ForceLeap` ballistic arcs, `ModNavGoals` steering helpers, and replicated
 //! paired combat choreography exchanges (`CombatExchange`, PR 5.4).
 
+use crate::math::DetFloat as _;
 use std::collections::BTreeMap;
 
 use bevy_ecs::prelude::*;
@@ -33,7 +34,7 @@ pub const DEFAULT_KOTOR_RUN_MPS: f32 = 4.0;
 pub const GROUND_NAV_TURN_DEG_S: f32 = 540.0;
 
 /// Minimum horizontal step considered actual motion (units).
-const GROUND_NAV_MOVE_EPS: f32 = 1e-4;
+pub(super) const GROUND_NAV_MOVE_EPS: f32 = 1e-4;
 
 /// Maximum `ForceLeap` reach (metres).
 const FORCE_LEAP_MAX_RANGE_M: f32 = 30.0;
@@ -204,7 +205,7 @@ pub fn wrap_deg(deg: f32) -> f32 {
 /// [`GROUND_NAV_TURN_DEG_S`].
 pub fn turn_yaw_toward(current_deg: f32, target_deg: f32, dt_s: f32) -> f32 {
     let delta = wrap_deg(target_deg - current_deg);
-    let max_step = GROUND_NAV_TURN_DEG_S * dt_s.max(0.0);
+    let max_step = GROUND_NAV_TURN_DEG_S * dt_s.fmax(0.0);
     wrap_deg(current_deg + delta.clamp(-max_step, max_step))
 }
 
@@ -239,7 +240,7 @@ pub fn kotor_speed_multiplier(
     now: u64,
     book: &rules::RuleBook,
 ) -> f32 {
-    let ja = ps.run_speed / book.movement.ground.base_speed.max(1.0);
+    let ja = ps.run_speed / book.movement.ground.base_speed.fmax(1.0);
     let mut mult = effects::kotor_multiplier_with_rules(fighter, ja, now, book);
 
     // If `force.speed_until > now` without a scripted `Modifies::Speed` effect
@@ -251,7 +252,7 @@ pub fn kotor_speed_multiplier(
             .scripted(crate::combat::force::Power::Speed, now)
     {
         let speed_boost = book.walking.pace.most_multiplier;
-        mult = mult.max(speed_boost);
+        mult = mult.fmax(speed_boost);
     }
 
     // Respect TSL `Modifies::Fury` movement speed boost even when applied
@@ -316,7 +317,7 @@ pub(crate) fn actor_link_caps(
             true,
             book,
         ),
-        None => (ps.run_speed * UNIT).max(book.walking.pace.least_run),
+        None => (ps.run_speed * UNIT).fmax(book.walking.pace.least_run),
     };
     if legless || walk_only || stealth_walk {
         let walk_mps = match rates {
@@ -327,9 +328,9 @@ pub(crate) fn actor_link_caps(
                 false,
                 book,
             ),
-            None => (run_mps * 0.5).max(book.walking.pace.least_walk),
+            None => (run_mps * 0.5).fmax(book.walking.pace.least_walk),
         };
-        return (collision::nav::LinkCaps::DROPS_ONLY, walk_mps.max(1.0));
+        return (collision::nav::LinkCaps::DROPS_ONLY, walk_mps.fmax(1.0));
     }
     (collision::nav::LinkCaps::with_run_speed(run_mps), run_mps)
 }
@@ -374,7 +375,7 @@ pub(super) fn cancel_nav_goal_on_manual_input(
 /// keyed walk to the exposed wires met a steep face 0.4 m north of a corner
 /// of its route. The player then slid east along the face's edge and never
 /// reached the wires.
-fn floor_z_at(
+pub(super) fn floor_z_at(
     level: &super::Level,
     world: &dyn CollisionWorld,
     origin: Vec3,
@@ -521,7 +522,7 @@ pub(crate) fn waist_passes(world: &dyn CollisionWorld, from: Vec3, to: Vec3) -> 
 /// Attempts a horizontal step `[dx, dy]` (units) from `origin` with step-up,
 /// collision sweep, and walkmesh clamping. Returns `(new_origin, hit_normal)` if
 /// the step succeeds (possibly shortened by collision).
-fn try_ground_step(
+pub(super) fn try_ground_step(
     level: &super::Level,
     world: &dyn CollisionWorld,
     origin: Vec3,
@@ -671,8 +672,11 @@ fn slide_ends_near(
     let half = book.movement.body.half_width;
     let scale = half / length;
     let (end, _) = try_ground_step(level, world, origin, sdx * scale, sdy * scale, maxs_z, book);
-    let gone = (end[0] - origin[0]).powi(2) + (end[1] - origin[1]).powi(2);
-    gone < (half * 0.5).powi(2)
+    let gx = end[0] - origin[0];
+    let gy = end[1] - origin[1];
+    let gone = gx * gx + gy * gy;
+    let half_step = half * 0.5;
+    gone < half_step * half_step
 }
 
 /// How many spots along the wall, to each side, `round_wall_end` looks at.
@@ -812,7 +816,7 @@ pub(crate) fn step_grounded_actor(
     let airborne_above_floor = (ps.ground.is_none() || unsupported)
         && floor_here.is_none_or(|fz| ps.origin[2] > fz + (0.05 / UNIT));
     if airborne_above_floor && dt_s > 0.0 {
-        let vz = (ps.velocity[2].min(0.0)) - ps.gravity * dt_s;
+        let vz = (ps.velocity[2].fmin(0.0)) - ps.gravity * dt_s;
         let dz = vz * dt_s;
         let half = book.movement.body.half_width * UNIT;
         let shape = Shape::Upright(Extents {
@@ -884,7 +888,12 @@ pub(crate) fn step_grounded_actor(
 
     // If blocked or walkmesh-clamped on full step, project onto wall tangent or
     // axis-aligned slide so movement glides smoothly along walls & mesh edges.
-    let moved_sq = (next[0] - ps.origin[0]).powi(2) + (next[1] - ps.origin[1]).powi(2);
+    let dist_sq_xy = |p: [f32; 3]| {
+        let px = p[0] - ps.origin[0];
+        let py = p[1] - ps.origin[1];
+        px * px + py * py
+    };
+    let moved_sq = dist_sq_xy(next);
     let want_sq = dx * dx + dy * dy;
     if want_sq > GROUND_NAV_MOVE_EPS && moved_sq < want_sq * 0.25 {
         if let Some(n) = hit_normal {
@@ -898,8 +907,7 @@ pub(crate) fn step_grounded_actor(
                     let sdy = dy - dot * ny;
                     let (slide_pos, _) =
                         try_ground_step(level, world, ps.origin, sdx, sdy, maxs_z, book);
-                    let slide_sq = (slide_pos[0] - ps.origin[0]).powi(2)
-                        + (slide_pos[1] - ps.origin[1]).powi(2);
+                    let slide_sq = dist_sq_xy(slide_pos);
                     if slide_sq > moved_sq {
                         next = slide_pos;
                         slid = true;
@@ -910,12 +918,12 @@ pub(crate) fn step_grounded_actor(
             }
         }
         // Walkmesh edge fallback: try X-only and Y-only projections.
-        let best_sq = (next[0] - ps.origin[0]).powi(2) + (next[1] - ps.origin[1]).powi(2);
+        let best_sq = dist_sq_xy(next);
         if best_sq < want_sq * 0.1 {
             let (cand_x, _) = try_ground_step(level, world, ps.origin, dx, 0.0, maxs_z, book);
             let (cand_y, _) = try_ground_step(level, world, ps.origin, 0.0, dy, maxs_z, book);
-            let sq_x = (cand_x[0] - ps.origin[0]).powi(2) + (cand_x[1] - ps.origin[1]).powi(2);
-            let sq_y = (cand_y[0] - ps.origin[0]).powi(2) + (cand_y[1] - ps.origin[1]).powi(2);
+            let sq_x = dist_sq_xy(cand_x);
+            let sq_y = dist_sq_xy(cand_y);
             if sq_x >= sq_y && sq_x > best_sq {
                 next = cand_x;
                 slid = true;
@@ -931,7 +939,7 @@ pub(crate) fn step_grounded_actor(
     // when the wall holds it almost still. It also does so when its slide
     // along the wall ends within half a body (`slide_ends_near`), because
     // such a slide leads nowhere.
-    let best_sq = (next[0] - ps.origin[0]).powi(2) + (next[1] - ps.origin[1]).powi(2);
+    let best_sq = dist_sq_xy(next);
     if keyed
         && want_sq > GROUND_NAV_MOVE_EPS
         && (best_sq < want_sq * 0.1 || slide_ends)
@@ -953,7 +961,7 @@ pub(crate) fn step_grounded_actor(
         && floor_z_at(level, world, next, maxs_z, book).is_none()
         && solid_floor_z_at(world, next, maxs_z, book).is_none()
     {
-        let fall_vz = ps.velocity[2].min(0.0) - ps.gravity * dt_s;
+        let fall_vz = ps.velocity[2].fmin(0.0) - ps.gravity * dt_s;
         let dz = fall_vz * dt_s;
         let half = book.movement.body.half_width * UNIT;
         let shape = Shape::Upright(Extents {
@@ -1039,7 +1047,7 @@ pub(crate) fn start_force_leap(
     let flat_dist_units = math::flat_length(delta);
     let dist_m = flat_dist_units * UNIT;
     let max_range = if c.range_m > 0.0 && c.range_m.is_finite() {
-        c.range_m.min(FORCE_LEAP_MAX_RANGE_M)
+        c.range_m.fmin(FORCE_LEAP_MAX_RANGE_M)
     } else {
         FORCE_LEAP_MAX_RANGE_M
     };
@@ -1063,7 +1071,7 @@ pub(crate) fn start_force_leap(
     }
 
     // Landing spot: melee standoff in front of target, clamped onto walkmesh.
-    let standoff_units = (FORCE_LEAP_STANDOFF_M / UNIT).min(flat_len * 0.5);
+    let standoff_units = (FORCE_LEAP_STANDOFF_M / UNIT).fmin(flat_len * 0.5);
     let raw_land = [
         target_origin[0] - flat[0] * standoff_units,
         target_origin[1] - flat[1] * standoff_units,
@@ -1172,7 +1180,7 @@ pub(crate) fn start_force_leap(
         .0
         .remove(&c.actor);
 
-    let dur_s = (duration_ms as f32 / 1000.0).max(0.05);
+    let dur_s = (duration_ms as f32 / 1000.0).fmax(0.05);
     let vx = (land_origin[0] - start_origin[0]) / dur_s;
     let vy = (land_origin[1] - start_origin[1]) / dur_s;
     let vz = (land_origin[2] - start_origin[2] + 4.0 * apex_units) / dur_s;
@@ -1226,7 +1234,7 @@ pub(crate) fn step_force_leap(
     let elapsed = now.saturating_sub(arc.start_ms);
     let dur = u64::from(arc.duration_ms.max(1));
     let t = (elapsed as f32 / dur as f32).clamp(0.0, 1.0);
-    let dt_s = (msec as f32 / 1000.0).max(1e-4);
+    let dt_s = (msec as f32 / 1000.0).fmax(1e-4);
 
     let desired = [
         arc.start_origin[0] + (arc.land_origin[0] - arc.start_origin[0]) * t,
@@ -1313,7 +1321,7 @@ pub(crate) fn step_link_arc(
     let elapsed = now.saturating_sub(crossing.phase_since_ms);
     let dur = u64::from(crossing.arc_duration_ms.max(1));
     let t = (elapsed as f32 / dur as f32).clamp(0.0, 1.0);
-    let dt_s = (msec as f32 / 1000.0).max(1e-4);
+    let dt_s = (msec as f32 / 1000.0).fmax(1e-4);
 
     let x = crossing.arc_start[0] + (crossing.land[0] - crossing.arc_start[0]) * t;
     let y = crossing.arc_start[1] + (crossing.land[1] - crossing.arc_start[1]) * t;
@@ -1323,13 +1331,14 @@ pub(crate) fn step_link_arc(
         collision::nav::LinkKind::Jump => {
             let z_peak = crossing
                 .arc_apex_units
-                .max(z0.max(z1) + book.walking.links.arc_lip_m / UNIT);
-            let a = (z_peak - z0).max(0.0);
-            let b = (z_peak - z1).max(0.0);
+                .fmax(z0.fmax(z1) + book.walking.links.arc_lip_m / UNIT);
+            let a = (z_peak - z0).fmax(0.0);
+            let b = (z_peak - z1).fmax(0.0);
             let s = a.sqrt() + b.sqrt();
             if s > 1e-4 {
                 let t_up = a.sqrt() / s;
-                z_peak - (s * (t - t_up)).powi(2)
+                let arc = s * (t - t_up);
+                z_peak - arc * arc
             } else {
                 z0 + (z1 - z0) * t
             }
@@ -1543,6 +1552,9 @@ pub(crate) fn on_locomotion_mode_switch(world: &mut World, entering_ground_nav: 
     let mut q = world.query::<(&super::Id, &mut Player, &mut Fighting)>();
     for (id, mut player, mut fighting) in q.iter_mut(world) {
         let ps = &mut player.0;
+        // A pushed body stops where it is. The other way to move does not
+        // slide a body (`world::slide`).
+        super::slide::end(ps);
         let was_crossing = had_link
             .get(&id.0.0)
             .is_some_and(|c| c.phase != walk::LinkPhase::Approach)
@@ -1572,7 +1584,7 @@ pub(crate) fn on_locomotion_mode_switch(world: &mut World, entering_ground_nav: 
                 } else {
                     let dx = crossing.land[0] - crossing.leave[0];
                     let dy = crossing.land[1] - crossing.leave[1];
-                    let len = (dx * dx + dy * dy).sqrt().max(f32::EPSILON);
+                    let len = (dx * dx + dy * dy).sqrt().fmax(f32::EPSILON);
                     let back = [
                         crossing.leave[0] - (dx / len) * 24.0,
                         crossing.leave[1] - (dy / len) * 24.0,

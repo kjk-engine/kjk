@@ -9,7 +9,8 @@
 //! And each placeable's and door's action points (`ObjectData::use_points`):
 //! the two use positions its walkmesh keeps (`<model>.pwk`, a door's closed
 //! `<model>0.dwk`). And each placeable's drawn meshes, as boxes
-//! (`ObjectData::drawn`).
+//! (`ObjectData::drawn`). And how long each door takes to open before a
+//! body can pass it (`ObjectData::open_ms`, `door_open_ms`).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -17,8 +18,10 @@ use std::sync::Arc;
 use asset_odyssey::module::{AreaIr, Kind, Source};
 use fmt_odyssey::ResType;
 use fmt_odyssey::bwm::Walkmesh;
-use fmt_odyssey::mdl::Model;
+use fmt_odyssey::mdl::{Model, Timing};
 use sim::module::{Bulk, ModuleData, Placement, Ways};
+
+use crate::sim_bounds::SimBoundsCtx;
 
 /// How far off its closed doorway an open walkmesh's middle must stand to
 /// open to a side (metres): a swung leaf's is half its width out.
@@ -29,11 +32,16 @@ const SUPERMODELS: usize = 4;
 
 /// Sets the ways of `data`'s doors, placed as `area` places them (the
 /// placements in its instances' order).
-pub(crate) fn fill(source: &dyn Source, data: &mut ModuleData, area: &AreaIr) {
+pub(crate) fn fill(
+    source: &dyn Source,
+    data: &mut ModuleData,
+    area: &AreaIr,
+    bounds: Option<SimBoundsCtx<'_>>,
+) {
     let mut known: BTreeMap<&str, Ways> = BTreeMap::new();
     let mut points: BTreeMap<&str, Vec<[f32; 3]>> = BTreeMap::new();
     let mut door_points: BTreeMap<&str, Vec<[f32; 3]>> = BTreeMap::new();
-    let mut door_open_ms: BTreeMap<&str, u16> = BTreeMap::new();
+    let mut open_ms: BTreeMap<&str, u16> = BTreeMap::new();
     let mut clips: BTreeMap<&str, Vec<(u16, u32)>> = BTreeMap::new();
     let mut drawn: BTreeMap<&str, Arc<[Bulk]>> = BTreeMap::new();
     for (placement, instance) in data.placements.iter_mut().zip(&area.instances) {
@@ -42,14 +50,19 @@ pub(crate) fn fill(source: &dyn Source, data: &mut ModuleData, area: &AreaIr) {
         };
         match instance.kind {
             Kind::Door => {
-                facts.ways = *known.entry(model).or_insert_with(|| ways(source, model));
+                facts.ways = *known
+                    .entry(model)
+                    .or_insert_with(|| ways(source, model, bounds));
                 facts.use_points = door_points
                     .entry(model)
                     .or_insert_with(|| door_use_points(source, model))
                     .clone();
-                facts.open_ms = *door_open_ms
-                    .entry(model)
-                    .or_insert_with(|| clip_ms(source, model, "opening1").unwrap_or(0));
+                facts.open_ms = *open_ms.entry(model).or_insert_with(|| match bounds {
+                    Some(ctx) => {
+                        ctx.door_open_ms(model, || door_open_ms(&model_clips(source, model)))
+                    }
+                    None => door_open_ms(&model_clips(source, model)),
+                });
             }
             Kind::Placeable => {
                 facts.use_points = points
@@ -58,15 +71,37 @@ pub(crate) fn fill(source: &dyn Source, data: &mut ModuleData, area: &AreaIr) {
                     .clone();
                 facts.drawn = drawn
                     .entry(model)
-                    .or_insert_with(|| drawn_boxes(source, model))
+                    .or_insert_with(|| drawn_boxes_cached(source, model, bounds))
                     .clone();
                 facts.transitions = clips
                     .entry(model)
-                    .or_insert_with(|| transitions(source, model))
+                    .or_insert_with(|| transitions_cached(source, model, bounds))
                     .clone();
             }
             _ => {}
         }
+    }
+}
+
+pub(crate) fn drawn_boxes_cached(
+    source: &dyn Source,
+    model: &str,
+    bounds: Option<SimBoundsCtx<'_>>,
+) -> Arc<[Bulk]> {
+    match bounds {
+        Some(ctx) => ctx.drawn_boxes(model, || drawn_boxes(source, model)),
+        None => drawn_boxes(source, model),
+    }
+}
+
+pub(crate) fn transitions_cached(
+    source: &dyn Source,
+    model: &str,
+    bounds: Option<SimBoundsCtx<'_>>,
+) -> Vec<(u16, u32)> {
+    match bounds {
+        Some(ctx) => ctx.transitions(model, || transitions(source, model)),
+        None => transitions(source, model),
     }
 }
 
@@ -97,49 +132,80 @@ pub(crate) fn drawn_boxes(source: &dyn Source, model: &str) -> Arc<[Bulk]> {
         .collect()
 }
 
-/// All `(lowercase_clip_name, length_seconds)` on `model` or its supermodels.
-fn clip_lengths(source: &dyn Source, model: &str) -> Vec<(String, f32)> {
-    let mut lengths: Vec<(String, f32)> = Vec::new();
+/// Every clip on `model` or its supermodels, the model's own first, each
+/// named in lowercase.
+fn model_clips(source: &dyn Source, model: &str) -> Vec<Timing> {
+    let mut clips: Vec<Timing> = Vec::new();
     let mut next = Some(model.to_ascii_lowercase());
     for _ in 0..=SUPERMODELS {
         let Some(at) = next.take() else {
             break;
         };
-        let Some((supermodel, clips)) = source
+        let Some((supermodel, own)) = source
             .read(&at, ResType::MDL)
             .and_then(|mdl| Model::timings(&mdl).ok())
         else {
             break;
         };
-        lengths.extend(
-            clips
-                .into_iter()
-                .map(|clip| (clip.name.to_ascii_lowercase(), clip.length)),
-        );
+        clips.extend(own.into_iter().map(|clip| Timing {
+            name: clip.name.to_ascii_lowercase(),
+            ..clip
+        }));
         next = supermodel
             .map(|name| name.trim().to_ascii_lowercase())
             .filter(|name| !name.is_empty() && name != "null" && *name != at);
     }
-    lengths
+    clips
 }
 
-/// Duration (ms) of clip `name` on `model` or its supermodels, if found.
-fn clip_ms(source: &dyn Source, model: &str, name: &str) -> Option<u16> {
-    let (_, seconds) = clip_lengths(source, model)
-        .into_iter()
-        .find(|(clip, _)| clip == name)?;
-    Some((seconds * 1000.0).round().clamp(0.0, f32::from(u16::MAX)) as u16)
+/// How long a door takes to open before a body can pass it, in ms
+/// (`ObjectData::open_ms`). `clips` are the clips of the door's model and
+/// its supermodels, the model's own first. The time runs from the start of
+/// the first clip named `opening1` to its first event that swaps the door's
+/// walkmesh, or to the clip's end when it has no such event. A door with no
+/// `opening1` clip opens at once (0).
+///
+/// Both games keep a door's closed walkmesh while it opens. They put in the
+/// open walkmesh when the door's model sends an event named `door`, or an
+/// event named `done` followed by the name of an opening or closing clip.
+/// The engine sends that second event when a clip ends. Manaan's heavy
+/// doors (`dor_lma01`) play a 4.1 s clip whose `door` event comes at 0.9 s,
+/// so a body passes them 0.9 s after they start to open.
+pub fn door_open_ms(clips: &[Timing]) -> u16 {
+    let Some(opening) = clips
+        .iter()
+        .find(|clip| clip.name.eq_ignore_ascii_case("opening1"))
+    else {
+        return 0;
+    };
+    let seconds = opening
+        .events
+        .iter()
+        .filter(|(_, event)| swaps_walkmesh(event))
+        .map(|&(at, _)| at)
+        .fold(opening.length, sim::math::fmin);
+    (seconds * 1000.0).round().clamp(0.0, f32::from(u16::MAX)) as u16
+}
+
+/// Whether a model event named `event` swaps a door's walkmesh: `door`, or
+/// `done` followed by the name of an opening or closing clip, in any case.
+fn swaps_walkmesh(event: &str) -> bool {
+    let event = event.to_ascii_lowercase();
+    event == "door"
+        || event
+            .strip_prefix("done")
+            .is_some_and(|clip| clip.starts_with("opening") || clip.starts_with("closing"))
 }
 
 /// The transition clips a placeable model has (`ObjectData::transitions`),
 /// found in the model or its supermodels, each with its length in ms.
 pub(crate) fn transitions(source: &dyn Source, model: &str) -> Vec<(u16, u32)> {
-    let lengths = clip_lengths(source, model);
+    let clips = model_clips(source, model);
     sim::look::TRANSITIONS
         .iter()
         .filter_map(|(animation, name)| {
-            let (_, seconds) = lengths.iter().find(|(clip, _)| clip == name)?;
-            Some((*animation, (seconds * 1000.0).round() as u32))
+            let clip = clips.iter().find(|clip| clip.name == *name)?;
+            Some((*animation, (clip.length * 1000.0).round() as u32))
         })
         .collect()
 }
@@ -171,7 +237,7 @@ fn walkmesh_use_points(source: &dyn Source, name: &str, kind: ResType) -> Vec<[f
     }
 }
 
-fn ways(source: &dyn Source, model: &str) -> Ways {
+fn ways(source: &dyn Source, model: &str, bounds: Option<SimBoundsCtx<'_>>) -> Ways {
     let walkmesh = |state: u8| {
         let bytes = source.read(&format!("{model}{state}"), ResType::DWK)?;
         Walkmesh::parse(&bytes).ok()
@@ -186,7 +252,18 @@ fn ways(source: &dyn Source, model: &str) -> Ways {
     let doorway = walkmesh(0).map_or(0.0, |closed| middle(&closed));
     let (first, second) = (middle(&first) - doorway, middle(&second) - doorway);
     let sides = first.abs() >= SIDE_M && second.abs() >= SIDE_M && (first > 0.0) != (second > 0.0);
-    match sides && clip_ms(source, model, "opening2").is_some() {
+    let opens_twice = || {
+        let compute = || {
+            model_clips(source, model)
+                .iter()
+                .any(|clip| clip.name == "opening2")
+        };
+        match bounds {
+            Some(ctx) => ctx.door_opens_twice(model, compute),
+            None => compute(),
+        }
+    };
+    match sides && opens_twice() {
         false => Ways::One,
         true if first > 0.0 => Ways::FirstToFront,
         true => Ways::FirstToBack,

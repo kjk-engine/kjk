@@ -330,7 +330,8 @@ pub(super) const LOW_LATENCY_CHOICES: &[(&str, &str)] = &[
 
 /// The frame rate limits offered, from none up to the refresh rates of
 /// common screens.
-pub(super) const FRAME_LIMITS: &[&str] = &["0", "30", "60", "90", "120", "144", "165", "240"];
+pub(super) const FRAME_LIMITS: &[&str] =
+    &["0", "30", "60", "90", "120", "144", "165", "180", "240"];
 
 pub(super) const OVERLAY_KEYS: &[(&str, &str)] = &[
     ("off", strings::OVERLAY_OFF),

@@ -18,8 +18,8 @@ use collision::{Bodies, CollisionWorld as _, Extents, UNIT};
 use sim_core::SimId;
 use sim_core::rng::SimRng;
 use sim_world::bolts::{
-    GrenadeThrow, bolt_hit, bolt_source, disabled_shooter, priming_grenade, scripted_hit, step_lob,
-    throw_grenade,
+    GrenadePull, GrenadeThrow, bolt_hit, bolt_source, disabled_shooter, priming_grenade,
+    pull_grenade_shot, scripted_hit, step_lob, throw_grenade,
 };
 use sim_world::combat::blows;
 use sim_world::combat::damage::{Source, fighter_in_hand_with_rules as in_hand_with_rules};
@@ -125,44 +125,26 @@ pub(super) fn fire(
         {
             items::stow_grenade(fighter, items::Readied::Off, false);
         }
-        let firing_launcher =
-            launcher && fighter.alive() && fighter.last_command.holds & holds::LAUNCHER != 0;
-        // A thrower in a held scene that carries none of the grenade its
-        // talent chose throws that grenade all the same. Such a throw spends
-        // nothing (`grenades::pull_unheld`).
-        let unheld = grenades::unheld_with_rules(&fighter.pack, &usable, scene_throw, rulebook);
-        let pulled = match unheld {
-            Some(row) => grenades::pull_unheld(
-                &mut fighter.pack,
-                row,
-                fighter.weapon_wait_ms,
+        // A grenade that could not be numbered stays in the pack.
+        let numbered = next_id.any_left();
+        let firing_launcher = numbered
+            && launcher
+            && fighter.alive()
+            && fighter.last_command.holds & holds::LAUNCHER != 0;
+        let (shot, unheld) = pull_grenade_shot(
+            fighter,
+            &sheet,
+            &usable,
+            GrenadePull {
                 throwing,
-                clock.time_ms,
-                rulebook,
-            ),
-            None => grenades::pull_with_rules(
-                &mut fighter.pack,
-                (&usable, sheet.picks.item(items::Shelf::Grenade)),
-                fighter.weapon_wait_ms,
-                throwing,
-                clock.time_ms,
-                rulebook,
-            ),
-        };
-        let shot = pulled
-            .map(|(carried, strength)| (carried, strength, scene_throw))
-            .or_else(|| {
-                if !firing_launcher || fighter.weapon_wait_ms > 0 {
-                    return None;
-                }
-                let (at, carried) =
-                    fighter
-                        .pack
-                        .keyed(&sheet, items::Shelf::Launcher, clock.time_ms)?;
-                fighter.pack.spend(at, carried.row, clock.time_ms);
-                Some((carried, 1.0, false))
-            });
-        if let Some((carried, strength, scene_throw)) = shot {
+                firing_launcher,
+                scene_throw,
+                numbered,
+                now: clock.time_ms,
+            },
+            rulebook,
+        );
+        if let Some(shot) = shot {
             let missile = throw_grenade(
                 &level,
                 states.as_deref(),
@@ -173,29 +155,30 @@ pub(super) fn fire(
                 &mut player.0,
                 fighter,
                 GrenadeThrow {
-                    carried,
-                    strength,
+                    carried: shot.carried,
+                    strength: shot.strength,
                     launcher,
-                    scene_throw,
+                    scene_throw: shot.scene_throw,
                     readied,
                     now: clock.time_ms,
                     // A grenade that the thrower did not carry is not spent.
-                    authority: authority && unheld.is_none(),
+                    authority: authority && shot.spend,
                 },
                 &mut spent.0,
                 rulebook,
             );
-            commands.spawn((Id(SimId(next_id.0)), Bolt(missile)));
-            next_id.0 += 1;
+            if let Some(id) = next_id.take() {
+                commands.spawn((Id(id), Bolt(missile)));
+            }
             continue;
         }
         if priming_grenade(
             fighter,
             &sheet,
             &usable,
-            throwing,
-            firing_launcher,
+            (throwing, firing_launcher, unheld),
             clock.time_ms,
+            rulebook,
         ) {
             fighter.shooting.lower();
             continue;
@@ -311,9 +294,12 @@ pub(super) fn fire(
                     }
                 }
                 Some(speed) => {
+                    let Some(bolt_id) = next_id.take() else {
+                        continue;
+                    };
                     let velocity = scale(direction, speed).map(f32::round_ties_even);
                     commands.spawn((
-                        Id(SimId(next_id.0)),
+                        Id(bolt_id),
                         Bolt(Missile {
                             owner: id.0,
                             weapon,
@@ -331,7 +317,6 @@ pub(super) fn fire(
                             power: false,
                         }),
                     ));
-                    next_id.0 += 1;
                 }
             }
         }

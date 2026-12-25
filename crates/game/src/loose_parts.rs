@@ -78,25 +78,12 @@ mod comb;
 mod drape;
 #[cfg(feature = "probes")]
 pub mod probes;
+pub use comb::Combing;
 pub use drape::Draping;
 
 pub(crate) fn wanted() -> bool {
     static WANTED: OnceLock<bool> = OnceLock::new();
     *WANTED.get_or_init(|| std::env::var("KJK_LOOSE").as_deref() != Ok("off"))
-}
-
-/// Whether a solver moves the loose bones in this run. The game sets it
-/// from `wanted` when its plugin is built, and the viewers from `--sim`
-/// when they load their model (`viewed`). Both happen before any clip is
-/// bound.
-static SOLVING: AtomicBool = AtomicBool::new(false);
-
-pub(crate) fn solve_in_this_run(on: bool) {
-    SOLVING.store(on, Ordering::Relaxed);
-}
-
-fn running() -> bool {
-    SOLVING.load(Ordering::Relaxed)
 }
 
 /// The options' Cloth physics (`display.cloth`): which bodies the solver
@@ -261,15 +248,6 @@ fn tier(level: ClothPhysics, (player, at): (bool, Vec3), seen: Option<&Seen>, wa
     }
 }
 
-/// Turns the solver on or off for a viewer's run, from its loose part
-/// options, before it reads its model. A viewer without them leaves the
-/// run as it was.
-pub(crate) fn solve_in_viewer(loose: Option<&Loose>) {
-    if let Some(loose) = loose {
-        solve_in_this_run(loose.sim);
-    }
-}
-
 /// The animated skeleton that each solved body's solver read, a measuring
 /// aid: `KJK_LOOSE_RECORD` (the file). Each step of each body writes one
 /// frame of a binary record (`loose_wear::record`, `State::write_record`),
@@ -299,9 +277,29 @@ pub(crate) struct DebugView {
     pub(crate) root: Option<Entity>,
 }
 
-/// The solvers a loader has made, by model name in lower case (`worn`).
-/// Each loader keeps its own, beside its cache of the models it read.
-pub(crate) type Wearables = BTreeMap<String, Option<Arc<Model>>>;
+/// The solvers a loader has made, by model name in lower case (`worn`), and
+/// whether this loader builds solvers at all (`KJK_LOOSE=off` turns them off).
+/// Keeping the switch on each loader avoids any startup race with
+/// `LoosePartsPlugin::build` when `play::load` runs on a background thread.
+pub(crate) struct Wearables {
+    solving: bool,
+    made: BTreeMap<String, Option<Arc<Model>>>,
+}
+
+impl Default for Wearables {
+    fn default() -> Wearables {
+        Wearables::in_play()
+    }
+}
+
+impl Wearables {
+    pub(crate) fn in_play() -> Wearables {
+        Wearables {
+            solving: wanted(),
+            made: BTreeMap::new(),
+        }
+    }
+}
 
 /// The solver of the body model `ir` in play, or `None` while the solver
 /// is off or when the model has no garment or hood. It is made once per
@@ -313,7 +311,11 @@ pub(crate) fn worn(
     resolver: &Resolver,
     (ir, head): (&ModelIr, Option<&str>),
 ) -> Result<Option<Arc<Model>>, String> {
-    if !running() {
+    if !made.solving {
+        static LOGGED: AtomicBool = AtomicBool::new(false);
+        if !LOGGED.swap(true, Ordering::Relaxed) {
+            info!("loose cloth solver is off for this loader; bodies stay on their clips");
+        }
         return Ok(None);
     }
     let head = head.filter(|head| !head.eq_ignore_ascii_case("none"));
@@ -321,7 +323,7 @@ pub(crate) fn worn(
         Some(head) => format!("{} {}", ir.name, head).to_ascii_lowercase(),
         None => ir.name.to_ascii_lowercase(),
     };
-    if let Some(model) = made.get(&name) {
+    if let Some(model) = made.made.get(&name) {
         return Ok(model.clone());
     }
     let head = match head {
@@ -331,13 +333,12 @@ pub(crate) fn worn(
     let chain = crate::viewer::chain_clips(cache, resolver, ir)?;
     let clips: Vec<&AnimationIr> = chain.iter().collect();
     let model = Model::new(ir, head.as_ref(), &clips, Some(resolver.game)).map(Arc::new);
-    made.insert(name, model.clone());
+    made.made.insert(name, model.clone());
     Ok(model)
 }
 
 /// The options of a viewer that shows `ir`, with the clips of its
-/// supermodel chain when `--sim` asks for the solver. A viewer with any of
-/// the loose part options turns the solver on or off for the run here.
+/// supermodel chain when `--sim` asks for the solver.
 pub(crate) fn viewed(
     loose: Option<&Loose>,
     cache: &mut BTreeMap<String, Option<ModelIr>>,
@@ -345,7 +346,6 @@ pub(crate) fn viewed(
     ir: &ModelIr,
 ) -> Result<Option<Loose>, String> {
     let sim = loose.is_some_and(|loose| loose.sim);
-    solve_in_viewer(loose);
     Ok(match loose {
         Some(loose) if sim => Some(Loose {
             chain: crate::viewer::chain_clips(cache, resolver, ir)?,
@@ -952,7 +952,7 @@ pub(crate) fn solve(
         facts.0.insert(
             "loose".into(),
             serde_json::json!({
-                "on": running(),
+                "on": wanted(),
                 "ms_sum": totals.ms,
                 "frames": totals.frames,
                 "bodies_sum": totals.bodies,
@@ -997,7 +997,6 @@ pub(crate) fn uninstall(world: &mut World) {
 
 impl Plugin for LoosePartsPlugin {
     fn build(&self, app: &mut App) {
-        solve_in_this_run(wanted());
         tune();
         app.init_resource::<Solving>()
             .init_resource::<DebugView>()

@@ -7,6 +7,7 @@
 //! same for every seat, kept per module across module changes: in the
 //! snapshot, so in saves.
 
+use crate::math::DetFloat as _;
 use crate::wire::{DecodeError, Reader, Writer};
 
 /// How near (metres) a party member comes to a cell to explore it.
@@ -87,8 +88,8 @@ impl Chart {
                 return Vec::new();
             }
             let (from, to) = (point[axis] - reach * scale, point[axis] + reach * scale);
-            let first = (from * count).floor().max(0.0);
-            let last = (to * count).floor().min(count - 1.0);
+            let first = (from * count).floor().fmax(0.0);
+            let last = (to * count).floor().fmin(count - 1.0);
             if first > last {
                 return Vec::new();
             }
@@ -173,6 +174,17 @@ impl Explored {
         self.bits
             .get(at / 8)
             .is_some_and(|byte| byte & 1 << (at % 8) != 0)
+    }
+
+    /// Adds what `other` has explored of the same map. When its grid has another
+    /// size, it replaces this one.
+    pub(crate) fn add(&mut self, other: &Explored) {
+        if self.cells != other.cells {
+            self.clone_from(other);
+        }
+        for (bits, more) in self.bits.iter_mut().zip(&other.bits) {
+            *bits |= more;
+        }
     }
 
     /// Every cell explored (`ExploreAreaForPlayer`'s check).

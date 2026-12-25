@@ -99,7 +99,7 @@ use crate::lifecycle::Installer;
 use crate::lifecycle_view::SceneCamera;
 use crate::model_fx;
 use crate::model_spawn::Batch;
-use crate::scene::{SceneContent, SceneModel, SceneRoot};
+use crate::scene::{DormantCell, PrimaryScene, RenderCell, SceneModel, SceneRoot};
 use crate::sim_host::{OwnSeat, PresentedSnapshot, SceneSwap};
 use crate::sound::{Added, Cue, Cues, Forget, Hold, Loops};
 use asset_odyssey::sound::Group;
@@ -469,6 +469,17 @@ impl<T> Loaded<T> {
         match self {
             Loaded::Ready(value) => Some(value),
             Loaded::Loading(_) => None,
+        }
+    }
+
+    /// The value, for which this waits.
+    pub fn wait(&mut self) -> &T {
+        if let Loaded::Loading(task) = self {
+            *self = Loaded::Ready(block_on(task));
+        }
+        match self {
+            Loaded::Ready(value) => value,
+            Loaded::Loading(_) => unreachable!("the task is done"),
         }
     }
 }
@@ -1530,7 +1541,7 @@ fn spawn<H: crate::model_spawn::RenderHub>(
     view: ResMut<ScriptFx>,
     presented: Res<PresentedSnapshot>,
     swap: Res<SceneSwap>,
-    scene: Res<SceneContent>,
+    primary: PrimaryScene,
     roots: Query<Entity, With<SceneRoot>>,
     mut model_stores: StaticSystemParam<H::Models>,
     added_forget_hazes_cues: (
@@ -1544,10 +1555,14 @@ fn spawn<H: crate::model_spawn::RenderHub>(
         Option<Res<BodyRoots>>,
         Option<Res<crate::made::Made>>,
         Query<&Children>,
-        Query<(Entity, &SceneModel)>,
+        Query<(Entity, &SceneModel), Without<DormantCell>>,
         Query<&GlobalTransform>,
     ),
-    requested_hooked: (ResMut<console::VfxRequests>, ResMut<HookVisuals>),
+    requested_hooked: (
+        ResMut<console::VfxRequests>,
+        ResMut<HookVisuals>,
+        Option<Res<crate::scene::RenderOrigin>>,
+    ),
     commands: Commands,
 ) {
     let model_stores = <H::Models as crate::model_spawn::ModelsParam>::models(&mut model_stores);
@@ -1555,7 +1570,7 @@ fn spawn<H: crate::model_spawn::RenderHub>(
         view,
         presented,
         swap,
-        scene,
+        primary,
         roots,
         model_stores,
         added_forget_hazes_cues,
@@ -1571,7 +1586,7 @@ fn spawn_with(
     mut view: ResMut<ScriptFx>,
     presented: Res<PresentedSnapshot>,
     swap: Res<SceneSwap>,
-    scene: Res<SceneContent>,
+    primary: PrimaryScene,
     roots: Query<Entity, With<SceneRoot>>,
     model_stores: &mut dyn crate::model_spawn::SpawnModels,
     (mut added, mut forget, mut hazes, mut cues): (
@@ -1585,10 +1600,14 @@ fn spawn_with(
         Option<Res<BodyRoots>>,
         Option<Res<crate::made::Made>>,
         Query<&Children>,
-        Query<(Entity, &SceneModel)>,
+        Query<(Entity, &SceneModel), Without<DormantCell>>,
         Query<&GlobalTransform>,
     ),
-    (mut requested, mut hooked): (ResMut<console::VfxRequests>, ResMut<HookVisuals>),
+    (mut requested, mut hooked, origin): (
+        ResMut<console::VfxRequests>,
+        ResMut<HookVisuals>,
+        Option<Res<crate::scene::RenderOrigin>>,
+    ),
     mut commands: Commands,
 ) {
     let view = &mut *view;
@@ -1620,6 +1639,9 @@ fn spawn_with(
         view.sounds.clear();
     }
     end_removed(view, presented.0.current_shared());
+    let Some((primary_cell, scene)) = primary.cell().zip(primary.get()) else {
+        return;
+    };
     let Some(installer) = view.installer.clone() else {
         return;
     };
@@ -1650,13 +1672,14 @@ fn spawn_with(
             Err(why) => warn!(target: "script_fx", "vfx {}: {why}", words.join(" ")),
         }
     }
+    let origin_ref = origin.as_deref();
     // The engine's at a node of a character's model, as last drawn.
     let node = |on: SimId, hook: &str| {
         let body = bodies.as_ref()?.0.get(&on).copied()?;
         let named = |ir: &asset_odyssey::model::ModelIr| ir.node_index(hook);
-        let (entity, _) = body_node(body, named, (&children, &placed), &scene)?;
+        let (entity, _) = body_node(body, named, (&children, &placed), scene)?;
         let drawn = globals.get(entity).ok()?;
-        Some(crate::scene::game_to_bevy().inverse() * drawn.translation())
+        Some(crate::scene::to_game_world(drawn.translation(), origin_ref))
     };
     fresh.extend(
         hooked
@@ -1879,13 +1902,14 @@ fn spawn_with(
                     bodies.as_deref(),
                     made.as_deref(),
                     &placed,
-                    &scene,
+                    scene,
+                    primary_cell,
                 )?;
                 let own = body_node(
                     body,
                     |ir| node.find(ir, rooted),
                     (&children, &placed),
-                    &scene,
+                    scene,
                 );
                 match posed(id, node) {
                     Some(drawn) => Some((drawn, own.map_or(node.height(), |(_, height)| height))),
@@ -1929,13 +1953,13 @@ fn spawn_with(
             let aims = height(target, Node::Impact);
             let mut spawning = Spawning {
                 spawner: model_stores.spawner(
-                    (textures, Some(&scene.0.images)),
-                    scene.0.area_light(),
+                    (textures, Some(&scene.images)),
+                    scene.area_light(),
                     Batch::default(),
                 ),
                 hazes: &mut hazes,
                 textures,
-                lit: scene.0.lit,
+                lit: scene.lit,
                 root: hooked.map_or(root, |(entity, _)| entity),
                 seed: u32::from(asked.since as u16) | 1,
                 commands: &mut commands,
@@ -2103,6 +2127,7 @@ fn draw<H: crate::model_spawn::RenderHub>(
     lighting_room_light: (
         Option<Res<crate::rolloff::LightingMode>>,
         crate::particle_light::ParticleLight,
+        Option<Res<crate::scene::RenderOrigin>>,
     ),
     commands: Commands,
 ) {
@@ -2140,13 +2165,15 @@ fn draw_with(
         Res<crate::sim_host::PresentedDoors>,
         Option<Res<OwnSeat>>,
     ),
-    (lighting, room_light): (
+    (lighting, room_light, origin): (
         Option<Res<crate::rolloff::LightingMode>>,
         crate::particle_light::ParticleLight,
+        Option<Res<crate::scene::RenderOrigin>>,
     ),
     mut commands: Commands,
 ) {
     let view = &mut *view;
+    let origin_ref = origin.as_deref();
     let enhanced = lighting.is_some_and(|lighting| lighting.enhanced());
     if dump_due.0 {
         let rows = match &view.table {
@@ -2165,10 +2192,10 @@ fn draw_with(
                     "until": live.until,
                     // On a node of its character (else a height over its feet).
                     "follows": live.follows.and_then(|node| globals.get(node).ok()).map(|node| {
-                        (crate::scene::game_to_bevy().inverse() * node.translation()).to_array()
+                        crate::scene::to_game_world(node.translation(), origin_ref).to_array()
                     }),
                     "aims_at": live.aims_at.and_then(|node| globals.get(node).ok()).map(|node| {
-                        (crate::scene::game_to_bevy().inverse() * node.translation()).to_array()
+                        crate::scene::to_game_world(node.translation(), origin_ref).to_array()
                     }),
                     "aims": live.aims,
                     "feet": match live.anchor {
@@ -2248,13 +2275,13 @@ fn draw_with(
         live.aims_at
             .and_then(|node| globals.get(node).ok())
             .map_or(at + Vec3::Z * live.aims, |node| {
-                crate::scene::game_to_bevy().inverse() * node.translation()
+                crate::scene::to_game_world(node.translation(), origin_ref)
             })
     };
     let me = crate::cast::me(current, own.map_or(sim::Seat(0), |own| own.0));
     let eye = (cameras.iter().next())
         .and_then(|(camera, ..)| globals.get(camera).ok())
-        .map(|camera| crate::scene::game_to_bevy().inverse() * camera.translation());
+        .map(|camera| crate::scene::to_game_world(camera.translation(), origin_ref));
     let mut shell_sides = vec![None; view.live.len()];
     {
         let mut transforms = posing.p0();
@@ -2276,7 +2303,7 @@ fn draw_with(
                     .map(|node| {
                         let (_, turn, at) = node.to_scale_rotation_translation();
                         let to_game = crate::scene::game_to_bevy().inverse();
-                        (to_game * at, to_game * turn)
+                        (crate::scene::to_game_world(at, origin_ref), to_game * turn)
                     });
                 let stands = drawn.map_or(from.unwrap_or(at) + Vec3::Z * live.stands, |d| d.0);
                 let target = target_point(live, at);
@@ -2372,7 +2399,8 @@ fn draw_with(
                 ir.lights.iter().map(move |light| {
                     let local = crate::scene::to_mat4(&ir.nodes[light.node].world)
                         .transform_point3(Vec3::ZERO);
-                    let position = crate::scene::game_to_bevy() * root.transform_point(local);
+                    let position =
+                        crate::scene::to_bevy_world(root.transform_point(local), origin_ref);
                     crate::lights::GpuLight {
                         position_radius: position.extend(light.radius),
                         color_multiplier: Vec3::from_array(light.color).extend(light.multiplier),
@@ -2392,7 +2420,7 @@ fn draw_with(
                         let at = match (live.source, base(live.anchor)) {
                             (Some(_), Some(target)) => {
                                 let target = target_point(live, target);
-                                (drawn + crate::scene::game_to_bevy() * target) / 2.0
+                                (drawn + crate::scene::to_bevy_world(target, origin_ref)) / 2.0
                             }
                             _ => drawn,
                         };
@@ -2539,14 +2567,17 @@ fn draw_with(
 fn glow(
     mut view: ResMut<ScriptFx>,
     presented: Res<PresentedSnapshot>,
-    (roots, made, scene): (
+    (roots, made, primary): (
         Option<Res<BodyRoots>>,
         Option<Res<crate::made::Made>>,
-        Res<SceneContent>,
+        PrimaryScene,
     ),
-    placed: Query<(Entity, &SceneModel)>,
+    placed: Query<(Entity, &SceneModel), Without<DormantCell>>,
     (own, mut screen): (Option<Res<OwnSeat>>, ResMut<OwnScreen>),
 ) {
+    let Some((primary_cell, scene)) = primary.cell().zip(primary.get()) else {
+        return;
+    };
     let current = presented.0.current();
     let now = current.time_ms;
     // The player's own screen: the newest widening on its body, a blur.
@@ -2583,7 +2614,8 @@ fn glow(
             roots.as_deref(),
             made.as_deref(),
             &placed,
-            &scene,
+            scene,
+            primary_cell,
         );
         live.seconds = now.saturating_sub(live.since) as f32 / 1000.0;
     }
@@ -2631,30 +2663,35 @@ impl Shell {
 
 /// The scene entity rooting `id`'s drawn model: a creature's `BodyRoots`
 /// entry, or a door's / placeable's `SceneModel` root (runtime-spawned
-/// placeables via `Made::prop_root`, module-placed ones via `SceneContent`).
+/// placeables via `Made::prop_root`, module-placed ones via `ActiveScenes`).
 fn object_root(
     snapshot: &sim::Snapshot,
     id: SimId,
     bodies: Option<&BodyRoots>,
     made: Option<&crate::made::Made>,
-    placed: &Query<(Entity, &SceneModel)>,
-    scene: &SceneContent,
+    placed: &Query<(Entity, &SceneModel), Without<DormantCell>>,
+    scene: &crate::viewer::LoadedScene,
+    primary_cell: RenderCell,
 ) -> Option<Entity> {
     let entity = snapshot.get(id)?;
     match entity.kind {
         sim::Kind::Object(ObjectKind::Door, index) => {
-            let model = *scene.0.instance_models.get(&index)?;
+            let model = *scene.instance_models.get(&index)?;
             placed
                 .iter()
-                .find(|(_, scene_model)| scene_model.index == model)
+                .find(|(_, scene_model)| {
+                    scene_model.cell == primary_cell && scene_model.index == model
+                })
                 .map(|(root, _)| root)
         }
         sim::Kind::Object(ObjectKind::Placeable, index) => {
             made.and_then(|made| made.prop_root(index)).or_else(|| {
-                let model = *scene.0.instance_models.get(&index)?;
+                let model = *scene.instance_models.get(&index)?;
                 placed
                     .iter()
-                    .find(|(_, scene_model)| scene_model.index == model)
+                    .find(|(_, scene_model)| {
+                        scene_model.cell == primary_cell && scene_model.index == model
+                    })
                     .map(|(root, _)| root)
             })
         }
@@ -2677,17 +2714,21 @@ fn aimed_turn(stands: Vec3, (pitch, yaw): (f32, f32), aimed: bool) -> (Quat, Vec
 /// The entity of the node `pick` selects on a model under `root` (its own,
 /// or one hung from it: a head), if it has one, and its rest height over
 /// that model's root (metres).
+#[allow(clippy::type_complexity)]
 fn body_node(
     root: Entity,
     pick: impl Fn(&asset_odyssey::model::ModelIr) -> Option<usize>,
-    (children, placed): (&Query<&Children>, &Query<(Entity, &SceneModel)>),
-    scene: &SceneContent,
+    (children, placed): (
+        &Query<&Children>,
+        &Query<(Entity, &SceneModel), Without<DormantCell>>,
+    ),
+    scene: &crate::viewer::LoadedScene,
 ) -> Option<(Entity, f32)> {
     std::iter::once(root)
         .chain(children.iter_descendants(root))
         .find_map(|entity| {
             let (_, model) = placed.get(entity).ok()?;
-            let ir = &scene.0.models.get(model.index)?.ir;
+            let ir = &scene.models.get(model.index)?.ir;
             let node = pick(ir)?;
             Some((*model.nodes.get(node)?, ir.nodes[node].world[2][3]))
         })

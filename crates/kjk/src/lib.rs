@@ -27,6 +27,7 @@ pub mod anim_audit;
 // touches its command's file alone.
 mod cli_host;
 mod cli_join;
+pub mod cli_mdl;
 pub mod cli_mod;
 pub mod cli_mod_pkg;
 pub mod cli_mod_wasm;
@@ -34,6 +35,7 @@ mod cli_play;
 mod cli_profile;
 pub mod cli_save;
 mod commands_verb;
+mod coop_digests;
 mod golden_verbs;
 mod headless_net;
 mod installs_report;
@@ -45,6 +47,7 @@ pub mod probes;
 mod report_verbs;
 mod resources;
 pub mod rig_measure;
+mod room_export;
 mod rules_page;
 mod run_folder;
 #[cfg(feature = "editor_tools")]
@@ -102,6 +105,8 @@ macro_rules! probes {
 
 // cargo fmt does not follow modules declared through a macro, so new
 // probe modules are declared one by one.
+#[cfg(feature = "probes")]
+mod classic_force_probes;
 #[cfg(feature = "probes")]
 mod grapple_probes;
 #[cfg(feature = "probes")]
@@ -171,8 +176,10 @@ probes!(
     nav_scorecard,
     nav_verbs,
     net_bandwidth_verb,
+    net_cells_verb,
     net_codec_verb,
     net_feel_verb,
+    net_host_cells_verb,
     net_margins_verb,
     net_session_verb,
     net_verbs,
@@ -341,6 +348,11 @@ enum Command {
         /// Check one folder for a game instead: `--check k1 <folder>`
         #[arg(long, num_args = 2, value_names = ["GAME", "FOLDER"])]
         check: Option<Vec<String>>,
+    },
+    /// Compile, unpack, validate, and convert Odyssey `.mdl`/`.mdx`/`.tpc` models. Opens no window.
+    Mdl {
+        #[command(subcommand)]
+        cmd: cli_mdl::MdlCommand,
     },
     /// Scaffold, validate, pack, sign, verify, and test mods. Opens no window.
     Mod {
@@ -575,6 +587,41 @@ enum Command {
         #[arg(long)]
         out: Option<std::path::PathBuf>,
     },
+    /// Write a module's rooms as `.glb` files, to make a mod's
+    /// `rooms/<room>.glb` replacements from. Each file holds the room's
+    /// meshes with both sets of texture coordinates, their normals, their
+    /// `texture|lightmap` materials and their numbers in the room, and the
+    /// room's walkmesh. Opens no window.
+    ExportRoom {
+        /// The module, for example 301nar
+        module: String,
+        /// The room models to write. Every room of the module is written
+        /// when none is given
+        rooms: Vec<String>,
+        /// The game, k1 or tsl
+        #[arg(long, default_value = "tsl")]
+        game: String,
+        /// Where to write. It is a `.glb` file when one room is written,
+        /// and a folder otherwise
+        #[arg(long)]
+        out: Option<std::path::PathBuf>,
+    },
+    /// Write placeable and door models as `.glb` files, to make a mod's
+    /// `models/<model>.glb` replacements from. Opens no window.
+    ExportModel {
+        /// The models' names, for example dor_nar01 plc_metalbox
+        models: Vec<String>,
+        /// A module whose files are searched too, for example 301nar
+        #[arg(long)]
+        module: Option<String>,
+        /// The game, k1 or tsl
+        #[arg(long, default_value = "tsl")]
+        game: String,
+        /// Where to write. It is a `.glb` file when one model is written,
+        /// and a folder otherwise
+        #[arg(long)]
+        out: Option<std::path::PathBuf>,
+    },
     /// List or run Golden KOTOR Scenarios (`data/golden/*.toml`).
     Golden {
         #[command(subcommand)]
@@ -644,6 +691,11 @@ enum Command {
     Report {
         #[command(subcommand)]
         verb: ReportVerb,
+    },
+    /// Co-op session diagnostics
+    Coop {
+        #[command(subcommand)]
+        verb: CoopVerb,
     },
     /// A module played headless goal by goal: walking to what a goal
     /// names, using it, answering, fighting, on into the next module; a
@@ -973,6 +1025,32 @@ enum GoldenVerb {
         #[arg(long)]
         keep: bool,
         /// Print JSON report to stdout
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum CoopVerb {
+    /// Prints the simulation digests co-op compares for one module so two
+    /// machines can compare their built worlds without joining
+    Digests {
+        /// Module name, such as end_m01aa or 001ebo
+        #[arg(long)]
+        module: String,
+        /// k1 or tsl
+        #[arg(long, default_value = "k1")]
+        game: String,
+        /// Optional arrival door or waypoint tag
+        #[arg(long)]
+        arrival: Option<String>,
+        /// Number of co-op players the module is planned for
+        #[arg(long, default_value_t = 1)]
+        players: u8,
+        /// Build without Jedi Academy animations (KOTOR-only stand-in mode)
+        #[arg(long)]
+        no_ja: bool,
+        /// Print JSON to stdout
         #[arg(long)]
         json: bool,
     },
@@ -1468,7 +1546,12 @@ pub fn run(stamp: BuildStamp, systems: &'static [kjk_game::systems::SystemCrate]
     if let Some(notice) = cli.notice.take() {
         session_flow::notice_at_start(notice);
     }
-    dispatch(cli, size)
+    let code = dispatch(cli, size);
+    // N1: Cleanly stop any initialized StreamLoader and flush pending async
+    // area-v7 bakes before process exit so short CLI runs keep their bakes.
+    kjk_game::stream_loader::StreamLoader::shutdown_global_if_initialized();
+    session::flush_pending_bakes(std::time::Duration::from_millis(500));
+    code
 }
 
 fn dispatch(cli: Cli, size: (u32, u32)) -> ExitCode {
@@ -1622,13 +1705,7 @@ fn dispatch(cli: Cli, size: (u32, u32)) -> ExitCode {
         #[cfg(feature = "probes")]
         Some(Command::Verb(verb)) => verbs::run(verb, cli.size, cli.profile.as_deref()),
         #[cfg(all(feature = "editor_tools", not(feature = "probes")))]
-        Some(Command::DetailBake(args)) => {
-            let profile = match cli_profile::load_flag(cli.profile.as_deref()) {
-                Ok(loaded) => loaded,
-                Err(code) => return code,
-            };
-            editor_tools::detail_bake(args, profile.as_deref())
-        }
+        Some(Command::DetailBake(args)) => editor_tools::detail_bake(args, cli.profile.as_deref()),
         #[cfg(all(feature = "editor_tools", not(feature = "probes")))]
         Some(Command::Collision {
             verb: editor_tools::CollisionTools::Audit(args),
@@ -1734,6 +1811,10 @@ fn dispatch(cli: Cli, size: (u32, u32)) -> ExitCode {
             cmds,
             headless,
         }) => match if !game.eq_ignore_ascii_case("ja") {
+            let profile = match cli_profile::load_flag(cli.profile.as_deref()) {
+                Ok(loaded) => loaded,
+                Err(code) => return code,
+            };
             viewer::load_model_playing(
                 &discover(),
                 &game,
@@ -1741,6 +1822,7 @@ fn dispatch(cli: Cli, size: (u32, u32)) -> ExitCode {
                 module.as_deref(),
                 clip.as_deref().map(|clip| (clip, clip_from.as_deref())),
                 loose.loose(slow),
+                profile.as_deref(),
             )
         } else if model.to_ascii_lowercase().ends_with(".bsp") {
             viewer_ja::load_level(&discover(), &model)
@@ -1822,6 +1904,7 @@ fn dispatch(cli: Cli, size: (u32, u32)) -> ExitCode {
         }) => anim_audit::cases::run(&args),
         Some(Command::Games) => games(),
         Some(Command::Installs { json, check }) => installs_report::run(json, check),
+        Some(Command::Mdl { cmd }) => cli_mdl::run(cmd),
         Some(Command::Mod { cmd }) => cli_mod::run(cmd),
         Some(Command::Save { cmd }) => cli_save::run(cmd),
         Some(Command::Profile { cmd }) => cli_profile::run(cmd),
@@ -1906,6 +1989,18 @@ fn dispatch(cli: Cli, size: (u32, u32)) -> ExitCode {
             module,
             out,
         }) => texture_export::run(&discover(), &game, &resref, module.as_deref(), out),
+        Some(Command::ExportRoom {
+            module,
+            rooms,
+            game,
+            out,
+        }) => room_export::run(&discover(), &game, &module, &rooms, out),
+        Some(Command::ExportModel {
+            models,
+            module,
+            game,
+            out,
+        }) => room_export::run_models(&discover(), &game, module.as_deref(), &models, out),
         #[cfg(feature = "editor_tools")]
         Some(Command::TryScript {
             game,
@@ -1971,6 +2066,24 @@ fn dispatch(cli: Cli, size: (u32, u32)) -> ExitCode {
                 frames,
             } => movie_verbs::compare(&discover(), &game, &names, frames),
             MovieVerb::Import { game, names } => movie_verbs::import(&discover(), &game, &names),
+        },
+        Some(Command::Coop { verb }) => match verb {
+            CoopVerb::Digests {
+                module,
+                game,
+                arrival,
+                players,
+                no_ja,
+                json,
+            } => coop_digests::run(
+                &discover(),
+                &game,
+                &module,
+                arrival.as_deref(),
+                players,
+                no_ja,
+                json,
+            ),
         },
         Some(Command::Report { verb }) => match verb {
             ReportVerb::Show { zip } => report_verbs::show(&zip),

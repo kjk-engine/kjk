@@ -392,6 +392,15 @@ pub(crate) fn register_systems(app: &mut App) {
         Update,
         (
             state::commands_from_console.after(ConsoleQueue),
+            crate::character::bind_initial_entities
+                .run_if(resource_exists::<crate::character::CharacterState>),
+            crate::character::run_pending_commands
+                .run_if(resource_exists::<crate::character::CharacterState>),
+            crate::character::tick_hot_reload,
+            crate::character::tick_character_motion
+                .run_if(resource_exists::<crate::character::CharacterState>),
+            crate::character::orbit_camera
+                .run_if(resource_exists::<crate::character::CharacterState>),
             pick_pending,
             match_pending,
             state::follow,
@@ -403,6 +412,17 @@ pub(crate) fn register_systems(app: &mut App) {
         )
             .chain()
             .run_if(resource_exists::<EditorState>),
+    )
+    .add_systems(
+        PostUpdate,
+        (
+            crate::character::sync_debug_gizmo_config,
+            crate::character::draw_character_debug,
+        )
+            .chain()
+            .after(bevy::transform::TransformSystems::Propagate)
+            .run_if(resource_exists::<EditorState>)
+            .run_if(resource_exists::<crate::character::CharacterState>),
     )
     .add_systems(
         EguiPrimaryContextPass,
@@ -442,9 +462,13 @@ pub(crate) fn pointer_over_3d_viewport(
 pub fn install(app: &mut App, state: EditorState, headless: bool) {
     app.insert_resource(state)
         .insert_resource(crate::file::Headless(headless))
-        // Enhanced lighting: the scene's camera is HDR, whose texture egui
-        // draws on (`attach_egui`).
+        .insert_resource(kjk_game::scene::KeepSceneTexturePixels)
+        // Enhanced lighting by default, plus `ForceHdrTarget(true)` so even if
+        // the user switches to Classic lighting, the scene camera keeps its HDR
+        // target and `bevy_egui` (`Rgba8UnormSrgb`) never mismatches Classic's
+        // `Rgba8Unorm` texture.
         .insert_resource(kjk_game::rolloff::LightingMode::Enhanced)
+        .insert_resource(kjk_game::temporal::ForceHdrTarget(true))
         .insert_resource(FlyControls {
             keys_need_look: true,
             paused: false,
@@ -516,11 +540,8 @@ pub(crate) fn egui_writes_gamma(mut shaders: ResMut<Assets<bevy::shader::Shader>
 /// A panel matched to the level's surface nearest to it
 /// (`state::match_surface`): a new one placed from the picker, or the one
 /// `edit panel match` named. The drawn scene has the rooms' surfaces.
-fn match_pending(
-    mut state: ResMut<EditorState>,
-    scene: Option<Res<kjk_game::scene::SceneContent>>,
-) {
-    let Some(scene) = scene else { return };
+fn match_pending(mut state: ResMut<EditorState>, primary: kjk_game::scene::PrimaryScene) {
+    let Some(scene) = primary.get() else { return };
     if state.pending_match.is_none() {
         return;
     }
@@ -528,7 +549,7 @@ fn match_pending(
     let Some(wanted) = state.pending_match.take() else {
         return;
     };
-    if let Err(why) = state::match_surface(state, &scene.0, wanted) {
+    if let Err(why) = state::match_surface(state, scene, wanted) {
         state.say(why);
     }
 }
@@ -536,10 +557,10 @@ fn match_pending(
 /// A click `edit pick` asked for, or the view's, at a point of the window.
 fn pick_pending(
     mut state: ResMut<EditorState>,
-    scene: Option<Res<kjk_game::scene::SceneContent>>,
+    primary: kjk_game::scene::PrimaryScene,
     cameras: Query<(&Camera, &GlobalTransform), With<FlyCamera>>,
 ) {
-    let Some(scene) = scene else { return };
+    let Some(scene) = primary.get() else { return };
     let state = &mut *state;
     let Some(point) = state.pending_pick.take() else {
         return;
@@ -557,7 +578,7 @@ fn pick_pending(
     match state::ray_at(&cameras, point) {
         Some(ray) => {
             let floor = state::ground(state, ray);
-            let picked = state::pick(state, &scene.0, ray, floor);
+            let picked = state::pick(state, scene, ray, floor);
             state.editor.select(picked, state.pending_pick_adds);
             match state.editor.selected {
                 Some(target) => {
@@ -780,6 +801,8 @@ fn panels(
     buttons: Option<Res<ButtonInput<MouseButton>>>,
     cameras: Query<(&Camera, &GlobalTransform), With<FlyCamera>>,
     pictures: Res<console::Pictures>,
+    mut char_state: Option<ResMut<crate::character::CharacterState>>,
+    mut watcher: Option<ResMut<crate::watch::AssetWatcher>>,
 ) {
     let Ok(ctx) = contexts.ctx_mut() else { return };
     let ctx = ctx.clone();
@@ -842,8 +865,17 @@ fn panels(
     };
     let elsewhere = taken(ui);
     ui.in_mode = ui.drawing.is_some() || ui.spawning.is_some() || ui.placing_link.is_some();
+    // F5 triggers an immediate live asset hot-reload anywhere in Studio.
+    if keys.as_ref().is_some_and(|k| k.just_pressed(KeyCode::F5)) {
+        state.manual_reload_requested = true;
+    }
     if state.viewer {
         crate::viewport::bare(&mut root, state, ui);
+        if let Some(cs) = char_state.as_deref_mut() {
+            cs.pointer_in_viewport = true;
+        }
+    } else if let Some(cs) = char_state.as_deref_mut() {
+        crate::character::character_panel(&mut root, state, ui, cs, watcher.as_deref_mut());
     } else {
         toolbar(&mut root, state, ui);
         crate::workspace::problems_panel(&mut root, state, ui);
@@ -880,7 +912,31 @@ fn panels(
     // the panels asked for them.
     for command in std::mem::take(&mut state.pending_commands) {
         let words: Vec<&str> = command.split_whitespace().collect();
-        state::run(state, &words, &cameras);
+        if state.character_mode
+            && matches!(
+                words.first().copied(),
+                Some(
+                    "reload"
+                        | "lighting"
+                        | "light_yaw"
+                        | "stage"
+                        | "character"
+                        | "clip"
+                        | "talk"
+                        | "speech"
+                        | "eyelids"
+                        | "physics"
+                        | "debug"
+                        | "camera"
+                )
+            )
+        {
+            state
+                .pending_char_commands
+                .push(words.iter().map(|w| (*w).to_string()).collect());
+        } else {
+            state::run(state, &words, &cameras);
+        }
     }
     // Objects copied go to the window's clipboard; a copy pasted there
     // (Ctrl+V, with no field being typed in) is pasted where the view looks.
@@ -914,7 +970,13 @@ fn panels(
     // the window's state. It is not put back once such a command turned it
     // off.
     if let Some(mut link) = ui.link.take() {
-        link.tick(state, ui, &cameras, &mut camera_request);
+        link.tick(
+            state,
+            ui,
+            &cameras,
+            &mut camera_request,
+            char_state.as_deref(),
+        );
         if !link.off {
             ui.link = Some(link);
         }

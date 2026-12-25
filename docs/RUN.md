@@ -89,7 +89,54 @@ cargo run --release -p loose_wear --bin loose-replay -- counts set.txt   # the s
 cargo run --release -p loose_wear --bin loose-replay -- pictures tsl pmbim r.rec --at 8.2,8.5,8.8 --out p.png   # chosen frames of the replay from the side, drawn without the game, with --against's build in a second row
 cargo run --release -p loose_wear --bin loose-replay -- convert r.jsonl r.rec   # an older record of JSON lines turned into a binary record
 kjk gui catalogue --story main_menu/at-rest --at deck --headless --cmds 'wait views; screenshot; quit'   # a UI story on a virtual screen (UI-CATALOGUE.md, "The catalogue in the game")
+KJK_VIDEO_MEMORY_MIB=4096 kjk play --stage 201tel --headless   # the game as on a graphics card with 4 GB of video memory: textures that do not fit are made smaller (`video_memory`)
 ```
+
+`KJK_VIDEO_MEMORY_MIB` caps the video memory budget at that many MiB, on
+any graphics card. It is the one setting for a smaller card. The cap also
+sets the card's size for World Streaming's tier, for the dormant texture
+pool and for the shadow atlas, so a capped run streams and draws shadows as
+a card of that size does. The other streaming and shadow variables only
+override one part for tests. Without the cap, the budget is the one the
+card's driver reports on a discrete card, and there is none on an
+integrated card or on Apple's GPUs. On Linux the card's size is read from
+Vulkan's largest device-local heap.
+
+The game keeps a reserve free for meshes, render targets and ray tracing.
+The reserve is 10% of the budget, at least 256 MiB (384 MiB when ray
+tracing is on) and at most 768 MiB. A budget smaller than three times that
+floor keeps 35% of itself, and at least 64 MiB. The budget less the reserve
+is the usable limit.
+
+The pressure says how close the game is to the usable limit. It is tight
+when less than 128 MiB is left, and normal again when 256 MiB is left. It
+is critical when nothing is left, and an emergency for 16 frames after the
+driver refuses an allocation. Under any pressure the game stops staging the
+next area, drops textures kept for a return to an area, tears departing
+areas down at once and drops hidden areas, in that order. Under critical
+pressure it then makes the largest texture of the current area one mip
+level smaller, one texture every 8 frames. A texture that would go past the
+limit is made without its largest mip levels until it fits. When the
+pressure is normal again, the reduced textures are made whole again,
+smallest first, two in a frame at most, when they leave 128 MiB free. A
+mesh or a ray tracing structure that the driver refuses waits and is tried
+again, and up to 8 frames in a row with an out-of-memory error are logged
+instead of ending the game.
+
+The render facts `vram_budget_mib` and `textures_reduced` and the dump
+facts under `video_memory` show the budget, the reserve, the pressure and
+the counts. `KJK_VIDEO_MEMORY_TRACE=1` adds one log line a second, under
+the target `video_memory_trace`, with the same numbers, for a chart of a
+run. On a capped run on an integrated card or on lavapipe, the
+memory in use is what wgpu has allocated, because lavapipe counts all of
+the system's memory as in use.
+
+`KJK_VIDEO_MEMORY_REFUSE_PERCENT` is for tests of a full graphics card.
+wgpu then refuses any allocation that would take the game past that
+percent of the card's budget, as the driver of a full card does. It works
+on Vulkan with the memory budget extension. lavapipe has the extension, but
+its budget is all of the VM's memory and its use counts every program on
+the VM, so there the percent is a share of the whole VM.
 
 `KJK_HOME` names kjk's folder for its settings, saves and logs. When the
 system's own folder for kjk has a file `moved-to.txt` whose first line is
@@ -158,6 +205,10 @@ does not load ends the run with exit code 1 and why.
 - `trace.json` with `KJK_PERF=1`: Chrome trace format, with a span per Bevy
   system per frame. Open it at <https://ui.perfetto.dev>. It is large (about
   15 MB per second of running), so it is opt-in.
+- `long.tsv` with `KJK_PERF=long`: one line for each of the same spans that
+  took at least 0.1 ms. A line has the time on the clock and the processor time
+  of the span's thread. Other programs on a busy machine make the first one
+  longer and barely change the second.
 
 ## Where a launch's time goes
 

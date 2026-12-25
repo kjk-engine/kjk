@@ -413,14 +413,44 @@ fn prepare(
     let visual = kjk_game::visual_settings::active(visual.as_deref());
     let half_mode = visual.ssr_quality == kjk_game::visual_settings::SsrQuality::Half;
     let ss_opt = kjk_game::visual_settings::ss_opt_enabled();
-    let use_rt = pipeline.rt_layout.is_some()
+    let wants_rt = pipeline.rt_layout.is_some()
         && visual.rt_reflections
-        && queries.as_deref().is_some_and(|q| q.traced && !q.held);
+        && queries.as_deref().is_some_and(|q| q.traced);
+    let use_rt = wants_rt && queries.as_deref().is_some_and(|q| !q.held);
     // In an area with rain, the puddles' reflections bend with it
     // (`RAIN_RINGS`). Every other area keeps the shader without it.
     let rings = rain.is_some_and(|rain| rain.0);
     for (entity, view, existing) in &views {
         let format = view.target_format;
+        // Pre-compile the RT trace pipeline during `q.held` without selecting
+        // it for active rendering (preserving bind-group compatibility until
+        // the TLAS is ready).
+        if wants_rt && !use_rt {
+            let _ = trace_pipeline(
+                pipeline,
+                &cache,
+                TraceKey {
+                    format: (!half_mode).then_some(format),
+                    rt: true,
+                    surroundings: env,
+                    rain: rings,
+                },
+                ss_opt,
+            );
+            if !env && surroundings.as_deref().is_some_and(|s| s.image.is_some()) {
+                let _ = trace_pipeline(
+                    pipeline,
+                    &cache,
+                    TraceKey {
+                        format: (!half_mode).then_some(format),
+                        rt: true,
+                        surroundings: true,
+                        rain: rings,
+                    },
+                    ss_opt,
+                );
+            }
+        }
         let trace = TraceKey {
             format: (!half_mode).then_some(format),
             rt: use_rt,
@@ -514,9 +544,13 @@ fn pass(
     cache: Res<PipelineCache>,
     device: Res<RenderDevice>,
     queue: Res<RenderQueue>,
-    mut view_cache: Local<HashMap<RetainedViewEntity, ViewSsrCache>>,
+    (live_views, mut view_cache): (
+        Option<Res<kjk_game::view_cache::LiveViews>>,
+        Local<HashMap<RetainedViewEntity, ViewSsrCache>>,
+    ),
     mut ctx: RenderContext,
 ) {
+    kjk_game::view_cache::prune(&mut view_cache, live_views.as_deref());
     let (extracted, camera, target, view_offset, prepass, resolution, id, detail_normals, jittered) =
         view.into_inner();
     if kjk_game::render_options::overdraw_debug() != 0 {

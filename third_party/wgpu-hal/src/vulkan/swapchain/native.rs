@@ -7,12 +7,11 @@ use ash::{khr, vk};
 use parking_lot::{Mutex, MutexGuard};
 
 use crate::vulkan::{
-    conv, map_host_device_oom_and_lost_err,
+    DeviceShared, InstanceShared, conv, map_host_device_oom_and_lost_err,
     semaphore_list::SemaphoreType,
     swapchain::{
         Surface, SurfaceTextureMetadata, Swapchain, SwapchainSubmissionSemaphoreGuard, WindowHandle,
     },
-    DeviceShared, InstanceShared,
 };
 
 pub(crate) struct NativeSurface {
@@ -244,8 +243,12 @@ impl Surface for NativeSurface {
         }
 
         // kjk: NVIDIA's low latency mode needs it on the swapchain.
-        let mut latency_info = vk::SwapchainLatencyCreateInfoNV::default().latency_mode_enable(true);
-        if self.latency_mode.load(core::sync::atomic::Ordering::Acquire) {
+        let mut latency_info =
+            vk::SwapchainLatencyCreateInfoNV::default().latency_mode_enable(true);
+        if self
+            .latency_mode
+            .load(core::sync::atomic::Ordering::Acquire)
+        {
             info = info.push_next(&mut latency_info);
         }
 
@@ -315,6 +318,7 @@ impl Surface for NativeSurface {
             next_acquire_index: 0,
             present_semaphores,
             next_present_time: None,
+            next_present_id: None,
         }))
     }
 
@@ -381,6 +385,10 @@ pub(crate) struct NativeSwapchain {
     /// This must only be set if [`wgt::Features::VULKAN_GOOGLE_DISPLAY_TIMING`] is enabled, and
     /// so the VK_GOOGLE_display_timing extension is present.
     next_present_time: Option<vk::PresentTimeGOOGLE>,
+
+    /// kjk: optional `VkPresentIdKHR` identifier chained onto the next
+    /// `vkQueuePresentKHR` when `VK_KHR_present_id` is active.
+    next_present_id: Option<u64>,
 }
 
 impl Drop for NativeSwapchain {
@@ -626,6 +634,16 @@ impl Swapchain for NativeSwapchain {
             vk_info
         };
 
+        let mut present_id_info;
+        let present_ids;
+        let vk_info = if let Some(present_id) = self.next_present_id.take().filter(|&id| id > 0) {
+            present_ids = [present_id];
+            present_id_info = vk::PresentIdKHR::default().present_ids(&present_ids);
+            vk_info.push_next(&mut present_id_info)
+        } else {
+            vk_info
+        };
+
         let suboptimal = {
             profiling::scope!("vkQueuePresentKHR");
             unsafe { self.functor.queue_present(queue.raw, &vk_info) }.map_err(|error| {
@@ -661,6 +679,10 @@ impl Swapchain for NativeSwapchain {
 impl NativeSwapchain {
     pub(crate) fn as_raw(&self) -> vk::SwapchainKHR {
         self.raw
+    }
+
+    pub(crate) fn set_next_present_id(&mut self, present_id: u64) {
+        self.next_present_id = (present_id > 0).then_some(present_id);
     }
 
     pub fn set_next_present_time(&mut self, present_timing: vk::PresentTimeGOOGLE) {

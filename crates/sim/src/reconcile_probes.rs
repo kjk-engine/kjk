@@ -462,7 +462,7 @@ fn save(level: &Level) -> Result<(Save, Before), String> {
         way_out: numbered(1)?,
         member: numbered(2)?,
         locker: numbered(3)?,
-        next_id: save.snapshot.next_id,
+        next_id: save.snapshot.ids.end(),
     };
     for entity in &mut save.snapshot.entities {
         if let (true, Some(object)) = (entity.id == before.gate, entity.object.as_mut()) {
@@ -470,9 +470,10 @@ fn save(level: &Level) -> Result<(Save, Before), String> {
         }
     }
     let (kind, index, value) = LOCAL;
-    save.script
-        .locals
-        .insert((before.gate.0, kind, index), value);
+    save.script.locals.insert(
+        (crate::LocalOwnerKey::Entity(before.gate.0), kind, index),
+        value,
+    );
     let party = &mut save.script.party;
     party.available.insert(
         0,
@@ -573,7 +574,10 @@ fn door_kept(before: &Before, snapshot: &Snapshot, state: &State, number: u32) -
     entity(snapshot, before.gate).is_some_and(|gate| {
         gate.kind == Kind::Object(ObjectKind::Door, number)
             && gate.object.is_some_and(|object| object.state == 1)
-    }) && state.locals.get(&(before.gate.0, kind, index)) == Some(&value)
+    }) && state
+        .locals
+        .get(&(crate::LocalOwnerKey::Entity(before.gate.0), kind, index))
+        == Some(&value)
 }
 
 fn run(case: &Case) -> Result<(Before, SimWorld, Level), String> {
@@ -785,6 +789,7 @@ fn continuation(code: Option<[u8; 32]>) -> Delayed {
         ai: false,
         code,
         bench: false,
+        origin_cell: crate::CellId::ROOT,
     }
 }
 
@@ -815,6 +820,7 @@ fn load_with_code(waits: Waits, saved: Saved) -> Result<SimWorld, String> {
                 deferred,
                 ai: false,
                 code,
+                origin_cell: crate::CellId::ROOT,
             };
             let queued = Queued {
                 action,

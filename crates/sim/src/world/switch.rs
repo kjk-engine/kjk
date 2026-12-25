@@ -97,11 +97,27 @@ pub(super) fn sync(world: &mut World) {
             riding.push((entity, id.0));
         }
     }
+    let mut own = world.query_filtered::<(Entity, Option<&Avatar>, Option<&Benched>), (Without<Object>, With<Player>, Allow<Away>)>();
+    let seats: Vec<(Entity, bool)> = own
+        .iter(world)
+        .filter_map(|(entity, avatar, benched)| match (avatar, benched) {
+            (Some(Avatar(seat)), _) if *seat == LEADER_SEAT => Some((entity, false)),
+            (_, Some(Benched(seat))) if *seat == LEADER_SEAT => Some((entity, true)),
+            _ => None,
+        })
+        .collect();
+    // In a universe with several cells the creature may be in another one.
+    // The seat then plays there.
+    let view = world.resource::<sim_world::UniversePartyView>();
+    let elsewhere = wanted
+        .and_then(|creature| view.cell_of(creature))
+        .is_some_and(|cell| cell != view.local_cell);
     // A switch to a companion with no creature (gone, or its slot gone)
     // is forgotten: nothing switches the seat into one made for it later.
     // The party's XP goes back to what it was at the switch, as a switch
-    // back sets it (`script::xp::SWITCHED_OUT`).
-    if body.is_none() {
+    // back sets it (`script::xp::SWITCHED_OUT`). Of several cells only the
+    // one with the seat's own character does this, so it is done once.
+    if body.is_none() && !elsewhere && !(view.several_cells && seats.is_empty()) {
         let state = &mut world.resource_mut::<super::scripts::Scripts>().state;
         if state.party.switched.take().is_some() {
             state.take_back_xp();
@@ -165,18 +181,9 @@ pub(super) fn sync(world: &mut World) {
     // The seat's own character benched while it plays another (away, where
     // its game takes it out of the area), its body again after.
     let away = leaves_area(world.resource::<super::Static>().0.game());
-    let mut own = world.query_filtered::<(Entity, Option<&Avatar>, Option<&Benched>), (Without<Object>, With<Player>, Allow<Away>)>();
-    let seats: Vec<(Entity, bool)> = own
-        .iter(world)
-        .filter_map(|(entity, avatar, benched)| match (avatar, benched) {
-            (Some(Avatar(seat)), _) if *seat == LEADER_SEAT => Some((entity, false)),
-            (_, Some(Benched(seat))) if *seat == LEADER_SEAT => Some((entity, true)),
-            _ => None,
-        })
-        .collect();
     for (entity, benched) in seats {
         let mut character = world.entity_mut(entity);
-        match (body.is_some(), benched) {
+        match (body.is_some() || elsewhere, benched) {
             (true, false) => {
                 character.remove::<Avatar>();
                 character.insert(Benched(LEADER_SEAT));

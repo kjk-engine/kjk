@@ -39,7 +39,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use fmt_odyssey::ResType;
 use fmt_odyssey::gff::Gff;
 
-pub use crate::tables::Tables;
+pub use crate::tables::{TableError, Tables};
 use fmt_odyssey::twoda::TwoDa;
 
 use crate::module::Source;
@@ -78,7 +78,9 @@ pub struct CreatureLook {
     /// (`lightsaber`), `None` when that cannot be told or the hand holds no
     /// model.
     pub weapon_sabers: [Option<bool>; 2],
-    /// Its sound set: its `soundset.2da` row (the UTC's `SoundSetFile`).
+    /// Its sound set: its `soundset.2da` row. This is the UTC's
+    /// `SoundSetFile`, or its own body's set when the UTC names a set
+    /// recorded for another kind of body (`body_sound_set`).
     pub sound_set: Option<u16>,
     /// The sound its sound set's death line plays (`sound_set_line`).
     pub death_sound: Option<String>,
@@ -236,6 +238,7 @@ pub enum CreatureRefusal {
     BadTemplate(String),
     NoAppearanceType,
     NoAppearanceTable,
+    BadAppearanceTable(String),
     NoAppearanceRow(u32),
     NoBodyModel(u32),
 }
@@ -330,7 +333,8 @@ pub fn resolve_with(
     look.sound_set = utc
         .root
         .int("SoundSetFile")
-        .and_then(|row| u16::try_from(row).ok());
+        .and_then(|row| u16::try_from(row).ok())
+        .map(|row| body_sound_set(source, row, appearance, tables));
     look.death_sound = look
         .sound_set
         .and_then(|row| sound_set_line(source, row, fmt_odyssey::ssf::slots::DEAD, tables));
@@ -391,10 +395,7 @@ pub fn sound_set_line(
     let name = sets.resref(usize::from(row), "resref")?;
     let set = fmt_odyssey::ssf::Ssf::parse(&source.read(&name, ResType::SSF)?).ok()?;
     let talk = source.talk()?;
-    let sound = |strref: &u32| {
-        let entry = talk.entries.get(*strref as usize)?;
-        (!entry.sound.is_empty()).then(|| entry.sound.to_ascii_lowercase())
-    };
+    let sound = |strref: &u32| talk_sound(&talk, *strref);
     let line = sound(set.strrefs.get(slot)?)?;
     let names: BTreeSet<String> = (0..sets.cells.len())
         .filter_map(|row| sets.resref(row, "resref"))
@@ -407,6 +408,107 @@ pub fn sound_set_line(
             .map(|entry| entry.sound.to_ascii_lowercase())
     };
     Some(own_line(&name, &lines, &names, line, recorded))
+}
+
+/// The sound the talk table plays for `strref`, lowercased. `None` when
+/// the entry has no sound or there is no such entry (an unused slot's
+/// `0xffff_ffff`).
+fn talk_sound(talk: &fmt_odyssey::tlk::Tlk, strref: u32) -> Option<String> {
+    let entry = talk.entries.get(strref as usize)?;
+    (!entry.sound.is_empty()).then(|| entry.sound.to_ascii_lowercase())
+}
+
+/// The `appearance.2da` columns that name a body's model: `race`, the
+/// model of a creature drawn whole, and `modela`, a character's body with
+/// nothing on.
+const BODY_MODELS: [&str; 2] = ["race", "modela"];
+
+/// The sound set (a `soundset.2da` row) that a creature with body
+/// `appearance` speaks with when its template names set `named`. This is
+/// `named`, unless the template names a set recorded for another kind of
+/// body and the creature's own body has a set of its own
+/// (`own_body_set`). Then the creature speaks with its own body's set.
+/// K1's insane Selkath in the Hrakert Station name the war droid's set, so
+/// they speak with the Selkath's set (`QUIRKS.md` Q-0362).
+pub fn body_sound_set(
+    source: &dyn Source,
+    named: u16,
+    appearance: u32,
+    tables: &mut Tables,
+) -> u16 {
+    own_body_set(source, named, appearance, tables).unwrap_or(named)
+}
+
+/// The set recorded for a creature's own body, when its template names
+/// set `named`, recorded for another kind of body. `None` keeps `named`.
+///
+/// - A set is recorded for the bodies whose model (`BODY_MODELS`) is its
+///   file's name. K1's `c_drdwar` is recorded for the war droids
+///   (`C_DrdWar`), and `n_selkath` for the Selkath (`N_Selkath`).
+/// - A body's kinds are the `soundapptype` cells (rows of
+///   `appearancesndset.2da`: humanoid, droid of each size, beast, and so
+///   on) of every `appearance.2da` row drawn with one of its models. The
+///   rows of one model are pooled, so K1's Mandalorians count as
+///   humanoids although two of their rows have a droid's sounds.
+/// - When no kind of the bodies `named` is recorded for is a kind of the
+///   creature's body, the creature speaks with the set named after its
+///   own model (`race` first, then `modela`), if that set says a line.
+///
+/// A set named after no body (K1's `n_sithsoldr`, the party's sets) is
+/// kept. So is a set recorded for a body of the same kind (a human with
+/// another human's voice). A body with no set of its own (K1's Wookiees)
+/// keeps its set, and so does one whose own set says no line (TSL's
+/// `n_commm`).
+fn own_body_set(
+    source: &dyn Source,
+    named: u16,
+    appearance: u32,
+    tables: &mut Tables,
+) -> Option<u16> {
+    let sets = tables.get(source, "soundset")?;
+    let bodies = tables.get(source, "appearance")?;
+    let models_of = |row: usize| -> Vec<String> {
+        BODY_MODELS
+            .iter()
+            .filter_map(|column| bodies.resref(row, column))
+            .collect()
+    };
+    let rows: Vec<(Vec<String>, Option<i64>)> = (0..bodies.cells.len())
+        .map(|row| (models_of(row), bodies.int(row, "soundapptype")))
+        .collect();
+    let kinds = |models: &[String]| -> BTreeSet<i64> {
+        rows.iter()
+            .filter(|(drawn, _)| drawn.iter().any(|model| models.contains(model)))
+            .filter_map(|(_, kind)| *kind)
+            .collect()
+    };
+    let file = sets.resref(usize::from(named), "resref")?;
+    let recorded_for: Vec<String> = rows
+        .iter()
+        .filter(|(drawn, _)| drawn.contains(&file))
+        .flat_map(|(drawn, _)| drawn.iter().cloned())
+        .collect();
+    let own = models_of(usize::try_from(appearance).ok()?);
+    let (theirs, mine) = (kinds(&recorded_for), kinds(&own));
+    if theirs.is_empty() || mine.is_empty() || !theirs.is_disjoint(&mine) {
+        return None;
+    }
+    let talk = source.talk()?;
+    let says_a_line = |row: usize| {
+        sets.resref(row, "resref")
+            .and_then(|name| source.read(&name, ResType::SSF))
+            .and_then(|bytes| fmt_odyssey::ssf::Ssf::parse(&bytes).ok())
+            .is_some_and(|set| {
+                set.strrefs
+                    .iter()
+                    .any(|strref| talk_sound(&talk, *strref).is_some())
+            })
+    };
+    own.iter().find_map(|model| {
+        let row = (0..sets.cells.len())
+            .find(|row| sets.resref(*row, "resref").as_ref() == Some(model))?;
+        says_a_line(row).then(|| u16::try_from(row).ok()).flatten()
+    })
 }
 
 /// The voice a sound line is in: its sound's name up to its last `_`
@@ -502,7 +604,8 @@ pub fn own_line<I: Iterator<Item = String>>(
 /// game's data where this machine has its install. K1's Vulkar sentries
 /// (sound set 3, the assassin droid's) say the assassin droid's own
 /// lines, and no line of any set of either game plays another set's
-/// recording.
+/// recording. A template that names a set recorded for another kind of
+/// body speaks with its own body's set (`body_sound_set`).
 pub fn sound_set_probes(
     k1: Option<&dyn Source>,
     tsl: Option<&dyn Source>,
@@ -601,7 +704,61 @@ pub fn sound_set_probes(
             install.map_or_else(|| Ok("skipped: no install".into()), sets_in_own_voices),
         ));
     }
+    // Templates that name a set recorded for another kind of body speak
+    // with their own body's set (`body_sound_set`). K1's generic war droid
+    // and kinrath name the bantha's set, and TSL's generic combat droid
+    // names the assassin droid's. A Selkath named with the Selkath's set
+    // keeps it.
+    for (name, install, spoken) in [
+        (
+            "k1 own body's set",
+            k1,
+            &[
+                ("g_wardroid01", "c_drdwar"),
+                ("g_kinrath02", "c_kinrath"),
+                ("n_selkath", "n_selkath"),
+            ][..],
+        ),
+        (
+            "tsl own body's set",
+            tsl,
+            &[("g_combatdroid01", "c_drdsentry")][..],
+        ),
+    ] {
+        checks.push((
+            name,
+            install.map_or_else(
+                || Ok("skipped: no install".into()),
+                |source| {
+                    let templates: Vec<&str> =
+                        spoken.iter().map(|(template, _)| *template).collect();
+                    let sets = sets_spoken(source, &templates);
+                    check(
+                        sets.iter()
+                            .zip(spoken)
+                            .all(|(set, (_, wanted))| set.as_deref() == Some(*wanted)),
+                        format!("{templates:?} speak with {sets:?}"),
+                    )
+                },
+            ),
+        ));
+    }
     checks
+}
+
+/// The file of the sound set each of `templates` speaks with in `source`
+/// (`CreatureLook::sound_set`).
+pub fn sets_spoken(source: &dyn Source, templates: &[&str]) -> Vec<Option<String>> {
+    let tables = &mut Tables::default();
+    templates
+        .iter()
+        .map(|template| {
+            let row = resolve_with(source, template, tables).ok()?.sound_set?;
+            tables
+                .get(source, "soundset")?
+                .resref(usize::from(row), "resref")
+        })
+        .collect()
 }
 
 /// Every line of every sound set in `source`'s `soundset.2da` checked: the
@@ -1017,6 +1174,37 @@ pub fn resolve_dressed(
 const MAX_REDIRECTS: u8 = 4;
 
 /// `resolve_appearance` after following `redirects` `&` cells.
+/// Resolves only the unarmoured body model name and uppercase `modeltype` for an
+/// `appearance.2da` row without probing presentation textures (`TPC`/`TGA`) or
+/// reading `heads.2da` (`Seam 10`: used by `session::library::body_clips` so
+/// simulation planning never touches presentation art).
+pub fn resolve_body_model(
+    source: &dyn Source,
+    appearance: u32,
+    tables: &mut Tables,
+) -> Result<(String, String), CreatureRefusal> {
+    let appearances = match tables.get_checked(source, "appearance") {
+        Ok(table) => table,
+        Err(TableError::Missing) => return Err(CreatureRefusal::NoAppearanceTable),
+        Err(TableError::Parse(why)) => return Err(CreatureRefusal::BadAppearanceTable(why)),
+    };
+    let row = appearance as usize;
+    if row >= appearances.cells.len() {
+        return Err(CreatureRefusal::NoAppearanceRow(appearance));
+    }
+    let model_type = appearances
+        .resref(row, "modeltype")
+        .unwrap_or_else(String::new)
+        .to_ascii_uppercase();
+    let body = if model_type == "B" {
+        appearances.resref(row, "modela")
+    } else {
+        appearances.resref(row, "race")
+    };
+    let body = body.ok_or(CreatureRefusal::NoBodyModel(appearance))?;
+    Ok((body, model_type))
+}
+
 fn resolve_row(
     source: &dyn Source,
     appearance: u32,
@@ -1024,9 +1212,11 @@ fn resolve_row(
     tables: &mut Tables,
     redirects: u8,
 ) -> Result<CreatureLook, CreatureRefusal> {
-    let appearances = tables
-        .get(source, "appearance")
-        .ok_or(CreatureRefusal::NoAppearanceTable)?;
+    let appearances = match tables.get_checked(source, "appearance") {
+        Ok(table) => table,
+        Err(TableError::Missing) => return Err(CreatureRefusal::NoAppearanceTable),
+        Err(TableError::Parse(why)) => return Err(CreatureRefusal::BadAppearanceTable(why)),
+    };
     let row = appearance as usize;
     if row >= appearances.cells.len() {
         return Err(CreatureRefusal::NoAppearanceRow(appearance));
