@@ -60,8 +60,8 @@ The remaster does not support D3D12 for now. FXC needed 200 and 274 seconds for 
 
 A shader holds the method. A mod holds the numbers that suit its own creature or area. No tint, brightness or size that was tuned for one creature or one area may stay in a shader of the engine.
 
-- The tables of such numbers are in `crates/game/src/shading_file.rs`: `HideLook` for a creature's hide, `WallLook` for rock walls and bark, and `HangLook` for hanging plants. The file says what each number does. Its defaults favour no creature and no area.
-- An area's numbers are in `shading/<area>.toml` in a mod, in the tables `[walls]` and `[hanging]`. `shading/common.toml` holds numbers for all of a mod's areas. The area's file goes over the common one, and a later mod goes over an earlier one, number by number.
+- The tables of such numbers are in `crates/game/src/shading_file.rs`: `HideLook` for a creature's hide, `WallLook` for rock walls and bark, `HangLook` for hanging plants, `SandLook` for the sand of the ground, and `FlyingSandLook` for sand in a gust. The file says what each number does. Its defaults favour no creature and no area.
+- An area's numbers are in `shading/<area>.toml` in a mod, in the tables `[walls]`, `[hanging]`, `[sand]` and `[flying_sand]`. `shading/common.toml` holds numbers for all of a mod's areas. The area's file goes over the common one, and a later mod goes over an earlier one, number by number.
 - A creature's numbers are lines such as `kjkhide_oil 0.92 0.96 0.78` in the TXI of its skin texture, beside `kjkskin 1` and `kjkfolds 1`.
 - A number that is missing takes its default. A number that kjk does not know, or that has the wrong count of parts, is left out, and the log says so.
 - To add a number, add it to its table in `shading_file.rs` and at the same place in the shader's struct. Then write the value that was tuned into the mod that needs it.

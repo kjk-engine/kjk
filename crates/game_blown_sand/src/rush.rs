@@ -212,6 +212,7 @@ pub(crate) struct RushParams {
     focus: Vec4,
     stands: [Vec4; 4],
     calm: Vec4,
+    look: kjk_game::shading_file::FlyingSandLook,
 }
 
 #[derive(Asset, TypePath, AsBindGroup, Clone, Debug)]
@@ -346,7 +347,8 @@ fn spawn(
     let material = materials.add(RushMaterial {
         params: RushParams {
             land: Vec4::new(land.low.x, land.low.y, Land::PER_M, gust.veil),
-            colour: (crests.colour * Vec3::new(1.28, 1.60, 2.6)).extend(GRAINS as f32),
+            colour: (crests.colour * crests.look.rush.truncate()).extend(GRAINS as f32),
+            look: crests.look,
             ..default()
         },
         land: images.add(land.image()),

@@ -7,6 +7,34 @@
 @if(SAND_RELIEF) import kjk::sand_switches::{STORED_NOISE, STORED_RISE, STORED_SLOPES};
 
 @if(GROUND_LAYERS) {
+// How the colour of the sand's grain changes from place to place
+// (`kjk_game::shading_file::SandLook`, in the same order, which says what each
+// one is). A mod sets them in `shading/<area>.toml`. No colour that suits one
+// area alone belongs in this file.
+struct SandLook {
+    mineral_dark: vec4<f32>,
+    mineral_light: vec4<f32>,
+    crest_wash: vec4<f32>,
+    sorted_base: vec4<f32>,
+    ripple_salt: vec4<f32>,
+    slip_salt: vec4<f32>,
+    lee: vec4<f32>,
+    hollow: vec4<f32>,
+    print_fresh: vec4<f32>,
+    print_trod: vec4<f32>,
+    far_glow: vec4<f32>,
+    far_drift: vec4<f32>,
+    crest_sorted: vec4<f32>,
+    lag: vec4<f32>,
+    shelter: vec4<f32>,
+    wake: vec4<f32>,
+    swale: vec4<f32>,
+    fan: vec4<f32>,
+    rib: vec4<f32>,
+    brightest: vec4<f32>,
+    tone: vec4<f32>,
+}
+
 // `ground::GroundParams`: bounds xy the mask's corner (game X and Y), z 1
 // over its cell's side; info xy its cells across and along, z the view
 // (0 off, 1 the map of the layers), w how many layers there are. Each
@@ -141,6 +169,7 @@ struct GroundParams {
     lines: array<vec4<f32>, 6>,
     // 1 for each layer where a print is one in loose sand.
     loose: vec4<f32>,
+    sand_look: SandLook,
 }
 // Whether the ground file gives the sand a wind (`hex_look` zw). A ground
 // without one has no code for windy sand in its shader (`SAND_WIND`), because
@@ -772,7 +801,7 @@ fn sand_mineral(q: vec2<f32>, footprint: f32) -> vec3<f32> {
     let coverage = (1.0 - smoothstep(size - edge, size + edge, radius))
         * smoothstep(0.04, 0.19, footprint) * (1.0 - smoothstep(0.39, 1.15, footprint));
     let mineral = f32(bits >> 24u) / 255.0;
-    let tint = mix(vec3<f32>(-0.58, -0.65, -0.71), vec3<f32>(0.53, 0.69, 1.05), mineral);
+    let tint = mix(ground.sand_look.mineral_dark.rgb, ground.sand_look.mineral_light.rgb, mineral);
     return tint * coverage;
 }
 
@@ -1069,7 +1098,7 @@ fn sand_grain(game: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, layer: u32, lifted:
             + mix(0.35, 0.12 - 0.08 * crest, sorting) * clusters;
         grain *= max(vec3<f32>(0.09), 1.0 + minerals * (ground.sand_spill.y * lifted));
     }
-    let wash = vec3<f32>(0.020, 0.040, 0.058) * crest - vec3<f32>(0.016, 0.006, 0.0);
+    let wash = ground.sand_look.crest_wash.rgb * crest - ground.sand_look.sorted_base.rgb;
     grain *= 1.0 + wash * (ground.sand_colour.w * lifted);
     let wind = normalize(ground.hex_look.zw);
     let side = vec2<f32>(-wind.y, wind.x);
@@ -1168,7 +1197,7 @@ fn sand_grain(game: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, layer: u32, lifted:
     let quartz_share = 0.42 + 0.46*sand_noise(p*vec2<f32>(8.0,12.0));
     sand_summit = peak*mix(quartz_share,0.91,smoothstep(0.06,0.15,width))
         + drift*(0.19+0.39*smoothstep(-0.2,0.76,bank)) + (0.105+0.32*smoothstep(-0.53,0.75,bank)*(1.0-smoothstep(0.27,0.49,span)))*unresolved;
-    let salts = vec3<f32>(0.17,0.20,0.24) * (min(relief, 0.60) + 0.51*bank*wide) + vec3<f32>(0.10,0.14,0.16) * slip;
+    let salts = ground.sand_look.ripple_salt.rgb * (min(relief, 0.60) + 0.51*bank*wide) + ground.sand_look.slip_salt.rgb * slip;
     let powder = (sand_noise(p * 75.0) - 0.5) * (1.0 - smoothstep(0.009,0.032,width));
     let grit = (sand_noise(p * 29.0) - 0.5) * (1.0 - smoothstep(0.023,0.072,width));
     let grains = smoothstep(0.0012,0.006,sqrt(abs(dx.x*dy.y-dx.y*dy.x)));
@@ -1189,9 +1218,9 @@ fn sand_grain(game: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, layer: u32, lifted:
     // it, so grains there show less of their own tone and of their tilt.
     let shaded = select(0.0, smoothstep(0.02, 0.80, form.z), ground.sand_shape.w > 0.0);
     grain = mix(grain, ground_tone, max(0.22*slipped, 0.27*shaded));
-    grain *= (1.0 - vec3<f32>(0.25,0.32,0.39)*slipped)*(1.0 - vec3<f32>(0.06,0.07,0.08)*hollow);
+    grain *= (1.0 - ground.sand_look.lee.rgb*slipped)*(1.0 - ground.sand_look.hollow.rgb*hollow);
     // A boot turns up slightly darker sand under the pale skin.
-    grain *= 1.0 - mix(vec3<f32>(0.13,0.17,0.22), vec3<f32>(0.10,0.13,0.17), sand_trod)*pressed;
+    grain *= 1.0 - mix(ground.sand_look.print_fresh.rgb, ground.sand_look.print_trod.rgb, sand_trod)*pressed;
     // Over many metres the wind leaves paler, finer sand on open ground
     // and a deeper ochre where the coarse grains lag behind.
     let field = 0.62*sand_noise(p*vec2<f32>(0.071,0.052)+vec2<f32>(3.1,8.6))
@@ -1202,13 +1231,13 @@ fn sand_grain(game: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, layer: u32, lifted:
     // not bring the glow forward onto the ripples at its feet.
     let away = min(length(dx),length(dy));
     let afar = smoothstep(0.0055,0.019,away);
-    grain *= 1.0 + vec3<f32>(0.13,0.15,0.13)*afar;
+    grain *= 1.0 + ground.sand_look.far_glow.rgb*afar;
     let sorted_field = smoothstep(0.30,0.70,field)-0.5;
     // The swells carry the ground's light and dark places, so this stays faint.
-    grain *= 1.0 + vec3<f32>(0.17,0.21,0.31)*(0.30*sorted_field+0.28*afar);
+    grain *= 1.0 + ground.sand_look.far_drift.rgb*(0.30*sorted_field+0.28*afar);
 
     let lag = smoothstep(0.001,0.007,0.025-deposit.x)*resolve*toned;
-    let sorted = vec3<f32>(0.010,0.024,0.038)*peak - vec3<f32>(0.030,0.040,0.048)*lag;
+    let sorted = ground.sand_look.crest_sorted.rgb*peak - ground.sand_look.lag.rgb*lag;
     grain *= 1.0 + ground.sand_colour.w*sorted;
     // Distant dunes keep elongated tongues of pale drift and narrow
     // wind-cut changes of grade when the individual ripples are subpixel.
@@ -1238,19 +1267,19 @@ fn sand_grain(game: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, layer: u32, lifted:
     }
     sand_shelter = swell_share*form.z;
     // The light that reaches a turned face comes off the warm sand around it.
-    grain *= 1.0 - vec3<f32>(0.02,0.08,0.17)*sand_shelter;
+    grain *= 1.0 - ground.sand_look.shelter.rgb*sand_shelter;
     let drift_tone = 0.19*wake.x+0.030*reach*(tongue-0.5);
-    grain *= 1.0+vec3<f32>(0.55,0.94,1.3)*drift_tone;
+    grain *= 1.0+ground.sand_look.wake.rgb*drift_tone;
     let strata = sand_drifted((p + 0.45*vec2<f32>(bend,streaks)) * 0.105, across * 0.105, along * 0.105)/tall;
     let swale = clamp((strata.x - 0.025)*128.0,-1.0,1.0);
     let wind_cut = floor_share * remote * (1.0-smoothstep(0.35,1.3,span));
     let fragments = (sand_noise(fan*4.2)-0.5)*(1.0-smoothstep(0.12,0.49,width))
         + 0.72*(sand_noise(fan*1.65)-0.5)*(1.0-smoothstep(0.32,0.97,width));
-    grain *= 1.0 + vec3<f32>(0.045,0.067,0.09)*swale*wind_cut + 0.040*fragments*remote;
+    grain *= 1.0 + ground.sand_look.swale.rgb*swale*wind_cut + 0.040*fragments*remote;
     // Wide fans of fines left by small avalanches, with a bright shoulder.
     let flow = sand_noise(p*vec2<f32>(0.062,0.19)+0.41*bend);
     let fines = smoothstep(0.35,0.82,flow);
-    grain *= 1.0 + repose*vec3<f32>(0.095,0.145,0.18)*(fines-0.16);
+    grain *= 1.0 + repose*ground.sand_look.fan.rgb*(fines-0.16);
     // Elevation contours curve around the actual mesh. Two irregular
     // spacings interfere to fork the trains instead of banding an entire
     // hill at constant heights. Filter along the local ascent direction.
@@ -1283,7 +1312,7 @@ fn sand_grain(game: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, layer: u32, lifted:
     let rib = clamp(ripple*144.0,-1.38,1.38);
     let tilt = fine_weight*fine.y+coarse_weight*coarse.y;
     let uphill_grade = 0.38*tilt*uphill/max(incline,0.035);
-    grain *= 1.0 + vec3<f32>(0.19,0.25,0.31)*rib;
+    grain *= 1.0 + ground.sand_look.rib.rgb*rib;
     sand_summit += hill*0.007 + 0.17*max(0.0,rib);
     let h = sand_bands(p, max(width,0.15));
     let d = clamp(width * 0.4,0.012,0.15);
@@ -1301,9 +1330,9 @@ fn sand_grain(game: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, layer: u32, lifted:
     // but its colour never washes out to cream.
     let bare = max(mean * ground.sand_colour.rgb, vec3<f32>(0.001));
     let light = grain / bare;
-    let roof = vec3<f32>(1.16, 1.13, 1.16);
+    let roof = ground.sand_look.brightest.rgb;
     grain = bare * (min(light, roof) + 0.30 * max(light - roof, vec3<f32>(0.0)));
-    let tint = vec3<f32>(1.0,0.985,0.96);
+    let tint = ground.sand_look.tone.rgb;
     let tone = 0.96 + (0.19*h.x + 0.115*h.y)*mix(0.48,1.0,hill)
         + floor_share*0.018*streaks;
     return GroundTexel(vec4<f32>(grain * tint * tone, ch.a), vec4<f32>(n.xy * 0.5 + 0.5, nr.b, 0.94 + 0.32 * (nr.a - 0.9)));

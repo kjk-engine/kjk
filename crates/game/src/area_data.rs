@@ -441,6 +441,11 @@ impl AreaData {
             })
             .inspect_err(|why| bevy::log::warn!("ground: {}: {why}", file.display()))
             .ok()
+            .map(|mut ground| {
+                ground.sand_look = self.shading_logged();
+                ground.flying_sand = self.shading_logged();
+                ground
+            })
     }
 
     /// The area's stamps file (`ground_stamps`), or none when no mod has one
@@ -946,6 +951,9 @@ impl Part for GroundPart {
             })
         });
         let mut hasher = DefaultHasher::new();
+        if file.is_some() {
+            crate::shading_file::texts(mods, area).hash(&mut hasher);
+        }
         for file in file.iter().chain(&stamps).chain(&pieces).chain(&materials) {
             file.hash(&mut hasher);
             std::fs::read(file).ok().hash(&mut hasher);

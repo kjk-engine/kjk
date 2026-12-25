@@ -63,6 +63,7 @@ struct Stretch {
 pub(crate) struct Crests {
     stretches: Vec<Stretch>,
     pub(crate) colour: Vec3,
+    pub(crate) look: kjk_game::shading_file::FlyingSandLook,
     /// The height of the drawn sand (`rush.rs`).
     pub(crate) land: crate::rush::Land,
 }
@@ -203,9 +204,8 @@ fn raised(scene: &LoadedScene) -> Vec<[Vec3; 3]> {
             let Some(mesh) = dunes.shaped(part, to_game, wind, &area.mask) else {
                 continue;
             };
-            let corner = |i: u32| {
-                to_game.transform_point3(Vec3::from_array(mesh.positions[i as usize]))
-            };
+            let corner =
+                |i: u32| to_game.transform_point3(Vec3::from_array(mesh.positions[i as usize]));
             all.extend((mesh.indices.as_chunks::<3>().0.iter()).map(|t| t.map(corner)));
         }
     }
@@ -250,10 +250,16 @@ pub(crate) fn build(scene: &LoadedScene, _: vfs::Game) -> Option<Arc<dyn Any + S
     for s in found.iter().take(12) {
         debug!("crest sand: a dune from {:.1} to {:.1}", s.from, s.to);
     }
+    let look = ground.flying_sand;
     Some(Arc::new(Crests {
         land: crate::rush::Land::of(&gust, rise, &tops),
         stretches: found,
-        colour: Vec3::new(0.86, 0.66, 0.36).powf(kjk_game::stored_fill::GAMMA),
+        colour: look
+            .colour
+            .truncate()
+            .max(Vec3::ZERO)
+            .powf(kjk_game::stored_fill::GAMMA),
+        look,
     }))
 }
 
@@ -396,6 +402,7 @@ fn spawn(
                 colour: crests.colour.extend(gust.veil * s.strength),
                 lit1: lit[0].extend(f32::from(u8::from(s.ends[0]))),
                 lit2: lit[1].extend(f32::from(u8::from(s.ends[1]))),
+                look: crests.look,
                 ..SandParams::default()
             },
         });

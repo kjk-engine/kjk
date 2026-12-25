@@ -220,6 +220,88 @@ shading! {
     }
 }
 
+shading! {
+    /// The sand of the ground (`SandLook` in `ground_compose.wesl`). A ground file's
+    /// `[sand]` table holds its shape and its mean colour.
+    SandLook, "sand", {
+        /// How the darkest mineral grains change the sand's colour.
+        mineral_dark: [-0.65, -0.65, -0.65],
+        /// How the lightest mineral grains change it.
+        mineral_light: [0.69, 0.69, 0.69],
+        /// How much lighter the sorted sand of a crest is.
+        crest_wash: [0.040, 0.040, 0.040],
+        /// How much darker sorted sand is everywhere.
+        sorted_base: [0.007, 0.007, 0.007],
+        /// How much lighter the ripples' tops are.
+        ripple_salt: [0.20, 0.20, 0.20],
+        /// How much lighter sand is that has slipped.
+        slip_salt: [0.135, 0.135, 0.135],
+        /// How much the shaded side of a ripple takes away.
+        lee: [0.31, 0.31, 0.31],
+        /// How much a trough takes away.
+        hollow: [0.07, 0.07, 0.07],
+        /// How much a fresh boot print takes away.
+        print_fresh: [0.165, 0.165, 0.165],
+        /// How much trodden ground takes away.
+        print_trod: [0.127, 0.127, 0.127],
+        /// How much lighter far sand is.
+        far_glow: [0.145, 0.145, 0.145],
+        /// How much far drifts and sorted fields differ from the rest.
+        far_drift: [0.21, 0.21, 0.21],
+        /// How much lighter the sorted grains on a crest are.
+        crest_sorted: [0.022, 0.022, 0.022],
+        /// How much the coarse grains in a trough take away.
+        lag: [0.038, 0.038, 0.038],
+        /// How much light turned faces lose to the sand around them.
+        shelter: [0.074, 0.074, 0.074],
+        /// How much lighter the drift behind an obstacle is.
+        wake: [0.88, 0.88, 0.88],
+        /// How much the wind-cut hollows differ from the rest.
+        swale: [0.064, 0.064, 0.064],
+        /// How much lighter the fans of fine grains on slopes are.
+        fan: [0.137, 0.137, 0.137],
+        /// How much the ripples of the hills differ from the rest.
+        rib: [0.24, 0.24, 0.24],
+        /// How much lighter than its mean the sand may get.
+        brightest: [1.14, 1.14, 1.14],
+        /// The colour that all of the sand is multiplied by.
+        tone: [0.985, 0.985, 0.985],
+    }
+}
+
+shading! {
+    /// Sand that flies in a gust (`FlyingSandLook` in `crest_sand.wesl` and
+    /// `sand_rush.wesl`).
+    FlyingSandLook, "flying_sand", {
+        /// The colour of the sand that flies off the dunes' crests, as a picture stores it.
+        colour: [0.68, 0.68, 0.68],
+        /// How much lighter the smoke of a crest is than that colour.
+        crest: [1.75, 1.75, 1.75],
+        /// The colour of that smoke before the sky.
+        crest_sky: [0.90, 0.90, 0.90],
+        /// How much lighter the sand that runs over the ground is than that colour.
+        rush: [1.60, 1.60, 1.60],
+        /// The colour of a lit grain seen from low down.
+        grain_low: [0.87, 0.87, 0.87],
+        /// The colour of a lit grain seen from above.
+        grain_high: [0.93, 0.93, 0.93],
+        /// The colour of a grain's shaded side.
+        grain_dark: [0.42, 0.42, 0.42],
+        /// How much light stays in the flying sand's shadow.
+        shade: [0.086, 0.086, 0.086],
+        /// The colour of the thin veil.
+        veil: [1.0, 1.0, 1.0],
+        /// The colour of the dense veil.
+        veil_dense: [0.92, 0.92, 0.92],
+        /// The colour of the veil before the sky.
+        veil_sky: [0.83, 0.83, 0.83],
+        /// The colour of a surge's foot at the ground.
+        foot_low: [0.47, 0.47, 0.47],
+        /// The colour of the foot's top.
+        foot_high: [1.48, 1.48, 1.48],
+    }
+}
+
 /// The hide's numbers from its texture's TXI (`TextureFacts::hide`), and what
 /// is wrong with those that were left out.
 pub fn hide_look(settings: &[(String, Vec<f32>)]) -> (HideLook, Vec<String>) {

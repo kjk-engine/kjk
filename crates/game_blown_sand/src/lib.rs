@@ -192,7 +192,7 @@ fn build(scene: &LoadedScene, _: vfs::Game) -> Option<Arc<dyn Any + Send + Sync>
             place.from, place.to, place.lit[0], place.lit[1]
         );
     }
-    let colour = vec3(table, "colour").map_or(Vec3::new(0.80, 0.60, 0.34), Vec3::from_array);
+    let colour = vec3(table, "colour").map_or(Vec3::splat(0.62), Vec3::from_array);
     Some(Arc::new(AreaSand {
         places,
         wind,
@@ -226,6 +226,8 @@ struct SandParams {
     lit2: Vec4,
     /// How strongly the place blew at each of `MOMENTS`, from now back.
     blew: [Vec4; MOMENTS / 4],
+    /// Read by `crest_sand.wesl` alone.
+    look: kjk_game::shading_file::FlyingSandLook,
 }
 
 #[derive(Asset, TypePath, AsBindGroup, Clone, Debug)]

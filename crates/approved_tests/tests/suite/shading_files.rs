@@ -3,7 +3,9 @@
 use asset_odyssey::texture::TextureFacts;
 use bevy::math::Vec4;
 use fmt_odyssey::txi::Txi;
-use kjk_game::shading_file::{HangLook, HideLook, WallLook, hide_look, read};
+use kjk_game::shading_file::{
+    FlyingSandLook, HangLook, HideLook, SandLook, WallLook, hide_look, read,
+};
 
 fn file(text: &str) -> (String, Result<String, String>) {
     ("a file".into(), Ok(text.into()))
@@ -55,6 +57,21 @@ fn a_hide_takes_its_numbers_from_its_txi() {
 fn the_shaders_structs_have_the_tables_numbers_in_order() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     for (file, name, debug) in [
+        (
+            "game_render/src/ground_compose.wesl",
+            "SandLook",
+            format!("{:?}", SandLook::default()),
+        ),
+        (
+            "game_blown_sand/src/crest_sand.wesl",
+            "FlyingSandLook",
+            format!("{:?}", FlyingSandLook::default()),
+        ),
+        (
+            "game_blown_sand/src/sand_rush.wesl",
+            "FlyingSandLook",
+            format!("{:?}", FlyingSandLook::default()),
+        ),
         (
             "game_render/src/odyssey_hide.wesl",
             "HideLook",

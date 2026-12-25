@@ -13,6 +13,26 @@ import bevy_pbr::render::view_transformations::{position_world_to_clip, depth_nd
 @if(DEPTH_PREPASS) import bevy_pbr::render::mesh_view_bindings::depth_prepass_texture;
 import kjk::tone::encode_22;
 
+// The colours of flying sand (`kjk_game::shading_file::FlyingSandLook`, in the
+// same order, which says what each one is). A mod sets them in
+// `shading/<area>.toml`. No colour that suits one area alone belongs in this
+// file.
+struct FlyingSandLook {
+    colour: vec4<f32>,
+    crest: vec4<f32>,
+    crest_sky: vec4<f32>,
+    rush: vec4<f32>,
+    grain_low: vec4<f32>,
+    grain_high: vec4<f32>,
+    grain_dark: vec4<f32>,
+    shade: vec4<f32>,
+    veil: vec4<f32>,
+    veil_dense: vec4<f32>,
+    veil_sky: vec4<f32>,
+    foot_low: vec4<f32>,
+    foot_high: vec4<f32>,
+}
+
 struct Sand {
     // w how far the sand flies, in metres.
     from_reach: vec4<f32>,
@@ -34,6 +54,7 @@ struct Sand {
     lit2: vec4<f32>,
     // How strongly the place blew, from now back.
     blew: array<vec4<f32>, 2>,
+    look: FlyingSandLook,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> sand: Sand;
@@ -70,8 +91,6 @@ const LEAST_LIGHT: f32 = 1.28;
 // The same with a sun behind it. A thin veil scatters more light to the eye
 // than the ground that it hides, and that is what makes it seen.
 const MOST_LIGHT: f32 = 1.85;
-// Fine airborne sand is paler than the ground.
-const PALE: vec3<f32> = vec3<f32>(1.38, 1.78, 3.0);
 // How much farther than its edge's reach the sand flies.
 const FARTHER: f32 = 1.45;
 const PI: f32 = 3.14159265;
@@ -312,7 +331,7 @@ fn vertex(@location(0) corner: vec3<f32>) -> Varyings {
     let ground = sun1 * max(sand.way1.y, 0.0) + sun2 * max(sand.way2.y, 0.0) + sand.soft.rgb;
     let onward = saturate(max(phase(cos1, 0.55), phase(cos2, 0.55)) / phase(0.9, 0.55));
     let light = ground * mix(LEAST_LIGHT, MOST_LIGHT, onward);
-    out.light = vec4<f32>(sand.colour.rgb * PALE * light * mix(0.85, 1.0, r2.x), opacity);
+    out.light = vec4<f32>(sand.colour.rgb * sand.look.crest.rgb * light * mix(0.85, 1.0, r2.x), opacity);
     out.at = vec4<f32>(corner.xy, select(0.0, 1.0, grain), dot(at - view.world_position, -view.world_from_view[2].xyz));
     // The grit in the dust is a few centimetres coarse, and never finer than
     // about two pixels.
@@ -320,8 +339,8 @@ fn vertex(@location(0) corner: vec3<f32>) -> Varyings {
     out.size = half_wide;
     // When its crest no longer blows, what still hangs in the sky goes too.
     out.flew = flown(age) + 9.0 * (1.0 - smoothstep(0.08, 0.35, blew_at(0.0)));
-    // The same gold from every side, or it turns white before a sun.
-    out.gold = dot(sand.colour.rgb * PALE * ground * LEAST_LIGHT, vec3<f32>(0.25, 0.65, 0.10)) * vec3<f32>(1.23, 0.87, 0.28);
+    // The same colour from every side, or it turns white before a sun.
+    out.gold = dot(sand.colour.rgb * sand.look.crest.rgb * ground * LEAST_LIGHT, vec3<f32>(0.25, 0.65, 0.10)) * sand.look.crest_sky.rgb;
     out.position = position_world_to_clip(world);
     return out;
 }

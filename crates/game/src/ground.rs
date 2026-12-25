@@ -535,6 +535,10 @@ pub struct Ground {
     /// The real height of the sand's swells (`sand_rise`), from the file's
     /// `[sand_rise]` table, or none.
     pub sand_rise: Option<crate::sand_rise::SandRise>,
+    /// How the sand's colour changes from place to place, and the colours of
+    /// the sand that flies (`shading_file`). `AreaData::ground` fills them in.
+    pub sand_look: crate::shading_file::SandLook,
+    pub flying_sand: crate::shading_file::FlyingSandLook,
     /// The strong gusts over the sand (`sand_gust`), or none.
     pub sand_gust: Option<crate::sand_gust::SandGust>,
     /// The map of the distances to its long cracks (`line_map`), from the
@@ -872,6 +876,8 @@ impl Ground {
             dunes: parsed.dunes,
             sand_wakes: parsed.sand_wakes,
             sand_rise,
+            sand_look: Default::default(),
+            flying_sand: Default::default(),
             sand_gust,
             line_map,
             drawn_map,
@@ -1812,6 +1818,7 @@ impl AreaGround {
             }
         }
         params.loose = Vec4::from_array(self.ground.loose_layers());
+        params.sand_look = self.ground.sand_look;
         params.hex_look = Vec4::new(
             self.ground.hex_turn,
             self.ground.hex_contrast,
@@ -1996,6 +2003,8 @@ pub struct GroundParams {
     pub lines: [Vec4; 6],
     /// `Ground::loose_layers`.
     pub loose: Vec4,
+    /// `Ground::sand_look`.
+    pub sand_look: crate::shading_file::SandLook,
 }
 
 /// Where the canvas's levels lie (`GroundCanvas` in `odyssey_ground.wesl`).

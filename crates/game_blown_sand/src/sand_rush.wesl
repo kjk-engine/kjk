@@ -18,6 +18,26 @@
 import kjk::gusts::{StrongGust, strong_gust, strong_surge};
 import kjk::tone::encode_22;
 
+// The colours of flying sand (`kjk_game::shading_file::FlyingSandLook`, in the
+// same order, which says what each one is). A mod sets them in
+// `shading/<area>.toml`. No colour that suits one area alone belongs in this
+// file.
+struct FlyingSandLook {
+    colour: vec4<f32>,
+    crest: vec4<f32>,
+    crest_sky: vec4<f32>,
+    rush: vec4<f32>,
+    grain_low: vec4<f32>,
+    grain_high: vec4<f32>,
+    grain_dark: vec4<f32>,
+    shade: vec4<f32>,
+    veil: vec4<f32>,
+    veil_dense: vec4<f32>,
+    veil_sky: vec4<f32>,
+    foot_low: vec4<f32>,
+    foot_high: vec4<f32>,
+}
+
 struct Rush {
     strong: StrongGust,
     // xy the land map's low corner in game space, z its texels a metre, w how
@@ -39,6 +59,7 @@ struct Rush {
     // xy from where to where the sand ends beside and behind the open ground, zw
     // from where to where the strip to the right of the wind gets calm, in metres.
     calm: vec4<f32>,
+    look: FlyingSandLook,
 }
 
 @if(AFTER) @group(0) @binding(0) var<uniform> view: View;
@@ -595,7 +616,7 @@ fn streak(at: vec3<f32>, way: vec3<f32>, seen: f32, more: vec4<f32>, corner: vec
     let tops = smoothstep(0.24, 0.42, eye.y);
     // Some show their shaded side, or none could be made out over lit sand.
     let dark = fract(more.w * 7.0) > 0.74 && flash <= 0.0;
-    let lit = select(mix(vec3<f32>(1.0, 0.86, 0.66), vec3<f32>(1.0, 0.93, 0.78), tops) * (mix(mix(0.42, 1.10, pow(fract(more.w * 41.0), 4.0)), 1.10 + 0.7 * pow(fract(more.w * 41.0), 2.0), tops) + 3.0 * mix(1.0, 0.35, smoothstep(4.0, 10.0, far)) * flash), vec3<f32>(0.56, 0.40, 0.24), dark);
+    let lit = select(mix(rush.look.grain_low.rgb, rush.look.grain_high.rgb, tops) * (mix(mix(0.42, 1.10, pow(fract(more.w * 41.0), 4.0)), 1.10 + 0.7 * pow(fract(more.w * 41.0), 2.0), tops) + 3.0 * mix(1.0, 0.35, smoothstep(4.0, 10.0, far)) * flash), rush.look.grain_dark.rgb, dark);
     // A grain drawn wider than it is hides less.
     let share = pow(min(size / (2.0 * half_wide), 1.0), 0.80);
     // Beside the lens it would look like a straw.
@@ -849,7 +870,7 @@ fn stream(clip: vec4<f32>) -> vec4<f32> {
     }
     let ground = rush.sun1.rgb * max(rush.way1.y, 0.0) + rush.sun2.rgb * max(rush.way2.y, 0.0) + rush.soft.rgb;
     // Shaded sand keeps its warmth.
-    var warm = rush.colour.rgb * ground * vec3<f32>(0.17, 0.07, 0.0) * shade;
+    var warm = rush.colour.rgb * ground * rush.look.shade.rgb * shade;
     if rush.soft.w < 0.5 {
         // There the picture holds encoded colour, in which the same share taken
         // away would leave the ground black.
@@ -870,20 +891,20 @@ fn stream(clip: vec4<f32>) -> vec4<f32> {
     let most = select(select(0.12, mix(mix(0.38, 0.58, smoothstep(7.5, 17.0, end)), 0.57, max(heaped, crisp)), on_ground), 0.62, end >= 30.0 || sky);
     let cover = before_hull * (1.0 - 0.65 * feet) * saturate(most * (1.0 - exp(-tau / most)) * speck * holes * mix(1.0, fine_there, smoothstep(0.03, 0.30, tau)));
     let onward = saturate(max(phase(dot(ray, rush.way1.xyz), 0.55), phase(dot(ray, rush.way2.xyz), 0.55)) / phase(0.9, 0.55));
-    var colour = rush.colour.rgb * vec3<f32>(1.05, 0.98, 1.02) * ground * mix(0.66, mix(1.34, 1.75, onward), light / tau_seen) * mix(1.0, 0.56, shaded)
+    var colour = rush.colour.rgb * rush.look.veil.rgb * ground * mix(0.66, mix(1.34, 1.75, onward), light / tau_seen) * mix(1.0, 0.56, shaded)
         // Dense sand is warmer, or it would look like foam.
-        * mix(vec3<f32>(1.0), vec3<f32>(1.0, 0.90, 0.86), max(max(heaped, crisp), select(0.0, 1.0 - smoothstep(9.0, 20.0, end), on_ground)));
+        * mix(vec3<f32>(1.0), rush.look.veil_dense.rgb, max(max(heaped, crisp), select(0.0, 1.0 - smoothstep(9.0, 20.0, end), on_ground)));
     // Over the blue sky it takes a little more than it gives, or it turns pale.
     var taken = min(cover + 0.10 * (1.0 - exp(-1.5 * tau)) * before_hull, 1.0);
     var shown = cover;
     if sky {
-        colour = dot(colour, vec3<f32>(0.25, 0.65, 0.10)) * vec3<f32>(1.04, 0.82, 0.33);
+        colour = dot(colour, vec3<f32>(0.25, 0.65, 0.10)) * rush.look.veil_sky.rgb;
         shown = 0.7 * cover;
         taken = min(1.3 * shown, 1.0);
     }
     if dense > 0.0 {
         // Umber at its foot, and the pale gold of the lit ripples on top.
-        let foot_colour = rush.colour.rgb * ground * mix(vec3<f32>(0.62, 0.44, 0.26), vec3<f32>(1.50, 1.45, 1.75), dense_top) * mix(0.76, 1.16, streak_there) * mix(1.0, 0.62, shaded);
+        let foot_colour = rush.colour.rgb * ground * mix(rush.look.foot_low.rgb, rush.look.foot_high.rgb, dense_top) * mix(0.76, 1.16, streak_there) * mix(1.0, 0.62, shaded);
         let both = shown + dense * (1.0 - shown);
         colour = (colour * shown + foot_colour * dense * (1.0 - shown)) / max(both, 1e-4);
         taken = 1.0 - (1.0 - taken) * (1.0 - dense);
