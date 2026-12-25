@@ -411,6 +411,7 @@ pub fn compose(
     let (mut lightmaps, mut baked, mut dark_unlit, mut indirect_bake) = (false, false, false, false);
     let mut stored_lightmaps = BTreeMap::new();
     let mut ground = None;
+    let mut creature_files = Default::default();
     let mut walls = None;
     let mut floor_shapes = None;
     let mut hanging = None;
@@ -468,6 +469,7 @@ pub fn compose(
         water_sdf = module.water_sdf;
         surroundings = module.surroundings;
         ground = module.ground;
+        creature_files = module.creature_files;
         walls = module.walls;
         floor_shapes = module.floor_shapes;
         hanging = module.hanging;
@@ -516,7 +518,7 @@ pub fn compose(
         images.adopt_provenance(module_provenance);
     }
     let scene = LoadedScene {
-        creature_files: Default::default(),
+        creature_files,
         loose: None,
         name,
         game,

@@ -30,7 +30,7 @@ size_m = 0.5
 
 ```toml
 # creatures/c_kraytdragon.toml
-weight_kg = 140000
+weight_kg = 110000
 
 [prints]
 fill_minutes = 0           # the wind never fills them
@@ -103,7 +103,7 @@ These are examples on dry dune sand.
 |---|---|---|---|
 | A person | 80 kg | 0.02 m² | about 4 cm |
 | A bantha | 3,000 kg | 0.16 m² | about 8 cm |
-| A krayt dragon | 140,000 kg | 2.5 m² | about 21 cm |
+| A krayt dragon | 110,000 kg | 1.8 m² | about 23 cm |
 
 The walkable ground stays flat under every print.
 

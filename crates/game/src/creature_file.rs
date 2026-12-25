@@ -371,6 +371,6 @@ mod tests {
         let kg = 9.81;
         assert!(near(sinks_m(80.0 * kg, 0.02, 0.10), 0.036));
         assert!(near(sinks_m(1500.0 * kg, 0.16, 0.45), 0.077));
-        assert!(near(sinks_m(70_000.0 * kg, 2.5, 1.58), 0.208));
+        assert!(near(sinks_m(55_000.0 * kg, 1.8, 1.34), 0.228));
     }
 }

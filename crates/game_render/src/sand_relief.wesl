@@ -12,7 +12,7 @@
 
 import bevy_pbr::render::mesh_view_bindings::view;
 @if(!PREPASS_PIPELINE) import bevy_pbr::render::mesh_view_bindings::globals;
-import kjk::ground_compose::{ground, ground_surface_sampler, creature_prints_index, creature_prints_tiles, sand_deep, sand_forms, sand_painted, sand_ripples, ripples_there, sand_form, sand_rise, sand_risen, sand_suns, sand_tops, sand_trod};
+import kjk::ground_compose::{ground, ground_surface_sampler, creature_prints_index, creature_prints_tiles, sand_calm, sand_deep, sand_forms, sand_painted, sand_ripples, ripples_there, sand_form, sand_rise, sand_risen, sand_suns, sand_tops, sand_trod};
 import kjk::sand_switches::{SHORT_SEARCH, STORED_HEIGHTS, STORED_SHADE};
 import kjk::ground_stamps::{BOOT_PRINT_HALF_M, boot_age, boot_number, boot_record, boot_row, stamp_f, stamps};
 
@@ -873,6 +873,7 @@ fn sand_crest(at: vec2<f32>) -> f32 {
     let deep = deep_at(at);
     h = sand_calmed(at, h);
     sand_deep = smoothstep(0.01, 0.10, -deep.x);
+    sand_calm = deep.y;
     if near_count == 0u {
         return h;
     }

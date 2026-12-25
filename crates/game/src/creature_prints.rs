@@ -39,8 +39,9 @@ pub const INDEX_SIDE: usize = 256;
 const TILES: usize = TILES_ACROSS * TILES_ACROSS;
 const TEXEL_M: f32 = TILE_M / (TILE_SIDE - 2 * TILE_EDGE) as f32;
 
-/// The rise over run at which loose sand stands, about 32 degrees.
-const REPOSE: f32 = 0.62;
+/// The rise over run at which the walls of a fresh print stand, about 40
+/// degrees. Trodden sand holds a little more than loose sand.
+const REPOSE: f32 = 0.84;
 /// The share of the sand from the hole that ends up in the rim. The rest is
 /// pressed together.
 const RIM_SHARE: f32 = 0.35;
@@ -290,7 +291,9 @@ impl Tile {
                 let texel = &mut self.texels[y * TILE_SIDE + x];
                 // The wind's sand lies on the floor of the hole first.
                 let pit = if pit < 0.0 { pit * left } else { pit };
+                // The foot levels what lay under it, also an older hole.
                 let moved = soft_min(texel[0] + rim * left, pit, width);
+                let moved = moved + (pit - moved) * smooth(0.0, 0.25 * print.shape.deepest_m, -pit);
                 texel[0] += (moved - texel[0]) * smooth(0.0, 0.15, fresh);
                 texel[1] = texel[1].max(fresh * covers);
             }
@@ -669,7 +672,6 @@ fn update(
     }
     let mut changes = PrintUploads::default();
     let area = &mut *area;
-    area.tracks.retain(|id, _| steppers.contains_key(id));
     for (&id, body) in steppers {
         for foot in area.tracks.entry(id).or_default().walk(body, time.delta_secs()) {
             let place = |at| crate::ground_query::ground_at(g, at, 0.0);

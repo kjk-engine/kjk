@@ -1028,6 +1028,8 @@ var<private> sand_shelter: f32;
 var<private> sand_trod: f32;
 // How much of the pixel lies in the hole of a creature's print.
 var<private> sand_deep: f32;
+// How much of the ripples such a print took away.
+var<private> sand_calm: f32;
 var<private> local_wind: vec2<f32>;
 // The untraced terrain is continuous across the rendered ripple field.
 // xyz carries its smooth world normal and w its elevation in metres.
@@ -1172,7 +1174,8 @@ fn sand_grain(game: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, layer: u32, lifted:
     let lee = 1.0-smoothstep(-0.65,0.14,facing);
     let hill = smoothstep(0.060,0.159,incline)*(1.0-traced);
     let floor_share = 1.0-hill;
-    let resolve = (1.0 - smoothstep(0.018,0.048,span))*floor_share;
+    let rippled = (1.0 - smoothstep(0.018,0.048,span))*floor_share;
+    let resolve = rippled*(1.0-sand_calm);
     // Pigment follows the actual cut surface at a footprint. Use the
     // unattenuated deposit before depth starts to fall toward zero, or
     // a dark trough appears all around the camera at the trace boundary.
@@ -1195,7 +1198,7 @@ fn sand_grain(game: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, layer: u32, lifted:
     // Grains roll down steep slopes. Retain the dune profile while
     // progressively burying the smaller crosswind trains.
     let repose = smoothstep(0.13,0.44,incline);
-    let drift = (floor_share-resolve) * (1.0-smoothstep(0.24,0.66,span));
+    let drift = (floor_share-rippled) * (1.0-smoothstep(0.24,0.66,span));
     // The longer drifts are the ripples' own pattern drawn larger. They wait
     // until the ripples are gone, or both show at once as a zigzag.
     let wide = drift * smoothstep(0.045,0.12,span);
@@ -1208,7 +1211,7 @@ fn sand_grain(game: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, layer: u32, lifted:
     }
     let peak = smoothstep(0.08,0.68,relief) * resolve;
     // Average visible crest area when a pixel covers several ripples.
-    let unresolved = max(0.0,floor_share-resolve-drift);
+    let unresolved = max(0.0,floor_share-rippled-drift);
     // Break the ribbon of reflected light where mineral coverage thins.
     let quartz_share = 0.42 + 0.46*sand_noise(p*vec2<f32>(8.0,12.0));
     sand_summit = peak*mix(quartz_share,0.91,smoothstep(0.06,0.15,width))
@@ -1223,7 +1226,7 @@ fn sand_grain(game: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, layer: u32, lifted:
     // where it is steepest, and gone at its foot. The longer drifts carry
     // the same shade once the ripples are smaller than a pixel. A boot
     // that pressed the ripple away took its shade with it.
-    let sharp = floor_share*(1.0-smoothstep(0.030,0.105,span));
+    let sharp = floor_share*(1.0-smoothstep(0.030,0.105,span))*(1.0-sand_calm);
     // On the shaded side of a swell no sun reaches the ripples' lee, so they
     // darken it less there.
     let far_edge = smoothstep(0.003,0.015,length(reach_long));
@@ -1237,7 +1240,7 @@ fn sand_grain(game: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, layer: u32, lifted:
     grain *= (1.0 - ground.sand_look.lee.rgb*slipped)*(1.0 - ground.sand_look.hollow.rgb*hollow);
     // A boot turns up slightly darker sand under the pale skin.
     grain *= 1.0 - mix(ground.sand_look.print_fresh.rgb, ground.sand_look.print_trod.rgb, sand_trod)*pressed;
-    grain *= 1.0 - ground.sand_look.print_fresh.rgb*(sand_deep*lifted);
+    grain *= 1.0 - ground.sand_look.print_fresh.rgb*sand_deep;
     // Over many metres the wind leaves paler, finer sand on open ground
     // and a deeper ochre where the coarse grains lag behind.
     let field = 0.62*sand_noise(p*vec2<f32>(0.071,0.052)+vec2<f32>(3.1,8.6))
