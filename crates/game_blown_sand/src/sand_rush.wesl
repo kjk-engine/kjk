@@ -240,10 +240,10 @@ fn shadow(game: vec2<f32>) -> f32 {
     // Two suns and a layer with some height: its border fades out over a metre.
     // Far off a border of a metre is a thin dark line, so there it is broader.
     let eye = vec2<f32>(view.world_position.x, -view.world_position.z);
-    let far = smoothstep(12.0, 40.0, length(game - eye));
-    let ahead = rush.strong.place.zw * (SHADOW_AHEAD_M * (1.0 + 1.3 * far));
+    let far = smoothstep(8.0, 20.0, length(game - eye));
+    let ahead = rush.strong.place.zw * (SHADOW_AHEAD_M * (1.0 + 1.6 * far));
     let over = 0.30 * foot(game - 0.45 * ahead) + 0.40 * foot(game - 0.85 * ahead) + 0.30 * foot(game - 1.25 * ahead);
-    return SHADE * (1.0 - 0.38 * far) * smoothstep(0.0, 0.58, over);
+    return SHADE * (1.0 - 0.50 * far) * smoothstep(0.0, 0.58 + 0.25 * far, over);
 }
 
 // The heap of sand before a body lays its own shade on the calm ground behind
