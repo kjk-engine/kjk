@@ -241,12 +241,26 @@ def shell(text: str) -> None:
         raise SystemExit(f"A command failed on the Colab machine: {text[:200]}\n{(r.stdout + r.stderr)[-1500:]}")
 
 
-def unpack(token: str, files: list[str], to: Path = HOME) -> None:
+def unpack(token: str, files: list[str], to: Path = HOME, leave=lambda rel: False) -> None:
+    """Fetches a pack and puts its files in their places. A file stays as it is when `leave` says so."""
     part = ROOT / f"{files[0]}.tar"
     get(token, files, part)
     with tarfile.open(part) as t:
-        t.extractall(to, filter="tar")
+        t.extractall(to, [m for m in t if not leave(m.name)], filter="tar")
     part.unlink()
+
+
+def busy() -> set:
+    """The garments that other runs on this machine are working on. Nobody may put older files in the places of theirs."""
+    out = set()
+    for p in (ROOT / "busy").glob("*"):
+        try:
+            pid = p.read_text()
+        except OSError:
+            continue
+        if pid != str(os.getpid()) and Path(f"/proc/{pid}").exists():
+            out.add(p.name)
+    return out
 
 
 def swap_studio(tar: Path) -> None:
@@ -336,15 +350,21 @@ def there_rebuild(spec: dict) -> dict:
     """Takes the new files and runs rebuild.py for several garments at the same time. Everything that a garment has changed is sent back as
     soon as the garment is finished."""
     began = time.time()
+    garments = sorted({p.stem for p in (HOME / "tools/equipment/outfits").glob("*_[mf].json")} | set(spec["names"]))
+    # Another run may have found new looks for its garment just now. This computer sent its older ones along, because it does not know them yet.
+    others = lambda rel: (HOME / rel).is_file() and owner(rel, garments) in busy() - set(spec["names"])  # noqa: E731
     if spec["send"]:
-        unpack(spec["token"], spec["send"])
+        unpack(spec["token"], spec["send"], leave=others)
     for rel in spec["gone"]:
-        (HOME / rel).unlink(missing_ok=True)
+        if not others(rel):
+            (HOME / rel).unlink(missing_ok=True)
     numbers = Numbers(ROOT / "numbers.json")
-    lost = [rel for rel, n in spec["want"].items() if not (HOME / rel).is_file() or numbers.of(HOME / rel) != n]
+    lost = [rel for rel, n in spec["want"].items() if not (HOME / rel).is_file() or numbers.of(HOME / rel) != n and not others(rel)]
     if lost:
         return {"lost": lost}
-    garments = [p.stem for p in (HOME / "tools/equipment/outfits").glob("*_[mf].json")]
+    (ROOT / "busy").mkdir(exist_ok=True)
+    for name in spec["names"]:
+        (ROOT / "busy" / name).write_text(str(os.getpid()))
     before, told, lock = tree(numbers), set(), threading.Lock()
     # A run that was stopped may have left files here that never reached the other computer. A new run would take them for known ones and
     # leave them out of its results.
@@ -383,6 +403,7 @@ def there_rebuild(spec: dict) -> dict:
             with tarfile.open(out, "w") as t:
                 for rel in new:
                     t.add(HOME / rel, rel)
+            (ROOT / "busy" / name).unlink(missing_ok=True)
         got |= {"new": new, "bytes": out.stat().st_size}
         try:
             got["files"] = put(spec["token"], spec["folder"], out)
@@ -665,7 +686,7 @@ class Side:
             for name in names:
                 found |= {p for p in self.listed(stamps / name) if self.rel(p) and not self.owner(self.rel(p))}
         # These files are read by kjk.exe and posedump.exe, or only their time is looked at. So no stamp lists them.
-        for q in (f"{W}/mannequin_build_tmp/**/*", f"{W}/h4_body/mod2/override/p_bastilaba.md?", f"{W}/h4_body/mod2/override/p_carthba.md?", f"{E}/bin/*", f"{E}/list.json", f"{E}/pose_kit/**/*", f"{E}/pose/*", f"{E}/originals/tsl/s_male02/model.glb",
+        for q in (f"{W}/mannequin_build_tmp/**/*", f"{W}/h4_body/mod2/override/p_bastilaba.md?", f"{W}/h4_body/mod2/override/p_carthba.md?", f"{E}/bin/*", f"{E}/list.json", f"{E}/pose_kit/**/*", f"{E}/pose_play/engine.json", f"{E}/fitting/cache/play_*/*", f"{E}/pose/*", f"{E}/originals/tsl/s_male02/model.glb",
                   f"{E}/originals/tsl/s_female03/model.glb"):
             found |= set(r.REPO.glob(q))
         skip = self.rel(r.MOD / "mpfb_gear/equipment.json")
@@ -774,15 +795,32 @@ class Side:
 
     def turn(self, session: str):
         """Waits until no other run on this computer talks to the machine. A second request would stay in the line over there, also when its
-        sender has given up, and the line would grow. The turn ends when the file is closed."""
+        sender has given up, and the line would grow. The turn ends when the file is closed.
+
+        Who came first goes first. Every waiting run keeps a small file with the time of its arrival. A file that nobody has touched for some
+        seconds belongs to a run that was stopped, and the others do not wait for it."""
+        line = self.folder / f"{session}.line"
+        line.mkdir(exist_ok=True)
+        mine = line / f"{time.time():017.6f}-{uuid.uuid4().hex[:8]}"
         f = open(self.folder / f"{session}.turn", "a+b")
-        while True:
+
+        def waits(p: Path) -> bool:
             try:
-                f.seek(0)
-                msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
-                return f
+                return time.time() - p.stat().st_mtime < 5
             except OSError:
-                time.sleep(0.3)
+                return False
+
+        while True:
+            mine.touch()
+            if not any(p.name < mine.name and waits(p) for p in line.iterdir()):
+                try:
+                    f.seek(0)
+                    msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+                    mine.unlink(missing_ok=True)
+                    return f
+                except OSError:
+                    pass
+            time.sleep(0.3)
 
     def ask(self, session: str, what: str, spec: dict, each=None) -> dict:
         """Runs one part of this program on a Colab machine and gives its last answer. `each` gets the answers before it."""

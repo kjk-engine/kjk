@@ -427,6 +427,8 @@ $PY far.py try job.sh --send bind.py h_f.json pairs.py --out F:/trial/result
 - At most three of these jobs run at once on a machine with a graphics card, beside the garments of `rebuild`. Without a graphics card there
   are places for five. The other jobs wait. A job should need less than 3 GB of video memory
   and only a few minutes.
+- Some steps need more video memory than `rebuild.py` books. For robe B with a painting, `maps` needs 9.9 GB and `paint` needs 5.4 GB. So only one
+  garment of B at a time fits on a graphics card with 16 GB.
 - The program here only asks for news every few seconds. Do not start it with a limit of time, because the job over there would go on
   without anybody who takes its results.
 

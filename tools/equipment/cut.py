@@ -34,16 +34,49 @@ def armpit(side: str, v, n):
     return v[near][v[near][:, 1].argmax()] if near.any() else None
 
 
-def sleeves(side: str, c, lab, pit) -> np.ndarray:
+def sleeves(side: str, c, h, lab, pit) -> np.ndarray:
     """The labels of a layer whose sleeves are sewn in. The seam goes from the armpit up to the shoulder, and it leans a little to the neck on
-    its way. `c` holds the middle of each triangle."""
+    its way. `c` holds the middle of each triangle and `h` its points."""
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+
     from register import our_joints
 
     a = our_joints(GENDER[side])["upperarm_l"]
     if pit is None:
         return lab
     line = np.interp(c[:, 1], [pit[1], a[1] + 0.05], [pit[0], min(a[0], pit[0]) - 0.008])
-    return np.where(np.abs(c[:, 0]) > line, 10 + (c[:, 0] < 0), np.where(c[:, 2] > pit[2], 1, 2))
+    arm = np.abs(c[:, 0]) > line
+    # The skirt of a coat can be wider than the armpits. It belongs to the trunk, because it does not reach up to the armhole.
+    i = np.nonzero(arm)[0]
+    e = np.concatenate([h[i][:, [0, 1]], h[i][:, [1, 2]]])
+    piece = connected_components(coo_matrix((np.ones(len(e)), e.T), (h.max() + 1,) * 2), directed=False)[1][h[i, 0]]
+    top = np.full(piece.max(initial=0) + 1, -np.inf)
+    np.maximum.at(top, piece, c[i, 1])
+    arm[i] = top[piece] > pit[1]
+    return np.where(arm, 10 + (c[:, 0] < 0), np.where(c[:, 2] > sides(c[~arm], pit)(c[:, 1]), 1, 2))
+
+
+def sides(c, pit):
+    """The depth of the side seam for each height. The seam starts at the armpit and follows the places that stick out most to the side, so it
+    stays on the side of a hollow back. It keeps away from the front edge of an open coat, because it never lies further forward than 60 % of
+    the depth. `c` holds the middles of the triangles of the trunk."""
+    from scipy.ndimage import gaussian_filter1d
+
+    step = 0.02
+    at = np.arange(pit[1], c[:, 1].min() - step, -step)
+    z = np.full(len(at), pit[2])
+    for i, y in enumerate(at[1:], 1):
+        near = c[np.abs(c[:, 1] - y) < step]
+        if len(near) < 20:
+            z[i] = z[i - 1]
+            continue
+        x = np.abs(near[:, 0])
+        back, front = np.quantile(near[:, 2], [0.02, 0.98])
+        z[i] = min(np.median(near[x > x.max() - 0.006, 2]), back + 0.6 * (front - back))
+    z = gaussian_filter1d(z, 3, mode="nearest")
+    z += (pit[2] - z[0]) * np.exp(-np.arange(len(z)) / 4)
+    return lambda y: np.interp(y, at[::-1], z[::-1])
 
 
 def ways(side: str, lab, count: int) -> np.ndarray:
@@ -79,7 +112,7 @@ def panels(outfit: dict, m: dict, v, f, of, names: list, side: str, label, dens)
         lab = (label[on] - 10000 - 100 * k) // 2 if cloth else np.where(label[on] >= 100, 0, label[on])
         if cloth and name in cut.get("armhole", ()):
             at = np.unique(f[on])
-            lab = sleeves(side, c[on], lab, armpit(side, v[at], core.normals(v, f)[at]))
+            lab = sleeves(side, c[on], of[f[on]], lab, armpit(side, v[at], core.normals(v, f)[at]))
             label[on] = 10000 + 100 * k + 2 * lab + label[on] % 2
         turn = cut.get("turn", {})
         if short(name) not in turn and not any(x.startswith(short(name) + "/") for x in turn):
@@ -124,7 +157,7 @@ def seams(c, name: str) -> tuple:
         pit = armpit(c.side, x, core.normals(x, h))
         if lab.min() < 10000 or pit is None:
             return np.zeros((0, 2), int), v
-        panel = sleeves(c.side, x[h].mean(1), (lab - 10000 - 100 * k) // 2, pit)
+        panel = sleeves(c.side, x[h].mean(1), h, (lab - 10000 - 100 * k) // 2, pit)
     e = np.concatenate([f[:, [0, 1]], f[:, [1, 2]], f[:, [2, 0]]])
     p, key = np.tile(panel, 3), np.sort(e, 1) @ [f.max() + 1, 1]
     order = np.lexsort((p, key))

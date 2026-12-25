@@ -22,7 +22,7 @@
   ]
  ],
  "mirror": "left",
- "cut": {"armhole": ["tunic"], "sewn": ["tunic"], "turn": {"suit": 0, "tunic": 0, "coat": 0, "robe": 0, "shirt": 0, "skirt": 0, "trousers": 0}},
+ "cut": {"armhole": ["tunic"], "turn": {"suit": 0, "tunic": 0, "coat": 0, "robe": 0, "shirt": 0, "skirt": 0, "trousers": 0}},
  "looks": [
   {
    "name": "k1_01",
