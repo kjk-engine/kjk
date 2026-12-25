@@ -1504,3 +1504,150 @@ Value=
     assert_eq!(items[0].fields[0].value, GffValue::ResRef(Vec::new()));
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn ssf_list_accepts_all_tslpatcher_slot_keys_including_death() {
+    approved_tests::init_stage_plugins();
+    let root = make_temp_root("ssf_all_slots");
+    let install_dir = root.join("install");
+    let base_tlk = Tlk {
+        language: 0,
+        entries: vec![make_tlk_entry("base")],
+        lent: BTreeMap::new(),
+    };
+    write_fixture_files(
+        &install_dir,
+        &[
+            ("chitin.key", &empty_chitin_key()),
+            ("dialog.tlk", &base_tlk.write().expect("write base tlk")),
+        ],
+    );
+    let index = DirIndex::build(&install_dir).expect("index");
+    let resolver = Resolver::base(Game::Kotor1, &index, TextureQuality::High).expect("resolver");
+    let world = BaseWorld {
+        index: &index,
+        resolver: &resolver,
+        mount: None,
+    };
+
+    let mod_dir = root.join("mod");
+    let append_tlk = Tlk {
+        language: 0,
+        entries: vec![
+            TlkEntry {
+                flags: 2,
+                sound: "n_trando_bat1".into(),
+                volume_variance: 0,
+                pitch_variance: 0,
+                text: Vec::new(),
+                sound_length: 0,
+            },
+            TlkEntry {
+                flags: 2,
+                sound: "n_trando_dead".into(),
+                volume_variance: 0,
+                pitch_variance: 0,
+                text: Vec::new(),
+                sound_length: 0,
+            },
+        ],
+        lent: BTreeMap::new(),
+    };
+    let seed_ssf = Ssf {
+        offset: 12,
+        strrefs: vec![u32::MAX; 28],
+    };
+    let ini = br#"[Settings]
+FileExists=1
+LookupGameNumber=1
+
+[TLKList]
+StrRef0=0
+StrRef1=1
+
+[SSFList]
+Replace0=n_trandoshan.ssf
+
+[n_trandoshan.ssf]
+Battlecry 1=StrRef0
+Battlecry 2=102
+Battlecry 3=103
+Battlecry 4=104
+Battlecry 5=105
+Battlecry 6=106
+Selected 1=107
+Selected 2=108
+Selected 3=109
+Attack 1=110
+Attack 2=111
+Attack 3=112
+Pain 1=113
+Pain 2=114
+Low health=115
+Death=StrRef1
+Critical hit=117
+Target immune=118
+Place mine=119
+Disarm mine=120
+Stealth on=121
+Search=122
+Pick lock start=123
+Pick lock fail=124
+Pick lock done=125
+Leave party=126
+Rejoin party=127
+Poisoned=128
+"#;
+    write_fixture_files(
+        &mod_dir,
+        &[
+            ("tslpatchdata/changes.ini", ini),
+            (
+                "tslpatchdata/append.tlk",
+                &append_tlk.write().expect("write append tlk"),
+            ),
+            ("tslpatchdata/n_trandoshan.ssf", &seed_ssf.write()),
+        ],
+    );
+
+    let out = run_mod(&world, &mod_dir, None).expect("all 28 TSLPatcher SSF keys succeed");
+    let patched = Ssf::parse(
+        out.files
+            .get("override/n_trandoshan.ssf")
+            .expect("patched ssf present"),
+    )
+    .expect("patched ssf parses");
+    assert_eq!(patched.strrefs.len(), 28);
+    assert_eq!(patched.strrefs[0], 1); // Battlecry 1 = StrRef0
+    assert_eq!(patched.strrefs[15], 2); // Death = StrRef1
+    for slot in 1..28 {
+        if slot == 15 {
+            continue;
+        }
+        assert_eq!(patched.strrefs[slot], 101 + slot as u32, "slot {slot}");
+    }
+
+    // Unknown SSF slot names still fail with InvalidDirectiveValue.
+    let bad_dir = root.join("mod_bad");
+    let bad_ini = br#"[Settings]
+FileExists=1
+LookupGameNumber=1
+
+[SSFList]
+File0=bad.ssf
+
+[bad.ssf]
+Not a slot=1
+"#;
+    write_fixture_files(&bad_dir, &[("tslpatchdata/changes.ini", bad_ini)]);
+    let err = run_mod(&world, &bad_dir, None).expect_err("unknown SSF slot rejected");
+    assert!(
+        matches!(
+            err,
+            PatchError::InvalidDirectiveValue { ref key, .. } if key == "Not a slot"
+        ),
+        "unexpected error: {err:?}"
+    );
+
+    let _ = fs::remove_dir_all(&root);
+}

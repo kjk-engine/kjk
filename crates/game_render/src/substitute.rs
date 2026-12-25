@@ -71,6 +71,9 @@ struct Watched {
     asked: HashSet<Entity>,
     compiled: HashSet<Entity>,
     failed: HashSet<Entity>,
+    /// Those of `failed` that were stuck, whose pipelines may still get
+    /// compiled.
+    stuck: HashSet<Entity>,
 }
 
 /// What became of the pipelines of a pair's stand-ins (`PipelineWatch`).
@@ -80,7 +83,9 @@ pub(crate) enum Outcome {
     Waiting,
     /// All of them are compiled, the main pass and the prepass ones.
     Compiled,
-    /// One of them failed to compile, or it was stuck (`STUCK`).
+    /// One of them was stuck (`STUCK`). It may still get compiled.
+    Stuck,
+    /// One of them failed to compile.
     Failed,
 }
 
@@ -121,6 +126,7 @@ impl PipelineWatch {
             watched.asked.remove(entity);
             watched.compiled.remove(entity);
             watched.failed.remove(entity);
+            watched.stuck.remove(entity);
         }
         self.note_asking(&watched);
     }
@@ -135,11 +141,16 @@ impl PipelineWatch {
     /// What became of the pipelines of all of `entities`.
     pub(crate) fn outcome(&self, entities: &[Entity]) -> Outcome {
         let watched = self.lock();
-        if entities
+        let mut failed = entities
             .iter()
-            .any(|entity| watched.failed.contains(entity))
-        {
-            Outcome::Failed
+            .filter(|&entity| watched.failed.contains(entity))
+            .peekable();
+        if failed.peek().is_some() {
+            if failed.all(|entity| watched.stuck.contains(entity)) {
+                Outcome::Stuck
+            } else {
+                Outcome::Failed
+            }
         } else if entities
             .iter()
             .all(|entity| watched.compiled.contains(entity))
@@ -157,6 +168,10 @@ impl PipelineWatch {
         let marked = match outcome {
             Outcome::Waiting => return,
             Outcome::Compiled => &mut watched.compiled,
+            Outcome::Stuck => {
+                watched.stuck.insert(entity);
+                &mut watched.failed
+            }
             Outcome::Failed => &mut watched.failed,
         };
         marked.insert(entity);
@@ -204,7 +219,10 @@ fn stage(state: &CachedPipelineState) -> Stage {
 /// Where a stand-in is, from the stages of its pipelines in every view.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Progress {
-    /// No view draws it yet, or one of its pipelines is compiling.
+    /// No view draws it, so nothing is known of its pipelines. The main
+    /// menu's pre-warm leaves such stand-ins behind for the first scene.
+    Unseen,
+    /// One of its pipelines is compiling.
     Compiling,
     /// Its pipelines that are not ready wait in the queue for their turn.
     Queued,
@@ -223,7 +241,9 @@ fn progress(stages: impl IntoIterator<Item = Stage>) -> Progress {
             Stage::Ready => {}
         }
     }
-    if !any || compiling {
+    if !any {
+        Progress::Unseen
+    } else if compiling {
         Progress::Compiling
     } else if queued {
         Progress::Queued
@@ -266,10 +286,11 @@ struct Stall {
 
 impl Stall {
     /// Adds `elapsed` to the time waited, unless the window is minimized,
-    /// or starts it again when a pipeline got compiled (`compiled`).
-    /// Returns whether the stand-ins have waited `STUCK` or longer.
+    /// or starts it again when a pipeline got compiled (`compiled`) or no
+    /// view waits for one. Returns whether the stand-ins have waited `STUCK`
+    /// or longer.
     fn wait(&mut self, elapsed: Duration, compiled: bool, minimized: bool) -> bool {
-        if compiled {
+        if compiled || self.pending.is_empty() {
             self.waited = Duration::ZERO;
         } else if !minimized {
             self.waited += elapsed;
@@ -293,6 +314,7 @@ impl Watched {
             asked,
             compiled,
             failed,
+            stuck: given_up,
         } = self;
         let mut pending = HashSet::new();
         for &entity in asked.iter() {
@@ -318,7 +340,9 @@ impl Watched {
                         "a stand-in's pipeline is stuck, so its pair does not count as compiled"
                     );
                     failed.insert(entity);
+                    given_up.insert(entity);
                 }
+                Progress::Unseen => {}
                 Progress::Compiling | Progress::Queued => pending.extend(
                     ids.iter()
                         .zip(&stages)
@@ -734,8 +758,8 @@ pub(crate) fn wet_plain_probe() -> Result<String, String> {
 /// nothing (`pipelines_of`). A blended stand-in has no prepass pipeline. A
 /// stand-in with a pipeline that failed counts as failed, and one whose
 /// shader is still loading waits. The stand-ins count as stuck only after
-/// 30 seconds without any pipeline compiled, and the time the window is
-/// minimized does not count.
+/// 30 seconds without any pipeline compiled. The time the window is
+/// minimized does not count, and neither does the time no view draws them.
 #[cfg(feature = "probes")]
 pub(crate) fn watch_probe() -> Result<String, String> {
     use bevy::pbr::{
@@ -805,8 +829,31 @@ pub(crate) fn watch_probe() -> Result<String, String> {
             "the proxy whose prepass pipeline the driver refused does not count as failed".into(),
         );
     }
+    // The camera goes, as the main menu's pre-warm's does, and comes back.
+    let mut unseen = Watched::default();
+    unseen.asked.insert(proxy);
+    stages.insert(id(2), Stage::Compiling);
+    let mut look = |views: &[RetainedViewEntity], stuck: bool| {
+        let pending = unseen.answer(
+            |entity| pipelines_of(entity, views, caches),
+            |pipeline| stages.get(&pipeline).copied().unwrap_or(Stage::Queued),
+            stuck,
+        );
+        (unseen.failed.contains(&proxy), pending)
+    };
+    let (failed, pending) = look(&[], true);
+    if failed || !pending.is_empty() {
+        return Err("a stand-in that no view draws counts as stuck".into());
+    }
+    if !look(&views, true).0 {
+        return Err("a stand-in that a view draws does not count as stuck".into());
+    }
     let second = Duration::from_secs;
     let mut stall = Stall::default();
+    if stall.wait(second(60), false, false) || stall.waited > Duration::ZERO {
+        return Err("the time counts while no view waits for a pipeline".into());
+    }
+    stall.pending.insert(id(2));
     let waits = [
         (
             "a minute minimized",

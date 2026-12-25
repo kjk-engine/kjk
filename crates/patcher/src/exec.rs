@@ -2978,7 +2978,7 @@ fn ssf_slot_index(key: &str) -> Option<usize> {
         "pain1" => 12,
         "pain2" => 13,
         "lowhealth" => 14,
-        "dead" => 15,
+        "death" | "dead" => 15,
         "criticalhit" => 16,
         "targetimmune" => 17,
         "placemine" => 18,

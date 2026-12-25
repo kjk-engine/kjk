@@ -351,6 +351,8 @@ pub struct PipelineCache {
     /// and those of them being created on worker threads now.
     background: HashSet<CachedPipelineId>,
     background_running: HashSet<CachedPipelineId>,
+    // kjk: the pipelines nothing waits for any more (`set_stuck`).
+    stuck: HashSet<CachedPipelineId>,
 }
 
 /// kjk: how many background pipelines (`PipelineCache::set_background`) may
@@ -513,17 +515,26 @@ impl PipelineCache {
             reload: None,
             background: default(),
             background_running: default(),
+            stuck: default(),
         }
     }
 
     /// kjk: makes `ids` the render pipelines created in the background. A
     /// background pipeline that is queued starts only after every urgent
-    /// one has started, and only while fewer than `background_limit`
+    /// one is created, and only while fewer than `background_limit`
     /// background ones are being created. Every other pipeline is urgent,
     /// so a pipeline left out of a later call moves to the urgent lane.
     pub fn set_background(&mut self, ids: impl IntoIterator<Item = CachedRenderPipelineId>) {
         self.background.clear();
         self.background.extend(ids.into_iter().map(|id| id.id()));
+    }
+
+    /// kjk: makes `ids` the pipelines that nothing waits for any more,
+    /// because they take too long or their shader never loads. They do not
+    /// hold back the background ones.
+    pub fn set_stuck(&mut self, ids: impl IntoIterator<Item = CachedPipelineId>) {
+        self.stuck.clear();
+        self.stuck.extend(ids);
     }
 
     /// kjk: whether the pipeline `id` is created in the background
@@ -570,6 +581,28 @@ impl PipelineCache {
             PipelineDescriptor::ComputePipelineDescriptor(_)
             | PipelineDescriptor::MeshPipelineDescriptor(_) => unreachable!(),
         }
+    }
+
+    /// kjk: calls `read` with the descriptor of a render pipeline, also of one that has not yet
+    /// been processed by [`PipelineCache::process_queue()`]. `None` for any other id.
+    pub fn read_render_pipeline_descriptor<R>(
+        &self,
+        id: CachedRenderPipelineId,
+        read: impl FnOnce(&RenderPipelineDescriptor) -> R,
+    ) -> Option<R> {
+        let descriptor = |pipeline: &CachedPipeline| match &pipeline.descriptor {
+            PipelineDescriptor::RenderPipelineDescriptor(descriptor) => Some(read(descriptor)),
+            PipelineDescriptor::ComputePipelineDescriptor(_)
+            | PipelineDescriptor::MeshPipelineDescriptor(_) => None,
+        };
+        if let Some(pipeline) = self.pipelines.get(id.id()) {
+            return descriptor(pipeline);
+        }
+        self.new_pipelines
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(id.id() - self.pipelines.len())
+            .and_then(descriptor)
     }
 
     /// Get the compute pipeline descriptor a cached render pipeline was inserted from.
@@ -642,6 +675,16 @@ impl PipelineCache {
     pub fn block_on_render_pipeline(&mut self, id: CachedRenderPipelineId) {
         if self.pipelines.len() <= id.id() {
             self.process_queue();
+        }
+
+        // kjk: a queued background pipeline may be waiting for its turn
+        // (`set_background`). The caller needs it now, so it becomes urgent
+        // and starts here. Otherwise there would be no task to wait for.
+        if matches!(self.pipelines[id.id()].state, CachedPipelineState::Queued) {
+            self.background.remove(&id.id());
+            let mut pipelines = mem::take(&mut self.pipelines);
+            self.process_pipeline(&mut pipelines[id.id()], id.id());
+            self.pipelines = pipelines;
         }
 
         let state = &mut self.pipelines[id.id()].state;
@@ -1185,8 +1228,9 @@ impl PipelineCache {
         }
 
         // kjk: the urgent pipelines start first. A queued background one
-        // starts only while fewer than `background_limit` background ones
-        // are being created, and otherwise waits for a later frame
+        // starts only once no urgent one is queued or being created, and
+        // while fewer than `background_limit` background ones are being
+        // created, and otherwise waits for a later frame
         // (`set_background`). A shader reload (`set_shader`, `remove_shader`)
         // queues a pipeline that is being created again, so the running set
         // keeps only the pipelines that are being created now. Otherwise a
@@ -1196,7 +1240,12 @@ impl PipelineCache {
             .retain(|&id| matches!(pipelines[id].state, CachedPipelineState::Creating(_)));
         let mut waiting: Vec<CachedPipelineId> = waiting_pipelines.into_iter().collect();
         waiting.sort_unstable_by_key(|id| self.background.contains(id));
-        let limit = background_limit(self.synchronous_pipeline_compilation);
+        // Beside an urgent pipeline that takes seconds, a background one
+        // would take processor time from it, and a loading screen that waits
+        // for the urgent one would lift later. An urgent one whose shader is
+        // not loaded yet is tried again in the next frame, so it counts too.
+        // One that is stuck does not (`set_stuck`).
+        let mut limit = background_limit(self.synchronous_pipeline_compilation);
         let mut started = 0;
         for id in waiting {
             let background = self.background.contains(&id);
@@ -1206,6 +1255,21 @@ impl PipelineCache {
                 continue;
             }
             self.process_pipeline(&mut pipelines[id], id);
+            if !background
+                && !self.stuck.contains(&id)
+                && matches!(
+                    pipelines[id].state,
+                    CachedPipelineState::Queued
+                        | CachedPipelineState::Creating(_)
+                        | CachedPipelineState::Err(
+                            ShaderCacheError::ShaderNotLoaded(_)
+                                | ShaderCacheError::ShaderImportNotYetAvailable
+                                | ShaderCacheError::LinkOvertaken
+                        )
+                )
+            {
+                limit = 0;
+            }
             if matches!(pipelines[id].state, CachedPipelineState::Creating(_)) {
                 if background {
                     self.background_running.insert(id);

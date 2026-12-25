@@ -497,6 +497,70 @@ fn texture_memory() {
     probed("video memory", &kjk_game::video_memory::probes(), 3);
 }
 
+/// A room that moves while the ray tracing structure of its area is built
+/// over several frames (`game_render::ray_structures::moved_room_probes`). The
+/// unfinished structure is given up, and the one built afterwards holds the
+/// room where it moved to. Needs `--features rig`; no installs and no
+/// graphics card (proposed and approved 2026-12-24).
+#[test]
+fn ray_rooms_moved() {
+    approved_tests::init_stage_plugins();
+    #[cfg(not(feature = "rig"))]
+    println!("ray_rooms_moved skipped: run with --features rig (builds the game's library)");
+    #[cfg(feature = "rig")]
+    probed(
+        "ray tracing rooms",
+        &game_render::ray_structures::moved_room_probes(),
+        1,
+    );
+}
+
+/// The table of the room triangles' surfaces and the structures that read it
+/// (`game_render::ray_structures::room_table_probes`). The table grows
+/// without losing a row, and never past what a shader can read. Rooms get
+/// their surfaces once the graphics card has memory again, and an area whose
+/// new structure is refused keeps the old one. Needs `--features rig`; no
+/// installs and no graphics card (proposed and approved 2026-12-24).
+#[test]
+fn ray_room_table() {
+    approved_tests::init_stage_plugins();
+    #[cfg(not(feature = "rig"))]
+    println!("ray_room_table skipped: run with --features rig (builds the game's library)");
+    #[cfg(feature = "rig")]
+    probed(
+        "ray tracing room table",
+        &game_render::ray_structures::room_table_probes(),
+        4,
+    );
+}
+
+/// An urgent shader that never gets ready holds back the background shaders
+/// (`game_render::stuck_probes`) only until the game has given it up. Needs
+/// `--features rig`; no installs and no graphics card (proposed and approved
+/// 2026-12-25).
+#[test]
+fn background_shaders_after_stuck() {
+    approved_tests::init_stage_plugins();
+    #[cfg(not(feature = "rig"))]
+    println!(
+        "background_shaders_after_stuck skipped: run with --features rig (builds the game's library)"
+    );
+    #[cfg(feature = "rig")]
+    probed("background shaders", &game_render::stuck_probes(), 1);
+}
+
+/// A job that panics on a `Worker` thread (`kjk_game::worker::probes`). The
+/// next job still runs on that thread. Needs `--features rig`; no installs
+/// and no graphics card (proposed and approved 2026-12-25).
+#[test]
+fn worker_after_panic() {
+    approved_tests::init_stage_plugins();
+    #[cfg(not(feature = "rig"))]
+    println!("worker_after_panic skipped: run with --features rig (builds the game's library)");
+    #[cfg(feature = "rig")]
+    probed("worker thread", &kjk_game::worker::probes(), 1);
+}
+
 /// Which lines of a computer's conversation show a camera feed
 /// (`kjk_game::terminal::feed_probes`). A line shows the feed only while a
 /// placed camera films it (camera angle 6 and still playing or paused by a
@@ -742,6 +806,45 @@ fn bolt_burns() {
     println!("bolt_burns skipped: run with --features rig (builds the game's library)");
     #[cfg(feature = "rig")]
     probed("bolt burns", &game_effects::body_marks::probes(), 11);
+}
+
+/// A pipeline that waits in the background lane is compiled as soon as a
+/// camera needs it (`kjk_game::pipelines::background_probes`). Without this,
+/// the target glow stayed invisible until the pipeline's turn came. Needs
+/// `--features rig` and a graphics card; no installs (proposed and approved
+/// 2026-12-25).
+#[test]
+fn background_pipeline_needed_now() {
+    approved_tests::init_stage_plugins();
+    #[cfg(not(feature = "rig"))]
+    println!("background_pipeline_needed_now skipped: run with --features rig");
+    #[cfg(feature = "rig")]
+    probed(
+        "background pipelines",
+        &kjk_game::pipelines::background_probes(),
+        1,
+    );
+}
+
+/// The target glow after a time without one
+/// (`game_effects::target_glow::after_idle_probe`). While no glow shows, a
+/// material becomes additive, a mesh is exchanged and copies lose their
+/// meshes. The first frame of the next glow has the right copies. Needs
+/// `--features rig`; no installs (proposed and approved 2026-12-25).
+#[test]
+fn glow_after_idle() {
+    approved_tests::init_stage_plugins();
+    #[cfg(not(feature = "rig"))]
+    println!("glow_after_idle skipped: run with --features rig (builds the game's library)");
+    #[cfg(feature = "rig")]
+    probed(
+        "target glow after a time without one",
+        &[(
+            "the first frame has the right copies",
+            game_effects::target_glow::after_idle_probe(),
+        )],
+        1,
+    );
 }
 
 /// A bolt burn on armour (`game_effects::body_marks::armour_probes`). The Sith

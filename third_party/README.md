@@ -302,7 +302,12 @@ The copies are `bevy_render` 0.20.1 and `bevy_shader` 0.20.1 from crates.io
     two lanes for creating pipelines. A program names the render pipelines
     of the background lane with `set_background`, and every other pipeline
     is urgent. `process_queue` starts every queued urgent pipeline first. A
-    queued background pipeline starts only while fewer than 1 or 2
+    queued background pipeline starts only once no urgent pipeline is
+    queued, being created or waiting for its shader to load, so it takes no
+    processor time from one that a loading screen waits for. An urgent
+    pipeline that the program names with `set_stuck` does not hold back the
+    background ones, because nothing waits for it any more. A background
+    pipeline also starts only while fewer than 1 or 2
     background pipelines are being created: half of the async compute
     threads, at least 1 and at most 2. Background pipelines are created on
     those threads on macOS too, where upstream creates every pipeline on the
@@ -321,7 +326,10 @@ The copies are `bevy_render` 0.20.1 and `bevy_shader` 0.20.1 from crates.io
     is not being created any more. A shader reload (`set_shader`,
     `remove_shader`) queues a pipeline that is being created again.
     Without this, that pipeline kept its place in the set for good, and no
-    background pipeline started again.
+    background pipeline started again. `block_on_render_pipeline` makes a
+    pipeline that is still queued urgent and starts it before it waits.
+    Upstream waits only for a pipeline that is being created, so it would
+    return without one that is waiting for its turn in the background lane.
 
 13. Buffers and textures that the graphics card has no memory for no longer
     end the program (issue 1310). Upstream sent such a refusal to the
@@ -376,6 +384,29 @@ The copies are `bevy_render` 0.20.1 and `bevy_shader` 0.20.1 from crates.io
       replaces an out-of-memory error of the same frame, so that kjk never
       forgives a program error that came after an out-of-memory error.
 
+14. `bevy_render/src/renderer/render_context.rs` and
+    `bevy_render/src/render_phase/draw_state.rs`: a command encoder with 32
+    draw calls or more (`FINISH_EARLY_DRAWS`) is finished as soon as its
+    system ends. Finishing an encoder is where wgpu checks and translates its
+    commands, and it takes longer than recording them. Upstream finishes
+    every encoder of a frame together, just before the frame is submitted,
+    and the render thread waits for the longest one. A camera's schedule
+    applies its systems' deferred state only at its end, so
+    `RenderContext` hands a large encoder to one of two threads of its own
+    (`finishers`) when it is dropped. The compute task pool would do this
+    too, but the main thread's systems wait for that pool. `TrackedRenderPass`
+    counts the draw calls. The command buffer keeps its place in the order,
+    and smaller encoders are finished as before. A pending buffer that is
+    dropped, as after a panic, waits for its thread first. A panic while
+    finishing is raised again on the render thread.
+
+15. `bevy_render/src/render_resource/pipeline_cache.rs`:
+    `PipelineCache::read_render_pipeline_descriptor` reads the descriptor of
+    a render pipeline, also of one that was queued in the same frame. Upstream's
+    `get_render_pipeline_descriptor` panics for such a pipeline.
+    `game_render`'s `prepass_material` uses it to see whether a prepass
+    pipeline reads the material.
+
 The `shader_cache` patch and the `pipeline_cache` patch's
 `set_wgpu_pipeline_cache` can be removed once upstream Bevy supports
 persistent `wgpu::PipelineCache` and parallel `ShaderCache` compilation.
@@ -398,6 +429,10 @@ declaration-level invalidation and the source hook have no upstream
 counterpart and are carried as they are. The wait at the cache's drop can
 be removed once upstream Bevy waits for its pipeline tasks at exit. The two
 lanes have no upstream counterpart and are carried as they are.
+Item 14 can be removed once upstream Bevy finishes an encoder when its
+system ends.
+Item 15 can be removed once upstream Bevy reads the descriptor of a queued
+pipeline without a panic.
 
 ## wgpu-core 30.0.1
 
