@@ -762,6 +762,27 @@ fn background_pipeline_needed_now() {
     );
 }
 
+/// The target glow after a time without one
+/// (`game_effects::target_glow::after_idle_probe`). While no glow shows, a
+/// material becomes additive, a mesh is exchanged and copies lose their
+/// meshes. The first frame of the next glow has the right copies. Needs
+/// `--features rig`; no installs (proposed and approved 2026-12-25).
+#[test]
+fn glow_after_idle() {
+    approved_tests::init_stage_plugins();
+    #[cfg(not(feature = "rig"))]
+    println!("glow_after_idle skipped: run with --features rig (builds the game's library)");
+    #[cfg(feature = "rig")]
+    probed(
+        "target glow after a time without one",
+        &[(
+            "the first frame has the right copies",
+            game_effects::target_glow::after_idle_probe(),
+        )],
+        1,
+    );
+}
+
 /// A bolt burn on armour (`game_effects::body_marks::armour_probes`). The Sith
 /// trooper (`g_sithtroop01`) is loaded as the scene loads it and posed at
 /// rest, and a pistol's bolt strikes its chest from the front. The burn is

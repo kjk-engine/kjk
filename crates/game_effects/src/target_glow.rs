@@ -1066,6 +1066,10 @@ pub fn probes() -> sim::probe::Checks {
             "sync_copies keeps MaskCopy meshes and skins aligned with their parents",
             sync_copies_probe(),
         ),
+        (
+            "the first frame of a glow after a time without one has the right copies",
+            after_idle_probe(),
+        ),
     ]
 }
 
@@ -1402,4 +1406,113 @@ fn sync_copies_probe() -> Result<String, String> {
         }
     }
     Ok("a copy follows its parent's mesh and skin, and goes with its parent, its mesh or the surface".into())
+}
+
+/// The approved test `glow_after_idle`: `TargetGlowPlugin` with its own run
+/// conditions, over ten frames without a glow and then two with one.
+///
+/// Without a glow, one mesh's material becomes additive, one mesh is
+/// exchanged for another and one copy loses its own mesh. A second copy
+/// loses its mesh in the last frame before the glow. In the glow's first
+/// frame, the additive mesh has no copy, the exchanged mesh's copy shows the
+/// new mesh, the first copy is made again and the second is gone. In the
+/// next frame, the second is made again too.
+#[cfg(feature = "probes")]
+pub fn after_idle_probe() -> Result<String, String> {
+    let mut app = App::new();
+    app.add_plugins((MinimalPlugins, bevy::asset::AssetPlugin::default()))
+        .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+            std::time::Duration::from_millis(100),
+        ))
+        .init_asset::<Mesh>()
+        .init_asset::<Image>()
+        .init_asset::<OdysseyMaterial>()
+        .init_asset::<GlowMaterial>()
+        .add_plugins(TargetGlowPlugin);
+
+    let [mesh, other_mesh] = [(); 2].map(|()| {
+        let mut meshes = app.world_mut().resource_mut::<Assets<Mesh>>();
+        meshes.add(probe_mesh(false))
+    });
+    let lighting = kjk_game::lights::Lighting {
+        self_illum: [0.0; 3],
+        ambient: [1.0; 3],
+        diffuse: [1.0; 3],
+        alpha: 1.0,
+        is_static: false,
+        is_room: false,
+        room_flat: false,
+        fogged: false,
+    };
+    let area = kjk_game::lights::AreaLight::ambient([1.0; 3]);
+    let [opaque, changing] = [(); 2].map(|()| {
+        let surface = Surface::Opaque;
+        let made = OdysseyMaterial::new(Vec4::ONE, None, None, None, surface, &lighting, &area);
+        (app.world_mut().resource_mut::<Assets<OdysseyMaterial>>()).add(made)
+    });
+    let mut spawn = |material: &Handle<OdysseyMaterial>| {
+        let parts = (Mesh3d(mesh.clone()), MeshMaterial3d(material.clone()));
+        app.world_mut().spawn((parts, Transform::IDENTITY)).id()
+    };
+    let target = spawn(&opaque);
+    let additive = spawn(&changing);
+    let [exchanged, lost_early, lost_late] = [(); 3].map(|()| spawn(&opaque));
+
+    let copy_of = |app: &App, parent: Entity| {
+        let world = app.world();
+        let copy = *world.resource::<Glows>().occluders.get(&parent)?;
+        world.get::<Mesh3d>(copy).map(|mesh| (copy, mesh.0.clone()))
+    };
+    app.update();
+    app.update();
+    for (what, parent) in [
+        ("the additive mesh", additive),
+        ("the exchanged mesh", exchanged),
+        ("the mesh whose copy is lost early", lost_early),
+        ("the mesh whose copy is lost late", lost_late),
+    ] {
+        if copy_of(&app, parent).is_none() {
+            return Err(format!("{what} has no copy ready before the glow"));
+        }
+    }
+
+    (app.world_mut().resource_mut::<Assets<OdysseyMaterial>>())
+        .get_mut(&changing)
+        .ok_or("the material is gone")?
+        .surface = Surface::Additive;
+    (app.world_mut().entity_mut(exchanged)).insert(Mesh3d(other_mesh.clone()));
+    let lose = |app: &mut App, parent: Entity| {
+        let (copy, _) = copy_of(app, parent).ok_or("a copy went before it lost its mesh")?;
+        app.world_mut().entity_mut(copy).remove::<Mesh3d>();
+        Ok::<Entity, String>(copy)
+    };
+    lose(&mut app, lost_early)?;
+    // Bevy drops the messages about changed assets after two frames.
+    for _ in 0..8 {
+        app.update();
+    }
+    let late_copy = lose(&mut app, lost_late)?;
+
+    app.world_mut().resource_mut::<GlowTarget>().0 = Some((target, false));
+    app.update();
+    if !app.world().resource::<Glows>().showing() {
+        return Err("no glow shows in the target's first frame".into());
+    }
+    if copy_of(&app, additive).is_some() {
+        return Err("the additive mesh still has a copy in the first frame".into());
+    }
+    if copy_of(&app, exchanged).is_none_or(|(_, shown)| shown != other_mesh) {
+        return Err("the exchanged mesh's copy shows the old mesh in the first frame".into());
+    }
+    if copy_of(&app, lost_early).is_none() {
+        return Err("a copy lost long before the glow is missing in the first frame".into());
+    }
+    if app.world().get_entity(late_copy).is_ok() {
+        return Err("a copy without a mesh is left after the first frame".into());
+    }
+    app.update();
+    if copy_of(&app, lost_late).is_none() {
+        return Err("a copy lost just before the glow is missing in the second frame".into());
+    }
+    Ok("the copies are right in the first frame, and one lost just before it is back in the second".into())
 }
