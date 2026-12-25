@@ -24,6 +24,7 @@ pub mod shape;
 pub mod soft_body;
 pub mod swing;
 pub mod textures;
+pub mod undressed;
 pub mod wardrobe;
 
 use std::fmt::Write as _;

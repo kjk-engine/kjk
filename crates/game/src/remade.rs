@@ -212,7 +212,7 @@ impl Remade {
     pub(crate) fn undressed(&self) -> Option<ModelIr> {
         let full = self.levels.first()?;
         let worn = !full.outfits.is_empty() && !full.core.is_empty();
-        worn.then(|| crate::settled::undressed(&full.ir, &full.core))
+        worn.then(|| character_gen::undressed::undressed(&full.ir, &full.core))
     }
 
     /// The loose cloth of the outfits on the full model.
