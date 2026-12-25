@@ -7,6 +7,7 @@ each material this tool reads the middle colour of the original texture at the s
 where its texture has the colour that somebody wrote down for this part. So a vest does not take the colour of the plate that covers it. The
 first look also tells how much lighter our colours are than the painted textures of the game. A look gets at least 0.8 and at most 1.6 times
 the brightness of its texture. A material can name another lower limit with "least_light", such as a black suit that looks too grey in the game.
+This darkening fades away on looks whose suit is much brighter than the black one, so that a red or a grey suit keeps its light.
 
 The panel lines, stripes and signs of a look are not written down at all. A painter paints them (`overpaint.py views h_m k1_02`), and the
 colour of a plate then comes from the painting. The details of the first look stay only where the original texture shows the same thing at
@@ -228,7 +229,11 @@ def make(name: str) -> list:
                 continue
             was, now = (old_all[i], new_all[i]) if everywhere else (old[i], new[i])
             cloth, soft = (not hard(m, kind) for m in (first["materials"], others))
-            light = np.clip(lin(p["colour"]).mean() / max(middle(was, cloth).mean(), 0.004), p.get("least_light", 0.8), 1.6)
+            before, after = max(middle(was, cloth).mean(), 0.004), middle(now, cloth).mean()
+            light = np.clip(lin(p["colour"]).mean() / before, p.get("least_light", 0.8), 1.6)
+            if light < 1:
+                # A black suit is darker than its texture, because black looks grey in the game. A red or a grey suit has to keep its light.
+                light += (1 - light) * np.clip((after / before - 1.3) / 1.2, 0, 1)
             colours[key] = written_as(middle(now, cloth) * light)
             average[key] = [round(float(x), 4) for x in now.mean(0)]
             if key in his.get("average", {}) and key in his["colours"]:
