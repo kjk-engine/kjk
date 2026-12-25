@@ -8,6 +8,7 @@ use glam::{Vec3A, Vec4};
 use wide::f32x4;
 
 use super::cut::{NONE, Part};
+use super::gown::hold_out;
 use super::limb::{Core, push_cores};
 use super::pattern::Pattern;
 use super::skin::dot;
@@ -205,10 +206,12 @@ fn push_out(
     deepest
 }
 
-/// Brings the edges back to their lengths, and flattens the folds.
+/// Brings the edges back to their lengths, and flattens the folds. An edge may have any length
+/// between its rest, which is the share `closed` of `short`, and `short`. A soft pull brings it
+/// to its rest.
 fn straighten(
     place: &mut [Vec3A],
-    (edges, short): (&[Four], &[f32x4]),
+    (edges, short, closed): (&[Four], &[f32x4], &[f32x4]),
     (folds, flat): (&[Four], &[f32x4]),
     wool: &Wool,
 ) {
@@ -217,13 +220,13 @@ fn straighten(
         f32x4::splat(wool.squeeze),
     );
     let (none, least) = (f32x4::ZERO, f32x4::splat(1e-6));
-    for (four, rest) in edges.iter().zip(short) {
+    for ((four, rest), closed) in edges.iter().zip(short).zip(closed) {
         let way = four.way(place);
         let far = dot(way, way).sqrt();
         // Both ends give way by the same amount. If the lower one gave way more, a push
         // at the top would throw the hem.
         let long = (far - *rest * grow).fast_max(none);
-        let pull = long + (far - *rest).fast_min(none) * squeeze;
+        let pull = long + (far - *rest * *closed).fast_min(none) * squeeze;
         four.close(place, way, pull / far.fast_max(least), &four.shares);
     }
     let (soft, stop) = (f32x4::splat(wool.fold), f32x4::splat(0.6));
@@ -276,8 +279,8 @@ pub(super) fn strain(
 
 impl Drape {
     /// Brings the edges of a guide back to their lengths, and its samples out of
-    /// everything that they met.
-    pub(super) fn relax(&mut self, pattern: &Pattern, part: &Part, passes: u32) {
+    /// everything that they met. `floor` is the height of the floor.
+    pub(super) fn relax(&mut self, pattern: &Pattern, part: &Part, passes: u32, floor: f32) {
         let cut = &pattern.cut;
         let wool = self.wool;
         let mut place = std::mem::take(&mut self.work);
@@ -295,11 +298,15 @@ impl Drape {
         let pushed = &mut self.pushed;
         let own = part.fours.clone();
         let (edges, down) = (&cut.fours[own.clone()], &cut.fours_down[own.clone()]);
-        let short = &self.short[own];
+        let (short, closed) = (&self.short[own.clone()], &pattern.closed[own]);
+        let struts = &pattern.struts[usize::from(part.guide)];
         let folds = part.flats.clone();
         let folds = (&cut.flats[folds.clone()], &pattern.flats[folds]);
         let most = 1.0 + wool.stretch;
         for pass in 0..passes {
+            if pass % 2 == 1 {
+                hold_out(struts, &mut place, floor);
+            }
             // The tethers carry the weight up to the held points at once. They
             // change little after that.
             let tethers = if pass % 3 == 0 {
@@ -324,7 +331,7 @@ impl Drape {
             } else {
                 (&[][..], &[][..])
             };
-            straighten(&mut place, (edges, short), folds, &wool);
+            straighten(&mut place, (edges, short, closed), folds, &wool);
             // The passes at the start only bring the sheet together.
             if pass > 0 || passes < 3 {
                 if pass <= 1 {

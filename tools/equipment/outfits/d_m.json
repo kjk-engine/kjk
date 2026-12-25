@@ -1,4 +1,4 @@
-{"arms_out": 4, "name": "d", "label": "Jacket with plates", "game": "k1", "model": "pmbdm", "side": "m", "texture": "pmbd01", "like": "crew_man", "mirror": "left", "sew_slits": true, "neck": [[0, 109], [30, 110], [60, 112.8], [90, 116.5], [130, 120], [180, 121]],
+{"arms_out": 0, "name": "d", "label": "Jacket with plates", "game": "k1", "model": "pmbdm", "side": "m", "texture": "pmbd01", "like": "crew_man", "mirror": "left", "sew_slits": true, "neck": [[0, 109], [30, 110], [60, 112.8], [90, 116.5], [130, 120], [180, 121]],
  "parts": [
   {"name": "arm_piping", "line": [[80, 6], [76, 30], [73, 50], [70, 65], [69, 80], [67, 94]]},
   {"name": "arm_stripe", "line": [[80, 6], [76, 30], [73, 50], [70, 65], [69, 80], [67, 94]]},

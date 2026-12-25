@@ -157,6 +157,8 @@ These functions change a model or its cloth later.
 - The heel and the toes of each boot have corners of their own, because a heel is narrower than the distance between two test points. Each boot remembers on which side of the cloth it stands. A boot that stood beside a flap comes under it as soon as one of its corners lies more than 10 mm below the cloth, for example when the flap swings up over the heel in a sprint.
 - The engine also knows a line through the middle of each arm and each leg. A skirt remembers on which side of its cloth a leg belongs. When the leg gets to the other side, the cloth goes back past it. The leg counts as gone through only when the way from the leg to the cloth has turned round. A flap that folds over on top of a lifted thigh also shows its other side to the leg, but the way to it stays the same, so the cloth may lie there.
 - The skirt of an upright body stays below a cone around the belt. The cone opens upwards by 30 degrees. A kick or a jump can therefore lift the skirt to the side, but the first rows of the cloth cannot turn over the belt and stay there.
+- A skirt counts as long when its hem lies less than 35 cm above the soles at rest. The hem of a long skirt is narrower than a stride, so its pleats open. The hem of robe J is 1.4 m around, and a running leg needs about 1.8 m. A long skirt may therefore become up to 60% wider than the guide. The pleats are sewn together at the belt, and they open fully from 35 cm below it. A soft pull closes them again, so the outline at rest stays the same. The measured growth of the edges starts from the open pleats.
+- A long skirt does not slide up a leg either. Each of its points keeps a distance from the point of the belt that it hangs from. The distance is at least 45% of the length of the cloth between the two. When the belt comes closer to the floor than the skirt is long, as in a kneeling body, this share goes up to 75%, and the skirt spreads out on the floor. Without this rule, a run gathered the whole skirt above the knees.
 - A coat keeps a distance of 9 mm and half of its own thickness from the middle of the skirt below it. A coat over a skirt leaves this room for the skirt below it, and the skirt leaves the same room for the coat when an arm presses on both.
 - The drawing puts a skirt below the coat that hangs over it. The test points of the two sheets keep their distance, but below a hand the drawing pushes each sheet on its own, and the skirt could then come through the coat between two test points. A drawn point of the skirt that lies less than 10 mm below the coat goes down to that depth. Near an open edge of the coat it goes down only 2 mm, and only as far as the body leaves room, because the player may look below the coat there.
 - An arm that hangs partly in the hip, or a weapon on the belt, presses the skirt only towards the skin of the body and never upwards. Cloth that is pressed between two things slides without friction there. The arm may push a test point only so far that none of the guide points around it goes into the body. Without these three rules, each swing of an arm pulled the skirt of a wide body a little higher.
@@ -189,11 +191,12 @@ A picture of a paused clip always shows cloth at rest. To make pictures of a mov
 ```bash
 cargo build --release -p loose_wear --bin cloth-check --target-dir target/cloth
 target/cloth/release/cloth-check.exe --mod <mod folder> --body female --outfit <name> \
-    --clips tools/equipment/clips.json --fps 30,60,144 --slider weight=1 --json numbers.json --pictures <folder>
+    --clips tools/equipment/cloth_clips.json --fps 30,60,144 --slider weight=1 --json numbers.json --pictures <folder>
 ```
 
 | Option | Meaning |
 |---|---|
+| `--clips <file>` | Plays the clips in this file. `cloth_clips.json` has the clip `pause1`, in which a character stands, and the 20 clips of `clips.json`, which `check.py` plays. |
 | `--clip walk`, `--clip ja:BOTH_FLIP_F` | Plays single clips in place of the list. |
 | `--slider weight=1` | Sets a slider. `--sliders` lists the names. |
 | `--pictures <folder>` | Draws the worst frames of each clip from four sides. |

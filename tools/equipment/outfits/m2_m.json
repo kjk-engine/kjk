@@ -1,4 +1,4 @@
-{"arms_out": 4, "like": "m_m", "name": "m2", "label": "Zeison Sha armor with a cloth skirt", "texture": "pmbm02",
+{"arms_out": 0, "like": "m_m", "name": "m2", "label": "Zeison Sha armor with a cloth skirt", "texture": "pmbm02",
  "scales": {"texture": [0, 0.335, 0, 0.46],
   "top": 105, "tuck": 10,
   "middle": -8,

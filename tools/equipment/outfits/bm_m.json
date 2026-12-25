@@ -1,5 +1,5 @@
 {
-"arms_out": 4,
+"arms_out": 0,
  "name": "bm",
  "label": "Scout clothes",
  "game": "k1",
@@ -1597,7 +1597,7 @@
     "suit": {"colour": [0.77, 0.685, 0.58], "dirt": 0.4, "creases": 0.25, "threads": 0.3, "thin": 0.7},
     "shirt": {"like": "cloth", "colour": [0.1, 0.085, 0.075], "weave": "fine", "threads": 0.3},
     "shirt_in": {"like": "suit", "colour": [0.77, 0.685, 0.58]},
-    "pants": {"like": "suit", "colour": [0.165, 0.16, 0.13], "weave": "coarse", "dirt": 0.5, "creases": 1.5, "crests": 0.4, "wear": 0.15, "threads": 5.5, "faded": 0.55, "faded_colour": [0.297, 0.298, 0.238], "seat": 0.4, "dyed": 1.0, "thin": 0.7},
+    "pants": {"like": "suit", "colour": [0.165, 0.16, 0.13], "weave": "coarse", "dirt": 0.5, "creases": 0.4, "crests": 0.4, "wear": 0.15, "threads": 5.5, "faded": 0.55, "faded_colour": [0.297, 0.298, 0.238], "seat": 0.4, "dyed": 1.0, "thin": 0.3},
     "zip": {"like": "cloth", "colour": [0.1, 0.085, 0.075], "weave": "coarse", "threads": 0.3},
     "vest": {"like": "leather", "colour": [0.166, 0.1, 0.061], "rough": 0.5, "stains": 0.7, "folds": 0.5, "faded": 0.75, "faded_colour": [0.31, 0.25, 0.165]},
     "rust": {"like": "leather", "colour": [0.46, 0.215, 0.09], "rough": 0.45, "stains": 0.7},
@@ -3446,7 +3446,7 @@
    "kind": "pad",
    "material": "vest",
    "on_top_of": "vest",
-   "thick": 2.4,
+   "thick": 3.4,
    "round": 1.0,
    "corner": 4,
    "outline": [
@@ -3570,7 +3570,7 @@
      73.4
     ]
    ],
-   "clears": 2
+   "clears": 3
   },
   {
    "name": "pouch_tongue",

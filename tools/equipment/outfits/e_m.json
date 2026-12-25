@@ -1,4 +1,4 @@
-{"arms_out": 4, "name": "e", "label": "Combat suit with plates", "game": "k1", "model": "pmbem", "side": "m", "middle": 9500, "clearance": 5, "texture": "pmbe01", "like": "crew_man", "mirror": "left", "neck": [[0, 109], [30, 110], [60, 112.8], [90, 116.5], [130, 120], [180, 121]],
+{"arms_out": 0, "name": "e", "label": "Combat suit with plates", "game": "k1", "model": "pmbem", "side": "m", "middle": 9500, "clearance": 5, "texture": "pmbe01", "like": "crew_man", "mirror": "left", "neck": [[0, 109], [30, 110], [60, 112.8], [90, 116.5], [130, 120], [180, 121]],
  "parts": [
   {"name": "belt", "shelter": "outward", "over": ["side_band", "apron", "back_low", "back_tab", "chest"]},
   {"name": "calm_hem", "on": "trunk", "kind": "zone", "material": "suit", "fair": 60, "outline": [[-6, 37], [60, 39], [110, 42], [186, 42], [186, 27], [110, 27], [60, 23], [-6, 22]]},

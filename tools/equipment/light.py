@@ -305,7 +305,8 @@ def make(name: str) -> dict:
             deeper[suit] += core.smoothstep(0.01, 0.03, m["deep"][near]) * p["below"] / 1000
     far = v[of] - n[of] * deeper[of][:, None]
     bare, near = openings(name[-1], v, levels[0], np.asarray(m["hard"], bool)[point_part(m)[levels[0][0]][levels[0][1][:, 0]]] if "hard" in m else None)
-    edges = bare[:0] if "worth" in m else bare                 # the robes choose with `worth` what they keep
+    # The robes choose with `worth` what they keep. An outfit of small pieces on bare skin asks with "edge_walls": true for its walls there.
+    edges = bare if "worth" not in m or outfit.get("edge_walls") else bare[:0]
     # A garment with very many parts or a skirt of plates can ask for a few more triangles in its two smaller meshes, such as "middle": 9500
     # and "smallest": 2400.
     for i, count in enumerate((outfit.get("middle", LEVELS[1]), outfit.get("smallest", LEVELS[2]))):

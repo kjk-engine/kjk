@@ -40,6 +40,7 @@ import time
 from pathlib import Path
 
 import numpy as np
+import scipy.sparse as sp
 from scipy import ndimage
 
 import bind
@@ -55,7 +56,7 @@ import layout
 import onto_body
 import parts as pt
 import sheets as sh
-from common import BUILD, GENDER, core, save, say
+from common import BUILD, GENDER, core, save, say, solver
 
 HERE = Path(__file__).resolve().parent
 STEP = core.smoothstep
@@ -416,6 +417,33 @@ def with_back(m: dict, thick: float) -> dict:
     return {**{k: a for k, a in m.items() if k not in more}, **together([m, more])}
 
 
+def seated(w: Body, m: dict, into: float = 0.005, least: float = -9.0, down: tuple | None = None) -> dict:
+    """The outer side of a soft piece with a wall at its edges that ends `into` metres below the skin. Nobody can look below the edge then, also
+    where the piece moves a little or loses points in the smaller models. So the piece needs no inner side.
+
+    Edges below the height `least` stay open, such as the edge between a boot and its sole. `down` lays the edge itself on the skin: its height
+    above the skin, and the distance from the edge over which the piece goes back to its own height."""
+    ids, f = np.unique(m["f"][m["face"] == 0], return_inverse=True)
+    v, source, deep, f = m["v"][ids], m["source"][ids], m["deep"][ids], f.reshape(-1, 3)
+    rim = layout.rim_of(f)
+    rim = rim[(v[rim][:, :, 1] > least).all(1)]
+    ids, place = np.unique(rim, return_inverse=True)
+    if down:
+        _, _, _, high = w.surf.closest(v[ids])
+        far, k = core.B.cKDTree(v[ids]).query(v)
+        _, tri, _, _ = w.surf.closest(v)
+        v = v - w.surf.fn[tri] * (np.maximum(np.abs(high[k]) - down[0], 0) * (1 - STEP(0, down[1], far)))[:, None]
+        v = np.where((far < down[1])[:, None], build.even(v, f, v, 0.002), v)
+    q, tri, _, _ = w.surf.closest(v[ids])
+    low = np.empty_like(v)
+    low[ids] = q - w.surf.fn[tri] * into
+    low = build.along(rim, v, low, 0.004)[ids]
+    place = place.reshape(-1, 2) + len(v)
+    wall = np.concatenate([np.stack([rim[:, 1], rim[:, 0], place[:, 0]], 1), np.stack([rim[:, 1], place[:, 0], place[:, 1]], 1)])
+    more = {"v": np.r_[v, low], "source": np.r_[source, source[ids]], "deep": np.r_[deep, np.full(len(ids), -1e-3)], "f": np.r_[f, wall], "face": np.repeat([0, 1], [len(f), len(wall)])}
+    return {**{k: a for k, a in m.items() if k in ("name", "material", "bone", "hard", "on", "cloth", "worth", "sink")}, **more}
+
+
 # ------------------------------------------------ the whole garment
 
 
@@ -428,6 +456,7 @@ class Plain:
 
 
 CLOTH = "scarf", "cup", "belt", "boot"          # These move with the skin. What lies on them moves with them.
+SEATED = {"scarf": {"down": (0.0015, 0.010)}, "cup": {}, "cup_rim": {}, "belt": {}, "boot": {"least": 0.1}}         # Pieces whose edges are closed down to the skin, see `seated`.
 
 
 def make(name: str, o: dict, keep: dict | None = None) -> dict:
@@ -502,6 +531,8 @@ def make(name: str, o: dict, keep: dict | None = None) -> dict:
         kind = m["name"][:-2] if m["name"].endswith(("_l", "_r")) else m["name"]
         if kind in spans:
             m = pile.rows[k] = with_back(m, spans[kind])
+        if kind in SEATED:
+            m = pile.rows[k] = seated(w, m, **SEATED[kind])
         m["cloth"] = kind in CLOTH or kind.startswith("skirt")
         m["worth"] = worth.get(kind, {"boot": 0.8, "sole": 0.8, "scarf": 0.5}.get(kind, 0.35 if kind.startswith("skirt") else cl.WORTH))
     out = pile.out()
@@ -520,12 +551,47 @@ def build_all(name: str) -> dict:
 # ------------------------------------------------ how the pieces move
 
 
+def exact(ground) -> type:
+    """A `bind.Field` that moves exactly as the skin does where a piece lies on it. The field alone is smooth, and on bodies with a large bust or
+    wide hips it misses the skin by up to 14 mm. A robe hides that, but the skin came through the cups and the belt of this outfit.
+    The missing part is measured on the sheet around the body. It fades out where the sheet bridges a hollow, and in the foot."""
+
+    class Exact(bind.Field):
+        def __init__(self, side: str, near) -> None:
+            super().__init__(side, near)
+            v, g = ground
+            close = np.isfinite(core.B.cKDTree(near).query(v, distance_upper_bound=0.04)[0]) & (v[:, 1] > 0.08)
+            y, h, _, _ = build.tidy(v, g[close[g].any(1)], [])
+            skin = onto_body.skin(side)
+            _, tri, share, d = onto_body.surface(side).closest(y, core.normals(y, h), 0.1)
+            q = np.einsum("pk,pki->pi", share, skin.v[skin.f[tri]])
+            miss = np.stack([np.einsum("pk,pki->pi", share, skin.moves()[n][skin.f[tri]]) for n in self.names]) - super().moves(q)
+            stiff, area = bind.cotan(y, h)
+            area = np.maximum(area, 1e-12)
+            sure = area * np.maximum(1 - STEP(0.007, 0.016, np.abs(d)), 0.01)
+            miss = solver(sp.diags(sure) + 0.004**2 * stiff).solve(sure[:, None] * miss.transpose(1, 0, 2).reshape(len(y), -1)).reshape(len(y), -1, 3)
+            self.sheet, self.miss = core.B.cKDTree(y), miss * STEP(0.10, 0.15, y[:, 1])[:, None, None]
+
+        def moves(self, x):
+            d, i = self.sheet.query(x, k=6)
+            c = 1 / (d + 0.002) ** 2
+            more = np.einsum("pk,pkci->cpi", c / c.sum(1, keepdims=True), self.miss[i])
+            return super().moves(x) + more * (1 - STEP(0.015, 0.045, d[:, 0]))[None, :, None]
+
+    return Exact
+
+
 def bind_all(name: str) -> dict:
     """`bind.py`, but everything that lies on the skin gets its weights from one sheet around the body. So a cup, its trim and a cord move
-    together where they touch. A piece that is smaller than 3 cm, such as a stud or a bead, moves as a stiff thing."""
+    together where they touch. A piece that is smaller than 3 cm, such as a stud or a bead, moves as a stiff thing. See also `exact`."""
     with np.load(BUILD / name / "plain.npz") as z:
         ground = z["v0"].astype(float), z["f"].astype(int)
-    alone = bind.ride
+    alone, field, cinch, near_plates = bind.ride, bind.Field, bind.cinch, bind.near_plates
+
+    def hold(m, names, *a, **k):
+        """In a robe, straps hold the cloth below them. Here only the upper ends of the panels are held. The cups and the belt lie on the skin
+        and move as it does. Held by their own trim, they let the skin through on bodies with a large bust or wide hips."""
+        cinch({**m, "cloth": np.array([n.startswith("skirt") for n in names])}, names, *a, **k)
 
     def ride(side, x, n, f, *a, **k):
         v, g = ground
@@ -541,11 +607,12 @@ def bind_all(name: str) -> dict:
         c = 1 / (d + 0.002) ** 2
         return np.einsum("pk,pkb->pb", c / c.sum(1, keepdims=True), w[i])
 
-    bind.ride = ride
+    # A cord or a trim also goes with the skin alone, and not with the ring or the buckle beside it.
+    bind.ride, bind.Field, bind.cinch, bind.near_plates = ride, exact(ground), hold, lambda x, *a, **k: (np.ones(len(x)), np.full(len(x), -1))
     try:
         return bind.make(name)
     finally:
-        bind.ride = alone
+        bind.ride, bind.Field, bind.cinch, bind.near_plates = alone, field, cinch, near_plates
 
 
 # ------------------------------------------------ the guides
