@@ -43,16 +43,16 @@ enum PendingCommandBuffer {
 /// kjk: a command buffer that a thread of [`finishers`] is still making. Dropping it waits for that
 /// thread, so that a panic does not tear down the device while the thread uses it.
 #[cfg(not(target_arch = "wasm32"))]
-struct Finishing(Option<SyncCell<std::sync::mpsc::Receiver<CommandBuffer>>>);
+struct Finishing(Option<SyncCell<std::sync::mpsc::Receiver<std::thread::Result<CommandBuffer>>>>);
 
 #[cfg(not(target_arch = "wasm32"))]
 impl Finishing {
-    fn new(finished: std::sync::mpsc::Receiver<CommandBuffer>) -> Self {
+    fn new(finished: std::sync::mpsc::Receiver<std::thread::Result<CommandBuffer>>) -> Self {
         Self(Some(SyncCell::new(finished)))
     }
 
-    /// The command buffer, or `None` if its thread panicked or it was taken before.
-    fn wait(&mut self) -> Option<CommandBuffer> {
+    /// The command buffer or the panic of its making. `None` if it was taken before.
+    fn wait(&mut self) -> Option<std::thread::Result<CommandBuffer>> {
         let finished = self.0.take()?;
         SyncCell::to_inner(finished).recv().ok()
     }
@@ -178,7 +178,8 @@ fn finish_parallel(
     command_buffers.extend(finishing.into_iter().map(|(index, mut finished)| {
         let command_buffer = finished
             .wait()
-            .expect("the thread that finishes command encoders has panicked");
+            .expect("a job always sends its result")
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
         (index, command_buffer)
     }));
     command_buffers.sort_unstable_by_key(|(index, _)| *index);
@@ -248,7 +249,9 @@ impl RenderContextStateInner {
             let job = Box::new(move || {
                 #[cfg(feature = "trace")]
                 let _span = span.entered();
-                let _ = sender.send(encoder.finish());
+                // A panic goes to the render thread, and this thread lives on for the next job.
+                let finish = std::panic::AssertUnwindSafe(|| encoder.finish());
+                let _ = sender.send(std::panic::catch_unwind(finish));
             });
             // Without a thread that lives, this one finishes the encoder.
             if let Err(std::sync::mpsc::SendError(job)) = finishers().send(job) {
