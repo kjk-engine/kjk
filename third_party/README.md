@@ -388,7 +388,8 @@ The copies are `bevy_render` 0.20.1 and `bevy_shader` 0.20.1 from crates.io
     (`finishers`) when it is dropped. The compute task pool would do this
     too, but the main thread's systems wait for that pool. `TrackedRenderPass`
     counts the draw calls. The command buffer keeps its place in the order,
-    and smaller encoders are finished as before.
+    and smaller encoders are finished as before. A pending buffer that is
+    dropped, as after a panic, waits for its thread first.
 
 15. `bevy_render/src/render_resource/pipeline_cache.rs`:
     `PipelineCache::read_render_pipeline_descriptor` reads the descriptor of

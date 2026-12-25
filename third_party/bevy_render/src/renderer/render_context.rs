@@ -37,7 +37,32 @@ enum PendingCommandBuffer {
     },
     /// kjk: an encoder that a thread of [`finishers`] finishes already.
     #[cfg(not(target_arch = "wasm32"))]
-    Finishing(SyncCell<std::sync::mpsc::Receiver<CommandBuffer>>),
+    Finishing(Finishing),
+}
+
+/// kjk: a command buffer that a thread of [`finishers`] is still making. Dropping it waits for that
+/// thread, so that a panic does not tear down the device while the thread uses it.
+#[cfg(not(target_arch = "wasm32"))]
+struct Finishing(Option<SyncCell<std::sync::mpsc::Receiver<CommandBuffer>>>);
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Finishing {
+    fn new(finished: std::sync::mpsc::Receiver<CommandBuffer>) -> Self {
+        Self(Some(SyncCell::new(finished)))
+    }
+
+    /// The command buffer, or `None` if its thread panicked or it was taken before.
+    fn wait(&mut self) -> Option<CommandBuffer> {
+        let finished = self.0.take()?;
+        SyncCell::to_inner(finished).recv().ok()
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Drop for Finishing {
+    fn drop(&mut self) {
+        self.wait();
+    }
 }
 
 wgpu_wrapper!(struct WgpuPendingCommandBuffersInner(PendingCommandBuffersInner));
@@ -150,9 +175,9 @@ fn finish_parallel(
     });
 
     command_buffers.append(&mut finished_encoders);
-    command_buffers.extend(finishing.into_iter().map(|(index, finished)| {
-        let command_buffer = SyncCell::to_inner(finished)
-            .recv()
+    command_buffers.extend(finishing.into_iter().map(|(index, mut finished)| {
+        let command_buffer = finished
+            .wait()
             .expect("the thread that finishes command encoders has panicked");
         (index, command_buffer)
     }));
@@ -229,7 +254,7 @@ impl RenderContextStateInner {
             if let Err(std::sync::mpsc::SendError(job)) = finishers().send(job) {
                 job();
             }
-            self.commands.push(PendingCommandBuffer::Finishing(SyncCell::new(finished)));
+            self.commands.push(PendingCommandBuffer::Finishing(Finishing::new(finished)));
         }
     }
 
