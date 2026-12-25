@@ -65,7 +65,7 @@ fn in_hands(
                 (shapes.entry(placed.ir.name.clone())).or_insert_with(|| Shape::of(&placed.ir));
             held[side] = Some(InHand {
                 shape: shape.clone(),
-                local: transforms.get(root).copied().unwrap_or_default(),
+                local: (transforms.get(root).copied()).unwrap_or(Transform::IDENTITY),
                 gun: gun(&placed.ir),
             });
         }
@@ -75,7 +75,7 @@ fn in_hands(
 
 /// Keeps the body in the view fitted to the clip it plays and the weapons it
 /// holds.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(crate) fn follow(
     mut commands: Commands,
     mut fitted: Local<Fitted>,
@@ -119,7 +119,8 @@ pub(crate) fn follow(
                 Some((number, clip.ok()??))
             })
             .collect();
-        fitted.body = Some((root, Fit::new(Arc::new(ir.clone()), ready)));
+        let skin = cs.creator.whole_skin(ir);
+        fitted.body = Some((root, Fit::new(Arc::new(ir.clone()), skin, ready)));
     }
     let Some((_, Some(fit))) = &fitted.body else {
         return;
@@ -129,11 +130,14 @@ pub(crate) fn follow(
     } else {
         0.0
     };
+    let keys = (cs.ja_clip_cache.iter())
+        .find(|(_, cached)| Arc::ptr_eq(cached, clip))
+        .and_then(|(key, _)| cs.ja_keys.get(key)?.clone());
     let wield = stance(&clip.name, &held);
     let looping = Looping::new(
         (fit.clone(), ir, &model.nodes),
         clip.clone(),
-        (held, wield, own),
+        (held, wield, own, keys),
     );
     commands.entity(root).insert(looping);
 }

@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::time::{Instant, SystemTime};
 
 use asset_odyssey::face::FaceFile;
-use asset_odyssey::model::ModelIr;
+use asset_odyssey::model::{MeshIr, ModelIr};
 use asset_odyssey::texture::{TextureFacts, TextureIr};
 use bevy::prelude::*;
 use character_gen::{bank, follow, helper_joints, regions, shape};
@@ -611,6 +611,20 @@ impl Creator {
         self.marks = view::Marks::find(&models[body].ir, &models[head].ir);
         self.shaped = person;
         Ok(rig)
+    }
+
+    /// The skin and the underwear of the shown body `ir`, also where the
+    /// clothes cover them. None for a body without clothes.
+    pub(crate) fn whole_skin(&self, ir: &ModelIr) -> Option<Vec<MeshIr>> {
+        let rig = self.rig.as_ref()?;
+        let clothes = rig.dressed.outfits.iter().map(|(_, at)| at.start).min()?;
+        let file = rig.body.as_ref()?.file();
+        // The clothes only take triangles out of the shown body.
+        let whole = |(now, file): (&MeshIr, &MeshIr)| MeshIr {
+            indices: file.indices.clone(),
+            ..now.clone()
+        };
+        Some((ir.meshes.iter().zip(&file.meshes).take(clothes).map(whole)).collect())
     }
 
     /// Notes that textures were read again from their files, so the creator's

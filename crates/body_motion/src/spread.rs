@@ -24,7 +24,10 @@ pub(crate) fn each<T: Send>(count: usize, work: impl Fn(usize) -> T + Sync) -> V
             .collect();
         workers
             .into_iter()
-            .flat_map(|w| w.join().unwrap_or_default())
+            .flat_map(|w| {
+                w.join()
+                    .unwrap_or_else(|failure| std::panic::resume_unwind(failure))
+            })
             .collect()
     });
     done.sort_by_key(|(number, _)| *number);

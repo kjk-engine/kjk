@@ -34,7 +34,7 @@ const SPREAD: [f32; 2] = [0.14, 0.9];
 const HARD: f32 = 0.0004;
 /// A finger this deep in a weapon that turns in the hand looks for another
 /// place (metres).
-const LOST: f32 = 0.003;
+const LOST: f32 = 0.0022;
 /// The thickness of the bow round a trigger, which the other fingers stay
 /// under (metres).
 const BOW: f32 = 0.006;
@@ -45,6 +45,11 @@ const ROUND: f32 = 1.75;
 const LOOSE: f32 = 0.5;
 /// The thickness of a finger, for the thumb that lies on it (metres).
 const THICK: f32 = 0.0075;
+
+/// A thumb that costs more than this does not come round the grip of a gun,
+/// and how much farther out of the palm the gun is tried then (metres).
+const REACHES: f32 = 15.0;
+const ROOM: [f32; 5] = [0.003, 0.005, 0.007, 0.009, 0.011];
 
 /// A weapon that has moved less than this in the hand has not moved, seen
 /// `FIST` away from the hand's joint (metres).
@@ -80,6 +85,9 @@ pub struct Grasp {
     pub gun: bool,
     /// The opening round the trigger.
     pub guard: Option<Guard>,
+    /// How far the weapon may slide along itself through the fist, back and
+    /// forth (metres). A long handle can be held at another place.
+    pub slides: [f32; 2],
 }
 
 /// What a hand does on a weapon.
@@ -270,7 +278,7 @@ impl Closer<'_> {
                 // the knuckles, and round a hilt to the side away from the
                 // palm.
                 let tip = self.back.point(line[2].lerp(line[3], 0.5));
-                let same_side = if self.guard.is_some() {
+                let same_side = if self.kind == Kind::Gun {
                     let knuckles = self
                         .lines
                         .iter()
@@ -280,8 +288,9 @@ impl Closer<'_> {
                 } else {
                     ((0.008 - tip.dot(self.faces.with_z(0.0))) / 0.008).max(0.0)
                 };
+                let most = if self.kind == Kind::Gun { 150.0 } else { 30.0 };
                 (into.max(0.0) / (2.0 * hard)).powi(2)
-                    + same_side.powi(2).min(30.0)
+                    + same_side.powi(2).min(most)
                     + (off_ring / 0.02).powi(2)
                     + 0.35 * off(knuckle, 0.25, 0.5)
                     + 0.35 * off(spread, 0.0, 0.4)
@@ -586,6 +595,12 @@ impl<'a> Fist<'a> {
             .fold(f32::MIN, f32::max)
     }
 
+    /// What the thumb of a closed hand costs.
+    fn thumb(&self, nodes: &mut [Affine3A], angles: &[Angles]) -> f32 {
+        let lines = self.lines(angles);
+        self.closer(0, None, &lines).cost(nodes, angles[0], HARD)
+    }
+
     /// What a closed hand costs.
     pub(crate) fn total(&self, nodes: &mut [Affine3A], angles: &[Angles]) -> f32 {
         let lines = self.lines(angles);
@@ -653,7 +668,10 @@ impl<'a> Fist<'a> {
             let was = angles[number];
             let mut best = closer.walk(nodes, was, (0.06, 0.012), true);
             if closer.depth(nodes, best.0) > LOST {
-                // The weapon has come through the finger. It goes round.
+                // Half of the skin was not enough to see it.
+                best = closer.walk(nodes, best.0, (0.06, 0.012), false);
+            }
+            if closer.depth(nodes, best.0) > LOST {
                 let ways: &[Angles] = if number == 0 {
                     &[
                         [-0.6, 0.0, 0.0],
@@ -666,8 +684,15 @@ impl<'a> Fist<'a> {
                     &[[-0.1, 0.0, 0.0], [0.5, 0.4, 0.0], [1.0, 1.0, 0.0]]
                 };
                 for &from in ways {
-                    let other = closer.walk(nodes, from, (0.15, 0.014), true);
+                    let other = closer.walk(nodes, from, (0.15, 0.014), false);
                     if other.1 < best.1 {
+                        best = other;
+                    }
+                }
+                if closer.depth(nodes, best.0) > LOST {
+                    // It looks everywhere.
+                    let other = closer.search(nodes, false);
+                    if other.1 < f32::MAX {
                         best = other;
                     }
                 }
@@ -774,12 +799,26 @@ impl Physique {
         }
         places.sort_by(|a, b| a.1.total_cmp(&b.1));
         places.truncate(5);
-        let closed = each(places.len(), |i| {
+        let close = |shift: Vec3| {
             let nodes = &mut rest();
-            let here = fist(places[i].0);
+            let here = fist(shift);
             let angles = here.close(nodes);
-            (places[i].0, here.total(nodes, &angles), angles)
-        });
+            let thumb = here.thumb(nodes, &angles);
+            (shift, here.total(nodes, &angles), angles, thumb)
+        };
+        let mut closed = each(places.len(), |i| close(places[i].0));
+        if gun && closed.iter().all(|c| c.3 > REACHES) {
+            // The thumb does not come round the back of the grip. It has more
+            // room when the gun is a little farther out of the palm.
+            closed = each(ROOM.len() * places.len(), |i| {
+                let more = ROOM[i % ROOM.len()];
+                let shift = places[i / ROOM.len()].0 + faces * more;
+                let (_, cost, angles, thumb) = close(shift);
+                let deep = fist(shift).deepest(&mut rest(), &angles);
+                let cost = cost + ((deep - FITS).max(0.0) / HARD).powi(2) + (more / 0.003).powi(2);
+                (shift, cost, angles, thumb)
+            });
+        }
         let mut nodes = rest();
         let (mut shift, mut angles) = (closed.into_iter())
             .min_by(|a, b| a.1.total_cmp(&b.1))
@@ -806,6 +845,12 @@ impl Physique {
             }
         }
         let (_, shift, swell, angles) = best;
+        let slides = if gun {
+            [0.0; 2]
+        } else {
+            let middle = back(shift).point(hand.point(arm.palm_middle.0));
+            [-1.0, 1.0].map(|way| way * handle(weapon, middle.z, -way))
+        };
         let hang = Joint {
             at: hangs.at + shift,
             ..hangs
@@ -818,6 +863,7 @@ impl Physique {
             angles,
             gun,
             guard,
+            slides,
         }
     }
 
@@ -854,6 +900,27 @@ impl Physique {
             .collect()
     }
 }
+
+/// How far a fist at `from` along a hilt may go up it (`way` 1) or down it
+/// (−1) until the handle ends or changes its thickness (metres).
+fn handle(weapon: &Field, from: f32, way: f32) -> f32 {
+    let thick = |z: f32| -weapon.at(Vec3::Z * z);
+    let here = thick(from);
+    if here < 0.004 {
+        return 0.0;
+    }
+    let steps = (0..)
+        .map(|i| i as f32 * HANDLE.0)
+        .take_while(|far| {
+            *far < HANDLE.1 + HANDLE.2 && (0.6..1.5).contains(&(thick(from + way * far) / here))
+        })
+        .last();
+    (steps.unwrap_or(0.0) - HANDLE.2).max(0.0)
+}
+
+/// Every how many metres `handle` looks, the farthest that a fist goes, and
+/// half of a fist's width.
+const HANDLE: (f32, f32, f32) = (0.005, 0.14, 0.04);
 
 /// What takes a weapon that hangs with the turn `from` under the hand to the
 /// turn `to`. A hilt is round, so its spin does not count. It can also lie in

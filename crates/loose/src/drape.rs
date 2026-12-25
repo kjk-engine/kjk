@@ -39,6 +39,7 @@ mod clock;
 mod cut;
 mod fine;
 mod foot;
+mod gown;
 mod lead;
 mod limb;
 mod nearby;
@@ -47,6 +48,7 @@ mod press;
 mod relax;
 mod skin;
 mod solve;
+mod tuck;
 
 use std::sync::Arc;
 

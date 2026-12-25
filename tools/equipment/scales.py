@@ -19,6 +19,8 @@ is their mirror image.
     gaps       the vertical gaps between the scales from the front to the back as (angle, height). The last gap lies at 180
     tiers      the lower edges of the tiers from the belt down as (angle, height). The last one is the hem
     top        the height at which the sheet begins, hidden below the belt
+    tuck       the upper end of the skirt bends inward by this many millimetres, so that it comes out from below the belt and does not
+               lie in front of its rounded lower edge. The program measures the lower edge of the belt. Without this key nothing bends
     material   the material of the scales
     staple     the material of the staples
     wide       the width of the staples at each gap in millimetres
@@ -51,6 +53,7 @@ LOW, HIGH = 0.0008, 0.0046             # how high the upper and the lower end of
 INNER = 0.0036, 0.0018, 0.0014         # how deep the upper end, the lower end and the gaps lie on the inner side
 CELL = 0.009             # the distance between the points of a scale
 STAPLE = 0.0045, 0.0015                # the height and the thickness of a staple
+BEND = 0.009             # the skirt bends inward over this height below the belt
 
 
 def sheet_of(s: fine.Surface, p: dict) -> np.ndarray:
@@ -77,13 +80,14 @@ class Sheet:
     """The smooth sheet that carries the scales. `a` counts the scales from the left front edge around the back, and `b` the tiers from the
     top down."""
 
-    def __init__(self, o: dict, below=None) -> None:
+    def __init__(self, o: dict, below=None, belt=None) -> None:
         p = self.p = o["scales"]
         self.axis = np.array([0, 0, p.get("middle", -8) / 1000])
         half = [np.array(q, float) for q in [p["edge"], *p["gaps"]]]
         self.gaps = half + [q * [-1, 1] + [360, 0] for q in half[-2::-1]]
         self.tiers = [np.array([[0, p["top"]], [180, p["top"]]], float)] + [np.array(q, float) for q in p["tiers"]]
         self.columns, self.rows = len(self.gaps) - 1, len(self.tiers) - 1
+        self.line = None if belt is None or not p.get("tuck") else self.edge_of(belt, p["top"] / 100)
         s = fine.load(o["game"], o["model"], o["side"])
         x = s.v[np.unique(s.f[sheet_of(s, p)])]
         u, r, y = self.polar(x)
@@ -105,6 +109,22 @@ class Sheet:
     def polar(self, x):
         q = x - self.axis
         return np.degrees(np.arctan2(q[:, 0], q[:, 2])) % 360, np.hypot(q[:, 0], q[:, 2]), x[:, 1]
+
+    def edge_of(self, x, top: float):
+        """The lower edge of the belt as (angle, height) from the front to the back, where its outer side begins to turn inward."""
+        from scipy.ndimage import gaussian_filter1d
+
+        u, r, y = self.polar(x[np.abs(x[:, 1] - top) < 0.04])
+        u, at = 180 - np.abs(180 - u), np.arange(60, 181, 3.0)
+        low = np.full(len(at), np.nan)
+        for k, a in enumerate(at):
+            on = np.abs(u - a) < 2
+            if on.any():
+                low[k] = y[on][r[on] > r[on].max() - 0.008].min()
+        ok = np.isfinite(low)
+        low = gaussian_filter1d(np.interp(at, at[ok], low[ok]), 1.5, mode="nearest")
+        say("  the skirt bends inward below the edge of the belt, at " + ", ".join(f"{100 * np.interp(a, at, low):.1f} cm" for a in (70, 100, 130, 180)))
+        return np.c_[at, 100 * np.minimum(low, top - 0.005)]
 
     def clear(self, r, uu, yy, x, room: float):
         """The radius with enough room for the clothes below the skirt."""
@@ -133,6 +153,9 @@ class Sheet:
             w = 180 - np.abs(180 - u)
             one, two = line(self.tiers[:-1], t, w, 0, 1), line(self.tiers[1:], t, w, 0, 1)
             y = one + (two - one) * (b - t)
+            if self.line is not None:              # the first quarter of the first tier lies above the edge of the belt
+                edge = np.interp(w, *self.line.T)
+                y = np.where(t > 0, y, np.where(b < 0.25, one + (edge - one) * b / 0.25, edge + (two - edge) * (b - 0.25) / 0.75))
         return u, y / 100
 
     def angle(self, a, y):
@@ -147,6 +170,9 @@ class Sheet:
         """Places in space, `h` metres above the sheet."""
         def at(u, y):
             r, w = self.radius(np.c_[u.ravel(), y.ravel()]).reshape(u.shape), np.radians(u)
+            if self.line is not None:
+                edge = np.interp(180 - np.abs(180 - u % 360), *self.line.T) / 100
+                r = r - self.p["tuck"] / 1000 * STEP(0, 1, (y - edge) / BEND + 1)
             return self.axis + np.stack([np.sin(w) * r, y, np.cos(w) * r], -1)
 
         x = at(u, y)
@@ -181,7 +207,10 @@ def scales(q: Sheet, seed: int = 4) -> dict:
     ua, ya = q.place(np.repeat(mid, m + 1), np.tile(np.arange(m + 1) * 0.99999, n))
     tall = np.abs(np.diff(ya.reshape(n, m + 1), axis=1)).mean(0)
     for t in range(m):
-        for s, kind in [(0.0, 0)] + [(s, 1) for s in spots(tall[t])[1:]] + [(tall[t], 2)]:
+        inner = spots(tall[t])[1:]
+        if t == 0 and q.line is not None:
+            inner = np.linspace(tall[0] / 4, tall[0] - BEVEL, max(3, int(round(0.75 * tall[0] / CELL)) + 1))
+        for s, kind in [(0.0, 0)] + [(s, 1) for s in inner] + [(tall[t], 2)]:
             B.append(t + min(s / tall[t], 0.99999)); tier.append(t); kind_b.append(kind); side_b.append(tall[t] - s); down.append(s / tall[t])
     B, tier, kind_b, side_b, down = np.array(B), np.array(tier), np.array(kind_b), np.array(side_b), np.array(down)
     a, b = np.meshgrid(A, B, indexing="ij")
@@ -306,9 +335,17 @@ THICK = 0.0015           # half of the thickness of a cloth skirt, in metres
 SEAMS = 0.0065, 0.0135, 0.0205         # the seams above the hem of a cloth skirt, in metres
 
 
-def grid_part(q: Sheet, a, y, high, low, edge) -> dict:
-    """A piece that lies on the sheet: a grid of places with the heights of its outer and its inner side. `edge` is the distance from its rim."""
+def grid_part(q: Sheet, a, y, high, low, edge, rim) -> dict:
+    """A piece that lies on the sheet: a grid of places with the heights of its outer and its inner side. `edge` is the distance from its rim.
+
+    Both sides have the same triangles, and they share the points of the rim, which lie at the height `rim`. The field `pair` holds the
+    number of the place for each point, so a point of the inner side has the same number as the point of the outer side above it.
+    `light.py` then takes the same triangles away on both sides. With triangles of their own the inner side came through the outer one
+    wherever the cloth bends, because the two are only 3 mm apart."""
     u = np.stack([q.angle(a[:, j], y[:, j]) for j in range(a.shape[1])], 1)
+    end = np.zeros(a.shape, bool)
+    end[[0, -1]] = end[:, [0, -1]] = True
+    high, low = np.where(end, rim, high), np.where(end, rim, low)
     x, way = q.point(u, y, high)
     under, _ = q.point(u, y, low)
     nx, ny = a.shape
@@ -319,17 +356,17 @@ def grid_part(q: Sheet, a, y, high, low, edge) -> dict:
     normal = np.cross(v[outer[:, 1]] - v[outer[:, 0]], v[outer[:, 2]] - v[outer[:, 0]])
     if (normal * way.reshape(-1, 3)[outer[:, 0]]).sum() < 0:
         outer = outer[:, ::-1]
-    rim = np.concatenate([top[:, 0], top[-1, 1:], top[::-1, -1][1:], top[0, ::-1][1:]])
-    p, r = rim[:-1], rim[1:]
-    wall = np.concatenate([np.stack([p, p + nx * ny, r + nx * ny], 1), np.stack([p, r + nx * ny, r], 1)])
-    # An edge of the rim belongs to one outer triangle, and the wall has to use it in the other direction.
-    ways = set(map(tuple, np.concatenate([outer[:, [0, 1]], outer[:, [1, 2]], outer[:, [2, 0]]]).tolist()))
-    if (int(rim[0]), int(rim[1])) not in ways:
-        wall = wall[:, ::-1]
-    f = np.concatenate([outer, wall, outer[:, ::-1] + nx * ny])
-    same = np.arange(len(v))
-    return {"v": v, "f": f, "face": np.r_[np.zeros(len(outer), int), np.ones(len(wall), int), np.full(len(outer), 2)], "source": v.copy(),
-            "deep": np.r_[edge.ravel(), np.full(nx * ny, -1e-3)], "merge": same, "foot": same, "flat": same, "at": np.tile(np.c_[a.ravel(), y.ravel()], (2, 1))}
+    back = np.where(end.ravel(), top.ravel(), top.ravel() + nx * ny)
+    m = {"v": v, "f": np.concatenate([outer, back[outer[:, ::-1]]]), "face": np.repeat([0, 2], len(outer)), "source": v.copy(), "pair": np.tile(top.ravel(), 2),
+         "deep": np.r_[edge.ravel(), np.full(nx * ny, -1e-3)], "at": np.tile(np.c_[a.ravel(), y.ravel()], (2, 1))}
+    return only(m, np.ones(len(m["f"]), bool))
+
+
+def only(m: dict, keep) -> dict:
+    """The piece `m` with the triangles `keep` and their points alone."""
+    used, f = np.unique(m["f"][keep], return_inverse=True)
+    same = np.arange(len(used))
+    return {**{k: m[k][used] for k in ("v", "source", "deep", "at", "pair")}, "f": f.reshape(-1, 3), "face": m["face"][keep], "merge": same, "foot": same, "flat": same}
 
 
 def cloth(q: Sheet, seed: int = 6) -> dict:
@@ -357,20 +394,20 @@ def cloth(q: Sheet, seed: int = 6) -> dict:
     edge = np.minimum(np.broadcast_to(front, yy.shape), hem)
     seam = sum(np.exp(-(((hem - s) / 0.0009) ** 2)) for s in SEAMS) * (front > 0.004) + np.exp(-(((front - 0.0065) / 0.0009) ** 2)) * (hem > 0.004)
     thick = THICK * (0.45 + 0.55 * STEP(0, 0.0015, edge)) + 0.0004 * (1 - STEP(0.022, 0.026, np.minimum(hem, front + 0.0125)))
-    return grid_part(q, a, yy, lift + thick - 0.0009 * seam.clip(0, 1), lift - thick, edge)
+    return grid_part(q, a, yy, lift + thick - 0.0009 * seam.clip(0, 1), lift - thick, edge, lift)
 
 
 def patch(q: Sheet) -> dict:
     """The flat piece of leather that hangs from the belt over the middle of a cloth skirt."""
-    half, low = q.p["cloth"]["patch"]
-    half, low, middle = half / 1000, low / 100, q.columns / 2
+    half, low, r = [*q.p["cloth"]["patch"], 22][:3]
+    half, low, r, middle = half / 1000, low / 100, r / 1000, q.columns / 2
     top = q.place(np.array([middle]), np.array([1e-6]))[1][0]
     d = np.r_[0, 0.001, 0.0025, 0.005, 0.0065, 0.008]
     x = np.r_[-half + d, np.linspace(-half + 0.014, half - 0.014, int(2 * half / CELL)), half - d[::-1]]
     y = np.r_[np.linspace(top, low + 0.014, int((top - low) / CELL)), low + d[::-1]]
     xx, yy = np.meshgrid(x, y, indexing="ij")
     # The two lower corners are round.
-    from_low, from_side, r = yy - low, half - np.abs(xx), 0.022
+    from_low, from_side = yy - low, half - np.abs(xx)
     cx, cy = np.maximum(r - from_side, 0), np.maximum(r - from_low, 0)
     far = np.hypot(cx, cy)
     pull = np.where(far > 1e-9, np.maximum(np.maximum(cx, cy), 1e-9) / np.maximum(far, 1e-9), 1)
@@ -385,20 +422,19 @@ def patch(q: Sheet) -> dict:
         a[:, j] = np.interp(xx[:, j], s - s[80], grid)
     seam = np.exp(-(((edge - 0.0065) / 0.0009) ** 2))
     high = THICK + 0.0004 + 0.0032 * (0.35 + 0.65 * STEP(0, 0.002, edge)) - 0.0008 * seam
-    return grid_part(q, a, yy, high, np.full(xx.shape, THICK - 0.0004), edge)
+    return grid_part(q, a, yy, high, np.full(xx.shape, THICK - 0.0004), edge, THICK - 0.0004)
 
 
 def below(m: dict, piece: dict, inset: float = 0.010) -> dict:
-    """The skirt `m` without its outer side where the flat `piece` covers it, more than `inset` metres inside the edge of the piece.
+    """The skirt `m` without the place that the flat `piece` covers, more than `inset` metres inside the edge of the piece.
 
-    The two lie only a few millimetres apart. In the light meshes the skirt came through the piece at every step."""
-    top = np.unique(piece["f"][piece["face"] == 0])
-    far, near = core.B.cKDTree(piece["v"][top]).query(m["v"])
-    hidden = (far < 0.012) & (piece["deep"][top][near] > inset)
-    keep = ~((m["face"] == 0) & hidden[m["f"]].all(1))
-    used, f = np.unique(m["f"][keep], return_inverse=True)
-    same = np.arange(len(used))
-    return {**{k: m[k][used] for k in ("v", "source", "deep", "at")}, "f": f.reshape(-1, 3), "face": m["face"][keep], "merge": same, "foot": same, "flat": same}
+    The two lie only a few millimetres apart. In the light meshes the skirt came through the piece at every step. The inner side has the
+    same hole as the outer side, and the piece has an inner side of its own there."""
+    top, out = np.unique(piece["f"][piece["face"] == 0]), np.unique(m["f"][m["face"] == 0])
+    far, near = core.B.cKDTree(piece["v"][top]).query(m["v"][out])
+    hidden = np.zeros(m["pair"].max() + 1, bool)
+    hidden[m["pair"][out]] = (far < 0.012) & (piece["deep"][top][near] > inset)
+    return only(m, ~hidden[m["pair"][m["f"]]].all(1))
 
 
 def add(o: dict, out: dict) -> dict:
@@ -408,7 +444,8 @@ def add(o: dict, out: dict) -> dict:
     p = o["scales"]
     names = [str(n) for n in out["names"]]
     on_top = np.array([k for k, n in enumerate(names) if n.startswith(("belt", "glove"))])
-    q = Sheet(o, out["v"][~np.isin(out["point_part"], on_top)])
+    belt = np.array([k for k, n in enumerate(names) if n.startswith("belt")])
+    q = Sheet(o, out["v"][~np.isin(out["point_part"], on_top)], out["v"][np.isin(out["point_part"], belt)])
     if "cloth" in p:
         made = [("skirt", p.get("material", "skirt"), cloth(q))]
         if "patch" in p["cloth"]:
@@ -417,11 +454,15 @@ def add(o: dict, out: dict) -> dict:
     else:
         made = [("skirt", p.get("material", "scale"), scales(q)), ("staple", p.get("staple", "staple"), staples(q, p.get("inner", True)))]
     out = {**out, "thighs": np.full((len(out["v"]), 2), np.nan), "sheet": np.full((len(out["v"]), 2), np.nan)}
+    if "cloth" in p:
+        out["pair"] = np.full(len(out["v"]), -1)
     for name, material, m in made:
         at, k, n = len(out["v"]), len(out["names"]), len(m["v"])
         new = {"v": m["v"], "source": m["source"], "deep": m["deep"], "f": m["f"] + at, "face": m["face"], "part": np.full(len(m["f"]), k), "point_part": np.full(n, k), "sheet": m["at"],
                "merge": m["merge"] + at, "foot": m["foot"] + at, "flat": m["flat"] + at, "zone": np.full(n, -1), "cover": np.full(n, -1.0), "by": np.full(n, -1), "deep_by": np.full(n, -1.0),
                "thighs": thigh_share(o["side"], m["v"], p.get("legs", 0.7), p["top"] / 100, 0.75 * p["top"] / 100)}
+        if "cloth" in p:
+            new["pair"] = m["pair"]
         last = {"names": name, "material": material, "bone": "", "hard": False, "on": "" if name == "skirt" else "skirt"}
         out = {**out, **{key: np.concatenate([out[key], a]) for key, a in new.items()}, **{key: np.append(out[key], a) for key, a in last.items()}}
         say(f"  {name}: {len(m['f'])} triangles")
@@ -444,6 +485,8 @@ def guide(name: str, o: dict) -> dict:
     names = [str(n) for n in m["names"]]
     mine = [names.index(x) for x in ("skirt", "staple", "patch") if x in names]
     ids = np.nonzero(m["point_part"] == mine[0])[0]
+    if "patch" in names:                       # the skirt has a hole below the flat piece, and the inner side of the piece closes it
+        ids = np.union1d(ids, np.unique(m["f"][(m["face"] == 2) & (m["point_part"][m["f"][:, 0]] == names.index("patch"))]))
     columns, rows = g.get("columns", 13), g.get("rows", 8)
     # The columns stand at even distances around the hem.
     fine_a = np.linspace(0, q.columns, 401)

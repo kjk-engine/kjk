@@ -17,7 +17,8 @@
 //!   have it.
 //!
 //! A body and a weapon are fitted to each other once (`Fit`), on another
-//! thread. Until that is done the hands are as the clips have them.
+//! thread. Until that is done the hands are as the clips have them. A body in
+//! clothes is measured without them (`undressed`).
 //!
 //! `KJK_SETTLE=off` leaves the feet and the hands as the clips have them, to
 //! compare, `KJK_SETTLE=feet` settles the feet alone and `KJK_SETTLE=hands`
@@ -27,12 +28,18 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use asset_odyssey::anim::AnimationIr;
-use asset_odyssey::model::ModelIr;
+use asset_odyssey::model::{MeshIr, ModelIr};
 use bevy::prelude::*;
 use bevy::tasks::AsyncComputeTaskPool;
-use body_fit::{Body, Bones, Fitting, Floor, Grips, Joint, Manner, Weapon, bodies};
+use body_fit::{Body, Bones, Fitting, Floor, Grips, Joint, Manner, Weapon, Wound, bodies};
 
 use crate::transforms::Transforms;
+
+#[cfg(feature = "probes")]
+pub(crate) mod probes;
+mod undressed;
+
+pub(crate) use undressed::undressed;
 
 /// From how far (metres) from the camera a body's feet and hands stay as the
 /// clips have them.
@@ -178,19 +185,32 @@ fn later(work: impl FnOnce() + Send + 'static) {
 impl Fit {
     /// `None` for a body that is not one of the new ones. `ready` has KOTOR's
     /// ready stances by their numbers.
+    ///
+    /// A body in clothes is measured on its whole skin. The game knows the skin
+    /// of the bodies that it dressed itself (`crate::remade`). `skin` is the
+    /// skin of a body that kjk Studio dressed.
     pub fn new(
         ir: impl std::ops::Deref<Target = ModelIr> + Send + 'static,
+        skin: Option<Vec<MeshIr>>,
         ready: HashMap<u8, Arc<AnimationIr>>,
     ) -> Option<Arc<Fit>> {
         let bodies = bodies().filter(|bodies| bodies.knows(&ir))?;
+        let dressed = crate::remade::of(&ir.name);
         let fit = Arc::new(Fit {
             body: OnceLock::new(),
             grips: Mutex::default(),
         });
         let made = fit.clone();
         later(move || {
-            made.body
-                .get_or_init(|| bodies.body(&ir, &|number| ready.get(&number).cloned()));
+            made.body.get_or_init(|| {
+                let whole = match (&dressed, &skin) {
+                    (Some(dressed), _) => dressed.undressed(),
+                    (None, Some(skin)) => Some(undressed(&ir, skin)),
+                    (None, None) => None,
+                };
+                let ir = whole.as_ref().unwrap_or(&ir);
+                bodies.body(ir, &|number| ready.get(&number).cloned())
+            });
         });
         Some(fit)
     }
@@ -246,6 +266,9 @@ pub struct Moment {
     /// How much the pose was made for this body's own legs (0 to 1), as
     /// `Holding::own`.
     pub own: f32,
+    /// The soles of Jedi Academy's body in such a pose
+    /// (`asset_ja::rig::Posed::ja_soles`).
+    pub soles: Option<body_fit::Soles>,
 }
 
 /// What a body holds and how its pose was made, for its hands.
@@ -260,6 +283,12 @@ pub struct Holding<'a> {
     pub eyes: bool,
     /// Its lit blades are where the sim's are, and its feet do not move them.
     pub hits: bool,
+    /// How much Jedi Academy's body has both hands on the hilt in such a pose
+    /// (`asset_ja::rig::Posed::ja_second`).
+    pub second: Option<f32>,
+    /// How far Jedi Academy's own fingers bend in such a pose
+    /// (`asset_ja::rig::Posed::ja_fingers`).
+    pub fingers: Option<asset_ja::rig::Fingers>,
 }
 
 /// One body's feet and hands from frame to frame.
@@ -387,8 +416,15 @@ impl Settled {
         let mut moved = self.begin(root, at.ms);
         moved.at += at.runs * self.step;
         let Some(on_ground) = at.grounded.filter(|_| Work::Feet.on()) else {
-            let mut now = Settled::read(body.rest(), nodes, transforms);
-            self.fitting(body).lift(&mut now);
+            let was = Settled::read(body.rest(), nodes, transforms);
+            let mut now = was.clone();
+            if self.staged && Work::Feet.on() {
+                let fitting = self.fitting(body);
+                Work::Feet.timed(|| fitting.marks(&mut now));
+                self.write(nodes, (&was, &now), transforms);
+            } else {
+                self.fitting(body).lift(&mut now);
+            }
             return;
         };
         let wanted = if on_ground { 1.0 } else { 0.0 };
@@ -404,6 +440,7 @@ impl Settled {
             moved,
             share: self.grounded,
             own: at.own,
+            soles: at.soles,
         };
         let fitting = self.fitting(body);
         Work::Feet.timed(|| fitting.stand(&mut now, floor));
@@ -437,6 +474,8 @@ impl Settled {
             own: holding.own,
             eyes: holding.eyes,
             hits: holding.hits,
+            second: holding.second,
+            fingers: holding.fingers,
         };
         let fitting = self.fitting(body);
         Work::Hands.timed(|| fitting.hands(&mut now, step, grips, how));
@@ -465,6 +504,7 @@ pub fn side(node: &str) -> Option<usize> {
 pub struct HelperBones {
     bones: Arc<dyn Bones>,
     nodes: Vec<Entity>,
+    wound: Wound,
 }
 
 impl HelperBones {
@@ -475,13 +515,14 @@ impl HelperBones {
         Some(HelperBones {
             bones: bodies.bones(ir)?,
             nodes: nodes.to_vec(),
+            wound: Wound::default(),
         })
     }
 
-    fn place(&self, transforms: &mut impl Transforms) {
+    fn place(&mut self, transforms: &mut impl Transforms) {
         let was = Settled::read(self.bones.rest(), &self.nodes, transforms);
         let mut posed = was.clone();
-        Work::Bones.timed(|| self.bones.drive(&mut posed));
+        Work::Bones.timed(|| self.bones.drive(&mut posed, &mut self.wound));
         for ((&node, was), now) in self.nodes.iter().zip(&was).zip(&posed) {
             if was != now {
                 transforms.set(node, |t| Transform {
@@ -496,8 +537,8 @@ impl HelperBones {
 
 /// Places the driven bones of every new body in the scene, after everything
 /// that poses its other bones.
-fn drive_bones(bodies: Query<&HelperBones>, mut transforms: Query<&mut Transform>) {
-    for body in &bodies {
+fn drive_bones(mut bodies: Query<&mut HelperBones>, mut transforms: Query<&mut Transform>) {
+    for mut body in &mut bodies {
         body.place(&mut transforms);
     }
 }
@@ -513,12 +554,17 @@ pub struct Looping {
     wield: u8,
     /// How much of the clip is Jedi Academy's (0 to 1).
     own: f32,
+    /// What its body does at every key.
+    keys: OwnKeys,
     /// The clip's poses, until the ground's speed is known.
     poses: Vec<Vec<Joint>>,
     /// How the ground runs under it (metres each second).
     runs: Option<Vec3>,
     settled: Settled,
 }
+
+/// What Jedi Academy's body does at every key of one of its clips.
+pub type OwnKeys = Option<Arc<Vec<asset_ja::rig::OwnKey>>>;
 
 /// The time between two poses of `Looping::poses` (seconds).
 const POSES_S: f32 = 1.0 / 60.0;
@@ -532,7 +578,7 @@ impl Looping {
     pub fn new(
         (fit, ir, nodes): (Arc<Fit>, &ModelIr, &[Entity]),
         clip: Arc<AnimationIr>,
-        (held, wield, own): (InHands, u8, f32),
+        (held, wield, own, keys): (InHands, u8, f32, OwnKeys),
     ) -> Looping {
         let bound = clip.bind(ir);
         let count = (clip.length / POSES_S).ceil().max(1.0) as usize;
@@ -546,6 +592,7 @@ impl Looping {
             held,
             wield,
             own,
+            keys,
             poses,
             runs: None,
             settled: Settled::default(),
@@ -602,11 +649,17 @@ pub fn settle_loops(
             seconds
         };
         body.settled.seen(0.0, false);
+        let key = body.keys.as_ref().and_then(|keys| {
+            let now = (seconds % f64::from(body.clip.length.max(1e-3))) as f32;
+            let next = keys.partition_point(|key| key.time < now);
+            keys.get(next.min(keys.len().checked_sub(1)?)).copied()
+        });
         let stands = Moment {
             ms: at * 1000.0,
             grounded: Some(true),
             runs,
             own: body.own,
+            soles: key.map(|key| key.soles),
         };
         let holding = Holding {
             held: &body.held,
@@ -614,6 +667,8 @@ pub fn settle_loops(
             own: body.own,
             eyes: false,
             hits: false,
+            second: key.and_then(|key| key.second),
+            fingers: key.and_then(|key| key.fingers),
         };
         (body.settled).stand(&body.fit, (root, &body.nodes), stands, &mut transforms);
         (body.settled).hands(&body.fit, &body.nodes, holding, &mut transforms);

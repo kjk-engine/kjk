@@ -39,7 +39,7 @@ const WRIST_SPEED: f32 = 9.0;
 const TETHER: (f32, f32) = (0.015, 0.02);
 /// How deep a finger may stay in the weapon before the palm gives way, and
 /// how far it gives way at most (metres).
-pub(crate) const DEEP: f32 = 0.002;
+const DEEP: f32 = 0.0023;
 pub(crate) const GIVE: f32 = 0.007;
 /// The same for a hand that is fitted to its weapon. It leaves room for the
 /// small turns that a clip gives the weapon in the hand.
@@ -51,9 +51,16 @@ const WRUNG: f32 = 1.9;
 /// A weapon that is this far from its place in the hand flies, and the hand
 /// lets it go (metres).
 const FLIES: (f32, f32) = (0.06, 0.14);
+/// A weapon that has slid less than this through the hand takes the hand
+/// along, and one that has moved less than the second in it has not moved
+/// (metres).
+const SLIDES: f32 = 0.02;
+const STILL: f32 = 0.002;
 /// A weapon that is turned less than this in the hand needs no other place
 /// for the fingers (radians).
 const SAME: f32 = 0.012;
+/// The same for a hilt's spin about itself.
+const SPUN: f32 = 0.1;
 /// How fast the fingers move (radians each second), and how fast the hand
 /// goes to another place on the weapon (seconds).
 const SPEED: f32 = 20.0;
@@ -91,6 +98,11 @@ pub(crate) fn in_wrist(physique: &Physique, side: Side, pose: &Pose, turned: Qua
     can
 }
 
+/// How far the fingers of a hand that takes a weapon are bent.
+pub(crate) const OPEN: Angles = [0.25, 0.35, 0.0];
+/// The same for the two joints of its thumb.
+const THUMB: [f32; 2] = [-0.35, 0.1];
+
 /// What a hand holds: the weapon's shape, and the hand closed round it.
 #[derive(Debug, Clone, Copy)]
 pub struct Holding<'a> {
@@ -121,6 +133,8 @@ pub struct Hold {
     rest: Option<Joint>,
     /// How far the wrist turns towards the weapon.
     taken: Option<Quat>,
+    /// How far the hand is open for a weapon that comes back to it (0 to 1).
+    open: f32,
     /// The hilt lies in the hand with its other end by the thumb.
     other_end: Option<bool>,
     /// Where the clip has the weapon.
@@ -181,11 +195,24 @@ impl Hold {
             self.share = 1.0;
         }
         // A hilt that has been thrown up leaves the hand open.
-        let flies = pose.local[arm.weapon]
-            .at
-            .distance(physique.skeleton.rest[arm.weapon].at);
+        // One that slides through the hand is held at another place.
+        let moved = pose.local[arm.weapon].at - physique.skeleton.rest[arm.weapon].at;
+        let along = pose.local[arm.weapon].turn * Vec3::Z;
+        let slid = moved.dot(along);
+        let slid = (slid.signum() * (slid.abs() - SLIDES).max(0.0))
+            .clamp(grasp.slides[0], grasp.slides[1]);
+        let flies = (moved - along * slid).length();
         self.share = self.share.min(smooth(FLIES.1, FLIES.0, flies));
         let share = self.share;
+        // It stays open until it has caught the weapon.
+        let open = if flies > FLIES.0 {
+            1.0
+        } else if share < 1.0 {
+            self.open
+        } else {
+            0.0
+        };
+        self.open += (open - self.open) * eased(step, EASE_S);
         let mut held = pose.global[arm.weapon];
         if let Some((place, share)) = back.filter(|(_, share)| *share > 0.0) {
             let turn = held.turn.slerp(place.turn, share).normalize();
@@ -252,11 +279,30 @@ impl Hold {
         } else {
             away(grasp.hang.turn, turn, grasp.gun, false).angle_between(Quat::IDENTITY)
         };
-        let (shift, angles) = self.fingers(physique, (weapon, grasp), (turn, off), step);
+        // A hilt has buttons, and one that is spun about itself has them under
+        // other fingers.
+        let spun = turn.angle_between(grasp.hang.turn);
+        let off = if spun > SPUN && !other_end {
+            off.max(spun)
+        } else {
+            off
+        };
+        let place = grasp.hang.at + turn * Vec3::Z * slid;
+        if share <= 0.0 {
+            // It closes anew on a weapon that comes back.
+            self.turned = None;
+            self.give = 0.0;
+            self.rest = None;
+        }
+        let (shift, angles) = if share > 0.0 {
+            self.fingers(physique, (weapon, grasp), (turn, off, place), step)
+        } else {
+            (0.0, grasp.angles.clone())
+        };
         let hang = Joint {
             at: pose.local[arm.weapon]
                 .at
-                .lerp(grasp.hang.at + arm.palm_middle.1 * shift, share),
+                .lerp(place + arm.palm_middle.1 * shift, share),
             turn,
         };
         let goal = if pistol {
@@ -269,6 +315,12 @@ impl Hold {
         move_wrist(arm, pose, goal, None);
         pose.local[arm.weapon] = hang;
         let fingers = physique.finger_turns(arm, &angles);
+        if share < 1.0 && self.open > 0.0 {
+            let mut open = [OPEN; 5];
+            open[0] = [THUMB[0], THUMB[1], angles[0][2]];
+            let open = physique.finger_turns(arm, &open);
+            close(arm, pose, &open, self.open);
+        }
         close(arm, pose, &fingers, share);
         pose.update();
         self.last = Some(Last {
@@ -299,17 +351,17 @@ impl Hold {
 
     /// How far the weapon moves out of the palm against the grasp, and the
     /// fingers round it. `turn` is the weapon's turn under the hand, which is
-    /// `off` away from the grasp's (radians).
+    /// `off` away from the grasp's (radians), and `place` its place there.
     fn fingers(
         &mut self,
         physique: &Physique,
         (weapon, grasp): (&Field, &Grasp),
-        (turn, off): (Quat, f32),
+        (turn, off, place): (Quat, f32, Vec3),
         step: f32,
     ) -> (f32, Vec<Angles>) {
         let arm = &physique.arms[grasp.side.index()];
         let ease = eased(step, EASE_S);
-        let same = off.abs() < SAME;
+        let same = off.abs() < SAME && place.distance(grasp.hang.at) < STILL;
         if same && self.turned.is_none() {
             return (0.0, grasp.angles.clone());
         }
@@ -317,10 +369,7 @@ impl Hold {
         let (shift, angles) = self
             .turned
             .get_or_insert_with(|| (0.0, grasp.angles.clone()));
-        let hang = Joint {
-            at: grasp.hang.at,
-            turn,
-        };
+        let hang = Joint { at: place, turn };
         let mut back = false;
         if same {
             // Back to the grasp.

@@ -12,6 +12,7 @@ use wide::f32x4;
 
 use super::bent::Bones as Bent;
 use super::cut::{Cut, Dress, Hangs, LIMBS, NONE, PATCH, Part, Skinned, WORN, ball};
+use super::gown::{Strut, open, struts};
 use super::limb::smooth;
 use super::limb::{BENT, PIECES, across};
 use super::orthogonal;
@@ -186,15 +187,21 @@ pub struct Pattern {
     /// The guide points at rest and what carries them.
     pub(super) guide: Vec<Vec3A>,
     pub(super) guide_load: Loads,
+    /// The length of each edge, in a long skirt with open pleats.
     pub(super) edges: Vec<f32>,
     pub(super) folds: Vec<f32>,
     /// The lengths of the edges and the folds in the order of `Cut::fours` and
     /// `Cut::flats`.
     pub(super) fours: Vec<f32x4>,
+    /// The lengths of the edges at rest, as a share of the ones in `fours`. They differ only
+    /// where pleats can open.
+    pub(super) closed: Vec<f32x4>,
     pub(super) flats: Vec<f32x4>,
     pub(super) tethers: Vec<f32>,
     /// The length of the cloth between each guide point and its `Cut::root`, in metres.
     pub(super) hang: Vec<f32>,
+    /// For each guide, what keeps a long skirt from folding up along its length.
+    pub(super) struts: Vec<Vec<Strut>>,
     /// The ways to the neighbours in `Cut::ring` at rest, and the normals.
     pub(super) ring: Vec<Vec3A>,
     pub(super) guide_normal: Vec<Vec3A>,
@@ -210,6 +217,9 @@ pub struct Pattern {
     pub(super) skin_rows: SkinRows,
     /// How much each of them was raised for bent arms and legs, in metres.
     pub(super) skin_up: Vec<f32>,
+    /// For each guide, how far the things that lie on top of it raised each of them, in metres.
+    /// The list is empty when there are none.
+    pub(super) on_top: Vec<Vec<f32>>,
     /// The piece of the line through its limb that each of them lies next to at rest.
     pub(super) skin_piece: Vec<u8>,
     /// How far the skin of each piece of an arm reaches from the line through its middle at
@@ -244,6 +254,9 @@ pub struct Pattern {
     pub(super) carried: Vec<Carried>,
     pub(super) prime_load: Loads,
     pub(super) beside: Vec<Vec<Beside>>,
+    /// The cosine between the normal of each prime point and the way out of the triangles
+    /// around it.
+    pub(super) straight: Vec<f32>,
     /// How far the prime points of a sample lie from it, in metres.
     pub(super) flock_size: Vec<f32>,
 }
@@ -276,6 +289,9 @@ impl Pattern {
             }
         }
         let (mut skin, skin_load) = body(cut, dress, &slot);
+        let on_top = (0..dress.guides.len())
+            .map(|guide| on_top(cut, dress, guide, &skin))
+            .collect::<Vec<_>>();
         let axes = std::array::from_fn(|limb| {
             (cut.axes[limb].iter())
                 .map(|joints| {
@@ -334,7 +350,9 @@ impl Pattern {
                 })
                 .collect(),
             hang: vec![0.0; guide.len()],
+            struts: Vec::new(),
             fours: Vec::new(),
+            closed: Vec::new(),
             flats: Vec::new(),
             ring: Vec::with_capacity(cut.ring.len()),
             guide_normal: Vec::new(),
@@ -363,6 +381,7 @@ impl Pattern {
             skin,
             skin_load,
             skin_up,
+            on_top,
             sample_room: Vec::with_capacity(cut.samples.len()),
             sample_rest: Vec::with_capacity(cut.samples.len()),
             sample_free: Vec::with_capacity(cut.samples.len()),
@@ -373,6 +392,7 @@ impl Pattern {
             prime_load: Loads::default(),
             carried: Vec::with_capacity(cut.prime.len()),
             beside: Vec::with_capacity(cut.drawn.len()),
+            straight: Vec::new(),
             flock_size: Vec::with_capacity(cut.samples.len()),
             cut: cut.clone(),
         };
@@ -382,6 +402,11 @@ impl Pattern {
                 out.hang[free] = *length;
             }
         }
+        out.struts = struts(cut, &out.guide, &out.hang);
+        let closed = open(cut, &out.guide, &out.hang, &mut out.edges);
+        out.closed = (cut.fours.iter())
+            .map(|four| four.lengths(&closed, 1.0))
+            .collect();
         out.fours = cut
             .fours
             .iter()
@@ -599,7 +624,7 @@ impl Pattern {
         let sleeve = cut.arm[guide] == limb;
         // Only the cloth around a limb keeps its full thickness free. For all
         // other cloth, the samples do that, and the line only stays on its side.
-        let around = sleeve || (limb > 2 && cut.hangs[guide] == Hangs::Skirt);
+        let around = sleeve || (limb > 2 && cut.skirt[guide]);
         for t in part.triangles.clone() {
             let p = cut.triangles[t].map(|k| self.guide[usize::from(k)]);
             let outer = (p[1] - p[0]).cross(p[2] - p[0]) * cut.outward[guide];
@@ -718,6 +743,15 @@ impl Pattern {
                 loose: smooth((hangs - 0.03) / 0.12),
             });
         }
+        let mut across = vec![Vec3A::ZERO; self.prime.len()];
+        cut.add_faces(|k| self.prime[k].place, &mut across);
+        self.straight = (across.iter().zip(&self.carried))
+            .map(|(way, own)| {
+                way.normalize_or(own.normal)
+                    .dot(own.normal)
+                    .clamp(0.0, 0.95)
+            })
+            .collect();
         for (list, fine) in cut.drawn.iter().zip(&dress.fine) {
             let beside = (list.iter())
                 .map(|drawn| {
@@ -768,6 +802,46 @@ impl Pattern {
         }
     }
 
+    /// How far `p` lies above the body next to the point `k` of the skin, and the way out. What
+    /// lies on top of the guide does not count, such as a belt on a skirt.
+    #[inline]
+    pub(super) fn height(&self, skin: &Field, guide: usize, k: usize, p: Vec3A) -> (f32, Vec3A) {
+        let own = &self.cut.skin;
+        let (far, normal) = measure(skin, &own.patch[k], own.reach[k], p);
+        (far + self.belt(skin, guide, k, p), normal)
+    }
+
+    /// How far the things that lie on top of a guide raised the body below `p`. `k` is the
+    /// point of the skin next to it.
+    #[inline]
+    pub(super) fn belt(&self, skin: &Field, guide: usize, k: usize, p: Vec3A) -> f32 {
+        let list = &self.on_top[guide];
+        if list.is_empty() {
+            return 0.0;
+        }
+        self.mean(skin, list, k, p)
+    }
+
+    /// The mean of a number of the points of the skin around `p`. Each point counts as much as
+    /// in `Patch::measure`.
+    fn mean(&self, skin: &Field, list: &[f32], k: usize, p: Vec3A) -> f32 {
+        let own = &self.cut.skin;
+        let patch = own.patch[k].iter().filter(|&&k| k != NONE);
+        if patch.clone().all(|&k| list[usize::from(k)] <= 0.0) {
+            return 0.0;
+        }
+        let far = |k: u16| skin.place[usize::from(k)].distance_squared(p);
+        let least = patch.clone().map(|&k| far(k)).fold(f32::MAX, f32::min);
+        let share = 1.0 / (own.reach[k] * own.reach[k]);
+        let (mut all, mut sum) = (0.0, 0.0);
+        for &k in patch {
+            let w = (1.0 - (far(k) - least) * share).max(0.0).powi(2);
+            all += w * list[usize::from(k)];
+            sum += w;
+        }
+        all / sum.max(1e-9)
+    }
+
     /// The room between the cloth and the body, and between two layers of
     /// cloth. Cloth that rests closer to the body than usual may stay so.
     fn rooms(&mut self) {
@@ -795,6 +869,7 @@ impl Pattern {
             let p = self.prime[sample.prime as usize].place;
             let (mut room, mut rests) = ([full; LIMBS], 0u8);
             let mut near = [NONE; LIMBS];
+            let guide = usize::from(sample.guide);
             for limb in 0..LIMBS {
                 let start = starts[usize::from(sample.main)][limb];
                 if start == NONE {
@@ -804,13 +879,17 @@ impl Pattern {
                 near[limb] = seed;
                 let k = usize::from(seed);
                 let deep = (self.skin.place[k] - p).dot(self.skin.normal[k]);
-                let (far, _) = measure(&self.skin, &cut.skin.patch[k], cut.skin.reach[k], p);
+                let (far, _) = self.height(&self.skin, guide, k, p);
                 if far < full + FAR && deep < self.skin_deep[k] {
                     rests |= 1 << limb;
                     // Cloth that starts inside the body comes out. But it may stay below a
                     // surface that was raised for another pose.
                     room[limb] = full.min(far.max((0.001 - self.skin_up[k]).max(-RAISED)));
                 }
+            }
+            // An arm presses the cloth on top of this one too.
+            for limb in (1..3).filter(|&limb| cut.stays_out(guide, limb)) {
+                room[limb] += cut.above(guide, LAYER);
             }
             self.sample_room.push(room);
             self.sample_rests.push(rests);
@@ -839,12 +918,13 @@ impl Pattern {
             let full = FINE_ROOM + inner[at];
             let p = self.prime[at].place;
             let (mut room, mut least) = (full, inner[at]);
+            let guide = usize::from(cut.samples[sample].guide);
             for limb in 0..LIMBS {
                 if self.sample_rests[sample] >> limb & 1 == 0 {
                     continue;
                 }
                 let seed = usize::from(cut.skin.nearest(&self.skin.place, seeds[sample][limb], p));
-                let (far, _) = measure(&self.skin, &cut.skin.patch[seed], cut.skin.reach[seed], p);
+                let (far, _) = self.height(&self.skin, guide, seed, p);
                 room = room.min(far - SOFT);
                 least = least.min(inner[at] - self.skin_up[seed].min(RAISED));
             }
@@ -976,18 +1056,51 @@ fn body(cut: &Cut, dress: &Dress, slot: &[u16]) -> (Field, Loads) {
         field.normal.push(n.normalize_or(Vec3A::Z));
         load.push(slot, &mesh.joints[i as usize], &mesh.weights[i as usize]);
     }
-    // The smooth surface through these points lies a little below some points
-    // of the skin and of the garments. It is raised until it covers them.
+    cover(cut, dress, &mut field, |_| true);
+    (field, load)
+}
+
+/// How far the things on top of a guide raised the body, for each point that stands for it. An
+/// empty list means that there are none. `body` is the body with all of them.
+fn on_top(cut: &Cut, dress: &Dress, guide: usize, body: &Field) -> Vec<f32> {
+    let lies_on =
+        |k: usize| guide < 8 && dress.on_top.get(k).is_some_and(|on| on >> guide & 1 == 1);
+    if !(0..dress.worn.points.len()).any(lies_on) {
+        return Vec::new();
+    }
+    let mut own = Field {
+        place: (cut.skin.source.iter())
+            .map(|&i| dress.skin.points[i as usize].into())
+            .collect(),
+        normal: body.normal.clone(),
+        ..Field::default()
+    };
+    cover(cut, dress, &mut own, |k| !lies_on(k));
+    (own.place.iter().zip(&body.place).zip(&body.normal))
+        .map(|((own, all), normal)| (*all - *own).dot(*normal).max(0.0))
+        .collect()
+}
+
+/// The smooth surface through the points that stand for the body lies a little below some
+/// points of the skin and of the garments. It is raised until it covers them. `counts` tells
+/// which points of the garments count.
+fn cover(cut: &Cut, dress: &Dress, field: &mut Field, counts: impl Fn(usize) -> bool) {
+    let mesh = &dress.skin;
     for _ in 0..2 {
-        let mut raise = vec![0.0f32; count];
-        for (p, &home) in (mesh.points.iter().chain(&dress.worn.points)).zip(&cut.skin.home) {
-            if home == NONE {
+        let mut raise = vec![0.0f32; field.place.len()];
+        let points = mesh.points.iter().chain(&dress.worn.points);
+        for (at, (p, &home)) in points.zip(&cut.skin.home).enumerate() {
+            if home == NONE
+                || at
+                    .checked_sub(mesh.points.len())
+                    .is_some_and(|k| !counts(k))
+            {
                 continue;
             }
             let p = Vec3A::from(*p);
             let patch = &cut.skin.patch[usize::from(home)];
             let reach = cut.skin.reach[usize::from(home)];
-            let (far, _) = measure(&field, patch, reach, p);
+            let (far, _) = measure(field, patch, reach, p);
             if far <= 0.0001 || far > WORN {
                 continue;
             }
@@ -1004,7 +1117,6 @@ fn body(cut: &Cut, dress: &Dress, slot: &[u16]) -> (Field, Loads) {
             *p += *n * *up;
         }
     }
-    (field, load)
 }
 
 impl super::cut::Skin {

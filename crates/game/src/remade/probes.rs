@@ -112,7 +112,22 @@ pub fn probes() -> Checks {
     ];
     checks.extend(crate::stow_fit::probes());
     checks.extend(crate::arms_out::probes::probes());
+    checks.extend(crate::settled::probes::probes());
     checks
+}
+
+/// Puts a body that a probe made among the bodies that the game dressed.
+pub(crate) fn keep(key: &str, full: Dressed) -> Result<Arc<Remade>, String> {
+    BODIES.get(key.to_string(), || {
+        Ok(Remade {
+            levels: vec![full],
+            worn: Vec::new(),
+            gender: String::new(),
+            metal: Vec::new(),
+            core: OnceLock::new(),
+            cloth: None,
+        })
+    })
 }
 
 /// A table of a mod that a tool writes again while the program runs. It is

@@ -27,6 +27,8 @@ The first look can have five more fields for this tool:
 A detail with the field `only` (see `maps.py`) and a `material` is a piece of another cloth, such as the sleeves of a tunic. It stays in all
 looks and gets a colour of its own, which is read at its own places.
 
+A detail with the field `looks` stays in the looks that it names and in no other one. The colour of its material can stand in `by_hand`.
+
 Details with the same `group`, such as `"group": "straps"`, stay together. The straps and buckles of a boot have many small details, and a look
 would otherwise keep one buckle without its strap. A look keeps all of them when more than 12 % of them show in its texture, and else none.
 
@@ -55,7 +57,8 @@ TOGETHER = 0.12          # All details of one group stay in a look when more tha
 FEW = 120                # A part with fewer dots than this takes the colour of its material.
 MATCH = 0.55             # A place of the first texture shows a material when its colour is this close to the written one (`apart`).
 PLACES = 80              # So many places of the original are enough to tell the colour of a part.
-DYED = "leather", "webbing", "cloth", "rubber", "ribbed", "scarf", "glove"          # Steel and dark slots look the same in all looks.
+DYED = "leather", "worn_leather", "webbing", "cloth", "woven", "rubber", "ribbed", "scarf", "glove"          # Steel and dark slots look the same in all looks.
+PALE = 0.05              # A colour whose logarithms differ less than this in their squares counts as grey, and then a strap on it takes the whole change (`follow`).
 NEAR = 0.35              # The average colours of the man's and the woman's plate count as the same up to this logarithm of their ratio, and those of cloth up to half of it.
 
 
@@ -148,6 +151,17 @@ def middle(a: np.ndarray, cloth: bool = False) -> np.ndarray:
         a = a[apart(a, few[np.argmax([(apart(a, x) < 0.2).sum() for x in few])]) < 0.3]
     grey = a.mean(1)
     return np.median(a[grey >= np.quantile(grey, 0.25)], 0)
+
+
+def follow(own: np.ndarray, was: np.ndarray, now: np.ndarray) -> np.ndarray:
+    """The colour of a small strap when the original changes from `was` to `now` around it.
+
+    The strap gets lighter and darker with the original. Its hue only changes by the share that it has in common with `was`. A pale strap on
+    a red bag is then still pale when the bag is grey. It would turn turquoise if each of its three channels changed as much as the bag."""
+    own, was, now = (np.log(np.asarray(x, float) + 0.004) for x in (own, was, now))
+    a, b, c = (x - x.mean() for x in (own, was, now))
+    share = np.clip((a @ b + PALE) / (b @ b + PALE), 0, 1)
+    return np.exp(own + np.clip(now.mean() - was.mean(), np.log(0.2), np.log(5)) + share * (c - b)) - 0.004
 
 
 def written_as(light: np.ndarray) -> list:
@@ -293,19 +307,24 @@ def make(name: str) -> list:
             p, i, key = first["materials"].get(kind, {}), np.concatenate(i), f"{shared(part)}/{kind}"
             if "colour" in p and p.get("like", kind) in DYED and key not in colours and len(i) >= 60:
                 # A small strap on a pocket is too narrow to read its colour. It changes as much as the original does around this place.
-                turn = (middle(new[i], True) + 0.004) / (middle(old[i], True) + 0.004)
-                colours[key] = written_as(lin(p["colour"]) * turn.clip(0.2, 5))
+                colours[key] = written_as(follow(lin(p["colour"]), middle(old[i], True), middle(new[i], True)))
         # Another part can cover a strap in the original, and then its colour cannot be read either. Somebody has written it down for this look.
         colours.update({k: x for k, x in first.get("by_hand", {}).get(f"{game}_{number:02}", {}).items() if k in colours})
         for key, other in first.get("colour_of", {}).items():
             # A tab or the slot of a buckle is too narrow to read its colour. The first look can name a part whose colour it has in all other looks.
             if other in colours:
-                colours[key], average[key] = colours[other], average[other]
-        # What somebody has written down for one look counts more than the rule for all looks.
-        colours.update({k: x for k, x in first.get("by_hand", {}).get(f"{game}_{number:02}", {}).items() if k in colours})
+                colours[key] = colours[other]
+                average.update({key: average[other]} if other in average else {})          # a detail has no average
+        # What somebody has written down for one look counts more than the rule for all looks. A plate that is only drawn, such as the front of
+        # a belt, has no colour from the original, so it takes what is written down.
+        known = {*colours, *(f"{shared(part)}/{kind}" for part, kind in sewn)}
+        colours.update({k: x for k, x in first.get("by_hand", {}).get(f"{game}_{number:02}", {}).items() if k in known})
         keep, seen = [], {}
         for k, (d, i) in enumerate(zip(details, at)):
             i = i[to.good[i]]
+            if "looks" in d:
+                keep += [k] if f"{game}_{number:02}" in d["looks"] else []
+                continue
             if d["do"] == "lamp" and len(i) and apart(np.median(new[i], 0), np.median(old[i], 0)) > MATCH:
                 continue          # this look has no lamp there
             a, b = old[i].mean(1) ** 0.45, new[i].mean(1) ** 0.45

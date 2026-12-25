@@ -112,6 +112,9 @@
    {"in": "boot", "do": "step", "outline": [[106, 16], [111, 9], [121, 5.2], [134, 3.8], [148, 4.6], [163, 5.8], [181, 6.4], [181, 16]], "height": 0.8, "corner": 0, "material": "gold"},
    {"in": "boot", "do": "step", "outline": [[-106, 16], [-111, 9], [-121, 5.2], [-134, 3.8], [-148, 4.6], [-163, 5.8], [-181, 6.4], [-181, 16]], "height": 0.8, "corner": 0, "material": "gold"},
    {"in": "hip_strap", "do": "step", "outline": [[73.6, 25.3], [71.5, 27.3], [63, 26.1], [65.1, 24.1]], "height": 1.6, "corner": 1.5, "material": "brass"},
+   {"in": "hip_strap_back", "do": "step", "outline": [[102.3, 30.6], [110.3, 33.2], [116.7, 30.6], [108.7, 28.0]], "height": 2.2, "corner": 2.5, "material": "brass"},
+   {"in": "hip_strap_back", "do": "slot", "outline": [[105.8, 30.5], [110, 31.9], [113.2, 30.7], [109, 29.3]], "depth": 2, "corner": 1.5, "material": "harness"},
+   {"in": "hip_strap_back", "do": "step", "outline": [[106.9, 30.1], [111.1, 31.5], [112.1, 31.1], [107.9, 29.7]], "height": 1.6, "corner": 1, "material": "brass"},
    {"in": "suit", "on": "trunk", "do": "seam", "line": [[180, 40], [180, 8]], "width": 6},
    {"in": "suit", "on": "trunk", "do": "seam", "line": [[0, 36], [0, 10]], "width": 6}]}
 }

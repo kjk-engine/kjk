@@ -85,6 +85,8 @@ impl Grips {
             own,
             eyes: false,
             hits: false,
+            both: None,
+            fingers: None,
         }
     }
 }

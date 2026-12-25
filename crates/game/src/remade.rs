@@ -207,6 +207,14 @@ impl Remade {
         self.core.get_or_init(make).as_ref()
     }
 
+    /// The full model without its clothes but in its shoes, to measure the body
+    /// on (`crate::settled::Fit`). None when it wears no outfit.
+    pub(crate) fn undressed(&self) -> Option<ModelIr> {
+        let full = self.levels.first()?;
+        let worn = !full.outfits.is_empty() && !full.core.is_empty();
+        worn.then(|| crate::settled::undressed(&full.ir, &full.core))
+    }
+
     /// The loose cloth of the outfits on the full model.
     #[cfg(feature = "probes")]
     pub(crate) fn cloth(&self) -> Option<&Model> {

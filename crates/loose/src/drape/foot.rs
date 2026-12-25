@@ -8,7 +8,7 @@ use glam::Vec3A;
 use wide::f32x4;
 
 use super::Drape;
-use super::cut::{Cut, Hangs, LIMBS, NONE, Part, SAMPLE};
+use super::cut::{COVERED, Cut, LIMBS, NONE, Part};
 use super::pattern::{Pattern, line, walk};
 use super::skin::{Field, dot, measure};
 use super::solve::{AWAY, Contact, EVERY, HIDDEN, SLACK};
@@ -84,7 +84,7 @@ impl Drape {
     pub(super) fn touch_feet(&mut self, pattern: &Pattern, part: &Part) {
         let cut = &pattern.cut;
         let guide = usize::from(part.guide);
-        if cut.hangs[guide] != Hangs::Skirt || !self.wool.on_body || part.samples.is_empty() {
+        if !cut.skirt[guide] || !self.wool.on_body || part.samples.is_empty() {
             return;
         }
         let mut feet = std::mem::take(&mut self.feet[guide]);
@@ -112,7 +112,7 @@ impl Drape {
             let place = |c: &(u16, usize)| self.skin.place[usize::from(c.0)];
             let some = own().next().map_or(Vec3A::splat(AWAY), |(_, c)| place(c));
             let size = (own().map(|(_, c)| place(c).distance(some))).fold(0.0, f32::max);
-            if size > 1.0 || self.cloth_near(pattern, some) > size + FAR + SAMPLE {
+            if size > 1.0 || self.cloth_near(pattern, some) > size + FAR + COVERED {
                 own().for_each(|(c, _)| feet.sides[c] = 0.0);
                 feet.last[end] = None;
                 continue;
@@ -253,8 +253,9 @@ impl Drape {
         let k = usize::from(*seed);
         let way = p - cloth.place[k];
         let up = way.dot(cloth.normal[k]);
-        let reach = 1.55 * SAMPLE;
-        if up.abs() > FAR || way.length_squared() - up * up > SAMPLE * SAMPLE {
+        let apart = cut.samples[k].apart;
+        let reach = 1.55 * apart;
+        if up.abs() > FAR || way.length_squared() - up * up > apart * apart {
             return None;
         }
         if cut.at_edge[k] && beyond(pattern, cloth, k, way) {
@@ -353,5 +354,5 @@ fn beyond(pattern: &Pattern, cloth: &Field, k: usize, way: Vec3A) -> bool {
     let inner = inner / f32::max(count, 1.0);
     let inner = inner - normal * normal.dot(inner);
     let side = way - normal * normal.dot(way);
-    -side.dot(inner) > 0.3 * SAMPLE * inner.length()
+    -side.dot(inner) > 0.3 * pattern.cut.samples[k].apart * inner.length()
 }

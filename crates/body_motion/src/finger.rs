@@ -115,14 +115,15 @@ pub struct Feel {
 }
 
 impl Finger {
-    /// `points` are the finger's skin points with their normals, `hand` the
+    /// `points` are the finger's skin points with their normals, and `web` the
+    /// points of the palm that move with it. `hand` is the
     /// joint that carries it. `ahead` is the way of the straight fingers and
     /// `inner` the way that the finger's inner side looks, both in the model
     /// at rest.
     pub fn new(
         (figure, skeleton): (&Figure, &Skeleton),
         (joints, last, hand): ([usize; 2], Option<usize>, usize),
-        points: &[(usize, Vec3)],
+        (points, web): (&[(usize, Vec3)], &[usize]),
         (ahead, inner): (Vec3, Vec3),
     ) -> Finger {
         let place = |joint: usize| skeleton.rest_global[joint];
@@ -186,6 +187,23 @@ impl Finger {
                 kept[1].extend_from_slice(rest);
             }
         }
+        // The palm beside the finger is only to stay out of the weapon.
+        let web = web.iter().map(|&point| Touch {
+            point,
+            part: 0,
+            inner: false,
+        });
+        let all = points
+            .iter()
+            .map(|p| p.0)
+            .chain(web.clone().map(|t| t.point));
+        let all = Skin::new(figure, all);
+        for (i, touch) in apart(web.collect(), 16, |t| figure.rest[t.point])
+            .into_iter()
+            .enumerate()
+        {
+            kept[i % 2].push(touch);
+        }
         let kept = kept.concat();
         let back = |joint: usize, v: Vec3| place(joint).turn.inverse() * v;
         Finger {
@@ -193,7 +211,7 @@ impl Finger {
             last,
             posed: Skin::new(figure, kept.iter().map(|t| t.point)),
             skin: kept,
-            all: Skin::new(figure, points.iter().map(|p| p.0)),
+            all,
             tip: place(last.unwrap_or(joints[1])).inverse().point(tip),
             bends: back(hand, axis),
             spreads: back(hand, up),
@@ -205,6 +223,11 @@ impl Finger {
     /// The spread that the finger has at rest.
     pub fn splay(&self) -> f32 {
         self.rest[2]
+    }
+
+    /// Both bends and the spread that the finger has at rest.
+    pub fn rest(&self) -> Angles {
+        self.rest
     }
 
     /// The turns of the knuckle and of the middle joint under their parents.

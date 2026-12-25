@@ -236,17 +236,35 @@ def make(name: str) -> dict:
     if "merge" in m:
         f = solid(m["merge"][f])
     # Garments with many thin parts tell how much each part may lose.
-    lighter = simplify
+    lighter, pairs = simplify, None
+    if "pair" in m:
+        import budget
+
+        pairs = budget.Pairs(m)
     if "worth" in m:
         import budget
 
         whole = point_part(m)
-        pairs = budget.Pairs(m) if "pair" in m else None
 
         def lighter(v, f, n, count, weight, uv=None, options=0, bend=None, of=None, piece=None):
             f = pairs.outer(f, of) if pairs else f
             g, err = budget.simplify(v, f, n, count, weight, (whole if of is None else whole[of])[f[:, 0]], m["worth"], BEND, uv, options, bend, pairs.parts if pairs else ())
             return (pairs.both(g, of, piece) if pairs else g), err
+    elif pairs:
+        # An armor with a skirt of cloth has `pair` without `worth`. Its armor loses triangles like every other armor. The skirt loses them on
+        # its outer side alone and then gets the same triangles on its inner side. How many these are shows only at the end, so the number for
+        # the simplifier goes down until both together fit. The smallest mesh has no inner sides and does not come here.
+        def lighter(v, f, n, count, weight, uv=None, lock=None, options=0, bend=None, of=None, piece=None):
+            if lock is not None:
+                return simplify(v, f, n, count, weight, uv, lock, options, bend)
+            f, most = pairs.outer(f, of), count
+            for _ in range(6):
+                g, err = simplify(v, f, n, most, weight, uv, None, options, bend)
+                g = pairs.both(g, of, piece)
+                if len(g) <= count:
+                    break
+                most -= len(g) - count
+            return g, err
     # A robe has wide cloth and about a hundred small parts. It may ask for more triangles in its largest mesh, such as "largest": 34000. The
     # budget ends at 35,000.
     g, err = lighter(v, f, n, outfit.get("largest", LEVELS[0]), 0.25, bend=bend)
@@ -254,7 +272,12 @@ def make(name: str) -> dict:
     used, new = np.unique(g, return_inverse=True)
     g = new.reshape(-1, 3)
     lab, shy, dens, wall = labels(m, v[used], g, used, names, name[-1])
-    h, back, uv, piece = layout.lay_out(v[used], g, lab, shy, dens, wall)
+    way = None
+    if "cut" in outfit:
+        import cut
+
+        lab, dens, way = cut.panels(outfit, m, v[used], g, used, names, name[-1], lab, dens)
+    h, back, uv, piece = layout.lay_out(v[used], g, lab, shy, dens, wall, way=way)
     of = used[back]
     size, area, turned = layout.stretch(v[of], h, uv, 2048)
     vis = dens > 0.5
@@ -282,7 +305,8 @@ def make(name: str) -> dict:
             deeper[suit] += core.smoothstep(0.01, 0.03, m["deep"][near]) * p["below"] / 1000
     far = v[of] - n[of] * deeper[of][:, None]
     bare, near = openings(name[-1], v, levels[0], np.asarray(m["hard"], bool)[point_part(m)[levels[0][0]][levels[0][1][:, 0]]] if "hard" in m else None)
-    edges = bare[:0] if "worth" in m else bare                 # the robes choose with `worth` what they keep
+    # The robes choose with `worth` what they keep. An outfit of small pieces on bare skin asks with "edge_walls": true for its walls there.
+    edges = bare if "worth" not in m or outfit.get("edge_walls") else bare[:0]
     # A garment with very many parts or a skirt of plates can ask for a few more triangles in its two smaller meshes, such as "middle": 9500
     # and "smallest": 2400.
     for i, count in enumerate((outfit.get("middle", LEVELS[1]), outfit.get("smallest", LEVELS[2]))):
@@ -290,8 +314,8 @@ def make(name: str) -> dict:
             # From far away nobody sees the slope at the edge of a plate, and its triangles are missing elsewhere.
             h, of = moved(v, h, of, m["flat"], uv, point_piece)
             far = v[of] - n[of] * deeper[of][:, None]
-        src = h if i == 0 else h[~is_inner(m, of, h) & ((walls(m, of, h) == 0) | np.append(tall(m), False)[point_part(m)[of[h[:, 0]]]] | at_openings(v[of[h]].mean(1), edges))]
-        more = {"of": of, "piece": point_piece} if "worth" in m else {"lock": rim_points(v, of, src, bare).astype(np.uint8)} if i else {}
+        src = h if i == 0 else h[~is_inner(m, of, h, None if "worth" in m else pairs) & ((walls(m, of, h) == 0) | np.append(tall(m), False)[point_part(m)[of[h[:, 0]]]] | at_openings(v[of[h]].mean(1), edges))]
+        more = {"of": of, "piece": point_piece} if "worth" in m or pairs and not i else {"lock": rim_points(v, of, src, bare).astype(np.uint8)} if i else {}
         q, err = lighter(far if i else v[of], src, n[of], count, (0.1, 0.03)[i], uv, options=8 if i else 0, bend=closed[i][of] * (1, 0.5)[i], **more)
         q = clean(q, of)
         say(f"  {len(q)} triangles, error {1000 * err:.2f} mm")
@@ -327,7 +351,7 @@ def make(name: str) -> dict:
         out["move"] = z_move[:, keep]
         out["turn"] = turns(v, f, n, z_move, keep)
         out.update({k: z[k] for k in ("channels", "bones", "plate", "growth")})
-    shown = pairs.normals(v, n, m["deep"]) if "worth" in m and pairs else n
+    shown = pairs.normals(v, n, m["deep"]) if pairs else n
     way = shown[keep]
     if split:
         # The copies of the points at sharp corners come after all other points.
@@ -685,10 +709,13 @@ def point_part(m):
     return point
 
 
-def is_inner(m, of, f):
+def is_inner(m, of, f, pairs=None):
+    """Which triangles belong to an inner side. The two sides of the parts in `pairs` share the points of their rim. A triangle with three
+    points of the rim, at the corner of a skirt, belongs to the outer side."""
     inner = np.zeros(len(m["v"]), bool)
     inner[m["f"][m["face"] == 2].ravel()] = True
-    return inner[of[f]].all(1)
+    out = inner[of[f]].all(1)
+    return np.where(pairs.on[of[f]].all(1), pairs.inner[of[f]].any(1), out) if pairs else out
 
 
 def look(name: str, side: str, path) -> None:

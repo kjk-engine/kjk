@@ -1,4 +1,4 @@
-{"name": "e", "label": "Combat suit with plates", "game": "k1", "model": "pmbem", "side": "m", "middle": 9500, "clearance": 5, "texture": "pmbe01", "like": "crew_man", "mirror": "left", "neck": [[0, 109], [30, 110], [60, 112.8], [90, 116.5], [130, 120], [180, 121]],
+{"arms_out": 0, "name": "e", "label": "Combat suit with plates", "game": "k1", "model": "pmbem", "side": "m", "middle": 9500, "clearance": 5, "texture": "pmbe01", "like": "crew_man", "mirror": "left", "neck": [[0, 109], [30, 110], [60, 112.8], [90, 116.5], [130, 120], [180, 121]],
  "parts": [
   {"name": "belt", "shelter": "outward", "over": ["side_band", "apron", "back_low", "back_tab", "chest"]},
   {"name": "calm_hem", "on": "trunk", "kind": "zone", "material": "suit", "fair": 60, "outline": [[-6, 37], [60, 39], [110, 42], [186, 42], [186, 27], [110, 27], [60, 23], [-6, 22]]},
@@ -19,8 +19,10 @@
  ],
  "looks": [
   {"name": "k1_01", "label": "White", "items": [["k1", 1]], "texture": "pmbe01",
-   "materials": {
+   "always": ["hip_strap_back"], "materials": {
     "plate": {"colour": [0.75, 0.745, 0.72], "rough": 0.42, "wear": 0.45, "stained": 1.0},
+    "front": {"like": "plate", "colour": [0.6, 0.595, 0.575], "rough": 0.5, "wear": 0.5},
+    "front_stripe": {"like": "plate", "colour": [0.6, 0.595, 0.575], "rough": 0.5, "wear": 0.5},
     "dirty": {"like": "plate", "colour": [0.6, 0.595, 0.575], "rough": 0.5, "wear": 0.5, "stained": 1.0},
     "paint": {"colour": [0.48, 0.545, 0.51], "rough": 0.4, "wear": 0.6, "stained": 1.0},
     "teal": {"like": "plate", "colour": [0.53, 0.64, 0.645], "rough": 0.5, "wear": 0.25, "stained": 0.3},
@@ -28,7 +30,14 @@
     "yoke": {"like": "cloth", "colour": [0.26, 0.085, 0.11]},
     "latch": {"like": "steel", "metal": "iron", "tone": 0.28},
     "chest_clip": {"like": "steel", "metal": "iron", "tone": 0.28, "rough": 0.7}},
+   "by_hand": {"k1_04": {"belt/front": [0.4, 0.28, 0.37], "belt/front_stripe": [0.49, 0.28, 0.235], "belt_buckle/front": [0.4, 0.28, 0.37], "belt_buckle/front_stripe": [0.49, 0.29, 0.24]},
+    "k1_05": {"belt/front": [0.41, 0.37, 0.265], "belt_buckle/front": [0.41, 0.37, 0.265], "holster/bag": [0.34, 0.235, 0.235], "holster_flap/bag": [0.32, 0.22, 0.22], "holster/bag_edge": [0.42, 0.2, 0.18], "holster_flap/bag_edge": [0.42, 0.2, 0.18], "holster/bag_strap": [0.6, 0.52, 0.5], "holster_flap/bag_strap": [0.6, 0.52, 0.5]},
+    "k1_06": {"belt/front": [0.235, 0.15, 0.065], "belt/front_stripe": [0.52, 0.44, 0.38], "belt_buckle/front": [0.235, 0.15, 0.065], "belt_buckle/front_stripe": [0.66, 0.6, 0.52]}},
+   "unpainted_in": {"k1_04": ["front", "front_stripe", "belt_buckle"], "k1_05": ["front", "belt_buckle", "holster", "holster_flap"], "k1_06": ["front", "front_stripe", "belt_buckle"]},
    "details": [
+    {"in": "hip_strap_back", "do": "step", "outline": [[112.7, 30.8], [119.3, 32.5], [123.3, 30.4], [116.7, 28.7]], "height": 2.2, "corner": 2.5, "material": "steel"},
+    {"in": "hip_strap_back", "do": "slot", "outline": [[115.2, 30.7], [118.9, 31.7], [120.8, 30.5], [117.1, 29.5]], "depth": 2, "corner": 1.2, "material": "yellow"},
+    {"in": "hip_strap_back", "do": "step", "outline": [[116, 30.4], [119.5, 31.3], [120, 30.9], [116.5, 30.0]], "height": 1.6, "corner": 1, "material": "steel"},
     {"in": "chest", "do": "groove", "inset": 6, "width": 2.2, "depth": 0.8},
     {"in": "chest", "do": "slot", "at": [59.4, 91], "size": 20, "depth": 1.8},
     {"in": "chest", "do": "bolt", "at": [59.4, 91], "size": 14, "height": 2, "material": "iron"},
@@ -55,6 +64,18 @@
     {"in": "strap_plate", "do": "bolt", "at": [15.6, 1.2], "size": 7, "height": 1.6, "material": "iron"},
     {"in": "strap_plate", "do": "bolt", "at": [13.8, -8.6], "size": 10, "height": 1.8, "material": "iron"},
     {"in": "shoulder", "do": "groove", "inset": 7, "width": 2.2, "depth": 0.8},
-    {"in": "shoulder", "do": "step", "outline": [[-2.2, 8], [2.8, 8], [3.2, -12], [-1.8, -12]], "height": 1.4, "corner": 1.5}]}
+    {"in": "shoulder", "do": "step", "outline": [[-2.2, 8], [2.8, 8], [3.2, -12], [-1.8, -12]], "height": 1.4, "corner": 1.5},
+    {"in": "belt", "do": "step", "outline": [[-6, 28], [47.6, 28], [47.6, 44], [-6, 44]], "height": 0, "corner": 0, "material": "front", "looks": ["k1_04", "k1_05", "k1_06"]},
+    {"in": "belt", "do": "groove", "line": [[47.6, 28], [47.6, 44]], "width": 2.4, "depth": 1.2, "looks": ["k1_04", "k1_05", "k1_06"]},
+    {"in": "belt_buckle", "do": "step", "outline": [[-6, 28], [16, 28], [16, 44], [-6, 44]], "height": 0, "corner": 0, "material": "front", "looks": ["k1_04", "k1_05", "k1_06"]},
+    {"in": "belt_buckle", "do": "step", "outline": [[-6, 28], [5.4, 28], [5.4, 44], [-6, 44]], "height": 0, "corner": 0, "material": "front_stripe", "looks": ["k1_04"]},
+    {"in": "belt_buckle", "do": "groove", "line": [[6, 28], [6, 44]], "width": 2.4, "depth": 1.2, "looks": ["k1_04"]},
+    {"in": "belt", "do": "step", "outline": [[22, 28], [27.4, 28], [27.4, 44], [22, 44]], "height": 0, "corner": 0, "material": "front_stripe", "looks": ["k1_04"]},
+    {"in": "belt", "do": "groove", "line": [[-6, 34.9], [20, 35], [47, 35.3]], "width": 2.6, "depth": 1.2, "looks": ["k1_05"]},
+    {"in": "belt", "do": "groove", "line": [[-6, 37.2], [20, 37.3], [47, 37.6]], "width": 2.6, "depth": 1.2, "looks": ["k1_05"]},
+    {"in": "belt_buckle", "do": "groove", "line": [[-6, 34.9], [20, 35]], "width": 2.6, "depth": 1.2, "looks": ["k1_05"]},
+    {"in": "belt_buckle", "do": "groove", "line": [[-6, 37.2], [20, 37.3]], "width": 2.6, "depth": 1.2, "looks": ["k1_05"]},
+    {"in": "belt", "do": "step", "outline": [[23, 28], [28.4, 28], [28.4, 44], [23, 44]], "height": 0, "corner": 0, "material": "front_stripe", "looks": ["k1_06"]},
+    {"in": "belt_buckle", "do": "step", "outline": [[-6, 36.9], [10, 36.9], [10, 37.9], [-6, 37.9]], "height": 0.4, "corner": 1, "material": "front_stripe", "looks": ["k1_06"]}]}
  ]
 }

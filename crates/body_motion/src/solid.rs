@@ -226,6 +226,23 @@ impl Trunk<'_> {
         }
         deepest
     }
+
+    /// The way from the middle of the head to `p`.
+    pub fn from_head(&self, p: Vec3) -> Vec3 {
+        let way = (self.solid.skull).map(|s| self.skull.point(p) - s.middle);
+        self.skull.turn.inverse() * way.unwrap_or(Vec3::ZERO).normalize_or(Vec3::Y)
+    }
+
+    /// How far `p` is from leaving the head if it goes `way`, if it is in it.
+    pub fn leaves_head(&self, p: Vec3, way: Vec3) -> Option<f32> {
+        let Skull { middle, size, .. } = self.solid.skull?;
+        let at = (self.skull.point(p) - middle) / size;
+        let way = self.skull.turn * way / size;
+        let inside = 1.0 - at.length_squared();
+        let (square, along) = (way.length_squared(), at.dot(way));
+        (inside > 0.0 && square > 0.0)
+            .then(|| ((along * along + square * inside).sqrt() - along) / square)
+    }
 }
 
 /// Whether a joint only shapes the skin of the joint above it.

@@ -50,11 +50,6 @@ const HEAD_DEG: [f32; 3] = [1.5, 0.9, 0.9];
 const SWAY_SLOT_S: f64 = 1.7;
 /// How much weaker the weaker side of a face shows an expression, at most.
 const LOPSIDED: f32 = 0.1;
-/// The seconds from one bout of laughter to the next, how many bursts a
-/// second it has, and the least and the most bursts in it.
-const LAUGH_SLOT_S: f64 = 2.6;
-const LAUGH_HZ: f64 = 4.6;
-const LAUGH_BURSTS: (f64, f64) = (4.0, 8.0);
 
 /// A number from 0 up to 1 for `slot` of `seed`, another for each `salt`.
 fn chance(seed: u64, slot: i64, salt: u64) -> f32 {
@@ -241,21 +236,4 @@ pub fn sway(seed: u64, seconds: f64, salt: u64) -> f32 {
     let along = smooth((seconds / SWAY_SLOT_S - slot) as f32);
     let [from, to] = [0, 1].map(|next| chance(seed, slot as i64 + next, salt));
     from + (to - from) * along
-}
-
-/// How far (0 to 1) a burst of `seed`'s laughter has shut the mouth at
-/// `seconds`. Laughter comes in bouts of short bursts that grow weaker.
-pub fn laugh(seed: u64, seconds: f64) -> f32 {
-    if !seconds.is_finite() {
-        return 0.0;
-    }
-    let slot = (seconds / LAUGH_SLOT_S).floor();
-    let burst = (seconds - slot * LAUGH_SLOT_S) * LAUGH_HZ;
-    let (least, most) = LAUGH_BURSTS;
-    let bursts = (least + f64::from(chance(seed, slot as i64, 31)) * (most - least)).round();
-    if burst >= bursts {
-        return 0.0;
-    }
-    let wave = 0.5 - 0.5 * (burst * std::f64::consts::TAU).cos();
-    (wave * (1.0 - 0.6 * burst / bursts)) as f32
 }

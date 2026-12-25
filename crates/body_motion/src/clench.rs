@@ -6,10 +6,14 @@
 //! bend until they lie in the palm, and the thumb lies across them. `clench`
 //! lays the hand there while the clip bends its fingers nearly that far. An
 //! open hand and a hand at ease stay as the clip has them.
+//!
+//! Jedi Academy moves the fingers of its own body, which opens the hand for a
+//! Force push and closes it for a punch. `bend` lays the same bends on the
+//! fingers here.
 
 use std::collections::HashSet;
 
-use glam::{Affine3A, Vec3};
+use glam::{Affine3A, FloatExt, Quat, Vec3};
 
 use crate::figure::{Figure, Part, Side};
 use crate::finger::{Angles, Finger};
@@ -28,6 +32,24 @@ const MIDDLE: f32 = 1.8;
 /// How far each of them may go.
 const BENDS: [(f32, f32); 2] = [(1.0, 1.6), (1.4, 2.05)];
 const THUMB: [(f32, f32); 3] = [(-0.7, 1.1), (-0.1, 1.4), (-1.1, 1.1)];
+/// How far the fingers of a body bend, as in `body_fit::Fingers` (radians).
+pub type Fingers = [[[f32; 2]; 2]; 2];
+
+/// The bends of Jedi Academy's index finger and of its other fingers in its
+/// base pose. Clips that do not move the fingers leave them there.
+const BASE: [[f32; 2]; 2] = [[0.80, 0.14], [1.0, 0.59]];
+/// How far a finger is from there when the hand begins to follow it, and when
+/// it follows it wholly (radians).
+const MOVED: (f32, f32) = (0.05, 0.25);
+/// The bends of the four fingers of a hand at ease, about those of KOTOR's
+/// `pause1`.
+const EASE: [[f32; 2]; 4] = [[0.26, 0.52], [0.36, 0.62], [0.45, 0.70], [0.52, 0.76]];
+/// How much of a fist the fingers make while they are spread as at rest, and
+/// when they lie side by side.
+const SPREADS: (f32, f32) = (0.15, 0.6);
+/// How much of a fist the fingers make when the thumb begins to go over them,
+/// and when it lies on them.
+const THUMB_OVER: (f32, f32) = (0.55, 1.0);
 /// Skin that lies on skin goes this far into it (metres).
 const PRESSED: f32 = 0.0015;
 /// The forearm behind the wrist that belongs to the hand here (metres).
@@ -87,8 +109,7 @@ pub(crate) fn fist(physique: &Physique, side: Side) -> Vec<Angles> {
         (0..count).map(move |i| low + (high - low) * i as f32 / (count - 1) as f32)
     };
     let mut angles = vec![[0.0; 3]; 5];
-    for number in 1..5 {
-        let finger = &arm.fingers[number];
+    for (finger, angles) in arm.fingers.iter().zip(&mut angles).skip(1) {
         let mut best = f32::MAX;
         for knuckle in steps(BENDS[0], 13) {
             for middle in steps(BENDS[1], 14) {
@@ -103,7 +124,7 @@ pub(crate) fn fist(physique: &Physique, side: Side) -> Vec<Angles> {
                     + off(middle, MIDDLE, 0.2);
                 if cost < best {
                     best = cost;
-                    angles[number] = tried;
+                    *angles = tried;
                 }
             }
         }
@@ -111,9 +132,9 @@ pub(crate) fn fist(physique: &Physique, side: Side) -> Vec<Angles> {
     // The fingers lie side by side.
     for joint in 0..2 {
         let was: Vec<f32> = angles.iter().map(|a| a[joint]).collect();
-        for number in 1..5 {
+        for (number, angles) in angles.iter_mut().enumerate().skip(1) {
             let near = [number.max(2) - 1, number, (number + 1).min(4)];
-            angles[number][joint] = near.iter().map(|&n| was[n]).sum::<f32>() / 3.0;
+            angles[joint] = near.iter().map(|&n| was[n]).sum::<f32>() / 3.0;
         }
     }
     for (finger, a) in arm.fingers.iter().zip(&angles).skip(1) {
@@ -188,6 +209,45 @@ pub(crate) fn fist(physique: &Physique, side: Side) -> Vec<Angles> {
     }
     angles[0] = best.1;
     angles
+}
+
+/// Bends the fingers of a bare hand as another body's (`share` of the way).
+/// A hand that no clip of that body moved is at ease.
+pub(crate) fn bend(
+    physique: &Physique,
+    arm: &Arm,
+    pose: &mut Pose,
+    (bends, share): ([[f32; 2]; 2], f32),
+) {
+    if share <= 0.0 {
+        return;
+    }
+    let moved = (bends.iter().flatten().zip(BASE.iter().flatten()))
+        .map(|(now, base)| (now - base).abs())
+        .fold(0.0, f32::max);
+    let moved = smooth(MOVED.0, MOVED.1, moved);
+    let [index, others] = bends;
+    let bends: [[f32; 2]; 4] = std::array::from_fn(|finger| {
+        let own = if finger == 0 { index } else { others };
+        std::array::from_fn(|joint| EASE[finger][joint].lerp(own[joint], moved))
+    });
+    let closed = bends.iter().flatten().sum::<f32>() / (4.0 * (KNUCKLE + MIDDLE));
+    // Straight fingers are spread as at rest, and closed ones lie side by side.
+    let spread = smooth(SPREADS.1, SPREADS.0, closed);
+    let skeleton = &physique.skeleton;
+    let mut fingers = vec![[Quat::IDENTITY; 2]; 5];
+    for (number, (finger, turns)) in arm.fingers.iter().zip(&mut fingers).enumerate() {
+        *turns = if number == 0 {
+            let open = finger.turns(skeleton, finger.rest());
+            let over = smooth(THUMB_OVER.0, THUMB_OVER.1, closed);
+            std::array::from_fn(|joint| open[joint].slerp(arm.fist[0][joint], over))
+        } else {
+            let [knuckle, middle] = bends[number - 1];
+            finger.turns(skeleton, [knuckle, middle, spread * finger.splay()])
+        };
+    }
+    close(arm, pose, &fingers, share);
+    pose.update();
 }
 
 /// Closes a bare hand to a fist as far as the clip has closed it.

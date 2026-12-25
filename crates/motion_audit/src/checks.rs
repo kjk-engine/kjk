@@ -29,6 +29,12 @@ pub enum Check {
     FingerGap,
     /// How deep a finger or the palm goes into the grip.
     FingerIn,
+    /// How far the ends of the three last fingers are from the grip, on
+    /// average.
+    TipGap,
+    /// How far the palm is turned away from the weapon that the hand touches
+    /// (degrees).
+    Away,
     /// The gap between the second hand and the weapon, while the original
     /// holds it with both hands.
     SecondHand,
@@ -52,7 +58,7 @@ pub enum Check {
 }
 
 impl Check {
-    pub const ALL: [Check; 17] = [
+    pub const ALL: [Check; 19] = [
         Check::FootSlide,
         Check::FootHigh,
         Check::FootLow,
@@ -61,6 +67,8 @@ impl Check {
         Check::Palm,
         Check::FingerGap,
         Check::FingerIn,
+        Check::TipGap,
+        Check::Away,
         Check::SecondHand,
         Check::SecondIn,
         Check::ArmIn,
@@ -81,6 +89,8 @@ impl Check {
             Check::FootHigh | Check::FootLow | Check::Palm => 0.01,
             Check::Sunk | Check::Floats => 0.01,
             Check::FingerGap => 0.01,
+            Check::TipGap => 0.015,
+            Check::Away => 60.0,
             Check::FingerIn | Check::SecondIn => 0.003,
             Check::SecondHand => 0.02,
             Check::ArmIn | Check::BladeIn => 0.03,
@@ -101,6 +111,8 @@ impl Check {
             Check::Palm => "palm off the grip",
             Check::FingerGap => "finger off the grip",
             Check::FingerIn => "finger in the grip",
+            Check::TipGap => "fingertips off the grip",
+            Check::Away => "palm turned away",
             Check::SecondHand => "second hand off the weapon",
             Check::SecondIn => "second hand in the weapon",
             Check::ArmIn => "arm in the body",
@@ -116,7 +128,7 @@ impl Check {
     /// The value as the report writes it.
     pub fn told(self, value: f32) -> String {
         match self {
-            Check::Jump | Check::Seam => format!("{value:.0}°"),
+            Check::Jump | Check::Seam | Check::Away => format!("{value:.0}°"),
             Check::Collapse => format!("{:.0}%", value * 100.0),
             Check::FingerIn | Check::SecondIn | Check::Bare | Check::Loose => {
                 format!("{:.1} mm", value * 1000.0)
@@ -158,6 +170,12 @@ impl Found {
 
 /// How long a sole must stand still to count as planted (seconds).
 const PLANTED_S: f32 = 0.08;
+/// A foot stands with its toes at most this far up and at most this far down
+/// (degrees).
+const LIES: (f32, f32) = (45.0, 75.0);
+/// A body that falls, rolls or lies has a part in the floor, or floats over
+/// it, once it does so for this long (seconds).
+const LYING_S: f32 = 0.1;
 /// A sole of the original this near to its floor and this slow (metres each
 /// second over the ground) is planted.
 const PLANTED: (f32, f32) = (0.015, 0.30);
@@ -257,7 +275,14 @@ pub struct Pair<'a> {
 
 /// Which moments each sole of the original stands still in, and how fast
 /// the ground runs under the original (metres each second).
-fn planted(moments: &[Moment], step: f32, gait: bool) -> ([[Vec<bool>; 2]; 2], Vec3) {
+///
+/// The floor of a staged scene is not at the model's root, so there a sole is
+/// planted wherever it stands still.
+fn planted(
+    moments: &[Moment],
+    step: f32,
+    (gait, staged): (bool, bool),
+) -> ([[Vec<bool>; 2]; 2], Vec3) {
     let count = moments.len();
     let floor = moments
         .iter()
@@ -269,7 +294,8 @@ fn planted(moments: &[Moment], step: f32, gait: bool) -> ([[Vec<bool>; 2]; 2], V
         let time = (b - a).max(1) as f32 * step;
         ((moments[b].soles[s][p] - moments[a].soles[s][p]) / time).with_z(0.0)
     };
-    let low = |i: usize, s: usize, p: usize| moments[i].sole_low[s][p] - floor < PLANTED.0;
+    let low =
+        |i: usize, s: usize, p: usize| staged || moments[i].sole_low[s][p] - floor < PLANTED.0;
     let mut ground = Vec3::ZERO;
     if gait {
         let mut seen: Vec<Vec3> = Vec::new();
@@ -302,7 +328,7 @@ fn planted(moments: &[Moment], step: f32, gait: bool) -> ([[Vec<bool>; 2]; 2], V
 /// walks or runs in place.
 pub fn ground(original: &[Moment], step: f32, gait: bool) -> Vec3 {
     if gait && !original.is_empty() {
-        planted(original, step, gait).1
+        planted(original, step, (gait, false)).1
     } else {
         Vec3::ZERO
     }
@@ -345,6 +371,44 @@ fn slide(
     most
 }
 
+/// Whether a foot with its heel and its ball there lies on its heel or on its
+/// toes, as that of a body on its back or its belly. It carries nothing, and
+/// what does is measured with the rest of the body.
+fn lies([heel, ball]: [Vec3; 2]) -> bool {
+    let up = (ball - heel).normalize_or_zero().z.asin().to_degrees();
+    !(-LIES.1..LIES.0).contains(&up)
+}
+
+/// How far a sole goes another way than the original's while that stands.
+fn parts(
+    body: &[Moment],
+    original: &[Moment],
+    run: &std::ops::Range<usize>,
+    (s, p): (usize, usize),
+) -> f32 {
+    let at = |i: usize| (body[i].soles[s][p] - original[i].soles[s][p]).with_z(0.0);
+    let mut most = 0.0f32;
+    for i in run.clone() {
+        for j in run.start..i {
+            most = most.max(at(i).distance(at(j)));
+        }
+    }
+    most
+}
+
+/// The least of `far` in every `long` moments that follow each other, with the
+/// moment that has it: what the eye can see of a fast fall or roll.
+fn lasting(count: usize, long: usize, far: &dyn Fn(usize) -> f32) -> Vec<(f32, usize)> {
+    let long = long.min(count);
+    (0..=count - long)
+        .filter_map(|from| {
+            (from..from + long)
+                .map(|i| (far(i), i))
+                .min_by(|a, b| a.0.total_cmp(&b.0))
+        })
+        .collect()
+}
+
 /// How far a foot turns about the way up while it stands (radians).
 fn pivot(moments: &[Moment], run: &std::ops::Range<usize>, s: usize) -> f32 {
     let way = |i: usize| {
@@ -372,7 +436,8 @@ pub fn measure(pair: &Pair) -> (Vec<Found>, Option<f32>) {
 
     // Feet.
     let least = (PLANTED_S / step).round().max(2.0) as usize;
-    let (still, original_ground) = planted(original, step, pair.kind.gait);
+    let staged = pair.kind.staged;
+    let (still, original_ground) = planted(original, step, (pair.kind.gait, staged));
     let all: Vec<((usize, usize), std::ops::Range<usize>)> = (0..2)
         .flat_map(|s| (0..2).map(move |p| (s, p)))
         .flat_map(|(s, p)| {
@@ -396,7 +461,11 @@ pub fn measure(pair: &Pair) -> (Vec<Found>, Option<f32>) {
         }
     }
     for ((s, p), run) in all.iter().filter(|_| !pair.kind.air) {
-        let value = slide(body, run, (*s, *p), ground, step);
+        let value = if staged {
+            parts(body, original, run, (*s, *p))
+        } else {
+            slide(body, run, (*s, *p), ground, step)
+        };
         let was = slide(original, run, (*s, *p), original_ground, step);
         let turns = [original, body].map(|moments| pivot(moments, run, *s).to_degrees());
         let what = || {
@@ -414,29 +483,49 @@ pub fn measure(pair: &Pair) -> (Vec<Found>, Option<f32>) {
         );
         for i in run.clone() {
             // A foot that rolls over its heel or its toes stands on them.
-            let high = body[i].foot_low[*s];
             let was = original[i].foot_low[*s];
-            worst.see(Check::FootHigh, high, Some(was), time(i), || {
-                SIDES[*s].into()
-            });
+            let floor = if staged { was } else { 0.0 };
+            let high = body[i].foot_low[*s] - floor;
+            let cause = || facts::hangs(was, high).filter(|_| !staged);
+            if staged || !lies(original[i].soles[*s]) {
+                worst.weigh(
+                    Check::FootHigh,
+                    (high, Some(was), time(i)),
+                    || SIDES[*s].into(),
+                    cause,
+                );
+            }
             worst.see(Check::FootLow, -high, Some(-was), time(i), || {
                 SIDES[*s].into()
             });
         }
     }
-    for i in (0..count).filter(|_| !pair.kind.air) {
-        let past = -body[i].low - (-original[i].low).max(0.0);
-        let lowest = || (pair.part_name)(body[i].low_at);
-        worst.see(Check::Sunk, past, Some(-original[i].low), time(i), lowest);
-        if original[i].low < 0.005 {
-            worst.see(
-                Check::Floats,
-                body[i].low.max(0.0),
-                Some(original[i].low),
-                time(i),
-                lowest,
-            );
-        }
+    if !pair.kind.air {
+        let sunk = |i: usize| {
+            if staged {
+                original[i].low - body[i].low
+            } else {
+                -body[i].low - (-original[i].low).max(0.0)
+            }
+        };
+        let floats = |i: usize| {
+            if staged {
+                body[i].low - original[i].low
+            } else if original[i].low < 0.005 {
+                body[i].low.max(0.0)
+            } else {
+                0.0
+            }
+        };
+        let long = (LYING_S / step).round().max(1.0) as usize;
+        let mut see = |check: Check, far: &dyn Fn(usize) -> f32, was: f32| {
+            for (value, i) in lasting(count, long, far) {
+                let lowest = || (pair.part_name)(body[i].low_at);
+                worst.see(check, value, Some(was * original[i].low), time(i), lowest);
+            }
+        };
+        see(Check::Sunk, &sunk, -1.0);
+        see(Check::Floats, &floats, 1.0);
     }
 
     // Hands.
@@ -456,6 +545,9 @@ pub fn measure(pair: &Pair) -> (Vec<Found>, Option<f32>) {
             .filter(|_| held && pair.kind.held.two_handed())
         {
             let was = original[i].second;
+            see_shape(&mut worst, second, was, (time(i), "second"), &|| {
+                pair.facts.second(0.0, i)
+            });
             let gap = |h: Hold| h.palm.max(0.0);
             let deep = |h: Hold| -h.fingers.iter().copied().fold(h.palm, f32::min);
             let cause = || pair.facts.second(gap(second), i);
@@ -486,17 +578,34 @@ pub fn measure(pair: &Pair) -> (Vec<Found>, Option<f32>) {
     }
 
     // What goes into the body.
+    let deeper = |s: usize, i: usize| body[i].arm_in[s] - original[i].arm_in[s];
+    let past = |s: usize, i: &usize| deeper(s, *i) > Check::ArmIn.limit();
+    let blade = |i: usize| body[i].blade_in - original[i].blade_in;
+    let cut = |i: &usize| blade(*i) > Check::BladeIn.limit();
     for i in 0..count {
         for (s, side) in SIDES.iter().enumerate() {
-            let (now, was) = (body[i].arm_in[s], original[i].arm_in[s]);
-            worst.see(Check::ArmIn, now - was, Some(was), time(i), || {
+            let was = original[i].arm_in[s];
+            let what = || {
                 let [arm, into] = [body[i].arm_at[s], body[i].arm_into[s]].map(pair.arm_name);
                 format!("{side} {arm}, in the {into}")
-            });
+            };
+            let cause = || {
+                let before = (0..i).rev().take_while(|i| past(s, i)).count();
+                let after = (i..count).take_while(|i| past(s, i)).count();
+                pair.facts.passes(s, i, (before + after) as f32 * step)
+            };
+            let found = (deeper(s, i), Some(was), time(i));
+            worst.weigh(Check::ArmIn, found, what, cause);
         }
         let (now, was) = (body[i].blade_in, original[i].blade_in);
         if now > 0.0 || was > 0.0 {
-            worst.see(Check::BladeIn, now - was, Some(was), time(i), String::new);
+            let cause = || {
+                let before = (0..i).rev().take_while(cut).count();
+                let after = (i..count).take_while(cut).count();
+                (pair.facts).blade_passes(i, (before + after) as f32 * step)
+            };
+            let found = (blade(i), Some(was), time(i));
+            worst.weigh(Check::BladeIn, found, String::new, cause);
         }
     }
 
@@ -525,7 +634,7 @@ pub fn measure(pair: &Pair) -> (Vec<Found>, Option<f32>) {
             let now = turned(&body[i - 1], &body[i], j) / (step * 60.0);
             let was = turned_there((&original[i - 1], &original[i]), j, both(i - 1) || both(i))
                 / (step * 60.0);
-            let cause = || pair.facts.joint(j, i);
+            let cause = || pair.facts.joint(j, now - was, i);
             worst.weigh(
                 Check::Jump,
                 (now - was, Some(was), time(i)),
@@ -549,11 +658,12 @@ pub fn measure(pair: &Pair) -> (Vec<Found>, Option<f32>) {
             let was = 1.0 - original[i].rings[which].0;
             let ring = || (pair.ring_name)(ring);
             let cause = || {
-                if which == 0 {
-                    pair.facts.ring(&ring(), i)
-                } else {
-                    knee(&original[i], which - 1, lost)
-                }
+                let ring = ring();
+                let side = usize::from(ring.starts_with('r'));
+                // The ring at a knee, or one of a thigh above it.
+                let bent = which > 0 || ring[1..].starts_with("thigh");
+                (pair.facts.ring(&ring, i))
+                    .or_else(|| knee(&original[i], side, lost).filter(|_| bent))
             };
             worst.weigh(Check::Collapse, (lost, Some(was), time(i)), ring, cause);
         }
@@ -574,6 +684,34 @@ pub fn both(original: &[Moment], held: Option<&[bool]>, i: usize) -> bool {
         Some(held) => held.get(i).copied().unwrap_or(false),
         None => original[i].second.is_some_and(|hold| hold.palm < HELD),
     }
+}
+
+/// A hand this near to a weapon touches it (metres).
+const TOUCHES: f32 = 0.008;
+
+/// Whether the hand lies round what it touches, and not beside it or with its
+/// back to it.
+fn see_shape(
+    worst: &mut Worst,
+    hold: Hold,
+    was: Option<Hold>,
+    (at, side): (f32, &str),
+    cause: &dyn Fn() -> Option<String>,
+) {
+    let tips = |h: Hold| h.tips[2..].iter().map(|far| far.max(0.0)).sum::<f32>() / 3.0;
+    let away = |h: Hold| if h.near() < TOUCHES { h.away } else { 0.0 };
+    worst.weigh(
+        Check::TipGap,
+        (tips(hold), was.map(tips), at),
+        || side.into(),
+        cause,
+    );
+    worst.weigh(
+        Check::Away,
+        (away(hold), was.map(away), at),
+        || side.into(),
+        cause,
+    );
 }
 
 fn see_hold(
@@ -613,6 +751,7 @@ fn see_hold(
         || format!("{side} {}", name(finger)),
         cause,
     );
+    see_shape(worst, hold, was, (at, side), cause);
     let (depth, finger) = deep(hold);
     worst.weigh(
         Check::FingerIn,

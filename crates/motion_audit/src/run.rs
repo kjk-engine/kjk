@@ -27,7 +27,7 @@ use crate::facts::{self, Facts, InHand};
 use crate::figure::{Figure, Part, Side, affine};
 use crate::picture::{Camera, Canvas, METAL};
 use crate::source::{Install, humanoid};
-use crate::subject::{Moment, Subject};
+use crate::subject::{HANDS, Moment, Subject};
 use crate::weapon::{Held, Weapon};
 
 /// What the audit measures, and how much of it.
@@ -64,6 +64,8 @@ pub struct Body {
     pub head: String,
     pub original: String,
     pub original_head: String,
+    /// The height as a share of the model's own height.
+    pub size: f32,
 }
 
 impl Body {
@@ -74,6 +76,7 @@ impl Body {
             head: "p_bastilah".into(),
             original: "pfbam".into(),
             original_head: "pfhc01".into(),
+            size: 1.0,
         }
     }
 
@@ -84,6 +87,7 @@ impl Body {
             head: "p_carthh".into(),
             original: "pmbam".into(),
             original_head: "pmhc01".into(),
+            size: 1.0,
         }
     }
 }
@@ -118,6 +122,9 @@ struct Tested {
     original: Subject,
     /// The hand poses of KOTOR's ready stances, by the weapon's number.
     fingers: BTreeMap<u8, Vec<(String, [f32; 4])>>,
+    /// How the original has its weapons in the left and the right hand in the
+    /// same stances.
+    stances: BTreeMap<u8, [Option<InHand>; 2]>,
     /// What corrects its poses, and its hands round each weapon.
     fit: Option<Fit>,
 }
@@ -126,8 +133,11 @@ struct Fit {
     kit: Kit,
     /// The weapons that a body holds, and its hands round them once a clip
     /// has asked for them.
-    held: BTreeMap<Held, ([Option<Arc<body_motion::kit::Weapon>>; 2], OnceLock<Grips>)>,
+    held: BTreeMap<Held, (InHands, OnceLock<Grips>)>,
 }
+
+/// The weapons of the right and the left hand.
+type InHands = [Option<Arc<body_motion::kit::Weapon>>; 2];
 
 /// The pixels of one picture of a hand.
 const HAND: usize = 330;
@@ -229,7 +239,7 @@ pub fn grips(
                     let pose = Pose::new(&physique.skeleton, local);
                     let nodes: Vec<Affine3A> = pose.global.iter().map(|j| j.affine()).collect();
                     let hold = tested.subject.moment(&nodes, hands, &[], posed).holds[side.index()]
-                        .unwrap_or_default();
+                        .unwrap_or(crate::subject::Hold::default());
                     let mm = |d: f32| format!("{:5.1}", d * 1000.0);
                     format!(
                         "palm {} fingers {}",
@@ -430,7 +440,7 @@ pub fn armoury(
                 .subject
                 .moment(&nodes, [None, Some(&weapon)], &[], &mut posed)
                 .holds[Side::Right.index()]
-            .unwrap_or_default();
+            .unwrap_or(crate::subject::Hold::default());
             let deepest = hold.fingers.into_iter().fold(f32::MAX, f32::min);
             let nearest = hold.fingers[1..].iter().copied().fold(f32::MIN, f32::max);
             let past = [
@@ -502,7 +512,7 @@ impl Fit {
     /// runs under the model (metres each second).
     fn settled(
         &self,
-        locals: &[Vec<Joint>],
+        (locals, keys): (&[Vec<Joint>], &[rig::OwnKey]),
         (kind, step, ground): (Kind, f32, Vec3),
         (own, share): (f32, f32),
         (without, hits): (&[Step], bool),
@@ -510,36 +520,67 @@ impl Fit {
         let physique = &self.kit.physique;
         let hands = Hands {
             hits,
+            own,
             ..self
                 .grips(kind.held)
                 .map_or_else(Hands::default, |grips| grips.hands(own))
         };
         let mut settle = Settle::without(without);
-        let mut one = |local: &Vec<Joint>, step: f32| {
-            let mut pose = Pose::new(&physique.skeleton, local.clone());
+        let mut one = |at: usize, step: f32| {
+            let mut pose = Pose::new(&physique.skeleton, locals[at].clone());
             let stand = Stand {
                 step,
                 ground: Ground::runs(ground * step),
                 share,
                 own,
+                soles: keys.get(at).map(|key| key.soles),
             };
-            settle.settle(physique, &mut pose, stand, hands);
+            let hands = Hands {
+                both: keys.get(at).and_then(|key| key.second),
+                fingers: keys.get(at).and_then(|key| key.fingers),
+                ..hands
+            };
+            if kind.staged {
+                settle.staged(physique, &mut pose, step, hands);
+            } else {
+                settle.settle(physique, &mut pose, stand, hands);
+            }
             pose.global.iter().map(|j| j.affine()).collect::<Vec<_>>()
         };
-        // A loop has been running for a while.
+        // A loop has run once before, and for a while at least.
         if kind.looped && locals.len() > 2 {
-            let lead = ((0.6 / step) as usize).min(4 * locals.len());
+            let lead = ((0.6 / step) as usize).clamp(locals.len() - 1, 4 * locals.len());
             for i in (1..=lead).rev() {
                 let last = locals.len() - 1;
-                one(&locals[last - 1 - (i - 1) % last], step);
+                one(last - 1 - (i - 1) % last, step);
             }
         }
-        locals.iter().map(|local| one(local, step)).collect()
+        (0..locals.len()).map(|at| one(at, step)).collect()
     }
 }
 
-fn figure(install: &Install, name: &str, head: &str) -> Result<Figure, String> {
-    let ir = install.need(name)?;
+/// The model as a character of another height has it. Every length changes by
+/// the same share.
+fn sized(mut ir: ModelIr, size: f32) -> ModelIr {
+    let place = |place: &mut [f32; 3]| place.iter_mut().for_each(|x| *x *= size);
+    let matrix = |rows: &mut [[f32; 4]; 4]| rows[..3].iter_mut().for_each(|row| row[3] *= size);
+    ir.animation_scale *= size;
+    for node in &mut ir.nodes {
+        place(&mut node.translation);
+        matrix(&mut node.world);
+    }
+    for mesh in &mut ir.meshes {
+        mesh.positions.iter_mut().for_each(place);
+        if let Some(skin) = &mut mesh.skin {
+            skin.inverse_binds.iter_mut().for_each(matrix);
+            skin.rest_inverse_binds.iter_mut().for_each(matrix);
+        }
+    }
+    ir
+}
+
+fn figure(install: &Install, name: &str, head: &str, size: f32) -> Result<Figure, String> {
+    let ir = sized(install.need(name)?, size);
     // The new bodies hold the bare skin and the dressed skin. The dressed
     // one with its underwear is drawn.
     let dressed = ir
@@ -549,12 +590,23 @@ fn figure(install: &Install, name: &str, head: &str) -> Result<Figure, String> {
     let mut figure = Figure::new(ir, |mesh| {
         !dressed || !mesh.to_ascii_lowercase().starts_with("mhr_body_bare")
     });
-    let head = Figure::new(install.need(head)?, |mesh| {
+    let head = Figure::new(sized(install.need(head)?, size), |mesh| {
         // The hero heads name their face otherwise.
         let mesh = mesh.to_ascii_lowercase();
         mesh == "head" || mesh.starts_with("hd_face")
     });
-    figure.hang(&head, "head", "headhook", Part::Head)?;
+    // A face of many points is in several meshes.
+    let faces: Vec<&str> = (head.layers.iter())
+        .map(|layer| layer.name.as_str())
+        .filter(|name| name.to_ascii_lowercase().starts_with("hd_face"))
+        .collect();
+    for mesh in if faces.is_empty() {
+        vec!["head"]
+    } else {
+        faces
+    } {
+        figure.hang(&head, mesh, "headhook", Part::Head)?;
+    }
     Ok(figure)
 }
 
@@ -590,8 +642,8 @@ impl Tested {
         body: &Body,
         all: &BTreeMap<String, (String, AnimationIr)>,
     ) -> Result<Tested, String> {
-        let make = |name: &str, head: &str| -> Result<Subject, String> {
-            let figure = figure(install, name, head)?;
+        let make = |name: &str, head: &str, size: f32| -> Result<Subject, String> {
+            let figure = figure(install, name, head, size)?;
             let nodes = figure.ir.nodes.len();
             Ok(Subject::new(
                 figure,
@@ -602,12 +654,27 @@ impl Tested {
         let fingers = (1..=9u8)
             .filter_map(|n| Some((n, finger_hold(&all.get(&format!("g{n}r1"))?.1))))
             .collect();
-        let subject = make(&body.model, &body.head)?;
+        let subject = make(&body.model, &body.head, body.size)?;
+        let original = make(&body.original, &body.original_head, 1.0)?;
+        let stances = (1..=9u8)
+            .filter_map(|n| {
+                let clip = &all.get(&format!("g{n}r1"))?.1;
+                let bound = clip.bind(&original.figure.ir);
+                let nodes = original.figure.nodes_at(clip, &bound, 0.0);
+                let now = original.moment(&nodes, [None, None], &[], &mut Vec::new());
+                let hold = |side: Side| {
+                    let weapon = nodes[original.weapon_nodes[side.index()]?];
+                    Some(InHand::of(&now.joints[HANDS[side.index()]], &weapon))
+                };
+                Some((n, Side::BOTH.map(hold)))
+            })
+            .collect();
         Ok(Tested {
             subject,
-            original: make(&body.original, &body.original_head)?,
+            original,
             body: body.clone(),
             fingers,
+            stances,
             fit: None,
         })
     }
@@ -643,6 +710,8 @@ pub struct Academy {
     /// The blade's direction in the space of the hilts that its hands hold,
     /// one for a single blade and one for a staff.
     pub blades: [Vec3; 2],
+    /// How its hands have their hilts when it stands ready.
+    stance: OnceLock<[Option<InHand>; 2]>,
 }
 
 const KYLE: &str = "models/players/kyle/model.glm";
@@ -691,6 +760,7 @@ impl Academy {
         Ok(Academy {
             hands: ["*l_hand", "*r_hand"].map(|tag| asset_ja::bolt(&glm, tag)),
             blades: [blade("single_1")?, blade("dual_1")?],
+            stance: OnceLock::new(),
             sole: if low < f32::MAX {
                 low * asset_ja::UNIT
             } else {
@@ -726,6 +796,23 @@ impl Academy {
         subject
     }
 
+    /// How `kyle` has a hilt in each hand in its ready stances.
+    fn stances(&self, kyle: &Subject) -> [Option<InHand>; 2] {
+        let names = ["BOTH_SABERDUAL_STANCE", "BOTH_STAND2"];
+        Side::BOTH.map(|side| {
+            let name = names[side.index()];
+            let sequence =
+                (self.config.sequences.iter()).find(|s| s.name.eq_ignore_ascii_case(name))?;
+            let (cues, long) = asset_ja::chain(self.gla, &[(sequence, 0.0)])?;
+            let baked = asset_ja::g2::bake(self.gla, &cues, long.max(40.0), 10.0, name);
+            let bound = baked.bind(&kyle.figure.ir);
+            let nodes = kyle.figure.nodes_at(&baked, &bound, 0.0);
+            let line = self.blade(kyle.axes, &nodes, side, self.blades[0])?;
+            let now = kyle.moment(&nodes, [None, None], &[], &mut Vec::new());
+            Some(InHand::line(&now.joints[HANDS[side.index()]], line))
+        })
+    }
+
     /// A blade in Jedi Academy's hand, with the bones at `nodes` (node 0 is
     /// the model itself).
     fn blade(
@@ -740,8 +827,9 @@ impl Academy {
         Some([0.1, 1.05].map(|far| at.transform_point3(way * far)))
     }
 
-    /// Whether Jedi Academy's left fist is on the hilt in the right hand.
-    fn second_on(&self, nodes: &[Affine3A], way: Vec3) -> bool {
+    /// Whether Jedi Academy's left fist is on the hilt in the right hand. On a
+    /// `staff` it may hold the other way round.
+    fn second_on(&self, nodes: &[Affine3A], way: Vec3, staff: bool) -> bool {
         let [Some(left), Some(right)] = &self.hands else {
             return false;
         };
@@ -750,9 +838,12 @@ impl Academy {
         let line = right.transform_vector3(way).normalize_or_zero();
         let off = Vec3::from(left.translation - right.translation);
         let along = off.dot(line);
-        (off - line * along).length() < 0.06
-            && along.abs() < 0.2
-            && left.transform_vector3(way).normalize_or_zero().dot(line) > 0.3
+        // The handle of a staff is as long as this.
+        let long = if staff { 0.48 } else { 0.2 };
+        (off - line * along).length() < 0.06 && along.abs() < long && {
+            let same = left.transform_vector3(way).normalize_or_zero().dot(line);
+            (if staff { same.abs() } else { same }) > 0.3
+        }
     }
 }
 
@@ -891,6 +982,7 @@ fn stage(
                     for body in 0..tested.len() {
                         let mut kind = clips::kotor(&clip.name);
                         kind.group = Group::Cutscene;
+                        kind.staged = clips::staged(&source);
                         tasks.push(Task {
                             body,
                             game: install.game,
@@ -1294,7 +1386,10 @@ fn each<T: Send>(
             .collect();
         workers
             .into_iter()
-            .flat_map(|w| w.join().unwrap_or_default())
+            .flat_map(|w| {
+                w.join()
+                    .unwrap_or_else(|failure| std::panic::resume_unwind(failure))
+            })
             .collect()
     });
     done.sort_by_key(|(at, _)| *at);
@@ -1311,7 +1406,26 @@ pub fn film(
     (tall, looks): (f32, &str),
     tell: &(dyn Fn(&str) + Sync),
 ) -> Result<Vec<String>, String> {
-    let stage = stage(discovery, order, tell)?;
+    let mut stage = stage(discovery, order, tell)?;
+    // `KJK_MOMENTS=<file>` shows only the moments of that file. Each line is
+    // `game:source:clip:body:seconds`, as in `ja:_humanoid:BOTH_ROLL_F:man:0.3`.
+    let moments = match std::env::var("KJK_MOMENTS") {
+        Ok(file) => Some(std::fs::read_to_string(&file).map_err(|e| format!("{file}: {e}"))?),
+        Err(_) => None,
+    };
+    let named = |stage: &Stage, task: &Task| -> Vec<f32> {
+        let name = &stage.tested[task.body].body.name;
+        let start = format!("{}:{}:{}:{name}:", task.from(), task.source, task.name);
+        (moments.iter().flat_map(|text| text.lines()))
+            .filter_map(|line| line.trim().strip_prefix(start.as_str())?.parse().ok())
+            .collect()
+    };
+    if moments.is_some() {
+        let tasks = std::mem::take(&mut stage.tasks);
+        stage.tasks = (tasks.into_iter())
+            .filter(|task| !named(&stage, task).is_empty())
+            .collect();
+    }
     // `KJK_PICTURE=1000` makes each picture 1000 pixels high.
     let high = std::env::var("KJK_PICTURE")
         .ok()
@@ -1335,6 +1449,12 @@ pub fn film(
             }
         }
         let wide = (high as f32 * 0.8) as usize;
+        let seconds = named(&stage, task);
+        let count = if seconds.is_empty() {
+            count
+        } else {
+            seconds.len()
+        };
         // A modern clip's own skeleton has a row for itself.
         let modern = matches!(task.clip, Work::Modern(..));
         let mut sheet = Canvas::new(wide * count, high * (4 + usize::from(modern)));
@@ -1342,12 +1462,11 @@ pub fn film(
         for column in 0..count {
             // One picture shows the middle of the clip, or the moment that
             // `KJK_AT=<seconds>` names.
-            let named = std::env::var("KJK_AT")
-                .ok()
-                .and_then(|t| t.parse::<f32>().ok());
-            let at = match named {
-                _ if count > 1 => last * column / (count - 1),
+            let own = std::env::var("KJK_AT").ok();
+            let own = own.and_then(|t| t.parse::<f32>().ok());
+            let at = match seconds.get(column).copied().or(own.filter(|_| count == 1)) {
                 Some(seconds) => ((seconds / played.step).round() as usize).min(last),
+                None if count > 1 => last * column / (count - 1),
                 None => last / 2,
             };
             let nodes = &played.now[at];
@@ -1456,7 +1575,9 @@ pub fn film(
             }
         }
         let game = task.from();
-        let path = folder.join(format!("{game}_{}_{}.png", task.name, body.body.name));
+        // Several models have clips of the same name.
+        let (clip, source) = (&task.name, &task.source);
+        let path = folder.join(format!("{game}_{clip}_{}_{source}.png", body.body.name));
         match sheet.save(&path) {
             Ok(()) => Some(format!("{}", path.display())),
             Err(error) => {
@@ -1489,7 +1610,7 @@ impl Played<'_> {
             _ => &stage.tested[task.body].original,
         };
         let weapon = |i: usize, side: Side| -> Option<InHand> {
-            let hand = &self.original[i].joints[[5, 8][side.index()]];
+            let hand = &self.original[i].joints[HANDS[side.index()]];
             if let Work::Academy(_) = task.clip {
                 let line = self.lines[i].iter().find(|(s, _)| *s == side)?.1;
                 return Some(InHand::line(hand, line));
@@ -1506,10 +1627,18 @@ impl Played<'_> {
         let both = (0..self.original.len())
             .map(|i| checks::both(&self.original, self.second.as_deref(), i))
             .collect();
+        let stance = match (&task.clip, &stage.academy) {
+            (Work::Academy(_), Some((academy, kyle))) => {
+                *(academy.stance).get_or_init(|| academy.stances(kyle))
+            }
+            _ => *(stage.tested[task.body].stances)
+                .get(&task.kind.held.wield())
+                .unwrap_or(&[None; 2]),
+        };
         Facts::of(
             &self.original,
             &original.joints_at_rest(),
-            &weapons,
+            (&weapons, stance),
             both,
             self.step,
         )
@@ -1573,7 +1702,7 @@ pub(crate) mod erased {
             serde_json::to_value(self)
                 .ok()
                 .and_then(|v| v.as_str().map(str::to_string))
-                .unwrap_or_default()
+                .unwrap_or(String::new())
         }
     }
 }
@@ -1600,7 +1729,7 @@ fn kotor<'a>(
         length: clip.length,
         step,
         hands,
-        now: shown(body, clip, (task, count, step), (&original, 0.0)),
+        now: shown(body, clip, (task, count, step), (&original, 0.0, &[])),
         lines: vec![Vec::new(); count],
         was,
         original,
@@ -1614,7 +1743,7 @@ fn shown(
     body: &Tested,
     clip: &AnimationIr,
     (task, count, step): (&Task, usize, f32),
-    (original, own): (&[Moment], f32),
+    (original, own, keys): (&[Moment], f32, &[rig::OwnKey]),
 ) -> Vec<Vec<Affine3A>> {
     let ir = &body.subject.figure.ir;
     let bound = clip.bind(ir);
@@ -1629,7 +1758,7 @@ fn shown(
         .map(|i| locals(ir, clip, &bound, i as f32 * step))
         .collect();
     fit.settled(
-        &poses,
+        (&poses, keys),
         (kind, step, ground),
         (own, if kind.air { 0.0 } else { 1.0 }),
         (&task.without, task.hits),
@@ -1669,20 +1798,44 @@ fn jedi<'a>(
             });
         }
     }
-    let clip = rig::retarget_with(
-        ir,
-        gla,
-        &baked,
-        &rig::Options {
-            grips: grips.iter().collect(),
-            off_bolt: academy.hands[0].clone(),
-            hold: body.hold(held),
-            ja_sole: academy.sole,
-            ..rig::Options::default()
-        },
-    );
+    let options = rig::Options {
+        grips: grips.iter().collect(),
+        off_bolt: academy.hands[0].clone(),
+        hold: body.hold(held),
+        ja_sole: academy.sole,
+        ..rig::Options::default()
+    };
+    let clip = rig::retarget_with(ir, gla, &baked, &options);
     let length = long / 1000.0;
     let (count, step) = steps(length);
+    let keys = rig::own_keys(ir, gla, &baked, &options).unwrap_or(Vec::new());
+    let keys: Vec<rig::OwnKey> = (0..count)
+        .filter_map(|i| {
+            let at = i as f32 * step;
+            let next = keys
+                .partition_point(|key| key.time < at)
+                .min(keys.len().saturating_sub(1));
+            let (a, b) = (keys.get(next.saturating_sub(1))?, keys.get(next)?);
+            let part = ((at - a.time) / (b.time - a.time).max(1e-6)).clamp(0.0, 1.0);
+            Some(rig::OwnKey {
+                time: at,
+                soles: std::array::from_fn(|s| {
+                    std::array::from_fn(|p| a.soles[s][p].lerp(b.soles[s][p], part))
+                }),
+                second: a.second.zip(b.second).map(|(a, b)| a + (b - a) * part),
+                fingers: a.fingers.zip(b.fingers).map(|(a, b)| {
+                    std::array::from_fn(|side| {
+                        std::array::from_fn(|finger| {
+                            std::array::from_fn(|joint| {
+                                let [a, b] = [a, b].map(|f| f[side][finger][joint]);
+                                a + (b - a) * part
+                            })
+                        })
+                    })
+                }),
+            })
+        })
+        .collect();
     let hands = armed(weapons, held);
     let own = baked.bind(&kyle.figure.ir);
     let was: Vec<Vec<Affine3A>> = (0..count)
@@ -1704,7 +1857,10 @@ fn jedi<'a>(
         })
         .collect();
     let second = (was.iter())
-        .map(|nodes| matches!(held, Held::Single | Held::Staff) && academy.second_on(nodes, way))
+        .map(|nodes| {
+            matches!(held, Held::Single | Held::Staff)
+                && academy.second_on(nodes, way, held == Held::Staff)
+        })
         .collect();
     let original: Vec<Moment> = (was.iter().zip(&lines))
         .map(|(nodes, lines)| kyle.moment(nodes, [None, None], lines, posed))
@@ -1713,7 +1869,7 @@ fn jedi<'a>(
         length,
         step,
         hands,
-        now: shown(body, &clip, (task, count, step), (&original, 1.0)),
+        now: shown(body, &clip, (task, count, step), (&original, 1.0, &keys)),
         was,
         original,
         lines,

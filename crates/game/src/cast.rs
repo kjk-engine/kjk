@@ -651,7 +651,7 @@ impl BodyRig {
             .map(|(animation, clip)| ((animation - acting::READY) as u8, clip.clone()))
             .collect();
         BodyRig {
-            fit: crate::settled::Fit::new(self.ir, ready),
+            fit: crate::settled::Fit::new(self.ir, None, ready),
             acted,
             held,
             fingers,
@@ -10168,6 +10168,7 @@ fn place<T: Transforms>(
                 ms,
                 runs: Vec3::ZERO,
                 own: 0.0,
+                soles: None,
                 grounded: (!figure.settled.staged && eye.is_none())
                     .then(|| at.state.ground.is_some() && blasted(at, ms).is_none()),
             };
@@ -10179,6 +10180,8 @@ fn place<T: Transforms>(
                 own: 0.0,
                 eyes: eye.is_some(),
                 hits: false,
+                second: None,
+                fingers: None,
             };
             let face = body.face.as_ref();
             if let Some(face) = face {
@@ -10810,6 +10813,7 @@ fn place<T: Transforms>(
             if let Some(fit) = fit {
                 let stands = crate::settled::Moment {
                     own: under,
+                    soles: posed.ja_soles,
                     ..stands
                 };
                 (figure.settled).stand(fit, (body.root, &body.nodes), stands, transforms);
@@ -10853,6 +10857,8 @@ fn place<T: Transforms>(
                 let holding = crate::settled::Holding {
                     own: under,
                     hits: eye.is_none() && !reached.is_empty(),
+                    second: posed.ja_second,
+                    fingers: posed.ja_fingers,
                     ..holding
                 };
                 figure.settled.hands(fit, &body.nodes, holding, transforms);

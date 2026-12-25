@@ -161,6 +161,7 @@ impl Plugin for ArmsOutPlugin {
             PostUpdate,
             spread
                 .after(crate::loose_parts::PosesBones)
+                .before(crate::settled::BonesDriven)
                 .before(crate::loose_parts::solve)
                 .before(crate::dismemberment::Severed)
                 .before(bevy::transform::TransformSystems::Propagate),

@@ -7,6 +7,7 @@ later steps are the same. This file holds what all such garments share.
 """
 from __future__ import annotations
 
+import functools
 import time
 
 import numpy as np
@@ -327,8 +328,158 @@ class Tunic:
         aside = np.linalg.norm((x - neck)[:, [0, 2]], axis=1)
         bulge = p.get("neck_room", 0) / 1000 * (1 - STEP(0.09, 0.15, aside)) * STEP(neck[1] - 0.10, neck[1] - 0.04, x[:, 1])
         x = w.out(x, f, room + bands(x) + bulge, 0.02)
+        if "hang" in p:
+            x = fine.fair(self.hung(x), f, 0.012)
         x, f = sh.evenly(x, f, size, 4)
         self.v, self.f = self.crossed(x, f, size)
+
+    def hung(self, x):
+        """Cloth hangs in a straight line from the highest places of the body to the belt, and spans the hollows between them.
+
+        `hang` holds the share of that line in front and behind, its share at the sides, and the height in centimetres where it begins."""
+        front, aside, top = self.p["hang"][:3]
+        arm = arm_place(self.w.side, x)
+        u, t = self.trunk.place(x)
+        low = float(onto_body.skin(self.w.side).crotch + self.trunk.length * np.max(level(self.p["belt"], np.arange(181.0))) / 100)
+        on = (np.abs(x[:, 0]) < 0.25) & (arm < 0.12)
+        belt = x[on & (np.abs(x[:, 1] - low) < 0.01)]
+        axis = np.array([0, 0, 0.5 * (belt[:, 2].min() + belt[:, 2].max())])
+        q = x - axis
+        a, r = np.arctan2(q[:, 0], q[:, 2]), np.hypot(q[:, 0], q[:, 2])
+        way, rows = np.radians(np.arange(-180, 180, 4.0)), np.arange(low, top / 100 + 0.001, 0.01)
+        near = on & (x[:, 1] > low - 0.02) & (x[:, 1] < rows[-1] + 0.02)
+        g, h = np.meshgrid(way, rows, indexing="ij")
+        place = lambda a_, y_: np.c_[np.sin(a_) * 0.15, np.cos(a_) * 0.15, y_]  # noqa: E731
+        d, i = core.B.cKDTree(place(a[near], x[near, 1])).query(place(g.ravel(), h.ravel()), k=6)
+        k = 1 / (d + 0.002) ** 2
+        got = ((r[near][i] * k).sum(1) / k.sum(1)).reshape(g.shape)
+        line_ = got.copy()
+        for _ in range(3):
+            # Around the body: the smallest shape without hollows, as far as `front` asks for it.
+            for j in range(len(rows)):
+                c = np.stack([np.sin(way), np.cos(way)], 1)
+                far = (line_[:, j, None] * c) @ c.T
+                hull = np.min(far.max(0)[None] / np.maximum(c @ c.T, 1e-3) + 1e3 * (c @ c.T < 0.2), 1)
+                line_[:, j] = np.maximum(line_[:, j], hull)
+            # From the belt upward: no place lies behind the straight line between two others.
+            for j in range(len(way)):
+                y, z = rows, line_[j]
+                keep = [0]
+                for m in range(1, len(y)):
+                    while len(keep) > 1 and (z[keep[-1]] - z[keep[-2]]) * (y[m] - y[keep[-2]]) <= (z[m] - z[keep[-2]]) * (y[keep[-1]] - y[keep[-2]]):
+                        keep.pop()
+                    keep.append(m)
+                line_[j] = np.interp(y, y[keep], z[keep])
+        # The first centimetres above the belt stay where the belt holds them.
+        side = np.abs(np.sin(way))[:, None] ** 3
+        if len(self.p["hang"]) > 3:
+            # A fourth number is the share at the back, for a tunic below a coat.
+            front = np.where(np.cos(way) < 0, self.p["hang"][3], front)[:, None]
+        more = (line_ - got) * (front + (aside - front) * side) * STEP(rows[-1], rows[-1] - 0.06, rows)[None]
+        more = ndimage.gaussian_filter(more, (1.5, 1.0), mode=("wrap", "nearest"))
+        wide = np.concatenate([more[-6:], more, more[:6]])
+        add = ndimage.map_coordinates(wide, [(np.degrees(a) + 180) / 4 % len(way) + 6, np.clip((x[:, 1] - low) / 0.01, 0, len(rows) - 1)], order=1, mode="nearest")
+        add = add * (x[:, 1] > low) * (np.abs(x[:, 0]) < 0.25) * (1 - STEP(0.02, 0.12, arm))
+        return x + core.unit(q * [1, 0, 1]) * add[:, None]
+
+    def pressed(self, plain, x, f):
+        """The arm presses the folds flat between the sleeve and the side of the trunk. `press` holds how many millimetres the cloth may stand
+        outside of its smooth form there: on the inner side of the sleeve, and at the side of the trunk. A third number begins the place
+        at the trunk further back: 0.7 is as usual, and a smaller number is wider."""
+        sleeve, trunk = np.array(self.p["press"][:2], float) / 1000
+        begin = self.p["press"][2] if len(self.p["press"]) > 2 else 0.7
+        arm = self.cloth(plain)[3]
+        u, _ = self.trunk.place(plain)
+        n = core.normals(plain, f)
+        d = ((x - plain) * n).sum(1)
+        flat = lambda most: -0.002 * np.logaddexp(-d / 0.002, -most / 0.002)  # noqa: E731
+        j, share, most = joints(self.w.side), np.zeros(len(x)), np.full(len(x), trunk)
+        for sign in (1, -1):
+            on = np.nonzero((plain[:, 0] * sign > 0) & (arm > 0.5))[0]
+            at, _, way = limb(self.w.side, "arm", plain[on], sign)
+            q, w = plain[on] * [sign, 1, 1], way * [sign, 1, 1]
+            r = q - np.where((at < 1)[:, None], j["upperarm_l"], j["forearm_l"])
+            r = core.unit(r - (r * w).sum(1)[:, None] * w)
+            inn = np.array([-1.0, -0.3, 0])
+            inn = core.unit(inn - (w @ inn)[:, None] * w)
+            share[on] = STEP(-0.1, 0.5, (r * inn).sum(1)) * STEP(0.45, 0.65, at) * (1 - STEP(1.20, 1.32, at))
+            most[on] = sleeve
+        side = (arm <= 0.5) & (np.abs(plain[:, 0]) > 0.05)
+        up = plain[:, 1] - onto_body.skin(self.w.side).crotch - self.trunk.length * level(self.p["belt"], u) / 100
+        share[side] = (STEP(np.where(np.abs(u) > 90, begin, 0.7), np.where(np.abs(u) > 90, begin + 0.23, 0.93), np.abs(np.sin(np.radians(u)))) * STEP(0.0, 0.01, up) * (1 - STEP(0.17, 0.22, up)))[side]
+        y = x + (share * (flat(most) - d))[:, None] * n
+        return self.w.out(y, f, 0.003, 0.02)
+
+    def calm_band(self, plain, x, f):
+        """Takes small bends out of the double bands along the front edges, so that their long edges run calmly. `band_calm` is the size of
+        these bends in millimetres."""
+        u, t = self.trunk.place(plain)
+        up = (t - level(self.p["belt"], u)) / 100 * self.trunk.length
+        share = self.beside_front(plain) * STEP(0.0, 0.02, up)
+        y = x + share[:, None] * (fine.fair(x, f, self.p["band_calm"] / 1000) - x)
+        return self.w.out(y, f, 0.003, 0.02)
+
+    def beside_front(self, x):
+        """1 on the bands along the two front edges, and 0 elsewhere."""
+        wide = max(self.p["lapel"]) / 1000
+        near = np.where(x[:, 2] > 0, np.minimum(self.band(x, -1), self.band(x, 1)), 1.0)
+        return 1 - STEP(wide - 0.004, wide + 0.006, near)
+
+    def sewn(self, x):
+        """The seams of the cut: how far each place lies from the nearest one in metres, and the number of its panel. `seams` holds how far
+        the armhole lies outside of the shoulder joint in millimetres, and how far it leans in degrees.
+
+        0 is the right front, 1 the left front, 2 the left and 3 the right half of the back, 4 the left and 5 the right sleeve."""
+        panel, *lines = self.lines(x)
+        return np.min(np.abs(lines), 0), panel
+
+    @functools.cached_property
+    def middle(self):
+        """The middle of the side of the trunk between front and back over the height, without small turns."""
+        v = self.v[(arm_place(self.w.side, self.v) < 0.05) & (np.abs(self.v[:, 0]) < 0.25)]
+        high = np.arange(v[:, 1].min(), v[:, 1].max(), 0.01)
+        mid = np.zeros(len(high))
+        for k, y in enumerate(high):
+            row = v[np.abs(v[:, 1] - y) < 0.012]
+            far = np.abs(row[:, 0])
+            row = row[far > 0.93 * far.max()]
+            mid[k] = 0.5 * (row[:, 2].min() + row[:, 2].max())
+        return high, ndimage.gaussian_filter1d(mid, 6, mode="nearest")
+
+    def lines(self, x):
+        """The panel of each place, and the distance to the line of the armholes, the sides, the middle of the back and the undersides of
+        the sleeves. A distance has a sign, so that a sheet can be cut along the line. Far from its line it is 1."""
+        out, lean = self.p["seams"]
+        side = self.w.side
+        u, _ = self.trunk.place(x)
+        r = np.hypot(x[:, 0], x[:, 2])
+        panel = np.where(np.abs(u) < 90, np.where(u < 0, 0, 1), np.where(u > 0, 2, 3))
+        turn = lambda a: (a + 180) % 360 - 180  # noqa: E731
+        edges = np.where(u > 0, turn(u - 90), turn(-u - 90)) * np.pi / 180 * r
+        if "side_seam" in self.p:
+            # The seam runs down the middle of the side, so many millimetres further back.
+            high, mid = self.middle
+            deep = np.interp(x[:, 1], high, mid) - self.p["side_seam"] / 1000
+            edges = np.where(np.abs(u) < 150, deep - x[:, 2], 1.0)
+            edges = np.where(np.abs(x[:, 0]) > 0.04, edges, np.where(x[:, 2] > 0, -1.0, 1.0))
+            panel = np.where(edges < 0, np.where(u < 0, 0, 1), np.where(u > 0, 2, 3))
+        back = np.where(np.abs(u) > 90, turn(u - 180), 180) * np.pi / 180 * r
+        hole, under = np.full(len(x), -1.0), np.full(len(x), 1.0)
+        way = np.array([np.cos(np.radians(lean)), -np.sin(np.radians(lean)), 0])
+        for sign in (1, -1):
+            on = x[:, 0] * sign > 0.05
+            q = x * [sign, 1, 1] - joints(side)["upperarm_l"]
+            # The armhole closes a little below the armpit.
+            d = np.where(on, np.where(q[:, 0] < 0.08, np.minimum(q @ way - out / 1000, 0.2 + q[:, 1]), q @ way - out / 1000), -1)
+            hole = np.where(on, d, hole)
+            panel = np.where(d > 0, 4 if sign > 0 else 5, panel)
+            m = limb_map(side, "arm", x, sign)[0][:, 0] / ROUND["arm"]
+            m = ((m - 0.5 * np.pi) + np.pi) % (2 * np.pi) - np.pi
+            under = np.where(d > 0, m * np.minimum(limb(side, "arm", x, sign)[1], 0.07), under)
+        body = hole <= 0
+        if self.p.get("back_seam", True) is False:
+            back, panel = np.ones(len(x)), np.where(panel == 3, 2, panel)
+        return panel, hole, np.where(body, edges, 1.0), np.where(body, back, 1.0), under
 
     def calm(self, x, f):
         """Smooths the cloth right above the belt, where it would otherwise lie on the belt as a thick roll."""
@@ -469,7 +620,20 @@ class Tunic:
         up = (t - top) / 100 * self.trunk.length
         long[:, 0] += trunk * p.get("long", 0.04) * (1 - STEP(0.10, 0.25, up))
         long[:, 1] += trunk * (p.get("wide", 0.01) + p.get("gather", 0.06) * (1 - STEP(0.0, 0.14, up)))
-        held = np.maximum(held, (1 - STEP(0.0, 0.012, up)) * (trunk > 0.5))
+        if "back" in p:
+            # The share of the width that the back keeps between the shoulder blades, and the share right above the belt.
+            high_, low_ = p["back"]
+            long[:, 1] *= 1 - trunk * STEP(95.0, 125.0, np.abs(u)) * (1 - (low_ + (high_ - low_) * STEP(0.04, 0.12, up)))
+        if "blouse" in p:
+            # So much cloth more hangs over the belt: the length in millimetres, and the height above the belt in which it lies.
+            more, high = np.array(p["blouse"][:2], float) / 1000
+            more = more * slack(u, p) * (1 - 0.5 * self.beside_front(x) * ("roll" in p))
+            vary = 1 if "roll" in p else 1 + 0.35 * np.sin(np.radians(3 * u + 40)) + 0.25 * np.sin(np.radians(7 * u))
+            long[:, 0] += trunk * more / high * vary * STEP(0.0, 0.012, up) * (1 - STEP(0.75 * high, 1.25 * high, up))
+        if "seams" in p:
+            far = self.sewn(x)[0]
+            long -= (p.get("pucker", 0.05) * (1 - STEP(0.003, 0.012, far)) * (up > 0.03))[:, None]
+        held = np.maximum(held, (1 - STEP(min(p.get("grip", 12), 0) / 1000 - 0.004 * ("grip" in p), max(p.get("grip", 12), 0) / 1000, up)) * (trunk > 0.5))
         # The yokes lie on the shoulders and hold the cloth there. The lapels are stiff and stay nearly where they are.
         yoke = np.array(p.get("yoke", []), float)
         for sign in (1, -1) if len(yoke) else ():
@@ -510,6 +674,27 @@ def limb_map(side: str, kind: str, x, sign: int):
 def around(m, folds, kind: str):
     """The height of folds on the map of a limb, where the two edges of the map are the same line."""
     return sum(fo.lifted(m + np.array([turn * 2 * np.pi * ROUND[kind], 0]), folds) for turn in (-1, 0, 1))
+
+
+def slack(u, p):
+    """The share of the cloth over the belt at each angle around the trunk.
+
+    `blouse` may name the share at the sides as a third number, below the arms. `roll` holds the smallest share between the sides, the
+    angles where the cloth goes flat into the belt, and the width of such a flat tuck in degrees."""
+    out = np.ones(np.shape(u))
+    if "roll" in p:
+        least, flat, wide = p["roll"]
+        at = lambda a, b: np.sin(np.radians(a * u + b))  # noqa: E731
+        out = least + (1 - least) * np.clip(0.55 + 0.35 * at(2, 50) + 0.35 * at(5, 10) + 0.2 * at(9, 200), 0, 1)
+        for a in flat:
+            out = out * (1 - np.exp(-((((u - a + 180) % 360 - 180) / wide) ** 2)))
+    if len(p["blouse"]) > 2:
+        aside = STEP(0.5, 0.95, np.abs(np.sin(np.radians(u))))
+        out = np.minimum(out, 1 - (1 - p["blouse"][2]) * aside)
+    if len(p["blouse"]) > 3:
+        # A fourth number is the share at the back, for a tunic below a coat.
+        out = np.minimum(out, 1 - (1 - p["blouse"][3]) * STEP(80.0, 105.0, np.abs((u + 180) % 360 - 180)))
+    return out
 
 
 def tunic_folds(t: Tunic, x, seed: int = 5):
@@ -596,11 +781,27 @@ def tunic_folds(t: Tunic, x, seed: int = 5):
             end_at = long + line(p["sleeve"], np.degrees(np.array([u / 0.065])))[0] / 100 * w.ch["forearm", sign].length
             out.append(fo.Fold(fo.bent([u, end_at + 0.004], [u + g.normal(0, 0.012), end_at - h], g.normal(0, 0.06)), g.uniform(0.006, 0.009), g.uniform(0.003, 0.0055), start=0, end=0.6 * h, grow=0.7))
             u += g.uniform(0.018, 0.034)
+        if "seams" in p:
+            # The cloth is a little longer than the armhole, so it puckers on both sides of that seam.
+            u, reach = -0.19, long * 0.02
+            m0, c0 = m[np.abs(t.sewn(x[on])[0]) < 0.006], None
+            while u < 0.19:
+                near_ = m0[(np.abs(m0[:, 0] - u) < 0.012) & (m0[:, 1] < 0.6 * long)]
+                if len(near_):
+                    c0 = float(np.median(near_[:, 1]))
+                    h = g.uniform(0.018, 0.055)
+                    out.append(fo.Fold(fo.bent([u, c0 - 0.010], [u + g.normal(0, 0.012), c0 + h], g.normal(0, 0.08)), g.uniform(0.0045, 0.007), g.uniform(0.0012, 0.0030), start=0.006, end=0.6 * h, grow=0.8))
+                u += g.uniform(0.013, 0.030)
         # The hem of the sleeve itself stays a clean line.
         c = w.ch["forearm", sign]
         a, b = c.place(x[on])
         lift[on] += around(m, out, "arm") * arm[on] * (0.25 + 0.75 * STEP(0.0, 0.018, (line(p["sleeve"], a) - b) / 100 * c.length))
-    return k * lift
+    lift = k * lift
+    if "blouse" in p:
+        # The spare cloth above the belt starts outside of it, so that it falls outward.
+        up = q[:, 1] - top
+        lift = lift + 0.45 * p["blouse"][0] / 1000 * np.exp(-(((up - 0.35 * p["blouse"][1] / 1000) / (0.3 * p["blouse"][1] / 1000)) ** 2)) * STEP(0.0, 0.008, up) * (1 - arm) * slack(np.degrees(q[:, 0] / r), p) * (1 - 0.5 * t.beside_front(x) * ("roll" in p))
+    return lift
 
 
 # ------------------------------------------------ the trousers
@@ -826,7 +1027,23 @@ class Hoop:
         source = LinearNDInterpolator(m, np.tile(s.v[near], (3, 1)))(np.radians(uu) * 0.15, yy)
         return {"v": v, "f": f, "source": source, "deep": np.repeat(deep, around), "face": face, "face_points": np.arange(len(v))}
 
-    def meet(self, x, thick: float):
+    def disc(self, more: float):
+        """The belt with everything inside of it as a closed form, `more` metres outside of its inner wall. Cloth above the belt lies on it."""
+        u = np.arange(0, 360, 3.0)
+        rows = np.linspace(0, 1, 7)[:, None]
+        low, high = self.lower(u), self.upper(u) + self.above
+        y = low + (high - low) * rows
+        r = np.stack([self.radius(u, q) for q in y]) + more
+        x = self.axis + np.stack([np.sin(np.radians(u)) * r, y, np.cos(np.radians(u)) * r], 2)
+        n = len(u)
+        i = np.arange(7 * n).reshape(7, n)
+        a, b, c, d = i[:-1], np.roll(i, -1, 1)[:-1], np.roll(i, -1, 1)[1:], i[1:]
+        f = [np.stack([a, b, c], 2).reshape(-1, 3), np.stack([a, c, d], 2).reshape(-1, 3)]
+        v = np.r_[x.reshape(-1, 3), self.axis[None] + [0, low.mean(), 0], self.axis[None] + [0, high.mean(), 0]]
+        f += [np.stack([np.roll(i[0], -1), i[0], np.full(n, 7 * n)], 1), np.stack([i[-1], np.roll(i[-1], -1), np.full(n, 7 * n + 1)], 1)]
+        return v, np.concatenate(f)
+
+    def meet(self, x, thick: float, plain=None):
         """Lets the tunic hang out to the upper edge of the belt, so that no gap shows behind the edge where the back is hollow.
         Behind the belt, cloth of this thickness stays inside of the wall."""
         u, r = self.polar(x)
@@ -839,7 +1056,11 @@ class Hoop:
         out = core.unit((x - self.axis) * [1, 0, 1])
         want = want * share
         inside = self.radius(u, x[:, 1]) - thick / 2 - 0.0005 + 0.03 * STEP(top, top + 0.03, x[:, 1])
-        want = np.where(x[:, 1] < top + 0.03, np.minimum(want, inside - r), want)
+        if plain is None:
+            want = np.where(x[:, 1] < top + 0.03, np.minimum(want, inside - r), want)
+        else:
+            # Cloth that starts above the belt may hang over its edge. Only the cloth behind the belt stays inside.
+            want = np.where(plain[:, 1] < high + 0.001, np.minimum(np.maximum(want, 0), self.radius(u, np.minimum(x[:, 1], high)) - thick / 2 - 0.0005 - r), 0)
         return x + out * (want * (np.abs(x[:, 0]) < 0.25))[:, None]
 
     def shape(self, s: fine.Surface, n):
@@ -909,7 +1130,19 @@ class Skirt:
             # Below the belt the panels lie close together.
             down = STEP(0.0, 0.05, hoop.lower(np.degrees(m[:, 0] / self.mean)) - m[:, 1])
             layer = line(p["over"], np.degrees(m[:, 0] / self.mean)) if name == "whole" else k
-            x = self.lift(m, layer * (hoop.thick + hoop.GAP + down * (p.get("gap", 4.5) / 1000 - hoop.thick - hoop.GAP)) + self.hang(m))
+            folds_ = self.hang(m)
+            if "even" in p:
+                # Two folds that meet leave small steps, which disappear over this many millimetres.
+                folds_ = fine.fair(folds_[:, None], f, p["even"] / 1000, None, np.c_[m, 0 * m[:, 0]])[:, 0]
+            tuck = 0.0
+            if "tuck" in p and k == 0:
+                # How many millimetres the hidden edge lies deeper, and over how many millimetres from the edge.
+                deep, far = np.array(p["tuck"], float) / 1000
+                over = curve([[np.radians(a[0]) * self.mean, a[1] / 100, *a[2:]] for a in p["left"]])
+                own = outlines.distance(m, q)
+                under = np.maximum(outlines.distance(m, over), outlines.distance(m - [2 * np.pi * self.mean, 0], over))
+                tuck = deep * (1 - STEP(0.25 * far, far, own)) * STEP(0.004, 0.018, under) * STEP(0.0, 0.03, down)
+            x = self.lift(m, layer * (hoop.thick + hoop.GAP + down * (p.get("gap", 4.5) / 1000 - hoop.thick - hoop.GAP)) + folds_ - tuck)
             n = np.cross(x[f[:, 1]] - x[f[:, 0]], x[f[:, 2]] - x[f[:, 0]])
             if ((x[f].mean(1) - self.axis) * n)[:, [0, 2]].sum() < 0:
                 f = f[:, ::-1]
@@ -945,6 +1178,21 @@ class Skirt:
             # Round backs and narrower valleys. Where two folds come close together, the valley between them is less deep.
             wave = 1 - (0.5 - 0.5 * np.cos(2 * np.pi * t)) ** 1.5 * np.minimum((a + b) / 0.052, 1)
             out[i : i + 20000] = (tall[0] + (tall[1] - tall[0]) * STEP(0.2, 0.8, t)) * wave
+        if "gathers" in self.p:
+            # Short gathers that the belt makes. They begin right at the belt: the height in millimetres, the usual way between two of them,
+            # and how far they run down.
+            high, space, long = np.array(self.p["gathers"][:3], float) / 1000
+            rng = np.random.default_rng(self.p.get("seed", 20) + 7)
+            # A fourth number tells how much the gathers differ in width and in their ways: 1 is as usual, and 2 is twice as much.
+            odd = self.p["gathers"][3] if len(self.p["gathers"]) > 3 else 0
+            at = np.cumsum(np.exp(rng.normal(0, 0.35 * odd, int(full / space))) if odd else rng.uniform(0.6, 1.5, int(full / space)))
+            size = np.exp(rng.normal(0, 0.28 * odd, len(at))) if odd else np.ones(len(at))
+            at = at / at[-1] * full
+            tall, run, turn = high * rng.uniform(0.35, 1.0, len(at)), long * rng.uniform(0.4, 1.5, len(at)), rng.normal(0, 0.12, len(at))
+            for a, h, l, k_, b in zip(at, tall, run, turn, size):
+                off = (m[:, 0] - a - k_ * down + full / 2) % full - full / 2
+                wide = 0.0055 * b * (1 + 0.8 * down / l)
+                out += h * min(b, 1.4) * np.exp(-np.abs(off / wide) ** 1.6) * STEP(0.0, 0.006, down) * np.exp(-((down / l) ** 2))
         return out
 
     def polar(self, x):
@@ -1389,11 +1637,26 @@ def holed(p: pt.Part) -> None:
     p.inside = inside
 
 
+def straight(q, x, n):
+    """Lays the points of a small metal part on one flat plane, because metal does not follow the bends of the belt below it.
+
+    `q` are the places on the flat drawing in metres, `x` the places on the form, and `n` the directions outward. The plane touches the
+    highest place below the part. Gives the new places and the direction outward."""
+    a, b = q - q.mean(0), x - x.mean(0)
+    u, _, w = np.linalg.svd(a.T @ b, full_matrices=False)
+    r = u @ w
+    up = np.cross(r[0], r[1])
+    up = up * np.sign((n @ up).sum())
+    flat = x.mean(0) + a @ r
+    return flat + up * ((x - flat) @ up).max(), np.tile(up, (len(x), 1))
+
+
 def crisp(part: pt.Part, ch, s: fine.Surface, high, way, height: float) -> dict:
     """A small part with clean edges, such as a buckle: `build.plate` with triangles that follow the outline.
 
     The outline is drawn flat on the chart, with even rows of points along its edge. Then every point goes to its place on the form.
-    A hard part has the same flat slope at its edge as a plate, unless its `edge` is "round"."""
+    A hard part has the same flat slope at its edge as a plate, unless its `edge` is "round". With `"straight": true` its face is flat and
+    its edges are as straight as they are drawn, such as those of a metal clip."""
     import shapely
     from scipy.interpolate import LinearNDInterpolator
     from scipy.spatial import Delaunay
@@ -1438,7 +1701,7 @@ def crisp(part: pt.Part, ch, s: fine.Surface, high, way, height: float) -> dict:
         if not d:
             outline = list(out)
     inner = whole.buffer(-r - 0.0008)
-    if not inner.is_empty:
+    if not inner.is_empty and not p.get("straight"):
         a, b, c, d = inner.bounds
         gx, gy = np.meshgrid(np.arange(a, c + 0.002, 0.002), np.arange(b, d + 0.002, 0.00173))
         gx[1::2] += 0.001
@@ -1470,12 +1733,17 @@ def crisp(part: pt.Part, ch, s: fine.Surface, high, way, height: float) -> dict:
     x, n, src = got[:, :3], core.unit(got[:, 3:6]), got[:, 6:]
     if (np.cross(x[f[:, 1]] - x[f[:, 0]], x[f[:, 2]] - x[f[:, 0]]) * n[f[:, 0]]).sum() < 0:
         f = f[:, ::-1]
+    below = x + n * (height - 0.003)
+    if p.get("straight"):
+        flat_x, up = straight(q, x, n)
+        # The wall goes straight down into the part below.
+        below, x, n = flat_x + up * (((x - flat_x) * up).sum(1) + height - 0.003)[:, None], flat_x, up
     t = np.clip(deep / r, 0, 1)
     outer = x + n * (lift + (thick - np.interp(deep, *build.slope(r)) if flat else thick * (0.35 + 0.65 * np.sqrt(np.maximum(1 - (1 - t) ** 2, 0)))))[:, None]
     rim = layout.rim_of(f)
     ids, place = np.unique(rim, return_inverse=True)
     place = place.reshape(-1, 2) + len(q)
-    low = x[ids] + n[ids] * (height - 0.003)
+    low = below[ids]
     wall = np.concatenate([np.stack([rim[:, 1], rim[:, 0], place[:, 0]], 1), np.stack([rim[:, 1], place[:, 0], place[:, 1]], 1)])
     return {"v": np.concatenate([outer, low]), "f": np.concatenate([f, wall]), "source": np.concatenate([src, src[ids]]), "deep": np.r_[deep, np.full(len(ids), -1e-3)],
             "face": np.repeat([0, 1], [len(f), len(wall)]), "face_points": np.arange(len(q))}
@@ -1554,13 +1822,24 @@ def make(name: str, o: dict, keep: dict | None = None) -> dict:
     there = once("mirror", (o["model"],), w.turned) if flip else w
     solid = once("body in the mirror", (o["model"],), lambda: drape.Solid(there.skin.v, there.skin.f, 0.006, 0.005)) if flip else body
     tun = once("tunic", p, lambda: Tunic(there, p))
-    top = once("folds of the tunic", p, lambda: lay(tun.v, tun.f, tun.cloth, [solid], [(tun.upper, tun.lower, 0.005)], folds=lambda x: tunic_folds(tun, x), **p["sim"]))
+    belted = None
+    if "blouse" in p:
+        # The belt comes first, around the tunic without its folds. Then the cloth hangs over it.
+        belted = once("belt", (p, layers["skirt"], [b for b in o["parts"] if b.get("ring")], layers["trousers"]), lambda: Hoop(w, o, leg[1], tun.v * ([-1, 1, 1] if flip else 1)))
+        ring = belted.disc(p.get("belt_out", 5) / 1000)
+        ring = (ring[0] * [-1, 1, 1], ring[1][:, ::-1]) if flip else ring
+        solid = [solid, drape.Solid(*ring, 0.0016, 0.004, rub=0.6)]
+    top = once("folds of the tunic", p, lambda: lay(tun.v, tun.f, tun.cloth, solid if belted else [solid], [(tun.upper, tun.lower, 0.005)], folds=lambda x: tunic_folds(tun, x), **{**p["sim"], **({"bend": lambda x: p["sim"]["bend"] * (1 + p["stiff"] * tun.beside_front(x))} if "stiff" in p else {})}))
     turn = (lambda q: (q[0] * [-1, 1, 1], q[1] * [-1, 1, 1], q[2][:, ::-1])) if flip else tuple
+    if "press" in p:
+        top = (top[0], tun.pressed(*top), top[2])
+    if "band_calm" in p:
+        top = (top[0], tun.calm_band(*top), top[2])
     top = turn(top)
     # ---- skirt
     p = layers["skirt"]
-    hoop = once("belt", (p, [b for b in o["parts"] if b.get("ring")], layers["trousers"], layers["tunic"]), lambda: Hoop(w, o, leg[1], top[1]))
-    top = (top[0], hoop.meet(top[1], layers["tunic"]["thick"] / 1000), top[2])
+    hoop = belted or once("belt", (p, [b for b in o["parts"] if b.get("ring")], layers["trousers"], layers["tunic"]), lambda: Hoop(w, o, leg[1], top[1]))
+    top = (top[0], hoop.meet(top[1], layers["tunic"]["thick"] / 1000, *([top[0]] if belted else [])), top[2])
     if layers["tunic"].get("calm"):
         top = turn((lambda q: (q[0], tun.calm(q[1], q[2]), q[2]))(turn(top)))
     ski = once("skirt", (p, layers["trousers"], [b for b in o["parts"] if b.get("ring")]), lambda: Skirt(w, p, leg[1], hoop))
@@ -1591,7 +1870,18 @@ def make(name: str, o: dict, keep: dict | None = None) -> dict:
     for k, tag in enumerate(("",) if "whole" in q else ("_r", "_l")):
         on = (ski.side[ski.f] == k).all(1)
         x, f, _, _ = build.tidy(ski.v, ski.f[on], [])
-        m = sh.thicken(x, f, q["thick"] / 1000, q["thick"] / 2200)
+        relief, on_points = None, np.unique(ski.f[on])
+        if "hem" in q:
+            # The lower edge is folded back once. The fold gets lower toward the belt, because it has no room there.
+            wide, high = np.array(q["hem"], float) / 1000
+            flat = ski.map[on_points]
+            rim = layout.rim_of(f)
+            away = lambda q_: core.B.cKDTree(np.concatenate([flat[rim[:, 0]] * (1 - t_) + flat[rim[:, 1]] * t_ for t_ in np.linspace(0, 1, 12)])).query(q_)[0]  # noqa: E731
+            near = np.minimum(away(flat), wide + 0.012)
+            x, f, _, far, _ = marked(x, f, [], near, (wide - 0.0012, wide + 0.0012))
+            free = hoop.lower(ski.polar(x)[0]) - x[:, 1]
+            relief = high * (1 - STEP(wide - 0.0012, wide + 0.0012, far)) * STEP(0.012, 0.06, free)
+        m = sh.thicken(x, f, q["thick"] / 1000, q["thick"] / 2200, relief=relief)
         m["pair"] = m["sheet"].copy()
         m["thighs"] = thigh_share(side, m["v"], q.get("legs", 0.7), q["top"] / 100, 0.75 * q["top"] / 100)
         pile.add(f"skirt{tag}", "robe", m)
@@ -1650,8 +1940,41 @@ def make(name: str, o: dict, keep: dict | None = None) -> dict:
     lift(pile, o)
     hide(pile, o)
     m = pile.out()
+    if "seams" in layers["tunic"]:
+        # Each panel of the cut has its own direction of the weave. 0 to 3 are the fronts and the back, see `Tunic.sewn`, 4 and 5 the sleeves,
+        # 6 the right and 7 the left panel of the skirt. All other parts have -1. There is one number for each triangle.
+        kind = np.array([str(n).split("_")[0] for n in m["names"]])[m["part"]]
+        mid = m["source"] * ([-1, 1, 1] if flip else 1)
+        if "seam_calm" in layers["tunic"]:
+            on = np.isin(m["point_part"], np.nonzero(m["names"] == "tunic")[0])
+            mid[on] = tun.places[1][core.B.cKDTree(tun.places[0]).query(mid[on])[1]]
+        mid = mid[m["f"]].mean(1)
+        cut = np.full(len(mid), -1)
+        cut[kind == "tunic"] = tun.lines(mid[kind == "tunic"])[0]
+        for tag, k in (("skirt_r", 6), ("skirt_l", 7)):
+            cut[np.isin(m["part"], np.nonzero(m["names"] == tag)[0])] = k
+        m["panel"] = cut.astype(np.int8)
     say(f"{name}: {len(pile.rows)} parts, {len(m['f'])} triangles, {time.time() - t0:.0f} s")
     return m
+
+
+def marked(x, f, more, d, levels):
+    """Cuts a sheet along lines where `d` has these values, so that steps there are clean edges. Also gives the triangle that each new one
+    comes from."""
+    old = np.arange(len(f))
+    for a in levels:
+        off = np.where(np.abs(d - a) < 2e-4, 0.0, d - a)
+        s = np.sign(off)[f]
+        n = (s * np.roll(s, -1, 1) < 0).sum(1)
+        if n.any():
+            old = old[np.concatenate([np.nonzero(n == k)[0] for k in (0, 1, 1, 2, 2, 2)])]
+        x, f, (d, *more), _ = build.cut(x, f, [d, *more], off, 1e-9)
+    return x, f, more, d, old
+
+
+def seam(far, wide: float = 0.007, high: float = 0.0009, deep: float = 0.0010):
+    """The height of a sewn seam: the cloth is folded back below it, so it stands higher beside a narrow groove."""
+    return high * (1 - STEP(wide - 0.0015, wide + 0.0015, far)) - (high + deep) * (1 - STEP(0.0, 0.0014, far))
 
 
 def tunic_parts(w: Work, t: Tunic, top, p: dict, pile: Pile) -> None:
@@ -1662,6 +1985,18 @@ def tunic_parts(w: Work, t: Tunic, top, p: dict, pile: Pile) -> None:
     # Of the hidden lower front only a strip stays.
     f, region = (k[~((region == 2) & (d[f].min(1) > p.get("strip", 35) / 1000))] for k in (f, region))
     x, f, (plain, keep), _ = build.tidy(x, f, [plain, np.arange(len(x))])
+    sewn = 0.0
+    if "seams" in p:
+        # The seams are found on the smooth form, so they lie in the same place of the cloth whatever its folds do.
+        # With `seam_calm` they are found on the finished cloth without bends of that many millimetres, so that they do not zigzag.
+        sew = fine.fair(x, f, p["seam_calm"] / 1000) if "seam_calm" in p else plain
+        for k in range(4):
+            d = np.clip(t.lines(sew)[1 + k], -0.02, 0.02)
+            x, f, (plain, sew), _, old = marked(x, f, [plain, sew], d, (0.0, -0.0014, 0.0014, -0.0055, 0.0055, -0.0085, 0.0085))
+            region = region[old]
+        t.places = plain, sew
+        far = t.sewn(sew)[0]
+        sewn = seam(far) * p.get("seam_high", 1.0)
     q = t.flat(plain)
     d = side_of(q, t.cross)
     n = core.normals(x, f)
@@ -1678,12 +2013,14 @@ def tunic_parts(w: Work, t: Tunic, top, p: dict, pile: Pile) -> None:
     thick = p["thick"] / 1000
     # A hem of double cloth stands higher than the rest: its width and its height in millimetres.
     wide, high = np.array(p.get("double", (1, 0)), float) / 1000
-    m = sh.thicken(x, f, thick, thick / 2.2, inside=inner, source=plain, relief=high * (1 - STEP(wide - 0.0018, wide + 0.0018, rim)) if high else None)
+    m = sh.thicken(x, f, thick, thick / 2.2, inside=inner, source=plain, relief=high * (1 - STEP(wide - 0.0018, wide + 0.0018, rim)) + sewn if high or "seams" in p else None)
     m["pair"] = m["sheet"].copy()
     pile.add("tunic", "robe", m)
     if "lapel" not in p:
         return
     # ---- the lapels
+    # `lapel_room` is the way between the tunic and a band in millimetres.
+    gap = p.get("lapel_room", 0.2) / 1000
     upper = np.zeros(len(x), bool)
     upper[np.unique(f[region == 0])] = True
     wide = (p["lapel"][0] + np.clip((plain[:, 1] - low) / 0.07, 0, 1) * (p["lapel"][1] - p["lapel"][0])) / 1000
@@ -1697,14 +2034,16 @@ def tunic_parts(w: Work, t: Tunic, top, p: dict, pile: Pile) -> None:
         if "yoke" in p:
             deep[near] = np.maximum(deep[near], outlines.distance(np.stack(c.place(plain[near]), 1), np.array(p["yoke"], float)) * c.length)
     # The lower lapel ends a little below the upper front, where nobody sees it.
-    for name, own, dist in (("lapel_l", region > 0, np.where(d > 0.012, 1.0, t.band(plain, 1))), ("lapel_r", region == 0, t.band(plain, -1))):
+    # With `band_straight` their outer edges are found on the finished cloth without bends of that many millimetres.
+    calm = fine.fair(x, f, p["band_straight"] / 1000) if "band_straight" in p else plain
+    for name, own, dist in (("lapel_l", region > 0, np.where(d > 0.012, 1.0, t.band(calm, 1))), ("lapel_r", region == 0, t.band(calm, -1))):
         i = f[own & front[f].all(1)]
         ids = np.unique(i)
         g, h, (nn, pp, dd), _ = build.tidy(x, i, [n, plain, np.clip(np.minimum(wide - dist, 0.022 - deep), -0.05, 0.05)])
         g, h, (nn, pp), _ = sh.cut(g, h, [nn, pp], dd, 0.004, 1)
         g, h, (nn, pp) = sh.biggest(g, h, [nn, pp], 0.3)
         nn = core.unit(nn)
-        m = sh.thicken(g + nn * (0.5 * thick + 0.0002)[..., None] if np.ndim(thick) else g + nn * (0.5 * thick + 0.0002), h, cloth, cloth / 2, inside=np.zeros(len(g), bool), source=pp, n=nn, body=0.0)
+        m = sh.thicken(g + nn * (0.5 * thick + gap)[..., None] if np.ndim(thick) else g + nn * (0.5 * thick + gap), h, cloth, cloth / 2, inside=np.zeros(len(g), bool), source=pp, n=nn, body=0.0)
         pile.add(name, "lapel", m)
 
 
@@ -1780,14 +2119,36 @@ def hide(pile: Pile, o: dict) -> None:
         pile.rows[k] = {**m, **without(arrays, size[who] < 0.15 * size.max())}
 
 
-def lay(form, f, cloth, solids, pairs=(), bend=4e-5, flat=0.7, stages=((1.4, 900), (0.7, 700)), seed: int = 3, press: float = 0.0, shake: float = 0.0025, weight=(1, 1), folds=None):
+def lay(form, f, cloth, solids, pairs=(), bend=4e-5, flat=0.7, stages=((1.4, 900), (0.7, 700)), seed: int = 3, press: float = 0.0, shake: float = 0.0025, weight=(1, 1), folds=None, fine_=None):
     """Lays a sheet in folds, first with its own triangles and then with finer ones. Gives the smooth form, the folds and the triangles.
 
     `cloth(x)` tells for places of the form what is held, the direction of the limb, and how much longer the cloth is.
     `pairs` are lists of points of an upper and a lower sheet, and the room between them.
     `bend` is one number, or a function of the places that gives it for each point.
+    `fine_` holds a share of `bend` for each stage. The cloth then starts with its folds and is laid twice, the second time with small folds.
     `folds(x)` gives the height of the folds that the cloth starts with. Then the cloth has the length of the folded form."""
     x = form
+    if fine_ is not None:
+        # First the large folds on the triangles of the form, then the small ones on a quarter of their size.
+        start = form + core.normals(form, f) * folds(form)[:, None]
+        for k, (seconds, steps) in enumerate(stages):
+            if k:
+                ups = [np.isin(np.arange(len(form)), p[i]).astype(float) for p in pairs for i in (0, 1)]
+                form, g, more = sh.finer(form, f, [x, *ups])
+                x, f = more[0], g
+                pairs = [(np.nonzero(more[1 + 2 * i] > 0.4)[0], np.nonzero(more[2 + 2 * i] > 0.4)[0], p[2]) for i, p in enumerate(pairs)]
+                start = form + core.normals(form, f) * folds(form)[:, None]
+            held, way, long = cloth(form)[:3]
+            soft = (bend(form) if callable(bend) else bend) * fine_[k]
+            c = drape.Cloth(start, f, held, way, long, bend=soft, flat=flat)
+            if k:
+                c.x = c.real(np.where((held > 0.999)[:, None], start, x))
+            for up, low, room in pairs:
+                c.over(up, low, room)
+            got = c.settle(solids, seconds=seconds, steps=steps, seed=seed, press=press, shake=0 if k else shake, gravity=(0, -drape.GRAVITY * weight[k], 0))
+            say(f"    {len(f)} triangles: " + ", ".join(f"{k} {v:.3f}" for k, v in got.items()))
+            x = c.points()
+        return form, x, f
     if folds is not None:
         form, f, more = sh.finer(form, f, [np.isin(np.arange(len(form)), p[i]).astype(float) for p in pairs for i in (0, 1)])
         pairs = [(np.nonzero(more[2 * i] > 0.4)[0], np.nonzero(more[2 * i + 1] > 0.4)[0], p[2]) for i, p in enumerate(pairs)]

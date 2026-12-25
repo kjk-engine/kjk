@@ -859,13 +859,14 @@ impl JaRigContext {
     }
 
     /// Bakes and retargets a curated `[JA]` clip (or raw `BOTH_*` sequence)
-    /// onto `body`.
+    /// onto `body`. With it comes what Jedi Academy's own body does
+    /// (`asset_ja::rig::own_keys`).
     pub(crate) fn retarget_clip(
         &self,
         body: &ModelIr,
         resolver: &Resolver,
         clip_id: &str,
-    ) -> Result<Arc<AnimationIr>, String> {
+    ) -> Result<(Arc<AnimationIr>, JaKeys), String> {
         let curated = find_ja_clip(clip_id);
         let grip = curated.map_or(JaFingerGrip::SingleSaber, |def| def.grip);
         let baked = match curated.map(|def| def.mode) {
@@ -902,24 +903,24 @@ impl JaRigContext {
         // An MHR body's own style and collar limits come from the retargeter
         // (`asset_ja::rig::body_traits`): its name is a retail body's.
         let style = infer_move_style(&body.name);
-        let mut retargeted = asset_ja::rig::retarget_with(
-            body,
-            &self.gla,
-            &baked,
-            &asset_ja::rig::Options {
-                ground: None,
-                grips: Vec::new(),
-                off_bolt: None,
-                hold,
-                ja_sole: self.sole_height,
-                style,
-                ..asset_ja::rig::Options::default()
-            },
-        );
+        let options = asset_ja::rig::Options {
+            ground: None,
+            grips: Vec::new(),
+            off_bolt: None,
+            hold,
+            ja_sole: self.sole_height,
+            style,
+            ..asset_ja::rig::Options::default()
+        };
+        let mut retargeted = asset_ja::rig::retarget_with(body, &self.gla, &baked, &options);
         retargeted.name = clip_id.to_string();
-        Ok(Arc::new(retargeted))
+        let keys = asset_ja::rig::own_keys(body, &self.gla, &baked, &options);
+        Ok((Arc::new(retargeted), keys.map(Arc::new)))
     }
 }
+
+/// What Jedi Academy's own body does at every key of a clip.
+pub(crate) type JaKeys = Option<Arc<Vec<asset_ja::rig::OwnKey>>>;
 
 /// Checks whether a local Jedi Academy install is currently discovered
 /// (honoring `KJK_NO_JA`).

@@ -55,11 +55,9 @@ pub fn read(text: &str) -> Result<Vec<Entry>, String> {
                 clip: next(),
                 group: next().unwrap_or_else(|| "other".into()),
                 held: next().unwrap_or_else(|| "nothing".into()),
-                words: next()
-                    .unwrap_or_default()
-                    .split_whitespace()
-                    .map(str::to_string)
-                    .collect(),
+                words: next().map_or(Vec::new(), |w| {
+                    w.split_whitespace().map(str::to_string).collect()
+                }),
                 rest: next(),
             })
         })

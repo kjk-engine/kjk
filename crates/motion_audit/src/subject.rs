@@ -30,6 +30,9 @@ pub const JOINTS: [(&str, &str); 16] = [
     ("rcollar_g", "rclavical"),
 ];
 
+/// The left and the right hand in `JOINTS`.
+pub const HANDS: [usize; 2] = [5, 8];
+
 /// A ring of points round a limb: eight pairs that lie across from each
 /// other, and how far apart each pair is at rest.
 struct Ring {
@@ -118,6 +121,10 @@ pub struct Subject {
     arms: [Vec<u32>; 2],
     palms: [Vec<u32>; 2],
     fingers: [[Vec<u32>; 5]; 2],
+    /// The last bone of each finger.
+    tips: [[Vec<u32>; 5]; 2],
+    /// The way out of each palm, in the hand's space.
+    palm_ways: [Vec3; 2],
     /// The skin and the cloth with fewer triangles, for the depths. The tag
     /// of a triangle says what may not go into it: `ARMS` for both arms, and
     /// one bit for the blade of each hand.
@@ -136,6 +143,17 @@ pub struct Hold {
     pub palm: f32,
     /// Each finger's nearest point, the thumb first.
     pub fingers: [f32; 5],
+    /// The same for the ends of the fingers.
+    pub tips: [f32; 5],
+    /// How far the palm is turned away from the weapon (degrees).
+    pub away: f32,
+}
+
+impl Hold {
+    /// How near the hand is to the weapon, whatever side of it that is.
+    pub fn near(&self) -> f32 {
+        self.fingers.iter().copied().fold(self.palm, f32::min)
+    }
 }
 
 /// One posed moment.
@@ -200,7 +218,7 @@ impl Subject {
         figure.normals(&nodes, &mut normals);
         let joint = |names: [&str; 2]| names.iter().find_map(|n| figure.node(n));
         let place = |node: Option<usize>| {
-            node.map(|n| nodes[n].transform_point3(joint_at.get(n).copied().unwrap_or_default()))
+            node.map(|n| nodes[n].transform_point3(joint_at.get(n).copied().unwrap_or(Vec3::ZERO)))
         };
         let joints: Vec<Option<usize>> = JOINTS.iter().map(|(k, j)| joint([k, j])).collect();
         // The cloth's points carry no part of the body.
@@ -231,7 +249,7 @@ impl Subject {
                 &format!("{}foot_g", s.letter()),
                 &format!("{}talus", s.letter()),
             ]))
-            .unwrap_or_default();
+            .unwrap_or(Vec3::ZERO);
             let middle = round(&sole, &rest).0;
             let ahead = (middle - ankle).with_z(0.0).normalize_or(Vec3::Y);
             let along = |i: u32| rest[i as usize].dot(ahead);
@@ -254,7 +272,7 @@ impl Subject {
             ]
         });
         let arms = Side::BOTH.map(|s| {
-            let [shoulder, elbow] = elbows[s.index()].map(Option::unwrap_or_default);
+            let [shoulder, elbow] = elbows[s.index()].map(|at| at.unwrap_or(Vec3::ZERO));
             let long = shoulder.distance(elbow);
             let points = (0..figure.len())
                 .filter(|&i| skin[i])
@@ -282,6 +300,25 @@ impl Subject {
         });
         let fingers =
             Side::BOTH.map(|s| [0u8, 1, 2, 3, 4].map(|f| of(&|p| p == Part::Finger(s, f))));
+        // The last bone of a finger is a little over 2 cm long.
+        let tips = Side::BOTH.map(|s| {
+            let (palm, _) = round(&palms[s.index()], &rest);
+            fingers[s.index()].each_ref().map(|finger| {
+                let far = |i: u32| rest[i as usize].distance(palm);
+                let end = finger.iter().map(|&i| far(i)).fold(0.0, f32::max);
+                (finger.iter().copied())
+                    .filter(|&i| far(i) > end - 0.02)
+                    .collect()
+            })
+        });
+        let palm_ways = Side::BOTH.map(|s| {
+            let sum: Vec3 = (palms[s.index()].iter())
+                .map(|&i| normals[i as usize])
+                .sum();
+            joints[HANDS[s.index()]].map_or(Vec3::ZERO, |hand| {
+                (nodes[hand].inverse().transform_vector3(sum)).normalize_or_zero()
+            })
+        });
         let solid = solid(&figure, &rest)
             .into_iter()
             .map(|t| {
@@ -316,6 +353,8 @@ impl Subject {
             arms,
             palms,
             fingers,
+            tips,
+            palm_ways,
             solid,
             weapon_nodes,
             rings,
@@ -389,7 +428,13 @@ impl Subject {
         )
     }
 
-    fn hold(&self, side: Side, weapon: &Weapon, node: &Affine3A, posed: &[Vec3]) -> Hold {
+    fn hold(
+        &self,
+        side: Side,
+        weapon: &Weapon,
+        (nodes, node): (&[Affine3A], &Affine3A),
+        posed: &[Vec3],
+    ) -> Hold {
         let back = node.inverse();
         let nearest = |points: &[u32]| {
             points
@@ -397,9 +442,24 @@ impl Subject {
                 .map(|&i| weapon.distance(&back, posed[i as usize]))
                 .fold(1.0f32, f32::min)
         };
+        let palm = &self.palms[side.index()];
+        let away = match self.joints[HANDS[side.index()]] {
+            Some(hand) if !palm.is_empty() => {
+                let middle = round(palm, posed).0;
+                let to = Vec3::from_array([Vec3::X, Vec3::Y, Vec3::Z].map(|axis| {
+                    weapon.distance(&back, middle - axis * 0.004)
+                        - weapon.distance(&back, middle + axis * 0.004)
+                }));
+                let out = nodes[hand].transform_vector3(self.palm_ways[side.index()]);
+                out.angle_between(to).to_degrees()
+            }
+            _ => 0.0,
+        };
         Hold {
-            palm: nearest(&self.palms[side.index()]),
+            palm: nearest(palm),
             fingers: self.fingers[side.index()].each_ref().map(|f| nearest(f)),
+            tips: self.tips[side.index()].each_ref().map(|f| nearest(f)),
+            away: if away.is_finite() { away } else { 0.0 },
         }
     }
 
@@ -439,7 +499,7 @@ impl Subject {
         let one = |joint: &Option<usize>| {
             joint.map_or((Vec3::ZERO, Quat::IDENTITY), |n| {
                 let node = &nodes[n];
-                let at = self.joint_at.get(n).copied().unwrap_or_default();
+                let at = self.joint_at.get(n).copied().unwrap_or(Vec3::ZERO);
                 (
                     node.transform_point3(at),
                     Quat::from_mat3a(&node.matrix3).normalize(),
@@ -516,9 +576,9 @@ impl Subject {
                 continue;
             };
             let node = &nodes[node];
-            moment.holds[s] = Some(self.hold(side, weapon, node, posed));
+            moment.holds[s] = Some(self.hold(side, weapon, (&nodes, node), posed));
             if side == Side::Right && weapons[Side::Left.index()].is_none() {
-                moment.second = Some(self.hold(Side::Left, weapon, node, posed));
+                moment.second = Some(self.hold(Side::Left, weapon, (&nodes, node), posed));
             }
             if blades.is_empty() {
                 lines.extend(

@@ -18,6 +18,23 @@ cloth that sits close it looks like a dark stripe. Steep folds become lower, and
 amount of folds in `materials.py`, which is 1.35.
 `loose` and `tilt` can also have a number for each limb, such as "tilt": {"trunk": 12, "thigh": 20}. The names are those of the table MORE.
 A limb without a number has the usual `loose` and no limit for the tilt.
+
+Without more entries the folds cover the whole suit evenly, and all are about equally steep. Real trousers have a few clear folds at the places
+that pull, and quiet cloth between them. "starts" names these places:
+
+    "starts": {"places": [{"on": "trunk", "at": [0, -3], "reach": 130, "deep": 1.0}], "quiet": 0.15, "uneven": 0.6, "seed": 3, "limbs": ["trunk", "thigh"]}
+
+`at` is a place on a limb as in `charts.py`: the turn in degrees and the place along the limb from 0 to 100. A place that does not lie in the
+middle counts for both sides of the body. `reach` is how far the folds go from there, in millimetres, and `deep` is their strength. `quiet` is
+the strength of the folds far away from all places. `uneven` (0 to 1) lets the folds differ in length and depth, and `seed` chooses how. Other
+limbs than those of `limbs` keep their folds.
+
+The simulation does not find every fold that trousers have. "lines" draws single ones, such as the two slanted folds from the crotch over the seat:
+
+    "lines": [{"on": "trunk", "line": [[174, 6], [150, 14], [122, 27]], "high": 2.2, "wide": 13, "seed": 0}]
+
+`line` is the course on the chart of a limb, and it counts for both sides of the body. `high` is the height of the crest and `wide` is half of its
+width, both in millimetres. Both ends run out softly. `seed` changes the small bends of the fold.
 """
 from __future__ import annotations
 
@@ -26,6 +43,7 @@ import time
 
 import numpy as np
 from scipy import sparse
+from scipy.ndimage import map_coordinates
 from scipy.sparse.linalg import splu
 
 import build
@@ -78,6 +96,61 @@ def by_limb(given, usual: float, limb) -> np.ndarray:
         return np.full(len(limb), float(given))
     table = np.array([given.get(k, usual) for k in charts.LIMBS] + [usual], float)
     return table[limb]
+
+
+def bumps(x, size: float, seed: int) -> np.ndarray:
+    """Soft random values from 0 to 1 in space, with bumps of about `size` metres."""
+    q = map_coordinates(np.random.default_rng(seed).random((16, 16, 16)), (x / size).T, order=1, mode="grid-wrap")
+    return np.clip((q - 0.5) * 1.9 + 0.5, 0, 1)
+
+
+def starts(s, side: str, src, limb, given: dict) -> np.ndarray:
+    """How strong the folds are at each point: 1 near the places where folds start, and `quiet` far away from all of them."""
+    ch, uneven, quiet, seed = charts.every(s, side), given.get("uneven", 0.6), given.get("quiet", 0.15), given.get("seed", 3)
+    near = np.zeros(len(src))
+    for k, one in enumerate(given["places"]):
+        trunk, (turn, along), reach = one["on"] == "trunk", one["at"], one["reach"] / 1000
+        for sign in (1,) if trunk and turn % 180 == 0 else (1, -1):
+            c = ch[one["on"], 1 if trunk else sign]
+            u, t = c.place(src)
+            d = c.metres((u - turn * (sign if trunk else 1) + 180) % 360 - 180, t - along)
+            far = np.linalg.norm(src - src[(d**2).sum(1).argmin()], axis=1)
+            mark = seed + 10 * k + (sign < 0)
+            far *= 1 + 1.3 * uneven * (bumps(src, 0.055, mark) - 0.5)
+            near = np.maximum(near, one.get("deep", 1.0) * (1 - uneven * bumps(src, 0.034, mark + 74)) * (1 - STEP(0.35 * reach, reach, far)))
+    on = np.isin(limb, [charts.LIMBS.index(k) for k in given.get("limbs", ("trunk", "thigh"))])
+    return np.where(on, quiet + (1 - quiet) * near, 1.0)
+
+
+def drawn(s, side: str, src, n, lines: list) -> np.ndarray:
+    """Single folds along given lines, in metres: a soft crest with a shallow valley below it."""
+    ch, out = charts.every(s, side), np.zeros(len(src))
+    for k, one in enumerate(lines):
+        trunk, line, wide = one["on"] == "trunk", np.asarray(one["line"], float), one.get("wide", 13) / 1000
+        run = np.linspace(0, len(line) - 1, 60)
+        way = np.stack([np.interp(run, np.arange(len(line)), line[:, j]) for j in (0, 1)], 1)
+        for sign in (1, -1):
+            # The course goes from the chart to the nearest points of the cloth. After that the distances are measured in space.
+            c, turn = ch[one["on"], 1 if trunk else sign], sign if trunk else 1
+            u, t = c.place(src)
+            d = lambda q: c.metres((u * turn - q[0] + 180) % 360 - 180, t - q[1])  # noqa: B023, E731
+            i = np.array([(d(q) ** 2).sum(1).argmin() for q in way])
+            p, m = src[i], n[i]
+            for _ in range(12):
+                p[1:-1] = (p[:-2] + 2 * p[1:-1] + p[2:]) / 4
+            at = np.r_[0, np.cumsum(np.linalg.norm(np.diff(p, axis=0), axis=1))]
+            r = np.linspace(0, 1, 400)
+            p, m = (np.stack([np.interp(r, at / at[-1], q[:, j]) for j in range(3)], 1) for q in (p, m))
+            up = core.unit(np.cross(m, np.gradient(p, axis=0)))
+            up *= np.sign(up[:, 1].mean())
+            far, j = core.B.cKDTree(p).query(src, distance_upper_bound=4 * wide)
+            hit = np.nonzero(np.isfinite(far))[0]
+            hit = hit[(n[hit] * m[j[hit]]).sum(1) > 0.2]
+            far, j, mark = far[hit], j[hit], 200 + 10 * k + (sign < 0) + one.get("seed", 0)
+            across = far * np.sign(((src[hit] - p[j]) * up[j]).sum(1)) / wide + 0.9 * (bumps(src[hit], 0.045, mark) - 0.5)
+            high = one.get("high", 2.2) / 1000 * np.sin(np.pi * r[j] ** 0.7).clip(0) ** 0.8 * (1.15 - 0.5 * bumps(src[hit], 0.05, mark + 3))
+            out[hit] += high * (np.exp(-(across**2)) - 0.45 * np.exp(-((across + 1.7) ** 2)))
+    return out
 
 
 def unfold(x, y, f, high, far: float):
@@ -155,6 +228,10 @@ def make(name: str) -> dict:
     if "tilt" in p:
         most = build.even(x, f, by_limb(p["tilt"], 60, limb), 0.02)
         high = flatter(x, f, high, np.tan(np.radians(most)) / DEEP)
+    if "starts" in p:
+        high = high * build.even(x, f, starts(s, side, src, limb, p["starts"]), 0.03)
+    if "lines" in p:
+        high = high + build.even(x, f, drawn(s, side, src, n, p["lines"]), 0.005)
     # At such a lid, the plain form is pressed together, so there the paint finds the folds by their place on our body.
     place = {"place": x.astype(np.float32)} if "inside" in p else {}
     save(out, at=src.astype(np.float32), n=n.astype(np.float32), high=high.astype(np.float32), **place)

@@ -13,13 +13,14 @@ use loose::drape::Prop;
 
 use crate::cast::Cast;
 use crate::measure::COLOURS;
+use crate::sheets::{Leaves, Sheets, Wrong};
 use crate::surface::limb;
 
 /// The size of a dot in metres. A person of 1.8 m is about 230 dots high.
 pub const DOT: f32 = 2.0 / 256.0;
 
 /// The width and the height of a picture in dots.
-const SIZE: usize = 336;
+pub const SIZE: usize = 336;
 
 /// The largest share of the garment's picture that may show something else.
 pub const LIMIT: f32 = 0.001;
@@ -30,7 +31,7 @@ const NEAR: f32 = 0.12;
 
 /// Two dots next to each other show the same surface when their depths differ
 /// by less than this, in metres.
-const SAME: f32 = 0.030;
+pub const SAME: f32 = 0.030;
 
 /// Cloth between an arm or a weapon and the body has no room when the two are closer to
 /// each other than this, in metres. The arm then sinks into the cloth there.
@@ -43,9 +44,13 @@ const SUNK: f32 = 0.0015;
 /// itself below it.
 const GROUND: f32 = 0.0;
 
-/// The ways from the body to the viewer: four sides, and two raised ones.
-fn views() -> [Vec3; 6] {
+/// The ways from the body to the viewer: four sides, two raised ones, and then the four
+/// directions between the sides. The first `SQUARE` of them count alone too, because a fault
+/// that shows from the front counts less when more views look at something else.
+const SQUARE: usize = 6;
+fn views() -> [Vec3; 10] {
     let raised = |x: f32, y: f32| Vec3::new(x, y, 1.0).normalize();
+    let between = |x: f32, y: f32| Vec3::new(x, y, 0.0).normalize();
     [
         Vec3::Y,
         Vec3::X,
@@ -53,6 +58,10 @@ fn views() -> [Vec3; 6] {
         Vec3::NEG_X,
         raised(0.9, 0.9),
         raised(-0.9, -0.9),
+        between(1.0, 1.0),
+        between(1.0, -1.0),
+        between(-1.0, -1.0),
+        between(-1.0, 1.0),
     ]
 }
 
@@ -60,8 +69,9 @@ fn views() -> [Vec3; 6] {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     /// The skin or a garment that the body alone carries: the trunk, the arms
-    /// and the legs, as in `loose::drape`.
-    Body(u8),
+    /// and the legs, as in `loose::drape`. The second number has a bit for each guide that it
+    /// lies on top of, as a belt under a coat lies on top of the skirt.
+    Body(u8, u8),
     /// The outer side of a loose part, by the number of its guide.
     Outer(u8),
     /// The lining of a loose part.
@@ -86,17 +96,38 @@ pub struct Eyes {
     pub arm: Vec<u8>,
     /// For each guide, the guides that lie below it.
     pub over: Vec<Vec<u8>>,
+    pub sheets: Sheets,
+}
+
+/// The dots of some views together.
+#[derive(Debug, Clone, Copy, Default)]
+struct Dots {
+    /// The dots with a fault, and the dots of the garment.
+    faults: usize,
+    garment: usize,
+    /// The dots with a fault where the skin that shows lies below the floor. The floor hides
+    /// this skin in the game.
+    hidden: usize,
+    /// The dots with an inner side outside, those with a sheet that comes through its cover,
+    /// and those of them without a fault from below.
+    inner: usize,
+    sheets: usize,
+    more: usize,
+    /// All dots with an inner side outside, also where nobody sees it.
+    any_inner: usize,
+}
+
+impl Dots {
+    fn part(&self, dots: usize) -> f32 {
+        dots as f32 / self.garment.max(1) as f32
+    }
 }
 
 /// What one frame shows.
 #[derive(Debug, Clone, Default)]
 pub struct Look {
-    /// The dots with a fault, and the dots of the garment, in all six views.
-    pub faults: usize,
-    pub garment: usize,
-    /// The dots with a fault where the skin that shows lies below the floor. The floor hides
-    /// this skin in the game.
-    pub hidden: usize,
+    /// What the first `SQUARE` views see, and what all views see. The larger share counts.
+    dots: [Dots; 2],
     /// The largest connected spot, in dots.
     pub spot: usize,
     /// The view with the most faults.
@@ -126,13 +157,29 @@ fn sort(what: u16) -> usize {
 }
 
 impl Look {
+    fn most(&self, get: impl Fn(&Dots) -> usize) -> f32 {
+        let [square, all] = self.dots.map(|dots| dots.part(get(&dots)));
+        square.max(all)
+    }
+
     pub fn share(&self) -> f32 {
-        self.faults as f32 / self.garment.max(1) as f32
+        self.most(|dots| dots.faults)
+    }
+
+    /// The share of the inner side, of sheets that come through others, and of all faults.
+    /// The last number also counts the inner side where nobody sees it.
+    pub fn layers(&self) -> [f32; 4] {
+        [
+            self.most(|dots| dots.inner),
+            self.most(|dots| dots.sheets),
+            self.most(|dots| dots.faults + dots.more),
+            self.most(|dots| dots.any_inner),
+        ]
     }
 
     /// The same without the skin below the floor.
     pub fn share_above_floor(&self) -> f32 {
-        (self.faults - self.hidden) as f32 / self.garment.max(1) as f32
+        self.most(|dots| dots.faults - dots.hidden)
     }
 }
 
@@ -162,7 +209,7 @@ impl Layer {
 /// Goes through the dots of a triangle. `p` has the places in dots and the
 /// depth in metres.
 #[inline]
-fn fill([a, b, c]: [Vec3; 3], mut dot: impl FnMut(usize, f32, [f32; 3])) {
+pub fn fill([a, b, c]: [Vec3; 3], mut dot: impl FnMut(usize, f32, [f32; 3])) {
     let area = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
     if area.abs() < 1e-9 {
         return;
@@ -196,7 +243,7 @@ fn fill([a, b, c]: [Vec3; 3], mut dot: impl FnMut(usize, f32, [f32; 3])) {
 }
 
 /// The view of one side.
-struct Side {
+pub struct Side {
     way: Vec3,
     across: Vec3,
     up: Vec3,
@@ -215,7 +262,7 @@ impl Side {
     }
 
     #[inline]
-    fn at(&self, p: Vec3) -> Vec3 {
+    pub fn at(&self, p: Vec3) -> Vec3 {
         let d = p - self.middle;
         let half = SIZE as f32 / 2.0;
         Vec3::new(
@@ -285,6 +332,7 @@ pub struct Paper {
     pub sorts: Sorts,
     /// The dots with a fault where the skin lies below the floor (`Look::hidden`).
     hidden: usize,
+    leaves: Leaves,
 }
 
 impl Paper {
@@ -300,11 +348,17 @@ impl Paper {
             fault: vec![false; SIZE * SIZE],
             sorts: Sorts::default(),
             hidden: 0,
+            leaves: Leaves::new(),
         }
     }
 }
 
 const GARMENT: u16 = 0x100;
+/// The body has this bit for the first guide that it lies on top of, and the next bits for
+/// the next guides.
+const ON_TOP: u16 = 0x200;
+/// How many guides have such a bit.
+const ON_TOP_OF: usize = 6;
 const WEAPON: u16 = 40;
 const FLOOR: u16 = 41;
 /// Other cloth is `CLOTH` and the number of its guide.
@@ -379,6 +433,14 @@ impl Eyes {
                                 )
                             })
                             .max_by(|a, b| a.1.total_cmp(&b.1));
+                        // The guides that this triangle lies on top of, one bit for each.
+                        let on_top = |t: &[u32; 3]| -> u8 {
+                            (shares.iter())
+                                .filter(|(guide, _)| *guide < ON_TOP_OF)
+                                .filter(|(_, share)| t.iter().all(|&k| share[k as usize] < 0.0))
+                                .map(|(guide, _)| 1 << guide)
+                                .sum()
+                        };
                         let kind = match most {
                             Some((_, share)) if share < 0.0 => Kind::Above,
                             Some((guide, share)) if share > 0.0 => {
@@ -392,7 +454,7 @@ impl Eyes {
                                     false => Kind::Lining(guide as u8),
                                 }
                             }
-                            _ => Kind::Body(limb_of(a)),
+                            _ => Kind::Body(limb_of(a), on_top(&t)),
                         };
                         (t, kind)
                     })
@@ -406,14 +468,22 @@ impl Eyes {
             .collect();
         // The head comes after all meshes of the body.
         if let Some(head) = &cast.head {
-            let triangles = head.triangles.iter().map(|t| (*t, Kind::Body(0)));
+            let triangles = head.triangles.iter().map(|t| (*t, Kind::Body(0, 0)));
             meshes.push(Mesh {
                 mesh: cast.ir.meshes.len(),
                 triangles: triangles.collect(),
                 garment: false,
             });
         }
-        Some(Eyes { meshes, arm, over })
+        let sheets = Sheets::new(&meshes, |mesh, k| {
+            Vec3::from_array(cast.ir.meshes[mesh].positions[k as usize])
+        });
+        Some(Eyes {
+            meshes,
+            arm,
+            over,
+            sheets,
+        })
     }
 
     /// Looks at a frame. `posed` has the points of each mesh, and `floor` is the
@@ -433,9 +503,18 @@ impl Eyes {
         for (number, way) in views().into_iter().enumerate() {
             let side = Side::new(way, middle);
             let (faults, garment, spot, what) = self.side(paper, posed, weapons, &side, floor);
-            out.faults += faults;
-            out.garment += garment;
             out.spot = out.spot.max(spot);
+            let [inner, sheets, any, more] = self.leaves(paper, posed, &side);
+            let [square, all] = &mut out.dots;
+            all.faults += faults;
+            all.garment += garment;
+            all.hidden = paper.hidden;
+            all.any_inner += any;
+            (all.inner, all.sheets) = (all.inner + inner, all.sheets + sheets);
+            all.more += more;
+            if number + 1 == SQUARE {
+                *square = *all;
+            }
             if faults > most {
                 most = faults;
                 out.view = number;
@@ -445,8 +524,19 @@ impl Eyes {
             }
         }
         out.sorts = paper.sorts;
-        out.hidden = paper.hidden;
         out
+    }
+
+    /// Counts the dots where layers of the cloth come through each other, after `side` has
+    /// drawn the same view. The last number leaves out the dots with another fault.
+    fn leaves(&self, paper: &mut Paper, posed: &[Vec<(Vec3, Vec3)>], side: &Side) -> [usize; 4] {
+        let (body, above) = (&paper.body.depth, &paper.above.depth);
+        let hidden = |at: usize| body[at].max(above[at]);
+        let [inner, sheets, any] = (self.sheets).look(&mut paper.leaves, posed, side, hidden);
+        let more = (paper.leaves.wrong.iter().zip(&paper.fault))
+            .filter(|(wrong, fault)| matches!(wrong, Wrong::Inner | Wrong::Sheet) && !**fault)
+            .count();
+        [inner, sheets, any, more]
     }
 
     /// Draws one side and counts its faults, the dots of the garment and the largest
@@ -471,13 +561,16 @@ impl Eyes {
             let own = if mesh.garment { GARMENT } else { 0 };
             for &(t, kind) in &mesh.triangles {
                 let p = t.map(|k| flat[k as usize]);
-                if matches!(kind, Kind::Body(0 | 3 | 4)) {
+                if matches!(kind, Kind::Body(0 | 3 | 4, _)) {
                     fill(p, |at, z, _| {
                         paper.flesh.depth[at] = z.max(paper.flesh.depth[at])
                     });
                 }
                 let (layer, what) = match kind {
-                    Kind::Body(limb) => (&mut paper.body, BODY + u16::from(limb) + own),
+                    Kind::Body(limb, on_top) => (
+                        &mut paper.body,
+                        BODY + u16::from(limb) + own + u16::from(on_top) * ON_TOP,
+                    ),
                     Kind::Above => (&mut paper.above, own + 1),
                     Kind::Outer(guide) | Kind::Lining(guide) => {
                         // The outer side counts only where it faces the viewer. Y goes down
@@ -573,10 +666,15 @@ impl Eyes {
             fault,
             sorts,
             hidden: below_floor,
+            ..
         } = paper;
         // The nearest thing beside this cloth at a dot.
         let other = |at: usize| -> (f32, u16) {
             let mut best = (body.depth[at], body.what[at] & 0xff);
+            // A belt under a coat lies on top of the skirt.
+            if guide < ON_TOP_OF && body.what[at] & (ON_TOP << guide) != 0 {
+                best.1 = NONE;
+            }
             for (k, layer) in cloth.iter().enumerate() {
                 if k != guide && layer.depth[at] > best.0 {
                     best = (layer.depth[at], CLOTH + k as u16);
@@ -704,7 +802,7 @@ impl Eyes {
         (faults, spot, which)
     }
 
-    /// Draws a frame from all six sides, with the faults in red. Each dot of the measure is
+    /// Draws a frame from all sides, with the faults in red. Each dot of the measure is
     /// two dots wide.
     pub fn picture(
         &self,
@@ -717,18 +815,21 @@ impl Eyes {
             Kind::Outer(guide) => COLOURS[usize::from(guide) % COLOURS.len()],
             Kind::Lining(_) => [150.0, 60.0, 150.0],
             Kind::Above => [60.0, 60.0, 70.0],
-            Kind::Body(_) if garment => [92.0, 92.0, 104.0],
-            Kind::Body(_) => [214.0, 160.0, 134.0],
+            Kind::Body(..) if garment => [92.0, 92.0, 104.0],
+            Kind::Body(..) => [214.0, 160.0, 134.0],
         };
         const BIG: usize = 2;
+        /// How many views stand side by side.
+        const ROW: usize = 5;
         let mut out = RgbImage::from_pixel(
-            (SIZE * 3 * BIG) as u32,
+            (SIZE * ROW * BIG) as u32,
             (SIZE * 2 * BIG) as u32,
             Rgb([236, 236, 232]),
         );
         for (number, way) in views().into_iter().enumerate() {
             let side = Side::new(way, middle);
             self.side(paper, posed, weapons, &side, floor);
+            self.leaves(paper, posed, &side);
             let light = (way * 0.6 + side.across * 0.45 + Vec3::Z * 0.75).normalize();
             let mut depth = vec![f32::MIN; SIZE * SIZE];
             let mut paint = vec![[236u8, 236, 232]; SIZE * SIZE];
@@ -762,14 +863,18 @@ impl Eyes {
                     add(t, [way; 3], [90.0, 200.0, 230.0]);
                 }
             }
-            let (left, top) = (number % 3 * SIZE * BIG, number / 3 * SIZE * BIG);
+            let (left, top) = (number % ROW * SIZE * BIG, number / ROW * SIZE * BIG);
             for y in 0..SIZE * BIG {
                 for x in 0..SIZE * BIG {
                     let at = y / BIG * SIZE + x / BIG;
                     let colour = if paper.fault[at] {
                         [255, 0, 0]
                     } else {
-                        paint[at]
+                        match paper.leaves.wrong[at] {
+                            Wrong::Nothing | Wrong::Hardly => paint[at],
+                            Wrong::Inner => [0, 90, 255],
+                            Wrong::Sheet => [0, 200, 60],
+                        }
                     };
                     out.put_pixel((left + x) as u32, (top + y) as u32, Rgb(colour));
                 }

@@ -196,7 +196,10 @@ def relax(q, f, t, rounds: int = 60):
         value = np.bincount(back.ravel(), np.einsum("nab,nij->naibj", h, pair).ravel(), len(key))
         value[diagonal] += soft
         right = np.concatenate([np.bincount(col, np.einsum("nid,nd->ni", grad, rr[:, a]).ravel(), n) for a in (0, 1)]) + soft * t.T.ravel()
-        way = sla.splu(sp.csc_matrix((value, idx, ptr), (2 * n, 2 * n))).solve(right).reshape(2, n).T - t
+        try:
+            way = sla.splu(sp.csc_matrix((value, idx, ptr), (2 * n, 2 * n))).solve(right).reshape(2, n).T - t
+        except RuntimeError:
+            break          # a tiny piece with triangles like needles has no answer. `lay_out` takes it apart when it is stretched too far
         # The longest step that turns no triangle over.
         a0, b0 = t[f[:, 1]] - t[f[:, 0]], t[f[:, 2]] - t[f[:, 0]]
         a1, b1 = way[f[:, 1]] - way[f[:, 0]], way[f[:, 2]] - way[f[:, 0]]
@@ -385,10 +388,11 @@ def upright(t):
     return t @ best[1].T
 
 
-def lay_out(v, f, label, shy, density, split=None, padding: int = 3, resolution: int = 1024):
+def lay_out(v, f, label, shy, density, split=None, padding: int = 3, resolution: int = 1024, way=None):
     """The whole layout. `label` tells for each triangle which triangles belong together, `shy` is large for points where a
     seam would be seen, and `density` makes the texture finer or coarser for each triangle.
 
+    `way` gives triangles a direction for their threads (`cut.py`), and 0 leaves the choice to the packer.
     `split` names the second way to take a piece apart when it cannot be laid flat, for example into a top and a wall.
 
     Gives new triangles, the old point of each new point, texture places from 0 to 1, and the piece of each triangle.
@@ -448,7 +452,13 @@ def lay_out(v, f, label, shy, density, split=None, padding: int = 3, resolution:
             # The halves go back onto the pile. A cut that was made to open the piece stays open only where it is needed.
             work += [on[w == k] for k in np.unique(w)]
             continue
-        pieces.append((on, h, old[used][back], upright(t) * density[on].mean()))
+        if way is not None and len(h) > 1 and np.abs(way[on]).max() > 0:
+            import cut
+
+            t = cut.along(t, x, h, way[on])
+        else:
+            t = upright(t)
+        pieces.append((on, h, old[used][back], t * density[on].mean()))
     at = np.cumsum([0] + [len(p[2]) for p in pieces])
     order = np.concatenate([p[0] for p in pieces])
     h = np.concatenate([p[1] + a for p, a in zip(pieces, at)])
@@ -460,7 +470,7 @@ def lay_out(v, f, label, shy, density, split=None, padding: int = 3, resolution:
     # mentioning.
     grid = resolution // 2
 
-    def pack(scale: float):
+    def pack(scale: float, t=t):
         a = xatlas.Atlas()
         # The packer leaves out triangles of less than 1e-7 square units. In metres these are triangles of 0.1 mm2, so it gets centimetres.
         a.add_uv_mesh((100 * t).astype("f4"), h.astype("u4"), name.astype("u4")[:, None])
@@ -472,13 +482,27 @@ def lay_out(v, f, label, shy, density, split=None, padding: int = 3, resolution:
 
     # The packer's own guess often leaves a strip of the picture empty. So the largest scale that still fits into one square is
     # looked for around it.
-    a = pack(0.0)
-    fine = a.texels_per_unit * grid / max(a.width, a.height)
-    for scale in fine * np.arange(1.0, 1.2, 0.015):
-        b = pack(float(scale))
-        if b.atlas_count != 1 or max(b.width, b.height) > grid:
-            break
-        a = b
+    def fitted(t=t):
+        a = pack(0.0, t)
+        fine = a.texels_per_unit * grid / max(a.width, a.height)
+        for scale in fine * np.arange(1.0, 1.2, 0.015):
+            b = pack(float(scale), t)
+            if b.atlas_count != 1 or max(b.width, b.height) > grid:
+                break
+            a = b
+        return a
+
+    a = fitted()
+    if way is not None:
+        # Long pieces that all stand upright can leave a strip of the picture empty. Threads look the same after a quarter turn, so some of
+        # the largest pieces are laid down, in a few ways, and the way with the finest texture is taken.
+        dense = lambda a: a.texels_per_unit * grid / max(a.width, a.height)  # noqa: E731
+        large = np.argsort([-np.prod(np.ptp(p[3], 0)) for p in pieces], kind="stable")[:10]
+        for lying in (large[:1], large[:2], large[:4], large[::2], large[1::2], large[2:6]):
+            q = [p[3] @ np.array([[0.0, 1.0], [-1.0, 0.0]]) if k in lying else p[3] for k, p in enumerate(pieces)]
+            b = fitted(np.concatenate([x - x.min(0) for x in q]))
+            if b.atlas_count == 1 and dense(b) > dense(a):
+                a = b
     link, q, uv = a[0]
     link, q = link.astype(int), q.astype(int)
     if a.atlas_count != 1 or len(q) != len(h):

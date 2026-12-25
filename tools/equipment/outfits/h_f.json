@@ -1,4 +1,4 @@
-{"name": "h", "label": "Heavy armor", "game": "k1", "model": "pfbhm", "side": "f", "mirror": "left", "texture": "pfbh01", "like": "h_m", "wrist": 97, "suit_bends": [2.5, 1], "sleeve": 91, "neck": [[0, 107], [30, 107.9], [60, 109.6], [90, 111.8], [130, 114.4], [180, 115.2]],
+{"name": "h", "label": "Heavy armor", "game": "k1", "model": "pfbhm", "side": "f", "mirror": "left", "arms_out": 4, "texture": "pfbh01", "like": "h_m", "wrist": 97, "suit_bends": [2.5, 1], "sleeve": 91, "neck": [[0, 107], [30, 107.9], [60, 109.6], [90, 111.8], [130, 114.4], [180, 115.2]],
  "without": ["ankle_2", "bracer_flap", "chest_lug"],
  "parts": [
   {"name": "scarf", "taper": [60, 61], "outline": [[-6, 95.6], [8, 96.4], [18, 98.6], [30, 101.2], [42, 103.2], [60, 105.2], [80, 107.4], [94, 108.5], [110, 108.5], [130, 108.2], [186, 108.4], [186, 160], [-6, 160]]},
@@ -42,7 +42,7 @@
   {"name": "greave_outer", "outline": [[-53, 13], [-40, 10], [-15, 9], [0, 8], [14, 4.6], [30, 2.4], [60, 1], [100, 0.4], [140, 0.4], [180, 0.8], [215, 0.8], [243, 1.4], [248, 4], [248.5, 20], [246, 40], [243, 58], [237, 70], [229, 78], [218, 86], [210, 94], [207, 99.6], [195, 101], [180, 101.8], [150, 101.4], [120, 99.8], [90, 96.4], [60, 92.8], [30, 90.4], [0, 89.2], [-30, 88.8], [-60, 87], [-70, 83], [-63, 76], [-57, 64], [-54.6, 50], [-54.4, 30]]}
  ],
  "looks": [
-  {"name": "k1_01", "label": "White", "items": [["k1", 1], ["tsl", 1]], "texture": "pfbh01", "materials": {"plate": {"colour": [0.775, 0.785, 0.78], "rough": 0.4, "wear": 0.55, "stained": 1.0}, "paint": {"colour": [0.59, 0.68, 0.69], "rough": 0.42, "wear": 0.6, "stained": 0.6}, "panel": {"like": "plate", "colour": [0.735, 0.71, 0.715], "rough": 0.42, "wear": 0.5, "stained": 0.7}, "suit": {"colour": [0.4, 0.355, 0.28]}, "scarf": {"colour": [0.55, 0.12, 0.085]}, "glove": {"colour": [0.44, 0.10, 0.075]}, "rubber": {"colour": [0.16, 0.155, 0.165]}, "ribbed": {"colour": [0.42, 0.37, 0.365]}, "strip": {"like": "rubber", "colour": [0.36, 0.375, 0.365]}, "webbing": {"colour": [0.27, 0.235, 0.225]}, "leather": {"colour": [0.17, 0.145, 0.13]}, "steel": {"tone": 0.62}, "glass": {"colour": [0.45, 0.03, 0.02]}},
+  {"name": "k1_01", "label": "White", "items": [["k1", 1], ["tsl", 1]], "texture": "pfbh01", "materials": {"inner_black": {"like": "plate", "colour": [0.115, 0.105, 0.11], "rough": 0.42, "wear": 0.5, "stained": 0.3, "dirt": 1.0}, "inner_navy": {"like": "plate", "colour": [0.15, 0.155, 0.3], "rough": 0.42, "wear": 0.5, "stained": 0.3, "dirt": 1.0}, "plate": {"colour": [0.775, 0.785, 0.78], "rough": 0.4, "wear": 0.55, "stained": 0.35, "dirt": 1.5}, "paint": {"colour": [0.59, 0.68, 0.69], "rough": 0.42, "wear": 0.6, "stained": 0.25, "dirt": 1.5}, "panel": {"like": "plate", "colour": [0.735, 0.71, 0.715], "rough": 0.42, "wear": 0.5, "stained": 0.3, "dirt": 1.5}, "suit": {"colour": [0.4, 0.355, 0.28]}, "scarf": {"colour": [0.55, 0.12, 0.085]}, "glove": {"colour": [0.50, 0.085, 0.05]}, "rubber": {"colour": [0.16, 0.155, 0.165]}, "ribbed": {"colour": [0.42, 0.37, 0.365]}, "strip": {"like": "rubber", "colour": [0.36, 0.375, 0.365]}, "webbing": {"colour": [0.27, 0.235, 0.225]}, "leather": {"colour": [0.17, 0.145, 0.13]}, "steel": {"tone": 0.62}, "glass": {"colour": [0.45, 0.03, 0.02]}},
    "details": [{"in": "arm_buckle", "do": "slot", "outline": [[-0.4, 57.2], [5.4, 57.4], [4.8, 61.4], [-1, 61.2]], "depth": 1.6, "corner": 1.2, "material": "webbing"},
    {"in": "arm_buckle", "do": "slot", "outline": [[9, 57.4], [15, 57.6], [14.4, 61.6], [8.4, 61.4]], "depth": 1.6, "corner": 1.2, "material": "webbing"},
    {"in": "chest", "do": "paint", "outline": [[-6, 72.6], [4, 72.6], [7, 69.4], [20, 69.2], [38, 70.6], [48, 74.6], [57, 80.6], [64.4, 88], [69, 91.4], [90, 91], [95, 66], [60, 58], [-6, 58]], "colour": [0.665, 0.72, 0.725]},
@@ -52,7 +52,7 @@
    {"in": "thigh_back", "do": "paint", "outline": [[60, 73.6], [90, 73.4], [120, 75.4], [180, 76.6], [270, 75.6], [300, 74], [300, 99], [60, 99]], "colour": [0.665, 0.72, 0.725]},
    {"in": "thigh_back", "do": "paint", "outline": [[80, -14], [80, 11.6], [90, 12], [105, 10.4], [128, 6.6], [150, 5], [166, 6], [166, -14]], "colour": [0.665, 0.72, 0.725]},
    {"in": "greave_inner", "do": "paint", "colour": [0.665, 0.72, 0.725]},
-   {"in": "chest", "do": "groove", "outline": [[9, 93.2], [14, 95.6], [28, 96.8], [46, 96.2], [57, 93.4], [64, 88], [57, 81], [48, 75], [38, 71], [20, 69.6], [11.5, 70], [9, 73.4]], "width": 2.8, "depth": 1.2, "corner": 8},
+   {"in": "chest", "do": "groove", "looks": ["k1_01"], "outline": [[9, 93.2], [14, 95.6], [28, 96.8], [46, 96.2], [57, 93.4], [64, 88], [57, 81], [48, 75], [38, 71], [20, 69.6], [11.5, 70], [9, 73.4]], "width": 2.8, "depth": 1.2, "corner": 8},
    {"in": "chest", "do": "groove", "line": [[0, 97], [0, 64]], "width": 3.2, "depth": 1.7},
    {"in": "belly", "do": "groove", "line": [[34.6, 46.6], [52, 46.2]], "width": 2.0, "depth": 1.0},
    {"in": "belly", "do": "groove", "line": [[34.2, 44.4], [50, 44]], "width": 2.0, "depth": 1.0},
@@ -125,8 +125,12 @@
    {"in": "thigh_front", "do": "slot", "outline": [[97, -6.5], [105, -8.5], [113, -7], [115, -3], [107, -0.6], [98, -2.4]], "depth": 2.5, "corner": 1.5},
    {"in": "thigh_front", "do": "groove", "outline": [[93.8, -7.2], [105, -10], [116, -8], [118.2, -2.6], [108, 0.8], [95, -1.4]], "width": 1.8, "depth": 0.8, "corner": 2.5},
    {"in": "back", "do": "bolt", "at": [101, 70.4], "size": 8},
-   {"in": "back", "do": "bolt", "at": [101.5, 66.4], "size": 8}], "fine": {"fine_coat": 0.35, "fine_scratches": 1.2, "fine_weave_mm": 1.1}, "painted": 0.38, "unpainted": ["glove", "scarf", "belt", "belt_buckle", "belt_clip", "belt_side", "belt_hip", "belt_back", "belt_mid"],
-   "by_hand": {"k1_04": {"cuff_front/paint": [0.83, 0.81, 0.72], "cuff_back/paint": [0.83, 0.81, 0.72], "belt_hip/paint": [0.66, 0.68, 0.68], "belt_back/panel": [0.62, 0.58, 0.58]},
+   {"in": "back", "do": "bolt", "at": [101.5, 66.4], "size": 8},
+   {"in": "bracer_front", "do": "step", "looks": ["k1_02"], "height": 0, "material": "inner_black", "outline": [[-112, -8], [-35, -8], [-35, 98], [-112, 98]]},
+   {"in": "bracer_front", "do": "step", "looks": ["k1_03"], "height": 0, "material": "inner_navy", "outline": [[-112, -8], [-35, -8], [-35, 98], [-112, 98]]},
+   {"in": "chest", "do": "step", "looks": ["k1_03"], "height": 0, "material": "inner_navy", "outline": [[100, 88], [80, 88], [66, 88], [56, 80], [47, 73], [42, 60], [100, 56]]},
+   {"in": "belly", "do": "step", "looks": ["k1_03"], "height": 0, "material": "inner_navy", "outline": [[40, 74], [39, 50], [36, 28], [74, 26], [74, 74]]}], "fine": {"fine_coat": 0.35, "fine_scratches": 1.2, "fine_weave_mm": 1.1}, "painted": 0.38, "always": ["elbow"], "unpainted_in": {"k1_02": ["bracer_front/inner_black"], "k1_03": ["bracer_front/inner_navy", "chest/inner_navy", "belly/inner_navy"]}, "unpainted": ["glove", "scarf", "elbow", "belt", "belt_buckle", "belt_clip", "belt_side", "belt_hip", "belt_back", "belt_mid"],
+   "others": {"plate": {"dirt": 1.0}, "panel": {"dirt": 1.0}, "paint": {"dirt": 1.0}}, "by_hand": {"k1_02": {"bracer_front/inner_black": [0.115, 0.105, 0.11], "belt_back/panel": [0.73, 0.66, 0.66]}, "k1_03": {"bracer_front/inner_navy": [0.15, 0.155, 0.3], "chest/inner_navy": [0.15, 0.155, 0.3], "belly/inner_navy": [0.15, 0.155, 0.3], "belt_back/panel": [0.68, 0.67, 0.75]}, "tsl_08": {"shoulder/paint": [0.675, 0.66, 0.665]}, "k1_04": {"cuff_front/paint": [0.83, 0.81, 0.72], "cuff_back/paint": [0.83, 0.81, 0.72], "belt_hip/paint": [0.66, 0.68, 0.68], "belt_back/panel": [0.62, 0.58, 0.58]},
     "k1_06": {"belt_side/plate": [0.7, 0.74, 0.76]}}}
  ]
 }

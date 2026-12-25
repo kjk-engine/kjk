@@ -20,6 +20,8 @@ use crate::spread::each;
 /// the clip's (metres).
 const STEP: f32 = 0.03;
 const REACH: i32 = 4;
+/// How often the way between two places is halved at most.
+const FINER: usize = 3;
 /// Half the width of the hand, and its room off the opening round the
 /// trigger and off the first hand (metres).
 const HALF: f32 = 0.045;
@@ -44,6 +46,23 @@ struct Place {
     angles: Vec<Angles>,
 }
 
+impl Place {
+    /// The hand on its way from this place to `next`, `part` of it done.
+    fn towards(&self, next: &Place, part: f32) -> Place {
+        let (a, b) = (self, next);
+        Place {
+            along: a.along + (b.along - a.along) * part,
+            hand: Joint {
+                at: a.hand.at.lerp(b.hand.at, part),
+                turn: a.hand.turn.slerp(b.hand.turn, part).normalize(),
+            },
+            angles: (a.angles.iter().zip(&b.angles))
+                .map(|(a, b)| [0, 1, 2].map(|i| a[i] + (b[i] - a[i]) * part))
+                .collect(),
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Support {
     places: Vec<Place>,
@@ -61,13 +80,7 @@ impl Support {
             .unwrap_or(self.places.len() - 1);
         let (a, b) = (&self.places[next.saturating_sub(1)], &self.places[next]);
         let part = ((along - a.along) / (b.along - a.along).max(1e-4)).clamp(0.0, 1.0);
-        let hand = Joint {
-            at: a.hand.at.lerp(b.hand.at, part),
-            turn: a.hand.turn.slerp(b.hand.turn, part).normalize(),
-        };
-        let angles = (a.angles.iter().zip(&b.angles))
-            .map(|(a, b)| [0, 1, 2].map(|i| a[i] + (b[i] - a[i]) * part))
-            .collect();
+        let Place { hand, angles, .. } = a.towards(b, part);
         (along, hand, angles)
     }
 
@@ -185,11 +198,10 @@ impl Physique {
         });
         let (turn, _) = (turns.into_iter().zip(costs)).min_by(|a, b| a.1.total_cmp(&b.1))?;
         let mut nodes = rest();
-        let mut places: Vec<Place> = Vec::new();
-        for y in stations {
+        let mut fit = |y: f32, start: Option<&Place>| -> Place {
             let mut at = land(turn, y, 0.0);
-            let mut angles = match places.last() {
-                Some(last) => last.angles.clone(),
+            let mut angles = match start {
+                Some(start) => start.angles.clone(),
                 None => fist(at).close(&mut nodes),
             };
             // The closed fingers press the palm out.
@@ -224,11 +236,33 @@ impl Physique {
                 at = land(turn, y, swell);
                 fist(at).follow(&mut nodes, &mut angles, 1.0);
             }
-            places.push(Place {
+            Place {
                 along: y,
                 hand: at,
                 angles,
-            });
+            }
+        };
+        let mut places: Vec<Place> = Vec::new();
+        for y in stations {
+            let next = fit(y, places.last());
+            places.push(next);
+        }
+        // The hand slides from place to place. Where a finger would go through
+        // an edge of the gun on the way, there are more places.
+        for _ in 0..FINER {
+            let mut finer: Vec<Place> = Vec::new();
+            for next in places {
+                if let Some(last) = finer.last() {
+                    let between = last.towards(&next, 0.5);
+                    let mut nodes = rest();
+                    if fist(between.hand).deepest(&mut nodes, &between.angles) > FITS {
+                        let fitted = fit(between.along, Some(last));
+                        finer.push(fitted);
+                    }
+                }
+                finer.push(next);
+            }
+            places = finer;
         }
         Some(Support { places })
     }

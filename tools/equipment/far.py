@@ -211,7 +211,8 @@ sys.modules["msvcrt"] = types.SimpleNamespace(LK_NBLCK=2, locking=lambda file, m
 import rebuild
 del sys.modules["msvcrt"]          # other libraries take this module for a sign of Windows
 steps = rebuild.steps
-rebuild.steps = lambda name: [x for x in steps(name) if x[0] not in {AT_HOME if CARD else AT_HOME + DRAWING}]
+import os
+rebuild.steps = lambda name: [x for x in steps(name) if x[0] not in {AT_HOME if CARD else AT_HOME + DRAWING} and x[0] not in os.environ.get("WITHOUT", "").split()]
 alone = rebuild.run_here
 def shared(argv, stamp, log):
     if argv[0] not in {HUNGRY}:
@@ -240,12 +241,26 @@ def shell(text: str) -> None:
         raise SystemExit(f"A command failed on the Colab machine: {text[:200]}\n{(r.stdout + r.stderr)[-1500:]}")
 
 
-def unpack(token: str, files: list[str], to: Path = HOME) -> None:
+def unpack(token: str, files: list[str], to: Path = HOME, leave=lambda rel: False) -> None:
+    """Fetches a pack and puts its files in their places. A file stays as it is when `leave` says so."""
     part = ROOT / f"{files[0]}.tar"
     get(token, files, part)
     with tarfile.open(part) as t:
-        t.extractall(to, filter="tar")
+        t.extractall(to, [m for m in t if not leave(m.name)], filter="tar")
     part.unlink()
+
+
+def busy() -> set:
+    """The garments that other runs on this machine are working on. Nobody may put older files in the places of theirs."""
+    out = set()
+    for p in (ROOT / "busy").glob("*"):
+        try:
+            pid = p.read_text()
+        except OSError:
+            continue
+        if pid != str(os.getpid()) and Path(f"/proc/{pid}").exists():
+            out.add(p.name)
+    return out
 
 
 def swap_studio(tar: Path) -> None:
@@ -335,15 +350,30 @@ def there_rebuild(spec: dict) -> dict:
     """Takes the new files and runs rebuild.py for several garments at the same time. Everything that a garment has changed is sent back as
     soon as the garment is finished."""
     began = time.time()
+    garments = sorted({p.stem for p in (HOME / "tools/equipment/outfits").glob("*_[mf].json")} | set(spec["names"]))
+    # Another run may have found new looks for its garment just now. This computer sent its older ones along, because it does not know them yet.
+    others = lambda rel: (HOME / rel).is_file() and owner(rel, garments) in busy() - set(spec["names"])  # noqa: E731
     if spec["send"]:
-        unpack(spec["token"], spec["send"])
+        unpack(spec["token"], spec["send"], leave=others)
     for rel in spec["gone"]:
-        (HOME / rel).unlink(missing_ok=True)
+        if not others(rel):
+            (HOME / rel).unlink(missing_ok=True)
     numbers = Numbers(ROOT / "numbers.json")
-    lost = [rel for rel, n in spec["want"].items() if not (HOME / rel).is_file() or numbers.of(HOME / rel) != n]
+    # Many runs write files at the same time. A file of a design that this run has nothing to do with may be a little older or newer, and so
+    # may the table that all garments share. The run of the other garment sends its own files again.
+    designs = {n.rpartition("_")[0] for n in spec["names"]}
+
+    def strange(rel: str) -> bool:
+        p = Path(rel)
+        whose = owner(rel, garments) or (p.stem if p.parent.name == "outfits" and p.stem in garments else "")
+        return rel == TABLE or bool(whose) and whose.rpartition("_")[0] not in designs
+
+    lost = [rel for rel, n in spec["want"].items() if not (HOME / rel).is_file() or numbers.of(HOME / rel) != n and not others(rel) and not strange(rel)]
     if lost:
         return {"lost": lost}
-    garments = [p.stem for p in (HOME / "tools/equipment/outfits").glob("*_[mf].json")]
+    (ROOT / "busy").mkdir(exist_ok=True)
+    for name in spec["names"]:
+        (ROOT / "busy" / name).write_text(str(os.getpid()))
     before, told, lock = tree(numbers), set(), threading.Lock()
     # A run that was stopped may have left files here that never reached the other computer. A new run would take them for known ones and
     # leave them out of its results.
@@ -353,6 +383,7 @@ def there_rebuild(spec: dict) -> dict:
     print(f"  files ready after {time.time() - began:.0f} s", flush=True)
     env = os.environ | {"GPUQ_HELD": "1", "PYTHONUTF8": "1", "WINEDEBUG": "-all", "WINEPREFIX": str(ROOT / "wine"), "LD_LIBRARY_PATH": "/usr/lib64-nvidia", "PYTHONPATH": str(HOME / "tools/equipment")}
     env.pop("MPLBACKEND", None)
+    env["WITHOUT"] = " ".join(spec.get("without", ()))
 
     def run(name: str) -> None:
         with place(spec["at_once"]):
@@ -381,6 +412,7 @@ def there_rebuild(spec: dict) -> dict:
             with tarfile.open(out, "w") as t:
                 for rel in new:
                     t.add(HOME / rel, rel)
+            (ROOT / "busy" / name).unlink(missing_ok=True)
         got |= {"new": new, "bytes": out.stat().st_size}
         try:
             got["files"] = put(spec["token"], spec["folder"], out)
@@ -663,7 +695,7 @@ class Side:
             for name in names:
                 found |= {p for p in self.listed(stamps / name) if self.rel(p) and not self.owner(self.rel(p))}
         # These files are read by kjk.exe and posedump.exe, or only their time is looked at. So no stamp lists them.
-        for q in (f"{W}/mannequin_build_tmp/**/*", f"{W}/h4_body/mod2/override/p_bastilaba.md?", f"{W}/h4_body/mod2/override/p_carthba.md?", f"{E}/bin/*", f"{E}/list.json", f"{E}/pose_kit/**/*", f"{E}/pose/*", f"{E}/originals/tsl/s_male02/model.glb",
+        for q in (f"{W}/mannequin_build_tmp/**/*", f"{W}/h4_body/mod2/override/p_bastilaba.md?", f"{W}/h4_body/mod2/override/p_carthba.md?", f"{E}/bin/*", f"{E}/list.json", f"{E}/pose_kit/**/*", f"{E}/pose_play/engine.json", f"{E}/fitting/cache/play_*/*", f"{E}/pose/*", f"{E}/originals/tsl/s_male02/model.glb",
                   f"{E}/originals/tsl/s_female03/model.glb"):
             found |= set(r.REPO.glob(q))
         skip = self.rel(r.MOD / "mpfb_gear/equipment.json")
@@ -772,15 +804,32 @@ class Side:
 
     def turn(self, session: str):
         """Waits until no other run on this computer talks to the machine. A second request would stay in the line over there, also when its
-        sender has given up, and the line would grow. The turn ends when the file is closed."""
+        sender has given up, and the line would grow. The turn ends when the file is closed.
+
+        Who came first goes first. Every waiting run keeps a small file with the time of its arrival. A file that nobody has touched for some
+        seconds belongs to a run that was stopped, and the others do not wait for it."""
+        line = self.folder / f"{session}.line"
+        line.mkdir(exist_ok=True)
+        mine = line / f"{time.time():017.6f}-{uuid.uuid4().hex[:8]}"
         f = open(self.folder / f"{session}.turn", "a+b")
-        while True:
+
+        def waits(p: Path) -> bool:
             try:
-                f.seek(0)
-                msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
-                return f
+                return time.time() - p.stat().st_mtime < 5
             except OSError:
-                time.sleep(0.3)
+                return False
+
+        while True:
+            mine.touch()
+            if not any(p.name < mine.name and waits(p) for p in line.iterdir()):
+                try:
+                    f.seek(0)
+                    msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+                    mine.unlink(missing_ok=True)
+                    return f
+                except OSError:
+                    pass
+            time.sleep(0.3)
 
     def ask(self, session: str, what: str, spec: dict, each=None) -> dict:
         """Runs one part of this program on a Colab machine and gives its last answer. `each` gets the answers before it."""
@@ -1007,8 +1056,8 @@ def merge(path: Path, theirs: dict, name: str) -> None:
         os.replace(new, path)
 
 
-def build(side: Side, session: str, names: list[str], always: bool, at_once: int) -> dict:
-    """Builds garments on one session. Gives for each garment whether it passes its tests."""
+def build(side: Side, session: str, names: list[str], always: bool, at_once: int, without: tuple = ()) -> dict:
+    """Builds garments on one session. Gives for each garment whether it passes its tests. The steps in `without` are left out."""
     r, label, began = side.r, f"{session} ({' '.join(names)})", time.time()
     locks = {n: r.alone(n) for n in names}           # a run on this computer waits until the results are back
     short(side, names)
@@ -1046,7 +1095,7 @@ def build(side: Side, session: str, names: list[str], always: bool, at_once: int
                 have.pop(rel, None)
             side.memory(session, have)
         passed[n] = got["code"] == 0
-        say(f"{n}: {'passes its tests' if passed[n] else 'NOT FINISHED'} on {session}. The steps took {got['seconds']} s, and {got['bytes'] / 1e6:.0f} MB of results came back in {time.time() - t:.0f} s.")
+        say(f"{n}: {'NOT FINISHED' if not passed[n] else f"is ready without {' and '.join(without)}" if without else 'passes its tests'} on {session}. The steps took {got['seconds']} s, and {got['bytes'] / 1e6:.0f} MB of results came back in {time.time() - t:.0f} s.")
 
     for again in range(4):
         send = [rel for rel, n in want.items() if have.get(rel) != n]
@@ -1060,7 +1109,7 @@ def build(side: Side, session: str, names: list[str], always: bool, at_once: int
             del have[rel]
         have.update(want)
         try:
-            got = side.ask(session, "rebuild", {"token": token, "folder": folder, "send": files, "gone": gone, "want": want, "names": names, "all": sorted(fresh), "at_once": at_once}, lambda got: jobs.append(takers.submit(fetch, got)))
+            got = side.ask(session, "rebuild", {"token": token, "folder": folder, "send": files, "gone": gone, "want": want, "names": names, "all": sorted(fresh), "at_once": at_once, "without": without}, lambda got: jobs.append(takers.submit(fetch, got)))
         finally:
             over.set()
             takers.shutdown()               # waits for the results
@@ -1109,7 +1158,8 @@ def short(side: Side, names: list[str]) -> None:
             new.replace(p)
 
 
-def rebuild(side: Side, names: list[str], sessions: list[str], always: bool, at_once: int, home: bool = False) -> int:
+def rebuild(side: Side, names: list[str], sessions: list[str], always: bool, at_once: int, home: bool = False, without: tuple = ()) -> int:
+    """`without` names steps that wait for a later run, such as the test when new poses are on their way. They stay due."""
     r = side.r
     unknown = [n for n in names if n not in r.garments()]
     if unknown:
@@ -1127,6 +1177,7 @@ def rebuild(side: Side, names: list[str], sessions: list[str], always: bool, at_
     r.fresh_body(False)
     passed: dict = {}
     later = set(AT_HOME) if any(side.known(s).get("card", "yes") for s in sessions) else set(AT_HOME + DRAWING)
+    later |= set(without)
     # A second round is for the woman's garment when the man's garment has changed after she had started.
     for turn in range(2):
         todo = [n for n in names if (always and not turn) or (passed.get(n, not turn) and set(side.due(n)) - later)]
@@ -1148,7 +1199,7 @@ def rebuild(side: Side, names: list[str], sessions: list[str], always: bool, at_
                     return
                 passed.update(dict.fromkeys(mine, False))
                 try:
-                    passed.update(build(side, session, mine, always and not turn, many))
+                    passed.update(build(side, session, mine, always and not turn, many, without))
                 except (Exception, SystemExit) as e:  # noqa: BLE001
                     say(f"{session} ({' '.join(mine)}): NOT FINISHED. {e}")
 
@@ -1157,16 +1208,16 @@ def rebuild(side: Side, names: list[str], sessions: list[str], always: bool, at_
             j.start()
         for j in jobs:
             j.join()
-        for n in names if later == set(AT_HOME) else ():
+        for n in names if later - set(without) == set(AT_HOME) else ():
             if (due := side.due(n)) and set(due) <= set(AT_HOME):
                 passed[n] = at_home(side, n) if home else False
     left = [n for n in names if (due := side.due(n)) and set(due) <= set(AT_HOME)]
     if left:
         say(f"The moving cloth of these garments still has to be tested on this computer: rebuild.py {' '.join(left)}")
-    if later > set(AT_HOME):
+    if later - set(without) > set(AT_HOME):
         say(f"These machines have no graphics card. `rebuild.py {' '.join(names)}` does the rest here, from `check` on.")
     good = [n for n in names if passed.get(n)]
-    say(f"{len(good)} of {len(names)} garments pass their tests")
+    say(f"{len(good)} of {len(names)} garments {f'are ready, and {chr(32).join(without)} is still due' if without else 'pass their tests'}")
     return len(good) < len(names)
 
 
@@ -1578,6 +1629,7 @@ def main() -> int:
     q.add_argument("--session", action="append", default=[])
     q.add_argument("--all", action="store_true")
     q.add_argument("--at-once", type=int, default=0, help="how many garments one session builds at the same time. All rounds on a machine share these places, and a round with 1 only takes the first one, so use the same number for rounds that run together")
+    q.add_argument("--without", nargs="+", default=[], metavar="STEP", help="leaves out these steps, such as `check`. They stay due for a later run")
     q.add_argument("--cloth", action="store_true", help="also waits for the test of moving cloth, which runs in the job queue of this computer")
     q = s.add_parser("give")
     q.add_argument("names", nargs="*")
@@ -1605,7 +1657,7 @@ def main() -> int:
     if a.what == "up":
         return up(side, a.sessions, a.gpu, a.small)
     if a.what == "rebuild":
-        return rebuild(side, a.names, a.session, a.all, a.at_once, a.cloth)
+        return rebuild(side, a.names, a.session, a.all, a.at_once, a.cloth, tuple(a.without))
     if a.what == "give":
         return give(side, a.session, a.names)
     if a.what == "try":

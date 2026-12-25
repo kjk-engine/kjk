@@ -13,10 +13,10 @@ use fmt_odyssey::mdl::Model;
 use fmt_odyssey::mdl_write::GameTarget;
 use vfs::Game;
 
-use crate::report;
 use crate::run::{self, Body, Order, Record, erased::Word as _};
 use crate::source::Install;
 use crate::weapon::Held;
+use crate::{looked, report};
 
 fn installs() -> vfs::Discovery {
     vfs::discover(|name| {
@@ -54,7 +54,7 @@ fn files(install: &Install, name: &str) -> Result<(Vec<u8>, Vec<u8>), String> {
         install
             .resolver
             .read(name, ResType::MDX)
-            .unwrap_or_default(),
+            .unwrap_or(Vec::new()),
     ))
 }
 
@@ -260,7 +260,7 @@ pub fn audit(wanted: &Audit, tell: &(dyn Fn(&str) + Sync)) -> Result<bool, Strin
             .unwrap_or_else(|| std::thread::available_parallelism().map_or(4, usize::from)),
     };
     let earlier = wanted.against.as_deref().map(read).transpose()?;
-    let records = run::run(&installs(), &order, tell)?;
+    let mut records = run::run(&installs(), &order, tell)?;
     std::fs::create_dir_all(&wanted.out).map_err(|e| format!("{}: {e}", wanted.out.display()))?;
     let save = |file: &str, text: &str| {
         let path = wanted.out.join(file);
@@ -270,6 +270,7 @@ pub fn audit(wanted: &Audit, tell: &(dyn Fn(&str) + Sync)) -> Result<bool, Strin
         "bodies.json",
         &serde_json::to_string(&records).map_err(|e| e.to_string())?,
     )?;
+    looked::mark(&mut records)?;
     let text = match &earlier {
         Some(earlier) => report::plan(earlier, &records),
         None => format!("{}\n{}", report::checks(&records), report::groups(&records)),

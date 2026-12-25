@@ -134,6 +134,7 @@ Everything in it stays until a later entry changes it.
 | `stress` | How much the head and the brows stress this word. 1 is an ordinary stress, and 0 takes away the stress that the voice would give the word. |
 | `speak` | How large the mouth moves. 1 is ordinary speech. |
 | `lively` | How much the head follows the voice. 1 is ordinary. |
+| `sways` | How far the head moves at all, on its own and with the voice. 1 is ordinary, and a character on duty has 0.5. |
 | `blink` | `true` blinks at this word. `false` keeps the eyes open near it. |
 | `breath` | Takes a breath that ends here, as deep as this number. |
 | `parts` | How far the lips stay apart in the pauses, as a share of the distance between the pupils. A character who cries or pants needs 0.1 to 0.25. |
@@ -159,7 +160,7 @@ script from it (`face_act::direct`). Each entry has up to three keys.
 |---|---|
 | `at` | The number of the word with which this part begins. The first word is 0. |
 | `feel` | The feelings and their strengths, as in `acting`. An empty list is a calm face. |
-| `way` | In which way the character says it: `recalls`, `hesitates`, `orders`, `threatens`, `confides` or `mocks`. An entry does not need one. |
+| `way` | In which way the character says it: `recalls`, `hesitates`, `orders`, `threatens`, `confides`, `mocks` or `formal`. An entry does not need one. |
 
 This is an example.
 
@@ -186,7 +187,16 @@ always throws the same dice.
   who gives an order or a threat does not look away.
 - The brows go up for a question that wants a yes or a no. They come down a
   little for a question that begins with a word such as "who" or "why".
-- A character who mocks smiles on one side, raises one brow and narrows the eyes.
+- A smirk and scorn lift one side of the mouth. That looks like a caricature when
+  it happens all the time. So only about a third of the lines that call for it
+  have it, and of the lines that mock someone 60%. It comes once, in a pause or
+  after the last word, and it is gone after about a second. In the rest of the
+  time a smirk is a small smile with both corners, and scorn is a cold look. In a
+  trial of 722 lines, 9% have a one-sided mouth, for half a second.
+- A character who mocks narrows the eyes.
+- A character with the way `formal` is on duty, such as a guard or an officer.
+  They do not smile, even if the notes say `polite`. They look away a third as
+  often as others, and the head moves half as much.
 - A line that begins neutrally already shows 45% of its first feeling.
 - The head shakes on some of the words such as "no" and "never", and it nods on
   some of the words such as "yes". It does this at most once in 4 seconds.
@@ -426,12 +436,12 @@ There are 14 expressions. Seven of them are smiles.
 | Expression | What the face does |
 |---|---|
 | `smile` | Smiles warmly with closed lips. |
-| `polite` | Smiles a little with the mouth alone. The eyes do not take part. |
+| `polite` | Smiles out of politeness, a little and with the mouth alone. The eyes do not take part. A guard or an officer who is polite without a smile has a calm face and the way `formal` (see "Lines without a handwritten script"). |
 | `shy` | Presses the lips together to hold a smile back, and looks down. |
 | `smirk` | Smiles with one side of the mouth. |
 | `happy` | Smiles openly and shows the upper teeth. |
 | `grin` | Smiles as widely as it can, with narrow eyes. |
-| `laughing` | Laughs with an open mouth. |
+| `laughing` | Laughs with an open mouth, in bouts with a breath between them. |
 | `sad`, `angry`, `afraid`, `surprised`, `disgusted`, `contempt`, `pain` | Shows that feeling. |
 
 `Emotion::fade` gives the time that a living face takes for an expression. An
@@ -445,9 +455,19 @@ in the opposite order.
 
 A face that holds an expression is never quite still. The expression gets up to
 6% weaker and stronger again over a few seconds, and the parting of the lips up
-to 14%. One side of the face shows it up to 10% weaker than the other. Laughter
-comes in bouts of short bursts, which close the jaw by up to 35%. A face with
-`saccades = 0` does none of this.
+to 14%. One side of the face shows it up to 10% weaker than the other. A face
+with `saccades = 0` does none of this.
+
+A laugh has its own movement (`face_act::laugh`), and no two bouts are alike. A
+bout lasts 1.3 to 2.3 seconds, and a breath of 0.5 to 0.95 seconds follows. The
+head swings slowly by up to 9 degrees to each side, 8 degrees up or down and 7.5
+degrees in its tilt, and each of the three has its own time. The jaw opens up to
+twice as far as in the expression and closes to half of it for the breath.
+Between two bouts a quick breath can open the mouth a little. The brows go up as
+a bout begins, and the lower lids narrow the eyes at its top. The eyes squeeze
+shut for 0.3 to 0.7 seconds in about two of three bouts, and the brows press
+down over them. In 11 films of laughing people the heads moved about twice as
+far, and none of them nodded in an even rhythm.
 
 A smile, a wrinkled nose and the brows move the eyelids. While an eye closes,
 the engine adds the movements of `meet` for these muscles, so the lids meet

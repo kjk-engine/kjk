@@ -46,7 +46,7 @@ impl Install {
         let Some(mdl) = self.resolver.read(name, ResType::MDL) else {
             return Ok(None);
         };
-        let mdx = self.resolver.read(name, ResType::MDX).unwrap_or_default();
+        let mdx = (self.resolver.read(name, ResType::MDX)).unwrap_or(Vec::new());
         Model::parse(&mdl, &mdx)
             .map(|model| Some(ModelIr::from_model(&model)))
             .map_err(|e| format!("{name}.mdl: {e}"))
