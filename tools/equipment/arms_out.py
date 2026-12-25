@@ -1,4 +1,11 @@
-"""The turn of the upper arms in thick clothes, as `crates/character_gen/src/arms_out.rs` does it.
+"""The poses of the test clips as the game draws them, with the turn of the upper arms in thick clothes.
+
+`played` gives the poses that `check.py` looks at. They come from `posedump.exe` in `pose_play`, which plays each clip as the game
+does and corrects the feet and the arms with the program of the game (`body_motion`). `pose_play/engine.json` names the commit that
+it was built from. `docs/EQUIPMENT-BUILD.md` says how it is built. The steps that make the shape of a garment (`build.py`, `bind.py`
+and `light.py`) still read the older poses of `clips.motion`, in which the arms and the feet are not corrected.
+
+The turn works as in `crates/character_gen/src/arms_out.rs`.
 
 An outfit says by how many degrees the upper arms go outward while it is worn (`arms_out` in its file, see `parts.py`).
 `poses` gives the poses of the clips with this turn. The rule and its limits are described in the Rust file. A change
@@ -9,12 +16,16 @@ there needs the same change here.
 from __future__ import annotations
 
 import copy
+import zlib
 from functools import lru_cache
 
 import numpy as np
 
 HANGS_DEG, RAISED_DEG = 30.0, 60.0
 HANDS_ON_ONE_M, HANDS_APART_M = 0.33, 0.45
+# A body that dies gives the turn up within this time in seconds (`GOES_OVER_S` in `crates/game/src/arms_out.rs`). In the second clip it is dead
+# from the start.
+GOES_OVER_S, DIES, DEAD = 0.2, "die", "BOTH_FALLDEATH1LAND"
 CHEST, ARMS = "torsoupr_g", (("lbicep_g", "lforearm_g", "lhand_g", 1.0), ("rbicep_g", "rforearm_g", "rhand_g", -1.0))
 
 
@@ -89,12 +100,39 @@ def turned(m, degrees, free=(1.0, 1.0), keeps=(0.0, 0.0)):
     return m
 
 
+def alive(poses):
+    """How much of the turn each pose keeps, because a dead body has none: poses x 1."""
+    out = np.ones((len(poses), 1))
+    for i, pose in enumerate(poses):
+        clip, at = pose.split(":")[-1].split("@")
+        if clip in (DIES, DEAD):
+            out[i] = 0 if clip == DEAD else share(1 - float(at) / GOES_OVER_S, 0, 1)
+    return out
+
+
+@lru_cache(maxsize=2)
+def played(side: str):
+    """The poses of all clips as the game draws them. They are read once and kept, with the commit of the program in the name of their folder."""
+    import clips
+    import motion as mo
+    import posed
+    from common import EQ, GENDER, core, read_json
+
+    kit, specs = EQ / "pose_play", [p for _, p in clips.frames(side)]
+    commit, old = read_json(kit / "engine.json")["commit"], (mo.CACHE, posed.CLIPS, posed.KIT)
+    mo.CACHE = core.OUTFITS / f"cache/play_{zlib.crc32(repr(specs).encode()):08x}_{commit[:9]}"
+    posed.CLIPS, posed.KIT = {GENDER[side]: tuple(specs)}, kit
+    try:
+        return mo.Motion(GENDER[side])
+    finally:
+        mo.CACHE, posed.CLIPS, posed.KIT = old
+
+
 @lru_cache(maxsize=4)
 def motion(side: str, degrees: float = 0.0):
     """The poses of all clips for a garment of this side that asks for `degrees`."""
-    import clips
-
-    return turned(clips.motion(side), degrees)
+    m = played(side)
+    return turned(m, degrees, alive(m.poses))
 
 
 def poses(name: str):
@@ -131,11 +169,9 @@ def rust(m, some, degrees, free, keeps):
 
 
 def main() -> None:
-    import clips
-
     wrong = 0
     for side in "fm":
-        m = clips.motion(side)
+        m = played(side)
         some = np.arange(0, len(m.poses), max(1, len(m.poses) // 250))
         for degrees, free, keeps in ((4.0, (1.0, 1.0), (0.0, 0.0)), (6.0, (1.0, 0.4), (1.0, 0.3))):
             place, turn = rust(m, some, degrees, free, keeps)
