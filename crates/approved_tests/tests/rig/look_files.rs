@@ -92,6 +92,21 @@ fn far_plane_is_the_look_files() {
     assert_eq!(look("view_far = 5\n").view_far, Some(100.0));
 }
 
+/// Traced light passes through a room without a floor, unless the look file
+/// names the room (`shadow_rooms`). Approved by David on 2026-12-25.
+#[test]
+fn only_named_rooms_stop_the_light_without_a_floor() {
+    approved_tests::init_stage_plugins();
+    let named = look("shadow_rooms = [\"M18AC_02A\"]\n");
+    assert!(named.casts_without_floor("m18ac_02a"));
+    assert!(named.casts_without_floor("M18AC_02A"));
+    for other in ["m18ac_01a", "m18ac_03a", "m18ac_04a", "m18ac_02"] {
+        assert!(!named.casts_without_floor(other), "{other}");
+    }
+    let without = look("view_far = 3000.0\n");
+    assert!(!without.casts_without_floor("m18ac_02a"));
+}
+
 /// A weather profile's value is exactly the look file's own at the
 /// profile's rain, its clear value in clear weather and its downpour value
 /// at rain 1, on straight lines between them (`weather_air::Curve`). Ported
