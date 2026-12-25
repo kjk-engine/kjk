@@ -11,6 +11,9 @@
 //! (`blown_sand.wesl`). A place blows only while one of the wind's gusts
 //! crosses it (`kjk_game::area_wind`), and not in every gust. Between them
 //! it is hidden and costs nothing on the graphics card.
+//!
+//! In an area with strong gusts (`kjk_game::sand_gust`) the places smoke with
+//! the crests of the dunes instead (`crests`).
 
 use std::any::Any;
 use std::sync::Arc;
@@ -311,6 +314,9 @@ fn spawn(
     else {
         return;
     };
+    if crests::smokes(scene) {
+        return;
+    }
     let mesh = meshes.add(quads());
     let to_bevy = game_to_bevy();
     for (n, place) in sand.places.iter().enumerate() {
