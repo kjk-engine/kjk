@@ -25,7 +25,10 @@ use crate::sand_relief::RippleField;
 pub const LIVE_M: f32 = 16.0;
 /// How far a swept stretch lies over the field's mean height, in the field's
 /// own steps.
-const SWEPT: f32 = 2700.0;
+const SWEPT: f32 = 3100.0;
+/// The middle of the widest stretch that a gust sweeps, in metres along and
+/// across the wind from the field's centre.
+const WIDE_AT: Vec2 = Vec2::new(2.65, -2.85);
 /// The seconds after a gust reaches a place until its ripples are whole.
 pub const SETTLED_S: f32 = 56.0;
 
@@ -179,8 +182,11 @@ impl SandGust {
                     + 0.30 * wave(over * 0.75 + own)
                     + 0.12 * wave(over * 2.6 + own);
                 let t = since - one * SURGE_S - late;
-                let force = 0.72 + 0.28 * wave(over * 0.06 + own + 5.0);
-                force * smooth(0.0, 0.45, t) * (-(t - 0.75).max(0.0) / 0.62).exp()
+                // The first one is no thicker than the others, and dies more
+                // slowly.
+                let (most, dies) = if one < 0.5 { (0.80, 0.85) } else { (1.0, 0.62) };
+                let force = most * (0.72 + 0.28 * wave(over * 0.06 + own + 5.0));
+                force * smooth(0.0, 0.45, t) * (-(t - 0.75).max(0.0) / dies).exp()
             })
             .fold(0.0, f32::max)
     }
@@ -188,7 +194,8 @@ impl SandGust {
     /// How hard a dune's crest at `at` smokes. The far crests catch one after
     /// the other, the farthest first, each some seconds before the next.
     pub fn smoke(&self, at: Vec2, seconds: f32) -> f32 {
-        let along = (at - self.centre).dot(self.wind);
+        let rel = at - self.centre;
+        let along = rel.dot(self.wind);
         let seen = if along < -40.0 {
             0.3 * (along + 40.0) - 40.0
         } else {
@@ -198,8 +205,11 @@ impl SandGust {
         let blows = |ago: f32| self.strength(at, seconds - ago);
         // It takes the wind some seconds to raise it to its full height.
         let grown = 0.4 * blows(0.0) + 0.3 * blows(1.2) + 0.3 * blows(2.4);
-        let (_, since) = self.since(seen, seconds);
-        let ends = 1.0 - smooth(15.0, 30.0, along) * smooth(4.0, 7.0, since);
+        let across = rel.dot(self.wind.perp());
+        // The crest beside the crawler would lay a strip of dust along its foot.
+        let far = smooth(24.0, 38.0, rel.length()) * smooth(-35.0, -12.0, along);
+        let rise = smooth(11.0, 20.0, -across) * smooth(-6.0, 5.0, along);
+        let ends = (1.0 - far) * (1.0 - rise);
         grown * (0.55 + 0.45 * self.surge(at, seconds)) * ends
     }
 
@@ -285,7 +295,10 @@ fn patch(p: Vec2) -> f32 {
     let v = 0.58 * noise(p / Vec2::new(5.0, 4.0), 3608)
         + 0.27 * noise(p / Vec2::new(1.7, 1.9), 6)
         + 0.15 * noise(p / Vec2::new(0.30, 1.3), 5);
-    edge * smooth(0.47, 0.61, v) * (1.0 - smooth(0.55, 0.67, stays))
+    // One wide stretch in the open always goes.
+    let off = (p - WIDE_AT) / Vec2::new(2.0, 2.7);
+    let wide = 1.0 - smooth(0.72, 1.12, off.length() + 0.9 * (v - 0.5));
+    edge * (smooth(0.47, 0.61, v) * (1.0 - smooth(0.55, 0.67, stays))).max(wide)
 }
 
 /// How far the field is bent after `n` gusts, in metres.
@@ -321,7 +334,7 @@ fn weights(p: Vec2, part: f32, since: f32) -> [f32; 3] {
     let late = noise(p / Vec2::new(1.6, 2.2), 10);
     let risen = smooth(0.0, 13.0, since - 7.0 - 9.0 * late);
     let inside = smooth(0.0, 0.9, part);
-    let old = (1.0 - risen) * (1.0 - inside) + (1.0 - 0.87 * sunk - 0.13 * risen) * inside;
+    let old = (1.0 - risen) * (1.0 - inside) + (1.0 - 0.91 * sunk - 0.09 * risen) * inside;
     [old, risen, 0.02 * sunk * (1.0 - risen) * inside]
 }
 

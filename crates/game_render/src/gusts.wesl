@@ -110,8 +110,10 @@ fn strong_surge(g: StrongGust, at: vec2<f32>) -> f32 {
         let late = 0.9 * noise(over * 0.17 + own).x + 0.30 * noise(over * 0.75 + own).x + 0.12 * noise(over * 2.6 + own).x;
         let t = since - one * SURGE_S - late;
         if t > 0.0 {
-            let force = 0.72 + 0.28 * noise(over * 0.06 + own + 5.0).x;
-            most = max(most, force * smoothstep(0.0, 0.45, t) * exp(-max(t - 0.75, 0.0) / 0.62));
+            // The first one is no thicker than the others, and dies more slowly.
+            let begins = one < 0.5;
+            let force = select(1.0, 0.80, begins) * (0.72 + 0.28 * noise(over * 0.06 + own + 5.0).x);
+            most = max(most, force * smoothstep(0.0, 0.45, t) * exp(-max(t - 0.75, 0.0) / select(0.62, 0.85, begins)));
         }
     }
     return most;

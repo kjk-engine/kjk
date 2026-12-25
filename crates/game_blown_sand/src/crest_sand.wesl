@@ -86,6 +86,8 @@ struct Varyings {
     @location(3) @interpolate(flat) size: f32,
     // The metres that it has flown.
     @location(4) @interpolate(flat) flew: f32,
+    // Its colour before the sky.
+    @location(5) @interpolate(flat) gold: vec3<f32>,
 }
 
 fn pcg(v: u32) -> u32 {
@@ -290,7 +292,10 @@ fn vertex(@location(0) corner: vec3<f32>) -> Varyings {
     // about two pixels.
     out.grit = corner.xy * vec2<f32>(half_long, half_wide) / max(0.018, mix(2.0, 3.6, smoothstep(50.0, 110.0, far)) * pixel) + r2.yz * 200.0;
     out.size = half_wide;
-    out.flew = flown(age);
+    // When its crest no longer blows, what still hangs in the sky goes too.
+    out.flew = flown(age) + 9.0 * (1.0 - smoothstep(0.08, 0.35, blew_at(0.0)));
+    // The same gold from every side, or it turns white before a sun.
+    out.gold = dot(sand.colour.rgb * PALE * ground * LEAST_LIGHT, vec3<f32>(0.25, 0.65, 0.10)) * vec3<f32>(1.18, 0.93, 0.38);
     out.position = position_world_to_clip(world);
     return out;
 }
@@ -317,15 +322,19 @@ fn fragment(in: Varyings) -> @location(0) vec4<f32> {
         let grit = 0.6 * noise(vec3<f32>(in.grit, 0.5)) + 0.4 * noise(vec3<f32>(in.grit * 2.3, 9.5));
         // From afar the grit is finer than the eye sees, and would be specks.
         let afar = smoothstep(50.0, 110.0, in.at.w);
-        shape = shape * shape * mix(smoothstep(0.42, 0.70, grit) * 2.6, smoothstep(0.34, 0.72, grit) * 1.9, afar);
+        shape = shape * shape * mix(smoothstep(0.42, 0.70, grit) * 2.6, mix(smoothstep(0.30, 0.72, grit) * 1.8, 0.25 + 1.2 * smoothstep(0.25, 0.75, grit), before.y), afar);
         shape *= before.x;
     }
     var cover = saturate(shape * in.light.a);
     let colour_there = in.light.rgb;
     // Before the sky it is as golden as the sand, thickest where it leaves the
     // crest and gone a few metres on. Nothing hangs there on its own.
-    cover *= mix(1.5 * exp(-in.flew / 4.5) * (1.0 - smoothstep(7.0, 12.0, in.flew)), 1.0, before.y);
-    var colour = mix(dot(colour_there, vec3<f32>(0.25, 0.65, 0.10)) * vec3<f32>(1.04, 0.82, 0.33), colour_there, before.y);
+    // It is torn there, or its top would be round like a cloud's.
+    let torn = smoothstep(0.22, 0.68, noise(vec3<f32>(in.grit * 0.37 + 40.0, 2.5)));
+    cover *= mix(1.9 * torn * exp(-in.flew / 4.5) * (1.0 - smoothstep(7.0, 12.0, in.flew)), 1.0, before.y);
+    // One puff alone is never solid, or it would be a pale ball.
+    cover = min(cover, mix(1.0, 0.5, smoothstep(50.0, 110.0, in.at.w)));
+    var colour = mix(in.gold, colour_there, before.y);
     if sand.soft.w < 0.5 {
         colour = encode_22(min(colour, vec3<f32>(1.0)));
     }
