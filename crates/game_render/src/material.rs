@@ -4326,8 +4326,12 @@ impl Material for OdysseyMaterial {
                 }
                 canonicalize_shader_defs(&mut fragment.shader_defs);
             }
-            let fragment_reads = descriptor.fragment.is_some()
-                && (key.motion_only || key.cut || key.sided || write_surface_id);
+            let fragment_reads = descriptor.fragment.as_ref().is_some_and(|fragment| {
+                fragment
+                    .shader_defs
+                    .iter()
+                    .any(|def| main_shader::PREPASS_MATERIAL_READS.contains(&shader_def_name(def)))
+            });
             // `draw_without` has a draw function for Bevy's opaque prepass phase only.
             let other_phase = mesh_key.intersects(
                 bevy::pbr::MeshPipelineKey::MAY_DISCARD

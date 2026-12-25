@@ -10,8 +10,7 @@
 // normal.
 //
 // A solid surface has no material here (`prepass_material.rs`). A new read of
-// the material needs its switch in `fragment_reads` of
-// `OdysseyMaterial::specialize`.
+// the material needs its switch in `main_shader::PREPASS_MATERIAL_READS`.
 
 import bevy_pbr::prepass::io::VertexOutput;
 @if(PREPASS_FRAGMENT && !(COMPUTE_SHADOW_RAYS && NORMAL_PREPASS && MOTION_VECTOR_PREPASS)) import bevy_pbr::prepass::io::FragmentOutput;

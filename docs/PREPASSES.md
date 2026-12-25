@@ -18,8 +18,8 @@ shader reads nothing of it there (`crates/game_render/src/prepass_material.rs`).
 Surfaces with holes, two-sided cross-fades, swaying pieces, particles and
 motion proxies keep their material. So does every surface while the traced
 shadows of Ultra read it. A shader edit that reads the material in one more
-case must also change `OdysseyMaterial::specialize`. Otherwise wgpu refuses
-the pipeline.
+case must also add its switch to `main_shader::PREPASS_MATERIAL_READS`.
+Otherwise wgpu refuses the pipeline.
 
 ## Why the depth prepass exists
 
