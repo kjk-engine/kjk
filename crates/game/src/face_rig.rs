@@ -10,6 +10,7 @@ mod gaze;
 pub mod life;
 pub mod solve;
 mod take;
+mod trunk;
 pub mod wrinkles;
 
 use std::time::Instant;
@@ -20,6 +21,7 @@ use bevy::camera::{Camera, Projection};
 use bevy::prelude::*;
 use fmt_odyssey::lip::Lip;
 
+use crate::scene::{SceneContent, SceneModel};
 use crate::sim_host::PresentedSnapshot;
 use crate::speech::{Envelope, Visemes};
 use crate::transforms::Transforms;
@@ -282,6 +284,8 @@ pub struct FaceRig {
     felt_by: f32,
     laughter: Laughter,
     laugh_moves: LaughMoves,
+    /// The body below the head, once a laugh has looked for it.
+    trunk: Option<trunk::Trunk>,
     /// The smile that began or ended last, whether it began, and when the
     /// face was first posed after that.
     smile: Option<(bool, Option<f64>)>,
@@ -492,6 +496,7 @@ impl FaceRig {
             feels: None,
             felt_by: 0.0,
             laughter: Laughter::default(),
+            trunk: None,
             laugh_moves: {
                 let of = |names: &[&str]| {
                     (names.iter())
@@ -890,6 +895,18 @@ impl FaceRig {
         }
     }
 
+    /// How the laugh moves the trunk (degrees to the left, up, and tilted) and
+    /// lifts the left and the right shoulder (metres). None for a face that
+    /// does not laugh.
+    fn laughs_below(&self) -> Option<([f32; 3], [f32; 2])> {
+        let (by, laugh) = self.laughter.now(self.seed)?;
+        let by = by * self.life.saccades.clamp(0.0, 1.0);
+        Some((
+            laugh.trunk.map(|turn| turn * by),
+            laugh.shoulders.map(|up| up * by),
+        ))
+    }
+
     /// Poses the eyes and the face bones. `seconds` is the time that blinks
     /// and eye movements go by.
     pub fn pose(&mut self, seconds: f64, transforms: &mut impl Transforms) {
@@ -980,7 +997,10 @@ impl FaceRig {
                 (moves.shakes.iter().zip(laugh.shakes)).zip(LAUGH_SHAKES)
             {
                 for &at in controls {
-                    self.weights[at] *= 1.0 + awake * by * most * (shakes - 0.4);
+                    // Past its full strength a muscle folds the skin.
+                    let shaken = 1.0 + awake * by * most * (shakes - 0.4);
+                    let weight = self.weights[at];
+                    self.weights[at] = (weight * shaken).min(weight.max(1.0));
                 }
             }
             for (controls, strength) in [
@@ -1202,7 +1222,8 @@ impl FaceRig {
     }
 
     /// The face's own blink at `seconds`. People keep their eyes open while a
-    /// smile comes up, and blink as it fades.
+    /// smile comes up, and blink as it fades. A laughing face does not blink,
+    /// because its eyes are narrow and would seem to open again and again.
     fn own_blink(&mut self, seconds: f64, rate: f32) -> Option<life::Blink> {
         let blink = life::blink(self.seed, seconds, rate);
         if rate <= 0.0 {
@@ -1217,10 +1238,12 @@ impl FaceRig {
             self.smile = None;
             return blink;
         }
-        let quiet = if *begins {
-            SMILE_STARES_S
-        } else {
+        let quiet = if !*begins {
             SMILE_ENDS_S
+        } else if self.feels == Some(Emotion::Laughing) {
+            f64::INFINITY
+        } else {
+            SMILE_STARES_S
         };
         let own = blink.filter(|blink| blink.since < since || blink.since >= since + quiet);
         if *begins || own.is_some() {
@@ -1333,7 +1356,8 @@ impl Plugin for FaceRigPlugin {
                 .after(crate::scene::OwnFxDrawn)
                 .after(crate::loose_parts::PosesBones)
                 .before(bevy::transform::TransformSystems::Propagate),
-        );
+        )
+        .add_systems(Last, rest_trunks);
     }
 }
 
@@ -1370,6 +1394,18 @@ type Cameras<'w, 's> = Query<
     ),
 >;
 
+/// Gives the bodies of laughing people the pose of their clips again. What is
+/// drawn was worked out from the pose before that.
+fn rest_trunks(mut rigs: Query<&mut FaceRig>, mut transforms: Query<&mut Transform>) {
+    for mut rig in &mut rigs {
+        if rig.trunk.is_some()
+            && let Some(trunk) = &mut rig.bypass_change_detection().trunk
+        {
+            trunk.rest(&mut transforms);
+        }
+    }
+}
+
 /// Poses every face that a camera sees. A head that is hidden, out of sight
 /// or far off keeps the pose it has.
 fn pose_faces(
@@ -1380,7 +1416,12 @@ fn pose_faces(
     ),
     cameras: Cameras,
     places: Query<&GlobalTransform>,
-    mut rigs: Query<(&mut FaceRig, Option<&InheritedVisibility>)>,
+    (parents, models, content): (
+        Query<&ChildOf>,
+        Query<&SceneModel>,
+        Option<Res<SceneContent>>,
+    ),
+    mut rigs: Query<(Entity, &mut FaceRig, Option<&InheritedVisibility>)>,
     mut transforms: Query<&mut Transform>,
     mut cost: ResMut<FaceCost>,
 ) {
@@ -1405,7 +1446,7 @@ fn pose_faces(
             own.map_or_else(|| global.translation(), |own| own.translation)
         });
     let (mut heads, mut posed) = (0, 0);
-    for (mut rig, visible) in &mut rigs {
+    for (root, mut rig, visible) in &mut rigs {
         heads += 1;
         if rig.by_hand.is_none() {
             rig.advance(time.delta_secs());
@@ -1460,6 +1501,15 @@ fn pose_faces(
                 Some((eyes, turner.unwrap_or(eyes)))
             });
             rig.pose(seconds, &mut transforms);
+            if let Some((turn, up)) = rig.laughs_below() {
+                if !(rig.trunk.as_ref()).is_some_and(|trunk| trunk.stands(&transforms)) {
+                    rig.trunk = (content.as_ref())
+                        .and_then(|content| trunk::Trunk::under(root, &parents, &models, content));
+                }
+                if let Some(trunk) = &mut rig.trunk {
+                    trunk.shake(turn, up, &mut transforms);
+                }
+            }
         }
     }
     *cost = FaceCost {
