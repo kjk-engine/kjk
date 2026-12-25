@@ -60,6 +60,7 @@ designs, and `python item_list.py open` lists the ones that are not finished.
    in this frame. `$Q --gb 3 -- $PY closeup.py h_m out.png -1 0 1.3 0 0.9` draws the fine form with its colours. `$PY overpaint.py views h_m k1_01`
    draws the finished garment and the original from the same six places.
    `$PY buried.py h_m 4` lists parts that come through a part which lies on them. It is a report without a limit, so look at each pair in a picture.
+   `$PY folded.py e_f` lists the triangles of plates and other stiff parts that are folded over. It is also a report without a limit.
 5. Compare every part with the original from all four sides, and correct the outlines until number, form, place and colour match.
 
 ## Clothing, pockets and belts of an armor
@@ -269,6 +270,19 @@ The colours of a look may change after its pictures were painted, for example wh
 pictures below the paintings with the colours of today and finds such parts (`older`). There it takes the colour of the painting and not a
 factor on a colour that no longer exists. When the painter gave a part of one colour another hue, that hue wins (`another_hue`). Each sewn
 stripe has a colour of its own in `outfits/looks`, such as `arm_piping/yellow_stripe`.
+
+A painter sometimes gives one part a wrong colour in one of the pictures. The field `unpainted_in` in the first look of the outfit file then
+names the look and the parts that keep their own material there. A name with a stroke, such as `vest/piping`, means one material on one part.
+The colour of such a part can be written down in `by_hand`:
+
+    "unpainted_in": {"k1_02": ["suit", "upper_suit", "vest/piping"]},
+    "by_hand": {"k1_02": {"vest/piping": [0.48, 0.33, 0.13]}}
+
+A dot of the mesh that lies more than 3 mm below another part in a picture takes nothing from this picture. A plate lies only a few
+millimetres above the leather, and without this rule its colour came out on the leather beside it.
+
+A detail with the field `looks`, such as `"looks": ["k1_02", "k1_07"]`, is only drawn in these looks. The belt that runs over the front panel
+of the woman's E uses it, because only four of the ten originals have a belt there.
 
 Some looks have lamps, such as the blue tubes on the chest of C look 7. The field `lights` in the first look of the outfit file names the
 look, the parts with lamps and the colour of the light. Bright dots with this hue on these parts then glow in their painted colour:

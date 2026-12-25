@@ -28,6 +28,9 @@ detail are then millimetres to the right of this point and above it. Only the fa
     seam     a flat sewn seam: a strip of doubled cloth, `width` wide, with stitches along both sides
     fray     loose threads at the edge of cloth, about `width` wide
 
+A detail with `looks`, such as "looks": ["k1_03", "tsl_09"], is only drawn in these looks. It is for a thing that only some of the originals
+have, such as a belt that runs over a plate. In the other details `looks.py` finds out which looks have them.
+
 The layers of a robe, such as "skirt" or "lapel", have no chart of their own. They take `inset` alone, or `on` with the name of a limb.
 A layer can consist of two kinds of cloth, such as a tunic with other sleeves. `only` keeps a detail on some limbs, so an outline around the
 arm does not reach the chest: {"in": "tunic", "on": "upperarm", "only": ["upperarm", "forearm", "hand"], "do": "step", "height": 0, "material":
@@ -286,7 +289,8 @@ def by_colour(c: Canvas, kind: str, i: torch.Tensor, p: dict, look: dict):
 def paint(c: Canvas, look: dict) -> None:
     """All materials of a look, from the relief to the wear."""
     colours = look["materials"]
-    later = relief(c, look.get("details", []))
+    here = look["name"].removesuffix("_clean")
+    later = relief(c, [d for d in look.get("details", []) if here in d.get("looks", [here])])
     c.settle()
     for k, kind in enumerate(c.kinds):
         i = torch.nonzero(c.kind == k)[:, 0]

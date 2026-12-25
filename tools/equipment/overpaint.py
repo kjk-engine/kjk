@@ -58,6 +58,7 @@ FADE = 0.22              # A picture counts less and less this close to its bord
 STEEP = {False: (0.25, 0.75), True: (0.15, 0.5)}
 ENOUGH = {False: (0.02, 0.25), True: (0.0008, 0.008)}
 GO_OUT = 0.12            # So softly the painting on the suit ends where the lower pictures are missing, in metres. A plate goes on by itself.
+COVERED = 0.0015, 0.003  # A dot that lies this far below another part in a picture, in metres, begins to be hidden, and is hidden.
 OURS = 0.85              # How much the surroundings of our own lines decide there. A painted line is never at exactly the same dot as ours.
 GOES_ON = 0.16           # So far the pattern of a plate goes on where no picture shows it, in metres.
 SHINE = 0.045            # The most white shine that a matt or half matt plate shows in our pictures in the middle, as a share of white paint.
@@ -200,9 +201,10 @@ class Seen:
         key = lambda x, n, k: np.c_[x, 0.004 * n, 0.5 * k]  # noqa: E731
         tree = core.B.cKDTree(key(pos, self.nor.cpu().numpy(), part))
         far, near = tree.query(key(*to, c.part.cpu().numpy()), k=4, workers=-1, distance_upper_bound=reach)
-        # A place without a dot inside of the reach has an endless distance, and it counts nothing.
-        near, w = T(near.clip(0, len(pos) - 1), torch.long), 1 / (T(np.minimum(far, 1e6)) + 1e-5) ** 2
-        w = w / w.sum(1, keepdim=True)
+        # A place without a dot inside of the reach has an endless distance, and it counts nothing. A dot that finds none at all gets no paint.
+        # It would else take everything from the last dot of the list, because that is the number that the search gives for a missing one.
+        near, w = T(near.clip(0, len(pos) - 1), torch.long), T(np.where(np.isfinite(far), 1 / (np.minimum(far, 1e6) + 1e-5) ** 2, 0.0))
+        w = w / w.sum(1, keepdim=True).clamp_min(1e-12)
         KEPT.update(mark=mark.digest(), found=(near, w, ramp(T(np.minimum(far[:, 0], 1.0)), reach, reach / 2)))
         return KEPT["found"]
 
@@ -338,6 +340,11 @@ def gather(name: str, look: dict | None, auto: bool) -> tuple:
             near.scatter_reduce_(0, at, q[:, 2], "amin")
             face = (c.nor @ T(eye)).clamp_min(0)
             free = ramp((q[:, 2] - near[at]) * 4, 0.012, 0.005)
+            if auto:
+                # A plate lies only a few millimetres above the leather. Without this step the hidden leather takes the colour of the plate, and
+                # `go_on` brings that colour out again beside the plate.
+                top = torch.full_like(near, -9).scatter_reduce_(0, at, torch.where(q[:, 2] <= near[at], T(c.part), -9.0), "amax")
+                free = free * torch.where(top[at] == T(c.part), 1.0, ramp((q[:, 2] - near[at]) * 4, COVERED[1], COVERED[0]))
             grid = torch.stack([x / part * 2 - 1, y / big * 2 - 1], 1)[None, None]
             take = lambda a, grid=grid: torch.nn.functional.grid_sample(T(a).permute(2, 0, 1)[None], grid, mode="bicubic", align_corners=False)[0, :, 0].T  # noqa: E731
             # A picture that looks straight at the surface counts more.
@@ -562,9 +569,11 @@ def lay_whole(c: Canvas, look: dict) -> None:
     if a.shape[0] != c.size:
         a = cv2.resize(a, (c.size, c.size), interpolation=cv2.INTER_AREA if a.shape[0] > c.size else cv2.INTER_LINEAR)
     a = T(a)[c.index >= 0]
-    for n in look.get("unpainted", ["glove"]):
+    for n in [*look.get("unpainted", ["glove"]), *look.get("unpainted_in", {}).get(look["name"], [])]:
         # A place without paint takes neither the painting nor its change of colour.
         bare = bare_of_paint(c, n)
+        if n in look.get("unpainted_in", {}).get(look["name"], []) and not bool(bare.any()):
+            raise SystemExit(f"{c.name}, {look['name']}: `unpainted_in` names {n}, but no part and no material has this name")
         a[bare, 3] = 0
         a[bare, 10:13] = 0
     d, sure, more, old, hue, lent = a[:, :3], a[:, 3].clamp(0, 1), a[:, 4:7], a[:, 7:10], a[:, 10:13], a[:, 13:]
@@ -616,7 +625,11 @@ def lay_whole(c: Canvas, look: dict) -> None:
 def bare_of_paint(c: Canvas, name: str) -> torch.Tensor:
     """The dots of a part or of a material that keep their plain colour. The first look of an outfit file names them with
     `"unpainted": ["glove", "scarf"]`, and without this field it is only the gloves. A painter never meets the edge between a plate and the thin
-    cloth below it exactly, so the colour of the plate would lie on the cloth in patches."""
+    cloth below it exactly, so the colour of the plate would lie on the cloth in patches. `"unpainted_in": {"k1_02": ["suit"]}` adds more names
+    for one look, for example when the painter gave the suit another colour in one of the pictures. `vest/piping` is one material on one part."""
+    if "/" in name:
+        part, kind = name.split("/")
+        return bare_of_paint(c, part) & (c.kind == c.kinds.index(kind)) if kind in c.kinds else torch.zeros(c.n, dtype=torch.bool, device=DEV)
     parts = [k for k, n in enumerate(c.names) if name in (n, n[:-2] if n[-2:] in ("_l", "_r") else n)]
     mine = torch.isin(c.part.long(), T(parts, torch.long))
     return mine | (c.kind == c.kinds.index(name)) if name in c.kinds else mine
