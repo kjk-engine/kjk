@@ -193,7 +193,7 @@ The unticked entries of the checklist belong to this list as well. Many of them 
 
 The owner paused this work on 26 December 2026. The code is in the shared branch, but these steps of the goal are not done.
 
-- The three movement tests passed on 25 December 2026 with an older state of the correction. They have to run again with the present code.
+- The three movement tests pass with the present code (`firing_motion` 40 checks, `foot_planting` 14, `saber_styles` 13). The other approved tests were not run after the merge with `main`.
 - The whole measurement of all 7,836 pairs of a clip and a body is out of date. The modern clips and Jedi Academy were measured on 25 December 2026 with a state that is only a few changes older. Of the 104 pairs with modern clips, 89 passed, 10 were listed with a cause and 5 were open. Of the 2,814 pairs of Jedi Academy, 2,048 passed, 634 were listed and 132 were open. KOTOR 1 and KOTOR 2 have to be measured again.
 - `docs/BODY-MOTION-PLAN.md` still holds the older numbers.
 - The last changes were measured but not filmed: the left arm leaves the body after the right arm has its place, the hilt gives way to the heel of the hand once more at the end, and a planted foot may stay up to 15 cm from its place in the clip instead of 12 cm.
