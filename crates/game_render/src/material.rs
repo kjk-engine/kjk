@@ -2728,6 +2728,7 @@ impl OdysseyMaterial {
             ground,
             sand_relief: ground && !self.wall && self.sand_relief,
             sand_wind: ground && self.sand_wind,
+            hide: !particles && self.params.diffuse.w >= HIDE,
             rock_wall: ground && self.wall,
             own_surface: ground && self.wall && self.own_surface,
             bark: ground && self.wall && self.bark,
@@ -2855,6 +2856,9 @@ impl OdysseyMaterial {
         mat.ground = spec.ground;
         mat.sand_relief = spec.sand_relief;
         mat.sand_wind = spec.sand_wind;
+        if spec.hide {
+            mat.params.diffuse.w = HIDE;
+        }
         mat.wall = spec.rock_wall;
         mat.own_surface = spec.own_surface;
         mat.bark = spec.bark;
@@ -4348,6 +4352,8 @@ pub(crate) struct WarmupSpec {
     /// The material's ground is sand with a wind
     /// (`OdysseyMaterial::sand_wind`).
     pub sand_wind: bool,
+    /// The material is a creature's hide (`HIDE`).
+    pub hide: bool,
     /// The material's ground is a rock wall (`OdysseyMaterial::wall`).
     pub rock_wall: bool,
     /// The material's rock is its own texture
@@ -4356,6 +4362,13 @@ pub(crate) struct WarmupSpec {
     /// The material's rock is the area's bark (`OdysseyMaterial::bark`).
     pub bark: bool,
 }
+
+/// `params.diffuse.w` of a creature's hide, whose skin map holds its
+/// roughness and whose creases follow the pose.
+pub const HIDE: f32 = 4.0;
+/// `params.diffuse.w` of a rigid part of a creature with a hide: its lids and
+/// its eyes, whose light is their own (`odyssey_hide.wesl`).
+pub const HIDE_PART: f32 = 5.0;
 
 /// The flags a substitute may change (`OdysseyMaterial::substituted`): the
 /// surface's own flags and the roughness and metalness map's.
@@ -4400,6 +4413,7 @@ impl WarmupSpec {
             ground: false,
             sand_relief: false,
             sand_wind: false,
+            hide: false,
             rock_wall: false,
             own_surface: false,
             bark: false,
@@ -4442,6 +4456,8 @@ pub struct OdysseyKey {
     /// The shaders hold the fitted lights (`kjk_game::light_mode::in_shaders`) as
     /// the material is prepared.
     fitted: bool,
+    /// The first sun shines through a stencil (`SUN_STENCIL`).
+    sun_stencil: bool,
     /// Enhanced lighting is active (`rolloff::enhanced_in_shaders`), gating
     /// the ray-query shader variant so Classic + TAA stays on the main shader.
     enhanced: bool,
@@ -4507,6 +4523,9 @@ pub struct OdysseyKey {
     /// Its ground is sand with a wind (`OdysseyMaterial::sand_wind`,
     /// `SAND_WIND`).
     sand_wind: bool,
+    /// It is a creature's hide (`HIDE`), under Enhanced lighting alone
+    /// (`HIDE_SURFACE`).
+    hide: bool,
     /// Its ground is a rock wall (`OdysseyMaterial::wall`), and its variant
     /// holds the rock wall's code and not the floor's (`ROCK_WALL`).
     rock_wall: bool,
@@ -4597,6 +4616,7 @@ impl OdysseyKey {
             water: material.params.flags & WATER != 0,
             ocean_shore: material.params.flags & (OPAQUE_WATER | SHORE_WATER) != 0,
             fitted: kjk_game::light_mode::in_shaders(),
+            sun_stencil: enhanced && !particles && kjk_game::light_mode::sun_stencil_in_shaders(),
             enhanced,
             traced: kjk_game::render_options::traced_in_shaders(),
             rt_direct: kjk_game::render_options::rt_direct_in_shaders()
@@ -4657,6 +4677,7 @@ impl OdysseyKey {
                 && !material.wall
                 && material.sand_relief,
             sand_wind: enhanced && !particles && material.ground && material.sand_wind,
+            hide: enhanced && !particles && material.params.diffuse.w >= HIDE,
             rock_wall: enhanced && !particles && material.ground && material.wall,
             own_surface: enhanced
                 && !particles
@@ -5317,6 +5338,9 @@ impl Material for OdysseyMaterial {
                     fragment.shader_defs.push("LIGHT_TERMS".into());
                 }
             }
+            if key.sun_stencil {
+                fragment.shader_defs.push("SUN_STENCIL".into());
+            }
             if use_rays && key.rt_direct && !key.non_room && !key.particles {
                 fragment.shader_defs.push("RT_DIRECT_SHADING".into());
             }
@@ -5366,6 +5390,9 @@ impl Material for OdysseyMaterial {
             }
             if key.sand_wind {
                 fragment.shader_defs.push("SAND_WIND".into());
+            }
+            if key.hide {
+                fragment.shader_defs.push("HIDE_SURFACE".into());
             }
             if key.sand_relief {
                 fragment.shader_defs.push("SAND_RELIEF".into());

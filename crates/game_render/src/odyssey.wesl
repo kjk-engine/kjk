@@ -83,6 +83,13 @@ import kjk::odyssey_ambient::{
     LIGHTMAP_OCCLUDED, ambient_open, apply_dark_room_lift, dark_room_light, room_light_kept
 };
 @if(!NON_ROOM_SURFACE && !COMPUTE_SHADOW_RAYS) import kjk::odyssey_room_shadow::{room_shadow};
+@if(HIDE_SURFACE && HAS_HEIGHT_MAP) import kjk::odyssey_hide::{hide_pores};
+@if(HIDE_SURFACE) import kjk::odyssey_hide::{
+    HIDE_PAINT_SOFT, hide_bare, hide_cosines, hide_film, hide_glow, hide_mirror_lamp, hide_mirror_room, hide_own_shadow,
+    hide_dark, hide_paint, HIDE_PORE_DARK, hide_lost_spread, hide_pore_spread, hide_ready_shine, hide_shine_tint, hide_hue, hide_spread,
+    hide_pore, hide_roughness, hide_shut, hide_soaked, hide_broad, hide_damp, hide_film_of, hide_damp_of, HIDE_FORM, hide_soft, hide_soft_level, hide_squeezed, lid_room_shine,
+    lid_shine, on_body
+};
 import kjk::odyssey_fight_lights::{
     add_fight_light, combat_lights_fused, fight_highlights, fight_highlights_pbr
 };
@@ -91,6 +98,7 @@ import kjk::odyssey_fitted_lights::{FITTED_BOUNCE};
     character_lamp_limit, fitted_lights, fitted_room_scale, fitted_visibility
 };
 import kjk::odyssey_brdf::{ggx_spec, pbr_specular_scale};
+@if(SUN_STENCIL) import kjk::odyssey_sun_stencil::{sun_stencil};
 @if(HAS_PAINT_COAT || WET_SURFACE) import kjk::odyssey_brdf::{
     COAT_SSR, ROCK_FILM_LAMP_GLINT, coat, rock_film_glint, rock_film_glint_at, rock_film_sky_glint
 };
@@ -571,16 +579,34 @@ struct SurfaceLight {
     shine: vec3<f32>,
 }
 
-fn skin_light(n: vec3<f32>, smooth_n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, skin: vec3<f32>) -> SurfaceLight {
+// `skin.a` is the roughness of a creature's hide. A person's skin does not read it.
+fn skin_light(n: vec3<f32>, smooth_n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, skin: vec4<f32>) -> SurfaceLight {
     let nl = dot(n, l);
     // Average the cosine over a finite spread of incident directions.
     // The quadratic joins the unfiltered cosine with the same slope.
-    let soft_n = safe_normalize(mix(n, smooth_n, 0.75), n);
+@if(HIDE_SURFACE) {
+    // Steep creases lit by two normals split into red and green specks.
+    let softness = 0.12;
+} @else {
+    let softness = 0.75;
+}
+    let soft_n = safe_normalize(mix(n, smooth_n, softness), n);
+@if(HIDE_SURFACE) {
+    var cosine = vec3<f32>(dot(soft_n, l), nl, nl);
+    if on_body() {
+        cosine = hide_cosines(n, l);
+    }
+} @else {
     let cosine = vec3<f32>(dot(soft_n, l), nl, nl);
+}
     let width = vec3<f32>(0.54, 0.46, 0.45) * (1.0 + 0.3 * skin.r);
     let edge = max(width - abs(cosine), vec3<f32>(0.0));
     let spread = edge * edge / (4.0 * width);
+@if(HIDE_SURFACE) {
+    let profile = vec3<f32>(skin_diffusion(cosine.r, skin.r).r, skin_diffusion(cosine.g, skin.r).gb);
+} @else {
     let profile = vec3<f32>(skin_diffusion(cosine.r, skin.r).r, skin_diffusion(nl, skin.r).gb);
+}
     // Combine the two lifts without adding the full overlap twice.
     let direct = max(cosine, vec3<f32>(0.0));
     let scatter = max(profile - direct, vec3<f32>(0.0));
@@ -591,7 +617,19 @@ fn skin_light(n: vec3<f32>, smooth_n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, ski
     let fresnel = 0.028 + 0.972 * pow(1.0 - saturate(dot(v, h)), 5.0);
     // Each Blinn lobe carries the same energy before mixing.
     let lobes = mix(3.0 * pow(nh, 22.0), 18.0 * pow(nh, 142.0), 0.10);
-    let shine = skin.b * skin.b * fresnel * lobes * saturate(nl);
+    var shine = skin.b * skin.b * fresnel * lobes * saturate(nl);
+@if(HIDE_SURFACE) {
+    if on_body() {
+        shine = hide_mirror_lamp(n, smooth_n, v, l, skin.a);
+    } else {
+        shine = skin.b * skin.b * lid_shine(n, smooth_n, v, l, skin.a);
+    }
+}
+@if(HIDE_SURFACE) {
+    if on_body() {
+        return SurfaceLight(diffuse + through, shine * hide_shine_tint());
+    }
+}
     return SurfaceLight(diffuse + through, vec3<f32>(shine));
 }
 
@@ -679,7 +717,7 @@ fn eye_reflection(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>) -> f32 {
 // already prepared for this fragment.
 fn lamp_response(
     n: vec3<f32>, geom: vec3<f32>, v: vec3<f32>, l: vec3<f32>, facing: f32,
-    pbr: PbrProps, mapped: bool, skin_on: bool, skin: vec3<f32>, eye_on: bool, eye: Eye,
+    pbr: PbrProps, mapped: bool, skin_on: bool, skin: vec4<f32>, eye_on: bool, eye: Eye,
 ) -> SurfaceLight {
     if skin_on {
         return skin_light(n, geom, v, l, skin);
@@ -1059,8 +1097,12 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
     }
 }
 }
-@if(ENHANCED_LIGHTING || WATER_SURFACE) {
     var squeeze = 0.0;
+@if(HIDE_SURFACE) {
+    var rest_dx = vec3<f32>(0.0);
+    var rest_dy = vec3<f32>(0.0);
+}
+@if(ENHANCED_LIGHTING || WATER_SURFACE) {
     var dp1 = vec3<f32>(0.0);
     var dp2 = vec3<f32>(0.0);
     var duv1 = vec2<f32>(0.0);
@@ -1071,6 +1113,10 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
 @if(VERTEX_COLORS) {
         if params.diffuse.w == 4.0 {
             squeeze = fold_squeeze(dp1, dp2, dpdx(in.color.rgb), dpdy(in.color.rgb));
+@if(HIDE_SURFACE) {
+            rest_dx = dpdx(in.color.rgb);
+            rest_dy = dpdy(in.color.rgb);
+}
         }
 }
         duv1 = dpdx(uv_surface);
@@ -1118,6 +1164,11 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
 @if(HAS_LIGHTMAP_TEX) {
     if enhanced && (params.flags & HAS_LIGHTMAP) != 0u {
         lightmap_texel = sample_lightmap_bicubic(uv2, dlm_x, dlm_y, lightmap_texel);
+@if(SUN_STENCIL) {
+        if lightmap_texel.a > 0.0 {
+            lightmap_texel.a *= sun_stencil(in.world_position.xyz);
+        }
+}
     }
 }
 }
@@ -1137,8 +1188,42 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
     if pbr_on && raw_has_normal && (params.flags & (HAS_BUMPMAP | HAS_NORMAL_MAP)) != 0u {
         shade_normal = compute_shading_normal(geom_normal, uv, bump_texel, dp1, dp2, duv1, duv2);
         // Squeezed skin creases deeper, and stretched skin smooths out.
+@if(HIDE_SURFACE) {
+        // Stretched hide keeps most of its wrinkles: the fat under it moves, and the skin slides.
+        let crease = clamp(1.0 + select(2.0, 5.0, squeeze > 0.0) * squeeze, 0.6, 2.0);
+} @else {
         let crease = max(1.0 + FOLD_DEPTH * squeeze, 0.15);
+}
         shade_normal = safe_normalize(geom_normal + (shade_normal - geom_normal) * crease, geom_normal);
+@if(HIDE_SURFACE) {
+        if on_body() {
+            let dims = vec2<f32>(textureDimensions(bump_normal_texture, 0));
+            let tx = duv1 * dims;
+            let ty = duv2 * dims;
+            let level = 0.5 * log2(max(max(dot(tx, tx), dot(ty, ty)), 1e-8));
+            let metres = sqrt(length(cross(dp1, dp2)) / max(abs(tx.x * ty.y - tx.y * ty.x), 1e-12));
+            let soft_level = hide_soft_level(metres, level);
+            let wide = textureSampleLevel(bump_normal_texture, base_sampler, uv, soft_level);
+            // Light that spreads in the skin softens its paint as well as its relief.
+            // Even hide seen at a slant is squeezed into short strokes, like fur. So its fine wrinkles and marks fade there.
+            let slant = 1.0 - smoothstep(0.12, 0.64, dot(geom_normal, normalize(view.world_position - in.world_position.xyz)));
+            hide_paint = mix(vec3<f32>(1.0), (textureSampleLevel(base_texture, base_sampler, uv, soft_level).rgb + 0.02)
+                / (textureSampleBias(base_texture, base_sampler, uv, view.mip_bias).rgb + 0.02), mix(HIDE_PAINT_SOFT, 1.0, slant));
+            // The light that spreads under a bump fills its dark side.
+            hide_soft = safe_normalize(mix(geom_normal, compute_shading_normal(geom_normal, uv, wide, dp1, dp2, duv1, duv2), 0.5), geom_normal);
+            // The large shape, for the oil and the moisture on him. A smaller mip would show the triangles.
+            let form = textureSampleLevel(bump_normal_texture, base_sampler, uv, max(level, log2(max(HIDE_FORM / max(metres, 1e-6), 1.0))));
+            hide_broad = safe_normalize(mix(geom_normal, compute_shading_normal(geom_normal, uv, form, dp1, dp2, duv1, duv2), 0.13), geom_normal);
+            hide_pore = 1.0;
+            hide_pore_spread = 0.0;
+            hide_spread = hide_lost_spread(bump_texel.rgb) * crease * crease;
+            shade_normal = safe_normalize(mix(shade_normal, hide_soft, 0.85 * slant), geom_normal);
+            hide_bare = shade_normal;
+@if(VERTEX_COLORS && HAS_HEIGHT_MAP) {
+            shade_normal = hide_pores(shade_normal, in.color.rgb, dp1, dp2, rest_dx, rest_dy, exp2(view.mip_bias), hide_film_of(bump_texel.a));
+}
+        }
+}
     }
 @if(BUILT_SURFACE) {
     if pbr_on && raw_has_normal {
@@ -1725,8 +1810,8 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
 }
     // A lightmapped surface starts from its baked light plus its own glow;
     // anything else from full light. An unlit surface keeps this as it is.
-    let skin_on = enhanced && (params.diffuse.w == 2.0 || params.diffuse.w == 4.0);
-    var skin = vec3<f32>(0.0);
+    let skin_on = enhanced && (params.diffuse.w == 2.0 || params.diffuse.w >= 4.0);
+    var skin = vec4<f32>(0.0);
     var surface_shine = vec3<f32>(0.0);
     let eye_on = enhanced && params.diffuse.w == 3.0;
     var eye: Eye;
@@ -1736,13 +1821,35 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
         shade_normal = eye.iris_n;
     }
     if skin_on {
-        skin = textureSampleBias(pbr_rm_texture, base_sampler, uv, view.mip_bias).rgb;
+        skin = textureSampleBias(pbr_rm_texture, base_sampler, uv, view.mip_bias);
+@if(HIDE_SURFACE) {
+        if on_body() {
+            hide_film = hide_squeezed(hide_film_of(bump_texel.a), squeeze);
+            hide_damp = hide_squeezed(hide_damp_of(bump_texel.a), squeeze);
+        } else {
+            skin.a = hide_roughness(skin.a, dpdx(shade_normal), dpdy(shade_normal));
+        }
+}
         // The creases close, so less light reaches their floor.
-        skin.b = saturate(1.0 - (1.0 - skin.b) * clamp(1.0 + FOLD_DEPTH * squeeze, 0.15, 2.4));
-        if params.diffuse.w == 4.0 {
-            // A closed crease is a warm dark, not black.
+@if(HIDE_SURFACE) {
+        // A fold that the pose squeezes gets a little deeper, and never black.
+        let rest_open = saturate(1.0 - (1.0 - skin.b) * clamp(1.0 + 0.8 * squeeze, 0.7, 1.15));
+}
+        skin.b = saturate(1.0 - (1.0 - skin.b) * clamp(1.0 + FOLD_DEPTH * squeeze, 0.15, 1.7));
+@if(HIDE_SURFACE) {
+        if on_body() {
+            hide_hue = (base.rgb + 0.02) / (dot(base.rgb, LUMA) + 0.02);
+            // Dark red flesh in the mouth and the nostrils is not his blue green back.
+            hide_dark = (1.0 - smoothstep(0.10, 0.34, dot(base.rgb, LUMA))) * (1.0 - smoothstep(1.10, 1.45, hide_hue.r));
+            skin.a = hide_ready_shine(shade_normal, geom_normal, skin.b, skin.a);
+            let shut = hide_shut(rest_open);
+            skin.b *= mix(0.72, 1.0, hide_pore);
+            // A closed crease is a deeper olive. A warm dark drew brown lines like the grain of wood.
+            base = vec4<f32>(hide_soaked(base.rgb * hide_paint * (1.0 - HIDE_PORE_DARK * (1.0 - hide_pore) * (1.0 - hide_film)) * pow(vec3<f32>(skin.b), vec3<f32>(0.13, 0.12, 0.13))) * shut, base.a);
+        } else {
             base = vec4<f32>(base.rgb * pow(vec3<f32>(skin.b), vec3<f32>(0.75, 0.95, 1.05)), base.a);
         }
+}
     }
     var lighting = vec3<f32>(1.0);
     if (params.flags & HAS_LIGHTMAP) != 0u {
@@ -2084,6 +2191,9 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                     }
 }
                     if character || skin_on || eye_on {
+@if(HIDE_SURFACE) {
+                        strength *= hide_own_shadow(position, geom_normal, direction, in.position.xy);
+}
                         let response = lamp_response(normal, geom_normal, view_dir, direction, facing,
                             lamp_pbr, character && mapped, skin_on, skin, eye_on, eye);
                         diffuse_sum += strength * response.diffuse * kept * lamp_diffuse;
@@ -2156,6 +2266,9 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                 }
 }
                 if character || skin_on || eye_on {
+@if(HIDE_SURFACE) {
+                    strength *= hide_own_shadow(position, geom_normal, direction, in.position.xy);
+}
                     let response = lamp_response(normal, geom_normal, view_dir, direction, facing,
                         lamp_pbr, character && mapped, skin_on, skin, eye_on, eye);
                     diffuse_sum += strength * response.diffuse * kept * lamp_diffuse;
@@ -2193,7 +2306,12 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             // live direct fitted lights & twin suns with zero wraparound.
             let hybrid_meta = probe_hybrid_meta(owner);
             var direct_scale = hybrid_meta.x;
-            let sun1_vis = hybrid_meta.y;
+            var sun1_vis = hybrid_meta.y;
+@if(SUN_STENCIL) {
+            // The probes blend a sun's share between places metres apart. The
+            // stencil knows the edge of the light, so it decides alone.
+            sun1_vis = sun_stencil(position);
+}
             let sun2_vis = hybrid_meta.z;
             let model_room = min(u32(hybrid_meta.w + 0.5), VIS_ROOMS);
             var direct_lin = vec3<f32>(0.0);
@@ -2286,7 +2404,12 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                 let energy = dot(total, LUMA);
                 let weakest = min(total.r, min(total.g, total.b));
                 let neutral = smoothstep(0.05, 0.40, weakest / max(energy, 0.0001));
+@if(HIDE_SURFACE) {
+                // Hide keeps the colour of its light.
+                let amount = 0.0;
+} @else {
                 let amount = 0.85 * neutral * smoothstep(0.25, 0.90, energy);
+}
                 total = mix(total, vec3<f32>(energy), amount);
             }
             lighting = encode_22(min(total, vec3<f32>(1.0)));
@@ -2728,7 +2851,13 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
     var colour = lighting * base.rgb;
     var env_shine = vec3<f32>(0.0);
     var has_env_shine = false;
-    if (params.flags & ENVMAP) != 0u {
+@if(HIDE_SURFACE) {
+    // Hide mirrors its env map by itself (`hide_room_shine`), on its body alone.
+    let env_mapped = false;
+} @else {
+    let env_mapped = (params.flags & ENVMAP) != 0u;
+}
+    if env_mapped {
         // Reflection mapping as KOTOR sets it up, done per fragment: the
         // direction from the eye to the point, mirrored about the surface
         // normal, picks the cube map's texel in the game's world (z up), not
@@ -2895,7 +3024,16 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             }
             let eff_weight = cs_weight * tex_glow_keep;
             if eff_weight > 0.01 && dot(geom_normal, cs_dir) > 0.05 {
+@if(HIDE_SURFACE) {
+                // His own shadow (`hide_own_shadow`) does this work on his body. This one has
+                // few steps and still noise, and left a grid of dots there.
+                var raw_cs = 1.0;
+                if !on_body() {
+                    raw_cs = screen_contact_shadow(in.world_position.xyz, geom_normal, cs_dir, in.position.xy);
+                }
+} @else {
                 let raw_cs = screen_contact_shadow(in.world_position.xyz, geom_normal, cs_dir, in.position.xy);
+}
                 contact_vis = mix(1.0, raw_cs, eff_weight);
             }
         }
@@ -2933,7 +3071,16 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
 }
         }
         if cs_weight > 0.01 {
+@if(HIDE_SURFACE) {
+            // His own shadow (`hide_own_shadow`) does this work on his body. This one has
+            // few steps and still noise, and left a grid of dots there.
+            var raw_cs = 1.0;
+            if !on_body() {
+                raw_cs = screen_contact_shadow(in.world_position.xyz, geom_normal, cs_dir, in.position.xy);
+            }
+} @else {
             let raw_cs = screen_contact_shadow(in.world_position.xyz, geom_normal, cs_dir, in.position.xy);
+}
             let tex_glow_keep = 1.0 - smoothstep(0.05, 0.5, max3(self_lit));
             contact_vis = mix(1.0, raw_cs, cs_weight * tex_glow_keep);
         }
@@ -3110,6 +3257,17 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             let level = smoothstep(0.06, 0.72, dot(lighting, LUMA));
             surface_shine += vec3<f32>(eye.exposure * mix(0.045, 0.77, level) * eye.camera_glint);
         }
+@if(HIDE_SURFACE) {
+        let hide_owner = mesh_owner(in.instance_index);
+        let hide_level = decode_22(lighting);
+        if on_body() {
+            surface_shine += hide_mirror_room(hide_owner, shade_normal, geom_normal, view_dir, hide_level, skin.a, skin.b * decode_22(room_kept).g);
+            extra += decode_22(base.rgb) * hide_glow(hide_owner, geom_normal, view_dir, skin.g) * skin.b;
+        } else {
+            surface_shine += lid_room_shine(hide_owner, shade_normal, geom_normal, view_dir, hide_level, skin.a, skin.b);
+            extra += decode_22(base.rgb) * hide_glow(hide_owner, geom_normal, view_dir, skin.g) * skin.b;
+        }
+}
         extra += surface_shine * surface_vis;
         if pbr_on && has_env_shine {
             let ndotv = max(dot(shade_normal, view_dir), 0.0);
@@ -3157,6 +3315,9 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                 rt_sun1_vis = 1.0;
                 rt_sun2_vis = 1.0;
             }
+@if(SUN_STENCIL) {
+            rt_sun1_vis *= sun_stencil(in.world_position.xyz);
+}
 @if(SAND_RELIEF) {
             rt_sun1_vis *= sand_sun(in.world_position.xz, probe_list.sun_way.xyz, sand_base, 0u);
             rt_sun2_vis *= sand_sun(in.world_position.xz, probe_list.sun2_way.xyz, sand_base, 1u);
@@ -3863,6 +4024,11 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             } else {
                 ssr_refl = plain_reflection(pbr);
             }
+@if(HIDE_SURFACE) {
+            // Hide's skin map is no roughness and metal map, and it mirrors
+            // its room by itself.
+            ssr_refl = 0.0;
+}
             // A coat mirrors what is around it, however rough the paint under
             // it is. Its reflection grows with its share, with no edge where
             // a soft paint mask crosses a threshold. On rain's film, the
@@ -3947,6 +4113,11 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             } else if pbr.roughness < 0.34 {
                 ssr_refl = clamp((0.34 - pbr.roughness) * 1.45, 0.0, 0.36);
             }
+@if(HIDE_SURFACE) {
+            // Hide's skin map is no roughness and metal map, and it mirrors
+            // its room by itself.
+            ssr_refl = 0.0;
+}
 @if(HAS_PAINT_COAT) {
             var ssr_rough = pbr.roughness;
             // A coat mirrors what is around it, however rough the paint under

@@ -1889,6 +1889,13 @@ pub fn companion_texture_arc(
 }
 
 impl LoadedScene {
+    /// Whether the area's bake takes no ray-traced direct light under "auto".
+    /// A bake that leaves the suns' direct light out does, unless its sun has a
+    /// stencil: such a room looks the same at every shadow setting.
+    pub fn bake_untraced(&self) -> bool {
+        self.baked && (!self.indirect_bake || self.sky.stencil().is_some())
+    }
+
     /// The lightmap the game's data stores under `name`: the one a baked
     /// lightmap is drawn in the place of (`stored_lightmaps`), or the one
     /// the area draws.

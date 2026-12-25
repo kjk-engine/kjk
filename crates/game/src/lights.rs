@@ -169,6 +169,9 @@ pub struct LightList {
     /// for each light in `lights`, with `w = max3(rgb) * multiplier` so fragment
     /// loops over 32 combat lights execute zero `pow()` calls per pixel.
     pub linear_colors: [Vec4; MAX_LIGHTS],
+    /// The stencil of the first sun (`sky_file::Stencil`), as the shader's
+    /// `LightList` describes it. All 0 without one.
+    pub stencil: [Vec4; 3],
 }
 
 impl Default for LightList {
@@ -189,6 +192,7 @@ impl Default for LightList {
             world_origin: Vec4::ZERO,
             world_phase_xz: Vec4::ZERO,
             linear_colors: [Vec4::ZERO; MAX_LIGHTS],
+            stencil: [Vec4::ZERO; 3],
         }
     }
 }

@@ -94,7 +94,8 @@ fn compute_shading_normal(
     let tangent = dp2perp * duv1.x + dp1perp * duv2.x;
     let bitangent = dp2perp * duv1.y + dp1perp * duv2.y;
     let max_len2 = max(dot(tangent, tangent), dot(bitangent, bitangent));
-    if max_len2 <= 1e-12 {
+    // Close to a creature these are far smaller than the limit, which turned its normal map off.
+    if max_len2 <= select(1e-12, 1e-30, params.diffuse.w == 4.0 || params.diffuse.w == 5.0) {
         return geom_n;
     }
     let inv_max = inverseSqrt(max_len2);

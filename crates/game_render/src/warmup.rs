@@ -253,9 +253,9 @@ fn canonical_surface(surface: Surface) -> Surface {
 
 /// How many flags an `odyssey` pair line has between its surface and its
 /// shape. Each flag is written as 0 or 1. Lines written by older builds,
-/// with 21, 28, 30, 31 or 36 flags, are still read, with the flags they lack off.
-const OLDER_ODYSSEY_FLAGS: [usize; 5] = [21, 28, 30, 31, 36];
-const ODYSSEY_FLAGS: usize = 37;
+/// with 21, 28, 30, 31, 36 or 37 flags, are still read, with the flags they lack off.
+const OLDER_ODYSSEY_FLAGS: [usize; 6] = [21, 28, 30, 31, 36, 37];
+const ODYSSEY_FLAGS: usize = 38;
 
 /// A `WarmupSpec`'s flags, in the order an `odyssey` pair line writes them.
 fn odyssey_flags(spec: WarmupSpec) -> [bool; ODYSSEY_FLAGS] {
@@ -297,6 +297,7 @@ fn odyssey_flags(spec: WarmupSpec) -> [bool; ODYSSEY_FLAGS] {
         spec.own_surface,
         spec.bark,
         spec.sand_wind,
+        spec.hide,
     ]
 }
 
@@ -340,6 +341,7 @@ fn odyssey_spec(surface: Surface, flags: [bool; ODYSSEY_FLAGS]) -> WarmupSpec {
         own_surface,
         bark,
         sand_wind,
+        hide,
     ] = flags;
     WarmupSpec {
         surface,
@@ -377,6 +379,7 @@ fn odyssey_spec(surface: Surface, flags: [bool; ODYSSEY_FLAGS]) -> WarmupSpec {
         ground,
         sand_relief,
         sand_wind,
+        hide,
         rock_wall,
         own_surface,
         bark,
@@ -790,6 +793,7 @@ impl CreatureLight {
             ground: false,
             sand_relief: false,
             sand_wind: false,
+            hide: false,
             rock_wall: false,
             own_surface: false,
             bark: false,

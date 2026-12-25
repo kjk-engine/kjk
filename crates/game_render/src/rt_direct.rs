@@ -222,7 +222,7 @@ fn update_state(
     // them drawn live, so "auto" turns the pass on for it.
     let baked = primary
         .get()
-        .is_some_and(|s| s.baked && !s.indirect_bake);
+        .is_some_and(|s| s.bake_untraced());
     let lighting_mode = lighting
         .as_deref()
         .copied()
