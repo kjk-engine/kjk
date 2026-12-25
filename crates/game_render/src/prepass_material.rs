@@ -26,6 +26,10 @@ use bevy::render::{Render, RenderApp, RenderSystems};
 
 const MATERIAL_GROUP: usize = bevy::pbr::MATERIAL_BIND_GROUP_INDEX;
 
+/// The label of Bevy's `PrepassPipeline::empty_layout`. A material without
+/// bindings has an empty layout too, under its own label.
+const EMPTY_LAYOUT: &str = "prepass_empty_layout";
+
 pub struct PrepassMaterialPlugin;
 
 impl Plugin for PrepassMaterialPlugin {
@@ -46,7 +50,7 @@ impl Plugin for PrepassMaterialPlugin {
 pub(crate) fn leave_out(descriptor: &mut RenderPipelineDescriptor) {
     // The same as Bevy's `PrepassPipeline::empty_layout`, whose bind group
     // `DrawDepthOnlyPrepass` sets here.
-    descriptor.layout[MATERIAL_GROUP] = BindGroupLayoutDescriptor::new("prepass_empty_layout", &[]);
+    descriptor.layout[MATERIAL_GROUP] = BindGroupLayoutDescriptor::new(EMPTY_LAYOUT, &[]);
 }
 
 /// Whether `leave_out` took the material out of the pipeline.
@@ -54,14 +58,13 @@ fn left_out(descriptor: &RenderPipelineDescriptor) -> bool {
     descriptor
         .layout
         .get(MATERIAL_GROUP)
-        .is_some_and(|layout| layout.entries.is_empty())
+        .is_some_and(|layout| layout.label == EMPTY_LAYOUT && layout.entries.is_empty())
 }
 
 /// Gives the meshes that Bevy specialized this frame the draw function
 /// without a material, where their pipeline takes none. Such a mesh is
 /// always in the opaque phase, whose draw function this is: `specialize`
-/// keeps the material of every alpha-tested one, and kjk has no deferred
-/// pass.
+/// keeps the material of every alpha-tested and every deferred one.
 fn draw_without(
     mut specialized: ResMut<SpecializedPrepassMaterialPipelineCache>,
     pipelines: Res<PipelineCache>,

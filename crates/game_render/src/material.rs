@@ -4328,11 +4328,12 @@ impl Material for OdysseyMaterial {
             }
             let fragment_reads = descriptor.fragment.is_some()
                 && (key.motion_only || key.cut || key.sided || write_surface_id);
-            // Bevy queues an alpha-tested surface with its material whatever its shader reads.
-            if !vertex_reads
-                && !fragment_reads
-                && !mesh_key.contains(bevy::pbr::MeshPipelineKey::MAY_DISCARD)
-            {
+            // `draw_without` has a draw function for Bevy's opaque prepass phase only.
+            let other_phase = mesh_key.intersects(
+                bevy::pbr::MeshPipelineKey::MAY_DISCARD
+                    | bevy::pbr::MeshPipelineKey::DEFERRED_PREPASS,
+            );
+            if !vertex_reads && !fragment_reads && !other_phase {
                 crate::prepass_material::leave_out(descriptor);
             }
             return Ok(());
