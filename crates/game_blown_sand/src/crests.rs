@@ -30,7 +30,7 @@ use kjk_game::sky_now::{Reader, SkyNow, SkySet};
 use kjk_game::viewer::LoadedScene;
 
 use crate::edges::Tops;
-use crate::{MOMENT_S, MOMENTS, SHADERS, SandParams};
+use crate::{AreaSand, MOMENT_S, MOMENTS, SHADERS, SandParams};
 
 const WARMUP_KIND: &str = "crest_sand";
 
@@ -115,6 +115,26 @@ fn stretches(
         }
     }
     found
+}
+
+/// Whether the crests of the scene's dunes smoke, and its high edges with them.
+pub(crate) fn smokes(scene: &LoadedScene) -> bool {
+    let gust = scene.ground.as_ref().and_then(|g| g.ground.sand_gust);
+    gust.is_some() && scene.builds.get::<Crests>().is_some()
+}
+
+/// The high edges of the area's `[blown_sand]` table, as stretches.
+fn edges(sand: &AreaSand) -> impl Iterator<Item = (Stretch, [Vec3; 2])> {
+    sand.places.iter().map(|place| {
+        let stretch = Stretch {
+            from: place.from,
+            to: place.to,
+            reach_m: sand.reach_m,
+            strength: sand.strength * place.strength * place.from.distance(place.to),
+            ends: [true, true],
+        };
+        (stretch, place.lit)
+    })
 }
 
 fn dunes(gust: &SandGust, over: Vec2, tops: &Tops, sand: &Tops) -> Vec<Stretch> {
@@ -364,7 +384,9 @@ fn spawn(
         .map(|(count, _)| meshes.add(quads(*count)))
         .collect();
     let to_bevy = game_to_bevy();
-    for (n, s) in crests.stretches.iter().enumerate() {
+    let dunes = (crests.stretches.iter()).map(|s| (*s, [Vec3::ONE; 2]));
+    let edges = scene.builds.get::<AreaSand>().into_iter().flat_map(edges);
+    for (n, (s, lit)) in dunes.chain(edges).enumerate() {
         let wind = to_bevy * gust.wind.extend(0.0);
         let material = materials.add(CrestMaterial {
             params: SandParams {
@@ -372,8 +394,8 @@ fn spawn(
                 to: (to_bevy * s.to).extend((n % 997) as f32),
                 wind: wind.extend(0.0),
                 colour: crests.colour.extend(gust.veil * s.strength),
-                lit1: Vec3::ONE.extend(f32::from(u8::from(s.ends[0]))),
-                lit2: Vec3::ONE.extend(f32::from(u8::from(s.ends[1]))),
+                lit1: lit[0].extend(f32::from(u8::from(s.ends[0]))),
+                lit2: lit[1].extend(f32::from(u8::from(s.ends[1]))),
                 ..SandParams::default()
             },
         });
@@ -438,13 +460,25 @@ fn blow(
         })
         .powf(kjk_game::stored_fill::GAMMA);
     let linear = linear_main_active(lighting.as_deref(), &cameras);
+    let places = (scene.builds.get::<AreaSand>()).map_or(&[][..], |sand| &sand.places);
+    let switch = kjk_game::live_env::var("KJK_BLOWN_SAND");
     for (CrestOf(n), material, mut mesh, mut visibility) in &mut stretches {
-        let Some(s) = crests.stretches.get(*n) else {
-            continue;
+        let dunes = crests.stretches.len();
+        let (at, edge) = match (crests.stretches.get(*n), n.checked_sub(dunes)) {
+            (Some(s), _) => (s.from.midpoint(s.to), false),
+            (None, Some(place)) if place < places.len() => {
+                (places[place].from.midpoint(places[place].to), true)
+            }
+            _ => continue,
         };
-        let at = s.from.midpoint(s.to);
         let blew: [f32; MOMENTS] = std::array::from_fn(|moment| {
-            gust.smoke(at.truncate(), seconds - moment as f32 * MOMENT_S)
+            let then = seconds - moment as f32 * MOMENT_S;
+            match switch.as_deref() {
+                Some("off") if edge => 0.0,
+                Some("on") if edge => 1.0,
+                _ if edge => gust.smoke_off_edge(at.truncate(), then),
+                _ => gust.smoke(at.truncate(), then),
+            }
         });
         let shows = blew.iter().any(|blew| *blew > 0.0);
         if shows && *visibility == Visibility::Hidden {
@@ -471,6 +505,7 @@ fn blow(
             (params.way1, params.sun1, params.way2, params.sun2) = (way1, sun1, way2, sun2);
             // The number of quads tells the shader which of them are dust.
             params.sun1.w = quads as f32;
+            params.sun2.w = f32::from(u8::from(edge));
             params.soft = soft.extend(if linear { 1.0 } else { 0.0 });
             params.blew = std::array::from_fn(|row| Vec4::from_slice(&blew[row * 4..]));
         }
