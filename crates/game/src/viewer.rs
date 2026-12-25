@@ -1635,12 +1635,17 @@ pub fn texture_byte_size(tex: &TextureIr) -> usize {
 /// dimensions, tuning) intact for post-spawn metadata queries such as door
 /// glow classification (`model_fx::glows`).
 pub fn strip_texture_pixels(tex: &mut TextureIr) {
-    tex.mips.clear();
-    tex.mips.shrink_to_fit();
-    tex.faces.clear();
-    tex.faces.shrink_to_fit();
-    tex.frame_mips.clear();
-    tex.frame_mips.shrink_to_fit();
+    drop(take_texture_pixels(tex));
+}
+
+/// `strip_texture_pixels` that leaves it to the caller where the pixels are
+/// dropped. An area has hundreds of megabytes of them.
+pub fn take_texture_pixels(tex: &mut TextureIr) -> impl Send + use<> {
+    (
+        std::mem::take(&mut tex.mips),
+        std::mem::take(&mut tex.faces),
+        std::mem::take(&mut tex.frame_mips),
+    )
 }
 
 /// Approximate heap byte footprint of a [`MeshIr`] for LRU budgeting.

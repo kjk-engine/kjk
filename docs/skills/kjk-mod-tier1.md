@@ -8,6 +8,7 @@ kjk mod new my-mod --template tier1-hybrid --game tsl
 # Or for level/lighting edits (engine_api = "0.4"):
 kjk mod new my-level-mod --template studio --game k1
 ```
+A bare mod ID makes the mod in My mods (`<kjk>/studio/projects/<id>`). An argument with a folder in it, such as `./my-mod`, makes the mod in that folder.
 Key `[mod]` fields:
 - `id`: lowercase `[a-z0-9._-]`, `<= 64` bytes.
 - `version`: SemVer string (`"1.0.0"`).
@@ -20,14 +21,13 @@ Key `[mod]` fields:
 - **Records (`records/*.rec.toml`):** Field-level 2DA/GFF patches keyed by `RecordId` (`<game>:<kind>/<name>`). Never ship full monolithic `.2da` copies when a record patch suffices.
 - **UI Tokens (`ui/tokens.toml`):** Override `UiTokens` colors, spacing, and `numbers.*` (including `dialog_letterbox`). Client-only if no sim capabilities or sim-affecting override files are present.
 
-## 3. Validate, Pack & Sign
+## 3. Validate
 ```bash
-kjk mod check ./my-mod --json
-kjk mod keygen --out ./signing.key.toml
-kjk mod pack ./my-mod --compression deflate --key ./signing.key.toml --json
-kjk mod verify ./my-mod-1.0.0.kjkmod --json
+kjk mod check my-mod --json
 ```
-Mount directly in a profile with `kind = "kjkmod"` — zero disk extraction.
+The mod folder is the finished mod. Profiles load it, and players install it or a `.zip` file of it. `docs/modding-sdk/making-a-mod.md` describes `kjk mod pack` for a player who asks for one signed `.kjkmod` file.
+
+Write `README.md`, `CHANGELOG.md` and the `description` in `mod.toml` again before you say that the mod is finished. They describe the mod for other people. Never write your own name into a file of the mod.
 
 ## 4. Engine API 0.3 and 0.4
 - `engine_api` may be `"0.1"`, `"0.2"`, `"0.3"` or `"0.4"`. Version `"0.3"` is frozen, so later builds of kjk keep every key it defines.

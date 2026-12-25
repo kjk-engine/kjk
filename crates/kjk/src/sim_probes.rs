@@ -50,6 +50,7 @@ const GROUPS: &[Group] = &[
     ("gpu load check", kjk_game::load_check_probes),
     ("video memory", kjk_game::video_memory::probes),
     ("video memory authority", video_memory_authority_probes),
+    ("background pipelines", kjk_game::pipelines::background_probes),
     ("klm lightmap", klm_lightmap_probes),
     ("fitted lights", game_render::fitted_lights::probes),
     ("light probes", kjk_game::light_probes::probes::probes),
@@ -71,6 +72,12 @@ const GROUPS: &[Group] = &[
     ("pbr material", game_render::material::pbr_probes),
     ("phase5 visuals", game_render::material::phase5_probes),
     ("phase6 rt", phase6_rt_probes),
+    (
+        "ray tracing rooms",
+        game_render::ray_structures::room_probes,
+    ),
+    ("background shaders", game_render::stuck_probes),
+    ("worker thread", kjk_game::worker::probes),
     ("visual settings", kjk_game::visual_settings::probes),
     #[cfg(feature = "combat-action")]
     ("item_keys", game_action_hud::pick_view::probes),
@@ -231,6 +238,7 @@ const GROUPS: &[Group] = &[
     ("computer camera feeds", kjk_game::terminal::feed_probes),
     ("debug terminal menu", kjk_game::debug_terminal::probes),
     ("commands", commands::probes::probes),
+    ("script rolls", console::probes::probes),
     #[cfg(feature = "combat-action")]
     ("block reticle view", game_action_hud::block_reticle_view::probes),
     ("equip numbers", kjk_game::character::probes),
@@ -259,6 +267,9 @@ const GROUPS: &[Group] = &[
     ("action point sight", sim::uses::action_point_sight_probes),
     ("untrained skills", sim::stealth::untrained_probes),
     ("tsl force", sim::force_probes::probes),
+    ("classic force", sim::force_probes::classic::probes),
+    ("classic force scripts", crate::classic_force_probes::probes),
+    ("knocked down clips", kjk_game::gait_probes::fall_probes),
     ("force fixes", sim::force_probes::fixes::probes),
     ("power shapes", sim::force_probes::shapes::probes),
     ("force scream", sim::scream_probes::probes),

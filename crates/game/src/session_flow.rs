@@ -44,15 +44,110 @@ pub struct RunContext {
         std::path::PathBuf,
         std::sync::Arc<crate::profile::LoadedProfile>,
     )>,
+    /// The mod manager's active profiles, at most one per game, that load
+    /// more than the game alone. They are played when `profile` is `None`.
+    pub active: Vec<(
+        std::path::PathBuf,
+        std::sync::Arc<crate::profile::LoadedProfile>,
+    )>,
     pub bake: Option<std::path::PathBuf>,
     pub combat_modes: sim::CombatModeRegistry,
 }
 
 impl RunContext {
-    fn loaded_profile(&self) -> Option<std::sync::Arc<crate::profile::LoadedProfile>> {
-        self.profile
-            .as_ref()
-            .map(|(_, profile)| std::sync::Arc::clone(profile))
+    /// The profile that a session of `game` plays, with its file: the
+    /// `--profile` flag's, or else the game's active profile. When the game
+    /// is not known, it is the one active profile, if only one game has one.
+    fn profile_of(
+        &self,
+        game: Option<vfs::Game>,
+    ) -> Option<&(
+        std::path::PathBuf,
+        std::sync::Arc<crate::profile::LoadedProfile>,
+    )> {
+        match (&self.profile, game, self.active.as_slice()) {
+            (Some(explicit), ..) => Some(explicit),
+            (None, Some(game), active) => {
+                (active.iter()).find(|(_, loaded)| loaded.profile.game == game)
+            }
+            (None, None, [only]) => Some(only),
+            (None, None, _) => None,
+        }
+    }
+
+    /// The profile that a session of `game` plays, or that the one active
+    /// profile is when the game is not known.
+    pub fn loaded_profile(
+        &self,
+        game: Option<vfs::Game>,
+    ) -> Option<std::sync::Arc<crate::profile::LoadedProfile>> {
+        self.profile_of(game)
+            .map(|(_, loaded)| std::sync::Arc::clone(loaded))
+    }
+
+    /// The combat mode that the profile of `game` chooses now. It is read
+    /// from the profile's file, or from the loaded profile when kjk cannot
+    /// read the file.
+    pub fn profile_mode(
+        &self,
+        game: Option<vfs::Game>,
+    ) -> Option<crate::profile_mode::ProfileMode> {
+        let (file, loaded) = self.profile_of(game)?;
+        crate::profile_mode::finish_saves();
+        let now = vfs::profile::Profile::from_file(file).ok();
+        let mode = crate::profile_mode::ProfileMode::of(now.as_ref().unwrap_or(&loaded.profile))?;
+        Some(crate::profile_mode::ProfileMode {
+            file: Some(file.clone()),
+            ..mode
+        })
+    }
+
+    /// The profile file that a session of `game` plays, with the profile's
+    /// name: the `--profile` flag's file, or else the game's active profile.
+    /// A game whose active profile loads only the game has none here.
+    pub fn profile_file(&self, game: vfs::Game) -> Option<(&std::path::Path, String)> {
+        let (path, loaded) = self.profile_of(Some(game))?;
+        Some((path.as_path(), loaded.profile.name.clone()))
+    }
+
+    /// The game of a session in `module`: the `--profile` flag's game, or
+    /// else the game whose install has the module. A module that only a
+    /// mod adds belongs to the game of the one active profile, if only one
+    /// game has one.
+    pub fn game_of_module(&self, discovery: &vfs::Discovery, module: &str) -> Option<vfs::Game> {
+        if let Some((_, loaded)) = &self.profile {
+            return Some(loaded.profile.game);
+        }
+        crate::installs::base_game_of_module(discovery, module).or_else(|| {
+            match self.active.as_slice() {
+                [(_, only)] => Some(only.profile.game),
+                _ => None,
+            }
+        })
+    }
+
+    /// The game of a save: the game that the save records, or else the
+    /// game of its module.
+    pub fn game_of_save(
+        &self,
+        discovery: &vfs::Discovery,
+        game: Option<&str>,
+        module: &str,
+    ) -> Option<vfs::Game> {
+        game.and_then(vfs::Game::from_key)
+            .or_else(|| self.game_of_module(discovery, module))
+    }
+
+    /// The profiles that the run started with: the `--profile` flag's, or
+    /// else each game's active profile. The main menu plays them. A join may
+    /// play each of them, and the host's game decides which one plays.
+    pub fn profiles(&self) -> Vec<std::sync::Arc<crate::profile::LoadedProfile>> {
+        match &self.profile {
+            Some((_, loaded)) => vec![std::sync::Arc::clone(loaded)],
+            None => (self.active.iter())
+                .map(|(_, loaded)| std::sync::Arc::clone(loaded))
+                .collect(),
+        }
     }
 }
 
@@ -310,7 +405,12 @@ impl Plugin for SessionFlowPlugin {
             .init_resource::<RunContext>()
             .add_systems(
                 Update,
-                (crate::lobby_host::frame, crate::lobby_guest::frame, start)
+                (
+                    crate::profile_mode::follow_menu,
+                    crate::lobby_host::frame,
+                    crate::lobby_guest::frame,
+                    start,
+                )
                     .chain()
                     .after(crate::ui_view::Stepped)
                     .after(crate::save_view::Acted),
@@ -401,8 +501,13 @@ fn show_loading(ui: &mut Ui, image: Option<String>) {
     ui.stack.open("loading", &ui.vm);
 }
 
-/// `kjk play`'s options on `stage`, the new game's module, alone.
-fn solo_options<'a>(stage: &'a str, context: &RunContext) -> Result<play::Options<'a>, String> {
+/// `kjk play`'s options on `stage`, the new game's module, alone. The
+/// session plays `game`'s profile.
+fn solo_options<'a>(
+    stage: &'a str,
+    game: Option<vfs::Game>,
+    context: &RunContext,
+) -> Result<play::Options<'a>, String> {
     Ok(play::Options {
         aim: None,
         stage,
@@ -421,11 +526,13 @@ fn solo_options<'a>(stage: &'a str, context: &RunContext) -> Result<play::Option
         replay: None,
         seat: 0,
         globals: &[],
+        quests: &[],
         scripts: &[],
         followers: &[],
         gold: None,
         xp: None,
         items: &[],
+        equip: &[],
         talk: None,
         at: None,
         party: &[],
@@ -433,7 +540,7 @@ fn solo_options<'a>(stage: &'a str, context: &RunContext) -> Result<play::Option
         inexact: None,
         story: None,
         made: None,
-        profile: context.loaded_profile(),
+        profile: context.loaded_profile(game),
         bake: context.bake.clone(),
         combat_modes: context.combat_modes.clone(),
         force_stand_in: false,
@@ -455,29 +562,31 @@ fn prepare(intent: SessionIntent, player: bool, context: RunContext) -> Receiver
             let _ = sender.send(Progress::Status(text));
         };
         let conditions = crate::netem_conditions(None);
-        // A save's world, read here; the character it was made with goes
-        // to the flow (`character::Made`).
-        let read =
-            |id: Option<String>| -> Result<Option<(sim::Save, Vec<saves::SavedModMeta>)>, String> {
-                let Some(id) = id else {
-                    return Ok(None);
-                };
-                let (save, meta) = crate::save_view::read(&id)?;
-                let origin =
-                    crate::save_view::folder().and_then(|root| saves::copies::origin(&root, &id));
-                status(match origin {
-                    Some(copy) => format!(
-                        "Loading {}, a copy from {} (build {})",
-                        meta.name, copy.from, copy.build
-                    ),
-                    None => format!("Loading {}", meta.name),
-                });
-                if let Some(made) = meta.character {
-                    let _ = sender.send(Progress::Made(made));
-                }
-                let _ = sender.send(Progress::Played(meta.played));
-                Ok(Some((save, meta.mods)))
+        // A save's world, read here, with the mods it was saved with and its
+        // game; the character it was made with goes to the flow
+        // (`character::Made`).
+        type Read = Option<(sim::Save, Vec<saves::SavedModMeta>, Option<vfs::Game>)>;
+        let read = |id: Option<String>| -> Result<Read, String> {
+            let Some(id) = id else {
+                return Ok(None);
             };
+            let (save, meta) = crate::save_view::read(&id)?;
+            let origin =
+                crate::save_view::folder().and_then(|root| saves::copies::origin(&root, &id));
+            status(match origin {
+                Some(copy) => format!(
+                    "Loading {}, a copy from {} (build {})",
+                    meta.name, copy.from, copy.build
+                ),
+                None => format!("Loading {}", meta.name),
+            });
+            if let Some(made) = meta.character {
+                let _ = sender.send(Progress::Made(made));
+            }
+            let _ = sender.send(Progress::Played(meta.played));
+            let game = context.game_of_save(&discovery, meta.game.as_deref(), &meta.module);
+            Ok(Some((save, meta.mods, game)))
+        };
         // A save that does not decode, or whose world cannot be made
         // exactly (`sim::Save::world`), offered its story when it has one.
         let offer = |id: &str, why: &str| {
@@ -501,9 +610,15 @@ fn prepare(intent: SessionIntent, player: bool, context: RunContext) -> Receiver
                 read(save)
                     .inspect_err(|why| inexact(why))
                     .and_then(|loaded_save| {
-                        let (save, save_mods) = match loaded_save {
-                            Some((save, mods)) => (Some(save), mods),
-                            None => (None, Vec::new()),
+                        // A new game plays its campaign's profile, and a save
+                        // plays the profile of its own game.
+                        let (save, save_mods, game) = match loaded_save {
+                            Some((save, mods, game)) => (Some(save), mods, game),
+                            None => (
+                                None,
+                                Vec::new(),
+                                Some(campaign.unwrap_or(vfs::Game::Kotor1)),
+                            ),
                         };
                         let stage = new_game(campaign);
                         let globals = if save.is_none() {
@@ -518,7 +633,7 @@ fn prepare(intent: SessionIntent, player: bool, context: RunContext) -> Receiver
                             inexact: Some(&inexact),
                             made: character.as_ref().map(crate::persona::Made::Desc),
                             globals: &globals,
-                            ..solo_options(stage, &context)?
+                            ..solo_options(stage, game, &context)?
                         };
                         let saved = save.is_some();
                         play::load(&discovery, &options).map_err(|why| {
@@ -532,9 +647,10 @@ fn prepare(intent: SessionIntent, player: bool, context: RunContext) -> Receiver
             }
             SessionIntent::Restore { save: id } => {
                 restore(&id, &status, &sender).and_then(|story| {
+                    let game = vfs::Game::from_key(&story.game);
                     let options = play::Options {
                         story: Some(&story),
-                        ..solo_options(new_game(None), &context)?
+                        ..solo_options(new_game(None), game, &context)?
                     };
                     play::load(&discovery, &options)
                 })
@@ -560,9 +676,10 @@ fn prepare(intent: SessionIntent, player: bool, context: RunContext) -> Receiver
                 };
                 let _ = sender.send(Progress::Played(save_played));
                 let saved = save.is_some();
-                let profile = context.loaded_profile();
+                let mut profile = None;
                 let opened = crate::lobby_host::choose(&discovery, save, character, campaign)
                     .and_then(|chosen| {
+                        profile = context.loaded_profile(Some(chosen.game));
                         if let Some(made) = &chosen.character {
                             let _ = sender.send(Progress::Made(made.clone()));
                         }
@@ -570,7 +687,7 @@ fn prepare(intent: SessionIntent, player: bool, context: RunContext) -> Receiver
                             &discovery,
                             chosen,
                             port,
-                            profile.as_deref(),
+                            profile.as_ref(),
                             &context.combat_modes,
                             true,
                             &status,
@@ -600,7 +717,7 @@ fn prepare(intent: SessionIntent, player: bool, context: RunContext) -> Receiver
                             trace: None,
                             remember: player,
                             status: &status,
-                            profile: context.loaded_profile(),
+                            profiles: context.profiles(),
                             bake: context.bake.clone(),
                             combat_modes: context.combat_modes.clone(),
                         },
@@ -609,7 +726,8 @@ fn prepare(intent: SessionIntent, player: bool, context: RunContext) -> Receiver
             }
             SessionIntent::Sandbox => {
                 status("Loading the combat sandbox".into());
-                solo_options(crate::arena::SANDBOX, &context).and_then(|options| {
+                let game = context.game_of_module(&discovery, crate::arena::SANDBOX);
+                solo_options(crate::arena::SANDBOX, game, &context).and_then(|options| {
                     let options = play::Options {
                         sheet: crate::arena::sheet(),
                         ..options
@@ -619,7 +737,8 @@ fn prepare(intent: SessionIntent, player: bool, context: RunContext) -> Receiver
             }
             SessionIntent::Warp { module, arrival } => {
                 status(format!("Loading {module}"));
-                solo_options(&module, &context).and_then(|options| {
+                let game = context.game_of_module(&discovery, &module);
+                solo_options(&module, game, &context).and_then(|options| {
                     let options = play::Options {
                         arrive: arrival.as_deref(),
                         ..options
@@ -687,7 +806,7 @@ pub(crate) fn host_from_lobby(
                     relay_url: None,
                     status: &status,
                     lobby: Some(net),
-                    profile: context.loaded_profile(),
+                    profile: context.loaded_profile(Some(game)),
                     bake: context.bake.clone(),
                     combat_modes: context.combat_modes.clone(),
                     allow_client_mods: None,
@@ -986,46 +1105,14 @@ fn finish(world: &mut World) {
         }
         // The guest left the co-op lobby: the main menu, without a message.
         Err(why) if why.ends_with(crate::lobby_guest::LEFT) => {
-            if let Some(mut mark) = world.get_resource_mut::<crate::console_view::WarpMark>() {
-                mark.0 = false;
-            }
-            if let Some(mut view_rt) = world.get_resource_mut::<crate::view_mods::ViewModRuntime>()
-            {
-                view_rt.unmount();
-            }
-            if let Some(mut notices) =
-                world.get_resource_mut::<crate::view_mods::IncomingModNotices>()
-            {
-                notices.clear();
-            }
             info!(target: "session", "left the co-op lobby");
-            let mut ui = world.resource_mut::<Ui>();
-            let ui = &mut *ui;
-            ui.vm.bus.clear_all_mods();
-            ui.vm.lobby = None;
-            ui.stack.clear();
-            ui.stack.open("main_menu", &ui.vm);
+            reopen_main_menu(world);
         }
         Err(why) => {
-            if let Some(mut mark) = world.get_resource_mut::<crate::console_view::WarpMark>() {
-                mark.0 = false;
-            }
-            if let Some(mut view_rt) = world.get_resource_mut::<crate::view_mods::ViewModRuntime>()
-            {
-                view_rt.unmount();
-            }
-            if let Some(mut notices) =
-                world.get_resource_mut::<crate::view_mods::IncomingModNotices>()
-            {
-                notices.clear();
-            }
             warn!(target: "session", %why, "the session did not start");
+            reopen_main_menu(world);
             let mut ui = world.resource_mut::<Ui>();
             let ui = &mut *ui;
-            ui.vm.bus.clear_all_mods();
-            ui.vm.lobby = None;
-            ui.stack.clear();
-            ui.stack.open("main_menu", &ui.vm);
             let asking = match offered {
                 // The last rung (spec 4b): the save's story, offered.
                 Some((id, prompt, why)) => {
@@ -1042,6 +1129,45 @@ fn finish(world: &mut World) {
             };
             world.resource_mut::<Flow>().asking = asking;
         }
+    }
+}
+
+/// Opens the main menu again after a session that did not start. Mods of that
+/// session may already run, so this stops them.
+fn reopen_main_menu(world: &mut World) {
+    if let Some(mut mark) = world.get_resource_mut::<crate::console_view::WarpMark>() {
+        mark.0 = false;
+    }
+    if let Some(mut view_rt) = world.get_resource_mut::<crate::view_mods::ViewModRuntime>() {
+        view_rt.unmount();
+    }
+    if let Some(mut notices) = world.get_resource_mut::<crate::view_mods::IncomingModNotices>() {
+        notices.clear();
+    }
+    play_menu_profiles(world, &crate::discover);
+    if let Some(mut ui) = world.get_resource_mut::<Ui>() {
+        let ui = &mut *ui;
+        ui.vm.bus.clear_all_mods();
+        ui.vm.lobby = None;
+        ui.stack.clear();
+        ui.stack.open("main_menu", &ui.vm);
+    }
+}
+
+/// Lets the main menu play the profiles that the run started with
+/// (`RunContext::profiles`). A session plays its own profile alone
+/// (`installs::play_profiles`), so every way back to the main menu calls
+/// this. The menu's screens then read the files of the game that they show
+/// with that game's profile. `discover` finds the installs.
+pub fn play_menu_profiles(world: &mut World, discover: crate::screens::Discover<'_>) {
+    let Some(context) = world.get_resource::<RunContext>() else {
+        return;
+    };
+    crate::installs::play_profiles(context.profiles());
+    if let Some(mut ui) = world.get_resource_mut::<Ui>()
+        && let Some(game) = ui.assets.as_ref().map(|assets| assets.game)
+    {
+        crate::screens::set_campaign_of(&mut ui, discover, game);
     }
 }
 
@@ -1120,6 +1246,12 @@ fn install(world: &mut World, loaded: play::Loaded) -> Result<(), String> {
         forecast,
     } = loaded;
     info!(target: "session", "installed");
+    // `play::load` says why the session has no Jedi Academy. A run that
+    // starts with a stage loads it before the log is open, so that line is
+    // lost there, and this one is not.
+    if sim.level.odyssey_only() {
+        info!(target: "session", "the session runs on stand-ins, without Jedi Academy");
+    }
     crate::sim_host::log_undeclared_globals(&sim.level);
     // What is played here, for the main menu, whoever's game it is.
     let module = sim.level.module();
@@ -1128,6 +1260,16 @@ fn install(world: &mut World, loaded: play::Loaded) -> Result<(), String> {
     }
     let campaign = module.and_then(|module| vfs::Game::from_key(&module.game));
     if let Some(campaign) = campaign {
+        // The launcher shows which game kjk plays, and with which profile.
+        if let Some(context) = world.get_resource::<RunContext>() {
+            let (file, name) = context.profile_file(campaign).unzip();
+            crate::profile::note_playing(campaign, file, name);
+        }
+        // The session plays the combat mode of its profile.
+        let follow = crate::profile_mode::follow_profile;
+        if let Err(error) = world.run_system_cached_with(follow, Some(campaign)) {
+            warn!(target: "session", %error, "the settings do not follow the profile");
+        }
         let mut ui = world.resource_mut::<Ui>();
         if ui
             .assets
@@ -1139,6 +1281,9 @@ fn install(world: &mut World, loaded: play::Loaded) -> Result<(), String> {
             crate::screens::set_campaign(&mut ui, campaign);
         }
     }
+    // The camera is made before the scene is set, and takes its features
+    // from how the area is expected to be lit.
+    crate::light_mode::expect_baked(scene.baked, scene.bake_untraced());
     crate::scene_camera::replace_camera(world, &scene);
     crate::scene::set_primary_scene_world(world, Box::new(scene));
     // An area change sets the forecast at its commit (`sim_host`). The
@@ -1267,6 +1412,7 @@ pub(crate) fn uninstall(world: &mut World, notice: Option<String>) {
     }
     crate::lobby_host::uninstall(world);
     crate::lobby_guest::ended();
+    crate::profile::note_playing_ended();
     #[cfg(feature = "steam")]
     crate::steam_join::clear_presence();
 
@@ -1305,6 +1451,7 @@ pub(crate) fn uninstall(world: &mut World, notice: Option<String>) {
     if let Some(mut scenes) = world.get_resource_mut::<crate::gui_scene::GuiScenes>() {
         scenes.reset_menu_hold();
     }
+    play_menu_profiles(world, &crate::discover);
     crate::ui_view::return_to_menu(world, notice);
     if let Some(mut hold) = world.get_resource_mut::<console::Hold>() {
         hold.0 = false;
@@ -1440,14 +1587,8 @@ pub fn return_to_menu_probes() -> sim::probe::Checks {
             std::fs::write(dir.join(name), body).map_err(|e| format!("write {name}: {e}"))?;
         }
 
-        let mut world = World::new();
+        let mut world = probe_world();
         world.insert_resource(console::RunFolder(dir.clone()));
-        world.insert_resource(Flow::default());
-        world.insert_resource(SessionGen(0));
-        world.insert_resource(console::Hold(true));
-        world.insert_resource(console::States::default());
-        world.insert_resource(crate::scene::Headless(true));
-        crate::scene::set_primary_scene_world(&mut world, Box::default());
 
         world.spawn(crate::scene::SceneEntity);
         world.spawn((
@@ -1538,7 +1679,14 @@ pub fn return_to_menu_probes() -> sim::probe::Checks {
         result,
     ));
 
-    // 3. Installs and teardowns run in `SessionTransition`, after `PostUpdate`
+    // 3. Both ways back to the main menu play the profiles that the run
+    //    started with. A session played its own profile alone, or none.
+    checks.push((
+        "every way back to the main menu plays the run's profiles",
+        menu_profiles_probe(),
+    ));
+
+    // 4. Installs and teardowns run in `SessionTransition`, after `PostUpdate`
     //    and before `Last`. A `Last` system's queued camera commands then
     //    never meet a camera despawned before their `ApplyDeferred` (the
     //    return-to-menu crash on the Steam Deck).
@@ -1570,4 +1718,56 @@ pub fn return_to_menu_probes() -> sim::probe::Checks {
     ));
 
     checks
+}
+
+/// A world with a session that [`uninstall`] can take down.
+#[cfg(feature = "probes")]
+fn probe_world() -> World {
+    let mut world = World::new();
+    world.insert_resource(Flow::default());
+    world.insert_resource(SessionGen(0));
+    world.insert_resource(console::Hold(true));
+    world.insert_resource(console::States::default());
+    world.insert_resource(crate::scene::Headless(true));
+    crate::scene::set_primary_scene_world(&mut world, Box::default());
+    world
+}
+
+/// The profiles that each game plays after a session without a profile, once
+/// the main menu is back.
+#[cfg(feature = "probes")]
+fn menu_profiles_probe() -> Result<String, String> {
+    use crate::profile::LoadedProfile;
+    let games = [vfs::Game::Kotor1, vfs::Game::Kotor2];
+    let active = games
+        .into_iter()
+        .map(|game| {
+            let profile = vfs::profile::Profile::stock("Menu", game);
+            let ja = vfs::profile::JediAcademy::On;
+            let loaded = LoadedProfile::from_profile_here(profile, None, ja)?;
+            Ok((game.key().into(), std::sync::Arc::new(loaded)))
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    let mut world = probe_world();
+    world.insert_resource(RunContext {
+        active,
+        ..RunContext::default()
+    });
+    for (way, ended) in [
+        ("a session that ended", true),
+        ("a session that did not start", false),
+    ] {
+        crate::installs::play_profiles(Vec::new());
+        if ended {
+            uninstall(&mut world, None);
+        } else {
+            reopen_main_menu(&mut world);
+        }
+        let played = games.map(|game| crate::installs::played(game).is_some());
+        crate::installs::play_profiles(Vec::new());
+        if played != [true, true] {
+            return Err(format!("after {way}, KOTOR and KOTOR II play {played:?}"));
+        }
+    }
+    Ok("both games play their profiles again".into())
 }

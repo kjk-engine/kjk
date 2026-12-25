@@ -38,7 +38,7 @@ pub struct CameraPipelineKey {
     ao_level: u8,
     depth_full: bool,
     normals: bool,
-    enhanced: bool,
+    pub enhanced: bool,
     bloom: bool,
     legacy_blend: bool,
     decode_before_bloom: bool,
@@ -51,6 +51,8 @@ pub struct CameraPipelineKey {
     compute_shadow_rays_in_shaders: bool,
     rt_gi: bool,
     fitted_in_shaders: bool,
+    traced_in_shaders: bool,
+    sun_stencil_in_shaders: bool,
 }
 
 #[derive(bevy::ecs::system::SystemParam)]
@@ -126,14 +128,9 @@ impl SceneCameraFeatures<'_> {
             msaa,
         );
         let traced = self.ray_queries.as_deref().is_some_and(|q| q.traced);
-        // A bake that leaves the suns' direct light out (`indirect_bake`)
-        // needs them drawn live, so "auto" turns the ray-traced direct
-        // light on for it.
-        let baked = self
-            .scenes
-            .as_deref()
-            .and_then(ActiveScenes::primary)
-            .is_some_and(|s| s.bake_untraced());
+        let baked = crate::light_mode::untraced_or_expected(
+            self.scenes.as_deref().and_then(ActiveScenes::primary),
+        );
         let wanted = enhanced && hdr;
         let legacy_blend = wanted && msaa == Msaa::Off;
         let decode_before_bloom = wanted && msaa != Msaa::Off;
@@ -192,6 +189,23 @@ impl SceneCameraFeatures<'_> {
         }
     }
 
+    /// Has the shaders compiled from now on hold what the cameras draw with,
+    /// before the scene decides it (`game_render::spawn::spawn_scene`).
+    /// `pipeline_key` reads the same switches, so this comes before it.
+    pub fn note_shader_switches(&self) {
+        use crate::render_options as options;
+        let d = self.derive();
+        options::set_rt_direct_in_shaders(d.rt_direct_on);
+        options::set_compute_shadow_rays_in_shaders(options::compute_shadow_rays_active_for(
+            self.ray_queries.as_deref().is_some_and(|q| q.traced),
+            d.enhanced,
+            crate::light_mode::in_shaders(),
+            crate::shadows::shadow_debug_active(),
+            d.hdr,
+            d.msaa == Msaa::Off,
+        ));
+    }
+
     /// Key of the camera configuration that affects render pipeline specialization.
     pub fn pipeline_key(&self) -> CameraPipelineKey {
         let d = self.derive();
@@ -237,6 +251,8 @@ impl SceneCameraFeatures<'_> {
             compute_shadow_rays_in_shaders: crate::render_options::compute_shadow_rays_in_shaders(),
             rt_gi: d.rt_gi_on,
             fitted_in_shaders: crate::light_mode::in_shaders(),
+            traced_in_shaders: crate::render_options::traced_in_shaders(),
+            sun_stencil_in_shaders: crate::light_mode::sun_stencil_in_shaders(),
         }
     }
 }

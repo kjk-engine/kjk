@@ -9,7 +9,7 @@
 //!   (`in_view`);
 //! - in the conversation window, the objects each line's script names
 //!   (`script_names`);
-//! - over the agent link, the same under an object's details
+//! - for an AI, the same under an object's details
 //!   (`described`).
 //!
 //! The links are found again after each change of the project and each
@@ -84,8 +84,7 @@ pub struct Kept {
 /// The strings of the compiled script `name`: the project's own, else the
 /// install's.
 fn strings_of(state: &EditorState, name: &str) -> Arc<[String]> {
-    let own = studio_core::scripts::file(&state.editor.project.override_dir(), name, "ncs")
-        .and_then(|file| std::fs::read(file).ok());
+    let own = state.editor.project.compiled_script(name);
     let bytes = own.or_else(|| state.setup.resolver.read(name, ResType::NCS));
     let strings = bytes.map_or_else(Vec::new, |bytes| studio_core::links::strings(&bytes));
     Arc::from(strings)
@@ -277,7 +276,7 @@ pub(crate) fn section(ui: &mut egui::Ui, state: &mut EditorState, (kind, index):
     }
 }
 
-/// An object's links for the agent link and a dump: what its scripts name
+/// An object's links for an AI and a dump: what its scripts name
 /// and what names it, each with the object, its tag, where the script
 /// hangs and the script.
 pub(crate) fn described(state: &EditorState, kind: Kind, index: usize) -> serde_json::Value {

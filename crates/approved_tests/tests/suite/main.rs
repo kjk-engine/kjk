@@ -11,6 +11,53 @@ mod companion_maps;
 mod dialogue_voices;
 mod loose_cloth;
 mod main_shader_soft_switches;
+mod mod_manager_check;
+mod mod_manager_export;
+mod mod_manager_m1;
+mod mod_manager_m2;
+mod mod_manager_m4;
+mod mod_manager_m4_coop;
+#[cfg(feature = "rig")]
+mod mod_manager_m5_content;
+#[cfg(feature = "rig")]
+mod mod_manager_m5_find;
+mod mod_manager_m5_folders;
+#[cfg(feature = "rig")]
+mod mod_manager_m5_guide;
+#[cfg(feature = "rig")]
+mod mod_manager_m5_limits;
+mod mod_manager_m5_models;
+#[cfg(feature = "rig")]
+mod mod_manager_m5_preview;
+#[cfg(feature = "rig")]
+mod mod_manager_m5_safety;
+#[cfg(feature = "rig")]
+mod mod_manager_m5_templates;
+#[cfg(feature = "rig")]
+mod mod_manager_m5_tools;
+#[cfg(feature = "rig")]
+mod mod_manager_m5_try;
+#[cfg(feature = "rig")]
+mod mod_manager_m6_agent;
+mod mod_manager_m6_commands;
+#[cfg(feature = "rig")]
+mod mod_manager_m6_files;
+mod mod_manager_m6_issues;
+mod mod_manager_m6_look;
+mod mod_manager_m6_patch;
+mod mod_manager_m6_pipe;
+#[cfg(feature = "rig")]
+mod mod_manager_m6_play;
+#[cfg(feature = "rig")]
+mod mod_manager_m6_problems;
+#[cfg(feature = "rig")]
+mod mod_manager_m6_promises;
+#[cfg(feature = "rig")]
+mod mod_manager_m6_rules;
+#[cfg(feature = "rig")]
+mod mod_manager_m6_small;
+#[cfg(feature = "rig")]
+mod mod_manager_m6_studio;
 mod mod_ui_surfaces_radial_wheel;
 mod optional_ja;
 mod perf_job_areas;
@@ -73,6 +120,7 @@ mod phase5_9h_combat_rules;
 mod phase5_9i_selection_ranges;
 mod planar_dismemberment;
 mod planar_dismemberment_pieces;
+mod prepass_material_reads;
 mod replay_corpus;
 mod shader_lookdev_rewrite;
 mod sim_inputs_boundary;

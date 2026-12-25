@@ -116,7 +116,14 @@ pub const CONVERTING_OLDEST: u32 = 60;
 /// 68: optional trailing `NOJA` section marking a JA-free recording.
 /// 69: a seat may pick the mine kit its mine key lays (`Action::PickMine`, tag
 /// 87).
-const VERSION: u32 = 69 + crate::pending::REPLAY;
+/// 70: multi-cell
+/// `Action::InCell`/`ActivateCell`/`DemoteCell`/`DiscardCell`/`RebaseFrame` and
+/// optional universe stream, which marks the ticks in which a cell leased ids.
+/// 71: a recording's scripts are in the new save format
+/// 72: the host's action `CellReady` says when a player's client has loaded a
+/// cell, or no longer has it. In a recording of several cells, a new entry says
+/// that the host refused a cell's request for a new module.
+const VERSION: u32 = 72 + crate::pending::REPLAY;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct RecordedTick {
@@ -769,6 +776,14 @@ impl Recording {
         Self::decode_inner(bytes, true)
     }
 
+    /// The recording version that `bumps/classic-force-push.toml` made. An
+    /// older recording has the scripts of the save version before that bump.
+    ///
+    /// The build numbers only the formats that saves keep (`crate::since`), so
+    /// this number is written here. The approved test `classic_force_powers`
+    /// fails when it is not the number of the bump.
+    pub const CLASSIC_FORCE_PUSH: u32 = 71;
+
     fn decode_inner(bytes: &[u8], converting: bool) -> Result<Self, DecodeError> {
         let mut input = Reader::new("recording", bytes);
         let replay_version = if converting {
@@ -789,10 +804,13 @@ impl Recording {
         // A recording says which snapshot version it has, but not which save
         // version, and its scripts are written as a save writes them. Both
         // versions changed together for world streaming, so a snapshot from
-        // before it comes with the scripts from before it.
+        // before it comes with the scripts from before it. The Classic push
+        // changed the scripts and the recording together.
         let m4 = crate::since::snapshot::M4_WORLD_STREAMING;
         if converting && versions.snapshot < m4.1 {
             versions.save = crate::since::save::M4_WORLD_STREAMING.1 - 1;
+        } else if replay_version < Self::CLASSIC_FORCE_PUSH {
+            versions.save = crate::since::save::CLASSIC_FORCE_PUSH.1 - 1;
         }
         let mut section =
             Reader::new("recording's scripts", input.section()?).with_versions(versions);

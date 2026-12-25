@@ -34,7 +34,9 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use asset_odyssey::texture::{Encoding, TextureIr};
+use bevy::asset::Assets;
 use bevy::math::{Mat4, Vec2, Vec3};
+use bevy::render::storage::ShaderBuffer;
 use fmt_odyssey::dxt;
 
 use kjk_game::scene::{placement, to_mat4};
@@ -2452,9 +2454,9 @@ pub struct GridLight {
     pub bright: bool,
 }
 
-/// The grid with no light in it.
-pub fn no_grid() -> Vec<u8> {
-    vec![0; GRID_WORDS * 4]
+/// The grid with no light in it (`grid`).
+fn no_grid() -> Vec<u8> {
+    vec![0; CELLS_AT * 4]
 }
 
 /// `NO_GRID`'s buffer: the grid's heads read as no light.
@@ -2784,8 +2786,11 @@ fn decode_prebuilt(bytes: &[u8]) -> Option<Prebuilt> {
             bright: c[68] != 0,
         });
     }
+    // The zeros at the grid's end are not stored. A grid is whole `vec4`, and
+    // the last one of a light holds its radius, which is never 0.
     let mut grid = bytes[body_end..].to_vec();
-    grid.resize(GRID_WORDS * 4, 0);
+    let whole = grid.len().next_multiple_of(16).max(CELLS_AT * 4);
+    grid.resize(whole, 0);
     Some(Prebuilt { grid, placed })
 }
 
@@ -3069,78 +3074,82 @@ pub fn build_for_scene(loaded: &LoadedScene, game_key: &str) -> Prebuilt {
     prebuilt
 }
 
-/// Shifts a serialized fitted-lights grid (`grid`) in place by `offset_bevy`
-/// (adding `offset_bevy` to `frame.xy` and every light entry's XYZ position),
-/// so shaders evaluate fitted lights directly in shifted Bevy render space
-/// without any precision-losing `f32` `position + world_origin` addition (`H2`, `M7`).
-pub(crate) fn shift_grid_bytes(grid: &mut [u8], offset_bevy: Vec3) {
-    if offset_bevy == Vec3::ZERO || grid.len() < 32 {
-        return;
-    }
-    let read_u32 = |buf: &[u8], word: usize| -> u32 {
-        let i = word * 4;
-        u32::from_le_bytes([buf[i], buf[i + 1], buf[i + 2], buf[i + 3]])
-    };
-    let write_f32 = |buf: &mut [u8], word: usize, val: f32| {
-        let i = word * 4;
-        buf[i..i + 4].copy_from_slice(&val.to_bits().to_le_bytes());
-    };
-    let columns = read_u32(grid, 0) as usize;
-    let rows = read_u32(grid, 1) as usize;
-    if columns == 0 || rows == 0 {
-        return;
-    }
-    let lists_at = (read_u32(grid, 2) as usize) * 4;
-    let total_words = grid.len() / 4;
-    if lists_at >= total_words || CELLS_AT + columns * rows > total_words {
-        return;
-    }
-    let low_x = f32::from_bits(read_u32(grid, 4)) + offset_bevy.x;
-    let low_z = f32::from_bits(read_u32(grid, 5)) + offset_bevy.z;
-    write_f32(grid, 4, low_x);
-    write_f32(grid, 5, low_z);
+/// The 32-bit word at `word` of `bytes`.
+fn word_of(bytes: &[u8], word: usize) -> u32 {
+    let at = word * 4;
+    u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
+}
 
-    // Find the total number of packed light entries across all grid cells.
-    let mut max_entry = 0usize;
-    for cell_idx in 0..(columns * rows) {
-        let listed = read_u32(grid, CELLS_AT + cell_idx);
-        let count = (listed & 0xfff) as usize;
-        if count == 0 {
-            continue;
-        }
-        let start = (listed >> 12) as usize;
-        max_entry = max_entry.max(start + count);
+/// The words of `grid` that the cells' lists take. `None` when it has no light.
+fn lists_of(grid: &[u8]) -> Option<std::ops::Range<usize>> {
+    let words = grid.len() / 4;
+    if words <= CELLS_AT {
+        return None;
     }
-    for entry in 0..max_entry {
-        let base = lists_at + ENTRY_WORDS * entry;
-        if base + 3 > total_words {
-            break;
+    let cells = word_of(grid, 0) as usize * word_of(grid, 1) as usize;
+    let start = word_of(grid, 2) as usize * 4;
+    if cells == 0 || start >= words || CELLS_AT + cells > words {
+        return None;
+    }
+    let entries = (CELLS_AT..CELLS_AT + cells)
+        .map(|cell| word_of(grid, cell))
+        .filter(|listed| listed & 0xfff != 0)
+        .map(|listed| ((listed >> 12) + (listed & 0xfff)) as usize)
+        .max()
+        .unwrap_or(0);
+    Some(start..(start + ENTRY_WORDS * entries).min(words))
+}
+
+/// Moves the lights and the cells of `grid` by `offset_bevy`, so that the
+/// shaders read them in the shifted render space. A shader that adds the
+/// render origin to a place far away loses precision.
+fn shift_grid_bytes(grid: &mut [u8], offset_bevy: Vec3) {
+    let Some(lists) = lists_of(grid) else {
+        return;
+    };
+    let mut add = |word: usize, by: f32| {
+        let moved = f32::from_bits(word_of(grid, word)) + by;
+        grid[word * 4..word * 4 + 4].copy_from_slice(&moved.to_le_bytes());
+    };
+    add(4, offset_bevy.x);
+    add(5, offset_bevy.z);
+    for entry in lists.step_by(ENTRY_WORDS) {
+        for (axis, by) in offset_bevy.to_array().into_iter().enumerate() {
+            add(entry + axis, by);
         }
-        let px = f32::from_bits(read_u32(grid, base)) + offset_bevy.x;
-        let py = f32::from_bits(read_u32(grid, base + 1)) + offset_bevy.y;
-        let pz = f32::from_bits(read_u32(grid, base + 2)) + offset_bevy.z;
-        write_f32(grid, base, px);
-        write_f32(grid, base + 1, py);
-        write_f32(grid, base + 2, pz);
     }
 }
 
-/// Puts `grid` (`grid`) in `GRID`, and makes `GRID` the first time.
-pub fn fill_grid(
-    buffers: &mut bevy::asset::Assets<bevy::render::storage::ShaderBuffer>,
-    grid: Vec<u8>,
-) {
-    if let Some(mut buffer) = buffers.get_mut(&GRID) {
-        let _ = kjk_game::shader_data::replace_bytes(&mut buffer, grid);
-    } else {
-        let _ = buffers.insert(
-            &GRID,
-            bevy::render::storage::ShaderBuffer::new(
-                grid,
-                bevy::asset::RenderAssetUsages::default(),
-            ),
-        );
-        GRID_MADE.store(true, Ordering::Relaxed);
+/// Moves the lights that `GRID` holds by `offset_bevy`.
+pub(crate) fn shift_grid(buffers: &mut Assets<ShaderBuffer>, offset_bevy: Vec3) {
+    let has_lights = (buffers.get(&GRID))
+        .and_then(kjk_game::shader_data::bytes)
+        .is_some_and(|grid| lists_of(grid).is_some());
+    if has_lights
+        && let Some(mut buffer) = buffers.get_mut(&GRID)
+        && let Some(grid) = kjk_game::shader_data::bytes_mut(&mut buffer)
+    {
+        shift_grid_bytes(grid, offset_bevy);
+    }
+}
+
+/// Puts `grid` (`grid`), moved by `offset_bevy`, in `GRID`, and makes `GRID`
+/// the first time. The buffer on the card always has `GRID_WORDS`. Its words
+/// after the end of `grid` can be those of an earlier grid, because no cell
+/// refers to them.
+pub(crate) fn fill_grid(buffers: &mut Assets<ShaderBuffer>, mut grid: Vec<u8>, offset_bevy: Vec3) {
+    shift_grid_bytes(&mut grid, offset_bevy);
+    let usages = bevy::asset::RenderAssetUsages::default();
+    let mut buffer = ShaderBuffer::new(grid, usages);
+    buffer.resize_buffer(GRID_WORDS as u64 * 4);
+    let _ = buffers.insert(&GRID, buffer);
+    GRID_MADE.store(true, Ordering::Relaxed);
+}
+
+/// Takes the lights out of `GRID`, when it is made.
+pub(crate) fn clear_grid(buffers: &mut Assets<ShaderBuffer>) {
+    if buffers.contains(&GRID) {
+        fill_grid(buffers, no_grid(), Vec3::ZERO);
     }
 }
 
@@ -3203,8 +3212,9 @@ fn apart(from: Vec2, to: Vec2, low: Vec2, high: Vec2) -> f32 {
     .fold(f32::MAX, f32::min)
 }
 
-/// The grid's buffer for `lights`. `linked` has, for each room, a bit for
-/// each room whose lights reach it. The buffer holds, in this order:
+/// The grid for `lights`, up to the end of its last list. `linked` has, for
+/// each room, a bit for each room whose lights reach it. The grid holds, in
+/// this order:
 /// - two heads: how many columns and rows, where the lists start, the
 ///   grid's corner and one over a cell's width;
 /// - the rooms' links;
@@ -3259,7 +3269,7 @@ pub fn grid(lights: &[GridLight], linked: &[bevy::math::UVec4], room_scales: &[f
         .filter(|index| covers[*index].1 > 0.0)
         .collect();
     if shown.is_empty() {
-        return bytes(&words);
+        return bytes(&words[..CELLS_AT]);
     }
     // Each light's two `vec4`.
     let packed: Vec<[u32; ENTRY_WORDS]> = (lights.iter())
@@ -3363,7 +3373,7 @@ pub fn grid(lights: &[GridLight], linked: &[bevy::math::UVec4], room_scales: &[f
             "fitted lights: a grid of {columns} by {rows} cells of {cell:.1} m, {listed} entries, {:.1} lights a lit cell, {longest} at most",
             listed as f32 / lists.iter().filter(|list| !list.is_empty()).count().max(1) as f32
         );
-        return bytes(&words);
+        return bytes(&words[..lists_at + ENTRY_WORDS * listed]);
     }
 }
 

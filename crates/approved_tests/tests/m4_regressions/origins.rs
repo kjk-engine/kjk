@@ -551,7 +551,7 @@ fn a_moved_origin_is_recorded_and_saved() {
     assert_eq!(loaded.frames(), live.frames());
     assert_eq!(loaded.portals(), live.portals());
     for tick in 4..20 {
-        let [one, other] = [&mut live, &mut loaded].map(|one| step(one, tick).universe_hash);
+        let [one, other] = [&mut live, &mut loaded].map(|one| step(one, tick).universe_hash());
         assert_eq!(one, other, "tick {tick}");
     }
 

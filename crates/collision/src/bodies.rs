@@ -91,7 +91,7 @@ impl Bodies<'_> {
         (mask, exclude): (Contents, Contents),
         round: bool,
     ) -> Trace {
-        if trace.all_solid {
+        if trace.all_solid || self.bodies.is_empty() {
             return trace;
         }
         let swept = match round {
@@ -101,14 +101,30 @@ impl Bodies<'_> {
                 maxs: extents.maxs,
             },
         };
-        let reach = (extents.mins, extents.maxs);
+        let mut smin = [0.0f32; 3];
+        let mut smax = [0.0f32; 3];
+        for i in 0..3 {
+            if start[i] < end[i] {
+                smin[i] = start[i] + extents.mins[i];
+                smax[i] = end[i] + extents.maxs[i];
+            } else {
+                smin[i] = end[i] + extents.mins[i];
+                smax[i] = start[i] + extents.maxs[i];
+            }
+        }
         let mut moved = false;
         for body in self
             .bodies
             .iter()
             .filter(|body| self.solid(body, mask, exclude))
         {
-            if !crate::reaches(start, end, reach, &body.min, &body.max) {
+            if !(smin[0] <= body.max[0]
+                && smax[0] >= body.min[0]
+                && smin[1] <= body.max[1]
+                && smax[1] >= body.min[1]
+                && smin[2] <= body.max[2]
+                && smax[2] >= body.min[2])
+            {
                 continue;
             }
             // Only a living actor is met round across. Any other body (the

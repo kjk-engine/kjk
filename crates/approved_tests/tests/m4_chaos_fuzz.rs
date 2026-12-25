@@ -380,10 +380,11 @@ fn m4_18_deterministic_chaos_fuzz_2000_ticks_4_seats_3_cells() {
 
         // 1. Forward vs reversed Step 2 order MUST be bit-identical on EVERY tick!
         assert_eq!(
-            sf.universe_hash, sr.universe_hash,
+            sf.universe_hash(),
+            sr.universe_hash(),
             "M4-18: forward vs reversed Step 2 diverged at tick {tick}"
         );
-        live_hashes.push(sf.universe_hash);
+        live_hashes.push(sf.universe_hash());
         total_crossings += sf.crossings.len();
 
         // 2. Global SimId uniqueness & zero orphan check across all 3 cells every 100 ticks!
@@ -441,7 +442,7 @@ fn m4_18_deterministic_chaos_fuzz_2000_ticks_4_seats_3_cells() {
         }
         let s = u_reloaded.step(tick, ti, 8, StepReason::Authority);
         assert_eq!(
-            s.universe_hash,
+            s.universe_hash(),
             live_hashes[(i - 1) as usize],
             "M4-18: mid-run save/reload diverged at tick {tick}"
         );
@@ -470,7 +471,8 @@ fn m4_18_deterministic_chaos_fuzz_2000_ticks_4_seats_3_cells() {
         }
         let s = u_replay.step(entry.tick, &entry.input, entry.msec, StepReason::Authority);
         assert_eq!(
-            s.universe_hash, entry.universe_hash,
+            s.universe_hash(),
+            entry.universe_hash,
             "M4-18: full .kjkr replay diverged at tick {}",
             entry.tick
         );

@@ -57,40 +57,44 @@ pub(super) fn fresh_bake(state: &EditorState) -> Option<PathBuf> {
     bake.is_dir().then(|| bake.clone())
 }
 
-/// Starts `kjk play` on the project's module, at its entry or at `spot`,
-/// using the project's ephemeral `--profile` and dedicated test-saves folder.
-pub(super) fn play(state: &mut EditorState, spot: Option<([f32; 3], f32)>) -> Result<(), String> {
-    let project = state.editor.project.clone();
-    let profile = crate::write_project_profile(&project)?;
-    let mut play = std::process::Command::new(&state.setup.program);
-    play.args(lighting_args(state));
-    play.arg(crate::child::profile_arg(&profile));
-    if let Some(bake) = fresh_bake(state) {
-        play.arg("--bake").arg(bake);
-    }
-    play.arg("play");
-    play.arg(format!("--stage={}", project.module));
-    play.args(["--class", "jedi"]);
-    if let Some(spot) = spot {
-        play.arg(at_arg(spot));
-    }
+/// `kjk` with the mods and the lighting of test play. The saves of a test go to
+/// a folder of their own.
+fn test_play(state: &EditorState) -> Result<std::process::Command, String> {
+    let project = &state.editor.project;
+    let profile = crate::test_play::write_play_profile(project)?;
+    let mut game = std::process::Command::new(&state.setup.program);
+    game.args(lighting_args(state));
+    game.arg(crate::child::profile_arg(&profile));
     if let Ok(saves) =
         studio_core::launch::test_saves_folder(&project.id, |var| std::env::var(var).ok())
     {
         let _ = std::fs::create_dir_all(&saves);
-        play.env("KJK_SAVES", saves);
+        game.env("KJK_SAVES", saves);
+    }
+    Ok(game)
+}
+
+/// Starts `kjk play` on the project's module, at its entry or at `spot`.
+pub(super) fn play(state: &mut EditorState, spot: Option<([f32; 3], f32)>) -> Result<(), String> {
+    let mut play = test_play(state)?;
+    if let Some(bake) = fresh_bake(state) {
+        play.arg("--bake").arg(bake);
+    }
+    let module = state.editor.project.module.clone();
+    play.arg("play");
+    play.arg(format!("--stage={module}"));
+    play.args(["--class", "jedi"]);
+    if let Some(spot) = spot {
+        play.arg(at_arg(spot));
     }
     play.spawn()
         .map_err(|error| format!("kjk play did not start: {error}"))?;
+    let at = spot.map_or_else(String::new, |spot| format!(" at {}", at_value(spot)));
     let lit = crate::play_lighting::choice(state.play_lighting).name;
-    state.say(match spot {
-        Some(spot) => format!(
-            "kjk play started on {} at {}, lighting {lit}",
-            project.module,
-            at_value(spot)
-        ),
-        None => format!("kjk play started on {}, lighting {lit}", project.module),
-    });
+    let mods = crate::test_play::shown(&state.editor.project);
+    state.say(format!(
+        "kjk play started on {module}{at}. Lighting: {lit}. Mods: {mods}."
+    ));
     Ok(())
 }
 
@@ -107,25 +111,16 @@ pub(super) fn lighting_args(state: &EditorState) -> Vec<&'static str> {
 /// view is: its mode, its bake (`--bake`), and ephemeral `--profile`.
 pub(crate) fn walk(state: &mut EditorState, spot: Option<([f32; 3], f32)>) -> Result<(), String> {
     use kjk_game::light_mode::Mode;
-    let project = state.editor.project.clone();
-    let profile = crate::write_project_profile(&project)?;
-    let mut walk = std::process::Command::new(&state.setup.program);
-    walk.args(lighting_args(state));
-    walk.arg(crate::child::profile_arg(&profile));
+    let mut walk = test_play(state)?;
     if let (Mode::Baked, Some(bake)) = (state.light_view, &state.bake) {
         walk.arg("--bake").arg(bake);
     }
+    let module = state.editor.project.module.clone();
     walk.arg("play");
-    walk.arg(format!("--stage={}", project.module));
+    walk.arg(format!("--stage={module}"));
     walk.arg("--walk");
     if let Some(spot) = spot {
         walk.arg(at_arg(spot));
-    }
-    if let Ok(saves) =
-        studio_core::launch::test_saves_folder(&project.id, |var| std::env::var(var).ok())
-    {
-        let _ = std::fs::create_dir_all(&saves);
-        walk.env("KJK_SAVES", saves);
     }
     walk.env(
         "KJK_FITTED_LIGHTS",
@@ -141,7 +136,7 @@ pub(crate) fn walk(state: &mut EditorState, spot: Option<([f32; 3], f32)>) -> Re
     }
     walk.spawn()
         .map_err(|error| format!("kjk play --walk did not start: {error}"))?;
-    state.say(format!("walk mode started on {}", project.module));
+    state.say(format!("walk mode started on {module}"));
     Ok(())
 }
 
@@ -167,7 +162,7 @@ pub(super) fn try_script(
         return Err(format!("{name} did not compile: {why}"));
     }
     let project = &state.editor.project;
-    let profile = crate::write_project_profile(project)?;
+    let profile = crate::test_play::write_work_profile(project)?;
     let debug_dir = project.folder.join(".kjk-studio").join("debug");
     let plan = crate::script_edit::Plan {
         program: state.setup.program.clone(),
@@ -202,6 +197,11 @@ pub(super) fn compile_scripts(state: &mut EditorState) {
         .folder
         .join(".kjk-studio")
         .join("debug");
+    let folder = &state.editor.project.folder;
+    if let Err(why) = mod_files::check(folder, &debug_folder, mod_files::To::Change) {
+        state.say(format!("kjk Studio did not compile the scripts. {why}."));
+        return;
+    }
     let resolver = state.setup.resolver.clone();
     let install = |name: &str| resolver.read(name, ResType::NSS);
     let compiled =
@@ -232,8 +232,7 @@ pub(super) fn copy_cuts(state: &mut EditorState) -> Result<(), String> {
         })
         .collect();
     for level in levels {
-        let stem = level_data::cut::file_stem(&level);
-        let own = folder.join("ja").join("cuts").join(format!("{stem}.toml"));
+        let own = studio_core::project::cut_path(&folder, &level);
         if own.exists() {
             continue;
         }
@@ -243,16 +242,11 @@ pub(super) fn copy_cuts(state: &mut EditorState) -> Result<(), String> {
         else {
             continue;
         };
-        let source = from.join("ja").join("cuts").join(format!("{stem}.toml"));
+        let source = studio_core::project::cut_path(&from, &level);
         if !source.is_file() {
             continue;
         }
-        if let Some(parent) = own.parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|error| format!("{}: {error}", parent.display()))?;
-        }
-        std::fs::copy(&source, &own)
-            .map_err(|error| format!("{} to {}: {error}", source.display(), own.display()))?;
+        mod_files::write(&folder, &own, &mod_files::read(&from, &source)?)?;
         state.say(format!(
             "Copied Jedi Academy cuts for {level} into {}.",
             own.display()
@@ -261,18 +255,26 @@ pub(super) fn copy_cuts(state: &mut EditorState) -> Result<(), String> {
     Ok(())
 }
 
+/// Writes the scripts. A script that was left alone is an error.
+pub(super) fn write_whole_drafts(state: &mut EditorState) -> Result<(), String> {
+    studio_core::keep::all_saved(&state.write_drafts()?)
+}
+
 /// Saves the project (`save_timed`) and keeps how long the save took
 /// (`Timings::save_ms`).
 pub(crate) fn save(state: &mut EditorState) -> Result<(), String> {
     let started = std::time::Instant::now();
     let saved = save_timed(state);
     state.timings.save_ms = started.elapsed().as_secs_f32() * 1000.0;
+    state.saves += u64::from(saved.is_ok());
     saved
 }
 
-/// Saves the mod folder (`Editor::save`), writes script drafts to `override/`,
-/// compiles scripts, refreshes the opened `Install` so runtime caches pick up
-/// the saved files (plan section 5.6), and clears the recovery snapshot.
+/// Saves the mod folder with the script drafts (`Editor::save_with`), compiles
+/// scripts, refreshes the opened `Install` so runtime caches pick up the saved
+/// files (plan section 5.6), and clears the recovery snapshot. When the save
+/// left a file alone, the recovery snapshot stays, the project stays unsaved and
+/// the save is an error, although every other file was written.
 pub(super) fn save_timed(state: &mut EditorState) -> Result<(), String> {
     let warnings: Vec<String> = state
         .editor
@@ -285,30 +287,43 @@ pub(super) fn save_timed(state: &mut EditorState) -> Result<(), String> {
         state.say(warning);
     }
     forget_bake(state);
+    state.look.again();
     copy_cuts(state)?;
-    state.editor.save()?;
-    state.write_drafts()?;
+    let left = state.editor.save_with(&state.scripts_to_write())?;
+    state.scripts_written();
     crate::sky::save(state)?;
     crate::far_haze::save(state)?;
     crate::look_tables::save(state)?;
-    state.rules_unsaved = false;
-    crate::recover::clear(state);
-    state.say(format!(
-        "Saved project to {}.",
-        state.editor.project.folder.display()
-    ));
+    if left.is_empty() {
+        crate::recover::clear(state);
+        state.say(format!(
+            "Saved project to {}.",
+            state.editor.project.folder.display()
+        ));
+    }
     compile_scripts(state);
     // Refresh the opened Install after save so runtime caches pick up edits
     // without restarting the process (plan section 5.6).
-    if !state.setup.proving_ground {
-        let discovery = vfs::discover(|var| std::env::var(var).ok());
-        if let Ok((install, _)) =
-            crate::open_project_install(&discovery, state.setup.game, &state.editor.project)
-        {
-            state.setup.install = Some(install);
+    open_install_again(state);
+    studio_core::keep::all_saved(&left)
+}
+
+/// Opens the game again with the files and the mods that the project has now.
+/// The old one stays when that does not work.
+pub(super) fn open_install_again(state: &mut EditorState) {
+    if state.setup.proving_ground {
+        return;
+    }
+    let discovery = vfs::discover(|var| std::env::var(var).ok());
+    if let Ok(install) =
+        crate::open_project_install(&discovery, state.setup.game, &state.editor.project)
+    {
+        state.setup.install = Some(install);
+        if state.setup.left_out.take().is_some() {
+            state.look.again();
+            state.say("kjk can load the project and its mods now. Open the project again to see their textures and models.");
         }
     }
-    Ok(())
 }
 
 /// The kinds of fitting the project changed: each that differs from how
@@ -442,15 +457,17 @@ pub(crate) fn surface_near(scene: &LoadedScene, at: [f32; 3]) -> Option<(String,
 /// A new panel takes that surface's texture and how often it repeats, and
 /// lies along the surface: flat on a floor or under a ceiling, upright
 /// against a wall, with its middle at the point. A panel the level has
-/// takes the texture and how often it repeats, and stays as it lies.
+/// takes the texture and how often it repeats, and stays as it lies. The answer
+/// says what the panel matches.
 pub(crate) fn match_surface(
     state: &mut EditorState,
     scene: &LoadedScene,
     wanted: PanelMatch,
-) -> Result<(), String> {
+) -> Result<String, String> {
     let none = || format!("No textured surface within {MATCH_REACH} m to match.");
     let tiles = studio_core::area::TILES;
-    match wanted {
+    state.refused = None;
+    let (texture, tile) = match wanted {
         PanelMatch::New(at) => {
             let (texture, tile, facing) = surface_near(scene, at).ok_or_else(none)?;
             let name = free_area_name(
@@ -478,9 +495,7 @@ pub(crate) fn match_surface(
                 panel.position[2] -= tall * 0.5;
             }
             state.apply(Edit::AddPanel(panel));
-            state.say(format!(
-                "Panel matched to {texture}, repeating every {tile:.2} m."
-            ));
+            (texture, tile)
         }
         PanelMatch::Of(index) => {
             let mut panel = (state.editor.project.area_file.panels.get(index).cloned())
@@ -492,12 +507,15 @@ pub(crate) fn match_surface(
             panel.texture = texture.clone();
             panel.tile = tile;
             state.apply(Edit::SetPanel(index, panel));
-            state.say(format!(
-                "Panel matched to {texture}, repeating every {tile:.2} m."
-            ));
+            (texture, tile)
         }
+    };
+    match state.refused.take() {
+        Some(why) => Err(why),
+        None => Ok(format!(
+            "Panel matched to {texture}, repeating every {tile:.2} m."
+        )),
     }
-    Ok(())
 }
 
 /// The selected panel: its index and a clone of the panel.
@@ -576,7 +594,7 @@ pub(crate) fn kotor_models(state: &mut EditorState) -> std::sync::Arc<Vec<String
 
 /// The file or folder `path` that a command names, as the command may use
 /// it. A command from the window or the command line is the person's own,
-/// and uses any path. A command that came through the agent link
+/// and uses any path. A command that an AI sent
 /// (`EditorState::from_link`) uses a path only in the folders of its use
 /// `of` (`studio_core::agent_link::check`). An agent reads text other people
 /// wrote (a mod's files, a project's conversations), and a line it was
@@ -590,7 +608,7 @@ pub(super) fn link_path(
         return Ok(PathBuf::from(path));
     }
     let folders = agent_link::Folders {
-        link: crate::agent::Link::folder(),
+        link: crate::agent::link_folder(),
         project: Some(state.editor.project.folder.clone()),
         exports: studio_core::studio_folder(|var| std::env::var(var).ok())
             .map(|folder| folder.join("exports")),

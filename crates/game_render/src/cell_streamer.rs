@@ -1013,7 +1013,10 @@ pub(crate) fn tick_cell_teardown_queue(
     mut active: ResMut<kjk_game::scene::ActiveScenes>,
     mut queue: ResMut<CellTeardownQueue>,
     policy: Option<Res<kjk_game::scene::TeardownPolicy>>,
-    members: Query<(Entity, &kjk_game::scene::CellMember)>,
+    (members, awake): (
+        Query<(Entity, &kjk_game::scene::CellMember)>,
+        Query<(Entity, &kjk_game::scene::CellMember), Without<kjk_game::scene::DormantCell>>,
+    ),
     orphan_scene: Query<
         Entity,
         (
@@ -1063,11 +1066,12 @@ pub(crate) fn tick_cell_teardown_queue(
             dead.0.insert(item.slot);
         }
         let entities = collect_cell_entities_bottom_up(item.cell, item.root, &members, &children_q);
-        // Frame 0 (`M5`): mark EVERY entity in the departing cell `DormantCell`
+        // Frame 0 (`M5`): mark EVERY member of the departing cell `DormantCell`
         // so `SceneModel`, `RayRoom`, and `Blade` queries filtered by
         // `Without<DormantCell>` skip them immediately during sliced teardown.
+        // A cell that was hidden before is marked already.
         if !item.immediate {
-            for &entity in &entities {
+            for (entity, _) in (awake.iter()).filter(|(_, member)| member.0 == item.cell) {
                 commands
                     .entity(entity)
                     .try_insert(kjk_game::scene::DormantCell);
@@ -1095,6 +1099,7 @@ pub(crate) fn tick_cell_teardown_queue(
     if queue.queue.is_empty() {
         queue.metrics.last_frame_entities = 0;
         queue.metrics.last_frame_us = 0;
+        active.bypass_change_detection().note_draining(0);
         return;
     }
 
@@ -1200,6 +1205,8 @@ pub(crate) fn tick_cell_teardown_queue(
         queue.metrics.cells_completed += 1;
     }
 
+    let draining = queue.pending_cells();
+    active.bypass_change_detection().note_draining(draining);
     let elapsed_us = started.elapsed().as_micros() as u64;
     queue.metrics.entities_despawned += despawned_this_frame as u64;
     queue.metrics.last_frame_entities = despawned_this_frame;

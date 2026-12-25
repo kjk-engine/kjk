@@ -38,6 +38,7 @@ mod install;
 pub mod instance;
 #[cfg(feature = "probes")]
 pub mod instance_probes;
+pub mod interest;
 pub mod inventory;
 pub mod kv;
 pub mod levels;
@@ -89,9 +90,13 @@ pub mod trace;
 pub mod transition;
 pub mod traps;
 pub mod universe;
+mod universe_band;
 mod universe_crossing;
 pub mod universe_io;
+mod universe_near;
 pub mod universe_stash;
+mod universe_traveller;
+mod universe_waits;
 pub mod visitors;
 pub mod visuals;
 pub mod walk;
@@ -130,7 +135,7 @@ pub use sim_core::{
     IdSpan, IdsExhausted, ItemIds, LocalOwnerKey, MAX_ACTIVE_CELLS, MAX_ORIGIN_MM,
     ModuleTransition, OutOfLimits, Portal, PortalSpec, Rebase, RigidXform, SimId, SimRng,
     SnapshotHash, TimeRule, TransitionRule, UniverseId, UniverseMode, derive_cell_rng_streams,
-    frame_xform, id_space, within,
+    frame_xform, id_space, within, world_origin_mm,
 };
 pub use sim_world::{
     ActiveEntityEntry, CampaignIntent, CampaignOverlay, History, PortalNeighbor,
@@ -139,18 +144,20 @@ pub use sim_world::{
 pub use snapshot::{
     AreaSound, Awaited, Busy, Census, Departing, Departure, EntityPart, EntityState, Fade,
     Feedback, Going, Kill, Kind, ModPause, ObjectState, Parts, Place, Presented, PresentedEntity,
-    Progress, ReadyCheck, RequestWait, RoomAnim, Screens, Snapshot, Spawned, Stash, Stashed,
-    Status, StatusKind, Track, Transit, Transition, WorldFadeIn, cannot_equip, lock, look, pin,
-    room_key, sound, trap,
+    Progress, ReadyCheck, Redacted, RequestWait, RoomAnim, Screens, Snapshot, Spawned, Stash,
+    Stashed, Status, StatusKind, Track, Transit, Transition, WorldFadeIn, cannot_equip, lock, look,
+    pin, places, room_key, sound, trap,
 };
 pub use snapshot::{FORMAT as SNAPSHOT_FORMAT, OLDEST as SNAPSHOT_OLDEST};
 pub use universe::{StashedCell, Universe, UniverseStep};
 pub use universe_io::{
     CELL_PARTS_FORMAT, CellParts, CellStep3Delta, RecordedCellLifecycle, UNIVERSE_HEAD_FORMAT,
     UNIVERSE_REC_FORMAT, UniverseHead, UniverseLoadError, UniverseLoadOutcome, UniverseLoadPolicy,
-    UniverseRecordedTick, UniverseRecording,
+    UniverseRecordedTick, UniverseRecording, cell_frame_bytes, portals_bytes, read_cell_frame,
+    read_portals,
 };
 pub use universe_stash::{IncrementalStash, StashedCellEntry};
+pub use universe_waits::PortalWaits;
 pub use visitors::{Visitor, Visitors};
 pub use wire::{Since, Stored};
 #[cfg(feature = "probes")]

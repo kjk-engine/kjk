@@ -59,7 +59,8 @@ fn a_mod_for_both_games_loads_in_each() {
     };
     let solved = |manifest: &ModManifest, game: Game| {
         let entry = record::ModEntry { manifest: manifest.clone(), root: PathBuf::from("hawk"), profile_index: Some(0) };
-        record::solve_order(&[entry], Some(game)).map(|order| order.mods[0].manifest.game)
+        let engine = approved_tests::engine(Some(game));
+        record::solve_order(&[entry], Some(game), &engine).map(|order| order.mods[0].manifest.game)
     };
     let both = manifest("[\"k1\", \"tsl\"]").expect("both games");
     assert_eq!(solved(&both, Game::Kotor1), Ok(Game::Kotor1));
@@ -1185,7 +1186,8 @@ fn mod_build_works_outside_the_repository() {
         &vendored_id,
     )
     .expect("the vendored mod rule");
-    let checked = kjk::cli_mod_wasm::checked(&manifest, &vendored_mod, &book)
+    let always = &kjk::cli_mod_wasm::always;
+    let checked = kjk::cli_mod_wasm::checked(&manifest, &vendored_mod, &book, always)
         .expect("wasm validation passes on the external vendored mod");
     assert_eq!(
         checked,

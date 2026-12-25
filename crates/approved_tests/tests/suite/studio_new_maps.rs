@@ -522,6 +522,7 @@ assets = true
                 enabled: true,
                 path: None,
                 namespace: None,
+                hidden_files: Vec::new(),
             },
             ProfileLayer {
                 name: "folder-mod".into(),
@@ -529,6 +530,7 @@ assets = true
                 enabled: true,
                 path: Some(mod_folder),
                 namespace: None,
+                hidden_files: Vec::new(),
             },
             ProfileLayer {
                 name: "packed-mod".into(),
@@ -536,8 +538,11 @@ assets = true
                 enabled: true,
                 path: Some(archive_path),
                 namespace: None,
+                hidden_files: Vec::new(),
             },
         ],
+        foundation: Default::default(),
+        manager: Default::default(),
     };
     let mount = ProfileMount::stage(profile, None, &install_root, None).unwrap();
     let base = Resolver::base_with_profile(Game::Kotor1, &index, TextureQuality::High, &mount)
@@ -957,6 +962,7 @@ fn stock_kotor_rooms_ignore_override_workshop_and_mods() {
                 enabled: true,
                 path: None,
                 namespace: None,
+                hidden_files: Vec::new(),
             },
             ProfileLayer {
                 name: "override".into(),
@@ -964,6 +970,7 @@ fn stock_kotor_rooms_ignore_override_workshop_and_mods() {
                 enabled: true,
                 path: None,
                 namespace: None,
+                hidden_files: Vec::new(),
             },
             ProfileLayer {
                 name: "workshop".into(),
@@ -971,6 +978,7 @@ fn stock_kotor_rooms_ignore_override_workshop_and_mods() {
                 enabled: true,
                 path: None,
                 namespace: None,
+                hidden_files: Vec::new(),
             },
             ProfileLayer {
                 name: "room-override-mod".into(),
@@ -978,8 +986,11 @@ fn stock_kotor_rooms_ignore_override_workshop_and_mods() {
                 enabled: true,
                 path: Some(mod_root),
                 namespace: None,
+                hidden_files: Vec::new(),
             },
         ],
+        foundation: Default::default(),
+        manager: Default::default(),
     };
     let mount = ProfileMount::stage(profile, None, &install_root, None).unwrap();
 
@@ -1712,6 +1723,7 @@ mod rig_wiring {
             enabled: true,
             path: None,
             namespace: None,
+            hidden_files: Vec::new(),
         }];
         for (layer_name, kind, path) in layers {
             all.push(ProfileLayer {
@@ -1720,6 +1732,7 @@ mod rig_wiring {
                 enabled: true,
                 path: Some(path.clone()),
                 namespace: None,
+                hidden_files: Vec::new(),
             });
         }
         Profile {
@@ -1728,6 +1741,8 @@ mod rig_wiring {
             game,
             rules_override: None,
             layers: all,
+            foundation: Default::default(),
+            manager: Default::default(),
         }
     }
 
@@ -2281,7 +2296,8 @@ mod rig_wiring {
 
     /// Table test for `kjk mod pack` copied-room hash check and D26
     /// missing-install refusal on `redistributable = true` mods with
-    /// `modules/*.mod`.
+    /// `modules/*.mod`. `kjk mod check` finds the same copied rooms. Without
+    /// the install it says that it did not look for them.
     #[test]
     fn pack_refuses_copied_stock_room_and_missing_install_d26() {
         approved_tests::init_stage_plugins();
@@ -2428,12 +2444,23 @@ mod rig_wiring {
                 expect_ok,
                 "{label}: unexpected pack result: {output}"
             );
-            if !expect_text.is_empty() {
-                assert!(
-                    output.contains(expect_text),
-                    "{label}: expected {expect_text:?} in output: {output}"
-                );
-            }
+            assert!(
+                output.contains(expect_text),
+                "{label}: expected {expect_text:?} in output: {output}"
+            );
+            let (code, report) = exec_check_with_discovery(&dir, OutputFormat::Json, false, disc);
+            let checked = code == ExitCode::SUCCESS;
+            assert_eq!(checked, expect_ok || !with_install, "{label}: {report}");
+            let report: serde_json::Value = serde_json::from_str(&report).expect("a report");
+            let place = if with_install {
+                "error"
+            } else {
+                "skipped_checks"
+            };
+            assert!(
+                report[place].to_string().contains(expect_text),
+                "{label}: expected {expect_text:?} in {place}: {report}"
+            );
         }
     }
 

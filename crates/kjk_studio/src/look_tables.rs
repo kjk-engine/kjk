@@ -243,17 +243,13 @@ fn set(state: &mut EditorState, part: &Part, key: &str, value: f64) -> Result<()
 
 /// Writes the draft to the project.
 pub(crate) fn save(state: &mut EditorState) -> Result<(), String> {
-    let folder = state.editor.project.folder.join("looks");
+    let folder = state.editor.project.folder.clone();
     let Some(draft) = state.look_draft.as_mut().filter(|draft| draft.unsaved()) else {
         return Ok(());
     };
-    let path = folder.join(format!("{}.toml", draft.module));
-    let failed = |error: std::io::Error| format!("{}: {error}", path.display());
-    std::fs::create_dir_all(&folder).map_err(failed)?;
+    let path = folder.join("looks").join(format!("{}.toml", draft.module));
     let text = draft.document.to_string();
-    let fresh = path.with_extension("toml.new");
-    std::fs::write(&fresh, &text).map_err(failed)?;
-    std::fs::rename(&fresh, &path).map_err(failed)?;
+    studio_core::mod_files::write(&folder, &path, text.as_bytes())?;
     draft.saved = text;
     draft.written = written(&path);
     let said = format!("Saved the look file to {}.", path.display());

@@ -653,10 +653,7 @@ pub(crate) fn lighting_menu(ui: &mut egui::Ui, state: &mut EditorState) {
         let baking = state.bake_job.is_some();
         // A kept bake made before the lights were changed.
         if state::bake_stale(state) {
-            ui.colored_label(
-                egui::Color32::from_rgb(255, 190, 90),
-                "Saved bake is out of date.",
-            );
+            ui.colored_label(crate::theme::WARN, "Saved bake is out of date.");
             if ui
                 .add_enabled(
                     !baking && state.setup.tools,

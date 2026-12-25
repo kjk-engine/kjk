@@ -218,11 +218,7 @@ fn update_state(
 ) {
     let visual = kjk_game::visual_settings::active(visual.as_deref());
     let traced = queries.is_some_and(|q| q.traced);
-    // A bake that leaves the suns' direct light out (`indirect_bake`) needs
-    // them drawn live, so "auto" turns the pass on for it.
-    let baked = primary
-        .get()
-        .is_some_and(|s| s.bake_untraced());
+    let baked = kjk_game::light_mode::untraced_or_expected(primary.get());
     let lighting_mode = lighting
         .as_deref()
         .copied()

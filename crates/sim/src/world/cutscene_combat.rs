@@ -18,8 +18,8 @@ use collision::{Bodies, CollisionWorld as _, Extents, UNIT};
 use sim_core::SimId;
 use sim_core::rng::SimRng;
 use sim_world::bolts::{
-    GrenadeThrow, bolt_hit, bolt_source, disabled_shooter, priming_grenade, scripted_hit, step_lob,
-    throw_grenade,
+    GrenadePull, GrenadeThrow, bolt_hit, bolt_source, disabled_shooter, priming_grenade,
+    pull_grenade_shot, scripted_hit, step_lob, throw_grenade,
 };
 use sim_world::combat::blows;
 use sim_world::combat::damage::{Source, fighter_in_hand_with_rules as in_hand_with_rules};
@@ -131,31 +131,20 @@ pub(super) fn fire(
             && launcher
             && fighter.alive()
             && fighter.last_command.holds & holds::LAUNCHER != 0;
-        let shot = numbered
-            .then(|| {
-                grenades::pull_with_rules(
-                    &mut fighter.pack,
-                    (&usable, sheet.picks.item(items::Shelf::Grenade)),
-                    fighter.weapon_wait_ms,
-                    throwing,
-                    clock.time_ms,
-                    rulebook,
-                )
-            })
-            .flatten()
-            .map(|(carried, strength)| (carried, strength, scene_throw))
-            .or_else(|| {
-                if !firing_launcher || fighter.weapon_wait_ms > 0 {
-                    return None;
-                }
-                let (at, carried) =
-                    fighter
-                        .pack
-                        .keyed(&sheet, items::Shelf::Launcher, clock.time_ms)?;
-                fighter.pack.spend(at, carried.row, clock.time_ms);
-                Some((carried, 1.0, false))
-            });
-        if let Some((carried, strength, scene_throw)) = shot {
+        let (shot, unheld) = pull_grenade_shot(
+            fighter,
+            &sheet,
+            &usable,
+            GrenadePull {
+                throwing,
+                firing_launcher,
+                scene_throw,
+                numbered,
+                now: clock.time_ms,
+            },
+            rulebook,
+        );
+        if let Some(shot) = shot {
             let missile = throw_grenade(
                 &level,
                 states.as_deref(),
@@ -166,13 +155,14 @@ pub(super) fn fire(
                 &mut player.0,
                 fighter,
                 GrenadeThrow {
-                    carried,
-                    strength,
+                    carried: shot.carried,
+                    strength: shot.strength,
                     launcher,
-                    scene_throw,
+                    scene_throw: shot.scene_throw,
                     readied,
                     now: clock.time_ms,
-                    authority,
+                    // A grenade that the thrower did not carry is not spent.
+                    authority: authority && shot.spend,
                 },
                 &mut spent.0,
                 rulebook,
@@ -186,9 +176,9 @@ pub(super) fn fire(
             fighter,
             &sheet,
             &usable,
-            throwing,
-            firing_launcher,
+            (throwing, firing_launcher, unheld),
             clock.time_ms,
+            rulebook,
         ) {
             fighter.shooting.lower();
             continue;

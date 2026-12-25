@@ -206,7 +206,7 @@ pub fn screens<H: RenderHub, O>(app: &mut App, screens: Screens, menu_offers: im
             .world()
             .get_resource::<crate::session_flow::RunContext>()
             .and_then(|ctx| ctx.profile.as_ref().map(|(_, loaded)| loaded.profile.game))
-            .or_else(crate::menu_figure::newest_campaign)
+            .or_else(crate::screens::first_campaign)
             == Some(vfs::Game::Kotor2);
         let mut mod_inputs = session::mod_hooks::ModInputs::default();
         mod_inputs.merge_combat_modes(screens.combat_modes, initial_tsl);

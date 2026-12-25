@@ -380,6 +380,11 @@ pub enum Action {
         cell: crate::CellId,
         action: Box<Action>,
     },
+    /// The client of this seat has loaded `cell`, or no longer has it. When
+    /// portals wait for clients (`Universe::set_portals_wait`), the character of
+    /// the seat can only go into cells that are ready. Only the host orders it,
+    /// and it refuses this action from every client.
+    CellReady { cell: crate::CellId, ready: bool },
 }
 
 /// A rebuild's second class byte when it has none (`ArenaOrder::Rebuild`).
@@ -752,6 +757,7 @@ const BASH: u8 = 85;
 const CROSS_LINK: u8 = 86;
 const PICK_MINE: u8 = 87;
 const IN_CELL: u8 = 88;
+const CELL_READY: u8 = 89;
 
 /// A cheat order's optional object: `u32::MAX` for none.
 const NO_ONE: u32 = u32::MAX;
@@ -1269,6 +1275,11 @@ impl Action {
                 out.u32(cell.0);
                 action.encode(out);
             }
+            Action::CellReady { cell, ready } => {
+                out.u8(CELL_READY);
+                out.u32(cell.0);
+                out.u8(u8::from(*ready));
+            }
         }
     }
 
@@ -1580,6 +1591,10 @@ impl Action {
                     action: Box::new(Action::decode_tag(input, inner, inner_at)?),
                 }
             }
+            CELL_READY => Action::CellReady {
+                cell: crate::CellId(input.u32()?),
+                ready: input.u8()? != 0,
+            },
             _ => return Err(input.invalid("action", at)),
         })
     }
@@ -1651,6 +1666,7 @@ impl Action {
             | Action::ScreenOpened
             | Action::ScreenClosed
             | Action::SubScreen(_)
+            | Action::CellReady { .. }
             | Action::Cheat(_) => ActionRoute::Universe,
             // Cross-cell entity-targeted actions:
             Action::Lead(id)
@@ -1780,7 +1796,8 @@ impl Action {
             | Action::Mod { .. }
             | Action::SetModMode { .. }
             | Action::AiStyle { .. }
-            | Action::CrossLink { .. } => None,
+            | Action::CrossLink { .. }
+            | Action::CellReady { .. } => None,
         }
     }
 

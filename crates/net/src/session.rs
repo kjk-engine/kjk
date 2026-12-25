@@ -13,9 +13,14 @@
 //! result is computed, not sent.
 //!
 //! - `msg`: the session's messages and frames;
+//! - `cells_msg`: the messages and frames of a session with several active
+//!   cells; `cells_rows`: the rows of each send; `crossings`: entities that
+//!   go from one cell to another; `cells_probes` the evidence for them;
 //! - `server`: seats, the input buffer, slack, snapshots, installs, the
 //!   host's save copies to its players (I30 P17);
 //! - `client`: joining, rebuilding, the clocks, prediction, presentation;
+//!   `client::cells` the cells of the player's set; `cells_client` a plain
+//!   client of the cell form for the probes;
 //! - `clock`: the client's two timelines and how they are steered;
 //! - `probes`: whole sessions over `io::SimNet` in virtual time, the
 //!   evidence `kjk net session` runs;
@@ -24,12 +29,27 @@
 //! - `sessions`: the sessions it plays on the determinism world and the
 //!   checks every session's report must pass.
 
+#[cfg(feature = "probes")]
+pub mod cells_client;
+pub mod cells_msg;
+#[cfg(feature = "probes")]
+pub(crate) mod cells_probes;
+pub mod cells_rows;
 pub mod client;
 pub mod clock;
+#[cfg(feature = "probes")]
+pub mod correct_probes;
+pub mod crossings;
+#[cfg(feature = "probes")]
+pub mod crowd;
+#[cfg(feature = "probes")]
+pub mod digest;
+mod doorways;
 pub mod lobby;
 #[cfg(feature = "probes")]
 pub mod lobby_probes;
 pub mod msg;
+pub mod parts;
 #[cfg(feature = "probes")]
 pub mod probes;
 mod rebase;
@@ -38,6 +58,7 @@ pub mod rewind_probes;
 pub mod server;
 #[cfg(feature = "probes")]
 pub mod sessions;
+mod spots;
 
 use crate::NetTime;
 use crate::handshake::Refusal;

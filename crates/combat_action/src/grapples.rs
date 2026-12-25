@@ -775,17 +775,7 @@ impl Step<'_> {
 pub fn finish_all(world: &mut World) {
     let mut actors = world.query::<(&mut Player, &mut Fighting)>();
     for (mut player, mut fighting) in actors.iter_mut(world) {
-        let fighter = &mut fighting.0;
-        let Some(held) = fighter.grapple.take() else {
-            continue;
-        };
-        if !held.grabber && held.dead && fighter.alive() {
-            fighter.finisher = Some(held.partner);
-        }
-        fighter.grab_pick = 0;
-        fighter.weapon_wait_ms = 0;
-        player.0.legs.timer = 0;
-        player.0.torso.timer = 0;
+        Grapple::finish(&mut fighting.0, &mut player.0);
     }
 }
 

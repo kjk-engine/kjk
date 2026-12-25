@@ -421,9 +421,15 @@ impl Drop for PlanTicket {
     }
 }
 
+/// Work that a background worker does for one caller
+/// (`StreamLoader::run_ahead`). The flag is up when nobody needs it any more.
+pub type AheadWork = Box<dyn FnOnce(&AtomicBool) + Send>;
+
 struct BgJob {
     id: u64,
     target: PlanTarget,
+    /// What the worker does instead of warming the caches.
+    work: Option<AheadWork>,
     priority: StreamPriority,
     cancel: Arc<AtomicBool>,
     done: Arc<AtomicBool>,
@@ -582,6 +588,29 @@ impl StreamLoader {
     /// priority request arrives) and respects priority ordering (`P1` before
     /// `P2` before `P3`).
     pub fn plan_ahead(&self, target: PlanTarget, priority: StreamPriority) -> PlanTicket {
+        self.enqueue(target, priority, None)
+    }
+
+    /// Lets a background worker do `work` for `target`, in the order of the
+    /// priorities. The ticket says `Ready` when the work ended, `Cancelled`
+    /// when a foreground load, a reset or the caller cancelled it, and `Failed`
+    /// when it panicked. Work for one caller never replaces another job for the
+    /// same module.
+    pub fn run_ahead(
+        &self,
+        target: PlanTarget,
+        priority: StreamPriority,
+        work: AheadWork,
+    ) -> PlanTicket {
+        self.enqueue(target, priority, Some(work))
+    }
+
+    fn enqueue(
+        &self,
+        target: PlanTarget,
+        priority: StreamPriority,
+        work: Option<AheadWork>,
+    ) -> PlanTicket {
         let cancel = Arc::new(AtomicBool::new(false));
         let done = Arc::new(AtomicBool::new(false));
         let (tx, rx) = mpsc::channel();
@@ -620,8 +649,9 @@ impl StreamLoader {
                 });
             } else {
                 // Cancel any lower-priority queued duplicate for the same key.
+                let warms = work.is_none();
                 q.jobs.retain(|existing| {
-                    if existing.target.key == key {
+                    if warms && existing.work.is_none() && existing.target.key == key {
                         existing.cancel.store(true, Ordering::Release);
                         existing.done.store(true, Ordering::Release);
                         let _ = existing.tx.send(WarmOutcome::Cancelled {
@@ -637,6 +667,7 @@ impl StreamLoader {
                 let job = BgJob {
                     id,
                     target,
+                    work,
                     priority,
                     cancel: Arc::clone(&cancel),
                     done: Arc::clone(&done),
@@ -1077,16 +1108,20 @@ fn bg_worker_loop(
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
             }
         };
-        let Some(job) = job else {
+        let Some(mut job) = job else {
             return;
         };
 
+        let work = job.work.take();
         let started = Instant::now();
         let start_fg_epoch = fg_epoch.load(Ordering::Acquire);
         let budget = TaskBudget::background(Arc::clone(&job.cancel), Arc::clone(&bg_sem));
         let key = job.target.key.clone();
         let outcome = match catch_unwind(AssertUnwindSafe(|| {
             let _guard = budget.enter();
+            if let Some(work) = work {
+                return run_ahead_work(&job, work, &budget);
+            }
             run_bg_warm(
                 &job.target,
                 &job.cancel,
@@ -1126,6 +1161,31 @@ fn bg_worker_loop(
         job.done.store(true, Ordering::Release);
         let _ = job.tx.send(outcome);
         let _ = started;
+    }
+}
+
+/// Does the work of one caller (`StreamLoader::run_ahead`).
+fn run_ahead_work(job: &BgJob, work: AheadWork, budget: &TaskBudget) -> WarmOutcome {
+    let started = Instant::now();
+    if !check_fault(FaultPhase::Open, &job.cancel) {
+        work(&job.cancel);
+    }
+    let key = job.target.key.clone();
+    let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
+    let max_cancel_stretch_us = budget.max_stretch_us();
+    if job.cancel.load(Ordering::Acquire) {
+        return WarmOutcome::Cancelled {
+            key,
+            elapsed_ms,
+            max_cancel_stretch_us,
+        };
+    }
+    WarmOutcome::Ready {
+        key,
+        area_was_cached: false,
+        scene_warmed: false,
+        elapsed_ms,
+        max_cancel_stretch_us,
     }
 }
 

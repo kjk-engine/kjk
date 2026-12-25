@@ -13,10 +13,9 @@
 # owner's call; the player's readme says how to open the app).
 #
 # kjk Studio has a package of its own for each OS (`kjk-studio-…`, the
-# `studio` job). While Studio is kept unreleased on `main`, the `studio` job
-# runs only on manual `workflow_dispatch` runs with `studio: true`, so `v*`
-# player releases build and draft only `kjk-v*`. The player's package never
-# holds Studio.
+# `studio` job). A `v*` tag builds it and puts it on the draft beside the
+# player's package. A run by hand builds it when `studio` is ticked. The
+# player's package never has Studio in it.
 name: release
 
 on:
@@ -234,10 +233,10 @@ jobs:
   # unchanged and neither build waits for the other.
   studio:
     name: Studio package (${{ matrix.name }})
-    # Kept off tagged `v*` player releases and `main` cache builds until ready
-    # to ship kjk Studio. Build Studio packages on demand via workflow_dispatch
-    # with `studio: true`; remove this `if:` when shipping Studio in releases.
-    if: github.event_name == 'workflow_dispatch' && inputs.studio
+    # A tag builds it, and so does main when the dependencies change, because
+    # a tag can only read the caches that main saved. A run by hand builds it
+    # when `studio` is ticked.
+    if: github.event_name != 'workflow_dispatch' || inputs.studio
     runs-on: ${{ matrix.runner }}
     # The attestation's signing identity and its store.
     permissions:
@@ -335,6 +334,8 @@ jobs:
           # Verify the embedded line-md icons' MIT notice is shipped in NOTICE.txt.
           grep -q "Vjacheslav Trushkin" "${stage}NOTICE.txt" || { echo "missing line-md copyright in NOTICE.txt"; exit 1; }
           grep -q "Permission is hereby granted, free of charge" "${stage}NOTICE.txt" || { echo "missing line-md MIT permission notice in NOTICE.txt"; exit 1; }
+          # The fonts in kjk-studio ask for their licence too.
+          grep -q "SIL OPEN FONT LICENSE" "${stage}NOTICE.txt" || { echo "missing the fonts' licence in NOTICE.txt"; exit 1; }
           # kjk Studio and its kjk, each started once.
           for pair in "kjk Studio.app:kjk-studio" "kjk.app:kjk"; do
             app="${stage}${pair%%:*}"
