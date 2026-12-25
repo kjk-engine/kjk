@@ -144,6 +144,13 @@ impl Compiled {
         );
     }
 
+    /// Has `cache` start background pipelines beside the ones found stuck
+    /// (`watch`), which no picture waits for any more.
+    pub fn pass_over_stuck(&self, cache: &mut PipelineCache) {
+        let stuck = self.0.stuck.lock().unwrap_or_else(PoisonError::into_inner);
+        cache.set_stuck(stuck.iter().copied());
+    }
+
     /// How many render frames the render world has drawn.
     pub fn frames(&self) -> u64 {
         self.0.frames.load(Ordering::Relaxed)

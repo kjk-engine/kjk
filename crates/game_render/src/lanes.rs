@@ -28,6 +28,7 @@ use bevy::prelude::*;
 use bevy::render::render_resource::{CachedPipelineState, CachedRenderPipelineId, PipelineCache};
 use bevy::render::sync_world::{MainEntity, MainEntityHashSet};
 use bevy::render::{Extract, ExtractSchedule, Render, RenderApp, RenderSystems};
+use kjk_game::pipelines::Compiled;
 
 /// On a stand-in that warms a pair ahead of need. Its main pass and
 /// prepass pipelines are created in the background lane.
@@ -69,6 +70,7 @@ fn sort(
     ),
     mut cache: ResMut<PipelineCache>,
     mut lane_now: Local<HashSet<CachedRenderPipelineId>>,
+    compiled: Res<Compiled>,
 ) {
     if background.0.is_empty() && lane_now.is_empty() {
         return;
@@ -84,6 +86,7 @@ fn sort(
         cache.set_background(next.iter().copied());
         *lane_now = next;
     }
+    compiled.pass_over_stuck(&mut cache);
 }
 
 /// Whether a pipeline in `state` is queued or being compiled. Bevy tries

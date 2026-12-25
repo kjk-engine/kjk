@@ -351,6 +351,8 @@ pub struct PipelineCache {
     /// and those of them being created on worker threads now.
     background: HashSet<CachedPipelineId>,
     background_running: HashSet<CachedPipelineId>,
+    // kjk: the pipelines nothing waits for any more (`set_stuck`).
+    stuck: HashSet<CachedPipelineId>,
 }
 
 /// kjk: how many background pipelines (`PipelineCache::set_background`) may
@@ -513,6 +515,7 @@ impl PipelineCache {
             reload: None,
             background: default(),
             background_running: default(),
+            stuck: default(),
         }
     }
 
@@ -524,6 +527,14 @@ impl PipelineCache {
     pub fn set_background(&mut self, ids: impl IntoIterator<Item = CachedRenderPipelineId>) {
         self.background.clear();
         self.background.extend(ids.into_iter().map(|id| id.id()));
+    }
+
+    /// kjk: makes `ids` the pipelines that nothing waits for any more,
+    /// because they take too long or their shader never loads. They do not
+    /// hold back the background ones.
+    pub fn set_stuck(&mut self, ids: impl IntoIterator<Item = CachedPipelineId>) {
+        self.stuck.clear();
+        self.stuck.extend(ids);
     }
 
     /// kjk: whether the pipeline `id` is created in the background
@@ -1199,7 +1210,9 @@ impl PipelineCache {
         waiting.sort_unstable_by_key(|id| self.background.contains(id));
         // Beside an urgent pipeline that takes seconds, a background one
         // would take processor time from it, and a loading screen that waits
-        // for the urgent one would lift later.
+        // for the urgent one would lift later. An urgent one whose shader is
+        // not loaded yet is tried again in the next frame, so it counts too.
+        // One that is stuck does not (`set_stuck`).
         let mut limit = background_limit(self.synchronous_pipeline_compilation);
         let mut started = 0;
         for id in waiting {
@@ -1211,9 +1224,16 @@ impl PipelineCache {
             }
             self.process_pipeline(&mut pipelines[id], id);
             if !background
+                && !self.stuck.contains(&id)
                 && matches!(
                     pipelines[id].state,
-                    CachedPipelineState::Queued | CachedPipelineState::Creating(_)
+                    CachedPipelineState::Queued
+                        | CachedPipelineState::Creating(_)
+                        | CachedPipelineState::Err(
+                            ShaderCacheError::ShaderNotLoaded(_)
+                                | ShaderCacheError::ShaderImportNotYetAvailable
+                                | ShaderCacheError::LinkOvertaken
+                        )
                 )
             {
                 limit = 0;
