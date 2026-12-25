@@ -342,6 +342,13 @@ as a hole. A part with the same name as the layer can ask for a more exact form 
 `on`, and the field `worth`. The usual value is 1, and a smaller value keeps more triangles in that layer. This part draws nothing itself.
 `trousers` in `outfits/b_f.json` has the value 0.35.
 
+`$PY far_cloth.py i_f --mod <mod folder> --fps 30 --json out.json` tests the moving cloth on a Colab machine without a graphics card, so a trial does not
+wait for the processor of this PC. It plays all 21 clips of `cloth_clips.json`, or the ones after `--clips`, and writes the same table and the same
+JSON file as `cloth-check`. All 21 clips at 30 pictures per second take about 1.5 minutes when the machine is free. The machine
+has to be started before with `far.py up <name> --gpu none`, and `--session` names it. Several trials may run at the same time, and they leave half
+of the cores to the garments that are built there. The time for a picture is not measured there, because its limit belongs to this PC. So a
+finished garment still needs `cloth_check.py` here.
+
 ## A finished look
 
 `$PY finish.py h_01` writes `equipment/finished/h_01/numbers.json` and `sheet.png`, which shows the original and the remade garment from
@@ -376,7 +383,8 @@ This PC and the machines on Colab round numbers differently. A garment whose ste
 computer therefore counts as changed, and all later steps run again. So these steps of finished garments always run on Colab, on the machine
 with the graphics card.
 
-The test of moving cloth needs the installed games, so it only runs on this PC. `rebuild` names the garments that still need it at the end, and
+The step `cloth` also measures the time for a picture, so it only runs on this PC. `far_cloth.py` tests trials on Colab, see "Robes and loose cloth".
+`rebuild` names the garments that still need it at the end, and
 `$PY rebuild.py <garments>` runs it. With `rebuild --cloth`, `far.py` starts this test itself and waits for it.
 
 While a garment is on Colab, `rebuild.py` waits here until its results are back. Do not edit the scripts or the outfit file of the garment during that
@@ -393,8 +401,9 @@ number of garments at the same time by itself. With seven garments on a T4 the m
 
 - **The number of machines.** The account allows one machine with a graphics card at a time. When another agent uses it, `up` says that Colab has
   refused the machine. Machines without a graphics card can run beside it.
-- **Robes.** The step `cloth` plays movements out of the installed games. The games are never sent. So this step runs on this PC, through the job
-  queue, after the results are back.
+- **Robes.** The step `cloth` measures the time for a picture, and its limit belongs to this PC. So this step runs here, through the job queue, after
+  the results are back. The installed games are never sent. `far_cloth.py` only sends seven models of KOTOR 2 and three files of Jedi Academy, which
+  hold the movements.
 - **Weapons** have no command of their own on Colab. `far.py try` can build them.
 - **Files of the games.** `far.py` unpacks the original model and the original textures of a garment on this PC and sends only these few files.
 - **Google Drive.** All files travel through the private folder `kjk-colab/gear` on the owner's Drive. A packed copy of the shared files stays there. It
