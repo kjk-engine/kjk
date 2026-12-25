@@ -44,6 +44,8 @@ pub(crate) struct SandGustToml {
     veil: f32,
     #[serde(default = "one")]
     ripples: f32,
+    #[serde(default)]
+    swell_shade_m: f32,
 }
 
 fn lasts_s() -> f32 {
@@ -67,6 +69,9 @@ pub struct SandGust {
     pub veil: f32,
     /// The share of the ripples' change, from 0 (none) to 1.
     pub ripples: f32,
+    /// The most that the gusts move the edge of a swell's painted shade, in
+    /// metres.
+    pub swell_shade_m: f32,
     /// The field's samples a metre and its mean height in its own steps.
     pub per_m: f32,
     pub mean_height: f32,
@@ -97,6 +102,7 @@ impl SandGust {
             lasts_s: table.lasts_s,
             veil: table.veil.clamp(0.0, 4.0),
             ripples: table.ripples.clamp(0.0, 1.0),
+            swell_shade_m: table.swell_shade_m.clamp(0.0, 2.5),
             per_m: sand.per_m,
             mean_height: sand.field.mean(),
             centre: sand.centre,
@@ -229,6 +235,14 @@ impl SandGust {
         self.ripples > 0.0 && n >= 0.0 && since < SETTLED_S + 2.0 * cross
     }
 
+    /// Whether the shade of some swell on the ripples' field changes at
+    /// `seconds`.
+    pub fn moves_shade(&self, seconds: f32) -> bool {
+        let cross = 1.5 * 32.0 / GUST_SPEED;
+        let (n, since) = self.since(0.0, seconds + cross);
+        self.swell_shade_m > 0.0 && n >= 0.0 && since < self.lasts_s + 1.3 + 2.0 * cross
+    }
+
     /// `StrongGust` in `gusts.wesl`.
     pub fn rows(&self, seconds: f32) -> [Vec4; 2] {
         [
@@ -254,6 +268,101 @@ impl SandGust {
             force,
             self.lasts_s,
         ]
+    }
+
+    /// How much of gust `n` reaches the ground `over` metres to the side of
+    /// the centre, as `strong_reach` in `gusts.wesl`.
+    fn reach(n: f32, over: f32) -> f32 {
+        let k = n as i32 * 7;
+        let (middle, half) = if n < 0.5 {
+            (0.0, 125.0)
+        } else {
+            ((random(k + 5) - 0.5) * 110.0, 60.0 + 70.0 * random(k + 6))
+        };
+        let aside = (over - middle).abs() + 9.0 * crate::area_wind::noise(over * 0.21 + n * 3.1);
+        1.0 - smooth(0.7 * half, half, aside)
+    }
+
+    /// How strong the ripples stand at `p` on the swells whose shade the gusts
+    /// moved, as `blown_form` in `sand_maps.wesl`. `still` is their strength
+    /// before any gust.
+    pub(crate) fn swell_keep(&self, p: Vec2, seconds: f32, still: f32) -> f32 {
+        use crate::sand_relief::{SWELL_SPACING_M, SandFloor};
+        let (n, since) = self.since(p.x, seconds);
+        let inside = 1.0 - smooth(26.0, 31.0, p.abs().max_element());
+        if self.swell_shade_m <= 0.0 || n < 0.0 || inside <= 0.0 {
+            return still;
+        }
+        let since = since - 1.3 * crate::area_wind::noise(p.y * 0.13 + n * 5.3);
+        let now = smooth(0.6, self.lasts_s - 2.0, since);
+        let [large, small] = SandFloor::lines(p);
+        let keep = |(run, size): (f32, f32), train: usize| {
+            self.train_keep(run, SWELL_SPACING_M[train], size, p.y, train, n, now)
+        };
+        still + (keep(large, 0) * keep(small, 1) - still) * inside
+    }
+
+    /// The strength in `blown_train`.
+    #[allow(clippy::too_many_arguments)]
+    fn train_keep(
+        &self,
+        run: f32,
+        spacing: f32,
+        whole: f32,
+        y: f32,
+        train: usize,
+        last: f32,
+        now: f32,
+    ) -> f32 {
+        use crate::sand_relief::{PAINTED_CREST, PAINTED_SHADE};
+        let shade = PAINTED_SHADE[0] + (PAINTED_SHADE[1] - PAINTED_SHADE[0]) * whole;
+        let turn = run / spacing - PAINTED_CREST + 1.0 - shade;
+        let cell = turn.floor();
+        let swell = |f: f32, cell: f32| {
+            let [edge, foot, grown] = self.moved(y, cell, train, last, now);
+            let size = (whole * (1.0 + grown)).min(1.0);
+            let back = (1.0 - shade + edge / spacing).clamp(0.35, 0.97);
+            let long = (shade + (foot - edge) / spacing).max(0.08);
+            if f < back {
+                return 1.0
+                    - size
+                        * (0.16 * (1.0 - smooth(0.04, 0.24, f))
+                            + 0.06 * smooth(back - 0.14, back, f));
+            }
+            let down = (1.0 - (f - back) / long).max(0.0);
+            let fall = 1.0 - down;
+            let bare = smooth(0.32, 0.80, 1.4 * size * down) * smooth(0.0, 0.08, fall);
+            (1.0 - size * (0.06 + 0.10 * fall)) * (1.0 - 0.45 * bare)
+        };
+        let f = turn - cell;
+        let own = swell(f, cell);
+        if f * spacing > self.swell_shade_m {
+            return own;
+        }
+        own.min(swell(f + 1.0, cell - 1.0))
+    }
+
+    /// `swell_moved` in `sand_maps.wesl`, without the sharpness.
+    fn moved(&self, y: f32, cell: f32, train: usize, last: f32, now: f32) -> [f32; 3] {
+        let most = self.swell_shade_m;
+        let mut moved = [0.0; 3];
+        for k in 0..=last as i32 {
+            let salt = 500 + 16 * k + 8 * train as i32;
+            let at = |metres: f32, salt: i32| noise(Vec2::new(y / metres, cell), salt);
+            let blown = Self::reach(k as f32, y) * if k == last as i32 { now } else { 1.0 };
+            let pull = 0.65 * blown * smooth(0.30, 0.55, at(6.0, salt));
+            if pull <= 0.0 {
+                continue;
+            }
+            let edge = (1.55 * at(3.7, salt + 1) - 0.35).clamp(-0.35, 1.0)
+                + 0.22 * (at(1.1, salt + 2) - 0.5);
+            let foot = 1.2 * at(4.5, salt + 3) - 0.3;
+            let goal = [most * edge, most * foot, 0.52 * at(5.0, salt + 4) - 0.30];
+            for (moved, goal) in moved.iter_mut().zip(goal) {
+                *moved += (goal - *moved) * pull;
+            }
+        }
+        moved
     }
 
     /// The field's height at sample `at` in its own steps, as `gust_field`

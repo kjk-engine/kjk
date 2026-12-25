@@ -1080,6 +1080,8 @@ pub struct GroundBound {
     sand_rises: Handle<Image>,
     #[texture(83)]
     sand_cells: Handle<Image>,
+    #[texture(85)]
+    sand_painted: Handle<Image>,
     /// The map of the distances to lines (`line_map::GROUND_LINES`).
     #[texture(84)]
     lines: Handle<Image>,
@@ -1292,7 +1294,7 @@ fn wall_entries() -> [BindGroupLayoutEntry; 3] {
 /// canvas's update pass (`ground_canvas`) binds the first eight, those of
 /// the ground's own pictures, the stamps' three (74 to 76) and the lines' map
 /// (84), in a layout of its own.
-pub(crate) fn ground_entries() -> [BindGroupLayoutEntry; 22] {
+pub(crate) fn ground_entries() -> [BindGroupLayoutEntry; 23] {
     let array = |binding| BindGroupLayoutEntry {
         binding,
         visibility: ShaderStages::FRAGMENT,
@@ -1409,6 +1411,7 @@ pub(crate) fn ground_entries() -> [BindGroupLayoutEntry; 22] {
         map(82),
         map(83),
         map(84),
+        map(85),
     ]
 }
 
@@ -1664,6 +1667,7 @@ impl OdysseyMaterial {
             sand_suns: kjk_game::sand_relief::SAND_SUNS,
             sand_rises: kjk_game::sand_relief::SAND_RISES,
             sand_cells: kjk_game::sand_relief::SAND_CELLS,
+            sand_painted: kjk_game::sand_relief::SAND_PAINTED,
             lines: kjk_game::line_map::GROUND_LINES,
         })
     }

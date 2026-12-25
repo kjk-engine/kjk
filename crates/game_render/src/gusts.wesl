@@ -86,6 +86,17 @@ fn strong_gust(g: StrongGust, at: vec2<f32>, ago: f32) -> f32 {
     return force * aside * strong_profile(since, g.time.w) * mix(waves, 1.0, exp(-since * 0.6));
 }
 
+// How much of gust `n` reaches the ground `over` metres to the side of the
+// centre, as `strong_gust` has it.
+fn strong_reach(n: f32, over: f32) -> f32 {
+    if n < 0.5 {
+        return 1.0 - smoothstep(87.5, 125.0, abs(over) + 9.0 * noise(over * 0.21).x);
+    }
+    let k = i32(n) * 7;
+    let half = 60.0 + 70.0 * hash(k + 6);
+    return 1.0 - smoothstep(0.7 * half, half, abs(over - (hash(k + 5) - 0.5) * 110.0) + 9.0 * noise(over * 0.21 + n * 3.1).x);
+}
+
 // A strong gust arrives in surges. This is how much of one passes `at`, from 0
 // (nearly clear air between two) to 1. Each has a frayed front and a long tail.
 const SURGE_S: f32 = 3.4;

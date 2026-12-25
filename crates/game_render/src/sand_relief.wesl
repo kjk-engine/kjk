@@ -12,7 +12,7 @@
 
 import bevy_pbr::render::mesh_view_bindings::view;
 @if(!PREPASS_PIPELINE) import bevy_pbr::render::mesh_view_bindings::globals;
-import kjk::ground_compose::{ground, ground_surface_sampler, sand_forms, sand_ripples, sand_form, sand_rise, sand_risen, sand_suns, sand_tops, sand_trod};
+import kjk::ground_compose::{ground, ground_surface_sampler, sand_forms, sand_painted, sand_ripples, sand_form, sand_rise, sand_risen, sand_suns, sand_tops, sand_trod};
 import kjk::sand_switches::{SHORT_SEARCH, STORED_HEIGHTS, STORED_SHADE};
 import kjk::ground_stamps::{BOOT_PRINT_HALF_M, boot_age, boot_number, boot_record, boot_row, stamp_f, stamps};
 
@@ -456,15 +456,20 @@ fn sand_trodden(at: vec2<f32>, h: f32) -> f32 {
 
 // `sand_at` from the maps and the gathered prints.
 fn sand_quick(at: vec2<f32>) -> f32 {
-    var h = sand_stored(at);
+    return sand_crest_only(at) + sand_stored(at).y;
+}
+
+// The same with no swell under it.
+fn sand_crest_only(at: vec2<f32>) -> f32 {
+    var h = sand_stored(at).x;
     let sharp = sand_sharp(at);
     if sharp > 0.0 {
-        h.x = mix(h.x, sand_full(at), sharp);
+        h = mix(h, sand_full(at), sharp);
     }
     if near_count == 0u {
-        return h.x + h.y;
+        return h;
     }
-    return sand_trodden(at, h.x) + h.y;
+    return sand_trodden(at, h);
 }
 
 // Gathers the prints within a sole's reach of the way from `a` to `b` (world
@@ -678,14 +683,15 @@ fn sand_crest(at: vec2<f32>) -> f32 {
 // above.
 fn sand_lit(at: vec2<f32>) -> f32 {
     if STORED_HEIGHTS {
-        return sand_quick(at);
+        return sand_crest_only(at) + sand_lit_swell(at);
     }
     return sand_at(at);
 }
 
 fn sand_lit_swell(at: vec2<f32>) -> f32 {
     if STORED_HEIGHTS {
-        return sand_stored(at).y;
+        let uv = sand_uv(at);
+        return ground.sand_shape.w * textureSampleLevel(sand_painted, ground_surface_sampler, uv, 0.0).x * sand_kept(at, uv);
     }
     return sand_swell(vec2<f32>(at.x, -at.y));
 }

@@ -4,8 +4,8 @@
 // them through `sand_relief.wesl`.
 
 import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput;
-import kjk::ground_compose::{SAND_CELLS, SLOPE_RANGE, ground, ground_hash, sand_hash, sand_deposit, sand_form, sand_rise, sand_rise_exact, sand_ripples};
-import kjk::gusts::{StrongGust, strong_since};
+import kjk::ground_compose::{PAINTED_CREST, PAINTED_SHADE, SAND_CELLS, SLOPE_RANGE, ground, ground_hash, sand_hash, sand_deposit, sand_form, sand_lines, sand_rise, sand_rise_exact, sand_ripples};
+import kjk::gusts::{StrongGust, noise, strong_reach, strong_since};
 import kjk::sand_relief::{SUN_RANGE, SUN_TILT, sand_ripple};
 
 // Each sun's way in world space. w is 1 where there is such a sun.
@@ -42,6 +42,13 @@ fn draw_forms(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let wind = normalize(ground.hex_look.zw);
     let game = ground.sand_field.xy + wind * p.x + vec2<f32>(-wind.y, wind.x) * p.y;
     return vec4<f32>(sand_form(p), sand_rise(game));
+}
+
+// The swells' height as the light has it. The strong gusts move it
+// (`draw_painted_blown`).
+@fragment
+fn draw_painted(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
+    return vec4<f32>(sand_form(place(in.uv)).x, 0.0, 0.0, 0.0);
 }
 
 // The raised swells over all the ground they reach.
@@ -135,7 +142,8 @@ struct Gust {
     // xy the field's sample that the kept part starts at, z the field's mean
     // height in its own steps, w the whole field's samples along a side.
     kept: vec4<f32>,
-    // x the share of the ripples' change.
+    // x the share of the ripples' change, y the most that a gust moves the edge
+    // of a swell's shade, in metres.
     share: vec4<f32>,
 }
 
@@ -231,4 +239,108 @@ fn draw_field(in: FullscreenVertexOutput) -> @location(0) u32 {
     let finer = abs(q - 2.0 * floor(q * 0.5 + 0.5)) * 20.0 - 10.0;
     let fine = kept_at(at + (finer - p) * ground.sand_field.z) - gust.kept.z;
     return u32(max(gust.kept.z + SWEPT * 50.0 * share.z + old * share.x + new_one * share.y + fine * share.z, 0.0) + 0.5);
+}
+
+// The painted shade of the swells as the gusts have left it. The raised mesh
+// and the height that the camera's rays meet stay where they are.
+// `SandGust::swell_keep` is the game's copy.
+
+// How many gusts blew before the area's first one.
+const GUSTS_BEFORE: i32 = 0;
+
+// What the gusts did to one swell of a train at `y` metres across the wind:
+// x the metres its edge has moved down the wind, y those its shade's foot has
+// moved, z the change of its size, w how sharp its edge became, from 0 to 1.
+// Each gust pulls some stretches a part of the way to a new place that is
+// never farther than the most, so nothing has to jump back.
+fn swell_moved(y: f32, cell: f32, train: i32, last: i32, now: f32) -> vec4<f32> {
+    let most = gust.share.y;
+    var moved = vec4<f32>(0.0);
+    for (var k = 0; k <= last; k++) {
+        let salt = 500 + 16 * k + 8 * train;
+        var blown = 1.0;
+        if k >= GUSTS_BEFORE {
+            blown = strong_reach(f32(k - GUSTS_BEFORE), y);
+        }
+        if k == last {
+            blown *= now;
+        }
+        let pull = 0.65 * blown * smoothstep(0.30, 0.55, gust_noise(vec2<f32>(y / 6.0, cell), salt));
+        if pull <= 0.0 {
+            continue;
+        }
+        let edge = clamp(1.55 * gust_noise(vec2<f32>(y / 3.7, cell), salt + 1) - 0.35, -0.35, 1.0)
+            + 0.22 * (gust_noise(vec2<f32>(y / 1.1, cell), salt + 2) - 0.5);
+        let foot = 1.2 * gust_noise(vec2<f32>(y / 4.5, cell), salt + 3) - 0.3;
+        let size = mix(-0.30, 0.22, gust_noise(vec2<f32>(y / 5.0, cell), salt + 4));
+        moved = mix(moved, vec4<f32>(most * edge, most * foot, size, 1.0), pull);
+    }
+    return moved;
+}
+
+// `sand_train` for the swell of number `cell`, `f` of the way from its trough,
+// as the gusts have moved it. Past 1 it is the shade that reaches over the
+// next trough.
+fn blown_swell(f: f32, spacing: f32, whole: f32, moved: vec4<f32>) -> vec3<f32> {
+    let shade = mix(PAINTED_SHADE.x, PAINTED_SHADE.y, whole);
+    let size = min(whole * (1.0 + moved.z), 1.0);
+    let back = clamp(1.0 - shade + moved.x / spacing, 0.35, 0.97);
+    let long = max(shade + (moved.y - moved.x) / spacing, 0.08);
+    if f < back {
+        let up = f / back;
+        let keep = 1.0 - size * (0.16 * (1.0 - smoothstep(0.04, 0.24, f)) + 0.06 * smoothstep(back - 0.14, back, f));
+        return vec3<f32>(size * up * up * (1.35 - 0.35 * up), keep, 0.0);
+    }
+    let down = max(1.0 - (f - back) / long, 0.0);
+    let fall = 1.0 - down;
+    let slip = size * smoothstep(0.0, mix(0.04, 0.022, moved.w), fall) * (1.0 - smoothstep(0.45, 0.96, fall));
+    return vec3<f32>(size * down * down * (0.70 + 0.30 * down),
+        (1.0 - size * mix(0.06, 0.16, fall)) * (1.0 - 0.45 * smoothstep(0.32, 0.80, 1.4 * size * down) * smoothstep(0.0, 0.08, fall)), slip);
+}
+
+fn blown_train(run: f32, spacing: f32, size: f32, y: f32, train: i32, last: i32, now: f32) -> vec3<f32> {
+    let turn = run / spacing - PAINTED_CREST + 1.0 - mix(PAINTED_SHADE.x, PAINTED_SHADE.y, size);
+    let cell = floor(turn);
+    let f = turn - cell;
+    let own = blown_swell(f, spacing, size, swell_moved(y, cell, train, last, now));
+    if f * spacing > gust.share.y {
+        return own;
+    }
+    let before = blown_swell(f + 1.0, spacing, size, swell_moved(y, cell - 1.0, train, last, now));
+    return vec3<f32>(max(own.x, before.x), min(own.y, before.y), max(own.z, before.z));
+}
+
+fn blown_form(p: vec2<f32>) -> vec3<f32> {
+    let still = sand_form(p);
+    let last = strong_since(gust.strong, p.x);
+    let count = i32(last.x) + GUSTS_BEFORE;
+    let inside = 1.0 - smoothstep(26.0, 31.0, max(abs(p.x), abs(p.y)));
+    if gust.share.y <= 0.0 || count < 0 || inside <= 0.0 {
+        return still;
+    }
+    // It moves while the sand blows thick, and is done before the air clears.
+    let since = last.y - 1.3 * noise(p.y * 0.13 + last.x * 5.3).x;
+    let now = select(1.0, smoothstep(0.6, gust.strong.time.w - 2.0, since), last.x >= 0.0);
+    let lines = sand_lines(p);
+    let large = blown_train(lines.x, 9.4, lines.z, p.y, 0, count, now);
+    let small = blown_train(lines.y, 6.3, lines.w, p.y, 1, count, now);
+    return mix(still, vec3<f32>(0.8 * large.x + 0.44 * small.x, large.y * small.y, max(large.z, small.z)), inside);
+}
+
+// `place` in a pass whose bound field is only the kept part.
+fn blown_place(at: vec2<f32>) -> vec2<f32> {
+    return (at - 0.5) * gust.kept.w / ground.sand_field.z;
+}
+
+@fragment
+fn draw_forms_blown(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
+    let p = blown_place(in.uv);
+    let wind = normalize(ground.hex_look.zw);
+    let game = ground.sand_field.xy + wind * p.x + vec2<f32>(-wind.y, wind.x) * p.y;
+    return vec4<f32>(sand_form(p).x, blown_form(p).yz, sand_rise(game));
+}
+
+@fragment
+fn draw_painted_blown(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
+    return vec4<f32>(blown_form(blown_place(in.uv)).x, 0.0, 0.0, 0.0);
 }

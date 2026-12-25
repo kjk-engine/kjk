@@ -205,6 +205,10 @@ fn print_look(look: u32, row: u32) -> vec4<f32> {
 // `sand_hash` in y, for the cells from -512 to 511. Farther out they repeat.
 @group(constants::MATERIAL_BIND_GROUP) @binding(83) var sand_cells: texture_2d<f32>;
 const SAND_CELLS: f32 = 1024.0;
+// The swells' height as the light has it, over the same field as `sand_forms`.
+// A strong gust moves it (`sand_maps.wesl`), while `sand_forms.x` stays as the
+// rays meet it.
+@group(constants::MATERIAL_BIND_GROUP) @binding(85) var sand_painted: texture_2d<f32>;
 // The cover's piece at a pixel: its colour, its data (alpha 0 when there
 // is none) and how much of the cover lies around it.
 struct CoverPiece {
@@ -892,7 +896,7 @@ fn sand_drifted(p: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>) -> vec3<f32> {
 fn sand_swells(at: vec2<f32>) -> vec3<f32> {
     let uv = at * ground.sand_layer.z + 0.5;
     if STORED_SLOPES && ground.sand_layer.z > 0.0 && all(abs(uv - 0.5) < vec2<f32>(0.499)) {
-        return textureSampleLevel(sand_forms, ground_surface_sampler, uv, 0.0).xyz;
+        return vec3<f32>(textureSampleLevel(sand_painted, ground_surface_sampler, uv, 0.0).x, textureSampleLevel(sand_forms, ground_surface_sampler, uv, 0.0).yz);
     }
     return sand_form(at);
 }
