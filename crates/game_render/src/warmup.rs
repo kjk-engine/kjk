@@ -1912,9 +1912,9 @@ const SHOWN_AFTER: Duration = Duration::from_secs(30);
 pub(crate) struct HeldStandIns {
     drawn: Vec<Drawn>,
     camera_key: Option<kjk_game::scene_camera::CameraPipelineKey>,
-    /// The pairs with a pipeline that failed to compile or was stuck
-    /// (`PipelineWatch`). They are not drawn again for the same camera
-    /// key, and a material that waits for one keeps its substitute.
+    /// The pairs with a pipeline that failed to compile (`PipelineWatch`).
+    /// They are not drawn again for the same camera key, and a material
+    /// that waits for one keeps its substitute.
     failed: HashSet<String>,
 }
 
@@ -2059,8 +2059,10 @@ impl HeldStandIns {
 
     /// Counts each pair as compiled once the main pass and prepass
     /// pipelines of its stand-ins are (`PipelineWatch`), and nothing else
-    /// does. A pair with a pipeline that failed to compile or was stuck
-    /// does not count, and it is not drawn again for the same camera key.
+    /// does. A pair with a pipeline that failed to compile does not count,
+    /// and it is not drawn again for the same camera key. One with a stuck
+    /// pipeline does not count either, but it is drawn again when a mesh
+    /// needs it, because a driver can take longer than `STUCK` for it.
     /// The pair's stand-ins then go. A pair whose pipeline compiles in 19
     /// seconds does not hold back one that compiles in 1 second. Returns
     /// how many pairs it counted as compiled.
@@ -2092,7 +2094,7 @@ impl HeldStandIns {
             if outcome == Outcome::Compiled {
                 known.lines.insert(drawn.pair);
                 compiled += 1;
-            } else {
+            } else if outcome == Outcome::Failed {
                 warn!(
                     target: "pipelines",
                     pair = %drawn.pair,

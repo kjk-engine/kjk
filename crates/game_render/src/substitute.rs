@@ -71,6 +71,9 @@ struct Watched {
     asked: HashSet<Entity>,
     compiled: HashSet<Entity>,
     failed: HashSet<Entity>,
+    /// Those of `failed` that were stuck, whose pipelines may still get
+    /// compiled.
+    stuck: HashSet<Entity>,
 }
 
 /// What became of the pipelines of a pair's stand-ins (`PipelineWatch`).
@@ -80,7 +83,9 @@ pub(crate) enum Outcome {
     Waiting,
     /// All of them are compiled, the main pass and the prepass ones.
     Compiled,
-    /// One of them failed to compile, or it was stuck (`STUCK`).
+    /// One of them was stuck (`STUCK`). It may still get compiled.
+    Stuck,
+    /// One of them failed to compile.
     Failed,
 }
 
@@ -121,6 +126,7 @@ impl PipelineWatch {
             watched.asked.remove(entity);
             watched.compiled.remove(entity);
             watched.failed.remove(entity);
+            watched.stuck.remove(entity);
         }
         self.note_asking(&watched);
     }
@@ -135,11 +141,16 @@ impl PipelineWatch {
     /// What became of the pipelines of all of `entities`.
     pub(crate) fn outcome(&self, entities: &[Entity]) -> Outcome {
         let watched = self.lock();
-        if entities
+        let mut failed = entities
             .iter()
-            .any(|entity| watched.failed.contains(entity))
-        {
-            Outcome::Failed
+            .filter(|&entity| watched.failed.contains(entity))
+            .peekable();
+        if failed.peek().is_some() {
+            if failed.all(|entity| watched.stuck.contains(entity)) {
+                Outcome::Stuck
+            } else {
+                Outcome::Failed
+            }
         } else if entities
             .iter()
             .all(|entity| watched.compiled.contains(entity))
@@ -157,6 +168,10 @@ impl PipelineWatch {
         let marked = match outcome {
             Outcome::Waiting => return,
             Outcome::Compiled => &mut watched.compiled,
+            Outcome::Stuck => {
+                watched.stuck.insert(entity);
+                &mut watched.failed
+            }
             Outcome::Failed => &mut watched.failed,
         };
         marked.insert(entity);
@@ -299,6 +314,7 @@ impl Watched {
             asked,
             compiled,
             failed,
+            stuck: given_up,
         } = self;
         let mut pending = HashSet::new();
         for &entity in asked.iter() {
@@ -324,6 +340,7 @@ impl Watched {
                         "a stand-in's pipeline is stuck, so its pair does not count as compiled"
                     );
                     failed.insert(entity);
+                    given_up.insert(entity);
                 }
                 Progress::Unseen => {}
                 Progress::Compiling | Progress::Queued => pending.extend(
