@@ -610,8 +610,8 @@ fn update_bark(
         let pbr = bark.map_or_else(crate::ground::empty_surfaces, |b| {
             b.walls.surfaces.image(&b.walls.surfaces.pbr)
         });
-        let _ = images.insert(&BARK_SURFACES, colour);
-        let _ = images.insert(&BARK_SURFACES_PBR, pbr);
+        crate::video_memory::replace_shared(&mut images, &BARK_SURFACES, colour);
+        crate::video_memory::replace_shared(&mut images, &BARK_SURFACES_PBR, pbr);
     }
     let params = bark.map_or_else(GroundParams::default, |b| b.params(*view));
     if let Some(mut buffer) = buffers.get_mut(&BARK_PARAMS) {

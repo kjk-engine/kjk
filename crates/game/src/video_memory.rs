@@ -564,6 +564,15 @@ pub fn watch_made(id: AssetId<Image>) {
     }
 }
 
+/// Replaces the image that `handle` names for every area, such as the
+/// ground's surfaces. A material that was prepared before still samples the
+/// old texture, so the materials that bind it are prepared again once the
+/// renderer has made the new one (`watch_made`).
+pub fn replace_shared(images: &mut Assets<Image>, handle: &Handle<Image>, image: Image) {
+    let _ = images.insert(handle, image);
+    watch_made(handle.id());
+}
+
 /// The watched images (`watch_made`) that the renderer made a new texture
 /// for since the last call. An image for which `exists` returns false stops
 /// being watched, so that an image removed before its texture was made does
