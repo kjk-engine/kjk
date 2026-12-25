@@ -459,15 +459,34 @@ to 14%. One side of the face shows it up to 10% weaker than the other. A face
 with `saccades = 0` does none of this.
 
 A laugh has its own movement (`face_act::laugh`), and no two bouts are alike. A
-bout lasts 1.3 to 2.3 seconds, and a breath of 0.5 to 0.95 seconds follows. The
-head swings slowly by up to 9 degrees to each side, 8 degrees up or down and 7.5
-degrees in its tilt, and each of the three has its own time. The jaw opens up to
-twice as far as in the expression and closes to half of it for the breath.
-Between two bouts a quick breath can open the mouth a little. The brows go up as
-a bout begins, and the lower lids narrow the eyes at its top. The eyes squeeze
-shut for 0.3 to 0.7 seconds in about two of three bouts, and the brows press
-down over them. In 11 films of laughing people the heads moved about twice as
-far, and none of them nodded in an even rhythm.
+bout lasts 1.2 to 2.3 seconds, and a breath follows. The head swings slowly by up
+to 9 degrees to each side, 8 degrees up or down and 7.5 degrees in its tilt, and
+each of the three has its own time.
+
+The mouth springs open at the start and then keeps nearly the same shape until
+the bout ends. In about three of five breaths it closes to a smile for 0.6 to 1
+second. The other breaths go through the open mouth and last 0.3 to 0.6 seconds.
+Two of those never follow each other, so the mouth stays open for two bouts at
+most. A laugh that never closes the mouth looks like a stare.
+
+The "ha" of a laugh comes from the chest. So it jolts the head by up to 3.8
+degrees, and the corners of the mouth, the cheeks and the nose shake a moment
+later. Most jolts are weak and a few are strong. They come 0.2 to 0.45 seconds
+apart, and about one of eight stays away. The jaw follows its own dice and moves
+only a little. A jaw that closes with every "ha" looks like a machine. A jolt
+takes 0.14 seconds to grow and 0.3 seconds to fade. With shorter ones the head
+twitches.
+
+The brows go up as a bout begins, and the lower lids narrow the eyes at its top.
+Between two bouts 60% of that stays, so the eyes keep smiling. The eyes squeeze
+shut for 0.3 to 0.7 seconds in about four of five bouts, and the brows press down
+over them. At the end the mouth shuts first, and the smile fades over 4 seconds.
+
+These rules come from 9 films of laughing people. The opening of the mouth beat
+by 7% of its size there. At its narrowest it was typically 63% as wide as when
+the person laughed hardest, and 30% in one of them. The strong jolts of the head
+were four to five times as large as the weak ones. The heads swung about twice as
+far as ours.
 
 A smile, a wrinkled nose and the brows move the eyelids. While an eye closes,
 the engine adds the movements of `meet` for these muscles, so the lids meet
