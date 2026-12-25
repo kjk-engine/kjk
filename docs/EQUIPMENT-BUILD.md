@@ -6,13 +6,13 @@ This page is the contract between the people and helpers who remake the equipmen
 
 | Thing | Place |
 |---|---|
-| Code and tools | The worktree `C:/Users/O2K/kjk-equipment`, branch `feat/equipment-remake` |
+| Code and tools | The worktree `~/kjk-equipment`, branch `feat/equipment-remake` |
 | Data | `tools/mpfb_mannequin/work_mpfb` in the same worktree. Git ignores it. Below, `$W` stands for it. |
 | Equipment data | `$W/equipment`. It holds the sources, the painted pictures, the test results, the list and the sheets. |
 | Weapon scripts | `$W/equipment/weapons`. They describe designs of the games, so they stay outside of the repository. |
-| Python | `C:/Users/O2K/kjk/tools/mpfb_mannequin/work_mpfb/head_sources/venv/Scripts/python.exe`, with `PYTHONUTF8=1` |
+| Python | `~/kjk/tools/mpfb_mannequin/work_mpfb/head_sources/venv/Scripts/python.exe`, with `PYTHONUTF8=1` |
 
-Nobody writes into `C:/Users/O2K/kjk` or `C:/Users/O2K/kjk-body`. Other agents work there.
+Nobody writes into `~/kjk` or `~/kjk-body`. Other agents work there.
 
 ## Names
 
@@ -55,7 +55,7 @@ A list with one entry for each part that hangs loose. The simulation moves a sim
 | Key | Meaning |
 |---|---|
 | `name` | For example `skirt`, `tails`, `cape`, `sleeve_l`. |
-| `kind` | `skirt`, `cape` or `sleeve`. |
+| `kind` | `skirt`, `cape` or `sleeve`. A coat that hangs over a skirt is a `cape`. When all of its held points lie more than 10 cm below the shoulder joints, the arms can never get below it, so the engine moves it by the rules of a skirt. |
 | `points` | `f4`, points x 3. The guide on the base body, in metres and in the axes of our bodies. |
 | `triangles` | `u4`, triangles x 3. The front faces away from the body. |
 | `held` | `f4`, one number for each point. 1 means that the point always stays where the body carries it. 0 means that it is free. |
@@ -72,7 +72,7 @@ Each entry of `meshes` has these keys.
 | `mesh` | The name of the mesh in the packed model. |
 | `points` | How many points the mesh has. |
 | `links`, `weights` | `u4` and `f4`, points x 4. The guide points that carry each point of the mesh, and how much. The weights change smoothly from point to point, so no edge of the guide shows. |
-| `share` | `f4`, one number for each point. 0 means that the bones alone carry the point, and 1 means that the guide alone carries it. The cloth is laid on top of the points with 0. A point that lies on top of the cloth, such as a belt, has -1. The bones alone carry it too, and the cloth does not collide with it. |
+| `share` | `f4`, one number for each point. 0 means that the bones alone carry the point, and 1 means that the guide alone carries it. The cloth is laid on top of the points with 0. A point that lies on top of the cloth, such as a belt, has -1. The bones alone carry it too, and the cloth does not collide with it. A mesh can have two guides, such as a skirt and a coat. Each of them then has its own number for the point. A belt that lies on top of the skirt and below the coat has -1 for the skirt and 0 for the coat. |
 
 A point of a fine mesh that follows the guide lies at the sum of `weight x (place of the guide point + turn of the guide point x offset)`. The offset is its distance from the guide point at rest on the same body shape. The turn of a guide point is the turn of the cloth around it since rest.
 
@@ -142,10 +142,11 @@ These functions change a model or its cloth later.
 - The heel and the toes of each boot have corners of their own, because a heel is narrower than the distance between two test points. Each boot remembers on which side of the cloth it stands. A boot that stood beside a flap comes under it as soon as one of its corners lies more than 10 mm below the cloth, for example when the flap swings up over the heel in a sprint.
 - The engine also knows a line through the middle of each arm and each leg. A skirt remembers on which side of its cloth a leg belongs. When the leg gets to the other side, the cloth goes back past it. The leg counts as gone through only when the way from the leg to the cloth has turned round. A flap that folds over on top of a lifted thigh also shows its other side to the leg, but the way to it stays the same, so the cloth may lie there.
 - The skirt of an upright body stays below a cone around the belt. The cone opens upwards by 30 degrees. A kick or a jump can therefore lift the skirt to the side, but the first rows of the cloth cannot turn over the belt and stay there.
+- A coat keeps a distance of 9 mm and half of its own thickness from the middle of the skirt below it. A coat over a skirt leaves this room for the skirt below it, and the skirt leaves the same room for the coat when an arm presses on both.
 - An arm that hangs partly in the hip, or a weapon on the belt, presses the skirt only towards the skin of the body and never upwards. Cloth that is pressed between two things slides without friction there. The arm may push a test point only so far that none of the guide points around it goes into the body. Without these three rules, each swing of an arm pulled the skirt of a wide body a little higher.
 - A gust or a roll can fold a skirt up in spite of this. A point of the skirt counts as folded when two things are true. It lies higher than the bones or the floor would put it, by at least 50% of the length of the cloth between it and the belt. It is also closer to the belt than 70% of that length. When more than 5% of the points have been folded for 0.5 seconds, the skirt glides back to its pose at up to 1.5 metres per second, for at most 0.6 seconds. If a part of it folds again within 0.5 seconds after that, the pose itself folds it, as in a deep lunge. The next try then waits four times as long. The cloth of a body that stands perfectly still, as in a paused clip, is not moved again once it has nearly come to rest.
 - No edge of a guide grows by more than 4.5% in a step. Where the cloth has no room at all, for example between a kneeling thigh and the belly, the edges keep their length and the cloth goes a little into the body.
-- Only some of the drawn points are compared with the body. They lie at most about 14 mm apart, and the points between them follow with fixed weights.
+- Only some of the drawn points are compared with the body. They lie at most about 14 mm apart, and the points between them follow with fixed weights. The inner side of the cloth has no weights of its own. Each of its points follows the nearest point of the outer side and lies straight below the drawn triangles there, so it cannot come through them in a tight fold.
 - The drawn points of the fine mesh come out of the skin once more, by a few millimetres, and their normals turn a little towards the way out. A point that lies beside the skin of a limb and not above it stays as it is. At the seat, the skin of the thighs ends below the trunk and faces down. Without this rule, the cloth there turned its light downwards and showed a dark spot.
 
 ### Cloth in Studio
@@ -223,6 +224,9 @@ The table has these columns.
 | `differ`, `most` | The mean and the largest difference to the highest frame rate of the run, in millimetres. |
 | `ms`, `p99` | The mean time of a frame, and the time that 99% of the frames stay below. |
 | `cape`, `share%`, `worst%` | The points of a skirt that lie outside of the cape above it. A cape that is twisted gives large numbers here without a fault. |
+| `inner%`, `mean`, `any%` | The share of the garment's picture in which the inner side of a sheet of cloth lies outside of its own outer side. `inner%` and `mean` count only the dots that a player can see. In such a dot the outer side is turned around, or the inner side lies more than 2 mm outside, so that it throws a shadow. The game does not draw a triangle from behind. An inner side that lies less than 2 mm outside of a proper outer side is therefore not seen. `any%` counts these dots too. |
+| `sheet%`, `mean` | The share of the picture in which one sheet of cloth comes through another one, such as the skirt through the coat. |
+| `all%`, second `over%` | The faults of `seen%`, `inner%` and `sheet%` together in the worst frame, and the share of the frames in which they are above the limit of 0.1%. |
 
 The end of a row names what shows in the worst frame and when. It also gives `seen%` without the skin below the floor. In some landings the clip puts the belly or the back of the body itself below the floor, while the cloth lies on the floor. The floor hides this skin in the game. The columns count it, and the numbers `worst_above_floor`, `frames_above_floor` and `longest_above_floor_s` of the file from `--json` leave it out. In the pictures, the last view of each clip has these dots in red. Some faults have no answer, because the body itself is in an impossible pose. An example is a hand that lies in the hip, or a hilt that a raised thigh goes through. The cloth cannot lie between the two then.
 

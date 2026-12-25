@@ -13,7 +13,7 @@ All results go to `tools/mpfb_mannequin/work_mpfb/equipment`, which git ignores.
 cd tools/equipment
 export PYTHONUTF8=1 PYTHONPATH=.
 PY=../mpfb_mannequin/work_mpfb/equipment/venv/Scripts/python.exe
-Q=C:/Users/O2K/Tools/build-queue/gpuq.exe        # every heavy program goes through this queue
+Q=~/Tools/build-queue/gpuq.exe        # every heavy program goes through this queue
 ```
 
 An outfit has a name such as `h_m`. The letter is the design and `m` or `f` is the gender. `python item_list.py` lists all looks of all
