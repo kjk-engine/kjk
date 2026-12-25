@@ -2374,12 +2374,21 @@ pub(super) fn think(
                 // A grenade it carries, at another (creature or placeable):
                 // thrown at it as its button throws one, the row chosen, once
                 // it faces it; its burst casts the row's impact script. Once a
-                // round.
+                // round. In a held scene the thrower throws the grenade even
+                // if it carries none of that kind, as KOTOR's scene thrower
+                // does (`grenades::pull_unheld`). The Sith trooper in the
+                // Endar Spire's cutscene (`k_pend_cut2_3`) carries none.
                 Use::Power(row)
                     if grenade_target.is_some()
-                        && items::use_of_with_rules(row, rulebook)
-                            .is_some_and(items::Use::thrown)
-                        && fighter.pack.left_of(&me.items, row).is_some() =>
+                        && match items::use_of_with_rules(row, rulebook) {
+                            Some(items::Use::Grenade) => {
+                                world_held || fighter.pack.left_of(&me.items, row).is_some()
+                            }
+                            Some(items::Use::Launcher) => {
+                                fighter.pack.left_of(&me.items, row).is_some()
+                            }
+                            _ => false,
+                        } =>
                 {
                     let (at_pos, aim_pos) = grenade_target.expect("checked above");
                     let far = math::flat_distance(ps.origin, at_pos);
