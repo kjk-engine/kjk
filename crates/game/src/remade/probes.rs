@@ -110,6 +110,7 @@ pub fn probes() -> Checks {
         ("a_table_written_again_is_read_whole", written_again()),
     ];
     checks.extend(crate::stow_fit::probes());
+    checks.extend(crate::arms_out::probes::probes());
     checks
 }
 

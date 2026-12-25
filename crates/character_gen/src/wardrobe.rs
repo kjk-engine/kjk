@@ -419,6 +419,8 @@ struct OutfitHead {
     #[serde(default)]
     joints: Vec<JointHead>,
     #[serde(default)]
+    arms_out: f32,
+    #[serde(default)]
     cloth: Vec<GuideHead>,
     levels: Vec<Vec<MapHead>>,
 }
@@ -463,6 +465,9 @@ pub struct OutfitInfo {
     pub looks: Vec<Look>,
     /// The helper joints that carry stiff plates, such as knee guards.
     pub joints: Vec<JointHead>,
+    /// By how many degrees the upper arms are turned outward while it is worn,
+    /// so that they stay out of thick clothes (`arms_out::ArmsOut`).
+    pub arms_out: f32,
 }
 
 impl OutfitInfo {
@@ -486,6 +491,7 @@ impl OutfitInfo {
             licence: head.licence.clone(),
             looks: head.looks.clone(),
             joints: head.joints.clone(),
+            arms_out: head.arms_out,
         }
     }
 

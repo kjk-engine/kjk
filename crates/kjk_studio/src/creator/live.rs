@@ -14,12 +14,13 @@ use character_gen::helper_joints;
 use game_render::helper_joints::HelperJoints;
 use game_render::material::OdysseyMaterial;
 use game_render::shadow_tiles::{Baked, ShadowMesh};
+use kjk_game::arms_out::ArmsSpread;
 use kjk_game::face_rig::FaceRig;
 use kjk_game::scene::{FlyCamera, SceneContent, SceneModel, game_to_bevy, to_mat4};
 use kjk_game::viewer::LoadedScene;
 
 use super::worker::Which;
-use super::{Creator, StyleKind, hair, skin_key, view};
+use super::{Creator, Dressed, StyleKind, hair, skin_key, view};
 use crate::character::{CharacterState, PendingAction, start_speech_preview};
 use crate::state::EditorState;
 
@@ -139,10 +140,14 @@ impl Window<'_, '_> {
         }
     }
 
-    /// Lets the helper joints of the clothes follow the bones as these are now.
-    fn follow_bones(&mut self, on: &Standing, joints: &[helper_joints::HelperJoint]) {
-        if let Some(joints) = HelperJoints::new(joints, &on.nodes) {
+    /// Lets the helper joints of the clothes follow the bones of `ir` as these
+    /// are now, and the arms stay out of thick clothes.
+    fn follow_bones(&mut self, on: &Standing, dressed: &Dressed, ir: &ModelIr) {
+        if let Some(joints) = HelperJoints::new(&dressed.joints, &on.nodes) {
             self.commands.entity(on.root).insert(joints);
+        }
+        if let Some(arms) = ArmsSpread::new(&ir.nodes, &on.nodes, dressed.arms_out()) {
+            arms.put_on(&mut self.commands.entity(on.root));
         }
     }
 
@@ -480,7 +485,7 @@ impl Creator {
         if let Some(parts) = &rig.parts {
             window.cast_alone(&parts.body);
             window.cast_alone(&parts.head);
-            window.follow_bones(&parts.body, &rig.dressed.joints);
+            window.follow_bones(&parts.body, &rig.dressed, &on_body.ir);
             let lost = |on: &Standing| on.parts.iter().filter(|part| part.is_none()).count();
             info!(
                 target: "studio",
@@ -544,7 +549,7 @@ impl Creator {
         if changes.nodes {
             let ir = &mut scene.models[parts.body.index].ir;
             helper_joints::settle(ir, &mut rig.dressed.joints);
-            window.follow_bones(&parts.body, &rig.dressed.joints);
+            window.follow_bones(&parts.body, &rig.dressed, ir);
             window.write_bones(&parts.body, scene);
             window.write_bones(&parts.head, scene);
             let [body, head] = [&parts.body, &parts.head].map(|on| &scene.models[on.index].ir);

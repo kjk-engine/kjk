@@ -122,6 +122,7 @@ impl Plugin for ScenePlugin {
                 (
                     crate::soft_movement::SoftMovementPlugin,
                     crate::helper_joints::HelperJointsPlugin,
+                    kjk_game::arms_out::ArmsOutPlugin,
                 ),
             ))
             .add_plugins((
@@ -1508,10 +1509,15 @@ impl<'t> Spawner<'t> {
             commands.entity(model_root).insert(bones);
         }
         let dressed = kjk_game::remade::of(&placed.ir.name);
-        if let Some(joints) = dressed.and_then(|body| {
+        if let Some(joints) = dressed.as_ref().and_then(|body| {
             crate::helper_joints::HelperJoints::new(&body.levels[0].joints, &nodes)
         }) {
             commands.entity(model_root).insert(joints);
+        }
+        if let Some(arms) = dressed.and_then(|body| {
+            kjk_game::arms_out::ArmsSpread::new(&placed.ir.nodes, &nodes, body.arms_out())
+        }) {
+            arms.put_on(&mut commands.entity(model_root));
         }
         if let Some(clip) = &placed.clip
             && let Some(animator) = animator(placed, clip, &nodes)

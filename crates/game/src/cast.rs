@@ -1434,6 +1434,8 @@ pub struct Figure {
     gunned: bool,
     /// The camera looks through its eyes, as last posed.
     looked: bool,
+    /// What it does with its arms, as last posed (`arms_out`).
+    arms: crate::arms_out::Busy,
     /// The camera looks through its eyes and it holds a blade, as of the
     /// last snapshot followed. Its standing, walking and running then
     /// blend into each other over `FP_GAIT_BLEND_MS` (`Figure::adopt`).
@@ -1845,6 +1847,7 @@ impl Figure {
             grenade_prime: 0.0,
             grenade_from: None,
             looked: false,
+            arms: crate::arms_out::Busy::default(),
             smooth_gaits: false,
             gait_changed: None,
             push_way: None,
@@ -3850,6 +3853,9 @@ pub struct Cast {
     /// The bodies posed this frame whose robes or capes the solver moves
     /// (`loose_parts`).
     pub(crate) worn: Vec<crate::loose_parts::Worn>,
+    /// The roots of the bodies posed this frame, and what each does with its
+    /// arms (`arms_out`).
+    pub(crate) arms_busy: Vec<(Entity, crate::arms_out::Busy)>,
     /// Runtime rig-mode (`JaHybrid` <-> `OdysseyNative`) and 0.15 s pose
     /// cross-fade controller.
     odyssey_anim: crate::odyssey_anim::OdysseyAnimRuntime,
@@ -3980,6 +3986,7 @@ impl Cast {
             posed_feet: BTreeMap::new(),
             clip_step_walkers: std::collections::BTreeSet::new(),
             worn: Vec::new(),
+            arms_busy: Vec::new(),
             odyssey_anim: crate::odyssey_anim::OdysseyAnimRuntime::new(true, false),
         }
     }
@@ -5680,6 +5687,7 @@ impl Cast {
         self.posed_feet.clear();
         self.clip_step_walkers.clear();
         self.worn.clear();
+        self.arms_busy.clear();
         let seat_bodies: Vec<SimId> = newest.map_or_else(Vec::new, |newest| {
             (0..newest.seats())
                 .filter_map(|seat| Some(newest.body(Seat(seat))?.id))
@@ -6025,6 +6033,9 @@ impl Cast {
         } in placing
         {
             let moved = posed.as_ref().and_then(|posed| posed.root);
+            if full && !still {
+                self.arms_busy.push((member.body.root, member.figure.arms));
+            }
             if full
                 && !still
                 && let Some(wearer) = &member.body.loose
@@ -9721,6 +9732,7 @@ fn place<T: Transforms>(
             if !pose {
                 return None;
             }
+            figure.arms = arms_busy(at, (ms, eye.is_some()), armed && wielded.is_some());
             if let Some(bone) = &body.head {
                 figure.head.undo(bone, transforms);
             }
@@ -10159,6 +10171,7 @@ fn place<T: Transforms>(
                     }),
                 });
             }
+            figure.arms.led = led_hands((&reached, &aims, &touches), under, figure.arms.led);
             let posed = rig.retargeter.pose(
                 &ja,
                 Vec3::ZERO,
@@ -10389,6 +10402,7 @@ fn place<T: Transforms>(
                     .with_rotation(leans * Quat::from_rotation_z(faces.to_radians() - quarter));
             });
             if pose {
+                figure.arms = arms_busy(at, (ms, eye.is_some()), armed && wielded.is_some());
                 if let Some(bone) = &body.head {
                     figure.head.undo(bone, transforms);
                 }
@@ -10436,6 +10450,61 @@ fn place<T: Transforms>(
             None
         }
     }
+}
+
+/// What the body at `at` does with its arms at `ms` (`arms_out`), before its
+/// hands are led anywhere (`led_hands`). `looked` tells that the camera looks
+/// through its eyes: its hands are then placed before them. `armed` tells that
+/// it holds weapons.
+fn arms_busy(at: &Blended, (ms, looked): (f64, bool), armed: bool) -> crate::arms_out::Busy {
+    // An attack's lead-in gives the arms the time to lose their turn before
+    // the drawn blade has to be where the sim's cuts.
+    let swings = (at.fighter.as_ref()).is_some_and(|fighter| {
+        let shown = fighter.saber.current_move;
+        armed && (shown.start() || shown.transition())
+    });
+    crate::arms_out::Busy {
+        ms,
+        led: [if looked { 1.0 } else { 0.0 }; 2],
+        lets_go: !at.alive || blasted(at, ms).is_some() || swings,
+        armed,
+    }
+}
+
+/// How far each hand (left, right) is where the sim's blade, a gun's aim or a
+/// touch puts it, at least `led`. `under` is the share of the pose that the
+/// clips laid over it leave.
+fn led_hands(
+    (reached, aims, touches): (&[Reach], &[Aim], &[asset_ja::rig::Touch]),
+    under: f32,
+    mut led: [f32; 2],
+) -> [f32; 2] {
+    let mut lead = |side: Side, share: f32| {
+        let led = &mut led[usize::from(side == Side::Right)];
+        *led = led.max((share * under).clamp(0.0, 1.0));
+    };
+    for reach in reached {
+        let side = if reach.grip == Hand::Right as usize {
+            Side::Right
+        } else {
+            Side::Left
+        };
+        lead(side, reach.share);
+    }
+    for aim in aims {
+        lead(aim.side, aim.weight);
+        if aim.support.is_some() {
+            let other = match aim.side {
+                Side::Right => Side::Left,
+                Side::Left => Side::Right,
+            };
+            lead(other, aim.weight * (1.0 - aim.support_free));
+        }
+    }
+    for touch in touches {
+        lead(touch.side, touch.weight);
+    }
+    led
 }
 
 /// Whether JA's pain plays on `state`'s torso (the sim's flinch).
