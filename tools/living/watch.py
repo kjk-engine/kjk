@@ -3,10 +3,10 @@
     KJK_MOTION_TRACE=TEMPLATE,TEMPLATE… kjk playthrough tsl MODULE "wait 600s" --goal-seconds 9000 --profile my.toml
     watch.py MOD MODULE kjk-artifacts/runs/RUN/motion.txt
 
-(`watch.py MOD MODULE --who` prints the templates for the first line, and
-`--diary` after the trace prints what everybody did where, one line for each
-stay.) It lists
-what everybody does and for how long, and every time that somebody
+(`watch.py MOD MODULE --who` prints the names for the first line: the templates of
+the residents and the tags of the area's own characters. `--diary` after the trace
+prints what everybody did where, one line for each stay.) It lists what everybody
+does and for how long, and every time that somebody
 
 - stands inside something solid, or has no ground under the feet,
 - goes through somebody else,
@@ -14,6 +14,7 @@ what everybody does and for how long, and every time that somebody
 - slides over the floor with still legs, or walks on the spot,
 - swings round without a step, or turns on the spot again and again,
 - turns back and forth on the way, or paces up and down before something,
+- treads on the spot (this one also for the area's own characters),
 - walks off and comes back to the same spot without a stay in between,
 - stands about for a minute, on the way or between two places.
 
@@ -30,6 +31,7 @@ import tomllib
 
 STEP = re.compile(r"\s*(\S+) (\d+) (\S+) (?:rest )?at ([-\d.]+),([-\d.]+)(?: z (?P<z>\S+) .*?ground (?P<ground>\S+))? .*?yaw (?P<yaw>-?\d+) legs (?P<legs>\S+) .*?acting (?:Some\((?P<clip>\d+)\)|None)")
 TURNS = re.compile(r"\s*\S+\s+([\d.]+)-\S+\s+(\S+) jitters.* at (\S+)")
+TREADS = re.compile(r"\s*\S+\s+([\d.]+-[\d.]+)\s+(\S+) treads in place.* at (\S+)")
 # The numbers of the clips: those that play once, the loops, and what those
 # over somebody's own walk add (`crates/sim_world/src/combat/idle.rs`).
 ONCE, LOOP, OVER = 16_000, 26_000, 1_000
@@ -195,7 +197,7 @@ def main():
     area = load(os.path.join(mod, "living", f"{module}.toml"))
     people = [resident["template"] for resident in area["resident"]]
     if rest == ["--who"]:
-        print(",".join(people))
+        print(",".join(dict.fromkeys(people + [native["tag"] for native in area.get("native", [])])))
         return
     names = clip_names(os.path.join(mod, "living", "clips.bin"))
     floor = area["place"][0]["at"][2]
@@ -205,11 +207,13 @@ def main():
              for clip in activity["clips"] for part in ("_loop", "")}
     spots = [place["at"] for place in area["place"]]
     faults, doing, last = Episodes(), collections.defaultdict(collections.Counter), {}
-    turned, now, together, ways = collections.Counter(), None, {}, Ways()
+    turned, treads, now, together, ways = collections.Counter(), [], None, {}, Ways()
     diary, faced, steps_round = Diary(area["place"]), {}, collections.defaultdict(collections.deque)
     for line in open(rest[0], errors="ignore"):
         if turn := TURNS.match(line):
             turned[turn[2], turn[3]] += 1
+        if tread := TREADS.match(line):
+            treads.append(tread.groups())
         step = STEP.match(line)
         if not step or step[1] != module or step[3] not in people:
             continue
@@ -287,10 +291,12 @@ def main():
     for (who, where), count in turned.items():
         if who in people:
             print(f"{who} turns back and forth {count} times at {where}")
+    for when, who, where in treads:
+        print(f"{when} s  {who} treads on the spot at {where}")
     idles = list(diary.idles())
     for who, stay in idles:
         print(f"{stay['from'] / 1000:8.1f} s  {who} does nothing for {(stay['to'] - stay['from']) / 1000:.0f} s, {stay['where']}")
-    count = len(wrong) + len(paces) + len(ways.rounds) + len(idles)
+    count = len(wrong) + len(paces) + len(ways.rounds) + len(idles) + len(treads)
     print(f"{count} faults")
     raise SystemExit(count > 0)
 

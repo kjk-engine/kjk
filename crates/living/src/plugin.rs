@@ -490,7 +490,7 @@ impl<'a> Day<'a> {
         /// Farther round (degrees) than the first it turns before it sets
         /// out, until it is nearer than the second. One who walks stops to
         /// turn when it is farther round than the third.
-        const TURNS: [f32; 3] = [55.0, 20.0, 100.0];
+        const TURNS: [f32; 3] = [55.0, 12.0, 100.0];
         /// For how long (ms) it waits for somebody who stands right in its way
         /// with no room beside them, and for how long with a box in its hands.
         const WAITS: [u64; 2] = [2500, 9000];

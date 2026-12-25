@@ -147,6 +147,8 @@ impl Day<'_> {
     pub fn stays_off(&mut self, actor: usize) -> bool {
         /// How long (ms) it waits for that before it finds something else.
         const WAITS: u64 = 40_000;
+        /// The same for one who had to leave its work.
+        const WAITS_TO_WORK: u64 = 100_000;
         if self.body(actor).who == Who::Companion {
             return false;
         }
@@ -159,9 +161,12 @@ impl Day<'_> {
         }
         let person = &self.actors[actor].person;
         let waits = person.back != NONE || person.load == Load::Dropped;
+        let works = self.is_work(actor, person.back);
+        let danger = self.dangers(actor).next().is_some();
+        let long = if works { WAITS_TO_WORK } else { WAITS };
         waits
-            && self.now < person.backed + WAITS
-            && self.dangers(actor).next().is_some()
+            && self.now < person.backed + long
+            && (danger || works && self.returns_to(actor).is_none())
             && self.watches(actor)
     }
 
@@ -294,6 +299,9 @@ impl Day<'_> {
         const THERE: f32 = 4.5;
         /// How far (metres) from the fearful thing is far enough.
         const ENOUGH: f32 = 24.0;
+        /// Nobody runs much farther than this (metres) when there is a refuge
+        /// nearer by.
+        const LONG: f32 = 18.0;
         let of = self.actors[actor].person.of;
         let of = self.body_with(of);
         let clear = |to: Vec3| of.is_none_or(|of| self.passes_by(actor, to, of, nearer));
@@ -307,7 +315,8 @@ impl Day<'_> {
                 let hidden = of.is_some_and(|of| !self.sees_point(of, point));
                 // Not all run the same way.
                 let full = self.crowd(actor, point);
-                let score = from - long * 0.6 + if hidden { 9.0 } else { 0.0 } - full * 7.0;
+                let long = long * 0.6 + (long - LONG).max(0.0);
+                let score = from - long + if hidden { 9.0 } else { 0.0 } - full * 7.0;
                 (point, score + self.roll(actor, 64 + at as u64) * 6.0)
             })
             .max_by(|a, b| a.1.total_cmp(&b.1))?

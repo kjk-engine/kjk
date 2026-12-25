@@ -134,7 +134,7 @@ stay. These keys need an explanation:
   with the tool in the hand, it falls to the ground. It stands in its place
   again after every player is more than 18 metres away from both spots. With
   `stays = true`, the thing stays in its place when the person lets go of it. The
-  bowl on a counter does that.
+  bowl and the cup on a counter do that.
 - `served` is for a guest who needs somebody else first. The guest asks with the
   animation `asks`. The person who does `by` at the same furniture answers with
   the animation `with`, and the guest begins. Nobody goes to such a place while
@@ -232,9 +232,12 @@ Keep an area believable with these rules:
 
 Each person has a temper: `timid`, `calm`, `proud` or `rough`. The temper
 decides what the person does after the third bump, and how fast fear grows and
-fades. A timid person walks away. A rough person shoves the player back. When the
-player goes on, a proud or rough person steps up to the player with a finger in
-their face, and friends who stand within 4 metres join in.
+fades. To be run into twice in a row is as bad as three light bumps. A timid
+person walks away. A rough person shoves the player back. When the player goes on,
+a proud or rough person steps up to the player with a finger in their face. That
+person stays turned to the player for up to 25 seconds while the player stands
+within 2.7 metres. The friends of a rough person look at the player after every
+bump, when they stand within 4 metres. They look for longer each time.
 
 The simulation decides everything that people do, so every player in a co-op
 game sees the same. The picture adds only small movements, such as a glance.
@@ -252,8 +255,12 @@ Some of the game's scripts have a character walk from one random spot to the nex
 without an end. Give such a character `strolls = true`. The character then stops
 for 14 to 45 seconds where it is in nobody's way and sees people within 9 metres.
 It looks at them, does one of the things in `does`, and strolls on for 12 to 40
-seconds. Do not use
-the key for a character whose walk leads somewhere, because it would come late.
+seconds. It turns on the spot before it walks, and it never faces a wall while it
+stands. Do not use the key for a character whose walk leads somewhere, because it
+would come late.
+
+A gesture against the rain, such as wiping the face, belongs only to places
+without a roof. `idle_wet` has it, and `idle` does not.
 
 The player's companions rest when the player has stood still for 5 to 14 seconds.
 A companion sits down on a free seat within 4.2 m of the player, joins people who
@@ -263,10 +270,13 @@ soon as the player walks, draws a weapon or fights.
 
 A person who sees somebody with a drawn weapon within 9.5 metres does not rest. The
 person stands ready with the hands before the chest, cannot move, or stands with
-folded arms and watches, as the temper decides. This tense pose (`guard`, `frozen`
+folded arms and watches, as the temper decides. Somebody beside the weapon does
+this after 0.2 to 1.3 seconds, and somebody 10 metres away after 0.9 to 2 seconds. This tense pose (`guard`, `frozen`
 or `braced`) lasts as long as the weapon is out and within 12 metres. After a
 moment, the person walks backward, away from the weapon and with the eyes on it. Timid
-and calm people then leave. Proud and rough people stay and watch.
+and calm people then leave. Proud and rough people stay and watch. When the weapon
+is nearer than 2.8 metres and there is no room behind them, everybody steps
+aside.
 
 A blow and a shot are heard within 22 metres. Everybody in that distance turns
 the head to it within a second, unless it is behind them. Those who are near
@@ -284,9 +294,11 @@ Somebody who was struck down stays on the ground for 25 to 40 seconds, and
 longer while the culprit stands beside them. People who come by stop and look.
 Whoever is near and no longer in a panic kneels down beside the one who lies there
 and helps them up. Friends who ran away come back to help when they have calmed
-down, even if they cannot see the wounded person from where they are. The hurt person then limps to a place where they can rest, and
-is 35% slower for 7 to 12 minutes. Somebody whom a fright drove away from work,
-such as a cook, goes back to it as soon as the danger is gone.
+down, even if they cannot see the wounded person from where they are. The hurt person
+then limps to a place where they can rest, and is 35% slower for 7 to 12 minutes.
+Somebody whom a fright drove away from work, such as a cook, stays where they can
+see the place for up to 100 seconds, and goes back to it as soon as the danger is
+gone.
 
 The `[law]` table names who hears of a crime. `told` are the tags of the game's
 own characters that a witness runs to, and `sends` is the role of the people who

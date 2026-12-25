@@ -2,6 +2,7 @@
 //! or runs into them, draws a weapon, points it at them, or fights.
 
 use crate::area::Temper;
+use crate::book::LEAVES;
 use crate::heed::SEES_ARMS;
 use crate::plugin::Day;
 use crate::stance::RAISED;
@@ -27,6 +28,10 @@ const NOTICES_AGAIN: u64 = 1_400;
 const REMEMBERS: u64 = 20_000;
 const TOO_MANY: u8 = 3;
 const TOO_MANY_FOR_THE_ROUGH: u8 = 2;
+/// How long (ms) after the last of them one still stands up to whoever it
+/// was, while they stand this near (metres).
+const STANDS_UP: u64 = 25_000;
+const STANDS_BY: f32 = 2.7;
 /// How often (steps) one looks round for something to be afraid of.
 const LOOKS_EVERY: u64 = 8;
 /// How far (metres) a fight and a shot worry people.
@@ -333,9 +338,16 @@ impl Day<'_> {
         match () {
             () if native => self.brushed(actor, &contact),
             () if bumps >= most => self.has_enough(actor, &contact, bumps > most),
+            // To run into somebody twice is as bad as three brushes.
+            () if contact.hard && bumps + 1 == most && bumps > 1 => {
+                self.has_enough(actor, &contact, false);
+            }
             () if contact.hard => self.stumbles(actor, &contact, seated),
             () if seated => {}
             () => self.brushed(actor, &contact),
+        }
+        if contact.party && !native {
+            self.side_with_it(actor, contact.id, bumps);
         }
     }
 
@@ -362,7 +374,17 @@ impl Day<'_> {
         if self.has_food(actor) {
             self.lets_go(actor);
         }
+        // What stands on the counter is put there by the clip.
+        let puts = up.as_ref().is_some_and(|up| up.when(&LEAVES).is_some());
+        let puts = puts && self.stays_here(actor).is_some();
+        let keeps = self.actors[actor].person.keeps;
+        if puts {
+            self.person(actor).keeps = NOTHING;
+        }
         self.play_all(actor, families, loop_ms, toward);
+        if puts {
+            self.person(actor).keeps = keeps;
+        }
         if let Some(up) = up {
             let person = self.person(actor);
             person.queue.rotate_right(1);
@@ -400,17 +422,20 @@ impl Day<'_> {
             _ => "stumble_l",
         };
         // One does not wave what one has in the hand.
-        let full = self.actors[actor].person.keeps != NOTHING && !self.has_food(actor);
+        let keeps = self.actors[actor].person.keeps != NOTHING;
+        let full = keeps && !self.has_food(actor) && self.stays_here(actor).is_none();
         /// How long it looks at them, or round, when that is what it does.
         const LOOKS_MS: u32 = 1_800;
         let shows = match self.temper(actor) {
             _ if full => ["glare"; 3],
-            Temper::Timid => ["back_off"; 3],
-            Temper::Rough => ["glare"; 3],
+            Temper::Timid => ["back_off", "look_around", "back_off"],
+            Temper::Rough => ["glare", "hands_hips", "glare"],
             Temper::Proud => ["wave_off", "glare", "hands_hips"],
-            Temper::Calm => ["dust_off", "look_around", "wave_off"],
+            Temper::Calm => ["dust_off", "look_around", "dust_off"],
         };
-        let after = shows[(self.roll(actor, 62) * 3.0) as usize % 3];
+        // Another time it shows something else.
+        let nth = self.body(actor).id as usize + usize::from(self.actors[actor].person.bumps);
+        let after = shows[nth % shows.len()];
         let turns = self.now + 700;
         let families = [stumble, after];
         let families = if seated {
@@ -432,7 +457,6 @@ impl Day<'_> {
         match temper {
             Temper::Rough | Temper::Proud if again => {
                 self.answers(actor, &[THREATENS_BACK, "wait_crossed"], STARES, toward);
-                self.side_with_it(actor, contact.id);
             }
             Temper::Rough => self.answers(actor, &[SHOVES, "glare"], 0, toward),
             Temper::Proud => self.answers(actor, &["argue_a"], 4_200, toward),
@@ -452,14 +476,42 @@ impl Day<'_> {
         }
     }
 
-    /// The friends of `actor` who stand beside it turn to `whom`, with whom it
-    /// has a quarrel.
-    fn side_with_it(&mut self, actor: usize, whom: u32) {
+    /// Whoever has had enough of somebody stays turned to them for as long as
+    /// they stand there. Whether it does.
+    pub fn stands_up(&mut self, actor: usize) -> bool {
+        const SHOWS: &[Shows] = &[&["hands_hips"], &["glare"], &["wait_crossed"]];
+        let (person, body) = (self.actors[actor].person, self.body(actor));
+        let of = (self.body_with(person.of))
+            .filter(|of| of.party && of.alive && !of.dangerous())
+            .map(|of| body.way(of.at))
+            .filter(|(away, _)| *away < STANDS_BY);
+        let bold = matches!(self.temper(actor), Temper::Rough | Temper::Proud)
+            && matches!(body.who, Who::Resident(_));
+        let enough = person.bumps >= TOO_MANY_FOR_THE_ROUGH;
+        let Some((_, yaw)) = of.filter(|_| bold && enough) else {
+            return false;
+        };
+        if self.now >= person.bumped + STANDS_UP {
+            return false;
+        }
+        let loops = self.some_ms(actor, 190, [2.5, 5.0]) as u32;
+        self.play_all(actor, self.unlike(actor, SHOWS), loops, (yaw, self.now));
+        true
+    }
+
+    /// The friends of `actor` who stand beside it turn to `whom`, who has run
+    /// into it so many times.
+    fn side_with_it(&mut self, actor: usize, whom: u32, bumps: u8) {
+        const SHOWS: [Shows; 3] = [&["glare"], &["hands_hips"], &["glare", "hands_hips"]];
         /// How near (metres) they are, and how soon (seconds) they do it.
         const BESIDE: f32 = 4.0;
         const SOON: [f32; 2] = [0.4, 1.3];
-        /// How long (ms) they watch them.
-        const WATCH: u32 = 7_000;
+        /// How long (ms) they watch them after each time.
+        const WATCH: u32 = 2_300;
+        if self.temper(actor) != Temper::Rough {
+            return;
+        }
+        let nth = usize::from(bumps.max(1)).min(SHOWS.len());
         let (body, kind) = (self.body(actor).clone(), self.kind(actor));
         let friends: Vec<usize> = (self.others(actor))
             .filter(|&other| self.kind(other) == kind && self.temper(other) == Temper::Rough)
@@ -472,7 +524,7 @@ impl Day<'_> {
             };
             let yaw = self.body(friend).way(whom).1;
             let soon = self.now + self.some_ms(friend, 189, SOON);
-            self.answers(friend, &["glare", "hands_hips"], WATCH, (yaw, self.now));
+            self.answers(friend, SHOWS[nth - 1], WATCH * nth as u32, (yaw, self.now));
             self.person(friend).turn = soon;
         }
     }
@@ -569,7 +621,8 @@ impl Day<'_> {
         true
     }
 
-    /// One of `choices` that nobody near `actor` shows just now.
+    /// One of `choices` that `actor` has not shown last and that nobody near
+    /// it shows just now.
     fn unlike(&self, actor: usize, choices: &[Shows]) -> Shows {
         /// How far (metres) one sees that others do the same.
         const NEAR: f32 = 12.0;
@@ -580,8 +633,7 @@ impl Day<'_> {
                 .map(|clip| clip.animation)
                 .collect();
             self.actors.iter().enumerate().any(|(other, them)| {
-                other != actor
-                    && them.person.doing == Doing::Act
+                (other == actor || them.person.doing == Doing::Act)
                     && body.way(self.body(other).at).0 < NEAR
                     && (them.person.queue.iter().chain([&them.person.clip]))
                         .any(|clip| *clip != NONE && clips.contains(clip))

@@ -70,7 +70,7 @@ solid = [[[0, 0, 0.55], [0.4, 0.4, 1.1]]]
 lamps = [{ at = [0, -0.45, 0.8], colour = [1.0, 0.45, 0.2], reach = 4.5, strength = 1.4, waver = 0.03 }]
 
 [model.life_stall]
-solid = [[[0, -0.45, 0.51], [2.6, 0.5, 1.02]]]
+solid = [[[0, -0.45, 0.51], [3.06, 0.5, 1.02]]]
 places = [
     { id = "cook", at = [0, 0.25], yaw = -90, does = ["cook"], liked = 6.0 },
     # The cook reaches only the guest in the middle. The others lean with
@@ -359,6 +359,7 @@ clips = ["drink_lean", "drink_lean_sip", "drink_lean_sip", "drink_lean_jaw", "dr
 stay = [40, 90]
 seated = true
 jumps = "push_off"
+tool = { thing = "cup", at = [-0.534, -0.36, 1.097], stays = true }
 
 [activity.stand_talk]
 clips = ["listen", "check_wrist"]
@@ -375,7 +376,12 @@ stay = [40, 120]
 faces = true
 
 [activity.idle]
-clips = ["look_around", "stretch", "wipe_rain", "check_wrist"]
+clips = ["look_around", "wait_crossed", "stretch", "check_wrist"]
+stay = [20, 60]
+
+# The same in the rain.
+[activity.idle_wet]
+clips = ["look_around", "wait_crossed", "stretch", "wipe_rain", "check_wrist"]
 stay = [20, 60]
 
 [activity.watch]

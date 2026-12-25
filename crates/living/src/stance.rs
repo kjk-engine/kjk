@@ -28,6 +28,9 @@ pub const RAISED: &str = "hands_up";
 /// off they are before one is at ease again.
 const NEAR: f32 = 9.5;
 const FAR: f32 = 12.0;
+/// Who comes this near (metres) makes one step back soon, or go aside when
+/// there is no room for that.
+const CLOSE: f32 = 2.8;
 /// How long (seconds) after the danger is over one lets go: not all at once.
 const EASES: [f32; 2] = [0.6, 2.8];
 /// How long (seconds) one stands so before the first step back, and between
@@ -174,14 +177,21 @@ impl<'a> Day<'a> {
     /// Whether `actor` is still in the first fright, in which one does nothing
     /// yet.
     pub fn takes_it_in(&self, actor: usize) -> bool {
-        const LONG: [f32; 2] = [450.0, 2_600.0];
+        /// How long (ms) that is right beside it, how much longer for one who
+        /// is so far off (metres) or farther, and how far apart people are in
+        /// that.
+        const LEAST: f32 = 200.0;
+        const FARTHER: f32 = 700.0;
+        const FAR: f32 = 10.0;
+        const APART: f32 = 1_100.0;
         let person = &self.actors[actor].person;
+        let away = (self.body_with(person.of)).map_or(FAR, |of| self.body(actor).way(of.at).0);
         // A start is cut short by those who run at once. Nobody runs before
         // they are on their feet.
         let starts = self.book.get("startled").map(|clip| clip.animation) == Some(person.clip);
         let once = self.plays_once(actor) && !starts;
         let long = hashed(person.since, self.body(actor).id, 184);
-        let long = LONG[0] + (LONG[1] - LONG[0]) * long;
+        let long = LEAST + FARTHER * (away / FAR).min(1.0) + APART * long;
         self.is_tense(actor)
             && (once && self.now < person.turn || self.now < person.since + long as u64)
     }
@@ -227,8 +237,7 @@ impl<'a> Day<'a> {
 
     /// `actor` stands tense for as long as somebody dangerous is near.
     pub fn guarded(&mut self, actor: usize) {
-        /// Who comes this near (metres) makes one step back soon (ms).
-        const CLOSE: f32 = 2.8;
+        /// How soon (ms) one steps back from somebody who is that near.
         const SOON: u64 = 350;
         let now = self.now;
         if self.looks_now(actor)
@@ -287,7 +296,7 @@ impl<'a> Day<'a> {
         let (berth, most) = temper.gives_way();
         let near = self.danger_near(actor, berth);
         let native = matches!(self.body(actor).who, Who::Native(_));
-        let Some((of, _)) = near.filter(|_| !native) else {
+        let Some((of, away)) = near.filter(|_| !native) else {
             return;
         };
         let steps = self.actors[actor].person.tries;
@@ -303,7 +312,7 @@ impl<'a> Day<'a> {
             person.begin(Doing::Yield, now, 4_000);
             (person.tries, person.to) = (steps + 1, to);
             self.play(actor, self.book.family(BACK).goes_on);
-        } else if temper.goes_away()
+        } else if (temper.goes_away() || away < CLOSE)
             && let Some(to) = self.way_off(actor)
         {
             self.slips_to(actor, to);

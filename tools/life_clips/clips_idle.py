@@ -93,13 +93,19 @@ def look_around():
     clip.foot("R", 7.1, *aside, yaw=-24, arc=0.03).foot("R", 13.2, *aside, yaw=-24)
     stand_feet(clip, 13.65, "R", arc=0.03)
     # The arms hang and swing a little with the turns; the fingers are never still for long.
-    for s, places in (("L", ((2.4, 0.02, 0.08), (5.8, 0.08, 0.07), (8.4, 0.04, 0.09), (11.9, 0.09, 0.06))),
-                      ("R", ((2.6, 0.08, 0.06), (5.6, 0.07, 0.08), (8.2, 0.02, 0.08), (12.0, 0.0, 0.09)))):
+    for s, places in (("L", ((2.4, 0.02, 0.08), (5.8, 0.08, 0.07), (8.0, 0.04, 0.09), (12.4, 0.09, 0.06))),
+                      ("R", ((1.6, 0.05, 0.06), (7.0, 0.07, 0.08), (8.2, 0.02, 0.08), (12.0, 0.0, 0.09)))):
         for t, forward, out in places:
             hang(clip, s, t, forward=forward, out=out)
         hang(clip, s, 15.2)
-    clip.key("curlL", (0, 0.35), (3, 0.42), (6, 0.3), (6.5, 0.6), (7.0, 0.32), (12, 0.4)).key("curlR", (0, 0.35), (4, 0.3), (9, 0.42),
-                                                                                              (12.3, 0.55), (12.8, 0.3))
+    # The right hand rests on the hip that carries the body, and later the left one rubs the neck.
+    on_hip(clip, "R", 2.7, arc=(0.09, 0.02, 0))
+    on_hip(clip, "R", 6.1)
+    for n, slide in enumerate((0.0, 0.03, 0.004, 0.034, 0.0)):
+        clip.hand("L", 9.1 + 0.4 * n, "head", (-0.075, -0.115 - slide * 0.3, -0.005 + slide), (0.85, -0.3, 0.35), (0.25, 1, -0.1), (-1, 0.7, -1.5),
+                  arc=(-0.16, 0.1, 0) if n == 0 else (0, 0, 0), touch=True)
+    clip.key("curlL", (0, 0.35), (3, 0.42), (6, 0.3), (6.5, 0.6), (7.0, 0.32), (9.0, 0.45), (10.8, 0.45), (12, 0.4))
+    clip.key("curlR", (0, 0.35), (2.7, 0.3), (6.1, 0.3), (9, 0.42), (12.3, 0.55), (12.8, 0.3))
     # One deep breath through the nose, as people take when nothing happens.
     for s in "LR":
         clip.key("shrug" + s, (0, (0, 0)), (13.4, (0, 0)), (14.3, (5, -2)), (15.3, (0, 0)))

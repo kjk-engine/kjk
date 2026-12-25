@@ -8,7 +8,7 @@ use sim_world::math;
 use crate::area::{Activity, Place, Served, Takes, Thing, Tool};
 use crate::book::{LEAVES, TAKES};
 use crate::plugin::Day;
-use crate::state::{Doing, Lies, Load, Lying, NONE, NOTHING, QUEUE};
+use crate::state::{Lies, Load, Lying, NONE, NOTHING, QUEUE};
 use crate::view::{Order, Who, flat};
 
 /// A tool this near (metres) to where a place's stands is the place's.
@@ -103,20 +103,29 @@ impl<'a> Day<'a> {
     /// round it, and when it lets go.
     pub fn handles(&mut self, actor: usize) {
         let person = self.actors[actor].person;
-        let has = person.keeps != NOTHING;
-        if self.home(person.place.into()).is_none() {
+        let Some(home) = self.home(person.place.into()) else {
             return self.hands_out(actor);
-        }
+        };
         // Something may have broken the first clip off before the hand
         // closed: in the loop it has the tool.
-        let on = (self.book.played_by(person.clip))
-            .is_some_and(|clip| clip.loops && !clip.holds.is_empty());
-        if !has && (on || self.comes(actor, &TAKES)) {
+        let on = (self.book.played_by(person.clip)).is_some_and(|clip| {
+            clip.loops
+                && clip
+                    .holds
+                    .iter()
+                    .any(|hold| self.is_a(home.thing, &hold.thing))
+        });
+        if person.keeps == NOTHING && (on || self.comes(actor, &TAKES)) {
             self.takes_tool(actor);
-        } else if has && self.comes(actor, &LEAVES) {
-            self.boxes.extend(self.home(person.place.into()));
+        } else if person.keeps == home.thing && self.comes(actor, &LEAVES) {
+            self.boxes.push(home);
             self.person(actor).keeps = NOTHING;
         }
+    }
+
+    /// Whether the thing of number `thing` is called `name`.
+    fn is_a(&self, thing: u8, name: &str) -> bool {
+        self.area.thing_number(name) == Some(thing)
     }
 
     /// The place that the tool in `actor`'s hand belongs to: the nearest one
@@ -187,10 +196,7 @@ impl<'a> Day<'a> {
 
     /// `actor`, who is at the place it has its thing from, puts it back.
     pub fn gives_back(&mut self, actor: usize, takes: &Takes) {
-        let over = self.play(actor, self.book.family(&takes.back).start);
-        let now = self.now;
-        self.person(actor)
-            .begin(Doing::Leave, now, over.saturating_sub(now));
+        self.leaves_with(actor, self.book.family(&takes.back).start);
     }
 
     /// Whether `actor` has something in the hand that belongs elsewhere, and
@@ -209,9 +215,9 @@ impl<'a> Day<'a> {
         true
     }
 
-    /// `actor` lets go of something that stands on a counter and stays there
-    /// (`Tool::stays`), when it is at the counter.
-    pub fn leaves_there(&mut self, actor: usize) {
+    /// Where on the counter beside `actor` what it has in the hand stands and
+    /// stays (`Tool::stays`).
+    pub fn stays_here(&self, actor: usize) -> Option<Lying> {
         /// How far (metres) one reaches.
         const REACHES: f32 = 0.5;
         let home = (self.brings_back(actor)).filter(|&at| {
@@ -219,7 +225,13 @@ impl<'a> Day<'a> {
             let tool = tool_of(self.area, place);
             tool.is_some_and(|tool| tool.stays) && self.body(actor).way(place.at).0 < REACHES
         });
-        if let Some(home) = home.and_then(|at| self.home(at)) {
+        self.home(home?)
+    }
+
+    /// `actor` lets go of something that stands on a counter and stays there,
+    /// when it is at the counter.
+    pub fn leaves_there(&mut self, actor: usize) {
+        if let Some(home) = self.stays_here(actor) {
             self.boxes.push(home);
             self.person(actor).keeps = NOTHING;
         }

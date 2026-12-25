@@ -10,7 +10,7 @@ use crate::view::{Body, Order, Who, flat};
 /// down.
 const SETTLES: [f32; 2] = [3.0, 8.0];
 /// How long they do something on the spot.
-const LOOKS: [f32; 2] = [12.0, 32.0];
+const LOOKS: [f32; 2] = [9.0, 21.0];
 /// How far (metres) from the player a place may be that one of them goes to,
 /// and how far off the way there may lead.
 const NEAR: [f32; 2] = [4.2, 4.6];

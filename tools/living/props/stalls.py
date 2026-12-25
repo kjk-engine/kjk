@@ -8,6 +8,9 @@ from goods import *
 from kit import *
 
 POST = 0.045
+# How far from the middle of the food stand its posts are. A guest leans on
+# the counter with the elbows out on each side of the one in the middle.
+SIDE = 1.5
 
 
 @shared
@@ -73,15 +76,15 @@ def stall_frame():
     out = Thing()
     for sx in (-1, 1):
         for sy, top in ((-1, 2.485), (1, 2.365)):
-            out.add("paint", box(POST, POST, top, 0.006).at(sx * 1.27, sy * 0.66, top / 2), key=f"post{sy}", tint=SLATE, wear=0.72, dirt=0.8)
-            out.add("steel", box(0.12, 0.12, 0.008, 0.002).at(sx * 1.27, sy * 0.66, 0.004), key="shoe", tint=DARK)
-            out.put(*[bolt(0.008, 0.007).at(sx * 1.27 + ax * 0.044, sy * 0.66 + ay * 0.044, 0.008) for ax, ay in ((-1, -1), (1, 1))])
-        out.add("steel", bar((sx * 1.27, -0.66, 2.46), (sx * 1.27, 0.66, 2.34), 0.035, 0.035), key="side rail", tint=DARK)
-        out.add("steel", bar((sx * 1.27, -0.60, 1.9), (sx * 1.27, -0.25, 2.40), 0.022, 0.006), key="brace", tint=DARK)
-    out.add("steel", bar((-1.27, -0.66, 2.49), (1.27, -0.66, 2.49), 0.04), bar((-1.27, 0.66, 2.36), (1.27, 0.66, 2.36), 0.04), key="long rail", tint=DARK)
+            out.add("paint", box(POST, POST, top, 0.006).at(sx * SIDE, sy * 0.66, top / 2), key=f"post{sy}", tint=SLATE, wear=0.72, dirt=0.8)
+            out.add("steel", box(0.12, 0.12, 0.008, 0.002).at(sx * SIDE, sy * 0.66, 0.004), key="shoe", tint=DARK)
+            out.put(*[bolt(0.008, 0.007).at(sx * SIDE + ax * 0.044, sy * 0.66 + ay * 0.044, 0.008) for ax, ay in ((-1, -1), (1, 1))])
+        out.add("steel", bar((sx * SIDE, -0.66, 2.46), (sx * SIDE, 0.66, 2.34), 0.035, 0.035), key="side rail", tint=DARK)
+        out.add("steel", bar((sx * SIDE, -0.60, 1.9), (sx * SIDE, -0.25, 2.40), 0.022, 0.006), key="brace", tint=DARK)
+    out.add("steel", bar((-SIDE, -0.66, 2.49), (SIDE, -0.66, 2.49), 0.04), bar((-SIDE, 0.66, 2.36), (SIDE, 0.66, 2.36), 0.04), key="long rail", tint=DARK)
     # The roof is three sheets that lie over each other.
     slope = math.degrees(math.atan2(0.12, 1.32))
-    for n, (x, wide, tint) in enumerate(((-1.38, 1.0, SLATE), (-0.45, 0.9, OXIDE), (0.38, 1.0, SLATE))):
+    for n, (x, wide, tint) in enumerate(((-1.62, 1.14, SLATE), (-0.55, 1.1, OXIDE), (0.46, 1.16, SLATE))):
         sheet_ = corrugated(wide, 1.55, tint, surface="rust" if n == 1 else "paint", wear=0.45 if n == 1 else 0.75)
         out.put(sheet_.rot(x=-90).rot(x=-slope).rot(z=0).at(x, -0.78, 2.535 + 0.006 * (n % 2)))
     return out
@@ -90,24 +93,24 @@ def stall_frame():
 def stall_front():
     """The counter: its frame, its worn front and its top."""
     out = Thing()
-    top = box(2.60, 0.44, 0.045, 0.008, 2, cuts=0.33)
+    top = box(2 * SIDE + 0.06, 0.44, 0.045, 0.008, 2, cuts=0.33)
     out.add("steel", top.at(0, -0.48, 1.02 - 0.0225), tint=(0.52, 0.51, 0.49), rough=0.36, wear=0.05, dirt=0.6, fine=1.3)
-    out.add("steel", box(2.56, 0.012, 0.07, 0.003).at(0, -0.692, 0.945), tint=DARK, wear=0.7)
+    out.add("steel", box(2 * SIDE + 0.02, 0.012, 0.07, 0.003).at(0, -0.692, 0.945), tint=DARK, wear=0.7)
     # Three plates that never belonged together.
-    out.put(corrugated(0.98, 0.90, TEAL).at(-1.245, -0.652, 0.03))
+    out.put(corrugated(1.21, 0.90, TEAL).at(-1.475, -0.652, 0.03))
     plate = box(0.72, 0.014, 0.88, 0.004, inset=("f", 0.035, 0.004))
     plate.picture("mark3", box=(-0.29, -0.1, 0.29, 0.19))
     out.add("paint", plate.at(0.10, -0.655, 0.475), tint=OCHRE, wear=0.8, dirt=0.9, fine=1.2)
-    out.add("rust", box(0.76, 0.010, 0.86, 0.003).at(0.86, -0.652, 0.47), tint=CREAM, wear=0.55, dirt=0.9, fine=1.2)
+    out.add("rust", box(0.98, 0.010, 0.86, 0.003).at(0.97, -0.652, 0.47), tint=CREAM, wear=0.55, dirt=0.9, fine=1.2)
     out.add("rust", box(0.36, 0.008, 0.30, 0.003).rot(y=4).at(0.72, -0.662, 0.27), tint=TEAL, wear=0.3)
-    for x in (-0.255, 0.465, 1.235, -1.235):
+    for x in (-0.255, 0.465, 1.465, -1.465):
         out.add("steel", box(0.04, 0.03, 0.93, 0.004).at(x, -0.64, 0.475), key="stud", tint=DARK, wear=0.8)
-    for x0, x1, zs, y in ((-0.22, 0.42, (0.075, 0.875), -0.662), (0.51, 1.21, (0.075, 0.86), -0.657), (0.57, 0.87, (0.14, 0.40), -0.666)):
+    for x0, x1, zs, y in ((-0.22, 0.42, (0.075, 0.875), -0.662), (0.51, 1.43, (0.075, 0.86), -0.657), (0.57, 0.87, (0.14, 0.40), -0.666)):
         for z in zs:
             out.put(row(bolt(0.009, 0.005).rot(x=90), (x0, y, z), (x1, y, z), 4 if x1 - x0 > 0.4 else 2))
     # A foot rail for the customers.
-    out.add("steel", tube([(-1.24, -0.76, 0.17), (1.24, -0.76, 0.17)], 0.018, 10), tint=BARE, rough=0.4)
-    out.add("steel", *[bar((x, -0.76, 0.17), (x, -0.65, 0.19), 0.03, 0.006) for x in (-1.1, 0.05, 1.1)], key="hook", tint=DARK)
+    out.add("steel", tube([(-1.47, -0.76, 0.17), (1.47, -0.76, 0.17)], 0.018, 10), tint=BARE, rough=0.4)
+    out.add("steel", *[bar((x, -0.76, 0.17), (x, -0.65, 0.19), 0.03, 0.006) for x in (-1.3, 0.05, 1.3)], key="hook", tint=DARK)
     return out
 
 
@@ -115,23 +118,23 @@ def stall_inside():
     """The low back wall with its shelves, a side wall, and the machines under
     the counter."""
     out = Thing()
-    out.put(corrugated(2.48, 1.02, SLATE).rot(z=180).at(1.24, 0.672, 0.03))
-    out.add("steel", box(2.48, 0.03, 0.04, 0.004).at(0, 0.655, 1.065), tint=DARK)
+    out.put(corrugated(2.94, 1.02, SLATE).rot(z=180).at(1.47, 0.672, 0.03))
+    out.add("steel", box(2.94, 0.03, 0.04, 0.004).at(0, 0.655, 1.065), tint=DARK)
     for z in (1.22, 1.62):
-        out.add("steel", box(2.44, 0.17, 0.014, 0.003).at(0, 0.60, z), key="board", tint=(0.42, 0.41, 0.40), dirt=0.8)
-        out.add("steel", *[bar((x, 0.66, z - 0.12), (x, 0.53, z - 0.007), 0.02, 0.005) for x in (-1.1, 0, 1.1)], key="bracket", tint=DARK)
+        out.add("steel", box(2.9, 0.17, 0.014, 0.003).at(0, 0.60, z), key="board", tint=(0.42, 0.41, 0.40), dirt=0.8)
+        out.add("steel", *[bar((x, 0.66, z - 0.12), (x, 0.53, z - 0.007), 0.02, 0.005) for x in (-1.3, 0, 1.3)], key="bracket", tint=DARK)
     pick = dice(11)
-    for z, count in ((1.227, 15), (1.627, 13)):
-        x = -1.12
+    for z, count in ((1.227, 18), (1.627, 16)):
+        x = -1.38
         for _ in range(count):
             kind = pick.randrange(6)
             goods_ = pick.choice((lambda: tin(kind), lambda: tin(kind, 0.052, 0.075), lambda: bottle(kind), lambda: bottle(kind, 0.028, 0.19), lambda: carton(0.13, 0.11, 0.10, kind)))()
             out.put(goods_.rot(z=pick.uniform(-25, 25)).at(x + 0.05, 0.595 + pick.uniform(-0.02, 0.02), z))
             x += pick.uniform(0.115, 0.20)
     # One side is closed with a worn plate. The cook goes in at the other.
-    out.add("paint", box(0.010, 1.24, 0.94, 0.003, inset=("lr", 0.05, 0.003)).at(-1.275, 0, 0.52), tint=OXIDE, wear=0.8, dirt=0.9)
-    out.put(gas_bottle().at(-1.05, 0.45, 0), gas_bottle(0.09, 0.42, OCHRE).at(-0.82, 0.50, 0))
-    out.put(wires([[(-1.05, 0.40, 0.6), (-1.12, 0.20, 0.75), (-1.15, -0.1, 0.55), (-1.0, -0.33, 0.9), (-0.85, -0.36, 1.07)]], 0.008, ((0.45, 0.13, 0.07),), 5, 3))
+    out.add("paint", box(0.010, 1.24, 0.94, 0.003, inset=("lr", 0.05, 0.003)).at(-SIDE - 0.005, 0, 0.52), tint=OXIDE, wear=0.8, dirt=0.9)
+    out.put(gas_bottle().at(-1.25, 0.45, 0), gas_bottle(0.09, 0.42, OCHRE).at(-1.02, 0.50, 0))
+    out.put(wires([[(-1.25, 0.40, 0.6), (-1.32, 0.20, 0.75), (-1.3, -0.1, 0.55), (-1.0, -0.33, 0.9), (-0.85, -0.36, 1.07)]], 0.008, ((0.45, 0.13, 0.07),), 5, 3))
     out.put(case(0.44, 0.30, 0.34, TEAL, 2).at(0.95, 0.44, 0), case(0.34, 0.24, 0.22, OLIVE).rot(z=8).at(0.93, 0.45, 0.36))
     return out
 
@@ -154,13 +157,13 @@ def stall_goods():
         out.put(dumpling(n % 3).rot(z=n * 50).at(0.30 + x, -0.40 + y, z + 0.005 + up))
     for n, (x, y, kind) in enumerate([(0.93, -0.36, 0), (1.01, -0.37, 1), (1.09, -0.35, 2), (0.97, -0.46, 4), (1.16, -0.42, 3)]):
         out.put(bottle(kind, *((0.034, 0.24) if n % 2 else (0.030, 0.20))).rot(z=n * 70).at(x, y, z))
-    for n, (x, y) in enumerate([(1.06, -0.56), (1.14, -0.57), (1.10, -0.51)]):
+    for n, (x, y) in enumerate([(1.36, -0.36), (1.44, -0.37), (1.40, -0.31)]):
         out.put(mug().rot(z=n * 40).at(x, y, z))
-    out.put(tin(3, 0.05, 0.13).at(-1.17, -0.42, z), tin(1).at(-1.18, -0.56, z))
+    out.put(tin(3, 0.05, 0.13).at(-1.40, -0.34, z), tin(1).at(-1.29, -0.32, z))
     # Sticks in a tin.
     pick = dice(5)
     for _ in range(9):
-        out.add("board", tube([(-1.17, -0.42, z + 0.05), (-1.17 + pick.uniform(-0.05, 0.05), -0.42 + pick.uniform(-0.05, 0.05), z + 0.25)], 0.0025, 4), key="stick", tint=(0.5, 0.4, 0.24))
+        out.add("board", tube([(-1.40, -0.34, z + 0.05), (-1.40 + pick.uniform(-0.05, 0.05), -0.34 + pick.uniform(-0.05, 0.05), z + 0.25)], 0.0025, 4), key="stick", tint=(0.5, 0.4, 0.24))
     # A bar of tools behind the counter's roof edge.
     out.add("steel", tube([(-0.75, -0.30, 2.02), (0.05, -0.30, 2.02)], 0.006, 6), tint=DARK)
     out.add("steel", *[tube([(x, -0.30, 2.02), (x, -0.32, 2.44)], 0.003, 4) for x in (-0.74, 0.04)], key="wire up", tint=DARK)
@@ -185,12 +188,12 @@ def stall_sign():
     for x in (-0.55, 0.75):
         more.add("steel", bar((x, -0.70, 2.50), (x, -0.70, 2.64), 0.03), key="leg", tint=DARK)
         more.add("steel", bar((x, -0.69, 2.80), (x, -0.25, 2.55), 0.02, 0.006), key="stay", tint=DARK)
-    return sign.put(more, wires([[(0.7, -0.69, 2.76), (0.86, -0.60, 2.62), (1.05, -0.62, 2.57), (1.24, -0.62, 2.50), (1.245, -0.625, 2.2), (1.245, -0.63, 1.6), (1.245, -0.62, 1.06)], [(-0.60, -0.62, 2.44), (0.0, -0.61, 2.42), (0.6, -0.62, 2.44), (1.24, -0.62, 2.43)]], 0.008, (BLACK, (0.35, 0.33, 0.28)), 5, 3))
+    return sign.put(more, wires([[(0.7, -0.69, 2.76), (0.86, -0.60, 2.62), (1.05, -0.62, 2.57), (1.47, -0.62, 2.50), (1.475, -0.625, 2.2), (1.475, -0.63, 1.6), (1.475, -0.62, 1.06)], [(-0.60, -0.62, 2.44), (0.0, -0.61, 2.42), (0.6, -0.62, 2.44), (1.47, -0.62, 2.43)]], 0.008, (BLACK, (0.35, 0.33, 0.28)), 5, 3))
 
 
 def stall_awning():
     """The cloth over the customers, on two bent arms. Its edge hangs free."""
-    rows, columns, wide = 9, 37, 2.66
+    rows, columns, wide = 9, 43, 3.12
     back, front, bar_at = (-0.70, 2.485), (-1.30, 2.35), 5
 
     def flat(u, v):
@@ -205,8 +208,8 @@ def stall_awning():
     fallen = draped(grid(rows, columns, flat), lambda j, i: j == 0 or (j == bar_at and i % 4 == 0), frames=30, stiff=12, shrink=-0.015)
     free = lambda p: 0.10 * np.clip((front[1] - p[:, 2]) / 0.16, 0, 1) ** 1.5  # noqa: E731
     out = Thing().cloth(fallen, 0.005, tint=(0.4, 0.1, 0.05), picture=("awning",), dirt=0.6, rough=0.85, wind=flutter(free, (0.1, -1, 0.25), 1))
-    out.add("steel", tube([(-1.33, -1.292, 2.326), (1.33, -1.292, 2.326)], 0.011, 7), tint=BARE)
-    for x in (-1.28, 0.0, 1.28):
+    out.add("steel", tube([(-1.56, -1.292, 2.326), (1.56, -1.292, 2.326)], 0.011, 7), tint=BARE)
+    for x in (-SIDE, 0.0, SIDE):
         out.add("steel", tube(smooth_path([(x, -0.69, 2.08), (x, -0.95, 2.13), (x, -1.22, 2.25), (x, -1.29, 2.32)], 2), 0.010, 6), key="arm", tint=BARE)
     return out
 

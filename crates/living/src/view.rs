@@ -241,6 +241,8 @@ pub fn bodies(world: &World, query: &mut Bodies, area: &Area, now: u64) -> Vec<B
             let acts = acts.is_some() && !fidgets;
             let wanted = talk.talks(id.0) || fighter.target.is_some() || acts;
             let walks = (mind.moving || mind.queued) && !goes;
+            // Between two of a script's walks it still has the way of the last.
+            let way = (mind.walker).filter(|_| goes || mind.moving || !mind.queued);
             Body {
                 entity,
                 id: id.0.0,
@@ -265,7 +267,7 @@ pub fn bodies(world: &World, query: &mut Bodies, area: &Area, now: u64) -> Vec<B
                 goes,
                 goal,
                 lost: goes && mind.walker.is_some_and(|walker| walker.waypoint.is_none()),
-                ahead: (mind.walker).map_or([None; 2], |walker| {
+                ahead: way.map_or([None; 2], |walker| {
                     [walker.waypoint, walker.next].map(|to| to.map(|to| math::scale(to, UNIT)))
                 }),
                 taken: wanted || walks,
@@ -427,7 +429,7 @@ pub fn step_on(world: &mut World) {
     const PACE: [f32; 2] = [0.9, 2.4];
     /// Metres a second for one who steps back.
     const BACKS: f32 = 0.75;
-    const TURNS: [f32; 2] = [140.0, 420.0];
+    const TURNS: [f32; 2] = [140.0, 280.0];
     /// How far round (degrees) a way is to its side.
     const ASIDE: f32 = 75.0;
     /// Shorter than this (metres) a step needs no turn, for one who arrives
@@ -453,6 +455,12 @@ pub fn step_on(world: &mut World) {
             motion.velocity = [0.0; 3];
             if let Some(yaw) = yaw {
                 motion.face(yaw);
+                // The legs of one whom a script has walk on stand as well.
+                for part in [&mut motion.legs, &mut motion.torso] {
+                    if matches!(part.anim, Anim::BOTH_WALK1 | Anim::BOTH_RUN1) {
+                        part.anim = Anim::BOTH_STAND1;
+                    }
+                }
             }
         }
     }

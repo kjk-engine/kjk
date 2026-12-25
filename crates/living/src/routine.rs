@@ -7,8 +7,8 @@ use sim_core::rng::hashed;
 use sim_world::math;
 
 use crate::area::{Activity, Place};
-use crate::book::Entry;
-use crate::danger::off_leg;
+use crate::book::{Entry, LEAVES};
+use crate::danger::{off_leg, round_from};
 use crate::heed::{short_of, toward};
 use crate::plugin::Day;
 use crate::scene::WAITS;
@@ -107,7 +107,7 @@ impl Day<'_> {
                 self.handles(actor);
                 if due {
                     self.person(actor).leaves();
-                    self.stand(actor, [0.0, 0.3]);
+                    self.stand(actor, [0.0, 0.1]);
                 }
             }
             Doing::Act => self.act(actor),
@@ -241,7 +241,7 @@ impl Day<'_> {
 
     /// Whether the place with the number `at` is one where `actor`'s kind
     /// works.
-    fn is_work(&self, actor: usize, at: u16) -> bool {
+    pub fn is_work(&self, actor: usize, at: u16) -> bool {
         (self.area.places.get(usize::from(at)))
             .zip(self.role(actor))
             .is_some_and(|(place, role)| {
@@ -487,6 +487,8 @@ impl Day<'_> {
     fn choose(&mut self, actor: usize) {
         /// How often a companion stays where it stands.
         const STAYS: f32 = 0.35;
+        /// Somebody who left so long ago (ms) is out of the way.
+        const LEFT: u64 = 1_800;
         if self.stays_off(actor) || self.stays_to_look(actor) {
             return;
         }
@@ -506,8 +508,8 @@ impl Day<'_> {
         if companion && self.roll(actor, 23) < STAYS {
             return self.on_the_spot(actor);
         }
-        if self.somebody_sets_off(actor) {
-            return self.stand(actor, [0.5, 1.4]);
+        if self.somebody_sets_off(actor, LEFT) {
+            return self.stand(actor, [0.3, 0.9]);
         }
         let back = self.returns_to(actor);
         let next = usize::from(std::mem::replace(&mut self.person(actor).next, NONE));
@@ -1039,6 +1041,8 @@ impl Day<'_> {
     }
 
     fn stay(&mut self, actor: usize) {
+        /// How long (ms) after one of a company the next one leaves.
+        const NEXT: u64 = 7_000;
         let person = self.actors[actor].person;
         let Some(does) = self.activity(actor).cloned() else {
             return self.stand(actor, [0.5, 1.0]);
@@ -1056,7 +1060,7 @@ impl Day<'_> {
         }
         let back = self.returns_to(actor).is_some();
         let over = back || self.now >= person.until || self.is_left_alone(actor);
-        if over && !self.somebody_sets_off(actor) && (back || self.knows_where_to(actor)) {
+        if over && !self.somebody_sets_off(actor, NEXT) && (back || self.knows_where_to(actor)) {
             return self.get_up(actor);
         }
         if !self.sets_anew(actor) {
@@ -1078,16 +1082,16 @@ impl Day<'_> {
         }
     }
 
-    /// Whether somebody beside `actor` has just left: a company does not
-    /// break up all at once, and nobody walks into the back of another.
-    fn somebody_sets_off(&self, actor: usize) -> bool {
+    /// Whether somebody beside `actor` has left in the last `just` ms: a
+    /// company does not break up all at once, and nobody walks into the back
+    /// of another.
+    fn somebody_sets_off(&self, actor: usize, just: u64) -> bool {
         const BESIDE: f32 = 2.6;
-        const JUST: u64 = 7_000;
         let body = self.body(actor);
         (self.actors.iter().enumerate()).any(|(other, them)| {
             other != actor
                 && matches!(them.person.doing, Doing::Leave | Doing::Walk)
-                && self.now < them.person.since + JUST
+                && self.now < them.person.since + just
                 && body.way(self.body(other).at).0 < BESIDE
         })
     }
@@ -1303,7 +1307,24 @@ impl Day<'_> {
         let count = members.len() as u64;
         let first = (some(turn / count, 1) * count as f32) as u64;
         let has = (first + turn % count) % count;
-        Some((*members.get(has as usize)?, begins(turn + 1) - time))
+        let speaker = *members.get(has as usize)?;
+        let heard = match speaker == actor {
+            true => (members.iter()).any(|&other| other != actor && self.is_heard(actor, other)),
+            false => self.is_heard(actor, speaker),
+        };
+        heard.then(|| (speaker, begins(turn + 1) - time))
+    }
+
+    /// Whether `actor` and `other` stand or sit so that they talk with each
+    /// other: near, and not behind the back.
+    fn is_heard(&self, actor: usize, other: usize) -> bool {
+        /// How near (metres), and how far round (degrees) from the way one
+        /// faces.
+        const NEAR: f32 = 3.2;
+        const ROUND: f32 = 115.0;
+        let body = self.body(actor);
+        let (away, yaw) = body.way(self.body(other).at);
+        away < NEAR && body.off(yaw).abs() < ROUND
     }
 
     /// It ends what it does at its place.
@@ -1316,10 +1337,17 @@ impl Day<'_> {
 
     /// `actor` leaves its place with `clip`.
     pub fn leaves_with(&mut self, actor: usize, clip: Option<&Entry>) {
+        /// So long (ms) before the end of the clip it is on its feet, and
+        /// what it does next goes on from there. It has put down what it had
+        /// so long (ms) before that.
+        const READY: u64 = 380;
+        const EMPTY: u64 = 200;
         let over = self.play(actor, clip);
         let now = self.now;
-        self.person(actor)
-            .begin(Doing::Leave, now, over.saturating_sub(now));
+        let puts = clip.and_then(|clip| clip.when(&LEAVES));
+        let puts = puts.map_or(0, |ms| now + u64::from(ms) + EMPTY);
+        let until = over.saturating_sub(READY).max(puts).min(over);
+        (self.person(actor)).begin(Doing::Leave, now, until.saturating_sub(now));
     }
 
     /// Plays the clips of `families` one after another, loops for `loop_ms`
@@ -1412,6 +1440,10 @@ impl Day<'_> {
                 return;
             }
         }
+        // The clip with which it got up from a counter puts down the cup.
+        if self.comes(actor, &LEAVES) {
+            self.leaves_there(actor);
+        }
         // The hands stay up when only the weapon no longer points at it.
         if self.now >= person.turn && self.holds_up(actor) && self.on_guard(actor) {
             return;
@@ -1423,6 +1455,9 @@ impl Day<'_> {
         if !self.play_next(actor) {
             if self.lies(actor) {
                 return self.gets_away(actor);
+            }
+            if self.stands_up(actor) {
+                return;
             }
             self.after_act(actor);
         }
@@ -1477,7 +1512,9 @@ impl Day<'_> {
         if native.strolls && body.strolls && self.may_be_held(&body) {
             return self.strolls(actor, native.does.len());
         }
-        if body.taken || body.fights || walks || self.held {
+        // The talk of the law's own people is no business of a script.
+        let held = self.held && self.trouble.stage != Stage::Talk;
+        if body.taken || body.fights || walks || held {
             // A script, a conversation or a fight has it: hands off.
             // One who walks its round stops only for a moment now and then.
             if person.doing != Doing::Stand || person.until < self.now + 1_000 {
@@ -1505,10 +1542,10 @@ impl Day<'_> {
         let now = self.now;
         let does = (self.roll(actor, 52) * does as f32) as u8;
         let turn = now + self.some_ms(actor, 53, [0.0, 1.2]);
+        let yaw = self.body(actor).yaw;
         let person = self.person(actor);
         person.begin(Doing::Stay, now, ms);
-        person.does = does;
-        person.turn = turn;
+        (person.does, person.turn, person.yaw) = (does, turn, yaw);
     }
 
     /// A script has one of the game's own characters stroll about without an
@@ -1517,19 +1554,31 @@ impl Day<'_> {
     fn strolls(&mut self, actor: usize, does: usize) {
         const STAYS: [f32; 2] = [14.0, 45.0];
         const STROLLS: [f32; 2] = [12.0, 40.0];
+        /// The same where others want to pass.
+        const STAYS_IN_THE_WAY: [f32; 2] = [5.0, 9.0];
+        /// It does something soon (ms) after its stroll has come to an end,
+        /// though it did so lately.
+        const STOOD: u64 = 1_000;
         let person = self.actors[actor].person;
-        let (at, stops) = {
+        let (at, stops, goes) = {
             let body = self.body(actor);
-            (body.at, body.speed == [0.0, 0.0])
+            (body.at, body.speed == [0.0, 0.0], body.ahead[0].is_some())
         };
         if person.doing != Doing::Stay {
-            let stops = stops && self.now >= person.until && self.looks_now(actor);
-            let looks = stops
-                .then(|| self.outlook(actor))
-                .flatten()
-                .filter(|_| self.leaves_a_way(self.body(actor).at_floor()));
-            if let Some(yaw) = looks {
-                let ms = self.some_ms(actor, 54, STAYS);
+            if self.turns_first(actor) {
+                return;
+            }
+            // For one who strolls `turn` is when it walked last.
+            if !stops || goes {
+                self.person(actor).turn = self.now;
+            }
+            let stood = self.now >= person.turn + STOOD;
+            if stops && self.looks_now(actor) && (self.now >= person.until || stood) {
+                let yaw = self.outlook(actor);
+                let yaw = yaw.unwrap_or_else(|| self.open_view(actor));
+                let free = self.leaves_a_way(self.body(actor).at_floor());
+                let stays = if free { STAYS } else { STAYS_IN_THE_WAY };
+                let ms = self.some_ms(actor, 54, stays);
                 self.stays_awhile(actor, does, ms);
                 self.person(actor).yaw = yaw;
             }
@@ -1548,9 +1597,50 @@ impl Day<'_> {
         }
     }
 
+    /// Whoever sets out on a stroll turns to the way first, with steps as
+    /// everybody does. Whether it does so now.
+    fn turns_first(&mut self, actor: usize) -> bool {
+        /// Farther round (degrees) than this, until it is nearer than this.
+        const ROUND: [f32; 2] = [40.0, 12.0];
+        /// A walk that began longer ago than this (ms) is under way.
+        const JUST: u64 = 40;
+        let body = self.body(actor);
+        let (at, stands) = (body.at, body.speed == [0.0, 0.0]);
+        let Some(next) = body.ahead[0] else {
+            self.person(actor).waits = self.now;
+            return false;
+        };
+        let (_, yaw) = body.way(next);
+        let off = body.off(yaw).abs();
+        let steps = self.steps_round(actor);
+        // For one who strolls `waits` is when it last stood.
+        let sets_out = stands || self.now <= self.actors[actor].person.waits + JUST;
+        if !sets_out || off <= ROUND[usize::from(steps)] {
+            if steps {
+                self.rest(actor);
+            }
+            return false;
+        }
+        self.person(actor).waits = self.now;
+        let yaw = self.turns_toward(actor, yaw, false);
+        self.order(actor, Order::Hold { at, yaw });
+        true
+    }
+
+    /// The way one looks who has nothing to look at: the nearest to the way
+    /// `actor` faces that is open.
+    pub fn open_view(&self, actor: usize) -> f32 {
+        /// How far (metres) it is open.
+        const OPEN: f32 = 6.0;
+        const ROUND: [f32; 8] = [0.0, 45.0, -45.0, 90.0, -90.0, 135.0, -135.0, 180.0];
+        let body = self.body(actor);
+        round_from(body.at_floor(), body.yaw, &[OPEN], &ROUND)
+            .find(|&(point, _)| self.sees_point(body, point))
+            .map_or(body.yaw, |(_, off)| body.yaw + off)
+    }
+
     /// Which way somebody looks who stops where `actor` is: to the nearest
-    /// people. None where there is nobody to look at, for nobody stops to
-    /// look at a wall.
+    /// people. None where there is nobody to look at.
     fn outlook(&self, actor: usize) -> Option<f32> {
         /// How near (metres) those people are.
         const NEAR: std::ops::Range<f32> = 1.5..9.0;

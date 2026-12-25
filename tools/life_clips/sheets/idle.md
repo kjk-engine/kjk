@@ -8,16 +8,18 @@ Each clip moves the character's weight from one foot to the other. The hips go o
 
 The character waits and looks at what happens around it. The clip is one loop of 16 s.
 
-What touches what: both feet stand on the ground. The arms hang and touch nothing.
+What touches what: both feet stand on the ground. The right hand lies on the hip from 2.7 to 6.1. The left hand touches the back of the neck from 9.1 to 10.7. The rest of the time the arms hang and touch nothing.
 
 | Loop | |
 |---|---|
 | 0.5 to 1.7 | The weight goes onto the right foot. |
+| 1.6 to 2.7 | The right hand comes up and rests on the hip. It stays there until 6.1, and then the arm falls. |
 | 1.1 to 4.0 | The head turns to the left. The chest follows 0.3 s later and the hips follow last. The eyes stay on something and move a little back and forth. |
 | 4.0 to 6.6 | The character looks down at the ground before its feet. |
 | 5.7 to 7.0 | The weight goes onto the left foot. |
 | 6.7 to 7.1 | The right foot steps 7 cm to the side and turns out more. |
 | 6.6 to 10.0 | The character looks up to its right, for example at a sign, and then across to its left. |
+| 8.0 to 12.0 | The left hand goes to the back of the neck and rubs it twice. Then the arm falls. |
 | 10.5 to 14.4 | The head turns far to the right, because something moved there. The chest and the hips follow. |
 | 13.2 to 13.7 | The right foot steps back to its place, and the weight goes to both feet. |
 | 13.4 to 15.3 | The character takes one deep breath. The shoulders rise and fall. |

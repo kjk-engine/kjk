@@ -403,7 +403,15 @@ impl Day<'_> {
         let front = self.before(&told, &body);
         match self.trouble.stage {
             Stage::Told => {
+                /// So long (ms) before the end of it the one who is told
+                /// turns to where it happened.
+                const TURNS: u64 = 1_100;
                 self.turn(actor, yaw);
+                if let Some(listens) = listens
+                    && self.now + TURNS >= self.trouble.until
+                {
+                    self.person(listens).of = self.trouble.culprit;
+                }
                 if self.now >= person.turn && person.queue[0] != NONE {
                     self.voice(actor, "scared");
                     self.play_next(actor);
@@ -420,9 +428,10 @@ impl Day<'_> {
                 self.trouble.stage = Stage::Told;
                 self.trouble.until = over + u64::from(tells);
                 if let Some(listens) = listens {
-                    let long = (self.trouble.until - self.now) as u32;
-                    let toward = (yaw, u64::MAX);
-                    self.play_all(listens, &["hear_out", "point_call"], long, toward);
+                    // It changes how it stands halfway.
+                    let half = (self.trouble.until - self.now) as u32 / 2;
+                    let shows = ["hear_out", "listen", "point_call"];
+                    self.play_all(listens, &shows, half, (yaw, u64::MAX));
                     self.person(listens).of = body.id;
                 }
             }
@@ -433,6 +442,23 @@ impl Day<'_> {
                 self.stand(actor, [1.0, 3.0]);
             }
         }
+    }
+
+    /// Whom the one who is told of a crime, `id`, looks at: whoever tells it,
+    /// and then the culprit, when they point there.
+    pub fn hears_of_it(&self, id: u32) -> Option<u32> {
+        /// So long (ms) after it began to tell it, it points.
+        const POINTS: u64 = 500;
+        let trouble = &self.trouble;
+        if trouble.stage != Stage::Told || trouble.speaker != id {
+            return None;
+        }
+        let person = &self.actors[self.with_id(trouble.witness)?].person;
+        let tells = self.book.get("tell_back").map(|clip| clip.animation) == Some(person.clip);
+        Some(match tells && self.now >= person.began + POINTS {
+            true => trouble.culprit,
+            false => trouble.witness,
+        })
     }
 
     /// The law's people set out.
@@ -633,7 +659,14 @@ impl Day<'_> {
         match person.tries {
             FOLLOWS if !speaks && !self.trouble.told && self.sees_to_victim(officer) => {}
             FOLLOWS => self.follows(officer, speaks),
-            STOOD if self.now < person.turn => {}
+            STOOD if self.now < person.turn => {
+                if self.turn(officer, person.yaw) {
+                    let looks = self.book.family("look_around").goes_on;
+                    if looks.is_some_and(|clip| clip.animation != person.clip) {
+                        self.play(officer, looks);
+                    }
+                }
+            }
             STOOD if speaks && !self.trouble.told => match self.bystander(officer) {
                 Some(other) => {
                     self.rest(officer);
@@ -700,6 +733,13 @@ impl Day<'_> {
     /// over them. Whether it does.
     fn sees_to_victim(&mut self, officer: usize) -> bool {
         const OVER: f32 = 1.5;
+        /// How long (seconds) it stands there before it goes on.
+        const STANDS: [f32; 2] = [5.0, 8.0];
+        let person = self.actors[officer].person;
+        let stands = self.some_ms(officer, 191, STANDS);
+        if person.waits != 0 && self.now >= person.turn {
+            return false;
+        }
         let victim = self.with_id(self.trouble.victim);
         let Some(victim) = victim.filter(|&victim| self.lies(victim)) else {
             return false;
@@ -721,6 +761,11 @@ impl Day<'_> {
             .map(|clip| clip.animation);
         if self.turn(officer, yaw) && looks != Some(self.actors[officer].person.clip) {
             self.play(officer, self.book.family("hear_out").goes_on);
+        }
+        if person.waits == 0 {
+            let now = self.now;
+            let person = self.person(officer);
+            (person.waits, person.turn) = (now, now + stands);
         }
         true
     }
@@ -812,18 +857,18 @@ impl Day<'_> {
         self.person(officer).tries = FOLLOWS;
     }
 
-    /// It stands and looks about for a while, first at whom it finds there.
+    /// It stands and looks about for a while, and not at a wall.
     fn looks_about(&mut self, officer: usize) {
-        self.play(officer, self.book.family("look_around").goes_on);
+        self.rest(officer);
         let long = if self.trouble.told {
             [2.0, 4.5]
         } else {
             [1.2, 2.2]
         };
         let looks = self.now + self.some_ms(officer, 132, long);
+        let yaw = self.open_view(officer);
         let person = self.person(officer);
-        person.tries = STOOD;
-        person.turn = looks;
+        (person.tries, person.turn, person.yaw) = (STOOD, looks, yaw);
     }
 
     /// One of the area's places round `point`.

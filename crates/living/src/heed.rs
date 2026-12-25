@@ -539,6 +539,9 @@ impl Day<'_> {
         if away || !body.alive || body.floored || self.lies(actor) {
             return NOBODY;
         }
+        if let Some(teller) = self.hears_of_it(body.id) {
+            return teller;
+        }
         let ahead = |other: &Body, wide: f32| {
             let (_, yaw) = body.way(other.at);
             body.off(yaw).abs() < wide

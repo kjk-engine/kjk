@@ -13,9 +13,9 @@ floor = 9.667
 refuges = [
     [-37.2, 32.4], [-32.3, 32.6], [-31.7, 28.3], [-27.0, 26.2], [-19.5, 31.0],
     [-30.3, 6.6], [-36.5, 5.5], [-55.5, -4.5], [-45.0, 3.0], [-58.0, 26.0], [-29.0, -16.0],
-    [24.0, 28.0], [-5.0, 45.0], [0.0, -45.0], [-76.0, 27.0],
+    [-15.5, 27.4], [24.0, 28.0], [-5.0, 45.0], [0.0, -45.0], [-76.0, 27.0],
 ]
-companions = ["wait", "watch"]
+companions = ["wait", "watch", "idle_wet"]
 
 # Who hears of a crime, and who comes.
 [law]
@@ -553,22 +553,22 @@ tag = "Kodin"
 does = ["watch", "wait"]
 [[native]]
 tag = "CommM"
-does = ["wait", "idle"]
+does = ["wait", "idle_wet"]
 [[native]]
 tag = "Refugee"
-does = ["idle", "wait"]
+does = ["idle_wet", "wait"]
 [[native]]
 tag = "Refugee2"
-does = ["idle", "wait"]
+does = ["idle_wet", "wait"]
 [[native]]
 tag = "Refugee3"
-does = ["wait", "idle"]
+does = ["wait", "idle_wet"]
 [[native]]
 tag = "CommM2"
-does = ["wait", "idle"]
+does = ["wait", "idle_wet"]
 [[native]]
 tag = "CommM3"
-does = ["idle", "watch"]
+does = ["idle_wet", "watch"]
 [[native]]
 tag = "CommMS1"
 does = ["stand_talk"]
@@ -579,10 +579,10 @@ does = ["stand_talk"]
 group = "comm_se"
 [[native]]
 tag = "Quello"
-does = ["wait", "idle"]
+does = ["wait", "idle_wet"]
 [[native]]
 tag = "Duros"
-does = ["wait", "idle"]
+does = ["wait", "idle_wet"]
 [[native]]
 tag = "ExchangeThug1"
 does = ["watch"]
