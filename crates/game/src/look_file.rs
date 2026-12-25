@@ -48,7 +48,7 @@ pub fn load(resolver: &Resolver, module: &str) -> Option<toml_edit::DocumentMut>
 /// The keys and tables of a look file that give its area air or weather.
 /// A file with none of them, such as one that tunes only texture maps
 /// (`docs/TEXTURE-MAPS.md`), leaves the area's air and weather alone.
-const WEATHER_KEYS: [&str; 24] = [
+const WEATHER_KEYS: [&str; 25] = [
     "sky_light",
     "fog_color",
     "fog_colour",
@@ -73,6 +73,7 @@ const WEATHER_KEYS: [&str; 24] = [
     "steam",
     "traffic",
     "cone",
+    "light_sheet",
 ];
 
 /// An area's look file, read and parsed once when its area loads.
@@ -389,6 +390,28 @@ impl LightCone {
     }
 }
 
+/// The flat sheet of sunlight that falls through one gap, such as the gap
+/// between two slats of a blind (`[[light_sheet]]`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct LightSheet {
+    /// The corners of the gap in game coordinates, in order around it. The
+    /// first two are the ends of one long edge.
+    pub corners: [[f32; 3]; 4],
+    /// The way the light goes, in game coordinates.
+    pub dir: [f32; 3],
+    pub length: f32,
+    pub tint: [f32; 3],
+    /// The light the sheet adds for each metre of a line of sight inside it.
+    pub strength: f32,
+    /// How fast its long edges soften on the way, for each metre (`soften`).
+    pub soften: f32,
+    /// The share of its length after which it fades out (`fade_from`).
+    pub fade_from: f32,
+    /// How much brighter it is for an eye that looks toward its source
+    /// (`toward`).
+    pub toward: f32,
+}
+
 /// The falling rain (`[rain]`, `rain_fall`), drawn only inside `zones`.
 #[derive(Clone, Debug)]
 pub struct RainConfig {
@@ -506,6 +529,7 @@ pub struct AreaLook {
     pub steam: Vec<SteamPlume>,
     pub traffic: Vec<TrafficLane>,
     pub cones: Vec<LightCone>,
+    pub light_sheets: Vec<LightSheet>,
     pub rain: Option<RainConfig>,
     /// The fog grid's tuning (`[fog_grid]`), which turns the grid on in the
     /// area unless `KJK_FOG_GRID` is `off`.
@@ -663,6 +687,21 @@ pub fn area_of(table: &toml_edit::Table) -> AreaLook {
                 .unwrap_or(false),
         });
     }
+    for entry in tables("light_sheet") {
+        let (Some(corners), Some(dir)) = (corners(entry), vec3(entry, "dir")) else {
+            continue;
+        };
+        look.light_sheets.push(LightSheet {
+            corners,
+            dir,
+            length: number(entry, "length").unwrap_or(8.0).max(0.5),
+            tint: vec3(entry, "tint").unwrap_or([1.0; 3]),
+            strength: number(entry, "strength").unwrap_or(0.05).clamp(0.0, 4.0),
+            soften: number(entry, "soften").unwrap_or(0.0).clamp(0.0, 8.0),
+            fade_from: number(entry, "fade_from").unwrap_or(0.5).clamp(0.0, 0.99),
+            toward: number(entry, "toward").unwrap_or(0.0).clamp(0.0, 16.0),
+        });
+    }
     look.rain = rain.map(|(_, config)| config);
     // The fog grid works out the light of the drops in the air only for
     // rain that takes it.
@@ -679,6 +718,24 @@ pub fn area_of(table: &toml_edit::Table) -> AreaLook {
         look.water_amount = (look.water_amount * puddle_fill(amount)).min(1.0);
     }
     look
+}
+
+/// The four corners of a `[[light_sheet]]`, each a list of three numbers.
+fn corners(entry: &toml_edit::Table) -> Option<[[f32; 3]; 4]> {
+    let list = entry.get("corners")?.as_array()?;
+    let corners: Vec<[f32; 3]> = list
+        .iter()
+        .filter_map(|corner| {
+            let numbers: Vec<f32> = corner
+                .as_array()?
+                .iter()
+                .filter_map(|n| n.as_float().or_else(|| n.as_integer().map(|n| n as f64)))
+                .map(|n| n as f32)
+                .collect();
+            numbers.try_into().ok()
+        })
+        .collect();
+    corners.try_into().ok()
 }
 
 /// The falling rain of a look file whose `[rain]` table is `rain`, or none

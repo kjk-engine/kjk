@@ -386,7 +386,10 @@ fn spawn_atmosphere(
     mut images: ResMut<Assets<Image>>,
     mut materials: ResMut<Assets<OdysseyMaterial>>,
     (mut rain_materials, mut buffers): (ResMut<Assets<RainMaterial>>, ResMut<Assets<ShaderBuffer>>),
-    mut fog_grid: ResMut<crate::fog_grid::FogGridArea>,
+    (mut fog_grid, mut light_sheets): (
+        ResMut<crate::fog_grid::FogGridArea>,
+        ResMut<crate::volumetrics::LightSheets>,
+    ),
     (old_atmos, drawn): (
         Query<Entity, With<AtmosphereEntity>>,
         Option<Res<RainInProfile>>,
@@ -406,6 +409,7 @@ fn spawn_atmosphere(
         generation,
         ..default()
     };
+    light_sheets.0.clear();
     let Some(scene) = primary.get() else {
         return;
     };
@@ -413,6 +417,15 @@ fn spawn_atmosphere(
         return;
     };
     fog_grid.look = look.fog_grid.clone();
+    light_sheets.0 = look
+        .light_sheets
+        .iter()
+        .filter_map(|sheet| {
+            crate::volumetrics::Sheet::new(sheet, |at| {
+                kjk_game::scene::to_bevy_world(at, render_origin.as_deref())
+            })
+        })
+        .collect();
     // A cone handed to the grid is hidden only while the grid runs
     // (`animate_atmosphere`). The grid leaves out the lamps of the others.
     let all_to_grid = look

@@ -53,11 +53,72 @@ const MAX_LIGHTS: usize = 32;
 const MAX_DIST: f32 = 36.0;
 const LOCAL_DENSITY: f32 = 0.0065;
 const SUN_DENSITY: f32 = 0.009;
-const UNIFORM_BYTES: usize = 1648;
+const MAX_SHEETS: usize = 64;
+const UNIFORM_BYTES: usize = 1648 + 16 + MAX_SHEETS * 112;
 
 /// Fitted lights of the active scene kept on CPU for volumetric selection (`scene.rs`).
 #[derive(Resource, Default)]
 pub(crate) struct FittedVolumeLights(pub(crate) Vec<GridLight>);
+
+/// The sheets of sunlight in the area's air (`[[light_sheet]]`).
+#[derive(Resource, ExtractResource, Clone, Default)]
+#[extract_app(bevy::render::RenderApp)]
+pub struct LightSheets(pub(crate) Vec<Sheet>);
+
+/// One sheet of sunlight in Bevy space.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Sheet {
+    /// Its two broad sides and its two narrow ones. A point inside has a
+    /// positive distance to each.
+    planes: [Vec4; 4],
+    way: Vec3,
+    start: f32,
+    light: Vec3,
+    length: f32,
+    /// `soften`, `fade_from` and `toward` of the look file.
+    shape: Vec3,
+    corners: [Vec3; 8],
+}
+
+impl Sheet {
+    pub(crate) fn new(
+        sheet: &kjk_game::look_file::LightSheet,
+        to_world: impl Fn(Vec3) -> Vec3,
+    ) -> Option<Self> {
+        let [a, b, c, d] = sheet.corners.map(|at| to_world(Vec3::from_array(at)));
+        let way =
+            (kjk_game::scene::game_to_bevy() * Vec3::from_array(sheet.dir)).try_normalize()?;
+        let middle = (a + b + c + d) / 4.0 + way * (sheet.length * 0.5);
+        let plane = |p: Vec3, q: Vec3| {
+            let normal = (q - p).cross(way).try_normalize()?;
+            let normal = if normal.dot(middle - p) < 0.0 {
+                -normal
+            } else {
+                normal
+            };
+            Some(normal.extend(-normal.dot(p)))
+        };
+        let far = way * sheet.length;
+        Some(Self {
+            planes: [plane(a, b)?, plane(c, d)?, plane(b, c)?, plane(d, a)?],
+            way,
+            start: way.dot((a + b + c + d) / 4.0),
+            light: Vec3::from_array(sheet.tint) * sheet.strength,
+            length: sheet.length,
+            shape: Vec3::new(sheet.soften, sheet.fade_from, sheet.toward),
+            corners: [a, b, c, d, a + far, b + far, c + far, d + far],
+        })
+    }
+
+    fn in_view(&self, clip_from_world: Mat4) -> bool {
+        let clip = self.corners.map(|at| clip_from_world * at.extend(1.0));
+        let outside = |test: fn(&Vec4) -> bool| clip.iter().all(test);
+        !(outside(|c| c.x > c.w)
+            || outside(|c| c.x < -c.w)
+            || outside(|c| c.y > c.w)
+            || outside(|c| c.y < -c.w))
+    }
+}
 
 #[derive(Clone, Copy, Default, Debug)]
 pub(crate) struct VolLight {
@@ -127,9 +188,11 @@ impl Plugin for VolumetricsPlugin {
         crate::shaders::VOLUMETRICS.load(app);
         app.init_resource::<FittedVolumeLights>()
             .init_resource::<VolumetricState>()
+            .init_resource::<LightSheets>()
             .add_plugins((
                 ExtractComponentPlugin::<VolumetricsEnabled>::default(),
                 ExtractResourcePlugin::<VolumetricState>::default(),
+                ExtractResourcePlugin::<LightSheets>::default(),
             ))
             .add_systems(
                 Last,
@@ -430,7 +493,7 @@ fn init(mut commands: Commands, cache: Res<PipelineCache>, fullscreen: Res<Fulls
             (
                 texture_depth_2d(),
                 uniform_buffer::<ViewUniform>(true),
-                uniform_buffer::<[Vec4; 103]>(false),
+                uniform_buffer::<[Vec4; UNIFORM_BYTES / 16]>(false),
             ),
         ),
     );
@@ -442,7 +505,7 @@ fn init(mut commands: Commands, cache: Res<PipelineCache>, fullscreen: Res<Fulls
                 texture_2d(TextureSampleType::Float { filterable: false }),
                 texture_depth_2d(),
                 uniform_buffer::<ViewUniform>(true),
-                uniform_buffer::<[Vec4; 103]>(false),
+                uniform_buffer::<[Vec4; UNIFORM_BYTES / 16]>(false),
             ),
         ),
     );
@@ -498,7 +561,7 @@ fn prepare(
                     (
                         texture_depth_2d(),
                         uniform_buffer::<ViewUniform>(true),
-                        uniform_buffer::<[Vec4; 103]>(false),
+                        uniform_buffer::<[Vec4; UNIFORM_BYTES / 16]>(false),
                         acceleration_structure(),
                     ),
                 ),
@@ -732,6 +795,7 @@ pub(crate) fn cull_volumetrics(
 fn pack_uniform(
     state: &VolumetricState,
     culled: Option<&CulledVolumetrics>,
+    sheets: &[Sheet],
     cam_pos: Vec3,
     bounds: UVec4,
     frame_count: u32,
@@ -801,6 +865,14 @@ fn pack_uniform(
             light.aim_cone.to_array().map(f32::to_bits),
         );
     }
+    write_words(&mut bytes, &mut at, [sheets.len() as u32, 0, 0, 0]);
+    for sheet in sheets {
+        let way = sheet.way.extend(sheet.start);
+        let light = sheet.light.extend(sheet.length);
+        for vector in sheet.planes.into_iter().chain([way, light, sheet.shape.extend(0.0)]) {
+            write_words(&mut bytes, &mut at, vector.to_array().map(f32::to_bits));
+        }
+    }
     bytes
 }
 
@@ -819,7 +891,7 @@ fn pass(
     view: ViewQuery<VolumetricsView, With<VolumetricsEnabled>>,
     pipeline: Option<Res<Pipeline>>,
     visual: Option<Res<kjk_game::visual_settings::VisualSettings>>,
-    state: Res<VolumetricState>,
+    (state, sheets): (Res<VolumetricState>, Res<LightSheets>),
     queries: Option<Res<RayQueries>>,
     structures: Option<Res<RayStructures>>,
     view_uniforms: Res<ViewUniforms>,
@@ -844,7 +916,7 @@ fn pass(
     let march_render = compiled.render(&cache, id.march);
     let comp_render = compiled.render(&cache, id.composite);
     let has_suns = state.sun_dir.w > 0.5 || state.sun2_dir.w > 0.5;
-    if !has_suns && state.light_count == 0 {
+    if !has_suns && state.light_count == 0 && sheets.0.is_empty() {
         return;
     }
     let (
@@ -927,6 +999,16 @@ fn pass(
     if ss_opt && visual.volumetrics_strength <= 1e-4 && debug_mode() == 0 {
         return;
     }
+    let clip_from_world =
+        extracted.clip_from_view * extracted.world_from_view.to_matrix().inverse();
+    let sheets: Vec<Sheet> = (sheets.0.iter())
+        .filter(|sheet| sheet.in_view(clip_from_world))
+        .take(MAX_SHEETS)
+        .copied()
+        .collect();
+    if !has_suns && state.light_count == 0 && sheets.is_empty() {
+        return;
+    }
     let culled = if ss_opt {
         let c = cull_volumetrics(
             &state,
@@ -934,7 +1016,8 @@ fn pass(
             extracted.clip_from_view,
             bounds,
         );
-        if !c.sun1_visible && !c.sun2_visible && c.lights.is_empty() && debug_mode() == 0 {
+        let nothing = !c.sun1_visible && !c.sun2_visible && c.lights.is_empty();
+        if nothing && sheets.is_empty() && debug_mode() == 0 {
             return;
         }
         Some(c)
@@ -945,6 +1028,7 @@ fn pass(
     let uniform_bytes = pack_uniform(
         &state,
         culled.as_ref(),
+        &sheets,
         cam_pos,
         bounds,
         frame.0,
@@ -1059,7 +1143,10 @@ fn pass(
     };
 
     let scissor = if debug_mode() == 0 {
-        culled.as_ref().and_then(|c| c.scissor)
+        culled
+            .as_ref()
+            .filter(|_| sheets.is_empty())
+            .and_then(|c| c.scissor)
     } else {
         None
     };

@@ -156,6 +156,21 @@ A soft beam of lamp light in the air, drawn as a card that turns to the camera.
 | `tint`, `alpha` | 0.85 0.90 0.96, 0.07 | Its colour and how bright it is. |
 | `fog_grid` | false | With `true`, the fog grid draws the lamp's light in the air instead. The card is hidden while the grid runs, and shows whenever it does not, such as with Volumetrics off, under Classic lighting or with anti-aliasing at 2x or 4x. |
 
+### `[[light_sheet]]`
+
+The flat sheet of sunlight that falls through one gap, such as the gap between two slats of a blind. It has the right shape from every side, and the ground and the walls cut it off. The volumetrics pass draws it under Enhanced lighting with Volumetrics on, and its brightness follows the Volumetric Strength. An area draws up to 64 sheets at once.
+
+| Key | Default | What it sets |
+|---|---|---|
+| `corners` | needed | The four corners of the gap, each as `[x, y, z]`, in order around it. The first two are the ends of one long edge. |
+| `dir` | needed | The way the light goes. |
+| `length` | 8 | How far the sheet reaches, in metres. It fades out from `fade_from` on. |
+| `tint` | 1 1 1 | Its colour. |
+| `strength` | 0.05 | How much light it adds for each metre of a line of sight inside it. |
+| `soften` | 0 | How fast its long edges get softer, for each metre of the way. 0 keeps them sharp. |
+| `fade_from` | 0.5 | The share of `length` after which it starts to fade out. |
+| `toward` | 0 | How much brighter it looks to a camera that faces the source. 1 doubles it. |
+
 ## The fog grid
 
 The `[fog_grid]` table turns on the fog grid in the area. The grid lights the air with every lamp of the area and with the sun, in a grid of cells that follows the camera. The volumetrics pass then draws only the sun's shafts, and the grid draws the lamps. The grid runs under Enhanced lighting, with Volumetrics on and anti-aliasing set to Off, TAA, FSR, DLAA or DLSS.

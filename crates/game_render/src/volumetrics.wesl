@@ -23,6 +23,21 @@ struct VolumetricLight {
     aim_cone: vec4<f32>,
 }
 
+// One flat sheet of sunlight (`[[light_sheet]]`).
+struct LightSheet {
+    // Two broad sides, then two narrow ones. xyz: inward normal, w: offset.
+    planes: array<vec4<f32>, 4>,
+    // xyz: the way of the light, w: where the sheet starts along it.
+    way: vec4<f32>,
+    // rgb: light for each metre of a ray inside, w: length.
+    light: vec4<f32>,
+    // x: how fast the long edges soften, for each metre, y: the share of the
+    // length where the fading starts, z: how much brighter toward the source.
+    shape: vec4<f32>,
+}
+
+const VOL_SHEETS: u32 = 64u;
+
 struct VolumetricUniform {
     // [vp_min_x, vp_min_y, vp_max_x, vp_max_y] in pixels.
     bounds: vec4<u32>,
@@ -39,6 +54,9 @@ struct VolumetricUniform {
     // x: frame_count, y: light_count (<= 32), z: debug_mode, w: quality (1 = low, 2/0 = high).
     counts: vec4<u32>,
     lights: array<VolumetricLight, 32>,
+    // x: sheet count.
+    sheet_counts: vec4<u32>,
+    sheets: array<LightSheet, 64>,
 }
 
 @if(VOL_MARCH) {
@@ -189,6 +207,53 @@ fn screen_sun_vis_clip(
     }
     return vis;
 }
+}
+
+// The part of the ray inside each sheet, found from its planes. The edges
+// soften on the way, as the sun is a disc and not a point.
+fn sheet_light(ray_dir: vec3<f32>, scene_dist: f32) -> vec3<f32> {
+    var sum = vec3<f32>(0.0);
+    let eye = view.world_position;
+    for (var i = 0u; i < min(vol.sheet_counts.x, VOL_SHEETS); i++) {
+        var near = 0.0;
+        var far = scene_dist;
+        for (var j = 0u; j < 4u; j++) {
+            let plane = vol.sheets[i].planes[j];
+            let slope = dot(plane.xyz, ray_dir);
+            let height = dot(plane.xyz, eye) + plane.w;
+            let safe = select(-1.0, 1.0, slope >= 0.0) * max(abs(slope), 1e-6);
+            let cross_at = -height / safe;
+            near = select(near, max(near, cross_at), slope >= 0.0);
+            far = select(min(far, cross_at), far, slope >= 0.0);
+        }
+        if far <= near {
+            continue;
+        }
+        let way = vol.sheets[i].way;
+        let light = vol.sheets[i].light;
+        let shape = vol.sheets[i].shape;
+        let slope = dot(way.xyz, ray_dir);
+        let from_start = dot(way.xyz, eye) - way.w;
+        let safe = select(-1.0, 1.0, slope >= 0.0) * max(abs(slope), 1e-6);
+        let at_start = -from_start / safe;
+        let at_end = (light.w - from_start) / safe;
+        near = max(near, min(at_start, at_end));
+        far = min(far, max(at_start, at_end));
+        if far <= near {
+            continue;
+        }
+        let middle = 0.5 * (near + far);
+        let along = from_start + slope * middle;
+        let p = eye + ray_dir * middle;
+        let below = dot(vol.sheets[i].planes[0], vec4<f32>(p, 1.0));
+        let above = dot(vol.sheets[i].planes[1], vec4<f32>(p, 1.0));
+        let edge = min(below, above) / (0.5 * max(below + above, 1e-4));
+        let soft = mix(edge, 1.0, exp2(-shape.x * along)) * smoothstep(0.0, 0.25, edge + 0.05);
+        let fade = 1.0 - smoothstep(shape.y, 1.0, along / light.w);
+        let toward = max(-slope, 0.0);
+        sum += light.rgb * ((far - near) * soft * fade * (1.0 + shape.z * toward * toward * toward));
+    }
+    return sum;
 }
 
 @fragment
@@ -357,6 +422,7 @@ fn march_half(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
         }
     }
 
+    scatter += sheet_light(ray_dir, scene_dist);
     scatter = sanitize_hdr(min(scatter * vol.settings.x, vec3<f32>(0.15)));
     return vec4<f32>(scatter, raw_dist);
 }
