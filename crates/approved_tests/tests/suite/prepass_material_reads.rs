@@ -8,6 +8,7 @@
 
 use bevy_asset::{AssetId, uuid::Uuid};
 use bevy_shader::{Shader, ShaderCache, ShaderCacheSource, ShaderDefVal};
+use main_shader::PREPASS_MATERIAL_READS as READING;
 use std::path::{Path, PathBuf};
 
 const MATERIAL_GROUP: u32 = 3;
@@ -26,15 +27,6 @@ const ALWAYS: &[&str] = &[
     "VERTEX_UVS_A",
     "VERTEX_COLORS",
     "VERTEX_OUTPUT_INSTANCE_INDEX",
-];
-
-/// The switches with which `specialize` keeps the material
-/// (`fragment_reads`).
-const READING: &[&str] = &[
-    "MOTION_PROXY",
-    "CUT_ZERO_ALPHA",
-    "TWO_SIDED",
-    "COMPUTE_SHADOW_RAYS",
 ];
 
 /// The switches that alone must not make the shader read the material.
