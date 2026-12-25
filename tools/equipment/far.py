@@ -689,12 +689,12 @@ class Side:
         steps = {s for s, _, _ in self.r.steps(name)}
         if "looks" in steps:
             wanted += [(x.get("game", o["game"]), x["texture"], texture) for x in o.get("looks", []) if "texture" in x]
-            from looks import of_side
+            from looks import of_side, side_of
 
             for row in json.loads((self.r.EQ / "list.json").read_text(encoding="utf-8")):
                 if row["kind"] == "garment" and row["design"] == o["name"]:
                     game = row["places"][0][0]
-                    wanted += [(game, t.split(":")[1], texture) for t in row["textures"] if t.startswith(game + ":") and of_side(t.split(":")[1], o["side"])]
+                    wanted += [(game, t.split(":")[1], texture) for t in row["textures"] if t.startswith(game + ":") and of_side(t.split(":")[1], side_of(o))]
         return {go(game, x) for game, x, go in wanted}
 
     def own(self, name: str) -> dict:

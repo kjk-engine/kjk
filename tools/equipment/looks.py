@@ -207,6 +207,13 @@ def of_side(texture: str, side: str) -> bool:
     return texture[6 if texture.startswith("n_comm") else 1] == side
 
 
+def side_of(o: dict) -> str:
+    """The body whose textures an outfit wears. That is its own body, but the men of design N wear the woman's textures, and the woman of
+    design J wears the man's. The texture of the first look tells it."""
+    first = o["looks"][0].get("texture") or ""
+    return o["side"] if not first or of_side(first, o["side"]) else {"m": "f", "f": "m"}[o["side"]]
+
+
 def make(name: str) -> list:
     path, man = file_of(name), of_the_man(name)
     # The old file may belong to other details, and then nobody can read the outfit. A file that still fits stays until the new one is
@@ -239,7 +246,7 @@ def make(name: str) -> list:
         if [game, number] in first["items"]:
             continue
         alike = 0
-        texture = next((t.split(":")[1] for t in r["textures"] if t.startswith(game + ":") and of_side(t.split(":")[1], o["side"])), None)
+        texture = next((t.split(":")[1] for t in r["textures"] if t.startswith(game + ":") and of_side(t.split(":")[1], side_of(o))), None)
         if texture is None:
             say(f"  {r['row']} has no texture for this body")
             continue
