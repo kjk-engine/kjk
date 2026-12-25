@@ -84,7 +84,7 @@ text editor show the fields of every kind.
 | `lane` | A way between two systems. |
 | `travel` | How ships travel in a galaxy. |
 | `port` | A docking port of a station that leads to an area. |
-| `poi` | A point of interest, such as a wreck. Ships can wait or fight there. |
+| `poi` | A point of interest, such as a wreck. Ships can wait or fight there, and objects such as cargo capsules can drift there. |
 | `good` | Something that markets sell and that ships carry. |
 | `market` | What a body or a station buys and sells. |
 | `economy` | How the markets of a galaxy make their prices. |
@@ -142,9 +142,14 @@ others can shoot at it. The charge ends early when the ship docks, when it is ou
 action, or when its drive breaks. The ships of its squad come along when they are within
 10 km. The crew can walk around in the ship all the time, and it can repair parts.
 
+Mods can send ships on journeys too, and they hear when a journey begins and ends. The rules
+are the same for them. `docs/modding-sdk/tier2-spec.md` has the function `start_travel` in its
+section "Vehicles" and the events of journeys in its section "Events". The function `read_ship`
+in the same section tells a mod in which star system and near which planet a ship is.
+
 The seats with the channel `flight` or `helm` give these orders. The console has the
-command `travel`. `travel cruise dantooine` flies to Dantooine, `travel jump tatooine`
-jumps to Tatooine, and `travel stop` ends a fast flight or a charge. Nobody can stop a
+command `voyage`. `voyage cruise dantooine` flies to Dantooine, `voyage jump tatooine`
+jumps to Tatooine, and `voyage stop` ends a fast flight or a charge. Nobody can stop a
 jump.
 
 ### Landing and taking off
@@ -161,7 +166,7 @@ ship that stands on the only landing place keeps others from landing.
 A ship that stands in such an area can take off from any spot there. It prepares for 4
 seconds and comes out above the planet, on the side of its star.
 
-The console has `travel land dantooine_courtyard` and `travel launch` for this.
+The console has `voyage land dantooine_courtyard` and `voyage launch` for this.
 
 A ship with a ramp lets it down when it stands still on the ground, and everybody can walk
 in and out. The ramp goes up when the ship prepares to take off. Whoever is outside then
@@ -238,6 +243,15 @@ lanes_only = 1
 
 A `jump_drive` of 1.5 makes every jump take 1.5 times as long, within `least_s` and
 `most_s`. A damaged drive takes longer, up to twice as long.
+
+A mod with a WASM module can change the answers of these rules, for all ships or only for some
+ships, lanes and places (`docs/modding-sdk/tier3-spec.md`, section "Decisions about space"). It can do
+the same with prices, with traders and with the ships at points of interest. A crate can add rules
+that work in another way (`space_api::TravelRules`).
+
+A drawing module of a mod can read the star systems, the places in them and the lanes, for example
+for a map of its own. It needs the capability `kjk.view_vehicle@1` ([`WASM.md`](WASM.md), section
+"Drawing vehicles and star systems").
 
 ### Lanes and ambushes
 
@@ -347,7 +361,7 @@ These are the fields of a `traffic` record.
 | `places` | The bodies and the stations between which they fly. A trader needs a market at each of them. |
 | `hold`, `credits` | How many units each ship carries at most, and how many credits a group has at the start. |
 | `stay_s` | How long a group stays at a place, in seconds. Each time it is between half as long and half as long again. |
-| `again_s` | How long it takes until a new group comes for one that was lost, in seconds. With 0 none comes. |
+| `again_s` | How long it takes until a new group comes for one that was lost, in seconds. A group that lost only some of its ships gets one of them again after about as long at a place. With 0 no ship comes. |
 | `meets` | How likely it is that a waiting group attacks an enemy that comes past, from 0 to 1. |
 | `repair_h` | How many hours a crew needs to repair a hull of which nothing was left. |
 | `always` | With `true` the ships fly from the start of the game on. Otherwise they begin when a player comes into one of their star systems for the first time. |
@@ -357,15 +371,16 @@ on without being seen when they are more than 12 km away from every player. At m
 ships are in one cell. The section `traffic` of the rulebook for open space has these
 numbers.
 
-Groups whose factions are enemies fight. When no player is near, the engine works the fight
-out quickly. The section about fights without a player in [`VEHICLES.md`](VEHICLES.md) says
+Groups whose factions are enemies fight. A group attacks nobody while one of its ships has
+less than half of its hull. When no player is near, the engine works the fight out quickly. The section about fights without a player in [`VEHICLES.md`](VEHICLES.md) says
 how. A player who comes to a fight finds the ships as they are at that moment. The fight goes
 on without real ships when the last player leaves.
 
 ## Points of interest
 
 A record of the kind `poi` is a place in a star system without a body or a station. A ship can
-fly or jump there like to a station. With `encounter` the place has ships.
+fly or jump there like to a station. With `encounter` the place has ships, and with `objects` it has
+objects such as cargo capsules, mines or rocks.
 
 ```toml
 [[records]]
@@ -406,15 +421,36 @@ begins at the moment when a player comes within 9 km of one of the ships.
 | `radius_km` | A ship within this distance is at the place and moves along with it. It is 50 without this field. |
 | `what` | A word for what the place is. A crate or a script can look for it. |
 | `encounter` | The ships: a record of the kind `encounter` without `ship` and without `replaces`. [`VEHICLES.md`](VEHICLES.md) has all of its fields. |
+| `objects` | The objects, in groups that each have a name of their own. The next table has the fields of a group. |
 | `again_h` | After so many hours without a player at the place, everything is there again as at first. Without this field it happens only once. |
 
-When all players are more than 12 km away, the ships are taken away. The game keeps where
+This place has five cargo capsules that are scattered over 600 m.
+
+```toml
+[records.fields.objects.capsules]
+object = "kjk.vehicles:object/cargo_capsule"
+count = 5
+at_m = [200, 0, 0]
+spread_m = 300
+```
+
+| Field of a group of objects | Meaning |
+|---|---|
+| `object` | A record of the kind `object` ([`VEHICLES.md`](VEHICLES.md), section "Objects in space"). |
+| `count` | How many there are, from 1 to 128. All groups of a place together can have 128. It is 1 without this field. |
+| `at_m` | Where they are, in metres from the middle of the place. |
+| `spread_m` | How far they are scattered around that point along each axis, in metres. More than one object needs this number. |
+| `turn_deg` | How they are turned, as yaw, pitch and roll in degrees. |
+
+When all players are more than 12 km away, the ships and objects are taken away. The game keeps where
 each of them was and how much of its hull was left. Nothing happens there until a player
 comes back. A ship that was destroyed, that got away or that a player took does not come
-back.
+back. An object that was destroyed or used up does not come back either. An object with a
+time limit gets its full time again.
 
 A crate can decide by itself which ships are at such a place
-(`space_api::EncounterProvider`). Only one crate of a build can do this.
+(`space_api::EncounterProvider`). Only one crate of a build can do this. Mods and other crates can
+change what it decided (`[space.encounters]`, `space_api::EncounterChange`).
 
 ## Galaxies that a generator fills
 
@@ -432,7 +468,8 @@ with, and its save has them too. They win over the record. When a mod asks for a
 version later, old saves keep their galaxy and new games get the new one.
 
 kjk has one generator, `kjk.space:frontier`. No galaxy of kjk uses it yet. A program
-that is built on kjk can add its own (`space_api::SystemGenerator`).
+that is built on kjk can add its own (`space_api::SystemGenerator`), and so can a mod with a WASM
+module (`docs/modding-sdk/tier3-spec.md`, section "Generators of star systems").
 
 ## The crates
 
@@ -448,8 +485,8 @@ None of the four depends on `sim`. `Level::with_universe` gives a level its cata
 the party there. `crates/ui/src/screens/galaxy_map.rs` makes the buttons.
 `crates/game/src/space_sky.rs` paints the sky.
 
-The checks are the groups `star systems` and `planets of the games` of `kjk sim
-probes`. The second one needs the installed games, because it compares the records with
+The checks are the groups `star systems`, `mods and space` and `planets of the games` of `kjk sim
+probes`. The last one needs the installed games, because it compares the records with
 `planetary.2da` and with the areas. The galaxy map has the check `galaxy_map_site_of_a_mod` in `kjk gui probes`.
 
 ### Numbers
@@ -498,8 +535,9 @@ The checks are the group `travel` of `kjk sim probes`.
 
 `space_api::Traffic` knows where every group of ships is at each moment, and what the markets
 have. It has no crafts. It works with the time of the galaxy, and it can go forward by any
-time at once. A gap of up to an hour goes by in steps of a second, up to a day in steps of a
-minute, and a longer one in steps of 10 minutes.
+time at once. After a gap, the last hour goes by exactly. The rest of the last day goes by in
+steps of a minute, the rest of the last week in steps of 10 minutes, and everything before in
+steps of an hour.
 
 `crates/sim/src/universe_traffic.rs` looks once a second whether a group is close to the ship
 of a player. It puts the ships into the cell of the player and takes them away later. The

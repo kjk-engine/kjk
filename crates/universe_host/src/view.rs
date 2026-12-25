@@ -6,7 +6,10 @@ use std::sync::Arc;
 
 use sim::interest::{AddedInterest, Doors, SeatInterest};
 use sim::notice::Notice;
-use sim::{CellFrame, CellId, CellKind, CellWorld, InternId, Portal, Seat, Snapshot, Universe};
+use sim::{
+    CellFrame, CellId, CellKind, CellWorld, Checkpoint, DeferredModEvent, InternId, Portal, Seat,
+    SimId, Snapshot, Universe,
+};
 
 /// Whom a host asks about.
 #[derive(Debug, Clone, Default)]
@@ -17,6 +20,8 @@ pub struct Asks {
     /// The cells of the players are wanted too. They are also read after every
     /// tick in which somebody went to another cell.
     pub interest: bool,
+    /// A copy of the universe is wanted, for a database.
+    pub copy: bool,
 }
 
 /// A script sends players to another module.
@@ -44,6 +49,9 @@ pub struct UniverseView {
     pub over_areas: BTreeSet<CellId>,
     /// The areas that ships fly down to and that do not run (`Universe::wanted_sites`).
     pub wanted_sites: Vec<InternId>,
+    /// The ships that are on their way to a place of another universe of the server, each
+    /// with the number of that universe (`Universe::bound_elsewhere`).
+    pub departing: Vec<(SimId, u16)>,
     /// The cells with the character of a player, who can have lost the connection
     /// (`Universe::held_cells`).
     pub held: BTreeSet<CellId>,
@@ -56,6 +64,11 @@ pub struct UniverseView {
     pub leaving: Vec<Leaving>,
     /// What the players of each cell are told of the tick.
     pub notices: Vec<(CellId, Seat, Notice)>,
+    /// What happened in the tick, when the universe keeps its events
+    /// (`Universe::keep_mod_events`).
+    pub events: Vec<DeferredModEvent>,
+    /// The copy, when it was wanted.
+    pub copy: Option<Box<Checkpoint>>,
 }
 
 /// Reads views, one after the other.
@@ -82,7 +95,10 @@ impl Viewer {
             notices.extend(told.map(|(seat, notice)| (*cell, seat, notice)));
         }
         let wanted_sites = universe.wanted_sites();
+        let departing = universe.bound_elsewhere();
         let held = universe.held_cells();
+        let events = universe.take_mod_events();
+        let copy = asks.copy.then(|| Box::new(universe.checkpoint()));
         let universe = &*universe;
         self.keep_portals(universe);
         let living = universe.living_cells();
@@ -104,6 +120,7 @@ impl Viewer {
                 .collect(),
             living,
             wanted_sites,
+            departing,
             held,
             gates: (asks.seats.iter())
                 .map(|seat| (*seat, doors.gates(*seat, snapshots)))
@@ -118,6 +135,8 @@ impl Viewer {
                 })
                 .collect(),
             notices,
+            events,
+            copy,
         }
     }
 

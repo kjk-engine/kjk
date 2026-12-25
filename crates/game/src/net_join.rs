@@ -704,6 +704,7 @@ pub fn install(
         fresh: Vec::new(),
         correction: [0.0; 3],
         followed: None,
+        contacts: None,
     });
     app.insert_resource(OwnSeat(seat));
     app.init_resource::<SelectedPower>();
@@ -1024,6 +1025,7 @@ pub(crate) fn advance(
                     });
                 }
             }
+            ClientEvent::Contacts(contacts) => own.contacts = Some(contacts),
             // The host saved (I30 P17): its copy kept among this player's
             // saves.
             ClientEvent::SaveCopy(copy) => {
@@ -1042,6 +1044,7 @@ pub(crate) fn advance(
             }
             ClientEvent::Installed { epoch, agreed } => {
                 info!(target: "net", epoch, agreed, "installed");
+                own.forget_contacts(epoch);
                 if let Some(mod_notices) = mod_notices.as_deref_mut() {
                     mod_notices.set_epoch(epoch);
                 }
@@ -1099,6 +1102,8 @@ pub(crate) fn advance(
             ClientEvent::Welcome(welcome) => {
                 joined.rejoining = false;
                 own.followed = None;
+                // The host tells them again.
+                own.contacts = None;
                 info!(target: "net", seat = welcome.seat.0, "joined again");
                 if welcome.epoch != joined.welcome_epoch {
                     joined.welcome_epoch = welcome.epoch;

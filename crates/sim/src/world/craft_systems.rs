@@ -86,7 +86,8 @@ fn parts(world: &mut World, rules: &PartRules, predicts: bool) -> Vec<SimId> {
     let mut decoys = Vec::new();
     let mut crafts = world.query::<(&Id, &CraftBody, &mut CraftSystems, Option<&Seats>)>();
     for (id, craft, mut systems, seats) in crafts.iter_mut(world) {
-        if systems.parts.is_empty() || predicts && !has_crew(seats) {
+        let has_none = systems.parts.is_empty() && systems.effects.is_empty();
+        if has_none || predicts && !has_crew(seats) {
             continue;
         }
         let Some(vehicle) = catalog.vehicle(craft.class) else {
@@ -94,7 +95,7 @@ fn parts(world: &mut World, rules: &PartRules, predicts: bool) -> Vec<SimId> {
         };
         // Whether the parts changed is known only afterwards.
         let own = systems.bypass_change_detection();
-        let mut changed = false;
+        let mut changed = own.end_effects(tick.0);
         if let Some(first) = seats.and_then(|seats| asked(vehicle, seats)) {
             own.pips = VehicleCatalog::favoured(own.pips, first, rules);
             changed = true;

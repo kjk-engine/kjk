@@ -28,10 +28,11 @@ use wires::Wires;
 
 const VEHICLE: &str = "vehicle";
 /// The kinds of records in the list, in this order.
-const KINDS: [(&str, &str); 13] = [
+const KINDS: [(&str, &str); 14] = [
     (VEHICLE, "Vehicles"),
     ("loadout", "Sets of parts"),
     ("part", "Parts"),
+    ("object", "Objects in space"),
     ("handling", "Handling"),
     ("shot", "Shots"),
     ("damage_type", "Damage"),
@@ -80,12 +81,37 @@ struct New {
     like: String,
 }
 
+/// The ways to drive and to fly of kjk and of the modules in the folders `mods`.
+fn models_of(mods: &[PathBuf]) -> Result<vehicle_api::VehicleModels, String> {
+    let solved = (mods.iter())
+        .map(|root| {
+            Ok(record::SolvedMod {
+                manifest: record::ModSource::open(root)?.manifest()?,
+                root: root.clone(),
+                profile_index: None,
+            })
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    let rules = rules::RuleBook::defaults();
+    let own = session::mod_plugins::Plugins {
+        vehicles: vehicle_builtin::models(),
+        ..Default::default()
+    };
+    Ok(own.with_mods(&solved, &rules)?.vehicles)
+}
+
 impl Workshop {
     /// Opens the mod in `folder`. Its records can use those of `others`.
     pub fn open(folder: &Path, others: Vec<PathBuf>) -> Result<Self, String> {
-        let held = ContentMod::open(folder, &others)?;
-        let mut mods = others;
+        let mut mods = others.clone();
         mods.push(folder.to_path_buf());
+        // A module that is not built yet is no reason to refuse the mod. The check then says
+        // which records name a model that is not there.
+        let (models, message) = match models_of(&mods) {
+            Ok(models) => (models, None),
+            Err(why) => (vehicle_builtin::models(), Some(why)),
+        };
+        let held = ContentMod::open(folder, &others, models)?;
         let wires = Wires::start(held.game(), mods);
         let entries = held.entries();
         let first = entries.iter().find(|entry| entry.kind == VEHICLE);
@@ -98,7 +124,7 @@ impl Workshop {
             wires,
             name: String::new(),
             new: None,
-            message: None,
+            message,
             asks_to_close: false,
             fonts_set: false,
         })

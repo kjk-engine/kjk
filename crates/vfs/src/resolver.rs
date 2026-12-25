@@ -591,6 +591,15 @@ pub struct LayerProblem {
     pub problem: String,
 }
 
+/// The files that no area names, but that mods can bring into every area.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ModNames {
+    /// The templates of creatures (`[encounters.<name>]` in `mod.toml`).
+    pub creatures: Vec<String>,
+    /// The scripts of vehicles (`scripts` in their records).
+    pub scripts: Vec<String>,
+}
+
 /// Cloning one is cheap: the layers are shared.
 #[derive(Debug, Clone)]
 pub struct Resolver {
@@ -623,6 +632,9 @@ pub struct Resolver {
     /// The lightsaber styles the profile's mods declare (`styles/*.toml`),
     /// in load order; none without a mod that declares any.
     pub saber_styles: Arc<[crate::profile::SaberStyle]>,
+    /// What the profile's mods name in their manifests and records. Every area has these
+    /// things ready.
+    pub mod_names: Arc<ModNames>,
     /// Optional lazy resource provider (such as `map_build`) mounted by
     /// [`Self::with_module`] at the rank of a `.mod` file ([`Rank::Erf2`]).
     pub provider: Option<Arc<dyn ResourceProvider>>,
@@ -1217,6 +1229,7 @@ impl Resolver {
             install_modules: Resolver::modules_of_install(index).into(),
             power_shapes: Arc::default(),
             saber_styles: Arc::default(),
+            mod_names: Arc::default(),
             provider: None,
             mounted_providers: Vec::new(),
         };

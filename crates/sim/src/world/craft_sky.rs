@@ -14,7 +14,7 @@ use sim_world::craft::{
     AttachSlot, Attached, Choice, CraftBody, CraftMissile, CraftPilot, CraftStats, CraftSystems,
     Helm, Presence, SeatState, Seats, triggers,
 };
-use sim_world::object::{Side, relation};
+use sim_world::object::{Adjustments, Repute, Side, relation};
 use sim_world::{Clock, CombatLevel, FactionReputation, Fighting, Id, in_party};
 use vehicle_api::{
     Effect, GunReach, GunnerDef, HELMSMAN, HardpointDef, SeenCraft, Senses, Supply, VehicleCatalog,
@@ -24,7 +24,7 @@ use vehicle_api::{
 use super::craft_missiles::Mark;
 use super::craft_systems::part_rules;
 use super::scripts::Scripts;
-use super::{Avatar, Object, PlayerSheet, RuleBookRes, Static};
+use super::{Avatar, Level, Object, PlayerSheet, RuleBookRes, Static};
 use crate::combat::damage::Relation;
 use crate::combat::sheet::{Ability, factions, skills};
 use crate::input::Seat;
@@ -530,16 +530,39 @@ impl Sky<'_, '_> {
     /// Whether the side `a` attacks the side `b`. A level without the tables of a
     /// game knows only that the hostile factions attack the party.
     fn attacks(&self, a: Side, b: Side) -> bool {
-        let repute = self.combat.repute.as_ref();
-        let Some(repute) = repute.filter(|repute| !repute.rows.is_empty()) else {
-            let hostile = |side: Side| {
-                !side.party && [factions::HOSTILE_1, factions::HOSTILE_2].contains(&side.faction)
-            };
-            return hostile(a) && b.party || a.party && hostile(b);
-        };
-        let standing = repute.with(&self.reputation.0);
-        relation(Some(standing), a, b) == Relation::Hostile
+        attacks((&self.combat, &self.reputation), a, b)
     }
+}
+
+/// Whether the side `a` attacks the side `b`, by the tables of the level and what the campaign
+/// changed about them.
+pub(super) fn attacks(
+    (combat, reputation): (&CombatLevel, &FactionReputation),
+    a: Side,
+    b: Side,
+) -> bool {
+    by_tables((combat.repute.as_ref(), &reputation.0), a, b)
+}
+
+fn by_tables((repute, changed): (Option<&Repute>, &Adjustments), a: Side, b: Side) -> bool {
+    let Some(repute) = repute.filter(|repute| !repute.rows.is_empty()) else {
+        let hostile = |side: Side| {
+            !side.party && [factions::HOSTILE_1, factions::HOSTILE_2].contains(&side.faction)
+        };
+        return hostile(a) && b.party || a.party && hostile(b);
+    };
+    relation(Some(repute.with(changed)), a, b) == Relation::Hostile
+}
+
+/// Whether the crews of `faction` attack the party in `level`, after what the campaign `changed`
+/// about the factions. The display marks enemies by it.
+pub fn attacks_party(level: &Level, changed: &Adjustments, faction: u8) -> bool {
+    let sides = [(false, faction), (true, factions::PLAYER)];
+    by_tables(
+        (level.repute(), changed),
+        side((0, &sides[0])),
+        side((1, &sides[1])),
+    )
 }
 
 /// Who carries out the order `helm` on a ship of the kind `vehicle`.
@@ -561,7 +584,7 @@ pub(super) fn flight_now<'c>(world: &mut World, catalog: &'c VehicleCatalog) -> 
 /// Somebody of a side. `relation` compares the numbers to know whether both are the same
 /// one, which two crafts never are, and to know whether both are in crews that board each
 /// other. No character has a number this high.
-fn side((nth, (party, faction)): (usize, &(bool, u8))) -> Side {
+pub(super) fn side((nth, (party, faction)): (usize, &(bool, u8))) -> Side {
     Side {
         id: u32::MAX - nth as u32,
         faction: *faction,

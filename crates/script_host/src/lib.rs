@@ -9,6 +9,7 @@
 //! `on_score`) are rejected at load time via `AST::iter_functions()`.
 
 pub mod bridge;
+mod campaign;
 mod engine;
 pub mod limits;
 mod live;

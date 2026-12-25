@@ -3,15 +3,20 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use sim_core::Medium;
+use sim_core::costs::Meter;
+use sim_core::{InternId, Medium};
 use sim_world::craft::{CraftBody, CraftStats};
 use sim_world::engine::{EngineBuilder, EngineError};
 
 use crate::VehicleDef;
-use crate::detail::DetailPolicy;
+use crate::chain::{Chain, Provided};
+use crate::choice::ChoiceModel;
+use crate::damage::DamageRules;
+use crate::detail::{DetailChange, DetailPolicy};
+use crate::guidance::MissileGuide;
 use crate::path::PathDef;
 use crate::pilot::{PilotModel, PilotRegistry};
-use crate::sensors::SensorRules;
+use crate::sensors::{SensorChange, SensorRules};
 use crate::turret::{PolicyRegistry, TurretPolicy};
 use crate::wheels::MAX_WHEELS;
 
@@ -214,6 +219,49 @@ impl HandlingRegistry {
     pub fn iter(&self) -> impl Iterator<Item = &Arc<dyn HandlingModel>> {
         self.0.values()
     }
+
+    /// Adds the model of a mod. Two models cannot have the same name.
+    pub fn add(&mut self, model: Arc<dyn HandlingModel>) -> Result<(), EngineError> {
+        let id = model.id();
+        once("handling model", id, self.0.contains_key(id))?;
+        self.0.insert(id, model);
+        Ok(())
+    }
+}
+
+/// What the models of a mod cost on the computer that runs them. All worlds with the same
+/// catalogue count together.
+#[derive(Clone, Debug)]
+pub struct ModelCost {
+    /// The number of the mod in its profile.
+    pub mod_index: u32,
+    pub meter: Arc<Meter>,
+}
+
+/// A function of a mod that works for parts (`sim_core::craft::PartHook`) or plans for AI pilots
+/// (`sim_core::craft::PlanHook`). The record of the part or of the pilot names it by its
+/// [`Self::id`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HookDef {
+    /// The mod's id and the name of the function, such as `my_mod:cloak`.
+    pub id: String,
+    /// The mod's id.
+    pub of: InternId,
+    /// The number by which the mod knows the function (`sim_core::craft::hook_number`).
+    pub number: u32,
+    /// How often a part or a pilot has a turn.
+    pub every_ms: u32,
+}
+
+impl HookDef {
+    pub fn new(mod_id: &str, name: &str, every_ms: u32) -> Self {
+        Self {
+            id: format!("{mod_id}:{name}"),
+            of: InternId::of(mod_id),
+            number: sim_core::craft::hook_number(name),
+            every_ms,
+        }
+    }
 }
 
 /// The models that the crates of an engine have for its vehicles.
@@ -228,6 +276,22 @@ pub struct VehicleModels {
     /// Which crafts of a large battle keep full detail. Without one it is
     /// [`crate::NearestFirst`].
     pub details: Option<Arc<dyn DetailPolicy>>,
+    /// The mods that change what sensors find.
+    pub sensor_changes: Chain<dyn SensorChange>,
+    /// The mods that change which crafts keep full detail.
+    pub detail_changes: Chain<dyn DetailChange>,
+    /// What hits do to crafts. Without them it is [`crate::PlainDamage`].
+    pub damage: Option<Arc<dyn DamageRules>>,
+    /// The mods that some of the models belong to.
+    pub costs: Vec<ModelCost>,
+    /// What part records can name as their `hook`, by the names.
+    pub part_hooks: BTreeMap<String, HookDef>,
+    /// What pilot records can name as their `planner`, by the names.
+    pub planners: BTreeMap<String, HookDef>,
+    /// What pilot records can name as their `choices`, by the names.
+    pub choices: BTreeMap<String, Arc<dyn ChoiceModel>>,
+    /// What guidance records can name as their `guide`, by the names.
+    pub guides: BTreeMap<String, Arc<dyn MissileGuide>>,
 }
 
 /// What a crate with vehicles adds to an engine.
@@ -249,14 +313,37 @@ pub trait VehicleEngine {
     /// Puts another policy in the place of [`crate::NearestFirst`]. Only one crate can do
     /// this.
     fn detail_policy(&mut self, policy: impl DetailPolicy + 'static) -> Result<(), EngineError>;
+
+    /// Changes what the sensors of crafts find.
+    fn sensor_change(&mut self, change: Provided<dyn SensorChange>) -> Result<(), EngineError>;
+
+    /// Changes which crafts of a large battle keep full detail.
+    fn detail_change(&mut self, change: Provided<dyn DetailChange>) -> Result<(), EngineError>;
+
+    /// Puts other rules in the place of [`crate::PlainDamage`]. They decide everything that a
+    /// hit does to a craft. Only one crate can do this.
+    fn damage_rules(&mut self, rules: impl DamageRules + 'static) -> Result<(), EngineError>;
+
+    /// Adds a function that part records can name. The mod has it in `Hooks::craft_parts`. Two
+    /// functions cannot have the same name.
+    fn part_hook(&mut self, hook: HookDef) -> Result<(), EngineError>;
+
+    /// Adds a function that plans for the AI pilots whose records name it. The mod has it in
+    /// `Hooks::craft_planners`. Two planners cannot have the same name.
+    fn pilot_planner(&mut self, planner: HookDef) -> Result<(), EngineError>;
+
+    /// Adds a way for AI pilots to choose what they do about a fight as a whole. Two of them
+    /// cannot have the same name.
+    fn pilot_choices(&mut self, choices: impl ChoiceModel + 'static) -> Result<(), EngineError>;
+
+    /// Adds a way for missiles to find their targets. Two guides cannot have the same name.
+    fn missile_guide(&mut self, guide: impl MissileGuide + 'static) -> Result<(), EngineError>;
 }
 
 impl VehicleEngine for EngineBuilder {
     fn handling_model(&mut self, model: impl HandlingModel + 'static) -> Result<(), EngineError> {
-        let (id, models) = (model.id(), &mut self.registry::<VehicleModels>().handling.0);
-        once("handling model", id, models.contains_key(id))?;
-        models.insert(id, Arc::new(model));
-        Ok(())
+        let models = &mut self.registry::<VehicleModels>().handling;
+        models.add(Arc::new(model))
     }
 
     fn pilot_model(&mut self, model: impl PilotModel + 'static) -> Result<(), EngineError> {
@@ -267,13 +354,8 @@ impl VehicleEngine for EngineBuilder {
     }
 
     fn turret_policy(&mut self, policy: impl TurretPolicy + 'static) -> Result<(), EngineError> {
-        let (id, policies) = (
-            policy.id(),
-            &mut self.registry::<VehicleModels>().policies.0,
-        );
-        once("turret policy", id, policies.contains_key(id))?;
-        policies.insert(id, Arc::new(policy));
-        Ok(())
+        let models = self.registry::<VehicleModels>();
+        models.add_policy(Arc::new(policy))
     }
 
     fn sensor_rules(&mut self, rules: impl SensorRules + 'static) -> Result<(), EngineError> {
@@ -287,6 +369,100 @@ impl VehicleEngine for EngineBuilder {
         let own = &mut self.registry::<VehicleModels>().details;
         once("detail policy", "", own.is_some())?;
         *own = Some(Arc::new(policy));
+        Ok(())
+    }
+
+    fn sensor_change(&mut self, change: Provided<dyn SensorChange>) -> Result<(), EngineError> {
+        self.registry::<VehicleModels>().add_sensor_change(change)
+    }
+
+    fn detail_change(&mut self, change: Provided<dyn DetailChange>) -> Result<(), EngineError> {
+        self.registry::<VehicleModels>().add_detail_change(change)
+    }
+
+    fn damage_rules(&mut self, rules: impl DamageRules + 'static) -> Result<(), EngineError> {
+        let own = &mut self.registry::<VehicleModels>().damage;
+        once("damage rules", "", own.is_some())?;
+        *own = Some(Arc::new(rules));
+        Ok(())
+    }
+
+    fn part_hook(&mut self, hook: HookDef) -> Result<(), EngineError> {
+        self.registry::<VehicleModels>().add_part_hook(hook)
+    }
+
+    fn pilot_planner(&mut self, planner: HookDef) -> Result<(), EngineError> {
+        self.registry::<VehicleModels>().add_planner(planner)
+    }
+
+    fn pilot_choices(&mut self, choices: impl ChoiceModel + 'static) -> Result<(), EngineError> {
+        let models = self.registry::<VehicleModels>();
+        models.add_choices(Arc::new(choices))
+    }
+
+    fn missile_guide(&mut self, guide: impl MissileGuide + 'static) -> Result<(), EngineError> {
+        let models = self.registry::<VehicleModels>();
+        models.add_guide(Arc::new(guide))
+    }
+}
+
+impl VehicleModels {
+    /// Adds a mod that changes what the sensors of crafts find.
+    pub fn add_sensor_change(
+        &mut self,
+        change: Provided<dyn SensorChange>,
+    ) -> Result<(), EngineError> {
+        self.sensor_changes.add("what sensors find", change)
+    }
+
+    /// Adds a mod that changes which crafts of a large battle keep full detail.
+    pub fn add_detail_change(
+        &mut self,
+        change: Provided<dyn DetailChange>,
+    ) -> Result<(), EngineError> {
+        self.detail_changes.add("the detail of crafts", change)
+    }
+
+    /// Adds a function that part records can name.
+    pub fn add_part_hook(&mut self, hook: HookDef) -> Result<(), EngineError> {
+        once(
+            "part hook",
+            &hook.id,
+            self.part_hooks.contains_key(&hook.id),
+        )?;
+        self.part_hooks.insert(hook.id.clone(), hook);
+        Ok(())
+    }
+
+    /// Adds a function that plans for the AI pilots whose records name it.
+    pub fn add_planner(&mut self, planner: HookDef) -> Result<(), EngineError> {
+        let is_there = self.planners.contains_key(&planner.id);
+        once("planner of pilots", &planner.id, is_there)?;
+        self.planners.insert(planner.id.clone(), planner);
+        Ok(())
+    }
+
+    /// Adds a way for AI pilots to choose what they do about a fight.
+    pub fn add_choices(&mut self, choices: Arc<dyn ChoiceModel>) -> Result<(), EngineError> {
+        let id = choices.id().to_string();
+        once("choice of pilots", &id, self.choices.contains_key(&id))?;
+        self.choices.insert(id, choices);
+        Ok(())
+    }
+
+    /// Adds a way for AI gunners to pick their targets.
+    pub fn add_policy(&mut self, policy: Arc<dyn TurretPolicy>) -> Result<(), EngineError> {
+        let (id, policies) = (policy.id(), &mut self.policies.0);
+        once("turret policy", id, policies.contains_key(id))?;
+        policies.insert(id, policy);
+        Ok(())
+    }
+
+    /// Adds a way for missiles to find their targets.
+    pub fn add_guide(&mut self, guide: Arc<dyn MissileGuide>) -> Result<(), EngineError> {
+        let id = guide.id().to_string();
+        once("missile guide", &id, self.guides.contains_key(&id))?;
+        self.guides.insert(id, guide);
         Ok(())
     }
 }

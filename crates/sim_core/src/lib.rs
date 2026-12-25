@@ -7,6 +7,7 @@
 pub mod campaign;
 pub mod cold_cx;
 pub mod costs;
+pub mod craft;
 mod craft_pos;
 pub mod events;
 mod hash;
@@ -16,6 +17,7 @@ mod id_counter;
 mod intern;
 mod limits;
 pub mod math;
+pub mod prices;
 pub mod quat;
 pub mod rng;
 mod row;

@@ -2,7 +2,22 @@
 
 use std::collections::BTreeSet;
 
+use mod_abi::campaign::{
+    ECONOMY_CAPABILITY, ECONOMY_MODULE, EXPORT_PRICE_QUOTE, EXPORT_SYSTEM_TICK,
+    EXPORT_TIME_ADVANCE, SYSTEMS_CAPABILITY, WORLD_CAPABILITY, WORLD_MODULE,
+};
 use mod_abi::interop::{INTEROP_CAPABILITY, INTEROP_MODULE, STORE_CAPABILITY, STORE_MODULE};
+use mod_abi::pilots::{
+    EXPORT_MISSILE_GUIDE, EXPORT_PILOT_DECIDE, EXPORT_PILOT_PLAN, EXPORT_TURRET_CHOOSE,
+};
+use mod_abi::providers::{
+    EXPORT_SPACE_DETAIL, EXPORT_SPACE_ENCOUNTER, EXPORT_SPACE_GENERATE, EXPORT_SPACE_PRICES,
+    EXPORT_SPACE_SENSORS, EXPORT_SPACE_TRADE, EXPORT_SPACE_TRAVEL,
+};
+use mod_abi::space::{SPACE_CAPABILITY, SPACE_MODULE};
+use mod_abi::vehicle::{
+    EXPORT_CRAFT_DAMAGE, EXPORT_HANDLING, EXPORT_PART_TICK, VEHICLE_CAPABILITY, VEHICLE_MODULE,
+};
 use mod_abi::wasm::{
     EXPORT_ABI_VERSION, EXPORT_ACTION, EXPORT_COMBAT_TICK, EXPORT_COMPONENT_TICK, EXPORT_DAMAGE,
     EXPORT_INIT, EXPORT_IO, EXPORT_MEMORY, EXPORT_MOVE_TICK, EXPORT_ON_EVENT,
@@ -51,7 +66,7 @@ pub const MOST_FUNCTIONS: u32 = 20_000;
 pub const MOST_EXPORTED_MUTABLE_GLOBALS: u32 = 16;
 
 /// The hook functions a module may export.
-pub(crate) const HOOK_EXPORTS: [&str; 13] = [
+pub(crate) const HOOK_EXPORTS: [&str; 30] = [
     EXPORT_DAMAGE,
     EXPORT_STATUS,
     EXPORT_POWER,
@@ -65,6 +80,23 @@ pub(crate) const HOOK_EXPORTS: [&str; 13] = [
     EXPORT_ON_EVENT,
     EXPORT_COMBAT_TICK,
     EXPORT_ON_MODE_CHANGE,
+    EXPORT_SYSTEM_TICK,
+    EXPORT_TIME_ADVANCE,
+    EXPORT_PRICE_QUOTE,
+    EXPORT_HANDLING,
+    EXPORT_CRAFT_DAMAGE,
+    EXPORT_PART_TICK,
+    EXPORT_PILOT_PLAN,
+    EXPORT_PILOT_DECIDE,
+    EXPORT_TURRET_CHOOSE,
+    EXPORT_MISSILE_GUIDE,
+    EXPORT_SPACE_SENSORS,
+    EXPORT_SPACE_DETAIL,
+    EXPORT_SPACE_TRAVEL,
+    EXPORT_SPACE_PRICES,
+    EXPORT_SPACE_TRADE,
+    EXPORT_SPACE_ENCOUNTER,
+    EXPORT_SPACE_GENERATE,
 ];
 
 /// The index of each hook function in `HOOK_EXPORTS`.
@@ -82,6 +114,23 @@ pub(crate) mod hook {
     pub const ON_EVENT: usize = 10;
     pub const COMBAT_TICK: usize = 11;
     pub const ON_MODE_CHANGE: usize = 12;
+    pub const SYSTEM_TICK: usize = 13;
+    pub const TIME_ADVANCE: usize = 14;
+    pub const PRICE_QUOTE: usize = 15;
+    pub const HANDLING: usize = 16;
+    pub const CRAFT_DAMAGE: usize = 17;
+    pub const PART_TICK: usize = 18;
+    pub const PILOT_PLAN: usize = 19;
+    pub const PILOT_DECIDE: usize = 20;
+    pub const TURRET_CHOOSE: usize = 21;
+    pub const MISSILE_GUIDE: usize = 22;
+    pub const SPACE_SENSORS: usize = 23;
+    pub const SPACE_DETAIL: usize = 24;
+    pub const SPACE_TRAVEL: usize = 25;
+    pub const SPACE_PRICES: usize = 26;
+    pub const SPACE_TRADE: usize = 27;
+    pub const SPACE_ENCOUNTER: usize = 28;
+    pub const SPACE_GENERATE: usize = 29;
 }
 
 /// The imports a module may name from `kjk`, each with its parameters and results.
@@ -246,8 +295,8 @@ impl Validated {
         &self.hooks
     }
 
-    /// The capabilities whose functions the module imports, such as `kjk.store@1`. The mod has
-    /// to name them under `[requires] interfaces`.
+    /// The capabilities whose functions the module imports or whose hooks it exports, such as
+    /// `kjk.store@1`. The mod has to name them under `[requires] interfaces`.
     pub fn capabilities(&self) -> &[&'static str] {
         &self.capabilities
     }
@@ -300,7 +349,11 @@ pub fn validate(mod_id: &str, bytes: &[u8]) -> Result<Validated, ModFault> {
         if allowed_sim {
             uses_sim_v7_imports = true;
         }
-        let allowed_cold = crate::cold::IMPORTS.iter().any(|(of, import, params)| {
+        let mut of_capabilities = (crate::cold::IMPORTS.iter())
+            .chain(&crate::campaign::IMPORTS)
+            .chain(&crate::vehicle::IMPORTS)
+            .chain(&crate::space::IMPORTS);
+        let allowed_cold = of_capabilities.any(|(of, import, params)| {
             module == *of && name == *import && is_func(&types, ty, params, &HOOK_RESULTS)
         });
         if allowed_cold && let Some(capability) = capability_of(module) {
@@ -439,6 +492,7 @@ pub fn validate(mod_id: &str, bytes: &[u8]) -> Result<Validated, ModFault> {
             }
         }
     }
+    capabilities.extend(hooks.iter().filter_map(|name| capability_of_hook(name)));
     if let Some(ty) = export(EXPORT_SERVICE_IO)
         && !is_func(&types, ty, &[], &[ValType::I32])
     {
@@ -462,18 +516,42 @@ pub fn validate(mod_id: &str, bytes: &[u8]) -> Result<Validated, ModFault> {
     })
 }
 
+/// The capability that the hook `export` belongs to.
+fn capability_of_hook(export: &str) -> Option<&'static str> {
+    match export {
+        EXPORT_SYSTEM_TICK | EXPORT_TIME_ADVANCE => Some(SYSTEMS_CAPABILITY),
+        EXPORT_PRICE_QUOTE => Some(ECONOMY_CAPABILITY),
+        EXPORT_HANDLING | EXPORT_CRAFT_DAMAGE | EXPORT_PART_TICK => Some(VEHICLE_CAPABILITY),
+        EXPORT_PILOT_PLAN | EXPORT_PILOT_DECIDE | EXPORT_TURRET_CHOOSE | EXPORT_MISSILE_GUIDE => {
+            Some(VEHICLE_CAPABILITY)
+        }
+        EXPORT_SPACE_SENSORS
+        | EXPORT_SPACE_DETAIL
+        | EXPORT_SPACE_TRAVEL
+        | EXPORT_SPACE_PRICES
+        | EXPORT_SPACE_TRADE
+        | EXPORT_SPACE_ENCOUNTER
+        | EXPORT_SPACE_GENERATE => Some(SPACE_CAPABILITY),
+        _ => None,
+    }
+}
+
 /// The capability whose functions the import module `module` has.
 fn capability_of(module: &str) -> Option<&'static str> {
     match module {
         STORE_MODULE => Some(STORE_CAPABILITY),
         INTEROP_MODULE => Some(INTEROP_CAPABILITY),
+        ECONOMY_MODULE => Some(ECONOMY_CAPABILITY),
+        WORLD_MODULE => Some(WORLD_CAPABILITY),
+        VEHICLE_MODULE => Some(VEHICLE_CAPABILITY),
+        SPACE_MODULE => Some(SPACE_CAPABILITY),
         _ => None,
     }
 }
 
 /// The name and the version of the capability that an import module such as `kjk_store_v1`
 /// belongs to, also when this build does not know it.
-fn versioned(module: &str) -> Option<(&str, u32)> {
+pub(crate) fn versioned(module: &str) -> Option<(&str, u32)> {
     let (name, version) = module.strip_prefix("kjk_")?.rsplit_once("_v")?;
     Some((name, version.parse().ok()?))
 }

@@ -205,9 +205,12 @@ fn carry(
             Outcome::Done
         }
         CheatOrder::Credits(amount) => {
-            let total = i64::from(state.gold) + i64::from(*amount);
+            let purse = state.payer(acting.0);
+            let had = state.gold_of(purse);
+            let total = i64::from(had) + i64::from(*amount);
             let total = total.clamp(0, i64::from(console.credits_most));
-            state.gold = i32::try_from(total).unwrap_or(console.credits_most);
+            let total = i32::try_from(total).unwrap_or(console.credits_most);
+            state.add_gold(purse, total - had);
             Outcome::Done
         }
         CheatOrder::Xp(amount) => {

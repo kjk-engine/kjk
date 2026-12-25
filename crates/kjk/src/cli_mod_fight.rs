@@ -4,7 +4,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 use std::sync::Arc;
 
-use record::{ContentRecords, parse_record_toml};
+use record::parse_record_toml;
 use serde_json::{Value, json};
 use sim::fight_trial::{self, Outcome};
 use vehicle_api::records::DisconnectPolicy;
@@ -25,8 +25,8 @@ pub fn run(
     seconds: u32,
     as_json: bool,
 ) -> Result<String, String> {
-    let OfMod { records, .. } = of_mod(Some(dir))?;
-    let catalog = vehicles(&records)?;
+    let own = of_mod(Some(dir))?;
+    let catalog = vehicles(&own.records, &own.plugins)?;
     // A fight on a lane has no ship of the players, so it cannot be tried out alone.
     let in_modules = || (catalog.encounters()).filter(|fight| fight.record.ship.is_some());
     let wanted = |encounter: &&EncounterDef| {
@@ -48,7 +48,7 @@ pub fn run(
     let mut text = String::new();
     let mut list = Vec::new();
     for encounter in &fights {
-        let catalog = Arc::new(piloted(&records, &catalog, encounter)?);
+        let catalog = Arc::new(piloted(&own, &catalog, encounter)?);
         let outcomes = (0..runs)
             .map(|run| fight_trial::run(&catalog, encounter, u64::from(run) + 1, seconds))
             .collect::<Result<Vec<Outcome>, String>>()?;
@@ -75,7 +75,7 @@ pub fn run(
 /// The vehicles for the trial of `encounter`. The ship of the players has to fly by
 /// itself. When its record does not say so, it gets a pilot here.
 fn piloted(
-    records: &ContentRecords,
+    own: &OfMod,
     catalog: &VehicleCatalog,
     encounter: &EncounterDef,
 ) -> Result<VehicleCatalog, String> {
@@ -93,7 +93,8 @@ fn piloted(
         vehicle.name
     );
     let change = parse_record_toml(&change, "trial.rec.toml").map_err(|error| error.to_string())?;
-    vehicles(&records.clone().with(&[(OWNER.to_string(), change)])?)
+    let records = own.records.clone().with(&[(OWNER.to_string(), change)])?;
+    vehicles(&records, &own.plugins)
 }
 
 fn line(outcome: &Outcome) -> String {

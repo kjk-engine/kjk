@@ -9,7 +9,7 @@
 //!
 //! The host alone asks the rules. They keep nothing between two calls.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::Arc;
 
@@ -17,10 +17,10 @@ use record_types::{FieldError, FromRecord, Value, listed};
 use sim_core::{InternId, SimRng};
 use sim_world::engine::{EngineBuilder, EngineError};
 pub use sim_world::travel::Refusal;
-use vehicle_api::ModelKey;
 use vehicle_api::records::ModelRecord;
+use vehicle_api::{Chain, ModelKey, Provided};
 
-use crate::catalog::UniverseCatalog;
+use crate::catalog::{LaneDef, UniverseCatalog};
 use crate::generator::LIGHT_YEAR_KM;
 use crate::records::BodyKind;
 
@@ -51,6 +51,8 @@ impl Spot {
 #[derive(Clone, Copy)]
 pub struct Departure<'a> {
     pub catalog: &'a UniverseCatalog,
+    /// The record of its vehicle.
+    pub ship: InternId,
     pub galaxy_ms: u64,
     pub from: Spot,
     /// The body or the station where the ship wants to arrive.
@@ -68,7 +70,7 @@ impl Departure<'_> {
     }
 
     /// The lane that leads from the ship's star system to that of the destination.
-    pub fn lane(&self) -> Option<&crate::catalog::LaneDef> {
+    pub fn lane(&self) -> Option<&LaneDef> {
         let Spot::In { system, .. } = self.from else {
             return None;
         };
@@ -105,6 +107,8 @@ pub struct JumpPlan {
 #[derive(Clone, Copy)]
 pub struct Cruising<'a> {
     pub catalog: &'a UniverseCatalog,
+    /// The record of its vehicle.
+    pub ship: InternId,
     pub galaxy_ms: u64,
     pub system: InternId,
     pub at_mm: [i64; 3],
@@ -152,11 +156,14 @@ pub struct Stage<'a> {
     pub of: u8,
 }
 
-/// A ship at the end of its jump or of its flight.
+/// A ship at the end of its jump or of its flight, or one that takes off.
 #[derive(Clone, Copy)]
 pub struct Arrival<'a> {
     pub catalog: &'a UniverseCatalog,
-    /// The body or the station where it arrives.
+    /// The record of its vehicle.
+    pub ship: InternId,
+    pub galaxy_ms: u64,
+    /// The body or the station where it arrives, or that it leaves.
     pub at: InternId,
     /// How many ships are where it would come out.
     pub ships_there: usize,
@@ -204,37 +211,193 @@ pub trait TravelRules: Send + Sync {
     fn launch_ms(&self, numbers: &[f32]) -> u32;
 }
 
-/// The travel rules of an engine, by their names.
+/// What the engine wants to know about the travel of a ship.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum TravelQuestion {
+    /// Whether the ship may jump. The answer has the times and the stages.
+    Jump,
+    /// Whether the ship goes on with its jump. When it is refused, the ship comes out between
+    /// the stars. `chance` is a random number from 0 to 1 for this stage.
+    Stage { nth: u8, of: u8, chance: f32 },
+    /// How long the engines charge before a fast flight.
+    Charge,
+    /// How fast the ship can fly where it is now, in metres per second. When it is refused,
+    /// the ship returns to its usual speed.
+    Cruise,
+    /// How far from the surface the ship comes out, in metres.
+    Arrive,
+    /// Whether the ship can come out where so many ships are already. When it is refused, it
+    /// waits, and the question comes again a second later.
+    Wait { ships: usize },
+    /// Whether the ship may fly down to an area. The answer has how long it prepares.
+    Land,
+    /// How long the ship prepares before it leaves an area for space.
+    Launch,
+}
+
+/// A question about a ship, for the mods that change the travel rules.
+#[derive(Debug, Clone, Copy)]
+pub struct TravelAsk<'a> {
+    pub catalog: &'a UniverseCatalog,
+    pub what: TravelQuestion,
+    /// The record of the ship's vehicle.
+    pub ship: InternId,
+    pub galaxy_ms: u64,
+    /// The star system where the ship is. There is none between the stars.
+    pub system: InternId,
+    /// The body or the station that the ship flies to, that it arrives at or that it leaves,
+    /// if there is one.
+    pub place: InternId,
+    /// The star system of that place.
+    pub place_system: InternId,
+    /// The lane of a jump.
+    pub lane: InternId,
+    /// How far a jump is.
+    pub light_years: f32,
+    /// How many times as long as usual a jump with this ship's drive takes.
+    pub drive: f32,
+    /// How far the ship is from the surface of the nearest place in its star system, in
+    /// metres, and which one that is.
+    pub near: Option<(f64, InternId)>,
+}
+
+impl TravelAsk<'_> {
+    /// Whether the question is about one of the records `claimed`: the ship, a star system, the
+    /// place or the lane.
+    pub fn concerns(&self, claimed: &BTreeSet<InternId>) -> bool {
+        let of = [
+            self.ship,
+            self.system,
+            self.place,
+            self.place_system,
+            self.lane,
+        ];
+        of.iter().any(|id| claimed.contains(id))
+    }
+}
+
+/// The answer to a question about travel. Which of the numbers count follows from the question.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct TravelAnswer {
+    pub refusal: Option<Refusal>,
+    /// How long the ship charges or prepares.
+    pub charge_ms: u32,
+    /// How long a jump takes.
+    pub way_ms: u32,
+    /// How often the ship is asked on the way whether it goes on.
+    pub stages: u8,
+    /// The speed or the distance.
+    pub number: f64,
+}
+
+/// No ship charges for longer than this.
+const LONGEST_CHARGE_MS: u32 = 60 * 60 * 1_000;
+
+/// No jump takes longer than this.
+const LONGEST_JUMP_MS: u32 = 30 * 24 * 60 * 60 * 1_000;
+
+/// The most stages of a jump.
+const MOST_STAGES: u8 = 100;
+
+/// The largest distance in metres, and the largest speed in metres per second.
+const MOST_NUMBER: f64 = 1.0e12;
+
+impl TravelAnswer {
+    /// Whether the engine can use the answer to `what`.
+    pub fn is_sound(&self, what: TravelQuestion) -> bool {
+        let is_number = (0.0..=MOST_NUMBER).contains(&self.number);
+        let is_time = self.charge_ms <= LONGEST_CHARGE_MS;
+        let is_jump = (1..=LONGEST_JUMP_MS).contains(&self.way_ms) && self.stages <= MOST_STAGES;
+        if self.refusal.is_some() {
+            return true;
+        }
+        match what {
+            TravelQuestion::Jump => is_time && is_jump,
+            TravelQuestion::Charge | TravelQuestion::Land | TravelQuestion::Launch => is_time,
+            TravelQuestion::Cruise => is_number && self.number > 0.0,
+            TravelQuestion::Arrive => is_number,
+            TravelQuestion::Stage { .. } | TravelQuestion::Wait { .. } => true,
+        }
+    }
+}
+
+/// Changes the answers of the travel rules. Mods can have such changes ([`Chain`]).
+///
+/// The answer may follow only from the question, because the engine asks the same thing again
+/// after a load. The traffic asks for a whole flight at once and keeps the result for an hour.
+pub trait TravelChange: Send + Sync {
+    /// Changes `answer`, which is what the rules and the mods before this one say. An answer
+    /// that is not sound ([`TravelAnswer::is_sound`]) does not count.
+    fn change(&self, ask: &TravelAsk<'_>, answer: &mut TravelAnswer);
+}
+
+fn changed(
+    changes: &Chain<dyn TravelChange>,
+    ask: TravelAsk<'_>,
+    mut answer: TravelAnswer,
+) -> TravelAnswer {
+    changes.each(
+        (&[ask], std::slice::from_mut(&mut answer)),
+        TravelAsk::concerns,
+        |one, asks, answers| {
+            for (ask, answer) in asks.iter().zip(answers) {
+                let mut next = *answer;
+                one.does.change(ask, &mut next);
+                if next.is_sound(ask.what) {
+                    *answer = next;
+                }
+            }
+        },
+    );
+    answer
+}
+
+/// The travel rules of an engine by their names, and the mods that change what they say.
 #[derive(Clone, Default)]
-pub struct TravelRegistry(BTreeMap<&'static str, Arc<dyn TravelRules>>);
+pub struct TravelRegistry {
+    rules: BTreeMap<&'static str, Arc<dyn TravelRules>>,
+    changes: Chain<dyn TravelChange>,
+}
 
 impl TravelRegistry {
     pub fn get(&self, id: &str) -> Option<&Arc<dyn TravelRules>> {
-        self.0.get(id)
+        self.rules.get(id)
     }
 
     pub fn ids(&self) -> impl Iterator<Item = &'static str> {
-        self.0.keys().copied()
+        self.rules.keys().copied()
+    }
+
+    /// Adds a mod that changes what the travel rules say.
+    pub fn add_change(&mut self, change: Provided<dyn TravelChange>) -> Result<(), EngineError> {
+        self.changes.add("the travel rules", change)
     }
 }
 
 /// Adds travel rules to an engine.
 pub trait TravelEngine {
     fn travel_rules(&mut self, rules: impl TravelRules + 'static) -> Result<(), EngineError>;
+
+    /// Changes what the travel rules say.
+    fn travel_change(&mut self, change: Provided<dyn TravelChange>) -> Result<(), EngineError>;
 }
 
 impl TravelEngine for EngineBuilder {
     fn travel_rules(&mut self, rules: impl TravelRules + 'static) -> Result<(), EngineError> {
         let id = rules.id();
         let registry = self.registry::<TravelRegistry>();
-        if registry.0.contains_key(id) {
+        if registry.rules.contains_key(id) {
             return Err(EngineError::Twice {
                 what: "travel rules",
                 id: id.to_string(),
             });
         }
-        registry.0.insert(id, Arc::new(rules));
+        registry.rules.insert(id, Arc::new(rules));
         Ok(())
+    }
+
+    fn travel_change(&mut self, change: Provided<dyn TravelChange>) -> Result<(), EngineError> {
+        self.registry::<TravelRegistry>().add_change(change)
     }
 }
 
@@ -247,6 +410,7 @@ pub struct TravelDef {
     rules: Arc<dyn TravelRules>,
     /// In the order of the keys of the rules.
     numbers: Box<[f32]>,
+    changes: Chain<dyn TravelChange>,
 }
 
 impl TravelDef {
@@ -273,23 +437,92 @@ impl TravelDef {
             name: name.to_string(),
             numbers: vehicle_api::numbers(&record, rules.keys())?.into(),
             rules: Arc::clone(rules),
+            changes: registry.changes.clone(),
         })
     }
 
     pub fn plans(&self, ask: &Departure<'_>) -> Result<JumpPlan, Refusal> {
-        self.rules.plans(&self.numbers, ask)
+        let plan = self.rules.plans(&self.numbers, ask);
+        if self.changes.is_empty() {
+            return plan;
+        }
+        let known = plan.map_or_else(
+            |refusal| TravelAnswer {
+                refusal: Some(refusal),
+                ..TravelAnswer::default()
+            },
+            |plan| TravelAnswer {
+                charge_ms: plan.charge_ms,
+                way_ms: plan.jump_ms,
+                stages: plan.stages,
+                ..TravelAnswer::default()
+            },
+        );
+        let answer = changed(&self.changes, jumps(ask, TravelQuestion::Jump), known);
+        match answer.refusal {
+            Some(refusal) => Err(refusal),
+            None => Ok(JumpPlan {
+                charge_ms: answer.charge_ms,
+                jump_ms: answer.way_ms,
+                stages: answer.stages,
+            }),
+        }
     }
 
     pub fn goes_on(&self, stage: &Stage<'_>, rng: &mut SimRng) -> bool {
-        self.rules.goes_on(&self.numbers, stage, rng)
+        let goes_on = self.rules.goes_on(&self.numbers, stage, rng);
+        if self.changes.is_empty() {
+            return goes_on;
+        }
+        let what = TravelQuestion::Stage {
+            nth: stage.nth,
+            of: stage.of,
+            chance: rng.unit(),
+        };
+        self.allows(jumps(&stage.jump, what), goes_on)
     }
 
-    pub fn cruise_charge_ms(&self) -> u32 {
-        self.rules.cruise_charge_ms(&self.numbers)
+    /// The answer to a question that can only be allowed or refused.
+    fn allows(&self, ask: TravelAsk<'_>, is_allowed: bool) -> bool {
+        let known = TravelAnswer {
+            refusal: (!is_allowed).then_some(Refusal::NotNow),
+            ..TravelAnswer::default()
+        };
+        changed(&self.changes, ask, known).refusal.is_none()
+    }
+
+    /// How long the engines of `ship` charge before a fast flight.
+    pub fn cruise_charge_ms(&self, ship: &Cruising<'_>) -> u32 {
+        let charge_ms = self.rules.cruise_charge_ms(&self.numbers);
+        if self.changes.is_empty() {
+            return charge_ms;
+        }
+        let known = TravelAnswer {
+            charge_ms,
+            ..TravelAnswer::default()
+        };
+        let ask = cruises(ship, TravelQuestion::Charge);
+        let answer = changed(&self.changes, ask, known);
+        answer.refusal.map_or(answer.charge_ms, |_| charge_ms)
     }
 
     pub fn cruise_m_s(&self, ship: &Cruising<'_>) -> Option<f64> {
-        self.rules.cruise_m_s(&self.numbers, ship)
+        let speed = self.rules.cruise_m_s(&self.numbers, ship);
+        if self.changes.is_empty() {
+            return speed;
+        }
+        let ask = cruises(ship, TravelQuestion::Cruise);
+        let known = TravelAnswer {
+            refusal: match (speed, ask.near) {
+                (Some(_), _) => None,
+                (None, Some((_, near))) => Some(Refusal::TooClose(near)),
+                (None, None) => Some(Refusal::NotNow),
+            },
+            number: speed.unwrap_or(0.0),
+            ..TravelAnswer::default()
+        };
+        let answer = changed(&self.changes, ask, known);
+        answer.refusal.is_none().then_some(answer.number)
     }
 
     pub fn cruise_settle_s(&self) -> f32 {
@@ -297,19 +530,127 @@ impl TravelDef {
     }
 
     pub fn arrives_m(&self, ask: &Arrival<'_>) -> f64 {
-        self.rules.arrives_m(&self.numbers, ask)
+        let far_m = self.rules.arrives_m(&self.numbers, ask);
+        if self.changes.is_empty() {
+            return far_m;
+        }
+        let known = TravelAnswer {
+            number: far_m,
+            ..TravelAnswer::default()
+        };
+        let answer = changed(&self.changes, at_place(ask, TravelQuestion::Arrive), known);
+        answer.refusal.map_or(answer.number, |_| far_m)
     }
 
     pub fn waits(&self, ask: &Arrival<'_>) -> bool {
-        self.rules.waits(&self.numbers, ask)
+        let waits = self.rules.waits(&self.numbers, ask);
+        if self.changes.is_empty() {
+            return waits;
+        }
+        let what = TravelQuestion::Wait {
+            ships: ask.ships_there,
+        };
+        !self.allows(at_place(ask, what), !waits)
     }
 
     pub fn lands(&self, ship: &Cruising<'_>, of: InternId) -> Result<u32, Refusal> {
-        self.rules.lands(&self.numbers, ship, of)
+        let time_ms = self.rules.lands(&self.numbers, ship, of);
+        if self.changes.is_empty() {
+            return time_ms;
+        }
+        let known = TravelAnswer {
+            refusal: time_ms.err(),
+            charge_ms: time_ms.unwrap_or(0),
+            ..TravelAnswer::default()
+        };
+        let ship = Cruising {
+            target: Some(of),
+            ..*ship
+        };
+        let answer = changed(&self.changes, cruises(&ship, TravelQuestion::Land), known);
+        answer.refusal.map_or(Ok(answer.charge_ms), Err)
     }
 
-    pub fn launch_ms(&self) -> u32 {
-        self.rules.launch_ms(&self.numbers)
+    /// How long a ship prepares before it leaves the body or the station in `ask`.
+    pub fn launch_ms(&self, ask: &Arrival<'_>) -> u32 {
+        let charge_ms = self.rules.launch_ms(&self.numbers);
+        if self.changes.is_empty() {
+            return charge_ms;
+        }
+        let known = TravelAnswer {
+            charge_ms,
+            ..TravelAnswer::default()
+        };
+        let answer = changed(&self.changes, at_place(ask, TravelQuestion::Launch), known);
+        answer.refusal.map_or(answer.charge_ms, |_| charge_ms)
+    }
+}
+
+/// A question about a ship at the place where it arrives or that it leaves.
+fn at_place<'a>(ask: &Arrival<'a>, what: TravelQuestion) -> TravelAsk<'a> {
+    let system = (ask.catalog.place(ask.at)).map_or(InternId::NONE, |place| place.system);
+    TravelAsk {
+        catalog: ask.catalog,
+        what,
+        ship: ask.ship,
+        galaxy_ms: ask.galaxy_ms,
+        system,
+        place: ask.at,
+        place_system: system,
+        lane: InternId::NONE,
+        light_years: 0.0,
+        drive: 1.0,
+        near: None,
+    }
+}
+
+/// A question about a ship that flies through a star system.
+fn cruises<'a>(ship: &Cruising<'a>, what: TravelQuestion) -> TravelAsk<'a> {
+    let goal = ship.target.and_then(|to| ship.catalog.place(to));
+    TravelAsk {
+        catalog: ship.catalog,
+        what,
+        ship: ship.ship,
+        galaxy_ms: ship.galaxy_ms,
+        system: ship.system,
+        place: ship.target.unwrap_or(InternId::NONE),
+        place_system: goal.map_or(InternId::NONE, |place| place.system),
+        lane: InternId::NONE,
+        light_years: 0.0,
+        drive: 1.0,
+        near: ship.nearest(),
+    }
+}
+
+/// A question about a ship that jumps or wants to.
+fn jumps<'a>(jump: &Departure<'a>, what: TravelQuestion) -> TravelAsk<'a> {
+    let here = match (jump.from, what) {
+        (Spot::In { system, at_mm }, TravelQuestion::Jump) => Some(Cruising {
+            catalog: jump.catalog,
+            ship: jump.ship,
+            galaxy_ms: jump.galaxy_ms,
+            system,
+            at_mm,
+            target: None,
+        }),
+        _ => None,
+    };
+    let goal = jump.catalog.place(jump.to);
+    TravelAsk {
+        catalog: jump.catalog,
+        what,
+        ship: jump.ship,
+        galaxy_ms: jump.galaxy_ms,
+        system: match jump.from {
+            Spot::In { system, .. } => system,
+            Spot::Between(_) => InternId::NONE,
+        },
+        place: jump.to,
+        place_system: goal.map_or(InternId::NONE, |place| place.system),
+        lane: jump.lane().map_or(InternId::NONE, |lane| lane.id),
+        light_years: jump.light_years().unwrap_or(0.0) as f32,
+        drive: jump.drive,
+        near: here.and_then(|here| here.nearest()),
     }
 }
 

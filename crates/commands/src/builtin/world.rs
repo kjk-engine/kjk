@@ -1,5 +1,5 @@
-//! Commands that change the area: spawn, vehicle, wingman, wing, helm, travel, refit and
-//! clearfoes.
+//! Commands that change the area: spawn, vehicle, wingman, wing, helm, voyage, skiptime, refit
+//! and clearfoes.
 
 use sim::InternId;
 use sim::action::{
@@ -103,18 +103,35 @@ pub static SPECS: &[Spec] = &[
         run: helm,
     },
     Spec {
-        name: "travel",
+        name: "voyage",
         aliases: &[],
         args: &[
             Arg::new("ORDER", ArgKind::OneOf(&TRAVEL)),
             Arg::optional("PLACE", ArgKind::SpacePlace),
         ],
         help: "Let the ship that you sit in travel through the galaxy. \"cruise\" is a fast flight through the star system. With PLACE, such as dantooine, the ship flies there by itself. Without it the ship flies to where its nose points. \"jump\" brings the ship to a PLACE in another star system. \"land\" brings the ship down to a PLACE where ships can land, such as dantooine_courtyard. The ship has to be close to the planet or to the station that has the place. \"launch\" brings a ship that stands in such a place back into space. \"stop\" ends the flight, or the charge before it. A jump cannot be stopped.",
-        example: "travel jump tatooine",
+        example: "voyage jump tatooine",
         group: Group::World,
         place: Place::Game,
         kind: Kind::Session,
         run: travel,
+    },
+    Spec {
+        name: "skiptime",
+        aliases: &[],
+        args: &[Arg::new(
+            "MINUTES",
+            ArgKind::Int {
+                min: 1,
+                max: sim::MOST_SKIP_S as i64 / 60,
+            },
+        )],
+        help: "Move the clock of the campaign forward by MINUTES. Characters, fights and conversations do not change. Mods hear of it, for example an economy whose prices go on. When players are in several areas, somebody in each of these areas has to enter this command within a minute. The clock then moves by the shortest time that somebody asked for. Some projects do not allow it.",
+        example: "skiptime 480",
+        group: Group::World,
+        place: Place::Game,
+        kind: Kind::Session,
+        run: skip_time,
     },
     Spec {
         name: "refit",
@@ -221,7 +238,7 @@ fn travel(parsed: &Parsed, _: &Facts) -> Ran {
         ),
         ("jump", ..) => {
             return Err(Refusal::new(
-                "Say where the ship jumps to, such as travel jump tatooine.",
+                "Say where the ship jumps to, such as voyage jump tatooine.",
             ));
         }
         ("land", Some(to), Some(name)) => (
@@ -230,7 +247,7 @@ fn travel(parsed: &Parsed, _: &Facts) -> Ran {
         ),
         ("land", ..) => {
             return Err(Refusal::new(
-                "Say where the ship lands, such as travel land dantooine_courtyard.",
+                "Say where the ship lands, such as voyage land dantooine_courtyard.",
             ));
         }
         ("launch", ..) => (
@@ -240,6 +257,16 @@ fn travel(parsed: &Parsed, _: &Facts) -> Ran {
         _ => (TravelOrder::Stop, "Your ship stops its flight.".to_string()),
     };
     order(Action::OrderTravel(asked), said)
+}
+
+fn skip_time(parsed: &Parsed, _: &Facts) -> Ran {
+    let minutes = parsed.int(0);
+    order(
+        Action::SkipTime {
+            seconds: (minutes * 60) as u32,
+        },
+        format!("You ask to move the clock forward by {minutes} minutes."),
+    )
 }
 
 fn refit(parsed: &Parsed, _: &Facts) -> Ran {

@@ -257,6 +257,7 @@ fn on_press_resolves_declared_mod_input_and_enforces_pause_and_replaces_hud() {
                     tag: 7,
                     pause_policy: ActionPausePolicy::BufferUntilResume,
                 },
+                channel: None,
             },
             ResolvedModInput {
                 mod_id: "sith-bleed".into(),
@@ -271,6 +272,7 @@ fn on_press_resolves_declared_mod_input_and_enforces_pause_and_replaces_hud() {
                     tag: 9,
                     pause_policy: ActionPausePolicy::RunZeroDt,
                 },
+                channel: None,
             },
         ],
         input_ranges: Vec::new(),

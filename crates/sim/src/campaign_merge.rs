@@ -577,8 +577,7 @@ impl Fold {
 
     fn mods(&mut self, base: &ModCampaign, cell: &ModCampaign, out: &mut ModCampaign) {
         fold_fields! { self, ModCampaign, base, cell, out;
-            value: own_purses, approval_ms;
-            map: trades, made;
+            map: players, trades, made, waits;
             money: money;
             // Two cells that skip time in the same tick skip it together. The
             // number of a trade has the number of its cell in it, so the
@@ -603,6 +602,9 @@ impl Fold {
             out.tables.merge(&base.tables, &cell.tables);
         }
         self.value(&base.systems, &cell.systems, &mut out.systems);
+        if self.differs(&base.heard, &cell.heard) {
+            out.merge_heard(&base.heard, &cell.heard);
+        }
     }
 
     fn scripts(
@@ -1122,6 +1124,7 @@ pub(crate) fn carry_out(
         CampaignIntent::EmitModEvent(_)
         | CampaignIntent::CrossCellRangedEffect { .. }
         | CampaignIntent::GameComponentWrite { .. }
+        | CampaignIntent::ModRequest(_)
         | CampaignIntent::RequestStartNewModule { .. } => return Some(intent),
     }
     None

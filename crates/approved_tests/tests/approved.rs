@@ -11501,6 +11501,7 @@ fn synthetic_layered_resolver(
         install_modules: Arc::default(),
         power_shapes: Arc::default(),
         saber_styles: Arc::default(),
+        mod_names: Arc::default(),
         provider: None,
         mounted_providers: Vec::new(),
     }

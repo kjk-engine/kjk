@@ -8,7 +8,7 @@ use std::process::ExitCode;
 use sim::probe::Checks;
 
 fn main() -> ExitCode {
-    let groups: [(&str, fn() -> Checks); 44] = [
+    let groups: [(&str, fn() -> Checks); 54] = [
         ("seats", vehicle_probes::seats),
         ("hover", vehicle_probes::hover),
         ("wheels and legs", vehicle_probes::rolling::probes),
@@ -24,6 +24,13 @@ fn main() -> ExitCode {
         ("vehicle guns", vehicle_probes::guns::probes),
         ("fair hits", vehicle_probes::fair::probes),
         ("shields and armour", vehicle_probes::shields::probes),
+        ("vehicle events", vehicle_probes::news::probes),
+        ("part functions", vehicle_probes::hooks::probes),
+        ("vehicles of mods", vehicle_probes::orders::probes),
+        ("space objects", vehicle_probes::objects::probes),
+        ("scripts and vehicles", vehicle_probes::scripts::probes),
+        ("mods and AI pilots", vehicle_probes::plans::probes),
+        ("mods and space", vehicle_probes::providers::probes),
         ("sensors", vehicle_probes::sensors::probes),
         ("missiles", vehicle_probes::missiles::probes),
         ("parts and power", vehicle_probes::parts::probes),
@@ -31,6 +38,7 @@ fn main() -> ExitCode {
         ("vehicle pilots", vehicle_probes::pilots::probes),
         ("choices of pilots", vehicle_probes::choices::probes),
         ("simple detail", vehicle_probes::detail::probes),
+        ("quick fights", vehicle_probes::matchups::probes),
         ("turrets", vehicle_probes::turrets::probes),
         ("crews and repairs", vehicle_probes::repairs::probes),
         ("helm", vehicle_probes::helm::probes),
@@ -42,6 +50,8 @@ fn main() -> ExitCode {
         ("a raid", vehicle_probes::raid::probes),
         ("six travellers", vehicle_probes::travellers::probes),
         ("two universes", vehicle_probes::handoffs::probes),
+        ("jumps between servers", vehicle_probes::journeys::probes),
+        ("saved universes", vehicle_probes::storage::probes),
         ("traffic", vehicle_probes::traffic::probes),
         (
             "traffic near a player",

@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use sim::fight_groups::{self, Course, Fate, Group, Strike, Terms};
+use sim::probe::{Checks, check};
 use sim_core::{InternId, Medium, PartInstanceId};
 use sim_world::craft::{Cargo, RigidState};
 use vehicle_api::skirmish::{ATTACKS, Aim, Attack, BACK_S, Entrant, Hits, RUN_MS, SIZES, Skirmish};
@@ -70,6 +71,9 @@ break_ms = 4000
 chase_m = 450.0
 "#;
 
+/// How well the ships above and those of kjk hit each other.
+const DUELS: &str = include_str!("duels.rec.toml");
+
 /// The ships of one side.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Band {
@@ -92,6 +96,7 @@ const COURIER: &str = crate::COURIER;
 const REGULAR: &str = "kjk.vehicles:pilot/regular";
 const POOR: &str = "probe.fights:pilot/poor";
 const RAIDER: &str = "kjk.vehicles:pilot/raider";
+const PATROL: &str = "kjk.vehicles:pilot/patrol";
 
 const fn band(count: u8, ship: &'static str, pilot: &'static str) -> Band {
     Band {
@@ -147,39 +152,35 @@ pub const MATCHUPS: [Matchup; 8] = [
     },
     Matchup {
         name: "2 patrols against 3 raiders",
-        sides: [
-            band(2, COURIER, "kjk.vehicles:pilot/patrol"),
-            band(3, COURIER, RAIDER),
-        ],
+        sides: [band(2, COURIER, PATROL), band(3, COURIER, RAIDER)],
     },
 ];
 
 /// The fights in which the records `duel` of kjk's own ships are measured. Each ship meets
 /// each other one with each pilot, once against pilots that stay and once against traders
-/// that flee.
+/// that flee. It also fights with one ship more than the others have, and with one ship less,
+/// because a ship that nobody attacks aims better.
 pub fn measured() -> Vec<Matchup> {
     let ships = [COURIER, "kjk.vehicles:vehicle/freighter"];
-    let pilots = [
-        REGULAR,
-        "kjk.vehicles:pilot/patrol",
-        RAIDER,
-        "kjk.vehicles:pilot/trader",
-    ];
+    let pilots = [REGULAR, PATROL, RAIDER, "kjk.vehicles:pilot/trader"];
     let mut all = Vec::new();
     for ship in ships {
         for pilot in pilots {
             for target in ships {
-                let own = band(2, ship, pilot);
                 let trader = Band {
                     cargo: Cargo::Own,
                     ..band(2, target, "kjk.vehicles:pilot/trader")
                 };
-                for other in [band(2, target, REGULAR), trader] {
-                    all.push(Matchup {
-                        name: "a measurement",
-                        sides: [own, other],
-                    });
-                }
+                let fights = [
+                    (2, band(2, target, REGULAR)),
+                    (2, trader),
+                    (3, band(2, target, PATROL)),
+                    (2, band(3, target, RAIDER)),
+                ];
+                all.extend(fights.map(|(count, other)| Matchup {
+                    name: "a measurement",
+                    sides: [band(count, ship, pilot), other],
+                }));
             }
         }
     }
@@ -240,7 +241,10 @@ pub fn catalog_with(more: Option<&str>) -> Result<Arc<VehicleCatalog>, String> {
         let own = record::parse_record_toml(text, file).map_err(|error| error.to_string())?;
         Ok::<_, String>((name.to_string(), own))
     };
-    let mut mods = vec![read("probe.fights", SHIPS, "fights.rec.toml")?];
+    let mut mods = vec![
+        read("probe.fights", SHIPS, "fights.rec.toml")?,
+        read("probe.duels", DUELS, "duels.rec.toml")?,
+    ];
     if let Some(text) = more {
         mods.push(read("probe.more", text, "more.rec.toml")?);
     }
@@ -733,4 +737,130 @@ pub fn many(
     })?;
     all.sort_by_key(|(nth, _)| *nth);
     Ok(all.into_iter().map(|(_, course)| course).collect())
+}
+
+/// What 2,000 full fights of each matchup gave, with the seeds 1 to 2,000. They need hours of
+/// computing. After a change of the ships, of their guns or of the AI pilots they have to be
+/// repeated with the program `matchups`: `matchups 2000 9 all`.
+///
+/// A row has the shares of the fights that each side won, those of the ships of each side that
+/// fled, surrendered and threw their cargo away, and how many seconds a fight took.
+const FULL: [([f64; 2], [f64; 2], [f64; 2], [f64; 2], f64); 8] = [
+    ([0.980, 0.018], [0.0, 0.0], [0.0, 0.0], [0.0, 0.0], 63.0),
+    ([0.739, 0.167], [0.0, 0.0], [0.0, 0.0], [0.0, 0.0], 206.0),
+    ([1.0, 0.0], [0.0, 0.0], [0.0, 0.0], [0.0, 0.0], 112.0),
+    ([1.0, 0.0], [0.0, 0.0], [0.0, 0.0], [0.0, 0.0], 178.0),
+    ([0.545, 0.219], [0.0, 0.0], [0.0, 0.0], [0.0, 0.0], 644.0),
+    ([0.986, 0.014], [0.0, 0.0], [0.0, 0.0], [0.0, 0.0], 50.0),
+    ([1.0, 0.0], [0.0, 1.0], [0.0, 0.0], [1.0, 0.0], 49.0),
+    (
+        [0.008, 0.912],
+        [0.57, 0.06],
+        [0.14, 0.01],
+        [0.0, 0.0],
+        322.0,
+    ),
+];
+
+/// So many quick fights are compared with them.
+const QUICK_FIGHTS: u64 = 2_000;
+
+/// The quick calculation gives about the same results as the full fights.
+fn is_close() -> Result<String, String> {
+    let catalog = catalog()?;
+    let (mut texts, mut is_far) = (Vec::new(), false);
+    for (matchup, row) in MATCHUPS.iter().zip(FULL) {
+        let (won, fled, yielded, dropped, seconds) = row;
+        let full = Summary {
+            won,
+            fled,
+            yielded,
+            dropped,
+            seconds,
+            ..Summary::default()
+        };
+        let own = quick(&catalog, matchup, QUICK_FIGHTS)?;
+        let apart = compare(&full, &own);
+        is_far |= apart.is_err();
+        let (Ok(says) | Err(says)) = apart;
+        texts.push(format!("{} ({says})", matchup.name));
+    }
+    check(!is_far, texts.join(". "))
+}
+
+/// A few full fights still go like those that [`FULL`] comes from.
+fn is_up_to_date() -> Result<String, String> {
+    let catalog = catalog()?;
+    let courses = many(&catalog, &MATCHUPS[0], (1, 40), 8, Detail::Full)?;
+    let sum = Summary::of(&courses);
+    let (won, .., seconds) = FULL[0];
+    check(
+        (sum.won[0] - won[0]).abs() <= 0.1 && (sum.seconds / seconds - 1.0).abs() <= 0.25,
+        format!(
+            "In {} full fights the {} won {:.0}% and {:.0}%, and a fight took {:.0} s. In the 2,000 fights before it was {:.0}% and {:.0}%, and {seconds:.0} s.",
+            sum.fights,
+            MATCHUPS[0].name,
+            sum.won[0] * 100.0,
+            sum.won[1] * 100.0,
+            sum.seconds,
+            won[0] * 100.0,
+            won[1] * 100.0
+        ),
+    )
+}
+
+/// The fighters of the checks without their records. The numbers of such ships are only estimated,
+/// but the fights still have an end, and the stronger side mostly wins.
+fn is_estimated() -> Result<String, String> {
+    let ships =
+        record::parse_record_toml(SHIPS, "fights.rec.toml").map_err(|why| why.to_string())?;
+    let own = [("probe.fights".to_string(), ships)];
+    let catalog = checked(&vehicle_builtin::records()?.with(&own)?)?;
+    let (mut texts, mut is_wrong) = (Vec::new(), false);
+    for (matchup, (full, ..)) in MATCHUPS.iter().zip(FULL) {
+        let sum = quick(&catalog, matchup, QUICK_FIGHTS)?;
+        let won = sum.won[0] + sum.won[1];
+        let is_same = (sum.won[0] > sum.won[1]) == (full[0] > full[1]);
+        // Every fourth of the full fights between two couriers on each side has no winner either.
+        is_wrong |= !is_same || won < 0.6;
+        texts.push(format!(
+            "{} won {:.0}% and {:.0}% of the fights and full ones {:.0}% and {:.0}%",
+            matchup.name,
+            sum.won[0] * 100.0,
+            sum.won[1] * 100.0,
+            full[0] * 100.0,
+            full[1] * 100.0
+        ));
+    }
+    check(!is_wrong, texts.join(". "))
+}
+
+/// The same seed gives the same quick fight, on every computer.
+fn is_repeatable() -> Result<String, String> {
+    let catalog = catalog()?;
+    let run = || -> Result<Vec<Summary>, String> {
+        let all = MATCHUPS.iter();
+        all.map(|matchup| quick(&catalog, matchup, 100)).collect()
+    };
+    let (first, second) = (run()?, run()?);
+    let seconds: Vec<String> = (first.iter())
+        .map(|sum| format!("{:.2}", sum.seconds))
+        .collect();
+    check(
+        first == second,
+        format!(
+            "100 fights of each matchup took {} s on average, and the same when they were repeated",
+            seconds.join(", ")
+        ),
+    )
+}
+
+/// The probe group `quick fights`.
+pub fn probes() -> Checks {
+    vec![
+        ("quick fights end like full ones", is_close()),
+        ("quick fights of ships that nobody measured", is_estimated()),
+        ("full fights go as before", is_up_to_date()),
+        ("a quick fight can be repeated", is_repeatable()),
+    ]
 }

@@ -56,6 +56,9 @@ pub struct ResolvedModInput {
     pub default_gamepad: Option<String>,
     /// What pressing or holding this key does.
     pub kind: ResolvedModInputKind,
+    /// The channel of a vehicle's seat that the input belongs to, if any. It works only while
+    /// the player's character sits in such a seat.
+    pub channel: Option<String>,
 }
 
 /// What a resolved mod input does.
@@ -134,7 +137,26 @@ impl ModInputs {
                 u8::from(spec.switchable),
             ]);
         }
+        // Without a channel the digest stays as it was before there were any.
+        for ((mod_index, tag), channel) in self.action_channels() {
+            hasher.update(b"channel");
+            hasher.update(&mod_index.to_le_bytes());
+            hasher.update(&tag.to_le_bytes());
+            hasher.update(&(channel.len() as u32).to_le_bytes());
+            hasher.update(channel.as_bytes());
+        }
         *hasher.finalize().as_bytes()
+    }
+
+    /// The channels of the actions that work only in a seat, by `(mod_index, tag)`.
+    pub fn action_channels(&self) -> std::collections::BTreeMap<(u16, u16), String> {
+        let channel = |entry: &ResolvedModInput| match entry.kind {
+            ResolvedModInputKind::Action { tag, .. } => {
+                Some(((entry.mod_index, tag), entry.channel.clone()?))
+            }
+            _ => None,
+        };
+        self.entries.iter().filter_map(channel).collect()
     }
 
     /// Whether any declared input affects deterministic simulation routing.
@@ -271,6 +293,7 @@ impl ModInputs {
                     default_key,
                     default_gamepad,
                     kind,
+                    channel: None,
                 });
             }
         }
@@ -516,6 +539,7 @@ pub fn resolve_inputs_with_indices(
                 default_key,
                 default_gamepad: spec.default_gamepad.clone(),
                 kind,
+                channel: spec.channel.clone(),
             });
         }
         if mod_held > 0 {
@@ -548,6 +572,7 @@ pub fn resolve_inputs_with_indices(
                 default_key,
                 default_gamepad: spec.default_gamepad.clone(),
                 kind: ResolvedModInputKind::View { tag },
+                channel: spec.channel.clone(),
             });
         }
     }
@@ -1029,6 +1054,8 @@ pub struct ProfileMods {
     digest: [u8; 32],
     input_ranges: Vec<ModInputRange>,
     pause_actions: Vec<(u16, u16)>,
+    /// The channels of the actions that work only in a seat (`ModInputs::action_channels`).
+    action_channels: std::collections::BTreeMap<(u16, u16), String>,
     sim_modes: Vec<SimModeSpec>,
     components: Vec<ComponentDescriptor>,
     component_lifetimes: std::collections::BTreeMap<(u32, u16), ComponentLifetime>,
@@ -1041,11 +1068,7 @@ pub struct ProfileMods {
     mod_feat_rows: std::collections::BTreeMap<u32, Vec<Option<u16>>>,
     motion_require_feat: std::collections::BTreeMap<u32, Option<u16>>,
     motion_require_component: std::collections::BTreeMap<u32, u16>,
-    /// The scripts, the events and the services.
-    #[cfg_attr(
-        not(any(feature = "wasm-mods", feature = "script-mods")),
-        allow(dead_code)
-    )]
+    /// The scripts, the events, the services and what works on the campaign.
     interop: CompiledInterop,
     #[cfg(feature = "wasm-mods")]
     modules: Vec<Module>,
@@ -1057,6 +1080,45 @@ struct Module {
     load_index: u32,
     hooks: Vec<(String, i32)>,
     compiled: std::sync::Arc<wasm_host::Compiled>,
+}
+
+/// The mods in the folders or packed mods `roots`, solved and mounted as a profile with nothing
+/// else. The rows of the game's tables are not there. `kjk mod check` tries mods with it.
+pub fn opened(
+    roots: &[std::path::PathBuf],
+    rules: &rules::RuleBook,
+) -> Result<ProfileMods, String> {
+    let entries = (roots.iter().enumerate())
+        .map(|(nth, root)| {
+            Ok(record::ModEntry {
+                manifest: record::ModManifest::from_file(&root.join("mod.toml"))?,
+                root: root.clone(),
+                profile_index: Some(nth),
+            })
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    let solved = record::solve_order(&entries, None).map_err(|why| why.to_string())?;
+    let mods = &solved.mods;
+    let indices = record::sim_mod_indices(mods);
+    let inputs = resolve_inputs_with_indices(mods, &indices)?;
+    let components = resolve_components_with_indices(mods, &indices)?;
+    let mirrors = resolve_mirrors_with_indices(mods, &indices);
+    let modules = wasm_mods_with_indices(mods, &indices)?;
+    let interop = Interop::of(mods, &indices, &components)?;
+    hooks_of_full_with_mirrors(
+        rules,
+        &modules,
+        &|_, _| None,
+        [7; 32],
+        &inputs,
+        &components,
+        &mirrors,
+    )?
+    .with_state_metadata(
+        resolve_kv_specs(mods, &indices)?,
+        saved_mod_records(mods, &indices, &Default::default()),
+    )
+    .with_interop(interop)
 }
 
 impl ProfileMods {
@@ -1248,11 +1310,12 @@ pub struct ViewBenchStats {
 }
 
 /// Validates a `[view_wasm]` module's bytes against the client-side view WASM
-/// sandbox rules (Phase 3.4a / 3.5).
-pub fn checked_view_module(id: &str, bytes: &[u8]) -> Result<(), String> {
+/// sandbox rules (Phase 3.4a / 3.5). `requires` has the capabilities that the
+/// mod's `mod.toml` names.
+pub fn checked_view_module(id: &str, bytes: &[u8], requires: &[String]) -> Result<(), String> {
     #[cfg(feature = "wasm-mods")]
     {
-        let validated = wasm_host::validate_view(id, bytes).map_err(|f| f.to_string())?;
+        let validated = validated_view(id, bytes, requires)?;
         let host = shared_host()?;
         let compiled =
             wasm_host::CompiledView::compile(host, &validated).map_err(|f| f.to_string())?;
@@ -1265,13 +1328,14 @@ pub fn checked_view_module(id: &str, bytes: &[u8]) -> Result<(), String> {
     }
     #[cfg(not(feature = "wasm-mods"))]
     {
-        let _ = bytes;
+        let _ = (bytes, requires);
         Err(unsupported(id))
     }
 }
 
 /// Benchmarks a `[view_wasm]` module's `kjk_view_frame` execution over `frames`
 /// synthetic 40-entity frames after a short warm-up (PR 4.1 `kjk mod bench`).
+/// The player sits in a ship that knows of 40 others.
 pub fn bench_view_module(id: &str, bytes: &[u8], frames: usize) -> Result<ViewBenchStats, String> {
     #[cfg(feature = "wasm-mods")]
     {
@@ -1353,6 +1417,7 @@ pub fn bench_view_module(id: &str, bytes: &[u8], frames: usize) -> Result<ViewBe
             },
             los_checker: Some(Arc::new(|_, _| true)),
             global_los_used: Some(Arc::new(AtomicU32::new(0))),
+            vehicles: Some(Arc::new(crate::view_vehicles::Shown::sample(40))),
             ..Default::default()
         };
 
@@ -1463,6 +1528,7 @@ pub fn hooks_of_full_with_mirrors(
 ) -> Result<ProfileMods, String> {
     let input_ranges = inputs.input_ranges.clone();
     let pause_actions = inputs.pause_actions.clone();
+    let action_channels = inputs.action_channels();
     let sim_modes = inputs.sim_modes.clone();
     let component_lifetimes = inputs.component_lifetimes.clone();
     let component_places = inputs.component_places.clone();
@@ -1505,6 +1571,7 @@ pub fn hooks_of_full_with_mirrors(
                 digest,
                 input_ranges,
                 pause_actions,
+                action_channels,
                 sim_modes,
                 components,
                 component_lifetimes,
@@ -1538,6 +1605,7 @@ pub fn hooks_of_full_with_mirrors(
             digest,
             input_ranges,
             pause_actions,
+            action_channels,
             sim_modes,
             components,
             component_lifetimes,
@@ -1563,6 +1631,7 @@ pub fn hooks_of_full_with_mirrors(
                 digest,
                 input_ranges,
                 pause_actions,
+                action_channels,
                 sim_modes,
                 components,
                 component_lifetimes,
@@ -1604,6 +1673,57 @@ impl ProfileMods {
                 Err(fault) => eprintln!("{fault}. The mod's service {interface} is left out."),
             }
         }
+    }
+
+    /// Mounts the system of `module` and its hooks for prices, for hits on vehicles, for parts of
+    /// vehicles and for the plans of AI pilots. The modules come in their load order, and so do
+    /// the systems and the hooks.
+    fn work(&self, module: &Module, handle: &wasm_host::GuestHandle, hooks: &mut Hooks) {
+        let mod_index = module.load_index;
+        let mod_id = module.compiled.mod_id().to_string();
+        let has = |name: &str| module.hooks.iter().any(|(export, _)| export == name);
+        if has(mod_abi::campaign::EXPORT_PRICE_QUOTE) {
+            hooks.prices.push(sim_core::prices::PriceSource {
+                mod_index,
+                mod_id: mod_id.clone(),
+                hook: Arc::new(wasm_host::WasmPrices::new(handle.clone(), mod_index)),
+            });
+        }
+        if has(mod_abi::vehicle::EXPORT_CRAFT_DAMAGE) {
+            hooks.craft_damage.push(sim_core::craft::ModHook {
+                mod_index,
+                mod_id: mod_id.clone(),
+                hook: Arc::new(wasm_host::WasmCraftDamage::new(handle.clone(), mod_index)),
+            });
+        }
+        if has(mod_abi::vehicle::EXPORT_PART_TICK) {
+            hooks.craft_parts.push(sim_core::craft::ModHook {
+                mod_index,
+                mod_id: mod_id.clone(),
+                hook: Arc::new(wasm_host::WasmParts::new(handle.clone(), mod_index)),
+            });
+        }
+        if has(mod_abi::pilots::EXPORT_PILOT_PLAN) {
+            hooks.craft_planners.push(sim_core::craft::ModHook {
+                mod_index,
+                mod_id: mod_id.clone(),
+                hook: Arc::new(wasm_host::WasmPlans::new(handle.clone(), mod_index)),
+            });
+        }
+        let Some(system) = self.interop.campaign.systems.get(&mod_index) else {
+            return;
+        };
+        let Some(cadence) = sim_core::systems::Cadence::named(&system.cadence) else {
+            return;
+        };
+        hooks.systems.push(sim_core::systems::System {
+            mod_index,
+            mod_id,
+            cadence,
+            run_in_dialogue: system.run_in_dialogue,
+            on_time_advance: system.on_time_advance,
+            hook: Arc::new(wasm_host::WasmSystem::new(handle.clone(), mod_index)),
+        });
     }
 
     /// Subscribes `kjk_on_event` of `module` to the events of the mod, and mounts
@@ -1660,6 +1780,7 @@ impl ModHooks for ProfileMods {
         let mut hooks = Hooks {
             input_ranges: self.input_ranges.clone(),
             pause_actions: self.pause_actions.iter().copied().collect(),
+            action_channels: self.action_channels.clone(),
             sim_modes: self.sim_modes.clone(),
             components: self.components.clone(),
             component_lifetimes: self.component_lifetimes.clone(),
@@ -1672,6 +1793,10 @@ impl ModHooks for ProfileMods {
             mod_feat_rows: self.mod_feat_rows.clone(),
             motion_require_feat: self.motion_require_feat.clone(),
             motion_require_component: self.motion_require_component.clone(),
+            table_specs: self.interop.campaign.tables.clone(),
+            encounters: self.interop.campaign.encounters.clone(),
+            session: (self.interop.campaign.session.as_ref())
+                .map_or_else(Default::default, |(_, rules)| *rules),
             ..Default::default()
         };
         #[cfg(feature = "wasm-mods")]
@@ -1702,6 +1827,7 @@ impl ModHooks for ProfileMods {
                 insert(&mut hooks, key, export, &handle);
             }
             self.listen(module, &handle, &mut hooks);
+            self.work(module, &handle, &mut hooks);
         }
         #[cfg(feature = "script-mods")]
         crate::mod_scripts::mount(
@@ -1813,6 +1939,7 @@ impl ModHooks for ProfileMods {
 /// mod's hooks of one kind have one key, so neither step can fail.
 #[cfg(feature = "wasm-mods")]
 fn insert(hooks: &mut Hooks, key: HookKey, export: &str, handle: &wasm_host::GuestHandle) {
+    use mod_abi::campaign::{EXPORT_PRICE_QUOTE, EXPORT_SYSTEM_TICK, EXPORT_TIME_ADVANCE};
     use sim::hooks::wasm::{
         EXPORT_ACTION, EXPORT_COMBAT_TICK, EXPORT_COMPONENT_TICK, EXPORT_DAMAGE, EXPORT_MOVE_TICK,
         EXPORT_ON_EVENT, EXPORT_ON_MODE_CHANGE, EXPORT_POWER, EXPORT_SABER_MOVE,
@@ -1849,8 +1976,23 @@ fn insert(hooks: &mut Hooks, key: HookKey, export: &str, handle: &wasm_host::Gue
         EXPORT_ON_MODE_CHANGE => wasm_host::WasmModeChange::new(handle, key.mod_index)
             .ok()
             .map(|hook| hooks.mode_change.insert(key, Box::new(hook))),
-        // `ProfileMods::provide` and `ProfileMods::listen` mount these.
+        // `ProfileMods::provide`, `ProfileMods::listen` and `ProfileMods::work` mount these.
         EXPORT_ON_EVENT | EXPORT_SAVE_UPGRADE | EXPORT_SERVICE_CALL => Some(Ok(())),
+        EXPORT_SYSTEM_TICK | EXPORT_TIME_ADVANCE | EXPORT_PRICE_QUOTE => Some(Ok(())),
+        mod_abi::vehicle::EXPORT_CRAFT_DAMAGE | mod_abi::vehicle::EXPORT_PART_TICK => Some(Ok(())),
+        mod_abi::pilots::EXPORT_PILOT_PLAN => Some(Ok(())),
+        // What `mod_plugins::Plugins` adds to the catalogues calls these.
+        mod_abi::vehicle::EXPORT_HANDLING
+        | mod_abi::pilots::EXPORT_PILOT_DECIDE
+        | mod_abi::pilots::EXPORT_TURRET_CHOOSE
+        | mod_abi::pilots::EXPORT_MISSILE_GUIDE
+        | mod_abi::providers::EXPORT_SPACE_SENSORS
+        | mod_abi::providers::EXPORT_SPACE_DETAIL
+        | mod_abi::providers::EXPORT_SPACE_TRAVEL
+        | mod_abi::providers::EXPORT_SPACE_PRICES
+        | mod_abi::providers::EXPORT_SPACE_TRADE
+        | mod_abi::providers::EXPORT_SPACE_ENCOUNTER
+        | mod_abi::providers::EXPORT_SPACE_GENERATE => Some(Ok(())),
         _ => None,
     };
     debug_assert!(matches!(added, Some(Ok(()))), "{export} at {key:?}");
@@ -1879,22 +2021,38 @@ pub fn validated(
             exported.join(", ")
         ));
     }
+    all_named(id, validated.capabilities(), requires)?;
+    Ok(validated)
+}
+
+/// Refuses a module that uses a capability which the mod's `mod.toml` does not name.
+#[cfg(feature = "wasm-mods")]
+fn all_named(id: &str, used: &[&'static str], requires: &[String]) -> Result<(), String> {
     let is_required = |name: &&&str| requires.iter().any(|of| of == **name);
-    let used = validated.capabilities();
     let unnamed: Vec<String> = (used.iter().filter(|of| !is_required(of)))
         .map(|name| format!("`{name}`"))
         .collect();
-    if !unnamed.is_empty() {
-        let word = if unnamed.len() == 1 {
-            "capability"
-        } else {
-            "capabilities"
-        };
-        return Err(format!(
-            "The module of the mod {id} uses the {word} {}. Name every capability that it uses in `interfaces` under `[requires]` in the mod's `mod.toml`.",
-            unnamed.join(" and ")
-        ));
-    }
+    let word = match unnamed.len() {
+        0 => return Ok(()),
+        1 => "capability",
+        _ => "capabilities",
+    };
+    Err(format!(
+        "The module of the mod {id} uses the {word} {}. Name every capability that it uses in `interfaces` under `[requires]` in the mod's `mod.toml`.",
+        unnamed.join(" and ")
+    ))
+}
+
+/// The view module `bytes` of the mod `id`, checked with `wasm_host::validate_view`. `requires` has
+/// the capabilities that the mod's `mod.toml` names, and the module may use no others.
+#[cfg(feature = "wasm-mods")]
+pub fn validated_view(
+    id: &str,
+    bytes: &[u8],
+    requires: &[String],
+) -> Result<wasm_host::ValidatedView, String> {
+    let validated = wasm_host::validate_view(id, bytes).map_err(|fault| fault.to_string())?;
+    all_named(id, validated.capabilities(), requires)?;
     Ok(validated)
 }
 

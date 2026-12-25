@@ -12,14 +12,14 @@ use bevy::ecs::system::SystemParam;
 use bevy::math::DVec3;
 use bevy::prelude::*;
 use kjk_game::hud_api::{
-    Actions, ActiveRules, Busy, DrawnCrafts, EJECT_KEY, HELM_KEYS, KeyAction, Outgoing,
+    Actions, ActiveRules, Busy, DrawnCrafts, EJECT_KEY, HELM_KEYS, KeyAction, OBJECT_KEY, Outgoing,
     OverlayCamera, OwnSeat, OwnView, PhotoMode, PresentedSnapshot, Prompts, Repair, SceneSwap,
-    Seated, Targeted, Ui, VehicleUse, WING_KEYS, hostile_to_party, leader_busy, photo_mode_off,
+    Seated, Targeted, Ui, VehicleUse, WING_KEYS, hostile_to_party, is_enemy_craft, known,
+    leader_busy, lock_of, photo_mode_off, text_of,
 };
 use kjk_game::lifecycle_view::SceneCamera;
 use kjk_game::scene::{RenderOrigin, game_to_bevy, to_bevy_world};
 use sim::action::{Action, HelmSide, WingOrder};
-use sim::combat::sheet::factions;
 use sim::contacts::ContactLevel;
 use sim::craft::{
     AttachSlot, Attached, Contact, Course, CraftBody, CraftState, CraftSystems, Order, RigidState,
@@ -28,7 +28,8 @@ use sim::craft::{
 use sim::travel::{Goal, Travel};
 use sim::{Instances, InternId, Level, SimId, Snapshot};
 use ui::bus::VehicleValues;
-use vehicle_api::{DockPort, MOST_SIDES, PartRules, Riding, ShownText, VehicleCatalog, VehicleDef};
+use vehicle_api::records::UsedBy;
+use vehicle_api::{DockPort, MOST_SIDES, PartRules, Riding, VehicleCatalog, VehicleDef};
 use vfs::resolver::Resolver;
 
 use crate::hud_parts;
@@ -52,8 +53,8 @@ pub struct EnterLine;
 #[derive(Component)]
 pub struct SpeedLine;
 
-/// The line that says that the ship can dock or leave its port, and that it is time to
-/// leave the ship in an escape pod.
+/// The line that says that the ship can dock or leave its port, that it can use an object
+/// nearby, and that it is time to leave the ship in an escape pod.
 #[derive(Component)]
 pub struct DockLine;
 
@@ -194,21 +195,6 @@ impl<T: Component> Line<'_, '_, T> {
             Visibility::Inherited,
         ));
     }
-}
-
-/// The words of a name in a record. There are none when the game does not have the
-/// line of its talk table.
-pub fn text_of(name: &ShownText, resolver: Option<&Resolver>) -> Option<String> {
-    let line = |number: u32| -> Option<String> {
-        let talk = resolver?.talk.get()?;
-        let text = talk.text(number)?;
-        Some(text.iter().copied().map(char::from).collect::<String>())
-    };
-    match name {
-        ShownText::Text(text) => Some(text.clone()),
-        ShownText::Line(number) => line(*number),
-    }
-    .filter(|name| !name.is_empty())
 }
 
 /// The name of `vehicle` that the player reads.
@@ -360,24 +346,6 @@ pub fn enter(
     line.say(EnterLine, percent(24), words);
 }
 
-/// The craft that the missiles of a seat are locked on, and how much of the lock is
-/// done, from 0 to 1.
-fn lock_of(
-    (catalog, rules): (&VehicleCatalog, &PartRules),
-    craft: &CraftState,
-    seat: u8,
-) -> Option<(SimId, f32)> {
-    let vehicle = catalog.vehicle(craft.body.as_ref()?.class)?;
-    let seats = craft.seats.as_ref()?;
-    let systems = craft.systems.as_ref()?;
-    let supply = catalog.supply(systems, rules);
-    let nth = usize::from(seat);
-    let seat = seats.0.get(nth)?;
-    let launcher = catalog.launcher(vehicle, (systems, &supply), (nth, seat.aim))?;
-    let whole = f32::from(launcher.guidance.lock_ms).max(1.0);
-    Some((seat.lock?, (f32::from(seat.lock_ms) / whole).min(1.0)))
-}
-
 /// How far away each missile is that follows the craft `own`, in metres. The
 /// nearest one comes first.
 fn followers(snapshot: &Snapshot, own: SimId) -> Vec<f32> {
@@ -462,6 +430,33 @@ fn port_near(snapshot: &Snapshot, catalog: &VehicleCatalog, own: SimId) -> Optio
     is_near.then_some(Port::Near)
 }
 
+/// The object in space that the pilot of the ship `own` can use now with [`OBJECT_KEY`]. The
+/// simulation chooses in the same way (`craft_objects` in `sim`).
+fn object_near<'c>(
+    snapshot: &Snapshot,
+    catalog: &'c VehicleCatalog,
+    own: SimId,
+) -> Option<&'c VehicleDef> {
+    let (_, state) = (snapshot.crafts.iter()).find(|(id, _)| *id == own)?;
+    let ship = state.body?;
+    let vehicle = catalog.vehicle(ship.class)?;
+    let seats = state.seats.as_ref()?;
+    let lock = (seats.0.get(vehicle.steering(seats)?)).and_then(|seat| seat.lock);
+    (snapshot.crafts.iter())
+        .filter_map(|(id, other)| {
+            other.object?;
+            let body = other.body?;
+            let known = catalog.vehicle(body.class)?;
+            let record = known.object.as_ref()?;
+            let is_there = !known.is_disabled(other.systems.as_ref());
+            let has_key = is_there && record.used_by == UsedBy::Key;
+            let far = vehicle.can_use(&ship.body, record, &body.body)?;
+            has_key.then_some((lock != Some(*id), far, known))
+        })
+        .min_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)))
+        .map(|(.., known)| known)
+}
+
 /// How many escape pods the ship `own` still has, when it is in space and its hull is weak
 /// or it is out of action.
 fn pods_needed(snapshot: &Snapshot, catalog: &VehicleCatalog, own: SimId) -> Option<usize> {
@@ -475,8 +470,8 @@ fn pods_needed(snapshot: &Snapshot, catalog: &VehicleCatalog, own: SimId) -> Opt
     (left > 0 && is_in_need && vehicle.is_in_space(body)).then_some(left)
 }
 
-/// Says which key docks the ship or lets it leave its port, and which one is for the
-/// escape pods.
+/// Says which key docks the ship or lets it leave its port, which one uses an object nearby,
+/// and which one is for the escape pods.
 pub fn dock(
     (presented, swap): (Res<PresentedSnapshot>, Res<SceneSwap>),
     (used, prompts): (Option<Res<VehicleUse>>, Prompts),
@@ -509,7 +504,18 @@ pub fn dock(
                 };
                 format!("Hold {key}: Leave the ship in an escape pod ({left} left)")
             });
-            let lines: Vec<String> = port.into_iter().chain(pods).collect();
+            let object = (seated.steers)
+                .then(|| object_near(snapshot, catalog, seated.vehicle))
+                .flatten();
+            let object = object.map(|object| {
+                let key = key_name(&prompts, OBJECT_KEY, "The key for the other attack");
+                let resolver = swap.resolver.as_deref();
+                let text = object.object.as_ref().and_then(|own| own.use_text.as_ref());
+                let does = text.and_then(|text| text_of(text, resolver));
+                let does = does.unwrap_or_else(|| format!("Use {}", name_of(object, resolver)));
+                format!("{key}: {does}")
+            });
+            let lines: Vec<String> = port.into_iter().chain(object).chain(pods).collect();
             (!lines.is_empty()).then(|| lines.join("\n"))
         });
     line.say(DockLine, percent(24), words);
@@ -567,9 +573,8 @@ fn apart(mut labels: Vec<Label>, screen: Vec2) -> Vec<(Vec2, String, Color, bool
 /// its name and its distance. The one that the missiles are locked on says so. Two names
 /// are never over each other (`apart`).
 ///
-/// A ship with sensors marks only what they have found. The host does not tell the
-/// other players what the sensors of a ship know, so a player who joined sees a mark
-/// on every vehicle that is near enough.
+/// A ship with sensors marks only what they have found (`session::view_vehicles::Known`).
+/// The colour of an enemy shows only when the ship is identified.
 #[allow(clippy::too_many_arguments)]
 pub fn marks(
     (presented, swap, joined): (Res<PresentedSnapshot>, Res<SceneSwap>, Option<Res<OwnView>>),
@@ -606,9 +611,7 @@ pub fn marks(
         let lock = craft.and_then(|(_, craft)| {
             lock_of((catalog, &rules_of(book.as_deref())), craft, seated.seat)
         });
-        let has_sensors = joined.is_none()
-            && (catalog.vehicle(seated.class))
-                .is_some_and(|vehicle| vehicle.record.sensors_m > 0.0);
+        let known = known(snapshot, catalog, Some(seated.vehicle), joined.as_deref());
         let nth = usize::from(seated.seat);
         let turret = catalog
             .vehicle(seated.class)
@@ -644,23 +647,17 @@ pub fn marks(
             let above = on_screen(craft.at + up * vehicle.reach * LABEL_AT);
             let share = above.unwrap_or(middle);
             if (near..=most).contains(&far) {
-                let is_hostile = (state.pilot).is_some_and(|pilot| {
-                    [factions::HOSTILE_1, factions::HOSTILE_2].contains(&pilot.faction)
-                });
+                let Some(level) = known.level(*id, far) else {
+                    continue;
+                };
+                let is_hostile =
+                    level != ContactLevel::Detected && is_enemy_craft(snapshot, &swap.level, state);
                 let color = if is_hostile { HOSTILE } else { PLAIN };
                 let name = name_of(vehicle, swap.resolver.as_deref());
                 let whole = vehicle.record.hull_points;
                 let locked = lock
                     .filter(|(target, _)| target == id)
                     .map(|(_, done)| done);
-                let level = match has_sensors {
-                    true => (snapshot.contacts.between(seated.vehicle, *id))
-                        .map(|contact| contact.level),
-                    false => Some(ContactLevel::Identified),
-                };
-                let Some(level) = level else {
-                    continue;
-                };
                 let name = known_as(state, (name, whole), level);
                 let mut words = format!("{name}\n{far:.0} m");
                 match locked {

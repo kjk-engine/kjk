@@ -238,6 +238,7 @@ impl Hyperdrive {
         };
         let here = Cruising {
             catalog: ask.catalog,
+            ship: ask.ship,
             galaxy_ms: ask.galaxy_ms,
             system,
             at_mm,
@@ -265,6 +266,7 @@ impl Hyperdrive {
         };
         let here = Cruising {
             catalog: ask.catalog,
+            ship: ask.ship,
             galaxy_ms: ask.galaxy_ms,
             system,
             at_mm,

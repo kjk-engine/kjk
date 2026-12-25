@@ -36,6 +36,7 @@ handling record for air, as the courier does.
 | Holster | | Dock, and leave the dock port again |
 | Kick | Use the special part, such as an afterburner | Use the special part, such as an afterburner |
 | Next Feat | Use the countermeasures | Use the countermeasures, such as chaff against missiles |
+| Saber throw/kata/ranged feat | | Use an object in space, such as taking a cargo capsule on board |
 | Use | Leave the seat | Leave the seat |
 | Action bar 1 to 6 | Change to the seat with this number | Change to the seat with this number |
 | Action bar 7 to 10 | Give more power to the engines, the shields, the weapons or the systems | Give more power to the engines, the shields, the weapons or the systems |
@@ -82,6 +83,10 @@ docks lets the ship go again.
 
 The command `vehicle boarding_pod` calls a pod with room for six. It breaks into the
 courier, the freighter and the frigate at the places that these ships have for that.
+
+The command `vehicle cargo_capsule` puts a cargo capsule in front of the ship. Fly closer than 40 m
+to it and press the key "Saber throw/kata/ranged feat", which is R. The capsule is then gone. kjk
+itself does not give anything for it, because a mod decides what is in it.
 
 The courier has two escape pods, the freighter four and the frigate six. A pod takes one
 character, and it works only in space. It also works when the ship is out of action. Hold the
@@ -203,6 +208,7 @@ forward, the second is to the left and the third is up.
 | `breaks_up_sound` | The sound of a vehicle that breaks up. It is the name of a sound file of the game. |
 | `breaks_up_empty` | Whether the vehicle also breaks up when it still works and nobody is in it. It needs `breaks_up_ms`. |
 | `spared` | Whether AI pilots and AI gunners leave the vehicle alone. |
+| `scripts` | The scripts of a KOTOR mod (NWScript) that run when something happens to the vehicle. The events are `entered`, `left`, `damaged`, `disabled`, `destroyed`, `docked` and `undocked`. See [`modding-sdk/vehicle-scripts.md`](modding-sdk/vehicle-scripts.md). |
 
 ### The shape of a large ship
 
@@ -250,7 +256,7 @@ because it reads only the baked file.
 | `at`, `facing_deg` | Where the character sits, and which way the character looks. |
 | `pose` | The animation in the seat. It is the name of a row of `animations.2da`, and the row should be a loop. A character whose model lacks it sits as on a chair. |
 | `exits` | Where a character can stand after leaving. The first place that is not blocked is used. |
-| `channels` | What the seat controls. A seat with `flight` steers. A seat with `weapon.0` fires the guns of group 0. The first weapon channel is on the attack key and the second one is on the alternate attack key. A seat with `power` shares the power, and a seat with `systems` can use the special part and the countermeasures. The character who steers can do both when nobody sits in such a seat. A seat with `helm` gives orders to the ship, and so does one with `flight`. A character in a seat with `repair` repairs the part that is damaged the most. |
+| `channels` | What the seat controls. A seat with `flight` steers. A seat with `weapon.0` fires the guns of group 0. The first weapon channel is on the attack key and the second one is on the alternate attack key. A seat with `power` shares the power, and a seat with `systems` can use the special part and the countermeasures. The character who steers can do both when nobody sits in such a seat. A seat with `helm` gives orders to the ship, and so does one with `flight`. A character in a seat with `repair` repairs the part that is damaged the most. A name such as `my_mod:sensors` is a channel of a mod. The keys of that mod that belong to the channel work in the seat ([`MODS.md`](MODS.md), section "Keys for a seat in a vehicle"). |
 | `camera` | Where the camera is. `chase` is behind the vehicle and above it. `chase_low` is closer and lower. `turret` is behind the first turret of the seat, on the outside of the hull. A player who uses first person looks out from the seat. |
 | `crew` | The record of the kind `gunner` for the member of the crew who fires the turrets of the seat while nobody sits there. A companion in the seat fires like this gunner too. Without this field the turrets of an empty seat do not fire. |
 | `crew_skill` | A member of the ship's own crew without a body works in the seat while nobody sits there. The number is the skill of this crew member: the points of Repair of an engineer, and the points of Awareness of a gunner. |
@@ -342,7 +348,8 @@ A record of the kind `gunner` describes a member of the crew who fires turrets. 
 gunner picks the enemy with the most points. `near` is the points for an enemy that is
 close, `attacker` those for an enemy that attacks the ship, and `weak` those for an enemy
 with a damaged hull. `aim_error_deg` is how far the gunner aims past the enemy at most,
-and `reaction_ms` is how long the gunner keeps the same mistake.
+and `reaction_ms` is how long the gunner keeps the same mistake. The field `policy` can name a
+function of a mod, for example `my_mod:weakest`. This function then picks the enemy.
 
 ### Parts
 
@@ -359,6 +366,7 @@ A part is a record of the kind `part`. Every part has these fields.
 | `heat_per_s` | How hot the part gets in a second of work, as a percentage of what it can take. |
 | `tuning_deltas` | How the part changes the numbers of the vehicle. |
 | `active` | What the part does when its key is pressed. |
+| `hook` | The function of a mod that does the work of the part, such as `cloak:stealth`. See "Events, damage and orders for mods". |
 | `jump_drive` | A ship with this part can jump to other star systems. The number says how many times as long as usual its jumps take ([`STAR-SYSTEMS.md`](STAR-SYSTEMS.md)). |
 | `pod` | The vehicle that an escape pod becomes when it leaves the ship. Every part of the kind `pod` needs this field. |
 | `model`, `fallback_model` | The model of the part. The second one is drawn when the game does not have the first one. |
@@ -389,7 +397,7 @@ in.
 
 | Field of `active` | Meaning |
 |---|---|
-| `effect` | What happens. `afterburner_burst` makes the vehicle faster. `shield_overcharge` charges the shields faster, also right after a hit. `chaff` leads missiles astray and prevents new locks. `sensor_cloak` hides the vehicle from the sensors of others, except from close by. `tractor_beam` pulls another ship to a dock port. See "Docking by force". |
+| `effect` | What happens. `afterburner_burst` makes the vehicle faster. `shield_overcharge` charges the shields faster, also right after a hit. `chaff` leads missiles astray and prevents new locks. `sensor_cloak` hides the vehicle from the sensors of others, except from close by. `tractor_beam` pulls another ship to a dock port. See "Docking by force". `hook` leaves the effect to the function of a mod, which the part names with `hook`. It needs a `cooldown_ms` of at least 100. |
 | `slot` | The key: `special`, `countermeasures`, `boost` or `jump`. All parts with the same key start together. |
 | `duration_ms`, `cooldown_ms` | How long the effect lasts, and how long the part rests after that. |
 | `heat_cost` | How hot one use makes the part, in percent. |
@@ -473,10 +481,12 @@ between two ships hides them from each other. The sensors know a ship in three w
 | Scanned | 15% of the range, after 5 seconds | The name, the distance and how much of the hull is left |
 
 The numbers are in the chapter "Vehicles and Ships" of [`RULEBOOK.md`](RULEBOOK.md). A
-native plugin can replace the rule with `VehicleEngine::sensor_rules`.
+native plugin can replace the rule with `VehicleEngine::sensor_rules`. A mod with a WASM module can
+change what the sensors find, for all vehicles or only for some
+(`docs/modding-sdk/tier3-spec.md`, section "Decisions about space").
 
-The list exists only on the host. A player who joined a game therefore sees a mark on
-every ship within 10 km, whatever the sensors know.
+The list exists only on the host. The host sends each player who joined the list of that player's
+own ship, up to five times a second.
 
 ### Guided missiles
 
@@ -493,6 +503,7 @@ launcher, and it works like any other gun.
 | `lock_ms` | How long a target has to be in front of the launcher until the lock is complete. |
 | `lock_deg`, `lock_m` | How far to the side and how far away the target can be for that. |
 | `decoyed_thousandths` | How likely it is that chaff leads the missile astray, in thousandths. |
+| `guide` | The function of a mod that says where the missile turns, for example `my_mod:climb`. Then `pursuit` and `gain` count only when that function fails. |
 
 The seat of a launcher locks on an enemy before anybody else, and then on the ship that
 is closest to the direction of the launcher. The key "Lock On" picks the next one. A
@@ -577,6 +588,77 @@ by another ship stay too. The ships of kjk do not have this field, so their wrec
 the escape pod has it. It breaks up ten seconds after nobody is in it any more, so that it does not
 block a dock port.
 
+### Objects in space
+
+A cargo capsule, a mine, a buoy or a large rock is an object in space. Nobody flies it. A record of
+the kind `object` says what it is.
+
+```toml
+schema = 1
+record = "my_mod:object/lost_cargo"
+
+[fields]
+name = "Lost Cargo"
+model = "plc_rpcont1"
+model_at = [0.0, 0.0, -1.89]
+hull_points = 60
+signature = 0.6
+use_m = 40.0
+use_text = "Take the cargo on board"
+used_up = true
+stays_s = 1800
+
+[[fields.hull]]
+at = [0.0, 0.0, 0.0]
+half = [0.82, 0.82, 1.89]
+```
+
+| Field | Meaning |
+|---|---|
+| `name` | The name that the player reads. |
+| `model`, `model_at`, `model_turn_deg` | The model and where it is. Without a model kjk draws the boxes of the hull. |
+| `hull` | The boxes that shots and ships hit. |
+| `collision` | The exact shape of a large object, as for a ship (section "The shape of a large ship"). |
+| `solid` | Whether ships run into the object. With `false` they fly through it, but shots still hit it. It is `true` without this field. |
+| `hull_points` | How much damage the object takes before it is destroyed. Without this field it cannot be damaged. |
+| `armour`, `destroyed_sound` | As for a vehicle. |
+| `signature` | How easy it is for sensors to find the object. With 0.5 a ship has to be twice as close, and with 0 no sensor finds it. |
+| `blocks_sensors` | With `true` the sensors of ships cannot look through the object. |
+| `use_m` | How close the hull of a ship has to be to the middle of the object to use it, in metres. Without this field nobody can use it. |
+| `used_by` | `key` when a pilot has to press the key for it. `near` when every ship that comes close enough uses it, as with a mine. It is `key` without this field. |
+| `use_text` | What the pilot reads who can use the object with the key. |
+| `used_up` | With `true` the object is gone after a ship used it once. |
+| `stays_s` | How long the object stays, in seconds. Without this field it stays for good. |
+| `ports` | Dock ports, each under its own name. A tractor beam needs one to take the object in tow. |
+| `scripts` | The scripts of a KOTOR mod (NWScript) for the events `used`, `damaged`, `destroyed`, `docked` and `undocked`. See [`modding-sdk/vehicle-scripts.md`](modding-sdk/vehicle-scripts.md). |
+
+An object comes into the game in three ways.
+
+- A point of interest has it ([`STAR-SYSTEMS.md`](STAR-SYSTEMS.md), section "Points of interest").
+- A script or a module of a mod creates it with `create_object`. It then drifts on with the speed
+  that the mod gave it.
+- The console command `vehicle` puts it in front of the player.
+
+The pilot takes the object that the missiles are locked on, when it is close enough. Otherwise the
+pilot takes the nearest one. AI pilots never press the key, but they set off a mine like every
+other ship.
+
+What happens next is up to a mod. The event `space.object.interacted` names the ship and the object.
+The sample mod `samples/mods/salvage` has containers that a pilot can sell, mines that explode and
+rocks that hide a ship from the sensors.
+
+An object that is destroyed, used up or too old disappears, and the event `space.object.destroyed`
+says why. The sensors, the marks on the screen and the functions that read vehicles treat an object
+like a ship. It has no seats, no engine and no side, so AI pilots and gunners do not attack it.
+
+These things are not possible yet.
+
+- A ship cannot push an object away. A solid object stops the ship like a wall does.
+- An object does not turn while it drifts.
+- An object with `used_by = "near"` deals with one ship at a time. A second ship sets it off only
+  after the first one has left.
+- The games have no model of an asteroid. A mod has to bring its own.
+
 ### Ramps
 
 A ramp is a hardpoint with the kind `ramp`. It leads from the inside of a ship to the
@@ -631,6 +713,15 @@ A pilot who gives up flees when its ship is fast enough to get away. The enemies
 ship alone that has surrendered. kjk has the pilots `kjk.vehicles:pilot/trader`,
 `kjk.vehicles:pilot/raider` and `kjk.vehicles:pilot/patrol`, which decide like this. The
 pilot `kjk.vehicles:pilot/regular` never gives up.
+
+Two more fields work with every model. Each one names a function of a mod
+([`modding-sdk/tier3-spec.md`](modding-sdk/tier3-spec.md), section "Functions for AI pilots, gunners
+and missiles").
+
+| Field of a `pilot` | Meaning |
+|---|---|
+| `planner` | A function that says what the pilot does next, for example `my_mod:hunter`. The pilot still flies and aims by its own numbers. |
+| `choices` | A function that decides whether the pilot gives a fight up, for example `my_mod:careful`. |
 
 The model `captain` commands a large ship. The captain keeps one side of the ship to the
 nearest enemy, so that the turrets on that side can fire. These are its numbers.
@@ -751,13 +842,16 @@ ship attacks one enemy, and its attacks take away points from the shields and th
 The pilots decide with the same fields as above whether they flee, call for help or
 surrender.
 
-How well one ship hits another one is in a record of the kind `duel`. A mod that adds a
-ship should measure these records, because without them the numbers are only estimated
-from the guns and the pilot.
+How well one ship hits another one is in a record of the kind `duel`. A pilot that has no such
+record uses the record of another pilot in the same ship, and the numbers change with how well the
+two pilots aim. A mod that adds a ship should measure these records. Without them the numbers are
+only estimated from the guns and the pilot. In our eight test fights the estimate named the same
+winner as the full fights, but the stronger side won up to 30% fewer of them.
 
 | Field of a `duel` | Meaning |
 |---|---|
 | `ship`, `pilot`, `target` | The ship that attacks, its AI pilot, and the ship that it attacks. |
+| `against` | The AI pilot of the ship that it attacks. How well that pilot flies changes how often the ship hits. A record without this field counts for every pilot that has no record of its own. |
 | `pass` | How well the ship hits when both groups pass each other at the beginning. |
 | `turn_s` | How many seconds pass from the beginning until its first attack run after that. |
 | `meet_s` | How many seconds pass until two ships meet, after one has turned on the other. |
@@ -816,6 +910,13 @@ name that a model knows when a record has an unknown one. A top speed over the
 limits in the chapter "Vehicles and Ships" of [`RULEBOOK.md`](RULEBOOK.md) is
 refused.
 
+A mod can add handling models of its own. A native crate implements the trait
+`HandlingModel` and registers it with `EngineBuilder`. A `.kjkmod` declares the model in
+`[vehicle.handling.<name>]` of its `mod.toml`, and its WASM module works out the
+accelerations. A record then says `model = "<mod id>:<name>"`. The sample
+`samples/mods/podracer` is a racer with two engines, and
+[`modding-sdk/tier3-spec.md`](modding-sdk/tier3-spec.md) explains the section.
+
 ### Paths
 
 A record of the kind `path` is a way through an area. Its places are in metres of
@@ -872,7 +973,63 @@ When the crosshair is on a creature that can be ridden, its actions have an entr
 "Ride". It is the first entry when the creature has no conversation of its own. When
 the creature has one, "Dialog" stays first, and "Ride" is the last entry.
 
+## Events, damage and orders for mods
+
+Scripts and modules hear what happens to vehicles, for example who gets in, what a hit took and
+which ship docked. The topics begin with `vehicle.` and `space.`. The table with their facts is in
+[`modding-sdk/tier2-spec.md`](modding-sdk/tier2-spec.md), section "Events".
+
+What a hit does is worked out in three steps.
+
+1. The rules of damage say what the hit takes from the shield of the side that was hit, from the
+   hull, and from the part at that place. A native crate can put other rules in their place. It implements
+   the trait `DamageRules` and registers it with `EngineBuilder`. Only one crate of a program can
+   do this.
+2. Each mod with a hook for hits can change or cancel the result. The hook is asked only for a
+   vehicle that has a component of the mod. The mods are asked in the order of their priority. The
+   function for a WASM module is `kjk_on_craft_damage` ([`WASM.md`](WASM.md), section "Vehicles").
+3. The host takes the points away and sends the event `vehicle.damaged`.
+
+Fights that no player sees (section "Fights that no player sees") use only the rules of kjk for
+damage. They ask the function of a mod that decides whether a pilot gives up. They do not ask the
+functions that make plans, pick targets for gunners or guide missiles.
+
+A mod can also add a part whose work a function of its module does. The record of the part names
+the function with `hook`. The sample mod `samples/mods/cloak` has a part that hides a ship, and
+`samples/mods/customs` has a scanner that finds smuggled goods.
+[`modding-sdk/tier3-spec.md`](modding-sdk/tier3-spec.md), section "Parts with a function",
+explains it.
+
+A module can also decide for AI pilots, AI gunners and missiles. The records of the pilot, of the
+gunner and of the guidance name the functions. The same file explains them in the section
+"Functions for AI pilots, gunners and missiles".
+
+Scripts and modules can read vehicles and change them. They can create vehicles, give orders to AI
+pilots, put characters into seats, change parts, let a ship dock and send it on a journey. The
+host carries out every order at the end of the tick, and it tells the mod when an order is not
+possible. The functions for scripts are in
+[`modding-sdk/tier2-spec.md`](modding-sdk/tier2-spec.md), section "Vehicles", and those for modules
+in [`WASM.md`](WASM.md), section "Vehicles". The NWScript files of KOTOR mods have functions of the
+same kind, and [`modding-sdk/vehicle-scripts.md`](modding-sdk/vehicle-scripts.md) explains them.
+
+A mod can also give a seat a task of its own, such as looking after the sensors. The seat gets a
+channel of the mod, and the mod has keys that work only in such a seat. The field `camera` of the
+seat says where the camera is. [`MODS.md`](MODS.md) explains the keys in the section "Keys for a
+seat in a vehicle".
+
+These things are not possible.
+- A mod cannot put a vehicle at another place. It gives an order to the pilot instead.
+- A mod can remove only the vehicles and objects that it created.
+- A mod cannot seat somebody in a ship with rooms inside, and it cannot let somebody out of one.
+  Characters walk there.
+- An AI character does not press the keys of a mod in a seat.
+- Guns have no spread, so a mod cannot change it.
+
 ## Values for screens and mods
+
+A drawing module of a mod can also read the ships around, the parts of the player's ship and the star
+systems. It needs the capability `kjk.view_vehicle@1` ([`WASM.md`](WASM.md), section "Drawing vehicles
+and star systems"). The sample mod `samples/mods/customs` has a scanner that lists the ships around.
 
 The game writes these values for layouts and view mods. On foot only
 `core.vehicle.seated` is there.
@@ -903,12 +1060,12 @@ The game writes these values for layouts and view mods. On foot only
 
 | Crate | What it has |
 |---|---|
-| `vehicle_api` | The typed records, the checked catalogue (`VehicleCatalog`), the trait `HandlingModel`, the paces of mounts (`mount`), paths (`path`) and the test drive (`trial`). |
+| `vehicle_api` | The typed records, the checked catalogue (`VehicleCatalog`), the paces of mounts (`mount`), paths (`path`) and the test drive (`trial`). It also has the traits that a crate or a mod can implement. These are `HandlingModel`, `PilotModel`, `ChoiceModel`, `TurretPolicy`, `MissileGuide`, `SensorRules`, `DetailPolicy` and `DamageRules`. |
 | `vehicle_handling` | The models `hover`, `wheeled`, `walker`, `rail`, `atmosphere` and `space`. |
 | `vehicle_ai` | The AI pilots `fighter` and `captain`, and `helm`, which carries out orders. |
 | `vehicle_builtin` | The vehicles of kjk as records, and the registration of the models with `EngineBuilder`. |
 | `game_vehicles` | The models of vehicles and their parts, their riders, the shots of their guns, the lines and marks on the screen, and the values above. |
-| `vehicle_probes` | The checks `seats`, `hover`, `wheels and legs`, `mounts`, `dunes`, `ships`, `ships in air`, `docks`, `forced docks`, `escape pods`, `a raid`, `ramps`, `baked shapes`, `voyage`, `travel`, `landing`, `six travellers`, `two universes`, `traffic`, `traffic near a player`, `raids near a player`, `points of interest`, `vehicle guns`, `fair hits`, `shields and armour`, `sensors`, `missiles`, `parts and power`, `vehicle editor`, `vehicle pilots`, `choices of pilots`, `simple detail`, `turrets`, `crews and repairs`, `helm`, `squads`, `ship fights`, `space cells`, `vehicle network`, `vehicle crew`, `a crew in a fight`, `docking as a group` and `six pilots` of `kjk sim probes`. |
+| `vehicle_probes` | The checks `seats`, `hover`, `wheels and legs`, `mounts`, `dunes`, `ships`, `ships in air`, `docks`, `forced docks`, `escape pods`, `a raid`, `ramps`, `baked shapes`, `voyage`, `travel`, `landing`, `six travellers`, `two universes`, `jumps between servers`, `saved universes`, `traffic`, `traffic near a player`, `raids near a player`, `points of interest`, `vehicle guns`, `fair hits`, `shields and armour`, `vehicle events`, `part functions`, `vehicles of mods`, `space objects`, `scripts and vehicles`, `mods and AI pilots`, `mods and space`, `sensors`, `missiles`, `parts and power`, `vehicle editor`, `vehicle pilots`, `choices of pilots`, `simple detail`, `quick fights`, `turrets`, `crews and repairs`, `helm`, `squads`, `ship fights`, `space cells`, `vehicle network`, `vehicle crew`, `a crew in a fight`, `docking as a group`, `six pilots` and `mod vehicles` of `kjk sim probes`. |
 
 `crates/sim` has the seats (`world/craft_seats.rs`), the stages
 (`world/craft_stages.rs`), the guns (`world/craft_guns.rs`), what a shot can meet
@@ -917,7 +1074,8 @@ sensors (`world/craft_sensors.rs`), the parts with their power and heat
 (`world/craft_systems.rs`), docking (`world/craft_docks.rs`), the AI pilots
 and the orders for a ship (`world/craft_pilots.rs`), the repairs
 (`world/craft_repairs.rs`), the turrets and their gunners (`world/craft_turrets.rs`), the
-squads (`world/craft_squads.rs`), the escape pods and wrecks (`world/craft_pods.rs`), the ship fights that take the place of turret fights
+squads (`world/craft_squads.rs`), the functions of mods for parts and AI pilots
+(`world/craft_hooks.rs`, `world/craft_parts.rs`, `world/craft_plans.rs`), the escape pods and wrecks (`world/craft_pods.rs`), the objects in space (`world/craft_objects.rs`), the ship fights that take the place of turret fights
 (`world/ship_fight.rs`), the mounts (`world/craft_mounts.rs`) and what a vehicle can
 run into (`world/craft_around.rs`). It also has the doorways between docked ships (`universe_docks.rs`), the crews that board each other's ships (`universe_boarding.rs`), the ramps of ships that have landed (`universe_ramps.rs`) and the seats inside a ship
 (`universe_aboard.rs`). `docs/SIM.md` describes these two.
@@ -974,6 +1132,10 @@ the player saw the target.
 
 The list of the ships that the sensors know is in `Snapshot::contacts`. It is a part
 that only the host has. The host saves it, but it does not send it.
+
+An object in space is an entity of the kind `Craft` too, with the component `SpaceObject` and without
+seats and engines. Only the host decides who uses it and when it disappears, and it looks in every
+fourth tick.
 
 An AI pilot decides in every tenth tick and only on the host. It moves the same
 controls that a player has, so it cannot turn faster than the ship can. It knows
@@ -1047,7 +1209,8 @@ A ship with simple detail differs from the others in three ways.
 
 The simulation chooses these ships anew in every tick, and no saved game contains the
 choice. The numbers are in the section `detail` of `data/rules/vehicles.toml`. A Rust
-crate can choose the ships in another way with the trait `DetailPolicy`.
+crate can choose the ships in another way with the trait `DetailPolicy`, and a mod with a WASM module
+can do it with `[space.detail]`.
 
 ### Many ships in one star system
 
@@ -1071,10 +1234,11 @@ records whose IDs give the same number are refused when the game loads.
 
 ## What is not built yet
 
+- Another gunner crew for the guns of an empty seat because a mod wants it.
 - A screen that changes the parts of a vehicle. The console command `refit` does it.
-- Pieces of a ship that breaks up, and bodies that drift in space. The ship is only gone.
+- Pieces of a ship that breaks up, and bodies that drift in space. The ship is only gone. A mod can
+  leave an object behind in its place.
 - AI crews who leave their ship in an escape pod.
-- Events of damage for scripts and mods.
 - A screen for the orders to a squad, and companions who get into a seat when they are told to.
 - Walking through a ship in the game. The simulation has it, but the game draws only
   one cell with ships in it.

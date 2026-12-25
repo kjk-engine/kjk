@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use std::fmt;
 use std::sync::{Arc, Mutex};
 
-use rhai::{AST, CallFnOptions, Dynamic, Engine, FuncArgs, Map, Scope};
+use rhai::{AST, CallFnOptions, Dynamic, Engine, FuncArgs, Map, Module, Scope};
 use sim_core::cold_cx::{ColdCx, DeferredModEvent, SaveUpgradeHook, canon_f32};
 use sim_core::events::{ENGINE, EventHook, topic_matches};
 use sim_core::sim_v7::SimV7Host;
@@ -154,7 +154,7 @@ impl ScriptModule {
         }
         let source_digest = *blake3::hash(source.as_bytes()).as_bytes();
         let counters = EngineCounters::new();
-        let engine = build_hardened_engine(mod_id.clone(), &counters);
+        let mut engine = build_hardened_engine(mod_id.clone(), &counters);
 
         let raw_ast = engine
             .compile(source)
@@ -190,6 +190,13 @@ impl ScriptModule {
             })?;
         }
         let init_const_count = scope.len();
+        // Only the function that the game calls sees the scope. The functions that it calls in turn
+        // find the constants here, unless a parameter or a variable has the same name.
+        let mut constants = Module::new();
+        for (name, _, value) in scope.iter_raw().filter(|(_, is_constant, _)| *is_constant) {
+            constants.set_var(name, value.clone());
+        }
+        engine.register_global_module(constants.into());
 
         // Permanently strip top-level statements so subsequent cold hook calls
         // can never re-execute top-level code.

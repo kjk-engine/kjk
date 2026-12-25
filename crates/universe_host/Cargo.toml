@@ -9,9 +9,11 @@ description = "Hosts a universe with several cells for co-op players, without a 
 
 # No Bevy app and no renderer: a server without a picture runs on this crate too.
 [dependencies]
+blake3.workspace = true
 collision = { workspace = true, optional = true }
 net.workspace = true
 sim.workspace = true
+sim_core.workspace = true
 
 # Only the example `sessions` needs a combat system. The game chooses its own.
 [dev-dependencies]

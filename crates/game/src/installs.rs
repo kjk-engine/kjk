@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
 use std::time::Instant;
 
 use fmt_odyssey::tlk::Tlk;
+use session::mod_plugins::Plugins;
 use vfs::fingerprint::Fingerprint;
 use vfs::profile::{CleanManifest, InstallPurity, LayerKind, ProfileMount};
 use vfs::resolver::{Resolver, TextureQuality};
@@ -44,6 +45,8 @@ pub struct Install {
     /// The vehicles and the star systems of kjk with what the profile's mods
     /// change and add. `reload_vehicles` replaces them.
     content: RwLock<Content>,
+    /// What `content` was made with. `reload_vehicles` makes it again.
+    plugins: Plugins,
     /// The power shapes the profile's mods declare (`powers/*.toml`), in
     /// load order.
     power_shapes: Arc<[record::PowerShape]>,
@@ -74,6 +77,9 @@ type Opening = Arc<Mutex<Option<Arc<Install>>>>;
 /// profile's digest (`Profile::digest`, its text), the stamp of what the
 /// profile's folders hold (`content_stamp`) and the store's folder.
 type OpenKey = (PathBuf, Option<([u8; 32], [u8; 32], PathBuf)>);
+
+/// How many conflicts between the records of mods the log names one by one.
+const MOST_NAMED_CONFLICTS: usize = 20;
 
 /// Every install opened (or being opened), by its key (`OpenKey`).
 static OPENED: Mutex<BTreeMap<OpenKey, Opening>> = Mutex::new(BTreeMap::new());
@@ -592,7 +598,17 @@ fn opened(
             None,
         ),
     };
-    let content = content_of(found.game, record_db.as_deref())?;
+    let own = Plugins::of(engine());
+    let has_plugins = !interop.vehicles.is_empty() || !interop.space.is_empty();
+    let plugins = match loaded.as_ref().filter(|_| has_plugins) {
+        Some(loaded) => own.with(
+            (&interop.vehicles, &interop.space),
+            &wasm_mods,
+            &loaded.rules,
+        )?,
+        None => own,
+    };
+    let content = content_of(found.game, record_db.as_deref(), (&plugins, has_plugins))?;
     let mut notes: Vec<String> = [found.workshop_note(), found.ja_mod_note()]
         .into_iter()
         .flatten()
@@ -613,6 +629,7 @@ fn opened(
         client_only_mods,
         record_db,
         content: RwLock::new(content),
+        plugins,
         power_shapes: power_shapes.into(),
         saber_styles: saber_styles.into(),
         loaded,
@@ -668,15 +685,13 @@ struct Content {
     universe: Arc<space_api::UniverseCatalog>,
 }
 
-fn catalogue(records: &record::ContentRecords) -> Result<Content, String> {
-    let models =
-        (engine().registry()).map_or_else(vehicle_api::VehicleModels::default, Clone::clone);
+fn catalogue(records: &record::ContentRecords, plugins: &Plugins) -> Result<Content, String> {
     let says = |problems: Vec<record::RecordProblem>| record::list_problems(&problems);
-    let vehicles = vehicle_builtin::catalog(records, &models).map_err(says)?;
-    let plugins = space_api::SpacePlugins::of(engine());
+    let vehicles = vehicle_builtin::catalog(records, &plugins.vehicles).map_err(says)?;
     // Nobody can visit a generated system yet, so no sector is in it.
     let kept = space_api::GeneratedGalaxies::default();
-    let universe = space_builtin::catalog(records, &vehicles, &plugins, &kept).map_err(says)?;
+    let universe = space_builtin::catalog(records, &vehicles, &plugins.space, &kept);
+    let universe = universe.map_err(says)?;
     Ok(Content {
         vehicles: Arc::new(vehicles),
         universe: Arc::new(universe),
@@ -685,8 +700,13 @@ fn catalogue(records: &record::ContentRecords) -> Result<Content, String> {
 
 /// The vehicles and the star systems of the program with what the mods of
 /// `record_db` change and add. Every wrong record is named in the error, with its
-/// mod and its file.
-fn content_of(game: Game, record_db: Option<&record::RecordDB>) -> Result<Content, String> {
+/// mod and its file. `plugins` has what the modules of the mods work out too, and it comes with
+/// whether there is anything of that kind.
+fn content_of(
+    game: Game,
+    record_db: Option<&record::RecordDB>,
+    (plugins, has_plugins): (&Plugins, bool),
+) -> Result<Content, String> {
     static KOTOR: OnceLock<Result<Content, String>> = OnceLock::new();
     static TSL: OnceLock<Result<Content, String>> = OnceLock::new();
     let own = match game {
@@ -696,9 +716,14 @@ fn content_of(game: Game, record_db: Option<&record::RecordDB>) -> Result<Conten
     match record_db.filter(|db| db.has_content()) {
         Some(db) => {
             let records = db.content_over(own_records(game)?);
-            catalogue(&records.map_err(|error| error.to_string())?)
+            catalogue(&records.map_err(|error| error.to_string())?, plugins)
         }
-        None => (own.get_or_init(|| own_records(game).and_then(|own| catalogue(&own)))).clone(),
+        None if has_plugins => catalogue(&own_records(game)?, plugins),
+        None => {
+            let own_plugins = || Plugins::of(engine());
+            let made = || own_records(game).and_then(|own| catalogue(&own, &own_plugins()));
+            own.get_or_init(made).clone()
+        }
     }
 }
 
@@ -986,12 +1011,16 @@ fn materialize_profile_records(
     if db.is_empty() {
         return Ok((None, Some(pre_rec)));
     }
-    if !db.conflicts().is_empty() {
+    let conflicts = db.conflicts();
+    for conflict in conflicts.iter().take(MOST_NAMED_CONFLICTS) {
+        bevy::log::warn!(target: "installs", game = game.key(), "{conflict}");
+    }
+    if conflicts.len() > MOST_NAMED_CONFLICTS {
         bevy::log::warn!(
             target: "installs",
             game = game.key(),
-            "record db merged with {} field override conflict(s)",
-            db.conflicts().len()
+            "{} more fields of records are changed by two mods. `kjk mod check` names all of them.",
+            conflicts.len() - MOST_NAMED_CONFLICTS
         );
     }
     Ok((Some(Arc::new(db)), Some(pre_rec)))
@@ -1697,6 +1726,7 @@ impl Install {
             client_only_mods: self.client_only_mods.clone(),
             record_db: self.record_db.clone(),
             content: RwLock::new(self.content()),
+            plugins: self.plugins.clone(),
             power_shapes: self.power_shapes.clone(),
             saber_styles: self.saber_styles.clone(),
             loaded: self.loaded.clone(),
@@ -1756,6 +1786,10 @@ impl Install {
                 }
                 base.power_shapes = self.power_shapes.clone();
                 base.saber_styles = self.saber_styles.clone();
+                base.mod_names = Arc::new(vfs::resolver::ModNames {
+                    creatures: self.interop.campaign.creatures(),
+                    scripts: self.vehicles().scripts(),
+                });
                 log_streams(self.game, &self.notes, base);
                 if self.game == Game::Kotor1 {
                     lend_kotor2_powers(base);
@@ -1830,7 +1864,7 @@ impl Install {
             }
             None => own,
         };
-        let fresh = catalogue(&records)?;
+        let fresh = catalogue(&records, &self.plugins)?;
         let count = fresh.vehicles.vehicles().count();
         *(self.content.write()).unwrap_or_else(PoisonError::into_inner) = fresh;
         Ok(count)

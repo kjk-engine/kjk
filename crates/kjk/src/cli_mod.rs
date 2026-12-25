@@ -43,6 +43,10 @@ pub enum ModTemplate {
     Ship,
     #[value(name = "encounter")]
     Encounter,
+    #[value(name = "script")]
+    Script,
+    #[value(name = "system")]
+    System,
 }
 
 impl ModTemplate {
@@ -58,6 +62,8 @@ impl ModTemplate {
             ModTemplate::Planet => "planet",
             ModTemplate::Ship => "ship",
             ModTemplate::Encounter => "encounter",
+            ModTemplate::Script => "script",
+            ModTemplate::System => "system",
         }
     }
 
@@ -207,6 +213,94 @@ impl ModTemplate {
                     include_str!("../templates/mod/encounter/README.md"),
                 ),
             ],
+            ModTemplate::Script => &[
+                ("mod.toml", include_str!("../templates/mod/script/mod.toml")),
+                (
+                    "scripts/main.rhai",
+                    include_str!("../templates/mod/script/scripts/main.rhai"),
+                ),
+                (
+                    "README.md",
+                    include_str!("../templates/mod/script/README.md"),
+                ),
+            ],
+            // The module's crate comes with a copy of `mod_abi`, so that it can be built
+            // anywhere and without a network.
+            ModTemplate::System => &[
+                ("mod.toml", include_str!("../templates/mod/system/mod.toml")),
+                (
+                    "README.md",
+                    include_str!("../templates/mod/system/README.md"),
+                ),
+                (
+                    "wasm/Cargo.toml",
+                    include_str!("../templates/mod/system/wasm/Cargo.toml"),
+                ),
+                (
+                    "wasm/Cargo.lock",
+                    include_str!("../templates/mod/system/wasm/Cargo.lock"),
+                ),
+                (
+                    "wasm/src/lib.rs",
+                    include_str!("../templates/mod/system/wasm/src/lib.rs"),
+                ),
+                (
+                    "wasm/.cargo/config.toml",
+                    include_str!("../../../samples/mods/dynamic-economy/wasm/.cargo/config.toml"),
+                ),
+                (
+                    "wasm/rust-toolchain.toml",
+                    include_str!("../../../samples/mods/dynamic-economy/wasm/rust-toolchain.toml"),
+                ),
+                (
+                    "wasm/mod_abi/Cargo.toml",
+                    include_str!("../../mod_abi/Cargo.toml"),
+                ),
+                (
+                    "wasm/mod_abi/src/lib.rs",
+                    include_str!("../../mod_abi/src/lib.rs"),
+                ),
+                (
+                    "wasm/mod_abi/src/campaign.rs",
+                    include_str!("../../mod_abi/src/campaign.rs"),
+                ),
+                (
+                    "wasm/mod_abi/src/interop.rs",
+                    include_str!("../../mod_abi/src/interop.rs"),
+                ),
+                (
+                    "wasm/mod_abi/src/sim_v7.rs",
+                    include_str!("../../mod_abi/src/sim_v7.rs"),
+                ),
+                (
+                    "wasm/mod_abi/src/pilots.rs",
+                    include_str!("../../mod_abi/src/pilots.rs"),
+                ),
+                (
+                    "wasm/mod_abi/src/providers.rs",
+                    include_str!("../../mod_abi/src/providers.rs"),
+                ),
+                (
+                    "wasm/mod_abi/src/space.rs",
+                    include_str!("../../mod_abi/src/space.rs"),
+                ),
+                (
+                    "wasm/mod_abi/src/vehicle.rs",
+                    include_str!("../../mod_abi/src/vehicle.rs"),
+                ),
+                (
+                    "wasm/mod_abi/src/view.rs",
+                    include_str!("../../mod_abi/src/view.rs"),
+                ),
+                (
+                    "wasm/mod_abi/src/view_vehicle.rs",
+                    include_str!("../../mod_abi/src/view_vehicle.rs"),
+                ),
+                (
+                    "wasm/mod_abi/src/wasm.rs",
+                    include_str!("../../mod_abi/src/wasm.rs"),
+                ),
+            ],
             ModTemplate::Vehicle => &[
                 (
                     "mod.toml",
@@ -241,7 +335,7 @@ pub enum ModCommand {
     New {
         /// Target folder for the new mod (must not already contain files).
         dir: PathBuf,
-        /// Starter template (`tier1-rules`, `tier1-records`, `tier1-hybrid`, `studio`, `vehicle`, `rover`, `mount`, `planet`, `ship`, `encounter`).
+        /// Starter template (`tier1-rules`, `tier1-records`, `tier1-hybrid`, `studio`, `vehicle`, `rover`, `mount`, `planet`, `ship`, `encounter`, `script`, `system`).
         #[arg(long, value_enum)]
         template: ModTemplate,
         /// Target game key (`k1`, `tsl`, or `ja`).
@@ -640,6 +734,9 @@ pub fn exec_new(
                 | ModTemplate::Mount
                 | ModTemplate::Planet
                 | ModTemplate::Ship
+                | ModTemplate::Encounter
+                | ModTemplate::Script
+                | ModTemplate::System
         )
     {
         return (
@@ -936,6 +1033,13 @@ fn check_single_mod(
         Ok(hooks) => hooks,
         Err(err) => return check_error(display_path, "mod", format, &err),
     };
+    let is_whole = manifest.requires_mods.is_empty()
+        && (manifest.requires_interfaces.iter())
+            .all(|of| record::ENGINE_INTERFACES.contains(&of.as_str()));
+    let campaigns = crate::cli_mod_wasm::campaigns_checked(&mods, &book, is_whole, &mut warnings);
+    if let Err(err) = campaigns {
+        return check_error(display_path, "mod", format, &err);
+    }
     let view_wasm_modules =
         match crate::cli_mod_wasm::view_mods_checked(&mods, false, &mut warnings) {
             Ok(modules) => modules,
@@ -960,7 +1064,17 @@ fn check_single_mod(
         Ok(files) => files,
         Err(err) => return check_error(display_path, "mod", format, &err),
     };
-    match crate::cli_mod_records::check(manifest.game, &all_patches, named) {
+    let solved = [record::SolvedMod {
+        manifest: manifest.clone(),
+        root: mod_dir.to_path_buf(),
+        profile_index: None,
+    }];
+    let plugins = match crate::cli_mod_records::plugins(&solved, &book) {
+        Ok(plugins) => plugins,
+        Err(err) => return check_error(display_path, "mod", format, &err),
+    };
+    let own = (&solved[..], &plugins);
+    match crate::cli_mod_records::check(manifest.game, &all_patches, named, own) {
         Ok(found) => warnings.extend(found),
         // A mod can change the records of another mod, and that one is not here
         // now.
@@ -969,11 +1083,6 @@ fn check_single_mod(
         )),
         Err(err) => return check_error(display_path, "mod", format, &err),
     }
-    let solved = [record::SolvedMod {
-        manifest: manifest.clone(),
-        root: mod_dir.to_path_buf(),
-        profile_index: None,
-    }];
     let profile = clean_profile(manifest.game, &manifest.id, &[(&manifest.id, mod_dir)]);
     // A mod that names another mod's text lines loads only with that mod,
     // so its scripts are compiled when the profile is checked.
@@ -1422,6 +1531,11 @@ fn check_profile(
         Ok(hooks) => hooks,
         Err(err) => return check_error(path, "profile", format, &err),
     };
+    let campaigns =
+        crate::cli_mod_wasm::campaigns_checked(&mods, &loaded.rules, true, &mut warnings);
+    if let Err(err) = campaigns {
+        return check_error(path, "profile", format, &err);
+    }
     let view_wasm_modules = match crate::cli_mod_wasm::view_mods_checked(&mods, true, &mut warnings)
     {
         Ok(modules) => modules,
@@ -1441,8 +1555,13 @@ fn check_profile(
         }
         Err(err) => return check_error(path, "profile", format, &err),
     };
+    let plugins = match crate::cli_mod_records::plugins(&loaded.solved_mods, &loaded.rules) {
+        Ok(plugins) => plugins,
+        Err(err) => return check_error(path, "profile", format, &err),
+    };
     let named = crate::cli_mod_records::files(&mods);
-    match named.and_then(|files| crate::cli_mod_records::check(game, &patches, files)) {
+    let own = (&loaded.solved_mods[..], &plugins);
+    match named.and_then(|files| crate::cli_mod_records::check(game, &patches, files, own)) {
         Ok(found) => warnings.extend(found),
         Err(err) => return check_error(path, "profile", format, &err),
     }
@@ -1566,6 +1685,9 @@ fn check_profile(
         if !level_changes.is_empty() {
             let lines: Vec<String> = level_changes.iter().map(ToString::to_string).collect();
             out = format!("{out}\n{}", lines.join("\n"));
+        }
+        for conflict in &conflicts {
+            out = format!("{out}\n{conflict}");
         }
         if !warnings.is_empty() {
             out = format!("{out}\n{}", warning_lines(&warnings));
@@ -2627,7 +2749,7 @@ fn parity_error(
 
 /// Applies the rule files of the mod `mod_id` in `mod_dir` to `book`, in
 /// name order. Returns the files' names and how many rules they set.
-fn validate_mod_rules(
+pub(crate) fn validate_mod_rules(
     mod_dir: &Path,
     mod_id: &str,
     book: &mut RuleBook,

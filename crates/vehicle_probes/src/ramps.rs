@@ -217,7 +217,7 @@ fn left_behind() -> Result<String, String> {
     }
     trip.walks(BESIDE_RAMP)?;
     trip.goes(Goal::Launch)?;
-    trip.until_told(12.0, TravelStep::Exited(id(crate::travel::DANTOOINE)))?;
+    trip.until_told(12.0, TravelStep::Risen(id(crate::travel::DANTOOINE)))?;
     let away = trip.ramps();
     let (alone, _) = trip.guest_place()?;
     trip.goes(Goal::Land(id(SITE)))?;

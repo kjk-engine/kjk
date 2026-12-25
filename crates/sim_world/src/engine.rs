@@ -43,6 +43,9 @@ pub enum EngineError {
     Twice { what: &'static str, id: String },
     /// Something that the crate `id` adds is wrong.
     Wrong { id: String, why: String },
+    /// Two mods want the same thing, and only one of them can have it. `what` is what both of
+    /// them do, such as `replace the sensors`.
+    Both { mods: [String; 2], what: String },
 }
 
 impl fmt::Display for EngineError {
@@ -56,6 +59,10 @@ impl fmt::Display for EngineError {
             }
             Self::Twice { what, id } => write!(f, "the engine has a {what} `{id}` already"),
             Self::Wrong { id, why } => write!(f, "the crate `{id}` cannot be added: {why}"),
+            Self::Both { mods: [a, b], what } => write!(
+                f,
+                "the mods `{a}` and `{b}` both {what}, and only one mod can do that. Turn one of them off"
+            ),
         }
     }
 }

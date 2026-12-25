@@ -4,23 +4,26 @@
 //! The mods are folders that the checks write, and the samples Bounty Board and Bounty Prices.
 //! The two WASM modules are built before (`Modules`).
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use mod_abi::view::{ViewFrameInfo, ViewScreenPoint, screen_flags};
+use mod_abi::view_vehicle::CraftCamera;
 use mod_abi::wasm::{RPC_ERR_CYCLE, RPC_ERR_DEPTH_LIMIT, RPC_ERR_UNKNOWN_SERVICE};
 use sim::events::ModCost;
 use sim::hooks::ModHooks;
 use sim::probe::{Checks, check};
 use sim::{Command, Level, Seat, SimWorld, SnapshotHash, StepReason, TickInput, WorldConfig};
 use sim_core::cold_cx::{DeferredModEvent, KvSync, KvValue};
-use sim_core::events::{ENGINE, ENGINE_PRIORITY, MOST_EVENTS_OF_ALL, MOST_EVENTS_OF_MOD, facts};
+use sim_core::events::{ENGINE, ENGINE_PRIORITY, MOST_FUEL_OF_EVENTS, MOST_WAITING_EVENTS, facts};
 use sim_core::{CellId, SimId};
 
 use crate::mod_hooks::{self, ProfileMods};
-use crate::mod_scripts::Interop;
+use crate::view_vehicles::Shown;
 
 const TICK_MS: u32 = 8;
-const SAMPLES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../samples/mods");
+pub const SAMPLES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../samples/mods");
 
 /// The built modules that the checks need.
 pub struct Modules {
@@ -28,13 +31,17 @@ pub struct Modules {
     pub prices: PathBuf,
     /// The test guest `relay` (`crates/wasm_host/guests/relay`).
     pub relay: PathBuf,
+    /// The test guest `broker` (`crates/wasm_host/guests/broker`).
+    pub broker: PathBuf,
+    /// The module of the sample Dynamic Economy.
+    pub economy: PathBuf,
 }
 
 /// A folder for the mods of the checks. It is deleted at the end.
-struct Scratch(PathBuf);
+pub struct Scratch(PathBuf);
 
 impl Scratch {
-    fn new(name: &str) -> Result<Self, String> {
+    pub fn new(name: &str) -> Result<Self, String> {
         let folder = std::env::temp_dir().join(format!("kjk-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         std::fs::create_dir_all(&folder).map_err(|why| why.to_string())?;
@@ -42,7 +49,12 @@ impl Scratch {
     }
 
     /// Writes a mod with this manifest and these files, and gives its folder.
-    fn with(&self, id: &str, manifest: &str, files: &[(&str, &[u8])]) -> Result<PathBuf, String> {
+    pub fn with(
+        &self,
+        id: &str,
+        manifest: &str,
+        files: &[(&str, &[u8])],
+    ) -> Result<PathBuf, String> {
         let folder = self.0.join(id);
         let text = format!(
             "[mod]\nid = \"{id}\"\nname = \"{id}\"\nversion = \"1.0.0\"\ngame = \"tsl\"\nengine_api = \"0.2\"\n{manifest}"
@@ -56,11 +68,17 @@ impl Scratch {
         Ok(folder)
     }
 
+    pub fn folder(&self) -> &Path {
+        &self.0
+    }
+
     /// A mod whose only file is a script.
-    fn script(&self, id: &str, manifest: &str, script: &str) -> Result<PathBuf, String> {
+    pub(crate) fn script(&self, id: &str, manifest: &str, script: &str) -> Result<PathBuf, String> {
         let has_components = manifest.contains("[components.");
+        // The mods of a profile share 4,096 bytes for what every player's game knows, and one
+        // check has 40 mods.
         let manifest = format!(
-            "tier = 2\n[capabilities]\nkv = true\nscripts = true\ncomponents = {has_components}\n[kv]\nmax_bytes = 4096\nmax_keys = 64\nall_peers_max_bytes = 512\n{manifest}"
+            "tier = 2\n[capabilities]\nkv = true\nscripts = true\ncomponents = {has_components}\n[kv]\nmax_bytes = 4096\nmax_keys = 64\nall_peers_max_bytes = 100\n{manifest}"
         );
         self.with(id, &manifest, &[("main.rhai", script.as_bytes())])
     }
@@ -72,39 +90,103 @@ impl Drop for Scratch {
     }
 }
 
-/// What a profile with the mods in `roots` puts into a world, as the game does it.
-fn opened(roots: &[PathBuf]) -> Result<ProfileMods, String> {
-    let entries = (roots.iter().enumerate())
-        .map(|(nth, root)| {
-            Ok(record::ModEntry {
-                manifest: record::ModManifest::from_file(&root.join("mod.toml"))?,
-                root: root.clone(),
-                profile_index: Some(nth),
-            })
+/// The drawing module of a mod, which runs as in the game.
+pub struct Screen {
+    guest: wasm_host::ViewGuest,
+    /// The keys that the module has written, each with its value as a text.
+    pub keys: BTreeMap<String, String>,
+    /// Where the module put the camera in the last frame.
+    pub camera: Option<CraftCamera>,
+    /// What the last frame cost.
+    pub fuel: u64,
+}
+
+impl Screen {
+    /// The module that `[view_wasm]` names in the manifest of the mod in `root`.
+    pub fn of(root: &Path) -> Result<Screen, String> {
+        let manifest: record::ModManifest = record::ModSource::open(root)?.manifest()?;
+        let section = (manifest.view_wasm.as_ref()).ok_or("the mod has no `[view_wasm]`")?;
+        let bytes = record::read_view_wasm_module(&manifest.id, root, section)?;
+        let requires = &manifest.requires_interfaces;
+        let validated = mod_hooks::validated_view(&manifest.id, &bytes, requires)?;
+        let compiled = wasm_host::CompiledView::compile(mod_hooks::shared_host()?, &validated)
+            .map_err(|fault| fault.to_string())?;
+        let config = wasm_host::ViewGuestConfig {
+            mod_id: manifest.id.clone(),
+            components: section.components.clone(),
+            ..Default::default()
+        };
+        let guest =
+            wasm_host::ViewGuest::new(compiled, config).map_err(|fault| fault.to_string())?;
+        Ok(Screen {
+            guest,
+            keys: BTreeMap::new(),
+            camera: None,
+            fuel: 0,
         })
-        .collect::<Result<Vec<_>, String>>()?;
-    let solved = record::solve_order(&entries, None).map_err(|why| why.to_string())?;
-    let mods = &solved.mods;
-    let indices = record::sim_mod_indices(mods);
-    let inputs = mod_hooks::resolve_inputs_with_indices(mods, &indices)?;
-    let components = mod_hooks::resolve_components_with_indices(mods, &indices)?;
-    let mirrors = mod_hooks::resolve_mirrors_with_indices(mods, &indices);
-    let modules = mod_hooks::wasm_mods_with_indices(mods, &indices)?;
-    let interop = Interop::of(mods, &indices, &components)?;
-    mod_hooks::hooks_of_full_with_mirrors(
-        &rules::RuleBook::defaults(),
-        &modules,
-        &|_, _| None,
-        [7; 32],
-        &inputs,
-        &components,
-        &mirrors,
-    )?
-    .with_state_metadata(
-        mod_hooks::resolve_kv_specs(mods, &indices)?,
-        mod_hooks::saved_mod_records(mods, &indices, &Default::default()),
-    )
-    .with_interop(interop)
+    }
+
+    /// Draws a frame. A place in the area is drawn at its first two numbers, and everything is in
+    /// front of the camera.
+    pub fn draw(&mut self, snapshot: &sim::Snapshot, shown: Shown) -> Result<(), String> {
+        let mut input = wasm_host::ViewFrameInput {
+            sim_tick: snapshot.tick,
+            info: ViewFrameInfo {
+                view_ms: snapshot.time_ms,
+                dt_secs: 1.0 / 60.0,
+                ..Default::default()
+            },
+            projector: Some(Arc::new(|at: [f32; 3]| {
+                Some(ViewScreenPoint {
+                    x: at[0],
+                    y: at[1],
+                    depth: 1.0,
+                    flags: screen_flags::IN_FRONT,
+                    ..Default::default()
+                })
+            })),
+            ..Default::default()
+        };
+        shown.add_rows(&mut input.components, snapshot);
+        input.vehicles = Some(Arc::new(shown));
+        let output = match self.guest.step(Arc::new(input)) {
+            wasm_host::ViewStepResult::Ok(output) => output,
+            wasm_host::ViewStepResult::Fault(fault) => return Err(fault.to_string()),
+            wasm_host::ViewStepResult::Disabled => return Err("the module is turned off".into()),
+        };
+        for key in &output.bus_removals {
+            self.keys.remove(key);
+        }
+        let texts = (output.bus_writes.into_iter()).map(|(key, value)| (key, as_text(value)));
+        self.keys.extend(texts);
+        (self.camera, self.fuel) = (output.craft_camera, output.fuel_used);
+        Ok(())
+    }
+
+    /// What the module wrote to `key` the last time.
+    pub fn key(&self, key: &str) -> &str {
+        self.keys.get(key).map_or("", String::as_str)
+    }
+}
+
+fn as_text(value: wasm_host::ViewBusValue) -> String {
+    use wasm_host::ViewBusValue as Value;
+    match value {
+        Value::Bool(is) => is.to_string(),
+        Value::Int(number) => number.to_string(),
+        Value::Float(number) => number.to_string(),
+        Value::Ratio(part, whole) => format!("{part}/{whole}"),
+        Value::Text(text) => text,
+        Value::Color(color) => format!("{color:?}"),
+        Value::Icon(icon) => icon.unwrap_or_default(),
+        Value::Vec2 { x, y, visible } if visible => format!("{x:.0},{y:.0}"),
+        Value::Vec2 { .. } => "hidden".into(),
+    }
+}
+
+/// What a profile with the mods in `roots` puts into a world, as the game does it.
+pub(crate) fn opened(roots: &[PathBuf]) -> Result<ProfileMods, String> {
+    mod_hooks::opened(roots, &rules::RuleBook::defaults())
 }
 
 /// A world with one player and the mods.
@@ -285,35 +367,141 @@ fn limits(scratch: &Scratch) -> Result<(bool, String), String> {
     let roots = (names.iter())
         .map(|name| scratch.script(name, manifest, COUNTS))
         .collect::<Result<Vec<_>, _>>()?;
-    let sent = 300;
-    let flood = |roots: &[PathBuf]| -> Result<(Vec<(u64, u64)>, SnapshotHash), String> {
+    /// How many events each mod received at the end, how many ticks it took, and the most calls
+    /// in one of them.
+    #[derive(PartialEq, Debug)]
+    struct Flooded {
+        received: Vec<u64>,
+        ticks: u32,
+        most: u64,
+        hash: SnapshotHash,
+    }
+    let flood = |roots: &[PathBuf], sent: u32, reloads: bool| -> Result<Flooded, String> {
         let mut run = Run::new(roots)?;
         for _ in 0..sent {
             run.queue(ENGINE, "flood.water", b"", [None, None]);
         }
-        run.step();
-        run.step();
-        let costs = run.world.mod_costs();
-        let counts = costs
-            .iter()
-            .map(|cost| (cost.events.received, cost.events.dropped));
-        Ok((counts.collect(), run.hash()))
+        let counts = |run: &Run| -> Vec<u64> {
+            let costs = run.world.mod_costs();
+            costs.iter().map(|cost| cost.events.received).collect()
+        };
+        let mut before = 0;
+        let mut flooded = Flooded {
+            received: Vec::new(),
+            ticks: 0,
+            most: 0,
+            hash: run.hash(),
+        };
+        for nth in 0..1_000 {
+            run.step();
+            let now: u64 = counts(&run).iter().sum();
+            match now == before {
+                // The first tick can only bring the events into the queue.
+                true if nth == 0 => continue,
+                true => break,
+                false => {}
+            }
+            flooded.ticks += 1;
+            flooded.most = flooded.most.max(now - before);
+            before = now;
+            if reloads && nth == 3 {
+                // A loaded game counts from the beginning again.
+                run.reload()?;
+                before = 0;
+            }
+        }
+        flooded.received = counts(&run);
+        flooded.hash = run.hash();
+        Ok(flooded)
     };
-    let (alone, _) = flood(&roots[..1])?;
-    let (all, hash) = flood(&roots)?;
-    let (again, same) = flood(&roots)?;
-    let received: u64 = all.iter().map(|(received, _)| received).sum();
-    let is_whole = all
-        .iter()
-        .all(|(received, dropped)| received + dropped == sent);
+    let (few, many) = (300, MOST_WAITING_EVENTS as u32 + 300);
+    let alone = flood(&roots[..1], few, false)?;
+    let all = flood(&roots, few, false)?;
+    let again = flood(&roots, few, false)?;
+    let loaded = flood(&roots, few, true)?;
+    let flooded = flood(&roots[..1], many, false)?;
+    // A call counts at least `CALL_COST`, so this many are begun before the fuel is used up.
+    let begun = MOST_FUEL_OF_EVENTS.div_ceil(script_host::limits::CALL_COST);
+    let most_received = MOST_WAITING_EVENTS as u64 + begun;
     Ok((
-        alone == [(MOST_EVENTS_OF_MOD as u64, sent - MOST_EVENTS_OF_MOD as u64)]
-            && received == MOST_EVENTS_OF_ALL as u64
-            && is_whole
-            && (all.clone(), hash) == (again, same),
+        alone.received == [u64::from(few)]
+            && alone.ticks > 1
+            && alone.most <= begun
+            && all.received == [u64::from(few); 5]
+            && all.most <= begun
+            && all == again
+            && all.hash == loaded.hash
+            && flooded.received[0] < u64::from(many)
+            && (MOST_WAITING_EVENTS as u64..=most_received).contains(&flooded.received[0]),
         format!(
-            "Of {sent} events in one tick one mod got {} and lost {}. Five mods got {received} together: {all:?}. A second run gave the same.",
-            alone[0].0, alone[0].1
+            "Of {few} events in one tick one mod got {:?} in {} ticks, at most {} in a tick. Five mods got {:?} in {} ticks, at most {} in a tick. A second run gave the same, and one with a loaded game ended with the same hash: {}. Of {many} events one mod got {:?}, because {MOST_WAITING_EVENTS} can wait.",
+            alone.received,
+            alone.ticks,
+            alone.most,
+            all.received,
+            all.ticks,
+            all.most,
+            all.hash == loaded.hash,
+            flooded.received
+        ),
+    ))
+}
+
+/// One event that more mods hear than there is fuel for in a tick. The others hear it in the next
+/// ticks, before every event that came later, and nobody hears it twice.
+fn half_heard(scratch: &Scratch) -> Result<(bool, String), String> {
+    const LISTENS: &str = r#"
+fn on_event(ctx) {
+    let all = kv_get("all");
+    kv_set("all", (if all == () { "" } else { all }) + ctx.data["nth"]);
+}
+"#;
+    let manifest = "[scripts]\nentry = \"main.rhai\"\n[events.subscribe]\n\"call.*\" = true\n";
+    let names: Vec<String> = (0..40).map(|nth| format!("mod-{nth:02}")).collect();
+    let roots = (names.iter())
+        .map(|name| scratch.script(name, manifest, LISTENS))
+        .collect::<Result<Vec<_>, _>>()?;
+    let told = |run: &mut Run, nth: &str| {
+        run.queue(ENGINE, "call.all", &facts(&[("nth", nth)]), [None, None]);
+    };
+    let heard = |run: &Run| -> Vec<String> {
+        let text = |name: &String| match run.value(name, "all") {
+            Some(KvValue::Str(text)) => text.clone(),
+            _ => String::new(),
+        };
+        names.iter().map(text).collect()
+    };
+    let listen = |reloads: bool| -> Result<_, String> {
+        let mut run = Run::new(&roots)?;
+        told(&mut run, "a");
+        let mut course = Vec::new();
+        for nth in 0..20 {
+            // More events come while the first one is on its way.
+            match nth {
+                1 => told(&mut run, "b"),
+                2 => told(&mut run, "c"),
+                _ => {}
+            }
+            run.step();
+            course.push(heard(&run).iter().map(String::len).sum::<usize>());
+            if reloads && nth % 2 == 0 {
+                run.reload()?;
+            }
+        }
+        Ok((course, heard(&run), run.hash(), run.last.authority_hash()))
+    };
+    let once = listen(false)?;
+    let again = listen(false)?;
+    let loaded = listen(true)?;
+    let (course, all, ..) = &once;
+    let is_split = course[0] > 0 && course[0] < names.len();
+    Ok((
+        is_split && all.iter().all(|text| text == "abc") && once == again && once == loaded,
+        format!(
+            "Of 40 mods that hear three events, these many calls were done after each tick: {course:?}. All heard them once and in their order: {}. A second run was the same: {}, and so was one that was loaded in every second tick: {}",
+            all.iter().all(|text| text == "abc"),
+            once == again,
+            once == loaded
         ),
     ))
 }
@@ -410,6 +598,37 @@ fn on_event(ctx) {
     ))
 }
 
+/// Every function of a script sees the constants at its top, unless something else in the function
+/// has the same name.
+fn constants(scratch: &Scratch) -> Result<(bool, String), String> {
+    let manifest = "[scripts]\nentry = \"main.rhai\"\n";
+    let script = r#"
+const REWARD = 40;
+const NAMES = #{ first: "one", list: [1, 2, 3] };
+const nth = 100;
+
+fn deep(step) { if step == 0 { REWARD } else { deep(step - 1) } }
+fn own(REWARD) { REWARD + 1 }
+fn sum() { let all = 0; for nth in 0..4 { all += nth; } all }
+fn caught() { try { throw "x"; } catch (nth) { return nth; } }
+fn reads() { NAMES.first + NAMES.list.len() }
+fn changes() { try { REWARD = 1; } catch { return "refused"; } "changed" }
+
+fn on_event(ctx) {
+    kv_set("said", `${deep(3)} ${own(1)} ${sum()} ${caught()} ${reads()} ${changes()} ${REWARD}`);
+}
+"#;
+    let root = scratch.script("namer", manifest, script)?;
+    let mut run = Run::new(&[root])?;
+    run.tell(0, "test.any", b"", [None, None]);
+    let said = run.value("namer", "said").cloned();
+    let fault = run.costs_of("namer")?.events.last_fault;
+    Ok((
+        said == Some(KvValue::Str("40 2 6 x one3 refused 40".into())),
+        format!("the script said {said:?}, and the last fault is {fault:?}"),
+    ))
+}
+
 fn services(scratch: &Scratch, modules: &Modules) -> Result<(bool, String), String> {
     let mut run = Run::new(&relays(scratch, &modules.relay, 5)?)?;
     let mut ask = |topic: &str, list: &str| {
@@ -467,6 +686,39 @@ fn kill(run: &mut Run, nth: u32) {
     let payload = facts(&[("tag", "bounty_target_taris")]);
     let actors = [Some(SimId(900 + nth)), Some(run.player)];
     run.tell(ENGINE, "character.died", &payload, actors);
+}
+
+/// What a call of the mod's functions takes on average, for the person who sets the numbers of
+/// fuel. The fuel is what the limits for all mods together count, with the call itself.
+pub fn cost_of_call(of: &ModCost, is_script: bool) -> String {
+    let calls = of.cost.calls.max(1);
+    let fuel = if is_script {
+        use script_host::limits::{CALL_COST, OP_COST, TIER2_OP_FUEL_WEIGHT};
+        calls * CALL_COST + of.cost.fuel / TIER2_OP_FUEL_WEIGHT * OP_COST
+    } else {
+        calls * mod_abi::interop::FUEL_CALL + of.cost.fuel
+    };
+    format!(
+        "{}: {} calls, {} fuel and {:.1} µs for a call, {:.3} ns for a unit",
+        of.mod_id,
+        of.cost.calls,
+        fuel / calls,
+        of.cost.nanos as f64 / calls as f64 / 1e3,
+        of.cost.nanos as f64 / fuel as f64
+    )
+}
+
+/// What a call of the Bounty Board and of Bounty Prices takes.
+pub fn cost_of_samples(modules: &Modules) -> Result<String, String> {
+    let scratch = Scratch::new("costs")?;
+    let mut run = Run::new(&samples(&scratch, modules)?)?;
+    for nth in 0..400 {
+        kill(&mut run, nth);
+    }
+    let lines: Vec<String> = (run.world.mod_costs().iter())
+        .map(|of| cost_of_call(of, of.mod_id == "bounty-board"))
+        .collect();
+    Ok(lines.join("\n  "))
 }
 
 fn bounties(scratch: &Scratch, modules: &Modules) -> Result<(bool, String), String> {
@@ -554,7 +806,7 @@ fn conditions(scratch: &Scratch, modules: &Modules) -> Result<(bool, String), St
 }
 
 /// Why a profile with these mods is refused.
-fn refusal(roots: &[PathBuf]) -> Result<String, String> {
+pub(crate) fn refusal(roots: &[PathBuf]) -> Result<String, String> {
     match opened(roots) {
         Ok(_) => Err("the profile was not refused".to_string()),
         Err(why) => Ok(why),
@@ -614,7 +866,9 @@ pub fn probes(modules: &Modules) -> Checks {
     };
     run("filters of events", &filters);
     run("limits of events", &limits);
+    run("an event that many mods hear", &half_heard);
     run("a native host reads every event", &native);
+    run("constants of a script", &constants);
     run("the functions of a module", &|scratch| {
         functions(scratch, modules)
     });

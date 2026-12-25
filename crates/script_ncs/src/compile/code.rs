@@ -91,6 +91,8 @@ struct Exit {
 struct Scope<'a> {
     file: String,
     catalog: &'a Catalog,
+    /// The routines and constants that kjk adds, in a script that includes them.
+    kjk: Option<&'static Catalog>,
     structs: BTreeMap<String, Vec<(Ty, String)>>,
     /// The user's constants (`const` globals with a literal value, and
     /// `#define`s), by name.
@@ -357,7 +359,8 @@ impl Writer<'_, '_> {
                     "OBJECT_INVALID" => return Ok(self.constant(Const::Object(1), Ty::Object)),
                     _ => {}
                 }
-                let Some(constant) = self.scope.catalog.constant_named(name) else {
+                let own = self.scope.kjk.and_then(|kjk| kjk.constant_named(name));
+                let Some(constant) = own.or_else(|| self.scope.catalog.constant_named(name)) else {
                     if self.scope.unread_defines.contains(name) {
                         return self.error(format!(
                             "{name} is a #define that is not one number or one string"
@@ -621,8 +624,15 @@ impl Writer<'_, '_> {
             self.top = before;
             return Ok(ret);
         }
-        let Some(routine) = self.scope.catalog.routine_named(name).cloned() else {
-            return self.error(format!("{name} is no function"));
+        let own = self.scope.kjk.and_then(|kjk| kjk.routine_named(name));
+        let routine = own.or_else(|| self.scope.catalog.routine_named(name));
+        let Some(routine) = routine.cloned() else {
+            // A script that forgot the line would not know why.
+            let is_own = crate::kjk::catalog().routine_named(name).is_some();
+            return self.error(match is_own {
+                true => format!("{name} needs the line #include \"{}\"", crate::kjk::INCLUDE),
+                false => format!("{name} is no function"),
+            });
         };
         let params: Vec<Param> = routine
             .params
@@ -1092,6 +1102,7 @@ pub(super) fn program(
     let mut scope = Scope {
         file: name.to_string(),
         catalog,
+        kjk: None,
         structs: BTreeMap::new(),
         constants: constants
             .iter()
@@ -1114,7 +1125,11 @@ pub(super) fn program(
             what,
         };
         match item {
-            Item::Include(..) => {}
+            Item::Include(_, include) => {
+                if include == crate::kjk::INCLUDE {
+                    scope.kjk = Some(crate::kjk::catalog());
+                }
+            }
             Item::Define(name, value) => match define_value(value) {
                 Some(value) => {
                     scope.constants.insert(name.clone(), value);

@@ -32,9 +32,12 @@ fn main() -> ExitCode {
         ("whole tick", &battle.ticks),
         ("  the snapshot", &battle.snapshots),
         ("  its hash", &battle.hashes),
+        ("copy to save", &battle.copies),
+        ("its commit", &battle.commits),
     ] {
         let [mean, middle, slow] = spread(times);
         println!("{name:<16} {mean:>6.2}  {middle:>6.2}  {slow:>6.2}");
     }
+    println!("A commit has {:.0} KB.", battle.written / 1_000.0);
     ExitCode::SUCCESS
 }

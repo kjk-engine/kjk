@@ -57,7 +57,7 @@ fn known(fight: &mut Fight) -> Result<Vec<SensorContact>, String> {
     Ok(fight.drive.snapshot()?.contacts.of(own).to_vec())
 }
 
-fn known_of(fight: &mut Fight, other: SimId) -> Result<Option<SensorContact>, String> {
+pub(crate) fn known_of(fight: &mut Fight, other: SimId) -> Result<Option<SensorContact>, String> {
     let known = known(fight)?;
     Ok(known.into_iter().find(|contact| contact.craft == other))
 }

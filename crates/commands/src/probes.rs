@@ -709,36 +709,40 @@ fn cheat_orders() -> Result<String, String> {
                     speed: 127,
                 }))]),
             ),
-            ("travel stop", travel(TravelOrder::Stop)),
-            ("travel cruise", travel(TravelOrder::Go(Goal::Cruise(None)))),
             (
-                "travel cruise Dantooine",
+                "skiptime 480",
+                Ok(vec![Effect::Order(Action::SkipTime { seconds: 28_800 })]),
+            ),
+            ("voyage stop", travel(TravelOrder::Stop)),
+            ("voyage cruise", travel(TravelOrder::Go(Goal::Cruise(None)))),
+            (
+                "voyage cruise Dantooine",
                 travel(TravelOrder::Go(Goal::Cruise(Some(sim::InternId::of(
                     "kjk.space:body/dantooine",
                 ))))),
             ),
             (
-                "travel jump tatooine",
+                "voyage jump tatooine",
                 travel(TravelOrder::Go(Goal::Jump(sim::InternId::of(
                     "kjk.space:body/tatooine",
                 )))),
             ),
             (
-                "travel jump",
-                Err("Say where the ship jumps to, such as travel jump tatooine.".into()),
+                "voyage jump",
+                Err("Say where the ship jumps to, such as voyage jump tatooine.".into()),
             ),
             (
-                "travel land dantooine_courtyard",
+                "voyage land dantooine_courtyard",
                 travel(TravelOrder::Go(Goal::Land(sim::InternId::of(
                     "kjk.space:site/dantooine_courtyard",
                 )))),
             ),
             (
-                "travel land",
-                Err("Say where the ship lands, such as travel land dantooine_courtyard.".into()),
+                "voyage land",
+                Err("Say where the ship lands, such as voyage land dantooine_courtyard.".into()),
             ),
-            ("travel launch", travel(TravelOrder::Go(Goal::Launch))),
-            ("travel jump hoth", Err("Unknown place \"hoth\".".into())),
+            ("voyage launch", travel(TravelOrder::Go(Goal::Launch))),
+            ("voyage jump hoth", Err("Unknown place \"hoth\".".into())),
             (
                 "vehicle courier ace",
                 Err("Unknown pilot \"ace\".".into()),

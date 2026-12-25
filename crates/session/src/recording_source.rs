@@ -336,4 +336,12 @@ impl<S: Source + ?Sized> Source for RecordingSource<'_, S> {
     fn saber_styles(&self) -> Vec<StyleRow> {
         self.inner.saber_styles()
     }
+
+    fn mod_creatures(&self) -> Vec<String> {
+        self.inner.mod_creatures()
+    }
+
+    fn mod_scripts(&self) -> Vec<String> {
+        self.inner.mod_scripts()
+    }
 }

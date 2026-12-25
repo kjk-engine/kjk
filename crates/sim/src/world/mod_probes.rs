@@ -1,0 +1,1787 @@
+//! Checks of what mods do with a campaign: tables, systems at a fixed rate, trades, purses,
+//! prices and the clock. The mods here are native code, so that the checks need neither the
+//! script engine nor the WASM host.
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+use sim_core::campaign::{
+    Approval, Good, Leg, Owner, PurseId, Request, SessionRules, Trade, TradeApprover, Whereabouts,
+    credits,
+};
+use sim_core::cold_cx::{ColdCx, DeferredModEvent, KvNamespaceSpec, KvSync, KvValue};
+use sim_core::events::{EventSubscription, fact, topics};
+use sim_core::hooks::HookKey;
+use sim_core::prices::{PriceAsk, PriceHook, PriceRow, PriceSource};
+use sim_core::systems::{
+    self, Cadence, Called, Cursor, MOST_FUEL_OF_CALL, System, SystemHook, SystemTally, Work,
+};
+use sim_core::tables::{KeyKind, RowSize, TableSpec, Tables};
+use sim_core::{CellId, SimId, SimRng};
+
+use super::SimWorld;
+use crate::action::Action;
+use crate::hooks::{Hooks, ModHooks};
+use crate::input::{Command, Seat};
+use crate::inventory::{Catalog, ItemFacts, PARTY, Terms};
+use crate::module::{ObjectData, ObjectKind, Placement};
+use crate::notice::Notice;
+use crate::probe::{Checks, check};
+use crate::script::mods::{HELD, refusals};
+use crate::{CellFrame, Guests, Level, Snapshot, StepReason, TickInput, Universe, WorldConfig};
+
+pub fn probes() -> Checks {
+    vec![
+        ("tables keep their rows in order", tables()),
+        ("two cells change one table", merged_tables()),
+        ("systems run at their rates", rates()),
+        ("work that goes on", long_work()),
+        ("too much work waits", crowded()),
+        ("trades of mods", trades()),
+        ("a project approves trades", approved_trades()),
+        ("a database that answers late", late_answers()),
+        ("one purse and six purses", purses()),
+        ("prices of mods", prices()),
+        ("events of items and shops", item_events()),
+        ("creatures and quests of mods", encounters()),
+        ("time goes forward", skipped()),
+        ("players in two areas", two_areas()),
+        ("a save with large tables", large_tables()),
+    ]
+}
+
+/// The routines that the requests of mods use.
+const CATALOG: &str = r#"
+// 0
+void AddJournalQuestEntry(string szPlotID, int nState, int bAllowOverrideHigher=FALSE);
+// 1
+void DestroyObject(object oDestroy, float fDelay=0.0f, int bNoFade = FALSE, float fDelayUntilFade = 0.0f);
+"#;
+const TICK_MS: u32 = 8;
+const MOD: &str = "probe.trader";
+const STORE: &str = "shop";
+/// What a blade is worth.
+const BLADE: u32 = 100;
+
+fn catalog() -> Catalog {
+    let item = |template: &str, cost, stacking| ItemFacts {
+        cost,
+        stacking,
+        ..ItemFacts::plain(template)
+    };
+    Catalog::new([
+        item("blade", BLADE, 1),
+        item("medpac", 10, 10),
+        item("gem", 40, 100),
+    ])
+}
+
+/// The proving ground with a store beside the entry.
+fn shop() -> Result<Level, String> {
+    let ground = crate::determinism::proving_ground();
+    let mut data = (**ground.module().ok_or("the ground has no module")?).clone();
+    let at = data.entry.position;
+    data.placements.push(Placement::Own(ObjectData {
+        template: STORE.to_string(),
+        ..ObjectData::bare(ObjectKind::Store, STORE, [at[0] + 2.0, at[1], at[2]])
+    }));
+    let creature = ObjectData {
+        sheet: Some(crate::combat::Sheet::dev_soldier()),
+        template: "thug".to_string(),
+        ..ObjectData::bare(ObjectKind::Creature, "thug", [0.0; 3])
+    };
+    let creature = (creature.template.clone(), Arc::new(creature));
+    let library = crate::probe::library(CATALOG, [] as [(&str, _); 0])
+        .with_items(catalog())
+        .with_creatures([creature].into_iter().collect());
+    Ok(ground
+        .with_module(data)
+        .with_scripts(library)
+        .with_stage_plugins(Vec::new()))
+}
+
+/// What the check and its mod tell each other.
+#[derive(Default)]
+struct Desk {
+    /// What the mod asks for in its next run.
+    asks: Mutex<Vec<Request>>,
+    /// The events that it heard: the topic and the facts.
+    heard: Mutex<Vec<(String, String)>>,
+    /// The seconds of the time skips that it heard of.
+    skips: Mutex<Vec<u32>>,
+    /// The characters and things that it looks for, by their tag, and what it found of each.
+    looks: Mutex<Vec<(String, Vec<Whereabouts>)>>,
+}
+
+impl Desk {
+    fn ask(&self, request: Request) {
+        self.asks.lock().expect("no check panicked").push(request);
+    }
+
+    fn heard(&self) -> Vec<(String, String)> {
+        std::mem::take(&mut self.heard.lock().expect("no check panicked"))
+    }
+}
+
+/// The mod's system.
+struct Asker(Arc<Desk>);
+
+impl SystemHook for Asker {
+    fn run(&self, work: Work, _: Cursor, _: u64, cx: &mut ColdCx<'_>) -> Called {
+        if let Work::Skip { seconds } = work {
+            self.0
+                .skips
+                .lock()
+                .expect("no check panicked")
+                .push(seconds);
+        }
+        for (tag, found) in &mut *self.0.looks.lock().expect("no check panicked") {
+            let campaign = cx.campaign().expect("a system can read the campaign");
+            let all = (0..).map_while(|nth| campaign.find(tag, nth));
+            *found = all.filter_map(|id| campaign.whereabouts(id)).collect();
+        }
+        let asks = std::mem::take(&mut *self.0.asks.lock().expect("no check panicked"));
+        let done = asks.into_iter().try_for_each(|request| cx.request(request));
+        Called {
+            fuel: 1_000,
+            more: done.map(|()| None),
+        }
+    }
+}
+
+type MakesHooks = Arc<dyn Fn() -> Hooks + Send + Sync>;
+
+/// A profile whose hooks a check makes.
+struct Profile(MakesHooks);
+
+impl ModHooks for Profile {
+    fn hooks(&self) -> Hooks {
+        (self.0)()
+    }
+
+    fn digest(&self) -> [u8; 32] {
+        [0x5A; 32]
+    }
+}
+
+/// The hooks of the mod that asks for what the desk has and writes down what it hears.
+fn asking(desk: &Arc<Desk>, session: SessionRules) -> Hooks {
+    let mut hooks = Hooks::default();
+    hooks.mod_ids.insert(0, MOD.to_string());
+    hooks.session = session;
+    hooks.systems.push(System {
+        mod_index: 0,
+        mod_id: MOD.to_string(),
+        cadence: Cadence::EveryTick,
+        run_in_dialogue: true,
+        on_time_advance: true,
+        hook: Arc::new(Asker(Arc::clone(desk))),
+    });
+    let ears = Arc::clone(desk);
+    hooks.event_hooks.push(EventSubscription {
+        key: HookKey {
+            priority: 0,
+            mod_index: 0,
+            entry: 0,
+        },
+        mod_id: MOD.to_string(),
+        topic_filter: "*".to_string(),
+        hook: Box::new(
+            move |event: &DeferredModEvent, _: u16, _: &mut ColdCx<'_>| {
+                let facts = String::from_utf8_lossy(&event.payload)
+                    .trim()
+                    .replace('\n', " ");
+                let mut heard = ears.heard.lock().expect("no check panicked");
+                heard.push((event.topic.clone(), facts));
+                Ok(())
+            },
+        ),
+    });
+    hooks
+}
+
+/// A game with a shop and some players. The checks of the session layer use it too.
+pub struct Game {
+    pub world: SimWorld,
+    level: Level,
+    desk: Arc<Desk>,
+    pub tick: u64,
+    seats: u8,
+    pub players: Vec<SimId>,
+    pub store: SimId,
+    pub last: Snapshot,
+    told: Vec<(Seat, Notice)>,
+}
+
+impl Game {
+    fn new(seats: u8, session: SessionRules) -> Result<Self, String> {
+        let desk = Arc::new(Desk::default());
+        let of = Arc::clone(&desk);
+        Self::with(seats, desk, Arc::new(move || asking(&of, session)))
+    }
+
+    fn with(seats: u8, desk: Arc<Desk>, hooks: MakesHooks) -> Result<Self, String> {
+        Self::of_mods(seats, desk, Arc::new(Profile(hooks)))
+    }
+
+    /// A game with the mods of a profile.
+    pub fn with_mods(seats: u8, mods: Arc<dyn ModHooks>) -> Result<Self, String> {
+        Self::of_mods(seats, Arc::default(), mods)
+    }
+
+    fn of_mods(seats: u8, desk: Arc<Desk>, mods: Arc<dyn ModHooks>) -> Result<Self, String> {
+        let level = shop()?.with_mods(Some(mods));
+        let config = WorldConfig {
+            seats,
+            guests: Guests::Avatars,
+            ..WorldConfig::one_seat()
+        };
+        let mut world = SimWorld::new(config, level.clone()).map_err(|why| why.to_string())?;
+        let mut state = world.script_state().clone();
+        state.gold = 1_000;
+        world.set_script_state(state);
+        let mut game = Self {
+            last: world.snapshot(),
+            world,
+            level,
+            desk,
+            tick: 0,
+            seats,
+            players: Vec::new(),
+            store: SimId(0),
+            told: Vec::new(),
+        };
+        game.step([]);
+        let objects = crate::Instances::in_snapshot(game.world.level(), &game.last);
+        let is_store = |entity: &&crate::EntityState| {
+            let data = objects.of_entity(entity);
+            data.is_some_and(|data| data.tag == STORE)
+        };
+        let entities = &game.last.entities;
+        game.store = entities
+            .iter()
+            .find(is_store)
+            .ok_or("there is no store")?
+            .id;
+        game.players = (0..seats)
+            .filter_map(|seat| Some(game.last.body(Seat(seat))?.id))
+            .collect();
+        if game.players.len() != usize::from(seats) {
+            return Err(format!(
+                "only {} of {seats} players are there",
+                game.players.len()
+            ));
+        }
+        // The mod heard that the players came.
+        game.desk.heard();
+        Ok(game)
+    }
+
+    pub fn step<const N: usize>(&mut self, actions: [(u8, Action); N]) {
+        self.tick += 1;
+        let mut input = TickInput::default();
+        for seat in 0..self.seats {
+            input.insert(Seat(seat), Command::default());
+        }
+        for (seat, action) in actions {
+            input.act(Seat(seat), action);
+        }
+        let reason = StepReason::Authority;
+        self.last = crate::step(&mut self.world, self.tick, &input, TICK_MS, reason);
+        self.told.extend(self.world.take_notices());
+    }
+
+    /// A step with actions of the host.
+    fn act(&mut self, actions: Vec<Action>) {
+        self.tick += 1;
+        let mut input = TickInput::default();
+        for seat in 0..self.seats {
+            input.insert(Seat(seat), Command::default());
+        }
+        for action in actions {
+            input.act(Seat(0), action);
+        }
+        let reason = StepReason::Authority;
+        self.last = crate::step(&mut self.world, self.tick, &input, TICK_MS, reason);
+        self.told.extend(self.world.take_notices());
+    }
+
+    pub fn steps(&mut self, count: u32) {
+        for _ in 0..count {
+            self.step([]);
+        }
+    }
+
+    /// Sends an event of the engine with these facts and actors, and goes on for one tick.
+    pub fn tell(&mut self, topic: &str, facts: &[(&str, &str)], actors: [Option<SimId>; 2]) {
+        let tick = self.tick;
+        let events = self.world.deferred_mod_events_mut();
+        let sequence = events.len() as u32;
+        events.push(DeferredModEvent {
+            emitter_mod_index: sim_core::events::ENGINE,
+            emitter_priority: sim_core::events::ENGINE_PRIORITY,
+            sequence,
+            tick,
+            cell: CellId::ROOT,
+            actors,
+            topic: topic.to_string(),
+            payload: sim_core::events::facts(facts),
+        });
+        self.step([]);
+    }
+
+    /// The character opens the store, which asks 110% and pays 50% of what an item is worth.
+    pub fn open_store(&mut self, player: SimId) {
+        let mut state = self.world.script_state().clone();
+        let terms = Terms {
+            markup: 110,
+            markdown: 50,
+            sells: true,
+            buys: true,
+        };
+        state.open_trade(player.0, self.store.0, terms, (0, 0));
+        self.world.set_script_state(state);
+    }
+
+    /// The bytes of the newest state that other players receive.
+    pub fn bytes_for_others(&self) -> usize {
+        let parts = self.last.split();
+        let shared = parts.shared().into_iter().map(|part| part.len());
+        parts.state(true).len() + shared.sum::<usize>()
+    }
+
+    /// Puts items into the hands of a holder.
+    pub fn give(
+        &mut self,
+        holder: u32,
+        template: &str,
+        count: u16,
+        endless: bool,
+    ) -> Result<u32, String> {
+        let mut state = self.world.script_state().clone();
+        let made = state.make_item(&catalog(), template, holder, count, None);
+        let id = made.ok_or(format!("no {template}"))?.0;
+        if endless && let Some(mut item) = state.items.get_mut(&id) {
+            item.infinite = true;
+        }
+        self.world.set_script_state(state);
+        Ok(id)
+    }
+
+    /// How many of an item a holder has.
+    pub fn count(&self, holder: u32, template: &str) -> u32 {
+        let state = self.world.script_state();
+        let held = state.items.held_by(holder);
+        held.filter(|(_, item)| item.template == template)
+            .map(|(_, item)| u32::from(item.stack.max(1)))
+            .sum()
+    }
+
+    pub fn money(&self, owner: Owner) -> i64 {
+        self.world.script_state().money(PurseId::credits_of(owner))
+    }
+
+    /// The credits that the player can spend.
+    pub fn credits(&self, seat: u8) -> i32 {
+        self.last.goods.credits(Seat(seat))
+    }
+
+    /// Gives a character credits of its own, or the party when it has none of its own.
+    pub fn fund(&mut self, player: SimId, amount: i64) {
+        let mut state = self.world.script_state().clone();
+        let owner = match state.payer(player.0) {
+            PARTY => Owner::Group(0),
+            own => Owner::Holder(SimId(own)),
+        };
+        state.add_money(PurseId::credits_of(owner), amount);
+        self.world.set_script_state(state);
+    }
+
+    /// The game goes on from a save of this moment.
+    pub fn reload(&mut self) -> Result<(), String> {
+        let save = self.saved()?;
+        self.world = (save.world_as_saved(self.level.clone())).map_err(|why| why.to_string())?;
+        Ok(())
+    }
+
+    fn saved(&self) -> Result<crate::Save, String> {
+        let save = crate::Save {
+            hz: crate::TICK_HZ,
+            level: self.world.level().id(),
+            snapshot: self.last.clone(),
+            script: self.world.script_state().clone(),
+            stances: self.world.stance_ids(),
+            power_labels: self.world.power_labels(),
+            feat_labels: self.world.feat_labels(),
+            mods: self.world.saved_mods(),
+        };
+        crate::Save::decode(&save.encode()).map_err(|why| why.to_string())
+    }
+}
+
+fn money(from: Option<Owner>, to: Option<Owner>, amount: u32) -> Leg {
+    let good = Good::Money {
+        currency: credits(),
+        amount,
+    };
+    Leg { from, to, good }
+}
+
+fn items(from: Option<Owner>, to: Option<Owner>, template: &str, count: u16) -> Leg {
+    let template = template.to_string();
+    let good = Good::Items { template, count };
+    Leg { from, to, good }
+}
+
+fn spec(mod_id: &str, name: &str, key: KeyKind, value: RowSize, max_rows: u32) -> TableSpec {
+    TableSpec {
+        mod_id: mod_id.to_string(),
+        name: name.to_string(),
+        key,
+        value,
+        max_rows,
+    }
+}
+
+fn blake(bytes: &[u8]) -> [u8; 32] {
+    *blake3::hash(bytes).as_bytes()
+}
+
+/// A table against a plain map: random rows come, change and go.
+fn tables() -> Result<String, String> {
+    let specs = [spec("a", "rows", KeyKind::U64, RowSize::Most(40), 4_000)];
+    sim_core::tables::check_specs(&specs)?;
+    let mut tables = Tables::declared(&Tables::default(), &specs);
+    let mut model: BTreeMap<Vec<u8>, Vec<u8>> = BTreeMap::new();
+    let mut rng = SimRng::new(7, 1);
+    let (mut full, mut removed) = (0, 0);
+    for _ in 0..40_000 {
+        let key = u64::from(rng.below(6_000)).to_be_bytes().to_vec();
+        if rng.below(4) == 0 {
+            let was = tables.remove(0, &key).map_err(|why| format!("{why:?}"))?;
+            if was != model.remove(&key).is_some() {
+                return Err(format!("removing {key:?} said {was}"));
+            }
+            removed += u32::from(was);
+            continue;
+        }
+        let value: Vec<u8> = (0..rng.below(41)).map(|_| rng.below(256) as u8).collect();
+        match tables.set(0, &key, &value) {
+            Ok(()) => drop(model.insert(key, value)),
+            Err(sim_core::tables::TableError::Full) if model.len() == 4_000 => full += 1,
+            Err(why) => return Err(format!("a row of {} bytes: {why:?}", value.len())),
+        }
+    }
+    let table = tables.table(0).ok_or("no table")?;
+    let same = table
+        .from(&[])
+        .eq(model.iter().map(|(key, value)| (&**key, &**value)));
+    let middle = 3_000_u64.to_be_bytes();
+    let from = model.range(middle.to_vec()..);
+    let scans = (table.from(&middle)).eq(from.map(|(key, value)| (&**key, &**value)));
+    let mut bytes = Vec::new();
+    table.encode(&mut bytes);
+    let read =
+        sim_core::tables::Table::decode("a", "rows", &bytes).ok_or("it does not read back")?;
+    let digest = table.digest(blake);
+    let is_too_long =
+        tables.set(0, &middle, &[0; 41]).is_err() && tables.set(0, &[1; 4], &[]).is_err();
+    let table = tables.table(0).ok_or("no table")?;
+    // How long a lookup and a scan of 64 rows take.
+    let begun = Instant::now();
+    let mut found = 0_u64;
+    for key in 0..6_000_u64 {
+        found += u64::from(table.get(&key.to_be_bytes()).is_some());
+    }
+    let lookup = begun.elapsed().as_secs_f64() * 1e6 / 6_000.0;
+    let begun = Instant::now();
+    for key in 0..1_000_u64 {
+        found += table.from(&key.to_be_bytes()).take(64).count() as u64;
+    }
+    let scan = begun.elapsed().as_secs_f64() * 1e6 / 1_000.0;
+    check(
+        same && scans
+            && is_too_long
+            && table.len() as usize == model.len()
+            && read.digest(blake) == digest
+            && found > 0
+            && lookup < 20.0
+            && scan < 20.0,
+        format!(
+            "{} rows in {} pages are the same as in a map after 40,000 changes ({removed} removed, {full} refused by the full table). A lookup took less than 20 µs, and so did a scan of 64 rows.",
+            table.len(),
+            table.pages()
+        ),
+    )
+}
+
+/// Two cells change different rows of one table in one tick, and both changes stay.
+fn merged_tables() -> Result<String, String> {
+    let specs = [spec(
+        "a",
+        "rows",
+        KeyKind::Text(16),
+        RowSize::Fixed(4),
+        3_000,
+    )];
+    let mut base = Tables::declared(&Tables::default(), &specs);
+    let set = |tables: &mut Tables, row: u32, value: u32| {
+        let key = format!("row{row:05}");
+        let done = tables.set(0, key.as_bytes(), &value.to_le_bytes());
+        done.map_err(|why| format!("{why:?}"))
+    };
+    for row in 0..2_000 {
+        set(&mut base, row, row)?;
+    }
+    let (mut one, mut two) = (base.clone(), base.clone());
+    for row in (0..2_000).step_by(2) {
+        set(&mut one, row, 7)?;
+        set(&mut two, row + 1, 9)?;
+    }
+    set(&mut one, 2_500, 1)?;
+    two.remove(0, b"row00003")
+        .map_err(|why| format!("{why:?}"))?;
+    let mut merged = base.clone();
+    merged.merge(&base, &one);
+    merged.merge(&base, &two);
+    let table = merged.table(0).ok_or("no table")?;
+    let value = |row: u32| {
+        let value = table.get(format!("row{row:05}").as_bytes())?;
+        Some(u32::from_le_bytes(value.try_into().ok()?))
+    };
+    let is_right = (0..2_000).all(|row| match row {
+        3 => value(row).is_none(),
+        row => value(row) == Some(if row % 2 == 0 { 7 } else { 9 }),
+    });
+    let changed = Tables::changed_rows(&base, &one).len();
+    check(
+        is_right && value(2_500) == Some(1) && table.len() == 2_000 && changed == 1_001,
+        format!(
+            "{} rows after both cells, and {changed} changed rows in the first",
+            table.len()
+        ),
+    )
+}
+
+/// A system that counts its runs. A job takes `calls` calls.
+struct Counter {
+    calls: u32,
+    fuel: u64,
+}
+
+impl SystemHook for Counter {
+    fn run(&self, work: Work, cursor: Cursor, _: u64, cx: &mut ColdCx<'_>) -> Called {
+        let at = u32::from_le_bytes([cursor[0], cursor[1], cursor[2], cursor[3]]) + 1;
+        let key = match work {
+            Work::Period => "calls",
+            Work::Skip { .. } => "skip.calls",
+        };
+        let was = match cx.kv_get(KvSync::AuthorityOnly, key) {
+            Some(KvValue::Int(was)) => *was,
+            _ => 0,
+        };
+        let _ = cx.kv_set(KvSync::AuthorityOnly, key, KvValue::Int(was + 1));
+        let mut next = Cursor::default();
+        next[..4].copy_from_slice(&at.to_le_bytes());
+        let is_done = at >= self.calls;
+        if is_done {
+            let _ = cx.kv_set(KvSync::AuthorityOnly, "last", KvValue::Int(i64::from(at)));
+        }
+        Called {
+            fuel: self.fuel,
+            more: Ok((!is_done).then_some(next)),
+        }
+    }
+}
+
+fn system(index: u32, cadence: Cadence, calls: u32, fuel: u64) -> System {
+    System {
+        mod_index: index,
+        mod_id: format!("probe.s{index:02}"),
+        cadence,
+        run_in_dialogue: false,
+        on_time_advance: true,
+        hook: Arc::new(Counter { calls, fuel }),
+    }
+}
+
+/// A game in which only systems run.
+fn working(of: impl Fn() -> Vec<System> + Send + Sync + 'static) -> Result<Game, String> {
+    let hooks = move || {
+        let mut hooks = Hooks::default();
+        hooks.systems = of();
+        for system in &hooks.systems {
+            hooks
+                .mod_ids
+                .insert(system.mod_index, system.mod_id.clone());
+            hooks.kv_specs.push(KvNamespaceSpec {
+                mod_id: system.mod_id.clone(),
+                max_keys: 8,
+                max_bytes: 256,
+                all_peers_max_bytes: 0,
+                exported_prefixes: Vec::new(),
+                schema_version: 0,
+            });
+        }
+        hooks
+    };
+    Game::with(1, Arc::new(Desk::default()), Arc::new(hooks))
+}
+
+impl Game {
+    fn number(&self, index: u32, key: &str) -> i64 {
+        let kv = self.world.mod_kv();
+        match kv.get(&format!("probe.s{index:02}"), KvSync::AuthorityOnly, key) {
+            Some(KvValue::Int(value)) => *value,
+            _ => 0,
+        }
+    }
+
+    fn tally(&self, index: u32) -> SystemTally {
+        let costs = self.world.mod_costs();
+        let cost = costs.into_iter().find(|cost| cost.mod_index == index);
+        cost.map(|cost| cost.system).unwrap_or_default()
+    }
+}
+
+/// Six systems for two minutes, with a save in the middle.
+fn rates() -> Result<String, String> {
+    let of = || {
+        let cadences = Cadence::ALL.into_iter().zip(0..);
+        cadences
+            .map(|(cadence, index)| system(index, cadence, 1, 1_000))
+            .collect()
+    };
+    let run = |is_reloaded: bool| -> Result<(Vec<(&str, i64)>, crate::SnapshotHash), String> {
+        let mut game = working(of)?;
+        game.steps(7_000);
+        if is_reloaded {
+            game.reload()?;
+        }
+        game.steps(7_999);
+        let cadences = Cadence::ALL.into_iter().zip(0..);
+        let counts = cadences.map(|(cadence, index)| (cadence.name(), game.number(index, "calls")));
+        Ok((counts.collect(), game.last.authority_hash()))
+    };
+    let (counts, hash) = run(false)?;
+    let again = run(true)?;
+    let wanted = [
+        ("every_tick", 15_000),
+        ("hz25", 3_000),
+        ("hz5", 600),
+        ("hz1", 120),
+        ("minute", 2),
+        ("event_only", 0),
+    ];
+    let count = |name: &&str| {
+        counts
+            .iter()
+            .find(|(of, _)| *of == *name)
+            .map(|(_, count)| *count)
+    };
+    check(
+        wanted.iter().all(|(name, of)| count(name) == Some(*of)) && again == (counts.clone(), hash),
+        format!(
+            "calls in 15,000 ticks: {counts:?}. A game that was saved and loaded in the middle ends with the same hash: {}",
+            again.1 == hash
+        ),
+    )
+}
+
+/// Work that takes several calls goes on in the next ticks with its cursor, also after a save.
+fn long_work() -> Result<String, String> {
+    // The third one needs more calls than a period has.
+    let of = || {
+        vec![
+            system(0, Cadence::Hz1, 10, 1_000),
+            system(1, Cadence::Hz5, 8, 1_000),
+            system(2, Cadence::Hz5, 20, 1_000),
+        ]
+    };
+    let run = |is_reloaded: bool| -> Result<(Vec<i64>, crate::SnapshotHash), String> {
+        let mut game = working(of)?;
+        // The work of the first system begins in the tick 125.
+        game.steps(128);
+        let (early, done) = (game.number(0, "calls"), game.number(0, "last"));
+        if is_reloaded {
+            game.reload()?;
+        }
+        game.steps(120);
+        let after = [
+            early,
+            done,
+            game.number(0, "calls"),
+            game.number(0, "last"),
+            game.number(1, "calls"),
+            game.number(2, "calls"),
+            game.number(2, "last"),
+            (0..3).map(|index| game.tally(index).faults as i64).sum(),
+        ];
+        Ok((after.to_vec(), game.last.authority_hash()))
+    };
+    let (seen, hash) = run(false)?;
+    let again = run(true)?;
+    // The second system had nine periods with eight calls, and the tenth begins in the last
+    // tick. The third one has at most eight calls in a period, goes on in the next one, and is
+    // done after twenty. So it had three times twenty calls, and two of the tenth period.
+    check(
+        seen[..4] == [5, 0, 10, 10]
+            && seen[4] == 73
+            && seen[5] == 62
+            && seen[6] == 20
+            && seen[7] == 0
+            && again == (seen.clone(), hash),
+        format!(
+            "{seen:?}, the same after a save in the middle: {}",
+            again.1 == hash
+        ),
+    )
+}
+
+/// Twelve systems that use all of their fuel. Four calls fit into a tick, and none is lost.
+fn crowded() -> Result<String, String> {
+    let systems: Vec<System> = (0..12)
+        .map(|index| system(index, Cadence::Hz25, 1, MOST_FUEL_OF_CALL))
+        .collect();
+    let (mut states, mut tallies) = (Vec::new(), Vec::new());
+    let mut calls = [0_u32; 12];
+    let mut most = 0;
+    let mut turn = |tick: u64, systems: &[System], calls: &mut [u32; 12]| {
+        let mut of_tick = 0;
+        systems::turn(
+            systems,
+            &mut states,
+            &mut tallies,
+            (tick, false),
+            |system, _, _, _| {
+                calls[system.mod_index as usize] += 1;
+                of_tick += 1;
+                Called {
+                    fuel: MOST_FUEL_OF_CALL,
+                    more: Ok(None),
+                }
+            },
+        );
+        most = most.max(of_tick);
+        states.len()
+    };
+    // 12 calls in 5 ticks fit into 20.
+    for tick in 1..=5_000 {
+        turn(tick, &systems, &mut calls);
+    }
+    let fits = calls;
+    let late: u64 = tallies.iter().map(|(_, tally)| tally.late).sum();
+    // The same work in every tick does not fit. The systems take turns.
+    let every: Vec<System> = (0..12)
+        .map(|index| System {
+            cadence: Cadence::EveryTick,
+            ..systems[index].clone()
+        })
+        .collect();
+    let (mut states, mut tallies, mut calls) = (Vec::new(), Vec::new(), [0_u32; 12]);
+    for tick in 1..=300 {
+        systems::turn(
+            &every,
+            &mut states,
+            &mut tallies,
+            (tick, false),
+            |system, _, _, _| {
+                calls[system.mod_index as usize] += 1;
+                Called {
+                    fuel: MOST_FUEL_OF_CALL,
+                    more: Ok(None),
+                }
+            },
+        );
+    }
+    let owed: Vec<u32> = states.iter().map(|state| state.owed).collect();
+    let is_even = calls.iter().max() == calls.iter().min();
+    let counts = calls.iter().zip(&owed);
+    let is_whole =
+        counts.clone().count() == 12 && counts.into_iter().all(|(done, owed)| done + owed == 300);
+    check(
+        fits.iter().all(|count| *count == 1_000)
+            && late == 0
+            && most == 3
+            && is_even
+            && is_whole
+            && tallies.iter().all(|(_, tally)| tally.late > 0),
+        format!(
+            "with room: {} calls each, at most {most} in a tick. Without room each system had {} of 300 calls and still waits for {}.",
+            fits[0], calls[0], owed[0]
+        ),
+    )
+}
+
+/// The outcome of a trade as the mod heard it.
+fn outcome(heard: &[(String, String)], number: u32) -> Option<String> {
+    heard.iter().find_map(|(topic, facts)| {
+        let lines = facts.replace(' ', "\n");
+        let of = fact(lines.as_bytes(), "number")?.parse::<u32>().ok()?;
+        if of != number {
+            return None;
+        }
+        match topic.as_str() {
+            topics::TRADE_ACCEPTED => Some("yes".to_string()),
+            topics::TRADE_REFUSED => fact(lines.as_bytes(), "reason").map(str::to_string),
+            _ => None,
+        }
+    })
+}
+
+fn trades() -> Result<String, String> {
+    let run =
+        |is_reloaded: bool| -> Result<(Vec<(u32, String)>, String, crate::SnapshotHash), String> {
+            let mut game = Game::new(1, SessionRules::default())?;
+            let (player, store) = (game.players[0], game.store);
+            let (me, shop) = (Some(Owner::Holder(player)), Some(Owner::Holder(store)));
+            let guild = Some(Owner::Faction(sim_core::InternId::of("guild")));
+            game.give(store.0, "blade", 1, false)?;
+            game.give(store.0, "gem", 5, true)?;
+            game.give(PARTY, "medpac", 8, false)?;
+            let trade = |game: &mut Game, number: u32, actor: SimId, legs: Vec<Leg>| {
+                game.desk.ask(Request::Trade(Trade {
+                    number,
+                    actor,
+                    legs,
+                }));
+                game.steps(2);
+                let heard = game.desk.heard();
+                (
+                    number,
+                    outcome(&heard, number).unwrap_or("nothing".to_string()),
+                )
+            };
+            let mut seen = Vec::new();
+            // A blade for money.
+            let blade = |amount| vec![money(me, shop, amount), items(shop, me, "blade", 1)];
+            seen.push(trade(&mut game, 1, player, blade(5_000)));
+            seen.push(trade(&mut game, 2, player, blade(300)));
+            seen.push(trade(&mut game, 3, player, blade(300)));
+            // Five of eight medpacs into nothing, and more than there are.
+            seen.push(trade(
+                &mut game,
+                4,
+                player,
+                vec![items(me, None, "medpac", 5)],
+            ));
+            seen.push(trade(
+                &mut game,
+                5,
+                player,
+                vec![money(me, guild, 50), items(me, None, "medpac", 5)],
+            ));
+            if is_reloaded {
+                game.reload()?;
+            }
+            // From a stock that does not end, and into a guild's purse.
+            seen.push(trade(
+                &mut game,
+                6,
+                player,
+                vec![items(shop, me, "gem", 250), money(me, guild, 200)],
+            ));
+            seen.push(trade(
+                &mut game,
+                7,
+                player,
+                vec![items(None, me, "lightning", 1)],
+            ));
+            seen.push(trade(&mut game, 8, SimId(999), vec![money(me, guild, 1)]));
+            seen.push(trade(
+                &mut game,
+                9,
+                player,
+                vec![items(me, guild, "gem", 1)],
+            ));
+            seen.push(trade(&mut game, 10, player, Vec::new()));
+            let state = game.world.script_state();
+            let guild = game.money(guild.expect("a guild"));
+            let after = format!(
+                "party {} credits, {} blades, {} medpacs, {} gems. Store {} credits, {} blades, {} gems. Guild {guild} credits, {} items held.",
+                state.gold,
+                game.count(PARTY, "blade"),
+                game.count(PARTY, "medpac"),
+                game.count(PARTY, "gem"),
+                game.money(Owner::Holder(store)),
+                game.count(store.0, "blade"),
+                game.count(store.0, "gem"),
+                state.items.held_by(HELD).count(),
+            );
+            Ok((seen, after, game.last.authority_hash()))
+        };
+    let (seen, after, hash) = run(false)?;
+    let again = run(true)?;
+    let wanted = [
+        refusals::MONEY,
+        "yes",
+        refusals::ITEMS,
+        "yes",
+        refusals::ITEMS,
+        "yes",
+        refusals::TEMPLATE,
+        refusals::ACTOR,
+        refusals::HOLDER,
+        refusals::PARTS,
+    ];
+    let is_right = seen.iter().map(|(_, what)| what.as_str()).eq(wanted);
+    let sum = "party 500 credits, 1 blades, 3 medpacs, 250 gems. Store 300 credits, 0 blades, 5 gems. Guild 200 credits, 0 items held.";
+    check(
+        is_right && after == sum && again == (seen.clone(), after.clone(), hash),
+        format!(
+            "{seen:?}. {after} The same with a save in the middle: {}",
+            again.2 == hash
+        ),
+    )
+}
+
+fn approved_trades() -> Result<String, String> {
+    let session = SessionRules {
+        approval_ms: Some(1_000),
+        ..SessionRules::default()
+    };
+    let mut game = Game::new(1, session)?;
+    let (player, store) = (game.players[0], game.store);
+    let (me, shop) = (Some(Owner::Holder(player)), Some(Owner::Holder(store)));
+    game.give(store.0, "blade", 1, false)?;
+    let buy = |game: &Game, number| {
+        let legs = vec![money(me, shop, 300), items(shop, me, "blade", 1)];
+        game.desk.ask(Request::Trade(Trade {
+            number,
+            actor: player,
+            legs,
+        }));
+    };
+    let held = |game: &Game| {
+        let state = game.world.script_state();
+        let trades: Vec<u64> = state.mods.trades.keys().copied().collect();
+        (state.gold, state.items.held_by(HELD).count(), trades)
+    };
+    let mut seen = Vec::new();
+    // The approver says no.
+    buy(&game, 1);
+    game.steps(2);
+    let first = held(&game);
+    // Nobody else can buy the blade meanwhile.
+    buy(&game, 2);
+    game.steps(3);
+    seen.push(outcome(&game.desk.heard(), 2));
+    game.reload()?;
+    let number = *first.2.first().ok_or("no trade waits")?;
+    let no = Action::AnswerTrade {
+        number,
+        refusal: Some("banned".to_string()),
+    };
+    game.step([(0, no)]);
+    game.steps(2);
+    seen.push(outcome(&game.desk.heard(), 1));
+    let back = held(&game);
+    // It says yes.
+    buy(&game, 3);
+    game.steps(2);
+    let number = *held(&game).2.first().ok_or("no trade waits")?;
+    let yes = Action::AnswerTrade {
+        number,
+        refusal: None,
+    };
+    game.step([(0, yes.clone())]);
+    game.steps(2);
+    seen.push(outcome(&game.desk.heard(), 3));
+    let bought = (held(&game), game.count(PARTY, "blade"));
+    // A second answer changes nothing.
+    game.step([(0, yes)]);
+    // It says nothing at all.
+    let sell = vec![items(me, shop, "blade", 1), money(shop, me, 10)];
+    game.desk.ask(Request::Trade(Trade {
+        number: 4,
+        actor: player,
+        legs: sell,
+    }));
+    game.steps(100);
+    let waits = held(&game);
+    game.steps(40);
+    seen.push(outcome(&game.desk.heard(), 4));
+    let end = (held(&game), game.count(PARTY, "blade"));
+    let seen: Vec<String> = seen.into_iter().map(Option::unwrap_or_default).collect();
+    check(
+        seen == [refusals::ITEMS, "banned", "yes", refusals::TIME]
+            && (first.0, first.1, first.2.len()) == (700, 1, 1)
+            && back == (1_000, 0, Vec::new())
+            && bought == ((700, 0, Vec::new()), 1)
+            && (waits.0, waits.1, waits.2.len()) == (700, 1, 1)
+            && end == ((700, 0, Vec::new()), 1),
+        format!(
+            "answers {seen:?}. While the first one waited the party had {} credits and {} item was reserved. At the end {end:?}",
+            first.0, first.1
+        ),
+    )
+}
+
+/// A database that answers some ticks after it was asked.
+#[derive(Default)]
+struct Database {
+    asked: Mutex<Vec<(u64, u32)>>,
+    answers: Mutex<Vec<(u64, Approval)>>,
+}
+
+impl TradeApprover for Database {
+    fn ask(&self, number: u64, trade: &Trade) -> Approval {
+        let mut asked = self.asked.lock().expect("no check panicked");
+        asked.push((number, trade.number));
+        match trade.number {
+            // It knows this one already.
+            1 => Approval::Yes,
+            _ => Approval::Later,
+        }
+    }
+
+    fn answers(&self) -> Vec<(u64, Approval)> {
+        std::mem::take(&mut self.answers.lock().expect("no check panicked"))
+    }
+}
+
+fn late_answers() -> Result<String, String> {
+    let session = SessionRules {
+        approval_ms: Some(1_000),
+        ..SessionRules::default()
+    };
+    let mut game = Game::new(1, session)?;
+    let database = Arc::new(Database::default());
+    let approver: Arc<dyn TradeApprover> = Arc::clone(&database) as _;
+    let mut desk = crate::TradeDesk::new(approver);
+    let guild = Owner::Faction(sim_core::InternId::of("guild"));
+    let me = Owner::Holder(game.players[0]);
+    for (number, amount) in [(1, 10), (2, 20), (3, 40), (4, 80)] {
+        game.desk.ask(Request::Trade(Trade {
+            number,
+            actor: game.players[0],
+            legs: vec![money(Some(me), Some(guild), amount)],
+        }));
+    }
+    let mut waiting = Vec::new();
+    let mut inputs: Vec<Vec<Action>> = Vec::new();
+    for tick in 0..200 {
+        let answers = desk.look(game.world.held_trades());
+        inputs.push(answers.clone());
+        game.act(answers);
+        waiting.push(game.world.held_trades().len());
+        if tick == 50 {
+            let asked = database
+                .asked
+                .lock()
+                .map_err(|_| "a check panicked")?
+                .clone();
+            let mut answers = database.answers.lock().map_err(|_| "a check panicked")?;
+            for (number, of) in asked {
+                match of {
+                    2 => answers.push((number, Approval::Yes)),
+                    3 => answers.push((number, Approval::No("limit".to_string()))),
+                    _ => {}
+                }
+            }
+            // An answer to a trade that nobody made.
+            answers.push((77, Approval::Yes));
+        }
+    }
+    let heard = game.desk.heard();
+    let outcomes: Vec<String> = (1..=4)
+        .map(|number| outcome(&heard, number).unwrap_or_default())
+        .collect();
+    let asked = database.asked.lock().map_err(|_| "a check panicked")?.len();
+    // The same game from the recorded actions, without the database.
+    let mut again = Game::new(1, session)?;
+    for (number, amount) in [(1, 10), (2, 20), (3, 40), (4, 80)] {
+        again.desk.ask(Request::Trade(Trade {
+            number,
+            actor: again.players[0],
+            legs: vec![money(Some(me), Some(guild), amount)],
+        }));
+    }
+    inputs.into_iter().for_each(|answers| again.act(answers));
+    let same = again.last.authority_hash() == game.last.authority_hash()
+        && again.world.script_state().mods == game.world.script_state().mods;
+    let (gold, guild) = (game.world.script_state().gold, game.money(guild));
+    check(
+        outcomes == ["yes", "yes", "limit", refusals::TIME]
+            && asked == 4
+            && (gold, guild) == (970, 30)
+            && waiting[10] == 3
+            && waiting[100] == 1
+            && waiting[199] == 0
+            && same,
+        format!(
+            "answers {outcomes:?} after {asked} questions. The party has {gold} credits and the guild {guild}. A replay without the database is the same: {same}"
+        ),
+    )
+}
+
+/// Six players in the same shop. In the first game they share one purse, and in the second one
+/// each has their own.
+fn purses() -> Result<String, String> {
+    let run = |own_credits: bool| -> Result<(Game, Vec<i32>, Vec<Notice>), String> {
+        let session = SessionRules {
+            own_credits,
+            ..SessionRules::default()
+        };
+        let mut game = Game::new(6, session)?;
+        game.give(game.store.0, "medpac", 10, true)?;
+        let shop = Some(Owner::Holder(game.store));
+        // Every player gets 30 credits of the mod, buys a gem of it for 20, and then a
+        // medpac of the store for 12.
+        for (number, actor) in (0..).zip(game.players.clone()) {
+            let me = Some(Owner::Holder(actor));
+            let gift = vec![money(None, me, 30)];
+            let gem = vec![money(me, shop, 20), items(None, me, "gem", 1)];
+            for (number, legs) in [(number * 2, gift), (number * 2 + 1, gem)] {
+                let trade = Trade {
+                    number,
+                    actor,
+                    legs,
+                };
+                game.desk.ask(Request::Trade(trade));
+            }
+        }
+        game.steps(2);
+        game.told.clear();
+        let mut state = game.world.script_state().clone();
+        let terms = Terms {
+            markup: 120,
+            markdown: 50,
+            sells: true,
+            buys: true,
+        };
+        for player in &game.players {
+            state.open_trade(player.0, game.store.0, terms, (0, 0));
+        }
+        game.world.set_script_state(state);
+        let state = game.world.script_state();
+        let medpac = state
+            .items
+            .held_by(game.store.0)
+            .next()
+            .ok_or("no medpac")?
+            .0;
+        let buy = |store: SimId| Action::Buy {
+            store: store.0,
+            item: medpac,
+        };
+        for _ in 0..3 {
+            let store = game.store;
+            game.step([0, 1, 2, 3, 4, 5].map(|seat| (seat, buy(store))));
+        }
+        let credits = (0..6).map(|seat| game.last.goods.credits(Seat(seat)));
+        let credits = credits.collect();
+        let told = game.told.iter().map(|(_, notice)| notice.clone()).collect();
+        Ok((game, credits, told))
+    };
+    let (one, shared, _) = run(false)?;
+    let (mut six, own, told) = run(true)?;
+    let refused = told
+        .iter()
+        .filter(|notice| **notice == Notice::CannotAfford)
+        .count();
+    let sum: i64 = six
+        .players
+        .iter()
+        .map(|player| six.money(Owner::Holder(*player)))
+        .sum();
+    // Players two to six could pay for the first medpac only: 30 - 20 = 10 is less than 12.
+    let (six_gems, one_gems) = (six.count(PARTY, "gem"), one.count(PARTY, "gem"));
+    let medpacs = (one.count(PARTY, "medpac"), six.count(PARTY, "medpac"));
+    // The project changes its mind, and the players put their money together.
+    let desk = Arc::clone(&six.desk);
+    let rules = SessionRules::default();
+    six.level = shop()?.with_mods(Some(Arc::new(Profile(Arc::new(move || {
+        asking(&desk, rules)
+    })))));
+    six.reload()?;
+    six.steps(2);
+    let together = (
+        six.world.script_state().gold,
+        six.world.script_state().mods.players.len(),
+    );
+    check(
+        shared == [1_000 + 6 * 10 - 18 * 12; 6]
+            && own == [1_000 + 10 - 3 * 12, 10, 10, 10, 10, 10]
+            && refused == 15
+            && medpacs == (18, 3)
+            && (one_gems, six_gems) == (6, 6)
+            && sum == 1_024
+            && together == (1_024, 0),
+        format!(
+            "one purse: {shared:?}. Six purses: {own:?}, and {refused} times somebody had too little. Medpacs {medpacs:?}. With one purse again the party has {} credits.",
+            together.0
+        ),
+    )
+}
+
+/// A hook that changes every price by a share, and counts its calls.
+struct Markup {
+    percent: u32,
+    fails: bool,
+}
+
+impl PriceHook for Markup {
+    fn quote(&self, ask: PriceAsk, rows: &mut [PriceRow], cx: &mut ColdCx) -> Result<(), String> {
+        let second = cx.moment().now_ms / 1_000;
+        for row in rows {
+            row.price =
+                row.price * self.percent / 100 + if ask.is_buying { second as u32 } else { 0 };
+        }
+        // A price hook only reads.
+        if cx
+            .kv_set(KvSync::AuthorityOnly, "x", KvValue::Int(1))
+            .is_ok()
+        {
+            return Err("it wrote".to_string());
+        }
+        if self.fails {
+            Err("no".to_string())
+        } else {
+            Ok(())
+        }
+    }
+}
+
+fn prices() -> Result<String, String> {
+    let desk = Arc::new(Desk::default());
+    let of = Arc::clone(&desk);
+    let hooks = move || {
+        let mut hooks = asking(&of, SessionRules::default());
+        let sources = [(150, false), (900, true), (200, false)];
+        for ((percent, fails), index) in sources.into_iter().zip(0..) {
+            hooks.prices.push(PriceSource {
+                mod_index: index,
+                mod_id: format!("probe.p{index}"),
+                hook: Arc::new(Markup { percent, fails }),
+            });
+        }
+        hooks
+    };
+    let mut game = Game::with(1, desk, Arc::new(hooks))?;
+    let (player, store) = (game.players[0], game.store);
+    let blade = game.give(store.0, "blade", 1, false)?;
+    game.give(store.0, "gem", 5, true)?;
+    let medpac = game.give(PARTY, "medpac", 3, false)?;
+    let calls = game.last.goods.offers.len();
+    game.open_store(player);
+    game.steps(2);
+    let price =
+        |game: &Game, is_buying, template| game.last.goods.offer(player.0, is_buying, template);
+    let first = [
+        price(&game, true, "blade"),
+        price(&game, true, "gem"),
+        price(&game, false, "medpac"),
+    ];
+    game.steps(130);
+    let later = price(&game, true, "blade").ok_or("no price")?;
+    let had = game.last.goods.gold;
+    game.step([(
+        0,
+        Action::Buy {
+            store: store.0,
+            item: blade,
+        },
+    )]);
+    let paid = had - game.world.script_state().gold;
+    let had = game.world.script_state().gold;
+    game.step([(
+        0,
+        Action::Sell {
+            store: store.0,
+            item: medpac,
+        },
+    )]);
+    let got = game.world.script_state().gold - had;
+    game.steps(2);
+    // The blade can be sold back now.
+    let back = price(&game, false, "blade");
+    game.step([(0, Action::Leave(store.0))]);
+    game.steps(2);
+    let left = game.last.goods.offers.len() + game.world.script_state().quotes.len();
+    check(
+        calls == 0
+            && first == [Some(330), Some(132), Some(14)]
+            && later == 333
+            && paid == 333
+            && got == 14
+            && back == Some(150)
+            && left == 0,
+        format!(
+            "at first {first:?}. After a second the blade costs {later}, and the player paid {paid}. A medpac brought {got}. The store would pay {back:?} for the blade."
+        ),
+    )
+}
+
+fn item_events() -> Result<String, String> {
+    let mut game = Game::new(1, SessionRules::default())?;
+    let (player, store) = (game.players[0], game.store);
+    let blade = game.give(store.0, "blade", 1, false)?;
+    let medpac = game.give(PARTY, "medpac", 3, false)?;
+    let mut state = game.world.script_state().clone();
+    let terms = Terms {
+        markup: 100,
+        markdown: 50,
+        sells: true,
+        buys: true,
+    };
+    state.open_trade(player.0, store.0, terms, (0, 0));
+    game.world.set_script_state(state);
+    game.steps(3);
+    let quiet = game.desk.heard();
+    game.step([(
+        0,
+        Action::Buy {
+            store: store.0,
+            item: blade,
+        },
+    )]);
+    game.step([(
+        0,
+        Action::Sell {
+            store: store.0,
+            item: medpac,
+        },
+    )]);
+    let stock = |template: &str, change| Request::Stock {
+        store,
+        template: template.to_string(),
+        change,
+    };
+    game.desk.ask(stock("gem", 7));
+    game.desk.ask(stock("medpac", -9));
+    game.desk.ask(Request::Stock {
+        store: player,
+        template: "gem".to_string(),
+        change: 1,
+    });
+    game.steps(3);
+    let heard = game.desk.heard();
+    let wanted = [
+        ("item.acquired", "item=blade count=1"),
+        ("barter.completed", "item=blade price=100 kind=bought"),
+        ("barter.completed", "item=medpac price=5 kind=sold"),
+        ("item.removed", "item=medpac count=1"),
+        (
+            "change.refused",
+            "mod=probe.trader change=stock reason=holder",
+        ),
+    ];
+    let mut sorted = heard.clone();
+    sorted.sort();
+    let mut expected = wanted.map(|(topic, facts)| (topic.to_string(), facts.to_string()));
+    expected.sort();
+    let stock = (game.count(store.0, "gem"), game.count(store.0, "medpac"));
+    check(
+        quiet.is_empty() && sorted == expected && stock == (7, 0),
+        format!("{heard:?}. The store has {stock:?} gems and medpacs."),
+    )
+}
+
+fn encounters() -> Result<String, String> {
+    let run = |is_reloaded: bool| -> Result<(String, bool, crate::SnapshotHash), String> {
+        let desk = Arc::new(Desk::default());
+        let of = Arc::clone(&desk);
+        let hooks = move || {
+            let mut hooks = asking(&of, SessionRules::default());
+            for (name, template) in [("ambush", "thug"), ("ghosts", "ghost")] {
+                hooks.encounters.push(crate::hooks::ModEncounter {
+                    mod_id: MOD.to_string(),
+                    name: name.to_string(),
+                    creatures: vec![(template.to_string(), 3)],
+                    range_m: 6.0,
+                });
+            }
+            hooks
+        };
+        let mut game = Game::with(1, desk, Arc::new(hooks))?;
+        let near = game.players[0];
+        let ask = |game: &Game, name: &str| {
+            let name = name.to_string();
+            game.desk.ask(Request::Encounter { name, near });
+        };
+        let look = |game: &mut Game| {
+            let looks = vec![("thug".to_string(), Vec::new())];
+            *game.desk.looks.lock().expect("no check panicked") = looks;
+            game.steps(1);
+            let mut looks = game.desk.looks.lock().expect("no check panicked");
+            looks.pop().map(|(_, found)| found).unwrap_or_default()
+        };
+        ask(&game, "ambush");
+        ask(&game, "ghosts");
+        ask(&game, "nothing");
+        game.steps(5);
+        let came = look(&mut game);
+        let me = game.last.body(Seat(0)).ok_or("no player")?.position;
+        let near_me = came.iter().all(|thug| {
+            let [x, y] = [thug.at_m[0] - me[0], thug.at_m[1] - me[1]];
+            x * x + y * y < 8.0 * 8.0
+        });
+        let refused: Vec<String> = game
+            .desk
+            .heard()
+            .into_iter()
+            .map(|(_, facts)| facts)
+            .collect();
+        if is_reloaded {
+            game.reload()?;
+        }
+        // The mod sends one of them away. Nobody else's creature obeys it.
+        let made: Vec<u32> = game
+            .world
+            .script_state()
+            .mods
+            .made
+            .keys()
+            .copied()
+            .collect();
+        let first = SimId(*made.first().ok_or("the mod made nobody")?);
+        game.desk.ask(Request::Despawn { creature: first });
+        game.desk.ask(Request::Despawn { creature: near });
+        game.steps(200);
+        let stay = look(&mut game).len();
+        // Fewer than 32 of a mod's creatures live at once.
+        for _ in 0..12 {
+            ask(&game, "ambush");
+        }
+        game.steps(5);
+        let most = look(&mut game).len();
+        let quest = "K_TRADE".to_string();
+        game.desk.ask(Request::Quest { quest, stage: 20 });
+        game.steps(3);
+        let stage = game.world.script_state().quest("k_trade");
+        let more = game.desk.heard();
+        let full = more
+            .iter()
+            .filter(|(_, facts)| facts.ends_with("reason=full"))
+            .count();
+        let holder = more
+            .iter()
+            .filter(|(_, facts)| facts.ends_with("reason=holder"))
+            .count();
+        let told = format!(
+            "{} creatures came near the player: {near_me}. Refused: {refused:?}. {stay} stayed after one was sent away. At most {most} live at once, and {full} encounters were refused. The quest is at stage {stage}.",
+            came.len()
+        );
+        let is_right = came.len() == 3
+            && near_me
+            && refused
+                == [
+                    format!("mod={MOD} change=encounter reason=template"),
+                    format!("mod={MOD} change=encounter reason=name"),
+                ]
+            && stay == 2
+            && holder == 1
+            && (most, full) == (32, 2)
+            && stage == 20;
+        Ok((told, is_right, game.last.authority_hash()))
+    };
+    let (told, is_right, hash) = run(false)?;
+    let again = run(true)?;
+    check(
+        is_right && again == (told.clone(), is_right, hash),
+        format!("{told} The same after a save: {}", again.2 == hash),
+    )
+}
+
+fn skipped() -> Result<String, String> {
+    let mut game = Game::new(1, SessionRules::default())?;
+    game.steps(10);
+    let before = game.last.authority_hash();
+    game.step([(0, Action::SkipTime { seconds: 8 * 3_600 })]);
+    game.desk.ask(Request::SkipTime { seconds: 60 });
+    game.reload()?;
+    game.steps(3);
+    let heard = game.desk.heard();
+    let skips = game
+        .desk
+        .skips
+        .lock()
+        .map_err(|_| "a check panicked")?
+        .clone();
+    let skipped = game.world.script_state().mods.skipped_ms;
+    let time = game.last.time_ms;
+    game.told.clear();
+    game.step([(0, Action::SkipTime { seconds: 0 })]);
+    let refused = game.told.contains(&(Seat(0), Notice::CannotWait));
+    // A project whose clock nobody moves.
+    let session = SessionRules {
+        fixed_clock: true,
+        ..SessionRules::default()
+    };
+    let mut fixed = Game::new(1, session)?;
+    fixed.told.clear();
+    fixed.step([(0, Action::SkipTime { seconds: 60 })]);
+    fixed.desk.ask(Request::SkipTime { seconds: 60 });
+    fixed.steps(2);
+    let stays = fixed.told.contains(&(Seat(0), Notice::CannotWait));
+    let why = fixed.desk.heard();
+    let clock = fixed.world.script_state().mods.skipped_ms;
+    let wanted = [
+        ("clock.skipped", "seconds=28800"),
+        ("clock.skipped", "seconds=60"),
+    ];
+    check(
+        before != game.last.authority_hash()
+            && heard == wanted.map(|(topic, facts)| (topic.to_string(), facts.to_string()))
+            && skips == [28_800, 60]
+            && skipped == 28_860_000
+            && time < 1_000
+            && refused
+            && stays
+            && clock == 0
+            && why
+                == [(
+                    "change.refused".to_string(),
+                    format!("mod={MOD} change=time reason=rules"),
+                )],
+        format!(
+            "heard {heard:?}, and the system {skips:?}. The clock is {skipped} ms ahead of the game. With a fixed clock: {why:?}"
+        ),
+    )
+}
+
+/// Two players in two areas with a store each. The first area is the primary one.
+fn two_areas() -> Result<String, String> {
+    const HERE: CellId = CellId(1);
+    const THERE: CellId = CellId(2);
+    let run = |order: bool| -> Result<(String, bool, [u8; 32]), String> {
+        let desk = Arc::new(Desk::default());
+        let of = Arc::clone(&desk);
+        let session = SessionRules {
+            own_credits: true,
+            ..SessionRules::default()
+        };
+        let hooks: MakesHooks = Arc::new(move || asking(&of, session));
+        let level = shop()?.with_mods(Some(Arc::new(Profile(hooks))));
+        let config = WorldConfig {
+            seats: 2,
+            ..WorldConfig::one_seat()
+        };
+        let text = |why: &dyn std::fmt::Debug| format!("{why:?}");
+        let mut universe =
+            Universe::new_multi_cell(3, HERE, CellFrame::root(HERE), config, level.clone())
+                .map_err(|why| text(&why))?;
+        let mut tick = 0;
+        let mut step = |universe: &mut Universe, actions: Vec<(u8, Action)>| {
+            tick += 1;
+            let mut input = TickInput::default();
+            for seat in 0..2 {
+                input.insert(Seat(seat), Command::default());
+            }
+            for (seat, action) in actions {
+                input.act(Seat(seat), action);
+            }
+            let reason = StepReason::Authority;
+            let step = universe.step_with_order(tick, &input, TICK_MS, reason, order);
+            step.universe_hash.0
+        };
+        step(&mut universe, Vec::new());
+        let config = WorldConfig { seats: 0, ..config };
+        universe
+            .activate_cell(THERE, CellFrame::root(THERE), level, config)
+            .map_err(|why| text(&why))?;
+        universe.with_cell_script_state_mut(HERE, |state| state.gold = 1_000);
+        step(&mut universe, Vec::new());
+        let body = |universe: &mut Universe, cell, seat| {
+            let snapshot = universe.cell_mut(cell)?.snapshot();
+            Some(snapshot.body(Seat(seat))?.id)
+        };
+        let first = body(&mut universe, HERE, 0).ok_or("no first player")?;
+        let second = body(&mut universe, HERE, 1).ok_or("no second player")?;
+        if !universe.rehome_entity(second, HERE, THERE) {
+            return Err("the second player does not go".to_string());
+        }
+        step(&mut universe, Vec::new());
+        step(&mut universe, Vec::new());
+        let store = |universe: &mut Universe, cell: CellId| {
+            let cell = universe.cell_mut(cell)?;
+            let snapshot = cell.snapshot();
+            let objects = crate::Instances::in_snapshot(cell.sim().level(), &snapshot);
+            let is_store = |entity: &&crate::EntityState| {
+                let data = objects.of_entity(entity);
+                data.is_some_and(|data| data.tag == STORE)
+            };
+            Some(snapshot.entities.iter().find(is_store)?.id)
+        };
+        let here = store(&mut universe, HERE).ok_or("no store here")?;
+        let there = store(&mut universe, THERE).ok_or("no store there")?;
+        desk.heard();
+        let owner = |who| Some(Owner::Holder(who));
+        // The first player gives the second one money. Then both buy new blades from the store
+        // of their own area.
+        let trade = |number, actor, legs| {
+            Request::Trade(Trade {
+                number,
+                actor,
+                legs,
+            })
+        };
+        desk.ask(trade(
+            1,
+            first,
+            vec![money(owner(first), owner(second), 400)],
+        ));
+        let buys = |who, shop| {
+            vec![
+                money(owner(who), owner(shop), 150),
+                items(None, owner(shop), "gem", 3),
+                items(None, owner(who), "blade", 1),
+            ]
+        };
+        desk.ask(trade(2, second, buys(second, there)));
+        desk.ask(trade(3, first, buys(first, here)));
+        // More than the second player has left.
+        desk.ask(trade(4, second, vec![money(owner(second), None, 251)]));
+        for _ in 0..4 {
+            step(&mut universe, Vec::new());
+        }
+        let heard = desk.heard();
+        let answers: Vec<String> = (1..=4)
+            .map(|number| outcome(&heard, number).unwrap_or_default())
+            .collect();
+        // One player alone cannot move the clock.
+        let wait = |seconds| Action::SkipTime { seconds };
+        step(&mut universe, vec![(1, wait(7_200))]);
+        step(&mut universe, Vec::new());
+        let alone = universe.campaign().scripts.mods.skipped_ms;
+        step(&mut universe, vec![(0, wait(3_600))]);
+        let hash = step(&mut universe, Vec::new());
+        let agreed = universe.campaign().scripts.mods.skipped_ms;
+        step(&mut universe, Vec::new());
+        let skips = desk.skips.lock().map_err(|_| "a check panicked")?.clone();
+        let (mut sums, mut blades) = (Vec::new(), Vec::new());
+        for cell in [HERE, THERE] {
+            let state = universe.cell_script_state(cell).ok_or("no cell")?;
+            let of = |who| state.money(PurseId::credits_of(Owner::Holder(who)));
+            sums.push([of(first), of(second)]);
+            blades.push(state.items.held_by(PARTY).count());
+        }
+        let shops = [(HERE, here), (THERE, there)].map(|(cell, store)| {
+            let state = universe.cell_script_state(cell);
+            state.map(|state| {
+                let gems = state
+                    .items
+                    .held_by(store.0)
+                    .map(|(_, item)| item.stack)
+                    .sum::<u16>();
+                (state.money(PurseId::credits_of(Owner::Holder(store))), gems)
+            })
+        });
+        let told = format!(
+            "answers {answers:?}, money {sums:?}, blades {blades:?}, stores {shops:?}. Alone a player moved the clock by {alone} ms, together by {agreed} ms, and the system heard {skips:?}."
+        );
+        let is_right = answers == ["yes", "yes", "yes", refusals::MONEY]
+            && sums == [[450, 250]; 2]
+            && blades == [2, 2]
+            && shops == [Some((150, 3)); 2]
+            && (alone, agreed) == (0, 3_600_000)
+            && skips == [3_600];
+        Ok((told, is_right, hash))
+    };
+    let (told, is_right, hash) = run(false)?;
+    let again = run(true)?;
+    check(
+        is_right && again == (told.clone(), is_right, hash),
+        format!(
+            "{told} The other order of the cells gives the same: {}",
+            again.2 == hash
+        ),
+    )
+}
+
+/// Eight mods with full tables: 32 MiB. The step must not become slower, and a save must take
+/// next to nothing on the thread of the simulation.
+fn large_tables() -> Result<String, String> {
+    const ROWS: u32 = 4_000;
+    let hooks = || {
+        let mut hooks = Hooks::default();
+        for index in 0..8 {
+            let id = format!("probe.t{index}");
+            hooks.mod_ids.insert(index, id.clone());
+            hooks
+                .table_specs
+                .push(spec(&id, "rows", KeyKind::U64, RowSize::Fixed(1_024), ROWS));
+        }
+        hooks
+    };
+    sim_core::tables::check_specs(&hooks().table_specs)?;
+    let mut game = Game::with(1, Arc::new(Desk::default()), Arc::new(hooks))?;
+    let time_of = |game: &mut Game| {
+        let mut times: Vec<f64> = (0..400)
+            .map(|_| {
+                let begun = Instant::now();
+                game.step([]);
+                begun.elapsed().as_secs_f64() * 1e3
+            })
+            .collect();
+        times.sort_by(f64::total_cmp);
+        times[200]
+    };
+    let empty = time_of(&mut game);
+    {
+        let mut kv = game.world.world.resource_mut::<crate::kv::ModKvStore>();
+        let tables = &mut kv.data_mut().tables;
+        for nth in 0..8 {
+            for row in 0..ROWS {
+                let key = u64::from(row).to_be_bytes();
+                let value = [(row + nth as u32) as u8; 1_024];
+                tables
+                    .set(nth, &key, &value)
+                    .map_err(|why| format!("{why:?}"))?;
+            }
+        }
+    }
+    let full = time_of(&mut game);
+    let bytes: u64 = {
+        let kv = game.world.world.resource::<crate::kv::ModKvStore>();
+        kv.data().tables.iter().map(|table| table.bytes()).sum()
+    };
+    // What the simulation's thread does for a save, and what another thread can do.
+    let mut taken = Vec::new();
+    for _ in 0..20 {
+        let begun = Instant::now();
+        let data = game
+            .world
+            .world
+            .resource::<crate::kv::ModKvStore>()
+            .data()
+            .clone();
+        taken.push(begun.elapsed().as_secs_f64() * 1e3);
+        drop(data);
+    }
+    taken.sort_by(f64::total_cmp);
+    let digests = |game: &Game| -> Vec<[u8; 32]> {
+        let kv = game.world.world.resource::<crate::kv::ModKvStore>();
+        kv.data()
+            .tables
+            .iter()
+            .map(|table| table.digest(blake))
+            .collect()
+    };
+    let before = digests(&game);
+    game.reload()?;
+    let is_same = digests(&game) == before;
+    // A snapshot for the other players has no byte of it.
+    let mut shared = game.last.clone();
+    let (whole, seen) = (shared.split().state(true).len(), shared.hash());
+    shared.mod_data = Default::default();
+    let bare = shared.split().state(true).len();
+    let is_unseen = whole == bare && seen == shared.hash();
+    let is_right =
+        bytes >= 30 << 20 && is_same && taken[10] < 0.5 && full < empty + 0.5 && is_unseen;
+    if !is_right {
+        return Err(format!(
+            "{bytes} bytes, the same after the save: {is_same}, {} ms for a copy, a tick {empty} ms without and {full} ms with rows, a snapshot {whole} bytes with and {bare} without tables",
+            taken[10]
+        ));
+    }
+    check(
+        is_right,
+        format!(
+            "{} MiB in 8 tables. The simulation's thread needed less than 0.5 ms for a save's copy, and a tick was at most 0.5 ms slower than with empty tables. The tables came back from the save the same. The other players get not one byte of them.",
+            bytes >> 20,
+        ),
+    )
+}

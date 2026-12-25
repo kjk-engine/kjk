@@ -1,27 +1,31 @@
 //! Vehicles that a player calls into the area with the console's `vehicle` and
 //! `wingman` commands (`CheatOrder::Vehicle`), and other parts for a vehicle with the
-//! `refit` command (`CheatOrder::Refit`).
+//! `refit` command (`CheatOrder::Refit`). Vehicles that mods create ([`create`]) come in here
+//! too.
 
 use bevy_ecs::prelude::World;
 use collision::{CollisionWorld, Contents, Extents, UNIT};
+use sim_core::craft::{Camp, Exact, NewCraft, NewObject};
 use sim_core::math::{Vec3, add, scale};
 use sim_core::{CraftPos, DetQuat, InternId, Medium, PartInstanceId, SimId};
 use sim_world::Id;
 use sim_world::craft::{
-    AttachSlot, Attached, CellPhysics, CraftBody, CraftPilot, CraftSystems, RigidState, Seats, Wing,
+    AttachSlot, Attached, CellPhysics, CraftBody, CraftPilot, CraftSystems, RigidState, Seats,
+    SpaceObject, Wing,
 };
 use space_api::records::LandingRecord;
-use vehicle_api::{VehicleDef, turned};
+use vehicle_api::{VehicleDef, heading_of, turned};
 
 use super::cheats::Outcome;
 use super::craft_around::{Hull, is_free};
 use super::craft_seats::standing_at;
-use super::{Level, Object, Player, RuleBookRes, Static, crafts};
+use super::{Clock, Level, NextId, Object, Player, RuleBookRes, Static, crafts};
 use crate::action::Call;
 use crate::combat::sheet::factions;
 use crate::input::Seat;
 use crate::math::sin_cos_deg;
 use crate::notice::{Notice, Notices};
+use crate::script::mods::{Refusal, refusals};
 
 /// The directions in which a place is looked for, in degrees to the left of
 /// where the player faces.
@@ -37,7 +41,7 @@ const LIFT_M: f32 = 0.15;
 const CHEST_M: f32 = 1.0;
 
 /// The formation of the vehicles that come together.
-const FORMATION: &str = "kjk.vehicles:formation/arrowhead";
+pub(super) const FORMATION: &str = "kjk.vehicles:formation/arrowhead";
 
 /// One of the vehicles that a player asked for.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -105,13 +109,198 @@ pub(super) fn call_in(world: &mut World, called: &Called) {
     // (`Universe::number_new_parts`).
     let fitted = (vehicle, parts);
     let mut craft = (level.vehicles()).craft_with(fitted, body, medium, PartInstanceId::default);
-    craft.pilot = (called.call.pilot).map(|pilot| CraftPilot {
+    // Nobody can fly an object.
+    let pilot = called.call.pilot.filter(|_| vehicle.object.is_none());
+    craft.pilot = pilot.map(|pilot| CraftPilot {
         party: called.call.is_ally,
         wing,
         ..CraftPilot::new(pilot, factions::HOSTILE_1)
     });
     let mut em = world.spawn(Id(called.id));
     crafts::put(&mut em, Some(&craft));
+}
+
+/// Creates the vehicle that a mod asked for, and returns its number. It stands still.
+///
+/// In space it appears at the place that the mod named, or a little above it when another
+/// vehicle is there. On a planet it stands on the ground under or over that place. When there is
+/// no ground near, only a vehicle that flies can appear there.
+pub(super) fn create(world: &mut World, new: &NewCraft) -> Result<SimId, Refusal> {
+    let level = world.resource::<Static>().0.clone();
+    let medium = world.resource::<CellPhysics>().medium;
+    let catalog = level.vehicles();
+    let (vehicle, parts) = catalog.named(new.vehicle).ok_or(refusals::NAME)?;
+    if (new.pilot).is_some_and(|(pilot, _)| catalog.pilot(pilot).is_none()) {
+        return Err(refusals::NAME);
+    }
+    if vehicle.object.is_some() || !vehicle.is_fixed() && vehicle.tuning(medium) == InternId::NONE {
+        return Err(refusals::VEHICLE);
+    }
+    let most = world.resource::<RuleBookRes>().0.vehicles.orders.crafts;
+    let count = (world.query::<&CraftBody>().iter(world))
+        .filter_map(|craft| catalog.vehicle(craft.class))
+        .filter(|vehicle| vehicle.object.is_none())
+        .count();
+    if usize::try_from(most).is_ok_and(|most| count >= most) {
+        return Err(refusals::FULL);
+    }
+    let is_in_space = medium == Medium::Vacuum;
+    let mut body = if let Some(exact) = new.exact {
+        RigidState::at(exact.at, exact.turn)
+    } else {
+        let mut from = near(world, new.near).ok_or(refusals::VEHICLE)?;
+        if !is_in_space {
+            from.rot = turned([heading_of(from.rot), 0.0, 0.0]);
+        }
+        let at_m = new.at_cm.map(|part| f64::from(part) / 100.0);
+        let turn = turned([new.turn as f32 / 100.0, 0.0, 0.0]);
+        let pos = from.pos.past(from.rot.turn(at_m)).ok_or(refusals::ROOM)?;
+        RigidState::at(pos, from.rot.after(turn))
+    };
+    if is_in_space {
+        body = super::ship_fight::with_room(world, &level, vehicle, body);
+    }
+    let body = clear(world, vehicle, body, medium).ok_or(refusals::ROOM)?;
+    let id = number(world, new.exact)?;
+    let mut craft = catalog.craft_with((vehicle, parts), body, medium, PartInstanceId::default);
+    craft.pilot = new.pilot.map(|(pilot, camp)| hired(pilot, camp));
+    let mut em = world.spawn(Id(id));
+    crafts::put(&mut em, Some(&craft));
+    Ok(id)
+}
+
+/// Creates the object that a mod asked for, and returns its number. It appears at the place that
+/// the mod named. A solid one appears a little above it when something else is there.
+pub(super) fn create_object(world: &mut World, new: &NewObject) -> Result<SimId, Refusal> {
+    let level = world.resource::<Static>().0.clone();
+    let medium = world.resource::<CellPhysics>().medium;
+    let catalog = level.vehicles();
+    let object = (catalog.vehicle(new.object)).filter(|vehicle| vehicle.object.is_some());
+    let object = object.ok_or(refusals::NAME)?;
+    if medium != Medium::Vacuum {
+        return Err(refusals::NOT_NOW);
+    }
+    let most = world.resource::<RuleBookRes>().0.vehicles.orders.objects;
+    let count = world.query::<&SpaceObject>().iter(world).count();
+    if usize::try_from(most).is_ok_and(|most| count >= most) {
+        return Err(refusals::FULL);
+    }
+    let mut body = if let Some(exact) = new.exact {
+        RigidState::at(exact.at, exact.turn)
+    } else {
+        let from = near(world, new.near).ok_or(refusals::VEHICLE)?;
+        let at_m = new.at_cm.map(|part| f64::from(part) / 100.0);
+        let pos = from.pos.past(from.rot.turn(at_m)).ok_or(refusals::ROOM)?;
+        let turn = turned(new.turn.map(|part| part as f32 / 100.0));
+        RigidState::at(pos, from.rot.after(turn))
+    };
+    if object.is_solid() {
+        let body = &mut body;
+        *body = super::ship_fight::with_room(world, &level, object, *body);
+        *body = clear(world, object, *body, medium).ok_or(refusals::ROOM)?;
+    }
+    body.vel = new.vel_cm_s.map(|part| part as f32 / 100.0);
+    let id = number(world, new.exact)?;
+    let mut craft = catalog.new_craft(object, body, medium, PartInstanceId::default);
+    if let (Some(stays_ms), Some(state)) = (new.stays_ms, &mut craft.object) {
+        let now_ms = world.resource::<Clock>().time_ms;
+        state.until_ms = now_ms.saturating_add(u64::from(stays_ms));
+    }
+    crafts::put(&mut world.spawn(Id(id)), Some(&craft));
+    Ok(id)
+}
+
+/// The number of something new.
+fn number(world: &mut World, exact: Option<Exact>) -> Result<SimId, Refusal> {
+    let own = exact.map(|exact| exact.id);
+    own.or_else(|| world.resource_mut::<NextId>().take())
+        .ok_or(refusals::FULL)
+}
+
+/// The AI pilot with the record `pilot` that fights for `camp`.
+pub(super) fn hired(pilot: InternId, camp: Camp) -> CraftPilot {
+    let faction = match camp {
+        Camp::Party => factions::PLAYER,
+        Camp::Faction(faction) => faction,
+    };
+    CraftPilot {
+        party: camp == Camp::Party,
+        ..CraftPilot::new(pilot, faction)
+    }
+}
+
+/// Where the craft or the character `id` is and where it looks. For a character that sits in a
+/// craft, it is the craft.
+fn near(world: &mut World, id: SimId) -> Option<RigidState> {
+    let mut people = world.query::<(&Id, &Player, Option<&Attached>)>();
+    let person = people.iter(world).find(|(own, ..)| own.0 == id);
+    let stands = person.map(|(_, player, on)| {
+        let soles = [0.0, 0.0, crate::motion::SOLE_Z];
+        let at = scale(add(player.0.origin, soles), UNIT);
+        (at, player.0.view[1], on.map(|on| on.parent))
+    });
+    let craft = match stands {
+        Some((.., Some(parent))) => parent,
+        _ => id,
+    };
+    let mut crafts = world.query::<(&Id, &CraftBody)>();
+    if let Some((_, craft)) = crafts.iter(world).find(|(own, _)| own.0 == craft) {
+        return Some(craft.body);
+    }
+    let (at, yaw, _) = stands?;
+    let pos = CraftPos::from_metres(at.map(f64::from))?;
+    Some(RigidState::at(pos, turned([yaw, 0.0, 0.0])))
+}
+
+/// `body` where the vehicle has room, on the ground if it is on a planet. `None` when something
+/// is in its way.
+fn clear(
+    world: &mut World,
+    vehicle: &VehicleDef,
+    body: RigidState,
+    medium: Medium,
+) -> Option<RigidState> {
+    let level = world.resource::<Static>().0.clone();
+    let tuning = level.vehicles().tuning(vehicle.tuning(medium));
+    let flies = vehicle.is_fixed() || tuning.is_some_and(|tuning| tuning.model.flies());
+    let hulls = hulls(world, &level);
+    let people = on_foot(world);
+    let mut objects = world.query::<&Object>();
+    let states = level.states((objects.iter(world)).map(|object| (object.index, &object.state)));
+    let above = sim_core::math::fmax(LIFT_M - vehicle.bounds.0[2], vehicle.rest_height);
+    level.with(states.as_deref(), |collision| {
+        let is_free = |body: RigidState| {
+            let (hull, middle) = (Hull::of(SimId(0), vehicle, &body), body.pos.metres_f32());
+            let free = is_free(collision, &hull, middle, middle)
+                && !hulls.iter().any(|other| other.touches(&hull))
+                && !people.iter().any(|(low, high)| hull.is_in(*low, *high));
+            free.then_some(body)
+        };
+        if medium == Medium::Vacuum {
+            return is_free(body);
+        }
+        let at = body.pos.metres_f32();
+        let Some(ground) = ground_near(collision, at) else {
+            return flies.then(|| is_free(body))?;
+        };
+        let stands = |height: f32| {
+            let middle = [at[0], at[1], height].map(f64::from);
+            is_free(RigidState::at(CraftPos::from_metres(middle)?, body.rot))
+        };
+        // The ground under the ends of a large vehicle can be higher than under its middle.
+        stands(ground + above).or_else(|| {
+            let highest = clear_height(collision, vehicle, body.rot, [at[0], at[1], ground]);
+            stands(sim_core::math::fmax(highest, ground + above))
+        })
+    })
+}
+
+/// The boxes of the characters who are in no seat, in metres.
+fn on_foot(world: &mut World) -> Vec<(Vec3, Vec3)> {
+    (world.query::<(&Player, Option<&Attached>)>().iter(world))
+        .filter(|(_, on)| on.is_none_or(|on| !matches!(on.slot, AttachSlot::Seat(_))))
+        .map(|(player, _)| standing_at(scale(player.0.origin, UNIT)))
+        .collect()
 }
 
 /// The craft that the character `who` sits in.
@@ -246,10 +435,7 @@ fn place(world: &mut World, called: &Called, vehicle: &VehicleDef) -> Option<Rig
     let reach = |axis: usize| sim_core::math::fmax(-low[axis], high[axis]);
     let away = (reach(0) * reach(0) + reach(1) * reach(1)).sqrt() + gap;
     let hulls = hulls(world, &level);
-    let people: Vec<(Vec3, Vec3)> = (world.query::<(&Player, Option<&Attached>)>().iter(world))
-        .filter(|(_, on)| on.is_none_or(|on| !matches!(on.slot, AttachSlot::Seat(_))))
-        .map(|(player, _)| standing_at(scale(player.0.origin, UNIT)))
-        .collect();
+    let people = on_foot(world);
     let mut objects = world.query::<&Object>();
     let states = level.states((objects.iter(world)).map(|object| (object.index, &object.state)));
     let rot = turned([called.yaw, 0.0, 0.0]);
@@ -298,12 +484,13 @@ fn clear_height(
 /// How high the ground is near the height of `at`, or that height when there is
 /// none, as in space.
 fn ground_at(world: &dyn CollisionWorld, at: Vec3) -> f32 {
+    ground_near(world, at).unwrap_or(at[2])
+}
+
+/// How high the ground is near the height of `at`, if there is any.
+fn ground_near(world: &dyn CollisionWorld, at: Vec3) -> Option<f32> {
     let from = add(at, [0.0, 0.0, GROUND_M]);
     let to = add(at, [0.0, 0.0, -GROUND_M]);
     let hit = world.trace(from, to, &Extents::POINT, Contents::PLAYER_SOLID);
-    if hit.fraction < 1.0 && !hit.start_solid {
-        hit.end[2]
-    } else {
-        at[2]
-    }
+    (hit.fraction < 1.0 && !hit.start_solid).then_some(hit.end[2])
 }

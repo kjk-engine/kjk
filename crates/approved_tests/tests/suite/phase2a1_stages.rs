@@ -187,6 +187,7 @@ const PINNED: [Pin; 61] = {
             "craft_stages::space_travel",
             true,
         ),
+        ("story.mod_systems", ScriptAndStory, "mod_systems", true),
         ("story.mod_events", ScriptAndStory, "mod_events", true),
         ("story.mod_mirror", ScriptAndStory, "mod_mirror", true),
     ]

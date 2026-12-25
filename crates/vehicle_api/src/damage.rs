@@ -2,8 +2,10 @@
 //!
 //! The shield of the side that was hit takes the damage first. The class of the
 //! armour decides how much of the rest counts. That rest goes to the hull, and to
-//! the part whose place was hit.
+//! the part whose place was hit. These are the rules of [`PlainDamage`]. A crate can put
+//! other rules in their place ([`DamageRules`]).
 
+use sim_core::craft::Stat;
 use sim_core::math::fmax;
 use sim_world::craft::{CraftSystems, FittedPart};
 
@@ -22,6 +24,34 @@ pub struct Blow {
     /// The place in the list of hardpoints of the part that was hit.
     pub part: Option<usize>,
 }
+
+/// A hit on a craft, with everything that the rules can ask about it.
+#[derive(Clone, Copy)]
+pub struct Strike<'a> {
+    pub catalog: &'a VehicleCatalog,
+    /// What was hit.
+    pub vehicle: &'a VehicleDef,
+    pub shot: &'a ShotDef,
+    pub blow: Blow,
+    pub rules: &'a PartRules,
+}
+
+/// What a hit does to a craft. An engine has one set of these rules, and they decide
+/// everything: the order of the steps, what the shields stop, and which parts break. Only
+/// one crate can put others in the place of [`PlainDamage`].
+///
+/// The engine compares the craft before and after the hit. It tells the mods what
+/// happened, and a mod's own hook can still change it (`sim_core::craft::CraftDamageHook`).
+pub trait DamageRules: Send + Sync {
+    /// Takes from `systems` what the hit costs. Returns how many points of damage were left
+    /// when the hull had none any more.
+    fn strike(&self, hit: &Strike<'_>, systems: &mut CraftSystems) -> i32;
+}
+
+/// The shield stops what it can, then the armour, and the rest goes to the hull and to the
+/// part that was hit.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct PlainDamage;
 
 /// The shield that the generators of a craft make on each of its sides.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -132,6 +162,10 @@ impl VehicleCatalog {
             faster *= rules.overcharge;
             all.recharge_after_ms = 0;
         }
+        if !systems.effects.is_empty() {
+            faster *= systems.times(Stat::ShieldRecharge);
+            all.points = (all.points as f32 * systems.times(Stat::Shield)) as i32;
+        }
         all.recharge_per_s = (all.recharge_per_s as f32 * faster) as u32;
         all
     }
@@ -170,7 +204,9 @@ impl VehicleCatalog {
     }
 
     /// A hit with `shot` on a craft takes points from its shield, its hull and its
-    /// part. A craft whose record has no hull points cannot be damaged.
+    /// part, by the rules of the engine ([`DamageRules`]). Returns how many points of damage
+    /// were left when the hull had none any more. A craft whose record has no hull points
+    /// cannot be damaged.
     pub fn strike(
         &self,
         vehicle: &VehicleDef,
@@ -178,11 +214,31 @@ impl VehicleCatalog {
         shot: &ShotDef,
         blow: &Blow,
         rules: &PartRules,
-    ) {
+    ) -> i32 {
         if vehicle.record.hull_points == 0 {
-            return;
+            return 0;
         }
-        let kind = self.damage_type(shot);
+        let hit = Strike {
+            catalog: self,
+            vehicle,
+            shot,
+            blow: *blow,
+            rules,
+        };
+        self.damage().strike(&hit, systems)
+    }
+}
+
+impl DamageRules for PlainDamage {
+    fn strike(&self, hit: &Strike<'_>, systems: &mut CraftSystems) -> i32 {
+        let Strike {
+            catalog,
+            vehicle,
+            shot,
+            blow,
+            rules,
+        } = *hit;
+        let kind = catalog.damage_type(shot);
         let [shield, armour, hull, part] = kind.map_or([1_000; 4], |kind| {
             [
                 kind.shield_thousandths,
@@ -194,19 +250,23 @@ impl VehicleCatalog {
         let side = vehicle.side_of(blow.at);
         let (lost, rest) = stopped(systems.shields[side], shot.record.damage, shield);
         systems.shields[side] -= lost;
-        systems.shield_wait_ms[side] = self.shield(systems, rules).recharge_after_ms;
+        systems.shield_wait_ms[side] = catalog.shield(systems, rules).recharge_after_ms;
         let points = |of: u16| part_of(rest, [armour, of]);
         let hull = i32::try_from(points(hull)).unwrap_or(i32::MAX);
+        let over = hull.saturating_sub(systems.hull.max(0)).max(0);
         systems.hull = systems.hull.saturating_sub(hull).max(0);
         let Some(hardpoint) = blow.part.and_then(|nth| vehicle.hardpoints.get(nth)) else {
-            return;
+            return over;
         };
         let fitted = (systems.parts.iter_mut()).find(|p| p.hardpoint == hardpoint.id);
         if let Some(fitted) = fitted {
-            let whole = self.part(fitted.part).map_or(1, |part| part.record.points);
+            let whole = catalog
+                .part(fitted.part)
+                .map_or(1, |part| part.record.points);
             let share = points(part) * 1_000 / u64::from(whole.max(1));
             let share = u16::try_from(share).unwrap_or(u16::MAX);
             fitted.integrity = fitted.integrity.saturating_sub(share);
         }
+        over
     }
 }

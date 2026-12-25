@@ -3,10 +3,14 @@
 //! A launcher is a gun whose shot has a guidance record. While a craft that the
 //! sensors have found is in front of a launcher, the seat of the launcher gets a
 //! lock on it ([`lock`]). A missile that is fired with a complete lock follows that
-//! craft ([`fly`]). A missile without one flies straight on.
+//! craft ([`fly`]). A missile without one flies straight on. A function of a mod can say where
+//! missiles turn instead ([`vehicle_api::MissileGuide`]).
 //!
 //! A missile is an entity, because everybody has to be told where it goes. Only the
 //! authority moves it. A client shows it like the crafts of others.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use bevy_ecs::prelude::{Commands, Entity, Query};
 use sim_core::math::{Vec3, mad, sub};
@@ -16,7 +20,9 @@ use sim_world::craft::{
 };
 use sim_world::craft_history::CraftHistory;
 use sim_world::{Clock, Id};
-use vehicle_api::{Launcher, PartRules, ShotDef, VehicleCatalog, VehicleDef};
+use vehicle_api::{
+    Guided, GuidedMissile, Launcher, MissileGuide, PartRules, ShotDef, VehicleCatalog, VehicleDef,
+};
 
 use super::craft_range::{Crafts, Struck, Way};
 
@@ -83,12 +89,27 @@ pub(super) fn fly(
     };
     let mut flying: Vec<_> = missiles.iter_mut().collect();
     flying.sort_unstable_by_key(|(_, id, ..)| id.0);
+    let rows = flying
+        .iter()
+        .map(|(_, id, craft, missile)| (id.0, &**craft, &**missile));
+    let mut guided = guided((clock, catalog), rows, find).into_iter();
     for (entity, _, mut craft, mut missile) in flying {
+        let guided = guided.next().flatten();
         let age_ms = clock.time_ms.saturating_sub(missile.start_ms);
         let next = catalog.shot(craft.class).and_then(|kind| {
             let guidance = catalog.guidance(kind);
             let steers = guidance.filter(|own| age_ms > u64::from(own.straight_ms));
-            if let (Some(target), Some(guidance)) = (missile.target, steers) {
+            if let (Some(guided), Some(guidance)) = (guided, steers) {
+                // A target that is gone never comes back.
+                missile.target = missile.target.filter(|target| find(*target).is_some());
+                match guided {
+                    Guided::Toward(way) => {
+                        craft.body.vel = guidance.turned(craft.body.vel, way, clock.msec);
+                        craft.body.rot = vehicle_api::along(craft.body.vel);
+                    }
+                    Guided::Lost => missile.target = None,
+                }
+            } else if let (Some(target), Some(guidance)) = (missile.target, steers) {
                 let own = craft.body;
                 let vel = find(target).and_then(|target| {
                     let to = target.pos.minus(own.pos);
@@ -129,6 +150,62 @@ pub(super) fn fly(
         }
     }
     hits
+}
+
+/// What the functions of mods say about the missiles `flying`, in their order. A missile that the
+/// engine steers, or that still flies straight out of its launcher, has no answer. `find` gives
+/// the body of a craft.
+fn guided<'a>(
+    (clock, catalog): (&Clock, &VehicleCatalog),
+    flying: impl Iterator<Item = (SimId, &'a CraftBody, &'a CraftMissile)>,
+    find: impl Fn(SimId) -> Option<RigidState>,
+) -> Vec<Option<Guided>> {
+    if !catalog.has_guides() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let mut of_guides: BTreeMap<&str, (&Arc<dyn MissileGuide>, Vec<usize>, Vec<_>)> =
+        BTreeMap::new();
+    for (nth, (id, craft, missile)) in flying.enumerate() {
+        out.push(None);
+        let age_ms = clock.time_ms.saturating_sub(missile.start_ms);
+        let Some((record, guidance, guide)) = catalog.shot(craft.class).and_then(|kind| {
+            let (record, guide) = catalog.guide(kind)?;
+            Some((record, catalog.guidance(kind)?, guide))
+        }) else {
+            continue;
+        };
+        if age_ms <= u64::from(guidance.straight_ms) {
+            continue;
+        }
+        let own = craft.body;
+        let target = missile
+            .target
+            .and_then(|target| Some((target, find(target)?)));
+        let (_, places, rows) = of_guides
+            .entry(guide.id())
+            .or_insert_with(|| (guide, Vec::new(), Vec::new()));
+        places.push(nth);
+        rows.push(GuidedMissile {
+            id,
+            record,
+            guidance,
+            shooter: missile.shooter,
+            target: target.map(|(target, _)| target),
+            age_ms: u32::try_from(age_ms).unwrap_or(u32::MAX),
+            to: target.map_or([0.0; 3], |(_, target)| target.pos.minus(own.pos)),
+            vel: own.vel,
+            target_vel: target.map_or([0.0; 3], |(_, target)| target.vel),
+        });
+    }
+    for (guide, places, rows) in of_guides.into_values() {
+        let mut ways = vec![None; rows.len()];
+        guide.guide(clock.time_ms, clock.msec, &rows, &mut ways);
+        for (nth, way) in places.into_iter().zip(ways) {
+            out[nth] = way;
+        }
+    }
+    out
 }
 
 /// A craft that somebody could lock a missile on.

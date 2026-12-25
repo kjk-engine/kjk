@@ -1,12 +1,12 @@
 //! What the screen says about the parts of the own craft: how the power is shared,
 //! which key uses which part and when it is ready, and which parts do not work.
 
-use kjk_game::hud_api::{BAR, PART_KEYS, POWER_KEYS, Prompts};
+use kjk_game::hud_api::{BAR, PART_KEYS, POWER_KEYS, Prompts, text_of};
 use sim::craft::{CraftSystems, FittedPart};
 use vehicle_api::{Channel, PartDef, PartRules, VehicleCatalog, VehicleDef};
 use vfs::resolver::Resolver;
 
-use crate::hud::{key_name, text_of};
+use crate::hud::key_name;
 
 /// A part is close to being too hot from this heat on, in thousandths.
 const WARM: u16 = 700;

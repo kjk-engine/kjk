@@ -4168,7 +4168,7 @@ impl Parts {
 
     /// The encoding up to `authority_components` and the stash's bytes, with
     /// or without the entities.
-    fn state(&self, with_entities: bool) -> Vec<u8> {
+    pub(crate) fn state(&self, with_entities: bool) -> Vec<u8> {
         let entities: &[EntityPart] = if with_entities { &self.entities } else { &[] };
         let records: usize = entities
             .iter()

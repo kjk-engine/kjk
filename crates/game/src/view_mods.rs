@@ -613,8 +613,8 @@ fn mount_one_view_mod(
     section: &record::ViewWasmSection,
 ) -> Result<MountedViewMod, String> {
     let bytes = record::read_view_wasm_module(&solved.manifest.id, &solved.root, section)?;
-    let validated =
-        wasm_host::validate_view(&solved.manifest.id, &bytes).map_err(|f| f.to_string())?;
+    let requires = &solved.manifest.requires_interfaces;
+    let validated = session::mod_hooks::validated_view(&solved.manifest.id, &bytes, requires)?;
     let compiled = wasm_host::CompiledView::compile(host, &validated).map_err(|f| f.to_string())?;
     let config = wasm_host::ViewGuestConfig {
         mod_id: solved.manifest.id.clone(),
@@ -2157,6 +2157,7 @@ pub fn build_frame_input(args: FrameInputArgs<'_>) -> Arc<wasm_host::ViewFrameIn
         projector,
         mode_active_mods,
         reticle_points: world.reticle_points,
+        vehicles: None,
     })
 }
 
@@ -2329,11 +2330,15 @@ pub fn sample_held_view_inputs(
     if allow_gamepad {
         if let Some(pad_map) = mod_pads {
             for (entry, chord) in &pad_map.entries {
-                if !crate::combat_modes::mod_input_active(
-                    &entry.mod_id,
-                    mode_ids,
-                    Some(active_modes),
-                ) {
+                // `pad::sample` knows in which seat the player sits, so an input of a seat is
+                // among the held ones already.
+                if entry.channel.is_some()
+                    || !crate::combat_modes::mod_input_active(
+                        &entry.mod_id,
+                        mode_ids,
+                        Some(active_modes),
+                    )
+                {
                     continue;
                 }
                 if let session::mod_hooks::ResolvedModInputKind::View { tag } = entry.kind
@@ -2348,11 +2353,13 @@ pub fn sample_held_view_inputs(
             }
         } else {
             for (entry, _) in &map.entries {
-                if !crate::combat_modes::mod_input_active(
-                    &entry.mod_id,
-                    mode_ids,
-                    Some(active_modes),
-                ) {
+                if entry.channel.is_some()
+                    || !crate::combat_modes::mod_input_active(
+                        &entry.mod_id,
+                        mode_ids,
+                        Some(active_modes),
+                    )
+                {
                     continue;
                 }
                 if let session::mod_hooks::ResolvedModInputKind::View { tag } = entry.kind
@@ -2383,6 +2390,12 @@ pub(crate) fn step_view_mods(
         ResMut<ModWorldMarkers>,
         ResMut<ViewInputTracker>,
         Res<LastSceneCamera>,
+    ),
+    (used, crafts, joined, rules): (
+        Option<ResMut<crate::vehicle_use::VehicleUse>>,
+        Option<Res<crate::vehicle_use::DrawnCrafts>>,
+        Option<Res<crate::sim_host::OwnView>>,
+        Option<Res<crate::profile::ActiveRules>>,
     ),
     (presented, own_seat, swap, camera_taken, targeted, drawn): (
         Option<Res<crate::sim_host::PresentedSnapshot>>,
@@ -2446,6 +2459,10 @@ pub(crate) fn step_view_mods(
         Option<Res<crate::hud_api::NativeKotorHudRegistered>>,
     ),
 ) {
+    let mut used = used;
+    if let Some(used) = used.as_deref_mut() {
+        used.mod_camera = None;
+    }
     mod_camera.0 = None;
     mod_look_steer.0 = None;
     mod_world_markers.0.clear();
@@ -2664,6 +2681,18 @@ pub(crate) fn step_view_mods(
         && input_val.entities.iter().any(|e| e.id == id)
     {
         Arc::make_mut(&mut input_val).info.target_entity = id;
+    }
+    let reads_vehicles = |mounted: &MountedViewMod| mounted.guest.reads_vehicles();
+    if runtime.guests.iter().any(reads_vehicles)
+        && let (Some(swap), Some(seat), Some(crafts)) =
+            (swap.as_deref(), own_seat.as_deref(), crafts.as_deref())
+    {
+        let rules = rules.as_deref().map(|rules| sim::part_rules(&rules.0));
+        let seen = (crafts, joined.as_deref(), &rules.unwrap_or_default());
+        let shown = crate::vehicle_use::shown(current, swap, seat.0, seen);
+        let input = Arc::make_mut(&mut input_val);
+        shown.add_rows(&mut input.components, current);
+        input.vehicles = Some(Arc::new(shown));
     }
     let input = input_val;
     let now_ms = input.info.view_ms as f64;
@@ -2955,6 +2984,10 @@ pub(crate) fn step_view_mods(
                     });
                 }
             }
+        }
+
+        if let (Some(camera), Some(used)) = (output.craft_camera, used.as_deref_mut()) {
+            used.mod_camera = Some(camera);
         }
 
         // The cursor (View ABI v3; the last mod in order wins). The host

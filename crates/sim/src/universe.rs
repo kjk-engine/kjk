@@ -17,6 +17,9 @@ use std::sync::{Arc, Mutex};
 use bevy_ecs::prelude::{Has, With, Without};
 use bevy_ecs::query::Allow;
 use collision::UNIT;
+use sim_core::campaign::{ModRequest, Owner, Request};
+use sim_core::cold_cx::DeferredModEvent;
+use sim_core::craft::CraftRequest;
 use sim_core::hooks::{ComponentLifetime, ComponentSync};
 use sim_core::universe::{
     CellFrame, CrossingEntry, FrameMotion, ModuleTransition, Portal, PortalSpec, Rebase,
@@ -38,8 +41,8 @@ use sim_world::universe_views::{
 };
 use sim_world::world::sheet_of;
 use sim_world::{
-    Avatar, Away, Benched, Bolt, Clock, CombatLevel, Fighting, Id, NextId, Object, Placed, Player,
-    PlayerSheet, SharedSections, Streams,
+    Avatar, Away, Benched, Bolt, Clock, CombatLevel, Fighting, Id, ModKvStore, NextId, Object,
+    Placed, Player, PlayerSheet, SharedSections, Streams,
 };
 
 use crate::action::{Action, ActionRoute, TravelOrder};
@@ -70,10 +73,12 @@ use crate::universe_stash::{StashedCellEntry, encode_cell_frame};
 use crate::universe_travel::TravelEvent;
 use crate::universe_waits::{PortalWaits, Waiting, locked_with, with_partners};
 use crate::wire::Writer;
+use crate::world::craft_facts::{CellPlace, OwnShip};
 use crate::world::craft_repairs::FromInside;
 use crate::world::craft_seats::Insides;
 use crate::world::crafts;
 use crate::world::falls::Lost;
+use crate::world::mod_campaign::{self, ModRequests};
 use crate::world::scripts::Scripts;
 use crate::world::sim_v7::ModPauseState;
 use crate::world::state::Underway;
@@ -138,6 +143,9 @@ pub struct Universe {
     pub(crate) travels: Vec<TravelEvent>,
     /// What the ships that fly on their own did in the last tick.
     pub(crate) traffic_told: Vec<space_api::TrafficEvent>,
+    /// The events of mods since the host last took them ([`Self::keep_mod_events`]). None when
+    /// no host wants them.
+    pub(crate) kept_events: Option<Vec<DeferredModEvent>>,
 }
 
 /// Each cell as it was before the tick, except for the first one, which never
@@ -168,6 +176,11 @@ struct TickPlan {
     insides: Insides,
     /// What characters in there repair.
     repairs: FromInside,
+    /// Where the cells are in the galaxy. It is empty in a game without mods that could ask.
+    places: BTreeMap<CellId, CellPlace>,
+    /// The ship around each cell that is the inside of one, for the scripts in there. It is
+    /// empty when no script knows vehicles.
+    own_ships: BTreeMap<CellId, OwnShip>,
 }
 
 impl TickPlan {
@@ -205,6 +218,8 @@ impl TickPlan {
         }
         *world.resource_mut::<Insides>() = self.insides.clone();
         *world.resource_mut::<FromInside>() = self.repairs.clone();
+        *world.resource_mut::<CellPlace>() = self.places.get(&id).copied().unwrap_or_default();
+        *world.resource_mut::<OwnShip>() = self.own_ships.get(&id).cloned().unwrap_or_default();
 
         // B4 (Opus review): a paused cell takes its step too, as a paused world
         // alone does. Its time stands still, and only the actions a pause lets
@@ -405,6 +420,7 @@ impl Universe {
             space: SpaceLife::default(),
             travels: Vec::new(),
             traffic_told: Vec::new(),
+            kept_events: None,
         };
         universe.rebuild_entity_index();
         universe
@@ -609,9 +625,11 @@ impl Universe {
         self.campaign.lost = head.lost;
         self.campaign.scripts = scripts;
         self.campaign.stash = head.modules_left.clone();
+        self.campaign.mod_kv.replace_tables(&head.mod_tables);
         for cell in self.cells.values_mut() {
             let world = &mut cell.sim_mut().world;
             world.resource_mut::<Module>().stash = head.modules_left.clone();
+            (world.resource_mut::<ModKvStore>()).replace_tables(&head.mod_tables);
         }
         if head.mode.is_multi_cell() {
             self.leave_cells_their_own();
@@ -1329,6 +1347,7 @@ impl Universe {
         self.last_crossings.clear();
         self.travels.clear();
         self.traffic_told.clear();
+        self.watch_events();
 
         if !self.mode.is_multi_cell() && self.cells.len() == 1 {
             let cell_id = self.primary_cell;
@@ -1343,6 +1362,7 @@ impl Universe {
             let world = &self.cells[&cell_id].sim().world;
             self.campaign.clock = *world.resource::<Clock>();
             self.campaign.paused_by = world.resource::<PartyState>().paused_by;
+            self.gather_events();
             let hash = snap.hash();
             let mut snapshots = BTreeMap::new();
             snapshots.insert(cell_id, Arc::new(snap));
@@ -1409,6 +1429,7 @@ impl Universe {
 
         // Evaluate Step 1 universe pause decision ONCE (`B1` / `S12`).
         let mut journeys: Vec<(Seat, TravelOrder)> = Vec::new();
+        let mut orders: Vec<(Seat, Action)> = Vec::new();
         for (seat, act) in &universe_actions {
             match act.bare() {
                 Action::Break => {
@@ -1425,6 +1446,9 @@ impl Universe {
                 }
                 Action::CellReady { cell, ready } => self.note_ready(*seat, *cell, *ready),
                 Action::OrderTravel(order) => journeys.push((*seat, *order)),
+                order @ (Action::AnswerTrade { .. } | Action::SkipTime { .. }) => {
+                    orders.push((*seat, order.clone()));
+                }
                 _ => {
                     // Forward remaining universe actions to primary cell's Step 2.
                     if let Some(ci) = cell_inputs.get_mut(&self.primary_cell) {
@@ -1524,6 +1548,8 @@ impl Universe {
                 .collect(),
             insides: Insides(Arc::new(self.insides().into_keys().collect())),
             repairs: FromInside(Arc::new(self.repairs_inside(input))),
+            places: self.places_for_mods(),
+            own_ships: self.ships_for_scripts(),
         });
         if let Some(applied) = &mut self.applied {
             plan.settle(Arc::make_mut(applied));
@@ -1553,6 +1579,9 @@ impl Universe {
         // STEP 3: Merge campaign changes & drain CampaignIntents by (CellId, seq)
         // =====================================================================
         self.merge(Some((&plan, &mut before)));
+        self.gather_events();
+        self.obey_for_campaign(&orders);
+        self.run_mod_systems();
         self.number_new_parts();
         // The ships have flown on, and the cells inside them follow before
         // anybody goes through a portal.
@@ -1579,6 +1608,7 @@ impl Universe {
         // Sync universe-wide defeat post-step (`S11`) and take per-cell snapshots.
         self.update_entity_index();
         debug_assert_eq!(self.index, CellIndex::of(&mut self.cells));
+        self.tell_of_journeys();
         // Letting go of the rewind points takes 5 µs for each cell, so the
         // threads do that too.
         let before = Mutex::new(before);
@@ -1884,6 +1914,126 @@ impl Universe {
         self.end_what_leavers_do();
     }
 
+    /// Carries out the orders of players and of the host that concern the whole campaign.
+    fn obey_for_campaign(&mut self, orders: &[(Seat, Action)]) {
+        for (seat, order) in orders {
+            let home = match order {
+                Action::AnswerTrade { number, .. } => {
+                    let held = self.campaign.scripts.mods.trades.get(number);
+                    held.and_then(|held| self.home_of_trade(&held.trade))
+                }
+                _ => None,
+            };
+            let home = home.filter(|cell| self.cells.contains_key(cell));
+            if let Some(cell) = self.cells.get_mut(&home.unwrap_or(self.primary_cell)) {
+                mod_campaign::obey(&mut cell.sim_mut().world, *seat, order);
+                self.merge_outside_changes();
+            }
+        }
+    }
+
+    /// The trades of mods that wait for the project's approver (`crate::TradeDesk`).
+    pub fn held_trades(&self) -> &BTreeMap<u64, crate::script::mods::HeldTrade> {
+        &self.campaign.scripts.mods.trades
+    }
+
+    /// The cell in which a trade is carried out. What a creature or a store has is in its own
+    /// cell. The party is everywhere.
+    fn home_of_trade(&self, trade: &sim_core::campaign::Trade) -> Option<CellId> {
+        let holders = (trade.legs.iter())
+            .flat_map(|leg| [leg.from, leg.to])
+            .filter_map(|owner| match owner {
+                Some(Owner::Holder(who)) => Some(who),
+                _ => None,
+            });
+        let is_party = |who: &SimId| {
+            let cell = (self.entity_cell(*who)).and_then(|cell| self.cells.get(&cell));
+            cell.is_some_and(|cell| mod_campaign::is_party(&cell.sim().world, *who))
+        };
+        let others = holders.filter(|who| !is_party(who));
+        (others.chain([trade.actor])).find_map(|who| self.entity_cell(who))
+    }
+
+    /// Runs the systems of mods for the whole universe, and refuses the trades that waited too
+    /// long. The primary cell stands for the universe, because every cell has the campaign.
+    fn run_mod_systems(&mut self) {
+        let primary = self.primary_cell;
+        let Some(cell) = self.cells.get(&primary) else {
+            return;
+        };
+        let world = &cell.sim().world;
+        let has_systems = !world.resource::<crate::hooks::Hooks>().systems.is_empty();
+        if self.campaign.clock.msec > 0 && has_systems {
+            let is_talk = (self.cells.values())
+                .all(|cell| crate::world::mod_systems::is_held(&cell.sim().world));
+            let mut cells: Vec<(CellId, &mut CellWorld)> = Vec::new();
+            cells.extend(self.cells.iter_mut().map(|(id, cell)| (*id, cell)));
+            let at = cells.iter().position(|(id, _)| *id == primary);
+            let (_, cell) = cells.swap_remove(at.expect("the primary cell is active"));
+            cells.sort_unstable_by_key(|(id, _)| *id);
+            let others: Vec<_> = cells.iter().map(|(_, cell)| &cell.sim().world).collect();
+            let world = &mut cell.sim_mut().world;
+            if crate::world::mod_systems::run(world, &others, is_talk) {
+                let requests = &mut world.resource_mut::<ModRequests>().0;
+                let requests = std::mem::take(requests);
+                self.merge_outside_changes();
+                for request in requests {
+                    self.carry_out_for_mod(request);
+                }
+            }
+        }
+        if let Some(cell) = self.cells.get_mut(&primary)
+            && mod_campaign::has_late(&cell.sim().world)
+        {
+            mod_campaign::refuse_late(&mut cell.sim_mut().world);
+            self.merge_outside_changes();
+        }
+    }
+
+    /// Carries out a change that a mod asked for, in the cell of the character or the thing that
+    /// it concerns. The others get the campaign with it at once, so that the next change starts
+    /// from there.
+    fn carry_out_for_mod(&mut self, request: ModRequest) {
+        let home = match &request.request {
+            Request::Trade(trade) => self.home_of_trade(trade),
+            Request::Stock { store: who, .. }
+            | Request::Encounter { near: who, .. }
+            | Request::Despawn { creature: who } => self.entity_cell(*who),
+            Request::Craft(request) => self.entity_cell(request.about()),
+            Request::SkipTime { .. } | Request::Quest { .. } => None,
+        };
+        let home = home.filter(|cell| self.cells.contains_key(cell));
+        let home = home.unwrap_or(match self.cells.contains_key(&request.cell) {
+            true => request.cell,
+            false => self.primary_cell,
+        });
+        if let Request::Craft(CraftRequest::Travel { craft, journey }) = request.request {
+            let refused = self.travel_for_mod(home, craft, journey).err();
+            if let (Some(why), Some(cell)) = (refused, self.cells.get_mut(&home)) {
+                mod_campaign::refuse_journey(&mut cell.sim_mut().world, &request, why);
+            }
+            return;
+        }
+        // A craft is no part of the campaign that the cells share. Which mod made it is one.
+        let is_shared = match &request.request {
+            Request::Craft(craft) => {
+                matches!(
+                    craft,
+                    CraftRequest::Create(_)
+                        | CraftRequest::CreateObject(_)
+                        | CraftRequest::Remove { .. }
+                )
+            }
+            _ => true,
+        };
+        if let Some(cell) = self.cells.get_mut(&home) {
+            mod_campaign::carry_out(&mut cell.sim_mut().world, request);
+            if is_shared {
+                self.merge_outside_changes();
+            }
+        }
+    }
+
     /// Gives the parts of vehicles that came into the game in this tick their
     /// permanent numbers. The cells cannot do that themselves, because two of
     /// them would give out the same number. The order of the numbers follows
@@ -1954,6 +2104,7 @@ impl Universe {
             let state = &mut world.resource_mut::<Scripts>().state;
             state.talk.conversations.clear();
             state.trades.clear();
+            state.quotes.clear();
             state.leave_matches();
             let mut hold = world.resource_mut::<sim_world::ConversationHold>();
             hold.speakers.clear();
@@ -1975,6 +2126,7 @@ impl Universe {
                     world.resource_mut::<DeferredModEvents>().0.push(event);
                 }
             }
+            CampaignIntent::ModRequest(request) => self.carry_out_for_mod(request),
             CampaignIntent::CrossCellRangedEffect {
                 target_cell,
                 attacker,
@@ -2541,6 +2693,10 @@ impl Universe {
         // when one of them differs.
         hasher.update(&self.stashed_cells.universe_digest());
         let mut facts = Writer::default();
+        // A game whose mods did nothing with the campaign has the hash from before they could.
+        if !self.campaign.scripts.mods.is_blank() {
+            self.campaign.scripts.mods.encode(&mut facts);
+        }
         self.id_allocator.encode(&mut facts);
         for cell in self.cells.values() {
             cell.sim().cell_ids().encode(&mut facts);

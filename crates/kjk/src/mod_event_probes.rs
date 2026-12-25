@@ -1,25 +1,70 @@
-//! What mods hear and tell each other (`kjk sim probes --only "mod events"`): events with
-//! filters and limits, values in the save, services, conditions of conversations and costs.
+//! What mods hear and tell each other (`kjk sim probes --only "mod events"`), and what they do
+//! with a campaign (`"mod campaigns"`): events with filters and limits, values and tables in
+//! the save, services, conditions of conversations, systems, trades, prices and costs. The group
+//! `"mod vehicles"` drives vehicles whose handling a module works out, and uses parts whose effect
+//! is in a module.
 //!
-//! The checks are `session::interop_probes`. They need two WASM modules: the one of the sample
-//! `samples/mods/bounty-prices` and the test guest `relay` (`crates/wasm_host/guests`). This
-//! file builds them. Without the Rust target `wasm32-unknown-unknown` the group has one check
-//! that says why the others were skipped. An installed game is not needed.
+//! The checks are `session::interop_probes`, `session::campaign_probes`, `sim::mod_probes` and
+//! `vehicle_probes::mods`. They need the WASM modules of the samples `bounty-prices`,
+//! `dynamic-economy`, `podracer`, `cloak` and `customs` and the test guests `relay`, `broker`,
+//! `mechanic`, `spotter` and `crowd` (`crates/wasm_host/guests`). This file builds them. Without the Rust target
+//! `wasm32-unknown-unknown` each group says why its checks were skipped. An installed game is
+//! not needed.
 
 use std::path::{Path, PathBuf};
 
-use session::interop_probes::Modules;
-use sim::probe::Checks;
+use std::process::ExitCode;
+use std::sync::Arc;
 
-use crate::cli_mod_wasm::{cargo_build, target_dir, target_ready};
+use session::interop_probes::Modules;
+use sim::action::Action;
+use sim::mod_probes::Game;
+use sim::probe::{Checks, check};
+
+use crate::cli_mod::{ModTemplate, OutputFormat, exec_check, exec_new};
+use crate::cli_mod_wasm::{build, cargo_build, target_dir, target_ready};
 
 const PRICES: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../samples/mods/bounty-prices/wasm"
 );
+const ECONOMY: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../samples/mods/dynamic-economy/wasm"
+);
+const BROKER: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../crates/wasm_host/guests/broker"
+);
 const RELAY: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../crates/wasm_host/guests/relay"
+);
+
+const RACER: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../samples/mods/podracer/wasm"
+);
+const CUSTOMS: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../samples/mods/customs/wasm"
+);
+const CUSTOMS_VIEW: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../samples/mods/customs/view_wasm"
+);
+const CLOAK: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../samples/mods/cloak/wasm");
+const MECHANIC: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../crates/wasm_host/guests/mechanic"
+);
+const CROWD: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../crates/wasm_host/guests/crowd"
+);
+const SPOTTER: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../crates/wasm_host/guests/spotter"
 );
 
 fn built(id: &str, source: &str) -> Result<PathBuf, String> {
@@ -27,16 +72,153 @@ fn built(id: &str, source: &str) -> Result<PathBuf, String> {
     cargo_build(source, &target_dir(id, source))
 }
 
-pub fn probes() -> Checks {
+/// The checks of `of` with the built modules.
+fn with_modules(of: fn(&Modules) -> Checks) -> Checks {
     if let Err(why) = target_ready(Path::new(PRICES)) {
         return vec![("modules", Ok(format!("{why}: skipped")))];
     }
-    let modules = built("bounty-prices", PRICES).and_then(|prices| {
-        let relay = built("relay", RELAY)?;
-        Ok(Modules { prices, relay })
-    });
-    match modules {
-        Ok(modules) => session::interop_probes::probes(&modules),
+    let modules = || {
+        Ok(Modules {
+            prices: built("bounty-prices", PRICES)?,
+            relay: built("relay", RELAY)?,
+            broker: built("broker", BROKER)?,
+            economy: built("dynamic-economy", ECONOMY)?,
+        })
+    };
+    match modules() {
+        Ok(modules) => of(&modules),
         Err(why) => vec![("modules", Err(why))],
     }
+}
+
+pub fn events() -> Checks {
+    with_modules(session::interop_probes::probes)
+}
+
+pub fn vehicles() -> Checks {
+    if let Err(why) = target_ready(Path::new(RACER)) {
+        return vec![("modules", Ok(format!("{why}: skipped")))];
+    }
+    let modules = || {
+        Ok(vehicle_probes::mods::Modules {
+            racer: built("podracer", RACER)?,
+            cloak: built("cloak", CLOAK)?,
+            customs: built("customs", CUSTOMS)?,
+            customs_view: built("customs", CUSTOMS_VIEW)?,
+            mechanic: built("mechanic", MECHANIC)?,
+            crowd: built("crowd", CROWD)?,
+            spotter: built("spotter", SPOTTER)?,
+        })
+    };
+    match modules() {
+        Ok(modules) => vehicle_probes::mods::probes(&modules, &[]),
+        Err(why) => vec![("modules", Err(why))],
+    }
+}
+
+/// The checks with mods of native code come first.
+pub fn campaigns() -> Checks {
+    let mut checks = sim::mod_probes::probes();
+    checks.extend(with_modules(session::campaign_probes::probes));
+    checks.push(("the template of a script", script_template()));
+    checks.push(("the template of a system", system_template()));
+    checks
+}
+
+/// A mod that `kjk mod new` made. Its folder goes away with it.
+struct NewMod(PathBuf);
+
+impl NewMod {
+    fn new(template: ModTemplate) -> Result<Self, String> {
+        let name = format!("kjk-new-{}-{}", template.as_str(), std::process::id());
+        let folder = std::env::temp_dir().join(name);
+        let _ = std::fs::remove_dir_all(&folder);
+        match exec_new(&folder, template, "k1", Some("newmod"), None) {
+            (ExitCode::SUCCESS, _) => Ok(Self(folder)),
+            (_, why) => Err(why),
+        }
+    }
+
+    /// What `kjk mod check --strict` says. A warning is an error there.
+    fn checked(&self) -> Result<(), String> {
+        match exec_check(&self.0, OutputFormat::Text, true) {
+            (ExitCode::SUCCESS, _) => Ok(()),
+            (_, why) => Err(why),
+        }
+    }
+
+    /// A game with one player and the mod.
+    fn game(&self) -> Result<Game, String> {
+        let roots = std::slice::from_ref(&self.0);
+        let mods = session::mod_hooks::opened(roots, &rules::RuleBook::defaults())?;
+        Game::with_mods(1, Arc::new(mods))
+    }
+}
+
+impl Drop for NewMod {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// The last thing that went wrong in the code of the mod.
+fn fault(game: &Game) -> Option<String> {
+    let costs = game.world.mod_costs();
+    (costs.into_iter()).find_map(|cost| cost.events.last_fault.or(cost.system.last_fault))
+}
+
+/// The party buys three blades for 110 credits each, and gets 10 credits back for each 100.
+fn script_template() -> Result<String, String> {
+    let new = NewMod::new(ModTemplate::Script)?;
+    new.checked()?;
+    let mut game = new.game()?;
+    let store = game.store.0;
+    let blade = game.give(store, "blade", 1, true)?;
+    let mut credits = vec![game.credits(0)];
+    game.open_store(game.players[0]);
+    for _ in 0..3 {
+        game.step([(0, Action::Buy { store, item: blade })]);
+        // The answer to the trade comes on a later tick.
+        game.steps(3);
+        credits.push(game.credits(0));
+    }
+    check(
+        credits == [1_000, 900, 800, 700] && fault(&game).is_none(),
+        format!("The party has {credits:?} credits. {:?}", fault(&game)),
+    )
+}
+
+/// The three shops earn 360 credits in an hour, and the party gets them when it comes into an
+/// area.
+fn system_template() -> Result<String, String> {
+    if let Err(why) = target_ready(Path::new(PRICES)) {
+        return Ok(format!("{why}: skipped"));
+    }
+    let new = NewMod::new(ModTemplate::System)?;
+    build(&new.0)?;
+    new.checked()?;
+    let mut game = new.game()?;
+    let start = game.credits(0);
+    game.step([(0, Action::SkipTime { seconds: 3_600 })]);
+    // Ten seconds of play and an hour of the clock.
+    game.steps(1_250);
+    let waits = game.credits(0);
+    let mut enter = || {
+        let player = Some(game.players[0]);
+        game.tell(
+            "module.entered",
+            &[("module", "other_area")],
+            [player, None],
+        );
+        game.steps(3);
+        game.credits(0)
+    };
+    let (paid, again) = (enter(), enter());
+    check(
+        [waits, paid, again] == [start, start + 360, start + 360] && fault(&game).is_none(),
+        format!(
+            "The party has {start} credits, {waits} after an hour, {paid} in the next area and {again} in the one after it. {:?}",
+            fault(&game)
+        ),
+    )
 }

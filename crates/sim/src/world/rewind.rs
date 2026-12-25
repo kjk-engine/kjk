@@ -23,6 +23,7 @@ use super::scripts::Scripts;
 use super::{Module, SimWorld, party};
 use crate::campaign::CampaignState;
 use crate::campaign_merge;
+use crate::events::KeptEvents;
 use crate::hooks::Hooks;
 use crate::instance::Instances;
 use crate::notice::Notices;
@@ -153,6 +154,8 @@ pub struct RewindPoint {
     beside: Beside,
     /// How many notices waited for the host.
     notices: usize,
+    /// How many events of mods waited for the host ([`KeptEvents`]).
+    kept_events: usize,
     /// The poses that the tick writes over.
     poses: Undo,
 }
@@ -170,6 +173,7 @@ impl SimWorld {
             exact: Exact::of(world),
             beside: Beside::of(world),
             notices: world.resource::<Notices>().0.len(),
+            kept_events: (world.resource::<KeptEvents>().0.as_ref()).map_or(0, Vec::len),
             poses: world.resource::<History>().before(tick),
         }
     }
@@ -188,8 +192,11 @@ impl SimWorld {
         self.world.resource_mut::<Module>().arrival = arrival;
 
         history.undo(point.poses);
-        // A tick only adds notices.
+        // A tick only adds notices and events.
         notices.truncate(point.notices);
+        if let Some(kept) = &mut self.world.resource_mut::<KeptEvents>().0 {
+            kept.truncate(point.kept_events);
+        }
         let mut scripts = point.scripts;
         let (_, cell) = std::mem::take(&mut scripts.state).split_campaign_cell();
         scripts.state = State::join_campaign_cell(had.clone(), cell);

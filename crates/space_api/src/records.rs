@@ -348,9 +348,32 @@ record! {
         /// The ships that are there: a record of the kind `encounter` that takes the place
         /// of no fight in a module. What happens to them stays that way.
         encounter: Option<String> = None,
+        /// The things that are there and that nobody flies, such as cargo capsules, mines or
+        /// asteroids. Each group has a name of its own. What is destroyed or used up stays gone.
+        objects: BTreeMap<String, ObjectsRecord> = BTreeMap::new(),
         /// After so many hours without a player at the place, everything is there again as
         /// in the beginning. Without this number it never happens a second time.
         again_h: Option<f32> = None,
+    }
+}
+
+record! {
+    /// Things of one kind at a point of interest.
+    pub struct ObjectsRecord {
+        /// The record of the kind `object`.
+        object: String,
+        /// How many of them there are, from 1 to 128. All groups of a point of interest together
+        /// can have 128.
+        count: u8 = 1,
+        /// Where they are, in metres from the middle of the point of interest.
+        at_m: [f32; 3] = [0.0; 3],
+        /// How far they are scattered around that place along each axis, in metres. The places
+        /// are random. With 0 all of them are at one place, so more than one object needs a
+        /// number here.
+        spread_m: f32 = 0.0,
+        /// How they are turned: yaw, pitch and roll in degrees. Objects that are scattered are
+        /// turned at random as well.
+        turn_deg: [f32; 3] = [0.0; 3],
     }
 }
 
@@ -432,7 +455,8 @@ record! {
         /// as long and half as long again.
         stay_s: f32 = 120.0,
         /// How long it takes until a new group comes when all ships of one are lost, in
-        /// seconds. With 0 none comes.
+        /// seconds. When only some of them are lost, a group gets one ship again after about
+        /// as long at a place. With 0 none comes.
         again_s: f32 = 1_800.0,
         /// How likely it is that a group that waits outside of a place attacks an enemy
         /// that comes past there, from 0 to 1. Traders attack nobody.

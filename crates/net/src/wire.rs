@@ -94,8 +94,12 @@ pub const MAGIC: [u8; 4] = *b"KJKN";
 /// a place of the records (`Action::TravelTo`, tag 91), a guest's own
 /// character (`Action::MakeCharacter`, tag 92), an order for a squad of ships
 /// (`Action::OrderWing`, tag 93), one for the helm of a ship
-/// (`Action::OrderHelm`, tag 94), and one for where it travels
-/// (`Action::OrderTravel`, tag 95).
+/// (`Action::OrderHelm`, tag 94), one for where it travels
+/// (`Action::OrderTravel`, tag 95), and the wish of a player to skip time
+/// (`Action::SkipTime`, tag 97). The tag 96 (`Action::AnswerTrade`) is only for
+/// recordings, because no client may send it. The host tells each player what
+/// the sensors of that player's craft have found (`Message::SeatContacts`,
+/// message 33).
 pub const PROTOCOL_VERSION: u16 = 26;
 /// The protocol generation in every session packet's kind byte (high
 /// nibble). Never 4: see the module docs.

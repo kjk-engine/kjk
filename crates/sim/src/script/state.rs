@@ -241,6 +241,8 @@ pub struct State {
     pub heartless: BTreeSet<u32>,
     /// The trades under way (`OpenStore`, `script::stores`), by player id.
     pub trades: BTreeMap<u32, crate::inventory::Trade>,
+    /// The prices of mods in those trades, by player id.
+    pub quotes: BTreeMap<u32, super::quotes::Quotes>,
     /// The entry each quest has reached, by lowercase tag, the latest
     /// updated last (`script::journal`).
     pub journal: Vec<(String, i32)>,
@@ -491,6 +493,7 @@ pub struct CellScriptState {
     pub talk: super::dialogue::TalkCell,
     pub heartless: BTreeSet<u32>,
     pub trades: BTreeMap<u32, crate::inventory::Trade>,
+    pub quotes: BTreeMap<u32, super::quotes::Quotes>,
     pub strikes: Vec<Strike>,
     pub swung: BTreeMap<u32, u64>,
     pub kept: BTreeSet<u32>,
@@ -551,6 +554,7 @@ impl CellScriptState {
         self.talk.barks.clear();
         self.talk.picked = None;
         self.trades.clear();
+        self.quotes.clear();
         self.ship_fight = None;
         left
     }
@@ -601,6 +605,7 @@ impl State {
             talk,
             heartless,
             trades,
+            quotes,
             journal,
             xp,
             careers,
@@ -729,6 +734,7 @@ impl State {
                 talk: talk_cell,
                 heartless,
                 trades,
+                quotes,
                 strikes,
                 swung,
                 kept,
@@ -835,6 +841,7 @@ impl State {
             talk: talk_cell,
             heartless,
             trades,
+            quotes,
             strikes,
             swung,
             kept,
@@ -903,6 +910,7 @@ impl State {
             talk: super::dialogue::Talk::join_campaign_cell(talk_campaign, talk_cell),
             heartless,
             trades,
+            quotes,
             journal,
             xp,
             careers,
@@ -1886,6 +1894,7 @@ impl State {
             fight.encode(out);
         }
         self.mods.encode(out);
+        super::quotes::encode(&self.quotes, out);
     }
 
     /// An item template's facts in play (`inventory::facts_in_play`).
@@ -2303,6 +2312,7 @@ impl State {
                 state.ship_fight = Some(crate::minigame::ShipFight::decode(input)?);
             }
             state.mods = super::mods::ModCampaign::decode(input)?;
+            state.quotes = super::quotes::decode(input)?;
         }
         Ok(state)
     }
@@ -2797,6 +2807,13 @@ fn encode_action(out: &mut Writer, action: &Action) {
             out.u32(item.0);
             out.u8(u8::from(*played));
         }
+        Action::EnterSeat { vehicle, seat, run } => {
+            out.u8(ENTER_SEAT);
+            out.u32(vehicle.0);
+            seat.encode(out);
+            out.u8(u8::from(*run));
+        }
+        Action::LeaveSeat => out.u8(LEAVE_SEAT),
     }
 }
 
@@ -2813,6 +2830,9 @@ const PICK_UP: u8 = 60;
 const PUT_DOWN: u8 = 61;
 /// A queued `PlaySound`'s code in a save.
 const SOUND: u8 = 62;
+/// `ActionEnterSeat`'s and `ActionLeaveVehicle`'s codes in a save.
+const ENTER_SEAT: u8 = 63;
+const LEAVE_SEAT: u8 = 64;
 
 fn decode_action(input: &mut Reader) -> Result<Action, DecodeError> {
     let at = input.at();
@@ -2829,6 +2849,12 @@ fn decode_action(input: &mut Reader) -> Result<Action, DecodeError> {
             },
         },
         1 => Action::Wait { ms: input.u32()? },
+        ENTER_SEAT => Action::EnterSeat {
+            vehicle: ObjectId(input.u32()?),
+            seat: sim_core::InternId::decode(input)?,
+            run: input.u8()? != 0,
+        },
+        LEAVE_SEAT => Action::LeaveSeat,
         9 => Action::Animate {
             animation: input.u16()?,
             ms: input.u32()?,

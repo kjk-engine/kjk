@@ -17,6 +17,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
+use mod_abi::campaign::{Name, PRICE_FUEL, PriceCtx, SYSTEM_DONE, SYSTEM_MORE, SystemCtx};
 use mod_abi::interop::{EVENT_FUEL, put_event, put_upgrade};
 use mod_abi::wasm::{
     COMP_FLAG_REMOVE, ComponentRowHeader, ComponentStep, EventCtx, IO_BYTES, MOST_STATUS_ENTRIES,
@@ -38,6 +39,9 @@ use sim_core::hooks::{
     ModAction, ModeChangeHook, MotionHook, PendingModNotice, PowerEffect, SaberMove, SimV7Host,
     StatusEffect,
 };
+
+use sim_core::prices::{PriceAsk, PriceHook, PriceRow};
+use sim_core::systems::{Called, Cursor, SystemHook, Work};
 
 use crate::fault::ModFault;
 use crate::flat::{Output, Put, Take};
@@ -731,7 +735,11 @@ impl WasmModAction {
         host: Option<&mut dyn SimV7Host>,
     ) {
         const CTX: usize = size_of::<ActionCtx>();
-        let slice = &payload[..payload.len().min(MAX_MOD_ACTION_PAYLOAD)];
+        let seat = match ctx.reserved & ActionCtx::CALLER_IN_CRAFT {
+            0 => 0,
+            _ => mod_abi::vehicle::ActionSeat::BYTES,
+        };
+        let slice = &payload[..payload.len().min(MAX_MOD_ACTION_PAYLOAD + seat)];
         let ctx = ActionCtx {
             payload_len: slice.len() as u16,
             ..*ctx
@@ -970,6 +978,129 @@ impl SaveUpgradeHook for WasmSaveUpgrade {
             self.handle.report(fault);
             why
         })
+    }
+}
+
+/// `kjk_system_tick` and `kjk_on_time_advance`.
+pub struct WasmSystem {
+    handle: GuestHandle,
+    mod_index: u32,
+}
+
+impl WasmSystem {
+    pub fn new(handle: GuestHandle, mod_index: u32) -> Self {
+        Self { handle, mod_index }
+    }
+}
+
+impl SystemHook for WasmSystem {
+    fn run(&self, work: Work, cursor: Cursor, fuel: u64, cx: &mut ColdCx<'_>) -> Called {
+        let moment = cx.moment();
+        let (hook, skipped_s) = match work {
+            Work::Period => (hook::SYSTEM_TICK, 0),
+            Work::Skip { seconds } => (hook::TIME_ADVANCE, seconds),
+        };
+        let ctx = SystemCtx {
+            now_ms: moment.now_ms,
+            campaign_ms: moment.campaign_ms,
+            tick: moment.tick,
+            skipped_s,
+            cursor,
+            ..SystemCtx::default()
+        };
+        let (more, fuel) = self.handle.with(|guest| {
+            let cold = (self.mod_index, &mut *cx);
+            let more = guest.call_cold_with(
+                hook,
+                cold,
+                fuel,
+                (SystemCtx::BYTES, size_of::<Cursor>()),
+                |input| ctx.put(input),
+                |status, output| match status {
+                    SYSTEM_DONE => Some(None),
+                    SYSTEM_MORE => Some(output.try_into().ok()),
+                    _ => None,
+                },
+            );
+            (more, guest.fuel_used())
+        });
+        let more = more.map_err(|fault| {
+            let why = fault.to_string();
+            self.handle.report(fault);
+            why
+        });
+        Called { fuel, more }
+    }
+}
+
+/// `kjk_price_quote`.
+pub struct WasmPrices {
+    handle: GuestHandle,
+    mod_index: u32,
+}
+
+impl WasmPrices {
+    pub fn new(handle: GuestHandle, mod_index: u32) -> Self {
+        Self { handle, mod_index }
+    }
+}
+
+impl PriceHook for WasmPrices {
+    fn quote(
+        &self,
+        ask: PriceAsk,
+        rows: &mut [PriceRow],
+        cx: &mut ColdCx<'_>,
+    ) -> Result<(), String> {
+        const ROW: usize = mod_abi::campaign::PriceRow::BYTES;
+        let moment = cx.moment();
+        let ctx = PriceCtx {
+            now_ms: moment.now_ms,
+            campaign_ms: moment.campaign_ms,
+            store: ask.store.0,
+            trader: ask.trader.0,
+            is_buying: u32::from(ask.is_buying),
+            rows: rows.len() as u32,
+            ..PriceCtx::default()
+        };
+        let in_len = PriceCtx::BYTES + rows.len() * ROW;
+        let result = self.handle.with(|guest| {
+            let cold = (self.mod_index, &mut *cx);
+            guest.call_cold_with(
+                hook::PRICE_QUOTE,
+                cold,
+                PRICE_FUEL,
+                (in_len, rows.len() * 4),
+                |input| {
+                    let (head, of_rows) = input.split_at_mut(PriceCtx::BYTES);
+                    ctx.put(head);
+                    for (row, out) in rows.iter().zip(of_rows.chunks_exact_mut(ROW)) {
+                        let row = mod_abi::campaign::PriceRow {
+                            template: Name::new(&row.template).unwrap_or(Name::EMPTY),
+                            cost: row.cost,
+                            price: row.price,
+                            count: row.count,
+                            reserved: 0,
+                        };
+                        row.put(out);
+                    }
+                },
+                |status, output| (status == 0).then(|| output.to_vec()),
+            )
+        });
+        match result {
+            Ok(prices) => {
+                for (row, price) in rows.iter_mut().zip(prices.chunks_exact(4)) {
+                    row.price = u32::from_le_bytes([price[0], price[1], price[2], price[3]]);
+                }
+                Ok(())
+            }
+            Err(fault) => {
+                let why = fault.to_string();
+                self.handle.report(fault);
+                Err(why)
+            }
+        }
     }
 }
 

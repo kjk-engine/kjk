@@ -45,8 +45,8 @@ record = "probe.lane:site/cave"
 module = "cave"
 "#;
 
-const SITE: &str = "probe.lane:site/field";
-const CAVE: &str = "probe.lane:site/cave";
+pub(crate) const SITE: &str = "probe.lane:site/field";
+pub(crate) const CAVE: &str = "probe.lane:site/cave";
 
 /// The landing place that is free.
 const FREE_AT: [f64; 2] = [-60.0, 60.0];
@@ -146,7 +146,7 @@ impl Trip {
         self.until_told(10.0, TravelStep::Launched(site))?;
         self.fly(Command::default(), 0.8)?;
         between(self)?;
-        self.until_told(10.0, TravelStep::Exited(id(DANTOOINE)))?;
+        self.until_told(10.0, TravelStep::Risen(id(DANTOOINE)))?;
         self.fly(Command::default(), 1.0)?;
         let way = [to[0] - from[0], to[1] - from[1]];
         Ok((way[0] * way[0] + way[1] * way[1]).sqrt())
@@ -192,7 +192,7 @@ fn there_and_back() -> Result<String, String> {
         TravelStep::Landed(site),
         TravelStep::Charging(Goal::Launch),
         TravelStep::Launched(site),
-        TravelStep::Exited(id(DANTOOINE)),
+        TravelStep::Risen(id(DANTOOINE)),
     ];
     let times: Vec<String> = (trip.told.iter())
         .map(|(at, what)| format!("{what:?} at {at:.1} s"))

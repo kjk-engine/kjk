@@ -148,7 +148,9 @@ impl Rebase for Action {
             | Action::FollowOwner { .. }
             | Action::Follow { .. }
             | Action::PickUp { .. }
-            | Action::PutDown { .. } => {}
+            | Action::PutDown { .. }
+            | Action::EnterSeat { .. }
+            | Action::LeaveSeat => {}
         }
     }
 }

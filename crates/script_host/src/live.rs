@@ -11,7 +11,7 @@ use sim_core::costs::Meter;
 use sim_core::events::{Actors, ENGINE, EventHook, Subscribed, fact, topics};
 
 use crate::bridge::ScriptRpcBridge;
-use crate::limits::TIER2_OP_FUEL_WEIGHT;
+use crate::limits::{CALL_COST, OP_COST, TIER2_OP_FUEL_WEIGHT};
 use crate::module::{ScriptError, ScriptHandle, ScriptModule};
 
 /// The functions of a script that an event of the engine calls, each with the event's topic.
@@ -48,16 +48,20 @@ impl LiveScript {
     /// Calls the script and counts what the call costs.
     fn run<T, E>(
         &self,
-        call: impl FnOnce(&ScriptModule, Option<&dyn ScriptRpcBridge>) -> Result<T, E>,
+        cx: &mut ColdCx<'_>,
+        call: impl FnOnce(&ScriptModule, &mut ColdCx<'_>, Option<&dyn ScriptRpcBridge>) -> Result<T, E>,
     ) -> Result<T, E> {
         let services = self.services.as_deref();
         let began = Instant::now();
         let result = call(
             &self.handle,
+            &mut *cx,
             services.map(|services| services as &dyn ScriptRpcBridge),
         );
         let nanos = u64::try_from(began.elapsed().as_nanos()).unwrap_or(u64::MAX);
-        let fuel = self.handle.last_ops_used() * TIER2_OP_FUEL_WEIGHT;
+        let ops = self.handle.last_ops_used();
+        cx.use_fuel(CALL_COST.saturating_add(ops.saturating_mul(OP_COST)));
+        let fuel = ops * TIER2_OP_FUEL_WEIGHT;
         self.meter.add(1, fuel, nanos);
         if result.is_err() {
             self.meter.fault();
@@ -82,20 +86,22 @@ impl EventHook for ScriptTold {
     ) -> Result<(), String> {
         let text = |name: &str| fact(&event.payload, name).unwrap_or_default();
         let [first, second] = event.actors.map(number);
-        let called = self.0.run(|script, services| match event.topic.as_str() {
-            topics::MODULE_ENTERED => script.on_module_enter(text("module"), cx, services),
-            topics::CHARACTER_DIED => {
-                script.on_entity_death(text("tag"), first, second, cx, services)
-            }
-            topics::TRIGGER_ENTERED => script.on_trigger(text("tag"), first, cx, services),
-            topics::QUEST_STAGE => {
-                let stage = text("stage").parse().unwrap_or_default();
-                script.on_quest_stage(text("quest"), stage, cx, services)
-            }
-            topics::ITEM_USED => script.on_item_use(text("item"), first, second, cx, services),
-            topics::DIALOG_ACTION => script.on_dialog_action(text("tag"), first, cx, services),
-            _ => Ok(()),
-        });
+        let called = self
+            .0
+            .run(cx, |script, cx, services| match event.topic.as_str() {
+                topics::MODULE_ENTERED => script.on_module_enter(text("module"), cx, services),
+                topics::CHARACTER_DIED => {
+                    script.on_entity_death(text("tag"), first, second, cx, services)
+                }
+                topics::TRIGGER_ENTERED => script.on_trigger(text("tag"), first, cx, services),
+                topics::QUEST_STAGE => {
+                    let stage = text("stage").parse().unwrap_or_default();
+                    script.on_quest_stage(text("quest"), stage, cx, services)
+                }
+                topics::ITEM_USED => script.on_item_use(text("item"), first, second, cx, services),
+                topics::DIALOG_ACTION => script.on_dialog_action(text("tag"), first, cx, services),
+                _ => Ok(()),
+            });
         called.map_err(|error: ScriptError| error.to_string())
     }
 
@@ -129,7 +135,9 @@ impl EventHook for ScriptEvents {
         wave: u16,
         cx: &mut ColdCx<'_>,
     ) -> Result<(), String> {
-        (self.script).run(|script, services| script.on_event_with(event, wave, cx, services))
+        (self.script).run(cx, |script, cx, services| {
+            script.on_event_with(event, wave, cx, services)
+        })
     }
 
     fn wants(&self, mod_index: u32, event: &DeferredModEvent, who: &dyn Actors) -> bool {
@@ -139,8 +147,10 @@ impl EventHook for ScriptEvents {
 
 impl ConditionHook for LiveScript {
     fn holds(&self, name: &str, speaker: SimId, cx: &mut ColdCx<'_>) -> Result<bool, String> {
-        self.run(|script, services| script.on_dialog_cond(name, speaker.0, cx, services))
-            .map_err(|error| error.to_string())
+        self.run(cx, |script, cx, services| {
+            script.on_dialog_cond(name, speaker.0, cx, services)
+        })
+        .map_err(|error| error.to_string())
     }
 }
 
@@ -151,6 +161,8 @@ impl SaveUpgradeHook for LiveScript {
         to_schema: u32,
         cx: &mut ColdCx<'_>,
     ) -> Result<(), String> {
-        self.run(|script, _| script.on_save_upgrade(from_schema, to_schema, cx))
+        self.run(cx, |script, cx, _| {
+            script.on_save_upgrade(from_schema, to_schema, cx)
+        })
     }
 }

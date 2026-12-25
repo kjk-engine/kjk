@@ -7,31 +7,38 @@ use std::sync::Arc;
 use collision::BoxTree;
 use collision::box_tree::EXTENSION;
 use record_types::{CatalogError, FieldError, FromRecord, Value, join, listed};
+use sim_core::craft::SEAT_CHANNELS;
 use sim_core::math::{fmax, fmin};
 use sim_core::{DetQuat, InternId, Medium, PartInstanceId};
 use sim_world::craft::{
     CraftBody, CraftState, CraftStats, CraftSystems, MAX_PARTS, MAX_SEATS, RigidState, SeatState,
-    Seats,
+    Seats, SpaceObject,
 };
 
 use crate::by_id::ById;
-use crate::detail::{DetailPolicy, NearestFirst};
+use crate::chain::Chain;
+use crate::choice::ChoiceModel;
+use crate::damage::{DamageRules, PlainDamage};
+use crate::detail::{DetailChange, DetailPolicy, NearestFirst};
 use crate::docking::MOST_RAMPS;
 use crate::encounter::EncounterDef;
 use crate::fitting::{LoadoutDef, Misfit, PartNames, fitted};
-use crate::handling::{HandlingModel, ModelKey, Moving, VehicleModels};
+use crate::guidance::MissileGuide;
+use crate::handling::{HandlingModel, HookDef, ModelCost, ModelKey, Moving, VehicleModels};
 use crate::hull::{Ball, HitBox};
 use crate::mount::MountDef;
+use crate::object::object;
 use crate::path::PathDef;
 use crate::pilot::PilotModel;
-use crate::power::{ActiveDef, BALANCED, Channel, DELTAS, PartRules};
+use crate::power::{ActiveDef, BALANCED, Channel, DELTAS, Effect, PartRules};
 use crate::records::{
     DAMAGE_TYPE, DUEL, DamageTypeRecord, DisabledBy, DisconnectPolicy, DuelRecord, ENCOUNTER,
     FORMATION, FormationRecord, GUIDANCE, GUNNER, GuidanceRecord, HANDLING, HardpointRecord,
-    LOADOUT, MOUNT, ModelRecord, PART, PATH, PILOT, PartRecord, SHOT, SeatKind, SeatRecord,
-    ShotRecord, TURRET, VEHICLE, VehicleRecord,
+    LOADOUT, MOUNT, ModelRecord, OBJECT, ObjectRecord, PART, PATH, PILOT, PartRecord, SHOT,
+    SeatKind, SeatRecord, ShotRecord, TURRET, VEHICLE, VehicleRecord,
 };
-use crate::sensors::{PlainSensors, SensorRules};
+use crate::scripts;
+use crate::sensors::{PlainSensors, SensorChange, SensorRules};
 use crate::turret::{GunnerDef, REGULAR_GUNNER};
 use crate::wheels::{WheelDef, in_line, wheels};
 
@@ -125,9 +132,15 @@ impl SeatDef {
     }
 
     /// Whether the seat controls `channel`, such as `flight`. A channel can have
-    /// a number, as in `weapon.0`.
+    /// a number, as in `weapon.0`. A mod has channels of its own, such as
+    /// `my_mod:sensors`.
     pub fn controls(&self, channel: &str) -> bool {
-        (self.record.channels.iter()).any(|own| named(own).0 == channel)
+        self.channels().any(|own| own == channel)
+    }
+
+    /// The names of its channels without their numbers.
+    pub fn channels(&self) -> impl Iterator<Item = &str> {
+        self.record.channels.iter().map(|own| named(own).0)
     }
 
     /// The groups of guns that the seat fires. The attack button is for the first
@@ -171,11 +184,28 @@ impl SeatDef {
 }
 
 /// The name of a channel and its number. `weapons.0` is the same as `weapon.0`,
-/// and a channel without a number has the number 0.
+/// and a channel without a number has the number 0. A channel of a mod never has
+/// a number, because the ID of a mod can have a dot.
 fn named(channel: &str) -> (&str, u8) {
+    if channel.contains(':') {
+        return (channel, 0);
+    }
     let (name, number) = channel.split_once('.').unwrap_or((channel, "0"));
     let name = if name == "weapons" { WEAPON } else { name };
     (name, number.parse().unwrap_or(0))
+}
+
+/// Whether a seat can have this channel: one of the engine, or one of a mod.
+fn is_channel(channel: &str) -> bool {
+    let (name, _) = named(channel);
+    let is_own = |name: &str| {
+        let fits = |c: u8| c.is_ascii_lowercase() || c.is_ascii_digit() || b"._-".contains(&c);
+        !name.is_empty() && name.bytes().all(fits)
+    };
+    match name.split_once(':') {
+        Some((id, own)) => is_own(id) && is_own(own),
+        None => SEAT_CHANNELS.contains(&name),
+    }
 }
 
 /// A hardpoint, in the order of the record.
@@ -228,6 +258,8 @@ pub struct VehicleDef {
     /// always meet the hull itself of a vehicle with a baked shape, and of one that is out of
     /// action only when its parts are destroyed.
     pub ball: Option<Ball>,
+    /// What only a thing in space has that nobody flies.
+    pub object: Option<ObjectRecord>,
 }
 
 /// A sphere of a hull, in metres and along the axes of the vehicle.
@@ -362,6 +394,8 @@ pub struct PartDef {
     fires: Option<InternId>,
     /// The vehicle that somebody leaves the ship in, if it is an escape pod.
     pub pod: Option<InternId>,
+    /// The function of a mod that works for it.
+    pub hook: Option<HookDef>,
 }
 
 /// A checked record of what a gun fires.
@@ -412,6 +446,10 @@ pub struct PilotDef {
     pub model: Arc<dyn PilotModel>,
     /// In the order of the model's keys.
     pub numbers: Box<[f32]>,
+    /// The function of a mod that plans for the pilot.
+    pub planner: Option<HookDef>,
+    /// What chooses for the pilot instead of its model.
+    pub choices: Option<Arc<dyn ChoiceModel>>,
 }
 
 impl fmt::Debug for PilotDef {
@@ -420,6 +458,8 @@ impl fmt::Debug for PilotDef {
             .field("name", &self.name)
             .field("model", &self.model.id())
             .field("numbers", &self.numbers)
+            .field("planner", &self.planner)
+            .field("choices", &self.choices.as_ref().map(|model| model.id()))
             .finish()
     }
 }
@@ -464,11 +504,13 @@ pub struct VehicleCatalog {
     guidances: BTreeMap<InternId, GuidanceRecord>,
     pilots: BTreeMap<InternId, PilotDef>,
     gunners: BTreeMap<InternId, GunnerDef>,
-    formations: BTreeMap<InternId, FormationRecord>,
+    /// Each with the id of the record as a text.
+    formations: BTreeMap<InternId, (String, FormationRecord)>,
     encounters: BTreeMap<InternId, EncounterDef>,
-    /// How well the ships hit each other: by the vehicle and the pilot that attack, and by
-    /// the vehicle that is attacked. Each has the name of its record.
-    duels: BTreeMap<(InternId, InternId, InternId), (String, DuelRecord)>,
+    /// How well the ships hit each other: by the vehicle and the pilot that attack, by the
+    /// vehicle that is attacked, and by its pilot, which is [`InternId::NONE`] when the record
+    /// is for all of them. Each has the name of its record.
+    duels: BTreeMap<[InternId; 4], (String, DuelRecord)>,
     /// The fight for each module that has one, by the name of the module in small
     /// letters.
     fought: BTreeMap<String, InternId>,
@@ -479,6 +521,27 @@ pub struct VehicleCatalog {
     ridden: BTreeMap<String, InternId>,
     sensors: Sensors,
     details: Details,
+    sensor_changes: Chain<dyn SensorChange>,
+    detail_changes: Chain<dyn DetailChange>,
+    damage: Damage,
+    costs: Vec<ModelCost>,
+    has_part_hooks: bool,
+    has_planners: bool,
+    has_scripts: bool,
+    guides: Guides,
+    /// The names of all hardpoints and seats, by their numbers.
+    words: BTreeMap<InternId, String>,
+}
+
+/// What guides the missiles of each guidance record that names a guide.
+#[derive(Clone, Default)]
+struct Guides(BTreeMap<InternId, Arc<dyn MissileGuide>>);
+
+impl fmt::Debug for Guides {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let names = self.0.values().map(|guide| guide.id());
+        f.debug_list().entries(names).finish()
+    }
 }
 
 /// The sensor rules of a build.
@@ -513,7 +576,35 @@ impl fmt::Debug for Details {
     }
 }
 
+/// What hits do in a build.
+#[derive(Clone)]
+struct Damage(Arc<dyn DamageRules>);
+
+impl Default for Damage {
+    fn default() -> Self {
+        Self(Arc::new(PlainDamage))
+    }
+}
+
+impl fmt::Debug for Damage {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Damage")
+    }
+}
+
 impl VehicleCatalog {
+    /// Whether a vehicle or an object has a script for an event.
+    pub fn has_scripts(&self) -> bool {
+        self.has_scripts
+    }
+
+    /// The names of all scripts for the events of vehicles and objects.
+    pub fn scripts(&self) -> Vec<String> {
+        let named = (self.vehicles()).flat_map(|vehicle| vehicle.record.scripts.values());
+        let scripts: BTreeSet<&String> = named.collect();
+        scripts.into_iter().cloned().collect()
+    }
+
     /// Reads and checks `records`, which are the ids and the merged fields. The
     /// records of other kinds are left out. Every wrong record is reported, and
     /// not only the first one.
@@ -529,6 +620,12 @@ impl VehicleCatalog {
         if let Some(details) = &models.details {
             catalog.details = Details(Arc::clone(details));
         }
+        if let Some(damage) = &models.damage {
+            catalog.damage = Damage(Arc::clone(damage));
+        }
+        catalog.sensor_changes.clone_from(&models.sensor_changes);
+        catalog.detail_changes.clone_from(&models.detail_changes);
+        catalog.costs.clone_from(&models.costs);
         let mut errors = Vec::new();
         let mut names: BTreeMap<InternId, &str> = BTreeMap::new();
         let mut wrong = BTreeSet::new();
@@ -551,10 +648,13 @@ impl VehicleCatalog {
                 VEHICLE => vehicle(id, name, value, shapes).map(|vehicle| {
                     catalog.vehicles.insert(id, vehicle);
                 }),
+                OBJECT => object(id, name, value, shapes).map(|object| {
+                    catalog.vehicles.insert(id, object);
+                }),
                 HANDLING => tuning(id, name, value, models).map(|tuning| {
                     catalog.tunings.insert(id, tuning);
                 }),
-                PART => part(id, name, value).map(|part| {
+                PART => part(id, name, value, &models.part_hooks).map(|part| {
                     catalog.parts.insert(id, part);
                 }),
                 PILOT => pilot(id, name, value, models).map(|pilot| {
@@ -564,7 +664,7 @@ impl VehicleCatalog {
                     catalog.gunners.insert(id, gunner);
                 }),
                 FORMATION => FormationRecord::checked(value).map(|formation| {
-                    catalog.formations.insert(id, formation);
+                    catalog.formations.insert(id, (name.to_string(), formation));
                 }),
                 ENCOUNTER => EncounterDef::read(id, name, value).map(|encounter| {
                     catalog.encounters.insert(id, encounter);
@@ -576,8 +676,14 @@ impl VehicleCatalog {
                 DAMAGE_TYPE => DamageTypeRecord::read(value, "").map(|kind| {
                     catalog.damage_types.insert(id, kind);
                 }),
-                GUIDANCE => GuidanceRecord::checked(value).map(|guidance| {
+                GUIDANCE => GuidanceRecord::checked(value).and_then(|guidance| {
+                    if let Some(name) = &guidance.guide {
+                        let guide =
+                            function_of("guide", "guide of missiles", name, &models.guides)?;
+                        catalog.guides.0.insert(id, Arc::clone(guide));
+                    }
                     catalog.guidances.insert(id, guidance);
+                    Ok(())
                 }),
                 PATH => PathDef::read(id, name, value).map(|path| {
                     catalog.paths.insert(id, path);
@@ -601,6 +707,8 @@ impl VehicleCatalog {
         catalog.vehicles.settle();
         catalog.tunings.settle();
         catalog.parts.settle();
+        catalog.has_part_hooks = catalog.parts.values().any(|part| part.hook.is_some());
+        catalog.has_planners = (catalog.pilots.values()).any(|pilot| pilot.planner.is_some());
         catalog.shots.settle();
         if catalog.damage_types.len() > MOST_DAMAGE_TYPES {
             let last = (names.iter())
@@ -623,6 +731,8 @@ impl VehicleCatalog {
         errors.extend(catalog.loose_ends(&wrong));
         if errors.is_empty() {
             catalog.find_rest_heights();
+            catalog.gather_words();
+            catalog.has_scripts = !catalog.scripts().is_empty();
             Ok(catalog)
         } else {
             errors.sort_by(|a, b| a.record.cmp(&b.record));
@@ -676,18 +786,44 @@ impl VehicleCatalog {
                 return Err(FieldError::new(field, says));
             }
         }
-        let key = [&duel.ship, &duel.pilot, &duel.target].map(|name| InternId::of(name));
-        let known = self.duels.insert(key.into(), (name.to_string(), duel));
+        let [ship, pilot, target] =
+            [&duel.ship, &duel.pilot, &duel.target].map(|name| InternId::of(name));
+        let against = duel.against.as_deref().map_or(InternId::NONE, InternId::of);
+        let key = [ship, pilot, target, against];
+        let known = self.duels.insert(key, (name.to_string(), duel));
         known.map_or(Ok(()), |(other, _)| {
-            let says = format!("`{other}` has the same ships and the same pilot");
+            let says = format!("`{other}` has the same ships and the same pilots");
             Err(FieldError::new("ship", says))
         })
     }
 
-    /// How well the vehicle `ship` with the pilot `pilot` hits the vehicle `target`, when a
-    /// record says so.
-    pub fn duel(&self, ship: InternId, pilot: InternId, target: InternId) -> Option<&DuelRecord> {
-        (self.duels.get(&(ship, pilot, target))).map(|(_, duel)| duel)
+    /// How well a vehicle with a pilot hits another one, when a record says so. Each of the two
+    /// is a vehicle and its pilot. A record that names the pilot of the target counts before one
+    /// that names none.
+    pub fn duel(
+        &self,
+        (ship, pilot): (InternId, InternId),
+        (target, against): (InternId, InternId),
+    ) -> Option<&DuelRecord> {
+        let of = |against: InternId| self.duels.get(&[ship, pilot, target, against]);
+        let (_, duel) = of(against).or_else(|| of(InternId::NONE))?;
+        Some(duel)
+    }
+
+    /// The pilots of the vehicle `ship` for whom a record says how well they hit the vehicle
+    /// `target`, whoever flies that one.
+    pub fn duelists(
+        &self,
+        ship: InternId,
+        target: InternId,
+    ) -> impl Iterator<Item = InternId> + '_ {
+        let (first, last) = (InternId(0), InternId(u64::MAX));
+        let of_ship = self
+            .duels
+            .range([ship, first, first, first]..=[ship, last, last, last]);
+        let of_target =
+            of_ship.filter(move |(ends, _)| ends[2] == target && ends[3] == InternId::NONE);
+        of_target.map(|(ends, _)| ends[1])
     }
 
     fn find_rest_heights(&mut self) {
@@ -809,13 +945,14 @@ impl VehicleCatalog {
                 }
             }
         }
-        for ((ship, pilot, target), (name, duel)) in &self.duels {
+        for ([ship, pilot, target, against], (name, duel)) in &self.duels {
+            let other = (duel.against.as_ref()).map(|text| ("against", "pilot", *against, text));
             let names = [
                 ("ship", "vehicle", *ship, &duel.ship),
                 ("pilot", "pilot", *pilot, &duel.pilot),
                 ("target", "vehicle", *target, &duel.target),
             ];
-            for (field, kind, id, text) in names {
+            for (field, kind, id, text) in names.into_iter().chain(other) {
                 let is_known = match kind {
                     "pilot" => self.pilots.contains_key(&id),
                     _ => self.vehicles.contains_key(id),
@@ -912,6 +1049,10 @@ impl VehicleCatalog {
                 }
                 continue;
             };
+            if vehicle.object.is_some() {
+                let says = format!("`{}` is an object, which has no parts", vehicle.name);
+                wrong("vehicle".into(), says);
+            }
             for misfit in self.misfits(vehicle, &loadout.record.parts) {
                 if !is_faulty(&loadout.record.parts, &misfit) {
                     wrong(place_of("parts", &misfit), misfit.says);
@@ -931,6 +1072,28 @@ impl VehicleCatalog {
     /// The mount with the record `id`.
     pub fn mount(&self, id: InternId) -> Option<&MountDef> {
         self.mounts.get(&id)
+    }
+
+    /// Whether a part has a function of a mod.
+    pub fn has_part_hooks(&self) -> bool {
+        self.has_part_hooks
+    }
+
+    /// Whether a function of a mod plans for some AI pilots.
+    pub fn has_planners(&self) -> bool {
+        self.has_planners
+    }
+
+    /// What guides the missiles of `shot` instead of the engine, with the number of their
+    /// guidance record.
+    pub fn guide(&self, shot: &ShotDef) -> Option<(InternId, &Arc<dyn MissileGuide>)> {
+        let id = shot.guidance?;
+        Some((id, self.guides.0.get(&id)?))
+    }
+
+    /// Whether something guides missiles instead of the engine.
+    pub fn has_guides(&self) -> bool {
+        !self.guides.0.is_empty()
     }
 
     /// The mount that a creature with the template `creature` is.
@@ -977,6 +1140,26 @@ impl VehicleCatalog {
         &*self.details.0
     }
 
+    /// The mods that change what the sensors of the crafts find.
+    pub fn sensor_changes(&self) -> &Chain<dyn SensorChange> {
+        &self.sensor_changes
+    }
+
+    /// The mods that change which crafts keep full detail.
+    pub fn detail_changes(&self) -> &Chain<dyn DetailChange> {
+        &self.detail_changes
+    }
+
+    /// What the models of mods cost.
+    pub fn costs(&self) -> &[ModelCost] {
+        &self.costs
+    }
+
+    /// What hits do to the crafts.
+    pub fn damage(&self) -> &dyn DamageRules {
+        &*self.damage.0
+    }
+
     pub fn pilot(&self, id: InternId) -> Option<&PilotDef> {
         self.pilots.get(&id)
     }
@@ -995,7 +1178,32 @@ impl VehicleCatalog {
     }
 
     pub fn formation(&self, id: InternId) -> Option<&FormationRecord> {
-        self.formations.get(&id)
+        self.formations.get(&id).map(|(_, formation)| formation)
+    }
+
+    /// The id of a record as a text, if it is a vehicle, a loadout, a pilot or a formation.
+    pub fn name_of(&self, id: InternId) -> Option<&str> {
+        let vehicle = self.vehicle(id).map(|vehicle| &vehicle.name);
+        let name = (vehicle)
+            .or_else(|| self.loadouts.get(&id).map(|loadout| &loadout.name))
+            .or_else(|| self.pilots.get(&id).map(|pilot| &pilot.name))
+            .or_else(|| self.formations.get(&id).map(|(name, _)| name));
+        name.map(String::as_str)
+    }
+
+    fn gather_words(&mut self) {
+        for vehicle in self.vehicles.values() {
+            let hardpoints = vehicle.hardpoints.iter().map(|point| &point.name);
+            for name in hardpoints.chain(vehicle.seats.iter().map(|seat| &seat.name)) {
+                let word = self.words.entry(InternId::of(name));
+                word.or_insert_with(|| name.clone());
+            }
+        }
+    }
+
+    /// The name of a hardpoint or a seat.
+    pub fn word(&self, id: InternId) -> Option<&str> {
+        self.words.get(&id).map(String::as_str)
     }
 
     /// The fights between ships, by rising id.
@@ -1133,6 +1341,7 @@ impl VehicleCatalog {
             missile: None,
             helm: None,
             travel: None,
+            object: vehicle.object.as_ref().map(|_| SpaceObject::default()),
         };
         let body = state.body.as_ref();
         state.stats =
@@ -1161,7 +1370,9 @@ impl VehicleCatalog {
         }
         let (vehicle, tuning) = (self.vehicle(body.class)?, self.tuning(body.tuning)?);
         let stats = tuning.model.stats(&tuning.numbers, vehicle);
-        Some(match systems.filter(|systems| !systems.parts.is_empty()) {
+        let changes =
+            |systems: &&CraftSystems| !systems.parts.is_empty() || !systems.effects.is_empty();
+        Some(match systems.filter(changes) {
             Some(systems) => self.tuned(vehicle, stats, systems, rules),
             None => stats,
         })
@@ -1183,7 +1394,18 @@ fn vehicle(
     value: &Value,
     shapes: &Shapes,
 ) -> Result<VehicleDef, FieldError> {
-    let record = VehicleRecord::read(value, "")?;
+    let mut record = VehicleRecord::read(value, "")?;
+    scripts::check(&mut record.scripts, &scripts::OF_VEHICLES)?;
+    shaped(id, name, record, shapes)
+}
+
+/// Checks `record` and finds its baked shapes.
+pub(crate) fn shaped(
+    id: InternId,
+    name: &str,
+    record: VehicleRecord,
+    shapes: &Shapes,
+) -> Result<VehicleDef, FieldError> {
     let mut own = Vec::new();
     for (at, file) in record.collision.iter().enumerate() {
         let shape = shapes.get(file).ok_or_else(|| {
@@ -1328,6 +1550,17 @@ pub(crate) fn with_seats(
     }
     for seat in &seats {
         let path = join("seats", &seat.name);
+        if let Some(channel) = seat.record.channels.iter().find(|own| !is_channel(own)) {
+            let own = SEAT_CHANNELS.map(|own| format!("`{own}`")).join(", ");
+            return Err(FieldError::new(
+                join(&path, "channels"),
+                format!(
+                    "there is no channel `{channel}`. The engine has {own}. The channel of a mod \
+                     begins with the ID of the mod, such as `my_mod:sensors`, and has only small \
+                     letters"
+                ),
+            ));
+        }
         let groups: Vec<u8> = seat.guns().collect();
         let mut fired = hardpoints
             .iter()
@@ -1416,6 +1649,7 @@ pub(crate) fn with_seats(
         targets,
         reach,
         ball,
+        object: None,
         record,
     })
 }
@@ -1541,7 +1775,12 @@ fn size(size: u8, path: &str) -> Result<(), FieldError> {
     }
 }
 
-fn part(id: InternId, name: &str, value: &Value) -> Result<PartDef, FieldError> {
+fn part(
+    id: InternId,
+    name: &str,
+    value: &Value,
+    hooks: &BTreeMap<String, HookDef>,
+) -> Result<PartDef, FieldError> {
     let record = PartRecord::read(value, "")?;
     size(record.size, "")?;
     if let Some(name) = (record.tuning_deltas.keys()).find(|name| !DELTAS.contains(&name.as_str()))
@@ -1640,10 +1879,21 @@ fn part(id: InternId, name: &str, value: &Value) -> Result<PartDef, FieldError> 
         ),
         None => None,
     };
+    let hook = match &record.hook {
+        Some(name) => Some(function_of("hook", "part function", name, hooks)?.clone()),
+        None => None,
+    };
+    if hook.is_none() && active.is_some_and(|active| active.effect == Effect::Hook) {
+        return Err(FieldError::new(
+            "hook",
+            "the effect `hook` does what a function of a mod says, and the part names none here",
+        ));
+    }
     Ok(PartDef {
         id,
         name: name.to_string(),
         active,
+        hook,
         // From percent to thousandths.
         heat_per_s: (record.heat_per_s * 10.0) as u32,
         channel: Channel::of(&record.kind),
@@ -1703,7 +1953,19 @@ fn pilot(
     value: &Value,
     models: &VehicleModels,
 ) -> Result<PilotDef, FieldError> {
-    let (record, models) = (ModelRecord::read(value, "")?, &models.pilots);
+    let mut record = ModelRecord::read(value, "")?;
+    // Every other field belongs to the model.
+    let mut take = |field: &str| {
+        let value = record.numbers.remove(field);
+        value.map(|value| String::read(&value, field)).transpose()
+    };
+    let planner = take("planner")?
+        .map(|name| function_of("planner", "planner", &name, &models.planners).cloned())
+        .transpose()?;
+    let choices = take("choices")?
+        .map(|name| function_of("choices", "choice of pilots", &name, &models.choices).cloned())
+        .transpose()?;
+    let models = &models.pilots;
     let model = (models.get(&record.model))
         .ok_or_else(|| no_model("pilot", &record, models.ids().collect()))?;
     let numbers = numbers(&record, model.keys())?;
@@ -1713,6 +1975,26 @@ fn pilot(
         name: name.to_string(),
         model: Arc::clone(model),
         numbers: numbers.into(),
+        planner,
+        choices,
+    })
+}
+
+/// The function with the name `name` that the field `field` of a record names. `what` says what
+/// kind of function it is.
+fn function_of<'a, T>(
+    field: &str,
+    what: &str,
+    name: &str,
+    known: &'a BTreeMap<String, T>,
+) -> Result<&'a T, FieldError> {
+    known.get(name).ok_or_else(|| {
+        let names: Vec<&str> = known.keys().map(String::as_str).collect();
+        let says = match names.is_empty() {
+            true => "No mod here has such a function".to_string(),
+            false => format!("The names are {}", listed(&names)),
+        };
+        FieldError::new(field, format!("there is no {what} `{name}`. {says}"))
     })
 }
 

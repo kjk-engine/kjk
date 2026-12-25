@@ -5053,6 +5053,7 @@ dependencies = [
  "record_types",
  "resvg",
  "rfd",
+ "rules",
  "script_ncs",
  "serde",
  "serde_json",
@@ -5063,6 +5064,7 @@ dependencies = [
  "toml_edit",
  "transform-gizmo-egui",
  "vehicle_api",
+ "vehicle_builtin",
  "vfs",
  "windows-sys 0.61.2",
 ]
@@ -7528,7 +7530,11 @@ dependencies = [
  "script_ncs",
  "sim",
  "sim_core",
+ "sim_world",
+ "space_api",
  "store",
+ "vehicle_api",
+ "vehicle_handling",
  "wasm_host",
 ]
 
@@ -8740,10 +8746,12 @@ dependencies = [
 name = "universe_host"
 version = "0.0.0"
 dependencies = [
+ "blake3",
  "collision",
  "combat_builtin",
  "net",
  "sim",
+ "sim_core",
 ]
 
 [[package]]
@@ -8928,10 +8936,13 @@ dependencies = [
  "collision_odyssey",
  "combat_builtin",
  "fmt_odyssey",
+ "mod_abi",
  "net",
  "record",
  "rules",
+ "script_ncs",
  "serde_json",
+ "session",
  "sim",
  "sim_core",
  "sim_world",

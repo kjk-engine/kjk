@@ -662,8 +662,9 @@ fn raids() -> Result<String, String> {
     let gone = ore - after;
     let most_gone = f64::from(war.dropped - war.took) + war.lost[0] as f64 * 30.0;
     check(
+        // The traders throw their goods away and flee, so hardly one of them is lost.
         war.fights >= 20
-            && war.lost[0] > 0
+            && war.lost[1] > 0
             && war.lost[2] > 0
             && war.took > 0
             && war.took <= war.dropped
@@ -1043,9 +1044,15 @@ fn shot_down() -> Result<String, String> {
     )
 }
 
-/// Two players in a courier near the waystation, while there is war.
+/// Two players in a courier near the waystation, while there is war. More patrols than usual
+/// fly there, because fights with traders are over too soon.
 fn near_war(away_m: [f64; 3]) -> Result<Trip, String> {
-    Trip::in_traffic(catalogs(&at_war())?, PORTS[0], away_m)
+    let (few, many) = ("fleets = 5\n", "fleets = 15\n");
+    let war = at_war();
+    if !war.contains(few) {
+        return Err("there are other numbers of patrols than before".into());
+    }
+    Trip::in_traffic(catalogs(&war.replace(few, many))?, PORTS[0], away_m)
 }
 
 /// The ship of the players is at `at` at once, in metres from the middle of the station.
@@ -1066,100 +1073,131 @@ pub(crate) fn put_at(trip: &mut Trip, at: [f64; 3]) -> Result<(), String> {
     Ok(())
 }
 
-/// Everybody waits until a fight goes on near the station that has not been over for a
-/// while. The answer has its number and its place.
+/// Everybody waits until a fight goes on near the station that lasts for some time yet. In a
+/// short one somebody only flees. The answer has its number and its place.
 fn wait_for_fight(trip: &mut Trip) -> Result<(UniverseId, [f64; 3], [UniverseId; 2]), String> {
     let mut input = TickInput::default();
     input.insert(PILOT, Command::default());
-    for _ in 0..1_200 * TICKS_A_SECOND {
+    for _ in 0..5_400 * TICKS_A_SECOND {
         trip.tick(&input)?;
         let now = trip.drive.universe.galaxy_ms();
         let found = (trip.drive.universe.traffic().fights()).find(|(_, fight)| {
             fight.place == id(PORTS[0])
-                && fight.began_ms + 15_000 < now
-                && now + 200_000 < fight.until_ms()
+                && fight.began_ms + 10_000 < now
+                && now + 100_000 < fight.until_ms()
         });
         if let Some((key, fight)) = found {
             let at = fight.at_mm.map(|part| part as f64 / 1_000.0);
             return Ok((key, at, fight.sides));
         }
     }
-    Err("nobody fought near the station for 20 minutes".into())
+    Err("nobody fought near the station for long in 90 minutes".into())
 }
 
-/// How much is left of the hulls of the crafts `ids`, all together.
-fn hulls(trip: &mut Trip, ids: &[SimId]) -> i32 {
-    let crafts = (ids.iter()).filter_map(|id| trip.drive.universe.craft(*id));
-    (crafts.filter_map(|craft| craft.systems.map(|systems| systems.hull))).sum()
+/// How much is left of the hull of each of the crafts `ids`. `None` for one that is gone.
+fn hulls(trip: &mut Trip, ids: &[SimId]) -> Vec<Option<i32>> {
+    let hull = |craft: sim::craft::CraftState| Some(craft.systems?.hull);
+    (ids.iter())
+        .map(|id| trip.drive.universe.craft(*id).and_then(hull))
+        .collect()
 }
 
-/// A player comes to a fight that began while nobody was there, and leaves it again.
-fn joins_fight() -> Result<String, String> {
-    let away = [60_000.0, 0.0, 0.0];
-    let mut trip = near_war(away)?;
-    let (key, at, sides) = wait_for_fight(&mut trip)?;
+/// What a player saw who came to a fight and left it again.
+struct Visit {
+    is_right: bool,
+    /// Somebody was hit while the player was there. Raiders can also flee from patrols
+    /// before that.
+    was_hit: bool,
+    says: String,
+}
+
+/// The players wait far away for a fight, come to it, watch it for up to two minutes and leave.
+fn visit(trip: &mut Trip, away: [f64; 3]) -> Result<Visit, String> {
+    put_at(trip, away)?;
+    trip.fly(Command::default(), 2.0)?;
+    let (key, at, sides) = wait_for_fight(trip)?;
     let ships = |trip: &Trip| {
         sides.map(|id| {
             let fleet = trip.drive.universe.traffic().fleet(id);
             fleet.map_or(0, |fleet| fleet.ships.len())
         })
     };
-    let before = ships(&trip);
-    let far = real(&trip).len();
-    put_at(&mut trip, [at[0] + 1_500.0, at[1], at[2] + 1_500.0])?;
+    let before = ships(trip);
+    let far = real(trip).len();
+    put_at(trip, [at[0] + 1_500.0, at[1], at[2] + 1_500.0])?;
     trip.fly(Command::default(), 2.0)?;
     let is_over = (trip.drive.universe.traffic().fights()).all(|(id, _)| id != key);
-    let there = real(&trip);
+    let there = real(trip);
     let crafts: Vec<SimId> = (sides.iter())
         .filter_map(|id| there.get(id))
         .flatten()
         .copied()
         .collect();
-    let after = ships(&trip);
+    let after = ships(trip);
     // They go on with it, and somebody is hit.
-    let start = hulls(&mut trip, &crafts);
-    let mut least = start;
+    let start = hulls(trip, &crafts);
+    let mut lost = 0;
     let mut seconds = 0;
-    let mut course = String::new();
-    while seconds < 120 {
+    let mut were_all_there = 0;
+    while seconds < 120 && (lost == 0 || seconds < 5) {
         trip.fly(Command::default(), 1.0)?;
         seconds += 1;
-        least = least.min(hulls(&mut trip, &crafts));
-        let attack = (crafts.iter()).any(|id| {
-            let craft = trip.drive.universe.craft(*id);
-            let target = craft.and_then(|craft| craft.pilot?.target);
-            target.is_some_and(|target| crafts.contains(&target))
-        });
-        if seconds % 5 == 0 {
-            let there = (crafts.iter()).filter(|id| trip.drive.universe.craft(**id).is_some());
-            course += &format!(" {seconds}: {} {}", there.count(), u8::from(attack));
-        }
-        if seconds >= 5 && least < start && attack {
-            break;
+        let now = hulls(trip, &crafts);
+        // Who is gone was not shot down, because a wreck stays for a while.
+        let own = start
+            .iter()
+            .zip(&now)
+            .map(|(start, now)| match (start, now) {
+                (Some(start), Some(now)) => start - now,
+                _ => 0,
+            });
+        lost = lost.max(own.sum());
+        if now.iter().all(Option::is_some) {
+            were_all_there = seconds;
         }
     }
-    let left = ships(&trip);
-    put_at(&mut trip, away)?;
+    let left = ships(trip);
+    put_at(trip, away)?;
     trip.fly(Command::default(), 2.0)?;
-    let still = real(&trip).len();
+    let still = real(trip).len();
     let goes_on = (trip.drive.universe.traffic().fights()).any(|(id, _)| sides.contains(&id));
     let is_one_gone = left.contains(&0);
-    check(
-        far == 0
+    let was_hit = lost > 0;
+    Ok(Visit {
+        is_right: far == 0
             && is_over
             && crafts.len() == after[0] + after[1]
             && !crafts.is_empty()
             && after[0] <= before[0]
             && after[1] <= before[1]
-            && least < start
             && still == 0
-            && (goes_on || is_one_gone),
-        format!(
-            "{before:?} ships fought near the station, and {far} groups were real. When the player came, {} crafts were there for {after:?} ships. In {seconds} s they lost {} hull points, and {left:?} ships were left (crafts and attacks by seconds:{course}). When the player had gone, {still} groups were real, and the fight goes on {goes_on}",
+            && (!was_hit || goes_on || is_one_gone || were_all_there < seconds),
+        was_hit,
+        says: format!(
+            "{before:?} ships fought near the station, and {far} groups were real. When the player came, {} crafts were there for {after:?} ships. In {seconds} s they lost {lost} hull points, {left:?} ships were left, and all of them were there for {were_all_there} s. When the player had gone, {still} groups were real, and the fight goes on {goes_on}",
             crafts.len(),
-            start - least,
         ),
-    )
+    })
+}
+
+/// A player comes to a fight that began while nobody was there, and leaves it again.
+fn joins_fight() -> Result<String, String> {
+    const MOST_VISITS: usize = 4;
+    let away = [60_000.0, 0.0, 0.0];
+    let mut trip = near_war(away)?;
+    let mut said: Vec<String> = Vec::new();
+    for _ in 0..MOST_VISITS {
+        let visit =
+            visit(&mut trip, away).map_err(|why| format!("{why} | {}", said.join(" | ")))?;
+        said.push(visit.says);
+        if visit.was_hit || !visit.is_right {
+            return check(
+                visit.is_right,
+                format!("fight {}: {}", said.len(), said.join(" | ")),
+            );
+        }
+    }
+    Err(format!("nobody was hit: {}", said.join(" | ")))
 }
 
 /// The same fight is the same after loads, with the cells in the other order, and in a

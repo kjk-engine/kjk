@@ -14,7 +14,7 @@
 //! A gun whose shot has a guidance record is a launcher. What it fires is an entity
 //! that turns on its way (`craft_missiles`), and only the authority fires it.
 
-use bevy_ecs::prelude::{Commands, Query, Res, ResMut, With};
+use bevy_ecs::prelude::{Commands, Entity, Query, QueryState, Res, ResMut, With, World};
 use bevy_ecs::system::{ParamSet, SystemParam};
 use sim_core::math::{Vec3, mad, scale, sub};
 use sim_core::{CraftPos, SimId};
@@ -27,7 +27,9 @@ use sim_world::{Clock, History, Hit, Hits, Id, NextId};
 use vehicle_api::{Blow, ShotDef, VehicleDef};
 
 use super::craft_detail::SimpleCrafts;
+use super::craft_harm;
 use super::craft_missiles::{self, Flying, launched};
+use super::craft_news::CraftNews;
 use super::craft_range::{self, ActorParts, Crafts, Holders, Range, Struck, Way};
 use super::craft_systems;
 use super::scripts::Scripts;
@@ -463,36 +465,67 @@ fn part_of(points: u16, thousandths: u16) -> u16 {
 /// `Stage::HitVehicles`: the shields, the hulls and the parts that were hit lose
 /// points. Only the authority does this.
 pub(super) fn vehicle_hits(
-    (clock, level, rulebook): (Res<Clock>, Res<Static>, Res<RuleBookRes>),
-    mut hits: ResMut<CraftHits>,
-    log: Option<ResMut<CraftHitLog>>,
-    mut crafts: Query<(&Id, &CraftBody, &mut CraftSystems)>,
+    world: &mut World,
+    crafts: &mut QueryState<(Entity, &Id, &CraftBody, &mut CraftSystems)>,
 ) {
-    let hits = std::mem::take(&mut hits.0);
-    if let Some(mut log) = log {
+    let hits = std::mem::take(&mut world.resource_mut::<CraftHits>().0);
+    if let Some(mut log) = world.get_resource_mut::<CraftHitLog>() {
         log.0.clone_from(&hits);
     }
-    if hits.is_empty() || clock.reason == StepReason::Predict {
+    if hits.is_empty() || world.resource::<Clock>().reason == StepReason::Predict {
         return;
     }
-    let catalog = &**level.0.vehicles();
-    let rules = craft_systems::part_rules(&rulebook.0);
-    for CraftHit {
-        craft,
-        at,
-        part,
-        shot,
-    } in hits
-    {
-        let Some((_, body, mut systems)) = crafts.iter_mut().find(|(id, ..)| id.0 == craft) else {
+    let level = world.resource::<Static>().0.clone();
+    let catalog = &**level.vehicles();
+    let rules = craft_systems::part_rules(&world.resource::<RuleBookRes>().0);
+    let mut placed: Vec<(SimId, Entity)> = (crafts.iter(world))
+        .map(|(entity, id, ..)| (id.0, entity))
+        .collect();
+    placed.sort_unstable_by_key(|(id, _)| *id);
+    let mut hooks = craft_harm::Asked::default();
+    for hit in hits {
+        let Ok(at) = placed.binary_search_by_key(&hit.craft, |(id, _)| *id) else {
             continue;
         };
-        let (Some(vehicle), Some(kind)) = (catalog.vehicle(body.class), catalog.shot(shot.kind))
+        let entity = placed[at].1;
+        let Ok((_, _, body, before)) = crafts.get(world, entity) else {
+            continue;
+        };
+        let (Some(vehicle), Some(kind)) =
+            (catalog.vehicle(body.class), catalog.shot(hit.shot.kind))
         else {
             continue;
         };
-        for _ in 0..shot.count {
-            catalog.strike(vehicle, &mut systems, kind, &Blow { at, part }, &rules);
+        let (before, mut after) = (before.clone(), before.clone());
+        let blow = Blow {
+            at: hit.at,
+            part: hit.part,
+        };
+        let mut overkill = 0_i32;
+        for _ in 0..hit.shot.count {
+            let over = catalog.strike(vehicle, &mut after, kind, &blow, &rules);
+            overkill = overkill.saturating_add(over);
+        }
+        let mut harm = craft_harm::of(&hit, (vehicle, kind), &before, &after);
+        if hooks.concern(world, hit.craft) {
+            let changed = hooks.ask(world, harm);
+            if changed != harm {
+                craft_harm::put(&mut after, &before, (&hit, vehicle), &changed);
+                overkill = 0;
+                harm = changed;
+            }
+        }
+        let fells = !vehicle.is_disabled(Some(&before)) && vehicle.is_disabled(Some(&after));
+        if fells {
+            after.felled_by = Some(hit.shot.shooter);
+        }
+        if let Ok((.., mut systems)) = crafts.get_mut(world, entity) {
+            *systems = after;
+        }
+        let mut news = world.resource_mut::<CraftNews>();
+        // Nobody has to hear of a hit that did nothing.
+        if news.is_heard() && !(harm.is_cancelled() && overkill == 0) {
+            news.note(&hit, &harm, (overkill, fells), vehicle, rules.worn_at);
         }
     }
 }

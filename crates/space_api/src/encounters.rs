@@ -11,8 +11,8 @@ use std::sync::Arc;
 
 use sim_core::InternId;
 use sim_world::engine::{EngineBuilder, EngineError};
-use vehicle_api::VehicleCatalog;
 use vehicle_api::records::EncounterGroup;
+use vehicle_api::{Chain, Provided, VehicleCatalog};
 
 use crate::catalog::{PoiDef, UniverseCatalog};
 
@@ -53,39 +53,72 @@ impl EncounterProvider for RecordedEncounters {
     }
 }
 
-/// The provider of an engine, if a crate has one.
-#[derive(Clone, Default)]
-pub struct OwnEncounters(pub(crate) Option<Arc<dyn EncounterProvider>>);
+/// The groups of ships at a place, by their names.
+pub type Groups = BTreeMap<String, EncounterGroup>;
 
-/// The provider that the star systems of a game use. Without one it is
-/// [`RecordedEncounters`].
-#[derive(Clone, Default)]
-pub(crate) struct Provider(Option<Arc<dyn EncounterProvider>>);
+/// Changes which ships are at the points of interest. Mods can have such changes ([`Chain`]).
+///
+/// The answer may follow only from the visit, because a replay asks again.
+pub trait EncounterChange: Send + Sync {
+    /// Changes `groups`, which is what the provider and the mods before this one say. Nothing
+    /// means that nobody is there.
+    fn change(&self, visit: &Visit<'_>, groups: &mut Option<Groups>);
+}
 
-impl Provider {
-    pub fn get(&self) -> &dyn EncounterProvider {
-        self.0.as_deref().unwrap_or(&RecordedEncounters)
+/// The encounters of an engine: its provider, if a crate has one, and the mods that change what
+/// it says. Without a provider it is [`RecordedEncounters`].
+#[derive(Clone, Default)]
+pub struct OwnEncounters {
+    provider: Option<Arc<dyn EncounterProvider>>,
+    changes: Chain<dyn EncounterChange>,
+}
+
+impl OwnEncounters {
+    /// Adds a mod that changes which ships are at the points of interest.
+    pub fn add_change(&mut self, change: Provided<dyn EncounterChange>) -> Result<(), EngineError> {
+        self.changes.add("the encounters", change)
+    }
+
+    /// Which ships are at the place that a player comes to. A visit concerns a mod with claims
+    /// when it lists the point of interest, its star system or the fight in its record.
+    pub fn create(&self, visit: &Visit<'_>) -> Option<Groups> {
+        let mut groups = (self.provider.as_deref())
+            .unwrap_or(&RecordedEncounters)
+            .create(visit);
+        self.changes.each(
+            (&[*visit], std::slice::from_mut(&mut groups)),
+            |visit, claimed| {
+                let fight = visit.poi.record.encounter.as_deref();
+                let place = visit.catalog.place(visit.poi.id);
+                claimed.contains(&visit.poi.id)
+                    || fight.is_some_and(|fight| claimed.contains(&InternId::of(fight)))
+                    || place.is_some_and(|place| claimed.contains(&place.system))
+            },
+            |one, visits, groups| {
+                for (visit, groups) in visits.iter().zip(groups) {
+                    one.does.change(visit, groups);
+                }
+            },
+        );
+        groups
     }
 }
 
-impl From<&OwnEncounters> for Provider {
-    fn from(own: &OwnEncounters) -> Self {
-        Self(own.0.clone())
-    }
-}
-
-impl fmt::Debug for Provider {
+impl fmt::Debug for OwnEncounters {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("Provider")
+        f.debug_tuple("OwnEncounters").field(&self.changes).finish()
     }
 }
 
-impl PartialEq for Provider {
+impl PartialEq for OwnEncounters {
     fn eq(&self, other: &Self) -> bool {
-        match (&self.0, &other.0) {
+        let is_same = match (&self.provider, &other.provider) {
             (Some(own), Some(other)) => Arc::ptr_eq(own, other),
             (own, other) => own.is_none() && other.is_none(),
-        }
+        };
+        let names =
+            |own: &Self| -> Vec<String> { own.changes.iter().map(|one| one.by.clone()).collect() };
+        is_same && names(self) == names(other)
     }
 }
 
@@ -95,6 +128,12 @@ pub trait EncounterEngine {
         &mut self,
         provider: impl EncounterProvider + 'static,
     ) -> Result<(), EngineError>;
+
+    /// Changes which ships are at the points of interest.
+    fn encounter_change(
+        &mut self,
+        change: Provided<dyn EncounterChange>,
+    ) -> Result<(), EngineError>;
 }
 
 impl EncounterEngine for EngineBuilder {
@@ -103,13 +142,20 @@ impl EncounterEngine for EngineBuilder {
         provider: impl EncounterProvider + 'static,
     ) -> Result<(), EngineError> {
         let own = self.registry::<OwnEncounters>();
-        if own.0.is_some() {
+        if own.provider.is_some() {
             return Err(EngineError::Twice {
                 what: "encounter provider",
                 id: String::new(),
             });
         }
-        own.0 = Some(Arc::new(provider));
+        own.provider = Some(Arc::new(provider));
         Ok(())
+    }
+
+    fn encounter_change(
+        &mut self,
+        change: Provided<dyn EncounterChange>,
+    ) -> Result<(), EngineError> {
+        self.registry::<OwnEncounters>().add_change(change)
     }
 }

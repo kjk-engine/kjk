@@ -4120,6 +4120,14 @@ impl Source for ResolverSource<'_> {
             .collect()
     }
 
+    fn mod_creatures(&self) -> Vec<String> {
+        self.0.mod_names.creatures.clone()
+    }
+
+    fn mod_scripts(&self) -> Vec<String> {
+        self.0.mod_names.scripts.clone()
+    }
+
     fn exists(&self, resref: &str, restype: ResType) -> bool {
         self.0.find(resref, restype).is_some()
     }
@@ -4169,6 +4177,12 @@ impl Source for BaseAppearanceSource<'_> {
     }
     fn saber_styles(&self) -> Vec<asset_odyssey::module::StyleRow> {
         self.0.saber_styles()
+    }
+    fn mod_creatures(&self) -> Vec<String> {
+        self.0.mod_creatures()
+    }
+    fn mod_scripts(&self) -> Vec<String> {
+        self.0.mod_scripts()
     }
     fn exists(&self, resref: &str, restype: ResType) -> bool {
         self.0.exists(resref, restype)

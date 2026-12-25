@@ -6,8 +6,9 @@
 //! who fights and since when, and it works the fight out again when a player comes near in the
 //! middle of it. The groups lose their ships and their cargo when the fight ends.
 //!
-//! In a gap, a fight takes no time. There the same two groups have only a few different
-//! fights, so that thirty days do not take long.
+//! In a gap, a fight is over at once, and the groups are busy for as long as it would have
+//! taken. There, groups that are alike have only a few different fights ([`Meeting`]), so that
+//! thirty days do not take long.
 
 use std::sync::Arc;
 
@@ -17,9 +18,8 @@ use sim_core::{InternId, SimRng, UniverseId};
 use sim_world::craft::{Cargo, Choice};
 use vehicle_api::skirmish::{Entrant, Fate, ShipEnd, Skirmish};
 
-use super::{Skies, Stay, Traffic, TrafficDef, TrafficEvent, TrafficStep, WHOLE};
+use super::{FleetShip, Skies, Stay, Traffic, TrafficDef, TrafficEvent, TrafficStep, WHOLE};
 use crate::records::TrafficWork;
-use crate::trip;
 
 /// A fight that is not over after so many seconds ends without a winner.
 const LONGEST_S: u32 = 900;
@@ -27,11 +27,18 @@ const LONGEST_S: u32 = 900;
 /// Who was called comes after so many seconds.
 const HELP_S: u32 = 45;
 
-/// The same two groups have so many different fights in the gaps.
-const COURSES: u32 = 16;
+/// Two groups that are alike have so many different fights in the gaps.
+const COURSES: u32 = 8;
+
+/// The hulls of a group have one of so many states in the gaps.
+const HULLS: u8 = 6;
 
 /// So many times at most, a trader who flies to and fro in a gap comes past the same enemies.
 const MOST_PASSES: u32 = 32;
+
+/// A group attacks nobody while one of its ships has less than this of its hull, in
+/// thousandths. The crews repair it first.
+const FIT: u16 = 500;
 
 /// The random numbers of a meeting are others than those of the trips.
 const MEETS: u64 = 0x6d65_6574;
@@ -147,8 +154,136 @@ pub struct Fighter {
 /// How a fight ends for the ships of both sides, in the order in which they came.
 type Ends = [Vec<ShipEnd>; 2];
 
+/// What counts of a group in a fight of a gap.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Party {
+    /// The record of the kind `traffic`.
+    of: InternId,
+    ships: u8,
+    /// How whole the hull of the weakest ship is, from 1 to [`HULLS`], and those of the others
+    /// on average.
+    hulls: [u8; 2],
+    has_cargo: bool,
+}
+
+impl Party {
+    fn of(fleet: &super::Fleet) -> Self {
+        let hulls = || fleet.ships.iter().map(|ship| u32::from(ship.hull));
+        let (weakest, sum) = (hulls().min().unwrap_or_default(), hulls().sum::<u32>());
+        let others = (fleet.ships.len() as u32).saturating_sub(1).max(1);
+        Self {
+            of: fleet.of,
+            ships: u8::try_from(fleet.ships.len()).unwrap_or(u8::MAX),
+            hulls: [weakest, (sum - weakest) / others].map(|hull| {
+                let most = u32::from(HULLS);
+                (hull * most).div_ceil(u32::from(WHOLE)).clamp(1, most) as u8
+            }),
+            has_cargo: fleet.cargo.is_some(),
+        }
+    }
+
+    /// The hull of a ship as a share. The weakest one is the first.
+    fn hull(&self, nth: usize) -> f32 {
+        f32::from(self.hulls[usize::from(nth > 0)]) / f32::from(HULLS)
+    }
+
+    fn entrants(&self, skies: Skies<'_>) -> Option<Vec<Entrant>> {
+        let def = skies.catalog.traffic_of(self.of)?;
+        let profile = def.profile.as_ref()?;
+        let ships = (0..usize::from(self.ships)).map(|nth| Entrant {
+            profile: Arc::clone(profile),
+            hull: self.hull(nth),
+            cargo: cargo_of(def, self.has_cargo),
+        });
+        Some(ships.collect())
+    }
+
+    fn number(&self) -> u64 {
+        let state = [
+            self.ships,
+            self.hulls[0],
+            self.hulls[1],
+            u8::from(self.has_cargo),
+        ];
+        mix64(self.of.0 ^ u64::from(u32::from_le_bytes(state)))
+    }
+
+    /// The ships lose the same share of their hulls as those of the party.
+    fn scale(&self, ships: &[FleetShip], ends: &mut [ShipEnd]) {
+        let weakest = (0..ships.len()).min_by_key(|nth| ships[*nth].hull);
+        let weakest = weakest.unwrap_or_default();
+        if weakest < ends.len() {
+            ends.swap(0, weakest);
+        }
+        for (nth, (ship, end)) in ships.iter().zip(ends).enumerate() {
+            let before = if nth == weakest { 0 } else { 1 };
+            end.hull *= f32::from(ship.hull) / f32::from(WHOLE) / self.hull(before);
+        }
+    }
+}
+
+/// What counts in a fight of a gap.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct Meeting {
+    /// The attackers and the others.
+    sides: [Party; 2],
+    /// Who comes when a side calls.
+    friends: [Option<Party>; 2],
+    /// Which one of the [`COURSES`] it is.
+    nth: u8,
+}
+
+impl Meeting {
+    fn seed(&self) -> u64 {
+        let friends = self
+            .friends
+            .map(|friend| friend.map_or(0, |friend| friend.number()));
+        let sides = self.sides.map(|side| side.number());
+        (sides.into_iter().chain(friends))
+            .fold(u64::from(self.nth), |seed, number| mix64(seed ^ number))
+    }
+
+    /// How the fight goes.
+    fn course(&self, skies: Skies<'_>) -> Option<Course> {
+        let sides = [
+            self.sides[0].entrants(skies)?,
+            self.sides[1].entrants(skies)?,
+        ];
+        let vehicles = skies.vehicles;
+        let mut fight = Skirmish::new(vehicles, [&sides[0], &sides[1]], self.seed());
+        let has_friends = self.friends.map(|friend| friend.is_some());
+        let (mut helps, mut has_come) = (None::<(usize, u32)>, None);
+        while !fight.is_over() && fight.seconds() < LONGEST_S {
+            if let Some((side, _)) = helps.filter(|(_, at_s)| *at_s == fight.seconds()) {
+                let ships = self.friends[side].and_then(|friend| friend.entrants(skies));
+                fight.join(vehicles, side, &ships.unwrap_or_default());
+                has_come = Some(side);
+            }
+            let called = fight.step(vehicles, has_friends);
+            helps = helps.or_else(|| {
+                let side = (0..2).find(|side| called[*side] && has_friends[*side])?;
+                Some((side, fight.seconds() + HELP_S))
+            });
+        }
+        Some(Course {
+            ends: [0, 1].map(|side| fight.ships(side).copied().collect()),
+            seconds: fight.seconds(),
+            has_come,
+        })
+    }
+}
+
+/// How a fight of a gap ends, and how many seconds it takes.
+#[derive(Debug, Clone)]
+pub(super) struct Course {
+    ends: Ends,
+    seconds: u32,
+    /// The side whose friends came to help.
+    has_come: Option<usize>,
+}
+
 /// The fights of the gaps that were worked out already.
-pub(super) type Known = std::collections::BTreeMap<(InternId, InternId, [usize; 2], u32), Ends>;
+pub(super) type Known = std::collections::BTreeMap<Meeting, Course>;
 
 /// What the ships of a group have on board.
 fn cargo_of(def: &TrafficDef, has_cargo: bool) -> Cargo {
@@ -241,6 +376,7 @@ impl Traffic {
         skies: Skies<'_>,
         id: UniverseId,
         (place, passes): (InternId, u32),
+        at_ms: u64,
     ) -> Option<UniverseId> {
         let fleet = self.fleets.get(&id)?;
         if fleet.is_real || fleet.fight.is_some() || fleet.ships.is_empty() {
@@ -254,7 +390,10 @@ impl Traffic {
         let faction = own.record.faction;
         let enemies: Vec<(UniverseId, f32)> = (waiting.into_iter())
             .filter_map(|other| {
-                let enemy = self.fleets.get(&other)?;
+                let is_free = |enemy: &&super::Fleet| {
+                    enemy.busy_until_ms <= at_ms && enemy.ships.iter().all(|ship| ship.hull >= FIT)
+                };
+                let enemy = self.fleets.get(&other).filter(is_free)?;
                 let def = skies.catalog.traffic_of(enemy.of)?;
                 // Raiders bring their loot away before they attack somebody else.
                 let has_loot = def.record.does == TrafficWork::Raid && enemy.cargo.is_some();
@@ -283,15 +422,14 @@ impl Traffic {
         (at_ms, is_gap): (u64, bool),
         told: &mut Vec<TrafficEvent>,
     ) -> bool {
-        let Some(enemy) = self.meet(skies, id, (place, passes)) else {
+        let Some(enemy) = self.meet(skies, id, (place, passes), at_ms) else {
             return false;
         };
         if is_gap {
-            self.fight_at_once(skies, [enemy, id], at_ms, told);
+            self.fight_at_once(skies, [enemy, id], (place, at_ms), told);
             return true;
         }
-        let seed = self.fleets.get(&enemy).map_or(0, |fleet| fleet.seed);
-        let from_m = trip::waiting(skies.catalog, place, at_ms, seed);
+        let from_m = self.waiting(skies.catalog, enemy, place, at_ms);
         let at_mm = from_m.map(|at| at.map(|part| (part * 1_000.0).round() as i64));
         at_mm.is_some_and(|at_mm| self.attack(skies, [enemy, id], (place, at_mm), at_ms, told))
     }
@@ -483,56 +621,74 @@ impl Traffic {
         }
     }
 
-    /// A fight in a gap. It is over at once, and nobody comes to help.
+    /// A fight in a gap near `place`. It is over at once, and the groups lose the time that it
+    /// takes.
     fn fight_at_once(
         &mut self,
         skies: Skies<'_>,
         sides: [UniverseId; 2],
-        at_ms: u64,
+        (place, at_ms): (InternId, u64),
         told: &mut Vec<TrafficEvent>,
     ) {
-        let Some([own, other]) = self.both(sides) else {
+        let Some(both) = self.both(sides) else {
             return;
         };
-        let is_new = |fleet: &super::Fleet| {
-            fleet.cargo.is_none() && fleet.ships.iter().all(|ship| ship.hull == WHOLE)
+        let seed = mix64(skies.seed ^ both[0].seed ^ mix64(both[1].seed)) ^ mix64(at_ms);
+        let friends = [0, 1].map(|side: usize| self.friend(skies, sides, side, place));
+        let party = |id: UniverseId| {
+            let fleet = self.fleets.get(&id)?;
+            (fleet.busy_until_ms <= at_ms).then(|| Party::of(fleet))
         };
-        let seed = mix64(skies.seed ^ own.seed ^ mix64(other.seed)) ^ mix64(at_ms);
-        let mut fight = Fight {
-            place: InternId::NONE,
-            at_mm: [0; 3],
-            began_ms: at_ms,
-            seconds: LONGEST_S,
-            sides,
-            has_friends: [false; 2],
-            helper: None,
-            seed,
+        let meeting = Meeting {
+            sides: both.map(Party::of),
+            friends: friends.map(|friend| friend.and_then(party)),
+            nth: SimRng::new(seed, 0).below(COURSES) as u8,
         };
-        let counts = [own.ships.len(), other.ships.len()];
-        let key = (is_new(own) && is_new(other)).then(|| {
-            let nth = SimRng::new(seed, 0).below(COURSES);
-            (own.of, other.of, counts, nth)
-        });
-        let known = key.and_then(|key| self.plans.fights.get(&key).cloned());
-        let ends = known.or_else(|| {
-            if let Some((a, b, _, nth)) = key {
-                fight.seed = mix64(a.0 ^ mix64(b.0)) ^ u64::from(nth);
-            }
-            let (course, _) = self.play(skies, &fight, None, LONGEST_S)?;
-            let ends = [0, 1].map(|side| course.ships(side).copied().collect::<Vec<_>>());
-            if let Some(key) = key {
-                self.plans.fights.insert(key, ends.clone());
-            }
-            Some(ends)
-        });
-        let Some(ends) = ends else { return };
+        if !self.plans.fights.contains_key(&meeting) {
+            let Some(course) = meeting.course(skies) else {
+                return;
+            };
+            self.plans.fights.insert(meeting, course);
+        }
+        let Some(mut course) = self.plans.fights.get(&meeting).cloned() else {
+            return;
+        };
         told.push(TrafficEvent {
             fleet: sides[0],
             at_ms,
             what: TrafficStep::Attacked(sides[1]),
         });
-        let groups = [0, 1].map(|side: usize| (sides[side], side, 0..counts[side]));
-        self.settle(skies, &groups, &ends, at_ms, told);
+        let busy_ms = u64::from(course.seconds) * 1_000;
+        let helper = course
+            .has_come
+            .and_then(|side| Some((friends[side]?, side)));
+        let mut from = [0; 2];
+        let mut groups = Vec::new();
+        let all = [(sides[0], 0), (sides[1], 1)].into_iter().chain(helper);
+        for (nth, (id, side)) in all.enumerate() {
+            let party = match nth {
+                0 | 1 => Some(meeting.sides[side]),
+                _ => meeting.friends[side],
+            };
+            let (Some(fleet), Some(party)) = (self.fleets.get(&id), party) else {
+                continue;
+            };
+            let ships = from[side]..from[side] + fleet.ships.len();
+            from[side] = ships.end;
+            party.scale(&fleet.ships, &mut course.ends[side][ships.clone()]);
+            groups.push((id, side, ships));
+            self.change(id, |fleet| {
+                fleet.busy_until_ms = at_ms + busy_ms;
+                // Who waits there has the time for it, and whoever comes past is late.
+                match &mut fleet.stay {
+                    Stay::At { until_ms, .. } if nth != 1 => {
+                        *until_ms = (*until_ms).max(at_ms + busy_ms);
+                    }
+                    Stay::At { until_ms, .. } | Stay::Way { until_ms, .. } => *until_ms += busy_ms,
+                }
+            });
+        }
+        self.settle(skies, &groups, &course.ends, at_ms, told);
     }
 
     /// All ships of a fight as they are at `at_ms`, also those that are out of action.

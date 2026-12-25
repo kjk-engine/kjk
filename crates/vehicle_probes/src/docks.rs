@@ -83,11 +83,21 @@ pub fn level_of(name: &str, solids: BoxWorld, catalog: &Arc<VehicleCatalog>) -> 
 }
 
 /// The level of `cell` in the universe of a [`Voyage`]. `space` is the level that
-/// the ship and the station fly in.
+/// the ship and the station fly in. Its scripts also run in the insides when they know vehicles.
 pub fn level_at(cell: CellId, space: &Level, catalog: &Arc<VehicleCatalog>) -> Level {
+    let inside = |solids| {
+        let level = level_of("inside", solids, catalog).with_mods(space.mods().cloned());
+        let scripts = (space.scripts()).filter(|scripts| scripts.knows_vehicles());
+        match (scripts, crate::empty_module()) {
+            (Some(scripts), Ok(module)) => {
+                (level.with_module(module)).with_scripts(Arc::clone(scripts))
+            }
+            _ => level,
+        }
+    };
     match cell {
-        ABOARD => level_of("inside", aboard(), catalog),
-        INSIDE => level_of("inside", corridor(), catalog),
+        ABOARD => inside(aboard()),
+        INSIDE => inside(corridor()),
         _ => space.clone(),
     }
 }
@@ -225,13 +235,13 @@ impl Voyage {
         Ok(self.contact()? == Contact::Docked(self.station, DOCK_FRONT))
     }
 
-    fn presses_dock(&mut self) {
+    pub(crate) fn presses_dock(&mut self) {
         let press = holding(Command::default(), vehicle_buttons::DOCK);
         self.drive.step(press, None);
     }
 
     /// Flies to the left until the ports are `near` metres apart.
-    fn approach(&mut self, near: f64) -> Result<(), String> {
+    pub(crate) fn approach(&mut self, near: f64) -> Result<(), String> {
         let left = Command {
             right: -10,
             ..Command::default()

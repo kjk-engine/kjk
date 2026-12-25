@@ -208,6 +208,14 @@ fn crafts() -> (CraftState, impl Fn(crate::SimId) -> CraftState) {
                 shields: [50, 40, 0, 0],
                 shield_wait_ms: [900, 0, 0, 0],
                 spent_ms: 1_250,
+                felled_by: Some(crate::SimId(43)),
+                effects: vec![sim_world::craft::StatEffect {
+                    of: crate::InternId(0x0123_4567_89ab_cdef),
+                    key: 3,
+                    stat: sim_core::craft::Stat::Signature,
+                    by: -950,
+                    until_ms: 1_700,
+                }],
             }),
             stats: Some(CraftStats {
                 mass_kg: 9_000.0,
@@ -248,6 +256,10 @@ fn crafts() -> (CraftState, impl Fn(crate::SimId) -> CraftState) {
                 stages: 3,
                 passed: 1,
             })),
+            object: Some(sim_world::craft::SpaceObject {
+                until_ms: 90_000,
+                near: Some(parent),
+            }),
         }
     };
     (station, fighter)
@@ -472,6 +484,14 @@ fn fill(save: &mut Save, ground: &Level) {
             cursor: [0; 16],
             skipped_s: 5,
         }],
+        heard: vec![sim_world::Heard {
+            cell: crate::CellId(3),
+            tick: 90,
+            emitter_priority: -1,
+            emitter_mod_index: 2,
+            sequence: 4,
+            hooks: 7,
+        }],
     };
     save.mods.push(crate::SavedModRecord {
         id: "fixture-mod".into(),
@@ -529,6 +549,7 @@ fn fill(save: &mut Save, ground: &Level) {
         hit_points: vec![Some(3_000), None],
     });
     script.mods = mods();
+    script.quotes.insert(1, quotes());
     script.seen_templates.insert("g_i_datapad001".into());
     script.last_detect_ms = 2_000;
     script.next = 9;
@@ -837,6 +858,13 @@ pub fn name_everywhere(snapshot: &mut Snapshot, who: crate::SimId) {
     )];
     goods.trades = vec![(other.0, trade(who)), (id, trade(other))];
     goods.empty = vec![id];
+    goods.purses = vec![(0, 60)];
+    goods.offers = vec![crate::script::quotes::Offer {
+        trader: 1,
+        is_buying: true,
+        template: "g_i_medeqpmnt01".into(),
+        price: 132,
+    }];
     let progress = Arc::make_mut(&mut snapshot.progress);
     progress.careers.insert(id, vec![(0, 1)]);
     progress.unspent.insert(id, 1);
@@ -1130,6 +1158,7 @@ pub fn left_at_start(save: &Save) -> Vec<&'static str> {
         time_runs_on: _,
         ship_fight: _,
         mods: _,
+        quotes: _,
     } = &save.script;
     check!("script", save.script, blank;
         numbers, booleans, strings, places, unescapable, left, locals, pending,
@@ -1145,9 +1174,19 @@ pub fn left_at_start(save: &Save) -> Vec<&'static str> {
         chemicals, hoards, beats, transit, movies, movie_runs, no_clicks_until,
         keep_stealth, summary_owed, return_button, encounters, encounter_creatures, floor,
         cost_multipliers, button_mash, subscreen, hints, credits_started, seen_templates,
-        load_from_save, ship_fight, mods,
+        load_from_save, ship_fight, mods, quotes,
     );
     out
+}
+
+/// The price of an item that a mod changed.
+fn quotes() -> crate::script::quotes::Quotes {
+    use crate::script::quotes::{Quote, Quotes};
+    let quote = Quote {
+        price: 132,
+        at_ms: 8_000,
+    };
+    Quotes([((true, "g_i_medeqpmnt01".to_string()), quote)].into())
 }
 
 /// Everything that mods can add to a campaign.
@@ -1179,20 +1218,33 @@ fn mods() -> crate::script::mods::ModCampaign {
             legs: vec![money, goods],
         },
         until_ms: 12_000,
-        money: vec![(PurseId::credits_of(own), 40)],
-        items: vec![(crate::inventory::FIRST_ITEM, 2)],
+        reserved: crate::script::mods::Reserved {
+            money: vec![(PurseId::credits_of(own), 40)],
+            items: vec![crate::script::mods::ReservedItem {
+                item: crate::inventory::FIRST_ITEM,
+                from: Some(2),
+                leg: 1,
+            }],
+        },
     };
     crate::script::mods::ModCampaign {
         skipped_ms: 3_600_000,
-        own_purses: Some(vec![1]),
+        players: [(0, crate::script::mods::Purse { own: 1, acts: 2 })].into(),
         money: [
             (PurseId::credits_of(own), 60),
             (PurseId::credits_of(guild), 0),
         ]
         .into(),
-        approval_ms: Some(10_000),
         trades: [(3, held)].into(),
         next_trade: 4,
         made: [(2, "fixture-mod".to_string())].into(),
+        waits: [(
+            1,
+            crate::script::mods::Wait {
+                seconds: 60,
+                until_ms: 9_000,
+            },
+        )]
+        .into(),
     }
 }

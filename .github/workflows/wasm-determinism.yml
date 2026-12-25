@@ -30,6 +30,10 @@ on:
       - "samples/mods/mandalorian-jetpack/**"
       - "samples/mods/bounty-board/**"
       - "samples/mods/bounty-prices/**"
+      - "samples/mods/dynamic-economy/**"
+      - "samples/mods/podracer/**"
+      - "samples/mods/cloak/**"
+      - "samples/mods/customs/**"
       - "crates/sim/src/motion/**"
       - "crates/mod_abi/**"
       - "crates/approved_tests/src/lib.rs"
@@ -46,7 +50,12 @@ on:
       - "crates/sim_core/**"
       - "crates/session/src/mod_hooks.rs"
       - "crates/session/src/mod_scripts.rs"
+      - "crates/session/src/mod_vehicles.rs"
+      - "crates/session/src/view_vehicles.rs"
       - "crates/session/src/interop_probes.rs"
+      - "crates/vehicle_handling/**"
+      - "crates/vehicle_probes/src/mods.rs"
+      - "crates/vehicle_probes/src/display.rs"
       - "crates/sim/src/events.rs"
       - "crates/collision/src/trig.rs"
       - "rust-toolchain.toml"
@@ -70,6 +79,10 @@ on:
       - "samples/mods/mandalorian-jetpack/**"
       - "samples/mods/bounty-board/**"
       - "samples/mods/bounty-prices/**"
+      - "samples/mods/dynamic-economy/**"
+      - "samples/mods/podracer/**"
+      - "samples/mods/cloak/**"
+      - "samples/mods/customs/**"
       - "crates/sim/src/motion/**"
       - "crates/mod_abi/**"
       - "crates/approved_tests/src/lib.rs"
@@ -86,7 +99,12 @@ on:
       - "crates/sim_core/**"
       - "crates/session/src/mod_hooks.rs"
       - "crates/session/src/mod_scripts.rs"
+      - "crates/session/src/mod_vehicles.rs"
+      - "crates/session/src/view_vehicles.rs"
       - "crates/session/src/interop_probes.rs"
+      - "crates/vehicle_handling/**"
+      - "crates/vehicle_probes/src/mods.rs"
+      - "crates/vehicle_probes/src/display.rs"
       - "crates/sim/src/events.rs"
       - "crates/collision/src/trig.rs"
       - "rust-toolchain.toml"
@@ -200,17 +218,22 @@ jobs:
           cargo test --profile ci-test -p approved_tests --features wasm,script-mods --test wasm --test phase4_script_determinism -- --nocapture
           cargo test --profile ci-test -p approved_tests --features wasm,script-mods --test suite -- --nocapture phase2a3_mod_abi_layout:: phase3_handshake:: phase4_interop_events:: phase4_save_lifecycle:: phase4_kjkmod_security:: phase4_net_mod_sync::
 
-      # The sample Bounty Board asks the sample Bounty Prices, and mods hear events. What each
-      # check says, with the hash of the Bounty Board's run, must be equal on every system.
-      - name: Events and services of mods
+      # The sample Bounty Board asks the sample Bounty Prices, mods hear events, Dynamic Economy
+      # keeps its markets, the module of the sample Podracer drives its racer, the one of the
+      # sample Stealth Field hides a ship, and the one of Customs Patrol searches ships. What each
+      # check says, with the hashes of the runs, must be equal on every system.
+      - name: Events, services, campaigns and vehicles of mods
         shell: bash
         env:
           KJK_INTEROP_DIGESTS: ${{ runner.temp }}/digests/interop.txt
+          KJK_VEHICLE_MOD_DIGESTS: ${{ runner.temp }}/digests/vehicles.txt
         run: |
-          (cd samples/mods/bounty-prices/wasm && cargo build --release --locked --target wasm32-unknown-unknown --target-dir "$RUNNER_TEMP/guests")
-          (cd crates/wasm_host/guests && cargo build --release --locked --target wasm32-unknown-unknown -p relay --target-dir "$RUNNER_TEMP/guests")
-          built="$RUNNER_TEMP/guests/wasm32-unknown-unknown/release"
-          cargo run --profile ci-test -p session --features probes --example interop -- "$built/bounty_prices.wasm" "$built/relay.wasm"
+          for crate in {bounty-prices,dynamic-economy,podracer,cloak,customs}/wasm customs/view_wasm; do
+            (cd samples/mods/$crate && cargo build --release --locked --target wasm32-unknown-unknown --target-dir "$RUNNER_TEMP/guests")
+          done
+          (cd crates/wasm_host/guests && cargo build --release --locked --target wasm32-unknown-unknown -p relay -p broker -p mechanic -p spotter -p crowd --target-dir "$RUNNER_TEMP/guests")
+          cargo run --profile ci-test -p session --features probes --example interop -- "$RUNNER_TEMP/guests/wasm32-unknown-unknown/release"
+          cargo run --profile ci-test -p vehicle_probes --features mods --example mods -- "$RUNNER_TEMP/guests/wasm32-unknown-unknown/release"
 
       # Opt-in timing table (`workflow_dispatch` with `timing: true`). Uses the
       # exact same `--features wasm,script-mods` feature set as the step above

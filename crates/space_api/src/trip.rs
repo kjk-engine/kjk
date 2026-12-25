@@ -43,7 +43,7 @@ pub const HOUR_MS: u64 = 3_600_000;
 /// Where the ships are close to a body or a station: from `inner_m` to `outer_m` metres from
 /// its middle.
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct End {
+pub(crate) struct End {
     inner_m: f64,
     outer_m: f64,
 }
@@ -131,6 +131,8 @@ fn typical(a: f64, b: f64) -> f64 {
 /// A flight through one star system.
 struct Flight<'a> {
     catalog: &'a UniverseCatalog,
+    /// The record of the ships' vehicle.
+    ship: InternId,
     rules: &'a TravelDef,
     system: InternId,
     galaxy_ms: u64,
@@ -143,7 +145,15 @@ impl Flight<'_> {
     fn knots(&self, from: [i64; 3], to: [i64; 3], ends: [f64; 2]) -> Vec<Knot> {
         let way = between(from, to);
         let length = dot(way, way).sqrt() / 1_000.0;
-        let charge_ms = f64::from(self.rules.cruise_charge_ms());
+        let at = |at_mm: [i64; 3]| Cruising {
+            catalog: self.catalog,
+            ship: self.ship,
+            galaxy_ms: self.galaxy_ms,
+            system: self.system,
+            at_mm,
+            target: None,
+        };
+        let charge_ms = f64::from(self.rules.cruise_charge_ms(&at(from)));
         let mut points = vec![0.0];
         // Close to both ends the speed changes fast.
         let reach = |end: f64| {
@@ -163,13 +173,9 @@ impl Flight<'_> {
         let mut last = self.speed;
         let mut speed_at = |metres: f64| {
             let share = if length > 0.0 { metres / length } else { 0.0 };
-            let ship = Cruising {
-                catalog: self.catalog,
-                galaxy_ms: self.galaxy_ms,
-                system: self.system,
-                at_mm: std::array::from_fn(|axis| from[axis] + (way[axis] * share).round() as i64),
-                target: None,
-            };
+            let ship = at(std::array::from_fn(|axis| {
+                from[axis] + (way[axis] * share).round() as i64
+            }));
             // The way can lead through a planet, and the ships fly around it.
             last = larger(self.rules.cruise_m_s(&ship).unwrap_or(last), self.speed);
             last
@@ -191,11 +197,18 @@ impl Flight<'_> {
     }
 }
 
-/// The part of space around `at` in which ships fly at their usual speed.
-fn end_at(catalog: &UniverseCatalog, at: InternId) -> Option<End> {
+/// The part of space around `at` in which the ships of `def` fly at their usual speed.
+pub(crate) fn end_at(
+    catalog: &UniverseCatalog,
+    def: &TrafficDef,
+    at: InternId,
+    galaxy_ms: u64,
+) -> Option<End> {
     let rules = catalog.travel_in(catalog.place(at)?.system)?;
     let ask = Arrival {
         catalog,
+        ship: def.vehicle,
+        galaxy_ms,
         at,
         ships_there: 0,
     };
@@ -217,14 +230,13 @@ fn end_at(catalog: &UniverseCatalog, at: InternId) -> Option<End> {
 }
 
 /// Where the ships of the fleet `seed` wait close to `place`, in metres from its middle along
-/// the axes of the star system.
+/// the axes of the star system. `end` is the space around that place.
 pub(crate) fn waiting(
     catalog: &UniverseCatalog,
-    place: InternId,
+    (place, end): (InternId, End),
     galaxy_ms: u64,
     seed: u64,
 ) -> Option<DVec3> {
-    let end = end_at(catalog, place)?;
     let far = end.inner_m + (end.outer_m - end.inner_m) * WAITS;
     let way = fanned(catalog.way_out(place, galaxy_ms)?, seed);
     Some(way.map(|part| part * far))
@@ -249,10 +261,12 @@ impl Trip {
         if from == to || speed <= 0.0 {
             return None;
         }
-        let ends = [end_at(catalog, from)?, end_at(catalog, to)?];
+        let end = |at: InternId| end_at(catalog, def, at, galaxy_ms);
+        let ends = [end(from)?, end(to)?];
         let slow_ms = |end: End| whole((end.outer_m - end.inner_m) / speed * 1_000.0);
         let flight = Flight {
             catalog,
+            ship: def.vehicle,
             rules: catalog.travel_in(systems[0])?,
             system: systems[0],
             galaxy_ms,
@@ -282,6 +296,7 @@ impl Trip {
         }
         let ask = |at_mm: [i64; 3]| Departure {
             catalog,
+            ship: def.vehicle,
             galaxy_ms,
             from: Spot::In {
                 system: systems[0],

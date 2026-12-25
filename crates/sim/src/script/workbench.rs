@@ -175,7 +175,7 @@ impl State {
             if let Some(mut held) = self.items.get_mut(&item) {
                 held.droppable = true;
             }
-            self.hand_stack(catalog, item);
+            self.hand_stack(catalog, item, who);
         }
         if let Some(&(components, chemicals)) = self.hoards.get(&who) {
             self.components = self.components.saturating_add(components);

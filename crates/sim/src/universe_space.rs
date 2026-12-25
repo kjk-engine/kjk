@@ -23,12 +23,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use bevy_ecs::prelude::{Has, With, Without};
 use bevy_ecs::query::Allow;
 use sim_core::universe::{CellFrame, CrossingEntry, FRAME_STEP_MM, FrameMotion};
-use sim_core::{CellId, CellKind, CraftPos, SimId};
+use sim_core::{CellId, CellKind, CraftPos, InternId, SimId};
 use sim_world::craft::{Attached, CraftBody, CraftMissile, CraftPilot, CraftShots, Helm, Seats};
 use sim_world::{Avatar, Away, Id};
 
 use crate::cell_world::CellWorld;
-use crate::handoff::Handoffs;
+use crate::handoff::HandoffMarks;
 use crate::input::Seat;
 use crate::universe::Universe;
 use crate::universe_encounters::Scenes;
@@ -74,8 +74,11 @@ pub struct SpaceLife {
     coming: BTreeMap<(CellId, CellId), Coming>,
     /// The ships that travel, and where in the galaxy the cells are.
     pub(crate) journeys: Journeys,
+    /// The star systems and the sites that other universes of the server have, each with the
+    /// number of that universe.
+    pub(crate) elsewhere: BTreeMap<InternId, u16>,
     /// What went to other universes of the server, and what came from them.
-    pub(crate) handoffs: Handoffs,
+    pub(crate) handoffs: HandoffMarks,
     /// The ships that fly on their own.
     pub(crate) skyways: Skyways,
     /// The ships at the points of interest.
@@ -160,6 +163,11 @@ impl SpaceLife {
             }
         }
         self.journeys.encode(out);
+        out.u32(self.elsewhere.len() as u32);
+        for (place, universe) in &self.elsewhere {
+            place.encode(out);
+            out.u16(*universe);
+        }
         self.handoffs.encode(out);
     }
 
@@ -203,7 +211,10 @@ impl SpaceLife {
             asleep,
             coming,
             journeys: Journeys::decode(input)?,
-            handoffs: Handoffs::decode(input)?,
+            elsewhere: (0..input.u32()?)
+                .map(|_| Ok((InternId::decode(input)?, input.u16()?)))
+                .collect::<Result<_, DecodeError>>()?,
+            handoffs: HandoffMarks::decode(input)?,
             skyways: Skyways::decode(input)?,
             scenes: Scenes::decode(input)?,
         })
@@ -232,6 +243,23 @@ impl SpaceLife {
         let id = FIRST_OWN_CELL.checked_add(self.made)?;
         self.made += 1;
         Some(CellId(id))
+    }
+
+    /// The number that [`Self::new_number`] gives next.
+    pub(crate) const fn next_number(&self) -> u32 {
+        FIRST_OWN_CELL.saturating_add(self.made)
+    }
+
+    /// The universe has the cell `cell` now, so it does not give out its number again.
+    pub(crate) fn note_number(&mut self, cell: CellId) {
+        if let Some(nth) = cell.0.checked_sub(FIRST_OWN_CELL) {
+            self.made = self.made.max(nth + 1);
+        }
+    }
+
+    /// The cell `cell` is like the host's cell `like` from now on.
+    pub(crate) fn note_like(&mut self, cell: CellId, like: CellId) {
+        self.like.insert(cell, self.like(like));
     }
 
     fn forget(&mut self, cell: CellId) {
@@ -963,7 +991,7 @@ impl Universe {
         Some(id)
     }
 
-    fn open_level(&self, cell: CellId) -> Option<Level> {
+    pub(crate) fn open_level(&self, cell: CellId) -> Option<Level> {
         Some(self.cell(cell)?.sim().level().as_open_space())
     }
 

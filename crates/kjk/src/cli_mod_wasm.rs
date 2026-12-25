@@ -323,7 +323,11 @@ pub fn build(dir: &Path) -> Result<String, String> {
         };
         let built = cargo_build(&source, &target_dir(&manifest.id, &source))?;
         let bytes = built_bytes(&built)?;
-        kjk_game::mod_hooks::checked_view_module(&manifest.id, &bytes)?;
+        kjk_game::mod_hooks::checked_view_module(
+            &manifest.id,
+            &bytes,
+            &manifest.requires_interfaces,
+        )?;
         let module = write_module(dir, &manifest.id, &section.module, &bytes)?;
         reports.push(format!(
             "built view module {} ({} bytes, BLAKE3 {})",
@@ -448,6 +452,36 @@ pub fn scripts_checked(
     Ok(called)
 }
 
+/// The check of what `mods` do with a campaign. The tables of a mod should stay below half of
+/// what a mod may have. The systems run for a moment in an empty area, and `warnings` says what
+/// goes wrong there. `is_whole` says that nothing that the mods need is missing. Otherwise the
+/// systems are not run.
+pub fn campaigns_checked(
+    mods: &[(&ModManifest, &Path)],
+    book: &rules::RuleBook,
+    is_whole: bool,
+    warnings: &mut Vec<String>,
+) -> Result<(), String> {
+    let most = mod_abi::campaign::MOST_TABLE_BYTES_OF_MOD;
+    for (manifest, _) in mods {
+        let bytes = manifest.campaign.table_bytes();
+        if bytes > most / 2 {
+            warnings.push(format!(
+                "{}: the tables can have {bytes} bytes when all rows are used, and a mod may have {most}. Stay below half of it",
+                manifest.id
+            ));
+        }
+    }
+    let has_system = mods.iter().any(|(of, _)| of.campaign.system.is_some());
+    if !has_system || !is_whole {
+        return Ok(());
+    }
+    let roots: Vec<PathBuf> = mods.iter().map(|(_, dir)| dir.to_path_buf()).collect();
+    let mounted = session::mod_hooks::opened(&roots, book)?;
+    warnings.extend(session::mod_campaign::tried(mounted)?);
+    Ok(())
+}
+
 /// Validates `[view_wasm]` sections across `mods`, checking each module's
 /// bytes against the view WASM sandbox (`wasm_host::validate_view` + ABI v1
 /// initialization) and checking `[view_wasm].notices` subscriptions.
@@ -511,7 +545,11 @@ pub fn view_mods_checked(
                 })?;
             built_bytes(&built)?
         };
-        kjk_game::mod_hooks::checked_view_module(&manifest.id, &bytes)?;
+        kjk_game::mod_hooks::checked_view_module(
+            &manifest.id,
+            &bytes,
+            &manifest.requires_interfaces,
+        )?;
         modules.push(format!("{}:{}", manifest.id, section.module));
     }
     Ok(modules)

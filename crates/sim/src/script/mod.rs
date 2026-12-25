@@ -61,6 +61,7 @@ pub mod mods;
 #[cfg(feature = "probes")]
 pub(crate) use minigame::answered_drift;
 mod pazaak;
+pub mod quotes;
 pub(crate) use minigame::commit as commit_race;
 #[cfg(feature = "probes")]
 pub(crate) use pazaak::deal as deal_pazaak;
@@ -75,6 +76,7 @@ mod state;
 mod stores;
 mod traps;
 pub mod unbound;
+pub(crate) mod vehicles;
 pub mod workbench;
 pub mod xp;
 
@@ -97,6 +99,7 @@ use fmt_odyssey::ncs::Ncs;
 use fmt_odyssey::tlk::Tlk;
 use script_ncs::catalog::Catalog;
 use script_ncs::vm::{self, Deferred, ObjectId, Program, Routines};
+use sim_core::SimId;
 
 pub use state::{
     CampaignScriptState, CellScriptState, Delayed, DoorMine, Galaxy, Hints, Left, Pending,
@@ -848,6 +851,8 @@ pub struct Library {
     shapes: crate::combat::force::Shapes,
     /// The lightsaber styles that mods declare (`with_styles`).
     styles: crate::combat::saber::styles::ModStyles,
+    /// Whether one of its scripts calls a routine of `kjk_vehicles`.
+    knows_vehicles: bool,
 }
 
 /// A script library's digest, and the digests of parts of it. A co-op
@@ -881,6 +886,15 @@ pub struct LibraryDigests {
 fn talk_line(talk: &Tlk, strref: u32) -> Option<&[u8]> {
     talk.text(strref)
         .filter(|text| !text.trim_ascii().is_empty())
+}
+
+/// Whether a script calls a routine of `kjk_vehicles`.
+fn calls_vehicles(script: &Ncs) -> bool {
+    use fmt_odyssey::ncs::Op;
+    (script.code.iter()).any(|instruction| match instruction.op {
+        Op::Action { routine, .. } => script_ncs::kjk::place(routine).is_some(),
+        _ => false,
+    })
 }
 
 impl Library {
@@ -936,6 +950,14 @@ impl Library {
         }
         for routine in &catalog.routines {
             hasher.update(routine.to_string().as_bytes());
+        }
+        // Only scripts that use kjk's own routines name them, so a library
+        // of the games' scripts alone keeps its digest.
+        let knows_vehicles = scripts.values().any(calls_vehicles);
+        if knows_vehicles {
+            for routine in &script_ncs::kjk::catalog().routines {
+                hasher.update(routine.to_string().as_bytes());
+            }
         }
         let mut digests = BTreeMap::new();
         for (name, ncs) in &scripts {
@@ -1026,7 +1048,13 @@ impl Library {
             feat_labels: Vec::new(),
             shapes: crate::combat::force::Shapes::new(),
             styles: crate::combat::saber::styles::ModStyles::new(),
+            knows_vehicles,
         }
+    }
+
+    /// Whether one of its scripts calls a routine of `kjk_vehicles`.
+    pub fn knows_vehicles(&self) -> bool {
+        self.knows_vehicles
     }
 
     /// The power shapes that mods give their own `spells.2da` rows, in the
@@ -2700,6 +2728,8 @@ pub struct View<'a> {
     pub cell_id: crate::CellId,
     /// Frozen Step 1 universe entity/party read view (`None` in `SingleCell` fast path).
     pub party_view: Option<&'a sim_world::UniversePartyView>,
+    /// The vehicles of this cell (`script::vehicles`).
+    pub(crate) vehicles: &'a dyn vehicles::Vehicles,
 }
 
 /// Area-of-effect origin carried by a [`Cast`] so `GetSpellSaveDC` asks the
@@ -2839,9 +2869,21 @@ impl View<'_> {
     /// Where `target` is: metres and facing.
     fn place(&self, target: Target) -> Option<([f32; 3], f32)> {
         match target {
-            Target::Object(id) => self.thing(id).map(|thing| (thing.position, thing.yaw)),
+            Target::Object(id) => (self.thing(id).map(|thing| (thing.position, thing.yaw)))
+                .or_else(|| self.vehicle_place(id)),
             Target::Point(at, yaw) => Some((at, yaw)),
         }
+    }
+
+    /// Where vehicle `id` of this cell is (metres), and where its nose
+    /// points (degrees).
+    fn vehicle_place(&self, id: ObjectId) -> Option<([f32; 3], f32)> {
+        (id != ObjectId::INVALID).then(|| self.vehicles.place(SimId(id.0)))?
+    }
+
+    /// Whether `id` is a vehicle that the scripts of this cell can read.
+    fn is_vehicle(&self, id: ObjectId) -> bool {
+        id != ObjectId::INVALID && self.vehicles.craft(SimId(id.0)).is_some()
     }
 
     /// Whether a player's body `who` stands close enough to strike the door
@@ -3128,6 +3170,10 @@ pub enum Change {
     CallVehicle(crate::world::craft_spawn::Called),
     /// Give the vehicle that a player's character sits in other parts.
     Refit(crate::world::craft_spawn::Refitted),
+    /// Create, change or command a vehicle (`script::vehicles`). It waits
+    /// for the requests of the mods, which are carried out at the end of the
+    /// step.
+    Craft(sim_core::craft::CraftRequest),
     /// Stop `who` where it stands: what was left of its run is gone, so it
     /// does not slide on (a mine being set, `world::traps`).
     Halt { who: ObjectId },
@@ -3524,7 +3570,7 @@ impl Report {
         program
     }
 
-    fn line(&mut self, text: String) {
+    pub(crate) fn line(&mut self, text: String) {
         self.keep(Traced::Line(text));
     }
 
@@ -3718,7 +3764,8 @@ impl Step<'_> {
                 || self.out.deleted.contains(&who)
                 || self.view.thing(who).is_none()
                     && !self.state.items.contains_key(&who.0)
-                    && !self.out.made.iter().any(|made| made.id == who))
+                    && !self.out.made.iter().any(|made| made.id == who)
+                    && !self.view.is_vehicle(who))
     }
 
     /// Whether any non-AI story work is still queued to run (delayed commands,
@@ -3900,6 +3947,35 @@ impl Step<'_> {
         }
     }
 
+    /// Makes the creatures of a mod's encounter, each at a random place around `near`, and
+    /// notes whose they are.
+    fn encounter(&mut self, near: ObjectId, asked: &calls::Encounter) {
+        let Some(from) = self.view.thing(near).map(|thing| thing.position) else {
+            return;
+        };
+        for (template, count) in &asked.creatures {
+            for _ in 0..*count {
+                let at = force::random_destination_with_rules(
+                    from,
+                    asked.range_m as i32,
+                    &mut |below| self.rng.below(below),
+                    (self.view.floor, self.view.walks),
+                    self.book,
+                );
+                // They look at the character that they appear around.
+                let yaw = collision::trig::atan2_deg(from[1] - at[1], from[0] - at[0]);
+                let made = make(self.library, self.state, self.out, template, at, yaw);
+                match made {
+                    Some(made) => {
+                        let of = asked.mod_id.clone();
+                        self.state.mods.made.insert(made.0, of);
+                    }
+                    None => (self.report).line(format!("{}: {template} not made", asked.mod_id)),
+                }
+            }
+        }
+    }
+
     /// Runs `script` for `caller` from its start (`None`) or deferred code;
     /// the int it returns, if it ran to its end with one.
     fn run(
@@ -3925,6 +4001,12 @@ impl Step<'_> {
             self.runs += 1;
             *self.report.runs.entry(script.to_string()).or_insert(0) += 1;
             self.dismiss_member(npc);
+            return None;
+        }
+        if let Some(asked) = calls::encountered(script) {
+            self.runs += 1;
+            *self.report.runs.entry(script.to_string()).or_insert(0) += 1;
+            self.encounter(caller, &asked);
             return None;
         }
         // Calls a tool queued in a save (`calls::QUEUED`): their program
@@ -4307,6 +4389,18 @@ impl Step<'_> {
                             false
                         }
                     },
+                    &Action::EnterSeat { vehicle, seat, run } => {
+                        if starting {
+                            self.out.changes.push(Change::Walk { who, anew: true });
+                        }
+                        self.enters(thing, legs_free, started, (vehicle, seat, run))
+                    }
+                    Action::LeaveSeat => {
+                        let who = SimId(who.0);
+                        let request = sim_core::craft::CraftRequest::Unseat { who };
+                        self.out.changes.push(Change::Craft(request));
+                        true
+                    }
                     Action::Jump { to } => {
                         if let Some((at, yaw)) = self.view.place(*to) {
                             self.out.changes.push(Change::Jump { who, to: at, yaw });
@@ -5077,13 +5171,57 @@ impl Step<'_> {
         }
     }
 
+    /// `ActionEnterSeat`: `thing` walks to the seat of a vehicle and sits
+    /// down. It is done at once for a player whose legs are its seat's, and
+    /// when nobody can get in there or no way leads there.
+    fn enters(
+        &mut self,
+        thing: &Thing,
+        legs_free: bool,
+        started: u64,
+        (vehicle, seat, run): (ObjectId, sim_core::InternId, bool),
+    ) -> bool {
+        let (who, craft) = (SimId(thing.id.0), SimId(vehicle.0));
+        let (now, moves) = (self.view.now_ms, &self.book.scripts.moves);
+        let gives_up = match self.view.vehicles.way_in(craft, seat, thing.position) {
+            Some(way) if way.is_near => {
+                let request = sim_core::craft::CraftRequest::Seat { craft, who, seat };
+                self.out.changes.push(Change::Craft(request));
+                return true;
+            }
+            None => "nobody can get in there",
+            Some(_) if legs_free => "it is too far away",
+            Some(way) => {
+                // As a move gives up (`Action::Move`).
+                let waited = now.saturating_sub(started);
+                let is_stuck = waited >= moves.grace_ms
+                    && (thing.character.as_ref()).is_some_and(|character| character.stuck);
+                let looks = (moves.grace_ms..moves.grace_ms + moves.check_ms).contains(&waited);
+                let is_cut_off =
+                    looks && !(self.view.leads)(Some(thing.id), thing.position, way.at);
+                if !is_stuck && !is_cut_off {
+                    self.goal(thing.id.0, way.at, moves.arrival_floor, run);
+                    return false;
+                }
+                "no way leads there"
+            }
+        };
+        let seconds = now as f64 / 1000.0;
+        let line = format!(
+            "{seconds:>8.2}s {} does not get into vehicle {}: {gives_up}",
+            who.0, craft.0
+        );
+        self.report.line(line);
+        true
+    }
+
     /// Runs the events waiting (`State::pending`), in order, while the
     /// step has runs left.
     fn run_pending(&mut self) {
         while self.runs < RUNS_PER_STEP
             && let Some(pending) = self.state.pending.pop_front()
         {
-            if self.gone(pending.caller) {
+            if self.gone(pending.caller) && !self.view.vehicles.is_last_script(&pending.script) {
                 continue;
             }
             if pending.perception != 0

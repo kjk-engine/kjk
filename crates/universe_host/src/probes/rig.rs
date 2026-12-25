@@ -28,6 +28,7 @@ use sim::{
 
 use super::times::times;
 use crate::host::{CellChange, Cells, HostEvent, Landed, NewCell, UniverseHost, Used};
+use crate::keeper::Keeper;
 
 /// The time between two turns of the session, and between two frames of a
 /// client's game.
@@ -141,7 +142,7 @@ impl Setup {
         universe
     }
 
-    fn cells(&self) -> Box<RigCells> {
+    pub(super) fn cells(&self) -> Box<RigCells> {
         let cells = self.cells.iter().map(|cell| (cell.id, cell.clone()));
         Box::new(RigCells {
             cells: cells.collect(),
@@ -150,7 +151,7 @@ impl Setup {
         })
     }
 
-    fn levels(&self) -> Levels {
+    pub(super) fn levels(&self) -> Levels {
         let levels = self.cells.iter().map(|cell| (cell.id, cell.level.clone()));
         levels.collect()
     }
@@ -220,7 +221,7 @@ pub fn begins(cell: CellId) -> f32 {
 }
 
 /// The cells of a session's game.
-struct RigCells {
+pub(super) struct RigCells {
     cells: BTreeMap<CellId, Planned>,
     /// Since when no player uses a cell that runs.
     unused: BTreeMap<CellId, u64>,
@@ -575,6 +576,23 @@ impl Rig {
         let guest = self.newcomer(None);
         self.guests.push(guest);
         self.guests.len() - 1
+    }
+
+    /// A player with a seat of a server that stopped joins this one.
+    pub fn join_with(&mut self, token: Option<u64>) {
+        let guest = self.newcomer(token);
+        self.guests.push(guest);
+    }
+
+    /// From now on `keeper` saves the universe.
+    pub fn save_with(&mut self, keeper: Keeper) {
+        let landed = self.host.save_with(self.now, &mut self.server, keeper);
+        self.land(landed);
+    }
+
+    /// The world of `cell` on the host after `tick`.
+    pub fn world_at(&self, cell: CellId, tick: u64) -> Option<&Snapshot> {
+        self.past.get(&cell)?.past.world(tick)
     }
 
     /// The player `lost`, who lost the connection, joins again from another address and

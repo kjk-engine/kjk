@@ -50,6 +50,16 @@ summary = "Ships that change to another cell wait for the clients of their playe
 source = "ours"
 see = "sim::universe_space"
 
+[cells.handoff_wait_ms]
+name = "Longest Wait After a Change of Server"
+type = "u64"
+value = 30_000
+unit = "ms"
+range = [0, 300000]
+summary = "When the goal of a jump is on another server, the ship stays in hyperspace until its players are connected to that server. It waits at most {space.cells.handoff_wait_ms:s} and arrives then."
+source = "ours"
+see = "sim::universe_travel"
+
 [cells.split_m]
 name = "Distance to Part"
 value = 20_000.0

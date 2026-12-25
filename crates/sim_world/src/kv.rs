@@ -142,11 +142,17 @@ impl ModKvStore {
         &mut self.data
     }
 
-    /// Takes the tables and systems of a snapshot. The rows stay as they are, also those that
+    /// Takes the tables, the systems and the half heard events of a snapshot. The rows stay as they are, also those that
     /// do not have the form that the mods declare now.
     pub fn replace_data(&mut self, data: &ModData) {
         self.data.systems.clone_from(&data.systems);
+        self.data.heard.clone_from(&data.heard);
         self.data.tables = Tables::declared(&data.tables, &self.table_specs);
+    }
+
+    /// Takes the tables of a saved universe, which keeps them once for all its cells.
+    pub fn replace_tables(&mut self, tables: &Tables) {
+        self.data.tables = Tables::declared(tables, &self.table_specs);
     }
 
     #[inline]

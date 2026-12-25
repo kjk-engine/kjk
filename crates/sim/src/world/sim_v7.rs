@@ -11,6 +11,7 @@ use std::sync::Arc;
 use bevy_ecs::prelude::*;
 use collision::UNIT;
 use script_ncs::vm::ObjectId;
+use sim_core::campaign::{Campaign, ModRequest};
 use sim_core::cold_cx::{ColdCx, DeferredModEvent, Moment, PausedCx};
 use sim_core::hooks::wasm::{
     SIM_ERR_INVALID_CMD, SIM_ERR_NOT_FOUND, SIM_ERR_PAUSED_FORBIDDEN, SIM_ERR_PERMISSION,
@@ -35,6 +36,7 @@ use sim_world::{
     ClassicUseItem,
 };
 
+use super::mod_campaign::{CampaignBackend, Reader, Stores};
 use super::{
     Avatar, Clock, Fighting, Hit, Hits, Id, Inputs, Object, Player, PlayerSheet, Progressed,
     RuleBookRes, SeatsHeld, Static,
@@ -306,6 +308,10 @@ pub(crate) struct WorldSimV7Host<'a> {
     pending_cmds: Vec<(u32, ValidatedSimCmd)>,
     /// What the hooks told with `emit_event` and `emit_notice`.
     cold: ColdOut,
+    /// What the hooks can read of the campaign and of the vehicles. Only `kjk_on_action` can.
+    campaign: Option<&'a dyn Campaign>,
+    /// What the hooks asked for in this tick.
+    requests: Vec<ModRequest>,
     /// The moment that an event of a hook gets.
     moment: Moment,
     /// The priority of the hook that runs. It orders the events of a tick.
@@ -356,6 +362,8 @@ impl<'a> WorldSimV7Host<'a> {
             mod_kv,
             pending_cmds: Vec::new(),
             cold: ColdOut::default(),
+            campaign: None,
+            requests: Vec::new(),
             moment: Moment::default(),
             priority: 0,
             caller_seat: None,
@@ -370,14 +378,27 @@ impl<'a> WorldSimV7Host<'a> {
         self
     }
 
+    /// Lets the hooks read the campaign and ask for changes. `requests` has what the mods asked
+    /// for before in this tick, which counts for the limits.
+    fn with_campaign(mut self, campaign: &'a dyn Campaign, requests: Vec<ModRequest>) -> Self {
+        self.campaign = Some(campaign);
+        self.requests = requests;
+        self
+    }
+
     /// Runs `f` with the context of the running call of the mod `mod_index`.
     fn cold_cx<R>(&mut self, mod_index: u32, f: impl FnOnce(ColdCx<'_>) -> R) -> Option<R> {
         let mod_id = self.mod_ids.get(&mod_index)?;
-        let mut backend = crate::kv::WorldColdBackend {
-            kv: self.mod_kv,
-            components: self.components,
-            events: &mut self.cold.events,
-            notices: &mut self.cold.current,
+        let mut backend = CampaignBackend {
+            inner: crate::kv::WorldColdBackend {
+                kv: self.mod_kv,
+                components: self.components,
+                events: &mut self.cold.events,
+                notices: &mut self.cold.current,
+            },
+            campaign: self.campaign,
+            requests: &mut self.requests,
+            is_paused: self.paused,
         };
         let cx = ColdCx::new(
             mod_id.as_str(),
@@ -4816,18 +4837,13 @@ fn run_mod_actions_with_v7(
     let level = world.resource::<Static>().0.clone();
     let book = Arc::clone(&world.resource::<RuleBookRes>().0);
     let lent = super::lent(&world.resource::<super::scripts::Scripts>().state.party);
-    let mut components = world
-        .remove_resource::<crate::components::ModComponentTables>()
-        .expect("ModComponentTables resource missing");
-    let mut mod_kv = world
-        .remove_resource::<crate::kv::ModKvStore>()
-        .expect("ModKvStore resource missing");
-    let mut scripts = world
-        .remove_resource::<super::scripts::Scripts>()
-        .expect("Scripts resource missing");
+    let mut stores = Stores::taken_from(world);
 
     let moment = super::state::moment(world);
-    let (cmds, told, pending_applied, pending_removed, pending_next_effect) = {
+    let (cmds, told, requests, pending_applied, pending_removed, pending_next_effect) = {
+        let world = &*world;
+        let reader = Reader::new(vec![world]);
+        let scripts = world.resource::<super::scripts::Scripts>();
         let hooks = world.resource::<Hooks>();
         let settings = world.resource::<ModSettings>();
         let weapon_sets = world.resource::<ModWeaponSets>();
@@ -4847,10 +4863,11 @@ fn run_mod_actions_with_v7(
             &hooks.mod_ids,
             settings,
             weapon_sets,
-            &mut components,
-            &mut mod_kv,
+            &mut stores.components,
+            &mut stores.kv,
         )
         .with_portal_neighbors(portal_neighbors)
+        .with_campaign(&reader, std::mem::take(&mut stores.requests))
         .at(moment);
         for (seat, action) in actions {
             let Action::Mod {
@@ -4875,6 +4892,21 @@ fn run_mod_actions_with_v7(
             let target_id = target.map_or(NO_ID, |id| id.0);
             let extra = extras.get(seat).copied().unwrap_or(0);
             let slice = &payload[..payload.len().min(sim_core::hooks::MAX_MOD_ACTION_PAYLOAD)];
+            let mut caller = sim_core::hooks::ActionCtx::encode_caller(seat.0, host.is_paused());
+            // The player's game sends such an action only from the right seat, but the host
+            // believes nobody.
+            let mut with_seat = Vec::new();
+            let slice = match hooks.action_channels.get(&(*mod_index, *tag)) {
+                Some(channel) => {
+                    let sits = super::craft_seats::seat_with(world, SimId(actor.0), channel);
+                    let Some(sits) = sits else { continue };
+                    caller |= sim_core::hooks::ActionCtx::CALLER_IN_CRAFT;
+                    with_seat.extend(slice);
+                    with_seat.extend(sits.encode());
+                    &with_seat[..]
+                }
+                None => slice,
+            };
             let ctx = sim_core::hooks::ActionCtx {
                 now_ms: now,
                 inputs: hooks.mod_inputs(u32::from(*mod_index), extra),
@@ -4882,7 +4914,7 @@ fn run_mod_actions_with_v7(
                 target: target_id,
                 tag: *tag,
                 payload_len: slice.len() as u16,
-                reserved: sim_core::hooks::ActionCtx::encode_caller(seat.0, host.is_paused()),
+                reserved: caller,
             };
             host.caller_seat = Some(*seat);
             for (key, hook) in hooks.action.keyed() {
@@ -4910,11 +4942,15 @@ fn run_mod_actions_with_v7(
         (
             host.take_cmds(),
             told,
+            std::mem::take(&mut host.requests),
             applied_out,
             removed_out,
             next_effect,
         )
     };
+    stores.requests = requests;
+    stores.put_back(world);
+    let mut scripts = world.resource_mut::<super::scripts::Scripts>();
     scripts.state.next_effect = pending_next_effect;
     let base_applied = scripts.state.applied.len() as u32;
     scripts.state.applied.extend(pending_applied);
@@ -4924,9 +4960,6 @@ fn run_mod_actions_with_v7(
             .removed
             .push((who, id, base_applied + rel_after));
     }
-    world.insert_resource(scripts);
-    world.insert_resource(components);
-    world.insert_resource(mod_kv);
     told.tell(world);
     apply_sim_cmds(world, cmds, now, paused);
 }

@@ -430,6 +430,7 @@ pub fn run(discovery: &Discovery, game: &str, only: Option<&str>) -> ExitCode {
                 install_modules: Default::default(),
                 power_shapes: Default::default(),
                 saber_styles: Default::default(),
+                mod_names: Default::default(),
                 provider: None,
                 mounted_providers: Vec::new(),
             };

@@ -92,18 +92,21 @@ pub mod timing;
     reason = "checks and traces set up their own cases on one machine"
 )]
 pub mod trace;
+mod trade_desk;
 pub mod transition;
 pub mod traps;
 pub mod universe;
 mod universe_aboard;
 mod universe_band;
 mod universe_boarding;
+pub mod universe_checkpoint;
 mod universe_crossing;
 mod universe_docks;
 mod universe_encounters;
 mod universe_handoff;
 pub mod universe_io;
 mod universe_landing;
+mod universe_news;
 mod universe_ramps;
 mod universe_riders;
 mod universe_space;
@@ -168,7 +171,9 @@ pub use snapshot::{
     pin, places, room_key, sound, trap,
 };
 pub use snapshot::{FORMAT as SNAPSHOT_FORMAT, OLDEST as SNAPSHOT_OLDEST};
+pub use trade_desk::{TradeDesk, set_trade_approver};
 pub use universe::{StashedCell, Universe, UniverseStep};
+pub use universe_checkpoint::{Checkpoint, RowChange, RowKey, Rows, Written};
 pub use universe_handoff::{Beginning, upright};
 pub use universe_io::{
     CELL_PARTS_FORMAT, CellParts, CellStep3Delta, RecordedCellLifecycle, UNIVERSE_HEAD_FORMAT,
@@ -183,6 +188,7 @@ pub use universe_waits::PortalWaits;
 pub use visitors::{Visitor, Visitors};
 pub use wire::{Since, Stored};
 pub use world::LevelCraft;
+pub use world::MOST_SKIP_S;
 #[cfg(feature = "probes")]
 pub use world::academy_surrender_probes;
 #[cfg(feature = "probes")]
@@ -212,6 +218,8 @@ pub use world::containers;
 #[cfg(feature = "probes")]
 pub use world::coop_items;
 pub use world::coop_talk;
+pub use world::craft_facts::{InGalaxy, ShipAt};
+pub use world::craft_sky::attacks_party;
 pub use world::craft_systems::part_rules;
 #[cfg(feature = "probes")]
 pub use world::destroy_probes as destroys;
@@ -250,6 +258,8 @@ pub use world::locks;
 pub use world::made_waypoint_probes;
 #[cfg(feature = "probes")]
 pub use world::medpac_hit_probes;
+#[cfg(feature = "probes")]
+pub use world::mod_probes;
 pub use world::objects;
 #[cfg(feature = "probes")]
 pub use world::own_item_probes;

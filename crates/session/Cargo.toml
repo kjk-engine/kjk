@@ -18,7 +18,11 @@ script_ncs.workspace = true
 sim.workspace = true
 combat_api.workspace = true
 rules.workspace = true
+sim_world.workspace = true
+space_api.workspace = true
 store.workspace = true
+vehicle_api.workspace = true
+vehicle_handling.workspace = true
 miniz_oxide.workspace = true
 lz4_flex.workspace = true
 # A profile's WASM mods (`mod_hooks`).

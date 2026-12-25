@@ -7,7 +7,13 @@ pub mod battle;
 pub mod boarding;
 pub mod choices;
 pub mod crew;
+#[cfg(feature = "mods")]
+mod crowd;
+#[cfg(feature = "mods")]
+mod customs;
 pub mod detail;
+#[cfg(feature = "mods")]
+mod display;
 pub mod docks;
 pub mod dunes;
 pub mod editor;
@@ -18,24 +24,39 @@ pub mod guns;
 pub mod handoffs;
 pub mod hawk;
 pub mod helm;
+pub mod hooks;
+pub mod journeys;
+#[cfg(feature = "mods")]
+mod keys;
 pub mod landing;
 pub mod matchups;
 pub mod missiles;
+#[cfg(feature = "mods")]
+pub mod mods;
 pub mod mounts;
 pub mod network;
+pub mod news;
+pub mod objects;
+pub mod orders;
 pub mod parts;
 pub mod pilots;
 pub mod places;
+pub mod plans;
 pub mod pods;
+pub mod providers;
 pub mod raid;
 pub mod ramps;
 pub mod regions;
 pub mod repairs;
 pub mod rolling;
+#[cfg(feature = "mods")]
+mod salvage;
+pub mod scripts;
 pub mod sensors;
 pub mod shields;
 pub mod squadron;
 pub mod squads;
+pub mod storage;
 pub mod systems;
 pub mod traffic;
 pub mod travel;
@@ -136,6 +157,20 @@ fn empty_module() -> Result<sim::module::ModuleData, String> {
     Ok(module)
 }
 
+/// A level of `solids` with the vehicles of `catalog`.
+fn level_on(
+    solids: impl CollisionWorld + Send + Sync + 'static,
+    catalog: VehicleCatalog,
+) -> Result<Level, String> {
+    let library = sim::probe::library_of([], sim::inventory::Catalog::default());
+    let level = Level::new("ground", Arc::new(solids), Arc::new(AnimTable::stand_in()))
+        .with_stage_plugins(Vec::new())
+        .with_module(empty_module()?)
+        .with_scripts(library)
+        .with_vehicles(Arc::new(catalog));
+    Ok(level)
+}
+
 /// One cell with one player and one vehicle.
 pub struct Drive {
     universe: Universe,
@@ -163,7 +198,12 @@ impl Drive {
         space: bool,
         (solids, catalog): (impl CollisionWorld + Send + Sync + 'static, VehicleCatalog),
     ) -> Result<Self, String> {
-        let mut drive = Self::on_foot(solids, catalog, space)?;
+        Self::on_foot(solids, catalog, space)?.parked(vehicle, at, space)
+    }
+
+    /// Puts a new vehicle into the level of a player who is on foot.
+    fn parked(mut self, vehicle: &str, at: [f64; 3], space: bool) -> Result<Self, String> {
+        let drive = &mut self;
         let soles = soles(&drive.character()?);
         let at = std::array::from_fn(|axis| f64::from(soles[axis]) + at[axis]);
         let catalog = Arc::clone(drive.level.vehicles());
@@ -177,7 +217,7 @@ impl Drive {
         });
         drive.craft =
             (drive.universe.spawn_craft_in_cell(CELL, &craft)).ok_or("no number is left")?;
-        Ok(drive)
+        Ok(self)
     }
 
     /// The player alone, in a level of `solids` that has the vehicles of
@@ -187,13 +227,7 @@ impl Drive {
         catalog: VehicleCatalog,
         space: bool,
     ) -> Result<Self, String> {
-        let library = sim::probe::library_of([], sim::inventory::Catalog::default());
-        let level = Level::new("ground", Arc::new(solids), Arc::new(AnimTable::stand_in()))
-            .with_stage_plugins(Vec::new())
-            .with_module(empty_module()?)
-            .with_scripts(library)
-            .with_vehicles(Arc::new(catalog));
-        Self::in_level(level, space)
+        Self::in_level(level_on(solids, catalog)?, space)
     }
 
     /// The player alone in `level`.
@@ -672,8 +706,12 @@ fn assist_off() -> Result<String, String> {
 /// A saved game goes on in the same way as the game that was not saved, and so
 /// does a client that predicts its own vehicle.
 fn goes_on() -> Result<String, String> {
-    let mut drive = Drive::riding()?;
     let command = turning(ahead(0.8), [0.0, 0.4, 0.0]);
+    goes_on_in(&mut Drive::riding()?, command)
+}
+
+/// The same check for the vehicle that the player of `drive` steers with `command`.
+fn goes_on_in(drive: &mut Drive, command: Command) -> Result<String, String> {
     drive.run(command, 1.0);
     let head = drive.universe.to_head().encode();
     let load = |level: &Level| {
@@ -696,7 +734,7 @@ fn goes_on() -> Result<String, String> {
             .map(|universe| universe.craft(drive.craft).and_then(|craft| craft.body));
         if bodies[0] != bodies[1] {
             return Err(format!(
-                "the client has the bike elsewhere in tick {}: {bodies:?}",
+                "the client has the vehicle elsewhere in tick {}: {bodies:?}",
                 drive.tick
             ));
         }

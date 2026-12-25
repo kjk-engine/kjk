@@ -19,8 +19,12 @@ pub fn run(
     msec: u32,
     as_json: bool,
 ) -> Result<String, String> {
-    let OfMod { records, changed } = of_mod(dir)?;
-    let catalog = crate::cli_mod_records::vehicles(&records)?;
+    let OfMod {
+        records,
+        plugins,
+        changed,
+    } = of_mod(dir)?;
+    let catalog = crate::cli_mod_records::vehicles(&records, &plugins)?;
 
     let wanted = |def: &&VehicleDef| match vehicle {
         Some(name) => def.name == name || short(&def.name) == name,

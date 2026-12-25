@@ -13,22 +13,29 @@
 //! - One mod receives at most `MOST_EVENTS_OF_MOD` events in a tick, and all mods together
 //!   at most `MOST_EVENTS_OF_ALL`. The rest is dropped in the order of the queue, and
 //!   [`EventTallies`] counts it for each mod.
+//! - The event functions of all mods use at most `MOST_FUEL_OF_EVENTS` in a tick. The events
+//!   that come after that wait for the next tick, and at most `MOST_WAITING_EVENTS` can wait.
+//!   An event can wait after some of the mods have heard it ([`Heard`]). The others hear it
+//!   before every other event of the next tick.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use bevy_ecs::prelude::Resource;
 use sim_core::SimId;
+use sim_core::campaign::{Campaign, ModRequest};
 use sim_core::cold_cx::{ColdCx, DeferredModEvent, Moment};
 use sim_core::costs::Cost;
 use sim_core::events::{
-    Actors, ENGINE, ENGINE_PRIORITY, MOST_EVENTS_OF_ALL, MOST_EVENTS_OF_MOD, Tally, facts,
-    topic_matches,
+    Actors, ENGINE, ENGINE_PRIORITY, MOST_EVENTS_OF_ALL, MOST_EVENTS_OF_MOD, MOST_FUEL_OF_EVENTS,
+    MOST_WAITING_EVENTS, Tally, facts, is_for, topic_matches,
 };
 use sim_core::hooks::wasm::{MAX_EVENT_WAVES, MAX_EVENTS_PER_WAVE};
+use sim_world::Heard;
 
 use crate::components::ModComponentTables;
 use crate::hooks::{Hooks, ModNoticeSink};
 use crate::kv::{ModKvStore, WorldColdBackend};
+use crate::world::mod_campaign::CampaignBackend;
 
 /// Summary of one `Stage::ModEvents` tick drain (useful for tests & probes).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -63,6 +70,11 @@ impl Told {
     }
 }
 
+/// Whether a mod listens to `topic`. With `is_kept` a host reads every event.
+pub fn is_heard(hooks: &Hooks, is_kept: bool, topic: &str) -> bool {
+    is_kept || (hooks.event_hooks.iter()).any(|hook| topic_matches(&hook.topic_filter, topic))
+}
+
 /// Puts what the engine told in this tick in front of the mods that listen to it. With
 /// `is_kept` a host reads every event, so all of them are there.
 pub fn announce(
@@ -72,10 +84,7 @@ pub fn announce(
     told: impl IntoIterator<Item = Told>,
     moment: Moment,
 ) {
-    let heard = |topic: &str| {
-        is_kept || (hooks.event_hooks.iter()).any(|hook| topic_matches(&hook.topic_filter, topic))
-    };
-    let told = told.into_iter().filter(|told| heard(told.topic));
+    let told = (told.into_iter()).filter(|told| is_heard(hooks, is_kept, told.topic));
     pending.extend(told.zip(0..).map(|(told, sequence)| DeferredModEvent {
         emitter_mod_index: ENGINE,
         emitter_priority: ENGINE_PRIORITY,
@@ -100,6 +109,10 @@ pub struct ModCost {
     pub mod_id: String,
     pub cost: Cost,
     pub events: Tally,
+    /// The mod's system (`[wasm.system]`).
+    pub system: sim_core::systems::SystemTally,
+    /// The mod's hooks for vehicles.
+    pub vehicles: sim_core::craft::CraftTally,
 }
 
 /// Every event of the ticks since the host last took them (`SimWorld::keep_mod_events`),
@@ -118,6 +131,10 @@ pub struct Drain<'a> {
     pub players: &'a BTreeSet<SimId>,
     pub moment: Moment,
     pub seat_count: u8,
+    /// What the handlers can read of the campaign.
+    pub campaign: Option<&'a dyn Campaign>,
+    /// What the handlers ask for.
+    pub requests: &'a mut Vec<ModRequest>,
 }
 
 /// Answers what the filters of the mods ask.
@@ -153,11 +170,15 @@ pub fn drain_tick_events(
         players,
         moment,
         seat_count,
+        campaign,
+        requests,
     } = drain;
     let mut stats = EventDrainStats::default();
     if pending.is_empty() {
         return stats;
     }
+    // The event that some of the mods heard in the last tick.
+    let mut half_heard = kv.data_mut().take_heard(moment.cell);
     if hooks.event_hooks.is_empty() {
         // No subscribers mounted: drain silently so unsubscribed events don't accumulate forever.
         match &mut kept.0 {
@@ -173,14 +194,14 @@ pub fn drain_tick_events(
     // How many events each mod received in this tick, and all mods together.
     let mut received: BTreeMap<u32, u32> = BTreeMap::new();
     let mut of_all = 0;
+    let mut fuel_used = 0_u64;
 
     for wave in 0..MAX_EVENT_WAVES {
         if pending.is_empty() {
             break;
         }
         stats.waves_run += 1;
-        // Sort current wave deterministically by `(emitter_priority, emitter_mod_index, sequence)`.
-        pending.sort_by_key(|ev| (ev.emitter_priority, ev.emitter_mod_index, ev.sequence));
+        put_in_order(pending, half_heard.as_ref());
 
         // Take at most `MAX_EVENTS_PER_WAVE` events for this wave; any excess
         // stays queued for the next wave (or next tick on the final wave).
@@ -189,14 +210,22 @@ pub fn drain_tick_events(
         let current_wave: Vec<DeferredModEvent> = std::mem::take(pending);
         let mut next_wave: Vec<DeferredModEvent> = overflow_tail;
 
-        if let Some(kept) = &mut kept.0 {
-            kept.extend(current_wave.iter().cloned());
-        }
-        for event in &current_wave {
-            stats.events_dispatched += 1;
-            for &sub_idx in &sub_order {
+        for (nth, event) in current_wave.iter().enumerate() {
+            if fuel_used >= MOST_FUEL_OF_EVENTS {
+                next_wave.extend_from_slice(&current_wave[nth..]);
+                break;
+            }
+            let before = half_heard.take().filter(|heard| heard.is(event));
+            let done = before.map_or(0, |heard| heard.hooks as usize);
+            if before.is_none() {
+                if let Some(kept) = &mut kept.0 {
+                    kept.push(event.clone());
+                }
+                stats.events_dispatched += 1;
+            }
+            for (place, &sub_idx) in sub_order.iter().enumerate().skip(done) {
                 let sub = &hooks.event_hooks[sub_idx];
-                if !topic_matches(&sub.topic_filter, &event.topic) {
+                if !topic_matches(&sub.topic_filter, &event.topic) || !is_for(event, &sub.mod_id) {
                     continue;
                 }
                 let mod_index = sub.key.mod_index;
@@ -206,6 +235,11 @@ pub fn drain_tick_events(
                 };
                 if !sub.hook.wants(mod_index, event, &who) {
                     continue;
+                }
+                if fuel_used >= MOST_FUEL_OF_EVENTS {
+                    half_heard = Some(Heard::new(moment.cell, event, place as u32));
+                    next_wave.push(event.clone());
+                    break;
                 }
                 let tally = tallies.0.entry(mod_index).or_default();
                 let of_mod = received.entry(mod_index).or_default();
@@ -219,11 +253,16 @@ pub fn drain_tick_events(
                 tally.received += 1;
                 let mut notices = Vec::new();
                 let res = {
-                    let mut backend = WorldColdBackend {
-                        kv,
-                        components,
-                        events: &mut next_wave,
-                        notices: &mut notices,
+                    let mut backend = CampaignBackend {
+                        inner: WorldColdBackend {
+                            kv,
+                            components,
+                            events: &mut next_wave,
+                            notices: &mut notices,
+                        },
+                        campaign,
+                        requests: &mut *requests,
+                        is_paused: false,
                     };
                     let mut cx = ColdCx::new(
                         sub.mod_id.clone(),
@@ -233,7 +272,9 @@ pub fn drain_tick_events(
                         &mut backend,
                     )
                     .at(moment);
-                    match sub.hook.on_event(event, wave as u16, &mut cx) {
+                    let result = sub.hook.on_event(event, wave as u16, &mut cx);
+                    fuel_used = fuel_used.saturating_add(cx.fuel_used());
+                    match result {
                         Ok(()) => {
                             cx.commit();
                             Ok(())
@@ -262,8 +303,54 @@ pub fn drain_tick_events(
             }
         }
         *pending = next_wave;
+        if fuel_used >= MOST_FUEL_OF_EVENTS {
+            stats.dropped += drop_latest(pending, half_heard.as_ref(), tallies);
+            break;
+        }
+    }
+    if let Some(heard) = half_heard {
+        kv.data_mut().put_heard(heard);
     }
 
     stats.deferred_to_next_tick = pending.len();
     stats
+}
+
+/// Sorts events by `(emitter_priority, emitter_mod_index, sequence)`. Those that have waited since
+/// an earlier tick come first, and the one that some mods have heard comes before all of them.
+fn put_in_order(events: &mut [DeferredModEvent], half_heard: Option<&Heard>) {
+    events.sort_by_key(|event| {
+        (
+            event.tick,
+            event.emitter_priority,
+            event.emitter_mod_index,
+            event.sequence,
+        )
+    });
+    let half_heard = half_heard.and_then(|heard| events.iter().position(|event| heard.is(event)));
+    if let Some(at) = half_heard {
+        events[..=at].rotate_right(1);
+    }
+}
+
+/// Leaves `MOST_WAITING_EVENTS` of the events that wait, and counts the others for the mods that
+/// sent them. Returns how many those are.
+fn drop_latest(
+    pending: &mut Vec<DeferredModEvent>,
+    half_heard: Option<&Heard>,
+    tallies: &mut EventTallies,
+) -> usize {
+    if pending.len() <= MOST_WAITING_EVENTS {
+        return 0;
+    }
+    put_in_order(pending, half_heard);
+    let gone = pending.split_off(MOST_WAITING_EVENTS);
+    for event in &gone {
+        tallies
+            .0
+            .entry(event.emitter_mod_index)
+            .or_default()
+            .dropped += 1;
+    }
+    gone.len()
 }

@@ -18,29 +18,29 @@ use crate::matchups::{self, LONGEST_S, MATCHUPS, Summary};
 use crate::{COURIER, PLAYER, TICK_MS, TICKS_A_SECOND, length};
 
 /// How far away from the player a large battle is, in metres.
-const FAR_M: f32 = 9_000.0;
+pub(crate) const FAR_M: f32 = 9_000.0;
 
 /// A ship that is closer to the player than this is near, in metres (`near_m` in
 /// `data/rules/vehicles.toml`).
 const NEAR_M: f32 = 3_000.0;
 
 /// How many shots of a simple ship fly as one (`volley` in the same file).
-const VOLLEY: u8 = 4;
+pub(crate) const VOLLEY: u8 = 4;
 
 /// The shots of a battle.
 #[derive(Debug, Default)]
-struct Shots {
+pub(crate) struct Shots {
     /// How often a gun near the player fired so many shots as one.
-    near: BTreeMap<u8, usize>,
+    pub near: BTreeMap<u8, usize>,
     /// The same for the guns that are far away.
-    far: BTreeMap<u8, usize>,
+    pub far: BTreeMap<u8, usize>,
     /// How many other shots there were.
     others: usize,
 }
 
 /// Lets a battle go on for `seconds` and looks at every shot once. Ships that attack the
 /// player do not count, and those between near and far do not either.
-fn watch(fight: &mut Fight, seconds: u64) -> Result<Shots, String> {
+pub(crate) fn watch(fight: &mut Fight, seconds: u64) -> Result<Shots, String> {
     let mut shots = Shots::default();
     let mut known: BTreeSet<(SimId, u8, u64)> = BTreeSet::new();
     let own = fight.drive.craft;
@@ -77,7 +77,7 @@ fn watch(fight: &mut Fight, seconds: u64) -> Result<Shots, String> {
 
 /// Three ships fight against three others close to the player. They face each other within the
 /// range of their guns, and the player is farther away from each of them.
-fn skirmish(fight: &mut Fight) -> Result<(), String> {
+pub(crate) fn skirmish(fight: &mut Fight) -> Result<(), String> {
     let pairs = [-150.0, 0.0, 150.0];
     let ships = pairs.map(|up| [(-350.0, up, 0.0, true), (350.0, up, 180.0, false)]);
     for (x, up, yaw, party) in ships.into_iter().flatten() {
@@ -121,27 +121,28 @@ fn far_ships_are_simple() -> Result<String, String> {
     )
 }
 
-/// Every ship has full detail.
-struct AllFull;
+/// Full detail is important for no ship that is only near.
+struct Nobody;
 
-impl DetailPolicy for AllFull {
-    fn choose(&self, crafts: &[DetailLook], _: &DetailNumbers) -> Vec<Detail> {
-        vec![Detail::Full; crafts.len()]
+impl DetailPolicy for Nobody {
+    fn rank(&self, _: &DetailLook, _: &DetailNumbers) -> f32 {
+        f32::INFINITY
     }
 }
 
 /// Another crate can decide who has full detail.
 fn another_policy() -> Result<String, String> {
     let mut models = vehicle_builtin::models();
-    models.details = Some(Arc::new(AllFull));
+    models.details = Some(Arc::new(Nobody));
     let catalog = vehicle_builtin::catalog(&vehicle_builtin::records()?, &models)
         .map_err(|problems| record::list_problems(&problems))?;
     let mut fight = Fight::among_vehicles(catalog)?;
     line_up(&mut fight, 80, FAR_M)?;
-    let shots = watch(&mut fight, 20)?;
+    skirmish(&mut fight)?;
+    let shots = watch(&mut fight, 25)?;
     check(
-        shots.far.keys().copied().eq([1]) && shots.far[&1] > 20,
-        format!("the 80 ships fired {:?}", shots.far),
+        shots.near.get(&VOLLEY).is_some_and(|count| *count >= 10),
+        format!("the ships near the player fired {:?}", shots.near),
     )
 }
 

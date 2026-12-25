@@ -5,7 +5,7 @@
 
 use std::time::Instant;
 
-use sim::Command;
+use sim::{Command, Written};
 use sim_core::{InternId, SimId};
 use sim_world::combat::sheet::factions;
 use sim_world::craft::{CraftPilot, CraftState, CraftSystems, Wing};
@@ -39,6 +39,12 @@ pub struct Battle {
     pub snapshots: Vec<f64>,
     /// The hashes of the snapshots alone.
     pub hashes: Vec<f64>,
+    /// The copies of the universe for a database. The game waits for them.
+    pub copies: Vec<f64>,
+    /// The commits that another thread makes of these copies, one for each second.
+    pub commits: Vec<f64>,
+    /// The bytes of a commit, on average.
+    pub written: f64,
     /// The mean number of shots in the air, and of missiles.
     pub shots: f64,
     pub missiles: f64,
@@ -135,6 +141,7 @@ pub fn run(ships: usize, seconds: u32) -> Result<Battle, String> {
     let begin = u64::from(START_S) * TICKS_A_SECOND;
     let end = begin + u64::from(seconds) * TICKS_A_SECOND;
     let mut looks = 0;
+    let mut database = Written::default();
     for tick in 0..end {
         let before = Instant::now();
         let step = fight.drive.step(Command::default(), None);
@@ -155,6 +162,20 @@ pub fn run(ships: usize, seconds: u32) -> Result<Battle, String> {
         if tick < begin {
             continue;
         }
+        if tick % TICKS_A_SECOND == 0 {
+            let before = Instant::now();
+            let copy = fight.drive.universe.checkpoint();
+            let copied = Instant::now();
+            let head = copy.finish();
+            let (changes, now) = head.changes(&database);
+            database = now;
+            battle
+                .copies
+                .push((copied - before).as_secs_f64() * 1_000.0);
+            (battle.commits).push(copied.elapsed().as_secs_f64() * 1_000.0);
+            let values = changes.iter().filter_map(|(_, value)| value.as_ref());
+            battle.written += values.map(|value| value.len() as f64).sum::<f64>();
+        }
         battle.ticks.push(took);
         if tick % 10 == 0 {
             let before = Instant::now();
@@ -174,7 +195,14 @@ pub fn run(ships: usize, seconds: u32) -> Result<Battle, String> {
     }
     let looks = f64::from(looks.max(1));
     (battle.shots, battle.missiles) = (battle.shots / looks, battle.missiles / looks);
-    for times in [&mut battle.ticks, &mut battle.snapshots, &mut battle.hashes] {
+    battle.written /= battle.commits.len().max(1) as f64;
+    for times in [
+        &mut battle.ticks,
+        &mut battle.snapshots,
+        &mut battle.hashes,
+        &mut battle.copies,
+        &mut battle.commits,
+    ] {
         times.sort_by(f64::total_cmp);
     }
     Ok(battle)

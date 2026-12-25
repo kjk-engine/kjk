@@ -33,7 +33,10 @@
 //!
 //! Two keys use the parts with effects ([`PART_KEYS`]), and the last four keys of
 //! the action bar share the power ([`POWER_KEYS`]). They work in every seat, because
-//! the sim knows which seats may do that.
+//! the sim knows which seats may do that. The pilot uses an object in space, such as a cargo
+//! capsule, with [`OBJECT_KEY`].
+//!
+//! A mod can have keys of its own for a seat ([`reaches`]).
 //!
 //! The pilot also gives orders to the own squad with the keys of [`WING_KEYS`]. The keys
 //! of [`HELM_KEYS`] order the ship itself to fly on, or to keep a side to another ship.
@@ -53,12 +56,16 @@ use std::sync::Arc;
 use bevy::input::mouse::AccumulatedMouseMotion;
 use bevy::math::DVec3;
 use bevy::prelude::*;
+use mod_abi::view_vehicle::{CRAFT_CAMERA_M, CRAFT_CAMERA_REACHES, CraftCamera, camera_axes};
+use session::mod_hooks::ResolvedModInput;
+use session::view_vehicles::Known;
 use sim::action::{Action, HelmOrder, HelmSide, WingOrder};
 use sim::craft::{Course, CraftBody, CraftState, Helm, vehicle_buttons};
 use sim::travel::Travel;
 use sim::{Command, DetQuat, InternId, SimId, Snapshot, VehicleAxes, buttons};
 use vehicle_api::records::SeatCamera;
-use vehicle_api::{HardpointDef, Moving, PartRules, VehicleCatalog, VehicleDef, aimed};
+use vehicle_api::{HardpointDef, Moving, PartRules, ShownText, VehicleCatalog, VehicleDef, aimed};
+use vfs::resolver::Resolver;
 
 use crate::joystick::{Flight, Joystick};
 use crate::leader_view::{Busy, busy};
@@ -166,6 +173,9 @@ pub const WING_KEYS: [(Key, WingOrder); 4] = [
 /// to the target, and with each further press the next side.
 pub const HELM_KEYS: [Key; 2] = [Key::Wheel, Key::SaberStyle];
 
+/// The key that uses an object in space, such as a cargo capsule.
+pub const OBJECT_KEY: Key = Key::DuelAltAttack;
+
 /// The key for the escape pod.
 pub const EJECT_KEY: Key = Key::Security;
 
@@ -261,6 +271,8 @@ impl Seated {
 #[derive(Resource, Debug, Default)]
 pub struct VehicleUse {
     pub seated: Option<Seated>,
+    /// The channels of this seat, such as `flight` or `my_mod:sensors`.
+    channels: Vec<String>,
     /// What the character on foot can repair where it stands.
     pub repair: Option<Repair>,
     /// Whether the use key was up since the character sat down. The press that
@@ -275,8 +287,8 @@ pub struct VehicleUse {
     picks: bool,
     /// How long [`EJECT_KEY`] is held already, in seconds.
     eject_held_s: f32,
-    /// The buttons of [`PART_KEYS`] and [`POWER_KEYS`] that are held, as bits of
-    /// [`vehicle_buttons`].
+    /// The buttons of [`PART_KEYS`], [`POWER_KEYS`] and [`OBJECT_KEY`] that are held, as bits
+    /// of [`vehicle_buttons`].
     parts: u16,
     /// What the axes of the joysticks ask of the vehicle.
     flight: Flight,
@@ -285,6 +297,17 @@ pub struct VehicleUse {
     /// How the view of a ship is turned while a joystick steers it, and shortly
     /// after that.
     leans: Option<Quat>,
+    /// Where a mod wants the camera in this frame (`kjk.view_vehicle@1`).
+    pub(crate) mod_camera: Option<CraftCamera>,
+}
+
+/// Whether an input of a mod works now. One that belongs to a channel of a seat works only
+/// while the player's character sits in such a seat. The host has the same rule for actions.
+pub(crate) fn reaches(used: Option<&VehicleUse>, input: &ResolvedModInput) -> bool {
+    let Some(channel) = &input.channel else {
+        return true;
+    };
+    used.is_some_and(|used| used.seated.is_some() && used.channels.contains(channel))
 }
 
 #[cfg(feature = "probes")]
@@ -442,6 +465,69 @@ fn leads_wing(snapshot: &Snapshot, craft: SimId) -> bool {
         .any(|wing| wing.leader == craft)
 }
 
+/// How much the player knows of each vehicle whose character sits in the vehicle `own`. `joined`
+/// is there only for a player who joined, and has what the host told about the contacts.
+pub fn known(
+    snapshot: &Snapshot,
+    catalog: &VehicleCatalog,
+    own: Option<SimId>,
+    joined: Option<&OwnView>,
+) -> Known {
+    let told = joined.map(|joined| {
+        let told = (joined.contacts.as_ref()).filter(|told| told.craft == own);
+        told.map_or(&[][..], |told| &told.found)
+    });
+    Known::new((snapshot, catalog), own, told)
+}
+
+/// The words of a name in a record. There are none when the game does not have the
+/// line of its talk table.
+pub fn text_of(name: &ShownText, resolver: Option<&Resolver>) -> Option<String> {
+    let line = |number: u32| -> Option<String> {
+        let talk = resolver?.talk.get()?;
+        let text = talk.text(number)?;
+        Some(text.iter().copied().map(char::from).collect::<String>())
+    };
+    match name {
+        ShownText::Text(text) => Some(text.clone()),
+        ShownText::Line(number) => line(*number),
+    }
+    .filter(|name| !name.is_empty())
+}
+
+/// What a drawing module with `kjk.view_vehicle@1` reads in this frame.
+#[cfg(feature = "wasm-mods")]
+pub(crate) fn shown(
+    snapshot: &Snapshot,
+    swap: &SceneSwap,
+    seat: sim::Seat,
+    (crafts, joined, rules): (&DrawnCrafts, Option<&OwnView>, &PartRules),
+) -> session::view_vehicles::Shown {
+    use session::view_vehicles::{Look, Pose, seat_of};
+    let catalog = swap.level.vehicles();
+    let who = snapshot.standing(seat).map(|body| body.id);
+    let own = who.and_then(|who| seat_of(snapshot, who));
+    let known = known(snapshot, catalog, own.map(|(craft, _)| craft), joined);
+    let pose = |craft: &DrawnCraft| Pose {
+        at: craft.at.to_array(),
+        turn: craft.rot.to_array(),
+        vel: craft.vel.to_array(),
+    };
+    let poses = crafts.0.iter().map(|(id, craft)| (*id, pose(craft)));
+    let resolver = swap.resolver.clone();
+    let look = Look {
+        snapshot,
+        level: &swap.level,
+        who,
+        known: &known,
+        rules,
+        poses: &poses.collect(),
+        galaxy: crate::space_arena::in_galaxy(&swap.level),
+        words: std::sync::Arc::new(move |name| text_of(name, resolver.as_deref())),
+    };
+    look.view()
+}
+
 /// The seat that the character `who` sits in.
 fn seated(snapshot: &Snapshot, catalog: &VehicleCatalog, who: SimId) -> Option<Seated> {
     let (vehicle, body, seats, state) = snapshot.crafts.iter().find_map(|(id, state)| {
@@ -546,6 +632,18 @@ fn take_keys(
         .current();
     let catalog = swap.level.vehicles();
     let now = (snapshot.standing(seat.0)).and_then(|body| seated(snapshot, catalog, body.id));
+    let place = |seated: &Option<Seated>| seated.as_ref().map(|own| (own.vehicle, own.seat));
+    if place(&now) != place(&used.seated) {
+        used.channels.clear();
+        let seat = (now.as_ref()).and_then(|now| {
+            let seats = &catalog.vehicle(now.class)?.seats;
+            seats.get(usize::from(now.seat))
+        });
+        (used.channels).extend(
+            seat.iter()
+                .flat_map(|seat| seat.channels().map(str::to_string)),
+        );
+    }
     let vehicle = |seated: &Option<Seated>| seated.as_ref().map(|seated| seated.vehicle);
     if vehicle(&now) != vehicle(&used.seated) {
         used.use_was_up = false;
@@ -586,6 +684,7 @@ fn take_keys(
     let power = power.filter(|(nth, _)| FIRST_POWER_KEY + nth >= seats);
     let parts = (PART_KEYS.into_iter())
         .chain(power.map(|(_, key)| key))
+        .chain([(OBJECT_KEY, vehicle_buttons::USE_OBJECT)])
         .filter(|(key, _)| actions.held(*key) || by_script(*key))
         .fold(0, |all, (_, button)| all | button);
     for key in ON_FOOT {
@@ -1013,6 +1112,48 @@ impl Chase {
         }
     }
 
+    /// The camera that a mod asked for, mixed with the camera `self` by the share that the mod
+    /// named. `reach_m` is how far the hull reaches from the middle. The camera may be a few times
+    /// as far away.
+    fn with_mods(self, camera: &CraftCamera, craft: &DrawnCraft, reach_m: f32) -> Self {
+        let axes = match camera.axes {
+            camera_axes::CRAFT => craft.rot,
+            camera_axes::LEVEL => {
+                let front = craft.rot * Vec3::X;
+                Quat::from_rotation_z(front.y.atan2(front.x))
+            }
+            _ => Quat::IDENTITY,
+        };
+        let most = CRAFT_CAMERA_M.max(CRAFT_CAMERA_REACHES * reach_m);
+        let at = Vec3::from_array(camera.at).clamp_length_max(most);
+        let look = Vec3::from_array(camera.look);
+        let Some(forward) = (look - at).try_normalize() else {
+            return self;
+        };
+        // Straight up and down there is no level, so the top of the picture points ahead.
+        let left = (Vec3::Z.cross(forward).try_normalize()).unwrap_or(Vec3::Y);
+        let turn = Quat::from_mat3(&Mat3::from_cols(forward, left, forward.cross(left)));
+        let turn = axes * turn * Quat::from_rotation_x(camera.roll.to_radians());
+        let share = camera.blend.clamp(0.0, 1.0);
+        let own = {
+            let (forward, right, up) = sim::math::angle_vectors(self.angles);
+            let [forward, right, up] = [forward, right, up].map(Vec3::from_array);
+            Quat::from_mat3(&Mat3::from_cols(forward, -right, up))
+        };
+        let over = Vec3::from_array(self.pivot) - craft.at;
+        let fov = if camera.fov > 0.0 {
+            camera.fov
+        } else {
+            self.fov
+        };
+        Self::from_pivot(
+            craft,
+            (over * (1.0 - share), self.exact.1.lerp(axes * at, share)),
+            angles_of(own.slerp(turn, share)),
+            self.fov + (fov - self.fov) * share,
+        )
+    }
+
     /// The camera behind the turret `turret` of `craft`. The player looks along
     /// `view`. The camera never goes into the hull: when the player looks away from
     /// it, the camera slides along the hull.
@@ -1051,12 +1192,25 @@ pub(crate) fn chase(
     used: Option<&VehicleUse>,
     crafts: &BTreeMap<SimId, DrawnCraft>,
     level: &sim::Level,
-    (view, fov, first): ([f32; 3], f32, bool),
+    look: ([f32; 3], f32, bool),
 ) -> Option<Chase> {
     let used = used?;
-    let seated = used.seated.as_ref()?;
-    let craft = crafts.get(&seated.vehicle)?;
+    let craft = crafts.get(&used.seated.as_ref()?.vehicle)?;
     let vehicle = level.vehicles().vehicle(craft.class)?;
+    let own = own_camera(used, (craft, vehicle), look)?;
+    Some(match &used.mod_camera {
+        Some(camera) => own.with_mods(camera, craft, vehicle.reach),
+        None => own,
+    })
+}
+
+/// The camera of a seat without what mods ask for.
+fn own_camera(
+    used: &VehicleUse,
+    (craft, vehicle): (&DrawnCraft, &VehicleDef),
+    (view, fov, first): ([f32; 3], f32, bool),
+) -> Option<Chase> {
+    let seated = used.seated.as_ref()?;
     let nth = usize::from(seated.seat);
     let seat = &vehicle.seats.get(nth)?.record;
     if first {

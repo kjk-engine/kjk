@@ -7,6 +7,7 @@
 //! its record, which the crates above look up by its [`InternId`].
 
 use bevy_ecs::prelude::{Component, Resource};
+use sim_core::craft::{MOST_STAT_EFFECTS, STAT_EFFECTS_OF_MOD, Stat};
 use sim_core::quat::cross;
 use sim_core::wire::{ByteReader, DecodeError, Writer};
 use sim_core::{
@@ -205,6 +206,9 @@ pub mod vehicle_buttons {
     /// Leaves the ship in an escape pod. It works on foot inside of a ship too, near a
     /// pod.
     pub const EJECT: u16 = 1 << 14;
+    /// Uses the nearest object in space, such as a cargo capsule, or the one that the missiles
+    /// are being locked on. It works once for each time it goes down.
+    pub const USE_OBJECT: u16 = 1 << 15;
 }
 
 impl ControlFrame {
@@ -562,6 +566,27 @@ pub struct FittedPart {
     pub hot: bool,
 }
 
+/// A change of a number of a craft that a mod asked for. Its time is over at a moment of the
+/// simulation's clock, so nothing about it changes from tick to tick.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct StatEffect {
+    /// The mod's id.
+    pub of: InternId,
+    /// The mod's own number for the effect.
+    pub key: u32,
+    pub stat: Stat,
+    /// By how many thousandths the number is higher.
+    pub by: i16,
+    pub until_ms: u64,
+}
+
+impl StatEffect {
+    /// Whether `other` takes the place of this one.
+    fn is_same(&self, other: &Self) -> bool {
+        (self.of, self.key, self.stat) == (other.of, other.key, other.stat)
+    }
+}
+
 /// The parts of a craft and the state of its power, shields and hull.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Component)]
 pub struct CraftSystems {
@@ -580,12 +605,68 @@ pub struct CraftSystems {
     /// For how long nobody has needed the craft any more, because it is out of action or
     /// empty. It counts only for a craft that breaks up after some time.
     pub spent_ms: u32,
+    /// The craft whose shot put it out of action last.
+    pub felled_by: Option<SimId>,
+    /// What mods change about its numbers, sorted.
+    pub effects: Vec<StatEffect>,
 }
 
 impl CraftSystems {
     /// The value of [`Self::spent_ms`] of a craft that was a wreck already when it came into
     /// its cell. Such a craft does not break up.
     pub const OLD_WRECK: u32 = u32::MAX;
+
+    /// How many times as large as usual the mods make a number of the craft. The effects of all
+    /// of them add up.
+    pub fn times(&self, stat: Stat) -> f32 {
+        // Without any mass a craft would speed up without end.
+        const LEAST: i32 = 100;
+        const MOST: i32 = 10_000;
+        if self.effects.is_empty() {
+            return 1.0;
+        }
+        let effects = self.effects.iter().filter(|own| own.stat.covers(stat));
+        let by: i32 = effects.map(|own| i32::from(own.by)).sum();
+        let least = match stat {
+            Stat::Mass | Stat::JumpTime => LEAST,
+            _ => 0,
+        };
+        (1_000 + by).clamp(least, MOST) as f32 / 1_000.0
+    }
+
+    /// Puts `effect` in the place of the one that the mod had with the same key and number. An
+    /// effect that changes nothing only ends that one. It is false when the craft has too many
+    /// effects. Each mod can always have [`STAT_EFFECTS_OF_MOD`] of them. A mod with fewer pushes
+    /// out one of the mod with the most.
+    pub fn tune(&mut self, effect: StatEffect) -> bool {
+        self.effects.retain(|own| !own.is_same(&effect));
+        if effect.by == 0 {
+            return true;
+        }
+        if self.effects.len() >= MOST_STAT_EFFECTS {
+            let count = |of: InternId| self.effects.iter().filter(|own| own.of == of).count();
+            let most = (self.effects.iter().map(|own| own.of))
+                .max_by_key(|of| (count(*of), *of))
+                .filter(|of| count(*of) > STAT_EFFECTS_OF_MOD);
+            let Some(most) = most.filter(|_| count(effect.of) < STAT_EFFECTS_OF_MOD) else {
+                return false;
+            };
+            // The list is sorted, so this is the one with the highest key.
+            if let Some(at) = self.effects.iter().rposition(|own| own.of == most) {
+                self.effects.remove(at);
+            }
+        }
+        let at = self.effects.partition_point(|own| *own < effect);
+        self.effects.insert(at, effect);
+        true
+    }
+
+    /// Ends the effects whose time is over. Returns whether there were any.
+    pub fn end_effects(&mut self, now_ms: u64) -> bool {
+        let before = self.effects.len();
+        self.effects.retain(|own| own.until_ms > now_ms);
+        self.effects.len() != before
+    }
 
     fn encode(&self, out: &mut Writer) {
         out.u8(self.parts.len().min(MAX_PARTS) as u8);
@@ -608,6 +689,41 @@ impl CraftSystems {
             out.u16(wait_ms);
         }
         out.u32(self.spent_ms);
+        // An object that does not exist has the highest number.
+        out.u32(self.felled_by.map_or(u32::MAX, |id| id.0));
+        out.u8(self.effects.len().min(MOST_STAT_EFFECTS) as u8);
+        for effect in self.effects.iter().take(MOST_STAT_EFFECTS) {
+            effect.of.encode(out);
+            out.u32(effect.key);
+            out.u8(effect.stat as u8);
+            out.u16(effect.by as u16);
+            out.u64(effect.until_ms);
+        }
+    }
+
+    fn decode_effects(input: &mut ByteReader<'_>) -> Result<Vec<StatEffect>, DecodeError> {
+        let at = input.at();
+        let count = usize::from(input.u8()?);
+        if count > MOST_STAT_EFFECTS {
+            return Err(input.invalid("number of effects", at));
+        }
+        let mut effects = Vec::with_capacity(count);
+        for _ in 0..count {
+            let (of, key) = (InternId::decode(input)?, input.u32()?);
+            let at = input.at();
+            let stat = Stat::of(u32::from(input.u8()?));
+            effects.push(StatEffect {
+                of,
+                key,
+                stat: stat.ok_or_else(|| input.invalid("number of a craft", at))?,
+                by: input.u16()? as i16,
+                until_ms: input.u64()?,
+            });
+        }
+        if !effects.is_sorted() {
+            return Err(input.invalid("order of effects", at));
+        }
+        Ok(effects)
     }
 
     fn decode(input: &mut ByteReader<'_>) -> Result<Self, DecodeError> {
@@ -654,6 +770,8 @@ impl CraftSystems {
             shields: shields.map(|points| points as i32),
             shield_wait_ms: [input.u16()?, input.u16()?, input.u16()?, input.u16()?],
             spent_ms: input.u32()?,
+            felled_by: Some(input.u32()?).filter(|id| *id != u32::MAX).map(SimId),
+            effects: Self::decode_effects(input)?,
         })
     }
 }
@@ -875,7 +993,10 @@ pub struct CraftPilot {
     /// It flies only until the player comes back who lost the connection.
     pub stands_in: bool,
     pub wing: Option<Wing>,
+    /// What somebody told it to do.
     pub order: Order,
+    /// What the planner of a mod wants it to do instead (`sim_core::craft::PlanHook`).
+    pub planned: Option<Order>,
     /// The craft that it attacks.
     pub target: Option<SimId>,
     /// What it does now. The pilot's model gives the numbers their meaning.
@@ -920,12 +1041,16 @@ impl CraftPilot {
             self.stands_in,
             self.wing.is_some(),
             self.has_called,
+            self.planned.is_some(),
         ];
         out.u8((flags.iter().enumerate()).fold(0, |all, (bit, is)| all | u8::from(*is) << bit));
         if let Some(wing) = &self.wing {
             wing.encode(out);
         }
         self.order.encode(out);
+        if let Some(planned) = &self.planned {
+            planned.encode(out);
+        }
         encode_id(self.target, out);
         out.u8(self.mode);
         out.u64(self.until_ms);
@@ -946,11 +1071,13 @@ impl CraftPilot {
         let (skill, faction) = (InternId::decode(input)?, input.u8()?);
         let at = input.at();
         let flags = input.u8()?;
-        if flags >= 1 << 4 {
+        if flags >= 1 << 5 {
             return Err(input.invalid("flags of a pilot", at));
         }
         let wing = (flags & 1 << 2 != 0).then(|| Wing::decode(input));
         let (wing, order) = (wing.transpose()?, Order::decode(input)?);
+        let planned = (flags & 1 << 4 != 0).then(|| Order::decode(input));
+        let planned = planned.transpose()?;
         let (target, mode) = (decode_id(input)?, input.u8()?);
         let (until_ms, seen_ms) = (input.u64()?, input.u64()?);
         let (place, at) = (CraftPos::decode(input)?, input.at());
@@ -966,6 +1093,7 @@ impl CraftPilot {
             stands_in: flags & 1 << 1 != 0,
             wing,
             order,
+            planned,
             target,
             mode,
             until_ms,
@@ -995,10 +1123,13 @@ impl CraftPilot {
 /// again soon.
 impl Rebase for CraftPilot {
     fn rebase(&mut self, way: RigidXform) {
-        let held = match &mut self.order {
+        let held = ([Some(&mut self.order), self.planned.as_mut()]
+            .into_iter()
+            .flatten())
+        .filter_map(|order| match order {
             Order::Hold(place) | Order::Go(place) => Some(place),
             _ => None,
-        };
+        });
         for place in [&mut self.place, &mut self.away].into_iter().chain(held) {
             if let Some(there) = way.apply_craft(*place) {
                 *place = there;
@@ -1151,6 +1282,35 @@ impl CraftMissile {
     }
 }
 
+/// What a thing in space has that nobody flies, such as a cargo capsule or a mine. It is a craft
+/// without seats and engines, and its record is of the kind `object`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Component)]
+pub struct SpaceObject {
+    /// The time of the cell at which it disappears. It is 0 until the first tick of the object,
+    /// and [`Self::FOR_GOOD`] when the object stays.
+    pub until_ms: u64,
+    /// The ship that is close enough to an object that works by itself, such as a mine. The
+    /// object does not do its work for that ship again while it stays close.
+    pub near: Option<SimId>,
+}
+
+impl SpaceObject {
+    /// [`Self::until_ms`] of an object that stays.
+    pub const FOR_GOOD: u64 = u64::MAX;
+
+    fn encode(&self, out: &mut Writer) {
+        out.u64(self.until_ms);
+        encode_id(self.near, out);
+    }
+
+    fn decode(input: &mut ByteReader<'_>) -> Result<Self, DecodeError> {
+        Ok(Self {
+            until_ms: input.u64()?,
+            near: decode_id(input)?,
+        })
+    }
+}
+
 /// What a snapshot has of one entity's craft components.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct CraftState {
@@ -1163,6 +1323,7 @@ pub struct CraftState {
     pub missile: Option<CraftMissile>,
     pub helm: Option<Helm>,
     pub travel: Option<Travel>,
+    pub object: Option<SpaceObject>,
 }
 
 impl CraftState {
@@ -1211,6 +1372,7 @@ impl CraftState {
             self.missile.is_some(),
             self.helm.is_some(),
             self.travel.is_some(),
+            self.object.is_some(),
         ];
         out.u16((has.iter().enumerate()).fold(0, |mask, (bit, has)| mask | u16::from(*has) << bit));
         if let Some(body) = &self.body {
@@ -1240,12 +1402,15 @@ impl CraftState {
         if let Some(travel) = &self.travel {
             travel.encode(out);
         }
+        if let Some(object) = &self.object {
+            object.encode(out);
+        }
     }
 
     fn decode(input: &mut ByteReader<'_>) -> Result<Self, DecodeError> {
         let at = input.at();
         let mask = input.u16()?;
-        if mask == 0 || mask >> 9 != 0 {
+        if mask == 0 || mask >> 10 != 0 {
             return Err(input.invalid("parts of a craft", at));
         }
         let has = |bit: u8| mask & 1 << bit != 0;
@@ -1259,6 +1424,7 @@ impl CraftState {
             missile: has(6).then(|| CraftMissile::decode(input)).transpose()?,
             helm: has(7).then(|| Helm::decode(input)).transpose()?,
             travel: has(8).then(|| Travel::decode(input)).transpose()?,
+            object: has(9).then(|| SpaceObject::decode(input)).transpose()?,
         })
     }
 }

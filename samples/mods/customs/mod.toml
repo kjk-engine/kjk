@@ -1,0 +1,75 @@
+[mod]
+id = "customs"
+name = "Customs Patrol (WASM Scanner Sample)"
+version = "0.1.0"
+schema_version = 1
+redistributable = true
+game = "tsl"
+tier = 1
+engine_api = "0.2"
+authors = ["kjk-engine"]
+description = "A star system with a customs station, a patrol that scans the player's ship for smuggled goods, and pirates who wait for ships that come by hyperspace."
+
+# The parts of the engine that the module uses.
+[requires]
+interfaces = [
+    "kjk.vehicle@1",
+    "kjk.space@1",
+    "kjk.store@1",
+    "kjk.economy@1",
+    "kjk.interop@1",
+    "kjk.view_vehicle@1",
+]
+
+[capabilities]
+wasm = true
+records = true
+components = true
+ui = true
+view_wasm = true
+
+# The function for parts. The record of the scanner names it with `hook = "customs:scanner"`.
+# Each scanner has a turn once a second.
+[vehicle.parts.scanner]
+every_ms = 1000
+
+# A ship of the patrol has this component while it deals with a ship that has smuggled goods. It
+# holds the number of that ship, what the patrol does and until when.
+[components.case]
+size = 16
+sync = "authority_only"
+
+# A ship that was searched has this component. It holds the time until which the patrol leaves the
+# ship alone. While one ship of the patrol deals with it, the others leave it alone too.
+[components.cleared]
+size = 8
+sync = "authority_only"
+
+# The ship that the patrol deals with has this component. It says what the patrol wants, until when
+# and how high the fine is. Each player's game gets it, so the display of the mod can show it.
+[components.notice]
+size = 16
+sync = "all_peers"
+
+# The answers of the game when the patrol asked for the fine and the goods, and the players who
+# enter a ship.
+[events.subscribe]
+"vehicle.entered" = { with_player = true }
+"trade.accepted" = {}
+"trade.refused" = {}
+
+# The functions of the module, built from the Rust crate in `wasm/` with
+# `kjk mod build samples/mods/customs`.
+[wasm]
+module = "customs.wasm"
+
+[wasm.hooks]
+kjk_part_tick = 0
+kjk_on_event = 0
+
+# The module that fills the scanner display, built from the Rust crate in `view_wasm/`. The layout
+# of the display is in `ui/`.
+[view_wasm]
+module = "customs_view.wasm"
+priority = 0
+components = ["customs:notice"]

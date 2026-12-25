@@ -1,5 +1,6 @@
 //! One loaded WASM module, reset to the same image before every call.
 
+use mod_abi::interop::FUEL_CALL;
 use mod_abi::wasm::{
     ABI_VERSION, ABI_VERSION_V3, ABI_VERSION_V4, ABI_VERSION_V5, ABI_VERSION_V6, COMBAT_TICK_FUEL,
     EXPORT_ABI_VERSION, EXPORT_COMBAT_TICK, EXPORT_INIT, EXPORT_IO, EXPORT_MEMORY,
@@ -22,6 +23,7 @@ use crate::rpc::RpcHub;
 use crate::validate::{
     HOOK_EXPORTS, MOST_MEMORY_PAGES, MOST_TABLE_SLOTS, MOST_TABLES, Validated, is_v7_two_arg_hook,
 };
+use crate::vehicle::{Around, AroundCall, AroundGuard};
 
 /// The fuel of one hook call. Wasmtime 51 spends one unit for each
 /// WebAssembly instruction it runs, except `nop`, `drop`, `block`, `loop`,
@@ -104,6 +106,8 @@ pub(crate) struct Limits {
     pub(crate) cold: Option<ColdCall>,
     /// The services of the other mods of the world.
     pub(crate) hub: Option<RpcHub>,
+    /// What is around the vehicle that `kjk_handling` moves.
+    pub(crate) around: Option<AroundCall>,
 }
 
 impl ResourceLimiter for Limits {
@@ -305,16 +309,34 @@ impl Guest {
     pub(crate) fn call_cold(
         &mut self,
         hook: usize,
-        (mod_index, cx): (u32, &mut ColdCx<'_>),
+        cold: (u32, &mut ColdCx<'_>),
         fuel: u64,
         in_len: usize,
         write: impl FnOnce(&mut [u8]),
     ) -> Result<(), ModFault> {
-        if in_len > IO_BYTES {
+        self.call_cold_with(hook, cold, fuel, (in_len, 0), write, |status, _| {
+            (status == 0).then_some(())
+        })
+    }
+
+    /// The same for a hook with an output of `out_len` bytes. `read` gets the status and the
+    /// output, and gives `None` when the status is an error.
+    pub(crate) fn call_cold_with<R>(
+        &mut self,
+        hook: usize,
+        (mod_index, cx): (u32, &mut ColdCx<'_>),
+        fuel: u64,
+        (in_len, out_len): (usize, usize),
+        write: impl FnOnce(&mut [u8]),
+        read: impl FnOnce(i32, &[u8]) -> Option<R>,
+    ) -> Result<R, ModFault> {
+        let out_at = output_offset(in_len);
+        if out_at + out_len > IO_BYTES {
             return Err(ModFault::bad_output(
                 &self.mod_id,
                 format!(
-                    "the call's values take {in_len} bytes, more than the {IO_BYTES} of the I/O buffer"
+                    "the call's values take {} bytes, more than the {IO_BYTES} of the I/O buffer",
+                    out_at + out_len
                 ),
             ));
         }
@@ -326,9 +348,9 @@ impl Guest {
         self.calls += 1;
         let live = &mut self.live;
         let io = live.io;
-        let input = &mut live.memory.data_mut(&mut live.store)[io..io + in_len];
-        input.fill(0);
-        write(input);
+        let buffer = &mut live.memory.data_mut(&mut live.store)[io..io + out_at + out_len];
+        buffer.fill(0);
+        write(&mut buffer[..in_len]);
         let mod_id = &self.mod_id;
         live.store
             .set_fuel(fuel)
@@ -336,18 +358,20 @@ impl Guest {
         let called = {
             // SAFETY: the guard is dropped at the end of this block, before `cx` is used again.
             let guard = unsafe { ColdGuard::enter(&mut live.store, mod_index, cx) };
-            let out = (io + output_offset(in_len)) as i32;
-            func.call(&mut *guard.0, (io as i32, in_len as i32, out, 0))
+            let out = (io + out_at) as i32;
+            func.call(
+                &mut *guard.0,
+                (io as i32, in_len as i32, out, out_len as i32),
+            )
         };
         self.fuel_used = fuel - live.store.get_fuel().unwrap_or(0);
+        cx.use_fuel(self.fuel_used.saturating_add(FUEL_CALL));
         let status = called.map_err(|error| trap(mod_id, error))?;
-        if status != 0 {
-            return Err(ModFault::bad_output(
-                mod_id,
-                format!("`{}` returned {status}", HOOK_EXPORTS[hook]),
-            ));
-        }
-        Ok(())
+        let output = &live.memory.data(&live.store)[io + out_at..io + out_at + out_len];
+        read(status, output).ok_or_else(|| {
+            let why = format!("`{}` returned {status}", HOOK_EXPORTS[hook]);
+            ModFault::bad_output(mod_id, why)
+        })
     }
 
     /// The `kjk_abi_version()` reported by this guest (`3`, `4`, `5`, or `6`).
@@ -491,6 +515,19 @@ impl Guest {
         write: impl FnOnce(&mut [u8], &mut [u8]),
         read: impl FnOnce(&[u8]) -> Result<R, String>,
     ) -> Result<R, ModFault> {
+        self.call_around(hook, (CALL_FUEL, None), in_len, out_len, write, read)
+    }
+
+    /// The same with another limit of fuel, and with what is around the vehicle of the call.
+    pub(crate) fn call_around<R>(
+        &mut self,
+        hook: usize,
+        (fuel, around): (u64, Option<&dyn Around>),
+        in_len: usize,
+        out_len: usize,
+        write: impl FnOnce(&mut [u8], &mut [u8]),
+        read: impl FnOnce(&[u8]) -> Result<R, String>,
+    ) -> Result<R, ModFault> {
         let out_at = output_offset(in_len);
         if out_at + out_len > IO_BYTES {
             return Err(ModFault::bad_output(
@@ -515,19 +552,23 @@ impl Guest {
         write(&mut input[..in_len], output);
         let mod_id = &self.mod_id;
         live.store
-            .set_fuel(CALL_FUEL)
+            .set_fuel(fuel)
             .map_err(|error| ModFault::invalid(mod_id, error))?;
         let address = |offset: usize| offset as i32;
-        let called = func.call(
-            &mut live.store,
-            (
-                address(io),
-                address(in_len),
-                address(io + out_at),
-                address(out_len),
-            ),
-        );
-        self.fuel_used = CALL_FUEL - live.store.get_fuel().unwrap_or(0);
+        let called = {
+            // SAFETY: the guard is dropped at the end of this block, and `around` lives longer.
+            let guard = unsafe { AroundGuard::enter(&mut live.store, around) };
+            func.call(
+                &mut *guard.0,
+                (
+                    address(io),
+                    address(in_len),
+                    address(io + out_at),
+                    address(out_len),
+                ),
+            )
+        };
+        self.fuel_used = fuel - live.store.get_fuel().unwrap_or(0);
         let status = called.map_err(|error| trap(mod_id, error))?;
         if status != 0 {
             return Err(ModFault::bad_output(
@@ -742,6 +783,7 @@ fn start(
             sim_v7: None,
             cold: None,
             hub: None,
+            around: None,
         },
     );
     store.limiter(|limits| limits);

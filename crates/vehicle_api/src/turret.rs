@@ -277,7 +277,11 @@ pub struct Prey {
 /// What a gunner knows when it picks a target.
 #[derive(Debug, Clone, Copy)]
 pub struct GunnerView<'a> {
+    /// The number of the gunner's record.
+    pub gunner: InternId,
     pub record: &'a GunnerRecord,
+    /// The craft of the gunner.
+    pub own: SimId,
     /// The target that it has now.
     pub now: Option<SimId>,
     /// Every enemy that it can hit, by rising number.
@@ -294,7 +298,16 @@ pub trait TurretPolicy: Send + Sync {
 
     /// The number of one of `view.found`, or none to hold the fire.
     fn choose(&self, view: &GunnerView<'_>) -> Option<SimId>;
+
+    /// The same for several gunners at once, in their order. The simulation asks with all gunners
+    /// of a cell who have a turn.
+    fn choose_all(&self, asked: &[GunnerView<'_>]) -> Vec<Option<SimId>> {
+        asked.iter().map(|view| self.choose(view)).collect()
+    }
 }
+
+/// The policy that comes with kjk. Gunners also use it when the function of a mod fails.
+pub const OWN_POLICY: &str = "threat";
 
 /// Every turret policy of a build.
 #[derive(Clone, Default)]
@@ -304,5 +317,9 @@ impl PolicyRegistry {
     /// The names of the policies, in alphabetical order.
     pub fn ids(&self) -> impl Iterator<Item = &'static str> {
         self.0.keys().copied()
+    }
+
+    pub fn get(&self, id: &str) -> Option<&Arc<dyn TurretPolicy>> {
+        self.0.get(id)
     }
 }

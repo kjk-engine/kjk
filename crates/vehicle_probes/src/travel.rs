@@ -10,8 +10,7 @@ use std::sync::Arc;
 use collision::BoxWorld;
 use record::{ContentRecords, parse_record_toml};
 use sim::action::{Action, Goal, TravelOrder};
-use sim::math::atan2_deg;
-use sim::moves::view_angles;
+use sim::hooks::ModHooks;
 use sim::probe::{Checks, check};
 use sim::{
     Command, FIRST_OWN_CELL, Level, Origin, RecordedCellLifecycle, Seat, SnapshotHash, StepReason,
@@ -22,6 +21,7 @@ use sim_core::universe::{CellFrame, CellKind, GravityField};
 use sim_core::{CellId, InternId, Medium, SimId};
 use sim_world::craft::CraftSystems;
 use sim_world::engine::EngineBuilder;
+use sim_world::input::VehicleAxes;
 use sim_world::notice::Notice;
 use sim_world::object::Repute;
 use sim_world::travel::{Refusal, Travel};
@@ -29,6 +29,7 @@ use space_api::{GeneratedGalaxies, SpacePlugins, UniverseCatalog};
 use vehicle_api::apart;
 
 use crate::boarding::stand_in;
+use crate::crew::turn_to;
 use crate::docks::{ABOARD, STATION, frame_of, level_at, level_of};
 use crate::guns::{WHOLE, put, put_as};
 use crate::{
@@ -50,22 +51,22 @@ pub(crate) const FIELD: CellId = CellId(20);
 
 pub(crate) const DANTOOINE: &str = "kjk.space:body/dantooine";
 const DANTOOINE_SUN: &str = "kjk.space:body/dantooine_sun";
-const TATOOINE: &str = "kjk.space:body/tatooine";
+pub(crate) const TATOOINE: &str = "kjk.space:body/tatooine";
 const TATOO: &str = "kjk.space:body/tatoo_1";
-const TATOO_SYSTEM: &str = "kjk.space:system/tatooine";
-const DANTOOINE_SYSTEM: &str = "kjk.space:system/dantooine";
-const LANE: &str = "probe.lane:lane/dantooine_tatooine";
+pub(crate) const TATOO_SYSTEM: &str = "kjk.space:system/tatooine";
+pub(crate) const DANTOOINE_SYSTEM: &str = "kjk.space:system/dantooine";
+pub(crate) const LANE: &str = "probe.lane:lane/dantooine_tatooine";
 
 /// The radius of Dantooine, in kilometres.
 pub(crate) const DANTOOINE_KM: f64 = 4_915.0;
-const TATOOINE_KM: f64 = 5_232.0;
+pub(crate) const TATOOINE_KM: f64 = 5_232.0;
 
 /// How high above Dantooine the ship begins, in kilometres. Ships come out a little higher
 /// than this when they arrive there.
 pub(crate) const START_KM: f64 = 480.0;
 
 /// How far from the surface a jump can begin, in radii of the planet.
-const WELL_RADII: f64 = 0.5;
+pub(crate) const WELL_RADII: f64 = 0.5;
 
 /// A lane whose pirates miss nobody.
 const PIRATES: &str = r#"
@@ -145,7 +146,11 @@ pub(crate) struct Trip {
     pub lifecycle: Vec<RecordedCellLifecycle>,
     pub backwards: bool,
     pub hash: SnapshotHash,
+    /// Looks at the universe after each tick.
+    pub after: Option<Watch>,
 }
+
+pub(crate) type Watch = Box<dyn FnMut(&mut Universe, &UniverseStep) -> Result<(), String>>;
 
 /// The level of `cell`. The ship begins in `space`.
 pub(crate) fn level_for(cell: CellId, space: &Level) -> Level {
@@ -157,10 +162,15 @@ pub(crate) fn level_for(cell: CellId, space: &Level) -> Level {
 
 impl Trip {
     pub fn new(lives: bool) -> Result<Self, String> {
+        Self::with_mods(lives, None)
+    }
+
+    /// The same in a game with `mods`.
+    pub fn with_mods(lives: bool, mods: Option<Arc<dyn ModHooks>>) -> Result<Self, String> {
         let (vehicles, universe) = catalogs()?;
         let (vehicles, universe) = (Arc::new(vehicles), Arc::new(universe));
         let void = level_of("void", BoxWorld::new(), &vehicles);
-        let void = void.with_universe(Arc::clone(&universe));
+        let void = void.with_universe(Arc::clone(&universe)).with_mods(mods);
         let mut frame = CellFrame::root(SPACE).of_kind(CellKind::Space);
         (frame.gravity, frame.medium) = (GravityField::ZeroG, Medium::Vacuum);
         frame.origin_mm[0] = ((DANTOOINE_KM + START_KM) * 1.0e6) as i64;
@@ -176,17 +186,27 @@ impl Trip {
     /// The same two players in a courier that is `away_m` metres away from the middle of
     /// `place`, in the star systems of `catalogs`. Ships fly there on their own.
     pub fn in_traffic(
-        (vehicles, universe): (vehicle_api::VehicleCatalog, UniverseCatalog),
+        catalogs: (vehicle_api::VehicleCatalog, UniverseCatalog),
         place: &str,
         away_m: [f64; 3],
+    ) -> Result<Self, String> {
+        Self::in_traffic_with(catalogs, (place, away_m), |level| level)
+    }
+
+    /// The same with what `change` does to the level.
+    pub fn in_traffic_with(
+        (vehicles, universe): (vehicle_api::VehicleCatalog, UniverseCatalog),
+        (place, away_m): (&str, [f64; 3]),
+        change: impl FnOnce(Level) -> Level,
     ) -> Result<Self, String> {
         let (vehicles, universe) = (Arc::new(vehicles), Arc::new(universe));
         let void = level_of("void", BoxWorld::new(), &vehicles);
         // Raiders and everybody else are at war, and both leave the players alone.
         let repute = Repute::at_war([traffic::RAIDERS, traffic::OTHERS]);
-        let void = void
-            .with_universe(Arc::clone(&universe))
-            .with_factions(repute);
+        let void = change(
+            void.with_universe(Arc::clone(&universe))
+                .with_factions(repute),
+        );
         let mut frame = CellFrame::root(SPACE).of_kind(CellKind::Space);
         (frame.gravity, frame.medium) = (GravityField::ZeroG, Medium::Vacuum);
         frame.origin_mm = away_m.map(|part| (part * 1_000.0) as i64);
@@ -253,6 +273,7 @@ impl Trip {
             lifecycle: Vec::new(),
             backwards: false,
             hash: SnapshotHash([0; 32]),
+            after: None,
         };
         stand_in(&mut trip.drive, GUEST, GUEST_AT)?;
         stand_in(&mut trip.drive, PILOT, PILOT_AT)?;
@@ -281,6 +302,9 @@ impl Trip {
         }
         let now = self.drive.tick as f32 / TICKS_A_SECOND as f32;
         let universe = &mut self.drive.universe;
+        if let Some(after) = &mut self.after {
+            after(universe, &step)?;
+        }
         for event in universe.last_travels() {
             if event.ship == self.ship {
                 self.told.push((now, event.what));
@@ -409,17 +433,36 @@ impl Trip {
         }))
     }
 
-    /// What a pilot presses who looks at the place `to` and flies there with full speed.
-    pub fn toward(&mut self, to: &str) -> Result<Command, String> {
-        let way = self.seen_from(to)?.map(|part| -part);
-        let cell = (self.drive.universe.entity_cell(self.ship)).ok_or("no ship")?;
-        let back = self.drive.universe.frames()[&cell].rot.inverse();
-        let [x, y, z] = back.turn(way).map(|part| part as f32);
-        let (up, left) = (atan2_deg(z, (x * x + y * y).sqrt()), atan2_deg(y, x));
-        Ok(Command {
-            angles: view_angles(-up, left),
-            ..ahead(1.0)
-        })
+    /// The pilot turns the nose to the place `to` and flies there with full speed until
+    /// `is_over`.
+    pub fn flies_toward(
+        &mut self,
+        to: &str,
+        seconds: f32,
+        mut is_over: impl FnMut(&mut Self) -> Result<bool, String>,
+    ) -> Result<(), String> {
+        for _ in 0..(seconds * TICKS_A_SECOND as f32) as u64 {
+            if is_over(self)? {
+                return Ok(());
+            }
+            let way = self.seen_from(to)?.map(|part| -part);
+            let universe = &mut self.drive.universe;
+            let cell = universe.entity_cell(self.ship).ok_or("no ship")?;
+            let back = universe.frames()[&cell].rot.inverse();
+            let body = universe.craft(self.ship).and_then(|craft| craft.body);
+            let own = body.ok_or("no ship")?.body.rot;
+            let turn = turn_to(own, back.turn(way), own.turn([0.0, 0.0, 1.0]));
+            let mut input = TickInput::default();
+            input.insert(
+                PILOT,
+                Command {
+                    vehicle_axes: VehicleAxes::new(turn),
+                    ..ahead(1.0)
+                },
+            );
+            self.tick(&input)?;
+        }
+        Err(format!("nothing happened in {seconds} s: {:?}", self.told))
     }
 
     /// How high the ship is above a body with the radius `radius_km`.
@@ -476,6 +519,23 @@ impl Trip {
             .map_err(|error| error.to_string())?
             .universe;
         Ok(())
+    }
+
+    /// The ship flies away from Dantooine until it can jump, and enters its jump to Tatooine.
+    pub fn enters_jump(&mut self) -> Result<(), String> {
+        self.goes(Goal::Cruise(None))?;
+        let well_km = DANTOOINE_KM * WELL_RADII;
+        self.until(ahead(1.0), 60.0, |trip| {
+            Ok(trip.above(DANTOOINE, DANTOOINE_KM)? > well_km * 1.2)
+        })?;
+        self.order(TravelOrder::Stop)?;
+        self.goes(Goal::Jump(id(TATOO_SYSTEM)))?;
+        self.until_told(15.0, TravelStep::Entered(id(TATOOINE)))
+    }
+
+    /// The flight of the proof without a look at it.
+    pub fn flies_to_tatooine(&mut self) -> Result<(), String> {
+        self.to_tatooine(|_| Ok(())).map(drop)
     }
 
     /// The flight of the proof. `between` runs in the middle of each part.

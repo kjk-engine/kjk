@@ -12,10 +12,11 @@ use sim_core::SimId;
 use sim_core::math::{Vec3, dot, fmin, sub};
 use sim_world::Id;
 use sim_world::craft::{ControlFrame, Seats};
-use vehicle_api::{Detail, DetailLook, DetailNumbers, VehicleCatalog};
+use vehicle_api::{Detail, DetailLook, DetailNumbers, VehicleCatalog, details};
 
+use super::craft_hooks::CraftTallies;
 use super::craft_seats::Insides;
-use super::craft_sky::Flight;
+use super::craft_sky::{Flight, Flown};
 use super::scripts::Scripts;
 use super::{Avatar, Player};
 
@@ -87,6 +88,7 @@ pub(super) struct Onlookers<'w, 's> {
     people: Query<'w, 's, (&'static Id, &'static Player, Option<&'static Avatar>)>,
     insides: Res<'w, Insides>,
     simple: ResMut<'w, SimpleCrafts>,
+    pub tallies: ResMut<'w, CraftTallies>,
 }
 
 impl Onlookers<'_, '_> {
@@ -95,6 +97,33 @@ impl Onlookers<'_, '_> {
         if !self.simple.0.is_empty() {
             self.simple.0.clear();
         }
+    }
+
+    /// The characters of the players and where they are, in metres.
+    fn players(&self) -> Vec<(SimId, Vec3)> {
+        let lent = super::lent(&self.scripts.state.party);
+        (self.people.iter())
+            .filter(|(id, _, avatar)| {
+                super::keyed_by(avatar.map(|avatar| avatar.0), id.0, lent).is_some()
+            })
+            .map(|(id, player, _)| (id.0, player.0.origin.map(|part| part * UNIT)))
+            .collect()
+    }
+
+    /// Whether each craft of `flight` has one of `players` on board. Somebody is or was in the
+    /// inside of a craft that has one, so it counts as a craft with a player.
+    fn aboard(&self, flight: &Flight<'_>, players: &[(SimId, Vec3)]) -> Vec<bool> {
+        let is_player = |who: &SimId| players.iter().any(|(id, _)| id == who);
+        (flight.list.iter())
+            .map(|craft| {
+                self.insides.0.contains(&craft.seen.id) || craft.crew.iter().any(is_player)
+            })
+            .collect()
+    }
+
+    /// Whether each craft of `flight` has a player on board.
+    pub fn with_players(&self, flight: &Flight<'_>) -> Vec<bool> {
+        self.aboard(flight, &self.players())
     }
 
     /// Finds out which crafts have simple detail now.
@@ -106,28 +135,13 @@ impl Onlookers<'_, '_> {
     ) {
         self.clear();
         let most = usize::try_from(rules.crafts).unwrap_or(usize::MAX);
-        if flight.list.len() <= most {
+        // An object that nobody flies costs nothing, so it takes no place of a ship away.
+        let is_ship = |craft: &&Flown<'_>| craft.seen.vehicle.object.is_none();
+        if flight.list.iter().filter(is_ship).count() <= most {
             return;
         }
-        let lent = super::lent(&self.scripts.state.party);
-        let players: Vec<(SimId, Vec3)> = (self.people.iter())
-            .filter(|(id, _, avatar)| {
-                super::keyed_by(avatar.map(|avatar| avatar.0), id.0, lent).is_some()
-            })
-            .map(|(id, player, _)| (id.0, player.0.origin.map(|part| part * UNIT)))
-            .collect();
-        // Somebody is or was in the inside of a craft that has one. So it counts as a craft
-        // with a player.
-        let has_player: Vec<bool> = (flight.list.iter())
-            .map(|craft| {
-                let inside = self.insides.0.contains(&craft.seen.id);
-                inside
-                    || craft
-                        .crew
-                        .iter()
-                        .any(|who| players.iter().any(|(id, _)| id == who))
-            })
-            .collect();
+        let players = self.players();
+        let has_player = self.aboard(flight, &players);
         let crafts = || flight.list.iter().zip(&has_player);
         let mut eyes: Vec<Vec3> = players.into_iter().map(|(_, at)| at).collect();
         eyes.extend(
@@ -145,6 +159,7 @@ impl Onlookers<'_, '_> {
             at.is_some_and(|at| has_player[at])
         };
         let looks: Vec<DetailLook> = crafts()
+            .filter(|(craft, _)| is_ship(craft))
             .map(|(craft, has_player)| {
                 let at = craft.seen.body.pos.metres_f32();
                 let nearest = (eyes.iter())
@@ -157,6 +172,7 @@ impl Onlookers<'_, '_> {
                 let aims = || (craft.gunners.iter()).any(|gunning| is_ours(gunning.state.prey));
                 DetailLook {
                     id: craft.seen.id,
+                    vehicle: craft.seen.vehicle.id,
                     far_m: nearest.map_or(f32::MAX, f32::sqrt),
                     has_player: *has_player,
                     is_target: targets.binary_search(&craft.seen.id).is_ok(),
@@ -168,9 +184,16 @@ impl Onlookers<'_, '_> {
             most,
             near_m: rules.near_m,
         };
-        let details = catalog.details().choose(&looks, &numbers);
+        let policy = catalog.details();
+        let mut ranks: Vec<f32> = (looks.iter())
+            .map(|look| policy.rank(look, &numbers))
+            .collect();
+        let most_rows = sim_core::craft::MOST_DETAILS_OF_TICK;
+        (catalog.detail_changes()).change((&looks, &mut ranks), most_rows, |index, missed| {
+            self.tallies.0.entry(index).or_default().missed += missed as u64;
+        });
         self.simple.0.extend(
-            (looks.iter().zip(details))
+            (looks.iter().zip(details(&looks, &ranks, most)))
                 .filter(|(_, detail)| *detail == Detail::Simple)
                 .map(|(look, _)| look.id),
         );

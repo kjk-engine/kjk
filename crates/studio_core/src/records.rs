@@ -552,8 +552,8 @@ fn record_of(doc: &mut DocumentMut, nth: usize) -> Option<&mut Table> {
 
 impl ContentMod {
     /// Reads the mod in `folder`. Its records can use those of the mods in `others`
-    /// and change them.
-    pub fn open(folder: &Path, others: &[PathBuf]) -> Result<Self, String> {
+    /// and change them. `models` are the ways to drive and to fly that they can name.
+    pub fn open(folder: &Path, others: &[PathBuf], models: VehicleModels) -> Result<Self, String> {
         let source = ModSource::open(folder)?;
         let manifest = source.manifest()?;
         let mut base = vehicle_builtin::records()?;
@@ -581,7 +581,7 @@ impl ContentMod {
             folder: folder.to_path_buf(),
             manifest,
             base,
-            models: vehicle_builtin::models(),
+            models,
             files,
             undo: Vec::new(),
             redo: Vec::new(),
@@ -663,9 +663,28 @@ impl ContentMod {
             },
             required: key.default.is_none(),
         });
+        let mut fields: Vec<FieldShape> = std::iter::once(model).chain(keys).collect();
+        if entry.kind == PILOT {
+            let of_mods = [
+                (
+                    "planner",
+                    "The function of a mod that says what the pilot does next.",
+                ),
+                (
+                    "choices",
+                    "The function of a mod that decides whether the pilot fights on, flees, gives up its cargo, surrenders or calls for help.",
+                ),
+            ];
+            fields.extend(of_mods.map(|(name, summary)| FieldShape {
+                name,
+                summary,
+                shape: Shape::Text,
+                required: false,
+            }));
+        }
         Some(Shape::Fields {
             summary: "",
-            fields: std::iter::once(model).chain(keys).collect(),
+            fields,
         })
     }
 
@@ -707,6 +726,10 @@ impl ContentMod {
             (SHOT, ["guidance"]) => ids(GUIDANCE),
             (HANDLING, ["model"]) => self.models.handling.ids().map(str::to_string).collect(),
             (PILOT, ["model"]) => self.models.pilots.ids().map(str::to_string).collect(),
+            (PILOT, ["planner"]) => self.models.planners.keys().cloned().collect(),
+            (PILOT, ["choices"]) => self.models.choices.keys().cloned().collect(),
+            (GUIDANCE, ["guide"]) => self.models.guides.keys().cloned().collect(),
+            (PART, ["hook"]) => self.models.part_hooks.keys().cloned().collect(),
             _ => Vec::new(),
         }
     }

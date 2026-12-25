@@ -7,6 +7,7 @@
 
 use crate::SimId;
 use crate::campaign::{Campaign, MOST_REQUESTS_OF_MOD, ModRequest, Request};
+use crate::craft::{CraftRequest, MOST_NEW_CRAFTS, MOST_NEW_OBJECTS};
 use crate::hooks::PendingModNotice;
 use crate::tables::{Table, TableError, Tables};
 
@@ -306,8 +307,23 @@ pub trait ColdCxBackend {
 
     fn pop_request(&mut self) {}
 
+    /// Whether the players pause the game, so that no change of the campaign can happen.
+    fn is_paused(&self) -> bool {
+        false
+    }
+
     /// How many requests of the mod wait in this tick.
     fn requests_of(&self, _mod_index: u32) -> usize {
+        0
+    }
+
+    /// How many of them create a vehicle.
+    fn new_crafts_of(&self, _mod_index: u32) -> usize {
+        0
+    }
+
+    /// How many of them create an object in space.
+    fn new_objects_of(&self, _mod_index: u32) -> usize {
         0
     }
 }
@@ -342,6 +358,7 @@ pub struct PausedCx {
     undo: Vec<ColdUndoEntry>,
     event_seq: u32,
     changed_tables: Vec<usize>,
+    fuel: u64,
 }
 
 /// Unified transactional cold-hook context with atomic savepoint rollback.
@@ -362,6 +379,8 @@ pub struct ColdCx<'a> {
     undo: Vec<ColdUndoEntry>,
     /// The tables that the call changed. The undo list has each of them once.
     changed_tables: Vec<usize>,
+    /// What the call cost so far.
+    fuel: u64,
     committed: bool,
 }
 
@@ -383,6 +402,7 @@ impl<'a> ColdCx<'a> {
             backend,
             undo: Vec::new(),
             changed_tables: Vec::new(),
+            fuel: 0,
             committed: false,
         }
     }
@@ -402,6 +422,7 @@ impl<'a> ColdCx<'a> {
         self.undo = earlier.undo;
         self.event_seq = earlier.event_seq;
         self.changed_tables = earlier.changed_tables;
+        self.fuel = earlier.fuel;
         self
     }
 
@@ -413,7 +434,19 @@ impl<'a> ColdCx<'a> {
             undo: std::mem::take(&mut self.undo),
             event_seq: self.event_seq,
             changed_tables: std::mem::take(&mut self.changed_tables),
+            fuel: self.fuel,
         }
+    }
+
+    /// Whoever runs the code of a mod says here what it cost, also when the call failed. The
+    /// number has to be the same on every computer.
+    pub fn use_fuel(&mut self, units: u64) {
+        self.fuel = self.fuel.saturating_add(units);
+    }
+
+    /// What the code that ran in this context cost. It is 0 for a hook in native code.
+    pub fn fuel_used(&self) -> u64 {
+        self.fuel
     }
 
     /// The moment in which the hook runs.
@@ -687,9 +720,29 @@ impl<'a> ColdCx<'a> {
         if self.read_only {
             return Err("a context that can only read cannot ask for a change".to_string());
         }
+        if self.is_paused() {
+            return Err("nothing can change while the game is paused".to_string());
+        }
         if self.backend.requests_of(self.mod_index) >= MOST_REQUESTS_OF_MOD {
             return Err(format!(
                 "the mod asked for more than {MOST_REQUESTS_OF_MOD} changes in one tick"
+            ));
+        }
+        if let Request::Craft(request) = &request {
+            request.check()?;
+        }
+        if matches!(request, Request::Craft(CraftRequest::Create(_)))
+            && self.backend.new_crafts_of(self.mod_index) >= MOST_NEW_CRAFTS
+        {
+            return Err(format!(
+                "the mod asked for more than {MOST_NEW_CRAFTS} new vehicles in one tick"
+            ));
+        }
+        if matches!(request, Request::Craft(CraftRequest::CreateObject(_)))
+            && self.backend.new_objects_of(self.mod_index) >= MOST_NEW_OBJECTS
+        {
+            return Err(format!(
+                "the mod asked for more than {MOST_NEW_OBJECTS} new objects in one tick"
             ));
         }
         self.backend.push_request(ModRequest {
@@ -699,6 +752,11 @@ impl<'a> ColdCx<'a> {
         })?;
         self.undo.push(ColdUndoEntry::Requested);
         Ok(())
+    }
+
+    /// Whether the players pause the game. [`Self::request`] refuses every change then.
+    pub fn is_paused(&self) -> bool {
+        self.backend.is_paused()
     }
 
     /// Number of recorded undo entries in the active savepoint.

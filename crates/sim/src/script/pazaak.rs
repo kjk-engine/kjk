@@ -54,9 +54,8 @@ impl State {
                 Phase::Over { won } => (won, table.settled(won)),
                 _ => (false, 0),
             };
-            self.gold = self
-                .gold
-                .saturating_add(table.wager.saturating_add(settled));
+            let purse = self.payer(table.player);
+            self.add_gold(purse, table.wager.saturating_add(settled));
             self.pazaak_won = won;
         }
     }
@@ -80,12 +79,13 @@ pub(super) fn start(
         .held_by(crate::inventory::PARTY)
         .map(|(_, item)| (item.template.as_str(), item.stack));
     let available = decks.owned(held);
+    let gold = state.gold_of(state.payer(player.0));
     state.pazaak.push(Match {
         player: player.0,
         ..Match::new(
             opponent,
             available,
-            (call.max_wager, state.gold),
+            (call.max_wager, gold),
             call.tutorial,
             (key(call.end_script), runs_for.0),
         )
@@ -364,21 +364,25 @@ pub(super) fn step(step: &mut Step) {
             continue;
         };
         let held = state.pazaak[at].wager;
+        let purse = state.payer(player);
+        let gold = state.gold_of(purse);
         placed(step.view, state, at, step.book);
         let table = &mut state.pazaak[at];
         for (_, played) in step.view.pazaak.iter().filter(|(body, _)| body.0 == player) {
-            if !matches!(played, Move::Wager(wager) if *wager > state.gold) {
+            if !matches!(played, Move::Wager(wager) if *wager > gold) {
                 table.apply_with_rules(*played, now, step.rng, step.book);
             }
         }
-        state.gold = state.gold.saturating_sub(table.wager - held);
-        let Some(won) = table.advance_with_rules(now, step.rng, step.book) else {
+        let (more, won) = (
+            table.wager - held,
+            table.advance_with_rules(now, step.rng, step.book),
+        );
+        state.add_gold(purse, -more);
+        let Some(won) = won else {
             continue;
         };
         let table = state.pazaak.remove(at);
-        state.gold = state
-            .gold
-            .saturating_add(table.wager.saturating_add(table.settled(won)));
+        state.add_gold(purse, table.wager.saturating_add(table.settled(won)));
         state.pazaak_won = won;
         let caller = ObjectId(table.caller);
         if !table.end_script.is_empty() && !step.gone(caller) {

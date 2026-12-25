@@ -360,6 +360,16 @@ pub struct OwnView {
     /// none before it, so a rewind makes whole snapshots from it on only
     /// (`Client::set_view_from`, issue 229).
     pub followed: Option<u64>,
+    /// What the sensors of the craft in which this player's character sits have found. The host
+    /// tells it, because no snapshot for a client contains it.
+    pub contacts: Option<net::session::contacts::SeatContacts>,
+}
+
+impl OwnView {
+    /// Forgets the contacts of another epoch than `epoch`.
+    pub fn forget_contacts(&mut self, epoch: u16) {
+        self.contacts.take_if(|contacts| contacts.epoch != epoch);
+    }
 }
 
 pub struct SimHostPlugin(Mutex<Option<SimSetup>>);
@@ -2615,6 +2625,7 @@ impl Authority {
             if let Some(flight) = &mut self.flight {
                 flight.tick(stepped.msec, &stepped.input, &stepped.snapshot);
             }
+            self.solo.ask_about_trades(&stepped.held_trades);
             let snapshot = stepped.snapshot;
             self.last = snapshot.clone();
             self.landed.push(Landed {
@@ -4677,6 +4688,8 @@ fn advance(
                     StepReason::Authority,
                 );
                 authority.stepped_here += 1;
+                let held = authority.world.held_trades().clone();
+                authority.solo.ask_about_trades(&held);
                 if let Some(recorder) = recorder {
                     recorder.record(msec, &input, &snapshot);
                 }

@@ -7,7 +7,7 @@ use bevy_ecs::world::EntityWorldMut;
 use sim_core::{CraftPos, DetQuat, InternId, PartInstanceId, SimId};
 use sim_world::craft::{
     Attached, CraftBody, CraftMissile, CraftPilot, CraftState, CraftStats, CraftSystems, Helm,
-    RigidState, Seats,
+    RigidState, Seats, SpaceObject,
 };
 use sim_world::travel::Travel;
 
@@ -55,6 +55,7 @@ type Row<'a> = (
     Option<&'a CraftMissile>,
     Option<&'a Helm>,
     Option<&'a Travel>,
+    Option<&'a SpaceObject>,
 );
 
 pub(super) type HasCraft = (
@@ -68,6 +69,7 @@ pub(super) type HasCraft = (
         With<CraftMissile>,
         With<Helm>,
         With<Travel>,
+        With<SpaceObject>,
     )>,
     Allow<Away>,
 );
@@ -130,7 +132,7 @@ pub(super) fn listed(
 }
 
 fn state_of(
-    (_, body, seats, systems, stats, attached, pilot, missile, helm, travel): Row<'_>,
+    (_, body, seats, systems, stats, attached, pilot, missile, helm, travel, object): Row<'_>,
 ) -> CraftState {
     CraftState {
         body: body.copied(),
@@ -142,6 +144,7 @@ fn state_of(
         missile: missile.copied(),
         helm: helm.copied(),
         travel: travel.copied(),
+        object: object.copied(),
     }
 }
 
@@ -164,6 +167,7 @@ pub(crate) fn put(em: &mut EntityWorldMut<'_>, state: Option<&CraftState>) {
     one(em, state.and_then(|state| state.missile));
     one(em, state.and_then(|state| state.helm));
     one(em, state.and_then(|state| state.travel));
+    one(em, state.and_then(|state| state.object));
 }
 
 /// The craft components of the entity `id` in `list`.

@@ -86,7 +86,7 @@ pub enum HandoffRefused {
     Bound,
     /// A doorway leads into the inside of the ship, or another cell depends on it.
     Doorway,
-    /// It is on its way to another star system.
+    /// It charges its hyperdrive or flies fast within a star system.
     Travels,
     /// Somebody of them talks, trades or wrestles.
     Busy,
@@ -111,7 +111,7 @@ impl std::fmt::Display for HandoffRefused {
             Self::Gone(id) => write!(f, "{id:?} is not in this universe"),
             Self::Bound => write!(f, "it is docked, or it sits in a seat"),
             Self::Doorway => write!(f, "a doorway leads into the inside of the ship"),
-            Self::Travels => write!(f, "it is on its way to another star system"),
+            Self::Travels => write!(f, "it prepares a journey, or flies within a star system"),
             Self::Busy => write!(f, "somebody of them talks, trades or wrestles"),
             Self::PlaysCompanion => write!(f, "a player of them plays a companion"),
             Self::Early => write!(f, "this universe has not come to the time of the handoff"),
@@ -128,6 +128,8 @@ impl std::error::Error for HandoffRefused {}
 /// Where something arrives.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Arrival {
+    /// The cell that it comes into. A ship that is on its way brings its own cell, and this
+    /// is the number that the cell gets (`Universe::arrival_of`).
     pub cell: CellId,
     /// The middle of the ship or the origin of the character.
     pub at: CraftPos,
@@ -198,6 +200,9 @@ pub struct Handoff {
     pub time_ms: u64,
     /// The ship or the character.
     pub lead: SimId,
+    /// The ship is in a jump, or between space and an area. It goes on with its journey in
+    /// the other universe, and the ships of its squad go along.
+    pub travels: bool,
     /// Where it was. It goes back there when the other universe does not take it.
     pub left: Arrival,
     /// All who go, by rising number.
@@ -231,6 +236,7 @@ impl Handoff {
         out.u64(self.tick);
         out.u64(self.time_ms);
         out.u32(self.lead.0);
+        out.u8(u8::from(self.travels));
         self.left.encode(&mut out);
         out.u32(self.everybody.len() as u32);
         for id in &self.everybody {
@@ -262,6 +268,7 @@ impl Handoff {
             tick: input.u64()?,
             time_ms: input.u64()?,
             lead: SimId(input.u32()?),
+            travels: input.u8()? != 0,
             left: Arrival::decode(&mut input)?,
             everybody: (0..input.u32()?)
                 .map(|_| Ok(SimId(input.u32()?)))
@@ -477,9 +484,9 @@ impl Done {
 
 /// What a universe remembers of its handoffs.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct Handoffs {
+pub struct HandoffMarks {
     /// Which universe of the server it is.
-    pub share: IdShare,
+    pub(crate) share: IdShare,
     /// The number of its next handoff to each other universe.
     next: BTreeMap<u16, u64>,
     /// The handoffs that this universe took in or turned down, by where they came from and
@@ -487,9 +494,14 @@ pub(crate) struct Handoffs {
     done: BTreeMap<(u16, u16), Done>,
 }
 
-impl Handoffs {
+impl HandoffMarks {
+    /// Which universe of the server it is.
+    pub const fn share(&self) -> IdShare {
+        self.share
+    }
+
     /// The number of a new handoff to the universe `to`.
-    pub fn number(&mut self, to: u16) -> HandoffId {
+    pub(crate) fn number(&mut self, to: u16) -> HandoffId {
         let next = self.next.entry(to).or_default();
         let nth = *next;
         *next += 1;
@@ -506,20 +518,21 @@ impl Handoffs {
     }
 
     /// From now on the handoff `id` counts as written.
-    pub fn write(&mut self, id: HandoffId) {
+    pub(crate) fn write(&mut self, id: HandoffId) {
         let next = self.next.entry(id.to).or_default();
         *next = (*next).max(id.nth + 1);
     }
 
+    /// Whether this universe took the handoff in, turned it down or took it back.
     pub fn is_done(&self, id: HandoffId) -> bool {
         (self.done.get(&(id.from, id.to))).is_some_and(|done| done.has(id.nth))
     }
 
-    pub fn finish(&mut self, id: HandoffId) {
+    pub(crate) fn finish(&mut self, id: HandoffId) {
         self.done.entry((id.from, id.to)).or_default().add(id.nth);
     }
 
-    pub fn encode(&self, out: &mut Writer) {
+    pub(crate) fn encode(&self, out: &mut Writer) {
         out.u16(self.share.nth);
         out.u16(self.share.of);
         out.u32(self.next.len() as u32);
@@ -539,7 +552,7 @@ impl Handoffs {
         }
     }
 
-    pub fn decode(input: &mut Reader<'_>) -> Result<Self, DecodeError> {
+    pub(crate) fn decode(input: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let at = input.at();
         let share = IdShare {
             nth: input.u16()?,

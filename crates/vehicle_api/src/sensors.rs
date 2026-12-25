@@ -1,9 +1,11 @@
 //! What the sensors of a craft find.
 
+use sim_core::SimId;
+use sim_core::math::fmax;
 use sim_world::contacts::{ContactLevel, SensorContact};
 use sim_world::craft::RigidState;
 
-use crate::VehicleDef;
+use crate::{Chain, VehicleDef};
 
 /// The numbers of the rulebook about sensors (`data/rules/vehicles.toml`).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -29,8 +31,11 @@ pub struct Senses {
 }
 
 /// One look of a craft at another one.
+#[derive(Clone, Copy)]
 pub struct SensorLook<'a> {
     pub numbers: &'a SensorNumbers,
+    /// The own craft and the other one.
+    pub ids: [SimId; 2],
     pub own: (&'a VehicleDef, &'a RigidState),
     pub other: (&'a VehicleDef, &'a RigidState),
     /// The senses of the own craft and of the other one.
@@ -42,7 +47,9 @@ pub struct SensorLook<'a> {
     /// How long ago the craft looked for the last time.
     pub since_ms: u32,
     /// What it knew after that.
-    pub before: Option<&'a SensorContact>,
+    pub before: Option<SensorContact>,
+    /// A player is on board of the own craft.
+    pub has_player: bool,
 }
 
 /// What a craft knows of another one after a look.
@@ -65,6 +72,61 @@ pub trait SensorRules: Send + Sync {
 
     /// What the craft knows now. None stands for a craft that it does not see.
     fn read(&self, look: &SensorLook<'_>) -> Option<Reading>;
+}
+
+/// Changes what the sensors of crafts find. Mods can have such changes ([`crate::Chain`]).
+///
+/// The answer may follow only from the looks, because the game has to come to the same result
+/// after a load.
+pub trait SensorChange: Send + Sync {
+    /// How many times as far as usual the engine looks for other crafts. It is not less than 1.
+    /// What is farther away than [`SensorRules::reach_m`] says comes to [`Self::change`]
+    /// without a reading.
+    fn reach(&self) -> f32 {
+        1.0
+    }
+
+    /// Changes `found`, which has a place for each of `looks`. There is time for `most` looks.
+    /// The answer is the number of looks for which there was no time.
+    fn change(&self, looks: &[SensorLook<'_>], found: &mut [Option<Reading>], most: usize)
+    -> usize;
+}
+
+impl Chain<dyn SensorChange> {
+    /// How many times as far as usual the engine looks for other crafts.
+    pub fn reach(&self) -> f32 {
+        (self.iter())
+            .map(|one| one.does.reach())
+            .fold(1.0, |most, next| fmax(most, next))
+    }
+
+    /// Lets the mods change what was found. A look concerns a mod with claims when it lists
+    /// the vehicle of one of the two crafts. All mods together have time for `most` looks, and
+    /// each of them gets the same share. `misses` gets the number of a mod and of the looks for
+    /// which it had no time.
+    pub fn change(
+        &self,
+        (looks, found): (&[SensorLook<'_>], &mut [Option<Reading>]),
+        most: usize,
+        mut misses: impl FnMut(u32, usize),
+    ) {
+        let share = self.share_of(most);
+        self.each(
+            (looks, found),
+            |look, claimed| {
+                let vehicles = [look.own.0.id, look.other.0.id];
+                vehicles.iter().any(|id| claimed.contains(id))
+            },
+            |one, looks, found| {
+                let missed = one.does.change(looks, found, share);
+                if let Some(index) = one.mod_index
+                    && missed > 0
+                {
+                    misses(index, missed);
+                }
+            },
+        );
+    }
 }
 
 /// The rules that come with kjk. The sensors find everything within their range

@@ -17,8 +17,9 @@ use std::sync::Arc;
 use bevy_ecs::prelude::{Entity, Resource, With, World};
 use collision::{CollisionWorld, Contents, Extents, Shape, UNIT};
 use script_ncs::vm::ObjectId;
+use sim_core::craft::ActionSeat;
 use sim_core::math::{Vec3, add, scale, sub};
-use sim_core::{Medium, SimId};
+use sim_core::{InternId, Medium, SimId};
 use sim_world::Id;
 use sim_world::craft::{
     AttachSlot, Attached, CellPhysics, CraftBody, MAX_SEATS, Presence, RigidState, Seats,
@@ -36,6 +37,7 @@ use crate::input::{Seat, buttons};
 use crate::module::Side;
 use crate::motion::{self, Anim};
 use crate::notice::{Notice, Notices};
+use crate::script::mods::{Refusal, refusals};
 
 /// How far under an exit the ground is looked for. A character that finds none
 /// falls.
@@ -117,6 +119,7 @@ fn is_enemy(world: &World, vehicle: &Vehicle, person: &Person) -> bool {
 ///
 /// Nobody leaves a craft with an inside here, except in an escape pod.
 pub(super) fn vehicle_seats(world: &mut World) {
+    super::craft_news::look(world);
     super::craft_mounts::saddle(world);
     super::craft_pods::from_seats(world);
     let mut people = people(world);
@@ -160,6 +163,12 @@ pub(super) fn vehicle_seats(world: &mut World) {
             world.resource_mut::<Notices>().0.push((seat, notice));
         }
     }
+}
+
+/// Whether the character `who` can act. `None` when no such character is in this cell.
+pub(super) fn is_able(world: &mut World, who: SimId) -> Option<bool> {
+    let person = people(world).into_iter().find(|person| person.id == who);
+    person.map(|person| person.able)
 }
 
 pub(super) fn people(world: &mut World) -> Vec<Person> {
@@ -274,27 +283,13 @@ fn seat_for(
     (vehicle, nth): (SimId, u8),
     body: Option<&RigidState>,
 ) -> Result<(usize, Attached), Notice> {
+    let (which, on) =
+        free_seat(world, person, vehicles, (vehicle, nth)).ok_or(Notice::CannotUse)?;
     let level = &world.resource::<Static>().0;
     let reach = world.resource::<RuleBookRes>().0.vehicles.seats.reach_m;
-    let found = (vehicles.iter()).position(|found| found.id == vehicle);
-    let which = found.ok_or(Notice::CannotUse)?;
     let vehicle = &vehicles[which];
     let def = (level.vehicles().vehicle(vehicle.craft.class)).ok_or(Notice::CannotUse)?;
-    let (Some(seat), Some(state)) = (
-        def.seats.get(usize::from(nth)),
-        vehicle.seats.0.get(usize::from(nth)),
-    ) else {
-        return Err(Notice::CannotUse);
-    };
-    let taken = state.occupant.is_some() || seat.is_shut();
-    // A creature that talks to somebody or fights the character does not let
-    // it up.
-    let talking = &world.resource::<Talking>().0;
-    let refuses = vehicle.creature.is_some()
-        && (talking.holding(ObjectId(vehicle.id.0)).is_some() || is_enemy(world, vehicle, person));
-    if !person.is_free() || taken || refuses {
-        return Err(Notice::CannotUse);
-    }
+    let seat = (def.seats.get(usize::from(nth))).ok_or(Notice::CannotUse)?;
     match person.on.map(|on| (on.parent, on.slot)) {
         // From one seat to another in the same vehicle.
         Some((parent, AttachSlot::Seat(_))) if parent == vehicle.id => {}
@@ -317,8 +312,32 @@ fn seat_for(
             }
         }
     }
-    let on = super::ship_fight::seated(vehicle.id, nth, seat).ok_or(Notice::CannotUse)?;
     Ok((which, on))
+}
+
+/// Whether the seat `nth` of `vehicle` is free for `person`, wherever the person is. The answer
+/// is that of [`seat_for`].
+fn free_seat(
+    world: &World,
+    person: &Person,
+    vehicles: &[Vehicle],
+    (vehicle, nth): (SimId, u8),
+) -> Option<(usize, Attached)> {
+    let which = vehicles.iter().position(|found| found.id == vehicle)?;
+    let vehicle = &vehicles[which];
+    let level = &world.resource::<Static>().0;
+    let def = level.vehicles().vehicle(vehicle.craft.class)?;
+    let seat = def.seats.get(usize::from(nth))?;
+    let taken = vehicle.seats.0.get(usize::from(nth))?.occupant.is_some() || seat.is_shut();
+    // A creature that talks to somebody or fights the character does not let
+    // it up.
+    let talking = &world.resource::<Talking>().0;
+    let refuses = vehicle.creature.is_some()
+        && (talking.holding(ObjectId(vehicle.id.0)).is_some() || is_enemy(world, vehicle, person));
+    if !person.is_free() || taken || refuses {
+        return None;
+    }
+    Some((which, super::ship_fight::seated(vehicle.id, nth, seat)?))
 }
 
 /// Sits `people[at]` down in the seat `nth` of `vehicle`, or says why not.
@@ -329,8 +348,23 @@ fn enter(
     vehicles: &mut [Vehicle],
     (vehicle, nth): (SimId, u8),
 ) -> Result<(), Notice> {
+    let taken = seat_for(world, &people[at], vehicles, (vehicle, nth), None)?;
+    take_seat(world, people, at, vehicles, taken);
+    Ok(())
+}
+
+/// Sits `people[at]` down in a free seat of `vehicles[which]`, as `on` says.
+fn take_seat(
+    world: &mut World,
+    people: &mut [Person],
+    at: usize,
+    vehicles: &mut [Vehicle],
+    (which, on): (usize, Attached),
+) {
     let person = people[at];
-    let (which, on) = seat_for(world, &person, vehicles, (vehicle, nth), None)?;
+    let AttachSlot::Seat(nth) = on.slot else {
+        return;
+    };
     if let Some(AttachSlot::Seat(old)) = person.on.map(|on| on.slot) {
         vehicles[which].seats.0[usize::from(old)].occupant = None;
     }
@@ -339,7 +373,66 @@ fn enter(
     put_seats(world, &vehicles[which]);
     people[at].on = Some(on);
     settle(world, person.entity, on);
-    Ok(())
+}
+
+/// Puts the character `who` into the seat `seat` of `craft`, or into the first free one when it
+/// is [`InternId::NONE`], because a mod wants that. The character can be anywhere in the cell. It
+/// may sit in another seat of the same craft, but not in another craft. Nobody is put into a craft
+/// with an inside of its own.
+pub(super) fn board(
+    world: &mut World,
+    who: SimId,
+    craft: SimId,
+    seat: InternId,
+) -> Result<(), Refusal> {
+    let mut people = people(world);
+    let mut vehicles = vehicles(world);
+    let at = (people.iter().position(|person| person.id == who)).ok_or(refusals::ACTOR)?;
+    let vehicle = vehicles.iter().find(|vehicle| vehicle.id == craft);
+    let vehicle = vehicle.ok_or(refusals::VEHICLE)?;
+    let sits_elsewhere = people[at].on.is_some_and(|on| on.parent != craft);
+    if world.resource::<Insides>().0.contains(&craft) || sits_elsewhere || !people[at].is_free() {
+        return Err(refusals::NOT_NOW);
+    }
+    let level = world.resource::<Static>().0.clone();
+    let def = level.vehicles().vehicle(vehicle.craft.class);
+    let seats = &def.ok_or(refusals::VEHICLE)?.seats;
+    let own = people[at].on.map(|on| on.slot);
+    if seat == InternId::NONE && own.is_some() {
+        return Ok(());
+    }
+    let taken = (0..seats.len().min(MAX_SEATS))
+        .filter(|nth| seat == InternId::NONE || InternId::of(&seats[*nth].name) == seat)
+        .find_map(|nth| free_seat(world, &people[at], &vehicles, (craft, nth as u8)));
+    match (taken, own) {
+        (Some(taken), _) => {
+            take_seat(world, &mut people, at, &mut vehicles, taken);
+            Ok(())
+        }
+        // The character sits in that seat already.
+        (None, Some(AttachSlot::Seat(nth)))
+            if (seats.get(usize::from(nth))).is_some_and(|own| InternId::of(&own.name) == seat) =>
+        {
+            Ok(())
+        }
+        _ => Err(refusals::SEAT),
+    }
+}
+
+/// Lets the character `who` out of its seat beside the craft, because a mod wants that.
+pub(super) fn alight(world: &mut World, who: SimId) -> Result<(), Refusal> {
+    let mut people = people(world);
+    let mut vehicles = vehicles(world);
+    let at = (people.iter().position(|person| person.id == who)).ok_or(refusals::ACTOR)?;
+    let craft = people[at].on.map(|on| on.parent).ok_or(refusals::SEAT)?;
+    if world.resource::<Insides>().0.contains(&craft) {
+        return Err(refusals::NOT_NOW);
+    }
+    leave(world, &mut people, at, &mut vehicles, false);
+    match people[at].on {
+        None => Ok(()),
+        Some(_) => Err(refusals::ROOM),
+    }
 }
 
 /// The character `entity` sits as `on` says from now on.
@@ -594,6 +687,21 @@ pub(crate) fn seated(world: &mut World, craft: SimId) -> Vec<SimId> {
     let seats = (all.iter(world)).find_map(|(id, seats)| (id.0 == craft).then_some(seats));
     let seats = seats.into_iter().flat_map(|seats| &seats.0);
     seats.filter_map(|seat| seat.occupant).collect()
+}
+
+/// The seat with the channel `channel` in which the character `who` sits.
+pub(super) fn seat_with(world: &World, who: SimId, channel: &str) -> Option<ActionSeat> {
+    let mut all = world.try_query::<(&Id, &CraftBody, &Seats)>()?;
+    let (id, body, nth) =
+        (all.iter(world)).find_map(|(id, body, seats)| Some((id.0, body, seats.of(who)?)))?;
+    let level = &world.resource::<Static>().0;
+    let vehicle = level.vehicles().vehicle(body.class)?;
+    let seat = vehicle.seats.get(usize::from(nth))?;
+    seat.controls(channel).then(|| ActionSeat {
+        craft: id.0,
+        place: u32::from(nth),
+        seat: InternId::of(&seat.name).0,
+    })
 }
 
 /// Every character of a cell.

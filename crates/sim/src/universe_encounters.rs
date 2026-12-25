@@ -27,11 +27,15 @@ use crate::universe_travel::Origin;
 use crate::wire::{DecodeError, Reader, Writer};
 use crate::world::craft_fleets::{self, Coming, Seen};
 
-/// A ship of a scene.
+/// The group of all objects at a place that nobody flies ([`Ship::is_object`]).
+const OBJECTS: u8 = u8::MAX;
+
+/// A ship of a scene, or an object that nobody flies.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Ship {
-    /// The record of the vehicle or the loadout.
+    /// The record of the vehicle, the loadout or the object.
     ship: InternId,
+    /// An object has none.
     pilot: InternId,
     formation: InternId,
     /// The number of its group, and its own number in the group.
@@ -55,7 +59,7 @@ struct Ship {
     craft: Option<(SimId, CellId)>,
 }
 
-/// The ships at one point of interest.
+/// The ships and objects at one point of interest.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Scene {
     /// How often it was set.
@@ -100,9 +104,10 @@ impl Scenes {
         Ok(own)
     }
 
-    /// The cells of all crafts of the scenes.
+    /// The cells of all ships of the scenes that are crafts now.
     pub(crate) fn cells(&self) -> impl Iterator<Item = CellId> {
         let ships = self.0.values().flat_map(|scene| &scene.ships);
+        let ships = ships.filter(|ship| !ship.is_object());
         ships.filter_map(|ship| ship.craft.map(|(_, cell)| cell))
     }
 }
@@ -173,10 +178,42 @@ impl Ship {
         })
     }
 
+    /// Whether it is a thing that nobody flies, such as a cargo capsule.
+    fn is_object(&self) -> bool {
+        self.pilot == InternId::NONE
+    }
+
+    /// Whether somebody is on board who can still act.
+    fn has_crew(&self) -> bool {
+        self.hull > 0 && !self.is_object()
+    }
+
     /// Whether it can fly and fight.
     fn flies(&self) -> bool {
-        self.hull > 0 && !self.has_given_up
+        self.has_crew() && !self.has_given_up
     }
+}
+
+/// The objects at the place of `visit` when its scene is set.
+fn objects_of(visit: &Visit<'_>) -> impl Iterator<Item = Ship> {
+    let placed = visit.poi.record.placed_objects(visit.seed);
+    let from_ms = visit.galaxy_ms;
+    (placed.into_iter().enumerate()).map(move |(nth, placed)| Ship {
+        ship: placed.object,
+        pilot: InternId::NONE,
+        formation: InternId::NONE,
+        group: OBJECTS,
+        nth: nth as u8,
+        faction: factions::NEUTRAL,
+        party: false,
+        attacks: None,
+        from_ms,
+        at: moved([0; 3], placed.at.metres()),
+        rot: placed.rot,
+        hull: 1_000,
+        has_given_up: false,
+        craft: None,
+    })
 }
 
 /// The ships of `groups` when their scene is set at `now_ms`. Ships and pilots without a
@@ -190,7 +227,9 @@ fn ships_of(skies: Skies<'_>, groups: &BTreeMap<String, EncounterGroup>, now_ms:
     for (group, own) in groups.values().enumerate() {
         let formation = InternId::of(&own.formation);
         let (ship, pilot) = (InternId::of(&own.ship), InternId::of(&own.pilot));
-        if skies.vehicles.named(ship).is_none() || skies.vehicles.pilot(pilot).is_none() {
+        let is_ship =
+            (skies.vehicles.named(ship)).is_some_and(|(vehicle, _)| vehicle.object.is_none());
+        if !is_ship || skies.vehicles.pilot(pilot).is_none() {
             continue;
         }
         let middle = RigidState::default();
@@ -230,8 +269,19 @@ impl Universe {
     /// The ships at the points of interest that are crafts now, each with the point of
     /// interest that it belongs to.
     pub fn encounter_crafts(&self) -> impl Iterator<Item = (InternId, SimId)> {
-        self.space.scenes.0.iter().flat_map(|(place, scene)| {
-            let crafts = scene.ships.iter().filter_map(|ship| ship.craft);
+        self.in_scenes(false)
+    }
+
+    /// The same for the objects at the points of interest that nobody flies.
+    pub fn encounter_objects(&self) -> impl Iterator<Item = (InternId, SimId)> {
+        self.in_scenes(true)
+    }
+
+    fn in_scenes(&self, objects: bool) -> impl Iterator<Item = (InternId, SimId)> {
+        self.space.scenes.0.iter().flat_map(move |(place, scene)| {
+            let ships = scene.ships.iter();
+            let ships = ships.filter(move |ship| ship.is_object() == objects);
+            let crafts = ships.filter_map(|ship| ship.craft);
             crafts.map(|(id, _)| (*place, id))
         })
     }
@@ -239,7 +289,8 @@ impl Universe {
     /// How many ships are left at the point of interest `place`, with those that are out of
     /// action. There is no number when no player was ever there.
     pub fn encounter_ships(&self, place: InternId) -> Option<usize> {
-        Some(self.space.scenes.0.get(&place)?.ships.len())
+        let ships = &self.space.scenes.0.get(&place)?.ships;
+        Some(ships.iter().filter(|ship| !ship.is_object()).count())
     }
 
     /// The part of a second in which the scenes are set, shown and kept.
@@ -291,6 +342,7 @@ impl Universe {
                 };
                 let groups = skies.catalog.encounters().create(&visit);
                 scene.ships = ships_of(skies, &groups.unwrap_or_default(), now_ms);
+                scene.ships.extend(objects_of(&visit));
                 scene.times = scene.times.saturating_add(1);
             }
             scene.seen_ms = now_ms;
@@ -323,7 +375,8 @@ impl Universe {
                 is_held |= self.is_stored(cell);
                 return self.is_stored(cell);
             };
-            if craft.is_taken {
+            // An object breaks up as soon as it is out of action.
+            if craft.is_taken || craft.is_out && ship.is_object() {
                 return false;
             }
             let is_away = is_far(self, *home, craft);
@@ -392,8 +445,8 @@ impl Universe {
             if !is_due(&ship) {
                 continue;
             }
-            if count >= most {
-                break;
+            if count >= most && !ship.is_object() {
+                continue;
             }
             let leader = scene.ships.iter().find_map(|other| {
                 let is_mate = other.group == ship.group && other.flies();
@@ -421,12 +474,12 @@ impl Universe {
                 ship: ship.ship,
                 body: RigidState::at(pos, turn.after(ship.rot)),
                 hull: ship.hull,
-                pilot: (ship.hull > 0).then_some(pilot),
+                pilot: ship.has_crew().then_some(pilot),
             };
             if let Some(id) = self.put_ship(cell, &coming) {
                 scene.ships[nth].craft = Some((id, cell));
                 new.push(nth);
-                count += 1;
+                count += usize::from(!ship.is_object());
             }
         }
         for nth in new {
