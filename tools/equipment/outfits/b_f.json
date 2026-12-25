@@ -3,7 +3,7 @@
  "label": "Common clothes",
  "game": "k1",
  "model": "n_commf",
- "side": "f",
+ "side": "f", "smallest": 2400,
  "texture": "n_commf01",
  "even": [
   [
