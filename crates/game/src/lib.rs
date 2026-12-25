@@ -72,6 +72,7 @@ pub mod blaster_view;
 mod blasts;
 pub mod bolt_hits;
 pub mod by_hand;
+pub mod camera_trace;
 pub mod camera_tune;
 pub mod cast;
 pub mod cell_frames;
