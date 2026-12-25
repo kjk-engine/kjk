@@ -116,7 +116,14 @@ pub const CONVERTING_OLDEST: u32 = 60;
 /// 68: optional trailing `NOJA` section marking a JA-free recording.
 /// 69: a seat may pick the mine kit its mine key lays (`Action::PickMine`, tag
 /// 87).
-const VERSION: u32 = 69 + crate::pending::REPLAY;
+/// 70: multi-cell
+/// `Action::InCell`/`ActivateCell`/`DemoteCell`/`DiscardCell`/`RebaseFrame` and
+/// optional universe stream, which marks the ticks in which a cell leased ids.
+/// 71: a recording's scripts are in the new save format
+/// 72: the host's action `CellReady` says when a player's client has loaded a
+/// cell, or no longer has it. In a recording of several cells, a new entry says
+/// that the host refused a cell's request for a new module.
+const VERSION: u32 = 72 + crate::pending::REPLAY;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct RecordedTick {
