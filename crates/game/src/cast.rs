@@ -5268,9 +5268,11 @@ impl Cast {
             head_arc_v: None,
             legs,
             face,
-            playing: (scene.own_fx.iter())
+            playing: ((scene.own_fx.iter())
                 .any(|own| own.model == model && matches!(own.plays, crate::viewer::Plays::Body))
-                .then(Vec::new),
+                || !crate::ground_shake::animation_shakes(scene.area_data.mods(), &placed.ir.name)
+                    .is_empty())
+            .then(Vec::new),
             loose,
             drawn: Vec::new(),
             injured_anim_off: false,

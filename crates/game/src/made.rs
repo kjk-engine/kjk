@@ -1996,8 +1996,19 @@ pub fn exploded(
     mut exploded: ResMut<Exploded>,
     mut heard: ResMut<crate::ambience::HeardAt>,
     mut shots: Option<ResMut<crate::blaster_view::BlasterShots>>,
+    (primary, mut shakes): (
+        crate::scene::PrimaryScene,
+        ResMut<crate::ground_shake::GroundShakes>,
+    ),
+    (time, held): (Res<Time>, Res<console::AnimationTime>),
 ) {
     let explosions = std::mem::take(&mut exploded.0);
+    if explosions.is_empty() {
+        return;
+    }
+    let shaking = primary.get().map_or_else(Default::default, |scene| {
+        crate::ground_shake::ShakeFile::read(scene.area_data.mods())
+    });
     let Some(module) = swap.level.module() else {
         return;
     };
@@ -2007,6 +2018,10 @@ pub fn exploded(
             continue;
         };
         let at = explosion.at();
+        if let Some(shake) = shaking.trap(u16::from(explosion.row), &row.label) {
+            let seconds = crate::scene::animation_seconds(&time, &held);
+            shakes.shake(shake.at(Vec3::from_array(at)), seconds);
+        }
         if !row.sound.is_empty() {
             heard.0.push((row.sound.clone(), at));
         }

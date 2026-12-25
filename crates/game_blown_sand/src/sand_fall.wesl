@@ -29,11 +29,15 @@ struct Fall {
     // w 1 when the main pass is linear.
     soft: vec4<f32>,
     // How much of each sun reaches the sand at the lip, half way and at the
-    // ground.
+    // ground. In w of the first, how many seconds from now the newest of
+    // `loose` is.
     lit1: vec4<f32>,
     lit2: vec4<f32>,
     // How strongly the stream ran, from now back.
     ran: array<vec4<f32>, 2>,
+    // How much sand the shaking ground broke loose at the lip, from the newest
+    // moment back.
+    loose: array<vec4<f32>, 12>,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> fall: Fall;
@@ -44,6 +48,8 @@ const LANDS: u32 = 220u;
 const VEIL: u32 = 2400u;
 // Seconds between two of `ran`.
 const MOMENT_S: f32 = 0.5;
+// Seconds between two of `loose`.
+const JOLT_S: f32 = 0.125;
 // The seconds the sand needs to come to its full speed.
 const TAKE_UP_S: f32 = 0.45;
 // The seconds the dust hangs over the place where the sand lands.
@@ -118,6 +124,14 @@ fn ran_at(ago: f32) -> f32 {
     return mix(one, two, at - f32(n));
 }
 
+fn loose_at(ago: f32) -> f32 {
+    let at = clamp((ago + fall.lit1.w) / JOLT_S, 0.0, 46.999);
+    let n = u32(at);
+    let one = fall.loose[n / 4u][n % 4u];
+    let two = fall.loose[(n + 1u) / 4u][(n + 1u) % 4u];
+    return mix(one, two, at - f32(n));
+}
+
 // How far the sand has fallen `age` seconds after it left the lip.
 fn fallen(age: f32) -> f32 {
     return fall.look.x * (age - TAKE_UP_S * (1.0 - exp(-age / TAKE_UP_S)));
@@ -189,13 +203,22 @@ fn vertex(@location(0) corner: vec3<f32>) -> Varyings {
     let part = noise(vec3<f32>(along * 2.3 + fall.to_seed.w * 7.0, born * 0.06, 23.0));
     let share_of = mix(0.12, 1.0, smoothstep(0.28, 0.72, part));
     let ends = smoothstep(0.0, 0.30, min(own.w, 1.0 - own.w) + 0.24 * (strand - 0.3));
-    let gives = smoothstep(0.70 - 0.30 * ran, 0.88 - 0.24 * ran, strand) * ends * share_of * smoothstep(0.0, 0.2, ran);
+    let runs = smoothstep(0.70 - 0.30 * ran, 0.88 - 0.24 * ran, strand) * ends * share_of * smoothstep(0.0, 0.2, ran);
+    // Shaken loose, sand breaks off here and there along the lip, each place a
+    // little after the other. A stronger shake opens more places.
+    let ragged = noise(vec3<f32>(along * 3.7 + fall.to_seed.w * 5.0, 61.0, 7.0));
+    let loose = loose_at(ago + 0.22 * ragged);
+    let opened = min(loose, 1.0);
+    let breaks = noise(vec3<f32>(along * 1.9 + fall.to_seed.w * 3.0, born * 0.35, 83.0));
+    let burst = smoothstep(0.62 - 0.55 * opened, 0.86 - 0.50 * opened, breaks) * mix(0.35, 1.0, smoothstep(0.30, 0.62, strand)) * smoothstep(0.0, 0.30, min(own.w, 1.0 - own.w) + 0.24 * (strand - 0.3)) * smoothstep(0.0, 0.5, loose);
+    let gives = max(runs, burst);
     if r.y >= gives {
         return out;
     }
     var at: vec3<f32>;
     var step: vec3<f32>;
-    var opacity = fall.colour.w;
+    // Clods and dust fall closer together than a quiet stream.
+    var opacity = fall.colour.w * (1.0 + 0.8 * burst * min(loose, 2.0));
     if lands {
         let grown = 1.0 - exp(-2.2 * age);
         let foot = place(lip, along, born, falls_s, r2.xyz, out_way, level);

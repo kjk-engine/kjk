@@ -150,6 +150,7 @@ pub mod floor_pieces;
 pub mod floor_shape;
 pub mod ground;
 pub mod ground_query;
+pub mod ground_shake;
 pub mod ground_stamps;
 pub mod ground_stones;
 mod ground_lean;

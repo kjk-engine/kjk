@@ -193,6 +193,12 @@ Aliases: `arena clear`.
 
 Available: Debug Mode / combat test maps. Cheat. Example: `clearfoes`
 
+### `shake [STRENGTH] [REACH] [SECONDS] [X] [Y] [Z]`
+
+Shake the ground where you stand, or at X Y Z. STRENGTH 1 is the step of an animal of 50 tonnes. REACH is in metres.
+
+Available: in-game. Example: `shake 1.5 70 2.5`
+
 ## Session
 
 ### `warp MODULE [ARRIVAL]`
