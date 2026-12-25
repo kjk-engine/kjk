@@ -217,6 +217,9 @@ class Gown:
         for k in range(len(self.gy) - 2, -1, -1):
             got[:, k] = np.maximum(got[:, k], got[:, k + 1])
         got = ndimage.gaussian_filter(got, (2, 2.5), mode=("wrap", "nearest"))
+        # The smoothing draws the cloth inward below the band. With `cover` it stays outside the legs there.
+        if p.get("cover"):
+            got = np.maximum(got, ndimage.gaussian_filter1d(ndimage.maximum_filter1d(seat, 3, axis=0, mode="wrap"), 1.5, axis=0, mode="wrap") * (down > 0))
         self.radius = np.where(self.gy[None] > self.low - 0.004, wall[:, None], got)
         self.bones = s
 
@@ -601,7 +604,13 @@ def plates(name: str, o: dict) -> dict:
 
 def make(name: str, o: dict, keep: dict | None = None) -> dict:
     out = plates(name, o)
-    return join(out, layers(o, out, {} if keep is None else keep).out())
+    m = join(out, layers(o, out, {} if keep is None else keep).out())
+    # A part of the outfit file may ask for a more exact shape of its own in the light meshes with `worth`.
+    own = {p["name"]: p["worth"] for p in o["parts"] if "worth" in p}
+    for k, n in enumerate(m["names"]):
+        n = str(n)
+        m["worth"][k] = own.get(n, own.get(n[:-2], m["worth"][k]) if n.endswith(("_l", "_r")) else m["worth"][k])
+    return m
 
 
 def build_all(name: str) -> dict:
