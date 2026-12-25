@@ -55,6 +55,9 @@ pub(crate) struct SandGustToml {
     crests_end_m: [f32; 2],
     #[serde(default = "calm_side_m")]
     calm_side_m: [f32; 2],
+    still_at: Option<[f32; 2]>,
+    #[serde(default = "still_m")]
+    still_m: [f32; 2],
     #[serde(default = "swept_at")]
     swept_at: [f32; 2],
 }
@@ -83,6 +86,10 @@ fn crests_end_m() -> [f32; 2] {
 
 fn calm_side_m() -> [f32; 2] {
     [11.0, 20.0]
+}
+
+fn still_m() -> [f32; 2] {
+    [10.0, 20.0]
 }
 
 fn swept_at() -> [f32; 2] {
@@ -114,6 +121,11 @@ pub struct SandGust {
     /// How far to the right of the wind a calm strip starts down the wind from
     /// the centre, and where it is fully calm.
     pub calm_side_m: Vec2,
+    /// A place in game space where no sand of the gust flies, such as a cave,
+    /// and how far from it the sand starts and is all there. The distances are
+    /// below 0 where there is none.
+    pub still_at: Vec2,
+    pub still_m: Vec2,
     /// The middle of the wide stretch of ripples that every gust sweeps, in
     /// metres along and across the wind from the centre.
     pub swept_at: Vec2,
@@ -145,6 +157,7 @@ impl SandGust {
             ("sand_ends_m", table.sand_ends_m),
             ("crests_end_m", table.crests_end_m),
             ("calm_side_m", table.calm_side_m),
+            ("still_m", table.still_m),
         ] {
             if from >= to {
                 return Err(format!(
@@ -170,6 +183,11 @@ impl SandGust {
             sand_ends_m: calm(table.sand_ends_m),
             crests_end_m: calm(table.crests_end_m),
             calm_side_m: calm(table.calm_side_m),
+            still_at: Vec2::from_array(table.still_at.unwrap_or_default()),
+            still_m: match table.still_at {
+                Some(_) => Vec2::from_array(table.still_m),
+                None => Vec2::new(-2.0, -1.0),
+            },
             swept_at: Vec2::from_array(table.swept_at),
             per_m: sand.per_m,
             mean_height: sand.field.mean(),
@@ -872,6 +890,8 @@ mod tests {
             sand_ends_m: Vec2::from_array(sand_ends_m()),
             crests_end_m: Vec2::from_array(crests_end_m()),
             calm_side_m: Vec2::from_array(calm_side_m()),
+            still_at: Vec2::ZERO,
+            still_m: Vec2::new(-2.0, -1.0),
             swept_at: Vec2::from_array(swept_at()),
             per_m: 128.0,
             mean_height: 20000.0,

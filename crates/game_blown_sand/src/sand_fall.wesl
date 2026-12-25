@@ -48,7 +48,7 @@ const MOMENT_S: f32 = 0.5;
 const TAKE_UP_S: f32 = 0.45;
 // The seconds the dust hangs over the place where the sand lands.
 const HANGS_S: f32 = 1.6;
-const VEIL_OPACITY: f32 = 0.17;
+const VEIL_OPACITY: f32 = 0.13;
 const DUST_OPACITY: f32 = 0.060;
 // How much more of the light behind it the sand takes away than it gives
 // back, as in `blown_sand.wesl`.
@@ -62,7 +62,7 @@ const STREAK_S: f32 = 0.022;
 const LEAST_LIGHT: f32 = 0.88;
 // The share of the suns' light on the open ground that the sand there throws
 // back at the stream. It is what lights a stream in the shade of its lip.
-const THROWN_BACK: f32 = 0.30;
+const THROWN_BACK: f32 = 0.42;
 const PI: f32 = 3.14159265;
 const FADE_M: vec2<f32> = vec2<f32>(130.0, 200.0);
 
@@ -185,8 +185,11 @@ fn vertex(@location(0) corner: vec3<f32>) -> Varyings {
     // The strands. A trickle keeps only the thickest of them.
     let q = vec3<f32>(along * 5.5 + fall.to_seed.w * 11.0, born * 0.45, 3.0);
     let strand = 0.60 * noise(q) + 0.25 * noise(q * vec3<f32>(3.1, 4.0, 1.0) + 17.0) + 0.15 * noise(q * vec3<f32>(7.0, 9.0, 1.0) + 41.0);
-    let ends = smoothstep(0.0, 0.22, min(own.w, 1.0 - own.w) + 0.18 * (strand - 0.3));
-    let gives = smoothstep(0.70 - 0.30 * ran, 0.88 - 0.24 * ran, strand) * ends * smoothstep(0.0, 0.2, ran);
+    // Some strands run strong and some thin, and that changes slowly.
+    let part = noise(vec3<f32>(along * 2.3 + fall.to_seed.w * 7.0, born * 0.06, 23.0));
+    let share_of = mix(0.12, 1.0, smoothstep(0.28, 0.72, part));
+    let ends = smoothstep(0.0, 0.30, min(own.w, 1.0 - own.w) + 0.24 * (strand - 0.3));
+    let gives = smoothstep(0.70 - 0.30 * ran, 0.88 - 0.24 * ran, strand) * ends * share_of * smoothstep(0.0, 0.2, ran);
     if r.y >= gives {
         return out;
     }
@@ -203,7 +206,8 @@ fn vertex(@location(0) corner: vec3<f32>) -> Varyings {
     } else {
         at = place(lip, along, born, age, r2.xyz, out_way, level);
         step = place(lip, along, born, age + 0.03, r2.xyz, out_way, level) - at;
-        opacity *= smoothstep(0.0, 0.02, share) * (1.0 - smoothstep(0.96, 1.0, share));
+        // It loosens before it lands, so no stream ends in a hard edge.
+        opacity *= smoothstep(0.0, 0.02, share) * (1.0 - 0.9 * smoothstep(0.86, 1.0, share));
     }
     let to_eye = view.world_position - at;
     let far = max(length(to_eye), 0.05);
@@ -211,7 +215,7 @@ fn vertex(@location(0) corner: vec3<f32>) -> Varyings {
     opacity *= 1.0 - smoothstep(FADE_M.x, FADE_M.y, far);
     let pixel = 2.0 * far / (view.clip_from_view[1][1] * view.viewport.w);
     // From afar fewer grains are drawn, or they would pile up into a wall.
-    if grain && own.z > pow(min(FULL_PIXEL_M / pixel, 1.0), 0.65) {
+    if grain && own.z > pow(min(FULL_PIXEL_M / pixel, 1.0), 0.65) * mix(0.9, 0.45, share) {
         return out;
     }
     let speed = length(step) / 0.03;
@@ -235,7 +239,7 @@ fn vertex(@location(0) corner: vec3<f32>) -> Varyings {
         // Narrow and long at the lip, wider and thinner on the way down.
         half_wide = mix(0.025, 0.060, r2.w) * (1.0 + 5.0 * torn);
         half_long = half_wide * mix(1.0, mix(7.0, 3.0, torn), seen);
-        opacity *= VEIL_OPACITY * mix(1.0, 0.30, torn) * mix(0.4, 1.0, r.w) * smoothstep(0.4, 2.0, far);
+        opacity *= VEIL_OPACITY * mix(1.0, 0.20, torn) * mix(0.4, 1.0, r.w) * smoothstep(0.4, 2.0, far);
     }
     let world = at + line * (corner.x * half_long) + side * (corner.y * half_wide);
     let cos1 = dot(-eye, fall.way1.xyz);
@@ -247,7 +251,7 @@ fn vertex(@location(0) corner: vec3<f32>) -> Varyings {
     let ground = sun1 * max(fall.way1.y, 0.0) + sun2 * max(fall.way2.y, 0.0) + fall.soft.rgb;
     let onward = saturate(max(phase(cos1, 0.55), phase(cos2, 0.55)) / phase(0.9, 0.55));
     let open = fall.sun1.rgb * max(fall.way1.y, 0.0) + fall.sun2.rgb * max(fall.way2.y, 0.0);
-    let light = ground * mix(LEAST_LIGHT, 1.0, onward) + open * fall.colour.rgb * THROWN_BACK;
+    let light = ground * mix(LEAST_LIGHT, 1.0, onward) + open * mix(vec3<f32>(1.0), fall.colour.rgb, 0.4) * THROWN_BACK;
     out.light = vec4<f32>(fall.colour.rgb * light * mix(0.85, 1.0, r2.x), opacity);
     out.at = vec4<f32>(corner.xy, select(0.0, 1.0, grain), dot(at - view.world_position, -view.world_from_view[2].xyz));
     out.grit = corner.xy * vec2<f32>(half_long, half_wide) / max(0.018, 2.0 * pixel) + r2.yz * 200.0;

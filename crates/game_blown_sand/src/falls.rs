@@ -51,6 +51,9 @@ struct Stream {
     /// The height of the ground it lands on.
     ground: f32,
     strength: f32,
+    /// The stream above that this one carries on, and the seconds that one
+    /// needs to fall.
+    after: Option<(usize, f32)>,
     /// The share of each sun that reaches it at the lip, half way and at the
     /// ground.
     lit: [Vec3; 2],
@@ -88,6 +91,7 @@ pub(crate) fn build(scene: &LoadedScene, _: vfs::Game) -> Option<Arc<dyn Any + S
                 to,
                 ground,
                 strength: number(stream, "strength").unwrap_or(1.0).clamp(0.0, 4.0),
+                after: number(stream, "after").map(|above| (above as usize, 0.0)),
                 lit: [Vec3::ONE; 2],
             })
         })
@@ -98,6 +102,17 @@ pub(crate) fn build(scene: &LoadedScene, _: vfs::Game) -> Option<Arc<dyn Any + S
     }
     if streams.is_empty() {
         return None;
+    }
+    // A stream can carry on only one that stands before it in the file.
+    let speed = set("speed", 5.0, 1.0, 20.0);
+    for n in 0..streams.len() {
+        streams[n].after = (streams[n].after)
+            .filter(|(above, _)| (1..=n).contains(above))
+            .map(|(above, _)| {
+                let above = above - 1;
+                let fall = streams[above].from.z.min(streams[above].to.z) - streams[above].ground;
+                (above, fall / speed + 0.45)
+            });
     }
     let rooms = distance::area::rooms(&scene.rooms, &scene.models, &scene.area_data, &|_| None);
     let tops = match &rooms {
@@ -114,7 +129,7 @@ pub(crate) fn build(scene: &LoadedScene, _: vfs::Game) -> Option<Arc<dyn Any + S
         for stream in &mut streams {
             stream.lit = ways.map(|way| {
                 way.map_or(Vec3::ZERO, |way| {
-                    Vec3::from_array([0.05, 0.5, 0.95].map(|share: f32| {
+                    Vec3::from_array([0.0, 0.5, 0.95].map(|share: f32| {
                         let seen = [0.1, 0.3, 0.5, 0.7, 0.9].iter().filter(|across| {
                             let mut at = stream.from.lerp(stream.to, **across);
                             at.z += (stream.ground - at.z) * share + 0.15;
@@ -134,7 +149,7 @@ pub(crate) fn build(scene: &LoadedScene, _: vfs::Game) -> Option<Arc<dyn Any + S
         strength: set("strength", 1.0, 0.0, 4.0),
         rhythm_s: set("rhythm_s", 17.0, 4.0, 300.0),
         gust: set("gust", 0.6, 0.0, 2.0),
-        speed: set("speed", 5.0, 1.0, 20.0),
+        speed,
         spread_m: set("spread_m", 0.35, 0.0, 3.0),
         dust: set("dust", 1.0, 0.0, 4.0),
     }))
@@ -188,10 +203,17 @@ fn runs(falls: &AreaFalls, seconds: f32, gust: Option<(SandGust, f32)>) -> Vec<[
     for moment in 0..MOMENTS {
         let ago = moment as f32 * MOMENT_S;
         let calm = rhythm(falls.streams.len(), seconds - ago, falls.rhythm_s);
-        for ((out, stream), calm) in out.iter_mut().zip(&falls.streams).zip(calm) {
+        for (n, stream) in falls.streams.iter().enumerate() {
+            // A stream that carries on another runs as that one did when its
+            // sand left the lip.
+            let (from, later) = stream.after.unwrap_or((n, 0.0));
+            let calm = match stream.after {
+                Some(_) => rhythm(falls.streams.len(), seconds - ago - later, falls.rhythm_s)[from],
+                None => calm[n],
+            };
             let at = stream.from.midpoint(stream.to).truncate();
-            let blows = gust.map_or(0.0, |(gust, now)| gust.strength(at, now - ago));
-            out[moment] = (calm + falls.gust * blows).min(1.3);
+            let blows = gust.map_or(0.0, |(gust, now)| gust.strength(at, now - ago - later));
+            out[n][moment] = (calm + falls.gust * blows).min(1.3);
         }
     }
     out

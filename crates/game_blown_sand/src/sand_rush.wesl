@@ -59,6 +59,9 @@ struct Rush {
     // xy from where to where the sand ends beside and behind the open ground, zw
     // from where to where the strip to the right of the wind gets calm, in metres.
     calm: vec4<f32>,
+    // xy a place in game space where no sand flies, zw how far from it the sand
+    // starts and is all there, in metres.
+    still: vec4<f32>,
     look: FlyingSandLook,
 }
 
@@ -301,7 +304,8 @@ fn left_down_wind(game: vec2<f32>) -> f32 {
     let far = smoothstep(rush.calm.x, rush.calm.y, length(at)) * smoothstep(-35.0, -12.0, at.x);
     // A rise before something large would keep a strip of dust along it.
     let rise = smoothstep(rush.calm.z, rush.calm.w, -at.y) * smoothstep(-6.0, 5.0, at.x);
-    return (1.0 - far) * (1.0 - rise);
+    let open = smoothstep(rush.still.z, rush.still.w, distance(game, rush.still.xy));
+    return (1.0 - far) * (1.0 - rise) * open;
 }
 
 struct Parted {
@@ -835,7 +839,9 @@ fn stream(clip: vec4<f32>) -> vec4<f32> {
         let hit = view.world_position + ray * end;
         let floor_z = land_at(vec2<f32>(hit.x, -hit.z)).x;
         let up = select(max(hit.y - floor_z, 0.0), 0.0, on_ground);
-        if floor_z > NO_LAND && up < 2.0 * FOOT_M {
+        // The land map is seen from above. Under a roof, such as in a cave, it holds
+        // the roof, and no sand of the gust runs there.
+        if floor_z > NO_LAND && hit.y > floor_z - 0.5 && up < 2.0 * FOOT_M {
             let down = max(-ray.y, 0.05);
             // From a low camera the ground would lie behind a wall of fog.
             let way = min((2.0 * FOOT_M - up) / down, select(2.4, 1.3, on_ground));
