@@ -184,14 +184,31 @@ fn land_at(game: vec2<f32>) -> vec4<f32> {
 // ends there (`Land::of` in `rush.rs`). Without it the sand would stop at the
 // map's cells, in steps.
 fn gentle(game: vec2<f32>) -> f32 {
-    let e = land_at(game + vec2<f32>(0.75, 0.0)).x;
-    let w = land_at(game - vec2<f32>(0.75, 0.0)).x;
-    let n = land_at(game + vec2<f32>(0.0, 0.75)).x;
-    let s = land_at(game - vec2<f32>(0.0, 0.75)).x;
-    if min(min(e, w), min(n, s)) <= NO_LAND {
+    let here = land_at(game).x;
+    if here <= NO_LAND {
         return 0.0;
     }
-    return 1.0 - smoothstep(0.45, 0.70, length(vec2<f32>(e - w, n - s)) / 1.5);
+    // Flat sand beside a rock or a wreck keeps its foot. On a rise the land map
+    // ends where the slope gets too steep, so there it thins out sooner.
+    var steep = vec2<f32>(0.0);
+    var starts = 0.45;
+    var gone = vec2<f32>(0.0);
+    for (var n = 0; n < 4; n++) {
+        let way = select(vec2<f32>(0.0, 0.75), vec2<f32>(0.75, 0.0), n < 2) * select(-1.0, 1.0, n % 2 == 0);
+        let there = land_at(game + way).x;
+        if there > NO_LAND {
+            let rise = abs(there - here) / 0.75;
+            steep = max(steep, select(vec2<f32>(0.0, rise), vec2<f32>(rise, 0.0), n < 2));
+        } else {
+            starts = 0.18;
+            gone += select(vec2<f32>(0.0, 1.0), vec2<f32>(1.0, 0.0), n < 2);
+        }
+    }
+    // A spot with no land on two opposite sides is a scrap of a steep slope.
+    if max(gone.x, gone.y) > 1.5 {
+        return 0.0;
+    }
+    return 1.0 - smoothstep(starts, starts + 0.25, length(steep));
 }
 
 // Metres along and across the wind from the ripples' centre.
