@@ -70,6 +70,11 @@ pub struct SceneSky {
 }
 
 impl SceneSky {
+    /// The stencil of the first sun.
+    pub fn stencil(&self) -> Option<&crate::sky_file::Stencil> {
+        self.file.as_ref()?.stencil()
+    }
+
     /// What of the sky file the shown bake was not made for.
     pub fn misfit(&self) -> Option<String> {
         self.record.as_ref()?.misfit(self.file.as_deref()?)

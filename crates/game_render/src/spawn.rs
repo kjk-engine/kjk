@@ -256,7 +256,7 @@ impl Plugin for ScenePlugin {
                 sync_lighting_mode_materials,
                 build_cutouts,
                 (retire_blades, draw_blades).chain().in_set(BladesDrawn),
-                update_tile_lights,
+                (turn_sun_stencil, update_tile_lights).chain(),
             )
                 .after(bevy::transform::TransformSystems::Propagate)
                 .before(bevy::asset::AssetEventSystems),
@@ -5479,6 +5479,8 @@ pub(crate) fn activate_area(
         let rt_direct_before = kjk_game::render_options::rt_direct_in_shaders();
         let compute_shadows_before = kjk_game::render_options::compute_shadow_rays_in_shaders();
         kjk_game::light_mode::note_scene_mode(loaded.lighting_mode);
+        let stencil_before = kjk_game::light_mode::sun_stencil_in_shaders();
+        kjk_game::light_mode::note_sun_stencil(loaded.sky.stencil().is_some());
         if let Some(lighting) = state.lighting_mode.as_deref() {
             let traced = state.ray_queries.as_deref().is_some_and(|q| q.traced);
             let active_visual = kjk_game::visual_settings::active(state.visual_settings.as_deref());
@@ -5506,6 +5508,7 @@ pub(crate) fn activate_area(
             kjk_game::render_options::set_compute_shadow_rays_in_shaders(compute_shadows);
         }
         if kjk_game::light_mode::in_shaders() != fitted_before
+            || kjk_game::light_mode::sun_stencil_in_shaders() != stencil_before
             || kjk_game::render_options::rt_direct_in_shaders() != rt_direct_before
             || kjk_game::render_options::compute_shadow_rays_in_shaders() != compute_shadows_before
         {
@@ -5921,6 +5924,50 @@ impl Picked {
             "combat": self.combat,
             "combat_lights": fights.collect::<Vec<_>>(),
         })
+    }
+}
+
+/// Puts the first sun's stencil where its mesh is now, turned as it is turned
+/// from its rest. It runs once the meshes have their places of this frame.
+fn turn_sun_stencil(
+    sky: Res<kjk_game::sky_now::SkyNow>,
+    scenes: Option<Res<ActiveScenes>>,
+    rooms: Query<(&SceneModel, &GlobalTransform), With<RoomOf>>,
+    places: Query<&GlobalTransform>,
+    mut area: ResMut<kjk_game::lights::AreaLights>,
+    mut buffers: ResMut<Assets<ShaderBuffer>>,
+) {
+    let now = sky.file().and_then(|file| {
+        let stencil = file.stencil()?;
+        let (place, rest) = rooms.iter().find_map(|(model, root)| {
+            let placed = scenes
+                .as_deref()?
+                .scene_of(model.cell)?
+                .models
+                .get(model.index)?;
+            let node = (placed.ir.nodes.iter())
+                .position(|node| node.name.eq_ignore_ascii_case(&stencil.mesh))?;
+            let rest = root.to_matrix() * to_mat4(&placed.ir.nodes[node].world);
+            Some((places.get(*model.nodes.get(node)?).ok()?, rest))
+        })?;
+        let turned = (place.to_matrix() * rest.inverse()).transform_vector3(Vec3::X);
+        let width = file.shadow_width.unwrap_or(0.0);
+        let four = |numbers: [f64; 4]| Vec4::from_array(numbers.map(|number| number as f32));
+        Some([
+            place.translation().extend(turned.z.atan2(turned.x)),
+            four([
+                stencil.blades,
+                stencil.reach,
+                stencil.hub_half_width,
+                stencil.half_width,
+            ]),
+            four([stencil.hub, stencil.widest_from, stencil.opening, width]),
+        ])
+    });
+    let now = now.unwrap_or_default();
+    if area.0.stencil != now {
+        area.0.stencil = now;
+        area.upload(&mut buffers);
     }
 }
 

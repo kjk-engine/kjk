@@ -45,6 +45,28 @@ pub struct Light {
     /// far from the middle it falls to half, in widths of the disc.
     pub glow: f64,
     pub glow_widths: f64,
+    /// The fan it shines through (`[sun.stencil]`).
+    pub stencil: Option<Stencil>,
+}
+
+/// A fan in a round opening, which a light shines through. The shader works
+/// its shadow out from these numbers, in metres. Its middle and its turn are
+/// those of the mesh.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Stencil {
+    /// The node of the room's mesh that turns.
+    pub mesh: String,
+    pub blades: f64,
+    /// How far the blades reach from the middle.
+    pub reach: f64,
+    /// Half a blade's width at the hub, and at its widest.
+    pub hub_half_width: f64,
+    pub half_width: f64,
+    pub hub: f64,
+    /// How far from the middle the blades are at their widest.
+    pub widest_from: f64,
+    /// The radius of the opening. No light passes outside it.
+    pub opening: f64,
 }
 
 impl Light {
@@ -391,6 +413,11 @@ impl Sky {
         Ok(sky)
     }
 
+    /// The stencil of the first sun, the only one the shader draws.
+    pub fn stencil(&self) -> Option<&Stencil> {
+        self.lights.first()?.stencil.as_ref()
+    }
+
     /// The numbers `kjk detail-bake --sun` takes: the first light's way and
     /// colour, the soft light, the second light, and the width. None for a
     /// sky that gives no light at all.
@@ -409,6 +436,7 @@ impl Sky {
             halo_widths: 1.0,
             glow: 0.0,
             glow_widths: 1.0,
+            stencil: None,
         };
         let first = self.lights.first().unwrap_or(&dark);
         let mut numbers = Vec::new();
@@ -627,6 +655,7 @@ fn light(table: &Table, key: &str, moon: bool) -> Result<Light, String> {
         halo_widths: 0.5,
         glow: 0.02,
         glow_widths: 2.0,
+        stencil: None,
     };
     keys.number("size_deg", &mut light.size_deg, 0.0..=60.0)?;
     keys.number("brightness", &mut light.brightness, 0.0..=1000.0)?;
@@ -639,8 +668,36 @@ fn light(table: &Table, key: &str, moon: bool) -> Result<Light, String> {
     keys.number("halo_widths", &mut light.halo_widths, 0.01..=20.0)?;
     keys.number("glow", &mut light.glow, 0.0..=1.0)?;
     keys.number("glow_widths", &mut light.glow_widths, 0.01..=40.0)?;
+    if keys.get("stencil").is_some() {
+        light.stencil = Keys::of(table, "stencil")?.map(stencil).transpose()?;
+    }
     keys.done()?;
     Ok(light)
+}
+
+fn stencil(keys: Keys) -> Result<Stencil, String> {
+    let mesh = (keys.get("mesh").and_then(Item::as_str))
+        .ok_or("a [sun.stencil] has no `mesh`, the node of the fan")?;
+    let metres = |key: &str| {
+        (keys.get(key).and_then(number))
+            .filter(|value| (0.01..=100.0).contains(value))
+            .ok_or_else(|| format!("a [sun.stencil] has no `{key}` from 0.01 to 100"))
+    };
+    let stencil = Stencil {
+        mesh: mesh.to_string(),
+        blades: metres("blades")?.round().max(1.0),
+        reach: metres("reach")?,
+        hub_half_width: metres("hub_half_width")?,
+        half_width: metres("half_width")?,
+        hub: metres("hub")?,
+        widest_from: metres("widest_from")?,
+        opening: metres("opening")?,
+    };
+    keys.done()?;
+    if stencil.widest_from <= stencil.hub {
+        return Err("[sun.stencil] `widest_from` is not over `hub`".into());
+    }
+    Ok(stencil)
 }
 
 fn number(item: &Item) -> Option<f64> {
