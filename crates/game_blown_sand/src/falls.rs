@@ -203,7 +203,7 @@ fn runs(falls: &AreaFalls, seconds: f32, gust: Option<(SandGust, f32)>) -> Vec<[
     for moment in 0..MOMENTS {
         let ago = moment as f32 * MOMENT_S;
         let calm = rhythm(falls.streams.len(), seconds - ago, falls.rhythm_s);
-        for (n, stream) in falls.streams.iter().enumerate() {
+        for (n, (out, stream)) in out.iter_mut().zip(&falls.streams).enumerate() {
             // A stream that carries on another runs as that one did when its
             // sand left the lip.
             let (from, later) = stream.after.unwrap_or((n, 0.0));
@@ -213,7 +213,7 @@ fn runs(falls: &AreaFalls, seconds: f32, gust: Option<(SandGust, f32)>) -> Vec<[
             };
             let at = stream.from.midpoint(stream.to).truncate();
             let blows = gust.map_or(0.0, |(gust, now)| gust.strength(at, now - ago - later));
-            out[n][moment] = (calm + falls.gust * blows).min(1.3);
+            out[moment] = (calm + falls.gust * blows).min(1.3);
         }
     }
     out

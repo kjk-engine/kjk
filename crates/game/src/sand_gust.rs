@@ -183,7 +183,7 @@ impl SandGust {
             sand_ends_m: calm(table.sand_ends_m),
             crests_end_m: calm(table.crests_end_m),
             calm_side_m: calm(table.calm_side_m),
-            still_at: Vec2::from_array(table.still_at.unwrap_or_default()),
+            still_at: table.still_at.map_or(Vec2::ZERO, Vec2::from_array),
             still_m: match table.still_at {
                 Some(_) => Vec2::from_array(table.still_m),
                 None => Vec2::new(-2.0, -1.0),
