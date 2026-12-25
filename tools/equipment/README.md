@@ -119,6 +119,9 @@ designs, and `python item_list.py open` lists the ones that are not finished.
 - `suit_folds` makes the folds of trousers and sleeves. `{"seconds": 0.9, "loose": 2.3}` gives cloth that hangs loosely.
   `{"soft": 22}` evens out the places where the cloth folds over itself, over 22 millimetres. A height cannot show such a fold. Without the
   entry it becomes a hard edge, such as above the elbow of a wide sleeve.
+  `{"tilt": 20}` lets no fold stand steeper than about 20 degrees. A steep side of a fold turns away from the light, so on cloth that sits
+  close it looks like a dark stripe. Wide sleeves can have about 24, trousers 5 to 20 and a tight shirt about 11.
+  `loose` and `tilt` can also have a number for each limb, such as `{"tilt": {"trunk": 11, "thigh": 5, "shin": 5}}`.
   `{"inside": 4}` holds the cloth where it lies 4 mm or more inside the body. An original with an open armhole needs it, because the cover of
   the hole lies deep in the armpit, and the folds would push it out in patches.
 - In the smallest mesh the suit lies 11 mm lower near plates, pads and layers, so that it stays below them. Where no such part is near, it
@@ -220,6 +223,20 @@ A material in an outfit file can have these numbers for its wear.
 - `stained` covers whole faces of hard plates with dull grey and brown patches of 1 to 6 centimetres, with more of them on the legs.
   The usual value is 0, which gives clean faces. H1 has 1 on its white plates, because the plates of its original are stained like that.
   Compare the median brightness of the plates with the original before you change the colour of a plate.
+- `rubbed` from 0 to 1 gives old paint pale edges, torn pale patches and long scratches. `rubbed_colour` is the colour of the pale places.
+  The backpack of the soldier (BL) has 0.75.
+- `faded` from 0 to 1 makes cloth and leather paler where the sun and long wear reach them. These places are the thighs, the
+  seat, the shoulders and the upper back. `faded_colour` is the colour of worn places. `seat` from 0 to 1 makes the seat paler than the
+  rest. The trousers of the scoundrel (BS) have 0.8 for the man and 0.7 for the woman.
+- `creases` adds fine creases where the body bends, for cloth that sits close. A usual value is 1, and the denim of the scout (BM) has 1.5.
+- `crests` says how much lighter the crests of large folds are painted. The usual value is 1. A small value such as 0.2 keeps large folds
+  from looking like painted stripes.
+- `threads` says how strongly the bundles of threads differ from each other. The usual value is 1, and denim has 3 to 4.
+- `dyed` from 0 to 1 keeps trousers darker where nothing rubs them. These places are the crotch, the sides of the legs, the backs of the
+  knees and the cloth below the belt. It works well together with `faded`.
+- `clouds` from 0 to 1 gives leather large soft dark clouds, about 15 cm wide. The red jacket of the scoundrel (BS) has them.
+- `soiled` from 0 to 1 rubs brown earth into the knees and shins of trousers.
+- `dry` is the colour of the pale places of `stains` on leather. Leather with a strong colour, such as a red jacket, turns grey there without it.
 
 ## The other looks of a design
 

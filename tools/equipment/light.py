@@ -227,6 +227,12 @@ def make(name: str) -> dict:
     for k, x in enumerate(names):
         for i, times in enumerate(more.get(x, more.get(x[:-2], ()))):
             closed[i][point_part(m) == k] *= times
+    # The suit of an armor can ask for the same with "suit_bends". When an arm goes up, the long triangles below the armpit of a coarse suit fold
+    # over, and one looks into the suit. "suit_bends": [2.5, 1] took these holes of the armor `h_f` from 0.114 % to 0.027 % in the middle mesh.
+    if "suit_bends" in outfit:
+        closed = [x.copy() for x in closed]
+        for x, times in zip(closed, np.resize(outfit["suit_bends"], 2)):
+            x[point_part(m) < 0] *= times
     if "merge" in m:
         f = solid(m["merge"][f])
     # Garments with many thin parts tell how much each part may lose.

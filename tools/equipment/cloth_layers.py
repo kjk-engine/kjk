@@ -1520,7 +1520,9 @@ def hard_ware(o: dict, s: fine.Surface, side: str, pile: Pile, hoop: Hoop) -> No
         m = hoop.band(p, charts_of[k], s) if p.p.get("ring") else crisp(p, charts_of[k], s, over, n, height) if small else build.plate(p, charts_of[k], s, over, n, height)
         forms[p.name] = form_of(m, s, over, n, tops[p.name], build.slope(build.width(p.p))[0][-1] if build.crisp(p.p) else p.p["round"] / 1000)
         m.pop("face_points")
-        pile.add(p.name, p.p["material"], m, bones[k], bool(p.p["hard"]), (below + tag if below and below + tag in tops else below) if below else "")
+        # A part may ask for a more exact form in the light meshes with `worth`, like the layers below it.
+        own = {"worth": p.p["worth"]} if "worth" in p.p else {}
+        pile.add(p.name, p.p["material"], m, bones[k], bool(p.p["hard"]), (below + tag if below and below + tag in tops else below) if below else "", **own)
 
 
 def make(name: str, o: dict, keep: dict | None = None) -> dict:

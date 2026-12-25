@@ -162,6 +162,16 @@ def only(o: dict, areas: list, go, legs: float = 0.0, sleeve: float = 0.0):
 # ------------------------------------------------ the skirt
 
 
+def hull(at: np.ndarray, r: np.ndarray) -> np.ndarray:
+    """The smallest line without a hollow that lies nowhere below `r`."""
+    keep = []
+    for k in range(len(at)):
+        while len(keep) > 1 and (r[keep[-1]] - r[keep[-2]]) * (at[k] - at[keep[-2]]) <= (r[k] - r[keep[-2]]) * (at[keep[-1]] - at[keep[-2]]):
+            keep.pop()
+        keep.append(k)
+    return np.interp(at, at[keep], r[keep])
+
+
 class Gown:
     """A closed skirt on a map of the angle and the height. Its form comes from the original, and its pleats are new."""
 
@@ -182,12 +192,17 @@ class Gown:
         w = 1 / (d + 0.01) ** 2
         got = ((np.r_[r, r][i] * w).sum(1) / w.sum(1)).reshape(uu.shape)
         got = ndimage.gaussian_filter(got, (4, 4), mode=("wrap", "nearest"))
+        # The skirt may be narrower than the original at its hem, by `narrow` millimetres on each side.
+        got = got - p.get("narrow", 0) / 1000 * STEP(0.0, 1.0, (self.top - self.gy) / (self.top - self.hem))
         # The legs need room.
         lu, lr = self.polar(legs)
         inner = np.zeros_like(got)
         on = (legs[:, 1] > self.gy[0]) & (legs[:, 1] < self.gy[-1])
         np.maximum.at(inner, (np.round(lu[on] / 3).astype(int) % 120, np.round((legs[on, 1] - self.gy[0]) / 0.01).astype(int).clip(0, len(self.gy) - 1)), lr[on])
         got = np.maximum(got, np.where(inner > 0, ndimage.maximum_filter(inner, 5, mode=("wrap", "nearest")) + p.get("room", 12) / 1000, 0))
+        # Heavy cloth hangs in a straight line over a hollow, so no place lies further in than the line between two others.
+        if p.get("straight"):
+            got = np.array([hull(self.gy, r) for r in got])
         # The upper end lies behind the band of the vest, and the cloth comes out from there.
         near = band[band[:, 1] < band[:, 1].min() + 0.03]
         bu, br = self.polar(near)
@@ -408,12 +423,69 @@ class Cowl:
                 out += share * tall / 1000 * np.where(q < 0, np.exp(-((q / 0.55) ** 2)), np.exp(-((q / 1.25) ** 2)))
         return out
 
+    GRID, BOX = 0.005, np.array([[-0.33, 1.15, -0.24], [0.33, 1.66, 0.22]])
+
+    def around(self):
+        """The distance to the body in a grid, less the room between the body and the cowl."""
+        w, p, grid, box = self.w, self.p, self.GRID, self.BOX
+        near = drape.Solid(w.skin.v, w.skin.f, grid=grid, box=box, whole_box=True).field
+        # `room` is one number, or a list of heights and numbers. With a list the cowl can lie wide on the shoulders and close to the neck.
+        room = np.array([[0, p.get("room", 16)]] if np.isscalar(p.get("room", 16)) else p["room"], float)
+        y = box[0][1] + grid * np.arange(near.shape[1])
+        skin, near = near, near - np.interp(y, room[:, 0] / 100, room[:, 1] / 1000)[None, :, None]
+        if "stand" in p:
+            # Above this height the cowl is a standing collar. It keeps the form of the neck there and leans with the neck, but it does not
+            # follow the skin forward under the chin.
+            j, k = cl.joints(w.side), int(np.searchsorted(y, p["stand"] / 100))
+            lean = (j["head"] - j["neck"])[2] / (j["head"] - j["neck"])[1]
+            # Only the front needs this. At the sides the cut at this height still holds the slope of the shoulders, and a collar with that
+            # form would stand out as a shelf there and tear.
+            across, deep = (box[0][n] + grid * np.arange(near.shape[n]) for n in (0, 2))
+            side = STEP(50, 85, np.abs(np.degrees(np.arctan2(across[:, None], deep[None] - self.neck[2]))))
+            for i in range(k + 1, len(y)):
+                stand = np.minimum(ndimage.shift(near[:, k], (0, lean * (i - k)), order=1, mode="nearest"), skin[:, i] - 0.004)
+                near[:, i] = stand * (1 - side) + near[:, i] * side
+        return near
+
+    def taut(self, x, f, below: list, span: float):
+        """Lays the sheet over everything below it as heavy cloth lies, which spans a hollow and does not show each plate. The body and the
+        sheets below become one form, all hollows of it that are narrower than `span` metres are filled, and each point moves out to that form."""
+        grid, box = self.GRID, self.BOX
+        near = self.around()
+        at = np.stack(np.meshgrid(*(box[0][k] + grid * np.arange(near.shape[k]) for k in range(3)), indexing="ij"), -1)
+        for g, h, room in below:
+            near = np.minimum(near, core.B.cKDTree(g[np.unique(h)]).query(at, distance_upper_bound=0.15, workers=2)[0].clip(max=0.15) - room)
+        # The grid has to be wider than the span, or the filling would stop at its edge.
+        wide = int(span / grid) + 2
+        near = np.pad(near, wide, mode="edge")
+        form = np.minimum(near, span - (ndimage.distance_transform_edt(near < span) - 0.5) * grid)
+        steps, one = np.arange(0, 0.08, 0.002), np.arange(len(x))
+
+        def out(x, n, form):
+            """How far each point has to go along `n` to leave the form for the first time. Later the way could enter the filled hollow between
+            the shoulder and the head."""
+            value = np.stack([ndimage.map_coordinates(form, ((x + n * t - box[0]) / grid + wide).T, order=1, mode="nearest") for t in steps], 1)
+            inside = value < 0
+            gone = ~inside & (np.cumsum(inside, 1) > 0)
+            last = np.where(gone.any(1), np.argmax(gone, 1) - 1, np.where(inside.any(1), len(steps) - 1, 0))
+            here, after = value[one, last], value[one, np.minimum(last + 1, len(steps) - 1)]
+            # The exact place lies between two steps. Without this the cloth gets rings, like the lines of a map.
+            return np.where(inside.any(1), steps[last] + 0.002 * np.clip(here / np.minimum(here - after, -1e-9), 0, 1), 0.0)
+
+        n = core.unit(build.even(x, f, core.normals(x, f), 0.05))
+        x = x + n * fine.fair(out(x, n, ndimage.gaussian_filter(form, 0.012 / grid))[:, None], f, 0.012, v=x)
+        # A narrow peak can still stand out of the smooth form. Its whole surroundings rise with it, so that it leaves no knob in the cloth.
+        # `cover` cannot do this. It goes by the direction of the nearest triangle, and above the upper edge of a sheet that is wrong.
+        n = core.unit(build.even(x, f, core.normals(x, f), 0.03))
+        up = out(x, n, form)
+        up = np.array([up[i].max() for i in core.B.cKDTree(x).query_ball_point(x, 0.045)])
+        return x + n * fine.fair(up[:, None], f, 0.03, v=x)
+
     def sheet(self, size: float = 0.004):
         from skimage.measure import marching_cubes
 
-        w, p, grid = self.w, self.p, 0.005
-        box = np.array([[-0.33, 1.15, -0.24], [0.33, 1.66, 0.22]])
-        near = drape.Solid(w.skin.v, w.skin.f, grid=grid, box=box, whole_box=True).field - p.get("room", 16) / 1000
+        grid, box = self.GRID, self.BOX
+        near = self.around()
         span = 0.09
         far = span - (ndimage.distance_transform_edt(near < span) - 0.5) * grid
         x, f, _, _ = marching_cubes(ndimage.gaussian_filter(np.minimum(near, far), 0.010 / grid), 0.0)
@@ -425,6 +497,31 @@ class Cowl:
         x, f, _, _ = sh.cut(x, f, [], np.clip(self.inside(x), -0.05, 0.05), 1.5 * size, 1)
         x, f, _ = sh.biggest(x, f, [], 0.5)
         return sh.evenly(build.along(layout.rim_of(f), x, x, 0.015), f, size, 3)
+
+
+def lay_cowl(c: Cowl, plain, f, out: dict, names: list) -> dict:
+    """Lays the sheet of the cowl over the vest, the sleeves and the shoulder plates, and gives it its folds and its thickness."""
+    q = c.p
+    below, close = [], core.B.cKDTree(plain[::7]).query(out["v"], distance_upper_bound=0.09)[0] < 0.09
+    # The suit of the original can stand far off from our shoulders, so it counts as well.
+    for k, name in enumerate(["", *names], -1):
+        on = out["point_part"] == k
+        if name.startswith("glove") or not on.any() or (core.B.cKDTree(plain[::7]).query(out["v"][on][::5])[0] > 0.05).all():
+            continue
+        t = out["f"][(out["part"] == k) & (out["face"] == 0)]
+        t = t[close[t].all(1)]
+        if len(t):
+            below.append((*build.tidy(out["v"], t, [])[:2], q.get("clear", 2.0) / 1000 + q["thick"] / 2000))
+    if "taut" in q:
+        x = c.taut(plain, f, below, q["taut"] / 1000)
+    else:
+        x = cover(fine.fair(cover(plain, f, below), f, 0.012), f, below, rounds=3)
+    n = core.unit(build.even(x, f, core.normals(x, f), 0.012))
+    rim = sh.from_edge(x, f, 0.03)
+    x = x + n * (c.lift(plain) * (0.35 + 0.65 * STEP(0.0, 0.02, rim)))[:, None]
+    m = sh.thicken(x, f, q["thick"] / 1000, q["thick"] / 2200, source=plain)
+    m["pair"] = m["sheet"].copy()
+    return m
 
 
 # ------------------------------------------------ the whole garment
@@ -473,24 +570,7 @@ def layers(o: dict, out: dict, keep: dict) -> cl.Pile:
         q = p["cowl"]
         c = Cowl(w, q)
         plain, f = once("cowl", {k: a for k, a in q.items() if not k.startswith("folds") and k not in ("thick", "clear")}, c.sheet)
-        below, close = [], core.B.cKDTree(plain[::7]).query(out["v"], distance_upper_bound=0.09)[0] < 0.09
-        # The suit of the original can stand far off from our shoulders, so it counts as well.
-        for k, name in enumerate(["", *names], -1):
-            on = out["point_part"] == k
-            if name.startswith("glove") or not on.any() or (core.B.cKDTree(plain[::7]).query(out["v"][on][::5])[0] > 0.05).all():
-                continue
-            t = out["f"][(out["part"] == k) & (out["face"] == 0)]
-            t = t[close[t].all(1)]
-            if len(t):
-                below.append((*build.tidy(out["v"], t, [])[:2], q.get("clear", 2.0) / 1000 + q["thick"] / 2000))
-        x = cover(plain, f, below)
-        x = cover(fine.fair(x, f, 0.012), f, below, rounds=3)
-        n = core.unit(build.even(x, f, core.normals(x, f), 0.012))
-        rim = sh.from_edge(x, f, 0.03)
-        x = x + n * (c.lift(plain) * (0.35 + 0.65 * STEP(0.0, 0.02, rim)))[:, None]
-        m = sh.thicken(x, f, q["thick"] / 1000, q["thick"] / 2200, source=plain)
-        m["pair"] = m["sheet"].copy()
-        pile.add("cowl", "cowl", m)
+        pile.add("cowl", "cowl", lay_cowl(c, plain, f, out, names))
     for m in pile.rows:
         m.pop("face_points", None)
         m.pop("sheet", None)

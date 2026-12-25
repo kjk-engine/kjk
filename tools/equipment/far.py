@@ -529,7 +529,7 @@ def there_try(spec: dict) -> dict:
     for name, data in spec["files"].items():
         for path in [box / name] + [x / name for x in (tools, tools / "outfits") if (x / name).is_file()]:
             path.write_bytes(base64.b64decode(data))
-    env = os.environ | {"PYTHONUTF8": "1", "WINEDEBUG": "-all", "WINEPREFIX": str(ROOT / "wine"), "LD_LIBRARY_PATH": "/usr/lib64-nvidia", "TOOLS": str(tools), "EQ": str(HOME / E), "PYTHONPATH": str(tools), "PATH": f"{PYTHON.parent}:{os.environ['PATH']}", "EQUIPMENT_BUILD": str(box / "build"), "OMP_NUM_THREADS": "1" if CARD else "2", "OPENBLAS_NUM_THREADS": "1"}
+    env = os.environ | {"PYTHONUTF8": "1", "WINEDEBUG": "-all", "WINEPREFIX": str(ROOT / "wine"), "LD_LIBRARY_PATH": "/usr/lib64-nvidia", "TOOLS": str(tools), "EQ": str(HOME / E), "PYTHONPATH": str(tools), "PATH": f"{PYTHON.parent}:{os.environ['PATH']}", "EQUIPMENT_BUILD": str(box / "build"), "OMP_NUM_THREADS": "1", "OPENBLAS_NUM_THREADS": "1"}
     env.pop("MPLBACKEND", None)
     with place(TRIES if CARD else 5, "try"):          # the larger number is for a machine that does nothing else
         code = subprocess.run(["bash", spec["job"]], cwd=box, env=env, stderr=subprocess.STDOUT).returncode

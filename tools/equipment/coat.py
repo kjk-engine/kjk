@@ -248,7 +248,8 @@ class Coat:
     def hood(self, x):
         """The place on the hood as it looks from behind: 0 at its upper middle, and 1 at its rounded lower edge."""
         wide, deep, middle = (k / 1000 for k in self.p["shawl"]["hood"])
-        a = np.abs(x[:, 0]) / wide
+        # The middle is rounded over 1 cm. Otherwise the folds and the point get a sharp crease there.
+        a = (np.sqrt(x[:, 0] ** 2 + 0.01**2) - 0.01) / wide
         b = np.maximum(middle - x[:, 1], 0) / deep
         k = self.p["shawl"].get("round", 2.4)
         return (a**k + b**k) ** (1 / k)

@@ -120,9 +120,26 @@ def soil(c, i, p):
     c.mix(i, 0.34 * dirt * ramp(rubs, 0.68, 0.92) * ramp(c.noise(i, 0.05, 96, 3, 2.0), 0.58, 0.85), (0.10, 0.095, 0.085), 0.50, None)
 
 
+def rubbed(c, i, p):
+    """Old paint that straps, walls and weather have rubbed pale. The pale places lie along the edges and in torn patches with streaks that
+    run up and down. `rubbed` from 0 to 1 says how much, and `rubbed_colour` gives them another colour."""
+    much = p.get("rubbed", 0.0)
+    if not much:
+        return
+    patch, broad, small = c.noise(i, 0.045, 121, 4, 2.2), c.noise(i, 0.12, 122, 3, 2.0), c.noise(i, 0.0035, 123, 3, 2.0)
+    streak = torch.maximum(c.streaks(i, 0.0026, 0.055, 88, 124), c.streaks(i, 0.0020, 0.032, 72, 125))
+    border = 0.7 * ramp(c.inward[i], 0.022, 0.0) + 0.6 * c.edge(0.004, 10.0, 70.0)[i]
+    where = 0.42 * patch + 0.30 * broad + 0.24 * border
+    pale = lin(p.get("rubbed_colour", (0.72, 0.70, 0.58)))
+    # A thin haze lies around the worn places. In their middle, many short streaks show the pale ground.
+    c.mix(i, much * 0.16 * ramp(where, 0.42, 0.66), pale, 0.62, 0.0)
+    c.mix(i, much * 0.85 * ramp(where + 0.42 * (streak - 0.55) + 0.30 * (small - 0.5), 0.60, 0.72), pale, 0.62, 0.0)
+
+
 def plate(c, i, p):
     shell(c, i, p)
     stains(c, i, p)
+    rubbed(c, i, p)
     soil(c, i, p)
     scratches(c, i, p)
     weather(c, i, p)
@@ -206,9 +223,96 @@ def bends(c, i):
     return out
 
 
+def creased(c, i, deep: float, where, seed: int):
+    """Fine creases of cloth that sits close. They run around the limb and are about 7 mm wide and 7 cm long. They are read from the place in space
+    and not from a chart, so they have no step where a chart is cut open, such as at the back of a leg."""
+    import charts
+    from canvas import raw_noise
+
+    x, count = c.pos[i], len(charts.LIMBS)
+    w1, w2 = c.noise(i, 0.05, seed, 2) - 0.5, c.noise(i, 0.07, seed + 1, 2) - 0.5
+    along, side, arm = x[:, 1].clone(), x[:, 0].clone(), torch.zeros(len(i), dtype=torch.bool, device=i.device)
+    for k in range(2 * count):          # legs and trunk stand upright, and an arm has a direction of its own
+        j = torch.nonzero((c.limb[i] == k) & (c.part[i] < 0))[:, 0] if "arm" in charts.LIMBS[k % count] else []
+        if len(j) > 9:
+            q = x[j] - x[j].mean(0)
+            way = torch.linalg.eigh(q.T @ q)[1][:, 2]
+            along[j], side[j], arm[j] = q @ way, q @ torch.linalg.cross(way, T([0.0, 0.0, 1.0])), True
+    out = torch.zeros(len(i), device=i.device)
+    for k, (slope, wide, long, share) in enumerate(((0.16, 0.0072, 0.075, 1.0), (-0.22, 0.0084, 0.065, 0.9), (0.04, 0.0050, 0.050, 0.5))):
+        q = torch.stack([(along + slope * side + 0.022 * w1) / wide, (side + 0.03 * w2) / long, x[:, 2] / long], 1)
+        wave = lambda q: (1 - (2 * raw_noise(q, seed + 10 + k, turn=False) - 1).abs()).clamp(0, 1) ** 1.6  # noqa: B023, E731
+        off = T([0.45, 0.0, 0.0])
+        # Where the noise is flat, a crease would grow into a pale spot, so it is left out where it is still high on both of its sides.
+        ridge = wave(q) * (1 - 0.95 * ramp(torch.minimum(wave(q + off), wave(q - off)), 0.40, 0.75))
+        out = torch.maximum(out, ridge * ramp(c.noise(i, 0.05, seed + 20 + k, 2), 0.32, 0.72) * share)
+    out = out * where
+    if bool(arm.any()):
+        out = torch.where(arm, out * ramp(c.to_next_limb()[i], 0.001, 0.018), out)
+    c.height[i] += deep * out
+    return out
+
+
+def pale_of(p):
+    """The colour of worn places in cloth and leather."""
+    return lin(p["faded_colour"]) if "faded_colour" in p else lin(p["colour"]) * 2.3 + 0.012
+
+
+def faded(c, i, p, seed=190, even=0.25):
+    """Where the sun and long wear have made cloth and leather paler: the thighs, the knees and the seat of trousers, and the
+    shoulders and the upper back of shirts and vests. `faded` from 0 to 1 says how much, and `faded_colour` is the colour of worn places.
+    `seat` from 0 to 1 makes the seat of trousers paler than the rest, for trousers that were sat in for years.
+    `even` from 0 to 1 says how evenly it lies. Leather is rubbed in patches, and cloth fades softly."""
+    much = p.get("faded", 0.0)
+    if not much:
+        return
+    y, n = c.pos[i, 1], c.fine[i]
+    legs = ramp(n[:, 2], 0.15, 0.85) * ramp(y, 0.42, 0.60) * ramp(y, 0.94, 0.76)
+    seat = ramp(-n[:, 2], 0.35, 0.9) * ramp(y, 0.76, 0.84) * ramp(y, 0.98, 0.90)
+    hams = 0.6 * ramp(-n[:, 2], 0.35, 0.9) * ramp(y, 0.56, 0.66) * ramp(y, 0.90, 0.80)
+    back = ramp(-n[:, 2], 0.2, 0.8) * ramp(y, 1.12, 1.34)
+    top = ramp(n[:, 1], 0.45, 0.85) * ramp(y, 1.25, 1.35)
+    place = torch.stack([legs, seat, hams, back, top]).amax(0)
+    big, mid, worn = c.noise(i, 0.07, seed, 4, 1.8), c.noise(i, 0.012, seed + 1, 4, 1.8), c.streaks(i, 0.0028, 0.03, 90, seed + 2)
+    m = place * (even + (1 - even) * ramp(0.50 * big + 0.35 * mid + 0.25 * worn, 0.36, 0.72))
+    if p.get("seat"):
+        m = m * (1 + p["seat"] * seat)
+    c.mix(i, (much * m).clamp(0, 1), pale_of(p), None, None)
+
+
+def dyed(c, i, p, seed=198):
+    """Cloth keeps its dark dye where nothing rubs it: at the crotch, on the outer and the inner side of the legs, behind the knees and below
+    the belt. `dyed` from 0 to 1 says how much darker trousers are there."""
+    much = p.get("dyed", 0.0)
+    if not much:
+        return
+    x, y, n = c.pos[i, 0].abs(), c.pos[i, 1], c.fine[i]
+    crotch = ramp(x, 0.11, 0.02) * ramp(y, 0.62, 0.77) * ramp(y, 1.00, 0.85)
+    outer = n[:, 0] * torch.sign(c.pos[i, 0])          # 1 on the outer side of a leg, and -1 on its inner side
+    sides = torch.maximum(ramp(outer, 0.15, 1.0), 0.6 * ramp(-outer, 0.25, 1.0)) * ramp(y, 0.38, 0.60)
+    knees = 0.7 * ramp(-n[:, 2], 0.0, 0.7) * ramp((y - 0.49).abs(), 0.11, 0.02)
+    belt = 0.6 * ramp(y, 0.88, 0.97) * ramp(n[:, 2], -0.4, 0.3)
+    m = torch.stack([crotch, sides, knees, belt]).amax(0) * ramp(y, 1.06, 1.02) * (0.82 + 0.18 * ramp(c.noise(i, 0.09, seed, 2), 0.25, 0.75))
+    c.tint(i, 1 - 0.75 * much * m)
+
+
+def soiled(c, i, p, colour=(0.115, 0.066, 0.038), seed=195):
+    """Brown earth that is rubbed into the knees and the shins of trousers. `soiled` from 0 to 1 says how much."""
+    much = p.get("soiled", 0.0)
+    if not much:
+        return
+    y, n = c.pos[i, 1], c.fine[i]
+    place = ramp(y, 0.64, 0.50) * (0.55 + 0.45 * ramp(n[:, 2], -0.2, 0.7))
+    big, mid, small = c.noise(i, 0.08, seed, 4, 1.8), c.noise(i, 0.018, seed + 1, 4, 1.8), c.noise(i, 0.0035, seed + 2, 2)
+    m = place * (0.30 + 0.70 * ramp(0.50 * big + 0.40 * mid + 0.15 * small, 0.36, 0.68))
+    c.mix(i, (0.75 * much * m).clamp(0, 1), colour, 0.88, None)
+
+
 def cloth(c, i, p, deep=0.0020, seed=100, size=1.0, where=None):
     """Strong woven cloth. The game draws the threads. Here every bundle of threads gets its own shade, as in canvas. `valleys` (0 to 1) says how much
-    darker the valleys of the large folds are than the cloth around them."""
+    darker the valleys of the large folds are than the cloth around them.
+    `creases` adds fine short creases where the body bends, for trousers that sit close. A usual value is 1, and denim has up to 2. With `faded` their crests are worn pale. `threads` makes the bundles of threads
+    stronger, and the usual value is 1. Denim has about 3. `crests` says how much lighter the crests of the folds are, and the usual value is 1. For `faded` see the function with this name."""
     big, mid, grain, fine = c.noise(i, 0.10, seed + 30), c.noise(i, 0.018, seed + 31, 4), c.noise(i, 0.0022, seed + 32, 2, 2.2), c.streaks(i, 0.0016, 0.007, 0, seed + 33)
     c.fill(i, lin(p["colour"]), p.get("rough", 0.86), 0.0)
     laid = c.suit_folds(i) if where is not None else None
@@ -218,9 +322,13 @@ def cloth(c, i, p, deep=0.0020, seed=100, size=1.0, where=None):
         c.height[i] += p.get("folds", 1.35) * laid
         f = ramp(laid, -0.002, 0.004)
     warp, weft = c.streaks(i, 0.0016, 0.05, 90, seed + 36), c.streaks(i, 0.0016, 0.05, 0, seed + 37)
-    c.tint(i, (0.90 + 0.10 * big + 0.10 * mid) * (0.90 + 0.12 * grain + 0.08 * fine) * (1 + 0.09 * (warp - 0.5) + 0.09 * (weft - 0.5)))
+    much = 0.09 * p.get("threads", 1.0)
+    c.tint(i, (0.90 + 0.10 * big + 0.10 * mid) * (0.90 + 0.12 * grain + 0.08 * fine) * (1 + much * (warp - 0.5) + much * (weft - 0.5)))
+    if p.get("creases"):
+        thin = creased(c, i, 0.0009 * p["creases"], bends(c, i), seed + 50)
+        c.tint(i, 1 + p["creases"] * (0.55 * thin - 0.10))
     # The crests are rubbed a little lighter, and the valleys keep the dye.
-    c.tint(i, 0.88 + 0.26 * f)
+    c.tint(i, 1 + p["crests"] * (0.26 * f - 0.12) if "crests" in p else 0.88 + 0.26 * f)
     if p.get("valleys"):
         # The sun and washing fade the crests of large folds, and dirt darkens the valleys between them.
         # A deep fold lies in shadow already, so its dye is only a little darker. Otherwise it would look like a hole.
@@ -229,11 +337,16 @@ def cloth(c, i, p, deep=0.0020, seed=100, size=1.0, where=None):
     c.height[i] += 0.00010 * (grain - 0.5) + 0.00008 * (fine - 0.5)
     fade = ramp(c.noise(i, 0.045, seed + 35, 4, 2.0), 0.62, 0.9) * p.get("wear", 0.5)
     c.mix(i, 0.16 * fade, lin(p["colour"]) * 1.7 + 0.015, None, None)
+    faded(c, i, p, even=0.72)
+    if p.get("creases") and p.get("faded"):          # the sharp crests of the fine creases are the first places that wear pale
+        c.mix(i, 0.8 * p["faded"] * min(1.0, p["creases"]) * ramp(thin, 0.42, 0.85), pale_of(p), None, None)
     grime(c, i, p, 0.55)
 
 
 def suit(c, i, p):
     cloth(c, i, p, 0.0034, where=bends(c, i))
+    dyed(c, i, p)
+    soiled(c, i, p)
     weather(c, i, {"dirt": 0.6 * p.get("dirt", 1.0)}, 0.35)
 
 
@@ -259,7 +372,9 @@ def leather(c, i, p):
 
     `folds` from 0 to 1 gives it creases where the body bends, for trousers and long cuffs. `stains` from 0 to 1 gives it
     dark blotches from oil and sweat, and pale places where it is rubbed, for work clothes. `grain` says how strong the fine
-    creases are. The usual value is 1, and smooth leather has less.
+    creases are. The usual value is 1, and smooth leather has less. `dry` is the colour of the
+    pale places of `stains`, for leather with a strong colour that would turn grey there. `clouds` from 0 to 1 gives it large soft dark
+    clouds, about 15 cm wide. For `faded` see the function with this name.
     """
     cell, mid = c.noise(i, 0.0035, 161, 2), c.noise(i, 0.03, 162)
     crease = p.get("grain", 1.0) * ramp((cell - 0.5).abs(), 0.10, 0.0)
@@ -276,8 +391,12 @@ def leather(c, i, p):
         wet = ramp(0.75 * big + 0.40 * small, 0.58, 0.95) * p["stains"]
         dry = ramp(0.75 * big + 0.40 * small, 0.52, 0.20) * p["stains"]
         c.mix(i, 0.55 * wet, lin(p["colour"]) * 0.38, None, None)
-        c.mix(i, 0.30 * dry, lin(p["colour"]) * 1.45 + 0.02, None, None)
+        c.mix(i, 0.30 * dry, lin(p["dry"]) if "dry" in p else lin(p["colour"]) * 1.45 + 0.02, None, None)
         c.roughen(i, 0.10 * dry - 0.06 * wet)
+    if p.get("clouds"):
+        dark = ramp(0.85 * c.noise(i, 0.16, 167, 3, 2.2) + 0.15 * c.noise(i, 0.03, 168, 3), 0.44, 0.74) * p["clouds"]
+        c.mix(i, 0.75 * dark, lin(p["colour"]) * 0.26, None, None)
+    faded(c, i, p)
     e = c.edge(0.002, 25, 140)[i]
     c.mix(i, 0.4 * e * c.noise(i, 0.012, 163), lin(p["colour"]) * 2.2 + 0.02, None, None)
     grime(c, i, p, 0.6)

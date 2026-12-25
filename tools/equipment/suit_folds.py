@@ -13,6 +13,11 @@ bumps in millimetres that the cloth has at the start.
 With "inside": 4, cloth that lies 4 millimetres or more inside the skin of our body stays where it is.
 With "soft": 22, places where the cloth folds over itself are evened out over 22 millimetres. A height cannot show such a fold. Without the
 entry it becomes a hard edge, such as above the elbow of a wide sleeve.
+With "tilt": 20, no fold stands steeper than about 20 degrees on the smooth suit. A steep side of a fold turns away from the light, so on
+cloth that sits close it looks like a dark stripe. Steep folds become lower, and flat folds stay as they are. The angle counts for the usual
+amount of folds in `materials.py`, which is 1.35.
+`loose` and `tilt` can also have a number for each limb, such as "tilt": {"trunk": 12, "thigh": 20}. The names are those of the table MORE.
+A limb without a number has the usual `loose` and no limit for the tilt.
 """
 from __future__ import annotations
 
@@ -20,6 +25,8 @@ import sys
 import time
 
 import numpy as np
+from scipy import sparse
+from scipy.sparse.linalg import splu
 
 import build
 import charts
@@ -32,6 +39,7 @@ from common import BUILD, core, save, say
 
 STEP = core.smoothstep
 SIZE = 0.0034            # the longest side of a triangle of the cloth, in metres
+DEEP = 1.35              # the usual amount of the folds in `materials.cloth`
 CALM = 0.045             # changes that are wider than this belong to the form of the suit and not to its folds, in metres
 
 # How much longer the cloth is than the smooth suit: at each place (0 to 100) of a limb, along the limb and around it.
@@ -46,7 +54,7 @@ MORE = {
 
 
 def limbs(s, side: str, x):
-    """For places on the plain form: the direction of the limb there, and how much longer the cloth is along it and around it."""
+    """For places on the plain form: the direction of the limb there, how much longer the cloth is along it and around it, and the number of the limb."""
     ch, own = charts.every(s, side), charts.parts_of(s, side)
     near = core.B.cKDTree(s.v).query(x, workers=8)[1]
     way, more = np.tile([0.0, 1.0, 0.0], (len(x), 1)), np.full((len(x), 2), 0.02)
@@ -61,7 +69,15 @@ def limbs(s, side: str, x):
             more[i] = np.c_[np.interp(t, table[:, 0], table[:, 1]), np.interp(t, table[:, 0], table[:, 2])]
             d = x[i] - x[i].mean(0)
             way[i] = core.unit((d * (t - t.mean())[:, None]).sum(0)[None])[0]
-    return way, more
+    return way, more, np.where(own[near] < 0, -1, own[near] % count)
+
+
+def by_limb(given, usual: float, limb) -> np.ndarray:
+    """A number of the outfit file for each point: one number for the whole suit, or one for each limb by its name."""
+    if not isinstance(given, dict):
+        return np.full(len(limb), float(given))
+    table = np.array([given.get(k, usual) for k in charts.LIMBS] + [usual], float)
+    return table[limb]
 
 
 def unfold(x, y, f, high, far: float):
@@ -73,6 +89,28 @@ def unfold(x, y, f, high, far: float):
     near = core.smoothstep(0, 1, np.clip(4 * build.even(x, f, near, 0.65 * far), 0, 1))
     soft = high + near * (build.even(x, f, high, far) - high)
     return soft + near * (build.even(x, f, soft, 0.25 * far) - soft)
+
+
+def flatter(x, f, high, most, wide: float = 0.05):
+    """The heights `high` of the folds with no slope above `most` (one number for each point, metres for each metre).
+
+    Every triangle gets a slope of at most this size, and then the heights are found that fit these slopes best. A few rounds are needed,
+    because the slopes around a point must fit together. The heights stay near the old ones over more than `wide` metres."""
+    p, q, r = (x[f[:, k]] for k in range(3))
+    n = np.cross(q - p, r - p)
+    two = np.maximum(np.linalg.norm(n, axis=1), 1e-12)
+    slope = [np.cross(n / two[:, None], e) / two[:, None] for e in (r - q, p - r, q - p)]
+    row = np.tile(np.arange(3 * len(f)), 3)
+    g = sparse.csr_matrix((np.concatenate([a.ravel() for a in slope]), (row, np.concatenate([np.repeat(f[:, k], 3) for k in range(3)]))), shape=(3 * len(f), len(x)))
+    area = sparse.diags(np.repeat(0.5 * two, 3))
+    stay = (np.bincount(f.ravel(), np.repeat(two / 6, 3), len(x)) + 1e-12) / wide**2
+    solve = splu((g.T @ area @ g + sparse.diags(stay)).tocsc())
+    top = 0.9 * most[f].min(1)
+    for _ in range(4):
+        now = (g @ high).reshape(-1, 3)
+        now *= np.minimum(1, top / np.maximum(np.linalg.norm(now, axis=1), 1e-9))[:, None]
+        high = solve.solve(g.T @ (area @ now.ravel()) + stay * high)
+    return high
 
 
 def make(name: str) -> dict:
@@ -93,8 +131,10 @@ def make(name: str) -> dict:
     v, f, (src, cover, tight), _ = build.tidy(m["v"], m["f"][m["part"] == -1], [m["source"], m["cover"], tight])
     v, f, _, (src, cover, tight), _ = fine.split(v, f, np.zeros((len(f), 3, 2)), [src, cover, tight], SIZE)
     x = fine.fair(v, f, 0.012)
-    way, more = limbs(s, side, src)
+    way, more, limb = limbs(s, side, src)
     loose = p.get("loose", 1.7)
+    if isinstance(loose, dict):
+        more, loose = more * by_limb(loose, 1.7, limb)[:, None], 1.0
     more = np.maximum(build.even(x, f, more, 0.03), 0) * loose * (1 - tight)[:, None]
     # A plate, a belt or a strap presses on the cloth from its edge on. Near the edge the cloth can still move a little.
     held = np.maximum(STEP(0.001, 0.008, cover), 0.25 * tight)
@@ -112,6 +152,9 @@ def make(name: str) -> dict:
     high = high - build.even(x, f, high, CALM)
     if "soft" in p:
         high = unfold(x, y, f, high, p["soft"] / 1000)
+    if "tilt" in p:
+        most = build.even(x, f, by_limb(p["tilt"], 60, limb), 0.02)
+        high = flatter(x, f, high, np.tan(np.radians(most)) / DEEP)
     # At such a lid, the plain form is pressed together, so there the paint finds the folds by their place on our body.
     place = {"place": x.astype(np.float32)} if "inside" in p else {}
     save(out, at=src.astype(np.float32), n=n.astype(np.float32), high=high.astype(np.float32), **place)
