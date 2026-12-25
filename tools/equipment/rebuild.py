@@ -6,6 +6,7 @@
     python rebuild.py --show             only tells what would run
     python rebuild.py --all              runs every step again
     python rebuild.py h_m --until check  runs the steps up to `check` only, so that the tests of many garments come first
+    python rebuild.py h_m --same maps.py runs nothing. It notes that the new maps.py gives the same files for this garment as the old one
     python rebuild.py --body <work folder> [--mod <character mod>]
                                          takes over a new body first, and then builds everything that it changes
 
@@ -14,6 +15,9 @@ computer. The test alone takes no place, because it needs no graphics card. Whil
 A step runs again when one of these files has changed, and all later steps of the same garment follow by themselves, because
 they read what it wrote. A change of a comment does not count. A change of the looks in an outfit file only starts the painting and
 the export. A change in the man's file starts the woman's garment only when her garment takes over what has changed.
+
+A change of a shared tool makes all garments due that use it, also when it only adds a field that they do not have. `--same` then saves the
+work, but only after somebody has compared the files of the old and the new tool byte for byte on garments of the same kind.
 
 The weapons have their own scripts, which are not in the repository, because they are made from KOTOR's models. Their folder is
 WEAPONS, with one file for each design in `designs` (the hilts) and `designs/guns` (blasters and swords).
@@ -329,6 +333,26 @@ def changed(stamp: Path, maybe: list, script: Path | None = None) -> str:
     return ""
 
 
+def same(names: list, programs: list) -> None:
+    """Notes that the new form of some programs gives the same files as the old one for these garments."""
+    for name in names:
+        done = []
+        for step, _, _ in steps(name):
+            stamp = STAMPS / name / f"{step.replace(' ', '_')}.json"
+            if not stamp.is_file():
+                continue
+            files = json.loads(stamp.read_text(encoding="utf-8"))["files"]
+            new = {p: number(p) for p, n in files.items() if p.endswith(".py") and where(p).name in programs and n not in (number(p), "changed while it ran")}
+            if new:
+                part = stamp.with_suffix(".new")
+                part.write_text(json.dumps({"files": files | new}, indent=0, sort_keys=True), encoding="utf-8")
+                part.replace(stamp)
+                done.append(step)
+        remember()
+        left = [f"{step} ({why})" for step, _, _ in steps(name) if (why := due(name, step))]
+        print(f"{name}: noted for {', '.join(done) or 'no step'}. " + (f"Still due: {', '.join(left)}" if left else "Nothing is due"))
+
+
 # ------------------------------------------------ the work
 
 
@@ -526,6 +550,7 @@ def main() -> int:
     p.add_argument("names", nargs="*")
     p.add_argument("--show", action="store_true")
     p.add_argument("--all", action="store_true")
+    p.add_argument("--same", nargs="+", metavar="PROGRAM")
     p.add_argument("--body", type=Path)
     p.add_argument("--mod", type=Path)
     p.add_argument("--jobs", type=int, default=2)
@@ -538,6 +563,9 @@ def main() -> int:
             no_hang(a.names[0])
         return bool(one(a.names[0], False, a.all))
     names = a.names or [*garments(), *weapons()]
+    if a.same:
+        same([n for n in names if n not in weapons()], a.same)
+        return 0
     if a.body and not a.show:
         take_body(a.body, a.mod)
     fresh_body(a.show)
