@@ -32,7 +32,7 @@ use crate::grains::GrainsNow;
 
 const WARMUP_KIND: &str = "sand_rush";
 /// The single grains. The quad before them is the stream.
-pub(crate) const GRAINS: u32 = 240000;
+pub(crate) const GRAINS: u32 = 640000;
 /// Half the side of the ground that is covered, in metres, and how far its
 /// middle lies ahead of the camera.
 const HALF_SIDE_M: f32 = 23.0;
