@@ -4,6 +4,7 @@
 //! `.mdl`/`.mdx` + `_lod1`/`_lod2` + `.tpc` + `models/<head>.toml` + `NOTICE`
 //! mods compiled and contract-checked through `odyssey_mdl`.
 
+pub mod arms_out;
 pub mod bank;
 pub mod body;
 pub mod cloth;

@@ -450,6 +450,13 @@ impl Dressed {
             .fold(0.0, |most, x| most.max(*x))
     }
 
+    /// By how many degrees the clothes turn the upper arms outward.
+    pub(super) fn arms_out(&self) -> f32 {
+        (self.outfits.iter())
+            .map(|(loaded, _)| loaded.file.info.arms_out)
+            .fold(0.0, f32::max)
+    }
+
     /// Writes the colours of the clothes into the shown body.
     pub(super) fn tint_body(&self, ir: &mut ModelIr) {
         for (loaded, at) in &self.outfits {

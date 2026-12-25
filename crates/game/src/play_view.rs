@@ -2616,6 +2616,7 @@ fn draw(
         mut steps,
         doors,
         mut loose,
+        mut arms_spread,
     ): (
         ResMut<DumpFacts>,
         Res<DumpDue>,
@@ -2635,6 +2636,7 @@ fn draw(
         ResMut<crate::ambience::ClipSteps>,
         Res<crate::sim_host::PresentedDoors>,
         ResMut<crate::loose_parts::Solving>,
+        Query<&mut crate::arms_out::ArmsSpread>,
     ),
     mut commands: Commands,
 ) {
@@ -3039,6 +3041,11 @@ fn draw(
             root: root.iter().next(),
         },
     );
+    for (root, busy) in view.cast.arms_busy.drain(..) {
+        if let Ok(mut arms) = arms_spread.get_mut(root) {
+            arms.busy = Some(busy);
+        }
+    }
     // What the bodies play keys their emitters (`own_fx`).
     if let Some(body_clips) = &mut body_clips {
         body_clips.0 = std::mem::take(&mut view.cast.body_clips);

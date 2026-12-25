@@ -234,6 +234,14 @@ impl Remade {
             .filter_map(|worn| worn.garment.file.info.lift.get(slot))
             .fold(0.0, |most, lift| most.max(*lift))
     }
+
+    /// By how many degrees the outfits turn the upper arms outward
+    /// (`arms_out::ArmsSpread`).
+    pub fn arms_out(&self) -> f32 {
+        (self.worn.iter())
+            .map(|worn| worn.garment.file.info.arms_out)
+            .fold(0.0, f32::max)
+    }
 }
 
 /// Things that were read or made once, by a text that names them. The first

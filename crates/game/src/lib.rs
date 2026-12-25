@@ -61,6 +61,7 @@ pub mod app_plugins;
 pub mod area_builds;
 pub mod arena;
 mod armory;
+pub mod arms_out;
 pub mod arrival;
 pub mod bake_fingerprint;
 pub mod bark_view;
