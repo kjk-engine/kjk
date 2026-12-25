@@ -1,10 +1,10 @@
 //! What a dressed body gives the cloth, and everything about it that does not
 //! change when a slider moves (`Cut`).
 
-use std::collections::{BTreeMap, BinaryHeap, HashMap};
+use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet};
 use std::ops::Range;
 
-use glam::{Mat4, Vec3};
+use glam::{Mat4, Vec3, Vec3A};
 use wide::f32x4;
 
 use super::lead::{Follows, Spot, lead};
@@ -101,6 +101,10 @@ pub struct Dress {
     /// The points of the garments that follow the body alone. Those that lie
     /// close to the skin make the body thicker.
     pub worn: Skinned,
+    /// For each point of `worn`, the guides that lie below it although others lie on it, one
+    /// bit for each of the first eight guides. A belt lies on a skirt and below a coat. An
+    /// empty list means that there are no such points.
+    pub on_top: Vec<u8>,
     pub joints: Vec<Joint>,
     /// The node whose movement through the world the cloth feels, such as
     /// the pelvis.
@@ -170,6 +174,8 @@ pub(super) struct Sample {
     /// 1 when the normal of its point of the mesh points away from the body,
     /// and -1 for a point of the lining.
     pub outer: f32,
+    /// The distance to the samples around it, in metres.
+    pub apart: f32,
 }
 
 /// A point of a fine mesh that is worked out on its own. The lining and the
@@ -228,6 +234,9 @@ pub struct Cut {
     /// points at the end.
     pub(super) first: Vec<u16>,
     pub(super) hangs: Vec<Hangs>,
+    /// Whether each guide hangs around the hips, with both arms outside of it. This is a skirt,
+    /// and also the lower part of a coat.
+    pub(super) skirt: Vec<bool>,
     pub(super) thickness: Vec<f32>,
     pub(super) triangles: Vec<[u16; 3]>,
     /// The sides and the corners of each triangle that lie at an open edge of the cloth.
@@ -278,6 +287,9 @@ pub struct Cut {
     /// the ones that it lies on, because it yields to them.
     pub(super) parts: Vec<Part>,
     pub(super) prime: Vec<Prime>,
+    /// The drawn triangles between three prime points. A corner has the sign -1 when its
+    /// prime point lies on the other side of the cloth than the triangle.
+    pub(super) faces: Vec<([u32; 3], [f32; 3])>,
     /// The prime points of each sample are a range of `prime`.
     pub(super) flocks: Vec<(u32, u32)>,
     /// The leading points of each sample, at the start of its range in `flocks`.
@@ -298,15 +310,35 @@ pub struct Cut {
     pub(super) seam: Vec<([u16; 3], [f32; 3])>,
     /// For each fine mesh, the points that the cloth moves.
     pub(super) drawn: Vec<Vec<Drawn>>,
+    /// The coats that lie over a skirt.
+    pub(super) covers: Vec<super::tuck::Cover>,
 }
 
 /// How close two points of a fine mesh lie, in metres, so that one of them
-/// follows the other. The lining of a garment lies 1.2 mm below its outer
-/// side.
+/// follows the other.
 const TWIN: f32 = 0.0026;
+
+/// The inner side of thick cloth lies farther away. It follows the outer side when the two
+/// points are not farther from each other than this many times half of the thickness.
+const SIDES: f32 = 2.1;
+
+/// Two sides of a thin rim can cross by this much, in metres.
+const LIES: f32 = 0.0003;
 
 /// The distance between the samples, in metres.
 pub(super) const SAMPLE: f32 = 0.052;
+
+/// The same for cloth that hangs behind another sheet, at least `BEHIND` metres away from the
+/// edge of that sheet. Nobody sees there how exactly it lies on the body. Its leading points
+/// also stand `RARER` times as far apart.
+pub(super) const COVERED: f32 = 0.080;
+const BEHIND: f32 = 0.05;
+const RARER: f32 = 2.0;
+
+/// The same for a coat that hangs from the shoulders. Its guide points stand about 11 cm apart,
+/// and it hardly touches the body.
+const COAT: f32 = 0.070;
+const COAT_RARER: f32 = 1.4;
 
 /// How far a garment may stand off the skin and still make the body thicker,
 /// in metres.
@@ -345,16 +377,55 @@ impl Cut {
             leg_axis(dress, 4),
         ];
         cut.hang(dress);
+        cut.skirt = (0..dress.guides.len())
+            .map(|guide| cut.is_skirt(dress, guide))
+            .collect();
         cut.skin = Skin::new(dress);
         cut.follow(dress)?;
         cut.layers(dress);
         cut.divide();
+        cut.covers = cut.covers(dress);
         Ok(cut)
+    }
+
+    /// Whether a guide hangs around the hips. A coat with sleeves hangs from a seam below the
+    /// arms, so the arms can never get to its inner side. A cloak hangs from the shoulders.
+    fn is_skirt(&self, dress: &Dress, guide: usize) -> bool {
+        /// The seam of a coat lies at least this far below the shoulders, in metres.
+        const BELOW: f32 = 0.10;
+        if self.hangs[guide] != Hangs::Cape {
+            return self.hangs[guide] == Hangs::Skirt;
+        }
+        let shoulders = (self.axes[..2].iter())
+            .filter_map(|line| line.first()?.first())
+            .filter_map(|&k| dress.joints[k].bind)
+            .map(|bind| bind.inverse().w_axis.z)
+            .fold(f32::MAX, f32::min);
+        let own = &dress.guides[guide];
+        let held = || (own.sheet.points.iter().zip(&own.held)).filter(|(_, held)| **held >= 1.0);
+        let highest = held().map(|(p, _)| p.z).fold(f32::MIN, f32::max);
+        shoulders < f32::MAX && held().count() > 0 && highest < shoulders - BELOW
+    }
+
+    /// The room that the other cloth between a guide and the body takes, when each sheet keeps
+    /// the distance `apart` from the next one.
+    pub(super) fn below(&self, guide: usize, apart: f32) -> f32 {
+        (self.over[guide].iter())
+            .map(|&lower| self.thickness[usize::from(lower)] + apart)
+            .sum()
+    }
+
+    /// The room that the other cloth on a guide takes.
+    pub(super) fn above(&self, guide: usize, apart: f32) -> f32 {
+        (self.over.iter().zip(&self.thickness))
+            .filter(|(over, _)| over.contains(&(guide as u16)))
+            .map(|(_, thick)| thick + apart)
+            .sum()
     }
 
     /// Whether a limb always lies outside of a loose part, as an arm beside a skirt.
     pub(super) fn stays_out(&self, guide: usize, limb: usize) -> bool {
-        self.hangs[guide] == Hangs::Skirt && matches!(limb, 1 | 2)
+        self.skirt[guide] && matches!(limb, 1 | 2)
     }
 
     /// Whether a loose part always lies around the outside of a limb, as a skirt and a cape
@@ -549,6 +620,7 @@ impl Cut {
                 ));
             }
             let mut boxes: HashMap<[i32; 3], Vec<u32>> = HashMap::new();
+            let thickest = SIDES * self.thickness.iter().copied().fold(0.0, f32::max);
             let mut drawn = Vec::new();
             for i in 0..n {
                 if fine.share[i] <= 0.0 {
@@ -556,7 +628,10 @@ impl Cut {
                 }
                 let p = fine.mesh.points[i];
                 let guide = self.of[fine.links[i][0] as usize];
-                let at = cell(p, TWIN);
+                let normal = fine.mesh.normals[i].normalize_or_zero();
+                let deep = SIDES * self.thickness[usize::from(guide)];
+                let size = TWIN.max(thickest);
+                let at = cell(p, size);
                 let twin = cube(at)
                     .filter_map(|key| boxes.get(&key))
                     .flatten()
@@ -564,8 +639,17 @@ impl Cut {
                     .filter(|&k| {
                         let prime = &self.prime[k as usize];
                         let j = prime.point as usize;
-                        fine.mesh.points[j].distance_squared(p) < TWIN * TWIN
-                            && self.of[fine.links[j][0] as usize] == guide
+                        let way = fine.mesh.points[j] - p;
+                        let along = way.dot(normal);
+                        // The other side of the cloth lies behind the point. What lies before it
+                        // is the next flap.
+                        let near = if fine.mesh.normals[j].dot(normal) < -0.7 {
+                            (-deep..=LIES).contains(&along)
+                                && way.distance_squared(normal * along) < TWIN * TWIN
+                        } else {
+                            way.length_squared() < TWIN * TWIN
+                        };
+                        near && self.of[fine.links[j][0] as usize] == guide
                             && (fine.share[j] - fine.share[i]).abs() < 0.08
                     })
                     .min_by(|&a, &b| {
@@ -638,10 +722,56 @@ impl Cut {
         }
         self.pick(dress);
         self.sort();
+        self.find_faces(dress);
         self.prime.extend(seams);
         self.join(dress);
         self.mix(dress);
         Ok(())
+    }
+
+    /// Finds the triangles between the prime points. Both sides of the cloth have the same
+    /// ones, so each of them counts once.
+    fn find_faces(&mut self, dress: &Dress) {
+        let mut known = HashSet::new();
+        for (fine, drawn) in dress.fine.iter().zip(&self.drawn) {
+            let mut of = vec![NONE_AT_ALL; fine.mesh.points.len()];
+            for own in drawn {
+                of[own.point as usize] = own.prime as usize;
+            }
+            for t in &fine.mesh.triangles {
+                let own = t.map(|i| of[i as usize]);
+                let [a, b, c] = own;
+                if own.contains(&NONE_AT_ALL) || a == b || b == c || a == c {
+                    continue;
+                }
+                let mut key = own;
+                key.sort_unstable();
+                if !known.insert(key) {
+                    continue;
+                }
+                let own_side = t.map(|i| fine.mesh.normals[i as usize]);
+                let [p, q, r] = t.map(|i| fine.mesh.points[i as usize]);
+                let turned = (q - p).cross(r - p).dot(own_side.iter().sum()) < 0.0;
+                let side: [f32; 3] = std::array::from_fn(|k| {
+                    let at = self.prime[own[k]].point as usize;
+                    let same = at == t[k] as usize || fine.mesh.normals[at].dot(own_side[k]) > 0.0;
+                    if same != turned { 1.0 } else { -1.0 }
+                });
+                self.faces.push((own.map(|k| k as u32), side));
+            }
+        }
+    }
+
+    /// Adds the way out of each face to its corners, with its area as the weight.
+    pub(super) fn add_faces(&self, place: impl Fn(usize) -> Vec3A, across: &mut [Vec3A]) {
+        for (face, side) in &self.faces {
+            let face = face.map(|k| k as usize);
+            let [a, b, c] = face.map(&place);
+            let way = (b - a).cross(c - a);
+            face.into_iter()
+                .zip(side)
+                .for_each(|(k, side)| across[k] += way * *side);
+        }
     }
 
     /// Puts the prime points of each sample side by side, and the leading ones first.
@@ -860,6 +990,35 @@ impl Cut {
             .collect()
     }
 
+    /// Whether another sheet hangs over each prime point and over the cloth around it.
+    fn hides(&self, points: &[Vec3], place: impl Fn(&Prime) -> (u16, Vec3, Vec3)) -> Vec<bool> {
+        /// The outer sheet lies at most this far away, and at most this far inside, in metres.
+        const ABOVE: f32 = 0.15;
+        const INSIDE: f32 = 0.02;
+        let outer = |upper: u16, lower: u16| {
+            let [upper, lower] = [upper, lower].map(usize::from);
+            self.skirt[upper] && self.skirt[lower] && self.hangs[upper] > self.hangs[lower]
+        };
+        let over = |guide: u16| -> Vec<[Vec3; 3]> {
+            (self.triangles.iter())
+                .filter(|t| outer(self.of[usize::from(t[0])], guide))
+                .map(|t| t.map(|k| points[usize::from(k)]))
+                .collect()
+        };
+        let over: Vec<Vec<[Vec3; 3]>> = (0..self.hangs.len() as u16).map(over).collect();
+        let below = |guide: u16, p: Vec3, up: Vec3| {
+            let from = p - up * INSIDE;
+            (over[usize::from(guide)].iter()).any(|t| hit(from, up * (ABOVE + INSIDE), t))
+        };
+        (self.prime.iter().map(place))
+            .map(|(guide, p, up)| {
+                let (x, y) = up.any_orthonormal_pair();
+                let ways = [Vec3::ZERO, x, y, -x, -y];
+                (ways.iter()).all(|way| below(guide, p + *way * BEHIND, up))
+            })
+            .collect()
+    }
+
     /// Picks the samples: points of the fine meshes that lie evenly on the
     /// cloth. A sample stands only for the cloth that it is connected to.
     fn pick(&mut self, dress: &Dress) {
@@ -897,6 +1056,12 @@ impl Cut {
                 (main as u16, on_guide(links, carry, &points)),
             )
         };
+        let hides = self.hides(&points, |prime| {
+            let fine = &dress.fine[usize::from(prime.mesh)];
+            let guide = self.of[fine.links[prime.point as usize][0] as usize];
+            let (p, n, ..) = place(prime);
+            (guide, p, n)
+        });
         let mut members: Vec<Vec<u32>> = vec![Vec::new(); guides];
         for (at, prime) in self.prime.iter().enumerate() {
             let fine = &dress.fine[usize::from(prime.mesh)];
@@ -908,6 +1073,7 @@ impl Cut {
         let mut patch = Vec::new();
         for (guide, members) in members.iter().enumerate() {
             let start = self.samples.len();
+            let coat = self.skirt[guide] && self.hangs[guide] == Hangs::Cape;
             // The points farthest down the cloth come first, so that hems and
             // corners get samples.
             let first = usize::from(self.first[guide]);
@@ -932,13 +1098,20 @@ impl Cut {
             let mut taken: HashMap<[i32; 3], Vec<(Vec3, (u16, Vec3))>> = HashMap::new();
             for (_, k) in order {
                 let (p, _, outer, main) = place(&self.prime[k as usize]);
-                let cell = (p / SAMPLE).floor().as_ivec3().to_array();
+                let apart = if hides[k as usize] {
+                    COVERED
+                } else if coat {
+                    COAT
+                } else {
+                    SAMPLE
+                };
+                let cell = (p / COVERED).floor().as_ivec3().to_array();
                 let close =
                     cube(cell)
                         .filter_map(|key| taken.get(&key))
                         .flatten()
                         .any(|(q, other)| {
-                            q.distance_squared(p) < SAMPLE * SAMPLE && joined(main, *other)
+                            q.distance_squared(p) < apart * apart && joined(main, *other)
                         });
                 if close {
                     continue;
@@ -949,6 +1122,7 @@ impl Cut {
                     guide: guide as u16,
                     main: main.0,
                     outer,
+                    apart,
                 });
             }
             let prime = &self.prime;
@@ -984,7 +1158,18 @@ impl Cut {
                 .collect();
             order.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
             let order: Vec<u32> = order.iter().map(|x| x.2).collect();
-            let follows = lead(&spots, &order, |a, b| joined(a, b));
+            let rarer: Vec<f32> = (members.iter())
+                .map(|&k| {
+                    if hides[k as usize] {
+                        RARER
+                    } else if coat {
+                        COAT_RARER
+                    } else {
+                        1.0
+                    }
+                })
+                .collect();
+            let follows = lead(&spots, &rarer, &order, |a, b| joined(a, b));
             for (at, (&k, (links, weights))) in members.iter().zip(follows).enumerate() {
                 self.prime[k as usize].leads = links[0] as usize == at;
                 self.follows[k as usize] = (links.map(|k| members[k as usize]), weights);
@@ -998,17 +1183,20 @@ impl Cut {
                 near.push(first_of(list.iter().skip(1).map(|x| x.1)));
                 patch.push(first_of(list.iter().map(|x| x.1)));
             }
-            self.at_edge.extend(own.iter().map(|(p, _, main)| {
-                near_rim(*p) < (0.7 * SAMPLE).powi(2) || {
-                    // A point whose neighbours all lie on one side.
-                    let mean = (own.iter())
-                        .filter(|(q, _, other)| {
-                            q.distance_squared(*p) < (1.8 * SAMPLE).powi(2) && joined(*main, *other)
-                        })
-                        .fold((Vec3::ZERO, 0.0), |(sum, n), (q, ..)| (sum + *q, n + 1.0));
-                    (mean.0 / mean.1).distance(*p) > 0.45 * SAMPLE
-                }
-            }));
+            let samples = &self.samples[start..];
+            self.at_edge
+                .extend(own.iter().zip(samples).map(|((p, _, main), sample)| {
+                    near_rim(*p) < (0.7 * sample.apart).powi(2) || {
+                        // A point whose neighbours all lie on one side.
+                        let mean = (own.iter())
+                            .filter(|(q, _, other)| {
+                                q.distance_squared(*p) < (1.8 * sample.apart).powi(2)
+                                    && joined(*main, *other)
+                            })
+                            .fold((Vec3::ZERO, 0.0), |(sum, n), (q, ..)| (sum + *q, n + 1.0));
+                        (mean.0 / mean.1).distance(*p) > 0.45 * sample.apart
+                    }
+                }));
             for k in first..end {
                 let p = dress.guides[guide].sheet.points[k - first];
                 let best = (own.iter().enumerate())
@@ -1336,6 +1524,16 @@ fn first_of<const N: usize>(list: impl Iterator<Item = u16>) -> [u16; N] {
         *slot = x;
     }
     out
+}
+
+/// Whether the way `way` from `p` goes through a triangle.
+fn hit(p: Vec3, way: Vec3, &[a, b, c]: &[Vec3; 3]) -> bool {
+    let (u, v, w) = (a - p, b - p, c - p);
+    let sides = [u.cross(v), v.cross(w), w.cross(u)].map(|side| side.dot(way));
+    let whole: f32 = sides.iter().sum();
+    let one = sides.iter().all(|side| *side >= 0.0) || sides.iter().all(|side| *side <= 0.0);
+    let far = (u * sides[1] + v * sides[2] + w * sides[0]).dot(way) / whole;
+    one && whole != 0.0 && (0.0..=way.length_squared()).contains(&far)
 }
 
 /// A number for a place, so that places close to each other mostly get numbers

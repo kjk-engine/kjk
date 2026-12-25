@@ -381,7 +381,8 @@ impl Drape {
                     self.found_beyond[s] = Found::away(&self.skin, point, p, clear);
                     return;
                 }
-                let (far, normal) = measure(&self.skin, &skin.patch[k], skin.reach[k], p);
+                let guide = usize::from(pattern.cut.samples[s].guide);
+                let (far, normal) = pattern.height(&self.skin, guide, k, p);
                 if self.skin.normal[k].dot(way) < 0.0 || normal.dot(way) < 0.0 || far < -INSIDE {
                     return;
                 }
@@ -883,14 +884,14 @@ impl Swing {
 pub(super) struct Piece {
     /// Its two ends at the start and at the end of the step.
     was: [Vec3A; 2],
-    now: [Vec3A; 2],
+    pub now: [Vec3A; 2],
     /// How it turned.
     turn: Quat,
     /// The ways of its two ends besides the way of the whole body, and the longer one.
     strays: [Vec3A; 2],
     most: f32,
     /// Its direction at the end of the step.
-    along: Vec3A,
+    pub along: Vec3A,
 }
 
 impl Piece {
