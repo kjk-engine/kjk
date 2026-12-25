@@ -3967,6 +3967,7 @@ fn cloth_keeps_off_a_staff() -> Result<String, String> {
             lay: [Transform::IDENTITY; 2],
             stow: None,
             outline: points.collect(),
+            shape: None,
         };
         let commands = &mut state.get_mut(&mut world).map_err(|why| why.to_string())?;
         let wielded = Wielded::new(&sheet, [Some(armed), None], &hands, commands);
