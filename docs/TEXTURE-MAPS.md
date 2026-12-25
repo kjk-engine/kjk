@@ -18,7 +18,7 @@ Only kjk reads `bc7` and `bc5`. The original games do not, so a texture for them
 |---|---|---|
 | Colour, also of brows and lashes | `bc7` | |
 | Colour of head hair | `bc7` with `--keep-coverage` | "Hair and other cut-out textures" below says why. |
-| Normal map (`_n`) | `bc5` | The green channel points down the picture, as in every other normal map of kjk. |
+| Normal map (`_n`) | `bc5` | The green channel points up the picture, as in OpenGL. A map from a program that writes the DirectX kind needs its green turned round. |
 | Normal map with a mask in its alpha | `bc7` with `--normal-map` | `bc5` has no alpha, so it would lose the mask. The command warns about that. |
 | Direction of hair strands (`_n` with `hair_flow 1`) | `bc5` | |
 | Roughness map (`_rm`) | `bc7` | The alpha marks skin or paint, or names a material ("Fine surface of cloth, leather, paint and metal"). It stays exact where a block of 4 by 4 pixels has the value 0 or 255 everywhere. On the edge of a mask it was off by 19 of 255 at most on a character's body. |

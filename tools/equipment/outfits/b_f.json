@@ -5,6 +5,7 @@
  "model": "n_commf",
  "side": "f", "smallest": 2400,
  "texture": "n_commf01",
+ "only_colours": ["k1_03", "tsl_07", "tsl_11"],
  "even": [
   [
    [

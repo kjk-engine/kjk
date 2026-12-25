@@ -21,6 +21,7 @@ work, but only after somebody has compared the files of the old and the new tool
 
 The weapons have their own scripts, which are not in the repository, because they are made from KOTOR's models. Their folder is
 WEAPONS, with one file for each design in `designs` (the hilts) and `designs/guns` (blasters and swords).
+A weapon does not depend on the designs of other weapons, and of the lists that all weapons share only its own rows count.
 The masks have their scripts in MASKS, with one file for each design in `shapes`.
 
 The command ends with an error when a step fails or when a garment or a weapon does not pass its tests.
@@ -36,6 +37,7 @@ import hashlib
 import json
 import msvcrt
 import os
+import re
 import runpy
 import shutil
 import subprocess
@@ -87,6 +89,42 @@ def weapons() -> dict[str, tuple[str, str]]:
     return found
 
 
+def design_file(name: str) -> Path:
+    """The file that describes the shape and the looks of a weapon or a mask."""
+    return next(p for p in (WEAPONS / "designs/guns" / f"{name}.py", WEAPONS / "designs" / f"{name}.py", MASKS / "shapes" / f"{name}.py") if p.is_file())
+
+
+# Lists with rows for many weapons. A stamp holds only the rows of its own weapon, as in `rows:heavy_repeater/areas.json`.
+SHARED = {p.name: p for p in (*(WEAPONS / f"{x}.json" for x in ("areas", "weapons", "hilts", "tone", "painting")), EQ / "list.json")}
+MODEL = re.compile(r"(?<![A-Za-z0-9])[a-z]+_\w*?_?\d{3}(?!\d)")          # the name of a model, such as w_blstrpstl_001
+
+
+def own_rows(what: str):
+    """The rows of a shared list that belong to one weapon, and the entries that belong to no weapon, such as `others` in tone.json."""
+    name, file = what.split("/", 1)
+    texts = [n.value for n in ast.walk(ast.parse(design_file(name).read_bytes())) if isinstance(n, ast.Constant) and isinstance(n.value, str)]
+    mine = {name, *(t for t in texts if MODEL.fullmatch(t))}
+    every = {f'"{q}"': q for q in weapons()}
+
+    def names(x) -> set:
+        text = json.dumps(x)
+        return {*MODEL.findall(text), *(q for word, q in every.items() if word in text)}
+
+    def pick(rows):
+        if isinstance(rows, list):
+            return [x for x in rows if names(x) & mine]
+        return {k: v for k, v in rows.items() if (n := names([k, v])) & mine or not n}
+
+    rows = json.loads(SHARED[file].read_text(encoding="utf-8"))
+    return {k: pick(v) for k, v in rows.items()} if file == "painting.json" else pick(rows)
+
+
+def kept_shape(p: str) -> bool:
+    """Whether a file of the weapons is only kept to save time. The scripts make it again when it is missing or does not fit any more."""
+    p = Path(p)
+    return p.parent.name == "_strips" or p.name in ("geometry.npz", "painting.npz") or p.name.startswith("mesh_") and p.suffix == ".pkl" or p.name.startswith("places_") and p.suffix == ".npz"
+
+
 def steps(name: str) -> list[tuple[str, list, int]]:
     """The steps of a garment or a weapon in their order: a name, the command, and the video memory in GB."""
     if name in weapons():
@@ -136,7 +174,7 @@ def garments() -> list[str]:
 # ------------------------------------------------ which files a step reads
 
 KINDS = {"outfit": lambda x: outfit_file.load(x, more=True), "form": outfit_file.form, "written": outfit_file.load,
-         "found": lambda x: json.loads((HERE / "outfits/looks" / f"{x}.json").read_text(encoding="utf-8"))}
+         "found": lambda x: json.loads((HERE / "outfits/looks" / f"{x}.json").read_text(encoding="utf-8")), "rows": own_rows}
 # The names of files in a stamp begin with one of these places. So a stamp also holds on another computer, such as those of far.py.
 PLACES = {"build": BUILD, "mod": MOD, "repo": REPO, "work": WORK}
 _known: dict = {}
@@ -183,7 +221,7 @@ def number(path: str) -> str:
     """The contents of a file as a short number. A Python file counts without its comments and its texts for people.
 
     `outfit:h_m` stands for everything in this outfit file, `form:h_m` for everything but its looks, `written:h_m` for everything but the
-    looks that `looks.py` has found, and `found:h_m` for these."""
+    looks that `looks.py` has found, and `found:h_m` for these. `rows:heavy_repeater/areas.json` stands for the rows of this weapon in areas.json."""
     kind, _, name = path.partition(":")
     if kind in KINDS:
         try:
@@ -220,6 +258,22 @@ class Watch:
         self.start, self.read, self.wrote, self.before = time.time(), set(), set(), set()
         sys.addaudithook(self.note)
 
+    def pictures(self) -> None:
+        """OpenCV opens its files outside of Python, so nobody hears of them. The weapons read the pictures of their originals in this way."""
+        import cv2
+
+        read, write = cv2.imread, cv2.imwrite
+
+        def imread(file, *a, **k):
+            self.read.add(os.fspath(file))
+            return read(file, *a, **k)
+
+        def imwrite(file, *a, **k):
+            self.wrote.add(os.fspath(file))
+            return write(file, *a, **k)
+
+        cv2.imread, cv2.imwrite = imread, imwrite
+
     def note(self, event, args) -> None:
         if event == "subprocess.Popen" and args[0]:
             self.read.add(str(args[0]))
@@ -254,12 +308,18 @@ class Watch:
         roots = tuple(os.path.normcase(str(p)) + os.sep for p in {REPO.resolve(), WORK.resolve(), EQ.resolve()})
         # The outfit files are counted by their contents below, and this program changes no result.
         skip = tuple(os.path.normcase(str(p)) + os.sep for p in (EQ / "venv", EQ / "tmp", STAMPS, EQ / "lib", HERE / "outfits")) + (os.path.normcase(str(HERE / "rebuild.py")), os.path.normcase(str(MOD / TABLE)))
-        files = {}
+        files, weapon = {}, stamp.parent.name in weapons()
+        shared = {os.path.normcase(p.resolve()): n for n, p in SHARED.items()} if weapon else {}
         for p in read | self.before:
             p = os.path.abspath(p)
             if p.endswith(".pyc"):
                 p = os.path.join(os.path.dirname(os.path.dirname(p)), os.path.basename(p).split(".")[0] + ".py")
             low = os.path.normcase(p)
+            if weapon and (kept_shape(p) or low in shared):
+                if low in shared:
+                    rows = f"rows:{stamp.parent.name}/{shared[low]}"
+                    files[rows] = number(rows)
+                continue
             if low.startswith(roots) and not low.startswith(skip) and low not in made and ".new" not in os.path.basename(p) and os.path.isfile(p):
                 # A program that somebody changed after it was loaded did not run in its new form.
                 files[place(p)] = "changed while it ran" if p.endswith(".py") and os.path.getmtime(p) > self.start else number(p)
@@ -316,12 +376,14 @@ def reached(script: Path, files: dict) -> set:
     return found
 
 
-def changed(stamp: Path, maybe: list, script: Path | None = None) -> str:
-    """Why a step has to run again, or nothing. `maybe` are files that the step reads when they are there, and `script` is its program."""
+def changed(stamp: Path, maybe: list, script: Path | None = None, own: Path | None = None) -> str:
+    """Why a step has to run again, or nothing. `maybe` are files that the step reads when they are there, and `script` is its program.
+
+    `own` is the design of a weapon. The scripts of the weapons load all designs to find the looks, but only this one counts."""
     if not stamp.is_file():
         return "it never ran"
     files = json.loads(stamp.read_text(encoding="utf-8"))["files"]
-    if script and (able := reached(script, files)):
+    if script and (able := reached(script, files) | (reached(own, files) if own else set())):
         files = {p: n for p, n in files.items() if p in able or not p.endswith(".py")}
     read = {os.path.normcase(where(p)) for p in files}
     for p in maybe:
@@ -329,6 +391,8 @@ def changed(stamp: Path, maybe: list, script: Path | None = None) -> str:
             return f"{p.name} is new"
     for p, n in files.items():
         if p != f"mod:{TABLE}" and number(p) != n:
+            if p.startswith("rows:"):
+                return f"its rows in {p.rpartition('/')[2]} changed"
             return f"the {p.partition(':')[0]} in {p.partition(':')[2]}.json changed" if p.partition(":")[0] in KINDS else f"{where(p).name} changed"
     return ""
 
@@ -449,8 +513,8 @@ def no_hang(name: str) -> None:
 def due(name: str, step: str) -> str:
     # Files that somebody else puts there: the paintings, and what the tools have read from them.
     new = {"maps": lambda: sorted((BUILD / name).glob("detail*.npz")), "game": lambda: [BUILD / name / "maps" / x["name"] / f"0_{k}.png" for x in outfit_file.ready(name)["looks"] for k in ("colour", "normal")], "paint": lambda: paintings(name)}.get(step)
-    script = next((HERE / argv[0] for x, argv, _ in steps(name) if x == step and name not in weapons()), None)
-    return changed(STAMPS / name / f"{step.replace(' ', '_')}.json", new() if new else [], script)
+    script = next((HERE / argv[0] for x, argv, _ in steps(name) if x == step), None)
+    return changed(STAMPS / name / f"{step.replace(' ', '_')}.json", new() if new else [], script, design_file(name) if name in weapons() else None)
 
 
 def alone(name: str):
@@ -543,7 +607,9 @@ def run_steps(name: str, show: bool, always: bool) -> str:
 
 def main() -> int:
     if len(sys.argv) > 1 and sys.argv[1] == "--step":
-        Watch().run(sys.argv[3:], Path(sys.argv[2]))
+        watch = Watch()
+        watch.pictures()
+        watch.run(sys.argv[3:], Path(sys.argv[2]))
         return 0
     global UNTIL
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)

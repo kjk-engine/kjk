@@ -3,7 +3,7 @@
     python maps.py h_m [look]
 
 It writes build/<name>/maps/<look>/<level>_{colour,rm,normal,glow}.png. The files have the pictures' first row at the top,
-and green points up in the normal map. The export turns green around, because the game wants it to point down.
+and green points up the picture in the normal map, as the game wants it. `relief_test.py` tests this.
 
 The details of a look stand in the outfit's .json file, in the numbers of the charts and in millimetres:
 

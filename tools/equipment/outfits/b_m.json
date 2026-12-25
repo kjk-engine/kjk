@@ -5,6 +5,7 @@
  "model": "n_commm",
  "side": "m",
  "texture": "n_commm01",
+ "only_colours": ["tsl_07", "tsl_11"],
  "even": [
   [
    [

@@ -259,15 +259,10 @@ def textures(name: str, looks: list, n: SimpleNamespace, mod: Path) -> None:
                         Image.new("RGB", (4, 4)).save(work / "dark.png")
                         compiled(work / "dark.png", to, "--format", "bc7")
                     continue
-                if kind != "normal":
-                    compiled(source, to, "--format", "bc7", *(["--txi", fine(name, look, level)] if kind == "rm" else []))
-                    continue
-                # Our tools count green upward. The game counts it downward.
-                a = np.asarray(Image.open(source).convert("RGB")).copy()
-                a[..., 1] = 255 - a[..., 1]
-                flipped = work / "normal.png"
-                Image.fromarray(a).save(flipped)
-                compiled(flipped, to, "--format", "bc5")
+                # Green points up the picture in our normal maps and in the game, so nothing is turned round here. The game keeps the bottom
+                # row of a texture first, and its shader reads green along growing v (`relief_test.py`).
+                form = ["--format", "bc5"] if kind == "normal" else ["--format", "bc7", *(["--txi", fine(name, look, level)] if kind == "rm" else [])]
+                compiled(source, to, *form)
 
 
 def usual(name: str, looks: list, n: SimpleNamespace, mod: Path) -> None:

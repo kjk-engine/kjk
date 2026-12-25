@@ -46,6 +46,8 @@ designs, and `python item_list.py open` lists the ones that are not finished.
    The logs are in `equipment/stamps/<name>`. `rebuild.py` takes one place in the queue for each garment by itself, so it is started
    without `$Q`. All steps run in one process, because loading the libraries takes longer than most steps.
    A change of the looks in an outfit file only starts the painting and the export.
+   `$PY relief_test.py` tests that the game reads the normal maps in the way in which `maps.py` means them. It takes half a minute and needs no
+   finished garment. Run it after a change of the normal maps in `canvas.py`, `maps.py`, `to_game.py` or the shader.
    While the form is still changing, `$PY check.py <name> quick 0,1,2` tests only the bodies and frames that were the worst in the last full test.
    The test also names parts that float in front of the part that they sit on, such as a buckle in front of its belt. It measures how far each
    stiff plate stands off the cloth or the skin below it. A garment fails when a plate stands off more than 20 mm in half of the frames, or more
@@ -434,6 +436,14 @@ The command takes rows of garments only. The rows of weapons and masks still tak
 
 `rebuild.py` also rebuilds and tests weapons when their names are given, for example `$PY rebuild.py w_lghtsbr_001 short_sword`. The
 scripts that build KOTOR's weapons are not in the repository. They lie in `equipment/weapons`, which git ignores.
+
+- A weapon is built again when its own design, a shared program that it uses, its painting, or the picture or texture of its original has changed. The
+  designs of other weapons do not count.
+- All weapons share lists such as `areas.json` and `weapons.json`. Only the rows of the weapon itself count.
+- Shapes and strips that are kept to save time do not count. The programs make them again when they are missing.
+- The build stops with a message when a part of a painting is missing. A new design has no painting yet, so its first build is
+  `$PY make_gun.py <design> --plain`, in the folder of the weapons.
+- `check_gun.py` and `check_weapon.py` refuse a note of the painted places that belongs to another build than the texture.
 
 `finish.py` also finishes the rows of weapons, masks and grenades. All rows of one call share one run of Studio, so name as many as
 possible in one call. The program takes its own place in the queue, so it is started without `$Q`.
