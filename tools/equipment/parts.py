@@ -89,6 +89,10 @@ The field `"clearance"` is a distance in millimetres, such as 5. It tells how fa
 Without the field, the cloth stays 1.5 mm below them, and the long triangles of the two smaller meshes can still come through. Where the cloth
 lies close to a plate in the base pose, it keeps 70 % of that distance instead. The cloth beside a plate then moves by
 a few millimetres at most, and the plates stay where they are.
+The field `"arms_out"` is a number of degrees, such as 4. The upper arms are turned outward by this much while the outfit is worn, because
+the arms of thick clothes otherwise go into the belt, the tunic and the hip in calm movements. The turn is whole while an upper arm hangs down.
+It goes away when the arm is raised, when the hands come together, and when a hand follows a blade or aims a gun (`arms_out.py`). Without the
+field, the arms stay as the clips of the games have them.
 The field `gloves` can say `"fingers"`. It tells how much the joints of the fingers count in the two smaller meshes. The usual value is 2, so
 that a closed hand has no holes.
 The file itself can have `neck_fill`, which is a line like `neck`. It helps when a hood or a wide collar of the original stands far away from

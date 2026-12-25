@@ -38,6 +38,7 @@ import scipy.sparse as sp
 import scipy.sparse.csgraph as cg
 from scipy.spatial import cKDTree
 
+import arms_out
 import bind
 import bound
 from common import BUILD, core, read_json, say, write_json
@@ -287,7 +288,7 @@ class Check:
         import motion as mo
         from contact import tensor
 
-        m = clips.motion(self.b.side)
+        m = arms_out.poses(self.b.name)
         names = [f"{c} {p.split('@')[1]}" for c, p in clips.frames(self.b.side)]
         parts, own = list(parts), []
         for b in (c.b for c in tests):
@@ -341,7 +342,7 @@ def leaves(b: bound.Bound) -> dict:
         seat = {"on": z["on"]} if "on" in z.files else {}
     with np.load(BUILD / b.name / "bind.npz") as z:
         plate = z["plate"]
-    m, loose, rows = clips.motion(b.side), moving(b.name, 0), []
+    m, loose, rows = arms_out.poses(b.name), moving(b.name, 0), []
     names = [f"{c} {p.split('@')[1]}" for c, p in clips.frames(b.side)]
     bones = tensor(b.place(np.stack([m.bones(i) for i in range(len(names))])))
     for k, part in enumerate(b.parts):
@@ -385,7 +386,7 @@ def stands(b: bound.Bound) -> dict:
 
     with np.load(BUILD / b.name / "bind.npz") as z:
         plate = z["plate"]
-    m, soft = clips.motion(b.side), np.nonzero(np.isin(b.point, [-1, *np.nonzero(plate < 0)[0]]))[0][::2]
+    m, soft = arms_out.poses(b.name), np.nonzero(np.isin(b.point, [-1, *np.nonzero(plate < 0)[0]]))[0][::2]
     names = [f"{c} {p.split('@')[1]}" for c, p in clips.frames(b.side)][::2]
     own = {k: q[:: len(q) // 600 + 1] for k in range(len(b.parts)) if plate[k] == k and len(q := np.nonzero(b.point == k)[0])}
     (x0, w0), (y0, w1), far = (tensor(b.v), tensor(b.weight)), (tensor(b.skin.v), tensor(m.w)), {k: [] for k in own}

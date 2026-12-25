@@ -180,6 +180,9 @@ other. The test does the same. The rule is `Tuck` in `crates/character_gen/src/d
   helper joint between the bones around it (`joints.py`). The helper joint turns by the share of each bone and keeps the size of the plate. The
   number says how many millimetres its fixed place lies below the middle of the plate. The parts that sit on the plate follow it.
   The game and Studio work out the helper joint in each frame, and `docs/EQUIPMENT-BUILD.md` describes how the files hold it.
+- A hand, a forearm or a sleeve goes into the belt, the tunic or the hip in calm clips, because the clothes are thicker than those of the
+  games. `"arms_out": 4` in the outfit file turns the upper arms outward by 4 degrees while the outfit is worn (`arms_out.py`). The game and
+  Studio use the same rule (`crates/character_gen/src/arms_out.rs`). `$PY arms_out.py` compares the two, and has to run after a change of either.
 - The skin of an armpit or a groin comes through the suit. `out_of_skin` in `build.py` lifts the suit, and `unfold` smooths folds.
 
 ## Lines, screws, seams and folds
