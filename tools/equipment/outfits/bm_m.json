@@ -3446,7 +3446,7 @@
    "kind": "pad",
    "material": "vest",
    "on_top_of": "vest",
-   "thick": 2.4,
+   "thick": 3.4,
    "round": 1.0,
    "corner": 4,
    "outline": [
@@ -3570,7 +3570,7 @@
      73.4
     ]
    ],
-   "clears": 2
+   "clears": 3
   },
   {
    "name": "pouch_tongue",
