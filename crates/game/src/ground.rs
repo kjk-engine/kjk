@@ -446,6 +446,8 @@ pub struct Layer {
     /// material says. The stamps file's `[footprints]` softness wins.
     pub soft: Option<f32>,
     /// Whether prints in it are prints in loose sand (`Ground::loose_layers`).
+    /// The wind's ripples (`[sand]`) fade where a layer that is not loose
+    /// covers one that is.
     pub loose: bool,
     /// The particles a landing on it throws and the sound of a step on it,
     /// when it or its material names them.

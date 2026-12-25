@@ -977,6 +977,16 @@ fn sand_drifted(p: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>) -> vec3<f32> {
     return vec3<f32>(texel.x * ground.sand_layer.y, -sign(folded) * (texel.yz * 2.0 - 1.0) * SLOPE_RANGE);
 }
 
+// How much of the wind's ripples there is at `game` (game X and Y): 1 on loose
+// sand, and 0 where another layer, such as trodden ground, covers it. In a
+// file whose layers are all loose sand, or none, it is 1 everywhere.
+fn ripples_there(game: vec2<f32>) -> f32 {
+    if all(ground.loose > vec4<f32>(0.5)) || all(ground.loose < vec4<f32>(0.5)) {
+        return 1.0;
+    }
+    return ground_loose(ground_weights_at(game, 1.0));
+}
+
 // `sand_form`, from its map where that reaches.
 fn sand_swells(at: vec2<f32>) -> vec3<f32> {
     let uv = at * ground.sand_layer.z + 0.5;
@@ -1109,7 +1119,7 @@ fn sand_grain(game: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, layer: u32, lifted:
     let traced = lifted * (1.0 - smoothstep(ground.sand_reach.x, ground.sand_reach.y, max(abs(local.x),abs(local.y))));
     let tall = max(ground.sand_shape.x,0.001);
     let form = sand_swells(local);
-    let keep = select(1.0, form.y, ground.sand_shape.w > 0.0);
+    let keep = select(1.0, form.y, ground.sand_shape.w > 0.0) * ripples_there(game);
     // Read the ripple over the ground that the pixel covers. A crest far from
     // the camera would flicker between its lit and its shaded side.
     let reach_long = select(dy, dx, dot(dx, dx) > dot(dy, dy));

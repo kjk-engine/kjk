@@ -12,7 +12,7 @@
 
 import bevy_pbr::render::mesh_view_bindings::view;
 @if(!PREPASS_PIPELINE) import bevy_pbr::render::mesh_view_bindings::globals;
-import kjk::ground_compose::{ground, ground_surface_sampler, sand_forms, sand_painted, sand_ripples, sand_form, sand_rise, sand_risen, sand_suns, sand_tops, sand_trod};
+import kjk::ground_compose::{ground, ground_surface_sampler, sand_forms, sand_painted, sand_ripples, ripples_there, sand_form, sand_rise, sand_risen, sand_suns, sand_tops, sand_trod};
 import kjk::sand_switches::{SHORT_SEARCH, STORED_HEIGHTS, STORED_SHADE};
 import kjk::ground_stamps::{BOOT_PRINT_HALF_M, boot_age, boot_number, boot_record, boot_row, stamp_f, stamps};
 
@@ -116,6 +116,7 @@ fn sand_rest(game: vec2<f32>) -> f32 {
     if ground.sand_shape.w > 0.0 {
         height = mix(0.0099 * s, height, sand_form(p).y);
     }
+    height = mix(0.0099 * s, height, ripples_there(game));
     let camera = vec2<f32>(view.world_position.x, -view.world_position.z);
     return height * (1.0 - smoothstep(ground.sand_reach.x, ground.sand_reach.y, edge))
         * (1.0 - smoothstep(ground.sand_reach.z, ground.sand_reach.w, distance(game, camera)));
@@ -376,7 +377,7 @@ fn sand_sharp(at: vec2<f32>) -> f32 {
 // The ripples' height at `at` without a print, in full.
 fn sand_full(at: vec2<f32>) -> f32 {
     let uv = sand_uv(at);
-    let keep = textureSampleLevel(sand_forms, ground_surface_sampler, uv, 0.0).y;
+    let keep = textureSampleLevel(sand_forms, ground_surface_sampler, uv, 0.0).y * ripples_there(vec2<f32>(at.x, -at.y));
     return sand_kept(at, uv) * mix(0.0099 * ground.sand_shape.x, sand_ripple((uv - 0.5) / ground.sand_layer.z), keep);
 }
 
@@ -423,7 +424,7 @@ fn sand_top(uv: vec2<f32>, keep: f32) -> f32 {
 fn sand_stored(at: vec2<f32>) -> vec2<f32> {
     let uv = sand_uv(at);
     let form = textureSampleLevel(sand_forms, ground_surface_sampler, uv, 0.0);
-    return vec2<f32>(sand_top(uv, form.y), ground.sand_shape.w * form.x) * sand_kept(at, uv);
+    return vec2<f32>(sand_top(uv, form.y * ripples_there(vec2<f32>(at.x, -at.y))), ground.sand_shape.w * form.x) * sand_kept(at, uv);
 }
 
 // `sand_pressed` over the resting height `h`, for the gathered prints alone.
@@ -577,7 +578,12 @@ fn sand_search(w: vec3<f32>, bed: vec3<f32>) -> vec3<f32> {
         let a = textureSampleLevel(sand_forms, ground_surface_sampler, home + uv_ray * high, 0.0);
         let b = textureSampleLevel(sand_forms, ground_surface_sampler, home + uv_ray * low, 0.0);
         kept = vec2<f32>(sand_kept(w.xz + ray.xz * high, home + uv_ray * high), sand_kept(w.xz + ray.xz * low, home + uv_ray * low));
-        keep = vec2<f32>(a.y, b.y);
+        let far_end = w.xz + ray.xz * high;
+        let near_end = w.xz + ray.xz * low;
+        keep = vec2<f32>(
+            a.y * ripples_there(vec2<f32>(far_end.x, -far_end.y)),
+            b.y * ripples_there(vec2<f32>(near_end.x, -near_end.y)),
+        );
         swell = ground.sand_shape.w * vec2<f32>(a.x, b.x) * kept + vec2<f32>(a.w, b.w) - raised - climb * vec2<f32>(high, low);
         let next_high = clamp((swell.x + layer * kept.x) / rate, 0.0, top);
         let next_low = clamp(swell.y / rate, 0.0, next_high);
