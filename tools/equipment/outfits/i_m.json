@@ -4,8 +4,8 @@
  "game": "k1",
  "model": "pmbim",
  "side": "m",
- "largest": 35000,
- "middle": 10400,
+ "largest": 34500, "only_colours": "all",
+ "middle": 10000,
  "texture": "pmbi01",
  "cut": {"armhole": ["tunic"], "sewn": ["tunic"], "turn": {"suit": 0, "tunic": 0, "coat": 0, "robe": 0, "shirt": 0, "skirt": 0, "trousers": 0}},
  "looks": [{"name": "k1_01", "label": "Red", "items": [["k1", 1]], "details": [
