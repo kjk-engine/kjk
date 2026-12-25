@@ -14,8 +14,16 @@ pub const PRESS: f32 = 0.0012;
 
 /// The bend of the knuckle, the bend of the middle joint and the spread to
 /// the side (radians). A straight finger in line with the hand has none, so
-/// fingers without a spread lie side by side.
+/// fingers without a spread are parallel. A finger that is spread stays as far
+/// to the side when it bends.
 pub type Angles = [f32; 3];
+
+/// The bends of a closed hand in which `nestle` lays the fingers together
+/// (radians), and how far they lean and turn about themselves for that at
+/// most.
+const CLOSED: [f32; 2] = [1.0, 1.1];
+const LEANS: f32 = 0.4;
+const TWISTS: f32 = 0.3;
 
 /// A skin point of a finger.
 #[derive(Debug, Clone, Copy)]
@@ -100,8 +108,24 @@ pub struct Finger {
     spreads: Vec3,
     /// What the middle joint bends about, in the knuckle's space.
     middle: Vec3,
-    /// Both bends and the spread at rest.
+    /// What a clip bends the two joints about, in the same spaces, and how far
+    /// they are bent about it at rest.
+    clip: [(Vec3, f32); 2],
+    /// The turns of both joints under their parents as the hand was modelled.
+    /// The skeleton at rest lays the fingers as the retail bones lie, which
+    /// turns them about themselves.
+    made: [Quat; 2],
+    /// The way of its first bone there, in the hand's space.
+    low: Vec3,
+    /// Both bends and the spread there.
     rest: Angles,
+    thumb: bool,
+    /// How wide it is in the middle of its last two parts (metres).
+    wide: [f32; 2],
+    /// The spread with which it touches the finger beside it in a closed hand,
+    /// and how far it turns about itself there.
+    pub nestle: f32,
+    twist: f32,
 }
 
 /// Where a finger's skin is against a weapon.
@@ -119,12 +143,13 @@ impl Finger {
     /// points of the palm that move with it. `hand` is the
     /// joint that carries it. `ahead` is the way of the straight fingers and
     /// `inner` the way that the finger's inner side looks, both in the model
-    /// at rest.
+    /// at rest. `row` is the way of the straight fingers and the line that the
+    /// knuckles bend about, both in the hand's space. The thumb has none.
     pub fn new(
         (figure, skeleton): (&Figure, &Skeleton),
         (joints, last, hand): ([usize; 2], Option<usize>, usize),
         (points, web): (&[(usize, Vec3)], &[usize]),
-        (ahead, inner): (Vec3, Vec3),
+        (ahead, inner, row): (Vec3, Vec3, Option<[Vec3; 2]>),
     ) -> Finger {
         let place = |joint: usize| skeleton.rest_global[joint];
         let [base, middle] = joints.map(place);
@@ -142,16 +167,65 @@ impl Finger {
         let tip = far.iter().map(|f| f.1).sum::<Vec3>() / far.len().max(1) as f32;
         let high = (tip - middle.at).normalize_or(low);
         let axis = low.cross(inner).normalize_or(low.any_orthonormal_vector());
-        // The bend of `way` away from `from`, towards the inner side.
-        let bend = |from: Vec3, way: Vec3| {
+        // The bend of `way` away from `from` about `axis`, towards the inner
+        // side.
+        let bend = |axis: Vec3, from: Vec3, way: Vec3| {
             let side = axis.cross(from);
             way.dot(side).atan2(way.dot(from))
         };
-        let flat = (ahead - axis * ahead.dot(axis)).normalize_or(low);
-        // The spread turns about the back of the hand's way.
-        let up = -(inner - ahead * inner.dot(ahead)).normalize_or(axis.cross(low));
-        let level = (low - up * low.dot(up)).normalize_or(ahead);
-        let splay = ahead.cross(level).dot(up).atan2(ahead.dot(level));
+        let back = |joint: usize, v: Vec3| place(joint).turn.inverse() * v;
+        let level_with = |axis: Vec3| (ahead - axis * ahead.dot(axis)).normalize_or(low);
+        let clip = [
+            (back(hand, axis), bend(axis, level_with(axis), low)),
+            (back(joints[0], axis), bend(axis, low, high)),
+        ];
+        // The skeleton's own places, or those of the model as it was made.
+        let made = [Some(hand), Some(joints[0]), Some(joints[1]), last]
+            .map(|joint| joint.and_then(|joint| figure.made(joint)));
+        let ([palm, first, second], third) = match (row, made) {
+            (Some(_), [Some(palm), Some(first), Some(second), Some(third)]) => {
+                ([palm, first, second], third.at)
+            }
+            _ => (
+                [place(hand), base, middle],
+                last.map_or(tip, |l| place(l).at),
+            ),
+        };
+        let palm = palm.inverse();
+        let [first, second] = [first, second].map(|joint| palm.then(joint));
+        let third = palm.point(third);
+        let made_low = (second.at - first.at).normalize_or(Vec3::Y);
+        let made_high = (third - second.at).normalize_or(made_low);
+        // What it bends and what it spreads about, in the hand's space.
+        let (forward, across, up, hinge) = match row {
+            Some([forward, across]) => {
+                let hinge = across.reject_from_normalized(made_low);
+                let up = forward.cross(across).normalize_or(Vec3::Z);
+                (forward, across, up, hinge.normalize_or(across))
+            }
+            None => {
+                let axis = back(hand, axis);
+                let up = back(hand, -(inner - ahead * inner.dot(ahead)));
+                let up = up.normalize_or(axis.cross(made_low));
+                (back(hand, ahead), axis, up, axis)
+            }
+        };
+        let level = made_low.reject_from_normalized(up).normalize_or(forward);
+        let splay = forward.cross(level).dot(up).atan2(forward.dot(level));
+        let knuckle = match row {
+            Some(_) => bend(
+                across,
+                forward,
+                Quat::from_axis_angle(up, -splay) * made_low,
+            ),
+            None => clip[0].1,
+        };
+        let made = [first.turn, first.turn.inverse() * second.turn];
+        let rest = [knuckle, bend(hinge, made_low, made_high), splay];
+        // The line that the middle joint bends about, in the space of the
+        // joint at the knuckle, and what that is in the model at rest.
+        let hinge = made[0].inverse() * hinge;
+        let hinges = [base.turn * hinge, middle.turn * (made[1].inverse() * hinge)];
         let end = last.map(|l| place(l).at);
         let skin: Vec<Touch> = (points.iter())
             .map(|&(i, normal)| {
@@ -164,8 +238,11 @@ impl Finger {
                 } else {
                     2
                 };
-                let way = if part == 0 { low } else { high };
-                let out = axis.cross(way);
+                let out = if part == 0 {
+                    hinges[0].cross(low)
+                } else {
+                    hinges[1].cross(high)
+                };
                 Touch {
                     point: i,
                     part,
@@ -205,7 +282,18 @@ impl Finger {
             kept[i % 2].push(touch);
         }
         let kept = kept.concat();
-        let back = |joint: usize, v: Vec3| place(joint).turn.inverse() * v;
+        let ends = [middle.at, end.unwrap_or(middle.at.lerp(tip, 0.5)), tip];
+        let wide = [0, 1].map(|part| {
+            let (from, to) = (ends[part], ends[part + 1]);
+            let way = (to - from).normalize_or(high);
+            let long = from.distance(to);
+            let (least, most) = (points.iter())
+                .map(|&(i, _)| figure.rest[i] - from)
+                .filter(|p| (0.3 * long..0.7 * long).contains(&p.dot(way)))
+                .map(|p| p.dot(hinges[1]))
+                .fold((0.0f32, 0.0f32), |m, x| (m.0.min(x), m.1.max(x)));
+            most - least
+        });
         Finger {
             joints,
             last,
@@ -213,42 +301,119 @@ impl Finger {
             skin: kept,
             all,
             tip: place(last.unwrap_or(joints[1])).inverse().point(tip),
-            bends: back(hand, axis),
-            spreads: back(hand, up),
-            middle: back(joints[0], axis),
-            rest: [bend(flat, low), bend(low, high), splay],
+            bends: across,
+            spreads: up,
+            middle: hinge,
+            clip,
+            made,
+            low: made_low,
+            rest,
+            thumb: row.is_none(),
+            wide,
+            nestle: 0.0,
+            twist: 0.0,
         }
     }
 
-    /// The spread that the finger has at rest.
+    /// Lets the fingers of a closed hand lie side by side. Knuckles are
+    /// farther apart than fingers are wide, so the fingers lean towards the
+    /// middle finger. Each also turns a little about itself, so that its end
+    /// does not lean to the side. `all` holds the thumb first.
+    pub fn nestle(all: &mut [Finger], skeleton: &Skeleton, hand: Joint) {
+        let across = hand.turn * all[2].bends;
+        // How far to the side the knuckle, the middle joint and the last two
+        // parts are.
+        let sides = |finger: &Finger| {
+            let turns = finger.turns([CLOSED[0], CLOSED[1], finger.nestle]);
+            let line = finger.line(finger.place(skeleton, hand, turns));
+            let part = |i: usize| line[i].lerp(line[i + 1], 0.5);
+            [line[0], line[1], part(1), part(2)].map(|p| p.dot(across))
+        };
+        for (number, beside) in [(2, 2), (1, 2), (3, 2), (4, 3)] {
+            let there = sides(&all[beside]);
+            let half = [0, 1].map(|i| 0.5 * (all[number].wide[i] + all[beside].wide[i]));
+            let mut finger = all[number].clone();
+            let side = (sides(&finger)[0] - there[0]).signum();
+            // What is left between them, for a lean and a twist.
+            let mut off = |[lean, twist]: [f32; 2]| {
+                (finger.nestle, finger.twist) = (lean, twist);
+                let here = sides(&finger);
+                if number == beside {
+                    [here[1] - here[0], here[3] - here[1]]
+                } else {
+                    [0, 1].map(|i| here[i + 2] - there[i + 2] - side * half[i])
+                }
+            };
+            let mut found = [0.0f32; 2];
+            for _ in 0..12 {
+                let now = off(found);
+                let step = 0.02;
+                let by_lean = off([found[0] + step, found[1]]);
+                let by_twist = off([found[0], found[1] + step]);
+                let [a, c] = [0, 1].map(|i| (by_lean[i] - now[i]) / step);
+                let [b, d] = [0, 1].map(|i| (by_twist[i] - now[i]) / step);
+                let under = a * d - b * c;
+                if under.abs() < 1e-9 {
+                    break;
+                }
+                let lean = (now[0] * d - now[1] * b) / under;
+                let twist = (now[1] * a - now[0] * c) / under;
+                found = [
+                    (found[0] - lean).clamp(-LEANS, LEANS),
+                    (found[1] - twist).clamp(-TWISTS, TWISTS),
+                ];
+            }
+            [all[number].nestle, all[number].twist] = found;
+        }
+    }
+
+    /// The spread that the finger was modelled with.
     pub fn splay(&self) -> f32 {
         self.rest[2]
     }
 
-    /// Both bends and the spread that the finger has at rest.
+    /// Both bends and the spread that the finger was modelled with. For the
+    /// thumb, it is how the skeleton holds it at rest.
     pub fn rest(&self) -> Angles {
         self.rest
     }
 
     /// The turns of the knuckle and of the middle joint under their parents.
-    pub fn turns(&self, skeleton: &Skeleton, [knuckle, middle, spread]: Angles) -> [Quat; 2] {
-        let rest = self.joints.map(|j| skeleton.rest[j].turn);
+    pub fn turns(&self, [knuckle, middle, spread]: Angles) -> [Quat; 2] {
+        let bend = Quat::from_axis_angle(self.bends, knuckle - self.rest[0]);
+        let spread = Quat::from_axis_angle(self.spreads, spread - self.rest[2]);
+        let first = if self.thumb {
+            spread * bend
+        } else {
+            // It has its twist when it is closed, and none as at rest.
+            let least = self.rest[0] + self.rest[1];
+            let closed = (knuckle + middle - least) / (CLOSED[0] + CLOSED[1] - least).max(0.2);
+            let twist = self.twist * closed.clamp(0.0, 1.0);
+            bend * spread * Quat::from_axis_angle(self.low, twist)
+        };
         [
-            (Quat::from_axis_angle(self.spreads, spread - self.rest[2])
-                * Quat::from_axis_angle(self.bends, knuckle - self.rest[0])
-                * rest[0])
-                .normalize(),
-            (Quat::from_axis_angle(self.middle, middle - self.rest[1]) * rest[1]).normalize(),
+            (first * self.made[0]).normalize(),
+            (Quat::from_axis_angle(self.middle, middle - self.rest[1]) * self.made[1]).normalize(),
+        ]
+    }
+
+    /// `turns` of its joints with both bends and the spread changed by `by`.
+    pub fn moved(&self, [first, second]: [Quat; 2], by: Angles) -> [Quat; 2] {
+        let bend = Quat::from_axis_angle(self.bends, by[0]);
+        let spread = Quat::from_axis_angle(self.spreads, by[2]);
+        [
+            (spread * bend * first).normalize(),
+            (Quat::from_axis_angle(self.middle, by[1]) * second).normalize(),
         ]
     }
 
     /// The turns of its joints when the hand lies flat. The thumb (`number` 0)
     /// stays as it is at rest.
-    pub fn flat(&self, skeleton: &Skeleton, number: usize) -> [Quat; 2] {
+    pub fn flat(&self, number: usize) -> [Quat; 2] {
         let [_, _, spread] = self.rest;
         match number {
-            0 => self.turns(skeleton, self.rest),
-            _ => self.turns(skeleton, [0.04, 0.16, spread]),
+            0 => self.turns(self.rest),
+            _ => self.turns([0.04, 0.16, spread]),
         }
     }
 
@@ -262,8 +427,8 @@ impl Finger {
         };
         let [knuckle, middle] = [away(first, rest[0]), away(second, rest[1])];
         [
-            self.rest[0] + knuckle.dot(self.bends),
-            self.rest[1] + middle.dot(self.middle),
+            self.clip[0].1 + knuckle.dot(self.clip[0].0),
+            self.clip[1].1 + middle.dot(self.clip[1].0),
             self.rest[2] + knuckle.dot(self.spreads),
         ]
     }

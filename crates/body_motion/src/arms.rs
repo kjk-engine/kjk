@@ -12,6 +12,7 @@ use std::f32::consts::{PI, TAU};
 use asset_ja::rig::two_bone;
 use glam::{Quat, Vec3};
 
+use crate::apart::forearms;
 use crate::figure::Side;
 use crate::physique::{Arm, Physique, Reach};
 use crate::pose::{Pose, eased, smooth};
@@ -67,13 +68,13 @@ const AHEAD: (f32, f32) = (0.05, 0.6);
 /// Where a pose is going. An arm that starts to give way when it is in the
 /// body is late.
 #[derive(Debug, Clone, Default)]
-struct Ahead {
+pub(crate) struct Ahead {
     was: Vec<Quat>,
 }
 
 impl Ahead {
     /// The pose that comes soon if every joint goes on turning as it does.
-    fn of<'a>(&mut self, pose: &Pose<'a>, step: f32) -> Option<Pose<'a>> {
+    pub(crate) fn of<'a>(&mut self, pose: &Pose<'a>, step: f32) -> Option<Pose<'a>> {
         let now: Vec<Quat> = pose.local.iter().map(|j| j.turn).collect();
         let was = std::mem::replace(&mut self.was, now);
         if was.is_empty() || step <= 0.0 {
@@ -95,10 +96,10 @@ impl Ahead {
 
 #[derive(Debug, Clone, Default)]
 pub struct Arms {
-    ahead: Ahead,
+    ahead: [Ahead; 2],
     pushed: [Pushed; 2],
     turned: [Turned; 2],
-    begun: bool,
+    begun: [bool; 2],
 }
 
 /// `was` turned towards `wanted`, by `most` (radians) at most.
@@ -114,6 +115,9 @@ pub(crate) fn towards(was: Quat, wanted: Quat, most: f32) -> Quat {
 /// How much faster than the clip a correction turns the joints of an arm
 /// (radians each second).
 const FASTER: f32 = 7.0;
+/// The same for a hand that holds the other one's weapon. It goes where that
+/// does.
+const HOLDS_ON: f32 = 12.0;
 
 /// How the joints of both arms are turned in the model, from pose to pose. A
 /// hand that takes a weapon anew, or a weapon that turns round in it, may want
@@ -157,14 +161,22 @@ impl Follow {
         self.drawn[s] = Some(Self::turns(physique, pose)[s]);
     }
 
-    /// Holds a corrected arm back. Returns whether the arm is late.
-    pub fn hold(&self, physique: &Physique, pose: &mut Pose, side: Side, step: f32) -> bool {
+    /// Holds a corrected arm back. `on`: its hand holds the other one's weapon.
+    /// Returns whether the arm is late.
+    pub fn hold(
+        &self,
+        physique: &Physique,
+        pose: &mut Pose,
+        (side, on): (Side, bool),
+        step: f32,
+    ) -> bool {
         let s = side.index();
         let arm = &physique.arms[s];
         let mut late = false;
         if let Some(was) = self.drawn[s] {
             let wanted = Self::turns(physique, pose)[s];
-            let most = self.went[s].map(|clip| clip + FASTER * step);
+            let faster = if on { HOLDS_ON } else { FASTER };
+            let most = self.went[s].map(|clip| clip + faster * step);
             late = (0..3).any(|i| was[i].angle_between(wanted[i]) > most[i]);
             if late {
                 for (i, joint) in [arm.upper, arm.fore, arm.hand].into_iter().enumerate() {
@@ -178,63 +190,63 @@ impl Follow {
 }
 
 impl Arms {
-    /// Pushes both arms of `pose` out of the body. A hand that is `held`
-    /// (the second hand on a weapon) keeps its place and only its elbow
-    /// moves. `bears` (0 to 1) is how much the floor is at 0.
+    /// Pushes the arm of `side` out of the body. A hand that is `held` (the
+    /// second hand on a weapon) keeps its place and only its elbow moves.
+    /// `bears` (0 to 1) is how much the floor is at 0.
     pub fn settle(
         &mut self,
         physique: &Physique,
         pose: &mut Pose,
         step: f32,
-        (held, bears): ([bool; 2], f32),
+        (side, held, bears): (Side, bool, f32),
     ) {
-        let soon = self.ahead.of(pose, step);
-        for (side, arm) in physique.arms.iter().enumerate() {
-            let joints = [arm.upper, arm.fore];
-            let clip = joints.map(|j| pose.local[j].turn);
-            let hand = pose.global[arm.hand].turn;
-            let mut wanted = way_out(physique, arm, pose, (held[side], bears));
-            if let Some(soon) = &soon {
-                // The floor is left out: a body that rolls on it seems to go
-                // through it.
-                let then = way_out(physique, arm, soon, (held[side], 0.0));
-                let far = |p: &Pushed| p.elbow.length() + p.wrist.length();
-                if far(&then) > far(&wanted) {
-                    wanted = then;
-                }
+        let side = side.index();
+        let arm = &physique.arms[side];
+        let begun = std::mem::replace(&mut self.begun[side], true);
+        let soon = self.ahead[side].of(pose, step);
+        let joints = [arm.upper, arm.fore];
+        let clip = joints.map(|j| pose.local[j].turn);
+        let hand = pose.global[arm.hand].turn;
+        let mut wanted = way_out(physique, arm, pose, (held, bears));
+        if let Some(soon) = &soon {
+            // The floor is left out: a body that rolls on it seems to go
+            // through it.
+            let then = way_out(physique, arm, soon, (held, 0.0));
+            let far = |p: &Pushed| p.elbow.length() + p.wrist.length();
+            if far(&then) > far(&wanted) {
+                wanted = then;
             }
-            let now = &mut self.pushed[side];
-            let share = if self.begun { eased(step, EASE_S) } else { 1.0 };
-            now.elbow += (wanted.elbow - now.elbow) * share;
-            now.wrist += (wanted.wrist - now.wrist) * share;
-            if now.elbow.length_squared() + now.wrist.length_squared() > 1e-8 {
-                bend(arm, pose, *now);
-            }
-            // An arm that a lying body presses down stays over the floor.
-            let quick = if !held[side] && off_floor(arm, pose, bears) {
-                QUICK.1
-            } else {
-                QUICK.0
-            };
-            // Another way out may turn up from one frame to the next. The arm
-            // takes its time to get there.
-            let turned: Turned = std::array::from_fn(|i| {
-                let wanted = pose.local[joints[i]].turn * clip[i].inverse();
-                if self.begun {
-                    towards(self.turned[side][i], wanted, quick * step.max(0.0))
-                } else {
-                    wanted
-                }
-            });
-            self.turned[side] = turned;
-            for i in 0..2 {
-                pose.local[joints[i]].turn = (turned[i] * clip[i]).normalize();
-            }
-            pose.update();
-            pose.turn(arm.hand, hand);
-            pose.update();
         }
-        self.begun = true;
+        let now = &mut self.pushed[side];
+        let share = if begun { eased(step, EASE_S) } else { 1.0 };
+        now.elbow += (wanted.elbow - now.elbow) * share;
+        now.wrist += (wanted.wrist - now.wrist) * share;
+        if now.elbow.length_squared() + now.wrist.length_squared() > 1e-8 {
+            bend(arm, pose, *now);
+        }
+        // An arm that a lying body presses down stays over the floor.
+        let quick = if !held && off_floor(arm, pose, bears) {
+            QUICK.1
+        } else {
+            QUICK.0
+        };
+        // Another way out may turn up from one frame to the next. The arm
+        // takes its time to get there.
+        let turned: Turned = std::array::from_fn(|i| {
+            let wanted = pose.local[joints[i]].turn * clip[i].inverse();
+            if begun {
+                towards(self.turned[side][i], wanted, quick * step.max(0.0))
+            } else {
+                wanted
+            }
+        });
+        self.turned[side] = turned;
+        for i in 0..2 {
+            pose.local[joints[i]].turn = (turned[i] * clip[i]).normalize();
+        }
+        pose.update();
+        pose.turn(arm.hand, hand);
+        pose.update();
     }
 }
 
@@ -244,11 +256,23 @@ const DEEP: f32 = 0.014;
 /// the shoulder comes forward (degrees).
 const TRIES: f32 = 8.0;
 const ASIDE: [f32; 2] = [34.0, 28.0];
+/// The most that the elbow of a hand on a weapon swings (degrees). Its wrist
+/// bends less when the elbow goes out.
+const GRIPS: f32 = 74.0;
 /// How deep an arm may stay in the body for each degree that its elbow swings
 /// less, that its shoulder stays back, and that its upper arm and its forearm
 /// keep the clip's turns (metres). A straight arm bends far for a small move
 /// of its shoulder.
 const WORTH: [f32; 3] = [3e-4, 2e-4, 2e-4];
+/// A wrist that is bent further than this is eased by the elbow (degrees), and
+/// how deep an arm may stay in the body for each degree more, and for the
+/// square of that (metres). No wrist bends much further than 70 degrees.
+const BOWED: f32 = 58.0;
+const EASES: [f32; 2] = [1.6e-3, 1.2e-4];
+/// How deep an arm may stay in the body for each metre that its elbow rises
+/// over its shoulder and over where the clip has it. A hand in front of the
+/// chest looks wrong under a raised elbow.
+const RAISED: f32 = 0.35;
 /// An arm this near to the floor stays as it is (metres).
 const LOW: f32 = 0.10;
 /// What an arm that comes into the body tries first.
@@ -268,12 +292,23 @@ const WIDE: [[f32; 2]; 14] = [
     [-32.0, 28.0],
     [32.0, 28.0],
 ];
+/// What an arm with a bent wrist tries besides.
+const WIDER: [[f32; 2]; 4] = [[-50.0, 0.0], [50.0, 0.0], [-70.0, 0.0], [70.0, 0.0]];
+/// A forearm this deep in the other one moves its elbow (metres).
+const CROSSED: f32 = 0.004;
 /// How much every point in the body counts against the deepest one.
 const ALL: f32 = 0.15;
 /// How fast it moves (seconds, and radians each second at most in a clip that
 /// is slower).
 const ASIDE_S: f32 = 0.04;
 const ASIDE_FAST: f32 = 3.5;
+
+/// How far the wrist of an arm is bent further than is easy (degrees).
+fn bowed(arm: &Arm, pose: &Pose) -> f32 {
+    let fore = pose.at(arm.hand) - pose.at(arm.fore);
+    let hand = pose.global[arm.hand].turn * arm.ahead;
+    (hand.angle_between(fore).to_degrees() - BOWED).max(0.0)
+}
 
 /// Arms out of the body while both hands stay where they are. A swing across
 /// the body lays the upper arm on the chest. A broad chest pushes it away: the
@@ -294,12 +329,13 @@ pub struct Elbows {
 
 impl Elbows {
     /// The arm of `side`. `went` is how far the clip has turned it since the
-    /// last pose (radians).
+    /// last pose (radians). The wrist of a hand that `grips` a weapon is bent
+    /// as little as the elbow can help.
     pub fn settle(
         &mut self,
         physique: &Physique,
         pose: &mut Pose,
-        side: Side,
+        (side, grips): (Side, bool),
         (step, went, bears): (f32, f32, f32),
     ) {
         let side = side.index();
@@ -318,18 +354,19 @@ impl Elbows {
         let is_arm = |r: &&Reach| r.along < 1.9;
         let deep = |trunk: &mut Trunk, pose: &Pose| {
             trunk.follow(pose, |joint| arm.limb.contains(&joint));
-            let deep = |reach: &Reach| {
+            let deep = |(side, reach): (Side, &Reach)| {
                 trunk
-                    .depth(Physique::spot(&pose.global, reach.spot))
+                    .depth(side, Physique::spot(&pose.global, reach.spot))
                     .map_or(0.0, |d| d.0)
             };
             let [most, all] = (arm.reach.iter().filter(is_arm))
-                .map(deep)
+                .map(|r| deep((arm.side, r)))
                 .fold([0.0f32; 2], |[most, all], d| {
                     [most.max(d), all + (d - TOUCH).max(0.0)]
                 });
             let hand = (physique.arms.iter())
-                .flat_map(|arm| arm.reach.iter().filter(|r| !is_arm(r)))
+                .flat_map(|arm| arm.reach.iter().map(|r| (arm.side, r)))
+                .filter(|(_, r)| !is_arm(r))
                 .map(deep)
                 .fold(0.0, f32::max);
             [most, all, hand]
@@ -342,7 +379,22 @@ impl Elbows {
             worst = worst.max(arm);
             hands[1] = hand;
         }
-        if !low && (best != [0.0; 2] || worst > DEEP) {
+        let eases = grips && bowed(arm, pose) > 0.0;
+        // The left forearm goes round the right one, which is in its place.
+        let crossed = |pose: &Pose| {
+            if side == Side::Left.index() {
+                forearms(physique, pose).max(0.0)
+            } else {
+                0.0
+            }
+        };
+        let crosses = crossed(pose) > CROSSED;
+        let up = pose.global[arm.chest].turn
+            * physique.skeleton.rest_global[arm.chest].turn.inverse()
+            * Vec3::Z;
+        let raised = |pose: &Pose| (pose.at(arm.fore) - pose.at(arm.upper)).dot(up);
+        let clip_raised = raised(pose).max(0.0);
+        if !low && (best != [0.0; 2] || worst > DEEP || eases || crosses) {
             let mut trial = pose.trial(&arm.limb);
             let mut later = soon.as_ref().map(|soon| soon.trial(&arm.limb));
             let mut cost = |[swing, forward]: [f32; 2]| {
@@ -363,11 +415,19 @@ impl Elbows {
                     into = into.max(hand - hands[1]);
                 }
                 (most - TOUCH).max(0.0)
+                    + crossed(&trial)
                     + into
                     + ALL * all
                     + WORTH[0] * swing.abs()
                     + WORTH[1] * forward
                     + WORTH[2] * far
+                    + RAISED * (raised(&trial) - clip_raised).max(0.0)
+                    + if grips {
+                        let bowed = bowed(arm, &trial);
+                        EASES[0] * bowed + EASES[1] * bowed * bowed
+                    } else {
+                        0.0
+                    }
             };
             let mut least = cost(best);
             let mut try_all = |ways: &[[f32; 2]], mut best: [f32; 2]| {
@@ -381,8 +441,12 @@ impl Elbows {
             };
             if best == [0.0; 2] {
                 best = try_all(&WIDE, best);
+                if eases || crosses {
+                    best = try_all(&WIDER, best);
+                }
             }
             let [swing, forward] = best;
+            let most = if grips || crosses { GRIPS } else { ASIDE[0] };
             let near = [
                 [-TRIES, 0.0],
                 [TRIES, 0.0],
@@ -396,7 +460,7 @@ impl Elbows {
             ];
             let near = near.map(|[a, b]| {
                 [
-                    (swing + a).clamp(-ASIDE[0], ASIDE[0]),
+                    (swing + a).clamp(-most, most),
                     (forward + b).clamp(0.0, ASIDE[1]),
                 ]
             });
@@ -482,12 +546,20 @@ fn way_out(physique: &Physique, arm: &Arm, pose: &Pose, (held, bears): (bool, f3
     // Fingers leave a head on the side of their own wrist. The nearest way out
     // may be on the left in one moment and on the right in the next.
     let aside = trunk.from_head(pose.at(arm.hand));
+    // They leave the other upper arm on the side of their own wrist, too.
+    let beside = {
+        let other = &physique.arms[1 - arm.side.index()];
+        let [top, end] = [other.upper, other.fore].map(|j| pose.at(j));
+        let way = (end - top).normalize_or(Vec3::Z);
+        let off = pose.at(arm.hand) - top;
+        (off - way * off.dot(way)).normalize_or(ahead)
+    };
     for time in 0..=TIMES {
         let mut deepest: Option<(Vec3, f32, Vec3, f32)> = None;
         for reach in &arm.reach {
             let p = Physique::spot(&trial.global, reach.spot);
             let floor = (bears > 0.5).then_some((TOUCH - p.z, Vec3::Z));
-            for (depth, out) in trunk.depth(p).into_iter().chain(floor) {
+            for (depth, out) in trunk.depth(arm.side, p).into_iter().chain(floor) {
                 if depth > TOUCH && deepest.is_none_or(|d| d.1 < depth) {
                     deepest = Some((p, depth, out, reach.along));
                 }
@@ -503,19 +575,24 @@ fn way_out(physique: &Physique, arm: &Arm, pose: &Pose, (held, bears): (bool, f3
             break;
         }
         let astray = smooth(ASTRAY.0, ASTRAY.1, depth);
-        if let Some(far) = trunk.leaves_head(p, aside).filter(|_| along > 1.0) {
-            (out, depth) = (aside, far.max(TOUCH));
-        } else if front && astray > 0.0 && out.dot(ahead) < 0.7 {
-            out = (out + ahead * astray * (1.0 - out.dot(ahead))).normalize_or(ahead);
-            // As far as the skin is this way.
-            let mut far = depth;
+        // As far as the skin is this way.
+        let to_skin = |out: Vec3, mut far: f32| {
             for _ in 0..8 {
-                match trunk.depth(p + out * far) {
+                match trunk.depth(arm.side, p + out * far) {
                     Some((more, _)) if more > TOUCH && far < MOST => far += more,
                     _ => break,
                 }
             }
-            depth = far;
+            far
+        };
+        if let Some(far) = trunk.leaves_head(p, aside).filter(|_| along > 1.0) {
+            (out, depth) = (aside, far.max(TOUCH));
+        } else if front && astray > 0.0 && out.dot(ahead) < 0.7 {
+            out = (out + ahead * astray * (1.0 - out.dot(ahead))).normalize_or(ahead);
+            depth = to_skin(out, depth);
+        } else if along > 1.0 && trunk.in_upper(arm.side, p) {
+            out = beside;
+            depth = to_skin(out, 0.5 * depth);
         }
         let way = out * (depth - TOUCH + 0.002);
         // How much of a move of the elbow and of the wrist arrives at the
@@ -615,6 +692,12 @@ const SHOULDER: f32 = 0.35;
 /// The share of its length that an arm stretches to.
 const STRETCH: f32 = 0.985;
 
+/// Whether the wrist gets to `goal` without the shoulder's help.
+pub fn within(arm: &Arm, pose: &Pose, goal: Vec3) -> bool {
+    let [a, b, c] = [arm.upper, arm.fore, arm.hand].map(|j| pose.at(j));
+    a.distance(goal) <= (a.distance(b) + b.distance(c)) * STRETCH
+}
+
 /// Brings the shoulder nearer to `goal`, where the wrist is to go, if the arm
 /// is too short. Returns how far it still is from it (metres).
 pub fn reach_out(arm: &Arm, pose: &mut Pose, goal: Vec3) -> f32 {
@@ -653,6 +736,58 @@ pub fn reach_out(arm: &Arm, pose: &mut Pose, goal: Vec3) -> f32 {
     pose.turn(arm.upper, turn);
     pose.update();
     short(pose.at(arm.upper))
+}
+
+/// The most that the chest turns for a hand that does not reach (radians).
+const CHEST: f32 = 0.35;
+
+/// How far the chest turns so that the wrist of `arm` gets to `goal`, in the
+/// chest's space. The shoulder comes forward as well.
+pub fn lean_in(arm: &Arm, pose: &Pose, goal: Vec3) -> Quat {
+    let mut trial = pose.trial(&arm.limb);
+    if reach_out(arm, &mut trial, goal) <= 0.0 {
+        return Quat::IDENTITY;
+    }
+    let chest = pose.global[arm.chest];
+    let shoulder = pose.at(arm.upper) - chest.at;
+    let full = Quat::from_rotation_arc(
+        shoulder.normalize_or(Vec3::Z),
+        (goal - chest.at).normalize_or(Vec3::Z),
+    );
+    let angle = full.angle_between(Quat::IDENTITY);
+    let most = (CHEST / angle.max(1e-4)).min(1.0);
+    // The least turn that is enough. The goal turns back instead of the chest.
+    let (mut low, mut high) = (0.0, most);
+    for _ in 0..6 {
+        let middle = 0.5 * (low + high);
+        let back = Quat::IDENTITY.slerp(full, middle).inverse();
+        trial.again(pose);
+        if reach_out(arm, &mut trial, chest.at + back * (goal - chest.at)) > 0.0 {
+            low = middle
+        } else {
+            high = middle
+        }
+    }
+    let turn = Quat::IDENTITY.slerp(full, high);
+    (chest.turn.inverse() * turn * chest.turn).normalize()
+}
+
+/// Turns the chest by `lean`, in its own space. The head keeps its turn and
+/// the hand of `other` its place.
+pub fn turn_chest(physique: &Physique, pose: &mut Pose, other: &Arm, lean: Quat) {
+    let hand = pose.global[other.hand];
+    let neck = physique.neck.map(|neck| (neck, pose.global[neck].turn));
+    pose.turn(
+        other.chest,
+        (pose.global[other.chest].turn * lean).normalize(),
+    );
+    pose.update();
+    if let Some((neck, turn)) = neck {
+        pose.turn(neck, turn);
+    }
+    pose.turn(other.hand, hand.turn);
+    pose.update();
+    move_wrist(other, pose, hand.at, None);
 }
 
 /// An arm whose elbow is less than this off the line from the shoulder to the

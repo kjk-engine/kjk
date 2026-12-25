@@ -14,7 +14,7 @@ use crate::pose::{Joint, Pose, smooth};
 use crate::spread::each;
 
 /// The length of forearm behind the wrist that the other palm can touch (metres).
-const CUFF: f32 = 0.045;
+pub const CUFF: f32 = 0.045;
 /// How close the clip's fist comes to take hold and how far it goes to
 /// let go (metres from the grip).
 const HOLD: (f32, f32) = (0.115, 0.14);
@@ -39,17 +39,21 @@ const BELOW: [f32; 2] = [-0.012, -0.003];
 const CLEAR: f32 = 0.01;
 const GIVE: f32 = 0.075;
 
-/// The right fist, for the fit and for measuring the moving hand. Draw the
-/// cut ends of triangles at the cuff together to close the surface there.
-pub fn fist(figure: &Figure, posed: &[Vec3], wrist: Vec3, elbow: Vec3) -> Vec<[Vec3; 3]> {
+/// The hand of one side with `cuff` metres of its forearm, for the fit and for
+/// measuring the moving hand. Draw the cut ends of triangles at the cuff
+/// together to close the surface there.
+pub fn fist(
+    (figure, posed): (&Figure, &[Vec3]),
+    side: Side,
+    [wrist, elbow]: [Vec3; 2],
+    cuff: f32,
+) -> Vec<[Vec3; 3]> {
     let way = (elbow - wrist).normalize_or_zero();
-    let end = wrist + way * CUFF;
+    let end = wrist + way * cuff;
     let point = |i: u32| {
         let p = posed[i as usize];
         let part = figure.parts[i as usize];
-        if part.hand(Side::Right)
-            || (part == Part::Forearm(Side::Right) && (p - end).dot(way) < 0.0)
-        {
+        if part.hand(side) || (part == Part::Forearm(side) && (p - end).dot(way) < 0.0) {
             p
         } else {
             end
@@ -189,12 +193,8 @@ impl Physique {
         let nodes: Vec<_> = pose.global.iter().map(|j| back.then(*j).affine()).collect();
         let mut skin = Vec::new();
         self.figure.skin(&nodes, &mut skin);
-        let mesh = fist(
-            &self.figure,
-            &skin,
-            back.point(pose.at(arm.hand)),
-            back.point(pose.at(arm.fore)),
-        );
+        let joints = [arm.hand, arm.fore].map(|j| back.point(pose.at(j)));
+        let mesh = fist((&self.figure, &skin), Side::Right, joints, CUFF);
         gun.with_hand(&mesh)
     }
 
@@ -217,7 +217,7 @@ impl Physique {
             f.line(f.place(
                 &self.skeleton,
                 grasp.hang.inverse(),
-                f.turns(&self.skeleton, grasp.angles[n]),
+                f.turns(grasp.angles[n]),
             ))
         };
         let front = line(2)[1];
@@ -235,6 +235,7 @@ impl Physique {
             weapon: &field,
             guard: grasp.guard.as_ref(),
             kind: Kind::Cup,
+            well: &[],
         };
         let land = |turn: Quat, aim: Vec3| {
             let mut at = aim - turn * index;
@@ -303,7 +304,7 @@ impl Physique {
             }
             let here = fist(at);
             let f = &arm.fingers[0];
-            let tip = f.line(f.place(&self.skeleton, at, f.turns(&self.skeleton, angles[0])))[3];
+            let tip = f.line(f.place(&self.skeleton, at, f.turns(angles[0])))[3];
             let deep = here
                 .deepest(nodes, &angles)
                 .max(here.in_palm(nodes, &angles));

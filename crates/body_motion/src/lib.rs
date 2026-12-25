@@ -12,6 +12,12 @@
 //! - **Hands** (`grip`, `hold`, `support`, `second`): the hand comes to the
 //!   weapon that hangs from it and closes round it. The left hand takes hold
 //!   of the right hand's weapon where the clip has it there.
+//! - **Weapons** (`clear`): a hilt or a gun that goes into the body is pushed
+//!   out of it with its hand.
+//! - **Fingers** (`beside`, `astray`): the fingers of a hand that holds nothing
+//!   bend out of the other hand's weapon and out of the body.
+//! - **Both hands** (`apart`): the left hand goes round the right one and not
+//!   through it.
 //! - **Upper arms** (`roll`): roll so that the elbows bend forward.
 //! - **Extra bones** (`drive`): bones that no clip moves keep the limbs in
 //!   shape.
@@ -22,7 +28,11 @@
 //! The game and Studio reach it through `body_fit`, and their programs hand
 //! it in (`install`). So an edit here does not compile the game again.
 
+mod apart;
 pub mod arms;
+mod astray;
+mod beside;
+mod clear;
 pub mod clench;
 pub mod cup;
 pub mod drive;

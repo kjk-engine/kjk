@@ -4,7 +4,7 @@
 
 use asset_odyssey::anim::AnimationIr;
 use asset_odyssey::model::{Matrix, ModelIr};
-use glam::{Affine3A, Mat3A, Quat, Vec3, Vec3A};
+use glam::{Affine3A, Mat3A, Mat4, Quat, Vec3, Vec3A};
 
 use crate::pose::Joint;
 
@@ -348,7 +348,6 @@ impl Figure {
         self.ir.node_index(name)
     }
 
-    /// Every node in the model's space at rest.
     /// What takes the points of the skin into the space of `node`, if the
     /// node carries skin.
     pub fn bind(&self, node: usize) -> Option<Affine3A> {
@@ -358,6 +357,14 @@ impl Figure {
             .map(|slot| slot.1)
     }
 
+    /// Where the joint `node` was when the skin was modelled, if it carries
+    /// skin.
+    pub fn made(&self, node: usize) -> Option<Joint> {
+        let (_, turn, at) = Mat4::from(self.bind(node)?.inverse()).to_scale_rotation_translation();
+        Some(Joint { at, turn })
+    }
+
+    /// Every node in the model's space at rest.
     pub fn rest_nodes(&self) -> Vec<Affine3A> {
         self.nodes_by(|node| {
             let node = &self.ir.nodes[node];

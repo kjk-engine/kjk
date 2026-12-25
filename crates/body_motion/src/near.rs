@@ -347,6 +347,32 @@ pub struct Field {
     last: Vec3A,
     strides: Vec3A,
     values: Vec<f32>,
+    /// Points of the shape's surface, `APART` from each other.
+    pub(crate) points: Vec<Vec3>,
+}
+
+/// How far apart they are (metres).
+const APART: f32 = 0.03;
+
+/// The corners of `triangles`, and points on them where they are large, none
+/// nearer than `apart` to another one (metres).
+pub fn points(triangles: &[[Vec3; 3]], apart: f32) -> Vec<Vec3> {
+    let mut cells = std::collections::HashSet::new();
+    let mut points = Vec::new();
+    for &[a, b, c] in triangles {
+        let longest = a.distance(b).max(b.distance(c)).max(c.distance(a));
+        let steps = (longest / apart).ceil().clamp(1.0, 60.0) as usize;
+        for i in 0..=steps {
+            for j in 0..=steps - i {
+                let [u, v] = [i, j].map(|k| k as f32 / steps as f32);
+                let p = a + (b - a) * u + (c - a) * v;
+                if cells.insert((p / apart).round().as_ivec3().to_array()) {
+                    points.push(p);
+                }
+            }
+        }
+    }
+    points
 }
 
 /// The most points that the grid of a `Field` has.
@@ -415,6 +441,7 @@ impl Field {
             last: Vec3::from_array(size.map(|n| (n - 2) as f32)).into(),
             strides: Vec3::new(1.0, size[0] as f32, (size[0] * size[1]) as f32).into(),
             values,
+            points: points(triangles, APART),
         }
     }
 

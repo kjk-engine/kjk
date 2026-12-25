@@ -36,7 +36,7 @@ const PER_SPEED: f32 = 0.12;
 const HIGH: f32 = 0.05;
 const LOW: f32 = 0.022;
 /// The most a planted foot is moved from where the clip has it (metres).
-const FARTHEST: f32 = 0.12;
+const FARTHEST: f32 = 0.15;
 /// How fast a lifted foot goes back to its place in the clip (seconds).
 const BACK_S: f32 = 0.09;
 /// How fast a foot takes the floor's height, and the body follows (seconds).

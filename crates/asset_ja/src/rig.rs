@@ -1721,7 +1721,7 @@ impl<'a> Retargeter<'a> {
     /// How much (0 to 1) JA's own pose (`finals`) has its left hand round a
     /// lone hilt in the right one: near its line (`HOLDS`), not far along it
     /// (`HOLDS_BY`, a staff's handle being longer) and turned along it, either
-    /// way round on a staff. `None` without JA's left hand bolt.
+    /// way round. `None` without JA's left hand bolt.
     fn ja_second(&self, finals: &[Frame]) -> Option<f32> {
         let [grip] = self.grips.as_slice() else {
             return None;
@@ -1732,12 +1732,9 @@ impl<'a> Retargeter<'a> {
         let up = grip.held(finals) * Vec3::Z;
         let left_up = TURN * finals[bone].rotation * bolt.rotation * grip.hilt.inverse() * Vec3::Z;
         let along = off.dot(up);
-        let same = left_up.dot(up);
-        let (same, by) = if grip.staff {
-            (same.abs(), HOLDS_BY[1])
-        } else {
-            (same, HOLDS_BY[0])
-        };
+        let by = HOLDS_BY[usize::from(grip.staff)];
+        // A blade that stabs down comes out under the little finger.
+        let same = left_up.dot(up).abs();
         Some(
             smooth(HOLDS.1, HOLDS.0, (off - up * along).length())
                 * smooth(by.1, by.0, along.abs())

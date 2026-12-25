@@ -6,6 +6,7 @@ use std::sync::Arc;
 use asset_odyssey::model::ModelIr;
 use glam::{Quat, Vec3};
 
+use crate::apart::{Rod, rods};
 use crate::drive::{Drive, Elbow};
 use crate::figure::{Figure, Part, Side};
 use crate::finger::Finger;
@@ -58,6 +59,7 @@ pub struct Reach {
 
 #[derive(Debug, Clone)]
 pub struct Arm {
+    pub side: Side,
     /// What carries both collarbones, and the collarbone of this arm.
     pub chest: usize,
     pub collar: usize,
@@ -80,12 +82,25 @@ pub struct Arm {
     /// own, and the others are on the knuckles.
     pub palm_at: Vec<Vec3>,
     pub flat: usize,
+    /// The rest of the hand's inner side, down to the wrist, in the hand's
+    /// space. A hilt that lies slanted in the hand passes over it.
+    pub heel_at: Vec<Vec3>,
+    /// The same as skin points, with those of the hand's back and of the
+    /// forearm beside the wrist.
+    pub heel: Vec<usize>,
+    /// All of its inner side, for a grip that is fitted once.
+    pub heel_all: Vec<usize>,
+    /// The skin that a bent wrist brings to a hilt: some of the inner side of
+    /// the heel and of the wrist.
+    pub crease: Vec<usize>,
     /// The middle of the palm and the way it faces, in the hand's space.
     pub palm_middle: (Vec3, Vec3),
     /// The way of the straight fingers, in the hand's space.
     pub ahead: Vec3,
     /// The thumb first, then from the index finger to the little finger.
     pub fingers: Vec<Finger>,
+    /// The hand and the wrist as rods, for the other hand (`apart`).
+    pub rods: Vec<Rod>,
     /// The turns of their joints in a fist (`clench`).
     pub fist: Vec<[Quat; 2]>,
     /// The same in a hand that lies flat (`lay`).
@@ -110,6 +125,8 @@ pub struct Physique {
     pub pelvis: usize,
     pub legs: [Leg; 2],
     pub arms: [Arm; 2],
+    /// The joint of the neck that hangs from the chest.
+    pub neck: Option<usize>,
     /// The skin of everything but the feet and the arms below the shoulders,
     /// for what lies on the floor.
     pub trunk: Vec<Patch>,
@@ -142,6 +159,13 @@ const SHOULDER: f32 = 0.10;
 /// A point of the palm that a finger carries by more than this share moves with
 /// the finger.
 const WEB: f32 = 0.12;
+
+/// How much the skin of the hand's inner side faces the way that the palm does
+/// at least, and how many points of it, of the hand's back and of the wrist are
+/// looked at.
+const HEEL: (f32, usize) = (-0.2, 100);
+/// How far the skin of the wrist goes up the forearm (metres).
+const WRIST: f32 = 0.06;
 
 /// One point of the skin stands for all in a cube of this size (metres).
 const CELL: f32 = 0.03;
@@ -378,6 +402,15 @@ impl Physique {
             // The straight fingers lie in line with the middle one's knuckle.
             let knuckle = named(side, "bfngrb_g")?;
             let letters = [None, Some('a'), Some('b'), Some('c'), Some('d')];
+            // The four knuckles lie in a row, which they bend about.
+            let own = |joint: usize| back.point(place(joint));
+            let forward = own(knuckle).normalize_or(Vec3::Y);
+            let line = own(named(side, "afngrb_g")?) - own(named(side, "dfngrb_g")?);
+            let line = line.reject_from_normalized(forward).normalize_or(Vec3::X);
+            let row = [
+                forward,
+                line * line.dot(forward.cross(back.turn * faces)).signum(),
+            ];
             let mut fingers = Vec::new();
             for (number, letter) in letters.into_iter().enumerate() {
                 let stem = letter.map_or("thumb".to_string(), |l| format!("{l}fngr"));
@@ -417,7 +450,11 @@ impl Physique {
                     (&figure, &skeleton),
                     (joints, last, hand),
                     (&points, &web),
-                    (ahead.normalize_or(Vec3::Y), inner),
+                    (
+                        ahead.normalize_or(Vec3::Y),
+                        inner,
+                        (number > 0).then_some(row),
+                    ),
                 ));
                 // The tip, the farthest point of the finger's skin.
                 let own: Vec<usize> = points.iter().map(|p| p.0).collect();
@@ -441,6 +478,7 @@ impl Physique {
                     });
                 }
             }
+            Finger::nestle(&mut fingers, &skeleton, skeleton.rest_global[hand]);
             // The skin over the knuckles hardly moves, so it lies on a grip as
             // the palm does.
             let mut palm = some(&palm, 240);
@@ -455,6 +493,21 @@ impl Physique {
                         .map(|t| t.point),
                 );
             }
+            let (inner, outer): (Vec<usize>, Vec<usize>) = of(&|p| p == Part::Hand(side))
+                .into_iter()
+                .filter(|i| !palm.contains(i))
+                .partition(|&i| normals[i].dot(faces) > HEEL.0);
+            let heel = some(&inner, HEEL.1);
+            let heel_at = heel.iter().map(|&i| back.point(rest[i])).collect();
+            let wrist_skin: Vec<usize> = of(&|p| p == Part::Forearm(side))
+                .into_iter()
+                .filter(|&i| rest[i].distance(wrist) < WRIST)
+                .collect();
+            let wrist_skin = some(&wrist_skin, HEEL.1);
+            let crease = (heel.iter().chain(&wrist_skin).copied())
+                .filter(|&i| normals[i].dot(faces) > HEEL.0)
+                .collect();
+            let heel = [heel, some(&outer, HEEL.1), wrist_skin].concat();
             debug_assert!(long[0] > 0.0 && long[1] > 0.0);
             let collar = skeleton.parents[upper]?;
             let reached: Vec<usize> = reach.iter().map(|r| r.spot.joint).chain([hand]).collect();
@@ -462,6 +515,7 @@ impl Physique {
             let along = (place(fore) - place(upper)).normalize_or(Vec3::NEG_Z);
             let straight = Vec3::NEG_Y.reject_from_normalized(along);
             Some(Arm {
+                side,
                 behind: skeleton.rest_global[upper].turn.inverse() * straight.normalize_or(Vec3::X),
                 chest: skeleton.joint("torsoupr_g")?,
                 collar,
@@ -476,10 +530,15 @@ impl Physique {
                 flat,
                 palm_at: palm.iter().map(|&i| back.point(rest[i])).collect(),
                 palm,
+                heel_at,
+                heel,
+                heel_all: inner,
+                crease,
                 ahead: back.turn * (place(knuckle) - place(hand)).normalize_or(Vec3::Y),
                 open: (fingers.iter().enumerate())
-                    .map(|(number, finger)| finger.flat(&skeleton, number))
+                    .map(|(number, finger)| finger.flat(number))
                     .collect(),
+                rods: rods((&figure, &skeleton), side, [fore, hand], (&fingers, faces)),
                 fingers,
                 fist: Vec::new(),
             })
@@ -551,6 +610,11 @@ impl Physique {
         let solid = Solid::new(&figure, &skeleton, skull);
         let drive = Drive::of(&skeleton);
         let original = Original::of(ir, &skeleton);
+        let chest = Some(arms[0].chest);
+        let mut neck = skeleton.joint("headhook");
+        while let Some(joint) = neck.filter(|&n| skeleton.parents[n] != chest) {
+            neck = skeleton.parents[joint];
+        }
         let mut physique = Physique {
             apart: (original.as_ref())
                 .map_or([Vec3::ZERO; 2], |o| marks::apart(o, &legs, &skeleton)),
@@ -558,6 +622,7 @@ impl Physique {
             pelvis,
             legs,
             arms,
+            neck,
             trunk,
             head,
             solid,

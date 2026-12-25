@@ -144,6 +144,7 @@ impl Physique {
             weapon: gun,
             guard: None,
             kind: Kind::Support,
+            well: &[],
         };
         // The hand comes the way that its palm faces until it touches, or is
         // `swell` short of that.

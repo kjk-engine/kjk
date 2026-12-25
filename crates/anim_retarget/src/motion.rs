@@ -59,6 +59,23 @@ impl Motion {
         self.rested = other.rested;
     }
 
+    /// The clip as a mirror shows it: what the left hand did, the right one
+    /// does. `right` is the way from the left side to the right one.
+    pub fn mirrored(mut self, right: Vec3) -> Motion {
+        let flip = |v: Vec3| v - 2.0 * v.dot(right) * right;
+        let mirror = |joint: &mut Joint| {
+            joint.at = flip(joint.at);
+            let axis = -flip(joint.turn.xyz());
+            joint.turn = Quat::from_xyzw(axis.x, axis.y, axis.z, joint.turn.w);
+        };
+        for bone in &mut self.bones {
+            bone.name = crate::human::other_side(&bone.name);
+            mirror(&mut bone.rest);
+        }
+        self.frames.iter_mut().flatten().for_each(mirror);
+        self
+    }
+
     /// The part from `from` to `to` (seconds).
     pub fn cut(mut self, from: f32, to: f32) -> Motion {
         let index = |time: f32| (time / self.step.max(1e-6)).round().max(0.0) as usize;

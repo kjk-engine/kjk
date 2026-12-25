@@ -91,7 +91,13 @@ pub struct Weapon {
     /// Each blade from its hilt to its tip.
     pub blades: Vec<[Vec3; 2]>,
     pub triangles: Vec<[Vec3; 3]>,
+    /// Points of its surface, none nearer than `APART` to another one.
+    pub points: Vec<Vec3>,
 }
+
+/// How far apart the points of a weapon are that are measured against the
+/// body (metres).
+const APART: f32 = 0.02;
 
 impl Weapon {
     pub fn load(install: &Install, name: &str) -> Result<Weapon, String> {
@@ -128,6 +134,7 @@ impl Weapon {
             name: name.to_string(),
             shape: Arc::new(kit::Weapon::new(&triangles, gun)),
             blades,
+            points: body_motion::near::points(&triangles, APART),
             triangles,
         }
     }

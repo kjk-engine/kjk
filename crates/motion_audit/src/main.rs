@@ -9,6 +9,47 @@ use motion_audit::source::{self, Install};
 use motion_audit::{checks, looked, report, run};
 use vfs::Game;
 
+const HELP: &str = "\
+Measuring:
+  run [out=<file>] <as run>           measures every clip on both bodies
+  tables <file>                       the checks and the clip groups of a result
+  worst|open <file> <check> <count>   the worst clips of one check, or the open ones
+  exceptions <file>                   the clips past a limit, each with its cause
+  plan <before> [<now>]               the table of docs/BODY-MOTION-PLAN.md
+  why|trace <check> <as run>          the worst moment of a check without each step
+                                      of the correction, or its value in each frame
+
+Pictures:
+  film <folder> <pictures> <metres> <body, grip:rhand or a node> <as run>
+                                      front, side, back and the original of each clip
+  armoury <game> [out=<folder>] <as run>  both hands round every weapon of a game
+  grips [out=<folder>] <as run>       both hands round the test weapons
+  holes <moments> <as run>            places where a camera sees through the skin
+
+Looking into models:
+  nodes|clips <game> <model> [mod...], sources <game>
+  hilts, driven, turns, strays, stretched, bends, twists <as run>
+
+<as run>:
+  mod=<folder>           a mod folder with the bodies, once for each folder
+  games=k1,tsl,ja        bodies=woman,man        jobs=8
+  only=<word>,...        clips whose name holds a word. A word that ends in `=` is
+                         the whole name, without upper case. only=@<file>
+                         reads the words from a file.
+  modern=<list>          also the clips of that list, which anim_retarget turns
+  scenes                 also the clips of staged cutscenes
+  size=<share>           bodies of another height
+  raw                    without the corrections of body_motion
+  without=<step>,...     without some of them: feet, hold, arms, second, elbows, rolls
+  hits                   each weapon where it hits, as in the fights of the game
+
+Environment, for `film`:
+  KJK_PICTURE=1000       the height of each picture
+  KJK_AT=<seconds>       the moment to draw
+  KJK_MOMENTS=<file>     only these moments, one on each line:
+                         game:source:clip:body:seconds
+  KJK_SIDES=x,y,z;x,y,z;x,y,z   from where the three pictures look";
+
 fn main() {
     if let Err(error) = start() {
         eprintln!("{error}");
@@ -200,11 +241,7 @@ fn start() -> Result<(), String> {
             println!("{}\n{}", report::checks(&records), report::groups(&records));
         }
         _ => {
-            return Err("nodes|clips <game> <model> [mod...], sources <game>, \
-                        run mod=<dir> out=<file> [games=k1,tsl,ja] [bodies=woman,man] \
-                        [only=<word>,... or only=@<file of words>] [size=<share of the height>] [scenes] [modern=<list>] [raw] [jobs=8], film <folder> <pictures> <metres> <body or a node> <as run>, grips, turns <as run>, tables <file>, plan <before> [<now>], \
-                        worst|open <file> <check> <count>, exceptions <file>, why|trace <check> <as run>"
-                .into());
+            return Err(HELP.into());
         }
     }
     Ok(())

@@ -29,6 +29,10 @@ pub fn make(
     if let Some((from, to)) = entry.part() {
         motion = motion.cut(from, to);
     }
+    if entry.has("mirror") {
+        let human = human::Human::of(&motion).map_err(|e| format!("{}: {e}", entry.file))?;
+        motion = motion.mirrored(human.upright.inverse() * glam::Vec3::X);
+    }
     let ready = target.ready.iter().find(|r| r.held == entry.held);
     let how = How {
         rate: None,

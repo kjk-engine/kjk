@@ -6,12 +6,13 @@
 
 use glam::{Affine3A, Quat, Vec3};
 
-use crate::arms::{move_wrist, reach_out};
+use crate::apart::slides;
+use crate::arms::{lean_in, move_wrist, reach_out, turn_chest, within};
 use crate::cup::Cup;
 use crate::figure::Side;
 use crate::finger::{Angles, PRESS};
-use crate::grip::{Fist, Grasp, Kind, close, touch};
-use crate::hold::{OPEN, in_wrist};
+use crate::grip::{Fist, Grasp, Kind, close, rests, touch};
+use crate::hold::{BACK, BENT, OPEN, Slant, in_wrist};
 use crate::near::Field;
 use crate::original::Near;
 use crate::physique::Physique;
@@ -54,8 +55,8 @@ const BOTH: (f32, f32) = (0.2, 0.4);
 /// one that holds it (metres). Its palm looks at the weapon: the least cosine.
 const LIES: f32 = -0.01;
 const LOOKS: f32 = 0.3;
-/// How far past the end of a staff's hilt it may be (metres).
-const STAFF: f32 = 0.15;
+/// How far past the end of a hilt it may be (metres).
+const PAST_END: f32 = 0.15;
 /// How much farther off it may be at the end of a straight arm that is too
 /// short (metres), and from which share of its length an arm counts as
 /// straight (none and all of it).
@@ -66,6 +67,9 @@ const STRAIGHT: (f32, f32) = (0.97, 0.995);
 /// swing takes the clip's hand off for a moment.
 const GONE: f32 = 0.13;
 const OFF_S: f32 = 0.07;
+/// How long the body that the clip was made for has its left hand off a hilt
+/// that is still near before this one lets go (seconds).
+const DOUBT_S: f32 = 0.04;
 /// How early a hand that will be at the weapon sets out (seconds).
 const LEAD_S: f32 = 0.05;
 /// How long the hand needs to take hold or to let go at least (seconds), and
@@ -78,20 +82,43 @@ const TURN: f32 = 10.0;
 const GOES: f32 = 3.0;
 /// How fast it slides on what it holds (seconds).
 const SLIDE_S: f32 = 0.10;
+/// How fast it goes round what it holds (seconds).
+const ROUND_S: f32 = 0.05;
 /// The most that the hand turns away from the clip to lie on a hilt
 /// (degrees).
 const TURNS: f32 = 60.0;
+/// How far a hand on a hilt goes round it at most to each side so that its
+/// wrist is bent less (radians), what that costs, and how many places it tries
+/// on each side.
+const ROUND: (f32, f32) = (1.2, 0.12);
+const ROUNDS: usize = 12;
 /// The room that the first hand takes on the grip, to each side of its
 /// weapon node, with half of the second hand (metres).
 const FIST: f32 = 0.088;
+/// How much more room both hands take at most, where they would be in each
+/// other (metres).
+const ROOM: f32 = 0.045;
+/// How much of that goes past the end of a short hilt (metres).
+const PAST_POMMEL: f32 = 0.015;
+/// A hand is on the other side of the first one when it is this far from the
+/// middle of it (metres).
+const CROSSES: f32 = 0.05;
+/// How much farther a hilt has to go on over the first hand for a second one
+/// there. A blade comes out of its end (metres).
+const EMITTER: f32 = 0.03;
 /// A hilt that points this far the other way through the hand is taken anew.
 const OTHER: f32 = 0.35;
 /// The most that both hands move so that the second one reaches (metres),
 /// and how fast (seconds).
 const MEET: f32 = 0.04;
 const MEET_S: f32 = 0.05;
+/// How fast the chest turns for a hand that does not reach (seconds).
+const LEANS_S: f32 = 0.05;
 /// How fast they can meet (metres each second).
 const MEETS: f32 = 1.2;
+/// Sliding along the hilt must bring a hand that does not reach nearer by at
+/// least this share of the way it slides.
+const GAINS: f32 = 0.25;
 /// How far from the fitted places a hand still goes to a gun (metres).
 const PAST: f32 = 0.10;
 
@@ -102,11 +129,17 @@ struct Place {
     about: f32,
     /// The hand holds the hilt the other way round.
     other_way: bool,
+    /// How far the hilt lies slanted in it (radians).
+    slant: f32,
 }
 
 /// How deep a finger may stay in the weapon before the palm gives way
 /// (metres).
 const DEEP: f32 = 0.002;
+
+/// A hand whose palm is this near to the middle of a hilt goes round it when it
+/// takes it anew (metres).
+const BESIDE: f32 = 0.08;
 
 /// The hand on its way from one hold to another, or to where the clip has it.
 #[derive(Debug, Clone)]
@@ -120,8 +153,12 @@ struct Way {
     palm: Vec3,
     turn: Quat,
     fingers: Vec<[Quat; 2]>,
-    /// The fingers open on the way.
-    anew: bool,
+    /// The hand takes the weapon in another way than before. This is where it
+    /// was on the weapon, in that one's space. It goes round the weapon from
+    /// there, and its fingers open on the way.
+    anew: Option<Joint>,
+    /// How far round a hilt it still has to go (radians).
+    round: Option<f32>,
 }
 
 /// The second hand on a weapon, from pose to pose.
@@ -131,19 +168,35 @@ pub struct Second {
     holding: bool,
     /// How long the clip has had it off the weapon (seconds).
     off: f32,
+    /// How long `Near::both` has said that it is off (seconds).
+    doubt: f32,
     /// Where the clip had the hand.
     hook: Option<Vec3>,
     /// `Near::both` of the last pose.
     both: Option<f32>,
     way: Option<Way>,
+    /// What is left of its way (in the model's space).
+    ahead: Vec3,
     /// The hand of the last pose in the chest's space, and the turns of its
     /// fingers.
     last: Option<(Joint, Vec<[Quat; 2]>)>,
+    /// The same hand in the weapon's space.
+    on: Option<Joint>,
     /// The clip's hand of the last pose in the chest's space.
     clip: Option<Joint>,
     /// How far both hands have come together.
     met: Vec3,
+    /// How far the chest has turned, in its own space, and where it was
+    /// before that.
+    leans: Option<Quat>,
+    chest: Option<Joint>,
     place: Option<Place>,
+    /// How far it has slid along the hilt towards the first hand, because the
+    /// arm does not reach its place (metres).
+    slid: f32,
+    /// How much farther than `FIST` the hands are apart, so that neither is in
+    /// the other (metres).
+    room: f32,
     angles: Vec<Angles>,
     /// How far the hand is turned away from the clip's to lie on a hilt.
     turned: Option<Quat>,
@@ -163,6 +216,12 @@ impl Second {
     /// Whether the hand holds the weapon and is not on its way to it.
     pub fn firm(&self) -> bool {
         self.holding && self.way.is_none()
+    }
+
+    /// What is left of the way that the hand is on, `None` where it follows the
+    /// clip.
+    pub fn ahead(&self) -> Option<Vec3> {
+        (self.holding || self.way.is_some()).then_some(self.ahead)
     }
 
     /// The time that the hand has been off the weapon starts anew.
@@ -203,14 +262,13 @@ impl Second {
                 let hook = near.hook;
                 let palm = near.hand.point(middle);
                 let looks = near.hand.turn * arm.palm_middle.1;
-                // KOTOR's clips have it on the blade of a staff whose hilt is
-                // too short for them. It means to hold the hilt.
-                let staff = (matches!(takes, Takes::Hilt(_)) && weapon.at(hook) < 2.0 * STAFF)
-                    .then(|| ends(weapon))
-                    .filter(|ends| -ends[0] > FIST && ends[1] > FIST);
-                let onto = |p: Vec3| match staff {
+                // A clip that was made for a longer hilt has it on the blade. It
+                // means to hold the hilt.
+                let hilt = (matches!(takes, Takes::Hilt(_)) && weapon.at(hook) < 2.0 * PAST_END)
+                    .then(|| ends(weapon));
+                let onto = |p: Vec3| match hilt {
                     Some([low, high]) => {
-                        let past = (low - p.z).max(p.z - high).clamp(0.0, STAFF);
+                        let past = (low - p.z).max(p.z - high).clamp(0.0, PAST_END);
                         p - Vec3::Z * p.z.signum() * past
                     }
                     None => p,
@@ -254,8 +312,14 @@ impl Second {
                 if let (Takes::Hilt(_), Some(both)) = (takes, near.both) {
                     let soon = both + was.map_or(0.0, |was| both - was) * LEAD_S / step.max(1e-3);
                     held = if self.holding {
-                        both.max(soon) > BOTH.0
+                        self.doubt = if both.max(soon) > BOTH.0 {
+                            0.0
+                        } else {
+                            self.doubt + step
+                        };
+                        self.doubt == 0.0 || (self.doubt < DOUBT_S && far < lets_go_at)
                     } else {
+                        self.doubt = 0.0;
                         both.max(soon) > BOTH.1
                     };
                 }
@@ -268,9 +332,15 @@ impl Second {
         };
         let mut anew = false;
         if let Takes::Hilt(own) = takes {
-            // The clip has turned the hand round on the hilt.
-            let axis = near.hand.turn * own.hang.turn * Vec3::Z;
-            let round = |p: Place| (if p.other_way { axis.z } else { -axis.z }) > OTHER;
+            // The clip has turned the hand round on the hilt, or it has gone to
+            // the other side of the first hand.
+            let there = near.hand.then(own.hang);
+            let axis = there.turn * Vec3::Z;
+            let round = |p: Place| {
+                (if p.other_way { axis.z } else { -axis.z }) > OTHER
+                    || crosses(p.along, there.at.z)
+                        && (p.along > 0.0 || ends(weapon)[1] >= FIST + EMITTER)
+            };
             anew = held && self.holding && self.place.is_some_and(round);
         }
         let changed = held != self.holding || anew;
@@ -278,6 +348,8 @@ impl Second {
         if changed {
             self.turned = None;
             self.place = None;
+            self.slid = 0.0;
+            self.room = 0.0;
             self.rest = None;
             self.angles.clear();
         }
@@ -290,7 +362,8 @@ impl Second {
                     if self.angles.is_empty() {
                         self.angles.clone_from(&own.angles);
                     }
-                    self.on_hilt(physique, (near.hand, own, weapon), step)
+                    let near = (near.hand, own, weapon);
+                    self.roomy(physique, pose, near, step)
                 }
                 Takes::Cup(cup) => {
                     self.angles.clone_from(&cup.angles);
@@ -302,6 +375,7 @@ impl Second {
                         along,
                         about: 0.0,
                         other_way: false,
+                        slant: 0.0,
                     });
                     if self.angles.is_empty() {
                         self.angles = angles;
@@ -314,30 +388,6 @@ impl Second {
                 }
             };
             goal = hangs.then(there);
-            if let Takes::Hilt(own) = takes {
-                let palm = goal.point(middle);
-                let angle = hand.turn.angle_between(goal.turn);
-                let part = (TURNS.to_radians() / angle.max(1e-4)).min(1.0);
-                let turned = Quat::IDENTITY.slerp(hand.turn.inverse() * goal.turn, part);
-                let turned =
-                    Quat::IDENTITY.slerp(turned, in_wrist(physique, Side::Left, pose, turned));
-                let turned = match self.turned {
-                    Some(was) => {
-                        let most = TURN * step / was.angle_between(turned).max(1e-4);
-                        was.slerp(turned, most.min(1.0))
-                    }
-                    None => turned,
-                };
-                self.turned = Some(turned);
-                goal.turn = (hand.turn * turned).normalize();
-                // A hand that does not turn all the way still has its palm
-                // there.
-                goal.at = palm - goal.turn * middle;
-                // Its edge does not go into the hilt.
-                let near = hangs.inverse().then(goal);
-                let out = touch(arm, weapon, near.inverse(), 0.0) + own.swell + self.give;
-                goal.at -= goal.turn * arm.palm_middle.1 * out.max(0.0);
-            }
         }
         // It sets out from where it was.
         let clip = self.clip.replace(chest.inverse().then(hand));
@@ -359,19 +409,33 @@ impl Second {
                 palm: chest.turn.inverse() * (was.point(middle) - clip.point(middle)),
                 turn: (clip.turn.inverse() * was.turn).normalize(),
                 fingers: turns.clone(),
-                anew,
+                anew: self
+                    .on
+                    .filter(|on| anew && on.point(middle).truncate().length() < BESIDE),
+                round: None,
             });
         }
         let first = !std::mem::replace(&mut self.begun, true);
         let mut left = 0.0;
+        self.ahead = Vec3::ZERO;
         if let Some(way) = &mut self.way {
             way.time += step;
             left = smooth(way.long, 0.0, way.time);
             let from = Joint {
-                at: hand.point(middle) + chest.turn * way.palm,
+                at: match way.anew {
+                    Some(was) => hangs.point(was.point(middle)),
+                    None => hand.point(middle) + chest.turn * way.palm,
+                },
                 turn: hand.turn * way.turn,
             };
-            let palm = goal.point(middle).lerp(from.at, left);
+            let palm = if way.anew.is_some() {
+                // It goes round the hilt, and not through it.
+                let [to, from] = [goal.point(middle), from.at].map(|p| hangs.inverse().point(p));
+                hangs.point(round(to, from, left, &mut way.round))
+            } else {
+                goal.point(middle).lerp(from.at, left)
+            };
+            self.ahead = goal.point(middle) - palm;
             goal.turn = goal.turn.slerp(from.turn, left).normalize();
             goal.at = palm - goal.turn * middle;
             if left > 0.0 && held {
@@ -381,13 +445,31 @@ impl Second {
                 goal.at -= goal.turn * arm.palm_middle.1 * out;
             }
         }
-        if !held && self.way.is_none() && self.met == Vec3::ZERO {
+        self.chest = Some(chest);
+        if !held && self.way.is_none() && self.met == Vec3::ZERO && self.leans.is_none() {
             self.last = Some((chest.inverse().then(hand), fingers));
+            self.on = Some(hangs.inverse().then(hand));
             return;
         }
 
-        // An arm that is too short brings its shoulder forward. Then both
-        // hands meet.
+        // An arm that is too short brings its shoulder forward and turns the
+        // chest. Then both hands meet.
+        let leans = if held {
+            lean_in(arm, pose, goal.at + self.met)
+        } else {
+            Quat::IDENTITY
+        };
+        let was = self.leans.unwrap_or(Quat::IDENTITY);
+        let leans = was.slerp(leans, if first { 1.0 } else { eased(step, LEANS_S) });
+        self.leans = (leans.angle_between(Quat::IDENTITY) > 2e-3).then_some(leans.normalize());
+        if let Some(leans) = self.leans {
+            let there = hangs.inverse().then(goal);
+            turn_chest(physique, pose, main, leans);
+            if held {
+                hangs = pose.global[main.weapon];
+                goal = hangs.then(there);
+            }
+        }
         let miss = reach_out(arm, pose, goal.at + self.met);
         let meet = if held {
             let way = (pose.at(arm.upper) - goal.at).normalize_or_zero();
@@ -424,6 +506,10 @@ impl Second {
 
         if held {
             if let Some(kind) = takes.fits() {
+                let well: &[Angles] = match takes {
+                    Takes::Hilt(own) => &own.angles,
+                    _ => &[],
+                };
                 // The fingers close from where the hand has come to.
                 let mut nodes: Vec<Affine3A> = pose.global.iter().map(|j| j.affine()).collect();
                 let fist = |hand: Joint| Fist {
@@ -434,6 +520,7 @@ impl Second {
                     weapon,
                     guard: None,
                     kind,
+                    well,
                 };
                 // A hand that starts here has had the time to close.
                 let (times, most) = if first {
@@ -457,7 +544,7 @@ impl Second {
                     let more = if more > 0.0 {
                         more
                     } else {
-                        0.1 * eased(step, SLIDE_S) * more
+                        (0.5 * more).max(-BACK * step)
                     };
                     let was = self.give;
                     self.give = (was + more).clamp(0.0, GIVES);
@@ -480,7 +567,7 @@ impl Second {
         }
         if let Some(way) = &self.way {
             // A hand that lets go opens on its way to the clip's.
-            let share = if held || way.anew {
+            let share = if held || way.anew.is_some() {
                 smooth(0.5, 1.0, left)
             } else {
                 left
@@ -494,10 +581,16 @@ impl Second {
         }
         close(arm, pose, &fingers, 1.0);
         pose.update();
-        if held && left > 0.0 {
-            out_of(physique, pose, weapon);
+        if held {
+            out_of(
+                physique,
+                pose,
+                weapon,
+                if left > 0.0 { MOVES } else { HOLDS },
+            );
         }
         self.last = Some((chest.inverse().then(pose.global[arm.hand]), fingers));
+        self.on = Some(hangs.inverse().then(pose.global[arm.hand]));
     }
 
     /// The arm was too slow, so the hand is not where `settle` has put it on
@@ -529,16 +622,141 @@ impl Second {
             weapon,
             guard: None,
             kind,
+            well: &[],
         }
         .follow(&mut nodes, &mut self.angles, 1.0);
         self.rest = None;
         let fingers = physique.finger_turns(arm, &self.angles);
         close(arm, pose, &fingers, 1.0);
         pose.update();
-        self.last = Some((
-            pose.global[arm.chest].inverse().then(pose.global[arm.hand]),
-            fingers,
-        ));
+        let chest = self.chest.unwrap_or(pose.global[arm.chest]);
+        self.last = Some((chest.inverse().then(pose.global[arm.hand]), fingers));
+        self.on = Some(hangs.inverse().then(pose.global[arm.hand]));
+    }
+
+    /// Where the hand is in the weapon's space when it holds the hilt, so far
+    /// from the first hand that neither is in the other.
+    fn roomy(
+        &mut self,
+        physique: &Physique,
+        pose: &Pose,
+        near: (Joint, &Grasp, &Field),
+        step: f32,
+    ) -> Joint {
+        let anew = self.place.is_none();
+        if anew {
+            self.room = 0.0;
+        }
+        let there = self.reaches(physique, pose, near, step);
+        let Some(place) = self.place else {
+            return there;
+        };
+        let arm = &physique.arms[Side::Left.index()];
+        let hangs = pose.global[physique.arms[Side::Right.index()].weapon];
+        let goal = hangs.then(there);
+        let mut trial = pose.clone();
+        trial.turn(arm.hand, goal.turn);
+        trial.update();
+        move_wrist(arm, &mut trial, goal.at, None);
+        close(
+            arm,
+            &mut trial,
+            &physique.finger_turns(arm, &self.angles),
+            1.0,
+        );
+        trial.update();
+        let along = place.along.abs() - self.slid;
+        let way = hangs.turn * Vec3::Z * place.along.signum();
+        let least = (FIST - along).min(0.0);
+        let needs = along + slides(physique, &trial, way, least..FIST + ROOM - along) - FIST;
+        let needs = needs.clamp(0.0, ROOM);
+        if anew {
+            self.room = needs;
+            self.place = None;
+            self.turned = None;
+            return self.reaches(physique, pose, near, step);
+        }
+        self.room += (needs - self.room) * eased(step, ROUND_S);
+        there
+    }
+
+    /// Where the hand is in the weapon's space when it holds the hilt. If the
+    /// arm is too short for its place there, the hand slides along the hilt
+    /// towards the first hand.
+    fn reaches(
+        &mut self,
+        physique: &Physique,
+        pose: &Pose,
+        near: (Joint, &Grasp, &Field),
+        step: f32,
+    ) -> Joint {
+        let arm = &physique.arms[Side::Left.index()];
+        let hangs = pose.global[physique.arms[Side::Right.index()].weapon];
+        self.slid -= self.slid * eased(step, SLIDE_S);
+        let mut there = self.lies(physique, pose, near, step);
+        for _ in 0..4 {
+            let goal = hangs.then(there).at;
+            if within(arm, pose, goal) {
+                break;
+            }
+            let mut trial = pose.clone();
+            let miss = reach_out(arm, &mut trial, goal) - MEET;
+            let along = self.place.map_or(0.0, |p| p.along);
+            let room = along.abs() - self.slid - FIST - self.room;
+            if miss < 5e-4 || room < 1e-3 {
+                break;
+            }
+            let inwards = hangs.turn * Vec3::Z * -along.signum();
+            let gain = inwards.dot((trial.at(arm.upper) - goal).normalize_or_zero());
+            if gain <= 0.0 {
+                break;
+            }
+            self.slid += (miss / gain.max(GAINS)).min(room);
+            there = self.lies(physique, pose, near, 0.0);
+        }
+        there
+    }
+
+    /// Where the hand is in the weapon's space when it holds the hilt at its
+    /// place, turned no farther from the clip's hand than a wrist goes.
+    fn lies(
+        &mut self,
+        physique: &Physique,
+        pose: &Pose,
+        (near, own, weapon): (Joint, &Grasp, &Field),
+        step: f32,
+    ) -> Joint {
+        let arm = &physique.arms[Side::Left.index()];
+        let hangs = pose.global[physique.arms[Side::Right.index()].weapon];
+        let hand = pose.global[arm.hand];
+        let middle = arm.palm_middle.0;
+        let bent = |hand: Joint| {
+            let hand = hangs.then(hand);
+            let fore = hand.at - pose.at(arm.fore);
+            (hand.turn * arm.ahead).angle_between(fore)
+        };
+        let mut goal = hangs.then(self.on_hilt(physique, (near, own, weapon), &bent, step));
+        let palm = goal.point(middle);
+        let angle = hand.turn.angle_between(goal.turn);
+        let part = (TURNS.to_radians() / angle.max(1e-4)).min(1.0);
+        let turned = Quat::IDENTITY.slerp(hand.turn.inverse() * goal.turn, part);
+        let turned = Quat::IDENTITY.slerp(turned, in_wrist(physique, Side::Left, pose, turned));
+        let turned = match self.turned {
+            Some(was) => {
+                let most = TURN * step / was.angle_between(turned).max(1e-4);
+                was.slerp(turned, most.min(1.0))
+            }
+            None => turned,
+        };
+        self.turned = Some(turned);
+        goal.turn = (hand.turn * turned).normalize();
+        // A hand that does not turn all the way still has its palm there.
+        goal.at = palm - goal.turn * middle;
+        // Its edge does not go into the hilt.
+        let near = hangs.inverse().then(goal);
+        let out = rests(arm, weapon, (near.inverse(), own.hang), 0.0) + own.swell + self.give;
+        goal.at -= goal.turn * arm.palm_middle.1 * out.max(0.0);
+        hangs.inverse().then(goal)
     }
 
     fn slide(&self, along: f32, step: f32) -> f32 {
@@ -548,11 +766,13 @@ impl Second {
     }
 
     /// Where the hand is in the weapon's space when it holds the hilt.
-    /// `near` is where the clip has it.
+    /// `near` is where the clip has it, and `bent` how far the wrist of a hand
+    /// is bent there.
     fn on_hilt(
         &mut self,
         physique: &Physique,
         (near, own, weapon): (Joint, &Grasp, &Field),
+        bent: &dyn Fn(Joint) -> f32,
         step: f32,
     ) -> Joint {
         let hilt = own.hang;
@@ -569,24 +789,57 @@ impl Second {
         let about = 2.0 * turn.z.atan2(turn.w);
         // The hilt between its ends, off the first hand's place.
         let ends = ends(weapon);
+        // The side that the clip has it on. Where the hilt is too short for it
+        // there it would be on the blade, so it goes to the other side.
         let mut along = there.at.z;
-        if along.abs() < FIST {
-            // The side that the clip has it on, unless the hilt ends there.
-            let wanted = if along < 0.0 || ends[1] < FIST {
-                -1.0
-            } else {
-                1.0
-            };
-            along = wanted * FIST;
+        if let Some(was) = self.place
+            && was.along * along < 0.0
+        {
+            along = was.along.signum() * FIST;
         }
-        let along = along.clamp(ends[0].min(-0.04), ends[1].max(0.0));
+        let fist = FIST + self.room;
+        if along >= 0.0 && ends[1] < fist + EMITTER {
+            along = -fist;
+        } else if along.abs() < fist {
+            along = fist.copysign(along);
+        }
+        // The little finger may lie past the pommel.
+        let low = ends[0].min(-0.04) - self.room.min(PAST_POMMEL);
+        let along = along.clamp(low, ends[1].max(0.0));
+        // The hand goes round the hilt and lies slanted on it until its wrist is
+        // not bent too far.
+        let arm = &physique.arms[own.side.index()];
+        let slants = Slant::of(arm, hilt.turn);
+        let hangs = |about: f32, slant: f32| {
+            Joint {
+                at: Vec3::Z * along,
+                turn: Quat::from_rotation_z(about) * flip,
+            }
+            .then(slants.hilt(hilt, slant).inverse())
+        };
+        let mut best = (f32::MAX, 0.0, 0.0);
+        for i in 0..=2 * ROUNDS {
+            let round = ROUND.0 * (i as f32 / ROUNDS as f32 - 1.0);
+            for slant in Slant::all() {
+                let past = (bent(hangs(about + round, slant)) - BENT).max(0.0);
+                let costs = past * past + ROUND.1 * round * round + Slant::costs(slant);
+                if costs < best.0 {
+                    best = (costs, round, slant);
+                }
+            }
+        }
+        let (_, round, slant) = best;
+        let slant = self.place.map_or(slant, |was| {
+            was.slant + (slant - was.slant) * eased(step, ROUND_S)
+        });
+        let about = about + round;
         let about = match self.place {
             None => about,
             Some(was) => {
                 let turned = (about - was.about + std::f32::consts::PI)
                     .rem_euclid(std::f32::consts::TAU)
                     - std::f32::consts::PI;
-                was.about + turned * eased(step, SLIDE_S)
+                was.about + turned * eased(step, ROUND_S)
             }
         };
         let along = self.slide(along, step);
@@ -594,22 +847,43 @@ impl Second {
             along,
             about,
             other_way,
+            slant,
         });
+        let along = along - along.signum() * self.slid.min((along.abs() - fist).max(0.0));
         // The hilt is not equally thick everywhere.
         let hang = Joint {
             at: Vec3::Z * along,
             turn: Quat::from_rotation_z(about) * flip,
         }
-        .then(hilt.inverse())
+        .then(slants.hilt(hilt, slant).inverse())
         .inverse();
-        let arm = &physique.arms[own.side.index()];
-        let out = touch(arm, weapon, hang, 0.0) + own.swell + self.give;
+        let out = rests(arm, weapon, (hang, hilt), 0.0) + own.swell + self.give;
         Joint {
             at: hang.at + arm.palm_middle.1 * out,
             ..hang
         }
         .inverse()
     }
+}
+
+/// A place on the way round the middle of a hilt from `from` (1) to `to` (0).
+/// `turn` is how far it goes round. The hand does not change over to the other
+/// way round while it goes.
+fn round(to: Vec3, from: Vec3, left: f32, turn: &mut Option<f32>) -> Vec3 {
+    use std::f32::consts::{PI, TAU};
+    let [to, from] = [to, from].map(|p| (p.y.atan2(p.x), p.truncate().length(), p.z));
+    let was = turn.unwrap_or(0.0);
+    let now = was + (from.0 - to.0 - was + PI).rem_euclid(TAU) - PI;
+    *turn = Some(now);
+    let (sin, cos) = (to.0 + now * left).sin_cos();
+    let far = to.1 + (from.1 - to.1) * left;
+    Vec3::new(cos * far, sin * far, to.2 + (from.2 - to.2) * left)
+}
+
+/// Whether a hand that was at `was` on a hilt has gone to the other side of the
+/// first hand.
+fn crosses(was: f32, now: f32) -> bool {
+    was * now < 0.0 && now.abs() > CROSSES
 }
 
 /// The lowest and the highest place on a hilt where the middle of a fist is
@@ -625,7 +899,7 @@ fn ends(weapon: &Field) -> [f32; 2] {
 
 /// Moves the left hand until neither its palm nor a finger is in the right
 /// hand's weapon.
-pub(crate) fn out_of(physique: &Physique, pose: &mut Pose, weapon: &Field) {
+pub(crate) fn out_of(physique: &Physique, pose: &mut Pose, weapon: &Field, way: Out) {
     let arm = &physique.arms[Side::Left.index()];
     let hangs = pose.global[physique.arms[Side::Right.index()].weapon];
     if weapon.at(hangs
@@ -641,18 +915,19 @@ pub(crate) fn out_of(physique: &Physique, pose: &mut Pose, weapon: &Field) {
     }
     let nodes: Vec<Affine3A> = pose.global.iter().map(|j| j.affine()).collect();
     let back = hangs.inverse();
-    let skin: Vec<Vec3> = (arm.palm.iter().copied())
+    let skin: Vec<Vec3> = (arm.palm.iter().chain(&arm.heel).copied())
         .chain(
-            arm.fingers
-                .iter()
-                .flat_map(|f| f.skin.iter().map(|t| t.point)),
+            (arm.fingers.iter())
+                .flat_map(|f| &f.skin)
+                .filter(|t| way.fingers || t.part == 0)
+                .map(|t| t.point),
         )
         .map(|i| back.point(physique.figure.place(&nodes, i)))
         .collect();
     // The way out with the least of the hand left in the weapon.
     let mut by = Vec3::ZERO;
     let mut best = (f32::MIN, by);
-    for _ in 0..OUT.0 {
+    for _ in 0..OUT {
         let Some((far, p)) = (skin.iter())
             .map(|&p| (weapon.at(p + by), p + by))
             .min_by(|a, b| a.0.total_cmp(&b.0))
@@ -662,10 +937,10 @@ pub(crate) fn out_of(physique: &Physique, pose: &mut Pose, weapon: &Field) {
         if far > best.0 {
             best = (far, by);
         }
-        if far > -2.0 * PRESS {
+        if far > -way.deep {
             break;
         }
-        by = (by + weapon.slope(p) * (-far - PRESS)).clamp_length_max(OUT.1);
+        by = (by + weapon.slope(p) * (-far - way.left)).clamp_length_max(way.most);
     }
     if best.1 != Vec3::ZERO {
         let wrist = pose.at(arm.hand) + hangs.turn * best.1;
@@ -675,8 +950,34 @@ pub(crate) fn out_of(physique: &Physique, pose: &mut Pose, weapon: &Field) {
 
 /// A hand with its palm this far from a weapon has no finger in it (metres).
 const SPAN: f32 = 0.20;
-/// How often it looks for a way out, and how far that may be (metres).
-const OUT: (usize, f32) = (12, 0.035);
+/// How often it looks for a way out.
+const OUT: usize = 12;
+
+/// How a left hand gets out of a weapon: how deep it may be in it, how deep it
+/// is afterwards, and how far it moves for that at most (metres).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Out {
+    deep: f32,
+    left: f32,
+    most: f32,
+    /// Its fingers do not get out of the way by themselves.
+    fingers: bool,
+}
+
+/// A hand beside the weapon, or on its way to it.
+pub(crate) const MOVES: Out = Out {
+    deep: 2.0 * PRESS,
+    left: PRESS,
+    most: 0.06,
+    fingers: false,
+};
+/// A hand that holds the weapon.
+const HOLDS: Out = Out {
+    deep: 0.0026,
+    left: 0.002,
+    most: 0.006,
+    fingers: true,
+};
 /// How far the palm gives way for a finger that has no room (metres). The hand
 /// that carries the weapon gives way less.
 const GIVES: f32 = 0.012;

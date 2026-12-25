@@ -2,6 +2,8 @@
 
 The new female and male bodies must move, fight and hold weapons without visible faults, in Studio and in the game. This page holds the plan, the limits, the measurements of every clip group and the list of exceptions. The command that writes the table is in the section "How to measure".
 
+The numbers on this page are older than the code. The section "Where the work on motion stopped" in `docs/HANDOVER-CHARACTER-BODIES.md` says what changed since then.
+
 ## Stages
 
 | Stage | What it holds | State |

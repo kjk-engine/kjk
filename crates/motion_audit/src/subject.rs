@@ -30,6 +30,11 @@ pub const JOINTS: [(&str, &str); 16] = [
     ("rcollar_g", "rclavical"),
 ];
 
+/// Wrists that are farther apart than this do not touch (metres), and how much
+/// of each forearm counts with its hand.
+const CROSS: f32 = 0.45;
+const CROSS_CUFF: f32 = 0.20;
+
 /// The left and the right hand in `JOINTS`.
 pub const HANDS: [usize; 2] = [5, 8];
 
@@ -59,8 +64,12 @@ struct Cloth {
 
 /// Skin through the clothes counts when a camera sees this much of it (cm²).
 const SHOWS: f32 = 1.0;
-/// The tag of what an arm may not go into, and a blade in each hand.
-const ARMS: u8 = 1;
+/// How far the skin of the wrist goes up the forearm (metres).
+const WRIST: f32 = 0.06;
+/// The tags of what the left and the right arm may not go into, which is the
+/// body and the other arm down to its wrist, and of what a blade in each hand
+/// may not.
+const ARMS: [u8; 2] = [1, 8];
 const BLADES: [u8; 2] = [2, 4];
 /// Points within this distance of each other become one (metres).
 const COARSE: f32 = 0.025;
@@ -120,13 +129,20 @@ pub struct Subject {
     feet: [Vec<u32>; 2],
     arms: [Vec<u32>; 2],
     palms: [Vec<u32>; 2],
+    /// The other points of each hand that are not on a finger, on its inner
+    /// side and on its back, and the skin of the forearm beside the wrist.
+    others: [[Vec<u32>; 3]; 2],
     fingers: [[Vec<u32>; 5]; 2],
     /// The last bone of each finger.
     tips: [[Vec<u32>; 5]; 2],
+    /// Points of each hand, its fingers and its wrist.
+    hands: [Vec<u32>; 2],
     /// The way out of each palm, in the hand's space.
     palm_ways: [Vec3; 2],
+    /// The way that the straight fingers point, in the hand's space.
+    ahead: [Vec3; 2],
     /// The skin and the cloth with fewer triangles, for the depths. The tag
-    /// of a triangle says what may not go into it: `ARMS` for both arms, and
+    /// of a triangle says what may not go into it: `ARMS` for each arm, and
     /// one bit for the blade of each hand.
     solid: Vec<([u32; 3], u8)>,
     pub weapon_nodes: [Option<usize>; 2],
@@ -145,6 +161,9 @@ pub struct Hold {
     pub fingers: [f32; 5],
     /// The same for the ends of the fingers.
     pub tips: [f32; 5],
+    /// The nearest point of the heel of the hand, of its back, and of the
+    /// wrist.
+    pub rest: [f32; 3],
     /// How far the palm is turned away from the weapon (degrees).
     pub away: f32,
 }
@@ -176,6 +195,12 @@ pub struct Moment {
     pub arm_into: [usize; 2],
     /// How deep a blade goes into the body or the other arm.
     pub blade_in: f32,
+    /// How deep a hilt or a gun goes into them.
+    pub weapon_in: f32,
+    /// How deep the hands and the wrists go into each other.
+    pub crossed: f32,
+    /// How far each wrist is bent (degrees).
+    pub bent: [f32; 2],
     /// How each hand holds the weapon that hangs from it.
     pub holds: [Option<Hold>; 2],
     /// How the left hand holds the right hand's weapon.
@@ -298,6 +323,20 @@ impl Subject {
                 })
                 .collect()
         });
+        let others = Side::BOTH.map(|s| {
+            let palm = &palms[s.index()];
+            let Some(wrist) = place(joints[HANDS[s.index()]]).filter(|_| !palm.is_empty()) else {
+                return Default::default();
+            };
+            let faces: Vec3 = palm.iter().map(|&i| normals[i as usize]).sum();
+            let (inner, back) = of(&|p| p == Part::Hand(s))
+                .into_iter()
+                .filter(|i| !palm.contains(i))
+                .partition(|&i| normals[i as usize].dot(faces) > 0.0);
+            let mut fore = of(&|p| p == Part::Forearm(s));
+            fore.retain(|&i| rest[i as usize].distance(wrist) < WRIST);
+            [inner, back, fore]
+        });
         let fingers =
             Side::BOTH.map(|s| [0u8, 1, 2, 3, 4].map(|f| of(&|p| p == Part::Finger(s, f))));
         // The last bone of a finger is a little over 2 cm long.
@@ -311,6 +350,16 @@ impl Subject {
                     .collect()
             })
         });
+        let hands = Side::BOTH.map(|s| {
+            let Some(wrist) = place(joints[HANDS[s.index()]]) else {
+                return Vec::new();
+            };
+            let mut points = of(&|p| p.hand(s) || p == Part::Forearm(s));
+            points.retain(|&i| {
+                figure.parts[i as usize].hand(s) || rest[i as usize].distance(wrist) < CROSS_CUFF
+            });
+            thin(points, 400)
+        });
         let palm_ways = Side::BOTH.map(|s| {
             let sum: Vec3 = (palms[s.index()].iter())
                 .map(|&i| normals[i as usize])
@@ -319,16 +368,32 @@ impl Subject {
                 (nodes[hand].inverse().transform_vector3(sum)).normalize_or_zero()
             })
         });
+        // A hand without the joint of a middle finger is straight at rest.
+        let ahead = Side::BOTH.map(|s| {
+            let hand = HANDS[s.index()];
+            let (Some(wrist), Some(elbow)) = (place(joints[hand]), place(joints[hand - 1])) else {
+                return Vec3::ZERO;
+            };
+            let name = ["lbfngrb_g", "rbfngrb_g"][s.index()];
+            let knuckle = place(joint([name, name]));
+            let way = knuckle.map_or(wrist - elbow, |knuckle| knuckle - wrist);
+            joints[hand].map_or(Vec3::ZERO, |hand| {
+                (nodes[hand].inverse().transform_vector3(way)).normalize_or_zero()
+            })
+        });
         let solid = solid(&figure, &rest)
             .into_iter()
             .map(|t| {
                 let all =
                     |keep: &dyn Fn(Part) -> bool| t.iter().all(|&i| keep(figure.parts[i as usize]));
                 let mut tag = 0;
-                if all(&|p| p.arm().is_none()) {
-                    tag |= ARMS;
-                }
                 for side in Side::BOTH {
+                    if all(&|p| match p {
+                        Part::UpperArm(s) | Part::Forearm(s) => s != side,
+                        _ => p.arm().is_none(),
+                    }) {
+                        tag |= ARMS[side.index()];
+                    }
                     // A blade in this hand may go into everything but this
                     // forearm and this hand.
                     if all(&|p| match p {
@@ -352,9 +417,12 @@ impl Subject {
             feet,
             arms,
             palms,
+            others,
             fingers,
             tips,
+            hands,
             palm_ways,
+            ahead,
             solid,
             weapon_nodes,
             rings,
@@ -459,18 +527,42 @@ impl Subject {
             palm: nearest(palm),
             fingers: self.fingers[side.index()].each_ref().map(|f| nearest(f)),
             tips: self.tips[side.index()].each_ref().map(|f| nearest(f)),
+            rest: self.others[side.index()].each_ref().map(|f| nearest(f)),
             away: if away.is_finite() { away } else { 0.0 },
         }
+    }
+
+    /// The surface of a hand with `cuff` metres of its forearm.
+    fn fist(&self, moment: &Moment, side: Side, posed: &[Vec3], cuff: f32) -> Vec<[Vec3; 3]> {
+        let wrist = HANDS[side.index()];
+        let joints = [wrist, wrist - 1].map(|j| moment.joints[j].0);
+        body_motion::cup::fist((&self.figure, posed), side, joints, cuff)
+    }
+
+    /// How deep the hands and the wrists go into each other (metres).
+    fn crossed(&self, moment: &Moment, posed: &[Vec3]) -> f32 {
+        let [left, right] = HANDS.map(|j| moment.joints[j].0);
+        if left.distance(right) > CROSS || self.hands.iter().any(Vec::is_empty) {
+            return 0.0;
+        }
+        let into = |side: Side| {
+            let mesh = self.fist(moment, side, posed, CROSS_CUFF);
+            let tags = vec![1; mesh.len()];
+            let other = Surface::tagged(mesh, tags, 0.01);
+            (self.hands[1 - side.index()].iter())
+                .map(|&i| other.depth(posed[i as usize], 0.1, 1))
+                .fold(0.0, f32::max)
+        };
+        Side::BOTH.map(into).into_iter().fold(0.0, f32::max)
     }
 
     /// Adds the shooting hand to the pistol that the second hand is measured
     /// against. When to measure still follows the original.
     pub(crate) fn pistol(&self, moment: &mut Moment, posed: &[Vec3]) {
+        let mesh = self.fist(moment, Side::Right, posed, body_motion::cup::CUFF);
         let Some(hold) = &mut moment.second else {
             return;
         };
-        let mesh =
-            body_motion::cup::fist(&self.figure, posed, moment.joints[8].0, moment.joints[7].0);
         let tags = vec![1; mesh.len()];
         let right = Surface::tagged(mesh, tags, 0.01);
         let nearest = |points: &[u32], mut best: f32| {
@@ -549,6 +641,16 @@ impl Subject {
             moment.foot_low[s] = round(&self.feet[s], posed).1;
         }
         moment.joints = self.joints(&nodes);
+        moment.bent = [0, 1].map(|s| {
+            let Some(hand) = self.joints[HANDS[s]] else {
+                return 0.0;
+            };
+            let fore = moment.joints[HANDS[s]].0 - moment.joints[HANDS[s] - 1].0;
+            let ahead = nodes[hand].transform_vector3(self.ahead[s]);
+            let bent = ahead.angle_between(fore).to_degrees();
+            if bent.is_finite() { bent } else { 0.0 }
+        });
+        moment.crossed = self.crossed(&moment, posed);
         let at = |t: &[u32; 3]| t.map(|i| posed[i as usize]);
         let solid = Surface::tagged(
             self.solid.iter().map(|(t, _)| at(t)).collect(),
@@ -558,13 +660,13 @@ impl Subject {
         for side in Side::BOTH {
             let s = side.index();
             for &i in &self.arms[s] {
-                let depth = solid.depth(posed[i as usize], 0.2, ARMS);
+                let depth = solid.depth(posed[i as usize], 0.2, ARMS[s]);
                 if depth > moment.arm_in[s] {
                     (moment.arm_in[s], moment.arm_at[s]) = (depth, i as usize);
                 }
             }
             if moment.arm_in[s] > 0.0
-                && let Some((_, _, t)) = solid.nearest(posed[moment.arm_at[s]], 0.2, ARMS)
+                && let Some((_, _, t)) = solid.nearest(posed[moment.arm_at[s]], 0.2, ARMS[s])
             {
                 moment.arm_into[s] = self.solid[t].0[0] as usize;
             }
@@ -577,6 +679,10 @@ impl Subject {
             };
             let node = &nodes[node];
             moment.holds[s] = Some(self.hold(side, weapon, (&nodes, node), posed));
+            for &p in &weapon.points {
+                let deep = solid.depth(node.transform_point3(p), 0.2, BLADES[s]);
+                moment.weapon_in = moment.weapon_in.max(deep);
+            }
             if side == Side::Right && weapons[Side::Left.index()].is_none() {
                 moment.second = Some(self.hold(Side::Left, weapon, (&nodes, node), posed));
             }

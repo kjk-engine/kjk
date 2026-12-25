@@ -1,8 +1,8 @@
 //! A list of clips to turn into KOTOR clips, one on each line, with tabs
 //! between the columns: the new name, the file, the clip in the file (or
 //! `-`), what kind of move it is, what the hands hold, words such as
-//! `in_place`, `loop`, `gait`, `air` or `1.5-3.2` (the part to use, in
-//! seconds), and a file with the skeleton at rest for a clip without a body.
+//! `in_place`, `loop`, `gait`, `air`, `mirror` (for a left-handed person) or
+//! `1.5-3.2` (the part to use, in seconds), and a file with the skeleton at rest for a clip without a body.
 
 /// One line of the list.
 #[derive(Debug, Clone, Default, PartialEq)]

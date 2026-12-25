@@ -63,6 +63,40 @@ fn split(name: &str) -> (Option<usize>, String) {
     (None, plain(&small))
 }
 
+/// The name of the same joint on the other side. A joint in the middle keeps
+/// its name.
+pub fn other_side(name: &str) -> String {
+    for (one, other) in [("left", "right"), ("right", "left")] {
+        if let Some(at) = name.to_ascii_lowercase().find(one) {
+            let was = &name[at..at + one.len()];
+            let other = if was.starts_with(char::is_uppercase) {
+                other[..1].to_ascii_uppercase() + &other[1..]
+            } else {
+                other.to_string()
+            };
+            return format!("{}{other}{}", &name[..at], &name[at + one.len()..]);
+        }
+    }
+    let marks = ['_', '.', ' ', '-', ':'];
+    let mut words: Vec<&str> = name.split_inclusive(marks).collect();
+    let bare = |w: &str| w.trim_end_matches(marks).to_ascii_lowercase();
+    let side = (words.iter()).rposition(|w| matches!(bare(w).as_str(), "l" | "r"));
+    let Some(side) = side else {
+        return name.to_string();
+    };
+    let turned: String = (words[side].chars())
+        .map(|c| match c {
+            'l' => 'r',
+            'L' => 'R',
+            'r' => 'l',
+            'R' => 'L',
+            c => c,
+        })
+        .collect();
+    words[side] = &turned;
+    words.concat()
+}
+
 const FINGERS: [&[&str]; 5] = [
     &["thumb"],
     &["index"],

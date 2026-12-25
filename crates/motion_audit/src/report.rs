@@ -216,7 +216,7 @@ pub fn plan(before: &[Record], now: &[Record]) -> String {
             .collect();
         parts.join(", ")
     };
-    let columns: [(&str, &[Check]); 11] = [
+    let columns: [(&str, &[Check]); 13] = [
         ("Foot slides", &[Check::FootSlide]),
         (
             "Sole over, under the floor",
@@ -236,7 +236,12 @@ pub fn plan(before: &[Record], now: &[Record]) -> String {
             "Second hand off, in the weapon",
             &[Check::SecondHand, Check::SecondIn],
         ),
-        ("Arm, blade in the body", &[Check::ArmIn, Check::BladeIn]),
+        (
+            "Arm, blade, hilt or gun in the body",
+            &[Check::ArmIn, Check::BladeIn, Check::WeaponIn],
+        ),
+        ("Hands in each other", &[Check::Crossed]),
+        ("Wrist bent", &[Check::Bent]),
         ("Joint jumps, loop jumps", &[Check::Jump, Check::Seam]),
         ("Limb collapses", &[Check::Collapse]),
         (

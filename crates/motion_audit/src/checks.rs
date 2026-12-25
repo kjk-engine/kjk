@@ -44,6 +44,12 @@ pub enum Check {
     ArmIn,
     /// The same for a blade.
     BladeIn,
+    /// The same for the hilt or the gun.
+    WeaponIn,
+    /// How deep the hands and the wrists go into each other.
+    Crossed,
+    /// How far the wrist of a hand that holds something is bent (degrees).
+    Bent,
     /// How much farther a joint turns in a sixtieth of a second than in the
     /// original (degrees).
     Jump,
@@ -58,7 +64,7 @@ pub enum Check {
 }
 
 impl Check {
-    pub const ALL: [Check; 19] = [
+    pub const ALL: [Check; 22] = [
         Check::FootSlide,
         Check::FootHigh,
         Check::FootLow,
@@ -73,6 +79,9 @@ impl Check {
         Check::SecondIn,
         Check::ArmIn,
         Check::BladeIn,
+        Check::WeaponIn,
+        Check::Crossed,
+        Check::Bent,
         Check::Jump,
         Check::Seam,
         Check::Collapse,
@@ -88,12 +97,13 @@ impl Check {
             Check::FootSlide => 0.02,
             Check::FootHigh | Check::FootLow | Check::Palm => 0.01,
             Check::Sunk | Check::Floats => 0.01,
-            Check::FingerGap => 0.01,
+            Check::FingerGap | Check::Crossed => 0.01,
             Check::TipGap => 0.015,
             Check::Away => 60.0,
             Check::FingerIn | Check::SecondIn => 0.003,
             Check::SecondHand => 0.02,
-            Check::ArmIn | Check::BladeIn => 0.03,
+            Check::ArmIn | Check::BladeIn | Check::WeaponIn => 0.03,
+            Check::Bent => 75.0,
             Check::Jump | Check::Seam => 15.0,
             Check::Collapse => 0.25,
             Check::Bare => 0.002,
@@ -117,6 +127,9 @@ impl Check {
             Check::SecondIn => "second hand in the weapon",
             Check::ArmIn => "arm in the body",
             Check::BladeIn => "blade in the body",
+            Check::WeaponIn => "hilt or gun in the body",
+            Check::Crossed => "hands in each other",
+            Check::Bent => "wrist bent",
             Check::Jump => "joint jumps",
             Check::Seam => "loop jumps",
             Check::Collapse => "limb collapses",
@@ -128,7 +141,7 @@ impl Check {
     /// The value as the report writes it.
     pub fn told(self, value: f32) -> String {
         match self {
-            Check::Jump | Check::Seam | Check::Away => format!("{value:.0}°"),
+            Check::Jump | Check::Seam | Check::Away | Check::Bent => format!("{value:.0}°"),
             Check::Collapse => format!("{:.0}%", value * 100.0),
             Check::FingerIn | Check::SecondIn | Check::Bare | Check::Loose => {
                 format!("{:.1} mm", value * 1000.0)
@@ -176,6 +189,10 @@ const LIES: (f32, f32) = (45.0, 75.0);
 /// A body that falls, rolls or lies has a part in the floor, or floats over
 /// it, once it does so for this long (seconds).
 const LYING_S: f32 = 0.1;
+/// Nobody sees that a hand is in the other one for a shorter time than this
+/// (seconds), up to this much deeper than the limit (metres).
+const CROSSED_S: f32 = 0.05;
+const CROSSED_MORE: f32 = 0.02;
 /// A sole of the original this near to its floor and this slow (metres each
 /// second over the ground) is planted.
 const PLANTED: (f32, f32) = (0.015, 0.30);
@@ -247,6 +264,8 @@ impl Worst {
 
 const SIDES: [&str; 2] = ["left", "right"];
 const PATCHES: [&str; 2] = ["heel", "ball"];
+/// The hand without its palm and its fingers.
+const OTHERS: [&str; 3] = ["heel of the hand", "back of the hand", "wrist"];
 const FINGERS: [&str; 5] = [
     "thumb",
     "index finger",
@@ -549,7 +568,7 @@ pub fn measure(pair: &Pair) -> (Vec<Found>, Option<f32>) {
                 pair.facts.second(0.0, i)
             });
             let gap = |h: Hold| h.palm.max(0.0);
-            let deep = |h: Hold| -h.fingers.iter().copied().fold(h.palm, f32::min);
+            let deep = |h: Hold| -h.rest.into_iter().fold(h.near(), f32::min);
             let cause = || pair.facts.second(gap(second), i);
             worst.weigh(
                 Check::SecondHand,
@@ -561,7 +580,10 @@ pub fn measure(pair: &Pair) -> (Vec<Found>, Option<f32>) {
                 let deepest = (0..5)
                     .min_by(|&a, &b| second.fingers[a].total_cmp(&second.fingers[b]))
                     .unwrap_or(0);
-                if second.palm < second.fingers[deepest] {
+                let other = (0..3).find(|&i| second.rest[i] <= -deep(second));
+                if let Some(other) = other {
+                    OTHERS[other].into()
+                } else if second.palm < second.fingers[deepest] {
                     "palm".into()
                 } else {
                     FINGERS[deepest].into()
@@ -607,6 +629,24 @@ pub fn measure(pair: &Pair) -> (Vec<Found>, Option<f32>) {
             let found = (blade(i), Some(was), time(i));
             worst.weigh(Check::BladeIn, found, String::new, cause);
         }
+        let [now, was] = [&body[i], &original[i]].map(|moment| moment.weapon_in);
+        worst.see(Check::WeaponIn, now - was, Some(was), time(i), String::new);
+        for (s, side) in SIDES.iter().enumerate() {
+            let second = s == 0 && both(i) && pair.kind.held.two_handed();
+            if body[i].holds[s].is_some() || second {
+                let [now, was] = [&body[i], &original[i]].map(|moment| moment.bent[s]);
+                worst.see(Check::Bent, now, Some(was), time(i), || (*side).into());
+            }
+        }
+    }
+
+    // Both hands.
+    let long = (CROSSED_S / step).round().max(1.0) as usize;
+    let crossed = |i: usize| body[i].crossed;
+    let brief = (0..count).map(|i| (crossed(i) - CROSSED_MORE, i));
+    for (value, i) in lasting(count, long, &crossed).into_iter().chain(brief) {
+        let was = Some(original[i].crossed);
+        worst.see(Check::Crossed, value, was, time(i), String::new);
     }
 
     // Joints. The limit holds for a sixtieth of a second.
@@ -732,12 +772,18 @@ fn see_hold(
         })
     };
     let deep = |h: Hold| {
-        h.fingers.iter().enumerate().fold(
-            (-h.palm, 5),
-            |best, (f, d)| if -d > best.0 { (-d, f) } else { best },
+        let parts = h.fingers.into_iter().chain([h.palm]).chain(h.rest);
+        parts.enumerate().fold(
+            (f32::MIN, 5),
+            |best, (f, d)| {
+                if -d > best.0 { (-d, f) } else { best }
+            },
         )
     };
-    let name = |f: usize| FINGERS.get(f).copied().unwrap_or("palm");
+    let name = |f: usize| match f {
+        6.. => OTHERS[(f - 6).min(2)],
+        _ => FINGERS.get(f).copied().unwrap_or("palm"),
+    };
     worst.weigh(
         Check::Palm,
         (hold.palm.max(0.0), was.map(|h| h.palm.max(0.0)), at),
