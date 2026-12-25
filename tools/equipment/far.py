@@ -703,7 +703,10 @@ class Side:
         found = {p for p in (r.BUILD / name).rglob("*") if p.suffix != ".png" or p.parent != r.BUILD / name}
         painted = set(r.paintings(name))
         # Pictures that the other body lends come with the garment as their painter saw it.
-        found |= painted | {p.parent / "dots.npz" for p in painted if (p.parent / "dots.npz").is_file()}
+        views = {x for p in painted for x in (p.parent / "dots.npz", p.with_name(p.name.replace("_painted", ""))) if x.is_file()}
+        # The painting step also lays the lender's own colours on its canvas, to see what the painter has changed.
+        lent = {r.BUILD / p.relative_to(r.BUILD).parts[0] for p in painted}
+        found |= painted | views | {x for d in lent for x in (d / f"{k}.npz" for k in ("light", "folds", "cloth", "parts", "plain")) if x.is_file()}
         found |= set((r.STAMPS / name).glob("*.json")) | self.listed(r.STAMPS / name) | self.originals(name)
         found |= {p for p in r.MOD.rglob("*") if self.owner(self.rel(p)) == name}
         table = r.MOD / "mpfb_gear/equipment.json"
