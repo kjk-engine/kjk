@@ -301,6 +301,7 @@ fn stuck_probe() -> Result<String, String> {
     view.insert(stand_in, late);
     world.insert_resource(main);
     world.insert_resource(BackgroundStandIns([stand_in].into_iter().collect()));
+    world.init_resource::<Ahead>();
     world.insert_resource(cache);
 
     let started = Instant::now();
