@@ -188,7 +188,7 @@ fn init(mut commands: Commands, device: Res<RenderDevice>, fullscreen: Res<Fulls
             ShaderStages::FRAGMENT,
             (
                 texture_2d(TextureSampleType::Uint),
-                uniform_buffer::<[Vec4; 2]>(false),
+                uniform_buffer::<[Vec4; 4]>(false),
             ),
         ),
     );
@@ -197,7 +197,7 @@ fn init(mut commands: Commands, device: Res<RenderDevice>, fullscreen: Res<Fulls
         field: None,
         gust: device.create_buffer(&BufferDescriptor {
             label: Some("sand_maps_gust"),
-            size: 32,
+            size: 64,
             usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
             mapped_at_creation: false,
         }),
@@ -614,8 +614,10 @@ fn blow(
     let Some((_, kept)) = &live.kept else { return };
     let corner = (first - BESIDE) as f32;
     let numbers: Vec<u8> = [
-        gust.row(seconds),
+        gust.rows(seconds)[0],
+        gust.rows(seconds)[1],
         Vec4::new(corner, corner, gust.mean_height, side as f32),
+        Vec4::new(gust.ripples, 0.0, 0.0, 0.0),
     ]
     .iter()
     .flat_map(|row| row.to_array())

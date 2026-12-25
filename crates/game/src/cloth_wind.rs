@@ -194,6 +194,8 @@ pub struct WindClock {
     wind: Vec3,
     /// How long a gust is in metres, and how much blows between two.
     gusts: Vec2,
+    /// The strong gust over the sand (`SandGust::front`), or zeroes.
+    strong: [f32; 3],
 }
 
 const CLOCK_BYTES: usize = WIND_SLOTS as usize * SLOT_BYTES;
@@ -203,6 +205,7 @@ impl WindClock {
         let mut out = [0; CLOCK_BYTES];
         let (wind, gusts) = (self.wind, self.gusts);
         let numbers = [self.now, self.was, self.force, wind.x, wind.y, wind.z, gusts.x, gusts.y];
+        let numbers = numbers.into_iter().chain(self.strong);
         for (to, value) in out.as_chunks_mut::<4>().0.iter_mut().zip(numbers) {
             *to = value.to_ne_bytes();
         }
@@ -229,6 +232,8 @@ fn tick(
         force: (area.wind.length() / FULL_WIND).min(1.0),
         wind: game_to_bevy() * area.wind.extend(0.0),
         gusts: Vec2::new(area.gust_length_m, area.gust_calm),
+        strong: crate::sand_gust::at(time.elapsed_secs_wrapped())
+            .map_or([0.0; 3], |(gust, seconds)| gust.front(seconds)),
     };
     clock.set_if_neq(next);
 }

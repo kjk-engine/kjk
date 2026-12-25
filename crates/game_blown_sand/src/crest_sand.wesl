@@ -39,7 +39,7 @@ struct Sand {
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> sand: Sand;
 
 // This share of the quads is dust, the others are grains.
-const DUST_SHARE: f32 = 0.30;
+const DUST_SHARE: f32 = 0.24;
 // Seconds between two of `blew`.
 const MOMENT_S: f32 = 0.5;
 // How fast the sand flies once the wind has it, in metres a second.
@@ -47,7 +47,7 @@ const SPEED: f32 = 5.2;
 // The seconds the wind needs to take it up.
 const TAKE_UP_S: f32 = 0.22;
 // The opacity of the thickest dust quad and of a grain.
-const DUST_OPACITY: f32 = 0.19;
+const DUST_OPACITY: f32 = 0.17;
 // How much more of the light behind it the dust takes away than it gives
 // back. Without it, thin dust in front of a blue sky looks pink.
 const SWALLOWS: f32 = 1.32;
@@ -55,7 +55,7 @@ const SWALLOWS: f32 = 1.32;
 const GRAIN_SWALLOWS: f32 = 1.3;
 const GRAIN_OPACITY: f32 = 0.85;
 // A grain's width in metres, and the least it is drawn at in pixels.
-const GRAIN_M: f32 = 0.006;
+const GRAIN_M: f32 = 0.0085;
 const LEAST_PX: f32 = 1.1;
 // The size of a pixel at the sand, in metres, up to which all grains are drawn.
 const FULL_PIXEL_M: f32 = 0.028;
@@ -280,15 +280,15 @@ fn vertex(@location(0) corner: vec3<f32>) -> Varyings {
 }
 
 // How much of a puff `thick` metres deep lies before the scene.
-fn before_scene(clip: vec4<f32>, depth: f32, thick: f32) -> f32 {
+fn before_scene(clip: vec4<f32>, depth: f32, thick: f32) -> vec2<f32> {
 @if(DEPTH_PREPASS && !MULTISAMPLED) {
     let ndc = textureLoad(depth_prepass_texture, vec2<i32>(clip.xy), 0);
     if ndc <= 0.0 {
-        return 1.0;
+        return vec2<f32>(1.0, 0.0);
     }
-    return saturate((-depth_ndc_to_view_z(ndc) - depth) / thick + 0.5);
+    return vec2<f32>(saturate((-depth_ndc_to_view_z(ndc) - depth) / thick + 0.5), 1.0);
 } @else {
-    return 1.0;
+    return vec2<f32>(1.0);
 }
 }
 
@@ -296,13 +296,17 @@ fn before_scene(clip: vec4<f32>, depth: f32, thick: f32) -> f32 {
 fn fragment(in: Varyings) -> @location(0) vec4<f32> {
     let r2 = dot(in.at.xy, in.at.xy);
     var shape = saturate(1.0 - r2);
+    let before = before_scene(in.position, in.at.w, max(2.0 * in.size, 0.05));
     if in.at.z < 0.5 {
         let grit = 0.6 * noise(vec3<f32>(in.grit, 0.5)) + 0.4 * noise(vec3<f32>(in.grit * 2.3, 9.5));
-        shape = shape * shape * smoothstep(0.34, 0.74, grit) * 1.9;
-        shape *= before_scene(in.position, in.at.w, max(2.0 * in.size, 0.05));
+        shape = shape * shape * smoothstep(0.30, 0.74, grit) * 2.3;
+        shape *= before.x;
     }
-    let cover = saturate(shape * in.light.a);
+    let cover = saturate(shape * in.light.a) * mix(0.24, 1.0, before.y);
     var colour = in.light.rgb;
+    // Thin yellow sand over a blue sky mixes to pink. There it is drawn thin
+    // and pale.
+    colour = mix(dot(colour, vec3<f32>(0.25, 0.65, 0.10)) * vec3<f32>(1.12, 1.00, 0.68), colour, before.y);
     if sand.soft.w < 0.5 {
         colour = encode_22(min(colour, vec3<f32>(1.0)));
     }

@@ -72,6 +72,7 @@ use vfs::resolver::Resolver;
 use crate::blasts::Blasts;
 use crate::loose_view::Loose;
 use crate::scene::DrawnBlades;
+use crate::sand_gust::SandGust;
 use crate::wind::Wind;
 
 mod comb;
@@ -519,10 +520,10 @@ impl State {
         &mut self,
         worn: &Worn,
         (frame, cut): (u64, bool),
-        (transforms, histories, (wind, blasts)): (
+        (transforms, histories, (wind, strong, blasts)): (
             &Query<&mut Transform>,
             &Histories,
-            (&Wind, &Blasts),
+            (&Wind, Option<(SandGust, f32)>, &Blasts),
         ),
     ) {
         let Ok(placed) = transforms.get(worn.root) else {
@@ -538,8 +539,12 @@ impl State {
         self.last = Some((frame, worn.ms));
         let model = Frame::new(placed.translation, placed.rotation);
         let ground = (model, worn.floor, risen);
+        let strong = strong.map_or(Vec3::ZERO, |(gust, seconds)| {
+            let at = model.translation.truncate();
+            (gust.wind * (gust.strength(at, seconds) * STRONG_WIND_MPS)).extend(0.0)
+        });
         self.wearing
-            .blow(area_wind(wind, model.translation), seconds);
+            .blow(area_wind(wind, model.translation) + strong, seconds);
         blasts.near(
             (worn.id, model.translation),
             (worn.ms, worn.shared_ms),
@@ -776,6 +781,9 @@ struct Totals {
 /// which no robe shows. The games do not read them as metres a second
 /// either: their sway takes 20 times them (`dangly`).
 const CLOTH_WIND_GAIN: f32 = 5.0;
+/// How fast the strong gust over an area's sand (`sand_gust`) blows on cloth
+/// at its height, in metres a second.
+const STRONG_WIND_MPS: f32 = 8.0;
 
 /// The area's wind that a body at `at` (game space) meets (metres a
 /// second). `KJK_WIND_GAIN` replaces `CLOTH_WIND_GAIN`, a tuning aid.
@@ -815,8 +823,14 @@ pub(crate) fn solve(
     mut transforms: Query<&mut Transform>,
     mut level: ResMut<ClothPhysics>,
     (mut facts, dump_due): (ResMut<DumpFacts>, Res<DumpDue>),
-    (wind, mut blasts, blades): (Res<Wind>, ResMut<Blasts>, Res<DrawnBlades>),
+    (wind, time, mut blasts, blades): (
+        Res<Wind>,
+        Res<Time>,
+        ResMut<Blasts>,
+        Res<DrawnBlades>,
+    ),
 ) {
+    let strong = crate::sand_gust::at(time.elapsed_secs_wrapped());
     let started = Instant::now();
     let solving = &mut *solving;
     solving.frame += 1;
@@ -887,7 +901,7 @@ pub(crate) fn solve(
             }
         })
         .collect();
-    let world = (&transforms, &solving.histories, (&*wind, &*blasts));
+    let world = (&transforms, &solving.histories, (&*wind, strong, &*blasts));
     match ComputeTaskPool::try_get().filter(|_| jobs.len() >= PARALLEL_FROM) {
         Some(pool) => {
             jobs.sort_unstable_by_key(|(_, state)| {

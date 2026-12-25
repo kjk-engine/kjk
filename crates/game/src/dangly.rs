@@ -67,6 +67,9 @@ const DAMPING: f32 = 1.5;
 const CONSTRAINT_FULL: f32 = 255.0;
 /// A vertex straying further than this along an axis is put back at rest.
 const LOST: f32 = 1e10;
+/// How fast the strong gust over the sand (`sand_gust`) blows at its height, in
+/// metres a second.
+const STRONG_MPS: f32 = 6.0;
 /// The wind's push on a free vertex per metre it blows over the frame, in
 /// units of the mesh's displacement.
 const WIND_GAIN: f32 = 20.0;
@@ -681,6 +684,7 @@ fn sway(
     };
     let mut moved = 0;
     let mut vertices = 0;
+    let strong = crate::sand_gust::at(time.elapsed_secs_wrapped());
     if dt <= 0.0 || !swaying() {
         for (mut dangly, _, mesh) in &mut danglies {
             if mesh.id() == dangly.mesh && !dangly.solved && std::mem::take(&mut dangly.moving) {
@@ -703,8 +707,13 @@ fn sway(
                 dangly.last = Some((place, turn));
                 continue;
             }
-            let blowing =
-                game_to_bevy() * wind.at(crate::scene::to_game_world(place, origin.as_deref()), dt);
+            let at = crate::scene::to_game_world(place, origin.as_deref());
+            // The strong gust over the sand pulls at it in waves.
+            let strong = strong.map_or(Vec3::ZERO, |(gust, seconds)| {
+                let beat = 0.72 + 0.28 * (seconds * 9.0 + at.x * 3.0).sin();
+                (gust.wind * (gust.strength(at.truncate(), seconds) * beat * STRONG_MPS)).extend(0.0)
+            });
+            let blowing = game_to_bevy() * (wind.at(at, dt) + strong * dt);
             let stepped = dangly.step((place, turn, scale), dt, blowing);
             if !stepped && !dangly.moving {
                 continue;

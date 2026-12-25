@@ -91,44 +91,91 @@ impl SandGust {
         })
     }
 
-    /// The gusts that have reached `at` at `seconds`, less one, and the
-    /// seconds since the last of them did.
-    pub fn since(&self, at: Vec2, seconds: f32) -> (f32, f32) {
-        let along = (at - self.centre).dot(self.wind);
-        let run = seconds - self.first_s - along / GUST_SPEED;
-        let n = (run / self.every_s).floor();
-        (n, run - n * self.every_s)
+    /// The area's seconds at which gust `n` reaches the ripples' centre, as
+    /// `strong_when` in `gusts.wesl`.
+    fn when(&self, n: f32) -> f32 {
+        let late = if n > 0.5 { 0.22 * self.every_s * random(n as i32 * 7 + 3) } else { 0.0 };
+        self.first_s + n * self.every_s + late
     }
 
-    /// How hard the gust blows at `at`, from 0 to 1.
+    /// The number of the last gust that reached a place `along` metres down
+    /// the wind from the centre, and the seconds since it did.
+    fn since(&self, along: f32, seconds: f32) -> (f32, f32) {
+        let run = seconds - along / GUST_SPEED;
+        let mut n = ((run - self.first_s) / self.every_s).floor();
+        if run < self.when(n) {
+            n -= 1.0;
+        }
+        (n, run - self.when(n))
+    }
+
+    /// How hard the gust blows at `at`, from 0 to 1, as `strong_gust` in
+    /// `gusts.wesl`.
     pub fn strength(&self, at: Vec2, seconds: f32) -> f32 {
-        let (n, since) = self.since(at, seconds);
-        let over = (at - self.centre).dot(self.wind.perp());
-        // Its front is no straight line, and it comes in waves.
-        let since = since - 0.9 * noise(Vec2::new(over * 0.16, n), 21);
-        if n < 0.0 || since < 0.0 {
+        let rel = at - self.centre;
+        let over = rel.dot(self.wind.perp());
+        let (n, since) = self.since(rel.dot(self.wind), seconds);
+        if n < 0.0 {
             return 0.0;
         }
-        let waves = 0.68 + 0.32 * smooth(0.25, 0.7, noise(Vec2::new(since * 0.75, over * 0.11 + n * 9.0), 22));
-        smooth(0.0, 1.5, since) * (1.0 - smooth(self.lasts_s - 4.0, self.lasts_s, since)) * waves
+        let k = n as i32 * 7;
+        let wave = crate::area_wind::noise;
+        let since = since - 1.3 * wave(over * 0.13 + n * 5.3);
+        if since <= 0.0 || since >= self.lasts_s {
+            return 0.0;
+        }
+        let (force, middle, half) = if n < 0.5 {
+            (1.0, 0.0, 125.0)
+        } else {
+            (
+                0.62 + 0.38 * random(k + 4),
+                (random(k + 5) - 0.5) * 110.0,
+                60.0 + 70.0 * random(k + 6),
+            )
+        };
+        let aside = (over - middle).abs() + 9.0 * wave(over * 0.21 + n * 3.1);
+        let aside = 1.0 - smooth(0.7 * half, half, aside);
+        let waves = wave(since * 0.8 + 0.6 * (over * 0.17).sin() + n * 11.0);
+        let waves = 0.62 + 0.38 * smooth(0.25, 0.7, waves);
+        let front = (-since * 0.6).exp();
+        let profile =
+            smooth(0.0, 0.9, since) * (1.0 - smooth(self.lasts_s - 5.0, self.lasts_s, since));
+        force * aside * profile * (waves + (1.0 - waves) * front)
     }
 
     /// `strength` averaged over the time from one gust to the next.
     pub fn mean(&self) -> f32 {
-        0.84 * (self.lasts_s - 3.0) / self.every_s
+        0.62 * (self.lasts_s - 3.0) / self.every_s
     }
 
     /// Whether some ripples within `LIVE_M` change at `seconds`.
     pub fn changes(&self, seconds: f32) -> bool {
-        let run = seconds - self.first_s + 1.5 * LIVE_M / GUST_SPEED;
-        self.ripples > 0.0
-            && run >= 0.0
-            && run.rem_euclid(self.every_s) < SETTLED_S + 3.0 * LIVE_M / GUST_SPEED
+        let cross = 1.5 * LIVE_M / GUST_SPEED;
+        let (n, since) = self.since(0.0, seconds + cross);
+        self.ripples > 0.0 && n >= 0.0 && since < SETTLED_S + 2.0 * cross
     }
 
-    /// `Gust` in `sand_maps.wesl`.
-    pub fn row(&self, seconds: f32) -> Vec4 {
-        Vec4::new(seconds - self.first_s, self.every_s, self.ripples, 0.0)
+    /// `StrongGust` in `gusts.wesl`.
+    pub fn rows(&self, seconds: f32) -> [Vec4; 2] {
+        [
+            Vec4::new(self.centre.x, self.centre.y, self.wind.x, self.wind.y),
+            Vec4::new(seconds, self.first_s, self.every_s, self.lasts_s),
+        ]
+    }
+
+    /// What the cloth's shader reads (`cloth_wind.wesl`): the seconds since
+    /// the last gust's front passed the world's origin, its force, and how
+    /// long it lasts.
+    pub fn front(&self, seconds: f32) -> [f32; 3] {
+        let (n, since) = self.since(0.0, seconds);
+        let force = if n < 0.0 {
+            0.0
+        } else if n < 0.5 {
+            1.0
+        } else {
+            0.62 + 0.38 * random(n as i32 * 7 + 4)
+        };
+        [since + self.centre.dot(self.wind) / GUST_SPEED, force, self.lasts_s]
     }
 
     /// The field's height at sample `at` in its own steps, as `gust_field`
@@ -138,13 +185,11 @@ impl SandGust {
         let still = f32::from(field.at(at));
         let half = Vec2::new(field.width as f32, field.height as f32) * 0.5;
         let p = (at.as_vec2() - half) / per_m;
-        let run = seconds - self.first_s - p.x / GUST_SPEED;
-        let n = (run / self.every_s).floor();
+        let (n, since) = self.since(p.x, seconds);
         let part = patch(p) * self.ripples;
         if n < 0.0 || part <= 0.0 {
             return still;
         }
-        let since = run - n * self.every_s;
         let read = |bent: Vec2| {
             let q = (p + bent) * per_m + half;
             let c = q.floor();
@@ -167,7 +212,7 @@ fn patch(p: Vec2) -> f32 {
         return 0.0;
     }
     let v = 0.7 * noise(p / Vec2::new(2.3, 1.9), 5) + 0.3 * noise(p / Vec2::new(0.9, 0.8), 6);
-    edge * smooth(0.44, 0.67, v)
+    edge * smooth(0.40, 0.62, v)
 }
 
 /// How far the field is bent after `n` gusts, in metres.
@@ -188,13 +233,15 @@ fn weights(p: Vec2, part: f32, since: f32) -> [f32; 2] {
     let wander2 = noise(p / Vec2::new(0.5, 0.7), 11);
     let own = noise(Vec2::new(p.x / 0.15 + 1.0 * wander, p.y / 0.45 + 0.8 * wander2), 7);
     let own = ((own - 0.12) / 0.76).clamp(0.0, 1.0);
-    let from = since - 2.0 - 30.0 * own;
-    let sunk = smooth(0.0, 7.0, from);
-    let risen = smooth(0.0, 7.0 + 9.0 * noise(p / Vec2::new(0.3, 0.5), 10), from - 2.0);
-    let inside = smooth(0.0, 0.3, part);
-    let old = (1.0 - risen) * (1.0 - inside) + (1.0 - 0.68 * sunk - 0.32 * risen) * inside;
+    let from = since - 1.2 - 21.0 * own;
+    let sunk = smooth(0.0, 5.5, from);
+    let risen = smooth(0.0, 6.0 + 7.0 * noise(p / Vec2::new(0.3, 0.5), 10), from - 1.2);
+    let inside = smooth(0.0, 0.07, part);
+    let old = (1.0 - risen) * (1.0 - inside) + (1.0 - 0.62 * sunk - 0.38 * risen) * inside;
     [old, risen]
 }
+
+use crate::area_wind::hash as random;
 
 fn smooth(lo: f32, hi: f32, v: f32) -> f32 {
     let t = ((v - lo) / (hi - lo)).clamp(0.0, 1.0);

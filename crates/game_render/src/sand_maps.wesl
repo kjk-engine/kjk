@@ -5,6 +5,7 @@
 
 import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput;
 import kjk::ground_compose::{SAND_CELLS, SLOPE_RANGE, ground, ground_hash, sand_hash, sand_deposit, sand_form, sand_rise, sand_rise_exact, sand_ripples};
+import kjk::gusts::{StrongGust, strong_since};
 import kjk::sand_relief::{SUN_RANGE, SUN_TILT, sand_ripple};
 
 // Each sun's way in world space. w is 1 where there is such a sun.
@@ -130,18 +131,17 @@ fn smaller(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
 // (`kjk_game::sand_gust`, which has the same formulas for the feet).
 
 struct Gust {
-    // x the seconds since the first gust reached the field's centre, y the
-    // seconds from one to the next, z the share of the change.
-    now: vec4<f32>,
+    strong: StrongGust,
     // xy the field's sample that the kept part starts at, z the field's mean
     // height in its own steps, w the whole field's samples along a side.
     kept: vec4<f32>,
+    // x the share of the ripples' change.
+    share: vec4<f32>,
 }
 
 @group(0) @binding(0) var kept_field: texture_2d<u32>;
 @group(0) @binding(1) var<uniform> gust: Gust;
 
-const GUST_SPEED: f32 = 6.5;
 const LIVE_M: f32 = 16.0;
 
 fn gust_hash(at: vec2<i32>, salt: i32) -> f32 {
@@ -164,7 +164,7 @@ fn gust_noise(p: vec2<f32>, salt: i32) -> f32 {
 fn gust_patch(p: vec2<f32>) -> f32 {
     let edge = 1.0 - smoothstep(LIVE_M - 2.5, LIVE_M - 0.7, max(abs(p.x), abs(p.y)));
     let v = 0.7 * gust_noise(p / vec2<f32>(2.3, 1.9), 5) + 0.3 * gust_noise(p / vec2<f32>(0.9, 0.8), 6);
-    return edge * smoothstep(0.44, 0.67, v);
+    return edge * smoothstep(0.40, 0.62, v);
 }
 
 fn gust_bend(p: vec2<f32>, part: f32, n: f32) -> vec2<f32> {
@@ -184,11 +184,11 @@ fn gust_weights(p: vec2<f32>, part: f32, since: f32) -> vec2<f32> {
     let wander2 = gust_noise(p / vec2<f32>(0.5, 0.7), 11);
     let any = gust_noise(vec2<f32>(p.x / 0.15 + 1.0 * wander, p.y / 0.45 + 0.8 * wander2), 7);
     let own = clamp((any - 0.12) / 0.76, 0.0, 1.0);
-    let at = since - 2.0 - 30.0 * own;
-    let sunk = smoothstep(0.0, 7.0, at);
-    let risen = smoothstep(0.0, 7.0 + 9.0 * gust_noise(p / vec2<f32>(0.3, 0.5), 10), at - 2.0);
-    let inside = smoothstep(0.0, 0.3, part);
-    return vec2<f32>((1.0 - risen) * (1.0 - inside) + (1.0 - 0.68 * sunk - 0.32 * risen) * inside, risen);
+    let at = since - 1.2 - 21.0 * own;
+    let sunk = smoothstep(0.0, 5.5, at);
+    let risen = smoothstep(0.0, 6.0 + 7.0 * gust_noise(p / vec2<f32>(0.3, 0.5), 10), at - 1.2);
+    let inside = smoothstep(0.0, 0.07, part);
+    return vec2<f32>((1.0 - risen) * (1.0 - inside) + (1.0 - 0.62 * sunk - 0.38 * risen) * inside, risen);
 }
 
 // The kept field between its samples, at sample `q` of the whole field.
@@ -210,13 +210,13 @@ fn draw_field(in: FullscreenVertexOutput) -> @location(0) u32 {
     let at = floor(in.position.xy);
     let half = 0.5 * vec2<f32>(gust.kept.w);
     let p = (at - half) / ground.sand_field.z;
-    let run = gust.now.x - p.x / GUST_SPEED;
-    let n = floor(run / gust.now.y);
-    let part = gust_patch(p) * gust.now.z;
+    let last = strong_since(gust.strong, p.x);
+    let n = last.x;
+    let part = gust_patch(p) * gust.share.x;
     if n < 0.0 || part <= 0.0 {
         return u32(kept_at(at) + 0.5);
     }
-    let share = gust_weights(p, part, run - n * gust.now.y);
+    let share = gust_weights(p, part, last.y);
     let old = kept_at(at + gust_bend(p, part, n) * ground.sand_field.z) - gust.kept.z;
     let new_one = kept_at(at + gust_bend(p, part, n + 1.0) * ground.sand_field.z) - gust.kept.z;
     return u32(max(gust.kept.z + old * share.x + new_one * share.y, 0.0) + 0.5);

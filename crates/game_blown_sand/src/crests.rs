@@ -60,9 +60,11 @@ struct Stretch {
     ends: [bool; 2],
 }
 
-struct Crests {
+pub(crate) struct Crests {
     stretches: Vec<Stretch>,
-    colour: Vec3,
+    pub(crate) colour: Vec3,
+    /// The height of the drawn sand (`rush.rs`).
+    pub(crate) land: crate::rush::Land,
 }
 
 /// Finds the places along the wind where `height` has a crest, on lanes
@@ -213,6 +215,7 @@ pub(crate) fn build(scene: &LoadedScene, _: vfs::Game) -> Option<Arc<dyn Any + S
         debug!("crest sand: a dune from {:.1} to {:.1}", s.from, s.to);
     }
     Some(Arc::new(Crests {
+        land: crate::rush::Land::of(&gust, rise, &tops),
         stretches: found,
         colour: Vec3::new(0.86, 0.66, 0.36).powf(kjk_game::stored_fill::GAMMA),
     }))
@@ -272,7 +275,7 @@ fn stand_in(_words: &[&str], entity: Entity, world: &mut World) {
 
 /// `count` quads, each corner with its side in x and y and its quad's number
 /// in z.
-fn quads(count: u32) -> Mesh {
+pub(crate) fn quads(count: u32) -> Mesh {
     let corners = (0..count).flat_map(|n| {
         [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
             .map(|(x, y): (f32, f32)| [x, y, n as f32])
