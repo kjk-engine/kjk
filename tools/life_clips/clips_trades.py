@@ -147,59 +147,19 @@ def cook():
     start.sound(1.02, "take")
     yield quiet(start, sway=0, look=0.8)
 
-    loop = counter(Clip("counter_work_loop", 20, loop=True, seed=102)).hold("R", "spoon")
-    at(loop, 0, STIRS, 4.2)
-    at(loop, 5.0, {"hips_r": (-3, 6, 0), "chest_r": (-5, 11, 0), "head_r": (-20, 34, 2)})
-    at(loop, 5.75, {"hips_r": (-2, 5, 0), "chest_r": (-3, 15, 0), "head_r": (-7, 25, -2)}, 6.05)
-    at(loop, 6.65, {"hips": (0.0, 0.095, 0.916), "hips_r": (-1, 3, 0), "chest_r": (-2, 5, 0), "head_r": (6, -5, 2)}, 7.0)
-    at(loop, 7.6, {"hips_r": (3, 6, 0), "chest_r": (5, 10, 0), "head_r": (28, 34, 0)})
-    at(loop, 8.2, {"hips": (-0.01, 0.11, 0.912), "hips_r": (5, 9, 0), "chest_r": (9, 17, -2), "head_r": (28, 42, 0)}, 8.4)
-    at(loop, 9.15, {"hips": (0.02, 0.11, 0.912), "hips_r": (-6, 8, 0), "chest_r": (-14, 15, 2), "head_r": (-16, 40, 2)}, 9.4)
-    at(loop, 10.0, {"hips": (-0.005, 0.11, 0.912), "hips_r": (3, 9, 0), "chest_r": (8, 17, -1), "head_r": (22, 42, 0)}, 10.15)
-    at(loop, 10.8, {"hips": (0.02, 0.11, 0.912), "hips_r": (-6, 8, 0), "chest_r": (-14, 14, 2), "head_r": (-18, 38, 4)}, 10.95)
-    at(loop, 11.6, STIRS, 13.0)
-    at(loop, 13.9, {"hips": (0.0, 0.085, 0.918), "hips_r": (-4, 5, 0), "chest_r": (-6, 7, 0), "head_r": (-34, -3, 0)}, 14.45)
-    at(loop, 15.1, {"hips_r": (0, 5, 0), "chest_r": (0, 9, -2), "head_r": (30, 0, -2)}, 15.45)
-    at(loop, 16.0, {"hips": (0.0, 0.1, 0.914), "hips_r": (3, 8, 0), "chest_r": (6, 16, -2), "head_r": (16, 42, 0)})
-    loop.tracks["chest_r"] += [(16.4, (10, 16, -3)), (17.1, (-3, 16, 1)), (17.7, (9, 15, -3)), (18.3, (0, 18, 0))]
-    loop.tracks["head_r"] += [(16.5, (26, 40, 0)), (17.2, (2, 43, 0)), (17.8, (24, 40, 0)), (18.4, (2, 40, 0))]
-    at(loop, 19.2, STIRS)
-    shift(loop, (0, 0), (0.8, 0.45), (4.4, 0.5), (5.8, 0.1), (7.4, -0.1), (8.2, -0.75), (9.2, 0.3), (10.0, -0.6), (10.9, 0.35), (13.0, 0.45),
-          (14.0, -0.5), (15.6, -0.6), (18.3, -0.35), (19.4, 0))
-    nods(loop, (14.2, -8), (7.0, 5))
-    loop.add("head_r", (0, (0, 0, 0)), (6.5, (0, 0, 0)), (6.8, (0, 0, 9)), (7.15, (0, 0, 8)), (7.5, (0, 0, 0)))
+    # Uneven rounds, a glance along the counter, and one round that scrapes.
+    loop = counter(Clip("counter_work_loop", 9.6, loop=True, seed=102)).hold("R", "spoon")
+    at(loop, 0, STIRS, 2.2)
+    at(loop, 3.0, {"hips": (0.01, 0.09, 0.916), "hips_r": (-2, 5, 0), "chest_r": (-4, 9, 0), "head_r": (-30, 4, 2)}, 3.6)
+    at(loop, 4.3, {"hips_r": (0, 6, 0), "chest_r": (3, 11, 0), "head_r": (24, 3, -2)}, 4.7)
+    at(loop, 5.5, STIRS)
+    at(loop, 6.6, {"hips": (0.0, 0.115, 0.91), "hips_r": (0, 11, 0), "chest_r": (-3, 21, 0), "head_r": (-6, 44, 0)}, 7.4)
+    at(loop, 8.6, STIRS)
+    shift(loop, (0, 0), (0.8, 0.45), (2.6, 0.5), (4.4, -0.5), (6.4, -0.6), (8.0, 0.2))
     feet_at(loop, 0, COOK_FEET)
-    # Uneven rounds, a taste, and two fast rounds after the food has gone in.
-    stirs(loop, [(0, 0, 0), (1.1, 1, 0), (2.0, 2, 0), (3.4, 3, 0), (4.4, 4, 0)],
-          [(7.0, 4, 0), (7.9, 4, 0.3), (8.7, 4, 1), (11.0, 4, 1), (11.4, 4, 0), (12.25, 5, 0), (13.0, 6, 0), (13.6, 6, 0.6), (18.4, 6, 0.6),
-           (18.9, 6, 0), (20, 7, 0)])
-    drip = (POT[0], POT[1] - 0.01, RIM + 0.055)
-    for t, down in ((4.85, 0.0), (5.02, 0.02), (5.17, 0.0)):
-        loop.hand("R", t, "world", *spoon(np.subtract(drip, (0, 0, down)), (0.1, -0.5, 0.87)), FIST_ELBOW)
-    taste = spoon(LIPS + [0.0, 0.012, 0.0], (0.85, 0.5, -0.15), (-0.1, 0.3, 0.9))
-    for t, off in ((5.72, 0.0), (6.02, 0.0), (6.25, 0.05)):
-        loop.hand("R", t, "head", np.add(taste[0], (off, off, -off)), *taste[1:], (0.85, -0.2, -0.7),
-                  arc=(0.03, 0.02, 0.0) if t == 5.72 else (0, 0, 0))
-    loop.add("jaw", (0, 0), (5.5, 0), (5.72, 0.5), (5.98, 0.1), (6.4, 0.15), (6.7, 0), (7.0, 0.12), (7.3, 0))
-    # The left hand takes food twice and wipes the counter.
+    stirs(loop, [(0, 0, 0), (1.1, 1, 0), (2.0, 2, 0), (3.4, 3, 0), (4.4, 3.7, 0), (5.3, 4.7, 0), (6.1, 5.6, 0), (7.6, 6.4, 0), (8.6, 7.1, 0), (9.6, 8, 0)])
     on_rag(loop, 0)
-    on_rag(loop, 7.55)
-    takes_food(loop, 8.2, arc=(0, 0, 0.05))
-    takes_food(loop, 8.45)
-    drops_food(loop, 9.15, arc=(0, -0.03, 0.05))
-    drops_food(loop, 9.45, up=0.02)
-    takes_food(loop, 10.0, arc=(0, -0.02, 0.05))
-    takes_food(loop, 10.15)
-    drops_food(loop, 10.75, arc=(0, -0.03, 0.05))
-    drops_food(loop, 10.95, up=0.01)
-    on_rag(loop, 11.7, arc=(-0.02, -0.03, 0.04))
-    on_rag(loop, 15.75)
-    for t, x, y, bow in ((16.4, -0.4, 0.51, -0.03), (17.1, 0.05, 0.52, -0.03), (17.7, -0.36, 0.5, 0.02), (18.2, -0.12, 0.56, -0.02),
-                         (18.75, *RAG, 0.0)):
-        on_rag(loop, t, x, y, arc=(0, bow, 0))
-    loop.key("curlL", (0, 0.2), (7.7, 0.2), (8.1, 0.3), (8.4, 0.62), (9.15, 0.6), (9.35, 0.12), (9.9, 0.3), (10.12, 0.62), (10.75, 0.6),
-             (10.88, 0.1), (11.7, 0.2), (15.8, 0.35), (18.6, 0.35), (19.2, 0.2))
-    loop.key("curlR", (0, 0.85))
+    loop.key("curlL", (0, 0.2)).key("curlR", (0, 0.85))
     yield quiet(loop, sway=0.002, look=1.2)
 
     end = counter(Clip("counter_work_end", 2.0, seed=103)).hold("R", "spoon")

@@ -11,11 +11,11 @@ from rig import SIDES, about, conj, mul, rot, sign
 STAND = (0, 0, 0.925)
 # The value of each track (by the first letters of its name) at ease.
 REST = {"hips": STAND, "hips_r": (0, 0, 0), "chest_r": (0, 2, 0), "head_r": (0, 0, 0),
-        "shrug": (0, 0), "curl": 0.35, "knee": 0, "jaw": 0}
+        "shrug": (0, 0), "curl": 0.35, "index": 0, "knee": 0, "jaw": 0}
 # How long (s) a body takes to begin one: a push is felt at once.
 BLEND = 0.12
 # What one does of one's own accord begins more slowly.
-BLENDS = dict.fromkeys(("back_off", "hands_up", "point_call", "glare", "dust_off", "get_up"), 0.35)
+BLENDS = dict.fromkeys(("back_off", "hands_up", "point_call", "glare", "square_up", "dust_off", "get_up"), 0.35)
 # The run of every body of this size (`run` of s_male02 and s_female03).
 RUN = 0.7333
 
@@ -305,6 +305,43 @@ def stumble_side(side, seed, length, wide, hand):
 def stumble_sides():
     yield stumble_side("L", 45, 1.8, 0.34, True)
     yield stumble_side("R", 46, 1.7, 0.31, False)
+
+
+def square_up():
+    """That was once too often: one step up to them with the chest out, a
+    finger at their face, a long stare, and a wave of the hand that sends them
+    off."""
+    clip = once(
+        "square_up", 5.4, 61,
+        hips=[(0.2, (-0.02, 0.0, 0.92)), (0.5, (0.01, 0.13, 0.918)), (0.85, (0, 0.17, 0.926)), (2.0, (0.012, 0.19, 0.922)), (2.6, (-0.02, 0.165, 0.926)),
+              (3.3, (-0.024, 0.16, 0.925)), (3.9, (0.02, 0.13, 0.92)), (4.4, (-0.01, 0.05, 0.918)), (4.9, (0, 0.0, 0.924))],
+        hips_r=[(0.5, (-6, 2, 0)), (0.95, (6, -4, 0)), (1.5, (12, 0, 0)), (2.3, (2, -4, 0)), (3.3, (-3, -3, 0)), (3.7, (-8, 0, 0)), (4.5, (-3, 0, 0))],
+        chest_r=[(0.35, (-3, 6, 0)), (0.85, (4, -7, 0)), (1.12, (10, 2, 0)), (1.32, (8, -3, 0)), (1.55, (12, 5, 0)), (1.75, (9, 0, 0)), (1.98, (13, 7, 0)), (2.45, (0, -8, 0)),
+                 (3.2, (-4, -9, 1)), (3.6, (-12, 2, -2)), (3.95, (-16, 1, -2)), (4.6, (-4, 2, 0))],
+        head_r=[(0.2, (0, -4, 0)), (0.8, (0, -7, 0)), (1.15, (0, 3, 3)), (1.6, (0, 5, 4)), (2.0, (0, 6, 4)), (2.5, (0, -9, 0)), (3.05, (0, -8, 7)),
+                (3.35, (0, -11, 6)), (3.7, (14, 2, -4)), (4.1, (30, 4, -3)), (4.6, (22, 3, 0)), (5.0, (4, 1, 0))],
+        shrugL=[(0.8, (3, -5)), (2.4, (4, -8)), (3.2, (4, -7)), (3.8, (1, 0))],
+        shrugR=[(0.8, (3, -4)), (1.12, (8, 8)), (2.0, (8, 9)), (2.5, (4, -8)), (3.2, (4, -7)), (3.7, (7, 4)), (4.3, (1, 0))],
+        curlL=[(0.5, 0.75), (2.0, 0.8), (3.2, 0.85), (4.2, 0.4)], curlR=[(0.5, 0.7), (0.95, 0.85), (2.1, 0.85), (2.7, 0.8), (3.3, 0.6), (3.62, 0.15), (4.1, 0.2)],
+        indexR=[(0.7, 0.0), (0.95, 1.0), (2.1, 1.0), (2.45, 0.0)])
+    for t in (0.75, 2.2, 3.3):
+        loose(clip, "L", t, 0.19, -0.03, 0.47, fingers=(0, 0.35, -1), palm=(-1, 0.3, 0))
+    loose(clip, "R", 0.55, 0.17, 0.05, 0.47)
+    # The finger comes down three times, once with each word.
+    for t, ahead, up in ((1.02, 0.26, 0.15), (1.18, 0.33, 0.08), (1.4, 0.27, 0.14), (1.58, 0.34, 0.07), (1.8, 0.28, 0.14), (2.0, 0.35, 0.06)):
+        clip.hand("R", t, "chest", (0.17, ahead, up), (-0.05, 1, 0.18 + up), (-0.9, 0.05, -0.45), (0.8, -0.3, -0.9))
+    for t in (2.55, 3.2):
+        loose(clip, "R", t, 0.19, -0.04, 0.47, fingers=(0, 0.35, -1), palm=(-1, 0.3, 0))
+    # Off with you.
+    loose(clip, "R", 3.48, 0.08, 0.3, 0.2, fingers=(-0.5, 0.8, 0.2), palm=(0.2, -0.8, -0.5))
+    loose(clip, "R", 3.74, 0.38, 0.27, 0.16, fingers=(0.9, 0.7, 0.2), palm=(0.4, 0.3, -1))
+    loose(clip, "R", 3.98, 0.36, 0.2, 0.27, fingers=(0.8, 0.7, -0.4), palm=(0.2, 0.2, -1))
+    step(clip, "L", 0.14, 0.42, -0.12, 0.17, yaw=6, roll=12, arc=0.05).sound(0.42, "step")
+    step(clip, "R", 0.5, 0.8, 0.15, 0.1, yaw=-16, roll=20, arc=0.05).sound(0.8, "step")
+    step_home(clip, "R", 3.95, 4.27, arc=0.05)
+    step_home(clip, "L", 4.35, 4.68, arc=0.05)
+    clip.talk((1.0, 1.28), (1.42, 1.66), (1.82, 2.2), (3.4, 4.0))
+    yield settled(clip, L=4.4, R=4.75)
 
 
 # ---- fright ------------------------------------------------------------------
@@ -833,5 +870,5 @@ def dust_off():
     yield settled(clip, L=1.55, R=1.5)
 
 
-CLIPS = (brushed_both, stumble_fwd, stumble_back, stumble_sides, back_off, startled, cower, flee, hands_up, point_call, knocked_down,
+CLIPS = (brushed_both, stumble_fwd, stumble_back, stumble_sides, square_up, back_off, startled, cower, flee, hands_up, point_call, knocked_down,
          lying_hurt, get_up, glare, dust_off)

@@ -10,10 +10,10 @@ from clips_idle import at, fingertips, quiet, shift
 from clips_meals import bowl
 from clips_sitting import (EASY, EASY_FEET, EASY_KNEES, EDGE, FEET, HIPS, SEAT, TIRED, crate, easy_foot, elbows_on_knees, feet_down,
                            hand_on_thigh, on_edge)
-from clips_together import (CARD_FEET, CARD_HIPS, HIGH, REACH, SURE, THINKS, at_cards, card_foot, card_legs, card_table, fan, hand, low_cards, LIPS,
-                            nods, on_knee, on_table, shakes, sure, thigh, thinks)
-from clips_trades import (BOWL_RIM, COOK_FEET, EATS, EATS_FEET, FIST_ELBOW, POT, RIM, STIRS, beside_bowl, chews, counter, feet_at, in_pot, on_rag,
-                          round_bowl, spoon)
+from clips_together import (CARD_HIPS, HIGH, LIES, LIPS, REACH, SURE, THINKS, at_cards, card_legs, card_table, fan, hand, low_cards,
+                            nods, on_table, shakes, sure, thigh, thinks)
+from clips_trades import (BOWL_RIM, COOK_FEET, EATS, EATS_FEET, FIST_ELBOW, POT, RAG, RIM, STIRS, beside_bowl, chews, counter, drops_food, feet_at,
+                          in_pot, on_rag, round_bowl, spoon, stirs, takes_food)
 from motion import Clip
 from poses import crossed, on_wall
 from rig import SIDES, sign
@@ -133,6 +133,95 @@ def eat_shift():
 
 # Where a guest's bowl stands on the far side of the counter.
 GUEST = (-0.05, 0.75)
+
+
+def at_pot(name, length, seed):
+    """The cook, who stirs before and after."""
+    clip = around(counter(Clip(name, length, seed=seed)).hold("R", "spoon"), {**STIRS, "curlL": 0.2, "curlR": 0.85})
+    feet_at(clip, 0, COOK_FEET)
+    for t in (0, length):
+        clip.hand("R", t, "world", *in_pot(0), FIST_ELBOW, touch=True)
+        on_rag(clip, t)
+    return clip
+
+
+def counter_taste():
+    """The cook tastes from the spoon, thinks about it, and nods."""
+    clip = at_pot("counter_taste", 5.2, 135)
+    at(clip, 0.7, {"hips_r": (-3, 6, 0), "chest_r": (-5, 11, 0), "head_r": (-12, 34, 2)})
+    at(clip, 1.45, {"hips_r": (-2, 5, 0), "chest_r": (-3, 15, 0), "head_r": (-7, 25, -2)}, 1.8)
+    at(clip, 2.4, {"hips": (0.0, 0.095, 0.916), "hips_r": (-1, 3, 0), "chest_r": (-2, 5, 0), "head_r": (8, -5, 4)}, 3.1)
+    at(clip, 4.2, {"hips": (0.0, 0.1, 0.913), "hips_r": (0, 7, 0), "chest_r": (0, 13, 0), "head_r": (0, 34, 0)})
+    nods(clip, (3.1, 7), (3.5, 5))
+    drip = (POT[0], POT[1] - 0.01, RIM + 0.055)
+    for t, down in ((0.55, 0.0), (0.72, 0.02), (0.87, 0.0)):
+        clip.hand("R", t, "world", *spoon(np.subtract(drip, (0, 0, down)), (0.1, -0.5, 0.87)), FIST_ELBOW)
+    taste = spoon(LIPS + [0.0, 0.012, 0.0], (0.85, 0.5, -0.15), (-0.1, 0.3, 0.9))
+    for t, off in ((1.42, 0.0), (1.75, 0.0), (2.0, 0.05)):
+        clip.hand("R", t, "head", np.add(taste[0], (off, off, -off)), *taste[1:], (0.85, -0.2, -0.7), arc=(0.03, 0.02, 0.0) if t == 1.42 else (0, 0, 0))
+    clip.hand("R", 4.1, "world", *spoon((POT[0], POT[1] - 0.01, RIM + 0.07), (0.1, -0.5, 0.87)), FIST_ELBOW)
+    clip.add("jaw", (0, 0), (1.2, 0), (1.42, 0.5), (1.7, 0.1), (2.1, 0.15), (2.4, 0), (2.7, 0.12), (3.0, 0), (5.2, 0))
+    yield quiet(clip, sway=0, look=0.8)
+
+
+def counter_food():
+    """The left hand takes what is cut from the board, twice, and lets it fall
+    into the pot. The spoon leans on the rim meanwhile."""
+    clip = at_pot("counter_food", 6.0, 136)
+    at(clip, 0.9, {"hips": (-0.01, 0.11, 0.912), "hips_r": (5, 9, 0), "chest_r": (9, 17, -2), "head_r": (28, 42, 0)}, 1.15)
+    at(clip, 1.9, {"hips": (0.02, 0.11, 0.912), "hips_r": (-6, 8, 0), "chest_r": (-14, 15, 2), "head_r": (-16, 40, 2)}, 2.15)
+    at(clip, 2.75, {"hips": (-0.005, 0.11, 0.912), "hips_r": (3, 9, 0), "chest_r": (8, 17, -1), "head_r": (22, 42, 0)}, 2.95)
+    at(clip, 3.6, {"hips": (0.02, 0.11, 0.912), "hips_r": (-6, 8, 0), "chest_r": (-14, 14, 2), "head_r": (-18, 38, 4)}, 3.8)
+    shift(clip, (0, 0), (1.0, -0.75), (2.0, 0.3), (2.8, -0.6), (3.7, 0.35), (5.2, 0), (6.0, 0))
+    stirs(clip, [(0, 0, 0), (0.8, 0, 0.6), (1.4, 0, 1), (3.8, 0, 1), (4.3, 0, 0), (5.0, 1, 0), (6.0, 2, 0)])
+    on_rag(clip, 0.35)
+    takes_food(clip, 1.0, arc=(0, 0, 0.05))
+    takes_food(clip, 1.25)
+    drops_food(clip, 1.95, arc=(0, -0.03, 0.05))
+    drops_food(clip, 2.2, up=0.02)
+    takes_food(clip, 2.8, arc=(0, -0.02, 0.05))
+    takes_food(clip, 2.98)
+    drops_food(clip, 3.6, arc=(0, -0.03, 0.05))
+    drops_food(clip, 3.8, up=0.01)
+    on_rag(clip, 4.6, arc=(-0.02, -0.03, 0.04))
+    clip.key("curlL", (0.5, 0.2), (0.9, 0.3), (1.2, 0.62), (1.95, 0.6), (2.12, 0.12), (2.7, 0.3), (2.95, 0.62), (3.6, 0.6), (3.72, 0.1), (4.5, 0.2))
+    yield quiet(clip, sway=0, look=0.8)
+
+
+def counter_wipe():
+    """The rag goes over the counter in a few long strokes, and once back over
+    a spot that does not come off."""
+    clip = at_pot("counter_wipe", 5.6, 137)
+    at(clip, 0.8, {"hips": (0.0, 0.1, 0.914), "hips_r": (3, 8, 0), "chest_r": (6, 16, -2), "head_r": (16, 42, 0)})
+    clip.tracks["chest_r"] += [(1.3, (10, 16, -3)), (2.0, (-3, 16, 1)), (2.6, (9, 15, -3)), (3.2, (0, 18, 0))]
+    clip.tracks["head_r"] += [(1.4, (26, 40, 0)), (2.1, (2, 43, 0)), (2.7, (24, 40, 0)), (3.3, (4, 44, 0)), (3.9, (2, 45, 2))]
+    shift(clip, (0, 0), (1.0, -0.3), (3.2, -0.35), (4.6, 0), (5.6, 0))
+    clip.hand("R", 0.8, "world", *in_pot(0), FIST_ELBOW, touch=True)
+    clip.hand("R", 4.8, "world", *in_pot(0), FIST_ELBOW, touch=True)
+    for t, x, y, bow in ((0.6, *RAG, 0.0), (1.3, -0.4, 0.51, -0.03), (2.0, 0.05, 0.52, -0.03), (2.6, -0.36, 0.5, 0.02), (3.2, -0.1, 0.57, -0.02),
+                         (3.42, -0.16, 0.55, 0.0), (3.6, -0.1, 0.57, 0.0), (3.8, -0.16, 0.55, 0.0), (4.4, *RAG, 0.0)):
+        on_rag(clip, t, x, y, arc=(0, bow, 0))
+    clip.key("curlL", (0.7, 0.35), (4.2, 0.35))
+    yield quiet(clip, sway=0, look=0.7)
+
+
+def counter_greet():
+    """Somebody new stands at the counter: the cook looks up, nods, and says
+    with an open hand what there is."""
+    clip = at_pot("counter_greet", 4.4, 138)
+    at(clip, 0.55, {"hips": (0.0, 0.09, 0.917), "hips_r": (0, 3, 0), "chest_r": (0, 6, 0), "head_r": (0, 0, 0)}, 0.9)
+    at(clip, 1.5, {"hips": (0.0, 0.11, 0.914), "hips_r": (2, 5, 0), "chest_r": (4, 8, 0), "head_r": (0, -2, 4)}, 2.7)
+    at(clip, 3.4, {"hips": (0.0, 0.103, 0.912), "hips_r": (0, 7, 0), "chest_r": (0, 13, 0), "head_r": (0, 30, 0)})
+    nods(clip, (0.95, 9), (2.3, 5))
+    clip.hand("R", 3.6, "world", *in_pot(0), FIST_ELBOW, touch=True)
+    on_rag(clip, 0.9)
+    hand(clip, "L", 1.5, "offer", (0.05, 0.06, 0.02), arc=(-0.03, 0, 0.05))
+    hand(clip, "L", 1.9, "aside", (0.0, 0.02, 0.02))
+    hand(clip, "L", 2.4, "aside", (-0.02, 0.0, -0.01))
+    on_rag(clip, 3.3)
+    clip.key("curlL", (1.4, 0.12), (2.4, 0.15), (3.2, 0.2))
+    clip.talk((1.3, 2.6), loud=0.9)
+    yield quiet(clip, sway=0, look=0.8)
 
 
 def counter_serve():
@@ -388,6 +477,74 @@ def eat_lean_shift():
 
 # ---- the card game ---------------------------------------------------------------
 
+# How far the wrist goes over the table to lay a card into the middle.
+DEEP = LIES + 0.2
+
+
+def at_table(name, length, seed, pose):
+    """A player who has the cards and sits as in `pose`, `THINKS` or `SURE`."""
+    clip = around(card_table(name, length, seed), {**pose, "hips": CARD_HIPS, "curlL": 0.5})
+    card_legs(clip, pose)
+    hands = thinks if pose is THINKS else sure
+    hands(clip, 0)
+    hands(clip, length)
+    return clip, hands
+
+
+def passes(name, seed, pose, late):
+    """It has nothing to play: a last look into the cards, and it knocks on
+    the table twice."""
+    clip, hands = at_table(name, 4.2, seed, pose)
+    k = late
+    between(clip,
+            hips_r=[(0.9 + k, (0, 6, 0)), (1.5 + k, (0, 10, 0)), (2.0 + k, (0, 9, 0)), (3.1, (0, 0, 0))],
+            chest_r=[(0.6, (0, 20, 0)), (1.3 + k, (6, 26, 0)), (1.95 + k, (5, 25, 0)), (3.0, (-3, 9, 0))],
+            head_r=[(0.5, (0, 38, 0)), (0.75 + k, (0, 36, 0)), (0.95 + k, (12, 32, 0)), (1.2 + k, (-12, 28, 0)), (1.45 + k, (6, 16, 0)), (2.0 + k, (0, 8, 3)),
+                    (2.7, (-28, 2, 5)), (3.3, (-26, 3, 4))])
+    low_cards(clip, 1.5 + k)
+    low_cards(clip, 3.0)
+    on_table(clip, 1.05 + k, 0.15, up=0.03)
+    for n, (t, up) in enumerate(((1.3, 0.09), (1.42, 0.0), (1.55, 0.06), (1.68, 0.0), (1.9, 0.0))):
+        on_table(clip, t + k, 0.14, up=up, y=LIES + 0.04, touch=not up)
+    hand(clip, "R", 2.75, "palm_up", (-0.04, 0.02, 0.02))
+    clip.key("curlR", (0.6, 0.4), (1.1 + k, 0.95), (2.1 + k, 0.95), (2.7, 0.15))
+    clip.sound(1.42 + k, "tap").sound(1.68 + k, "tap").talk((2.4, 3.1), loud=0.8)
+    yield quiet(clip, sway=0, look=0.8)
+
+
+def cards_passes():
+    yield from passes("cards_pass_a", 131, THINKS, 0.25)
+    yield from passes("cards_pass_b", 132, SURE, 0.0)
+
+
+def gathers(name, seed, pose, late):
+    """The trick is its own: the hand goes far over the table, sweeps the
+    cards together and draws them in, and it looks round at the others."""
+    clip, hands = at_table(name, 5.0, seed, pose)
+    k = late
+    between(clip,
+            hips_r=[(0.6 + k, (0, 6, 0)), (1.2 + k, (3, 24, 0)), (1.9 + k, (-2, 24, 0)), (2.6 + k, (0, 10, 0)), (3.0, (0, 10, 0)), (3.8, (0, 0, 0))],
+            chest_r=[(0.6 + k, (4, 18, 0)), (1.2 + k, (20, 28, 0)), (1.9 + k, (6, 28, 0)), (2.6 + k, (-4, 24, 0)), (3.0, (-4, 23, 0)), (3.8, (0, 9, 0))],
+            head_r=[(0.5 + k, (0, 24, 0)), (1.2 + k, (-6, 14, 0)), (1.9 + k, (-4, 18, 0)), (2.5 + k, (-14, 30, 0)), (2.9 + k, (30, 0, 3)), (3.5, (32, -2, 5)),
+                    (3.9, (-20, 0, 0)), (4.3, (-16, 6, 0))])
+    low_cards(clip, 0.9 + k)
+    low_cards(clip, 3.6)
+    on_table(clip, 0.65 + k, 0.2, up=0.08, y=LIES + 0.03)
+    on_table(clip, 1.2 + k, -0.06, up=0.0, y=LIES + 0.26, touch=True)
+    on_table(clip, 1.55 + k, 0.12, up=0.0, y=LIES + 0.24, touch=True)
+    on_table(clip, 1.95 + k, 0.08, up=0.0, y=LIES + 0.14, touch=True)
+    on_table(clip, 2.5 + k, 0.2, up=0.0, y=LIES, touch=True)
+    on_table(clip, 2.95, 0.2, up=0.0, y=LIES, touch=True)
+    clip.key("curlR", (0.6 + k, 0.2), (1.2 + k, 0.05), (1.9 + k, 0.25), (2.4 + k, 0.4), (3.4, 0.4))
+    clip.sound(1.3 + k, "card").sound(2.3 + k, "card").talk((3.0, 3.8), loud=0.9)
+    yield quiet(clip, sway=0, look=0.8)
+
+
+def cards_gathers():
+    yield from gathers("cards_gather_a", 133, THINKS, 0.2)
+    yield from gathers("cards_gather_b", 134, SURE, 0.0)
+
+
 def cards_play():
     """The one who thinks has made up its mind: takes a card, looks round and
     lays it down."""
@@ -405,19 +562,19 @@ def cards_play():
     low_cards(clip, 3.6)
     fan(clip, 4.5)
     fan(clip, 5.4)
-    on_knee(clip, 0)
+    on_table(clip, 0, touch=True)
     at_cards(clip, 0.5, arc=(0.03, 0.05, 0))
     at_cards(clip, 0.75)
     at_cards(clip, 1.05, away=0.07)
     clip.hand("R", 1.6, "chest", (0.16, 0.3, 0.12), (-0.25, 0.6, 0.75), (-0.75, -0.2, -0.5), (0.8, -0.3, -0.7))
-    on_table(clip, 2.14, 0.08, up=0.12, y=0.36)
-    on_table(clip, 2.27, 0.08, y=0.38, touch=True)
-    on_table(clip, 2.8, 0.08, y=0.38, touch=True)
+    on_table(clip, 2.14, 0.08, up=0.12, y=DEEP - 0.02)
+    on_table(clip, 2.27, 0.08, y=DEEP, touch=True)
+    on_table(clip, 2.8, 0.08, y=DEEP, touch=True)
     thigh(clip, 3.6, HIGH, arc=(0.04, 0, 0.08))
     thigh(clip, 4.4, -0.16)
-    on_knee(clip, 5.1)
-    on_knee(clip, 5.4)
-    clip.key("curlR", (0, 0.45), (0.5, 0.35), (0.8, 0.65), (2.2, 0.6), (2.35, 0.1), (2.9, 0.1), (3.6, 0.3), (5.4, 0.45))
+    on_table(clip, 5.1, touch=True, arc=(0.02, -0.03, 0.1))
+    on_table(clip, 5.4, touch=True)
+    clip.key("curlR", (0.5, 0.35), (0.8, 0.65), (2.2, 0.6), (2.35, 0.1), (2.9, 0.1), (3.6, 0.3))
     clip.sound(2.27, "card").talk((2.7, 3.6), loud=0.9)
     yield quiet(clip, sway=0, look=0.8)
 
@@ -427,8 +584,8 @@ def cards_throw():
     clip = around(card_table("cards_throw", 5.2, 116), {**SURE, "hips": CARD_HIPS, "curlL": 0.5})
     card_legs(clip, SURE)
     between(clip,
-            hips_r=[(1.1, (0, -9, 0)), (1.5, (-4, -5, 0)), (1.95, (4, 23, 0)), (2.25, (4, 22, 0)), (3.1, (0, -9, 0)), (4.6, (0, -10, 0))],
-            chest_r=[(0.8, (0, 13, 0)), (1.5, (-16, 4, 4)), (1.95, (14, 34, -2)), (2.25, (14, 33, -2)), (3.1, (4, 3, 0)), (4.4, (6, 7, 0))],
+            hips_r=[(1.1, (0, -9, 0)), (1.5, (-4, -5, 0)), (1.95, (4, 16, 0)), (2.25, (4, 15, 0)), (3.1, (0, -5, 0)), (4.6, (0, -3, 0))],
+            chest_r=[(0.8, (0, 13, 0)), (1.5, (-16, 4, 4)), (1.95, (14, 28, -2)), (2.25, (14, 27, -2)), (3.1, (4, 3, 0)), (4.4, (6, 7, 0))],
             head_r=[(0.5, (0, 30, 0)), (1.0, (0, 28, 0)), (1.45, (-8, -2, 0)), (1.95, (0, 22, 0)), (2.3, (0, 10, 0)), (3.0, (2, -12, 0)), (3.6, (34, -8, 5)),
                     (4.2, (36, -4, 6)), (4.8, (0, 2, 0))])
     shakes(clip, 2.95, 0.23, (0.8, 1.0, 0.8, 0.5, 0.3))
@@ -441,16 +598,16 @@ def cards_throw():
     at_cards(clip, 0.7, arc=(0, 0.05, 0))
     at_cards(clip, 0.95)
     clip.hand("R", 1.5, "head", (0.21, 0.06, 0.08), (-0.3, 0.45, 0.85), (-0.7, 0.4, -0.5), (0.9, 0.2, -0.5), arc=(0.05, 0.1, 0))
-    on_table(clip, 1.93, 0.04, up=0.01, arc=(0, 0.02, 0.1))
-    on_table(clip, 2.2, 0.07, up=0.04)
+    on_table(clip, 1.93, 0.04, up=0.01, y=DEEP - 0.04, arc=(0, 0.02, 0.1))
+    on_table(clip, 2.2, 0.07, up=0.04, y=DEEP - 0.04)
     hand(clip, "R", 2.75, "palm_up")
     hand(clip, "R", 3.3, "palm_up", (0.02, 0.0, -0.03))
     thigh(clip, 4.1, HIGH)
     thigh(clip, 5.2, HIGH)
-    clip.key("curlR", (0, 0.25), (0.6, 0.4), (0.95, 0.65), (1.85, 0.65), (1.97, 0.08), (2.7, 0.12), (4.1, 0.25))
+    clip.key("curlR", (0.6, 0.4), (0.95, 0.65), (1.85, 0.65), (1.97, 0.08), (2.7, 0.12), (4.1, 0.25))
     clip.sound(1.93, "card").talk((2.5, 2.95), (3.7, 4.2), loud=1.0)
     yield quiet(clip, sway=0, look=0.8)
 
 
-CLIPS = (sit_tired_shift, sit_easy_shift, eat_shift, counter_serve, counter_set, drink_lean_shift, eat_lean_shift, cards_play, cards_throw,
+CLIPS = (sit_tired_shift, sit_easy_shift, eat_shift, counter_taste, counter_food, counter_wipe, counter_greet, counter_serve, counter_set, drink_lean_shift, eat_lean_shift, cards_play, cards_throw, cards_passes, cards_gathers,
          lean_back_shift, lean_back_look, lean_side_nails, lean_side_shift, drink_lean_sip, drink_lean_jaw)

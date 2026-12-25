@@ -14,16 +14,19 @@ In all stances the right foot stands behind the left one and turned out, the kne
 
 Both open hands are in front of the ribs, with the palms to the danger. The pose says that the character wants no trouble.
 
-What touches what: both feet stand on the ground. The right foot steps 0.05 m back at 8.72 to 8.98 and comes home at 11.55 to 11.85.
+What touches what: both feet stand on the ground, 0.21 m apart from front to back. The right foot steps 0.05 m farther back at 8.72 to 8.98 and comes home at 11.55 to 11.85.
 
 | | |
 |---|---|
 | start, 0.0 to 0.3 | The chest and the head go back and the shoulders jump up. The right hand is up at 0.28, the left one at 0.36. |
-| start, 0.14 to 0.7 | The right foot steps 0.2 m back, and the knees bend. |
+| start, 0.14 to 0.7 | The right foot steps 0.1 m back and turns out, and the knees bend. |
 | loop, 0.75 to 1.6 | Both palms press down in the air twice, as one does to say "easy". The right hand moves first. |
-| loop, 3.6 to 4.5 | A quick look for a way out, 43 degrees to the right. The hands stay. |
+| loop, 2.05 to 3.1 | A look for a way out, 54 degrees to the right. The chest turns along, the body sinks over the hind foot, and the hands stay up. |
+| loop, 3.6 to 5.6 | The hands sink a little, and the weight comes ahead. |
+| loop, 5.55 to 6.05 | A shorter look to the left. |
 | loop, 6.6 to 7.5 | The palms press down once more, and the character nods. |
 | loop, 8.7 to 9.1 | It starts, the hands jump up, and the right foot gives way. |
+| loop, 9.6 to 12.6 | It breathes and comes up again slowly. |
 | end | It breathes out, the shoulders fall, the hands sink one after the other, and the right foot comes home at 0.95. |
 
 References:
@@ -56,22 +59,40 @@ References:
 - https://www.youtube.com/watch?v=BMyZYQLp3NM&t=14s The hands stay up while the feet move.
 - https://www.youtube.com/watch?v=dz3npdFdBdQ&t=20s The woman in red turns to the man with the rifle, and her hands stay up.
 
-## jump_up (once, 1.15 s)
+## jump_up (once, 1.15 s) and cards_jump (once, 1.15 s)
 
-Somebody who sits takes a fright and is on their feet at once. It ends in the pose of `guard_loop`.
+Somebody who sits takes a fright and is on their feet at once. `jump_up` begins on a bench or a crate, and `cards_jump` begins on the stool at the card table. Both end in the pose of `guard_loop`.
 
-What touches what: the hips leave the seat at 0.3. The right foot is pulled back at 0.27 and takes the weight. The left foot lands ahead at 0.82.
+What touches what: the hips leave the seat at about 0.25. The right foot is pulled back at 0.27 and takes the weight. The left foot lands ahead at 0.82. In `cards_jump` both hands push on the edge of the table from 0.34 to 0.55.
 
 | | |
 |---|---|
 | 0.0 to 0.17 | The chest and the head fly back and both hands jump up in front of the chest. |
 | 0.1 to 0.42 | Both feet are pulled under the body. The upper body falls ahead over them. |
-| 0.33 to 0.77 | The legs push the body up. The arms are out to the sides for balance. |
+| 0.33 to 0.77 | The legs push the body up. The arms are out to the sides for balance, or push on the table. |
 | 0.78 to 1.0 | The open hands come up in front of the ribs. |
 
 References:
 - https://www.youtube.com/watch?v=oRQyu66zGE4&t=10s People who sit on a wall in Times Square hear a bang. All of them are on their feet and move within one second (0:10.5 to 0:12).
 - https://www.youtube.com/watch?v=PRB2pMXSa-U&t=7s A man gets up from a seat. He leans far ahead before his legs push. The clip does the same in a third of the time.
+
+## rise_up (once, 2.5 s) and cards_rise (once, 2.5 s)
+
+Somebody who sits and does not give way gets up without haste and keeps the eyes on the other one. `rise_up` begins on a bench or a crate, and `cards_rise` begins on the stool at the card table. Both end in the pose of `braced_loop`.
+
+What touches what: the hips leave the seat at about 1.1. The hands push on the thighs from 0.35 to 1.4, or on the edge of the table from 0.78 to 1.4. The right foot comes under the body at 0.86 and the left one at 1.06. The right foot turns out at 1.86, and the left one lands ahead at 2.1. In `cards_rise` the cards stay on the table at 0.87.
+
+| | |
+|---|---|
+| 0.0 to 0.6 | The head comes up first, and then the back. It looks at the other one, with the head tilted a little. |
+| 0.6 to 1.1 | The feet come under the body one after the other, and the hands find something to push on. |
+| 1.0 to 1.8 | The upper body leans ahead, and the legs push it up. |
+| 1.6 to 2.3 | The body turns side-on, and the hands go to their places off the hips. |
+
+References:
+- https://www.youtube.com/watch?v=nJEP2CE8oGM&t=82s A person leans far ahead on a chair and then stands up (1:22 to 1:26). At 1:40 the hands push on the thighs.
+- https://www.youtube.com/watch?v=IxQ_HtQsyro&t=290s A man gets up from a card table, bent ahead over it (4:50 to 4:51.5).
+- https://www.youtube.com/watch?v=PRB2pMXSa-U&t=7s A man gets up from a seat, and his feet are under him before his hips leave it.
 
 ## push_off (once, 0.95 s)
 
@@ -93,15 +114,16 @@ References:
 
 The character cannot move for fright. The arms are drawn in to the chest, the shoulders are at the ears, and the body is bent.
 
-What touches what: both feet stand on the ground and do not move in the loop. The knuckles of the right hand are at the mouth from 4.5 to 8.2.
+What touches what: both feet stand on the ground. The right foot feels for the ground behind at 8.9 to 9.2 and comes home at 10.7 to 11.0. The knuckles of the right hand are at the mouth from 4.5 to 8.2.
 
 | | |
 |---|---|
 | start, 0.0 to 0.24 | The body folds and turns a little away. Both hands jump up in front of the chest, and the mouth opens. |
 | start, 0.24 to 0.55 | The hands close and are pulled in under the chin. |
 | loop, all the time | Quick, short breaths high in the chest, and a tremble that comes and goes. |
-| loop, 2.7 to 3.5 | Only the head turns, 34 degrees to the left and back. |
-| loop, 4.5 to 8.2 | The right hand goes to the mouth. At 6.2 the knees give and the head sinks away. |
+| loop, 1.95 to 3.4 | It looks over the left shoulder for a way out. The head turns 64 degrees and the chest 18. |
+| loop, 4.5 to 8.2 | The right hand goes to the mouth. At 6.25 the knees give by 5 cm, and the head sinks away to the right. |
+| loop, 8.6 to 11.0 | The weight goes to the right foot. The foot steps back 3 cm, and it does not go any farther. |
 | end | It looks round first, breathes out, and then the arms sink. |
 
 References:
@@ -112,15 +134,18 @@ References:
 
 Somebody who does not give way. The body is side-on, the left hand is open and low ahead of it, and the right one is a loose fist behind the hip.
 
-What touches what: both feet stand on the ground, 0.37 m apart from front to back, and do not move in the loop.
+What touches what: both feet stand on the ground, 0.33 m apart from front to back, and do not move in the loop.
 
 | | |
 |---|---|
 | start, 0.16 to 0.44 | The right foot steps back and turns out by 52 degrees. |
 | start, 0.46 to 0.68 | The left foot steps ahead. The left hand comes up. |
-| loop, 1.8 to 4.0 | The weight goes back. The right hand opens and closes once. |
-| loop, 4.7 to 5.7 | The body comes ahead, and the left hand says "stay there". The chin goes up once. |
-| loop, 7.6 to 8.6 | A quick look aside. |
+| loop, 1.0 to 2.3 | It rolls the shoulders, the left one first, and tilts the head from side to side. The right hand opens and closes. |
+| loop, 2.3 to 4.4 | The weight goes back, and the left hand sinks. |
+| loop, 4.75 to 5.55 | The chest comes ahead. The left hand comes up twice with the palm to the other one and says "near enough". The chin goes up. |
+| loop, 6.0 to 7.4 | The hand sinks again. The weight stays on the front foot. |
+| loop, 7.75 to 8.35 | A look aside, 48 degrees to the left. |
+| loop, 9.0 to 9.5 | The right hand opens and closes once more. |
 | end | The left foot comes home first, then the right one, and the chin comes up. |
 
 References:

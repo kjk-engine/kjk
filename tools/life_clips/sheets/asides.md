@@ -57,6 +57,75 @@ References:
 - https://www.youtube.com/watch?v=ubgC7YKWPgs&t=1284s A man with a cap eats at a counter, comes up from his bowl, chews and looks to the side (21:26 to 21:28), and goes down again.
 - https://www.youtube.com/watch?v=ubgC7YKWPgs&t=1370s A man in a suit eats at the counter and straightens between the bites.
 
+## counter_taste (once, 5.2 s)
+
+It belongs to `counter_work`. The cook tastes the food, thinks about it, and is content.
+
+What touches what: the feet stand, and the left hand lies on the rag. The spoon touches the lips from 1.42 to 1.75.
+
+| | |
+|---|---|
+| 0.3 to 0.9 | The spoon comes up out of the pot and drips over it. |
+| 0.9 to 1.75 | It goes to the mouth, and the head bends to meet it. |
+| 2.0 to 3.1 | The cook stands up straight, looks at nothing, and chews. |
+| 3.1 to 3.7 | The cook nods twice. |
+| 3.7 to 5.2 | The spoon goes back into the pot. |
+
+References:
+- https://www.youtube.com/watch?v=V2pARScobU8&t=596s A cook at a small noodle stall tastes from a small bowl and nods (9:56 to 9:58).
+- https://www.youtube.com/watch?v=ubgC7YKWPgs&t=88s A cook is bent over a pot and comes up from it (1:28 to 1:34).
+
+## counter_food (once, 6.0 s)
+
+It belongs to `counter_work`. The left hand takes cut food from the board and lets it fall into the pot. It does this twice, and the second time is faster.
+
+What touches what: the feet stand. The left hand is on the food on the board from 1.0 to 1.25 and from 2.8 to 2.98. The spoon leans on the rim of the pot from 1.4 to 3.8.
+
+| | |
+|---|---|
+| 0.35 to 1.25 | The left hand goes from the rag to the board and takes some food. The eyes are there first. |
+| 1.25 to 2.2 | The hand goes over the pot and opens. The weight goes from the left leg to the right one. |
+| 2.2 to 3.8 | The same once more. |
+| 3.8 to 6.0 | The left hand goes back to the rag, and the right one stirs two rounds. |
+
+References:
+- https://www.youtube.com/watch?v=V2pARScobU8&t=609s The cook takes food from the board with the hands and puts it where it belongs (10:09 to 10:12).
+- https://www.youtube.com/watch?v=vDy09ygYG0g&t=438s A cook at a street stall works over the pots, with the eyes on the food and the elbows away from the body.
+
+## counter_wipe (once, 5.6 s)
+
+It belongs to `counter_work`. The cook wipes the counter with the rag.
+
+What touches what: the feet stand. The left hand presses the rag on the counter all the time. The spoon stands in the pot, and the right hand is on it.
+
+| | |
+|---|---|
+| 0.6 to 2.6 | Three long strokes in shallow bows, 0.4 m wide. The upper body goes along with the arm, and the eyes follow the rag. |
+| 2.6 to 3.2 | A stroke back to a spot in the middle. |
+| 3.2 to 3.8 | Four short strokes over that spot, with the head bent closer. |
+| 3.8 to 5.6 | The rag goes back to its place, and the cook stirs again. |
+
+References:
+- https://www.youtube.com/watch?v=B2bX_kJU0R4&t=108s A cook wipes a long wooden work surface with a folded cloth (1:48 to 2:04). The palm is flat on the cloth, the strokes are wide bows, and the shoulder and the chest go along with them. The other arm hangs still.
+- https://www.youtube.com/watch?v=V2pARScobU8&t=606s The cook at the noodle stall has a cloth in the hands between two guests (10:06).
+
+## counter_greet (once, 4.4 s)
+
+It belongs to `counter_work`. The cook plays it when somebody comes to a place at the counter.
+
+What touches what: the feet stand. The right hand stays on the spoon in the pot. The left hand leaves the rag at 0.9 and is back on it at 3.3.
+
+| | |
+|---|---|
+| 0.2 to 0.9 | The head and the back come up from the pot. |
+| 0.95 | A nod for the guest. |
+| 1.3 to 2.6 | The cook says something, and the open left hand points along the food. |
+| 2.6 to 4.4 | The cook bends over the pot again. |
+
+References:
+- https://www.youtube.com/watch?v=V2pARScobU8&t=621s The cook stands up from the board and looks at the guests across it (10:21 to 10:23 and again from 10:54 to 10:57).
+- https://www.youtube.com/watch?v=ubgC7YKWPgs&t=90s A cook straightens up from the pot, looks at a visitor, and goes back to the pot (1:30 to 1:34).
+
 ## counter_serve (once, 6.0 s)
 
 It belongs to `counter_work`. The cook takes something out of the pot with the spoon, puts it into the bowl of the guest across the counter, and says what it is. In the game a guest asks for it first.
@@ -236,7 +305,7 @@ References:
 
 They belong to `cards_a` and `cards_b`. In the game the word goes round the table. The player who has it plays a card with one of these clips, and the others look at that player.
 
-What touches what: the hips stay on the front of the stool, and the feet stand. In `cards_play` the right hand lies on the table with the card from 2.27 to 2.8. In `cards_throw` it only passes over the table at 1.93.
+What touches what: the hips stay on the stool, and the feet stand. In `cards_play` the right hand lies on the table with the card from 2.27 to 2.8. In `cards_throw` it only passes over the table at 1.93.
 
 | cards_play | |
 |---|---|
@@ -244,7 +313,7 @@ What touches what: the hips stay on the front of the stool, and the feet stand. 
 | 1.05 to 1.7 | It lifts the card and looks at both neighbours. |
 | 1.7 to 2.8 | It bends forward, lays the card down hard, and leaves the hand on it. |
 | 2.8 to 4.4 | It sits back, says something and looks from one to the other. |
-| 4.4 to 5.4 | It bends over the cards again. |
+| 4.4 to 5.4 | It bends over the cards again, and the right hand lies down on the table. |
 
 | cards_throw | |
 |---|---|
@@ -256,3 +325,38 @@ What touches what: the hips stay on the front of the stool, and the feet stand. 
 References:
 - https://www.youtube.com/watch?v=OCC8VTRqaac&t=17s Men play around a stone table. The cards are a white fan in the left hand. The right arm reaches far over the table, lays a card (0:18.4 to 0:20), and comes back.
 - https://www.youtube.com/watch?v=miCC9CtXX7A&t=18s One of two old men lays a card, leaves the hand on it (0:18.4 to 0:20.3) and sits back.
+
+## cards_pass_a and cards_pass_b (once, 4.2 s)
+
+A player whose turn it is has nothing to play. It looks into the cards a last time and knocks on the table twice. `cards_pass_a` begins and ends in the pose of `cards_a`, and there everything until 2.4 comes a quarter of a second later. `cards_pass_b` belongs to `cards_b`.
+
+What touches what: the hips stay on the stool, and the feet stand. The right knuckles touch the table at 1.42 and 1.68, and lie on it until 1.9.
+
+| | |
+|---|---|
+| 0.4 to 0.9 | A last look into the cards. |
+| 0.95 to 1.3 | A glance at each neighbour while the fist goes over the table. |
+| 1.42 and 1.68 | Two knocks. |
+| 2.4 to 3.3 | The hand opens with the palm up. It says a word to the player on the right. |
+| 3.3 to 4.2 | It goes back to its first pose. |
+
+References:
+- https://www.youtube.com/watch?v=IxQ_HtQsyro&t=277s A man in a green shirt has his forearm on the edge of the table, moves only the hand, and looks at the others (4:37 to 4:40).
+- https://www.youtube.com/watch?v=EMib3uSRXJ0&t=41s A poker player looks at the cards, then at the others, with both arms on the table (0:41 to 0:48).
+
+## cards_gather_a and cards_gather_b (once, 5.0 s)
+
+The trick belongs to this player, so it takes the cards from the middle of the table. `cards_gather_a` belongs to `cards_a`, and there everything until 2.7 comes a fifth of a second later. `cards_gather_b` belongs to `cards_b`.
+
+What touches what: the hips stay on the stool, and the feet stand. The right hand slides over the table from 1.2 to 2.5 and lies at the edge until 2.95.
+
+| | |
+|---|---|
+| 0.6 to 1.2 | The whole upper body bends over the table, and the open hand goes past the middle to the left. |
+| 1.2 to 2.5 | The hand sweeps the cards to the right and draws them to the edge. |
+| 2.9 to 3.5 | It looks at the player on the left and says something. |
+| 3.6 to 4.3 | It sits back and looks at the player on the right. |
+
+References:
+- https://www.youtube.com/watch?v=OCC8VTRqaac&t=16s A man at a stone table bends over it and sweeps the cards together with one hand (0:16 to 0:20).
+- https://www.youtube.com/watch?v=EMib3uSRXJ0&t=8s A poker player reaches over the table with one arm while the other one stays on the edge (0:08 to 0:10).

@@ -459,20 +459,28 @@ def give_and_take():
 
 # ---- cards ----------------------------------------------------------------
 
-TABLE, TOP = 0.42, 0.74
-# The players sit on the front of the crate, or the table is out of reach.
-CARD_HIPS = (0.0, EDGE - 0.1, SEAT + rig.SEAT)
-CARD_FEET = {"L": (-0.2, -0.1, 16), "R": (0.21, -0.03, -14)}
-THINKS = {"hips_r": (0, 12, 0), "chest_r": (0, 32, 0), "head_r": (2, 42, 0), "knees": (14, 12), "curlR": 0.45}
-SURE = {"hips_r": (0, -12, 0), "chest_r": (0, 7, 0), "head_r": (0, 2, 0), "knees": (20, 18), "curlR": 0.25}
+# The edge of the table is so near that the knees are under it. A wrist at
+# `LIES` has its forearm on the edge.
+TABLE, TOP, HALF_TABLE = 0.17, 0.74, 0.55
+LIES = TABLE + 0.09
+STOOL = 0.24
+CARD_HIPS = (0.0, -STOOL + 0.05, SEAT + rig.SEAT)
+CARD_FEET = {"L": (-0.17, 0.2, 14), "R": (0.18, 0.13, -12)}
+THINKS = {"hips_r": (0, 9, 0), "chest_r": (0, 24, 0), "head_r": (2, 36, 0), "knees": (14, 12), "curlR": 0.3}
+SURE = {"hips_r": (0, -3, 0), "chest_r": (0, 11, 0), "head_r": (0, 0, 0), "knees": (20, 18), "curlR": 0.25}
+
+
+def with_table(clip):
+    """The stool under a player and the table ahead."""
+    clip.props.append(((0, -STOOL, SEAT / 2), (0.32, 0.32, SEAT)))
+    clip.props.append(((0, TABLE + HALF_TABLE, TOP - 0.02), (2 * HALF_TABLE, 2 * HALF_TABLE, 0.04), (0.4, 0.36, 0.33, 1)))
+    clip.props.append(((0, TABLE + HALF_TABLE, TOP / 2 - 0.02), (0.14, 0.14, TOP - 0.04), (0.3, 0.3, 0.32, 1)))
+    clip.middle = (0, 0.0, 0.7)
+    return clip
 
 
 def card_table(name, length, seed, loop=False):
-    clip = crate(Clip(name, length, loop=loop, seat=SEAT, seed=seed))
-    clip.props.append(((0, TABLE + 0.34, TOP - 0.02), (1.1, 0.68, 0.04), (0.4, 0.36, 0.33, 1)))
-    clip.props.append(((0, TABLE + 0.34, TOP / 2 - 0.02), (0.14, 0.14, TOP - 0.04), (0.3, 0.3, 0.32, 1)))
-    clip.middle = (0, 0.0, 0.7)
-    return clip.hold("L", "cards")
+    return with_table(Clip(name, length, loop=loop, seat=SEAT, seed=seed)).hold("L", "cards")
 
 
 def card_foot(clip, side, t, **how):
@@ -499,9 +507,9 @@ def low_cards(clip, t, **how):
     clip.hand("L", t, "chest", (-0.14, 0.23, -0.2), (0.95, 0.3, -0.05), (0.1, -0.8, 0.6), (-0.7, -0.3, -0.8), **how)
 
 
-def on_table(clip, t, x, up=0.0, y=TABLE - 0.09, **how):
-    """The right hand over the table, or on it."""
-    clip.hand("R", t, "world", (x, y, TOP + 0.055 + up), (-0.15, 1, -0.2), (-0.1, -0.2, -1), (0.8, -0.4, -0.3), **how)
+def on_table(clip, t, x=0.19, up=0.0, y=LIES, **how):
+    """The right hand over the table, or on it with the forearm on the edge."""
+    clip.hand("R", t, "world", (x, y, TOP + 0.055 + up), (-0.45, 1, -0.12), (-0.05, -0.12, -1), (1, -0.5, 0.0), **how)
 
 
 def at_cards(clip, t, away=0.0, **how):
@@ -515,14 +523,9 @@ def thigh(clip, t, down=-0.2, **how):
     hand_on_thigh(clip, "R", t, down=down, touch=True, **how)
 
 
-def on_knee(clip, t):
-    """The right hand hangs over the knee, the forearm lies on the thigh."""
-    clip.hand("R", t, "kneeR", (-0.1, 0.13, 0.11), (-0.85, 0.4, -0.35), (-0.3, -0.6, -0.75), (0.75, 0.25, -1), touch=True)
-
-
 def thinks(clip, t):
     fan(clip, t)
-    on_knee(clip, t)
+    on_table(clip, t, touch=True)
 
 
 HIGH = -0.12  # a hand on the thigh while the back is upright or leans back
@@ -537,9 +540,9 @@ def sit_to_cards(name, seed, to, hands):
     """Sits down on the front of the crate with the cards in the left hand."""
     clip = card_table(name, 3.2, seed)
     y, z = CARD_HIPS[1:]
-    clip.key("hips", (0, (0, 0, 0.925)), (0.35, (0, -0.01, 0.92)), (0.75, (0, -0.17, 0.84)), (1.05, (0, -0.35, 0.71)),
-             (1.32, (0, y + 0.02, z + 0.02)), (1.44, (0, y, z - 0.006)), (1.62, CARD_HIPS), (3.2, CARD_HIPS))
-    clip.key("hips_r", (0, (0, 0, 0)), (0.35, (-5, 4, 0)), (0.8, (0, 27, 0)), (1.12, (0, 32, 0)), (1.44, (0, 17, 0)),
+    clip.key("hips", (0, (0, 0, 0.925)), (0.35, (0, -0.01, 0.92)), (0.75, (0, -0.1, 0.845)), (1.05, (0, -0.19, 0.715)),
+             (1.32, (0, y + 0.01, z + 0.042)), (1.46, (0, y, z + 0.012)), (1.95, (0, y, z + 0.012)), (2.5, CARD_HIPS), (3.2, CARD_HIPS))
+    clip.key("hips_r", (0, (0, 0, 0)), (0.35, (-5, 4, 0)), (0.8, (0, 20, 0)), (1.12, (0, 24, 0)), (1.44, (0, 13, 0)),
              (1.8, (0, -2, 0)), (2.4, (0, 0, 0)), (3.0, to["hips_r"]))
     clip.key("chest_r", (0, (0, 2, 0)), (0.35, (-14, 10, 0)), (0.8, (0, 18, 0)), (1.15, (0, 24, 0)), (1.45, (0, 20, 0)),
              (1.85, (0, 6, 0)), (2.4, (0, 12, 0)), (3.05, to["chest_r"]))
@@ -549,10 +552,10 @@ def sit_to_cards(name, seed, to, hands):
         clip.key("knee" + s, (0, 0), (1.2, 6), (2.4, knee))
         hang(clip, s, 0)
     stand_feet(clip, 0)
-    stand_feet(clip, 2.0, "R")
-    stand_feet(clip, 1.7, "L")
-    card_foot(clip, "R", 2.4, arc=0.03)
-    card_foot(clip, "L", 2.1, arc=0.03)
+    stand_feet(clip, 1.8, "R")
+    stand_feet(clip, 1.5, "L")
+    card_foot(clip, "R", 2.15, arc=0.03)
+    card_foot(clip, "L", 1.85, arc=0.03)
     low_cards(clip, 0.7, arc=(-0.03, 0.04, 0))
     low_cards(clip, 2.3)
     clip.hand("R", 0.5, "free", (0.13, 0.0, -0.5), (0.05, 0.1, -1), (-1, -0.3, 0), (0.6, -1, 0))
@@ -570,9 +573,9 @@ def up_from_cards(name, seed, to, hands):
     """Gets up, the right hand pushes on the thigh."""
     clip = card_table(name, 2.0, seed)
     y, z = CARD_HIPS[1:]
-    clip.key("hips", (0, CARD_HIPS), (0.72, CARD_HIPS), (0.95, (0, y + 0.06, z + 0.03)), (1.2, (0, -0.27, 0.75)),
-             (1.42, (0, -0.09, 0.89)), (1.62, (0, 0.012, 0.922)), (2.0, (0, 0, 0.925)))
-    clip.key("hips_r", (0, to["hips_r"]), (0.3, (0, 2, 0)), (0.7, (0, 24, 0)), (0.98, (0, 34, 0)), (1.25, (0, 24, 0)),
+    clip.key("hips", (0, CARD_HIPS), (0.12, CARD_HIPS), (0.45, (0, y, z + 0.016)), (0.72, (0, y, z + 0.018)), (0.95, (0, y + 0.03, z + 0.05)), (1.2, (0, -0.14, 0.75)),
+             (1.42, (0, -0.05, 0.89)), (1.62, (0, 0.008, 0.922)), (2.0, (0, 0, 0.925)))
+    clip.key("hips_r", (0, to["hips_r"]), (0.3, (0, 2, 0)), (0.7, (0, 20, 0)), (0.98, (0, 27, 0)), (1.25, (0, 19, 0)),
              (1.6, (0, 0, 0)))
     clip.key("chest_r", (0, to["chest_r"]), (0.32, (0, 14, 0)), (0.75, (0, 20, 0)), (1.0, (0, 20, 0)), (1.35, (0, 9, 0)),
              (1.65, (0, -1, 0)), (2.0, (0, 2, 0)))
@@ -582,10 +585,11 @@ def up_from_cards(name, seed, to, hands):
     clip.key("curlR", (0, to["curlR"]), (0.5, 0.3), (2.0, 0.35))
     for s, knee in zip(rig.SIDES, to["knees"]):
         clip.key("knee" + s, (0, knee), (1.4, 0))
-    card_foot(clip, "L", 0.3).foot("L", 0.6, -0.13, -0.22, yaw=12, arc=0.03)
-    clip.foot("L", 1.35, -0.13, -0.22, yaw=12).foot("L", 1.7, -0.1, ANKLE_Y, yaw=9, arc=0.05).foot("L", 2.0, -0.1, ANKLE_Y, yaw=9)
-    card_foot(clip, "R", 0.1).foot("R", 0.42, 0.13, -0.12, yaw=-12, arc=0.03)
-    clip.foot("R", 1.5, 0.13, -0.12, yaw=-12).foot("R", 1.82, 0.1, -0.056, yaw=-9, arc=0.04).foot("R", 2.0, 0.1, -0.056, yaw=-9)
+    card_foot(clip, "L", 0.3).foot("L", 0.6, -0.12, 0.0, yaw=12, arc=0.03)
+    clip.foot("L", 1.45, -0.12, 0.0, yaw=12).foot("L", 1.72, -0.1, ANKLE_Y, yaw=9, arc=0.03).foot("L", 2.0, -0.1, ANKLE_Y, yaw=9)
+    card_foot(clip, "R", 0.1)
+    stand_feet(clip, 0.42, "R", arc=0.03)
+    stand_feet(clip, 2.0, "R")
     hands(clip, 0)
     low_cards(clip, 0.45)
     low_cards(clip, 1.3)
@@ -597,7 +601,7 @@ def up_from_cards(name, seed, to, hands):
     return stands_up(clip).alive(sway=0, look=0.7)
 
 
-REACH = ((0, 38, 0), (12, 28, 0))
+REACH = ((0, 22, 0), (12, 24, 0))
 
 
 def cards_a():
@@ -614,8 +618,8 @@ def cards_a():
              (10.0, (0, 10, 0)), (11.2, (3, 8, 3)), (11.9, (28, 8, 2)), (12.8, (-24, 9, 0)),
              (13.8, (0, -4, 0)), (14.8, (0, 30, 0)), (16.6, (2, 41, 0)))
     card_legs(clip, THINKS)
-    card_foot(clip, "R", 13.0).foot("R", 13.4, 0.2, -0.07, yaw=-12, arc=0.03)
-    clip.foot("R", 16.0, 0.2, -0.07, yaw=-12)
+    card_foot(clip, "R", 13.0).foot("R", 13.4, 0.17, 0.2, yaw=-10, arc=0.03)
+    clip.foot("R", 16.0, 0.17, 0.2, yaw=-10)
     card_foot(clip, "R", 16.4, arc=0.03)
     thinks(clip, 0)
     fan(clip, 3.1, (0.0, 0.0, 0.02))
@@ -626,7 +630,7 @@ def cards_a():
     low_cards(clip, 9.8)
     low_cards(clip, 12.9)
     fan(clip, 14.9)
-    on_knee(clip, 0.7)
+    on_table(clip, 0.7, touch=True)
     hand(clip, "R", 1.5, "chin", arc=(0.0, 0.06, 0), until=5.5, touch=True)
     # One card half out, back again, another one, and that one back too.
     at_cards(clip, 6.2, arc=(0, 0.04, 0))
@@ -642,7 +646,7 @@ def cards_a():
     for t, away in ((15.1, 0.02), (15.35, -0.01), (15.6, 0.02), (15.9, -0.01), (16.2, 0.01)):
         at_cards(clip, t, away=away, arc=(0, 0.05, 0) if t == 15.1 else (0, 0, 0))
     clip.key("curlL", (0, 0.5), (8, 0.5), (9, 0.6), (13, 0.6), (15, 0.5))
-    clip.key("curlR", (0, 0.45), (1.5, 0.65), (5.5, 0.6), (6.3, 0.4), (7.8, 0.65), (8.7, 0.5), (9.6, 0.3),
+    clip.key("curlR", (0, THINKS["curlR"]), (1.5, 0.65), (5.5, 0.6), (6.3, 0.4), (7.8, 0.65), (8.7, 0.5), (9.6, 0.3),
              (14.6, 0.35), (15.2, 0.55), (16.4, 0.45))
     clip.alive(sway=0, look=1.2, breath=1.3)
     yield clip
@@ -655,10 +659,10 @@ def cards_b():
 
     clip = card_table("cards_b_loop", 17, 75, loop=True)
     clip.key("hips", (0, CARD_HIPS))
-    clip.key("hips_r", (0, SURE["hips_r"]), (2.1, (0, -10, 0)), (2.75, (0, 2, 0)), (3.8, (0, 3, 0)), (4.8, (0, -12, 0)),
+    clip.key("hips_r", (0, SURE["hips_r"]), (1.5, (0, -8, 0)), (2.6, (0, 7, 0)), (3.8, (0, 8, 0)), (4.8, (0, -12, 0)),
              (7.9, (0, -9, 0)), (10.2, (0, -12, 0)),
              (12.6, (2, -12, 0)), (14, (0, -11, 0)))
-    clip.key("chest_r", (0, SURE["chest_r"]), (1.2, (-6, 11, 0)), (2.0, (-4, 12, 0)), (2.75, (0, 21, 0)), (3.8, (0, 22, 0)),
+    clip.key("chest_r", (0, SURE["chest_r"]), (1.2, (-6, 11, 0)), (1.7, (-4, 12, 0)), (2.6, (0, 23, 0)), (3.8, (0, 23, 0)),
              (4.8, (0, 11, 0)), (6.6, (0, 17, 0)), (7.9, (0, 15, 0)), (8.8, (2, 11, 0)), (10.2, (3, 9, 0)), (12.6, (7, 10, 0)), (14.4, (-4, 13, 0)))
     clip.key("head_r", (0, SURE["head_r"]), (0.7, (-30, 0, -3)), (1.9, (-34, 1, -4)), (2.7, (-6, 14, 0)), (3.1, (0, 10, 0)),
              (3.8, (2, 3, 4)), (4.8, (0, -4, 3)), (5.8, (3, 0, 0)), (6.4, (0, 33, 0)), (7.2, (0, 35, 0)), (7.9, (0, 28, 0)),
@@ -675,9 +679,9 @@ def cards_b():
     low_cards(clip, 16)
     thigh(clip, 0, HIGH)
     thigh(clip, 2.0, HIGH)
-    # Impatient fingers on the knee: two quick taps and a late one.
-    for t, down, up in ((2.7, -0.24, 0), (2.9, -0.24, 0), (3.02, -0.24, 0.035), (3.15, -0.24, 0), (3.35, -0.24, 0.05), (3.55, -0.24, 0), (3.8, -0.24, 0)):
-        thigh(clip, t, down, arc=(0, 0.02 * bool(up), up))
+    # Impatient fingers on the table: two quick taps and a late one.
+    for t, up in ((2.7, 0), (2.9, 0), (3.02, 0.035), (3.15, 0), (3.35, 0.05), (3.55, 0), (3.8, 0)):
+        on_table(clip, t, up=up, y=LIES - 0.04, touch=not up, arc=(0.02, -0.03, 0.1) if t == 2.7 else (0, 0, 0))
         if t in (3.15, 3.55):
             clip.sound(t, "tap")
     thigh(clip, 4.7, HIGH)
@@ -694,6 +698,65 @@ def cards_b():
     yield clip
 
     yield up_from_cards("cards_b_end", 76, SURE, sure)
+
+
+def cards_wait_a():
+    """What the one who thinks does another time: it knocks its cards even on
+    the table, bends over to see what lies there, and rubs its neck."""
+    clip = card_table("cards_wait_a", 13, 77, loop=True)
+    clip.key("hips", (0, CARD_HIPS))
+    clip.key("hips_r", (0, THINKS["hips_r"]), (1.5, (0, 9, 0)), (3.6, (0, 8, 0)), (4.7, (3, 17, 0)), (6.3, (4, 17, 0)), (7.4, (0, 3, 0)), (9.6, (0, 1, 0)), (10.8, (0, 9, 0)))
+    clip.key("chest_r", (0, THINKS["chest_r"]), (1.4, (-3, 23, 0)), (3.4, (2, 20, 0)), (4.7, (9, 27, 0)), (6.2, (-6, 27, 0)), (7.4, (0, 11, 0)), (8.4, (6, 9, 3)),
+             (9.7, (4, 10, 3)), (10.9, (0, 21, 0)), (12.2, (0, 24, 0)))
+    clip.key("head_r", (0, THINKS["head_r"]), (1.2, (0, 40, 0)), (2.4, (-2, 38, 0)), (3.1, (-26, 14, 0)), (3.6, (-24, 13, 0)), (4.6, (6, 26, 0)), (5.5, (14, 27, 3)),
+             (6.2, (-12, 28, -2)), (7.2, (0, 12, 0)), (8.2, (12, 26, 7)), (9.4, (4, 28, 8)), (10.2, (-20, 10, 0)), (11.2, (0, 30, 0)))
+    card_legs(clip, THINKS)
+    thinks(clip, 0)
+    # The cards come down on their edge twice.
+    low_cards(clip, 1.1)
+    for t, up in ((1.7, 0.0), (1.95, 0.05), (2.15, 0.0), (2.4, 0.05), (2.6, 0.0)):
+        clip.hand("L", t, "world", (-0.13, LIES, TOP + 0.12 + up), (0.9, 0.35, 0.05), (0.1, -1, 0.05), (-0.9, -0.4, -0.5), touch=not up)
+        if not up and t > 1.8:
+            clip.sound(t, "card")
+    low_cards(clip, 4.6)
+    low_cards(clip, 10.6)
+    fan(clip, 12.0)
+    on_table(clip, 3.4, touch=True)
+    on_table(clip, 4.7, 0.2, y=LIES + 0.05, touch=True)
+    on_table(clip, 6.3, 0.2, y=LIES + 0.05, touch=True)
+    for t, slide in ((7.9, 0.0), (8.3, 0.025), (8.7, -0.01), (9.1, 0.025), (9.5, 0.0)):
+        clip.hand("R", t, "head", (0.065, -0.1 - slide * 0.3, -0.06 + slide), (-0.85, -0.35, 0.1), (-0.2, 1, -0.1), (1, 0.7, -1.3),
+                  arc=(0.1, 0.12, 0) if t == 7.9 else (0, 0, 0), touch=t > 7.9)
+    on_table(clip, 10.9, touch=True, arc=(0.08, 0.02, 0.05))
+    clip.key("curlL", (0, 0.5)).key("curlR", (0, 0.3), (7.2, 0.25), (8.0, 0.45), (9.6, 0.4), (10.9, 0.3))
+    yield clip.alive(sway=0, look=1.2, breath=1.2)
+
+
+def cards_wait_b():
+    """What the one who is sure does another time: both forearms on the table,
+    it turns a chip in its fingers, says something to the one on its left, and
+    leans back to look at the people behind."""
+    clip = card_table("cards_wait_b", 12, 78, loop=True)
+    clip.key("hips", (0, CARD_HIPS))
+    clip.key("hips_r", (0, SURE["hips_r"]), (1.2, (0, 12, 0)), (3.4, (0, 13, 0)), (5.9, (3, 12, 0)), (7.2, (0, 4, 0)), (8.6, (-3, -4, 0)), (10.4, (-2, -3, 0)))
+    clip.key("chest_r", (0, SURE["chest_r"]), (1.2, (0, 22, 0)), (3.2, (2, 24, 0)), (4.3, (14, 21, -2)), (6.1, (10, 22, -2)), (7.4, (0, 14, 0)), (8.6, (-12, 6, 0)), (10.2, (-10, 7, 0)))
+    clip.key("head_r", (0, SURE["head_r"]), (1.1, (4, 24, 0)), (3.0, (2, 27, 0)), (3.9, (34, 6, 3)), (4.9, (38, 8, 6)), (5.7, (35, 5, 2)), (6.6, (0, 14, 0)),
+             (8.2, (-46, 0, 0)), (9.5, (-52, 1, -2)), (10.6, (-10, 2, 0)))
+    nods(clip, (5.2, 6))
+    card_legs(clip, SURE)
+    sure(clip, 0)
+    for t in (1.3, 6.1):
+        clip.hand("L", t, "world", (-0.16, LIES, TOP + 0.1), (0.85, 0.5, 0.05), (0.1, -0.8, 0.5), (-0.9, -0.4, -0.5), touch=True)
+    low_cards(clip, 8.2)
+    # A chip goes round in the fingers, a little faster each time.
+    for t, x, up in ((1.25, 0.12, 0), (1.7, 0.12, 0.02), (2.05, 0.13, 0), (2.5, 0.12, 0.022), (2.8, 0.13, 0), (3.1, 0.12, 0.02), (3.3, 0.13, 0), (6.2, 0.14, 0)):
+        on_table(clip, t, x, up=up, y=LIES + 0.04, touch=not up)
+    clip.sound(2.05, "tap").sound(2.8, "tap").sound(3.3, "tap")
+    thigh(clip, 7.6, HIGH, arc=(0.05, -0.02, 0.1))
+    thigh(clip, 11.4, HIGH)
+    clip.key("curlL", (0, 0.5)).key("curlR", (0, 0.25), (1.1, 0.5), (1.7, 0.65), (2.05, 0.5), (2.5, 0.65), (2.8, 0.5), (3.1, 0.65), (3.3, 0.45), (7.4, 0.25))
+    clip.talk((4.2, 5.6), loud=0.6)
+    yield clip.alive(sway=0, look=1.3, breath=1.1)
 
 
 # ---- drinking -------------------------------------------------------------
@@ -966,5 +1029,5 @@ def signs():
     yield clip
 
 
-CLIPS = (talk_a, talk_b, talk_c, listen, laugh, argue_a, argue_b, give_and_take, cards_a, cards_b, drink, drink_sit, pick_pocket,
+CLIPS = (talk_a, talk_b, talk_c, listen, laugh, argue_a, argue_b, give_and_take, cards_a, cards_b, cards_wait_a, cards_wait_b, drink, drink_sit, pick_pocket,
          pat_pockets, signs)

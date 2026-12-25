@@ -299,6 +299,24 @@ References:
 - https://www.youtube.com/watch?v=5FcGh7xby80&t=8s A man stares at another one with his chin forward for more than one second.
 - https://www.youtube.com/watch?v=7ppvVvpzabU&t=27s People in Red Dead Redemption 2 turn their heads and stare after they were bumped.
 
+## square_up (once, 5.4 s)
+
+Somebody proud or rough was bumped into once too often. This clip follows after the shove or the complaint of the earlier bumps.
+
+What touches what: the left foot steps ahead at 0.14 to 0.42 and the right one at 0.5 to 0.8. Both stand until 3.95. The right foot is home at 4.27 and the left one at 4.68. The hands touch nothing.
+
+| | |
+|---|---|
+| 0.0 to 0.85 | Two short steps bring it close, with the chest out and the fists closed. |
+| 0.95 to 2.1 | The right finger goes to the other one's face and comes down three times (1.18, 1.58 and 2.0), once with each word. The chest and the head go along. |
+| 2.4 to 3.3 | The arms sink. It stares with the chin up, and the head tilts to one side. |
+| 3.4 to 4.0 | The right hand waves the other one off, from the chest out to the right. |
+| 3.6 to 4.9 | It turns the head away and steps back to its place. |
+
+References:
+- https://www.youtube.com/watch?v=3KQd9-hEmls&t=31s Two men stand chest to chest. One of them talks with a finger at the other one's face, and then stares (0:31 to 0:50).
+- https://www.youtube.com/watch?v=c8mgp-vSD0Q&t=75s A man in Red Dead Redemption 2 stands close in front of the player with his chest out and points at him (1:15).
+
 ## dust_off (once, 2.1 s)
 
 The character brushes its left arm where somebody ran into it, and shakes its head.

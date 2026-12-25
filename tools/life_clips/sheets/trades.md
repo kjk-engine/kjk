@@ -4,9 +4,9 @@ The clips are in `clips_trades.py`. Times are in seconds. "Right" and "left" are
 
 ## counter_work
 
-A cook works behind a counter. The counter's near edge is 0.45 m ahead of the cook and its top is 1.02 m high. A pot stands on a hotplate at x 0.25, y 0.70. Its rim is 1.20 m high. A board with cut food is at x -0.30, y 0.64. A rag lies at x -0.10, y 0.60. Before and after the work the spoon lies to the right of the pot, with its upper end at x 0.42, y 0.49. The clip has a start of 2.4 s, a loop of 20 s and an end of 2.0 s.
+A cook works behind a counter. The counter's near edge is 0.45 m ahead of the cook and its top is 1.02 m high. A pot stands on a hotplate at x 0.25, y 0.70. Its rim is 1.20 m high. A board with cut food is at x -0.30, y 0.64. A rag lies at x -0.10, y 0.60. Before and after the work the spoon lies to the right of the pot, with its upper end at x 0.42, y 0.49. The clip has a start of 2.4 s, a loop of 9.6 s and an end of 2.0 s.
 
-What touches what: both feet are flat on the ground. The right hand is a fist around the upper end of a spoon, and the bowl of the spoon is in the pot. The left hand lies on the counter with its palm down, on the rag. The weight is on the left leg while the cook works at the board, and on the right leg while the cook stirs.
+What touches what: both feet are flat on the ground. The right hand is a fist around the upper end of a spoon, and the bowl of the spoon is in the pot. The left hand lies on the counter with its palm down, on the rag. The weight goes from the right leg to the left one and back while the cook stirs.
 
 | Start | |
 |---|---|
@@ -18,15 +18,13 @@ What touches what: both feet are flat on the ground. The right hand is a fist ar
 
 | Loop | |
 |---|---|
-| 0.0 to 4.4 | The cook stirs four rounds. The rounds take 1.1, 0.9, 1.4 and 1.0 s. The chest moves a little with the hand. |
-| 4.4 to 5.5 | The spoon comes up and stops over the pot while it drips. Then it goes to the mouth, and the head bends to it. |
-| 5.7 to 6.1 | The cook tastes. |
-| 6.1 to 7.2 | The spoon goes back into the pot. The cook looks up past the pot, chews, and tilts the head: something is missing. |
-| 7.2 to 11.3 | The left hand goes to the board, takes food, and lets it fall into the pot. It does this twice, and the second time is faster. The eyes go to the board first. The weight goes onto the left leg and back. |
-| 11.3 to 13.2 | The right hand stirs two fast rounds. The left hand is back on the counter, on the rag. |
-| 13.2 to 15.4 | The cook stands up straighter and looks at the customers, first to the right and then to the left. The chin goes up once, as a greeting. The spoon stands still. |
-| 15.7 to 18.7 | The left hand wipes the counter with the rag, in two wide strokes and one short one. The eyes follow the rag. |
-| 18.7 to 20.0 | The left hand lies still again. The cook turns back to the pot and begins to stir. |
+| 0.0 to 2.2 | The cook stirs two rounds and looks into the pot. The chest moves a little with the hand. |
+| 2.2 to 3.6 | The cook stirs on without looking and glances along the counter, 30 degrees to the right. |
+| 4.3 to 4.7 | A glance to the left. The weight goes onto the left leg. |
+| 5.3 to 8.6 | The cook bends deep over the pot. The spoon goes slowly over the bottom, and one round takes 1.6 s. |
+| 8.6 to 9.6 | A last round, as at the beginning. |
+
+Between two rounds of the loop the cook tastes the food, adds some, wipes the counter, or greets a guest. These clips are in asides.md.
 
 | End | |
 |---|---|
@@ -38,7 +36,7 @@ Breath: one breath in about 3.7 s. The chest rises with it while the spoon stand
 
 References:
 - https://www.youtube.com/watch?v=ubgC7YKWPgs&t=90s A cook bends over a pot and stirs with the right hand from above. Then the cook straightens up and looks at a visitor, and goes back to the pot. At 1:05 the free hand rests while the other one stirs.
-- https://www.youtube.com/watch?v=V2pARScobU8&t=596s A cook at a small noodle stall tastes from a small bowl. At 9:58 and 10:07 the cook reaches over the board and looks up at the guests. At 10:21 the cook stands still and looks at the guests.
+- https://www.youtube.com/watch?v=V2pARScobU8&t=607s A cook at a small noodle stall looks up at the guests while the hands go on working (10:07).
 - https://www.youtube.com/watch?v=vDy09ygYG0g&t=438s A cook at a street stall works over the pots, with the eyes on the food and the elbows away from the body.
 
 ## eat_stand

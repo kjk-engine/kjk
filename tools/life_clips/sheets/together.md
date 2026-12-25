@@ -140,37 +140,71 @@ References:
 - https://www.youtube.com/watch?v=TGcn3LL52WA&t=3s Two hands exchange money. The taker's hand waits open with the palm up (0:03.6), closes on the notes (0:04.7), and both hold them for a third of a second before the giver lets go (0:05.4).
 - https://www.youtube.com/watch?v=DAdFmvnq9vc&t=6s A man at a door counts money in his hand, looks at it, then at the other and holds it out (0:12 to 0:34).
 
-## cards_a, the one who thinks, and cards_b, the one who is sure (_start 3.2 s, _loop 18 s and 17 s, _end 2.7 s)
+## cards_a, the one who thinks, and cards_b, the one who is sure (_start 3.2 s, _loop 18 s and 17 s, _end 2.0 s)
 
-They sit on a crate of 0.48 m. Its edge is at y -0.42. The table's edge is at y 0.42 and its top at 0.74 m. The table is one metre from a normal seat, so the players sit on the front of the crate (the hips are 0.1 m behind the edge) with the feet forward. The cards are in the left hand all the time. A player who has the word lays a card down with `cards_play` or `cards_throw` (see `asides.md`). The right hand presses on the own thigh while the player sits down and gets up.
+They sit on a stool of 0.48 m. Its middle is 0.24 m behind the place, and the hips are 0.19 m behind the place. The near edge of the table is 0.17 m ahead of the place and its top is 0.74 m high, so the knees are under the table. The cards are in the left hand all the time. A player who has the word plays a card, passes or takes the trick with a clip of its own (see asides.md).
 
-cards_a:
+What touches what: the hips are on the stool, and both feet stand under the table. The right hand of `cards_a` lies on the table with the forearm on the edge, except while it is at the chin, at the cards or on the thigh. The right hand of `cards_b` is on the thigh, and from 2.7 to 3.8 on the table.
 
-| Time | What happens |
+| cards_a | |
 |---|---|
-| 0.0 | Bent forward, the right hand over the right knee, the cards low in front of the chest, looks into them. |
-| 1.0 to 5.6 | The right hand goes to the chin (there from 1.5 to 5.5), the elbow stays near the knee. Looks at the player on the left (3.4 to 4.4) and the one on the right (4.6 to 5.4) over the cards. |
-| 5.8 to 8.6 | The hand goes to the cards (6.2), takes one half out, puts it back, and does the same with another one. |
-| 9.2 to 13.0 | Sits back, the hand on the thigh (9.6 to 14.4), looks from one to the other. |
-| 13.0 to 15.0 | Straightens, breathes out, the shoulders fall. |
-| 15.0 to 18 | Puts the cards in order with the right hand (15.1 to 16.2), sinks into the first pose. |
+| 0.0 | It is bent over the edge of the table and looks into the cards. The right hand lies on the table. |
+| 1.0 to 5.6 | The right hand is at the chin from 1.5 to 5.5. Over the cards it looks at the player on the left (3.6 to 4.2) and at the one on the right (4.7 to 5.3). |
+| 6.2 to 8.6 | The hand pulls one card half out of the fan and pushes it back, and then does the same with another one. |
+| 9.2 to 13.0 | It sits back with the hand on the thigh (9.6 to 14.4) and looks from one to the other. |
+| 13.0 to 15.0 | It straightens and breathes out, and the right foot is set down farther ahead. |
+| 15.1 to 18.0 | The right hand puts the cards in order until 16.2 and then lies down on the table again. |
 
-cards_b:
-
-| Time | What happens |
+| cards_b | |
 |---|---|
-| 0.0 | Leans back, the knees wide, the cards low against the belly, the right hand on the thigh, the chin up. |
-| 0.6 to 2.0 | Looks at the player on the right. |
-| 2.2 to 4.4 | Bends forward a little and taps on the own knee with the fingers (2.9, 3.15 and 3.55). Looks at the one who thinks. |
-| 4.4 to 6.0 | Leans back again. |
-| 6.0 to 8.2 | Lifts the cards, a longer look, a nod, and moves one of them (7.4 to 8.2). |
-| 8.2 to 12.6 | Leans back, grins at the neighbour on the left, the shoulders shake three times. |
-| 12.6 to 17 | Rubs the thigh, looks around, back to the first pose. |
+| 0.0 | It sits upright with the knees wide. The cards are low against the belly, and the chin is up. |
+| 0.7 to 1.9 | It looks at the player on the right. |
+| 2.2 to 4.4 | It bends forward and taps on the table with the fingers at 2.9, 3.15 and 3.55. It looks at the one who thinks. |
+| 4.4 to 6.0 | It leans back again. |
+| 6.4 to 8.2 | It lifts the cards for a longer look, nods, and moves one of them (7.4 to 8.2). |
+| 8.8 to 12.6 | It leans back and grins at the neighbour on the left. The shoulders shake three times at 10.9. |
+| 12.8 to 17.0 | It rubs the thigh, looks around, and comes back to the first pose. |
+
+| start and end | |
+|---|---|
+| start, 0.3 to 1.0 | It looks round for the stool. The right hand presses on the thigh from 0.95. |
+| start, 1.0 to 1.46 | The hips go down and stay 1 cm above their final height until the feet are ahead. |
+| start, 1.5 to 2.15 | The left foot and then the right foot go under the table, and the back comes to the table. |
+| end, 0.1 to 0.6 | The feet come back, the right one first, and the body bends ahead. |
+| end, 0.95 to 1.6 | The legs push it up, with the right hand on the thigh. |
 
 References:
-- https://www.youtube.com/watch?v=miCC9CtXX7A&t=18s Two old men play. They bend over the table with the forearms near its edge, one lays a card and leaves the hand there (0:18.4 to 0:20.3), then sits back with the cards close to the chest.
-- https://www.youtube.com/watch?v=H20BZYOVFMk&t=5s A man reaches out with one arm and the whole upper body follows (0:06.4 to 0:16), a neighbour thinks with the hand at the chin all the time.
-- https://www.youtube.com/watch?v=OCC8VTRqaac Men play around a stone table in a park. The cards are in the left hand, low, and the right arm throws a card from the shoulder (0:19, 0:27).
+- https://www.youtube.com/watch?v=EMib3uSRXJ0&t=41s A poker player in a denim jacket sits with both forearms on the edge of the table (0:41 to 0:48) and looks from the cards to the others. The left hand comes up at 0:47.
+- https://www.youtube.com/watch?v=IxQ_HtQsyro&t=277s A man in a green shirt has one forearm on the edge and looks from one player to the other (4:37 to 4:40). A man with sunglasses plays with chips with the other hand (4:41 to 4:44).
+- https://www.youtube.com/watch?v=miCC9CtXX7A&t=18s Two old men play. They bend over the table with the forearms near its edge, and sit back with the cards close to the chest.
+- https://www.youtube.com/watch?v=H20BZYOVFMk&t=5s A neighbour thinks with the hand at the chin all the time (0:06 to 0:16).
+
+## cards_wait_a (loop, 13 s) and cards_wait_b (loop, 12 s)
+
+These loops take turns with `cards_a` and `cards_b`, so that a player who sits there for minutes does not do the same thing every time. They begin and end in the first pose of those loops.
+
+What touches what: the hips are on the stool, and both feet stand. In `cards_wait_a` the lower edge of the cards is on the table at 1.7, 2.15 and 2.6. The right fingers are on the neck from 7.9 to 9.5, and the right hand lies on the table before and after. In `cards_wait_b` the left forearm is on the edge from 1.3 to 6.1.
+
+| cards_wait_a | |
+|---|---|
+| 1.1 to 2.7 | It knocks the cards even on the table, twice. |
+| 3.1 to 3.6 | It looks at the player on the right. |
+| 4.6 to 6.3 | It bends far over the table and looks at what lies there, first on the left and then on the right. |
+| 7.2 to 9.7 | It sits up and rubs the back of the neck, with the head bent. |
+| 10.2 to 13.0 | It looks to the right and then goes back to the cards. |
+
+| cards_wait_b | |
+|---|---|
+| 0.8 to 3.4 | Both forearms come onto the table. The right fingers turn a chip and set it down at 2.05, 2.8 and 3.3. |
+| 3.9 to 5.7 | It says something to the player on the left and nods. |
+| 6.6 to 8.6 | It leans back, and the right hand goes to the thigh. |
+| 8.2 to 9.8 | It looks at the people behind it, 50 degrees to the right. |
+| 10.6 to 12.0 | It comes back to the first pose. |
+
+References:
+- https://www.youtube.com/watch?v=IxQ_HtQsyro&t=281s A man with sunglasses has one forearm along the edge of the table and plays with chips with the other hand, without looking at them (4:41 to 4:44).
+- https://www.youtube.com/watch?v=EMib3uSRXJ0&t=8s A poker player sits over the table with both forearms on its edge and moves the chips (0:08 to 0:10).
+- https://www.youtube.com/watch?v=OCC8VTRqaac&t=26s Men around a stone table wait for their turn. A man in red has both hands on the table (0:26 to 0:36).
 
 ## drink (_start 1.4 s, _loop 16 s, _end 1.4 s) and drink_sit (loop, 18 s)
 
