@@ -150,7 +150,7 @@ impl Look {
                         .filter_map(|name| name.as_str().map(str::to_ascii_lowercase))
                         .collect()
                 })
-                .unwrap_or_default()
+                .unwrap_or_else(Vec::new)
         };
         let sky_rooms = rooms("sky_rooms");
         let shadow_rooms = rooms("shadow_rooms");

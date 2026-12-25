@@ -1736,7 +1736,7 @@ impl OdysseyMaterial {
         OdysseyKey::from(self)
             .hide
             .then(|| crate::hide_material::HideBound {
-                look: self.hide.as_deref().copied().unwrap_or_default(),
+                look: self.hide.as_deref().copied().unwrap_or_else(Default::default),
             })
     }
 
