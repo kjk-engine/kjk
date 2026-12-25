@@ -671,7 +671,8 @@ fn interleaved(at: vec2<f32>) -> f32 {
 @if(!AFTER)
 // The stream of sand before the scene at this pixel.
 fn stream(clip: vec4<f32>) -> vec4<f32> {
-    let uv = (clip.xy - view.viewport.xy) / view.viewport.zw;
+    // The scene may be drawn smaller than the picture.
+    let uv = (clip.xy - view.main_pass_viewport.xy) / view.main_pass_viewport.zw;
     let ndc = vec2<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
     let there = view.world_from_clip * vec4<f32>(ndc, 0.01, 1.0);
     let ray = normalize(there.xyz / there.w - view.world_position);
@@ -687,7 +688,7 @@ fn stream(clip: vec4<f32>) -> vec4<f32> {
         end = min(end, behind);
     }
 }
-    let wide = 2.0 / (view.clip_from_view[1][1] * view.viewport.w);
+    let wide = 2.0 / (view.clip_from_view[1][1] * view.main_pass_viewport.w);
     let shake = interleaved(clip.xy + 5.588 * floor(fract(rush.strong.time.x) * 64.0));
     var t = 0.7;
     var tau = 0.0;
