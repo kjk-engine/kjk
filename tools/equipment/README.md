@@ -268,6 +268,13 @@ A look that nobody has painted yet does not go into the game, so its item keeps 
 `cloth_layers.py` builds garments of cloth, `drape.py` lays the cloth in folds, and `guides.py` makes the sheets that move in the game.
 `outfits/i_m.json` is the example.
 
+A long flat triangle of moving cloth cuts into a knee or into the seat, although its corners lie outside of the body. So `to_game.py` calls
+`shorter.py`, which puts a new point in the middle of every edge of the moving cloth that is longer than 35 mm. The outfit must not have more
+than 35,000 triangles at the largest level. If it would have more, the program tries 40 mm, 45 mm and so on, and prints the length that fits.
+A lower number in the field `largest` of the outfit file leaves more room for these points. `light.npz`, the texture layout and the pictures
+stay as they are. `python shorter.py i_m` proves for a finished garment that its form at rest, its picture, its bones and its sliders stay the
+same, and that no gap opens. This command writes no file.
+
 The light meshes of a layer may lose too much form at a joint, so that the cloth gets thin over a bent knee and the empty skin below it counts
 as a hole. A part with the same name as the layer can ask for a more exact form there. It has the kind `cloth`, `"form": "layer"`, a limb in
 `on`, and the field `worth`. The usual value is 1, and a smaller value keeps more triangles in that layer. This part draws nothing itself.
