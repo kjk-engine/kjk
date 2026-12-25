@@ -216,11 +216,11 @@ fn thick(game: vec2<f32>, surge: f32) -> f32 {
 // do not.
 fn foot(game: vec2<f32>) -> f32 {
     let around = parted(game);
-    return foot_open(game, around.came, around.rim) * around.left_at_peak;
+    return foot_open(game, around.came) * around.left_at_peak;
 }
 
 // The same without the calm lane around a body.
-fn foot_open(game: vec2<f32>, came: vec2<f32>, rim: f32) -> f32 {
+fn foot_open(game: vec2<f32>, came: vec2<f32>) -> f32 {
     let blows = strong_gust(rush.strong, game, 0.0) * left_down_wind(game);
     if blows <= 0.0 {
         return 0.0;
@@ -236,7 +236,7 @@ fn foot_open(game: vec2<f32>, came: vec2<f32>, rim: f32) -> f32 {
     // thick part would lay a round dark spot on the ground.
     let edge = 1.0 - smoothstep(0.10, 0.60, strong_surge(rush.strong, game + rush.strong.place.zw * 2.2));
     let raw = broad_raw(came);
-    let full = max(max(smoothstep(0.40, 0.62, raw), edge * smoothstep(0.18, 0.46, raw)), 0.9 * rim);
+    let full = max(smoothstep(0.40, 0.62, raw), edge * smoothstep(0.18, 0.46, raw));
     return blows * peak * mix(mix(0.05, 1.0, full), 0.50, closes);
 }
 
@@ -256,7 +256,7 @@ fn shadow(game: vec2<f32>) -> f32 {
     for (var n = 0; n < 5; n++) {
         let on = f32(n) / 4.0;
         let at = game - wind * (SHADOW_AHEAD_M * 1.25 * on) + side * select(-1.0, 1.0, (n & 1) == 1) * min(f32(n), 1.0);
-        over += 0.2 * foot_open(at, at, 0.0);
+        over += 0.2 * foot_open(at, at);
     }
     let torn = streaks(lanes(game - wind * (0.8 * SHADOW_AHEAD_M)), 0.02);
     return SHADE * (1.0 - 0.62 * far) * smoothstep(0.02, 0.50 + 0.16 * far, over * mix(mix(0.76, 1.20, torn), 1.0, far));
@@ -292,8 +292,6 @@ struct Parted {
     // How much of a surge's foot is left here at its height. It runs over the
     // boots too, and the lane behind them stays calm.
     left_at_peak: f32,
-    // The inner edge of the two streams beside a body, from 0 to 1.
-    rim: f32,
     // As `left`, with a border that fades over more than a metre.
     left_soft: f32,
 }
@@ -303,7 +301,7 @@ struct Parted {
 fn parted(game: vec2<f32>) -> Parted {
     let wind = rush.strong.place.zw;
     let beside = vec2<f32>(-wind.y, wind.x);
-    var out = Parted(game, 1.0, 0.0, 0.0, 1.0, 0.0, 1.0);
+    var out = Parted(game, 1.0, 0.0, 0.0, 1.0, 1.0);
     for (var n = 0u; n < 4u; n++) {
         let who = rush.stands[n];
         let rel = game - who.xy;
@@ -326,8 +324,6 @@ fn parted(game: vec2<f32>) -> Parted {
         out.left *= mix(0.06, 1.0, smoothstep(0.70, 1.02, edge));
         out.before = max(out.before, 1.0 - smoothstep(0.05, 0.75, down));
         out.left_soft *= mix(0.12, 1.0, smoothstep(0.45, 1.75, far));
-        let inner = (edge - 1.30) / 0.24;
-        out.rim = max(out.rim, exp(-inner * inner) * smoothstep(-0.9, -0.2, at.x) * (1.0 - smoothstep(0.8, 1.3, at.x)));
         let ring = (edge - 1.16) / 0.26;
         out.heap = max(out.heap, exp(-ring * ring) * smoothstep(0.75, -0.45, at.x));
     }
