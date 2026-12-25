@@ -11250,7 +11250,7 @@ fn program_image(bytes: &[u8]) -> Result<(original_find::Image<'_>, bool), Strin
     }
 }
 
-const PREPASS_READERS: [(&str, &str); 36] = [
+const PREPASS_READERS: [(&str, &str); 37] = [
     (
         "hiz.rs",
         "The depth pyramid that the reflections march through reads the depth, only on views with `SsrEnabled`. `ssr::mark` declares `ssr` (`PrepassNeeds`) with full depth for those views.",
@@ -11386,6 +11386,10 @@ const PREPASS_READERS: [(&str, &str); 36] = [
     (
         "crest_sand.wesl",
         "The plumes of a strong gust off the dune crests read the depth, so that they stop at what is nearer. `grains::mark` declares `strong gust` (`PrepassNeeds`) with full depth while the area has a `[sand_gust]` table.",
+    ),
+    (
+        "sand_fall.wesl",
+        "The falling sand reads the depth to fade near solid surfaces, only when the view has a non-multisampled depth prepass (`DEPTH_PREPASS`, `!MULTISAMPLED`). It declares nothing, and without that prepass the sand draws without the soft fade.",
     ),
     (
         "sand_rush.wesl",
