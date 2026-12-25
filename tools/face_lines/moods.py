@@ -21,7 +21,7 @@ import numpy as np
 FEELINGS = (
     "smile polite shy smirk happy grin laughing sad angry afraid surprised disgusted contempt pain".split()
 )
-WAYS = "recalls hesitates orders threatens confides mocks".split()
+WAYS = "recalls hesitates orders threatens confides mocks formal".split()
 # Phrases are parts of a line between pauses of at least this many seconds. A shorter phrase than the second number belongs to the one
 # before it, unless that one is longer than the third.
 PAUSE_S, SHORT_S, LONG_S = 0.16, 0.5, 3.0
@@ -47,9 +47,11 @@ For every row write one row into `answer_NN.txt`:
 `ID | 0 sad .4 recalls ; 6 angry .5`
 
 - Each part begins with a word number from the brackets (always one for 0). Add another part only where the feeling clearly changes. Most rows need one or two parts, and long rows up to four.
-- Then one or two feelings with a strength from .1 to 1. The feelings are: smile (warm), polite (a small, friendly or formal smile), shy, smirk (amused, teasing, ironic), happy, grin, laughing, sad, angry, afraid (also worried, nervous), surprised, disgusted, contempt (cold, looks down on someone, bored), pain. Write `calm` with no number for a neutral, matter-of-fact phrase.
+- Then one or two feelings with a strength from .1 to 1. The feelings are: smile (warm), polite (a small smile out of politeness, and only if the voice is friendly), shy, smirk (teases or enjoys an own joke), happy, grin, laughing, sad, angry, afraid (also worried, nervous), surprised, disgusted, contempt (openly looks down on someone), pain. Write `calm` with no number for a neutral, matter-of-fact phrase.
 - Strengths: .2 a hint, .4 clearly there, .6 strong, .8 very strong, 1 at the limit. Real people hold back. Most dialogue lies between .2 and .5. Loud, high and quick phrases are stronger, and quiet, low and slow ones are weaker or sad.
-- Then, only if it fits, one way: recalls (sees something of the past again), hesitates (searches for words, is unsure), orders, threatens, confides (quiet, secret or intimate), mocks.
+- Then, only if it fits, one way: recalls (sees something of the past again), hesitates (searches for words, is unsure), orders, threatens, confides (quiet, secret or intimate), mocks, formal (keeps a serious face on duty, such as a guard, an officer, an official or a droid).
+- Being polite does not mean smiling. Someone who only does their duty politely is `calm formal`, without any smile.
+- A smirk and contempt lift one side of the mouth. They look like a caricature when they come often. Use them only where the voice clearly has them. A cool, dry or bored phrase is `calm`, or a weak `angry` if it is hostile.
 
 Answer every row and invent no others. Read the rows yourself and judge by their meaning. Do not write a program that guesses from single words. Write only the files `answer_NN.txt` in this folder.
 """
