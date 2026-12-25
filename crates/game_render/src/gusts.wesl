@@ -118,3 +118,24 @@ fn strong_surge(g: StrongGust, at: vec2<f32>) -> f32 {
     }
     return most;
 }
+
+// How far the last gust has done its work on the ground at `along` metres down
+// the wind from the centre and `over` metres to the side of it, from 0 to 1. It
+// works only while a surge is over the place, and rests in the clear air
+// between two.
+fn strong_worked(g: StrongGust, along: f32, over: f32) -> f32 {
+    let last = strong_since(g, along);
+    let n = last.x;
+    if n < 0.0 {
+        return 1.0;
+    }
+    let since = last.y - 1.3 * noise(over * 0.13 + n * 5.3).x;
+    let surges = max(floor((g.time.w - 1.0) / SURGE_S), 1.0);
+    var worked = 0.0;
+    for (var one = 0.0; one < surges; one += 1.0) {
+        let own = one * 13.7 + n * 41.0;
+        let late = 0.9 * noise(over * 0.17 + own).x + 0.30 * noise(over * 0.75 + own).x + 0.12 * noise(over * 2.6 + own).x;
+        worked += smoothstep(0.15, 1.35, since - one * SURGE_S - late);
+    }
+    return worked / surges;
+}

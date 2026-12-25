@@ -4,8 +4,8 @@
 // them through `sand_relief.wesl`.
 
 import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput;
-import kjk::ground_compose::{SAND_CELLS, SLOPE_RANGE, ground, ground_hash, sand_hash, sand_deposit, sand_form, sand_rise, sand_rise_exact, sand_ripples};
-import kjk::gusts::{StrongGust, strong_since};
+import kjk::ground_compose::{SAND_CELLS, blown_cell, blown_train, SLOPE_RANGE, ground, ground_hash, sand_hash, sand_deposit, sand_form, sand_lines, sand_rise, sand_rise_exact, sand_ripples};
+import kjk::gusts::{StrongGust, strong_since, strong_worked};
 import kjk::sand_relief::{SUN_RANGE, SUN_TILT, sand_ripple};
 
 // Each sun's way in world space. w is 1 where there is such a sun.
@@ -42,6 +42,13 @@ fn draw_forms(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let wind = normalize(ground.hex_look.zw);
     let game = ground.sand_field.xy + wind * p.x + vec2<f32>(-wind.y, wind.x) * p.y;
     return vec4<f32>(sand_form(p), sand_rise(game));
+}
+
+// The swells' height as the light has it. The strong gusts move it
+// (`draw_painted_blown`).
+@fragment
+fn draw_painted(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
+    return vec4<f32>(sand_form(place(in.uv)).x, 0.0, 0.0, 0.0);
 }
 
 // The raised swells over all the ground they reach.
@@ -135,8 +142,12 @@ struct Gust {
     // xy the field's sample that the kept part starts at, z the field's mean
     // height in its own steps, w the whole field's samples along a side.
     kept: vec4<f32>,
-    // x the share of the ripples' change.
+    // x the share of the ripples' change, y the most that a gust moves the edge
+    // of a swell's shade, in metres, zw the middle of the wide stretch that every
+    // gust sweeps.
     share: vec4<f32>,
+    // x the number of the gust that `walks` is for.
+    newest: vec4<f32>,
 }
 
 @group(0) @binding(0) var kept_field: texture_2d<u32>;
@@ -169,7 +180,7 @@ fn gust_patch(p: vec2<f32>) -> f32 {
     let v = 0.58 * gust_noise(p / vec2<f32>(5.0, 4.0), 3608) + 0.27 * gust_noise(p / vec2<f32>(1.7, 1.9), 6)
         + 0.15 * gust_noise(p / vec2<f32>(0.30, 1.3), 5);
     // One wide stretch in the open always goes.
-    let off = (p - vec2<f32>(2.65, -2.85)) / vec2<f32>(2.0, 2.7);
+    let off = (p - gust.share.zw) / vec2<f32>(2.0, 2.7);
     let wide = 1.0 - smoothstep(0.88, 1.01, length(off) + 0.9 * (v - 0.5));
     return edge * max(smoothstep(0.47, 0.61, v) * (1.0 - smoothstep(0.55, 0.67, stays)), wide);
 }
@@ -231,4 +242,62 @@ fn draw_field(in: FullscreenVertexOutput) -> @location(0) u32 {
     let finer = abs(q - 2.0 * floor(q * 0.5 + 0.5)) * 20.0 - 10.0;
     let fine = kept_at(at + (finer - p) * ground.sand_field.z) - gust.kept.z;
     return u32(max(gust.kept.z + SWEPT * 50.0 * share.z + old * share.x + new_one * share.y + fine * share.z, 0.0) + 0.5);
+}
+
+// The painted shade of the swells as the gusts have left it. The raised mesh
+// and the height that the camera's rays meet stay where they are.
+
+// How far each swell has walked, before the gust of `gust.newest.x` in x and
+// after it in y (`kjk_game::sand_gust::Walk`).
+@group(0) @binding(2) var walks: texture_2d<f32>;
+// As `Walk` in `sand_gust.rs`: the rows' distance and the first of them in
+// metres across the wind, the first swell's number and how many a train has.
+const WALK_STEP_M: f32 = 0.5;
+const WALK_FROM_M: f32 = -33.0;
+const WALK_FIRST: f32 = -10.0;
+const WALK_CELLS: i32 = 16;
+
+fn walked(y: f32, cell: f32, train: i32, done: f32) -> f32 {
+    let at = (y - WALK_FROM_M) / WALK_STEP_M;
+    let row = i32(cell - WALK_FIRST) + WALK_CELLS * train;
+    let i = i32(floor(at));
+    let both = mix(textureLoad(walks, vec2<i32>(i, row), 0).xy, textureLoad(walks, vec2<i32>(i + 1, row), 0).xy, at - floor(at));
+    return mix(both.x, both.y, done);
+}
+
+fn walked_train(run: f32, spacing: f32, size: f32, y: f32, train: i32, done: f32) -> vec3<f32> {
+    let at = blown_cell(run, spacing, size);
+    return blown_train(at.y, spacing, size, vec2<f32>(walked(y, at.x, train, done), walked(y, at.x - 1.0, train, done)), gust.share.y);
+}
+
+fn blown_form(p: vec2<f32>) -> vec3<f32> {
+    let still = sand_form(p);
+    let inside = 1.0 - smoothstep(26.0, 31.0, max(abs(p.x), abs(p.y)));
+    if gust.share.y <= 0.0 || inside <= 0.0 {
+        return still;
+    }
+    let n = strong_since(gust.strong, p.x).x;
+    let done = select(select(1.0, strong_worked(gust.strong, p.x, p.y), n == gust.newest.x), 0.0, n < gust.newest.x);
+    let lines = sand_lines(p);
+    let large = walked_train(lines.x, 9.4, lines.z, p.y, 0, done);
+    let small = walked_train(lines.y, 6.3, lines.w, p.y, 1, done);
+    return mix(still, vec3<f32>(0.8 * large.x + 0.44 * small.x, large.y * small.y, max(large.z, small.z)), inside);
+}
+
+// `place` in a pass whose bound field is only the kept part.
+fn blown_place(at: vec2<f32>) -> vec2<f32> {
+    return (at - 0.5) * gust.kept.w / ground.sand_field.z;
+}
+
+@fragment
+fn draw_forms_blown(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
+    let p = blown_place(in.uv);
+    let wind = normalize(ground.hex_look.zw);
+    let game = ground.sand_field.xy + wind * p.x + vec2<f32>(-wind.y, wind.x) * p.y;
+    return vec4<f32>(sand_form(p).x, blown_form(p).yz, sand_rise(game));
+}
+
+@fragment
+fn draw_painted_blown(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
+    return vec4<f32>(blown_form(blown_place(in.uv)).x, 0.0, 0.0, 0.0);
 }

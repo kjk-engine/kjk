@@ -431,6 +431,7 @@ pub(crate) fn update(
             time.elapsed_secs_wrapped(),
         );
     }
+    crate::sand_gust::tick(time.elapsed_secs_wrapped());
     gusts.0 = crate::sand_gust::at(time.elapsed_secs_wrapped());
     let Some(g) = ground.filter(|g| g.stamps.as_ref().is_some_and(|s| s.boots.is_some())) else {
         return;
