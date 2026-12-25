@@ -28,6 +28,7 @@ mod characters;
 mod cuts;
 mod garments;
 mod joints;
+mod rests;
 mod weapons;
 
 /// What is checked.

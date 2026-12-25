@@ -1,6 +1,6 @@
 //! The rows of the clothes: every look of every garment on the usual man and
-//! the usual woman, and once for each garment what it carries, how it is cut
-//! and where the plates on its helper joints lie.
+//! the usual woman, and once for each garment what it carries, how it is cut,
+//! where its bones rest and where the plates on its helper joints lie.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -262,6 +262,10 @@ fn shape(shop: &Shop, weapons: &[Weapon], body: &Remade) -> Result<Shape, String
         places.insert(weapon.label.clone(), facts);
     }
     shape.facts.insert("carries".into(), places.into());
+
+    let (rests, wrong) = super::rests::check(shop, body)?;
+    shape.wrong.extend(wrong);
+    shape.facts.insert("bones at rest".into(), rests.into());
 
     let (joints, wrong) = super::joints::check(shop, body)?;
     shape.wrong.extend(wrong);

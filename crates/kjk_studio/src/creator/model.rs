@@ -42,6 +42,9 @@ struct Work {
     game: GameTarget,
     base: ModelIr,
     now: ModelIr,
+    /// The place of each node in the file. Clothes can move a bone that only
+    /// they use, and then `base` has the new place too.
+    places: Vec<[f32; 3]>,
     /// The helper joints of the clothes. The file has no place for them.
     joints: Vec<HelperJoint>,
 }
@@ -187,6 +190,7 @@ impl Order<'_> {
         Ok(Some(Work {
             game: GameTarget::detect(&mdl),
             now: base.clone(),
+            places: base.nodes.iter().map(|node| node.translation).collect(),
             base,
             file,
             joints: Vec::new(),
@@ -330,9 +334,9 @@ fn write_back(work: &mut Work) {
         .map(|(at, mesh)| (mesh.node, at))
         .collect();
     let mut at = 0;
-    let (base, now) = (&work.base, &work.now);
+    let (base, now, places) = (&work.base, &work.now, &work.places);
     each(&mut work.file.root, &mut |node| {
-        let (old, new) = (base.nodes[at].translation, now.nodes[at].translation);
+        let (old, new) = (places[at], now.nodes[at].translation);
         let mesh = (meshes.get(&at)).map(|&mesh| (&now.meshes[mesh], &base.meshes[mesh]));
         at += 1;
         if old != new {
