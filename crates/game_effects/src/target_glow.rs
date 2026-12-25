@@ -124,7 +124,8 @@ struct Glows {
     cut: CutMaterials,
     camera: Option<Entity>,
     mask: Option<Handle<Image>>,
-    /// Whether `sync_copies` has not run since the last frame without a glow.
+    /// Whether `sync_copies` must look at every copy when it next runs,
+    /// because it has not run since the last frame without a glow.
     behind: bool,
 }
 
@@ -152,6 +153,7 @@ impl Glows {
         }
         self.mask = None;
         self.cut.clear();
+        self.behind = true;
     }
 }
 
@@ -181,7 +183,7 @@ impl Default for Glows {
             cut: std::collections::HashMap::new(),
             camera: None,
             mask: None,
-            behind: false,
+            behind: true,
         }
     }
 }
@@ -244,8 +246,9 @@ impl Plugin for TargetGlowPlugin {
                         .after(fade)
                         .after(AssetEventSystems)
                         .run_if(showing),
-                    leave_copies.after(fade).run_if(not(showing)),
+                    leave_copies.after(fade).run_if(idle),
                     follow
+                        .run_if(has_camera)
                         .after(bevy::transform::TransformSystems::Propagate)
                         .before(bevy::camera::CameraUpdateSystems),
                 ),
@@ -267,6 +270,9 @@ const MASK_FORMAT: TextureFormat = TextureFormat::Rgba16Float;
 ///
 /// The key is the one Bevy makes for the camera: alone on its image, so not
 /// blended, and in linear colour.
+///
+/// An app without the screens compiles nothing ahead, although a target can
+/// glow there (`styled`). Its first glow waits for the pipeline instead.
 fn compile_last_pass(
     mut queued: Local<bool>,
     ui: Extract<Option<Res<kjk_game::ui_view::Ui>>>,
@@ -706,14 +712,25 @@ fn showing(glows: Res<Glows>) -> bool {
     glows.showing()
 }
 
+/// The run condition of `leave_copies`: no glow shows, but something is kept
+/// ready for the next one. While the Glow style is off, nothing is.
+fn idle(glows: Res<Glows>) -> bool {
+    !glows.showing() && glows.holds_anything()
+}
+
+/// The run condition of `follow`: the glow's camera is there.
+fn has_camera(glows: Res<Glows>) -> bool {
+    glows.camera.is_some()
+}
+
+/// The copies that lost their parent or their mesh.
+type OrphanCopies<'w, 's> =
+    Query<'w, 's, Entity, (With<MaskCopy>, Or<(Without<ChildOf>, Without<Mesh3d>)>)>;
+
 /// Runs in place of `sync_copies` while no glow shows. It notes that the
 /// copies fall behind their parents, and despawns those that lost their
 /// parent or their mesh, so that `fade` makes them again before a glow shows.
-fn leave_copies(
-    mut commands: Commands,
-    mut glows: ResMut<Glows>,
-    orphans: Query<Entity, (With<MaskCopy>, Or<(Without<ChildOf>, Without<Mesh3d>)>)>,
-) {
+fn leave_copies(mut commands: Commands, mut glows: ResMut<Glows>, orphans: OrphanCopies) {
     glows.behind = true;
     for orphan in &orphans {
         commands.entity(orphan).try_despawn();
@@ -857,7 +874,7 @@ fn sync_copies(
         RemovedComponents<HeldSkin>,
     ),
     (orphans, changed_copies): (
-        Query<Entity, (With<MaskCopy>, Or<(Without<ChildOf>, Without<Mesh3d>)>)>,
+        OrphanCopies,
         Query<Entity, (With<MaskCopy>, Or<(Added<MaskCopy>, Changed<ChildOf>)>)>,
     ),
     mut copies: Query<
@@ -902,6 +919,10 @@ fn sync_copies(
             full_scan = true;
         }
     }
+    // The look at every copy below does not see a copy without a mesh.
+    for orphan in &orphans {
+        commands.entity(orphan).try_despawn();
+    }
     if full_scan {
         // Drain removal cursors so they do not replay on the next frame.
         removed_mesh.read().for_each(drop);
@@ -919,10 +940,6 @@ fn sync_copies(
             );
         }
         return;
-    }
-
-    for orphan in &orphans {
-        commands.entity(orphan).try_despawn();
     }
 
     dirty.clear();
