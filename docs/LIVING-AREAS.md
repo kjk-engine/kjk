@@ -232,7 +232,9 @@ Keep an area believable with these rules:
 
 Each person has a temper: `timid`, `calm`, `proud` or `rough`. The temper
 decides what the person does after the third bump, and how fast fear grows and
-fades. A timid person walks away. A rough person shoves the player back.
+fades. A timid person walks away. A rough person shoves the player back. When the
+player goes on, a proud or rough person steps up to the player with a finger in
+their face, and friends who stand within 4 metres join in.
 
 The simulation decides everything that people do, so every player in a co-op
 game sees the same. The picture adds only small movements, such as a glance.
@@ -281,7 +283,8 @@ same table or the same fire. A person who has nowhere else to go stays longer.
 Somebody who was struck down stays on the ground for 25 to 40 seconds, and
 longer while the culprit stands beside them. People who come by stop and look.
 Whoever is near and no longer in a panic kneels down beside the one who lies there
-and helps them up. The hurt person then limps to a place where they can rest, and
+and helps them up. Friends who ran away come back to help when they have calmed
+down, even if they cannot see the wounded person from where they are. The hurt person then limps to a place where they can rest, and
 is 35% slower for 7 to 12 minutes. Somebody whom a fright drove away from work,
 such as a cook, goes back to it as soon as the danger is gone.
 

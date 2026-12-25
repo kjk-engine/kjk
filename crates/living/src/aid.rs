@@ -74,6 +74,18 @@ impl Day<'_> {
             .min_by(|a, b| a.1.total_cmp(&b.1))
     }
 
+    /// A friend of `actor` who lies there, struck down. Whoever ran away from
+    /// that knows of it without seeing them, and comes back.
+    fn friend_down(&self, actor: usize) -> Option<usize> {
+        /// From so far off (metres) at most.
+        const COMES_BACK: f32 = 26.0;
+        let knows = self.actors[actor].person.fear(self.now) > 0.0;
+        let away = |other: usize| self.body(actor).way(self.body(other).at).0;
+        (0..self.actors.len())
+            .filter(|&other| knows && other != actor && self.lies(other))
+            .find(|&other| self.kind(actor) == self.kind(other) && away(other) < COMES_BACK)
+    }
+
     /// The floor so far (metres) behind `actor` when it faces `yaw`.
     fn behind(&self, actor: usize, yaw: f32, far: f32) -> Vec3 {
         let (sin, cos) = math::sin_cos_deg(yaw);
@@ -85,23 +97,34 @@ impl Day<'_> {
     /// or as little round as it takes to have room behind it, and room for
     /// somebody to kneel down beside it if there is any.
     pub fn falls(&self, actor: usize) -> f32 {
-        const ROUND: [f32; 7] = [0.0, 25.0, -25.0, 50.0, -50.0, 75.0, -75.0];
+        const ROUND: [f32; 9] = [0.0, 25.0, -25.0, 50.0, -50.0, 75.0, -75.0, 100.0, -100.0];
         /// The head comes to lie so far (metres) from a wall at least, and so
         /// far from anybody else.
         const SPARE: f32 = 0.25;
         const ALONE: f32 = 0.6;
-        /// How far to its sides (metres) one who falls needs room, and from
-        /// how high up.
-        const FALLS: [f32; 3] = [0.2, 0.1, 0.7];
+        /// The room begins so far (metres) behind it: one who has got up from
+        /// a table still stands against it.
+        const HIPS: f32 = 0.4;
+        /// How far to its sides (metres) one who falls likes to have room,
+        /// and how far it needs it, as between a table and its stools.
+        const SIDES: [f32; 2] = [0.2, 0.1];
+        /// From how high up to how high up that is.
+        const LOW: f32 = 0.1;
+        const HIGH: f32 = 0.7;
         let body = self.body(actor);
-        let room = |yaw: &f32| {
-            let ends = self.behind(actor, *yaw, HEAD + SPARE);
-            self.free_between(body.at_floor(), ends, FALLS)
+        let room = |yaw: f32, side: f32| {
+            let [begins, ends] = [HIPS, HEAD + SPARE].map(|far| self.behind(actor, yaw, far));
+            self.free_between(begins, ends, [side, LOW, HIGH])
                 && ![CHEST, HEAD]
                     .iter()
-                    .any(|&far| self.occupied(actor, self.behind(actor, *yaw, far), ALONE))
+                    .any(|&far| self.occupied(actor, self.behind(actor, yaw, far), ALONE))
         };
-        let falls = || (ROUND.iter().map(|round| body.yaw + round)).filter(room);
+        let falls = || {
+            SIDES.into_iter().flat_map(|side| {
+                let ways = ROUND.map(|round| body.yaw + round);
+                ways.into_iter().filter(move |&yaw| room(yaw, side))
+            })
+        };
         falls()
             .find(|&yaw| self.beside_fallen(actor, actor, yaw).is_some())
             .or_else(|| falls().next())
@@ -134,8 +157,19 @@ impl Day<'_> {
         ) && person.load != Load::Carries;
         // Who is on the way from somebody dangerous has other worries.
         let worried = self.feared(actor).is_some_and(|of| of.dangerous());
-        let fallen = self.fallen(actor).filter(|_| can && !worried);
-        let Some((other, away)) = fallen else {
+        if !can || worried {
+            return false;
+        }
+        let friend = self.friend_down(actor);
+        if let Some(friend) = friend.filter(|&friend| self.may_help(actor, friend)) {
+            if person.doing == Doing::Stay && self.seated(actor) {
+                self.get_up(actor);
+            } else {
+                self.goes_to_help(actor, friend);
+            }
+            return true;
+        }
+        let Some((other, away)) = self.fallen(actor) else {
             return false;
         };
         let id = self.body(other).id;

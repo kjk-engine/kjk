@@ -674,10 +674,15 @@ fn step(world: &mut World, query: &mut Bodies, things: &mut Things, living: &Liv
     const NOTES: u64 = 1_000;
     /// After this long (ms) people have begun something else meanwhile.
     const LONG: u64 = 120_000;
-    let (now, tick, msec) = {
+    /// The length (ms) of an ordinary step.
+    const STEP: u64 = 8;
+    let (now, msec) = {
         let clock = world.resource::<Clock>();
-        (clock.time_ms, clock.tick, clock.msec)
+        (clock.time_ms, clock.msec)
     };
+    // `Clock::tick` starts anew in every session. The time is in the save, so
+    // people go on in the same way each time that it is loaded.
+    let tick = now / STEP;
     let area = &living.area;
     let bodies = view::bodies(world, query, area, now);
     let mut store = world

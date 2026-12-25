@@ -174,9 +174,12 @@ impl<'a> Day<'a> {
     /// Whether `actor` is still in the first fright, in which one does nothing
     /// yet.
     pub fn takes_it_in(&self, actor: usize) -> bool {
-        const LONG: [f32; 2] = [500.0, 2_000.0];
+        const LONG: [f32; 2] = [450.0, 2_600.0];
         let person = &self.actors[actor].person;
-        let once = self.plays_once(actor);
+        // A start is cut short by those who run at once. Nobody runs before
+        // they are on their feet.
+        let starts = self.book.get("startled").map(|clip| clip.animation) == Some(person.clip);
+        let once = self.plays_once(actor) && !starts;
         let long = hashed(person.since, self.body(actor).id, 184);
         let long = LONG[0] + (LONG[1] - LONG[0]) * long;
         self.is_tense(actor)

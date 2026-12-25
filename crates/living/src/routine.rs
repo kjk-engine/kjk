@@ -1043,6 +1043,10 @@ impl Day<'_> {
         let Some(does) = self.activity(actor).cloned() else {
             return self.stand(actor, [0.5, 1.0]);
         };
+        if self.is_off_its_place(actor) {
+            self.person(actor).leaves();
+            return self.stand(actor, [0.3, 1.0]);
+        }
         self.handles(actor);
         if self.now < person.turn || self.play_next(actor) {
             return;
@@ -1105,6 +1109,16 @@ impl Day<'_> {
             }
         }
         self.actors[actor].person.next != NONE
+    }
+
+    /// Whether `actor` has been moved away from its place: somebody pushed it,
+    /// or a save was fitted to an area that has changed. Nobody sits on where
+    /// a seat is not.
+    fn is_off_its_place(&self, actor: usize) -> bool {
+        const OFF: f32 = 0.6;
+        let place = usize::from(self.actors[actor].person.place);
+        let place = self.area.places.get(place);
+        place.is_some_and(|place| self.body(actor).way(place.at).0 > OFF)
     }
 
     /// Whether `actor` is at its place.
