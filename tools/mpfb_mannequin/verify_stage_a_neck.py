@@ -21,9 +21,7 @@ REPO_ROOT = SCRIPT_DIR.parent.parent
 STUDIO_BIN = REPO_ROOT / "target" / "release" / ("kjk-studio.exe" if os.name == "nt" else "kjk-studio")
 MOD_DIR = SCRIPT_DIR / "work_mpfb" / "mod_mhr_character"
 OUT_DIR = SCRIPT_DIR / "work_mpfb" / "mhr_stage_a_neck_verify"
-BEFORE_DIR = Path(
-    r"C:\Users\O2K\.t3\userdata\providers\antigravity\ac0a3dfd6dddb20962cecff6ee5fe65e19d3923be20e52c5ab52ff877f7e4c32\antigravity-acp\brain\b35877c0-50aa-4f7d-8ded-a87ea25fda6e\scratch\stage_a_before"
-)
+BEFORE_DIR = SCRIPT_DIR / "work_mpfb" / "stage_a_before"
 LINK_HOME = OUT_DIR / "_kjk_home"
 LINK_NAME = "stage_a_neck"
 LINK_DIR = LINK_HOME / "studio" / f"editor-link-{LINK_NAME}"
