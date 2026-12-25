@@ -2947,6 +2947,10 @@ impl<'t> Spawner<'t> {
                     })
             });
         bits[10] |= u32::from(character) << 10;
+        // A creature's eyes and lids share its texture and not its light
+        // (`HIDE_PART`).
+        let hide_part = part.skin.is_none() && diffuse.is_some_and(|facts| facts.folds);
+        bits[10] |= u32::from(hide_part) << 12;
         bits[10] |= u32::from(barked) << 8;
         bits[10] |= u32::from(walled) << 9;
         bits[10] |= u32::from(built.is_some()) << 11;
@@ -3199,8 +3203,12 @@ impl<'t> Spawner<'t> {
                     // slot for the diffusion table and the RM slot for its
                     // curvature, thinness and cavity. Neither is a PBR map.
                     if !any_water && let Some((skin, table)) = skin_maps {
-                        let folds = part.skin.is_some() && diffuse.is_some_and(|facts| facts.folds);
-                        material.params.diffuse.w = if folds { 4.0 } else { 2.0 };
+                        let folds = diffuse.is_some_and(|facts| facts.folds);
+                        material.params.diffuse.w = match (folds, part.skin.is_some()) {
+                            (true, true) => crate::material::HIDE,
+                            (true, false) => crate::material::HIDE_PART,
+                            (false, _) => 2.0,
+                        };
                         material.pbr_rm = Some(skin);
                         material.dir_lightmap = Some(table);
                     } else if enhanced

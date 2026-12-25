@@ -20,6 +20,10 @@ const PARALLAX_DEEP_STEPS: f32 = 96.0;
 // where the ray would cross the texture too far to stay put.
 const PARALLAX_GRAZE_LOW: f32 = 0.08;
 const PARALLAX_GRAZE_HIGH: f32 = 0.3;
+// The same on a creature's body (`material::HIDE`). Its folds turn away from
+// the eye all over, and there the slide smeared the paint into bars.
+const PARALLAX_HIDE_GRAZE_LOW: f32 = 0.25;
+const PARALLAX_HIDE_GRAZE_HIGH: f32 = 0.7;
 const PARALLAX_SURFACE: f32 = 128.0 / 255.0;
 // How far above the surface the march begins, as a share of the depth:
 // the height of a raised plate up to 160 of 255.
@@ -99,8 +103,13 @@ fn parallax_uv(
     var n = face * inverseSqrt(face_len2);
     n = select(n, -n, dot(n, v) < 0.0);
     let ndotv = dot(n, v);
-    let fade = (1.0 - smoothstep(maps.parallax.z, maps.parallax.w, dist))
-        * smoothstep(PARALLAX_GRAZE_LOW, PARALLAX_GRAZE_HIGH, ndotv);
+    var graze = smoothstep(PARALLAX_GRAZE_LOW, PARALLAX_GRAZE_HIGH, ndotv);
+@if(HIDE_SURFACE) {
+    if params.diffuse.w == 4.0 {
+        graze = smoothstep(PARALLAX_HIDE_GRAZE_LOW, PARALLAX_HIDE_GRAZE_HIGH, ndotv);
+    }
+}
+    let fade = (1.0 - smoothstep(maps.parallax.z, maps.parallax.w, dist)) * graze;
     if fade <= 0.001 {
         return uv;
     }
