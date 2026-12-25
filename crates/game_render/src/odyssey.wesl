@@ -1059,8 +1059,8 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
     }
 }
 }
-@if(ENHANCED_LIGHTING || WATER_SURFACE) {
     var squeeze = 0.0;
+@if(ENHANCED_LIGHTING || WATER_SURFACE) {
     var dp1 = vec3<f32>(0.0);
     var dp2 = vec3<f32>(0.0);
     var duv1 = vec2<f32>(0.0);
