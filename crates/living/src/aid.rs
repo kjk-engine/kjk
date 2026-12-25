@@ -82,7 +82,8 @@ impl Day<'_> {
     }
 
     /// Which way `actor` faces when it falls on its back: as it stands now,
-    /// or as little round as it takes to have room behind it.
+    /// or as little round as it takes to have room behind it, and room for
+    /// somebody to kneel down beside it if there is any.
     pub fn falls(&self, actor: usize) -> f32 {
         const ROUND: [f32; 7] = [0.0, 25.0, -25.0, 50.0, -50.0, 75.0, -75.0];
         /// The head comes to lie so far (metres) from a wall at least, and so
@@ -93,14 +94,17 @@ impl Day<'_> {
         /// how high up.
         const FALLS: [f32; 3] = [0.2, 0.1, 0.7];
         let body = self.body(actor);
-        (ROUND.iter().map(|round| body.yaw + round))
-            .find(|&yaw| {
-                let ends = self.behind(actor, yaw, HEAD + SPARE);
-                self.free_between(body.at_floor(), ends, FALLS)
-                    && ![CHEST, HEAD]
-                        .iter()
-                        .any(|&far| self.occupied(actor, self.behind(actor, yaw, far), ALONE))
-            })
+        let room = |yaw: &f32| {
+            let ends = self.behind(actor, *yaw, HEAD + SPARE);
+            self.free_between(body.at_floor(), ends, FALLS)
+                && ![CHEST, HEAD]
+                    .iter()
+                    .any(|&far| self.occupied(actor, self.behind(actor, *yaw, far), ALONE))
+        };
+        let falls = || (ROUND.iter().map(|round| body.yaw + round)).filter(room);
+        falls()
+            .find(|&yaw| self.beside_fallen(actor, actor, yaw).is_some())
+            .or_else(|| falls().next())
             .unwrap_or(body.yaw)
     }
 
@@ -202,8 +206,9 @@ impl Day<'_> {
     /// Whoever helps `other`, or is on the way to them.
     fn helper(&self, other: usize) -> Option<usize> {
         let id = self.body(other).id;
-        (0..self.actors.len())
-            .find(|&actor| self.doing(actor) == Doing::Help && self.actors[actor].person.of == id)
+        (0..self.actors.len()).find(|&actor| {
+            self.doing(actor) == Doing::Help && self.actors[actor].person.minded == id
+        })
     }
 
     /// Whether `actor` is one to help `other`: it is not afraid, nobody else
@@ -228,7 +233,7 @@ impl Day<'_> {
             && self.can_be_helped(other)
             && !(self.bodies.iter())
                 .any(|body| body.dangerous() && body.party && body.way(lies.at).0 < BESIDE)
-            && self.beside_fallen(actor, other).is_some()
+            && self.beside_fallen(actor, other, lies.yaw).is_some()
     }
 
     /// Whether `other` lies still, and not since a moment ago.
@@ -237,10 +242,10 @@ impl Day<'_> {
         self.is_down(other) && self.now >= self.actors[other].person.since + SINCE
     }
 
-    /// Where `actor` kneels down beside `other`: at the chest of somebody who
-    /// lies on the back, with the head away from where the body faces, or
-    /// lower where a table or a wall is in the way.
-    fn beside_fallen(&self, actor: usize, other: usize) -> Option<Beside> {
+    /// Where `actor` kneels down beside `other`, who lies on the back with the
+    /// head away from `yaw`: at the chest, or lower where a table or a wall is
+    /// in the way.
+    fn beside_fallen(&self, actor: usize, other: usize, yaw: f32) -> Option<Beside> {
         /// How far (metres) behind the point the body is at that is, from the
         /// chest down to the hip, and how far from it one kneels.
         const ALONG: [f32; 5] = [CHEST, 0.45, 0.3, 0.15, 0.0];
@@ -248,10 +253,10 @@ impl Day<'_> {
         /// How far (metres) to the sides, and from how high up to how high up
         /// the arms reach over to them.
         const ARMS: [f32; 3] = [0.15, 0.25, 0.7];
-        let (sin, cos) = math::sin_cos_deg(self.body(other).yaw);
+        let (sin, cos) = math::sin_cos_deg(yaw);
         // The side from which the head lies to the left, as in `aid_loop`.
         let points = ALONG.into_iter().flat_map(|along| {
-            let [x, y, z] = self.behind(other, self.body(other).yaw, along);
+            let [x, y, z] = self.behind(other, yaw, along);
             [-ASIDE, ASIDE].map(|aside| [x - sin * aside, y + cos * aside, z])
         });
         let places = points.filter_map(|kneels| {
@@ -280,7 +285,7 @@ impl Day<'_> {
     fn goes_to_help(&mut self, actor: usize, other: usize) {
         /// How long (ms) the way there may take.
         const COMES: u64 = 15_000;
-        let Some(beside) = self.beside_fallen(actor, other) else {
+        let Some(beside) = self.beside_fallen(actor, other, self.body(other).yaw) else {
             return;
         };
         let (now, id) = (self.now, self.body(other).id);
@@ -290,7 +295,6 @@ impl Day<'_> {
         let person = self.person(actor);
         person.leaves();
         person.begin(Doing::Help, now, COMES);
-        person.of = id;
         person.minded = id;
         person.tries = GOES;
         self.heads_for(actor, beside.from);
@@ -302,11 +306,15 @@ impl Day<'_> {
         const RUNS: f32 = 4.0;
         /// Nearer (metres) than this one is there.
         const THERE: f32 = 0.04;
+        /// So long (ms) after the start the last walk of the helper, which may
+        /// have found no way, is over.
+        const SETS_OUT: u64 = 300;
         /// So long (ms) before the helper the other one begins to get up.
         const RISES_FIRST: u64 = 1_800;
         let person = self.actors[actor].person;
         let body = self.body(actor).clone();
-        let other = self.with_id(person.of).filter(|&other| self.lies(other));
+        // Not `of`, which is whoever frightened it last.
+        let other = (self.with_id(person.minded)).filter(|&other| self.lies(other));
         match (person.tries, other) {
             (GOES | STEPS_IN | TURNS, None) => {
                 self.halt(actor);
@@ -322,7 +330,7 @@ impl Day<'_> {
             }
             (GOES, Some(other)) => {
                 let left = body.way(person.to).0;
-                let beside = self.beside_fallen(actor, other);
+                let beside = self.beside_fallen(actor, other, self.body(other).yaw);
                 let over = beside.filter(|beside| {
                     left <= ARRIVES * 1.6 || self.steps_over(actor, body.at_floor(), beside.kneels)
                 });
@@ -330,9 +338,12 @@ impl Day<'_> {
                     self.halt(actor);
                     let person = self.person(actor);
                     (person.tries, person.to) = (STEPS_IN, kneels);
-                } else if body.stuck || self.now >= person.until {
+                } else if body.stuck && self.now >= person.since + SETS_OUT
+                    || self.now >= person.until
+                {
+                    // No way there. It looks on, and may try again after that.
                     self.halt(actor);
-                    self.stand(actor, [0.5, 1.5]);
+                    self.looks_on(actor, other, &["listen"]);
                 } else {
                     self.goes_on_to(actor, left > RUNS);
                 }
