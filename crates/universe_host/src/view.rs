@@ -4,11 +4,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use net::session::places;
 use sim::interest::{AddedInterest, Doors, SeatInterest};
 use sim::notice::Notice;
 use sim::{
-    CellFrame, CellId, CellKind, CellWorld, Checkpoint, DeferredModEvent, InternId, Portal, Seat,
-    SimId, Snapshot, Universe,
+    CellFrame, CellId, CellKind, CellWorld, Checkpoint, DeferredModEvent, InGalaxy, InternId,
+    Portal, Seat, SimId, Snapshot, Universe,
 };
 
 /// Whom a host asks about.
@@ -56,6 +57,9 @@ pub struct UniverseView {
     pub departing: Vec<(SimId, u16)>,
     /// The portals that each player's character can go through now.
     pub gates: BTreeMap<Seat, Vec<u32>>,
+    /// Where the cells with a player's character are in the galaxy (`Universe::in_galaxy`).
+    /// They are read as often as the server tells them (`net::session::places::EVERY`).
+    pub places: BTreeMap<CellId, InGalaxy>,
     /// The cells of each player, when they were wanted.
     pub interest: Option<Vec<SeatInterest>>,
     /// The cells with the character of a seat, also of a seat without a player
@@ -73,6 +77,25 @@ pub struct UniverseView {
     pub events: Vec<DeferredModEvent>,
     /// The copy, when it was wanted.
     pub copy: Option<Box<Checkpoint>>,
+}
+
+/// Where the cells with the characters of `seats` are in the galaxy, in a tick in which the
+/// server tells it.
+fn places(
+    universe: &Universe,
+    snapshots: &BTreeMap<CellId, Arc<Snapshot>>,
+    seats: &[Seat],
+) -> BTreeMap<CellId, InGalaxy> {
+    let is_told = |snapshot: &Arc<Snapshot>| snapshot.tick.is_multiple_of(places::EVERY);
+    if !snapshots.values().next().is_some_and(is_told) {
+        return BTreeMap::new();
+    }
+    let cells: BTreeSet<CellId> = (seats.iter())
+        .filter_map(|seat| universe.seat_cell(*seat))
+        .collect();
+    (cells.into_iter())
+        .filter_map(|cell| Some((cell, universe.in_galaxy(cell)?)))
+        .collect()
 }
 
 /// Reads views, one after the other.
@@ -131,6 +154,7 @@ impl Viewer {
             gates: (asks.seats.iter())
                 .map(|seat| (*seat, doors.gates(*seat, snapshots)))
                 .collect(),
+            places: places(universe, snapshots, &asks.seats),
             interest: interest.then(|| asks.seats.iter().map(of_seat).collect()),
             inhabited,
             without: (asks.seats.iter().copied())

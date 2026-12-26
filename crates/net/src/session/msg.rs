@@ -49,6 +49,8 @@
 //!  26 to 28, 30 to 32   a session with several active cells (`cells_msg`)
 //!  33 SeatContacts contacts             (host to client: what the sensors
 //!                of the player's craft have found, `contacts`)
+//!  34 SeatPlace  place                (host to client: where the cell of the
+//!                player's character is in the galaxy, `places`)
 //!  29 CellSnapshot cell varint, epoch u16, tick varint, part varint,
 //!                parts varint, bytes   (host to client: a snapshot too
 //!                large for 3, in parts: `parts`)
@@ -126,6 +128,7 @@ const CELL_DEACTIVATE: u8 = 30;
 const CELL_ACTION: u8 = 31;
 const CELL_NOTICE: u8 = 32;
 const SEAT_CONTACTS: u8 = 33;
+const SEAT_PLACE: u8 = 34;
 
 /// Maximum payload bytes accepted in one notice inside `Message::ModNotices`.
 pub const MAX_MOD_NOTICE_PAYLOAD: usize = 256;
@@ -387,6 +390,8 @@ pub enum Message<'a> {
     CellNotice(CellNotice<'a>),
     /// What the sensors of the player's craft have found (host to client).
     SeatContacts(SeatContacts),
+    /// Where the cell of the player's character is in the galaxy (host to client).
+    SeatPlace(sim::InGalaxy),
 }
 
 impl Message<'_> {
@@ -558,6 +563,10 @@ impl Message<'_> {
                 out.push(SEAT_CONTACTS);
                 contacts.put(out);
             }
+            Message::SeatPlace(place) => {
+                out.push(SEAT_PLACE);
+                super::places::put(place, out);
+            }
         }
     }
 
@@ -710,6 +719,7 @@ impl Message<'_> {
             CELL_ACTION => Message::CellAction(CellAction::read(&mut input)?),
             CELL_NOTICE => Message::CellNotice(CellNotice::read(&mut input)?),
             SEAT_CONTACTS => Message::SeatContacts(SeatContacts::read(&mut input)?),
+            SEAT_PLACE => Message::SeatPlace(super::places::read(&mut input)?),
             got => {
                 return Err(WireError::Kind {
                     what: "message",
@@ -726,7 +736,7 @@ impl Message<'_> {
 pub(super) fn can_be_of_a_cell(kind: u8) -> bool {
     matches!(
         kind,
-        SCREEN | SOUND | EXPLOSION | MOD_NOTICES | SEAT_CONTACTS
+        SCREEN | SOUND | EXPLOSION | MOD_NOTICES | SEAT_CONTACTS | SEAT_PLACE
     )
 }
 

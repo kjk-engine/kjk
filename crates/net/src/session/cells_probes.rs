@@ -114,18 +114,24 @@ fn cells(rng: &mut SimRng, count: usize) -> Vec<CellId> {
 
 fn place(rng: &mut SimRng) -> CellPlace {
     match rng.below(3) {
-        0 => CellPlace::Module(InstallRequest {
+        2 => CellPlace::Space {
+            like: yes(rng).then(|| Box::new(with_files(rng))),
+        },
+        _ => with_files(rng),
+    }
+}
+
+/// A module or a record.
+fn with_files(rng: &mut SimRng) -> CellPlace {
+    match yes(rng) {
+        true => CellPlace::Module(InstallRequest {
             game: text(rng),
             module: text(rng),
             arrival: text(rng),
             seats: rng.next_u32() as u8,
             players: rng.next_u32() as u8,
         }),
-        1 => CellPlace::Record(text(rng)),
-        _ => CellPlace::Space {
-            system: text(rng),
-            sector: std::array::from_fn(|_| signed(rng)),
-        },
+        false => CellPlace::Record(text(rng)),
     }
 }
 
@@ -236,9 +242,28 @@ fn contacts(rng: &mut SimRng) -> SeatContacts {
     }
 }
 
-/// A message that can be inside message 32: type 11, 12, 15, 24 or 33.
+/// A place in the galaxy.
+fn spot(rng: &mut SimRng) -> sim::InGalaxy {
+    let mut axes = || std::array::from_fn(|_| number(rng) as i64);
+    let at = axes();
+    let spot = match rng.below(3) {
+        0 => None,
+        1 => Some(space_api::Spot::Between(at)),
+        _ => Some(space_api::Spot::In {
+            system: sim::InternId(number(rng)),
+            at_mm: at,
+        }),
+    };
+    sim::InGalaxy {
+        spot,
+        rot: sim::DetQuat::nearest([0.0, 0.6, 0.0, 0.8]),
+        galaxy_ms: number(rng),
+    }
+}
+
+/// A message that can be inside message 32: type 11, 12, 15, 24, 33 or 34.
 fn notice(rng: &mut SimRng) -> Message<'static> {
-    match rng.below(5) {
+    match rng.below(6) {
         0 => Message::Screen(sim::notice::Screen::MessageBox {
             strref: number32(rng) as i32,
         }),
@@ -249,6 +274,7 @@ fn notice(rng: &mut SimRng) -> Message<'static> {
             std::array::from_fn(|_| rng.range(-500.0, 500.0)),
         )),
         3 => Message::SeatContacts(contacts(rng)),
+        4 => Message::SeatPlace(spot(rng)),
         _ => Message::ModNotices {
             tick: number(rng),
             epoch: epoch(rng),
@@ -473,12 +499,12 @@ const KINDS: [Kind; 3] = [
         read: |bytes| {
             let message = Message::decode(bytes).ok()?;
             let small = match &message {
-                Message::CellPrepare(prepare) => match &prepare.place {
-                    CellPlace::Module(request) => {
+                Message::CellPrepare(prepare) => match prepare.place.files() {
+                    Some(CellPlace::Module(request)) => {
                         small_texts(&[&request.game, &request.module, &request.arrival])
                     }
-                    CellPlace::Record(key) => small_texts(&[key]),
-                    CellPlace::Space { system, .. } => small_texts(&[system]),
+                    Some(CellPlace::Record(key)) => small_texts(&[key]),
+                    Some(CellPlace::Space { .. }) | None => true,
                 },
                 Message::CellActivate(activate) => activate.portals.len() <= MAX_GATES,
                 Message::CellNotice(notice) => can_be_inside(&notice.message),
@@ -774,6 +800,7 @@ fn can_be_inside(message: &Message<'_>) -> bool {
             | Message::Explosion(_)
             | Message::ModNotices { .. }
             | Message::SeatContacts(_)
+            | Message::SeatPlace(_)
     )
 }
 

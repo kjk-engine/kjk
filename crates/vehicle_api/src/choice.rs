@@ -11,6 +11,7 @@ use std::sync::Arc;
 use sim_world::craft::{Cargo, Choice, CraftSystems};
 
 use crate::catalog::{PilotDef, VehicleCatalog};
+use crate::pilot::PilotRules;
 
 /// How a fight stands for one ship.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -54,7 +55,7 @@ pub trait ChoiceModel: Send + Sync {
 }
 
 /// What the pilots of `asked` choose. Each [`ChoiceModel`] gets all of its pilots at once.
-pub fn choices(asked: &[ChoiceAsk<'_>]) -> Vec<Choice> {
+pub fn choices(asked: &[ChoiceAsk<'_>], rules: &PilotRules) -> Vec<Choice> {
     let mut of_models: BTreeMap<&str, (&Arc<dyn ChoiceModel>, Vec<usize>)> = BTreeMap::new();
     for (nth, ask) in asked.iter().enumerate() {
         if let Some(model) = &ask.pilot.choices {
@@ -75,7 +76,10 @@ pub fn choices(asked: &[ChoiceAsk<'_>]) -> Vec<Choice> {
     }
     (chosen.into_iter().zip(asked))
         .map(|(choice, ask)| {
-            choice.unwrap_or_else(|| ask.pilot.model.decide(&ask.pilot.numbers, &ask.now))
+            choice.unwrap_or_else(|| {
+                let pilot = ask.pilot;
+                pilot.model.decide(&pilot.numbers, rules, &ask.now)
+            })
         })
         .collect()
 }

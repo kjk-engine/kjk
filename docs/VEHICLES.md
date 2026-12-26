@@ -46,11 +46,49 @@ handling record for air, as the courier does.
 | Right Hand | | Order your squad to stay where it is |
 | Power Wheel | | Let the ship fly on by itself to where you look, or end its order |
 | Saber Style | | Let the ship keep one of its sides to the target. Each further press takes the next side. |
+| Swap to previous interaction, Swap to next interaction | | Choose where the ship flies to, in a game with travel |
+| Switch party leader | | Set out for the chosen place, in a game with travel |
 | Security, held for one second | | Leave the ship in an escape pod |
 
 In a vehicle with more than six seats the keys 7 to 10 change to those seats first. The
 lines at the bottom of the screen show the keys of the parts, when each part is ready
 again, how the power is shared, and which parts do not work.
+
+### Travel to other places
+
+`kjk play --stage space` plays the stage alone, and no ship can leave it. These two
+commands start a game in which ships can leave it:
+
+```
+kjk net host-space
+kjk join 127.0.0.1
+```
+
+The first one is only in a build with the checks (`cargo kjk-probes`). It hosts the space stage
+and shows no picture. Each player needs a game of their
+own, which the second one starts. With `--lan`, players on other computers can join too.
+
+The space stage then counts as an area of the station that is beside it. It has a landing
+field next to the pad with four landing places. The pilot of a ship chooses an order with the
+keys for the previous and the next interaction, which are the comma and the period on a
+keyboard. The key that switches the party leader gives the order, which is Tab on a keyboard.
+While nothing is chosen, this key still switches the leader.
+
+- A ship in the area can take off. It comes out in open space beside the station.
+- A ship in space can land at the nearest planet or station. It can fly fast to every planet,
+  moon and station of the star system, or straight ahead. It can jump to
+  the 20 nearest star systems.
+- A ship that prepares for a journey or flies fast can stop.
+
+When the ship cannot go there, the player reads why. For example, a ship has to fly away from
+a planet before it can jump. The crew stays in its seats during the whole journey.
+
+The console command `voyage` gives the same orders. Examples are `voyage launch`,
+`voyage cruise halvane_waystation` and `voyage stop`.
+
+With `--no-traffic` no other ships fly through the star systems. With `--record` the host
+keeps recordings of the last hour in its run folder. `kjk net host-space` cannot save the
+game. It was tried out only in checks without a picture so far.
 
 The console command `vehicle courier regular` calls a second courier with an enemy
 pilot. The command `refit courier_scout` gives the courier that you sit in other parts.
@@ -711,7 +749,10 @@ when. A pilot whose record has none of them fights until its ship is out of acti
 | `drops_cargo` | With `yes` a pilot who gives up throws the cargo away, so that the enemies stop to take it. |
 | `yield_hull_share` | A pilot who gives up and cannot get away surrenders when less than this share of the hull is left. |
 
-A pilot who gives up flees when its ship is fast enough to get away. The enemies leave a
+A pilot who gives up flees when its ship is fast enough to get away. It needs at least 95%
+of the speed of its fastest enemy for that. A pilot who flees comes back when the hull and
+the odds are 1.25 times as high as in the two fields above. These numbers are the same for all
+pilots. They are in the section `choices` of `data/rules/vehicles.toml`. The enemies leave a
 ship alone that has surrendered. kjk has the pilots `kjk.vehicles:pilot/trader`,
 `kjk.vehicles:pilot/raider` and `kjk.vehicles:pilot/patrol`, which decide like this. The
 pilot `kjk.vehicles:pilot/regular` never gives up.
@@ -1066,8 +1107,9 @@ The game writes these values for layouts and view mods. On foot only
 | `vehicle_handling` | The models `hover`, `wheeled`, `walker`, `rail`, `atmosphere` and `space`. |
 | `vehicle_ai` | The AI pilots `fighter` and `captain`, and `helm`, which carries out orders. |
 | `vehicle_builtin` | The vehicles of kjk as records, and the registration of the models with `EngineBuilder`. |
+| `content_catalog` | The check of the records of the program and of all mods, and the catalogue of vehicles that is made from them. |
 | `game_vehicles` | The models of vehicles and their parts, their riders, the shots of their guns, the lines and marks on the screen, and the values above. |
-| `vehicle_probes` | The checks `seats`, `hover`, `wheels and legs`, `mounts`, `dunes`, `ships`, `ships in air`, `docks`, `forced docks`, `escape pods`, `a raid`, `ramps`, `baked shapes`, `voyage`, `travel`, `landing`, `six travellers`, `two universes`, `jumps between servers`, `new players`, `saved universes`, `traffic`, `traffic near a player`, `raids near a player`, `points of interest`, `vehicle guns`, `fair hits`, `shields and armour`, `vehicle events`, `part functions`, `vehicles of mods`, `space objects`, `scripts and vehicles`, `mods and AI pilots`, `mods and space`, `sensors`, `missiles`, `parts and power`, `vehicle editor`, `vehicle pilots`, `choices of pilots`, `simple detail`, `quick fights`, `turrets`, `crews and repairs`, `helm`, `squads`, `ship fights`, `space cells`, `vehicle network`, `vehicle crew`, `a crew in a fight`, `docking as a group`, `six pilots` and `mod vehicles` of `kjk sim probes`. |
+| `vehicle_probes` | The checks `seats`, `hover`, `wheels and legs`, `mounts`, `dunes`, `ships`, `ships in air`, `docks`, `forced docks`, `escape pods`, `a raid`, `ramps`, `baked shapes`, `voyage`, `travel`, `landing`, `six travellers`, `two universes`, `jumps between servers`, `new players`, `saved universes`, `traffic`, `traffic near a player`, `raids near a player`, `points of interest`, `vehicle guns`, `fair hits`, `shields and armour`, `vehicle events`, `part functions`, `vehicles of mods`, `space objects`, `scripts and vehicles`, `mods and AI pilots`, `mods and space`, `sensors`, `missiles`, `parts and power`, `vehicle editor`, `vehicle pilots`, `choices of pilots`, `simple detail`, `quick fights`, `large battles`, `engine parts`, `turrets`, `crews and repairs`, `helm`, `squads`, `ship fights`, `space cells`, `vehicle network`, `vehicle crew`, `a crew in a fight`, `docking as a group`, `six pilots` and `mod vehicles` of `kjk sim probes`. |
 
 `crates/sim` has the seats (`world/craft_seats.rs`), the stages
 (`world/craft_stages.rs`), the guns (`world/craft_guns.rs`), what a shot can meet
@@ -1213,6 +1255,18 @@ The simulation chooses these ships anew in every tick, and no saved game contain
 choice. The numbers are in the section `detail` of `data/rules/vehicles.toml`. A Rust
 crate can choose the ships in another way with the trait `DetailPolicy`, and a mod with a WASM module
 can do it with `[space.detail]`.
+
+Three shortcuts make a battle faster and do not change what happens in it. The check
+`large battles` compares each of them with the slow way.
+
+- In every tick, each ship looks for others that it could run into. The hulls of all ships
+  are sorted along one axis for this, so a ship tests only the ones that are close to it on
+  that axis (`world/craft_hulls.rs`).
+- The AI pilots, the gunners and the turrets need to know what the parts of each ship can
+  do. The simulation keeps this from tick to tick, and works it out again for a ship whose
+  parts have changed (`world/craft_fittings.rs`).
+- The missiles that follow a ship are in a sorted list, so a pilot finds the nearest one
+  behind the ship without a look at all others.
 
 ### Many ships in one star system
 

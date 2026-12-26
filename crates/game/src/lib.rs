@@ -125,8 +125,10 @@ mod gait;
 pub mod gait_probes;
 pub mod going_view;
 mod gpu_load;
-mod space_arena;
+pub mod space_arena;
 mod space_sky;
+pub mod space_trips;
+mod space_view;
 pub use gpu_load::{GpuLoad, gpu_pressure_bps, set_test_gpu_pressure_bps_override};
 pub mod graphics_guard;
 pub mod grapple_view;
@@ -998,8 +1000,19 @@ pub fn join_session(
             )
         })
         .map_err(|error| format!("join: {error}"))?;
-    let (stage, arrive, seats, players, announced) = match &joining.begins {
-        net_join::Begins::Module(install) | net_join::Begins::Cell(_, install) => {
+    use net::session::cells_msg::CellPlace;
+    let place = match &joining.begins {
+        net_join::Begins::Module(install) => Ok(install),
+        net_join::Begins::Stage(name) => Err(name.clone()),
+        // A record is a stage. The host of a ship's inside sends none that a game can load.
+        net_join::Begins::Cell(_, place) => match place.files() {
+            Some(CellPlace::Module(install)) => Ok(install),
+            Some(CellPlace::Record(name)) => Err(name.clone()),
+            Some(CellPlace::Space { .. }) | None => return Err(net_cells::CANNOT_LOAD.into()),
+        },
+    };
+    let (stage, arrive, seats, players, announced) = match place {
+        Ok(install) => {
             let request = net_join::planned(install);
             let players = Some(request.players);
             let game = Game::from_key(&install.game);
@@ -1011,7 +1024,7 @@ pub fn join_session(
                 game,
             )
         }
-        net_join::Begins::Stage(name) => (name.clone(), None, joining.seats, None, None),
+        Err(stage) => (stage, None, joining.seats, None, None),
     };
     // The session plays the profile of the host's game, with the mods that
     // need Jedi Academy exactly when the host's session has Jedi Academy.

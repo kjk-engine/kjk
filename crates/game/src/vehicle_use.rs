@@ -59,7 +59,7 @@ use bevy::prelude::*;
 use mod_abi::view_vehicle::{CRAFT_CAMERA_M, CRAFT_CAMERA_REACHES, CraftCamera, camera_axes};
 use session::mod_hooks::ResolvedModInput;
 use session::view_vehicles::Known;
-use sim::action::{Action, HelmOrder, HelmSide, WingOrder};
+use sim::action::{Action, HelmOrder, HelmSide, TravelOrder, WingOrder};
 use sim::craft::{Course, CraftBody, CraftState, Helm, vehicle_buttons};
 use sim::travel::Travel;
 use sim::{Command, DetQuat, InternId, SimId, Snapshot, VehicleAxes, buttons};
@@ -75,6 +75,7 @@ use crate::profile::ActiveRules;
 use crate::scripted_input::ScriptedPlayInput;
 use crate::settings::Action as Key;
 use crate::sim_host::{Look, OwnSeat, OwnView, PresentedSnapshot, SceneSwap, look_view_angles};
+use crate::space_trips;
 use crate::vehicle_shots::DrawnShots;
 
 /// How fast the nose turns to where the player looks. When it is one degree
@@ -172,6 +173,10 @@ pub const WING_KEYS: [(Key, WingOrder); 4] = [
 /// player looks, or ends the order that it has. With the second one it keeps its left side
 /// to the target, and with each further press the next side.
 pub const HELM_KEYS: [Key; 2] = [Key::Wheel, Key::SaberStyle];
+
+/// The keys that choose where the ship flies to, back and on, and the key that gives the
+/// chosen order. The last one changes the leader of the party while nothing is chosen.
+pub const TRIP_KEYS: [Key; 3] = [Key::PreviousInteraction, Key::NextInteraction, Key::Leader];
 
 /// The key that uses an object in space, such as a cargo capsule.
 pub const OBJECT_KEY: Key = Key::DuelAltAttack;
@@ -297,6 +302,10 @@ pub struct VehicleUse {
     /// How the view of a ship is turned while a joystick steers it, and shortly
     /// after that.
     leans: Option<Quat>,
+    /// How many orders for a journey the pilot can choose from now (`space_trips`).
+    pub trips: usize,
+    /// The one that is chosen.
+    pub trip: Option<TravelOrder>,
     /// Where a mod wants the camera in this frame (`kjk.view_vehicle@1`).
     pub(crate) mod_camera: Option<CraftCamera>,
 }
@@ -522,7 +531,8 @@ pub(crate) fn shown(
         known: &known,
         rules,
         poses: &poses.collect(),
-        galaxy: crate::space_arena::in_galaxy(&swap.level),
+        galaxy: (joined.and_then(|own| Some(own.place?.now(snapshot.time_ms))))
+            .or_else(|| crate::space_arena::in_galaxy(&swap.level)),
         words: std::sync::Arc::new(move |name| text_of(name, resolver.as_deref())),
     };
     look.view()
@@ -656,6 +666,15 @@ fn take_keys(
     let ejected_s = std::mem::take(&mut used.eject_held_s);
     used.flight = Flight::default();
     used.repair = None;
+    let trips = now.filter(|now| now.commands).zip(own.as_ref());
+    let trips = trips.and_then(|(now, own)| {
+        let place = own.place?.now(snapshot.time_ms);
+        let level = &swap.level;
+        Some(space_trips::choices(level, &place, now.travel.as_ref()))
+    });
+    let trips = trips.unwrap_or_else(Vec::new);
+    used.trips = trips.len();
+    used.trip = used.trip.filter(|trip| trips.contains(trip));
     let Some(now) = now else {
         (used.by_stick, used.leans) = (false, None);
         if let (Some(body), Some(book)) = (snapshot.standing(seat.0), book)
@@ -715,6 +734,22 @@ fn take_keys(
         && leads_wing(snapshot, now.vehicle)
     {
         outgoing.0.push(Action::OrderWing(order));
+    }
+    let [back, on, go] = TRIP_KEYS;
+    if !trips.is_empty() {
+        let step = i8::from(actions.pressed(on)) - i8::from(actions.pressed(back));
+        if step != 0 {
+            used.trip = space_trips::turned(&trips, used.trip, step);
+        }
+        for key in [back, on] {
+            actions.set_held(key, false);
+            actions.clear_pressed(key);
+        }
+    }
+    if let (Some(trip), Some(outgoing), true) = (used.trip, &mut outgoing, actions.pressed(go)) {
+        outgoing.0.push(Action::OrderTravel(trip));
+        used.trip = None;
+        actions.clear_pressed(go);
     }
     if let (Some(order), Some(outgoing)) = (ordered, &mut outgoing) {
         outgoing.0.push(Action::OrderHelm(order));

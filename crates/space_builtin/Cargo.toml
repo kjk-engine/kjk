@@ -10,12 +10,12 @@ description = "Adds the star system and the generator that come with kjk to an e
 # `rules::audit::FIREWALLS` lists what this crate may depend on. Its checks are
 # in the crate `vehicle_probes`.
 [dependencies]
+content_catalog.workspace = true
 record.workspace = true
 serde_json.workspace = true
 sim_world.workspace = true
 space_api.workspace = true
 space_core.workspace = true
-vehicle_api.workspace = true
 
 [lints]
 workspace = true

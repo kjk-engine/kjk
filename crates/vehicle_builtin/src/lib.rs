@@ -4,14 +4,15 @@
 //! `vehicle_handling`, the pilots of `vehicle_ai`, and the vehicles themselves.
 //! They are records like those of a mod, and a mod can change every field of
 //! them. A project can add its own records to the same registry
-//! (`EngineBuilder::registry::<ContentRecords>`). [`catalog`] checks the records of
-//! kjk and of the mods together and makes the vehicles of a level from them
+//! (`EngineBuilder::registry::<ContentRecords>`). The crate `content_catalog` checks the
+//! records of kjk and of the mods together and makes the vehicles of a level from them
 //! (`sim::Level::with_vehicles`).
 
-use record::{ContentRecords, RecordProblem, catalog_of, own_records};
+use record::{ContentRecords, own_records};
 use sim_world::engine::{EngineBuilder, EngineError, NativePlugin};
-use vehicle_api::records::schemas;
-use vehicle_api::{CatalogError, VehicleCatalog, VehicleEngine, VehicleModels, shapes};
+use vehicle_api::{VehicleEngine, VehicleModels};
+
+pub use content_catalog::vehicles as catalog;
 
 /// The owner in the ids of the records of this crate.
 pub const OWNER: &str = "kjk.vehicles";
@@ -264,32 +265,4 @@ pub fn models() -> VehicleModels {
 /// (`RecordDB::content_over`).
 pub fn records() -> Result<ContentRecords, String> {
     own_records(OWNER, &FILES)
-}
-
-/// Checks every record of the kinds in `vehicle_api::records::schemas`, and makes
-/// the catalog from them. All problems are reported, and not only the first one.
-pub fn catalog(
-    records: &ContentRecords,
-    models: &VehicleModels,
-) -> Result<VehicleCatalog, Vec<RecordProblem>> {
-    let kinds = schemas().map(|(kind, _)| kind);
-    let files = (records.files().iter()).map(|(name, bytes)| (name.as_str(), &**bytes));
-    let shapes =
-        shapes(files).map_err(|errors| errors.into_iter().map(broken_file).collect::<Vec<_>>())?;
-    catalog_of(records, &kinds, |read| {
-        let read = read.iter().map(|(id, json)| (id.as_str(), json));
-        VehicleCatalog::build(read, models, &shapes)
-    })
-}
-
-/// The problem with a file of a mod. Its name is one such as
-/// `my_mod:collision/station`.
-fn broken_file(error: CatalogError) -> RecordProblem {
-    let (mod_id, file) = error.record.split_once(':').unwrap_or(("", &error.record));
-    RecordProblem {
-        mod_id: mod_id.into(),
-        file: file.into(),
-        line: None,
-        error,
-    }
 }

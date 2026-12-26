@@ -370,19 +370,19 @@ pub fn run(args: &[String]) -> Result<(), String> {
         &[
             "--no-default-features",
             "--features",
-            "wasm-mods,script-mods,combat-action,combat-rtwp,editor_tools,fsr,relay",
+            "wasm-mods,script-mods,combat-action,combat-rtwp,space,vehicles,editor_tools,fsr,relay",
         ]
     } else if dlss {
         &[
             "--no-default-features",
             "--features",
-            "wasm-mods,script-mods,combat-action,combat-rtwp,dlss,fsr,relay",
+            "wasm-mods,script-mods,combat-action,combat-rtwp,space,vehicles,dlss,fsr,relay",
         ]
     } else {
         &[
             "--no-default-features",
             "--features",
-            "wasm-mods,script-mods,combat-action,combat-rtwp,fsr,relay",
+            "wasm-mods,script-mods,combat-action,combat-rtwp,space,vehicles,fsr,relay",
         ]
     };
     // Each program of the package and the features it is built (and its

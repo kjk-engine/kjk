@@ -145,6 +145,8 @@ mod gui_verbs;
 #[cfg(feature = "probes")]
 mod mod_event_probes;
 #[cfg(feature = "probes")]
+mod net_host_space_probes;
+#[cfg(feature = "probes")]
 mod power_registry_probes;
 #[cfg(feature = "probes")]
 mod saber_styles_probes;
@@ -211,6 +213,7 @@ probes!(
     net_codec_verb,
     net_feel_verb,
     net_host_cells_verb,
+    net_host_space_verb,
     net_margins_verb,
     net_session_verb,
     net_verbs,
@@ -2317,22 +2320,33 @@ fn launch(
     })
 }
 
-/// What this build of `kjk` consists of: its combat, its vehicles and its star
-/// systems.
+/// What this build of `kjk` consists of: its combat, its vehicles (the feature `vehicles`)
+/// and its star systems (the feature `space`).
 ///
 /// # Panics
 ///
 /// Panics when two of these crates have the same name or a record of kjk is
 /// wrong. Every start of the program would do this, so no such build is released.
 pub fn engine() -> &'static sim::Engine {
+    type Register = fn(&mut sim::EngineBuilder) -> Result<(), sim::EngineError>;
     static ENGINE: std::sync::OnceLock<sim::Engine> = std::sync::OnceLock::new();
     ENGINE.get_or_init(|| {
+        let parts: &[Register] = &[
+            combat_builtin::register,
+            faction_builtin::register,
+            #[cfg(feature = "vehicles")]
+            vehicle_builtin::register,
+            #[cfg(feature = "space")]
+            space_builtin::register,
+            #[cfg(feature = "space")]
+            space_kotor::register,
+        ];
         let mut engine = sim::EngineBuilder::new();
-        combat_builtin::register(&mut engine)
-            .and_then(|()| vehicle_builtin::register(&mut engine))
-            .and_then(|()| space_builtin::register(&mut engine))
-            .and_then(|()| faction_builtin::register(&mut engine))
-            .unwrap_or_else(|error| panic!("{error}"));
+        for register in parts {
+            if let Err(error) = register(&mut engine) {
+                panic!("{error}");
+            }
+        }
         engine.build()
     })
 }

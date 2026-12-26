@@ -1571,6 +1571,7 @@ fn populate_resources(
     world.insert_resource(super::craft_facts::OwnShip::default());
     world.insert_resource(super::craft_detail::SimpleCrafts::default());
     world.insert_resource(super::craft_detail::LastPressed::default());
+    world.insert_resource(super::craft_fittings::Fittings::default());
     world.insert_resource(super::craft_repairs::FromInside::default());
     world.insert_resource(sim_v7::classic_sim_ops());
     world.insert_resource(SeatsHeld(snapshot.seats_held));

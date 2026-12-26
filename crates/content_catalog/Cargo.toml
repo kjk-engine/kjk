@@ -1,0 +1,20 @@
+[package]
+name = "content_catalog"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Makes the checked vehicles and star systems of a level from the records of a program and of its mods."
+
+# `rules::audit::FIREWALLS` lists what this crate may depend on. It knows no crate that
+# brings vehicles or star systems, so a program can leave those out.
+[dependencies]
+record.workspace = true
+sim_world.workspace = true
+space_api.workspace = true
+vehicle_api.workspace = true
+vfs.workspace = true
+
+[lints]
+workspace = true

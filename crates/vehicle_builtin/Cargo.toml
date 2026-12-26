@@ -10,6 +10,7 @@ description = "Adds the vehicles that come with kjk to an engine."
 # `rules::audit::FIREWALLS` lists what this crate may depend on. Its checks are
 # in the crate `vehicle_probes`.
 [dependencies]
+content_catalog.workspace = true
 record.workspace = true
 sim_world.workspace = true
 vehicle_ai.workspace = true

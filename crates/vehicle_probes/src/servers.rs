@@ -75,10 +75,7 @@ struct Sky {
 impl Cells for Sky {
     fn about(&mut self, cell: CellId) -> Option<CellAbout> {
         let place = match cell {
-            SPACE => CellPlace::Space {
-                system: String::new(),
-                sector: [0; 3],
-            },
+            SPACE => CellPlace::Space { like: None },
             _ => CellPlace::Record(self.level_of("")?.name().into()),
         };
         Some(CellAbout { place, level: None })

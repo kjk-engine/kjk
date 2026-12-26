@@ -22,16 +22,17 @@ use sim_world::craft::{
 use sim_world::craft_history::CraftHistory;
 use sim_world::{Fighting, Id};
 use vehicle_api::{
-    PilotDef, PilotView, SeenCraft, SensorNumbers, VehicleCatalog, VehicleDef, apart, turned,
+    PilotDef, PilotRules, PilotView, SeenCraft, SensorNumbers, VehicleCatalog, VehicleDef, apart,
+    turned,
 };
 
 use super::craft_detail::{LastPressed, Onlookers, SimpleCrafts};
+use super::craft_fittings::Fittings;
 use super::craft_guns::most_lag;
 use super::craft_missiles::{Gunner, Locking, lock};
 use super::craft_news::CraftNews;
 use super::craft_sensors::{Afloat, look_around};
 use super::craft_sky::{Crafts, Flight, Known, Sky};
-use super::craft_systems::part_rules;
 use super::scripts::Scripts;
 use super::{Avatar, Inputs, StepReason, Streams, craft_choices, craft_squads, craft_turrets};
 use crate::action::{Action, HelmOrder};
@@ -49,6 +50,7 @@ fn each(
     (is_due, plans): (impl Fn(SimId) -> bool, bool),
     mut with: impl FnMut(&PilotDef, CraftPilot, &PilotView<'_>),
 ) {
+    let rules = PilotRules::of(&sky.rulebook.0);
     let mut others: Vec<SeenCraft<'_>> = Vec::new();
     let courses = (!plans).then(|| flight.courses());
     let (mut marks, mut found) = (Vec::new(), Vec::new());
@@ -101,9 +103,10 @@ fn each(
             &PilotView {
                 now_ms: sky.clock.time_ms,
                 numbers: &skill.numbers,
+                rules,
                 own: own.seen,
                 stats,
-                guns: own.guns,
+                guns: own.fitting.guns,
                 locked: own.locked,
                 missile_m: own.missile_m,
                 orders,
@@ -131,7 +134,7 @@ pub(super) fn vehicle_pilots(
     (physics, mut onlookers): (Res<CellPhysics>, Onlookers<'_, '_>),
     (inputs, past): (Res<Inputs>, Res<CraftHistory>),
     (mut streams, mut contacts, mut notices): (ResMut<Streams>, ResMut<Contacts>, ResMut<Notices>),
-    mut news: ResMut<CraftNews>,
+    (mut news, fittings): (ResMut<CraftNews>, ResMut<Fittings>),
     mut crafts: ParamSet<(
         Crafts<'_, '_>,
         Query<(&Id, &mut CraftPilot)>,
@@ -141,7 +144,7 @@ pub(super) fn vehicle_pilots(
     mut commands: Commands,
 ) {
     let level = sky.level.0.clone();
-    let catalog = &**level.vehicles();
+    let catalog = level.vehicles();
     let has_sensors = (crafts.p0().iter()).any(|(_, craft, ..)| {
         let vehicle = catalog.vehicle(craft.class);
         vehicle.is_some_and(|vehicle| vehicle.record.sensors_m > 0.0)
@@ -160,7 +163,7 @@ pub(super) fn vehicle_pilots(
         onlookers.clear();
         return;
     }
-    let mut flight = sky.flight(catalog, &crafts.p0());
+    let mut flight = sky.flight(catalog, fittings.into_inner(), &crafts.p0());
     onlookers.look(&flight, catalog, &sky.rulebook.0);
     let plan_ticks = sky.rulebook.0.vehicles.pilots.plan_ticks.max(1);
     let is_due = |id: SimId| (sky.clock.tick + u64::from(id.0)).is_multiple_of(plan_ticks);
@@ -174,7 +177,7 @@ pub(super) fn vehicle_pilots(
                 id: craft.seen.id,
                 body: craft.seen.body,
                 vehicle: craft.seen.vehicle,
-                senses: craft.senses,
+                senses: craft.fitting.senses,
                 is_disabled: craft.seen.is_disabled,
                 holder: craft.holder,
                 has_player,
@@ -342,9 +345,10 @@ pub(super) fn vehicle_pilots(
             }
         }
     }
+    let supply = |craft: SimId| flight.find(craft)?.fitting.supply.as_ref();
     lock(
         (&sky.clock, catalog, &past),
-        (&part_rules(book), book.vehicles.missiles.lock_loss),
+        (supply, book.vehicles.missiles.lock_loss),
         all,
         gunner,
         marks,
@@ -420,7 +424,7 @@ pub(super) fn vehicle_steer(
     mut both: ParamSet<(
         (Res<Scripts>, Query<Riders>),
         (
-            Sky<'_, '_>,
+            (Sky<'_, '_>, ResMut<Fittings>),
             (Res<Contacts>, Res<SimpleCrafts>, Res<LastPressed>),
             ParamSet<(Crafts<'_, '_>, Query<Steered, Without<CraftMissile>>)>,
         ),
@@ -428,8 +432,9 @@ pub(super) fn vehicle_steer(
 ) {
     let (scripts, people) = both.p0();
     rest(&scripts, people);
-    let (sky, (contacts, simple, last), crafts) = both.p1();
-    steer(&sky, (&contacts, &simple, &last), crafts);
+    let ((sky, fittings), (contacts, simple, last), crafts) = both.p1();
+    let fittings = fittings.into_inner();
+    steer((&sky, fittings), (&contacts, &simple, &last), crafts);
 }
 
 type Riders = (
@@ -463,7 +468,7 @@ fn rest(scripts: &Scripts, mut people: Query<'_, '_, Riders>) {
 /// the host moves only the crafts of its own player, so it carries out only the orders for
 /// their helms.
 fn steer(
-    sky: &Sky<'_, '_>,
+    (sky, fittings): (&Sky<'_, '_>, &mut Fittings),
     (contacts, simple, last): (&Contacts, &SimpleCrafts, &LastPressed),
     mut crafts: ParamSet<
         '_,
@@ -476,7 +481,7 @@ fn steer(
 ) {
     let predicting = sky.clock.reason == StepReason::Predict;
     let level = sky.level.0.clone();
-    let catalog = &**level.vehicles();
+    let catalog = level.vehicles();
     let has_helm = crafts.p1().iter().any(|(.., helm)| helm.is_some());
     let mut flies = || {
         crafts
@@ -487,7 +492,7 @@ fn steer(
     if !has_helm && (predicting || !flies() && !has_guns(catalog, &crafts.p0())) {
         return;
     }
-    let flight = sky.flight(catalog, &crafts.p0());
+    let flight = sky.flight(catalog, fittings, &crafts.p0());
     let mut steered = Vec::new();
     let by_order = |id: SimId| flight.find(id).is_some_and(|craft| craft.helm.is_some());
     let every = u32::try_from(sky.rulebook.0.vehicles.detail.steer_ticks).unwrap_or(1);

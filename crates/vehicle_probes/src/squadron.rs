@@ -19,7 +19,7 @@ use net::session::server::CellAbout;
 use sim::action::Action;
 use sim::interest::AddedInterest;
 use sim::probe::{Checks, check};
-use sim::{Command, Level, Seat, Snapshot, TickInput};
+use sim::{Command, Seat, Snapshot, TickInput};
 use sim_core::universe::CellFrame;
 use sim_core::{CellId, SimId};
 use sim_world::craft::{CraftBody, vehicle_buttons};
@@ -45,15 +45,12 @@ fn line() -> Conditions {
 
 /// The host's own cells. There is only open space, which the universe parts by
 /// itself.
-struct OneSystem(Level);
+struct OneSystem;
 
 impl Cells for OneSystem {
     fn about(&mut self, cell: CellId) -> Option<CellAbout> {
-        (cell == SPACE).then(|| CellAbout {
-            place: CellPlace::Space {
-                system: self.0.name().into(),
-                sector: [0; 3],
-            },
+        (cell == SPACE).then_some(CellAbout {
+            place: CellPlace::Space { like: None },
             level: None,
         })
     }
@@ -144,13 +141,13 @@ impl Squadron {
                 Ok(seen(&frame, &craft.ok_or("a ship has no body")?, 0).at)
             })
             .collect::<Result<_, String>>()?;
-        let levels = [(SPACE, space.clone())].into();
+        let levels = [(SPACE, space)].into();
         let mut rig = Rig::begin(Begun {
             seats: PLAYERS,
             link: line(),
             universe: drive.universe,
             levels,
-            cells: Box::new(OneSystem(space)),
+            cells: Box::new(OneSystem),
             added: AddedInterest::default(),
         });
         // It checks a session that keeps its one cell.

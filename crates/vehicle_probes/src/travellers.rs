@@ -154,10 +154,7 @@ struct Planet {
 impl Cells for Planet {
     fn about(&mut self, cell: CellId) -> Option<CellAbout> {
         let place = match cell {
-            SPACE => CellPlace::Space {
-                system: "dantooine".into(),
-                sector: [0; 3],
-            },
+            SPACE => CellPlace::Space { like: None },
             other => CellPlace::Record(self.cells.get(&other)?.1.name().into()),
         };
         Some(CellAbout { place, level: None })

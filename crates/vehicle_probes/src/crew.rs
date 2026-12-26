@@ -36,7 +36,8 @@ use sim_world::input::VehicleAxes;
 use universe_host::host::{CellChange, Cells, NewCell, Used};
 use universe_host::probes::rig::{Begun, Levels, Rig, Saved};
 use vehicle_api::{
-    GunReach, HandlingStep, Orders, PilotView, SeenCraft, Surroundings, Touch, VehicleCatalog,
+    GunReach, HandlingStep, Orders, PilotRules, PilotView, SeenCraft, Surroundings, Touch,
+    VehicleCatalog,
 };
 
 use crate::docks::{
@@ -803,6 +804,7 @@ impl Fighting {
         let view = PilotView {
             now_ms: space.time_ms,
             numbers: &self.numbers,
+            rules: PilotRules::of(&rules::RuleBook::defaults()),
             own,
             stats: &stats,
             guns: Some(GunReach {

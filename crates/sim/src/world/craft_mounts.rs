@@ -127,13 +127,21 @@ pub(super) fn saddle(world: &mut World) {
 
 /// The next `msec` milliseconds of the creature with the body `craft`. A player
 /// steers it when `steered`.
-pub(super) fn ride(craft: &mut CraftBody, mount: &MountDef, steered: bool, msec: u32) {
+pub(super) fn ride(
+    craft: &mut CraftBody,
+    mount: &MountDef,
+    steered: bool,
+    book: &rules::RuleBook,
+    msec: u32,
+) {
     let before = Riding::read(&craft.model);
     let ahead = craft.body.rot.turn_f32([1.0, 0.0, 0.0]);
     let [x, y, _] = craft.body.vel;
     let speed = x * ahead[0] + y * ahead[1];
     let control = steered.then_some(&craft.control);
-    let now = mount.ride(before, (heading_of(craft.body.rot), speed), control, msec);
+    let recovered = book.vehicles.mounts.recovered;
+    let going = (heading_of(craft.body.rot), speed);
+    let now = mount.ride(before, going, control, recovered, msec);
     if !steered {
         craft.control = ControlFrame::default();
     }

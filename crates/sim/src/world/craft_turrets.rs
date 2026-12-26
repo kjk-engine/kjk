@@ -15,10 +15,12 @@ use sim_world::Clock;
 use sim_world::contacts::Contacts;
 use sim_world::craft::{RigidState, SeatState};
 use vehicle_api::{
-    GunnerView, Prey, VehicleDef, aim_at, aimed, apart, facing, meeting, turned_towards,
+    GunnerView, HardpointDef, Prey, VehicleDef, aim_at, aimed, apart, facing, meeting,
+    turned_towards,
 };
 
-use super::craft_sky::{Barrel, Flight, Flown, Gunning, Known};
+use super::craft_fittings::Barrel;
+use super::craft_sky::{Flight, Flown, Gunning, Known};
 
 /// The steps of a full turn in `SeatState::error`.
 const STEPS_PER_DEG: f32 = 65_536.0 / 360.0;
@@ -47,10 +49,10 @@ pub(super) fn follow(
     turn(vehicle, nth, aim, wanted, msec)
 }
 
-/// The way from the gun `barrel` of a craft at `own` to `target`, and how far away
-/// that is.
-fn way_to(own: &RigidState, barrel: &Barrel<'_>, target: &RigidState) -> Option<(Vec3, f32)> {
-    let from = CraftPos::from_metres(own.point(barrel.hardpoint.record.at))?;
+/// The way from the gun at the hardpoint `gun` of a craft at `own` to `target`, and how far
+/// away that is.
+fn way_to(own: &RigidState, gun: &HardpointDef, target: &RigidState) -> Option<(Vec3, f32)> {
+    let from = CraftPos::from_metres(own.point(gun.record.at))?;
     let way = target.pos.minus(from);
     Some((way, dot(way, way).sqrt()))
 }
@@ -113,11 +115,12 @@ fn finds((flight, contacts): (&Flight<'_>, &Contacts), own: &Flown<'_>) -> Vec<V
         let far = |foe: &Flown<'_>| {
             (gunning.guns.iter())
                 .filter_map(|gun| {
-                    let (way, far) = way_to(&own.seen.body, gun, &foe.seen.body)?;
+                    let hardpoint = &own.seen.vehicle.hardpoints[gun.hardpoint];
+                    let (way, far) = way_to(&own.seen.body, hardpoint, &foe.seen.body)?;
                     let share = far / fmax(gun.reach.reach_m * record.range_share, 1.0);
                     let way = scale(way, 1.0 / fmax(far, f32::MIN_POSITIVE));
                     let way = own.seen.body.rot.inverse().turn_f32(way);
-                    (share <= 1.0 && gun.hardpoint.turned_to(way).1).then_some(share)
+                    (share <= 1.0 && hardpoint.turned_to(way).1).then_some(share)
                 })
                 .reduce(sim_core::math::fmin)
         };
@@ -128,7 +131,7 @@ fn finds((flight, contacts): (&Flight<'_>, &Contacts), own: &Flown<'_>) -> Vec<V
                     id: foe.seen.id,
                     far_share: far(foe)?,
                     attacks_us: target == Some(own.seen.id),
-                    hull_share: foe.hull_share,
+                    hull_share: foe.fitting.hull_share,
                 })
             })
             .collect()
@@ -182,9 +185,10 @@ pub(super) fn shoot(
     };
     // Where `gun` has to point, along the axes of the craft, and how far away the
     // target is.
-    let ahead = |gun: &Barrel<'_>| {
-        let (way, far) = way_to(body, gun, target)?;
-        let own = body.velocity_at(gun.hardpoint.record.at);
+    let ahead = |gun: &Barrel| {
+        let hardpoint = &vehicle.hardpoints[gun.hardpoint];
+        let (way, far) = way_to(body, hardpoint, target)?;
+        let own = body.velocity_at(hardpoint.record.at);
         let away = sim_core::math::sub(target.vel, own);
         let meets = mad(way, meeting(way, away, gun.reach.speed_m_s), away);
         let long = dot(meets, meets).sqrt();
@@ -199,13 +203,14 @@ pub(super) fn shoot(
     }
     let points = aimed(state.aim);
     let record = &gunning.gunner.record;
-    for gun in &gunning.guns {
+    for gun in gunning.guns {
         let Some((wanted, far)) = ahead(gun) else {
             continue;
         };
+        let hardpoint = &vehicle.hardpoints[gun.hardpoint];
         let (along, in_arc) = match vehicle.turns(gunning.seat) {
-            true => gun.hardpoint.turned_to(points),
-            false => (gun.hardpoint.along(), true),
+            true => hardpoint.turned_to(points),
+            false => (hardpoint.along(), true),
         };
         let has_lock = !gun.is_launcher || gunning.locked == state.prey.map(|id| (id, gun.fires));
         if in_arc

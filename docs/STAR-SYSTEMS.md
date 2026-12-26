@@ -18,8 +18,8 @@ crates" on, is for people who work on kjk.
   suns, planets and moons are where they are around the waystation.
 - Ships fly fast from one planet to another, and they jump to other star systems. This
   works only in a session whose host turned on cells in open space
-  (`Universe::set_space_lives`). The game does not do that yet, so a player cannot
-  try it out so far. The checks of kjk fly these ways.
+  (`Universe::set_space_lives`). `kjk net host-space` is such a host for the space stage
+  (`docs/VEHICLES.md`). A game that a player hosts from the menu does not do that yet.
 - `kjk mod check` checks every record and names each mistake.
 
 "What is not built yet" at the end of this page says what is missing.
@@ -372,7 +372,8 @@ ships are in one cell. The section `traffic` of the rulebook for open space has 
 numbers.
 
 Groups whose factions are enemies fight. A group attacks nobody while one of its ships has
-less than half of its hull. When no player is near, the engine works the fight out quickly. The section about fights without a player in [`VEHICLES.md`](VEHICLES.md) says
+less than half of its hull. This number and the others for these fights are in the section
+`fights` of `data/rules/space.toml`. When no player is near, the engine works the fight out quickly. The section about fights without a player in [`VEHICLES.md`](VEHICLES.md) says
 how. A player who comes to a fight finds the ships as they are at that moment. The fight goes
 on without real ships when the last player leaves.
 
@@ -478,7 +479,8 @@ module (`docs/modding-sdk/tier3-spec.md`, section "Generators of star systems").
 | `space_api` | The typed records (`records`), the checked catalogue (`UniverseCatalog`), the places and speeds of orbits (`Orbit`, `Spin`), the trait and the registry of generators, those of travel rules (`TravelRules`) and of economies (`EconomyModel`), the ships that fly on their own (`Traffic`) and the trait `EncounterProvider`. |
 | `space_core` | The usual travel rules (`Hyperdrive`) and the usual economy. |
 | `space_builtin` | The records of Halvane, of the usual travel rules and of the usual economy, the generator `kjk.space:frontier`, and the registration with `EngineBuilder`. |
-| `space_kotor` | The records of the planets, moons, stations and areas of KOTOR and TSL. |
+| `space_kotor` | The records of the planets, moons, stations and areas of KOTOR and TSL, and their registration with `EngineBuilder`. Each game gets its own ones. |
+| `content_catalog` | The check of the records of the program and of all mods, and the catalogue of star systems that is made from them. |
 
 None of the four depends on `sim`. `Level::with_universe` gives a level its catalogue.
 `crates/sim/src/script/sites.rs` decides which sites the galaxy map offers and takes
@@ -559,16 +561,16 @@ The checks are the groups `traffic`, `traffic near a player`, `raids near a play
 
 ## What is not built yet
 
-- Fast flights and jumps in the game itself. The simulation has them, but the game does
-  not have cells in open space yet.
-- Landing places in most areas of the games, and buttons for landing and taking off.
+- Fast flights and jumps in a game that a player hosts from the menu, and in a campaign.
+  Only `kjk net host-space` has them.
+- Landing places in most areas of the games.
 - `port` is read and checked, but nothing uses it in play.
-- Ships that fly on their own in the game itself, and trade for the player. The simulation
-  has the traffic and the markets, but the game does not turn them on yet.
+- Ships that fly on their own and trade for the player in a game that a player hosts from
+  the menu. `kjk net host-space` has the traffic.
 - Fights at a point of interest that go on while no player is there.
 - The game's own client on a server with several universes. The program `kjk-server` runs
-  such a server (`docs/SERVER.md`), but the game does not show cells in open space, so only the players of its checks can
-  play on it.
+  such a server (`docs/SERVER.md`), but its area is not a level that the game has. Only the
+  players of its checks can play on it.
 - A galaxy map that shows the games' own planets from their records. It still takes
   them from `planetary.2da`.
 - Records of the Ebon Hawk and of the large ships of the two games.
@@ -576,4 +578,5 @@ The checks are the groups `traffic`, `traffic near a player`, `raids near a play
 - Visiting a system that a generator made. A save can hold the sectors that somebody
   was in, but no player can get into one yet.
 - Belts and rings in the sky.
-- A sky that moves. The space stage shows the sky of one moment.
+- A sky that moves smoothly. The game paints the sky of a cell in space again when the host
+  tells a new place, which it does after a large step or a minute.

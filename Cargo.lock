@@ -361,6 +361,7 @@ dependencies = [
  "sim",
  "sim_core",
  "skrifa",
+ "space_api",
  "store",
  "studio_core",
  "syn 2.0.119",
@@ -369,6 +370,7 @@ dependencies = [
  "ui",
  "ui_probes",
  "universe_host",
+ "vehicle_probes",
  "vfs",
  "wasm-encoder",
  "wasm_host",
@@ -2645,6 +2647,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "content_catalog"
+version = "0.0.0"
+dependencies = [
+ "record",
+ "sim_world",
+ "space_api",
+ "vehicle_api",
+ "vfs",
+]
+
+[[package]]
 name = "convert_case"
 version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4011,6 +4024,7 @@ dependencies = [
  "collision_odyssey",
  "commands",
  "console",
+ "content_catalog",
  "dlss_wgpu",
  "faction_api",
  "faction_builtin",
@@ -4048,15 +4062,12 @@ dependencies = [
  "sp-fidelity",
  "sp-fidelity-wgpu",
  "space_api",
- "space_builtin",
- "space_kotor",
  "store",
  "sysinfo",
  "toml_edit",
  "ui",
  "universe_host",
  "vehicle_api",
- "vehicle_builtin",
  "vehicle_probes",
  "vfs",
  "wasm_host",
@@ -5014,6 +5025,7 @@ dependencies = [
  "combat_rtwp_types",
  "commands",
  "console",
+ "content_catalog",
  "faction_api",
  "faction_builtin",
  "fmt_ja",
@@ -5078,6 +5090,7 @@ version = "0.0.0"
 dependencies = [
  "collision",
  "ctrlc",
+ "faction_builtin",
  "getrandom 0.3.4",
  "net",
  "record",
@@ -5109,6 +5122,7 @@ dependencies = [
  "collision_odyssey",
  "combat_builtin",
  "console",
+ "faction_builtin",
  "fmt_ja",
  "fmt_odyssey",
  "fonts",
@@ -5129,6 +5143,8 @@ dependencies = [
  "serde_json",
  "session",
  "sim",
+ "space_builtin",
+ "space_kotor",
  "store",
  "studio_core",
  "toml_edit",
@@ -5750,6 +5766,7 @@ dependencies = [
  "serde_json",
  "session",
  "sim",
+ "space_api",
  "steamworks",
  "tungstenite",
  "ureq",
@@ -7966,12 +7983,12 @@ dependencies = [
 name = "space_builtin"
 version = "0.0.0"
 dependencies = [
+ "content_catalog",
  "record",
  "serde_json",
  "sim_world",
  "space_api",
  "space_core",
- "vehicle_api",
 ]
 
 [[package]]
@@ -7988,6 +8005,7 @@ name = "space_kotor"
 version = "0.0.0"
 dependencies = [
  "record",
+ "sim_world",
  "vfs",
 ]
 
@@ -8125,6 +8143,7 @@ dependencies = [
  "asset_odyssey",
  "collision",
  "collision_odyssey",
+ "content_catalog",
  "faction_builtin",
  "fmt_ja",
  "fmt_odyssey",
@@ -8138,7 +8157,6 @@ dependencies = [
  "store",
  "toml_edit",
  "vehicle_api",
- "vehicle_builtin",
  "vfs",
 ]
 
@@ -9036,6 +9054,7 @@ dependencies = [
 name = "vehicle_builtin"
 version = "0.0.0"
 dependencies = [
+ "content_catalog",
  "record",
  "sim_world",
  "vehicle_ai",
@@ -9062,6 +9081,7 @@ dependencies = [
  "collision",
  "collision_odyssey",
  "combat_builtin",
+ "content_catalog",
  "faction_builtin",
  "fmt_odyssey",
  "mod_abi",

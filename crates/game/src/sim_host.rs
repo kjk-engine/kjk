@@ -363,6 +363,27 @@ pub struct OwnView {
     /// What the sensors of the craft in which this player's character sits have found. The host
     /// tells it, because no snapshot for a client contains it.
     pub contacts: Option<net::session::contacts::SeatContacts>,
+    /// Where the cell that is shown is in the galaxy. Only the host knows it.
+    pub place: Option<PlaceTold>,
+}
+
+/// A place in the galaxy that the host told, and the time of the game when it came.
+#[derive(Clone, Copy, Debug)]
+pub struct PlaceTold {
+    pub told: sim::InGalaxy,
+    pub since_ms: u64,
+}
+
+impl PlaceTold {
+    /// The place at `time_ms` of the game. The time of the galaxy goes on with the game. The
+    /// host tells the place again before a planet has moved far.
+    pub fn now(&self, time_ms: u64) -> sim::InGalaxy {
+        let passed_ms = time_ms.saturating_sub(self.since_ms);
+        sim::InGalaxy {
+            galaxy_ms: self.told.galaxy_ms.saturating_add(passed_ms),
+            ..self.told
+        }
+    }
 }
 
 impl OwnView {

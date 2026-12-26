@@ -19,8 +19,10 @@ use bevy::prelude::*;
 use bevy_egui::{EguiContexts, EguiPlugin, EguiPrimaryContextPass, egui};
 use kjk_game::scene::FlyControls;
 use record_types::{Shape, Value as Json};
+use session::mod_plugins::Plugins;
 use studio_core::records::{ContentMod, Entry, inside};
 
+use crate::engine::engine;
 use crate::theme;
 use form::{Change, Form};
 use plans::{Drag, Item, Placed, Plan, Shown, Sight, What};
@@ -81,7 +83,7 @@ struct New {
 }
 
 /// The ways to drive and to fly of kjk and of the modules in the folders `mods`.
-fn models_of(mods: &[PathBuf]) -> Result<vehicle_api::VehicleModels, String> {
+fn models_of(own: &Plugins, mods: &[PathBuf]) -> Result<vehicle_api::VehicleModels, String> {
     let solved = (mods.iter())
         .map(|root| {
             Ok(record::SolvedMod {
@@ -92,10 +94,6 @@ fn models_of(mods: &[PathBuf]) -> Result<vehicle_api::VehicleModels, String> {
         })
         .collect::<Result<Vec<_>, String>>()?;
     let rules = rules::RuleBook::defaults();
-    let own = session::mod_plugins::Plugins {
-        vehicles: vehicle_builtin::models(),
-        ..Default::default()
-    };
     Ok(own.with_mods(&solved, &rules)?.vehicles)
 }
 
@@ -106,11 +104,14 @@ impl Workshop {
         mods.push(folder.to_path_buf());
         // A module that is not built yet is no reason to refuse the mod. The check then says
         // which records name a model that is not there.
-        let (models, message) = match models_of(&mods) {
+        let own = Plugins::of(engine());
+        let (models, message) = match models_of(&own, &mods) {
             Ok(models) => (models, None),
-            Err(why) => (vehicle_builtin::models(), Some(why)),
+            Err(why) => (own.vehicles, Some(why)),
         };
-        let held = ContentMod::open(folder, &others, models)?;
+        let records = engine().registry::<record::ContentRecords>().cloned();
+        let records = records.unwrap_or_else(record::ContentRecords::default);
+        let held = ContentMod::open(folder, &others, (records, models))?;
         let wires = Wires::start(held.game(), mods);
         let entries = held.entries();
         let first = entries.iter().find(|entry| entry.kind == VEHICLE);

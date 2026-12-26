@@ -12,6 +12,7 @@ use std::sync::Arc;
 
 use record_types::{CatalogError, FieldError};
 use serde_json::{Map, Number, Value};
+use vfs::Game;
 
 use crate::db::FieldOrigin;
 use crate::id::RecordId;
@@ -240,6 +241,34 @@ impl ContentRecords {
     /// The records whose id has the kind `kind`, such as `vehicle`.
     pub fn of_kind(&self, kind: &str) -> impl Iterator<Item = (&RecordId, &ContentRecord)> {
         (self.records.iter()).filter(move |(id, _)| id.content_kind() == Some(kind))
+    }
+}
+
+/// Records that count in one game only, such as the planets of KOTOR. A crate that is part of
+/// a program adds them to the registry of the engine
+/// (`EngineBuilder::registry::<GameRecords>`). Records for every game go to the registry
+/// [`ContentRecords`] instead.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct GameRecords(Vec<(Game, ContentRecords)>);
+
+impl GameRecords {
+    /// Adds the records of a crate for `game`. Two crates never have a record with the same
+    /// id.
+    pub fn add(&mut self, game: Game, records: ContentRecords) -> Result<(), String> {
+        match self.0.iter_mut().find(|(own, _)| *own == game) {
+            Some((_, own)) => own.add(records),
+            None => {
+                self.0.push((game, records));
+                Ok(())
+            }
+        }
+    }
+
+    /// The records for `game`, if a crate has added any.
+    pub fn of(&self, game: Game) -> Option<&ContentRecords> {
+        (self.0.iter())
+            .find(|(own, _)| *own == game)
+            .map(|(_, records)| records)
     }
 }
 

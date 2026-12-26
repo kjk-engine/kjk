@@ -551,13 +551,16 @@ fn record_of(doc: &mut DocumentMut, nth: usize) -> Option<&mut Table> {
 }
 
 impl ContentMod {
-    /// Reads the mod in `folder`. Its records can use those of the mods in `others`
-    /// and change them. `models` are the ways to drive and to fly that they can name.
-    pub fn open(folder: &Path, others: &[PathBuf], models: VehicleModels) -> Result<Self, String> {
+    /// Reads the mod in `folder`. Its records can use those of the program, which are in
+    /// `base`, and those of the mods in `others`, and change them. `models` are the ways to
+    /// drive and to fly that they can name.
+    pub fn open(
+        folder: &Path,
+        others: &[PathBuf],
+        (mut base, models): (ContentRecords, VehicleModels),
+    ) -> Result<Self, String> {
         let source = ModSource::open(folder)?;
         let manifest = source.manifest()?;
-        let mut base = vehicle_builtin::records()?;
-        base.add(faction_builtin::records()?)?;
         for other in others {
             let source = ModSource::open(other)?;
             let id = source.manifest()?.id;
@@ -1045,7 +1048,7 @@ impl ContentMod {
                         checked.fields.insert(id, fields);
                     }
                 }
-                match vehicle_builtin::catalog(&records, &self.models) {
+                match content_catalog::vehicles(&records, &self.models) {
                     Ok(vehicles) => {
                         checked.warnings =
                             vehicles.power_warnings(|id| own.iter().any(|own| own == id));

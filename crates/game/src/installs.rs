@@ -769,14 +769,13 @@ pub fn set_engine(engine: sim::Engine) {
     let _ = ENGINE.set(engine);
 }
 
-/// What the program is built from. Tools and tests that do not say it have the
-/// vehicles and the star systems of kjk.
+/// What the program is built from. A program that does not say it has only the factions of
+/// the games, and no vehicles and no star systems of its own. The game works without them, and
+/// a mod can still bring some.
 fn engine() -> &'static sim::Engine {
     ENGINE.get_or_init(|| {
         let mut engine = sim::EngineBuilder::new();
         // An empty engine has nothing of the same name yet.
-        let _ = vehicle_builtin::register(&mut engine);
-        let _ = space_builtin::register(&mut engine);
         let _ = faction_builtin::register(&mut engine);
         engine.build()
     })
@@ -784,9 +783,7 @@ fn engine() -> &'static sim::Engine {
 
 /// The records of new content that the program itself brings.
 fn own_records(game: Game) -> Result<record::ContentRecords, String> {
-    let mut own = (engine().registry()).map_or_else(record::ContentRecords::default, Clone::clone);
-    own.add(space_kotor::records(game)?)?;
-    Ok(own)
+    content_catalog::records_of(engine(), game)
 }
 
 /// The checked records of new content.
@@ -800,10 +797,10 @@ struct Content {
 
 fn catalogue(records: &record::ContentRecords, plugins: &Plugins) -> Result<Content, String> {
     let says = |problems: Vec<record::RecordProblem>| record::list_problems(&problems);
-    let vehicles = vehicle_builtin::catalog(records, &plugins.vehicles).map_err(says)?;
+    let vehicles = content_catalog::vehicles(records, &plugins.vehicles).map_err(says)?;
     // Nobody can visit a generated system yet, so no sector is in it.
     let kept = space_api::GeneratedGalaxies::default();
-    let universe = space_builtin::catalog(records, &vehicles, &plugins.space, &kept);
+    let universe = content_catalog::universe(records, &vehicles, &plugins.space, &kept);
     let universe = universe.map_err(says)?;
     let factions = faction_builtin::catalog(records).map_err(says)?;
     let animations = record::animations(records).map_err(says)?;
@@ -813,6 +810,27 @@ fn catalogue(records: &record::ContentRecords, plugins: &Plugins) -> Result<Cont
         factions: Arc::new(factions),
         animations: Arc::new(animations),
     })
+}
+
+/// The vehicles and the star systems of `engine` with the records in `text`, which belong
+/// to `owner`.
+#[cfg(feature = "probes")]
+pub fn content_with(
+    engine: &sim::Engine,
+    owner: &str,
+    text: &str,
+) -> Result<
+    (
+        Arc<vehicle_api::VehicleCatalog>,
+        Arc<space_api::UniverseCatalog>,
+    ),
+    String,
+> {
+    let own = record::parse_record_toml(text, owner)?;
+    let records =
+        content_catalog::records_of(engine, Game::Kotor1)?.with(&[(owner.to_string(), own)])?;
+    let made = catalogue(&records, &Plugins::of(engine))?;
+    Ok((made.vehicles, made.universe))
 }
 
 /// The vehicles and the star systems of the program with what the mods of
@@ -2096,18 +2114,35 @@ impl Install {
     /// players could thus have the same digest and different vehicles, so only a
     /// game played alone may call this.
     pub fn reload_vehicles(&self) -> Result<usize, String> {
-        let own = own_records(self.game)?;
-        let records = match &self.loaded {
-            Some(loaded) => {
-                let (mods, sources) = (&loaded.solved_mods, &loaded.sources);
-                record::content_again(mods, sources, self.record_db.as_deref(), own)?
-            }
-            None => own,
-        };
+        let records = self.content_records()?;
         let fresh = catalogue(&records, &self.plugins)?;
         let count = fresh.vehicles.vehicles().count();
         *(self.content.write()).unwrap_or_else(PoisonError::into_inner) = fresh;
         Ok(count)
+    }
+
+    /// The records of vehicles, their parts and star systems, with those of the profile's mods.
+    fn content_records(&self) -> Result<record::ContentRecords, String> {
+        let own = own_records(self.game)?;
+        match &self.loaded {
+            Some(loaded) => {
+                let (mods, sources) = (&loaded.solved_mods, &loaded.sources);
+                record::content_again(mods, sources, self.record_db.as_deref(), own)
+            }
+            None => Ok(own),
+        }
+    }
+
+    /// The star systems of [`Self::universe`] with the records in `text`, which belong to a
+    /// stage of kjk with the name `owner`.
+    pub fn universe_with(
+        &self,
+        owner: &str,
+        text: &str,
+    ) -> Result<Arc<space_api::UniverseCatalog>, String> {
+        let own = record::parse_record_toml(text, owner)?;
+        let records = self.content_records()?.with(&[(owner.to_string(), own)])?;
+        Ok(catalogue(&records, &self.plugins)?.universe)
     }
 
     /// Merged Tier-1 [`record::RecordDB`] attached via the active profile, if any.

@@ -2,25 +2,28 @@
 //!
 //! [`Sky::flight`] looks at every craft once and keeps what they all need of it. The
 //! sides of the crafts are few, so who attacks whom is worked out once for each pair
-//! of sides and not for each pair of crafts.
+//! of sides and not for each pair of crafts. What the parts of a craft can do comes from
+//! [`Fittings`], which keeps it for the next look.
 
-use bevy_ecs::prelude::{Query, Res, With, World};
+use std::sync::Arc;
+
+use bevy_ecs::prelude::{Query, Ref, Res, With, World};
 use bevy_ecs::system::{SystemParam, SystemState};
 use rules::RuleBook;
 use sim_core::math::{Vec3, dot, fmin, mad};
-use sim_core::{InternId, SimId};
+use sim_core::{CraftPos, InternId, SimId};
 use sim_world::contacts::{Contacts, SensorContact};
 use sim_world::craft::{
     AttachSlot, Attached, Choice, CraftBody, CraftMissile, CraftPilot, CraftStats, CraftSystems,
-    Helm, Presence, SeatState, Seats, triggers,
+    Helm, Presence, SeatState, Seats,
 };
 use sim_world::object::{Adjustments, Side};
 use sim_world::{Clock, CombatLevel, FactionReputation, Fighting, Id, in_party};
 use vehicle_api::{
-    Effect, GunReach, GunnerDef, HELMSMAN, HardpointDef, SeenCraft, Senses, Supply, VehicleCatalog,
-    VehicleDef, records::DisconnectPolicy,
+    GunnerDef, HELMSMAN, SeenCraft, Supply, VehicleCatalog, VehicleDef, records::DisconnectPolicy,
 };
 
+use super::craft_fittings::{Barrel, Fitting, Fittings};
 use super::craft_missiles::Mark;
 use super::craft_systems::part_rules;
 use super::scripts::Scripts;
@@ -36,7 +39,7 @@ pub(super) type Crafts<'w, 's> = Query<
         &'static Id,
         &'static CraftBody,
         Option<&'static Seats>,
-        Option<&'static CraftSystems>,
+        Option<Ref<'static, CraftSystems>>,
         Option<&'static CraftStats>,
         Option<&'static CraftPilot>,
         Option<&'static Helm>,
@@ -89,17 +92,6 @@ enum Hands {
     Empty,
 }
 
-/// A gun of a seat that works.
-#[derive(Clone, Copy)]
-pub(super) struct Barrel<'c> {
-    /// The button that fires it, as a bit of `sim_world::craft::triggers`.
-    pub fires: u8,
-    pub hardpoint: &'c HardpointDef,
-    pub reach: GunReach,
-    /// It fires missiles, which need a lock.
-    pub is_launcher: bool,
-}
-
 /// A seat whose guns an AI gunner fires now.
 pub(super) struct Gunning<'c> {
     pub seat: usize,
@@ -107,7 +99,7 @@ pub(super) struct Gunning<'c> {
     pub gunner: &'c GunnerDef,
     /// How far the gunner aims past the target, in degrees.
     pub aim_error_deg: f32,
-    pub guns: Vec<Barrel<'c>>,
+    pub guns: &'c [Barrel],
     /// The button that fires a missile, when the lock on a target is complete.
     pub locked: Option<(SimId, u8)>,
 }
@@ -118,13 +110,8 @@ pub(super) struct Flown<'c> {
     /// The side that it is on: a place in [`Flight::camps`].
     camp: Option<usize>,
     pub stats: Option<CraftStats>,
-    pub senses: Senses,
-    /// Its chaff still hides it from missiles.
-    has_chaff: bool,
-    /// How much of its hull is left, from 0 to 1.
-    pub hull_share: f32,
-    /// What the guns of the AI pilot can do.
-    pub guns: Option<GunReach>,
+    /// What its parts can do.
+    pub fitting: &'c Fitting,
     /// The AI pilot, while it flies the craft. A craft that a player steers, that is
     /// held by another craft or that is out of action has none here.
     pub pilot: Option<CraftPilot>,
@@ -359,7 +346,7 @@ impl<'c> Flight<'c> {
                 let is_held =
                     other.holder == Some(own.seen.id) || own.holder == Some(other.seen.id);
                 let is_friend = self.is_with(own, other);
-                !other.seen.is_disabled && !other.has_chaff && !is_held && !is_friend
+                !other.seen.is_disabled && !other.fitting.has_chaff && !is_held && !is_friend
             })
             .map(|other| Mark {
                 id: other.seen.id,
@@ -386,14 +373,25 @@ impl<'c> Flight<'c> {
 
 impl Sky<'_, '_> {
     /// Every craft of the cell.
-    pub fn flight<'c>(&self, catalog: &'c VehicleCatalog, crafts: &Crafts<'_, '_>) -> Flight<'c> {
+    pub fn flight<'c>(
+        &self,
+        catalog: &'c Arc<VehicleCatalog>,
+        fittings: &'c mut Fittings,
+        crafts: &Crafts<'_, '_>,
+    ) -> Flight<'c> {
+        fittings.look(catalog, part_rules(&self.rulebook.0), crafts);
+        // The world lists the crafts in the same order both times.
+        let fittings: &'c Fittings = fittings;
+        let mut fittings = fittings.iter();
         let riders = self.riders();
-        let followers = self.followers(crafts);
-        let rules = part_rules(&self.rulebook.0);
+        let followers = self.followers();
         let mut camps: Vec<Camp> = Vec::new();
-        let mut list: Vec<Flown<'c>> = (crafts.iter())
-            .filter_map(|(id, craft, seats, systems, stats, pilot, helm, on)| {
+        let mut list: Vec<Flown<'c>> = Vec::with_capacity(fittings.size_hint().0);
+        list.extend((crafts.iter()).filter_map(
+            |(id, craft, seats, systems, stats, pilot, helm, on)| {
                 let vehicle = catalog.vehicle(craft.class)?;
+                let (of_craft, fitting) = fittings.next()?;
+                debug_assert_eq!(of_craft, id.0, "the fitting is that of another craft");
                 let states = seats.map_or(&[][..], |seats| &seats.0);
                 let of = |who: Option<SimId>| {
                     let at = riders.binary_search_by_key(&who?, |rider| rider.id).ok()?;
@@ -422,11 +420,8 @@ impl Sky<'_, '_> {
                 });
                 let steering = seats.and_then(|seats| vehicle.steering(seats));
                 let steers = steering.is_some_and(|nth| hands(&states[nth]) == Hands::Player);
-                let is_disabled = vehicle.is_disabled(systems);
-                let supply = systems.map(|systems| catalog.supply(systems, &rules));
-                let own = systems.zip(supply.as_ref());
-                let has_chaff =
-                    systems.is_some_and(|systems| catalog.has_effect(systems, Effect::Chaff));
+                let own = systems.as_deref().zip(fitting.supply.as_ref());
+                let is_disabled = fitting.is_disabled;
                 let is_free = !is_disabled && craft.contact.craft().is_none();
                 let has_given_up =
                     pilot.is_some_and(|pilot| !steers && pilot.choice == Choice::Surrender);
@@ -436,12 +431,20 @@ impl Sky<'_, '_> {
                 let helm = helm.filter(|_| pilot.is_none() && is_free);
                 let pilot = (pilot.copied()).or_else(|| Some(helmsman(vehicle, helm?)));
                 let gunners = match own {
-                    Some(own) if !is_disabled && vehicle.has_gunners() => {
+                    Some(own) if !fitting.barrels.is_empty() => {
                         let hands: Vec<Hands> = states.iter().map(hands).collect();
+                        let own = (own, &fitting.barrels[..]);
                         gunners(catalog, vehicle, (states, &hands), own, &self.rulebook.0)
                     }
                     _ => Vec::new(),
                 };
+                let of_missiles = followers.partition_point(|(target, _)| *target < id.0);
+                let missiles = (followers[of_missiles..].iter())
+                    .take_while(|(target, _)| *target == id.0)
+                    .map(|(_, at)| {
+                        let way = at.minus(craft.body.pos);
+                        dot(way, way).sqrt()
+                    });
                 Some(Flown {
                     seen: SeenCraft {
                         id: id.0,
@@ -452,19 +455,8 @@ impl Sky<'_, '_> {
                     },
                     camp,
                     stats: stats.copied(),
-                    senses: catalog.senses(vehicle, own, &rules),
-                    has_chaff,
-                    hull_share: match (systems, vehicle.record.hull_points) {
-                        (Some(systems), points) if points > 0 => {
-                            systems.hull as f32 / points as f32
-                        }
-                        _ => 1.0,
-                    },
-                    // Only a pilot asks for these two.
-                    guns: (own.filter(|_| pilot.is_some())).and_then(|own| {
-                        let guns = barrels(catalog, vehicle, own, vehicle.pilot_seat()?);
-                        shortest(guns.filter(|gun| gun.fires == triggers::FIRST))
-                    }),
+                    fitting,
+                    // Only a pilot asks for it.
                     locked: (own.filter(|_| pilot.is_some())).and_then(|own| {
                         let nth = vehicle.pilot_seat()?;
                         locked(catalog, vehicle, (nth, states.get(nth)?), own)
@@ -477,11 +469,10 @@ impl Sky<'_, '_> {
                     crew: states.iter().filter_map(|seat| seat.occupant).collect(),
                     holder: craft.contact.craft(),
                     by_force: on.is_some_and(|on| matches!(on.slot, AttachSlot::Held(_))),
-                    missile_m: (followers.binary_search_by_key(&id.0, |(id, _)| *id).ok())
-                        .map(|at| followers[at].1),
+                    missile_m: missiles.reduce(fmin),
                 })
-            })
-            .collect();
+            },
+        ));
         list.sort_unstable_by_key(|craft| craft.seen.id);
         let attacks = (camps.iter().enumerate())
             .flat_map(|a| (camps.iter().enumerate()).map(move |b| (a, b)))
@@ -538,26 +529,13 @@ impl Sky<'_, '_> {
             .find_map(|(id, _, seats, ..)| Some((id.0, seats?.of(rider.id)?)))
     }
 
-    /// The crafts that missiles follow, by rising number, each with how far away the
-    /// nearest of these missiles is.
-    fn followers(&self, crafts: &Crafts<'_, '_>) -> Vec<(SimId, f32)> {
-        let mut found: Vec<(SimId, f32)> = Vec::new();
-        for (missile, follows) in &self.missiles {
-            let Some(target) = follows.target else {
-                continue;
-            };
-            let Some((_, craft, ..)) = crafts.iter().find(|(id, ..)| id.0 == target) else {
-                continue;
-            };
-            let way = missile.body.pos.minus(craft.body.pos);
-            let far = dot(way, way).sqrt();
-            match found.iter_mut().find(|(id, _)| *id == target) {
-                Some((_, nearest)) => *nearest = fmin(*nearest, far),
-                None => found.push((target, far)),
-            }
-        }
-        found.sort_unstable_by_key(|(id, _)| *id);
-        found
+    /// Where the missiles are that follow a craft, by the rising number of that craft.
+    fn followers(&self) -> Vec<(SimId, CraftPos)> {
+        let mut followers: Vec<(SimId, CraftPos)> = (self.missiles.iter())
+            .filter_map(|(missile, follows)| Some((follows.target?, missile.body.pos)))
+            .collect();
+        followers.sort_unstable_by_key(|(target, _)| *target);
+        followers
     }
 
     /// Whether the side `a` attacks the side `b`. A level without the tables of a
@@ -592,10 +570,17 @@ fn helmsman(vehicle: &VehicleDef, helm: &Helm) -> CraftPilot {
 }
 
 /// The crafts of a cell now, for work that is not done by a stage of its own.
-pub(super) fn flight_now<'c>(world: &mut World, catalog: &'c VehicleCatalog) -> Flight<'c> {
+///
+/// Such work can change the parts of a craft between two looks, and the world does not tell
+/// these changes apart. So it does not use the fittings of the stages, and brings empty ones.
+pub(super) fn flight_now<'c>(
+    world: &mut World,
+    catalog: &'c Arc<VehicleCatalog>,
+    fittings: &'c mut Fittings,
+) -> Flight<'c> {
     let mut state = SystemState::<(Sky<'_, '_>, Crafts<'_, '_>)>::new(world);
     let (sky, crafts) = state.get(world).expect("a world of the sim has all of it");
-    sky.flight(catalog, &crafts)
+    sky.flight(catalog, fittings, &crafts)
 }
 
 /// Somebody of a side. `relation` compares the numbers to know whether both are the same
@@ -610,7 +595,7 @@ pub(super) fn side((nth, camp): (usize, &Camp)) -> Side {
     }
 }
 
-/// The seats of a craft whose guns an AI gunner fires now.
+/// The seats of a craft whose guns an AI gunner fires now. `barrels` are the guns of each seat.
 ///
 /// A seat without anybody has a gunner when its record names one. A companion fires
 /// too, and Dexterity and Awareness make the companion's aim better. A player who lost the connection is replaced only when the ship's own pilot
@@ -619,7 +604,7 @@ fn gunners<'c>(
     catalog: &'c VehicleCatalog,
     vehicle: &'c VehicleDef,
     (states, hands): (&[SeatState], &[Hands]),
-    own: (&CraftSystems, &Supply),
+    (own, barrels): ((&CraftSystems, &Supply), &'c [Vec<Barrel>]),
     book: &RuleBook,
 ) -> Vec<Gunning<'c>> {
     let of_players = |group: u8| {
@@ -645,13 +630,12 @@ fn gunners<'c>(
             };
             let rules = &book.vehicles.crew;
             let better = fmin(points as f32 * rules.aim_per_point, rules.aim_most);
-            let guns: Vec<Barrel<'c>> = barrels(catalog, vehicle, own, nth).collect();
             Some(Gunning {
                 seat: nth,
                 state: *state,
                 gunner,
                 aim_error_deg: gunner.record.aim_error_deg * (1.0 - better),
-                guns,
+                guns: &barrels[nth],
                 locked: locked(catalog, vehicle, (nth, state), own),
             })
         })
@@ -669,40 +653,4 @@ fn locked(
     let lock = seat.lock?;
     let launcher = catalog.launcher(vehicle, own, (nth, seat.aim))?;
     launcher.is_locked(seat).then_some((lock, launcher.fires))
-}
-
-/// The guns of the seat `nth` that work.
-fn barrels<'c>(
-    catalog: &'c VehicleCatalog,
-    vehicle: &'c VehicleDef,
-    (systems, supply): (&CraftSystems, &Supply),
-    nth: usize,
-) -> impl Iterator<Item = Barrel<'c>> {
-    let seat = &vehicle.seats[nth];
-    (systems.parts.iter().enumerate())
-        .filter(|(nth, _)| supply.works(*nth))
-        .filter_map(move |(_, part)| {
-            let gun = catalog.gun(part.part)?;
-            let hardpoint = (vehicle.hardpoints.iter()).find(|h| h.id == part.hardpoint)?;
-            let mut groups = seat.guns().take(triggers::GROUPS);
-            let button = groups.position(|group| group == hardpoint.record.group)?;
-            let shot = &gun.shot.record;
-            Some(Barrel {
-                fires: 1 << button,
-                hardpoint,
-                reach: GunReach {
-                    speed_m_s: shot.speed_m_s,
-                    reach_m: shot.speed_m_s * shot.life_ms as f32 / 1_000.0,
-                },
-                is_launcher: catalog.guidance(gun.shot).is_some(),
-            })
-        })
-}
-
-/// The slowest speed and the shortest reach of `guns`.
-fn shortest<'c>(guns: impl Iterator<Item = Barrel<'c>>) -> Option<GunReach> {
-    guns.map(|gun| gun.reach).reduce(|a, b| GunReach {
-        speed_m_s: fmin(a.speed_m_s, b.speed_m_s),
-        reach_m: fmin(a.reach_m, b.reach_m),
-    })
 }

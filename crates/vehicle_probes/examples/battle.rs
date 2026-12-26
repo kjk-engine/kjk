@@ -39,5 +39,6 @@ fn main() -> ExitCode {
         println!("{name:<16} {mean:>6.2}  {middle:>6.2}  {slow:>6.2}");
     }
     println!("A commit has {:.0} KB.", battle.written / 1_000.0);
+    println!("The last tick has the hash {}.", battle.hash);
     ExitCode::SUCCESS
 }

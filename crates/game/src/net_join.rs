@@ -69,8 +69,9 @@ pub enum Begins {
     Stage(String),
     /// The host's module.
     Module(InstallRequest),
-    /// The cell with the player's character, in a session with several cells.
-    Cell(CellId, InstallRequest),
+    /// The cell with the player's character, in a session with several cells. The place has
+    /// files (`CellPlace::files`).
+    Cell(CellId, CellPlace),
 }
 
 impl Begins {
@@ -85,11 +86,9 @@ impl Begins {
                 cell,
                 place,
                 urgent: true,
-            } => match place {
-                CellPlace::Module(install) => Ok(Begins::Cell(*cell, install.clone())),
-                CellPlace::Record(_) | CellPlace::Space { .. } => {
-                    Err(crate::net_cells::CANNOT_LOAD.to_string())
-                }
+            } => match place.files() {
+                Some(_) => Ok(Begins::Cell(*cell, place.clone())),
+                None => Err(crate::net_cells::CANNOT_LOAD.to_string()),
             },
             _ => return None,
         })
@@ -1063,6 +1062,7 @@ pub fn install(
         correction: [0.0; 3],
         followed: None,
         contacts: None,
+        place: None,
     });
     app.insert_resource(OwnSeat(seat));
     app.init_resource::<SelectedPower>();
@@ -1085,8 +1085,18 @@ pub fn install(
         cells.hear(&event);
     }
     let begins_in_cell = match &joining.begins {
-        Begins::Cell(cell, install) => {
-            cells.begin_in(*cell, CellPlace::Module(install.clone()), level.clone());
+        // The run has loaded the area that this space is like. The cell itself comes next.
+        Begins::Cell(cell, place @ CellPlace::Space { .. }) => {
+            cells.remember(&level);
+            cells.hear(&ClientEvent::NeedCell {
+                cell: *cell,
+                place: place.clone(),
+                urgent: true,
+            });
+            true
+        }
+        Begins::Cell(cell, place) => {
+            cells.begin_in(*cell, place.clone(), level.clone());
             true
         }
         Begins::Stage(_) | Begins::Module(_) => false,
@@ -1490,7 +1500,7 @@ pub(crate) fn advance(
                 }
                 own.followed = None;
                 // The host tells them again.
-                own.contacts = None;
+                (own.contacts, own.place) = (None, None);
                 info!(target: "net", seat = welcome.seat.0, "joined again");
                 if welcome.epoch != joined.welcome_epoch {
                     joined.welcome_epoch = welcome.epoch;

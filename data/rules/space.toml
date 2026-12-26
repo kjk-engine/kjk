@@ -172,6 +172,66 @@ summary = "At most {space.traffic.most} ships that fly on their own are in one c
 source = "ours"
 see = "sim::universe_traffic"
 
+[fights]
+title = "Fights Between Ships on Their Own"
+summary = """
+Raiders and patrols attack traders on their way. The fight is worked out from the ships of
+both sides when no player is near. It ends without a winner after {space.fights.longest_s}.
+A group that was called for help arrives after {space.fights.help_s}. A group attacks nobody
+while one of its ships has less than {space.fights.fit:pct} of its hull. When a player
+comes near in the middle of a fight, its ships appear and fly with {space.fights.speed} times
+their top speed.
+"""
+
+[fights.longest_s]
+name = "Longest Fight"
+type = "u32"
+value = 900
+unit = "s"
+range = [1, 86400]
+summary = "A fight between ships on their own ends without a winner after {space.fights.longest_s}."
+source = "ours"
+see = "space_api::Traffic::play"
+
+[fights.help_s]
+name = "Time Until Help Comes"
+type = "u32"
+value = 45
+unit = "s"
+range = [1, 3600]
+summary = "A group of ships that is called for help joins the fight after {space.fights.help_s}."
+source = "ours"
+see = "space_api::Traffic::play"
+
+[fights.fit]
+name = "Hull Needed to Attack"
+type = "u16"
+value = 500
+unit = "‰"
+range = [0, 1000]
+summary = "Raiders and patrols attack nobody while one of their ships has less than {space.fights.fit:pct} of its hull. The crews repair it first."
+source = "ours"
+see = "space_api::Traffic::meet"
+
+[fights.finds_again_s]
+name = "Time to Find an Enemy Again"
+type = "u32"
+value = 12
+unit = "s"
+range = [0, 600]
+summary = "In a fight that no player sees, a ship that lost sight of its enemy finds an enemy again after {space.fights.finds_again_s}."
+source = "ours"
+see = "vehicle_api::skirmish::Skirmish::lose_sight"
+
+[fights.speed]
+name = "Speed in a Fight That Appears"
+type = "f64"
+value = 0.7
+range = [0.0, 1.0]
+summary = "When a player comes near a fight, its ships appear with {space.fights.speed} times their top speed."
+source = "ours"
+see = "sim::universe_traffic"
+
 [travel]
 title = "Fast Flight"
 summary = """

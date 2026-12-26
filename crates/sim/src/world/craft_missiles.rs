@@ -21,7 +21,7 @@ use sim_world::craft::{
 use sim_world::craft_history::CraftHistory;
 use sim_world::{Clock, Id};
 use vehicle_api::{
-    Guided, GuidedMissile, Launcher, MissileGuide, PartRules, ShotDef, VehicleCatalog, VehicleDef,
+    Guided, GuidedMissile, Launcher, MissileGuide, ShotDef, Supply, VehicleCatalog, VehicleDef,
 };
 
 use super::craft_range::{Crafts, Struck, Way};
@@ -226,8 +226,8 @@ pub(super) struct Gunner {
 }
 
 /// The seats of all crafts lock their launchers on what is in front of these.
-/// `gunner` says who is in a seat, and `marks` what the sensors of a craft have
-/// found. With a second craft it says only whether that one is among it.
+/// `supply` says which parts of a craft work, `gunner` who is in a seat, and `marks` what the
+/// sensors of a craft have found. With a second craft it says only whether that one is among it.
 ///
 /// A lock holds for as long as the target stays in front of the launcher. Then it
 /// gets weaker, `loss` times as fast as it got stronger. Without a target the seat takes an
@@ -236,23 +236,22 @@ pub(super) struct Gunner {
 ///
 /// A player on another machine saw the target some time ago. The target counts
 /// where it was then.
-pub(super) fn lock(
+pub(super) fn lock<'f>(
     (clock, catalog, past): (&Clock, &VehicleCatalog, &CraftHistory),
-    (rules, loss): (&PartRules, u16),
+    (supply, loss): (impl Fn(SimId) -> Option<&'f Supply>, u16),
     mut crafts: Locking<'_, '_>,
     gunner: impl Fn(SimId, &VehicleDef, (usize, &SeatState)) -> Option<Gunner>,
     marks: impl Fn(SimId, Option<SimId>) -> Vec<Mark>,
 ) {
     for (id, craft, mut seats, systems) in &mut crafts {
-        let Some(vehicle) = catalog.vehicle(craft.class) else {
+        let (Some(vehicle), Some(supply)) = (catalog.vehicle(craft.class), supply(id.0)) else {
             continue;
         };
         let is_disabled = vehicle.is_disabled(Some(systems));
         let steering = vehicle.steering(&seats);
-        let supply = catalog.supply(systems, rules);
         for nth in 0..seats.0.len() {
             let seat = seats.0[nth];
-            let launcher = catalog.launcher(vehicle, (systems, &supply), (nth, seat.aim));
+            let launcher = catalog.launcher(vehicle, (systems, supply), (nth, seat.aim));
             let taken = launcher.filter(|_| !is_disabled).and_then(|launcher| {
                 let gunner = gunner(id.0, vehicle, (nth, &seat))?;
                 let then_ms = clock.time_ms.saturating_sub(gunner.lag_ms);

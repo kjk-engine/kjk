@@ -19,6 +19,7 @@ mod choose;
 mod conversations;
 mod details;
 mod elsewhere;
+mod engine;
 mod file;
 mod game_levels;
 mod gizmos;
@@ -291,6 +292,8 @@ pub fn run(stamp: BuildStamp, systems: &'static [kjk_game::systems::SystemCrate]
     // The rendering systems and what rendering builds from an area while
     // it loads, before Studio loads its first.
     runtime::install(systems);
+    // The vehicles and the star systems of the areas that Studio opens.
+    kjk_game::installs::set_engine(engine::engine().clone());
     // Register the built-in stage plugins so sim worlds build without an unset plugin error.
     sim::set_default_stage_plugins(combat_builtin::stage_plugins());
     #[cfg(all(windows, not(debug_assertions)))]

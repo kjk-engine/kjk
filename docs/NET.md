@@ -458,6 +458,12 @@ module has the same bytes as before.
   mod's notices and the contacts of the player's craft) do not name a cell. In
   this form each goes inside message 32, which names the cell and its epoch. A client that does not have the cell with
   that epoch drops the message (`CellNotice::admit`).
+- Place: message 34 tells a player where the own cell is in the galaxy
+  (`session::places`). It has the star system and the place in it, or a place between the
+  stars, or neither. It also has how the axes of the cell are turned, and the time of the
+  galaxy. A client cannot work this out, because no snapshot has it. The host looks every 25
+  ticks. It tells the place again after a step of more than 1,000 km, in another star system,
+  after a turn, and after a minute. The message goes inside message 32 too.
 - Hold: message 14 stops the world. In a session with one module it has the whole
   last snapshot. In this form it has only the tick (`msg::cells_hold`), and
   each reader refuses the other form. The host first sends the last state of every
@@ -697,8 +703,14 @@ session in the classic form does not run this code.
   again after 2 seconds, and at most 3 times. The tries start over when the
   character waits for the cell or comes into it. When the character is in the cell
   and the last try failed, the session ends with a message.
-- A place that is no module (`CellPlace::Record`, `CellPlace::Space`) cannot be
-  loaded yet. When a character needs such a place, the session ends with a message.
+- A cell of open space (`CellPlace::Space`): the host names the area whose vehicles and
+  star systems the cell has, which is the one that its ship left. The game takes the level of
+  that area and removes everything that has a place. It loads the area for this only when it
+  has never had it. The scene has nothing but the sky. The sky is painted for the place that
+  message 34 tells, and it is painted again when the host tells another place.
+- A place that only a record names (`CellPlace::Record`), and open space that is like no
+  area, cannot be loaded yet. When a character needs such a place, the session ends with a
+  message.
 - Known limits: the client cannot tell the host that the scene of a cell is gone. The
   host then opens the doorway, and the player sees a loading screen. When the
   player goes into a cell before its pipelines are made, the surfaces that need them
@@ -711,6 +723,10 @@ session in the classic form does not run this code.
   its entities, the one that shows the cell, and those of the second after it.
   `rebuilt.txt` has a line `cell <cell> <epoch> <tick> <check>` for each snapshot of
   a cell.
+
+`kjk net host-space` is a host without a picture for the space stage, whose ships can leave
+the stage and travel (`docs/VEHICLES.md`). `space_stage` in the tests of `rig` flies its
+universe without a network.
 
 `kjk net host-cells` is a host without a picture for such a game. It runs two
 modules as two cells and makes a doorway between them, because no module has one.
@@ -727,8 +743,8 @@ crossing was too long.
 A server can run several universes, for example one for each planet. A ship goes from one
 to another with everybody and everything aboard. A character can also go alone. This is
 called a handoff. `UniverseHost` carries it out, and the players then connect to the
-server of the other universe. No program starts several servers yet. What is still missing
-is in `docs/superpowers/plans/2026-12-25-space-vehicles-handover.md`.
+server of the other universe. The program `kjk-server` starts such servers
+(`docs/SERVER.md`). What is still missing is in `docs/superpowers/plans/2026-12-25-space-vehicles-handover.md`.
 
 - **Numbers.** The universes of a server share one set of numbers for characters, items,
   effects, ships and parts. Each universe gives out only its own share (`IdShare`). A ship

@@ -26,7 +26,7 @@ use sim_core::rng::mix64;
 use sim_core::wire::{ByteReader, DecodeError, Writer};
 use sim_core::{InternId, Medium, PartInstanceId, SimRng, UniverseId};
 use sim_world::craft::RigidState;
-use vehicle_api::skirmish::CombatProfile;
+use vehicle_api::skirmish::{CombatProfile, SkirmishRules};
 use vehicle_api::{PartRules, VehicleCatalog};
 
 use crate::catalog::{FastMap, UniverseCatalog};
@@ -504,6 +504,19 @@ pub enum TrafficStep {
     Came(InternId),
 }
 
+/// The rules for fights between groups (`fights` in `data/rules/space.toml`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FightRules {
+    /// A fight that is not over after so many seconds ends without a winner.
+    pub longest_s: u32,
+    /// Who was called comes after so many seconds.
+    pub help_s: u32,
+    /// A group attacks nobody while one of its ships has less than this of its hull, in
+    /// thousandths. The crews repair it first.
+    pub fit: u16,
+    pub skirmish: SkirmishRules,
+}
+
 /// The galaxy at one moment, as the traffic needs it.
 #[derive(Clone, Copy)]
 pub struct Skies<'a> {
@@ -513,6 +526,7 @@ pub struct Skies<'a> {
     pub at_war: &'a dyn Fn(u8, u8) -> bool,
     /// The seed of the universe.
     pub seed: u64,
+    pub fights: FightRules,
 }
 
 /// Bounded two-generation cache. When `current` reaches `MOST_TRIPS`, the older `previous` map
