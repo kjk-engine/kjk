@@ -920,11 +920,13 @@ Running and checking:
 - The options (`ui::screens::options`, a table per page): gameplay's
   inverted camera and its Camera page (ours, on TSL's unused second
   reverse box, drawn as the Mouse Settings button is; `optsound`'s layout
-  with its sliders hidden and nine copies of its Advanced button in their
-  place, `screens::stack_under` and `screens::raise_to`). The nine buttons
+  with its sliders hidden and ten copies of its Advanced button in their
+  place, as wide as the sliders' box, whose frame is hidden,
+  `screens::stack_under`, `screens::raise_to` and `screens::as_wide`). The ten buttons
   open the Default Camera, Melee Camera and Guns Camera pages and the
   Reticle Settings page (below), set how the camera glides between
-  the cameras (On, Steady or Off), how closely the camera follows, whether
+  the cameras (Steady, Quick or Off) and whether a change between first and
+  third person glides (Off or On, `MOVEMENT.md`), how closely the camera follows, whether
   it sways after a turn and the body's fade (`MOVEMENT.md`), and turn the Low Health Vignette on or off
   (`display.low_health_vignette`, on by default). While it is on, no menu,
   conversation or photo mode is open, and the HUD shows the player alive with
@@ -936,14 +938,15 @@ Running and checking:
   edges, thinning towards the middle, at most 60% opaque, never more than
   a quarter of the way in, with a clear oval middle as wide as the
   screen is, wider on an ultrawide screen. A photo mode shot leaves it
-  out. Each of
-  the three cameras' pages is the same layout again: distance, height,
+  out.
+  Each of the three cameras' pages is the same layout again: distance, height,
   shoulder and field of view on its sliders and the preset on its
-  Advanced button, moved into the sliders' box. The default camera's page
-  has an "Always Face Forward" button above the sliders (`MOVEMENT.md`).
-  The melee and guns' pages have a "Use Default Camera Settings" button above the
-  sliders, which grays the sliders and the preset while it is on
-  (`Role::Unless`). The
+  Advanced button, moved into the sliders' box. The melee and guns'
+  pages have a "Use Default Camera Settings" button over the sliders in
+  the box, which grays the sliders and the preset while it is on
+  (`Role::Unless`). The box holds just what that button governs: each
+  page has "Always Face Forward" and a "First/Third Person" box with
+  arrows under it, always the camera's own (`MOVEMENT.md`). The
   mouse's sensitivity and buttons, key mapping, the
   four volumes (`SOUND.md`), and the graphics (`game::display`):
   brightness (a gamma over the whole frame in `ui_composite`, a half to

@@ -35,6 +35,10 @@ pub(super) fn checks() -> sim::probe::Checks {
         ("lb layer", lb_layer()),
         ("pad modifier", pad_modifier()),
         ("automatic low ready times", low_ready_times()),
+        (
+            "each camera faces forward and starts in its own view",
+            camera_modes(),
+        ),
     ]
 }
 
@@ -1684,6 +1688,88 @@ fn next_feat_style() -> Result<String, String> {
         format!(
             "style button sent by the next-feat key with one blade, with anything else, \
              by the saber style key with one blade, with anything else: {seen:?}"
+        ),
+    )
+}
+
+/// Each camera's Always Face Forward and First/Third Person
+/// (`CameraTune::stands_free`, `Enter::first_person`,
+/// `Settings::keep_view`):
+/// - By default every camera faces forward and keeps the current view, and
+///   the view does not glide.
+/// - The melee camera's Always Face Forward off lets the character stand
+///   free with a melee weapon only; locked on, or with a grenade readied,
+///   it still faces forward. "Use Default Camera Settings" on the melee
+///   camera, with the default camera's option off, changes neither.
+/// - First Person and Third Person always start there; Keep Current View
+///   stays in the view now, whatever the camera was last in; Remember
+///   starts in the view the camera was last in, else the view now.
+/// - Each camera keeps its own last view: keeping the melee camera's
+///   leaves the default camera's and the guns' as they were.
+fn camera_modes() -> Result<String, String> {
+    use crate::camera_tune::{Enter, Kind};
+    let kinds = [Kind::Default, Kind::Melee, Kind::Guns];
+    let defaults = Settings::defaults().camera();
+    let at_rest = (
+        kinds.map(|kind| defaults.faces_forward(kind)),
+        kinds.map(|kind| defaults.enters(kind)),
+        defaults.view_glide,
+    );
+
+    let mut settings = Settings::defaults();
+    settings.apply("camera.melee.face_forward", "false");
+    let tune = settings.camera();
+    // (free, locked on, grenade) for each camera.
+    let free = kinds.map(|kind| {
+        (
+            tune.stands_free(kind, false, false),
+            tune.stands_free(kind, true, false),
+            tune.stands_free(kind, false, true),
+        )
+    });
+    settings.apply("camera.melee.same", "true");
+    settings.apply("camera.face_forward", "false");
+    let tune = settings.camera();
+    let shared = (
+        tune.stands_free(Kind::Melee, false, false),
+        tune.faces_forward(Kind::Guns),
+    );
+
+    settings.apply("camera.enter", "remember");
+    settings.apply("camera.gun.enter", "first");
+    settings.apply("camera.melee.enter", "third");
+    let tune = settings.camera();
+    let enters = kinds.map(|kind| tune.enters(kind));
+    let starts = [
+        Enter::First.first_person(Some(false), false),
+        Enter::Third.first_person(Some(true), true),
+        Enter::Remember.first_person(Some(true), false),
+        Enter::Remember.first_person(None, true),
+        Enter::Keep.first_person(Some(true), false),
+        Enter::Keep.first_person(Some(false), true),
+    ];
+
+    let mut kept = Settings::defaults();
+    let before = kinds.map(|kind| kept.kept_view(kind));
+    kept.keep_view(Kind::Melee, true);
+    let after = kinds.map(|kind| kept.kept_view(kind));
+
+    check(
+        at_rest == ([true; 3], [Enter::Keep; 3], false)
+            && free
+                == [
+                    (false, false, false),
+                    (true, false, false),
+                    (false, false, false),
+                ]
+            && shared == (true, true)
+            && enters == [Enter::Remember, Enter::Third, Enter::First]
+            && starts == [true, false, true, true, false, true]
+            && after == [before[0], Some(true), before[2]],
+        format!(
+            "defaults {at_rest:?}; (free, locked, grenade) with melee off {free:?}; \
+             melee free and guns facing with Use Default on and the default off {shared:?}; \
+             enters {enters:?}; starts {starts:?}; kept views {before:?} then {after:?}"
         ),
     )
 }

@@ -194,7 +194,7 @@ struct ThirdPerson {
     /// How far the camera is from the default camera's framing into the
     /// weapon's (`armed`), and how far the weapon's framing is from the
     /// melee camera's into the guns' (`gun`), each 0 to 1 (`GLIDE_MS`); and
-    /// the framing it had this frame. Camera Glide On moves its own pair of
+    /// the framing it had this frame. Camera Glide Quick moves its own pair of
     /// the two (`glide_on`, `glide_in_out`), and frames by them instead.
     armed: f32,
     gun: f32,
@@ -245,6 +245,105 @@ impl ThirdPerson {
     }
 }
 
+/// How long the glide into the own eyes or out of them takes (ms).
+const VIEW_GLIDE_MS: f32 = 300.0;
+/// How long the camera takes from where the glide in turned the view to
+/// first person onto the own eyes as first person places them (ms).
+const VIEW_SETTLE_MS: f32 = 70.0;
+/// Within this of the eyes (metres) the camera is in the head or at the
+/// back of it: the view is in first person, which keeps the head from the
+/// eye and cuts the body away near it (`first_person`).
+const VIEW_HEAD_CLEAR: f32 = 0.3;
+
+/// Where a view glide takes the camera (`ViewGlide`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Toward {
+    /// Into the eyes, in third person until it reaches the head.
+    Eyes,
+    /// From the head onto the eyes as first person places them.
+    Settle,
+    /// Out of the eyes to the third-person camera, in first person until it
+    /// is clear of the head.
+    Out,
+}
+
+/// The camera gliding between the third-person camera and the own eyes
+/// (`camera_tune::VIEW_GLIDE`). Each frame the camera stands `share` of the way (eased)
+/// from where it stood as the glide began (`from`) to where it is headed
+/// (`toward`). The view turns to first person or back where the camera
+/// passes the back of the head (`near`, `VIEW_HEAD_CLEAR`), so the camera
+/// never stands in a head that is drawn.
+#[derive(Clone, Copy, Debug)]
+struct ViewGlide {
+    /// Where the camera stood as the glide began, taken on its first frame.
+    from: Option<TalkShot>,
+    share: f32,
+    over_ms: f32,
+    toward: Toward,
+    /// The camera stood within `VIEW_HEAD_CLEAR` of the eyes last frame.
+    near: bool,
+}
+
+impl ViewGlide {
+    fn new(toward: Toward) -> Self {
+        let over_ms = match toward {
+            Toward::Settle => VIEW_SETTLE_MS,
+            Toward::Eyes | Toward::Out => VIEW_GLIDE_MS,
+        };
+        Self {
+            from: None,
+            share: 0.0,
+            over_ms,
+            toward,
+            near: false,
+        }
+    }
+
+    /// The shot `share` of the way from `from` to `to`: eased in and out,
+    /// but the settle, which goes on at the speed the glide in had and
+    /// eases out.
+    fn blend(&self, from: TalkShot, to: TalkShot) -> TalkShot {
+        let s = self.share.clamp(0.0, 1.0);
+        let s = match self.toward {
+            Toward::Settle => 1.0 - (1.0 - s) * (1.0 - s),
+            Toward::Eyes | Toward::Out => s * s * (3.0 - 2.0 * s),
+        };
+        let place = std::array::from_fn(|i| from.0[i] + (to.0[i] - from.0[i]) * s);
+        let angles = std::array::from_fn(|i| from.1[i] + angles::wrap_180(to.1[i] - from.1[i]) * s);
+        (place, angles, from.2 + (to.2 - from.2) * s)
+    }
+}
+
+/// Whether `view` is in first person or headed there: a glide counts as
+/// the view it is headed for (`ViewGlide`).
+fn heads_first(view: &View) -> bool {
+    match view.view_glide.map(|glide| glide.toward) {
+        Some(Toward::Eyes | Toward::Settle) => true,
+        Some(Toward::Out) => false,
+        None => view.camera_mode == CameraMode::First,
+    }
+}
+
+/// `view` turned into first person (`to_first`) or out of it, by the View
+/// key, the zoom or a camera coming into use (`camera_tune::Enter`): the
+/// camera glides there while First/Third Person Glide is on
+/// (`camera_tune::VIEW_GLIDE`), else the view cuts. Whether the view is in
+/// first person this frame: a glide starts in the view the camera stands
+/// in, and turns where it passes the head (`VIEW_HEAD_CLEAR`).
+fn turn_view(view: &mut View, to_first: bool) -> bool {
+    if !view.tune.view_glide {
+        view.view_glide = None;
+        return to_first;
+    }
+    let toward = if to_first { Toward::Eyes } else { Toward::Out };
+    let near = view.camera_mode == CameraMode::First;
+    view.view_glide = Some(ViewGlide {
+        near,
+        ..ViewGlide::new(toward)
+    });
+    near
+}
+
 /// How long the camera takes to glide into the melee camera's or the
 /// guns' framing when the watched character readies that kind of weapon,
 /// and to glide between them when it swaps one for the other (ms). The way
@@ -274,7 +373,7 @@ const OWED_RETURN: f32 = 6.0;
 /// Within this (degrees) the view has arrived, and nothing is owed.
 const OWED_DONE: f32 = 0.5;
 
-/// With Camera Glide On, as v0.25.0's guns camera did, how long the camera
+/// With Camera Glide Quick, as v0.25.0's guns camera did, how long the camera
 /// takes into a weapon's camera (ms; Movie Duels' aiming camera takes 250),
 /// and back out of it once the weapon is put away, slower: the fight is
 /// over.
@@ -287,7 +386,7 @@ fn glide(blend: f32, toward: bool, frame_ms: f32) -> f32 {
     glide_over(blend, toward, frame_ms, GLIDE_MS)
 }
 
-/// `glide` as Camera Glide On moves it: toward 1 over `GLIDE_IN_MS`, toward
+/// `glide` as Camera Glide Quick moves it: toward 1 over `GLIDE_IN_MS`, toward
 /// 0 over `GLIDE_OUT_MS`.
 fn glide_in_out(blend: f32, toward: bool, frame_ms: f32) -> f32 {
     let over_ms = if toward { GLIDE_IN_MS } else { GLIDE_OUT_MS };
@@ -739,10 +838,24 @@ pub struct View {
     started: bool,
     camera: ThirdPerson,
     /// The watched character's weapons are put away (none readied, no swap
-    /// under way, no grenade readied): the default camera's, where it may
-    /// stand while the camera turns around it
-    /// (`camera_tune::Orbit::may_stand`).
+    /// under way, no grenade readied).
     holstered: bool,
+    /// A grenade is readied in the watched character's hand: it faces where
+    /// the camera looks to throw by the crosshair, whatever Always Face
+    /// Forward says.
+    grenade: bool,
+    /// The watched character is using a Force power (`casting`): it faces
+    /// where the camera looks, whatever Always Face Forward says, as a
+    /// swing or a shot does (`camera_tune::Orbit`).
+    casting: bool,
+    /// The camera in use (`camera_tune::Kind`): its Always Face Forward
+    /// says whether the character may stand while the camera turns around
+    /// it (`camera_tune::Orbit::may_stand`), and its starting view counts
+    /// as it comes into use (`entered`).
+    kind: crate::camera_tune::Kind,
+    /// The camera the view last came into (`view_keys`): none before the
+    /// first frame.
+    entered: Option<crate::camera_tune::Kind>,
     /// How long the camera has kept a weapon's framing for a grenade thrown
     /// over it while the weapon comes out again (ms, `third_person`).
     grenade_kept_ms: Option<f32>,
@@ -822,6 +935,11 @@ pub struct View {
     /// The third-person camera had the view last frame: the own player's,
     /// no conversation's, the own eyes' or a fixed one's.
     following: bool,
+    /// The camera gliding into the own eyes or out of them, as a camera
+    /// coming into use starts in the other view (`ViewGlide`).
+    view_glide: Option<ViewGlide>,
+    /// The camera's shot last frame, where a glide starts from.
+    last_shot: Option<TalkShot>,
     /// The player looked through the own eyes last frame. The orbit key
     /// then turns the head alone (`camera_tune::Orbit::first`).
     own_eyes: bool,
@@ -1214,8 +1332,14 @@ pub fn install(app: &mut World, setup: PlayViewSetup) {
             swapped: false,
             snap_camera: false,
             following: false,
+            view_glide: None,
+            last_shot: None,
             own_eyes: false,
             holstered: true,
+            grenade: false,
+            casting: false,
+            kind: crate::camera_tune::Kind::Default,
+            entered: None,
             grenade_kept_ms: None,
             hands: Hands::Away,
             was_armed: false,
@@ -1981,7 +2105,7 @@ impl View {
         let walls = (&self.level, self.doors.as_deref());
         let trace = |from, to| stop_short(walls, from, to);
         // The steady glide (Camera Glide Steady, and Off without its glides;
-        // Camera Glide On frames by its own glide, below): a weapon readied
+        // Camera Glide Quick frames by its own glide, below): a weapon readied
         // in the watched hand (drawn for a fight, not only carried), or the
         // fists raised, glides the camera from the default camera to the
         // weapon's framing: the guns' for a gun, the melee camera's for
@@ -2079,6 +2203,20 @@ impl View {
         // item in use keeps the weapon's camera, and so the weapon's
         // crosshair, and with the weapons away it keeps none.
         let gun = readied.map_or(self.camera.gun >= 0.5, |id| self.cast.gun_readied(id));
+        // The camera in use, for its Always Face Forward and starting view:
+        // the weapon's while one counts as readied (an item in use or a
+        // swap keeps it), else the default camera's. A grenade readied with
+        // the weapons away takes the melee camera's framing but keeps the
+        // default camera's view and facing.
+        self.grenade = grenade;
+        self.casting = fighter.is_some_and(|f| casting(f, ms as u64));
+        self.kind = if !armed || holstered_grenade {
+            crate::camera_tune::Kind::Default
+        } else if gun {
+            crate::camera_tune::Kind::Guns
+        } else {
+            crate::camera_tune::Kind::Melee
+        };
         self.hands = if grenade {
             Hands::Grenade
         } else if !armed || holstered_grenade {
@@ -2123,14 +2261,18 @@ impl View {
                 self.camera.gun = f32::from(u8::from(self.cast.gun_readied(id)));
             }
         }
-        // With Camera Glide On, as v0.25.0's camera did, only a weapon
-        // readied whose camera has its own settings takes the camera there
+        // With Camera Glide Quick, at v0.25.0's speeds, only a weapon readied
+        // whose camera has its own settings takes the camera there
         // (`GLIDE_IN_MS`), and the camera glides back (`GLIDE_OUT_MS`) as
-        // soon as it is not readied: put away, swapped, or hidden for a
-        // grenade or a lock (`acting::hides_weapons`). The weapon's framing
-        // follows that weapon alone, so a weapon whose camera is the default
-        // one leaves the glide back as it was. The steady glide above still
-        // runs for the crosshair (`Hands`) and the character's facing.
+        // soon as it is put away. While the steady glide counts a weapon as
+        // out (`armed`) with none readied, the camera stays where it is: a
+        // swap between two weapons, and a weapon only tucked away for a
+        // grenade, an item in use, Security on a lock or a mine. v0.25.0
+        // glided back for those, and out again after them. The weapon's
+        // framing follows that weapon alone, so a weapon whose camera is the
+        // default one leaves the glide back as it was. The steady glide above
+        // still runs for the crosshair (`Hands`) and the character's facing.
+        let tucked = readied.is_none() && armed;
         let own_camera = readied.map(|id| self.cast.gun_readied(id)).filter(|&gun| {
             if gun {
                 self.tune.gun.is_some()
@@ -2146,7 +2288,9 @@ impl View {
                 glide_in_out(*toward_gun, gun, frame_ms)
             };
         }
-        *into = glide_in_out(*into, own_camera.is_some(), frame_ms);
+        if !tucked {
+            *into = glide_in_out(*into, own_camera.is_some(), frame_ms);
+        }
         let blends = self.camera.blends(self.tune.glide);
         // Looking through the own eyes, a gun special narrows the view as
         // [Aim] does, since it raises the gun as [Aim] does
@@ -2384,6 +2528,9 @@ impl View {
             glide_on: self.camera.glide_on,
             ..ThirdPerson::default()
         };
+        // A glide between the views was of the last place too.
+        self.view_glide = None;
+        self.last_shot = None;
         self.first.restart();
         self.me = None;
         self.watched = None;
@@ -2593,19 +2740,33 @@ fn view_keys(
     let kotor_rig = modes
         .as_deref()
         .is_some_and(|m| m.has(sim::hooks::ModeCaps::KOTOR_RIG));
-    let zoom = orbit.map_or(0.0, |mut orbit| {
+    let mut orbit = orbit;
+    // The camera glides into the own eyes (`ViewGlide`): the character may
+    // stand no longer, so it turns to face where the camera looks as a
+    // weapon drawn makes it (`camera_tune::steer`), and the glide ends
+    // looking where the camera looked, not swung round to where the
+    // character faced. A cut into the eyes keeps the facing, as v0.25.0's.
+    let gliding_in = view
+        .view_glide
+        .is_some_and(|glide| glide.toward == Toward::Eyes);
+    let zoom = orbit.as_deref_mut().map_or(0.0, |orbit| {
         orbit.free = view.following;
         orbit.first = view.own_eyes;
         // The character stands while the camera turns around it only with
-        // its weapons put away, the player's options standing and Always
-        // Face Forward off: the melee and guns cameras always face forward.
-        // Locked on, or under a Classic KOTOR camera rig, the character never
-        // enters JA free-orbit stand/run mode.
+        // the player's options standing and the camera in use's Always Face
+        // Forward off (the default camera's, the melee camera's or the
+        // guns'). Locked on, with a grenade readied, or under a Classic
+        // KOTOR camera rig, the character never enters JA free-orbit
+        // stand/run mode: locked on it always faces the enemy.
         let locked = lock.as_deref().is_some_and(|lock| lock.on);
-        let face_forward = view.tune.face_forward || locked;
-        orbit.may_stand =
-            !kotor_rig && view.following && view.tuned && view.holstered && !face_forward;
-        settle_orbit(&mut orbit, view.free_orbit);
+        orbit.may_stand = !kotor_rig
+            && !gliding_in
+            && view.following
+            && view.tuned
+            && view
+                .tune
+                .stands_free(view.kind, locked, view.grenade || view.casting);
+        settle_orbit(orbit, view.free_orbit);
         view.orbit = [orbit.yaw, orbit.pitch];
         view.locked = locked;
         view.lock_yaw = lock.as_deref().and_then(|lock| lock.camera_yaw);
@@ -2638,6 +2799,50 @@ fn view_keys(
         return;
     }
     let mut first = view.camera_mode == CameraMode::First;
+    // A camera coming into use (the weapons readied or put away, a melee
+    // weapon swapped for a gun, the first frame) starts in its own view
+    // (`camera_tune::Enter`): the one it was last in, or always the own eyes,
+    // or always the third-person camera. The camera left keeps the view it
+    // was in, for its Remember. Only the player's own character with the
+    // player's options standing, and not under a Classic KOTOR camera rig.
+    let kind = view.kind;
+    if view.entered != Some(kind)
+        && matches!(view.camera_mode, CameraMode::Third | CameraMode::First)
+        && view.tuned
+        && !kotor_rig
+        && view.watched == view.me
+        && let Some(settings) = settings.as_mut()
+    {
+        // A glide under way counts as the view it is headed for.
+        let heading = heads_first(&view);
+        if let Some(left) = view.entered {
+            settings.keep_view(left, heading);
+        }
+        first = view
+            .tune
+            .enters(kind)
+            .first_person(settings.kept_view(kind), heading);
+        // The camera glides to the view it starts in, or cuts (`turn_view`);
+        // the first camera of all cuts.
+        if first != heading && view.entered.is_some() {
+            first = turn_view(&mut view, first);
+        }
+        view.entered = Some(kind);
+    }
+    // A glide is in third person until the camera reaches the back of the
+    // head on its way in, and in first person until it is clear of the head
+    // on its way out (`VIEW_HEAD_CLEAR`). At the head on the way in, the
+    // camera settles onto the eyes as first person places them.
+    match view.view_glide {
+        Some(glide) if glide.toward == Toward::Eyes => {
+            first = glide.near;
+            if glide.near {
+                view.view_glide = Some(ViewGlide::new(Toward::Settle));
+            }
+        }
+        Some(glide) if glide.toward == Toward::Out => first = glide.near && glide.share < 1.0,
+        _ => {}
+    }
     // The zoom moves the range of the camera in use (the one the camera is
     // most of the way into): the guns' while one is readied, the melee
     // camera's while a melee weapon or the fists are, else the default
@@ -2650,26 +2855,33 @@ fn view_keys(
         _ => crate::camera_tune::RANGE_KEY,
     };
     let mut ranged = None;
+    // A glide under way counts as the view it is headed for, as for the
+    // View key below: a step of the wheel in while the camera glides into
+    // the own eyes does not start the glide again, and a step out turns it
+    // back.
+    let heading_first = heads_first(&view);
     match view.camera_mode {
-        CameraMode::Third if zoom != 0.0 => {
+        CameraMode::Third | CameraMode::First if zoom != 0.0 && !heading_first => {
             let now = settings.as_ref().and_then(|settings| settings.value(range));
             match crate::camera_tune::zoomed(now, zoom) {
                 Some(share) => ranged = Some(share).filter(|share| Some(share.as_str()) != now),
-                None => first = true,
+                None => first = turn_view(&mut view, true),
             }
         }
-        CameraMode::First if zoom < 0.0 => {
-            first = false;
+        CameraMode::Third | CameraMode::First if zoom < 0.0 && heading_first => {
+            // Zoomed out of the own eyes.
+            first = turn_view(&mut view, false);
             ranged = Some(crate::camera_tune::NEAREST.to_string());
         }
         _ => {}
     }
     if actions.pressed(crate::settings::Action::View) {
-        first = match view.camera_mode {
-            CameraMode::Third => true,
-            CameraMode::First => false,
-            _ => first,
-        };
+        // A glide under way counts as the view it is headed for: the key
+        // turns it back.
+        if matches!(view.camera_mode, CameraMode::Third | CameraMode::First) {
+            let was_first = heads_first(&view);
+            first = turn_view(&mut view, !was_first);
+        }
     }
     // Kept at once (the view runs after the screens' settings are taken),
     // the camera and the screens' copy brought up to date.
@@ -2690,8 +2902,20 @@ fn view_keys(
     };
     if mode != view.camera_mode {
         view.camera_mode = mode;
+        // Into the own eyes, the third-person camera's turn around the
+        // character is dropped at once. The orbit drops it only a frame or
+        // two later (`camera_tune::Orbit::first`), and the eyes would take
+        // it meanwhile as the head's free look and look where that camera
+        // looked: a frame turned aside, as a glide settles onto the eyes.
+        if mode == CameraMode::First {
+            view.orbit = [0.0; 2];
+            if let Some(orbit) = orbit.as_deref_mut() {
+                orbit.yaw = 0.0;
+                orbit.pitch = 0.0;
+            }
+        }
         if let Some(settings) = settings.as_mut() {
-            settings.keep_first_person(first);
+            settings.keep_view(kind, first);
         }
     }
     if let Some(rig) = host_rig.as_deref_mut() {
@@ -3640,11 +3864,34 @@ fn draw(
             .and_then(|rig| rig.shot(soles.to_array(), head_height_m, at.view[1], fov, wall_trace))
     };
     let rig_shot = mod_rig.as_deref().and_then(|rig| rig.0).or(host_shot);
+    // A glide starts from where the camera stood last frame; with no shot
+    // taken yet there is nothing to glide from.
+    let last_shot = view.last_shot;
+    if let Some(glide) = view.view_glide.as_mut()
+        && glide.from.is_none()
+    {
+        glide.from = last_shot;
+        // The settle onto the eyes goes on from where the glide in stood
+        // last frame, at the speed it had: its first frame is a frame's
+        // step in, or the camera would stand still for a frame.
+        if glide.toward == Toward::Settle {
+            glide.share = time.delta_secs() * 1000.0 / glide.over_ms.max(1.0);
+        }
+        if glide.from.is_none() {
+            view.view_glide = None;
+        }
+    }
     let (shot, aimed, mod_active) = place_camera(
         view,
         (photo, talk, first, watching),
         (camera_soles, fov, shaken),
-        (mod_pose, time.elapsed_secs(), rig_shot, eye_m),
+        (
+            mod_pose,
+            time.elapsed_secs(),
+            rig_shot,
+            eye_m,
+            (eye_m, first_view, fov),
+        ),
         origin.as_deref(),
         wall_trace,
         &mut transforms,
@@ -3654,6 +3901,35 @@ fn draw(
         active.0 = mod_active;
     }
     taken_shot.shot = shot;
+    view.last_shot = shot;
+    let in_third = view.camera_mode == CameraMode::Third;
+    // A conversation, photo mode, a script's camera or another player
+    // watched takes the view from a glide: it ends at once where it was
+    // headed, in first person or third.
+    let taken = photo.is_some() || talk.is_some() || view.fixed || watching;
+    if let Some(glide) = view.view_glide.as_mut() {
+        if taken {
+            glide.share = 1.0;
+            glide.near = glide.toward != Toward::Out;
+        } else {
+            glide.share += time.delta_secs() * 1000.0 / glide.over_ms.max(1.0);
+            // How near the eyes the camera stood, for the view to turn
+            // where it passes the head.
+            let eye = Vec3::from_array(eye_m);
+            glide.near =
+                shot.is_some_and(|shot| Vec3::from_array(shot.0).distance(eye) < VIEW_HEAD_CLEAR);
+        }
+        // Into the eyes, the camera waits there for the view to turn to
+        // first person; out of them, for it to turn to third.
+        let done = match glide.toward {
+            Toward::Eyes => false,
+            Toward::Settle => glide.share >= 1.0,
+            Toward::Out => glide.share >= 1.0 && in_third,
+        };
+        if done {
+            view.view_glide = None;
+        }
+    }
     taken_shot.held_view = first.map(|_| first_view);
     taken_shot.grenade_shown = first.and(view.cast.grenade_shown);
     aim.0 = aimed.filter(|_| !watching);
@@ -3718,6 +3994,12 @@ fn draw(
                 "view": at.view,
                 "lock_reach": view.lock_reach,
                 "camera_at": view.camera.shown,
+                "in_use": format!("{:?}", view.kind),
+                "entered": view.entered.map(|kind| format!("{kind:?}")),
+                "stands_free": view.loose,
+                "locked": view.locked,
+                "first_person": view.camera_mode == CameraMode::First,
+                "view_glide": view.view_glide.map(|glide| (format!("{:?}", glide.toward), glide.share, glide.near)),
             }),
         );
     }
@@ -6657,11 +6939,12 @@ fn place_camera(
     view: &View,
     (photo, talk, first, watching): (Option<TalkShot>, Option<TalkShot>, Option<EyeShot>, bool),
     (soles, fov, shaken): (Vec3, f32, [f32; 2]),
-    (mod_pose, clock_secs, rig_shot, eye_m): (
+    (mod_pose, clock_secs, rig_shot, eye_m, eyes): (
         Option<crate::view_mods::ModCameraPose>,
         f32,
         Option<session::mod_hooks::CameraShot>,
         [f32; 3],
+        TalkShot,
     ),
     origin: Option<&crate::scene::RenderOrigin>,
     wall_trace: impl FnOnce([f32; 3], [f32; 3]) -> [f32; 3],
@@ -6706,6 +6989,35 @@ fn place_camera(
             clock_secs,
             wall_trace,
         ),
+    };
+    // Gliding into the own eyes or out of them (`ViewGlide`): the camera
+    // stands part of the way from where the glide began to where it is
+    // headed: the eyes (`eyes`), the shot of the view in use as it settles
+    // onto the eyes, or out of them the third-person camera's, which keeps
+    // following the character in first person too.
+    let gliding = photo.is_none() && talk.is_none() && !view.fixed && !watching;
+    let shot = match view.view_glide {
+        Some(glide) if gliding => match glide.from {
+            Some(from) => {
+                let to = match glide.toward {
+                    Toward::Eyes => eyes,
+                    Toward::Settle => shot,
+                    Toward::Out if view.camera_mode == CameraMode::First => {
+                        let fov = framed_fov(&view.camera, &view.tune);
+                        camera_shot(
+                            (&view.camera, orbit, CameraMode::Third),
+                            (None, None, None),
+                            (soles, fov),
+                        )
+                        .0
+                    }
+                    Toward::Out => shot,
+                };
+                glide.blend(from, to)
+            }
+            None => shot,
+        },
+        _ => shot,
     };
     let (location, angles, fov) = shot;
     let own_eyes = photo.is_none() && talk.is_none() && first.is_some();

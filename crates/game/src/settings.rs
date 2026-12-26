@@ -2866,9 +2866,10 @@ impl Settings {
         shown
     }
 
-    /// The player looks through its own eyes (`play_view::CameraMode`).
+    /// The player looks through its own eyes (`play_view::CameraMode`): the
+    /// view the default camera was in last, which the game starts in.
     pub fn first_person(&self) -> bool {
-        self.values.get("camera.view").is_some_and(|v| v == "first")
+        self.kept_view(camera_tune::Kind::Default) == Some(true)
     }
 
     /// The third-person camera the options ask for.
@@ -2876,9 +2877,21 @@ impl Settings {
         camera_tune::CameraTune::from_settings(|key| self.value(key))
     }
 
-    /// Keeps whether the player looks through its own eyes.
-    pub fn keep_first_person(&mut self, first: bool) {
-        self.apply("camera.view", if first { "first" } else { "third" });
+    /// Whether camera `kind` was last in the own eyes (`camera_tune::VIEW`
+    /// and the like), none while it has not been used yet.
+    pub fn kept_view(&self, kind: camera_tune::Kind) -> Option<bool> {
+        let kept = self.values.get(kind.profile().view)?;
+        Some(kept == "first")
+    }
+
+    /// Keeps whether the player looks through its own eyes in camera
+    /// `kind`, for its Remember (`camera_tune::Enter`). Kept only when it
+    /// changes.
+    pub fn keep_view(&mut self, kind: camera_tune::Kind, first: bool) {
+        if self.kept_view(kind) != Some(first) {
+            let view = if first { "first" } else { "third" };
+            self.apply(kind.profile().view, view);
+        }
     }
 
     /// A slider's setting, 0 to 1 (`default` when unset or not a number).

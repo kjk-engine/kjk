@@ -5636,14 +5636,15 @@ pub(super) fn reticle_options() -> Vec<Check> {
     })]
 }
 
-/// The camera page and its three camera subpages: Default Camera, Melee
-/// Camera, and Guns Camera. With nothing set, the melee camera uses the
+/// The camera page and its three subpages: Default Camera, Melee Camera
+/// and Guns Camera. With nothing set, the melee camera uses the
 /// default camera's settings (its sliders and preset grayed), and the
 /// guns camera uses its own settings (its sliders and preset enabled).
 /// With nothing set, the camera options are the camera overhaul's (#942)
-/// with Always Face Forward on: Camera Glide Steady, Camera Follow Tight,
-/// Camera Sway Off and Always Face Forward On.
-/// Camera Glide steps through its three choices.
+/// with Always Face Forward on: Camera Glide Steady, First/Third Person
+/// Glide Off, Camera Follow Tight, Camera Sway Off and Always Face Forward
+/// On. Camera Glide steps through its three choices, and First/Third
+/// Person Glide turns on, both on the camera page.
 pub(super) fn camera_options() -> Vec<Check> {
     let mut assets = Fake::new();
     assets.layouts.insert(
@@ -5690,7 +5691,7 @@ pub(super) fn camera_options() -> Vec<Check> {
         .into_iter()
         .all(|tag| !disabled(&guns, tag));
     let camera = opened("options_camera", &mut assets, &vm);
-    let unset: Vec<_> = ["BTN_GLIDE", "BTN_FOLLOW", "BTN_SWAY"]
+    let unset: Vec<_> = ["BTN_GLIDE", "BTN_VIEWGLIDE", "BTN_FOLLOW", "BTN_SWAY"]
         .into_iter()
         .map(|tag| text(&camera, tag))
         .collect();
@@ -5700,6 +5701,7 @@ pub(super) fn camera_options() -> Vec<Check> {
     );
     let unset_defaults = [
         crate::strings::CAMERA_GLIDE_STEADY,
+        crate::strings::VIEW_GLIDE_OFF,
         crate::strings::CAMERA_LAG_TIGHT,
         crate::strings::CAMERA_SWAY_OFF,
     ]
@@ -5709,10 +5711,15 @@ pub(super) fn camera_options() -> Vec<Check> {
         .into_iter()
         .map(|glide| {
             let vm = settings_vm(&[("camera.glide", glide)]);
-            let mut camera = opened("options_camera", &mut assets, &vm);
-            settings_of(&press(&mut camera, &mut assets, &vm, "BTN_GLIDE"))
+            let mut page = opened("options_camera", &mut assets, &vm);
+            settings_of(&press(&mut page, &mut assets, &vm, "BTN_GLIDE"))
         })
         .collect();
+    // First/Third Person Glide is off, and turns on.
+    let view_glide = {
+        let mut page = opened("options_camera", &mut assets, &vm);
+        settings_of(&press(&mut page, &mut assets, &vm, "BTN_VIEWGLIDE"))
+    };
     let stepped = ["true", "false", "steady"]
         .map(|next| vec![("camera.glide".to_string(), next.to_string())]);
     vec![check("camera_options", {
@@ -5752,7 +5759,13 @@ pub(super) fn camera_options() -> Vec<Check> {
                 glides == stepped,
             )
         })
-        .map(|()| "camera subpages open, melee gated on unset default, guns enabled on unset default, the overhaul's camera unset, glide steps".into())
+        .and_then(|()| {
+            expect(
+                &format!("First/Third Person Glide turns on: {view_glide:?}"),
+                view_glide == vec![("camera.view_glide".to_string(), "true".to_string())],
+            )
+        })
+        .map(|()| "camera subpages open, melee gated on unset default, guns enabled on unset default, the overhaul's camera unset, glides step".into())
     })]
 }
 
