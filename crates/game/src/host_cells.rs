@@ -124,8 +124,9 @@ impl GameCells {
                     self.policy.notify_cpu_ready(cell);
                 }
                 Err(error) => {
+                    bevy::log::error!("cell {}: {error}", cell.0);
                     self.policy.notify_prepare_failed(cell);
-                    self.failed(cell, &error);
+                    self.broken.insert(cell);
                 }
             }
         }
@@ -179,6 +180,10 @@ impl Cells for GameCells {
         Some(self.known.get(&cell)?.about.clone())
     }
 
+    fn active_budget(&mut self, living: usize, max_active: usize) {
+        self.policy.set_active_budget(living, max_active);
+    }
+
     fn choose(
         &mut self,
         tick: u64,
@@ -229,9 +234,13 @@ impl Cells for GameCells {
     }
 
     fn failed(&mut self, cell: CellId, error: &str) {
-        bevy::log::error!("cell {}: {error}", cell.0);
         self.policy.notify_activation_failed(cell);
-        self.broken.insert(cell);
+        if error.contains("max_active_cells") {
+            bevy::log::warn!("cell {}: {error}", cell.0);
+        } else {
+            bevy::log::error!("cell {}: {error}", cell.0);
+            self.broken.insert(cell);
+        }
     }
 
     fn not_stored(&mut self, cell: CellId, error: &str) {

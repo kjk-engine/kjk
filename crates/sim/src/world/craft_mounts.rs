@@ -24,9 +24,6 @@ use crate::combat::mind::{looking, turn};
 use crate::input::{Command, buttons};
 use crate::motion::{self, MotionState};
 
-/// A creature that goes slower than this stands still, in metres per second.
-const STANDS_M_S: f32 = rules::vehicles::mounts::STANDS_M_S;
-
 /// How a player rides a creature in this tick.
 #[derive(Clone, Copy)]
 pub(super) struct Ridden {
@@ -66,9 +63,9 @@ pub(super) fn ridden_as(all: &[Ridden], id: SimId) -> Option<Ridden> {
 
 impl Ridden {
     /// What the creature does with its body.
-    pub fn command(&self, ps: &MotionState) -> Command {
+    pub fn command(&self, ps: &MotionState, book: &rules::RuleBook) -> Command {
         let mut command = looking(ps, 0.0, self.heading);
-        if self.speed.abs() >= STANDS_M_S {
+        if self.speed.abs() >= book.vehicles.mounts.stands_m_s {
             command.forward = if self.speed > 0.0 { 127 } else { -127 };
         }
         if !self.runs {

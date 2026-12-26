@@ -4,8 +4,8 @@
 use std::collections::BTreeMap;
 
 use collision::UNIT;
-use sim_core::universe::{CellFrame, FrameMotion, Portal, frame_and_parents};
-use sim_core::{CellId, SimId};
+use sim_core::universe::{CellFrame, FrameMotion, Portal, RigidXform, frame_and_parents};
+use sim_core::{CellId, DetQuat, SimId};
 use sim_world::craft::CraftBody;
 
 use crate::cell_world::CellWorld;
@@ -111,16 +111,54 @@ pub struct Moving {
     pub spin: Vec3,
 }
 
+/// How an anchored cell moves through the cell that its anchor is in: its
+/// linear velocity in the parent cell's axes, its spin about its own axes, and
+/// the transform into its own frame for tangential `ω × r` doorway velocity.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct DoorSpeed {
+    velocity: Vec3,
+    spin: Vec3,
+    rot: DetQuat,
+    into_local: RigidXform,
+}
+
+impl DoorSpeed {
+    /// How fast the doorway moves at `at_units` (in the parent cell's sim
+    /// units), in sim units per second along the parent cell's axes.
+    pub(crate) fn at_units(&self, at_units: Vec3) -> Vec3 {
+        let speed_m_s = if self.spin == [0.0; 3] {
+            self.velocity
+        } else {
+            let local_r = self.into_local.apply_metres(scale(at_units, UNIT));
+            add(self.velocity, self.rot.turn_f32(cross(self.spin, local_r)))
+        };
+        scale(speed_m_s, 1.0 / UNIT)
+    }
+}
+
 /// How fast each cell with an anchor moves through the cell that the anchor is
-/// in, in sim units per second. The doorway between the two is as fast. The key
-/// is the anchor's cell and then the cell that follows it.
-pub(crate) fn speeds(frames: &Frames, cells: &mut Cells) -> BTreeMap<[CellId; 2], Vec3> {
+/// in. The doorway between the two moves with the anchor, including tangential
+/// `ω × r` velocity when the anchor is a spinning craft. The key is the
+/// anchor's cell and then the cell that follows it.
+pub(crate) fn speeds(frames: &Frames, cells: &mut Cells) -> BTreeMap<[CellId; 2], DoorSpeed> {
     let speed = |frame: &CellFrame| {
         let FrameMotion::Anchored { cell, entity } = frame.motion else {
             return None;
         };
-        let anchor = cells.get_mut(&cell)?.entity(entity)?;
-        Some(([cell, frame.id], scale(anchor.velocity, 1.0 / UNIT)))
+        let parent = cells.get_mut(&cell)?;
+        let (velocity, spin) = match parent.craft_body(entity) {
+            Some(CraftBody { body, .. }) => (body.vel, body.spin),
+            None => (parent.entity(entity)?.velocity, [0.0; 3]),
+        };
+        Some((
+            [cell, frame.id],
+            DoorSpeed {
+                velocity,
+                spin,
+                rot: frame.rot,
+                into_local: frame.way_to_parent().inverse(),
+            },
+        ))
     };
     frames.values().filter_map(speed).collect()
 }

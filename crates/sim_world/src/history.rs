@@ -151,11 +151,20 @@ impl History {
     /// poses, and neither happens between [`Self::before`] and here.
     pub fn undo(&mut self, undo: Undo) {
         let Undo { tick, poses } = undo;
-        let slot = slot_of(tick, self.len());
+        let count = self.len();
+        let slot = slot_of(tick, count);
         let kept: BTreeMap<_, _> = poses.into_iter().collect();
         self.poses.retain(|id, slots| match kept.get(id) {
             Some(pose) => {
-                slots[slot] = *pose;
+                if slots[slot].is_some_and(|now| now.tick == tick) {
+                    slots[slot] = None;
+                }
+                if let Some(old) = *pose {
+                    let old_slot = &mut slots[slot_of(old.tick, count)];
+                    if old_slot.is_none_or(|other| other.tick < old.tick) {
+                        *old_slot = Some(old);
+                    }
+                }
                 true
             }
             None => false,

@@ -1047,7 +1047,7 @@ pub(super) fn move_actors(
             let creature = !plays;
             let able = fighter.alive() && !fighter.force.stunned(now);
             let command = match ridden.filter(|_| able) {
-                Some(ridden) => ridden.command(&player.0),
+                Some(ridden) => ridden.command(&player.0, rulebook),
                 None => command_for(&inputs.0, seat, &player.0, fighter, now),
             };
             // The aim step reads the body's own sheet (`sheet_of`: a player's,

@@ -121,6 +121,9 @@ fn meets_point(least: Point, most: Point, from: Point, way: Point) -> Option<Hit
     let (mut first, mut last) = (f64::NEG_INFINITY, 1.0_f64);
     let mut hit: Option<(usize, f64)> = None;
     for axis in 0..3 {
+        if !from[axis].is_finite() || !way[axis].is_finite() {
+            return None;
+        }
         if way[axis] == 0.0 {
             if !(least[axis]..=most[axis]).contains(&from[axis]) {
                 return None;
@@ -133,16 +136,14 @@ fn meets_point(least: Point, most: Point, from: Point, way: Point) -> Option<Hit
                 (most[axis] - from[axis]) / way[axis],
                 -1.0,
             )
-        } else if way[axis] < 0.0 {
+        } else {
             (
                 (most[axis] - from[axis]) / way[axis],
                 (least[axis] - from[axis]) / way[axis],
                 1.0,
             )
-        } else {
-            return None;
         };
-        if !enter.is_finite() || !exit.is_finite() || enter > exit {
+        if enter.is_nan() || exit.is_nan() || enter > exit {
             return None;
         }
         if enter > first {
@@ -1012,6 +1013,38 @@ pub mod probes {
             .expect("ray ending on +X face should hit at t = 1");
         assert_eq!(touch_end.fraction, 1.0);
         assert_eq!(touch_end.normal, [1.0, 0.0, 0.0]);
+
+        // Non-finite rays (±Inf moving away or toward, and NaN) must never produce phantom hits.
+        assert!(meets_box(half, [2.0, 0.0, 0.0], [f32::INFINITY, 0.0, 0.0], 0.0).is_none());
+        assert!(meets_box(half, [-2.0, 0.0, 0.0], [f32::NEG_INFINITY, 0.0, 0.0], 0.0).is_none());
+        assert!(meets_box(half, [-2.0, 0.0, 0.0], [f32::INFINITY, 0.0, 0.0], 0.0).is_none());
+        assert!(meets_box(half, [2.0, 0.0, 0.0], [f32::NEG_INFINITY, 0.0, 0.0], 0.0).is_none());
+        assert!(meets_box(half, [f32::INFINITY, 0.0, 0.0], [0.0, 0.0, 0.0], 0.0).is_none());
+        assert!(meets_box(half, [2.0, 0.0, 0.0], [f32::NAN, 0.0, 0.0], 0.0).is_none());
+        assert!(meets_box(half, [f32::NAN, 0.0, 0.0], [0.0, 0.0, 0.0], 0.0).is_none());
+        assert!(
+            wall.sweep([2.0, 0.0, 0.0], [f32::INFINITY, 0.0, 0.0], 0.0)
+                .is_none()
+        );
+        assert!(
+            wall.sweep([-2.0, 0.0, 0.0], [f32::NEG_INFINITY, 0.0, 0.0], 0.0)
+                .is_none()
+        );
+        assert!(
+            wall.sweep([-2.0, 0.0, 0.0], [f32::NAN, 0.0, 0.0], 0.0)
+                .is_none()
+        );
+
+        // Interior ray with subnormal perpendicular `way` (`enter = -Inf, exit = +Inf`) still hits.
+        let subnormal = meets_point(
+            [-1.0, -1.0, -1.0],
+            [1.0, 1.0, 1.0],
+            [-2.0, 0.0, 0.0],
+            [4.0, 1e-320, 0.0],
+        )
+        .expect("interior ray with subnormal perpendicular way should hit");
+        assert!((subnormal.at - 0.25).abs() < 1e-12);
+        assert_eq!(subnormal.normal, [-1.0, 0.0, 0.0]);
     }
 
     pub fn bake_terminates_at_large_coords_with_tiny_error() {

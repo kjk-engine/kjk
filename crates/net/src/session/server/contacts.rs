@@ -52,7 +52,7 @@ impl Server {
             }
             let seat = conn.seat;
             let home = conn.switched_cells().and_then(|cells| {
-                let cell = cells.views().first()?.cell;
+                let cell = cells.home()?;
                 let (epoch, snapshot) = host.home_of(cells)?;
                 Some((cell, epoch, snapshot))
             });
