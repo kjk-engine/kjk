@@ -9,7 +9,7 @@ use sim_world::math;
 use crate::area::{Activity, Place};
 use crate::book::{Entry, LEAVES};
 use crate::danger::{off_leg, round_from};
-use crate::heed::{short_of, toward};
+use crate::heed::{BOXES, short_of, toward};
 use crate::plugin::Day;
 use crate::scene::WAITS;
 use crate::state::{Doing, Load, NONE, NOTHING, Person, QUEUE, Stage};
@@ -312,7 +312,8 @@ impl Day<'_> {
 
     /// A place to work at, or to rest: one `actor` likes, not too far, in
     /// company rather than alone, and not one it just came from, unless
-    /// `again`. The way there is free, and safe.
+    /// `again`. The way there is free, and safe, and nobody stands where the
+    /// last steps to it begin.
     fn pick_for(&self, actor: usize, work: Option<bool>, again: bool) -> Option<usize> {
         const FAR: f32 = 14.0;
         /// One who did not get where it wanted goes on rather than back:
@@ -357,8 +358,8 @@ impl Day<'_> {
         (0..WAYS).find_map(|nth| {
             let at = self.weighed(actor, 21 + (nth << 8), &weights)?;
             weights.retain(|&(other, _)| other != at);
-            self.way_open(actor, self.area.places[at].begins())
-                .then_some(at)
+            let begins = self.area.places[at].begins();
+            (!self.occupied(actor, begins, TAKEN) && self.way_open(actor, begins)).then_some(at)
         })
     }
 
@@ -411,9 +412,16 @@ impl Day<'_> {
     pub fn way_open(&self, actor: usize, to: math::Vec3) -> bool {
         // Those who sit between things step out of there first.
         let sits = !self.on_ways(self.body(actor).at_floor());
+        let gets_out = || match self.on_steps(actor) {
+            Some((begins, _)) => !self.occupied(actor, begins, BOXES),
+            None => true,
+        };
         self.safe_way(actor, to)
             && self.stays_near(actor, to)
-            && (sits || self.detour(actor, to).is_some())
+            && match sits {
+                true => gets_out(),
+                false => self.detour(actor, to).is_some(),
+            }
     }
 
     /// One of `weights`, the heavier the likelier.
@@ -505,7 +513,8 @@ impl Day<'_> {
             return;
         }
         let companion = self.body(actor).who == Who::Companion;
-        if companion && self.roll(actor, 23) < STAYS {
+        let knows = self.actors[actor].person.next != NONE;
+        if companion && !knows && self.roll(actor, 23) < STAYS {
             return self.on_the_spot(actor);
         }
         if self.somebody_sets_off(actor, LEFT) {
@@ -938,7 +947,7 @@ impl Day<'_> {
 
     /// The way out of `place` that `actor` takes: the one that keeps farthest
     /// from whom it fears, or else the one that begins nearest to where it
-    /// goes.
+    /// goes, and where nobody stands if there is one.
     fn leaves_by<'b>(&self, actor: usize, place: &'b Place) -> Option<&'b [math::Vec3]> {
         let danger = self.dangers(actor).next();
         let to = self.actors[actor].person.to;
@@ -950,6 +959,7 @@ impl Day<'_> {
                 let near = legs.map(|(&out, &inner)| off_leg(inner, out, of.at));
                 -near.fold(f32::MAX, f32::min) - of.way(way[0]).0
             }
+            None if self.occupied(actor, way[0], BOXES) => f32::MAX,
             None => far(way[0]),
         };
         (place.ways())
@@ -1041,8 +1051,10 @@ impl Day<'_> {
     }
 
     fn stay(&mut self, actor: usize) {
-        /// How long (ms) after one of a company the next one leaves.
+        /// How long (ms) after one of a company the next one leaves, and how
+        /// long after somebody else who was beside it.
         const NEXT: u64 = 7_000;
+        const AWAY: u64 = 1_800;
         let person = self.actors[actor].person;
         let Some(does) = self.activity(actor).cloned() else {
             return self.stand(actor, [0.5, 1.0]);
@@ -1060,7 +1072,8 @@ impl Day<'_> {
         }
         let back = self.returns_to(actor).is_some();
         let over = back || self.now >= person.until || self.is_left_alone(actor);
-        if over && !self.somebody_sets_off(actor, NEXT) && (back || self.knows_where_to(actor)) {
+        let just = if person.place == NONE { AWAY } else { NEXT };
+        if over && !self.somebody_sets_off(actor, just) && (back || self.knows_where_to(actor)) {
             return self.get_up(actor);
         }
         if !self.sets_anew(actor) {
@@ -1102,9 +1115,6 @@ impl Day<'_> {
     /// alone.
     fn knows_where_to(&mut self, actor: usize) -> bool {
         const LONGER: [f32; 2] = [15.0, 40.0];
-        if !matches!(self.body(actor).who, Who::Resident(_)) {
-            return true;
-        }
         match self.pick(actor, self.is_left_alone(actor)) {
             Some(place) => self.person(actor).next = place as u16,
             None => {
