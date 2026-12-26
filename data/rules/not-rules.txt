@@ -1799,6 +1799,8 @@ crates/sim/src/universe_travel.rs ZONE_MM  # how wide a zone is, in millimetres
 crates/sim/src/world/craft_around.rs NEAR_M  # how far around the way of a craft in one tick other crafts are looked for, in metres
 crates/sim/src/world/craft_around.rs ROUNDING_M  # room for the rounding of a distance, in metres
 crates/sim/src/world/craft_fleets.rs WHOLE  # a whole hull has so many thousandths
+crates/sim/src/world/craft_hulls.rs SPARE  # room for the rounding of a distance, as a share of it
+crates/sim/src/world/craft_hulls.rs SPREADS  # a probe's cases
 crates/sim/src/world/craft_pods.rs STEPS  # how many places along its way are looked at for a new pod
 crates/sim/src/world/craft_pods.rs STEP_M  # how far a pod goes along its way at a time when its place is looked for, in metres, and how often
 crates/sim/src/world/craft_repairs.rs WHOLE  # a part without any damage has so many points

@@ -1065,7 +1065,7 @@ The game writes these values for layouts and view mods. On foot only
 | `vehicle_ai` | The AI pilots `fighter` and `captain`, and `helm`, which carries out orders. |
 | `vehicle_builtin` | The vehicles of kjk as records, and the registration of the models with `EngineBuilder`. |
 | `game_vehicles` | The models of vehicles and their parts, their riders, the shots of their guns, the lines and marks on the screen, and the values above. |
-| `vehicle_probes` | The checks `seats`, `hover`, `wheels and legs`, `mounts`, `dunes`, `ships`, `ships in air`, `docks`, `forced docks`, `escape pods`, `a raid`, `ramps`, `baked shapes`, `voyage`, `travel`, `landing`, `six travellers`, `two universes`, `jumps between servers`, `saved universes`, `traffic`, `traffic near a player`, `raids near a player`, `points of interest`, `vehicle guns`, `fair hits`, `shields and armour`, `vehicle events`, `part functions`, `vehicles of mods`, `space objects`, `scripts and vehicles`, `mods and AI pilots`, `mods and space`, `sensors`, `missiles`, `parts and power`, `vehicle editor`, `vehicle pilots`, `choices of pilots`, `simple detail`, `quick fights`, `turrets`, `crews and repairs`, `helm`, `squads`, `ship fights`, `space cells`, `vehicle network`, `vehicle crew`, `a crew in a fight`, `docking as a group`, `six pilots` and `mod vehicles` of `kjk sim probes`. |
+| `vehicle_probes` | The checks `seats`, `hover`, `wheels and legs`, `mounts`, `dunes`, `ships`, `ships in air`, `docks`, `forced docks`, `escape pods`, `a raid`, `ramps`, `baked shapes`, `voyage`, `travel`, `landing`, `six travellers`, `two universes`, `jumps between servers`, `saved universes`, `traffic`, `traffic near a player`, `raids near a player`, `points of interest`, `vehicle guns`, `fair hits`, `shields and armour`, `vehicle events`, `part functions`, `vehicles of mods`, `space objects`, `scripts and vehicles`, `mods and AI pilots`, `mods and space`, `sensors`, `missiles`, `parts and power`, `vehicle editor`, `vehicle pilots`, `choices of pilots`, `simple detail`, `quick fights`, `large battles`, `turrets`, `crews and repairs`, `helm`, `squads`, `ship fights`, `space cells`, `vehicle network`, `vehicle crew`, `a crew in a fight`, `docking as a group`, `six pilots` and `mod vehicles` of `kjk sim probes`. |
 
 `crates/sim` has the seats (`world/craft_seats.rs`), the stages
 (`world/craft_stages.rs`), the guns (`world/craft_guns.rs`), what a shot can meet
@@ -1211,6 +1211,18 @@ The simulation chooses these ships anew in every tick, and no saved game contain
 choice. The numbers are in the section `detail` of `data/rules/vehicles.toml`. A Rust
 crate can choose the ships in another way with the trait `DetailPolicy`, and a mod with a WASM module
 can do it with `[space.detail]`.
+
+Three shortcuts make a battle faster and do not change what happens in it. The check
+`large battles` compares each of them with the slow way.
+
+- In every tick, each ship looks for others that it could run into. The hulls of all ships
+  are sorted along one axis for this, so a ship tests only the ones that are close to it on
+  that axis (`world/craft_hulls.rs`).
+- The AI pilots, the gunners and the turrets need to know what the parts of each ship can
+  do. The simulation keeps this from tick to tick, and works it out again for a ship whose
+  parts have changed (`world/craft_fittings.rs`).
+- The missiles that follow a ship are in a sorted list, so a pilot finds the nearest one
+  behind the ship without a look at all others.
 
 ### Many ships in one star system
 

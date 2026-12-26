@@ -366,6 +366,7 @@ dependencies = [
  "ui",
  "ui_probes",
  "universe_host",
+ "vehicle_probes",
  "vfs",
  "wasm-encoder",
  "wasm_host",

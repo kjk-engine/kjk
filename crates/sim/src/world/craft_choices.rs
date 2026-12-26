@@ -54,7 +54,7 @@ pub(super) fn choose(
     let mut strengths = vec![0.0; flight.list.len()];
     for (id, _, _, systems, ..) in crafts.iter() {
         if let Some((at, systems)) = flight.place_of(id.0).zip(systems) {
-            strengths[at] = catalog.strength(systems);
+            strengths[at] = catalog.strength(&systems);
         }
     }
     // The pilots with a function of a mod choose first and all at once.
@@ -211,7 +211,7 @@ fn look(
     let helpers: Vec<usize> = friends.iter().copied().filter(is_idle).collect();
     Some(Fight {
         now: Situation {
-            hull: own.hull_share,
+            hull: own.fitting.hull_share,
             odds: match ours + theirs > 0.0 {
                 true => ours / (ours + theirs),
                 false => 1.0,

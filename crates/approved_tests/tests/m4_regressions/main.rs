@@ -12,6 +12,7 @@ mod crossing;
 mod host;
 mod ids;
 mod interest;
+mod large_battles;
 mod loading;
 mod modes;
 mod origins;

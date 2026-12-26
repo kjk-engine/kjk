@@ -23,6 +23,7 @@ use vehicle_api::{HandlingStep, VehicleCatalog, VehicleDef};
 
 use super::craft_around::{Around, Hull};
 use super::craft_detail::LastPressed;
+use super::craft_hulls::Hulls;
 use super::scripts::Scripts;
 use super::{Avatar, Inputs, Object, Player, RuleBookRes, Static, StepReason, door_states};
 use super::{craft_systems, craft_travel, craft_turrets};
@@ -462,10 +463,10 @@ pub(super) fn vehicles(
     }
     let catalog = &**level.0.vehicles();
     let full = rulebook.0.movement.air.gravity * collision::UNIT;
-    let mut all_hulls = hulls(
+    let mut all_hulls = Hulls::new(hulls(
         catalog,
         free.iter().map(|(id, craft, ..)| (id, craft)).chain(&held),
-    );
+    ));
     let mut crafts: Vec<_> = free.iter_mut().collect();
     crafts.sort_unstable_by_key(|(id, ..)| id.0);
     let own: Option<Vec<SimId>> = (clock.reason == StepReason::Predict).then(|| {
@@ -547,9 +548,7 @@ pub(super) fn vehicles(
                 }
                 None => tuning.model.step(craft, &step),
             }
-            if let Ok(at) = all_hulls.binary_search_by_key(&id.0, |hull| hull.id) {
-                all_hulls[at] = Hull::of(id.0, vehicle, &craft.body);
-            }
+            all_hulls.put(Hull::of(id.0, vehicle, &craft.body));
         }
     });
 }

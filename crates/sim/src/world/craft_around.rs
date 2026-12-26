@@ -7,6 +7,8 @@ use sim_world::BODY;
 use sim_world::craft::RigidState;
 use vehicle_api::{Surroundings, Touch, VehicleDef};
 
+use super::craft_hulls::Hulls;
+
 /// What stops a craft on the ground: everything that stops a character, but for the
 /// bodies of characters. The walls along the open edge of a walkmesh are among it,
 /// because there is no ground behind them.
@@ -22,12 +24,18 @@ const STOPS_A_FLIGHT: Contents = Contents(STOPS_A_CRAFT.0 & !Contents::WALK_CLIP
 const RAY_M: f32 = 0.04;
 
 /// How far around the way of a craft in one tick other crafts are looked for, in
-/// metres. Rays that look for the ground go this far. What goes further is tested
-/// against all crafts, so the number changes no result.
+/// metres. Rays that look for the ground go this far. What goes further looks for the
+/// crafts on its way by itself, so the number changes no result.
 const NEAR_M: f32 = 15.0;
 
 /// Room for the rounding of a distance, in metres.
 const ROUNDING_M: f32 = 1.0;
+
+/// How far the middle of a hull with this `reach` can be from a place when a part of the
+/// hull is within `far` metres of it.
+pub(super) fn room(far: f32, reach: f32) -> f32 {
+    far + reach + ROUNDING_M
+}
 
 /// The hull of a craft, in metres of its cell. Its spheres are what a character on
 /// foot runs into. Other crafts meet the boxes of its hull, or its baked shape.
@@ -49,6 +57,15 @@ impl<'a> Hull<'a> {
         }
     }
 
+    pub fn middle(&self) -> Vec3 {
+        self.middle
+    }
+
+    /// No part of the hull is further from its middle, in metres.
+    pub fn reach(&self) -> f32 {
+        self.vehicle.reach
+    }
+
     /// The spheres that fill the hull. None of them goes further from the middle
     /// than the `reach` of the vehicle.
     fn spheres(&self) -> impl Iterator<Item = (Vec3, f32)> {
@@ -59,9 +76,9 @@ impl<'a> Hull<'a> {
     }
 
     /// Whether any part of the hull can be within `far` metres of `at`.
-    fn is_near(&self, at: Vec3, far: f32) -> bool {
+    pub fn is_near(&self, at: Vec3, far: f32) -> bool {
         let way = sub(at, self.middle);
-        let far = far + self.vehicle.reach + ROUNDING_M;
+        let far = room(far, self.reach());
         dot(way, way) <= far * far
     }
 
@@ -122,8 +139,8 @@ impl<'a> Hull<'a> {
     /// Where a sphere of `radius` on its way from `from` to `to` meets the hull.
     /// A sphere that is inside already is only kept from going in further.
     fn sweep(&self, from: Vec3, to: Vec3, radius: f32) -> Option<Touch> {
-        let half = scale(sub(to, from), 0.5);
-        if !self.is_near(add(from, half), dot(half, half).sqrt() + radius) {
+        let (middle, far) = around(from, to, radius);
+        if !self.is_near(middle, far) {
             return None;
         }
         let met = (self.vehicle).met(self.inside(from), self.inside(to), radius)?;
@@ -134,6 +151,13 @@ impl<'a> Hull<'a> {
             entity: Some(self.id.0),
         })
     }
+}
+
+/// The middle of the way from `from` to `to`, and how far everything can be from it that a
+/// sphere of `radius` meets on this way.
+fn around(from: Vec3, to: Vec3, radius: f32) -> (Vec3, f32) {
+    let half = scale(sub(to, from), 0.5);
+    (add(from, half), dot(half, half).sqrt() + radius)
 }
 
 /// Whether nothing of the level is inside of `hull`, and no wall is between
@@ -166,7 +190,7 @@ fn ball(radius: f32) -> Shape {
 /// What is around the craft `own`.
 pub(super) struct Around<'a> {
     world: &'a dyn CollisionWorld,
-    hulls: &'a [Hull<'a>],
+    hulls: &'a Hulls<'a>,
     own: SimId,
     /// Whether the craft flies.
     flies: bool,
@@ -182,17 +206,15 @@ impl<'a> Around<'a> {
     /// The craft is `own`, one of `hulls`. It moves for `msec`.
     pub fn new(
         world: &'a dyn CollisionWorld,
-        hulls: &'a [Hull<'a>],
+        hulls: &'a Hulls<'a>,
         own: &Hull<'_>,
         flies: bool,
         msec: u32,
     ) -> Self {
         let speed = dot(own.body.vel, own.body.vel).sqrt();
         let far_m = own.vehicle.reach + speed * msec as f32 / 1_000.0 + NEAR_M;
-        let near = (hulls.iter().enumerate())
-            .filter(|(_, hull)| hull.id != own.id && hull.is_near(own.middle, far_m))
-            .map(|(at, _)| at)
-            .collect();
+        let mut near = hulls.near(own.middle, far_m);
+        near.retain(|at| hulls.get(*at).id != own.id);
         Self {
             world,
             hulls,
@@ -227,11 +249,13 @@ impl<'a> Around<'a> {
         });
         let sooner = |a: Touch, b: Touch| if b.fraction < a.fraction { b } else { a };
         if self.is_known(from, radius) && self.is_known(to, radius) {
-            let near = self.near.iter().map(|at| &self.hulls[*at]);
+            let near = self.near.iter().map(|at| self.hulls.get(*at));
             let met = near.filter_map(|hull| hull.sweep(from, to, radius));
             return met.chain(level).reduce(sooner);
         }
-        (self.hulls.iter())
+        let (middle, far) = around(from, to, radius);
+        (self.hulls.near(middle, far).into_iter())
+            .map(|at| self.hulls.get(at))
             .filter(|hull| hull.id != self.own)
             .filter_map(|hull| hull.sweep(from, to, radius))
             .chain(level)
@@ -259,7 +283,7 @@ impl Surroundings for Around<'_> {
     }
 
     fn is_clear(&self, at: Vec3, radius: f32) -> bool {
-        let mut near = self.near.iter().map(|other| &self.hulls[*other]);
+        let mut near = self.near.iter().map(|other| self.hulls.get(*other));
         self.world.is_empty()
             && self.is_known(at, radius)
             && !near.any(|hull| hull.is_near(at, radius))

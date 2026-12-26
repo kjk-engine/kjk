@@ -225,6 +225,10 @@ pub use world::containers;
 pub use world::coop_items;
 pub use world::coop_talk;
 pub use world::craft_facts::{InGalaxy, ShipAt};
+#[cfg(feature = "probes")]
+pub use world::craft_fittings::probes as craft_fitting_probes;
+#[cfg(feature = "probes")]
+pub use world::craft_hulls::probes as craft_hull_probes;
 pub use world::craft_sky::attacks_party;
 pub use world::craft_systems::part_rules;
 #[cfg(feature = "probes")]

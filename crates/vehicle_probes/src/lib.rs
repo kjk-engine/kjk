@@ -29,6 +29,7 @@ pub mod journeys;
 #[cfg(feature = "mods")]
 mod keys;
 pub mod landing;
+pub mod large_battles;
 pub mod matchups;
 pub mod missiles;
 #[cfg(feature = "mods")]

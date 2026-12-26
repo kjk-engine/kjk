@@ -92,6 +92,8 @@ ui.workspace = true
 ui_probes.workspace = true
 universe_host = { workspace = true, features = ["probes"] }
 kjk_server = { workspace = true, features = ["probes"] }
+# The checks of large ship battles (`m4_regressions`).
+vehicle_probes.workspace = true
 vfs = { workspace = true, features = ["probes"] }
 xtask = { path = "../../xtask" }
 # The WASM mod host and the adversarial modules its test builds

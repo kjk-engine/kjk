@@ -31,6 +31,7 @@ use sim_world::travel::Travel;
 use sim_world::{Clock, Id};
 use vehicle_api::{Beam, DockPort, Ramp, VehicleCatalog, VehicleDef};
 
+use super::craft_fittings::Fittings;
 use super::craft_news::CraftNews;
 use super::craft_sky::{Flight, flight_now};
 use super::craft_stages::MAX_DEPTH;
@@ -126,7 +127,8 @@ pub(super) fn docks(world: &mut World) {
     let beams = |craft: &Craft| craft.beam.is_some() && craft.on.is_none() && !is_captor(craft);
     // A client does not know what every other crew stands for.
     let looks = !predicting && crafts.iter().any(|craft| asks(craft) || beams(craft));
-    let flight = looks.then(|| flight_now(world, catalog));
+    let mut fittings = Fittings::default();
+    let flight = looks.then(|| flight_now(world, level.vehicles(), &mut fittings));
     for at in 0..crafts.len() {
         let craft = crafts[at];
         let seat = seat_of(&craft);
@@ -210,7 +212,8 @@ pub(super) fn dock(world: &mut World, id: SimId) -> Result<(), Refusal> {
         return Err(refusals::NOT_NOW);
     }
     let limits = Limits::of(&world.resource::<RuleBookRes>().0.vehicles.dock);
-    let flight = flight_now(world, catalog);
+    let mut fittings = Fittings::default();
+    let flight = flight_now(world, level.vehicles(), &mut fittings);
     let caught = caught(catalog, &crafts, (at, Some(&flight)), &limits);
     mod_campaign::tell(world, asked(catalog, &craft, None));
     match caught {
