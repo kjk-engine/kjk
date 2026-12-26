@@ -57,7 +57,7 @@ universe is saved before its process ends.
 | `ships` | 4 | How many of them stand there, from 0 to 64. |
 | `password` | none | Players have to know it. Without this setting they need no password. |
 | `build` | `kjk-server` | Players have to have a game with this build name. |
-| `records` | none | A list of record files that change the star systems and the vehicles. |
+| `records` | none | A list of record files that change the star systems, the vehicles, the factions and the animations. |
 | `save_every_s` | 30 | A universe is saved at least once in so many seconds, from 1 to 3,600. |
 | `recordings` | 0 | How many recordings of each universe are kept, from 0 to 10,000. Each one has a minute. With 0 the server records nothing. |
 
@@ -100,6 +100,14 @@ kjk-server replay-cell 1 0 saves/recordings/universe-1/000000005417.kjkr one-cel
 also lists the cells. `replay-cell` makes recordings of the cell 0 alone and writes them into
 the folder `one-cell`. They replay without the other cells of the universe, and `replay`
 reads them too.
+
+`audit` lists every event of a recording, such as who died, who docked and what a mod changed.
+
+```sh
+kjk-server audit 1 saves/recordings/universe-1/000000005417.kjkr server.toml --actor "player 1"
+```
+
+`docs/modding-sdk/event-log.md` describes the lines of the list and the options.
 
 A cell alone does not know what comes from another cell, such as a ship that arrives. The
 recording of the cell ends at such a tick, and the next one begins right after it.

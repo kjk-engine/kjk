@@ -2,6 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
+use sim::event_log::{LogEntry, LogFilter};
 use sim::{CellId, UniverseRecording};
 
 use crate::{Settings, World};
@@ -23,6 +24,20 @@ fn read(file: &Path) -> Result<UniverseRecording, String> {
 pub fn whole(world: &dyn World, nth: u16, file: &Path) -> Result<usize, String> {
     let recording = read(file)?;
     recording.replay(|cell| world.level_of(nth, cell, ""))?;
+    Ok(recording.ticks.len())
+}
+
+/// Replays a recording of the universe `nth`, and gives every event in it that `filter` wants to
+/// `each` (docs/modding-sdk/event-log.md). The answer is how many ticks it has.
+pub fn audit(
+    world: &dyn World,
+    nth: u16,
+    file: &Path,
+    filter: &LogFilter,
+    each: &mut dyn FnMut(LogEntry),
+) -> Result<usize, String> {
+    let recording = read(file)?;
+    recording.log_events(|cell| world.level_of(nth, cell, ""), filter, each)?;
     Ok(recording.ticks.len())
 }
 

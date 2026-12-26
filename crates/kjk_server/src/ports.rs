@@ -42,7 +42,8 @@ const SHIP_HIGH_M: f32 = 3.0;
 const TO_LANDINGS_M: f32 = -60.0;
 const LANDINGS: u8 = 16;
 
-/// The star systems, the vehicles and the factions that come with kjk, with the changes of the settings.
+/// The star systems, the vehicles, the factions and the animations that come with kjk, with the
+/// changes of the settings.
 pub struct Ports {
     settings: Settings,
     ports: Vec<Level>,
@@ -76,7 +77,9 @@ impl Ports {
             .map_err(|problems| record::list_problems(&problems))?;
         check_names(settings, &vehicles, &systems)?;
         let (vehicles, systems) = (Arc::new(vehicles), Arc::new(systems));
-        let factions = Arc::new(factions);
+        let animations =
+            record::animations(&records).map_err(|problems| record::list_problems(&problems))?;
+        let (factions, animations) = (Arc::new(factions), Arc::new(animations));
         let ships: Vec<LevelCraft> = (0..settings.ships)
             .map(|nth| LevelCraft {
                 vehicle: InternId::of(&settings.ship),
@@ -93,6 +96,7 @@ impl Ports {
                 .with_vehicles(Arc::clone(&vehicles))
                 .with_universe(Arc::clone(&systems))
                 .with_faction_records(Arc::clone(&factions))
+                .with_animations(Arc::clone(&animations))
                 .with_crafts(ships.clone())
         };
         Ok(Self {
