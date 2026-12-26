@@ -838,32 +838,7 @@ impl Made {
         }
         spawner.animate();
         drop(spawner);
-        let fx_keep: std::collections::HashSet<String> = scene
-            .own_fx
-            .iter()
-            .flat_map(|own| crate::model_fx::texture_names((&own.fx, &own.chunks)))
-            .cloned()
-            .collect();
-        for (name, mut texture) in prop.textures {
-            let keep = fx_keep.contains(name.as_str());
-            if !keep {
-                crate::viewer::strip_texture_pixels(&mut texture);
-            }
-            // N7: If an area mesh previously inserted and stripped this texture
-            // name, replace the stripped entry when a runtime prop emitter
-            // needs its live pixels.
-            match scene.textures.entry(name) {
-                std::collections::btree_map::Entry::Vacant(slot) => {
-                    slot.insert(texture);
-                }
-                std::collections::btree_map::Entry::Occupied(mut slot)
-                    if keep && slot.get().mips.is_empty() && slot.get().faces.is_empty() =>
-                {
-                    slot.insert(texture);
-                }
-                std::collections::btree_map::Entry::Occupied(_) => {}
-            }
-        }
+        scene.retain_runtime_textures(prop.textures);
         (roots[0], first..scene.models.len())
     }
 
@@ -1295,31 +1270,7 @@ fn spawned(
     let body = roots[view.body - first];
     spawner.animate();
     drop(spawner);
-    let fx_keep: std::collections::HashSet<String> = scene
-        .own_fx
-        .iter()
-        .flat_map(|own| crate::model_fx::texture_names((&own.fx, &own.chunks)))
-        .cloned()
-        .collect();
-    for (name, mut texture) in textures {
-        let keep = fx_keep.contains(name.as_str());
-        if !keep {
-            crate::viewer::strip_texture_pixels(&mut texture);
-        }
-        // N7: Replace a previously stripped entry if a runtime creature's
-        // emitter/effect now needs its live pixels.
-        match scene.textures.entry(name) {
-            std::collections::btree_map::Entry::Vacant(slot) => {
-                slot.insert(texture);
-            }
-            std::collections::btree_map::Entry::Occupied(mut slot)
-                if keep && slot.get().mips.is_empty() && slot.get().faces.is_empty() =>
-            {
-                slot.insert(texture);
-            }
-            std::collections::btree_map::Entry::Occupied(_) => {}
-        }
-    }
+    scene.retain_runtime_textures(textures);
     (view, arms, body, first..scene.models.len())
 }
 

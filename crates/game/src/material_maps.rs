@@ -471,10 +471,16 @@ fn small_rgba(ir: &TextureIr) -> Option<&[u8]> {
         .filter(|m| m.len() >= 4)
 }
 
-/// Readies a single `_rm` map for the shader (`settle_rm_maps`).
+/// Readies a single `_rm` map for the shader (`settle_rm_maps`), and caches
+/// its paint-coat flag on `TextureFacts::rm_has_coat` while pixels are present.
 pub fn settle_rm_map(name: &str, ir: &mut TextureIr) {
-    if name.ends_with(".kjk_rm") && !ir.cube && rm_without_cavity(ir) {
-        open_cavity(ir);
+    if name.ends_with(".kjk_rm") && !ir.is_cube() {
+        if rm_without_cavity(ir) {
+            open_cavity(ir);
+        }
+        if ir.has_pixels() {
+            ir.facts.rm_has_coat = Some(rm_has_coat_from_pixels(ir));
+        }
     }
 }
 
@@ -547,7 +553,17 @@ fn open_cavity(ir: &mut TextureIr) {
 
 /// Whether a `_rm` map has texels whose alpha is under 1, which carry the
 /// paint coat (`MapParams::paint`). A BC1 map has no such alpha.
+///
+/// Uses the cached value in `TextureFacts::rm_has_coat` when available so
+/// post-strip metadata queries remain accurate.
 pub fn rm_has_coat(ir: &TextureIr) -> bool {
+    if let Some(cached) = ir.facts.rm_has_coat {
+        return cached;
+    }
+    rm_has_coat_from_pixels(ir)
+}
+
+fn rm_has_coat_from_pixels(ir: &TextureIr) -> bool {
     let Some(top) = ir.mips.first() else {
         return false;
     };

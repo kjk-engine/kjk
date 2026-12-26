@@ -592,5 +592,9 @@ fn world_streaming_m1_probes() -> sim::probe::Checks {
         "spike 15: Bevy forget_scene_textures pruning, own_fx emitter retention & Studio opt-out (B3)",
         game_render::spawn::verify_pruning_invariants(),
     ));
+    checks.push((
+        "spike 16: post-strip standalone Spawner::sharing GPU reuse, cubemap/normal metadata & CellMember isolation",
+        game_render::spawn::verify_post_strip_sharing_invariants(),
+    ));
     checks
 }

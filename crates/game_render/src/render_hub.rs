@@ -22,10 +22,10 @@ use kjk_game::model_spawn::{
     Batch as SpawnBatch, LooksParam, ModelsParam, RenderHub, SpawnModel, SpawnModels,
 };
 use kjk_game::quad_batch::Batch;
-use kjk_game::scene::{LiveBlades, RenderCell, SharedImages};
+use kjk_game::scene::{KeepSceneTexturePixels, LiveBlades, RenderCell, SharedImages};
 use kjk_game::surface::Surface;
 use kjk_game::viewer::{BladeSpec, Placed};
-use kjk_game::vram_pool::PrimaryStreamSlot;
+use kjk_game::vram_pool::{AssetTexturePool, PrimaryStreamSlot};
 
 /// The rendering hub, as the run gives it to the views' plugins.
 pub struct Hub;
@@ -43,6 +43,8 @@ pub struct ModelSpawning<'w> {
     assets: ModelAssets<'w>,
     animated: Option<ResMut<'w, AnimatedMaterials>>,
     primary_slot: Option<Res<'w, PrimaryStreamSlot>>,
+    pool: Option<ResMut<'w, AssetTexturePool>>,
+    keep_pixels: Option<Res<'w, KeepSceneTexturePixels>>,
 }
 
 impl ModelsParam for ModelSpawning<'static> {
@@ -65,17 +67,23 @@ impl SpawnModels for ModelSpawning<'_> {
         batch: SpawnBatch,
     ) -> Box<dyn SpawnModel + 'a> {
         let animated = self.animated.as_deref_mut();
-        let render_cell = self
-            .primary_slot
-            .as_deref()
-            .map_or(RenderCell::NONE, |slot| RenderCell(slot.0));
-        batch_spawner(
+        let render_cell = if batch.standalone {
+            RenderCell::NONE
+        } else {
+            self.primary_slot
+                .as_deref()
+                .map_or(RenderCell::NONE, |slot| RenderCell(slot.0))
+        };
+        let pool = self.pool.as_deref_mut();
+        let bypass_pool = self.keep_pixels.is_some();
+        batch_spawner_with_pool(
             &mut self.assets,
             (textures, shared),
             area,
             batch,
             animated,
             render_cell,
+            (pool, bypass_pool),
         )
     }
 
@@ -138,8 +146,31 @@ pub(crate) fn batch_spawner<'a>(
     animated: Option<&'a mut AnimatedMaterials>,
     render_cell: RenderCell,
 ) -> Box<dyn SpawnModel + 'a> {
+    batch_spawner_with_pool(
+        assets,
+        (textures, shared),
+        area,
+        batch,
+        animated,
+        render_cell,
+        (None, false),
+    )
+}
+
+fn batch_spawner_with_pool<'a>(
+    assets: &'a mut ModelAssets,
+    (textures, shared): (&'a BTreeMap<String, TextureIr>, Option<&'a SharedImages>),
+    area: AreaLight,
+    batch: SpawnBatch,
+    animated: Option<&'a mut AnimatedMaterials>,
+    render_cell: RenderCell,
+    (pool, bypass_pool): (Option<&mut AssetTexturePool>, bool),
+) -> Box<dyn SpawnModel + 'a> {
     let (images, stores) = assets.split();
     let mut spawner = match shared {
+        Some(shared) if pool.is_some() => {
+            Spawner::sharing_pooled(textures, area, images, shared, pool, bypass_pool).0
+        }
         Some(shared) => Spawner::sharing(textures, area, images, shared),
         None => Spawner::new(textures, area, images),
     };

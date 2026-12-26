@@ -80,11 +80,12 @@ use crate::lifecycle_view::{OverlayCamera, PictureWait};
 use crate::lights::{AreaLight, GpuLight, LightList};
 use crate::model_spawn::{Batch, SpawnModels};
 use crate::pipelines::{Compiled, WarmingUp};
-use crate::scene::{PrimaryScene, SceneModel, bounds_where, to_mat4};
+use crate::scene::{PrimaryScene, SceneModel, SharedImages, bounds_where, to_mat4};
 use crate::sim_host::{OwnSeat, PresentedSnapshot};
 use crate::ui_composite::UiComposite;
 use crate::ui_view::Ui;
 use crate::viewer::{self, Placed};
+use crate::vram_pool::TextureProvenance;
 use session::portraits::Portraits;
 
 /// The first render layer the views take. Each shown view takes one layer of
@@ -236,6 +237,13 @@ struct Stage {
 struct Ready {
     models: Vec<Placed>,
     textures: BTreeMap<String, TextureIr>,
+    /// VFS provenance of loaded textures for process-wide `AssetTexturePool`
+    /// deduplication across world scenes and GUI 3D views.
+    provenance: BTreeMap<String, TextureProvenance>,
+    /// Live GPU image ids snapshotted from the active scene's `SharedImages`
+    /// for views derived from world models (`member`), without inheriting the
+    /// world area's weather/fog look.
+    known_images: BTreeMap<(String, u8, u16), AssetId<Image>>,
     frame: Frame,
     stage: Option<Stage>,
 }
@@ -623,7 +631,7 @@ fn main_menu(resolver: Option<Resolver>, game: Game) -> Task<Result<Ready, Strin
         if let Some(exile) = &figure.exile {
             stand_exile((&resolver, game), exile, &mut models, &mut cache)?;
         }
-        let (textures, _) = viewer::textures(&resolver, &models);
+        let (textures, _, provenance) = viewer::textures_with_provenance(&resolver, &models);
         let menu = &models[0].ir;
         let default = menu.animations.iter().find(|clip| clip.name == "default");
         let mut stage = stage_of(&resolver, menu, default);
@@ -631,6 +639,8 @@ fn main_menu(resolver: Option<Resolver>, game: Game) -> Task<Result<Ready, Strin
         Ok(Ready {
             models,
             textures,
+            provenance,
+            known_images: BTreeMap::new(),
             frame: through_lens(eye),
             stage: Some(stage),
         })
@@ -700,7 +710,7 @@ fn model(resolver: Resolver, name: String, aspect: f32) -> Task<Result<Ready, St
             clip,
             ..Placed::at(ir, [0.0; 3])
         }];
-        let (textures, _) = viewer::textures(&resolver, &models);
+        let (textures, _, provenance) = viewer::textures_with_provenance(&resolver, &models);
         let placed = &models[0];
         let frame = match node(&models, hooks::CAMERA_HOOK) {
             Some(eye) if placed.ir.meshes.is_empty() => through_lens(eye),
@@ -714,6 +724,8 @@ fn model(resolver: Resolver, name: String, aspect: f32) -> Task<Result<Ready, St
         Ok(Ready {
             models,
             textures,
+            provenance,
+            known_images: BTreeMap::new(),
             frame,
             stage,
         })
@@ -741,7 +753,7 @@ fn item(resolver: Resolver, template: String, aspect: f32) -> Task<Result<Ready,
         .ok_or(format!("{template}: no model"))?;
         let ir = viewer::model(&resolver, &name)?.ok_or(format!("{name}.mdl: not found"))?;
         let models = vec![Placed::at(ir, [0.0; 3])];
-        let (textures, _) = viewer::textures(&resolver, &models);
+        let (textures, _, provenance) = viewer::textures_with_provenance(&resolver, &models);
         // Across its longest side, its shortest towards the camera.
         let (min, max) = drawn_bounds(&models, &textures);
         let size = max - min;
@@ -765,6 +777,8 @@ fn item(resolver: Resolver, template: String, aspect: f32) -> Task<Result<Ready,
         Ok(Ready {
             models,
             textures,
+            provenance,
+            known_images: BTreeMap::new(),
             frame,
             stage: None,
         })
@@ -851,13 +865,15 @@ fn class_figure(
                 }
             }
         }
-        let (textures, _) = viewer::textures(&resolver, &models);
+        let (textures, _, provenance) = viewer::textures_with_provenance(&resolver, &models);
         let default = stage.animations.iter().find(|clip| clip.name == "default");
         let mut lit = stage_of(&resolver, &stage, default);
         lighting_all(&mut lit, &models);
         Ok(Ready {
             models,
             textures,
+            provenance,
+            known_images: BTreeMap::new(),
             frame: through_lens(eye),
             stage: Some(lit),
         })
@@ -896,11 +912,13 @@ fn creature_figure(
             ([0.0; 3], facing),
             &mut models,
         )?;
-        let (textures, _) = viewer::textures(&resolver, &models);
+        let (textures, _, provenance) = viewer::textures_with_provenance(&resolver, &models);
         let frame = framed((&models, &textures), Vec3::Y, Vec3::Z, aspect);
         let ready = Ready {
             models,
             textures,
+            provenance,
+            known_images: BTreeMap::new(),
             frame,
             stage: None,
         };
@@ -1000,10 +1018,12 @@ fn made_figure(
             lights,
             ..stage_of(&resolver, &stage, default)
         };
-        let (textures, _) = viewer::textures(&resolver, &models);
+        let (textures, _, provenance) = viewer::textures_with_provenance(&resolver, &models);
         Ok(Ready {
             models,
             textures,
+            provenance,
+            known_images: BTreeMap::new(),
             frame: Frame {
                 eye,
                 half,
@@ -1042,13 +1062,92 @@ fn stance(alignment: u8) -> &'static str {
 /// from the stage's hook (`own_hook`, the member's own where the stage has
 /// it) raised to the figure's `camerahook` (`STAGE_FOV`); lit by the stage's
 /// lights.
+///
+/// Hydrates the member's textures (diffuse, lightmaps, envmaps, bumpmaps, and
+/// PBR companion maps) from `resolver` off the main thread so models copied
+/// from a pixel-stripped active scene never fall back to 1x1 black textures.
 fn staged(
     resolver: Resolver,
-    (ready, own_hook): (Ready, &'static str),
+    (mut ready, own_hook): (Ready, &'static str),
     alignment: u8,
 ) -> Task<Result<Ready, String>> {
-    AsyncComputeTaskPool::get()
-        .spawn(async move { on_stage(&resolver, (ready, own_hook), alignment) })
+    AsyncComputeTaskPool::get().spawn(async move {
+        hydrate_textures(
+            &resolver,
+            &ready.models,
+            &mut ready.textures,
+            &mut ready.provenance,
+        );
+        on_stage(&resolver, (ready, own_hook), alignment)
+    })
+}
+
+/// Loads live-pixel textures (diffuse, lightmaps, envmaps, bumpmaps, and PBR
+/// companion maps) for `models` from `resolver`, replacing any pixel-stripped
+/// entries copied from an active scene while keeping pre-populated live-pixel
+/// textures (such as procedural textures or Studio edits).
+fn hydrate_textures(
+    resolver: &Resolver,
+    models: &[Placed],
+    textures: &mut BTreeMap<String, TextureIr>,
+    provenance: &mut BTreeMap<String, TextureProvenance>,
+) {
+    let (loaded, _, loaded_prov) = viewer::textures_with_provenance(resolver, models);
+    for (name, tex) in loaded {
+        let keep_existing = textures.get(&name).is_some_and(TextureIr::has_pixels);
+        if !keep_existing {
+            textures.insert(name, tex);
+        }
+    }
+    for (name, prov) in loaded_prov {
+        provenance.entry(name).or_insert(prov);
+    }
+}
+
+/// Collects every texture key referenced by `models`, including worn envmaps,
+/// TXI envmaps/bumpmaps found in `scene_textures`, and mod PBR companion maps.
+fn collect_model_texture_names(
+    models: &[Placed],
+    scene_textures: &BTreeMap<String, TextureIr>,
+) -> BTreeSet<String> {
+    let mut names = BTreeSet::new();
+    let mut diffuse = BTreeSet::new();
+    for placed in models {
+        if let Some(envmap) = viewer::WornEnvMap::name(placed.envmap.as_ref()) {
+            names.insert(envmap.clone());
+        }
+        for mesh in &placed.ir.meshes {
+            if let Some(tex) = &mesh.texture {
+                names.insert(tex.clone());
+                diffuse.insert(tex.to_ascii_lowercase());
+            }
+            if let Some(lm) = &mesh.lightmap {
+                names.insert(lm.clone());
+            }
+        }
+    }
+    let extras: Vec<String> = names
+        .iter()
+        .filter_map(|name| scene_textures.get(name))
+        .flat_map(|tex| {
+            [
+                tex.facts
+                    .envmap
+                    .as_ref()
+                    .filter(|env| !env.eq_ignore_ascii_case("default")),
+                tex.facts.bumpmap.as_ref(),
+            ]
+        })
+        .flatten()
+        .cloned()
+        .collect();
+    names.extend(extras);
+    for base in &diffuse {
+        for (_, key) in crate::material_maps::companions(base) {
+            names.insert(key);
+        }
+    }
+    names
 }
 
 /// What `staged` does, for a caller that is already on the task pool's
@@ -1232,21 +1331,19 @@ fn member(
             }
         })
         .collect();
-    let names: Vec<&String> = models
-        .iter()
-        .flat_map(|placed| &placed.ir.meshes)
-        .flat_map(|mesh| [mesh.texture.as_ref(), mesh.lightmap.as_ref()])
-        .flatten()
-        .collect();
+    let names = collect_model_texture_names(&models, &scene.textures);
     let textures = scene
         .textures
         .iter()
-        .filter(|(name, _)| names.contains(name))
+        .filter(|(name, _)| names.contains(name.as_str()))
         .map(|(name, texture)| (name.clone(), texture.clone()))
         .collect();
+    let known_images = scene.images.snapshot_ids(&names);
     Some(Ready {
         models,
         textures,
+        provenance: BTreeMap::new(),
+        known_images,
         // Seen from the stage's hook once the stage is read (`staged`).
         frame: Frame {
             eye: Mat4::IDENTITY,
@@ -1281,10 +1378,12 @@ fn stand_in_figure(
             ([0.0; 3], 0.0),
             &mut models,
         )?;
-        let (textures, _) = viewer::textures(&resolver, &models);
+        let (textures, _, provenance) = viewer::textures_with_provenance(&resolver, &models);
         let ready = Ready {
             models,
             textures,
+            provenance,
+            known_images: BTreeMap::new(),
             frame: Frame {
                 eye: Mat4::IDENTITY,
                 half: 1.0,
@@ -1769,7 +1868,9 @@ fn spawn(
 ) -> State {
     let Ready {
         models,
-        textures,
+        mut textures,
+        provenance,
+        known_images,
         frame,
         stage,
     } = ready;
@@ -1800,8 +1901,33 @@ fn spawn(
     let aspect = spawning.images().get(image).map_or(1.0, |image| {
         image.width() as f32 / image.height().max(1) as f32
     });
+    // View-local SharedImages: shares live GPU textures from the active scene
+    // and process-wide `AssetTexturePool` without inheriting the world area's
+    // weather, puddles, or height fog (`look` / `area_data`).
+    let view_shared = SharedImages::default();
+    if !provenance.is_empty() {
+        view_shared.adopt_provenance(provenance);
+    }
+    {
+        let images = spawning.images();
+        for ((name, variant, frame), id) in known_images {
+            if images.contains(id) {
+                view_shared.seed_handle(&name, variant, frame, id);
+            }
+        }
+        textures.retain(|name, tex| {
+            tex.has_pixels() || view_shared.has_loaded_variant(name, 0, tex, images)
+        });
+    }
     let area = AreaLight::ambient(ambient);
-    let mut spawner = spawning.spawner((&textures, None), area, Batch::default());
+    let mut spawner = spawning.spawner(
+        (&textures, Some(&view_shared)),
+        area,
+        Batch {
+            standalone: true,
+            ..Batch::default()
+        },
+    );
     let mut nodes = Vec::new();
     for (index, placed) in models.iter().enumerate() {
         let (model, its) = spawner.placed(
@@ -1814,6 +1940,7 @@ fn spawn(
         nodes.push(its);
     }
     drop(spawner);
+    view_shared.fill_cutouts(spawning.images());
     // A stage's backdrop fills the view, drawn on black: its particles add
     // light, which a clear view would not keep. Lights alone keep it clear.
     let clear = if let Some(stage) = stage {
@@ -2142,5 +2269,317 @@ pub fn probes() -> sim::probe::Checks {
                 format!("{} layers for the views: {taken:?}", taken.len()),
             )
         }),
+        (
+            "member view collects diffuse, envmap, bumpmap, PBR companions and live GPU handles from a pixel-stripped scene",
+            probe_member_stripped_textures(),
+        ),
+        (
+            "SharedImages refuses to cache 1x1 black fallback handles and reuses flipbook frames",
+            probe_shared_images_poison_and_flipbooks(),
+        ),
+        (
+            "TextureIr metadata survives pixel stripping and retain_runtime_textures strips non-emitter copies",
+            probe_metadata_and_runtime_retention(),
+        ),
     ]
+}
+
+#[cfg(feature = "probes")]
+fn probe_rgba_tex(side: u32, px: [u8; 4]) -> TextureIr {
+    let mut data = Vec::with_capacity((side * side * 4) as usize);
+    for _ in 0..(side * side) {
+        data.extend_from_slice(&px);
+    }
+    TextureIr {
+        width: side,
+        height: side,
+        encoding: asset_odyssey::texture::Encoding::Rgba8,
+        mips: vec![data],
+        cube: false,
+        frames: 1,
+        facts: asset_odyssey::texture::TextureFacts::default(),
+        faces: Vec::new(),
+        frame_mips: Vec::new(),
+    }
+}
+
+#[cfg(feature = "probes")]
+fn probe_member_stripped_textures() -> Result<String, String> {
+    use asset_odyssey::model::{MeshIr, ModelIr, NodeIr};
+    use asset_odyssey::texture::TextureFacts;
+
+    let mut mesh = MeshIr {
+        node: 0,
+        positions: vec![[0.0; 3]; 3],
+        normals: vec![[0.0, 0.0, 1.0]; 3],
+        uv1: vec![[0.0; 2]; 3],
+        uv2: Vec::new(),
+        indices: vec![0, 1, 2],
+        texture: Some("pmbil01".into()),
+        lightmap: None,
+        diffuse: [1.0; 3],
+        ambient: [1.0; 3],
+        self_illum: [0.0; 3],
+        alpha: 1.0,
+        transparency_hint: 0,
+        skinned: false,
+        uv_scroll: None,
+        skin: None,
+        dangly: None,
+        shadow: true,
+        referenced: false,
+    };
+    let body_ir = ModelIr {
+        id: 0,
+        name: "pmbil".into(),
+        supermodel: None,
+        affected_by_fog: true,
+        animation_scale: 1.0,
+        nodes: vec![NodeIr {
+            name: "root".into(),
+            parent: None,
+            translation: [0.0; 3],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            world: asset_odyssey::model::IDENTITY,
+            animated: false,
+        }],
+        meshes: vec![mesh.clone()],
+        folded: Vec::new(),
+        lights: Vec::new(),
+        emitters: Vec::new(),
+        animations: Vec::new(),
+        refusals: Vec::new(),
+    };
+    mesh.texture = Some("pmhc01".into());
+    let head_ir = ModelIr {
+        name: "pmhc01".into(),
+        meshes: vec![mesh],
+        ..body_ir.clone()
+    };
+    let models = vec![
+        Placed {
+            envmap: Some(viewer::WornEnvMap(Some("cm_baremetal".into()))),
+            ..Placed::at(body_ir, [0.0; 3])
+        },
+        Placed {
+            hook: Some((0, 0)),
+            ..Placed::at(head_ir, [0.0; 3])
+        },
+    ];
+
+    let mut scene = viewer::LoadedScene::default();
+    let mut body_tex = probe_rgba_tex(4, [200, 180, 160, 255]);
+    body_tex.facts = TextureFacts {
+        envmap: Some("cm_bright".into()),
+        bumpmap: Some("pmbil01b".into()),
+        ..TextureFacts::default()
+    };
+    let head_tex = probe_rgba_tex(4, [210, 170, 140, 255]);
+    let env_worn = probe_rgba_tex(4, [120, 120, 120, 255]);
+    let env_txi = probe_rgba_tex(4, [140, 140, 140, 255]);
+    let bump_tex = probe_rgba_tex(4, [128, 128, 255, 255]);
+    let comp_n = probe_rgba_tex(4, [128, 128, 255, 255]);
+    let comp_rm = probe_rgba_tex(4, [128, 64, 255, 255]);
+
+    let mut images = Assets::<Image>::default();
+    let mut live_handles = Vec::new();
+    for (name, tex) in [
+        ("pmbil01", body_tex),
+        ("pmhc01", head_tex),
+        ("cm_baremetal", env_worn),
+        ("cm_bright", env_txi),
+        ("pmbil01b", bump_tex),
+        ("pmbil01.kjk_n", comp_n),
+        ("pmbil01.kjk_rm", comp_rm),
+    ] {
+        live_handles.push(scene.images.image(name, &tex, &mut images));
+        scene.textures.insert(name.into(), tex);
+    }
+    // Simulate `forget_scene_textures` stripping every texture in the active scene.
+    for tex in scene.textures.values_mut() {
+        viewer::strip_texture_pixels(tex);
+    }
+
+    let names = collect_model_texture_names(&models, &scene.textures);
+    for expected in [
+        "pmbil01",
+        "pmhc01",
+        "cm_baremetal",
+        "cm_bright",
+        "pmbil01b",
+        "pmbil01.kjk_n",
+        "pmbil01.kjk_rm",
+    ] {
+        if !names.contains(expected) {
+            return Err(format!("missing collected texture key {expected:?}"));
+        }
+    }
+    let snapshot = scene.images.snapshot_ids(&names);
+    if snapshot.len() != 7 {
+        return Err(format!(
+            "expected 7 snapshotted live GPU handles, got {}",
+            snapshot.len()
+        ));
+    }
+    let view_shared = SharedImages::default();
+    for ((name, variant, frame), id) in snapshot {
+        if images.contains(id) {
+            view_shared.seed_handle(&name, variant, frame, id);
+        }
+    }
+    let before = crate::scene::upload_fallback_count();
+    for (name, tex) in &scene.textures {
+        if !view_shared.has_loaded_variant(name, 0, tex, &mut images) {
+            return Err(format!("view_shared missing live handle for {name}"));
+        }
+        let reused = view_shared.image(name, tex, &mut images);
+        if !live_handles.iter().any(|h| h.id() == reused.id()) {
+            return Err(format!("view_shared did not reuse live handle for {name}"));
+        }
+    }
+    if crate::scene::upload_fallback_count() != before {
+        return Err("reusing live handles triggered 1x1 black upload fallback".into());
+    }
+    drop(live_handles);
+    Ok(
+        "all 7 diffuse/envmap/bumpmap/PBR textures collected and reused with 0 black fallbacks"
+            .into(),
+    )
+}
+
+#[cfg(feature = "probes")]
+fn probe_shared_images_poison_and_flipbooks() -> Result<String, String> {
+    let mut images = Assets::<Image>::default();
+    let shared = SharedImages::default();
+
+    let live = probe_rgba_tex(4, [220, 100, 50, 255]);
+    let stripped = live.metadata_shell();
+
+    let before = crate::scene::upload_fallback_count();
+    let fallback_handle = shared.image("armor", &stripped, &mut images);
+    if crate::scene::upload_fallback_count() != before + 1 {
+        return Err("expected stripped upload miss to increment fallback count".into());
+    }
+    crate::scene::reset_upload_fallback_count();
+
+    // Subsequent upload with real pixels must NOT receive the 1x1 black fallback.
+    let live_handle = shared.image("armor", &live, &mut images);
+    if live_handle.id() == fallback_handle.id() {
+        return Err("SharedImages was poisoned by 1x1 black fallback handle".into());
+    }
+    if crate::scene::upload_fallback_count() != 0 {
+        return Err("live upload after stripped miss hit fallback".into());
+    }
+    let live_img = images.get(&live_handle).ok_or("live image missing")?;
+    if live_img.width() != 4 || live_img.height() != 4 {
+        return Err(format!(
+            "expected 4x4 live image, got {}x{}",
+            live_img.width(),
+            live_img.height()
+        ));
+    }
+
+    // Flipbook sharing: second call (even with stripped `frame_mips`) must reuse live frames.
+    let mut fb = probe_rgba_tex(4, [50, 150, 250, 255]);
+    fb.frames = 2;
+    fb.facts.cycle = Some((2, 8.0));
+    fb.frame_mips = vec![
+        vec![[50, 150, 250, 255].repeat(16)],
+        vec![[250, 150, 50, 255].repeat(16)],
+    ];
+    let (first_frames, fps1) = shared
+        .flipbook_images("anim", &fb, &mut images)
+        .ok_or("first flipbook_images returned None")?;
+    let stripped_fb = fb.metadata_shell();
+    let (second_frames, fps2) = shared
+        .flipbook_images("anim", &stripped_fb, &mut images)
+        .ok_or("second flipbook_images on stripped metadata returned None")?;
+    if fps1 != fps2
+        || first_frames.len() != 2
+        || first_frames
+            .iter()
+            .zip(&second_frames)
+            .any(|(a, b)| a.id() != b.id())
+    {
+        return Err("SharedImages::flipbook_images did not reuse live flipbook handles".into());
+    }
+    if crate::scene::upload_fallback_count() != 0 {
+        return Err("flipbook reuse hit upload fallback".into());
+    }
+    Ok(
+        "fallback never poisons SharedImages; flipbook handles reused across stripped metadata"
+            .into(),
+    )
+}
+
+#[cfg(feature = "probes")]
+fn probe_metadata_and_runtime_retention() -> Result<String, String> {
+    use asset_odyssey::texture::{TextureIr, looks_like_tangent_normal_map};
+
+    // 1. Cubemap identity survives pixel stripping.
+    let face = vec![vec![200u8; 4 * 4 * 4]];
+    let mut cube = TextureIr {
+        width: 4,
+        height: 4,
+        encoding: asset_odyssey::texture::Encoding::Rgba8,
+        mips: face.clone(),
+        cube: true,
+        frames: 1,
+        facts: Default::default(),
+        faces: vec![face; 6],
+        frame_mips: Vec::new(),
+    };
+    viewer::strip_texture_pixels(&mut cube);
+    if cube.has_pixels() || !cube.is_cube() {
+        return Err("stripped cubemap lost cube identity or still reported pixels".into());
+    }
+
+    // 2. Tangent-space normal map classification survives pixel stripping.
+    let mut normal = probe_rgba_tex(4, [128, 128, 255, 255]);
+    normal.cache_tangent_normal();
+    viewer::strip_texture_pixels(&mut normal);
+    if !looks_like_tangent_normal_map(&normal) {
+        return Err("tangent-space normal map flag was lost after pixel stripping".into());
+    }
+
+    // 3. `_rm` clear-coat classification survives pixel stripping.
+    let mut rm = probe_rgba_tex(4, [128, 64, 0, 128]);
+    crate::material_maps::settle_rm_map("armor.kjk_rm", &mut rm);
+    viewer::strip_texture_pixels(&mut rm);
+    if !crate::material_maps::rm_has_coat(&rm) {
+        return Err("_rm coat flag was lost after pixel stripping".into());
+    }
+
+    // 4. `retain_runtime_textures_ref` strips non-emitter copies without mutating caller's live map,
+    // and restores live pixels when an emitter needs a previously stripped texture.
+    let mut scene = viewer::LoadedScene::default();
+    let mut fx = crate::model_fx::ModelFx::default();
+    fx.emitters
+        .push(crate::model_fx::Emitter::test_emitter("fx_glow"));
+    scene.own_fx.push(viewer::OwnFx {
+        model: 0,
+        plays: viewer::Plays::Body,
+        chunks: std::sync::Arc::new(BTreeMap::new()),
+        fx: std::sync::Arc::new(fx),
+    });
+    scene.textures.insert(
+        "fx_glow".into(),
+        probe_rgba_tex(4, [10, 20, 30, 255]).metadata_shell(),
+    );
+
+    let mut caller_textures = BTreeMap::new();
+    caller_textures.insert("new_robe".into(), probe_rgba_tex(4, [200, 100, 50, 255]));
+    caller_textures.insert("fx_glow".into(), probe_rgba_tex(4, [255, 255, 255, 255]));
+    scene.retain_runtime_textures_ref(&caller_textures);
+
+    if scene.textures["new_robe"].has_pixels() {
+        return Err("retain_runtime_textures_ref leaked CPU pixels into scene.textures".into());
+    }
+    if !caller_textures["new_robe"].has_pixels() {
+        return Err("retain_runtime_textures_ref mutated caller's live textures".into());
+    }
+    if !scene.textures["fx_glow"].has_pixels() {
+        return Err("retain_runtime_textures_ref failed to restore own_fx emitter pixels".into());
+    }
+    Ok("cube, tangent normal, _rm coat survive stripping; runtime retention strips non-emitters cleanly".into())
 }
