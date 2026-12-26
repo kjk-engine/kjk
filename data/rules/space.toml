@@ -171,3 +171,48 @@ range = [0, 300]
 summary = "At most {space.traffic.most} ships that fly on their own are in one cell."
 source = "ours"
 see = "sim::universe_traffic"
+
+[travel]
+title = "Fast Flight"
+summary = """
+A ship on a fast flight through a star system steers around planets, moons and stars
+that lie across its course, keeping at least {space.travel.clears_radii} radii clear of
+each body's centre.
+"""
+
+[travel.clears_radii]
+name = "Body Clearance"
+type = "f64"
+value = 1.25
+range = [1.0, 10.0]
+summary = "A ship on a fast flight clears any planet, moon or star along its way by at least {space.travel.clears_radii} body radii."
+source = "ours"
+see = "sim::universe_travel::way_to"
+
+[campaign]
+title = "Campaign Clock"
+summary = """
+A player or mod can advance the campaign clock by up to {space.campaign.most_skip_s} in a
+single request. In a session with players in separate areas, a player who asks to wait gives
+the others {space.campaign.waits_for_others_ms:s} to agree.
+"""
+
+[campaign.most_skip_s]
+name = "Longest Time Skip"
+type = "u32"
+value = 2_592_000
+unit = "s"
+range = [60, 31_536_000]
+summary = "One request can advance the campaign clock by at most {space.campaign.most_skip_s}."
+source = "ours"
+see = "sim::world::mod_campaign::skip_time"
+
+[campaign.waits_for_others_ms]
+name = "Time-Skip Wait"
+type = "u64"
+value = 60_000
+unit = "ms"
+range = [1_000, 600_000]
+summary = "A player who asks to skip time waits up to {space.campaign.waits_for_others_ms:s} for players in other areas to agree."
+source = "ours"
+see = "sim::world::mod_campaign::wait"

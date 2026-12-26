@@ -1,11 +1,11 @@
 name: wasm-determinism
 
-# The WASM mod host on Linux, Windows and macOS (docs/WASM.md). Each system
-# builds the test guests and sample mods from source and runs the approved
-# WASM and script determinism tests. Because the tests pin the exact digests
-# of the modules' bytes, outputs and fuel, Linux alone catches digest
-# regressions on PRs in a few minutes; pushes to `main`, manual dispatches,
-# and PRs carrying the `cross-os` label run all three operating systems and
+# The WASM mod host on Linux (x86_64 and arm64), Windows and macOS (docs/WASM.md).
+# Each system builds the test guests and sample mods from source and runs the
+# approved WASM and script determinism tests. Because the tests pin the exact
+# digests of the modules' bytes, outputs and fuel, Linux x86_64 alone catches
+# digest regressions on PRs in a few minutes; pushes to `main`, manual
+# dispatches, and PRs carrying the `cross-os` label run all four platforms and
 # diff their digest files line by line.
 #
 # The non-gating timing benchmark (`phase2a3_wasm_timing::`) is opt-in via
@@ -20,8 +20,7 @@ on:
       - "crates/saves/**"
       - "crates/net/src/codec*"
       - "crates/net/src/mod_sync.rs"
-      - "crates/record/src/pkg*"
-      - "crates/record/src/trust.rs"
+      - "crates/record/src/**"
       - "crates/vfs/src/**"
       - "samples/mods/sith-bleed/wasm/**"
       - "samples/mods/sith-bleed-hud/**"
@@ -34,6 +33,8 @@ on:
       - "samples/mods/podracer/**"
       - "samples/mods/cloak/**"
       - "samples/mods/customs/**"
+      - "samples/mods/salvage/**"
+      - "crates/kjk/templates/mod/system/**"
       - "crates/sim/src/motion/**"
       - "crates/mod_abi/**"
       - "crates/approved_tests/src/lib.rs"
@@ -45,15 +46,27 @@ on:
       - "crates/sim/src/hooks.rs"
       - "crates/sim/src/notice.rs"
       - "crates/sim/src/timing.rs"
-      - "crates/record/src/manifest.rs"
+      - "crates/sim/src/world/mod_systems.rs"
+      - "crates/sim/src/world/mod_campaign.rs"
+      - "crates/sim/src/world/mod_prices.rs"
+      - "crates/sim/src/world/craft_hooks.rs"
+      - "crates/sim/src/world/craft_harm.rs"
       - "crates/approved_tests/Cargo.toml"
       - "crates/sim_core/**"
       - "crates/session/src/mod_hooks.rs"
       - "crates/session/src/mod_scripts.rs"
       - "crates/session/src/mod_vehicles.rs"
+      - "crates/session/src/mod_plugins.rs"
+      - "crates/session/src/mod_space.rs"
+      - "crates/session/src/mod_campaign.rs"
+      - "crates/session/src/mod_pilots.rs"
+      - "crates/session/src/campaign_probes.rs"
       - "crates/session/src/view_vehicles.rs"
       - "crates/session/src/interop_probes.rs"
+      - "crates/vehicle_api/**"
       - "crates/vehicle_handling/**"
+      - "crates/vehicle_builtin/**"
+      - "crates/space_*/**"
       - "crates/vehicle_probes/src/mods.rs"
       - "crates/vehicle_probes/src/display.rs"
       - "crates/sim/src/events.rs"
@@ -69,8 +82,7 @@ on:
       - "crates/saves/**"
       - "crates/net/src/codec*"
       - "crates/net/src/mod_sync.rs"
-      - "crates/record/src/pkg*"
-      - "crates/record/src/trust.rs"
+      - "crates/record/src/**"
       - "crates/vfs/src/**"
       - "samples/mods/sith-bleed/wasm/**"
       - "samples/mods/sith-bleed-hud/**"
@@ -83,6 +95,8 @@ on:
       - "samples/mods/podracer/**"
       - "samples/mods/cloak/**"
       - "samples/mods/customs/**"
+      - "samples/mods/salvage/**"
+      - "crates/kjk/templates/mod/system/**"
       - "crates/sim/src/motion/**"
       - "crates/mod_abi/**"
       - "crates/approved_tests/src/lib.rs"
@@ -94,15 +108,27 @@ on:
       - "crates/sim/src/hooks.rs"
       - "crates/sim/src/notice.rs"
       - "crates/sim/src/timing.rs"
-      - "crates/record/src/manifest.rs"
+      - "crates/sim/src/world/mod_systems.rs"
+      - "crates/sim/src/world/mod_campaign.rs"
+      - "crates/sim/src/world/mod_prices.rs"
+      - "crates/sim/src/world/craft_hooks.rs"
+      - "crates/sim/src/world/craft_harm.rs"
       - "crates/approved_tests/Cargo.toml"
       - "crates/sim_core/**"
       - "crates/session/src/mod_hooks.rs"
       - "crates/session/src/mod_scripts.rs"
       - "crates/session/src/mod_vehicles.rs"
+      - "crates/session/src/mod_plugins.rs"
+      - "crates/session/src/mod_space.rs"
+      - "crates/session/src/mod_campaign.rs"
+      - "crates/session/src/mod_pilots.rs"
+      - "crates/session/src/campaign_probes.rs"
       - "crates/session/src/view_vehicles.rs"
       - "crates/session/src/interop_probes.rs"
+      - "crates/vehicle_api/**"
       - "crates/vehicle_handling/**"
+      - "crates/vehicle_builtin/**"
+      - "crates/space_*/**"
       - "crates/vehicle_probes/src/mods.rs"
       - "crates/vehicle_probes/src/display.rs"
       - "crates/sim/src/events.rs"
@@ -129,6 +155,7 @@ env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
   CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: -C link-arg=-fuse-ld=mold
+  CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS: -C link-arg=-fuse-ld=mold
   # A missing wasm32-unknown-unknown target fails the test here instead of
   # skipping it.
   KJK_WASM_TESTS: required
@@ -145,7 +172,7 @@ jobs:
       - id: pick
         run: |
           if [ "${{ github.event_name }}" != "pull_request" ] || [ "${{ contains(github.event.pull_request.labels.*.name, 'cross-os') }}" = "true" ]; then
-            echo 'os_matrix=["ubuntu-latest","windows-latest","macos-latest"]' >> "$GITHUB_OUTPUT"
+            echo 'os_matrix=["ubuntu-latest","ubuntu-24.04-arm","windows-latest","macos-latest"]' >> "$GITHUB_OUTPUT"
             echo 'cross_os=true' >> "$GITHUB_OUTPUT"
           else
             echo 'os_matrix=["ubuntu-latest"]' >> "$GITHUB_OUTPUT"
@@ -264,7 +291,7 @@ jobs:
           token: ${{ secrets.GITHUB_TOKEN }}
 
   compare:
-    name: equal digests on three systems
+    name: equal digests across four platforms
     needs: [plan, host]
     if: github.event.action != 'closed' && needs.plan.outputs.cross_os == 'true'
     runs-on: ubuntu-latest
@@ -273,8 +300,9 @@ jobs:
         with:
           path: digests
 
-      - name: Compare Linux with Windows and macOS
+      - name: Compare Linux x86_64 with Linux arm64, Windows and macOS
         run: |
           cat digests/digests-ubuntu-latest/*.txt
+          diff -ru digests/digests-ubuntu-latest digests/digests-ubuntu-24.04-arm
           diff -ru digests/digests-ubuntu-latest digests/digests-windows-latest
           diff -ru digests/digests-ubuntu-latest digests/digests-macos-latest

@@ -188,16 +188,9 @@ fn script_template() -> Result<String, String> {
     )
 }
 
-/// The three shops earn 360 credits in an hour, and the party gets them when it comes into an
-/// area.
-fn system_template() -> Result<String, String> {
-    if let Err(why) = target_ready(Path::new(PRICES)) {
-        return Ok(format!("{why}: skipped"));
-    }
-    let new = NewMod::new(ModTemplate::System)?;
-    build(&new.0)?;
-    new.checked()?;
-    let mut game = new.game()?;
+/// Runs the three-shops scenario on the scaffolded `ModTemplate::System` mod in `new`.
+fn run_system_shops(new: &NewMod, label: &str) -> Result<String, String> {
+    let mut game = new.game().map_err(|why| format!("{label}: {why}"))?;
     let start = game.credits(0);
     game.step([(0, Action::SkipTime { seconds: 3_600 })]);
     // Ten seconds of play and an hour of the clock.
@@ -217,8 +210,35 @@ fn system_template() -> Result<String, String> {
     check(
         [waits, paid, again] == [start, start + 360, start + 360] && fault(&game).is_none(),
         format!(
-            "The party has {start} credits, {waits} after an hour, {paid} in the next area and {again} in the one after it. {:?}",
+            "{label}: The party has {start} credits, {waits} after an hour, {paid} in the next area and {again} in the one after it. {:?}",
             fault(&game)
         ),
     )
+}
+
+/// The three shops earn 360 credits in an hour, and the party gets them when it comes into an
+/// area. Verifies the committed prebuilt `system.wasm` directly before rebuilding from source.
+fn system_template() -> Result<String, String> {
+    let new = NewMod::new(ModTemplate::System)?;
+    let prebuilt_path = new.0.join("system.wasm");
+    let prebuilt_len = std::fs::metadata(&prebuilt_path)
+        .map_err(|why| format!("prebuilt {} missing: {why}", prebuilt_path.display()))?
+        .len();
+    if prebuilt_len == 0 {
+        return Err(format!("prebuilt {} is empty", prebuilt_path.display()));
+    }
+    // Validate and run the committed prebuilt `system.wasm` BEFORE `build()` overwrites it,
+    // so stale or invalid committed bytes fail this probe immediately.
+    new.checked()
+        .map_err(|why| format!("prebuilt system.wasm failed check: {why}"))?;
+    let prebuilt = run_system_shops(&new, "prebuilt system.wasm")?;
+
+    if let Err(why) = target_ready(Path::new(PRICES)) {
+        return Ok(format!("{prebuilt}; rebuild skipped ({why})"));
+    }
+    build(&new.0)?;
+    new.checked()
+        .map_err(|why| format!("rebuilt system.wasm failed check: {why}"))?;
+    let rebuilt = run_system_shops(&new, "rebuilt system.wasm")?;
+    Ok(format!("{prebuilt}; {rebuilt}"))
 }

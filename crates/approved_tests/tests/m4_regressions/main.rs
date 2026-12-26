@@ -16,6 +16,7 @@ mod loading;
 mod modes;
 mod origins;
 mod places;
+mod pr1387_fixes;
 mod pushes;
 mod scripts;
 mod seams;

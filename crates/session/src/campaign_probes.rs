@@ -250,7 +250,9 @@ fn module(scratch: &Scratch, modules: &Modules) -> Result<(bool, String), String
 }
 
 fn script(scratch: &Scratch) -> Result<(bool, String), String> {
-    let manifest = format!("[scripts]\nentry = \"main.rhai\"\n{SECTIONS}");
+    let manifest = format!(
+        "[requires]\ninterfaces = [\"kjk.store@1\", \"kjk.economy@1\", \"kjk.world@1\"]\n[scripts]\nentry = \"main.rhai\"\n{SECTIONS}"
+    );
     let root = scratch.script("clerk", &manifest, SCRIPT)?;
     let (is_right, said) = uses("clerk", root.clone(), [8, 6, 5])?;
     // A table that is full ends the call, and nothing of the call stays.

@@ -25,7 +25,7 @@ use crate::input::{Command, buttons};
 use crate::motion::{self, MotionState};
 
 /// A creature that goes slower than this stands still, in metres per second.
-const STANDS_M_S: f32 = 0.05;
+const STANDS_M_S: f32 = rules::vehicles::mounts::STANDS_M_S;
 
 /// How a player rides a creature in this tick.
 #[derive(Clone, Copy)]

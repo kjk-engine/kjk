@@ -10,6 +10,10 @@ engine_api = "0.2"
 authors = ["kjk-engine"]
 description = "Containers with cargo, mines and rocks drift in space. A pilot takes the cargo on board and is paid for it, and a mine damages a ship that comes too close. A ship that is shot down leaves its cargo behind."
 
+# The parts of the engine that the script uses.
+[requires]
+interfaces = ["kjk.store@1", "kjk.interop@1", "kjk.economy@1", "kjk.vehicle@1", "kjk.space@1"]
+
 [capabilities]
 scripts = true
 records = true

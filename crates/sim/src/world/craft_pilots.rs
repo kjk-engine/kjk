@@ -38,11 +38,6 @@ use crate::action::{Action, HelmOrder};
 use crate::input::Seat;
 use crate::notice::{Notice, Notices};
 
-/// A pilot decides in every tenth tick, and the sensors of a craft look around in
-/// every tenth tick. The ticks of the crafts of a cell are spread, so that not all
-/// of them do so in the same one.
-const PLAN_TICKS: u64 = 10;
-
 /// Runs `with` for every pilot of `flight` that flies now.
 ///
 /// While they make a plan (`plans`), the pilots see every craft and hear from their
@@ -167,7 +162,8 @@ pub(super) fn vehicle_pilots(
     }
     let mut flight = sky.flight(catalog, &crafts.p0());
     onlookers.look(&flight, catalog, &sky.rulebook.0);
-    let is_due = |id: SimId| (sky.clock.tick + u64::from(id.0)).is_multiple_of(PLAN_TICKS);
+    let plan_ticks = sky.rulebook.0.vehicles.pilots.plan_ticks.max(1);
+    let is_due = |id: SimId| (sky.clock.tick + u64::from(id.0)).is_multiple_of(plan_ticks);
     if has_sensors {
         let has_player = match catalog.sensor_changes().is_empty() {
             true => vec![false; flight.list.len()],
@@ -196,11 +192,11 @@ pub(super) fn vehicle_pilots(
             &afloat,
             (catalog, &sky.clock, physics.gravity),
             (&numbers, rules.forget_ms),
-            (is_due, PLAN_TICKS),
+            (is_due, plan_ticks),
         );
     }
     // Every craft looks around once in so many milliseconds.
-    let since_ms = PLAN_TICKS * u64::from(sky.clock.msec);
+    let since_ms = plan_ticks * u64::from(sky.clock.msec);
     let fresh_ms = (sky.clock.time_ms).saturating_sub(2 * since_ms);
     let mut decided = craft_squads::close_ranks(&mut flight);
     let is_order = |(seat, action): &(Seat, Action)| match action {

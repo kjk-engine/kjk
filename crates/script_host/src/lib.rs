@@ -24,4 +24,6 @@ pub use limits::{
     MAX_SCRIPT_SOURCE_BYTES, MAX_STRING_SIZE, TIER2_OP_FUEL_WEIGHT, check_data_size,
 };
 pub use live::{ENGINE_HOOKS, LiveScript, ScriptEvents, ScriptTold};
-pub use module::{ScriptError, ScriptFilter, ScriptHandle, ScriptModule, canonical_dynamic_string};
+pub use module::{
+    ScriptCaps, ScriptError, ScriptFilter, ScriptHandle, ScriptModule, canonical_dynamic_string,
+};

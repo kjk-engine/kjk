@@ -5,10 +5,12 @@
 //! leave a place at their usual speed, they fly fast through the star system or jump to
 //! another one, and at the end they come in at their usual speed.
 
+use std::collections::BTreeSet;
+
 use sim_core::InternId;
 use sim_core::quat::{DVec3, cross, dot};
 
-use crate::catalog::UniverseCatalog;
+use crate::catalog::{FastMap, UniverseCatalog};
 use crate::records::LaneKind;
 use crate::traffic::TrafficDef;
 use crate::travel::{Arrival, Cruising, Departure, Refusal, Spot, TravelDef};
@@ -57,11 +59,64 @@ struct Knot {
     share: f64,
 }
 
+/// Caches `place_mm` and `way_out` for a single `galaxy_ms` timestamp so multiple fleets queried
+/// at the same moment compute each orbiting place's trig at most once. Never iterated.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct PositionCache {
+    galaxy_ms: Option<u64>,
+    place_mm: FastMap<InternId, Option<[i64; 3]>>,
+    way_out: FastMap<InternId, Option<DVec3>>,
+}
+
+impl PositionCache {
+    #[inline]
+    fn prepare(&mut self, galaxy_ms: u64) {
+        if self.galaxy_ms != Some(galaxy_ms) {
+            self.galaxy_ms = Some(galaxy_ms);
+            self.place_mm.clear();
+            self.way_out.clear();
+        }
+    }
+
+    #[inline]
+    pub(crate) fn place_mm(
+        &mut self,
+        catalog: &UniverseCatalog,
+        place: InternId,
+        galaxy_ms: u64,
+    ) -> Option<[i64; 3]> {
+        self.prepare(galaxy_ms);
+        if let Some(&cached) = self.place_mm.get(&place) {
+            return cached;
+        }
+        let computed = catalog.place_mm(place, galaxy_ms);
+        self.place_mm.insert(place, computed);
+        computed
+    }
+
+    #[inline]
+    pub(crate) fn way_out(
+        &mut self,
+        catalog: &UniverseCatalog,
+        place: InternId,
+        galaxy_ms: u64,
+    ) -> Option<DVec3> {
+        self.prepare(galaxy_ms);
+        if let Some(&cached) = self.way_out.get(&place) {
+            return cached;
+        }
+        let computed = catalog.way_out(place, galaxy_ms);
+        self.way_out.insert(place, computed);
+        computed
+    }
+}
+
 /// How a flight from one place to another goes.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Trip {
     from: InternId,
     to: InternId,
+    system: InternId,
     ends: [End; 2],
     leave_ms: u64,
     way_ms: u64,
@@ -231,14 +286,15 @@ pub(crate) fn end_at(
 
 /// Where the ships of the fleet `seed` wait close to `place`, in metres from its middle along
 /// the axes of the star system. `end` is the space around that place.
-pub(crate) fn waiting(
+pub(crate) fn waiting_cached(
     catalog: &UniverseCatalog,
+    cache: &mut PositionCache,
     (place, end): (InternId, End),
     galaxy_ms: u64,
     seed: u64,
 ) -> Option<DVec3> {
     let far = end.inner_m + (end.outer_m - end.inner_m) * WAITS;
-    let way = fanned(catalog.way_out(place, galaxy_ms)?, seed);
+    let way = fanned(cache.way_out(catalog, place, galaxy_ms)?, seed);
     Some(way.map(|part| part * far))
 }
 
@@ -276,6 +332,7 @@ impl Trip {
         let mut trip = Self {
             from,
             to,
+            system: systems[0],
             ends,
             leave_ms: slow_ms(ends[0]),
             way_ms: 0,
@@ -377,57 +434,73 @@ impl Trip {
 
     /// The way from one end of the trip that the ships of the fleet `seed` take there, with
     /// the length 1. It points away from the place.
-    fn way_from(
+    fn way_from_with(
         &self,
-        catalog: &UniverseCatalog,
         nth: usize,
-        galaxy_ms: u64,
         seed: u64,
+        mut place_mm: impl FnMut(InternId) -> Option<[i64; 3]>,
+        mut way_out: impl FnMut(InternId) -> Option<DVec3>,
     ) -> Option<DVec3> {
         let [own, other] = match nth {
             0 => [self.from, self.to],
             _ => [self.to, self.from],
         };
         let way = match self.is_jump() {
-            true => catalog.way_out(own, galaxy_ms)?,
-            false => unit(between(
-                catalog.place_mm(own, galaxy_ms)?,
-                catalog.place_mm(other, galaxy_ms)?,
-            ))?,
+            true => way_out(own)?,
+            false => unit(between(place_mm(own)?, place_mm(other)?))?,
         };
         Some(fanned(way, seed))
     }
 
-    /// Where the ships are `gone_ms` after they left.
-    pub fn at(
+    fn near_end(
         &self,
-        catalog: &UniverseCatalog,
-        gone_ms: u64,
-        galaxy_ms: u64,
+        nth: usize,
+        share: f64,
         seed: u64,
+        place_mm: impl FnMut(InternId) -> Option<[i64; 3]>,
+        way_out: impl FnMut(InternId) -> Option<DVec3>,
     ) -> Option<Whereabouts> {
-        let near = |nth: usize, share: f64| {
-            let end = self.ends[nth];
-            let way = self.way_from(catalog, nth, galaxy_ms, seed)?;
-            let far = end.inner_m + (end.outer_m - end.inner_m) * share;
-            let ms = [self.leave_ms, self.come_ms][nth];
-            let speed = (end.outer_m - end.inner_m) / larger(ms as f64, 1.0) * 1_000.0;
-            let is_leaving = nth == 0;
-            let speed = if is_leaving { speed } else { -speed };
-            Some(Whereabouts::Near {
-                place: if is_leaving { self.from } else { self.to },
-                from_m: way.map(|part| part * far),
-                vel: way.map(|part| part * speed),
-                is_leaving,
-            })
-        };
+        let end = self.ends[nth];
+        let way = self.way_from_with(nth, seed, place_mm, way_out)?;
+        let far = end.inner_m + (end.outer_m - end.inner_m) * share;
+        let ms = [self.leave_ms, self.come_ms][nth];
+        let speed = (end.outer_m - end.inner_m) / larger(ms as f64, 1.0) * 1_000.0;
+        let is_leaving = nth == 0;
+        let speed = if is_leaving { speed } else { -speed };
+        Some(Whereabouts::Near {
+            place: if is_leaving { self.from } else { self.to },
+            from_m: way.map(|part| part * far),
+            vel: way.map(|part| part * speed),
+            is_leaving,
+        })
+    }
+
+    fn at_with(
+        &self,
+        gone_ms: u64,
+        seed: u64,
+        mut place_mm: impl FnMut(InternId) -> Option<[i64; 3]>,
+        way_out: impl FnMut(InternId) -> Option<DVec3>,
+    ) -> Option<Whereabouts> {
         if gone_ms < self.leave_ms {
-            return near(0, gone_ms as f64 / self.leave_ms as f64);
+            return self.near_end(
+                0,
+                gone_ms as f64 / self.leave_ms as f64,
+                seed,
+                place_mm,
+                way_out,
+            );
         }
         let gone_ms = gone_ms - self.leave_ms;
         if gone_ms >= self.way_ms {
             let left_ms = self.come_ms.saturating_sub(gone_ms - self.way_ms);
-            return near(1, left_ms as f64 / larger(self.come_ms as f64, 1.0));
+            return self.near_end(
+                1,
+                left_ms as f64 / larger(self.come_ms as f64, 1.0),
+                seed,
+                place_mm,
+                way_out,
+            );
         }
         if self.is_jump() {
             return Some(Whereabouts::Jumping);
@@ -444,21 +517,151 @@ impl Trip {
             (None, _) => (0.0, 0.0),
             (Some(_), None) => (1.0, 0.0),
         };
-        let place = |nth: usize, id: InternId| {
-            let way = self.way_from(catalog, nth, galaxy_ms, seed)?;
-            Some(moved(
-                catalog.place_mm(id, galaxy_ms)?,
-                way,
-                self.ends[nth].outer_m,
-            ))
-        };
-        let (from, to) = (place(0, self.from)?, place(1, self.to)?);
+        let from_mm = place_mm(self.from)?;
+        let to_mm = place_mm(self.to)?;
+        let way0 = fanned(unit(between(from_mm, to_mm))?, seed);
+        let way1 = fanned(unit(between(to_mm, from_mm))?, seed);
+        let from = moved(from_mm, way0, self.ends[0].outer_m);
+        let to = moved(to_mm, way1, self.ends[1].outer_m);
         let way = between(from, to);
         Some(Whereabouts::Far {
-            system: catalog.place(self.from)?.system,
+            system: self.system,
             at_mm: std::array::from_fn(|axis| from[axis] + (way[axis] * share).round() as i64),
             vel: way.map(|part| part * per_ms),
         })
+    }
+
+    /// Where the ships are `gone_ms` after they left.
+    pub fn at(
+        &self,
+        catalog: &UniverseCatalog,
+        gone_ms: u64,
+        galaxy_ms: u64,
+        seed: u64,
+    ) -> Option<Whereabouts> {
+        self.at_with(
+            gone_ms,
+            seed,
+            |id| catalog.place_mm(id, galaxy_ms),
+            |id| catalog.way_out(id, galaxy_ms),
+        )
+    }
+
+    /// Where the ships are `gone_ms` after they left, using `cache` to avoid repeating orbit trig
+    /// across fleets queried at the same `galaxy_ms`.
+    pub(crate) fn at_cached(
+        &self,
+        catalog: &UniverseCatalog,
+        cache: &mut PositionCache,
+        gone_ms: u64,
+        galaxy_ms: u64,
+        seed: u64,
+    ) -> Option<Whereabouts> {
+        if gone_ms < self.leave_ms {
+            let share = gone_ms as f64 / self.leave_ms as f64;
+            return self.near_end_cached(catalog, cache, 0, share, galaxy_ms, seed);
+        }
+        let gone_ms = gone_ms - self.leave_ms;
+        if gone_ms >= self.way_ms {
+            let left_ms = self.come_ms.saturating_sub(gone_ms - self.way_ms);
+            let share = left_ms as f64 / larger(self.come_ms as f64, 1.0);
+            return self.near_end_cached(catalog, cache, 1, share, galaxy_ms, seed);
+        }
+        if self.is_jump() {
+            return Some(Whereabouts::Jumping);
+        }
+        let ms = gone_ms as f64;
+        let next = self.knots.partition_point(|knot| knot.ms <= ms);
+        let (share, per_ms) = match (next.checked_sub(1), self.knots.get(next)) {
+            (Some(last), Some(next)) => {
+                let last = self.knots[last];
+                let per_ms = (next.share - last.share) / (next.ms - last.ms);
+                (last.share + (ms - last.ms) * per_ms, per_ms)
+            }
+            // The engines still charge.
+            (None, _) => (0.0, 0.0),
+            (Some(_), None) => (1.0, 0.0),
+        };
+        let from_mm = cache.place_mm(catalog, self.from, galaxy_ms)?;
+        let to_mm = cache.place_mm(catalog, self.to, galaxy_ms)?;
+        let way0 = fanned(unit(between(from_mm, to_mm))?, seed);
+        let way1 = fanned(unit(between(to_mm, from_mm))?, seed);
+        let from = moved(from_mm, way0, self.ends[0].outer_m);
+        let to = moved(to_mm, way1, self.ends[1].outer_m);
+        let way = between(from, to);
+        Some(Whereabouts::Far {
+            system: self.system,
+            at_mm: std::array::from_fn(|axis| from[axis] + (way[axis] * share).round() as i64),
+            vel: way.map(|part| part * per_ms),
+        })
+    }
+
+    fn near_end_cached(
+        &self,
+        catalog: &UniverseCatalog,
+        cache: &mut PositionCache,
+        nth: usize,
+        share: f64,
+        galaxy_ms: u64,
+        seed: u64,
+    ) -> Option<Whereabouts> {
+        let [own, other] = match nth {
+            0 => [self.from, self.to],
+            _ => [self.to, self.from],
+        };
+        let way = match self.is_jump() {
+            true => cache.way_out(catalog, own, galaxy_ms)?,
+            false => unit(between(
+                cache.place_mm(catalog, own, galaxy_ms)?,
+                cache.place_mm(catalog, other, galaxy_ms)?,
+            ))?,
+        };
+        let way = fanned(way, seed);
+        let end = self.ends[nth];
+        let far = end.inner_m + (end.outer_m - end.inner_m) * share;
+        let ms = [self.leave_ms, self.come_ms][nth];
+        let speed = (end.outer_m - end.inner_m) / larger(ms as f64, 1.0) * 1_000.0;
+        let is_leaving = nth == 0;
+        let speed = if is_leaving { speed } else { -speed };
+        Some(Whereabouts::Near {
+            place: if is_leaving { self.from } else { self.to },
+            from_m: way.map(|part| part * far),
+            vel: way.map(|part| part * speed),
+            is_leaving,
+        })
+    }
+
+    /// If `gone_ms` is in the leaving or arriving `Near` phase at one of `places`, returns
+    /// `(Whereabouts::Near { .. }, [inner_m, outer_m])`; otherwise returns `None` without
+    /// computing orbit trig.
+    pub(crate) fn near_at_cached(
+        &self,
+        catalog: &UniverseCatalog,
+        cache: &mut PositionCache,
+        gone_ms: u64,
+        galaxy_ms: u64,
+        seed: u64,
+        places: &BTreeSet<InternId>,
+    ) -> Option<(Whereabouts, [f64; 2])> {
+        let (nth, share) = if gone_ms < self.leave_ms {
+            if !places.contains(&self.from) {
+                return None;
+            }
+            (0, gone_ms as f64 / self.leave_ms as f64)
+        } else {
+            let after = gone_ms - self.leave_ms;
+            if after < self.way_ms {
+                return None;
+            }
+            if !places.contains(&self.to) {
+                return None;
+            }
+            let left_ms = self.come_ms.saturating_sub(after - self.way_ms);
+            (1, left_ms as f64 / larger(self.come_ms as f64, 1.0))
+        };
+        let end = self.ends[nth];
+        let whereabouts = self.near_end_cached(catalog, cache, nth, share, galaxy_ms, seed)?;
+        Some((whereabouts, [end.inner_m, end.outer_m]))
     }
 
     /// Where the ships of the fleet `seed` begin the part of their way at one end of the trip
@@ -472,7 +675,12 @@ impl Trip {
         galaxy_ms: u64,
         seed: u64,
     ) -> Option<[DVec3; 2]> {
-        let way = self.way_from(catalog, usize::from(!is_leaving), galaxy_ms, seed)?;
+        let way = self.way_from_with(
+            usize::from(!is_leaving),
+            seed,
+            |id| catalog.place_mm(id, galaxy_ms),
+            |id| catalog.way_out(id, galaxy_ms),
+        )?;
         let far = self.reach_m(is_leaving);
         Some(far.map(|far| way.map(|part| part * far)))
     }

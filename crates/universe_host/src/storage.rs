@@ -262,12 +262,85 @@ impl Named {
 struct Listed {
     /// The chain of commits, by rising number.
     commits: Vec<Named>,
-    /// By rising number.
+    /// Whole states consistent with the winning chain, by rising number.
     states: Vec<Named>,
     /// Commits that do not count.
     others: Vec<Named>,
+    /// States from superseded or forked terms that do not count.
+    other_states: Vec<Named>,
     /// The highest term that any file names.
     term: u64,
+}
+
+/// Parses `<term>.claim` and returns its term.
+fn parse_claim(name: &str) -> Option<u64> {
+    let term = name.strip_suffix(&format!(".{CLAIM}"))?;
+    let parsed: u64 = term.parse().ok()?;
+    (parsed > 0 && format!("{parsed}.{CLAIM}") == name).then_some(parsed)
+}
+
+/// Splits `.state` files into those consistent with the winning commit `commits` chain (by rising
+/// number and non-decreasing term) and stale/superseded states to ignore (and prune).
+fn filter_states(commits: &[Named], raw_states: Vec<Named>) -> (Vec<Named>, Vec<Named>) {
+    let mut kept = Vec::new();
+    let mut others = Vec::new();
+    let mut earlier = Vec::new();
+    let mut min_number = match (commits.first(), commits.last()) {
+        (Some(head), Some(tip)) => {
+            let prev_number = head.number.saturating_sub(1);
+            let prev_term = head.before.unwrap_or(0);
+            for state in raw_states {
+                if state.number == 0 || state.term == 0 {
+                    others.push(state);
+                } else if state.number >= head.number && state.number <= tip.number {
+                    let on_chain = commits
+                        .binary_search_by_key(&state.number, |commit| commit.number)
+                        .is_ok_and(|at| commits[at].term == state.term);
+                    if on_chain {
+                        kept.push(state);
+                    } else {
+                        others.push(state);
+                    }
+                } else if state.number > tip.number {
+                    others.push(state);
+                } else if state.number == prev_number {
+                    if state.term == prev_term {
+                        kept.push(state);
+                    } else {
+                        others.push(state);
+                    }
+                } else if state.term <= prev_term {
+                    earlier.push(state);
+                } else {
+                    others.push(state);
+                }
+            }
+            prev_number
+        }
+        _ => {
+            for state in raw_states {
+                if state.number == 0 || state.term == 0 {
+                    others.push(state);
+                } else {
+                    earlier.push(state);
+                }
+            }
+            u64::MAX
+        }
+    };
+    // Among older historical states whose following commits were already pruned (or when no
+    // commits exist), higher terms take precedence and numbers must strictly decrease backward.
+    earlier.sort_by_key(|state| std::cmp::Reverse((state.term, state.number)));
+    for state in earlier {
+        if state.number < min_number {
+            min_number = state.number;
+            kept.push(state);
+        } else {
+            others.push(state);
+        }
+    }
+    kept.sort_by_key(|state| (state.number, state.term));
+    (kept, others)
 }
 
 fn failed(at: &Path, why: impl std::fmt::Display) -> DatabaseError {
@@ -307,6 +380,7 @@ fn settle(folder: &Path) -> Result<(), DatabaseError> {
 
 fn list(folder: &Path) -> Result<Listed, DatabaseError> {
     let mut listed = Listed::default();
+    let mut raw_states = Vec::new();
     for entry in std::fs::read_dir(folder).map_err(|why| failed(folder, why))? {
         let name = entry.map_err(|why| failed(folder, why))?.file_name();
         let name = name.to_string_lossy();
@@ -314,13 +388,12 @@ fn list(folder: &Path) -> Result<Listed, DatabaseError> {
             listed.term = listed.term.max(named.term);
             match named.before {
                 Some(_) => listed.others.push(named),
-                None => listed.states.push(named),
+                None => raw_states.push(named),
             }
-        } else if let Some(term) = name.strip_suffix(&format!(".{CLAIM}")) {
-            listed.term = listed.term.max(term.parse().unwrap_or(0));
+        } else if let Some(term) = parse_claim(&name) {
+            listed.term = listed.term.max(term);
         }
     }
-    listed.states.sort();
     let all: BTreeMap<(u64, u64), Named> = (listed.others.drain(..))
         .map(|named| ((named.number, named.term), named))
         .collect();
@@ -332,6 +405,9 @@ fn list(folder: &Path) -> Result<Listed, DatabaseError> {
     listed.commits.reverse();
     let is_in_chain = |named: &Named| listed.commits.binary_search(named).is_ok();
     listed.others = all.into_values().filter(|n| !is_in_chain(n)).collect();
+    let (states, other_states) = filter_states(&listed.commits, raw_states);
+    listed.states = states;
+    listed.other_states = other_states;
     Ok(listed)
 }
 
@@ -340,9 +416,14 @@ fn read(folder: &Path, named: &Named) -> Result<Commit, String> {
     let bytes = std::fs::read(&at).map_err(|why| format!("{}: {why}", at.display()))?;
     Commit::from_bytes(&bytes)
         .map_err(|why| why.to_string())
-        .and_then(|commit| match commit.number == named.number {
-            true => Ok(commit),
-            false => Err("it has the number of another commit".to_string()),
+        .and_then(|commit| {
+            if commit.number != named.number {
+                Err("it has the number of another commit".to_string())
+            } else if commit.term != named.term {
+                Err("it has the term of another commit".to_string())
+            } else {
+                Ok(commit)
+            }
         })
         .map_err(|why| format!("{}: {why}", at.display()))
 }
@@ -529,8 +610,13 @@ impl Database for Files {
             before: Some(found.last_term),
         };
         write_whole(&at, &named.file(), &mark.to_bytes())?;
-        for older in 1..term {
-            let _ = std::fs::remove_file(at.join(format!("{older}.{CLAIM}")));
+        if let Ok(entries) = std::fs::read_dir(&at) {
+            for entry in entries.flatten() {
+                let name = entry.file_name();
+                if parse_claim(&name.to_string_lossy()).is_some_and(|older| older < term) {
+                    let _ = std::fs::remove_file(entry.path());
+                }
+            }
         }
         self.open.insert(
             universe,
@@ -573,8 +659,11 @@ impl Database for Files {
         apply(&mut open.rows, commit);
         let is_long = open.since.1 > open.state_bytes.max(LEAST_BYTES);
         if is_long || open.since.0 >= self.most {
-            // The commit is there, so it is no failure of it when this does not work.
-            let _ = open.write_state(commit);
+            // The commit is there, so a disk failure during compaction does not undo it,
+            // but losing ownership still supersedes this writer immediately.
+            if let Err(DatabaseError::Superseded) = open.write_state(commit) {
+                return Err(DatabaseError::Superseded);
+            }
         }
         Ok(())
     }
@@ -583,15 +672,21 @@ impl Database for Files {
 impl Open {
     /// Whether this process still has the universe.
     fn check(&self) -> Result<(), DatabaseError> {
-        let next = self.at.join(format!("{}.{CLAIM}", self.term + 1));
-        match next.exists() {
-            true => Err(DatabaseError::Superseded),
-            false => Ok(()),
+        for entry in std::fs::read_dir(&self.at).map_err(|why| failed(&self.at, why))? {
+            let name = entry.map_err(|why| failed(&self.at, why))?.file_name();
+            let name = name.to_string_lossy();
+            if parse_claim(&name).is_some_and(|claim_term| claim_term > self.term)
+                || Named::parse(&name).is_some_and(|named| named.term > self.term)
+            {
+                return Err(DatabaseError::Superseded);
+            }
         }
+        Ok(())
     }
 
     /// Writes all rows into one file and removes the files that nobody needs after it.
     fn write_state(&mut self, last: &Commit) -> Result<(), DatabaseError> {
+        self.check()?;
         let named = Named {
             number: self.number,
             term: self.term,
@@ -608,16 +703,228 @@ impl Open {
         write_whole(&self.at, &named.file(), &bytes)?;
         self.since = (0, 0);
         self.state_bytes = bytes.len() as u64;
+        self.check()?;
         let listed = list(&self.at)?;
+        if listed.term > self.term {
+            return Err(DatabaseError::Superseded);
+        }
         let spare = listed.states.len().saturating_sub(KEPT_STATES);
         let spare = listed.states[..spare].iter();
         // The commits after the last state but one stay, so a damaged state costs nothing.
         let needed = listed.states.iter().nth_back(1);
         let needed = needed.map_or(0, |state| state.number);
         let commits = listed.commits.iter().chain(&listed.others);
-        for file in spare.chain(commits.filter(|file| file.number <= needed)) {
+        let stale_states = listed.other_states.iter();
+        self.check()?;
+        for file in spare
+            .chain(stale_states)
+            .chain(commits.filter(|file| file.number <= needed))
+            .filter(|file| file.term <= self.term)
+        {
             let _ = std::fs::remove_file(self.at.join(file.file()));
         }
         Ok(())
+    }
+}
+
+#[cfg(feature = "probes")]
+pub mod probes {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use sim::RowKey;
+
+    use super::*;
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(label: &str) -> Self {
+            static COUNTER: AtomicU64 = AtomicU64::new(0);
+            let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!(
+                "kjk-storage-test-{label}-{}-{n}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&path);
+            std::fs::create_dir_all(&path).expect("create temp dir");
+            Self(path)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn head_commit(universe: u16, number: u64, term: u64, value: &[u8]) -> Commit {
+        Commit {
+            universe,
+            number,
+            term,
+            tick: number * 10,
+            time_ms: number * 80,
+            reasons: Vec::new(),
+            guests: Vec::new(),
+            is_whole: false,
+            changes: vec![(RowKey::Head, Some(Arc::from(value)))],
+        }
+    }
+
+    pub fn fencing_holds_after_two_or_more_term_changes() {
+        let dir = TempDir::new("fencing");
+        let mut t1 = Files::open(&dir.0).expect("open t1");
+        let claim1 = t1.claim(1).expect("claim 1");
+        assert_eq!(claim1.term, 1);
+        t1.commit(&head_commit(1, claim1.number + 1, claim1.term, b"t1"))
+            .expect("t1 commit");
+
+        // Two more processes take over: term 2, then term 3 (removing 1.claim and 2.claim).
+        let mut t2 = Files::open(&dir.0).expect("open t2");
+        let claim2 = t2.claim(1).expect("claim 2");
+        assert_eq!(claim2.term, 2);
+
+        let mut t3 = Files::open(&dir.0).expect("open t3");
+        let claim3 = t3.claim(1).expect("claim 3");
+        assert_eq!(claim3.term, 3);
+
+        let folder = t3.folder(1);
+        assert!(!folder.join("1.claim").exists());
+        assert!(!folder.join("2.claim").exists());
+        assert!(folder.join("3.claim").exists());
+
+        // Stalled term-1 writer must still be fenced even though 2.claim was removed.
+        let late_t1 = head_commit(1, claim1.number + 2, claim1.term, b"late-t1");
+        assert_eq!(t1.commit(&late_t1), Err(DatabaseError::Superseded));
+
+        // Stalled term-2 writer is also fenced.
+        let late_t2 = head_commit(1, claim2.number + 1, claim2.term, b"late-t2");
+        assert_eq!(t2.commit(&late_t2), Err(DatabaseError::Superseded));
+
+        // Term 3 remains the owner and its commits recover cleanly.
+        t3.commit(&head_commit(1, claim3.number + 1, claim3.term, b"t3"))
+            .expect("t3 commit");
+        let recovered = Files::open(&dir.0)
+            .expect("reopen")
+            .look(1, None)
+            .expect("look");
+        assert_eq!(
+            recovered.rows.get(&RowKey::Head),
+            Some(&Arc::from(&b"t3"[..]))
+        );
+    }
+
+    pub fn stale_older_term_state_with_higher_number_does_not_hijack_recovery() {
+        // Case 1: term 2 has commits only (no term-2 `.state` yet), while a stale term-1 `.state`
+        // exists with a higher commit number than term 2's tip.
+        let dir_commits = TempDir::new("stale-state-over-commits");
+        let mut t1 = Files::open(&dir_commits.0).expect("open t1");
+        let claim1 = t1.claim(1).expect("claim 1");
+        t1.commit(&head_commit(1, claim1.number + 1, claim1.term, b"t1"))
+            .expect("t1 commit");
+
+        let mut t2 = Files::open(&dir_commits.0).expect("open t2");
+        let claim2 = t2.claim(1).expect("claim 2");
+        let c2 = head_commit(1, claim2.number + 1, claim2.term, b"t2-commits-only");
+        t2.commit(&c2).expect("t2 commit");
+
+        let stale = Commit {
+            is_whole: true,
+            ..head_commit(1, c2.number + 5, 1, b"stale-t1")
+        };
+        let stale_named = Named {
+            number: c2.number + 5,
+            term: 1,
+            before: None,
+        };
+        write_whole(&t2.folder(1), &stale_named.file(), &stale.to_bytes())
+            .expect("write stale state");
+
+        let reader = Files::open(&dir_commits.0).expect("open reader");
+        assert!(reader.states(1).expect("states").is_empty());
+        let looked = reader.look(1, None).expect("look");
+        assert_eq!(looked.number, c2.number);
+        assert_eq!(
+            looked.rows.get(&RowKey::Head),
+            Some(&Arc::from(&b"t2-commits-only"[..]))
+        );
+
+        // Case 2: term 2 also has a `.state` checkpoint; stale term-1 `.state` files at the same
+        // or higher number must still be ignored.
+        let dir = TempDir::new("stale-state");
+        let mut t1 = Files::open(&dir.0).expect("open t1");
+        let claim1 = t1.claim(1).expect("claim 1");
+        t1.commit(&head_commit(1, claim1.number + 1, claim1.term, b"t1"))
+            .expect("t1 commit");
+
+        let mut t2 = Files::open(&dir.0).expect("open t2").with_states(1);
+        let claim2 = t2.claim(1).expect("claim 2");
+        assert_eq!(claim2.term, 2);
+        let c2 = head_commit(1, claim2.number + 1, claim2.term, b"t2-wins");
+        t2.commit(&c2).expect("t2 commit");
+
+        let folder = t2.folder(1);
+        for stale_num in [c2.number, c2.number + 5] {
+            let stale = Commit {
+                is_whole: true,
+                ..head_commit(1, stale_num, 1, b"stale-t1")
+            };
+            let named = Named {
+                number: stale_num,
+                term: 1,
+                before: None,
+            };
+            write_whole(&folder, &named.file(), &stale.to_bytes()).expect("write stale state");
+        }
+
+        let reader = Files::open(&dir.0).expect("open reader");
+        assert_eq!(reader.states(1).expect("states"), vec![c2.number]);
+        let looked = reader.look(1, None).expect("look");
+        assert_eq!(looked.number, c2.number);
+        assert_eq!(
+            looked.rows.get(&RowKey::Head),
+            Some(&Arc::from(&b"t2-wins"[..]))
+        );
+
+        let mut t3 = Files::open(&dir.0).expect("open t3");
+        let claim3 = t3.claim(1).expect("claim 3");
+        assert_eq!(claim3.term, 3);
+        assert_eq!(claim3.number, c2.number + 1);
+        assert_eq!(
+            claim3.rows.get(&RowKey::Head),
+            Some(&Arc::from(&b"t2-wins"[..]))
+        );
+    }
+
+    pub fn write_state_refuses_when_superseded_without_clobbering_newer_term() {
+        let dir = TempDir::new("write-state-fence");
+        let mut t1 = Files::open(&dir.0).expect("open t1");
+        let claim1 = t1.claim(1).expect("claim 1");
+        let c1 = head_commit(1, claim1.number + 1, claim1.term, b"t1");
+        t1.commit(&c1).expect("t1 commit");
+
+        let mut t2 = Files::open(&dir.0).expect("open t2");
+        let claim2 = t2.claim(1).expect("claim 2");
+        let c2 = head_commit(1, claim2.number + 1, claim2.term, b"t2");
+        t2.commit(&c2).expect("t2 commit");
+
+        let open1 = t1.open.get_mut(&1).expect("t1 open");
+        assert_eq!(open1.write_state(&c1), Err(DatabaseError::Superseded));
+
+        // No term-1 `.state` file was written, and term 2's commits remain intact.
+        let stale_state = Named {
+            number: c1.number,
+            term: 1,
+            before: None,
+        };
+        assert!(!t2.folder(1).join(stale_state.file()).exists());
+        let recovered = Files::open(&dir.0)
+            .expect("reopen")
+            .look(1, None)
+            .expect("look");
+        assert_eq!(
+            recovered.rows.get(&RowKey::Head),
+            Some(&Arc::from(&b"t2"[..]))
+        );
     }
 }

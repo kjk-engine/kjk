@@ -870,6 +870,8 @@ fn orders(scratch: &Scratch, modules: &Modules) -> Result<(bool, String), String
 
 /// A mod with a script for an escort: a ship comes when a player takes a seat.
 const ESCORT: &str = r#"tier = 2
+[requires]
+interfaces = ["kjk.interop@1", "kjk.vehicle@1", "kjk.space@1"]
 [capabilities]
 kv = true
 scripts = true

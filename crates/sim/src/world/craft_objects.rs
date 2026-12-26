@@ -20,14 +20,10 @@ use vehicle_api::records::{ObjectRecord, UsedBy};
 
 use super::craft_news::CraftNews;
 use super::scripts::Scripts;
-use super::{Avatar, Static, craft_facts};
+use super::{Avatar, RuleBookRes, Static, craft_facts};
 use crate::events::Told;
 use crate::input::Seat;
 use crate::notice::{Notice, Notices};
-
-/// An object that works by itself looks for ships once in so many ticks. A fast ship flies about
-/// ten metres in this time.
-const LOOKS_TICKS: u64 = 4;
 
 /// An object in the cell.
 struct Thing<'c> {
@@ -150,9 +146,15 @@ pub(super) fn run(world: &mut World) {
         });
     }
     ships.sort_unstable_by_key(|ship| ship.id);
+    let looks_ticks = world
+        .get_resource::<RuleBookRes>()
+        .map_or(rules::vehicles::orders::LOOKS_TICKS, |book| {
+            book.0.vehicles.orders.looks_ticks
+        })
+        .max(1);
     let mut uses: Vec<(usize, usize)> = Vec::new();
     for (nth, thing) in things.iter_mut().enumerate() {
-        let is_due = (clock.tick + u64::from(thing.id.0)).is_multiple_of(LOOKS_TICKS);
+        let is_due = (clock.tick + u64::from(thing.id.0)).is_multiple_of(looks_ticks);
         if thing.record.used_by != UsedBy::Near || !is_due {
             continue;
         }

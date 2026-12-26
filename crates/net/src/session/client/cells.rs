@@ -1392,6 +1392,9 @@ impl Client {
                 session.stats.other_epoch_notices += notices.len() as u64;
                 return;
             }
+            Some(Message::SeatContacts(contacts)) if Some(contacts.epoch) == epoch => {
+                ClientEvent::Contacts(contacts)
+            }
             _ => return,
         };
         self.events.push_back(match shown == Some(cell) {
@@ -1470,5 +1473,138 @@ impl Client {
             }
         }
         true
+    }
+}
+
+#[cfg(feature = "probes")]
+pub mod probes {
+    use sim::contacts::ContactLevel;
+    use sim::{CellFrame, SimId};
+
+    use super::*;
+    use crate::Peer;
+    use crate::handshake::Credentials;
+    use crate::session::client::ClientConfig;
+    use crate::session::contacts::SeatContacts;
+    use crate::wire::{ClientModsSummary, PeerTarget};
+
+    fn test_client() -> Client {
+        let credentials = Credentials {
+            build: "test".to_string(),
+            rules_edition: 0,
+            combat_modes: Vec::new(),
+            sync_capable: false,
+            games: Vec::new(),
+            name: "pilot".to_string(),
+            reconnect: None,
+            client_mods: ClientModsSummary::default(),
+            target: PeerTarget::default(),
+        };
+        let mut client = Client::connect(
+            credentials,
+            Peer::Local(0),
+            1,
+            NetTime(0),
+            ClientConfig::default(),
+        )
+        .expect("connect");
+        client.accepted(NetTime(0), 1, Some(10_000));
+        assert!(matches!(
+            client.poll_event(),
+            Some(ClientEvent::Accepted { .. })
+        ));
+        client
+    }
+
+    fn activate(client: &mut Client, cell: CellId, epoch: u16, adopt: bool) {
+        client.take_cell_message(
+            NetTime(0),
+            Message::CellActivate(Box::new(CellActivate {
+                cell,
+                epoch,
+                adopt,
+                tick: 1,
+                frame: CellFrame::root(cell),
+                portals: Vec::new(),
+                level: None,
+            })),
+        );
+    }
+
+    pub fn cell_notice_delivers_seat_contacts_for_shown_and_other_cells() {
+        let mut client = test_client();
+        let home = CellId(0);
+        let other = CellId(1);
+        activate(&mut client, home, 2, true);
+        activate(&mut client, other, 3, false);
+
+        // Contacts for the shown home cell arrive as `ClientEvent::Contacts`.
+        let home_contacts = SeatContacts {
+            epoch: 2,
+            craft: Some(SimId(10)),
+            found: vec![(SimId(20), ContactLevel::Identified)],
+        };
+        client.take_cell_message(
+            NetTime(1),
+            Message::CellNotice(CellNotice {
+                cell: home,
+                epoch: 2,
+                message: Box::new(Message::SeatContacts(home_contacts.clone())),
+            }),
+        );
+        assert_eq!(
+            client.poll_event(),
+            Some(ClientEvent::Contacts(home_contacts))
+        );
+
+        // Contacts for another active cell are wrapped in `ClientEvent::InCell`.
+        let other_contacts = SeatContacts {
+            epoch: 3,
+            craft: Some(SimId(30)),
+            found: vec![(SimId(40), ContactLevel::Scanned)],
+        };
+        client.take_cell_message(
+            NetTime(2),
+            Message::CellNotice(CellNotice {
+                cell: other,
+                epoch: 3,
+                message: Box::new(Message::SeatContacts(other_contacts.clone())),
+            }),
+        );
+        assert_eq!(
+            client.poll_event(),
+            Some(ClientEvent::InCell {
+                cell: other,
+                event: Box::new(ClientEvent::Contacts(other_contacts)),
+            })
+        );
+
+        // Mismatched notice epoch or inner SeatContacts epoch is dropped.
+        let wrong_inner = SeatContacts {
+            epoch: 99,
+            craft: Some(SimId(10)),
+            found: Vec::new(),
+        };
+        client.take_cell_message(
+            NetTime(3),
+            Message::CellNotice(CellNotice {
+                cell: home,
+                epoch: 2,
+                message: Box::new(Message::SeatContacts(wrong_inner)),
+            }),
+        );
+        client.take_cell_message(
+            NetTime(4),
+            Message::CellNotice(CellNotice {
+                cell: home,
+                epoch: 99,
+                message: Box::new(Message::SeatContacts(SeatContacts {
+                    epoch: 99,
+                    craft: Some(SimId(10)),
+                    found: Vec::new(),
+                })),
+            }),
+        );
+        assert_eq!(client.poll_event(), None);
     }
 }

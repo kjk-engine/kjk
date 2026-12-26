@@ -17,89 +17,156 @@ use sim_core::hooks::NO_ID;
 use sim_core::tables::Table;
 use sim_core::{InternId, SimId};
 
-use crate::bridge::{charge, kv_to_dynamic, rhai_err, u32_arg, with_cx_mut, with_cx_ref};
+use crate::bridge::{
+    charge, kv_to_dynamic, require_cap, rhai_err, u32_arg, with_cx_mut, with_cx_ref,
+};
 use crate::limits::MAX_ARRAY_SIZE;
+use crate::module::ScriptCaps;
 
 type Answer<T> = Result<T, Box<EvalAltResult>>;
 
-/// Gives the functions to a script engine.
-pub(crate) fn register(engine: &mut Engine) {
-    engine.register_fn("table_get", table_get);
-    engine.register_fn("table_set", table_set);
-    engine.register_fn("table_remove", table_remove);
-    engine.register_fn("table_len", table_len);
-    engine.register_fn("table_scan", table_scan);
-
-    engine.register_fn("read_purse", read_purse);
-    engine.register_fn("query_inventory", query_inventory);
-    engine.register_fn("read_store_stock", |store: i64| {
-        query_inventory(Dynamic::from(store))
-    });
-    engine.register_fn("read_item_base_cost", |item: &str| {
-        let cost = campaign(|campaign| campaign.cost(&item.to_ascii_lowercase()))?;
-        Answer::Ok(maybe(cost))
-    });
-    engine.register_fn("request_trade", request_trade);
-    engine.register_fn(
-        "adjust_store_stock",
-        |store: i64, item: &str, change: i64| {
-            ask(Request::Stock {
-                store: SimId(u32_arg(store, "store")?),
-                template: item.to_ascii_lowercase(),
-                change: i32::try_from(change).map_err(|_| rhai_err("the change is too large"))?,
-            })
-        },
-    );
-
-    engine.register_fn("read_campaign_clock", || {
-        with_cx_ref(|cx| cx.moment().campaign_ms as i64)
-    });
-    engine.register_fn("read_current_location", read_current_location);
-    engine.register_fn("find_object", |tag: &str| find_object(tag, 0));
-    engine.register_fn("find_object", find_object);
-    engine.register_fn("read_journal_stage", |quest: &str| {
-        let stage = campaign(|campaign| campaign.quest(&quest.to_ascii_lowercase()))?;
-        Answer::Ok(maybe(stage))
-    });
-    engine.register_fn("read_global_var", |name: &str| {
-        let value = campaign(|campaign| campaign.global(&name.to_ascii_lowercase()))?;
-        Answer::Ok(value.as_ref().map_or(Dynamic::UNIT, kv_to_dynamic))
-    });
-    engine.register_fn("advance_campaign_clock", |seconds: i64| {
-        let seconds = u32_arg(seconds, "seconds")?;
-        ask(Request::SkipTime { seconds })
-    });
-    engine.register_fn("set_journal_stage", |quest: &str, stage: i64| {
-        ask(Request::Quest {
-            quest: quest.to_ascii_lowercase(),
-            stage: u32_arg(stage, "stage")?,
-        })
-    });
-    engine.register_fn("spawn_encounter", |name: &str, near: i64| {
-        ask(Request::Encounter {
-            name: name.to_ascii_lowercase(),
-            near: SimId(u32_arg(near, "near")?),
-        })
-    });
-    engine.register_fn("despawn_mod_entity", |creature: i64| {
-        let creature = SimId(u32_arg(creature, "creature")?);
-        ask(Request::Despawn { creature })
-    });
-
-    engine.register_fn("list_crafts", || list_crafts(0));
-    engine.register_fn("list_crafts", list_crafts);
-    engine.register_fn("read_craft", read_craft);
-    engine.register_fn("read_craft_parts", read_craft_parts);
-    engine.register_fn("read_craft_seats", read_craft_seats);
-    engine.register_fn("read_craft_contacts", read_craft_contacts);
-    engine.register_fn("read_ship", read_ship);
-    engine.register_fn("change_craft_stat", change_craft_stat);
-    register_vehicles(engine);
+fn require_tables(fn_name: &str) -> Answer<()> {
+    require_cap(
+        |caps| caps.tables,
+        fn_name,
+        mod_abi::interop::STORE_CAPABILITY,
+    )
 }
 
-/// The functions that change vehicles, create them and send them somewhere.
+fn require_economy(fn_name: &str) -> Answer<()> {
+    require_cap(
+        |caps| caps.economy,
+        fn_name,
+        mod_abi::campaign::ECONOMY_CAPABILITY,
+    )
+}
+
+fn require_world(fn_name: &str) -> Answer<()> {
+    require_cap(
+        |caps| caps.world,
+        fn_name,
+        mod_abi::campaign::WORLD_CAPABILITY,
+    )
+}
+
+fn require_vehicle(fn_name: &str) -> Answer<()> {
+    require_cap(
+        |caps| caps.vehicle,
+        fn_name,
+        mod_abi::vehicle::VEHICLE_CAPABILITY,
+    )
+}
+
+fn require_space(fn_name: &str) -> Answer<()> {
+    require_cap(|caps| caps.space, fn_name, mod_abi::space::SPACE_CAPABILITY)
+}
+
+/// Gives only the capability-permitted functions to a script engine.
+pub(crate) fn register(engine: &mut Engine, caps: ScriptCaps) {
+    if caps.tables {
+        engine.register_fn("table_get", table_get);
+        engine.register_fn("table_set", table_set);
+        engine.register_fn("table_remove", table_remove);
+        engine.register_fn("table_len", table_len);
+        engine.register_fn("table_scan", table_scan);
+    }
+
+    if caps.economy {
+        engine.register_fn("read_purse", read_purse);
+        engine.register_fn("query_inventory", query_inventory);
+        engine.register_fn("read_store_stock", |store: i64| {
+            require_economy("read_store_stock")?;
+            query_inventory(Dynamic::from(store))
+        });
+        engine.register_fn("read_item_base_cost", |item: &str| {
+            require_economy("read_item_base_cost")?;
+            let cost = campaign(|campaign| campaign.cost(&item.to_ascii_lowercase()))?;
+            Answer::Ok(maybe(cost))
+        });
+        engine.register_fn("request_trade", request_trade);
+        engine.register_fn(
+            "adjust_store_stock",
+            |store: i64, item: &str, change: i64| {
+                require_economy("adjust_store_stock")?;
+                ask(Request::Stock {
+                    store: SimId(u32_arg(store, "store")?),
+                    template: item.to_ascii_lowercase(),
+                    change: i32::try_from(change)
+                        .map_err(|_| rhai_err("the change is too large"))?,
+                })
+            },
+        );
+    }
+
+    if caps.world {
+        engine.register_fn("read_campaign_clock", || {
+            require_world("read_campaign_clock")?;
+            with_cx_ref(|cx| cx.moment().campaign_ms as i64)
+        });
+        engine.register_fn("read_current_location", read_current_location);
+        engine.register_fn("find_object", |tag: &str| find_object(tag, 0));
+        engine.register_fn("find_object", find_object);
+        engine.register_fn("read_journal_stage", |quest: &str| {
+            require_world("read_journal_stage")?;
+            let stage = campaign(|campaign| campaign.quest(&quest.to_ascii_lowercase()))?;
+            Answer::Ok(maybe(stage))
+        });
+        engine.register_fn("read_global_var", |name: &str| {
+            require_world("read_global_var")?;
+            let value = campaign(|campaign| campaign.global(&name.to_ascii_lowercase()))?;
+            Answer::Ok(value.as_ref().map_or(Dynamic::UNIT, kv_to_dynamic))
+        });
+        engine.register_fn("advance_campaign_clock", |seconds: i64| {
+            require_world("advance_campaign_clock")?;
+            let seconds = u32_arg(seconds, "seconds")?;
+            ask(Request::SkipTime { seconds })
+        });
+        engine.register_fn("set_journal_stage", |quest: &str, stage: i64| {
+            require_world("set_journal_stage")?;
+            ask(Request::Quest {
+                quest: quest.to_ascii_lowercase(),
+                stage: u32_arg(stage, "stage")?,
+            })
+        });
+        engine.register_fn("spawn_encounter", |name: &str, near: i64| {
+            require_world("spawn_encounter")?;
+            ask(Request::Encounter {
+                name: name.to_ascii_lowercase(),
+                near: SimId(u32_arg(near, "near")?),
+            })
+        });
+        engine.register_fn("despawn_mod_entity", |creature: i64| {
+            require_world("despawn_mod_entity")?;
+            let creature = SimId(u32_arg(creature, "creature")?);
+            ask(Request::Despawn { creature })
+        });
+    }
+
+    if caps.vehicle {
+        engine.register_fn("list_crafts", || list_crafts(0));
+        engine.register_fn("list_crafts", list_crafts);
+        engine.register_fn("read_craft", read_craft);
+        engine.register_fn("read_craft_parts", read_craft_parts);
+        engine.register_fn("read_craft_seats", read_craft_seats);
+        engine.register_fn("read_craft_contacts", read_craft_contacts);
+        engine.register_fn("change_craft_stat", change_craft_stat);
+        register_vehicles(engine);
+    }
+
+    if caps.space {
+        engine.register_fn("read_ship", read_ship);
+        engine.register_fn("start_travel", |craft: i64, how: &str| {
+            start_travel(craft, how, "")
+        });
+        engine.register_fn("start_travel", start_travel);
+        engine.register_fn("create_object", create_object);
+    }
+}
+
+/// The functions that change vehicles, create them and dock or seat them (`kjk.vehicle@1`).
 fn register_vehicles(engine: &mut Engine) {
     engine.register_fn("change_craft_hull", |craft: i64, points: i64| {
+        require_vehicle("change_craft_hull")?;
         let craft = craft_arg(craft)?;
         let points = i32::try_from(points).map_err(|_| rhai_err("the change is too large"))?;
         request(CraftRequest::Hull { craft, points })
@@ -107,6 +174,7 @@ fn register_vehicles(engine: &mut Engine) {
     engine.register_fn(
         "set_craft_part",
         |craft: i64, hardpoint: &str, integrity: i64| {
+            require_vehicle("set_craft_part")?;
             request(CraftRequest::Part {
                 craft: craft_arg(craft)?,
                 hardpoint: named(hardpoint),
@@ -117,6 +185,7 @@ fn register_vehicles(engine: &mut Engine) {
     engine.register_fn(
         "switch_craft_part",
         |craft: i64, hardpoint: &str, is_on: bool| {
+            require_vehicle("switch_craft_part")?;
             request(CraftRequest::Switch {
                 craft: craft_arg(craft)?,
                 hardpoint: named(hardpoint),
@@ -127,6 +196,7 @@ fn register_vehicles(engine: &mut Engine) {
     engine.register_fn(
         "refit_craft_part",
         |craft: i64, hardpoint: &str, part: &str| {
+            require_vehicle("refit_craft_part")?;
             request(CraftRequest::Refit {
                 craft: craft_arg(craft)?,
                 hardpoint: named(hardpoint),
@@ -137,6 +207,7 @@ fn register_vehicles(engine: &mut Engine) {
     engine.register_fn(
         "set_craft_pilot",
         |craft: i64, pilot: &str, faction: Dynamic| {
+            require_vehicle("set_craft_pilot")?;
             request(CraftRequest::Pilot {
                 craft: craft_arg(craft)?,
                 pilot: named(pilot),
@@ -159,10 +230,12 @@ fn register_vehicles(engine: &mut Engine) {
     );
     engine.register_fn("create_craft", create_craft);
     engine.register_fn("remove_craft", |craft: i64| {
+        require_vehicle("remove_craft")?;
         let craft = craft_arg(craft)?;
         request(CraftRequest::Remove { craft })
     });
     engine.register_fn("seat_character", |who: i64, craft: i64, seat: &str| {
+        require_vehicle("seat_character")?;
         request(CraftRequest::Seat {
             craft: craft_arg(craft)?,
             who: SimId(u32_arg(who, "who")?),
@@ -170,22 +243,20 @@ fn register_vehicles(engine: &mut Engine) {
         })
     });
     engine.register_fn("unseat_character", |who: i64| {
+        require_vehicle("unseat_character")?;
         let who = SimId(u32_arg(who, "who")?);
         request(CraftRequest::Unseat { who })
     });
     engine.register_fn("dock_craft", |craft: i64| {
+        require_vehicle("dock_craft")?;
         let craft = craft_arg(craft)?;
         request(CraftRequest::Dock { craft })
     });
     engine.register_fn("undock_craft", |craft: i64| {
+        require_vehicle("undock_craft")?;
         let craft = craft_arg(craft)?;
         request(CraftRequest::Undock { craft })
     });
-    engine.register_fn("start_travel", |craft: i64, how: &str| {
-        start_travel(craft, how, "")
-    });
-    engine.register_fn("start_travel", start_travel);
-    engine.register_fn("create_object", create_object);
 }
 
 fn maybe(number: Option<u32>) -> Dynamic {
@@ -234,27 +305,32 @@ fn text(bytes: &[u8]) -> Dynamic {
 }
 
 fn table_get(name: &str, key: Dynamic) -> Answer<Dynamic> {
+    require_tables("table_get")?;
     let key = key_of(&key)?;
     table(name, |table| table.get(&key).map_or(Dynamic::UNIT, text))
 }
 
 fn table_set(name: &str, key: Dynamic, value: &str) -> Answer<()> {
+    require_tables("table_set")?;
     let key = key_of(&key)?;
     with_cx_mut(|cx| cx.table_set(number_of(name), &key, value.as_bytes()))?
         .map_err(|error| wrong(name, error))
 }
 
 fn table_remove(name: &str, key: Dynamic) -> Answer<bool> {
+    require_tables("table_remove")?;
     let key = key_of(&key)?;
     with_cx_mut(|cx| cx.table_remove(number_of(name), &key))?.map_err(|error| wrong(name, error))
 }
 
 fn table_len(name: &str) -> Answer<i64> {
+    require_tables("table_len")?;
     table(name, |table| i64::from(table.len()))
 }
 
 /// The rows from `start` on, at most `most`, as maps with `key` and `value`.
 fn table_scan(name: &str, start: Dynamic, most: i64) -> Answer<Array> {
+    require_tables("table_scan")?;
     let is_number = start.is_int();
     let start = key_of(&start)?;
     let most = usize::try_from(most).unwrap_or(0).min(MAX_ARRAY_SIZE);
@@ -303,6 +379,7 @@ fn owner_of(owner: &Dynamic) -> Answer<Owner> {
 }
 
 fn read_purse(owner: Dynamic, currency: &str) -> Answer<i64> {
+    require_economy("read_purse")?;
     let purse = PurseId {
         owner: owner_of(&owner)?,
         currency: InternId::of(currency),
@@ -312,6 +389,7 @@ fn read_purse(owner: Dynamic, currency: &str) -> Answer<i64> {
 
 /// What an owner has, as maps with `item`, `count` and `endless`.
 fn query_inventory(owner: Dynamic) -> Answer<Array> {
+    require_economy("query_inventory")?;
     let owner = owner_of(&owner)?;
     let stacks = campaign(|campaign| campaign.items(owner))?;
     let rows = stacks.into_iter().take(MAX_ARRAY_SIZE).map(|stack| {
@@ -382,6 +460,7 @@ fn leg_of(part: &Dynamic) -> Answer<Leg> {
 }
 
 fn request_trade(number: i64, actor: i64, parts: Array) -> Answer<()> {
+    require_economy("request_trade")?;
     let legs = parts.iter().map(leg_of).collect::<Answer<Vec<_>>>()?;
     ask(Request::Trade(Trade {
         number: u32_arg(number, "the number of a trade")?,
@@ -392,6 +471,7 @@ fn request_trade(number: i64, actor: i64, parts: Array) -> Answer<()> {
 
 /// Where a character is, as a map with `module_tag`, `cell`, `x`, `y` and `z`.
 fn read_current_location(who: i64) -> Answer<Dynamic> {
+    require_world("read_current_location")?;
     let who = SimId(u32_arg(who, "who")?);
     let Some(at) = campaign(|campaign| campaign.whereabouts(who))? else {
         return Ok(Dynamic::UNIT);
@@ -411,6 +491,7 @@ fn read_current_location(who: i64) -> Answer<Dynamic> {
 }
 
 fn find_object(tag: &str, nth: i64) -> Answer<Dynamic> {
+    require_world("find_object")?;
     let nth = u32_arg(nth, "nth")?;
     let found = campaign(|campaign| campaign.find(&tag.to_ascii_lowercase(), nth))?;
     Ok(maybe(found.map(|id| id.0)))
@@ -455,6 +536,7 @@ fn has(state: u32, bit: u32) -> Dynamic {
 
 /// The numbers of the vehicles that are higher than `after`, by rising number.
 fn list_crafts(after: i64) -> Answer<Array> {
+    require_vehicle("list_crafts")?;
     let after = u32_arg(after, "after")?;
     let ids = crafts(|crafts| crafts.list(after, MAX_ARRAY_SIZE))?;
     charge(ids.len())?;
@@ -462,6 +544,7 @@ fn list_crafts(after: i64) -> Answer<Array> {
 }
 
 fn read_craft(craft: i64) -> Answer<Dynamic> {
+    require_vehicle("read_craft")?;
     let craft = craft_arg(craft)?;
     let read = crafts(|crafts| {
         let Some(facts) = crafts.craft(craft) else {
@@ -504,6 +587,7 @@ fn read_craft(craft: i64) -> Answer<Dynamic> {
 
 /// Where a ship is in the galaxy and where it goes.
 fn read_ship(craft: i64) -> Answer<Dynamic> {
+    require_space("read_ship")?;
     let craft = craft_arg(craft)?;
     let read = crafts(|crafts| {
         let Some(facts) = crafts.ship(craft) else {
@@ -540,6 +624,7 @@ fn rows_of<T: Copy>(
 }
 
 fn read_craft_parts(craft: i64) -> Answer<Array> {
+    require_vehicle("read_craft_parts")?;
     let craft = craft_arg(craft)?;
     let make = |crafts: &dyn Crafts, part: sim_core::craft::PartFacts| {
         row([
@@ -558,6 +643,7 @@ fn read_craft_parts(craft: i64) -> Answer<Array> {
 }
 
 fn read_craft_seats(craft: i64) -> Answer<Array> {
+    require_vehicle("read_craft_seats")?;
     let craft = craft_arg(craft)?;
     let make = |crafts: &dyn Crafts, seat: sim_core::craft::SeatFacts| {
         row([
@@ -572,6 +658,7 @@ fn read_craft_seats(craft: i64) -> Answer<Array> {
 }
 
 fn read_craft_contacts(craft: i64) -> Answer<Array> {
+    require_vehicle("read_craft_contacts")?;
     let craft = craft_arg(craft)?;
     let make = |crafts: &dyn Crafts, contact: sim_core::craft::ContactFacts| {
         let level = match contact.level {
@@ -606,6 +693,7 @@ fn change_craft_stat(
     thousandths: i64,
     for_ms: i64,
 ) -> Answer<()> {
+    require_vehicle("change_craft_stat")?;
     let Some(stat) = Stat::named(stat) else {
         let names = Stat::ALL.map(Stat::name).join(", ");
         return Err(rhai_err(format!(
@@ -659,6 +747,7 @@ fn camp(faction: &Dynamic) -> Answer<Camp> {
 }
 
 fn order_craft(craft: i64, name: &str, target: Option<SimId>, at: Option<[f32; 3]>) -> Answer<()> {
+    require_vehicle("order_craft")?;
     let order = PilotOrder::number(name).ok_or_else(|| {
         let names = mod_abi::vehicle::order::NAMES.join(", ");
         rhai_err(format!("there is no order {name:?}. The names are {names}"))
@@ -707,6 +796,7 @@ impl Described {
 
 /// Creates the object in space that `new` describes. `object` and `near` are needed.
 fn create_object(new: Map) -> Answer<()> {
+    require_space("create_object")?;
     const NAMES: [&str; 13] = [
         "object",
         "near",
@@ -749,6 +839,7 @@ fn create_object(new: Map) -> Answer<()> {
 
 /// Creates the vehicle that `new` describes. `vehicle` and `near` are needed.
 fn create_craft(new: Map) -> Answer<()> {
+    require_vehicle("create_craft")?;
     const NAMES: [&str; 9] = [
         "vehicle", "near", "key", "pilot", "faction", "turn_deg", "x", "y", "z",
     ];
@@ -787,6 +878,7 @@ fn create_craft(new: Map) -> Answer<()> {
 
 /// Sends a ship on a journey to `place`, which is empty when the journey needs none.
 fn start_travel(craft: i64, how: &str, place: &str) -> Answer<()> {
+    require_space("start_travel")?;
     let number = Journey::number(how).ok_or_else(|| {
         let names = mod_abi::space::journey::NAMES.join(", ");
         rhai_err(format!(

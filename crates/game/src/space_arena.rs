@@ -173,6 +173,9 @@ pub fn scene(world: &BrushWorld, universe: &UniverseCatalog) -> LoadedScene {
         start,
         Vec::new(),
     );
+    // The landing pad has no lightmap, so marking it static would make
+    // `odyssey.wesl` skip ambient and sun light and leave it black.
+    scene.models[0].is_static = false;
     // Only the star shines, and a little light comes from the gas around.
     if sun.is_some() {
         (scene.lit, scene.sun, scene.ambient) = (true, sun, SHADE);

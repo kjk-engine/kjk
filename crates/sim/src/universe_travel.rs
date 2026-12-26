@@ -57,7 +57,7 @@ const BESIDE_MM: f64 = 2_000_000.0;
 
 /// How far from the middle of a planet, a moon or a star the way of a ship on a fast flight
 /// is at least, in radii.
-const CLEARS_RADII: f64 = 1.25;
+const CLEARS_RADII: f64 = rules::space::travel::CLEARS_RADII;
 
 /// How much farther away from everything that way is, in millimetres. That is 50 kilometres.
 const CLEARS_MM: f64 = 50_000_000.0;
