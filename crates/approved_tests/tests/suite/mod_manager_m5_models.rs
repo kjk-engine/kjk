@@ -1042,13 +1042,18 @@ fn files_that_ask_for_too_much_are_refused() {
     huge[20..24].copy_from_slice(&60_000u32.to_be_bytes());
     assert!(tpc_of("bench", &huge, None).is_err());
 
-    // kjk reads only the start of a file that is too large. The files here
-    // have no bytes on the disk.
+    // Windows can reserve the full file on set_len. Exceed the 64 MiB
+    // source limit there without requiring a 900 GiB volume.
+    let png_size = if cfg!(windows) {
+        65u64 << 20
+    } else {
+        900 << 30
+    };
     let temp = Temp::new("m5-huge");
     for (name, size) in [
         ("models/a.glb", 65u64 << 20),
         ("models/b.kjkmdl.toml", 5 << 20),
-        ("textures/c.png", 900 << 30),
+        ("textures/c.png", png_size),
     ] {
         write_files(&temp.0.join("mod"), &[(name, b"")]);
         let file = fs::File::options()
