@@ -19,9 +19,9 @@ use universe_host::ferry::Ferry;
 use universe_host::handoff::{Folder, Handoffs};
 use universe_host::keeper::{self, Keeper, Kept, Pace, Writer};
 use universe_host::storage::{Database, Files};
-use universe_host::{HostEvent, UniverseHost};
+use universe_host::{HostEvent, Landed, Recorder, UniverseHost};
 
-use crate::{Settings, World};
+use crate::{Settings, World, replay};
 
 /// The host waits at most so long for a packet.
 const WAIT: Duration = Duration::from_micros(500);
@@ -33,6 +33,9 @@ const LOOKS_EVERY_US: u64 = 100_000;
 const WAITS: Duration = Duration::from_millis(50);
 /// How long the players have to load the levels.
 const LOAD_WAIT_US: u64 = 30_000_000;
+
+/// A recording has so many seconds.
+const RECORDS_S: u64 = 60;
 
 /// Where a process says what happens.
 pub type Say<'a> = &'a dyn Fn(&str);
@@ -143,6 +146,16 @@ pub fn universe(
         own.address
     ));
 
+    let mut recorder = match settings.recordings {
+        0 => None,
+        keeps => {
+            let (folder, ticks) = (
+                replay::folder(settings, nth),
+                RECORDS_S * u64::from(rate.hz()),
+            );
+            Some(Recorder::start(folder, ticks, keeps.into()).map_err(text)?)
+        }
+    };
     let mut next_look = NetTime(0);
     let mut refusals = Refusals::default();
     let ended = loop {
@@ -150,7 +163,13 @@ pub fn universe(
         while let Some(datagram) = Transport::recv(&mut udp) {
             server.receive(time, datagram.from, &datagram.bytes);
         }
-        host.turn(time, &mut server);
+        let landed = host.turn(time, &mut server);
+        if let Some(recorder) = &mut recorder {
+            record(recorder, landed, time, &mut host, &mut server);
+            while let Some(why) = recorder.poll_trouble() {
+                say(&format!("a recording was not written: {why}"));
+            }
+        }
         send(&mut server, &mut udp, time);
         for event in std::iter::from_fn(|| server.poll_event()) {
             say_server(&event, &mut refusals, time, say);
@@ -179,16 +198,42 @@ pub fn universe(
         udp.wait(WAIT);
     };
     if ended.is_ok() {
-        host.save_now(now(), &mut server);
+        let landed = host.save_now(now(), &mut server);
+        if let Some(recorder) = &mut recorder {
+            recorder.note(landed);
+        }
         for event in std::iter::from_fn(|| host.poll_event()) {
             say_host(&event, say);
         }
     }
-    host.stop(now(), &mut server);
+    let (_, landed) = host.stop(now(), &mut server);
+    if let Some(recorder) = &mut recorder {
+        recorder.note(landed);
+    }
     server.shutdown(now());
     send(&mut server, &mut udp, now());
     say(&format!("the universe {nth} has stopped"));
     ended
+}
+
+/// Gives the recorder the ticks that the host has finished, and a copy of the universe when
+/// the next recording begins.
+fn record(
+    recorder: &mut Recorder,
+    landed: Vec<Landed>,
+    now: NetTime,
+    host: &mut UniverseHost,
+    server: &mut Server,
+) {
+    let tick = landed.last().map_or(host.tick(), |last| last.tick);
+    recorder.note(landed);
+    if recorder.wants(tick) {
+        let (copy, landed) = host.with_universe(now, server, Universe::checkpoint);
+        recorder.note(landed);
+        if let Some(copy) = copy {
+            recorder.begin(copy);
+        }
+    }
 }
 
 fn text(why: impl ToString) -> String {

@@ -9,6 +9,7 @@
 mod ports;
 #[cfg(feature = "probes")]
 pub mod probes;
+pub mod replay;
 pub mod run;
 mod settings;
 

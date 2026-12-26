@@ -1165,6 +1165,38 @@ impl Rig {
         }
     }
 
+    /// Makes a recording of each cell alone and replays it. The answer has how many ticks the
+    /// cells took, how many of them no recording of a cell has, and what was wrong.
+    pub fn judge_cells(&self) -> (usize, usize, Vec<String>) {
+        let (mut ticks, mut missing, mut wrong) = (0, 0, Vec::new());
+        for (recording, levels) in &self.recordings {
+            let level = |cell: CellId| levels[&cell].clone();
+            let cells: BTreeSet<CellId> = (recording.ticks.iter())
+                .flat_map(|tick| tick.step3_deltas.keys().copied())
+                .collect();
+            for cell in cells {
+                let alone = match recording.alone(cell, level) {
+                    Ok(alone) => alone,
+                    Err(why) => {
+                        wrong.push(format!("cell {}: {why}", cell.0));
+                        continue;
+                    }
+                };
+                let had = (recording.ticks.iter())
+                    .filter(|tick| tick.step3_deltas.contains_key(&cell))
+                    .count();
+                if had != alone.ticks() + alone.missing.len() {
+                    wrong.push(format!("cell {} has {had} ticks", cell.0));
+                }
+                ticks += had;
+                missing += alone.missing.len();
+                let replays = alone.parts.iter().map(|part| part.replay(level));
+                wrong.extend(replays.filter_map(Result::err));
+            }
+        }
+        (ticks, missing, wrong)
+    }
+
     /// Ends the session and checks it (`judge`). `pass` and `detail` are what
     /// the caller saw.
     pub fn end(self, probes: &mut Probes, name: &str, expect: &str, pass: bool, detail: &str) {

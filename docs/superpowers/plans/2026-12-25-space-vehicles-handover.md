@@ -106,7 +106,7 @@ The reason is that the game steps `SimWorld` directly and not a `Universe` when 
 
 **Step 4 is written too**, in the crate `kjk_server`. `docs/SERVER.md` describes the program, its settings and its limits. New players get a character through `Cells::new_character`. The world of the program is a port with ships for each universe, without areas of the games. `GameCells` still lies in a crate that draws, so a server with the areas of KOTOR is not written.
 
-**Step 5. Replay of a single cell.** Recordings of a server have to be cut into parts between two commits. `UniverseRecording::replay_single_cell_isolated` stops at crossings and moved origins today.
+**Step 5 is written too.** `UniverseRecording::alone` makes recordings of one cell from the recording of a universe. Where the cell needs the others, such as at a crossing, one recording ends and the next one begins. `Recorder` in `crates/universe_host/src/recorder.rs` records a universe while it runs, in parts of a minute. The parts do not begin at the commits of the database, because each part has the universe at its own beginning. `kjk-server replay` and `kjk-server replay-cell` read them.
 
 The proof of the phase is 64 players in 2 star systems on 2 processes with ARM Linux, with a crewed ship that crosses between them. The example `proof` of `kjk_server` does this, and it passed on x86-64 Linux. It has not run on ARM Linux yet. The phase also needs experiment E19, a run of 7 days.
 

@@ -19,7 +19,7 @@ use crate::handoff::HandoffMarks;
 use crate::script::{CampaignScriptState, CellScriptState, State};
 use crate::universe::Universe;
 use crate::universe_io::{CellParts, UniverseHead};
-use crate::universe_stash::StashedCellEntry;
+use crate::universe_stash::{IncrementalStash, StashedCellEntry};
 use crate::wire::{Reader, Writer};
 
 /// A copy of a universe as it is between two ticks.
@@ -38,6 +38,14 @@ impl Checkpoint {
 
     pub fn time_ms(&self) -> u64 {
         self.head.time_ms
+    }
+
+    /// The universe with this cell alone, which is then its first one.
+    pub(crate) fn alone(mut self, cell: CellId) -> Self {
+        self.cells.retain(|(id, ..)| *id == cell);
+        self.head.primary_cell = cell;
+        self.head.stashed = IncrementalStash::default();
+        self
     }
 
     /// Writes the cells and the scripts of the campaign as a save has them.

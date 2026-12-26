@@ -16,8 +16,9 @@ use sim::moves::view_angles;
 use sim::{CellId, Command, Kind, SimId, Snapshot};
 use sim_core::InternId;
 use sim_world::craft::AttachSlot;
+use universe_host::recorder::recordings;
 
-use crate::{Ports, Settings, run};
+use crate::{Ports, Settings, replay, run};
 
 /// The time between two frames of a player's game.
 const FRAME_US: u64 = 8_000;
@@ -59,6 +60,7 @@ traffic = false
 build = "session-probe"
 records = ["fast.rec.toml"]
 save_every_s = 1
+recordings = 5
 
 [[universes]]
 planet = "kjk.space:body/dantooine"
@@ -435,10 +437,46 @@ pub fn a_crew_flies_to_another_server(folder: &Path) -> Result<String, String> {
         })?;
         told.push(done);
     }
+    told.push(replay_all(&settings, &world)?);
     let errors: Vec<_> = players.all.iter().flat_map(Player::errors).collect();
     match errors.is_empty() {
         true => Ok(told.join(". ")),
         false => Err(format!("{told:?}, wrong packets: {errors:?}")),
+    }
+}
+
+/// Replays all recordings of the server, and those of each cell alone.
+pub fn replay_all(settings: &Settings, world: &Ports) -> Result<String, String> {
+    let (mut files, mut bytes, mut ticks, mut of_cells, mut missing) = (0, 0, 0, 0, 0);
+    for nth in 0..settings.universes.len() as u16 {
+        let folder = replay::folder(settings, nth);
+        for file in recordings(&folder).map_err(|why| why.to_string())? {
+            let named = |why| format!("{}: {why}", file.display());
+            files += 1;
+            bytes += std::fs::metadata(&file).map_or(0, |about| about.len());
+            ticks += replay::whole(world, nth, &file).map_err(named)?;
+            for (cell, had) in replay::cells(&file)? {
+                let cut = replay::cell(world, nth, &file, cell, &folder.join("cells"));
+                let cut = cut.map_err(named)?;
+                for part in &cut.files {
+                    replay::whole(world, nth, part).map_err(named)?;
+                }
+                if cut.ticks + cut.missing.len() != had {
+                    return Err(named(format!("the cell {} had {had} ticks", cell.0)));
+                }
+                of_cells += had;
+                missing += cut.missing.len();
+            }
+        }
+    }
+    match files >= settings.universes.len() && missing * 100 < of_cells {
+        true => Ok(format!(
+            "{files} recordings with {ticks} ticks and {} KiB replay, and those of single cells have all but {missing} of {of_cells} ticks",
+            bytes / 1024
+        )),
+        false => Err(format!(
+            "{files} recordings, and {missing} of {of_cells} ticks need other cells"
+        )),
     }
 }
 

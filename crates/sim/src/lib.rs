@@ -97,6 +97,7 @@ pub mod transition;
 pub mod traps;
 pub mod universe;
 mod universe_aboard;
+mod universe_alone;
 mod universe_band;
 mod universe_boarding;
 pub mod universe_checkpoint;
@@ -176,6 +177,7 @@ pub use snapshot::{
 pub use snapshot::{FORMAT as SNAPSHOT_FORMAT, OLDEST as SNAPSHOT_OLDEST};
 pub use trade_desk::{TradeDesk, set_trade_approver};
 pub use universe::{StashedCell, Universe, UniverseStep};
+pub use universe_alone::CellAlone;
 #[cfg(feature = "probes")]
 pub use universe_band::probes as band_probes;
 pub use universe_checkpoint::{Checkpoint, RowChange, RowKey, Rows, Written};

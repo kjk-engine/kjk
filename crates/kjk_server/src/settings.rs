@@ -48,6 +48,9 @@ pub struct Settings {
     pub records: Vec<PathBuf>,
     /// A universe is saved after so many seconds in any case.
     pub save_every_s: u32,
+    /// So many recordings of each universe are kept. Each one has a minute. With 0 there are
+    /// none.
+    pub recordings: u16,
     pub universes: Vec<UniverseSettings>,
 }
 
@@ -82,6 +85,7 @@ impl Settings {
             build: all.text_or("build", "kjk-server")?,
             records: all.texts("records")?.into_iter().map(path).collect(),
             save_every_s: all.number("save_every_s", 30, 1..=3_600)?,
+            recordings: all.number("recordings", 0, 0..=10_000)?,
             universes: all.universes()?,
         };
         all.end()?;
