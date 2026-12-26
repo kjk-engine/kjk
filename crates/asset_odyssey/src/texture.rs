@@ -56,6 +56,12 @@ pub struct TextureFacts {
     pub bump_scale: Option<f32>,
     /// `isbumpmap 1`: true when this texture itself is declared as a bump map.
     pub is_bumpmap: bool,
+    /// Cached result of [`looks_like_tangent_normal_map`] so post-strip
+    /// metadata queries remain accurate after CPU pixels are released.
+    pub tangent_normal: Option<bool>,
+    /// Cached result of `_rm` paint-coat detection so post-strip metadata
+    /// queries remain accurate after CPU pixels are released.
+    pub rm_has_coat: Option<bool>,
     /// A `blending` value that is not one of the three spellings xoreos
     /// matches exactly (it compares case-sensitively).
     pub odd_blending: Option<String>,
@@ -143,6 +149,8 @@ impl TextureFacts {
                 .number("bumpmapscaling")
                 .filter(|scale| scale.is_finite() && *scale >= 0.0),
             is_bumpmap,
+            tangent_normal: None,
+            rm_has_coat: None,
             odd_blending,
             cycle: txi
                 .cycle()
@@ -296,27 +304,28 @@ impl TextureIr {
                 faces.push(layer(index)?);
             }
         }
+        let is_cube = faces.len() == 6;
         let mut frame_mips = Vec::new();
-        if !texture.cube && texture.layers.len() > 1 {
+        if !is_cube && texture.layers.len() > 1 {
             for index in 0..texture.layers.len() {
                 frame_mips.push(layer(index)?);
             }
         }
-        Some(TextureIr {
+        let mut ir = TextureIr {
             faces,
             frame_mips,
             width,
             height,
             encoding,
             mips,
-            cube: texture.cube,
-            frames: if texture.cube {
-                1
-            } else {
-                texture.layers.len()
-            },
+            cube: is_cube,
+            frames: if is_cube { 1 } else { texture.layers.len() },
             facts,
-        })
+        };
+        if ir.facts.is_bumpmap {
+            ir.cache_tangent_normal();
+        }
+        Some(ir)
     }
 
     /// Fast-path conversion for companion PBR data maps (`_n`, `_rm`, `_h`,
@@ -455,9 +464,56 @@ impl TextureIr {
         self.frame_mips.iter_mut().for_each(&mut change);
     }
 
+    /// Whether this texture is a 6-face cubemap. Remains accurate even after
+    /// CPU pixel buffers (`faces`) are stripped.
+    pub fn is_cube(&self) -> bool {
+        self.cube || self.faces.len() == 6
+    }
+
+    /// Whether this texture still carries CPU pixel buffers (as opposed to
+    /// having been pixel-stripped after GPU upload to save host RAM).
+    pub fn has_pixels(&self) -> bool {
+        if self.width == 0 || self.height == 0 {
+            return false;
+        }
+        if self.is_cube() {
+            self.faces.len() == 6
+                && self
+                    .faces
+                    .iter()
+                    .all(|face| !face.is_empty() && !face[0].is_empty())
+        } else {
+            !self.mips.is_empty() && !self.mips[0].is_empty()
+        }
+    }
+
+    /// Returns a pixel-stripped copy preserving dimensions, encoding,
+    /// cube/frame metadata, and `TextureFacts` without cloning CPU pixels.
+    pub fn metadata_shell(&self) -> TextureIr {
+        TextureIr {
+            width: self.width,
+            height: self.height,
+            encoding: self.encoding,
+            mips: Vec::new(),
+            cube: self.is_cube(),
+            frames: self.frames,
+            facts: self.facts.clone(),
+            faces: Vec::new(),
+            frame_mips: Vec::new(),
+        }
+    }
+
+    /// Computes and caches [`looks_like_tangent_normal_map`] on `self.facts`
+    /// while CPU pixels are still present.
+    pub fn cache_tangent_normal(&mut self) {
+        if self.facts.tangent_normal.is_none() && self.has_pixels() {
+            self.facts.tangent_normal = Some(detect_tangent_normal_map(self));
+        }
+    }
+
     /// Whether this texture carries alpha mip chains eligible for Enhanced cutout coverage rescaling.
     pub fn can_rescale_alpha_mips(&self) -> bool {
-        !self.cube
+        !self.is_cube()
             && self.facts.alpha
             && !self.facts.all_transparent
             && self.mips.len() > 1
@@ -760,8 +816,18 @@ fn rescale_chain(
 /// Returns true when a bump/normal texture looks like an RGB tangent-space
 /// normal map (predominantly blue Z+ normals around `(128, 128, 255)`) rather
 /// than a grayscale heightmap where `R == G == B`.
+///
+/// Uses the cached value in [`TextureFacts::tangent_normal`] when available so
+/// post-strip metadata queries remain accurate.
 pub fn looks_like_tangent_normal_map(ir: &TextureIr) -> bool {
-    if ir.cube || ir.mips.is_empty() || ir.encoding == Encoding::Rgba16Float {
+    if let Some(cached) = ir.facts.tangent_normal {
+        return cached;
+    }
+    detect_tangent_normal_map(ir)
+}
+
+fn detect_tangent_normal_map(ir: &TextureIr) -> bool {
+    if ir.is_cube() || ir.mips.is_empty() || ir.encoding == Encoding::Rgba16Float {
         return false;
     }
     let decoded;

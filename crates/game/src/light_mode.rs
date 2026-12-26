@@ -154,11 +154,85 @@ pub fn wanted_in_mode(mode: Mode) -> bool {
     mode != Mode::Off
 }
 
+/// Pure decision table for [`rt_fitted_wanted`], testable without reading
+/// process-global settings files or environment variables.
+#[allow(clippy::too_many_arguments)]
+pub fn rt_fitted_wanted_for(
+    available: bool,
+    phase6: bool,
+    classic: bool,
+    baked: bool,
+    lightmaps_next_area: bool,
+    shadows_ultra: bool,
+    rt_direct: crate::render_options::RtDirectMode,
+    rt_gi: bool,
+    rt_reflections: bool,
+) -> bool {
+    if !available || !phase6 || classic {
+        return false;
+    }
+    if shadows_ultra {
+        return true;
+    }
+    let rt_direct_on = match rt_direct {
+        crate::render_options::RtDirectMode::Off => false,
+        crate::render_options::RtDirectMode::Auto => !baked && lightmaps_next_area,
+        crate::render_options::RtDirectMode::All => true,
+    };
+    rt_direct_on || rt_gi || rt_reflections
+}
+
+/// Whether Phase 6 hardware ray tracing settings can use the fitted-lights
+/// grid on an area (`baked` says whether the area uses a baked lightmap).
+///
+/// Under Classic lighting (`classic()`), Phase 6 RT passes (`rt_direct`,
+/// `rt_gi`) and volumetrics never run, so building the fitted-lights grid and
+/// allocating its 8 MB GPU buffer on every unbaked area load is wasted work.
+/// Under Enhanced lighting on a ray-tracing GPU, the grid is built whenever
+/// any RT pass that reads it (`rt_direct`, `rt_gi`, or `rt_reflections`) is
+/// enabled, or when Shadows is Ultra / `KJK_RAYS=on` so live toggles in the
+/// Lighting tab work immediately without reloading the area.
+pub fn rt_fitted_wanted(baked: bool) -> bool {
+    let stored = crate::settings::stored();
+    let bool_setting = |key: &str, default: bool| match stored.get(key).map(|s| s.trim()) {
+        Some(v) if v.eq_ignore_ascii_case("true") || v == "1" || v.eq_ignore_ascii_case("on") => {
+            true
+        }
+        Some(v) if v.eq_ignore_ascii_case("false") || v == "0" || v.eq_ignore_ascii_case("off") => {
+            false
+        }
+        _ => default,
+    };
+    let shadows_ultra = crate::render_options::asked() == Some(true)
+        || stored
+            .get("display.shadows")
+            .is_some_and(|v| v.trim().eq_ignore_ascii_case("ultra"));
+    let rt_direct_setting = crate::render_options::rt_direct_mode_from(
+        true,
+        stored.get("display.rt_direct").map(String::as_str),
+    );
+    let rt_direct = match std::env::var("KJK_RT_DIRECT").ok() {
+        Some(v) => crate::render_options::rt_direct_mode_from(true, Some(&v)),
+        None => rt_direct_setting,
+    };
+    rt_fitted_wanted_for(
+        crate::render_options::available(),
+        crate::render_options::phase6_enabled(),
+        classic(),
+        baked,
+        crate::lighting_bakes::next_area(),
+        shadows_ultra,
+        rt_direct,
+        crate::render_options::rt_gi_enabled() && bool_setting("display.rt_gi", true),
+        crate::render_options::rt_reflections_enabled()
+            && bool_setting("display.rt_reflections", true),
+    )
+}
+
 /// Whether the fitted lights grid should be built for an area whose resolved
-/// mode is `mode`, including unbaked areas running under Phase 6 HW RT
-/// (`RayStructures` available so live toggles work).
+/// mode is `mode`, including unbaked areas running under Phase 6 HW RT.
 pub fn wanted_in_rt_mode(mode: Mode, baked: bool) -> bool {
-    wanted_in_mode(mode) || (!baked && crate::render_options::available())
+    wanted_in_mode(mode) || (!baked && rt_fitted_wanted(baked))
 }
 
 /// Whether the fitted lights shine in an area, where `baked` says whether
@@ -173,9 +247,9 @@ pub fn wanted_in(baked: bool) -> bool {
 }
 
 /// Whether the fitted lights grid should be built for an area, including unbaked
-/// areas running under Phase 6 HW RT (`RayStructures` available so live toggles work).
+/// areas running under Phase 6 HW RT.
 pub fn wanted_in_rt(baked: bool) -> bool {
-    wanted_in(baked) || (!baked && crate::render_options::available())
+    wanted_in(baked) || (!baked && rt_fitted_wanted(baked))
 }
 
 /// Whether an area may show a bake: under `KJK_FITTED_LIGHTS=baked`, or,
@@ -273,6 +347,11 @@ pub fn trial_of_area(baked: bool) -> u32 {
 
 /// Whether the fitted lights' grid holds lights (`note_grid`).
 static GRID_FILLED: AtomicBool = AtomicBool::new(false);
+
+/// Whether the fitted lights' grid currently holds lights.
+pub fn grid_filled() -> bool {
+    GRID_FILLED.load(Ordering::Relaxed)
+}
 
 /// Notes whether the grid now holds lights, and says whether it held them
 /// before. An area with no fitted lights after one with them empties the

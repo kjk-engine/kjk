@@ -173,14 +173,7 @@ fn drain_mutated_image_assets() -> Vec<AssetId<Image>> {
 /// Returns `true` when `texture` has real pixel data (i.e. will NOT hit the
 /// 1x1 black fallback branch in `scene::upload`).
 pub fn texture_ir_has_pixels(texture: &TextureIr) -> bool {
-    if texture.width == 0 || texture.height == 0 {
-        return false;
-    }
-    if texture.faces.len() == 6 {
-        texture.faces.iter().all(|f| !f.is_empty())
-    } else {
-        !texture.mips.is_empty() && !texture.mips[0].is_empty()
-    }
+    texture.has_pixels()
 }
 
 /// Computes exact GPU texture byte size from `width`, `height`, `layers`,
@@ -320,7 +313,7 @@ pub fn texture_ir_gpu_bytes(
             Encoding::Bc3 => TextureFormat::Bc3RgbaUnorm,
         }
     };
-    let layers = if texture.faces.len() == 6 { 6 } else { 1 };
+    let layers = if texture.is_cube() { 6 } else { 1 };
     descriptor_vram_bytes(w, h, layers, mips, format)
 }
 

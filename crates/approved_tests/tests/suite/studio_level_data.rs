@@ -2578,4 +2578,310 @@ assets = true
         );
         assert_eq!(classic, vec![Some(cli_bake_dir)]);
     }
+
+    /// Fitted-lights RT gating (`rt_fitted_wanted_for`), bounded work on giant
+    /// triangles and unmipped HD lightmaps, degenerate-UV `parts`, finite
+    /// guards in `grid`, and cooperative cancellation.
+    #[test]
+    fn fitted_lights_resilience_rt_gating_and_cancellation() {
+        use asset_odyssey::model::LightIr;
+        use glam::{Vec2, Vec3, Vec4};
+        use kjk_game::light_mode::rt_fitted_wanted_for;
+        use kjk_game::render_options::RtDirectMode;
+        use kjk_game::viewer::{Placed, RoomView};
+        use std::sync::Arc;
+        use std::sync::atomic::AtomicBool;
+        use std::time::Instant;
+
+        approved_tests::init_stage_plugins();
+
+        // 1. Classic and Enhanced+RT-off presets must never request RT fitted lights.
+        assert!(!rt_fitted_wanted_for(
+            true,
+            true,
+            true,
+            false,
+            false,
+            false,
+            RtDirectMode::Off,
+            false,
+            false,
+        ));
+        assert!(!rt_fitted_wanted_for(
+            true,
+            true,
+            true,
+            false,
+            true,
+            true,
+            RtDirectMode::All,
+            true,
+            true,
+        ));
+        assert!(!rt_fitted_wanted_for(
+            true,
+            true,
+            false,
+            false,
+            false,
+            false,
+            RtDirectMode::Off,
+            false,
+            false,
+        ));
+        assert!(!rt_fitted_wanted_for(
+            false,
+            true,
+            false,
+            false,
+            true,
+            true,
+            RtDirectMode::All,
+            true,
+            true,
+        ));
+        assert!(!rt_fitted_wanted_for(
+            true,
+            false,
+            false,
+            false,
+            true,
+            true,
+            RtDirectMode::All,
+            true,
+            true,
+        ));
+        // Ultra Shadows or any active RT pass under Enhanced does want the grid.
+        assert!(rt_fitted_wanted_for(
+            true,
+            true,
+            false,
+            false,
+            false,
+            true,
+            RtDirectMode::Off,
+            false,
+            false,
+        ));
+        assert!(rt_fitted_wanted_for(
+            true,
+            true,
+            false,
+            false,
+            true,
+            false,
+            RtDirectMode::Auto,
+            false,
+            false,
+        ));
+        assert!(rt_fitted_wanted_for(
+            true,
+            true,
+            false,
+            false,
+            false,
+            false,
+            RtDirectMode::Off,
+            true,
+            false,
+        ));
+
+        // 2. Non-finite lights in `grid()` must terminate cleanly without hanging.
+        let nan_lights = vec![
+            fitted_lights::GridLight {
+                position_radius: Vec4::new(f32::NAN, 0.0, 0.0, 10.0),
+                colour: Vec3::ONE,
+                way: Vec4::ZERO,
+                aim: Vec4::ZERO,
+                room: None,
+            },
+            fitted_lights::GridLight {
+                position_radius: Vec4::new(f32::INFINITY, 0.0, 0.0, f32::INFINITY),
+                colour: Vec3::ONE,
+                way: Vec4::new(1.0, 0.0, 0.0, f32::INFINITY),
+                aim: Vec4::ZERO,
+                room: None,
+            },
+        ];
+        let g = fitted_lights::grid(&nan_lights, &[], &[]);
+        assert!(!g.is_empty());
+
+        // 3. Degenerate-UV glowing mesh (`across == ZERO`) and extreme-coordinate
+        // bent mesh must not stall `parts()` or OOM `lengths()`.
+        let mut tex_px = vec![[0.2f32; 3]; 64 * 64];
+        for px in tex_px.iter_mut().take(64 * 24) {
+            *px = [1.0, 1.0, 1.0];
+        }
+        let lamp_tex = fitted_lights::LampTexture::new(64, 64, tex_px);
+        let mut corners = Vec::new();
+        let mut uv = Vec::new();
+        for i in 0..32 {
+            let x = i as f32 * 0.5;
+            corners.extend([
+                Vec3::new(x, 0.0, 0.0),
+                Vec3::new(x + 0.5, 0.0, 0.0),
+                Vec3::new(x, 4.0, 0.0),
+            ]);
+            // Degenerate collinear UVs (turn == 0 => across == ZERO).
+            uv.extend([
+                Vec2::new(0.1, 0.1),
+                Vec2::new(0.2, 0.1),
+                Vec2::new(0.3, 0.1),
+            ]);
+        }
+        let t_parts = Instant::now();
+        let _ = fitted_lights::parts(&corners, &uv, Some(&lamp_tex), true);
+        assert!(
+            t_parts.elapsed().as_secs_f64() < 1.0,
+            "degenerate-UV parts() stalled: {:?}",
+            t_parts.elapsed()
+        );
+        // Extreme coordinates must not OOM `lengths()`.
+        let extreme = [
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(1e9, 0.0, 0.0),
+            Vec3::new(0.0, 10.0, 0.0),
+        ];
+        let _ = fitted_lights::parts(&extreme, &[], None, true);
+
+        // 4. Giant triangles + unmipped 2048x2048 varied lightmap + non-finite
+        // vertices must finish quickly and respect cooperative cancellation.
+        let mut positions = Vec::new();
+        let mut normals = Vec::new();
+        let mut uv2 = Vec::new();
+        let mut indices = Vec::new();
+        for i in 0..300u32 {
+            let x = (i % 20) as f32 * 100.0;
+            let y = (i / 20) as f32 * 100.0;
+            let b = positions.len() as u32;
+            positions.extend([[x, y, 0.0], [x + 100.0, y, 0.0], [x, y + 100.0, 0.0]]);
+            normals.extend([[0.0, 0.0, 1.0]; 3]);
+            uv2.extend([[0.1, 0.1], [0.9, 0.1], [0.1, 0.9]]);
+            indices.extend([b, b + 1, b + 2]);
+        }
+        // Inject one NaN and one Inf triangle.
+        let b = positions.len() as u32;
+        positions.extend([[f32::NAN, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]);
+        normals.extend([[0.0, 0.0, 1.0]; 3]);
+        uv2.extend([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]);
+        indices.extend([b, b + 1, b + 2]);
+
+        let model = ModelIr {
+            id: 0,
+            name: "adv_room".into(),
+            supermodel: None,
+            nodes: vec![NodeIr {
+                name: "root".into(),
+                parent: None,
+                translation: [0.0; 3],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                world: IDENTITY,
+                animated: false,
+            }],
+            meshes: vec![MeshIr {
+                node: 0,
+                positions,
+                normals,
+                uv1: Vec::new(),
+                uv2,
+                indices,
+                texture: Some("wall".into()),
+                lightmap: Some("lm_hd".into()),
+                transparency_hint: 0,
+                skinned: false,
+                shadow: true,
+                self_illum: [0.0; 3],
+                alpha: 1.0,
+                ambient: [1.0; 3],
+                diffuse: [1.0; 3],
+                uv_scroll: None,
+                skin: None,
+                dangly: None,
+                referenced: false,
+            }],
+            lights: vec![
+                LightIr {
+                    node: 0,
+                    color: [1.0, 0.95, 0.9],
+                    radius: 80.0,
+                    multiplier: 5.0,
+                    ambient_only: false,
+                    dynamic_type: 1,
+                    shadow: false,
+                },
+                LightIr {
+                    node: 0,
+                    color: [f32::NAN, 1.0, 1.0],
+                    radius: f32::INFINITY,
+                    multiplier: 1.0,
+                    ambient_only: false,
+                    dynamic_type: 1,
+                    shadow: false,
+                },
+            ],
+            emitters: Vec::new(),
+            animations: Vec::new(),
+            animation_scale: 1.0,
+            affected_by_fog: true,
+            refusals: Vec::new(),
+            folded: Vec::new(),
+        };
+        let big_mip: Vec<u8> = (0usize..(2048 * 2048 * 4))
+            .map(|i| ((i.wrapping_mul(2654435761) >> 24) & 0xff) as u8)
+            .collect();
+        let mut scene = LoadedScene {
+            name: "adv_giant".into(),
+            lit: true,
+            lighting_mode: Mode::Live,
+            ..Default::default()
+        };
+        scene.models.push(Placed::at(model, [0.0; 3]));
+        scene.rooms.push(RoomView {
+            name: "adv_01a".into(),
+            model: Some(0),
+            visible: vec!["adv_01a".into()],
+            sees_all: false,
+            floor: vec![[[0.0, 0.0, 0.0], [2000.0, 0.0, 0.0], [0.0, 2000.0, 0.0]]],
+            floor_error: None,
+        });
+        scene.textures.insert(
+            "lm_hd".into(),
+            TextureIr {
+                width: 2048,
+                height: 2048,
+                encoding: Encoding::Rgba8,
+                mips: vec![big_mip],
+                faces: Vec::new(),
+                frame_mips: Vec::new(),
+                cube: false,
+                frames: 0,
+                facts: TextureFacts::default(),
+            },
+        );
+
+        let t_lights = Instant::now();
+        let found = fitted_lights::lights(&scene);
+        assert!(!found.is_empty());
+        assert!(
+            t_lights.elapsed().as_secs_f64() < 1.0,
+            "adversarial giant-tri + 2K lightmap lights() took too long: {:?}",
+            t_lights.elapsed()
+        );
+
+        // Pre-cancelled TaskBudget must abort immediately and return empty.
+        let cancel = Arc::new(AtomicBool::new(true));
+        let sem = rules::task_budget::WorkerSemaphore::new(1);
+        let budget = rules::task_budget::TaskBudget::background(cancel, sem);
+        let t_cancel = Instant::now();
+        let cancelled = {
+            let _guard = budget.enter();
+            fitted_lights::lights(&scene)
+        };
+        assert!(cancelled.is_empty());
+        assert!(
+            t_cancel.elapsed().as_secs_f64() < 0.05,
+            "pre-cancelled fitted_lights::lights() did not abort immediately: {:?}",
+            t_cancel.elapsed()
+        );
+    }
 }
