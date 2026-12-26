@@ -218,7 +218,7 @@ pub enum Tried {
     Store,
     MoveOrigin,
     RefuseModule,
-    AddCharacter,
+    AddCharacter(Seat),
     Sail,
     Step,
 }
@@ -588,7 +588,7 @@ fn change_cell<T>(
         Tried::Store => "demoting",
         Tried::MoveOrigin => "moving the origin of",
         Tried::RefuseModule => "refusing the new module of",
-        Tried::AddCharacter => "adding a character to",
+        Tried::AddCharacter(_) => "adding a character to",
         Tried::Sail => "moving a ship of",
         Tried::Step => "stepping",
     };
@@ -801,7 +801,7 @@ fn worker_loop(cmd_rx: Receiver<UniverseStepCmd>, evt_tx: Sender<UniverseWorkerE
                 seat,
                 new,
             } => {
-                let cell = (generation, new.cell, Tried::AddCharacter);
+                let cell = (generation, new.cell, Tried::AddCharacter(seat));
                 let done =
                     change_cell(&mut current, &evt_tx, cell, |u| u.add_character(seat, &new));
                 if done.is_some() {

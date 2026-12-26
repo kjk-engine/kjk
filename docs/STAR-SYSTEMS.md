@@ -567,7 +567,8 @@ The checks are the groups `traffic`, `traffic near a player`, `raids near a play
   has the traffic and the markets, but the game does not turn them on yet.
 - Fights at a point of interest that go on while no player is there.
 - The game's own client on a server with several universes. The program `kjk-server` runs
-  such a server (`docs/SERVER.md`), but only the players of its checks can play on it.
+  such a server (`docs/SERVER.md`), but the game does not show cells in open space, so only the players of its checks can
+  play on it.
 - A galaxy map that shows the games' own planets from their records. It still takes
   them from `planetary.2da`.
 - Records of the Ebon Hawk and of the large ships of the two games.

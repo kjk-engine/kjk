@@ -265,9 +265,7 @@ pub struct UniverseHost {
     /// The connection of each player who had a character or was given one. Such a player
     /// gets no other one, also when a ship took the character to another universe.
     settled: BTreeMap<Seat, u64>,
-    /// Those of them whose character was asked for after the last tick, and the tick from
-    /// which the host asks again after a failure.
-    welcomed: Vec<Seat>,
+    /// The tick from which the host asks for a character again after a failure.
     welcomes_from: u64,
     asks: Arc<Asks>,
     /// The cells of the players are read after the next tick in any case.
@@ -345,7 +343,6 @@ impl UniverseHost {
             approvals: Vec::new(),
             players: BTreeMap::new(),
             settled: BTreeMap::new(),
-            welcomed: Vec::new(),
             welcomes_from: 0,
             asks,
             asks_now: false,
@@ -712,10 +709,8 @@ impl UniverseHost {
             match tried {
                 Tried::Activate => self.cells.failed(cell, &error),
                 Tried::Store => self.cells.not_stored(cell, &error),
-                Tried::AddCharacter => {
-                    for seat in self.welcomed.drain(..) {
-                        self.settled.remove(&seat);
-                    }
+                Tried::AddCharacter(seat) => {
+                    self.settled.remove(&seat);
                     self.welcomes_from = self.tick + WELCOMES_EVERY;
                 }
                 Tried::MoveOrigin | Tried::RefuseModule | Tried::Sail | Tried::Step => {}
@@ -781,7 +776,6 @@ impl UniverseHost {
     /// character. A player whose seat was kept has a character here or on a ship that is on
     /// its way, and gets no other one.
     fn welcome(&mut self, server: &Server, without: &[Seat]) {
-        self.welcomed.clear();
         if self.state != State::Running || self.tick < self.welcomes_from {
             return;
         }
@@ -799,7 +793,6 @@ impl UniverseHost {
                     continue;
                 };
                 self.stepper.queue_add_character(seat, new);
-                self.welcomed.push(seat);
                 self.asks_now = true;
             }
             self.settled.insert(seat, connection);

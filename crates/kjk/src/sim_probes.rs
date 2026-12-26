@@ -297,6 +297,7 @@ const GROUPS: &[Group] = &[
     ("six travellers", vehicle_probes::travellers::probes),
     ("two universes", vehicle_probes::handoffs::probes),
     ("jumps between servers", vehicle_probes::journeys::probes),
+    ("new players", vehicle_probes::newcomers::probes),
     ("saved universes", vehicle_probes::storage::probes),
     ("traffic", vehicle_probes::traffic::probes),
     ("traffic near a player", vehicle_probes::traffic::near_probes),
