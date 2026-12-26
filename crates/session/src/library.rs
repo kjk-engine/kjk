@@ -187,15 +187,22 @@ fn rounds_from_tables(
     let mut rows = BTreeMap::new();
     let named = (0..animations.cells.len()).filter_map(|row| {
         let name = animations.resref(row, "name")?.to_ascii_lowercase();
-        let attack = matches!(
-            name.as_bytes(),
+        let attack = match name.as_bytes() {
+            // Standard K1/TSL attack clips: `<set><0..9>a<0..9>`
             &[
                 b'c' | b'g' | b'm' | b'f' | b'b',
                 b'0'..=b'9',
                 b'a',
-                b'0'..=b'9'
-            ]
-        );
+                b'0'..=b'9',
+            ] => true,
+            // TSL improved/master feat clips: `f<0..9>a<1..4><b|c>`
+            &[b'f', b'0'..=b'9', b'a', b'1'..=b'4', b'b' | b'c'] => true,
+            // TSL unarmed two-digit class clips: `<g|f|b>10a<0..9>`
+            &[b'g' | b'f' | b'b', b'1', b'0', b'a', b'0'..=b'9'] => true,
+            // TSL unarmed improved/master feat clips: `f10a<1..4><b|c>`
+            &[b'f', b'1', b'0', b'a', b'1'..=b'4', b'b' | b'c'] => true,
+            _ => false,
+        };
         attack.then_some((name, u16::try_from(row).ok()?))
     });
     for (name, row) in named {
