@@ -89,19 +89,30 @@ pub struct LifeView {
 }
 
 /// A test (`KJK_LIFE_LOG`): what each of the area's people begins to do, and
-/// where everybody goes.
-fn log(told: &mut BTreeMap<String, String>, snapshot: &sim::Snapshot, living: &Living) {
+/// where everybody goes. A film's script can wait for it: after
+/// `await /life/kjkl_dock_2 == Lift` that one lifts a box, and after
+/// `await /life/seconds >= 200` the area is 200 seconds old.
+fn log(
+    told: &mut BTreeMap<String, String>,
+    facts: &mut console::DumpFacts,
+    snapshot: &sim::Snapshot,
+    living: &Living,
+) {
     static ON: std::sync::LazyLock<bool> =
         std::sync::LazyLock::new(|| std::env::var_os("KJK_LIFE_LOG").is_some());
     if !*ON {
         return;
     }
+    let mut life = serde_json::Map::new();
+    life.insert("seconds".into(), (snapshot.time_ms / 1000).into());
     for (who, does) in living::state::doings(&snapshot.authority_kv, living) {
+        life.insert(who.clone(), does.split(' ').next().into());
         if told.get(&who) != Some(&does) {
             info!("life {:.1} {who}: {does}", snapshot.time_ms as f64 / 1000.0);
             told.insert(who, does);
         }
     }
+    facts.0.insert("life".into(), life.into());
     const EVERY_MS: u64 = 500;
     let now = (snapshot.time_ms / EVERY_MS).to_string();
     if told.insert("now".into(), now.clone()) != Some(now) {
@@ -123,6 +134,7 @@ fn log(told: &mut BTreeMap<String, String>, snapshot: &sim::Snapshot, living: &L
 
 pub fn install(world: &mut World, installer: Option<Arc<Installer>>) {
     world.init_resource::<InHands>();
+    world.init_resource::<console::DumpFacts>();
     world.insert_resource(LifeView {
         installer,
         ..LifeView::default()
@@ -189,7 +201,7 @@ fn draw<H: RenderHub>(
         ResMut<crate::ambience::Heard>,
         ResMut<crate::ambience::HeardAt>,
     ),
-    presented: Res<PresentedSnapshot>,
+    (presented, mut facts): (Res<PresentedSnapshot>, ResMut<console::DumpFacts>),
     (swap, scene): (Res<SceneSwap>, Res<SceneContent>),
     roots: Query<Entity, With<SceneRoot>>,
     mut models: StaticSystemParam<H::Models>,
@@ -211,7 +223,7 @@ fn draw<H: RenderHub>(
         return;
     };
     let now = presented.0.current().time_ms;
-    log(&mut view.log, presented.0.current(), living);
+    log(&mut view.log, &mut facts, presented.0.current(), living);
     heard
         .0
         .extend(sounds.into_iter().filter_map(|(who, which)| {

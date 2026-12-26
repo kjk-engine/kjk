@@ -395,3 +395,7 @@ kjk playthrough tsl 301nar "wait 10s; to kjkl_gam_bith; bash kjkl_gam_bith; wait
 
 The console commands `ui face to TAG` and `ui walk to TAG` follow a person while
 a film is recorded (`docs/UI.md`).
+With `KJK_LIFE_LOG` a script can also wait for somebody. `await
+/life/kjkl_dock_2 == Lift` waits until that one lifts a box, and `await
+/life/seconds >= 200` waits until the area is 200 seconds old. Films that begin
+like this show the same moments every time.
