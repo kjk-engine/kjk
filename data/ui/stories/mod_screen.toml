@@ -1,0 +1,12 @@
+# The stories of the screens in crates/ui/src/screens/mod_screen.rs (docs/UI-CATALOGUE.md, "UI catalogue").
+status = "not started"
+notes = "A screen that a mod makes (docs/modding-sdk/screens.md). The story stage shows the example data/ui/layouts/table_test.toml, a market with 40 goods."
+
+[[story]]
+name = "At rest"
+screen = "mod_screen"
+
+[[story]]
+name = "The tenth row chosen"
+screen = "mod_screen"
+steps = ["key Down", "key Down", "key Down", "key Down", "key Down", "key Down", "key Down", "key Down", "key Down"]

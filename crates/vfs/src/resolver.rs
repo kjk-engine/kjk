@@ -592,12 +592,14 @@ pub struct LayerProblem {
 }
 
 /// The files that no area names, but that mods can bring into every area.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct ModNames {
     /// The templates of creatures (`[encounters.<name>]` in `mod.toml`).
     pub creatures: Vec<String>,
     /// The scripts of vehicles (`scripts` in their records).
     pub scripts: Vec<String>,
+    /// The animations that the mods add to characters.
+    pub animations: Arc<kjk_anim::AnimCatalog>,
 }
 
 /// Cloning one is cheap: the layers are shared.

@@ -1056,6 +1056,9 @@ impl ContentMod {
                 if let Err(problems) = faction_builtin::catalog(&records) {
                     checked.problems.extend(problems);
                 }
+                if let Err(problems) = record::animations(&records) {
+                    checked.problems.extend(problems);
+                }
                 checked.records = records;
             }
             Err(says) => {

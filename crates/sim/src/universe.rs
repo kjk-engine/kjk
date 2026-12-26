@@ -1287,6 +1287,7 @@ impl Universe {
 
     /// Takes the cell out of the active ones.
     fn take_out(&mut self, cell_id: CellId) {
+        self.gather_events_of(cell_id);
         self.cells.remove(&cell_id);
         if self.primary_cell == cell_id
             && let Some(&first) = self.cells.keys().next()
@@ -2089,6 +2090,7 @@ impl Universe {
             Request::Craft(request) => self.entity_cell(request.about()),
             Request::Faction(request) => request.who().and_then(|who| self.entity_cell(who)),
             Request::Interact(request) => self.entity_cell(request.who()),
+            Request::Screen(request) => self.entity_cell(request.who()),
             Request::SkipTime { .. } | Request::Quest { .. } => None,
         };
         let home = home.filter(|cell| self.cells.contains_key(cell));

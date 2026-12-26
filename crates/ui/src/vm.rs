@@ -2119,6 +2119,12 @@ pub struct ViewModel {
     /// Declarative UI data bus (`core.*` and `mod:<mod_id>:<key>`).
     #[serde(default, skip_serializing_if = "crate::bus::UiDataBus::is_empty")]
     pub bus: crate::bus::UiDataBus,
+    /// The screen of a mod that is open or opens next (`screens::mod_screen`).
+    #[serde(skip)]
+    pub mod_screen: Option<crate::screens::mod_screen::ModScreenView>,
+    /// The tables that screens of mods show.
+    #[serde(skip)]
+    pub tables: crate::tables::Tables,
     /// The combat modes and mod settings the Combat Mode options page
     /// offers (`screens::combat_options`).
     #[serde(default, skip_serializing_if = "CombatOptionsView::is_empty")]

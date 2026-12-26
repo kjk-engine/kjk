@@ -125,6 +125,8 @@ const BADGE: f32 = 0.95;
 /// A row's mark's height, of the row's (`Row::mark`).
 const MARK: f32 = 0.45;
 const ROW_END: f32 = 8.0;
+/// The space between two columns of a table (`Row::fields`).
+const COLUMN_GAP: f32 = 6.0;
 /// The outline of the chosen feat, in layout pixels.
 const FLOW_OUTLINE: f32 = 2.0;
 const FLOW_ARROW: f32 = 32.0;
@@ -286,6 +288,37 @@ pub struct Row {
     /// bookmark), over the row's frame. The row's words stay where they
     /// would be without it.
     pub mark: Option<String>,
+    /// What the row says in each column of its list (`ListView::columns`),
+    /// in place of `text`.
+    pub fields: Vec<Field>,
+}
+
+/// What a row says in one column of its list.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Field {
+    pub text: Vec<u8>,
+    /// A line of the talk table, read in place of `text`.
+    pub told: Option<u32>,
+    /// A picture, drawn in place of the words as a square as tall as the
+    /// row.
+    pub icon: Option<String>,
+}
+
+/// One column of a list whose rows have `Row::fields`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Column {
+    /// How wide it is, as a share of the sum of all the columns' shares.
+    pub share: f32,
+    pub side: Side,
+}
+
+/// Where the words of a column stand in it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Side {
+    #[default]
+    Left,
+    Centre,
+    Right,
 }
 
 /// The parts of a row with arrows that a pointer can be on
@@ -373,7 +406,15 @@ pub enum CellLook {
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ListView {
+    /// The rows from `start` on. A long table gives only those near the
+    /// ones that show.
     pub rows: Vec<Row>,
+    /// The number of the first row in `rows`.
+    pub start: usize,
+    /// How many rows the list has, when `rows` holds only a part of them.
+    pub total: Option<usize>,
+    /// The columns of a table, from left to right.
+    pub columns: Vec<Column>,
     /// The first row shown.
     pub first: usize,
     pub selected: Option<usize>,
@@ -412,6 +453,17 @@ pub struct ListView {
 }
 
 impl ListView {
+    /// How many rows the list has.
+    pub fn count(&self) -> usize {
+        self.total.unwrap_or(self.start + self.rows.len())
+    }
+
+    /// Row `index` of the list. None past its end, and for a row of a long
+    /// table that is not at hand.
+    pub fn row(&self, index: usize) -> Option<&Row> {
+        self.rows.get(index.checked_sub(self.start)?)
+    }
+
     /// Whether the list shows words to read, each row as tall as its
     /// lines, rather than rows to pick or the credits' roll.
     pub fn reads(&self) -> bool {
@@ -1668,9 +1720,9 @@ impl<'a> Painter<'a> {
         };
         if view.follow {
             let mut used = 0;
-            first = view.rows.len();
+            first = view.count();
             while first > 0 {
-                let step = each(&view.rows[first - 1]) + list.padding;
+                let step = view.row(first - 1).map_or(height, &mut each) + list.padding;
                 if used + step > room {
                     break;
                 }
@@ -1680,7 +1732,7 @@ impl<'a> Painter<'a> {
         }
         let shown = match (view.fit, view.roll) {
             // Rising rows are cut where they leave the list.
-            (true, Some(_)) => view.rows.len(),
+            (true, Some(_)) => view.count(),
             // Read words, scrolled by lines (`offset` into the first): from
             // the first, every row that starts inside the list, cut at its
             // foot.
@@ -1710,8 +1762,9 @@ impl<'a> Painter<'a> {
             }
             (false, _) => rows_that_fit(list, Some(view)),
         };
-        for index in (first..view.rows.len()).take(shown) {
-            let row = &view.rows[index];
+        let missing = Row::default();
+        for index in (first..view.count()).take(shown) {
+            let row = view.row(index).unwrap_or(&missing);
             let mut placed = proto.clone();
             placed.extent.top += top;
             placed.extent.height = if view.fit {
@@ -1751,6 +1804,7 @@ impl<'a> Painter<'a> {
             let start = out.quads.len();
             if row.cells.is_empty() {
                 self.row(&placed, row, &row_state, out);
+                self.fields(&placed, (&view.columns, &row.fields), &row_state, out);
                 if row.arrows && !row.section {
                     // KOTOR 2's own arrow colour, lit and greyed as the row.
                     let tint = if row_state.focused || row.look.greyed {
@@ -1817,7 +1871,7 @@ impl<'a> Painter<'a> {
             } else {
                 // Rows to pick show their bar at all times, as KOTOR 2's
                 // save list and item lists do.
-                self.scrollbar(bar, (view.rows.len(), shown, view.first), true, out);
+                self.scrollbar(bar, (view.count(), shown, view.first), true, out);
             }
         }
     }
@@ -1856,6 +1910,68 @@ impl<'a> Painter<'a> {
                 ..state.clone()
             };
             self.control(&right, &words, out);
+        }
+    }
+
+    /// What a row says in the columns of its list, in the row's own font and
+    /// colours. The words of a column are one line and are cut at its edge.
+    fn fields(
+        &mut self,
+        proto: &Control,
+        (columns, fields): (&[Column], &[Field]),
+        state: &ControlState,
+        out: &mut DrawList,
+    ) {
+        let shares: f32 = columns.iter().map(|column| column.share).sum();
+        if fields.is_empty() || shares <= 0.0 {
+            return;
+        }
+        let [l, t, w, h] = rect_of(proto);
+        let (mut left, room) = (l + ROW_END, w - 2.0 * ROW_END);
+        let mut plain = proto.clone();
+        plain.border = None;
+        plain.hilight = None;
+        plain.selected = None;
+        plain.hilight_selected = None;
+        for (column, field) in columns.iter().zip(fields) {
+            let width = room * column.share / shares;
+            let clip = [left, t, (width - COLUMN_GAP).max(0.0), h];
+            let start = out.quads.len();
+            let at = |wide: f32| match column.side {
+                Side::Left => clip[0],
+                Side::Centre => clip[0] + (clip[2] - wide) / 2.0,
+                Side::Right => clip[0] + clip[2] - wide,
+            };
+            if let Some(icon) = &field.icon {
+                let rect = [at(h), t, h, h];
+                self.image(Source::Campaign, icon, rect, [1.0; 4], out);
+            } else if field.told.is_some() || !field.text.is_empty() {
+                let words = ControlState {
+                    text: field.told.is_none().then(|| field.text.clone()),
+                    strref: field.told,
+                    skin_strref: false,
+                    ..state.clone()
+                };
+                let said = self.shown_words(&plain, &words);
+                let font = plain.text.as_ref().map(|text| text.font.clone());
+                let size = plain.own.text_size.unwrap_or(1.0);
+                let font = font.and_then(|font| self.font_at(&font, size));
+                let wide = font.map_or(clip[2], |(_, font)| font.measure(&said).ceil());
+                // Words wider than their column keep one line, which
+                // begins at its left edge.
+                let from = if wide > clip[2] { clip[0] } else { at(wide) };
+                let mut placed = plain.clone();
+                placed.extent.left = from.round() as i32;
+                placed.extent.width = wide as i32 + 1;
+                if let Some(text) = placed.text.as_mut() {
+                    text.alignment = (text.alignment & align::DOWN) | align::LEFT;
+                }
+                self.control(&placed, &words, out);
+            }
+            for quad in &mut out.quads[start..] {
+                quad.clip = Some(quad.clip.map_or(clip, |inner| intersect(inner, clip)));
+            }
+            left += width;
         }
     }
 
@@ -2067,7 +2183,7 @@ impl<'a> Painter<'a> {
         else {
             return false;
         };
-        if view.roll.is_some() || view.rows.is_empty() {
+        if view.roll.is_some() || view.count() == 0 {
             return false;
         }
         if !view.reads() {

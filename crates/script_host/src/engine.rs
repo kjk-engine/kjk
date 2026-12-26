@@ -262,6 +262,7 @@ fn register_cold_cx_api(engine: &mut Engine, caps: ScriptCaps) {
     crate::campaign::register(engine, caps);
     crate::factions::register(engine, caps);
     crate::interact::register(engine, caps);
+    crate::screens::register(engine, caps);
 
     // Sim ABI v7 deterministic read queries + validated SimCmd helpers.
     engine.register_fn(

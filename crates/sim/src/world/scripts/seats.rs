@@ -117,6 +117,8 @@ pub(super) fn seat_actions(
             Action::OrderWing(_) | Action::OrderHelm(_) => continue,
             // The stage of the mods' systems takes these (`world::mod_campaign`).
             Action::AnswerTrade { .. } | Action::SkipTime { .. } => continue,
+            // The stage of the mods' events takes this one (`world::mod_screens`).
+            Action::UseScreen(_) => continue,
             // The universe carries this one out. It gets here only in a game that has one
             // cell, and no ship can leave that.
             Action::OrderTravel(_) => {

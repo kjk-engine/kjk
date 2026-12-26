@@ -209,6 +209,33 @@ pub enum GameAction {
         mod_id: String,
         input_id: String,
     },
+    /// What the player does on the screen of a mod that is open
+    /// (`screens::mod_screen`).
+    Screen(ScreenAct),
+    /// An event for the view mods, as a HUD control with `on_press =
+    /// "view:<input_id>:<arg>"` sends it.
+    ViewEvent {
+        input_id: String,
+        arg: i32,
+    },
+}
+
+/// What a player does on the screen of a mod (`sim::action::ScreenUse`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ScreenAct {
+    /// The screen shows a table and wants `rows` rows of it from `first` on.
+    Ask {
+        table: String,
+        first: u32,
+        rows: u16,
+    },
+    /// The player pressed a control. `row` is the table and the key of the
+    /// row that is chosen.
+    Press {
+        control: String,
+        row: Option<(String, i64)>,
+        number: i32,
+    },
 }
 
 /// What a slot of the action bar can hold, as the setup screen names it to

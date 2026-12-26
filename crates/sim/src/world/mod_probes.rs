@@ -60,7 +60,7 @@ void AddJournalQuestEntry(string szPlotID, int nState, int bAllowOverrideHigher=
 void DestroyObject(object oDestroy, float fDelay=0.0f, int bNoFade = FALSE, float fDelayUntilFade = 0.0f);
 "#;
 const TICK_MS: u32 = 8;
-const MOD: &str = "probe.trader";
+pub const MOD: &str = "probe.trader";
 const STORE: &str = "shop";
 /// What a blade is worth.
 const BLADE: u32 = 100;
@@ -74,6 +74,8 @@ fn catalog() -> Catalog {
     Catalog::new([
         item("blade", BLADE, 1),
         item("medpac", 10, 10),
+        // The one that the sample Dynamic Economy sells.
+        item("g_i_medeqpmnt01", 20, 10),
         item("gem", 40, 100),
     ])
 }
@@ -342,6 +344,11 @@ impl Game {
     /// facts of each.
     pub fn heard(&self) -> Vec<(String, String)> {
         self.desk.heard()
+    }
+
+    /// What the players were told since the last call, with their seats.
+    pub fn told(&mut self) -> Vec<(Seat, Notice)> {
+        std::mem::take(&mut self.told)
     }
 
     pub fn step<const N: usize>(&mut self, actions: [(u8, Action); N]) {

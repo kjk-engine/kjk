@@ -309,7 +309,10 @@ impl SimWorld {
             }
             _ => Vec::new(),
         };
+        // A host that keeps the events of mods goes on with that in the next module.
+        let kept = std::mem::take(&mut *self.world.resource_mut::<crate::events::KeptEvents>());
         *self = next;
+        *self.world.resource_mut::<crate::events::KeptEvents>() = kept;
         self.enter_module(carried);
         if let Some(report) = reconciled {
             self.reconciled_with(report);

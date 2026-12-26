@@ -5,6 +5,8 @@
 pub const PLACES: usize = 20;
 /// The kinds of goods: weapons, armour, medicine, parts and everything else.
 pub const GOODS: usize = 5;
+/// The names of the kinds of goods, as the Market Terminal shows them.
+pub const GOOD_NAMES: [&str; GOODS] = ["Weapons", "Armour", "Medicine", "Parts", "Other goods"];
 /// The bytes of a market in the table.
 pub const ROW: usize = GOODS * 4;
 
@@ -78,6 +80,11 @@ impl Market {
         self.stock[good] = stock.clamp(i64::from(LEAST), i64::from(MOST)) as u32;
     }
 
+    /// The stock of a kind of goods in percent of the usual one.
+    pub fn stock(&self, good: usize) -> u32 {
+        self.stock[good] / (USUAL / 100)
+    }
+
     /// The price of something that usually costs `usual`. With half the stock it is double.
     pub fn price(&self, good: usize, usual: u32) -> u32 {
         let price = u64::from(usual) * u64::from(USUAL) / u64::from(self.stock[good]);
@@ -98,6 +105,33 @@ pub fn news(random: u32) -> (usize, usize, i64) {
 /// The first letters of the areas of KOTOR's planets.
 const KOTOR: [&str; 10] = [
     "tar", "dan", "tat", "kas", "man", "kor", "lev", "unk", "sta", "liv",
+];
+
+/// How many of the places are in one of the two games. The first ones are in KOTOR.
+pub const PLACES_OF_GAME: usize = PLACES / 2;
+
+/// The names of the places, as the Market Terminal shows them.
+pub const PLACE_NAMES: [&str; PLACES] = [
+    "Taris",
+    "Dantooine",
+    "Tatooine",
+    "Kashyyyk",
+    "Manaan",
+    "Korriban",
+    "Leviathan",
+    "Unknown World",
+    "Star Forge",
+    "Yavin Station",
+    "Ebon Hawk",
+    "Peragus",
+    "Telos",
+    "Nar Shaddaa",
+    "Dxun",
+    "Onderon",
+    "Dantooine",
+    "Korriban",
+    "Ravager",
+    "Malachor V",
 ];
 
 /// The market of an area. KOTOR names its areas after the planet, and KOTOR 2 begins them with

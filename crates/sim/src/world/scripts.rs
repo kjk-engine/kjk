@@ -260,6 +260,8 @@ pub(crate) struct Scripts {
     pub notices: Vec<(Option<ObjectId>, crate::notice::Notice)>,
     /// What the engine tells the mods, until the stage of the mods' events in the same tick.
     pub told: Vec<crate::events::Told>,
+    /// The screens of mods that scripts open or close, until the same stage.
+    pub screens: Vec<sim_core::screens::ScreenRequest>,
     /// A host reads every event (`SimWorld::keep_mod_events`).
     pub(crate) is_watched: bool,
     pub area_sound: Option<crate::snapshot::AreaSound>,
@@ -2346,6 +2348,7 @@ pub(super) fn scripts(
         })
         .collect();
     scripts.told.extend(out.told);
+    scripts.screens.extend(out.screens);
     scripts.told.extend(quests);
     // The ids the made objects took are taken (scripts', and mines the
     // engine laid); their spawn scripts run once they stand in the world.

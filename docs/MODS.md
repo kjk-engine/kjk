@@ -157,6 +157,8 @@ missiles do. The sample mods
 `samples/mods/podracer`, `samples/mods/cloak` and `samples/mods/customs` show this. For
 characters, `samples/mods/stealth-takedown` lets a player in stealth surprise an enemy.
 `docs/modding-sdk/factions.md` and `docs/modding-sdk/interactions.md` are the guides for them.
+A mod can also have screens of its own, such as the market of `samples/mods/dynamic-economy`
+(`docs/modding-sdk/screens.md`).
 `docs/WASM.md` describes what a module may do, and `docs/modding-sdk/tier3-spec.md` describes
 how a mod declares it.
 
@@ -663,6 +665,8 @@ audio, pure-LIP `lips/*.mod` archives, UI layouts, UI token overrides, and
   `sim-affecting` if parsing or walking fails. When no game install is found,
   `kjk mod check` stays conservative on `.txi` and `.tpc` files and prints a
   warning.
+- `kjk mod audit <file>` lists every event of a recorded game, also those that
+  mods sent (`docs/modding-sdk/event-log.md`).
 - A replay of a recording needs the same sim-affecting profile digest
   (`PRF2` tag) that the recording was made with. `kjk sim replay --profile <file>`
   replays a recording with a profile and stops before tick 1 if the sim digest

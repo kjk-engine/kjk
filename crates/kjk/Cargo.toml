@@ -29,6 +29,7 @@ fmt_odyssey.workspace = true
 odyssey_mdl.workspace = true
 script_ncs.workspace = true
 patcher.workspace = true
+kjk_anim.workspace = true
 record.workspace = true
 record_types.workspace = true
 vehicle_api.workspace = true

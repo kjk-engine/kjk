@@ -1,4 +1,4 @@
-//! The records of new content, such as vehicles, star systems and factions, for the
+//! The records of new content, such as vehicles, star systems, factions and animations, for the
 //! commands of `kjk mod`: their check and the schema that editors read.
 
 use std::collections::BTreeSet;
@@ -25,6 +25,7 @@ fn kinds() -> Vec<(&'static str, Shape)> {
         .into_iter()
         .chain(space_api::records::schemas())
         .chain(faction_api::records::schemas())
+        .chain(kjk_anim::records::schemas())
         .collect()
 }
 
@@ -193,7 +194,9 @@ pub(crate) fn check(
     let universe = universe(&records, &vehicles, plugins)?;
     let factions =
         faction_builtin::catalog(&records).map_err(|problems| list_problems(&problems))?;
-    let unknown = vehicles.unknown_factions(|faction, rank| factions.has(faction, rank));
+    let animations = record::animations(&records).map_err(|problems| list_problems(&problems))?;
+    let mut unknown = vehicles.unknown_factions(|faction, rank| factions.has(faction, rank));
+    unknown.extend(vehicles.unknown_poses(|name| animations.get(name).is_some()));
     if !unknown.is_empty() {
         let problems = (unknown.into_iter()).map(|error| RecordProblem::new(&records, error));
         return Err(list_problems(&problems.collect::<Vec<_>>()));
@@ -315,7 +318,7 @@ fn file_schema() -> Value {
     }
     json!({
         "$schema": "http://json-schema.org/draft-07/schema#",
-        "title": "Records of vehicles, star systems and factions for kjk",
+        "title": "Records of vehicles, star systems, factions and animations for kjk",
         "anyOf": [
             one,
             {

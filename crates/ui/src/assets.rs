@@ -15,7 +15,7 @@ use fmt_odyssey::CodePage;
 use fmt_odyssey::ResType;
 use fmt_odyssey::gui::Gui;
 
-use crate::layout_files;
+use crate::{layout_files, screen_files};
 use fmt_odyssey::texture::{Texture, texture_txi};
 use fmt_odyssey::tlk::Tlk;
 use fmt_odyssey::twoda::TwoDa;
@@ -1261,6 +1261,10 @@ impl GuiAssets {
         &self,
         name: &str,
     ) -> Result<(Gui, Source, Option<layout_files::Dock>), String> {
+        if let Some(id) = name.strip_prefix(screen_files::PREFIX) {
+            let gui = self.mod_screen_layout(id)?;
+            return Ok((gui, Source::Skin, None));
+        }
         if let Some(read) = layout_files::standalone_text(name) {
             let (gui, dock) = self.standalone_layout(read?)?;
             return Ok((gui, Source::Skin, dock));
@@ -1273,6 +1277,64 @@ impl GuiAssets {
         let mut gui = self.skin_layout(name)?;
         self.override_layout(name, &mut gui)?;
         Ok((gui, Source::Skin, None))
+    }
+
+    /// The screens of the mods (`ui/screens/<name>.toml`), in the order of
+    /// the mods. A file with a fault is left out, and `layout_errors` tells
+    /// of it.
+    pub fn mod_screens(&self) -> Vec<screen_files::ScreenFile> {
+        let mut found = Vec::new();
+        for layer in &self.base.mod_layers {
+            let mut names: Vec<String> = (layer.files().iter())
+                .filter_map(|(path, _, _)| screen_files::name_of_file(path))
+                .map(str::to_string)
+                .collect();
+            names.sort();
+            for name in names {
+                let read = self.read_mod_screen(layer, &name);
+                match read {
+                    Ok(screen) => found.push(screen),
+                    Err(message) => self.record_layout_error(layout_files::LayoutError {
+                        mod_id: layer.name().to_string(),
+                        file: format!("{}/{}{name}.toml", layer.name(), screen_files::FOLDER),
+                        control: None,
+                        message,
+                    }),
+                }
+            }
+        }
+        found
+    }
+
+    fn read_mod_screen(
+        &self,
+        layer: &vfs::mod_layer::ModLayer,
+        name: &str,
+    ) -> Result<screen_files::ScreenFile, String> {
+        let owner = layer.name();
+        let file = format!("{}{name}.toml", screen_files::FOLDER);
+        let label = format!("{owner}/{file}");
+        let (entry, _) = (layer.get(&file)).ok_or_else(|| format!("{label}: no such file"))?;
+        let bytes = entry.read().map_err(|why| format!("{label}: {why}"))?;
+        let text = String::from_utf8(bytes).map_err(|why| format!("{label}: {why}"))?;
+        let tokens = self.tokens.as_layout_tokens();
+        screen_files::parse((owner, name), &label, &text, &tokens)
+    }
+
+    /// The layout of the screen `id` of a mod, such as `my-mod:market`.
+    fn mod_screen_layout(&self, id: &str) -> Result<Gui, String> {
+        let (owner, name) = id.split_once(':').ok_or("the screen has no mod")?;
+        let mut layers = self.base.mod_layers.iter();
+        let layer = (layers.find(|layer| layer.name() == owner))
+            .ok_or_else(|| format!("the mod {owner:?} is not on"))?;
+        let screen = self.read_mod_screen(layer, name)?;
+        let label = format!("{owner}/{}{name}.toml", screen_files::FOLDER);
+        let tokens = self.tokens.as_layout_tokens();
+        let gui = layout_files::standalone_gui(&label, &screen.layout, &tokens, &mut |part| {
+            self.skin_layout(part)
+        })?;
+        self.check_fonts(&label, &gui, &tokens, None)?;
+        Ok(gui)
     }
 
     /// Whether kjk's overrides of KOTOR's layouts are applied from now on.

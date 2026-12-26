@@ -67,7 +67,7 @@ pub static SPECS: &[Spec] = &[
         name: "reloadvehicles",
         aliases: &[],
         args: &[],
-        help: "Read the vehicles, parts and handling numbers of your mods from their files again. The game goes on where it is with the new numbers. It works in a game that you play alone.",
+        help: "Read the vehicles, parts, handling numbers and animations of your mods from their files again. The game goes on where it is with the new numbers. It works in a game that you play alone.",
         example: "reloadvehicles",
         group: Group::Session,
         place: Place::Game,

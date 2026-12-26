@@ -238,6 +238,7 @@ pub use world::drivers;
 pub use world::effects_probes;
 #[cfg(feature = "probes")]
 pub use world::enemy_choice_probes;
+pub use world::event_log;
 #[cfg(feature = "probes")]
 pub use world::facing_probes;
 pub use world::falls;
@@ -348,4 +349,4 @@ pub use world::{
 #[cfg(feature = "probes")]
 pub use world::{battle_ring_probes, minds_probes, tactic_probes};
 #[cfg(feature = "probes")]
-pub use world::{interact_probes, mod_probes};
+pub use world::{interact_probes, mod_probes, screen_probes};

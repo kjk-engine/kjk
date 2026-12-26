@@ -8,12 +8,14 @@
 //! `"kjk_view"` hostcall, and recover from any `SceneSwap` or trap/fuel fault
 //! by instantiating a fresh `Store` from `InstancePre` + calling `kjk_view_init`.
 
+pub mod screens;
 pub mod vehicles;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
+use mod_abi::screens::{SCREENS_CAPABILITY, SCREENS_MODULE};
 use mod_abi::view::{
     BREAKER_FAULT_THRESHOLD, BREAKER_MAX_TRIPS, EXPORT_VIEW_ABI_VERSION, EXPORT_VIEW_FRAME,
     EXPORT_VIEW_INIT, EXPORT_VIEW_MEMORY, FUEL_BATCH_BASE, FUEL_LOS_CHECK, FUEL_SINGLE_OP,
@@ -448,6 +450,12 @@ pub fn validate_view(mod_id: &str, bytes: &[u8]) -> Result<ValidatedView, ModFau
                     name == *own && is_func(&types, ty, params, &[ValType::I32])
                 })
             }
+            SCREENS_MODULE => {
+                capabilities.insert(SCREENS_CAPABILITY);
+                (screens::IMPORTS.iter()).any(|(own, params)| {
+                    name == *own && is_func(&types, ty, params, &[ValType::I32])
+                })
+            }
             other if other.starts_with("kjk_view_") && versioned(other).is_some() => {
                 let (capability, version) = versioned(other).unwrap_or_else(Default::default);
                 return Err(invalid(format!(
@@ -608,6 +616,8 @@ pub struct ViewFrameInput {
     pub reticle_points: BTreeMap<u32, [f32; 3]>,
     /// What the player knows of vehicles and star systems (`kjk.view_vehicle@1`).
     pub vehicles: Option<Arc<dyn vehicles::VehicleView>>,
+    /// The screens of mods that this player sees (`kjk.view_tables@1`).
+    pub screens: Option<Arc<screens::ViewScreens>>,
 }
 
 impl ViewFrameInput {
@@ -814,6 +824,8 @@ pub struct ViewFrameOutput {
     /// Where the camera is beside the player's vehicle (`kjk.view_vehicle@1`). The game holds it
     /// within the limits that `CraftCamera` names.
     pub craft_camera: Option<CraftCamera>,
+    /// What the module does with the screens of its mod (`kjk.view_tables@1`).
+    pub screens: Vec<screens::ViewScreenCommand>,
     pub world_picks_used: u32,
     pub projections_used: u32,
     pub fuel_used: u64,
@@ -882,6 +894,7 @@ pub struct CompiledView {
     instance_pre: InstancePre<ViewStoreData>,
     min_abi: i32,
     reads_vehicles: bool,
+    reads_screens: bool,
 }
 
 impl CompiledView {
@@ -898,6 +911,7 @@ impl CompiledView {
             instance_pre,
             min_abi: validated.min_abi,
             reads_vehicles: validated.capabilities.contains(&VIEW_VEHICLE_CAPABILITY),
+            reads_screens: validated.capabilities.contains(&SCREENS_CAPABILITY),
         })
     }
 
@@ -961,6 +975,11 @@ impl ViewGuest {
     /// gather what the player knows of vehicles.
     pub fn reads_vehicles(&self) -> bool {
         self.compiled.reads_vehicles
+    }
+
+    /// Whether the module uses the screens of its mod (`kjk.view_tables@1`).
+    pub fn reads_screens(&self) -> bool {
+        self.compiled.reads_screens
     }
 
     pub fn scene_generation(&self) -> u64 {
@@ -2392,6 +2411,7 @@ fn build_view_linker(engine: &wasmtime::Engine) -> wasmtime::Result<Linker<ViewS
     )?;
 
     add_v3_hostcalls(&mut linker)?;
+    screens::register(&mut linker)?;
     vehicles::register(&mut linker)?;
     Ok(linker)
 }

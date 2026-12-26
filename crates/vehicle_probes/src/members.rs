@@ -175,10 +175,37 @@ fn misspelt() -> Result<String, String> {
     notes.end("A wrong faction and a wrong rank are named")
 }
 
+/// A seat can name an animation of a mod. One that does not exist is a fault, and the name of an
+/// animation of the game is none.
+fn poses() -> Result<String, String> {
+    const SEATS: &str = r#"
+schema = 1
+[[records]]
+record = "kjk.vehicles:vehicle/speeder_bike"
+[records.fields.seats.pilot]
+pose = "city:anim/ride"
+[records.fields.seats.passenger]
+pose = "city:anim/rid"
+"#;
+    let vehicles = checked(&with(vehicle_builtin::records()?, &[SEATS])?)?;
+    let errors = vehicles.unknown_poses(|name| name == "city:anim/ride");
+    let mut notes = Notes::default();
+    notes.same(
+        "the problems",
+        errors.iter().map(|error| error.field.to_string()).collect(),
+        vec![
+            "field `seats.passenger.pose`: there is no animation record `city:anim/rid`"
+                .to_string(),
+        ],
+    );
+    notes.end("The seat with a wrong animation is named")
+}
+
 pub fn probes() -> Checks {
     vec![
         ("seats for members", seats()),
         ("a dock port for members", ports()),
         ("names of factions and ranks", misspelt()),
+        ("poses of mods in seats", poses()),
     ]
 }

@@ -64,8 +64,8 @@ begin_paired_action(#{
     forward: -0.6,
     facing: "same_way",
     duration_ms: 1400,
-    actor_animation: "ja:BOTH_KYLE_PA_1",
-    target_animation: "ja:BOTH_PLAYER_PA_1",
+    actor_animation: "stealth-takedown:anim/neck_hold",
+    target_animation: "stealth-takedown:anim/held_by_neck",
     flags: ["lock_move", "lock_turn", "break_on_damage", "silent"],
 });
 ```
@@ -87,7 +87,8 @@ begin_paired_action(#{
 | `break_on_damage` | `BREAK_ON_DAMAGE` | The move ends when a third character hurts one of them. |
 | `silent` | `SILENT` | The move is no attack, so nobody raises an alarm because of it. |
 
-A name of an animation has two parts. `ja:` is followed by the name of an animation of Jedi
+A name of an animation has two parts. The id of an animation that a mod adds is such a name, for
+example `my-mod:anim/grab` (`animations.md`). `ja:` is followed by the name of an animation of Jedi
 Academy, such as `ja:BOTH_KYLE_PA_1`. `kotor:` is followed by a name from the game's table
 `animations.2da`, such as `kotor:pause1`.
 
@@ -133,7 +134,10 @@ pub unsafe extern "C" fn kjk_actor_tick(input: *const u8, _: u32, _: *mut u8, _:
 ```
 
 `[wasm.actors]` can name 8 components. A call has at most 64 characters and 100,000 units of fuel.
-When there are more characters, the game calls the function again in the same tick. All mods
+When there are more characters, the game calls the function again in the same tick. To read a few
+components of each of 64 characters can use up the fuel of a call. A module with much to read should
+do a part of it in each tick, for example the characters whose number has the remainder `tick % 4`
+when it is divided by 4. All mods
 together have 400,000 units of fuel for this in a tick. The work that does not fit is left out in
 this tick, and the console command `mods costs` counts it. Another mod is the first one in the next
 tick, so all of them have turns.
@@ -196,4 +200,5 @@ When the game refuses a change, the mod receives `change.refused` with `change=i
 
 - A save keeps moves, unconscious characters and everything else in the middle.
 - In co-op every player sees the same move.
-- The names of animations are those of the two games and of Jedi Academy.
+- An animation of a mod is only drawn. The game's rules for hits use the pose that the character
+  had before the move.

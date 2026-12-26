@@ -17,6 +17,7 @@ interfaces = ["kjk.interact@1", "kjk.faction@1", "kjk.store@1"]
 [capabilities]
 wasm = true
 components = true
+records = true
 inputs = true
 ui = true
 view_wasm = true

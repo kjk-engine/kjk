@@ -1255,6 +1255,11 @@ pub fn parse_builtin_action(spec: &str) -> Option<String> {
         "hud:pause" | "hud:solo" | "hud:stealth" | "hud:minimap" | "hud:swap_weapons" => {
             Some(normalized)
         }
+        "screen:close" | "screen:press" => Some(normalized),
+        _ if rest.starts_with("screen:press:") => {
+            let number: i32 = rest.strip_prefix("screen:press:")?.parse().ok()?;
+            Some(format!("@screen:press:{number}"))
+        }
         _ if rest.starts_with("hud:lead:") => {
             let slot: u8 = rest.strip_prefix("hud:lead:")?.parse().ok()?;
             (slot < HUD_LEAD_SLOTS).then(|| format!("@hud:lead:{slot}"))

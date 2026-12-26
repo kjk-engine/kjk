@@ -72,6 +72,21 @@ pub mod topics {
     /// payload has its number as `number` and one word as `reason`. Only the mod that asked
     /// receives it.
     pub const TRADE_REFUSED: &str = "trade.refused";
+    /// A player has a screen of the mod open now. The first actor is the character of the player,
+    /// and the second is what the screen is about, such as a terminal. The payload has the name of
+    /// the screen as `screen`. Only the mod that has the screen receives this event and the next
+    /// three ones, which have the same actors and the same fact.
+    pub const SCREEN_OPENED: &str = "screen.opened";
+    /// The player does not have the screen open any more.
+    pub const SCREEN_CLOSED: &str = "screen.closed";
+    /// The screen shows rows of a table that it does not have yet. The payload has the table as
+    /// `table`, the number of the first row as `first`, counted from 0, and how many rows as
+    /// `rows`. The mod answers with `send_page`.
+    pub const SCREEN_PAGE_ASKED: &str = "screen.page.asked";
+    /// The player used a button of the screen or chose a row. The payload has the button or the
+    /// table as `control`, and the number on the screen as `number`. When a row is chosen, it also
+    /// has its table as `table` and its key as `key`.
+    pub const SCREEN_PRESSED: &str = "screen.pressed";
     /// Another change that the mod asked for did not happen. The payload has its kind as
     /// `change` and one word as `reason`. Only the mod that asked receives it.
     pub const CHANGE_REFUSED: &str = "change.refused";
@@ -317,6 +332,10 @@ pub fn is_answer(event: &DeferredModEvent) -> bool {
         topics::TRADE_ACCEPTED,
         topics::TRADE_REFUSED,
         topics::CHANGE_REFUSED,
+        topics::SCREEN_OPENED,
+        topics::SCREEN_CLOSED,
+        topics::SCREEN_PAGE_ASKED,
+        topics::SCREEN_PRESSED,
     ];
     event.emitter_mod_index == ENGINE && answers.contains(&event.topic.as_str())
 }

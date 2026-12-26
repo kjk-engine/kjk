@@ -575,6 +575,7 @@ impl Installer {
             .with_vehicles(self.install.vehicles())
             .with_universe(self.install.universe())
             .with_faction_records(self.install.factions())
+            .with_animations(self.install.animations())
             .with_odyssey_only(self.odyssey_only());
         if let Some(plugins) = &self.stage_plugins {
             plan.level = plan.level.with_stage_plugins(Arc::clone(plugins));
@@ -845,6 +846,7 @@ impl Installer {
             .with_vehicles(self.install.vehicles())
             .with_universe(self.install.universe())
             .with_faction_records(self.install.factions())
+            .with_animations(self.install.animations())
             .with_odyssey_only(self.odyssey_only());
         if let Some(plugins) = &self.stage_plugins {
             plan.level = plan.level.with_stage_plugins(Arc::clone(plugins));

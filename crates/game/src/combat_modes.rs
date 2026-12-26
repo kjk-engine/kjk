@@ -737,6 +737,7 @@ fn dispatch_mod_actions(
     ),
     presented: Option<Res<PresentedSnapshot>>,
     mut outgoing: Option<ResMut<Outgoing>>,
+    mut mod_screens: Option<ResMut<crate::mod_screens::ModScreens>>,
 ) {
     if actions.is_none() {
         return;
@@ -761,6 +762,11 @@ fn dispatch_mod_actions(
             && let session::mod_hooks::ResolvedModInputKind::Action { tag, pause_policy } =
                 entry.kind
         {
+            // The input opens a screen of the mod (`open_input`), and the host hears of that.
+            let screens = mod_screens.as_deref_mut();
+            if screens.is_some_and(|all| all.open_with(&entry.mod_id, &entry.input_id)) {
+                continue;
+            }
             outgoing.0.extend(session::mod_hooks::mod_input_actions(
                 (entry.mod_index, tag, pause_policy),
                 Vec::new(),

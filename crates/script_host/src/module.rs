@@ -168,6 +168,8 @@ pub struct ScriptCaps {
     /// Allows the functions about moves of two characters, unconscious characters, stealth and
     /// noise (`crate::interact`, `kjk.interact@1`).
     pub interact: bool,
+    /// The functions for screens of the mod (`crate::screens`, `kjk.view_tables@1`).
+    pub screens: bool,
 }
 
 impl ScriptCaps {
@@ -184,6 +186,7 @@ impl ScriptCaps {
         space: false,
         faction: false,
         interact: false,
+        screens: false,
     };
 
     /// All engine capabilities enabled.
@@ -197,6 +200,7 @@ impl ScriptCaps {
         space: true,
         faction: true,
         interact: true,
+        screens: true,
     };
 
     /// Builds capabilities from a mod manifest's `[requires].interfaces` list
@@ -207,8 +211,8 @@ impl ScriptCaps {
     ///   `tables`, so `engine_api = "0.1"` / `"0.2"` KV scripts keep working
     ///   while `table_*` still requires `kjk.store@1`.
     /// - `kjk.interop@1`, `kjk.economy@1`, `kjk.world@1`, `kjk.vehicle@1`,
-    ///   `kjk.space@1`, `kjk.faction@1` and `kjk.interact@1` grant their respective host
-    ///   function families.
+    ///   `kjk.space@1`, `kjk.faction@1`, `kjk.interact@1` and `kjk.view_tables@1` grant their
+    ///   respective host function families.
     pub fn from_interfaces<S: AsRef<str>>(interfaces: &[S], has_kv_cap: bool) -> Self {
         let has = |cap: &str| interfaces.iter().any(|iface| iface.as_ref() == cap);
         let store = has(mod_abi::interop::STORE_CAPABILITY);
@@ -222,6 +226,7 @@ impl ScriptCaps {
             space: has(mod_abi::space::SPACE_CAPABILITY),
             faction: has(mod_abi::faction::FACTION_CAPABILITY),
             interact: has(mod_abi::interact::INTERACT_CAPABILITY),
+            screens: has(mod_abi::screens::SCREENS_CAPABILITY),
         }
     }
 }
@@ -325,6 +330,10 @@ fn missing_capability_error(fn_name: &str, caps: ScriptCaps) -> Option<String> {
         name if !caps.interact && crate::interact::NAMES.contains(&name) => Some(format!(
             "function `{fn_name}` requires capability `{}` in `[requires].interfaces` of `mod.toml`",
             mod_abi::interact::INTERACT_CAPABILITY
+        )),
+        name if !caps.screens && crate::screens::NAMES.contains(&name) => Some(format!(
+            "function `{fn_name}` requires capability `{}` in `[requires].interfaces` of `mod.toml`",
+            mod_abi::screens::SCREENS_CAPABILITY
         )),
         "read_ship" | "start_travel" | "create_object" if !caps.space => Some(format!(
             "function `{fn_name}` requires capability `{}` in `[requires].interfaces` of `mod.toml`",

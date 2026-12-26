@@ -387,6 +387,22 @@ fn weapon_holdings() {
     }
 }
 
+/// The movement of a body in the animations of mods, on a body that the check makes
+/// (`kjk_game::mod_anim_probes::probes`). Needs `--features rig` (the game's library, Bevy), and
+/// no game files.
+#[test]
+fn animations_of_mods() {
+    approved_tests::init_stage_plugins();
+    #[cfg(not(feature = "rig"))]
+    println!("animations_of_mods skipped: run with --features rig (builds the game's library)");
+    #[cfg(feature = "rig")]
+    probed(
+        "animations of mods",
+        &kjk_game::mod_anim_probes::probes(),
+        7,
+    );
+}
+
 /// Humanoid feet planted on slopes, ledges, drawn floors, and while walking up
 /// and down a ramp (`kjk_game::foot_plant_probes::probes`). Needs `--features
 /// rig` (the game's library, Bevy); install-free checks run without game files.

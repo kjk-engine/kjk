@@ -36,6 +36,7 @@ mod interact;
 mod pilots;
 mod providers;
 pub mod rpc;
+mod screens;
 mod sim_v7;
 mod space;
 mod validate;
@@ -60,6 +61,7 @@ pub use validate::{
     MOST_TABLES, Validated, validate,
 };
 pub use vehicle::{Around, GuestPool, WasmCraftDamage, WasmParts};
+pub use view::screens::{TableWrite, ViewCell, ViewScreenCommand, ViewScreens};
 pub use view::vehicles::VehicleView;
 pub use view::{
     CompiledView, LosChecker, ScreenProjector, ValidatedView, ViewAudioLoop, ViewAudioTrigger,

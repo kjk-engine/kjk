@@ -767,7 +767,7 @@ pub(crate) fn end_combat_moves(fighter: &mut crate::combat::Fighter) {
 /// seat's leader and solo orders (`scripts::party_orders`, handing the view
 /// directly to the new leader), any seat's equipment and weapon-set changes
 /// (`paused_equip`), and each mod action whose input may run during a pause,
-/// in seat order. A companion another seat takes (`Action::Play`) is the
+/// in seat order. Last come the screens of mods (`state::paused_screens`). A companion another seat takes (`Action::Play`) is the
 /// drivers' stage's, which runs in a zero-time step too.
 ///
 /// Runs as an exclusive system (like `drivers::assign`) so equipping a
@@ -900,6 +900,9 @@ pub(super) fn paused_actions(world: &mut World) {
     //    plus combat `Action::UseItem` forwarded to the active mode replacing
     //    `items.combat` (Phase E, Part 4.3).
     super::sim_v7::run_paused_mod_actions(world, &actions, now);
+
+    // 4. What the players do on screens of mods (`Action::UseScreen`).
+    super::state::paused_screens(world);
 }
 
 /// One entity as `paused_actions` snapshots it before mutating the world.

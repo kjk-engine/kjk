@@ -1,0 +1,148 @@
+# The two animations of a takedown. The attacker stands 0.6 metres behind the enemy, and both look
+# the same way. After 1.1 seconds the enemy falls.
+#
+# `points` is the direction in which a bone points: to the right, forward and up. `turn_deg` turns
+# a bone away from its rest pose, first around the axis to the right. A negative number there
+# leans the body forward. `move_m` moves the whole body of the attacker up to the enemy. The legs
+# of the attacker are not here, so they keep standing.
+schema = 1
+
+# The right arm of the attacker goes around the neck of the enemy. The left hand holds the right
+# one, and the attacker leans back.
+[[records]]
+record = "stealth-takedown:anim/neck_hold"
+[records.fields]
+length_s = 1.4
+fade_s = 0.15
+[records.fields.bones]
+rootdummy = [
+    { at_s = 0.0, move_m = [0, 0, 0] },
+    { at_s = 0.3, move_m = [0, 0.30, 0] },
+    { at_s = 0.6, move_m = [0, 0.36, 0] },
+    { at_s = 1.1, move_m = [0, 0.34, 0] },
+    { at_s = 1.4, move_m = [0, 0.10, 0] },
+]
+torso_g = [
+    { at_s = 0.0, turn_deg = [0, 0, 0] },
+    { at_s = 0.3, turn_deg = [-14, 0, 6] },
+    { at_s = 0.6, turn_deg = [4, 0, 4] },
+    { at_s = 1.1, turn_deg = [9, 0, 2] },
+    { at_s = 1.4, turn_deg = [0, 0, 0] },
+]
+head_g = [
+    { at_s = 0.0, turn_deg = [0, 0, 0] },
+    { at_s = 0.6, turn_deg = [-6, 0, 14] },
+    { at_s = 1.1, turn_deg = [-12, 0, 10] },
+    { at_s = 1.4, turn_deg = [0, 0, 0] },
+]
+rbicep_g = [
+    { at_s = 0.0, points = [0.35, 0.10, -0.90] },
+    { at_s = 0.3, points = [0.15, 0.95, 0.10] },
+    { at_s = 0.5, points = [0.05, 0.98, 0.12] },
+    { at_s = 1.1, points = [0.00, 0.98, 0.18] },
+    { at_s = 1.4, points = [0.35, 0.25, -0.85] },
+]
+rforearm_g = [
+    { at_s = 0.0, points = [0.10, 0.40, -0.90] },
+    { at_s = 0.3, points = [-0.20, 0.95, 0.20] },
+    { at_s = 0.5, points = [-0.85, 0.50, 0.05] },
+    { at_s = 0.7, points = [-0.95, -0.10, 0.10] },
+    { at_s = 1.1, points = [-0.95, -0.20, 0.15] },
+    { at_s = 1.4, points = [0.00, 0.50, -0.85] },
+]
+lbicep_g = [
+    { at_s = 0.0, points = [-0.35, 0.10, -0.90] },
+    { at_s = 0.4, points = [-0.30, 0.90, -0.10] },
+    { at_s = 0.7, points = [-0.15, 0.95, -0.15] },
+    { at_s = 1.1, points = [-0.15, 0.95, -0.10] },
+    { at_s = 1.4, points = [-0.35, 0.20, -0.90] },
+]
+lforearm_g = [
+    { at_s = 0.0, points = [-0.10, 0.40, -0.90] },
+    { at_s = 0.4, points = [0.10, 0.90, 0.35] },
+    { at_s = 0.7, points = [0.45, 0.10, 0.85] },
+    { at_s = 1.1, points = [0.50, 0.05, 0.85] },
+    { at_s = 1.4, points = [-0.10, 0.40, -0.90] },
+]
+
+# The enemy reaches for the arm around the neck. Then the arms fall, the head sinks and the knees
+# give way.
+[[records]]
+record = "stealth-takedown:anim/held_by_neck"
+[records.fields]
+length_s = 1.4
+fade_s = 0.15
+[records.fields.bones]
+rootdummy = [
+    { at_s = 0.0, move_m = [0, 0, 0] },
+    { at_s = 0.6, move_m = [0, -0.04, 0] },
+    { at_s = 1.0, move_m = [0, -0.05, -0.02] },
+    { at_s = 1.4, move_m = [0, -0.05, -0.16] },
+]
+torso_g = [
+    { at_s = 0.0, turn_deg = [0, 0, 0] },
+    { at_s = 0.35, turn_deg = [0, 0, 0] },
+    { at_s = 0.6, turn_deg = [14, 0, 5] },
+    { at_s = 0.8, turn_deg = [12, 0, -6] },
+    { at_s = 1.0, turn_deg = [14, 0, 3] },
+    { at_s = 1.4, turn_deg = [4, 0, 0] },
+]
+head_g = [
+    { at_s = 0.0, turn_deg = [0, 0, 0] },
+    { at_s = 0.35, turn_deg = [0, 0, 0] },
+    { at_s = 0.6, turn_deg = [16, 0, -8] },
+    { at_s = 1.0, turn_deg = [10, 0, 6] },
+    { at_s = 1.4, turn_deg = [-34, 0, 10] },
+]
+rbicep_g = [
+    { at_s = 0.0, points = [0.35, 0.10, -0.90] },
+    { at_s = 0.35, points = [0.35, 0.10, -0.90] },
+    { at_s = 0.65, points = [0.50, 0.60, -0.60] },
+    { at_s = 1.0, points = [0.50, 0.55, -0.65] },
+    { at_s = 1.4, points = [0.30, 0.10, -0.95] },
+]
+rforearm_g = [
+    { at_s = 0.0, points = [0.10, 0.40, -0.90] },
+    { at_s = 0.35, points = [0.10, 0.40, -0.90] },
+    { at_s = 0.65, points = [-0.60, -0.10, 0.80] },
+    { at_s = 1.0, points = [-0.60, -0.05, 0.80] },
+    { at_s = 1.4, points = [0.10, 0.15, -0.95] },
+]
+lbicep_g = [
+    { at_s = 0.0, points = [-0.35, 0.10, -0.90] },
+    { at_s = 0.35, points = [-0.35, 0.10, -0.90] },
+    { at_s = 0.7, points = [-0.50, 0.60, -0.60] },
+    { at_s = 1.0, points = [-0.50, 0.55, -0.65] },
+    { at_s = 1.4, points = [-0.30, 0.10, -0.95] },
+]
+lforearm_g = [
+    { at_s = 0.0, points = [-0.10, 0.40, -0.90] },
+    { at_s = 0.35, points = [-0.10, 0.40, -0.90] },
+    { at_s = 0.7, points = [0.60, -0.10, 0.80] },
+    { at_s = 1.0, points = [0.60, -0.05, 0.80] },
+    { at_s = 1.4, points = [-0.10, 0.15, -0.95] },
+]
+rthigh_g = [
+    { at_s = 0.0, points = [0.10, 0.05, -1.00] },
+    { at_s = 0.6, points = [0.15, 0.20, -0.95] },
+    { at_s = 1.0, points = [0.15, 0.20, -0.95] },
+    { at_s = 1.4, points = [0.20, 0.55, -0.80] },
+]
+rshin_g = [
+    { at_s = 0.0, points = [0.05, -0.10, -1.00] },
+    { at_s = 0.6, points = [0.05, -0.15, -1.00] },
+    { at_s = 1.0, points = [0.05, -0.20, -1.00] },
+    { at_s = 1.4, points = [0.05, -0.55, -0.80] },
+]
+lthigh_g = [
+    { at_s = 0.0, points = [-0.10, 0.05, -1.00] },
+    { at_s = 0.6, points = [-0.15, 0.30, -0.95] },
+    { at_s = 1.0, points = [-0.15, 0.25, -0.95] },
+    { at_s = 1.4, points = [-0.20, 0.55, -0.80] },
+]
+lshin_g = [
+    { at_s = 0.0, points = [-0.05, -0.10, -1.00] },
+    { at_s = 0.6, points = [-0.05, -0.15, -1.00] },
+    { at_s = 1.0, points = [-0.05, -0.20, -1.00] },
+    { at_s = 1.4, points = [-0.05, -0.55, -0.80] },
+]

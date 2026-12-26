@@ -308,14 +308,16 @@ pub fn take_calls<'a>(
 /// Any seat can also equip or unequip items, swap weapon sets and set a
 /// party member's AI style while paused (`Action::Equip`, `Unequip`,
 /// `EquipOn`, `UnequipFrom`, `SwitchWeapons`, `SwitchWeaponsOn`,
-/// `AiStyle`), subject to normal ownership and equipment rules. The step
+/// `AiStyle`), subject to normal ownership and equipment rules. Any seat
+/// can use the screen of a mod too (`Action::UseScreen`), so that a screen
+/// can call the break that it is read in. The step
 /// that carries one is a zero-time step (`breaks`): no time passes, only
 /// the pause-safe stages run, and the break holds on.
 pub fn passes_break(seat: Seat, action: &Action) -> bool {
     match action {
         Action::Lead(_) | Action::Solo(_) | Action::SetModMode { .. } => seat == super::LEADER_SEAT,
         Action::Play(_) => seat != super::LEADER_SEAT,
-        Action::AiStyle { .. } => true,
+        Action::AiStyle { .. } | Action::UseScreen(_) => true,
         Action::Equip { .. }
         | Action::Unequip(_)
         | Action::EquipOn { .. }

@@ -13,6 +13,7 @@ collision.workspace = true
 combat_api.workspace = true
 combat_rules.workspace = true
 faction_api.workspace = true
+kjk_anim.workspace = true
 fmt_odyssey.workspace = true
 lz4_flex.workspace = true
 rules.workspace = true

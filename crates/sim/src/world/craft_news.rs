@@ -244,9 +244,7 @@ fn looks(world: &mut World, only: Option<SimId>) -> BTreeMap<SimId, Look> {
 fn anybody_listens(world: &World, topics: &[&str]) -> bool {
     let is_kept = world.resource::<KeptEvents>().0.is_some();
     let hooks = world.resource::<Hooks>();
-    is_kept
-        || !hooks.event_hooks.is_empty()
-            && (topics.iter()).any(|topic| is_heard(hooks, false, topic))
+    is_kept || !hooks.event_hooks.is_empty() && (topics.iter()).any(|topic| is_heard(hooks, topic))
 }
 
 /// Whether the records of vehicles have scripts for what happens to them, and the level has

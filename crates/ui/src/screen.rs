@@ -382,12 +382,47 @@ pub trait Screen: Send + Sync {
     /// the top screen, and pushes into `out` what the screen does once the
     /// move ends (closing itself).
     fn advance(&mut self, _dt: f32, _out: &mut Vec<Intent>) {}
+    /// Whether the screen has lists that hold only a part of their rows
+    /// (`ListView::total`), and so wants to hear what they show
+    /// (`shows_rows`).
+    fn has_tables(&self) -> bool {
+        false
+    }
+    /// The list `list` shows `shown` rows from `first` on, after this
+    /// frame's input and before it is drawn. The screen gets those rows
+    /// ready, and asks for the ones that it does not have.
+    fn shows_rows(
+        &mut self,
+        _list: &str,
+        (_first, _shown): (usize, usize),
+        _vm: &ViewModel,
+        _out: &mut Vec<Intent>,
+    ) {
+    }
+    /// The tables in the screen's lists, as the player sees them now.
+    fn shown_tables(&self) -> Vec<ShownTable> {
+        Vec::new()
+    }
+    /// Whether the world goes on behind the screen in a game played alone.
+    fn is_live(&self) -> bool {
+        false
+    }
     /// How the screen is drawn this frame while it moves in or out
     /// (`crate::motion`). None while it stands still. The stack takes no
     /// input for it while it moves.
     fn motion(&self) -> Option<Motion> {
         None
     }
+}
+
+/// A list of a screen of a mod that shows a table (`crate::tables`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ShownTable {
+    pub table: String,
+    /// The first row that shows, and how many of them.
+    pub first: usize,
+    pub shown: usize,
+    pub chosen: Option<usize>,
 }
 
 /// What the player chose earlier in one visit to the menus, from the first
@@ -1517,6 +1552,20 @@ impl Stack {
         !self.entries.is_empty()
     }
 
+    /// Whether a screen is open behind which the world waits. The screens
+    /// named in `live`, and those that say so themselves
+    /// (`Screen::is_live`), let it go on.
+    pub fn holds_world(&self, live: &[&str]) -> bool {
+        (self.entries.iter())
+            .any(|entry| !live.contains(&entry.screen.id().0) && !entry.screen.is_live())
+    }
+
+    /// The tables that the open screens show.
+    pub fn shown_tables(&self) -> Vec<ShownTable> {
+        let all = self.entries.iter();
+        all.flat_map(|entry| entry.screen.shown_tables()).collect()
+    }
+
     pub fn focused(&self) -> Option<&str> {
         let entry = self.entries.last()?;
         if entry.nav {
@@ -2096,6 +2145,9 @@ impl Stack {
                     entry.screen.animate(input.dt, active.as_deref());
                 }
             }
+        }
+        if let Some(entry) = self.entries.last_mut() {
+            entry.tell_rows(vm, &mut intents);
         }
         self.follow(intents, vm, &mut frame);
         // A screen opened or swapped to this frame is drawn this frame: a
@@ -3117,7 +3169,7 @@ impl Entry {
     /// Whether row `row` of list `tag` is a non-interactive section header.
     fn is_section(&self, gui: &Gui, vm: &ViewModel, tag: &str, row: usize) -> bool {
         self.list_view(gui, vm, tag)
-            .and_then(|view| view.rows.get(row).map(|row| row.section))
+            .and_then(|view| view.row(row).map(|row| row.section))
             .unwrap_or(false)
     }
 
@@ -3131,7 +3183,10 @@ impl Entry {
                 continue;
             }
             let current = self.lists.get(&control.tag).map_or(0, |cursor| cursor.row);
-            if view.rows.get(current).is_none_or(|row| row.section)
+            // A row of a long table that is not at hand is no heading.
+            let away = view.total.is_some() && current < view.count();
+            if !away
+                && view.row(current).is_none_or(|row| row.section)
                 && let Some(first_row) = view.rows.iter().position(|row| !row.section)
             {
                 let shown = rows_that_fit(control, Some(&view)).max(1);
@@ -3154,7 +3209,7 @@ impl Entry {
             let Some(view) = state.list else {
                 continue;
             };
-            let count = view.rows.len();
+            let count = view.count();
             if count == 0 {
                 continue;
             }
@@ -3194,14 +3249,33 @@ impl Entry {
 
     fn rows(&self, gui: &Gui, vm: &ViewModel, tag: &str) -> Option<(usize, usize)> {
         let (control, view) = self.view(gui, vm, tag)?;
-        let count = view.as_ref().map_or(0, |list| list.rows.len());
+        let count = view.as_ref().map_or(0, ListView::count);
         Some((count, rows_that_fit(&control, view.as_ref()).max(1)))
+    }
+
+    /// Tells a screen with tables which rows its lists show
+    /// (`Screen::shows_rows`).
+    fn tell_rows(&mut self, vm: &ViewModel, out: &mut Vec<Intent>) {
+        if !self.screen.has_tables() {
+            return;
+        }
+        let Some(gui) = self.gui.take() else {
+            return;
+        };
+        for list in gui.walk().filter(|control| control.kind == Kind::ListBox) {
+            if let Some((count, shown)) = self.rows(&gui, vm, &list.tag) {
+                let first = self.lists.get(&list.tag).map_or(0, |cursor| cursor.first);
+                let first = first.min(count.saturating_sub(1));
+                self.screen.shows_rows(&list.tag, (first, shown), vm, out);
+            }
+        }
+        self.gui = Some(gui);
     }
 
     /// How many cells row `row` of a list has (none but in a chain row).
     fn cells(&self, gui: &Gui, vm: &ViewModel, tag: &str, row: usize) -> usize {
         self.view(gui, vm, tag)
-            .and_then(|(_, view)| Some(view?.rows.get(row)?.cells.len()))
+            .and_then(|(_, view)| Some(view?.row(row)?.cells.len()))
             .unwrap_or(0)
     }
 
@@ -3231,7 +3305,7 @@ impl Entry {
         let view = self.list_view(gui, vm, &tag);
         let is_section = |row: usize| {
             view.as_ref()
-                .and_then(|view| view.rows.get(row))
+                .and_then(|view| view.row(row))
                 .is_some_and(|row| row.section)
         };
         let fitted = self.fitted(gui, textures, vm, &tag);
@@ -3280,7 +3354,7 @@ impl Entry {
                     && cursor.row < shown
                     && view
                         .as_ref()
-                        .is_some_and(|view| (0..cursor.row).all(|i| view.rows[i].section))
+                        .is_some_and(|_| (0..cursor.row).all(is_section))
                 {
                     cursor.first = 0;
                 }
@@ -3873,7 +3947,7 @@ impl Entry {
         if row >= count {
             return None;
         }
-        let shown_row = view.as_ref().and_then(|view| view.rows.get(row));
+        let shown_row = view.as_ref().and_then(|view| view.row(row));
         if shown_row.is_some_and(|row| row.section) {
             return None;
         }
@@ -4028,20 +4102,21 @@ impl Entry {
                     .get(&control.tag)
                     .copied()
                     .unwrap_or(Cursor::default());
-                list.first = cursor.first.min(list.rows.len().saturating_sub(1));
+                let last = list.count().saturating_sub(1);
+                list.first = cursor.first.min(last);
                 list.follow &= !cursor.pinned;
-                let clamped_row = cursor.row.min(list.rows.len().saturating_sub(1));
-                let safe_row = if list.rows.get(clamped_row).is_some_and(|row| row.section) {
+                let clamped_row = cursor.row.min(last);
+                let safe_row = if list.row(clamped_row).is_some_and(|row| row.section) {
                     list.rows.iter().position(|row| !row.section)
                 } else {
-                    (!list.rows.is_empty()).then_some(clamped_row)
+                    (list.count() > 0).then_some(clamped_row)
                 };
                 let hover_at = if top && !self.nav {
                     self.hovered
                         .as_ref()
                         .filter(|hover| hover.tag == control.tag)
                         .and_then(|hover| hover.row)
-                        .filter(|(row, _)| list.rows.get(*row).is_none_or(|r| !r.section))
+                        .filter(|(row, _)| list.row(*row).is_none_or(|r| !r.section))
                 } else {
                     None
                 };

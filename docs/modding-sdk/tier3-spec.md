@@ -95,6 +95,20 @@ The hook functions are these:
 | `kjk_space_encounter` | space | Changes which ships a player finds at a point of interest. |
 | `kjk_space_generate` | space | Writes the star systems of a part of a galaxy. |
 
+The functions of the host that a module can call belong to capabilities. A module names each
+capability that it uses in `interfaces` under `[requires]`. `docs/WASM.md` lists the functions, and
+these guides explain what they are for.
+
+| Capability | Guide |
+|---|---|
+| `kjk.store@1`, `kjk.interop@1` | `docs/WASM.md`, "Values, events and services" |
+| `kjk.systems@1`, `kjk.economy@1`, `kjk.world@1` | `campaign.md` |
+| `kjk.faction@1` | `factions.md` |
+| `kjk.interact@1` | `interactions.md` |
+| `kjk.view_tables@1` | `screens.md` |
+| `kjk.vehicle@1` | this guide, "Vehicles" |
+| `kjk.space@1` | this guide, "Decisions about space" |
+
 Every module must also export `kjk_abi_version() -> u32`. The game runs
 modules that return any version from 3 (`mod_abi::wasm::ABI_VERSION_V3`)
 to 7 (`mod_abi::wasm::ABI_VERSION`). `mod_abi::export_io_buffer!()`

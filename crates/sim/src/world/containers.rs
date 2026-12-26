@@ -376,7 +376,8 @@ pub(super) fn containers(
             | Action::OrderHelm(_)
             | Action::OrderTravel(_)
             | Action::AnswerTrade { .. }
-            | Action::SkipTime { .. } => continue,
+            | Action::SkipTime { .. }
+            | Action::UseScreen(_) => continue,
         };
         if count == Some(0) {
             refuse(&mut notices, Notice::CannotUse);

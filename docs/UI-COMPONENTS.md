@@ -47,6 +47,16 @@ a new control goes"). The components are these.
   the game and resampled to the window's height. The screen effects are
   textures that kjk makes itself. A KOTOR campaign shows the blue render,
   and a KOTOR II campaign shows the brown one.
+- `list_table` shows a table of a mod in a KOTOR list box, such as
+  `saveload:LB_GAMES`. It works only in the screens of mods
+  (`ui/screens/*.toml`, `docs/modding-sdk/screens.md`). Its option `table`
+  is the name of the table. Its option `columns` is a list of 1 to 12
+  columns from left to right, such as
+  `[{ width = 3 }, { width = 1, align = "right" }]`. Each `width` is a
+  share of the sum of all widths. `align` is `left`, `center` or `right`,
+  and `left` is the default. The list box draws the rows. The code of the
+  mod gives the cells, which are texts, numbers and pictures. A row that
+  has not arrived from the host yet is empty.
 - `radial_wheel` draws a polar choice wheel driven by `UiDataBus` under
   `bind_prefix` (default `core.dialog`). Its options are `bind_prefix`,
   `slots` (2 to 8 wedges per page, default 6), `inner_radius`,

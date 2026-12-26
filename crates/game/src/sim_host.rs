@@ -1239,6 +1239,9 @@ struct Authority {
     last_mod_settings: std::collections::BTreeMap<String, String>,
     slowed: Slowed,
     view_clock: ViewClock,
+    /// The tick up to which the world goes on behind a screen that holds it, so that a mod can
+    /// answer what the player did on its own screen (`SCREEN_ANSWER_TICKS`).
+    answers_until: u64,
 }
 
 #[derive(Default)]
@@ -1840,6 +1843,7 @@ pub fn install(app: &mut World, setup: SimSetup) -> Result<(), String> {
             mod_setting_defaults,
             last_mod_settings,
             slowed: Slowed::default(),
+            answers_until: 0,
             view_clock,
         });
     }
@@ -1879,6 +1883,8 @@ pub(crate) struct PlayerInput<'w, 's> {
     aim: AimAssistParams<'w>,
     /// The seat of the player's character in a vehicle.
     vehicle: Option<Res<'w, crate::vehicle_use::VehicleUse>>,
+    /// The screen of a mod that is open.
+    mod_screens: Option<Res<'w, crate::mod_screens::ModScreens>>,
 }
 
 type AimAssistParams<'w> = (
@@ -1967,7 +1973,14 @@ impl PlayerInput<'_, '_> {
         let held = self.movie_up()
             || self.screens.as_ref().is_some_and(|open| open.0)
             || self.photo().is_some();
-        let grabbed = !self.movie_up() && grabbed(self.windows.iter());
+        // A screen of a mod can hide the cursor without letting it turn the camera.
+        let keeps_still = |screens: &crate::mod_screens::ModScreens| {
+            let (is_held, turns) = screens.holds_mouse(true);
+            is_held && !turns
+        };
+        let grabbed = !self.movie_up()
+            && !self.mod_screens.as_deref().is_some_and(keeps_still)
+            && grabbed(self.windows.iter());
         let actions = self
             .actions
             .as_deref()
@@ -2125,11 +2138,12 @@ pub(crate) fn grab_cursor(
     mut swallowed: ResMut<crate::swallow::Swallowed>,
     mut cursor_state: ResMut<CursorState>,
     mut windows: Query<&mut CursorOptions, With<PrimaryWindow>>,
-    (photo, overlay, mod_cursor, presented): (
+    (photo, overlay, mod_cursor, presented, mod_screens): (
         Option<Res<crate::photo_mode::PhotoMode>>,
         Option<Res<crate::reshade::Overlay>>,
         Option<Res<crate::view_mods::ModCursor>>,
         Option<Res<PresentedSnapshot>>,
+        Option<Res<crate::mod_screens::ModScreens>>,
     ),
 ) {
     if headless.0 {
@@ -2198,6 +2212,20 @@ pub(crate) fn grab_cursor(
             if cursor.grab_mode != grab || cursor.visible != shown {
                 cursor.grab_mode = grab;
                 cursor.visible = shown;
+            }
+        }
+        cursor_state.was_open = None;
+        return;
+    }
+    // The screen of a mod that hides the cursor (`ui::screen_files::Cursor`). Once it shows the
+    // cursor again, or closes, the cursor is decided from scratch.
+    let right_held = context.rmb_held;
+    let hides = |screens: &crate::mod_screens::ModScreens| screens.holds_mouse(right_held).0;
+    if open && mod_screens.as_deref().is_some_and(hides) {
+        for mut cursor in &mut windows {
+            if cursor.grab_mode != CursorGrabMode::Locked || cursor.visible {
+                cursor.grab_mode = CursorGrabMode::Locked;
+                cursor.visible = false;
             }
         }
         cursor_state.was_open = None;
@@ -3669,14 +3697,18 @@ const LIVE_SCREENS: [&str; 5] = [
     "loading",
 ];
 
+/// How many ticks the world goes on after the player did something on a screen of a mod that holds
+/// the world. The mod answers a question for rows in the same tick. What it asks for itself, such
+/// as a purchase, happens at the end of that tick, and it hears of the result one tick later. Four
+/// ticks are 32 ms.
+const SCREEN_ANSWER_TICKS: u64 = 4;
+
 /// Whether the screens open in `stack` hold the world. They do in a game
-/// played alone while any screen is open that is not in `LIVE_SCREENS`,
+/// played alone while any screen is open that is not in `LIVE_SCREENS` and
+/// is no screen of a mod that lets the world go on (`Screen::is_live`),
 /// and never in a game others can join (`hosting`).
 pub(crate) fn menu_holds_world(hosting: bool, stack: &ui::screen::Stack) -> bool {
-    !hosting
-        && stack
-            .screens()
-            .any(|screen| !LIVE_SCREENS.contains(&screen.0))
+    !hosting && stack.holds_world(&LIVE_SCREENS)
 }
 
 struct Ingested {
@@ -4225,6 +4257,9 @@ fn advance(
     // reaches it while a break holds.
     if let Some(outgoing) = outgoing.as_deref_mut() {
         for action in outgoing.0.drain(..) {
+            if matches!(action, sim::action::Action::UseScreen(_)) {
+                authority.answers_until = authority.last.tick + SCREEN_ANSWER_TICKS;
+            }
             authority.solo.act(action);
         }
     }
@@ -4249,7 +4284,8 @@ fn advance(
         && ui
             .as_deref()
             .is_some_and(|ui| menu_holds_world(authority.solo.hosting(), &ui.stack));
-    let action_waiting = authority.solo.action_waiting();
+    let action_waiting = authority.solo.action_waiting()
+        || menu_shown && authority.last.tick < authority.answers_until;
     let menu_up = menu_shown && !action_waiting;
     let menu_hushed = menu_hush.step(menu_shown, action_waiting);
     let unseen = picture

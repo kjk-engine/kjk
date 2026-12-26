@@ -12,6 +12,7 @@ use crate::cold_cx::KvValue;
 use crate::craft::{CraftRequest, Crafts};
 use crate::faction::{FactionRequest, Factions, Regard};
 use crate::interact::{ActorState, Hold, InteractRequest};
+use crate::screens::ScreenRequest;
 use crate::{CellId, InternId, SimId, UniverseId};
 
 /// The most changes that one mod can ask for in one tick.
@@ -175,6 +176,8 @@ pub enum Request {
     Faction(FactionRequest),
     /// Something happens to a character, such as a move that two of them do together.
     Interact(InteractRequest),
+    /// A player sees a screen of a mod, or something new on it.
+    Screen(ScreenRequest),
 }
 
 /// A request with the mod that made it.
@@ -246,6 +249,10 @@ pub trait Campaign {
     /// Whether `who` sees `other` now, by the rules of the game for awareness and stealth.
     fn has_noticed(&self, _who: SimId, _other: SimId) -> bool {
         false
+    }
+    /// The characters whose players have this screen open, with what it is about.
+    fn viewers(&self, _screen: &str) -> Vec<(SimId, Option<SimId>)> {
+        Vec::new()
     }
 }
 

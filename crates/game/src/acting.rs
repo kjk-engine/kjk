@@ -106,9 +106,11 @@ pub fn clips() -> impl Iterator<Item = (u16, &'static str)> {
 
 /// Whether `animation` plays its clip once to its end, whatever its time:
 /// a fire-and-forget constant or an engine clip below
-/// `creature::LOOPED`; the rest loop for their time.
+/// `creature::LOOPED`, or an animation of a mod that does not loop; the rest
+/// loop for their time.
 fn plays_once(animation: u16) -> bool {
     (FIRE_AND_FORGET..asset_odyssey::creature::LOOPED).contains(&animation)
+        || kjk_anim::plays_once(animation)
 }
 
 /// How long (ms) a body shows `acting`, a clip of `length` with its
@@ -177,8 +179,8 @@ pub fn or_talk(
 const SIT_CHAIR: u16 = 36;
 
 /// What a character in the seat of a vehicle plays: the clip of `bound` with the
-/// name `pose`. The clips are those that scripts can play and those of
-/// `animations.2da`, so a mod adds a pose as a row of that table.
+/// name `pose`. The clips are those that scripts can play, those of
+/// `animations.2da`, and the animations of mods by their ids.
 pub fn riding(bound: &Bound, pose: &str) -> Acting {
     let named = bound
         .iter()

@@ -429,7 +429,8 @@ record! {
         /// Which way the character looks, in degrees to the left of forward.
         facing_deg: f32 = 0.0,
         /// The animation of a character in the seat: the name of a row of
-        /// `animations.2da`. A character whose model lacks it sits as on a chair.
+        /// `animations.2da`, or the id of an animation of a mod, such as `my_mod:anim/sit`. A
+        /// character whose model lacks it sits as on a chair.
         pose: Option<String> = None,
         /// What the character's hands and feet hold on to.
         ik: GripRecord = GripRecord { hands: Vec::new(), feet: Vec::new() },

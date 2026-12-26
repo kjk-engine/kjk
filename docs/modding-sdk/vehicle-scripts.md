@@ -129,6 +129,15 @@ while nobody sits there. A large ship does not need a character for each of its 
 | `SetCrewSkill(oVehicle, sSeat, nSkill)` | Says how good this crew member is, from 0 to 255. It counts like Dexterity modifier and Awareness for one who fires guns, and like Repair for one who repairs. A seat without such a crew member gets one. -1 stands for what the record of the seat says. |
 | `GetCrewSkill(oVehicle, sSeat)` | How good this crew member is. It is -1 when the seat has none. |
 
+### Screens of mods
+
+| Function | What it does |
+|---|---|
+| `OpenModScreen(oPlayer, sScreen, oAbout)` | The player of the character `oPlayer` sees the screen `sScreen` of a mod, for example `"my-mod:market"`. The mod gets `oAbout` with everything that the player does there. Without it this is the object that runs the script, such as a computer. |
+| `CloseModScreen(oPlayer)` | Closes the screen of a mod that this player has open. |
+
+`screens.md` describes how a mod makes a screen.
+
 ### AI pilots
 
 | Function | What it does |

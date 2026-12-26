@@ -64,6 +64,9 @@ pub struct Level {
     /// The records of the factions (`with_faction_records`). They are not in the digest of the
     /// level, for the same reason as `mods`.
     pub(super) faction_records: Arc<faction_api::FactionCatalog>,
+    /// The animations of mods (`with_animations`). They are not in the digest of the level, for
+    /// the same reason as `mods`.
+    pub(super) animations: Arc<kjk_anim::AnimCatalog>,
     /// The star systems (`with_universe`). They are not in the digest of the
     /// level, for the same reason as `mods`.
     pub(super) universe: Arc<space_api::UniverseCatalog>,
@@ -211,6 +214,7 @@ impl Level {
             stage_plugins: None,
             vehicles: Arc::default(),
             faction_records: Arc::default(),
+            animations: Arc::default(),
             universe: Arc::default(),
             crafts: Arc::new([]),
             kind: CellKind::Module,
@@ -239,6 +243,16 @@ impl Level {
     /// The records of the factions that worlds built in this level know.
     pub fn faction_records(&self) -> &Arc<faction_api::FactionCatalog> {
         &self.faction_records
+    }
+
+    /// This level with the animations that mods add to characters. A level has none otherwise.
+    pub fn with_animations(self, animations: Arc<kjk_anim::AnimCatalog>) -> Level {
+        Level { animations, ..self }
+    }
+
+    /// The animations of mods that characters in this level can play.
+    pub fn animations(&self) -> &Arc<kjk_anim::AnimCatalog> {
+        &self.animations
     }
 
     /// This level with the star systems in `universe`. A level has none

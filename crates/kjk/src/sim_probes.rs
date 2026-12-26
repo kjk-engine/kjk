@@ -99,6 +99,7 @@ const GROUPS: &[Group] = &[
     ("dlss5 readiness", kjk_game::exposure::probes),
     ("stance sets table", kjk_game::stance_sets::probes),
     ("flinch", kjk_game::acting::flinch_probes),
+    ("animations of mods", kjk_game::mod_anim_probes::probes),
     ("kept on", kjk_game::acting::kept_probes),
     ("creature_attack", kjk_game::acting::attack_probes),
     ("baton swing view", kjk_game::acting::baton_swing_probes),
@@ -415,6 +416,10 @@ const GROUPS: &[Group] = &[
     ("mod campaigns", crate::mod_event_probes::campaigns),
     ("mod factions", crate::mod_event_probes::factions),
     ("mod interactions", crate::mod_event_probes::interactions),
+    ("mod screens", crate::mod_event_probes::screens),
+    #[cfg(feature = "wasm-mods")]
+    ("mod screens in the game", kjk_game::mod_screen_probes::probes),
+    ("fifty mods", crate::mod_event_probes::fifty),
     ("mod vehicles", crate::mod_event_probes::vehicles),
     ("power registry", crate::power_registry_probes::probes),
     ("saber styles", crate::saber_styles_probes::probes),

@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use sim_core::campaign::{Good, Leg, MOST_LEGS, MOST_MONEY, Owner, PurseId, Trade};
+use sim_core::screens::NO_ID;
 use sim_core::{InternId, SimId, UniverseId};
 
 use crate::inventory::{CREDITS, Catalog, PARTY};
@@ -115,6 +116,8 @@ pub mod refusals {
     pub const SIGHT: Refusal = "sight";
     /// There is no animation with this name.
     pub const ANIMATION: Refusal = "animation";
+    /// No player plays the character now.
+    pub const PLAYER: Refusal = "player";
 
     /// A sentence for the log of the scripts, for the refusals of what they ask about vehicles.
     pub fn explained(why: Refusal) -> &'static str {
@@ -132,6 +135,7 @@ pub mod refusals {
             TOO_FAR => "The ship is too far away.",
             NO_WAY => "No way leads there.",
             NO_DRIVE => "The ship has no jump drive that works.",
+            PLAYER => "No player plays the character now.",
             _ => "It is not possible now.",
         }
     }
@@ -159,6 +163,17 @@ pub struct ModCampaign {
     pub waits: BTreeMap<u8, Wait>,
     /// What the campaign knows about factions beside the games' own table.
     pub factions: Arc<FactionLedger>,
+    /// The screens of mods that players have open, by the seats of the players.
+    pub screens: BTreeMap<u8, OpenScreen>,
+}
+
+/// A screen of a mod that a player has open.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenScreen {
+    /// Its name with the mod in front, such as `my-mod:market_terminal`.
+    pub screen: String,
+    /// What it is about, such as the terminal that the player used.
+    pub about: Option<SimId>,
 }
 
 /// A player with credits of their own.
@@ -246,6 +261,12 @@ impl ModCampaign {
             out.u64(wait.until_ms);
         }
         self.factions.encode(out);
+        out.u8(self.screens.len() as u8);
+        for (seat, open) in &self.screens {
+            out.u8(*seat);
+            out.string(&open.screen);
+            out.u32(open.about.map_or(NO_ID, |about| about.0));
+        }
     }
 
     pub(crate) fn decode(input: &mut Reader) -> Result<Self, DecodeError> {
@@ -272,6 +293,7 @@ impl ModCampaign {
         let trades = (0..input.u32()?)
             .map(|_| Ok((input.u64()?, HeldTrade::decode(input)?)))
             .collect::<Result<_, DecodeError>>()?;
+        let is_new = input.since(crate::since::snapshot::M5_SPACE_VEHICLES_SHIPS);
         Ok(Self {
             skipped_ms,
             players,
@@ -287,9 +309,19 @@ impl ModCampaign {
                     Ok((seat, Wait { seconds, until_ms }))
                 })
                 .collect::<Result<_, DecodeError>>()?,
-            factions: match input.since(crate::since::snapshot::M5_SPACE_VEHICLES_SHIPS) {
+            factions: match is_new {
                 true => Arc::new(FactionLedger::decode(input)?),
                 false => Arc::default(),
+            },
+            screens: match is_new {
+                true => (0..input.u8()?)
+                    .map(|_| {
+                        let (seat, screen) = (input.u8()?, input.string()?);
+                        let about = Some(SimId(input.u32()?)).filter(|about| about.0 != NO_ID);
+                        Ok((seat, OpenScreen { screen, about }))
+                    })
+                    .collect::<Result<_, DecodeError>>()?,
+                false => BTreeMap::new(),
             },
         })
     }

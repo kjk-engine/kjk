@@ -22,6 +22,7 @@ mod lobby;
 mod map_page;
 mod menus;
 mod minimap;
+mod mod_screen;
 mod own_fields;
 mod paint;
 mod party;
@@ -121,6 +122,7 @@ pub fn all() -> Vec<Check> {
     checks.extend(console::all());
     checks.extend(debug_character::all());
     checks.extend(galaxy::all());
+    checks.extend(mod_screen::all());
     checks.extend(party::all());
     checks.extend(party::first_focus());
     checks.extend(portraits::all());

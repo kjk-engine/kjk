@@ -52,10 +52,14 @@ mod pazaak;
 pub mod portraits;
 pub mod recording_source;
 pub mod rows;
+#[cfg(feature = "probes")]
+pub mod screen_probes;
 mod sheets;
 mod sim_bounds;
 #[cfg(feature = "probes")]
 pub mod takedown_probes;
+#[cfg(feature = "probes")]
+pub mod throng_probes;
 pub mod view_rig;
 pub mod view_vehicles;
 pub mod workshop;

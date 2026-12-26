@@ -35,8 +35,8 @@ options. The text of the prompt is in `ui/mipc28x6.toml`, so change it there too
 - `view_wasm/src/lib.rs` reads the characters near the player and writes the key
   `mod:stealth-takedown:is_ready`. The layout in `ui/` shows the prompt while the key is true. In
   co-op it runs on the computer of each player.
-
-The two animations are from Jedi Academy.
+- `records/moves.rec.toml` has the two animations of the move. They are text, so a change needs no
+  other program. `docs/modding-sdk/animations.md` is the guide for them.
 
 The guide is in `docs/modding-sdk/interactions.md`. Build the modules with
 `kjk mod build samples/mods/stealth-takedown`, and add the folder to a profile.

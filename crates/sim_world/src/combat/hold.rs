@@ -16,9 +16,6 @@ pub struct ActorLock {
     pub partner: Option<SimId>,
     pub since_ms: u64,
     pub until_ms: u64,
-    /// The animation of a mod that the character plays (`InternId::of` its name). An animation of
-    /// the game plays as those of scripts do.
-    pub clip: Option<InternId>,
     /// `sim_core::interact::hold_flags`.
     pub flags: u16,
     /// The character does the move. The other one is the one that it is done to.
@@ -57,7 +54,6 @@ impl ActorLock {
         out.u32(self.partner.map_or(u32::MAX, |partner| partner.0));
         out.u64(self.since_ms);
         out.u64(self.until_ms);
-        out.u64(self.clip.map_or(0, |clip| clip.0));
         out.u16(self.flags | if self.leads { LEADS } else { 0 });
     }
 
@@ -65,7 +61,6 @@ impl ActorLock {
         let of_mod = InternId(input.u64()?);
         let partner = Some(input.u32()?).filter(|partner| *partner != u32::MAX);
         let (since_ms, until_ms) = (input.u64()?, input.u64()?);
-        let clip = Some(input.u64()?).filter(|clip| *clip != 0);
         let at = input.at();
         let code = input.u16()?;
         let flags = code & !LEADS;
@@ -77,7 +72,6 @@ impl ActorLock {
             partner: partner.map(SimId),
             since_ms,
             until_ms,
-            clip: clip.map(InternId),
             flags,
             leads: code & LEADS != 0,
         })

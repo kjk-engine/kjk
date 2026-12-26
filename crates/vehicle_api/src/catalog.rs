@@ -1373,6 +1373,26 @@ impl VehicleCatalog {
         errors
     }
 
+    /// The seats whose pose is an animation of a mod that does not exist. `has` says whether there
+    /// is an animation with this id. The name of an animation of the game has no colon.
+    pub fn unknown_poses(&self, has: impl Fn(&str) -> bool) -> Vec<CatalogError> {
+        let seats = self.vehicles.values().flat_map(|vehicle| {
+            let poses =
+                (vehicle.seats.iter()).filter_map(|seat| Some((seat, seat.record.pose.as_ref()?)));
+            poses.map(move |(seat, pose)| (vehicle, seat, pose))
+        });
+        let unknown = seats.filter(|(_, _, pose)| pose.contains(':') && !has(pose));
+        unknown
+            .map(|(vehicle, seat, pose)| CatalogError {
+                record: vehicle.name.clone(),
+                field: FieldError::new(
+                    join(&join("seats", &seat.name), "pose"),
+                    format!("there is no animation record `{pose}`"),
+                ),
+            })
+            .collect()
+    }
+
     /// A new `vehicle` that stands still at `body`, with nobody in it and the
     /// parts of its record. `number` gives each part its permanent number.
     pub fn new_craft(

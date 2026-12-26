@@ -17,6 +17,7 @@ mod interact;
 pub mod limits;
 mod live;
 pub mod module;
+mod screens;
 
 pub use binary::{Binary, MOST_BINARY_BYTES};
 pub use bridge::{

@@ -1,8 +1,10 @@
 //! Runs the checks of what mods hear and tell each other alone, without the game. The arguments
 //! are the folder with the built modules of `samples/mods/bounty-prices`,
 //! `samples/mods/dynamic-economy` and `samples/mods/stealth-takedown`, and the guests `relay`,
-//! `broker`, `arbiter` and `warden`:
+//! `broker`, `arbiter`, `warden`, `usher`, `throng` and `painter`:
 //! `cargo run --release -p session --features probes --example interop -- FOLDER`
+//!
+//! With the name of a group after the folder, such as `screens`, only that group runs.
 //!
 //! What the checks say is equal on every system. With `KJK_INTEROP_DIGESTS` it is also written
 //! into that file, so that the workflow `wasm-determinism` can compare the systems.
@@ -23,23 +25,39 @@ fn main() -> ExitCode {
         broker: folder.join("broker.wasm"),
         arbiter: folder.join("arbiter.wasm"),
         warden: folder.join("warden.wasm"),
+        usher: folder.join("usher.wasm"),
+        throng: folder.join("throng.wasm"),
+        painter: folder.join("painter.wasm"),
         economy: folder.join("dynamic_economy.wasm"),
     };
-    let mut checks = session::interop_probes::probes(&modules);
-    checks.extend(session::campaign_probes::probes(&modules));
-    checks.extend(session::faction_probes::probes(&modules));
-    checks.extend(session::interact_probes::probes(&modules));
     let takedown = session::takedown_probes::Modules {
         rules: folder.join("stealth_takedown.wasm"),
         view: folder.join("stealth_takedown_view.wasm"),
     };
-    checks.extend(session::takedown_probes::probes(&takedown, |level| {
-        level.with_combat_modes(combat_builtin::combat_modes())
-    }));
-    // What mods do with a campaign and with characters, with mods of native code.
-    checks.extend(sim::mod_probes::probes());
-    checks.extend(sim::interact_probes::probes());
-    for (name, result) in checks {
+    let takedowns = || {
+        session::takedown_probes::probes(&takedown, |level| {
+            level.with_combat_modes(combat_builtin::combat_modes())
+        })
+    };
+    let groups: [(&str, &dyn Fn() -> sim::probe::Checks); 10] = [
+        ("events", &|| session::interop_probes::probes(&modules)),
+        ("campaigns", &|| session::campaign_probes::probes(&modules)),
+        ("factions", &|| session::faction_probes::probes(&modules)),
+        ("interactions", &|| {
+            session::interact_probes::probes(&modules)
+        }),
+        ("screens", &|| session::screen_probes::probes(&modules)),
+        ("fifty", &|| session::throng_probes::probes(&modules)),
+        ("takedowns", &takedowns),
+        // What mods do with a campaign and with characters, with mods of native code.
+        ("native campaigns", &sim::mod_probes::probes),
+        ("native interactions", &sim::interact_probes::probes),
+        ("native screens", &sim::screen_probes::probes),
+    ];
+    let only = std::env::args().nth(2);
+    let is_wanted = |name: &str| only.as_deref().is_none_or(|only| only == name);
+    let wanted = groups.iter().filter(|(name, _)| is_wanted(name));
+    for (name, result) in wanted.flat_map(|(_, probes)| probes()) {
         let (word, said) = match &result {
             Ok(said) => ("pass", said),
             Err(why) => ("FAIL", why),
@@ -47,6 +65,13 @@ fn main() -> ExitCode {
         println!("  {word}  {name}: {said}");
         all += &format!("{word} {name}: {said}\n");
         passed &= result.is_ok();
+    }
+    if only.is_some() {
+        return if passed {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        };
     }
     // A time is different in each run, so it is no part of what the systems compare.
     match session::campaign_probes::cost_of_scan(&modules) {

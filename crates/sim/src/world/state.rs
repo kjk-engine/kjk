@@ -442,6 +442,7 @@ impl SimWorld {
         world.init_resource::<super::mod_actors::ActorTallies>();
         world.init_resource::<super::mod_campaign::ModRequests>();
         world.init_resource::<super::mod_factions::Worked>();
+        world.init_resource::<super::mod_screens::Sent>();
         world.init_resource::<super::mod_factions::CraftAttacks>();
         world.init_resource::<crate::events::EventTallies>();
         world.init_resource::<crate::events::KeptEvents>();
@@ -637,12 +638,14 @@ impl SimWorld {
     /// `Save::world_with_policy`), never by `from_snapshot_with_rules`,
     /// `restore_from`, late join, resync, rollback, or replays:
     /// - Drops every mod component row whose lifetime is `area`.
+    /// - Closes the screens of mods, because no player sees one after a load.
     /// - While `rules.kotor` is replaced, ends any active pause and clears
     ///   `ModPauseState`. Real-time mode leaves any saved pause intact.
     pub fn after_save_load(&mut self) {
         self.world
             .resource_mut::<crate::components::ModComponentTables>()
             .drop_area_rows();
+        super::mod_screens::close_all(&mut self.world);
         if self
             .active_sim_modes()
             .replaced(crate::hooks::ModeCaps::RULES_KOTOR)
@@ -858,8 +861,9 @@ impl SimWorld {
         self.world.resource_mut::<scripts::Scripts>().is_watched = on;
     }
 
-    /// The events since the last call, in the order in which the mods got them. A host that
-    /// keeps events should take them every tick.
+    /// The events since the last call. Those of the engine in one tick come first, in the order in
+    /// which they happened, and then those of the mods. A host that keeps events should take them
+    /// every tick.
     pub fn take_mod_events(&mut self) -> Vec<sim_core::cold_cx::DeferredModEvent> {
         let mut kept = self.world.resource_mut::<crate::events::KeptEvents>();
         kept.0.as_mut().map(std::mem::take).unwrap_or_else(Vec::new)
@@ -2110,8 +2114,28 @@ pub(super) fn moment(world: &World) -> sim_core::cold_cx::Moment {
 /// Authority-only lossless `ModEventBus` dispatch stage (`Stage::ModEvents`, PR 4.5). At its end
 /// the changes happen that the hooks of the tick asked for.
 fn mod_events(world: &mut World) {
+    super::mod_screens::obey(world);
     super::craft_hooks::run(world);
     super::mod_actors::run(world);
+    tell_mods(world);
+    super::mod_prices::quote_prices(world);
+    settle_mods(world);
+    super::mod_interact::keep_up(world);
+}
+
+/// While a break holds, a player can still use the screen of a mod. The mod hears of it in the
+/// same step and can answer. No time passes, and nothing else that mods do on their own runs.
+pub(super) fn paused_screens(world: &mut World) {
+    if !super::mod_screens::is_used(world) {
+        return;
+    }
+    super::mod_screens::obey(world);
+    tell_mods(world);
+    settle_mods(world);
+}
+
+/// The mods hear the events of the tick.
+fn tell_mods(world: &mut World) {
     let mut told = std::mem::take(&mut world.resource_mut::<scripts::Scripts>().told);
     if world.resource::<super::craft_news::CraftNews>().is_heard() {
         told.extend(super::craft_news::events(world));
@@ -2121,15 +2145,19 @@ fn mod_events(world: &mut World) {
         let moment = moment(world);
         let mut pending = world.resource_mut::<crate::kv::DeferredModEvents>();
         let mut pending = std::mem::take(&mut pending.0);
-        let is_kept = world.resource::<crate::events::KeptEvents>().0.is_some();
+        let mut kept = std::mem::take(&mut *world.resource_mut::<crate::events::KeptEvents>());
         let hooks = world.resource::<crate::hooks::Hooks>();
-        crate::events::announce(&mut pending, hooks, is_kept, told, moment);
+        crate::events::announce(&mut pending, hooks, &mut kept, told, moment);
         world.resource_mut::<crate::kv::DeferredModEvents>().0 = pending;
+        *world.resource_mut::<crate::events::KeptEvents>() = kept;
     }
     if !(world.resource::<crate::kv::DeferredModEvents>().0).is_empty() {
         hear_events(world);
     }
-    super::mod_prices::quote_prices(world);
+}
+
+/// The changes happen that the mods asked for in this tick.
+fn settle_mods(world: &mut World) {
     super::mod_campaign::hand_out(world);
     let requests = &world.resource::<super::mod_campaign::ModRequests>().0;
     if !requests.is_empty() || super::mod_campaign::has_late(world) {
@@ -2138,7 +2166,6 @@ fn mod_events(world: &mut World) {
     if super::mod_factions::has_work(world) {
         super::mod_factions::finish(world);
     }
-    super::mod_interact::keep_up(world);
 }
 
 /// Gives the events that wait to the mods.

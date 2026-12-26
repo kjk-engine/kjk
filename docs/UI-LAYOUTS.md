@@ -333,6 +333,10 @@ how it reads. A new field is an entry there, a field of
   HUD layout with the free cursor resolves that mod's assigned index,
   action tag, and pause rule and sends `Action::Mod` with an empty
   payload. Undeclared inputs are ignored with a warning.
+- `on_press = "@screen:press"` and `on_press = "@screen:press:<number>"`
+  work in the screens of mods (`docs/modding-sdk/screens.md`). The mod
+  hears which control the player pressed, with the number or with 0.
+  `on_press = "@screen:close"` closes the screen.
 - `bind_icon` and `bind_pos` bind a control to icon and screen-position keys
   on the runtime UI data bus (`mod:<mod_id>:<key>`). `bind_icon` sets the
   control's icon texture from an `Icon` value, and `bind_pos` moves and

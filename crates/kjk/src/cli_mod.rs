@@ -328,6 +328,9 @@ pub enum ModCommand {
         #[arg(long = "json", conflicts_with = "format")]
         json: bool,
     },
+    /// Lists every event of a recorded game, such as who died, who took off and what a mod
+    /// changed. The game is replayed for it, so the list has no gaps.
+    Audit(crate::cli_mod_audit::AuditArgs),
     /// Write the schema of the records of vehicles and star systems, from which an
     /// editor shows the fields of a record and marks mistakes.
     Schemas {
@@ -666,6 +669,22 @@ pub(crate) fn run(cmd: ModCommand, profile: Option<&Path>) -> ExitCode {
                 Ok(text) => (ExitCode::SUCCESS, json, text),
                 Err(text) => (ExitCode::from(2), false, text),
             }
+        }
+        ModCommand::Audit(args) => {
+            let loaded = match crate::cli_profile::load_flag(profile) {
+                Ok(loaded) => loaded,
+                Err(code) => return code,
+            };
+            return match crate::cli_mod_audit::run(&args, loaded.as_ref()) {
+                Ok(said) => {
+                    eprintln!("{said}");
+                    ExitCode::SUCCESS
+                }
+                Err(why) => {
+                    eprintln!("{why}");
+                    ExitCode::FAILURE
+                }
+            };
         }
         ModCommand::Schemas { dir } => match crate::cli_mod_records::write_schemas(&dir) {
             Ok(text) => (ExitCode::SUCCESS, false, text),
@@ -1871,9 +1890,10 @@ fn check_profile(
 }
 
 /// Reads `ui/tokens.json` and the `ui/*.toml` layout files of `mods` (Phase
-/// 3.5). The tokens of a later mod replace those of an earlier one, and every
-/// layout has to fit the tokens. Returns how many layouts there are. `broken`
-/// gets every file that kjk cannot use.
+/// 3.5), and the screens of the mods in `ui/screens/*.toml`. The tokens of a
+/// later mod replace those of an earlier one, and every layout has to fit the
+/// tokens. Returns how many layouts and screens there are. `broken` gets every
+/// file that kjk cannot use.
 fn ui_read(
     mods: &[(&ModManifest, &Path)],
     warnings: &mut Vec<String>,
@@ -1965,7 +1985,19 @@ fn ui_read(
             let label = format!("{}/ui/{file_name}", manifest.id);
             ui::layout_files::parse(&label, &text, &layout_tokens).map(drop)
         });
-        let parsed = parsed.filter(|read| !read.as_ref().is_err_and(|error| from_tokens(error)));
+        let mut parsed: Vec<Result<(), String>> = parsed.collect();
+        let screens = files.iter().filter(|rel| is_in_screens(rel));
+        parsed.extend(screens.map(|rel| screen_read(manifest, source, rel, &layout_tokens)));
+        if files.iter().any(|rel| is_in_screens(rel)) && !shows_screens(manifest) {
+            warnings.push(format!(
+                "{}: the mod has a screen in `ui/screens/`, but `[requires].interfaces` does not name `{}`, so its code cannot open the screen or fill its tables",
+                manifest.id,
+                mod_abi::screens::SCREENS_CAPABILITY
+            ));
+        }
+        let parsed = parsed
+            .into_iter()
+            .filter(|read| !read.as_ref().is_err_and(|error| from_tokens(error)));
         layout_count += broken.keep(level_data::every(parsed)).len();
     }
     for (surface, replacers) in &surface_replacers {
@@ -1994,6 +2026,50 @@ fn ui_read(
         }
     }
     layout_count
+}
+
+/// Whether the file `rel` of a mod is one of its screens.
+fn is_in_screens(rel: &str) -> bool {
+    let is_toml = rel.to_ascii_lowercase().ends_with(".toml");
+    is_toml && rel.starts_with(ui::screen_files::FOLDER)
+}
+
+/// Whether the mod may open screens and fill their tables.
+fn shows_screens(manifest: &ModManifest) -> bool {
+    (manifest.requires_interfaces.iter())
+        .chain(&manifest.optional_requires_interfaces)
+        .any(|named| named == mod_abi::screens::SCREENS_CAPABILITY)
+}
+
+/// Reads the screen in the file `rel` of a mod, and looks whether the mod has the input that
+/// opens it.
+fn screen_read(
+    manifest: &ModManifest,
+    source: &record::ModSource,
+    rel: &str,
+    tokens: &ui::layout_files::Tokens,
+) -> Result<(), String> {
+    let label = format!("{}/{rel}", manifest.id);
+    let name = ui::screen_files::name_of_file(rel).ok_or_else(|| {
+        format!(
+            "{label}: the name of a screen has 1 to {} small letters, digits, `_`, `-` and `.`",
+            mod_abi::screens::MOST_NAME_BYTES
+        )
+    })?;
+    let text = source
+        .read_to_string(rel, MAX_ENTRY_UNCOMPRESSED as u64)
+        .map_err(|why| format!("{}: read {rel}: {why}", manifest.id))?;
+    let screen = ui::screen_files::parse((&manifest.id, name), &label, &text, tokens)?;
+    let Some(input) = screen.open_input else {
+        return Ok(());
+    };
+    let is_there = (manifest.inputs.iter()).any(|spec| spec.id.eq_ignore_ascii_case(&input));
+    match is_there {
+        true => Ok(()),
+        false => Err(format!(
+            "{label}: [screen]: `open_input` is \"{input}\", but `mod.toml` has no `[inputs.{input}]`"
+        )),
+    }
 }
 
 /// Validates `[inputs.<id>]` declarations across `mods`: default key binding

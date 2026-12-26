@@ -423,6 +423,24 @@ their periods too late 250 times. In the 2,500 steps, 1.25 million turns of
 parts, looks of sensors and questions about hits were left out. The game went
 on without them, as the guide for modders says.
 
+### Fifty mods with factions and characters
+
+A second check loads 50 mods that all change the same faction
+(`kjk sim probes --only "fifty mods"`). 20 of them have only records, 10 have a
+script too, and 20 have a module. Each module works for every character of an
+area with 46 characters. In each of 20 rounds, the 20 modules ask for a move of
+the same two characters.
+
+- The 50 mods have 100 records. 95 conflicts were found, and each of them
+  names both mods.
+- In each round one mod got the two characters. The other 380 requests were
+  refused, and each mod was told so.
+- No event was lost and no mod went wrong.
+- The modules used at most 849,678 fuel in one tick. The limit is 1,300,000.
+- The function for characters ran 247 to 303 times for a mod. 664,516 turns were
+  left out because of the limit for a tick.
+- A second run ended with the same hash.
+
 The same battle needed 0.969 ms in a step at first. The host then gathered the
 ships again for each mod that asked for them. Now it gathers them once for all
 mods.

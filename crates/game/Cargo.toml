@@ -33,6 +33,7 @@ record.workspace = true
 vehicle_api.workspace = true
 faction_api.workspace = true
 faction_builtin.workspace = true
+kjk_anim.workspace = true
 vehicle_builtin.workspace = true
 space_api.workspace = true
 space_builtin.workspace = true

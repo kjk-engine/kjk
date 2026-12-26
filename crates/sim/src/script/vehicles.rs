@@ -14,6 +14,7 @@ use sim_core::craft::{
     craft_state, order, part_state, seat_state,
 };
 use sim_core::hooks::NO_ID;
+use sim_core::screens::{ScreenRequest, screen_parts};
 use sim_core::{CraftPos, InternId, SimId};
 
 use super::Change;
@@ -154,11 +155,36 @@ pub(super) fn call(
             }
         }));
     }
-    let done = change(name, engine, caller, args)?;
+    let done = screen(name, engine, args).or_else(|| change(name, engine, caller, args))?;
     if let Err(why) = done {
         engine.trace(&format!("{name}: {why}"));
     }
     Some(Value::Int(0))
+}
+
+/// The routines for the screens of mods.
+fn screen(name: &str, engine: &mut Engine, args: &[Value]) -> Option<Result<(), String>> {
+    let who = SimId(object(args, 0).0);
+    let request = match name {
+        "OpenModScreen" => {
+            let screen = text(args, 1);
+            if screen_parts(screen).is_none() {
+                return Some(Err(format!(
+                    "{screen:?} is no name of a screen, such as \"my-mod:market\""
+                )));
+            }
+            let about = Some(SimId(object(args, 2).0)).filter(|about| about.0 != NO_ID);
+            ScreenRequest::Open {
+                who,
+                screen: screen.to_string(),
+                about,
+            }
+        }
+        "CloseModScreen" => ScreenRequest::Close { who },
+        _ => return None,
+    };
+    engine.out.screens.push(request);
+    Some(Ok(()))
 }
 
 /// The routines that only read.

@@ -1,7 +1,7 @@
 // kjk_vehicles
 //
-// The functions that kjk adds to NWScript for vehicles, for ships in space and for the
-// journeys of ships. A script gets them with this line:
+// The functions that kjk adds to NWScript for vehicles, for ships in space, for the journeys of
+// ships and for the screens of mods. A script gets them with this line:
 //
 //     #include "kjk_vehicles"
 //
@@ -241,3 +241,11 @@ void SetCrewSkill(object oVehicle, string sSeat, int nSkill);
 
 // How good the crew member without a body in a seat is. It is -1 when the seat has none.
 int GetCrewSkill(object oVehicle, string sSeat);
+
+// The player of the character oPlayer sees a screen of a mod. sScreen has the id of the mod in
+// front of the name of the screen, for example "my-mod:market". The mod gets oAbout with
+// everything that the player does there. In the script of a placeable it is the placeable.
+void OpenModScreen(object oPlayer, string sScreen, object oAbout = OBJECT_SELF);
+
+// The screen of a mod closes that the player of oPlayer has open.
+void CloseModScreen(object oPlayer);

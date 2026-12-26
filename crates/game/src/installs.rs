@@ -795,6 +795,7 @@ struct Content {
     vehicles: Arc<vehicle_api::VehicleCatalog>,
     universe: Arc<space_api::UniverseCatalog>,
     factions: Arc<faction_api::FactionCatalog>,
+    animations: Arc<kjk_anim::AnimCatalog>,
 }
 
 fn catalogue(records: &record::ContentRecords, plugins: &Plugins) -> Result<Content, String> {
@@ -805,10 +806,12 @@ fn catalogue(records: &record::ContentRecords, plugins: &Plugins) -> Result<Cont
     let universe = space_builtin::catalog(records, &vehicles, &plugins.space, &kept);
     let universe = universe.map_err(says)?;
     let factions = faction_builtin::catalog(records).map_err(says)?;
+    let animations = record::animations(records).map_err(says)?;
     Ok(Content {
         vehicles: Arc::new(vehicles),
         universe: Arc::new(universe),
         factions: Arc::new(factions),
+        animations: Arc::new(animations),
     })
 }
 
@@ -1993,6 +1996,7 @@ impl Install {
                 base.mod_names = Arc::new(vfs::resolver::ModNames {
                     creatures: self.interop.campaign.creatures(),
                     scripts: self.vehicles().scripts(),
+                    animations: self.animations(),
                 });
                 log_streams(self.game, &self.notes, base);
                 if self.game == Game::Kotor1 {
@@ -2019,10 +2023,22 @@ impl Install {
                 {
                     res = res.with_layer(layer);
                 }
-                Ok(res)
+                Ok(self.with_animations(res))
             }
-            None => Ok(base.clone()),
+            None => Ok(self.with_animations(base.clone())),
         }
+    }
+
+    /// `resolver` with the animations as they are now (`reload_vehicles`).
+    fn with_animations(&self, mut resolver: Resolver) -> Resolver {
+        let animations = self.animations();
+        if !Arc::ptr_eq(&resolver.mod_names.animations, &animations) {
+            resolver.mod_names = Arc::new(vfs::resolver::ModNames {
+                animations,
+                ..(*resolver.mod_names).clone()
+            });
+        }
+        resolver
     }
 
     /// Purity status captured when staging this install (`Unknown` without a manifest).
@@ -2061,13 +2077,18 @@ impl Install {
         self.content().factions
     }
 
+    /// The animations that the active profile's mods add to characters.
+    pub fn animations(&self) -> Arc<kjk_anim::AnimCatalog> {
+        self.content().animations
+    }
+
     fn content(&self) -> Content {
         let content = self.content.read();
         content.unwrap_or_else(PoisonError::into_inner).clone()
     }
 
-    /// Reads the records of vehicles, their parts, star systems and factions from the files
-    /// of the profile's mods again. The levels that are made from now on have the new
+    /// Reads the records of vehicles, their parts, star systems, factions and animations from the
+    /// files of the profile's mods again. The levels that are made from now on have the new
     /// ones. It gives the number of vehicles, or every wrong record with its mod
     /// and its file. In that case the old ones stay.
     ///

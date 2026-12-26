@@ -1264,6 +1264,14 @@ fn mods() -> crate::script::mods::ModCampaign {
         )]
         .into(),
         factions: std::sync::Arc::new(factions()),
+        screens: [(
+            0,
+            crate::script::mods::OpenScreen {
+                screen: "fixture-mod:market".to_string(),
+                about: Some(crate::SimId(2)),
+            },
+        )]
+        .into(),
     }
 }
 

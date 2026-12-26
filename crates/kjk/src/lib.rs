@@ -32,6 +32,7 @@ mod cli_join;
 mod cli_manager;
 pub mod cli_mdl;
 pub mod cli_mod;
+mod cli_mod_audit;
 mod cli_mod_drive;
 mod cli_mod_fight;
 pub mod cli_mod_pkg;

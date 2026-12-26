@@ -13,10 +13,12 @@ A script cannot run every tick. Code that has to run in every tick belongs into 
 module (`tier3-spec.md`). Such a module can also hear the events of this document and answer the
 questions of other mods.
 
-Two samples belong to this document.
+Three samples belong to this document.
 - `samples/mods/bounty-board` is a script. It pays a reward when certain creatures die.
 - `samples/mods/bounty-prices` is a WebAssembly module with a service. The Bounty Board asks it
   how much a bounty is worth.
+- `samples/mods/faction-ledger` is a script. It adds three guilds with ranks, and a screen that
+  shows them.
 
 ## The manifest
 
@@ -413,6 +415,7 @@ The game itself sends these events. Their text has one fact on each line, for ex
 | `trade.accepted`, `trade.refused`, `change.refused` | | See `campaign.md`. |
 | `faction.*`, `relation.*` | | See `factions.md`. |
 | `actor.*` | | See `interactions.md`. |
+| `screen.*` | The player's character, and what the screen is about. | See `screens.md`. |
 | `vehicle.entered`, `vehicle.left` | The vehicle and the character. | `vehicle`, `seat` |
 | `vehicle.pilot_left` | The vehicle and the pilot. | `vehicle`, `reason` (`left`, `dead` or `disconnected`) |
 | `vehicle.damaged` | The vehicle, and the vehicle that fired. | `vehicle`, `shield`, `hull`, `overkill`, `weapon`, `type`, `gunner`, `part`, `part_index`, `x`, `y`, `z` |
@@ -530,6 +533,7 @@ script must name each engine interface it calls under `[requires].interfaces`:
 - `kjk.faction@1` for factions, reputation, agreements and groups (`factions.md`).
 - `kjk.interact@1` for moves of two characters, unconscious characters, stealth and noise
   (`interactions.md`).
+- `kjk.view_tables@1` for screens of the mod and their tables (`screens.md`).
 
 Calling a function whose interface is not declared fails and rolls back the call.
 

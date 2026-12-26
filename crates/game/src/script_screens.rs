@@ -53,6 +53,10 @@ use crate::ui_view::{Ui, UiIntents};
 #[derive(Resource, Default)]
 pub struct Shown(pub Vec<Screen>);
 
+/// Runs once the screens that the host asked for are open.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Opened;
+
 pub struct ScriptScreensPlugin;
 
 impl Plugin for ScriptScreensPlugin {
@@ -63,7 +67,8 @@ impl Plugin for ScriptScreensPlugin {
                 Update,
                 (
                     crate::ui_view::fall.before(crate::character::Viewed),
-                    open.after(crate::character::Viewed)
+                    open.in_set(Opened)
+                        .after(crate::character::Viewed)
                         .before(crate::ui_view::Stepped),
                 ),
             );
@@ -146,6 +151,8 @@ fn name(screen: Screen) -> String {
         // No screen of its own yet: `open` warns of it.
         Screen::SwoopUpgrade => "swoopupgrade".into(),
         Screen::DebugTerminal => crate::debug_terminal::SCREEN.into(),
+        // `crate::mod_screens` shows it.
+        Screen::OfMod(_) => ui::screens::mod_screen::ModScreen::NAME.into(),
     }
 }
 
@@ -428,7 +435,7 @@ struct OpenState {
 fn open(
     (mut commands, mut shown): (Commands, ResMut<Shown>),
     made: Res<Made>,
-    mut ui: ResMut<Ui>,
+    (mut ui, mut of_mods): (ResMut<Ui>, ResMut<crate::mod_screens::ModScreens>),
     mut movies: ResMut<crate::movie_view::Movies>,
     (showing, own, mut intents): (
         Option<Res<crate::movie_view::Showing>>,
@@ -577,6 +584,10 @@ fn open(
                 ui.stack.close("party");
             }
             Screen::Store { .. } | Screen::Pazaak => continue,
+            Screen::OfMod(news) => {
+                of_mods.wishes.push(crate::mod_screens::Wish::Host(news));
+                continue;
+            }
             // Told again after a breakdown or an item made: the bench open
             // moves its stock.
             Screen::Workbench(ref told) => {

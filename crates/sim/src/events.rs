@@ -70,31 +70,47 @@ impl Told {
     }
 }
 
-/// Whether a mod listens to `topic`. With `is_kept` a host reads every event.
-pub fn is_heard(hooks: &Hooks, is_kept: bool, topic: &str) -> bool {
-    is_kept || (hooks.event_hooks.iter()).any(|hook| topic_matches(&hook.topic_filter, topic))
+/// Whether a mod listens to `topic`.
+pub fn is_heard(hooks: &Hooks, topic: &str) -> bool {
+    (hooks.event_hooks.iter()).any(|hook| topic_matches(&hook.topic_filter, topic))
 }
 
-/// Puts what the engine told in this tick in front of the mods that listen to it. With
-/// `is_kept` a host reads every event, so all of them are there.
+/// Puts what the engine told in this tick in front of the mods that listen to it.
+///
+/// A host that keeps events gets all of them at once (`kept`). Those that no mod listens to do
+/// not wait with the others. So the state of the game and its hash are the same with and without
+/// such a host, and a recording of a server replays without one.
 pub fn announce(
     pending: &mut Vec<DeferredModEvent>,
     hooks: &Hooks,
-    is_kept: bool,
+    kept: &mut KeptEvents,
     told: impl IntoIterator<Item = Told>,
     moment: Moment,
 ) {
-    let told = (told.into_iter()).filter(|told| is_heard(hooks, is_kept, told.topic));
-    pending.extend(told.zip(0..).map(|(told, sequence)| DeferredModEvent {
-        emitter_mod_index: ENGINE,
-        emitter_priority: ENGINE_PRIORITY,
-        sequence,
-        tick: moment.tick,
-        cell: moment.cell,
-        actors: told.actors,
-        topic: told.topic.to_owned(),
-        payload: told.payload,
-    }));
+    let mut sequence = 0;
+    for told in told {
+        let is_heard = is_heard(hooks, told.topic);
+        if !is_heard && kept.0.is_none() {
+            continue;
+        }
+        let event = DeferredModEvent {
+            emitter_mod_index: ENGINE,
+            emitter_priority: ENGINE_PRIORITY,
+            sequence,
+            tick: moment.tick,
+            cell: moment.cell,
+            actors: told.actors,
+            topic: told.topic.to_owned(),
+            payload: told.payload,
+        };
+        if let Some(kept) = &mut kept.0 {
+            kept.push(event.clone());
+        }
+        if is_heard {
+            pending.push(event);
+            sequence += 1;
+        }
+    }
 }
 
 /// How many events each mod received, by its index. It is for the log and for the view of
@@ -119,8 +135,21 @@ pub struct ModCost {
 
 /// Every event of the ticks since the host last took them (`SimWorld::keep_mod_events`),
 /// before any filter and any limit. `None` when no host wants them.
+///
+/// The events of the engine are in it as soon as the engine tells them. Those of a mod follow
+/// when the first mod hears them, or when a limit drops them before that.
 #[derive(Resource, Debug, Clone, Default)]
 pub struct KeptEvents(pub Option<Vec<DeferredModEvent>>);
+
+impl KeptEvents {
+    /// Keeps the events of mods among `events`.
+    fn keep_those_of_mods<'a>(&mut self, events: impl IntoIterator<Item = &'a DeferredModEvent>) {
+        if let Some(kept) = &mut self.0 {
+            let of_mods = |event: &&DeferredModEvent| event.emitter_mod_index != ENGINE;
+            kept.extend(events.into_iter().filter(of_mods).cloned());
+        }
+    }
+}
 
 /// What the handlers of a tick's events work with.
 pub struct Drain<'a> {
@@ -183,10 +212,8 @@ pub fn drain_tick_events(
     let mut half_heard = kv.data_mut().take_heard(moment.cell);
     if hooks.event_hooks.is_empty() {
         // No subscribers mounted: drain silently so unsubscribed events don't accumulate forever.
-        match &mut kept.0 {
-            Some(kept) => kept.append(pending),
-            None => pending.clear(),
-        }
+        kept.keep_those_of_mods(&*pending);
+        pending.clear();
         return stats;
     }
 
@@ -220,9 +247,7 @@ pub fn drain_tick_events(
             let before = half_heard.take().filter(|heard| heard.is(event));
             let done = before.map_or(0, |heard| heard.hooks as usize);
             if before.is_none() {
-                if let Some(kept) = &mut kept.0 {
-                    kept.push(event.clone());
-                }
+                kept.keep_those_of_mods([event]);
                 stats.events_dispatched += 1;
             }
             for (place, &sub_idx) in sub_order.iter().enumerate().skip(done) {
@@ -306,7 +331,9 @@ pub fn drain_tick_events(
         }
         *pending = next_wave;
         if fuel_used >= MOST_FUEL_OF_EVENTS {
-            stats.dropped += drop_latest(pending, half_heard.as_ref(), tallies);
+            let gone = drop_latest(pending, half_heard.as_ref(), tallies);
+            kept.keep_those_of_mods(&gone);
+            stats.dropped += gone.len();
             break;
         }
     }
@@ -336,14 +363,14 @@ fn put_in_order(events: &mut [DeferredModEvent], half_heard: Option<&Heard>) {
 }
 
 /// Leaves `MOST_WAITING_EVENTS` of the events that wait, and counts the others for the mods that
-/// sent them. Returns how many those are.
+/// sent them. No mod has heard those, and the function returns them.
 fn drop_latest(
     pending: &mut Vec<DeferredModEvent>,
     half_heard: Option<&Heard>,
     tallies: &mut EventTallies,
-) -> usize {
+) -> Vec<DeferredModEvent> {
     if pending.len() <= MOST_WAITING_EVENTS {
-        return 0;
+        return Vec::new();
     }
     put_in_order(pending, half_heard);
     let gone = pending.split_off(MOST_WAITING_EVENTS);
@@ -354,5 +381,5 @@ fn drop_latest(
             .or_default()
             .dropped += 1;
     }
-    gone.len()
+    gone
 }

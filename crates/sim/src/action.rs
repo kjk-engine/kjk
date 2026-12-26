@@ -23,6 +23,7 @@
 
 use crate::combat::sheet::SheetSimExt as _;
 use crate::wire::{DecodeError, Reader, Writer};
+use sim_core::screens::MOST_SCREEN_NAME_BYTES;
 pub use sim_world::craft::HelmSide;
 pub use sim_world::travel::Goal;
 
@@ -420,6 +421,107 @@ pub enum Action {
     /// The player rests or waits, and the campaign's clock goes forward by this many seconds.
     /// When players are in several areas, somebody in each of them has to ask for it.
     SkipTime { seconds: u32 },
+    /// What the player does on a screen of a mod.
+    UseScreen(Box<ScreenUse>),
+}
+
+/// What a player does on a screen of a mod (`Action::UseScreen`). The mod hears of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ScreenUse {
+    /// A screen opened without the host, such as with a key. The name has the mod in front, such
+    /// as `my-mod:market_terminal`.
+    Opened { screen: String },
+    /// The screen that the player had open is closed.
+    Closed,
+    /// The screen shows these rows of a table and does not have them yet.
+    Ask {
+        table: String,
+        first: u32,
+        rows: u16,
+    },
+    /// The player used a button or chose a row.
+    Press {
+        control: String,
+        /// The row of the table `table` that the player chose. It has the key that the mod gave
+        /// it. A screen without a chosen row has none.
+        row: Option<TableRow>,
+        /// The number on the screen, such as how many of something to buy.
+        number: i32,
+    },
+}
+
+/// A row of a table on a screen of a mod.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TableRow {
+    pub table: String,
+    pub key: i64,
+}
+
+impl ScreenUse {
+    fn encode(&self, out: &mut Writer) {
+        match self {
+            Self::Opened { screen } => {
+                out.u8(0);
+                out.string(screen);
+            }
+            Self::Closed => out.u8(1),
+            Self::Ask { table, first, rows } => {
+                out.u8(2);
+                out.string(table);
+                out.u32(*first);
+                out.u16(*rows);
+            }
+            Self::Press {
+                control,
+                row,
+                number,
+            } => {
+                out.u8(3);
+                out.string(control);
+                out.u8(u8::from(row.is_some()));
+                if let Some(TableRow { table, key }) = row {
+                    out.string(table);
+                    out.u64(*key as u64);
+                }
+                out.u32(*number as u32);
+            }
+        }
+    }
+
+    fn decode(input: &mut Reader) -> Result<Self, DecodeError> {
+        let name = |input: &mut Reader| {
+            let at = input.at();
+            let name = input.string()?;
+            match name.len() <= MOST_SCREEN_NAME_BYTES {
+                true => Ok(name),
+                false => Err(input.invalid("name on a screen", at)),
+            }
+        };
+        let at = input.at();
+        Ok(match input.u8()? {
+            0 => Self::Opened {
+                screen: name(input)?,
+            },
+            1 => Self::Closed,
+            2 => Self::Ask {
+                table: name(input)?,
+                first: input.u32()?,
+                rows: input.u16()?,
+            },
+            3 => Self::Press {
+                control: name(input)?,
+                row: match input.u8()? {
+                    0 => None,
+                    _ => Some(TableRow {
+                        table: name(input)?,
+                        key: input.u64()? as i64,
+                    }),
+                },
+                number: input.u32()? as i32,
+            },
+            _ => return Err(input.invalid("use of a screen", at)),
+        })
+    }
 }
 
 /// Where a ship travels (`Action::OrderTravel`). A player in a seat with the channel `helm`
@@ -934,6 +1036,7 @@ const ORDER_HELM: u8 = 94;
 const ORDER_TRAVEL: u8 = 95;
 const ANSWER_TRADE: u8 = 96;
 const SKIP_TIME: u8 = 97;
+const USE_SCREEN: u8 = 98;
 
 /// A cheat order's optional object: `u32::MAX` for none.
 const NO_ONE: u32 = u32::MAX;
@@ -1517,6 +1620,10 @@ impl Action {
                 out.u8(SKIP_TIME);
                 out.u32(*seconds);
             }
+            Action::UseScreen(used) => {
+                out.u8(USE_SCREEN);
+                used.encode(out);
+            }
         }
     }
 
@@ -1859,6 +1966,7 @@ impl Action {
             SKIP_TIME => Action::SkipTime {
                 seconds: input.u32()?,
             },
+            USE_SCREEN => Action::UseScreen(Box::new(ScreenUse::decode(input)?)),
             _ => return Err(input.invalid("action", at)),
         })
     }
@@ -2024,7 +2132,8 @@ impl Action {
             | Action::EnterSeat { .. }
             | Action::MakeCharacter(_)
             | Action::OrderWing(_)
-            | Action::OrderHelm(_) => ActionRoute::SeatCell,
+            | Action::OrderHelm(_)
+            | Action::UseScreen(_) => ActionRoute::SeatCell,
         }
     }
 
@@ -2107,7 +2216,8 @@ impl Action {
             | Action::OrderHelm(_)
             | Action::OrderTravel(_)
             | Action::AnswerTrade { .. }
-            | Action::SkipTime { .. } => None,
+            | Action::SkipTime { .. }
+            | Action::UseScreen(_) => None,
         }
     }
 

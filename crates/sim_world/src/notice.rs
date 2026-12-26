@@ -8,7 +8,10 @@ use std::collections::BTreeMap;
 use bevy_ecs::prelude::*;
 
 use crate::input::Seat;
+use crate::kv::{decode_kv_value, encode_kv_value};
 use sim_core::InternId;
+use sim_core::cold_cx::KvValue;
+use sim_core::screens::Page;
 use sim_core::wire::{ByteReader as Reader, DecodeError, Writer};
 
 pub use sim_core::hooks::ModNotice;
@@ -242,6 +245,74 @@ pub enum Screen {
     /// The Debug Mode map's terminal, used by the seat's body
     /// (`world::arena`): the page that changes a party member.
     DebugTerminal,
+    /// A screen of a mod opens or closes, or there is something new on it.
+    OfMod(ModScreen),
+}
+
+/// What a mod shows to a player on a screen of its own (`kjk.view_tables@1`,
+/// `docs/modding-sdk/screens.md`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ModScreen {
+    /// The name has the mod in front, such as `my-mod:market_terminal`.
+    Open { screen: String },
+    /// The screen of a mod that is open closes.
+    Close,
+    /// The screens of the mod show the value where they name it, such as `mod:my-mod:credits`.
+    Value {
+        mod_id: String,
+        key: String,
+        value: KvValue,
+    },
+    /// Rows of a table (`mod_abi::screens::Page`).
+    Page { mod_id: String, page: Box<[u8]> },
+}
+
+impl ModScreen {
+    fn encode(&self, out: &mut Writer) {
+        match self {
+            Self::Open { screen } => {
+                out.u8(0);
+                out.string(screen);
+            }
+            Self::Close => out.u8(1),
+            Self::Value { mod_id, key, value } => {
+                out.u8(2);
+                out.string(mod_id);
+                out.string(key);
+                encode_kv_value(value, out);
+            }
+            Self::Page { mod_id, page } => {
+                out.u8(3);
+                out.string(mod_id);
+                out.section(page);
+            }
+        }
+    }
+
+    fn decode(input: &mut Reader) -> Result<Self, DecodeError> {
+        let at = input.at();
+        Ok(match input.u8()? {
+            0 => Self::Open {
+                screen: input.string()?,
+            },
+            1 => Self::Close,
+            2 => Self::Value {
+                mod_id: input.string()?,
+                key: input.string()?,
+                value: decode_kv_value(input)?,
+            },
+            3 => {
+                let mod_id = input.string()?;
+                let page = input.section()?;
+                Page::read(page).ok_or_else(|| input.invalid("page of a table", at))?;
+                Self::Page {
+                    mod_id,
+                    page: page.into(),
+                }
+            }
+            _ => return Err(input.invalid("screen of a mod", at)),
+        })
+    }
 }
 
 /// A workbench or lab station a script opened (`Screen::Workbench`): the
@@ -306,6 +377,7 @@ const TUTORIAL: u8 = 13;
 const DATAPAD: u8 = 14;
 const SWOOP_UPGRADE: u8 = 15;
 const DEBUG_TERMINAL: u8 = 16;
+const OF_MOD: u8 = 17;
 
 /// The most companions a party selection screen shows (KOTOR 2's twelve;
 /// KOTOR 1 has nine).
@@ -625,6 +697,10 @@ impl Screen {
                 roster.encode(&mut out);
             }
             Screen::Death => out.u8(DEATH),
+            Screen::OfMod(ref news) => {
+                out.u8(OF_MOD);
+                news.encode(&mut out);
+            }
             Screen::MessageBox { strref } => {
                 out.u8(MESSAGE_BOX);
                 out.u32(strref as u32);
@@ -715,6 +791,7 @@ impl Screen {
             TUTORIAL => Screen::Tutorial { row: input.u8()? },
             SWOOP_UPGRADE => Screen::SwoopUpgrade,
             DEBUG_TERMINAL => Screen::DebugTerminal,
+            OF_MOD => Screen::OfMod(ModScreen::decode(&mut input)?),
             DATAPAD => Screen::Datapad {
                 template: input.string()?,
             },

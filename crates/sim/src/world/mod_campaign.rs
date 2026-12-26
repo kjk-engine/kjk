@@ -29,7 +29,7 @@ use super::{
     Avatar, Away, Benched, Clock, Fighting, Id, Object, Placed, Player, PlayerSheet, RuleBookRes,
     Static, scale,
 };
-use super::{mod_factions, mod_interact};
+use super::{mod_factions, mod_interact, mod_screens};
 use crate::action::Action;
 use crate::components::ModComponentTables;
 use crate::events::{KeptEvents, Told, announce};
@@ -340,6 +340,10 @@ impl Campaign for Reader<'_> {
         Some(self)
     }
 
+    fn viewers(&self, screen: &str) -> Vec<(SimId, Option<SimId>)> {
+        mod_screens::viewers(self, screen)
+    }
+
     fn hold_of(&self, who: SimId) -> Option<sim_core::interact::Hold> {
         let row = self.row(who)?;
         mod_interact::hold_of(self.worlds[row.world], who)
@@ -569,12 +573,13 @@ pub(crate) fn settle(world: &mut World) {
     }
 }
 
-/// A script asks for a change of a vehicle. It is carried out with the requests of the mods.
-pub(crate) fn ask_for_scripts(world: &mut World, request: CraftRequest) {
+/// A script asks for a change of a vehicle or for a screen of a mod. It is carried out with the
+/// requests of the mods.
+pub(crate) fn ask_for_scripts(world: &mut World, request: Request) {
     let request = ModRequest {
         mod_index: SCRIPTS,
         cell: cell_of(world),
-        request: Request::Craft(request),
+        request,
     };
     world.resource_mut::<ModRequests>().0.push(request);
 }
@@ -641,12 +646,13 @@ pub(crate) fn refuse_late(world: &mut World) {
     }
 }
 
-/// The number of the scripts of KOTOR among the mods, for what they ask about vehicles.
+/// The number of the scripts of KOTOR among the mods, for what they ask about vehicles and
+/// screens.
 pub(crate) const SCRIPTS: u32 = u32::MAX;
 
 /// Their name among the ids of the mods. No mod can have it, because the id of a mod has no large
 /// letters.
-const SCRIPTS_ID: &str = "NWScript";
+pub(super) const SCRIPTS_ID: &str = "NWScript";
 
 /// The id of the mod with the number `mod_index`.
 fn maker(world: &World, mod_index: u32) -> Option<String> {
@@ -702,6 +708,17 @@ pub(crate) fn carry_out(world: &mut World, asked: ModRequest) {
             }
             return;
         }
+        Request::Screen(request) => {
+            let (word, who) = (request.word(), request.who());
+            match mod_screens::change(world, &mod_id, request) {
+                Ok(()) => {}
+                Err(why) if asked.mod_index == SCRIPTS => {
+                    note(world, &format!("screen for {}: {word} refused", who.0), why);
+                }
+                Err(why) => refuse(world, &mod_id, ("screen", word), Some(who), why),
+            }
+            return;
+        }
     };
     if let Err(why) = done {
         let facts = [
@@ -734,6 +751,13 @@ fn refuse(
     tell(world, Told::new(topics::CHANGE_REFUSED, actors, &facts));
 }
 
+/// Writes into the log of the scripts that something was refused.
+fn note(world: &mut World, what: &str, why: Refusal) {
+    let seconds = world.resource::<Clock>().time_ms as f64 / 1000.0;
+    let line = format!("{seconds:>8.2}s {what}. {}", refusals::explained(why));
+    world.resource_mut::<Scripts>().report.line(line);
+}
+
 /// Tells the mod `mod_id` that its request about a craft was refused. For a script it goes into
 /// the log of the scripts.
 fn refuse_craft(
@@ -743,11 +767,8 @@ fn refuse_craft(
     why: Refusal,
 ) {
     if mod_index == SCRIPTS {
-        let seconds = world.resource::<Clock>().time_ms as f64 / 1000.0;
         let (word, about) = (request.word(), request.exact().unwrap_or(request.about()));
-        let why = refusals::explained(why);
-        let line = format!("{seconds:>8.2}s vehicle {}: {word} refused. {why}", about.0);
-        world.resource_mut::<Scripts>().report.line(line);
+        note(world, &format!("vehicle {}: {word} refused", about.0), why);
         return;
     }
     let key = request.key().map(|key| key.to_string());
@@ -776,15 +797,11 @@ pub(crate) fn tell(world: &mut World, told: Told) {
     super::craft_news::queue_scripts(world, std::slice::from_ref(&told));
     let moment: Moment = super::state::moment(world);
     let mut pending = std::mem::take(&mut world.resource_mut::<DeferredModEvents>().0);
-    let is_kept = world.resource::<KeptEvents>().0.is_some();
-    announce(
-        &mut pending,
-        world.resource::<Hooks>(),
-        is_kept,
-        [told],
-        moment,
-    );
+    let mut kept = std::mem::take(&mut *world.resource_mut::<KeptEvents>());
+    let hooks = world.resource::<Hooks>();
+    announce(&mut pending, hooks, &mut kept, [told], moment);
     world.resource_mut::<DeferredModEvents>().0 = pending;
+    *world.resource_mut::<KeptEvents>() = kept;
 }
 
 fn tell_trade(world: &mut World, mod_id: &str, number: u32, outcome: Result<(), String>) {

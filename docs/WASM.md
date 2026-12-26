@@ -70,7 +70,7 @@ The engine (`Host::with_cache`) is configured like this:
   with another type. The functions are the three trig functions below, those
   of `kjk.store@1` and `kjk.interop@1` (section "Values, events and
   services"), those of `kjk.economy@1` and `kjk.world@1` (section "Tables,
-  trades and the campaign"), those of `kjk.faction@1` and `kjk.interact@1` (the same section), those
+  trades and the campaign"), those of `kjk.faction@1`, `kjk.interact@1` and `kjk.view_tables@1` (the same section), those
   of `kjk.vehicle@1` and `kjk.space@1` (section "Vehicles"), and those of the module `"kjk_sim"` (section "Sim ABI v7"). A
   module that imports a clock, WASI or a memory is refused.
 - It has more than 20,000 functions (`wasm_host::MOST_FUNCTIONS`), counting
@@ -458,6 +458,15 @@ explains what the functions do.
 | `hold_of`, `state_of`, `has_noticed` | Read one fact about a character. | 800 |
 | `near(who, metres, buffer)` | The characters near another one, at most 64. | 800, and 50 for each character |
 | `begin`, `cancel`, `set_unconscious`, `wake`, `set_stealth`, `make_noise`, `deal_blow` | Ask for a change. | 2,000 |
+
+`kjk.view_tables@1` is the import module `kjk_view_tables_v1`. `docs/modding-sdk/screens.md`
+explains what the functions do.
+
+| Functions of `mod_abi::screens::sim_screens` | What they do | Fuel |
+|---|---|---|
+| `open`, `close` | Ask that a screen of a mod opens or closes for one player. | 2,000 |
+| `set_value`, `send_page` | Ask that a player gets a value or the rows of a table. | 2,000 |
+| `viewers(name, buffer)` | The players who have the screen open. | 800, and 50 for each player |
 
 These functions work in `kjk_on_event`, `kjk_on_action`, `kjk_actor_tick`, `kjk_system_tick` and
 `kjk_on_time_advance`. In `kjk_price_quote`, and in a service that one of these
@@ -1203,6 +1212,14 @@ A game that is played alone does not know where an area is in its star system. `
 only the planet. The time of the galaxy is 0 there, so the planets stand still.
 
 `samples/mods/customs/view_wasm` is a scanner that lists the ships around.
+
+### Screens and tables of a drawing module
+
+A drawing module with the capability `kjk.view_tables@1` can open the screens of its mod and fill
+tables on them. `docs/modding-sdk/screens.md`, section "Screens in a view module", describes the
+functions of `mod_abi::screens::view_screens`. They work only in `kjk_view_frame`. Reading costs 20
+or 50 units of fuel, and each change costs 20 or 50 units. A module can make 1,024 changes of its
+tables in a frame.
 
 ### Isolation, session resets, and fault recovery
 

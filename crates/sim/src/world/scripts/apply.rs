@@ -465,6 +465,7 @@ pub(in crate::world) fn apply(
                 crate::world::craft_spawn::refit(world, &asked);
             }),
             Change::Craft(request) => commands.queue(move |world: &mut World| {
+                let request = sim_core::campaign::Request::Craft(request);
                 crate::world::mod_campaign::ask_for_scripts(world, request);
             }),
             Change::Halt { who } => {

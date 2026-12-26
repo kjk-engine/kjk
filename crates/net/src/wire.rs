@@ -96,8 +96,9 @@ pub const MAGIC: [u8; 4] = *b"KJKN";
 /// character (`Action::MakeCharacter`, tag 92), an order for a squad of ships
 /// (`Action::OrderWing`, tag 93), one for the helm of a ship
 /// (`Action::OrderHelm`, tag 94), one for where it travels
-/// (`Action::OrderTravel`, tag 95), and the wish of a player to skip time
-/// (`Action::SkipTime`, tag 97). The tag 96 (`Action::AnswerTrade`) is only for
+/// (`Action::OrderTravel`, tag 95), the wish of a player to skip time
+/// (`Action::SkipTime`, tag 97), and what a player does on a screen of a mod
+/// (`Action::UseScreen`, tag 98). The tag 96 (`Action::AnswerTrade`) is only for
 /// recordings, because no client may send it. The host tells each player what
 /// the sensors of that player's craft have found (`Message::SeatContacts`,
 /// message 33). A host sends a player on to another server with

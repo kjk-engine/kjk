@@ -3031,6 +3031,8 @@ pub struct Out {
     pub notices: Vec<(Option<ObjectId>, crate::notice::Notice)>,
     /// What the engine tells the mods (`events::announce`).
     pub told: Vec<crate::events::Told>,
+    /// The screens of mods that scripts open or close (`OpenModScreen`).
+    pub screens: Vec<sim_core::screens::ScreenRequest>,
     /// By object id (units).
     pub goals: BTreeMap<u32, Goal>,
     /// Whom objects fight for their scripts, by object id.

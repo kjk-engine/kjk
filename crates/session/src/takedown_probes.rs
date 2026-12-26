@@ -4,6 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use kjk_anim::AnimCatalog;
 use mod_abi::view::{ViewEntity, entity_flags};
 use sim::action::Action;
 use sim::combat::Sheet;
@@ -37,6 +38,17 @@ struct Bench<'a> {
     combat: Combat,
 }
 
+/// The file with the animations of the sample.
+const MOVES: &str = "records/moves.rec.toml";
+
+/// The animations of the sample.
+fn animations(root: &Path) -> Result<AnimCatalog, String> {
+    let text = std::fs::read_to_string(root.join(MOVES)).map_err(|why| why.to_string())?;
+    let records = record::parse_record_toml(&text, MOVES)?;
+    let own = record::ContentRecords::default().with(&[(ID.to_string(), records)])?;
+    record::animations(&own).map_err(|problems| record::list_problems(&problems))
+}
+
 /// The sample in a folder of its own with its built modules.
 fn sample(scratch: &Scratch, modules: &Modules) -> Result<PathBuf, String> {
     let from = Path::new(SAMPLES).join(ID);
@@ -44,10 +56,13 @@ fn sample(scratch: &Scratch, modules: &Modules) -> Result<PathBuf, String> {
     let files = [
         ("mod.toml", from.join("mod.toml")),
         ("ui/mipc28x6.toml", from.join("ui/mipc28x6.toml")),
+        (MOVES, from.join(MOVES)),
         ("stealth_takedown.wasm", modules.rules.clone()),
         ("stealth_takedown_view.wasm", modules.view.clone()),
     ];
-    std::fs::create_dir_all(to.join("ui")).map_err(|why| why.to_string())?;
+    for folder in ["ui", "records"] {
+        std::fs::create_dir_all(to.join(folder)).map_err(|why| why.to_string())?;
+    }
     for (name, file) in files {
         let bytes = std::fs::read(&file).map_err(|why| format!("{}: {why}", file.display()))?;
         std::fs::write(to.join(name), bytes).map_err(|why| why.to_string())?;
@@ -95,7 +110,10 @@ impl Night {
             sheet,
             ..WorldConfig::one_seat()
         };
-        let stage = Stage::with_mods(config, mods, posts, bench.combat)?;
+        let animations = Arc::new(animations(&root)?);
+        let stage = Stage::with_mods(config, mods, posts, |level| {
+            (bench.combat)(level).with_animations(animations)
+        })?;
         let player = stage.game.players[0];
         let mut night = Self {
             stage,
@@ -201,6 +219,19 @@ impl Night {
         }
     }
 
+    /// The name of the animation of the mod that a character plays, without its mod.
+    fn animation(&self, who: SimId) -> String {
+        let playing = self
+            .stage
+            .fighter(who)
+            .acting
+            .map(|acting| acting.animation);
+        let level = self.stage.game.world.level();
+        let def = (level.animations().iter()).find(|def| Some(def.number) == playing);
+        let name = def.and_then(|def| def.name.rsplit('/').next());
+        name.map_or_else(String::new, str::to_string)
+    }
+
     /// How many characters have a component of the mod.
     fn at_work(&self) -> usize {
         let tables = self.stage.game.world.mod_components();
@@ -222,6 +253,8 @@ struct Takedown {
     prompts: [bool; 2],
     /// The player, the guard and the other guard, after 0.2 s, after 1.2 s and at the end.
     states: [[&'static str; 3]; 3],
+    /// The animations of the player and the guard after 0.2 s.
+    animations: [String; 2],
     /// How many characters had the component of the mod in the middle and at the end.
     at_work: [usize; 2],
     /// Whether the player is still in stealth, and in no fight.
@@ -247,6 +280,7 @@ fn takedown(
     night.stage.game.steps(TICKS_A_SECOND / 5);
     let early = who.map(|who| night.state(who));
     let work = night.at_work();
+    let animations = [who[0], who[1]].map(|who| night.animation(who));
     if is_reloaded {
         night.stage.game.reload()?;
     }
@@ -261,6 +295,7 @@ fn takedown(
     Ok(Takedown {
         prompts: [before, night.is_prompted()?],
         states: [early, late, end],
+        animations,
         at_work: [work, night.at_work()],
         is_unseen,
         walked: (way[0] * way[0] + way[1] * way[1]).sqrt(),
@@ -274,6 +309,7 @@ fn chokes(bench: &Bench<'_>, is_classic: bool) -> Result<String, String> {
     let is_same = takedown(bench, CHOKE, is_classic, true)? == whole;
     let is_right = whole.prompts == [true, false]
         && whole.states[0] == ["held", "held", "free"]
+        && whole.animations == ["neck_hold", "held_by_neck"]
         && whole.states[1] == ["held", "unconscious", "free"]
         && whole.states[2] == ["free", "unconscious", "free"]
         && whole.at_work == [1, 0]

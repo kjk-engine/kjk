@@ -33,6 +33,7 @@ pub mod lost;
 pub mod main_menu;
 pub mod map;
 pub mod message;
+pub mod mod_screen;
 pub mod new_or_load;
 pub mod options;
 pub mod options_in_game;
@@ -257,6 +258,10 @@ pub const SCREENS: &[Registered] = &[
             vm.session.error.as_deref().unwrap_or(""),
         ))
     }),
+    screen(mod_screen::ModScreen::NAME, |vm| {
+        boxed(mod_screen::ModScreen::new(vm)?)
+    })
+    .stands_in(mod_screen::stand_in),
     page("options"),
     page("options_gameplay"),
     page("options_mouse"),

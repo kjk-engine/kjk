@@ -192,7 +192,13 @@ mod message_log;
 #[cfg(feature = "checks")]
 pub mod minigame_bot;
 mod minigame_view;
+#[cfg(feature = "probes")]
+pub mod mod_anim_probes;
+pub mod mod_anims;
 pub mod mod_hooks;
+#[cfg(all(feature = "probes", feature = "wasm-mods"))]
+pub mod mod_screen_probes;
+mod mod_screens;
 pub mod mod_sync;
 pub mod model_fx;
 pub mod model_spawn;

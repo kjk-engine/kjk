@@ -26,6 +26,7 @@ pub mod interact;
 pub mod interop;
 pub mod pilots;
 pub mod providers;
+pub mod screens;
 pub mod sim_v7;
 pub mod space;
 pub mod vehicle;

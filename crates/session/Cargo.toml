@@ -32,6 +32,7 @@ sim_core.workspace = true
 wasm_host = { workspace = true, optional = true }
 script_host = { workspace = true, optional = true }
 faction_builtin = { workspace = true, optional = true }
+kjk_anim = { workspace = true, optional = true }
 
 [dev-dependencies]
 # The combat of the checks in `examples/interop.rs`.
@@ -44,7 +45,7 @@ wasm-mods = ["dep:wasm_host"]
 # Tier-2 Rhai cold event scripts (`script_host`, PR 4.6).
 script-mods = ["dep:script_host"]
 # The checks of the mods' events and services (`interop_probes`).
-probes = ["wasm-mods", "script-mods", "sim/probes", "dep:faction_builtin"]
+probes = ["wasm-mods", "script-mods", "sim/probes", "dep:faction_builtin", "dep:kjk_anim"]
 
 [[example]]
 name = "interop"

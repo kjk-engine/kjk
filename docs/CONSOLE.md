@@ -275,7 +275,7 @@ Available: anywhere. Example: `mods costs`
 
 ### `reloadvehicles`
 
-Read the vehicles, parts and handling numbers of your mods from their files again. The game goes on where it is with the new numbers. It works in a game that you play alone.
+Read the vehicles, parts, handling numbers and animations of your mods from their files again. The game goes on where it is with the new numbers. It works in a game that you play alone.
 
 Available: in-game. Example: `reloadvehicles`
 

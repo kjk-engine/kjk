@@ -94,6 +94,7 @@ mod craft_turrets;
 pub(crate) mod crafts;
 mod cutscene_combat;
 pub mod drivers;
+pub mod event_log;
 use crate::script::dialogue::Told;
 use crate::script::effects::Hold;
 #[cfg(feature = "probes")]
@@ -168,6 +169,7 @@ pub(crate) mod mod_interact;
 mod mod_prices;
 #[cfg(feature = "probes")]
 pub mod mod_probes;
+mod mod_screens;
 pub(crate) mod mod_systems;
 #[cfg(feature = "probes")]
 pub mod own_item_probes;
@@ -203,6 +205,8 @@ pub mod rows_by_label_probes;
 mod scene;
 #[cfg(feature = "probes")]
 pub mod scream_probes;
+#[cfg(feature = "probes")]
+pub mod screen_probes;
 pub(crate) mod ship_fight;
 #[cfg(feature = "probes")]
 pub mod speaker_probes;

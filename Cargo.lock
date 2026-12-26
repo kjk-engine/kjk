@@ -325,6 +325,7 @@ dependencies = [
  "glam 0.33.11",
  "image",
  "kjk",
+ "kjk_anim",
  "kjk_server",
  "level_data",
  "loose",
@@ -4018,6 +4019,7 @@ dependencies = [
  "glam 0.33.11",
  "golden",
  "image",
+ "kjk_anim",
  "level_data",
  "libc",
  "loose",
@@ -5023,6 +5025,7 @@ dependencies = [
  "game_vehicles",
  "golden",
  "image",
+ "kjk_anim",
  "level_data",
  "loose_wear",
  "lz4_flex",
@@ -5060,6 +5063,13 @@ dependencies = [
  "vfs",
  "wgpu",
  "zip",
+]
+
+[[package]]
+name = "kjk_anim"
+version = "0.0.0"
+dependencies = [
+ "record_types",
 ]
 
 [[package]]
@@ -7001,6 +7011,7 @@ dependencies = [
  "ed25519-dalek",
  "fmt_odyssey",
  "getrandom 0.3.4",
+ "kjk_anim",
  "level_data",
  "mod_abi",
  "mod_assets",
@@ -7623,6 +7634,7 @@ dependencies = [
  "faction_builtin",
  "fmt_ja",
  "fmt_odyssey",
+ "kjk_anim",
  "level_data",
  "lz4_flex",
  "mod_abi",
@@ -7720,6 +7732,7 @@ dependencies = [
  "combat_rules",
  "faction_api",
  "fmt_odyssey",
+ "kjk_anim",
  "lz4_flex",
  "rules",
  "script_ncs",
@@ -9139,6 +9152,7 @@ dependencies = [
  "blake3",
  "fmt_ja",
  "fmt_odyssey",
+ "kjk_anim",
  "lz4_flex",
  "miniz_oxide 0.9.1",
  "rules",

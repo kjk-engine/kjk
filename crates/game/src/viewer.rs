@@ -6840,7 +6840,7 @@ static MODEL_CLIPS: Mutex<Option<ModelClipsCache>> = Mutex::new(None);
 /// first, `creature_clip`), `animations.2da`'s rows by number
 /// (`creature::row_clips`: a round's swings and answers among them,
 /// `acting::stance_of`), the first of each constant's names the body's
-/// chain has.
+/// chain has. The animations of mods come last (`mod_anims`).
 pub fn scripted_clips(
     cache: &mut BTreeMap<String, Option<ModelIr>>,
     resolver: &Resolver,
@@ -6924,6 +6924,14 @@ fn scripted_clips_in(
             acted.push((animation, found));
         }
     }
+    let animations = &resolver.mod_names.animations;
+    acted.extend(crate::mod_anims::clips(animations, body, |model, name| {
+        let Some(from) = cache.get_or_load(resolver, model)?.cloned() else {
+            return Ok(None);
+        };
+        let found = clip_in(cache, resolver, &from, name)?;
+        Ok(found.and_then(|found| adapt_borrowed_clip(body, &from, found, false)))
+    })?);
     Ok(acted)
 }
 

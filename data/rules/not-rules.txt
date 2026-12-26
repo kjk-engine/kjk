@@ -1690,6 +1690,17 @@ crates/mod_abi/src/interact.rs SILENT  # a bit flag of the interface for WASM mo
 crates/mod_abi/src/interact.rs STEALTH  # a bit flag of the interface for WASM modules, the character hides
 crates/mod_abi/src/interact.rs UNCONSCIOUS  # a bit flag of the interface for WASM modules, the character lies unconscious
 crates/mod_abi/src/interact.rs WORDS  # the names of the ways that two characters face, for scripts
+crates/mod_abi/src/screens.rs MOST_CELLS  # a limit on the pages that a mod sends to a screen
+crates/mod_abi/src/screens.rs MOST_CELL_BYTES  # a limit on the pages that a mod sends to a screen
+crates/mod_abi/src/screens.rs MOST_ICON_BYTES  # a limit on the pages that a mod sends to a screen
+crates/mod_abi/src/screens.rs MOST_NAME_BYTES  # a limit on the names of tables, values and buttons
+crates/mod_abi/src/screens.rs MOST_PAGE_BYTES  # a limit on the pages that a mod sends to a screen
+crates/mod_abi/src/screens.rs MOST_PAGE_ROWS  # a limit on the pages that a mod sends to a screen
+crates/mod_abi/src/screens.rs MOST_SCREEN_NAME_BYTES  # a limit on the names of screens
+crates/mod_abi/src/screens.rs MOST_TABLE_ROWS  # a limit on the tables of a screen
+crates/mod_abi/src/screens.rs MOST_TABLE_WRITES  # a limit on the work of a drawing module in a frame
+crates/mod_abi/src/screens.rs VIEW_INVALID  # an error code of the interface for drawing modules
+crates/sim/src/world/mod_screens.rs MOST_USES_OF_TICK  # a limit on what the host takes from one player in a tick
 crates/mod_abi/src/sim_v7.rs HELD  # a bit flag of the interface for WASM modules, a move of a mod holds the character
 crates/mod_abi/src/sim_v7.rs SILENT  # a bit flag of the interface for WASM modules, only the target knows of the blow
 crates/mod_abi/src/sim_v7.rs UNCONSCIOUS  # a bit flag of the interface for WASM modules, the character lies unconscious

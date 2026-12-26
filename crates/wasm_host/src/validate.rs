@@ -16,6 +16,7 @@ use mod_abi::providers::{
     EXPORT_SPACE_DETAIL, EXPORT_SPACE_ENCOUNTER, EXPORT_SPACE_GENERATE, EXPORT_SPACE_PRICES,
     EXPORT_SPACE_SENSORS, EXPORT_SPACE_TRADE, EXPORT_SPACE_TRAVEL,
 };
+use mod_abi::screens::{SCREENS_CAPABILITY, SCREENS_MODULE};
 use mod_abi::space::{SPACE_CAPABILITY, SPACE_MODULE};
 use mod_abi::vehicle::{
     EXPORT_CRAFT_DAMAGE, EXPORT_HANDLING, EXPORT_PART_TICK, VEHICLE_CAPABILITY, VEHICLE_MODULE,
@@ -358,6 +359,7 @@ pub fn validate(mod_id: &str, bytes: &[u8]) -> Result<Validated, ModFault> {
             .chain(&crate::vehicle::IMPORTS)
             .chain(&crate::factions::IMPORTS)
             .chain(&crate::interact::IMPORTS)
+            .chain(&crate::screens::IMPORTS)
             .chain(&crate::space::IMPORTS);
         let allowed_cold = of_capabilities.any(|(of, import, params)| {
             module == *of && name == *import && is_func(&types, ty, params, &HOOK_RESULTS)
@@ -553,6 +555,7 @@ fn capability_of(module: &str) -> Option<&'static str> {
         VEHICLE_MODULE => Some(VEHICLE_CAPABILITY),
         FACTION_MODULE => Some(FACTION_CAPABILITY),
         INTERACT_MODULE => Some(INTERACT_CAPABILITY),
+        SCREENS_MODULE => Some(SCREENS_CAPABILITY),
         SPACE_MODULE => Some(SPACE_CAPABILITY),
         _ => None,
     }

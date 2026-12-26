@@ -14,6 +14,23 @@ This mod changes the prices of merchants. It is written in Rust and runs as a WA
 - All places go on once a second, also those where the player is not. When the campaign's clock
   goes forward, for example with the console command `skiptime 120`, the mod catches up.
 
+**The Market Terminal**
+
+`Shift+M` opens a screen with the stock and the prices of ten places, which are the planets of the
+game that the player plays. A price of 200 means that the goods cost double there. A mark stands
+beside the place where the player is.
+
+- The buttons below the table choose one kind of goods or all of them.
+- "Buy" sells the player a medpac at the price of this place. The stock of medicine falls by 2
+  percent then.
+- In a game played alone the game stops while the screen is open. In co-op the game goes on, and
+  every player who has the screen open gets the new numbers each second.
+
+The screen is `ui/screens/market_terminal.toml`, and `wasm/src/terminal.rs` fills it. The guide is
+`docs/modding-sdk/screens.md`.
+
+**What the mod shows**
+
 The mod shows how a system works. It has a function that runs at a fixed rate
 (`[wasm.system]`), work that goes on in the next call, a table that is a part of the save
 (`[tables.markets]`), and a hook for prices. The guide is in `docs/modding-sdk/tier3-spec.md`.

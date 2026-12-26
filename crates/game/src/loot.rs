@@ -220,8 +220,9 @@ pub(crate) fn action(game: GameAction) -> Option<Action> {
             who,
             edit: bar_edit_of(edit)?,
         },
-        // Resolved against `ActiveModInputs` in `send` (requires profile context).
-        GameAction::ModInput { .. } => return None,
+        GameAction::Screen(act) => crate::mod_screens::used(act),
+        // `send` resolves it with `ActiveModInputs`, or gives it to the view mods.
+        GameAction::ModInput { .. } | GameAction::ViewEvent { .. } => return None,
     })
 }
 
@@ -274,13 +275,19 @@ pub fn resolve_mod_input_actions(
 
 /// The screens' game intents, to the host; a take is pending until seen.
 fn send(
-    presented: Option<Res<PresentedSnapshot>>,
-    mod_inputs: Option<Res<crate::settings::ActiveModInputs>>,
+    (presented, mod_inputs): (
+        Option<Res<PresentedSnapshot>>,
+        Option<Res<crate::settings::ActiveModInputs>>,
+    ),
     mut intents: ResMut<UiIntents>,
     mut outgoing: ResMut<Outgoing>,
     mut pending: ResMut<Pending>,
     (mut closing, mut leaving): (ResMut<Closing>, ResMut<crate::merchant::Leaving>),
     mut given: ResMut<Given>,
+    (mut mod_screens, mut hud_events): (
+        ResMut<crate::mod_screens::ModScreens>,
+        ResMut<crate::view_mods::HudEvents>,
+    ),
 ) {
     let paused = presented
         .as_ref()
@@ -299,6 +306,16 @@ fn send(
         }),
     };
     intents.0.retain(|intent| match intent {
+        // A screen that belongs to the input opens instead (`open_input`).
+        Intent::Game(GameAction::ModInput { mod_id, input_id })
+            if mod_screens.open_with(mod_id, input_id) =>
+        {
+            false
+        }
+        Intent::Game(GameAction::ViewEvent { input_id, arg }) => {
+            hud_events.push_view(ui::bus::UiEventKind::Click, input_id.clone(), *arg);
+            false
+        }
         Intent::Game(GameAction::ModInput { mod_id, input_id }) => {
             if let Some(inputs) = mod_inputs.as_deref() {
                 outgoing.0.extend(resolve_mod_input_actions(

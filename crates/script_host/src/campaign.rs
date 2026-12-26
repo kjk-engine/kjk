@@ -839,6 +839,12 @@ impl Described {
         (self.0.get(name)).map_or(Ok(0.0), |value| number(value, name))
     }
 
+    /// A number that can have a minus. 0 stands for a value that is not there.
+    pub(crate) fn number(&self, name: &str) -> Answer<i64> {
+        let value = self.0.get(name).map_or(Ok(0), |value| value.as_int());
+        value.map_err(|_| rhai_err(format!("{name} is no whole number")))
+    }
+
     pub(crate) fn whole(&self, name: &str) -> Answer<u32> {
         let value = self.0.get(name).map_or(Ok(0), |value| value.as_int());
         let value = value.map_err(|_| rhai_err(format!("{name} is no whole number")))?;

@@ -30,9 +30,9 @@ impl Universe {
         }
     }
 
-    /// The events since the last call. Those of one tick are in the order of the cells, and
-    /// within a cell in the order in which the mods got them. A host that keeps events should
-    /// take them every tick.
+    /// The events since the last call. Those of one tick are in the order of the cells. Within a
+    /// cell the events of the engine come first, in the order in which they happened, and then
+    /// those of the mods. A host that keeps events should take them every tick.
     pub fn take_mod_events(&mut self) -> Vec<DeferredModEvent> {
         (self.kept_events.as_mut())
             .map(std::mem::take)
@@ -67,6 +67,18 @@ impl Universe {
         self.kept_events = Some(kept);
     }
 
+    /// Takes the events out of a cell that stops being active.
+    pub(crate) fn gather_events_of(&mut self, cell: CellId) {
+        let Some(mut kept) = self.kept_events.take() else {
+            return;
+        };
+        if let Some(cell) = self.cell_mut(cell) {
+            let own = &mut cell.peek().resource_mut::<KeptEvents>().0;
+            kept.append(own.get_or_insert_default());
+        }
+        self.kept_events = Some(kept);
+    }
+
     /// Whether a mod or a host listens to the events of journeys. Every cell has the same mods.
     fn hears_journeys(&self) -> bool {
         let Some(cell) = self.cell(self.primary_cell()) else {
@@ -77,7 +89,7 @@ impl Universe {
         let is_kept = world.resource::<KeptEvents>().0.is_some();
         is_kept
             || !hooks.event_hooks.is_empty()
-                && (topics::OF_JOURNEYS.iter()).any(|topic| is_heard(hooks, false, topic))
+                && (topics::OF_JOURNEYS.iter()).any(|topic| is_heard(hooks, topic))
     }
 
     /// Tells the mods what happened to ships on their ways in this tick, and that a second of

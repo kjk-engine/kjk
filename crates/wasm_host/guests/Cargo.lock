@@ -59,6 +59,14 @@ name = "mod_abi"
 version = "0.0.0"
 
 [[package]]
+name = "painter"
+version = "0.0.0"
+dependencies = [
+ "kit",
+ "mod_abi",
+]
+
+[[package]]
 name = "relay"
 version = "0.0.0"
 dependencies = [
@@ -91,7 +99,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "throng"
+version = "0.0.0"
+dependencies = [
+ "kit",
+ "mod_abi",
+]
+
+[[package]]
 name = "trig"
+version = "0.0.0"
+dependencies = [
+ "kit",
+ "mod_abi",
+]
+
+[[package]]
+name = "usher"
 version = "0.0.0"
 dependencies = [
  "kit",

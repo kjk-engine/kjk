@@ -1,0 +1,15 @@
+[package]
+name = "kjk_anim"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "The animations that mods add to characters: their records and their catalog."
+
+# `rules::audit::FIREWALLS` lists what this crate may depend on.
+[dependencies]
+record_types.workspace = true
+
+[lints]
+workspace = true

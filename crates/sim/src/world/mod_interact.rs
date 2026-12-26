@@ -44,14 +44,15 @@ const LOOK_RANGE_M: f32 = rules::world::interactions::LOOK_RANGE;
 enum Play {
     /// The pose that it has.
     Nothing,
-    /// An animation of KOTOR, by its number (`idle::Acting::animation`).
+    /// An animation of KOTOR or of a mod, by its number (`idle::Acting::animation`).
     Game(u16),
     /// An animation of Jedi Academy.
     Academy(Anim),
 }
 
 /// The animation with this name: `kotor:choke` by the name in the game's `animations.2da`,
-/// or `ja:BOTH_KYLE_GRAB` by the name in Jedi Academy's list.
+/// `ja:BOTH_KYLE_GRAB` by the name in Jedi Academy's list, or `my_mod:anim/grab` by the id of a
+/// mod's record.
 fn play_of(world: &World, name: &str) -> Result<Play, Refusal> {
     if name.is_empty() {
         return Ok(Play::Nothing);
@@ -67,7 +68,7 @@ fn play_of(world: &World, name: &str) -> Result<Play, Refusal> {
             row.map(Play::Game)
         }
         Some(("ja", clip)) => Anim::from_name(clip).map(Play::Academy),
-        _ => None,
+        _ => (level.animations().get(name)).map(|def| Play::Game(def.number)),
     };
     found.ok_or(refusals::ANIMATION)
 }
@@ -236,7 +237,6 @@ fn begin(world: &mut World, mod_id: &str, paired: &PairedMove) -> Result<(), Ref
             partner: Some(paired.actors[1 - nth]),
             since_ms: now,
             until_ms: now + u64::from(paired.duration_ms),
-            clip: None,
             flags: paired.flags,
             leads: nth == 0,
         };

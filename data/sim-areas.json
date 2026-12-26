@@ -75,6 +75,7 @@
       "world/mod_actors",
       "world/mod_interact",
       "world/mod_prices",
+      "world/mod_screens",
       "world/mod_systems",
       "trade_desk"
     ],
@@ -139,6 +140,7 @@
       "world/modes",
       "world/ground_nav",
       "world/mod_calls",
+      "world/event_log",
       "world/slide",
       "world/sim_v7",
       "snapshot/",

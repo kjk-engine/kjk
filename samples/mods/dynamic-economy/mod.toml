@@ -8,15 +8,25 @@ game = "tsl"
 tier = 1
 engine_api = "0.2"
 authors = ["kjk-engine"]
-description = "The prices of merchants follow the stock of 20 places. Goods become scarce or plentiful, and what the player buys and sells counts too. The markets go on once a second, also while the player is somewhere else."
+description = "The prices of merchants follow the stock of 20 places. Goods become scarce or plentiful, and what the player buys and sells counts too. The markets go on once a second, also while the player is somewhere else. A screen shows the stock and the prices of all places."
 
 # The parts of the engine that the module uses.
 [requires]
-interfaces = ["kjk.systems@1", "kjk.store@1", "kjk.economy@1", "kjk.world@1"]
+interfaces = ["kjk.systems@1", "kjk.store@1", "kjk.economy@1", "kjk.world@1", "kjk.view_tables@1"]
 
 [capabilities]
 wasm = true
 kv = true
+inputs = true
+ui = true
+
+# The key that opens the screen `ui/screens/market_terminal.toml`. The player can choose another
+# key in the options.
+[inputs.market_terminal]
+name = "Market Terminal"
+default_key = "Shift+KeyM"
+kind = "action"
+tag = 1
 
 # The stock of each place. The key is the number of the place. The value has 4 bytes for each
 # of the 5 kinds of goods. The table is a part of the save.
@@ -28,6 +38,9 @@ schema_version = 1
 
 [events.subscribe]
 "barter.completed" = {}
+# What the players do on the screen, and the answers to the sales of the terminal.
+"screen.*" = {}
+"trade.*" = {}
 
 # The functions of the module, built from the Rust crate in `wasm/` with
 # `kjk mod build samples/mods/dynamic-economy`.

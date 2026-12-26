@@ -10,7 +10,7 @@ use sim_core::cold_cx::{
     ColdCxBackend, DeferredModEvent, KvError, KvNamespaceSpec, KvSync, KvValue,
     MAX_ALL_PEERS_KV_BYTES_PER_MOD, MAX_ALL_PEERS_KV_BYTES_PROFILE, MAX_EVENT_PAYLOAD_BYTES,
     MAX_EVENT_TOPIC_BYTES, MAX_KV_BYTES_PER_MOD, MAX_KV_BYTES_PROFILE, MAX_KV_KEY_BYTES,
-    MAX_KV_KEYS_PER_MOD, MAX_KV_VALUE_BYTES, canon_f32,
+    MAX_KV_KEYS_PER_MOD,
 };
 use sim_core::hooks::PendingModNotice;
 use sim_core::tables::Tables;
@@ -68,69 +68,6 @@ pub fn validate_profile_quotas(specs: &[KvNamespaceSpec]) -> Result<(), String> 
         ));
     }
     Ok(())
-}
-
-/// Canonical wire and snapshot encoding of `KvValue`.
-fn encode_kv_value(val: &KvValue, out: &mut Writer) {
-    match val {
-        KvValue::Bool(b) => {
-            out.u8(0);
-            out.u8(u8::from(*b));
-        }
-        KvValue::Int(i) => {
-            out.u8(1);
-            out.u64(*i as u64);
-        }
-        KvValue::Float(bits) => {
-            out.u8(2);
-            out.u32(canon_f32(f32::from_bits(*bits)));
-        }
-        KvValue::Str(s) => {
-            out.u8(3);
-            out.u16(u16::try_from(s.len()).expect("KV string fits u16"));
-            out.bytes(s.as_bytes());
-        }
-        KvValue::Bytes(b) => {
-            out.u8(4);
-            out.u16(u16::try_from(b.len()).expect("KV bytes fit u16"));
-            out.bytes(b);
-        }
-    }
-}
-
-fn decode_kv_value(input: &mut Reader) -> Result<KvValue, DecodeError> {
-    let at = input.at();
-    match input.u8()? {
-        0 => match input.u8()? {
-            0 => Ok(KvValue::Bool(false)),
-            1 => Ok(KvValue::Bool(true)),
-            _ => Err(input.invalid("kv bool", at)),
-        },
-        1 => Ok(KvValue::Int(input.u64()? as i64)),
-        2 => {
-            let bits = input.u32()?;
-            Ok(KvValue::Float(canon_f32(f32::from_bits(bits))))
-        }
-        3 => {
-            let len = usize::from(input.u16()?);
-            if len > MAX_KV_VALUE_BYTES {
-                return Err(input.invalid("kv string length", at));
-            }
-            let raw = input.take(len)?;
-            let s = std::str::from_utf8(raw)
-                .map_err(|_| input.invalid("kv string utf8", at))?
-                .to_string();
-            Ok(KvValue::Str(s))
-        }
-        4 => {
-            let len = usize::from(input.u16()?);
-            if len > MAX_KV_VALUE_BYTES {
-                return Err(input.invalid("kv bytes length", at));
-            }
-            Ok(KvValue::Bytes(input.take(len)?.to_vec()))
-        }
-        _ => Err(input.invalid("kv value tag", at)),
-    }
 }
 
 /// Encodes KV sections into `out`. `include_rng` is `true` for `authority_kv`

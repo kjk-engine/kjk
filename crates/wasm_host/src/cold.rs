@@ -164,7 +164,7 @@ pub(crate) fn encoded(value: &KvValue) -> Result<Vec<u8>, i32> {
     Ok(out[..length].to_vec())
 }
 
-fn decoded(bytes: &[u8]) -> Result<KvValue, i32> {
+pub(crate) fn decoded(bytes: &[u8]) -> Result<KvValue, i32> {
     Ok(match Value::decode(bytes).ok_or(SIM_ERR_INVALID_CMD)? {
         Value::Bool(value) => KvValue::Bool(value),
         Value::Int(value) => KvValue::Int(value),

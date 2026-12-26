@@ -212,6 +212,11 @@ faction = "city:faction/watch"
 rank = "captain"
 ```
 
+## A finished example
+
+`samples/mods/faction-ledger` is a script with three guilds. A player joins a guild, rises in it and
+leaves it on a screen of the mod. `screens.md` explains how such a screen works.
+
 ## Events
 
 | Topic | Characters | Facts |

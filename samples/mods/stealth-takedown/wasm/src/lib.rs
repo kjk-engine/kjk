@@ -52,6 +52,9 @@ const FALLS_AFTER_MS: u64 = 1_100;
 const BEGINS_WITHIN_MS: u64 = 50;
 /// How long the target stays unconscious after a choke hold, in milliseconds.
 const SLEEPS_MS: u32 = 60_000;
+/// The animations of the attacker and of the target, from `records/moves.rec.toml`.
+const NECK_HOLD: &str = "stealth-takedown:anim/neck_hold";
+const HELD_BY_NECK: &str = "stealth-takedown:anim/held_by_neck";
 /// How far away the other enemies hear a choke hold and a kill, in metres.
 const CHOKE_NOISE_M: f32 = 2.0;
 const KILL_NOISE_M: f32 = 5.0;
@@ -149,7 +152,7 @@ fn begin(who: u32, kind: u16, now_ms: u64) -> Result<(), i32> {
             offset_m: [-DISTANCE_M, 0.0, 0.0],
             facing: PairFacing::SameWay,
             duration_ms: LASTS_MS,
-            animations: ["ja:BOTH_KYLE_PA_1", "ja:BOTH_PLAYER_PA_1"],
+            animations: [NECK_HOLD, HELD_BY_NECK],
             flags: hold_flags::LOCK_MOVE
                 | hold_flags::LOCK_TURN
                 | hold_flags::BREAK_ON_DAMAGE

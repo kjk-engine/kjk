@@ -89,9 +89,10 @@ pub struct Firewall {
 /// outside and never depend on `sim`. `sim` also depends on `space_api`, which has
 /// the star systems. `space_core`, `space_builtin` and `space_kotor` fill them from outside. It
 /// depends on `faction_api` too, which has the records of factions, and `faction_builtin` adds
-/// those of the games. `record_types` reads the fields of a record for all of them,
+/// those of the games. `sim` depends on `kjk_anim` as well, which has the animations of mods.
+/// `record_types` reads the fields of a record for all of them,
 /// so it depends on no crate of the workspace.
-pub const FIREWALLS: [Firewall; 20] = [
+pub const FIREWALLS: [Firewall; 21] = [
     Firewall {
         manifest: "crates/sim_core/Cargo.toml",
         allowed: &["mod_abi"],
@@ -160,6 +161,10 @@ pub const FIREWALLS: [Firewall; 20] = [
     Firewall {
         manifest: "crates/faction_api/Cargo.toml",
         allowed: &["record_types", "sim_core"],
+    },
+    Firewall {
+        manifest: "crates/kjk_anim/Cargo.toml",
+        allowed: &["record_types"],
     },
     Firewall {
         manifest: "crates/faction_builtin/Cargo.toml",

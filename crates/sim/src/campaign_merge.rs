@@ -583,7 +583,7 @@ impl Fold {
 
     fn mods(&mut self, base: &ModCampaign, cell: &ModCampaign, out: &mut ModCampaign) {
         fold_fields! { self, ModCampaign, base, cell, out;
-            map: players, trades, made, waits;
+            map: players, trades, made, waits, screens;
             money: money;
             // Two cells that skip time in the same tick skip it together. The
             // number of a trade has the number of its cell in it, so the

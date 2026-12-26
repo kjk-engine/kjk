@@ -319,7 +319,7 @@ fn systems(scratch: &Scratch, modules: &Modules) -> Result<(bool, String), Strin
 }
 
 /// The folder of the sample Dynamic Economy, with its built module.
-fn economy(scratch: &Scratch, modules: &Modules) -> Result<PathBuf, String> {
+pub(crate) fn economy(scratch: &Scratch, modules: &Modules) -> Result<PathBuf, String> {
     let read =
         |path: &Path| std::fs::read(path).map_err(|why| format!("{}: {why}", path.display()));
     let manifest = read(&Path::new(SAMPLES).join(MARKETS).join("mod.toml"))?;

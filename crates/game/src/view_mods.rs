@@ -2169,6 +2169,7 @@ pub fn build_frame_input(args: FrameInputArgs<'_>) -> Arc<wasm_host::ViewFrameIn
         mode_active_mods,
         reticle_points: world.reticle_points,
         vehicles: None,
+        screens: None,
     })
 }
 
@@ -2458,6 +2459,7 @@ pub(crate) fn step_view_mods(
         mode_gen,
         active_caps,
         native_hud,
+        mut mod_screens,
     ): (
         ResMut<HudEvents>,
         ResMut<ModCursor>,
@@ -2468,6 +2470,7 @@ pub(crate) fn step_view_mods(
         Option<Res<crate::combat_modes::ModeGeneration>>,
         Option<Res<crate::combat_modes::ActiveModeCapabilities>>,
         Option<Res<crate::hud_api::NativeKotorHudRegistered>>,
+        Option<ResMut<crate::mod_screens::ModScreens>>,
     ),
 ) {
     let mut used = used;
@@ -2693,6 +2696,13 @@ pub(crate) fn step_view_mods(
     {
         Arc::make_mut(&mut input_val).info.target_entity = id;
     }
+    let reads_screens = |mounted: &MountedViewMod| mounted.guest.reads_screens();
+    if runtime.guests.iter().any(reads_screens)
+        && let (Some(screens), Some(ui)) = (mod_screens.as_deref(), ui.as_deref())
+    {
+        let seen = crate::mod_screens::seen(screens, ui);
+        Arc::make_mut(&mut input_val).screens = Some(Arc::new(seen));
+    }
     let reads_vehicles = |mounted: &MountedViewMod| mounted.guest.reads_vehicles();
     if runtime.guests.iter().any(reads_vehicles)
         && let (Some(swap), Some(seat), Some(crafts)) =
@@ -2759,6 +2769,12 @@ pub(crate) fn step_view_mods(
                 output.bus_writes,
                 &mut mounted.reported_bus_rejects,
             );
+            if let Some(screens) = mod_screens
+                .as_deref_mut()
+                .filter(|_| !output.screens.is_empty())
+            {
+                crate::mod_screens::carry_out(output.screens, &mounted.mod_id, screens, ui);
+            }
         }
 
         // 2. VFX outputs (point lights strictly capped at MAX_LIGHT_PULSES_PER_FRAME).

@@ -329,6 +329,14 @@ pub fn catalog_of<C>(
     }
 }
 
+/// Checks every record of the kind `anim`, and makes the catalog of the mods' animations from
+/// them. All problems are reported, and not only the first one.
+pub fn animations(records: &ContentRecords) -> Result<kjk_anim::AnimCatalog, Vec<RecordProblem>> {
+    catalog_of(records, &[kjk_anim::records::ANIM], |read| {
+        kjk_anim::AnimCatalog::build(read.iter().map(|(id, json)| (id.as_str(), json)))
+    })
+}
+
 /// Whether `name` can be the name of a field, a kind or a record of new
 /// content: small letters, digits, `_` and `-`.
 pub(crate) fn valid_name(name: &str) -> bool {

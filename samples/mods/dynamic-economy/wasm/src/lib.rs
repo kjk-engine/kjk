@@ -4,13 +4,15 @@
 //! - `kjk_on_time_advance` catches up when the campaign's clock goes forward. Each call works
 //!   on a part of the time and says that there is more to do.
 //! - `kjk_price_quote` changes the prices that a merchant asks for and pays.
-//! - `kjk_on_event` counts what the player bought and sold.
+//! - `kjk_on_event` counts what the player bought and sold, and it answers the screen "Market
+//!   Terminal" (`terminal`).
 //!
 //! The stock of the places is in the campaign table `markets`, which is a part of the save.
 
 #![no_std]
 
 mod market;
+mod terminal;
 
 use market::{HALF_LIFE_S, Market, NEWS_S, ONE_ITEM, PLACES, ROW, good_of, news, place_of};
 use mod_abi::campaign::{prices, table, work, world};
@@ -82,7 +84,8 @@ fn second() -> Result<(), i32> {
     if store::random()? % NEWS_S == 0 {
         happens(&mut markets)?;
     }
-    keep_all(&markets)
+    keep_all(&markets)?;
+    terminal::refresh(&markets)
 }
 
 /// Moves the markets on once a second.
@@ -186,7 +189,7 @@ fn traded(event: &Event<'_>) -> Result<(), i32> {
     keep(place, &market)
 }
 
-/// Hears `barter.completed`.
+/// Hears `barter.completed`, and what the players do on the Market Terminal.
 ///
 /// # Safety
 /// The host calls it with the event at `input`, which has `input_len` bytes.
@@ -194,7 +197,11 @@ fn traded(event: &Event<'_>) -> Result<(), i32> {
 pub unsafe extern "C" fn kjk_on_event(input: *const u8, input_len: u32, _: *mut u8, _: u32) -> i32 {
     // SAFETY: the host wrote `input_len` bytes at `input`.
     let input = unsafe { core::slice::from_raw_parts(input, input_len as usize) };
-    match Event::read(input).map(|event| traded(&event)) {
+    let answer = |event: Event<'_>| match event.topic {
+        "barter.completed" => traded(&event),
+        _ => terminal::heard(&event),
+    };
+    match Event::read(input).map(answer) {
         Some(Ok(())) => 0,
         Some(Err(error)) => error,
         None => RPC_ERR_INVALID_BUFFER,

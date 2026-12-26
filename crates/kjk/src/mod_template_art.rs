@@ -275,6 +275,7 @@ pub fn module_library() -> Vec<u8> {
         module!("interop"),
         module!("pilots"),
         module!("providers"),
+        module!("screens"),
         module!("sim_v7"),
         module!("space"),
         module!("vehicle"),

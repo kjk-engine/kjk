@@ -37,6 +37,12 @@ pub struct Modules {
     pub arbiter: PathBuf,
     /// The test guest `warden` (`crates/wasm_host/guests/warden`).
     pub warden: PathBuf,
+    /// The test guest `usher` (`crates/wasm_host/guests/usher`).
+    pub usher: PathBuf,
+    /// The test guest `throng` (`crates/wasm_host/guests/throng`).
+    pub throng: PathBuf,
+    /// The test guest `painter` (`crates/wasm_host/guests/painter`).
+    pub painter: PathBuf,
     /// The module of the sample Dynamic Economy.
     pub economy: PathBuf,
 }
@@ -103,6 +109,7 @@ pub struct Screen {
     pub camera: Option<CraftCamera>,
     /// What the last frame cost.
     pub fuel: u64,
+    screens: Vec<wasm_host::ViewScreenCommand>,
 }
 
 impl Screen {
@@ -127,6 +134,7 @@ impl Screen {
             keys: BTreeMap::new(),
             camera: None,
             fuel: 0,
+            screens: Vec::new(),
         })
     }
 
@@ -153,6 +161,19 @@ impl Screen {
         self.read(input)
     }
 
+    /// Draws a frame while the player sees these screens of mods, and gives what the module does
+    /// with those of its own mod.
+    pub fn draw_screens(
+        &mut self,
+        snapshot: &sim::Snapshot,
+        screens: wasm_host::ViewScreens,
+    ) -> Result<Vec<wasm_host::ViewScreenCommand>, String> {
+        let mut input = frame_of(snapshot);
+        input.screens = Some(Arc::new(screens));
+        self.read(input)?;
+        Ok(std::mem::take(&mut self.screens))
+    }
+
     fn read(&mut self, input: wasm_host::ViewFrameInput) -> Result<(), String> {
         let output = match self.guest.step(Arc::new(input)) {
             wasm_host::ViewStepResult::Ok(output) => output,
@@ -165,6 +186,7 @@ impl Screen {
         let texts = (output.bus_writes.into_iter()).map(|(key, value)| (key, as_text(value)));
         self.keys.extend(texts);
         (self.camera, self.fuel) = (output.craft_camera, output.fuel_used);
+        self.screens = output.screens;
         Ok(())
     }
 
@@ -957,8 +979,10 @@ fn native(scratch: &Scratch) -> Result<(bool, String), String> {
     let mut run = Run::new(&[scratch.script("picky", manifest, COUNTS)?])?;
     let quiet = run.world.take_mod_events().len();
     run.world.keep_mod_events(true);
+    // The mod itself sends them, and the engine tells the host of its own events at once
+    // (`sim::events::announce`).
     for _ in 0..300 {
-        run.queue(ENGINE, "flood.water", b"", [None, None]);
+        run.queue(0, "flood.water", b"", [None, None]);
     }
     run.step();
     run.step();

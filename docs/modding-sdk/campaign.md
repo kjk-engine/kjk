@@ -33,8 +33,9 @@ The mod has to list these topics under `[events.subscribe]` to hear the answers.
 | `trade.refused` | `mod`, `number`, `reason` |
 | `change.refused` | `mod`, `change`, `reason`. A change of a vehicle also has `request`, and a new vehicle has `key`. |
 
-`change` is `stock`, `time`, `quest`, `encounter`, `despawn`, `vehicle` or `faction`. `factions.md`
-describes the changes of factions and their reasons. For `vehicle` the fact
+`change` is `stock`, `time`, `quest`, `encounter`, `despawn`, `vehicle`, `faction`, `interact` or
+`screen`. `factions.md`, `interactions.md` and `screens.md` describe the changes of factions,
+characters and screens, and their reasons. For `vehicle` the fact
 `request` says what the mod wanted. It is `stat`, `hull`, `part`, `switch`, `refit`, `pilot`,
 `order`, `create`, `remove`, `seat`, `unseat`, `crew_skill`, `dock`, `undock` or `travel`, and the event names the
 vehicle or the character. `reason` is one of these words.
