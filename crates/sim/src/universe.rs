@@ -1145,6 +1145,14 @@ impl Universe {
         self.merge_outside_changes();
         let mut campaign = self.campaign.clone();
         let globals = &mut campaign.scripts;
+        // Flight recovery points are in motion units and follow their actor's cell.
+        if let Some(sandbox) = &mut globals.sandbox {
+            for (&actor, origin) in &mut sandbox.flying {
+                if self.entity_cell(SimId(actor)) == Some(cell_id) {
+                    way.move_units(origin);
+                }
+            }
+        }
         for (name, (at, _)) in &mut globals.places {
             let home = script::global(&globals.place_cells, name);
             if *home.unwrap_or(&CellId::ROOT) == cell_id {

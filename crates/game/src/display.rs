@@ -423,8 +423,8 @@ fn pace(
 ) {
     let win_pair = windows.single().ok();
     let window = win_pair.map(|(w, _)| w);
-    let resting =
-        window.is_some_and(|window| !window.focused) || screens.is_some_and(|open| open.0);
+    let resting = window.is_some_and(|window| !window.focused)
+        || screens.is_some_and(|open| open.is_open && !open.live_overlay);
     let ceilings = window.is_some() && *ceilings.get_or_insert_with(|| !uncapped());
     let fg_generating = fg_status
         .as_deref()

@@ -1304,9 +1304,23 @@ pub(super) fn pre_combat_reset(
     mod_components: Res<crate::components::ModComponentTables>,
     mut move_components: ResMut<sim_world::MoveComponents>,
     mut spent: ResMut<super::scripts::Spent>,
+    (tools, scripts, mut external): (
+        Res<crate::sandbox::Commands>,
+        Res<super::scripts::Scripts>,
+        ResMut<sim_world::step::ExternalAttacks>,
+    ),
     mut active_exchanges: ResMut<super::ground_nav::ActiveCombatExchanges>,
 ) {
     spent.0.clear();
+    external.0.clear();
+    if let Some(sandbox) = &scripts.state.sandbox {
+        external.0.extend(
+            tools
+                .equipped
+                .iter()
+                .map(|&holder| (SimId(holder), sandbox.held.contains(&holder))),
+        );
+    }
     active_exchanges.prune_expired(clock.time_ms);
     if saber_move_hooks.mod_indices.is_empty() {
         move_components.clear();

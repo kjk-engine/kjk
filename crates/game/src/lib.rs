@@ -157,6 +157,7 @@ pub mod left_scenes;
 pub mod level_data;
 pub mod lifecycle;
 pub mod lifecycle_view;
+pub mod sandbox;
 #[cfg(feature = "probes")]
 pub use lifecycle_view::scene_hold_probes;
 pub mod light_mode;

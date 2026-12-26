@@ -4,7 +4,7 @@
 
 Every number the game's own rules use, and what it does. The game reads these very values: change one in `data/rules/`, build, and the game plays by it. The numbers a game's data holds (a weapon's dice, a power's cost, a feat's row) are the game install's own; `kjk rules` lists them as the game reads them, beside these.
 
-Edition `39b2f76c25bb16cc`.
+Edition `dbf5436e80e31a8f`.
 
 ## Contents
 
@@ -231,6 +231,7 @@ Edition `39b2f76c25bb16cc`.
   - [Using Skills](#interaction-skill-uses)
   - [Use](#interaction-using)
   - [Bashing](#interaction-bashing)
+  - [Sandbox Tools](#interaction-sandbox)
 - [Beasts and Fists](#creatures)
   - [Beasts](#creatures-beasts)
   - [Fists](#creatures-fists)
@@ -272,6 +273,7 @@ Edition `39b2f76c25bb16cc`.
   - [Rolls](#movement-rolls)
   - [Footsteps and Stances](#movement-footsteps)
   - [Tight Spaces](#movement-fine)
+  - [Sandbox Noclip](#movement-noclip)
 - [Weapons in Hand](#weapons-in-hand)
   - [Switching Weapons](#weapons-in-hand-change)
   - [How a Weapon Looks](#weapons-in-hand-look)
@@ -10556,6 +10558,14 @@ A door or container has a -10 modifier to its base Defense of 10, so only a roll
 
 <sub>Source: K1's executable. Code: `sim::world::objects::stand_in`.</sub>
 
+### <a id="interaction-sandbox"></a>Sandbox Tools
+
+<a id="interaction-sandbox-tool-reach"></a>**Tool Range** = **256 m** · `interaction.sandbox.tool_reach`
+
+Sandbox tools can target the ground or a character up to 256 meters away.
+
+<sub>Source: kjk Sandbox.</sub>
+
 ## <a id="creatures"></a>Beasts and Fists
 
 A beast with no weapon attacks with its claws, its bite or its horns. A
@@ -11380,33 +11390,33 @@ A creature called into the arena appears 5 meters in front of the player.
 
 <sub>Source: ours. Code: `sim::world::arena::orders`.</sub>
 
-#### <a id="world-arena-terminal"></a>Debug Character Page
+#### <a id="world-arena-terminal"></a>Combat Test Character Page
 
-A computer on the Debug Mode map opens a page that changes a party member's
+The combat test editor can change a party member's
 class, level, attributes, skills and alignment. An attribute can be set from
 1 to
 50. A skill can be set from 0 to
 50 ranks. Alignment can be set from 0 to
-100. The character on the Debug Mode
-map starts with one of every item that is not a plot item, and
+100. A new Sandbox character
+starts with one of every item that is not a plot item, and
 10 of each grenade, mine, medical item and
 stimulant.
 
 <a id="world-arena-terminal-ability-least"></a>**Lowest Attribute** = **1** · `world.arena.terminal.ability_least`
 
-The Debug character page sets an attribute no lower than 1.
+The combat test character page sets an attribute no lower than 1.
 
 <sub>Source: ours. Code: `sim::world::arena::edits`.</sub>
 
 <a id="world-arena-terminal-ability-most"></a>**Highest Attribute** = **50** · `world.arena.terminal.ability_most`
 
-The Debug character page sets an attribute no higher than 50.
+The combat test character page sets an attribute no higher than 50.
 
 <sub>Source: ours. Code: `sim::world::arena::edits`.</sub>
 
 <a id="world-arena-terminal-skill-most"></a>**Highest Skill Rank** = **50** · `world.arena.terminal.skill_most`
 
-The Debug character page sets a skill no higher than 50 ranks.
+The combat test character page sets a skill no higher than 50 ranks.
 
 <sub>Source: ours. Code: `sim::world::arena::edits`.</sub>
 
@@ -11418,7 +11428,7 @@ Alignment runs from 0 (dark) to 100 (light).
 
 <a id="world-arena-terminal-stack"></a>**Items in a Stack** = **10** · `world.arena.terminal.stack`
 
-The character on the Debug Mode map starts with 10 of each grenade, mine, medical item and stimulant.
+A new Sandbox character starts with 10 of each grenade, mine, medical item and stimulant.
 
 <sub>Source: ours. Code: `game::arena::gear`.</sub>
 
@@ -11975,6 +11985,14 @@ When a step is too steep to climb, the game checks again 0.2 meters further ahea
 A character climbs a step with a sloped edge only if the step is at most 0.25 meters high. Such a step is a raised floor. Anything higher is a ledge.
 
 <sub>Source: ours. Code: `sim::motion::Move::stride`.</sub>
+
+### <a id="movement-noclip"></a>Sandbox Noclip
+
+<a id="movement-noclip-fast-speed"></a>**Fast Flight Speed** = **18 m/s** · `movement.noclip.fast_speed`
+
+While flying with Noclip in Sandbox, the fast flight input moves you at 18 meters per second.
+
+<sub>Source: kjk Sandbox.</sub>
 
 ## <a id="weapons-in-hand"></a>Weapons in Hand
 

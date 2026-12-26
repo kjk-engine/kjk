@@ -157,6 +157,74 @@ pub(in crate::world) fn apply(
             made.yaw = turned;
             Arc::make_mut(&mut made.facts).yaw = turned;
         }
+        // Exact Sandbox placement is an explicit, rejectable request. The
+        // whole standing body must fit at that point and not overlap any
+        // living creature or another NPC made earlier in this same step.
+        let spawned = scripts
+            .state
+            .sandbox
+            .as_ref()
+            .is_some_and(|s| s.actors.contains_key(&made.id.0));
+        let exact = if spawned || matches!(made.placement, script::Placement::Exact) {
+            let fit = level.0.with(states.as_deref(), |world| {
+                if let script::Placement::Search(reach) = made.placement {
+                    let space = crate::world::strikes::humanoid_space_with_rules(
+                        made.facts.personal_space,
+                        &rulebook.0,
+                    );
+                    let shape = crate::sandbox::standing_shape(space, &rulebook.0);
+                    let fits = |at| {
+                        world.fits(
+                            crate::math::scale(at, collision::UNIT),
+                            &shape,
+                            collision::Contents::PLAYER_SOLID,
+                        )
+                    };
+                    // The general relocation search may return a fallback even
+                    // when its preferred predicate rejected every candidate.
+                    return crate::install::stand_among_reachable(
+                        &level.0,
+                        world,
+                        made.at,
+                        &stood,
+                        (space, reach),
+                        &fits,
+                    )
+                    .filter(|at| fits(*at));
+                }
+                crate::sandbox::standing_position(
+                    world,
+                    made.at,
+                    made.facts.personal_space,
+                    &stood,
+                    &rulebook.0,
+                )
+            });
+            if fit.is_none() {
+                // No object enters the world. Its template stock was allocated
+                // by make_of, so discard that inventory and actor bookkeeping.
+                for item in scripts.state.items.ids_held_by(made.id.0) {
+                    scripts.state.items.remove(&item);
+                }
+                if let Some(sandbox) = &mut scripts.state.sandbox {
+                    sandbox.actors.remove(&made.id.0);
+                    notices.0.push((
+                        crate::world::LEADER_SEAT,
+                        crate::notice::Notice::Said("No room there. Aim at open floor.".into()),
+                    ));
+                }
+                continue;
+            }
+            if spawned {
+                notices.0.push((
+                    crate::world::LEADER_SEAT,
+                    crate::notice::Notice::Said("NPC spawned.".into()),
+                ));
+            }
+            fit
+        } else {
+            None
+        };
         let index = area.instances.make(
             &level.0,
             crate::snapshot::Spawned {
@@ -217,14 +285,30 @@ pub(in crate::world) fn apply(
         // made before it; none found, where it was put. An arena's foe
         // also needs room for its whole body (`install::ARENA`).
         let space = crate::world::strikes::humanoid_space(made.facts.personal_space);
-        let free = level.0.with(states.as_deref(), |world| {
-            crate::install::stand_among(&level.0, world, made.at, &stood, (space, made.reach))
-        });
-        let origin = free.unwrap_or_else(|| {
+        let at_mark = || {
             let mut origin = scale(made.at, 1.0 / collision::UNIT);
-            origin[2] += 0.125 - crate::motion::SOLE_Z;
+            origin[2] += collision::CONTACT_GAP / collision::UNIT - crate::motion::SOLE_Z;
             origin
-        });
+        };
+        let origin = if let Some(at) = exact {
+            at
+        } else {
+            match made.placement {
+                script::Placement::Exact => exact.unwrap_or_else(at_mark),
+                script::Placement::Search(reach) => level
+                    .0
+                    .with(states.as_deref(), |world| {
+                        crate::install::stand_among(
+                            &level.0,
+                            world,
+                            made.at,
+                            &stood,
+                            (space, reach),
+                        )
+                    })
+                    .unwrap_or_else(at_mark),
+            }
+        };
         // A scaled creature stands whole, as TSL's executable leaves it.
         let whole = crate::combat::Fighter::of(&sheet);
         let mut fighter = match balance {
@@ -965,6 +1049,38 @@ pub(in crate::world) fn apply(
                     );
                     fighter.hp = i32::from(now.max_hp) * script::HUNDREDTHS;
                     fighter.fp = i32::from(now.pool()) * script::HUNDREDTHS;
+                }
+            }
+            Change::Flinch {
+                who,
+                sheet,
+                health,
+                force,
+            } => {
+                if let Some((_, mut fighting)) = fighters.iter_mut().find(|(id, _)| id.0.0 == who.0)
+                    && fighting.0.alive()
+                {
+                    let fighter = &mut fighting.0;
+                    let now = crate::combat::effects::sheet_now_with_rules(
+                        sheet,
+                        fighter,
+                        clock.time_ms,
+                        &rulebook.0,
+                    );
+                    if health {
+                        fighter.hp = i32::from(now.max_hp) * script::HUNDREDTHS;
+                    }
+                    if force {
+                        fighter.fp = i32::from(now.pool()) * script::HUNDREDTHS;
+                    }
+                }
+                if let Some((_, mut player)) = players.iter_mut().find(|(id, _)| id.0.0 == who.0) {
+                    crate::motion::react(
+                        &mut player.0,
+                        &level.0.anims,
+                        crate::motion::Anim::BOTH_PAIN1,
+                        true,
+                    );
                 }
             }
             Change::CancelCombat { who } => {

@@ -112,6 +112,7 @@ fn ground(seats: u8, arena: bool) -> Result<(SimWorld, [u32; 2]), String> {
             pit: -100.0,
             respawn_ms: 500,
             terminal: None,
+            workbench: None,
         });
     }
     let config = WorldConfig {

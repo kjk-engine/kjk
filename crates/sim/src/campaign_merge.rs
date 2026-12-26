@@ -563,7 +563,7 @@ impl Fold {
         out: &mut CampaignScriptState,
     ) {
         fold_fields! { self, CampaignScriptState, base, cell, out;
-            value: hints, pazaak_won, keep_stealth, summary_owed, return_button, button_mash,
+            value: sandbox, hints, pazaak_won, keep_stealth, summary_owed, return_button, button_mash,
                 subscreen, credits_started, seed_seen_datapads, load_from_save;
             map: left, careers, unspent, known, stealth_xp, hoards, transit, cost_multipliers;
             set: unescapable, spawned, seen_templates;

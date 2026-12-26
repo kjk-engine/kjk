@@ -125,6 +125,10 @@ pub trait Screen: Send + Sync {
     fn quiet(&self) -> bool {
         false
     }
+    /// Whether this screen is drawn directly over the live world.
+    fn live_overlay(&self) -> bool {
+        false
+    }
     /// The sound a click on the button or list `tag` makes: the default
     /// click, unless the game gives that button a sound of its own.
     fn click_sound(&self, _tag: &str) -> GuiSound {
@@ -215,6 +219,11 @@ pub trait Screen: Send + Sync {
     fn double_button(&self, _tag: &str) -> Option<&'static str> {
         None
     }
+    /// The list whose scroll position survives closing and reopening this screen.
+    fn remembered_scroll(&self) -> Option<&'static str> {
+        None
+    }
+
     /// The list that the scroll keys (Page Up, Page Down and the right
     /// stick) always scroll on this screen, whatever has the focus. With
     /// none, they scroll the focused list when it overflows, else the first
@@ -225,6 +234,10 @@ pub trait Screen: Send + Sync {
     /// A key before the stack handles it; true when the screen used it.
     fn key(&mut self, _key: Key, _vm: &ViewModel, _out: &mut Vec<Intent>) -> bool {
         false
+    }
+    /// Result list to focus when leaving a search field with Enter or Down.
+    fn search_results(&self, _tag: &str) -> Option<&'static str> {
+        None
     }
     /// The text a control edits, when it is an edit box.
     fn edit(&mut self, _tag: &str) -> Option<&mut EditBox> {
@@ -401,6 +414,8 @@ pub struct Visit {
     pages: std::collections::BTreeSet<&'static str>,
     /// The tab that was open last on each screen with tabs.
     tabs: std::collections::BTreeMap<&'static str, usize>,
+    scroll: BTreeMap<&'static str, usize>,
+    pub(crate) sandbox_picker: Option<crate::screens::sandbox_spawn::Preferences>,
 }
 
 impl Visit {
@@ -417,15 +432,20 @@ impl Visit {
 
     /// Notes what the player chose on a screen (`Remembered`).
     pub fn remember(&mut self, chose: Remembered) {
-        if chose.page {
-            self.pages.insert(chose.screen);
-        } else {
-            self.pages.remove(chose.screen);
-        }
-        if chose.tab == 0 {
-            self.tabs.remove(chose.screen);
-        } else {
-            self.tabs.insert(chose.screen, chose.tab);
+        match chose {
+            Remembered::Sandbox(saved) => self.sandbox_picker = Some(*saved),
+            Remembered::Page { screen, page, tab } => {
+                if page {
+                    self.pages.insert(screen);
+                } else {
+                    self.pages.remove(screen);
+                }
+                if tab == 0 {
+                    self.tabs.remove(screen);
+                } else {
+                    self.tabs.insert(screen, tab);
+                }
+            }
         }
     }
 
@@ -433,18 +453,24 @@ impl Visit {
     fn ended(&self) -> Visit {
         Visit {
             tabs: self.tabs.clone(),
+            scroll: self.scroll.clone(),
+            sandbox_picker: self.sandbox_picker.clone(),
             ..Visit::default()
         }
     }
 }
 
-/// What the player chose on one screen in a visit to the menus
-/// (`Intent::Remember`): its full-screen page or its datapad, and its tab.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Remembered {
-    pub screen: &'static str,
-    pub page: bool,
-    pub tab: usize,
+/// Selection retained during a visit to the menus.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Remembered {
+    /// A screen's full-screen page or datapad and its selected tab.
+    Page {
+        screen: &'static str,
+        page: bool,
+        tab: usize,
+    },
+    /// Roster and editor choices across openings of the live picker.
+    Sandbox(Box<crate::screens::sandbox_spawn::Preferences>),
 }
 
 /// The pointer in a frame, as a screen that drags hears it
@@ -571,6 +597,7 @@ struct Entry {
     hovered: Option<Hover>,
     nav: bool,
     lists: BTreeMap<String, Cursor>,
+    restore_scroll: Option<usize>,
     /// The last click: its control, row and cell, and when.
     clicked: Option<((String, usize, usize), f32)>,
     /// The list whose scrollbar's thumb the pointer drags, and where on
@@ -1366,6 +1393,7 @@ impl Stack {
     }
 
     pub fn push(&mut self, screen: Box<dyn Screen>) {
+        let restore_scroll = self.visit.scroll.get(screen.id().0).copied();
         self.entries.push(Entry {
             screen,
             gui: None,
@@ -1384,6 +1412,7 @@ impl Stack {
             hovered: None,
             nav: true,
             lists: BTreeMap::new(),
+            restore_scroll,
             clicked: None,
             dragged: None,
             held_arrow: None,
@@ -1413,6 +1442,12 @@ impl Stack {
             self.presses.clear();
             self.row_clicks.clear();
         }
+    }
+
+    /// Clear the NPC selection and scroll position when leaving Sandbox.
+    pub fn forget_sandbox_picker(&mut self) {
+        self.visit.sandbox_picker = None;
+        self.visit.scroll.remove("sandbox_spawn");
     }
 
     /// What the player chose in this visit to the menus.
@@ -1498,6 +1533,12 @@ impl Stack {
     /// The stack's time (s), for what moves with it.
     pub fn clock(&self) -> f32 {
         self.clock
+    }
+
+    pub fn live_overlay(&self) -> bool {
+        self.entries
+            .last()
+            .is_some_and(|entry| entry.screen.live_overlay())
     }
 
     pub fn top(&self) -> Option<ScreenId> {
@@ -1613,6 +1654,11 @@ impl Stack {
                 }
                 Intent::CloseAll => self.clear(),
                 Intent::Remember(chose) => self.visit.remember(chose),
+                Intent::ScrollTo(tag, first) => {
+                    if let Some(entry) = self.entries.last_mut() {
+                        entry.lists.entry(tag.into()).or_default().first = first;
+                    }
+                }
                 Intent::Sound(sound) => frame.sounds.push(sound),
                 other => frame.intents.push(other),
             }
@@ -1849,6 +1895,7 @@ impl Stack {
     fn has_full_screen(&self) -> bool {
         self.entries.iter().any(|entry| {
             !entry.screen.quiet()
+                && !entry.screen.live_overlay()
                 && entry.gui.as_ref().is_some_and(|gui| {
                     let (width, height) = entry.frame(gui);
                     gui.extent.width >= width && gui.extent.height >= height
@@ -2098,6 +2145,13 @@ impl Stack {
             }
         }
         self.follow(intents, vm, &mut frame);
+        // Save the viewport independently of the highlighted or selected row.
+        if let Some(entry) = self.entries.last()
+            && let Some(tag) = entry.screen.remembered_scroll()
+            && let Some(cursor) = entry.lists.get(tag)
+        {
+            self.visit.scroll.insert(entry.screen.id().0, cursor.first);
+        }
         // A screen opened or swapped to this frame is drawn this frame: a
         // tab's swap must not show the world between.
         self.load(assets, vm, placed, &mut frame, false);
@@ -2177,6 +2231,24 @@ impl Stack {
             // 16:9 window, because its right edge stood past 800. Its
             // message then showed a scroll bar though all its words fit.
             painter.menu = entry.gui.is_some() && !entry.popup;
+            if entry.screen.id().0 == "sandbox_spawn" {
+                let rect = [182., 49., 607., 474.];
+                let (w, h) = size.unwrap();
+                let rect = [
+                    rect[0] * w / 800.,
+                    rect[1] * h / 600.,
+                    rect[2] * w / 800.,
+                    rect[3] * h / 600.,
+                ];
+                let [r, g, b] = painter.palette.panel;
+                out.quads.push(Quad::solid(rect, [r, g, b, 1.]));
+                let base = painter.palette.base;
+                let border = fmt_odyssey::gui::Border {
+                    color: Some(base),
+                    ..painter.textures.tokens().border("rim").border()
+                };
+                painter.border(&border, rect, [base[0], base[1], base[2], 1.], &mut out);
+            }
             entry.draw(vm, at + 1 == count, blink, &mut painter, &mut out);
             out.left = entry.dock == Some(Dock::Left);
             out.centre = entry.beside;
@@ -2206,7 +2278,9 @@ impl Stack {
                 kept_in_frame(&mut out, size);
             }
             // A docked screen has no veil, so the world shows beside it.
-            if let (Some(gui), Some((w, h)), None) = (&entry.gui, size, entry.dock) {
+            if let (Some(gui), Some((w, h)), None) = (&entry.gui, size, entry.dock)
+                && !entry.screen.live_overlay()
+            {
                 // Past the frame, to the window's edges whatever its shape
                 // and size: a frame is drawn at its own size, so a window
                 // can be many frames wide. A popup's veil over a menu with
@@ -2741,6 +2815,15 @@ impl Entry {
             }
         }
         for key in &input.keys {
+            if (*key == Key::Down || (*key == Key::Activate && !vm.pad_playing))
+                && let Some(list) = self
+                    .focus
+                    .as_deref()
+                    .and_then(|tag| self.screen.search_results(tag))
+            {
+                self.focus = Some(list.to_owned());
+                continue;
+            }
             if self.screen.key(*key, vm, out) {
                 if self.screen.reset_lists() {
                     self.lists.clear();
@@ -3180,7 +3263,12 @@ impl Entry {
                     Some(row) => {
                         let shown = rows_that_fit(control, Some(&view)).max(1);
                         let cursor = self.lists.entry(control.tag.clone()).or_default();
-                        if !existed || cursor.row != row {
+                        if self.screen.remembered_scroll() == Some(control.tag.as_str())
+                            && let Some(first) = self.restore_scroll.take()
+                        {
+                            cursor.row = row;
+                            cursor.first = first.min(count - 1);
+                        } else if !existed || cursor.row != row {
                             cursor.row = row;
                             Entry::keep_in_view(cursor, shown);
                         }

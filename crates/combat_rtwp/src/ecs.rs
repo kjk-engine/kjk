@@ -492,6 +492,7 @@ impl<'a> EcsHost<'a> {
             } else {
                 flags |= combatant_flags::NEUTRAL;
             }
+            flags = (self.ops.actor_flags)(self.world, snap.id.0, flags);
             match snap.fighter.life {
                 Life::Alive => flags |= combatant_flags::ALIVE,
                 Life::Downed => flags |= combatant_flags::DOWNED,

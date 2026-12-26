@@ -39,7 +39,7 @@ use crate::loot::Outgoing;
 use crate::sim_host::{CameraAim, OwnSeat, PresentedSnapshot};
 
 /// System set for `holster_view::holster`, running in `PreUpdate` before
-/// `sim_host::advance` and `net_join::advance` read `CameraAim.1`.
+/// `sim_host::advance` and `net_join::advance` read `CameraAim::holds`.
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct Holstered;
 
@@ -211,7 +211,7 @@ fn holster(
         LOWERED_BY_ITSELF_MS.store(NEVER, Ordering::Relaxed);
         RAISED_MS.store(NEVER, Ordering::Relaxed);
         if let Some(mut aim) = aim {
-            aim.1 &= !sim::holds::LOWERED;
+            aim.holds &= !sim::holds::LOWERED;
         }
         return;
     }
@@ -338,7 +338,7 @@ fn holster(
     // keeps its own bits in the same place (`play_view`).
     if let Some(mut aim) = aim {
         let lowered = if low.on { sim::holds::LOWERED } else { 0 };
-        aim.1 = (aim.1 & !sim::holds::LOWERED) | lowered;
+        aim.holds = (aim.holds & !sim::holds::LOWERED) | lowered;
     }
 }
 

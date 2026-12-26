@@ -106,6 +106,10 @@ pub struct Setup {
     /// The install's modules, the templates and models come from (`None`:
     /// a stage without one draws none).
     pub installer: Option<Arc<Installer>>,
+    /// Unqualified cast templates come from base archives on cross-campaign stages.
+    pub base_cast: bool,
+    /// Props whose art belongs to a different module.
+    pub prop_sources: BTreeMap<&'static str, (&'static str, &'static str)>,
     /// The JA sabers their lightsabers' blades take after, and the
     /// blades' shaders' textures (every colour's, as the armory's).
     pub sabers: Sabers,
@@ -306,6 +310,7 @@ type Modules = Arc<Mutex<BTreeMap<String, Arc<Module>>>>;
 
 /// A model that is being read.
 type ReadProp = Task<Result<Prop, String>>;
+pub(crate) const BASE_ARCHIVES: &str = "<base archives>";
 
 /// A made creature read and readied off the frame: its models (their
 /// indices, the view's and the hooks', count among themselves), how the
@@ -483,24 +488,39 @@ impl Made {
             let soles = crate::cast::soles(player.origin).to_array();
             (soles, player.view[1].to_radians())
         });
-        let kept = level
+        let appearance = sim::sandbox::appearance_parts(template).map(|(_, look)| look);
+        let mut kept = level
             .template(ObjectKind::Creature, template)
             .and_then(|facts| viewer::Kept::of(&facts));
+        if let Some((look, kept)) = appearance.zip(kept.as_mut())
+            && let Some(look) = level.template(ObjectKind::Creature, look)
+            && let Some(look) = viewer::Kept::of(&look)
+        {
+            kept.armour = look.armour;
+            kept.headgear = look.headgear;
+            kept.good_evil = look.good_evil;
+        }
         let installer = self.setup.installer.clone();
-        let (has, template) = (template.to_string(), template.to_string());
+        let source_template = appearance.unwrap_or(template);
+        let template_name = fmt_odyssey::resref_of(source_template).to_string();
+        let has = template_name.clone();
+        let composed = appearance.is_some();
         self.read(
             level,
-            template.clone(),
-            move |load, resolver| load.has(resolver, &has),
-            move |load, source, models| match kept {
-                Some(kept) if !load.has(source.0, &template) => {
-                    let owners = kept
-                        .items()
-                        .map(|item| owner_of(installer.as_deref(), item));
-                    let owners = owners.each_ref().map(Option::as_ref);
-                    load.place_kept(source, (index, &template, &kept), owners, at, models)
+            source_template.to_string(),
+            move |load, resolver| composed || load.has(resolver, &has),
+            move |load, source, models| {
+                let template = template_name;
+                match kept {
+                    Some(kept) if composed || !load.has(source.0, &template) => {
+                        let owners = kept
+                            .items()
+                            .map(|item| owner_of(installer.as_deref(), item));
+                        let owners = owners.each_ref().map(Option::as_ref);
+                        load.place_kept(source, (index, &template, &kept), owners, at, models)
+                    }
+                    _ => load.place(source, (index, &template), at, models),
                 }
-                _ => load.place(source, (index, &template), at, models),
             },
         )
     }
@@ -553,7 +573,13 @@ impl Made {
         let modules = self.here.modules.clone();
         let sabers = self.setup.sabers.clone();
         let blade_textures = self.setup.blade_textures.clone();
-        let names = self.names(level);
+        let names = match fmt_odyssey::module_of(&name) {
+            Some(module) => vec![module.to_string()],
+            // Unqualified templates in the Sandbox roster belong to the
+            // mechanics game's base archives, even on a foreign map.
+            None if self.setup.base_cast => vec![BASE_ARCHIVES.into()],
+            None => self.names(level),
+        };
         let area_data = Arc::clone(&self.area_data);
         AsyncComputeTaskPool::get().spawn(async move {
             let started = Instant::now();
@@ -619,7 +645,10 @@ impl Made {
     ) -> ReadProp {
         let installer = self.setup.installer.clone();
         let modules = self.here.modules.clone();
-        let names = self.names(level);
+        let (template, names) = match self.setup.prop_sources.get(template) {
+            Some(&(art, module)) => (art, vec![module.to_owned()]),
+            None => (template, self.names(level)),
+        };
         let template = template.to_string();
         let bag = level
             .module()
@@ -1650,7 +1679,13 @@ fn module_with(
             .entry(name.clone())
             .or_default()
             .clone();
-        let resolver = module.resolver.get_or_init(|| installer.resolver(name));
+        let resolver = module.resolver.get_or_init(|| {
+            if name == BASE_ARCHIVES {
+                installer.base_resolver().cloned()
+            } else {
+                installer.resolver(name)
+            }
+        });
         let found = match resolver {
             Ok(resolver) => has(&module, resolver)?,
             Err(_) => false,

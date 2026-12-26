@@ -251,6 +251,8 @@ pub struct State {
     /// The classes and levels each character took here, by id
     /// (`script::levelling`), and the levels asked for, not yet taken.
     pub careers: BTreeMap<u32, crate::levels::Career>,
+    /// Persistent state owned by the Sandbox mode.
+    pub sandbox: Option<crate::sandbox::State>,
     /// The skill points each character left unspent, by id: its next level
     /// adds its own to them (`CSWCLevelUpStats::AddSkillPointsPerLevel`).
     pub unspent: BTreeMap<u32, u8>,
@@ -408,6 +410,8 @@ pub struct State {
 /// in [`State::split_campaign_cell`] / [`State::join_campaign_cell`].
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct CampaignScriptState {
+    /// Sandbox controls and per-character progression across maps.
+    pub sandbox: Option<crate::sandbox::State>,
     pub numbers: BTreeMap<String, i32>,
     pub booleans: BTreeMap<String, bool>,
     pub strings: BTreeMap<String, String>,
@@ -557,6 +561,7 @@ impl State {
             strings,
             places,
             place_cells,
+            sandbox,
             unescapable,
             left,
             locals,
@@ -651,6 +656,7 @@ impl State {
                 strings,
                 places,
                 place_cells,
+                sandbox,
                 unescapable,
                 left,
                 next,
@@ -755,6 +761,7 @@ impl State {
             strings,
             places,
             place_cells,
+            sandbox,
             unescapable,
             left,
             next: _,
@@ -853,6 +860,7 @@ impl State {
             strings,
             places,
             place_cells,
+            sandbox,
             unescapable,
             left,
             locals,
@@ -1872,6 +1880,12 @@ impl State {
         for cell in &self.location_cells {
             out.u32(cell.0);
         }
+        if let Some(sandbox) = &self.sandbox {
+            out.u8(1);
+            sandbox.encode(out);
+        } else {
+            out.u8(0);
+        }
     }
 
     /// An item template's facts in play (`inventory::facts_in_play`).
@@ -2280,6 +2294,13 @@ impl State {
                 }
                 state.locals.insert((new_owner, kind, idx), val);
             }
+        }
+        if input.since(crate::since::save::SANDBOX_PROGRESSION) {
+            state.sandbox = match input.u8()? {
+                0 => None,
+                1 => Some(crate::sandbox::State::decode(input)?),
+                _ => return Err(input.invalid("Sandbox presence", input.at() - 1)),
+            };
         }
         Ok(state)
     }

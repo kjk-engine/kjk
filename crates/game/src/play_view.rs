@@ -2544,7 +2544,7 @@ fn follow_keys(
     let Some(actions) = actions else {
         return;
     };
-    if view.watched == view.me || screens.is_some_and(|open| open.0) {
+    if view.watched == view.me || screens.is_some_and(|open| open.is_open) {
         return;
     }
     if actions.pressed(crate::settings::Action::Follow) {
@@ -2634,7 +2634,7 @@ fn view_keys(
     let Some(actions) = actions else {
         return;
     };
-    if screens.is_some_and(|open| open.0) {
+    if screens.is_some_and(|open| open.is_open) {
         return;
     }
     let mut first = view.camera_mode == CameraMode::First;
@@ -3543,11 +3543,13 @@ fn draw(
         let tall = (fov / 2.0).to_radians().tan();
         view.cast.eye_view = [tall, tall * aspect];
     }
+    let tool_in_hand = |id: SimId| crate::sandbox::holding_tool(presented.0.current(), id);
     // The own gun's kick turns the view with the line its shots leave
     // along (`sim::combat::bloom`).
     let own = view
         .me
         .filter(|_| !watching && talk.is_none())
+        .filter(|me| !tool_in_hand(*me))
         .and_then(|me| own_shooting(view, me));
     // The own blaster's crosshair, through this frame's field of view.
     if let Some(fire) = fire.as_deref_mut() {
@@ -3657,6 +3659,7 @@ fn draw(
     taken_shot.held_view = first.map(|_| first_view);
     taken_shot.grenade_shown = first.and(view.cast.grenade_shown);
     aim.0 = aimed.filter(|_| !watching);
+    camera_aim.look = aim.0;
     aim.1 = view.hands;
     // Walk mode starts where play's own camera first stands, behind the
     // player. From then on the fly camera has it, as a `camera` command
@@ -3681,13 +3684,13 @@ fn draw(
     // in first person, a gun raised to the eye fires from the crosshair line
     // (`sim::holds::EYES`), under which the gun is held. Its bolt then flies
     // along the sights.
-    camera_aim.1 = own_holds(camera_aim.1, first.is_some());
+    camera_aim.holds = own_holds(camera_aim.holds, first.is_some());
     // The own commands' crosshair line: the camera's ray off the player's
     // third-person line, while a camera of the player's looks along its
     // view (its eyes', JA's); none for a conversation's or a fixed one, nor
     // while the camera is free of the character (`View::loose`: no weapon
     // out, and the camera beside it would skew the line).
-    camera_aim.0 = aim
+    camera_aim.offset = aim
         .0
         .filter(|_| talk.is_none() && !view.fixed && !view.loose)
         .map_or([0; 3], |look| {

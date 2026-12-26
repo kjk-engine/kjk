@@ -419,6 +419,8 @@ crates/sim_world/src/input.rs LAUNCHER  # bit flag: a held command button
 crates/sim_world/src/input.rs LAY_MINE  # bit flag: a command button
 crates/sim_world/src/input.rs LOWERED  # bit flag: a held command state (the player lowered the weapon)
 crates/sim_world/src/input.rs MEDPAC  # bit flag: a command button
+crates/sim_world/src/input.rs NOCLIP  # bit flag: a noclip toggle command
+crates/sim_world/src/input.rs NOCLIP_FAST  # bit flag: a held noclip sprint command
 crates/sim_world/src/input.rs SABER_STYLE  # bit flag: a command button
 crates/sim_world/src/input.rs SEATS  # a wire size: the seats a `Seat` can name
 crates/sim_world/src/input.rs SHIELD  # bit flag: a command button
@@ -943,6 +945,7 @@ crates/sim/src/action.rs AI_STYLE  # a player action's wire tag
 crates/sim/src/action.rs CROSS_LINK  # a player action's wire tag
 crates/sim/src/replay.rs CONVERTING_OLDEST  # oldest replay format version the converting replay reader decodes, a format version
 crates/sim/src/replay.rs CLASSIC_FORCE_PUSH  # the recording version of one bump, a format version
+crates/sim/src/replay.rs SANDBOX_PROGRESSION  # first recording format with the Sandbox script block, a format version
 crates/mod_abi/src/wasm.rs ABI_VERSION_V3  # previous mod ABI version still accepted for backward compatibility, a format version
 crates/mod_abi/src/wasm.rs MAX_MOD_NOTICE_PAYLOAD  # mod notice wire payload cap (bytes), an ABI limit
 crates/mod_abi/src/wasm.rs MAX_MOD_NOTICES_PER_MOD_TICK  # per-mod per-tick notice count cap, an ABI limit
@@ -1106,6 +1109,7 @@ crates/mod_abi/src/wasm.rs RPC_ERR_OUT_OF_FUEL  # ABI v6 service_call status cod
 crates/mod_abi/src/sim_v7.rs ADVANCE_SCRIPT_ACTION  # Sim ABI v7 SimCmd opcode tag
 crates/mod_abi/src/sim_v7.rs ALIVE  # Sim ABI v7 bit flag for alive actor/combatant
 crates/mod_abi/src/sim_v7.rs ALL  # Sim ABI v7 consumable kind filter value
+crates/mod_abi/src/sim_v7.rs ALLY  # Sim ABI v7 combatant bit flag that identifies friendly NPCs
 crates/mod_abi/src/sim_v7.rs ANSWER_GUARD  # Sim ABI v7 PlayCombatExchange bit flag
 crates/mod_abi/src/sim_v7.rs ANSWER_HURT  # Sim ABI v7 PlayCombatExchange bit flag
 crates/mod_abi/src/sim_v7.rs ANTIDOTE  # Sim ABI v7 consumable kind enum tag
@@ -1166,6 +1170,7 @@ crates/mod_abi/src/sim_v7.rs HEARD  # Sim ABI v7 perception kind tag
 crates/mod_abi/src/sim_v7.rs HEARTBEAT  # Sim ABI v7 script event kind tag
 crates/mod_abi/src/sim_v7.rs HOSTILE  # Sim ABI v7 combatant flag / relation code
 crates/mod_abi/src/sim_v7.rs HOSTILE_TO_PARTY  # Sim ABI v7 SimActorSummary bit flag
+crates/mod_abi/src/sim_v7.rs IGNORE_PARTY  # Sim ABI v7 combatant bit flag that excludes party targets
 crates/mod_abi/src/sim_v7.rs IMMUNITY  # Sim ABI v7 floating feedback kind tag
 crates/mod_abi/src/sim_v7.rs INAUDIBLE  # Sim ABI v7 perception kind tag
 crates/mod_abi/src/sim_v7.rs INITIAL  # Sim ABI v7 ModeChangeCtx bit flag
@@ -1487,3 +1492,5 @@ crates/sim_core/src/universe.rs MAX_ACTIVE_CELLS  # the most cells that a univer
 crates/sim_core/src/universe.rs MAX_ORIGIN_MM  # how far from zero the origin of a cell can be
 crates/sim_core/src/universe.rs MM_PER_5_UNITS  # unit conversion, 5 inches are exactly 127 mm
 crates/sim_world/src/step.rs SHARED_IDS  # a bit flag on the saved next entity id of a universe with several cells
+
+crates/sim_world/src/combat/sheet.rs FIXED_FORCE_POOL  # sheet flag for an explicitly edited pool

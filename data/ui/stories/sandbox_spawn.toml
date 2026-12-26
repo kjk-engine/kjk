@@ -1,0 +1,11 @@
+# Screen catalogue for crates/ui/src/screens/sandbox_spawn.rs.
+status = "audited"
+notes = "The game supplies the NPC roster for the selected Sandbox mechanics."
+
+[[story]]
+name = "Open the NPC spawn menu"
+screen = "sandbox_spawn"
+
+[[story]]
+name = "Confirm clearing spawned NPCs"
+screen = "sandbox_clear"

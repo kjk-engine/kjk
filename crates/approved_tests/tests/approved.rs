@@ -10445,6 +10445,569 @@ fn rulebook() {
     );
 }
 
+/// The Sandbox's state is kept by the save codec independently of Story globals.
+#[test]
+fn sandbox_state_round_trip() {
+    approved_tests::init_stage_plugins();
+    sim::arena_probes::sandbox_orders().expect("persistent Sandbox orders");
+    let (_, mut save) = sim::fixtures::kitchen_sink();
+    let own = save.snapshot.own(sim::Seat(0)).expect("player in fixture");
+    let sheet = own.sheet.expect("player sheet");
+    let mut sandbox = sim::sandbox::State {
+        arrival: Some("tar02_wppcarena".into()),
+        ..Default::default()
+    };
+    sandbox
+        .levels
+        .insert(own.id.0, vec![(sheet, vec![(0, 1)], 2)]);
+    sandbox
+        .levels
+        .insert(own.id.0 + 1, vec![(sheet, vec![(1, 2)], 3)]);
+    let settings = sim::sandbox::NpcSettings {
+        ai: false,
+        target_player: true,
+    };
+    sandbox.actors.insert(99, settings);
+    sandbox.tools.insert(
+        0,
+        sim::sandbox::ToolSelection {
+            operation: sim::sandbox::Operation::Spawn(sim::sandbox::Spawn {
+                template: "test_creature".into(),
+                appearance: None,
+            }),
+            hostile: true,
+            settings,
+        },
+    );
+    sandbox.held.insert(own.id.0);
+    sandbox.flying.insert(own.id.0, [1.0, 2.0, 3.0]);
+    save.script.sandbox = Some(sandbox.clone());
+    let bytes = save.encode();
+    let restored = sim::Save::decode(&bytes).expect("Sandbox save decodes");
+    assert_eq!(restored.script.sandbox, Some(sandbox));
+    assert_eq!(restored.script.locals, save.script.locals);
+    assert_eq!(restored.script.strings, save.script.strings);
+    assert_eq!(restored.encode(), bytes);
+
+    let actor = own.id.0;
+    let mut replay = restored.script.sandbox.unwrap();
+    // Roll back to a tick with fire held. No second shot until release.
+    assert!(!replay.trigger(actor, true));
+    assert!(replay.trigger(actor + 1, true));
+    assert!(!replay.trigger(actor, false));
+    assert!(replay.trigger(actor, true));
+    assert!(!replay.trigger(actor, true));
+    assert!(replay.rewind(actor + 2, true).is_none());
+    replay
+        .levels
+        .get_mut(&actor)
+        .unwrap()
+        .push((sheet, vec![], 7));
+    assert_eq!(replay.rewind(actor, false).unwrap().2, 7);
+    assert_eq!(replay.rewind(actor, true).unwrap().2, 2);
+    assert!(replay.rewind(actor, false).is_none());
+    assert_eq!(replay.rewind(actor + 1, false).unwrap().2, 3);
+}
+
+/// A disappearing destination cannot silently travel elsewhere. A Story
+/// character and a Sandbox character may have the same slot number.
+#[test]
+fn sandbox_picker_routes() {
+    use ui::intent::{Intent, SessionIntent};
+    use ui::screens::{SavedCharacter, open};
+    let mut vm = ui::vm::ViewModel::default();
+    let mut out = Vec::new();
+    let mut maps = open("sandbox_destination", &vm).unwrap();
+    maps.press("BTN_SAVELOAD", &vm, &mut out);
+    assert!(out.is_empty());
+    vm.sandbox.k1_modules = Some(["tat_m18aa".into()].into());
+    let mut pad = open("sandbox_travel:k1", &vm).unwrap();
+    vm.pad_playing = true;
+    pad.press("EDIT_SB_AREA", &vm, &mut out);
+    assert!(pad.reshapes());
+    assert_eq!(pad.focus_to(&vm).as_deref(), Some("BTN_KEY10"));
+    pad.press("BTN_KEY10", &vm, &mut out);
+    assert!(!pad.edit("EDIT_SB_AREA").unwrap().text.is_empty());
+    pad.press("BTN_KEYDONE", &vm, &mut out);
+    assert_eq!(pad.focus_to(&vm).as_deref(), Some("LB_GAMES"));
+    vm.pad_playing = false;
+    let mut travel = open("sandbox_travel:k1", &vm).unwrap();
+    maps.press("BTN_SAVELOAD", &vm, &mut out);
+    assert!(
+        matches!(out.pop(), Some(Intent::OpenFor("sandbox_character", args)) if args == "tat_m18aa:k1")
+    );
+    travel.press("BTN_SAVELOAD", &vm, &mut out);
+    assert!(matches!(
+        out.pop(),
+        Some(Intent::SandboxTravel("tat_m18aa"))
+    ));
+    for (query, expected) in [("not-an-area", None), ("TAT_M18AA", Some("tat_m18aa"))] {
+        travel.edit("EDIT_SB_AREA").unwrap().set(query);
+        travel.window((800.0, 600.0), &vm);
+        travel.press("BTN_SAVELOAD", &vm, &mut out);
+        let area = out.drain(..).find_map(|order| match order {
+            Intent::SandboxTravel(area) => Some(area),
+            _ => None,
+        });
+        assert_eq!(area, expected);
+    }
+    vm.sandbox.k1_modules = Some(Default::default());
+    maps.press("BTN_SAVELOAD", &vm, &mut out);
+    travel.press("BTN_SAVELOAD", &vm, &mut out);
+    assert!(out.is_empty());
+    travel.back(&mut out);
+    assert!(matches!(out.pop(), Some(Intent::Close)));
+
+    for from_sandbox in [false, true] {
+        vm.sandbox.characters.push(SavedCharacter {
+            resume_only: false,
+            compatible: true,
+            game: vfs::Game::Kotor1,
+            id: "0001".into(),
+            label: "Fixture".into(),
+            from_sandbox,
+            portrait_row: None,
+            portrait: None,
+        });
+    }
+    let mut characters = open("sandbox_character:tat_m18aa:k1", &vm).unwrap();
+    characters.press("BTN_SAVELOAD", &vm, &mut out);
+    assert!(matches!(out.pop(), Some(Intent::OpenFor("chargen", _))));
+    characters.press("BTN_RESUME", &vm, &mut out);
+    assert!(matches!(
+        out.pop(),
+        Some(Intent::Session(SessionIntent::SandboxQuickStart(
+            vfs::Game::Kotor1
+        )))
+    ));
+    let mut tsl = open("sandbox_character:101per:tsl", &vm).unwrap();
+    tsl.press("BTN_RESUME", &vm, &mut out);
+    assert!(matches!(
+        out.pop(),
+        Some(Intent::Session(SessionIntent::SandboxQuickStart(
+            vfs::Game::Kotor2
+        )))
+    ));
+    for (row, sandbox) in [(1, false), (2, true)] {
+        characters.select("LB_GAMES", row, &vm);
+        characters.press("BTN_SAVELOAD", &vm, &mut out);
+        assert!(
+            matches!(out.pop(), Some(Intent::Session(SessionIntent::SandboxSaved {from_sandbox, id, ..})) if from_sandbox == sandbox && id == "0001")
+        );
+        characters.press("BTN_RESUME", &vm, &mut out);
+        if sandbox {
+            assert!(matches!(
+                out.pop(),
+                Some(Intent::Session(SessionIntent::SandboxSaved {
+                    resume: true,
+                    from_sandbox: true,
+                    ..
+                }))
+            ));
+        }
+        characters.press("BTN_DELETE", &vm, &mut out);
+        if sandbox {
+            assert!(
+                matches!(out.pop(), Some(Intent::OpenFor("sandbox_delete", args)) if args == "k1:0001")
+            );
+        }
+        assert!(out.is_empty());
+    }
+    let mut confirm = open("sandbox_delete:k1:0001", &vm).unwrap();
+    assert_eq!(confirm.first_focus(), Some("BTN_CANCEL"));
+    confirm.press("BTN_CANCEL", &vm, &mut out);
+    assert!(matches!(out.pop(), Some(Intent::Close)));
+    confirm.press("BTN_OK", &vm, &mut out);
+    assert!(
+        matches!(out.as_slice(), [Intent::DeleteSandboxCharacter {id, ..}, Intent::Close] if id == "0001")
+    );
+    out.clear();
+    for slot in ["quick", "auto"] {
+        let save = vm.sandbox.characters.last_mut().unwrap();
+        save.resume_only = true;
+        save.id = slot.into();
+        let mut picker = open("sandbox_character:tat_m18aa:k1", &vm).unwrap();
+        picker.select("LB_GAMES", 2, &vm);
+        picker.press("BTN_DELETE", &vm, &mut out);
+        picker.press("BTN_SAVELOAD", &vm, &mut out);
+        assert!(out.is_empty());
+        picker.press("BTN_RESUME", &vm, &mut out);
+        assert!(
+            matches!(out.pop(),Some(Intent::Session(SessionIntent::SandboxSaved{resume:true,id,..})) if id==slot)
+        );
+    }
+    vm.sandbox.characters.pop();
+    assert!(open("sandbox_delete:k1:0001", &vm).is_none());
+}
+
+/// Number keys, controller selection and Back share the terminal action paths.
+#[test]
+fn sandbox_terminal_navigation() {
+    use ui::intent::Intent;
+    let mut vm = ui::vm::ViewModel::default();
+    vm.sandbox
+        .terminal
+        .choices
+        .push((87, b"Fixture class".to_vec()));
+    let mut out = Vec::new();
+    let mut terminal = ui::screens::open("sandbox_computer:k1", &vm).unwrap();
+    terminal.row("LB_REPLIES", 3, &vm, &mut out);
+    assert!(matches!(out.pop(), Some(Intent::SandboxRefill)));
+    terminal.row("LB_REPLIES", 4, &vm, &mut out);
+    assert!(matches!(out.pop(), Some(Intent::Open("upgrade_select"))));
+    assert!(!terminal.raw("Digit0", &vm, &mut out));
+    assert!(terminal.raw("Digit1", &vm, &mut out));
+    terminal.row("LB_REPLIES", 0, &vm, &mut out);
+    assert!(matches!(out.pop(), Some(Intent::SandboxJedi(Some(87)))));
+    vm.sandbox.terminal.second_locked = true;
+    terminal.row("LB_REPLIES", 0, &vm, &mut out);
+    assert!(out.is_empty());
+    terminal.back(&mut out);
+    terminal.row("LB_REPLIES", 1, &vm, &mut out);
+    terminal.row("LB_REPLIES", 1, &vm, &mut out);
+    assert!(out.is_empty());
+    terminal.advance(0.4, &mut out);
+    terminal.row("LB_REPLIES", 1, &vm, &mut out);
+    assert!(matches!(
+        out.pop(),
+        Some(Intent::SandboxAlignment {
+            ten: false,
+            decrease: true
+        })
+    ));
+    terminal.back(&mut out);
+    assert!(terminal.raw("Numpad2", &vm, &mut out));
+    for (index, expected) in [
+        (0, (true, true)),
+        (1, (false, true)),
+        (2, (false, false)),
+        (3, (true, false)),
+    ] {
+        terminal.row("LB_REPLIES", index, &vm, &mut out);
+        assert!(
+            matches!(out.pop(), Some(Intent::SandboxAlignment {ten,decrease}) if (ten,decrease) == expected)
+        );
+    }
+    terminal.back(&mut out);
+    terminal.row("LB_REPLIES", 2, &vm, &mut out);
+    terminal.row("LB_REPLIES", 1, &vm, &mut out);
+    assert!(out.is_empty());
+    terminal.back(&mut out);
+    terminal.row("LB_REPLIES", 1, &vm, &mut out);
+    terminal.row("LB_REPLIES", 1, &vm, &mut out);
+    assert!(matches!(
+        out.pop(),
+        Some(Intent::SandboxRewind { all: true })
+    ));
+    terminal.back(&mut out);
+    use ui::screen::Screen as _;
+    vm.sandbox.game = Some(vfs::Game::Kotor1);
+    let mut menu = ui::screens::sandbox_spawn::Menu::new(&vm);
+    menu.press("BTN_SB_MAP", &vm, &mut out);
+    assert!(matches!(out.pop(), Some(Intent::OpenFor("sandbox_travel", game)) if game=="k1"));
+    terminal.back(&mut out);
+    assert!(matches!(out.as_slice(), [Intent::Close]));
+}
+
+/// Noclip input leaves the Story snapshot unchanged and ends flight on release.
+#[test]
+fn sandbox_flight_and_story_isolation() {
+    approved_tests::init_stage_plugins();
+    let level = approved_tests::proving_ground();
+    let create = || sim::SimWorld::new(sim::WorldConfig::one_seat(), level.clone()).expect("world");
+    let seat = sim::Seat(0);
+    let step = |world: &mut sim::SimWorld, tick, command| {
+        let mut input = sim::TickInput::default();
+        input.insert(seat, command);
+        sim::step(world, tick, &input, 16, sim::StepReason::Authority)
+    };
+    let mut ordinary = create();
+    let mut story = create();
+    let off = sim::Command::default();
+    let requested = sim::Command {
+        holds: sim::holds::NOCLIP,
+        ..off
+    };
+    assert_eq!(
+        step(&mut ordinary, 1, off).hash(),
+        step(&mut story, 1, requested).hash()
+    );
+
+    let mut world = create();
+    let mut state = world.script_state().clone();
+    state.sandbox = Some(sim::sandbox::State::default());
+    world.set_script_state(state);
+    let first = world.snapshot();
+    let actor = first.own(seat).expect("player");
+    let (id, height) = (actor.id, actor.position[2]);
+    let flying = step(
+        &mut world,
+        1,
+        sim::Command {
+            up: i8::MAX,
+            ..requested
+        },
+    );
+    assert!(flying.own(seat).expect("flying player").position[2] > height);
+    assert!(
+        world
+            .script_state()
+            .sandbox
+            .as_ref()
+            .expect("Sandbox")
+            .is_flying(id.0)
+    );
+    let forward = sim::Command {
+        forward: i8::MAX,
+        up: i8::MAX,
+        ..requested
+    };
+    for tick in 2..=8 {
+        step(&mut world, tick, forward);
+    }
+    let air = world.snapshot().own(seat).unwrap().player.unwrap();
+    assert!(air.velocity[0] > 0.0);
+    let released = step(&mut world, 9, off);
+    let falling = released.own(seat).unwrap().player.unwrap();
+    assert!(falling.origin[0] > air.origin[0]);
+    assert!(falling.velocity[0] > 0.0);
+    assert!(falling.velocity[2] < air.velocity[2]);
+    assert!(
+        !world
+            .script_state()
+            .sandbox
+            .as_ref()
+            .expect("Sandbox")
+            .is_flying(id.0)
+    );
+}
+
+/// Clearing spawned actors requires confirmation over the picker.
+#[test]
+fn sandbox_picker_confirmation() {
+    use ui::intent::Intent;
+    use ui::screen::Screen;
+    let vm = ui::vm::ViewModel::default();
+    let mut picker = ui::screens::sandbox_spawn::Menu::new(&vm);
+    let mut out = Vec::new();
+    picker.press("BTN_CLEAR_SANDBOX_NPCS", &vm, &mut out);
+    assert!(matches!(out.pop(), Some(Intent::Open("sandbox_clear"))));
+    let mut confirm = ui::screens::open("sandbox_clear", &vm).unwrap();
+    assert_eq!(confirm.first_focus(), Some("BTN_CANCEL"));
+    confirm.press("BTN_CANCEL", &vm, &mut out);
+    assert!(matches!(out.pop(), Some(Intent::Close)));
+    confirm.press("BTN_OK", &vm, &mut out);
+    assert!(matches!(
+        out.as_slice(),
+        [Intent::SandboxClearNpcs, Intent::Close]
+    ));
+    out.clear();
+    picker.press("BTN_NPC_CUSTOM", &vm, &mut out);
+    picker.press("BTN_COPY_TO_TOOL", &vm, &mut out);
+    assert!(
+        matches!(out.pop(), Some(Intent::SandboxCustomize(edit)) if edit.hp == 0 && edit.fp == u16::MAX)
+    );
+    picker.press("BTN_NPC_HP_UP", &vm, &mut out);
+    picker.press("BTN_COPY_TO_TOOL", &vm, &mut out);
+    assert!(
+        matches!(out.as_slice(), [Intent::SandboxCustomize(edit)] if edit.hp == 10 && edit.fp == u16::MAX)
+    );
+    assert_eq!(picker.layout(), "kjk:sandbox_spawn");
+    out.clear();
+    picker.press("BTN_DELETE_SANDBOX_NPC", &vm, &mut out);
+    assert!(matches!(out.pop(), Some(Intent::SandboxDelete)));
+    picker.press("BTN_NPC_ROSTER", &vm, &mut out);
+    picker.press("BTN_SAVELOAD", &vm, &mut out);
+    assert!(out.is_empty());
+    let mut roster = vm;
+    roster.sandbox.npcs.push(ui::screens::sandbox_spawn::Npc {
+        template: "fixture".into(),
+        loadout: String::new(),
+        combat_key: "test".into(),
+        preview_body: None,
+        level: 2,
+        health: 14,
+        force: 0,
+        feats: vec![],
+        name: "Fixture".into(),
+        weapons: String::new(),
+        portrait: None,
+    });
+    let mut picker = ui::screens::sandbox_spawn::Menu::new(&roster);
+    picker.select("LB_GAMES", 0, &roster);
+    for tag in ["BTN_NPC_AI", "BTN_NPC_TARGET"] {
+        picker.press(tag, &roster, &mut out);
+        assert!(matches!(out.pop(), Some(Intent::SandboxNpcSettings { .. })));
+    }
+    for (button, copied) in [("BTN_SAVELOAD", false), ("BTN_COPY_TO_TOOL", true)] {
+        picker.press(button, &roster, &mut out);
+        assert!(
+            matches!(out.pop(), Some(Intent::SandboxSpawn { template, copy_to_tool, .. }) if template == "fixture" && copy_to_tool == copied)
+        );
+    }
+    picker.advance(0.016, &mut out);
+    assert!(matches!(
+        out.as_slice(),
+        [Intent::Remember(ui::screen::Remembered::Sandbox(_))]
+    ));
+    let mut stack = ui::screen::Stack::new(ui::screens::open);
+    stack.follow(
+        std::mem::take(&mut out),
+        &roster,
+        &mut ui::screen::Frame::default(),
+    );
+    picker.advance(0.016, &mut out);
+    assert!(out.is_empty());
+    let mut first = roster.sandbox.npcs[0].clone();
+    first.name = "Earlier".into();
+    first.template = "other".into();
+    roster.sandbox.npcs.insert(0, first);
+    let mut restored = ui::screens::sandbox_spawn::Menu::new(&roster);
+    restored.recall(stack.visit());
+    restored.window((800.0, 600.0), &roster);
+    restored.press("BTN_SAVELOAD", &roster, &mut out);
+    assert!(
+        matches!(out.pop(), Some(Intent::SandboxSpawn { template, .. }) if template == "fixture")
+    );
+    // Filter the visible rows and their spawn targets together.
+    for (query, expected) in [
+        ("EARL", Some("other")),
+        ("missing", None),
+        ("fixture", Some("fixture")),
+    ] {
+        restored
+            .edit("EDIT_NPC_SEARCH")
+            .expect("roster search")
+            .set(query);
+        restored.window((800.0, 600.0), &roster);
+        restored.press("BTN_SAVELOAD", &roster, &mut out);
+        let spawned = out.drain(..).find_map(|intent| match intent {
+            Intent::SandboxSpawn { template, .. } => Some(template),
+            _ => None,
+        });
+        assert_eq!(spawned.as_deref(), expected);
+    }
+    use ui::screens::sandbox_spawn::{AbilityChoice, WeaponChoice};
+    for (row, name) in [(2, "Earlier"), (42, "Match")] {
+        let option = AbilityChoice {
+            row,
+            name: name.into(),
+            icon: None,
+        };
+        roster.sandbox.feats.push(option.clone());
+        roster.sandbox.powers.push(option);
+        roster.sandbox.weapons.push(WeaponChoice {
+            template: name.into(),
+            name: name.into(),
+            icon: String::new(),
+            dual: None,
+            partners: Vec::new(),
+            off: false,
+            colours: Vec::new(),
+        });
+    }
+    let mut editor = ui::screens::sandbox_spawn::Menu::new(&roster);
+    editor.press("BTN_NPC_CUSTOM", &roster, &mut out);
+    for power in [false, true] {
+        if power {
+            editor.press("BTN_NPC_ABILITY_MODE", &roster, &mut out);
+        }
+        editor.edit("EDIT_SB_ABILITY").unwrap().set("mat");
+        editor.window((800.0, 600.0), &roster);
+        editor.press("BTN_NPC_ADD_FEAT", &roster, &mut out);
+    }
+    editor.edit("EDIT_SB_WEAPON").unwrap().set("mat");
+    editor.window((800.0, 600.0), &roster);
+    editor.select("LB_NPC_WEAPONS", 1, &roster);
+    editor.press("BTN_COPY_TO_TOOL", &roster, &mut out);
+    let Some(Intent::SandboxCustomize(data)) = out.pop() else {
+        panic!("missing edits")
+    };
+    assert_eq!(data.feats, [42]);
+    assert_eq!(data.powers, [42]);
+    assert_eq!(data.main.as_deref(), Some("Match"));
+}
+
+/// All Sandbox operations survive the same replay encoding that gameplay uses.
+#[test]
+fn sandbox_order_round_trip() {
+    // Recordings store no independent save version for the script section.
+    let root = approved_tests::workspace();
+    let pending = bumps::pending(&root).unwrap();
+    if let Some((_, place)) = bumps::pending_since(&pending, "replay")
+        .into_iter()
+        .find(|(name, _)| name == "SANDBOX_PROGRESSION")
+    {
+        let base = bumps::base(&root, bumps::format("replay").unwrap()).unwrap();
+        assert_eq!(sim::Recording::SANDBOX_PROGRESSION, base + place);
+    }
+
+    use sim::action::{Action, ArenaOrder};
+    use sim::sandbox::{
+        Customization, Hostility, NpcSettings, Operation, Spawn, ToolSelection, Weapons,
+    };
+    approved_tests::init_stage_plugins();
+    let (level, save) = sim::fixtures::kitchen_sink();
+    let who = save.snapshot.own(sim::Seat(0)).expect("fixture player").id;
+    let spawn = Spawn {
+        template: "test_creature".into(),
+        appearance: Some("test_look".into()),
+    };
+    let custom = Customization {
+        hp: 204,
+        fp: 57,
+        feats: vec![1, 3],
+        powers: vec![4, 8],
+        weapons: Weapons::Dual {
+            main: Some("test_main".into()),
+            off: Some("test_off".into()),
+        },
+        hostility: Hostility::Friendly,
+    };
+    let mut orders = vec![
+        ArenaOrder::SandboxSpawn {
+            spawn: spawn.clone(),
+            hostile: true,
+            ai: false,
+            target_player: false,
+        },
+        ArenaOrder::SandboxCustomize(custom.clone()),
+        ArenaOrder::SandboxDelete,
+        ArenaOrder::SandboxClearNpcs,
+        ArenaOrder::SandboxNpcSettings {
+            ai: true,
+            target_player: false,
+        },
+        ArenaOrder::SandboxJedi { who, class: 3 },
+        ArenaOrder::SandboxReset { who, all: false },
+        ArenaOrder::SandboxReset { who, all: true },
+    ];
+    for operation in [
+        Operation::Spawn(spawn),
+        Operation::Customize(custom),
+        Operation::Delete,
+    ] {
+        orders.push(ArenaOrder::SandboxTool(ToolSelection {
+            operation,
+            hostile: true,
+            settings: NpcSettings {
+                ai: false,
+                target_player: true,
+            },
+        }));
+    }
+    let mut input = sim::TickInput::default();
+    for order in orders {
+        input.act(sim::Seat(0), Action::Arena(order));
+    }
+    let mut recorder = sim::Recorder::new(60, save.snapshot.clone(), &level, 1, Vec::new());
+    recorder.record(16, &input, &save.snapshot);
+    let bytes = recorder.finish(&save.snapshot).encode();
+    let decoded = sim::Recording::decode(&bytes).expect("Sandbox recording decodes");
+    assert_eq!(decoded.ticks[0].input, input);
+    assert_eq!(decoded.encode(), bytes);
+}
+
 /// Every fixture in `crates/approved_tests/saves` (a code-built save from each
 /// pin that moved a stored format, `sim::fixtures`) loads on this build:
 /// decoded, re-encoded and decoded the same, and made a world on its level;
@@ -15055,4 +15618,34 @@ fn story_file_diagnostics_and_corrupt_override_appearance_fallback() {
     assert_eq!(worn.head, "pmha01");
 
     let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Only a walkable hit with space for the entire actor may spawn an NPC.
+#[test]
+fn sandbox_placement() {
+    use collision::{BoxWorld, Solid, UNIT};
+    use sim::sandbox::{crosshair_floor, standing_position};
+    let book = rules::RuleBook::defaults();
+    let floor = BoxWorld::floor(20.0, 0.0, 1.0);
+    let wall = floor
+        .clone()
+        .with(Solid::level([1.0, -4.0, 0.0], [1.4, 4.0, 6.0]));
+    let mut body = sim::motion::MotionState::standing([0.0, 0.0, 1.0 / UNIT], 0.0);
+    body.view[0] = 45.0;
+    let point = crosshair_floor(&floor, &body, &book).expect("downward ray");
+    assert!(point[0] > 1.0);
+    assert!(crosshair_floor(&wall, &body, &book).is_none());
+    assert!(crosshair_floor(&BoxWorld::new(), &body, &book).is_none());
+    let origin = standing_position(&floor, point, 0.3, &[], &book).expect("clear floor");
+    for axis in 0..2 {
+        assert!((origin[axis] * UNIT - point[axis]).abs() < 0.0001);
+    }
+    assert!(standing_position(&floor, point, 0.3, &[(origin, 0.3)], &book).is_none());
+    assert!(standing_position(&wall, [0.99, 0.0, 0.0], 0.3, &[], &book).is_none());
+    assert!(standing_position(&wall, [0.4, 0.0, 0.0], 0.3, &[], &book).is_some());
+    assert!(standing_position(&wall, [0.4, 0.0, 0.0], 0.9, &[], &book).is_none());
+    let step = floor.with(Solid::level([0.1, -1.0, 0.0], [1.0, 1.0, 0.05]));
+    let settled = standing_position(&step, [0.0; 3], 0.3, &[], &book).expect("low step");
+    assert_eq!(&settled[..2], &[0.0, 0.0]);
+    assert!(settled[2] > origin[2]);
 }

@@ -72,10 +72,29 @@ pub fn tick_actor(
     let Some(before) = state::load_actor(host, id) else {
         return;
     };
-    let Some(summary) = host.summary(id) else {
+    let Some(mut summary) = host.summary(id) else {
         return;
     };
     let mut st = before;
+    if side & combatant_flags::IGNORE_PARTY != 0 {
+        let party = |target| {
+            others
+                .iter()
+                .any(|&(who, flags)| who == target && flags & combatant_flags::PARTY != 0)
+        };
+        if party(st.target) {
+            cmd::stop(host, id);
+            cmd::cancel_item_exchange(host, id);
+            cmd::set_target(host, id, NO_ID);
+            st = ActorState::new(cx.game);
+            state::store_actor(host, id, &st, Some(&before));
+            return;
+        }
+        if party(summary.target_id) {
+            cmd::set_target(host, id, st.target);
+            summary.target_id = st.target;
+        }
+    }
     step(host, cx, id, side, &summary, others, &mut st, pause);
     state::store_actor(host, id, &st, Some(&before));
 }

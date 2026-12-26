@@ -400,12 +400,19 @@ pub struct FontSheet {
     pub draws: Result<(), String>,
 }
 
+/// Name a preview texture whose install can differ from the current campaign.
+pub fn preview(game: Game, texture: &str) -> String {
+    format!("preview/{}/{texture}", game.key())
+}
+
 pub struct GuiAssets {
     pub game: Game,
     /// What the datapad keeps of its body while the options pages are open
     /// during play (`components::datapad::Cache`).
     datapad: crate::components::datapad::Cache,
     skin: Option<Skin>,
+    preview_source: Option<(Game, Resolver)>,
+    item_overrides: BTreeMap<String, ItemLook>,
     /// The install's files, its resolver without a module, and the module
     /// whose own files count too.
     index: Arc<DirIndex>,
@@ -606,6 +613,11 @@ impl GuiAssets {
         Ok(GuiAssets::with(game, Arc::new(index), base))
     }
 
+    /// Read-only source for an independent background catalogue lookup.
+    pub fn lookup_source(&self) -> (Game, Arc<DirIndex>, Resolver) {
+        (self.game, Arc::clone(&self.index), self.base.clone())
+    }
+
     /// The assets of an install already open: its files and its resolver
     /// without a module (whose talk table they share).
     pub fn with(game: Game, index: Arc<DirIndex>, base: Resolver) -> GuiAssets {
@@ -615,6 +627,8 @@ impl GuiAssets {
         let mut assets = GuiAssets {
             game,
             skin: None,
+            preview_source: None,
+            item_overrides: BTreeMap::new(),
             index,
             module: None,
             next: BTreeMap::new(),
@@ -897,6 +911,28 @@ impl GuiAssets {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()
+    }
+
+    /// Whether the requested install is already available for extra artwork.
+    pub fn has_preview_source(&self, game: Game) -> bool {
+        self.preview_source
+            .as_ref()
+            .is_some_and(|(owner, _)| *owner == game)
+    }
+
+    /// Mount art for previews from an install other than the campaign or skin.
+    pub fn set_preview_source(&mut self, game: Game, resolver: Resolver) {
+        self.preview_source = Some((game, resolver));
+    }
+
+    /// Session-local presentation for a synthetic item. Removing the override
+    /// restores the ordinary campaign lookup, including modded items.
+    pub fn set_item_override(&mut self, template: &str, display: Option<ItemLook>) {
+        if let Some(display) = display {
+            self.item_overrides.insert(template.into(), display);
+        } else {
+            self.item_overrides.remove(template);
+        }
     }
 
     /// The screens moved to `game`'s layouts and art (`skin`), read with
@@ -1903,11 +1939,13 @@ impl GuiAssets {
 
     /// The same, borrowed.
     pub fn item_ref(&mut self, template: &str) -> Option<&ItemLook> {
-        if !self.items.contains_key(template) {
+        if !self.item_overrides.contains_key(template) && !self.items.contains_key(template) {
             let look = self.look(template);
             self.items.insert(template.to_string(), look);
         }
-        self.items.get(template)?.as_ref()
+        self.item_overrides
+            .get(template)
+            .or_else(|| self.items.get(template)?.as_ref())
     }
 
     /// A template's name (`LocName`, its strref's text else its own; a
@@ -2878,6 +2916,40 @@ impl Textures for GuiAssets {
     }
 
     fn texture(&mut self, source: Source, name: &str) -> Option<TextureId> {
+        if let Some((owner, preview)) = name
+            .strip_prefix("preview/")
+            .and_then(|s| s.split_once('/'))
+            && let Some(game) = Game::from_key(owner)
+        {
+            if game == self.game {
+                return self.texture(Source::Campaign, preview);
+            }
+            if game == self.skin_game() {
+                return self.texture(Source::Skin, preview);
+            }
+            let (installed, resolver) = self.preview_source.as_ref()?;
+            if *installed != game {
+                return None;
+            }
+            let key = (Source::Campaign, game.key(), false, name.to_owned());
+            if let Some(cached) = self.names.get(&key) {
+                return *cached;
+            }
+            let id = resolver.texture(preview).and_then(|texture| {
+                self.loaded.push(Some(Loaded {
+                    pixels: Pixels {
+                        width: texture.width() as u32,
+                        height: texture.height() as u32,
+                        shape: false,
+                        rgba: texture.rgba(0, 0)?,
+                    },
+                    additive: false,
+                }));
+                Some(TextureId(self.loaded.len() as u32))
+            });
+            self.names.insert(key, id);
+            return id;
+        }
         let side = self.side(source);
         let key = (
             side,

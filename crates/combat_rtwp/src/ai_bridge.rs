@@ -130,10 +130,14 @@ pub fn end_round(host: &mut Host<'_>, entity: u32) {
 /// The foes of a character with the side bits `side`: the hostile
 /// characters for a party member, and the party for a hostile one.
 pub fn foe_side(side: u16) -> u16 {
-    if side & combatant_flags::PARTY != 0 {
+    if side & (combatant_flags::PARTY | combatant_flags::ALLY) != 0 {
         combatant_flags::HOSTILE
     } else if side & combatant_flags::HOSTILE != 0 {
-        combatant_flags::PARTY
+        if side & combatant_flags::IGNORE_PARTY != 0 {
+            combatant_flags::ALLY
+        } else {
+            combatant_flags::PARTY | combatant_flags::ALLY
+        }
     } else {
         0
     }

@@ -1601,6 +1601,11 @@ fn show(
             ),
         )
     });
+    if ui.sandbox_scope.is_some()
+        && let Some(character) = ui.vm.character.as_mut()
+    {
+        crate::sandbox::sort_inventory(character);
+    }
     let library = swap.as_ref().and_then(|swap| swap.level.scripts().cloned());
     let progress = &snapshot.progress;
     if let (Some(me), Some(library)) = (ui.vm.character.as_mut(), &library) {
@@ -1674,8 +1679,16 @@ fn show(
         )
     });
     let map = primary.get().and_then(|scene| scene.map.as_ref());
-    ui.vm.map =
-        swap.and_then(|swap| crate::map_view::page(assets, map, &swap.level, snapshot, own.0));
+    ui.vm.map = swap.and_then(|swap| {
+        crate::map_view::page(
+            assets,
+            map,
+            &swap.level,
+            snapshot,
+            own.0,
+            ui.sandbox_scope.is_some(),
+        )
+    });
 }
 
 /// The probes (`kjk sim probes --only "equip numbers"`): the equip page's

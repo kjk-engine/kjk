@@ -256,7 +256,7 @@ type WindowQueries<'w, 's> = (
 fn window_facts(world: &mut World) -> Option<WindowFacts> {
     let screen_open = world
         .get_resource::<crate::ui_view::UiOpen>()
-        .is_some_and(|open| open.0);
+        .is_some_and(|open| open.is_open);
     let temporal = world.get_resource::<Temporal>().copied();
     let mut state = SystemState::<WindowQueries>::new(world);
     let (windows, monitors, cameras) = state.get(world).ok()?;

@@ -286,6 +286,7 @@ enum Described {
 /// The game started once the character is made.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Then {
+    Sandbox(&'static str),
     Solo,
     Host {
         seats: u8,
@@ -411,6 +412,7 @@ impl Chargen {
             words.pop();
         }
         let then = match words[..] {
+            ["sandbox", id] => Then::Sandbox(crate::sandbox::destination_by_id(id)?.id),
             ["solo"] => Then::Solo,
             ["host", seats, port] => Then::Host {
                 seats: seats.parse().ok()?,
@@ -1048,6 +1050,11 @@ impl Chargen {
             id: None,
         });
         Some(match self.then {
+            Then::Sandbox(destination) => SessionIntent::SandboxNew {
+                game: self.campaign?,
+                destination,
+                character: character?,
+            },
             Then::Solo => SessionIntent::Solo {
                 save: None,
                 character,

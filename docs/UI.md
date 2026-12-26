@@ -1025,9 +1025,9 @@ Running and checking:
   Greyed: texture quality,
   the advanced sound page, the feedback list,
   difficulty, auto level-up, autosave and the minigames' axis. `dump`'s
-  `display` shows the window. The main page's unused auto-pause button is
-  Debug: it starts the combat sandbox alone (`SessionIntent::Sandbox`,
-  `COMBAT.md`); only the main menu opens that page.
+  `display` shows the window.
+- The Solo menu offers Sandbox below New Game. The destination picker
+  opens before character selection. See [Sandbox sessions](SANDBOX.md).
 - The Interface page (`options_interface`) is kjk's own. KOTOR 2 has no
   such page. The graphics page opens it from the unused force speed box,
   drawn as a button (or added one row below the grass box when a

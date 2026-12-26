@@ -1,5 +1,5 @@
-//! A new game or a saved one (`saveload`), alone or hosted: the list's
-//! first row is a new game, the saves under it; hosted, the seats cycle
+//! A new game or a saved one (`saveload`), alone or hosted. The list
+//! starts with New Game, then Sandbox (solo only), then the saves. Hosted seats cycle
 //! from one to three (KOTOR's party, I30 P1) and the port is typed. Start
 //! makes the character (`chargen`) for the new game (asking first which
 //! campaign it begins when both games are installed, `campaign`) or loads
@@ -36,7 +36,7 @@ pub struct NewOrLoad {
     port: EditBox,
     /// The port typed was refused, and has not changed since.
     refused: Option<Vec<u8>>,
-    /// The row pointed at: 0 a new game, then the saves.
+    /// The selected row, including any entries above the saves.
     pointed: usize,
     browse: Browse,
 }
@@ -64,6 +64,19 @@ impl NewOrLoad {
         }
     }
 
+    fn menu_rows(&self) -> &[&str] {
+        if self.host {
+            &[strings::NEW_GAME]
+        } else {
+            &[strings::NEW_GAME, strings::SANDBOX]
+        }
+    }
+
+    fn save_at<'v>(&self, vm: &'v ViewModel, row: usize) -> Option<&'v SaveView> {
+        let index = row.checked_sub(self.menu_rows().len())?;
+        self.browse.shown(vm).get(index).copied()
+    }
+
     fn port(&self) -> Option<u16> {
         self.port
             .as_str()
@@ -75,9 +88,8 @@ impl NewOrLoad {
     /// The save pointed at, if a save is, among the saves of the character
     /// shown.
     fn save<'v>(&self, vm: &'v ViewModel) -> Option<&'v SaveView> {
-        let shown = self.browse.shown(vm);
-        let index = self.pointed.min(shown.len()).checked_sub(1)?;
-        shown.get(index).copied()
+        let last = self.menu_rows().len() - 1 + self.browse.shown(vm).len();
+        self.save_at(vm, self.pointed.min(last))
     }
 
     /// The area's name of the save pointed at, or of a new game's first
@@ -91,6 +103,10 @@ impl NewOrLoad {
     /// games are installed, else of the one that is), or the save pointed
     /// at loaded.
     fn start(&mut self, vm: &ViewModel, out: &mut Vec<Intent>) {
+        if !self.host && self.pointed == 1 {
+            out.push(Intent::Open("sandbox_destination"));
+            return;
+        }
         let save = self.save(vm).map(|save| save.id.clone());
         let new_game = |then: String, out: &mut Vec<Intent>| {
             if let Some(active) = vm.session.campaign {
@@ -142,9 +158,18 @@ impl Screen for NewOrLoad {
 
     fn state(&self, control: &Control, vm: &ViewModel) -> ControlState {
         match control.tag.as_str() {
+            "LBL_PLANETNAME" if !self.host && self.pointed == 1 => text(strings::SANDBOX),
+            "LBL_AREANAME" if !self.host && self.pointed == 1 => {
+                text(strings::sandbox::SANDBOX_DESTINATION)
+            }
+            "LBL_SCREENSHOT" | "LBL_PCNAME" | "LBL_TIMEPLAYED"
+                if !self.host && self.pointed == 1 =>
+            {
+                hidden()
+            }
             "LBL_PANELNAME" if self.host => text(strings::HOST_TITLE),
             "LBL_PANELNAME" => text(strings::SOLO_TITLE),
-            "LB_GAMES" => self.browse.list(Some(strings::NEW_GAME), vm, self.pointed),
+            "LB_GAMES" => self.browse.list(self.menu_rows(), vm, self.pointed),
             "LBL_PLANETNAME" if self.host => ControlState {
                 disabled: self.refused.as_ref() == Some(&self.port.text),
                 ..ControlState::default()
@@ -225,7 +250,7 @@ impl Screen for NewOrLoad {
 
     /// A right click on a save's row bookmarks it, a middle click renames
     /// it, and a Ctrl+click picks it in select mode (`Browse::other_click`).
-    /// The first row is the new game, which takes none of these.
+    /// Sandbox and New Game take none of these.
     fn other_click(
         &mut self,
         _: &str,
@@ -234,9 +259,7 @@ impl Screen for NewOrLoad {
         vm: &ViewModel,
         out: &mut Vec<Intent>,
     ) -> bool {
-        let save = index
-            .checked_sub(1)
-            .and_then(|index| self.browse.shown(vm).get(index).copied());
+        let save = self.save_at(vm, index);
         let taken = self.browse.other_click(save, click, self.host, out);
         if taken && click == RowClick::CtrlLeft {
             self.pointed = index;

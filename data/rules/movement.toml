@@ -571,3 +571,14 @@ range = [0.0, 18.0]
 summary = "A character climbs a step with a sloped edge only if the step is at most {movement.fine.stride_rise:m} high. Such a step is a raised floor. Anything higher is a ledge."
 source = "ours"
 see = "sim::motion::Move::stride"
+
+[noclip]
+title = "Sandbox Noclip"
+
+[noclip.fast_speed]
+name = "Fast Flight Speed"
+value = 18.0
+unit = "m/s"
+range = [1.0, 100.0]
+summary = "While flying with Noclip in Sandbox, the fast flight input moves you at {movement.noclip.fast_speed:bare} meters per second."
+source = "kjk Sandbox"

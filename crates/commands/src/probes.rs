@@ -9,7 +9,7 @@ use crate::{Effect, Facts, Place, complete, help, run, table, words};
 
 type Checks = Vec<(&'static str, Result<String, String>)>;
 
-/// The facts of a player on the Debug Mode map with one companion, where
+/// The facts of a player on a Sandbox map with one companion, where
 /// three creature templates and two classes are known.
 fn arena() -> Facts {
     Facts {
@@ -64,7 +64,7 @@ fn line(text: &str) -> Vec<String> {
     text.split_whitespace().map(str::to_string).collect()
 }
 
-/// The orders a line gives on the Debug Mode map, or its refusal.
+/// The orders a line gives on a Sandbox map, or its refusal.
 fn orders(text: &str, facts: &Facts) -> Result<Vec<Effect>, String> {
     run(&line(text), facts)
         .map(|effects| {
@@ -716,7 +716,7 @@ fn completion() -> Result<String, String> {
             ("arena sp", names(&["spawn"])),
             ("ARENA sp", names(&["spawn"])),
             ("heal; spa", names(&["spawn"])),
-            ("help cl", names(&["clear", "clearfoes", "clip"])),
+            ("help cl", names(&["clear", "clearfoes", "clip", "noclip"])),
             ("god ", Vec::new()),
         ],
         |text| complete::candidates(text, &facts),
@@ -771,7 +771,7 @@ fn places() -> Result<String, String> {
             (("god", &arena()), None),
             (
                 ("clearfoes", &all),
-                Some("Only available on Debug Mode and combat test maps.".into()),
+                Some("This command is available only in Sandbox and combat test areas.".into()),
             ),
             (("help", &off), None),
             (("whereami", &menu), Some("Load a game first.".into())),
@@ -902,7 +902,7 @@ fn help_lines() -> Result<String, String> {
 }
 
 /// 10,000 lines of seeded random characters, printable or not, run on the
-/// Debug Mode map without a panic.
+/// Sandbox map without a panic.
 fn random_lines() -> Result<String, String> {
     let facts = arena();
     let mut seed: u64 = 0x2545_f491_4f6c_dd1d;

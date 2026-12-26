@@ -1690,13 +1690,13 @@ its event scripts off; `arena clear` takes its creatures): dark
 `arena@lev_m40ac`, lit `arena@end_m01ab`, e.g. `--headless --aim
 g_sithtroop01 --cmds 'wait world; arena clear; arena god; anim 0.3; arena
 spawn g_sithtroop01; arena spawn g_sithtroop01; record f 0.5 8 20; quit'`.
-The combat sandbox (`--stage sandbox`, the main menu options' Debug) is
-the same on the Star Forge's viewing platform (`sta_m45ad`, Malak's hall,
-arriving at `sta_way_player`) with none of its creatures: a dark floor lit
-in pools by the captive pods, trim and windows, where a fight's lights
-show; its keys on the arena's panel (`UI.md`). No arena is saved: no
-autosave is owed there and every save is refused ("The combat arena is not
-saved.", `saves::refusal`), so a sandbox never takes the autosave's place.
+Combat test arenas never autosave and refuse manual saves.
+
+The Sandbox quick start (`kjk play --stage sandbox`, or `sandbox` in the
+console) enters the Star Forge Viewing Platform with a preset character.
+The same destination appears in the Solo menu's Sandbox map picker. Use
+the NPC picker and God Mode to set up combat, and save the setup in the
+separate Sandbox save folder. See [Sandbox sessions](SANDBOX.md).
 
 **Sounds** (`sound`; how they are heard: `SOUND.md`). What plays when:
 

@@ -1023,14 +1023,20 @@ fn delayed_cast_kept() -> Found {
     let at = (now.iter().zip(&real_time))
         .position(|(now, then)| now != then)
         .ok_or("nothing says who finds the targets")?;
-    let older = |file: &[u8], since: u32| -> Result<Vec<u8>, String> {
+    let older = |file: &[u8], since: u32, has_delivery: bool| -> Result<Vec<u8>, String> {
         let section = |script: &[u8]| {
             let mut out = Writer::default();
             out.section(script);
             out.0
         };
         let new = section(&now);
-        let old = section(&[&now[..at], &now[at + 1..]].concat());
+        // Both older formats predate the trailing Sandbox presence flag.
+        let legacy = now.strip_suffix(&[0]).ok_or("expected Story scripts")?;
+        let old = if has_delivery {
+            section(legacy)
+        } else {
+            section(&[&legacy[..at], &legacy[at + 1..]].concat())
+        };
         let start = (file.windows(new.len()))
             .position(|part| part == new)
             .ok_or("the file has no scripts")?;
@@ -1059,15 +1065,23 @@ fn delayed_cast_kept() -> Found {
     let recorded = |file: &[u8]| Recording::decode_converting(file).map(|r| kept(&r.script));
     let found = [
         saved(&save),
-        saved(&older(&save, crate::since::save::CLASSIC_FORCE_PUSH.1)?),
+        saved(&older(
+            &save,
+            crate::since::save::CLASSIC_FORCE_PUSH.1,
+            false,
+        )?),
         recorded(&recording),
-        recorded(&older(&recording, Recording::CLASSIC_FORCE_PUSH)?),
+        recorded(&older(&recording, Recording::CLASSIC_FORCE_PUSH, false)?),
     ];
+    let before_sandbox = recorded(&older(&recording, Recording::SANDBOX_PROGRESSION, true)?);
     let wanted = [CastDelivery::Script, CastDelivery::RealTime];
     check(
-        (found.iter().zip(wanted.iter().cycle()))
-            .all(|(found, wanted)| found.as_ref().is_ok_and(|found| *found == Some(*wanted))),
-        format!("a save, an older save, a recording and an older recording: {found:?}"),
+        matches!(before_sandbox, Ok(Some(CastDelivery::Script)))
+            && (found.iter().zip(wanted.iter().cycle()))
+                .all(|(found, wanted)| found.as_ref().is_ok_and(|found| *found == Some(*wanted))),
+        format!(
+            "a save, an older save, a recording and an older recording: {found:?}, pre-Sandbox recording: {before_sandbox:?}"
+        ),
     )
 }
 

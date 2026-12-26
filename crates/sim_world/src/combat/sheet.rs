@@ -40,6 +40,8 @@ pub mod flags {
     pub const TSL: u16 = 128;
     pub const ASSURED_HIT: u16 = 8;
     pub const PLAYER_CHARACTER: u16 = 256;
+    /// The editor supplied an exact pool, including zero and values below level.
+    pub const FIXED_FORCE_POOL: u16 = 512;
 }
 
 /// Alignment mastery eligibility and Force/prestige class bits (`Sheet::mastery`).
@@ -321,6 +323,9 @@ impl Sheet {
 
     #[inline]
     pub fn pool_with_rules(&self, book: &rules::RuleBook) -> u16 {
+        if self.flags & flags::FIXED_FORCE_POOL != 0 {
+            return self.max_fp;
+        }
         let sheet = &book.combat.sheet;
         if self.max_fp > 0 || self.force_levels.iter().any(|&count| count > 0) {
             self.force_points_with_rules(book)
@@ -450,6 +455,9 @@ impl Sheet {
     }
 
     pub fn force_points_with_rules(&self, book: &rules::RuleBook) -> u16 {
+        if self.flags & flags::FIXED_FORCE_POOL != 0 {
+            return self.max_fp;
+        }
         if self.flags & flags::DROID != 0 {
             return 0;
         }

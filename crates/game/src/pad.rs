@@ -105,7 +105,7 @@ pub(crate) fn names_rb(chord: &str) -> bool {
 /// (`HELD_UNDER_BLOCK`). The weapon in hand picks which one counts, because
 /// a blaster aims and makes the feat attack, and a blade uses the alternate
 /// attack and attacks while blocking.
-const PAD: [(Action, Chord); 32] = {
+const PAD: [(Action, Chord); 33] = {
     use GamepadButton::*;
     [
         (Action::Attack, alone(RightTrigger2)),
@@ -140,6 +140,7 @@ const PAD: [(Action, Chord); 32] = {
         (Action::SaberStyle, shifted(DPadLeft)),
         (Action::QuickSave, shifted(Start)),
         (Action::Ready, shifted(Select)),
+        (Action::SandboxPicker, shifted(RB)),
     ]
 };
 
@@ -368,9 +369,14 @@ impl PadMap {
     /// held, and pressing it with `modifier` makes a chord
     /// (`Pressed::chorded`). The chord of `HELD_UNDER_BLOCK` does not count
     /// while it is on the attack's button (`under_block_too`).
-    fn on_modifier(&self, modifier: GamepadButton, button: GamepadButton) -> bool {
+    fn on_modifier(&self, modifier: GamepadButton, button: GamepadButton, sandbox: bool) -> bool {
         self.bindings.iter().any(|(action, chord)| {
-            !self.under_block_too(*action, *chord)
+            (sandbox
+                || !matches!(
+                    action,
+                    Action::SandboxPicker | Action::SandboxGod | Action::Noclip
+                ))
+                && !self.under_block_too(*action, *chord)
                 && chord.modifier == Some(modifier)
                 && chord.button == button
         })
@@ -956,6 +962,9 @@ pub struct Actions {
     pub feat_under_block: bool,
     /// Held mod input bits currently down (bits 16..64 for `Command::extra`).
     pub mod_extra: u64,
+    pub(crate) noclip: bool,
+    pub(crate) flight_up: i8,
+    pub(crate) fast_flight: bool,
 }
 
 /// Mod inputs (`ModKeyMap::entries` indices) currently held or pressed this
@@ -1471,6 +1480,12 @@ type Bound<'w> = (
 /// held, and the layer each pad's held buttons went down on (`Pressed`).
 /// The last is whether the right stick is still pushed from the time the
 /// power wheel was open.
+type SessionInput<'w, 's> = (
+    Option<Res<'w, Reading>>,
+    Local<'s, Echoes<Press>>,
+    Option<Res<'w, crate::save_view::SandboxSession>>,
+);
+
 type Kept<'s> = (
     Local<'s, f32>,
     Local<'s, bool>,
@@ -1542,7 +1557,14 @@ impl Pressed {
     /// Records the modifier of the buttons `pad` pressed this frame
     /// (`layer_now`), and whether one of them made a chord of `pad_map`
     /// (`chorded`).
-    fn press(&mut self, entity: Entity, pad: &Gamepad, wheeling: bool, pad_map: &PadMap) {
+    fn press(
+        &mut self,
+        entity: Entity,
+        pad: &Gamepad,
+        wheeling: bool,
+        pad_map: &PadMap,
+        sandbox: bool,
+    ) {
         for button in pad
             .digital()
             .get_just_pressed()
@@ -1551,7 +1573,7 @@ impl Pressed {
             let layer = layer_now(pad, *button, wheeling, pad_map);
             self.layers.insert((entity, *button), layer);
             if let Some(Some(modifier)) = layer
-                && pad_map.on_modifier(modifier, *button)
+                && pad_map.on_modifier(modifier, *button, sandbox)
             {
                 self.chorded.insert((entity, modifier));
             }
@@ -1615,8 +1637,9 @@ pub(crate) fn sample(
         Local<f32>,
     ),
     aim: Option<Res<crate::play_view::Aim>>,
-    (reading, mut echoes): (Option<Res<Reading>>, Local<Echoes<Press>>),
+    (reading, mut echoes, session): SessionInput,
 ) {
+    let sandbox = session.is_some();
     if headless.0 && !scripted_play.as_ref().is_some_and(|p| p.keys_scripted()) {
         let pad = scripted.and_then(|scripted| scripted.0);
         // A right stick a run's commands hold (`ui stick`) turns the view as
@@ -1890,7 +1913,7 @@ pub(crate) fn sample(
         // The actions this pad pressed this frame, kept apart from the
         // other devices' until their echoes are dropped.
         let mut pad_pressed: Bits = 0;
-        pressed.press(entity, pad, wheeling, pad_map);
+        pressed.press(entity, pad, wheeling, pad_map, sandbox);
         let layer = |button| pressed.layer(entity, pad, button, wheeling, pad_map);
         for (action, chord) in &pad_map.bindings {
             // While a switchable combat mode (e.g. Classic KOTOR RTwP) is on
@@ -1934,7 +1957,7 @@ pub(crate) fn sample(
                 && effective_chord.modifier.is_none()
                 && matches!(
                     on,
-                    Some(Some(modifier)) if !pad_map.on_modifier(modifier, effective_chord.button)
+                    Some(Some(modifier)) if !pad_map.on_modifier(modifier, effective_chord.button, sandbox)
                 );
             let live =
                 on == Some(effective_chord.modifier) || under_block || choosing == Some(*action);
@@ -3048,6 +3071,72 @@ pub(crate) fn reset_session(world: &mut World) {
 
 pub struct PadPlugin;
 
+#[derive(Resource, Default)]
+pub(crate) struct Noclip {
+    pub(crate) toggle: bool,
+    pub(crate) active: bool,
+    key_down: bool,
+}
+
+fn noclip(
+    (pad_map, map): (Option<Res<PadMap>>, Res<KeyMap>),
+    mut state: ResMut<Noclip>,
+    mut actions: ResMut<Actions>,
+    keys: Option<Res<ButtonInput<KeyCode>>>,
+    (view, pads): (Option<Res<crate::sim_host::PresentedSnapshot>>, Pads),
+    (own, sandbox): (
+        Option<Res<crate::sim_host::OwnSeat>>,
+        Option<Res<crate::save_view::SandboxSession>>,
+    ),
+    open: Option<Res<crate::ui_view::UiOpen>>,
+) {
+    let requested = std::mem::take(&mut state.toggle);
+    if view.is_none() || own.is_none() || sandbox.is_none() {
+        state.active = false;
+        state.key_down = false;
+        return;
+    }
+    let bindings = map.read(keys.as_deref(), None);
+    let down = bindings
+        .iter()
+        .any(|(action, down, _)| *action == Action::Noclip && *down);
+    let was_down = std::mem::replace(&mut state.key_down, down);
+    let pressed = (down && !was_down) || actions.pressed(Action::Noclip);
+    let menu = open.is_some_and(|open| open.is_open);
+    if requested || (pressed && !menu) {
+        state.active = !state.active;
+    }
+    actions.noclip = state.active;
+    if !state.active || menu {
+        return;
+    }
+    let sampled = *actions;
+    let held = |action| {
+        sampled.held(action) || bindings.iter().any(|(of, down, _)| *of == action && *down)
+    };
+    actions.flight_up = (i8::from(held(Action::Jump)) - i8::from(held(Action::Crouch))) * 127;
+    let map = pad_map.as_deref().unwrap_or(PadMap::defaults());
+    let boost = pads.iter().any(|(_, pad, _)| {
+        pad.pressed(map.modifier())
+            && !map.chord(Action::SandboxPicker).is_some_and(|chord| {
+                crate::settings::ModPadMap::chord_held_with_modifier(chord, pad, map.modifier())
+            })
+    });
+    if boost {
+        actions.set_held(Action::Block, false);
+    }
+    actions.fast_flight = held(Action::Walk) || boost;
+    let axis = |plus, minus| f32::from(i8::from(held(plus)) - i8::from(held(minus)));
+    let x = axis(Action::Right, Action::Left);
+    let y = axis(Action::Forward, Action::Backward);
+    if x != 0.0 {
+        actions.stick.x = x;
+    }
+    if y != 0.0 {
+        actions.stick.y = y;
+    }
+}
+
 impl Plugin for PadPlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins(SticksPlugin)
@@ -3088,6 +3177,10 @@ impl Plugin for PadPlugin {
                     heard,
                 ),
             );
+        app.init_resource::<Noclip>().add_systems(
+            PreUpdate,
+            noclip.after(Sampled).before(crate::hud_api::Picked),
+        );
         #[cfg(feature = "steam")]
         app.add_systems(Update, on_screen_keyboard.after(crate::ui_view::Stepped));
     }

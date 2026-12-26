@@ -2030,15 +2030,23 @@ impl Library {
     }
 
     pub fn with_creatures(self, creatures: BTreeMap<String, Arc<ObjectData>>) -> Library {
+        self.with_shared_creatures(Arc::new(creatures))
+    }
+
+    /// Installs a shared creature catalogue without copying the template map.
+    pub fn with_shared_creatures(
+        self,
+        creatures: Arc<BTreeMap<String, Arc<ObjectData>>>,
+    ) -> Library {
         let mut out = crate::wire::Writer::default();
         out.bytes(&self.digest);
         out.u32(creatures.len() as u32);
-        for (name, facts) in &creatures {
+        for (name, facts) in creatures.iter() {
             out.string(name);
             facts.digest_into(&mut out);
         }
         Library {
-            creatures: Arc::new(creatures),
+            creatures,
             digest: *blake3::hash(&out.0).as_bytes(),
             ..self
         }
@@ -3121,7 +3129,14 @@ pub struct Made {
     pub yaw: f32,
     /// A companion the party table kept (`make_npc`): made as it was.
     pub kept: Option<party::Kept>,
-    pub(crate) reach: crate::install::Reach,
+    pub(crate) placement: Placement,
+}
+
+/// How a made creature is placed: a safe-location search, or the exact aimed floor.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Placement {
+    Search(crate::install::Reach),
+    Exact,
 }
 
 /// What the latest of `changes` that `pick` answers for gives.
@@ -3324,6 +3339,13 @@ pub enum Change {
     /// `who` leaves combat: no one to fight, out of it from now
     /// (`CancelCombat`).
     CancelCombat { who: ObjectId },
+    /// A visible acknowledgement of a successful Sandbox customization shot.
+    Flinch {
+        who: ObjectId,
+        sheet: crate::combat::Sheet,
+        health: bool,
+        force: bool,
+    },
     /// `who`, a hostile held by a conversation (`dialogue::pass`), fights
     /// no one: no target kept and out of combat from now, its blade as it
     /// was (a conversation puts out no saber).
@@ -5776,7 +5798,7 @@ fn make_of(
         at,
         yaw,
         kept: None,
-        reach: crate::install::JUMP,
+        placement: Placement::Search(crate::install::JUMP),
     });
     Some(id)
 }

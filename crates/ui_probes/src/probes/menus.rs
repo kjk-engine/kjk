@@ -462,20 +462,111 @@ fn press(stack: &mut Stack, assets: &mut Fake, vm: &ViewModel, tag: &str) -> Vec
     stack.step(assets, vm, &keys(&[])).intents
 }
 
+fn sandbox_windows() -> Result<(), String> {
+    let mut vm = ViewModel::default();
+    vm.sandbox.characters.push(crate::screens::SavedCharacter {
+        resume_only: false,
+        compatible: true,
+        game: vfs::Game::Kotor1,
+        id: "0001".into(),
+        label: "Fixture".into(),
+        from_sandbox: true,
+        portrait_row: None,
+        portrait: None,
+    });
+    let mut assets = Fake::new();
+    assets.layouts.insert("saveload", saveload());
+    use crate::layout_files::{Tokens, parse, standalone_gui, standalone_text};
+    let (file, text) = standalone_text("kjk:sandbox_spawn").ok_or("missing Sandbox layout")??;
+    let tokens = Tokens::read()?;
+    let parsed = parse(&file, &text, &tokens)?;
+    let spawn = standalone_gui(&file, &parsed, &tokens, &mut |_| Ok(saveload()))?;
+    for tag in [
+        "BTN_SB_CLOSE",
+        "BTN_SB_CHARACTER",
+        "EDIT_NPC_SEARCH",
+        "LB_NPC_WEAPONS",
+    ] {
+        expect(tag, spawn.find(tag).is_some())?;
+    }
+    assets.layouts.insert("kjk:sandbox_spawn", spawn);
+    vm.sandbox.k1_modules = Some(["tat_m18aa".into()].into());
+    let mut computer = saveload();
+    computer.controls[0].tag = "LB_REPLIES".into();
+    assets.layouts.insert("computer", computer);
+    assets.layouts.insert(
+        "confirm",
+        root(
+            640,
+            480,
+            vec![
+                button("BTN_OK", [50, 200, 100, 30], b"Yes"),
+                button("BTN_CANCEL", [200, 200, 100, 30], b"No"),
+            ],
+        ),
+    );
+    for (name, focus, live) in [
+        ("sandbox_travel:k1", "LB_MAPS", false),
+        ("sandbox_delete:k1:0001", "BTN_CANCEL", false),
+        ("sandbox_spawn", "LB_GAMES", true),
+        ("sandbox_computer:k1", "LB_REPLIES", false),
+    ] {
+        let mut stack = opened(name, &mut assets, &vm);
+        expect(
+            &format!(
+                "{name} focus {:?}, live {}",
+                stack.focused(),
+                stack.live_overlay()
+            ),
+            stack.focused() == Some(focus) && stack.live_overlay() == live,
+        )?;
+        let frame = stack.step(&mut assets, &vm, &keys(&[Key::Back]));
+        expect(
+            &format!("Back closes {name} without deleting a save"),
+            !stack.is_open()
+                && !frame
+                    .intents
+                    .iter()
+                    .any(|intent| matches!(intent, Intent::DeleteSandboxCharacter { .. })),
+        )?;
+    }
+    Ok(())
+}
+
 pub(super) fn new_or_load() -> Vec<Check> {
     let mut assets = Fake::new();
     assets.layouts.insert("saveload", saveload());
     super::chargen::layouts(&mut assets);
-    let vm = super::chargen::chargen_vm();
+    let mut vm = super::chargen::chargen_vm();
+    vm.sandbox.k1_modules = Some(["tat_m18aa".into()].into());
     let mut solo = opened("solo", &mut assets, &vm);
     let no_delete = solo
         .state_of("BTN_DELETE", &vm)
         .is_some_and(|state| state.disabled && state.text.as_deref() == Some(&b"Delete"[..]));
-    let first_row = solo
-        .state_of("LB_GAMES", &vm)
-        .and_then(|state| state.list)
-        .and_then(|list| list.rows.first().cloned())
-        .map(|row| String::from_utf8_lossy(&row.text).into_owned());
+    let mut sandbox = opened("solo", &mut assets, &vm);
+    let menu_rows = games(&sandbox, &vm);
+    sandbox.click_row("LB_GAMES", 1);
+    sandbox.step(&mut assets, &vm, &keys(&[]));
+    press(&mut sandbox, &mut assets, &vm, "BTN_SAVELOAD");
+    let sandbox_started = sandbox.top().map(|screen| screen.0);
+    let mut picker_layout = saveload();
+    if let Some(list) = picker_layout
+        .controls
+        .iter_mut()
+        .find(|c| c.tag == "LB_GAMES")
+    {
+        list.id = 20;
+    }
+    let mut picker_assets = Fake::new();
+    picker_assets.layouts.insert("saveload", picker_layout);
+    let mut picker = opened("sandbox_destination", &mut picker_assets, &vm);
+    let maps = picker.focused() == Some("LB_MAPS");
+    picker.step(&mut picker_assets, &vm, &keys(&[Key::Right]));
+    let modules = picker.focused() == Some("LB_GAMES");
+    picker.step(&mut picker_assets, &vm, &keys(&[Key::Activate]));
+    let character = picker.top().map(|screen| screen.0);
+    picker.step(&mut picker_assets, &vm, &keys(&[Key::Back]));
+    let returned = picker.top().map(|screen| screen.0);
     press(&mut solo, &mut assets, &vm, "BTN_SAVELOAD");
     let solo_started = solo.top().map(|screen| screen.0);
     let mut host = opened("host", &mut assets, &vm);
@@ -491,9 +582,12 @@ pub(super) fn new_or_load() -> Vec<Check> {
     let hosted = super::chargen::quick(&mut host, &mut assets, &vm);
     vec![check("new_or_load", {
         expect(
-            &format!("New game first: {first_row:?}"),
-            first_row.as_deref() == Some("New game"),
+            &format!("Sandbox below New game: {menu_rows:?} {sandbox_started:?}"),
+            menu_rows == ["New game", "Sandbox"] && sandbox_started == Some("sandbox_destination"),
         )
+        .and_then(|()| sandbox_windows())
+        .and_then(|()| expect(&format!("Sandbox map to modules, A/Enter then B/Escape: {maps} {modules} {character:?} {returned:?}"),
+            maps && modules && character == Some("sandbox_character") && returned == Some("sandbox_destination")))
         .and_then(|()| expect("alone, Delete in place of the seats, for a save", no_delete))
         .and_then(|()| {
             expect(
@@ -1558,7 +1652,7 @@ pub(super) fn save_cheats() -> Vec<Check> {
     let got = [
         told("load", &down),
         told("save", &down),
-        told("solo", &[Key::Up, Key::Down]),
+        told("solo", &[Key::Up, Key::Down, Key::Down]),
     ];
     let want = [
         [used.clone(), plain],
@@ -1675,7 +1769,7 @@ pub(super) fn saves() -> Vec<Check> {
         .is_some_and(|state| state.disabled)
         && games(&empty, &none) == ["No saved games"];
     let mut solo = opened("solo", &mut assets, &vm);
-    solo.step(&mut assets, &vm, &keys(&[Key::Up, Key::Down]));
+    solo.step(&mut assets, &vm, &keys(&[Key::Up, Key::Down, Key::Down]));
     let menu = press(&mut solo, &mut assets, &vm, "BTN_SAVELOAD");
     // A save hosted for the seats chosen (I31: its guests take its
     // companions), the cycler not greyed while it is pointed at.
@@ -3053,9 +3147,7 @@ pub(super) fn options() -> Vec<Check> {
         .intents;
     let entry_closed = keymap.top().map(|screen| screen.0) == Some("options_keymap");
     let mut main = opened("options", &mut assets, &vm);
-    let debug_label = main
-        .state_of("BTN_AUTOPAUSE", &vm)
-        .and_then(|state| state.text);
+    let debug_hidden = main.hidden("BTN_AUTOPAUSE", &vm);
     let debug = press(&mut main, &mut assets, &vm, "BTN_AUTOPAUSE");
     vec![check("options_pages", {
         expect(
@@ -3073,7 +3165,12 @@ pub(super) fn options() -> Vec<Check> {
         .and_then(|()| {
             expect(
                 &format!("the controller's, sabers' and combat mode pages open: {opens:?}"),
-                opens == [Some("options_controller"), Some("options_sabers"), Some("options_combat")],
+                opens
+                    == [
+                        Some("options_controller"),
+                        Some("options_sabers"),
+                        Some("options_combat"),
+                    ],
             )
         })
         .and_then(|()| expect("a row opens the key entry", entry_open))
@@ -3088,13 +3185,11 @@ pub(super) fn options() -> Vec<Check> {
         })
         .and_then(|()| {
             expect(
-                &format!("the main page's Debug closes the menus, starts the sandbox: {debug_label:?} {debug:?}"),
-                debug_label == Some(crate::strings::bytes(crate::strings::DEBUG))
-                    && debug == vec![Intent::Session(SessionIntent::Sandbox)]
-                    && main.top().is_none(),
+                &format!("Options has no Debug action: {debug_hidden} {debug:?}"),
+                debug_hidden && debug.is_empty() && main.is_open(),
             )
         })
-        .map(|()| "sliders, check boxes, the console, stepped choices, keys, Debug".into())
+        .map(|()| "sliders, check boxes, the console, stepped choices, keys".into())
     })]
 }
 

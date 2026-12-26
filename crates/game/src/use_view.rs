@@ -65,7 +65,7 @@ fn send(
     let Some(me) = snapshot.body(own.0) else {
         return;
     };
-    // The module's objects and those made in play (the Debug Mode terminal).
+    // The module's objects and those made in play (the combat test terminal).
     let objects = sim::Instances::in_snapshot(&swap.level, snapshot);
     for (tag, verb) in asks {
         let nearest = snapshot

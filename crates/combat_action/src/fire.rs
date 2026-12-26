@@ -88,7 +88,11 @@ pub fn fire(
         Res<ShootableMines>,
         Res<SceneStrikes>,
     ),
-    (mut casts, mut spent): (ResMut<Casts>, ResMut<Spent>),
+    (mut casts, mut spent, external): (
+        ResMut<Casts>,
+        ResMut<Spent>,
+        Option<Res<sim_world::step::ExternalAttacks>>,
+    ),
     (objects, placed, mines): (
         Query<&Object>,
         Query<(&Id, &Object)>,
@@ -171,6 +175,12 @@ pub fn fire(
         } else {
             0
         };
+        // An external trigger replaces projectile creation only. Keep the
+        // ordinary weapon timers and recovery after a roll or weapon draw.
+        let external_trigger = external
+            .as_ref()
+            .and_then(|external| external.0.get(&id.0))
+            .copied();
         let items::Pressed {
             squad,
             used,
@@ -361,8 +371,8 @@ pub fn fire(
             }
         });
         let trigger = specials::Trigger {
-            attack: pressed(buttons::ATTACK) && !feat,
-            alt: feat,
+            attack: external_trigger.is_none() && pressed(buttons::ATTACK) && !feat,
+            alt: external_trigger.is_none() && feat,
             now: clock.time_ms,
             msec: clock.msec,
             refire_ms: refires[0],
@@ -380,7 +390,11 @@ pub fn fire(
                 || fighter.saber.blocking != Block::No
                 || fighter.saber.lock.is_some()
                 || fighter.saber.hand == Hand::Knockdown;
-            let trigger_off = fighter.alive() && feat && !alt_pressed && !saber_busy;
+            let trigger_off = external_trigger.is_none()
+                && fighter.alive()
+                && feat
+                && !alt_pressed
+                && !saber_busy;
             if trigger_off && fighter.shooting.off_ms <= 0 {
                 fighter.shooting.off_ms = refires[1] as i32;
                 fighter.shooting.hands = 1 << 1;
@@ -432,6 +446,13 @@ pub fn fire(
             [shot.map(|shot| (shot, fighter.hand)), None]
         };
         bar.settle(fighter, pool);
+        if let Some(held) = external_trigger {
+            if authority && !held && held_buttons & buttons::ATTACK != 0 {
+                let shown = sent.0.get(&id.0).copied().unwrap_or(player.0.torso.anim);
+                motion::begin_torso(&mut player.0, &level.anims, motion::gun_shot(true), shown);
+            }
+            continue;
+        }
         let step_shooting = fighter.shooting;
         let mut torso_started = is_hybrid;
         for (shot, hand) in fired.into_iter().flatten() {

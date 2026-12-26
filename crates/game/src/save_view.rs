@@ -102,15 +102,51 @@ pub struct Received(pub Vec<Result<String, String>>);
 /// The quick save's name.
 pub(crate) const QUICK_NAME: &str = "Quick save";
 
-/// Where the saves are: `KJK_SAVES`, else `saves` beside the settings.
+/// An active Sandbox session's mechanics campaign. Installed and removed with play.
+#[derive(Resource, Clone, Copy)]
+pub(crate) struct SandboxSession(pub vfs::Game);
+
+/// The Story saves folder used by the main menu and command-line tools.
 pub fn folder() -> Option<PathBuf> {
+    folder_for(None)
+}
+
+/// The save folder within a session's explicit scope.
+pub(crate) fn folder_for(scope: Option<vfs::Game>) -> Option<PathBuf> {
+    root_folder().map(|root| scoped_folder(root, scope))
+}
+
+fn root_folder() -> Option<PathBuf> {
     saves::folder(|name| std::env::var(name).ok())
+}
+
+fn scoped_folder(root: PathBuf, sandbox: Option<vfs::Game>) -> PathBuf {
+    match sandbox {
+        Some(game) => root.join("sandbox").join(game.key()),
+        None => root,
+    }
 }
 
 /// The save `id` in the saves' folder: its world and its meta.
 pub fn read(id: &str) -> Result<(sim::Save, saves::Meta), String> {
-    let root = folder().ok_or("no folder for saves here")?;
-    saves::read(&root, id)
+    read_for(id, None)
+}
+
+pub(crate) fn read_for(
+    id: &str,
+    scope: Option<vfs::Game>,
+) -> Result<(sim::Save, saves::Meta), String> {
+    let root = folder_for(scope).ok_or("no folder for saves here")?;
+    let (save, meta) = saves::read(&root, id)?;
+    if save.script.sandbox.is_some() != scope.is_some() {
+        return Err("This save is for a different game mode.".into());
+    }
+    if let Some(game) = scope
+        && game_of(&root, id, &meta) != game
+    {
+        return Err("This Sandbox save is for a different KOTOR game.".into());
+    }
+    Ok((save, meta))
 }
 
 /// A refusal told in a message over the screen open (and in the feedback
@@ -215,6 +251,7 @@ fn game_of(root: &std::path::Path, id: &str, meta: &saves::Meta) -> vfs::Game {
 }
 
 struct SavesLoaded {
+    root: Option<PathBuf>,
     unread: Vec<String>,
     all_saves: Vec<(vfs::Game, SaveView)>,
 }
@@ -227,9 +264,33 @@ struct PendingSaves {
     rerun: bool,
 }
 
+/// Switch the save list and screenshot cache together at a session boundary.
+pub(crate) fn switch_scope(ui: &mut Ui, scope: Option<vfs::Game>) {
+    if ui.sandbox_scope == scope {
+        return;
+    }
+    ui.sandbox_scope = scope;
+    ui.stack.forget_sandbox_picker();
+    ui.all_saves.clear();
+    if let Some(assets) = ui.assets.as_mut() {
+        crate::sandbox::tool_display(assets, scope);
+        assets.release_shots();
+        assets.set_shots_folder(folder_for(scope));
+    }
+    if scope.is_some() {
+        refresh(ui);
+    } else {
+        show(ui);
+    }
+}
+
 /// Clears in-flight save requests and starts an async save-list rescan when
 /// returning to the main menu so any saves made during the session appear.
 pub(crate) fn uninstall(world: &mut World) {
+    world.remove_resource::<SandboxSession>();
+    if let Some(mut ui) = world.get_resource_mut::<Ui>() {
+        switch_scope(&mut ui, None);
+    }
     if let Some(mut r) = world.get_resource_mut::<SaveRequest>() {
         *r = SaveRequest::default();
     }
@@ -249,13 +310,13 @@ pub(crate) fn uninstall(world: &mut World) {
         pending.rerun = true;
     } else {
         world.insert_resource(PendingSaves {
-            rx: spawn_save_scan(),
+            rx: spawn_save_scan(None),
             rerun: false,
         });
     }
 }
 
-fn spawn_save_scan() -> Mutex<mpsc::Receiver<SavesLoaded>> {
+fn spawn_save_scan(scope: Option<vfs::Game>) -> Mutex<mpsc::Receiver<SavesLoaded>> {
     // Run on a dedicated short-lived OS thread rather than `AsyncComputeTaskPool`
     // or `IoTaskPool` so cold save listings never compete with shader compilation
     // OR Bevy asset loading (critical on 4-core CPUs where `IoTaskPool` has 1 thread).
@@ -263,13 +324,13 @@ fn spawn_save_scan() -> Mutex<mpsc::Receiver<SavesLoaded>> {
     let _ = std::thread::Builder::new()
         .name("kjk-save-list".into())
         .spawn(move || {
-            let _ = tx.send(read_all_saves());
+            let _ = tx.send(read_all_saves(scope));
         });
     Mutex::new(rx)
 }
 
-fn read_all_saves() -> SavesLoaded {
-    let root = folder();
+fn read_all_saves(scope: Option<vfs::Game>) -> SavesLoaded {
+    let root = folder_for(scope);
     let listing = root
         .as_deref()
         .map_or_else(saves::Listing::default, saves::list);
@@ -322,6 +383,7 @@ fn read_all_saves() -> SavesLoaded {
         })
         .collect();
     SavesLoaded {
+        root,
         unread: listing.unread,
         all_saves,
     }
@@ -336,7 +398,7 @@ pub(crate) fn party_now(vm: &ui::vm::ViewModel) -> Vec<String> {
 /// The saves on disk, read again into `Ui::all_saves`, and the list of the
 /// campaign's saves shown (`show`).
 pub(crate) fn refresh(ui: &mut Ui) {
-    let loaded = read_all_saves();
+    let loaded = read_all_saves(ui.sandbox_scope);
     for why in &loaded.unread {
         warn!(target: "saves", "{why}");
     }
@@ -365,7 +427,7 @@ fn schedule_refresh(
         return;
     }
     commands.insert_resource(PendingSaves {
-        rx: spawn_save_scan(),
+        rx: spawn_save_scan(ui.sandbox_scope),
         rerun: false,
     });
 }
@@ -429,7 +491,9 @@ fn start_saves(
     mut ui: ResMut<Ui>,
     headless: Option<Res<crate::scene::Headless>>,
     scripted: Option<Res<crate::console_view::Scripted>>,
+    sandbox: Option<Res<SandboxSession>>,
 ) {
+    ui.sandbox_scope = sandbox.map(|scope| scope.0);
     schedule_refresh(
         &mut commands,
         &mut ui,
@@ -451,6 +515,11 @@ fn poll_saves(mut commands: Commands, mut ui: ResMut<Ui>, pending: Option<ResMut
             return;
         }
     };
+    if loaded.root != folder_for(ui.sandbox_scope) {
+        pending.rx = spawn_save_scan(ui.sandbox_scope);
+        pending.rerun = false;
+        return;
+    }
     for why in &loaded.unread {
         warn!(target: "saves", "{why}");
     }
@@ -458,10 +527,170 @@ fn poll_saves(mut commands: Commands, mut ui: ResMut<Ui>, pending: Option<ResMut
     ui.all_saves = loaded.all_saves;
     show(ui);
     if pending.rerun {
-        pending.rx = spawn_save_scan();
+        pending.rx = spawn_save_scan(ui.sandbox_scope);
         pending.rerun = false;
     } else {
         commands.remove_resource::<PendingSaves>();
+    }
+}
+
+fn manual_slot(id: &str) -> bool {
+    !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+fn resume_slot(id: &str) -> bool {
+    matches!(id, saves::QUICK | saves::TSL_QUICK)
+        || saves::AUTOS.contains(&id)
+        || saves::TSL_AUTOS.contains(&id)
+}
+
+pub(crate) fn sandbox_character(
+    game: vfs::Game,
+    id: &str,
+    from_sandbox: bool,
+    resume: bool,
+) -> Result<(sim::Save, saves::Meta), String> {
+    if !(manual_slot(id) || resume && from_sandbox && resume_slot(id)) {
+        return Err("Select a manual save.".into());
+    }
+    let scope = from_sandbox.then_some(game);
+    let (save, meta) = read_for(id, scope)?;
+    let root = folder_for(scope).ok_or("no folder for saves here")?;
+    if game_of(&root, id, &meta) != game {
+        return Err("This character is from a different KOTOR game.".into());
+    }
+    Ok((save, meta))
+}
+
+type CharacterCache = std::collections::BTreeMap<
+    std::path::PathBuf,
+    (std::time::SystemTime, Option<saves::story::StoryCharacter>),
+>;
+
+fn scan_sandbox_characters(cache: &mut CharacterCache) -> Vec<ui::screens::SavedCharacter> {
+    let Some(root) = root_folder() else {
+        return Vec::new();
+    };
+    let mut characters = Vec::new();
+    for scope in [None, Some(vfs::Game::Kotor1), Some(vfs::Game::Kotor2)] {
+        let root = scoped_folder(root.clone(), scope);
+        let listing = saves::list(&root);
+        let source = if scope.is_some() { "Sandbox" } else { "Story" };
+        for (id, meta) in listing.saves {
+            if !(manual_slot(&id) || scope.is_some() && resume_slot(&id))
+                || listing.damaged.contains(&id)
+            {
+                continue;
+            }
+            let game = game_of(&root, &id, &meta);
+            // A readable story summary alone cannot start a Sandbox character.
+            // Validate the binary in the background and cache by modification time.
+            let path = root.join(&id).join("save.kjkv");
+            let modified = path.metadata().and_then(|data| data.modified()).ok();
+            let saved = if let Some(time) = modified
+                && let Some((prior, character)) = cache.get(&path)
+                && *prior == time
+            {
+                character.clone()
+            } else {
+                let character = saves::read(&root, &id)
+                    .ok()
+                    .filter(|(save, _)| save.script.sandbox.is_some() == scope.is_some())
+                    .and_then(|(save, _)| saves::Story::saved_player(&save));
+                if let Some(time) = modified {
+                    cache.insert(path, (time, character.clone()));
+                }
+                character
+            };
+            let name = saved
+                .as_ref()
+                .map(|character| character.name.as_str())
+                .filter(|name| !name.is_empty())
+                .or_else(|| {
+                    meta.character
+                        .as_ref()
+                        .map(|character| character.name.as_str())
+                });
+            let name = name.filter(|name| !name.is_empty()).unwrap_or(&meta.name);
+            characters.push((
+                meta.saved,
+                ui::screens::SavedCharacter {
+                    compatible: saved.is_some(),
+                    game,
+                    label: format!("{name} ({source}, {})", meta.name),
+                    portrait_row: saved.as_ref().map(|character| {
+                        let step = crate::alignment_look::aligned(
+                            game == vfs::Game::Kotor2,
+                            character.alignment,
+                        )
+                        .step;
+                        (character.portrait, step)
+                    }),
+                    portrait: meta.character.map(|character| character.portrait),
+                    resume_only: resume_slot(&id),
+                    id,
+                    from_sandbox: scope.is_some(),
+                },
+            ));
+        }
+    }
+    characters.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.label.cmp(&b.1.label)));
+    characters
+        .into_iter()
+        .map(|(_, character)| character)
+        .collect()
+}
+
+#[derive(Default)]
+struct CharacterScan {
+    open: bool,
+    pending: Option<Mutex<mpsc::Receiver<Vec<ui::screens::SavedCharacter>>>>,
+    cache: std::sync::Arc<Mutex<CharacterCache>>,
+}
+
+fn show_sandbox_characters(mut ui: ResMut<Ui>, mut scan: Local<CharacterScan>) {
+    let open = ui.stack.has("sandbox_character");
+    if open && !scan.open {
+        let (tx, rx) = mpsc::channel();
+        scan.pending = Some(Mutex::new(rx));
+        ui.vm.sandbox.characters.clear();
+        let cache = std::sync::Arc::clone(&scan.cache);
+        std::thread::spawn(move || {
+            let mut cache = cache
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let _ = tx.send(scan_sandbox_characters(&mut cache));
+        });
+    }
+    scan.open = open;
+    if let Some(pending) = scan.pending.as_mut() {
+        let mut characters = match pending
+            .get_mut()
+            .expect("character scan receiver")
+            .try_recv()
+        {
+            Ok(characters) => characters,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                scan.pending = None;
+                ui.vm
+                    .feedback
+                    .push("Could not load saved characters.".into());
+                return;
+            }
+        };
+        if let Some(assets) = ui.assets.as_mut() {
+            let game = assets.game;
+            for save in characters.iter_mut().filter(|save| save.game == game) {
+                if let Some((row, step)) = save.portrait_row
+                    && let Some(portrait) = assets.portrait(usize::from(row), step)
+                {
+                    save.portrait = Some(portrait);
+                }
+            }
+        }
+        ui.vm.sandbox.characters = characters;
+        scan.pending = None;
     }
 }
 
@@ -475,7 +704,7 @@ impl Plugin for SaveViewPlugin {
             .add_systems(Update, count_played)
             .add_systems(
                 Update,
-                (poll_saves, here, act, told)
+                (poll_saves, show_sandbox_characters, here, act, told)
                     .chain()
                     .in_set(Acted)
                     .after(crate::ui_view::Stepped),
@@ -505,7 +734,7 @@ fn here(
     if let Some(assets) = ui.assets.as_mut()
         && !assets.has_shots_folder()
     {
-        assets.set_shots_folder(folder());
+        assets.set_shots_folder(folder_for(ui.sandbox_scope));
     }
     if (ui.stack.has("solo") || ui.stack.has("host"))
         && let Some(assets) = ui.assets.as_mut()
@@ -599,8 +828,32 @@ fn act(
                     request.0 = Some(asked);
                 }
             }
+            Intent::DeleteSandboxCharacter { game, id } => {
+                let from_picker = ui.stack.has("sandbox_character");
+                let listed = ui
+                    .vm
+                    .sandbox
+                    .characters
+                    .iter()
+                    .any(|save| save.from_sandbox && save.game == game && save.id == id);
+                if !from_picker || !listed || !manual_slot(&id) {
+                    continue;
+                }
+                let deleted = root_folder()
+                    .ok_or_else(|| "no folder for saves here".to_string())
+                    .and_then(|root| saves::delete(&scoped_folder(root, Some(game)), &id));
+                match deleted {
+                    Ok(()) => {
+                        ui.vm.sandbox.characters.retain(|save| {
+                            !(save.from_sandbox && save.game == game && save.id == id)
+                        });
+                        ui.stack.rewind("sandbox_character");
+                    }
+                    Err(why) => refuse_on_screen(ui, why),
+                }
+            }
             Intent::DeleteSave(id) => {
-                let deleted = folder()
+                let deleted = folder_for(ui.sandbox_scope)
                     .ok_or_else(|| "no folder for saves here".to_string())
                     .and_then(|root| saves::delete(&root, &id));
                 if let Err(why) = deleted {
@@ -609,7 +862,7 @@ fn act(
                 deleted_any = true;
             }
             Intent::BookmarkSave(id, on) => {
-                let marked = folder()
+                let marked = folder_for(ui.sandbox_scope)
                     .ok_or_else(|| "no folder for saves here".to_string())
                     .and_then(|root| saves::bookmark(&root, &id, on));
                 match marked {
@@ -631,7 +884,7 @@ fn act(
                 }
             }
             Intent::RenameSave(id, name) => {
-                let renamed = folder()
+                let renamed = folder_for(ui.sandbox_scope)
                     .ok_or_else(|| "no folder for saves here".to_string())
                     .and_then(|root| saves::rename(&root, &id, &name));
                 match renamed {
@@ -704,7 +957,7 @@ fn act(
         if actions.pressed(Action::QuickLoad) {
             let active = campaign(ui);
             let exists = ui.vm.saves.iter().any(|save| save.id == quick)
-                || folder().is_some_and(|root| {
+                || folder_for(ui.sandbox_scope).is_some_and(|root| {
                     saves::read_bytes(&root, quick)
                         .ok()
                         .is_some_and(|(_, meta)| game_of(&root, quick, &meta) == active)

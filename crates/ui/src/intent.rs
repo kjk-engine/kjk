@@ -61,10 +61,22 @@ pub enum SessionIntent {
     /// load the save itself cannot make (`saves::Story::restore`); the save
     /// is not written over.
     Restore { save: String },
-    /// The combat sandbox (the game's `SANDBOX` stage: the arena's Jedi,
-    /// keys and panel in a partly lit KOTOR hall), played alone; the main
-    /// menu options' Debug button.
-    Sandbox,
+    /// Start Sandbox on the Star Forge with a preset character.
+    SandboxQuickStart(vfs::Game),
+    /// Start a Sandbox using a newly created character.
+    SandboxNew {
+        game: vfs::Game,
+        destination: &'static str,
+        character: CharacterDesc,
+    },
+    /// Import a saved character or resume a complete Sandbox save.
+    SandboxSaved {
+        resume: bool,
+        game: vfs::Game,
+        destination: &'static str,
+        id: String,
+        from_sandbox: bool,
+    },
     /// A new game in `module`, played alone with the quick character,
     /// arriving at `arrival` (its entry without): the console's `warp` at
     /// the main menu.
@@ -380,6 +392,8 @@ pub enum Intent {
     /// What the player chose in this visit to the menus, kept until the
     /// last screen closes (`screen::Visit`).
     Remember(crate::screen::Remembered),
+    /// Scroll a list to the requested row.
+    ScrollTo(&'static str, usize),
     Session(SessionIntent),
     /// Something a player did in the co-op lobby (`screens::lobby`).
     Lobby(LobbyIntent),
@@ -400,13 +414,50 @@ pub enum Intent {
     Answer(Option<u8>),
     /// Leave the conversation (R6: its Leave row).
     Leave,
-    /// The Debug Mode character page's row `row` (from 0) stepped down
-    /// (`back`) or up.
+    /// Choose a second class by its table row or clear an untrained class.
+    SandboxJedi(Option<u8>),
+    /// Adjust alignment by a single point or ten points.
+    SandboxAlignment {
+        ten: bool,
+        decrease: bool,
+    },
+    /// Undo the latest level or all recorded levels.
+    SandboxRefill,
+    SandboxRewind {
+        all: bool,
+    },
+    /// Remove every Sandbox NPC after confirmation.
+    SandboxClearNpcs,
+    /// Toggle invulnerability for the local player.
+    SandboxToggleGod,
+    /// Toggle flight in the current Sandbox session.
+    SandboxToggleFlight,
+    /// Apply the current AI controls to all spawned actors and the tool.
+    SandboxNpcSettings {
+        ai: bool,
+        target_player: bool,
+    },
+    /// Spawn the selected NPC or copy it to the tool.
+    SandboxSpawn {
+        template: String,
+        appearance: Option<String>,
+        copy_to_tool: bool,
+        hostile: bool,
+        ai: bool,
+        target_player: bool,
+    },
+    /// Copy an NPC customization to the tool.
+    SandboxCustomize(crate::sandbox::Customization),
+    /// Copy the deletion operation to the tool.
+    SandboxDelete,
+    /// Change destination while retaining the current character.
+    SandboxTravel(&'static str),
+    /// Step a combat test character page row down or up.
     DebugStep {
         row: u8,
         back: bool,
     },
-    /// The Debug Mode character page's Restore button.
+    /// The combat test character page's Restore button.
     DebugRestore,
     /// Save the game as `name`, over the save `slot` (its id) or as a new
     /// one.
@@ -420,6 +471,11 @@ pub enum Intent {
     BookmarkSave(String, bool),
     /// Give the save with this id (the first) this name (the second).
     RenameSave(String, String),
+    /// Delete a manual Sandbox save in its own game folder.
+    DeleteSandboxCharacter {
+        game: vfs::Game,
+        id: String,
+    },
     /// The party fallen (I30 P13): the host loads its latest save, for
     /// every seat.
     ReloadLatest,
