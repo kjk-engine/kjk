@@ -210,13 +210,15 @@ pub(crate) fn players(
         .collect()
 }
 
-/// Whether `entity` is hostile to the player's party by current module
-/// faction standings.
+/// Whether `entity` is hostile to the player's character `who` by current module
+/// faction standings and by the factions of mods. `None` stands for the player's party in
+/// general.
 pub fn hostile_to_party(
     snapshot: &Snapshot,
     level: &sim::Level,
     objects: &Instances,
     entity: &EntityState,
+    who: Option<SimId>,
 ) -> bool {
     let Some(fighter) = entity.fighter.as_ref() else {
         return false;
@@ -235,7 +237,7 @@ pub fn hostile_to_party(
         party: false,
     };
     let party = sim::module::Side {
-        id: u32::MAX,
+        id: who.map_or(u32::MAX, |who| who.0),
         faction: 0,
         party: true,
     };

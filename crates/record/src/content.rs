@@ -22,9 +22,15 @@ use crate::patch::{FieldOp, FieldValue, RecordPatch, parse_record_toml};
 pub const RECORD_SCHEMA: i64 = 1;
 
 /// The path of the table or the list that the field at `path` is in. The path of the
-/// first box of a hull is `hull[0]`.
+/// first box of a hull is `hull[0]`. The id of a record in a path stands in quotes
+/// (`record_types::join`).
 fn above(path: &str) -> Option<&str> {
-    path.rfind(['.', '[']).map(|end| &path[..end])
+    let mut is_quoted = false;
+    let ends = path.bytes().enumerate().filter(|(_, letter)| {
+        is_quoted ^= *letter == b'"';
+        matches!(letter, b'.' | b'[') && !is_quoted
+    });
+    ends.last().map(|(end, _)| &path[..end])
 }
 
 /// One record of new content with the changes of every mod in it.
@@ -87,11 +93,9 @@ impl ContentRecord {
 
     fn change(&mut self, path: &str, op: &FieldOp, origin: FieldOrigin) -> Result<(), String> {
         let mut table = &mut self.fields;
-        let (above, last) = match path.rsplit_once('.') {
-            Some((above, last)) => (Some(above), last),
-            None => (None, path),
-        };
-        for name in above.into_iter().flat_map(|above| above.split('.')) {
+        let mut names = record_types::names(path);
+        let last = names.pop().ok_or("a field has no name")?;
+        for name in names {
             let next = (table.entry(name.to_string()))
                 .or_insert_with(|| FieldValue::Table(BTreeMap::new()));
             let FieldValue::Table(inside) = next else {
@@ -338,11 +342,7 @@ pub(crate) fn valid_name(name: &str) -> bool {
 fn table_json(table: &BTreeMap<String, FieldValue>, path: &str) -> Result<Value, String> {
     let mut out = Map::new();
     for (name, value) in table {
-        let path = if path.is_empty() {
-            name.clone()
-        } else {
-            format!("{path}.{name}")
-        };
+        let path = record_types::join(path, name);
         out.insert(name.clone(), value_json(value, &path)?);
     }
     Ok(Value::Object(out))

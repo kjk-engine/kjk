@@ -27,6 +27,7 @@
 mod adapters;
 mod campaign;
 mod cold;
+mod factions;
 mod fault;
 mod flat;
 mod guest;

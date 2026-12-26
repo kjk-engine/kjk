@@ -1,0 +1,16 @@
+[package]
+name = "faction_api"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "The records of factions and their catalog."
+
+# `rules::audit::FIREWALLS` lists what this crate may depend on.
+[dependencies]
+record_types.workspace = true
+sim_core.workspace = true
+
+[lints]
+workspace = true

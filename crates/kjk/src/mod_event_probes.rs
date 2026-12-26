@@ -1,13 +1,14 @@
 //! What mods hear and tell each other (`kjk sim probes --only "mod events"`), and what they do
 //! with a campaign (`"mod campaigns"`): events with filters and limits, values and tables in
 //! the save, services, conditions of conversations, systems, trades, prices and costs. The group
-//! `"mod vehicles"` drives vehicles whose handling a module works out, and uses parts whose effect
-//! is in a module.
+//! `"mod factions"` changes fame, ranks, duels and groups. The group `"mod vehicles"` drives
+//! vehicles whose handling a module works out, and uses parts whose effect is in a module.
 //!
-//! The checks are `session::interop_probes`, `session::campaign_probes`, `sim::mod_probes` and
-//! `vehicle_probes::mods`. They need the WASM modules of the samples `bounty-prices`,
-//! `dynamic-economy`, `podracer`, `cloak` and `customs` and the test guests `relay`, `broker`,
-//! `mechanic`, `spotter` and `crowd` (`crates/wasm_host/guests`). This file builds them. Without the Rust target
+//! The checks are `session::interop_probes`, `session::campaign_probes`,
+//! `session::faction_probes`, `sim::mod_probes` and `vehicle_probes::mods`. They need the WASM
+//! modules of the samples `bounty-prices`, `dynamic-economy`, `podracer`, `cloak` and `customs`
+//! and the test guests `relay`, `broker`, `arbiter`, `mechanic`, `spotter` and `crowd`
+//! (`crates/wasm_host/guests`). This file builds them. Without the Rust target
 //! `wasm32-unknown-unknown` each group says why its checks were skipped. An installed game is
 //! not needed.
 
@@ -35,6 +36,10 @@ const ECONOMY: &str = concat!(
 const BROKER: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../crates/wasm_host/guests/broker"
+);
+const ARBITER: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../crates/wasm_host/guests/arbiter"
 );
 const RELAY: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -82,6 +87,7 @@ fn with_modules(of: fn(&Modules) -> Checks) -> Checks {
             prices: built("bounty-prices", PRICES)?,
             relay: built("relay", RELAY)?,
             broker: built("broker", BROKER)?,
+            arbiter: built("arbiter", ARBITER)?,
             economy: built("dynamic-economy", ECONOMY)?,
         })
     };
@@ -123,6 +129,10 @@ pub fn campaigns() -> Checks {
     checks.push(("the template of a script", script_template()));
     checks.push(("the template of a system", system_template()));
     checks
+}
+
+pub fn factions() -> Checks {
+    with_modules(session::faction_probes::probes)
 }
 
 /// A mod that `kjk mod new` made. Its folder goes away with it.

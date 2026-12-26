@@ -290,15 +290,13 @@ impl ContentFields<'_> {
     fn read(&mut self, table: &dyn TableLike, path: &str, context: &str) -> Result<(), String> {
         for (key, item) in table.iter() {
             let name = key.to_ascii_lowercase();
-            let path = if path.is_empty() {
-                name.clone()
-            } else {
-                format!("{path}.{name}")
-            };
+            let path = record_types::join(path, &name);
             let context_here = format!("{context}.fields.{path}");
-            if !crate::content::valid_name(&name) {
+            // A faction names other factions so (`default_relations`).
+            let is_id = || RecordId::parse(&name).is_ok_and(|id| id.is_content());
+            if !crate::content::valid_name(&name) && !is_id() {
                 return Err(format!(
-                    "{context_here}: the name of a field may contain only letters, digits, `_` and `-`"
+                    "{context_here}: the name of a field may contain only letters, digits, `_` and `-`, or it is the id of a record"
                 ));
             }
             let op = match item.as_table_like() {

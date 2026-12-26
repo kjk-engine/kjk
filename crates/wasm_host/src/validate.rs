@@ -6,6 +6,7 @@ use mod_abi::campaign::{
     ECONOMY_CAPABILITY, ECONOMY_MODULE, EXPORT_PRICE_QUOTE, EXPORT_SYSTEM_TICK,
     EXPORT_TIME_ADVANCE, SYSTEMS_CAPABILITY, WORLD_CAPABILITY, WORLD_MODULE,
 };
+use mod_abi::faction::{FACTION_CAPABILITY, FACTION_MODULE};
 use mod_abi::interop::{INTEROP_CAPABILITY, INTEROP_MODULE, STORE_CAPABILITY, STORE_MODULE};
 use mod_abi::pilots::{
     EXPORT_MISSILE_GUIDE, EXPORT_PILOT_DECIDE, EXPORT_PILOT_PLAN, EXPORT_TURRET_CHOOSE,
@@ -352,6 +353,7 @@ pub fn validate(mod_id: &str, bytes: &[u8]) -> Result<Validated, ModFault> {
         let mut of_capabilities = (crate::cold::IMPORTS.iter())
             .chain(&crate::campaign::IMPORTS)
             .chain(&crate::vehicle::IMPORTS)
+            .chain(&crate::factions::IMPORTS)
             .chain(&crate::space::IMPORTS);
         let allowed_cold = of_capabilities.any(|(of, import, params)| {
             module == *of && name == *import && is_func(&types, ty, params, &HOOK_RESULTS)
@@ -544,6 +546,7 @@ fn capability_of(module: &str) -> Option<&'static str> {
         ECONOMY_MODULE => Some(ECONOMY_CAPABILITY),
         WORLD_MODULE => Some(WORLD_CAPABILITY),
         VEHICLE_MODULE => Some(VEHICLE_CAPABILITY),
+        FACTION_MODULE => Some(FACTION_CAPABILITY),
         SPACE_MODULE => Some(SPACE_CAPABILITY),
         _ => None,
     }

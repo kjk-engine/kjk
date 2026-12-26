@@ -1656,6 +1656,17 @@ crates/mod_abi/src/space.rs NAMES  # a table or a name of the interface for WASM
 crates/mod_abi/src/space.rs NONE  # a number of the interface for WASM modules, the ship is on no journey
 crates/mod_abi/src/space.rs RISES  # a number of the interface for WASM modules, it comes up from an area
 crates/mod_abi/src/space.rs STOP  # a number of the interface for WASM modules, it stops charging, or it returns from a fast flight to its usual speed
+crates/mod_abi/src/faction.rs ALL  # the list of the kinds of agreements
+crates/mod_abi/src/faction.rs MOST_AGREEMENTS  # a limit on how many agreements of mods the save keeps
+crates/mod_abi/src/faction.rs MOST_FACTION_NAME_BYTES  # a limit on the texts of a faction that a mod makes
+crates/mod_abi/src/faction.rs MOST_MEMBERSHIPS  # a limit on how many factions of a character the save keeps
+crates/mod_abi/src/faction.rs MOST_NEW_FACTIONS  # a limit on how many factions of mods the save keeps
+crates/mod_abi/src/faction.rs MOST_RELATION  # the end of the scale on which mods write relations
+crates/mod_abi/src/faction.rs MOST_REPUTATION  # the end of the scale on which mods write fame and infamy
+crates/mod_abi/src/faction.rs WORDS  # the names of the kinds of agreements for scripts
+crates/sim/src/script/factions.rs DAY_MS  # a unit, how many milliseconds a day has
+crates/sim/src/snapshot.rs HAS_ALLEGIANCES  # a bit flag of the snapshot, the area has characters with factions of mods
+crates/sim_world/src/factions.rs FIRST_LABEL  # the first number after the 256 factions of the game
 crates/mod_abi/src/vehicle.rs ACCEL  # a number of the interface for WASM modules, how fast the vehicle speeds up forward
 crates/mod_abi/src/vehicle.rs ACTIVE  # a bit flag of the interface for WASM modules, the effect that its key starts lasts now
 crates/mod_abi/src/vehicle.rs AIR  # a number of the interface for WASM modules

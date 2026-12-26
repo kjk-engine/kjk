@@ -20,6 +20,8 @@ const MOST_KINDS: usize = 16;
 const RANGE_M: f32 = 10.0;
 /// The longest time that a trade can wait for the project's answer, in seconds.
 const MOST_APPROVAL_S: i64 = 600;
+/// The longest time that a mark for an attack can last, in seconds.
+const MOST_MARK_S: i64 = 3600;
 
 /// How a module's system runs (`[wasm.system]`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -107,6 +109,31 @@ pub struct SessionSection {
     pub trade_approval_s: Option<u32>,
     /// `clock = "fixed"`. Nobody can move the campaign's clock forward.
     pub fixed_clock: bool,
+    /// Whose reputation counts for a character of the players (`[session.belongs_to].reputation`).
+    pub reputation: ReputationOwner,
+    /// How players in different groups stand to each other (`players`).
+    pub players: BetweenGroups,
+    /// How many seconds a character stays an enemy of the side that it attacked without a reason
+    /// (`attack_mark_s`).
+    pub attack_mark_s: Option<u32>,
+}
+
+/// Whose reputation counts for a character of the players.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub enum ReputationOwner {
+    #[default]
+    Group,
+    Character,
+    World,
+}
+
+/// How players in different groups stand to each other.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub enum BetweenGroups {
+    #[default]
+    Friends,
+    Neutral,
+    Enemies,
 }
 
 /// The parts of a mod that work on the campaign.
@@ -431,11 +458,25 @@ fn encounters(item: &Item) -> Result<Vec<EncounterSection>, String> {
 
 fn session_section(item: &Item) -> Result<SessionSection, String> {
     let of = table(item, "session")?;
-    known(of, "session", &["clock", "trade_approval_s", "belongs_to"])?;
+    let keys = [
+        "clock",
+        "trade_approval_s",
+        "players",
+        "attack_mark_s",
+        "belongs_to",
+    ];
+    known(of, "session", &keys)?;
+    let players = ["friends", "neutral", "enemies"];
     let mut section = SessionSection {
         fixed_clock: word(of, "session", "clock", &["free", "fixed"])? == Some("fixed"),
         trade_approval_s: number(of, "session", "trade_approval_s", (1, MOST_APPROVAL_S))?,
-        own_credits: false,
+        players: match word(of, "session", "players", &players)? {
+            Some("neutral") => BetweenGroups::Neutral,
+            Some("enemies") => BetweenGroups::Enemies,
+            _ => BetweenGroups::Friends,
+        },
+        attack_mark_s: number(of, "session", "attack_mark_s", (1, MOST_MARK_S))?,
+        ..SessionSection::default()
     };
     let Some(owners) = of.get("belongs_to") else {
         return Ok(section);
@@ -447,13 +488,20 @@ fn session_section(item: &Item) -> Result<SessionSection, String> {
         ("credits", &["group", "character"]),
         ("items", &["group"]),
         ("experience", &["group"]),
-        ("reputation", &["group"]),
+        ("reputation", &["group", "character", "world"]),
         ("quests", &["world"]),
     ];
     known(owners, OWNERS, &kinds.map(|(key, _)| key))?;
     for (key, words) in kinds {
         let owner = word(owners, OWNERS, key, words)?;
         section.own_credits |= key == "credits" && owner == Some("character");
+        if key == "reputation" {
+            section.reputation = match owner {
+                Some("character") => ReputationOwner::Character,
+                Some("world") => ReputationOwner::World,
+                _ => ReputationOwner::Group,
+            };
+        }
     }
     Ok(section)
 }

@@ -557,6 +557,7 @@ impl ContentMod {
         let source = ModSource::open(folder)?;
         let manifest = source.manifest()?;
         let mut base = vehicle_builtin::records()?;
+        base.add(faction_builtin::records()?)?;
         for other in others {
             let source = ModSource::open(other)?;
             let id = source.manifest()?.id;
@@ -1051,6 +1052,9 @@ impl ContentMod {
                         checked.vehicles = Some(vehicles);
                     }
                     Err(problems) => checked.problems = problems,
+                }
+                if let Err(problems) = faction_builtin::catalog(&records) {
+                    checked.problems.extend(problems);
                 }
                 checked.records = records;
             }

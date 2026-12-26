@@ -957,6 +957,9 @@ pub enum Notice {
     CannotUse,
     /// The player's ship cannot travel there now (`Action::OrderTravel`).
     CannotTravel(crate::travel::Refusal),
+    /// The seat or the dock port is only for members of a faction, and the character is none or
+    /// has a lower rank than it needs.
+    NotAMember,
     /// The time cannot be skipped now (`Action::SkipTime`).
     CannotWait,
     /// The player of `by` wants to rest or wait. The clock goes on as soon as somebody in each

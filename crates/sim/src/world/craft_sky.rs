@@ -14,7 +14,7 @@ use sim_world::craft::{
     AttachSlot, Attached, Choice, CraftBody, CraftMissile, CraftPilot, CraftStats, CraftSystems,
     Helm, Presence, SeatState, Seats, triggers,
 };
-use sim_world::object::{Adjustments, Repute, Side, relation};
+use sim_world::object::{Adjustments, Side};
 use sim_world::{Clock, CombatLevel, FactionReputation, Fighting, Id, in_party};
 use vehicle_api::{
     Effect, GunReach, GunnerDef, HELMSMAN, HardpointDef, SeenCraft, Senses, Supply, VehicleCatalog,
@@ -25,7 +25,6 @@ use super::craft_missiles::Mark;
 use super::craft_systems::part_rules;
 use super::scripts::Scripts;
 use super::{Avatar, Level, Object, PlayerSheet, RuleBookRes, Static};
-use crate::combat::damage::Relation;
 use crate::combat::sheet::{Ability, factions, skills};
 use crate::input::Seat;
 
@@ -149,6 +148,28 @@ pub(super) struct Flown<'c> {
     pub missile_m: Option<f32>,
 }
 
+/// The side of a craft.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Camp {
+    /// Whether it is that of the party.
+    pub party: bool,
+    pub faction: u8,
+    /// The number of the craft when it, or somebody in it, has more than a faction of the game
+    /// (`sim_world::factions`).
+    pub own: Option<SimId>,
+}
+
+impl Camp {
+    pub fn new((party, faction): (bool, u8), craft: SimId, changed: &Adjustments) -> Self {
+        let allegiances = changed.allegiances.as_ref();
+        Self {
+            party,
+            faction,
+            own: allegiances.and_then(|all| all.has(craft.0).then_some(craft)),
+        }
+    }
+}
+
 /// Every craft of a cell at one moment.
 pub(super) struct Flight<'c> {
     /// By rising number.
@@ -156,8 +177,8 @@ pub(super) struct Flight<'c> {
     /// The numbers of the crafts in the same order. A search in this short list is much
     /// quicker than one in the long entries of `list`.
     ids: Vec<SimId>,
-    /// The sides of the crafts: whether it is that of the party, and the faction.
-    camps: Vec<(bool, u8)>,
+    /// The sides of the crafts.
+    camps: Vec<Camp>,
     /// Whether one side attacks another one. Each side has a row with a place for each
     /// side.
     attacks: Vec<bool>,
@@ -302,6 +323,17 @@ impl<'c> Flight<'c> {
         self.attacks[a * self.camps.len() + b]
     }
 
+    /// Whether `a` and `b` are on the same side.
+    fn is_with(&self, a: &Flown<'_>, b: &Flown<'_>) -> bool {
+        let (Some(from), Some(to)) = (a.camp, b.camp) else {
+            return false;
+        };
+        let (one, other) = (self.camps[from], self.camps[to]);
+        // Two crafts of the players can be enemies, for example in a duel.
+        from == to
+            || (one.party, one.faction) == (other.party, other.faction) && !self.is_against(a, b)
+    }
+
     /// The crafts that the craft `own` can lock a missile on, or only the craft `only`
     /// when it is among them. The sensors have to see them now, which they did when the
     /// last look was not before `fresh_ms`. Nobody locks a missile on the own side, on a
@@ -326,7 +358,7 @@ impl<'c> Flight<'c> {
             .filter(|other| {
                 let is_held =
                     other.holder == Some(own.seen.id) || own.holder == Some(other.seen.id);
-                let is_friend = own.camp.is_some() && own.camp == other.camp;
+                let is_friend = self.is_with(own, other);
                 !other.seen.is_disabled && !other.has_chaff && !is_held && !is_friend
             })
             .map(|other| Mark {
@@ -358,7 +390,7 @@ impl Sky<'_, '_> {
         let riders = self.riders();
         let followers = self.followers(crafts);
         let rules = part_rules(&self.rulebook.0);
-        let mut camps: Vec<(bool, u8)> = Vec::new();
+        let mut camps: Vec<Camp> = Vec::new();
         let mut list: Vec<Flown<'c>> = (crafts.iter())
             .filter_map(|(id, craft, seats, systems, stats, pilot, helm, on)| {
                 let vehicle = catalog.vehicle(craft.class)?;
@@ -382,6 +414,7 @@ impl Sky<'_, '_> {
                     (false, faction) => faction.map(|faction| (false, faction)),
                 };
                 let camp = camp.map(|camp| {
+                    let camp = Camp::new(camp, id.0, &self.reputation.0);
                     (camps.iter().position(|known| *known == camp)).unwrap_or_else(|| {
                         camps.push(camp);
                         camps.len() - 1
@@ -534,35 +567,19 @@ impl Sky<'_, '_> {
     }
 }
 
-/// Whether the side `a` attacks the side `b`, by the tables of the level and what the campaign
-/// changed about them.
+/// [`attacks`] by the tables of the level and what the campaign changed about them.
 pub(super) fn attacks(
     (combat, reputation): (&CombatLevel, &FactionReputation),
     a: Side,
     b: Side,
 ) -> bool {
-    by_tables((combat.repute.as_ref(), &reputation.0), a, b)
+    sim_world::factions::attacks(combat.repute.as_ref(), &reputation.0, a, b)
 }
 
-fn by_tables((repute, changed): (Option<&Repute>, &Adjustments), a: Side, b: Side) -> bool {
-    let Some(repute) = repute.filter(|repute| !repute.rows.is_empty()) else {
-        let hostile = |side: Side| {
-            !side.party && [factions::HOSTILE_1, factions::HOSTILE_2].contains(&side.faction)
-        };
-        return hostile(a) && b.party || a.party && hostile(b);
-    };
-    relation(Some(repute.with(changed)), a, b) == Relation::Hostile
-}
-
-/// Whether the crews of `faction` attack the party in `level`, after what the campaign `changed`
-/// about the factions. The display marks enemies by it.
-pub fn attacks_party(level: &Level, changed: &Adjustments, faction: u8) -> bool {
-    let sides = [(false, faction), (true, factions::PLAYER)];
-    by_tables(
-        (level.repute(), changed),
-        side((0, &sides[0])),
-        side((1, &sides[1])),
-    )
+/// Whether the side `a` attacks the side `b` in `level`, after what the campaign `changed` about
+/// the factions. The display marks enemies by it.
+pub fn side_attacks(level: &Level, changed: &Adjustments, a: Side, b: Side) -> bool {
+    sim_world::factions::attacks(level.repute(), changed, a, b)
 }
 
 /// Who carries out the order `helm` on a ship of the kind `vehicle`.
@@ -583,12 +600,13 @@ pub(super) fn flight_now<'c>(world: &mut World, catalog: &'c VehicleCatalog) -> 
 
 /// Somebody of a side. `relation` compares the numbers to know whether both are the same
 /// one, which two crafts never are, and to know whether both are in crews that board each
-/// other. No character has a number this high.
-pub(super) fn side((nth, (party, faction)): (usize, &(bool, u8))) -> Side {
+/// other. No character has a number this high. A craft with more than a faction of the game has
+/// its own number.
+pub(super) fn side((nth, camp): (usize, &Camp)) -> Side {
     Side {
-        id: u32::MAX - nth as u32,
-        faction: *faction,
-        party: *party,
+        id: camp.own.map_or(u32::MAX - nth as u32, |craft| craft.0),
+        faction: camp.faction,
+        party: camp.party,
     }
 }
 

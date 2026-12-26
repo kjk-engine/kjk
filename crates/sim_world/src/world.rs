@@ -19,8 +19,8 @@ use crate::math::scale;
 use crate::motion::{MotionState, SOLE_Z};
 use crate::muzzle::chest_of;
 use crate::object::{
-    Adjustments, Boarding, Object, ObjectData, ObjectKind, ObjectState, Repute, Side, Standing,
-    TrapRow, relation, trap,
+    Adjustments, Object, ObjectData, ObjectKind, ObjectState, Repute, Side, Standing, TrapRow,
+    relation, trap,
 };
 use crate::saber::{Blades, SaberRules};
 use crate::step::{Avatar, BODY, Id, Placed, SABER, humanoid_space};
@@ -430,9 +430,9 @@ pub struct Targets {
     all: Vec<Body>,
     outside: Vec<Body>,
     party: Vec<SimId>,
-    /// What the shots of somebody meet whose crew boards a ship or is boarded, by rising
-    /// number. Those are the bodies outside of the party and the enemies in it.
-    boarding: Vec<(SimId, Vec<Body>)>,
+    /// What the shots of a member of the party meet who can do damage to others of it, by rising
+    /// number. Those are the bodies outside of the party and these others.
+    rivals: Vec<(SimId, Vec<Body>)>,
     friendly_fire: FriendlyFire,
 }
 
@@ -459,7 +459,7 @@ impl Targets {
             all: Vec::new(),
             outside: Vec::new(),
             party: Vec::new(),
-            boarding: Vec::new(),
+            rivals: Vec::new(),
             friendly_fire,
         };
         for (id, body, party) in actors {
@@ -479,19 +479,17 @@ impl Targets {
         targets
     }
 
-    /// The same while crews board each other's ships. Two characters of the party can hurt
-    /// each other when they are in crews that fight for a ship.
-    pub fn with_boardings(mut self, boardings: &[Boarding]) -> Targets {
-        let crews = boardings.iter().flat_map(|boarding| &boarding.crews);
-        let mut all: Vec<u32> = crews.flatten().copied().collect();
-        all.sort_unstable();
-        all.dedup();
-        self.boarding = (all.into_iter())
+    /// The same when members of the party can do damage to each other, because their crews fight
+    /// for a ship or because a mod parts them.
+    pub fn with_rivals(mut self, adjusted: &Adjustments) -> Targets {
+        if !adjusted.splits_party() {
+            return self;
+        }
+        self.rivals = (adjusted.parted().into_iter())
             .map(|who| {
                 let is_met = |body: &&Body| {
                     let id = body.entity & !BODY;
-                    self.party.binary_search(&SimId(id)).is_err()
-                        || (boardings.iter()).any(|boarding| boarding.parts(who, id))
+                    self.party.binary_search(&SimId(id)).is_err() || adjusted.parts(who, id)
                 };
                 (
                     SimId(who),
@@ -502,10 +500,10 @@ impl Targets {
         self
     }
 
-    /// What the shots of `shooter` meet when its crew fights for a ship.
-    fn boarded(&self, shooter: SimId) -> Option<&[Body]> {
-        let at = self.boarding.binary_search_by_key(&shooter, |(id, _)| *id);
-        Some(&self.boarding[at.ok()?].1)
+    /// What the shots of `shooter` meet when it can do damage to others of the party.
+    fn parted(&self, shooter: SimId) -> Option<&[Body]> {
+        let at = self.rivals.binary_search_by_key(&shooter, |(id, _)| *id);
+        Some(&self.rivals[at.ok()?].1)
     }
 
     /// Whether `shooter`'s shots may meet `target`'s body or blade.
@@ -513,18 +511,18 @@ impl Targets {
     pub fn meets(&self, shooter: SimId, target: SimId) -> bool {
         let both = [shooter, target];
         let of_party = (both.iter()).all(|id| self.party.binary_search(id).is_ok());
-        let is_boarded = || {
-            let met = self.boarded(shooter).unwrap_or(&[]);
+        let are_rivals = || {
+            let met = self.parted(shooter).unwrap_or(&[]);
             met.iter().any(|body| body.entity & !BODY == target.0)
         };
-        self.friendly_fire != FriendlyFire::Off || !of_party || is_boarded()
+        self.friendly_fire != FriendlyFire::Off || !of_party || are_rivals()
     }
 
     /// The bodies `shooter`'s shots meet.
     #[inline]
     pub fn met_by(&self, shooter: SimId) -> &[Body] {
         if self.friendly_fire == FriendlyFire::Off && self.party.binary_search(&shooter).is_ok() {
-            self.boarded(shooter).unwrap_or(&self.outside)
+            self.parted(shooter).unwrap_or(&self.outside)
         } else {
             &self.all
         }

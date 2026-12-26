@@ -76,6 +76,42 @@ pub mod topics {
     /// `change` and one word as `reason`. Only the mod that asked receives it.
     pub const CHANGE_REFUSED: &str = "change.refused";
 
+    /// The fame or the infamy of somebody with a faction changed. The first actor is the
+    /// character when the reputation belongs to one. The payload has `owner` (`character`,
+    /// `group` or `world`), the number of a group as `group`, the id of the faction as `faction`,
+    /// the new numbers as `fame` and `infamy`, the old ones as `old_fame` and `old_infamy`, and
+    /// as `reason` the mod that asked for it or `time`.
+    pub const FACTION_REPUTATION: &str = "faction.reputation.changed";
+    /// The first actor has another rank in a faction. The payload has `faction`, `rank`,
+    /// `old_rank` and as `reason` the mod that asked for it.
+    pub const FACTION_RANK: &str = "faction.rank.changed";
+    /// The first actor joined a faction or left one. The payload has `faction`, `joined` (`true`
+    /// or `false`), `rank` and `reason`.
+    pub const FACTION_MEMBER: &str = "faction.membership.changed";
+    /// Two factions think differently of each other. The payload has `faction_a`, `faction_b`,
+    /// `relation`, `old_relation` and `reason`.
+    pub const FACTION_RELATION: &str = "faction.relation.changed";
+    /// A mod made a faction. The payload has its id as `faction`, its `title` and `reason`.
+    pub const FACTION_CREATED: &str = "faction.created";
+    /// A faction that a mod had made is gone. The payload has `faction` and `reason`.
+    pub const FACTION_REMOVED: &str = "faction.removed";
+    /// An agreement such as a duel started. The actors are its sides when they are characters.
+    /// The payload has its `kind`, the mod that made it as `by`, that mod's number for it as
+    /// `number`, and the sides as `side_a` and `side_b`. A side is `holder:7`, `group:2` or
+    /// `faction:my_mod:faction/guild`.
+    pub const AGREEMENT_STARTED: &str = "relation.agreement.started";
+    /// An agreement ended. It has the facts of `relation.agreement.started`. The `reason` is the
+    /// mod that ended it, or one of the words `time`, `distance`, `health`, `death` and
+    /// `faction`.
+    pub const AGREEMENT_ENDED: &str = "relation.agreement.ended";
+    /// A faction looks for somebody, or no longer does. The first actor is the character when it
+    /// is one. The payload has `owner` and `group` as `faction.reputation.changed`, `faction`,
+    /// `wanted` (`true` or `false`), `bounty` and `reason`.
+    pub const WANTED_CHANGED: &str = "relation.wanted.changed";
+    /// The first actor is in another group of players. The payload has `group`, `old_group` and
+    /// `reason`.
+    pub const GROUP_CHANGED: &str = "relation.group.changed";
+
     /// Somebody takes a seat of a vehicle. The first actor is the vehicle and the second is the
     /// character. The payload has the vehicle's record as `vehicle` and the name of the seat as
     /// `seat`. A character that changes seats leaves one and enters the other.
@@ -180,7 +216,8 @@ pub mod topics {
     /// No port took the ship. It has the same actor and fact as `space.dock.requested`. The
     /// payload also has a `reason`. The word is `out_of_reach` when no port is near enough that
     /// would take the ship, `badly_placed` when the ship is too fast or does not look at the
-    /// port, and `held` when another ship holds it by force.
+    /// port, `no_clearance` when the port is only for members of a faction, and `held` when
+    /// another ship holds it by force.
     pub const SPACE_DOCK_REFUSED: &str = "space.dock.refused";
     /// A ship is free from a port. It has the same actors and facts as `space.dock.granted`.
     /// When the other one is gone, only the first actor and `vehicle` are there.

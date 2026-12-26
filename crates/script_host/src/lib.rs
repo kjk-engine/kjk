@@ -12,6 +12,7 @@ mod binary;
 pub mod bridge;
 mod campaign;
 mod engine;
+mod factions;
 pub mod limits;
 mod live;
 pub mod module;

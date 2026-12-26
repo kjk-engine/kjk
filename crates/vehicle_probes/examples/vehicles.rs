@@ -9,7 +9,7 @@ use sim::probe::Checks;
 
 fn main() -> ExitCode {
     #[allow(clippy::type_complexity)]
-    let groups: [(&str, fn() -> Checks); 57] = [
+    let groups: [(&str, fn() -> Checks); 58] = [
         ("seats", vehicle_probes::seats),
         ("hover", vehicle_probes::hover),
         ("wheels and legs", vehicle_probes::rolling::probes),
@@ -30,6 +30,7 @@ fn main() -> ExitCode {
         ("vehicles of mods", vehicle_probes::orders::probes),
         ("space objects", vehicle_probes::objects::probes),
         ("components of mods", vehicle_probes::components::probes),
+        ("seats and ports of factions", vehicle_probes::members::probes),
         ("scripts and vehicles", vehicle_probes::scripts::probes),
         ("mods and AI pilots", vehicle_probes::plans::probes),
         ("mods and space", vehicle_probes::providers::probes),

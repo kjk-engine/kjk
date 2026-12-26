@@ -30,6 +30,7 @@ space_kotor.workspace = true
 studio_core.workspace = true
 universe_host = { workspace = true, features = ["probes"] }
 vehicle_api.workspace = true
+faction_builtin.workspace = true
 vehicle_builtin.workspace = true
 vehicle_handling.workspace = true
 vfs.workspace = true

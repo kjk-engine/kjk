@@ -24,6 +24,8 @@ mod doors;
 pub mod encounters;
 pub mod imported;
 #[cfg(feature = "probes")]
+pub mod faction_probes;
+#[cfg(feature = "probes")]
 pub mod interop_probes;
 mod items;
 pub mod ja_anims;

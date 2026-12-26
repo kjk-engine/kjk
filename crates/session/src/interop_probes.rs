@@ -33,6 +33,8 @@ pub struct Modules {
     pub relay: PathBuf,
     /// The test guest `broker` (`crates/wasm_host/guests/broker`).
     pub broker: PathBuf,
+    /// The test guest `arbiter` (`crates/wasm_host/guests/arbiter`).
+    pub arbiter: PathBuf,
     /// The module of the sample Dynamic Economy.
     pub economy: PathBuf,
 }

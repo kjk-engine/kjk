@@ -270,6 +270,7 @@ pub fn module_library() -> Vec<u8> {
     }
     let modules = [
         module!("campaign"),
+        module!("faction"),
         module!("interop"),
         module!("pilots"),
         module!("providers"),

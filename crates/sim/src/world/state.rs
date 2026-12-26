@@ -440,6 +440,8 @@ impl SimWorld {
         world.init_resource::<super::mod_systems::SystemTallies>();
         world.init_resource::<super::craft_hooks::CraftTallies>();
         world.init_resource::<super::mod_campaign::ModRequests>();
+        world.init_resource::<super::mod_factions::Worked>();
+        world.init_resource::<super::mod_factions::CraftAttacks>();
         world.init_resource::<crate::events::EventTallies>();
         world.init_resource::<crate::events::KeptEvents>();
         world.init_resource::<super::craft_news::CraftNews>();
@@ -2125,6 +2127,9 @@ fn mod_events(world: &mut World) {
     let requests = &world.resource::<super::mod_campaign::ModRequests>().0;
     if !requests.is_empty() || super::mod_campaign::has_late(world) {
         super::mod_campaign::settle(world);
+    }
+    if super::mod_factions::has_work(world) {
+        super::mod_factions::finish(world);
     }
 }
 

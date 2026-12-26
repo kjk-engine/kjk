@@ -3,9 +3,10 @@
 
 use std::collections::BTreeMap;
 
-use record::{SystemSection, TableKey, TableValue};
+use record::{BetweenGroups, ReputationOwner, SystemSection, TableKey, TableValue};
 use sim::hooks::ModEncounter;
-use sim_core::campaign::SessionRules;
+use sim_core::campaign::{Belonging, SessionRules};
+use sim_core::faction::Regard;
 use sim_core::tables::{KeyKind, RowSize, TableSpec, check_specs};
 
 /// What the mods of a profile declare for the campaign.
@@ -66,6 +67,17 @@ impl Campaign {
             own_credits: session.own_credits,
             approval_ms: session.trade_approval_s.map(|seconds| seconds * 1000),
             fixed_clock: session.fixed_clock,
+            reputation: match session.reputation {
+                ReputationOwner::Group => Belonging::Group,
+                ReputationOwner::Character => Belonging::Character,
+                ReputationOwner::World => Belonging::World,
+            },
+            players: match session.players {
+                BetweenGroups::Friends => Regard::Friend,
+                BetweenGroups::Neutral => Regard::Neutral,
+                BetweenGroups::Enemies => Regard::Enemy,
+            },
+            attack_mark_ms: session.attack_mark_s.map(|seconds| seconds * 1000),
         };
         self.session = Some((id.clone(), rules));
         Ok(())
@@ -120,6 +132,12 @@ impl Campaign {
             let approval = rules.approval_ms.map_or(0, u64::from);
             let flags = [rules.own_credits, rules.fixed_clock].map(u8::from);
             line(&["session", id, &format!("{approval} {flags:?}")]);
+            // The hash of a profile without these rules stays the same.
+            let own = (rules.reputation, rules.players, rules.attack_mark_ms);
+            let none = SessionRules::default();
+            if own != (none.reputation, none.players, none.attack_mark_ms) {
+                line(&["factions", &format!("{own:?}")]);
+            }
         }
     }
 }

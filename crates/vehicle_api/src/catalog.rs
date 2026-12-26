@@ -179,11 +179,53 @@ impl SeatDef {
         own.or_else(|| self.record.crew.is_some().then_some(0))
     }
 
-    /// Whether nobody can enter the seat. The simulation does not know yet who
-    /// belongs to a faction, and no script is asked, so a seat with either is
-    /// shut like a locked one.
+    /// Whether nobody can enter the seat. No script is asked yet, so a seat with a check
+    /// is shut like a locked one.
     pub fn is_shut(&self) -> bool {
-        self.record.locked || self.record.faction.is_some() || self.record.check.is_some()
+        self.record.locked || self.record.check.is_some()
+    }
+
+    /// Who can enter the seat.
+    pub fn access(&self) -> Access<'_> {
+        Access::of(&self.record.faction, &self.record.rank)
+    }
+}
+
+/// Who can use a seat or a dock port.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Access<'a> {
+    Everybody,
+    /// The members of the faction, and with a name of a rank only those who have at least
+    /// this rank.
+    Members(&'a str, Option<&'a str>),
+}
+
+impl<'a> Access<'a> {
+    fn of(faction: &'a Option<String>, rank: &'a Option<String>) -> Self {
+        (faction.as_deref()).map_or(Self::Everybody, |faction| {
+            Self::Members(faction, rank.as_deref())
+        })
+    }
+}
+
+impl HardpointDef {
+    /// Which ships can dock here, by the factions of the characters in their seats.
+    pub fn access(&self) -> Access<'_> {
+        Access::of(&self.record.faction, &self.record.rank)
+    }
+}
+
+/// Checks that a seat or a dock port with a rank also names the faction.
+fn rank_has_faction(
+    path: &str,
+    (faction, rank): (&Option<String>, &Option<String>),
+) -> Result<(), FieldError> {
+    match (faction, rank) {
+        (None, Some(rank)) => Err(FieldError::new(
+            join(path, "rank"),
+            format!("`{rank}` is a rank of a faction, so the field `faction` is needed too"),
+        )),
+        _ => Ok(()),
     }
 }
 
@@ -1295,6 +1337,41 @@ impl VehicleCatalog {
         self.vehicles.values()
     }
 
+    /// The seats and the dock ports that only members of a faction can use, whose faction or
+    /// rank does not exist. `has_rank` says whether a faction has a rank with this name. Without
+    /// a name it says whether the faction exists.
+    pub fn unknown_factions(
+        &self,
+        has_rank: impl Fn(&str, Option<&str>) -> bool,
+    ) -> Vec<CatalogError> {
+        let mut errors = Vec::new();
+        for vehicle in self.vehicles.values() {
+            let seats = (vehicle.seats.iter())
+                .map(|seat| (join("seats", &seat.name), seat.access()));
+            let ports = (vehicle.hardpoints.iter())
+                .map(|port| (join("hardpoints", &port.name), port.access()));
+            for (path, access) in seats.chain(ports) {
+                let Access::Members(faction, rank) = access else {
+                    continue;
+                };
+                let (field, says) = match rank {
+                    _ if !has_rank(faction, None) => {
+                        ("faction", format!("there is no faction record `{faction}`"))
+                    }
+                    Some(rank) if !has_rank(faction, Some(rank)) => {
+                        ("rank", format!("the faction `{faction}` has no rank `{rank}`"))
+                    }
+                    _ => continue,
+                };
+                errors.push(CatalogError {
+                    record: vehicle.name.clone(),
+                    field: FieldError::new(join(&path, field), says),
+                });
+            }
+        }
+        errors
+    }
+
     /// A new `vehicle` that stands still at `body`, with nobody in it and the
     /// parts of its record. `number` gives each part its permanent number.
     pub fn new_craft(
@@ -1538,6 +1615,13 @@ pub(crate) fn with_seats(
                 "only a hardpoint of the kind `dock` breaks through the hull of another vehicle",
             ));
         }
+        rank_has_faction(&path, (&hardpoint.record.faction, &hardpoint.record.rank))?;
+        if hardpoint.record.faction.is_some() && !hardpoint.is_dock() {
+            return Err(FieldError::new(
+                join(&path, "faction"),
+                "only a hardpoint of the kind `dock` asks who a ship belongs to",
+            ));
+        }
     }
     let ramps = hardpoints.iter().filter(|h| h.is_ramp()).count();
     if ramps > MOST_RAMPS {
@@ -1587,6 +1671,7 @@ pub(crate) fn with_seats(
                 "the seat has the channel `flight`, and an AI pilot fires the guns of such a seat",
             ));
         }
+        rank_has_faction(&path, (&seat.record.faction, &seat.record.rank))?;
         let has_work = seat.repairs() || !groups.is_empty() && !seat.steers();
         if seat.record.crew_skill.is_some() && !has_work {
             return Err(FieldError::new(

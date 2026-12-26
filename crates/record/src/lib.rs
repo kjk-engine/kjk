@@ -29,8 +29,8 @@ pub mod trust;
 mod vehicle;
 
 pub use campaign::{
-    CampaignSections, EncounterSection, SessionSection, SystemSection, TableKey, TableSection,
-    TableValue,
+    BetweenGroups, CampaignSections, EncounterSection, ReputationOwner, SessionSection,
+    SystemSection, TableKey, TableSection, TableValue,
 };
 pub use content::{
     ContentFiles, ContentRecord, ContentRecords, RECORD_SCHEMA, RecordProblem, catalog_of,

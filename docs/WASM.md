@@ -70,9 +70,8 @@ The engine (`Host::with_cache`) is configured like this:
   with another type. The functions are the three trig functions below, those
   of `kjk.store@1` and `kjk.interop@1` (section "Values, events and
   services"), those of `kjk.economy@1` and `kjk.world@1` (section "Tables,
-  trades and the campaign"), those of `kjk.vehicle@1` and `kjk.space@1` (section "Vehicles"), and
-  those of
-  the module `"kjk_sim"` (section "Sim ABI v7"). A
+  trades and the campaign"), those of `kjk.faction@1` (the same section), those
+  of `kjk.vehicle@1` and `kjk.space@1` (section "Vehicles"), and those of the module `"kjk_sim"` (section "Sim ABI v7"). A
   module that imports a clock, WASI or a memory is refused.
 - It has more than 20,000 functions (`wasm_host::MOST_FUNCTIONS`), counting
   both imported and defined functions.
@@ -440,6 +439,16 @@ unknown table and a key or a value of a wrong length give
 | `set_quest(quest, stage)` | Asks that a quest reaches a stage. | 2,000 |
 | `encounter(name, near)` | Asks for the creatures of `[encounters.<name>]`. | 2,000 |
 | `despawn(creature)` | Asks that a creature of the mod disappears. | 2,000 |
+
+`kjk.faction@1` is the import module `kjk_faction_v1`. `docs/modding-sdk/factions.md` explains
+what the functions do.
+
+| Functions of `mod_abi::faction::faction` | What they do | Fuel |
+|---|---|---|
+| `reputation`, `relation`, `rank`, `wanted`, `group` | Read one fact. | 800 |
+| `regard(a, b)` | How one character stands to another one. | 800 |
+| `of_character(who, rows)`, `agreements(owner, skip, rows)` | Read rows. | 800, and 50 for each row |
+| `add_reputation_of`, `pardon`, `set_relation`, `join`, `set_rank`, `leave`, `start`, `end`, `set_wanted`, `clear_wanted`, `set_group`, `create`, `remove` | Ask for a change. | 2,000 |
 
 These functions work in `kjk_on_event`, `kjk_on_action`, `kjk_system_tick` and
 `kjk_on_time_advance`. In `kjk_price_quote`, and in a service that one of these

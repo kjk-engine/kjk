@@ -469,8 +469,11 @@ record! {
         /// Whether shots can hit the character in the seat, who can also use a
         /// pistol there.
         open: bool = false,
-        /// Only a member of this faction can enter.
+        /// Only a member of this faction can enter. It is a record of the kind `faction`.
         faction: Option<String> = None,
+        /// Only with `faction`. The lowest rank that can enter, by its name in the record of
+        /// the faction. Without this field every member can.
+        rank: Option<String> = None,
         /// Nobody can enter until a script unlocks the seat.
         locked: bool = false,
         /// A script that decides whether a character can enter.
@@ -518,6 +521,13 @@ record! {
         /// Only for a dock port. Whether it also docks at a hardpoint of the kind
         /// `breach` on another vehicle, where its crew breaks through the hull.
         breaches: bool = false,
+        /// Only for a dock port. Only a ship can dock here that has a member of this faction in
+        /// one of its seats. It is a record of the kind `faction`. Every ship can dock at a
+        /// vehicle that is out of action.
+        faction: Option<String> = None,
+        /// Only with `faction`. The lowest rank that can dock here, by its name in the record
+        /// of the faction. Without this field every member can.
+        rank: Option<String> = None,
         /// Where a character stands to repair the part, in metres from the middle of
         /// the vehicle. In a ship with an inside the place is inside. Without this
         /// field only a crew member in a seat with the channel `repair` and a station

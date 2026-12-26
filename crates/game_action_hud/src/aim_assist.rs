@@ -435,7 +435,7 @@ fn find(scene: &Scene, tune: &AimAssistTune, kept: &mut Kept, dt: f32) -> Option
             continue;
         };
         // The enemies lock-on takes (`lock_on::enemy`): never a companion.
-        if !crate::lock_on::enemy(level, snapshot, &instances, entity) {
+        if !crate::lock_on::enemy(level, snapshot, &instances, entity, Some(me.id)) {
             continue;
         }
         let lag = lag(scene.view.as_deref(), entity);

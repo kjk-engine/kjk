@@ -23,6 +23,7 @@ sim_core.workspace = true
 sim_world.workspace = true
 store.workspace = true
 vehicle_api.workspace = true
+faction_builtin.workspace = true
 vehicle_builtin.workspace = true
 vfs.workspace = true
 toml_edit = { version = "0.25", default-features = false, features = ["parse", "display"] }

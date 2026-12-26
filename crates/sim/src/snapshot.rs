@@ -2220,9 +2220,8 @@ impl Snapshot {
     ) -> bool {
         use crate::combat::{FriendlyFire, Relation};
         let party = [shooter, target].map(|entity| self.in_party(entity));
-        let parts = |own: &crate::module::Boarding| own.parts(shooter.id.0, target.id.0);
-        let is_boarded = self.standing.boardings.iter().any(parts);
-        if level.friendly_fire() == FriendlyFire::Off && party == [true, true] && !is_boarded {
+        let are_rivals = self.standing.parts(shooter.id.0, target.id.0);
+        if level.friendly_fire() == FriendlyFire::Off && party == [true, true] && !are_rivals {
             return false;
         }
         let side = |entity: &EntityState, party: bool| {
@@ -4272,12 +4271,20 @@ fn absent_cold_byte() -> Arc<[u8]> {
 /// Set in the number of standings when the boardings follow them. A standing is a cell of a
 /// table of 256 by 256, so the number itself never needs this bit.
 const HAS_BOARDINGS: u32 = 1 << 31;
+/// The same for what characters have beside the factions of the game.
+const HAS_ALLEGIANCES: u32 = 1 << 30;
 
-/// The changed standings, and which crews board each other's ships.
+/// The changed standings, which crews board each other's ships, and what characters have beside
+/// the factions of the game.
 pub(crate) fn encode_standing(standing: &crate::module::Adjustments, out: &mut Writer) {
     let count = u32::try_from(standing.len()).expect("fewer than 2^16 standings");
     let boards = !standing.boardings.is_empty();
-    out.u32(count | if boards { HAS_BOARDINGS } else { 0 });
+    let allegiances = if standing.allegiances.is_some() {
+        HAS_ALLEGIANCES
+    } else {
+        0
+    };
+    out.u32(count | allegiances | if boards { HAS_BOARDINGS } else { 0 });
     for (&(a, b), &by) in standing.iter() {
         out.u8(a);
         out.u8(b);
@@ -4295,10 +4302,26 @@ pub(crate) fn encode_standing(standing: &crate::module::Adjustments, out: &mut W
             }
         }
     }
+    if let Some(allegiances) = &standing.allegiances {
+        crate::script::factions::encode_allegiances(allegiances, out);
+    }
 }
 
-/// The boardings after the standings. `count` is the number of standings as it was read.
-pub(crate) fn decode_boardings(
+/// What follows the standings. `count` is the number of standings as it was read.
+pub(crate) fn decode_after_standings(
+    input: &mut Reader,
+    count: u32,
+    standing: &mut crate::module::Adjustments,
+) -> Result<(), DecodeError> {
+    standing.boardings = decode_boardings(input, count)?;
+    if count & HAS_ALLEGIANCES != 0 {
+        let allegiances = crate::script::factions::decode_allegiances(input)?;
+        standing.allegiances = Some(Arc::new(allegiances));
+    }
+    Ok(())
+}
+
+fn decode_boardings(
     input: &mut Reader,
     count: u32,
 ) -> Result<Vec<crate::module::Boarding>, DecodeError> {
@@ -4326,7 +4349,7 @@ pub(crate) fn decode_boardings(
 
 /// How many standings `count` says.
 pub(crate) const fn standings_in(count: u32) -> u32 {
-    count & !HAS_BOARDINGS
+    count & !(HAS_BOARDINGS | HAS_ALLEGIANCES)
 }
 
 fn decode_standing(
@@ -4349,7 +4372,7 @@ fn decode_standing(
         }
         standing.insert((a, b), by);
     }
-    standing.boardings = decode_boardings(input, count)?;
+    decode_after_standings(input, count, &mut standing)?;
     Ok(standing)
 }
 

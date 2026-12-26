@@ -1,6 +1,6 @@
 //! Runs the checks of what mods hear and tell each other alone, without the game. The arguments
 //! are the folder with the built modules of `samples/mods/bounty-prices`,
-//! `samples/mods/dynamic-economy` and the guests `relay` and `broker`:
+//! `samples/mods/dynamic-economy` and the guests `relay`, `broker` and `arbiter`:
 //! `cargo run --release -p session --features probes --example interop -- FOLDER`
 //!
 //! What the checks say is equal on every system. With `KJK_INTEROP_DIGESTS` it is also written
@@ -19,10 +19,12 @@ fn main() -> ExitCode {
         prices: folder.join("bounty_prices.wasm"),
         relay: folder.join("relay.wasm"),
         broker: folder.join("broker.wasm"),
+        arbiter: folder.join("arbiter.wasm"),
         economy: folder.join("dynamic_economy.wasm"),
     };
     let mut checks = session::interop_probes::probes(&modules);
     checks.extend(session::campaign_probes::probes(&modules));
+    checks.extend(session::faction_probes::probes(&modules));
     // What mods do with a campaign, with mods of native code.
     checks.extend(sim::mod_probes::probes());
     for (name, result) in checks {

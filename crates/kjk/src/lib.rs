@@ -2330,6 +2330,7 @@ pub fn engine() -> &'static sim::Engine {
         combat_builtin::register(&mut engine)
             .and_then(|()| vehicle_builtin::register(&mut engine))
             .and_then(|()| space_builtin::register(&mut engine))
+            .and_then(|()| faction_builtin::register(&mut engine))
             .unwrap_or_else(|error| panic!("{error}"));
         engine.build()
     })

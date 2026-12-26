@@ -1216,6 +1216,15 @@ impl Engine<'_> {
             })
         };
         let (from, to) = (side(from)?, side(to)?);
+        if self.state.reputation.allegiances.is_some() && from.id != to.id {
+            use crate::combat::damage::Relation;
+            let standing = self.view.module.repute.with(&self.state.reputation);
+            return Some(match crate::module::relation(Some(standing), from, to) {
+                Relation::Itself | Relation::Party => Regard::Friend,
+                Relation::Outsider { .. } => Regard::Neutral,
+                Relation::Hostile => Regard::Enemy,
+            });
+        }
         if from.party && to.party {
             return Some(Regard::Friend);
         }

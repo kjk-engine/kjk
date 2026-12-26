@@ -159,6 +159,7 @@ pub mod medpac_hit_probes;
 mod minigame;
 pub(crate) mod mod_campaign;
 pub use mod_campaign::MOST_SKIP_S;
+pub(crate) mod mod_factions;
 mod mod_prices;
 #[cfg(feature = "probes")]
 pub mod mod_probes;
@@ -769,7 +770,7 @@ pub(crate) fn stopped_by(world: &mut World, shooter: SimId) -> Vec<u32> {
             )
         }),
     )
-    .with_boardings(&scripts.state.reputation.boardings);
+    .with_rivals(&scripts.state.reputation);
     let mut stopped: Vec<u32> = (sides.met(shooter, targets.met_by(shooter)).iter())
         .map(|body| body.entity & !BODY)
         .filter(|&entity| entity != shooter.0)

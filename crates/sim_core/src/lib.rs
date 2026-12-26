@@ -10,6 +10,7 @@ pub mod costs;
 pub mod craft;
 mod craft_pos;
 pub mod events;
+pub mod faction;
 mod hash;
 pub mod hooks;
 mod id;

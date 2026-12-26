@@ -6,6 +6,7 @@
 //! it exists in a game whose mods ask for nothing.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use sim_core::campaign::{Good, Leg, MOST_LEGS, MOST_MONEY, Owner, PurseId, Trade};
 use sim_core::{InternId, SimId, UniverseId};
@@ -14,6 +15,7 @@ use crate::inventory::{CREDITS, Catalog, PARTY};
 use crate::wire::{DecodeError, Reader, Writer};
 use script_ncs::vm::ObjectId;
 
+use super::factions::FactionLedger;
 use super::{Library, State, key};
 
 /// The holder of the items that trades without an answer took.
@@ -99,6 +101,14 @@ pub mod refusals {
     pub const NO_WAY: Refusal = "no_way";
     /// A ship has no jump drive that works.
     pub const NO_DRIVE: Refusal = "no_drive";
+    /// The faction has no such rank.
+    pub const RANK: Refusal = "rank";
+    /// The character has too little fame or too much infamy for the rank.
+    pub const REPUTATION: Refusal = "reputation";
+    /// The character is a member of the faction already, or it is none.
+    pub const MEMBER: Refusal = "member";
+    /// The mod has an agreement with this number already, or it has none.
+    pub const NUMBER: Refusal = "number";
 
     /// A sentence for the log of the scripts, for the refusals of what they ask about vehicles.
     pub fn explained(why: Refusal) -> &'static str {
@@ -141,6 +151,8 @@ pub struct ModCampaign {
     pub made: BTreeMap<u32, String>,
     /// The players who want to skip time while others are in other areas, by their seats.
     pub waits: BTreeMap<u8, Wait>,
+    /// What the campaign knows about factions beside the games' own table.
+    pub factions: Arc<FactionLedger>,
 }
 
 /// A player with credits of their own.
@@ -227,6 +239,7 @@ impl ModCampaign {
             out.u32(wait.seconds);
             out.u64(wait.until_ms);
         }
+        self.factions.encode(out);
     }
 
     pub(crate) fn decode(input: &mut Reader) -> Result<Self, DecodeError> {
@@ -268,6 +281,10 @@ impl ModCampaign {
                     Ok((seat, Wait { seconds, until_ms }))
                 })
                 .collect::<Result<_, DecodeError>>()?,
+            factions: match input.since(crate::since::snapshot::M5_SPACE_VEHICLES_SHIPS) {
+                true => Arc::new(FactionLedger::decode(input)?),
+                false => Arc::default(),
+            },
         })
     }
 }
@@ -369,7 +386,7 @@ impl Reserved {
     }
 }
 
-fn encode_owner(owner: Option<Owner>, out: &mut Writer) {
+pub(super) fn encode_owner(owner: Option<Owner>, out: &mut Writer) {
     let (kind, number) = match owner {
         None => (0, 0),
         Some(Owner::World) => (1, 0),
@@ -382,7 +399,7 @@ fn encode_owner(owner: Option<Owner>, out: &mut Writer) {
     out.u64(number);
 }
 
-fn decode_owner(input: &mut Reader) -> Result<Option<Owner>, DecodeError> {
+pub(super) fn decode_owner(input: &mut Reader) -> Result<Option<Owner>, DecodeError> {
     let at = input.at();
     let (kind, number) = (input.u8()?, input.u64()?);
     let small = u32::try_from(number).unwrap_or(u32::MAX);

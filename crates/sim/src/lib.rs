@@ -227,7 +227,7 @@ pub use world::containers;
 pub use world::coop_items;
 pub use world::coop_talk;
 pub use world::craft_facts::{InGalaxy, ShipAt};
-pub use world::craft_sky::attacks_party;
+pub use world::craft_sky::side_attacks;
 pub use world::craft_systems::part_rules;
 #[cfg(feature = "probes")]
 pub use world::destroy_probes as destroys;

@@ -4,7 +4,7 @@
 
 Every number the game's own rules use, and what it does. The game reads these very values: change one in `data/rules/`, build, and the game plays by it. The numbers a game's data holds (a weapon's dice, a power's cost, a feat's row) are the game install's own; `kjk rules` lists them as the game reads them, beside these.
 
-Edition `1e0a7bec2c13fe16`.
+Edition `2b8b079f4fd1f896`.
 
 ## Contents
 
@@ -11318,6 +11318,18 @@ A faction that is missing from the faction table has a standing of 100 toward it
 A faction that is missing from the faction table has a standing of 50 toward every other faction. This standing is neutral.
 
 <sub>Source: ours. Code: `sim::module::Repute::row`.</sub>
+
+<a id="world-factions-mod-enemies-at-most"></a>**Enemies among Factions of Mods** = **-500** · `world.factions.mod_enemies_at_most`
+
+What two factions of mods think of each other is a number from -1,000 to 1,000. At -500 and below, their members are enemies.
+
+<sub>Source: ours. Code: `sim::script::factions::Resolver`.</sub>
+
+<a id="world-factions-mod-friends-at-least"></a>**Friends among Factions of Mods** = **500** · `world.factions.mod_friends_at_least`
+
+At 500 and above, the members of two factions of mods are friends. The members of one faction are friends too.
+
+<sub>Source: ours. Code: `sim::script::factions::Resolver`.</sub>
 
 ### <a id="world-ranges"></a>Ranges
 

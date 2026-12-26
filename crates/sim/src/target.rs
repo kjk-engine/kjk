@@ -89,6 +89,29 @@ pub fn revivable(entity: &EntityState) -> bool {
     })
 }
 
+/// Whether the creature `entity` is an enemy of the player's character `who`. `None` stands for
+/// the players in general. `faction` is the creature's faction of the game, and `is_enemy` is
+/// what the caller makes of it. `is_enemy` counts unless one of the two has a faction of a mod, a
+/// group of players, an agreement or a price on its head.
+pub fn is_enemy_of(
+    standing: crate::module::Standing<'_>,
+    (entity, faction): (&EntityState, u8),
+    who: Option<SimId>,
+    is_enemy: bool,
+) -> bool {
+    let other = crate::module::Side {
+        id: entity.id.0,
+        faction,
+        party: crate::party_member(entity),
+    };
+    let own = crate::module::Side {
+        id: who.map_or(u32::MAX, |who| who.0),
+        faction: crate::combat::sheet::factions::PLAYER,
+        party: true,
+    };
+    standing.are_enemies(other, own, is_enemy)
+}
+
 /// What may be done to a party member's body: revived while it is down.
 pub fn body_choices(entity: &EntityState) -> Vec<Choice> {
     if revivable(entity) {

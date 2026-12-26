@@ -344,6 +344,10 @@ impl Belongings {
             _ => false,
         });
         to.mods.money.extend(own);
+        if !from.mods.factions.is_blank() {
+            let factions = Arc::make_mut(&mut from.mods.factions);
+            factions.move_out(goes, Arc::make_mut(&mut to.mods.factions));
+        }
         to.levelling = from.levelling.extract_if(.., |(id, _)| goes(*id)).collect();
         if campaign
             .personas
@@ -385,6 +389,9 @@ impl Belongings {
             to.mods.add(*purse, *amount);
         }
         to.mods.made.extend(mods.made.clone());
+        if !mods.factions.is_blank() {
+            Arc::make_mut(&mut to.mods.factions).move_in(&mods.factions);
+        }
         if !self.personas.is_empty() {
             let all = Arc::make_mut(&mut campaign.personas);
             for own in &self.personas {

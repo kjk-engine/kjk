@@ -70,6 +70,7 @@
       "world/arena/",
       "world/cheats",
       "world/component_kinds",
+      "world/mod_factions",
       "world/mod_campaign",
       "world/mod_prices",
       "world/mod_systems",

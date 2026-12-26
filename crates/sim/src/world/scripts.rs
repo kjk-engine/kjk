@@ -66,7 +66,7 @@ use crate::combat::idle::Acting;
 use crate::combat::mind;
 use crate::combat::{Sheath, Sheet};
 use crate::math::{self, Vec3, scale};
-use crate::module::{ObjectKind, Senses};
+use crate::module::{ObjectKind, Senses, Side};
 use crate::script::actions::{Goal, Intent};
 use crate::script::dialogue::{Answer, Pick};
 use crate::script::{
@@ -572,12 +572,16 @@ fn kill_xp(
             }
             None => return None,
         };
+        let standing = view.module.repute.with(&state.reputation);
+        let side = |id: ObjectId, faction, party| Side {
+            id: id.0,
+            faction,
+            party,
+        };
+        let is_enemy = standing.hostile(character.faction, faction);
+        let own = side(view.first_main_character(&state.party), faction, true);
         if character.party
-            || !view
-                .module
-                .repute
-                .with(&state.reputation)
-                .hostile(character.faction, faction)
+            || !standing.are_enemies(side(dead, character.faction, false), own, is_enemy)
         {
             return None;
         }

@@ -24,7 +24,7 @@ use crate::bridge::{
 use crate::limits::MAX_ARRAY_SIZE;
 use crate::module::ScriptCaps;
 
-type Answer<T> = Result<T, Box<EvalAltResult>>;
+pub(crate) type Answer<T> = Result<T, Box<EvalAltResult>>;
 
 fn require_tables(fn_name: &str) -> Answer<()> {
     require_cap(
@@ -275,16 +275,16 @@ fn register_vehicles(engine: &mut Engine) {
     });
 }
 
-fn maybe(number: Option<u32>) -> Dynamic {
+pub(crate) fn maybe(number: Option<u32>) -> Dynamic {
     number.map_or(Dynamic::UNIT, |number| Dynamic::from(i64::from(number)))
 }
 
 /// What `read` finds in the campaign.
-fn campaign<R>(read: impl FnOnce(&dyn Campaign) -> R) -> Answer<R> {
+pub(crate) fn campaign<R>(read: impl FnOnce(&dyn Campaign) -> R) -> Answer<R> {
     with_cx_ref(|cx| cx.campaign().map(read))?.map_err(rhai_err)
 }
 
-fn ask(request: Request) -> Answer<()> {
+pub(crate) fn ask(request: Request) -> Answer<()> {
     with_cx_mut(|cx| {
         // A hook that cannot see the campaign cannot change it either.
         cx.campaign()?;
@@ -384,7 +384,7 @@ fn table_scan(
 }
 
 /// `rows` for a script, which pays for each field of them.
-fn paid(rows: Array) -> Answer<Array> {
+pub(crate) fn paid(rows: Array) -> Answer<Array> {
     charge(rows.iter().map(fields_of).sum())?;
     Ok(rows)
 }
@@ -393,7 +393,7 @@ fn fields_of(row: &Dynamic) -> usize {
     row.read_lock::<Map>().map_or(1, |row| row.len())
 }
 
-fn owner_of(owner: &Dynamic) -> Answer<Owner> {
+pub(crate) fn owner_of(owner: &Dynamic) -> Answer<Owner> {
     if let Ok(id) = owner.as_int() {
         return Ok(Owner::Holder(SimId(u32_arg(id, "an owner")?)));
     }
@@ -546,11 +546,11 @@ fn craft_arg(craft: i64) -> Answer<SimId> {
 }
 
 /// A map of a script. All of its values are made with the functions below.
-fn row<const N: usize>(fields: [(&str, Dynamic); N]) -> Dynamic {
+pub(crate) fn row<const N: usize>(fields: [(&str, Dynamic); N]) -> Dynamic {
     Dynamic::from_map(fields.map(|(name, value)| (name.into(), value)).into())
 }
 
-fn whole(number: impl Into<i64>) -> Dynamic {
+pub(crate) fn whole(number: impl Into<i64>) -> Dynamic {
     Dynamic::from(number.into())
 }
 

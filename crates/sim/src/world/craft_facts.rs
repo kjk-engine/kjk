@@ -21,6 +21,7 @@ use sim_world::craft::{
     AttachSlot, Attached, CellPhysics, Contact, CraftBody, CraftPilot, CraftSystems, Order,
     Presence, Seats, SpaceObject, StatEffect, Wing,
 };
+use sim_world::object::Side;
 use sim_world::travel::{Goal, Travel};
 use sim_world::{CombatLevel, FactionReputation, Id};
 use space_api::{SiteDef, Spot, UniverseCatalog};
@@ -29,7 +30,7 @@ use vehicle_api::{PartNames, VehicleDef, heading_of};
 
 use super::craft_hooks::CraftTallies;
 use super::craft_seats::Insides;
-use super::craft_sky::{attacks, side};
+use super::craft_sky::attacks;
 use super::craft_systems::part_rules;
 use super::mod_campaign::{Reader, cell_of};
 use super::scripts::Scripts;
@@ -248,7 +249,7 @@ pub(crate) struct CraftRow<'a> {
 /// out only once.
 #[derive(Default)]
 struct Known {
-    camp: OnceCell<Option<(bool, u8)>>,
+    camp: OnceCell<Option<Side>>,
     strength: OnceCell<f32>,
     facts: OnceCell<Option<CraftFacts>>,
     parts: OnceCell<Vec<PartFacts>>,
@@ -315,6 +316,25 @@ impl<'a> Reader<'a> {
             rows
         });
         Seen { rows, people: self }
+    }
+
+    /// The side of a craft that is here.
+    pub(super) fn craft_side(&self, craft: SimId) -> Option<Side> {
+        let seen = self.seen();
+        seen.camp(seen.row(craft)?)
+    }
+
+    /// How much of its hull a craft still has, in whole percent.
+    pub(super) fn hull_percent(&self, craft: SimId) -> Option<i32> {
+        self.seen().hull_percent(craft)
+    }
+
+    /// The characters in the seats of a craft.
+    pub(super) fn crew(&self, craft: SimId) -> Vec<SimId> {
+        let seen = self.seen();
+        let seats = seen.row(craft).and_then(|row| row.seats);
+        let seats = seats.into_iter().flat_map(|seats| &seats.0);
+        seats.filter_map(|seat| seat.occupant).collect()
     }
 }
 
@@ -587,22 +607,35 @@ impl<'r, 'a> Seen<'r, 'a> {
 
     /// Whether a craft is on the side of the players, and its faction. A craft with nobody in it
     /// is on no side.
-    fn camp(self, row: &CraftRow<'_>) -> Option<(bool, u8)> {
+    /// How much of its hull a craft still has, in whole percent.
+    fn hull_percent(self, craft: SimId) -> Option<i32> {
+        let row = self.row(craft)?;
+        let most = i64::from(row.vehicle()?.record.hull_points);
+        let hull = i64::from(row.systems.filter(|_| most > 0)?.hull);
+        i32::try_from(hull.max(0) * 100 / most).ok()
+    }
+
+    fn camp(self, row: &CraftRow<'_>) -> Option<Side> {
         *row.known.camp.get_or_init(|| self.find_camp(row))
     }
 
-    fn find_camp(self, row: &CraftRow<'_>) -> Option<(bool, u8)> {
+    fn find_camp(self, row: &CraftRow<'_>) -> Option<Side> {
+        let side = |party, faction| Side {
+            id: row.id.0,
+            faction,
+            party,
+        };
         let crew = || {
             let seats = row.seats.into_iter().flat_map(|seats| &seats.0);
             seats.filter_map(|seat| seat.occupant)
         };
         let people = self.people;
         if row.pilot.is_some_and(|pilot| pilot.party) || crew().any(|who| people.is_party(who)) {
-            return Some((true, factions::PLAYER));
+            return Some(side(true, factions::PLAYER));
         }
         let faction = (row.pilot.map(|pilot| pilot.faction))
             .or_else(|| crew().find_map(|who| people.faction(who)))?;
-        Some((false, faction))
+        Some(side(false, faction))
     }
 
     fn facts_of(self, row: &CraftRow<'_>) -> Option<CraftFacts> {
@@ -619,7 +652,7 @@ impl<'r, 'a> Seen<'r, 'a> {
         let camp = self.camp(row);
         let states = [
             (vehicle.is_disabled(row.systems), craft_state::OUT),
-            (camp.is_some_and(|(party, _)| party), craft_state::PARTY),
+            (camp.is_some_and(|camp| camp.party), craft_state::PARTY),
             (
                 steering.is_some() || row.pilot.is_some(),
                 craft_state::STEERED,
@@ -645,7 +678,7 @@ impl<'r, 'a> Seen<'r, 'a> {
                 .filter(|(is, _)| *is)
                 .fold(0, |bits, (_, bit)| bits | bit),
             pilot: steering.map_or(NO_ID, |who| who.0),
-            faction: camp.map_or(NO_ID, |(_, faction)| u32::from(faction)),
+            faction: camp.map_or(NO_ID, |camp| u32::from(camp.faction)),
             target: (row.pilot.and_then(|pilot| pilot.target)).map_or(NO_ID, |id| id.0),
             at: row.body.body.pos.metres_f32(),
             turn: row.body.body.rot.unit().map(|part| part as f32),
@@ -684,9 +717,9 @@ impl<'r, 'a> Seen<'r, 'a> {
                     },
                     age_ms: u32::try_from(around.now_ms.saturating_sub(contact.seen_ms))
                         .unwrap_or(u32::MAX),
-                    is_enemy: u32::from(sides.is_some_and(|(own, other)| {
-                        attacks(around.tables, side((0, &own)), side((1, &other)))
-                    })),
+                    is_enemy: u32::from(
+                        sides.is_some_and(|(own, other)| attacks(around.tables, own, other)),
+                    ),
                     at: other.body.body.pos.metres_f32(),
                     vel: other.body.body.vel,
                     strength: if is_known { other.strength() } else { 0.0 },

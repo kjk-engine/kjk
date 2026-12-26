@@ -12,6 +12,7 @@ use collision::nav::NavMesh;
 use crate::bulk::Bulk;
 use crate::combat::damage::Relation;
 use crate::combat::sheet::{Sheet, Weapon, factions};
+use crate::factions::Allegiances;
 use crate::math;
 
 /// A quarter turn (degrees): from a door's or placeable's bearing to its
@@ -686,6 +687,9 @@ pub struct Repute {
 pub struct Adjustments {
     changes: BTreeMap<(u8, u8), i16>,
     pub boardings: Vec<Boarding>,
+    /// What characters have beside the factions of the game. Each area works it out for itself,
+    /// and the campaign has none.
+    pub allegiances: Option<Arc<Allegiances>>,
 }
 
 /// One crew boards the ship of another one. Everybody who was aboard one of the ships when
@@ -712,12 +716,21 @@ impl Adjustments {
         Self {
             changes: BTreeMap::new(),
             boardings: Vec::new(),
+            allegiances: None,
+        }
+    }
+
+    /// The same with other allegiances.
+    pub fn with_allegiances(&self, allegiances: Option<Arc<Allegiances>>) -> Self {
+        Self {
+            allegiances,
+            ..self.clone()
         }
     }
 
     /// Whether everybody stands as the table says.
     pub fn is_empty(&self) -> bool {
-        self.changes.is_empty() && self.boardings.is_empty()
+        self.changes.is_empty() && self.boardings.is_empty() && self.allegiances.is_none()
     }
 }
 
@@ -740,6 +753,7 @@ impl FromIterator<((u8, u8), i16)> for Adjustments {
         Self {
             changes: changes.into_iter().collect(),
             boardings: Vec::new(),
+            allegiances: None,
         }
     }
 }
@@ -847,9 +861,9 @@ pub struct Standing<'a> {
 }
 
 impl<'a> Standing<'a> {
-    /// The crews that fight for each other's ships.
-    pub const fn boardings(self) -> &'a [Boarding] {
-        self.adjusted.boardings.as_slice()
+    /// What scripts, boardings and mods changed.
+    pub const fn adjusted(self) -> &'a Adjustments {
+        self.adjusted
     }
 }
 
@@ -881,6 +895,24 @@ impl Standing<'_> {
     pub fn parts(&self, a: u32, b: u32) -> bool {
         (self.adjusted.boardings.iter()).any(|boarding| boarding.parts(a, b))
     }
+
+    /// Whether `a` and `b` are enemies, for a rule that compares only the factions of the game.
+    /// `is_enemy` is what these say. It counts when neither of the two has more than a faction of
+    /// the game.
+    #[inline]
+    pub fn are_enemies(&self, a: Side, b: Side, is_enemy: bool) -> bool {
+        self.allied(a, b)
+            .map_or(is_enemy, |relation| relation == Relation::Hostile)
+    }
+
+    /// How `a` stands to `b` when one of them has more than a faction of the game.
+    #[inline]
+    fn allied(&self, a: Side, b: Side) -> Option<Relation> {
+        let allegiances = self.adjusted.allegiances.as_ref()?;
+        let (from, to) = (party_faction(a), party_faction(b));
+        let (is_enemy, is_friend) = (|| self.hostile(from, to), || self.friendly(from, to));
+        allegiances.relation((a, b), is_enemy, is_friend)
+    }
 }
 
 /// A character as `relation` reads it: who it is, its faction as scripts left
@@ -899,6 +931,8 @@ pub fn relation(standing: Option<Standing<'_>>, a: Side, b: Side) -> Relation {
         Relation::Itself
     } else if standing.is_some_and(|standing| standing.parts(a.id, b.id)) {
         Relation::Hostile
+    } else if let Some(relation) = standing.and_then(|standing| standing.allied(a, b)) {
+        relation
     } else if a.party && b.party {
         Relation::Party
     } else if let Some(standing) = standing {

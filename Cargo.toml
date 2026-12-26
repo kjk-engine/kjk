@@ -29,6 +29,8 @@ vehicle_handling = { path = "crates/vehicle_handling" }
 vehicle_ai = { path = "crates/vehicle_ai" }
 vehicle_builtin = { path = "crates/vehicle_builtin" }
 vehicle_probes = { path = "crates/vehicle_probes" }
+faction_api = { path = "crates/faction_api" }
+faction_builtin = { path = "crates/faction_builtin" }
 space_api = { path = "crates/space_api" }
 space_builtin = { path = "crates/space_builtin" }
 space_core = { path = "crates/space_core" }

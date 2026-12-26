@@ -21,6 +21,7 @@
 #![no_std]
 
 pub mod campaign;
+pub mod faction;
 pub mod interop;
 pub mod pilots;
 pub mod providers;

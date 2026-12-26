@@ -15,6 +15,7 @@ use mod_abi::view_vehicle::{
 };
 use sim::contacts::ContactLevel;
 use sim::craft::{Cargo, Choice, Contact, CraftState, CraftSystems};
+use sim::module::Side;
 use sim::{InGalaxy, Level, ShipAt, SimId, Snapshot};
 use sim_core::{CraftPos, InternId};
 use space_api::{Place, PlaceKind, UniverseCatalog, records::BodyKind};
@@ -116,11 +117,28 @@ fn camp(snapshot: &Snapshot, craft: &CraftState) -> Option<(bool, u8)> {
     Some((false, faction))
 }
 
-/// Whether the crew of a craft attacks the players. A pilot who has surrendered does not.
-pub fn is_enemy(snapshot: &Snapshot, level: &Level, craft: &CraftState) -> bool {
+/// Whether the crew of the craft `id` attacks the player's character `who`, or the players when
+/// there is none. A pilot who has surrendered does not.
+pub fn is_enemy(
+    (snapshot, level): (&Snapshot, &Level),
+    (id, craft): (SimId, &CraftState),
+    who: Option<SimId>,
+) -> bool {
     let has_yielded = (craft.pilot).is_some_and(|pilot| pilot.choice == Choice::Surrender);
-    let attacks = |faction| sim::attacks_party(level, &snapshot.standing, faction);
-    !has_yielded && camp(snapshot, craft).is_some_and(|(party, of)| !party && attacks(of))
+    let own = Side {
+        id: who.map_or(u32::MAX, |who| who.0),
+        faction: sim::combat::sheet::factions::PLAYER,
+        party: true,
+    };
+    let attacks = |(party, faction)| {
+        let side = Side {
+            id: id.0,
+            faction,
+            party,
+        };
+        sim::side_attacks(level, &snapshot.standing, side, own)
+    };
+    !has_yielded && camp(snapshot, craft).is_some_and(attacks)
 }
 
 /// The craft that the missiles of a seat are aimed at, and how much of the lock is done, from 0
@@ -358,7 +376,11 @@ impl Look<'_> {
             (craft.pilot).is_some_and(|pilot| matches!(pilot.cargo, Cargo::Own | Cargo::Loot));
         row.state |= bits(&[
             (
-                is_enemy(self.snapshot, self.level, craft),
+                is_enemy(
+                    (self.snapshot, self.level),
+                    (SimId(row.craft), craft),
+                    self.who,
+                ),
                 view_craft::ENEMY,
             ),
             (

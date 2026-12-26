@@ -48,6 +48,8 @@ on:
       - "crates/sim/src/timing.rs"
       - "crates/sim/src/world/mod_systems.rs"
       - "crates/sim/src/world/mod_campaign.rs"
+      - "crates/sim/src/world/mod_factions.rs"
+      - "crates/sim/src/script/factions.rs"
       - "crates/sim/src/world/mod_prices.rs"
       - "crates/sim/src/world/craft_hooks.rs"
       - "crates/sim/src/world/craft_harm.rs"
@@ -61,12 +63,15 @@ on:
       - "crates/session/src/mod_campaign.rs"
       - "crates/session/src/mod_pilots.rs"
       - "crates/session/src/campaign_probes.rs"
+      - "crates/session/src/faction_probes.rs"
       - "crates/session/src/view_vehicles.rs"
       - "crates/session/src/interop_probes.rs"
       - "crates/vehicle_api/**"
       - "crates/vehicle_handling/**"
       - "crates/vehicle_builtin/**"
       - "crates/space_*/**"
+      - "crates/faction_api/**"
+      - "crates/faction_builtin/**"
       - "crates/vehicle_probes/src/mods.rs"
       - "crates/vehicle_probes/src/display.rs"
       - "crates/sim/src/events.rs"
@@ -110,6 +115,8 @@ on:
       - "crates/sim/src/timing.rs"
       - "crates/sim/src/world/mod_systems.rs"
       - "crates/sim/src/world/mod_campaign.rs"
+      - "crates/sim/src/world/mod_factions.rs"
+      - "crates/sim/src/script/factions.rs"
       - "crates/sim/src/world/mod_prices.rs"
       - "crates/sim/src/world/craft_hooks.rs"
       - "crates/sim/src/world/craft_harm.rs"
@@ -123,12 +130,15 @@ on:
       - "crates/session/src/mod_campaign.rs"
       - "crates/session/src/mod_pilots.rs"
       - "crates/session/src/campaign_probes.rs"
+      - "crates/session/src/faction_probes.rs"
       - "crates/session/src/view_vehicles.rs"
       - "crates/session/src/interop_probes.rs"
       - "crates/vehicle_api/**"
       - "crates/vehicle_handling/**"
       - "crates/vehicle_builtin/**"
       - "crates/space_*/**"
+      - "crates/faction_api/**"
+      - "crates/faction_builtin/**"
       - "crates/vehicle_probes/src/mods.rs"
       - "crates/vehicle_probes/src/display.rs"
       - "crates/sim/src/events.rs"
@@ -258,7 +268,7 @@ jobs:
           for crate in {bounty-prices,dynamic-economy,podracer,cloak,customs}/wasm customs/view_wasm; do
             (cd samples/mods/$crate && cargo build --release --locked --target wasm32-unknown-unknown --target-dir "$RUNNER_TEMP/guests")
           done
-          (cd crates/wasm_host/guests && cargo build --release --locked --target wasm32-unknown-unknown -p relay -p broker -p mechanic -p spotter -p crowd --target-dir "$RUNNER_TEMP/guests")
+          (cd crates/wasm_host/guests && cargo build --release --locked --target wasm32-unknown-unknown -p relay -p broker -p arbiter -p mechanic -p spotter -p crowd --target-dir "$RUNNER_TEMP/guests")
           cargo run --profile ci-test -p session --features probes --example interop -- "$RUNNER_TEMP/guests/wasm32-unknown-unknown/release"
           cargo run --profile ci-test -p vehicle_probes --features mods --example mods -- "$RUNNER_TEMP/guests/wasm32-unknown-unknown/release"
 

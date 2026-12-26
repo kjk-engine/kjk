@@ -51,11 +51,13 @@ use crate::inventory::{Item, Items, PARTY};
 use crate::kv::{DeferredModEvents, ModKvStore};
 use crate::module::Adjustments;
 use crate::script::dialogue::{Talk, TalkCampaign};
+use crate::script::factions::FactionLedger;
 use crate::script::mods::ModCampaign;
 use crate::script::party::{MAX_INFLUENCE, Party, Tutorials};
 use crate::script::{CampaignScriptState, Galaxy, State};
 use crate::snapshot::Progress;
 use crate::world::drivers::Kept;
+use crate::world::mod_factions;
 use crate::world::scripts::Scripts;
 use crate::world::sim_v7::ModPauseState;
 use crate::world::{CheatState, Level, Module, NextCell, Personas, Progressed};
@@ -395,6 +397,10 @@ impl Fold {
         cell: &Arc<Adjustments>,
         out: &mut Arc<Adjustments>,
     ) {
+        // A cell has the allegiances of its own characters in here. They are no change.
+        if ***base == ***cell {
+            return;
+        }
         self.shared(base, cell, out, |fold, base, cell, out| {
             fold.sums(base, cell, out, &STANDING);
             // No change to a standing is no entry (`module::adjust`).
@@ -583,8 +589,24 @@ impl Fold {
             // number of a trade has the number of its cell in it, so the
             // cells can count for themselves.
             highest: skipped_ms, next_trade;
+            factions: factions;
             [by hand:]
         }
+    }
+
+    fn factions(
+        &mut self,
+        base: &Arc<FactionLedger>,
+        cell: &Arc<FactionLedger>,
+        out: &mut Arc<FactionLedger>,
+    ) {
+        self.shared(base, cell, out, |fold, base, cell, out| {
+            fold_fields! { fold, FactionLedger, base, cell, out;
+                map: reputations, relations, members, wanted, agreements, groups, made, marks;
+                highest: faded_day, next_agreement;
+                [by hand:]
+            }
+        });
     }
 
     fn money(
@@ -1150,8 +1172,20 @@ pub(crate) fn publish(campaign: &CampaignState, world: &mut World) {
             && here.cost_multipliers == now.cost_multipliers;
         (untold, same_goods)
     };
+    let standing = Arc::clone(&world.resource::<Scripts>().state.reputation);
     campaign.apply_to_world(world);
     world.resource_mut::<DeferredModEvents>().0 = events;
+    let mut scripts = world.resource_mut::<Scripts>();
+    if standing.allegiances.is_some() {
+        // Each cell works them out for its own characters.
+        let now = &mut scripts.state.reputation;
+        let is_same = **standing == ***now && standing.boardings == now.boardings;
+        *now = match is_same {
+            true => standing,
+            false => Arc::new(now.with_allegiances(standing.allegiances.clone())),
+        };
+    }
+    mod_factions::follow(world);
     let mut scripts = world.resource_mut::<Scripts>();
     if let Some((gained, lost)) = untold {
         let held = &(&scripts.party_items() - &gained) | &lost;

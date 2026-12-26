@@ -326,7 +326,7 @@ fn foes(
         .filter(|candidate| candidate.kind == ObjectKind::Creature)
         .filter_map(|candidate| {
             let entity = sim::target::entity(snapshot, candidate.index)?;
-            if !enemy(level, snapshot, &instances, entity) {
+            if !enemy(level, snapshot, &instances, entity, Some(me)) {
                 return None;
             }
             let facing = entity.player.as_ref().map_or(0.0, |player| player.view[1]);
@@ -339,21 +339,19 @@ fn foes(
 /// both take one: a living, unhidden creature not lying ready to be revived,
 /// hostile to the player by the standings as scripts left them, and never a
 /// party member, whatever its faction says (a companion under a script's or
-/// a power's hostile faction).
+/// a power's hostile faction). `me` is the player's character. A character of another player is
+/// an enemy when a mod's factions, groups or a duel make them enemies.
 pub(crate) fn enemy(
     level: &sim::Level,
     snapshot: &sim::Snapshot,
     instances: &sim::Instances,
     entity: &sim::EntityState,
+    me: Option<sim::SimId>,
 ) -> bool {
     let Some(fighter) = entity.fighter.as_ref() else {
         return false;
     };
-    if sim::target::revivable(entity)
-        || !fighter.alive()
-        || fighter.hidden
-        || sim::party_member(entity)
-    {
+    if sim::target::revivable(entity) || !fighter.alive() || fighter.hidden {
         return false;
     }
     let Some(sheet) = entity
@@ -363,10 +361,11 @@ pub(crate) fn enemy(
         return false;
     };
     level.module().is_some_and(|module| {
-        snapshot.standings(module).hostile(
-            fighter.faction.unwrap_or(sheet.faction),
-            sim::combat::sheet::factions::PLAYER,
-        )
+        let standing = snapshot.standings(module);
+        let faction = fighter.faction.unwrap_or(sheet.faction);
+        let is_enemy = !sim::party_member(entity)
+            && standing.hostile(faction, sim::combat::sheet::factions::PLAYER);
+        sim::target::is_enemy_of(standing, (entity, faction), me, is_enemy)
     })
 }
 
@@ -1146,7 +1145,7 @@ mod probes {
         if let Some(fighter) = turned.fighter.as_mut() {
             fighter.mind.leader = Some(sim::Seat(0));
         }
-        let is = |entity: &sim::EntityState| enemy(&level, &snapshot, &instances, entity);
+        let is = |entity: &sim::EntityState| enemy(&level, &snapshot, &instances, entity, None);
         let found = [is(&foe), is(&turned), is(&friend)];
         check(
             found == [true, false, false],

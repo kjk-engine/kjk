@@ -24,9 +24,11 @@ use sim_core::tables::Tables;
 use sim_core::{CellId, SimId};
 
 use super::craft_facts;
+use super::mod_factions;
 use super::scripts::Scripts;
 use super::{
-    Avatar, Away, Benched, Clock, Fighting, Id, Object, Placed, Player, RuleBookRes, Static, scale,
+    Avatar, Away, Benched, Clock, Fighting, Id, Object, Placed, Player, PlayerSheet, RuleBookRes,
+    Static, scale,
 };
 use crate::action::Action;
 use crate::components::ModComponentTables;
@@ -51,14 +53,17 @@ pub(crate) struct ModRequests(pub Vec<ModRequest>);
 pub(super) struct Row {
     id: SimId,
     /// The world that it is in, by its place in [`Reader::worlds`].
-    world: usize,
+    pub(super) world: usize,
     facts: Option<Arc<ObjectData>>,
     /// `None` for a thing that is no character.
-    is_alive: Option<bool>,
-    is_party: bool,
+    pub(super) is_alive: Option<bool>,
+    pub(super) is_party: bool,
+    pub(super) is_craft: bool,
+    /// How much of its vitality a character still has, in whole percent.
+    pub(super) percent: Option<i32>,
     /// The faction of a character.
     pub(super) faction: Option<u8>,
-    at_m: [f32; 3],
+    pub(super) at_m: [f32; 3],
 }
 
 /// Reads the campaign for the hooks of mods. It looks at the objects of the areas only when
@@ -80,7 +85,7 @@ impl<'a> Reader<'a> {
         }
     }
 
-    fn state(&self) -> &'a State {
+    pub(super) fn state(&self) -> &'a State {
         &self.worlds[0].resource::<Scripts>().state
     }
 
@@ -181,6 +186,7 @@ fn rows_of(world: &World, nth: usize) -> Vec<Row> {
         Option<&'static Fighting>,
         Has<Away>,
         Option<&'static sim_world::craft::CraftBody>,
+        Option<&'static PlayerSheet>,
     );
     // The components are known as soon as the world has done a tick.
     let Some(mut query) = world.try_query_filtered::<Columns, Allow<Away>>() else {
@@ -188,7 +194,7 @@ fn rows_of(world: &World, nth: usize) -> Vec<Row> {
     };
     let rows = query.iter(world);
     let rows = rows.map(
-        |(id, avatar, benched, object, player, placed, fighting, is_away, craft)| {
+        |(id, avatar, benched, object, player, placed, fighting, is_away, craft, sheet)| {
             let fighter = fighting.map(|fighting| &fighting.0);
             Row {
                 id: id.0,
@@ -197,7 +203,14 @@ fn rows_of(world: &World, nth: usize) -> Vec<Row> {
                 is_alive: fighter.map(|fighter| fighter.alive() && !is_away),
                 is_party: fighter.is_some_and(|fighter| super::in_party(avatar, fighter))
                     || benched.is_some(),
-                faction: fighter.and_then(|fighter| fighter.faction),
+                is_craft: craft.is_some(),
+                // `hp` counts hundredths of a point.
+                percent: fighter.map(|fighter| {
+                    let most = super::sheet_of(sheet, object).max_hp;
+                    fighter.hp.max(0) / i32::from(most.max(1))
+                }),
+                faction: fighter
+                    .map(|fighter| super::faction_of(fighter, &super::sheet_of(sheet, object))),
                 at_m: match (player, placed) {
                     (Some(player), _) => scale(player.0.origin, collision::UNIT),
                     (None, Some(placed)) => placed.0,
@@ -320,6 +333,10 @@ impl Campaign for Reader<'_> {
     }
 
     fn crafts(&self) -> Option<&dyn sim_core::craft::Crafts> {
+        Some(self)
+    }
+
+    fn factions(&self) -> Option<&dyn sim_core::faction::Factions> {
         Some(self)
     }
 }
@@ -630,6 +647,22 @@ pub(crate) fn carry_out(world: &mut World, asked: ModRequest) {
             let of = (asked.mod_index, &*mod_id);
             if let Err(why) = craft_facts::change(world, of, request) {
                 refuse_craft(world, of, &request, why);
+            }
+            return;
+        }
+        Request::Faction(request) => {
+            let (word, who) = (request.word(), request.who().map(|who| who.0));
+            if let Err(why) = mod_factions::change(world, &mod_id, request) {
+                let facts = [
+                    ("mod", mod_id.as_str()),
+                    ("change", "faction"),
+                    ("request", word),
+                    ("reason", why),
+                ];
+                tell(
+                    world,
+                    Told::new(topics::CHANGE_REFUSED, [who, None], &facts),
+                );
             }
             return;
         }

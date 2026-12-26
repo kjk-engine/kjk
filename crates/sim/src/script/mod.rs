@@ -30,6 +30,7 @@ pub mod dialogue;
 pub mod dialogue_probes;
 pub mod effects;
 mod engine;
+pub mod factions;
 pub use engine::legacy_local_owner_hash;
 mod force;
 #[cfg(feature = "probes")]
@@ -298,7 +299,17 @@ fn foe_sees(view: &View, state: &State, party: &[ObjectId]) -> bool {
                     party.contains(&seen)
                         && faction(seen)
                             .zip(faction(observer))
-                            .is_some_and(|(member, foe)| repute.hostile(member, foe))
+                            .is_some_and(|(member, foe)| {
+                                let side = |id: ObjectId, faction, party| crate::module::Side {
+                                    id: id.0,
+                                    faction,
+                                    party,
+                                };
+                                let is_enemy = repute.hostile(member, foe);
+                                let (own, other) =
+                                    (side(seen, member, true), side(observer, foe, false));
+                                repute.are_enemies(own, other, is_enemy)
+                            })
                 })
     })
 }
