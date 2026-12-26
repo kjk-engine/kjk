@@ -59,6 +59,7 @@ universe is saved before its process ends.
 | `build` | `kjk-server` | Players have to have a game with this build name. |
 | `records` | none | A list of record files that change the star systems and the vehicles. |
 | `save_every_s` | 30 | A universe is saved at least once in so many seconds, from 1 to 3,600. |
+| `recordings` | 0 | How many recordings of each universe are kept, from 0 to 10,000. Each one has a minute. With 0 the server records nothing. |
 
 Each `[[universes]]` table has these settings. The first one is the universe 0.
 
@@ -81,6 +82,32 @@ A setting with a wrong name is an error.
 - **The directory.** The universes go on without it. No process can take over a universe until
   the directory runs again.
 - **Everything.** Start all processes again. A player who comes back gets the same character.
+
+## Recordings
+
+With `recordings = 60` a server keeps the last hour of each universe. The files are in the
+folder `recordings/universe-0`, `recordings/universe-1` and so on, in the folder of the saves.
+The name of a file is its first tick. A recording has the universe at its beginning and all
+that the players did. A program that replays it gets the same universe again, tick for tick,
+so a fault can be looked into without the players.
+
+```sh
+kjk-server replay 1 saves/recordings/universe-1/000000005417.kjkr server.toml
+kjk-server replay-cell 1 0 saves/recordings/universe-1/000000005417.kjkr one-cell server.toml
+```
+
+`replay` plays a recording of the universe 1 again and says whether everything is the same. It
+also lists the cells. `replay-cell` makes recordings of the cell 0 alone and writes them into
+the folder `one-cell`. They replay without the other cells of the universe, and `replay`
+reads them too.
+
+A cell alone does not know what comes from another cell, such as a ship that arrives. The
+recording of the cell ends at such a tick, and the next one begins right after it.
+`replay-cell` names the ticks that no recording has. In the checks a cell needed others in
+fewer than 1 of 1,000 ticks.
+
+The recording of the last minute is lost when a process is killed. A recording can only be
+replayed with the same version of `kjk-server` and the same settings.
 
 ## The world
 
@@ -120,7 +147,8 @@ cargo run --release -p kjk_server --features probes --example proof
 
 It has 64 players in two star systems. A ship with two of them flies to the other universe and
 lands there. Then the process of that universe is killed, and a second process that waited
-takes over. At last the directory is killed and started again. On a computer with 4 cores that
+takes over. The directory is killed and started again. At last all processes stop, and all of their
+recordings are replayed. On a computer with 4 cores that
 ran the server and all 64 players, every player got at least 122 ticks in a second out of 125,
 and at most 15 KiB in a second. The players of the killed process could play again after 5.6
 seconds. The whole proof takes about a minute.

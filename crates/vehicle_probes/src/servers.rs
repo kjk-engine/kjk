@@ -391,10 +391,24 @@ fn a_crew_follows() -> Result<String, String> {
     });
     let commits: usize = commits.sum();
     let (is_right, detail) = servers.judge();
+    // Only when the ship comes to a cell or leaves it does the cell need the others.
+    let cells = servers.rigs.iter().map(Rig::judge_cells);
+    let (mut ticks, mut missing, mut wrong) = (0, 0, Vec::new());
+    for (had, less, found) in cells {
+        ticks += had;
+        missing += less;
+        wrong.extend(found);
+    }
     check(
-        is_right && was_in_jump == Some(true) && seats.len() == 2 && lives == 2 && gone,
+        missing <= 6
+            && wrong.is_empty()
+            && is_right
+            && was_in_jump == Some(true)
+            && seats.len() == 2
+            && lives == 2
+            && gone,
         format!(
-            "the ship left {left_s:.1} s after the order, and both players had it again {there_s:.2} s later, in a jump {was_in_jump:?}, in the seats {seats:?}. It came out of the jump {out_s:.1} s after that with {lives} players. It is gone from the first server: {gone}. {commits} rows are saved. {detail}"
+            "the ship left {left_s:.1} s after the order, and both players had it again {there_s:.2} s later, in a jump {was_in_jump:?}, in the seats {seats:?}. It came out of the jump {out_s:.1} s after that with {lives} players. It is gone from the first server: {gone}. {commits} rows are saved. {detail}. The recordings of single cells have all but {missing} of {ticks} ticks, wrong: {wrong:?}"
         ),
     )
 }
