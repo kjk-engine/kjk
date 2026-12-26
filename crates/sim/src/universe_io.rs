@@ -565,8 +565,41 @@ pub enum RecordedCellLifecycle {
     },
 }
 
+/// The universe at the beginning of a recording.
+pub(crate) fn begin_again(
+    head: &UniverseHead,
+    level_for_cell: &mut dyn FnMut(CellId) -> Level,
+) -> Result<Universe, String> {
+    let outcome = Universe::from_head(head, level_for_cell, UniverseLoadPolicy::default());
+    let mut universe = outcome.map_err(|e| e.to_string())?.universe;
+    universe.waits = head.waits.clone();
+    Ok(universe)
+}
+
+impl UniverseRecordedTick {
+    /// Does the tick again. It is an error when the universe is not the same after it.
+    pub(crate) fn repeat(
+        &self,
+        universe: &mut Universe,
+        level_for_cell: &mut dyn FnMut(CellId) -> Level,
+    ) -> Result<(), String> {
+        for change in &self.lifecycle {
+            carry_out(universe, change, level_for_cell)?;
+        }
+        let step = universe.step(self.tick, &self.input, self.msec, StepReason::Replay);
+        let actual = step.universe_hash();
+        match actual == self.universe_hash {
+            true => Ok(()),
+            false => Err(format!(
+                "replay divergence at tick {}: expected {:?}, got {:?}",
+                self.tick, self.universe_hash, actual
+            )),
+        }
+    }
+}
+
 /// Does again to `universe` what happened to it between two ticks.
-fn carry_out(
+pub(crate) fn carry_out(
     universe: &mut Universe,
     change: &RecordedCellLifecycle,
     level_for_cell: &mut dyn FnMut(CellId) -> Level,
@@ -911,26 +944,9 @@ impl UniverseRecording {
     where
         F: FnMut(CellId) -> Level,
     {
-        let outcome = Universe::from_head(
-            &self.initial_head,
-            &mut level_for_cell,
-            UniverseLoadPolicy::default(),
-        )
-        .map_err(|e| e.to_string())?;
-        let mut universe = outcome.universe;
-        universe.waits = self.initial_head.waits.clone();
+        let mut universe = begin_again(&self.initial_head, &mut level_for_cell)?;
         for rec in &self.ticks {
-            for change in &rec.lifecycle {
-                carry_out(&mut universe, change, &mut level_for_cell)?;
-            }
-            let step = universe.step(rec.tick, &rec.input, rec.msec, StepReason::Replay);
-            let actual = step.universe_hash();
-            if actual != rec.universe_hash {
-                return Err(format!(
-                    "replay divergence at tick {}: expected {:?}, got {:?}",
-                    rec.tick, rec.universe_hash, actual
-                ));
-            }
+            rec.repeat(&mut universe, &mut level_for_cell)?;
             after(&mut universe, rec.tick);
         }
         Ok(universe)

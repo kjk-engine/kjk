@@ -1453,6 +1453,7 @@ crates/sim_world/src/combat/sheet.rs UNARMED_WIELD  # KOTOR wield animation clas
 crates/mod_abi/src/wasm.rs EVENT_CTX_HAS_CELL_ACTORS  # bit flag in EventCtx::flags indicating populated cell_id and actor_cells
 crates/sim/src/action.rs IN_CELL  # wire discriminant tag for Action::InCell
 crates/sim/src/action.rs CELL_READY  # wire discriminant tag for Action::CellReady
+crates/sim/src/universe_alone.rs LONGEST_WAIT  # a tool that takes one cell out of a recording waits at most so many ticks before it tries again; play does not use it
 crates/sim/src/universe_docks.rs BAND_M  # in which of two cells a fight at the doorway between two docked ships is
 crates/sim/src/universe_docks.rs BOX_M  # how far behind a doorway a character is in the other cell
 crates/sim/src/universe_docks.rs DOORWAY  # a bit flag in the number of a portal

@@ -11,8 +11,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitCode};
 use std::time::{Duration, Instant};
 
-use kjk_server::Settings;
-use kjk_server::probes::{Player, Players, settings};
+use kjk_server::probes::{Player, Players, replay_all, settings};
+use kjk_server::{Ports, Settings};
 use sim::SimId;
 
 /// The processes. Those that still run are killed when the proof ends.
@@ -40,6 +40,24 @@ impl Processes {
         child.kill().map_err(|why| why.to_string())?;
         child.wait().map_err(|why| why.to_string())?;
         Ok(())
+    }
+
+    /// Asks all processes to stop, as systemd and Docker do, and waits for them. The answer is
+    /// false where a program cannot ask another one.
+    fn stop(&mut self) -> Result<bool, String> {
+        if !cfg!(unix) {
+            return Ok(false);
+        }
+        while let Some((name, child)) = self.running.last_mut() {
+            let asked = Command::new("kill").arg(child.id().to_string()).status();
+            asked.map_err(|why| why.to_string())?;
+            let ended = child.wait().map_err(|why| why.to_string())?;
+            if !ended.success() {
+                return Err(format!("the process of {name} did not stop well: {ended}"));
+            }
+            self.running.pop();
+        }
+        Ok(true)
     }
 
     fn all_run(&mut self) -> Result<(), String> {
@@ -181,6 +199,10 @@ fn proof(folder: &Path, count: usize) -> Result<(), String> {
     processes.start("the directory", &["directory"])?;
     println!("With it again: {}", measure(&mut players, 3)?);
     processes.all_run()?;
+    if processes.stop()? {
+        let world = Ports::new(&settings)?;
+        println!("The recordings: {}", replay_all(&settings, &world)?);
+    }
     let errors: Vec<_> = players.all.iter().flat_map(Player::errors).collect();
     match errors.is_empty() {
         true => Ok(()),

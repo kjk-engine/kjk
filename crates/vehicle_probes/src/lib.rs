@@ -36,7 +36,7 @@ pub mod missiles;
 pub mod mods;
 pub mod mounts;
 pub mod network;
-mod newcomers;
+pub mod newcomers;
 pub mod news;
 pub mod objects;
 pub mod orders;
