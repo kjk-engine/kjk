@@ -1768,7 +1768,7 @@ crates/sim/src/action.rs SKIP_TIME  # a player action's wire tag
 crates/sim/src/fight_groups.rs LOOK_TICKS  # the fight is looked at once in so many ticks, which is a quarter of a second
 crates/sim/src/fight_groups.rs START_M_S  # how fast both groups fly at the start, in metres per second
 crates/sim/src/fight_groups.rs TICK_MS  # the length of a tick, as in the game
-crates/sim/src/fight_groups.rs UNSEEN_S  # a ship that flees has also got away when it and its enemies have not seen each other for so many seconds
+crates/sim/src/fight_groups.rs UNSEEN_S  # only the measurement of fights uses it: a ship that flees has got away when it and its enemies have not seen each other for so many seconds
 crates/sim/src/fight_trial.rs TICK_MS  # the length of a tick, as in the game
 crates/sim/src/handoff.rs FORMAT  # the format version of a ship that goes to another server
 crates/sim/src/inventory.rs HAS_MORE  # the bit of the gold that says that purses and offers follow at the end
@@ -1785,7 +1785,6 @@ crates/sim/src/universe_ramps.rs LIFTS_M  # how much higher somebody is put when
 crates/sim/src/universe_ramps.rs RAMP  # the bit that the number of every ramp has
 crates/sim/src/universe_ramps.rs UNEVEN_M  # how far the ground at the foot of a ramp can be lower and higher than where the ship expects it, in metres
 crates/sim/src/universe_traffic.rs FIGHT_M  # the ships of a fight that becomes real are at most so far from the middle of it along each axis, in metres
-crates/sim/src/universe_traffic.rs FIGHT_SPEED  # they fly with this share of their top speed
 crates/sim/src/universe_traffic.rs FLED_M  # a ship that has fled from this fight already is so far away, in metres
 crates/sim/src/universe_traffic.rs MM_PER_M  # unit conversion, millimetres in a metre
 crates/sim/src/universe_traffic.rs PAST_M  # a ship that leaves aims at a point this far past the end of its way, in metres, so that it does not slow down
@@ -1873,10 +1872,7 @@ crates/space_api/src/traffic.rs PACES  # After a gap, the time goes on in steps.
 crates/space_api/src/traffic.rs WATCHES_IN_GAP  # Patrols and raiders fly on after this part of the time that is dealt with at once, because they meet each other only when they come past
 crates/space_api/src/traffic.rs WHOLE  # A fleet of a whole ship has a hull of this many thousandths
 crates/space_api/src/traffic/fights.rs COURSES  # Two groups that are alike have so many different fights in the gaps
-crates/space_api/src/traffic/fights.rs FIT  # A group attacks nobody while one of its ships has less than this of its hull, in thousandths. The crews repair it first
-crates/space_api/src/traffic/fights.rs HELP_S  # Who was called comes after so many seconds
 crates/space_api/src/traffic/fights.rs HULLS  # The hulls of a group have one of so many states in the gaps
-crates/space_api/src/traffic/fights.rs LONGEST_S  # A fight that is not over after so many seconds ends without a winner
 crates/space_api/src/traffic/fights.rs MEETS  # The random numbers of a meeting are others than those of the trips
 crates/space_api/src/traffic/fights.rs MOST_PASSES  # So many times at most, a trader who flies to and fro in a gap comes past the same enemies
 crates/space_api/src/travel.rs LONGEST_CHARGE_MS  # No ship charges for longer than this
@@ -1949,12 +1945,9 @@ crates/vehicle_ai/src/fighter.rs DROPS_CARGO  # model key index in KEYS table
 crates/vehicle_ai/src/fighter.rs FIRE_ANGLE  # model key index in KEYS table
 crates/vehicle_ai/src/fighter.rs FIRE_RANGE  # model key index in KEYS table
 crates/vehicle_ai/src/fighter.rs FLEE  # pilot mode state tag: The craft gets away from all of its enemies
-crates/vehicle_ai/src/fighter.rs FLEES_ON  # AI fighter fleeing hysteresis multiplier (candidate for rulebook once vehicle_ai depends on rules)
 crates/vehicle_ai/src/fighter.rs FLEE_HULL  # model key index in KEYS table
-crates/vehicle_ai/src/fighter.rs FLEE_M  # AI fighter flee waypoint distance in metres (candidate for rulebook once vehicle_ai depends on rules)
 crates/vehicle_ai/src/fighter.rs FLEE_ODDS  # model key index in KEYS table
 crates/vehicle_ai/src/fighter.rs FORM_UP  # pilot mode state tag: The craft flies to its place in the formation and stays there
-crates/vehicle_ai/src/fighter.rs GETS_AWAY  # AI fighter minimum speed ratio relative to fastest enemy to flee (candidate for rulebook once vehicle_ai depends on rules)
 crates/vehicle_ai/src/fighter.rs KEYS  # model key schema table
 crates/vehicle_ai/src/fighter.rs NO_YES  # The words of the keys that are a question
 crates/vehicle_ai/src/fighter.rs REACTION  # model key index in KEYS table
@@ -2008,7 +2001,6 @@ crates/vehicle_api/src/mount.rs FULL_TRANSLATE  # The largest value of [`Control
 crates/vehicle_api/src/mount.rs HELD_BACK_M_S  # How much slower than it wants to be a creature can go before it gives up its speed, in metres per second. Something is in its way then
 crates/vehicle_api/src/mount.rs KNOWN  # The first byte of a creature that has the bytes of [`Riding`]. A creature that nobody has ridden yet has a 0 there
 crates/vehicle_api/src/mount.rs NEXT_GAIT_M_S  # A creature that is this much faster than a gait uses the next one, in metres per second
-crates/vehicle_api/src/mount.rs RECOVERED  # How much of its stamina a creature that was out of breath needs before it can go fast again
 crates/vehicle_api/src/mount.rs STEERED  # bit flag in CraftBody::model[0] for a steered mount
 crates/vehicle_api/src/mount.rs WINDED  # bit flag in CraftBody::model[0] for a winded mount
 crates/vehicle_api/src/object.rs BREAKS_UP_MS  # How long an object is still there after it was destroyed, in milliseconds. Every player learns of the end in this time and sees it
@@ -2061,7 +2053,6 @@ crates/vehicle_api/src/skirmish.rs SHARES  # A function of a mod that chooses fo
 crates/vehicle_api/src/skirmish.rs SIZES  # How many sizes of attack runs a record has
 crates/vehicle_api/src/skirmish.rs TOGETHER  # The share of the cases in which all ships that attack an enemy lose sight of it at the same moment. Then they turn on another one. Otherwise only the last one of them does, because the enemy is too far away from the leader of its squad
 crates/vehicle_api/src/skirmish.rs TURN_S  # So many seconds after a ship has turned on its attacker, the two circle each other
-crates/vehicle_api/src/skirmish.rs UNSEEN_S  # A ship that has lost sight of an enemy finds it again after so many seconds
 crates/vehicle_api/src/skirmish.rs WAITS  # A ship with turrets turns too slowly to fly at others. It waits until they come. This is the chance that it hits one in a second who does not attack it now
 crates/vehicle_api/src/skirmish.rs WORN  # abstract skirmish model: fire loss share when hull reaches zero
 crates/vehicle_api/src/squad.rs MOST_PLACES  # How many places a formation can have besides that of its leader

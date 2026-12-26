@@ -372,7 +372,8 @@ ships are in one cell. The section `traffic` of the rulebook for open space has 
 numbers.
 
 Groups whose factions are enemies fight. A group attacks nobody while one of its ships has
-less than half of its hull. When no player is near, the engine works the fight out quickly. The section about fights without a player in [`VEHICLES.md`](VEHICLES.md) says
+less than half of its hull. This number and the others for these fights are in the section
+`fights` of `data/rules/space.toml`. When no player is near, the engine works the fight out quickly. The section about fights without a player in [`VEHICLES.md`](VEHICLES.md) says
 how. A player who comes to a fight finds the ships as they are at that moment. The fight goes
 on without real ships when the last player leaves.
 

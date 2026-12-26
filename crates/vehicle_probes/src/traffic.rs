@@ -243,6 +243,7 @@ fn skies<'a>(vehicles: &'a VehicleCatalog, catalog: &'a Arc<UniverseCatalog>) ->
         vehicles,
         at_war: &attacks,
         seed: SEED,
+        fights: sim::fight_rules(&rules::RuleBook::defaults()),
     }
 }
 

@@ -25,9 +25,10 @@ use sim_world::craft::{Cargo, Choice, CraftPilot, Order, RigidState, Wing};
 use sim_world::travel::Travel;
 use space_api::records::TrafficWork;
 use space_api::{
-    Skies, Stay, Traffic, TrafficDef, TrafficEvent, TrafficStep, Trip, UniverseCatalog, Whereabouts,
+    FightRules, Skies, Stay, Traffic, TrafficDef, TrafficEvent, TrafficStep, Trip, UniverseCatalog,
+    Whereabouts,
 };
-use vehicle_api::skirmish::Fate;
+use vehicle_api::skirmish::{Fate, SkirmishRules};
 use vehicle_api::turned;
 
 use crate::universe::Universe;
@@ -51,10 +52,18 @@ const FIGHT_M: f32 = 700.0;
 /// A ship that has fled from this fight already is so far away, in metres.
 const FLED_M: f64 = 7_000.0;
 
-/// They fly with this share of their top speed.
-const FIGHT_SPEED: f64 = 0.7;
-
 const MM_PER_M: f64 = 1_000.0;
+
+/// The rules for fights between groups that fly on their own.
+pub fn fight_rules(book: &rules::RuleBook) -> FightRules {
+    let fights = &book.space.fights;
+    FightRules {
+        longest_s: fights.longest_s,
+        help_s: fights.help_s,
+        fit: fights.fit,
+        skirmish: SkirmishRules::of(book),
+    }
+}
 
 /// A ship of a group, and the cell that it was in when the universe looked for the last time.
 type Craft = (SimId, CellId);
@@ -289,6 +298,7 @@ impl Universe {
             vehicles: &vehicles,
             at_war: &at_war,
             seed: self.universe_seed(),
+            fights: fight_rules(&self.rules()),
         };
         // The numbers of new groups come from the universe, so it lends its traffic out.
         let mut traffic = std::mem::take(&mut self.space.skyways.traffic);
@@ -939,6 +949,7 @@ impl Universe {
         told: &mut Vec<TrafficEvent>,
     ) -> usize {
         let fighters = traffic.fighters(skies, key, now_ms);
+        let top_share = self.rules().space.fights.speed;
         let mut dice = SimRng::new(key.0, now_ms);
         let places: Vec<DVec3> = (fighters.iter())
             .map(|ship| {
@@ -963,7 +974,7 @@ impl Universe {
             };
             let is_out = ship.end.fate == Fate::Down;
             let speed = match def {
-                Some(def) if !is_out => f64::from(def.speed_m_s) * FIGHT_SPEED,
+                Some(def) if !is_out => f64::from(def.speed_m_s) * top_share,
                 _ => 0.0,
             };
             let fast = (speed / fmax_f64(long(ahead), 1.0)) as f32;

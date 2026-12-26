@@ -16,7 +16,7 @@ use sim_core::SimRng;
 use sim_core::math::{Vec3, add, dot, fclamp, fmax, mad, scale, sub};
 use sim_core::quat::cross;
 use sim_world::craft::{Cargo, Choice, CraftPilot, triggers, vehicle_buttons};
-use vehicle_api::{ModelKey, PilotModel, PilotView, Situation, Steering, meeting};
+use vehicle_api::{ModelKey, PilotModel, PilotRules, PilotView, Situation, Steering, meeting};
 
 use crate::flying::{Hand, RADIANS, in_formation, length, past, prey, signed, towards};
 
@@ -61,16 +61,6 @@ mod mode {
 
 /// The words of the keys that are a question.
 const NO_YES: [&str; 2] = ["no", "yes"];
-
-/// A pilot who flees goes on with it until the ship is this many times as well off as when
-/// it began.
-const FLEES_ON: f32 = 1.25;
-
-/// A ship that has less than this share of the speed of its fastest enemy cannot get away.
-const GETS_AWAY: f32 = 0.95;
-
-/// A pilot who flees flies to a place this far away, in metres.
-const FLEE_M: f32 = 20_000.0;
 
 /// How far away the place is that the craft flies to when it breaks away, in
 /// lengths of the distance at which it does so.
@@ -201,17 +191,17 @@ impl PilotModel for Fighter {
             .any(|number| *number > 0.0)
     }
 
-    fn decide(&self, n: &[f32], now: &Situation) -> Choice {
+    fn decide(&self, n: &[f32], rules: &PilotRules, now: &Situation) -> Choice {
         if now.now == Choice::Surrender {
             return Choice::Surrender;
         }
-        let gets_away = now.speed >= GETS_AWAY;
+        let gets_away = now.speed >= rules.gets_away;
         // Who has taken something wants to keep it.
         if now.cargo == Cargo::Loot && gets_away {
             return Choice::Flee;
         }
         let is_fleeing = matches!(now.now, Choice::Flee | Choice::DropCargo);
-        let more = if is_fleeing { FLEES_ON } else { 1.0 };
+        let more = if is_fleeing { rules.flees_on } else { 1.0 };
         let gives_up = now.hull < n[key::FLEE_HULL] * more || now.odds < n[key::FLEE_ODDS] * more;
         if !gives_up {
             return Choice::Fight;
@@ -242,7 +232,7 @@ impl PilotModel for Fighter {
             Choice::Flee | Choice::DropCargo => {
                 pilot.target = None;
                 if let Some(way) = away_from_foes(view) {
-                    let way = scale(way, FLEE_M).map(f64::from);
+                    let way = scale(way, view.rules.flee_m).map(f64::from);
                     pilot.mode = mode::FLEE;
                     pilot.away = own.body.pos.past(way).unwrap_or(own.body.pos);
                     return;

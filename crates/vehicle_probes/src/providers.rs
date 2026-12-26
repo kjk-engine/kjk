@@ -567,6 +567,7 @@ fn trade(own: &Rules, how: How) -> Result<Trade, String> {
         vehicles: &own.vehicles,
         at_war: &attacks,
         seed: 77,
+        fights: sim::fight_rules(&rules::RuleBook::defaults()),
     };
     let (mut traffic, mut next) = (Traffic::default(), 1);
     traffic.touch(skies, id(HALVANE), 0, &mut || {

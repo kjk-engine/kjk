@@ -10,7 +10,7 @@ use sim_core::SimId;
 use sim_core::math::{dot, fmax};
 use sim_world::contacts::Contacts;
 use sim_world::craft::{Cargo, Choice, CraftPilot, Order};
-use vehicle_api::{ChoiceAsk, Situation, VehicleCatalog, choices};
+use vehicle_api::{ChoiceAsk, PilotRules, Situation, VehicleCatalog, choices};
 
 use super::craft_plans::doing;
 use super::craft_sky::{Crafts, Flight, Flown, Known};
@@ -84,7 +84,7 @@ pub(super) fn choose(
             })
         });
         let asked: Vec<ChoiceAsk<'_>> = asked.collect();
-        let mut chosen = choices(&asked).into_iter();
+        let mut chosen = choices(&asked, &PilotRules::of(book)).into_iter();
         for (nth, fight) in fights {
             let told = match fight {
                 Some(fight) => chosen

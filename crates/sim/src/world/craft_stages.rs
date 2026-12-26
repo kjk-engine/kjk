@@ -370,7 +370,7 @@ pub(super) fn vehicle_controls(
             }
         }
         if let Some(mount) = mount {
-            super::craft_mounts::ride(&mut craft, mount, steers, clock.msec);
+            super::craft_mounts::ride(&mut craft, mount, steers, &rulebook.0, clock.msec);
         }
         if predicting {
             continue;

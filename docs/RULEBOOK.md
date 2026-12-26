@@ -4,7 +4,7 @@
 
 Every number the game's own rules use, and what it does. The game reads these very values: change one in `data/rules/`, build, and the game plays by it. The numbers a game's data holds (a weapon's dice, a power's cost, a feat's row) are the game install's own; `kjk rules` lists them as the game reads them, beside these.
 
-Edition `1e0a7bec2c13fe16`.
+Edition `f655a2976c5021bd`.
 
 ## Contents
 
@@ -340,6 +340,7 @@ Edition `1e0a7bec2c13fe16`.
 - [Open Space](#space)
   - [Cells in Open Space](#space-cells)
   - [Ships on Their Own](#space-traffic)
+  - [Fights Between Ships on Their Own](#space-fights)
   - [Fast Flight](#space-travel)
   - [Campaign Clock](#space-campaign)
 - [Advanced Combat Rules](#duel)
@@ -13963,6 +13964,10 @@ are. The ships of its own side count when they are within 6000 m.
 A call for help reaches ships of its side within 15000 m that attack
 nobody at that time. A ship that has surrendered stops, and nobody attacks it.
 
+A pilot does not try to flee when the ship has less than 0.95 times
+the speed of its fastest enemy. A pilot who flees turns back only when the ship is
+1.25 times as well off as the record of the pilot demands.
+
 <a id="vehicles-choices-friends-m"></a>**Friends in a Fight** = **6000 m** · `vehicles.choices.friends_m`
 
 An AI pilot counts on the ships of its side within 6000 m when it decides whether to fight on.
@@ -13974,6 +13979,24 @@ An AI pilot counts on the ships of its side within 6000 m when it decides whethe
 The call for help of an AI pilot reaches the ships of its side within 15000 m.
 
 <sub>Source: ours. Code: `sim::world::craft_choices::choose`.</sub>
+
+<a id="vehicles-choices-flees-on"></a>**Turning Back After a Flight** = **1.25** · `vehicles.choices.flees_on`
+
+A fleeing AI pilot fights again when the hull and the odds are 1.25 times as high as the values at which the pilot begins to flee.
+
+<sub>Source: ours. Code: `vehicle_ai::Fighter::decide`.</sub>
+
+<a id="vehicles-choices-gets-away"></a>**Speed Needed to Flee** = **0.95** · `vehicles.choices.gets_away`
+
+An AI pilot flees only when the ship has at least 0.95 times the speed of its fastest enemy.
+
+<sub>Source: ours. Code: `vehicle_ai::Fighter::decide`.</sub>
+
+<a id="vehicles-choices-flee-m"></a>**Distance of a Flight** = **20000 m** · `vehicles.choices.flee_m`
+
+A fleeing AI pilot flies away from its enemies, toward a place that is 20000 m away from the ship.
+
+<sub>Source: ours. Code: `vehicle_ai::Fighter::plan`.</sub>
 
 ### <a id="vehicles-detail"></a>Large Battles
 
@@ -14194,13 +14217,20 @@ An AI pilot updates its plan and sensors once every 10 ticks.
 ### <a id="vehicles-mounts"></a>Mounts
 
 A creature steered by a rider stands still instead of stepping when its speed is
-below 0.05 m/s.
+below 0.05 m/s. A creature that is out of breath cannot use its fastest
+gait again until it has 0.3 of its stamina back.
 
 <a id="vehicles-mounts-stands-m-s"></a>**Mount Standstill Speed** = **0.05 m/s** · `vehicles.mounts.stands_m_s`
 
 A ridden creature slower than 0.05 m/s stands still.
 
 <sub>Source: ours. Code: `sim::world::craft_mounts::Ridden::command`.</sub>
+
+<a id="vehicles-mounts-recovered"></a>**Stamina to Run Again** = **0.3** · `vehicles.mounts.recovered`
+
+A ridden creature that ran out of stamina can go fast again when it has 0.3 of its stamina back.
+
+<sub>Source: ours. Code: `vehicle_api::MountDef::ride`.</sub>
 
 ## <a id="space"></a>Open Space
 
@@ -14317,6 +14347,45 @@ A ship that flies on its own disappears when it is more than 12000 m away from t
 <a id="space-traffic-most"></a>**Most Ships** = **24** · `space.traffic.most`
 
 At most 24 ships that fly on their own are in one cell.
+
+<sub>Source: ours. Code: `sim::universe_traffic`.</sub>
+
+### <a id="space-fights"></a>Fights Between Ships on Their Own
+
+Raiders and patrols attack traders on their way. The fight is worked out from the ships of
+both sides when no player is near. It ends without a winner after 900 s.
+A group that was called for help arrives after 45 s. A group attacks nobody
+while one of its ships has less than 50% of its hull. When a player
+comes near in the middle of a fight, its ships appear and fly with 0.7 times
+their top speed.
+
+<a id="space-fights-longest-s"></a>**Longest Fight** = **900 s** · `space.fights.longest_s`
+
+A fight between ships on their own ends without a winner after 900 s.
+
+<sub>Source: ours. Code: `space_api::Traffic::play`.</sub>
+
+<a id="space-fights-help-s"></a>**Time Until Help Comes** = **45 s** · `space.fights.help_s`
+
+A group of ships that is called for help joins the fight after 45 s.
+
+<sub>Source: ours. Code: `space_api::Traffic::play`.</sub>
+
+<a id="space-fights-fit"></a>**Hull Needed to Attack** = **50%** (`500 ‰`) · `space.fights.fit`
+
+Raiders and patrols attack nobody while one of their ships has less than 50% of its hull. The crews repair it first.
+
+<sub>Source: ours. Code: `space_api::Traffic::meet`.</sub>
+
+<a id="space-fights-finds-again-s"></a>**Time to Find an Enemy Again** = **12 s** · `space.fights.finds_again_s`
+
+In a fight that no player sees, a ship that lost sight of its enemy finds an enemy again after 12 s.
+
+<sub>Source: ours. Code: `vehicle_api::skirmish::Skirmish::lose_sight`.</sub>
+
+<a id="space-fights-speed"></a>**Speed in a Fight That Appears** = **0.7** · `space.fights.speed`
+
+When a player comes near a fight, its ships appear with 0.7 times their top speed.
 
 <sub>Source: ours. Code: `sim::universe_traffic`.</sub>
 

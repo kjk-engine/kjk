@@ -22,7 +22,8 @@ use sim_world::craft::{
 use sim_world::craft_history::CraftHistory;
 use sim_world::{Fighting, Id};
 use vehicle_api::{
-    PilotDef, PilotView, SeenCraft, SensorNumbers, VehicleCatalog, VehicleDef, apart, turned,
+    PilotDef, PilotRules, PilotView, SeenCraft, SensorNumbers, VehicleCatalog, VehicleDef, apart,
+    turned,
 };
 
 use super::craft_detail::{LastPressed, Onlookers, SimpleCrafts};
@@ -49,6 +50,7 @@ fn each(
     (is_due, plans): (impl Fn(SimId) -> bool, bool),
     mut with: impl FnMut(&PilotDef, CraftPilot, &PilotView<'_>),
 ) {
+    let rules = PilotRules::of(&sky.rulebook.0);
     let mut others: Vec<SeenCraft<'_>> = Vec::new();
     let courses = (!plans).then(|| flight.courses());
     let (mut marks, mut found) = (Vec::new(), Vec::new());
@@ -101,6 +103,7 @@ fn each(
             &PilotView {
                 now_ms: sky.clock.time_ms,
                 numbers: &skill.numbers,
+                rules,
                 own: own.seen,
                 stats,
                 guns: own.fitting.guns,

@@ -411,6 +411,10 @@ its cargo away, surrenders or calls for help. The pilot compares how strong both
 are. The ships of its own side count when they are within {vehicles.choices.friends_m}.
 A call for help reaches ships of its side within {vehicles.choices.call_m} that attack
 nobody at that time. A ship that has surrendered stops, and nobody attacks it.
+
+A pilot does not try to flee when the ship has less than {vehicles.choices.gets_away} times
+the speed of its fastest enemy. A pilot who flees turns back only when the ship is
+{vehicles.choices.flees_on} times as well off as the record of the pilot demands.
 """
 
 [choices.friends_m]
@@ -430,6 +434,31 @@ range = [0.0, 100000.0]
 summary = "The call for help of an AI pilot reaches the ships of its side within {vehicles.choices.call_m}."
 source = "ours"
 see = "sim::world::craft_choices::choose"
+
+[choices.flees_on]
+name = "Turning Back After a Flight"
+value = 1.25
+range = [1.0, 10.0]
+summary = "A fleeing AI pilot fights again when the hull and the odds are {vehicles.choices.flees_on} times as high as the values at which the pilot begins to flee."
+source = "ours"
+see = "vehicle_ai::Fighter::decide"
+
+[choices.gets_away]
+name = "Speed Needed to Flee"
+value = 0.95
+range = [0.0, 2.0]
+summary = "An AI pilot flees only when the ship has at least {vehicles.choices.gets_away} times the speed of its fastest enemy."
+source = "ours"
+see = "vehicle_ai::Fighter::decide"
+
+[choices.flee_m]
+name = "Distance of a Flight"
+value = 20000.0
+unit = "m"
+range = [100.0, 100000.0]
+summary = "A fleeing AI pilot flies away from its enemies, toward a place that is {vehicles.choices.flee_m} away from the ship."
+source = "ours"
+see = "vehicle_ai::Fighter::plan"
 
 [detail]
 title = "Large Battles"
@@ -747,7 +776,8 @@ see = "sim::world::craft_pilots::vehicle_pilots"
 title = "Mounts"
 summary = """
 A creature steered by a rider stands still instead of stepping when its speed is
-below {vehicles.mounts.stands_m_s}.
+below {vehicles.mounts.stands_m_s}. A creature that is out of breath cannot use its fastest
+gait again until it has {vehicles.mounts.recovered} of its stamina back.
 """
 
 [mounts.stands_m_s]
@@ -758,3 +788,11 @@ range = [0.001, 2.0]
 summary = "A ridden creature slower than {vehicles.mounts.stands_m_s} stands still."
 source = "ours"
 see = "sim::world::craft_mounts::Ridden::command"
+
+[mounts.recovered]
+name = "Stamina to Run Again"
+value = 0.3
+range = [0.0, 1.0]
+summary = "A ridden creature that ran out of stamina can go fast again when it has {vehicles.mounts.recovered} of its stamina back."
+source = "ours"
+see = "vehicle_api::MountDef::ride"

@@ -709,7 +709,10 @@ when. A pilot whose record has none of them fights until its ship is out of acti
 | `drops_cargo` | With `yes` a pilot who gives up throws the cargo away, so that the enemies stop to take it. |
 | `yield_hull_share` | A pilot who gives up and cannot get away surrenders when less than this share of the hull is left. |
 
-A pilot who gives up flees when its ship is fast enough to get away. The enemies leave a
+A pilot who gives up flees when its ship is fast enough to get away. It needs at least 95%
+of the speed of its fastest enemy for that. A pilot who flees comes back when the hull and
+the odds are 1.25 times as high as in the two fields above. These numbers are the same for all
+pilots. They are in the section `choices` of `data/rules/vehicles.toml`. The enemies leave a
 ship alone that has surrendered. kjk has the pilots `kjk.vehicles:pilot/trader`,
 `kjk.vehicles:pilot/raider` and `kjk.vehicles:pilot/patrol`, which decide like this. The
 pilot `kjk.vehicles:pilot/regular` never gives up.

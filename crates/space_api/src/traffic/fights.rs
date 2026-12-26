@@ -21,12 +21,6 @@ use vehicle_api::skirmish::{Entrant, Fate, ShipEnd, Skirmish};
 use super::{FleetShip, Skies, Stay, Traffic, TrafficDef, TrafficEvent, TrafficStep, WHOLE};
 use crate::records::TrafficWork;
 
-/// A fight that is not over after so many seconds ends without a winner.
-const LONGEST_S: u32 = 900;
-
-/// Who was called comes after so many seconds.
-const HELP_S: u32 = 45;
-
 /// Two groups that are alike have so many different fights in the gaps.
 const COURSES: u32 = 8;
 
@@ -35,10 +29,6 @@ const HULLS: u8 = 6;
 
 /// So many times at most, a trader who flies to and fro in a gap comes past the same enemies.
 const MOST_PASSES: u32 = 32;
-
-/// A group attacks nobody while one of its ships has less than this of its hull, in
-/// thousandths. The crews repair it first.
-const FIT: u16 = 500;
 
 /// The random numbers of a meeting are others than those of the trips.
 const MEETS: u64 = 0x6d65_6574;
@@ -250,10 +240,16 @@ impl Meeting {
             self.sides[1].entrants(skies)?,
         ];
         let vehicles = skies.vehicles;
-        let mut fight = Skirmish::new(vehicles, [&sides[0], &sides[1]], self.seed());
+        let rules = skies.fights;
+        let mut fight = Skirmish::new(
+            vehicles,
+            rules.skirmish,
+            [&sides[0], &sides[1]],
+            self.seed(),
+        );
         let has_friends = self.friends.map(|friend| friend.is_some());
         let (mut helps, mut has_come) = (None::<(usize, u32)>, None);
-        while !fight.is_over() && fight.seconds() < LONGEST_S {
+        while !fight.is_over() && fight.seconds() < rules.longest_s {
             if let Some((side, _)) = helps.filter(|(_, at_s)| *at_s == fight.seconds()) {
                 let ships = self.friends[side].and_then(|friend| friend.entrants(skies));
                 fight.join(vehicles, side, &ships.unwrap_or_else(Vec::new));
@@ -262,7 +258,7 @@ impl Meeting {
             let called = fight.step(vehicles, has_friends);
             helps = helps.or_else(|| {
                 let side = (0..2).find(|side| called[*side] && has_friends[*side])?;
-                Some((side, fight.seconds() + HELP_S))
+                Some((side, fight.seconds() + rules.help_s))
             });
         }
         Some(Course {
@@ -339,7 +335,8 @@ impl Traffic {
         let vehicles = skies.vehicles;
         let left = self.entrants(skies, fight.sides[0])?;
         let right = self.entrants(skies, fight.sides[1])?;
-        let mut course = Skirmish::new(vehicles, [&left, &right], fight.seed);
+        let mut course =
+            Skirmish::new(vehicles, skies.fights.skirmish, [&left, &right], fight.seed);
         let mut helper = fight.helper;
         let mut has_come = None;
         while !course.is_over() && course.seconds() < seconds {
@@ -356,7 +353,7 @@ impl Traffic {
                 Some(Helper {
                     fleet: friends[side].filter(|_| called[side])?,
                     side,
-                    at_s: course.seconds() + HELP_S,
+                    at_s: course.seconds() + skies.fights.help_s,
                 })
             });
         }
@@ -392,7 +389,9 @@ impl Traffic {
             let Some(enemy) = self.fleets.get(&other) else {
                 continue;
             };
-            if enemy.busy_until_ms > at_ms || enemy.ships.iter().any(|ship| ship.hull < FIT) {
+            if enemy.busy_until_ms > at_ms
+                || enemy.ships.iter().any(|ship| ship.hull < skies.fights.fit)
+            {
                 continue;
             }
             let Some(def) = skies.catalog.traffic_of(enemy.of) else {
@@ -466,7 +465,8 @@ impl Traffic {
             helper: None,
             seed,
         };
-        let Some((course, helper)) = self.play(skies, &fight, Some(friends), LONGEST_S) else {
+        let longest_s = skies.fights.longest_s;
+        let Some((course, helper)) = self.play(skies, &fight, Some(friends), longest_s) else {
             return false;
         };
         (fight.seconds, fight.helper) = (course.seconds().max(1), helper);
@@ -550,7 +550,7 @@ impl Traffic {
             return;
         };
         let seconds = at_ms.saturating_sub(fight.began_ms) / 1_000;
-        let seconds = u32::try_from(seconds).unwrap_or(LONGEST_S);
+        let seconds = u32::try_from(seconds).unwrap_or(u32::MAX);
         let course = self.play(skies, &fight, None, seconds.min(fight.seconds));
         self.take_fight(key);
         let mut from = [0; 2];
@@ -707,7 +707,7 @@ impl Traffic {
             return Vec::new();
         };
         let seconds = at_ms.saturating_sub(fight.began_ms) / 1_000;
-        let seconds = u32::try_from(seconds).unwrap_or(LONGEST_S);
+        let seconds = u32::try_from(seconds).unwrap_or(u32::MAX);
         let Some((course, helper)) = self.play(skies, fight, None, seconds.min(fight.seconds))
         else {
             return Vec::new();

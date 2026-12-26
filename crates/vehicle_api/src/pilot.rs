@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use rules::RuleBook;
 use sim_core::{SimId, SimRng};
 use sim_world::craft::{Choice, ControlFrame, CraftPilot, CraftStats, RigidState};
 
@@ -36,12 +37,38 @@ pub struct GunReach {
     pub reach_m: f32,
 }
 
+/// The rules for all AI pilots (`choices` in `data/rules/vehicles.toml`). A crate with a
+/// [`PilotModel`] gets them from here, so it does not need the rulebook itself.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PilotRules {
+    /// A pilot who flees goes on with it until the ship is this many times as well off as
+    /// when it began.
+    pub flees_on: f32,
+    /// A ship that has less than this share of the speed of its fastest enemy cannot get away.
+    pub gets_away: f32,
+    /// A pilot who flees flies to a place this far away, in metres.
+    pub flee_m: f32,
+}
+
+impl PilotRules {
+    pub fn of(book: &RuleBook) -> Self {
+        let choices = &book.vehicles.choices;
+        Self {
+            flees_on: choices.flees_on,
+            gets_away: choices.gets_away,
+            flee_m: choices.flee_m,
+        }
+    }
+}
+
 /// Everything that an AI pilot knows in one tick.
 pub struct PilotView<'a> {
     /// The time of the cell.
     pub now_ms: u64,
     /// The numbers of the pilot's record, in the order of the model's keys.
     pub numbers: &'a [f32],
+    /// The rules for all AI pilots.
+    pub rules: PilotRules,
     /// The pilot's own craft.
     pub own: SeenCraft<'a>,
     pub stats: &'a CraftStats,
@@ -115,7 +142,7 @@ pub trait PilotModel: Send + Sync {
 
     /// What the pilot does about the fight as a whole. The answer depends on nothing else, so
     /// a fight goes the same way with a player near and without one.
-    fn decide(&self, _numbers: &[f32], _now: &Situation) -> Choice {
+    fn decide(&self, _numbers: &[f32], _rules: &PilotRules, _now: &Situation) -> Choice {
         Choice::Fight
     }
 

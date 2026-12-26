@@ -191,6 +191,7 @@ pub use universe_io::{
 pub use universe_newcomer::NewCharacter;
 pub use universe_space::{FIRST_OWN_CELL, SpaceLife, THROUGH_SPACE};
 pub use universe_stash::{IncrementalStash, StashedCellEntry};
+pub use universe_traffic::fight_rules;
 pub use universe_travel::{Origin, TravelEvent, TravelStep};
 pub use universe_waits::PortalWaits;
 pub use visitors::{Visitor, Visitors};
