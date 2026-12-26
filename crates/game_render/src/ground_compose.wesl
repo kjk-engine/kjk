@@ -295,7 +295,8 @@ const SAND_CELLS: f32 = 1024.0;
 // rays meet it.
 @group(constants::MATERIAL_BIND_GROUP) @binding(85) var sand_painted: texture_2d<f32>;
 // The prints of the creatures that a mod describes (`creature_prints.rs`): the
-// tiles, and the number of the tile at each place, 0 for none.
+// tiles, and at each place the number of its tile, 0 for none, and over the
+// low 8 bits the height of the tile's floor (`deep_number`).
 @group(constants::MATERIAL_BIND_GROUP) @binding(86) var creature_prints_tiles: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(87) var creature_prints_index: texture_2d<u32>;
 // The cover's piece at a pixel: its colour, its data (alpha 0 when there

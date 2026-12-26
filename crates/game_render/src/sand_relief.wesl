@@ -405,12 +405,24 @@ const DEEP_LOW_SUN: f32 = 0.26;
 // without one.
 var<private> near_deep: bool;
 
+// How far a floor may lie from a tile's own and still show its prints, in
+// metres. A dune over a cave shows none of those on the cave's floor.
+const DEEP_FLOOR_M: f32 = 3.0;
+
+// The number of the tile in the index's cell `cell`, 0 for none on the floor
+// that the pixel shows (`sand_eye_floor`).
+fn deep_number(cell: vec2<i32>) -> u32 {
+    let entry = textureLoad(creature_prints_index, cell & vec2<i32>(255), 0).r;
+    let floor_y = f32(entry >> 8u) * 0.1 - 1000.0;
+    return select(0u, entry & 255u, abs(floor_y - sand_eye_floor) < DEEP_FLOOR_M);
+}
+
 // The number of the tile at `game` (game X and Y), 0 for none.
 fn deep_tile(game: vec2<f32>) -> u32 {
     if textureDimensions(creature_prints_index).x == 1u {
         return 0u;
     }
-    return textureLoad(creature_prints_index, vec2<i32>(floor(game / TILE_M)) & vec2<i32>(255), 0).r;
+    return deep_number(vec2<i32>(floor(game / TILE_M)));
 }
 
 // How far a creature's print moves the sand at the world point `at` seen from
@@ -443,8 +455,7 @@ fn deep_gather(a: vec2<f32>, b: vec2<f32>, beside: f32) {
     for (var y = low.y; y <= high.y; y++) {
         for (var x = low.x; x <= high.x; x++) {
             // World Z runs against game Y.
-            let cell = vec2<i32>(x, -1 - y) & vec2<i32>(255);
-            near_deep = near_deep || textureLoad(creature_prints_index, cell, 0).r != 0u;
+            near_deep = near_deep || deep_number(vec2<i32>(x, -1 - y)) != 0u;
         }
     }
 }
@@ -737,7 +748,13 @@ fn sand_search(w: vec3<f32>, bed: vec3<f32>) -> vec3<f32> {
         let long = max(length(way), 0.001);
         let to_eye = way / long;
         let rises = dot(sand_rise_slope(w), to_eye.xz);
-        let falls = max(dot(bed, to_eye) / max(0.2, bed.y) - rises, 0.001);
+        let facing = dot(bed, to_eye) / max(0.2, bed.y) - rises;
+        // The search from sand seen from behind, such as a dune over a cave,
+        // would end metres in front of it and of what hides it.
+        if facing <= 0.0 {
+            return w;
+        }
+        let falls = max(facing, 0.001);
         let last = w.xz - to_eye.xz * min(DEEP_MOST_M / falls, 8.0);
         let first = w.xz + to_eye.xz * min((DEEP_RIM_M + 0.1) / falls, 4.0);
         sand_gather(last, first);

@@ -12,13 +12,14 @@
 //! (`sand_relief.wesl`), and the feet of characters stand on the same ones.
 //! The walkmesh stays flat.
 
-use std::collections::{BTreeMap, VecDeque};
-use std::sync::Arc;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::{Arc, OnceLock};
 
 use bevy::asset::{RenderAssetUsages, uuid_handle};
 use bevy::prelude::*;
 use bevy::render::extract_resource::ExtractResource;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat, TextureUsages};
+use bevy::tasks::{ComputeTaskPool, TaskPool};
 
 use crate::creature_file::{CreatureFile, Foot, Step};
 use crate::ground_stamps::half_pair;
@@ -50,8 +51,12 @@ const RIM_SHARE: f32 = 0.35;
 const DEPTH_STEP: f32 = 0.12;
 /// The different edges that the prints of one foot take in turn.
 const VARIANTS: u32 = 5;
-/// How much more of a print the wind has filled when its tile is drawn again.
-const FILL_STEP: f32 = 0.02;
+/// How much more of a print the wind has filled when it is drawn again.
+const FILL_STEP: f32 = 0.004;
+/// How many prints are drawn again in one frame, at most.
+const FILLS_A_FRAME: usize = 4;
+/// The rise over run of the sand that the wind drops into a hole.
+const DRIFT_SLOPE: f32 = 0.55;
 
 fn smooth(lo: f32, hi: f32, v: f32) -> f32 {
     let t = ((v - lo) / (hi - lo)).clamp(0.0, 1.0);
@@ -61,6 +66,10 @@ fn smooth(lo: f32, hi: f32, v: f32) -> f32 {
 fn soft_min(a: f32, b: f32, width: f32) -> f32 {
     let t = (width - (a - b).abs()).max(0.0);
     a.min(b) - 0.25 * t * t / width
+}
+
+fn soft_max(a: f32, b: f32, width: f32) -> f32 {
+    -soft_min(-a, -b, width)
 }
 
 /// Smooth noise from 0 to 1.
@@ -237,6 +246,8 @@ struct Print {
     /// How far the wind has filled it, as it counts and as it is drawn.
     filled: f32,
     drawn: f32,
+    /// How the wind's sand crosses it, once the wind has begun.
+    drifts: OnceLock<Drifts>,
     /// The seconds in which the wind fills it, or infinite.
     lasts_s: f32,
 }
@@ -248,6 +259,81 @@ impl Print {
         let lo = ((self.at - reach) / TILE_M).floor().as_ivec2();
         let hi = ((self.at + reach) / TILE_M).floor().as_ivec2();
         (lo.y..=hi.y).flat_map(move |y| (lo.x..=hi.x).map(move |x| IVec2::new(x, y)))
+    }
+}
+
+/// How the wind's sand crosses the holes of one print. Every toe is a hole of
+/// its own: the sand slides down its wall on the side that the wind comes
+/// from, and its bank then creeps over to the far wall.
+struct Drifts {
+    side: usize,
+    half_m: f32,
+    cell_m: f32,
+    /// For each cell: how far it lies from the hole's wall up the wind, and
+    /// how long the hole is there along the wind, in metres.
+    cells: Vec<[f32; 2]>,
+}
+
+impl Drifts {
+    /// `wind` is of length 1, to the print's right and ahead.
+    fn new(shape: &Shape, wind: Vec2) -> Drifts {
+        let cell_m = 3.0 * shape.texel_m;
+        let side = (2.0 * shape.half_m / cell_m).ceil() as usize + 1;
+        let place = |x: usize, y: usize| Vec2::new(x as f32, y as f32) * cell_m - shape.half_m;
+        let is_hole = |p: Vec2| shape.at(p).is_some_and(|[pit, ..]| pit < -0.06 * shape.deepest_m);
+        let to_wall = |p: Vec2, way: Vec2| {
+            let steps = (1..2 * side).take_while(|&n| is_hole(p + way * (n as f32 * cell_m)));
+            (steps.count() as f32 + 0.5) * cell_m
+        };
+        let mut cells: Vec<Option<[f32; 2]>> = (0..side * side)
+            .map(|i| {
+                let p = place(i % side, i / side);
+                is_hole(p).then(|| {
+                    let up = to_wall(p, -wind);
+                    [up, up + to_wall(p, wind)]
+                })
+            })
+            .collect();
+        // Neighbouring lines of one hole differ in length. The bank's edge
+        // runs smoothly over them, and a little past the walls.
+        for _ in 0..3 {
+            let old = cells.clone();
+            for (i, cell) in cells.iter_mut().enumerate() {
+                let (x, y) = (i % side, i / side);
+                let (mut sum, mut count) = ([0.0; 2], 0.0);
+                for ny in y.saturating_sub(1)..=(y + 1).min(side - 1) {
+                    for nx in x.saturating_sub(1)..=(x + 1).min(side - 1) {
+                        if let Some(near) = old[ny * side + nx] {
+                            sum = [sum[0] + near[0], sum[1] + near[1]];
+                            count += 1.0;
+                        }
+                    }
+                }
+                *cell = (count > 0.0).then(|| sum.map(|v| v / count));
+            }
+        }
+        Drifts {
+            side,
+            half_m: shape.half_m,
+            cell_m,
+            cells: cells.into_iter().map(|cell| cell.unwrap_or([0.0, cell_m])).collect(),
+        }
+    }
+
+    /// The height of the wind's sand at `p` once `filled` of the way is done,
+    /// over the resting sand. `deepest_m` is the hole's depth.
+    fn height(&self, p: Vec2, filled: f32, deepest_m: f32) -> f32 {
+        let at = ((p + self.half_m) / self.cell_m).clamp(Vec2::ZERO, Vec2::splat(self.side as f32 - 1.001));
+        let (c, f) = (at.floor(), at.fract());
+        let i = c.y as usize * self.side + c.x as usize;
+        let [a, b, d, e] = [i, i + 1, i + self.side, i + self.side + 1].map(|i| self.cells[i]);
+        let [up, long] = [0, 1].map(|k| {
+            (a[k] * (1.0 - f.x) + b[k] * f.x) * (1.0 - f.y) + (d[k] * (1.0 - f.x) + e[k] * f.x) * f.y
+        });
+        // The bank's face reaches this far ahead of its edge.
+        let face = deepest_m / DRIFT_SLOPE;
+        let edge = (long + face) * filled - face;
+        DRIFT_SLOPE * (edge - up)
     }
 }
 
@@ -265,7 +351,8 @@ impl Tile {
             + (Vec2::new(x as f32, y as f32) + 0.5 - TILE_EDGE as f32) * TEXEL_M
     }
 
-    fn draw(&mut self, print: &Print) {
+    /// Draws `print`, which the wind that blows to `wind` fills (`Drifts`).
+    fn draw(&mut self, print: &Print, wind: Vec2) {
         let reach = print.shape.half_m * std::f32::consts::SQRT_2;
         let corner = self.place(0, 0);
         let bound = |v: f32| (v / TEXEL_M).clamp(0.0, TILE_SIDE as f32 - 1.0) as usize;
@@ -275,8 +362,14 @@ impl Tile {
             return;
         }
         let right = -print.forward.perp();
-        let left = 1.0 - print.filled;
-        let covers = 1.0 - smooth(0.55, 1.0, print.filled);
+        let drifts = (print.drawn > 0.0).then(|| {
+            let wind = Vec2::new(wind.dot(right), wind.dot(print.forward));
+            print.drifts.get_or_init(|| Drifts::new(&print.shape, wind))
+        });
+        // The wind wears the rim down all the while. New ripples cross the
+        // print once its holes are nearly full.
+        let rims = 1.0 - smooth(0.0, 0.9, print.drawn);
+        let bare = 1.0 - smooth(0.7, 1.0, print.drawn);
         let width = (0.2 * print.shape.deepest_m).clamp(0.004, 0.04);
         for y in bound(lo.y)..=bound(hi.y) {
             for x in bound(lo.x)..=bound(hi.x) {
@@ -289,13 +382,17 @@ impl Tile {
                     continue;
                 }
                 let texel = &mut self.texels[y * TILE_SIDE + x];
-                // The wind's sand lies on the floor of the hole first.
-                let pit = if pit < 0.0 { pit * left } else { pit };
+                // The sand of a full hole ends `width` over the resting sand,
+                // where `soft_min` below meets it without a step.
+                let pit = drifts.map_or(pit, |drifts| {
+                    let sand = drifts.height(local, print.drawn, print.shape.deepest_m);
+                    soft_max(pit, sand.min(width), 0.02)
+                });
                 // The foot levels what lay under it, also an older hole.
-                let moved = soft_min(texel[0] + rim * left, pit, width);
+                let moved = soft_min(texel[0] + rim * rims, pit, width);
                 let moved = moved + (pit - moved) * smooth(0.0, 0.25 * print.shape.deepest_m, -pit);
-                texel[0] += (moved - texel[0]) * smooth(0.0, 0.15, fresh);
-                texel[1] = texel[1].max(fresh * covers);
+                texel[0] += (moved - texel[0]) * smooth(0.0, 0.15, fresh) * bare;
+                texel[1] = texel[1].max(fresh * bare);
             }
         }
     }
@@ -341,8 +438,9 @@ impl PrintMap {
 #[derive(Resource, ExtractResource, Clone, Default)]
 #[extract_app(bevy::render::RenderApp)]
 pub struct PrintUploads {
-    /// The index's cells that changed, with the number of their tile.
-    pub index: Vec<([u32; 2], u8)>,
+    /// The index's cells that changed, with the number of their tile in the
+    /// low 8 bits and over it the height of its floor (`floor_bits`).
+    pub index: Vec<([u32; 2], u32)>,
     /// The tiles that changed, by their number less one.
     pub tiles: Vec<(usize, Arc<Vec<u8>>)>,
     /// Counts the frames that changed something.
@@ -373,7 +471,14 @@ pub struct Prints {
     prints: BTreeMap<u64, Print>,
     next: u64,
     shapes: Shapes,
-    again: std::collections::BTreeSet<usize>,
+    /// The way the wind blows, of length 1.
+    wind: Vec2,
+}
+
+/// The height `z` of a tile's floor in the index, in steps of 0.1 m from 1000 m
+/// under zero. `deep_tile` in `sand_relief.wesl` reads it.
+fn floor_bits(z: f32) -> u32 {
+    ((z + 1000.0) * 10.0).round().clamp(0.0, 65535.0) as u32
 }
 
 fn index_of(cell: IVec2) -> [u32; 2] {
@@ -386,8 +491,8 @@ impl Prints {
         (!self.map.tiles.is_empty()).then(|| self.map.clone())
     }
 
-    /// Presses `foot` of `file` at `at`, pointing to `forward`, into sand of
-    /// the softness `soft`. The depth in metres.
+    /// Presses `foot` of `file` at `at` on the floor at the height `z`,
+    /// pointing to `forward`, into sand of the softness `soft`. The depth in metres.
     #[allow(clippy::too_many_arguments)]
     pub fn press(
         &mut self,
@@ -395,6 +500,7 @@ impl Prints {
         foot: &Foot,
         step: Step,
         at: Vec2,
+        z: f32,
         forward: Vec2,
         soft: f32,
         lasts_s: f32,
@@ -422,14 +528,15 @@ impl Prints {
             shape,
             filled: 0.0,
             drawn: 0.0,
+            drifts: OnceLock::new(),
             lasts_s,
         };
         let mut changed = Vec::new();
         for cell in print.cells() {
-            let slot = self.tile(cell, uploads);
+            let slot = self.tile(cell, z, uploads);
             self.order.retain(|&s| s != slot);
             self.order.push_back(slot);
-            Arc::make_mut(&mut Arc::make_mut(&mut self.map).tiles[slot]).draw(&print);
+            Arc::make_mut(&mut Arc::make_mut(&mut self.map).tiles[slot]).draw(&print, self.wind);
             self.inside[slot].push(self.next);
             changed.push(slot);
         }
@@ -442,7 +549,7 @@ impl Prints {
 
     /// The number less one of the tile at `cell`. When none is free, the one
     /// that was not stepped in for the longest time gives way.
-    fn tile(&mut self, cell: IVec2, uploads: &mut PrintUploads) -> usize {
+    fn tile(&mut self, cell: IVec2, z: f32, uploads: &mut PrintUploads) -> usize {
         let map = Arc::make_mut(&mut self.map);
         if let Some(&slot) = map.slots.get(&(cell.x, cell.y)) {
             return slot;
@@ -470,7 +577,7 @@ impl Prints {
             slot
         };
         map.slots.insert((cell.x, cell.y), slot);
-        uploads.index.push((index_of(cell), slot as u8 + 1));
+        uploads.index.push((index_of(cell), (slot as u32 + 1) | (floor_bits(z) << 8)));
         slot
     }
 
@@ -480,41 +587,71 @@ impl Prints {
         uploads.tiles.push((slot, texels));
     }
 
-    /// The wind fills the prints for `seconds`. `blows` is how hard it blows
-    /// at a place against its mean. One tile a frame is drawn again.
-    pub fn fill(&mut self, seconds: f32, blows: impl Fn(Vec2) -> f32, uploads: &mut PrintUploads) {
-        let mut flat = Vec::new();
+    /// The wind, which blows to `wind`, fills the prints for `seconds`.
+    /// `blows` is how hard it blows at a place against its mean. The prints
+    /// that changed most as seen from `eye` are drawn again, each in all its
+    /// tiles at once, so that no edge shows between them.
+    pub fn fill(
+        &mut self,
+        seconds: f32,
+        wind: Vec2,
+        eye: Vec2,
+        blows: impl Fn(Vec2) -> f32,
+        uploads: &mut PrintUploads,
+    ) {
+        self.wind = wind.normalize_or(Vec2::X);
+        let mut late = Vec::new();
         for (&id, print) in &mut self.prints {
             if print.lasts_s.is_infinite() {
                 continue;
             }
             print.filled = (print.filled + seconds / print.lasts_s * blows(print.at)).min(1.0);
-            if print.filled - print.drawn >= FILL_STEP || print.filled >= 1.0 {
-                print.drawn = print.filled;
-                self.again.extend(
-                    (print.cells()).filter_map(|c| self.map.slots.get(&(c.x, c.y)).copied()),
-                );
+            let behind = print.filled - print.drawn;
+            if behind >= FILL_STEP || print.filled >= 1.0 {
+                late.push((behind.max(FILL_STEP) / (3.0 + print.at.distance(eye)), id));
             }
+        }
+        late.sort_by(|a, b| b.0.total_cmp(&a.0));
+        let mut slots = BTreeSet::new();
+        for (_, id) in late.into_iter().take(FILLS_A_FRAME) {
+            let print = self.prints.get_mut(&id).expect("its number was just read");
+            print.drawn = print.filled;
+            slots.extend(print.cells().filter_map(|c| self.map.slots.get(&(c.x, c.y))));
             if print.filled >= 1.0 {
-                flat.push(id);
-            }
-        }
-        for id in flat {
-            self.prints.remove(&id);
-            for ids in &mut self.inside {
-                ids.retain(|&i| i != id);
-            }
-        }
-        if let Some(slot) = self.again.pop_first() {
-            let tile = Arc::make_mut(&mut Arc::make_mut(&mut self.map).tiles[slot]);
-            tile.texels.fill([0.0; 2]);
-            for id in &self.inside[slot] {
-                if let Some(print) = self.prints.get(id) {
-                    tile.draw(print);
+                self.prints.remove(&id);
+                for ids in &mut self.inside {
+                    ids.retain(|&i| i != id);
                 }
             }
+        }
+        if slots.is_empty() {
+            return;
+        }
+        let this = &*self;
+        let drawn = ComputeTaskPool::get_or_init(TaskPool::default).scope(|scope| {
+            for &slot in &slots {
+                scope.spawn(async move { (slot, this.drawn(slot)) });
+            }
+        });
+        let map = Arc::make_mut(&mut self.map);
+        for (slot, tile) in drawn {
+            map.tiles[slot] = Arc::new(tile);
+        }
+        for slot in slots {
             self.send(slot, uploads);
         }
+    }
+
+    /// The tile `slot` with its prints as they are now.
+    fn drawn(&self, slot: usize) -> Tile {
+        let mut tile = Tile {
+            cell: self.map.tiles[slot].cell,
+            texels: vec![[0.0; 2]; TILE_SIDE * TILE_SIDE],
+        };
+        for print in self.inside[slot].iter().filter_map(|id| self.prints.get(id)) {
+            tile.draw(print, self.wind);
+        }
+        tile
     }
 }
 
@@ -644,6 +781,7 @@ fn update(
     view: Option<Res<crate::play_view::View>>,
     time: Res<Time>,
     gusts: Option<Res<crate::sand_gust::SandGustNow>>,
+    eyes: Query<&GlobalTransform, crate::scene_view::SceneCamera>,
     mut area: Local<Area>,
     mut now: ResMut<CreaturePrintsNow>,
     mut uploads: ResMut<PrintUploads>,
@@ -708,7 +846,7 @@ fn update(
             };
             let table = &body.file.feet[foot.table];
             let depth = area.prints.press(
-                &body.file, table, foot.step, foot.at, foot.forward, here.soft, lasts_s, &mut changes,
+                &body.file, table, foot.step, foot.at, body.at.z, foot.forward, here.soft, lasts_s, &mut changes,
             );
             if depth > 0.0 {
                 now.crushed.push((foot.at, 0.4 * table.size_m));
@@ -724,8 +862,11 @@ fn update(
     let seconds = time.elapsed_secs_wrapped();
     let gust = gusts.and_then(|gusts| gusts.0);
     let wind = area.wind;
+    let eye = eyes.iter().next().map_or(Vec3::ZERO, |eye| eye.translation());
     area.prints.fill(
         time.delta_secs(),
+        gust.map_or(wind.wind, |(gust, _)| gust.wind),
+        Vec2::new(eye.x, -eye.z),
         |at| crate::footprints::fills(gust, &wind, at, seconds),
         &mut changes,
     );
@@ -765,7 +906,7 @@ pub fn images(there: bool) -> [(Handle<Image>, Image); 2] {
         let mut image = Image::new_fill(
             size,
             TextureDimension::D2,
-            &[0; 4][..if format == TextureFormat::R8Uint { 1 } else { 4 }],
+            &[0; 4],
             format,
             RenderAssetUsages::RENDER_WORLD,
         );
@@ -777,7 +918,7 @@ pub fn images(there: bool) -> [(Handle<Image>, Image); 2] {
             PRINT_TILES,
             image(TILES_ACROSS * TILE_SIDE, TextureFormat::Rg16Float),
         ),
-        (PRINT_INDEX, image(INDEX_SIDE, TextureFormat::R8Uint)),
+        (PRINT_INDEX, image(INDEX_SIDE, TextureFormat::R32Uint)),
     ]
 }
 
@@ -817,7 +958,7 @@ mod tests {
 
     fn press(prints: &mut Prints, at: Vec2, uploads: &mut PrintUploads, lasts_s: f32) -> f32 {
         let file = file(1.0);
-        prints.press(&file, &file.feet[0], Step::Walk, at, Vec2::Y, 1.0, lasts_s, uploads)
+        prints.press(&file, &file.feet[0], Step::Walk, at, 0.0, Vec2::Y, 1.0, lasts_s, uploads)
     }
 
     #[test]
@@ -850,10 +991,39 @@ mod tests {
         let (mut prints, mut uploads) = (Prints::default(), PrintUploads::default());
         press(&mut prints, Vec2::new(2.0, 2.0), &mut uploads, 10.0);
         for _ in 0..200 {
-            prints.fill(0.1, |_| 1.0, &mut uploads);
+            prints.fill(0.1, Vec2::X, Vec2::ZERO, |_| 1.0, &mut uploads);
         }
         assert!(prints.prints.is_empty());
         assert_eq!(prints.map().unwrap().at(Vec2::new(2.0, 2.0)).unwrap(), [0.0; 2]);
+    }
+
+    /// Prints across the edges of tiles, in a wind that blows along X.
+    #[test]
+    fn the_wind_fills_prints_from_its_side_and_shows_no_seam() {
+        let (mut prints, mut uploads) = (Prints::default(), PrintUploads::default());
+        let at = |i: usize| Vec2::new(8.0 * i as f32 + 8.0, 2.0);
+        for i in 0..6 {
+            press(&mut prints, at(i), &mut uploads, 10.0);
+        }
+        let depth = |prints: &Prints, p: Vec2| prints.map().unwrap().at(p).unwrap()[0];
+        let fresh = depth(&prints, at(5));
+        let mut last = [fresh; 6];
+        let [windward, lee] = [-0.25, 0.25].map(|x| Vec2::new(x, 0.0));
+        for step in 0..600 {
+            prints.fill(1.0 / 60.0, Vec2::X, Vec2::ZERO, |_| 1.0, &mut uploads);
+            for i in 0..6 {
+                let [a, b] = [-0.0001, 0.0001].map(|x| depth(&prints, at(i) + Vec2::new(x, 0.0)));
+                assert!((a - b).abs() < 0.002, "print {i}: {a} {b}");
+                // It creeps: no redraw changes the middle by a sixth of its depth.
+                assert!((a - last[i]).abs() < fresh.abs() / 6.0, "print {i}: {} {a}", last[i]);
+                last[i] = a;
+                let [a, b] = [windward, lee].map(|p| depth(&prints, at(i) + p) / fresh);
+                assert!(a < b + 0.05, "print {i} at step {step}: {a} {b}");
+                if step == 300 {
+                    assert!(a < 0.5 && b > 0.6, "print {i}: {a} {b}");
+                }
+            }
+        }
     }
 
     #[test]

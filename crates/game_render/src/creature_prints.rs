@@ -36,7 +36,7 @@ impl Plugin for CreaturePrintsPlugin {
 struct Waiting {
     /// The frame and the area that the last uploads were of.
     of: (u32, u32),
-    index: Vec<([u32; 2], u8)>,
+    index: Vec<([u32; 2], u32)>,
     tiles: Vec<(usize, Arc<Vec<u8>>)>,
 }
 
@@ -94,6 +94,6 @@ fn copy(
         write(tiles, at, side, 4, &texels);
     }
     for (cell, number) in waiting.index.drain(..) {
-        write(index, cell, 1, 1, &[number]);
+        write(index, cell, 1, 4, &number.to_le_bytes());
     }
 }

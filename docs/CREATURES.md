@@ -76,7 +76,7 @@ The weights are estimates. The soles and their places were measured on the model
 
 The whole table is optional.
 
-- `fill_minutes` is how long the wind takes to fill a print in open sand, in minutes. A gust fills it faster, and a print in shelter lasts longer. With 0 the wind never fills it. Without the key, a print lasts as long as a boot's print in the same area.
+- `fill_minutes` is how long the wind takes to fill a print in open sand, in minutes. A gust fills it faster, and a print in shelter lasts longer. The sand creeps across each toe from the side the wind comes from. With 0 the wind never fills it. Without the key, a print lasts as long as a boot's print in the same area.
 - `depth` multiplies the depth that the weight gives. It is 1 without the key. Use it when the calculated depth is right for the creature but does not look good.
 
 ## `[[foot]]`
