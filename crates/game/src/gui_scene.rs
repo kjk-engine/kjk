@@ -2484,8 +2484,8 @@ fn probe_shared_images_poison_and_flipbooks() -> Result<String, String> {
     fb.frames = 2;
     fb.facts.cycle = Some((2, 8.0));
     fb.frame_mips = vec![
-        vec![vec![50, 150, 250, 255].repeat(16)],
-        vec![vec![250, 150, 50, 255].repeat(16)],
+        vec![[50, 150, 250, 255].repeat(16)],
+        vec![[250, 150, 50, 255].repeat(16)],
     ];
     let (first_frames, fps1) = shared
         .flipbook_images("anim", &fb, &mut images)

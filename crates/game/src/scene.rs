@@ -1540,9 +1540,7 @@ impl SharedImages {
                 handles.push(handle);
                 continue;
             }
-            let Some(mips) = texture.frame_mips.get(idx) else {
-                return None;
-            };
+            let mips = texture.frame_mips.get(idx)?;
             let frame_has_pixels =
                 !mips.is_empty() && !mips[0].is_empty() && texture.width > 0 && texture.height > 0;
             let pkey = if bypass_pool {
