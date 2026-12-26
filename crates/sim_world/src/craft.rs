@@ -421,6 +421,9 @@ pub struct SeatState {
     /// How far this gunner aims past it, to the left and up.
     pub error: [i16; 2],
     pub player: Presence,
+    /// How good the crew member without a body is, when a mod or a script said so. Otherwise the
+    /// record of the seat says it.
+    pub crew_skill: Option<u8>,
 }
 
 /// The seats of a vehicle or of a riding creature, in the order of its record.
@@ -451,6 +454,8 @@ impl Seats {
                 out.u16(value as u16);
             }
             seat.player.encode(out);
+            // 0 stands for what the record says.
+            out.u16(seat.crew_skill.map_or(0, |skill| u16::from(skill) + 1));
         }
     }
 
@@ -462,7 +467,7 @@ impl Seats {
         }
         let mut seats = Vec::with_capacity(count);
         for _ in 0..count {
-            seats.push(SeatState {
+            let mut seat = SeatState {
                 occupant: decode_id(input)?,
                 aim: [input.u16()? as i16, input.u16()? as i16],
                 fires: input.u8()?,
@@ -472,7 +477,14 @@ impl Seats {
                 prey: decode_id(input)?,
                 error: [input.u16()? as i16, input.u16()? as i16],
                 player: Presence::decode(input)?,
-            });
+                crew_skill: None,
+            };
+            let at = input.at();
+            if let Some(skill) = input.u16()?.checked_sub(1) {
+                let skill = u8::try_from(skill).map_err(|_| input.invalid("skill of a crew", at));
+                seat.crew_skill = Some(skill?);
+            }
+            seats.push(seat);
         }
         Ok(Self(seats))
     }

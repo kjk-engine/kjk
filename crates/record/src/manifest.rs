@@ -1010,6 +1010,34 @@ impl ModComponentLifetime {
     }
 }
 
+/// A kind of entity that a mod component can belong to (`[components.<id>].on`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModComponentKind {
+    /// A player's character, a companion or a creature.
+    Character,
+    /// A vehicle, a ship or a station.
+    Craft,
+    /// Everything else, such as a door, a placeable or a cargo capsule in space.
+    Object,
+}
+
+impl ModComponentKind {
+    pub const ALL: [Self; 3] = [Self::Character, Self::Craft, Self::Object];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Character => "character",
+            Self::Craft => "craft",
+            Self::Object => "object",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.as_str() == key)
+    }
+}
+
 /// One component declared in `[components.<id>]` of `mod.toml` (Phase 2B.3).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ModComponentSpec {
@@ -1023,6 +1051,18 @@ pub struct ModComponentSpec {
     /// not say.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub places: Option<Vec<u16>>,
+    /// The kinds of entities that can have the component (`[components.<id>].on`), in
+    /// order. It is all of them when the mod does not say.
+    pub on: Vec<ModComponentKind>,
+}
+
+impl ModComponentSpec {
+    /// The most bytes that a row of the component has.
+    pub const fn most_bytes(&self) -> usize {
+        match self.size {
+            ModComponentSize::Fixed(bytes) | ModComponentSize::Variable(bytes) => bytes as usize,
+        }
+    }
 }
 
 /// What the game does with a mod action that a player sends while the game
@@ -1965,6 +2005,12 @@ impl ModManifest {
                 return Err(format!(
                     "mod.toml `[components.{}].mirror` size ({:?}) must match source {:?} ({:?})",
                     comp.id, comp.size, src.id, src.size
+                ));
+            }
+            if src.on != comp.on {
+                return Err(format!(
+                    "mod.toml `[components.{}].mirror` must have the same `on` as its source {:?}",
+                    comp.id, src.id
                 ));
             }
         }
@@ -3129,6 +3175,33 @@ fn component_places(
     list.iter().map(offset).collect()
 }
 
+/// Reads `on` of a component: the kinds of entities that can have it.
+fn component_kinds(item: &Item, section: &str) -> Result<Vec<ModComponentKind>, String> {
+    let known = || quoted_names(ModComponentKind::ALL.map(ModComponentKind::as_str));
+    let list = (item.as_array())
+        .filter(|list| !list.is_empty())
+        .ok_or_else(|| {
+            format!(
+                "mod.toml `{section}.on` must be a list with at least one of {}",
+                known()
+            )
+        })?;
+    let kind = |value: &toml_edit::Value| {
+        (value.as_str())
+            .and_then(ModComponentKind::from_key)
+            .ok_or_else(|| {
+                format!(
+                    "mod.toml `{section}.on` has {value} (expected one of {})",
+                    known()
+                )
+            })
+    };
+    let mut kinds = (list.iter().map(kind)).collect::<Result<Vec<_>, _>>()?;
+    kinds.sort_unstable();
+    kinds.dedup();
+    Ok(kinds)
+}
+
 fn components_section(item: &Item) -> Result<Vec<ModComponentSpec>, String> {
     let tbl = item
         .as_table_like()
@@ -3143,7 +3216,7 @@ fn components_section(item: &Item) -> Result<Vec<ModComponentSpec>, String> {
         for (key, _) in sub.iter() {
             if !matches!(
                 key,
-                "size" | "max" | "sync" | "mirror" | "lifetime" | "places"
+                "size" | "max" | "sync" | "mirror" | "lifetime" | "places" | "on"
             ) {
                 return Err(format!("unknown key `{key}` in `{section}`"));
             }
@@ -3251,6 +3324,10 @@ fn components_section(item: &Item) -> Result<Vec<ModComponentSpec>, String> {
         let places = (sub.get("places"))
             .map(|item| component_places(item, &section, size, lifetime))
             .transpose()?;
+        let on = match sub.get("on") {
+            None => ModComponentKind::ALL.to_vec(),
+            Some(item) => component_kinds(item, &section)?,
+        };
         out.push(ModComponentSpec {
             id,
             size,
@@ -3258,6 +3335,7 @@ fn components_section(item: &Item) -> Result<Vec<ModComponentSpec>, String> {
             mirror,
             lifetime,
             places,
+            on,
         });
     }
     Ok(out)

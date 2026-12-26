@@ -2021,6 +2021,7 @@ impl Universe {
             .flat_map(|leg| [leg.from, leg.to])
             .filter_map(|owner| match owner {
                 Some(Owner::Holder(who)) => Some(who),
+                Some(Owner::Character(who)) => who.entity(),
                 _ => None,
             });
         let is_party = |who: &SimId| {

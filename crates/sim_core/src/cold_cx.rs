@@ -213,6 +213,13 @@ pub struct DeferredModEvent {
     pub payload: Vec<u8>,
 }
 
+impl DeferredModEvent {
+    /// The permanent numbers of the actors, for a log that is read much later.
+    pub fn permanent_ids(&self) -> [Option<crate::UniverseId>; 2] {
+        self.actors.map(|actor| actor.map(crate::UniverseId::of))
+    }
+}
+
 /// Manifest record of one sim-affecting mod embedded in `Save::mods` and
 /// mirrored in `saves::Meta::mods` (client-only mods are excluded).
 #[derive(Debug, Clone, PartialEq, Eq)]

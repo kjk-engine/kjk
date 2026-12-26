@@ -353,7 +353,7 @@ impl script_host::ScriptRpcBridge for Services {
         self.hub.has_service(interface)
     }
 
-    /// A script always asks with the context of its hook (`service_call_in`).
+    /// A script always asks with the context of its hook (`service_call_binary`).
     fn service_call(&self, _: &str, _: &str, _: &str, _: u64) -> script_host::ScriptRpcOutcome {
         script_host::ScriptRpcOutcome {
             status: mod_abi::wasm::RPC_ERR_UNKNOWN_SERVICE,
@@ -362,26 +362,20 @@ impl script_host::ScriptRpcBridge for Services {
         }
     }
 
-    fn service_call_in(
+    fn service_call_binary(
         &self,
         interface: &str,
         method: &str,
-        request: &str,
+        request: &[u8],
         fuel_budget: u64,
         cx: &mut sim_core::cold_cx::ColdCx<'_>,
-    ) -> script_host::ScriptRpcOutcome {
+    ) -> script_host::BinaryRpcOutcome {
         let method = mod_abi::interop::method(method);
         let mut fuel = fuel_budget;
-        let request = request.as_bytes();
         let outcome = (self.hub).call_in(self.mod_index, &mut fuel, interface, method, request, cx);
-        // A script knows only text.
-        let (status, payload) = match String::from_utf8(outcome.payload) {
-            Ok(payload) => (outcome.status, payload),
-            Err(_) => (mod_abi::wasm::RPC_ERR_INVALID_BUFFER, String::new()),
-        };
-        script_host::ScriptRpcOutcome {
-            status,
-            payload,
+        script_host::BinaryRpcOutcome {
+            status: outcome.status,
+            payload: outcome.payload,
             fuel_consumed: fuel_budget - fuel + mod_abi::interop::FUEL_SERVICE,
         }
     }

@@ -10,7 +10,7 @@ pub use mod_abi::campaign::{MOST_CREATURES, MOST_LEGS};
 
 use crate::cold_cx::KvValue;
 use crate::craft::{CraftRequest, Crafts};
-use crate::{CellId, InternId, SimId};
+use crate::{CellId, InternId, SimId, UniverseId};
 
 /// The most changes that one mod can ask for in one tick.
 pub const MOST_REQUESTS_OF_MOD: usize = 64;
@@ -35,6 +35,9 @@ pub enum Owner {
     Faction(InternId),
     /// One character, or a thing that can hold something, such as a store or a chest.
     Holder(SimId),
+    /// The same by its permanent number. Money for a character who is somewhere else waits
+    /// until the character comes.
+    Character(UniverseId),
 }
 
 impl From<abi::Owner> for Owner {
@@ -44,6 +47,7 @@ impl From<abi::Owner> for Owner {
             abi::Owner::Group(group) => Owner::Group(group),
             abi::Owner::Faction(name) => Owner::Faction(InternId(name)),
             abi::Owner::Holder(id) => Owner::Holder(SimId(id)),
+            abi::Owner::Character(permanent) => Owner::Character(UniverseId(permanent)),
         }
     }
 }
@@ -61,6 +65,17 @@ impl PurseId {
         Self {
             owner,
             currency: credits(),
+        }
+    }
+}
+
+impl Owner {
+    /// Whether this is the character or the thing `who`.
+    pub fn is(self, who: SimId) -> bool {
+        match self {
+            Owner::Holder(id) => id == who,
+            Owner::Character(permanent) => permanent.entity() == Some(who),
+            Owner::World | Owner::Group(_) | Owner::Faction(_) => false,
         }
     }
 }
@@ -111,6 +126,14 @@ pub struct Trade {
     /// The character who acts.
     pub actor: SimId,
     pub legs: Vec<Leg>,
+}
+
+impl Trade {
+    /// Whether the character or the thing `who` acts, gives or gets something.
+    pub fn concerns(&self, who: SimId) -> bool {
+        let owners = self.legs.iter().flat_map(|leg| [leg.from, leg.to]);
+        self.actor == who || owners.flatten().any(|owner| owner.is(who))
+    }
 }
 
 /// A change that a mod asks for.

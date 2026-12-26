@@ -203,8 +203,9 @@ fn engineers(world: &mut World) -> Vec<Work> {
             continue;
         };
         for (seat, state) in vehicle.seats.iter().zip(&seats.0) {
-            if seat.repairs() && (state.occupant.is_some() || seat.has_crew()) {
-                let points = i32::from(seat.record.crew_skill.unwrap_or(0));
+            let crew = seat.crew(state);
+            if seat.repairs() && (state.occupant.is_some() || crew.is_some()) {
+                let points = i32::from(crew.unwrap_or(0));
                 hands.push((state.occupant, points, id.0, worst));
             }
         }

@@ -327,6 +327,13 @@ pub enum CraftRequest {
     },
     /// Lets a character out of its seat.
     Unseat { who: SimId },
+    /// Says how good the crew member without a body in a seat is. With `None` it is what the
+    /// record of the seat says.
+    CrewSkill {
+        craft: SimId,
+        seat: InternId,
+        skill: Option<u8>,
+    },
     /// Asks for a dock port, as the pilot's key does.
     Dock { craft: SimId },
     /// Leaves the dock port.
@@ -515,6 +522,18 @@ impl Journey {
 }
 
 impl CraftRequest {
+    /// The request for a new skill of a crew member, as a mod or a script writes it. -1 stands
+    /// for what the record of the seat says.
+    pub fn crew_skill(craft: SimId, seat: InternId, skill: i64) -> Result<Self, String> {
+        let skill = match skill {
+            -1 => None,
+            skill => Some(u8::try_from(skill).map_err(|_| {
+                format!("the skill of a crew goes from 0 to 255, or it is -1, not {skill}")
+            })?),
+        };
+        Ok(Self::CrewSkill { craft, seat, skill })
+    }
+
     /// The craft or the character in whose cell it happens.
     pub const fn about(&self) -> SimId {
         match self {
@@ -527,6 +546,7 @@ impl CraftRequest {
             | Self::Order { craft, .. }
             | Self::Remove { craft }
             | Self::Seat { craft, .. }
+            | Self::CrewSkill { craft, .. }
             | Self::Dock { craft }
             | Self::Undock { craft }
             | Self::Travel { craft, .. } => *craft,
@@ -561,6 +581,7 @@ impl CraftRequest {
             Self::Remove { .. } => "remove",
             Self::Seat { .. } => "seat",
             Self::Unseat { .. } => "unseat",
+            Self::CrewSkill { .. } => "crew_skill",
             Self::Dock { .. } => "dock",
             Self::Undock { .. } => "undock",
             Self::Travel { .. } => "travel",

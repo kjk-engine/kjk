@@ -247,6 +247,10 @@ fn order_about(part: &PartRow, row: &mut [u32; 4]) {
             let cloak = name_number("kjk.vehicles:part/sensor_cloak");
             asks(vehicle::refit_part(new, name_number("utility_2"), cloak));
             never(vehicle::set_part(new, name_number("engine_left"), 1_001));
+            // The host takes this too. That nobody without a body can work in the seat shows at
+            // the end of the tick.
+            asks(vehicle::set_crew_skill(new, name_number("pilot"), 9));
+            never(vehicle::set_crew_skill(new, name_number("pilot"), 256));
         }
         2 => {
             asks(vehicle::order(new, order::FOLLOW, own));

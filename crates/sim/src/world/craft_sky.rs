@@ -594,12 +594,12 @@ fn gunners<'c>(
             .any(|(seat, hands)| *hands == Hands::Player && seat.guns().any(|own| own == group))
     };
     (vehicle.seats.iter().zip(states).zip(hands).enumerate())
-        .filter(|(nth, ((seat, _), hands))| {
+        .filter(|(nth, ((seat, state), hands))| {
             let is_manned = match hands {
                 Hands::Player => false,
                 Hands::Lost => vehicle.record.on_disconnect == DisconnectPolicy::Ai,
                 Hands::Companion(_) => true,
-                Hands::Empty => seat.has_crew(),
+                Hands::Empty => seat.crew(state).is_some(),
             };
             is_manned && vehicle.has_gunner(*nth) && !seat.guns().any(of_players)
         })
@@ -607,7 +607,7 @@ fn gunners<'c>(
             let gunner = catalog.gunner_in(vehicle, nth)?;
             let points = match hands {
                 Hands::Companion(points) => (*points).max(0),
-                Hands::Empty => i32::from(seat.record.crew_skill.unwrap_or(0)),
+                Hands::Empty => i32::from(seat.crew(state).unwrap_or(0)),
                 Hands::Player | Hands::Lost => 0,
             };
             let rules = &book.vehicles.crew;

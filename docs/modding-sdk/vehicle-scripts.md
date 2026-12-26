@@ -119,6 +119,16 @@ nothing.
 | `SetVehiclePart(oVehicle, sHardpoint, sPart)` | Puts a new part into a hardpoint. With `""` the hardpoint is empty. |
 | `ChangeVehicleStat(oVehicle, sStat, nThousandths, fSeconds, nKey)` | Makes a number of the vehicle higher or lower for some time. 500 makes it one and a half times as large, and -500 half as large. The names of the numbers are in [`tier2-spec.md`](tier2-spec.md), section "Vehicles". |
 
+### Crew members without a body
+
+A seat with guns or with the channel `repair` can have a crew member without a body, who works
+while nobody sits there. A large ship does not need a character for each of its turrets then.
+
+| Function | What it does |
+|---|---|
+| `SetCrewSkill(oVehicle, sSeat, nSkill)` | Says how good this crew member is, from 0 to 255. It counts like Dexterity modifier and Awareness for one who fires guns, and like Repair for one who repairs. A seat without such a crew member gets one. -1 stands for what the record of the seat says. |
+| `GetCrewSkill(oVehicle, sSeat)` | How good this crew member is. It is -1 when the seat has none. |
+
 ### AI pilots
 
 | Function | What it does |

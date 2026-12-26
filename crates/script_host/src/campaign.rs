@@ -3,7 +3,7 @@
 //! (`mod_abi::campaign`, `mod_abi::vehicle`, `mod_abi::space`).
 //!
 //! An owner is a number for a character or a thing, `"party"`, `"world"`, `"group:2"` or
-//! `"faction:exchange"`. The values of tables are text. A key is a number or a text, as the
+//! `"faction:exchange"`. The values of tables are texts or bytes ([`Binary`]). A key is a number or a text, as the
 //! table declares it. What does not exist is `()`.
 
 use rhai::{Array, Dynamic, Engine, EvalAltResult, Map};
@@ -15,8 +15,9 @@ use sim_core::craft::{
 };
 use sim_core::hooks::NO_ID;
 use sim_core::tables::Table;
-use sim_core::{InternId, SimId};
+use sim_core::{InternId, SimId, UniverseId};
 
+use crate::binary::Binary;
 use crate::bridge::{
     charge, kv_to_dynamic, require_cap, rhai_err, u32_arg, with_cx_mut, with_cx_ref,
 };
@@ -65,10 +66,21 @@ fn require_space(fn_name: &str) -> Answer<()> {
 pub(crate) fn register(engine: &mut Engine, caps: ScriptCaps) {
     if caps.tables {
         engine.register_fn("table_get", table_get);
+        engine.register_fn("table_get_binary", table_get_binary);
         engine.register_fn("table_set", table_set);
         engine.register_fn("table_remove", table_remove);
         engine.register_fn("table_len", table_len);
-        engine.register_fn("table_scan", table_scan);
+        engine.register_fn("table_scan", |name: &str, start: Dynamic, most: i64| {
+            require_tables("table_scan")?;
+            table_scan(name, &start, most, |value| Ok(text(value)))
+        });
+        engine.register_fn(
+            "table_scan_binary",
+            |name: &str, start: Dynamic, most: i64| {
+                require_tables("table_scan_binary")?;
+                table_scan(name, &start, most, binary)
+            },
+        );
     }
 
     if caps.economy {
@@ -247,6 +259,10 @@ fn register_vehicles(engine: &mut Engine) {
         let who = SimId(u32_arg(who, "who")?);
         request(CraftRequest::Unseat { who })
     });
+    engine.register_fn("set_crew_skill", |craft: i64, seat: &str, skill: i64| {
+        require_vehicle("set_crew_skill")?;
+        request(CraftRequest::crew_skill(craft_arg(craft)?, named(seat), skill).map_err(rhai_err)?)
+    });
     engine.register_fn("dock_craft", |craft: i64| {
         require_vehicle("dock_craft")?;
         let craft = craft_arg(craft)?;
@@ -304,16 +320,29 @@ fn text(bytes: &[u8]) -> Dynamic {
     Dynamic::from(String::from_utf8_lossy(bytes).into_owned())
 }
 
+fn binary(bytes: &[u8]) -> Answer<Dynamic> {
+    Binary::paid(bytes).map(Dynamic::from)
+}
+
+fn table_get_binary(name: &str, key: Dynamic) -> Answer<Dynamic> {
+    require_tables("table_get_binary")?;
+    let key = key_of(&key)?;
+    let value = table(name, |table| table.get(&key).map(binary))?;
+    value.unwrap_or(Ok(Dynamic::UNIT))
+}
+
 fn table_get(name: &str, key: Dynamic) -> Answer<Dynamic> {
     require_tables("table_get")?;
     let key = key_of(&key)?;
     table(name, |table| table.get(&key).map_or(Dynamic::UNIT, text))
 }
 
-fn table_set(name: &str, key: Dynamic, value: &str) -> Answer<()> {
+fn table_set(name: &str, key: Dynamic, value: Dynamic) -> Answer<()> {
     require_tables("table_set")?;
     let key = key_of(&key)?;
-    with_cx_mut(|cx| cx.table_set(number_of(name), &key, value.as_bytes()))?
+    let set = |value: &[u8]| with_cx_mut(|cx| cx.table_set(number_of(name), &key, value));
+    Binary::read(&value, set)
+        .ok_or_else(|| rhai_err("the value of a row is a text or a `binary`"))??
         .map_err(|error| wrong(name, error))
 }
 
@@ -328,25 +357,30 @@ fn table_len(name: &str) -> Answer<i64> {
     table(name, |table| i64::from(table.len()))
 }
 
-/// The rows from `start` on, at most `most`, as maps with `key` and `value`.
-fn table_scan(name: &str, start: Dynamic, most: i64) -> Answer<Array> {
-    require_tables("table_scan")?;
+/// The rows from `start` on, at most `most`, as maps with `key` and `value`. `shown` makes the
+/// value for the script.
+fn table_scan(
+    name: &str,
+    start: &Dynamic,
+    most: i64,
+    shown: impl Fn(&[u8]) -> Answer<Dynamic>,
+) -> Answer<Array> {
     let is_number = start.is_int();
-    let start = key_of(&start)?;
+    let start = key_of(start)?;
     let most = usize::try_from(most).unwrap_or(0).min(MAX_ARRAY_SIZE);
-    let rows: Array = table(name, |table| {
+    let rows: Answer<Array> = table(name, |table| {
         let rows = table.from(&start).take(most).map(|(key, value)| {
             let number = <[u8; 8]>::try_from(key).ok().filter(|_| is_number);
             let key = number.map_or_else(
                 || text(key),
                 |key| Dynamic::from(u64::from_be_bytes(key) as i64),
             );
-            let row = [("key".into(), key), ("value".into(), text(value))];
-            Dynamic::from_map(Map::from(row))
+            let row = [("key".into(), key), ("value".into(), shown(value)?)];
+            Ok(Dynamic::from_map(Map::from(row)))
         });
         rows.collect()
     })?;
-    paid(rows)
+    paid(rows?)
 }
 
 /// `rows` for a script, which pays for each field of them.
@@ -369,11 +403,15 @@ fn owner_of(owner: &Dynamic) -> Answer<Owner> {
         None if name.as_str() == "world" => Some(Owner::World),
         Some(("group", group)) => group.parse().ok().map(Owner::Group),
         Some(("faction", faction)) => Some(Owner::Faction(InternId::of(faction))),
+        Some(("character", permanent)) => {
+            let permanent = permanent.parse().ok().map(UniverseId);
+            permanent.map(Owner::Character)
+        }
         _ => None,
     });
     found.ok_or_else(|| {
         rhai_err(
-            "an owner is the number of a character or a thing, \"party\", \"world\", \"group:<number>\" or \"faction:<name>\"",
+            "an owner is the number of a character or a thing, \"party\", \"world\", \"group:<number>\", \"faction:<name>\" or \"character:<permanent number>\"",
         )
     })
 }
@@ -652,6 +690,7 @@ fn read_craft_seats(craft: i64) -> Answer<Array> {
             ("steers", has(seat.state, seat_state::STEERS)),
             ("is_player", has(seat.state, seat_state::PLAYER)),
             ("has_crew", has(seat.state, seat_state::CREW)),
+            ("crew_skill", whole(seat.crew_skill)),
         ])
     };
     rows_of(|crafts| crafts.seats(craft), make)

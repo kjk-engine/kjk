@@ -8,7 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use sim_core::campaign::{Good, Leg, MOST_LEGS, MOST_MONEY, Owner, PurseId, Trade};
-use sim_core::{InternId, SimId};
+use sim_core::{InternId, SimId, UniverseId};
 
 use crate::inventory::{CREDITS, Catalog, PARTY};
 use crate::wire::{DecodeError, Reader, Writer};
@@ -178,6 +178,19 @@ impl ModCampaign {
         // A player's own purse stays when it is empty.
         self.money.insert(purse, now);
         now - was
+    }
+
+    /// The money that waits for characters who were somewhere else, with its purses.
+    pub fn waiting(&self) -> impl Iterator<Item = (PurseId, SimId, i64)> {
+        let first = PurseId {
+            owner: Owner::Character(UniverseId::NONE),
+            currency: InternId(0),
+        };
+        let purses = self.money.range(first..);
+        purses.filter_map(|(purse, amount)| match purse.owner {
+            Owner::Character(who) => Some((*purse, who.entity()?, *amount)),
+            _ => None,
+        })
     }
 
     pub(crate) fn encode(&self, out: &mut Writer) {
@@ -363,6 +376,7 @@ fn encode_owner(owner: Option<Owner>, out: &mut Writer) {
         Some(Owner::Group(group)) => (2, u64::from(group)),
         Some(Owner::Faction(faction)) => (3, faction.0),
         Some(Owner::Holder(who)) => (4, u64::from(who.0)),
+        Some(Owner::Character(who)) => (5, who.0),
     };
     out.u8(kind);
     out.u64(number);
@@ -378,6 +392,7 @@ fn decode_owner(input: &mut Reader) -> Result<Option<Owner>, DecodeError> {
         2 => Some(Owner::Group(small)),
         3 => Some(Owner::Faction(InternId(number))),
         4 => Some(Owner::Holder(SimId(small))),
+        5 => Some(Owner::Character(UniverseId(number))),
         _ => return Err(input.invalid("owner", at)),
     })
 }

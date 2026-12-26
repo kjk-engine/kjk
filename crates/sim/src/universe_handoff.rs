@@ -697,6 +697,8 @@ fn check_at_rest(
             || state.plays_pazaak(body)
             || state.trades.contains_key(&id.0)
     });
+    let is_busy = is_busy
+        || (state.mods.trades.values()).any(|held| ids.iter().any(|id| held.trade.concerns(*id)));
     match is_busy {
         true => Err(Refused::Busy),
         false => Ok(()),

@@ -1576,6 +1576,7 @@ impl SimV7Host for WorldSimV7Host<'_> {
         if !self.components.descriptors()[table_idx]
             .size
             .matches_len(bytes.len())
+            || !self.components.takes(table_idx, SimId(entity_id))
         {
             return Err(SIM_ERR_INVALID_CMD);
         }

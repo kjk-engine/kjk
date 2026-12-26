@@ -425,6 +425,29 @@ Each component sets either `size = N` (fixed width, 1 to 64 bytes) or `max = N`
   lacks or resized a component logs a warning naming the mod and clears that
   section so play continues.
 
+### Entities that a component is for
+
+`on` says which kinds of entities can have a component:
+
+```toml
+[components.field]
+on = ["craft"]
+size = 8
+sync = "authority_only"
+```
+
+| Kind | Entities |
+|---|---|
+| `character` | players' characters, companions and creatures |
+| `craft` | vehicles, ships and stations |
+| `object` | everything else, such as doors, placeables and cargo capsules in space |
+
+A component without `on` can belong to all of them. The limits below count for each kind
+separately, so a component that is only for ships takes nothing from the limit of the
+characters. The game refuses a row for an entity of another kind. A mod can create a ship and
+write to it in the same step. The game then checks the row when the step ends, and it removes a
+wrong one and names the mod in the log.
+
 ### Places in component rows
 
 Each area that is loaded at the same time as others measures from its own
@@ -451,11 +474,14 @@ places = [8]
 
 ### Component bandwidth limits and design advice
 
-Profile mount and `kjk mod check` enforce per-character byte limits:
+Profile mount and `kjk mod check` enforce these limits for one character, one craft and one
+object:
 
-- At most 32 bytes per character of `all_peers` components for one mod.
-- At most 96 bytes per character of `all_peers` components across all mods in a profile.
-- At most 512 bytes per character of `authority_only` components across a profile.
+- One mod can declare at most 32 bytes of `all_peers` components.
+- All mods in a profile together can declare at most 96 bytes of `all_peers` components.
+- All mods in a profile together can declare at most 4,096 bytes of `authority_only` components.
+  Each mod can count on 512 bytes of them. When a profile needs more than 4,096 bytes, the error
+  names the mods that declare more than 512 bytes. `kjk mod check` warns about such a mod.
 
 Store **end timestamps** (`start_ms`, `end_ms`), not per-tick countdowns or
 counters, in `all_peers` components. Unchanged component bytes compress to a

@@ -720,6 +720,74 @@ used = "notes_use"
     notes.end(&format!("{hits} hits and an end"))
 }
 
+/// A script gives a ship a crew member without a body who repairs it, and takes them away again.
+fn crew_skills() -> Result<String, String> {
+    const HIRES: &str = r#"
+    object oShip = GetFirstVehicle();
+    Number("skill before", GetCrewSkill(oShip, "engineer"));
+    Number("skill of a gunner", GetCrewSkill(oShip, "gunner_top"));
+    SetCrewSkill(oShip, "engineer", 10);
+    SetCrewSkill(oShip, "gunner_top", 12);
+    SetCrewSkill(oShip, "pilot", 5);
+    SetCrewSkill(oShip, "engineer", 300);
+    "#;
+    const READS: &str = r#"
+    object oShip = GetFirstVehicle();
+    Number("skill", GetCrewSkill(oShip, "engineer"));
+    Number("skill of the gunner", GetCrewSkill(oShip, "gunner_top"));
+    "#;
+    const FIRES: &str = r#"
+    SetCrewSkill(GetFirstVehicle(), "engineer", -1);
+    "#;
+    let scripts = [("hires", HIRES), ("reads", READS), ("fires", FIRES)];
+    let level = level(BoxWorld::new(), vehicles()?, &scripts, Vec::new())?;
+    let mut fight = crate::turrets::aboard_of(Drive::in_level(level, true)?, 0, 0.0)?;
+    let own = fight.drive.craft;
+    let engine = InternId::of("engine");
+    crate::parts::change_of(&mut fight, own, |systems| {
+        part_of(systems, "engine", |part| part.integrity = 100);
+    })?;
+    let strength = |fight: &mut Fight| -> Result<u16, String> {
+        let state = orders::craft(&mut fight.drive, own)?;
+        let systems = state.systems.ok_or("no parts")?;
+        let part = (systems.parts.iter()).find(|part| part.hardpoint == engine);
+        part.map(|part| part.integrity).ok_or("no engine".into())
+    };
+    let mut notes = Notes::default();
+    fight.wait(5.0);
+    let alone = strength(&mut fight)?;
+    notes.same("nobody repairs", alone, 100);
+    fight.drive.script("hires")?;
+    notes.same(
+        "the skill before",
+        fight.drive.said("skill before"),
+        "-1".into(),
+    );
+    let gunner = fight.drive.said("skill of a gunner");
+    notes.same("the gunner before", gunner, "0".into());
+    let refused = fight.drive.log("crew_skill");
+    notes.same("a seat without work", refused.len(), 1);
+    let refused = fight.drive.log("SetCrewSkill:");
+    notes.same("a skill that is too high", refused.len(), 1);
+    fight.wait(5.0);
+    fight.drive.script("reads")?;
+    notes.same("the skill", fight.drive.said("skill"), "10".into());
+    let gunner = fight.drive.said("skill of the gunner");
+    notes.same("the skill of the gunner", gunner, "12".into());
+    let repaired = strength(&mut fight)?;
+    notes.same("the engineer repairs", repaired > alone + 100, true);
+    let kept = goes_on_in(&mut fight.drive, Command::default())?;
+    fight.drive.script("fires")?;
+    fight.wait(0.1);
+    let before = strength(&mut fight)?;
+    fight.wait(2.0);
+    notes.same("nobody repairs any more", strength(&mut fight)?, before);
+    notes.same("faults", fight.drive.faults(), Vec::new());
+    notes.end(&format!(
+        "with a skill of 10 the engine went from {alone}‰ to {repaired}‰ in 5 s, and a loaded game is {kept}"
+    ))
+}
+
 /// A script that calls every routine of the include once, with something of the right kind.
 fn calls_all() -> Result<String, String> {
     let mut body =
@@ -847,6 +915,7 @@ pub fn probes() -> Checks {
         ("scripts create and change vehicles", changes()),
         ("a script sends a creature to a seat", walks_to_seat()),
         ("scripts of vehicles' events", events_run()),
+        ("a script hires a crew member", crew_skills()),
         ("every routine for vehicles", calls_all()),
         ("scripts in a ship and in space", inside_and_in_space()),
     ]

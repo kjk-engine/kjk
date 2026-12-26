@@ -14,7 +14,7 @@ use kit as _;
 use mod_abi::interop::{
     Event, SCOPE_EVERYBODY, SCOPE_HOST, Value, interop, method, question, store,
 };
-use mod_abi::wasm::{NOTICE_SEAT_BROADCAST, RPC_ERR_UNKNOWN_METHOD};
+use mod_abi::wasm::{NOTICE_SEAT_BROADCAST, RPC_ERR_UNKNOWN_METHOD, SIM_ERR_NOT_FOUND};
 
 mod_abi::export_io_buffer!();
 mod_abi::export_service_buffer!();
@@ -104,6 +104,10 @@ fn all(event: &Event<'_>) -> Result<i64, i32> {
         check(store::remove_component(0, actor)?);
         check(store::component(0, actor, &mut row)?.is_none());
         store::set_component(0, actor, &[9, 0, 0, 0])?;
+        let permanent = interop::permanent_id(actor)?;
+        check(permanent != u64::from(actor) && interop::entity_of(permanent)? == actor);
+        // This is the number of nothing that can be in an area.
+        check(interop::entity_of(5) == Err(SIM_ERR_NOT_FOUND));
     }
     check(store::random()? != store::random()?);
     check(interop::has_service("probe.a@1") && !interop::has_service("probe.none@1"));

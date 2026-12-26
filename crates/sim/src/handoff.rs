@@ -9,6 +9,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use sim_core::campaign::Owner;
 use sim_core::{CellId, CraftPos, DetQuat, IdMarks, IdShare, SimId};
 use sim_world::SharedSections;
 
@@ -288,8 +289,8 @@ impl Handoff {
     }
 }
 
-/// What the campaign of a universe keeps of those who go: their things, their experience
-/// and their looks. What belongs to the whole party stays, such as its credits and what it
+/// What the campaign of a universe keeps of those who go: their things, their money, their
+/// experience and their looks. What belongs to the whole party stays, such as its credits and what it
 /// carries together.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Belongings {
@@ -330,8 +331,19 @@ impl Belongings {
             by_id!(careers);
             by_id!(unspent);
             by_id!(party.ai_styles);
+            by_id!(mods.made);
         }
         let goes = |id: u32| everybody.contains(&SimId(id));
+        // The credits of the party stay, but a player's own go along.
+        let players = &mut from.mods.players;
+        (to.mods.players).extend(players.extract_if(.., |_, player| goes(player.own)));
+        let purses = &mut from.mods.money;
+        let own = purses.extract_if(.., |purse, _| match purse.owner {
+            Owner::Holder(who) => everybody.contains(&who),
+            Owner::Character(who) => who.entity().is_some_and(|who| everybody.contains(&who)),
+            _ => false,
+        });
+        to.mods.money.extend(own);
         to.levelling = from.levelling.extract_if(.., |(id, _)| goes(*id)).collect();
         if campaign
             .personas
@@ -364,6 +376,15 @@ impl Belongings {
         to.unspent.extend(&self.scripts.unspent);
         (to.party.ai_styles).extend(&self.scripts.party.ai_styles);
         to.levelling.extend(self.scripts.levelling.iter().cloned());
+        let mods = &self.scripts.mods;
+        for (seat, player) in &mods.players {
+            let seat = seats.get(&Seat(*seat)).map_or(*seat, |seat| seat.0);
+            to.mods.players.insert(seat, *player);
+        }
+        for (purse, amount) in &mods.money {
+            to.mods.add(*purse, *amount);
+        }
+        to.mods.made.extend(mods.made.clone());
         if !self.personas.is_empty() {
             let all = Arc::make_mut(&mut campaign.personas);
             for own in &self.personas {

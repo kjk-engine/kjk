@@ -8,6 +8,7 @@
 //! Hot per-tick hooks (`on_tick`, `on_update`, `on_move_tick`, `on_damage`,
 //! `on_score`) are rejected at load time via `AST::iter_functions()`.
 
+mod binary;
 pub mod bridge;
 mod campaign;
 mod engine;
@@ -15,8 +16,10 @@ pub mod limits;
 mod live;
 pub mod module;
 
+pub use binary::{Binary, MOST_BINARY_BYTES};
 pub use bridge::{
-    ScriptRecordTable, ScriptRpcBridge, ScriptRpcOutcome, dynamic_to_kv, kv_to_dynamic,
+    BinaryRpcOutcome, ScriptRecordTable, ScriptRpcBridge, ScriptRpcOutcome, dynamic_to_kv,
+    kv_to_dynamic,
 };
 pub use limits::{
     ALLOWED_COLD_HOOKS, CALL_OPS_BUDGET, FORBIDDEN_HOT_HOOKS, MAX_ARRAY_SIZE, MAX_CALL_LEVELS,

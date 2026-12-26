@@ -8,10 +8,10 @@
 
 use mod_abi::interop::{
     FUEL_CHANGE, FUEL_READ, FUEL_SERVICE, IMPORT_COMP_GET, IMPORT_COMP_REMOVE, IMPORT_COMP_SET,
-    IMPORT_EMIT_EVENT, IMPORT_EMIT_NOTICE, IMPORT_KV_GET, IMPORT_KV_READ_EXPORTED,
-    IMPORT_KV_REMOVE, IMPORT_KV_SET, IMPORT_RNG_U32, IMPORT_SERVICE_CALL, IMPORT_SERVICE_HAS,
-    INTEROP_MODULE, MOST_VALUE_BYTES, SCOPE_EVERYBODY, SCOPE_HOST, SERVICE_STATUS, STORE_MODULE,
-    Value,
+    IMPORT_EMIT_EVENT, IMPORT_EMIT_NOTICE, IMPORT_ENTITY_OF, IMPORT_KV_GET,
+    IMPORT_KV_READ_EXPORTED, IMPORT_KV_REMOVE, IMPORT_KV_SET, IMPORT_PERMANENT_ID, IMPORT_RNG_U32,
+    IMPORT_SERVICE_CALL, IMPORT_SERVICE_HAS, INTEROP_MODULE, MOST_VALUE_BYTES, SCOPE_EVERYBODY,
+    SCOPE_HOST, SERVICE_STATUS, STORE_MODULE, Value,
 };
 use mod_abi::wasm::{
     MAX_MOD_NOTICE_PAYLOAD, MAX_SERVICE_PAYLOAD_BYTES, NOTICE_SEAT_BROADCAST,
@@ -19,11 +19,11 @@ use mod_abi::wasm::{
     SIM_ERR_LIMIT, SIM_ERR_NOT_FOUND, SIM_ERR_PERMISSION, SIM_ERR_UNAVAILABLE,
 };
 use mod_abi::{MAX_VAR_COMPONENT_BYTES, NO_ID};
-use sim_core::SimId;
 use sim_core::cold_cx::{
     ColdCx, KvError, KvSync, KvValue, MAX_EVENT_PAYLOAD_BYTES, MAX_EVENT_TOPIC_BYTES,
     MAX_KV_KEY_BYTES,
 };
+use sim_core::{SimId, UniverseId};
 use wasmparser::ValType;
 use wasmtime::{Caller, Linker, Store};
 
@@ -199,9 +199,10 @@ fn component(index: i32) -> Result<u16, i32> {
 }
 
 const I: ValType = ValType::I32;
+const L: ValType = ValType::I64;
 
 /// Every function of this file with its parameters. All of them give an `i32`.
-pub(crate) const IMPORTS: [(&str, &str, &[ValType]); 12] = [
+pub(crate) const IMPORTS: [(&str, &str, &[ValType]); 14] = [
     (STORE_MODULE, IMPORT_KV_GET, &[I; 5]),
     (STORE_MODULE, IMPORT_KV_SET, &[I; 5]),
     (STORE_MODULE, IMPORT_KV_REMOVE, &[I; 3]),
@@ -214,6 +215,8 @@ pub(crate) const IMPORTS: [(&str, &str, &[ValType]); 12] = [
     (INTEROP_MODULE, IMPORT_SERVICE_CALL, &[I; 7]),
     (INTEROP_MODULE, IMPORT_EMIT_EVENT, &[I; 6]),
     (INTEROP_MODULE, IMPORT_EMIT_NOTICE, &[I; 4]),
+    (INTEROP_MODULE, IMPORT_PERMANENT_ID, &[I; 2]),
+    (INTEROP_MODULE, IMPORT_ENTITY_OF, &[L, I]),
 ];
 
 pub(crate) type C<'a> = Caller<'a, Limits>;
@@ -451,6 +454,30 @@ fn interop(linker: &mut Linker<Limits>) -> wasmtime::Result<()> {
                         .map_err(|_| SIM_ERR_PERMISSION)
                 })
                 .ok_or(SIM_ERR_UNAVAILABLE)??;
+                Ok(0)
+            })
+        },
+    )?;
+    linker.func_wrap(
+        INTEROP_MODULE,
+        IMPORT_PERMANENT_ID,
+        |mut caller: C<'_>, id: i32, out: i32| {
+            answer(&mut caller, FUEL_READ, |caller| {
+                let permanent = UniverseId::of(SimId(id as u32));
+                permanent.entity().ok_or(SIM_ERR_NOT_FOUND)?;
+                write(caller, out, 8, &permanent.0.to_le_bytes())?;
+                Ok(0)
+            })
+        },
+    )?;
+    linker.func_wrap(
+        INTEROP_MODULE,
+        IMPORT_ENTITY_OF,
+        |mut caller: C<'_>, permanent: i64, out: i32| {
+            answer(&mut caller, FUEL_READ, |caller| {
+                let id = UniverseId(permanent as u64).entity();
+                let SimId(id) = id.ok_or(SIM_ERR_NOT_FOUND)?;
+                write(caller, out, 4, &id.to_le_bytes())?;
                 Ok(0)
             })
         },

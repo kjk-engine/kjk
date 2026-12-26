@@ -74,6 +74,8 @@ pub const IMPORT_REMOVE_CRAFT: &str = "remove_craft";
 pub const IMPORT_SEAT_CHARACTER: &str = "seat_character";
 /// `unseat_character(who) -> 0`
 pub const IMPORT_UNSEAT_CHARACTER: &str = "unseat_character";
+/// `set_crew_skill(craft, seat: i64, skill) -> 0`
+pub const IMPORT_SET_CREW_SKILL: &str = "set_crew_skill";
 /// `dock_craft(craft) -> 0`
 pub const IMPORT_DOCK_CRAFT: &str = "dock_craft";
 /// `undock_craft(craft) -> 0`
@@ -286,7 +288,8 @@ pub mod seat_state {
     pub const STEERS: u32 = 1 << 0;
     /// A player plays the character who sits here.
     pub const PLAYER: u32 = 1 << 1;
-    /// The guns of this seat have an AI gunner while nobody sits here.
+    /// A crew member without a body fires the guns of this seat or repairs from it while nobody
+    /// sits here.
     pub const CREW: u32 = 1 << 2;
 }
 
@@ -596,6 +599,11 @@ pub struct SeatFacts {
     pub occupant: u32,
     /// Bits of [`seat_state`].
     pub state: u32,
+    /// How good the crew member without a body is, when [`seat_state::CREW`] is set. It counts
+    /// like points of Dexterity modifier and Awareness of a gunner, or like ranks in Repair of an
+    /// engineer.
+    pub crew_skill: u32,
+    pub unused: u32,
 }
 
 /// What the sensors of a vehicle know of another one.
@@ -773,6 +781,8 @@ pub mod vehicle {
         fn seat_raw(who: u32, craft: u32, seat: u64) -> i32;
         #[link_name = "unseat_character"]
         fn unseat_raw(who: u32) -> i32;
+        #[link_name = "set_crew_skill"]
+        fn crew_raw(craft: u32, seat: u64, skill: i32) -> i32;
         #[link_name = "dock_craft"]
         fn dock_raw(craft: u32) -> i32;
         #[link_name = "undock_craft"]
@@ -907,6 +917,14 @@ pub mod vehicle {
     pub fn unseat(who: u32) -> bool {
         // SAFETY: as in `change_hull`.
         unsafe { unseat_raw(who) == 0 }
+    }
+
+    /// Says how good the crew member without a body in the seat with this name is, from 0 to 255.
+    /// -1 stands for what the record of the seat says. A seat without such a crew member gets one,
+    /// when it has guns that the pilot does not fire or when somebody there can repair.
+    pub fn set_crew_skill(craft: u32, seat: u64, skill: i32) -> bool {
+        // SAFETY: as in `change_hull`.
+        unsafe { crew_raw(craft, seat, skill) == 0 }
     }
 
     /// Asks for a dock port as the pilot's key does. A port within reach takes the vehicle.

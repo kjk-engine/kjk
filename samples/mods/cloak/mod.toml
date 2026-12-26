@@ -27,6 +27,7 @@ every_ms = 200
 # A ship has this component while its field is up. It holds the time until which the field
 # flickers, in milliseconds of the simulation.
 [components.field]
+on = ["craft"]
 size = 8
 sync = "authority_only"
 

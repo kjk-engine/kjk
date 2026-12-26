@@ -28,8 +28,8 @@ use std::sync::Arc;
 use sim::hooks::HookKey;
 use sim::hooks::{
     ComponentDescriptor, ComponentLifetime, ComponentMirrorRule, ComponentPlaces, ComponentSize,
-    ComponentSync, Hooks, ModHooks, ModInputRange, ModSettingDefault, ModeCaps, SimModeSpec,
-    SimSettingValue,
+    ComponentSync, EntityKind, EntityKinds, Hooks, ModHooks, ModInputRange, ModSettingDefault,
+    ModeCaps, SimModeSpec, SimSettingValue,
 };
 
 use crate::mod_scripts::{CompiledInterop, Interop};
@@ -99,6 +99,9 @@ pub struct ModInputs {
     /// Declared `[components.<id>].places` values, by the same keys. A
     /// component without an entry does not say where its rows store places.
     pub component_places: std::collections::BTreeMap<(u32, u16), ComponentPlaces>,
+    /// The kinds of entities that a component can belong to, by the same keys. A component
+    /// without an entry can belong to every entity.
+    pub component_kinds: std::collections::BTreeMap<(u32, u16), EntityKinds>,
 }
 
 impl ModInputs {
@@ -598,6 +601,7 @@ pub fn resolve_inputs_with_indices(
         sim_modes,
         component_lifetimes,
         component_places: resolve_component_places(solved, sim_indices),
+        component_kinds: resolve_component_kinds(solved, sim_indices),
     })
 }
 
@@ -662,12 +666,17 @@ pub fn resolve_sim_modes(
     Ok(specs.into_iter().map(|(spec, _)| spec).collect())
 }
 
-/// Maximum `all_peers` component bytes per character for any single mod (Phase 2B.4).
+/// The most bytes of `all_peers` components that one mod can declare for one kind of entity.
 pub const MAX_MOD_ALL_PEERS_BYTES_PER_ENTITY: usize = 32;
-/// Maximum `all_peers` component bytes per character across all mods in a profile (Phase 2B.4).
+/// The most bytes of `all_peers` components that all mods of a profile together can declare for
+/// one kind of entity.
 pub const MAX_TOTAL_ALL_PEERS_BYTES_PER_ENTITY: usize = 96;
-/// Maximum `authority_only` component bytes per character across a profile (Phase 2B.4).
-pub const MAX_AUTHORITY_ONLY_BYTES_PER_ENTITY: usize = 512;
+/// The most bytes of `authority_only` components that all mods of a profile together can declare
+/// for one kind of entity.
+pub const MAX_AUTHORITY_ONLY_BYTES_PER_ENTITY: usize = 4_096;
+/// How many of those bytes each mod can count on. When a profile needs too many bytes, only the
+/// mods that declare more than this have to become smaller.
+pub const GUARANTEED_AUTHORITY_ONLY_BYTES_PER_MOD: usize = 512;
 
 /// Resolves all `[components.<id>].mirror` rules of `solved` in load order
 /// (PR 4.2 `Stage::ModMirror`), reusing precomputed `sim_indices`.
@@ -746,6 +755,33 @@ fn resolve_component_places(
     places
 }
 
+/// The `[components.<id>].on` declarations across `solved` that leave out some kind of
+/// entity, by `(sim_mod_index, local_index)`.
+fn resolve_component_kinds(
+    solved: &[record::SolvedMod],
+    sim_indices: &[(u32, usize)],
+) -> std::collections::BTreeMap<(u32, u16), EntityKinds> {
+    let mut all = std::collections::BTreeMap::new();
+    for &(load_index, pos) in sim_indices {
+        for (local_index, spec) in (0u16..).zip(&solved[pos].manifest.components) {
+            let kinds = kinds_of(spec);
+            if !kinds.is_all() {
+                all.insert((load_index, local_index), kinds);
+            }
+        }
+    }
+    all
+}
+
+fn kinds_of(spec: &record::ModComponentSpec) -> EntityKinds {
+    let kind = |kind: &record::ModComponentKind| match kind {
+        record::ModComponentKind::Character => EntityKind::Character,
+        record::ModComponentKind::Craft => EntityKind::Craft,
+        record::ModComponentKind::Object => EntityKind::Object,
+    };
+    spec.on.iter().map(kind).collect()
+}
+
 /// Resolves all `[components.<id>]` declarations of `solved` in load order and
 /// declaration order, enforcing per-mod and total per-character byte limits
 /// (Phase 2B.3 / 2B.4).
@@ -763,82 +799,117 @@ pub fn resolve_components_with_indices(
     sim_indices: &[(u32, usize)],
 ) -> Result<Vec<ComponentDescriptor>, String> {
     let mut out = Vec::new();
-    let mut total_all_peers: usize = 0;
-    let mut total_authority: usize = 0;
-    let mut all_peers_by_mod: Vec<(String, usize)> = Vec::new();
-    let mut authority_by_mod: Vec<(String, usize)> = Vec::new();
-
+    let mut declared = Vec::new();
     for &(load_index, pos) in sim_indices {
-        let solved_mod = &solved[pos];
-        let mut mod_all_peers: usize = 0;
-        let mut mod_authority: usize = 0;
-        for (local_index, spec) in (0u16..).zip(&solved_mod.manifest.components) {
-            let size = match spec.size {
-                record::ModComponentSize::Fixed(n) => ComponentSize::Fixed(n),
-                record::ModComponentSize::Variable(n) => ComponentSize::Variable(n),
-            };
-            let sync = match spec.sync {
-                record::ModComponentSync::AllPeers => {
-                    mod_all_peers += size.max_bytes();
-                    ComponentSync::AllPeers
-                }
-                record::ModComponentSync::AuthorityOnly => {
-                    mod_authority += size.max_bytes();
-                    ComponentSync::AuthorityOnly
-                }
-            };
+        let manifest = &solved[pos].manifest;
+        for (local_index, spec) in (0u16..).zip(&manifest.components) {
             out.push(ComponentDescriptor {
-                mod_id: solved_mod.manifest.id.clone(),
+                mod_id: manifest.id.clone(),
                 component_id: spec.id.clone(),
-                size,
-                sync,
+                size: match spec.size {
+                    record::ModComponentSize::Fixed(n) => ComponentSize::Fixed(n),
+                    record::ModComponentSize::Variable(n) => ComponentSize::Variable(n),
+                },
+                sync: match spec.sync {
+                    record::ModComponentSync::AllPeers => ComponentSync::AllPeers,
+                    record::ModComponentSync::AuthorityOnly => ComponentSync::AuthorityOnly,
+                },
                 mod_index: load_index,
                 local_index,
             });
         }
-        if mod_all_peers > MAX_MOD_ALL_PEERS_BYTES_PER_ENTITY {
-            return Err(format!(
-                "The mod {} declares {} bytes per character of `all_peers` components, which exceeds the per-mod limit of {} bytes per character.",
-                solved_mod.manifest.id, mod_all_peers, MAX_MOD_ALL_PEERS_BYTES_PER_ENTITY
-            ));
-        }
-        if mod_authority > MAX_AUTHORITY_ONLY_BYTES_PER_ENTITY {
-            return Err(format!(
-                "The mod {} declares {} bytes per character of `authority_only` components, which exceeds the limit of {} bytes per character.",
-                solved_mod.manifest.id, mod_authority, MAX_AUTHORITY_ONLY_BYTES_PER_ENTITY
-            ));
-        }
-        if mod_all_peers > 0 {
-            all_peers_by_mod.push((solved_mod.manifest.id.clone(), mod_all_peers));
-            total_all_peers += mod_all_peers;
-        }
-        if mod_authority > 0 {
-            authority_by_mod.push((solved_mod.manifest.id.clone(), mod_authority));
-            total_authority += mod_authority;
-        }
+        declared.push((manifest.id.as_str(), manifest.components.as_slice()));
     }
-
-    if total_all_peers > MAX_TOTAL_ALL_PEERS_BYTES_PER_ENTITY {
-        let list = all_peers_by_mod
-            .iter()
-            .map(|(id, bytes)| format!("{id} ({bytes} B)"))
-            .collect::<Vec<_>>()
-            .join(", ");
-        return Err(format!(
-            "The profile's mods declare {total_all_peers} bytes per character of `all_peers` components, which exceeds the total limit of {MAX_TOTAL_ALL_PEERS_BYTES_PER_ENTITY} bytes per character: {list}."
-        ));
-    }
-    if total_authority > MAX_AUTHORITY_ONLY_BYTES_PER_ENTITY {
-        let list = authority_by_mod
-            .iter()
-            .map(|(id, bytes)| format!("{id} ({bytes} B)"))
-            .collect::<Vec<_>>()
-            .join(", ");
-        return Err(format!(
-            "The profile's mods declare {total_authority} bytes per character of `authority_only` components, which exceeds the total limit of {MAX_AUTHORITY_ONLY_BYTES_PER_ENTITY} bytes per character: {list}."
-        ));
+    for kind in EntityKind::ALL {
+        component_limits(&declared, kind)?;
     }
     Ok(out)
+}
+
+/// Checks how many bytes the mods declare for one entity of `kind`. Each mod comes with its
+/// components.
+fn component_limits(
+    mods: &[(&str, &[record::ModComponentSpec])],
+    kind: EntityKind,
+) -> Result<(), String> {
+    let bytes_of = |sync: record::ModComponentSync| -> Vec<(&str, usize)> {
+        let of_mod = |specs: &[record::ModComponentSpec]| {
+            let counted = specs
+                .iter()
+                .filter(|spec| spec.sync == sync && kinds_of(spec).has(kind));
+            counted.map(record::ModComponentSpec::most_bytes).sum()
+        };
+        let all = mods.iter().map(|(id, specs)| (*id, of_mod(specs)));
+        all.filter(|(_, bytes)| *bytes > 0).collect()
+    };
+    let total = |of: &[(&str, usize)]| of.iter().map(|(_, bytes)| bytes).sum::<usize>();
+    let named = |of: &[(&str, usize)]| {
+        let names = of.iter().map(|(id, bytes)| format!("{id} ({bytes} bytes)"));
+        names.collect::<Vec<_>>().join(", ")
+    };
+    let entities = kind.plural();
+
+    let synced = bytes_of(record::ModComponentSync::AllPeers);
+    if let Some((id, bytes)) =
+        (synced.iter()).find(|(_, bytes)| *bytes > MAX_MOD_ALL_PEERS_BYTES_PER_ENTITY)
+    {
+        return Err(format!(
+            "The mod {id} declares {bytes} bytes of `all_peers` components for {entities}. One mod can have at most {MAX_MOD_ALL_PEERS_BYTES_PER_ENTITY} bytes."
+        ));
+    }
+    if total(&synced) > MAX_TOTAL_ALL_PEERS_BYTES_PER_ENTITY {
+        return Err(format!(
+            "The mods declare {} bytes of `all_peers` components for {entities}. All mods together can have at most {MAX_TOTAL_ALL_PEERS_BYTES_PER_ENTITY} bytes. These mods declare them: {}.",
+            total(&synced),
+            named(&synced),
+        ));
+    }
+
+    let kept = bytes_of(record::ModComponentSync::AuthorityOnly);
+    if total(&kept) <= MAX_AUTHORITY_ONLY_BYTES_PER_ENTITY {
+        return Ok(());
+    }
+    let mut large = kept.clone();
+    large.retain(|(_, bytes)| *bytes > GUARANTEED_AUTHORITY_ONLY_BYTES_PER_MOD);
+    let advice = match large.as_slice() {
+        [] => format!(
+            "Each of them stays within the {GUARANTEED_AUTHORITY_ONLY_BYTES_PER_MOD} bytes of a mod, so the profile has too many mods with such components: {}.",
+            named(&kept),
+        ),
+        large => format!(
+            "These mods declare more than the {GUARANTEED_AUTHORITY_ONLY_BYTES_PER_MOD} bytes that every mod can count on, so turn one of them off or make its components smaller: {}.",
+            named(large),
+        ),
+    };
+    Err(format!(
+        "The mods declare {} bytes of `authority_only` components for {entities}. All mods together can have at most {MAX_AUTHORITY_ONLY_BYTES_PER_ENTITY} bytes. {advice}",
+        total(&kept),
+    ))
+}
+
+/// What `kjk mod check` says about a mod whose components can keep it from loading beside other
+/// mods.
+pub fn component_warnings(manifest: &record::ModManifest) -> Vec<String> {
+    let bytes_for = |kind: EntityKind| {
+        let counted = (manifest.components.iter()).filter(|spec| {
+            spec.sync == record::ModComponentSync::AuthorityOnly && kinds_of(spec).has(kind)
+        });
+        counted
+            .map(record::ModComponentSpec::most_bytes)
+            .sum::<usize>()
+    };
+    let large = EntityKind::ALL.map(|kind| (kind, bytes_for(kind)));
+    let large = large.into_iter();
+    large
+        .filter(|(_, bytes)| *bytes > GUARANTEED_AUTHORITY_ONLY_BYTES_PER_MOD)
+        .map(|(kind, bytes)| {
+            format!(
+                "{}: the `authority_only` components for {} have {bytes} bytes. A mod can count on {GUARANTEED_AUTHORITY_ONLY_BYTES_PER_MOD} bytes. A profile with other large mods can refuse this one",
+                manifest.id,
+                kind.plural(),
+            )
+        })
+        .collect()
 }
 
 /// BLAKE3 digest over the profile's component schema so co-op peers agree on
@@ -1060,6 +1131,7 @@ pub struct ProfileMods {
     components: Vec<ComponentDescriptor>,
     component_lifetimes: std::collections::BTreeMap<(u32, u16), ComponentLifetime>,
     component_places: std::collections::BTreeMap<(u32, u16), ComponentPlaces>,
+    component_kinds: std::collections::BTreeMap<(u32, u16), EntityKinds>,
     mirrors: Vec<ComponentMirrorRule>,
     kv_specs: Vec<sim::KvNamespaceSpec>,
     mod_records: Vec<sim::SavedModRecord>,
@@ -1535,6 +1607,7 @@ pub fn hooks_of_full_with_mirrors(
     let sim_modes = inputs.sim_modes.clone();
     let component_lifetimes = inputs.component_lifetimes.clone();
     let component_places = inputs.component_places.clone();
+    let component_kinds = inputs.component_kinds.clone();
     let components = components.to_vec();
     let mirrors = mirrors.to_vec();
     let mut mod_ids = std::collections::BTreeMap::new();
@@ -1579,6 +1652,7 @@ pub fn hooks_of_full_with_mirrors(
                 components,
                 component_lifetimes,
                 component_places,
+                component_kinds,
                 mirrors,
                 kv_specs: Vec::new(),
                 mod_records: Vec::new(),
@@ -1613,6 +1687,7 @@ pub fn hooks_of_full_with_mirrors(
             components,
             component_lifetimes,
             component_places,
+            component_kinds,
             mirrors,
             kv_specs: Vec::new(),
             mod_records: Vec::new(),
@@ -1639,6 +1714,7 @@ pub fn hooks_of_full_with_mirrors(
                 components,
                 component_lifetimes,
                 component_places,
+                component_kinds,
                 mirrors,
                 kv_specs: Vec::new(),
                 mod_records: Vec::new(),
@@ -1788,6 +1864,7 @@ impl ModHooks for ProfileMods {
             components: self.components.clone(),
             component_lifetimes: self.component_lifetimes.clone(),
             component_places: self.component_places.clone(),
+            component_kinds: self.component_kinds.clone(),
             mirrors: self.mirrors.clone(),
             kv_specs: self.kv_specs.clone(),
             mod_records: self.mod_records.clone(),

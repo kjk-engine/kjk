@@ -200,6 +200,7 @@ fn crafts() -> (CraftState, impl Fn(crate::SimId) -> CraftState) {
                 prey: Some(crate::SimId(41)),
                 error: [-6, 15],
                 player: sim_world::craft::Presence::Away(400),
+                crew_skill: Some(7),
             }])),
             systems: Some(CraftSystems {
                 parts: vec![part],
