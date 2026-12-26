@@ -83,6 +83,10 @@ furniture, such as a dead corner. People who pass keep out of closed ground. A
 person whose place is inside it leaves the way at the nearest point and walks
 straight to the place. The place needs no `steps` for that.
 
+Some of the game's rooms have a floor that goes on behind a rail or a post, and
+people would walk through it. Close that floor too. `tools/living/through.py`
+finds the people who did this in a run (see "Looking at it").
+
 People walk round each other. A person looks at everybody who stands on the way
 to the place, and at everybody who is going to cross it in the next 2.5 seconds.
 The person passes at the side where there is room, and comes back to the way
@@ -375,7 +379,11 @@ see whether each day makes sense.
 export KJK_MOTION_TRACE=$(python3 tools/living/watch.py MOD 301nar --who)
 kjk playthrough tsl 301nar "wait 900s" --goal-seconds 9000 --profile my.toml
 python3 tools/living/watch.py MOD 301nar kjk-artifacts/runs/<run>/motion.txt
+python3 tools/living/through.py ROOMS 301nar.txt 9.667 kjk-artifacts/runs/<run>/motion.txt
 ```
+
+`tools/living/through.py` reads the same trace. It lists everybody who walked
+through a rail, a post or another thing that the game's own rooms draw.
 
 The same command shows how people react, also without pictures. The goals `to TAG`
 and `bash TAG` have the player walk up to a resident and strike them. The option

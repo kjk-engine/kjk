@@ -197,7 +197,7 @@ def main():
     area = load(os.path.join(mod, "living", f"{module}.toml"))
     people = [resident["template"] for resident in area["resident"]]
     if rest == ["--who"]:
-        print(",".join(dict.fromkeys(people + [native["tag"] for native in area.get("native", [])])))
+        print(",".join(dict.fromkeys(people + [native["tag"].lower() for native in area.get("native", [])])))
         return
     names = clip_names(os.path.join(mod, "living", "clips.bin"))
     floor = area["place"][0]["at"][2]

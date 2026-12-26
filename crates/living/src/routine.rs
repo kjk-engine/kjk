@@ -1577,6 +1577,19 @@ impl Day<'_> {
             let body = self.body(actor);
             (body.at, body.speed == [0.0, 0.0], body.ahead[0].is_some())
         };
+        if person.doing == Doing::Settle {
+            if self.now >= person.until || goes || self.body(actor).way(person.to).0 <= THERE {
+                return self.stand(actor, [0.2, 0.5]);
+            }
+            return self.order(actor, step(person.to, false));
+        }
+        if stops
+            && self.looks_now(actor)
+            && !goes
+            && let Some(to) = self.out_of_talk(actor)
+        {
+            return self.steps_to(actor, to);
+        }
         if person.doing != Doing::Stay {
             if self.turns_first(actor) {
                 return;
@@ -1608,6 +1621,31 @@ impl Day<'_> {
                 None => self.stand(actor, STROLLS),
             }
         }
+    }
+
+    /// Where `actor` goes who has stopped beside others who talk: nobody
+    /// stands about in the middle of somebody else's conversation.
+    fn out_of_talk(&self, actor: usize) -> Option<math::Vec3> {
+        /// Nearer (metres) than this to the line between them is beside them.
+        const BESIDE: f32 = 2.0;
+        const STEPS: [f32; 4] = [1.7, 2.4, 3.2, 4.0];
+        const ROUND: [f32; 9] = [0.0, 25.0, -25.0, 50.0, -50.0, 75.0, -75.0, 100.0, -100.0];
+        /// How much room (metres) there is to the next who stands there.
+        const ROOM: f32 = 0.95;
+        let from = self.body(actor).at_floor();
+        let lines = self.talk_lines(actor);
+        let gap = |point: math::Vec3, &[a, b]: &[math::Vec3; 2]| off_leg(a, b, point);
+        let nearest = (lines.iter()).min_by(|a, b| gap(from, a).total_cmp(&gap(from, b)));
+        let [a, b] = nearest.filter(|line| gap(from, line) < BESIDE)?;
+        let [x, y] = [0, 1].map(|axis| from[axis] - (a[axis] + b[axis]) / 2.0);
+        round_from(from, math::atan2_deg(y, x), &STEPS, &ROUND)
+            .map(|(point, _)| point)
+            .find(|&point| {
+                lines.iter().all(|line| gap(point, line) >= BESIDE)
+                    && self.on_ways(point)
+                    && self.straight(from, point)
+                    && self.has_room(actor, point, ROOM)
+            })
     }
 
     /// Whoever sets out on a stroll turns to the way first, with steps as
