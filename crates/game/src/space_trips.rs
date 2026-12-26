@@ -8,6 +8,9 @@ use sim::travel::Travel;
 use sim::{InGalaxy, InternId, Level};
 use space_api::{Place, PlaceKind, Spot, UniverseCatalog};
 
+/// So many star systems are offered for a jump. A galaxy that a generator makes has thousands.
+const JUMPS: usize = 20;
+
 /// The orders that the pilot can choose from in the level `level`, in the order in which the
 /// keys go through them. `place` is where the ship is in the galaxy, and `travel` how it
 /// travels now.
@@ -15,8 +18,9 @@ use space_api::{Place, PlaceKind, Spot, UniverseCatalog};
 /// - A ship that prepares for a flight or flies fast can stop.
 /// - A ship in an area can take off.
 /// - A ship in a star system can land on the nearest body or station, fly fast to every place
-///   of the system, the nearest one first, or straight ahead, and jump along the lanes.
-/// - A ship between the stars can jump to every star system.
+///   of the system, the nearest one first, or straight ahead.
+/// - A ship in space can jump to the nearest [`JUMPS`] other star systems, the nearest one
+///   first.
 pub fn choices(level: &Level, place: &InGalaxy, travel: Option<&Travel>) -> Vec<TravelOrder> {
     let stars = level.universe();
     match travel {
@@ -34,25 +38,40 @@ pub fn choices(level: &Level, place: &InGalaxy, travel: Option<&Travel>) -> Vec<
             let nearest = near.first().copied();
             let sites = nearest.into_iter().flat_map(|near| stars.sites_of(near));
             let lands = sites.filter(|site| !site.record.landings.is_empty());
-            let lanes = stars.lanes_from(system).map(|(_, to)| to);
             (lands.map(|site| Goal::Land(site.id)))
                 .chain(near.iter().map(|to| Goal::Cruise(Some(*to))))
                 .chain([Goal::Cruise(None)])
-                .chain(jumps(stars, lanes))
                 .collect()
         }
-        Some(Spot::Between(_)) => jumps(stars, stars.systems().map(|system| system.id)).collect(),
+        Some(Spot::Between(_)) => Vec::new(),
     };
-    goals.into_iter().map(TravelOrder::Go).collect()
+    let jumps = place.spot.into_iter().flat_map(|from| jumps(stars, from));
+    goals
+        .into_iter()
+        .chain(jumps)
+        .map(TravelOrder::Go)
+        .collect()
 }
 
-fn jumps(
-    stars: &UniverseCatalog,
-    systems: impl Iterator<Item = InternId>,
-) -> impl Iterator<Item = Goal> {
-    systems
-        .filter_map(|to| stars.arrival_at(to))
-        .map(Goal::Jump)
+/// The jumps to other star systems from `from`.
+fn jumps(stars: &UniverseCatalog, from: Spot) -> Vec<Goal> {
+    let Some(at) = from.galaxy_km(stars) else {
+        return Vec::new();
+    };
+    let own = match from {
+        Spot::In { system, .. } => Some(system),
+        Spot::Between(_) => None,
+    };
+    let mut systems: Vec<(f64, InternId)> = (stars.systems())
+        .filter(|system| Some(system.id) != own)
+        .filter_map(|system| {
+            let far = distance(at, system.record.galaxy_km);
+            Some((far, stars.arrival_at(system.id)?))
+        })
+        .collect();
+    systems.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    let nearest = systems.into_iter().take(JUMPS);
+    nearest.map(|(_, to)| Goal::Jump(to)).collect()
 }
 
 /// The places of `system` that a ship can fly to, the nearest to `at_mm` first.
@@ -70,19 +89,22 @@ fn nearest_first(
         .filter(is_goal)
         .filter_map(|place| {
             let there = stars.place_mm(place.id, galaxy_ms)?;
-            let way: [f64; 3] = std::array::from_fn(|axis| there[axis] as f64 - at_mm[axis] as f64);
             // From the surface, so that a moon does not count as nearer than the planet
             // over whose ground the ship flies.
             let surface = match place.kind {
                 PlaceKind::Body(_) => stars.radius_mm(place.id) as f64,
                 PlaceKind::Station | PlaceKind::Poi => 0.0,
             };
-            let far = way.iter().map(|part| part * part).sum::<f64>().sqrt();
-            Some((far - surface, place.id))
+            Some((distance(there, at_mm) - surface, place.id))
         })
         .collect();
     places.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
     places.into_iter().map(|(_, id)| id).collect()
+}
+
+fn distance(from: [i64; 3], to: [i64; 3]) -> f64 {
+    let way = from.iter().zip(&to).map(|(a, b)| *a as f64 - *b as f64);
+    way.map(|part| part * part).sum::<f64>().sqrt()
 }
 
 /// The next choice in the direction `step`. Before the first one and after the last one the

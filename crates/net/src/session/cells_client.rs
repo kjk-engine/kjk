@@ -457,7 +457,7 @@ impl CellClient {
             cells: ClientCells::default(),
             switched: false,
             seat: None,
-            token: None,
+            token: reconnect,
             moved: None,
             loads: Loads::After(0),
             rings: Rings::GAME,

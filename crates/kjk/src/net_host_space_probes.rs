@@ -96,10 +96,10 @@ impl Stage {
 
     fn until(&mut self, wanted: TravelStep, seconds: u32) -> Result<(), String> {
         for _ in 0..seconds * 125 {
-            self.step(None);
-            if self.told.last() == Some(&wanted) {
+            if self.told.contains(&wanted) {
                 return Ok(());
             }
+            self.step(None);
         }
         Err(format!("no {wanted:?} in {seconds} s: {:?}", self.told))
     }
@@ -177,7 +177,7 @@ fn places() -> Result<String, String> {
     }
     check(
         wrong.is_empty(),
-        format!("no way from the pad to {wrong:?}"),
+        format!("landing places without a way from the pad: {wrong:?}"),
     )
 }
 

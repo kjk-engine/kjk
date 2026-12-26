@@ -51,6 +51,8 @@ fn acts_in_a_break(probes: &mut Probes) {
             let waiting = [rig.server.waiting().len(), rig.host.waiting()];
             most = [0, 1].map(|at| most[at].max(waiting[at]));
         }
+        // A lost packet makes the actions of the last round late.
+        rig.run(0.5);
         let ticks = rig.host.tick() - before;
         rig.guests[1].client.send(&Message::Action(Action::Resume));
         rig.wait_for("everybody goes on", |rig| {

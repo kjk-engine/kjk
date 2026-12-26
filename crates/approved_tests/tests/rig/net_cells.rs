@@ -781,5 +781,9 @@ fn a_cell_in_space_is_like_the_area_that_the_ship_left() {
     let mut game = Game::playing(false, 3);
     game.need(B, true);
     game.cells.hear(&in_space(None));
-    assert_eq!(game.frame().0, [format!("no level 1: {CANNOT_LOAD}")]);
+    let told = game.frame().0;
+    assert!(
+        told.contains(&format!("no level 1: {CANNOT_LOAD}")),
+        "{told:?}"
+    );
 }

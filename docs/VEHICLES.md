@@ -76,8 +76,8 @@ While nothing is chosen, this key still switches the leader.
 
 - A ship in the area can take off. It comes out in open space beside the station.
 - A ship in space can land at the nearest planet or station. It can fly fast to every planet,
-  moon and station of the star system, or straight ahead. It can jump to every star system to
-  which a lane leads.
+  moon and station of the star system, or straight ahead. It can jump to
+  the 20 nearest star systems.
 - A ship that prepares for a journey or flies fast can stop.
 
 When the ship cannot go there, the player reads why. For example, a ship has to fly away from
