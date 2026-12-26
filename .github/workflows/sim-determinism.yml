@@ -2,10 +2,11 @@ name: sim-determinism
 
 # Cross-architecture determinism check between x86_64 (Linux) and arm64 (Linux
 # and Apple Silicon macOS). Runs the synthetic sim-input golden tests, the
-# pinned simulation determinism suite and the voyage of a ship
-# (`vehicle_probes::voyage`) on all three and diffs every digest line by line so
-# float, SIMD, or libm drift across architectures fails before merge. A host
-# without a window can run on arm64 Linux, so that one is checked too.
+# pinned simulation determinism suite, the voyage of a ship
+# (`vehicle_probes::voyage`) and `space_lab` on all three and diffs every
+# digest line by line so float, SIMD, or libm drift across architectures fails
+# before merge. A host without a window can run on arm64 Linux, so that one is
+# checked too.
 on:
   push:
     branches: [main]
@@ -18,6 +19,8 @@ on:
       - "crates/combat_*/**"
       - "crates/rules/**"
       - "crates/vehicle_*/**"
+      - "crates/space_*/**"
+      - "crates/space_lab/**"
       - "crates/record/**"
       - "crates/record_types/**"
       - "crates/mod_abi/**"
@@ -55,6 +58,8 @@ on:
       - "crates/combat_*/**"
       - "crates/rules/**"
       - "crates/vehicle_*/**"
+      - "crates/space_*/**"
+      - "crates/space_lab/**"
       - "crates/record/**"
       - "crates/record_types/**"
       - "crates/mod_abi/**"
@@ -142,6 +147,7 @@ jobs:
           cargo test --profile ci-test -p approved_tests --test suite sim_inputs -- --nocapture
           cargo test --profile ci-test -p approved_tests --test approved -- --exact sim_determinism --nocapture
           cargo run --profile ci-test -p vehicle_probes --example voyage -- "${{ runner.temp }}/digests/voyage.txt"
+          cargo run --profile ci-test -p space_lab | tee "${{ runner.temp }}/digests/space-lab.txt"
 
       - uses: actions/upload-artifact@v4
         if: always()

@@ -717,3 +717,44 @@ A mod can create an object in space, such as a cargo capsule or a mine, only
 where fewer than {vehicles.orders.objects} are."""
 source = "ours"
 see = "world::craft_spawn::create_object"
+
+[orders.looks_ticks]
+name = "Proximity Object Check Interval"
+type = "u64"
+value = 4
+range = [1, 120]
+summary = "An automatic space object checks for nearby ships once every {vehicles.orders.looks_ticks} ticks."
+source = "ours"
+see = "sim::world::craft_objects::run"
+
+[pilots]
+title = "AI Pilots"
+summary = """
+An AI pilot updates its target plan and sensor scan once every
+{vehicles.pilots.plan_ticks} ticks, staggered across crafts by entity ID.
+"""
+
+[pilots.plan_ticks]
+name = "AI Pilot Planning Interval"
+type = "u64"
+value = 10
+range = [1, 120]
+summary = "An AI pilot updates its plan and sensors once every {vehicles.pilots.plan_ticks} ticks."
+source = "ours"
+see = "sim::world::craft_pilots::vehicle_pilots"
+
+[mounts]
+title = "Mounts"
+summary = """
+A creature steered by a rider stands still instead of stepping when its speed is
+below {vehicles.mounts.stands_m_s}.
+"""
+
+[mounts.stands_m_s]
+name = "Mount Standstill Speed"
+value = 0.05
+unit = "m/s"
+range = [0.001, 2.0]
+summary = "A ridden creature slower than {vehicles.mounts.stands_m_s} stands still."
+source = "ours"
+see = "sim::world::craft_mounts::Ridden::command"

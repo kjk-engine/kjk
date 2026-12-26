@@ -11,6 +11,7 @@ use sim_core::cold_cx::{ColdCx, KvSync, KvValue, canon_f32};
 use sim_core::sim_v7::{SimSettingValue, SimV7Host, ValidatedSimCmd};
 
 use crate::limits::{CALL_OPS_BUDGET, TIER2_OP_FUEL_WEIGHT};
+use crate::module::ScriptCaps;
 
 /// Outcome of a read-only `service_call` bridged from a Tier-2 script.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -62,6 +63,7 @@ struct ActiveBridge {
     sim_v7: Option<(*mut (dyn SimV7Host + 'static), u32)>,
     ops_counter: Arc<AtomicU64>,
     ops_budget: u64,
+    caps: ScriptCaps,
 }
 
 thread_local! {
@@ -83,6 +85,7 @@ impl BridgeGuard {
         sim_v7: Option<(&mut dyn SimV7Host, u32)>,
         ops_counter: Arc<AtomicU64>,
         ops_budget: u64,
+        caps: ScriptCaps,
     ) -> Self {
         let cx_ptr = (cx as *mut ColdCx<'_>).cast::<ColdCx<'static>>();
         let rpc_ptr = rpc.map(|r| {
@@ -115,6 +118,7 @@ impl BridgeGuard {
                 sim_v7: sim_ptr,
                 ops_counter,
                 ops_budget,
+                caps,
             });
         });
         Self
@@ -213,7 +217,43 @@ pub fn dynamic_to_kv(v: Dynamic) -> Result<KvValue, Box<EvalAltResult>> {
     ))
 }
 
+pub(crate) fn require_cap(
+    check: impl FnOnce(ScriptCaps) -> bool,
+    fn_name: &str,
+    interface: &str,
+) -> Result<(), Box<EvalAltResult>> {
+    ACTIVE.with(|slot| {
+        let borrow = slot.borrow();
+        let active = borrow
+            .as_ref()
+            .ok_or_else(|| rhai_err("ColdCx unavailable outside a cold hook call"))?;
+        if !check(active.caps) {
+            return Err(rhai_err(format!(
+                "function `{fn_name}` requires capability `{interface}` in `[requires].interfaces` of `mod.toml`"
+            )));
+        }
+        Ok(())
+    })
+}
+
+fn require_kv(fn_name: &str) -> Result<(), Box<EvalAltResult>> {
+    ACTIVE.with(|slot| {
+        let borrow = slot.borrow();
+        let active = borrow
+            .as_ref()
+            .ok_or_else(|| rhai_err("ColdCx unavailable outside a cold hook call"))?;
+        if !active.caps.kv {
+            return Err(rhai_err(format!(
+                "function `{fn_name}` requires `[capabilities] kv = true` or capability `{}` in `[requires].interfaces` of `mod.toml`",
+                mod_abi::interop::STORE_CAPABILITY
+            )));
+        }
+        Ok(())
+    })
+}
+
 pub(crate) fn host_kv_get(sync: KvSync, key: &str) -> Result<Dynamic, Box<EvalAltResult>> {
+    require_kv("kv_get")?;
     with_cx_ref(|cx| match cx.kv_get(sync, key) {
         Some(v) => kv_to_dynamic(v),
         None => Dynamic::UNIT,
@@ -225,6 +265,7 @@ pub(crate) fn host_kv_read_exported(
     sync: KvSync,
     key: &str,
 ) -> Result<Dynamic, Box<EvalAltResult>> {
+    require_kv("kv_read_exported")?;
     with_cx_ref(|cx| match cx.kv_read_exported(target_mod_id, sync, key) {
         Some(v) => kv_to_dynamic(v),
         None => Dynamic::UNIT,
@@ -232,11 +273,13 @@ pub(crate) fn host_kv_read_exported(
 }
 
 pub(crate) fn host_kv_set(sync: KvSync, key: &str, val: Dynamic) -> Result<(), Box<EvalAltResult>> {
+    require_kv("kv_set")?;
     let kv = dynamic_to_kv(val)?;
     with_cx_mut(|cx| cx.kv_set(sync, key, kv))?.map_err(|e| rhai_err(e.to_string()))
 }
 
 pub(crate) fn host_kv_remove(sync: KvSync, key: &str) -> Result<bool, Box<EvalAltResult>> {
+    require_kv("kv_remove")?;
     with_cx_mut(|cx| cx.kv_remove(sync, key))?.map_err(|e| rhai_err(e.to_string()))
 }
 
@@ -246,26 +289,41 @@ pub(crate) fn host_rng_u32() -> Result<i64, Box<EvalAltResult>> {
 }
 
 pub(crate) fn host_emit_event(topic: &str, payload: &str) -> Result<(), Box<EvalAltResult>> {
+    require_cap(
+        |caps| caps.interop,
+        "emit_event",
+        mod_abi::interop::INTEROP_CAPABILITY,
+    )?;
     with_cx_mut(|cx| cx.emit_event(topic.to_string(), payload.as_bytes().to_vec()))?
         .map_err(rhai_err)
 }
 
 pub(crate) fn host_emit_notice(tag: i64, payload: &str) -> Result<(), Box<EvalAltResult>> {
+    require_cap(
+        |caps| caps.interop,
+        "emit_notice",
+        mod_abi::interop::INTEROP_CAPABILITY,
+    )?;
     let tag_u16 = u16::try_from(tag).map_err(|_| rhai_err("notice tag must fit in u16"))?;
     with_cx_mut(|cx| cx.emit_notice(None, tag_u16, payload.as_bytes().to_vec()))?.map_err(rhai_err)
 }
 
-pub(crate) fn host_service_has(interface: &str) -> bool {
+pub(crate) fn host_service_has(interface: &str) -> Result<bool, Box<EvalAltResult>> {
+    require_cap(
+        |caps| caps.interop,
+        "service_has",
+        mod_abi::interop::INTEROP_CAPABILITY,
+    )?;
     ACTIVE.with(|slot| {
         let borrow = slot.borrow();
         let Some(active) = borrow.as_ref() else {
-            return false;
+            return Ok(false);
         };
         let Some(rpc) = active.rpc else {
-            return false;
+            return Ok(false);
         };
         // SAFETY: `BridgeGuard` guarantees `rpc` is live for this call.
-        unsafe { (&*rpc).service_has(interface) }
+        Ok(unsafe { (&*rpc).service_has(interface) })
     })
 }
 
@@ -274,6 +332,11 @@ pub(crate) fn host_service_call(
     method: &str,
     req_payload: &str,
 ) -> Result<String, Box<EvalAltResult>> {
+    require_cap(
+        |caps| caps.interop,
+        "service_call",
+        mod_abi::interop::INTEROP_CAPABILITY,
+    )?;
     ACTIVE.with(|slot| {
         let borrow = slot.borrow();
         let active = borrow

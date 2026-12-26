@@ -48,6 +48,7 @@ fn period_ms(hours: f64, path: &str) -> Result<u64, FieldError> {
 /// The share of the way around at `galaxy_ms`, from 0 to 1. Whole rounds are
 /// taken away first, so the answer is as exact after a thousand years as on the
 /// first day.
+#[inline]
 fn share(galaxy_ms: u64, period_ms: u64) -> f64 {
     if period_ms == 0 {
         return 0.0;
@@ -97,6 +98,7 @@ impl Orbit {
 
     /// The body's place at `galaxy_ms` from the middle of its parent, in
     /// millimetres.
+    #[inline]
     pub fn at(&self, galaxy_ms: u64) -> [i64; 3] {
         let (sin, cos) = self.angle(galaxy_ms);
         self.in_space(cos, sin)
@@ -115,6 +117,7 @@ impl Orbit {
         self.in_space(-sin, cos).map(|part| part * speed)
     }
 
+    #[inline]
     fn angle(&self, galaxy_ms: u64) -> (f64, f64) {
         let angle = self.phase + share(galaxy_ms, self.period_ms) * TURN;
         (libm::sin(angle), libm::cos(angle))
@@ -122,6 +125,7 @@ impl Orbit {
 
     /// A direction in the plane of the circle as one along the parent's axes.
     /// The first number is along the direction around which the circle leans.
+    #[inline]
     fn in_space(&self, along: f64, across: f64) -> [f64; 3] {
         let ((sin_tilt, cos_tilt), (sin_node, cos_node)) = (self.tilt, self.node);
         [

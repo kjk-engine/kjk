@@ -175,6 +175,8 @@ pub use snapshot::{
 pub use snapshot::{FORMAT as SNAPSHOT_FORMAT, OLDEST as SNAPSHOT_OLDEST};
 pub use trade_desk::{TradeDesk, set_trade_approver};
 pub use universe::{StashedCell, Universe, UniverseStep};
+#[cfg(feature = "probes")]
+pub use universe_band::probes as band_probes;
 pub use universe_checkpoint::{Checkpoint, RowChange, RowKey, Rows, Written};
 pub use universe_handoff::{Beginning, upright};
 pub use universe_io::{

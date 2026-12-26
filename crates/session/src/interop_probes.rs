@@ -561,7 +561,8 @@ fn functions(scratch: &Scratch, modules: &Modules) -> Result<(bool, String), Str
 
 fn undone(scratch: &Scratch, modules: &Modules) -> Result<(bool, String), String> {
     let mut roots = relays(scratch, &modules.relay, 1)?;
-    let manifest = "[scripts]\nentry = \"main.rhai\"\n";
+    let manifest =
+        "[requires]\ninterfaces = [\"kjk.interop@1\"]\n[scripts]\nentry = \"main.rhai\"\n";
     let fails = r#"
 fn on_event(ctx) {
     if ctx.topic == "test.fail" {

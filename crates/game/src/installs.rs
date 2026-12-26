@@ -819,9 +819,11 @@ fn content_of(
 ) -> Result<Content, String> {
     static KOTOR: OnceLock<Result<Content, String>> = OnceLock::new();
     static TSL: OnceLock<Result<Content, String>> = OnceLock::new();
+    static JA: OnceLock<Result<Content, String>> = OnceLock::new();
     let own = match game {
+        Game::Kotor1 => &KOTOR,
         Game::Kotor2 => &TSL,
-        _ => &KOTOR,
+        Game::JediAcademy => &JA,
     };
     match record_db.filter(|db| db.has_content()) {
         Some(db) => {

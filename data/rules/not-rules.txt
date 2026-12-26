@@ -1,5 +1,5 @@
-# The literal constants in crates/sim, crates/sim_core, crates/mod_abi, crates/combat_api,
-# crates/combat_rtwp_types, and crates/combat_rtwp that are no rules: `file NAME  # why`.
+# The literal constants in crates/sim, crates/sim_core, crates/sim_world, crates/mod_abi,
+# crates/combat_*, crates/vehicle_*, and crates/space_* that are no rules: `file NAME  # why`.
 # A table's row, a bit flag, a format's version, a script constant's number, a buffer's size.
 # The approved test `rulebook` fails on a literal constant neither a rule's alias nor listed
 # here, and on a line that names none: a number the game plays by belongs in the book
@@ -98,7 +98,6 @@ crates/sim/src/action.rs USE  # a player action's wire tag
 crates/sim/src/action.rs USE_ITEM  # a player action's wire tag
 crates/sim/src/action.rs WATCH  # a player action's wire tag
 crates/sim/src/action.rs SUB_SCREEN  # a player action's wire tag
-crates/sim/src/world/craft_mounts.rs STANDS_M_S  # a creature slower than this gets no movement command, because the pace would round to nothing
 crates/sim_world/src/combat/ai.rs TASKS  # the tasks' wire order
 crates/sim_world/src/combat/bar.rs ALL  # table width: the FeatLine enum's variants
 crates/sim_world/src/combat/bar.rs DEVICE  # a device slot's wire tag
@@ -1517,7 +1516,6 @@ crates/sim/src/world/craft_spawn.rs CHEST_M  # how high the way to a vehicle fro
 crates/sim/src/world/craft_spawn.rs GROUND_M  # how far up and down the ground is looked for under a vehicle from the console
 crates/sim/src/world/craft_spawn.rs LIFT_M  # how far over the ground a vehicle from the console appears
 crates/sim/src/world/craft_spawn.rs TURNS_DEG  # the directions in which room for a vehicle from the console is looked for
-crates/sim/src/world/craft_pilots.rs PLAN_TICKS  # how many ticks apart an AI pilot decides, to spread the work
 crates/sim_world/src/contacts.rs MAX_CONTACTS  # how many contacts a snapshot holds for a craft
 crates/sim_world/src/craft.rs ASSIST_OFF  # a bit flag of a control frame
 crates/sim_world/src/craft.rs BOOST  # a bit flag of a control frame
@@ -1793,7 +1791,6 @@ crates/sim/src/universe_traffic.rs PAST_M  # a ship that leaves aims at a point 
 crates/sim/src/universe_traffic.rs THERE_M  # a ship has come to the end of its way when it is this close to it, in metres
 crates/sim/src/universe_travel.rs BESIDE_MM  # ships that arrive at the same place come out this far beside each other, in millimetres
 crates/sim/src/universe_travel.rs CLEARS_MM  # how much farther away from everything that way is, in millimetres
-crates/sim/src/universe_travel.rs CLEARS_RADII  # how far from the middle of a planet, a moon or a star the way of a ship on a fast flight is at least, in radii
 crates/sim/src/universe_travel.rs MM_PER_KM  # unit conversion, millimetres in a kilometre
 crates/sim/src/universe_travel.rs MOST_BESIDE  # so many places beside each other are looked at for a ship that arrives
 crates/sim/src/universe_travel.rs ROW  # so many zones are beside each other along X, and as many along Y
@@ -1802,15 +1799,12 @@ crates/sim/src/universe_travel.rs ZONE_MM  # how wide a zone is, in millimetres
 crates/sim/src/world/craft_around.rs NEAR_M  # how far around the way of a craft in one tick other crafts are looked for, in metres
 crates/sim/src/world/craft_around.rs ROUNDING_M  # room for the rounding of a distance, in metres
 crates/sim/src/world/craft_fleets.rs WHOLE  # a whole hull has so many thousandths
-crates/sim/src/world/craft_objects.rs LOOKS_TICKS  # an object that works by itself looks for ships once in so many ticks
 crates/sim/src/world/craft_pods.rs STEPS  # how many places along its way are looked at for a new pod
 crates/sim/src/world/craft_pods.rs STEP_M  # how far a pod goes along its way at a time when its place is looked for, in metres, and how often
 crates/sim/src/world/craft_repairs.rs WHOLE  # a part without any damage has so many points
 crates/sim/src/world/craft_squads.rs STEP_M  # a ship that flies somewhere gets the place this many metres ahead of it
 crates/sim/src/world/craft_turrets.rs STEPS  # how many steps the aiming error of a turret can have
 crates/sim/src/world/craft_turrets.rs STEPS_PER_DEG  # the steps of a full turn in `SeatState::error`
-crates/sim/src/world/mod_campaign.rs MOST_SKIP_S  # the longest time that one request can skip, in seconds
-crates/sim/src/world/mod_campaign.rs WAITS_FOR_OTHERS_MS  # how long a player who wants to skip time waits for the players in the other areas
 crates/sim/src/world/ship_fight.rs ASIDE_M  # how far a ship that has no room goes up before it looks for room again
 crates/sim/src/world/ship_fight.rs TRIES  # how often it does that at most
 crates/sim_core/src/campaign.rs MOST_MONEY  # the most money of one purse
@@ -1845,3 +1839,394 @@ crates/sim_world/src/craft.rs LEAST  # a bound of the arithmetic, the least mass
 crates/sim_world/src/craft.rs MOST  # a bound of the arithmetic, the largest mass of a craft
 crates/sim_world/src/craft.rs MOST_PIPS  # the most pips of power that the engines, the shields, the weapons or the systems of a craft can have
 crates/sim_world/src/craft.rs USE_OBJECT  # uses the nearest object in space, such as a cargo capsule, or the one that the missiles are being locked on
+crates/space_api/src/catalog.rs FARTHEST_LANDING_M  # How far from the middle of an area a ship can land, in metres
+crates/space_api/src/catalog.rs MM_PER_KM  # unit conversion: millimetres in a kilometre
+crates/space_api/src/catalog.rs MOST_FILE_NAME  # The most letters in the name of a file in a game's archives
+crates/space_api/src/catalog.rs MOST_LANDINGS  # How many places for ships an area has at most
+crates/space_api/src/catalog.rs MOST_MAP_NAME  # The most letters in the name of a map, because the names of its rooms are longer (`level_data::map::NAME_LEN`)
+crates/space_api/src/catalog.rs MOST_STARS  # The most stars that a look can ask for
+crates/space_api/src/generator.rs LIGHT_YEAR_KM  # A light year in kilometres
+crates/space_api/src/generator.rs SECTOR_KM  # How long, wide and high a sector is, in kilometres: 100 light years
+crates/space_api/src/market.rs MOST_PRICE  # The most that one unit of a good can usually cost, when a mod changes the price
+crates/space_api/src/market.rs MOST_STOCK  # The most units that a market has room for
+crates/space_api/src/objects.rs MOST_AWAY_M  # The farthest that an object can be from the middle of its point of interest along each axis, in metres
+crates/space_api/src/objects.rs MOST_OBJECTS_AT_POI  # The most objects at one point of interest
+crates/space_api/src/orbit.rs DEG_PER_TURN  # geometry: degrees in a full turn
+crates/space_api/src/orbit.rs HOURS_PER_DAY  # time conversion: hours in a day
+crates/space_api/src/orbit.rs LONGEST_MS  # The longest period, in milliseconds. It is about 285,000 years, and an `f64` has every whole number up to it
+crates/space_api/src/orbit.rs MM_PER_KM  # unit conversion: millimetres in a kilometre
+crates/space_api/src/orbit.rs MS_PER_HOUR  # time conversion: milliseconds in an hour
+crates/space_api/src/orbit.rs TURN  # geometry: radians in a full turn (2*pi)
+crates/space_api/src/traffic.rs GAP_HOURS  # In the steps of a gap, all trips that begin in so many hours are the same
+crates/space_api/src/traffic.rs LONGEST_AGAIN_S  # The longest time until a new group comes, in seconds
+crates/space_api/src/traffic.rs LONGEST_REPAIR_H  # The longest time that the repair of a ship takes, in hours
+crates/space_api/src/traffic.rs LONGEST_STAY_S  # The longest stay at a place, in seconds
+crates/space_api/src/traffic.rs LOOKS_IN_HAUL  # A trader who finds nothing to carry in a gap looks again after this part of the time that is dealt with at once
+crates/space_api/src/traffic.rs MOST_FLEETS  # The most groups of ships that one record can have
+crates/space_api/src/traffic.rs MOST_IN_STEP  # A fleet does at most so many things in one step of a gap
+crates/space_api/src/traffic.rs MOST_SHIPS  # The most ships that one group can have
+crates/space_api/src/traffic.rs MOST_TRIPS  # The planned trips per cache generation before rotating out the older generation
+crates/space_api/src/traffic.rs PACES  # After a gap, the time goes on in steps. The last hour goes exactly as it does in a game that runs, the rest of the last day in steps of a minute, the rest of the last week in steps of ten minutes, and everything before in steps of an hour
+crates/space_api/src/traffic.rs WATCHES_IN_GAP  # Patrols and raiders fly on after this part of the time that is dealt with at once, because they meet each other only when they come past
+crates/space_api/src/traffic.rs WHOLE  # A fleet of a whole ship has a hull of this many thousandths
+crates/space_api/src/traffic/fights.rs COURSES  # Two groups that are alike have so many different fights in the gaps
+crates/space_api/src/traffic/fights.rs FIT  # A group attacks nobody while one of its ships has less than this of its hull, in thousandths. The crews repair it first
+crates/space_api/src/traffic/fights.rs HELP_S  # Who was called comes after so many seconds
+crates/space_api/src/traffic/fights.rs HULLS  # The hulls of a group have one of so many states in the gaps
+crates/space_api/src/traffic/fights.rs LONGEST_S  # A fight that is not over after so many seconds ends without a winner
+crates/space_api/src/traffic/fights.rs MEETS  # The random numbers of a meeting are others than those of the trips
+crates/space_api/src/traffic/fights.rs MOST_PASSES  # So many times at most, a trader who flies to and fro in a gap comes past the same enemies
+crates/space_api/src/travel.rs LONGEST_CHARGE_MS  # No ship charges for longer than this
+crates/space_api/src/travel.rs LONGEST_JUMP_MS  # No jump takes longer than this
+crates/space_api/src/travel.rs MOST_NUMBER  # The largest distance in metres, and the largest speed in metres per second
+crates/space_api/src/travel.rs MOST_STAGES  # The most stages of a jump
+crates/space_api/src/trip.rs DOWN_M  # A body has no hull that ships could come to. They are gone after so many metres, on their way down to it
+crates/space_api/src/trip.rs FAN  # How far the ways of different fleets lie beside each other, as a share of the distance
+crates/space_api/src/trip.rs FARTHER  # How much farther from the end of a fast flight each point is than the one before
+crates/space_api/src/trip.rs HOUR_MS  # The planets move, and so the ways get longer and shorter. All trips that begin in the same hour are the same
+crates/space_api/src/trip.rs LEAST_WAY_M  # Ships that leave or come in fly at their usual speed for so many metres at least
+crates/space_api/src/trip.rs MOST_DOUBLED  # How often the way that a ship flies before it can jump gets twice as long, at most
+crates/space_api/src/trip.rs OFF_HULL_M  # The ships appear at least so many metres outside of the hull of a station
+crates/space_api/src/trip.rs WAITS  # Ships that wait at a place are this share of the way out that ships fly at their usual speed
+crates/space_builtin/src/frontier.rs COLD_FROM  # procedural star-system generator: outer cold-planet band in millions of km
+crates/space_builtin/src/frontier.rs DAYS_PER_YEAR  # time conversion: days in an Earth year
+crates/space_builtin/src/frontier.rs FAR  # procedural star-system generator: planet class table for the outer band
+crates/space_builtin/src/frontier.rs FEWER_PER_STEP  # So many systems fewer has a sector for each sector that it is away from the middle plane of the galaxy
+crates/space_builtin/src/frontier.rs FIRST_SYLLABLES  # procedural star-system generator: name syllable table
+crates/space_builtin/src/frontier.rs HOT_TO  # Up to this distance from a star of light 1 a planet is hot, in millions of kilometres. The light of the star moves both limits
+crates/space_builtin/src/frontier.rs LANES  # How many lanes lead from a system to its neighbours
+crates/space_builtin/src/frontier.rs LAST_SYLLABLES  # procedural star-system generator: name syllable table
+crates/space_builtin/src/frontier.rs LEAST_SYSTEMS  # procedural star-system generator: minimum star systems per frontier sector
+crates/space_builtin/src/frontier.rs LETTERS  # procedural star-system generator: moon suffix letters table
+crates/space_builtin/src/frontier.rs MIDDLE  # procedural star-system generator: planet class table for the temperate band
+crates/space_builtin/src/frontier.rs MIDDLE_SYLLABLES  # procedural star-system generator: name syllable table
+crates/space_builtin/src/frontier.rs MOON_DAYS  # The first moon takes this many days, and each further one this many more
+crates/space_builtin/src/frontier.rs MOON_RADIUS_KM  # procedural star-system generator: moon radius range in km
+crates/space_builtin/src/frontier.rs MOON_STEP_KM  # The moons of a planet are this far apart, in kilometres, and the first one is this far away
+crates/space_builtin/src/frontier.rs MOST_MOONS  # procedural star-system generator: maximum moons per planet
+crates/space_builtin/src/frontier.rs MOST_PLANETS  # procedural star-system generator: maximum planets per system
+crates/space_builtin/src/frontier.rs MOST_SYSTEMS  # procedural star-system generator: maximum star systems per frontier sector
+crates/space_builtin/src/frontier.rs NEAR  # The kinds of planets near a star, at the distance where water stays liquid, and far away
+crates/space_builtin/src/frontier.rs NUMERALS  # procedural star-system generator: Roman numeral planet suffixes
+crates/space_builtin/src/frontier.rs STARS  # procedural star-system generator: built-in star class definitions table
+crates/space_builtin/src/frontier.rs STATIONS_PERCENT  # Of a hundred systems, this many have a station
+crates/space_builtin/src/frontier.rs YEAR_AT  # A planet at this distance from a star like the sun takes a year
+crates/space_builtin/src/lib.rs FILES  # The record files of this crate, each with its name
+crates/space_core/src/hyperdrive.rs KEYS  # model key schema table for the built-in hyperdrive travel model
+crates/space_core/src/hyperdrive.rs MOST_SHIPS  # So many ships are the most that one place in space can have at full detail
+crates/space_core/src/hyperdrive.rs MOST_STAGES  # The most parts that a jump can have
+crates/space_core/src/market.rs KEYS  # model key schema table for the built-in market price model
+crates/space_kotor/src/lib.rs KOTOR  # embedded built-in K1 space record file entry
+crates/space_kotor/src/lib.rs TSL  # embedded built-in TSL space record file entry
+crates/vehicle_ai/src/captain.rs AVOID  # model key index in KEYS table
+crates/vehicle_ai/src/captain.rs BOW_DEG  # The guns in the bow fire when the target is this many degrees away from its direction at most
+crates/vehicle_ai/src/captain.rs CHAFF  # model key index in KEYS table
+crates/vehicle_ai/src/captain.rs COUNT  # model key index in KEYS table
+crates/vehicle_ai/src/captain.rs FORM_UP  # pilot mode state tag: The ship flies to its place in the formation and stays there
+crates/vehicle_ai/src/captain.rs KEEP  # model key index in KEYS table; pilot mode state tag: The ship keeps a side to its target: the first one of `HelmSide::ALL`. The numbers after it are the other sides
+crates/vehicle_ai/src/captain.rs KEYS  # model key schema table
+crates/vehicle_ai/src/captain.rs SETTLE  # model key index in KEYS table
+crates/vehicle_ai/src/captain.rs SIDE  # model key index in KEYS table
+crates/vehicle_ai/src/captain.rs SIDES  # The words of the field `side`. The others are the sides of [`HelmSide::ALL`]
+crates/vehicle_ai/src/captain.rs SIGHT  # model key index in KEYS table
+crates/vehicle_ai/src/captain.rs SPEED  # model key index in KEYS table
+crates/vehicle_ai/src/captain.rs TURN_SHARE  # model key index in KEYS table
+crates/vehicle_ai/src/captain.rs WAIT  # pilot mode state tag: There is no enemy. The ship stops
+crates/vehicle_ai/src/fighter.rs AIM_ERROR  # model key index in KEYS table
+crates/vehicle_ai/src/fighter.rs ATTACK  # pilot mode state tag: The craft flies at its target and fires
+crates/vehicle_ai/src/fighter.rs AVOID  # model key index in KEYS table
+crates/vehicle_ai/src/fighter.rs AWAY  # How far away the place is that the craft flies to when it breaks away, in lengths of the distance at which it does so
+crates/vehicle_ai/src/fighter.rs BREAK  # model key index in KEYS table; pilot mode state tag: The craft gets away from its target, to come back later
+crates/vehicle_ai/src/fighter.rs BREAK_TIME  # model key index in KEYS table
+crates/vehicle_ai/src/fighter.rs CALLS  # model key index in KEYS table
+crates/vehicle_ai/src/fighter.rs CHAFF  # model key index in KEYS table
+crates/vehicle_ai/src/fighter.rs CHASE  # model key index in KEYS table
+crates/vehicle_ai/src/fighter.rs COUNT  # model key index in KEYS table
+crates/vehicle_ai/src/fighter.rs DROPS_CARGO  # model key index in KEYS table
+crates/vehicle_ai/src/fighter.rs FIRE_ANGLE  # model key index in KEYS table
+crates/vehicle_ai/src/fighter.rs FIRE_RANGE  # model key index in KEYS table
+crates/vehicle_ai/src/fighter.rs FLEE  # pilot mode state tag: The craft gets away from all of its enemies
+crates/vehicle_ai/src/fighter.rs FLEES_ON  # AI fighter fleeing hysteresis multiplier (candidate for rulebook once vehicle_ai depends on rules)
+crates/vehicle_ai/src/fighter.rs FLEE_HULL  # model key index in KEYS table
+crates/vehicle_ai/src/fighter.rs FLEE_M  # AI fighter flee waypoint distance in metres (candidate for rulebook once vehicle_ai depends on rules)
+crates/vehicle_ai/src/fighter.rs FLEE_ODDS  # model key index in KEYS table
+crates/vehicle_ai/src/fighter.rs FORM_UP  # pilot mode state tag: The craft flies to its place in the formation and stays there
+crates/vehicle_ai/src/fighter.rs GETS_AWAY  # AI fighter minimum speed ratio relative to fastest enemy to flee (candidate for rulebook once vehicle_ai depends on rules)
+crates/vehicle_ai/src/fighter.rs KEYS  # model key schema table
+crates/vehicle_ai/src/fighter.rs NO_YES  # The words of the keys that are a question
+crates/vehicle_ai/src/fighter.rs REACTION  # model key index in KEYS table
+crates/vehicle_ai/src/fighter.rs SIGHT  # model key index in KEYS table
+crates/vehicle_ai/src/fighter.rs STEPS_PER_DEG  # The steps of a full turn in [`CraftPilot::error`]
+crates/vehicle_ai/src/fighter.rs TURN_SHARE  # model key index in KEYS table
+crates/vehicle_ai/src/fighter.rs WAIT  # pilot mode state tag: There is no enemy. The craft stops
+crates/vehicle_ai/src/fighter.rs YIELD_HULL  # model key index in KEYS table
+crates/vehicle_ai/src/flying.rs AHEAD_M  # formation flight lead-point minimum distance in metres
+crates/vehicle_ai/src/flying.rs AHEAD_S  # A ship in a formation flies at a point this many seconds ahead of its place, or this many metres when the squad is slow. A shorter way would make it swing from one side to the other
+crates/vehicle_ai/src/flying.rs CATCH_UP_DEG  # formation catch-up maximum heading error in degrees to engage boost
+crates/vehicle_ai/src/flying.rs CATCH_UP_M  # A ship that is this far from its place and looks at it uses its boost
+crates/vehicle_ai/src/flying.rs CLOSING_HZ  # A ship out of its place comes back by this share of the distance in a second
+crates/vehicle_ai/src/flying.rs FULL_ROLL_DEG  # A ship in a formation rolls with full deflection from this many degrees on
+crates/vehicle_ai/src/flying.rs FULL_ROTATE  # The largest values of the axes of a [`ControlFrame`]
+crates/vehicle_ai/src/flying.rs FULL_STRAFE_M  # The thrusters to the sides push with full strength when the place is this far to one side
+crates/vehicle_ai/src/flying.rs FULL_THROTTLE  # wire range: maximum value of ControlFrame::throttle (u8::MAX)
+crates/vehicle_ai/src/flying.rs FULL_TRANSLATE  # wire range: maximum value of ControlFrame::translate (i8::MAX)
+crates/vehicle_ai/src/flying.rs FULL_TURN_RAD  # How hard the pilot turns towards a direction: with full deflection from this many radians on
+crates/vehicle_ai/src/flying.rs LET_GO  # A target that is lost only when it is this many times as far away as the pilot can see. The pilot thus does not change its mind at the edge
+crates/vehicle_ai/src/flying.rs STEPS  # RNG discretization granularity for signed() in [-1, 1]
+crates/vehicle_ai/src/helm.rs AVOID  # model key index in KEYS table
+crates/vehicle_ai/src/helm.rs BAND  # From this share of the wanted distance on, a ship that is out of place flies straight towards the other craft or away from it
+crates/vehicle_ai/src/helm.rs CLOSING_HZ  # A ship that only turns its front or its rear to the other craft makes up for this share of the distance in a second
+crates/vehicle_ai/src/helm.rs COUNT  # model key index in KEYS table
+crates/vehicle_ai/src/helm.rs FULL_SIDE_M  # The thrusters to the sides push with full strength when the ship is this far out of place, in metres
+crates/vehicle_ai/src/helm.rs KEYS  # model key schema table
+crates/vehicle_ai/src/helm.rs LEVEL  # The top of a ship points up in its cell unless its course goes up or down by more than about 70 degrees. The number is the cosine of that
+crates/vehicle_ai/src/helm.rs REVERSE  # Most ships fly backwards at about this share of their top speed
+crates/vehicle_ai/src/helm.rs SETTLE  # model key index in KEYS table
+crates/vehicle_ai/src/helm.rs STEADY  # A ship that hardly moves keeps its nose along its side to the other craft. This is the share of its top speed from which on the nose follows the way that it flies
+crates/vehicle_ai/src/helm.rs TURN_SHARE  # model key index in KEYS table
+crates/vehicle_api/src/catalog.rs LEAST_JUMP  # How much faster and how much slower than usual a jump drive can be
+crates/vehicle_api/src/catalog.rs LEAST_SCALE  # How small the model of a part can be drawn, as a share of its size. It can be as many times larger
+crates/vehicle_api/src/catalog.rs MEDIA  # The number of media, and thus of tunings that a vehicle can have
+crates/vehicle_api/src/catalog.rs MOST_BUMPERS  # How many spheres stand in for one box of a hull along one side at most
+crates/vehicle_api/src/catalog.rs MOST_DAMAGE_TYPES  # The most damage types that the records of a game can have
+crates/vehicle_api/src/catalog.rs MOST_HEAT_PER_S  # The most heat that one part can make in a second, in percent of what it can take
+crates/vehicle_api/src/catalog.rs MOST_JUMP  # record validation upper bound: maximum jump-drive speed factor
+crates/vehicle_api/src/catalog.rs MOST_POWER  # The most power that one part can make or use
+crates/vehicle_api/src/catalog.rs MOST_SIZE  # The largest size of a part and of a hardpoint
+crates/vehicle_api/src/catalog.rs STEP_OUT_M  # How far from the hull the exits of a seat are that has none in its record
+crates/vehicle_api/src/damage.rs MOST_SIDES  # The number of shields that a craft has at most
+crates/vehicle_api/src/docking.rs DOORWAY_M  # Half the depth, the width and the height of the doorway in a port or a ramp whose record has no `half`, in metres
+crates/vehicle_api/src/docking.rs MOST_RAMPS  # How many ramps a vehicle can have
+crates/vehicle_api/src/encounter.rs LATEST_S  # How long after the beginning of a fight its last group can come, in seconds
+crates/vehicle_api/src/encounter.rs MOST_SHIPS  # The most ships that one group can have
+crates/vehicle_api/src/hull.rs LINES  # How many lines along each side of a hull say how large it is
+crates/vehicle_api/src/mount.rs FULL_ROTATE  # The largest value of [`ControlFrame::rotate`]
+crates/vehicle_api/src/mount.rs FULL_TRANSLATE  # The largest value of [`ControlFrame::translate`]
+crates/vehicle_api/src/mount.rs HELD_BACK_M_S  # How much slower than it wants to be a creature can go before it gives up its speed, in metres per second. Something is in its way then
+crates/vehicle_api/src/mount.rs KNOWN  # The first byte of a creature that has the bytes of [`Riding`]. A creature that nobody has ridden yet has a 0 there
+crates/vehicle_api/src/mount.rs NEXT_GAIT_M_S  # A creature that is this much faster than a gait uses the next one, in metres per second
+crates/vehicle_api/src/mount.rs RECOVERED  # How much of its stamina a creature that was out of breath needs before it can go fast again
+crates/vehicle_api/src/mount.rs STEERED  # bit flag in CraftBody::model[0] for a steered mount
+crates/vehicle_api/src/mount.rs WINDED  # bit flag in CraftBody::model[0] for a winded mount
+crates/vehicle_api/src/object.rs BREAKS_UP_MS  # How long an object is still there after it was destroyed, in milliseconds. Every player learns of the end in this time and sees it
+crates/vehicle_api/src/object.rs MASS_KG  # The mass of every object, in kilograms. No force moves an object, so nobody notices it
+crates/vehicle_api/src/object.rs MOST_STAYS_S  # The longest time that an object can stay which does not stay for good. It is a month
+crates/vehicle_api/src/object.rs MOST_USE_M  # The farthest that a ship can be from an object that it uses, in metres
+crates/vehicle_api/src/path.rs MOST_PLACES  # How many places the curve of a path has at most
+crates/vehicle_api/src/path.rs MOST_STEPS  # Into how many steps the curve between two places of the record is cut at most
+crates/vehicle_api/src/path.rs STEP_M  # How far apart two places of the finished curve are at most, in metres
+crates/vehicle_api/src/power.rs ALL  # enum table: all four power Channel variants
+crates/vehicle_api/src/power.rs BALANCED  # The pips of a new craft, in the order of [`Channel`]
+crates/vehicle_api/src/power.rs DELTAS  # The names that `PartRecord::tuning_deltas` can have
+crates/vehicle_api/src/power.rs EFFECTS  # The effects by their names in a record
+crates/vehicle_api/src/power.rs FASTEST  # sanity clamp upper bound on tuned craft speed (m/s)
+crates/vehicle_api/src/power.rs HARDEST  # sanity clamp upper bound on tuned craft acceleration (m/s^2)
+crates/vehicle_api/src/power.rs LEAST_REST_MS  # The shortest rest after an effect that a hook works out. The host knows by this time in which tick the effect ended
+crates/vehicle_api/src/power.rs PIPS  # How many pips a craft has
+crates/vehicle_api/src/power.rs QUICKEST  # sanity clamp upper bound on tuned craft turn rate (rad/s)
+crates/vehicle_api/src/power.rs SLOTS  # The keys that start an effect, by their names in a record
+crates/vehicle_api/src/power.rs TOO_HOT  # A part that is this hot stops until it has cooled down, in thousandths
+crates/vehicle_api/src/scripts.rs MOST_LETTERS  # The most letters in the name of a script, as in the games' own files
+crates/vehicle_api/src/scripts.rs OF_OBJECTS  # The events of an object in space that can have a script
+crates/vehicle_api/src/scripts.rs OF_VEHICLES  # The events of a vehicle that can have a script
+crates/vehicle_api/src/skirmish.rs ACROSS  # The share of those runs that hit the left or the right of a ship with four shields
+crates/vehicle_api/src/skirmish.rs APART_M  # How far apart the leaders of the two groups are at the start, in metres
+crates/vehicle_api/src/skirmish.rs ATTACKERS  # So many ships attack the same enemy while there are others
+crates/vehicle_api/src/skirmish.rs ATTACKS  # How many kinds of [`Attack`] there are
+crates/vehicle_api/src/skirmish.rs BACK_S  # The hits of the first so many seconds belong to the pass
+crates/vehicle_api/src/skirmish.rs BOTH  # The enemies are as far away from the ships as the ships from them. So in this share of the cases the enemy and those that attack the same ship lose sight of it too
+crates/vehicle_api/src/skirmish.rs BREAKS  # abstract skirmish model: share of ships whose guns degrade under hull damage
+crates/vehicle_api/src/skirmish.rs FOLLOWS_S  # Such a ship follows its leader for so many seconds and attacks nobody
+crates/vehicle_api/src/skirmish.rs FRESH  # A whole ship takes so many times as many points away as the records say, because they were measured with worn ships too. Hits break the guns of some ships ([`BREAKS`]). Such a ship has lost the share [`WORN`] of its fire when none of its hull is left
+crates/vehicle_api/src/skirmish.rs FRONT  # The share of the runs that hit the front of a ship, by [`Attack`]
+crates/vehicle_api/src/skirmish.rs GONE_M  # A ship that flees has got away when every enemy is farther away than this, in metres
+crates/vehicle_api/src/skirmish.rs GUNS  # What the guns of a ship do in an attack of each kind ([`Attack`]) when nobody has measured it. The first number is how much of their damage counts, with guns that look forward. The second one is added when all of them are turrets. The third one is how many seconds of their fire an attack run has. For [`Attack::Held`] and [`Attack::Late`] the first two are seconds as well. The numbers follow those that were measured for a courier, a freighter and a small fighter
+crates/vehicle_api/src/skirmish.rs GUNS_OF_PASS  # The same for the pass at the start
+crates/vehicle_api/src/skirmish.rs HEAD_ON  # Two ships that attack each other fly at each other, so both of them hit at the same time. A ship begins an attack run so many times as often while its enemy is on one against it
+crates/vehicle_api/src/skirmish.rs HIDES  # So many ships are never found again when they are the last of their side and most of their hull is gone. They fly at the edge of what the enemies see, and nobody hits anybody. Such a fight has no winner. Only a pilot who would flee does that
+crates/vehicle_api/src/skirmish.rs LAME  # The engines of so many ships break when less than the share [`LAME_HULL`] of the hull is left. Then they do not get away any longer
+crates/vehicle_api/src/skirmish.rs LAME_HULL  # abstract skirmish model: remaining hull share below which engines may fail
+crates/vehicle_api/src/skirmish.rs LOSES  # How often ships lose sight of the enemy that they attack, compared with [`Aim::keeps_s`]. The first number of a row is for how many seconds the attack goes on at most. The second one counts while there are several enemies. The third one counts for the last enemy, which the ships hardly lose any more when they have attacked it for a while
+crates/vehicle_api/src/skirmish.rs MISSILES  # What the missiles of a ship do in an attack of each kind when nobody has measured it. It is the share of those that it could fire that hit. For [`Attack::Held`], [`Attack::Late`] and the pass at the start it is a share of one salvo
+crates/vehicle_api/src/skirmish.rs MISSILES_OF_PASS  # abstract skirmish model: opening-pass missile hit share of one salvo
+crates/vehicle_api/src/skirmish.rs NEAR_M  # How far away the enemies of a ship are in the middle of a fight, in metres
+crates/vehicle_api/src/skirmish.rs PASS_S  # The groups pass each other after so many seconds
+crates/vehicle_api/src/skirmish.rs RUNS  # The sizes of the attack runs of ships that nobody has measured. They are 1 on average
+crates/vehicle_api/src/skirmish.rs RUN_MS  # Two hits that are farther apart than so many milliseconds belong to two attack runs
+crates/vehicle_api/src/skirmish.rs SHAKES_OFF  # The share of the attack runs that end in each second after their target began to flee
+crates/vehicle_api/src/skirmish.rs SHARES  # A function of a mod that chooses for pilots gets the shares of a fight in so many steps
+crates/vehicle_api/src/skirmish.rs SIZES  # How many sizes of attack runs a record has
+crates/vehicle_api/src/skirmish.rs TOGETHER  # The share of the cases in which all ships that attack an enemy lose sight of it at the same moment. Then they turn on another one. Otherwise only the last one of them does, because the enemy is too far away from the leader of its squad
+crates/vehicle_api/src/skirmish.rs TURN_S  # So many seconds after a ship has turned on its attacker, the two circle each other
+crates/vehicle_api/src/skirmish.rs UNSEEN_S  # A ship that has lost sight of an enemy finds it again after so many seconds
+crates/vehicle_api/src/skirmish.rs WAITS  # A ship with turrets turns too slowly to fly at others. It waits until they come. This is the chance that it hits one in a second who does not attack it now
+crates/vehicle_api/src/skirmish.rs WORN  # abstract skirmish model: fire loss share when hull reaches zero
+crates/vehicle_api/src/squad.rs MOST_PLACES  # How many places a formation can have besides that of its leader
+crates/vehicle_api/src/trial.rs AHEAD  # vehicle trial probe input: neutral rotation vector
+crates/vehicle_api/src/trial.rs BETWEEN_TRIES_MS  # How long it goes on between two tries. It is a multiple of every tick
+crates/vehicle_api/src/trial.rs FULL_ROTATE  # The largest value of [`ControlFrame::rotate`]
+crates/vehicle_api/src/trial.rs FULL_TRANSLATE  # The largest value of [`ControlFrame::translate`]
+crates/vehicle_api/src/trial.rs LEFT  # vehicle trial probe input: unit left-yaw rotation direction
+crates/vehicle_api/src/trial.rs LONGEST_MS  # How long one part of the test takes at most
+crates/vehicle_api/src/trial.rs LOOKS_MS  # How far apart two looks at the speed are
+crates/vehicle_api/src/trial.rs MEASURES_MS  # How long the speed is measured once it stays the same. A walker is faster and slower within each step, so its speed at one moment says little
+crates/vehicle_api/src/trial.rs NEARLY  # The share of the top speed that the time to speed up is measured to
+crates/vehicle_api/src/trial.rs SETTLES_MS  # How long a vehicle gets to come to its height before the test starts
+crates/vehicle_api/src/trial.rs STANDS_M_S  # A vehicle that is slower than this stands still, in metres per second
+crates/vehicle_api/src/trial.rs STEADY_M_S  # A vehicle that gets faster or slower by less than this in a second has reached its speed, in metres per second
+crates/vehicle_api/src/trial.rs TRIES  # How often a vehicle is stopped for the mean of its ways
+crates/vehicle_api/src/trial.rs TURNS_IN_MS  # How long a vehicle turns before the turn is measured
+crates/vehicle_api/src/turret.rs EDGE_DEG  # How far outside of its arc a turret still fires at what is there, in degrees. The steps of `SeatState::aim` are smaller than this
+crates/vehicle_api/src/turret.rs STEPS_PER_DEG  # The steps of a full turn in `SeatState::aim`
+crates/vehicle_api/src/wheels.rs IN_LINE_M  # Wheels that are closer together than this stand in one line, in metres. They cannot hold a vehicle upright
+crates/vehicle_api/src/wheels.rs MAX_WHEELS  # How many wheels a vehicle has at most
+crates/vehicle_builtin/src/lib.rs FILES  # The record files of this crate, each with its name
+crates/vehicle_handling/src/atmosphere.rs ACCEL  # model key index in KEYS table
+crates/vehicle_handling/src/atmosphere.rs BOOST_ACCEL  # model key index in KEYS table
+crates/vehicle_handling/src/atmosphere.rs BOOST_SPEED  # model key index in KEYS table
+crates/vehicle_handling/src/atmosphere.rs BRAKE  # model key index in KEYS table
+crates/vehicle_handling/src/atmosphere.rs CLIMB_SPEED  # model key index in KEYS table
+crates/vehicle_handling/src/atmosphere.rs COAST  # model key index in KEYS table
+crates/vehicle_handling/src/atmosphere.rs COUNT  # model key index in KEYS table
+crates/vehicle_handling/src/atmosphere.rs DOWN_LIFT  # How much of their lift the wings have downwards, when the ship pushes its nose down
+crates/vehicle_handling/src/atmosphere.rs KEYS  # model key schema table
+crates/vehicle_handling/src/atmosphere.rs LEVEL  # model key index in KEYS table
+crates/vehicle_handling/src/atmosphere.rs MOST_LIFT  # model key index in KEYS table
+crates/vehicle_handling/src/atmosphere.rs NOSE_FALLS_HZ  # How quickly the nose of a stalled ship falls towards the way it moves, in turns of one radian per second for each radian
+crates/vehicle_handling/src/atmosphere.rs PITCH  # model key index in KEYS table
+crates/vehicle_handling/src/atmosphere.rs REPULSOR  # model key index in KEYS table
+crates/vehicle_handling/src/atmosphere.rs REVERSE_SPEED  # model key index in KEYS table
+crates/vehicle_handling/src/atmosphere.rs ROLL  # model key index in KEYS table
+crates/vehicle_handling/src/atmosphere.rs SCRAPES_M_S2  # How much slower a ship gets each second when it slides over the ground with its whole weight and without any throttle, in metres per second squared
+crates/vehicle_handling/src/atmosphere.rs SIDE_LIFT  # How much of the lift the hull and the fins have to the sides
+crates/vehicle_handling/src/atmosphere.rs SPEED  # model key range pair referencing rules::vehicles::limits::AIR_M_S
+crates/vehicle_handling/src/atmosphere.rs STALL_SPEED  # model key index in KEYS table
+crates/vehicle_handling/src/atmosphere.rs STANDS_M  # How close to the ground the belly of a ship is when it stands there, in metres. A ship that lands or that somebody calls is put 0.15 m above the ground
+crates/vehicle_handling/src/atmosphere.rs STRAFE_ACCEL  # model key index in KEYS table
+crates/vehicle_handling/src/atmosphere.rs STRAFE_SPEED  # model key index in KEYS table
+crates/vehicle_handling/src/atmosphere.rs TIPS_HZ  # How quickly a ship that nothing holds up tips over onto its belly when it touches the ground, as a share of the way in a second
+crates/vehicle_handling/src/atmosphere.rs TOP_SPEED  # model key index in KEYS table
+crates/vehicle_handling/src/atmosphere.rs TURN_RESPONSE  # model key index in KEYS table
+crates/vehicle_handling/src/atmosphere.rs WIND_M_S  # A slower ship has no wind that could turn its nose, in metres per second
+crates/vehicle_handling/src/atmosphere.rs YAW  # model key index in KEYS table
+crates/vehicle_handling/src/ground.rs CORNER  # How far out the four rays are, as a share of the hull's half length and half width
+crates/vehicle_handling/src/ground.rs HEADROOM  # How far above the vehicle's middle the rays start, as a multiple of the height. A step in the ground can be higher than the vehicle's belly
+crates/vehicle_handling/src/ground.rs REACH  # How far down the rays look, as a multiple of the height
+crates/vehicle_handling/src/hover.rs ACCEL  # model key index in KEYS table
+crates/vehicle_handling/src/hover.rs AIR_CONTROL  # model key index in KEYS table
+crates/vehicle_handling/src/hover.rs BOOST_ACCEL  # model key index in KEYS table
+crates/vehicle_handling/src/hover.rs BOOST_SPEED  # model key index in KEYS table
+crates/vehicle_handling/src/hover.rs BRAKE  # model key index in KEYS table
+crates/vehicle_handling/src/hover.rs COAST  # model key index in KEYS table
+crates/vehicle_handling/src/hover.rs COUNT  # model key index in KEYS table
+crates/vehicle_handling/src/hover.rs DAMPING  # model key index in KEYS table
+crates/vehicle_handling/src/hover.rs GRIP  # model key index in KEYS table
+crates/vehicle_handling/src/hover.rs HEIGHT  # model key index in KEYS table
+crates/vehicle_handling/src/hover.rs JUMP_HELD  # The first byte of [`CraftBody::model`] says whether the jump key was held in the last tick
+crates/vehicle_handling/src/hover.rs JUMP_REACH  # How close to its height the vehicle has to be to jump, as a multiple of the height
+crates/vehicle_handling/src/hover.rs JUMP_SPEED  # model key index in KEYS table
+crates/vehicle_handling/src/hover.rs KEYS  # model key schema table
+crates/vehicle_handling/src/hover.rs MOST_LIFT  # The strongest push of the spring, in metres per second squared
+crates/vehicle_handling/src/hover.rs REVERSE_SPEED  # model key index in KEYS table
+crates/vehicle_handling/src/hover.rs SPRING  # model key index in KEYS table
+crates/vehicle_handling/src/hover.rs STRAFE_SPEED  # model key index in KEYS table
+crates/vehicle_handling/src/hover.rs TILT_RESPONSE  # model key index in KEYS table
+crates/vehicle_handling/src/hover.rs TOP_SPEED  # model key index in KEYS table
+crates/vehicle_handling/src/hover.rs TURN  # model key index in KEYS table
+crates/vehicle_handling/src/hover.rs TURN_RESPONSE  # model key index in KEYS table
+crates/vehicle_handling/src/lib.rs FULL_ROTATE  # The largest value of [`sim_world::craft::ControlFrame::rotate`]
+crates/vehicle_handling/src/lib.rs FULL_TRANSLATE  # The largest value of [`sim_world::craft::ControlFrame::translate`]
+crates/vehicle_handling/src/rail.rs ACCEL  # model key index in KEYS table
+crates/vehicle_handling/src/rail.rs BANK  # model key index in KEYS table
+crates/vehicle_handling/src/rail.rs BEND_M  # How far ahead the path is looked at to see how much it bends, in metres
+crates/vehicle_handling/src/rail.rs BOOST_ACCEL  # model key index in KEYS table
+crates/vehicle_handling/src/rail.rs BOOST_SPEED  # model key index in KEYS table
+crates/vehicle_handling/src/rail.rs BRAKE  # model key index in KEYS table
+crates/vehicle_handling/src/rail.rs COAST  # model key index in KEYS table
+crates/vehicle_handling/src/rail.rs COUNT  # model key index in KEYS table
+crates/vehicle_handling/src/rail.rs DRIVER  # model key index in KEYS table; The words of the key `driver`
+crates/vehicle_handling/src/rail.rs FAR  # A vehicle that is further away from its place than this appears there, in metres
+crates/vehicle_handling/src/rail.rs HALF_WIDTH  # model key index in KEYS table
+crates/vehicle_handling/src/rail.rs HEIGHT  # model key index in KEYS table
+crates/vehicle_handling/src/rail.rs ITSELF  # The place of `itself` in [`DRIVER`]
+crates/vehicle_handling/src/rail.rs JOINS  # How fast a new vehicle goes to its place on the path at most, in metres per second. A vehicle that is far away from the path appears on it
+crates/vehicle_handling/src/rail.rs KEYS  # model key schema table
+crates/vehicle_handling/src/rail.rs REVERSE_SPEED  # model key index in KEYS table
+crates/vehicle_handling/src/rail.rs SIDE_RESPONSE  # model key index in KEYS table
+crates/vehicle_handling/src/rail.rs SIDE_SPEED  # model key index in KEYS table
+crates/vehicle_handling/src/rail.rs TOP_SPEED  # model key index in KEYS table
+crates/vehicle_handling/src/rail.rs TURNS  # How quickly the vehicle turns the way that the path does, in shares of the way in a second
+crates/vehicle_handling/src/slide.rs BOUNCE  # How much of the speed into a wall comes back
+crates/vehicle_handling/src/slide.rs BUMPS  # How many surfaces a craft can run along in one tick
+crates/vehicle_handling/src/slide.rs CLEAR  # A little further away from a wall than the wall asks for, so that rounding never leaves the craft inside
+crates/vehicle_handling/src/slide.rs ROOM  # Room around the way of a craft that has to be free as well before the craft goes without any sweep, in metres
+crates/vehicle_handling/src/space.rs ACCEL  # model key index in KEYS table
+crates/vehicle_handling/src/space.rs ASSIST  # model key index in KEYS table
+crates/vehicle_handling/src/space.rs ASSISTS  # The words of the field `assist`
+crates/vehicle_handling/src/space.rs ASSIST_OFF  # model key index in KEYS table
+crates/vehicle_handling/src/space.rs BOOST_ACCEL  # model key index in KEYS table
+crates/vehicle_handling/src/space.rs BOOST_SPEED  # model key index in KEYS table
+crates/vehicle_handling/src/space.rs BRAKE  # model key index in KEYS table
+crates/vehicle_handling/src/space.rs COUNT  # model key index in KEYS table
+crates/vehicle_handling/src/space.rs KEYS  # model key schema table
+crates/vehicle_handling/src/space.rs PITCH  # model key index in KEYS table
+crates/vehicle_handling/src/space.rs REVERSE_SPEED  # model key index in KEYS table
+crates/vehicle_handling/src/space.rs ROLL  # model key index in KEYS table
+crates/vehicle_handling/src/space.rs SPEED  # model key range pair referencing rules::vehicles::limits::SPACE_M_S
+crates/vehicle_handling/src/space.rs STRAFE_ACCEL  # model key index in KEYS table
+crates/vehicle_handling/src/space.rs STRAFE_SPEED  # model key index in KEYS table
+crates/vehicle_handling/src/space.rs TOP_SPEED  # model key index in KEYS table
+crates/vehicle_handling/src/space.rs TURN_RESPONSE  # model key index in KEYS table
+crates/vehicle_handling/src/space.rs WITHOUT  # The words of the field `assist_off`
+crates/vehicle_handling/src/space.rs YAW  # model key index in KEYS table
+crates/vehicle_handling/src/walker.rs ACCEL  # model key index in KEYS table
+crates/vehicle_handling/src/walker.rs BOOST_ACCEL  # model key index in KEYS table
+crates/vehicle_handling/src/walker.rs BOOST_SPEED  # model key index in KEYS table
+crates/vehicle_handling/src/walker.rs BRAKE  # model key index in KEYS table
+crates/vehicle_handling/src/walker.rs CLIMB  # model key index in KEYS table
+crates/vehicle_handling/src/walker.rs COUNT  # model key index in KEYS table
+crates/vehicle_handling/src/walker.rs DOWN  # A foot that is this far into its step is still down, as a share of the step
+crates/vehicle_handling/src/walker.rs FOLLOW  # model key index in KEYS table
+crates/vehicle_handling/src/walker.rs HEIGHT  # model key index in KEYS table
+crates/vehicle_handling/src/walker.rs KEYS  # model key schema table
+crates/vehicle_handling/src/walker.rs LAST_STEPS  # How many steps a second a walker makes that nobody drives, until its foot is down
+crates/vehicle_handling/src/walker.rs LEAN  # How quickly the body leans, in shares of the way in a second
+crates/vehicle_handling/src/walker.rs MOST_LIFT  # How hard the legs hold the body up at most, in metres per second squared
+crates/vehicle_handling/src/walker.rs REVERSE_SPEED  # model key index in KEYS table
+crates/vehicle_handling/src/walker.rs SPRING  # model key index in KEYS table
+crates/vehicle_handling/src/walker.rs STRIDE  # model key index in KEYS table
+crates/vehicle_handling/src/walker.rs SWAY  # model key index in KEYS table
+crates/vehicle_handling/src/walker.rs TOP_SPEED  # model key index in KEYS table
+crates/vehicle_handling/src/walker.rs TURN  # model key index in KEYS table
+crates/vehicle_handling/src/walker.rs TURNS  # A walker that turns more slowly than this many strides a second stands
+crates/vehicle_handling/src/walker.rs TURN_RESPONSE  # model key index in KEYS table
+crates/vehicle_handling/src/walker.rs TURN_STRIDE  # model key index in KEYS table
+crates/vehicle_handling/src/wheeled.rs ACCEL  # model key index in KEYS table
+crates/vehicle_handling/src/wheeled.rs AIR_DRAG  # How quickly a vehicle in the air stops turning over, in shares of its spin in a second
+crates/vehicle_handling/src/wheeled.rs BALANCE  # How quickly a vehicle with its wheels in one line keeps its balance, in shares of the way in a second
+crates/vehicle_handling/src/wheeled.rs BODY_ROLL  # model key index in KEYS table
+crates/vehicle_handling/src/wheeled.rs BOOST_ACCEL  # model key index in KEYS table
+crates/vehicle_handling/src/wheeled.rs BOOST_SPEED  # model key index in KEYS table
+crates/vehicle_handling/src/wheeled.rs BRAKE  # model key index in KEYS table
+crates/vehicle_handling/src/wheeled.rs COAST  # model key index in KEYS table
+crates/vehicle_handling/src/wheeled.rs COUNT  # model key index in KEYS table
+crates/vehicle_handling/src/wheeled.rs DAMPING  # model key index in KEYS table
+crates/vehicle_handling/src/wheeled.rs GRIP  # model key index in KEYS table
+crates/vehicle_handling/src/wheeled.rs KEYS  # model key schema table
+crates/vehicle_handling/src/wheeled.rs LET_OUT  # The share of its way that a wheel is let out of the ground in one tick when its spring is at its end
+crates/vehicle_handling/src/wheeled.rs LET_OUT_M_S  # How fast a wheel is let out of the ground at most, in metres per second. A faster push would throw the vehicle into the air
+crates/vehicle_handling/src/wheeled.rs PARKED_M_S  # A vehicle that is slower than this stands on its brake when nobody drives it, in metres per second
+crates/vehicle_handling/src/wheeled.rs REVERSE_SPEED  # model key index in KEYS table
+crates/vehicle_handling/src/wheeled.rs RIGHTING  # How quickly a vehicle comes back onto its wheels when fewer than half of them touch the ground or when it has tipped over, in shares of the way in a second
+crates/vehicle_handling/src/wheeled.rs ROUNDS  # How often the springs are worked out in a tick. Each of them moves the whole body, so they have to agree
+crates/vehicle_handling/src/wheeled.rs SPRING  # model key index in KEYS table
+crates/vehicle_handling/src/wheeled.rs STEERING  # model key index in KEYS table; The words of the key `steering`
+crates/vehicle_handling/src/wheeled.rs TIPPED  # A vehicle that leans further than this has tipped over. It is the cosine of the angle between its top and the way up
+crates/vehicle_handling/src/wheeled.rs TOP_SPEED  # model key index in KEYS table
+crates/vehicle_handling/src/wheeled.rs TRACKS  # The place of `tracks` in [`STEERING`]
+crates/vehicle_handling/src/wheeled.rs TRAVEL  # model key index in KEYS table
+crates/vehicle_handling/src/wheeled.rs TURN  # model key index in KEYS table
+crates/vehicle_handling/src/wheeled.rs TURN_GRIP  # How much of the grip a turn uses at most. The rest keeps the vehicle on its line
+crates/vehicle_handling/src/wheeled.rs TURN_RADIUS  # model key index in KEYS table
+crates/vehicle_handling/src/wheeled.rs TURN_RESPONSE  # model key index in KEYS table
+crates/vehicle_handling/src/wheeled.rs WALL  # A surface that is steeper than this is a wall for a wheel. It is the cosine of the angle to the vehicle's top

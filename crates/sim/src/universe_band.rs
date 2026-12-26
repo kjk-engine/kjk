@@ -27,7 +27,7 @@ use std::sync::Arc;
 use bevy_ecs::prelude::Without;
 use collision::UNIT;
 use sim_core::math::{dot, sub};
-use sim_core::universe::{CellFrame, Portal, RigidXform, frame_xform};
+use sim_core::universe::{CellFrame, FrameMotion, Portal, RigidXform, frame_xform};
 use sim_core::{CellId, CrossingEntry, SimId};
 use sim_world::craft::Attached;
 use sim_world::object::{Adjustments, Side, party_faction, relation};
@@ -319,6 +319,31 @@ impl Candidate {
     }
 }
 
+/// The transform of `portal`'s box in `cell`, from the box's local axes to
+/// `cell`'s current axes (matching `Portal::ride`).
+fn side_moved(
+    portal: &Portal,
+    frames: &BTreeMap<CellId, CellFrame>,
+    cell: CellId,
+) -> Option<RigidXform> {
+    let (rest, other) = if cell == portal.spec.cell_a {
+        (portal.rest[0], portal.spec.cell_b)
+    } else if cell == portal.spec.cell_b {
+        (portal.rest[1], portal.spec.cell_a)
+    } else {
+        return None;
+    };
+    let aboard = frames.get(&other).filter(|frame| {
+        frame.parent == Some(cell) && matches!(frame.motion, FrameMotion::Anchored { .. })
+    });
+    let ride = match (aboard, frames.get(&cell)) {
+        (Some(ship), _) => ship.way_to_parent(),
+        (None, Some(frame)) => frame.since([0; 3]),
+        (None, None) => RigidXform::IDENTITY,
+    };
+    rest.then(ride)
+}
+
 impl Universe {
     /// Which of the `candidates` go through. The others wait, are kept by a
     /// fight at the portal, or are not behind the doorway but behind a wall. A
@@ -337,10 +362,12 @@ impl Universe {
             candidates.retain(|one| {
                 let way = portal.way_through(self.frames(), one.entry.source_cell);
                 let back = way.zip(one.flies).is_some_and(|((axis, grows), flies)| {
+                    let local = side_moved(&portal, self.frames(), one.entry.source_cell)
+                        .map_or(flies, |moved| moved.inverse().turn(flies));
                     if grows {
-                        flies[axis] < 0.0
+                        local[axis] < 0.0
                     } else {
-                        flies[axis] > 0.0
+                        local[axis] > 0.0
                     }
                 });
                 !back && (!one.is_past || self.is_behind(&portal, one))
@@ -404,5 +431,228 @@ impl Universe {
         };
         sees(source_cell, door, one.at)
             && sees(target_cell, way.apply_units(door), way.apply_units(one.at))
+    }
+}
+
+#[cfg(feature = "probes")]
+pub mod probes {
+    use collision::BoxWorld;
+    use sim_core::universe::{CellKind, PortalSpec};
+    use sim_core::{CraftPos, DetQuat, InternId};
+    use sim_world::craft::{CraftBody, CraftState, RigidState};
+
+    use super::*;
+    use crate::motion::AnimTable;
+    use crate::world::WorldConfig;
+
+    fn open_level() -> Level {
+        Level::new(
+            "band_test",
+            Arc::new(BoxWorld::new()),
+            Arc::new(AnimTable::stand_in()),
+        )
+        .with_stage_plugins(Vec::new())
+    }
+
+    fn bolt_candidate(
+        portal_id: u32,
+        source_cell: CellId,
+        target_cell: CellId,
+        sim_id: u32,
+        at: [f32; 3],
+        is_past: bool,
+        flies: [f32; 3],
+    ) -> Candidate {
+        Candidate {
+            entry: CrossingEntry {
+                target_cell,
+                source_cell,
+                sim_id: SimId(sim_id),
+                portal_id,
+            },
+            at,
+            is_past,
+            stays: false,
+            flies: Some(flies),
+        }
+    }
+
+    pub fn rotated_portal_accepts_forward_bolt_and_rejects_backward_bolt() {
+        let cell_a = CellId(0);
+        let cell_b = CellId(1);
+        let config = WorldConfig::one_seat();
+        let mut universe =
+            Universe::new_multi_cell(3, cell_a, CellFrame::root(cell_a), config, open_level())
+                .expect("universe starts");
+        universe
+            .activate_cell(cell_b, CellFrame::root(cell_b), open_level(), config)
+            .expect("second cell activates");
+
+        let quarter = std::f64::consts::FRAC_1_SQRT_2;
+        let rot_90 = DetQuat::about([0.0, 0.0, 1.0], quarter, quarter);
+        let rest_90 = CellFrame::root(cell_a)
+            .at_craft(CraftPos::ORIGIN, rot_90)
+            .expect("origin fits")
+            .way_to_parent();
+
+        let spec = PortalSpec {
+            id: 1,
+            cell_a,
+            cell_b,
+            a_to_b_min_units: [10.0, -40.0, -40.0],
+            a_to_b_max_units: [50.0, 40.0, 40.0],
+            b_to_a_min_units: [-50.0, -40.0, -40.0],
+            b_to_a_max_units: [-10.0, 40.0, 40.0],
+            band_half_depth_units: 160.0,
+            open: true,
+        };
+        let mut portal_90 = Portal::new(spec.clone());
+        portal_90.rest = [rest_90, rest_90];
+        universe.replace_portals(vec![portal_90], |_| true);
+
+        // Local +X rotated by +90 deg around Z points along +Y in cell_a.
+        let went_90 = universe.who_goes(vec![
+            bolt_candidate(
+                1,
+                cell_a,
+                cell_b,
+                10,
+                [0.0, 30.0, 0.0],
+                false,
+                [-20.0, 500.0, 0.0],
+            ),
+            bolt_candidate(
+                1,
+                cell_a,
+                cell_b,
+                11,
+                [0.0, 30.0, 0.0],
+                false,
+                [20.0, -500.0, 0.0],
+            ),
+            bolt_candidate(
+                1,
+                cell_a,
+                cell_b,
+                12,
+                [0.0, 70.0, 0.0],
+                true,
+                [0.0, 500.0, 0.0],
+            ),
+            bolt_candidate(
+                1,
+                cell_a,
+                cell_b,
+                13,
+                [0.0, 70.0, 0.0],
+                true,
+                [0.0, -500.0, 0.0],
+            ),
+        ]);
+        let ids_90: Vec<u32> = went_90.iter().map(|entry| entry.sim_id.0).collect();
+        assert_eq!(ids_90, vec![10, 12]);
+
+        // 180 deg rotation: local +X points along -X in cell_a.
+        let rot_180 = DetQuat::about([0.0, 0.0, 1.0], 1.0, 0.0);
+        let rest_180 = CellFrame::root(cell_a)
+            .at_craft(CraftPos::ORIGIN, rot_180)
+            .expect("origin fits")
+            .way_to_parent();
+        let mut portal_180 = Portal::new(spec);
+        portal_180.rest = [rest_180, rest_180];
+        universe.replace_portals(vec![portal_180], |_| true);
+
+        let went_180 = universe.who_goes(vec![
+            bolt_candidate(
+                1,
+                cell_a,
+                cell_b,
+                20,
+                [-30.0, 0.0, 0.0],
+                false,
+                [-500.0, 0.0, 0.0],
+            ),
+            bolt_candidate(
+                1,
+                cell_a,
+                cell_b,
+                21,
+                [-30.0, 0.0, 0.0],
+                false,
+                [500.0, 0.0, 0.0],
+            ),
+        ]);
+        let ids_180: Vec<u32> = went_180.iter().map(|entry| entry.sim_id.0).collect();
+        assert_eq!(ids_180, vec![20]);
+    }
+
+    pub fn anchored_ship_rotated_portal_checks_bolt_in_local_frame() {
+        let space = CellId(0);
+        let ship = CellId(1);
+        let config = WorldConfig::one_seat();
+        let space_frame = CellFrame::root(space).of_kind(CellKind::Space);
+        let mut universe = Universe::new_multi_cell(3, space, space_frame, config, open_level())
+            .expect("space universe starts");
+
+        let quarter = std::f64::consts::FRAC_1_SQRT_2;
+        let rot_90 = DetQuat::about([0.0, 0.0, 1.0], quarter, quarter);
+        let body = RigidState::at(CraftPos::ORIGIN, rot_90);
+        let craft = CraftState {
+            body: Some(CraftBody::new(
+                InternId::of("test:vehicle/ship"),
+                InternId::NONE,
+                body,
+            )),
+            ..CraftState::default()
+        };
+        let ship_entity = universe
+            .spawn_craft_in_cell(space, &craft)
+            .expect("ship craft spawns");
+
+        let mut ship_frame = CellFrame::root(ship).of_kind(CellKind::Interior);
+        ship_frame.motion = FrameMotion::Anchored {
+            cell: space,
+            entity: ship_entity,
+        };
+        universe
+            .activate_cell(ship, ship_frame, open_level(), config)
+            .expect("ship interior activates");
+
+        let portal = Portal::new(PortalSpec {
+            id: 2,
+            cell_a: space,
+            cell_b: ship,
+            a_to_b_min_units: [10.0, -40.0, -40.0],
+            a_to_b_max_units: [50.0, 40.0, 40.0],
+            b_to_a_min_units: [-50.0, -40.0, -40.0],
+            b_to_a_max_units: [-10.0, 40.0, 40.0],
+            band_half_depth_units: 160.0,
+            open: true,
+        });
+        universe.replace_portals(vec![portal], |_| true);
+
+        // Ship frame is rotated +90 deg in space, so portal local +X points along +Y in space.
+        let went = universe.who_goes(vec![
+            bolt_candidate(
+                2,
+                space,
+                ship,
+                30,
+                [0.0, 30.0, 0.0],
+                false,
+                [-20.0, 500.0, 0.0],
+            ),
+            bolt_candidate(
+                2,
+                space,
+                ship,
+                31,
+                [0.0, 30.0, 0.0],
+                false,
+                [20.0, -500.0, 0.0],
+            ),
+        ]);
+        let ids: Vec<u32> = went.iter().map(|entry| entry.sim_id.0).collect();
+        assert_eq!(ids, vec![30]);
     }
 }

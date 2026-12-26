@@ -36,6 +36,10 @@ pub struct ScriptMod {
     /// The mod's `sim_mod_index`.
     pub load_index: u32,
     pub section: record::ScriptsSection,
+    /// Whether `[capabilities] kv = true` is declared in `mod.toml`.
+    pub has_kv: bool,
+    /// The `[requires].interfaces` declared in `mod.toml`.
+    pub requires_interfaces: Vec<String>,
     /// The script's text, as it was read when the profile was opened.
     pub source: Arc<str>,
     /// The BLAKE3 hash of `source`.
@@ -62,6 +66,8 @@ impl ScriptMod {
             id: id.clone(),
             load_index,
             section: section.clone(),
+            has_kv: manifest.capabilities.kv,
+            requires_interfaces: manifest.requires_interfaces.clone(),
             digest: *blake3::hash(source.as_bytes()).as_bytes(),
             source: source.into(),
         }))
@@ -202,10 +208,12 @@ impl Interop {
                 &section.entities,
                 &section.quests,
                 &section.conditions,
+                &script.requires_interfaces,
             ] {
                 hasher.update(&(list.len() as u64).to_le_bytes());
                 list.iter().for_each(|name| text(&mut hasher, name));
             }
+            hasher.update(&[u8::from(script.has_kv)]);
         }
         hasher.update(&(self.events.len() as u64).to_le_bytes());
         for (index, subscribed) in &self.events {
@@ -290,7 +298,7 @@ pub fn checked_script(script: &ScriptMod) -> Result<Vec<String>, String> {
 }
 
 #[cfg(feature = "script-mods")]
-fn compiled(
+pub fn compiled(
     script: &ScriptMod,
     subscribed: &Subscribed,
 ) -> Result<script_host::ScriptHandle, String> {
@@ -305,7 +313,8 @@ fn compiled(
         entities: section.entities.clone(),
         quests: section.quests.clone(),
     };
-    script_host::ScriptModule::load(script.id.as_str(), &script.source, filter)
+    let caps = script_host::ScriptCaps::from_interfaces(&script.requires_interfaces, script.has_kv);
+    script_host::ScriptModule::load_with_caps(script.id.as_str(), &script.source, filter, caps)
         .map(script_host::ScriptHandle::new)
         .map_err(|error| format!("The script of the mod {} is refused. {error}", script.id))
 }

@@ -1,9 +1,12 @@
 //! The star systems of a game with its mods.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::hash::{BuildHasher, Hasher};
+use std::ops::Index;
 
 use record_types::{CatalogError, FieldError, FromRecord, ShownText, Value, join};
 use sim_core::quat::{DVec3, dot};
+use sim_core::rng::{GOLDEN_64, mix64};
 use sim_core::{DetQuat, InternId, MAX_ORIGIN_MM};
 use vehicle_api::records::{ENCOUNTER, OBJECT, VEHICLE};
 use vehicle_api::{HardpointDef, VehicleCatalog};
@@ -34,6 +37,160 @@ const MOST_MAP_NAME: usize = 12;
 /// The most stars that a look can ask for.
 const MOST_STARS: u32 = 20_000;
 
+/// Pre-resolved ids of the default travel rules and economy.
+const DEFAULT_TRAVEL_ID: InternId = InternId::of(DEFAULT_TRAVEL);
+const DEFAULT_ECONOMY_ID: InternId = InternId::of(DEFAULT_ECONOMY);
+
+/// Deterministic fixed-seed hasher for internal lookup indices and caches that are never iterated.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct MixBuildHasher;
+
+#[derive(Default)]
+pub(crate) struct MixHasher(u64);
+
+impl BuildHasher for MixBuildHasher {
+    type Hasher = MixHasher;
+
+    #[inline]
+    fn build_hasher(&self) -> Self::Hasher {
+        MixHasher(0)
+    }
+}
+
+impl Hasher for MixHasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        mix64(self.0)
+    }
+
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        for chunk in bytes.chunks(8) {
+            let mut word = [0; 8];
+            word[..chunk.len()].copy_from_slice(chunk);
+            self.write_u64(u64::from_le_bytes(word));
+        }
+    }
+
+    #[inline]
+    fn write_u8(&mut self, i: u8) {
+        self.write_u64(u64::from(i));
+    }
+
+    #[inline]
+    fn write_u16(&mut self, i: u16) {
+        self.write_u64(u64::from(i));
+    }
+
+    #[inline]
+    fn write_u32(&mut self, i: u32) {
+        self.write_u64(u64::from(i));
+    }
+
+    #[inline]
+    fn write_u64(&mut self, i: u64) {
+        self.0 = (self.0.rotate_left(5) ^ i).wrapping_mul(GOLDEN_64);
+    }
+
+    #[inline]
+    fn write_usize(&mut self, i: usize) {
+        self.write_u64(i as u64);
+    }
+}
+
+pub(crate) type FastMap<K, V> = HashMap<K, V, MixBuildHasher>;
+
+/// Records stored in rising `InternId` order for deterministic iteration, with an O(1) lookup
+/// index that is never iterated.
+#[derive(Debug, Clone)]
+struct Table<T> {
+    items: Vec<(InternId, T)>,
+    index: FastMap<InternId, usize>,
+}
+
+impl<T> Default for Table<T> {
+    fn default() -> Self {
+        Self {
+            items: Vec::new(),
+            index: FastMap::default(),
+        }
+    }
+}
+
+impl<T: PartialEq> PartialEq for Table<T> {
+    fn eq(&self, other: &Self) -> bool {
+        self.items == other.items
+    }
+}
+
+impl<T> Table<T> {
+    fn insert(&mut self, id: InternId, value: T) {
+        if let Some(&idx) = self.index.get(&id) {
+            self.items[idx].1 = value;
+        } else {
+            let idx = self.items.len();
+            self.items.push((id, value));
+            self.index.insert(id, idx);
+        }
+    }
+
+    #[inline]
+    fn get(&self, id: &InternId) -> Option<&T> {
+        self.index.get(id).map(|&idx| &self.items[idx].1)
+    }
+
+    #[inline]
+    fn get_mut(&mut self, id: &InternId) -> Option<&mut T> {
+        self.index
+            .get(id)
+            .copied()
+            .map(|idx| &mut self.items[idx].1)
+    }
+
+    #[inline]
+    fn contains_key(&self, id: &InternId) -> bool {
+        self.index.contains_key(id)
+    }
+
+    #[inline]
+    fn len(&self) -> usize {
+        self.items.len()
+    }
+
+    #[inline]
+    fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
+    #[inline]
+    fn values(&self) -> impl Iterator<Item = &T> {
+        self.items.iter().map(|(_, value)| value)
+    }
+
+    #[inline]
+    fn values_mut(&mut self) -> impl Iterator<Item = &mut T> {
+        self.items.iter_mut().map(|(_, value)| value)
+    }
+
+    fn finish(&mut self) {
+        self.items.sort_unstable_by_key(|(id, _)| *id);
+        self.index.clear();
+        self.index.reserve(self.items.len());
+        for (idx, (id, _)) in self.items.iter().enumerate() {
+            self.index.insert(*id, idx);
+        }
+    }
+}
+
+impl<T> Index<&InternId> for Table<T> {
+    type Output = T;
+
+    #[inline]
+    fn index(&self, id: &InternId) -> &Self::Output {
+        &self.items[self.index[id]].1
+    }
+}
+
 /// A galaxy.
 #[derive(Debug, Clone, PartialEq)]
 pub struct GalaxyDef {
@@ -60,6 +217,7 @@ pub struct BodyDef {
     pub id: InternId,
     pub name: String,
     pub record: BodyRecord,
+    radius_mm: i64,
     spin: Option<Spin>,
 }
 
@@ -157,28 +315,38 @@ pub struct Place {
     /// millimetres.
     pub space_radius_mm: i64,
     path: Path,
+    /// Whether `parent` is a known place in the catalog.
+    has_parent: bool,
+    /// Pre-resolved economy id of this place's star system.
+    economy: InternId,
 }
 
 /// The star systems of a game, by the numbers of their records.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct UniverseCatalog {
     galaxies: BTreeMap<InternId, GalaxyDef>,
-    systems: BTreeMap<InternId, SystemDef>,
-    bodies: BTreeMap<InternId, BodyDef>,
-    stations: BTreeMap<InternId, StationDef>,
+    systems: Table<SystemDef>,
+    bodies: Table<BodyDef>,
+    stations: Table<StationDef>,
     sites: BTreeMap<InternId, SiteDef>,
     lanes: BTreeMap<InternId, LaneDef>,
+    /// Lanes leaving each system, in rising lane-id order: `(lane_id, destination_system)`.
+    lanes_from_system: FastMap<InternId, Vec<(InternId, InternId)>>,
     ports: BTreeMap<InternId, PortDef>,
     pois: BTreeMap<InternId, PoiDef>,
     looks: BTreeMap<InternId, LookDef>,
     travels: BTreeMap<InternId, TravelDef>,
+    /// Pre-resolved travel-rules id for each system.
+    travel_of: FastMap<InternId, InternId>,
     goods: BTreeMap<InternId, GoodDef>,
-    markets: BTreeMap<InternId, MarketDef>,
-    /// The market of each place that has one.
-    market_of: BTreeMap<InternId, InternId>,
+    markets: Table<MarketDef>,
+    /// Index into `markets` for each place that has one.
+    market_of: FastMap<InternId, usize>,
     economies: BTreeMap<InternId, EconomyDef>,
-    traffic: BTreeMap<InternId, TrafficDef>,
-    places: BTreeMap<InternId, Place>,
+    /// Whether any economy in this catalog has mod changes.
+    any_economy_changes: bool,
+    traffic: Table<TrafficDef>,
+    places: Table<Place>,
     encounters: OwnEncounters,
     wants: Wants,
 }
@@ -307,6 +475,18 @@ fn read<T: FromRecord, D>(
     Ok(())
 }
 
+fn read_table<T: FromRecord, D>(
+    id: InternId,
+    name: &str,
+    value: &Value,
+    into: &mut Table<D>,
+    make: Read<'_, T, D>,
+) -> Result<(), FieldError> {
+    let made = make(id, name, T::read(value, "")?)?;
+    into.insert(id, made);
+    Ok(())
+}
+
 impl UniverseCatalog {
     /// Reads and checks `records`, which are the ids and the merged fields. The
     /// records of other kinds are left out. `vehicles` has the vehicles that the
@@ -367,7 +547,7 @@ impl UniverseCatalog {
                     record,
                 })
             }),
-            SYSTEM => read(id, name, value, &mut self.systems, &|id, _, record| {
+            SYSTEM => read_table(id, name, value, &mut self.systems, &|id, _, record| {
                 Ok(SystemDef {
                     id,
                     name: own.clone(),
@@ -375,8 +555,8 @@ impl UniverseCatalog {
                     places: Vec::new(),
                 })
             }),
-            BODY => read(id, name, value, &mut self.bodies, &body),
-            STATION => read(id, name, value, &mut self.stations, &|id, _, record| {
+            BODY => read_table(id, name, value, &mut self.bodies, &body),
+            STATION => read_table(id, name, value, &mut self.stations, &|id, _, record| {
                 Ok(StationDef {
                     id,
                     name: own.clone(),
@@ -432,7 +612,7 @@ impl UniverseCatalog {
                 self.economies.insert(id, economy);
                 Ok(())
             }
-            TRAFFIC => read(id, name, value, &mut self.traffic, &TrafficDef::read),
+            TRAFFIC => read_table(id, name, value, &mut self.traffic, &TrafficDef::read),
             _ => Ok(()),
         }
     }
@@ -440,6 +620,11 @@ impl UniverseCatalog {
     /// Follows every name in a record to the record that it means, and puts the
     /// places of each system in order.
     fn join(&mut self, vehicles: &VehicleCatalog, faults: &mut Faults) {
+        self.systems.finish();
+        self.bodies.finish();
+        self.stations.finish();
+        self.markets.finish();
+        self.traffic.finish();
         self.find_places(faults);
         self.find_systems(faults);
         self.find_sites(faults);
@@ -454,7 +639,7 @@ impl UniverseCatalog {
     /// Makes a [`Place`] of every body, station and point of interest. Their
     /// systems are not known yet.
     fn find_places(&mut self, faults: &mut Faults) {
-        let mut places = BTreeMap::new();
+        let mut places = Table::default();
         let known = |id: InternId| self.bodies.contains_key(&id);
         let mut add = |faults: &mut Faults,
                        (id, name, kind): (InternId, &str, PlaceKind),
@@ -483,6 +668,8 @@ impl UniverseCatalog {
                             parent,
                             space_radius_mm,
                             path,
+                            has_parent: false,
+                            economy: InternId::NONE,
                         },
                     );
                 }
@@ -532,6 +719,11 @@ impl UniverseCatalog {
                 path(record.orbit.as_ref(), record.at_km),
                 radius(record.radius_km, "radius_km"),
             );
+        }
+        places.finish();
+        for (_, place) in &mut places.items {
+            let has_parent = place.parent.is_some_and(|p| places.index.contains_key(&p));
+            place.has_parent = has_parent;
         }
         self.places = places;
     }
@@ -668,8 +860,9 @@ impl UniverseCatalog {
         }
     }
 
-    /// Checks the travel rules and the economies that the galaxies name.
-    fn find_travels(&self, faults: &mut Faults) {
+    /// Checks the travel rules and the economies that the galaxies name, and pre-resolves each
+    /// system's travel rules and each place's economy.
+    fn find_travels(&mut self, faults: &mut Faults) {
         for galaxy in self.galaxies.values() {
             if let Some(economy) = &galaxy.record.economy {
                 let known = |id: InternId| self.economies.contains_key(&id);
@@ -680,6 +873,31 @@ impl UniverseCatalog {
                 faults.find(&galaxy.name, "travel", travel, &[TRAVEL], known);
             }
         }
+        self.travel_of.clear();
+        self.travel_of.reserve(self.systems.len());
+        let mut economy_of: FastMap<InternId, InternId> = FastMap::default();
+        economy_of.reserve(self.systems.len());
+        for system in self.systems.values() {
+            let galaxy = system
+                .record
+                .galaxy
+                .as_deref()
+                .and_then(|name| self.galaxies.get(&InternId::of(name)));
+            let travel = galaxy
+                .and_then(|g| g.record.travel.as_deref())
+                .map_or(DEFAULT_TRAVEL_ID, InternId::of);
+            let economy = galaxy
+                .and_then(|g| g.record.economy.as_deref())
+                .map_or(DEFAULT_ECONOMY_ID, InternId::of);
+            self.travel_of.insert(system.id, travel);
+            economy_of.insert(system.id, economy);
+        }
+        for place in self.places.values_mut() {
+            if let Some(&economy) = economy_of.get(&place.system) {
+                place.economy = economy;
+            }
+        }
+        self.any_economy_changes = self.economies.values().any(EconomyDef::has_changes);
     }
 
     /// Finds out which systems each lane joins, and checks the fight that waits on it.
@@ -724,6 +942,22 @@ impl UniverseCatalog {
                 lane.systems = systems;
             }
         }
+        self.lanes_from_system.clear();
+        for lane in self.lanes.values() {
+            let [from, to] = lane.systems;
+            if from.is_some() {
+                self.lanes_from_system
+                    .entry(from)
+                    .or_default()
+                    .push((lane.id, to));
+            }
+            if to.is_some() && to != from && !lane.record.one_way {
+                self.lanes_from_system
+                    .entry(to)
+                    .or_default()
+                    .push((lane.id, from));
+            }
+        }
     }
 
     /// Checks the ships that wait at the points of interest.
@@ -750,7 +984,9 @@ impl UniverseCatalog {
 
     /// Finds the place of every market and the usual prices of its goods.
     fn find_markets(&mut self, faults: &mut Faults) {
-        for market in self.markets.values_mut() {
+        self.market_of.clear();
+        self.market_of.reserve(self.markets.len());
+        for (idx, (_, market)) in self.markets.items.iter_mut().enumerate() {
             let Some(record) = self.wants.markets.get(&market.id) else {
                 continue;
             };
@@ -758,7 +994,7 @@ impl UniverseCatalog {
                 |id: InternId| self.bodies.contains_key(&id) || self.stations.contains_key(&id);
             if let Some(at) = faults.find(&market.name, "at", &record.at, &[BODY, STATION], known) {
                 market.at = at;
-                if self.market_of.insert(at, market.id).is_some() {
+                if self.market_of.insert(at, idx).is_some() {
                     faults.add(&market.name, "at", "the place has another market already");
                 }
             }
@@ -974,14 +1210,11 @@ impl UniverseCatalog {
     /// The lanes that a ship can take from a system, each with the system where
     /// it ends.
     pub fn lanes_from(&self, system: InternId) -> impl Iterator<Item = (&LaneDef, InternId)> {
-        self.lanes.values().filter_map(move |lane| {
-            let [from, to] = lane.systems;
-            if from == system {
-                Some((lane, to))
-            } else {
-                (to == system && !lane.record.one_way).then_some((lane, from))
-            }
-        })
+        self.lanes_from_system
+            .get(&system)
+            .into_iter()
+            .flat_map(|lanes| lanes.iter())
+            .filter_map(|&(lane, to)| Some((self.lanes.get(&lane)?, to)))
     }
 
     pub fn look(&self, name: Option<&str>) -> Option<&LookDef> {
@@ -1064,11 +1297,8 @@ impl UniverseCatalog {
     /// The rules for ships in a system: those of its galaxy, or the usual ones. A game
     /// without any has none.
     pub fn travel_in(&self, system: InternId) -> Option<&TravelDef> {
-        let galaxy = self.systems.get(&system)?.record.galaxy.as_deref();
-        let own = (galaxy.and_then(|galaxy| self.galaxies.get(&InternId::of(galaxy))))
-            .and_then(|galaxy| galaxy.record.travel.as_deref());
-        self.travels
-            .get(&InternId::of(own.unwrap_or(DEFAULT_TRAVEL)))
+        let id = self.travel_of.get(&system)?;
+        self.travels.get(id)
     }
 
     pub fn goods(&self) -> impl Iterator<Item = &GoodDef> {
@@ -1084,18 +1314,27 @@ impl UniverseCatalog {
     }
 
     /// What the body or the station `place` buys and sells.
+    #[inline]
     pub fn market_at(&self, place: InternId) -> Option<&MarketDef> {
-        self.markets.get(self.market_of.get(&place)?)
+        self.market_of
+            .get(&place)
+            .map(|&idx| &self.markets.items[idx].1)
     }
 
     /// The economy of a place: that of its galaxy, or the usual one.
+    #[inline]
     pub fn economy_at(&self, place: InternId) -> Option<&EconomyDef> {
-        let system = self.systems.get(&self.places.get(&place)?.system)?;
-        let galaxy = system.record.galaxy.as_deref();
-        let own = (galaxy.and_then(|galaxy| self.galaxies.get(&InternId::of(galaxy))))
-            .and_then(|galaxy| galaxy.record.economy.as_deref());
-        self.economies
-            .get(&InternId::of(own.unwrap_or(DEFAULT_ECONOMY)))
+        let id = self.places.get(&place)?.economy;
+        if !id.is_some() {
+            return None;
+        }
+        self.economies.get(&id)
+    }
+
+    /// Whether any economy in this catalog has mod changes.
+    #[inline]
+    pub(crate) fn has_economy_changes(&self) -> bool {
+        self.any_economy_changes
     }
 
     /// The ships that fly on their own.
@@ -1103,6 +1342,7 @@ impl UniverseCatalog {
         self.traffic.values()
     }
 
+    #[inline]
     pub fn traffic_of(&self, id: InternId) -> Option<&TrafficDef> {
         self.traffic.get(&id)
     }
@@ -1111,10 +1351,8 @@ impl UniverseCatalog {
     /// the side of its star. A moon or a station is seen with what it goes around behind it.
     pub fn way_out(&self, place: InternId, galaxy_ms: u64) -> Option<DVec3> {
         let at = self.places.get(&place)?;
-        let own = self.place_mm(place, galaxy_ms)?;
-        let home = at.parent.and_then(|parent| {
-            let home = self.place_mm(parent, galaxy_ms)?;
-            let away: DVec3 = std::array::from_fn(|axis| (own[axis] - home[axis]) as f64);
+        let home = at.has_parent.then_some(()).and_then(|()| {
+            let away: DVec3 = at.from_parent_mm(galaxy_ms).map(|part| part as f64);
             let length = dot(away, away).sqrt();
             let away = (length > 0.0).then(|| away.map(|part| part / length))?;
             Some(match at.kind {
@@ -1143,9 +1381,9 @@ impl UniverseCatalog {
 
     /// How far the surface of a body is from its middle, in millimetres. A station has
     /// none.
+    #[inline]
     pub fn radius_mm(&self, place: InternId) -> i64 {
-        let body = self.bodies.get(&place);
-        body.and_then(|body| mm(body.record.radius_km)).unwrap_or(0)
+        self.bodies.get(&place).map_or(0, |body| body.radius_mm)
     }
 }
 
@@ -1187,7 +1425,7 @@ impl Place {
 }
 
 fn body(id: InternId, name: &str, record: BodyRecord) -> Result<BodyDef, FieldError> {
-    distance(record.radius_km, "radius_km")?;
+    let radius_mm = distance(record.radius_km, "radius_km")?;
     let spin = (record.spin.as_ref())
         .map(|spin| Spin::new(spin, "spin"))
         .transpose()?;
@@ -1195,6 +1433,7 @@ fn body(id: InternId, name: &str, record: BodyRecord) -> Result<BodyDef, FieldEr
         id,
         name: name.to_string(),
         record,
+        radius_mm,
         spin,
     })
 }

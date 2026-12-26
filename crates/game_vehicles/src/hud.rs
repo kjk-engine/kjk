@@ -18,7 +18,7 @@ use kjk_game::hud_api::{
     leader_busy, lock_of, photo_mode_off, text_of,
 };
 use kjk_game::lifecycle_view::SceneCamera;
-use kjk_game::scene::{RenderOrigin, game_to_bevy, to_bevy_world};
+use kjk_game::scene::{RenderOrigin, game_to_bevy, to_bevy_exact};
 use sim::action::{Action, HelmSide, WingOrder};
 use sim::contacts::ContactLevel;
 use sim::craft::{
@@ -226,8 +226,9 @@ fn shields_of(
     catalog: &VehicleCatalog,
     vehicle: &VehicleDef,
     systems: &CraftSystems,
+    rules: &PartRules,
 ) -> (i32, [Option<i32>; MOST_SIDES]) {
-    let whole = catalog.shield(systems, &PartRules::default()).points;
+    let whole = catalog.shield(systems, rules).points;
     let left = std::array::from_fn(|side| {
         (whole > 0 && side < vehicle.sides()).then(|| systems.shields[side])
     });
@@ -595,8 +596,8 @@ pub fn marks(
     if let (Some(seated), Some((place, camera))) = (seated, cameras.iter().next())
         && let Some(own) = crafts.0.get(&seated.vehicle)
     {
-        let on_screen = |at: Vec3| {
-            let at = to_bevy_world(at, origin.as_deref());
+        let on_screen = |at: DVec3| {
+            let at = to_bevy_exact(at, origin.as_deref());
             let share =
                 camera.world_to_viewport(place, at).ok()? / camera.logical_viewport_size()?;
             let is_on = |part: f32| (0.0..=1.0).contains(&part);
@@ -624,7 +625,7 @@ pub fn marks(
             }
             None => Vec3::X * AIM_M,
         };
-        if let Some(share) = on_screen(own.at + own.rot * ahead).filter(|_| guns) {
+        if let Some(share) = on_screen(own.exact + (own.rot * ahead).as_dvec3()).filter(|_| guns) {
             marks.push((share, "+".into(), PLAIN, false));
         }
         let mut labels = Vec::new();
@@ -634,17 +635,17 @@ pub fn marks(
             else {
                 continue;
             };
-            let far = craft.at.distance(own.at);
+            let far = craft.exact.distance(own.exact) as f32;
             let [near, most] = MARKED_M;
             let Some(vehicle) = catalog.vehicle(craft.class) else {
                 continue;
             };
             // The words are above the ship, so that they do not hide it.
             let up = game_to_bevy().inverse() * place.up().as_vec3();
-            let Some(middle) = on_screen(craft.at) else {
+            let Some(middle) = on_screen(craft.exact) else {
                 continue;
             };
-            let above = on_screen(craft.at + up * vehicle.reach * LABEL_AT);
+            let above = on_screen(craft.exact + (up * vehicle.reach * LABEL_AT).as_dvec3());
             let share = above.unwrap_or(middle);
             if (near..=most).contains(&far) {
                 let Some(level) = known.level(*id, far) else {
@@ -941,7 +942,9 @@ pub fn speed(
             let crafts = &presented.0.current().crafts;
             let craft = crafts.iter().find(|(id, _)| *id == seated.vehicle);
             let systems = craft.and_then(|(_, craft)| craft.systems.as_ref());
-            if let Some((whole, left)) = systems.map(|now| shields_of(catalog, vehicle, now))
+            let rules = rules_of(book.as_deref());
+            if let Some((whole, left)) =
+                systems.map(|now| shields_of(catalog, vehicle, now, &rules))
                 && left.iter().flatten().any(|left| *left < whole)
             {
                 let sides: Vec<String> = (left.iter().zip(SIDES))
@@ -957,7 +960,6 @@ pub fn speed(
                 words += &format!("\nHull {left} of {whole}");
             }
             if let Some(systems) = systems {
-                let rules = rules_of(book.as_deref());
                 let resolver = swap.resolver.as_deref();
                 let own = (catalog.as_ref(), vehicle);
                 for line in hud_parts::lines(own, systems, &rules, &prompts, resolver) {
@@ -976,7 +978,8 @@ pub fn speed(
             if let Some(line) = wing {
                 words += &format!("\n{line}");
             }
-            let far = |id| Some((crafts_at.get(&id)?.at).distance(crafts_at.get(&own)?.at));
+            let far =
+                |id| Some((crafts_at.get(&id)?.exact).distance(crafts_at.get(&own)?.exact) as f32);
             let has_helm = vehicle.seats.iter().any(|seat| seat.controls("helm"));
             if let Some(line) = helm_line(&seated, has_helm, &prompts, (name, far)) {
                 words += &format!("\n{line}");
@@ -1021,9 +1024,9 @@ pub fn values(
     let drawn = crafts.0.get(&seated.vehicle);
     let whole = vehicle.record.hull_points;
     let catalog = swap.level.vehicles();
-    let shields = (craft.systems.as_ref()).map(|now| shields_of(catalog, vehicle, now));
-    let (shield_points, shields) = shields.unwrap_or_else(Default::default);
     let rules = rules_of(book.as_deref());
+    let shields = (craft.systems.as_ref()).map(|now| shields_of(catalog, vehicle, now, &rules));
+    let (shield_points, shields) = shields.unwrap_or_else(Default::default);
     let lock = lock_of((catalog, &rules), craft, seated.seat);
     let parts = (craft.systems.as_ref())
         .map(|systems| hud_parts::values(catalog, systems, &rules))
@@ -1034,7 +1037,7 @@ pub fn values(
         Some(name_of(vehicle, swap.resolver.as_deref()))
     });
     let target_m = lock.and_then(|(target, _)| {
-        Some((crafts.0.get(&target)?.at).distance(crafts.0.get(&seated.vehicle)?.at))
+        Some((crafts.0.get(&target)?.exact).distance(crafts.0.get(&seated.vehicle)?.exact) as f32)
     });
     let followers = followers(snapshot, seated.vehicle);
     bus.populate_vehicle(Some(&VehicleValues {

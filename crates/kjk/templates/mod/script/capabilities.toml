@@ -1,6 +1,10 @@
 scripts = true
 kv = true
 
+# The parts of the engine that the script uses.
+[requires]
+interfaces = ["kjk.economy@1"]
+
 # The mod keeps one small number in the save.
 [kv]
 max_bytes = 64

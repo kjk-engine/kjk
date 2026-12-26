@@ -25,7 +25,9 @@ use sim_core::{CellId, SimId};
 
 use super::craft_facts;
 use super::scripts::Scripts;
-use super::{Avatar, Away, Benched, Clock, Fighting, Id, Object, Placed, Player, Static, scale};
+use super::{
+    Avatar, Away, Benched, Clock, Fighting, Id, Object, Placed, Player, RuleBookRes, Static, scale,
+};
 use crate::action::Action;
 use crate::components::ModComponentTables;
 use crate::events::{KeptEvents, Told, announce};
@@ -39,9 +41,7 @@ use crate::script::mods::{HeldTrade, Refusal, Reserved, Wait, holder_of, refusal
 use crate::script::{State, calls};
 
 /// The longest time that one request can skip, in seconds. It is 30 days.
-pub const MOST_SKIP_S: u32 = 30 * 24 * 60 * 60;
-/// How long a player who wants to skip time waits for the players in the other areas.
-const WAITS_FOR_OTHERS_MS: u64 = 60_000;
+pub const MOST_SKIP_S: u32 = rules::space::campaign::MOST_SKIP_S;
 
 /// What the mods asked for in this tick. It is empty between two ticks.
 #[derive(Resource, Debug, Default)]
@@ -804,7 +804,10 @@ fn skip_time(world: &mut World, seconds: u32) -> Result<(), Refusal> {
     if world.resource::<Hooks>().session.fixed_clock {
         return Err(refusals::RULES);
     }
-    if seconds == 0 || seconds > MOST_SKIP_S {
+    let most_skip = world
+        .get_resource::<RuleBookRes>()
+        .map_or(MOST_SKIP_S, |book| book.0.space.campaign.most_skip_s);
+    if seconds == 0 || seconds > most_skip {
         return Err(refusals::FULL);
     }
     let view = world.get_resource::<sim_world::UniversePartyView>();
@@ -837,7 +840,14 @@ pub(crate) fn obey(world: &mut World, seat: Seat, order: &Action) {
 /// A player wants to rest or wait. The clock goes on as soon as somebody in each area with
 /// players wants that, by the shortest time that somebody asked for.
 fn wait(world: &mut World, seat: Seat, seconds: u32) {
-    if world.resource::<Hooks>().session.fixed_clock || seconds == 0 || seconds > MOST_SKIP_S {
+    let (most_skip, wait_ms) = world.get_resource::<RuleBookRes>().map_or(
+        (MOST_SKIP_S, rules::space::campaign::WAITS_FOR_OTHERS_MS),
+        |book| {
+            let campaign = &book.0.space.campaign;
+            (campaign.most_skip_s, campaign.waits_for_others_ms)
+        },
+    );
+    if world.resource::<Hooks>().session.fixed_clock || seconds == 0 || seconds > most_skip {
         let mut notices = world.resource_mut::<crate::notice::Notices>();
         notices.0.push((seat, Notice::CannotWait));
         return;
@@ -849,7 +859,7 @@ fn wait(world: &mut World, seat: Seat, seconds: u32) {
         .unwrap_or_else(std::collections::BTreeMap::new);
     let waits = &mut world.resource_mut::<Scripts>().state.mods.waits;
     waits.retain(|_, wait| wait.until_ms > now);
-    let until_ms = now.saturating_add(WAITS_FOR_OTHERS_MS);
+    let until_ms = now.saturating_add(wait_ms);
     waits.insert(seat.0, Wait { seconds, until_ms });
     let is_agreed = |place: &CellId| {
         let mut there = places.iter().filter(|(_, cell)| *cell == place);

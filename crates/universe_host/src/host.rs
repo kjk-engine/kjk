@@ -110,6 +110,14 @@ pub trait Cells: Send {
         let _ = sites;
     }
 
+    /// Tells the game how many active cells the universe itself runs right now
+    /// (`Universe::living_cells`) and the universe's active-cell limit
+    /// (`UniverseMode::max_active_cells`). Those cells occupy slots against `max_active` and
+    /// cannot be stored by the game. This is said before each `choose`.
+    fn active_budget(&mut self, living: usize, max_active: usize) {
+        let _ = (living, max_active);
+    }
+
     /// `cell` could not become active.
     fn failed(&mut self, cell: CellId, error: &str);
 
@@ -225,6 +233,8 @@ pub struct UniverseHost {
     /// The cells that the server knows.
     described: BTreeSet<CellId>,
     active: BTreeSet<CellId>,
+    /// The universe's `max_active_cells` limit (`UniverseMode::max_active_cells`).
+    max_active: usize,
     /// The active cells that the universe itself makes and stores, each with the
     /// cell of the game that it is like.
     living: BTreeMap<CellId, CellId>,
@@ -271,6 +281,7 @@ impl UniverseHost {
         let levels = (ids.iter())
             .filter_map(|id| Some((*id, universe.cell(*id)?.sim().level().clone())))
             .collect();
+        let max_active = usize::from(universe.mode().max_active_cells());
         let mut host = UniverseHost {
             slot: UniverseSlot::new(universe, levels),
             stepper: UniverseStepper::new(),
@@ -290,6 +301,7 @@ impl UniverseHost {
             no_room: BTreeSet::new(),
             described: BTreeSet::new(),
             active: BTreeSet::new(),
+            max_active,
             living: BTreeMap::new(),
             over_areas: BTreeSet::new(),
             refused: Vec::new(),
@@ -769,6 +781,8 @@ impl UniverseHost {
         used.retain(|cell, _| !self.living.contains_key(cell));
         let mut active = self.active.clone();
         active.retain(|cell| !self.living.contains_key(cell));
+        let living = self.active.len().saturating_sub(active.len());
+        self.cells.active_budget(living, self.max_active);
         for change in self.cells.choose(tick, &used, &active) {
             match change {
                 CellChange::Activate(new) => {
@@ -823,4 +837,165 @@ fn guests_of(server: &Server) -> Vec<Guest> {
 fn seats_of(server: &Server) -> Vec<Seat> {
     let seats = (0..server.seats()).map(Seat);
     seats.filter(|seat| server.occupied(*seat)).collect()
+}
+
+#[cfg(feature = "probes")]
+pub mod probes {
+    use std::sync::Mutex;
+
+    use net::handshake::Credentials;
+    use net::link;
+    use net::session::msg::LevelRequest;
+    use net::session::server::ServerConfig;
+    use net::wire::{ClientModsSummary, PeerTarget};
+
+    use super::*;
+
+    #[derive(Default)]
+    struct BudgetReport {
+        living: usize,
+        max_active: usize,
+        managed_active: BTreeSet<CellId>,
+        used_cells: BTreeSet<CellId>,
+        no_room: BTreeSet<CellId>,
+    }
+
+    struct BudgetSpy {
+        report: Arc<Mutex<BudgetReport>>,
+    }
+
+    impl Cells for BudgetSpy {
+        fn about(&mut self, _: CellId) -> Option<CellAbout> {
+            None
+        }
+
+        fn active_budget(&mut self, living: usize, max_active: usize) {
+            let mut report = self.report.lock().expect("lock");
+            report.living = living;
+            report.max_active = max_active;
+        }
+
+        fn choose(
+            &mut self,
+            _: u64,
+            used: &BTreeMap<CellId, Used>,
+            active: &BTreeSet<CellId>,
+        ) -> Vec<CellChange> {
+            let mut report = self.report.lock().expect("lock");
+            report.managed_active = active.clone();
+            report.used_cells = used.keys().copied().collect();
+            report.no_room.clear();
+            let occupied = active.len().saturating_add(report.living);
+            if occupied >= report.max_active {
+                for (cell, state) in used {
+                    if state.waited_for && !active.contains(cell) {
+                        report.no_room.insert(*cell);
+                    }
+                }
+            }
+            Vec::new()
+        }
+
+        fn failed(&mut self, _: CellId, _: &str) {}
+
+        fn has_no_room(&self, cell: CellId) -> bool {
+            self.report.lock().expect("lock").no_room.contains(&cell)
+        }
+    }
+
+    fn test_server() -> Server {
+        let config = ServerConfig {
+            seats: 1,
+            rate: TickRate::default(),
+            every: 2,
+            link: link::Config::default(),
+            load_wait_us: 1_000_000,
+            secret: [1; 32],
+            join_key: None,
+            credentials: Credentials {
+                build: "test".to_string(),
+                rules_edition: 0,
+                combat_modes: Vec::new(),
+                sync_capable: false,
+                games: Vec::new(),
+                name: "host".to_string(),
+                reconnect: None,
+                client_mods: ClientModsSummary::default(),
+                target: PeerTarget::default(),
+            },
+            stances: Vec::new(),
+            collision: 1,
+            quorum_percent: 100,
+        };
+        Server::new(config, LevelRequest::Stage(Level::arena().id()))
+    }
+
+    pub fn change_cells_reports_living_occupancy_against_max_active() {
+        let level = Level::arena();
+        let universe = Universe::new_multi_cell(
+            3,
+            CellId(0),
+            CellFrame::root(CellId(0)),
+            WorldConfig::one_seat(),
+            level,
+        )
+        .expect("universe");
+        let mut server = test_server();
+        let report = Arc::new(Mutex::new(BudgetReport::default()));
+        let cells = Box::new(BudgetSpy {
+            report: Arc::clone(&report),
+        });
+        let mut host = UniverseHost::start(
+            NetTime(0),
+            &mut server,
+            universe,
+            cells,
+            AddedInterest::default(),
+        );
+
+        // Two living space cells plus Cell(0) fill all 3 active-cell slots.
+        let living_a = CellId(100);
+        let living_b = CellId(101);
+        let wanted = CellId(1);
+        host.active = BTreeSet::from([CellId(0), living_a, living_b]);
+        host.living = BTreeMap::from([(living_a, CellId(0)), (living_b, CellId(0))]);
+        host.needed = BTreeMap::from([
+            (
+                CellId(0),
+                Used {
+                    occupied: true,
+                    waited_for: false,
+                    seen: true,
+                },
+            ),
+            (
+                wanted,
+                Used {
+                    occupied: false,
+                    waited_for: true,
+                    seen: true,
+                },
+            ),
+            (living_a, Used::default()),
+        ]);
+        host.waits = BTreeSet::from([(Seat(0), wanted)]);
+
+        host.change_cells(&server, 10);
+
+        {
+            let report = report.lock().expect("lock");
+            assert_eq!(report.living, 2);
+            assert_eq!(report.max_active, 3);
+            assert_eq!(report.managed_active, BTreeSet::from([CellId(0)]));
+            assert_eq!(report.used_cells, BTreeSet::from([CellId(0), wanted]));
+        }
+        assert!(matches!(
+            host.poll_event(),
+            Some(HostEvent::NoRoom {
+                seat: Seat(0),
+                cell,
+            }) if cell == wanted
+        ));
+        let _ = host.stop(NetTime(1), &mut server);
+    }
 }

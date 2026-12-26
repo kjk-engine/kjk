@@ -232,6 +232,8 @@ impl Setup {
             unused: BTreeMap::new(),
             moves: self.moves.clone(),
             room: self.room,
+            living: 0,
+            max_active: usize::MAX,
             no_room: BTreeSet::new(),
         })
     }
@@ -297,6 +299,10 @@ pub(super) struct RigCells {
     unused: BTreeMap<CellId, u64>,
     moves: Vec<(u64, CellId, [i32; 3])>,
     room: usize,
+    /// Active cells run by the universe itself (`Universe::living_cells`).
+    living: usize,
+    /// The universe's `max_active_cells` cap, as reported by the host.
+    max_active: usize,
     /// The cells for which a character waits and that have no room.
     no_room: BTreeSet<CellId>,
 }
@@ -315,6 +321,11 @@ impl Cells for RigCells {
         })
     }
 
+    fn active_budget(&mut self, living: usize, max_active: usize) {
+        self.living = living;
+        self.max_active = max_active;
+    }
+
     fn choose(
         &mut self,
         tick: u64,
@@ -327,7 +338,9 @@ impl Cells for RigCells {
         let (first, others): (Vec<CellId>, Vec<CellId>) = (used.keys())
             .filter(|cell| !active.contains(cell))
             .partition(|cell| used[cell].waited_for);
-        let free = self.room.saturating_sub(active.len());
+        let limit = self.room.min(self.max_active);
+        let occupied = active.len().saturating_add(self.living);
+        let free = limit.saturating_sub(occupied);
         self.no_room.clear();
         if free == 0 && !first.is_empty() {
             let near = |cell: &&CellId| used.get(cell).is_some_and(|used| used.is_only_near());
@@ -363,7 +376,9 @@ impl Cells for RigCells {
 
     fn failed(&mut self, cell: CellId, error: &str) {
         eprintln!("{cell:?}: {error}");
-        self.cells.remove(&cell);
+        if !error.contains("max_active_cells") {
+            self.cells.remove(&cell);
+        }
     }
 
     fn has_no_room(&self, cell: CellId) -> bool {
@@ -1178,4 +1193,58 @@ impl fmt::Display for Judged {
             self.compared, self.faults, self.ticks, self.differ
         )
     }
+}
+
+pub fn probe_rig_cells_accounts_for_living_cells_and_max_active_budget() {
+    let setup = Setup::row(1, Conditions::default(), &[(0, 0), (0, 0), (0, 0)]);
+    let mut cells = setup.cells();
+    let active = BTreeSet::from([CellId(0)]);
+
+    // 2 living cells + 1 managed active cell fills max_active = 3.
+    cells.active_budget(2, 3);
+    let used = BTreeMap::from([
+        (
+            CellId(0),
+            Used {
+                occupied: true,
+                waited_for: false,
+                seen: true,
+            },
+        ),
+        (
+            CellId(1),
+            Used {
+                occupied: false,
+                waited_for: true,
+                seen: true,
+            },
+        ),
+        (CellId(2), Used::default()),
+    ]);
+    let changes = cells.choose(0, &used, &active);
+    assert!(changes.is_empty());
+    assert!(cells.has_no_room(CellId(1)));
+
+    // If the managed active cell is only near, store it to make room without over-activating.
+    let mut evictable = used.clone();
+    evictable.insert(CellId(0), Used::default());
+    let changes = cells.choose(0, &evictable, &active);
+    assert_eq!(changes.len(), 1);
+    assert!(matches!(changes[0], CellChange::Store(CellId(0))));
+    assert!(!cells.has_no_room(CellId(1)));
+
+    // When one living cell leaves, only 1 free slot remains so only waited Cell(1) activates.
+    cells.active_budget(1, 3);
+    let changes = cells.choose(0, &used, &active);
+    assert_eq!(changes.len(), 1);
+    assert!(matches!(&changes[0], CellChange::Activate(new) if new.cell == CellId(1)));
+
+    // Transient max_active_cells failure preserves the cell; other errors remove it.
+    cells.failed(
+        CellId(2),
+        "cannot activate cell CellId(2): already at max_active_cells=3",
+    );
+    assert!(cells.about(CellId(2)).is_some());
+    cells.failed(CellId(2), "broken level");
+    assert!(cells.about(CellId(2)).is_none());
 }

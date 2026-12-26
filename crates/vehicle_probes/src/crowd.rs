@@ -115,6 +115,8 @@ fn manifest(nth: usize) -> String {
     match role(nth) {
         Role::Records => "tier = 1\n[capabilities]\nrecords = true\n".to_string(),
         Role::Script => r#"tier = 2
+[requires]
+interfaces = ["kjk.vehicle@1"]
 [capabilities]
 scripts = true
 records = true

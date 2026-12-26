@@ -155,7 +155,7 @@ pub struct Fighter {
 type Ends = [Vec<ShipEnd>; 2];
 
 /// What counts of a group in a fight of a gap.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 struct Party {
     /// The record of the kind `traffic`.
     of: InternId,
@@ -223,7 +223,7 @@ impl Party {
 }
 
 /// What counts in a fight of a gap.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(super) struct Meeting {
     /// The attackers and the others.
     sides: [Party; 2],
@@ -282,8 +282,8 @@ pub(super) struct Course {
     has_come: Option<usize>,
 }
 
-/// The fights of the gaps that were worked out already.
-pub(super) type Known = std::collections::BTreeMap<Meeting, Course>;
+/// The fights of the gaps that were worked out already. Never iterated.
+pub(super) type Known = crate::catalog::FastMap<Meeting, Course>;
 
 /// What the ships of a group have on board.
 fn cargo_of(def: &TrafficDef, has_cargo: bool) -> Cargo {
@@ -363,16 +363,10 @@ impl Traffic {
         Some((course, has_come))
     }
 
-    /// The groups that wait outside of `place` and are free, except `but`.
-    fn waiting_at(&self, place: InternId, but: UniverseId) -> Vec<UniverseId> {
-        let all = self.outside.get(&place).into_iter().flatten();
-        all.copied().filter(|id| *id != but).collect()
-    }
-
     /// The group `id` comes past `place` so many times. The answer is an enemy who waits
     /// there and attacks it.
     fn meet(
-        &self,
+        &mut self,
         skies: Skies<'_>,
         id: UniverseId,
         (place, passes): (InternId, u32),
@@ -382,34 +376,46 @@ impl Traffic {
         if fleet.is_real || fleet.fight.is_some() || fleet.ships.is_empty() {
             return None;
         }
-        let waiting = self.waiting_at(place, id);
+        let waiting = self.outside.get(&place)?;
         if waiting.is_empty() {
             return None;
         }
         let own = skies.catalog.traffic_of(fleet.of)?;
-        let faction = own.record.faction;
-        let enemies: Vec<(UniverseId, f32)> = (waiting.into_iter())
-            .filter_map(|other| {
-                let is_free = |enemy: &&super::Fleet| {
-                    enemy.busy_until_ms <= at_ms && enemy.ships.iter().all(|ship| ship.hull >= FIT)
-                };
-                let enemy = self.fleets.get(&other).filter(is_free)?;
-                let def = skies.catalog.traffic_of(enemy.of)?;
-                // Raiders bring their loot away before they attack somebody else.
-                let has_loot = def.record.does == TrafficWork::Raid && enemy.cargo.is_some();
-                let fights = def.profile.is_some() && own.profile.is_some() && !has_loot;
-                (fights && (skies.at_war)(def.record.faction, faction))
-                    .then_some((other, def.record.meets))
-            })
-            .collect();
-        let count = u32::try_from(enemies.len())
-            .ok()
-            .filter(|count| *count > 0)?;
-        let seed = mix64(skies.seed ^ fleet.seed) ^ mix64(place.0 ^ MEETS);
-        let mut dice = SimRng::new(seed, u64::from(fleet.steps));
-        let (enemy, chance) = enemies[dice.below(count) as usize];
-        let is_met = (0..passes.min(MOST_PASSES)).any(|_| dice.unit() < chance);
-        is_met.then_some(enemy)
+        if own.profile.is_none() {
+            return None;
+        }
+        let (faction, fleet_seed, fleet_steps) = (own.record.faction, fleet.seed, fleet.steps);
+        let mut enemies = std::mem::take(&mut self.plans.scratch.enemies);
+        enemies.clear();
+        for &other in waiting {
+            if other == id {
+                continue;
+            }
+            let Some(enemy) = self.fleets.get(&other) else {
+                continue;
+            };
+            if enemy.busy_until_ms > at_ms || enemy.ships.iter().any(|ship| ship.hull < FIT) {
+                continue;
+            }
+            let Some(def) = skies.catalog.traffic_of(enemy.of) else {
+                continue;
+            };
+            // Raiders bring their loot away before they attack somebody else.
+            let has_loot = def.record.does == TrafficWork::Raid && enemy.cargo.is_some();
+            if def.profile.is_some() && !has_loot && (skies.at_war)(def.record.faction, faction) {
+                enemies.push((other, def.record.meets));
+            }
+        }
+        let count = u32::try_from(enemies.len()).ok().filter(|count| *count > 0);
+        let found = count.and_then(|count| {
+            let seed = mix64(skies.seed ^ fleet_seed) ^ mix64(place.0 ^ MEETS);
+            let mut dice = SimRng::new(seed, u64::from(fleet_steps));
+            let (enemy, chance) = enemies[dice.below(count) as usize];
+            let is_met = (0..passes.min(MOST_PASSES)).any(|_| dice.unit() < chance);
+            is_met.then_some(enemy)
+        });
+        self.plans.scratch.enemies = enemies;
+        found
     }
 
     /// The group `id` comes past `place`, and an enemy there may attack it. The answer is
@@ -422,6 +428,9 @@ impl Traffic {
         (at_ms, is_gap): (u64, bool),
         told: &mut Vec<TrafficEvent>,
     ) -> bool {
+        if self.outside.is_empty() {
+            return false;
+        }
         let Some(enemy) = self.meet(skies, id, (place, passes), at_ms) else {
             return false;
         };
@@ -500,13 +509,16 @@ impl Traffic {
         side: usize,
         place: InternId,
     ) -> Option<UniverseId> {
+        let waiting = self.outside.get(&place)?;
         let faction = |id: UniverseId| {
             let def = skies.catalog.traffic_of(self.fleets.get(&id)?.of)?;
             def.profile.as_ref().map(|_| def.record.faction)
         };
         let (own, enemy) = (faction(sides[side])?, faction(sides[1 - side])?);
-        (self.waiting_at(place, sides[side]).into_iter())
-            .filter(|id| *id != sides[1 - side])
+        waiting
+            .iter()
+            .copied()
+            .filter(|id| *id != sides[side] && *id != sides[1 - side])
             .find(|id| {
                 faction(*id).is_some_and(|other| {
                     (skies.at_war)(other, enemy) && !(skies.at_war)(other, own)
@@ -644,6 +656,7 @@ impl Traffic {
             friends: friends.map(|friend| friend.and_then(party)),
             nth: SimRng::new(seed, 0).below(COURSES) as u8,
         };
+        self.plans.use_catalog(skies.catalog);
         let known = self.plans.fights.get(&meeting).cloned();
         let Some(mut course) = known.or_else(|| {
             let course = meeting.course(skies)?;
@@ -747,8 +760,24 @@ impl Traffic {
 }
 
 fn print_fight(key: UniverseId, fight: &Fight) -> u64 {
-    let mut out = Writer::default();
-    out.u64(key.0);
-    fight.encode(&mut out);
-    super::print_of(&out.0)
+    let mut print = super::fold_print(2, key.0);
+    print = super::fold_print(print, fight.place.0);
+    for part in fight.at_mm {
+        print = super::fold_print(print, part as u64);
+    }
+    print = super::fold_print(print, fight.began_ms);
+    let flags = u64::from(fight.has_friends[0])
+        | (u64::from(fight.has_friends[1]) << 1)
+        | (u64::from(fight.helper.is_some()) << 2);
+    print = super::fold_print(print, (u64::from(fight.seconds) << 32) | flags);
+    print = super::fold_print(print, fight.sides[0].0);
+    print = super::fold_print(print, fight.sides[1].0);
+    if let Some(helper) = fight.helper {
+        print = super::fold_print(print, helper.fleet.0);
+        print = super::fold_print(
+            print,
+            (u64::from(helper.at_s) << 8) | u64::from(helper.side != 0),
+        );
+    }
+    super::fold_print(print, fight.seed)
 }

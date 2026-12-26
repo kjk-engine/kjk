@@ -4,7 +4,7 @@
 
 Every number the game's own rules use, and what it does. The game reads these very values: change one in `data/rules/`, build, and the game plays by it. The numbers a game's data holds (a weapon's dice, a power's cost, a feat's row) are the game install's own; `kjk rules` lists them as the game reads them, beside these.
 
-Edition `e83776d4404f503a`.
+Edition `1e0a7bec2c13fe16`.
 
 ## Contents
 
@@ -335,9 +335,13 @@ Edition `e83776d4404f503a`.
   - [Vehicles from the Console](#vehicles-console)
   - [Speed Limits](#vehicles-limits)
   - [Vehicles of Mods](#vehicles-orders)
+  - [AI Pilots](#vehicles-pilots)
+  - [Mounts](#vehicles-mounts)
 - [Open Space](#space)
   - [Cells in Open Space](#space-cells)
   - [Ships on Their Own](#space-traffic)
+  - [Fast Flight](#space-travel)
+  - [Campaign Clock](#space-campaign)
 - [Advanced Combat Rules](#duel)
   - [Stamina](#duel-meters)
   - [Perfect Block Slow Motion](#duel-slow-motion)
@@ -14170,6 +14174,34 @@ where fewer than 512 objects are.
 
 <sub>Source: ours. Code: `world::craft_spawn::create_object`.</sub>
 
+<a id="vehicles-orders-looks-ticks"></a>**Proximity Object Check Interval** = **4** · `vehicles.orders.looks_ticks`
+
+An automatic space object checks for nearby ships once every 4 ticks.
+
+<sub>Source: ours. Code: `sim::world::craft_objects::run`.</sub>
+
+### <a id="vehicles-pilots"></a>AI Pilots
+
+An AI pilot updates its target plan and sensor scan once every
+10 ticks, staggered across crafts by entity ID.
+
+<a id="vehicles-pilots-plan-ticks"></a>**AI Pilot Planning Interval** = **10** · `vehicles.pilots.plan_ticks`
+
+An AI pilot updates its plan and sensors once every 10 ticks.
+
+<sub>Source: ours. Code: `sim::world::craft_pilots::vehicle_pilots`.</sub>
+
+### <a id="vehicles-mounts"></a>Mounts
+
+A creature steered by a rider stands still instead of stepping when its speed is
+below 0.05 m/s.
+
+<a id="vehicles-mounts-stands-m-s"></a>**Mount Standstill Speed** = **0.05 m/s** · `vehicles.mounts.stands_m_s`
+
+A ridden creature slower than 0.05 m/s stands still.
+
+<sub>Source: ours. Code: `sim::world::craft_mounts::Ridden::command`.</sub>
+
 ## <a id="space"></a>Open Space
 
 Ships in open space fly in cells. A cell is a bubble around a group of ships, and
@@ -14287,6 +14319,36 @@ A ship that flies on its own disappears when it is more than 12000 m away from t
 At most 24 ships that fly on their own are in one cell.
 
 <sub>Source: ours. Code: `sim::universe_traffic`.</sub>
+
+### <a id="space-travel"></a>Fast Flight
+
+A ship on a fast flight through a star system steers around planets, moons and stars
+that lie across its course, keeping at least 1.25 radii clear of
+each body's centre.
+
+<a id="space-travel-clears-radii"></a>**Body Clearance** = **1.25** · `space.travel.clears_radii`
+
+A ship on a fast flight clears any planet, moon or star along its way by at least 1.25 body radii.
+
+<sub>Source: ours. Code: `sim::universe_travel::way_to`.</sub>
+
+### <a id="space-campaign"></a>Campaign Clock
+
+A player or mod can advance the campaign clock by up to 2592000 s in a
+single request. In a session with players in separate areas, a player who asks to wait gives
+the others 60 seconds to agree.
+
+<a id="space-campaign-most-skip-s"></a>**Longest Time Skip** = **2592000 s** · `space.campaign.most_skip_s`
+
+One request can advance the campaign clock by at most 2592000 s.
+
+<sub>Source: ours. Code: `sim::world::mod_campaign::skip_time`.</sub>
+
+<a id="space-campaign-waits-for-others-ms"></a>**Time-Skip Wait** = **60 seconds** (`60000 ms`) · `space.campaign.waits_for_others_ms`
+
+A player who asks to skip time waits up to 60 seconds for players in other areas to agree.
+
+<sub>Source: ours. Code: `sim::world::mod_campaign::wait`.</sub>
 
 ## <a id="duel"></a>Advanced Combat Rules
 

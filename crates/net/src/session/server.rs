@@ -73,6 +73,8 @@ use sim::action::Action;
 use sim::{Announcement, CellId, Command, Parts, Seat, Snapshot, TickInput, TickRate};
 
 pub use cells::{CellAbout, CellView, CellsStep, GroupMove, Kept, LEAVE_US};
+#[cfg(feature = "probes")]
+pub use contacts::probes as contacts_probes;
 pub use jobs::{EncodeJob, EncodedJob};
 pub use throttle::LEAST_RATE;
 
@@ -758,8 +760,8 @@ struct Connection {
     cells: Option<Box<SeatCells>>,
     /// What the host added for the player in the classic form.
     view: Option<Arc<SeatView>>,
-    /// What the player was told of its craft's contacts.
-    contacts: Option<SeatContacts>,
+    /// The cell (if in cell form) and contacts last told to the player.
+    contacts: Option<(Option<CellId>, SeatContacts)>,
     throttle: Throttle,
 }
 
@@ -1660,9 +1662,19 @@ impl Server {
     }
 
     /// Keeps `seat` until `until` for the player with `token`, who had it before this server
-    /// started again or who comes from another server. The answer is false when somebody has
-    /// the seat, or when it is kept for somebody else.
+    /// started again or who comes from another server. The answer is false when `token` is 0,
+    /// when `token` belongs to an open connection, when somebody has the seat, or when it is
+    /// kept for somebody else.
     pub fn reserve(&mut self, seat: Seat, token: u64, until: NetTime) -> bool {
+        if token == 0
+            || self
+                .connections
+                .iter()
+                .flatten()
+                .any(|slot| slot.conn.token == token)
+        {
+            return false;
+        }
         let is_open = (self.seats.get(usize::from(seat.0)))
             .is_some_and(|there| there.occupant.is_none())
             && (self.reserved.iter()).all(|other| other.seat != seat || other.token == token);
@@ -4121,4 +4133,68 @@ fn holder<'a>(
         .flatten()
         .find(|slot| slot.conn.token == token && !in_process.contains(&slot.peer))
         .map(|slot| (slot.peer, &slot.conn))
+}
+
+#[cfg(feature = "probes")]
+pub mod probes {
+    use sim::Level;
+
+    use super::*;
+
+    fn test_credentials(name: &str) -> Credentials {
+        Credentials {
+            build: "test".to_string(),
+            rules_edition: 0,
+            combat_modes: Vec::new(),
+            sync_capable: false,
+            games: Vec::new(),
+            name: name.to_string(),
+            reconnect: None,
+            client_mods: wire::ClientModsSummary::default(),
+            target: wire::PeerTarget::default(),
+        }
+    }
+
+    fn test_server(seats: u8) -> Server {
+        let config = ServerConfig {
+            seats,
+            rate: TickRate::default(),
+            every: 2,
+            link: link::Config::default(),
+            load_wait_us: 1_000_000,
+            secret: [7; 32],
+            join_key: None,
+            credentials: test_credentials("host"),
+            stances: Vec::new(),
+            collision: 1,
+            quorum_percent: 100,
+        };
+        Server::new(config, LevelRequest::Stage(Level::arena().id()))
+    }
+
+    pub fn reserve_rejects_zero_and_active_connection_tokens() {
+        let mut server = test_server(3);
+        let until = NetTime(60_000_000);
+
+        // Token 0 is reserved on the wire for "no reconnect token".
+        assert!(!server.reserve(Seat(0), 0, until));
+        assert!(server.tokens().is_empty());
+
+        // Open an active connection on Seat(0) and read its token.
+        let creds = test_credentials("pilot");
+        server.open(NetTime(0), Peer::Local(1), 42, &creds);
+        let active_token = server.connection(Peer::Local(1)).expect("connected").token;
+        assert_ne!(active_token, 0);
+
+        // Reserving another seat with an active connection's token must fail.
+        assert!(!server.reserve(Seat(1), active_token, until));
+        // Reserving the occupied seat itself also fails.
+        assert!(!server.reserve(Seat(0), 999, until));
+        // A distinct non-zero token on an open seat succeeds.
+        assert!(server.reserve(Seat(1), 999, until));
+        // Conflicting reservation on Seat(1) for a different token fails.
+        assert!(!server.reserve(Seat(1), 1000, until));
+        // Updating the reservation for the same token succeeds.
+        assert!(server.reserve(Seat(1), 999, NetTime(90_000_000)));
+    }
 }

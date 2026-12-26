@@ -25,8 +25,7 @@ use sim_world::craft::{Cargo, Choice, CraftPilot, Order, RigidState, Wing};
 use sim_world::travel::Travel;
 use space_api::records::TrafficWork;
 use space_api::{
-    Fleet, Skies, Stay, Traffic, TrafficDef, TrafficEvent, TrafficStep, Trip, UniverseCatalog,
-    Whereabouts,
+    Skies, Stay, Traffic, TrafficDef, TrafficEvent, TrafficStep, Trip, UniverseCatalog, Whereabouts,
 };
 use vehicle_api::skirmish::Fate;
 use vehicle_api::turned;
@@ -191,14 +190,19 @@ fn cargo_of(skies: Skies<'_>, traffic: &Traffic, fleet: UniverseId) -> Cargo {
     }
 }
 
-/// Whether ships that are `far_m` metres away from one end of their trip have the part of it
-/// behind them that they fly at their usual speed.
-fn is_over(trip: &Trip, is_leaving: bool, far_m: f64) -> bool {
-    let [inner, outer] = trip.reach_m(is_leaving);
+/// Whether ships that are `far_m` metres away from one end of their trip with reach
+/// `[inner, outer]` have the part of it behind them that they fly at their usual speed.
+fn is_over_reach([inner, outer]: [f64; 2], is_leaving: bool, far_m: f64) -> bool {
     match is_leaving {
         true => far_m >= outer - THERE_M,
         false => far_m <= inner + THERE_M,
     }
+}
+
+/// Whether ships that are `far_m` metres away from one end of their trip have the part of it
+/// behind them that they fly at their usual speed.
+fn is_over(trip: &Trip, is_leaving: bool, far_m: f64) -> bool {
+    is_over_reach(trip.reach_m(is_leaving), is_leaving, far_m)
 }
 
 pub(crate) fn moved(from: Place, way: DVec3) -> Place {
@@ -707,13 +711,13 @@ impl Universe {
             return Next::Nothing;
         };
         let far = between(middle, own);
-        let Some(seed) = traffic.fleet(fleet).map(|fleet| fleet.seed) else {
+        let Some((seed, until)) = traffic
+            .fleet(fleet)
+            .map(|fleet| (fleet.seed, fleet.stay.until_ms()))
+        else {
             return Next::Nothing;
         };
         if let Some(at) = traffic.waits_at(skies, fleet) {
-            let until = traffic
-                .fleet(fleet)
-                .map_or(0, |fleet| fleet.stay.until_ms());
             let place = traffic.place(skies, fleet, now_ms);
             return match place {
                 _ if is_bound => Next::Nothing,
@@ -787,34 +791,32 @@ impl Universe {
         if places.is_empty() {
             return;
         }
-        let is_close = |fleet: &Fleet| match fleet.stay {
-            Stay::At { place, .. } => places.contains(&place),
-            Stay::Way { from, to, .. } => places.contains(&from) || places.contains(&to),
-        };
         let ids: Vec<UniverseId> = (traffic.fleets())
-            .filter(|(_, fleet)| !fleet.is_real && !fleet.ships.is_empty() && is_close(fleet))
+            .filter(|(_, fleet)| fleet.may_be_near(&places))
             .map(|(id, _)| id)
             .collect();
         let rules = self.rules();
         let (near_m, most) = (rules.space.traffic.near_m, rules.space.traffic.most);
         let mut found: Vec<Nearing> = Vec::new();
         for id in ids {
-            let fight = traffic.fight_of(id).map(|(key, _)| key);
-            if fight.is_some() && found.iter().any(|other| other.fight == fight) {
-                continue;
-            }
-            let Some(Whereabouts::Near {
-                place,
-                from_m,
-                vel,
-                is_leaving,
-            }) = traffic.place(skies, id, now_ms)
+            let Some((
+                Whereabouts::Near {
+                    place,
+                    from_m,
+                    vel,
+                    is_leaving,
+                },
+                fight,
+                reach,
+            )) = traffic.near_at(skies, id, now_ms, &places)
             else {
                 continue;
             };
+            if fight.is_some() && found.iter().any(|other| other.fight == fight) {
+                continue;
+            }
             // A group that was just taken away at the end of its way would come back.
-            let trip = traffic.trip(skies, id).filter(|_| fight.is_none());
-            if trip.is_some_and(|trip| is_over(&trip, is_leaving, long(from_m))) {
+            if reach.is_some_and(|reach| is_over_reach(reach, is_leaving, long(from_m))) {
                 continue;
             }
             let nearest = (watchers.iter())

@@ -14,6 +14,10 @@ description = "Demonstrates host-only Tier-2 Rhai cold event scripts, unified Mo
 interface = "kjk.bounty@1"
 overridable = true
 
+# The parts of the engine that the script uses.
+[requires]
+interfaces = ["kjk.store@1", "kjk.interop@1"]
+
 # The board asks the mod Bounty Prices (`samples/mods/bounty-prices`) what a bounty is worth.
 # Without that mod it pays its own reward.
 [optional_requires]

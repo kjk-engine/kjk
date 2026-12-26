@@ -29,6 +29,9 @@ game = "tsl"
 tier = 2
 engine_api = "0.2"
 
+[requires]
+interfaces = ["kjk.store@1", "kjk.interop@1"]
+
 [capabilities]
 scripts = true
 kv = true
@@ -464,9 +467,18 @@ that breaks older mods.
 - Services can ask each other, at most 4 calls deep. A service that would be asked a second time
   in the same chain is not called, and the caller gets an error.
 
-The parts of kjk that a WebAssembly module can use have names of the same form, for example
-`kjk.store@1` (`docs/WASM.md`, "Values, events and services"). No mod can provide them. A script
-can use its functions without naming them.
+The parts of kjk that a WebAssembly module or script can use have names of the same form, for
+example `kjk.store@1` (`docs/WASM.md`, "Values, events and services"). No mod can provide them. A
+script must name each engine interface it calls under `[requires].interfaces`:
+
+- `kjk.store@1` for `table_*` functions (and `kv_*`, which `[capabilities].kv = true` also grants).
+- `kjk.interop@1` for `emit_event`, `emit_notice`, `service_has` and `service_call`.
+- `kjk.economy@1` for purses, inventories, store stock, base costs and `request_trade`.
+- `kjk.world@1` for campaign clock, location, object lookup, journal, globals and encounters.
+- `kjk.vehicle@1` for reading, creating, ordering, refitting, seating and docking vehicles.
+- `kjk.space@1` for `read_ship`, `start_travel` and `create_object`.
+
+Calling a function whose interface is not declared fails and rolls back the call.
 
 ## Limits of a call
 

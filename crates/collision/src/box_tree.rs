@@ -116,6 +116,53 @@ fn enters(least: Point, most: Point, from: Point, way: Point, radius: f64) -> Op
     (first <= last).then_some(first)
 }
 
+/// Where a point (`radius == 0`) starting outside a box enters it first.
+fn meets_point(least: Point, most: Point, from: Point, way: Point) -> Option<Hit> {
+    let (mut first, mut last) = (f64::NEG_INFINITY, 1.0_f64);
+    let mut hit: Option<(usize, f64)> = None;
+    for axis in 0..3 {
+        if way[axis] == 0.0 {
+            if !(least[axis]..=most[axis]).contains(&from[axis]) {
+                return None;
+            }
+            continue;
+        }
+        let (enter, exit, side) = if way[axis] > 0.0 {
+            (
+                (least[axis] - from[axis]) / way[axis],
+                (most[axis] - from[axis]) / way[axis],
+                -1.0,
+            )
+        } else if way[axis] < 0.0 {
+            (
+                (most[axis] - from[axis]) / way[axis],
+                (least[axis] - from[axis]) / way[axis],
+                1.0,
+            )
+        } else {
+            return None;
+        };
+        if !enter.is_finite() || !exit.is_finite() || enter > exit {
+            return None;
+        }
+        if enter > first {
+            first = enter;
+            hit = Some((axis, side));
+        }
+        last = least_of(last, exit);
+    }
+    let (axis, side) = hit?;
+    if !(0.0..=last).contains(&first) {
+        return None;
+    }
+    let mut normal = [0.0; 3];
+    normal[axis] = side;
+    Some(Hit {
+        at: first + 0.0,
+        normal,
+    })
+}
+
 /// Where a sphere of `radius` on its way from `from` touches one box.
 ///
 /// The square of the distance to a box is a quadratic function of the time
@@ -134,6 +181,9 @@ fn meets(least: Point, most: Point, from: Point, way: Point, radius: f64) -> Opt
             way_out(least, most, from)
         };
         return (dot(way, normal) < 0.0).then_some(Hit { at: 0.0, normal });
+    }
+    if radius == 0.0 {
+        return meets_point(least, most, from, way);
     }
     let mut cuts = [1.0_f64; 7];
     let mut count = 0;
@@ -295,7 +345,13 @@ impl BoxTree {
 
     /// The lowest and the highest corner of all boxes together.
     pub fn bounds(&self) -> ([f32; 3], [f32; 3]) {
-        let (least, most) = self.corners(&around(&self.boxes));
+        let root = self
+            .around
+            .last()
+            .and_then(|top| top.first())
+            .copied()
+            .unwrap_or_else(|| around(&self.boxes));
+        let (least, most) = self.corners(&root);
         (least.map(|part| part as f32), most.map(|part| part as f32))
     }
 
@@ -552,14 +608,16 @@ impl BoxTree {
         let mut rest = flat_sides(&triangles, &mut boxes);
         while let Some(corners) = rest.pop() {
             let whole = Loose::of(&corners);
-            if is_near(&corners, &whole, error) {
+            if !is_near(&corners, &whole, error)
+                && let Some(parts) = halves(&corners)
+            {
+                rest.extend(parts);
+            } else {
                 boxes.push(whole);
-                if boxes.len() > most * 4 {
-                    return Err(too_many(error, most));
-                }
-                continue;
             }
-            rest.extend(halves(&corners));
+            if boxes.len().saturating_add(rest.len()) > most * 4 {
+                return Err(too_many(error, most));
+            }
         }
         join(&mut boxes);
         if boxes.is_empty() {
@@ -707,7 +765,8 @@ fn from_triangle([a, b, c]: &[Point; 3], at: Point) -> f64 {
 }
 
 /// The two halves of a triangle, cut in the middle of its longest side.
-fn halves(corners: &[[f32; 3]; 3]) -> [[[f32; 3]; 3]; 2] {
+/// Returns `None` when the midpoint rounds back to either endpoint in `f32`.
+fn halves(corners: &[[f32; 3]; 3]) -> Option<[[[f32; 3]; 3]; 2]> {
     let long = |from: usize, to: usize| {
         let way: Point = std::array::from_fn(|axis| {
             f64::from(corners[to][axis]) - f64::from(corners[from][axis])
@@ -725,8 +784,11 @@ fn halves(corners: &[[f32; 3]; 3]) -> [[[f32; 3]; 3]; 2] {
         corners[(first + 2) % 3],
     );
     let middle: [f32; 3] =
-        std::array::from_fn(|axis| ((f64::from(a[axis]) + f64::from(b[axis])) * 0.5) as f32);
-    [[a, middle, c], [middle, b, c]]
+        std::array::from_fn(|axis| ((f64::from(a[axis]) + f64::from(b[axis])) * 0.5) as f32 + 0.0);
+    if middle == a || middle == b {
+        return None;
+    }
+    Some([[a, middle, c], [middle, b, c]])
 }
 
 /// Puts boxes together that are exactly one box, until none are left.
@@ -784,4 +846,217 @@ fn arrange(boxes: &mut [Loose]) {
     let (low, high) = boxes.split_at_mut(half);
     arrange(low);
     arrange(high);
+}
+
+#[cfg(feature = "probes")]
+pub mod probes {
+    use super::*;
+
+    fn flat_wall(across: usize, at: f32, low: [f32; 2], high: [f32; 2]) -> [[[f32; 3]; 3]; 2] {
+        let corner = |u: f32, v: f32| {
+            let mut place = [0.0; 3];
+            place[across] = at;
+            place[(across + 1) % 3] = u;
+            place[(across + 2) % 3] = v;
+            place
+        };
+        let a = corner(low[0], low[1]);
+        let b = corner(high[0], low[1]);
+        let c = corner(high[0], high[1]);
+        let d = corner(low[0], high[1]);
+        [[a, b, c], [a, c, d]]
+    }
+
+    fn next_unit(state: &mut u64) -> f32 {
+        *state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mixed = (*state ^ (*state >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        let mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        ((mixed ^ (mixed >> 31)) >> 40) as f32 / (1_u64 << 24) as f32
+    }
+
+    pub fn zero_radius_sweep_hits_flat_faces_without_tunneling() {
+        let wall_x = 0.39_f32;
+        let wall = BoxTree::bake(&flat_wall(0, wall_x, [-5.0, -5.0], [5.0, 5.0]), 0.1, 64)
+            .expect("flat wall bakes");
+        assert_eq!(wall.len(), 1);
+
+        // Exact reproducer where quadratic discriminant previously rounded negative.
+        let from_x = -1.037_f32;
+        let way_x = 3.713_f32;
+        let to_x = from_x + way_x;
+        let expected_t = ((f64::from(wall_x) - f64::from(from_x))
+            / (f64::from(to_x) - f64::from(from_x))) as f32;
+        let met = wall
+            .sweep([from_x, 0.0, 0.0], [to_x, 0.0, 0.0], 0.0)
+            .expect("zero-radius ray must hit flat X wall");
+        assert_eq!(met.normal, [-1.0, 0.0, 0.0]);
+        assert!(
+            (met.fraction - expected_t).abs() < 1e-6,
+            "got {}, expected {expected_t}",
+            met.fraction
+        );
+
+        // Sweep 240 varied straight and angled rays across zero-thickness walls on all 3 axes.
+        let mut rng = 0x1234_5678_9abc_def0_u64;
+        for axis in 0..3 {
+            let plane = match axis {
+                0 => 0.39_f32,
+                1 => -1.73_f32,
+                _ => 2.17_f32,
+            };
+            let tree = BoxTree::bake(
+                &flat_wall(axis, plane, [-10.0, -10.0], [10.0, 10.0]),
+                0.1,
+                64,
+            )
+            .expect("axis flat wall bakes");
+            assert_eq!(tree.len(), 1);
+            let u_axis = (axis + 1) % 3;
+            let v_axis = (axis + 2) % 3;
+            for nth in 0..80 {
+                let sign = if nth % 2 == 0 { 1.0_f32 } else { -1.0_f32 };
+                let before = 0.25 + next_unit(&mut rng) * 4.5;
+                let after = 0.25 + next_unit(&mut rng) * 4.5;
+                let mut from = [0.0_f32; 3];
+                let mut to = [0.0_f32; 3];
+                from[axis] = plane - sign * before;
+                to[axis] = plane + sign * after;
+                from[u_axis] = (next_unit(&mut rng) * 2.0 - 1.0) * 6.0;
+                to[u_axis] = (next_unit(&mut rng) * 2.0 - 1.0) * 6.0;
+                from[v_axis] = (next_unit(&mut rng) * 2.0 - 1.0) * 6.0;
+                to[v_axis] = (next_unit(&mut rng) * 2.0 - 1.0) * 6.0;
+
+                let met = tree.sweep(from, to, 0.0).unwrap_or_else(|| {
+                    panic!("missed ray {nth} on axis {axis}: {from:?} -> {to:?}")
+                });
+                let want_t = ((f64::from(plane) - f64::from(from[axis]))
+                    / (f64::from(to[axis]) - f64::from(from[axis])))
+                    as f32;
+                let mut want_normal = [0.0_f32; 3];
+                want_normal[axis] = -sign;
+                assert_eq!(met.normal, want_normal);
+                assert!(
+                    (met.fraction - want_t).abs() < 1e-5,
+                    "axis {axis} ray {nth}: got {}, expected {want_t}",
+                    met.fraction
+                );
+            }
+        }
+    }
+
+    pub fn zero_radius_sweep_edge_cases() {
+        let wall = BoxTree::bake(&flat_wall(0, 0.39, [-5.0, -5.0], [5.0, 5.0]), 0.1, 64)
+            .expect("flat wall bakes");
+
+        // Parallel ray lying on the slab plane entering from outside Y.
+        let parallel_in = wall
+            .sweep([0.39, -10.0, 0.0], [0.39, 10.0, 0.0], 0.0)
+            .expect("parallel ray on slab plane should enter at Y = -5");
+        assert_eq!(parallel_in.normal, [0.0, -1.0, 0.0]);
+        assert!((parallel_in.fraction - 0.25).abs() < 1e-6);
+
+        let parallel_rev = wall
+            .sweep([0.39, 10.0, 0.0], [0.39, -10.0, 0.0], 0.0)
+            .expect("reverse parallel ray on slab plane should enter at Y = 5");
+        assert_eq!(parallel_rev.normal, [0.0, 1.0, 0.0]);
+        assert!((parallel_rev.fraction - 0.25).abs() < 1e-6);
+
+        // Parallel ray off the slab plane misses.
+        assert!(
+            wall.sweep([0.40, -10.0, 0.0], [0.40, 10.0, 0.0], 0.0)
+                .is_none()
+        );
+        // Parallel ray on the slab plane stopping short misses.
+        assert!(
+            wall.sweep([0.39, -10.0, 0.0], [0.39, -6.0, 0.0], 0.0)
+                .is_none()
+        );
+        // Parallel ray starting on the flat wall slides freely along it.
+        assert!(
+            wall.sweep([0.39, 0.0, 0.0], [0.39, 2.0, 0.0], 0.0)
+                .is_none()
+        );
+
+        // Touching exactly at t = 1.
+        let at_end = wall
+            .sweep([-1.0, 0.0, 0.0], [0.39, 0.0, 0.0], 0.0)
+            .expect("ray ending on flat wall should hit at t = 1");
+        assert_eq!(at_end.normal, [-1.0, 0.0, 0.0]);
+        assert!((at_end.fraction - 1.0).abs() < 1e-6);
+
+        // Zero-length rays outside and on the wall.
+        assert!(
+            wall.sweep([-2.0, 0.0, 0.0], [-2.0, 0.0, 0.0], 0.0)
+                .is_none()
+        );
+        assert!(
+            wall.sweep([0.39, 0.0, 0.0], [0.39, 0.0, 0.0], 0.0)
+                .is_none()
+        );
+
+        // Thick box via `meets_box`: starting on face and inside box, touching at t = 0 and t = 1.
+        let half = [1.0, 1.0, 1.0];
+        let into = meets_box(half, [-1.0, 0.0, 0.0], [1.0, 0.0, 0.0], 0.0)
+            .expect("moving into box from -X face should hit at t = 0");
+        assert_eq!(into.fraction, 0.0);
+        assert_eq!(into.normal, [-1.0, 0.0, 0.0]);
+        assert!(meets_box(half, [-1.0, 0.0, 0.0], [-2.0, 0.0, 0.0], 0.0).is_none());
+        assert!(meets_box(half, [-1.0, 0.0, 0.0], [-1.0, 0.5, 0.0], 0.0).is_none());
+        let deeper = meets_box(half, [0.5, 0.0, 0.0], [-0.5, 0.0, 0.0], 0.0)
+            .expect("moving deeper inside box should hit at t = 0");
+        assert_eq!(deeper.fraction, 0.0);
+        assert_eq!(deeper.normal, [1.0, 0.0, 0.0]);
+        assert!(meets_box(half, [0.5, 0.0, 0.0], [2.0, 0.0, 0.0], 0.0).is_none());
+        assert!(meets_box(half, [0.5, 0.0, 0.0], [0.5, 0.0, 0.0], 0.0).is_none());
+        let touch_end = meets_box(half, [3.0, 0.0, 0.0], [1.0, 0.0, 0.0], 0.0)
+            .expect("ray ending on +X face should hit at t = 1");
+        assert_eq!(touch_end.fraction, 1.0);
+        assert_eq!(touch_end.normal, [1.0, 0.0, 0.0]);
+    }
+
+    pub fn bake_terminates_at_large_coords_with_tiny_error() {
+        // At 100_000.0, 1 f32 ULP is 0.0078125 m, far larger than error = 1e-6.
+        let base = 100_000.0_f32;
+        let small = [[
+            [base, base, base],
+            [base + 0.1, base + 0.1, base],
+            [base, base + 0.1, base + 0.1],
+        ]];
+        let tree = BoxTree::bake(&small, 1e-6, 4_096)
+            .expect("small slanted triangle at large coords should terminate cleanly");
+        assert!(!tree.is_empty());
+        for corner in small[0] {
+            assert!(tree.touches(corner, 1e-3));
+        }
+
+        // Larger slanted triangle with tiny error and tight box budget errors out without OOM.
+        let large = [[
+            [base, base, base],
+            [base + 50.0, base + 50.0, base],
+            [base, base + 50.0, base + 50.0],
+        ]];
+        assert!(BoxTree::bake(&large, 1e-6, 64).is_err());
+    }
+
+    pub fn bounds_matches_all_boxes() {
+        let slanted = [[[0.0, 0.0, 0.0], [10.0, 8.0, 2.0], [2.0, 10.0, 6.0]]];
+        let tree = BoxTree::bake(&slanted, 0.5, MOST_BOXES).expect("slanted triangle bakes");
+        assert!(tree.len() > GROUP * GROUP);
+        assert!(tree.around.len() >= 3);
+
+        let mut low = [f32::INFINITY; 3];
+        let mut high = [f32::NEG_INFINITY; 3];
+        for (least, most) in tree.boxes() {
+            for axis in 0..3 {
+                low[axis] = fmin(low[axis], least[axis]);
+                high[axis] = fmax(high[axis], most[axis]);
+            }
+        }
+        assert_eq!(tree.bounds(), (low, high));
+
+        let single = BoxTree::bake(&flat_wall(2, -3.5, [-2.0, -4.0], [6.0, 8.0]), 0.1, 16)
+            .expect("single wall bakes");
+        assert_eq!(single.len(), 1);
+        assert_eq!(single.bounds(), single.boxes().next().expect("one box"));
+    }
 }
