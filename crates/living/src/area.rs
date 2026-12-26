@@ -430,6 +430,9 @@ pub struct Cue {
     pub near: f32,
     #[serde(default)]
     pub run: bool,
+    /// Has no part in the scene any more, and goes its own way.
+    #[serde(default)]
+    pub leaves: bool,
     /// Takes the place that another of the cast had when the scene began,
     /// and goes there once the scene is over.
     #[serde(default)]

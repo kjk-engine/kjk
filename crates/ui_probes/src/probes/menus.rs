@@ -5709,7 +5709,7 @@ pub(super) fn camera_options() -> Vec<Check> {
 /// blocks are switched off, so the page has no row for them.
 pub(super) fn saber_options() -> Vec<Check> {
     use crate::screens::options::SABER_RULES_KEY as RULES;
-    use crate::screens::options::{DAMAGE_ENEMIES, DAMAGE_PARTY, JOIN_TALKS};
+    use crate::screens::options::{DAMAGE_ENEMIES, DAMAGE_PARTY, JOIN_TALKS, LIVING_AREAS};
     use crate::strings;
     const HILT: &str = "saber.hilt.single";
     const STAFF: &str = "saber.hilt.double";
@@ -5733,7 +5733,7 @@ pub(super) fn saber_options() -> Vec<Check> {
             })
             .collect()
     };
-    let rows = |rows: [(&str, bool, bool, bool); 16]| {
+    let rows = |rows: [(&str, bool, bool, bool); 17]| {
         rows.map(|(words, checked, unmarked, greyed)| {
             (words.to_string(), checked, unmarked, greyed)
         })
@@ -5787,6 +5787,7 @@ pub(super) fn saber_options() -> Vec<Check> {
         ("Damage taken by party: 100%", false, true, false),
         ("Damage taken by enemies: 100%", false, true, false),
         ("Join nearby conversations", true, false, false),
+        ("Living areas", true, false, false),
         ("Lightsaber dismemberment: Full", false, true, false),
         ("Dismemberment hit-stop", true, false, false),
         ("Combat camera shake", true, false, false),
@@ -5799,7 +5800,7 @@ pub(super) fn saber_options() -> Vec<Check> {
         .iter()
         .map(|row| row.arrows)
         .collect();
-    let activated: Vec<_> = (0..16)
+    let activated: Vec<_> = (0..17)
         .flat_map(|row| on_row(&with, row, Key::Activate))
         .collect();
     let wanted = set(&[
@@ -5813,6 +5814,7 @@ pub(super) fn saber_options() -> Vec<Check> {
         (DAMAGE_PARTY, "150"),
         (DAMAGE_ENEMIES, "150"),
         (JOIN_TALKS, "false"),
+        (LIVING_AREAS, "false"),
         ("game.dismemberment", "classic"),
         ("game.dismember_hitstop", "false"),
         ("game.camera_shake", "false"),
@@ -5842,6 +5844,7 @@ pub(super) fn saber_options() -> Vec<Check> {
         ("Damage taken by party: 100%", false, true, false),
         ("Damage taken by enemies: 100%", false, true, false),
         ("Join nearby conversations", true, false, false),
+        ("Living areas", true, false, false),
         ("Lightsaber dismemberment: Full", false, true, false),
         ("Dismemberment hit-stop", true, false, false),
         ("Combat camera shake", true, false, false),
@@ -5921,14 +5924,14 @@ pub(super) fn saber_options() -> Vec<Check> {
         )
         .and_then(|()| {
             expect(
-                &format!("the fifteen rows with Movie Duels: {shown_with:?}"),
+                &format!("the seventeen rows with Movie Duels: {shown_with:?}"),
                 shown_with == rows_with,
             )
         })
         .and_then(|()| {
             expect(
                 &format!("only the two damage rows have arrows: {arrows:?}"),
-                arrows == [[false; 7].as_slice(), &[true; 2], &[false; 7]].concat(),
+                arrows == [[false; 7].as_slice(), &[true; 2], &[false; 8]].concat(),
             )
         })
         .and_then(|()| {

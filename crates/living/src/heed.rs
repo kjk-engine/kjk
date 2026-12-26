@@ -416,10 +416,46 @@ impl Day<'_> {
         back.push(to);
         let back = self.pulled(from, &back);
         let shorter = length(from, &back) < length(from, &way);
-        match way.is_empty() || shorter && self.straight(from, back[0]) {
+        let best = match way.is_empty() || shorter && self.straight(from, back[0]) {
             true => back,
             false => way,
+        };
+        self.past_the_middle(from, to, length(from, &best))
+            .unwrap_or(best)
+    }
+
+    /// A way from `from` to `to` that is much shorter than `long` (metres),
+    /// the way found from both ends. The search sometimes goes round the far
+    /// side of a thing, but it finds the near side when it is asked for a way
+    /// past a point there.
+    fn past_the_middle(&self, from: Vec3, to: Vec3, long: f32) -> Option<Vec<Vec3>> {
+        /// How much longer (metres) than the straight line a way is before
+        /// anybody asks for another, and how much shorter the other is.
+        const MUCH: f32 = 3.0;
+        const SHORTER: f32 = 1.5;
+        /// How far (metres) to the left of the straight line the points are.
+        const BESIDE: [f32; 5] = [0.0, 1.5, -1.5, 3.0, -3.0];
+        let [dx, dy] = [to[0] - from[0], to[1] - from[1]];
+        let straight = flat(dx, dy);
+        if long < straight + MUCH {
+            return None;
         }
+        let past = |aside: f32| {
+            let aside = aside / straight.max(0.01);
+            let point = [
+                from[0] + dx / 2.0 - dy * aside,
+                from[1] + dy / 2.0 + dx * aside,
+                (from[2] + to[2]) / 2.0,
+            ];
+            let (first, then) = (self.way_found(from, point), self.way_found(point, to));
+            let found = !first.is_empty() && !then.is_empty();
+            found.then(|| self.pulled(from, &[first, then].concat()))
+        };
+        (BESIDE.into_iter().filter_map(past))
+            .map(|way| (length(from, &way), way))
+            .filter(|(length, _)| *length < long - SHORTER)
+            .min_by(|(a, _), (b, _)| a.total_cmp(b))
+            .map(|(_, way)| way)
     }
 
     /// `way` without the corners that nobody needs to go to, for what comes

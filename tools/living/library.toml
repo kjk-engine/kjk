@@ -362,14 +362,14 @@ jumps = "push_off"
 tool = { thing = "cup", at = [-0.534, -0.36, 1.097], stays = true }
 
 [activity.stand_talk]
-clips = ["listen", "check_wrist"]
+clips = ["listen", "wait_crossed", "wait_crossed", "check_wrist"]
 speak = ["talk_a", "talk_b", "talk_c"]
 listen = ["listen", "laugh"]
 stay = [50, 150]
 faces = true
 
 [activity.wait]
-clips = ["wait_crossed", "check_wrist"]
+clips = ["wait_crossed", "look_around", "look_around", "hands_hips", "check_wrist"]
 speak = ["talk_c"]
 listen = ["wait_crossed"]
 stay = [40, 120]
@@ -595,7 +595,7 @@ beats = [
     [{ who = "a", to = "b", near = 1.25 }],
     [{ who = "a", face = "b", clip = "glare", says = "angry" }],
     [{ who = "a", face = "b", clip = "point_call", says = "angry" }, { who = "b", after = 0.9, face = "a", clip = "hands_up", time = 1.2, says = "plead" }],
-    [{ who = "b", go = "aside" }, { who = "a", after = 1.2, takes = "b", clip = "dust_off" }],
+    [{ who = "b", leaves = true }, { who = "a", after = 1.2, takes = "b", clip = "dust_off" }],
 ]
 
 [scene.friends]

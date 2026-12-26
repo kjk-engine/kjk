@@ -130,7 +130,8 @@ yaw = 8
 [[thing]]
 id = "barrel_bay"
 model = "life_barrel"
-at = [-36.6, 15.4]
+# So far from the card players that people pass between the two roofs.
+at = [-36.6, 14.9]
 # Each of the two comes in between two posts of the roof. A third, on the
 # side of the walls, would not get out past them.
 yaw = -35
@@ -139,7 +140,7 @@ without = ["s"]
 [[thing]]
 id = "barrel_roof"
 model = "life_tarp"
-at = [-36.6, 15.4]
+at = [-36.6, 14.9]
 yaw = 4
 
 [[place]]
@@ -548,7 +549,6 @@ gap = [420, 900]
 
 [[scene]]
 id = "seat"
-spots = { aside = [-32.6, 16.9] }
 at = [-35.0, 22.0]
 gap = [420, 900]
 

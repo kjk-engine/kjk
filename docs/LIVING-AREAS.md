@@ -203,7 +203,9 @@ A scene is a short event between two or three people. With `loud = true`, the
 people nearby turn their heads to it now and then. A second loud scene waits
 until 150 seconds after the first one began, and any scene waits until 17
 seconds after the one before it. Two people never stand together where they
-would shut a passage.
+would shut a passage. A beat with `leaves = true` ends the scene for one person,
+who then goes on with the day while the others finish. A beat with `takes = "b"`
+has a person sit down where person `b` sat.
 
 ## Roles
 
@@ -380,10 +382,14 @@ export KJK_MOTION_TRACE=$(python3 tools/living/watch.py MOD 301nar --who)
 kjk playthrough tsl 301nar "wait 900s" --goal-seconds 9000 --profile my.toml
 python3 tools/living/watch.py MOD 301nar kjk-artifacts/runs/<run>/motion.txt
 python3 tools/living/through.py ROOMS 301nar.txt 9.667 kjk-artifacts/runs/<run>/motion.txt
+python3 tools/living/long_ways.py ROOMS 301nar.txt 9.667 MOD kjk-artifacts/runs/<run>/motion.txt
 ```
 
 `tools/living/through.py` reads the same trace. It lists everybody who walked
 through a rail, a post or another thing that the game's own rooms draw.
+`tools/living/long_ways.py` lists everybody who walked at least 3 metres and a
+third farther than the shortest way. When several people walk round the same
+thing, that thing shuts a passage. Move it.
 
 The same command shows how people react, also without pictures. The goals `to TAG`
 and `bash TAG` have the player walk up to a resident and strike them. The option

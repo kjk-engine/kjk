@@ -1001,6 +1001,10 @@ Running and checking:
     player starts when they stand within 10 meters, can see it, and are
     free (`DIALOGUE.md`, "Joining nearby"). The player's game tells the
     host as the option changes and each time it joins.
+  - Living areas (`game.living_areas`, on while unset): whether mods that
+    are marked as living areas are loaded (`docs/LIVING-AREAS.md`). A
+    change applies at the next start, and all players of a co-op session
+    need the same setting.
   - Two safety ceilings apply to a game with a window (issue 318). When
     V-Sync is off and the limit is Off, play is held to 240 frames per
     second. While a screen is open or the window is in the background, the

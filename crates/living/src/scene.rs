@@ -32,6 +32,9 @@ const TURNS: u8 = 3;
 const PLAYS: u8 = 4;
 const DONE: u8 = 5;
 
+/// In a cast (`Showing::cast`): nobody, or one who has left the scene.
+const GONE: u32 = u32::MAX;
+
 impl Day<'_> {
     pub fn scenes(&mut self) {
         let area = self.area;
@@ -94,7 +97,7 @@ impl Day<'_> {
         }
         // Each goes on with what it does until its first cue.
         let now = self.now;
-        let mut ids = [u32::MAX; PARTS];
+        let mut ids = [GONE; PARTS];
         for (part, &actor) in cast.iter().enumerate() {
             ids[part] = self.body(actor).id;
             self.leaves_there(actor);
@@ -125,16 +128,15 @@ impl Day<'_> {
             })
             .collect();
         let beat = scene.beats.get(usize::from(showing.beat) - 1);
-        let (Some(beat), false) = (beat, cast.contains(&None)) else {
+        let lost = |(who, &id): (&Option<usize>, &u32)| who.is_none() && id != GONE;
+        let (Some(beat), false) = (beat, cast.iter().zip(&showing.cast).any(lost)) else {
             return self.end_scene(at, scene, &cast);
         };
         if self.now < showing.since {
             return;
         }
-        let member = |name: &str| {
-            let part = scene.cast.keys().position(|part| part == name)?;
-            cast.get(part).copied().flatten()
-        };
+        let part = |name: &str| scene.cast.keys().position(|part| part == name);
+        let member = |name: &str| cast.get(part(name)?).copied().flatten();
         let mut done = true;
         for cue in beat {
             if let Some(actor) = member(&cue.who) {
@@ -148,11 +150,18 @@ impl Day<'_> {
                     Some(over) => done &= over,
                     None => return self.end_scene(at, scene, &cast),
                 }
+                if let Some(part) = part(&cue.who).filter(|_| cue.leaves)
+                    && self.actors[actor].person.doing != Doing::Scene
+                {
+                    self.showings[at].cast[part] = GONE;
+                }
             }
         }
         if done {
             for &actor in cast.iter().flatten() {
-                self.person(actor).tries = WAITS;
+                if self.actors[actor].person.doing == Doing::Scene {
+                    self.person(actor).tries = WAITS;
+                }
             }
             self.showings[at].beat += 1;
             self.showings[at].since = self.now;
@@ -204,6 +213,8 @@ impl Day<'_> {
         /// From how far (metres) it sees that somebody stands where it goes:
         /// there it stops, or it finds another point beside whom it goes to.
         const SEES_TAKEN: [f32; 2] = [1.3, 2.5];
+        /// Who leaves the scene stands for so long (s) before it goes.
+        const SOON: [f32; 2] = [0.1, 0.4];
         let now = self.now;
         match self.actors[actor].person.tries {
             WAITS => {
@@ -226,6 +237,11 @@ impl Day<'_> {
             RISES => {
                 if now < self.actors[actor].person.until {
                     return Some(false);
+                }
+                if cue.leaves {
+                    self.person(actor).tries = 0;
+                    self.stand(actor, SOON);
+                    return Some(true);
                 }
                 let z = self.body(actor).at[2];
                 let point = match (cue.go, to) {
