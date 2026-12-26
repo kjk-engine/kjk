@@ -1,0 +1,325 @@
+//! The processes of a server.
+
+use std::collections::BTreeMap;
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use net::handshake::{Credentials, JoinKey};
+use net::io::{Clock, SocketConfig, Udp};
+use net::session::msg::LevelRequest;
+use net::session::server::{RECONNECT_US, Server, ServerConfig, ServerEvent};
+use net::wire::{ClientModsSummary, PeerTarget};
+use net::{NetTime, Transport};
+use sim::interest::AddedInterest;
+use sim::{TickRate, Universe, UniverseLoadPolicy};
+use universe_host::directory::{Ask, Member, Secret, Service};
+use universe_host::ferry::Ferry;
+use universe_host::handoff::{Folder, Handoffs};
+use universe_host::keeper::{self, Keeper, Kept, Pace, Writer};
+use universe_host::storage::{Database, Files};
+use universe_host::{HostEvent, UniverseHost};
+
+use crate::{Settings, World};
+
+/// The host waits at most so long for a packet.
+const WAIT: Duration = Duration::from_micros(500);
+/// The same refusal of a player is said again only after so long.
+const SAYS_AGAIN_US: u64 = 10_000_000;
+/// The host looks so often at what the directory said.
+const LOOKS_EVERY_US: u64 = 100_000;
+/// A process that waits for a universe looks so often whether it has it.
+const WAITS: Duration = Duration::from_millis(50);
+/// How long the players have to load the levels.
+const LOAD_WAIT_US: u64 = 30_000_000;
+
+/// Where a process says what happens.
+pub type Say<'a> = &'a dyn Fn(&str);
+
+/// Runs the directory until `stops`.
+pub fn directory(settings: &Settings, stops: &AtomicBool, say: Say<'_>) -> Result<(), String> {
+    let at = settings.directory;
+    let service = Service::start(at, Secret::of(&settings.secret));
+    let service = service.map_err(|why| format!("the directory cannot use {at}: {why}"))?;
+    say(&format!("the directory waits at {}", service.address()));
+    while !stops.load(Ordering::Relaxed) {
+        std::thread::sleep(WAITS);
+    }
+    Ok(())
+}
+
+/// Runs the universe `nth` of the server until `stops`. When another process has it, this one
+/// waits until that one has stopped.
+///
+/// It is an error when another process takes the universe, or when the universe breaks.
+pub fn universe(
+    settings: &Settings,
+    world: &dyn World,
+    nth: u16,
+    stops: &AtomicBool,
+    say: Say<'_>,
+) -> Result<(), String> {
+    let own = settings.universe(nth)?;
+    let mut database = Files::open(settings.folder.join("database")).map_err(text)?;
+    // The common clock goes on from the last tick of the whole server.
+    let last = (0..settings.universes.len() as u16)
+        .map(|nth| last_tick(&database, nth))
+        .max();
+    let mut process = [0; 8];
+    getrandom::fill(&mut process).map_err(text)?;
+    let ask = Ask {
+        process: u64::from_le_bytes(process),
+        universe: nth,
+        address: own.address,
+        tick: last.unwrap_or(0),
+    };
+    let secret = Secret::of(&settings.secret);
+    let member = Member::start(settings.directory, secret, ask).map_err(text)?;
+    if !waits_for_universe(&member, stops, say) {
+        return Ok(());
+    }
+
+    let claim = database.claim(nth).map_err(text)?;
+    for note in &claim.notes {
+        say(note);
+    }
+    let folder = Folder::open(settings.folder.join("ships"))?;
+    let mut handoffs = Handoffs::new(folder);
+    let loaded = keeper::load(&claim).map_err(|why| format!("the save is damaged: {why:?}"))?;
+    let rate = TickRate::default();
+    let tick = member.known().tick().unwrap_or(ask.tick);
+    let clock = (tick, rate.time_ms(tick));
+    let (mut universe, written) = match loaded {
+        None => (world.begin(nth, clock)?, None),
+        Some((head, written)) => {
+            let level = |cell| world.level_of(nth, cell, "");
+            let loaded = Universe::from_head(&head, level, UniverseLoadPolicy::default());
+            let mut universe = loaded.map_err(text)?.universe;
+            let mut levels = |cell, module: &str| world.level_of(nth, cell, module);
+            let stranded = handoffs.recover(&mut universe, &mut levels);
+            let stranded = stranded.map_err(|stuck| {
+                format!("the ship {:?} on its way is stuck: {}", stuck.id, stuck.why)
+            })?;
+            if !stranded.is_empty() {
+                say(&format!(
+                    "a ship left without the characters {stranded:?}. They are where it was"
+                ));
+            }
+            universe.catch_up(clock.0, clock.1);
+            (universe, Some(written))
+        }
+    };
+    world.settle(nth, &mut universe);
+    universe.set_portals_wait(true);
+
+    let started = Instant::now();
+    let now = move || NetTime(started.elapsed().as_micros() as u64);
+    let mut server = server_of(settings, &universe)?;
+    // A player without a character comes as a new one.
+    let arrived = handoffs.arrived(&universe).map_err(text)?.into_iter();
+    let guests = claim.guests.iter().map(|guest| (guest.seat, guest.key));
+    for (seat, key) in guests.chain(arrived) {
+        if universe.seat_cell(seat).is_some() {
+            server.reserve(seat, key, now().plus(RECONNECT_US));
+        }
+    }
+    let ferry = Ferry::start(handoffs, &universe).map_err(text)?;
+    let time: Clock = Arc::new(now);
+    let mut udp = Udp::bind_with(own.listen, time, SocketConfig::host(settings.seats))
+        .map_err(|why| format!("players cannot connect to {}: {why}", own.listen))?;
+    let added = AddedInterest::default();
+    let mut host = UniverseHost::start(now(), &mut server, universe, world.cells(nth), added);
+    let writer = Writer::new(Box::new(database), nth, &claim, written);
+    let pace = Pace {
+        most: u64::from(settings.save_every_s) * u64::from(rate.hz()),
+        ..Pace::default()
+    };
+    host.save_with(now(), &mut server, Keeper::start(writer, pace));
+    host.sail_with(ferry, others(&member.known().servers, nth));
+    say(&format!(
+        "the universe {nth} runs from tick {}, and players connect to {}",
+        host.tick(),
+        own.address
+    ));
+
+    let mut next_look = NetTime(0);
+    let mut refusals = Refusals::default();
+    let ended = loop {
+        let time = now();
+        while let Some(datagram) = Transport::recv(&mut udp) {
+            server.receive(time, datagram.from, &datagram.bytes);
+        }
+        host.turn(time, &mut server);
+        send(&mut server, &mut udp, time);
+        for event in std::iter::from_fn(|| server.poll_event()) {
+            say_server(&event, &mut refusals, time, say);
+        }
+        for event in std::iter::from_fn(|| host.poll_event()) {
+            say_host(&event, say);
+        }
+        if host.is_over() {
+            break Err("the universe stands still".to_string());
+        }
+        if stops.load(Ordering::Relaxed) {
+            break Ok(());
+        }
+        if time >= next_look {
+            next_look = time.plus(LOOKS_EVERY_US);
+            let known = member.known();
+            if known.is_ours == Some(false) {
+                break Err("another process has the universe".to_string());
+            }
+            host.set_addresses(others(&known.servers, nth));
+            if let Some(tick) = known.tick() {
+                host.follow(time, tick);
+            }
+            member.note_tick(host.tick());
+        }
+        udp.wait(WAIT);
+    };
+    if ended.is_ok() {
+        host.save_now(now(), &mut server);
+        for event in std::iter::from_fn(|| host.poll_event()) {
+            say_host(&event, say);
+        }
+    }
+    host.stop(now(), &mut server);
+    server.shutdown(now());
+    send(&mut server, &mut udp, now());
+    say(&format!("the universe {nth} has stopped"));
+    ended
+}
+
+fn text(why: impl ToString) -> String {
+    why.to_string()
+}
+
+/// The tick of the last save of the universe `nth`.
+fn last_tick(database: &Files, nth: u16) -> u64 {
+    let saved = database.look(nth, None).ok();
+    let head = saved.and_then(|saved| keeper::load(&saved).ok().flatten());
+    head.map_or(0, |(head, _)| head.tick)
+}
+
+/// Waits until the directory gives this process the universe. The answer is false when the
+/// process has to stop before.
+fn waits_for_universe(member: &Member, stops: &AtomicBool, say: Say<'_>) -> bool {
+    let mut said = String::new();
+    while !stops.load(Ordering::Relaxed) {
+        let known = member.known();
+        let what = match (known.is_ours, known.trouble) {
+            (Some(true), _) => return true,
+            (_, Some(why)) => format!("the directory does not answer: {why}"),
+            (Some(false), None) => {
+                "another process has the universe. This one waits until it stops".to_string()
+            }
+            (None, None) => String::new(),
+        };
+        if what != said && !what.is_empty() {
+            say(&what);
+        }
+        said = what;
+        std::thread::sleep(WAITS);
+    }
+    false
+}
+
+fn others(servers: &BTreeMap<u16, SocketAddr>, own: u16) -> BTreeMap<u16, SocketAddr> {
+    let others = servers.iter().filter(|(nth, _)| **nth != own);
+    others.map(|(nth, address)| (*nth, *address)).collect()
+}
+
+fn server_of(settings: &Settings, universe: &Universe) -> Result<Server, String> {
+    let mut secret = [0; 32];
+    getrandom::fill(&mut secret).map_err(text)?;
+    let first = universe.cell(universe.primary_cell());
+    let first = first.ok_or("the first cell of the universe does not run")?;
+    // A server with more than 4 players sends every fourth tick, and it does not wait for
+    // the slowest fifth of them.
+    let is_crowd = settings.seats > 4;
+    let config = ServerConfig {
+        seats: settings.seats,
+        rate: TickRate::default(),
+        every: if is_crowd { 4 } else { 2 },
+        link: net::link::Config::default(),
+        load_wait_us: LOAD_WAIT_US,
+        secret,
+        join_key: settings.password.as_deref().map(JoinKey::new),
+        credentials: Credentials {
+            build: settings.build.clone(),
+            rules_edition: rules::DEFAULTS.handshake_edition(),
+            combat_modes: Vec::new(),
+            sync_capable: false,
+            games: Vec::new(),
+            name: "server".to_string(),
+            reconnect: None,
+            client_mods: ClientModsSummary::default(),
+            target: PeerTarget::current(),
+        },
+        stances: Vec::new(),
+        collision: 1,
+        quorum_percent: if is_crowd { 80 } else { 100 },
+    };
+    let level = LevelRequest::Stage(first.sim().level().id());
+    Ok(Server::new(config, level))
+}
+
+fn send(server: &mut Server, udp: &mut Udp, now: NetTime) {
+    while let Some(job) = server.poll_encode_job(now) {
+        server.finish_encode(now, job.run());
+    }
+    while let Some((to, bytes)) = server.poll_transmit(now) {
+        Transport::send(udp, to, &bytes);
+    }
+}
+
+/// The last refusal that was said. A game that tries again and again is refused many times in a
+/// second, and the same line would fill the whole log.
+#[derive(Default)]
+struct Refusals {
+    said: String,
+    at: NetTime,
+}
+
+impl Refusals {
+    fn say(&mut self, now: NetTime, what: String, say: Say<'_>) {
+        if what != self.said || now.since(self.at) >= SAYS_AGAIN_US {
+            say(&what);
+            (self.said, self.at) = (what, now);
+        }
+    }
+}
+
+fn say_server(event: &ServerEvent, refusals: &mut Refusals, now: NetTime, say: Say<'_>) {
+    match event {
+        ServerEvent::Joined { seat, name, .. } => {
+            say(&format!(
+                "the player {name:?} joined in the seat {}",
+                seat.0
+            ));
+        }
+        ServerEvent::Left { seat, why, .. } => {
+            say(&format!("the player in the seat {} left: {why}", seat.0));
+        }
+        ServerEvent::Refused { refusal, .. } => {
+            refusals.say(now, format!("a player was refused: {refusal}"), say);
+        }
+        _ => {}
+    }
+}
+
+fn say_host(event: &HostEvent, say: Say<'_>) {
+    match event {
+        HostEvent::Failed { cell, error } => say(&format!("cell {}: {error}", cell.0)),
+        HostEvent::Kept(Kept::Failed { why, .. }) => {
+            say(&format!("the universe was not saved: {why}"));
+        }
+        HostEvent::Kept(Kept::Superseded) => say("another process has the universe now"),
+        HostEvent::Ship { ship, what } => say(&format!("the ship {}: {what:?}", ship.0)),
+        HostEvent::NoStore { error } => {
+            say(&format!("the folder with the ships does not work: {error}"));
+        }
+        _ => {}
+    }
+}

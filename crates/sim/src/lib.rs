@@ -107,6 +107,7 @@ mod universe_handoff;
 pub mod universe_io;
 mod universe_landing;
 mod universe_near;
+mod universe_newcomer;
 mod universe_news;
 mod universe_ramps;
 mod universe_riders;
@@ -185,6 +186,7 @@ pub use universe_io::{
     UniverseRecordedTick, UniverseRecording, cell_frame_bytes, portals_bytes, read_cell_frame,
     read_portals,
 };
+pub use universe_newcomer::NewCharacter;
 pub use universe_space::{FIRST_OWN_CELL, SpaceLife, THROUGH_SPACE};
 pub use universe_stash::{IncrementalStash, StashedCellEntry};
 pub use universe_travel::{Origin, TravelEvent, TravelStep};

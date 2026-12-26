@@ -29,8 +29,8 @@ use sim::action::Action;
 use sim::interest::{AddedInterest, SeatInterest, Why};
 use sim::notice::Notice;
 use sim::{
-    CellFrame, CellId, CrossingEntry, InternId, Level, Seat, SimId, Snapshot, StepReason,
-    TickInput, TickRate, Universe, WorldConfig,
+    CellFrame, CellId, CrossingEntry, InternId, Level, NewCharacter, Seat, SimId, Snapshot,
+    StepReason, TickInput, TickRate, Universe, WorldConfig,
 };
 
 use crate::keeper::{Keeper, Kept};
@@ -47,6 +47,8 @@ const INTEREST_EVERY: u64 = 8;
 /// A host that is this far behind its clock does not catch up. It goes on from
 /// the time that it is.
 const MAX_BEHIND_US: u64 = 200_000;
+/// When a new player could not get a character, the host tries again after so many ticks.
+const WELCOMES_EVERY: u64 = 125;
 /// A host that follows the clock of its server is faster or slower by one part in so many.
 /// The players do not notice that.
 const FOLLOWS_BY: u64 = 50;
@@ -139,6 +141,13 @@ pub trait Cells: Send {
 
     /// The ship whose inside was `cell` left for another universe. The cell is gone.
     fn ship_left(&mut self, _cell: CellId) {}
+
+    /// Where the character of a new player begins, and what it is. This is asked again after
+    /// each tick until there is an answer, for example because the cell does not run yet. In a
+    /// game whose characters are all there from the beginning there is none.
+    fn new_character(&mut self, _seat: Seat, _active: &BTreeSet<CellId>) -> Option<NewCharacter> {
+        None
+    }
 
     /// `cell` could not become active.
     fn failed(&mut self, cell: CellId, error: &str);
@@ -253,6 +262,13 @@ pub struct UniverseHost {
     /// The connection of each player (`Server::connection_in`) when the actions
     /// were read last.
     players: BTreeMap<Seat, u64>,
+    /// The connection of each player who had a character or was given one. Such a player
+    /// gets no other one, also when a ship took the character to another universe.
+    settled: BTreeMap<Seat, u64>,
+    /// Those of them whose character was asked for after the last tick, and the tick from
+    /// which the host asks again after a failure.
+    welcomed: Vec<Seat>,
+    welcomes_from: u64,
     asks: Arc<Asks>,
     /// The cells of the players are read after the next tick in any case.
     asks_now: bool,
@@ -328,6 +344,9 @@ impl UniverseHost {
             after_break: Vec::new(),
             approvals: Vec::new(),
             players: BTreeMap::new(),
+            settled: BTreeMap::new(),
+            welcomed: Vec::new(),
+            welcomes_from: 0,
             asks,
             asks_now: false,
             needed: BTreeMap::new(),
@@ -353,6 +372,11 @@ impl UniverseHost {
     /// The last tick that was queued.
     pub fn tick(&self) -> u64 {
         self.tick
+    }
+
+    /// Whether the universe takes no more ticks. The caller then stops this host.
+    pub fn is_over(&self) -> bool {
+        self.state == State::Over
     }
 
     /// The cells that ran in the last finished tick.
@@ -688,6 +712,12 @@ impl UniverseHost {
             match tried {
                 Tried::Activate => self.cells.failed(cell, &error),
                 Tried::Store => self.cells.not_stored(cell, &error),
+                Tried::AddCharacter => {
+                    for seat in self.welcomed.drain(..) {
+                        self.settled.remove(&seat);
+                    }
+                    self.welcomes_from = self.tick + WELCOMES_EVERY;
+                }
                 Tried::MoveOrigin | Tried::RefuseModule | Tried::Sail | Tried::Step => {}
             }
             self.events.push_back(HostEvent::Failed { cell, error });
@@ -742,8 +772,38 @@ impl UniverseHost {
             self.cells.sites_wanted(&view.wanted_sites);
         }
         self.change_cells(server, moment.tick);
+        self.welcome(server, &view.without);
         self.let_leave(now, &view.departing);
         view.frames
+    }
+
+    /// Gives characters to the new players. The seats `without` have a player and no
+    /// character. A player whose seat was kept has a character here or on a ship that is on
+    /// its way, and gets no other one.
+    fn welcome(&mut self, server: &Server, without: &[Seat]) {
+        self.welcomed.clear();
+        if self.state != State::Running || self.tick < self.welcomes_from {
+            return;
+        }
+        let seats = self.asks.seats.clone();
+        for seat in seats {
+            let connection = server.connection_in(seat);
+            let Some(connection) = connection.filter(|_| server.is_new_in(seat)) else {
+                continue;
+            };
+            if self.settled.get(&seat) == Some(&connection) {
+                continue;
+            }
+            if without.contains(&seat) {
+                let Some(new) = self.cells.new_character(seat, &self.active) else {
+                    continue;
+                };
+                self.stepper.queue_add_character(seat, new);
+                self.welcomed.push(seat);
+                self.asks_now = true;
+            }
+            self.settled.insert(seat, connection);
+        }
     }
 
     /// Notes the cells of the players, and describes them to the server.

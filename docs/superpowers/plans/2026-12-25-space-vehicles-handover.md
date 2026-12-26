@@ -104,11 +104,11 @@ The reason is that the game steps `SimWorld` directly and not a `Universe` when 
 
 **Step 3 is written too**, in `crates/universe_host/src/directory.rs`. It differs from the plan in one point. The directory only has the addresses and the common clock. The ships on the way and the database stay in folders that all processes can reach, or in a database of the project.
 
-**Step 4. The program `kjk-server`.** It runs without a window. `crates/game/src/host_cells.rs` shows how a game implements the trait `Cells`, but it lies in a crate that draws. A server also needs a way to give a new player a character, because `Universe::of_server` begins without any. Today all characters come from the level or with a ship.
+**Step 4 is written too**, in the crate `kjk_server`. `docs/SERVER.md` describes the program, its settings and its limits. New players get a character through `Cells::new_character`. The world of the program is a port with ships for each universe, without areas of the games. `GameCells` still lies in a crate that draws, so a server with the areas of KOTOR is not written.
 
 **Step 5. Replay of a single cell.** Recordings of a server have to be cut into parts between two commits. `UniverseRecording::replay_single_cell_isolated` stops at crossings and moved origins today.
 
-The proof of the phase is 64 players in 2 star systems on 2 processes with ARM Linux, with a crewed ship that crosses between them. It also needs experiment E19, a run of 7 days.
+The proof of the phase is 64 players in 2 star systems on 2 processes with ARM Linux, with a crewed ship that crosses between them. The example `proof` of `kjk_server` does this, and it passed on x86-64 Linux. It has not run on ARM Linux yet. The phase also needs experiment E19, a run of 7 days.
 
 ## How to run the checks
 

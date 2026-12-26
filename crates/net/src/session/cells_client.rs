@@ -434,8 +434,19 @@ impl CellClient {
     /// connection gets the same seat back with the token of the old client
     /// ([`Self::token`]).
     pub fn connect(now: NetTime, nonce: u64, reconnect: Option<u64>) -> CellClient {
+        Self::connect_with_rules(now, nonce, reconnect, 0)
+    }
+
+    /// Starts to join a host that checks the edition of the rulebook.
+    pub fn connect_with_rules(
+        now: NetTime,
+        nonce: u64,
+        reconnect: Option<u64>,
+        rules_edition: u64,
+    ) -> CellClient {
         let credentials = Credentials {
             reconnect,
+            rules_edition,
             ..credentials("cells")
         };
         let shaking = handshake::Client::new(now, HOST, nonce, credentials, None);

@@ -151,3 +151,18 @@ fn universe_host_directory_messages_survive_the_wire() {
 fn universe_host_processes_find_each_other_through_the_directory() {
     universe_host::directory::probes::processes_find_each_other();
 }
+
+#[test]
+fn kjk_server_settings_say_what_is_wrong() {
+    kjk_server::probes::settings_say_what_is_wrong();
+}
+
+/// Two universes of a server and three players, who connect over UDP. A ship goes to the other
+/// universe, and everybody comes back after the server stopped.
+#[test]
+fn kjk_server_crew_flies_to_another_universe() {
+    let folder = std::env::temp_dir().join(format!("kjk-server-test-{}", std::process::id()));
+    let done = kjk_server::probes::a_crew_flies_to_another_server(&folder);
+    let _ = std::fs::remove_dir_all(&folder);
+    println!("{}", done.expect("the crew flies"));
+}

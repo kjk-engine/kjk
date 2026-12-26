@@ -20,8 +20,8 @@ use std::time::Instant;
 use sim::action::Action;
 use sim::handoff::{Arrival, Handoff, HandoffId, HandoffRefused};
 use sim::{
-    CellFrame, CellId, Level, RecordedCellLifecycle, Seat, SimId, StepReason, TickInput,
-    TransitionRule, Universe, UniverseStep, WorldConfig,
+    CellFrame, CellId, Level, NewCharacter, RecordedCellLifecycle, Seat, SimId, StepReason,
+    TickInput, TransitionRule, Universe, UniverseStep, WorldConfig,
 };
 
 use crate::view::{Asks, UniverseView, Viewer};
@@ -169,6 +169,12 @@ pub enum UniverseStepCmd {
         generation: u64,
         cell_id: CellId,
     },
+    /// A new player gets a character (`Universe::add_character`).
+    AddCharacter {
+        generation: u64,
+        seat: Seat,
+        new: Box<NewCharacter>,
+    },
     /// Something with a ship that goes to another universe or comes from one.
     Sail {
         generation: u64,
@@ -212,6 +218,7 @@ pub enum Tried {
     Store,
     MoveOrigin,
     RefuseModule,
+    AddCharacter,
     Sail,
     Step,
 }
@@ -378,6 +385,18 @@ impl UniverseStepper {
             let _ = tx.send(UniverseStepCmd::RefuseModule {
                 generation: self.generation,
                 cell_id,
+            });
+        }
+    }
+
+    /// Queues that the new player in `seat` gets a character (`Universe::add_character`). The
+    /// recording gets it with the next tick.
+    pub fn queue_add_character(&mut self, seat: Seat, new: NewCharacter) {
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(UniverseStepCmd::AddCharacter {
+                generation: self.generation,
+                seat,
+                new: Box::new(new),
             });
         }
     }
@@ -569,6 +588,7 @@ fn change_cell<T>(
         Tried::Store => "demoting",
         Tried::MoveOrigin => "moving the origin of",
         Tried::RefuseModule => "refusing the new module of",
+        Tried::AddCharacter => "adding a character to",
         Tried::Sail => "moving a ship of",
         Tried::Step => "stepping",
     };
@@ -774,6 +794,18 @@ fn worker_loop(cmd_rx: Receiver<UniverseStepCmd>, evt_tx: Sender<UniverseWorkerE
                 });
                 if done == Some(true) {
                     pending_lifecycle.push(RecordedCellLifecycle::RefuseModule { cell: cell_id });
+                }
+            }
+            UniverseStepCmd::AddCharacter {
+                generation,
+                seat,
+                new,
+            } => {
+                let cell = (generation, new.cell, Tried::AddCharacter);
+                let done =
+                    change_cell(&mut current, &evt_tx, cell, |u| u.add_character(seat, &new));
+                if done.is_some() {
+                    pending_lifecycle.push(RecordedCellLifecycle::AddCharacter { seat, new });
                 }
             }
             UniverseStepCmd::Sail { generation, sail } => {

@@ -505,7 +505,7 @@ fn a_server_that_stops(is_answered: bool) -> Result<String, String> {
 }
 
 pub fn probes() -> Checks {
-    vec![
+    let mut checks = vec![
         (
             "two servers and a stop after the answer",
             a_server_that_stops(true),
@@ -523,5 +523,7 @@ pub fn probes() -> Checks {
             a_ship_comes_back(),
         ),
         ("two servers and a broken disk", a_broken_disk()),
-    ]
+    ];
+    checks.extend(crate::newcomers::probes());
+    checks
 }

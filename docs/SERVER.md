@@ -1,0 +1,126 @@
+# A server of several universes
+
+`kjk-server` runs a world for many players without a window. A server has one or more
+universes. Each universe has its own star systems, runs in its own process and saves itself.
+A ship that jumps to a star system of another universe goes to the other process, and the
+players on board follow it.
+
+The code is the crate `kjk_server`. `docs/NET.md` describes the network between the players
+and the host, how a ship goes to another server and how a universe is saved.
+
+## Starting a server
+
+All processes read the same settings file. This one has two universes on one computer:
+
+```toml
+folder = "saves"
+secret = "write your own words here"
+directory = "127.0.0.1:7400"
+
+[[universes]]
+planet = "kjk.space:body/dantooine"
+systems = ["kjk.space:system/dantooine"]
+listen = "0.0.0.0:7401"
+address = "203.0.113.5:7401"
+
+[[universes]]
+planet = "kjk.space:body/tatooine"
+systems = ["kjk.space:system/tatooine"]
+listen = "0.0.0.0:7402"
+address = "203.0.113.5:7402"
+```
+
+Each command runs until you stop it, so each one needs its own terminal or service:
+
+```sh
+kjk-server check server.toml
+kjk-server directory server.toml
+kjk-server universe 0 server.toml
+kjk-server universe 1 server.toml
+```
+
+`check` reads the settings, says what is wrong with them and ends. The directory tells the
+processes where the others are and gives them a common clock. Ctrl+C stops a process. A
+universe is saved before its process ends.
+
+## Settings
+
+| Setting | Usual value | What it does |
+|---|---|---|
+| `folder` | none | The folder of the saves. All processes have to reach it. A path begins at the folder of the settings file. |
+| `secret` | none | The processes of the server know each other by it. It needs at least 16 letters. |
+| `directory` | none | The address where the directory waits for the processes. |
+| `seats` | 32 | How many players a universe can have, from 1 to 64. |
+| `cells` | 16 | How many cells of a universe can run at the same time, from 4 to 16. A cell is an area or a part of space. |
+| `traffic` | true | Whether traders, raiders and patrols fly about. |
+| `ship` | `kjk.vehicles:vehicle/courier` | The record of the ships that stand in each port. |
+| `ships` | 4 | How many of them stand there, from 0 to 64. |
+| `password` | none | Players have to know it. Without this setting they need no password. |
+| `build` | `kjk-server` | Players have to have a game with this build name. |
+| `records` | none | A list of record files that change the star systems and the vehicles. |
+| `save_every_s` | 30 | A universe is saved at least once in so many seconds, from 1 to 3,600. |
+
+Each `[[universes]]` table has these settings. The first one is the universe 0.
+
+| Setting | What it does |
+|---|---|
+| `planet` | The record of the planet, moon or station with the port. New players begin in the port. |
+| `systems` | The star systems of this universe. A star system that no universe names belongs to the universe 0. |
+| `listen` | The address where the process waits for players, over UDP. |
+| `address` | The address where players find the process from outside. Without it that is `listen`. |
+
+A setting with a wrong name is an error.
+
+## When a process stops
+
+- **A universe.** Start a second process with the same number. It waits as long as the first
+  one runs. When the first one stops or crashes, the second one gets the universe after at
+  most 5 seconds and goes on from the last save. The players connect again and have the same
+  characters. What happened after the last save is lost. A trade, a docking and a ship that
+  leaves for another universe are saved at once.
+- **The directory.** The universes go on without it. No process can take over a universe until
+  the directory runs again.
+- **Everything.** Start all processes again. A player who comes back gets the same character.
+
+## The world
+
+The program has a small world of its own that needs no game files (`Ports`). Each universe has
+one area, a flat port with ships. The star systems are those of kjk and of KOTOR. A player
+can walk, board a ship, fly into space, jump to another star system and land in the port of
+another universe.
+
+A project with a world of its own implements the trait `World` and calls `run::universe` in
+its own program. `World::begin` makes a new universe. `World::level_of` finds the levels of a
+saved one. `World::cells` says which cells run, and where a new player begins.
+
+## Limits
+
+- The game's own client cannot play on such a server yet. It does not follow a player to
+  another server, and it does not show cells in open space. Only the players of the checks
+  can do both.
+- The areas of the KOTOR games are not in the world of the program.
+- The ships of the program have no inside. The crew sits in them.
+- When a new player gets a free seat whose old player left a character behind, that
+  character becomes the new player's.
+- The messages between the processes have a checksum but are not encrypted. Do not put the
+  address of the directory on the public internet.
+
+## Checks
+
+`cargo test -p approved_tests --test m4_regressions kjk_server` runs two universes and three
+players in one process. The players connect over UDP. Two of them fly a ship to the other
+universe. Then the server stops and starts again.
+
+The example `proof` does more, with a process for each part of the server:
+
+```sh
+cargo build --release -p kjk_server
+cargo run --release -p kjk_server --features probes --example proof
+```
+
+It has 64 players in two star systems. A ship with two of them flies to the other universe and
+lands there. Then the process of that universe is killed, and a second process that waited
+takes over. At last the directory is killed and started again. On a computer with 4 cores that
+ran the server and all 64 players, every player got at least 122 ticks in a second out of 125,
+and at most 15 KiB in a second. The players of the killed process could play again after 5.6
+seconds. The whole proof takes about a minute.
