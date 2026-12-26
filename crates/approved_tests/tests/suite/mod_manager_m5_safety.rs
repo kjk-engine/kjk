@@ -12,6 +12,7 @@ use kjk::mod_templates::{self, ModTemplate, NewMod};
 use kjk::mod_tools::Tools;
 use kjk::{cli_mod_wasm, mod_reports};
 use kjk_game::profile::LoadedProfile;
+#[cfg(unix)]
 use mod_manager::fsio::WriteFolder;
 use mod_manager::pending::{self, FOLDER_STAYS};
 use mod_manager::{Caller, ErrorCode, untrusted};

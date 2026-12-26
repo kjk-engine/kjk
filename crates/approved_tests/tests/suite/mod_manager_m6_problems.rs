@@ -4,6 +4,7 @@
 
 use studio_core::editor::Target;
 use studio_core::places::Place;
+#[cfg(unix)]
 use vfs::profile::{LayerKind, Profile, ProfileLayer};
 
 use crate::mod_manager_m1::{Temp, write_files};

@@ -17,12 +17,16 @@ use kjk::mod_reports::{self, CHECK_TEXT};
 use kjk::mod_templates::{self, ModTemplate, NewMod};
 use kjk::mod_tools::Tools;
 use mod_manager::untrusted;
-use record::limits::{MAX_TEXT_BYTES, TEXT_FILES, check_files, text_files_checked};
+#[cfg(unix)]
+use record::limits::check_files;
+use record::limits::{MAX_TEXT_BYTES, TEXT_FILES, text_files_checked};
 use serde_json::{Value, json};
 use vfs::Game;
 use vfs::check_time::CheckTime;
 
-use crate::mod_manager_m1::{Kjk, Temp, kjk, write_files, zip_of};
+#[cfg(unix)]
+use crate::mod_manager_m1::write_files;
+use crate::mod_manager_m1::{Kjk, Temp, kjk, zip_of};
 use crate::mod_manager_m2::{Mcp, serve_with, set_access};
 use crate::mod_manager_m5_models::mod_toml;
 use crate::mod_manager_m5_safety::{outside, read, write};
