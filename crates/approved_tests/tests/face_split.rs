@@ -136,6 +136,7 @@ fn head(face: bool) -> GlbDocument {
                 material: Some(0),
                 mode: Some(4),
             }],
+            replaces: false,
         });
         glb.root.meshes.len() - 1
     };

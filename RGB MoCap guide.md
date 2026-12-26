@@ -1,7 +1,7 @@
 # RGB MoCap — Combined Guide & Tips
 
 - **Repo:** https://github.com/toyxyz/toyxyz_RGBMocap
-- **Sources:** Combined from `transcript1.md` (tiedtke.) and `transcript2.md` (PixelicaCG)
+- **Sources:** Combined from two video guides, one by tiedtke. and one by PixelicaCG
 - **Requirements:** Free, runs 100% locally on your GPU (no suit, markers, or subscriptions), but uses **a lot of disk space** for models and runtimes.
 
 ---

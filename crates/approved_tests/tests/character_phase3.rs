@@ -868,7 +868,11 @@ fn chest_fit_precedence_mhrpack_v3_and_streaming_sha256() {
         ChestFit::Compressed
     );
     assert_eq!(
-        ChestFit::resolve_effective(&[ChestFit::Supported, ChestFit::Compressed, ChestFit::Natural]),
+        ChestFit::resolve_effective(&[
+            ChestFit::Supported,
+            ChestFit::Compressed,
+            ChestFit::Natural
+        ]),
         ChestFit::Compressed
     );
     assert_eq!(ChestFit::Natural.jiggle_scale(), 1.0);

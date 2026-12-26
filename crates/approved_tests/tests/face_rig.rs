@@ -102,6 +102,7 @@ impl Head {
 
     fn with(file: Arc<FaceFile>, life: Life) -> Head {
         let mut model = ModelIr {
+            id: 0,
             name: "test_head".into(),
             supermodel: None,
             nodes: Vec::new(),
@@ -669,6 +670,7 @@ fn large_face() -> (ModelIr, Vec<Entity>, Pose) {
         pose.0.insert(entity, Transform::from_translation(at));
     }
     let model = ModelIr {
+        id: 0,
         name: "large_head".into(),
         supermodel: None,
         nodes,

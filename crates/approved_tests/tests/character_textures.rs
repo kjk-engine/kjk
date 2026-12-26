@@ -129,6 +129,7 @@ fn model(textures: &[&str], worn: bool, hook: Option<(usize, usize)>) -> Placed 
         referenced: false,
     };
     let ir = ModelIr {
+        id: 0,
         name: "test_model".into(),
         supermodel: None,
         nodes: vec![NodeIr {

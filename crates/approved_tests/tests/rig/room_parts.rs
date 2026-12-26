@@ -112,6 +112,7 @@ fn room(name: &str) -> ModelIr {
         affected_by_fog: false,
         refusals: Vec::new(),
         folded: Vec::new(),
+        face: None,
     }
 }
 

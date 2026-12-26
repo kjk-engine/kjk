@@ -195,6 +195,7 @@ fn node_identity() -> [[f32; 4]; 4] {
 
 fn model(name: &str, nodes: Vec<NodeIr>, meshes: Vec<MeshIr>) -> ModelIr {
     ModelIr {
+        id: 0,
         name: name.into(),
         supermodel: None,
         nodes,

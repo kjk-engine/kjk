@@ -541,6 +541,7 @@ fn model_of(
     meshes: Vec<asset_odyssey::model::MeshIr>,
 ) -> asset_odyssey::model::ModelIr {
     asset_odyssey::model::ModelIr {
+        id: 0,
         name: name.to_string(),
         supermodel: None,
         nodes: Vec::new(),

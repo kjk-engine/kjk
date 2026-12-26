@@ -154,7 +154,7 @@ fn damaged_files_are_refused_with_a_reason() {
             Texture::parse_tpc(bytes)
                 .err()
                 .map(|error| error.to_string())
-                .unwrap_or_default()
+                .unwrap_or(String::new())
         };
         assert_eq!(why(&good), "");
         // One changed byte in the pixels.
