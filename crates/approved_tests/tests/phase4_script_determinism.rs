@@ -967,6 +967,9 @@ fn from_interfaces_maps_capabilities_and_legacy_kv() {
             mod_abi::campaign::WORLD_CAPABILITY,
             mod_abi::vehicle::VEHICLE_CAPABILITY,
             mod_abi::space::SPACE_CAPABILITY,
+            mod_abi::faction::FACTION_CAPABILITY,
+            mod_abi::interact::INTERACT_CAPABILITY,
+            mod_abi::screens::SCREENS_CAPABILITY,
         ],
         false,
     );

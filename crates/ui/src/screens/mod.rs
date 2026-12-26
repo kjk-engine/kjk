@@ -259,7 +259,7 @@ pub const SCREENS: &[Registered] = &[
         ))
     }),
     screen(mod_screen::ModScreen::NAME, |vm| {
-        boxed(mod_screen::ModScreen::new(vm)?)
+        boxed(mod_screen::ModScreen::new(vm))
     })
     .stands_in(mod_screen::stand_in),
     page("options"),

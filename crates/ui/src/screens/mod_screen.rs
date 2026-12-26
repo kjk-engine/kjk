@@ -42,6 +42,18 @@ pub struct ModScreenView {
     pub is_live: bool,
 }
 
+impl ModScreenView {
+    /// The screen of the story stage, which is a layout file of kjk itself.
+    fn example() -> Self {
+        Self {
+            id: "kjk:table_test".to_string(),
+            title: Some("Galactic Commodity Exchange".to_string()),
+            close_on_esc: true,
+            is_live: false,
+        }
+    }
+}
+
 /// A list of the screen.
 struct List {
     table: String,
@@ -74,11 +86,12 @@ pub struct ModScreen {
 impl ModScreen {
     pub const NAME: &str = "mod_screen";
 
-    pub fn new(vm: &ViewModel) -> Option<Self> {
-        let view = vm.mod_screen.clone()?;
-        // The story stage shows an example that is kjk's own layout file.
+    /// The screen that the view model names. Without one it is the example of the story stage.
+    pub fn new(vm: &ViewModel) -> Self {
+        let view = vm.mod_screen.clone();
+        let view = view.unwrap_or_else(ModScreenView::example);
         let is_own = view.id.starts_with(crate::layout_files::PREFIX);
-        Some(Self {
+        Self {
             layout: match is_own {
                 true => view.id.clone(),
                 false => format!("{PREFIX}{}", view.id),
@@ -89,7 +102,7 @@ impl ModScreen {
             events: BTreeMap::new(),
             asked: Vec::new(),
             back_again: 0.0,
-        })
+        }
     }
 
     fn owner(&self) -> &str {
@@ -170,12 +183,7 @@ pub(super) fn stand_in(
 ) -> Result<(), String> {
     use crate::tables::{TableCell, TableRow};
     const GOODS: [&str; 5] = ["Spice", "Medicine", "Ore", "Droid parts", "Kolto"];
-    vm.mod_screen = Some(ModScreenView {
-        id: "kjk:table_test".to_string(),
-        title: Some("Galactic Commodity Exchange".to_string()),
-        close_on_esc: true,
-        is_live: false,
-    });
+    vm.mod_screen = Some(ModScreenView::example());
     let row = |number: usize| TableRow {
         key: number as i64,
         cells: vec![

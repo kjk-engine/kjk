@@ -48,6 +48,8 @@ pub struct ModScreens {
 
 /// The screen that is open.
 struct Open {
+    /// Only a view module asks for it.
+    #[cfg(feature = "wasm-mods")]
     id: String,
     cursor: Cursor,
     /// The values that the host sent, by their mod and name. They go when the screen closes.
@@ -90,6 +92,7 @@ impl ModScreens {
     }
 
     /// The name of the screen that is open, with its mod.
+    #[cfg(feature = "wasm-mods")]
     pub fn open_screen(&self) -> Option<&str> {
         self.open.as_ref().map(|open| open.id.as_str())
     }
@@ -206,6 +209,7 @@ fn open(ui: &mut Ui, screens: &mut ModScreens, id: &str) -> Option<Pause> {
         .as_ref()
         .map_or_else(Vec::new, |open| open.values.clone());
     screens.open = Some(Open {
+        #[cfg(feature = "wasm-mods")]
         id: id.to_string(),
         cursor,
         values,

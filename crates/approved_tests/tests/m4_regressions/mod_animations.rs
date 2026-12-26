@@ -71,10 +71,6 @@ fn wrong_animations_say_what_is_wrong() {
             "bones.rootdummy[0].move_m",
         ),
         (
-            "length_s = 1.0\nbones.head_g = [{ at_s = 0.0, turn_deg = [0, 0, 1] }]\nbones.HEAD_G = [{ at_s = 0.0, turn_deg = [0, 0, 1] }]",
-            "there twice",
-        ),
-        (
             "length_s = 1.0\nfade_s = 9.0\nbones.head_g = [{ at_s = 0.0, turn_deg = [0, 0, 1] }]",
             "fade_s",
         ),
@@ -87,6 +83,14 @@ fn wrong_animations_say_what_is_wrong() {
             "{fields}: {why}"
         );
     }
+    // The reader of the file finds this one, before the record has its name.
+    let twice = "length_s = 1.0\nbones.head_g = [{ at_s = 0.0, turn_deg = [0, 0, 1] }]\nbones.HEAD_G = [{ at_s = 0.0, turn_deg = [0, 0, 1] }]";
+    let text = format!("schema = 1\n{}", animation("wrong", twice));
+    let why = read(&text).expect_err(twice);
+    assert!(
+        why.contains("[[records]][0].fields.bones.head_g") && why.contains("there twice"),
+        "{why}"
+    );
 }
 
 /// The players of a move name the animations of mods. The numbers follow the order of the names,
@@ -153,7 +157,7 @@ fn characters_play_the_animations_of_mods() {
     game.steps(3);
     assert_eq!(actors.map(|who| playing(&game, who)), numbers.map(Some));
     game.steps(300);
-    let fighters = actors.map(|who| game.last.get(who).and_then(|entity| entity.fighter.clone()));
+    let fighters = actors.map(|who| game.last.get(who).and_then(|entity| entity.fighter));
     let is_held = fighters
         .iter()
         .flatten()
