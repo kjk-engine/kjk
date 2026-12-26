@@ -381,9 +381,7 @@ impl Traffic {
             return None;
         }
         let own = skies.catalog.traffic_of(fleet.of)?;
-        if own.profile.is_none() {
-            return None;
-        }
+        own.profile.as_ref()?;
         let (faction, fleet_seed, fleet_steps) = (own.record.faction, fleet.seed, fleet.steps);
         let mut enemies = std::mem::take(&mut self.plans.scratch.enemies);
         enemies.clear();
