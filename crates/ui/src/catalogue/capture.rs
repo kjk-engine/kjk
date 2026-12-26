@@ -139,7 +139,7 @@ impl Capture {
                 upgrades: if open(&["upgrade", "upgrade_select"]) {
                     view.upgrades.clone()
                 } else {
-                    Vec::new()
+                    Default::default()
                 },
                 workbench: open(&["upgrade", "upgrade_select", "workbench", "chemical"])
                     .then(|| view.workbench.clone())

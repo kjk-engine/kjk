@@ -2,6 +2,8 @@
 //! its settings. Screens read it and nothing else. A capture of play
 //! (docs/UI-CATALOGUE.md, "UI catalogue") is a view model written as JSON.
 
+use std::sync::Arc;
+
 use serde::{Deserialize, Serialize};
 
 /// Words kjk keeps in its code, such as a tag of the HUD's status icons.
@@ -201,8 +203,10 @@ pub struct CharacterView {
     /// level offers them with the level's own.
     pub unspent: u8,
     /// What the party carries: each item's id, how it shows, where it may
-    /// be worn and whether this member may use it.
-    pub owned: Vec<Owned>,
+    /// be worn and whether this member may use it. The list is shared with
+    /// the game, which keeps it from frame to frame, so a view made each
+    /// frame does not copy the items.
+    pub owned: Arc<[Owned]>,
     /// What it wears, by `INVENTORY_SLOT_*`.
     pub worn: Vec<(u8, Owned)>,
     /// The slots its body has locked (`sim::inventory::slots::locked`'s
@@ -735,7 +739,8 @@ pub struct UpgradePart {
 #[serde(default)]
 pub struct UpgradeChoice {
     pub id: u32,
-    pub part: UpgradePart,
+    /// Shared by every slot that lists the upgrade.
+    pub part: Arc<UpgradePart>,
     pub fits: bool,
 }
 
@@ -2010,7 +2015,9 @@ pub struct ViewModel {
     /// The journal's quests, the latest updated first.
     pub journal: Vec<QuestView>,
     pub store: Option<StoreView>,
-    pub upgrades: Vec<UpgradeItem>,
+    /// The items the upgrade bench lists, shared with the game as
+    /// `CharacterView::owned` is. The game fills them while a bench is open.
+    pub upgrades: Arc<[UpgradeItem]>,
     /// TSL's workbench a script opened, while it is open.
     pub workbench: Option<WorkbenchView>,
     pub levelup: Option<LevelUpView>,
