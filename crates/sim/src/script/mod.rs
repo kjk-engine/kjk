@@ -343,7 +343,7 @@ pub(super) fn tagged<'a>(
         .chain(made)
         .filter(move |((of, placed), _)| *of == tag || (!placed.is_empty() && *placed == tag))
         .map(|(_, tagged)| tagged)
-        .filter(|tagged| !out.deleted.contains(&tagged.id))
+        .filter(|tagged| !out.deleted.contains(&tagged.id) && !out.destroyed.contains(&tagged.id))
 }
 
 /// The `nth` (from 1) nearest of `found` (distance, object), ties by id;

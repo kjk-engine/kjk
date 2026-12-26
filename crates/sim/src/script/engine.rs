@@ -6740,6 +6740,7 @@ impl Engine<'_> {
     fn exists(&self, id: ObjectId) -> bool {
         (self.view.thing(id).is_some() || self.out.made.iter().any(|made| made.id == id))
             && !self.out.deleted.contains(&id)
+            && !self.out.destroyed.contains(&id)
     }
 
     /// Whether a script destroyed `id` this step (`DestroyObject` with no
