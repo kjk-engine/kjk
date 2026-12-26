@@ -739,7 +739,7 @@ pub mod probes {
             .spawn_bolt_in_cell(ship, test_bolt([-30.0, 400.0, 0.0], [500.0, 0.0, 0.0]))
             .expect("backward ship bolt spawns");
 
-        universe.step(1, &TickInput::default(), 8, StepReason::Run);
+        universe.step(1, &TickInput::default(), 8, StepReason::Authority);
         assert_eq!(universe.entity_cell(bolt_slow), Some(space));
         assert_eq!(universe.entity_cell(bolt_fast), Some(ship));
         assert_eq!(universe.entity_cell(bolt_exit), Some(space));
@@ -784,7 +784,7 @@ pub mod probes {
             .spawn_bolt_in_cell(space, test_bolt([-400.0, 30.0, 0.0], [0.0, -1200.0, 0.0]))
             .expect("retreating bolt spawns");
 
-        rotated.step(1, &TickInput::default(), 8, StepReason::Run);
+        rotated.step(1, &TickInput::default(), 8, StepReason::Authority);
         assert_eq!(rotated.entity_cell(bolt_swept), Some(ship));
         assert_eq!(rotated.entity_cell(bolt_retreat), Some(space));
     }
