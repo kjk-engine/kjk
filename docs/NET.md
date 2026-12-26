@@ -840,8 +840,9 @@ A player who comes back gets the same seat and the same character. `Server::is_n
 whether the player of a seat is a new one. When a new player gets the seat of a player who
 left for good, the new player gets the character that is still there.
 
-The checks are the groups `two universes` and `jumps between servers` of
-`kjk sim probes`. The second group also plays whole sessions with two servers and two
+The checks are the groups `two universes`, `jumps between servers` and `new players` of
+`kjk sim probes`. The group `new players` checks who gets a new character. The group `jumps
+between servers` also plays whole sessions with two servers and two
 players. In one of them the players follow their ship to the other server. In the others the
 ship is turned down, the disk does not work, or the other server stops when the ship has
 just arrived. One check of the first group stops the server at each place where it writes

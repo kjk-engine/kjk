@@ -122,9 +122,9 @@ saved one. `World::cells` says which cells run, and where a new player begins.
 
 ## Limits
 
-- The game's own client cannot play on such a server yet. It does not follow a player to
-  another server, and it does not show cells in open space. Only the players of the checks
-  can do both.
+- The game's own client cannot play on such a server yet. It follows a player to another
+  server, but it does not show cells in open space. Only the players of the checks can play
+  there.
 - The areas of the KOTOR games are not in the world of the program.
 - The ships of the program have no inside. The crew sits in them.
 - When a new player gets a free seat whose old player left a character behind, that
