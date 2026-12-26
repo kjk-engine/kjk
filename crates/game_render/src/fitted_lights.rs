@@ -554,8 +554,13 @@ pub fn remaster_levels(area_data: &kjk_game::area_data::AreaData) -> Vec<(String
 }
 
 /// A texture's colours (0 to 1, as stored) at its first level no wider or
-/// taller than `side`, row by row, with its width and height.
+/// taller than `side`, row by row, with its width and height. Oversized
+/// textures that lack smaller mip levels (such as unmipped modded TGAs) are
+/// stride-sampled down to at most `side` texels on their longest edge.
 fn texels(texture: &TextureIr, side: usize) -> Option<(usize, usize, Vec<[f32; 3]>)> {
+    if texture.width == 0 || texture.height == 0 || side == 0 {
+        return None;
+    }
     let size = |level: usize| {
         (
             (texture.width as usize >> level).max(1),
@@ -567,17 +572,60 @@ fn texels(texture: &TextureIr, side: usize) -> Option<(usize, usize, Vec<[f32; 3
         .or(texture.mips.len().checked_sub(1))?;
     let (width, height) = size(level);
     let data = &texture.mips[level];
-    let rgba = match texture.encoding {
-        Encoding::Rgba8 => (data.len() >= width * height * 4).then(|| data.clone())?,
-        Encoding::Rgba16Float => asset_odyssey::lightmap::decode_rgba16f(data, width, height)?,
-        Encoding::Bc1 | Encoding::Bc1Holes => dxt::decode(data, width, height, false)?,
-        Encoding::Bc3 => dxt::decode(data, width, height, true)?,
+    // Stock KOTOR textures without full mip chains (up to 512x512) stay
+    // bit-exact; only oversized unmipped textures (such as modded 1K–4K HD
+    // TGAs) are stride-sampled down to `side`.
+    let step = if width.max(height) > side.max(512) {
+        width.max(height).div_ceil(side).max(1)
+    } else {
+        1
     };
-    let texels: Vec<[f32; 3]> = (rgba.as_chunks::<4>().0.iter())
-        .take(width * height)
-        .map(|[r, g, b, _]| [*r, *g, *b].map(|v| f32::from(v) / 255.0))
-        .collect();
-    (texels.len() == width * height && width > 0 && height > 0).then_some((width, height, texels))
+    let decoded_buf: Vec<u8>;
+    let rgba: &[u8] = match texture.encoding {
+        Encoding::Rgba8 => {
+            if data.len() < width.checked_mul(height)?.checked_mul(4)? {
+                return None;
+            }
+            data.as_slice()
+        }
+        Encoding::Rgba16Float => {
+            decoded_buf = asset_odyssey::lightmap::decode_rgba16f(data, width, height)?;
+            decoded_buf.as_slice()
+        }
+        Encoding::Bc1 | Encoding::Bc1Holes => {
+            decoded_buf = dxt::decode(data, width, height, false)?;
+            decoded_buf.as_slice()
+        }
+        Encoding::Bc3 => {
+            decoded_buf = dxt::decode(data, width, height, true)?;
+            decoded_buf.as_slice()
+        }
+    };
+    if step == 1 {
+        let texels: Vec<[f32; 3]> = (rgba.as_chunks::<4>().0.iter())
+            .take(width * height)
+            .map(|[r, g, b, _]| [*r, *g, *b].map(|v| f32::from(v) / 255.0))
+            .collect();
+        return (texels.len() == width * height).then_some((width, height, texels));
+    }
+    let out_w = width.div_ceil(step);
+    let out_h = height.div_ceil(step);
+    let mut texels = Vec::with_capacity(out_w * out_h);
+    for oy in 0..out_h {
+        let sy = (oy * step).min(height - 1);
+        let row = sy * width;
+        for ox in 0..out_w {
+            let sx = (ox * step).min(width - 1);
+            let off = (row + sx) * 4;
+            let px = rgba.get(off..off + 3)?;
+            texels.push([
+                f32::from(px[0]) / 255.0,
+                f32::from(px[1]) / 255.0,
+                f32::from(px[2]) / 255.0,
+            ]);
+        }
+    }
+    (texels.len() == out_w * out_h).then_some((out_w, out_h, texels))
 }
 
 fn brightness(texel: &[f32; 3]) -> f32 {
@@ -757,6 +805,9 @@ fn explain(
     // (`switched_on`), by its model and mesh.
     let mut switched: BTreeMap<(usize, usize), f32> = BTreeMap::new();
     for (model, placed) in loaded.models.iter().enumerate() {
+        if rules::task_budget::is_cancelled() {
+            return Vec::new();
+        }
         if room_of(model).is_none() {
             continue;
         }
@@ -814,6 +865,9 @@ fn explain(
     // read shared `LampTexture`s.
     let mut lamp_textures: HashMap<String, Option<(LampTexture, f32)>> = HashMap::new();
     for &(model, mesh_index, _) in &glowing {
+        if rules::task_budget::is_cancelled() {
+            return Vec::new();
+        }
         let texture = name(model, mesh_index);
         lamp_textures.entry(texture).or_insert_with(|| {
             let mesh = &loaded.models[model].ir.meshes[mesh_index];
@@ -827,6 +881,9 @@ fn explain(
     }
     let mut whole_textures: HashMap<String, Option<Vec3>> = HashMap::new();
     for &(model, mesh_index, _) in &glowing {
+        if rules::task_budget::is_cancelled() {
+            return Vec::new();
+        }
         let mesh = &loaded.models[model].ir.meshes[mesh_index];
         let Some(tex_name) = mesh.texture.as_ref() else {
             continue;
@@ -1055,6 +1112,9 @@ fn explain(
         }
     };
 
+    if rules::task_budget::is_cancelled() {
+        return Vec::new();
+    }
     let mut found = Vec::new();
     // What each light is from, for `KJK_FITTED_DUMP`.
     let mut sources: Vec<String> = Vec::new();
@@ -1080,6 +1140,9 @@ fn explain(
     sources.resize(found.len(), "placed".to_string());
     let fittings = found.len();
     found.extend(fill(loaded, &lit_rooms));
+    if rules::task_budget::is_cancelled() {
+        return Vec::new();
+    }
     sources.resize(found.len(), "hidden lamp".to_string());
     // Any other light is in the room whose floor lies under it.
     let known = rooms.len();
@@ -1088,6 +1151,9 @@ fn explain(
         *room = room.or_else(|| room_over(loaded, light.at));
     }
     level(loaded, &mut found, &rooms, fittings);
+    if rules::task_budget::is_cancelled() {
+        return Vec::new();
+    }
 
     if let Some(path) = dump_to {
         dump(loaded, &found, &sources, &switched, path);
@@ -1138,142 +1204,486 @@ fn gives(light: &Light, at: Vec3, normal: Option<Vec3>) -> f32 {
 /// November 2026 with a first, looser form of this rule and said of its
 /// halls and door openings: "too bright". He also said its screens and
 /// panels gave too little light, because that form made them weaker too.
+/// Maximum sampled triangles per room in `level` and `room_direct_scales`.
+/// Every stock KOTOR 1 & 2 room is well below this (the largest is ~27,000);
+/// high-poly modded rooms are stride-sampled so load times stay bounded.
+const LEVEL_MAX_ROOM_TRIS: usize = 65_536;
+/// Target total pieces per room before adaptively coarsening piece area on
+/// giant outdoor rooms (e.g. swoop tracks, sky ramps, modded giant meshes).
+/// Normal rooms (`<= 100,000 m²`, covering every stock indoor room in K1 & TSL)
+/// keep exact `LEVEL_PIECE = 0.5 m²` resolution.
+const LEVEL_ROOM_PIECE_BUDGET: f32 = 200_000.0;
+/// Hard ceiling on stored lit pieces per room so pathological modded geometry
+/// cannot exhaust RAM or stall loading.
+const LEVEL_MAX_LIT_PIECES: usize = 200_000;
+/// Maximum pieces an unlit triangle is split into on giant rooms (`> 64,000 m²`)
+/// solely to average its baked lightmap brightness.
+const LEVEL_GIANT_UNLIT_MAX_PIECES: usize = 64;
+
+#[derive(Clone, Copy)]
+struct LevelLight<'a> {
+    light: &'a Light,
+    reach_sq: f32,
+    bucket: u8,
+}
+
+#[derive(Clone, Copy)]
+struct LitPiece {
+    size: f32,
+    faint: f32,
+    strong: f32,
+    fill: f32,
+    local: f32,
+    baked_lin: f32,
+}
+
+fn light_hits_aabb(light: &Light, reach_sq: f32, low: Vec3, high: Vec3) -> bool {
+    let nearest = light.at.clamp(low, high);
+    nearest.distance_squared(light.at) < reach_sq
+}
+
 fn level(loaded: &LoadedScene, lights: &mut [Light], rooms: &[Option<usize>], hidden: usize) {
-    let mut kept: Vec<(f32, f32, f32)> = vec![(1.0, 1.0, 1.0); loaded.rooms.len()];
-    let mut maps: HashMap<Option<String>, Option<LampTexture>> = HashMap::new();
-    let mut said: Vec<String> = Vec::new();
-    for (room, view) in loaded.rooms.iter().enumerate() {
+    if rules::task_budget::is_cancelled() || loaded.rooms.is_empty() {
+        return;
+    }
+    // Pre-decode each unique stored lightmap once as a raw texel grid (skipping
+    // the unused bright-texel percentile sort of `LampTexture::new`) so room
+    // worker threads only borrow read-only maps.
+    let mut lm_names: BTreeSet<&str> = BTreeSet::new();
+    for view in &loaded.rooms {
         let Some(model) = view.model else {
             continue;
         };
-        // What the lights give each piece of the room's baked surfaces:
-        // how large the piece is, and how much it gets.
+        for mesh in &loaded.models[model].ir.meshes {
+            if let Some(name) = mesh.lightmap.as_deref()
+                && mesh.uv2.len() == mesh.positions.len()
+                && !mesh.positions.is_empty()
+                && mesh.indices.len() >= 3
+            {
+                lm_names.insert(name);
+            }
+        }
+    }
+    let mut maps: HashMap<&str, LampTexture> = HashMap::with_capacity(lm_names.len());
+    for name in lm_names {
+        if rules::task_budget::is_cancelled() {
+            return;
+        }
+        if let Some(ir) = loaded.stored_lightmap(name)
+            && let Some((width, height, map)) = texels(ir, 128)
+        {
+            maps.insert(name, LampTexture::raw(width, height, map));
+        }
+    }
+
+    let level_lights: Vec<LevelLight<'_>> = lights
+        .iter()
+        .enumerate()
+        .filter_map(|(index, light)| {
+            if !light.at.is_finite()
+                || !light.colour.is_finite()
+                || !light.radius.is_finite()
+                || !light.half.is_finite()
+                || light.radius <= 0.0
+                || light.half < 0.0
+            {
+                return None;
+            }
+            let reach = light.radius + light.half;
+            let reach_sq = reach * reach;
+            if !reach_sq.is_finite() {
+                return None;
+            }
+            let bucket = if index >= hidden {
+                2
+            } else if light.colour.max_element() <= LEVEL_FAINT {
+                0
+            } else {
+                1
+            };
+            Some(LevelLight {
+                light,
+                reach_sq,
+                bucket,
+            })
+        })
+        .collect();
+
+    let compute_room = |room: usize| -> (f32, f32, f32) {
+        if rules::task_budget::is_cancelled() {
+            return (1.0, 1.0, 1.0);
+        }
+        let Some(model) = loaded.rooms[room].model else {
+            return (1.0, 1.0, 1.0);
+        };
         let placed = &loaded.models[model];
         let frame = placement(placed);
-        let mut pieces: Vec<(f32, f32, f32, f32, f32)> = Vec::new();
-        for mesh in (placed.ir.meshes.iter()).filter(|mesh| mesh.lightmap.is_some()) {
-            let map = maps.entry(mesh.lightmap.clone()).or_insert_with(|| {
-                // A baked lightmap drawn in the stored one's place is not
-                // the light the rooms have today.
-                let name = mesh.lightmap.as_ref()?;
-                let (width, height, map) = texels(loaded.stored_lightmap(name)?, 128)?;
-                Some(LampTexture::new(width, height, map))
-            });
-            let Some(map) = map
-                .as_ref()
-                .filter(|_| mesh.uv2.len() == mesh.positions.len())
-            else {
+
+        // Pass 1: gather valid lightmapped meshes, their world transforms, AABBs,
+        // mesh-culled lights, total room area, and lit-triangle area.
+        struct PreparedMesh<'a> {
+            mesh: &'a asset_odyssey::model::MeshIr,
+            map: &'a LampTexture,
+            node: Mat4,
+            lights: Vec<LevelLight<'a>>,
+        }
+        let mut prepared: Vec<PreparedMesh<'_>> = Vec::new();
+        let mut room_tris = 0usize;
+        let mut room_area = 0.0f32;
+        let mut lit_area = 0.0f32;
+        for mesh in &placed.ir.meshes {
+            if rules::task_budget::is_cancelled() {
+                return (1.0, 1.0, 1.0);
+            }
+            let Some(lm_name) = mesh.lightmap.as_deref() else {
                 continue;
             };
-            if mesh.positions.is_empty() || mesh.indices.len() < 3 {
+            let Some(map) = maps.get(lm_name) else {
+                continue;
+            };
+            if mesh.uv2.len() != mesh.positions.len()
+                || mesh.positions.is_empty()
+                || mesh.indices.len() < 3
+            {
                 continue;
             }
             let node = frame * to_mat4(&placed.ir.nodes[mesh.node].world);
-            // Exact AABB light cull: `gives()` is identically 0 outside
-            // `light.radius + light.half` of `light.at`.
             let mut mesh_low = Vec3::splat(f32::INFINITY);
             let mut mesh_high = Vec3::splat(f32::NEG_INFINITY);
             for pos in &mesh.positions {
                 let p = node.transform_point3(Vec3::from_array(*pos));
-                mesh_low = mesh_low.min(p);
-                mesh_high = mesh_high.max(p);
+                if p.is_finite() {
+                    mesh_low = mesh_low.min(p);
+                    mesh_high = mesh_high.max(p);
+                }
             }
-            let mesh_lights: Vec<(usize, &Light)> = lights
+            if !mesh_low.is_finite() || !mesh_high.is_finite() {
+                continue;
+            }
+            let mesh_lights: Vec<LevelLight<'_>> = level_lights
                 .iter()
-                .enumerate()
-                .filter(|(_, light)| {
-                    let reach = light.radius + light.half;
-                    let nearest = light.at.clamp(mesh_low, mesh_high);
-                    nearest.distance_squared(light.at) < reach * reach
-                })
+                .copied()
+                .filter(|ll| light_hits_aabb(ll.light, ll.reach_sq, mesh_low, mesh_high))
                 .collect();
-            let corner = |i: u32| {
-                let at = node.transform_point3(Vec3::from_array(*mesh.positions.get(i as usize)?));
-                let normal = (mesh.normals.get(i as usize))
-                    .map_or(Vec3::ZERO, |n| node.transform_vector3(Vec3::from_array(*n)));
-                Some((at, Vec2::from_array(mesh.uv2[i as usize]), normal))
-            };
             for &[a, b, c] in mesh.indices.as_chunks::<3>().0 {
-                let (Some(a), Some(b), Some(c)) = (corner(a), corner(b), corner(c)) else {
+                let (Some(pa), Some(pb), Some(pc)) = (
+                    mesh.positions.get(a as usize),
+                    mesh.positions.get(b as usize),
+                    mesh.positions.get(c as usize),
+                ) else {
                     continue;
                 };
-                let mut whole = vec![[a, b, c]];
+                let wa = node.transform_point3(Vec3::from_array(*pa));
+                let wb = node.transform_point3(Vec3::from_array(*pb));
+                let wc = node.transform_point3(Vec3::from_array(*pc));
+                if !wa.is_finite() || !wb.is_finite() || !wc.is_finite() {
+                    continue;
+                }
+                let size = 0.5 * (wb - wa).cross(wc - wa).length();
+                if !size.is_finite() || size <= 1e-6 {
+                    continue;
+                }
+                room_tris += 1;
+                room_area += size;
+                if !mesh_lights.is_empty() {
+                    let t_low = wa.min(wb).min(wc);
+                    let t_high = wa.max(wb).max(wc);
+                    if mesh_lights
+                        .iter()
+                        .any(|ll| light_hits_aabb(ll.light, ll.reach_sq, t_low, t_high))
+                    {
+                        lit_area += size;
+                    }
+                }
+            }
+            prepared.push(PreparedMesh {
+                mesh,
+                map,
+                node,
+                lights: mesh_lights,
+            });
+        }
+        if room_area <= 0.0 || !room_area.is_finite() || room_tris == 0 {
+            return (1.0, 1.0, 1.0);
+        }
+
+        let tri_stride = if room_tris > LEVEL_MAX_ROOM_TRIS {
+            room_tris.div_ceil(LEVEL_MAX_ROOM_TRIS)
+        } else {
+            1
+        };
+        let tri_weight = tri_stride as f32;
+        let giant_room = room_area > LEVEL_PIECE * LEVEL_ROOM_PIECE_BUDGET;
+        let room_piece_area = LEVEL_PIECE.max(room_area / LEVEL_ROOM_PIECE_BUDGET);
+        let lit_piece_area = LEVEL_PIECE.max(lit_area / LEVEL_ROOM_PIECE_BUDGET);
+        let unlit_max_subdiv = if giant_room {
+            LEVEL_GIANT_UNLIT_MAX_PIECES
+        } else {
+            4096
+        };
+
+        // Pass 2: accumulate unlit surface area/lightmap directly and collect
+        // lit pieces (bounded in count and culled per-triangle).
+        let mut unlit_area = 0.0f32;
+        let mut unlit_local_sum = 0.0f32;
+        let mut unlit_shown_sum = 0.0f32;
+        let mut lit_pieces: Vec<LitPiece> = Vec::new();
+        let mut whole: Vec<[(Vec3, Vec2, Vec3); 3]> = Vec::with_capacity(64);
+        let mut tri_lights: Vec<LevelLight<'_>> = Vec::new();
+        let mut tri_seen = 0usize;
+
+        let half = |p: (Vec3, Vec2, Vec3), q: (Vec3, Vec2, Vec3)| {
+            ((p.0 + q.0) * 0.5, (p.1 + q.1) * 0.5, p.2 + q.2)
+        };
+
+        for pm in &prepared {
+            if rules::task_budget::is_cancelled() {
+                return (1.0, 1.0, 1.0);
+            }
+            let mesh = pm.mesh;
+            let map = pm.map;
+            let node = pm.node;
+            let corner = |i: u32| {
+                let at = node.transform_point3(Vec3::from_array(*mesh.positions.get(i as usize)?));
+                if !at.is_finite() {
+                    return None;
+                }
+                let uv = Vec2::from_array(mesh.uv2[i as usize]);
+                let normal = (mesh.normals.get(i as usize))
+                    .map_or(Vec3::ZERO, |n| node.transform_vector3(Vec3::from_array(*n)));
+                Some((
+                    at,
+                    uv,
+                    if normal.is_finite() {
+                        normal
+                    } else {
+                        Vec3::ZERO
+                    },
+                ))
+            };
+            for &[ia, ib, ic] in mesh.indices.as_chunks::<3>().0 {
+                let (Some(a), Some(b), Some(c)) = (corner(ia), corner(ib), corner(ic)) else {
+                    continue;
+                };
+                let tri_size = 0.5 * (b.0 - a.0).cross(c.0 - a.0).length();
+                if !tri_size.is_finite() || tri_size <= 1e-6 {
+                    continue;
+                }
+                let idx = tri_seen;
+                tri_seen += 1;
+                if !idx.is_multiple_of(tri_stride) {
+                    continue;
+                }
+                if (idx & 255) == 0 && rules::task_budget::is_cancelled() {
+                    return (1.0, 1.0, 1.0);
+                }
+
+                tri_lights.clear();
+                if !pm.lights.is_empty() {
+                    let t_low = a.0.min(b.0).min(c.0);
+                    let t_high = a.0.max(b.0).max(c.0);
+                    for &ll in &pm.lights {
+                        if light_hits_aabb(ll.light, ll.reach_sq, t_low, t_high) {
+                            tri_lights.push(ll);
+                        }
+                    }
+                }
+
+                whole.clear();
+                whole.push([a, b, c]);
+                if tri_lights.is_empty() {
+                    // Unlit triangle: sample at `room_piece_area` (exact `0.5 m²`
+                    // on normal rooms; adaptively coarsened on giant outdoor/modded
+                    // rooms) directly into the unlit lightmap baseline.
+                    let mut emitted = 0usize;
+                    let mut iters = 0usize;
+                    let max_iters = unlit_max_subdiv.saturating_mul(2).saturating_add(8);
+                    while let Some([a, b, c]) = whole.pop() {
+                        iters += 1;
+                        let size = 0.5 * (b.0 - a.0).cross(c.0 - a.0).length();
+                        if !size.is_finite() || size <= 1e-6 {
+                            continue;
+                        }
+                        if size > room_piece_area
+                            && emitted + whole.len() < unlit_max_subdiv
+                            && iters < max_iters
+                        {
+                            let (ab, bc, ca) = (half(a, b), half(b, c), half(c, a));
+                            whole.extend([[a, ab, ca], [ab, b, bc], [ca, bc, c], [ab, bc, ca]]);
+                            continue;
+                        }
+                        emitted += 1;
+                        let w_size = size * tri_weight;
+                        let local = brightness(&map.at(((a.1 + b.1 + c.1) / 3.0).to_array()));
+                        if local <= 1.0 {
+                            unlit_area += w_size;
+                            unlit_local_sum += w_size * local;
+                            unlit_shown_sum += w_size * (0.5 * local);
+                        } else {
+                            lit_pieces.push(LitPiece {
+                                size: w_size,
+                                faint: 0.0,
+                                strong: 0.0,
+                                fill: 0.0,
+                                local,
+                                baked_lin: (local * 0.5).powf(2.2),
+                            });
+                        }
+                    }
+                    continue;
+                }
+
+                let remaining_lit = LEVEL_MAX_LIT_PIECES.saturating_sub(lit_pieces.len());
+                let max_subdiv = remaining_lit.min(4096).max(1);
                 let mut emitted = 0usize;
+                let mut iters = 0usize;
+                let max_iters = max_subdiv.saturating_mul(2).saturating_add(8);
                 while let Some([a, b, c]) = whole.pop() {
+                    iters += 1;
                     let front = (b.0 - a.0).cross(c.0 - a.0);
                     let size = 0.5 * front.length();
-                    if size > LEVEL_PIECE && emitted + whole.len() < 4096 {
-                        let half = |p: (Vec3, Vec2, Vec3), q: (Vec3, Vec2, Vec3)| {
-                            ((p.0 + q.0) / 2.0, (p.1 + q.1) / 2.0, p.2 + q.2)
-                        };
-                        let (ab, bc, ca) = (half(a, b), half(b, c), half(c, a));
-                        whole.extend([[a, ab, ca], [ab, b, bc], [ca, bc, c], [ab, bc, ca]]);
+                    if !size.is_finite() || size <= 1e-6 {
                         continue;
                     }
-                    if size <= 1e-6 {
+                    if size > lit_piece_area
+                        && emitted + whole.len() < max_subdiv
+                        && iters < max_iters
+                    {
+                        let s_low = a.0.min(b.0).min(c.0);
+                        let s_high = a.0.max(b.0).max(c.0);
+                        let sub_lit = tri_lights
+                            .iter()
+                            .any(|ll| light_hits_aabb(ll.light, ll.reach_sq, s_low, s_high));
+                        if sub_lit || (!giant_room && size > room_piece_area) {
+                            let (ab, bc, ca) = (half(a, b), half(b, c), half(c, a));
+                            whole.extend([[a, ab, ca], [ab, b, bc], [ca, bc, c], [ab, bc, ca]]);
+                            continue;
+                        }
+                        // On giant rooms, fold sub-triangles completely outside
+                        // every light straight into the unlit baseline without
+                        // refining them further.
+                        emitted += 1;
+                        let w_size = size * tri_weight;
+                        let local = brightness(&map.at(((a.1 + b.1 + c.1) / 3.0).to_array()));
+                        if local <= 1.0 {
+                            unlit_area += w_size;
+                            unlit_local_sum += w_size * local;
+                            unlit_shown_sum += w_size * (0.5 * local);
+                        } else {
+                            lit_pieces.push(LitPiece {
+                                size: w_size,
+                                faint: 0.0,
+                                strong: 0.0,
+                                fill: 0.0,
+                                local,
+                                baked_lin: (local * 0.5).powf(2.2),
+                            });
+                        }
                         continue;
                     }
                     emitted += 1;
-                    // A mesh without normals is lit from every side alike,
-                    // as the shader lights it.
                     let (middle, normal) =
                         ((a.0 + b.0 + c.0) / 3.0, (a.2 + b.2 + c.2).try_normalize());
                     let local = brightness(&map.at(((a.1 + b.1 + c.1) / 3.0).to_array()));
-                    // What the faint lights give it, what the other
-                    // fittings do, and what the hidden lamps do.
-                    let (mut faint, mut strong, mut fill) = (0.0, 0.0, 0.0);
-                    for &(index, light) in &mesh_lights {
-                        let given = gives(light, middle, normal);
-                        if index >= hidden {
-                            fill += given;
-                        } else if light.colour.max_element() <= LEVEL_FAINT {
-                            faint += given;
-                        } else {
-                            strong += given;
+                    let (mut faint, mut strong, mut fill) = (0.0f32, 0.0f32, 0.0f32);
+                    for ll in &tri_lights {
+                        let given = gives(ll.light, middle, normal);
+                        match ll.bucket {
+                            0 => faint += given,
+                            1 => strong += given,
+                            _ => fill += given,
                         }
                     }
-                    pieces.push((size, faint, strong, fill, local));
+                    let w_size = size * tri_weight;
+                    if faint == 0.0 && strong == 0.0 && fill == 0.0 && local <= 1.0 {
+                        unlit_area += w_size;
+                        unlit_local_sum += w_size * local;
+                        unlit_shown_sum += w_size * (0.5 * local);
+                    } else {
+                        lit_pieces.push(LitPiece {
+                            size: w_size,
+                            faint,
+                            strong,
+                            fill,
+                            local,
+                            baked_lin: (local * 0.5).powf(2.2),
+                        });
+                    }
                 }
             }
         }
-        let area: f32 = pieces.iter().map(|piece| piece.0).sum();
-        if area <= 0.0 {
-            continue;
+
+        let lit_total_area: f32 = lit_pieces.iter().map(|p| p.size).sum();
+        let area = unlit_area + lit_total_area;
+        if area <= 0.0 || !area.is_finite() {
+            return (1.0, 1.0, 1.0);
         }
         // What the room shows today, over all its surfaces.
-        let today = pieces.iter().map(|piece| piece.0 * piece.4).sum::<f32>() / area;
-        // The room's level with the strong lights at `share` of their
-        // strength: over all its surfaces, the level its brightest
-        // twentieth is over, and the level its brightest hundredth is over.
-        let levels = |low: f32, share: f32, last: f32| {
-            let mut each: Vec<(f32, f32)> = (pieces.iter())
-                .map(|(size, faint, strong, fill, local)| {
-                    let given = low * faint + share * strong + last * fill;
-                    (*size, shown(*local, given))
-                })
-                .collect();
-            let all = each.iter().map(|(size, level)| size * level).sum::<f32>() / area;
-            each.sort_by(|a, b| b.1.total_cmp(&a.1));
-            let (mut over, mut hot, mut peak) = (0.0, 0.0, None);
-            for (size, level) in &each {
-                over += size;
-                hot = *level;
-                if over >= LEVEL_PEAK_SHARE * area {
-                    peak.get_or_insert(hot);
-                }
-                if over >= LEVEL_HOT_SHARE * area {
-                    break;
-                }
-            }
-            (all, hot, peak.unwrap_or(hot))
-        };
+        let lit_local_sum: f32 = lit_pieces.iter().map(|p| p.size * p.local).sum();
+        let today = (unlit_local_sum + lit_local_sum) / area;
         let bright = (today - LEVEL_BRIGHT.0) / (LEVEL_BRIGHT.1 - LEVEL_BRIGHT.0);
         let hot_most = LEVEL_HOT + (LEVEL_HOT_BRIGHT - LEVEL_HOT) * bright.clamp(0.0, 1.0);
-        let fits = |low: f32, share: f32, last: f32, part: f32| {
-            let (all, hot, peak) = levels(low, share, last);
-            all <= (LEVEL_OVER * today).max(LEVEL_LIFT)
-                && hot <= part * hot_most
-                && peak <= part * LEVEL_PEAK * hot_most
+        let all_limit = (LEVEL_OVER * today).max(LEVEL_LIFT) * area;
+        let hot_area_limit = LEVEL_HOT_SHARE * area;
+        let peak_area_limit = LEVEL_PEAK_SHARE * area;
+
+        // Exact streaming check equivalent to sorting all pieces descending by
+        // `shown(local, given)` and comparing `all`, the 95th-percentile `hot`,
+        // and the 99th-percentile `peak` — with zero heap allocations and zero
+        // sorting.
+        let fits = |low: f32, share: f32, last: f32, part: f32| -> bool {
+            let hot_cut = part * hot_most;
+            let peak_cut = part * LEVEL_PEAK * hot_most;
+            let hot_lin = hot_cut.max(0.0).powf(2.2);
+            let peak_lin = peak_cut.max(0.0).powf(2.2);
+            let mut sum_shown = unlit_shown_sum;
+            let mut over_hot = 0.0f32;
+            let mut over_peak = 0.0f32;
+            for p in &lit_pieces {
+                let given = low * p.faint + share * p.strong + last * p.fill;
+                if given < 0.0 {
+                    // Matches original `shown(local, given)` where a negative
+                    // lamp produces NaN and fails the fit check.
+                    return false;
+                }
+                let (lin, s) = if given == 0.0 {
+                    (p.baked_lin, 0.5 * p.local)
+                } else {
+                    let lin = p.baked_lin + (0.8 * given).powf(2.2);
+                    if lin > hot_lin {
+                        over_hot += p.size;
+                        if over_hot >= hot_area_limit {
+                            return false;
+                        }
+                    }
+                    if lin > peak_lin {
+                        over_peak += p.size;
+                        if over_peak >= peak_area_limit {
+                            return false;
+                        }
+                    }
+                    (lin, lin.powf(1.0 / 2.2))
+                };
+                if given == 0.0 {
+                    if lin > hot_lin {
+                        over_hot += p.size;
+                        if over_hot >= hot_area_limit {
+                            return false;
+                        }
+                    }
+                    if lin > peak_lin {
+                        over_peak += p.size;
+                        if over_peak >= peak_area_limit {
+                            return false;
+                        }
+                    }
+                }
+                sum_shown += p.size * s;
+                if sum_shown > all_limit {
+                    return false;
+                }
+            }
+            true
         };
         // The most of 0 to 1 that `fits`.
         let most = |fits: &dyn Fn(f32) -> bool| {
@@ -1297,11 +1707,68 @@ fn level(loaded: &LoadedScene, lights: &mut [Light], rooms: &[Option<usize>], hi
         let low = most(&|low| fits(low, 0.0, 0.0, LEVEL_FAINT_PART));
         let share = most(&|share| fits(low, share, 0.0, 1.0));
         let last = most(&|last| fits(low, share, last, 1.0));
-        kept[room] = (low, share, last);
+        (low, share, last)
+    };
+
+    let room_count = loaded.rooms.len();
+    let kept: Vec<(f32, f32, f32)> = if room_count <= 1 {
+        (0..room_count).map(compute_room).collect()
+    } else {
+        let default_workers = std::thread::available_parallelism()
+            .map_or(1, usize::from)
+            .min(room_count);
+        let (workers, _permits) = rules::task_budget::acquire_workers(default_workers);
+        if workers <= 1 {
+            (0..room_count).map(compute_room).collect()
+        } else {
+            let next = AtomicUsize::new(0);
+            let slots: Vec<std::sync::Mutex<(f32, f32, f32)>> = (0..room_count)
+                .map(|_| std::sync::Mutex::new((1.0, 1.0, 1.0)))
+                .collect();
+            let inherited = rules::task_budget::current();
+            let next_ref = &next;
+            let slots_ref = &slots;
+            let compute_ref = &compute_room;
+            std::thread::scope(|scope| {
+                for _ in 0..workers {
+                    let inherited = inherited.clone();
+                    scope.spawn(move || {
+                        let _guard = inherited
+                            .as_ref()
+                            .map(rules::task_budget::TaskBudget::enter);
+                        loop {
+                            if rules::task_budget::is_cancelled() {
+                                break;
+                            }
+                            let room = next_ref.fetch_add(1, Ordering::Relaxed);
+                            if room >= room_count {
+                                break;
+                            }
+                            let result = compute_ref(room);
+                            if let Ok(mut slot) = slots_ref[room].lock() {
+                                *slot = result;
+                            }
+                        }
+                    });
+                }
+            });
+            slots
+                .into_iter()
+                .map(|slot| slot.into_inner().unwrap_or((1.0, 1.0, 1.0)))
+                .collect()
+        }
+    };
+
+    if rules::task_budget::is_cancelled() {
+        return;
+    }
+
+    let mut said: Vec<String> = Vec::new();
+    for (room, &(low, share, last)) in kept.iter().enumerate() {
         if low < 1.0 || share < 1.0 || last < 1.0 {
             said.push(format!(
                 "{} {share:.2} (faint {low:.2}, hidden {last:.2})",
-                view.name
+                loaded.rooms[room].name
             ));
         }
     }
@@ -1325,13 +1792,9 @@ fn level(loaded: &LoadedScene, lights: &mut [Light], rooms: &[Option<usize>], hi
     }
 }
 
-/// The stored level of light a surface shows, where its baked light is
-/// `baked` and the fitted lights give it `given`
-/// (`odyssey.wesl`): half of the baked light, and the lights' sum read as a
-/// stored level, added as linear light.
-fn shown(baked: f32, given: f32) -> f32 {
-    ((baked / 2.0).powf(2.2) + (0.8 * given).powf(2.2)).powf(1.0 / 2.2)
-}
+/// Each piece's stored level of light is computed from its baked light
+/// `baked` and the fitted lights' sum `given` as in `odyssey.wesl`:
+/// `((baked / 2.0).powf(2.2) + (0.8 * given).powf(2.2)).powf(1.0 / 2.2)`.
 
 /// `KJK_FITTED_DUMP=<file>`: every textured mesh of the rooms and
 /// placeables (its model, texture, glow, middle and size) and every fitted
@@ -1439,6 +1902,9 @@ fn dump(
 
 /// The room whose floor lies under `at` (game space).
 fn room_over(loaded: &LoadedScene, at: Vec3) -> Option<usize> {
+    if !at.is_finite() {
+        return None;
+    }
     let side =
         |a: &[f32; 3], b: &[f32; 3]| (b[0] - a[0]) * (at.y - a[1]) - (b[1] - a[1]) * (at.x - a[0]);
     (loaded.rooms.iter()).position(|room| {
@@ -1473,12 +1939,18 @@ fn fill(loaded: &LoadedScene, lit_rooms: &BTreeSet<usize>) -> Vec<Light> {
             let power = Vec3::from_array(light.color)
                 * light.multiplier
                 * if strong { STRONG_COLOUR } else { 1.0 };
-            lamps.push((room, at, light.radius, power));
+            if at.is_finite() && light.radius.is_finite() && light.radius > 0.0 && power.is_finite()
+            {
+                lamps.push((room, at, light.radius, power));
+            }
         }
     }
     let mut found = Vec::new();
     let mut said: Vec<String> = Vec::new();
     for (room, view) in loaded.rooms.iter().enumerate() {
+        if rules::task_budget::is_cancelled() {
+            return Vec::new();
+        }
         let own: Vec<&(usize, Vec3, f32, Vec3)> =
             lamps.iter().filter(|lamp| lamp.0 == room).collect();
         let Some(placed) = view.model.map(|model| &loaded.models[model]) else {
@@ -1606,8 +2078,12 @@ impl LampTexture {
         let mut tops: Vec<f32> = (texels.iter())
             .map(|texel| texel[0].max(texel[1]).max(texel[2]))
             .collect();
-        tops.sort_by(f32::total_cmp);
-        let top = tops.get(tops.len() * 49 / 50).copied().unwrap_or(1.0);
+        let top = if tops.is_empty() {
+            1.0
+        } else {
+            let idx = tops.len() * 49 / 50;
+            *tops.select_nth_unstable_by(idx, f32::total_cmp).1
+        };
         LampTexture {
             width,
             height,
@@ -1616,10 +2092,26 @@ impl LampTexture {
         }
     }
 
+    /// A texture grid for pure UV lookups (such as lightmaps in `level`),
+    /// without computing the bright-texel threshold.
+    fn raw(width: usize, height: usize, texels: Vec<[f32; 3]>) -> LampTexture {
+        LampTexture {
+            width,
+            height,
+            texels,
+            bright: 1.0,
+        }
+    }
+
     /// The texel at `uv`, nearest, repeating.
     fn at(&self, uv: [f32; 2]) -> [f32; 3] {
-        let x = ((uv[0] * self.width as f32).floor() as i64).rem_euclid(self.width as i64);
-        let y = ((uv[1] * self.height as f32).floor() as i64).rem_euclid(self.height as i64);
+        if self.width == 0 || self.height == 0 || self.texels.is_empty() {
+            return [0.0; 3];
+        }
+        let u = if uv[0].is_finite() { uv[0] } else { 0.0 };
+        let v = if uv[1].is_finite() { uv[1] } else { 0.0 };
+        let x = ((u * self.width as f32).floor() as i64).rem_euclid(self.width as i64);
+        let y = ((v * self.height as f32).floor() as i64).rem_euclid(self.height as i64);
         self.texels[y as usize * self.width + x as usize]
     }
 }
@@ -1688,13 +2180,19 @@ fn thickness(points: &[Vec3], centre: Vec3, way: Vec3) -> f32 {
 fn whole(piece: &[Vec3]) -> Option<Found> {
     let (mut area, mut centre, mut facing) = (0.0f32, Vec3::ZERO, Vec3::ZERO);
     for triangle in piece.as_chunks::<3>().0 {
+        if !triangle[0].is_finite() || !triangle[1].is_finite() || !triangle[2].is_finite() {
+            continue;
+        }
         let front = (triangle[1] - triangle[0]).cross(triangle[2] - triangle[0]);
         let size = 0.5 * front.length();
+        if !size.is_finite() {
+            continue;
+        }
         area += size;
         centre += size * (triangle[0] + triangle[1] + triangle[2]) / 3.0;
         facing += 0.5 * front;
     }
-    if area <= 0.0 {
+    if area <= 0.0 || !area.is_finite() {
         return None;
     }
     let (centre, facing) = (centre / area, facing / area);
@@ -1748,9 +2246,23 @@ fn bright_spots(
     }
     let step = (if texel == f32::MAX { 0.05 } else { 0.4 * texel })
         .max(SPOT_FINEST)
-        .max((total / budget as f32).sqrt());
+        .max((total / budget.max(1) as f32).sqrt());
+    if !step.is_finite() || step <= 0.0 {
+        return (Vec::new(), SPOT_FINEST);
+    }
+    let max_attempts = budget
+        .saturating_mul(4)
+        .max((piece.len() / 3).saturating_mul(4))
+        .max(120_000);
+    let mut attempts = 0usize;
     let mut spots = Vec::new();
     for (corners, uv) in piece.as_chunks::<3>().0.iter().zip(uv.as_chunks::<3>().0) {
+        if attempts >= max_attempts || rules::task_budget::is_cancelled() {
+            break;
+        }
+        if !corners[0].is_finite() || !corners[1].is_finite() || !corners[2].is_finite() {
+            continue;
+        }
         // Rows of places along the triangle's longest side, up to the
         // corner across from it.
         let side = |k: usize| (corners[(k + 1) % 3] - corners[k]).length_squared();
@@ -1762,7 +2274,7 @@ fn bright_spots(
         let front = along.cross(up);
         let area = 0.5 * front.length();
         let base = along.length();
-        if area <= 1e-10 || base <= 0.0 {
+        if !area.is_finite() || area <= 1e-10 || !base.is_finite() || base <= 0.0 {
             continue;
         }
         let front = front.normalize();
@@ -1776,14 +2288,18 @@ fn bright_spots(
         } else {
             [Vec3::ZERO; 2]
         };
-        let rows = ((2.0 * area / base / step).ceil() as usize).max(1);
-        let across = (base / step).ceil();
-        for row in 0..rows {
+        let rows = ((2.0 * area / base / step).ceil() as usize).clamp(1, max_attempts);
+        let across = (base / step).ceil().min(max_attempts as f32);
+        'tri: for row in 0..rows {
             let (low, high) = (row as f32 / rows as f32, (row + 1) as f32 / rows as f32);
             let t = 0.5 * (low + high);
-            let count = ((across * (1.0 - t)).ceil() as usize).max(1);
+            let count = ((across * (1.0 - t)).ceil() as usize).clamp(1, max_attempts);
             let each = area * ((1.0 - low).powi(2) - (1.0 - high).powi(2)) / count as f32;
             for at in 0..count {
+                if attempts >= max_attempts {
+                    break 'tri;
+                }
+                attempts += 1;
                 let s = (at as f32 + 0.5) / count as f32 * (1.0 - t);
                 let at_uv = uv[a] + (uv[b] - uv[a]) * s + (uv[c] - uv[a]) * t;
                 let colour = Vec3::from_array(texture.at(at_uv.to_array()));
@@ -1806,24 +2322,60 @@ fn bright_spots(
 /// The lamps among a piece's bright places: places nearer each other than
 /// one and a half `step` are one lamp. Specks are left out.
 fn patches(spots: &[Spot], step: f32) -> Vec<Found> {
+    if spots.is_empty() {
+        return Vec::new();
+    }
     let reach = 1.5 * step;
-    let cell = |at: Vec3| (at / reach).floor().as_ivec3().to_array();
+    let reach_sq = reach * reach;
+    let inv_reach = 1.0 / reach;
+    let cell = |at: Vec3| (at * inv_reach).floor().as_ivec3().to_array();
     let mut cells: HashMap<[i32; 3], Vec<usize>> = HashMap::new();
     for (index, spot) in spots.iter().enumerate() {
         cells.entry(cell(spot.at)).or_default().push(index);
     }
     let mut parent: Vec<usize> = (0..spots.len()).collect();
-    for (index, spot) in spots.iter().enumerate() {
-        let [x, y, z] = cell(spot.at);
-        for near in 0..27 {
-            let key = [x + near % 3 - 1, y + near / 3 % 3 - 1, z + near / 9 - 1];
-            let Some(others) = cells.get(&key) else {
+    // Visit each cell once and only its 13 forward neighbor cells (symmetric
+    // undirected relation), skipping pairs that already share a component root.
+    const FORWARD_NEIGHBORS: [[i32; 3]; 13] = [
+        [1, 0, 0],
+        [-1, 1, 0],
+        [0, 1, 0],
+        [1, 1, 0],
+        [-1, -1, 1],
+        [0, -1, 1],
+        [1, -1, 1],
+        [-1, 0, 1],
+        [0, 0, 1],
+        [1, 0, 1],
+        [-1, 1, 1],
+        [0, 1, 1],
+        [1, 1, 1],
+    ];
+    for (&[x, y, z], list) in &cells {
+        for (i, &a) in list.iter().enumerate() {
+            let a_at = spots[a].at;
+            let mut ra = find(&mut parent, a);
+            for &b in &list[i + 1..] {
+                let rb = find(&mut parent, b);
+                if ra != rb && spots[b].at.distance_squared(a_at) <= reach_sq {
+                    parent[rb] = ra;
+                    ra = find(&mut parent, ra);
+                }
+            }
+        }
+        for [dx, dy, dz] in FORWARD_NEIGHBORS {
+            let Some(others) = cells.get(&[x + dx, y + dy, z + dz]) else {
                 continue;
             };
-            for &other in others {
-                if other > index && spots[other].at.distance_squared(spot.at) <= reach * reach {
-                    let (a, b) = (find(&mut parent, index), find(&mut parent, other));
-                    parent[b] = a;
+            for &a in list {
+                let a_at = spots[a].at;
+                let mut ra = find(&mut parent, a);
+                for &b in others {
+                    let rb = find(&mut parent, b);
+                    if ra != rb && spots[b].at.distance_squared(a_at) <= reach_sq {
+                        parent[rb] = ra;
+                        ra = find(&mut parent, ra);
+                    }
                 }
             }
         }
@@ -1832,24 +2384,73 @@ fn patches(spots: &[Spot], step: f32) -> Vec<Found> {
     // it are one lamp: the four tubes of a panel. Two faces may show the
     // same repeat at two places, so a place joins the repeat's first place
     // only where it lies as the texture coordinates say it should.
-    let mut repeats: HashMap<[i32; 2], Vec<usize>> = HashMap::new();
+    struct RepeatFirst {
+        index: usize,
+        origin: Vec3,
+        u: Vec3,
+        v: Vec3,
+        thresh_sq: f32,
+    }
+    impl RepeatFirst {
+        fn matches(&self, spot: &Spot) -> bool {
+            let pred = self.origin + self.u * spot.uv.x + self.v * spot.uv.y;
+            spot.at.distance_squared(pred) <= self.thresh_sq
+        }
+    }
+    struct RepeatBucket {
+        firsts: Vec<RepeatFirst>,
+        last_hit: usize,
+    }
+    let mut repeats: HashMap<[i32; 2], RepeatBucket> = HashMap::new();
     for (index, spot) in spots.iter().enumerate() {
-        let firsts = repeats
+        let bucket = repeats
             .entry(spot.uv.floor().as_ivec2().to_array())
-            .or_default();
-        let same = firsts.iter().copied().find(|&first| {
-            let first = &spots[first];
-            let [u, v] = first.across;
-            let moved = spot.uv - first.uv;
-            let off = spot.at - (first.at + u * moved.x + v * moved.y);
-            off.length() <= SAME_REPEAT * u.length().max(v.length())
-        });
-        match same {
+            .or_insert_with(|| RepeatBucket {
+                firsts: Vec::new(),
+                last_hit: 0,
+            });
+        // Spots are generated triangle by triangle, so consecutive spots almost
+        // always hit the same repeat entry as the previous spot in this tile.
+        let matched = if let Some(rf) = bucket.firsts.get(bucket.last_hit)
+            && rf.matches(spot)
+        {
+            Some(rf.index)
+        } else {
+            let mut found_hit = None;
+            for (pos, rf) in bucket.firsts.iter().enumerate() {
+                if pos != bucket.last_hit && rf.matches(spot) {
+                    bucket.last_hit = pos;
+                    found_hit = Some(rf.index);
+                    break;
+                }
+            }
+            found_hit
+        };
+        match matched {
             Some(first) => {
                 let (a, b) = (find(&mut parent, first), find(&mut parent, index));
                 parent[b] = a;
             }
-            None => firsts.push(index),
+            None => {
+                // Only record spots with a valid UV-to-world basis; degenerate-UV
+                // spots (`across == ZERO`, `thresh == 0`) can never match any other
+                // distinct spot and would otherwise turn `firsts` into an O(N^2) scan.
+                let [u, v] = spot.across;
+                let thresh = SAME_REPEAT * u.length().max(v.length());
+                if thresh > 1e-6 && thresh.is_finite() {
+                    let origin = spot.at - u * spot.uv.x - v * spot.uv.y;
+                    if origin.is_finite() {
+                        bucket.last_hit = bucket.firsts.len();
+                        bucket.firsts.push(RepeatFirst {
+                            index,
+                            origin,
+                            u,
+                            v,
+                            thresh_sq: thresh * thresh,
+                        });
+                    }
+                }
+            }
         }
     }
     let mut groups: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
@@ -1870,11 +2471,48 @@ fn patches(spots: &[Spot], step: f32) -> Vec<Found> {
             (*root, middle / area)
         })
         .collect();
-    for (at, (root, middle)) in middles.iter().enumerate() {
-        for (other, other_middle) in &middles[at + 1..] {
-            if middle.distance(*other_middle) < ONE_LAMP {
-                let (a, b) = (find(&mut parent, *root), find(&mut parent, *other));
-                parent[b] = a;
+    if middles.len() <= 64 {
+        for (at, (root, middle)) in middles.iter().enumerate() {
+            for (other, other_middle) in &middles[at + 1..] {
+                if middle.distance(*other_middle) < ONE_LAMP {
+                    let (a, b) = (find(&mut parent, *root), find(&mut parent, *other));
+                    parent[b] = a;
+                }
+            }
+        }
+    } else {
+        let one_sq = ONE_LAMP * ONE_LAMP;
+        let inv_one = 1.0 / ONE_LAMP;
+        let mut grid_m: HashMap<[i32; 3], Vec<usize>> = HashMap::with_capacity(middles.len());
+        for (idx, (_, middle)) in middles.iter().enumerate() {
+            let key = (*middle * inv_one).floor().as_ivec3().to_array();
+            grid_m.entry(key).or_default().push(idx);
+        }
+        for (&[x, y, z], list) in &grid_m {
+            for (i, &idx_a) in list.iter().enumerate() {
+                let (ra_idx, ma) = middles[idx_a];
+                for &j in &list[i + 1..] {
+                    let (rb_idx, mb) = middles[j];
+                    if ma.distance_squared(mb) < one_sq {
+                        let (a, b) = (find(&mut parent, ra_idx), find(&mut parent, rb_idx));
+                        parent[b] = a;
+                    }
+                }
+            }
+            for [dx, dy, dz] in FORWARD_NEIGHBORS {
+                let Some(others) = grid_m.get(&[x + dx, y + dy, z + dz]) else {
+                    continue;
+                };
+                for &i in list {
+                    let (ra_idx, ma) = middles[i];
+                    for &j in others {
+                        let (rb_idx, mb) = middles[j];
+                        if ma.distance_squared(mb) < one_sq {
+                            let (a, b) = (find(&mut parent, ra_idx), find(&mut parent, rb_idx));
+                            parent[b] = a;
+                        }
+                    }
+                }
             }
         }
     }
@@ -2153,10 +2791,14 @@ fn lengths(piece: Vec<Vec3>, uv: Vec<Vec2>) -> Vec<(Vec<Vec3>, Vec<Vec2>)> {
     let Some(lamp) = whole(&piece) else {
         return vec![(piece, uv)];
     };
-    if lamp.half <= BEND_FROM {
+    if !lamp.half.is_finite() || lamp.half <= BEND_FROM {
         return vec![(piece, uv)];
     }
-    let count = (2.0 * lamp.half / BEND_LENGTH).ceil() as usize;
+    let raw_count = (2.0 * lamp.half / BEND_LENGTH).ceil();
+    if !raw_count.is_finite() || raw_count <= 0.0 || raw_count > MOST_PER_MESH as f32 {
+        return vec![(piece, uv)];
+    }
+    let count = raw_count as usize;
     let textured = uv.len() == piece.len();
     let mut cut: Vec<(Vec<Vec3>, Vec<Vec2>)> = vec![Default::default(); count];
     for (at, triangle) in piece.as_chunks::<3>().0.iter().enumerate() {
@@ -2384,17 +3026,39 @@ fn room_direct_scales(loaded: &LoadedScene, fitted: &[Light]) -> Vec<f32> {
     }
 
     let needs_fallback = from_probes.iter().any(|&ok| !ok);
-    if needs_fallback && !fitted.is_empty() {
+    if needs_fallback && !fitted.is_empty() && !rules::task_budget::is_cancelled() {
         let mut room_samples: Vec<Vec<(f32, f32)>> = vec![Vec::new(); room_count];
         let mut area_w = 0.0f32;
         let mut area_stored = 0.0f32;
         for (room, view) in loaded.rooms.iter().enumerate().take(room_count) {
+            if rules::task_budget::is_cancelled() {
+                return scales;
+            }
             let Some(model) = view.model else {
                 continue;
             };
             let placed = &loaded.models[model];
             let frame = placement(placed);
+            let total_tris: usize = placed
+                .ir
+                .meshes
+                .iter()
+                .filter(|mesh| {
+                    mesh.lightmap.is_some() && !mesh.positions.is_empty() && mesh.indices.len() >= 3
+                })
+                .map(|mesh| mesh.indices.len() / 3)
+                .sum();
+            let tri_stride = if total_tris > LEVEL_MAX_ROOM_TRIS {
+                total_tris.div_ceil(LEVEL_MAX_ROOM_TRIS)
+            } else {
+                1
+            };
+            let tri_weight = tri_stride as f32;
+            let mut tri_idx = 0usize;
             for mesh in (placed.ir.meshes.iter()).filter(|mesh| mesh.lightmap.is_some()) {
+                if rules::task_budget::is_cancelled() {
+                    return scales;
+                }
                 if mesh.positions.is_empty() || mesh.indices.len() < 3 {
                     continue;
                 }
@@ -2403,18 +3067,38 @@ fn room_direct_scales(loaded: &LoadedScene, fitted: &[Light]) -> Vec<f32> {
                 let mut mesh_high = Vec3::splat(f32::NEG_INFINITY);
                 for pos in &mesh.positions {
                     let p = node.transform_point3(Vec3::from_array(*pos));
-                    mesh_low = mesh_low.min(p);
-                    mesh_high = mesh_high.max(p);
+                    if p.is_finite() {
+                        mesh_low = mesh_low.min(p);
+                        mesh_high = mesh_high.max(p);
+                    }
                 }
-                let mesh_lights: Vec<&Light> = fitted
+                if !mesh_low.is_finite() || !mesh_high.is_finite() {
+                    continue;
+                }
+                let mesh_lights: Vec<(&Light, f32)> = fitted
                     .iter()
-                    .filter(|light| {
+                    .filter_map(|light| {
+                        if !light.at.is_finite()
+                            || !light.radius.is_finite()
+                            || !light.half.is_finite()
+                            || light.radius <= 0.0
+                            || light.half < 0.0
+                        {
+                            return None;
+                        }
                         let reach = light.radius + light.half;
-                        let nearest = light.at.clamp(mesh_low, mesh_high);
-                        nearest.distance_squared(light.at) < reach * reach
+                        let reach_sq = reach * reach;
+                        (reach_sq.is_finite()
+                            && light_hits_aabb(light, reach_sq, mesh_low, mesh_high))
+                        .then_some((light, reach_sq))
                     })
                     .collect();
                 for &[a, b, c] in mesh.indices.as_chunks::<3>().0 {
+                    let cur = tri_idx;
+                    tri_idx += 1;
+                    if !cur.is_multiple_of(tri_stride) {
+                        continue;
+                    }
                     let (Some(pa), Some(pb), Some(pc)) = (
                         mesh.positions.get(a as usize),
                         mesh.positions.get(b as usize),
@@ -2425,8 +3109,11 @@ fn room_direct_scales(loaded: &LoadedScene, fitted: &[Light]) -> Vec<f32> {
                     let wa = node.transform_point3(Vec3::from_array(*pa));
                     let wb = node.transform_point3(Vec3::from_array(*pb));
                     let wc = node.transform_point3(Vec3::from_array(*pc));
+                    if !wa.is_finite() || !wb.is_finite() || !wc.is_finite() {
+                        continue;
+                    }
                     let size = 0.5 * (wb - wa).cross(wc - wa).length();
-                    if size <= 1e-6 {
+                    if !size.is_finite() || size <= 1e-6 {
                         continue;
                     }
                     let middle = (wa + wb + wc) / 3.0;
@@ -2440,12 +3127,15 @@ fn room_direct_scales(loaded: &LoadedScene, fitted: &[Light]) -> Vec<f32> {
                             node.transform_vector3(n).try_normalize()
                         });
                     let mut given = 0.0f32;
-                    for light in &mesh_lights {
-                        given += gives(light, middle, normal);
+                    for &(light, reach_sq) in &mesh_lights {
+                        if light.at.distance_squared(middle) < reach_sq {
+                            given += gives(light, middle, normal);
+                        }
                     }
-                    room_samples[room].push((size, given));
-                    area_w += size;
-                    area_stored += size * stored_level(given);
+                    let w_size = size * tri_weight;
+                    room_samples[room].push((w_size, given));
+                    area_w += w_size;
+                    area_stored += w_size * stored_level(given);
                 }
             }
         }
@@ -2860,6 +3550,12 @@ pub fn build_for_scene(loaded: &LoadedScene, game_key: &str) -> Prebuilt {
     } else {
         Vec::new()
     };
+    if rules::task_budget::is_cancelled() {
+        return Prebuilt {
+            grid: no_grid(),
+            placed: Vec::new(),
+        };
+    }
     bevy::log::info!("KJK_FITTED_LIGHTS: {} lights", fitted.len());
     let bounds = kjk_game::scene::room_bounds(loaded);
     let fight = kjk_game::fight_rooms::FightRooms::new(&loaded.rooms, &bounds);
@@ -3066,9 +3762,20 @@ pub fn grid(lights: &[GridLight], linked: &[bevy::math::UVec4], room_scales: &[f
         })
         .collect();
     let shown: Vec<usize> = (0..lights.len())
-        .filter(|index| covers[*index].1 > 0.0)
+        .filter(|&index| {
+            let (at, reach, end) = covers[index];
+            let radius = lights[index].position_radius.w;
+            at.is_finite()
+                && reach.is_finite()
+                && reach > 0.0
+                && end.is_finite()
+                && radius.is_finite()
+                && radius > 0.0
+                && lights[index].way.w.is_finite()
+                && lights[index].way.w >= 0.0
+        })
         .collect();
-    if shown.is_empty() {
+    if shown.is_empty() || rules::task_budget::is_cancelled() {
         return bytes(&words[..CELLS_AT]);
     }
     // Each light's two `vec4`.
@@ -3105,18 +3812,38 @@ pub fn grid(lights: &[GridLight], linked: &[bevy::math::UVec4], room_scales: &[f
         .map(|index| covers[*index].0 + covers[*index].1)
         .fold(Vec2::MIN, Vec2::max);
     let span = (high - low).max_element();
+    if !low.is_finite() || !high.is_finite() || !span.is_finite() {
+        return bytes(&words[..CELLS_AT]);
+    }
     let mut cell = CELL.max(span / CELLS_ACROSS as f32);
-    loop {
-        let columns = ((high.x - low.x) / cell).ceil().max(1.0) as usize;
-        let rows = ((high.y - low.y) / cell).ceil().max(1.0) as usize;
-        let mut lists: Vec<Vec<u32>> = vec![Vec::new(); columns * rows];
+    if !cell.is_finite() || cell <= 0.0 {
+        return bytes(&words[..CELLS_AT]);
+    }
+    for _ in 0..32 {
+        if rules::task_budget::is_cancelled() {
+            return bytes(&words[..CELLS_AT]);
+        }
+        let columns = (((high.x - low.x) / cell).ceil().max(1.0) as usize).min(CELLS_ACROSS + 1);
+        let rows = (((high.y - low.y) / cell).ceil().max(1.0) as usize).min(CELLS_ACROSS + 1);
+        let Some(cell_count) = columns.checked_mul(rows) else {
+            return no_grid();
+        };
+        if CELLS_AT.saturating_add(cell_count) > GRID_WORDS {
+            cell *= 1.5;
+            continue;
+        }
+        let mut lists: Vec<Vec<u32>> = vec![Vec::new(); cell_count];
         for &index in &shown {
             let (at, reach, end) = covers[index];
             let shows = reach - lights[index].way.w;
             let first = ((at - reach - low) / cell).floor().max(Vec2::ZERO);
-            let last = ((at + reach - low) / cell).floor();
-            for row in first.y as usize..=(last.y as usize).min(rows - 1) {
-                for column in first.x as usize..=(last.x as usize).min(columns - 1) {
+            let last = ((at + reach - low) / cell).floor().max(Vec2::ZERO);
+            let row_start = (first.y as usize).min(rows - 1);
+            let row_end = (last.y as usize).min(rows - 1);
+            let col_start = (first.x as usize).min(columns - 1);
+            let col_end = (last.x as usize).min(columns - 1);
+            for row in row_start..=row_end {
+                for column in col_start..=col_end {
                     let corner = low + Vec2::new(column as f32, row as f32) * cell;
                     let list = &mut lists[row * columns + column];
                     if apart(at - end, at + end, corner, corner + cell) < shows * shows
@@ -3128,9 +3855,9 @@ pub fn grid(lights: &[GridLight], linked: &[bevy::math::UVec4], room_scales: &[f
             }
         }
         let listed: usize = lists.iter().map(Vec::len).sum();
-        let lists_at = (CELLS_AT + columns * rows).next_multiple_of(4);
+        let lists_at = (CELLS_AT + cell_count).next_multiple_of(4);
         if lists_at + ENTRY_WORDS * listed > GRID_WORDS || listed >= 1 << 20 {
-            if cell > 64.0 {
+            if cell > 64.0 || !cell.is_finite() {
                 bevy::log::warn!(
                     "fitted lights: {} lights are too many for the grid",
                     lights.len()
@@ -3165,6 +3892,11 @@ pub fn grid(lights: &[GridLight], linked: &[bevy::math::UVec4], room_scales: &[f
         );
         return bytes(&words[..lists_at + ENTRY_WORDS * listed]);
     }
+    bevy::log::warn!(
+        "fitted lights: {} lights could not fit in the grid",
+        lights.len()
+    );
+    no_grid()
 }
 
 #[cfg(feature = "probes")]
@@ -3215,15 +3947,71 @@ pub fn probes() -> sim::probe::Checks {
         && levels.iter().all(|&level| shown(level) <= most)
         && (shown(full + 0.01) - (full + 0.01)).abs() < 1e-3;
 
-    vec![(
-        "lamps light a character fully up to full light and level off above it",
-        check(
-            character_ok,
-            format!(
-                "full {full}, most {most}, 0.9 gives {:.3}, 5 gives {:.3}, formula in the shader: {same_formula}",
-                shown(0.9),
-                shown(5.0)
+    let nan_grid = grid(
+        &[GridLight {
+            position_radius: bevy::math::Vec4::new(f32::NAN, 0.0, 0.0, 10.0),
+            colour: Vec3::ONE,
+            way: bevy::math::Vec4::ZERO,
+            aim: bevy::math::Vec4::ZERO,
+            room: None,
+        }],
+        &[],
+        &[],
+    );
+    let rt_gate_ok = !kjk_game::light_mode::rt_fitted_wanted_for(
+        true,
+        true,
+        true,
+        false,
+        false,
+        false,
+        kjk_game::render_options::RtDirectMode::Off,
+        false,
+        false,
+    ) && !kjk_game::light_mode::rt_fitted_wanted_for(
+        true,
+        true,
+        false,
+        false,
+        false,
+        false,
+        kjk_game::render_options::RtDirectMode::Off,
+        false,
+        false,
+    ) && kjk_game::light_mode::rt_fitted_wanted_for(
+        true,
+        true,
+        false,
+        false,
+        true,
+        true,
+        kjk_game::render_options::RtDirectMode::Auto,
+        true,
+        true,
+    );
+
+    vec![
+        (
+            "lamps light a character fully up to full light and level off above it",
+            check(
+                character_ok,
+                format!(
+                    "full {full}, most {most}, 0.9 gives {:.3}, 5 gives {:.3}, formula in the shader: {same_formula}",
+                    shown(0.9),
+                    shown(5.0)
+                ),
             ),
         ),
-    )]
+        (
+            "non-finite lights do not stall fitted-lights grid building",
+            check(
+                nan_grid.len() == CELLS_AT * 4,
+                format!("grid len {}", nan_grid.len()),
+            ),
+        ),
+        (
+            "Classic and RT-off presets skip RT fitted-lights building while Ultra enables it",
+            check(rt_gate_ok, format!("rt_gate_ok={rt_gate_ok}")),
+        ),
+    ]
 }

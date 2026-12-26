@@ -139,6 +139,9 @@ pub(crate) fn run(scene: &mut LoadedScene, game: Game, laps: &mut crate::launch_
         });
     }
     for builder in builders {
+        if rules::task_budget::is_cancelled() {
+            break;
+        }
         if let Some(value) = (builder.build)(scene, game) {
             scene.builds.insert(value);
         }
