@@ -800,10 +800,11 @@ fn catalogue(records: &record::ContentRecords, plugins: &Plugins) -> Result<Cont
     })
 }
 
-/// The vehicles and the star systems of the program with the records in `text`, which belong
+/// The vehicles and the star systems of `engine` with the records in `text`, which belong
 /// to `owner`.
 #[cfg(feature = "probes")]
 pub fn content_with(
+    engine: &sim::Engine,
     owner: &str,
     text: &str,
 ) -> Result<
@@ -814,8 +815,9 @@ pub fn content_with(
     String,
 > {
     let own = record::parse_record_toml(text, owner)?;
-    let records = own_records(Game::Kotor1)?.with(&[(owner.to_string(), own)])?;
-    let made = catalogue(&records, &Plugins::of(engine()))?;
+    let records =
+        content_catalog::records_of(engine, Game::Kotor1)?.with(&[(owner.to_string(), own)])?;
+    let made = catalogue(&records, &Plugins::of(engine))?;
     Ok((made.vehicles, made.universe))
 }
 

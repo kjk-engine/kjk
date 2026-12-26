@@ -22,7 +22,8 @@ fn the_pilot_chooses_from_what_the_ship_can_do() {
     use std::sync::Arc;
 
     let (_, stars) =
-        installs::content_with(space_arena::OWNER, &space_arena::site()).expect("the records");
+        installs::content_with(kjk::engine(), space_arena::OWNER, &space_arena::site())
+            .expect("the records");
     let level = |solids: collision::BoxWorld| {
         let anims = Arc::new(sim::motion::AnimTable::stand_in());
         Level::new(space_arena::NAME, Arc::new(solids), anims)

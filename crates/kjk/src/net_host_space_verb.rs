@@ -37,7 +37,7 @@ use crate::netem_conditions;
 /// The cell of the landing pad. The universe makes the cells in space.
 pub(crate) const PAD: CellId = CellId(0);
 /// So many cells can run at the same time.
-const CELLS: u8 = sim::MAX_ACTIVE_CELLS as u8;
+const CELLS: u8 = sim::MAX_ACTIVE_CELLS;
 /// The players begin beside each other, so many metres apart.
 const APART_M: f32 = 1.2;
 /// The host waits at most so long for a datagram.

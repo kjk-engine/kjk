@@ -358,6 +358,7 @@ dependencies = [
  "sim",
  "sim_core",
  "skrifa",
+ "space_api",
  "store",
  "studio_core",
  "syn 2.0.119",

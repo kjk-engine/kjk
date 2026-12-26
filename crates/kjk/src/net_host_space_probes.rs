@@ -29,7 +29,8 @@ struct Stage {
 
 impl Stage {
     fn new() -> Result<Self, String> {
-        let (vehicles, stars) = installs::content_with(space_arena::OWNER, &space_arena::site())?;
+        let (vehicles, stars) =
+            installs::content_with(crate::engine(), space_arena::OWNER, &space_arena::site())?;
         let (solids, anims) = (space_arena::collision(), AnimTable::stand_in());
         let level = Level::new(space_arena::NAME, Arc::new(solids), Arc::new(anims))
             .with_stage_plugins(Vec::new())

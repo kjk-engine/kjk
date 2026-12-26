@@ -64,7 +64,8 @@ kjk net host-space
 kjk join 127.0.0.1
 ```
 
-The first one hosts the space stage and shows no picture. Each player needs a game of their
+The first one is only in a build with the checks (`cargo kjk-probes`). It hosts the space stage
+and shows no picture. Each player needs a game of their
 own, which the second one starts. With `--lan`, players on other computers can join too.
 
 The space stage then counts as an area of the station that is beside it. It has a landing
