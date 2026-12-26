@@ -100,13 +100,9 @@ The reason is that the game steps `SimWorld` directly and not a `Universe` when 
 
 ### What comes next
 
-**Steps 1 and 2 are written.** A server can send a player to another server (`Server::send_away`, `Refusal::Moved`), and `UniverseHost::sail_with` lets a host carry out the handoffs by itself. `docs/NET.md` describes both under "The host and the players". The steps after them are a plan.
+**Steps 1 and 2 are written.** A server can send a player to another server (`Server::send_away`, `Refusal::Moved`), and `UniverseHost::sail_with` lets a host carry out the handoffs by itself. `docs/NET.md` describes both under "The host and the players". The steps after step 3 are a plan.
 
-**Step 3. A directory of the processes.** Each process needs to know which one runs a universe and where its players connect. The plan is one small program that has the directory, the ships on the way and the database, with which the other processes talk over TCP.
-
-- A process rents a universe for about 5 seconds and renews that each second. When it stops, another process takes the universe over.
-- The directory only gives addresses. That only one process writes a universe is guaranteed by `Database::claim`. A process that cannot reach the directory can therefore go on.
-- The program also gives the common clock. `Universe::take_in` refuses a ship that left at a later tick than the one that the new universe has come to.
+**Step 3 is written too**, in `crates/universe_host/src/directory.rs`. It differs from the plan in one point. The directory only has the addresses and the common clock. The ships on the way and the database stay in folders that all processes can reach, or in a database of the project.
 
 **Step 4. The program `kjk-server`.** It runs without a window. `crates/game/src/host_cells.rs` shows how a game implements the trait `Cells`, but it lies in a crate that draws. A server also needs a way to give a new player a character, because `Universe::of_server` begins without any. Today all characters come from the level or with a ship.
 

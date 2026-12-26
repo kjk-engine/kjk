@@ -107,6 +107,7 @@ fn sim_world_history_undo_aligns_slots_after_mid_tick_fit_resize() {
 
 #[test]
 fn universe_host_change_cells_reports_living_occupancy_against_max_active() {
+    approved_tests::init_stage_plugins();
     universe_host::host::probes::change_cells_reports_living_occupancy_against_max_active();
 }
 
@@ -128,4 +129,25 @@ fn universe_host_storage_stale_older_term_state_does_not_hijack_recovery() {
 #[test]
 fn universe_host_storage_write_state_refuses_when_superseded() {
     universe_host::storage::probes::write_state_refuses_when_superseded_without_clobbering_newer_term();
+}
+
+#[test]
+fn universe_host_follows_the_clock_of_its_server() {
+    approved_tests::init_stage_plugins();
+    universe_host::host::probes::a_host_follows_the_clock_of_its_server();
+}
+
+#[test]
+fn universe_host_directory_gives_a_universe_to_one_process() {
+    universe_host::directory::probes::a_universe_has_one_process();
+}
+
+#[test]
+fn universe_host_directory_messages_survive_the_wire() {
+    universe_host::directory::probes::the_messages_are_read_again();
+}
+
+#[test]
+fn universe_host_processes_find_each_other_through_the_directory() {
+    universe_host::directory::probes::processes_find_each_other();
 }

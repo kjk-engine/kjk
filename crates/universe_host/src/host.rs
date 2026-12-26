@@ -47,6 +47,9 @@ const INTEREST_EVERY: u64 = 8;
 /// A host that is this far behind its clock does not catch up. It goes on from
 /// the time that it is.
 const MAX_BEHIND_US: u64 = 200_000;
+/// A host that follows the clock of its server is faster or slower by one part in so many.
+/// The players do not notice that.
+const FOLLOWS_BY: u64 = 50;
 
 /// A cell that players have or need.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -239,6 +242,8 @@ pub struct UniverseHost {
     tick: u64,
     /// A tick, and when it was due. The later ones follow from it.
     clock: Option<(u64, NetTime)>,
+    /// When the host was last told the tick of its server (`follow`).
+    followed: Option<NetTime>,
     /// What the ticks that the worker has not finished were queued with.
     queued: VecDeque<(u64, u32, TickInput)>,
     /// What waits until a break ends.
@@ -318,6 +323,7 @@ impl UniverseHost {
             state: State::Running,
             tick: moment.tick,
             clock: None,
+            followed: None,
             queued: VecDeque::new(),
             after_break: Vec::new(),
             approvals: Vec::new(),
@@ -483,6 +489,33 @@ impl UniverseHost {
         let (from, at) = self.clock?;
         let since = self.rate.time_ms(self.tick + 1) - self.rate.time_ms(from);
         (self.state == State::Running).then(|| at.plus(since * 1_000))
+    }
+
+    /// The server with all of its universes has come to `tick` at `now`. The universe comes
+    /// nearer to that a little with each call, by at most 2% of the time since the last call.
+    /// A universe cannot take in a ship that left at a later tick than its own.
+    ///
+    /// A universe that was loaded and is far behind is put on before the host starts
+    /// (`Universe::catch_up`).
+    pub fn follow(&mut self, now: NetTime, tick: u64) {
+        let since = self.followed.replace(now).map_or(0, |last| now.since(last));
+        let most = since / FOLLOWS_BY;
+        let Some(due) = self.next_due() else {
+            return;
+        };
+        let own = self.rate.time_ms(self.tick + 1) * 1_000;
+        let common = self.rate.time_ms(tick) * 1_000;
+        let wanted = match own >= common {
+            true => now.0.saturating_add(own - common),
+            false => now.0.saturating_sub(common - own),
+        };
+        // The clock begins again at the next tick. Its old beginning can be so near to 0 that
+        // it cannot be put back.
+        let due = match wanted >= due.0 {
+            true => due.0 + (wanted - due.0).min(most),
+            false => due.0.saturating_sub((due.0 - wanted).min(most)),
+        };
+        self.clock = Some((self.tick + 1, NetTime(due)));
     }
 
     // -----------------------------------------------------------------
@@ -981,6 +1014,46 @@ pub mod probes {
             quorum_percent: 100,
         };
         Server::new(config, LevelRequest::Stage(Level::arena().id()))
+    }
+
+    /// A host that is behind the clock of its server, or ahead of it, comes to it.
+    pub fn a_host_follows_the_clock_of_its_server() {
+        for (begins, name) in [(1_000, "behind"), (0, "ahead")] {
+            let level = Level::arena();
+            let mut universe = Universe::new_multi_cell(
+                2,
+                CellId(0),
+                CellFrame::root(CellId(0)),
+                WorldConfig::one_seat(),
+                level,
+            )
+            .expect("universe");
+            // The common clock is at 1,000 ms at the beginning. The one is 60 ticks behind
+            // it, and the other one 60 ticks ahead.
+            universe.catch_up(if begins == 0 { 185 } else { 65 }, 0);
+            let mut server = test_server();
+            let cells = Box::new(BudgetSpy {
+                report: Arc::default(),
+            });
+            let added = AddedInterest::default();
+            let mut host = UniverseHost::start(NetTime(0), &mut server, universe, cells, added);
+            host.tick = if begins == 0 { 185 } else { 65 };
+            let mut before = host.tick;
+            let mut most = 0;
+            for turn in 0..30_000_u64 {
+                let now = NetTime(turn * 1_000);
+                host.follow(now, 125 + turn / 8);
+                host.turn(now, &mut server);
+                host.wait(now, &mut server);
+                assert!(host.tick - before <= 1, "{name}: a tick is missing");
+                before = host.tick;
+                if turn > 28_000 {
+                    most = most.max(host.tick.abs_diff(125 + turn / 8));
+                }
+            }
+            assert!(most <= 1, "{name}: {most} ticks off");
+            let _ = host.stop(NetTime(1), &mut server);
+        }
     }
 
     pub fn change_cells_reports_living_occupancy_against_max_active() {
