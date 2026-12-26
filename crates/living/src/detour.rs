@@ -52,8 +52,18 @@ fn far(a: Vec3, b: Vec3) -> f32 {
 impl Day<'_> {
     /// Where `actor` goes first on the shortest way to `to` round those who
     /// stand there: `to` itself while nobody stands in the way it has. None
-    /// when they leave no way, or only a much longer one.
+    /// when they leave no way, or only a much longer one. It walks between
+    /// two who talk with each other only when there is no other way.
     pub fn detour(&self, actor: usize, to: Vec3) -> Option<Vec3> {
+        let lines = self.talk_lines(actor);
+        match self.way_round(actor, to, &lines) {
+            None if !lines.is_empty() => self.way_round(actor, to, &[]),
+            way => way,
+        }
+    }
+
+    /// The same, for one who crosses none of `lines`.
+    fn way_round(&self, actor: usize, to: Vec3, lines: &[[Vec3; 2]]) -> Option<Vec3> {
         const FAR: f32 = f32::INFINITY;
         let body = self.body(actor);
         let from = body.at_floor();
@@ -64,15 +74,20 @@ impl Day<'_> {
             .filter(|other| other.id != body.id && other.alive && !other.walks())
             .chain(&lie)
             .collect();
-        let passes = |a: Vec3, b: Vec3| stand.iter().all(|other| !in_way(other, a, b, to));
+        let passes = |a: Vec3, b: Vec3| {
+            stand.iter().all(|other| !in_way(other, a, b, to))
+                && !lines.iter().any(|&line| crosses([a, b], line))
+        };
         let free = |a: Vec3, b: Vec3| passes(a, b) && self.straight(a, b);
         let (way, without) = self.way_left(actor, to);
         let starts = std::iter::once(from).chain(way.iter().map(|leg| leg.0));
         let legs: Vec<(Vec3, Vec3)> = starts.zip(way.iter().map(|leg| leg.0)).collect();
         let hinders = |other: &Body| legs.iter().any(|&(a, b)| in_way(other, a, b, to));
+        let cuts = |line: &[Vec3; 2]| legs.iter().any(|&(a, b)| crosses([a, b], *line));
         let hinder: Vec<Vec3> = (stand.iter())
             .filter(|other| hinders(other))
             .map(|other| other.at)
+            .chain(lines.iter().copied().filter(cuts).flatten())
             .collect();
         if hinder.is_empty() {
             return Some(to);
@@ -150,6 +165,14 @@ impl Day<'_> {
             Spot::new(corner, aim, long, f32::INFINITY)
         })
     }
+}
+
+/// Whether the two lines cross.
+fn crosses([a, b]: [Vec3; 2], [c, d]: [Vec3; 2]) -> bool {
+    let left = |from: Vec3, to: Vec3, of: Vec3| {
+        (to[0] - from[0]) * (of[1] - from[1]) - (to[1] - from[1]) * (of[0] - from[0]) > 0.0
+    };
+    left(a, b, c) != left(a, b, d) && left(c, d, a) != left(c, d, b)
 }
 
 /// Whether `other` stands in the straight way from `a` to `b`. One who is

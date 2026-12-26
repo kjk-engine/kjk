@@ -17,11 +17,8 @@ use crate::react::HEARS;
 use crate::state::{Doing, Lies, NOBODY, Stage};
 use crate::view::{Body, FLOOR, Who, flat, turn};
 
-/// How far (metres) from the middle of those who talk with each other one of
-/// them stands at most.
-const TOGETHER: f32 = 1.6;
-/// How much room (metres) a walker leaves beside them.
-const ROOM: f32 = 0.42;
+/// How far apart (metres) two who talk with each other stand at most.
+const TOGETHER: f32 = 3.2;
 /// How far apart (metres, along the axes) the middles of two bodies are that
 /// just pass each other: the boxes they walk with never turn.
 pub const BOXES: f32 = 0.79;
@@ -59,35 +56,18 @@ pub const SEES_ARMS: f32 = 9.0;
 /// How far one sees what somebody with a weapon does.
 const WATCHES: f32 = 14.0;
 
-/// Some who stand together and talk.
-struct Knot {
-    at: [f32; 2],
-    wide: f32,
-}
-
-impl Knot {
-    fn of(who: &[&Body]) -> Option<Knot> {
-        let count = who.len() as f32;
-        let middle = |axis: usize| who.iter().map(|body| body.at[axis]).sum::<f32>() / count;
-        let at = [middle(0), middle(1)];
-        let wide = (who.iter())
-            .map(|body| flat(body.at[0] - at[0], body.at[1] - at[1]))
-            .fold(0.0, f32::max);
-        (who.len() > 1 && wide < TOGETHER).then_some(Knot { at, wide })
-    }
-}
-
 impl Day<'_> {
-    /// Those who stand and talk with each other.
-    fn knots(&self) -> Vec<Knot> {
+    /// The lines between those who stand and talk with each other, which
+    /// `actor` does not walk through.
+    pub fn talk_lines(&self, actor: usize) -> Vec<[Vec3; 2]> {
         let mut groups: BTreeMap<&str, Vec<&Body>> = BTreeMap::new();
-        for actor in 0..self.actors.len() {
-            let person = &self.actors[actor].person;
+        for other in 0..self.actors.len() {
+            let person = &self.actors[other].person;
             let talks = person.doing == Doing::Stay
-                && (self.activity(actor))
+                && (self.activity(other))
                     .is_some_and(|does| !does.seated && !does.speak.is_empty());
-            if let Some(group) = self.group(actor).filter(|_| talks) {
-                groups.entry(group).or_default().push(self.body(actor));
+            if let Some(group) = self.group(other).filter(|_| talks) {
+                groups.entry(group).or_default().push(self.body(other));
             }
         }
         let scenes = self.showings.iter().filter(|showing| showing.beat > 0);
@@ -98,9 +78,18 @@ impl Day<'_> {
                 .collect()
         });
         let talks = self.bodies.iter().filter(|body| body.talks).collect();
-        (groups.into_values().chain(casts).chain([talks]))
-            .filter_map(|who: Vec<&Body>| Knot::of(&who))
-            .collect()
+        let own = self.body(actor).id;
+        let mut lines = Vec::new();
+        for who in groups.into_values().chain(casts).chain([talks]) {
+            let who: Vec<&Body> = who.into_iter().filter(|body| body.id != own).collect();
+            for (nth, one) in who.iter().enumerate() {
+                let near = who[..nth]
+                    .iter()
+                    .filter(|other| one.way(other.at).0 < TOGETHER);
+                lines.extend(near.map(|other| [one.at, other.at]));
+            }
+        }
+        lines
     }
 
     /// The group `actor` belongs to where it is.
@@ -146,52 +135,32 @@ impl Day<'_> {
     }
 
     /// The point `actor` makes for on its way to `to`: `to` itself, or one
-    /// beside those who stand there and talk, or whom it keeps away from.
+    /// beside whom it keeps away from.
     pub fn round(&self, actor: usize, to: Vec3) -> Vec3 {
         /// How much farther out (metres) than it needs to be the point is.
         const CLEAR: f32 = 0.35;
-        /// Farther off (metres) than this nothing matters yet.
+        /// Farther off (metres) than this they do not matter yet.
         const AHEAD: f32 = 9.0;
-        let body = self.body(actor);
-        let shuns = self.shuns(actor).map(|(of, berth)| Knot {
-            at: [of.at[0], of.at[1]],
-            wide: berth - ROOM,
-        });
-        let knots = self.knots();
-        if knots.is_empty() && shuns.is_none() {
+        let Some((of, berth)) = self.shuns(actor) else {
             return to;
-        }
-        let from = body.at_floor();
+        };
+        let from = self.body(actor).at_floor();
         let aim = self.corner(actor, to);
         let [dx, dy] = [aim[0] - from[0], aim[1] - from[1]];
         let long = flat(dx, dy).max(0.01);
         let [dx, dy] = [dx / long, dy / long];
-        let in_way = |knot: &Knot| {
-            let [x, y] = [knot.at[0] - from[0], knot.at[1] - from[1]];
-            let along = x * dx + y * dy;
-            // To the left of the way above 0.
-            let left = dx * y - dy * x;
-            // Who joins them does not walk through their middle either.
-            let joins = flat(knot.at[0] - to[0], knot.at[1] - to[1]) < TOGETHER;
-            let room = if joins {
-                knot.wide * 0.55
-            } else {
-                knot.wide + ROOM
-            };
-            let ahead = along > 0.05 && along < long + room * 0.6 && along < AHEAD;
-            (ahead && left.abs() < room).then_some((along, left, room))
-        };
-        let nearest = (knots.iter().chain(&shuns))
-            .filter_map(|knot| Some((knot, in_way(knot)?)))
-            .min_by(|a, b| a.1.0.total_cmp(&b.1.0));
-        let Some((knot, (_, left, room))) = nearest else {
+        let [x, y] = [of.at[0] - from[0], of.at[1] - from[1]];
+        // How far along the way they are, and how far to the left of it.
+        let (along, left) = (x * dx + y * dy, dx * y - dy * x);
+        let ahead = along > 0.05 && along < long + berth * 0.6 && along < AHEAD;
+        if !ahead || left.abs() >= berth {
             return to;
-        };
+        }
         let sides = if left > 0.0 { [-1.0, 1.0] } else { [1.0, -1.0] };
         (sides.into_iter())
             .map(|side| {
-                let off = side * (room + CLEAR);
-                [knot.at[0] - dy * off, knot.at[1] + dx * off, from[2]]
+                let off = side * (berth + CLEAR);
+                [of.at[0] - dy * off, of.at[1] + dx * off, from[2]]
             })
             .find(|&beside| {
                 !self.goes_back(actor, beside)
@@ -315,6 +284,8 @@ impl Day<'_> {
     /// side when there is room, or as little round them as it takes.
     pub fn next_to(&self, actor: usize, to: &Body, near: f32) -> Option<Vec3> {
         const ROUND: [f32; 8] = [0.0, 40.0, -40.0, 80.0, -80.0, 120.0, -120.0, 180.0];
+        /// How far (metres) from everybody else that is.
+        const ROOM: f32 = 0.42;
         let body = self.body(actor);
         (ROUND.iter())
             .map(|&round| to.beside(body, near, round))

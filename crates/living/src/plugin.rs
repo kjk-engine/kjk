@@ -608,14 +608,10 @@ impl<'a> Day<'a> {
     }
 
     /// Where it goes now on its way to `to`. Once it has begun to walk round
-    /// somebody it goes on with that. Those who talk it then does not look at
-    /// again for a while: from beside them the way on may lie on their other
-    /// side, and it would turn back. None when somebody is right in its way.
+    /// somebody it goes on with that. None when somebody is right in its way.
     fn goes_round(&mut self, actor: usize, to: Vec3) -> Option<Vec3> {
         /// Whom it meets sooner (seconds) than this has come into its way.
         const SOON: f32 = 0.6;
-        /// For how long (ms) it does not look at them again.
-        const ON: u64 = 4000;
         let (now, person) = (self.now, self.actors[actor].person);
         if self.shuns(actor).is_some() {
             return Some(self.round(actor, to));
@@ -627,11 +623,7 @@ impl<'a> Day<'a> {
         if now < person.besides {
             self.person(actor).besides = now;
         }
-        let next = match now < person.besides.min(now) + ON {
-            true => to,
-            false => self.round(actor, to),
-        };
-        let next = self.past_people(actor, next)?;
+        let next = self.past_people(actor, to)?;
         let next = (self.strays(actor, to).filter(|_| next == to)).unwrap_or(next);
         if next != to {
             // At a slow walk.
