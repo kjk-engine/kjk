@@ -326,6 +326,10 @@ impl Glb {
         self.bin.resize(self.bin.len().next_multiple_of(4), 0);
         let hung = self.hung();
         let model = self.model()?;
+        let bones: Vec<u64> = (list(&self.doc, "skins").iter())
+            .flat_map(|skin| list(skin, "joints"))
+            .filter_map(Value::as_u64)
+            .collect();
         for (clip, solved) in clips {
             let (mut samplers, mut channels) = (Vec::new(), Vec::new());
             for track in &solved.tracks {
@@ -334,6 +338,11 @@ impl Glb {
                 };
                 let node = hung[at - 1].node;
                 if (solved.root.as_ref()).is_some_and(|root| !under(&model, at, root)) {
+                    continue;
+                }
+                // Above the bones is the character itself. A clip that moved it
+                // would hold it in one place of the level.
+                if !bones.is_empty() && !bones.contains(&(node as u64)) {
                     continue;
                 }
                 let over = hung[at - 1].above.map_or(1.0, |above| {
