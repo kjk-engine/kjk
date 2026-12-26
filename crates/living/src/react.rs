@@ -70,7 +70,7 @@ const CALM: f32 = 60.0;
 /// stand beside it and farther off.
 const HEARS_DRAWN: f32 = 10.0;
 const DRAWN: f32 = 330.0;
-const TURNS_TO_IT: [[f32; 2]; 2] = [[90.0, 1_000.0], [250.0, 1_500.0]];
+const TURNS_TO_IT: [[f32; 2]; 2] = [[60.0, 450.0], [180.0, 1_050.0]];
 /// How often one stands frozen for a moment before one runs.
 const FREEZES: f32 = 0.5;
 /// The clip that pushes somebody, which has an event of that name when the
@@ -89,7 +89,7 @@ const WALKS_OFF: u8 = 2;
 
 /// How somebody has shown to be alarmed.
 pub const WATCHES: u8 = 1;
-const FLEES: u8 = 2;
+pub const FLEES: u8 = 2;
 
 /// The clips one plays, one after the other.
 type Shows = &'static [&'static str];
@@ -461,7 +461,7 @@ impl Day<'_> {
             }
             Temper::Rough => self.answers(actor, &[SHOVES, "glare"], 0, toward),
             Temper::Proud => self.answers(actor, &["argue_a"], 4_200, toward),
-            Temper::Calm => self.answers(actor, &["glare", "wave_off"], 0, toward),
+            Temper::Calm => self.answers(actor, &["wave_off", "back_off"], 0, toward),
             Temper::Timid => {
                 self.answers(actor, &["startled", "back_off"], 0, toward);
                 self.lets_go(actor);
@@ -500,33 +500,53 @@ impl Day<'_> {
         true
     }
 
-    /// The friends of `actor` who stand beside it turn to `whom`, who has run
-    /// into it so many times.
+    /// Whether `actor` gets up with the clip that it plays, or has just done
+    /// so.
+    pub fn rises_now(&self, actor: usize) -> bool {
+        let clip = self.book.played_by(self.actors[actor].person.clip);
+        self.plays_once(actor) && clip.is_some_and(|clip| clip.name.ends_with("_end"))
+    }
+
+    /// Those who stand beside `actor` turn to `whom`, who has run into it so
+    /// many times: the friends of a rough one at once, and from the second
+    /// time on whoever has nothing else to do.
     fn side_with_it(&mut self, actor: usize, whom: u32, bumps: u8) {
         const SHOWS: [Shows; 3] = [&["glare"], &["hands_hips"], &["glare", "hands_hips"]];
-        /// How near (metres) they are, and how soon (seconds) they do it.
-        const BESIDE: f32 = 4.0;
+        /// How near (metres) the friends are, and the others, and how soon
+        /// (seconds) they do it.
+        const BESIDE: [f32; 2] = [4.0, 2.6];
         const SOON: [f32; 2] = [0.4, 1.3];
         /// How long (ms) they watch them after each time.
         const WATCH: u32 = 2_300;
-        if self.temper(actor) != Temper::Rough {
-            return;
-        }
         let nth = usize::from(bumps.max(1)).min(SHOWS.len());
         let (body, kind) = (self.body(actor).clone(), self.kind(actor));
-        let friends: Vec<usize> = (self.others(actor))
-            .filter(|&other| self.kind(other) == kind && self.temper(other) == Temper::Rough)
-            .filter(|&other| matches!(self.doing(other), Doing::Stay | Doing::Stand))
-            .filter(|&other| body.way(self.body(other).at).0 < BESIDE)
+        let rough = |who: usize| self.temper(who) == Temper::Rough;
+        let shows = |other: usize| -> Option<Shows> {
+            let away = body.way(self.body(other).at).0;
+            let resident = matches!(self.body(other).who, Who::Resident(_));
+            if !resident || !matches!(self.doing(other), Doing::Stay | Doing::Stand) {
+                return None;
+            }
+            if rough(actor) && rough(other) && self.kind(other) == kind && away < BESIDE[0] {
+                return Some(SHOWS[nth - 1]);
+            }
+            let idle = !self.seated(other) && !self.works(other) && !self.has_food(other);
+            (bumps > 1 && idle && away < BESIDE[1]).then_some(match self.temper(other) {
+                Temper::Timid | Temper::Calm => &["back_off"],
+                Temper::Proud | Temper::Rough => &["glare"],
+            })
+        };
+        let beside: Vec<(usize, Shows)> = (self.others(actor))
+            .filter_map(|other| Some((other, shows(other)?)))
             .collect();
-        for friend in friends {
-            let Some(whom) = self.body_with(whom).map(|whom| whom.at) else {
-                return;
-            };
-            let yaw = self.body(friend).way(whom).1;
-            let soon = self.now + self.some_ms(friend, 189, SOON);
-            self.answers(friend, SHOWS[nth - 1], WATCH * nth as u32, (yaw, self.now));
-            self.person(friend).turn = soon;
+        let Some(whom) = self.body_with(whom).map(|whom| whom.at) else {
+            return;
+        };
+        for (other, shows) in beside {
+            let yaw = self.body(other).way(whom).1;
+            let soon = self.now + self.some_ms(other, 189, SOON);
+            self.answers(other, shows, WATCH * nth as u32, (yaw, self.now));
+            self.person(other).turn = soon;
         }
     }
 
@@ -863,7 +883,7 @@ impl Day<'_> {
             }
             return;
         }
-        let busy = person.doing == Doing::Act;
+        let busy = person.doing == Doing::Act && (person.alarm >= WATCHES || self.rises_now(actor));
         let goes = person.doing == Doing::Walk && now < person.backed + LETS_WALK;
         // Nobody stares at one who has just struck somebody down.
         let struck = bold && self.sees_fallen(actor);

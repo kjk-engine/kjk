@@ -20,10 +20,16 @@ impl Body {
 
 /// How near (metres) the straight way from `a` to `b` comes to `point`.
 pub fn off_leg(a: Vec3, b: Vec3, point: Vec3) -> f32 {
+    let [x, y, _] = nearest_on(a, b, point);
+    flat(point[0] - x, point[1] - y)
+}
+
+/// The point of the straight way from `a` to `b` that is nearest to `point`.
+fn nearest_on(a: Vec3, b: Vec3, point: Vec3) -> Vec3 {
     let [dx, dy] = [b[0] - a[0], b[1] - a[1]];
     let [px, py] = [point[0] - a[0], point[1] - a[1]];
     let along = ((px * dx + py * dy) / (dx * dx + dy * dy).max(0.001)).clamp(0.0, 1.0);
-    flat(px - along * dx, py - along * dy)
+    [a[0] + along * dx, a[1] + along * dy, a[2]]
 }
 
 /// The points round `from` that are so many `steps` (metres) off, toward `yaw`
@@ -84,20 +90,33 @@ impl Day<'_> {
     }
 
     /// As `keeps_clear`, but it may come `nearer` (metres) than it is now,
-    /// though never within their reach.
+    /// though never within their reach, nor close by in front of them.
     fn passes_by(&self, actor: usize, to: Vec3, of: &Body, nearer: f32) -> bool {
         const MATTERS: f32 = 6.0;
         const REACH: f32 = 2.2;
+        /// How far (metres) that is, and how far round (degrees) from the way
+        /// they face.
+        const BEFORE: f32 = 4.5;
+        const FRONT: f32 = 70.0;
         let steps = self.on_steps(actor).map(|(begins, out)| [out, begins]);
         let way = self.way_of(actor, to);
         let away = self.body(actor).way(of.at).0;
         let least = (away.min(MATTERS) - nearer).max((away - 0.1).min(REACH));
+        let before = (away - 0.1).min(BEFORE).max(least);
+        let clear = |point: Vec3| {
+            let (far, yaw) = of.way(point);
+            far >= if of.off(yaw).abs() < FRONT {
+                before
+            } else {
+                least
+            }
+        };
         let mut from = self.body(actor).at_floor();
         !way.is_empty()
             && (steps.into_iter().flatten().chain(way).chain([to])).all(|corner| {
-                let clear = off_leg(from, corner, of.at) >= least;
+                let passes = clear(nearest_on(from, corner, of.at));
                 from = corner;
-                clear
+                passes
             })
     }
 
@@ -316,7 +335,7 @@ impl Day<'_> {
                 // Not all run the same way.
                 let full = self.crowd(actor, point);
                 let long = long * 0.6 + (long - LONG).max(0.0);
-                let score = from - long + if hidden { 9.0 } else { 0.0 } - full * 7.0;
+                let score = from - long + if hidden { 9.0 } else { 0.0 } - full * 9.0;
                 (point, score + self.roll(actor, 64 + at as u64) * 6.0)
             })
             .max_by(|a, b| a.1.total_cmp(&b.1))?
@@ -327,7 +346,7 @@ impl Day<'_> {
     /// How many others are at `point` or on the way there.
     fn crowd(&self, actor: usize, point: Vec3) -> f32 {
         /// How near (metres) that is.
-        const ROUND: f32 = 2.5;
+        const ROUND: f32 = 3.5;
         let there = |other: &usize| {
             let them = &self.actors[*other].person;
             let goes = matches!(them.doing, Doing::Walk | Doing::Flee);

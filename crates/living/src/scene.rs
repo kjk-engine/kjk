@@ -62,10 +62,11 @@ impl Day<'_> {
                 .filter(|actor| !cast.contains(actor))
                 .filter(|&actor| self.actors[actor].person.free())
                 .filter(|&actor| {
+                    // Not one who only stands there: it would do nothing at
+                    // all until its cue.
                     let person = &self.actors[actor].person;
-                    person.doing == Doing::Stand
-                        || scene.seated.contains(part)
-                        || self.now >= person.since + SETTLED
+                    person.doing == Doing::Stay
+                        && (scene.seated.contains(part) || self.now >= person.since + SETTLED)
                 })
                 .filter(|&actor| match self.seated(actor) {
                     true => !scene.standing.contains(part),

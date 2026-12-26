@@ -239,8 +239,13 @@ impl Day<'_> {
         let side = if side > 0.0 { 1.0 } else { -1.0 };
         let there = (body.fast() * soon).max(SHORT);
         let off = side * (BOXES + CLEAR) * (x.abs() + y.abs());
-        let points = [1.0, 1.5, 2.2, -1.0, -1.5, -2.2]
-            .into_iter()
+        // Nobody goes far out of their way for one who only crosses it: a
+        // moment later that one is gone.
+        let sides: &[f32] = match left.abs() > along.abs() {
+            true => &[1.0, 1.5, -1.0],
+            false => &[1.0, 1.5, 2.2, -1.0, -1.5, -2.2],
+        };
+        let points = (sides.iter())
             .flat_map(|by| [1.0, 0.5].map(|along| (along * there, by * off)))
             .map(|(on, off)| {
                 [

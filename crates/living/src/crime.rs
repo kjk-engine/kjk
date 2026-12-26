@@ -6,6 +6,7 @@
 
 use crate::area::{Law, Temper};
 use crate::plugin::Day;
+use crate::react::FLEES;
 use crate::state::{Doing, NONE, Stage};
 use crate::view::{Body, Order, Who, flat, floor};
 
@@ -100,7 +101,7 @@ impl Day<'_> {
                     // Somebody has kept the witness from it.
                     self.trouble.stage = Stage::Quiet;
                 } else if due && self.trouble.stage == Stage::Told {
-                    self.stand(witness.expect("it tells"), [0.5, 2.0]);
+                    self.stays_by(witness.expect("it tells"));
                     self.sends(law);
                 }
             }
@@ -405,7 +406,7 @@ impl Day<'_> {
             Stage::Told => {
                 /// So long (ms) before the end of it the one who is told
                 /// turns to where it happened.
-                const TURNS: u64 = 1_100;
+                const TURNS: u64 = 250;
                 self.turn(actor, yaw);
                 if let Some(listens) = listens
                     && self.now + TURNS >= self.trouble.until
@@ -444,18 +445,30 @@ impl Day<'_> {
         }
     }
 
+    /// `actor`, who has told it, stays beside whom it told for a while, and
+    /// looks whether anybody comes.
+    fn stays_by(&mut self, actor: usize) {
+        /// How long (seconds).
+        const STAYS: [f32; 2] = [5.0, 9.0];
+        let yaw = self.body(actor).way(self.trouble.last).1;
+        let long = self.some_ms(actor, 192, STAYS) as u32;
+        self.play_all(actor, &["look_around"], long, (yaw, self.now));
+        // It has run already.
+        self.person(actor).alarm = FLEES;
+    }
+
     /// Whom the one who is told of a crime, `id`, looks at: whoever tells it,
-    /// and then the culprit, when they point there.
+    /// and for a moment the culprit, when they point there.
     pub fn hears_of_it(&self, id: u32) -> Option<u32> {
-        /// So long (ms) after it began to tell it, it points.
-        const POINTS: u64 = 500;
+        /// From when to when (ms) after it began to tell it, it points.
+        const POINTS: std::ops::Range<u64> = 500..1_900;
         let trouble = &self.trouble;
         if trouble.stage != Stage::Told || trouble.speaker != id {
             return None;
         }
         let person = &self.actors[self.with_id(trouble.witness)?].person;
         let tells = self.book.get("tell_back").map(|clip| clip.animation) == Some(person.clip);
-        Some(match tells && self.now >= person.began + POINTS {
+        Some(match tells && POINTS.contains(&(self.now - person.began)) {
             true => trouble.culprit,
             false => trouble.witness,
         })
@@ -599,10 +612,10 @@ impl Day<'_> {
         const NEAR: f32 = 14.0;
         let (now, speaker) = (self.now, self.body(officer).clone());
         let person = self.person(officer);
-        if person.waits == 0 {
-            person.waits = now;
+        if person.turned == 0 {
+            person.turned = now;
         }
-        now >= person.waits + WAITS
+        now >= person.turned + WAITS
             || (0..self.actors.len())
                 .filter(|&other| other != officer && self.doing(other) == Doing::Duty)
                 .all(|other| {
@@ -647,13 +660,9 @@ impl Day<'_> {
                 }
                 return;
             }
-            self.person(officer).waits = 0;
+            self.person(officer).turned = 0;
             let to = culprit.beside(&body, STOPS - 0.6, 0.0);
-            let [x, y, _] = person.to;
-            if !body.goes || flat(x - to[0], y - to[1]) > 1.0 {
-                self.send(officer, to, away > RUNS);
-            }
-            return;
+            return self.goes_to(officer, to, away > RUNS);
         }
         let speaks = speaker.is_none();
         match person.tries {
@@ -684,12 +693,24 @@ impl Day<'_> {
                 self.person(officer).tries = SEEKS;
             }
             ASKS | HEARS | SHOWN => self.asks_about(officer),
-            _ if body.goes && !body.stuck => {}
+            _ if body.goes && !body.stuck => self.goes_on_to(officer, false),
             _ => {
                 self.halt(officer);
                 self.looks_about(officer);
             }
         }
+    }
+
+    /// `officer` goes on to `to`, round whoever is in its way. That may be a
+    /// point beside somebody who moves.
+    fn goes_to(&mut self, officer: usize, to: [f32; 3], run: bool) {
+        /// So far (metres) from where it goes they have moved away.
+        const MOVED: f32 = 0.8;
+        let [x, y, _] = self.actors[officer].person.to;
+        if !self.body(officer).goes || flat(x - to[0], y - to[1]) > MOVED {
+            self.heads_for(officer, to);
+        }
+        self.goes_on_to(officer, run);
     }
 
     /// `officer` goes to where the culprit was last seen: the one who speaks
@@ -706,10 +727,10 @@ impl Day<'_> {
                 false => self.beside_point(officer, last, BESIDE),
             };
             if body.way(to).0 >= NEAR[usize::from(speaks)] && !body.stuck {
-                return self.send(officer, to, body.way(to).0 > RUNS);
+                return self.goes_to(officer, to, body.way(to).0 > RUNS);
             }
         } else if body.way(to).0 >= NEAR[usize::from(speaks)] && !body.stuck {
-            return;
+            return self.goes_on_to(officer, body.way(to).0 > RUNS);
         }
         self.halt(officer);
         self.looks_about(officer);
@@ -737,7 +758,7 @@ impl Day<'_> {
         const STANDS: [f32; 2] = [5.0, 8.0];
         let person = self.actors[officer].person;
         let stands = self.some_ms(officer, 191, STANDS);
-        if person.waits != 0 && self.now >= person.turn {
+        if person.turned != 0 && self.now >= person.turn {
             return false;
         }
         let victim = self.with_id(self.trouble.victim);
@@ -748,9 +769,7 @@ impl Day<'_> {
         let (away, yaw) = body.way(lies.at);
         if away > OVER + THERE && !body.stuck {
             let to = lies.beside(&body, OVER, 0.0);
-            if !body.goes {
-                self.send(officer, to, away > RUNS);
-            }
+            self.goes_to(officer, to, away > RUNS);
             return true;
         }
         self.halt(officer);
@@ -762,10 +781,10 @@ impl Day<'_> {
         if self.turn(officer, yaw) && looks != Some(self.actors[officer].person.clip) {
             self.play(officer, self.book.family("hear_out").goes_on);
         }
-        if person.waits == 0 {
+        if person.turned == 0 {
             let now = self.now;
             let person = self.person(officer);
-            (person.waits, person.turn) = (now, now + stands);
+            (person.turned, person.turn) = (now, now + stands);
         }
         true
     }
@@ -816,9 +835,7 @@ impl Day<'_> {
             ASKS if away > ASKING + THERE && body.stuck || away > 16.0 => self.sets_after(officer),
             ASKS if away > ASKING + THERE => {
                 let to = them.beside(&body, ASKING, 0.0);
-                if !body.goes || flat(person.to[0] - to[0], person.to[1] - to[1]) > 0.8 {
-                    self.send(officer, to, away > RUNS);
-                }
+                self.goes_to(officer, to, away > RUNS);
             }
             ASKS => {
                 self.halt(officer);

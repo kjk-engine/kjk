@@ -193,7 +193,9 @@ impl<'a> Day<'a> {
         let long = hashed(person.since, self.body(actor).id, 184);
         let long = LEAST + FARTHER * (away / FAR).min(1.0) + APART * long;
         self.is_tense(actor)
-            && (once && self.now < person.turn || self.now < person.since + long as u64)
+            && (once && self.now < person.turn
+                || self.now < person.since + long as u64
+                || self.squeezed(actor).is_some_and(|(_, free)| free))
     }
 
     /// `actor`, who stands tense, sees somebody struck down: it starts a
@@ -252,11 +254,17 @@ impl<'a> Day<'a> {
                 person.turn = person.turn.min(now + SOON);
             }
         }
-        self.keeps_facing(actor);
+        let squeezed = self.squeezed(actor);
+        if squeezed.is_none() {
+            self.keeps_facing(actor);
+        }
         let person = self.actors[actor].person;
         let once = self.plays_once(actor);
         if now < person.turn && (once || person.queue[0] != NONE) {
             return;
+        }
+        if let Some((to, true)) = squeezed {
+            return self.steps_back(actor, to);
         }
         if self.play_next(actor) || self.steps_round(actor) {
             return;
@@ -306,21 +314,27 @@ impl<'a> Day<'a> {
         if steps < most
             && let Some(to) = self.step_from(actor, of)
         {
-            let now = self.now;
-            let person = self.person(actor);
-            // It moves again, however frightened it is.
-            if person.stance == FROZEN {
-                person.stance = GUARD;
-            }
-            person.begin(Doing::Yield, now, 4_000);
-            (person.tries, person.to) = (steps + 1, to);
-            self.play(actor, self.book.family(BACK).goes_on);
+            self.steps_back(actor, to);
+            self.person(actor).tries = steps + 1;
         } else if !native
             && (temper.goes_away() || away < CLOSE)
             && let Some(to) = self.way_off(actor)
         {
             self.slips_to(actor, to);
         }
+    }
+
+    /// `actor`, who stands tense, steps back to `to`.
+    fn steps_back(&mut self, actor: usize, to: Vec3) {
+        let now = self.now;
+        let person = self.person(actor);
+        // It moves again, however frightened it is.
+        if person.stance == FROZEN {
+            person.stance = GUARD;
+        }
+        person.begin(Doing::Yield, now, 4_000);
+        person.to = to;
+        self.play(actor, self.book.family(BACK).goes_on);
     }
 
     /// A point one or a few steps straight away from `of`.
@@ -364,7 +378,11 @@ impl<'a> Day<'a> {
         }
         let of = self.body_with(person.of);
         let off = of.map_or(0.0, |of| body.off(body.way(of.at).1));
-        let most = TURNS * self.dt;
+        // Not between a table and its stool.
+        let most = match self.squeezed(actor) {
+            Some(_) => 0.0,
+            None => TURNS * self.dt,
+        };
         let yaw = body.yaw + off.clamp(-most, most);
         self.order(actor, Order::Back { to: person.to, yaw });
     }

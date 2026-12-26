@@ -215,7 +215,8 @@ pub struct Person {
     /// Since when it waits for somebody who stands in its way, 0 while it
     /// does not.
     pub waits: u64,
-    /// When it last turned round on this walk, 0 when it did not.
+    /// When it last turned round on this walk, 0 when it did not. For one of
+    /// the law's people: since when it stands where it has gone.
     pub turned: u64,
     /// How often it works before it rests again (`Role::shifts`).
     pub shifts: u8,

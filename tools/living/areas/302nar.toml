@@ -40,11 +40,16 @@ model = "life_bench"
 at = [-22.37, 133.9]
 yaw = 90
 
+# The cards are played beside the pillar, under a cloth with a lamp.
 [[thing]]
 id = "cards"
 model = "life_cardtable"
-at = [-9.0, 132.2]
-yaw = 12
+at = [-7.6, 133.4]
+
+[[thing]]
+id = "cards_roof"
+model = "life_canopy"
+at = [-7.6, 133.4]
 
 [[thing]]
 id = "machine"
@@ -64,12 +69,6 @@ id = "post"
 model = "life_lamppost"
 at = [-15.6, 141.8]
 yaw = 150
-
-[[thing]]
-id = "post_cards"
-model = "life_lamppost"
-at = [-6.4, 135.8]
-yaw = -36
 
 [[thing]]
 id = "bed"

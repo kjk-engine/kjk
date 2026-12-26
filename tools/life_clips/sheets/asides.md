@@ -318,7 +318,7 @@ What touches what: the hips stay on the stool, and the feet stand. In `cards_pla
 | cards_throw | |
 |---|---|
 | 0.4 to 1.1 | It lifts the cards, looks at them and takes one. |
-| 1.1 to 1.95 | The card goes up beside the head, and the whole arm throws it on the table. |
+| 1.1 to 1.95 | The card goes up in front of the shoulder, where the others see it, and the whole arm throws it on the table. |
 | 1.95 to 3.3 | It falls back with an open palm. |
 | 2.9 to 4.2 | It laughs, and the shoulders shake five times. |
 

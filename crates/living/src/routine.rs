@@ -8,6 +8,7 @@ use sim_world::math;
 
 use crate::area::{Activity, Place};
 use crate::book::{Entry, LEAVES};
+use crate::companion::LOOKS;
 use crate::danger::{off_leg, round_from};
 use crate::detour::crosses;
 use crate::heed::{BOXES, short_of, toward};
@@ -120,11 +121,23 @@ impl Day<'_> {
         }
     }
 
-    /// It stands for a moment (seconds), doing nothing.
+    /// It stands for a moment (seconds), doing nothing. One of the residents
+    /// looks round when that is longer than a moment.
     pub fn stand(&mut self, actor: usize, for_s: [f32; 2]) {
+        /// How long (ms) that is.
+        const LONG: u64 = 1_400;
         let (now, ms) = (self.now, self.some_ms(actor, 11, for_s));
         self.person(actor).begin(Doing::Stand, now, ms);
-        self.rest(actor);
+        let idles = ms >= LONG
+            && matches!(self.body(actor).who, Who::Resident(_))
+            && self.carries_as(actor).is_none();
+        match (self.book.family("look_around").goes_on).filter(|_| idles) {
+            Some(looks) if looks.animation == self.actors[actor].person.clip => {}
+            Some(looks) => {
+                self.play(actor, Some(looks));
+            }
+            None => self.rest(actor),
+        }
     }
 
     /// The activity `actor` does at its place.
@@ -517,7 +530,7 @@ impl Day<'_> {
             return self.on_the_spot(actor);
         }
         if self.somebody_sets_off(actor, LEFT) {
-            return self.stand(actor, [0.3, 0.9]);
+            return self.stand(actor, [0.2, 0.6]);
         }
         let back = self.returns_to(actor);
         let next = usize::from(std::mem::replace(&mut self.person(actor).next, NONE));
@@ -844,6 +857,22 @@ impl Day<'_> {
         out.or_else(|| self.steps_clear(actor))
     }
 
+    /// Where `actor` steps to who stands between a table and its stool, where
+    /// there is no room to turn round, and whether nobody else is there or on
+    /// the way.
+    pub fn squeezed(&self, actor: usize) -> Option<(math::Vec3, bool)> {
+        /// How near (metres) to the place that is, and how near somebody else
+        /// is there.
+        const NEAR: f32 = 0.4;
+        const ROOM: f32 = 0.75;
+        let body = self.body(actor);
+        (self.area.places.iter())
+            .any(|place| !place.out.is_empty() && body.way(place.at).0 < NEAR)
+            .then(|| self.on_steps(actor))
+            .flatten()
+            .map(|(_, out)| (out, self.has_room(actor, out, ROOM)))
+    }
+
     /// Whether the steps between things lead `actor`, who walks, in this
     /// moment.
     pub fn is_led_out(&self, actor: usize) -> bool {
@@ -1031,7 +1060,10 @@ impl Day<'_> {
             return self.gives_back(actor, takes);
         }
         let breaks = self.role(actor).filter(|_| !self.works(actor));
-        let stay = breaks.and_then(|role| role.breaks).unwrap_or(does.stay);
+        let stay = match self.is_on_the_spot(actor) {
+            true => LOOKS,
+            false => breaks.and_then(|role| role.breaks).unwrap_or(does.stay),
+        };
         let stay = self.some_ms(actor, 31, stay);
         self.person(actor).begin(Doing::Stay, now, stay);
         let family = (does.clips.first()).map(|name| self.book.family(name));
@@ -1325,15 +1357,15 @@ impl Day<'_> {
     }
 
     /// Whether `actor` and `other` stand or sit so that they talk with each
-    /// other: near, and not behind the back.
+    /// other: near, and neither of them behind the back of the other.
     fn is_heard(&self, actor: usize, other: usize) -> bool {
         /// How near (metres), and how far round (degrees) from the way one
         /// faces.
         const NEAR: f32 = 3.2;
         const ROUND: f32 = 115.0;
-        let body = self.body(actor);
-        let (away, yaw) = body.way(self.body(other).at);
-        away < NEAR && body.off(yaw).abs() < ROUND
+        let (body, other) = (self.body(actor), self.body(other));
+        let (away, yaw) = body.way(other.at);
+        away < NEAR && body.off(yaw).abs() < ROUND && other.off(yaw + 180.0).abs() < ROUND
     }
 
     /// It ends what it does at its place.
@@ -1432,8 +1464,17 @@ impl Day<'_> {
     }
 
     fn act(&mut self, actor: usize) {
+        /// For how long (ms) it tries to step out from between things.
+        const STEPS_OUT: u64 = 2_500;
         let person = self.actors[actor].person;
-        if self.now >= person.until {
+        let squeezed = (self.squeezed(actor))
+            .filter(|(_, free)| *free && self.rises_now(actor))
+            .filter(|_| self.now < person.until + STEPS_OUT);
+        if let Some((to, _)) = squeezed.filter(|_| self.now >= person.turn) {
+            // It has got up from a seat, and turns where there is room.
+            return self.order(actor, step(to, true));
+        }
+        if self.now >= person.until && squeezed.is_none() {
             // It speaks to the face of whoever it answers, and falls the way
             // it was thrown.
             let (body, falls) = (self.body(actor), self.lies(actor));
@@ -1483,7 +1524,7 @@ impl Day<'_> {
             return self.rest(actor);
         }
         if person.place == NONE {
-            return self.stand(actor, [0.2, 0.9]);
+            return self.stand(actor, [0.1, 0.5]);
         }
         self.rest(actor);
         self.set_out(actor);

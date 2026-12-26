@@ -2,6 +2,7 @@
 //! lean somewhere near, or look around where they stand, and are ready again
 //! as soon as the player goes on.
 
+use crate::danger::round_from;
 use crate::plugin::Day;
 use crate::state::{Doing, NONE};
 use crate::view::{Body, Order, Who, flat};
@@ -10,7 +11,9 @@ use crate::view::{Body, Order, Who, flat};
 /// down.
 const SETTLES: [f32; 2] = [3.0, 8.0];
 /// How long they do something on the spot.
-const LOOKS: [f32; 2] = [9.0, 21.0];
+pub const LOOKS: [f32; 2] = [9.0, 21.0];
+/// How often one of them walks about for a few steps before that.
+const STROLLS: f32 = 0.55;
 /// How far (metres) from the player a place may be that one of them goes to,
 /// and how far off the way there may lead.
 const NEAR: [f32; 2] = [4.2, 4.6];
@@ -103,8 +106,47 @@ impl Day<'_> {
             || self.beside_leader(actor, &self.way_of(actor, to), NEAR[1])
     }
 
-    /// It does something where it stands, and not what another companion does
-    /// there already.
+    /// Whether `actor` is a companion who has no place of its own just now.
+    pub fn is_on_the_spot(&self, actor: usize) -> bool {
+        self.body(actor).who == Who::Companion && self.actors[actor].person.place == NONE
+    }
+
+    /// Where the companion `actor` strolls to: a point near the player where
+    /// it is in nobody's way, with the way it looks there, which is away from
+    /// the player.
+    fn strolls_to(&self, actor: usize) -> Option<([f32; 3], f32)> {
+        /// How far (metres) from the player that is, and how far it goes at
+        /// least.
+        const OFF: [f32; 3] = [3.6, 2.9, 2.2];
+        const LEAST: f32 = 1.6;
+        /// How far (metres) it looks from there at least, past everything
+        /// that is as high as this from the floor.
+        const VIEW: f32 = 3.0;
+        const HIGH: [f32; 3] = [0.2, 0.9, 1.6];
+        /// How much room (metres) there is to the next who stands there.
+        const ROOM: f32 = 1.4;
+        let body = self.body(actor);
+        let leader = self.leader_of(body)?;
+        let first = self.roll(actor, 114) * 360.0;
+        let round = [0.0, 100.0, 200.0, 300.0, 40.0, 140.0, 240.0];
+        round_from(leader.at_floor(), first, &OFF, &round)
+            .map(|(point, off)| (point, first + off))
+            .filter(|&(point, yaw)| {
+                let view = round_from(point, yaw, &[VIEW], &[0.0]).next();
+                view.is_some_and(|(far, _)| self.free_between(point, far, HIGH))
+            })
+            .find(|&(point, _)| {
+                body.way(point).0 > LEAST
+                    && self.on_ways(point)
+                    && self.straight(body.at_floor(), point)
+                    && self.has_room(actor, point, ROOM)
+                    && self.leaves_a_way(point)
+                    && self.way_open(actor, point)
+            })
+    }
+
+    /// It does something where it stands, or a few steps farther, and not
+    /// what another companion does there already.
     pub fn on_the_spot(&mut self, actor: usize) {
         let others: Vec<u8> = (self.actors.iter().enumerate())
             .filter(|&(other, _)| other != actor && self.body(other).who == Who::Companion)
@@ -120,8 +162,15 @@ impl Day<'_> {
         let which = (self.roll(actor, 112) * choices.len() as f32) as usize;
         let last = choices.len() - 1;
         self.person(actor).does = choices.swap_remove(which.min(last));
-        self.begin_stay(actor);
-        let until = self.now + self.some_ms(actor, 113, LOOKS);
-        self.person(actor).until = until;
+        let strolls = self.roll(actor, 113) < STROLLS;
+        let Some((to, yaw)) = self.strolls_to(actor).filter(|_| strolls) else {
+            return self.begin_stay(actor);
+        };
+        let now = self.now;
+        let person = self.person(actor);
+        person.yaw = yaw;
+        person.begin(Doing::Walk, now, 12_000);
+        self.rest(actor);
+        self.heads_for(actor, to);
     }
 }

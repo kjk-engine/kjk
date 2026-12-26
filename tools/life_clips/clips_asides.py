@@ -597,7 +597,7 @@ def cards_throw():
     thigh(clip, 0, HIGH)
     at_cards(clip, 0.7, arc=(0, 0.05, 0))
     at_cards(clip, 0.95)
-    clip.hand("R", 1.5, "head", (0.21, 0.06, 0.08), (-0.3, 0.45, 0.85), (-0.7, 0.4, -0.5), (0.9, 0.2, -0.5), arc=(0.05, 0.1, 0))
+    clip.hand("R", 1.5, "chest", (0.27, 0.27, 0.13), (-0.2, 0.7, 0.68), (-0.75, -0.2, -0.5), (0.85, -0.3, -0.7), arc=(0.05, 0.08, 0))
     on_table(clip, 1.93, 0.04, up=0.01, y=DEEP - 0.04, arc=(0, 0.02, 0.1))
     on_table(clip, 2.2, 0.07, up=0.04, y=DEEP - 0.04)
     hand(clip, "R", 2.75, "palm_up")

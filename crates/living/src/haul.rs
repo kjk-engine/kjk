@@ -133,11 +133,13 @@ impl<'a> Day<'a> {
             })
     }
 
-    /// The boxes that lie where boxes belong, by their numbers.
+    /// The boxes that lie where boxes belong, by their numbers. One that
+    /// somebody let fall there is none of them.
     pub fn piled(&self) -> Vec<usize> {
         (self.area.places.iter().enumerate())
             .filter(|(_, place)| place.stock.is_some() || !place.tags.is_empty())
             .filter_map(|(at, _)| self.box_at(at))
+            .filter(|&at| self.boxes[at].lies != Lies::Fallen)
             .collect()
     }
 

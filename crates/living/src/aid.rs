@@ -107,7 +107,7 @@ impl Day<'_> {
         const HIPS: f32 = 0.4;
         /// How far to its sides (metres) one who falls likes to have room,
         /// and how far it needs it, as between a table and its stools.
-        const SIDES: [f32; 2] = [0.2, 0.1];
+        const SIDES: [f32; 3] = [0.3, 0.2, 0.1];
         /// From how high up to how high up that is.
         const LOW: f32 = 0.1;
         const HIGH: f32 = 0.7;
