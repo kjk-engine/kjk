@@ -168,6 +168,8 @@ struct RtDirectState {
     active: bool,
     force_baked: bool,
     debug: u32,
+    /// The suns shine through one of the area's materials.
+    thin_skins: bool,
     generation: u32,
     sun1_dir_on: Vec4,
     sun1_col: Vec4,
@@ -254,14 +256,19 @@ fn update_state(
     }
 
     let lamps = scene_lights.as_ref().map_or(&[][..], |lights| &lights.all);
-    let suns = (sky.as_ref().filter(|_| primary.get().is_some())).map_or_else(Default::default, |sky| {
-        sky.suns_or(Reader::TracedSuns, lamps)
-    });
+    let suns = (sky.as_ref().filter(|_| primary.get().is_some()))
+        .map_or_else(Default::default, |sky| {
+            sky.suns_or(Reader::TracedSuns, lamps)
+        });
     let [(sun1_dir_on, sun1_col), (sun2_dir_on, sun2_col)] = suns.packed();
 
     state.active = true;
     state.force_baked = baked;
     state.debug = debug_mode();
+    state.thin_skins = primary.get().is_some_and(|scene| {
+        (scene.builds.get::<kjk_game::surface_built::AreaBuilt>())
+            .is_some_and(|b| b.light_below().is_some())
+    });
     state.generation = last_gen.0;
     state.sun1_dir_on = sun1_dir_on;
     state.sun1_col = sun1_col;
@@ -369,7 +376,10 @@ fn pack_params(
 ) -> [u8; PARAMS_BYTES] {
     let mut out = [0u8; PARAMS_BYTES];
     let mut at = 0usize;
-    let flags = 1u32 | (u32::from(state.force_baked) << 1) | ((state.debug & 7u32) << 2);
+    let flags = 1u32
+        | (u32::from(state.force_baked) << 1)
+        | ((state.debug & 7u32) << 2)
+        | (u32::from(state.thin_skins) << 6);
     write_words(
         &mut out,
         &mut at,

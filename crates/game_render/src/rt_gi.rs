@@ -94,7 +94,7 @@ pub(crate) const VOLUME_BYTES: u64 = HEADER_BYTES
     + (DDGI_TOTAL_COUNT as u64) * PROBE_BYTES
     + (DDGI_NEAR_COUNT as u64) * DYN_PROBE_BYTES;
 /// `DdgiHeader` (144 B = 9 vec4) + 4 sun vec4s (64 B) + `combat_bounds` (16 B) = 224 B (14 vec4).
-const PARAMS_BYTES: usize = 224;
+const PARAMS_BYTES: usize = 240;
 
 fn debug_mode() -> u32 {
     static DEBUG: OnceLock<u32> = OnceLock::new();
@@ -200,6 +200,8 @@ struct RtGiState {
     sun2_dir_on: Vec4,
     sun2_col: Vec4,
     combat_bounds: Vec4,
+    /// The light that thin skins throw below them (`light_below`).
+    below: Vec4,
     generation: u32,
     strength: f32,
 }
@@ -347,9 +349,10 @@ fn update_state(
     let dyn_active = !c1_only && *combat_tail > 0;
 
     let lamps = scene_lights.as_ref().map_or(&[][..], |lights| &lights.all);
-    let suns = (sky.as_ref().filter(|_| primary.get().is_some())).map_or_else(Default::default, |sky| {
-        sky.suns_or(Reader::BouncedLight, lamps)
-    });
+    let suns = (sky.as_ref().filter(|_| primary.get().is_some()))
+        .map_or_else(Default::default, |sky| {
+            sky.suns_or(Reader::BouncedLight, lamps)
+        });
     let [(sun1_dir_on, sun1_col), (sun2_dir_on, sun2_col)] = suns.packed();
 
     let (sky_ambient, indoor) = if let Some(loaded) = primary.get() {
@@ -396,7 +399,17 @@ fn update_state(
     // and RT reflections sample C1 directly when `BAKED_DYN_ONLY` bit 128 is set).
     // C0 only needs to update dynamic combat bounce (`dyn_irrad`) while combat
     // or its decay tail is active, and C1 only runs when RT reflections need it.
-    let baked_dyn_only = baked && visual.rt_direct != kjk_game::render_options::RtDirectMode::All;
+    // A bake does not know the light that comes through thin skins
+    // (`[built.through]`), so an area with such skins keeps its probes live.
+    let below = (primary.get())
+        .and_then(|scene| scene.builds.get::<kjk_game::surface_built::AreaBuilt>())
+        .and_then(|built| built.light_below());
+    let thin_skins = below.is_some();
+    if thin_skins {
+        flags |= 256;
+    }
+    let baked_dyn_only =
+        baked && !thin_skins && visual.rt_direct != kjk_game::render_options::RtDirectMode::All;
     if baked_dyn_only {
         flags |= 128;
     }
@@ -418,6 +431,7 @@ fn update_state(
     state.sun2_dir_on = sun2_dir_on;
     state.sun2_col = sun2_col;
     state.combat_bounds = combat_bounds;
+    state.below = below.unwrap_or(Vec4::ZERO);
     state.generation = last_gen.0;
     state.strength = visual.rt_gi_strength;
 }
@@ -581,7 +595,7 @@ fn pack_params(state: &RtGiState, frame: u32) -> [u8; PARAMS_BYTES] {
         ]
         .map(i32::cast_unsigned),
     );
-    // Sun & combat parameters (80 bytes = 5 vec4s)
+    // Suns, combat and the skins' light (96 bytes = 6 vec4s)
     write_words(
         &mut out,
         &mut at,
@@ -607,6 +621,7 @@ fn pack_params(state: &RtGiState, frame: u32) -> [u8; PARAMS_BYTES] {
         &mut at,
         state.combat_bounds.to_array().map(f32::to_bits),
     );
+    write_words(&mut out, &mut at, state.below.to_array().map(f32::to_bits));
     out
 }
 
@@ -816,7 +831,7 @@ pub fn probes() -> sim::probe::Checks {
     let clamped = Vec3::new(10.0, -10.0, 0.5).clamp(-reloc_lim, reloc_lim);
     let reloc_ok = clamped.x <= reloc_lim.x + 1e-5 && clamped.y >= -reloc_lim.y - 1e-5;
     let size_ok = VOLUME_BYTES == 144 + 6144 * 128 + 2048 * 48
-        && PARAMS_BYTES == 224
+        && PARAMS_BYTES == 240
         && DDGI_NEAR_COUNT.is_multiple_of(PROBES_PER_WG)
         && DDGI_FAR_COUNT.is_multiple_of(PROBES_PER_WG);
 

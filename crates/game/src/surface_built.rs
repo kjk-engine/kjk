@@ -69,6 +69,22 @@
 //! # The mesh's movements are multiplied by this (from 0 to 4, default 1).
 //! strength = 1.0
 //!
+//! # Optional: a thin skin or cloth that the suns shine through. Where a face
+//! # looks away from a sun, it takes the light that falls on its other side.
+//! # Whatever stands behind it throws its shadow into it. Needs ray-traced
+//! # direct light and a bake without the suns' own light.
+//! [built.through]
+//! # The colour of the light that comes through, linear. The alpha of the
+//! # texture's `_n` map says how much of it each place lets through, so such a
+//! # material has no rust there. The wear map's blue makes a whole skin thicker.
+//! colour = [0.55, 0.16, 0.05]
+//! # The light that it throws on what lies below it, as a share of its own
+//! # texture's colour (three numbers from 0 to 8, default 1). The live bounced
+//! # light uses the mean of all such materials of the area.
+//! below = [1.0, 1.0, 1.0]
+//! # How far that light loses the texture's colour, from 0 to 1 (default 0).
+//! below_pale = 0.0
+//!
 //! [built.paint]
 //! # Next to the file: its colour, and its height in alpha.
 //! picture = "crawler/paint.png"
@@ -170,6 +186,8 @@ pub(crate) struct BuiltToml {
     #[serde(default)]
     wind: Option<WindToml>,
     #[serde(default)]
+    through: Option<ThroughToml>,
+    #[serde(default)]
     paint: Option<CloseToml>,
     #[serde(default)]
     steel: Option<CloseToml>,
@@ -186,6 +204,20 @@ pub(crate) struct BuiltToml {
 struct WindToml {
     #[serde(default = "one")]
     strength: f32,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ThroughToml {
+    colour: [f32; 3],
+    #[serde(default = "one_each")]
+    below: [f32; 3],
+    #[serde(default)]
+    below_pale: f32,
+}
+
+fn one_each() -> [f32; 3] {
+    [1.0; 3]
 }
 
 #[derive(Deserialize)]
@@ -261,6 +293,12 @@ pub struct Built {
     /// How strongly the wind moves its cloth (`cloth_wind`). 0 without a
     /// `[built.wind]` table.
     pub wind: f32,
+    /// The colour of the suns' light that comes through it, linear. Black
+    /// without a `[built.through]` table.
+    pub through: [f32; 3],
+    /// The light that it throws on what lies below it: a share of its own
+    /// colour, and in the last number how pale that light is.
+    pub below: [f32; 4],
     /// The layers' close-ups, in the order of `LAYER_NAMES`.
     pub close: [Option<CloseUp>; LAYERS],
 }
@@ -286,6 +324,20 @@ impl BuiltToml {
         if !(0.0..=4.0).contains(&wind) {
             return Err(format!(
                 "built `{name}`: the wind's `strength` is from 0 to 4"
+            ));
+        }
+        let (through, below) = self.through.map_or(([0.0; 3], [0.0; 4]), |t| {
+            let [r, g, b] = t.below;
+            (t.colour, [r, g, b, t.below_pale])
+        });
+        if below[..3].iter().any(|v| !(0.0..=8.0).contains(v)) || !(0.0..=1.0).contains(&below[3]) {
+            return Err(format!(
+                "built `{name}`: `below` is three numbers from 0 to 8, and `below_pale` is from 0 to 1"
+            ));
+        }
+        if through.iter().any(|v| !(0.0..=4.0).contains(v)) {
+            return Err(format!(
+                "built `{name}`: the `colour` that comes through is three numbers from 0 to 4"
             ));
         }
         let tables = [self.paint, self.steel, self.rust, self.dust, self.stain];
@@ -327,6 +379,8 @@ impl BuiltToml {
             reflect: self.reflect.clamp(0.0, 4.0),
             bounce: self.bounce,
             wind,
+            through,
+            below,
             close,
             name,
         })
@@ -373,6 +427,9 @@ pub struct BuiltParams {
     pub info: Vec4,
     /// xyz: the bounced light, linear. w: `sharpness`.
     pub bounce: Vec4,
+    /// xyz: the suns' light that comes through, linear. w: 1 with a
+    /// `[built.through]` table.
+    pub through: Vec4,
     pub close: [CloseParams; LAYERS],
 }
 
@@ -694,6 +751,8 @@ impl AreaBuilt {
         let mut params = BuiltParams {
             info: Vec4::new(0.0, built.fade_m[0], built.fade_m[1], built.reflect),
             bounce: Vec3::from_array(bounce).extend(built.sharpness),
+            through: Vec3::from_array(built.through)
+                .extend(f32::from(u8::from(built.through.iter().any(|v| *v > 0.0)))),
             ..default()
         };
         for (out, close) in params.close.iter_mut().zip(&built.close) {
@@ -727,6 +786,16 @@ impl AreaBuilt {
             };
         }
         params
+    }
+
+    /// The light that the area's skins throw on what lies below them: the mean
+    /// `below` of the materials that the suns shine through. `None` without one.
+    pub fn light_below(&self) -> Option<Vec4> {
+        let skins = (self.materials.iter())
+            .filter(|m| m.built.through.iter().any(|v| *v > 0.0))
+            .map(|m| Vec4::from_array(m.built.below));
+        let (sum, n) = skins.fold((Vec4::ZERO, 0.0), |(sum, n), below| (sum + below, n + 1.0));
+        (n > 0.0).then(|| sum / n)
     }
 
     /// The material that takes over `texture`: the last that names it.

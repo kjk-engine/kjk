@@ -456,6 +456,19 @@ fn initial_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
     );
 }
 
+// How much of a sun reaches the other side of a thin skin (`[built.through]`)
+// whose near side at `pos` looks away from it. The rays start past the skin's
+// far face, which lies up to 3 cm behind the near one.
+fn far_side_vis(pos: vec3<f32>, surf_n: vec3<f32>, dir: vec3<f32>, lin_depth: f32, rng: ptr<function, u32>) -> f32 {
+    let origin = pos - surf_n * (0.05 + lin_depth * 0.003);
+    let t_min = max(0.02, lin_depth * 0.0015);
+    let u1 = pcg_next(rng);
+    let u2 = pcg_next(rng);
+    let v0 = trace_vis_jittered(origin, dir, SUN_REACH, t_min, 0.0, 0.02, u1, u2);
+    let v1 = trace_vis_jittered(origin, dir, SUN_REACH, t_min, 0.0, 0.02, 1.0 - u1, fract(u2 + 0.5));
+    return 0.5 * (v0 + v1);
+}
+
 @compute @workgroup_size(8, 8, 1)
 fn spatial_resolve(@builtin(global_invocation_id) gid: vec3<u32>) {
     let dims = active_dims();
@@ -575,6 +588,7 @@ fn spatial_resolve(@builtin(global_invocation_id) gid: vec3<u32>) {
     // `odyssey_prepass.wesl`), so the suns' rays start past it. The sand's own
     // trace shades the print's walls.
     let sunk = select(0.0, DEEP_PRINT_M, abs(textureLoad(normal_tex, tap, 0i).a - 2.0 / 3.0) < 0.1);
+    let thin_skins = (di_params.header.dims_flags.z & 64u) != 0u;
     var sun1_vis = 1.0;
     if di_params.header.sun1_dir_on.w > 0.5 && has_n {
         let s1_dir = di_params.header.sun1_dir_on.xyz;
@@ -588,6 +602,8 @@ fn spatial_resolve(@builtin(global_invocation_id) gid: vec3<u32>) {
             let s1_v0 = trace_vis_jittered(sun_origin, s1_dir, SUN_REACH, sun_tmin, 0.0, 0.008, s1_u1, s1_u2);
             let s1_v1 = trace_vis_jittered(sun_origin, s1_dir, SUN_REACH, sun_tmin, 0.0, 0.008, 1.0 - s1_u1, fract(s1_u2 + 0.5));
             sun1_vis = 0.5 * (s1_v0 + s1_v1);
+        } else if thin_skins {
+            sun1_vis = far_side_vis(world_pos, surf_n, s1_dir, lin_depth, &rng);
         } else {
             sun1_vis = 0.0;
         }
@@ -606,6 +622,8 @@ fn spatial_resolve(@builtin(global_invocation_id) gid: vec3<u32>) {
             let s2_v0 = trace_vis_jittered(sun_origin, s2_dir, SUN_REACH, sun_tmin, 0.0, 0.008, s2_u1, s2_u2);
             let s2_v1 = trace_vis_jittered(sun_origin, s2_dir, SUN_REACH, sun_tmin, 0.0, 0.008, 1.0 - s2_u1, fract(s2_u2 + 0.5));
             sun2_vis = 0.5 * (s2_v0 + s2_v1);
+        } else if thin_skins {
+            sun2_vis = far_side_vis(world_pos, surf_n, s2_dir, lin_depth, &rng);
         } else {
             sun2_vis = 0.0;
         }

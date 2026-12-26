@@ -138,6 +138,29 @@ fn a_layer_has_the_metal_of_its_kind() {
 }
 
 #[test]
+fn reads_the_light_through_a_skin() {
+    let read = |table: &str| {
+        let text = format!("[[built]]\nname = \"skin\"\ntextures = [\"skin\"]\n{table}");
+        Materials::parse(&text, Path::new("m.toml")).map(|m| m.built[0].clone())
+    };
+    assert_eq!(read("").unwrap().through, [0.0; 3]);
+    let plain = read("[built.through]\ncolour = [1.0, 0.5, 0.2]\n").unwrap();
+    assert_eq!(plain.through, [1.0, 0.5, 0.2]);
+    assert_eq!(plain.below, [1.0, 1.0, 1.0, 0.0]);
+    let tinted =
+        "[built.through]\ncolour = [1.0, 0.5, 0.2]\nbelow = [2.0, 1.5, 1.0]\nbelow_pale = 0.5\n";
+    assert_eq!(read(tinted).unwrap().below, [2.0, 1.5, 1.0, 0.5]);
+    assert!(
+        read("[built.through]\ncolour = [5.0, 0.5, 0.2]\n").is_err(),
+        "too much light"
+    );
+    assert!(
+        read(&tinted.replace("0.5\n", "1.5\n")).is_err(),
+        "paler than grey"
+    );
+}
+
+#[test]
 fn refuses_a_wrong_material() {
     let refused = |text: &str| Materials::parse(text, Path::new("m.toml")).is_err();
     assert!(

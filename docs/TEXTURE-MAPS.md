@@ -50,6 +50,19 @@ kjk Studio shows a changed wear map in the drawn area at once, without drawing t
 
 The layers lie on each other in a fixed order. From the bottom to the top they are `paint`, `stain`, `steel`, `rust` and `dust`. A worn edge or a crack (`steel`) therefore cuts through the dirt, and rust and dust lie over both. To let a crack cut through rust or dust as well, lower the red or the green of the wear map along the crack.
 
+A `[[built]]` entry can have a `[built.through]` table, for a thin skin or a cloth that the suns shine through. Its `colour` is the light that comes through, as three linear numbers from 0 to 4. Where a face looks away from a sun, kjk traces the light that falls on the other side, so a bone or a second skin behind it throws a shadow into the glow. The alpha of the texture's `_n` map says how much light each place lets through, and such a material has no rust in that alpha. The blue of the wear map makes a whole skin thicker, so that skins with the same texture can glow differently. This needs ray-traced direct light. With live bounced light on, the skin also lights what lies below it. `below` is that light as a share of the texture's own colour, and `below_pale` says how far it loses that colour, from 0 to 1.
+
+```toml
+[[built]]
+name = "bantha-hide"
+textures = ["sb_hide"]
+
+[built.through]
+colour = [1.25, 0.76, 0.35]
+below = [2.7, 2.0, 1.25]
+below_pale = 0.45
+```
+
 The `edge` of a `[[built]]` entry says how crisply the layers end, from 0 (as soft as the wear map) to 1. The `stain`, `steel`, `rust` and `dust` layers can each have an `edge` of their own, which takes the place of the entry's. For example, this material has soft dirt and sharp cracks, and its rust and dust end with the entry's 0.3:
 
 ```toml

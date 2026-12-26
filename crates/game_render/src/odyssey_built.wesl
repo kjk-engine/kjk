@@ -34,6 +34,8 @@ struct BuiltParams {
     info: vec4<f32>,
     // xyz: the bounced light, w: the projections' sharpness.
     bounce: vec4<f32>,
+    // xyz: the suns' light that comes through, linear.
+    through: vec4<f32>,
     close: array<BuiltClose, LAYERS>,
 }
 
@@ -69,6 +71,8 @@ var<private> built_tilt: vec3<f32>;
 var<private> built_rough: f32;
 var<private> built_metalness: f32;
 var<private> built_occlusion: f32;
+// How much of a sun's light on the other side comes through here, linear.
+var<private> built_through: vec3<f32>;
 
 // A part that moves (`moving_part.wesl`): where the point rests, and where
 // the part's turn takes the world's X and Y.
@@ -194,6 +198,11 @@ fn built_surface(world: vec3<f32>, uv: vec2<f32>, uv_light: vec2<f32>, face: vec
     if (params.flags & HAS_NORMAL_MAP) != 0u {
         rust_mask = 1.0 - textureSampleBias(bump_normal_texture, base_sampler, uv, view.mip_bias).a;
     }
+    // On a skin that the suns shine through, that alpha says how thin it is.
+    let skin_thin = 1.0 - rust_mask;
+    if built.through.w > 0.5 {
+        rust_mask = 0.0;
+    }
     // Wear of a layer that the material does not have does not show.
     let has_steel = built.close[BUILT_STEEL].place.x != 0u;
     let has_rust = built.close[BUILT_RUST].place.x != 0u;
@@ -244,6 +253,13 @@ fn built_surface(world: vec3<f32>, uv: vec2<f32>, uv_light: vec2<f32>, face: vec
     }
 
     let large_lin = decode_22(large);
+    // The grain of the skin shows in the light that comes through it.
+    let grain = dot(paint.colour, LUMA) / max(dot(built.close[BUILT_PAINT].mean.rgb, LUMA), 0.004);
+    let grained = mix(1.0, clamp(grain, 0.25, 1.8), select(0.0, 0.85, built.close[BUILT_PAINT].place.x != 0u));
+    // A thicker skin lets less through, and what comes through is redder.
+    // The stains of the wear map say how thick each single skin is.
+    let thin = skin_thin * (1.0 - 0.96 * clamp(textureSampleBias(built_wear, base_sampler, uv_light, view.mip_bias).b, 0.0, 1.0));
+    built_through = pow(built.through.rgb, vec3<f32>(mix(2.4, 0.95, thin))) * (thin * grained);
     var colour = vec3<f32>(0.0);
     built_tilt = vec3<f32>(0.0);
     built_rough = rm.r;

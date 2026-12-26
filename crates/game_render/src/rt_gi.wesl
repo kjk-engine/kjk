@@ -95,6 +95,8 @@ struct RtGiParams {
     sun2_dir_on: vec4<f32>,
     sun2_col: vec4<f32>,
     combat_bounds: vec4<f32>,
+    // rgb: the light that skins throw below them, w: how pale it is.
+    below: vec4<f32>,
 }
 
 struct GpuLight {
@@ -611,6 +613,18 @@ fn sample_prev_ddgi_near(pos: vec3<f32>, surf_n: vec3<f32>) -> vec3<f32> {
     return mix(c1.rgb, c0.rgb, blend);
 }
 
+// The light of a sun that comes through a thin sheet whose shaded side was hit
+// (`[built.through]`). The ray starts 5 cm behind that side, so only a skin or
+// a cloth lets it out. A bone or a wall stops it. The rays do not know the
+// material, so its texture tints the light, times the area's `below`.
+fn sun_through(pos: vec3<f32>, n: vec3<f32>, sun: vec3<f32>, reach: f32) -> f32 {
+    let face = -dot(n, sun);
+    if face < 0.05 || trace_occluded(pos - n * 0.05, sun, reach) {
+        return 0.0;
+    }
+    return face;
+}
+
 fn trace_probe_ray(
     sh_idx: u32,
     ray_idx: u32,
@@ -698,6 +712,15 @@ fn trace_probe_ray(
                     direct = direct + gi_params.sun2_col.rgb * (s2_face * s2_vis);
                 }
             }
+            var through = vec3<f32>(0.0);
+            if (flags & 256) != 0 {
+                if gi_params.sun1_dir_on.w > 0.5 {
+                    through += gi_params.sun1_col.rgb * sun_through(hit_pos, hit_n, gi_params.sun1_dir_on.xyz, sun_reach);
+                }
+                if gi_params.sun2_dir_on.w > 0.5 {
+                    through += gi_params.sun2_col.rgb * sun_through(hit_pos, hit_n, gi_params.sun2_dir_on.xyz, sun_reach);
+                }
+            }
             var bounce_static: vec3<f32>;
             if is_far {
                 bounce_static = sample_cascade_prev(true, bounce_pos, hit_n, false).rgb;
@@ -710,7 +733,10 @@ fn trace_probe_ray(
             let len_words = arrayLength(&fitted);
             let emissive_scale = clamp(fitted_room_scale(surf.room, len_words), 0.5, 2.5);
             let emissive_term = surf.emissive * emissive_scale;
-            let diffuse_bounce = (direct + combat + bounce_static * 0.85) * surf.albedo;
+            // Thin fibres scatter all colours, so the light can be paler than the skin.
+            let grey = vec3<f32>(dot(surf.albedo, vec3<f32>(0.2126, 0.7152, 0.0722)));
+            let glow = through * gi_params.below.rgb * mix(surf.albedo, grey, gi_params.below.w);
+            let diffuse_bounce = (direct + combat + bounce_static * 0.85) * surf.albedo + glow;
             hit_rad = sanitize_hdr(min(emissive_term + diffuse_bounce, vec3<f32>(6.0)));
         }
         if need_dyn {

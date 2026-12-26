@@ -59,7 +59,7 @@ import kjk::odyssey_helpers::{lamp_strength, max3, safe_normalize, sanitize_hdr,
     bark_foot_share, bark_frame, bark_moss_sheen, bark_px_moss, bark_shadow, bark_sky_exp,
     bark_sky_sheen, bark_ssr_strength, bark_wet, bark_wet_film, bark_wet_normal, bark_wet_roughness
 };
-@if(BUILT_SURFACE) import kjk::odyssey_built::{built_bounce, built_mirror, built_normal, built_pbr, built_surface};
+@if(BUILT_SURFACE) import kjk::odyssey_built::{built_bounce, built_mirror, built_normal, built_pbr, built_surface, built_through};
 @if(MOVING_BUILT) import kjk::odyssey_built::{MovedPlace, built_place, built_surface_moved};
 import kjk::odyssey_micro_shadow::{surface_open};
 import kjk::odyssey_remaster_helpers::{tex_glow_share, with_ground_map};
@@ -3324,6 +3324,16 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             rt_sun2_vis *= sand_sun(in.world_position.xz, probe_list.sun2_way.xyz, sand_base, 1u);
 }
             var rt_sun_irrad = vec3<f32>(0.0);
+            var through_light = vec3<f32>(0.0);
+@if(BUILT_SURFACE) {
+            // The suns behind a thin skin. For a face that looks away from a
+            // sun, `rt_direct.wesl` traced from the skin's other side.
+            if raw_has_normal && rt_di.weight >= 0.05 {
+                through_light = built_through
+                    * (probe_list.sun_colour.rgb * (max(0.0, -dot(geom_normal, probe_list.sun_way.xyz)) * rt_sun1_vis * step(0.5, probe_list.sun_way.w))
+                        + probe_list.sun2_colour.rgb * (max(0.0, -dot(geom_normal, probe_list.sun2_way.xyz)) * rt_sun2_vis * step(0.5, probe_list.sun2_way.w)));
+            }
+}
             let sun_iters = select(2u, 0u, shadows.debug == 0xffffffffu);
             for (var si = 0u; si < sun_iters; si++) {
                 let s_way = select(probe_list.sun_way, probe_list.sun2_way, si == 1u);
@@ -3494,7 +3504,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                 rt_lit = apply_dark_room_lift(rt_lit, geom_normal, raw_has_normal, ao_lin);
             }
             let rt_total_light = decode_22(self_lit) + rt_lit + decode_22(fight_added);
-            colour = base_lin * rt_total_light + rt_spec * pbr_specular_scale() + rt_ibl;
+            colour = base_lin * rt_total_light + rt_spec * pbr_specular_scale() + rt_ibl + through_light;
 @if(GROUND_LAYERS && !ROCK_WALL) {
 @if(SAND_RELIEF) {
             // Low, forward-scattered light from airborne fines. Each sun
