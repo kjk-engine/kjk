@@ -1091,10 +1091,13 @@ impl Universe {
         F: FnMut(CellId) -> Level,
     {
         // The host does not know the cells that the universe made by itself. All of them are
-        // open space.
+        // open space. The inside of a ship that came from another universe of the server has
+        // a number like theirs, but it keeps its own level.
         let mut level_for_cell = |cell: CellId| {
             let level = level_for_cell(head.space.like(cell));
-            match cell.0 >= FIRST_OWN_CELL {
+            let is_inside =
+                (head.frames.get(&cell)).is_some_and(|frame| frame.kind == CellKind::Interior);
+            match cell.0 >= FIRST_OWN_CELL && !is_inside {
                 true => level.as_open_space(),
                 false => level,
             }
