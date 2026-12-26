@@ -24,13 +24,15 @@ const OF_SESSION: [&str; 5] = [GAME_K1, GAME_TSL, GAME_JA, COMBAT_REALTIME, COMB
 
 /// The interfaces of the engine that the code of a mod uses, such as those for vehicles and
 /// for the tables in a save. Every session has them.
-pub const ENGINE_INTERFACES: [&str; 8] = [
+pub const ENGINE_INTERFACES: [&str; 10] = [
     mod_abi::interop::INTEROP_CAPABILITY,
     mod_abi::interop::STORE_CAPABILITY,
     mod_abi::campaign::SYSTEMS_CAPABILITY,
     mod_abi::campaign::ECONOMY_CAPABILITY,
     mod_abi::campaign::WORLD_CAPABILITY,
     mod_abi::vehicle::VEHICLE_CAPABILITY,
+    mod_abi::faction::FACTION_CAPABILITY,
+    mod_abi::interact::INTERACT_CAPABILITY,
     mod_abi::space::SPACE_CAPABILITY,
     mod_abi::view_vehicle::VIEW_VEHICLE_CAPABILITY,
 ];

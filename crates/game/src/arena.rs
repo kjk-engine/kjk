@@ -237,6 +237,7 @@ pub fn on_floor(
         .with_mods(base.mods().cloned())
         .with_vehicles(Arc::clone(base.vehicles()))
         .with_universe(Arc::clone(base.universe()))
+        .with_faction_records(Arc::clone(base.faction_records()))
         .with_combat_modes(base.combat_modes().clone());
     if let Some(plugins) = base.explicit_stage_plugins() {
         level = level.with_stage_plugins(Arc::clone(plugins));

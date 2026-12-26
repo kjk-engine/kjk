@@ -1118,7 +1118,7 @@ fn paused_equip(
                 }
                 if by_id(who)
                     .and_then(|row| row.fighter.as_ref())
-                    .is_some_and(|fighter| fighter.grapple.is_some())
+                    .is_some_and(|fighter| fighter.is_held())
                 {
                     return;
                 }

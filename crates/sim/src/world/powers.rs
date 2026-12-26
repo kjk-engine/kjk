@@ -490,7 +490,7 @@ pub(super) fn force(
                 (person.id, &person.ps, bulk, fighter.alive(), person.party)
             }),
         )
-        .with_boardings(&scripts.state.reputation.boardings),
+        .with_rivals(&scripts.state.reputation),
         views: people
             .iter()
             .map(|person| {
@@ -500,7 +500,7 @@ pub(super) fn force(
                 let view =
                     history.view_tick(clock.tick, inputs.0.view_lag(seat), clock.msec, &book.0)?;
                 let then = history.targets_at(view, level.0.friendly_fire());
-                Some(then.with_boardings(&scripts.state.reputation.boardings))
+                Some(then.with_rivals(&scripts.state.reputation))
             })
             .collect(),
         hostile_placeables,
@@ -1859,7 +1859,7 @@ impl Cast<'_, '_> {
                 || self.thrown_down(them)
                 // A grapple finisher holds its pair where it put them
                 // (`world::grapples`).
-                || self.fighters[them].grapple.is_some()
+                || self.fighters[them].is_held()
             {
                 continue;
             }

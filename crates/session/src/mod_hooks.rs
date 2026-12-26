@@ -1754,8 +1754,8 @@ impl ProfileMods {
         }
     }
 
-    /// Mounts the system of `module` and its hooks for prices, for hits on vehicles, for parts of
-    /// vehicles and for the plans of AI pilots. The modules come in their load order, and so do
+    /// Mounts the system of `module` and its hooks for characters, for prices, for hits on
+    /// vehicles, for parts of vehicles and for the plans of AI pilots. The modules come in their load order, and so do
     /// the systems and the hooks.
     fn work(&self, module: &Module, handle: &wasm_host::GuestHandle, hooks: &mut Hooks) {
         let mod_index = module.load_index;
@@ -1787,6 +1787,15 @@ impl ProfileMods {
                 mod_index,
                 mod_id: mod_id.clone(),
                 hook: Arc::new(wasm_host::WasmPlans::new(handle.clone(), mod_index)),
+            });
+        }
+        let actors = self.interop.campaign.actors.get(&mod_index);
+        if let Some(components) = actors.filter(|_| has(mod_abi::interact::EXPORT_ACTOR_TICK)) {
+            let hook = wasm_host::WasmActors::new(handle.clone(), mod_index, components.clone());
+            hooks.actors.push(sim_core::craft::ModHook {
+                mod_index,
+                mod_id: mod_id.clone(),
+                hook: Arc::new(hook),
             });
         }
         let Some(system) = self.interop.campaign.systems.get(&mod_index) else {
@@ -2059,6 +2068,7 @@ fn insert(hooks: &mut Hooks, key: HookKey, export: &str, handle: &wasm_host::Gue
         // `ProfileMods::provide`, `ProfileMods::listen` and `ProfileMods::work` mount these.
         EXPORT_ON_EVENT | EXPORT_SAVE_UPGRADE | EXPORT_SERVICE_CALL => Some(Ok(())),
         EXPORT_SYSTEM_TICK | EXPORT_TIME_ADVANCE | EXPORT_PRICE_QUOTE => Some(Ok(())),
+        mod_abi::interact::EXPORT_ACTOR_TICK => Some(Ok(())),
         mod_abi::vehicle::EXPORT_CRAFT_DAMAGE | mod_abi::vehicle::EXPORT_PART_TICK => Some(Ok(())),
         mod_abi::pilots::EXPORT_PILOT_PLAN => Some(Ok(())),
         // What `mod_plugins::Plugins` adds to the catalogues calls these.

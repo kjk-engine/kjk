@@ -312,6 +312,8 @@ dependencies = [
  "commands",
  "console",
  "edit",
+ "faction_api",
+ "faction_builtin",
  "fmt_ja",
  "fmt_odyssey",
  "game",
@@ -3741,6 +3743,23 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "af9673d8203fcb076b19dfd17e38b3d4ae9f44959416ea532ce72415a6020365"
 
 [[package]]
+name = "faction_api"
+version = "0.0.0"
+dependencies = [
+ "record_types",
+ "sim_core",
+]
+
+[[package]]
+name = "faction_builtin"
+version = "0.0.0"
+dependencies = [
+ "faction_api",
+ "record",
+ "sim_world",
+]
+
+[[package]]
 name = "fastrand"
 version = "2.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4006,6 +4025,8 @@ dependencies = [
  "console",
  "content_catalog",
  "dlss_wgpu",
+ "faction_api",
+ "faction_builtin",
  "fmt_ja",
  "fmt_odyssey",
  "glam 0.33.11",
@@ -5003,6 +5024,8 @@ dependencies = [
  "commands",
  "console",
  "content_catalog",
+ "faction_api",
+ "faction_builtin",
  "fmt_ja",
  "fmt_odyssey",
  "game",
@@ -5057,6 +5080,7 @@ version = "0.0.0"
 dependencies = [
  "collision",
  "ctrlc",
+ "faction_builtin",
  "getrandom 0.3.4",
  "net",
  "record",
@@ -7611,6 +7635,8 @@ dependencies = [
  "collision",
  "collision_odyssey",
  "combat_api",
+ "combat_builtin",
+ "faction_builtin",
  "fmt_ja",
  "fmt_odyssey",
  "level_data",
@@ -7708,6 +7734,7 @@ dependencies = [
  "combat_action",
  "combat_api",
  "combat_rules",
+ "faction_api",
  "fmt_odyssey",
  "lz4_flex",
  "rules",
@@ -8103,6 +8130,7 @@ dependencies = [
  "collision",
  "collision_odyssey",
  "content_catalog",
+ "faction_builtin",
  "fmt_ja",
  "fmt_odyssey",
  "level_data",
@@ -9040,6 +9068,7 @@ dependencies = [
  "collision_odyssey",
  "combat_builtin",
  "content_catalog",
+ "faction_builtin",
  "fmt_odyssey",
  "mod_abi",
  "net",

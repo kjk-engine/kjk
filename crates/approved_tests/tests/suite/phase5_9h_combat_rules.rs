@@ -308,6 +308,8 @@ fn c19_c20_classic_preresolved_blow_triggers_on_hits_and_assassin_protocol() {
         shield_drain: 0,
         first_attack: false,
         off_hand: false,
+        silent: false,
+        aimed: false,
     };
     world.queue_pre_resolved(pc_id, foe_id, blow_not_first);
     let empty = TickInput::default();

@@ -209,7 +209,8 @@ fn facts(presented: Res<PresentedSnapshot>, mut facts: ResMut<console::DumpFacts
         .entities
         .iter()
         .filter_map(|entity| {
-            let fighter = entity.fighter.as_ref().filter(|fighter| fighter.hp > 0)?;
+            let fighter = entity.fighter.as_ref();
+            let fighter = fighter.filter(|fighter| fighter.hp > 0 && fighter.alive())?;
             Some(fact(entity.id.0, fighter))
         })
         .collect();
@@ -341,6 +342,7 @@ impl Fight {
         let unseen =
             fighter.hidden || (fighter.effects.invisible(self.now_ms).0 && !self.sees_invisible);
         fighter.hp > 0
+            && fighter.alive()
             && !unseen
             && foe.id != player.id
             && !foe.party

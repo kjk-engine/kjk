@@ -33,7 +33,8 @@ The mod has to list these topics under `[events.subscribe]` to hear the answers.
 | `trade.refused` | `mod`, `number`, `reason` |
 | `change.refused` | `mod`, `change`, `reason`. A change of a vehicle also has `request`, and a new vehicle has `key`. |
 
-`change` is `stock`, `time`, `quest`, `encounter`, `despawn` or `vehicle`. For `vehicle` the fact
+`change` is `stock`, `time`, `quest`, `encounter`, `despawn`, `vehicle` or `faction`. `factions.md`
+describes the changes of factions and their reasons. For `vehicle` the fact
 `request` says what the mod wanted. It is `stat`, `hull`, `part`, `switch`, `refit`, `pilot`,
 `order`, `create`, `remove`, `seat`, `unseat`, `crew_skill`, `dock`, `undock` or `travel`, and the event names the
 vehicle or the character. `reason` is one of these words.
@@ -116,6 +117,8 @@ A mod names an owner in one of these ways.
 | Another group of characters | `"group:2"` | `Owner::Group(2)` |
 | A faction or a guild | `"faction:exchange"` | `Owner::Faction(name_number("exchange"))` |
 | Everybody | `"world"` | `Owner::World` |
+
+A faction that has a record is written with its whole id, such as `"faction:city:faction/watch"`.
 
 Each owner has a purse for each currency. The game's own money has the name `credits`. A mod can
 use other names, and a purse that nobody used is empty.
@@ -238,7 +241,8 @@ quests = "world"
 | `clock` | `"free"` or `"fixed"` | With `"fixed"` nobody can move the clock forward. |
 | `trade_approval_s` | 1 to 600 | The project approves the trades of mods itself, and a trade waits this many seconds for the answer. |
 | `credits` | `"group"` or `"character"` | With `"character"` each player has credits of their own. |
-| `items`, `experience`, `reputation` | `"group"` | They belong to the party. There is no other choice yet. |
+| `items`, `experience` | `"group"` | They belong to the party. There is no other choice yet. |
+| `reputation` | `"group"`, `"character"` or `"world"` | Whose fame and infamy count for a player's character. `factions.md` describes it, together with the keys `players` and `attack_mark_s`. |
 | `quests` | `"world"` | There is no other choice yet. |
 
 Without this section the party shares its credits as in KOTOR, and the game approves each trade

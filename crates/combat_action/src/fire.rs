@@ -131,7 +131,7 @@ pub fn fire(
                 )
             }),
     )
-    .with_boardings(&reputation.0.boardings);
+    .with_rivals(&reputation.0);
     let regard = Regard::of(level.repute.as_ref(), &reputation.0, &regard_factions.0);
     let bashable = object_bodies(
         placed
@@ -506,7 +506,7 @@ pub fn fire(
             };
             let rewound = view.map(|tick| {
                 let then = history.targets_at(tick, level.friendly_fire);
-                then.with_boardings(&reputation.0.boardings)
+                then.with_rivals(&reputation.0)
             });
             let active_targets = rewound.as_ref().unwrap_or(&targets);
             let bodies = shots.met(id.0, active_targets.met_by(id.0));

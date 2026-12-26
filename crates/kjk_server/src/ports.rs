@@ -42,7 +42,7 @@ const SHIP_HIGH_M: f32 = 3.0;
 const TO_LANDINGS_M: f32 = -60.0;
 const LANDINGS: u8 = 16;
 
-/// The star systems and the vehicles that come with kjk, with the changes of the settings.
+/// The star systems, the vehicles and the factions that come with kjk, with the changes of the settings.
 pub struct Ports {
     settings: Settings,
     ports: Vec<Level>,
@@ -53,6 +53,7 @@ impl Ports {
         let mut records: ContentRecords = vehicle_builtin::records()?;
         records.add(space_builtin::records()?)?;
         records.add(space_kotor::records(vfs::Game::Kotor1)?)?;
+        records.add(faction_builtin::records()?)?;
         let mut own = Vec::new();
         for file in &settings.records {
             let name = file.display().to_string();
@@ -71,8 +72,11 @@ impl Ports {
         let none = GeneratedGalaxies::default();
         let systems = space_builtin::catalog(&records, &vehicles, &plugins, &none)
             .map_err(|problems| record::list_problems(&problems))?;
+        let factions = faction_builtin::catalog(&records)
+            .map_err(|problems| record::list_problems(&problems))?;
         check_names(settings, &vehicles, &systems)?;
         let (vehicles, systems) = (Arc::new(vehicles), Arc::new(systems));
+        let factions = Arc::new(factions);
         let ships: Vec<LevelCraft> = (0..settings.ships)
             .map(|nth| LevelCraft {
                 vehicle: InternId::of(&settings.ship),
@@ -88,6 +92,7 @@ impl Ports {
                 .with_stage_plugins(Vec::new())
                 .with_vehicles(Arc::clone(&vehicles))
                 .with_universe(Arc::clone(&systems))
+                .with_faction_records(Arc::clone(&factions))
                 .with_crafts(ships.clone())
         };
         Ok(Self {

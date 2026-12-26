@@ -40,6 +40,9 @@ pub mod flags {
     pub const TSL: u16 = 128;
     pub const ASSURED_HIT: u16 = 8;
     pub const PLAYER_CHARACTER: u16 = 256;
+    /// The story needs a character with one of these: damage does nothing to it, or it keeps at
+    /// least 1 point of vitality.
+    pub const KEPT: u16 = PLOT | MIN_ONE_HP | IMMORTAL;
 }
 
 /// Alignment mastery eligibility and Force/prestige class bits (`Sheet::mastery`).

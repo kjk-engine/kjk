@@ -14,6 +14,7 @@ pub mod contacts;
 pub mod craft;
 pub mod craft_history;
 pub mod engine;
+pub mod factions;
 pub mod ground_nav;
 pub mod history;
 pub mod hooks;

@@ -17,7 +17,7 @@ use sim_world::craft::{
 use vehicle_api::VehicleCatalog;
 
 use super::Clock;
-use super::craft_hooks::Calls;
+use super::mod_calls::Calls;
 
 /// A pilot whose turn it is.
 pub(super) struct Turn {

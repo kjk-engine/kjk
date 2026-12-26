@@ -883,6 +883,9 @@ pub fn words(notice: &Notice, ui: Option<&mut Ui>) -> String {
         Notice::CannotRevive => "That one cannot be revived now.".into(),
         Notice::CannotUse => "That cannot be used now.".into(),
         Notice::CannotTravel(why) => cannot_travel(*why).into(),
+        Notice::NotAMember => {
+            "Only members of a certain faction with a high enough rank can do that.".into()
+        }
         Notice::CannotWait => "You cannot skip time now.".into(),
         Notice::WantsToWait { by, seconds } => format!(
             "Player {} wants to move the clock forward by {} minutes. Enter \"skiptime {}\" in the console to agree.",

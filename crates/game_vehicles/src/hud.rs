@@ -202,10 +202,11 @@ fn name_of(vehicle: &VehicleDef, resolver: Option<&Resolver>) -> String {
     text_of(&vehicle.record.name, resolver).unwrap_or_else(|| vehicle.name.clone())
 }
 
-/// Whether the creature `id` is an enemy. Nobody can ride an enemy.
-fn is_enemy(snapshot: &Snapshot, level: &Level, id: SimId) -> bool {
+/// Whether the creature `id` is an enemy of the character `who`. Nobody can ride an enemy.
+fn is_enemy(snapshot: &Snapshot, level: &Level, id: SimId, who: SimId) -> bool {
     let objects = Instances::in_snapshot(level, snapshot);
-    (snapshot.get(id)).is_some_and(|creature| hostile_to_party(snapshot, level, &objects, creature))
+    (snapshot.get(id))
+        .is_some_and(|creature| hostile_to_party(snapshot, level, &objects, creature, Some(who)))
 }
 
 /// What is left of the stamina of a creature with this body, from 0 to 1. A
@@ -269,7 +270,7 @@ fn free_seat<'c>(
         let away = middle.distance_squared(Vec3::from_array(from));
         let is_creature = catalog.mount(craft.class).is_some();
         if nearest.is_none_or(|(least, ..)| away < least)
-            && !(is_creature && is_enemy(snapshot, level, *id))
+            && !(is_creature && is_enemy(snapshot, level, *id, who))
         {
             nearest = Some((away, *id, seat as u8, vehicle));
         }
@@ -614,6 +615,8 @@ pub fn marks(
         });
         let known = known(snapshot, catalog, Some(seated.vehicle), joined.as_deref());
         let nth = usize::from(seated.seat);
+        // The player's character, which sits in this seat.
+        let who = craft.and_then(|(_, craft)| craft.seats.as_ref()?.0.get(nth)?.occupant);
         let turret = catalog
             .vehicle(seated.class)
             .and_then(|vehicle| vehicle.turret_of(nth))
@@ -651,8 +654,8 @@ pub fn marks(
                 let Some(level) = known.level(*id, far) else {
                     continue;
                 };
-                let is_hostile =
-                    level != ContactLevel::Detected && is_enemy_craft(snapshot, &swap.level, state);
+                let is_hostile = level != ContactLevel::Detected
+                    && is_enemy_craft((snapshot, &swap.level), (*id, state), who);
                 let color = if is_hostile { HOSTILE } else { PLAIN };
                 let name = name_of(vehicle, swap.resolver.as_deref());
                 let whole = vehicle.record.hull_points;

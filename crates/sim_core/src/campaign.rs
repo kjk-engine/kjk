@@ -10,6 +10,8 @@ pub use mod_abi::campaign::{MOST_CREATURES, MOST_LEGS};
 
 use crate::cold_cx::KvValue;
 use crate::craft::{CraftRequest, Crafts};
+use crate::faction::{FactionRequest, Factions, Regard};
+use crate::interact::{ActorState, Hold, InteractRequest};
 use crate::{CellId, InternId, SimId, UniverseId};
 
 /// The most changes that one mod can ask for in one tick.
@@ -48,6 +50,18 @@ impl From<abi::Owner> for Owner {
             abi::Owner::Faction(name) => Owner::Faction(InternId(name)),
             abi::Owner::Holder(id) => Owner::Holder(SimId(id)),
             abi::Owner::Character(permanent) => Owner::Character(UniverseId(permanent)),
+        }
+    }
+}
+
+impl From<Owner> for abi::Owner {
+    fn from(owner: Owner) -> Self {
+        match owner {
+            Owner::World => Self::World,
+            Owner::Group(group) => Self::Group(group),
+            Owner::Faction(name) => Self::Faction(name.0),
+            Owner::Holder(id) => Self::Holder(id.0),
+            Owner::Character(permanent) => Self::Character(permanent.0),
         }
     }
 }
@@ -157,6 +171,10 @@ pub enum Request {
     Despawn { creature: SimId },
     /// Something about a craft changes.
     Craft(CraftRequest),
+    /// Something about factions, reputation or agreements changes.
+    Faction(FactionRequest),
+    /// Something happens to a character, such as a move that two of them do together.
+    Interact(InteractRequest),
 }
 
 /// A request with the mod that made it.
@@ -208,6 +226,27 @@ pub trait Campaign {
     fn crafts(&self) -> Option<&dyn Crafts> {
         None
     }
+    /// The factions, who is in them, and who fights whom.
+    fn factions(&self) -> Option<&dyn Factions> {
+        None
+    }
+    /// What holds a character, and whether it is unconscious. `None` when it is not here.
+    fn hold_of(&self, _who: SimId) -> Option<Hold> {
+        None
+    }
+    /// Where a character is and how it is. `None` when it is not here.
+    fn actor_state(&self, _who: SimId) -> Option<ActorState> {
+        None
+    }
+    /// The characters within `radius_m` metres of `who` in the same cell, without `who`. The
+    /// nearest one comes first.
+    fn near(&self, _who: SimId, _radius_m: f32) -> Vec<SimId> {
+        Vec::new()
+    }
+    /// Whether `who` sees `other` now, by the rules of the game for awareness and stealth.
+    fn has_noticed(&self, _who: SimId, _other: SimId) -> bool {
+        false
+    }
 }
 
 /// What an approver says about a trade.
@@ -233,8 +272,19 @@ pub trait TradeApprover: Send + Sync {
     }
 }
 
-/// What a project decides about its sessions (`[session]`).
+/// Whom something of a character of the players belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Belonging {
+    /// The group that the character is in. KOTOR has one group for the whole party.
+    #[default]
+    Group,
+    Character,
+    /// Everybody.
+    World,
+}
+
+/// What a project decides about its sessions (`[session]`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SessionRules {
     /// The character of each player has credits of its own. Otherwise all players share the
     /// credits of the party.
@@ -244,4 +294,25 @@ pub struct SessionRules {
     pub approval_ms: Option<u32>,
     /// Nobody can move the campaign's clock forward, neither a player nor a mod.
     pub fixed_clock: bool,
+    /// Whose reputation counts for a character of the players.
+    pub reputation: Belonging,
+    /// How two players in different groups stand to each other when no agreement, no mark and no
+    /// faction says it.
+    pub players: Regard,
+    /// A character who attacks somebody who is no enemy becomes an enemy of the other side for
+    /// this long after the last attack. Without it nothing like that happens.
+    pub attack_mark_ms: Option<u32>,
+}
+
+impl Default for SessionRules {
+    fn default() -> Self {
+        Self {
+            own_credits: false,
+            approval_ms: None,
+            fixed_clock: false,
+            reputation: Belonging::Group,
+            players: Regard::Friend,
+            attack_mark_ms: None,
+        }
+    }
 }

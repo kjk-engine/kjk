@@ -1656,6 +1656,55 @@ crates/mod_abi/src/space.rs NAMES  # a table or a name of the interface for WASM
 crates/mod_abi/src/space.rs NONE  # a number of the interface for WASM modules, the ship is on no journey
 crates/mod_abi/src/space.rs RISES  # a number of the interface for WASM modules, it comes up from an area
 crates/mod_abi/src/space.rs STOP  # a number of the interface for WASM modules, it stops charging, or it returns from a fast flight to its usual speed
+crates/mod_abi/src/faction.rs ALL  # the list of the kinds of agreements
+crates/mod_abi/src/faction.rs MOST_AGREEMENTS  # a limit on how many agreements of mods the save keeps
+crates/mod_abi/src/faction.rs MOST_FACTION_NAME_BYTES  # a limit on the texts of a faction that a mod makes
+crates/mod_abi/src/faction.rs MOST_MEMBERSHIPS  # a limit on how many factions of a character the save keeps
+crates/mod_abi/src/faction.rs MOST_NEW_FACTIONS  # a limit on how many factions of mods the save keeps
+crates/mod_abi/src/faction.rs MOST_RELATION  # the end of the scale on which mods write relations
+crates/mod_abi/src/faction.rs MOST_REPUTATION  # the end of the scale on which mods write fame and infamy
+crates/mod_abi/src/faction.rs WORDS  # the names of the kinds of agreements for scripts
+crates/sim/src/script/factions.rs DAY_MS  # a unit, how many milliseconds a day has
+crates/sim/src/snapshot.rs HAS_ALLEGIANCES  # a bit flag of the snapshot, the area has characters with factions of mods
+crates/sim_world/src/factions.rs FIRST_LABEL  # the first number after the 256 factions of the game
+crates/mod_abi/src/interact.rs ACTOR_FUEL  # a limit on the work of a mod in a call
+crates/mod_abi/src/interact.rs ALIVE  # a bit flag of the interface for WASM modules, the character lives
+crates/mod_abi/src/interact.rs BEAST  # a bit flag of the interface for WASM modules, the character is an animal
+crates/mod_abi/src/interact.rs BREAK_ON_DAMAGE  # a bit flag of the interface for WASM modules, damage from a third character ends the move
+crates/mod_abi/src/interact.rs DROID  # a bit flag of the interface for WASM modules, the character is a droid
+crates/mod_abi/src/interact.rs HELD  # a bit flag of the interface for WASM modules, a move of a mod holds the character
+crates/mod_abi/src/interact.rs INVULNERABLE  # a bit flag of the interface for WASM modules, nobody else hurts the two characters of the move
+crates/mod_abi/src/interact.rs IN_COMBAT  # a bit flag of the interface for WASM modules, the character fights
+crates/mod_abi/src/interact.rs LOCK_MOVE  # a bit flag of the interface for WASM modules, the characters of the move do not walk
+crates/mod_abi/src/interact.rs LOCK_TURN  # a bit flag of the interface for WASM modules, the characters of the move do not turn
+crates/mod_abi/src/interact.rs MOST_ACTORS_OF_CALL  # a buffer's size, the characters that a function of a mod gets in one call
+crates/mod_abi/src/interact.rs MOST_ACTOR_COMPONENTS  # a limit on how many components a mod can name for its characters
+crates/mod_abi/src/interact.rs MOST_ANIMATION_NAME_BYTES  # a limit on the name of an animation that a mod writes
+crates/mod_abi/src/interact.rs MOST_HOLD_MS  # a bound on what a mod may ask for, the longest move of two characters
+crates/mod_abi/src/interact.rs MOST_NEAR  # a buffer's size, the characters that a mod gets when it asks who is near
+crates/mod_abi/src/interact.rs MOST_NEAR_METRES  # a bound on what a mod may ask for, how far it can look for characters
+crates/mod_abi/src/interact.rs MOST_NOISE_METRES  # a bound on what a mod may ask for, how far a noise reaches
+crates/mod_abi/src/interact.rs MOST_PAIR_METRES  # a bound on what a mod may ask for, how far apart the two characters of a move can be
+crates/mod_abi/src/interact.rs PROTECTED  # a bit flag of the interface for WASM modules, the story needs the character
+crates/mod_abi/src/interact.rs SILENT  # a bit flag of the interface for WASM modules, the move raises no alarm
+crates/mod_abi/src/interact.rs STEALTH  # a bit flag of the interface for WASM modules, the character hides
+crates/mod_abi/src/interact.rs UNCONSCIOUS  # a bit flag of the interface for WASM modules, the character lies unconscious
+crates/mod_abi/src/interact.rs WORDS  # the names of the ways that two characters face, for scripts
+crates/mod_abi/src/sim_v7.rs HELD  # a bit flag of the interface for WASM modules, a move of a mod holds the character
+crates/mod_abi/src/sim_v7.rs SILENT  # a bit flag of the interface for WASM modules, only the target knows of the blow
+crates/mod_abi/src/sim_v7.rs UNCONSCIOUS  # a bit flag of the interface for WASM modules, the character lies unconscious
+crates/mod_abi/src/view.rs BEAST  # a bit flag of an entity that a drawing module sees, it is an animal
+crates/mod_abi/src/view.rs DROID  # a bit flag of an entity that a drawing module sees, it is a droid
+crates/mod_abi/src/view.rs HELD  # a bit flag of an entity that a drawing module sees, a move of a mod holds it
+crates/mod_abi/src/view.rs PROTECTED  # a bit flag of an entity that a drawing module sees, the story needs it
+crates/mod_abi/src/view.rs UNCONSCIOUS  # a bit flag of an entity that a drawing module sees, it lies unconscious
+crates/sim/src/combat/fighter.rs HAS_LOCK  # a bit flag of the snapshot, a move of a mod holds the fighter
+crates/sim/src/script/engine.rs FORCED_STEALTH  # a `last` kind id
+crates/sim/src/script/engine.rs HUSHED  # a `last` kind id
+crates/sim/src/world/mod_interact.rs MOST_MISS_M  # a tolerance in the check that no wall is in the way of a move
+crates/sim/src/world/mod_interact.rs MOST_STEP_M  # a tolerance in the check that a character stands on the floor
+crates/sim_core/src/interact.rs MOST_FUEL_OF_ACTORS  # a limit on the work of all mods for characters in a tick
+crates/sim_world/src/combat/hold.rs LEADS  # a bit flag of the snapshot, the character began the move
 crates/mod_abi/src/vehicle.rs ACCEL  # a number of the interface for WASM modules, how fast the vehicle speeds up forward
 crates/mod_abi/src/vehicle.rs ACTIVE  # a bit flag of the interface for WASM modules, the effect that its key starts lasts now
 crates/mod_abi/src/vehicle.rs AIR  # a number of the interface for WASM modules

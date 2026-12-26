@@ -685,7 +685,11 @@ impl State {
                 levelling,
                 known,
                 galaxy,
-                reputation,
+                // What belongs to one area alone is no part of the campaign.
+                reputation: match reputation.allegiances {
+                    Some(_) => std::sync::Arc::new(reputation.with_allegiances(None)),
+                    None => reputation,
+                },
                 hints,
                 stealth_xp,
                 pazaak_won,
@@ -2172,7 +2176,7 @@ impl State {
                 rep.extend(crate::module::adjustment_cells(a, b, by));
             }
         }
-        rep.boardings = crate::snapshot::decode_boardings(input, count)?;
+        crate::snapshot::decode_after_standings(input, count, rep)?;
         for _ in 0..input.u32()? {
             let id = input.u32()?;
             let detected_by = decode_ids(input)?;

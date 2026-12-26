@@ -75,6 +75,7 @@ use crate::world::craft_repairs::FromInside;
 use crate::world::craft_seats::Insides;
 use crate::world::falls::Lost;
 use crate::world::mod_campaign::{self, ModRequests};
+use crate::world::mod_factions;
 use crate::world::modes::is_switch_blocked;
 use crate::world::scripts::Scripts;
 use crate::world::sim_v7::ModPauseState;
@@ -425,6 +426,8 @@ fn strike_across(
             shield_drain: 0,
             first_attack: false,
             off_hand: false,
+            silent: false,
+            aimed: false,
         }),
         location: Location::None,
         direction: None,
@@ -453,7 +456,7 @@ fn strike_across(
 /// there with a drawn lightsaber is not.
 pub(crate) fn seam_engagement(fighter: &sim_world::Fighter, now_ms: u64) -> bool {
     fighter.saber.lock.is_some()
-        || fighter.grapple.is_some()
+        || fighter.is_held()
         || fighter.force.gripped_by.is_some()
         || fighter.force.channel.is_some()
         || !fighter.saber.current_move.idle()
@@ -2061,6 +2064,12 @@ impl Universe {
             }
         }
         if let Some(cell) = self.cells.get_mut(&primary)
+            && mod_factions::is_due(&cell.sim().world)
+        {
+            mod_factions::keep_up(&mut cell.sim_mut().world);
+            self.merge_outside_changes();
+        }
+        if let Some(cell) = self.cells.get_mut(&primary)
             && mod_campaign::has_late(&cell.sim().world)
         {
             mod_campaign::refuse_late(&mut cell.sim_mut().world);
@@ -2078,6 +2087,8 @@ impl Universe {
             | Request::Encounter { near: who, .. }
             | Request::Despawn { creature: who } => self.entity_cell(*who),
             Request::Craft(request) => self.entity_cell(request.about()),
+            Request::Faction(request) => request.who().and_then(|who| self.entity_cell(who)),
+            Request::Interact(request) => self.entity_cell(request.who()),
             Request::SkipTime { .. } | Request::Quest { .. } => None,
         };
         let home = home.filter(|cell| self.cells.contains_key(cell));

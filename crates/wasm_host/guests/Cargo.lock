@@ -3,6 +3,14 @@
 version = 4
 
 [[package]]
+name = "arbiter"
+version = "0.0.0"
+dependencies = [
+ "kit",
+ "mod_abi",
+]
+
+[[package]]
 name = "broker"
 version = "0.0.0"
 dependencies = [
@@ -84,6 +92,14 @@ dependencies = [
 
 [[package]]
 name = "trig"
+version = "0.0.0"
+dependencies = [
+ "kit",
+ "mod_abi",
+]
+
+[[package]]
+name = "warden"
 version = "0.0.0"
 dependencies = [
  "kit",

@@ -32,6 +32,7 @@ use super::craft_missiles::{self, Flying, launched};
 use super::craft_news::CraftNews;
 use super::craft_range::{self, ActorParts, Crafts, Holders, Range, Struck, Way};
 use super::craft_systems;
+use super::mod_factions::CraftAttacks;
 use super::scripts::Scripts;
 use super::{Avatar, Inputs, Object, RuleBookRes, Static, StepReason, door_states};
 use crate::combat::damage::Source;
@@ -483,6 +484,9 @@ pub(super) fn vehicle_hits(
         .collect();
     placed.sort_unstable_by_key(|(id, _)| *id);
     let mut hooks = craft_harm::Asked::default();
+    let marks_attacks = (world.resource::<crate::hooks::Hooks>().session)
+        .attack_mark_ms
+        .is_some();
     for hit in hits {
         let Ok(at) = placed.binary_search_by_key(&hit.craft, |(id, _)| *id) else {
             continue;
@@ -521,6 +525,11 @@ pub(super) fn vehicle_hits(
         }
         if let Ok((.., mut systems)) = crafts.get_mut(world, entity) {
             *systems = after;
+        }
+        if marks_attacks && !harm.is_cancelled() {
+            let attacks = &mut world.resource_mut::<CraftAttacks>().0;
+            attacks.push((hit.shot.shooter, hit.craft));
+            attacks.extend(hit.shot.gunner.map(|gunner| (gunner, hit.craft)));
         }
         let mut news = world.resource_mut::<CraftNews>();
         // Nobody has to hear of a hit that did nothing.

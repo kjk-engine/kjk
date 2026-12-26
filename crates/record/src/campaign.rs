@@ -1,10 +1,11 @@
 //! The sections of `mod.toml` for the parts of a mod that work on the campaign: `[wasm.system]`,
-//! `[tables.<name>]`, `[encounters.<name>]` and `[session]`.
+//! `[wasm.actors]`, `[tables.<name>]`, `[encounters.<name>]` and `[session]`.
 
 use mod_abi::campaign::{
     CADENCES, EXPORT_SYSTEM_TICK, EXPORT_TIME_ADVANCE, MOST_CREATURES, MOST_ENCOUNTER_RANGE_M,
     MOST_TABLE_BYTES_OF_MOD, MOST_TABLE_VALUE_BYTES, MOST_TABLES,
 };
+use mod_abi::interact::{EXPORT_ACTOR_TICK, MOST_ACTOR_COMPONENTS};
 use serde::Serialize;
 use toml_edit::{DocumentMut, Item, TableLike};
 
@@ -20,6 +21,8 @@ const MOST_KINDS: usize = 16;
 const RANGE_M: f32 = 10.0;
 /// The longest time that a trade can wait for the project's answer, in seconds.
 const MOST_APPROVAL_S: i64 = 600;
+/// The longest time that a mark for an attack can last, in seconds.
+const MOST_MARK_S: i64 = 3600;
 
 /// How a module's system runs (`[wasm.system]`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -107,12 +110,40 @@ pub struct SessionSection {
     pub trade_approval_s: Option<u32>,
     /// `clock = "fixed"`. Nobody can move the campaign's clock forward.
     pub fixed_clock: bool,
+    /// Whose reputation counts for a character of the players (`[session.belongs_to].reputation`).
+    pub reputation: ReputationOwner,
+    /// How players in different groups stand to each other (`players`).
+    pub players: BetweenGroups,
+    /// How many seconds a character stays an enemy of the side that it attacked without a reason
+    /// (`attack_mark_s`).
+    pub attack_mark_s: Option<u32>,
+}
+
+/// Whose reputation counts for a character of the players.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub enum ReputationOwner {
+    #[default]
+    Group,
+    Character,
+    World,
+}
+
+/// How players in different groups stand to each other.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub enum BetweenGroups {
+    #[default]
+    Friends,
+    Neutral,
+    Enemies,
 }
 
 /// The parts of a mod that work on the campaign.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct CampaignSections {
     pub system: Option<SystemSection>,
+    /// The components whose characters `kjk_actor_tick` wants (`[wasm.actors].components`), each
+    /// as its place in the order of `[components.<id>]`.
+    pub actors: Vec<u16>,
     /// In the order of their names.
     pub tables: Vec<TableSection>,
     /// In the order of their names.
@@ -121,16 +152,20 @@ pub struct CampaignSections {
 }
 
 impl CampaignSections {
-    /// Reads the sections of a manifest. `wasm` is its `[wasm]` section.
+    /// Reads the sections of a manifest. `wasm` is its `[wasm]` section, and `components` are the
+    /// names of its `[components.<id>]` sections in their order.
     pub(crate) fn of(
         doc: &DocumentMut,
         wasm: Option<&WasmSection>,
         has_script: bool,
+        components: &[&str],
     ) -> Result<Self, String> {
-        let system = doc.get("wasm").and_then(Item::as_table_like);
-        let system = system.and_then(|wasm| wasm.get("system"));
+        let of_wasm = doc.get("wasm").and_then(Item::as_table_like);
+        let system = of_wasm.and_then(|wasm| wasm.get("system"));
+        let actors = of_wasm.and_then(|wasm| wasm.get("actors"));
         let sections = Self {
             system: system.map(system_section).transpose()?,
+            actors: actors.map_or(Ok(Vec::new()), |item| actors_section(item, components))?,
             tables: doc.get("tables").map_or(Ok(Vec::new()), tables)?,
             encounters: doc.get("encounters").map_or(Ok(Vec::new()), encounters)?,
             session: doc.get("session").map(session_section).transpose()?,
@@ -149,11 +184,24 @@ impl CampaignSections {
         Ok(sections)
     }
 
-    /// Checks that `[wasm.system]` and the hook functions of a system fit together.
+    /// Checks that `[wasm.system]` and `[wasm.actors]` fit together with their hook functions.
     fn check_hooks(&self, wasm: Option<&WasmSection>) -> Result<(), String> {
         let has = |name: &str| {
             wasm.is_some_and(|wasm| wasm.hooks.iter().any(|(export, _)| export == name))
         };
+        match (self.actors.is_empty(), has(EXPORT_ACTOR_TICK)) {
+            (false, false) => {
+                return Err(format!(
+                    "mod.toml `[wasm.actors]` needs the hook function `{EXPORT_ACTOR_TICK}`. Add it to `[wasm.hooks]`"
+                ));
+            }
+            (true, true) => {
+                return Err(format!(
+                    "mod.toml lists the hook function `{EXPORT_ACTOR_TICK}`, but there is no `[wasm.actors]` section. Add one with `components`, the names of the components whose characters it is for"
+                ));
+            }
+            _ => {}
+        }
         let Some(system) = &self.system else {
             let unused = [EXPORT_SYSTEM_TICK, EXPORT_TIME_ADVANCE];
             return match unused.into_iter().find(|name| has(name)) {
@@ -282,6 +330,40 @@ fn system_section(item: &Item) -> Result<SystemSection, String> {
         run_in_dialogue: truth(of, SECTION, "run_in_dialogue")?,
         on_time_advance: truth(of, SECTION, "on_time_advance")?,
     })
+}
+
+/// `[wasm.actors]`: for which of the mod's components `kjk_actor_tick` runs.
+fn actors_section(item: &Item, components: &[&str]) -> Result<Vec<u16>, String> {
+    const SECTION: &str = "wasm.actors";
+    let of = table(item, SECTION)?;
+    known(of, SECTION, &["components"])?;
+    let wrong = || {
+        format!(
+            "mod.toml `[{SECTION}].components` must be a list of 1 to {MOST_ACTOR_COMPONENTS} names of components of the mod"
+        )
+    };
+    let names = of.get("components").and_then(Item::as_array);
+    let names = names.ok_or_else(wrong)?;
+    if !(1..=MOST_ACTOR_COMPONENTS).contains(&names.len()) {
+        return Err(wrong());
+    }
+    let mut out: Vec<u16> = Vec::new();
+    for name in names {
+        let name = name.as_str().ok_or_else(wrong)?;
+        let nth = components.iter().position(|own| *own == name);
+        let nth = nth.and_then(|nth| u16::try_from(nth).ok()).ok_or_else(|| {
+            format!(
+                "mod.toml `[{SECTION}].components` names `{name}`, but there is no `[components.{name}]` section"
+            )
+        })?;
+        if out.contains(&nth) {
+            return Err(format!(
+                "mod.toml `[{SECTION}].components` names `{name}` twice"
+            ));
+        }
+        out.push(nth);
+    }
+    Ok(out)
 }
 
 /// The name of a table, an encounter or a handling model.
@@ -431,11 +513,25 @@ fn encounters(item: &Item) -> Result<Vec<EncounterSection>, String> {
 
 fn session_section(item: &Item) -> Result<SessionSection, String> {
     let of = table(item, "session")?;
-    known(of, "session", &["clock", "trade_approval_s", "belongs_to"])?;
+    let keys = [
+        "clock",
+        "trade_approval_s",
+        "players",
+        "attack_mark_s",
+        "belongs_to",
+    ];
+    known(of, "session", &keys)?;
+    let players = ["friends", "neutral", "enemies"];
     let mut section = SessionSection {
         fixed_clock: word(of, "session", "clock", &["free", "fixed"])? == Some("fixed"),
         trade_approval_s: number(of, "session", "trade_approval_s", (1, MOST_APPROVAL_S))?,
-        own_credits: false,
+        players: match word(of, "session", "players", &players)? {
+            Some("neutral") => BetweenGroups::Neutral,
+            Some("enemies") => BetweenGroups::Enemies,
+            _ => BetweenGroups::Friends,
+        },
+        attack_mark_s: number(of, "session", "attack_mark_s", (1, MOST_MARK_S))?,
+        ..SessionSection::default()
     };
     let Some(owners) = of.get("belongs_to") else {
         return Ok(section);
@@ -447,13 +543,20 @@ fn session_section(item: &Item) -> Result<SessionSection, String> {
         ("credits", &["group", "character"]),
         ("items", &["group"]),
         ("experience", &["group"]),
-        ("reputation", &["group"]),
+        ("reputation", &["group", "character", "world"]),
         ("quests", &["world"]),
     ];
     known(owners, OWNERS, &kinds.map(|(key, _)| key))?;
     for (key, words) in kinds {
         let owner = word(owners, OWNERS, key, words)?;
         section.own_credits |= key == "credits" && owner == Some("character");
+        if key == "reputation" {
+            section.reputation = match owner {
+                Some("character") => ReputationOwner::Character,
+                Some("world") => ReputationOwner::World,
+                _ => ReputationOwner::Group,
+            };
+        }
     }
     Ok(section)
 }

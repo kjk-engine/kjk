@@ -430,7 +430,10 @@ fn build_facts(
                                     .map(|sh| sh.faction)
                             })
                             .unwrap_or(sim::combat::sheet::factions::NEUTRAL);
-                        standings.hostile(sim::combat::sheet::factions::PLAYER, faction)
+                        let is_enemy =
+                            standings.hostile(sim::combat::sheet::factions::PLAYER, faction);
+                        let me = me_entity.map(|me| me.id);
+                        sim::target::is_enemy_of(standings, (target_ent, faction), me, is_enemy)
                     }));
         Some(StickyTarget {
             entity: eid,

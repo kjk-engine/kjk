@@ -374,12 +374,13 @@ fn sheet_of(
 /// red, and the interaction reticle round it is the combat reticle. A party member is never hostile,
 /// whatever its faction says, as lock-on and aim assist take it
 /// (`lock_on::enemy`): a companion under a script's hostile faction is not
-/// stepped to as an enemy.
+/// stepped to as an enemy. The factions of mods, groups of players and duels can also make a
+/// character an enemy of the player's own character `me`, or no enemy.
 fn hostile_to_player(
-    snapshot: &sim::Snapshot,
-    level: &sim::Level,
+    (snapshot, level): (&sim::Snapshot, &sim::Level),
     entity: &sim::EntityState,
     facts: &sim::module::ObjectData,
+    me: sim::SimId,
 ) -> bool {
     let against = |faction: u8| {
         level.module().is_some_and(|module| {
@@ -390,10 +391,14 @@ fn hostile_to_player(
     };
     let sheet = entity.sheet.or(facts.sheet);
     let fighter = entity.fighter.as_ref();
-    let creature = !sim::party_member(entity)
-        && fighter
-            .zip(sheet)
-            .is_some_and(|(fighter, sheet)| against(fighter.faction.unwrap_or(sheet.faction)));
+    let creature = fighter.zip(sheet).is_some_and(|(fighter, sheet)| {
+        let faction = fighter.faction.unwrap_or(sheet.faction);
+        let is_enemy = !sim::party_member(entity) && against(faction);
+        level.module().map_or(is_enemy, |module| {
+            let standing = snapshot.standings(module);
+            sim::target::is_enemy_of(standing, (entity, faction), Some(me), is_enemy)
+        })
+    });
     let trap = facts.trap.as_ref().is_some_and(|trap| {
         level
             .module()
@@ -2235,8 +2240,10 @@ fn target(
                 };
                 let sheet = entity.sheet.or(facts.sheet);
                 let hostile_faction = |faction: u8| {
-                    standing
-                        .is_some_and(|st| st.hostile(faction, sim::combat::sheet::factions::PLAYER))
+                    standing.is_some_and(|st| {
+                        let is_enemy = st.hostile(faction, sim::combat::sheet::factions::PLAYER);
+                        sim::target::is_enemy_of(st, (entity, faction), Some(me.id), is_enemy)
+                    })
                 };
                 match entity.fighter.as_ref() {
                     Some(fighter) => sheet.is_some_and(|sheet| {
@@ -2478,7 +2485,7 @@ fn target(
             }
             instances.of_entity(entity).map_or((false, false), |facts| {
                 (
-                    hostile_to_player(snapshot, level, entity, facts),
+                    hostile_to_player((snapshot, level), entity, facts, me.id),
                     facts.kind == ObjectKind::Creature,
                 )
             })
@@ -2569,7 +2576,7 @@ fn target(
         let fighter = entity.fighter.as_ref();
         // By the standings as scripts left them: Tatooine's Sand People at
         // peace with the party are talked to, not fought.
-        let hostile = hostile_to_player(snapshot, level, entity, facts);
+        let hostile = hostile_to_player((snapshot, level), entity, facts, me.id);
         // A door's or container's once blows have told on it (bashing,
         // `sim::objects`), over what it was placed with: KOTOR's doors are
         // placed with more than their most (`CurrentHP` 60, `HP` 20).
@@ -2647,7 +2654,7 @@ fn target(
         let fighter = entity.fighter.as_ref();
         let state = entity.object.unwrap_or(sim::ObjectState::default());
         let standing = level.module().map(|module| snapshot.standings(module));
-        let hostile = hostile_to_player(snapshot, level, entity, facts)
+        let hostile = hostile_to_player((snapshot, level), entity, facts, me.id)
             || sim::target::hostile_placeable(facts, &state, standing);
         let stunned = fighter.is_some_and(|fighter| fighter.force.stunned(snapshot.time_ms));
         let mut choices = sim::target::choices(

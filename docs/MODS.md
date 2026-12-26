@@ -140,7 +140,8 @@ answer the condition of a line in a conversation, and work together with other
 mods. It can also read what the party and the merchants have, trade items and
 money, bring creatures into an area, and move the campaign's clock forward. It
 can create vehicles and ships, give orders to their AI pilots and send them on
-journeys. A script is a text file, so it needs no compiler.
+journeys. It can add factions with ranks and bounties, let two characters do a
+move together, and make a character unconscious. A script is a text file, so it needs no compiler.
 `docs/modding-sdk/tier2-spec.md` describes it. The sample mods Bounty Board and
 Salvage show it. Salvage has cargo, mines and rocks that drift in space.
 
@@ -153,7 +154,9 @@ also do everything that a script can, run at a fixed rate, and change the
 prices of merchants. For vehicles it can bring a new way to drive or to fly, change
 what hits do, do the work of a new kind of part, and decide what AI pilots, AI gunners and
 missiles do. The sample mods
-`samples/mods/podracer`, `samples/mods/cloak` and `samples/mods/customs` show this.
+`samples/mods/podracer`, `samples/mods/cloak` and `samples/mods/customs` show this. For
+characters, `samples/mods/stealth-takedown` lets a player in stealth surprise an enemy.
+`docs/modding-sdk/factions.md` and `docs/modding-sdk/interactions.md` are the guides for them.
 `docs/WASM.md` describes what a module may do, and `docs/modding-sdk/tier3-spec.md` describes
 how a mod declares it.
 

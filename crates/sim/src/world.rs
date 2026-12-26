@@ -159,8 +159,14 @@ pub mod hold_probes;
 #[cfg(feature = "probes")]
 pub mod medpac_hit_probes;
 mod minigame;
+mod mod_actors;
+mod mod_calls;
 pub(crate) mod mod_campaign;
 pub use mod_campaign::MOST_SKIP_S;
+#[cfg(feature = "probes")]
+pub mod interact_probes;
+pub(crate) mod mod_factions;
+pub(crate) mod mod_interact;
 mod mod_prices;
 #[cfg(feature = "probes")]
 pub mod mod_probes;
@@ -687,7 +693,7 @@ fn thrown(
 ) {
     let push = &book.force.push;
     // A grapple finisher holds its pair where it put them (`world::grapples`).
-    if !fighter.alive() || fighter.grapple.is_some() {
+    if !fighter.alive() || fighter.is_held() {
         return;
     }
     if let Some(ms) = knockdown
@@ -771,7 +777,7 @@ pub(crate) fn stopped_by(world: &mut World, shooter: SimId) -> Vec<u32> {
             )
         }),
     )
-    .with_boardings(&scripts.state.reputation.boardings);
+    .with_rivals(&scripts.state.reputation);
     let mut stopped: Vec<u32> = (sides.met(shooter, targets.met_by(shooter)).iter())
         .map(|body| body.entity & !BODY)
         .filter(|&entity| entity != shooter.0)

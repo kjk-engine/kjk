@@ -232,7 +232,7 @@ pub use world::craft_facts::{InGalaxy, ShipAt};
 pub use world::craft_fittings::probes as craft_fitting_probes;
 #[cfg(feature = "probes")]
 pub use world::craft_hulls::probes as craft_hull_probes;
-pub use world::craft_sky::attacks_party;
+pub use world::craft_sky::side_attacks;
 pub use world::craft_systems::part_rules;
 #[cfg(feature = "probes")]
 pub use world::destroy_probes as destroys;
@@ -271,8 +271,6 @@ pub use world::locks;
 pub use world::made_waypoint_probes;
 #[cfg(feature = "probes")]
 pub use world::medpac_hit_probes;
-#[cfg(feature = "probes")]
-pub use world::mod_probes;
 pub use world::objects;
 #[cfg(feature = "probes")]
 pub use world::own_item_probes;
@@ -354,3 +352,5 @@ pub use world::{
 };
 #[cfg(feature = "probes")]
 pub use world::{battle_ring_probes, minds_probes, tactic_probes};
+#[cfg(feature = "probes")]
+pub use world::{interact_probes, mod_probes};

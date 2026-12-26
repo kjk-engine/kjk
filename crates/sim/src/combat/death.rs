@@ -17,11 +17,10 @@
 
 use crate::combat::damage::Source;
 use crate::combat::fighter::Location;
-use crate::combat::idle::Acting;
 use crate::motion::Anim;
 use crate::rng::SimRng;
 
-pub use sim_world::combat::idle::DIE;
+pub use sim_world::combat::idle::{DIE, dying};
 
 /// Whether a death by `source` is one KOTOR stages (`scene`: the blow
 /// falls in a scene, `scene::Held::scene`). An explosion's is not, by the
@@ -34,17 +33,6 @@ pub fn in_place(source: &Source, scene: bool, thrown: bool) -> bool {
         false
     } else {
         source.stages_death() || scene
-    }
-}
-
-/// The dying clip a death in place plays from `now` (ms): the views time
-/// it by the clip and hold its end.
-pub fn dying(now: u64) -> Acting {
-    Acting {
-        animation: DIE,
-        since: now,
-        ms: 0,
-        origin: crate::combat::idle::ActingOrigin::Script,
     }
 }
 

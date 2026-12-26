@@ -411,6 +411,8 @@ The game itself sends these events. Their text has one fact on each line, for ex
 | `item.removed` | | `item`, `count` |
 | `clock.skipped` | | `seconds` |
 | `trade.accepted`, `trade.refused`, `change.refused` | | See `campaign.md`. |
+| `faction.*`, `relation.*` | | See `factions.md`. |
+| `actor.*` | | See `interactions.md`. |
 | `vehicle.entered`, `vehicle.left` | The vehicle and the character. | `vehicle`, `seat` |
 | `vehicle.pilot_left` | The vehicle and the pilot. | `vehicle`, `reason` (`left`, `dead` or `disconnected`) |
 | `vehicle.damaged` | The vehicle, and the vehicle that fired. | `vehicle`, `shield`, `hull`, `overkill`, `weapon`, `type`, `gunner`, `part`, `part_index`, `x`, `y`, `z` |
@@ -425,7 +427,7 @@ The game itself sends these events. Their text has one fact on each line, for ex
 | `space.jump.interdicted` | The ship. | `vehicle`, `lane` |
 | `space.dock.requested` | The ship. | `vehicle` |
 | `space.dock.granted` | The ship, and the one with the port. | `vehicle`, `to`, `port`, `by` (`port` or `beam`) |
-| `space.dock.refused` | The ship. | `vehicle`, `reason` (`out_of_reach`, `badly_placed` or `held`) |
+| `space.dock.refused` | The ship. | `vehicle`, `reason` (`out_of_reach`, `badly_placed`, `no_clearance` or `held`) |
 | `space.undocked` | The ship, and the one with the port. | `vehicle`, `to`, `port` |
 | `space.contact.detected`, `space.contact.scanned`, `space.contact.lost` | The ship, and what it found. | `vehicle`, `level`, `contact`, `cargo` |
 | `space.object.created` | The new object, and the vehicle near which it appeared. | `mod`, `key`, `object` |
@@ -525,6 +527,9 @@ script must name each engine interface it calls under `[requires].interfaces`:
 - `kjk.world@1` for campaign clock, location, object lookup, journal, globals and encounters.
 - `kjk.vehicle@1` for reading, creating, ordering, refitting, seating and docking vehicles.
 - `kjk.space@1` for `read_ship`, `start_travel` and `create_object`.
+- `kjk.faction@1` for factions, reputation, agreements and groups (`factions.md`).
+- `kjk.interact@1` for moves of two characters, unconscious characters, stealth and noise
+  (`interactions.md`).
 
 Calling a function whose interface is not declared fails and rolls back the call.
 

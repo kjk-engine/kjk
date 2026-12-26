@@ -25,6 +25,7 @@ use mod_abi::view::{
     ViewFrameInfo, ViewInputState, frame_flags, is_safe_mod_rel_path,
 };
 use mod_abi::view::{ViewEntity, entity_flags};
+use sim::combat::sheet::flags;
 
 pub use session::mod_hooks::{ModCameraPose, apply_mod_camera, mod_audio_clip_key};
 
@@ -1847,16 +1848,26 @@ pub fn build_frame_world(args: FrameWorldArgs<'_>) -> FrameWorld {
         }
         if let Some(f) = e.fighter.as_ref() {
             eflags |= entity_flags::FIGHTER;
-            if f.hp > 0 {
+            // An unconscious character lies on the ground and is no target.
+            if f.hp > 0 && f.alive() {
                 eflags |= entity_flags::ALIVE;
             }
-            if f.covert.stealth {
-                eflags |= entity_flags::STEALTH;
-            }
+            let of_sheet = sheet.map_or(0, |sheet| sheet.flags);
+            let is_beast = facts.is_some_and(|facts| facts.has_creature_model());
+            let more = [
+                (f.covert.stealth, entity_flags::STEALTH),
+                (f.unconscious(), entity_flags::UNCONSCIOUS),
+                (f.lock.is_some(), entity_flags::HELD),
+                (of_sheet & flags::KEPT != 0, entity_flags::PROTECTED),
+                (of_sheet & flags::DROID != 0, entity_flags::DROID),
+                (is_beast, entity_flags::BEAST),
+            ];
+            let more = more.iter().filter(|(is_so, _)| *is_so);
+            eflags |= more.fold(0, |all, (_, bit)| all | bit);
             let targetable = if !targetable_ids.is_empty() {
                 targetable_ids.contains(&e.id.0)
             } else {
-                f.hp > 0 && hostile
+                f.hp > 0 && f.alive() && hostile
             };
             if targetable {
                 eflags |= entity_flags::TARGETABLE;

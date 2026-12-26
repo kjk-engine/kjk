@@ -4,7 +4,7 @@
 
 Every number the game's own rules use, and what it does. The game reads these very values: change one in `data/rules/`, build, and the game plays by it. The numbers a game's data holds (a weapon's dice, a power's cost, a feat's row) are the game install's own; `kjk rules` lists them as the game reads them, beside these.
 
-Edition `f655a2976c5021bd`.
+Edition `6bb014d9a84bd4a6`.
 
 ## Contents
 
@@ -253,6 +253,7 @@ Edition `f655a2976c5021bd`.
 - [The World](#world)
   - [Heartbeat](#world-timings)
   - [Factions](#world-factions)
+  - [Moves and Noises of Mods](#world-interactions)
   - [Ranges](#world-ranges)
   - [Triggers](#world-triggers)
   - [Area Map](#world-map)
@@ -11319,6 +11320,34 @@ A faction that is missing from the faction table has a standing of 100 toward it
 A faction that is missing from the faction table has a standing of 50 toward every other faction. This standing is neutral.
 
 <sub>Source: ours. Code: `sim::module::Repute::row`.</sub>
+
+<a id="world-factions-mod-enemies-at-most"></a>**Enemies among Factions of Mods** = **-500** · `world.factions.mod_enemies_at_most`
+
+What two factions of mods think of each other is a number from -1,000 to 1,000. At -500 and below, their members are enemies.
+
+<sub>Source: ours. Code: `sim::script::factions::Resolver`.</sub>
+
+<a id="world-factions-mod-friends-at-least"></a>**Friends among Factions of Mods** = **500** · `world.factions.mod_friends_at_least`
+
+At 500 and above, the members of two factions of mods are friends. The members of one faction are friends too.
+
+<sub>Source: ours. Code: `sim::script::factions::Resolver`.</sub>
+
+### <a id="world-interactions"></a>Moves and Noises of Mods
+
+A mod can start a move of two characters, such as a stealth takedown, and it can make a noise that enemies look for.
+
+<a id="world-interactions-hushed"></a>**Silent Blows** = **2 s** · `world.interactions.hushed`
+
+A mod can deal a silent blow. For 2 s after it, nobody hears the shouts of the character that it hit.
+
+<sub>Source: ours. Code: `sim::world::harm`.</sub>
+
+<a id="world-interactions-look-range"></a>**Looking for a Noise** = **1.5 m** · `world.interactions.look_range`
+
+An enemy that hears a noise of a mod walks to the place of the noise. It stops 1.5 m away from it.
+
+<sub>Source: ours. Code: `sim::world::mod_interact`.</sub>
 
 ### <a id="world-ranges"></a>Ranges
 

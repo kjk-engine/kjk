@@ -238,6 +238,37 @@ pub(super) fn died(view: &View, state: &mut State, id: ObjectId, now: u64, book:
     );
 }
 
+/// A mod made the creature `id` unconscious at `now` (`mod_interact`), which
+/// stands at `at` (metres) and looks to `yaw` (degrees). What it carries and
+/// would drop as it dies, and its gold, are in a bag beside it from the next
+/// step on, so that players can take them. What it wears and holds stays on
+/// it. A creature whose bag is a corpse gets none.
+pub(super) fn fainted(
+    module: &ModuleData,
+    state: &mut State,
+    (id, facts): (u32, Option<&ObjectData>),
+    (at, yaw): ([f32; 3], f32),
+    now: u64,
+) {
+    let row = (facts.and_then(|facts| facts.body)).map_or(0, |body| body.bag);
+    let has_gold = state.purses.get(&id).is_some_and(|gold| *gold > 0);
+    let mut carried = state.items.held_by(id);
+    let has_items = carried.any(|(_, item)| item.droppable && item.slot.is_none());
+    if !(has_gold || has_items) || bag_in(module, row).corpse {
+        return;
+    }
+    let bag = Some(Bag { row, at, yaw });
+    state.corpses.insert(
+        id,
+        Corpse {
+            due_ms: now,
+            bag,
+            died_ms: now,
+            waits: Vec::new(),
+        },
+    );
+}
+
 /// The corpses due now (`dead`: the creatures dead now, by id): one still
 /// dead, kept by no script and not of the party is taken away (its body
 /// fading), its remains to come if it leaves any; remains whose body has
@@ -352,19 +383,24 @@ pub(super) fn take_away(
                     );
                 }
             }
-            Some(bag) => leave(view, library, state, out, id, bag),
+            Some(bag) => {
+                let whole = ObjectId(id);
+                let lives = view.thing(whole).is_some() && !dead.contains(&whole);
+                leave(view, library, state, out, (id, lives), bag);
+            }
         }
     }
 }
 
 /// The remains `bag` of the dead `id`, made: what it dropped moved into
-/// them, its gold one stack of credits, the rest it had gone with it.
+/// them, its gold one stack of credits, the rest it had gone with it. An
+/// unconscious creature lives and keeps the rest (`fainted`).
 fn leave(
     view: &View,
     library: &crate::script::Library,
     state: &mut State,
     out: &mut Out,
-    id: u32,
+    (id, lives): (u32, bool),
     bag: Bag,
 ) {
     let template = bag_template(bag.row);
@@ -378,9 +414,9 @@ fn leave(
         let Some(mut held) = state.items.get_mut(&item) else {
             continue;
         };
-        if held.droppable {
+        if held.droppable && !(lives && held.slot.is_some()) {
             (held.holder, held.slot) = (made.0, None);
-        } else {
+        } else if !lives {
             drop(held);
             state.items.remove(&item);
         }

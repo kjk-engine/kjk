@@ -39,9 +39,7 @@ pub struct Target {
 impl Target {
     /// A script keeps it from harm, or in a round it must end.
     fn protected(&self) -> bool {
-        self.who.plot
-            || self.flags & (flags::PLOT | flags::MIN_ONE_HP | flags::IMMORTAL) != 0
-            || self.talks
+        self.who.plot || self.flags & flags::KEPT != 0 || self.talks
     }
 }
 

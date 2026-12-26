@@ -1,13 +1,17 @@
 //! What mods hear and tell each other (`kjk sim probes --only "mod events"`), and what they do
 //! with a campaign (`"mod campaigns"`): events with filters and limits, values and tables in
 //! the save, services, conditions of conversations, systems, trades, prices and costs. The group
-//! `"mod vehicles"` drives vehicles whose handling a module works out, and uses parts whose effect
-//! is in a module.
+//! `"mod factions"` changes fame, ranks, duels and groups. The group `"mod interactions"` holds
+//! characters in a move, makes them unconscious and hides them, and plays the sample Stealth
+//! Takedowns. The group `"mod vehicles"` drives vehicles whose handling a module works out, and
+//! uses parts whose effect is in a module.
 //!
-//! The checks are `session::interop_probes`, `session::campaign_probes`, `sim::mod_probes` and
-//! `vehicle_probes::mods`. They need the WASM modules of the samples `bounty-prices`,
-//! `dynamic-economy`, `podracer`, `cloak` and `customs` and the test guests `relay`, `broker`,
-//! `mechanic`, `spotter` and `crowd` (`crates/wasm_host/guests`). This file builds them. Without the Rust target
+//! The checks are `session::interop_probes`, `session::campaign_probes`,
+//! `session::faction_probes`, `session::interact_probes`, `session::takedown_probes`,
+//! `sim::mod_probes`, `sim::interact_probes` and `vehicle_probes::mods`. They need the WASM
+//! modules of the samples `bounty-prices`, `dynamic-economy`, `stealth-takedown`, `podracer`,
+//! `cloak` and `customs` and the test guests `relay`, `broker`, `arbiter`, `warden`, `mechanic`,
+//! `spotter` and `crowd` (`crates/wasm_host/guests`). This file builds them. Without the Rust target
 //! `wasm32-unknown-unknown` each group says why its checks were skipped. An installed game is
 //! not needed.
 
@@ -36,11 +40,27 @@ const BROKER: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../crates/wasm_host/guests/broker"
 );
+const ARBITER: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../crates/wasm_host/guests/arbiter"
+);
+const WARDEN: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../crates/wasm_host/guests/warden"
+);
 const RELAY: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../crates/wasm_host/guests/relay"
 );
 
+const TAKEDOWN: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../samples/mods/stealth-takedown/wasm"
+);
+const TAKEDOWN_VIEW: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../samples/mods/stealth-takedown/view_wasm"
+);
 const RACER: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../samples/mods/podracer/wasm"
@@ -82,6 +102,8 @@ fn with_modules(of: fn(&Modules) -> Checks) -> Checks {
             prices: built("bounty-prices", PRICES)?,
             relay: built("relay", RELAY)?,
             broker: built("broker", BROKER)?,
+            arbiter: built("arbiter", ARBITER)?,
+            warden: built("warden", WARDEN)?,
             economy: built("dynamic-economy", ECONOMY)?,
         })
     };
@@ -123,6 +145,39 @@ pub fn campaigns() -> Checks {
     checks.push(("the template of a script", script_template()));
     checks.push(("the template of a system", system_template()));
     checks
+}
+
+pub fn factions() -> Checks {
+    with_modules(session::faction_probes::probes)
+}
+
+/// The checks with a mod of native code come first.
+pub fn interactions() -> Checks {
+    let mut checks = sim::interact_probes::probes();
+    checks.extend(with_modules(session::interact_probes::probes));
+    checks.extend(takedowns());
+    checks
+}
+
+fn takedowns() -> Checks {
+    if let Err(why) = target_ready(Path::new(TAKEDOWN)) {
+        return vec![(
+            "the sample Stealth Takedowns",
+            Ok(format!("{why}: skipped")),
+        )];
+    }
+    let modules = || {
+        Ok(session::takedown_probes::Modules {
+            rules: built("stealth-takedown", TAKEDOWN)?,
+            view: built("stealth-takedown", TAKEDOWN_VIEW)?,
+        })
+    };
+    match modules() {
+        Ok(modules) => session::takedown_probes::probes(&modules, |level| {
+            level.with_combat_modes(combat_builtin::combat_modes())
+        }),
+        Err(why) => vec![("the sample Stealth Takedowns", Err(why))],
+    }
 }
 
 /// A mod that `kjk mod new` made. Its folder goes away with it.

@@ -15,6 +15,7 @@ use bevy_ecs::prelude::*;
 use sim_core::{Rebase, RigidXform};
 use sim_world::craft::CraftState;
 use sim_world::craft_history::CraftHistory;
+use sim_world::factions::Allegiances;
 use sim_world::{Clock, NextId, Undo};
 
 use super::history::History;
@@ -152,6 +153,8 @@ pub struct RewindPoint {
     instances: Instances,
     /// Without the campaign's half of the state.
     scripts: Scripts,
+    /// What the campaign's half has of this cell alone.
+    allegiances: Option<Arc<Allegiances>>,
     exact: Exact,
     beside: Beside,
     /// How many notices waited for the host.
@@ -167,9 +170,12 @@ impl SimWorld {
     /// it as it is now.
     pub(crate) fn rewind_point(&mut self, tick: u64, snapshot: Arc<Snapshot>) -> RewindPoint {
         let world = &mut self.world;
+        let known = &world.resource::<Scripts>().state.reputation;
+        let allegiances = known.allegiances.clone();
         let scripts = world.resource_mut::<Scripts>().without_campaign();
         RewindPoint {
             snapshot,
+            allegiances,
             instances: world.resource::<Module>().instances.clone(),
             scripts,
             exact: Exact::of(world),
@@ -202,6 +208,10 @@ impl SimWorld {
         let mut scripts = point.scripts;
         let (_, cell) = std::mem::take(&mut scripts.state).split_campaign_cell();
         scripts.state = State::join_campaign_cell(had.clone(), cell);
+        if point.allegiances.is_some() {
+            let known = scripts.state.reputation.with_allegiances(point.allegiances);
+            scripts.state.reputation = Arc::new(known);
+        }
         scripts.report = report;
         point.exact.put_into(&mut self.world);
         point.beside.put_into(&mut self.world);

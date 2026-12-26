@@ -6130,6 +6130,7 @@ impl Cast {
                         level,
                         objects.get_or_init(|| Instances::in_snapshot(level, newest)),
                         entity,
+                        None,
                     );
                 let free = talk_look.is_none()
                     && !in_talk

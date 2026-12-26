@@ -42,6 +42,8 @@ combat_rtwp_types.workspace = true
 console = { workspace = true, optional = true }
 commands = { workspace = true, features = ["probes"] }
 collision_odyssey = { workspace = true, features = ["probes"] }
+faction_api.workspace = true
+faction_builtin.workspace = true
 fmt_ja.workspace = true
 fmt_odyssey.workspace = true
 odyssey_mdl.workspace = true

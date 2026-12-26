@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use mod_abi::view::{ViewFrameInfo, ViewScreenPoint, screen_flags};
+use mod_abi::view::{ViewEntity, ViewFrameInfo, ViewScreenPoint, screen_flags};
 use mod_abi::view_vehicle::CraftCamera;
 use mod_abi::wasm::{RPC_ERR_CYCLE, RPC_ERR_DEPTH_LIMIT, RPC_ERR_UNKNOWN_SERVICE};
 use sim::events::ModCost;
@@ -33,6 +33,10 @@ pub struct Modules {
     pub relay: PathBuf,
     /// The test guest `broker` (`crates/wasm_host/guests/broker`).
     pub broker: PathBuf,
+    /// The test guest `arbiter` (`crates/wasm_host/guests/arbiter`).
+    pub arbiter: PathBuf,
+    /// The test guest `warden` (`crates/wasm_host/guests/warden`).
+    pub warden: PathBuf,
     /// The module of the sample Dynamic Economy.
     pub economy: PathBuf,
 }
@@ -129,26 +133,27 @@ impl Screen {
     /// Draws a frame. A place in the area is drawn at its first two numbers, and everything is in
     /// front of the camera.
     pub fn draw(&mut self, snapshot: &sim::Snapshot, shown: Shown) -> Result<(), String> {
-        let mut input = wasm_host::ViewFrameInput {
-            sim_tick: snapshot.tick,
-            info: ViewFrameInfo {
-                view_ms: snapshot.time_ms,
-                dt_secs: 1.0 / 60.0,
-                ..Default::default()
-            },
-            projector: Some(Arc::new(|at: [f32; 3]| {
-                Some(ViewScreenPoint {
-                    x: at[0],
-                    y: at[1],
-                    depth: 1.0,
-                    flags: screen_flags::IN_FRONT,
-                    ..Default::default()
-                })
-            })),
-            ..Default::default()
-        };
+        let mut input = frame_of(snapshot);
         shown.add_rows(&mut input.components, snapshot);
         input.vehicles = Some(Arc::new(shown));
+        self.read(input)
+    }
+
+    /// Draws a frame with these characters. The player's character is `own`.
+    pub fn draw_characters(
+        &mut self,
+        snapshot: &sim::Snapshot,
+        own: SimId,
+        characters: Vec<ViewEntity>,
+    ) -> Result<(), String> {
+        let mut input = frame_of(snapshot);
+        input.info.own_entity = own.0;
+        input.info.entity_count = characters.len() as u32;
+        input.entities = characters;
+        self.read(input)
+    }
+
+    fn read(&mut self, input: wasm_host::ViewFrameInput) -> Result<(), String> {
         let output = match self.guest.step(Arc::new(input)) {
             wasm_host::ViewStepResult::Ok(output) => output,
             wasm_host::ViewStepResult::Fault(fault) => return Err(fault.to_string()),
@@ -166,6 +171,28 @@ impl Screen {
     /// What the module wrote to `key` the last time.
     pub fn key(&self, key: &str) -> &str {
         self.keys.get(key).map_or("", String::as_str)
+    }
+}
+
+/// A frame of `snapshot` without anybody in it.
+fn frame_of(snapshot: &sim::Snapshot) -> wasm_host::ViewFrameInput {
+    wasm_host::ViewFrameInput {
+        sim_tick: snapshot.tick,
+        info: ViewFrameInfo {
+            view_ms: snapshot.time_ms,
+            dt_secs: 1.0 / 60.0,
+            ..Default::default()
+        },
+        projector: Some(Arc::new(|at: [f32; 3]| {
+            Some(ViewScreenPoint {
+                x: at[0],
+                y: at[1],
+                depth: 1.0,
+                flags: screen_flags::IN_FRONT,
+                ..Default::default()
+            })
+        })),
+        ..Default::default()
     }
 }
 

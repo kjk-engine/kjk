@@ -98,7 +98,7 @@ pub(super) fn fire(
                 )
             }),
     )
-    .with_boardings(&reputation.0.boardings);
+    .with_rivals(&reputation.0);
     let mut bashable = None;
     let mut actors: Vec<_> = actors.iter_mut().collect();
     actors.sort_by_key(|(id, avatar, ..)| (avatar.is_none(), avatar.map(|a| a.0), id.0));
@@ -386,7 +386,7 @@ pub(super) fn fly(
                 )
             }),
     )
-    .with_boardings(&reputation.0.boardings);
+    .with_rivals(&reputation.0);
     let mut actors: Vec<_> = actors.iter_mut().collect();
     actors.sort_by_key(|(id, ..)| id.0);
     let ids: Vec<SimId> = actors.iter().map(|(id, ..)| id.0).collect();

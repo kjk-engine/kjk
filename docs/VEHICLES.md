@@ -298,7 +298,8 @@ because it reads only the baked file.
 | `camera` | Where the camera is. `chase` is behind the vehicle and above it. `chase_low` is closer and lower. `turret` is behind the first turret of the seat, on the outside of the hull. A player who uses first person looks out from the seat. |
 | `crew` | The record of the kind `gunner` for the member of the crew who fires the turrets of the seat while nobody sits there. A companion in the seat fires like this gunner too. Without this field the turrets of an empty seat do not fire. |
 | `crew_skill` | A member of the ship's own crew without a body works in the seat while nobody sits there. The number is the skill of this crew member: the points of Repair of an engineer, and the points of Awareness of a gunner. A mod or a script can change it for one vehicle (`set_crew_skill`, `SetCrewSkill`). |
-| `locked`, `faction`, `check` | Limits on who can enter. For now a seat with one of them is shut for everybody. |
+| `faction`, `rank` | Only members of this faction can sit down in the seat. `faction` is the id of a record of the kind `faction`. `rank` is the name of the lowest rank that can sit there. Without `rank` every member can. A mod can put any character into the seat with the function `board`. |
+| `locked`, `check` | Limits on who can enter. For now a seat with one of them is shut for everybody. |
 
 The first seat in the order that has `flight` and somebody in it steers the
 vehicle. A copilot with `flight` thus takes over when the pilot leaves.
@@ -327,6 +328,7 @@ A hardpoint is a place for a part. These are its fields.
 | `at`, `turn_deg` | Where the hardpoint is, and which way it looks. |
 | `half` | Half the size of the part's box. A shot that hits this box damages the part. For a dock port and a ramp it is half the depth, the width and the height of the doorway. |
 | `door_at` | Only for a ramp. The middle of the doorway inside of the ship that leads to the ramp. |
+| `faction`, `rank` | Only for a dock port. Only a ship with a member of this faction in one of its seats can dock here. `rank` is the name of the lowest rank that is enough. Every ship can dock at a vehicle that is out of action. |
 | `breaches` | Only for a dock port. Whether it also docks at the `breach` hardpoints of other ships. |
 | `enter_at` | Only for an escape pod. Where a character inside of the ship stands to get into it. |
 | `group` | The group of guns that fire together. It is 0 when the record does not say. |

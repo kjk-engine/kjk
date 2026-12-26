@@ -868,7 +868,7 @@ fn tsl_patch_option_affects_sim(
 }
 
 /// The hook functions a WASM mod may export, as `[wasm.hooks]` names them.
-pub const WASM_HOOKS: [&str; 30] = [
+pub const WASM_HOOKS: [&str; 31] = [
     mod_abi::wasm::EXPORT_DAMAGE,
     mod_abi::wasm::EXPORT_STATUS,
     mod_abi::wasm::EXPORT_POWER,
@@ -899,6 +899,7 @@ pub const WASM_HOOKS: [&str; 30] = [
     mod_abi::providers::EXPORT_SPACE_TRADE,
     mod_abi::providers::EXPORT_SPACE_ENCOUNTER,
     mod_abi::providers::EXPORT_SPACE_GENERATE,
+    mod_abi::interact::EXPORT_ACTOR_TICK,
 ];
 
 /// Declared type of a mod setting (`[settings.<key>]`, PR 5.2).
@@ -2078,8 +2079,9 @@ impl ModManifest {
             &provides,
         )?;
 
+        let names: Vec<&str> = components.iter().map(|own| own.id.as_str()).collect();
         let campaign =
-            crate::campaign::CampaignSections::of(&doc, wasm.as_ref(), scripts.is_some())?;
+            crate::campaign::CampaignSections::of(&doc, wasm.as_ref(), scripts.is_some(), &names)?;
         let schema_version = schema_version.max(campaign.schema_version());
         let vehicle = crate::vehicle::VehicleSections::of(&doc, wasm.as_ref())?;
         let space = crate::space::SpaceSections::of(&doc, wasm.as_ref())?;
@@ -2608,6 +2610,7 @@ fn wasm_section(item: &Item) -> Result<WasmSection, String> {
             "module"
                 | "hooks"
                 | "system"
+                | "actors"
                 | "rules"
                 | "rows"
                 | "motion_require_feat"

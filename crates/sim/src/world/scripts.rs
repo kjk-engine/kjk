@@ -66,7 +66,7 @@ use crate::combat::idle::Acting;
 use crate::combat::mind;
 use crate::combat::{Sheath, Sheet};
 use crate::math::{self, Vec3, scale};
-use crate::module::{ObjectKind, Senses};
+use crate::module::{ObjectKind, Senses, Side};
 use crate::script::actions::{Goal, Intent};
 use crate::script::dialogue::{Answer, Pick};
 use crate::script::{
@@ -572,12 +572,16 @@ fn kill_xp(
             }
             None => return None,
         };
+        let standing = view.module.repute.with(&state.reputation);
+        let side = |id: ObjectId, faction, party| Side {
+            id: id.0,
+            faction,
+            party,
+        };
+        let is_enemy = standing.hostile(character.faction, faction);
+        let own = side(view.first_main_character(&state.party), faction, true);
         if character.party
-            || !view
-                .module
-                .repute
-                .with(&state.reputation)
-                .hostile(character.faction, faction)
+            || !standing.are_enemies(side(dead, character.faction, false), own, is_enemy)
         {
             return None;
         }
@@ -921,7 +925,15 @@ pub(super) fn scripts(
             .cloned();
         // A door's or placeable's as blows left them (`world::objects`).
         let hp = fighter
-            .map(|(fighter, sheet, _)| (fighter.whole_hp(), i32::from(sheet.max_hp)))
+            .map(|(fighter, sheet, _)| {
+                // For scripts an unconscious character is like a fallen member of the party.
+                let hp = if fighter.unconscious() {
+                    0
+                } else {
+                    fighter.whole_hp()
+                };
+                (hp, i32::from(sheet.max_hp))
+            })
             .or_else(|| {
                 object
                     .zip(data)
@@ -960,15 +972,15 @@ pub(super) fn scripts(
                 }),
             airborne: player.is_some_and(|player| player.0.ground.is_none()),
             held_still: fighter.pain_until > now
-                || fighter.grapple.is_some()
+                || fighter.is_held()
                 || player.is_some_and(|player| {
                     player.0.flags & crate::motion::motion_flags::KNOCKBACK_HOLD != 0
                         || modes.ground_nav() && slide::helpless(&player.0, fighter)
                 }),
             struck: fighter.last_attacker.map(|(by, at)| (ObjectId(by.0), at)),
-            downed: fighter.downed(),
+            downed: fighter.downed() || fighter.unconscious(),
             debilitated: fighter.force.stunned(now) || fighter.force.confused_until > now,
-            grappled: fighter.grapple.is_some(),
+            grappled: fighter.is_held(),
             fp: fighter.fp,
             feats: sheet.feats,
             // Ended effects are gone, as the executable drops them: their
@@ -1014,10 +1026,11 @@ pub(super) fn scripts(
                 id: sim,
                 creature: object.is_some(),
                 hp: fighter.hp,
-                alive: fighter.alive(),
+                // Nobody dies by becoming unconscious.
+                alive: fighter.alive() || fighter.unconscious(),
                 dead: fighter.dead(),
                 in_combat: fighter.combat_until > now,
-                grappled: fighter.grapple.is_some(),
+                grappled: fighter.is_held(),
                 attacker: fighter.last_attacker.map(|(by, at)| (by.0, at)),
                 using_item: fighter.pack.using.is_some() && fighter.pack.ordered,
             });
@@ -2607,7 +2620,7 @@ fn passes_on(
     let acting = super::lent(table).map(|body| body.0).or(switched).or(own)?;
     if !fighters
         .get(&acting)
-        .is_some_and(|fighter| fighter.downed())
+        .is_some_and(|fighter| fighter.downed() || fighter.unconscious())
     {
         return None;
     }

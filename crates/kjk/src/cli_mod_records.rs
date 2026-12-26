@@ -1,4 +1,4 @@
-//! The records of new content, such as vehicles and star systems, for the
+//! The records of new content, such as vehicles, star systems and factions, for the
 //! commands of `kjk mod`: their check and the schema that editors read.
 
 use std::collections::BTreeSet;
@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use record::{
     ContentFiles, ContentRecords, ModManifest, ModSource, RECORD_SCHEMA, RecordPatch,
-    collect_rec_files, list_problems, mod_files_in, parse_record_file,
+    RecordProblem, collect_rec_files, list_problems, mod_files_in, parse_record_file,
 };
 use record_types::{Shape, listed};
 use serde_json::{Map, Value, json};
@@ -24,6 +24,7 @@ fn kinds() -> Vec<(&'static str, Shape)> {
     vehicles
         .into_iter()
         .chain(space_api::records::schemas())
+        .chain(faction_api::records::schemas())
         .collect()
 }
 
@@ -189,6 +190,13 @@ pub(crate) fn check(
     let records = with(game, &content, files)?;
     let vehicles = vehicles(&records, plugins)?;
     let universe = universe(&records, &vehicles, plugins)?;
+    let factions =
+        faction_builtin::catalog(&records).map_err(|problems| list_problems(&problems))?;
+    let unknown = vehicles.unknown_factions(|faction, rank| factions.has(faction, rank));
+    if !unknown.is_empty() {
+        let problems = (unknown.into_iter()).map(|error| RecordProblem::new(&records, error));
+        return Err(list_problems(&problems.collect::<Vec<_>>()));
+    }
     for cost in &plugins.vehicles.costs {
         let faults = cost.meter.read().faults;
         if faults > 0 {
@@ -306,7 +314,7 @@ fn file_schema() -> Value {
     }
     json!({
         "$schema": "http://json-schema.org/draft-07/schema#",
-        "title": "Records of vehicles and star systems for kjk",
+        "title": "Records of vehicles, star systems and factions for kjk",
         "anyOf": [
             one,
             {

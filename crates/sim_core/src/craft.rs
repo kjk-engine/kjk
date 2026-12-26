@@ -157,13 +157,14 @@ pub trait PlanHook: Send + Sync {
     ) -> Result<(), String>;
 }
 
-/// What the hooks of a mod for vehicles missed, and what went wrong with them. It is for the log
+/// What the hooks of a mod for vehicles or for characters missed, and what went wrong with them. It is for the log
 /// and for the view of the mods' costs, so it is in no snapshot and in no save.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct CraftTally {
     /// What had to be left out because it was too much for one tick: turns of parts and of
     /// pilots ([`MOST_FUEL_OF_CRAFTS`]), hits ([`MOST_FUEL_OF_HITS`]), looks of sensors, and
-    /// crafts in a large battle.
+    /// crafts in a large battle. For characters it counts those that were left out in a tick
+    /// (`crate::interact::MOST_FUEL_OF_ACTORS`).
     pub missed: u64,
     /// The calls that failed. Everything that such a call did was undone.
     pub faults: u64,

@@ -1263,5 +1263,61 @@ fn mods() -> crate::script::mods::ModCampaign {
             },
         )]
         .into(),
+        factions: std::sync::Arc::new(factions()),
+    }
+}
+
+/// Everything that the campaign can know about factions.
+fn factions() -> crate::script::factions::FactionLedger {
+    use crate::script::factions::{FactionLedger, Mark, NewFaction, Running, pair};
+    use sim_core::campaign::Owner;
+    use sim_core::faction::{Agreement, AgreementKind, Ends, Membership, Reputation};
+    let guild = sim_core::InternId::of("fixture-mod:faction/guild");
+    let wolves = sim_core::InternId::of("fixture-mod:faction/wolves");
+    let (own, other) = (Owner::Holder(crate::SimId(1)), Owner::Group(2));
+    let duel = Running {
+        mod_id: "fixture-mod".to_string(),
+        agreement: Agreement {
+            number: 5,
+            kind: AgreementKind::Duel,
+            sides: [own, other],
+            ends: Ends {
+                seconds: Some(60),
+                distance_mm: Some(30_000),
+                health_percent: Some(20),
+            },
+        },
+        until_ms: Some(3_700_000),
+    };
+    let reputation = Reputation {
+        fame: 300,
+        infamy: 40,
+    };
+    let member = Membership {
+        faction: guild,
+        rank: 2,
+    };
+    let made = NewFaction {
+        name: "fixture-mod:faction/wolves".to_string(),
+        title: "Wolves".to_string(),
+        like: guild,
+        mod_id: "fixture-mod".to_string(),
+    };
+    let mark = Mark {
+        until_ms: 90_000,
+        faction: 5,
+        group: Some(2),
+    };
+    FactionLedger {
+        reputations: [((own, guild), reputation)].into(),
+        faded_day: 3,
+        relations: [(pair(guild, wolves), -700)].into(),
+        members: [(1, vec![member])].into(),
+        wanted: [((other, wolves), 250)].into(),
+        agreements: [(4, duel)].into(),
+        next_agreement: 5,
+        groups: [(1, 2)].into(),
+        made: [(wolves, made)].into(),
+        marks: [((1, 2), mark)].into(),
     }
 }

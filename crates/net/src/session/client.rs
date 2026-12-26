@@ -3147,6 +3147,8 @@ fn fighter_predict_eq(a: &sim::combat::Fighter, b: &sim::combat::Fighter) -> boo
         && effects_predict_eq(&a.effects, &b.effects)
         && a.acting == b.acting
         && a.fallen == b.fallen
+        && a.faint == b.faint
+        && a.lock == b.lock
         && a.covert == b.covert
         && a.sheath == b.sheath
         && a.mind.driver == b.mind.driver

@@ -24,7 +24,7 @@ use crate::bridge::{
 use crate::limits::MAX_ARRAY_SIZE;
 use crate::module::ScriptCaps;
 
-type Answer<T> = Result<T, Box<EvalAltResult>>;
+pub(crate) type Answer<T> = Result<T, Box<EvalAltResult>>;
 
 fn require_tables(fn_name: &str) -> Answer<()> {
     require_cap(
@@ -275,16 +275,16 @@ fn register_vehicles(engine: &mut Engine) {
     });
 }
 
-fn maybe(number: Option<u32>) -> Dynamic {
+pub(crate) fn maybe(number: Option<u32>) -> Dynamic {
     number.map_or(Dynamic::UNIT, |number| Dynamic::from(i64::from(number)))
 }
 
 /// What `read` finds in the campaign.
-fn campaign<R>(read: impl FnOnce(&dyn Campaign) -> R) -> Answer<R> {
+pub(crate) fn campaign<R>(read: impl FnOnce(&dyn Campaign) -> R) -> Answer<R> {
     with_cx_ref(|cx| cx.campaign().map(read))?.map_err(rhai_err)
 }
 
-fn ask(request: Request) -> Answer<()> {
+pub(crate) fn ask(request: Request) -> Answer<()> {
     with_cx_mut(|cx| {
         // A hook that cannot see the campaign cannot change it either.
         cx.campaign()?;
@@ -384,7 +384,7 @@ fn table_scan(
 }
 
 /// `rows` for a script, which pays for each field of them.
-fn paid(rows: Array) -> Answer<Array> {
+pub(crate) fn paid(rows: Array) -> Answer<Array> {
     charge(rows.iter().map(fields_of).sum())?;
     Ok(rows)
 }
@@ -393,7 +393,7 @@ fn fields_of(row: &Dynamic) -> usize {
     row.read_lock::<Map>().map_or(1, |row| row.len())
 }
 
-fn owner_of(owner: &Dynamic) -> Answer<Owner> {
+pub(crate) fn owner_of(owner: &Dynamic) -> Answer<Owner> {
     if let Ok(id) = owner.as_int() {
         return Ok(Owner::Holder(SimId(u32_arg(id, "an owner")?)));
     }
@@ -546,15 +546,15 @@ fn craft_arg(craft: i64) -> Answer<SimId> {
 }
 
 /// A map of a script. All of its values are made with the functions below.
-fn row<const N: usize>(fields: [(&str, Dynamic); N]) -> Dynamic {
+pub(crate) fn row<const N: usize>(fields: [(&str, Dynamic); N]) -> Dynamic {
     Dynamic::from_map(fields.map(|(name, value)| (name.into(), value)).into())
 }
 
-fn whole(number: impl Into<i64>) -> Dynamic {
+pub(crate) fn whole(number: impl Into<i64>) -> Dynamic {
     Dynamic::from(number.into())
 }
 
-fn decimal(number: f32) -> Dynamic {
+pub(crate) fn decimal(number: f32) -> Dynamic {
     Dynamic::from(f32::from_bits(canon_f32(number)))
 }
 
@@ -568,7 +568,7 @@ fn name_or_unit(crafts: &dyn Crafts, number: u64) -> Dynamic {
     crafts.name(number).map_or(Dynamic::UNIT, Dynamic::from)
 }
 
-fn has(state: u32, bit: u32) -> Dynamic {
+pub(crate) fn has(state: u32, bit: u32) -> Dynamic {
     Dynamic::from(state & bit != 0)
 }
 
@@ -764,7 +764,7 @@ fn named(name: &str) -> InternId {
 }
 
 /// A whole number or a decimal one.
-fn number(value: &Dynamic, name: &str) -> Answer<f32> {
+pub(crate) fn number(value: &Dynamic, name: &str) -> Answer<f32> {
     let whole = value.as_int().map(|whole| whole as f32);
     (whole.or_else(|_| value.as_float())).map_err(|_| rhai_err(format!("{name} is no number")))
 }
@@ -797,12 +797,12 @@ fn order_craft(craft: i64, name: &str, target: Option<SimId>, at: Option<[f32; 3
     })
 }
 
-/// What a script describes that it wants to create.
-struct Described(Map);
+/// What a script describes that it wants.
+pub(crate) struct Described(Map);
 
 impl Described {
     /// `what` is the new thing with its article, and `names` are the values that it can have.
-    fn new(new: Map, what: &str, names: &[&str]) -> Answer<Self> {
+    pub(crate) fn new(new: Map, what: &str, names: &[&str]) -> Answer<Self> {
         if let Some(other) = new.keys().find(|key| !names.contains(&key.as_str())) {
             let names = names.join(", ");
             return Err(rhai_err(format!(
@@ -812,8 +812,21 @@ impl Described {
         Ok(Self(new))
     }
 
+    pub(crate) fn has(&self, name: &str) -> bool {
+        self.0.contains_key(name)
+    }
+
+    /// An empty list stands for a value that is not there.
+    pub(crate) fn list(&self, name: &str) -> Answer<Array> {
+        let Some(value) = self.0.get(name) else {
+            return Ok(Array::new());
+        };
+        let list = value.clone().into_array();
+        list.map_err(|_| rhai_err(format!("{name} is no list")))
+    }
+
     /// An empty text stands for a value that is not there.
-    fn text(&self, name: &str) -> Answer<String> {
+    pub(crate) fn text(&self, name: &str) -> Answer<String> {
         let Some(value) = self.0.get(name) else {
             return Ok(String::new());
         };
@@ -822,11 +835,11 @@ impl Described {
         Ok(text.to_string())
     }
 
-    fn decimal(&self, name: &str) -> Answer<f32> {
+    pub(crate) fn decimal(&self, name: &str) -> Answer<f32> {
         (self.0.get(name)).map_or(Ok(0.0), |value| number(value, name))
     }
 
-    fn whole(&self, name: &str) -> Answer<u32> {
+    pub(crate) fn whole(&self, name: &str) -> Answer<u32> {
         let value = self.0.get(name).map_or(Ok(0), |value| value.as_int());
         let value = value.map_err(|_| rhai_err(format!("{name} is no whole number")))?;
         u32_arg(value, name)

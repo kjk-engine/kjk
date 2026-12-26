@@ -8,6 +8,7 @@
 
 use std::mem::{offset_of, size_of};
 
+use mod_abi::interact::{ActorRow, ActorsCtx};
 use mod_abi::pilots::{
     ChoiceRow, ChoicesCtx, GuideRow, GuideWay, GuidesCtx, GunnerRow, GunnersCtx, Plan, PlanRow,
     PlansCtx, PreyRow,
@@ -842,6 +843,20 @@ flat!(put PartsCtx {
     rows,
     reserved
 });
+flat!(put ActorsCtx {
+    now_ms,
+    tick,
+    rows,
+    dt_ms
+});
+
+flat!(put ActorRow {
+    who,
+    component,
+    state,
+    reserved
+});
+
 flat!(put PartRow {
     instance,
     part,

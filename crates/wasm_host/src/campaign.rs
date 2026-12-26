@@ -190,7 +190,10 @@ fn tables(linker: &mut Linker<Limits>) -> wasmtime::Result<()> {
 }
 
 /// What `read` finds in the campaign.
-fn campaign<R>(caller: &mut C<'_>, read: impl FnOnce(&dyn Campaign) -> R) -> Result<R, i32> {
+pub(crate) fn campaign<R>(
+    caller: &mut C<'_>,
+    read: impl FnOnce(&dyn Campaign) -> R,
+) -> Result<R, i32> {
     with_cx(caller, |cx| cx.campaign().map(read).ok())
         .flatten()
         .ok_or(SIM_ERR_UNAVAILABLE)
@@ -211,7 +214,7 @@ pub(crate) fn ask(caller: &mut C<'_>, request: Request) -> Result<i32, i32> {
     Ok(0)
 }
 
-fn owner(kind: i32, which: i64) -> Result<Owner, i32> {
+pub(crate) fn owner(kind: i32, which: i64) -> Result<Owner, i32> {
     let owner = mod_abi::campaign::Owner::of_numbers(kind as u32, which as u64);
     owner.map(Owner::from).ok_or(SIM_ERR_INVALID_CMD)
 }

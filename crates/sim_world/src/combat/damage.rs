@@ -606,9 +606,28 @@ pub struct PreResolved {
     pub shield_drain: u16,
     pub first_attack: bool,
     pub off_hand: bool,
+    /// Nobody raises an alarm because of the blow.
+    pub silent: bool,
+    /// The blow is meant for exactly this target, so it hurts a neutral character too.
+    pub aimed: bool,
 }
 
 impl Source {
+    /// Whether nobody raises an alarm because of the blow.
+    pub fn is_silent(&self) -> bool {
+        matches!(self, Source::PreResolved(blow) if blow.silent)
+    }
+
+    /// How the attacker stands to the target for this blow. A mod can mean exactly this target.
+    pub fn relation(&self, relation: Relation) -> Relation {
+        match (self, relation) {
+            (Source::PreResolved(blow), Relation::Outsider { aimed }) => Relation::Outsider {
+                aimed: aimed || blow.aimed,
+            },
+            _ => relation,
+        }
+    }
+
     #[inline]
     pub fn is_weapon_like(&self) -> bool {
         match self {

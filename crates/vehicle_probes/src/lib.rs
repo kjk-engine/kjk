@@ -33,6 +33,7 @@ mod keys;
 pub mod landing;
 pub mod large_battles;
 pub mod matchups;
+pub mod members;
 pub mod missiles;
 #[cfg(feature = "mods")]
 pub mod mods;

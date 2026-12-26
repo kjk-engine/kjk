@@ -29,7 +29,7 @@ use crate::module::{ObjectData, ObjectKind, Placement};
 use crate::notice::Notice;
 use crate::probe::{Checks, check};
 use crate::script::mods::{HELD, refusals};
-use crate::{CellFrame, Guests, Level, Snapshot, StepReason, TickInput, Universe, WorldConfig};
+use crate::{CellFrame, Level, Snapshot, StepReason, TickInput, Universe, WorldConfig};
 
 pub fn probes() -> Checks {
     vec![
@@ -231,13 +231,67 @@ impl Game {
         Self::of_mods(seats, Arc::default(), mods)
     }
 
-    fn of_mods(seats: u8, desk: Arc<Desk>, mods: Arc<dyn ModHooks>) -> Result<Self, String> {
-        let level = shop()?.with_mods(Some(mods));
+    /// [`Self::asking`] with hooks that `change` adds something to.
+    pub fn hooked(
+        seats: u8,
+        change: impl Fn(&mut Hooks) + Send + Sync + 'static,
+    ) -> Result<Self, String> {
+        let desk = Arc::new(Desk::default());
+        let of = Arc::clone(&desk);
+        let hooks = move || {
+            let mut hooks = asking(&of, SessionRules::default());
+            change(&mut hooks);
+            hooks
+        };
+        Self::with(seats, desk, Arc::new(hooks))
+    }
+
+    /// [`Self::with_mods`] in a level that `on` changes before the game begins.
+    pub fn with_mods_on(
+        seats: u8,
+        mods: Arc<dyn ModHooks>,
+        on: impl FnOnce(Level) -> Level,
+    ) -> Result<Self, String> {
         let config = WorldConfig {
             seats,
-            guests: Guests::Avatars,
             ..WorldConfig::one_seat()
         };
+        Self::with_mods_in(config, mods, on)
+    }
+
+    /// [`Self::with_mods_on`] in a world with this configuration.
+    pub fn with_mods_in(
+        config: WorldConfig,
+        mods: Arc<dyn ModHooks>,
+        on: impl FnOnce(Level) -> Level,
+    ) -> Result<Self, String> {
+        Self::of_level(config, Arc::default(), on(shop()?.with_mods(Some(mods))))
+    }
+
+    fn of_mods(seats: u8, desk: Arc<Desk>, mods: Arc<dyn ModHooks>) -> Result<Self, String> {
+        let config = WorldConfig {
+            seats,
+            ..WorldConfig::one_seat()
+        };
+        Self::of_level(config, desk, shop()?.with_mods(Some(mods)))
+    }
+
+    /// A game whose mod is the check itself. The check asks for changes ([`Self::ask`]) and
+    /// reads what the mod heard ([`Self::heard`]). `on` changes the level before the game begins.
+    pub fn asking(
+        config: WorldConfig,
+        session: SessionRules,
+        on: impl FnOnce(Level) -> Level,
+    ) -> Result<Self, String> {
+        let desk = Arc::new(Desk::default());
+        let of = Arc::clone(&desk);
+        let hooks: MakesHooks = Arc::new(move || asking(&of, session));
+        let level = on(shop()?).with_mods(Some(Arc::new(Profile(hooks))));
+        Self::of_level(config, desk, level)
+    }
+
+    fn of_level(config: WorldConfig, desk: Arc<Desk>, level: Level) -> Result<Self, String> {
+        let seats = config.seats;
         let mut world = SimWorld::new(config, level.clone()).map_err(|why| why.to_string())?;
         let mut state = world.script_state().clone();
         state.gold = 1_000;
@@ -279,11 +333,31 @@ impl Game {
         Ok(game)
     }
 
+    /// The mod of [`Self::asking`] asks for this in its next run.
+    pub fn ask(&self, request: Request) {
+        self.desk.ask(request);
+    }
+
+    /// The events that the mod of [`Self::asking`] heard since the last call: the topic and the
+    /// facts of each.
+    pub fn heard(&self) -> Vec<(String, String)> {
+        self.desk.heard()
+    }
+
     pub fn step<const N: usize>(&mut self, actions: [(u8, Action); N]) {
+        self.step_with(actions, |_| Command::default());
+    }
+
+    /// A step in which the player of each seat gives the command that `command` says.
+    pub fn step_with<const N: usize>(
+        &mut self,
+        actions: [(u8, Action); N],
+        command: impl Fn(u8) -> Command,
+    ) {
         self.tick += 1;
         let mut input = TickInput::default();
         for seat in 0..self.seats {
-            input.insert(Seat(seat), Command::default());
+            input.insert(Seat(seat), command(seat));
         }
         for (seat, action) in actions {
             input.act(Seat(seat), action);
@@ -406,7 +480,7 @@ impl Game {
         Ok(())
     }
 
-    fn saved(&self) -> Result<crate::Save, String> {
+    pub fn saved(&self) -> Result<crate::Save, String> {
         let save = crate::Save {
             hz: crate::TICK_HZ,
             level: self.world.level().id(),

@@ -102,7 +102,7 @@ pub fn fly(
                 )
             }),
     )
-    .with_boardings(&reputation.0.boardings);
+    .with_rivals(&reputation.0);
     let mut actors: Vec<_> = actors.iter_mut().collect();
     actors.sort_by_key(|(id, ..)| id.0);
     let origins: Vec<(SimId, [f32; 3])> = actors

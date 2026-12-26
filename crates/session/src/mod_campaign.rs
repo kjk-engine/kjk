@@ -3,9 +3,10 @@
 
 use std::collections::BTreeMap;
 
-use record::{SystemSection, TableKey, TableValue};
+use record::{BetweenGroups, ReputationOwner, SystemSection, TableKey, TableValue};
 use sim::hooks::ModEncounter;
-use sim_core::campaign::SessionRules;
+use sim_core::campaign::{Belonging, SessionRules};
+use sim_core::faction::Regard;
 use sim_core::tables::{KeyKind, RowSize, TableSpec, check_specs};
 
 /// What the mods of a profile declare for the campaign.
@@ -13,6 +14,8 @@ use sim_core::tables::{KeyKind, RowSize, TableSpec, check_specs};
 pub struct Campaign {
     /// `[wasm.system]` of each mod, by its `sim_mod_index`.
     pub systems: BTreeMap<u32, SystemSection>,
+    /// The components of `[wasm.actors]` of each mod, by its `sim_mod_index`.
+    pub actors: BTreeMap<u32, Vec<u16>>,
     /// In the load order of the mods.
     pub tables: Vec<TableSpec>,
     /// In the load order of the mods.
@@ -32,6 +35,9 @@ impl Campaign {
         let (id, sections) = (&manifest.id, &manifest.campaign);
         if let Some(system) = &sections.system {
             self.systems.insert(load_index, system.clone());
+        }
+        if !sections.actors.is_empty() {
+            self.actors.insert(load_index, sections.actors.clone());
         }
         let tables = sections.tables.iter().map(|table| TableSpec {
             mod_id: id.clone(),
@@ -66,6 +72,17 @@ impl Campaign {
             own_credits: session.own_credits,
             approval_ms: session.trade_approval_s.map(|seconds| seconds * 1000),
             fixed_clock: session.fixed_clock,
+            reputation: match session.reputation {
+                ReputationOwner::Group => Belonging::Group,
+                ReputationOwner::Character => Belonging::Character,
+                ReputationOwner::World => Belonging::World,
+            },
+            players: match session.players {
+                BetweenGroups::Friends => Regard::Friend,
+                BetweenGroups::Neutral => Regard::Neutral,
+                BetweenGroups::Enemies => Regard::Enemy,
+            },
+            attack_mark_ms: session.attack_mark_s.map(|seconds| seconds * 1000),
         };
         self.session = Some((id.clone(), rules));
         Ok(())
@@ -87,6 +104,7 @@ impl Campaign {
 
     pub(crate) fn is_empty(&self) -> bool {
         self.systems.is_empty()
+            && self.actors.is_empty()
             && self.tables.is_empty()
             && self.encounters.is_empty()
             && self.session.is_none()
@@ -105,6 +123,9 @@ impl Campaign {
             let numbers = format!("{index} {flags:?}");
             line(&["system", &numbers, &system.cadence]);
         }
+        for (index, components) in &self.actors {
+            line(&["actors", &format!("{index} {components:?}")]);
+        }
         for table in &self.tables {
             let form = format!("{:?} {:?} {}", table.key, table.value, table.max_rows);
             line(&["table", &table.mod_id, &table.name, &form]);
@@ -120,6 +141,12 @@ impl Campaign {
             let approval = rules.approval_ms.map_or(0, u64::from);
             let flags = [rules.own_credits, rules.fixed_clock].map(u8::from);
             line(&["session", id, &format!("{approval} {flags:?}")]);
+            // The hash of a profile without these rules stays the same.
+            let own = (rules.reputation, rules.players, rules.attack_mark_ms);
+            let none = SessionRules::default();
+            if own != (none.reputation, none.players, none.attack_mark_ms) {
+                line(&["factions", &format!("{own:?}")]);
+            }
         }
     }
 }

@@ -61,6 +61,9 @@ pub struct Level {
     /// (`with_vehicles`). It is not in the digest of the level, for the same
     /// reason as `mods`.
     pub(super) vehicles: Arc<vehicle_api::VehicleCatalog>,
+    /// The records of the factions (`with_faction_records`). They are not in the digest of the
+    /// level, for the same reason as `mods`.
+    pub(super) faction_records: Arc<faction_api::FactionCatalog>,
     /// The star systems (`with_universe`). They are not in the digest of the
     /// level, for the same reason as `mods`.
     pub(super) universe: Arc<space_api::UniverseCatalog>,
@@ -207,6 +210,7 @@ impl Level {
             combat_modes: combat_api::CombatModeRegistry::new(),
             stage_plugins: None,
             vehicles: Arc::default(),
+            faction_records: Arc::default(),
             universe: Arc::default(),
             crafts: Arc::new([]),
             kind: CellKind::Module,
@@ -221,6 +225,20 @@ impl Level {
     /// This level with the vehicles in `vehicles`. A level has none otherwise.
     pub fn with_vehicles(self, vehicles: Arc<vehicle_api::VehicleCatalog>) -> Level {
         Level { vehicles, ..self }
+    }
+
+    /// This level with the records of the factions in `faction_records`. A level has none
+    /// otherwise, and mods can then change nothing about factions.
+    pub fn with_faction_records(self, faction_records: Arc<faction_api::FactionCatalog>) -> Level {
+        Level {
+            faction_records,
+            ..self
+        }
+    }
+
+    /// The records of the factions that worlds built in this level know.
+    pub fn faction_records(&self) -> &Arc<faction_api::FactionCatalog> {
+        &self.faction_records
     }
 
     /// This level with the star systems in `universe`. A level has none

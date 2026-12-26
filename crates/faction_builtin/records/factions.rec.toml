@@ -1,0 +1,44 @@
+# The factions of KOTOR and TSL. Each one stands for a row of the games' own table.
+schema = 1
+
+[[records]]
+record = "kjk.kotor:faction/player"
+[records.fields]
+name = "The players"
+game_faction = 0
+
+[[records]]
+record = "kjk.kotor:faction/hostile_1"
+[records.fields]
+name = "Hostile"
+game_faction = 1
+
+[[records]]
+record = "kjk.kotor:faction/friendly_1"
+[records.fields]
+name = "Friendly"
+game_faction = 2
+
+[[records]]
+record = "kjk.kotor:faction/hostile_2"
+[records.fields]
+name = "Hostile, second group"
+game_faction = 3
+
+[[records]]
+record = "kjk.kotor:faction/friendly_2"
+[records.fields]
+name = "Friendly, second group"
+game_faction = 4
+
+[[records]]
+record = "kjk.kotor:faction/neutral"
+[records.fields]
+name = "Neutral"
+game_faction = 5
+
+[[records]]
+record = "kjk.kotor:faction/insane"
+[records.fields]
+name = "Insane"
+game_faction = 6

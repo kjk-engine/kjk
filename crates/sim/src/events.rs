@@ -113,6 +113,8 @@ pub struct ModCost {
     pub system: sim_core::systems::SystemTally,
     /// The mod's hooks for vehicles.
     pub vehicles: sim_core::craft::CraftTally,
+    /// The mod's hook for the characters with one of its components.
+    pub characters: sim_core::craft::CraftTally,
 }
 
 /// Every event of the ticks since the host last took them (`SimWorld::keep_mod_events`),

@@ -2332,6 +2332,7 @@ pub fn engine() -> &'static sim::Engine {
     ENGINE.get_or_init(|| {
         let parts: &[Register] = &[
             combat_builtin::register,
+            faction_builtin::register,
             #[cfg(feature = "vehicles")]
             vehicle_builtin::register,
             #[cfg(feature = "space")]

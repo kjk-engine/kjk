@@ -133,9 +133,7 @@ pub(crate) fn by_hand(
         (Option<&PlayerSheet>, Option<&Object>),
     )>();
     (rows.iter(world))
-        .filter(|(.., fighting, on, _)| {
-            on.is_none() && fighting.0.alive() && fighting.0.grapple.is_none()
-        })
+        .filter(|(.., fighting, on, _)| on.is_none() && fighting.0.alive() && !fighting.0.is_held())
         .filter(|(who, avatar, ..)| {
             let seat = super::keyed_by(avatar.map(|avatar| avatar.0), who.0, lent);
             seat.is_some_and(|seat| holding.contains(&seat))

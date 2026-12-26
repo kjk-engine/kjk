@@ -154,8 +154,26 @@ pub trait FromRecord: Sized {
     fn shape() -> Shape;
 }
 
-/// The path of the field `name` in the table at `path`.
+/// The names on the way to the field at `path`, without their quotes ([`join`]).
+pub fn names(path: &str) -> Vec<&str> {
+    let mut is_quoted = false;
+    let parts = path.split(|letter| {
+        is_quoted ^= letter == '"';
+        letter == '.' && !is_quoted
+    });
+    parts.map(|name| name.trim_matches('"')).collect()
+}
+
+/// The path of the field `name` in the table at `path`. A name that is the id of a record, such as
+/// `my.mod:faction/guild`, stands in quotes as in TOML, because the id of a mod can have dots.
 pub fn join(path: &str, name: &str) -> String {
+    let quoted;
+    let name = if name.contains(':') {
+        quoted = format!("\"{name}\"");
+        &quoted
+    } else {
+        name
+    };
     if path.is_empty() {
         name.to_string()
     } else {

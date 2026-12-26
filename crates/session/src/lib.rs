@@ -22,7 +22,11 @@ pub mod codex;
 pub mod combat_mode;
 mod doors;
 pub mod encounters;
+#[cfg(feature = "probes")]
+pub mod faction_probes;
 pub mod imported;
+#[cfg(feature = "probes")]
+pub mod interact_probes;
 #[cfg(feature = "probes")]
 pub mod interop_probes;
 mod items;
@@ -50,6 +54,8 @@ pub mod recording_source;
 pub mod rows;
 mod sheets;
 mod sim_bounds;
+#[cfg(feature = "probes")]
+pub mod takedown_probes;
 pub mod view_rig;
 pub mod view_vehicles;
 pub mod workshop;

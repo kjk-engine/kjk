@@ -102,12 +102,18 @@ struct ActorSnap {
     manual_move: bool,
 }
 
+/// Whether the body of a creature is a model of a creature and no human one.
+pub(super) fn is_creature_model(facts: &ObjectData) -> bool {
+    facts.has_creature_model()
+}
+
 /// `SimActorSummary::life` and the flag for it.
 fn life_for_mods(life: Life) -> (u8, u32) {
     match life {
         Life::Alive => (0, actor_flags::ALIVE),
         Life::Dead => (1, actor_flags::DEAD),
         Life::Downed => (2, actor_flags::DOWNED),
+        Life::Unconscious => (3, actor_flags::UNCONSCIOUS),
     }
 }
 
@@ -147,9 +153,7 @@ impl ActorSnap {
                 faction,
                 party: in_party,
             };
-            let creature_model = facts.as_ref().is_some_and(|f| {
-                f.strike.is_some() || f.body.as_ref().is_some_and(|b| b.bulk.is_some())
-            });
+            let creature_model = facts.as_ref().is_some_and(|f| is_creature_model(f));
             // The seat whose commands move this body: the companion leading
             // the party answers to the leader's seat, and the leader's own
             // character then answers to none.
@@ -458,6 +462,7 @@ impl<'a> WorldSimV7Host<'a> {
             match snap.fighter.life {
                 Life::Alive => flags |= combatant_flags::ALIVE,
                 Life::Downed => flags |= combatant_flags::DOWNED,
+                Life::Unconscious => flags |= combatant_flags::UNCONSCIOUS,
                 Life::Dead => {}
             }
             if snap.fighter.combat_until > self.now || snap.fighter.target.is_some() {
@@ -816,6 +821,9 @@ impl SimV7Host for WorldSimV7Host<'_> {
         }
         if self.scripts_state.party.solo {
             af |= actor_flags::SOLO;
+        }
+        if f.lock.is_some() {
+            af |= actor_flags::HELD;
         }
         if f.pack
             .shield
@@ -2085,6 +2093,8 @@ fn exec_deal_combat_blow(
         shield_drain: if landed { c.shield_drain } else { 0 },
         first_attack: c.flags & blow_flags::FIRST_ATTACK != 0,
         off_hand: c.flags & blow_flags::OFF_HAND != 0,
+        silent: c.flags & blow_flags::SILENT != 0,
+        aimed: false,
     };
     world.resource_mut::<Hits>().0.push(Hit {
         attacker: SimId(c.attacker),
@@ -2271,7 +2281,7 @@ fn exec_start_cast_power(
             return;
         };
         let eff = effects::sheet_now_with_rules(caster_sheet, &f.0, now, &book);
-        let immob = f.0.force.stunned(now) || f.0.saber.floored() || f.0.grapple.is_some();
+        let immob = f.0.force.stunned(now) || f.0.saber.floored() || f.0.is_held();
         (f.0.alive(), immob, eff)
     };
     if !alive || immobilized {
@@ -2502,7 +2512,7 @@ fn finish_classic_cast(
             return;
         };
         let eff = effects::sheet_now_with_rules(caster_sheet, &f.0, now, &book);
-        let immob = f.0.force.stunned(now) || f.0.saber.floored() || f.0.grapple.is_some();
+        let immob = f.0.force.stunned(now) || f.0.saber.floored() || f.0.is_held();
         (f.0.alive(), immob, eff)
     };
     if !alive || immobilized {
@@ -2717,9 +2727,8 @@ fn tick_pending_classic_casts(world: &mut World, now: u64) {
             let Some(pending) = fighting.0.force.pending_cast else {
                 continue;
             };
-            let immob = fighting.0.force.stunned(now)
-                || fighting.0.saber.floored()
-                || fighting.0.grapple.is_some();
+            let immob =
+                fighting.0.force.stunned(now) || fighting.0.saber.floored() || fighting.0.is_held();
             if !fighting.0.alive() || immob {
                 fighting.0.force.pending_cast = None;
             } else if now >= pending.due_ms {
@@ -2965,7 +2974,7 @@ fn exec_lob_grenade(
         return;
     };
     let can_throw = world.get::<Fighting>(actor_ent).is_some_and(|f| {
-        f.0.alive() && !(f.0.force.stunned(now) || f.0.saber.floored() || f.0.grapple.is_some())
+        f.0.alive() && !(f.0.force.stunned(now) || f.0.saber.floored() || f.0.is_held())
     });
     // A grenade that could not be numbered stays with its holder.
     if !can_throw || !world.resource::<super::NextId>().any_left() {
@@ -3052,8 +3061,7 @@ fn exec_apply_item_use(
     };
     let can_use = world.get::<Fighting>(actor_ent).is_some_and(|f| {
         f.0.alive()
-            && (instant
-                || !(f.0.force.stunned(now) || f.0.saber.floored() || f.0.grapple.is_some()))
+            && (instant || !(f.0.force.stunned(now) || f.0.saber.floored() || f.0.is_held()))
     });
     if !can_use {
         return;
@@ -3705,7 +3713,7 @@ fn exec_switch_weapon_set(
     let Some(f) = world.get::<Fighting>(actor_ent) else {
         return;
     };
-    if !f.0.alive() || f.0.grapple.is_some() {
+    if !f.0.alive() || f.0.is_held() {
         return;
     }
     let in_combat = f.0.combat_until > now;

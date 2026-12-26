@@ -316,6 +316,15 @@ pub mod entity_flags {
     pub const HOSTILE: u32 = 1 << 3;
     pub const STEALTH: u32 = 1 << 4;
     pub const TARGETABLE: u32 = 1 << 5;
+    /// It lies unconscious (`kjk.interact@1`). It is neither `ALIVE` nor `TARGETABLE` then.
+    pub const UNCONSCIOUS: u32 = 1 << 6;
+    /// A move with another character holds it (`kjk.interact@1`).
+    pub const HELD: u32 = 1 << 7;
+    /// The story needs it: damage does nothing to it, or it keeps at least 1 point of vitality.
+    pub const PROTECTED: u32 = 1 << 8;
+    pub const DROID: u32 = 1 << 9;
+    /// An animal or another creature without the skeleton of a human.
+    pub const BEAST: u32 = 1 << 10;
 }
 
 /// Bits of `flags` passed to `set_look_steer`.

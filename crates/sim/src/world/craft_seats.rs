@@ -29,7 +29,10 @@ use vehicle_api::VehicleDef;
 
 use super::craft_around::Hull;
 use super::scripts::Scripts;
-use super::{Avatar, Fighting, Inputs, Object, Player, PlayerSheet, RuleBookRes, Static, Talking};
+use super::{
+    Avatar, Fighting, Inputs, Object, Player, PlayerSheet, RuleBookRes, Static, Talking,
+    mod_factions,
+};
 use crate::action::Action;
 use crate::combat::Relation;
 use crate::combat::Sheath;
@@ -126,7 +129,8 @@ fn is_enemy(world: &World, vehicle: &Vehicle, person: &Person) -> bool {
 ///
 /// - `Action::EnterSeat` puts the player's character into a free seat within
 ///   `vehicles.seats.reach_m` of it. A character that sits in the same vehicle
-///   already changes to that seat from anywhere in it.
+///   already changes to that seat from anywhere in it. A seat with a faction takes only
+///   members of it.
 /// - A press of the use key leaves the seat.
 /// - A character that is dead or knocked out falls out of its seat.
 /// - A creature that becomes the enemy of its rider throws the rider off.
@@ -207,7 +211,7 @@ pub(super) fn people(world: &mut World) -> Vec<Person> {
             id: id.0,
             seat: super::keyed_by(avatar.map(|avatar| avatar.0), id.0, lent),
             able: fighting.0.alive(),
-            grapples: fighting.0.grapple.is_some(),
+            grapples: fighting.0.is_held(),
             talks: talks(world, id.0),
             origin: player.0.origin,
             used_before: fighting.0.last_command.buttons & buttons::USE != 0,
@@ -305,6 +309,9 @@ fn seat_for(
     let vehicle = &vehicles[which];
     let def = (level.vehicles().vehicle(vehicle.craft.class)).ok_or(Notice::CannotUse)?;
     let seat = (def.seats.get(usize::from(nth))).ok_or(Notice::CannotUse)?;
+    if !mod_factions::lets_in(world, person.side, seat.access()) {
+        return Err(Notice::NotAMember);
+    }
     match person.on.map(|on| (on.parent, on.slot)) {
         // From one seat to another in the same vehicle.
         Some((parent, AttachSlot::Seat(_))) if parent == vehicle.id => {}

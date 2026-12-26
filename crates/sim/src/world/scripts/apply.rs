@@ -619,7 +619,9 @@ pub(in crate::world) fn apply(
                 if let Some((_, mut fighting)) = fighters.iter_mut().find(|(id, _)| id.0.0 == who.0)
                 {
                     let fighter = &mut fighting.0;
-                    if !fighter.acting.is_some_and(Acting::outlives_a_clear) {
+                    let is_shown = fighter.lock.is_some()
+                        || fighter.acting.is_some_and(Acting::outlives_a_clear);
+                    if !is_shown {
                         fighter.acting = None;
                     }
                     fighter.mind.last_seen = None;

@@ -12,7 +12,7 @@ use sim_world::craft::{CraftBody, CraftSystems, Seats};
 use vehicle_api::{PartRules, VehicleCatalog};
 
 use super::Clock;
-use super::craft_hooks::Calls;
+use super::mod_calls::Calls;
 
 /// A part whose turn it is.
 pub(super) struct Turn {

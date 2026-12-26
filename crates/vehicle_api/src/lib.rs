@@ -65,8 +65,8 @@ mod turret;
 mod wheels;
 
 pub use catalog::{
-    Bumper, GUN, Gun, HardpointDef, ModelPlace, POD, PartDef, PilotDef, SHIELD, SeatDef, Shapes,
-    ShotDef, Tuning, VehicleCatalog, VehicleDef, model_place, numbers, shapes, turned,
+    Access, Bumper, GUN, Gun, HardpointDef, ModelPlace, POD, PartDef, PilotDef, SHIELD, SeatDef,
+    Shapes, ShotDef, Tuning, VehicleCatalog, VehicleDef, model_place, numbers, shapes, turned,
 };
 pub use chain::{Chain, Provided, Way};
 pub use choice::{ChoiceAsk, ChoiceModel, Situation, choices};

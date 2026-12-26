@@ -29,14 +29,14 @@ use sim_world::craft::{
 };
 use sim_world::travel::Travel;
 use sim_world::{Clock, Id};
-use vehicle_api::{Beam, DockPort, Ramp, VehicleCatalog, VehicleDef};
+use vehicle_api::{Access, Beam, DockPort, Ramp, VehicleCatalog, VehicleDef};
 
 use super::craft_fittings::Fittings;
 use super::craft_news::CraftNews;
 use super::craft_sky::{Flight, flight_now};
 use super::craft_stages::MAX_DEPTH;
 use super::scripts::Scripts;
-use super::{Avatar, Inputs, RuleBookRes, Static, StepReason, mod_campaign};
+use super::{Avatar, Inputs, RuleBookRes, Static, StepReason, mod_campaign, mod_factions};
 use crate::events::Told;
 use crate::input::Seat;
 use crate::notice::{Notice, Notices};
@@ -148,7 +148,11 @@ pub(super) fn docks(world: &mut World) {
             }
             None if asks(&craft) => {
                 tell(world, catalog, &craft, None);
-                let caught = caught(catalog, &crafts, (at, flight.as_ref()), &limits);
+                // A client does not know who is a member of a faction.
+                let lets_in = |access: Access<'_>| {
+                    predicting || mod_factions::lets_dock(world, craft.id, access)
+                };
+                let caught = caught(catalog, &crafts, (at, flight.as_ref()), (&limits, &lets_in));
                 caught.map_err(|notice| refused = Some(notice)).ok()
             }
             None => None,
@@ -196,6 +200,7 @@ pub(super) fn docks(world: &mut World) {
 fn word(notice: &Notice) -> &'static str {
     match notice {
         Notice::OutOfReach => "out_of_reach",
+        Notice::NotAMember => "no_clearance",
         _ => "badly_placed",
     }
 }
@@ -214,7 +219,8 @@ pub(super) fn dock(world: &mut World, id: SimId) -> Result<(), Refusal> {
     let limits = Limits::of(&world.resource::<RuleBookRes>().0.vehicles.dock);
     let mut fittings = Fittings::default();
     let flight = flight_now(world, level.vehicles(), &mut fittings);
-    let caught = caught(catalog, &crafts, (at, Some(&flight)), &limits);
+    let lets_in = |access: Access<'_>| mod_factions::lets_dock(world, id, access);
+    let caught = caught(catalog, &crafts, (at, Some(&flight)), (&limits, &lets_in));
     mod_campaign::tell(world, asked(catalog, &craft, None));
     match caught {
         Ok(now) => {
@@ -470,16 +476,18 @@ fn are_enemies(flight: &Flight<'_>, a: SimId, b: SimId) -> bool {
 }
 
 /// The craft at `at` in the port that catches it. Of several ports the nearest
-/// one does. `flight` is none on a client, which does not know who is an enemy.
+/// one does. `flight` is none on a client, which does not know who is an enemy. `lets_in` says
+/// whether a port with this access takes the craft.
 fn caught(
     catalog: &VehicleCatalog,
     crafts: &[Craft],
     (at, flight): (usize, Option<&Flight<'_>>),
-    limits: &Limits,
+    (limits, lets_in): (&Limits, &dyn Fn(Access<'_>) -> bool),
 ) -> Result<Craft, Notice> {
     let craft = crafts[at];
     let own = craft.vehicle(catalog).ok_or(Notice::CannotUse)?;
     let mut nearest: Option<(f64, usize, DockPort, DockPort)> = None;
+    let mut is_member = true;
     for mine in own
         .docks()
         .filter(|port| !is_taken(crafts, craft.id, port.number))
@@ -503,13 +511,22 @@ fn caught(
                     && !other.is_disabled
                     && flight.is_some_and(|flight| are_enemies(flight, craft.id, other.id));
                 let is_free = !is_taken(crafts, other.id, theirs.number);
-                if !is_shut && is_free && may_hold(crafts, nth, craft.id) {
-                    nearest = Some((far, nth, mine, theirs));
+                if is_shut || !is_free || !may_hold(crafts, nth, craft.id) {
+                    continue;
                 }
+                let access = vehicle.hardpoints[usize::from(theirs.number)].access();
+                if !other.is_disabled && !lets_in(access) {
+                    is_member = false;
+                    continue;
+                }
+                nearest = Some((far, nth, mine, theirs));
             }
         }
     }
-    let (_, nth, mine, theirs) = nearest.ok_or(Notice::OutOfReach)?;
+    let (_, nth, mine, theirs) = nearest.ok_or(match is_member {
+        true => Notice::OutOfReach,
+        false => Notice::NotAMember,
+    })?;
     let (own, other) = (&craft.craft.body, &crafts[nth].craft.body);
     let along = |body: &RigidState, way: DVec3| body.rot.turn(way);
     let facing = -dot(along(own, mine.out()), along(other, theirs.out()));
