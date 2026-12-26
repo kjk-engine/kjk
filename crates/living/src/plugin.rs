@@ -227,7 +227,8 @@ pub(crate) struct Day<'a> {
     pub tick: u64,
     /// The step's length (seconds).
     pub dt: f32,
-    /// A conversation holds the world: nobody sets out on anything new.
+    /// A conversation holds the world: nobody sets out on anything new
+    /// (`Day::others_wait`).
     pub held: bool,
     /// For how long (ms) nobody was in the area before this step.
     pub away: u64,

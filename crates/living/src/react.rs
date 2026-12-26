@@ -174,7 +174,7 @@ impl Day<'_> {
     /// Whether one of the game's own characters has nothing to do now but to
     /// stand or to stroll, so that it may stop for a fright.
     pub fn may_be_held(&self, body: &Body) -> bool {
-        body.alive && !self.held && !body.fights && (!body.taken || body.strolls)
+        body.alive && !self.others_wait() && !body.fights && (!body.taken || body.strolls)
     }
 
     /// One of the game's own characters stays about where it is, whatever

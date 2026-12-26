@@ -92,6 +92,13 @@ impl Day<'_> {
         lines
     }
 
+    /// Whether everybody else waits for a conversation or a cutscene. They do
+    /// not for one with the law's own people, whom others get out of the way
+    /// of.
+    pub fn others_wait(&self) -> bool {
+        self.held && self.trouble.stage != Stage::Talk
+    }
+
     /// The group `actor` belongs to where it is.
     pub fn group(&self, actor: usize) -> Option<&str> {
         match self.body(actor).who {

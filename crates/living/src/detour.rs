@@ -168,7 +168,7 @@ impl Day<'_> {
 }
 
 /// Whether the two lines cross.
-fn crosses([a, b]: [Vec3; 2], [c, d]: [Vec3; 2]) -> bool {
+pub fn crosses([a, b]: [Vec3; 2], [c, d]: [Vec3; 2]) -> bool {
     let left = |from: Vec3, to: Vec3, of: Vec3| {
         (to[0] - from[0]) * (of[1] - from[1]) - (to[1] - from[1]) * (of[0] - from[0]) > 0.0
     };

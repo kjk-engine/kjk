@@ -9,10 +9,11 @@ use sim_world::math;
 use crate::area::{Activity, Place};
 use crate::book::{Entry, LEAVES};
 use crate::danger::{off_leg, round_from};
+use crate::detour::crosses;
 use crate::heed::{BOXES, short_of, toward};
 use crate::plugin::Day;
 use crate::scene::WAITS;
-use crate::state::{Doing, Load, NONE, NOTHING, Person, QUEUE, Stage};
+use crate::state::{Doing, Load, NONE, NOTHING, Person, QUEUE};
 use crate::view::{ARRIVES, FLOOR, Order, Who, flat, floor, stands_at};
 
 /// How long (ms) one has the word in a conversation, about.
@@ -92,9 +93,7 @@ impl Day<'_> {
             Doing::New => self.appear(actor),
             Doing::Down => self.stand(actor, [0.4, 1.0]),
             Doing::Stand => {
-                // While the player talks to somebody, nobody sets out, unless it
-                // is the Exchange: people get out of the way of that.
-                if due && (!self.held || self.trouble.stage == Stage::Talk) {
+                if due && !self.others_wait() {
                     self.choose(actor);
                 }
             }
@@ -1525,9 +1524,7 @@ impl Day<'_> {
         if native.strolls && body.strolls && self.may_be_held(&body) {
             return self.strolls(actor, native.does.len());
         }
-        // The talk of the law's own people is no business of a script.
-        let held = self.held && self.trouble.stage != Stage::Talk;
-        if body.taken || body.fights || walks || held {
+        if body.taken || body.fights || walks || self.others_wait() {
             // A script, a conversation or a fight has it: hands off.
             // One who walks its round stops only for a moment now and then.
             if person.doing != Doing::Stand || person.until < self.now + 1_000 {
@@ -1577,15 +1574,16 @@ impl Day<'_> {
             let body = self.body(actor);
             (body.at, body.speed == [0.0, 0.0], body.ahead[0].is_some())
         };
+        let cuts_in = goes && self.cuts_in(actor);
         if person.doing == Doing::Settle {
-            if self.now >= person.until || goes || self.body(actor).way(person.to).0 <= THERE {
+            let there = self.body(actor).way(person.to).0 <= THERE;
+            if self.now >= person.until || there || goes && !cuts_in {
                 return self.stand(actor, [0.2, 0.5]);
             }
             return self.order(actor, step(person.to, false));
         }
-        if stops
+        if (cuts_in || stops && !goes)
             && self.looks_now(actor)
-            && !goes
             && let Some(to) = self.out_of_talk(actor)
         {
             return self.steps_to(actor, to);
@@ -1599,7 +1597,8 @@ impl Day<'_> {
                 self.person(actor).turn = self.now;
             }
             let stood = self.now >= person.turn + STOOD;
-            if stops && self.looks_now(actor) && (self.now >= person.until || stood) {
+            let ends = stops && (self.now >= person.until || stood);
+            if self.looks_now(actor) && (ends || cuts_in) {
                 let yaw = self.outlook(actor);
                 let yaw = yaw.unwrap_or_else(|| self.open_view(actor));
                 let free = self.leaves_a_way(self.body(actor).at_floor());
@@ -1623,25 +1622,43 @@ impl Day<'_> {
         }
     }
 
+    /// Whether the way of `actor` leads in between two who talk with each
+    /// other a few steps ahead.
+    fn cuts_in(&self, actor: usize) -> bool {
+        const AHEAD: f32 = 2.8;
+        let body = self.body(actor);
+        let from = body.at_floor();
+        let [next, after] = body.ahead;
+        let legs = [
+            next.map(|to| [from, to]),
+            next.zip(after).map(|(a, b)| [a, b]),
+        ];
+        (self.talk_lines(actor).iter())
+            .filter(|&&[a, b]| off_leg(a, b, from) < AHEAD)
+            .any(|&line| legs.iter().flatten().any(|&leg| crosses(leg, line)))
+    }
+
     /// Where `actor` goes who has stopped beside others who talk: nobody
     /// stands about in the middle of somebody else's conversation.
     fn out_of_talk(&self, actor: usize) -> Option<math::Vec3> {
-        /// Nearer (metres) than this to the line between them is beside them.
-        const BESIDE: f32 = 2.0;
+        /// Nearer (metres) than this to the line between them is beside them,
+        /// and for a talk with the player.
+        const BESIDE: [f32; 2] = [2.0, 3.2];
         const STEPS: [f32; 4] = [1.7, 2.4, 3.2, 4.0];
         const ROUND: [f32; 9] = [0.0, 25.0, -25.0, 50.0, -50.0, 75.0, -75.0, 100.0, -100.0];
         /// How much room (metres) there is to the next who stands there.
         const ROOM: f32 = 0.95;
+        let beside = BESIDE[usize::from(self.held)];
         let from = self.body(actor).at_floor();
         let lines = self.talk_lines(actor);
         let gap = |point: math::Vec3, &[a, b]: &[math::Vec3; 2]| off_leg(a, b, point);
         let nearest = (lines.iter()).min_by(|a, b| gap(from, a).total_cmp(&gap(from, b)));
-        let [a, b] = nearest.filter(|line| gap(from, line) < BESIDE)?;
+        let [a, b] = nearest.filter(|line| gap(from, line) < beside)?;
         let [x, y] = [0, 1].map(|axis| from[axis] - (a[axis] + b[axis]) / 2.0);
         round_from(from, math::atan2_deg(y, x), &STEPS, &ROUND)
             .map(|(point, _)| point)
             .find(|&point| {
-                lines.iter().all(|line| gap(point, line) >= BESIDE)
+                lines.iter().all(|line| gap(point, line) >= beside)
                     && self.on_ways(point)
                     && self.straight(from, point)
                     && self.has_room(actor, point, ROOM)
