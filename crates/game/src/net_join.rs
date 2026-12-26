@@ -21,6 +21,10 @@
 //! token for `REJOIN` (the host keeps the seat a minute): the player is
 //! told, the host names its level again (the one played: handed over at
 //! once; another: planned as an install is) and sends a keyframe.
+//!
+//! A host can also send the player on to another server that has the player's
+//! character now, for example after a jump to another star system. The client
+//! joins there in the same way, and the player can get another seat.
 
 use std::io::Write as _;
 use std::net::{SocketAddr, ToSocketAddrs};
@@ -808,6 +812,8 @@ fn attempt_through_lobby(
             if let Some(begins) = Begins::of(&event) {
                 let begins = begins?;
                 let recv_buffer = socket.inner().recv_buffer();
+                // Another server than the one asked can have the player's character.
+                let host = client.server();
                 let client = Arc::new(Mutex::new(client));
                 let net = NetThread::spawn(socket, client.clone(), clock)
                     .map_err(|error| format!("the net thread: {error}"))?;
@@ -989,6 +995,8 @@ pub(crate) struct Joined {
     ended: Option<String>,
     /// True after `ClientEvent::Rejoining` until `Welcome` or `Ended`.
     pub(crate) rejoining: bool,
+    /// The host sent this player to another server, whose welcome has not come yet.
+    moving: bool,
     left: bool,
     frames: u64,
     /// The last frame's report, written to `net.json` at the end with the
@@ -1103,6 +1111,7 @@ pub fn install(
         folder,
         ended: None,
         rejoining: false,
+        moving: false,
         left: false,
         frames: 0,
         facts: serde_json::Value::Null,
@@ -1448,12 +1457,23 @@ pub(crate) fn advance(
                         .push("Connection to the host lost. Joining again...".into());
                 }
             }
+            ClientEvent::Moved { to, .. } => {
+                joined.rejoining = true;
+                joined.moving = true;
+                joined.joining.host = Peer::Addr(to);
+                info!(target: "net", %to, "the player's character is on another server: joining there");
+                if let Some(told) = told.as_deref_mut() {
+                    told.0.push("Connecting to the next server...".into());
+                }
+            }
             // Joined again. The token keeps the seat, so another one means
             // the host no longer knew it (it restarted, or the seat's wait
             // ran out): this side's predictions, open screens and every
             // view follow the old seat's body, so the session ends rather
             // than drive someone else's.
-            ClientEvent::Welcome(welcome) if welcome.seat != joined.joining.seat => {
+            ClientEvent::Welcome(welcome)
+                if welcome.seat != joined.joining.seat && !joined.moving =>
+            {
                 joined.rejoining = false;
                 let why = format!(
                     "the host gave this player seat {} on joining again, not its seat {}: join again",
@@ -1463,6 +1483,11 @@ pub(crate) fn advance(
             }
             ClientEvent::Welcome(welcome) => {
                 joined.rejoining = false;
+                let moved = std::mem::take(&mut joined.moving);
+                if welcome.seat != joined.joining.seat {
+                    joined.joining.seat = welcome.seat;
+                    commands.insert_resource(OwnSeat(welcome.seat));
+                }
                 own.followed = None;
                 // The host tells them again.
                 own.contacts = None;
@@ -1479,7 +1504,10 @@ pub(crate) fn advance(
                     again.0 = true;
                 }
                 if let Some(told) = told.as_deref_mut() {
-                    told.0.push("Joined the host again.".into());
+                    told.0.push(match moved {
+                        true => "Connected to the next server.".into(),
+                        false => "Joined the host again.".into(),
+                    });
                 }
             }
             // Joined again: the host names its level. The one played here
@@ -1536,6 +1564,7 @@ pub(crate) fn advance(
             }
             ClientEvent::Ended(why) => {
                 joined.rejoining = false;
+                joined.moving = false;
                 crate::stream_loader::StreamLoader::global().cancel_all();
                 error!(target: "net", "the session ended: {why}");
                 joined.ended.get_or_insert_with(|| why.to_string());

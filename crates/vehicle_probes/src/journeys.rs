@@ -384,10 +384,12 @@ fn seats() -> Result<String, String> {
 }
 
 pub fn probes() -> Checks {
-    vec![
+    let mut checks = vec![
         ("a jump to another server", a_jump()),
         ("a landing on another server", a_landing()),
         ("a ship waits for its players", waits()),
         ("the seats of the players", seats()),
-    ]
+    ];
+    checks.extend(crate::servers::probes());
+    checks
 }

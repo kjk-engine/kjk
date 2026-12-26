@@ -9,6 +9,7 @@
 //! ([`Past`]).
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::net::SocketAddr;
 
 use sim::action::Action;
 use sim::{CellFrame, CellId, Command, Kind, Portal, Seat, SimId, Snapshot, TickInput};
@@ -398,6 +399,9 @@ pub struct CellClient {
     /// The host started the cell form.
     pub switched: bool,
     pub seat: Option<Seat>,
+    /// The host sent the player to the server with this address. The probe
+    /// makes a new client for that one, with the token of this client.
+    pub moved: Option<SocketAddr>,
     /// With it the player gets the seat back after the connection was lost.
     pub token: Option<u64>,
     pub loads: Loads,
@@ -443,6 +447,7 @@ impl CellClient {
             switched: false,
             seat: None,
             token: None,
+            moved: None,
             loads: Loads::After(0),
             rings: Rings::GAME,
             rebuild_us: 0,
@@ -480,9 +485,8 @@ impl CellClient {
                 let session = match shaking.outcome() {
                     Some(Ok(session)) => *session,
                     Some(Err(why)) => {
-                        self.ended = Some(why.clone());
-                        self.way = Way::Over;
-                        return;
+                        let why = why.clone();
+                        return self.over(why);
                     }
                     None => return,
                 };
@@ -495,6 +499,15 @@ impl CellClient {
             Way::Open(_) => self.packet(now, bytes),
             Way::Over => {}
         }
+    }
+
+    /// The session is over because of `why`.
+    fn over(&mut self, why: Refusal) {
+        if let Refusal::Moved { to } = &why {
+            self.moved = Some(*to);
+        }
+        self.ended.get_or_insert(why);
+        self.way = Way::Over;
     }
 
     fn packet(&mut self, now: NetTime, bytes: &[u8]) {
@@ -527,7 +540,8 @@ impl CellClient {
                     }
                 }
                 frame::DISCONNECT => {
-                    self.ended.get_or_insert(Refusal::Left);
+                    let why = Refusal::decode(&mut wire::Reader::new(payload));
+                    return self.over(why.unwrap_or(Refusal::HostQuit));
                 }
                 _ => {}
             }

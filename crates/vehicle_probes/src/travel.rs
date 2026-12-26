@@ -523,14 +523,19 @@ impl Trip {
 
     /// The ship flies away from Dantooine until it can jump, and enters its jump to Tatooine.
     pub fn enters_jump(&mut self) -> Result<(), String> {
+        self.leaves_well()?;
+        self.goes(Goal::Jump(id(TATOO_SYSTEM)))?;
+        self.until_told(15.0, TravelStep::Entered(id(TATOOINE)))
+    }
+
+    /// Flies so far away from Dantooine that a jump can begin.
+    pub fn leaves_well(&mut self) -> Result<(), String> {
         self.goes(Goal::Cruise(None))?;
         let well_km = DANTOOINE_KM * WELL_RADII;
         self.until(ahead(1.0), 60.0, |trip| {
             Ok(trip.above(DANTOOINE, DANTOOINE_KM)? > well_km * 1.2)
         })?;
-        self.order(TravelOrder::Stop)?;
-        self.goes(Goal::Jump(id(TATOO_SYSTEM)))?;
-        self.until_told(15.0, TravelStep::Entered(id(TATOOINE)))
+        self.order(TravelOrder::Stop).map(drop)
     }
 
     /// The flight of the proof without a look at it.

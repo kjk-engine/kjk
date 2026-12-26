@@ -2,13 +2,14 @@
 
 use std::sync::Arc;
 
+use net::session::SeatKey;
 use sim::{DecodeError, RowKey, Seat, SimId};
 use sim_core::wire::{ByteReader, Writer};
 
 use super::{Commit, Guest, Reason};
 
 const MAGIC: &[u8; 4] = b"KJKD";
-const FORMAT: u32 = 1;
+const FORMAT: u32 = 2;
 /// The hash of everything before it is at the end.
 const HASH: usize = 32;
 
@@ -41,7 +42,7 @@ impl Commit {
         out.u32(self.guests.len() as u32);
         for guest in &self.guests {
             out.u8(guest.seat.0);
-            out.u64(guest.token);
+            out.bytes(&guest.key.0);
         }
         out.u8(u8::from(self.is_whole));
         out.u32(self.changes.len() as u32);
@@ -93,7 +94,7 @@ impl Commit {
         for _ in 0..input.u32()? {
             guests.push(Guest {
                 seat: Seat(input.u8()?),
-                token: input.u64()?,
+                key: SeatKey(input.array()?),
             });
         }
         let is_whole = input.u8()? != 0;

@@ -101,7 +101,7 @@ fn stops(probes: &mut Probes) {
     });
     for guest in &claim.guests {
         let until = rig.now.plus(30_000_000);
-        assert!(rig.server.reserve(guest.seat, guest.token, until));
+        assert!(rig.server.reserve(guest.seat, guest.key, until));
     }
     // The last player comes first, so nobody gets a seat only because of the order.
     for (_, token) in tokens.iter().rev() {

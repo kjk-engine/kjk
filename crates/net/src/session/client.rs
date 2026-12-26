@@ -41,7 +41,9 @@
 //! `ClientConfig::rejoin_us` allows, joins again (`ClientEvent::Rejoining`):
 //! handshakes naming the token, a new one each time one gives up (or,
 //! after a pause, when the host still hears the seat's old connection:
-//! `Refusal::InUse`), until one is accepted or `rejoin_us` has passed.
+//! `Refusal::InUse`), until one is accepted or `rejoin_us` has passed. A
+//! host that sends the player to another server (`Refusal::Moved`) starts
+//! the same with that server (`ClientEvent::Moved`).
 //! The host gives the token's seat back, the token with it (so an attempt
 //! whose accept was lost leaves the next one the same token); from the
 //! welcome it is a join like the first.
@@ -51,6 +53,7 @@
 
 use std::borrow::Cow;
 use std::collections::VecDeque;
+use std::net::SocketAddr;
 use std::sync::Arc;
 
 use sim::{
@@ -117,6 +120,13 @@ const LOGGED: usize = 64;
 /// The most actions a client holds while the host has not heard that it
 /// loaded (`Client::act`). Later ones are dropped.
 const HELD_ACTIONS: usize = 256;
+
+/// How long a client at least tries to join the server that it was sent to.
+const MOVE_US: u64 = 10_000_000;
+
+/// A client that so many servers sent on without a welcome from any of them
+/// gives up.
+const MOST_MOVES: u8 = 4;
 /// The correction's deadzone (below which sub-0.5-unit jitter is ignored),
 /// half-lives for small vs large knockbacks (µs), and the snap threshold
 /// (units).
@@ -261,6 +271,12 @@ pub enum ClientEvent {
     /// The session timed out: joining again with the seat's token, until
     /// `until` (`ClientConfig::rejoin_us`). A welcome follows, or `Ended`.
     Rejoining {
+        until: NetTime,
+    },
+    /// The player's character is on the server at `to` now: joining there
+    /// with the seat's token, until `until`. A welcome follows, or `Ended`.
+    Moved {
+        to: SocketAddr,
         until: NetTime,
     },
     /// The session ended (refused, timed out, left, or the host quit).
@@ -830,6 +846,8 @@ pub struct Client {
     token: Option<u64>,
     /// While joining again: until when.
     rejoin: Option<NetTime>,
+    /// How many servers sent this player on since the last welcome.
+    moves: u8,
     state: State,
     events: VecDeque<ClientEvent>,
     audit: Vec<(u16, u64, SnapshotHash)>,
@@ -870,6 +888,7 @@ impl Client {
             credentials,
             nonce,
             rejoin: None,
+            moves: 0,
             events: VecDeque::new(),
             audit: Vec::new(),
             cell_audit: Vec::new(),
@@ -1137,8 +1156,34 @@ impl Client {
         match refusal {
             Refusal::Timeout if self.rejoin.is_some() => self.rejoin_attempt(now, false),
             Refusal::InUse if self.rejoin.is_some() => self.rejoin_attempt(now, true),
+            Refusal::Moved { to } => self.go_to(now, to),
             refusal => self.end(refusal),
         }
+    }
+
+    /// The host sent this player to the server at `to`: joins there with the
+    /// seat's token. Servers that send a player round in a circle, or a
+    /// client without a token, end the session.
+    fn go_to(&mut self, now: NetTime, to: SocketAddr) {
+        self.land_rebuild(true);
+        if self.token.is_none() || self.in_process || self.moves >= MOST_MOVES {
+            return self.end(Refusal::Moved { to });
+        }
+        self.moves += 1;
+        self.server = Peer::Addr(to);
+        self.heard = false;
+        // What the old server was still to hear means nothing to the new one.
+        self.goodbye.clear();
+        let until = now.plus(self.config.rejoin_us.max(MOVE_US));
+        self.rejoin = Some(until);
+        self.events.push_back(ClientEvent::Moved { to, until });
+        self.rejoin_attempt(now, false);
+    }
+
+    /// The server that this client joins or plays on. It changes when the host
+    /// sends the player to another one (`ClientEvent::Moved`).
+    pub fn server(&self) -> Peer {
+        self.server
     }
 
     // -----------------------------------------------------------------
@@ -1291,7 +1336,10 @@ impl Client {
                     self.events.push_back(ClientEvent::Closed(reason));
                 }
             }
-            self.end(why);
+            match why {
+                Refusal::Moved { to } => self.go_to(now, to),
+                why => self.end(why),
+            }
             return;
         }
         for message in messages {
@@ -1588,6 +1636,7 @@ impl Client {
                 session.seat = welcome.seat;
                 session.host_target = welcome.host_target;
                 self.token = Some(welcome.token);
+                self.moves = 0;
                 session.rate = TickRate::new(welcome.hz).unwrap_or(TickRate::default());
                 session.epoch = welcome.epoch;
                 session.bases.ring = ClientRing::new(welcome.epoch, session.bases.ring.capacity());

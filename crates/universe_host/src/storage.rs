@@ -16,6 +16,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use net::session::SeatKey;
 use sim::{RowChange, Rows, Seat, SimId};
 
 mod bytes;
@@ -45,12 +46,12 @@ impl Reason {
     }
 }
 
-/// A player who has a seat. The seat is kept for whoever has the token
-/// (`net::session::server::Server::reserve`), so nobody else may read it.
+/// A player who has a seat. The seat is kept for whoever has the token with this key
+/// (`net::session::server::Server::reserve`). Nobody can find the token with the key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Guest {
     pub seat: Seat,
-    pub token: u64,
+    pub key: SeatKey,
 }
 
 /// What a universe is after a tick. Usually it is the difference from the commit before.

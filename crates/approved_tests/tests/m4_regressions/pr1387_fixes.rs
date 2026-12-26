@@ -32,6 +32,16 @@ fn net_cell_notice_delivers_seat_contacts_for_shown_and_other_cells() {
 }
 
 #[test]
+fn net_server_tells_a_player_who_was_sent_away_again() {
+    net::session::server::probes::a_player_who_was_sent_away_is_told_again();
+}
+
+#[test]
+fn net_client_follows_its_character_to_another_server() {
+    net::session::server::probes::a_client_goes_to_the_other_server();
+}
+
+#[test]
 fn net_server_reserve_rejects_zero_and_active_connection_tokens() {
     net::session::server::probes::reserve_rejects_zero_and_active_connection_tokens();
 }

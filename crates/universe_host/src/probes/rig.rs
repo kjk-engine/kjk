@@ -668,6 +668,18 @@ impl Rig {
         self.guests.push(guest);
     }
 
+    /// The player `guest` is not in this session any more, for example because the host sent
+    /// the player to another server.
+    pub fn let_go(&mut self, guest: usize) -> Guest {
+        self.guests.remove(guest)
+    }
+
+    /// The universe has another cell with this level, for the replay of the recording.
+    pub fn learn(&mut self, cell: CellId, level: Level) {
+        let (_, levels) = self.recordings.last_mut().expect("a universe");
+        levels.insert(cell, level);
+    }
+
     /// From now on `keeper` saves the universe.
     pub fn save_with(&mut self, keeper: Keeper) {
         let landed = self.host.save_with(self.now, &mut self.server, keeper);

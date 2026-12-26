@@ -94,28 +94,13 @@ The reason is that the game steps `SimWorld` directly and not a `Universe` when 
 1. **Storage** (`crates/universe_host/src/storage.rs`). A universe is saved as rows, and a commit has all rows that changed. The trait `Database` is for the database of a project. `Files` is a complete implementation in a folder.
 2. **Keeper** (`crates/universe_host/src/keeper.rs`). It writes the universe on a thread of its own while the game goes on.
 3. **Journeys to another universe** (`crates/sim/src/universe_travel.rs`, `universe_landing.rs` and `universe_handoff.rs`). `Universe::set_elsewhere` says which places other universes have. A ship on the way to such a place is listed in `UniverseView::departing`.
-4. **Seats that are kept** (`Server::reserve` and `Server::tokens` in `crates/net/src/session/server.rs`).
+4. **Seats that are kept** (`Server::reserve` and `Server::seat_keys` in `crates/net/src/session/server.rs`).
 
 `docs/NET.md` describes how these parts work.
 
 ### What comes next
 
-The steps below are a plan. Nothing of them is written.
-
-**Step 1. Move the players' connections.**
-
-- Add `Refusal::Moved { to }` in `crates/net/src/wire.rs`. A server sends it to a player whose ship is on another server. `to` is the address of that server.
-- Add `Server::send_away(seat, address)`. It closes the connection with this answer. It also remembers the player's token for 60 seconds, so a player who lost the packet gets the same answer after joining again.
-- The client then joins the new address with the same token. In the game this belongs into `crates/game/src/net_join.rs`. `CellClient` in `crates/net/src/session/cells_client.rs` only notes that it was disconnected, and has to read the reason first.
-- The old server passes the tokens of the crew along with the ship. They have to be in the same file as the ship, because the other process removes files that have no ship beside them (`Handoffs::sweep`).
-
-**Step 2. Let the host carry out the handoffs.** `UniverseHost` has to use `UniverseView::departing`. These rules came out of the design:
-
-- The old server keeps the players connected until the new one has answered that it takes the ship. A ship that is turned down then comes back to players who are still there.
-- The new server has to choose the seats. `Universe::arrival_of` knows only which seats have a character. A seat can also be taken by a connected player whose ship is still on the way, and only the `Server` knows that.
-- No copy for the database may be made between the moment when a ship leaves the old universe and the moment when it is stored. A crash in between would lose the ship.
-- The store should be used on a thread of its own, because a write can take many milliseconds. The changes of the universe belong on the worker thread between two ticks, as `UniverseStepCmd::RebaseFrame` does it. They then get into the recording as `RecordedCellLifecycle::HandOff` and `TakeIn`.
-- After each commit the host calls `Handoffs::saved` with `Entry::handoffs`.
+**Steps 1 and 2 are written.** A server can send a player to another server (`Server::send_away`, `Refusal::Moved`), and `UniverseHost::sail_with` lets a host carry out the handoffs by itself. `docs/NET.md` describes both under "The host and the players". The steps after them are a plan.
 
 **Step 3. A directory of the processes.** Each process needs to know which one runs a universe and where its players connect. The plan is one small program that has the directory, the ships on the way and the database, with which the other processes talk over TCP.
 
