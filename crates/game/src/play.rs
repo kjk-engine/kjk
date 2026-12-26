@@ -390,7 +390,8 @@ pub fn compose(
         Vec::new(),
         body.notes.clone(),
     );
-    let (mut fog, mut cameras, mut cutscene_models) = (None, Vec::new(), BTreeMap::new());
+    let (mut fog, mut cameras, mut cutscene_models, mut stunt_placeables) =
+        (None, Vec::new(), BTreeMap::new(), Default::default());
     let mut instance_models = BTreeMap::new();
     let mut lamps = Vec::new();
     let mut sun = None;
@@ -423,6 +424,7 @@ pub fn compose(
         fog = module.fog;
         cameras = module.cameras;
         cutscene_models = module.cutscene_models;
+        stunt_placeables = module.stunt_placeables;
         lit = module.lit;
         rooms = module.rooms;
         own_fx = module.own_fx;
@@ -541,6 +543,7 @@ pub fn compose(
         pull_backs,
         map,
         cutscene_models,
+        stunt_placeables,
         lit,
         blades,
         shown: Vec::new(),

@@ -3342,6 +3342,10 @@ pub enum Change {
     /// (`SetLightsaberPowered`), held lit until a script lets go, or by a
     /// scene's blow, lit as in a fight (`combat::Sheath`).
     SaberPower { who: ObjectId, on: bool, held: bool },
+    /// Holds `who`'s equipped weapon in hand during a conversation
+    /// (`combat::Sheath::Lit`) without changing `saber.on` or blocking
+    /// `light_cutscene_sabers`.
+    HoldWeapon { who: ObjectId },
     /// `who` used an item of `spells.2da` row `row` on itself that an item
     /// button takes (Use Item, an item talent; `script::items`): its fighter
     /// takes it as that button's press would (`combat::items::Pack::queued`).

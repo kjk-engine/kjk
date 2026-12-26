@@ -611,6 +611,7 @@ impl Cursor<'_> {
         let animate = self.u32(at + 232)? != 0;
         let uv = self.floats::<4>(at + 236)?;
         let stride = self.u32(at + 252)? as usize;
+        let mdx_data_bitmap = self.u32(at + 256)?;
         let offset = |i: usize| -> Result<Option<usize>, FormatError> {
             let value = self.u32(at + 260 + i * 4)?;
             Ok((value != u32::MAX).then_some(value as usize))
@@ -714,7 +715,11 @@ impl Cursor<'_> {
         };
 
         if !saber {
-            if stride > 0 && vertex_count > 0 {
+            let use_mdx = stride > 0
+                && !self.mdx.is_empty()
+                && off_position.is_some()
+                && (mdx_data_bitmap == 0 || (mdx_data_bitmap & 0x1) != 0);
+            if use_mdx && vertex_count > 0 {
                 let vertex = |i: usize, off: usize, n: usize| -> Result<Vec<f32>, FormatError> {
                     let start = mdx_start + i * stride + off;
                     (0..n)
@@ -890,7 +895,14 @@ impl Model {
         cursor.anim_root = cursor.u32(header + 88)?;
         cursor.names = cursor.name_table()?;
 
-        let root = cursor.node(root_at, 0, false)?;
+        let mut root = cursor.node(root_at, 0, false)?;
+        // Modded MDLs written by MDLOps/MDLEdit may store 0 or a non-matching
+        // offset in `anim_root`. Keep valid sub-root offsets (such as a head's
+        // `head_g`), but mark the tree animated when no node matched so clips
+        // still bind.
+        if cursor.anim_root == 0 || !has_animated(&root) {
+            set_animated_all(&mut root);
+        }
         let animations = cursor
             .u32s(animations_at)?
             .into_iter()
@@ -1860,4 +1872,15 @@ pub fn written(name: &str, meshes: &[WrittenMesh]) -> Result<(Vec<u8>, Vec<u8>),
     file.extend_from_slice(&(mdx.len() as u32).to_le_bytes());
     file.extend_from_slice(&data);
     Ok((file, mdx))
+}
+
+fn has_animated(node: &Node) -> bool {
+    node.animated || node.children.iter().any(has_animated)
+}
+
+fn set_animated_all(node: &mut Node) {
+    node.animated = true;
+    for child in &mut node.children {
+        set_animated_all(child);
+    }
 }

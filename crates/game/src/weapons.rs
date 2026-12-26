@@ -163,7 +163,9 @@ pub struct Armed {
 /// weapon is held at its origin.
 fn middle(ends: &[BladeEnd]) -> Vec3 {
     match ends {
-        [(first, _), (second, _), ..] => (*first + *second) / 2.0,
+        [(first, first_dir), (second, second_dir), ..] if first_dir.dot(*second_dir) < 0.0 => {
+            (*first + *second) / 2.0
+        }
         _ => Vec3::ZERO,
     }
 }
@@ -2690,7 +2692,11 @@ impl Wielded {
                 unhung[slot] = Some(armed);
                 return None;
             };
-            let middle = middle(&armed.ends);
+            let middle = if kit.blade(slot as u8).is_some_and(|b| b.double) {
+                middle(&armed.ends)
+            } else {
+                Vec3::ZERO
+            };
             let local = local * Transform::from_translation(-middle);
             hang(commands, armed.root, hand, Some(local));
             // Not in hand, it is carried on its side (`Stow`).
@@ -3360,6 +3366,7 @@ pub fn view_probes() -> sim::probe::Checks {
         "procedural blade textures cover every saber shader",
         procedural_blade_textures_cover_every_saber_shader(),
     ));
+    checks.push(("middle requires opposing blades", middle_direction_probe()));
     checks.extend(blade_probes());
     checks
 }
@@ -4500,4 +4507,31 @@ fn procedural_blade_textures_cover_every_saber_shader() -> Result<String, String
         "{} blade shaders + flare + lengths",
         expected.len()
     ))
+}
+
+#[cfg(feature = "probes")]
+fn middle_direction_probe() -> Result<String, String> {
+    let codir = [
+        (Vec3::new(0.0, 0.0, 0.2), Vec3::Y),
+        (Vec3::new(0.0, 0.0, 0.6), Vec3::Y),
+    ];
+    let opposed = [
+        (Vec3::new(0.0, 0.0, -0.4), -Vec3::Z),
+        (Vec3::new(0.0, 0.0, 0.4), Vec3::Z),
+    ];
+    let codir_mid = middle(&codir);
+    let opposed_mid = middle(&opposed);
+    sim::probe::check(
+        codir_mid == Vec3::ZERO && opposed_mid.abs_diff_eq(Vec3::ZERO, 1e-5),
+        format!("codir={codir_mid:?}, opposed={opposed_mid:?}"),
+    )?;
+    let shifted = [
+        (Vec3::new(0.0, 0.0, 0.2), -Vec3::Z),
+        (Vec3::new(0.0, 0.0, 1.0), Vec3::Z),
+    ];
+    let shifted_mid = middle(&shifted);
+    sim::probe::check(
+        shifted_mid.abs_diff_eq(Vec3::new(0.0, 0.0, 0.6), 1e-5),
+        format!("shifted={shifted_mid:?}"),
+    )
 }
