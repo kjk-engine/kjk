@@ -832,6 +832,7 @@ fn run_tier2_character_respawn(
             Batch {
                 bakes: true,
                 unowned: false,
+                ..Batch::default()
             },
         );
         let (_, _) = spawner.model(
@@ -979,6 +980,7 @@ fn run_tier2_character_respawn(
         Batch {
             bakes: true,
             unowned: false,
+            ..Batch::default()
         },
     );
     let mut spawned_nodes: Vec<Vec<Entity>> = Vec::with_capacity(scene.models.len() - stage_base);
