@@ -32,10 +32,11 @@ patcher.workspace = true
 record.workspace = true
 record_types.workspace = true
 vehicle_api.workspace = true
-vehicle_builtin.workspace = true
+vehicle_builtin = { workspace = true, optional = true }
 space_api.workspace = true
-space_builtin.workspace = true
-space_kotor.workspace = true
+space_builtin = { workspace = true, optional = true }
+space_kotor = { workspace = true, optional = true }
+content_catalog.workspace = true
 mod_manager.workspace = true
 level_data.workspace = true
 map_build.workspace = true
@@ -94,7 +95,7 @@ zip = { version = "9", default-features = false, features = ["deflate"] }
 sha2 = { version = "0.10", optional = true }
 
 [features]
-default = ["checks", "combat-action", "combat-rtwp", "editor_tools", "relay", "script-mods", "steam", "wasm-mods"]
+default = ["checks", "combat-action", "combat-rtwp", "editor_tools", "relay", "script-mods", "space", "steam", "vehicles", "wasm-mods"]
 # Headless playthrough and campaign chain verification (`kjk chain`,
 # `kjk playthrough`) without compiling the layers' probe code.
 checks = ["game/checks"]
@@ -102,6 +103,12 @@ checks = ["game/checks"]
 combat-action = ["dep:combat_action", "combat_builtin/combat-action", "dep:game_action_hud"]
 # Built-in Classic KOTOR combat mode (`combat_rtwp` and `game_rtwp_hud`).
 combat-rtwp = ["combat_builtin/combat-rtwp", "dep:combat_rtwp_types", "dep:game_rtwp_hud"]
+# The vehicles and ships that come with kjk (`vehicle_builtin`). A mod can add vehicles to a
+# build without them, but only with ways to drive and to fly of its own.
+vehicles = ["dep:vehicle_builtin"]
+# The star systems that come with kjk (`space_builtin`), and those of KOTOR and KOTOR 2
+# (`space_kotor`). The traders in them fly the ships of `vehicles`.
+space = ["vehicles", "dep:space_builtin", "dep:space_kotor"]
 # The verbs that check and measure rather than play (`kjk sim`, `kjk
 # collision`, `kjk combat`, ...; `src/verbs.rs`) and the probes they run,
 # the game's and the layers' (`game/probes`). `--no-default-features`
@@ -110,6 +117,8 @@ probes = [
     "checks",
     "combat-action",
     "editor_tools",
+    "space",
+    "vehicles",
     "combat_builtin/probes",
     "game/probes",
     "game_render/probes",

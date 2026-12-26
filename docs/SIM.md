@@ -475,8 +475,8 @@ middle of the ship.
 
 ## The parts of an engine
 A program puts its simulation together with `sim_world::EngineBuilder`. Each crate
-has a function that adds what it has. `combat_builtin`, `vehicle_builtin` and
-`space_builtin` are the three crates of kjk that do this.
+has a function that adds what it has. `combat_builtin`, `vehicle_builtin`,
+`space_builtin` and `space_kotor` are the four crates of kjk that do this.
 
 - `plugin` names the crate and gives its version. Two players with different
   versions cannot play together. The name starts with the name of the project,
@@ -491,6 +491,23 @@ has a function that adds what it has. `combat_builtin`, `vehicle_builtin` and
 
 A project outside kjk can leave out one of these crates or add its own, and it does
 not have to change a file of kjk for that.
+
+Only the programs and the crate with the checks (`vehicle_probes`) name these
+crates. The library of the game (`crates/game`) and the
+library of the editors (`crates/studio_core`) work with every engine, and also with one
+that has no vehicles and no star systems. The crate `content_catalog` makes the vehicles
+and the star systems of a level from the records of the engine and of the mods.
+
+The programs `kjk` and `kjk-studio` have two features for the crates. Both are on by
+default.
+
+- `vehicles` adds the vehicles and ships of kjk (`vehicle_builtin`).
+- `space` adds the star systems of kjk (`space_builtin`) and those of KOTOR and KOTOR 2
+  (`space_kotor`). It turns on `vehicles` too, because the traders in the star systems fly
+  the ships of kjk.
+
+The command `cargo build -p launcher --no-default-features --features combat-rtwp` builds
+kjk without both of them.
 
 ## Areas
 The files of `crates/sim/src` belong to five areas. `data/sim-areas.json`

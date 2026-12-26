@@ -30,6 +30,7 @@
 
 use std::sync::Arc;
 
+use rules::RuleBook;
 use sim_core::math::{fclamp, fmax, fmin};
 use sim_core::{InternId, SimRng};
 use sim_world::craft::{Cargo, Choice, CraftState};
@@ -37,6 +38,7 @@ use sim_world::craft::{Cargo, Choice, CraftState};
 use crate::catalog::{PilotDef, VehicleCatalog, VehicleDef};
 use crate::choice::{ChoiceAsk, Situation, choices};
 use crate::damage::{MOST_SIDES, Shield};
+use crate::pilot::PilotRules;
 use crate::power::PartRules;
 use crate::records::{ArmourClass, DuelRecord, HitsRecord};
 
@@ -106,9 +108,6 @@ const LOSES: [(u32, f32, f32); 5] = [
     (150, 1.1, 0.2),
     (u32::MAX, 1.1, 0.03),
 ];
-
-/// A ship that has lost sight of an enemy finds it again after so many seconds.
-const UNSEEN_S: u32 = 12;
 
 /// The share of the cases in which all ships that attack an enemy lose sight of it at the same
 /// moment. Then they turn on another one. Otherwise only the last one of them does, because
@@ -680,9 +679,27 @@ struct View {
     has_friends: bool,
 }
 
+/// The rules for a [`Skirmish`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SkirmishRules {
+    pub pilots: PilotRules,
+    /// A ship that has lost sight of an enemy finds one again after so many seconds.
+    pub finds_again_s: u32,
+}
+
+impl SkirmishRules {
+    pub fn of(book: &RuleBook) -> Self {
+        Self {
+            pilots: PilotRules::of(book),
+            finds_again_s: book.space.fights.finds_again_s,
+        }
+    }
+}
+
 /// A fight between two groups of ships.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Skirmish {
+    rules: SkirmishRules,
     kinds: Vec<Arc<CombatProfile>>,
     /// How well each kind hits each other one, in rows.
     aims: Vec<Aim>,
@@ -694,8 +711,14 @@ pub struct Skirmish {
 
 impl Skirmish {
     /// Two groups meet. Another `seed` gives another course of the fight.
-    pub fn new(catalog: &VehicleCatalog, groups: [&[Entrant]; 2], seed: u64) -> Self {
+    pub fn new(
+        catalog: &VehicleCatalog,
+        rules: SkirmishRules,
+        groups: [&[Entrant]; 2],
+        seed: u64,
+    ) -> Self {
         let mut own = Self {
+            rules,
             kinds: Vec::new(),
             aims: Vec::new(),
             sides: [Vec::new(), Vec::new()],
@@ -935,7 +958,7 @@ impl Skirmish {
         let new: Vec<ChoiceAsk<'_>> = (self.sides[side].iter().zip(&asks))
             .filter_map(|(ship, ask)| ask.filter(|ask| ship.chosen(&ask.now).is_none()))
             .collect();
-        let mut new = choices(&new).into_iter();
+        let mut new = choices(&new, &self.rules.pilots).into_iter();
         let (mut has_called, mut has_dropped) = (false, false);
         for (ship, ask) in self.sides[side].iter_mut().zip(asks) {
             let Some(ask) = ask else { continue };
@@ -1000,10 +1023,11 @@ impl Skirmish {
                     continue;
                 }
                 let own = foe.target;
+                let finds_again_s = self.rules.finds_again_s;
                 if attackers.len() < 2 || self.dice.unit() < TOGETHER {
-                    self.lose(side, at, &attackers, UNSEEN_S);
+                    self.lose(side, at, &attackers, finds_again_s);
                     if let Some(own) = own.filter(|_| self.dice.unit() < BOTH) {
-                        self.lose(1 - side, own, &self.attackers(1 - side, own), UNSEEN_S);
+                        self.lose(1 - side, own, &self.attackers(1 - side, own), finds_again_s);
                     }
                 } else {
                     self.lose(side, at, &attackers[attackers.len() - 1..], FOLLOWS_S);
@@ -1289,7 +1313,7 @@ impl Skirmish {
                 continue;
             };
             let known = foe.chosen(&ask.now);
-            let Some(chosen) = known.or_else(|| choices(&[ask]).pop()) else {
+            let Some(chosen) = known.or_else(|| choices(&[ask], &self.rules.pilots).pop()) else {
                 continue;
             };
             let foe = &mut self.sides[1 - side][blow.to];

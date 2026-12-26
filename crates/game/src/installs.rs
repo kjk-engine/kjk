@@ -769,23 +769,15 @@ pub fn set_engine(engine: sim::Engine) {
     let _ = ENGINE.set(engine);
 }
 
-/// What the program is built from. Tools and tests that do not say it have the
-/// vehicles and the star systems of kjk.
+/// What the program is built from. A program that does not say it has no vehicles and no
+/// star systems of its own. The game works without them, and a mod can still bring some.
 fn engine() -> &'static sim::Engine {
-    ENGINE.get_or_init(|| {
-        let mut engine = sim::EngineBuilder::new();
-        // An empty engine has nothing of the same name yet.
-        let _ = vehicle_builtin::register(&mut engine);
-        let _ = space_builtin::register(&mut engine);
-        engine.build()
-    })
+    ENGINE.get_or_init(|| sim::EngineBuilder::new().build())
 }
 
 /// The records of new content that the program itself brings.
 fn own_records(game: Game) -> Result<record::ContentRecords, String> {
-    let mut own = (engine().registry()).map_or_else(record::ContentRecords::default, Clone::clone);
-    own.add(space_kotor::records(game)?)?;
-    Ok(own)
+    content_catalog::records_of(engine(), game)
 }
 
 /// The checked records of new content.
@@ -797,10 +789,10 @@ struct Content {
 
 fn catalogue(records: &record::ContentRecords, plugins: &Plugins) -> Result<Content, String> {
     let says = |problems: Vec<record::RecordProblem>| record::list_problems(&problems);
-    let vehicles = vehicle_builtin::catalog(records, &plugins.vehicles).map_err(says)?;
+    let vehicles = content_catalog::vehicles(records, &plugins.vehicles).map_err(says)?;
     // Nobody can visit a generated system yet, so no sector is in it.
     let kept = space_api::GeneratedGalaxies::default();
-    let universe = space_builtin::catalog(records, &vehicles, &plugins.space, &kept);
+    let universe = content_catalog::universe(records, &vehicles, &plugins.space, &kept);
     let universe = universe.map_err(says)?;
     Ok(Content {
         vehicles: Arc::new(vehicles),

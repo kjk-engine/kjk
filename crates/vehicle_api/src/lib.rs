@@ -85,7 +85,9 @@ pub use handling::{
 pub use hull::{Ball, Struck};
 pub use mount::{Gait, MountDef, Riding, heading_of};
 pub use path::{OnPath, PathDef};
-pub use pilot::{GunReach, HELMSMAN, PilotModel, PilotRegistry, PilotView, SeenCraft, Steering};
+pub use pilot::{
+    GunReach, HELMSMAN, PilotModel, PilotRegistry, PilotRules, PilotView, SeenCraft, Steering,
+};
 pub use power::{ActiveDef, BALANCED, Beam, Channel, Effect, PartRules, Ran, Supply};
 pub use record_types::{CatalogError, FieldError, ShownText};
 pub use sensors::{

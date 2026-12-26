@@ -18,6 +18,7 @@ pub mod docks;
 pub mod dunes;
 pub mod editor;
 pub mod encounters;
+pub mod engine_parts;
 pub mod fair;
 pub mod forced;
 pub mod guns;
@@ -29,6 +30,7 @@ pub mod journeys;
 #[cfg(feature = "mods")]
 mod keys;
 pub mod landing;
+pub mod large_battles;
 pub mod matchups;
 pub mod missiles;
 #[cfg(feature = "mods")]

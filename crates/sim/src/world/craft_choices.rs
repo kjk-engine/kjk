@@ -10,7 +10,7 @@ use sim_core::SimId;
 use sim_core::math::{dot, fmax};
 use sim_world::contacts::Contacts;
 use sim_world::craft::{Cargo, Choice, CraftPilot, Order};
-use vehicle_api::{ChoiceAsk, Situation, VehicleCatalog, choices};
+use vehicle_api::{ChoiceAsk, PilotRules, Situation, VehicleCatalog, choices};
 
 use super::craft_plans::doing;
 use super::craft_sky::{Crafts, Flight, Flown, Known};
@@ -54,7 +54,7 @@ pub(super) fn choose(
     let mut strengths = vec![0.0; flight.list.len()];
     for (id, _, _, systems, ..) in crafts.iter() {
         if let Some((at, systems)) = flight.place_of(id.0).zip(systems) {
-            strengths[at] = catalog.strength(systems);
+            strengths[at] = catalog.strength(&systems);
         }
     }
     // The pilots with a function of a mod choose first and all at once.
@@ -84,7 +84,7 @@ pub(super) fn choose(
             })
         });
         let asked: Vec<ChoiceAsk<'_>> = asked.collect();
-        let mut chosen = choices(&asked).into_iter();
+        let mut chosen = choices(&asked, &PilotRules::of(book)).into_iter();
         for (nth, fight) in fights {
             let told = match fight {
                 Some(fight) => chosen
@@ -211,7 +211,7 @@ fn look(
     let helpers: Vec<usize> = friends.iter().copied().filter(is_idle).collect();
     Some(Fight {
         now: Situation {
-            hull: own.hull_share,
+            hull: own.fitting.hull_share,
             odds: match ours + theirs > 0.0 {
                 true => ours / (ours + theirs),
                 false => 1.0,

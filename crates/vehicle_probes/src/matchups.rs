@@ -10,7 +10,9 @@ use sim::fight_groups::{self, Course, Fate, Group, Strike, Terms};
 use sim::probe::{Checks, check};
 use sim_core::{InternId, Medium, PartInstanceId};
 use sim_world::craft::{Cargo, RigidState};
-use vehicle_api::skirmish::{ATTACKS, Aim, Attack, BACK_S, Entrant, Hits, RUN_MS, SIZES, Skirmish};
+use vehicle_api::skirmish::{
+    ATTACKS, Aim, Attack, BACK_S, Entrant, Hits, RUN_MS, SIZES, Skirmish, SkirmishRules,
+};
 use vehicle_api::{Detail, PartRules, VehicleCatalog};
 
 use crate::checked;
@@ -282,9 +284,10 @@ pub fn quick(catalog: &VehicleCatalog, matchup: &Matchup, count: u64) -> Result<
         Ok(vec![entrant; usize::from(band.count)])
     };
     let [left, right] = [group(&matchup.sides[0])?, group(&matchup.sides[1])?];
+    let rules = SkirmishRules::of(&rules::RuleBook::defaults());
     let courses: Vec<Course> = (1..=count)
         .map(|seed| {
-            let mut fight = Skirmish::new(catalog, [&left, &right], seed);
+            let mut fight = Skirmish::new(catalog, rules, [&left, &right], seed);
             fight.run(catalog, LONGEST_S);
             Course {
                 won: fight.winner(),

@@ -50,6 +50,8 @@ pub struct Battle {
     pub missiles: f64,
     /// How often a ship was out of action and got new points.
     pub repairs: usize,
+    /// The hash of the last snapshot. Two builds with the same rules have the same one.
+    pub hash: String,
 }
 
 /// The mean, the middle one and the slowest 1% of `times`, which are by rising time.
@@ -193,6 +195,7 @@ pub fn run(ships: usize, seconds: u32) -> Result<Battle, String> {
             looks += 1;
         }
     }
+    battle.hash = fight.drive.snapshot()?.hash().short();
     let looks = f64::from(looks.max(1));
     (battle.shots, battle.missiles) = (battle.shots / looks, battle.missiles / looks);
     battle.written /= battle.commits.len().max(1) as f64;

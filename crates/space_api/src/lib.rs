@@ -55,8 +55,8 @@ pub use objects::{MOST_OBJECTS_AT_POI, PlacedObject};
 pub use orbit::{Orbit, Spin};
 pub use record_types::{CatalogError, FieldError, ShownText};
 pub use traffic::{
-    Fight, Fighter, Fleet, FleetShip, Helper, Skies, Stay, Traffic, TrafficDef, TrafficEvent,
-    TrafficStep,
+    Fight, FightRules, Fighter, Fleet, FleetShip, Helper, Skies, Stay, Traffic, TrafficDef,
+    TrafficEvent, TrafficStep,
 };
 pub use travel::{
     Arrival, Cruising, DEFAULT_TRAVEL, Departure, JumpPlan, Refusal, Spot, Stage, TravelAnswer,

@@ -15,10 +15,6 @@ use crate::records::{
     ArmourClass, DisabledBy, Legs, MountRecord, ShieldSides, TuningRecord, VehicleRecord,
 };
 
-/// How much of its stamina a creature that was out of breath needs before it can
-/// go fast again.
-const RECOVERED: f32 = 0.3;
-
 /// A creature that is this much faster than a gait uses the next one, in metres
 /// per second.
 const NEXT_GAIT_M_S: f32 = 0.1;
@@ -257,11 +253,14 @@ impl MountDef {
     ///
     /// The throttle goes up to the fastest gait that does not tire the creature,
     /// the boost to the fastest one, and the brake holds it at its slowest gait.
+    /// `recovered` is the share of its stamina that a creature that was out of breath
+    /// needs before it can go fast again.
     pub fn ride(
         &self,
         before: Riding,
         (heading, speed): (f32, f32),
         control: Option<&ControlFrame>,
+        recovered: f32,
         msec: u32,
     ) -> Riding {
         let dt = msec as f32 / 1_000.0;
@@ -305,7 +304,7 @@ impl MountDef {
             None => fmin(now.stamina + dt / self.record.rest_s, 1.0),
         };
         now.winded = if now.winded {
-            now.stamina < RECOVERED
+            now.stamina < recovered
         } else {
             now.stamina <= 0.0
         };
