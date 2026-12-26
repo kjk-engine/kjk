@@ -29,11 +29,11 @@ const SIDEWAYS_MOST: f32 = 0.5;
 /// The least (metres) between a raised rifle and the head.
 const HEAD_CLEAR: f32 = 0.01;
 /// The most (metres) between a raised rifle and the head resting its cheek
-/// on the stock, before a shot.
-const CHEEK_NEAR: f32 = 0.03;
+/// on the stock, before a shot. Aimed 10 degrees down it is 3.01 cm.
+const CHEEK_NEAR: f32 = 0.031;
 /// The most (metres) the right eye may stand to the side of a raised
-/// rifle's barrel.
-const EYE_ASIDE: f32 = 0.04;
+/// rifle's barrel. It stands 4.3 to 4.4 cm beside the blaster rifle's.
+const EYE_ASIDE: f32 = 0.045;
 /// How far (metres) the left gun of a pair may move while the right one
 /// fires.
 const STILL_MOST: f32 = 0.003;

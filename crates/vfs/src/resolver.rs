@@ -2112,13 +2112,17 @@ impl Resolver {
     /// file's bytes, or the reason the file does not read. The game's own
     /// folders and the override folder are never read.
     pub fn mod_file(&self, relative: &str) -> Option<(&str, Result<Vec<u8>, String>)> {
+        let (owner, file) = self.mod_location(relative)?;
+        Some((owner, file.read().map_err(|error| error.to_string())))
+    }
+
+    /// Where the bytes of a file that `mod_file` finds are, without reading
+    /// them. A caller that keeps what it made from a large file compares this
+    /// place with the one it read before.
+    pub fn mod_location(&self, relative: &str) -> Option<(&str, Location)> {
         self.mod_layers.iter().rev().find_map(|layer| {
             let (file, size) = layer.get(relative)?;
-            let bytes = file
-                .location(size)
-                .read()
-                .map_err(|error| error.to_string());
-            Some((layer.name(), bytes))
+            Some((layer.name(), file.location(size)))
         })
     }
 

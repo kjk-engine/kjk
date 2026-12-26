@@ -1998,6 +1998,20 @@ pub(super) fn command_words(
             state.audit_job = Some((std::time::Instant::now(), result));
             state.say("the audit started");
         }
+        [
+            "debug" | "camera" | "light_yaw" | "stage" | "character" | "lod" | "clip" | "talk"
+            | "speech" | "eyelids" | "face" | "physics" | "lighting" | "reload" | "char" | "mpfb"
+            | "light_set" | "repro",
+            ..,
+        ]
+        | ["shot", "triptych", ..]
+        | ["film", _]
+            if state.character_mode =>
+        {
+            state
+                .pending_char_commands
+                .push(words.iter().map(|w| (*w).to_string()).collect());
+        }
         _ => return Err("Unknown edit command.".into()),
     }
     Ok(())

@@ -2134,6 +2134,7 @@ assets = true
             affected_by_fog: true,
             refusals: Vec::new(),
             folded: Vec::new(),
+            face: None,
         };
 
         let unlit = lamps::light_mesh(make_model([0.0; 3]), "LAMP_PANEL").unwrap();
@@ -2382,6 +2383,7 @@ assets = true
                 affected_by_fog: false,
                 refusals: Vec::new(),
                 folded: Vec::new(),
+                face: None,
             },
             offset: [0.0; 3],
             facing: 0.0,

@@ -223,6 +223,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "anim_retarget"
+version = "0.0.0"
+dependencies = [
+ "asset_ja",
+ "asset_odyssey",
+ "body_motion",
+ "fmt_odyssey",
+ "glam 0.33.11",
+ "meshopt",
+ "serde_json",
+]
+
+[[package]]
 name = "annotate-snippets"
 version = "0.12.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -296,12 +309,14 @@ dependencies = [
  "asset_ja",
  "asset_odyssey",
  "audio",
+ "bevy",
  "bevy_asset",
  "bevy_ecs",
  "bevy_shader",
  "bink",
  "blake3",
  "bumps",
+ "character_gen",
  "collision",
  "collision_odyssey",
  "combat_action",
@@ -323,6 +338,7 @@ dependencies = [
  "glam 0.33.11",
  "image",
  "kjk",
+ "kjk_studio",
  "level_data",
  "loose",
  "loose_wear",
@@ -630,6 +646,12 @@ name = "base64ct"
 version = "1.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2af50177e190e07a26ab74f8b1efbfe2ef87da2116221318cb1c2e82baf7de06"
+
+[[package]]
+name = "bcdec_rs"
+version = "0.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8d521509f38a9ab0fce76656a0416161ee5d42c1eab6672b958391e2ac7a0e31"
 
 [[package]]
 name = "bevy"
@@ -2141,6 +2163,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "body_fit"
+version = "0.0.0"
+dependencies = [
+ "asset_odyssey",
+ "glam 0.33.11",
+]
+
+[[package]]
+name = "body_motion"
+version = "0.0.0"
+dependencies = [
+ "asset_ja",
+ "asset_odyssey",
+ "body_fit",
+ "glam 0.33.11",
+]
+
+[[package]]
 name = "bumpalo"
 version = "3.20.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2328,6 +2368,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "character_gen"
+version = "0.0.0"
+dependencies = [
+ "asset_odyssey",
+ "blake3",
+ "fmt_odyssey",
+ "glam 0.33.11",
+ "image",
+ "lz4_flex",
+ "miniz_oxide 0.9.1",
+ "odyssey_mdl",
+ "serde",
+ "serde_json",
+ "toml_edit",
+]
+
+[[package]]
 name = "cipher"
 version = "0.4.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2396,6 +2453,28 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bde03770d3df201d4fb868f2c9c59e66a3e4e2bd06692a0fe701e7103c7e84d4"
 dependencies = [
  "error-code",
+]
+
+[[package]]
+name = "cloth_check"
+version = "0.0.0"
+dependencies = [
+ "asset_ja",
+ "asset_odyssey",
+ "body_motion",
+ "character_gen",
+ "clap",
+ "fmt_ja",
+ "fmt_odyssey",
+ "glam 0.33.11",
+ "image",
+ "loose",
+ "loose_wear",
+ "motion_audit",
+ "serde",
+ "serde_json",
+ "tracing-subscriber",
+ "vfs",
 ]
 
 [[package]]
@@ -3727,6 +3806,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "af9673d8203fcb076b19dfd17e38b3d4ae9f44959416ea532ce72415a6020365"
 
 [[package]]
+name = "face_act"
+version = "0.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "fastrand"
 version = "2.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3789,6 +3876,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "98de4bbd547a563b716d8dfa9aad1cb19bfab00f4fa09a6a4ed21dbcf44ce9c4"
 
 [[package]]
+name = "float-cmp"
+version = "0.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b09cf3155332e944990140d967ff5eceb70df778b34f77d8075db46e4704e6d8"
+dependencies = [
+ "num-traits",
+]
+
+[[package]]
 name = "fmt_ja"
 version = "0.0.0"
 dependencies = [
@@ -3799,6 +3895,7 @@ dependencies = [
 name = "fmt_odyssey"
 version = "0.0.0"
 dependencies = [
+ "bcdec_rs",
  "miniz_oxide 0.9.1",
  "zip",
 ]
@@ -3986,11 +4083,14 @@ dependencies = [
  "bevy_post_process",
  "bevy_render",
  "blake3",
+ "body_fit",
+ "character_gen",
  "collision",
  "collision_odyssey",
  "commands",
  "console",
  "dlss_wgpu",
+ "face_act",
  "fmt_ja",
  "fmt_odyssey",
  "glam 0.33.11",
@@ -4100,6 +4200,7 @@ dependencies = [
  "bevy_post_process",
  "bevy_render",
  "blake3",
+ "character_gen",
  "collision",
  "console",
  "fmt_odyssey",
@@ -4813,6 +4914,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "intel_tex_2"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7980d359170e7da4bc2421aa74c49d338a3153313e006d732a3430f1af375a60"
+dependencies = [
+ "ispc_rt",
+]
+
+[[package]]
 name = "inventory"
 version = "0.3.24"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4826,6 +4936,16 @@ name = "is_terminal_polyfill"
 version = "1.70.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a6cb138bb79a146c1bd460005623e142ef0181e3d0219cb493e02f7d08a35695"
+
+[[package]]
+name = "ispc_rt"
+version = "2.0.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a396f76fd253fab9945bb4c6080f515d0c4036bc30219462d199b58886fd37b4"
+dependencies = [
+ "libc",
+ "num_cpus",
+]
 
 [[package]]
 name = "itertools"
@@ -4961,6 +5081,7 @@ dependencies = [
  "asset_odyssey",
  "bevy",
  "blake3",
+ "character_gen",
  "clap",
  "collision",
  "collision_odyssey",
@@ -5018,6 +5139,7 @@ dependencies = [
  "bevy",
  "bevy_egui",
  "blake3",
+ "character_gen",
  "clap",
  "collision",
  "collision_odyssey",
@@ -5029,10 +5151,14 @@ dependencies = [
  "game",
  "game_render",
  "glam 0.33.11",
+ "image",
  "level_data",
+ "loose",
+ "loose_wear",
  "map_build",
  "mod_manager",
  "notify",
+ "odyssey_mdl",
  "resvg",
  "rfd",
  "script_ncs",
@@ -5102,11 +5228,15 @@ dependencies = [
 name = "launcher"
 version = "0.0.0"
 dependencies = [
+ "anim_retarget",
  "bevy",
+ "body_fit",
+ "body_motion",
  "embed-resource",
  "game_effects",
  "game_grass",
  "kjk",
+ "motion_audit",
 ]
 
 [[package]]
@@ -5332,6 +5462,7 @@ version = "0.0.0"
 dependencies = [
  "asset_ja",
  "asset_odyssey",
+ "character_gen",
  "clap",
  "fmt_odyssey",
  "glam 0.33.11",
@@ -5439,6 +5570,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "meshopt"
+version = "0.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a403c16e3ca5752600e1d4c5ba3ba2a6496f407ded66e767f05279514363f461"
+dependencies = [
+ "bitflags 2.13.2",
+ "cc",
+ "float-cmp 0.10.0",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "minimal-lexical"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5517,6 +5660,24 @@ dependencies = [
  "vfs",
  "windows-sys 0.61.2",
  "zip",
+]
+
+[[package]]
+name = "motion_audit"
+version = "0.0.0"
+dependencies = [
+ "anim_retarget",
+ "asset_ja",
+ "asset_odyssey",
+ "body_motion",
+ "fmt_ja",
+ "fmt_odyssey",
+ "glam 0.33.11",
+ "image",
+ "map_build",
+ "serde",
+ "serde_json",
+ "vfs",
 ]
 
 [[package]]
@@ -5841,6 +6002,16 @@ checksum = "071dfc062690e90b734c0b2273ce72ad0ffa95f0c74596bc250dcfd960262841"
 dependencies = [
  "autocfg",
  "libm",
+]
+
+[[package]]
+name = "num_cpus"
+version = "1.17.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "91df4bbde75afed763b708b7eee1e8e7651e02d97f6d5dd763e89367e957b23b"
+dependencies = [
+ "hermit-abi",
+ "libc",
 ]
 
 [[package]]
@@ -6270,6 +6441,8 @@ dependencies = [
  "fmt_odyssey",
  "glam 0.33.11",
  "image",
+ "intel_tex_2",
+ "meshopt",
  "serde",
  "serde_json",
  "toml_edit",
@@ -7936,7 +8109,7 @@ version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6637bab7722d379c8b41ba849228d680cc12d0a45ba1fa2b48f2a30577a06731"
 dependencies = [
- "float-cmp",
+ "float-cmp 0.9.0",
 ]
 
 [[package]]
@@ -7949,6 +8122,8 @@ checksum = "7da8b5736845d9f2fcb837ea5d9e2628564b3b043a70948a3f0b778838c5fb4f"
 name = "studio"
 version = "0.0.0"
 dependencies = [
+ "body_fit",
+ "body_motion",
  "game_effects",
  "game_grass",
  "kjk_studio",

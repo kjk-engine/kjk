@@ -69,7 +69,7 @@ use std::num::NonZero;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Instant;
 
-use asset_odyssey::model::MeshIr;
+use asset_odyssey::model::{MADE, MeshIr, ModelIr};
 
 use bevy::asset::RenderAssetUsages;
 use bevy::asset::uuid_handle;
@@ -120,6 +120,11 @@ use kjk_game::shadows::{
     PLACE_3, PlannedTile, ShadowAtlasConfig, TilePlan, slot_rect_for,
 };
 use kjk_game::surface::Surface;
+
+mod joining;
+
+use joining::Joining;
+pub(crate) use joining::KeptModel;
 
 const SHADER: Handle<Shader> = crate::shaders::SHADOW_TILES.handle();
 
@@ -248,7 +253,7 @@ struct TileDraw {
 /// world fills it, and the render world swaps it for its own each frame,
 /// so its lists are never copied.
 #[derive(Resource, Default)]
-struct TileJobs {
+pub(crate) struct TileJobs {
     tiles: Vec<(UVec4, Mat4)>,
     draws: Vec<TileDraw>,
     /// Every matrix the pass's shaders read. First come two for each tile:
@@ -265,10 +270,22 @@ struct TileJobs {
     generation: u64,
 }
 
+impl TileJobs {
+    /// The places among the casters, one bit for each, of the characters with
+    /// hair on cards. A ray has to test each hit on them, because a card stops
+    /// only a part of the light.
+    pub(crate) fn haired(&self) -> u32 {
+        (self.rays.iter())
+            .filter(|ray| ray.number & crate::ray_structures::HAIR != 0)
+            .fold(0, |found, ray| found | 1 << ((ray.number >> 10) & 31))
+    }
+}
+
 /// One mesh of a casting character, for its acceleration structure
 /// (`ray_structures`). `first` is its first matrix, as a `TileDraw`'s.
 /// `number` is its instance's number: the owner's model in bits 0 to 9,
-/// and the character's place among the casters in bits 10 to 15.
+/// the character's place among the casters in bits 10 to 15, and
+/// `ray_structures::HAIR` on hair cards.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct RayDraw {
     model: u32,
@@ -382,61 +399,151 @@ pub(crate) struct SpawnedPart {
     pub skinned: bool,
 }
 
+/// The meshes that a model is drawn with, and its name. A mod's replacement
+/// has meshes of its own under the same name (`replacement`).
+#[derive(Clone, Copy)]
+pub(crate) struct Drawn<'a> {
+    pub name: &'a str,
+    pub meshes: &'a [MeshIr],
+}
+
+impl<'a> Drawn<'a> {
+    /// The model `ir` with the meshes it was read with.
+    pub fn whole(ir: &'a ModelIr) -> Self {
+        Self {
+            name: &ir.name,
+            meshes: &ir.meshes,
+        }
+    }
+}
+
+/// Meshes of a model that one shadow mesh stands for: the number of the model
+/// (`bake`), the texture that cuts them, and them.
+struct Group {
+    model: usize,
+    cut: Option<AssetId<Image>>,
+    parts: Vec<Piece>,
+}
+
+/// One mesh of a `Group`: `SpawnedPart` without its material.
+#[derive(Clone, Copy)]
+struct Piece {
+    part: usize,
+    entity: Entity,
+    mesh: AssetId<Mesh>,
+    /// How many joints its skin has, 0 with no skin.
+    joints: usize,
+}
+
 /// Makes the shadow meshes of the model spawned at `root`, whose nodes are
-/// `nodes`. `draw` is the list of meshes the model is drawn with, which is a
-/// mod's list where a mod replaces the model (`replacement`), and `parts`
-/// are the entities spawned for them. The meshes that cast are grouped by
-/// the texture that cuts them, and each group of `LEAST_BAKED` or more
-/// becomes one shadow mesh. A danglymesh is left out, because its vertices
-/// move. So is a cut mesh with no texture coordinates.
+/// `nodes`. `models` has the meshes it is drawn with, which are a mod's
+/// meshes where a mod replaces the model, and the entities spawned for them.
+/// A dressed body has several models on the same nodes, of which one is shown
+/// at a time (`body_levels`), and each of them gets shadow meshes of its own.
+/// The meshes that cast are grouped by the texture that cuts them, and each
+/// group of `LEAST_BAKED` or more becomes one shadow mesh. A danglymesh is
+/// left out, because its vertices move. So is a cut mesh with no texture
+/// coordinates.
+///
+/// A dressed body has `shelf`, where the shadow meshes of the other characters
+/// with the same body are. When `kept` has the same models for a thread, the
+/// shadow meshes that are not there are made off the frame (`joining`).
 pub(crate) fn bake(
     commands: &mut Commands,
     (meshes, materials): (&mut dyn Shelf<Mesh>, &dyn Shelf<OdysseyMaterial>),
-    (draw, nodes, root): (&[MeshIr], &[Entity], Entity),
-    parts: &[SpawnedPart],
+    (nodes, root): (&[Entity], Entity),
+    models: &[(Drawn, Vec<SpawnedPart>)],
+    shelf: Option<&kjk_game::scene::MeshShelf<Vec<usize>>>,
+    kept: Option<Vec<KeptModel>>,
 ) {
-    let mut groups: Vec<(Option<AssetId<Image>>, Vec<&SpawnedPart>)> = Vec::new();
-    for part in parts {
-        let Some(cut) = materials.get(part.material.id()).and_then(casts) else {
-            continue;
-        };
-        let source = &draw[part.part];
-        if source.dangly.is_some() || (cut.is_some() && source.uv1.len() != source.positions.len())
-        {
-            continue;
-        }
-        match groups.iter_mut().find(|(of, _)| *of == cut) {
-            Some((_, group)) => group.push(part),
-            None => groups.push((cut, vec![part])),
-        }
-    }
-    let mut palette: Vec<usize> = Vec::new();
-    let mut baked = Vec::new();
-    for (cut, group) in groups {
-        if group.len() < LEAST_BAKED {
-            continue;
-        }
-        let Some(mesh) = shadow_mesh(draw, &group, cut.is_some(), &mut palette) else {
-            continue;
-        };
-        for part in &group {
-            let joints = draw[part.part]
-                .skin
-                .as_ref()
+    let mut groups: Vec<Group> = Vec::new();
+    for (number, (drawn, parts)) in models.iter().enumerate() {
+        for part in parts {
+            let Some(cut) = materials.get(part.material.id()).and_then(casts) else {
+                continue;
+            };
+            let source = &drawn.meshes[part.part];
+            if source.dangly.is_some()
+                || (cut.is_some() && source.uv1.len() != source.positions.len())
+            {
+                continue;
+            }
+            let joints = (source.skin.as_ref())
                 .filter(|_| part.skinned)
                 .map_or(0, |skin| skin.joints.len());
-            commands.entity(part.entity).insert(Baked {
-                root,
-                group: baked.len() as u32,
+            let piece = Piece {
+                part: part.part,
+                entity: part.entity,
                 mesh: part.mesh,
-                joints: joints as u32,
-                cut,
-            });
+                joints,
+            };
+            match (groups.iter_mut()).find(|group| (group.model, group.cut) == (number, cut)) {
+                Some(group) => group.parts.push(piece),
+                None => groups.push(Group {
+                    model: number,
+                    cut,
+                    parts: vec![piece],
+                }),
+            }
+        }
+    }
+    groups.retain(|group| group.parts.len() >= LEAST_BAKED);
+    let mut groups = std::collections::VecDeque::from(groups);
+    let mut palette: Vec<usize> = Vec::new();
+    let mut done = Vec::new();
+    while let Some(group) = groups.pop_front() {
+        let drawn = models[group.model].0;
+        let key = shelf.map(|_| shelf_key(drawn, &group, &palette));
+        let found = (shelf.zip(key)).and_then(|(shelf, key)| shelf.find(&key, meshes));
+        if let Some((mesh, nodes)) = found {
+            palette = nodes;
+            done.push((group, mesh));
+            continue;
+        }
+        if let Some(kept) = kept {
+            groups.push_front(group);
+            let joining = Joining::start(nodes, kept, groups, (done, palette));
+            commands.entity(root).insert(joining);
+            return;
+        }
+        let Some(mesh) = shadow_mesh(drawn.meshes, &group, &mut palette) else {
+            continue;
+        };
+        let mesh = meshes.add(mesh);
+        if let Some((shelf, key)) = shelf.zip(key) {
+            shelf.remember(key, (mesh.id(), palette.clone()), meshes);
+        }
+        done.push((group, mesh));
+    }
+    stand_in(commands, root, (nodes, &palette), done);
+}
+
+/// Lets the shadow meshes `done` stand for the meshes of their groups. They
+/// name the nodes `palette` among `nodes`.
+fn stand_in(
+    commands: &mut Commands,
+    root: Entity,
+    (nodes, palette): (&[Entity], &[usize]),
+    done: Vec<(Group, Handle<Mesh>)>,
+) {
+    let mut baked = Vec::new();
+    for (group, mesh) in done {
+        for part in &group.parts {
+            // A blade may have cut the mesh since, and then it is gone.
+            if let Ok(mut entity) = commands.get_entity(part.entity) {
+                entity.try_insert(Baked {
+                    root,
+                    group: baked.len() as u32,
+                    mesh: part.mesh,
+                    joints: part.joints as u32,
+                    cut: group.cut,
+                });
+            }
         }
         baked.push(ShadowGroup {
-            mesh: meshes.add(mesh),
-            cut,
-            parts: group.len() as u32,
+            mesh,
+            cut: group.cut,
+            parts: group.parts.len() as u32,
         });
     }
     if !baked.is_empty() {
@@ -447,8 +554,34 @@ pub(crate) fn bake(
     }
 }
 
-/// The meshes `parts` of the drawn meshes `draw` joined into one shadow
-/// mesh. Each vertex names up to four of the model's nodes by their places in
+/// What the shadow mesh of `group` depends on: the model, the places of the
+/// points of its meshes, and the nodes that the shadow meshes before this one
+/// named. The name of a dressed body says where its points are.
+fn shelf_key(model: Drawn, group: &Group, palette: &[usize]) -> [u8; 32] {
+    use std::hash::{BuildHasher, Hash, Hasher};
+
+    use bevy::platform::hash::FixedHasher;
+
+    let parts: Vec<_> = (group.parts.iter())
+        .map(|part| {
+            let mesh = &model.meshes[part.part];
+            let mut places = FixedHasher.build_hasher();
+            if !model.name.contains(MADE) {
+                for place in &mesh.positions {
+                    place.map(f32::to_bits).hash(&mut places);
+                }
+            }
+            let places = (mesh.positions.len(), places.finish());
+            (part.part, part.joints > 0, mesh.indices.len(), places)
+        })
+        .collect();
+    let facts = format!("{} {:?} {parts:?} {palette:?}", model.name, group.cut);
+    *blake3::hash(facts.as_bytes()).as_bytes()
+}
+
+/// The meshes of `group`, which are among the drawn meshes `draw` of its
+/// model, joined into one shadow mesh. Each
+/// vertex names up to four of the model's nodes by their places in
 /// `palette`, which grows as nodes are first named, and has a weight for
 /// each. It also has its place as each of the four nodes sees it: a
 /// skinned vertex's place taken through that joint's inverse bind pose,
@@ -458,12 +591,8 @@ pub(crate) fn bake(
 /// shadow matches the body. None when a mesh's skin cannot be joined so: an
 /// inverse bind pose that is not a plain placement, or a weighted joint the
 /// skin does not have.
-fn shadow_mesh(
-    draw: &[MeshIr],
-    parts: &[&SpawnedPart],
-    cut: bool,
-    palette: &mut Vec<usize>,
-) -> Option<Mesh> {
+fn shadow_mesh(draw: &[MeshIr], group: &Group, palette: &mut Vec<usize>) -> Option<Mesh> {
+    let cut = group.cut.is_some();
     let mut slot = |node: usize| -> u16 {
         let at = palette
             .iter()
@@ -479,11 +608,11 @@ fn shadow_mesh(
     let mut weights: Vec<[f32; 4]> = Vec::new();
     let mut uvs: Vec<[f32; 2]> = Vec::new();
     let mut indices: Vec<u32> = Vec::new();
-    for part in parts {
+    for part in &group.parts {
         let source = &draw[part.part];
         let first = places[0].len() as u32;
         let count = source.positions.len() as u32;
-        match source.skin.as_ref().filter(|_| part.skinned) {
+        match source.skin.as_ref().filter(|_| part.joints > 0) {
             Some(skin) => {
                 let binds: Vec<Mat4> = skin.inverse_binds.iter().map(to_mat4).collect();
                 // The main pass gives a skin a matrix for each joint that
@@ -643,6 +772,10 @@ impl Plugin for ShadowTilesPlugin {
             .init_resource::<ModelMeshes>()
             .init_resource::<HeldReach>()
             .add_systems(
+                Update,
+                joining::take_over.run_if(any_with_component::<Joining>),
+            )
+            .add_systems(
                 PostUpdate,
                 (
                     track_meshes.before(kjk_game::shadows::Uploaded),
@@ -714,12 +847,15 @@ fn atlas_for(cfg: ShadowAtlasConfig) -> Image {
 /// texture whose alpha cuts its shadow. Opaque surfaces cast. Blended and
 /// added ones (a blade's glow, an effect's card) do not. A surface whose
 /// texture's alpha is its coverage casts only where the alpha is half or
-/// more (`OdysseyMaterial::alpha_is_coverage`).
+/// more (`OdysseyMaterial::alpha_is_coverage`). Hair on cards
+/// (`OdysseyMaterial::is_cut_hair`) casts strand by strand that way.
 pub(crate) fn casts(material: &OdysseyMaterial) -> Option<Option<AssetId<Image>>> {
-    let solid = matches!(
-        material.surface,
-        Surface::Opaque | Surface::OpaqueAlpha | Surface::OpaqueEnvMasked
-    ) && !material.motion_only
+    let solid = (material.is_cut_hair()
+        || matches!(
+            material.surface,
+            Surface::Opaque | Surface::OpaqueAlpha | Surface::OpaqueEnvMasked
+        ))
+        && !material.motion_only
         && material.emitted.is_none()
         && material.particles.id() == kjk_game::lights::NO_PARTICLES.id();
     solid.then(|| {
@@ -745,6 +881,11 @@ fn casts_for_rays(material: &OdysseyMaterial) -> Option<Option<AssetId<Image>>> 
             && material.particles.id() == kjk_game::lights::NO_PARTICLES.id())
         .then_some(None)
     })
+}
+
+/// The bit that marks hair cards in an instance's number.
+fn hair_bit(hair: bool) -> u32 {
+    if hair { crate::ray_structures::HAIR } else { 0 }
 }
 
 /// What listing a plan's draws reads.
@@ -899,14 +1040,16 @@ fn gather_kept(
 }
 
 /// One mesh of a model that casts into its tiles now: its mesh, where it
-/// is placed, its skin, the texture that cuts it, and the shadow mesh that
-/// may stand for it (the model's root and which of its shadow meshes).
+/// is placed, its skin, the texture that cuts it, the shadow mesh that may
+/// stand for it (the model's root and which of its shadow meshes), and
+/// whether it is hair on cards.
 struct Found<'a> {
     mesh: AssetId<Mesh>,
     placed: &'a GlobalTransform,
     skin: Option<&'a SkinnedMesh>,
     cut: Option<AssetId<Image>>,
     held: Option<(Entity, u32)>,
+    hair: bool,
 }
 
 /// Lists `plan`'s tiles, the meshes of each one's caster and the matrices
@@ -977,7 +1120,10 @@ fn draws_of(
             } else {
                 casts_for_rays
             };
-            let Some(cut) = sources.materials.get(&material.0).and_then(listed) else {
+            let Some(material) = sources.materials.get(&material.0) else {
+                continue;
+            };
+            let Some(cut) = listed(material) else {
                 continue;
             };
             let held = baked
@@ -1000,6 +1146,7 @@ fn draws_of(
                 skin,
                 cut,
                 held,
+                hair: material.is_cut_hair(),
             });
         }
         for met in &mut met {
@@ -1036,6 +1183,8 @@ fn draws_of(
                 cut: its.cut,
             }));
             if let Some(number) = number {
+                // The meshes of a group share the texture that cuts them.
+                let hair = (found.iter()).any(|mesh| mesh.hair && mesh.held == Some((root, group)));
                 rays.push(RayDraw {
                     model: model as u32,
                     ordinal,
@@ -1044,7 +1193,7 @@ fn draws_of(
                     first,
                     mat_count,
                     cut: its.cut,
-                    number,
+                    number: number | hair_bit(hair),
                 });
                 ordinal = ordinal.wrapping_add(1);
             }
@@ -1096,7 +1245,7 @@ fn draws_of(
                     first,
                     mat_count,
                     cut: mesh.cut,
-                    number,
+                    number: number | hair_bit(mesh.hair),
                 });
                 ordinal = ordinal.wrapping_add(1);
             }
@@ -1964,10 +2113,15 @@ fn prepare(
         }
         if !ready.layer.batches.is_empty() || !ready.pieces.is_empty() {
             ready.live = !ready.layer.batches.is_empty();
-            // The same draws and matrices as the frame before: the GPU has
-            // them, and the layer has their picture.
-            let matrices_same =
-                !remade && !atlas_changed && *ready.layer.matrices.values() == jobs.matrices;
+            // The same draws, matrices, and mesh buffers as the frame before:
+            // the GPU has them, and the layer has their picture.
+            // If Bevy mutated any mesh in-place (e.g. live morph sliders), force
+            // re-skinning, shadow-tile refresh, and RT posed-BLAS rebuild.
+            let meshes_stirred = skin.is_stirred();
+            let matrices_same = !remade
+                && !atlas_changed
+                && !meshes_stirred
+                && *ready.layer.matrices.values() == jobs.matrices;
             if matrices_same {
                 ready.still = true;
                 for piece in &mut ready.pieces {
@@ -1983,6 +2137,9 @@ fn prepare(
                 );
             } else {
                 ready.posed = true;
+                if meshes_stirred {
+                    ready.slot_hashes = [None; kjk_game::shadows::TILES];
+                }
                 ready.layer.pose(&mut jobs.matrices);
                 ready.layer.write((remade, list), &pipelines, gpu);
                 // A mesh written anew since its job was made: the draw
@@ -2016,7 +2173,8 @@ fn prepare(
                                 hash_mat4(&mut h, m);
                             }
                         }
-                        piece.dirty = ready.ray_hashes.get(&piece.key) != Some(&h);
+                        piece.dirty =
+                            meshes_stirred || ready.ray_hashes.get(&piece.key) != Some(&h);
                         next_hashes.insert(piece.key, h);
                     }
                     ready.ray_hashes = next_hashes;

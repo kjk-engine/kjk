@@ -619,6 +619,9 @@ pub struct CreatureClips {
     /// The solver of a humanoid body's robe skirts and capes, where the
     /// solver moves them (`loose_parts::worn`).
     pub(crate) loose: Option<Arc<crate::loose_parts::Model>>,
+    /// The clips matched to the nodes of the body and its head, for a creature
+    /// that is made in play.
+    pub matched: Option<Arc<crate::clips_ahead::Matched>>,
 }
 
 /// Effects the scene draws each frame, facing the camera: JA's FX
@@ -1563,14 +1566,70 @@ fn model_fx_byte_size(fx: &ModelFx) -> usize {
 pub(crate) use session::par_map;
 
 pub fn texture(resolver: &Resolver, name: &str) -> Option<TextureIr> {
-    texture_arc(resolver, name).map(|arc| (*arc).clone())
+    texture_arc(resolver, name).map(Arc::unwrap_or_clone)
+}
+
+/// The texture whose pixels a texture with this TXI takes (`kjk_share`), in
+/// lower case.
+fn shared_source(txi: Option<&fmt_odyssey::txi::Txi>) -> Option<String> {
+    let name = txi?.get("kjk_share")?.first()?.to_ascii_lowercase();
+    let name = name.strip_suffix(".tpc").unwrap_or(&name);
+    (!name.is_empty()).then(|| name.to_string())
+}
+
+/// The most textures in a row that may each take the next one's pixels.
+const SHARES_IN_A_ROW: usize = 4;
+
+/// Whether `name` may take the pixels of `source`, when the textures of `trail`
+/// already led to `name`. A loop, or a chain of more than `SHARES_IN_A_ROW`, is
+/// refused with a warning.
+fn may_share(name: &str, source: &str, trail: &[String]) -> bool {
+    let looped = name.eq_ignore_ascii_case(source)
+        || trail.iter().any(|seen| seen.eq_ignore_ascii_case(source));
+    if looped || trail.len() >= SHARES_IN_A_ROW {
+        let why = match looped {
+            true => "its kjk_share leads back to itself",
+            false => "its kjk_share leads through too many other textures",
+        };
+        warn!("texture {name} is drawn as missing: {why}");
+        return false;
+    }
+    true
+}
+
+/// `source`'s pixels for a texture whose own TXI is `txi` and whose tuning is
+/// `tuning`. What the pixels say stays the source's, such as whether they have
+/// alpha. What a TXI says is the texture's own. `key` is the source's key in
+/// `scene::SharedImages`.
+fn with_shared_pixels(
+    source: Arc<TextureIr>,
+    key: String,
+    txi: Option<&fmt_odyssey::txi::Txi>,
+    tuning: Vec<(String, f32)>,
+) -> TextureIr {
+    let mut taken = Arc::unwrap_or_clone(source);
+    let pixels = std::mem::take(&mut taken.facts);
+    let own = txi.map(|txi| asset_odyssey::texture::TextureFacts::from_txi(txi, pixels.alpha));
+    taken.facts = asset_odyssey::texture::TextureFacts {
+        all_transparent: pixels.all_transparent,
+        binary_alpha: pixels.binary_alpha,
+        sort_key: pixels.sort_key,
+        coverage: pixels.coverage,
+        cycle: pixels.cycle,
+        strip: pixels.strip,
+        // The last of a chain holds the image.
+        shares: pixels.shares.or(Some(key)),
+        tuning,
+        ..own.unwrap_or_else(Default::default)
+    };
+    taken
 }
 
 /// Loads a texture and returns its physical VFS cache key alongside it so
 /// callers can record `TextureProvenance` without re-probing the VFS (`M3`).
 fn texture_with_key(resolver: &Resolver, name: &str) -> Option<(TextureIr, Option<TextureKey>)> {
     let (arc, key) = texture_arc_with_key(resolver, name)?;
-    Some(((*arc).clone(), key))
+    Some((Arc::unwrap_or_clone(arc), key))
 }
 
 /// The texture `name` when it is still in the decoded texture cache, with the
@@ -1582,7 +1641,9 @@ pub fn cached_texture(resolver: &Resolver, name: &str) -> Option<(Arc<TextureIr>
     Some((hit, key))
 }
 
-/// Zero-copy cached texture lookup returning `Arc<TextureIr>`.
+/// Zero-copy cached texture lookup returning `Arc<TextureIr>`. A texture that
+/// takes another one's pixels (`kjk_share`) is made anew from the other's
+/// cached copy each time, so it is never older than the other's file.
 pub fn texture_arc(resolver: &Resolver, name: &str) -> Option<Arc<TextureIr>> {
     texture_arc_with_key(resolver, name).map(|(arc, _)| arc)
 }
@@ -1598,6 +1659,16 @@ pub fn decoded_texture(resolver: &Resolver, name: &str) -> Option<(Arc<TextureIr
 fn texture_arc_with_key(
     resolver: &Resolver,
     name: &str,
+) -> Option<(Arc<TextureIr>, Option<TextureKey>)> {
+    texture_after(resolver, name, &[])
+}
+
+/// `texture_arc_with_key` for a texture that those of `trail` lead to by their
+/// `kjk_share`.
+fn texture_after(
+    resolver: &Resolver,
+    name: &str,
+    trail: &[String],
 ) -> Option<(Arc<TextureIr>, Option<TextureKey>)> {
     let key = resolver.texture_cache_key(name);
     let scratch = current_speculative_scratch();
@@ -1624,10 +1695,25 @@ fn texture_arc_with_key(
         }
     }
     let parsed = resolver.read_texture(name)?;
-    let decoded = (parsed.as_ref().ok()).and_then(|texture| {
-        let txi = texture_txi(Some(texture), |restype| resolver.read(name, restype));
-        TextureIr::from_texture(texture, txi.as_ref())
-    });
+    let txi = (parsed.as_ref().ok())
+        .and_then(|texture| texture_txi(Some(texture), |restype| resolver.read(name, restype)));
+    let tuning = (txi.as_ref()).map_or_else(Vec::new, crate::material_maps::own_tuning_of);
+    if let Some(source) = shared_source(txi.as_ref()) {
+        if !may_share(name, &source, trail) {
+            return None;
+        }
+        let trail = [trail, &[name.to_string()]].concat();
+        let Some((pixels, _)) = texture_after(resolver, &source, &trail) else {
+            warn!(
+                "texture {name} is drawn as missing: it takes the pixels of {source}, which does not load"
+            );
+            return None;
+        };
+        let taken = with_shared_pixels(pixels, source, txi.as_ref(), tuning);
+        return Some((Arc::new(taken), key));
+    }
+    let decoded =
+        (parsed.as_ref().ok()).and_then(|texture| TextureIr::from_texture(texture, txi.as_ref()));
     if decoded.is_none() {
         static WARNED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
         let mut warned = WARNED
@@ -1642,7 +1728,8 @@ fn texture_arc_with_key(
     }
     let fitted =
         (decoded.as_ref()).and_then(|texture| crate::scene::fit_to_gpu(texture, Some(name)));
-    let result = fitted.or(decoded)?;
+    let mut result = fitted.or(decoded)?;
+    result.facts.tuning = tuning;
     let arc = Arc::new(result);
     if let Some(key_ref) = key.as_ref()
         && !rules::task_budget::is_tainted_or_cancelled()
@@ -1671,7 +1758,7 @@ fn texture_arc_with_key(
 /// `COMPANION_TEXTURES` keyed by `(path, offset, size, mtime)` so unchanged
 /// 4K `_n`/`_rm`/`_h`/`_g` maps never re-decode across hot-reloads.
 pub fn companion_texture(resolver: &Resolver, name: &str) -> Option<TextureIr> {
-    companion_texture_arc(resolver, name, None).map(|arc| (*arc).clone())
+    companion_texture_arc(resolver, name, None).map(Arc::unwrap_or_clone)
 }
 
 /// Zero-copy cached companion texture lookup returning `Arc<TextureIr>`.
@@ -1682,6 +1769,19 @@ pub fn companion_texture_arc(
     resolver: &Resolver,
     name: &str,
     settle_key: Option<&str>,
+) -> Option<Arc<TextureIr>> {
+    companion_after(resolver, name, settle_key, &[])
+}
+
+/// `companion_texture_arc` for a map that those of `trail` lead to by their
+/// `kjk_share`. A map takes the pixels of another texture's companion map, such
+/// as `face_rm`. When the mods hold no map of that name, it takes the pixels of
+/// the texture of that name.
+fn companion_after(
+    resolver: &Resolver,
+    name: &str,
+    settle_key: Option<&str>,
+    trail: &[String],
 ) -> Option<Arc<TextureIr>> {
     let key = resolver.mod_only_texture_cache_key(name);
     let scratch = current_speculative_scratch();
@@ -1714,6 +1814,39 @@ pub fn companion_texture_arc(
             return None;
         }
     };
+    if let Some(source) = shared_source(txi.as_ref()) {
+        if !may_share(name, &source, trail) {
+            return None;
+        }
+        let trail = [trail, &[name.to_string()]].concat();
+        let is_map = resolver.mod_only_texture(&source);
+        let found = match is_map {
+            true => companion_after(resolver, &source, settle_key, &trail),
+            false => texture_after(resolver, &source, &trail).map(|(pixels, _)| pixels),
+        };
+        let Some(pixels) = found else {
+            warn!(
+                "companion map {name} is left out: it takes the pixels of {source}, which does not load"
+            );
+            return None;
+        };
+        let suffix = (crate::material_maps::COMPANION_SUFFIXES.into_iter())
+            .find(|suffix| is_map && source.len() > suffix.len() && source.ends_with(suffix));
+        let key = match suffix {
+            Some(suffix) => {
+                let texture = &source[..source.len() - suffix.len()];
+                crate::material_maps::companion_key(texture, suffix)
+            }
+            None => source,
+        };
+        let tuning = (txi.as_ref()).map_or_else(Vec::new, crate::material_maps::tuning_of);
+        return Some(Arc::new(with_shared_pixels(
+            pixels,
+            key,
+            txi.as_ref(),
+            tuning,
+        )));
+    }
     let Some(decoded) = TextureIr::from_companion_texture(&texture, txi.as_ref()) else {
         warn!("companion map {name} does not decode");
         return None;
@@ -3303,7 +3436,11 @@ fn attach_references_cached(
 }
 
 pub fn model(resolver: &Resolver, name: &str) -> Result<Option<ModelIr>, String> {
-    Ok(model_arc(resolver, name)?.map(|ir| (*ir).clone()))
+    Ok(model_arc(resolver, name)?.map(|ir| {
+        let mut ir = (*ir).clone();
+        crate::face_rig::attach(resolver, name, &mut ir);
+        ir
+    }))
 }
 
 pub(crate) fn model_arc(resolver: &Resolver, name: &str) -> Result<Option<Arc<ModelIr>>, String> {
@@ -3652,6 +3789,68 @@ pub(crate) fn held(model: &mut Model, clip: &str) {
     pose(&mut model.root, &keys);
 }
 
+/// The parts of characters that the textures of a scene's models are on, by the
+/// texture's name in lower case. A creature's body and head ask for an env map
+/// (`Placed::envmap`), and no other model does. The head hangs on the body.
+#[derive(Default)]
+struct CharacterTextures(BTreeMap<String, crate::scene::CharacterPart>);
+
+impl CharacterTextures {
+    fn note(&mut self, placed: &Placed, texture: &str) {
+        use crate::scene::CharacterPart;
+        if placed.envmap.is_none() {
+            return;
+        }
+        let part = match placed.hook {
+            Some(_) => CharacterPart::Head,
+            None => CharacterPart::Body,
+        };
+        // A texture on both is a head's, which is seen closer.
+        let known = self.0.entry(texture.to_ascii_lowercase()).or_insert(part);
+        *known = (*known).max(part);
+    }
+
+    fn has(&self, texture: &str) -> bool {
+        self.0.contains_key(&texture.to_ascii_lowercase())
+    }
+
+    /// Whether `key` in a scene's textures is a companion map of one of them.
+    fn has_map(&self, key: &str) -> bool {
+        key.split_once(".kjk_")
+            .is_some_and(|(texture, _)| self.has(texture))
+    }
+
+    /// Drops the levels of the characters' textures that the options do not ask
+    /// for (`scene::cap_character_texture`). Hair is known by the material keys
+    /// of the texture and its maps, so this comes after all of them are read.
+    fn cap(&self, textures: &mut BTreeMap<String, TextureIr>) {
+        use crate::material_maps::{COMPANION_SUFFIXES, companion_key};
+        for (texture, part) in &self.0 {
+            let own = (textures.keys())
+                .find(|key| key.eq_ignore_ascii_case(texture))
+                .cloned();
+            let maps = COMPANION_SUFFIXES.map(|suffix| companion_key(texture, suffix));
+            let is_hair = own.iter().chain(&maps).any(|key| {
+                textures.get(key).is_some_and(|ir| {
+                    (ir.facts.tuning.iter()).any(|(key, on)| key == "hair_shader" && *on > 0.5)
+                })
+            });
+            let part = match is_hair {
+                true => crate::scene::CharacterPart::Hair,
+                false => *part,
+            };
+            for (is_map, key) in
+                (own.iter().map(|key| (false, key))).chain(maps.iter().map(|key| (true, key)))
+            {
+                if let Some(ir) = textures.remove(key) {
+                    let capped = crate::scene::cap_character_texture(ir, part, is_map);
+                    textures.insert(key.clone(), capped);
+                }
+            }
+        }
+    }
+}
+
 /// Loads every texture and lightmap the placed models name.
 pub fn textures<'m>(
     resolver: &Resolver,
@@ -3674,8 +3873,10 @@ fn textures_with_provenance<'m>(
 ) {
     let mut textures = BTreeMap::new();
     let mut missing = Vec::new();
+    let mut lightmaps: BTreeSet<String> = BTreeSet::new();
     let mut provenance: BTreeMap<String, crate::vram_pool::TextureProvenance> = BTreeMap::new();
     let load_many = |names: Vec<String>,
+                     (lightmaps, characters): (&BTreeSet<String>, &CharacterTextures),
                      textures: &mut BTreeMap<String, TextureIr>,
                      provenance: &mut BTreeMap<String, crate::vram_pool::TextureProvenance>,
                      mut missing: Option<&mut Vec<String>>| {
@@ -3699,16 +3900,23 @@ fn textures_with_provenance<'m>(
         for (name, tex) in todo.into_iter().zip(decoded) {
             match tex {
                 Some((tex, key)) => {
-                    if let Some((tex_key, txi_key)) = key {
-                        provenance.insert(
-                            name.to_ascii_lowercase(),
-                            crate::vram_pool::TextureProvenance::Vfs {
-                                tex: tex_key,
-                                txi: txi_key,
-                            },
-                        );
+                    let mut note = |name: String, (tex, txi): TextureKey| {
+                        let from = crate::vram_pool::TextureProvenance::Vfs { tex, txi };
+                        provenance.insert(name, from);
+                    };
+                    if let Some(key) = key {
+                        note(name.to_ascii_lowercase(), key);
                     }
-                    textures.insert(name, tex);
+                    // The texture whose pixels it takes names their image in
+                    // the texture pool (`SharedImages::pool_key`).
+                    if let Some(source) = &tex.facts.shares
+                        && let Some(key) = resolver.texture_cache_key(source)
+                    {
+                        note(source.clone(), key);
+                    }
+                    // A character's are capped at the end (`cap`).
+                    let whole = lightmaps.contains(&name) || characters.has(&name);
+                    textures.insert(name, crate::scene::cap_scene_texture(tex, whole));
                 }
                 None => {
                     if let Some(missing) = missing.as_deref_mut() {
@@ -3724,18 +3932,19 @@ fn textures_with_provenance<'m>(
     // nothing (`BladeSpec::meshes`).
     let mut names: Vec<String> = Vec::new();
     let mut diffuse: BTreeSet<String> = BTreeSet::new();
+    let mut characters = CharacterTextures::default();
     let mut objects_envmaps = Vec::new();
     for placed in models {
         objects_envmaps.extend(WornEnvMap::name(placed.envmap.as_ref()).cloned());
-        names.extend(
-            placed
-                .ir
-                .meshes
-                .iter()
-                .flat_map(|mesh| [mesh.texture.as_ref(), mesh.lightmap.as_ref()])
-                .flatten()
-                .cloned(),
-        );
+        for mesh in &placed.ir.meshes {
+            if let Some(tex) = &mesh.texture {
+                names.push(tex.clone());
+            }
+            if let Some(lm) = &mesh.lightmap {
+                lightmaps.insert(lm.clone());
+                names.push(lm.clone());
+            }
+        }
         names.extend(placed.ir.saber_textures().map(str::to_string));
         names.extend(
             placed
@@ -3752,9 +3961,27 @@ fn textures_with_provenance<'m>(
             .chain(placed.ir.folded.iter().filter_map(|m| m.texture.as_deref()))
         {
             diffuse.insert(name.to_ascii_lowercase());
+            characters.note(placed, name);
+        }
+        // The smaller models of a dressed body, which are shown farther away.
+        for name in crate::remade::other_textures(&placed.ir) {
+            diffuse.insert(name.to_ascii_lowercase());
+            characters.note(placed, &name);
+            names.push(name);
+        }
+        // The smaller models of a weapon, which are shown farther away.
+        for name in crate::weapon_levels::note(resolver, &placed.ir) {
+            diffuse.insert(name.to_ascii_lowercase());
+            names.push(name);
         }
     }
-    load_many(names, &mut textures, &mut provenance, Some(&mut missing));
+    load_many(
+        names,
+        (&lightmaps, &characters),
+        &mut textures,
+        &mut provenance,
+        Some(&mut missing),
+    );
     // Env maps the loaded textures' TXI names, and the objects'. A TXI's
     // `DEFAULT` placeholder resolves to the area's default env map at spawn
     // time, not a literal texture named `default`.
@@ -3764,7 +3991,13 @@ fn textures_with_provenance<'m>(
         .filter(|name| !name.eq_ignore_ascii_case("default"))
         .chain(objects_envmaps)
         .collect();
-    load_many(envmaps, &mut textures, &mut provenance, Some(&mut missing));
+    load_many(
+        envmaps,
+        (&lightmaps, &characters),
+        &mut textures,
+        &mut provenance,
+        Some(&mut missing),
+    );
     // The bump maps water draws (`crate::surface::water_for_lighting`), including
     // `wateralpha >= 1.0` textures that use the classic bump-ripple path.
     let bumps: Vec<String> = textures
@@ -3774,13 +4007,25 @@ fn textures_with_provenance<'m>(
                 .map(|(_, bump)| bump.to_string())
         })
         .collect();
-    load_many(bumps, &mut textures, &mut provenance, Some(&mut missing));
+    load_many(
+        bumps,
+        (&lightmaps, &characters),
+        &mut textures,
+        &mut provenance,
+        Some(&mut missing),
+    );
     // Optional bump/normal maps for non-water surfaces.
     let all_bumps: Vec<String> = textures
         .values()
         .filter_map(|tex: &TextureIr| tex.facts.bumpmap.clone())
         .collect();
-    load_many(all_bumps, &mut textures, &mut provenance, None);
+    load_many(
+        all_bumps,
+        (&lightmaps, &characters),
+        &mut textures,
+        &mut provenance,
+        None,
+    );
     // The companion maps a mod's override folder holds, each under its own
     // key (`material_maps::companions`).
     let companions: Vec<(String, String)> = diffuse
@@ -3796,11 +4041,38 @@ fn textures_with_provenance<'m>(
     });
     for ((_, key), tex) in companions.into_iter().zip(decoded) {
         if let Some(tex) = tex {
+            let tex = match characters.has_map(&key) {
+                true => tex,
+                false => crate::scene::cap_companion_texture(tex),
+            };
             textures.insert(key, tex);
         }
     }
+    characters.cap(&mut textures);
     crate::material_maps::settle_rm_maps(&mut textures);
     (textures, missing, provenance)
+}
+
+/// Makes what the frame that shows `models` needs for their skin
+/// (`skin_slopes::prepare`). The thread that loads them calls this.
+pub(crate) fn prepare_skin(models: &[Placed], textures: &BTreeMap<String, TextureIr>) {
+    let maps = crate::material_maps::AreaMaps::default();
+    let prepare = |ir: &ModelIr| {
+        for mesh in ir.meshes.iter().filter(|mesh| mesh.skin.is_some()) {
+            if (mesh.texture.as_deref()).is_some_and(|name| maps.look_of(name, textures).is_flesh())
+            {
+                crate::skin_slopes::prepare(ir, mesh);
+            }
+        }
+    };
+    for placed in models {
+        prepare(&placed.ir);
+        if let Some(body) = crate::remade::of(&placed.ir.name) {
+            let smaller = |level: &&character_gen::person::Dressed| level.ir.name != placed.ir.name;
+            let smaller = body.levels.iter().skip_while(smaller).skip(1);
+            smaller.for_each(|level| prepare(&level.ir));
+        }
+    }
 }
 
 /// Incrementally loads into `textures` only the textures referenced by `models`
@@ -3814,8 +4086,16 @@ pub fn textures_incremental<'m>(
     dirty_stems: &BTreeSet<String>,
 ) -> (Vec<String>, Vec<String>) {
     let mut updated_keys = Vec::new();
+    // A texture changes with the one whose pixels it takes. The file of the
+    // key `face.kjk_rm` is `face_rm`.
+    let shares_dirty = |texture: Option<&TextureIr>| {
+        (texture.and_then(|texture| texture.facts.shares.as_ref()))
+            .is_some_and(|source| dirty_stems.contains(&source.replace(".kjk", "")))
+    };
     let mut missing = Vec::new();
+    let mut lightmaps: BTreeSet<String> = BTreeSet::new();
     let load_many = |names: Vec<String>,
+                     (lightmaps, characters): (&BTreeSet<String>, &CharacterTextures),
                      textures: &mut BTreeMap<String, TextureIr>,
                      mut missing: Option<&mut Vec<String>>,
                      updated: &mut Vec<String>| {
@@ -3823,7 +4103,7 @@ pub fn textures_incremental<'m>(
         let mut todo = Vec::new();
         for name in names {
             let lower = name.to_ascii_lowercase();
-            let dirty = dirty_stems.contains(&lower);
+            let dirty = dirty_stems.contains(&lower) || shares_dirty(textures.get(&name));
             if (!dirty && textures.contains_key(&name))
                 || missing.as_ref().is_some_and(|m| m.contains(&name))
                 || !seen.insert(name.clone())
@@ -3844,8 +4124,10 @@ pub fn textures_incremental<'m>(
         for (name, tex) in todo.into_iter().zip(decoded) {
             match tex {
                 Some(tex) => {
+                    // A character's are capped at the end (`cap`).
+                    let whole = lightmaps.contains(&name) || characters.has(&name);
                     updated.push(name.clone());
-                    textures.insert(name, tex);
+                    textures.insert(name, crate::scene::cap_scene_texture(tex, whole));
                 }
                 None => {
                     if let Some(missing) = missing.as_deref_mut() {
@@ -3857,18 +4139,19 @@ pub fn textures_incremental<'m>(
     };
     let mut names: Vec<String> = Vec::new();
     let mut diffuse: BTreeSet<String> = BTreeSet::new();
+    let mut characters = CharacterTextures::default();
     let mut objects_envmaps = Vec::new();
     for placed in models {
         objects_envmaps.extend(WornEnvMap::name(placed.envmap.as_ref()).cloned());
-        names.extend(
-            placed
-                .ir
-                .meshes
-                .iter()
-                .flat_map(|mesh| [mesh.texture.as_ref(), mesh.lightmap.as_ref()])
-                .flatten()
-                .cloned(),
-        );
+        for mesh in &placed.ir.meshes {
+            if let Some(tex) = &mesh.texture {
+                names.push(tex.clone());
+            }
+            if let Some(lm) = &mesh.lightmap {
+                lightmaps.insert(lm.clone());
+                names.push(lm.clone());
+            }
+        }
         names.extend(placed.ir.saber_textures().map(str::to_string));
         names.extend(
             placed
@@ -3885,16 +4168,33 @@ pub fn textures_incremental<'m>(
             .chain(placed.ir.folded.iter().filter_map(|m| m.texture.as_deref()))
         {
             diffuse.insert(name.to_ascii_lowercase());
+            characters.note(placed, name);
+        }
+        for name in crate::weapon_levels::note(resolver, &placed.ir) {
+            diffuse.insert(name.to_ascii_lowercase());
+            names.push(name);
         }
     }
-    load_many(names, textures, Some(&mut missing), &mut updated_keys);
+    load_many(
+        names,
+        (&lightmaps, &characters),
+        textures,
+        Some(&mut missing),
+        &mut updated_keys,
+    );
     let envmaps: Vec<String> = textures
         .values()
         .filter_map(|texture: &TextureIr| texture.facts.envmap.clone())
         .filter(|name| !name.eq_ignore_ascii_case("default"))
         .chain(objects_envmaps)
         .collect();
-    load_many(envmaps, textures, Some(&mut missing), &mut updated_keys);
+    load_many(
+        envmaps,
+        (&lightmaps, &characters),
+        textures,
+        Some(&mut missing),
+        &mut updated_keys,
+    );
     let bumps: Vec<String> = textures
         .values()
         .filter_map(|texture: &TextureIr| {
@@ -3902,19 +4202,31 @@ pub fn textures_incremental<'m>(
                 .map(|(_, bump)| bump.to_string())
         })
         .collect();
-    load_many(bumps, textures, Some(&mut missing), &mut updated_keys);
+    load_many(
+        bumps,
+        (&lightmaps, &characters),
+        textures,
+        Some(&mut missing),
+        &mut updated_keys,
+    );
     let all_bumps: Vec<String> = textures
         .values()
         .filter_map(|tex: &TextureIr| tex.facts.bumpmap.clone())
         .collect();
-    load_many(all_bumps, textures, None, &mut updated_keys);
+    load_many(
+        all_bumps,
+        (&lightmaps, &characters),
+        textures,
+        None,
+        &mut updated_keys,
+    );
     // Load only missing or dirty companion maps (`_n`, `_rm`, `_h`, `_g`).
     let companions: Vec<(String, String)> = diffuse
         .iter()
         .flat_map(|name| crate::material_maps::companions(name))
         .filter(|(file, key)| {
             let file_lower = file.to_ascii_lowercase();
-            let dirty = dirty_stems.contains(&file_lower);
+            let dirty = dirty_stems.contains(&file_lower) || shares_dirty(textures.get(key));
             (dirty || !textures.contains_key(key)) && resolver.mod_only_texture(file)
         })
         .collect();
@@ -3926,13 +4238,18 @@ pub fn textures_incremental<'m>(
             companion_texture(resolver, file)
         });
         for ((_, key), tex) in companions.into_iter().zip(decoded) {
-            if let Some(mut tex) = tex {
+            if let Some(tex) = tex {
+                let mut tex = match characters.has_map(&key) {
+                    true => tex,
+                    false => crate::scene::cap_companion_texture(tex),
+                };
                 crate::material_maps::settle_rm_map(&key, &mut tex);
                 updated_keys.push(key.clone());
                 textures.insert(key, tex);
             }
         }
     }
+    characters.cap(textures);
     (updated_keys, missing)
 }
 
@@ -4873,10 +5190,7 @@ pub fn module_scene_with(
         if rules::task_budget::is_cancelled() {
             return (name.clone(), None, None);
         }
-        let ir = model_arc(resolver, name)
-            .ok()
-            .flatten()
-            .map(|arc| (*arc).clone());
+        let ir = model(resolver, name).ok().flatten();
         let body_fx = if unique_creature_bodies.contains(name) {
             let lit = ir.as_ref().is_some_and(|ir| !ir.lights.is_empty());
             parsed_arc(resolver, name)
@@ -5276,13 +5590,50 @@ pub fn module_scene_with(
     Ok(scene)
 }
 
+/// Takes the bare body out of a new body's model. The model has the body
+/// twice: once whole for kjk Studio, and once without the skin that its
+/// underwear covers. The game draws the second one.
+pub fn cover(body: &mut ModelIr) {
+    let ModelIr { meshes, nodes, .. } = body;
+    let is = |node: usize, stem: &str| {
+        (nodes[node].name.get(..stem.len())).is_some_and(|name| name.eq_ignore_ascii_case(stem))
+    };
+    if meshes.iter().any(|mesh| is(mesh.node, "mhr_body_clothed")) {
+        meshes.retain(|mesh| !is(mesh.node, "mhr_body_bare"));
+    }
+}
+
 /// A body model wearing `texture` (`appearance.2da`'s, when the install
 /// has it): as reone retextures, every body mesh, textured or not (the
-/// TSL soldier bodies' torso and arms name none of their own).
+/// TSL soldier bodies' torso and arms name none of their own) — except when
+/// the body pairs its primary appearance-slot mesh (`body.name*` or `texture`)
+/// with a distinct secondary material (such as `mpfbm_undw` / `mpfbf_undw`),
+/// in which case secondary materials stay intact.
 pub fn retexture(body: &mut ModelIr, texture: Option<&str>) {
     if let Some(texture) = texture {
+        let target = texture.to_ascii_lowercase();
+        let stem = body.name.to_ascii_lowercase();
+        let is_slot_tex = |t: &str| {
+            let low = t.to_ascii_lowercase();
+            low == target || (!stem.is_empty() && low.starts_with(&stem))
+        };
+        let has_slot_mesh = body
+            .meshes
+            .iter()
+            .any(|m| m.texture.as_deref().is_some_and(is_slot_tex));
+        let has_distinct_secondary = body
+            .meshes
+            .iter()
+            .any(|m| m.texture.as_deref().is_some_and(|t| !is_slot_tex(t)));
+        let preserve_secondary = has_slot_mesh && has_distinct_secondary;
         for mesh in &mut body.meshes {
-            mesh.texture = Some(texture.to_string());
+            let replace = match mesh.texture.as_deref() {
+                None => true,
+                Some(t) => !preserve_secondary || is_slot_tex(t),
+            };
+            if replace {
+                mesh.texture = Some(texture.to_string());
+            }
         }
     }
 }
@@ -5487,6 +5838,8 @@ impl CreatureLoad {
                         death_sound: None,
                         letter: 'a',
                         armoured: false,
+                        plain_body: None,
+                        variation: 1,
                         good_evil: None,
                         hologram: false,
                     }
@@ -5499,12 +5852,14 @@ impl CreatureLoad {
             && armor_uti.is_none()
         {
             look.body = armor.to_ascii_lowercase();
+            look.plain_body = None;
             if spec.body_tex.is_none() {
                 look.body_texture = None;
             }
         }
         if let Some(body) = spec.body.as_deref() {
             look.body = body.to_ascii_lowercase();
+            look.plain_body = None;
             if spec.body_tex.is_none() {
                 look.body_texture = None;
             }
@@ -5930,9 +6285,24 @@ impl CreatureLoad {
         } else {
             creature::align(&source, &mut look, aligned, &mut self.tables);
         }
+        let detail = crate::scene::character_detail();
         let loaded = &mut self.models;
-        let mut body = match cached(loaded, resolver, &look.body)? {
-            Some(body) => body,
+        // A hero body comes dressed in the outfit for its item, or in its
+        // underwear with the sliders of its person.
+        let asked = crate::remade::Asked::of(&look);
+        let remade = (asked.as_ref()).and_then(|asked| crate::remade::dressed(resolver, asked));
+        let (resolved_body_name, loaded_body) = match &remade {
+            Some(made) => {
+                let ir = &made.levels[made.at(detail)].ir;
+                (ir.name.clone(), Some(ir.clone()))
+            }
+            None => load_lod_model(loaded, resolver, &look.body, detail)?,
+        };
+        let mut body = match loaded_body {
+            Some(body) => {
+                look.body = resolved_body_name;
+                body
+            }
             None => {
                 // If a modded `appearance.2da` (e.g. a cross-game TSL table
                 // dropped into K1's `override/`) points this row at a model
@@ -5958,10 +6328,14 @@ impl CreatureLoad {
                         resolved.death_sound = look.death_sound.clone();
                         resolved.good_evil = look.good_evil;
                         resolved.hologram = look.hologram;
-                        cached(loaded, resolver, &resolved.body)
+                        load_lod_model(loaded, resolver, &resolved.body, detail)
                             .ok()
-                            .flatten()
-                            .map(|ir| (resolved, ir))
+                            .and_then(|(lod_name, opt)| {
+                                opt.map(|ir| {
+                                    resolved.body = lod_name;
+                                    (resolved, ir)
+                                })
+                            })
                     })
                 } else {
                     None
@@ -5979,14 +6353,40 @@ impl CreatureLoad {
                 }
             }
         };
-        retexture(&mut body, look.body_texture.as_deref());
+        if remade.is_none() {
+            retexture(&mut body, look.body_texture.as_deref());
+            cover(&mut body);
+        }
         if let Some(texture) = &look.missing_body_texture
+            && remade.is_none()
             && !self.missing_body_textures.contains(texture)
         {
             self.missing_body_textures.push(texture.clone());
         }
         let hook_node = body.node_index(hooks::HEAD_HOOK);
         let hook = hook_node.map(|node| body.nodes[node].world);
+        // Resolve and load the head LOD once here — BEFORE `loose_parts::worn` —
+        // so both the cloth solver and the attached head mesh see the exact same
+        // LOD (or base fallback if a LOD file is corrupt).
+        let loaded_head =
+            if let (Some(head_base), Some(_), Some(_)) = (look.head.as_deref(), hook, hook_node) {
+                let shaped = (asked.as_ref().filter(|_| remade.is_some()))
+                    .and_then(|asked| crate::remade::head(resolver, asked, head_base, detail));
+                let (mut resolved_head, mut ir) = match shaped {
+                    Some(ir) => (ir.name.clone(), Some(ir)),
+                    None => load_lod_model(loaded, resolver, head_base, detail)?,
+                };
+                if let Some(ir) = &mut ir {
+                    let headgear = look.headgear.as_deref();
+                    if crate::mask_fit::wear(loaded, resolver, ir, headgear)? {
+                        resolved_head.clone_from(&ir.name);
+                    }
+                }
+                look.head = Some(resolved_head);
+                ir
+            } else {
+                None
+            };
         let world_of = |name: &str| {
             body.node(name)
                 .map(|node| [node.world[0][3], node.world[1][3], node.world[2][3]])
@@ -6053,7 +6453,7 @@ impl CreatureLoad {
                 acted,
                 strides,
                 creature: creature_type,
-                loose: crate::loose_parts::worn(
+                loose: crate::remade::loose(
                     (loaded, &mut self.loose),
                     resolver,
                     (&body, look.head.as_deref()),
@@ -6072,6 +6472,7 @@ impl CreatureLoad {
                 strides,
                 creature: creature_type,
                 loose: None,
+                matched: None,
             }
         };
         let body_index = models.len();
@@ -6108,7 +6509,7 @@ impl CreatureLoad {
         self.placed += 1;
         let mut head_rigid = HeadRigid::default();
         if let (Some(head), Some(hook), Some(hook_node)) = (&look.head, hook, hook_node) {
-            match cached(loaded, resolver, head)? {
+            match loaded_head {
                 Some(mut ir) => {
                     retexture_head(&mut ir, look.head_texture.as_deref());
                     head_rigid =
@@ -6320,7 +6721,8 @@ pub fn worn_model(
 /// A model through a per-load cache.
 /// `headgear` (a model) hung on the head `models[head]` at its
 /// `gogglehook`, as reone hangs a mask: it follows that node, as a weapon
-/// follows its hand. Nothing for a head without the hook; the model's
+/// follows its hand. A remade mask also moves until it lies on the face of a
+/// hero (`mask_fit`). Nothing for a head without the hook; the model's
 /// name when the install lacks it.
 pub fn hang_headgear(
     cache: &mut BTreeMap<String, Option<ModelIr>>,
@@ -6339,8 +6741,10 @@ pub fn hang_headgear(
         return Ok(Some(name.to_string()));
     };
     let on = &models[head];
+    let (ir, place) = crate::mask_fit::on_head(resolver, (&on.ir, node), ir)?;
     let placed = Placed {
         hook: Some((head, node)),
+        hook_local: place.map(|place| [0, 1, 2, 3].map(|row| place.row(row).to_array())),
         facing: on.facing,
         ..Placed::at(ir, on.offset)
     };
@@ -6397,6 +6801,89 @@ pub fn cached(
     name: &str,
 ) -> Result<Option<ModelIr>, String> {
     Ok(read_into(cache, resolver, name)?.cloned())
+}
+
+/// Resolves the character model stem to load for `base` under `tier`.
+///
+/// Only probes `<base>_lod1` / `<base>_lod2` automatically when `base.len() <= 11`
+/// (staying within Odyssey's 16-character ResRef limit). Longer base stems can
+/// map explicit `<= 16`-char LOD stems via `[lod]` in `models/<base>.toml`.
+pub fn resolve_lod_model(
+    resolver: &Resolver,
+    base: &str,
+    tier: crate::scene::DetailTier,
+) -> String {
+    if tier == crate::scene::DetailTier::High {
+        return base.to_string();
+    }
+    let lower = crate::model_file::base_model_name(base);
+    let mapped = crate::model_file::load_lod_names(resolver, &lower);
+    let can_suffix = lower.len() <= 11;
+    let mut candidates: Vec<String> = Vec::with_capacity(4);
+    let mut push = |cand: Option<String>| {
+        if let Some(c) = cand
+            && !c.is_empty()
+            && c.len() <= 16
+            && c != lower
+            && !candidates.contains(&c)
+        {
+            candidates.push(c);
+        }
+    };
+    match tier {
+        crate::scene::DetailTier::Low => {
+            push(mapped.lod2);
+            push(can_suffix.then(|| format!("{lower}_lod2")));
+            push(mapped.lod1);
+            push(can_suffix.then(|| format!("{lower}_lod1")));
+        }
+        crate::scene::DetailTier::Medium => {
+            push(mapped.lod1);
+            push(can_suffix.then(|| format!("{lower}_lod1")));
+        }
+        crate::scene::DetailTier::High => {}
+    }
+    for cand in candidates {
+        if resolver.find(&cand, ResType::MDL).is_some() {
+            return cand;
+        }
+    }
+    base.to_string()
+}
+
+/// Loads `base` or its selected LOD variant under `tier`, falling back cleanly
+/// to `base` with a warning if the LOD file is corrupt or unreadable.
+pub fn load_lod_model(
+    cache: &mut BTreeMap<String, Option<ModelIr>>,
+    resolver: &Resolver,
+    base: &str,
+    tier: crate::scene::DetailTier,
+) -> Result<(String, Option<ModelIr>), String> {
+    let chosen = resolve_lod_model(resolver, base, tier);
+    if !chosen.eq_ignore_ascii_case(base) {
+        match cached(cache, resolver, &chosen) {
+            Ok(Some(ir)) => return Ok((chosen, Some(ir))),
+            Ok(None) => {
+                warn!(
+                    target: "viewer",
+                    lod = %chosen,
+                    base = %base,
+                    "character LOD model returned empty; falling back to base model"
+                );
+            }
+            Err(err) => {
+                warn!(
+                    target: "viewer",
+                    lod = %chosen,
+                    base = %base,
+                    error = %err,
+                    "character LOD model failed to parse; falling back to base model"
+                );
+                cache.insert(chosen, None);
+            }
+        }
+    }
+    Ok((base.to_string(), cached(cache, resolver, base)?))
 }
 
 /// A model in the per-load cache, read the first time, borrowed (a clip's

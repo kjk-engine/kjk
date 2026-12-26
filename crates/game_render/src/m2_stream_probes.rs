@@ -296,6 +296,7 @@ fn spike_m2_1_provenance_and_builder_aliasing() -> Result<String, String> {
         builder: ImageBuilder::Material,
         blocks_on_gpu: true,
         fitted_side: 8192,
+        size: (64, 64),
         clamp: false,
         aniso: 16,
     };
@@ -494,6 +495,7 @@ fn spike_m2_2_potato_low_vram_non_bc_and_pin_before_release() -> Result<String, 
         builder: ImageBuilder::Material,
         blocks_on_gpu: true,
         fitted_side: 8192,
+        size: (64, 64),
         clamp: false,
         aniso: 16,
     };

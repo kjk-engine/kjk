@@ -1437,6 +1437,339 @@ pub static GROUPS: &[Group] = &[
                     "debug channel <channel:albedo|normal|roughness|metalness|cavity|coat>",
                     "Shows one channel of the picture.",
                 ),
+                view(
+                    "camera fov <degrees:n>",
+                    "Sets how wide the camera sees, from 12 to 90 degrees.",
+                ),
+                view("light_set <name>", "Picks a set of lights."),
+                view(
+                    "light_set load <file...>",
+                    "Reads sets of lights from a file.",
+                ),
+                view(
+                    "lod <level:high|med|low|auto>",
+                    "Picks the detail level of the character.",
+                ),
+                view(
+                    "character lod <level:high|med|low|auto>",
+                    "Does the same as `lod`.",
+                ),
+                reads(
+                    "repro",
+                    "Answers one line that describes the character, the camera and the light.",
+                ),
+                reads("repro copy", "Does the same as `repro`."),
+                view(
+                    "repro apply <line...>",
+                    "Shows what a line of `repro` describes.",
+                ),
+                view(
+                    "shot triptych [<picture...>]",
+                    "Takes a picture of the character from 3 angles. It takes a file of the link folder that ends in .png and a size, both optional.",
+                ),
+                view(
+                    "film <job>",
+                    "Makes a film from a job, which is a JSON file of the link folder. The commands of the job cannot write files.",
+                ),
+                view(
+                    "clip reel [<which>]",
+                    "Plays a row of animations. It takes `action`, `move`, `saber`, `emote`, `next`, `prev` or `stop`.",
+                ),
+                view(
+                    "face <what:control|emotion> <name> [<amount...>]",
+                    "Moves one control of the face or shows an emotion, with a strength from 0 to 1 and a time in seconds.",
+                ),
+                view(
+                    "face <what:clear|run>",
+                    "Lets go of the face, or lets its clock run again.",
+                ),
+                view(
+                    "face look <where...>",
+                    "Turns the eyes to `viewer`, to a point or to nothing with `off`. A last number says how much of the way the head turns.",
+                ),
+                view(
+                    "face step <seconds:n>",
+                    "Stops the clock of the face and moves it on by hand.",
+                ),
+                view(
+                    "face take <file>",
+                    "Plays a performance, which is a JSON file of the link folder. `off` stops it.",
+                ),
+                view(
+                    "face life <switch:on|off>",
+                    "Turns the small movements of a living face on or off.",
+                ),
+                view(
+                    "face <what:blink|saccades|lids> <amount:n>",
+                    "Changes how strong a small movement of the face is.",
+                ),
+                reads(
+                    "face <what:list|status|help>",
+                    "Answers the names of the controls and emotions, what the face does, or the forms of the command.",
+                ),
+                view(
+                    "debug <what:diffuse|specular|skin_mask|roughness|cavity|tangent_rejected|final_normal|clay|shadows>",
+                    "Shows one part of the shading.",
+                ),
+                view(
+                    "debug <what:self_shadow|studio_ibl> <switch:on|off>",
+                    "Turns the shadows of the character on itself or the light of the studio around it on or off.",
+                ),
+                reads(
+                    "char controls",
+                    "Writes the settings of the older character builder to char_controls.json.",
+                ),
+                edit(
+                    "char preset <name>",
+                    "changed the character",
+                    "Picks a preset of the older character builder.",
+                ),
+                edit(
+                    "char set <setting> <value>",
+                    "changed the character",
+                    "Changes a setting of the older character builder.",
+                ),
+                edit(
+                    "char mhr <file>",
+                    "changed the character",
+                    "Picks the file with the body shapes for `char export`.",
+                ),
+                edit(
+                    "char equip <kind> [<hair>]",
+                    "changed the character",
+                    "Picks a robe, armor or nothing for `char export`.",
+                ),
+                writes(
+                    "char export <folder> [<file>]",
+                    "exported the character",
+                    "Writes the character of the older builder as a mod into a folder.",
+                ),
+                reads("mpfb status", "Answers the state of the body builder."),
+                edit(
+                    "mpfb <what:set|target|skin|style> <name> <value>",
+                    "changed the character",
+                    "Changes a value of the body, its skin or its style.",
+                ),
+                edit(
+                    "mpfb underwear <style:athletic|none> [<color>]",
+                    "changed the character",
+                    "Changes the underwear.",
+                ),
+                edit(
+                    "mpfb chest_fit <fit:natural|supported|compressed>",
+                    "changed the character",
+                    "Changes how the clothes hold the chest.",
+                ),
+                view(
+                    "mpfb physics <how> [<values...>]",
+                    "Changes how the soft parts of the body move.",
+                ),
+                writes(
+                    "mpfb <what:apply|bake>",
+                    "built the body",
+                    "Builds the body with Blender and writes it into the mod. `bake` also makes the detail levels.",
+                ),
+                edit(
+                    "mpfb reset",
+                    "changed the character",
+                    "Puts the body back to its first state.",
+                ),
+                writes(
+                    "mpfb save <file>",
+                    "saved the body",
+                    "Writes the values of the body to a file.",
+                ),
+                edit(
+                    "mpfb load <file>",
+                    "changed the character",
+                    "Reads the values of the body from a file.",
+                ),
+                reads(
+                    "character sliders [<tab:face|body>]",
+                    "Lists the sliders with their values.",
+                ),
+                reads("character slider <id>", "Answers the value of a slider."),
+                edit(
+                    "character slider <id> <value:n>",
+                    "changed the character",
+                    "Moves a slider.",
+                ),
+                view(
+                    "character beyond <switch:on|off>",
+                    "Lets the sliders go beyond natural values, or not.",
+                ),
+                edit(
+                    "character reset <what...>",
+                    "changed the character",
+                    "Resets `all`, `shape`, `look`, `skin`, `face`, `body` or a group of sliders.",
+                ),
+                edit(
+                    "character shape <face> <weight:n>",
+                    "changed the character",
+                    "Mixes a finished face into the character.",
+                ),
+                edit(
+                    "character region <region> <face> <weight:n>",
+                    "changed the character",
+                    "Mixes a finished face into one region.",
+                ),
+                edit(
+                    "character region <region> reset",
+                    "changed the character",
+                    "Lets a region follow the whole face again.",
+                ),
+                edit(
+                    "character preset <id>",
+                    "changed the character",
+                    "Picks a finished character.",
+                ),
+                edit(
+                    "character random <seed:i> [<how...>]",
+                    "changed the character",
+                    "Makes a random face or body. It takes a strength and `face` or `body`.",
+                ),
+                view(
+                    "character lock <group...> <switch:on|off>",
+                    "Keeps a group of sliders as it is when a random character is made.",
+                ),
+                edit(
+                    "character <part:hair|beard> <style>",
+                    "changed the character",
+                    "Picks a style of hair or beard. `none` takes it away.",
+                ),
+                edit(
+                    "character <part:eye|brow|lash> <picture>",
+                    "changed the character",
+                    "Picks a picture for the eyes, the brows or the lashes.",
+                ),
+                edit(
+                    "character underwear <color:charcoal|navy|burgundy|olive|sand>",
+                    "changed the character",
+                    "Picks the colour of the underwear.",
+                ),
+                edit(
+                    "character fit <fit:supported|natural|compressed>",
+                    "changed the character",
+                    "Changes how the underwear holds the chest.",
+                ),
+                edit(
+                    "character color <part> <color...>",
+                    "changed the character",
+                    "Paints a part with a colour name or 3 numbers.",
+                ),
+                edit(
+                    "character key <part> <key> <values...>",
+                    "changed the character",
+                    "Changes a material key of a part. `reset` takes the change away.",
+                ),
+                edit(
+                    "character tone <color...>",
+                    "changed the character",
+                    "Changes the tone of the skin with a colour name or 3 numbers.",
+                ),
+                edit(
+                    "character pores <depth:n>",
+                    "changed the character",
+                    "Changes how deep the pores are, from 0 to 1.5.",
+                ),
+                edit(
+                    "character layer <name> <amount> [<color...>]",
+                    "changed the character",
+                    "Changes a layer of the skin, such as freckles. `off` takes it away.",
+                ),
+                edit(
+                    "character base <skin>",
+                    "changed the character",
+                    "Picks a finished skin, or `plain`.",
+                ),
+                edit(
+                    "character <what:undo|redo|new>",
+                    "changed the character",
+                    "Takes back the last change, makes it again, or starts a new character.",
+                ),
+                edit(
+                    "character gender <gender:female|male>",
+                    "changed the character",
+                    "Shows the woman or the man.",
+                ),
+                writes(
+                    "character save <id> [<name...>]",
+                    "saved the character",
+                    "Writes the character to a file of the open mod.",
+                ),
+                edit(
+                    "character load <character...>",
+                    "changed the character",
+                    "Reads a character of the open mod by its id, or a file.",
+                ),
+                reads(
+                    "character <what:list|looks|times|clothes>",
+                    "Lists the saved characters, the styles, how long the last changes took, or the clothes.",
+                ),
+                view(
+                    "character clothes check",
+                    "Measures whether the body shows through the clothes.",
+                ),
+                writes(
+                    "character bake <id> [<names...>]",
+                    "baked the character",
+                    "Writes the models and textures of the character into the open mod.",
+                ),
+                view(
+                    "character viseme <shape>",
+                    "Holds the mouth in a shape from 0 to 15. `off` lets go of it.",
+                ),
+                view(
+                    "character camera <view:face|eyes|mouth|profile|bust|full>",
+                    "Moves the camera to a part of the character.",
+                ),
+                edit(
+                    "character wear <clothes>",
+                    "changed the character",
+                    "Puts clothes on the character.",
+                ),
+                edit(
+                    "character undress [<clothes>]",
+                    "changed the character",
+                    "Takes off the clothes or the hat.",
+                ),
+                edit(
+                    "character hat <hat>",
+                    "changed the character",
+                    "Puts a hat on the character. `none` takes it off.",
+                ),
+                edit(
+                    "character equip <slot> <model>",
+                    "changed the character",
+                    "Puts a model into a slot. `none` takes it out.",
+                ),
+                edit(
+                    "character tint <clothes> <part> <color...>",
+                    "changed the character",
+                    "Paints a part of the clothes. `reset` takes the paint away.",
+                ),
+                edit(
+                    "character outfit <outfit>",
+                    "changed the character",
+                    "Puts on a full outfit. `none` takes it off.",
+                ),
+                edit(
+                    "character outfit random <seed:i>",
+                    "changed the character",
+                    "Puts on a random outfit.",
+                ),
+                view(
+                    "character soft <how...>",
+                    "Changes how the soft parts of the body move.",
+                ),
+                view(
+                    "character cloth <how...>",
+                    "Turns the loose cloth `on` or `off`, or takes `live`, `freeze`, `reset`, `step`, `guide` or `status`.",
+                ),
+                view(
+                    "character panel <panel:face|body|skin|hair|style|clothes|expression>",
+                    "Opens a part of the creator window.",
+                ),
             ],
         )
     },

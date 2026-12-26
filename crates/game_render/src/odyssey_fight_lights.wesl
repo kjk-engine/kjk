@@ -358,14 +358,27 @@ fn combat_lights_fused(
             }
             if dist2 < r2 {
                 if pbr_on {
-                    if dot(shade_normal, to_hl) > 0.0 {
+@if(HAIR_SURFACE) {
+                    // A blade behind hair shines through it.
+                    let faces = true;
+} @else {
+                    let faces = dot(shade_normal, to_hl) > 0.0;
+}
+                    if faces {
                         if !have_falloff {
                             hl_falloff = fight_falloff_d2(dist2, radius);
                         }
                         let strength = light.color_multiplier.w * hl_falloff;
                         if strength * (PBR_SPEC_CAP * 3.0) > FAINT {
                             let inv_d = inverseSqrt(max(dist2, 1e-8));
-                            let spec = ggx_spec_fast(ggx_surf, shade_normal, view_dir, to_hl * inv_d);
+                            // Skin, eyes, hair and fine cloth have highlights of
+                            // their own, which only `ggx_spec` knows.
+                            var spec = vec3<f32>(0.0);
+@if(EYE_SURFACE || WET_LINE || HAIR_SURFACE || FINE_SURFACE || HAS_PAINT_COAT) {
+                            spec = ggx_spec(shade_normal, view_dir, to_hl * inv_d, roughness, f0);
+} @else {
+                            spec = ggx_spec_fast(ggx_surf, shade_normal, view_dir, to_hl * inv_d);
+}
                             if max3(spec) * strength > FAINT {
                                 let lin_col = lights.linear_colors[min(i, MAX_LIGHTS - 1u)].rgb;
                                 spec_add = lin_col * spec * (strength * 2.2);

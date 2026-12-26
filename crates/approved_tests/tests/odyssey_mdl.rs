@@ -488,6 +488,7 @@ fn tpc_write_roundtrip_all_formats_and_txi() {
                     .unwrap_or(0);
                 assert!(max_a_err <= 8, "DXT5 alpha max error too high: {max_a_err}");
             }
+            PixelFormat::Bc5 | PixelFormat::Bc7 => unreachable!("not in the list above"),
             PixelFormat::Grey8 => {
                 assert_eq!(decoded.len(), src.len());
             }
@@ -1403,4 +1404,233 @@ fn retail_corpus_roundtrip_if_installed() {
 
     eprintln!("retail_corpus_roundtrip_if_installed: tested {tested} retail model(s)");
     let _ = CheckMode::Roundtrip;
+}
+
+#[test]
+fn texture_cap_mips_drops_whole_levels_and_never_bloats_single_level_bc() {
+    use asset_odyssey::texture::{Encoding, TextureFacts, TextureIr};
+
+    // 4096x4096 BC3 with 13 mip levels -> cap at 1024 drops 2 whole levels, stays BC3.
+    let mut bc3_mips = Vec::new();
+    let mut s = 4096usize;
+    while s >= 1 {
+        let blocks = s.div_ceil(4) * s.div_ceil(4);
+        bc3_mips.push(vec![0u8; blocks * 16]);
+        if s == 1 {
+            break;
+        }
+        s /= 2;
+    }
+    let tex = TextureIr {
+        width: 4096,
+        height: 4096,
+        encoding: Encoding::Bc3,
+        mips: bc3_mips,
+        cube: false,
+        frames: 1,
+        facts: TextureFacts::default(),
+        faces: Vec::new(),
+        frame_mips: Vec::new(),
+    };
+    let med = tex.cap_mips(2048).expect("4K -> 2K cap");
+    assert_eq!((med.width, med.height), (2048, 2048));
+    assert_eq!(med.encoding, Encoding::Bc3);
+    assert!(med.mips_byte_size() < tex.mips_byte_size() / 3);
+
+    let low = tex.cap_mips(1024).expect("4K -> 1K cap");
+    assert_eq!((low.width, low.height), (1024, 1024));
+    assert_eq!(low.encoding, Encoding::Bc3);
+
+    // Single-level 4096x4096 BC1 MUST NOT decode to RGBA8 (would bloat 2x+ in VRAM!).
+    let single_bc1 = TextureIr {
+        width: 4096,
+        height: 4096,
+        encoding: Encoding::Bc1,
+        mips: vec![vec![0u8; (4096 / 4) * (4096 / 4) * 8]],
+        cube: false,
+        frames: 1,
+        facts: TextureFacts::default(),
+        faces: Vec::new(),
+        frame_mips: Vec::new(),
+    };
+    assert!(
+        single_bc1.cap_mips(1024).is_none(),
+        "single-level BC1 must stay untouched rather than decoding to RGBA8"
+    );
+}
+
+#[test]
+fn meshopt_simplify_preserves_uv_seam_facial_locks_and_small_meshes() {
+    use odyssey_mdl::mesh_ops::{SimplifyConfig, simplify_prepared_mesh};
+    use std::collections::HashSet;
+
+    // Build a 24x24 cylinder (1,152 tris) with an explicit UV seam along col=0/col=24
+    // whose coincident positions differ by 1e-7 (float rounding) to verify UV-seam snapping.
+    let cols = 24usize;
+    let rows = 24usize;
+    let mut positions = Vec::new();
+    let mut normals = Vec::new();
+    let mut uv1 = Vec::new();
+    let mut skin_nodes = Vec::new();
+    let mut skin_weights = Vec::new();
+    let mut dangly = Vec::new();
+
+    for r in 0..=rows {
+        let v = r as f32 / rows as f32;
+        let z = v * 0.6;
+        for c in 0..=cols {
+            let u = c as f32 / cols as f32;
+            let ang = if c == cols {
+                0.0
+            } else {
+                u * std::f32::consts::TAU
+            };
+            let eps = if c == cols { 1e-7 } else { 0.0 };
+            let x = ang.cos() * 0.15 + eps;
+            let y = ang.sin() * 0.15;
+            positions.push([x, y, z]);
+            normals.push([ang.cos(), ang.sin(), 0.0]);
+            uv1.push([u, v]);
+            // Top ring (r == rows) weighted to facial lock bone 7; rest to bone 1.
+            if r == rows {
+                skin_nodes.push([7, 0, 0, 0]);
+                skin_weights.push([1.0, 0.0, 0.0, 0.0]);
+            } else {
+                skin_nodes.push([1, 0, 0, 0]);
+                skin_weights.push([1.0, 0.0, 0.0, 0.0]);
+            }
+            dangly.push(if r == 0 { 0.0 } else { 200.0 });
+        }
+    }
+    let mut triangles = Vec::new();
+    let stride = cols + 1;
+    for r in 0..rows {
+        for c in 0..cols {
+            let a = (r * stride + c) as u32;
+            let b = a + 1;
+            let d = ((r + 1) * stride + c) as u32;
+            let e = d + 1;
+            triangles.push([a, b, d]);
+            triangles.push([b, e, d]);
+        }
+    }
+    let mesh = PreparedMesh {
+        positions,
+        normals,
+        uv1,
+        uv2: Vec::new(),
+        triangles,
+        skin_node_indices: skin_nodes,
+        skin_weights,
+        dangly_constraints: dangly,
+    };
+    let locked: HashSet<u16> = [7u16].into_iter().collect();
+    let simplified = simplify_prepared_mesh(
+        &mesh,
+        &locked,
+        true,
+        SimplifyConfig {
+            target_ratio: 0.45,
+            target_error_m: 0.015,
+            min_triangles: 200,
+        },
+    );
+    assert!(
+        simplified.triangles.len() < mesh.triangles.len(),
+        "expected triangle reduction: {} -> {}",
+        mesh.triangles.len(),
+        simplified.triangles.len()
+    );
+    // All surviving vertices weighted to locked bone 7 must still sit on z = 0.6.
+    let locked_count = simplified
+        .skin_node_indices
+        .iter()
+        .enumerate()
+        .filter(|(i, n)| n[0] == 7 && (simplified.positions[*i][2] - 0.6).abs() < 1e-4)
+        .count();
+    assert!(
+        locked_count >= cols,
+        "facial-locked top ring should be preserved intact ({locked_count})"
+    );
+    // All surviving pinned dangly rim vertices (constraint == 0.0) stay at z = 0.0.
+    let pinned_count = simplified
+        .dangly_constraints
+        .iter()
+        .enumerate()
+        .filter(|(i, c)| **c <= 0.001 && simplified.positions[*i][2].abs() < 1e-4)
+        .count();
+    assert!(
+        pinned_count >= cols,
+        "pinned dangly rim must be preserved ({pinned_count})"
+    );
+    // Sub-mesh under 200 tris is returned untouched.
+    let small = PreparedMesh {
+        triangles: mesh.triangles[..50].to_vec(),
+        ..mesh.clone()
+    };
+    let small_out = simplify_prepared_mesh(
+        &small,
+        &locked,
+        false,
+        SimplifyConfig {
+            target_ratio: 0.25,
+            target_error_m: 0.015,
+            min_triangles: 200,
+        },
+    );
+    assert_eq!(small_out.triangles.len(), 50);
+}
+
+#[test]
+fn pack_lods_refuses_long_stem_and_writes_model_toml_for_explicit_names() {
+    let model = synthetic_character();
+    let (glb, mut sidecar) =
+        unpack_model(&model, GameTarget::Kotor1, &UnpackOptions::standard()).expect("unpack");
+    let tmp = std::env::temp_dir().join(format!("kjk_lod_stem_test_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).expect("mkdir");
+    let glb_path = tmp.join("longchar.glb");
+    let sidecar_path = tmp.join("longchar.kjkmdl.toml");
+    std::fs::write(&glb_path, glb.to_bytes().expect("glb")).expect("write glb");
+
+    // 12-char stem => `<stem>_lod1` is 17 chars (> 16 Odyssey limit) -> must fail.
+    sidecar.model.name = "twelvechar12".into();
+    if let Some(root) = sidecar.nodes.first_mut() {
+        root.name = "twelvechar12".into();
+    }
+    for n in &mut sidecar.nodes {
+        if n.parent.as_deref() == Some("synth_char") {
+            n.parent = Some("twelvechar12".into());
+        }
+    }
+    std::fs::write(&sidecar_path, sidecar.to_toml()).expect("write sidecar");
+    let mut opts = PackOptions::standard();
+    opts.generate_lods = true;
+    opts.compile_textures = false;
+    let err = pack_file(&glb_path, &sidecar_path, &tmp.join("out_bad"), &opts)
+        .expect_err("17-char LOD stem must be refused");
+    assert!(
+        err.contains("16"),
+        "error should mention 16-char ResRef limit: {err}"
+    );
+
+    // Explicit `<= 16`-char names in `[lod]` succeed AND emit `models/twelvechar12.toml`.
+    sidecar.lod = Some(odyssey_mdl::sidecar::LodMeta {
+        lod1_name: Some("twelve_l1".into()),
+        lod2_name: Some("twelve_l2".into()),
+        ..Default::default()
+    });
+    std::fs::write(&sidecar_path, sidecar.to_toml()).expect("write sidecar with lod");
+    let out_dir = tmp.join("mod_root").join("override");
+    std::fs::create_dir_all(&out_dir).expect("mkdir override");
+    let res = pack_file(&glb_path, &sidecar_path, &out_dir, &opts).expect("pack with explicit lod");
+    assert_eq!(res.lods_written.len(), 2);
+    assert_eq!(res.lods_written[0].name, "twelve_l1");
+    assert_eq!(res.lods_written[1].name, "twelve_l2");
+    let toml_path = res.model_toml_written.expect("models/<base>.toml written");
+    assert!(toml_path.ends_with("models/twelvechar12.toml"));
+    let toml_text = std::fs::read_to_string(&toml_path).expect("read model toml");
+    assert!(toml_text.contains("lod1 = \"twelve_l1\""));
+    assert!(toml_text.contains("lod2 = \"twelve_l2\""));
+    let _ = std::fs::remove_dir_all(&tmp);
 }

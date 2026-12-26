@@ -348,6 +348,11 @@ impl SkinOnce {
         self.stirred = true;
     }
 
+    /// Whether Bevy modified or dropped any mesh since the last refresh.
+    pub(crate) fn is_stirred(&self) -> bool {
+        self.stirred
+    }
+
     /// Forgets the jobs when no tile is drawn, so the dump does not count
     /// the last ones.
     pub(crate) fn rest(&mut self) {

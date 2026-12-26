@@ -26,9 +26,10 @@ use crate::coord::{
 use crate::glb::GlbDocument;
 use crate::limits;
 use crate::mesh_ops::{
-    MAX_SKIN_PARTS, PreparedMesh, apply_backface_offset, bake_dangly_curved_rim,
+    FACE_BONE_PREFIX, FACE_DRIVER_BONES, FACE_LOCK_PLACES, FACIAL_LOCK_BONES, MAX_SKIN_PARTS,
+    PreparedMesh, SimplifyConfig, apply_backface_offset, bake_dangly_curved_rim,
     compute_tangent_basis, compute_vertex_normals, deduplicate_mesh, optimize_vertex_cache,
-    partition_skin_mesh,
+    partition_skin_mesh, simplify_prepared_mesh_locked,
 };
 use crate::sidecar::{BladeMeta, FULL_LIGHT, LightMeta, MeshKind, MeshMeta, PointMeta, Sidecar};
 use crate::tex::{TexCompileOptions, compile_image_to_tpc, load_txi_text};
@@ -59,6 +60,22 @@ pub struct PackOptions {
     pub skip_check: bool,
     /// Compile any `[[textures]]` entries declared in the sidecar into `.tpc` files in `--out`.
     pub compile_textures: bool,
+    /// Generate sibling `<name>_lod1` and `<name>_lod2` models validated against LOD0.
+    pub generate_lods: bool,
+    /// Optional triangle ratio override for LOD1 (`0.05..=1.0`; default `0.45` heads, `0.50` bodies).
+    pub lod1_ratio: Option<f32>,
+    /// Optional triangle ratio override for LOD2 (`0.05..=1.0`; default `0.22` heads, `0.25` bodies).
+    pub lod2_ratio: Option<f32>,
+    /// Internal per-pass simplification settings used while compiling LOD1/LOD2.
+    pub simplify: Option<LodPassConfig>,
+}
+
+/// Internal per-pass simplification target for LOD compilation.
+#[derive(Debug, Clone, Copy)]
+pub struct LodPassConfig {
+    pub target_ratio: f32,
+    pub target_error_m: f32,
+    pub keep_dangly: bool,
 }
 
 impl PackOptions {
@@ -74,8 +91,23 @@ impl PackOptions {
             allow_dangly_fallback: false,
             skip_check: false,
             compile_textures: true,
+            generate_lods: false,
+            lod1_ratio: None,
+            lod2_ratio: None,
+            simplify: None,
         }
     }
+}
+
+/// Summary of a generated LOD model written alongside LOD0.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct LodWritten {
+    pub level: u8,
+    pub name: String,
+    pub mdl_path: PathBuf,
+    pub mdx_path: PathBuf,
+    pub triangles: usize,
+    pub vertices: usize,
 }
 
 /// In-memory compiled MDL/MDX output and metadata.
@@ -92,6 +124,8 @@ pub struct PackOutput {
     pub mdl_path: PathBuf,
     pub mdx_path: PathBuf,
     pub textures_written: Vec<PathBuf>,
+    pub lods_written: Vec<LodWritten>,
+    pub model_toml_written: Option<PathBuf>,
     pub elapsed_ms: f64,
     pub skin_splits: usize,
     pub dangly_fallback_vertices: usize,
@@ -161,10 +195,115 @@ pub fn pack_file(
         }
     }
 
+    let mut lods_written = Vec::new();
+    let mut model_toml_written = None;
+    if options.generate_lods {
+        let lod0_model = Model::parse(&packed.mdl, &packed.mdx)
+            .map_err(|e| format!("parsing compiled LOD0 {stem}: {e}"))?;
+        let lod_meta = sidecar.lod.as_ref();
+        let lod1_name = lod_meta
+            .and_then(|l| l.lod1_name.clone())
+            .unwrap_or_else(|| format!("{stem}_lod1"));
+        let lod2_name = lod_meta
+            .and_then(|l| l.lod2_name.clone())
+            .unwrap_or_else(|| format!("{stem}_lod2"));
+        for (label, cand) in [("LOD1", &lod1_name), ("LOD2", &lod2_name)] {
+            if cand.len() > 16 {
+                return Err(format!(
+                    "{label} stem {cand:?} is {} chars (Odyssey ResRef limit is 16); \
+                     set [lod] lod1_name / lod2_name (<= 16 chars) in {}",
+                    cand.len(),
+                    sidecar_path.display()
+                ));
+            }
+        }
+        let is_head = is_head_model(&lod0_model, lod_meta.and_then(|l| l.head_mode));
+        let lod1_ratio = options
+            .lod1_ratio
+            .or_else(|| lod_meta.and_then(|l| l.lod1_ratio))
+            .unwrap_or(if is_head { 0.45 } else { 0.50 });
+        let lod2_ratio = options
+            .lod2_ratio
+            .or_else(|| lod_meta.and_then(|l| l.lod2_ratio))
+            .unwrap_or(if is_head { 0.22 } else { 0.25 });
+        let lod2_keep_dangly = lod_meta.and_then(|l| l.lod2_keep_dangly).unwrap_or(true);
+        let (lod1_err, lod2_err) = if is_head {
+            (0.002_f32, 0.006_f32)
+        } else {
+            (0.005_f32, 0.015_f32)
+        };
+
+        let passes = [
+            (1u8, lod1_name.clone(), lod1_ratio, lod1_err, true),
+            (
+                2u8,
+                lod2_name.clone(),
+                lod2_ratio,
+                lod2_err,
+                lod2_keep_dangly,
+            ),
+        ];
+        for (level, lod_name, ratio, error_m, keep_dangly) in passes {
+            let mut lod_sidecar = rename_sidecar_for_lod(&sidecar, &lod_name);
+            lod_sidecar.textures.clear();
+            let lod_opts = PackOptions {
+                compile_textures: false,
+                generate_lods: false,
+                simplify: Some(LodPassConfig {
+                    target_ratio: ratio,
+                    target_error_m: error_m,
+                    keep_dangly,
+                }),
+                ..options.clone()
+            };
+            let lod_packed = pack_in_memory(&glb, &lod_sidecar, Some(&lod0_model), &lod_opts)
+                .map_err(|e| format!("LOD{level} ({lod_name}): {e}"))?;
+            let lod_mdl_path = out_dir.join(format!("{lod_name}.mdl"));
+            let lod_mdx_path = out_dir.join(format!("{lod_name}.mdx"));
+            write_mdl_mdx_atomic(
+                &lod_mdl_path,
+                &lod_mdx_path,
+                &lod_packed.mdl,
+                &lod_packed.mdx,
+            )?;
+            let parsed_lod = Model::parse(&lod_packed.mdl, &lod_packed.mdx)
+                .map_err(|e| format!("parsing compiled LOD{level} {lod_name}: {e}"))?;
+            let (vertices, triangles) = model_mesh_totals(&parsed_lod);
+            lods_written.push(LodWritten {
+                level,
+                name: lod_name,
+                mdl_path: lod_mdl_path,
+                mdx_path: lod_mdx_path,
+                triangles,
+                vertices,
+            });
+        }
+
+        let needs_toml = stem.len() > 11
+            || lod_meta.is_some_and(|l| l.lod1_name.is_some() || l.lod2_name.is_some());
+        if needs_toml {
+            let models_dir = if out_dir
+                .file_name()
+                .is_some_and(|n| n.eq_ignore_ascii_case("override"))
+            {
+                out_dir.parent().unwrap_or(out_dir).join("models")
+            } else {
+                out_dir.join("models")
+            };
+            fs::create_dir_all(&models_dir)
+                .map_err(|e| format!("creating {}: {e}", models_dir.display()))?;
+            let toml_path = models_dir.join(format!("{}.toml", stem.to_ascii_lowercase()));
+            write_model_lod_toml(&toml_path, &lod1_name, &lod2_name)?;
+            model_toml_written = Some(toml_path);
+        }
+    }
+
     Ok(PackOutput {
         mdl_path,
         mdx_path,
         textures_written,
+        lods_written,
+        model_toml_written,
         elapsed_ms: start.elapsed().as_secs_f64() * 1000.0,
         skin_splits: packed.skin_splits,
         dangly_fallback_vertices: packed.dangly_fallback_vertices,
@@ -223,10 +362,23 @@ pub fn pack_in_memory(
 
     // Build lookup from node name -> draft index, and compute draft KOTOR world transforms.
     let mut name_to_draft: HashMap<String, usize> = HashMap::new();
+    let mut facial_locked_nodes: HashSet<u16> = HashSet::new();
+    let mut face_bones: HashSet<u16> = HashSet::new();
+    let locks = (sidecar.lod.as_ref()).map_or(&[][..], |lod| lod.lock_bones.as_slice());
     for (i, n) in draft_nodes.iter().enumerate() {
-        name_to_draft
-            .entry(n.name.to_ascii_lowercase())
-            .or_insert(i);
+        let lower = n.name.to_ascii_lowercase();
+        if lower.starts_with(FACE_BONE_PREFIX)
+            && let Ok(di) = u16::try_from(i)
+        {
+            face_bones.insert(di);
+        }
+        if (FACIAL_LOCK_BONES.contains(&lower.as_str())
+            || locks.iter().any(|name| name.eq_ignore_ascii_case(&lower)))
+            && let Ok(di) = u16::try_from(i)
+        {
+            facial_locked_nodes.insert(di);
+        }
+        name_to_draft.entry(lower).or_insert(i);
     }
     let draft_worlds = compute_draft_worlds(&draft_nodes);
 
@@ -341,6 +493,43 @@ pub fn pack_in_memory(
         // Strict deduplication (weld epsilon 1e-5).
         prepared = deduplicate_mesh(&prepared);
 
+        // Optional LOD simplification (`meshopt`) before cache opt, skin partitioning, and tangents.
+        if let Some(simp) = options.simplify {
+            let is_dangly = kind == MeshKind::Dangly;
+            let ratio = if is_dangly && simp.keep_dangly {
+                simp.target_ratio.fmax(0.60)
+            } else {
+                simp.target_ratio
+            };
+            // A face on `fx_` bones keeps its lips and the rims of its eyelids whole.
+            let on_face_bones = (prepared.skin_node_indices.iter())
+                .zip(&prepared.skin_weights)
+                .any(|(nodes, weights)| {
+                    (0..4).any(|k| weights[k] > 0.0 && face_bones.contains(&nodes[k]))
+                });
+            let kept_whole: Vec<(DVec3, f64)> = (FACE_LOCK_PLACES.iter())
+                .filter(|_| on_face_bones)
+                .filter_map(|&(name, radius)| {
+                    let at = draft_worlds[*name_to_draft.get(name)?].w_axis.truncate();
+                    Some((
+                        target_world.inverse().transform_point3(at),
+                        f64::from(radius),
+                    ))
+                })
+                .collect();
+            prepared = simplify_prepared_mesh_locked(
+                &prepared,
+                &facial_locked_nodes,
+                |at| (kept_whole.iter()).any(|(place, radius)| place.distance(wide(at)) <= *radius),
+                is_dangly,
+                SimplifyConfig {
+                    target_ratio: ratio,
+                    target_error_m: simp.target_error_m,
+                    min_triangles: 200,
+                },
+            );
+        }
+
         // Optional Forsyth vertex cache optimization.
         if options.optimize_cache {
             prepared.triangles =
@@ -400,6 +589,18 @@ pub fn pack_in_memory(
                 skin_splits += partitions.len() - 1;
             }
 
+            // The tangents come from the whole mesh. Were they computed for each partition, a
+            // vertex on a border would miss the triangles on the other side of it, and the
+            // normal map would show the border as a seam.
+            let whole_basis = want_tangents.then(|| {
+                compute_tangent_basis(
+                    &prepared.positions,
+                    &prepared.normals,
+                    &prepared.uv1,
+                    &prepared.triangles,
+                )
+                .0
+            });
             skin_parts += partitions.len();
             // Each part after the first one becomes a node of its own.
             let nodes = draft_nodes.len() + extra_nodes.len() + partitions.len() - 1;
@@ -421,13 +622,10 @@ pub fn pack_in_memory(
                         part.mesh.positions.len()
                     ));
                 }
-                if want_tangents {
-                    let (basis, _) = compute_tangent_basis(
-                        &part.mesh.positions,
-                        &part.mesh.normals,
-                        &part.mesh.uv1,
-                        &part.mesh.triangles,
-                    );
+                if let Some(whole) = &whole_basis {
+                    let basis = (part.source.iter())
+                        .map(|&vertex| whole[vertex as usize])
+                        .collect();
                     tangent_basis_map.insert(part_name.to_ascii_lowercase(), basis);
                 }
                 let mdl_mesh = build_mdl_mesh(&part.mesh, meta, &diffuse_tex, &lightmap_tex, None);
@@ -839,6 +1037,15 @@ fn build_draft_node_tree(
             }
         }
 
+        // The bones that a face file reads stay, although the stock eyeballs and eyelids are
+        // rendered leaf meshes that a new head replaces.
+        if (glb.root.nodes.iter())
+            .filter_map(|gnode| gnode.name.as_deref())
+            .any(|name| name.to_ascii_lowercase().starts_with(FACE_BONE_PREFIX))
+        {
+            ref_bones.extend(FACE_DRIVER_BONES.iter().map(|name| (*name).to_string()));
+        }
+
         // Inherit the entire skeleton, hook, and interior hierarchy verbatim from reference.
         // Only rendered leaf mesh nodes not present in the replacement GLB are omitted
         // (they are replaced by the GLB's own mesh nodes below).
@@ -927,6 +1134,25 @@ fn build_draft_node_tree(
             gltf_by_name,
         );
 
+        // Apply selective sidecar/GLB transform overrides before world-matrix & inverse-bind
+        // construction, while preserving reference `animated` flags, hooks, lights & animations.
+        for sn in &sidecar.nodes {
+            if !sn.override_transform {
+                continue;
+            }
+            let key = sn.name.to_ascii_lowercase();
+            if let Some(&idx) = by_name.get(&key) {
+                let (position, orientation) = if let Some(&gi) = gltf_by_name.get(&key) {
+                    let (t, r, _) = glb.root.nodes[gi].trs();
+                    (gltf_to_kotor_vec3(t), gltf_xyzw_to_kotor_wxyz(r))
+                } else {
+                    (sn.position, sn.orientation)
+                };
+                draft[idx].position = position;
+                draft[idx].orientation = orientation;
+            }
+        }
+
         // Attach mesh nodes from sidecar and/or glTF under their declared parent (defaulting to root).
         let mut next_num = draft.iter().map(|n| n.number).max().unwrap_or(0) + 1;
         let sidecar_node_parents: HashMap<String, Option<String>> = sidecar
@@ -970,6 +1196,58 @@ fn build_draft_node_tree(
                 mesh: None,
             });
             next_num = next_num.saturating_add(1);
+        }
+
+        // Attach the face bones (`fx_00` and so on) that the reference does not have, at the
+        // place the GLB gives them. Without them, the vertices they move would hang on nothing.
+        let mut new_bones: Vec<usize> = (glb.root.nodes.iter().enumerate())
+            .filter(|(_, gnode)| {
+                gnode.mesh.is_none()
+                    && gnode.name.as_deref().is_some_and(|name| {
+                        let key = name.to_ascii_lowercase();
+                        key.starts_with(FACE_BONE_PREFIX) && !by_name.contains_key(&key)
+                    })
+            })
+            .map(|(gi, _)| gi)
+            .collect();
+        while !new_bones.is_empty() {
+            let left = new_bones.len();
+            new_bones.retain(|&gi| {
+                let gnode = &glb.root.nodes[gi];
+                let name = gnode.name.clone().unwrap_or(String::new());
+                let key = name.to_ascii_lowercase();
+                let parent = (sidecar_node_parents.get(&key))
+                    .cloned()
+                    .flatten()
+                    .or_else(|| glb.root.nodes[gltf_parents[gi]?].name.clone());
+                let Some(&parent) = parent.and_then(|p| by_name.get(&p.to_ascii_lowercase()))
+                else {
+                    return true;
+                };
+                let (t, r, _) = gnode.trs();
+                by_name.insert(key, draft.len());
+                draft.push(DraftNode {
+                    name,
+                    parent: Some(parent),
+                    number: next_num,
+                    animated: true,
+                    flags: FLAG_HEADER,
+                    position: gltf_to_kotor_vec3(t),
+                    orientation: gltf_xyzw_to_kotor_wxyz(r),
+                    controllers: Vec::new(),
+                    light: None,
+                    mesh: None,
+                });
+                next_num = next_num.saturating_add(1);
+                false
+            });
+            if new_bones.len() == left {
+                let name = glb.root.nodes[new_bones[0]].name.as_deref();
+                return Err(format!(
+                    "face bone {:?} has no parent in the reference skeleton",
+                    name.unwrap_or("?")
+                ));
+            }
         }
     } else if !sidecar.nodes.is_empty() {
         // First pass: register all sidecar nodes (preserving order & empty hooks).
@@ -1821,4 +2099,91 @@ fn build_animations(
     }
 
     Ok(out)
+}
+
+fn is_head_model(model: &Model, head_mode_override: Option<bool>) -> bool {
+    if let Some(flag) = head_mode_override {
+        return flag;
+    }
+    let has_facial_bone = model.nodes().iter().any(|n| {
+        let lower = n.name.to_ascii_lowercase();
+        FACIAL_LOCK_BONES.contains(&lower.as_str())
+    });
+    if has_facial_bone {
+        return true;
+    }
+    let has_headhook = model
+        .nodes()
+        .iter()
+        .any(|n| n.name.eq_ignore_ascii_case("headhook"));
+    let lower = model.name.to_ascii_lowercase();
+    !has_headhook && (lower.starts_with("pfh") || lower.starts_with("pmh"))
+}
+
+fn rename_sidecar_for_lod(sidecar: &Sidecar, lod_name: &str) -> Sidecar {
+    let old_name = sidecar.model.name.clone();
+    let mut cloned = sidecar.clone();
+    cloned.model.name = lod_name.to_string();
+    if let Some(first) = cloned.nodes.first_mut()
+        && first.name.eq_ignore_ascii_case(&old_name)
+    {
+        first.name = lod_name.to_string();
+    }
+    for node in &mut cloned.nodes {
+        if node
+            .parent
+            .as_deref()
+            .is_some_and(|p| p.eq_ignore_ascii_case(&old_name))
+        {
+            node.parent = Some(lod_name.to_string());
+        }
+    }
+    for mesh in &mut cloned.meshes {
+        if mesh
+            .reparent
+            .as_deref()
+            .is_some_and(|p| p.eq_ignore_ascii_case(&old_name))
+        {
+            mesh.reparent = Some(lod_name.to_string());
+        }
+    }
+    for anim in &mut cloned.animations {
+        if anim.root_name.eq_ignore_ascii_case(&old_name) {
+            anim.root_name = lod_name.to_string();
+        }
+    }
+    cloned
+}
+
+fn model_mesh_totals(model: &Model) -> (usize, usize) {
+    let mut verts = 0usize;
+    let mut tris = 0usize;
+    for node in model.nodes() {
+        if let Some(mesh) = &node.mesh {
+            verts += mesh.positions.len();
+            tris += mesh.faces.len();
+        }
+    }
+    (verts, tris)
+}
+
+fn write_model_lod_toml(path: &Path, lod1: &str, lod2: &str) -> Result<(), String> {
+    let mut doc = if path.exists() {
+        let existing =
+            fs::read_to_string(path).map_err(|e| format!("reading {}: {e}", path.display()))?;
+        existing
+            .parse::<toml_edit::DocumentMut>()
+            .map_err(|e| format!("parsing {}: {e}", path.display()))?
+    } else {
+        toml_edit::DocumentMut::new()
+    };
+    let lod_tbl = doc
+        .entry("lod")
+        .or_insert_with(|| toml_edit::Item::Table(toml_edit::Table::new()));
+    if let Some(tbl) = lod_tbl.as_table_mut() {
+        tbl["lod1"] = toml_edit::value(lod1.to_ascii_lowercase());
+        tbl["lod2"] = toml_edit::value(lod2.to_ascii_lowercase());
+    }
+    fs::write(path, doc.to_string()).map_err(|e| format!("writing {}: {e}", path.display()))?;
+    Ok(())
 }

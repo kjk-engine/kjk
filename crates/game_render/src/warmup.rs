@@ -74,6 +74,7 @@ use crate::substitute::{Outcome, PipelineWatch, Substitutes};
 use kjk_game::heat_haze::HeatHazeMaterial;
 use kjk_game::light_mode::AreaLight;
 use kjk_game::made::{Forecast, Foreseen};
+use kjk_game::material_maps::SurfaceKind;
 use kjk_game::pipelines::{
     Compiled, LAYER, Prewarm, PrewarmAtLaunch, PrewarmCamera, PrewarmInMenu, ShowWhenCompiled,
     WarmingUp, WarmupModule,
@@ -328,7 +329,10 @@ fn odyssey_flags(spec: WarmupSpec) -> [bool; ODYSSEY_FLAGS] {
 }
 
 /// The `WarmupSpec` of a surface with the flags `odyssey_flags` lists.
-fn odyssey_spec(surface: Surface, flags: [bool; ODYSSEY_FLAGS]) -> WarmupSpec {
+fn odyssey_spec(
+    (surface, kind, flesh): (Surface, SurfaceKind, bool),
+    flags: [bool; ODYSSEY_FLAGS],
+) -> WarmupSpec {
     let [
         culled,
         particles,
@@ -391,6 +395,8 @@ fn odyssey_spec(surface: Surface, flags: [bool; ODYSSEY_FLAGS]) -> WarmupSpec {
         weather,
         wet,
         slot_tint,
+        kind,
+        flesh,
         room,
         unlit,
     }
@@ -402,10 +408,39 @@ fn format_odyssey_pair(spec: WarmupSpec, shape: &str) -> String {
         .map(|&on| if on { "1" } else { "0" })
         .collect();
     format!(
-        "odyssey {} {} {shape}",
+        "odyssey {}{} {} {shape}",
         canonical_surface(spec.surface).name(),
+        kind_word(spec.kind, spec.flesh),
         flags.join(" ")
     )
+}
+
+/// What a pair line writes behind the surface's name for a surface of a kind
+/// of its own, such as `cutout+hair`, and for living skin (`flesh`). An
+/// ordinary surface's line has nothing there, as the lines stored before the
+/// kinds have.
+fn kind_word(kind: SurfaceKind, flesh: bool) -> &'static str {
+    match kind {
+        SurfaceKind::Plain if flesh => "+skin",
+        SurfaceKind::Plain => "",
+        SurfaceKind::Eye => "+eye",
+        SurfaceKind::WetLine => "+wet_line",
+        SurfaceKind::Hair => "+hair",
+        SurfaceKind::Fine => "+fine",
+    }
+}
+
+/// The surface and the kind that the second word of a pair line names, and
+/// whether it is living skin.
+fn surface_and_kind(word: &str) -> Option<(Surface, SurfaceKind, bool)> {
+    let name_len = word.find('+').unwrap_or(word.len());
+    let (name, kind) = word.split_at(name_len);
+    let surface = Surface::from_name(name)?;
+    if kind == kind_word(SurfaceKind::Plain, true) {
+        return Some((surface, SurfaceKind::Plain, true));
+    }
+    let kind = (SurfaceKind::ALL.into_iter()).find(|known| kind_word(*known, false) == kind)?;
+    Some((surface, kind, false))
 }
 
 fn parse_bool_flag(word: &str) -> Option<bool> {
@@ -436,7 +471,7 @@ pub(crate) fn parse_odyssey_pair(line: &str) -> Option<(WarmupSpec, [&str; 3])> 
         .collect::<Option<_>>()?;
     flags.resize(ODYSSEY_FLAGS, false);
     let flags = <[bool; ODYSSEY_FLAGS]>::try_from(flags).ok()?;
-    let surface = Surface::from_name(surface)?;
+    let surface = surface_and_kind(surface)?;
     Some((odyssey_spec(surface, flags), shape.try_into().ok()?))
 }
 
@@ -1345,7 +1380,7 @@ fn finish(
 /// The vertex attributes a remembered layout can name: those the scene's
 /// meshes are made of. A rendering system in a crate of its own names its
 /// own (`SystemCrate::vertex_attributes`).
-pub(crate) const ATTRIBUTES: [(&str, MeshVertexAttribute); 8] = [
+pub(crate) const ATTRIBUTES: [(&str, MeshVertexAttribute); 14] = [
     ("position", Mesh::ATTRIBUTE_POSITION),
     ("normal", Mesh::ATTRIBUTE_NORMAL),
     ("uv0", Mesh::ATTRIBUTE_UV_0),
@@ -1354,6 +1389,12 @@ pub(crate) const ATTRIBUTES: [(&str, MeshVertexAttribute); 8] = [
     ("joints", Mesh::ATTRIBUTE_JOINT_INDEX),
     ("weights", Mesh::ATTRIBUTE_JOINT_WEIGHT),
     ("dangly", kjk_game::dangly::SLOT),
+    ("tangent", Mesh::ATTRIBUTE_TANGENT),
+    ("slope-joints", kjk_game::skin_slopes::JOINTS),
+    ("slope-own-1", kjk_game::skin_slopes::OWN[0]),
+    ("slope-own-2", kjk_game::skin_slopes::OWN[1]),
+    ("slope-more-1", kjk_game::skin_slopes::MORE[0]),
+    ("slope-more-2", kjk_game::skin_slopes::MORE[1]),
 ];
 
 const TOPOLOGIES: [(&str, PrimitiveTopology); 5] = [

@@ -1396,7 +1396,7 @@ const V0_24_0_EFFECTS: [(&str, &str); 5] = [
     ("display.rt_reflections", "true"),
 ];
 
-const DEFAULTS: [(&str, &str); 94] = [
+const DEFAULTS: [(&str, &str); 99] = [
     ("mouse.sensitivity", "0.50"),
     ("pad.sensitivity", "0.50"),
     (ui::screens::options::ADS_SENSITIVITY, "1"),
@@ -1449,6 +1449,11 @@ const DEFAULTS: [(&str, &str); 94] = [
     ("display.overlay_key", "off"),
     (ANISOTROPY, "16"),
     (CLOTH, "medium"),
+    (CHARACTER_DETAIL, "high"),
+    (TEXTURE_DETAIL, "high"),
+    (TEXTURE_HEADS, "auto"),
+    (TEXTURE_BODIES, "auto"),
+    (TEXTURE_HAIR, "auto"),
     (ui::draw::SmallFonts::SETTING, "auto"),
     (ui::draw::TextScale::SETTING, ui::draw::TextScale::DEFAULT),
     (ui::draw::MenuWidth::SETTING, "16x9"),
@@ -1520,6 +1525,15 @@ const AMBIENT_OCCLUSION: &str = "display.ambient_occlusion";
 const ANISOTROPY: &str = ui::screens::options::ANISOTROPY_KEY;
 /// The key of Cloth physics (`loose_parts::ClothPhysics`).
 const CLOTH: &str = "display.cloth";
+/// The key of Character Detail (`scene::set_character_detail`).
+const CHARACTER_DETAIL: &str = ui::screens::options::CHARACTER_DETAIL_KEY;
+/// The key of Texture Detail (`scene::set_texture_detail`).
+const TEXTURE_DETAIL: &str = ui::screens::options::TEXTURE_DETAIL_KEY;
+/// The keys of Head Textures, Body Textures and Hair Textures
+/// (`scene::set_character_texture_side`).
+const TEXTURE_HEADS: &str = ui::screens::options::TEXTURE_HEADS_KEY;
+const TEXTURE_BODIES: &str = ui::screens::options::TEXTURE_BODIES_KEY;
+const TEXTURE_HAIR: &str = ui::screens::options::TEXTURE_HAIR_KEY;
 
 /// The key of Autosave (saving on each module entered, `sim_host::autosave`).
 pub(crate) const AUTOSAVE: &str = "game.autosave";
@@ -1899,6 +1913,11 @@ fn page_keys(page: &str) -> &'static [&'static str] {
             "display.grass",
             ANISOTROPY,
             CLOTH,
+            CHARACTER_DETAIL,
+            TEXTURE_DETAIL,
+            TEXTURE_HEADS,
+            TEXTURE_BODIES,
+            TEXTURE_HAIR,
         ],
         "options_graphics_lighting" => &[
             "display.tonemap",
@@ -2016,7 +2035,7 @@ pub const UNDO_ON_START: &str = "display.undo_on_start";
 
 /// Graphics keys managed by `display.preset`; changing any of them manually
 /// flips `display.preset` to `"custom"`.
-const BUNDLED_GRAPHICS_KEYS: [&str; 17] = [
+const BUNDLED_GRAPHICS_KEYS: [&str; 22] = [
     "display.msaa",
     "display.lighting",
     "display.bloom",
@@ -2034,6 +2053,11 @@ const BUNDLED_GRAPHICS_KEYS: [&str; 17] = [
     EFFECTS,
     "display.grass",
     ANISOTROPY,
+    CHARACTER_DETAIL,
+    TEXTURE_DETAIL,
+    TEXTURE_HEADS,
+    TEXTURE_BODIES,
+    TEXTURE_HAIR,
 ];
 
 /// Puts back in `read` the settings a "Keep these settings?" box left
@@ -2305,7 +2329,7 @@ impl Settings {
         } else {
             "enhanced"
         };
-        let bundle: [(&str, &str); 16] = match preset {
+        let bundle: [(&str, &str); 21] = match preset {
             "classic" => [
                 ("display.lighting", "classic"),
                 ("display.bloom", "1.00"),
@@ -2323,6 +2347,11 @@ impl Settings {
                 (EFFECTS, "high"),
                 ("display.grass", "true"),
                 (ANISOTROPY, "16"),
+                (CHARACTER_DETAIL, "high"),
+                (TEXTURE_DETAIL, "high"),
+                (TEXTURE_HEADS, "auto"),
+                (TEXTURE_BODIES, "auto"),
+                (TEXTURE_HAIR, "auto"),
             ],
             "low" => [
                 ("display.lighting", enhanced_lighting),
@@ -2341,6 +2370,11 @@ impl Settings {
                 (EFFECTS, "low"),
                 ("display.grass", "true"),
                 (ANISOTROPY, "8"),
+                (CHARACTER_DETAIL, "low"),
+                (TEXTURE_DETAIL, "low"),
+                (TEXTURE_HEADS, "auto"),
+                (TEXTURE_BODIES, "auto"),
+                (TEXTURE_HAIR, "auto"),
             ],
             "medium" => [
                 ("display.lighting", enhanced_lighting),
@@ -2359,6 +2393,11 @@ impl Settings {
                 (EFFECTS, "high"),
                 ("display.grass", "true"),
                 (ANISOTROPY, "16"),
+                (CHARACTER_DETAIL, "medium"),
+                (TEXTURE_DETAIL, "medium"),
+                (TEXTURE_HEADS, "auto"),
+                (TEXTURE_BODIES, "auto"),
+                (TEXTURE_HAIR, "auto"),
             ],
             "high" => [
                 ("display.lighting", enhanced_lighting),
@@ -2377,6 +2416,11 @@ impl Settings {
                 (EFFECTS, "high"),
                 ("display.grass", "true"),
                 (ANISOTROPY, "16"),
+                (CHARACTER_DETAIL, "high"),
+                (TEXTURE_DETAIL, "high"),
+                (TEXTURE_HEADS, "auto"),
+                (TEXTURE_BODIES, "auto"),
+                (TEXTURE_HAIR, "auto"),
             ],
             "ultra" => [
                 ("display.lighting", enhanced_lighting),
@@ -2395,6 +2439,11 @@ impl Settings {
                 (EFFECTS, "high"),
                 ("display.grass", "true"),
                 (ANISOTROPY, "16"),
+                (CHARACTER_DETAIL, "high"),
+                (TEXTURE_DETAIL, "high"),
+                (TEXTURE_HEADS, "auto"),
+                (TEXTURE_BODIES, "auto"),
+                (TEXTURE_HAIR, "auto"),
             ],
             _ => return false,
         };
@@ -3104,6 +3153,40 @@ impl Settings {
         crate::loose_parts::ClothPhysics::named(value.map_or("medium", String::as_str))
     }
 
+    /// Character geometry LOD tier (`display.character_detail`).
+    pub fn character_detail(&self) -> crate::scene::DetailTier {
+        let value = self.values.get(CHARACTER_DETAIL);
+        crate::scene::DetailTier::named(value.map_or("high", String::as_str))
+    }
+
+    /// 3D scene texture mip cap tier (`display.texture_detail`).
+    pub fn texture_detail(&self) -> crate::scene::DetailTier {
+        let value = self.values.get(TEXTURE_DETAIL);
+        crate::scene::DetailTier::named(value.map_or("high", String::as_str))
+    }
+
+    /// The longest side the options allow the textures of `part` of a
+    /// character. `None` (Auto, or a value that is not a size) follows Texture
+    /// Detail.
+    pub fn character_texture_side(&self, part: crate::scene::CharacterPart) -> Option<u32> {
+        use crate::scene::CharacterPart;
+        let key = match part {
+            CharacterPart::Head => TEXTURE_HEADS,
+            CharacterPart::Body => TEXTURE_BODIES,
+            CharacterPart::Hair => TEXTURE_HAIR,
+        };
+        let side = self.values.get(key)?.parse::<u32>().ok()?;
+        (side > 0).then_some(side)
+    }
+
+    /// Tells the texture loader the sizes of `character_texture_side`.
+    fn sync_character_textures(&self) {
+        use crate::scene::CharacterPart::{Body, Hair, Head};
+        for part in [Head, Body, Hair] {
+            crate::scene::set_character_texture_side(part, self.character_texture_side(part));
+        }
+    }
+
     /// The key rows the key mapping shows, each with its binding's name
     /// (empty where none is bound).
     pub fn rows(&self) -> Vec<KeyRow> {
@@ -3780,6 +3863,9 @@ impl Plugin for SettingsPlugin {
             app.insert_resource(reset);
         }
         crate::scene::set_anisotropy(settings.anisotropy());
+        crate::scene::set_character_detail(settings.character_detail());
+        crate::scene::set_texture_detail(settings.texture_detail());
+        settings.sync_character_textures();
         crate::fp_hands::set_sights(settings.aim_sights());
         crate::fp_hands::set_pistol_grip(settings.pistol_grip());
         crate::fp_hands::set_low_ready_after(settings.low_ready_after_ms());
@@ -3948,6 +4034,9 @@ pub(crate) fn apply(
         occlusion.set_if_neq(settings.ambient_occlusion());
         visual.set_if_neq(settings.visual_settings_in(&area_visual));
         crate::scene::set_anisotropy(settings.anisotropy());
+        crate::scene::set_character_detail(settings.character_detail());
+        crate::scene::set_texture_detail(settings.texture_detail());
+        settings.sync_character_textures();
         crate::fp_hands::set_sights(settings.aim_sights());
         crate::fp_hands::set_pistol_grip(settings.pistol_grip());
         crate::fp_hands::set_low_ready_after(settings.low_ready_after_ms());
@@ -4201,7 +4290,9 @@ fn graphics_preset_probe() -> Result<String, String> {
         && s.value("display.contact_shadows") == Some("false")
         && s.value("display.soft_particles") == Some("false")
         && s.value("display.shadows") == Some("low")
-        && s.value("display.msaa") == Some("4");
+        && s.value("display.msaa") == Some("4")
+        && s.value(CHARACTER_DETAIL) == Some("low")
+        && s.value(TEXTURE_DETAIL) == Some("low");
 
     // Ultra traces rays only where the card can, and turns on TAA in place
     // of 4x anti-aliasing.

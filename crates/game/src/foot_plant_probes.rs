@@ -964,6 +964,7 @@ fn reach_and_aim() -> Result<String, String> {
         along: Vec3::Z,
         share: 1.0,
         most: asset_ja::rig::REACH,
+        leash: f32::INFINITY,
         turn: 1.0,
         free: 0.0,
         carries: false,

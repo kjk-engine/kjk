@@ -15,6 +15,7 @@ use bevy::prelude::*;
 use crate::fx_looks::FxMaterials;
 use crate::material::OdysseyMaterial;
 use crate::spawn::{AnimatedMaterials, ModelAssets, Spawner, Stores};
+use kjk_game::asset_shelf::Shelf;
 use kjk_game::heat_haze::HeatHazeMaterial;
 use kjk_game::lights::{AreaLight, Lighting};
 use kjk_game::model_fx::{Chunk, FxLooks, ModelFx, Spray};
@@ -83,6 +84,11 @@ impl SpawnModels for ModelSpawning<'_> {
         self.assets.split().0
     }
 
+    fn stores(&mut self) -> (&mut Assets<Image>, &mut dyn Shelf<Mesh>) {
+        let (images, stores) = self.assets.split();
+        (images, stores.meshes)
+    }
+
     fn emitter_mesh(
         &mut self,
         commands: &mut Commands,
@@ -145,6 +151,7 @@ pub(crate) fn batch_spawner<'a>(
     };
     spawner.bakes = batch.bakes;
     spawner.unowned = batch.unowned;
+    spawner.arrived = batch.arrived;
     spawner.render_cell = render_cell;
     Box::new(BatchSpawner {
         spawner,

@@ -187,6 +187,7 @@ fn make_synthetic_room_model(name: &str, tex_name: &str, child_nodes: usize) -> 
         });
     }
     ModelIr {
+        face: None,
         id: 0,
         name: name.to_string(),
         supermodel: None,

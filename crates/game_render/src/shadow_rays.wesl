@@ -88,6 +88,10 @@ const RAY_DOOR: u32 = 0x20000u;
 const RAY_ROOM: u32 = 0x40000u;
 const RAY_MERGED: u32 = 0x80000u;
 const RAY_BASE: u32 = 0xffffu;
+const RAY_HAIR: u32 = 0x100000u;
+// The share of a light that one hair card stops. It must match
+// `odyssey_ray_shadows.wesl`.
+const HAIR_CARD: f32 = 0.36;
 const RAY_PROPS: u32 = 4u;
 const RAY_ROOM_DOORS: u32 = 10u;
 const RAY_CHARS: u32 = 0xf0u;
@@ -104,6 +108,7 @@ const DDGI_TOTAL_COUNT: u32 = 6144u;
 struct ShadowRaysParams {
     vp_bounds: vec4<f32>,
     dims_flags: vec4<u32>,
+    // z: the casters with hair on cards, one bit for each.
     tex_dims: vec4<u32>,
     // x: contact_kept, y: always 0.0 (uniform unroll guard for RADV VGPR budget).
     extra: vec4<f32>,
@@ -767,6 +772,16 @@ fn ray_number(custom: u32, geometry: u32) -> u32 {
     return custom;
 }
 
+// How much of a light is stopped past one more hit (`ray_layers` in
+// `odyssey_ray_shadows.wesl`). Only a character's own instance, whose number
+// is `custom`, has hair.
+fn ray_layers(stopped: f32, block: f32, custom: u32) -> f32 {
+    if (custom & (RAY_PROP | RAY_MERGED | RAY_ROOM)) == 0u && (custom & RAY_HAIR) != 0u {
+        return min(stopped + HAIR_CARD * block, 1.0);
+    }
+    return max(stopped, block);
+}
+
 struct ConeEval {
     hits: u32,
     char_mask: u32,
@@ -901,7 +916,8 @@ fn ray_blocks_env(custom: u32, geometry: u32, position: vec3<f32>, near: Near, e
 
 // Returns true when no non-full-shadow caster sharing a hardware TLAS bucket
 // in `char_mask` intersects the ray cone on `[t_lo, t_hi]`, proving that every
-// character hit inside `char_mask` is guaranteed opaque (`block == 1.0`).
+// character hit inside `char_mask` is guaranteed opaque (`block == 1.0`). A
+// character with hair on cards counts as one that is not in full shadow.
 fn bucket_chars_opaque_safe(
     position: vec3<f32>,
     direction: vec3<f32>,
@@ -922,7 +938,7 @@ fn bucket_chars_opaque_safe(
     if (char_mask & 32u) != 0u { bmask |= 0x22222222u; }
     if (char_mask & 64u) != 0u { bmask |= 0x44444444u; }
     if (char_mask & 128u) != 0u { bmask |= 0x88888888u; }
-    var other = (bmask & valid_c) & ~full_chars;
+    var other = (bmask & valid_c) & ~(full_chars & ~sr_params.tex_dims.z);
     if other == 0u {
         return true;
     }
@@ -1005,11 +1021,9 @@ fn ray_visibility_env(
         while rayQueryProceed(&query) {
             let hit = rayQueryGetCandidateIntersection(&query);
             let block = ray_blocks_env(hit.instance_custom_data, hit.geometry_index, position, near, eligible_chars, full_chars, light_bit);
-            if block >= 0.99 {
-                soft_block = 1.0;
+            soft_block = ray_layers(soft_block, block, hit.instance_custom_data);
+            if soft_block >= 0.99 {
                 rayQueryConfirmIntersection(&query);
-            } else {
-                soft_block = max(soft_block, block);
             }
         }
         let hit = rayQueryGetCommittedIntersection(&query);
@@ -1148,11 +1162,9 @@ fn ray_visibility_combat(
         while rayQueryProceed(&query) {
             let hit = rayQueryGetCandidateIntersection(&query);
             let block = ray_blocks_combat(hit.instance_custom_data, hit.geometry_index, position, near, eligible_chars, full_chars, light_bit);
-            if block >= 0.99 {
-                soft_block = 1.0;
+            soft_block = ray_layers(soft_block, block, hit.instance_custom_data);
+            if soft_block >= 0.99 {
                 rayQueryConfirmIntersection(&query);
-            } else {
-                soft_block = max(soft_block, block);
             }
         }
         let hit = rayQueryGetCommittedIntersection(&query);

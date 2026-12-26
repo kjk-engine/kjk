@@ -17,6 +17,19 @@ fn safe_normalize(v: vec3<f32>, fallback: vec3<f32>) -> vec3<f32> {
     return select(fallback, normalize(v), dot(v, v) > 1e-8);
 }
 
+// A texel of a normal map as RGBA. A BC5 map holds red and green only, and the
+// graphics card gives its blue as exactly 0. Every other normal map has a blue
+// of a half or more, as a normal points out of its surface. The blue of BC5 is
+// worked out from the other two, and its alpha is 0, since it holds no mask.
+fn stored_normal(texel: vec4<f32>) -> vec4<f32> {
+    if texel.b > 0.0 {
+        return texel;
+    }
+    let xy = texel.xy * 2.0 - vec2<f32>(1.0);
+    let z = sqrt(max(1.0 - dot(xy, xy), 0.0));
+    return vec4<f32>(texel.xy, z * 0.5 + 0.5, 0.0);
+}
+
 fn max3(v: vec3<f32>) -> f32 {
     return max(v.x, max(v.y, v.z));
 }

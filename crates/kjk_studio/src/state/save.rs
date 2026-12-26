@@ -596,7 +596,7 @@ pub(crate) fn kotor_models(state: &mut EditorState) -> std::sync::Arc<Vec<String
 /// `of` (`studio_core::agent_link::check`). An agent reads text other people
 /// wrote (a mod's files, a project's conversations), and a line it was
 /// talked into sending must not write over a file of the person's.
-pub(super) fn link_path(
+pub(crate) fn link_path(
     state: &EditorState,
     path: &str,
     of: agent_link::Use,
@@ -639,6 +639,32 @@ pub(crate) fn commands_from_console(
         // search, for scripted screenshots.
         if words.first().is_some_and(|word| word == "ui") {
             state.pending_ui.push(words[1..].to_vec());
+            continue;
+        }
+        const CHAR_VERBS: &[&str] = &[
+            "mpfb",
+            "char",
+            "character",
+            "stage",
+            "lighting",
+            "light_yaw",
+            "light_set",
+            "repro",
+            "lod",
+            "clip",
+            "talk",
+            "speech",
+            "eyelids",
+            "face",
+            "physics",
+            "debug",
+        ];
+        if state.character_mode
+            && words
+                .first()
+                .is_some_and(|word| CHAR_VERBS.iter().any(|v| v.eq_ignore_ascii_case(word)))
+        {
+            state.pending_char_commands.push(words);
             continue;
         }
         let words: Vec<&str> = words.iter().map(String::as_str).collect();

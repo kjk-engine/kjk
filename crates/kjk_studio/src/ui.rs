@@ -379,20 +379,50 @@ impl Default for UiState {
 /// Called by both [`install`] and [`crate::picker::install`] so opening a
 /// project from the picker switches into the editor in-process.
 pub(crate) fn register_systems(app: &mut App) {
+    app.init_resource::<crate::film::Films>();
     app.add_systems(
         PreUpdate,
-        state::redraw.run_if(resource_exists::<EditorState>),
+        (
+            state::redraw,
+            crate::character::change_stage
+                .run_if(resource_exists::<crate::character::CharacterState>),
+        )
+            .run_if(resource_exists::<EditorState>),
+    )
+    .add_systems(PreUpdate, kjk_game::settled::undo_loops)
+    .add_systems(
+        Update,
+        (
+            kjk_game::settled::settle_loops,
+            crate::settled_live::follow.run_if(resource_exists::<EditorState>),
+        )
+            .chain()
+            .after(kjk_game::scene::animate),
     )
     .add_systems(
         Update,
         (
             state::commands_from_console.after(ConsoleQueue),
+            // Not before a new stage's models stand, or it takes the old ones.
             crate::character::bind_initial_entities
+                .after(kjk_game::scene::SceneSpawn)
                 .run_if(resource_exists::<crate::character::CharacterState>),
+            crate::film::direct.run_if(resource_exists::<crate::character::CharacterState>),
             crate::character::run_pending_commands
                 .run_if(resource_exists::<crate::character::CharacterState>),
+            crate::mpfb::tick_mpfb_worker
+                .run_if(resource_exists::<crate::character::CharacterState>),
+            crate::mpfb::apply_live_mpfb_morph
+                .run_if(resource_exists::<crate::character::CharacterState>),
+            crate::creator::apply_live.run_if(resource_exists::<crate::character::CharacterState>),
             crate::character::tick_hot_reload,
-            crate::character::tick_character_motion
+            crate::character::tick_triptych
+                .run_if(resource_exists::<crate::character::CharacterState>),
+            (
+                crate::character::tick_character_motion,
+                crate::face_cmd::tick,
+            )
+                .chain()
                 .run_if(resource_exists::<crate::character::CharacterState>),
             crate::character::orbit_camera
                 .run_if(resource_exists::<crate::character::CharacterState>),
@@ -402,8 +432,12 @@ pub(crate) fn register_systems(app: &mut App) {
             crate::listen::hold,
             crate::assets::make_thumbnails,
             state::publish,
-            crate::picture::hand_over,
-            crate::picture::quit_when_written,
+            (
+                crate::film::shoot.run_if(resource_exists::<crate::character::CharacterState>),
+                crate::picture::hand_over,
+                crate::picture::quit_when_written,
+            )
+                .chain(),
         )
             .chain()
             .run_if(resource_exists::<EditorState>),
@@ -411,11 +445,24 @@ pub(crate) fn register_systems(app: &mut App) {
     .add_systems(
         PostUpdate,
         (
-            crate::character::sync_debug_gizmo_config,
-            crate::character::draw_character_debug,
+            crate::character::sync_character_shadow_casters
+                .in_set(kjk_game::play_view::ShadowsCast)
+                .after(bevy::transform::TransformSystems::Propagate)
+                .before(kjk_game::shadows::Uploaded),
+            (
+                crate::mpfb::tick_soft_body_physics,
+                crate::creator::hold_equipment
+                    .run_if(resource_exists::<crate::character::CharacterState>),
+                crate::creator::move_cloth,
+                crate::creator::draw_guide,
+                crate::creator::check_clothes,
+                crate::character::sync_character_lookdev,
+                crate::character::sync_debug_gizmo_config,
+                crate::character::draw_character_debug,
+            )
+                .chain()
+                .after(bevy::transform::TransformSystems::Propagate),
         )
-            .chain()
-            .after(bevy::transform::TransformSystems::Propagate)
             .run_if(resource_exists::<EditorState>)
             .run_if(resource_exists::<crate::character::CharacterState>),
     )
@@ -466,6 +513,7 @@ pub(crate) fn install(app: &mut App, state: EditorState, ai: crate::ai::Ai, head
         // `Rgba8Unorm` texture.
         .insert_resource(kjk_game::rolloff::LightingMode::Enhanced)
         .insert_resource(kjk_game::temporal::ForceHdrTarget(true))
+        .init_resource::<kjk_game::render_options::CharacterLookDev>()
         .insert_resource(FlyControls {
             keys_need_look: true,
             paused: false,
@@ -826,7 +874,7 @@ pub(crate) fn panels(
     keys: Option<Res<ButtonInput<KeyCode>>>,
     buttons: Option<Res<ButtonInput<MouseButton>>>,
     cameras: Query<(&Camera, &GlobalTransform), With<FlyCamera>>,
-    pictures: Res<console::Pictures>,
+    (pictures, films): (Res<console::Pictures>, Res<crate::film::Films>),
     mut char_state: Option<ResMut<crate::character::CharacterState>>,
     mut watcher: Option<ResMut<crate::watch::AssetWatcher>>,
     mut ai: ResMut<crate::ai::Ai>,
@@ -862,7 +910,7 @@ pub(crate) fn panels(
     let looking = ui.looking_in_view;
     // A picture of the view alone is being taken: no panel is drawn over
     // it for these frames.
-    if crate::picture::panels_hidden(&mut state.panels, &pictures) {
+    if crate::picture::panels_hidden(&mut state.panels, &pictures) || films.busy() {
         ctx.request_repaint();
         return;
     }
@@ -938,11 +986,7 @@ pub(crate) fn panels(
     // the panels asked for them.
     for command in std::mem::take(&mut state.pending_commands) {
         let words: Vec<&str> = command.split_whitespace().collect();
-        if state.character_mode
-            && words
-                .first()
-                .is_some_and(|first| crate::character::takes(first))
-        {
+        if state.character_mode && crate::character::queues(&words) {
             state
                 .pending_char_commands
                 .push(words.iter().map(|w| (*w).to_string()).collect());
@@ -956,18 +1000,34 @@ pub(crate) fn panels(
         ctx.copy_text(text);
     }
     if !elsewhere && !ctx.egui_wants_keyboard_input() {
+        // Character Studio: Ctrl+Shift+C copies a KJK-REPRO/1 snapshot to clipboard.
+        if state.character_mode
+            && let Some(cs) = char_state.as_deref_mut()
+            && ctx
+                .input(|i| i.modifiers.command && i.modifiers.shift && i.key_pressed(egui::Key::C))
+        {
+            let line = crate::repro::format_repro(cs);
+            ctx.copy_text(line);
+            cs.repro_copied_at = Some(std::time::Instant::now());
+            state.say("Copied KJK-REPRO/1 snapshot to clipboard.");
+        }
         let pasted = ctx.input(|input| {
             input.events.iter().find_map(|event| match event {
-                egui::Event::Paste(text) if text.starts_with(studio_core::clip::HEAD) => {
-                    Some(text.clone())
-                }
+                egui::Event::Paste(text) => Some(text.clone()),
                 _ => None,
             })
         });
-        if let Some(text) = pasted
-            && let Err(why) = state::paste(state, &text, &cameras)
-        {
-            state.say(why);
+        if let Some(text) = pasted {
+            let trimmed = text.trim().trim_matches('`').trim_matches('"').trim();
+            if state.character_mode && trimmed.starts_with(crate::repro::REPRO_HEADER) {
+                state
+                    .pending_commands
+                    .push(format!("repro apply {trimmed}"));
+            } else if text.starts_with(studio_core::clip::HEAD)
+                && let Err(why) = state::paste(state, &text, &cameras)
+            {
+                state.say(why);
+            }
         }
     }
     // The selection copied as text for an AI.
@@ -1041,6 +1101,15 @@ pub(crate) fn shortcuts(
                 if !ui.in_mode {
                     state.editor.select(None, false);
                 }
+                &[]
+            }
+            Action::Undo | Action::Redo if state.character_mode => {
+                let step = if action == Action::Undo {
+                    "undo"
+                } else {
+                    "redo"
+                };
+                (state.pending_char_commands).push(vec!["character".into(), step.into()]);
                 &[]
             }
             Action::Undo => &["undo"],

@@ -64,6 +64,11 @@ const SETS: &[(&str, &str, &str)] = &[
         "",
     ),
     (
+        "skin material",
+        "MATERIAL_MAPS VERTEX_TANGENTS HAS_PAINT_COAT HAS_PBR_RM_TEX ENHANCED_LIGHTING",
+        "",
+    ),
+    (
         "material maps with a height map",
         "MATERIAL_MAPS VERTEX_TANGENTS HAS_HEIGHT_MAP HAS_EMISSIVE_MAP HAS_PACKED_HEIGHT \
          HAS_PAINT_COAT",
@@ -102,6 +107,53 @@ const SETS: &[(&str, &str, &str)] = &[
         "classic lighting",
         "",
         "ENHANCED_LIGHTING HAS_DIR_LIGHTMAP_TEX HAS_PBR_RM_TEX",
+    ),
+    // The surface kinds (`material_maps::SurfaceKind`), each under Enhanced
+    // and under Classic lighting.
+    (
+        "eye",
+        "EYE_SURFACE MATERIAL_MAPS VERTEX_TANGENTS HAS_PAINT_COAT",
+        "ROOM_SURFACE",
+    ),
+    (
+        "eye with ray queries",
+        "EYE_SURFACE MATERIAL_MAPS VERTEX_TANGENTS RAY_QUERIES",
+        "ROOM_SURFACE",
+    ),
+    (
+        "eye under Classic lighting",
+        "EYE_SURFACE MATERIAL_MAPS VERTEX_TANGENTS",
+        "ROOM_SURFACE ENHANCED_LIGHTING HAS_DIR_LIGHTMAP_TEX HAS_PBR_RM_TEX",
+    ),
+    (
+        "wet line",
+        "WET_LINE MATERIAL_MAPS VERTEX_TANGENTS SRC_ALPHA_BLEND TRANSPARENT_SURFACE LEGACY_BLEND",
+        "ROOM_SURFACE",
+    ),
+    (
+        "wet line under Classic lighting",
+        "WET_LINE MATERIAL_MAPS VERTEX_TANGENTS SRC_ALPHA_BLEND TRANSPARENT_SURFACE",
+        "ROOM_SURFACE ENHANCED_LIGHTING HAS_DIR_LIGHTMAP_TEX HAS_PBR_RM_TEX",
+    ),
+    (
+        "hair",
+        "HAIR_SURFACE MATERIAL_MAPS VERTEX_TANGENTS ALPHA_TEST",
+        "ROOM_SURFACE",
+    ),
+    (
+        "hair with alpha to coverage",
+        "HAIR_SURFACE MATERIAL_MAPS VERTEX_TANGENTS ALPHA_TEST ALPHA_TO_COVERAGE MULTISAMPLED",
+        "ROOM_SURFACE",
+    ),
+    (
+        "hair with ray queries",
+        "HAIR_SURFACE MATERIAL_MAPS VERTEX_TANGENTS ALPHA_TEST RAY_QUERIES",
+        "ROOM_SURFACE",
+    ),
+    (
+        "hair under Classic lighting",
+        "HAIR_SURFACE MATERIAL_MAPS VERTEX_TANGENTS ALPHA_TEST",
+        "ROOM_SURFACE ENHANCED_LIGHTING HAS_DIR_LIGHTMAP_TEX HAS_PBR_RM_TEX",
     ),
 ];
 

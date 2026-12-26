@@ -1,0 +1,104 @@
+{
+ "meta": {
+  "game": "example",
+  "module": "dock_01",
+  "dlg": "dock_tara",
+  "scene": "dock_tara_01",
+  "staging_mode": "anchored",
+  "facts_digest": "sha256:4a9c7e21d08b55f19c2041aa6e7b8813"
+ },
+ "spots": {
+  "winch": {"affordances": ["stand", "work_surface", "prop_surface"]},
+  "crate": {"affordances": ["stand", "prop_surface"], "room_for_more": true},
+  "gangway": {"affordances": ["stand", "lean_rail"]},
+  "board": {"affordances": ["stand"]}
+ },
+ "distances_m": {"winch|crate": 1.2, "crate|gangway": 1.8, "winch|gangway": 3.1, "winch|board": 2.5, "crate|board": 2.2, "gangway|board": 1.9},
+ "cast": {
+  "tara": {"binding": {"kind": "owner"}, "presence": "always", "body_type": "humanoid", "limits": []},
+  "player": {"binding": {"kind": "player"}, "presence": "always", "body_type": "humanoid", "limits": []}
+ },
+ "conditions": {},
+ "lines": [
+  {
+   "node": "E0",
+   "voice": "dock_tara_01",
+   "voice_kind": "spoken",
+   "speaker": "tara",
+   "duration_s": 3.6,
+   "comes_from": ["start"],
+   "can_wait": false,
+   "text": "You took your time. The clamp still sticks every morning.",
+   "words": [
+    ["You", 0.1, 0.36],
+    ["took", 0.41, 0.67],
+    ["your", 0.72, 0.98],
+    ["time", 1.03, 1.29],
+    ["The", 1.59, 1.85],
+    ["clamp", 1.9, 2.16],
+    ["still", 2.21, 2.47],
+    ["sticks", 2.52, 2.78],
+    ["every", 2.83, 3.09],
+    ["morning", 3.14, 3.4]
+   ],
+   "notes": [{"id": "n1", "kind": "acting", "text": "light, busy, does not look up"}]
+  },
+  {
+   "node": "E1",
+   "voice": null,
+   "voice_kind": "silent",
+   "speaker": "tara",
+   "duration_s": 4.0,
+   "comes_from": ["E0->R0"],
+   "can_wait": false,
+   "text": "",
+   "words": [],
+   "notes": [{"id": "n1", "kind": "staging", "text": "the arrivals board changes and she sees that the ship is missing"}]
+  },
+  {
+   "node": "E2",
+   "voice": "dock_tara_02",
+   "voice_kind": "spoken",
+   "speaker": "tara",
+   "duration_s": 4.6,
+   "comes_from": ["E1->R1"],
+   "can_wait": true,
+   "text": "Just say it. Did the Lantern get out or not?",
+   "words": [
+    ["Just", 0.55, 0.85],
+    ["say", 0.9, 1.2],
+    ["it", 1.25, 1.55],
+    ["Did", 1.85, 2.15],
+    ["the", 2.2, 2.5],
+    ["Lantern", 2.55, 2.85],
+    ["get", 2.9, 3.2],
+    ["out", 3.25, 3.55],
+    ["or", 3.6, 3.9],
+    ["not", 3.95, 4.25]
+   ],
+   "notes": [{"id": "n1", "kind": "staging", "text": "puts the tool down"}, {"id": "n2", "kind": "acting", "text": "afraid, sounds like an order"}]
+  },
+  {
+   "node": "E3",
+   "voice": "dock_tara_03",
+   "voice_kind": "spoken",
+   "speaker": "tara",
+   "duration_s": 3.8,
+   "comes_from": ["E2->R2", "E2->R3"],
+   "can_wait": true,
+   "text": "Thank you. Give me a minute with the winch.",
+   "words": [
+    ["Thank", 0.2, 0.48],
+    ["you", 0.53, 0.81],
+    ["Give", 1.11, 1.39],
+    ["me", 1.44, 1.72],
+    ["a", 1.77, 2.05],
+    ["minute", 2.1, 2.38],
+    ["with", 2.43, 2.71],
+    ["the", 2.76, 3.04],
+    ["winch", 3.09, 3.37]
+   ],
+   "notes": []
+  }
+ ]
+}

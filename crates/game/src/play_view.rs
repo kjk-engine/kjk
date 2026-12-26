@@ -2855,6 +2855,7 @@ fn draw(
         mut steps,
         doors,
         mut loose,
+        mut arms_spread,
     ): (
         ResMut<DumpFacts>,
         Res<DumpDue>,
@@ -2874,6 +2875,7 @@ fn draw(
         ResMut<crate::ambience::ClipSteps>,
         Res<crate::sim_host::PresentedDoors>,
         ResMut<crate::loose_parts::Solving>,
+        Query<&mut crate::arms_out::ArmsSpread>,
     ),
     mut commands: Commands,
     mut last_scene_rev: Local<u64>,
@@ -3018,6 +3020,7 @@ fn draw(
         let rig = cast::BodyRig::new(ir, &view.cast.rig, redress.hold)
             .walking(redress.gait)
             .with_acted(redress.acted)
+            .matching(redress.matched)
             .wearing(redress.loose)
             .with_head_arc_v(redress.head_arc_v)
             .holding_head(redress.head_rigid);
@@ -3300,6 +3303,11 @@ fn draw(
             root: root.iter().next(),
         },
     );
+    for (root, busy) in view.cast.arms_busy.drain(..) {
+        if let Ok(mut arms) = arms_spread.get_mut(root) {
+            arms.busy = Some(busy);
+        }
+    }
     // What the bodies play keys their emitters (`own_fx`).
     if let Some(body_clips) = &mut body_clips {
         body_clips.0 = std::mem::take(&mut view.cast.body_clips);
@@ -3794,6 +3802,12 @@ fn draw(
                 "frame_ms_mean": view.frames.iter().sum::<f32>() / frames,
                 "frame_ms_worst": view.frames.iter().copied().fold(0.0, f32::max),
                 "frames": view.frames.len(),
+                // Only for a dump: the time of each of these frames, the
+                // newest last.
+                "frame_ms": dump_due.0.then(|| {
+                    let tenths = |ms: &f32| (f64::from(*ms) * 10.0).round() / 10.0;
+                    view.frames.iter().map(tenths).collect::<Vec<_>>()
+                }),
                 // Only for a dump: one row per character.
                 "roster": dump_due.0.then(|| view.cast.roster(&view.history, ms, &view.level)),
             }),

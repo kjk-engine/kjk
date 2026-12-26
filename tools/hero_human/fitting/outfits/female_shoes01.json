@@ -1,0 +1,14 @@
+{
+  "name": "female_shoes01",
+  "label": "Everyday shoes",
+  "gender": "female",
+  "layer": "middle",
+  "slot": "feet",
+  "source": "mpfb_user_data/clothes/shoes01/shoes01.mhclo",
+  "author": "Data Collection AB, Joel Palmius, Jonas Hauquier (MakeHuman)",
+  "licence": "CC0",
+  "tints": [
+    "leather"
+  ],
+  "chest_fit": "supported"
+}

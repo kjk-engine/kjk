@@ -1009,6 +1009,17 @@ impl Waiting {
                 Some(Err(why)) => failed(why),
                 None => failed("The work stopped before it was finished."),
             }),
+            Wait::Triptych => {
+                let character = desk.stage.character.as_deref();
+                match character.map(|cs| (&cs.triptych, &cs.last_triptych)) {
+                    Some((Some(_), _)) => None,
+                    Some((None, Some(end))) => Some(match end.strip_prefix("error: ") {
+                        Some(why) => failed(why),
+                        None => Ok(None),
+                    }),
+                    _ => Some(failed("The pictures stopped before they were finished.")),
+                }
+            }
             Wait::Picture { file, ticket } => {
                 let ticket = *ticket
                     .lock()

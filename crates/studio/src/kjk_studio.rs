@@ -11,5 +11,6 @@ fn main() -> std::process::ExitCode {
         version: env!("KJK_VERSION"),
         git_sha: env!("KJK_GIT_SHA"),
     };
+    body_fit::install(&body_motion::install::BODIES);
     kjk_studio::run(stamp, &[game_grass::SYSTEM, game_effects::SYSTEM])
 }

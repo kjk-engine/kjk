@@ -1838,6 +1838,11 @@ fn throw_root(ir: &asset_odyssey::model::ModelIr) -> Option<String> {
 pub struct UnboundActs(Vec<(u16, Arc<crate::scene::Unbound>)>);
 
 impl UnboundActs {
+    /// The clips, in order.
+    pub(crate) fn clips(&self) -> impl Iterator<Item = &Arc<AnimationIr>> {
+        self.0.iter().map(|(_, unbound)| unbound.clip())
+    }
+
     /// Binds every clip to `nodes`, sharing the single `Arc<[Entity]>` and each
     /// `Arc<Unbound>` with zero per-clip heap allocations.
     pub fn bind(&self, nodes: &Arc<[Entity]>) -> Bound {

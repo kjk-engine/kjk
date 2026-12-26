@@ -1,9 +1,9 @@
 //! Opt-in presentation for heads built around the human 16-frame talk clip.
 //! No feedback integrator: seeking, replaying or dropping a frame samples
 //! exactly the same motion at a given line time.
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
-use asset_odyssey::{anim::AnimationIr, model::ModelIr};
+use asset_odyssey::{anim::AnimationIr, face::FaceFile, model::ModelIr};
 use bevy::prelude::*;
 use fmt_odyssey::lip::{Lip, SHAPES};
 
@@ -107,6 +107,80 @@ pub fn weights(lip: &Lip, at: f32, jaw: bool) -> [f32; N] {
     }
     result[11] += seal;
     result
+}
+
+/// The loudness taken for a line without a voice.
+const SPOKEN: f32 = 0.72;
+
+/// How strongly speech shapes the mouth `seconds` into a line `length` long:
+/// it comes in and lets go within a few hundredths of a second.
+fn edge(seconds: f32, length: f32) -> f32 {
+    smooth(seconds / 0.045) * smooth((length - seconds) / 0.065)
+}
+
+/// The mouth shapes of a head with a face file: how strong each control is
+/// in each shape (docs/FACE.md). Such a head speaks with its controls, and
+/// the bones of the `talk` clip stay where the body's clip has them.
+#[derive(Debug, Clone)]
+pub struct Visemes {
+    file: Arc<FaceFile>,
+    /// The controls that move the jaw.
+    jaw: Vec<bool>,
+}
+
+impl Visemes {
+    /// None when the file has no mouth shapes.
+    pub fn new(file: &Arc<FaceFile>) -> Option<Visemes> {
+        file.viseme(0)?;
+        Some(Visemes {
+            file: file.clone(),
+            jaw: (file.controls.iter())
+                .map(|name| name.starts_with("jaw_"))
+                .collect(),
+        })
+    }
+
+    /// Writes the strength of every control for `lip` at `seconds` to `out`,
+    /// as loud as `voice` is then. Gives how far the lips are held shut for
+    /// a B, M or P (0 to 1).
+    pub fn controls(
+        &self,
+        lip: &Lip,
+        seconds: f32,
+        voice: Option<&Envelope>,
+        out: &mut [f32],
+    ) -> f32 {
+        let t = seconds + 0.018;
+        let jaw = weights(lip, t, true);
+        let lips = weights(lip, t, false);
+        let energy = voice.map_or(SPOKEN, |v| v.at(t));
+        let edge = edge(seconds, lip.length);
+        // As in `Rig::pose`, but 1 at the loudness `SPOKEN`, because the
+        // file's shapes are how the mouth looks in ordinary speech.
+        let opening = (0.25 + 0.78 * energy) / (0.25 + 0.78 * SPOKEN);
+        let width = (0.64 + 0.36 * energy) / (0.64 + 0.36 * SPOKEN);
+        out.fill(0.0);
+        for shape in 0..N {
+            let Some(row) = self.file.viseme(shape) else {
+                break;
+            };
+            if jaw[shape] == 0.0 && lips[shape] == 0.0 {
+                continue;
+            }
+            // Lips that must touch do so in a whisper too. F and V keep the
+            // lower lip at the teeth.
+            let (opening, width) = match shape {
+                11 => (1.0, 1.0),
+                8 => (opening.max(0.9), width.max(0.9)),
+                _ => (opening, width),
+            };
+            let (jaw, lips) = (edge * jaw[shape] * opening, edge * lips[shape] * width);
+            for ((out, weight), of_jaw) in out.iter_mut().zip(row).zip(&self.jaw) {
+                *out += weight * if *of_jaw { jaw } else { lips };
+            }
+        }
+        lips[11] * edge
+    }
 }
 
 struct Muscle {
@@ -252,10 +326,10 @@ impl Rig {
         let t = seconds + 0.018;
         let jaw = weights(lip, t, true);
         let lips = weights(lip, t, false);
-        let energy = voice.map_or(0.72, |v| v.at(t));
+        let energy = voice.map_or(SPOKEN, |v| v.at(t));
         // Keep quiet consonants legible, allow pauses to settle and put
         // the strongest response on jaw excursion, not lip width.
-        let edge = smooth(seconds / 0.045) * smooth((lip.length - seconds) / 0.065);
+        let edge = edge(seconds, lip.length);
         for muscle in &self.muscles {
             let mut delta = Vec3::ZERO;
             let mut turn = Vec3::ZERO;

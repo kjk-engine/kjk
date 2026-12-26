@@ -97,6 +97,10 @@ pub struct TexturePoolKey {
     pub builder: ImageBuilder,
     pub blocks_on_gpu: bool,
     pub fitted_side: u32,
+    /// The size of the texture that the image is made from. One file can be
+    /// loaded with its largest mip levels left out, for a body or a weapon at
+    /// a lower detail level.
+    pub size: (u32, u32),
     pub clamp: bool,
     pub aniso: u16,
 }
@@ -318,6 +322,8 @@ pub fn texture_ir_gpu_bytes(
             Encoding::Rgba16Float => TextureFormat::Rgba16Float,
             Encoding::Bc1 | Encoding::Bc1Holes => TextureFormat::Bc1RgbaUnorm,
             Encoding::Bc3 => TextureFormat::Bc3RgbaUnorm,
+            Encoding::Bc5 => TextureFormat::Bc5RgUnorm,
+            Encoding::Bc7 => TextureFormat::Bc7RgbaUnorm,
         }
     };
     let layers = if texture.faces.len() == 6 { 6 } else { 1 };

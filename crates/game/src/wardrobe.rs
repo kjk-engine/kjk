@@ -21,16 +21,19 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use asset_odyssey::model::ModelIr;
+use asset_odyssey::texture::TextureIr;
 use bevy::ecs::system::StaticSystemParam;
 use bevy::prelude::*;
-use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, poll_once};
+use bevy::tasks::{AsyncComputeTaskPool, Task};
 use console::{DumpDue, DumpFacts};
 
+use crate::arrival::{Cargo, Coming, Room};
 use crate::lifecycle::ModuleResolver;
 use crate::model_spawn::{Batch, ModelsParam, RenderHub, SpawnModels};
 use crate::play::{Dressed, Redressed, Wear};
 use crate::scene::{ActiveScenes, SceneRoot};
 use crate::sim_host::{PresentedSnapshot, SceneSwap};
+use crate::viewer::Placed;
 
 /// What the wardrobe dresses with.
 pub struct Setup {
@@ -59,6 +62,8 @@ pub struct Redress {
     pub gait: crate::gait::GaitClips,
     /// What the engine plays on it (`acting::clips`).
     pub acted: Vec<(u16, std::sync::Arc<asset_odyssey::anim::AnimationIr>)>,
+    /// Those clips matched to the nodes of the new body and its head.
+    pub(crate) matched: Option<std::sync::Arc<crate::clips_ahead::Matched>>,
     /// The solver of its robe skirts and capes (`loose_parts::worn`).
     pub(crate) loose: Option<std::sync::Arc<crate::loose_parts::Model>>,
     pub head_arc_v: Option<f32>,
@@ -76,7 +81,7 @@ pub struct Wardrobe {
     cache: Arc<Mutex<BTreeMap<String, Option<ModelIr>>>>,
     /// The robe and cape solvers made for those models.
     loose: Arc<Mutex<crate::loose_parts::Wearables>>,
-    loading: BTreeMap<u8, (Wear, Task<Result<Dressed, String>>)>,
+    loading: BTreeMap<u8, (Wear, Coming<Ready>)>,
     /// For `play_view`, until it hangs them.
     pub done: Vec<Redress>,
     dressings: usize,
@@ -137,11 +142,7 @@ impl Wardrobe {
     }
 
     /// `wear` dressed, in an area whose `DefaultEnvMap` is `area_envmap`.
-    fn load(
-        &self,
-        wear: Wear,
-        area_envmap: Option<String>,
-    ) -> Option<Task<Result<Dressed, String>>> {
+    fn load(&self, wear: Wear, area_envmap: Option<String>) -> Option<Task<Result<Ready, String>>> {
         let resources = self.setup.resources.clone();
         let cache = self.cache.clone();
         let loose = self.loose.clone();
@@ -149,12 +150,26 @@ impl Wardrobe {
             let resolver = resources.get().ok_or("no resources")?;
             let mut cache = cache.lock().unwrap_or_else(PoisonError::into_inner);
             let mut loose = loose.lock().unwrap_or_else(PoisonError::into_inner);
-            crate::play::dress(
+            let dressed = crate::play::dress(
                 &resolver,
                 (&mut cache, &mut loose),
                 &wear,
                 ([0.0; 3], area_envmap.as_deref()),
-            )
+            )?;
+            drop((cache, loose));
+            let [pause, walk, run] = &dressed.gait.clips;
+            Ok(Ready {
+                cargo: Cargo::packed(&dressed.models, &dressed.textures),
+                matched: crate::clips_ahead::Matched::of(
+                    (&dressed.models, 0),
+                    &dressed.acted,
+                    &[pause, walk, run],
+                    &dressed.head_rigid,
+                ),
+                models: dressed.models.clone(),
+                textures: dressed.textures.clone(),
+                dressed,
+            })
         }))
     }
 }
@@ -237,26 +252,29 @@ fn dress_with(
             continue;
         };
         if let Some(task) = wardrobe.load(wanted.clone(), default_envmap) {
-            wardrobe.loading.insert(seat, (wanted, task));
+            wardrobe.loading.insert(seat, (wanted, Coming::new(task)));
         }
     }
-    if let Some(root) = roots.iter().next() {
-        let finished: Vec<u8> = wardrobe
-            .loading
-            .iter()
-            .filter(|(_, (_, task))| task.is_finished())
-            .map(|(&seat, _)| seat)
-            .collect();
-        for seat in finished {
-            let Some((wear, task)) = wardrobe.loading.remove(&seat) else {
+    if let Some(root) = roots.iter().next()
+        && let Some(scene) = scenes.as_deref_mut().and_then(ActiveScenes::primary_mut)
+    {
+        let mut room = Room::default();
+        let mut finished = Vec::new();
+        for (&seat, (_, coming)) in &mut wardrobe.loading {
+            let read = coming.poll(|ready| {
+                let stores = models.stores();
+                (ready.cargo).hand(&ready.textures, &scene.images, stores, &mut room)
+            });
+            if let Some(read) = read {
+                finished.push((seat, read));
+            }
+        }
+        for (seat, read) in finished {
+            let Some((wear, _)) = wardrobe.loading.remove(&seat) else {
                 continue;
             };
-            match block_on(poll_once(task)) {
-                Some(Ok(read)) => {
-                    let Some(scene) = scenes.as_deref_mut().and_then(ActiveScenes::primary_mut)
-                    else {
-                        continue;
-                    };
+            match read {
+                Ok(read) => {
                     let body = spawn(
                         (seat, &wear, read),
                         (&wardrobe.setup, scene, root),
@@ -268,8 +286,7 @@ fn dress_with(
                         ..body
                     });
                 }
-                Some(Err(error)) => wardrobe.notes.push(format!("{}: {error}", wear.body)),
-                None => {}
+                Err(error) => wardrobe.notes.push(format!("{}: {error}", wear.body)),
             }
         }
     }
@@ -286,10 +303,21 @@ fn dress_with(
     }
 }
 
+/// A body that was read off the frame, with what the frame that shows it needs.
+struct Ready {
+    dressed: Dressed,
+    /// The models and textures of `dressed` once more, for the scene.
+    models: Vec<Placed>,
+    textures: BTreeMap<String, TextureIr>,
+    /// What goes to the graphics card before the frame that shows it.
+    cargo: Cargo,
+    matched: Option<Arc<crate::clips_ahead::Matched>>,
+}
+
 /// Seat `seat`'s new body (`read`) added to `scene` and spawned under
 /// `root`, and kept for the scenes composed from now on.
 fn spawn(
-    (seat, wear, read): (u8, &Wear, Dressed),
+    (seat, wear, read): (u8, &Wear, Ready),
     (setup, scene, root): (&Setup, &mut crate::viewer::LoadedScene, Entity),
     (spawning, commands): (&mut dyn SpawnModels, &mut Commands),
 ) -> Redress {
@@ -303,20 +331,21 @@ fn spawn(
         head_arc_v,
         head_rigid,
         ..
-    } = read;
+    } = read.dressed;
+    let mut cargo = read.cargo;
     let first = scene.models.len();
-    scene
-        .models
-        .extend(models.iter().cloned().map(|mut placed| {
-            if let Some((body, _)) = &mut placed.hook {
-                *body += first;
-            }
-            placed
-        }));
+    for mut placed in read.models {
+        if let Some((body, _)) = &mut placed.hook {
+            *body += first;
+        }
+        scene.models.push(placed);
+    }
     let batch = Batch {
         bakes: true,
+        arrived: cargo.is_ahead(),
         ..Batch::default()
     };
+    cargo.unpack(&scene.images);
     let mut spawner = spawning.spawner((&textures, Some(&scene.images)), scene.area_light(), batch);
     let mut nodes = Vec::new();
     for n in first..scene.models.len() {
@@ -328,12 +357,9 @@ fn spawn(
         nodes.push(its);
     }
     drop(spawner);
-    for (name, texture) in &textures {
-        scene
-            .textures
-            .entry(name.clone())
-            .or_insert_with(|| texture.clone());
-    }
+    cargo.repack(&scene.images);
+    crate::arrival::keep(&mut scene.textures, read.textures);
+    crate::arrival::let_go(cargo);
     // As a scene composes a seat: the weapons in the new body's hands,
     // where its own models put them.
     let weapons = crate::play::hang(&mut models, &setup.weapons, None);
@@ -346,7 +372,10 @@ fn spawn(
             weapon_sabers: setup.weapon_sabers,
         },
     );
-    dressed.textures.extend(textures);
+    let replaced: Vec<_> = (textures.into_iter())
+        .filter_map(|(name, texture)| dressed.textures.insert(name, texture))
+        .collect();
+    crate::arrival::let_go(replaced);
     if let Some(now) = dressed.wears.get_mut(usize::from(seat)) {
         *now = wear.clone();
     }
@@ -356,6 +385,7 @@ fn spawn(
         hold,
         gait,
         acted,
+        matched: read.matched,
         loose,
         head_arc_v,
         head_rigid,

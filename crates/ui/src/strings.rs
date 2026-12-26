@@ -450,8 +450,53 @@ pub const CLOTH_HELP: &str = "Sets which characters' robes and capes swing and f
 
 Off: robes and capes move as in the original game.
 Low: only your own character's robe or cape moves with physics. In co-op, each player's character does.
-Medium: your own character, and characters within 12 metres of the camera, move with physics. Characters from 12 to 25 metres away move with physics at half the rate. Characters farther away or out of view move as in the original game.
-High: every character moves with physics. This costs the most on the processor.";
+Medium: every player's character, plus the closest in-view characters up to 6 active bodies total (full rate within 12 metres, half rate from 12 to 25 metres). Farther or overflow crowd characters smoothly settle onto their clips.
+High: every player's character, plus the closest characters up to 12 active bodies total at full rate. Overflow background crowd characters smoothly settle onto their clips.";
+pub const CHARACTER_DETAIL: &str = "Character Detail";
+pub const CHARACTER_DETAIL_LOW: &str = "Low";
+pub const CHARACTER_DETAIL_MEDIUM: &str = "Medium";
+pub const CHARACTER_DETAIL_HIGH: &str = "High";
+pub const CHARACTER_DETAIL_HELP: &str = "Sets the mesh detail level for high-resolution character models that ship LOD variants. Lower values cut vertex count on slower graphics cards while keeping speech and facial animation intact.
+
+A change applies when the next area loads.";
+pub const TEXTURE_DETAIL: &str = "Texture Detail";
+pub const TEXTURE_DETAIL_LOW: &str = "Low";
+pub const TEXTURE_DETAIL_MEDIUM: &str = "Medium";
+pub const TEXTURE_DETAIL_HIGH: &str = "High";
+pub const TEXTURE_DETAIL_HELP: &str = "Sets the maximum mip level kept for 3D scene and character textures. Medium caps diffuse textures at 2K and PBR maps at 1K; Low caps diffuse at 1K and PBR maps at 512. Menus, HUD and lightmaps always stay full resolution.
+
+A change applies when the next area loads.";
+pub const CHARACTER_TEXTURES_AUTO: &str = "Auto";
+pub const CHARACTER_TEXTURES_1024: &str = "1024";
+pub const CHARACTER_TEXTURES_2048: &str = "2048";
+pub const CHARACTER_TEXTURES_4096: &str = "4096";
+pub const TEXTURE_HEADS: &str = "Head Textures";
+pub const TEXTURE_HEADS_HELP: &str = "Sets the largest size of the textures of characters' heads, including their eyes and teeth.
+
+Auto: the size follows Texture Detail.
+1024: textures have at most 1024 by 1024 pixels. They take the least graphics memory.
+2048: textures have at most 2048 by 2048 pixels.
+4096: textures have at most 4096 by 4096 pixels. They are the sharpest up close, and take 16 times the memory of 1024.
+
+A change applies when the next area loads.";
+pub const TEXTURE_BODIES: &str = "Body Textures";
+pub const TEXTURE_BODIES_HELP: &str = "Sets the largest size of the textures of characters' bodies and clothes.
+
+Auto: the size follows Texture Detail.
+1024: textures have at most 1024 by 1024 pixels. They take the least graphics memory.
+2048: textures have at most 2048 by 2048 pixels.
+4096: textures have at most 4096 by 4096 pixels. They are the sharpest up close, and take 16 times the memory of 1024.
+
+A change applies when the next area loads.";
+pub const TEXTURE_HAIR: &str = "Hair Textures";
+pub const TEXTURE_HAIR_HELP: &str = "Sets the largest size of the textures of characters' hair, brows and eyelashes. It counts for characters whose hair has a texture of its own, made for Enhanced lighting.
+
+Auto: the size follows Texture Detail.
+1024: textures have at most 1024 by 1024 pixels. They take the least graphics memory.
+2048: textures have at most 2048 by 2048 pixels.
+4096: textures have at most 4096 by 4096 pixels. They are the sharpest up close, and take 16 times the memory of 1024.
+
+A change applies when the next area loads.";
 pub const OVERLAY_KEY: &str = "External Overlay Key";
 pub const OVERLAY_OFF: &str = "Off";
 pub const OVERLAY_INSERT: &str = "Insert";

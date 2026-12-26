@@ -1,0 +1,15 @@
+[package]
+name = "body_fit"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "What the game and kjk Studio know of the code that fits a posed body to its world (`body_motion`)."
+
+[dependencies]
+asset_odyssey.workspace = true
+glam.workspace = true
+
+[lints]
+workspace = true

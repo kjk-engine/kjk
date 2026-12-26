@@ -21,16 +21,36 @@ pub const IDENTITY: Matrix = [
     [0.0, 0.0, 0.0, 1.0],
 ];
 
+/// Ends the name of the file in the name of a model that was put together from
+/// several files while the program runs, such as a body in its clothes. What
+/// follows is a key for its parts: `p_bastilaba_lod1#5f0c91d2`. Two models
+/// with the same name are therefore always the same model.
+pub const MADE: char = '#';
+
+/// The name of the file that the model `name` was made from (`MADE`). A
+/// model that comes from one file has the name of that file.
+pub fn file_name(name: &str) -> &str {
+    name.split_once(MADE).map_or(name, |(file, _)| file)
+}
+
 static NEXT_MODEL_ID: AtomicU64 = AtomicU64::new(1);
+
+/// An identity (`ModelIr::id`) that no other model has.
+pub fn fresh_id() -> u64 {
+    NEXT_MODEL_ID.fetch_add(1, Ordering::Relaxed)
+}
 
 #[derive(Debug, Clone)]
 pub struct ModelIr {
     /// Unique non-zero identity assigned when a model is converted from a parsed
     /// Odyssey `.mdl` (`ModelIr::from_model`). Clones keep the same identity so
     /// derived clip and rigid-node caches stay bound to the exact source model
-    /// across campaigns, mod profiles, and module overrides. Zero marks a
-    /// synthetic model that does not share global caches.
+    /// across campaigns, mod profiles, and module overrides. A clone whose nodes
+    /// or meshes are changed gets an identity of its own (`fresh_id`). Zero marks
+    /// a synthetic model that does not share global caches.
     pub id: u64,
+    /// The name of its file. A model that was put together from several files
+    /// has a key behind it (`MADE`).
     pub name: String,
     pub supermodel: Option<String>,
     pub nodes: Vec<NodeIr>,
@@ -51,6 +71,9 @@ pub struct ModelIr {
     /// and glows a mod's blade adds (`weapons::kotor_blades`). Each is in
     /// `meshes` too, at its rest scale of 0, so nothing draws it there.
     pub folded: Vec<MeshIr>,
+    /// The face file that belongs to a head with face bones of its own
+    /// (`face::BONE_PREFIX`). It comes from a mod, not from the model.
+    pub face: Option<crate::face::FaceIr>,
 }
 
 /// A light node in its rest pose (`mdl::CONTROLLER_LIGHT_*`).
@@ -551,7 +574,7 @@ impl ModelIr {
 
     pub fn from_model(model: &Model) -> ModelIr {
         let mut ir = ModelIr {
-            id: NEXT_MODEL_ID.fetch_add(1, Ordering::Relaxed),
+            id: fresh_id(),
             name: model.name.clone(),
             supermodel: model.supermodel.clone(),
             nodes: Vec::new(),
@@ -567,6 +590,7 @@ impl ModelIr {
             affected_by_fog: model.affected_by_fog,
             refusals: Vec::new(),
             folded: Vec::new(),
+            face: None,
         };
         let mut built = Built::default();
         ir.add(&model.root, None, &IDENTITY, 1.0, (0, &mut built));
@@ -574,7 +598,85 @@ impl ModelIr {
             let node = ir.meshes[mesh].node;
             ir.meshes[mesh].skin = skin(&ir.nodes, &built.models[owner], node, source);
         }
+        ir.lend_joints();
         ir
+    }
+
+    /// The place `position` as a key. Adding 0 makes -0 and 0 the same place.
+    pub fn same_place(position: &[f32; 3]) -> [u32; 3] {
+        position.map(|v| (v + 0.0).to_bits())
+    }
+
+    /// Whether two skinned meshes are parts of one skin. A file's mesh holds
+    /// at most 16 bones, so `kjk mdl pack` cuts a skin with more of them.
+    pub fn one_skin(&self, a: &MeshIr, b: &MeshIr) -> bool {
+        a.skin.is_some()
+            && b.skin.is_some()
+            && a.texture.is_some()
+            && a.texture == b.texture
+            && self.nodes[a.node].world == self.nodes[b.node].world
+    }
+
+    /// Gives each part of a skin that was cut the bones that move the other
+    /// parts right behind the cut. No vertex takes a share of them. Along the
+    /// cut, both parts then know how the skin bends (`skin_slopes`), and no
+    /// line shows there.
+    fn lend_joints(&mut self) {
+        let mut wanted: Vec<Vec<(usize, Matrix, Matrix)>> = vec![Vec::new(); self.meshes.len()];
+        for (a, mesh) in self.meshes.iter().enumerate() {
+            let others: Vec<usize> = (0..self.meshes.len())
+                .filter(|&b| b != a && self.one_skin(mesh, &self.meshes[b]))
+                .collect();
+            if others.is_empty() {
+                continue;
+            }
+            let places: std::collections::HashSet<[u32; 3]> =
+                mesh.positions.iter().map(ModelIr::same_place).collect();
+            let own = mesh.skin.as_ref().map_or(&[][..], |skin| &skin.joints);
+            for b in others {
+                let other = &self.meshes[b];
+                let Some(skin) = &other.skin else { continue };
+                let shared: Vec<bool> = (other.positions.iter())
+                    .map(|at| places.contains(&ModelIr::same_place(at)))
+                    .collect();
+                for corners in other.indices.as_chunks::<3>().0 {
+                    if !(corners.iter()).any(|&c| shared.get(c as usize) == Some(&true)) {
+                        continue;
+                    }
+                    for &corner in corners {
+                        let (Some(joints), Some(shares)) = (
+                            skin.vertex_joints.get(corner as usize),
+                            skin.vertex_weights.get(corner as usize),
+                        ) else {
+                            continue;
+                        };
+                        for (&slot, &share) in joints.iter().zip(shares) {
+                            let slot = usize::from(slot);
+                            let Some(&joint) = skin.joints.get(slot).filter(|_| share > 0.0) else {
+                                continue;
+                            };
+                            if !own.contains(&joint)
+                                && !wanted[a].iter().any(|(known, ..)| *known == joint)
+                            {
+                                wanted[a].push((
+                                    joint,
+                                    skin.inverse_binds[slot],
+                                    skin.rest_inverse_binds[slot],
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        for (mesh, wanted) in self.meshes.iter_mut().zip(wanted) {
+            let Some(skin) = &mut mesh.skin else { continue };
+            for (joint, bind, rest_bind) in wanted {
+                skin.joints.push(joint);
+                skin.inverse_binds.push(bind);
+                skin.rest_inverse_binds.push(rest_bind);
+            }
+        }
     }
 
     /// `parent_scale` is the product of the ancestors' rest scales (the

@@ -234,6 +234,10 @@ pub fn bodies(body: &str, head: &str) -> Result<Vec<(String, String)>, String> {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Wear {
     pub body: String,
+    /// What it wears as the tables of the game name it, for a character with
+    /// a hero body (`remade`). The name of a body that `--body` gives tells
+    /// what it wears.
+    pub asked: Option<crate::remade::Asked>,
     pub head: String,
     /// The texture its head wears for its alignment (`creature::align`).
     pub head_texture: Option<String>,
@@ -269,6 +273,7 @@ fn wears(
             .map(|(body, head)| Wear {
                 body: body.clone(),
                 head: head.clone(),
+                asked: crate::remade::Asked::named(body),
                 head_texture: None,
                 texture: None,
                 headgear: None,
@@ -297,6 +302,7 @@ fn wears(
                 Wear {
                     body: body.into(),
                     head: head.into(),
+                    asked: crate::remade::Asked::named(body),
                     head_texture: None,
                     texture: None,
                     headgear: None,
@@ -1806,20 +1812,45 @@ pub(crate) fn dress(
     wear: &Wear,
     (at, area_envmap): ([f32; 3], Option<&str>),
 ) -> Result<Dressed, String> {
-    let (body_name, head_name) = (wear.body.as_str(), wear.head.as_str());
-    let mut body =
-        viewer::cached(cache, resolver, body_name)?.ok_or(format!("{body_name}.mdl: not found"))?;
-    viewer::retexture(&mut body, wear.texture.as_deref());
-    let head = match head_name.eq_ignore_ascii_case("none") {
-        true => None,
+    let detail = crate::scene::character_detail();
+    // A hero body comes dressed in the outfit for its item, or in its underwear
+    // with the sliders of its person.
+    let asked = wear.asked.as_ref();
+    let remade = asked.and_then(|asked| crate::remade::dressed(resolver, asked));
+    let (body_name, body) = match &remade {
+        Some(made) => {
+            let ir = &made.levels[made.at(detail)].ir;
+            (ir.name.clone(), ir.clone())
+        }
+        None => {
+            let (name, body) = viewer::load_lod_model(cache, resolver, &wear.body, detail)?;
+            let mut body = body.ok_or_else(|| format!("{name}.mdl: not found"))?;
+            viewer::retexture(&mut body, wear.texture.as_deref());
+            viewer::cover(&mut body);
+            (name, body)
+        }
+    };
+    let (resolved_head_name, head) = match wear.head.eq_ignore_ascii_case("none") {
+        true => (wear.head.clone(), None),
         false => {
-            let mut head = viewer::cached(cache, resolver, head_name)?
-                .ok_or(format!("{head_name}.mdl: not found"))?;
+            let shaped = (asked.filter(|_| remade.is_some()))
+                .and_then(|asked| crate::remade::head(resolver, asked, &wear.head, detail));
+            let (mut head_name, head_opt) = match shaped {
+                Some(ir) => (ir.name.clone(), Some(ir)),
+                None => viewer::load_lod_model(cache, resolver, &wear.head, detail)?,
+            };
+            let mut head = head_opt.ok_or_else(|| format!("{head_name}.mdl: not found"))?;
             viewer::retexture_head(&mut head, wear.head_texture.as_deref());
+            if crate::mask_fit::wear(cache, resolver, &mut head, wear.headgear.as_deref())? {
+                head_name.clone_from(&head.name);
+            }
             let hook_node = body
                 .node_index(hooks::HEAD_HOOK)
                 .ok_or("headhook: not in the body")?;
-            Some((head, hook_node, body.nodes[hook_node].world))
+            (
+                head_name,
+                Some((head, hook_node, body.nodes[hook_node].world)),
+            )
         }
     };
     let head_rigid = match &head {
@@ -1834,7 +1865,11 @@ pub(crate) fn dress(
     }
     // What the engine plays on a player (`acting::clips`: a mine's disarm).
     let acted = viewer::scripted_clips(cache, resolver, false, &body)?;
-    let loose = crate::loose_parts::worn((cache, made), resolver, (&body, Some(head_name)))?;
+    let loose = crate::remade::loose(
+        (cache, made),
+        resolver,
+        (&body, Some(resolved_head_name.as_str())),
+    )?;
     let envmap = Some(viewer::WornEnvMap(wear.envmap.resolve(area_envmap)));
     let mut models = vec![Placed {
         envmap: envmap.clone(),
@@ -1904,6 +1939,7 @@ pub fn cross_campaign_clip_probes() -> sim::probe::Checks {
     // 1. Two synthetic models (`id == 0`) with the same name must never share
     //    `MODEL_CLIPS` entries.
     let synthetic = |length: f32| ModelIr {
+        face: None,
         id: 0,
         name: "s_male02".into(),
         supermodel: None,
@@ -1956,6 +1992,7 @@ pub fn cross_campaign_clip_probes() -> sim::probe::Checks {
 
     let make_wear = |body: &str, head: &str| Wear {
         body: body.into(),
+        asked: crate::remade::Asked::named(body),
         head: head.into(),
         head_texture: None,
         texture: None,

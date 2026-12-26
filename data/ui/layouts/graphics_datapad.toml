@@ -93,7 +93,7 @@ height = 318
 
 # The rows. The screen shows as many as fit and hides the rest.
 [[repeat]]
-count = 17
+count = 19
 step = [0, 26]
 
 [[repeat.control]]

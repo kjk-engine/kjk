@@ -96,6 +96,7 @@ pub fn light_rig(yaw_deg: f32, at: [f32; 3], scale: f32) -> Placed {
         })
         .collect();
     let rig = ModelIr {
+        face: None,
         id: 0,
         name: "kjk_light_rig".into(),
         supermodel: None,

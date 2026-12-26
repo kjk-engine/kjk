@@ -332,8 +332,17 @@ fn is_stock(key: &TexturePoolKey) -> bool {
 /// `None` when the pixels came from another file than the texture on the
 /// card, for example after a mod was turned on.
 fn image_from(key: &TexturePoolKey, (texture, (tex, txi)): Decoded) -> Option<Image> {
-    (key.provenance == TextureProvenance::Vfs { tex, txi })
-        .then(|| kjk_game::scene::material_image(&texture))
+    if key.provenance != (TextureProvenance::Vfs { tex, txi }) {
+        return None;
+    }
+    // The texture can be loaded without its largest mip levels, and the
+    // decoded texture cache has them all.
+    let size = |texture: &TextureIr| (texture.width, texture.height);
+    if size(&texture) == key.size {
+        return Some(kjk_game::scene::material_image(&texture));
+    }
+    let smaller = texture.cap_mips(key.size.0.max(key.size.1))?;
+    (size(&smaller) == key.size).then(|| kjk_game::scene::material_image(&smaller))
 }
 
 impl Textures<'_> {
@@ -900,6 +909,7 @@ fn probe_key(n: u64) -> TexturePoolKey {
         builder: ImageBuilder::Material,
         blocks_on_gpu: true,
         fitted_side: 8192,
+        size: (64, 64),
         clamp: false,
         aniso: 16,
     }

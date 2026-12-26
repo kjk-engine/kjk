@@ -77,6 +77,7 @@ fn base_humanoid() -> (ModelIr, SkeletonIds) {
         affected_by_fog: true,
         refusals: Vec::new(),
         folded: Vec::new(),
+        face: None,
     };
     let root = add_node(&mut model, "pmbjm", None, [0.0, 0.0, 0.0]);
     let pelvis = add_node(&mut model, "pelvis_g", Some(root), [0.0, 0.0, 1.05]);

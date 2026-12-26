@@ -7,6 +7,7 @@
 //! This crate does not depend on the game, so a change to the solvers
 //! rebuilds the replay in seconds.
 
+pub mod dressed;
 pub mod hair;
 pub mod load;
 pub mod model;
@@ -15,6 +16,7 @@ pub mod profiles;
 pub mod record;
 pub mod replay;
 pub mod skin;
+pub mod skull;
 pub mod wearing;
 
 pub use model::{Model, Skirt, fabric};

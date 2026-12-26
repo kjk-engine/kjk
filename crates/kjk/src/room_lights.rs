@@ -405,7 +405,9 @@ fn read_brightness(resolver: &Resolver, name: &str, side: usize) -> Option<Light
         Encoding::Rgba8 => (data.len() >= width * height * 4).then(|| data.clone())?,
         Encoding::Rgba16Float => asset_odyssey::lightmap::decode_rgba16f(data, width, height)?,
         Encoding::Bc1 | Encoding::Bc1Holes => dxt::decode(data, width, height, false)?,
-        Encoding::Bc3 => dxt::decode(data, width, height, true)?,
+        Encoding::Bc3 | Encoding::Bc5 | Encoding::Bc7 => {
+            asset_odyssey::texture::level_rgba(texture.encoding, data, width, height)?
+        }
     };
     let brightness: Vec<f32> = rgba
         .as_chunks::<4>()

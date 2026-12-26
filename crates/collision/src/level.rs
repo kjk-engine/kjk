@@ -941,24 +941,44 @@ impl Level {
         mask: Contents,
         states: Option<&[u8]>,
     ) -> Vec<(u32, [[f32; 3]; 3])> {
+        (self.brushes_in((min, max), mask, states).into_iter())
+            .flat_map(|brush| self.faces_of(brush).map(move |face| (brush, face)))
+            .collect()
+    }
+
+    /// The indices of the brushes that `faces_in` takes.
+    pub fn brushes_in(
+        &self,
+        (min, max): ([f32; 3], [f32; 3]),
+        mask: Contents,
+        states: Option<&[u8]>,
+    ) -> Vec<u32> {
         let states = states
             .filter(|states| states.len() == self.states.len())
             .unwrap_or(&self.states);
         let mut out = Vec::new();
         self.visit(min, max, |index, brush| {
-            if !Level::active(brush, mask, Contents::NONE, states) {
-                return;
-            }
-            let planes = &self.planes[brush.first as usize..(brush.first + brush.count) as usize];
-            for face in brush::faces(planes, brush.min, brush.max) {
-                out.extend(
-                    face.windows(2)
-                        .skip(1)
-                        .map(|pair| (index, [face[0], pair[0], pair[1]])),
-                );
+            if Level::active(brush, mask, Contents::NONE, states) {
+                out.push(index);
             }
         });
         out
+    }
+
+    /// The faces of the brush `index` as triangles.
+    pub fn faces_of(&self, index: u32) -> impl Iterator<Item = [[f32; 3]; 3]> + use<> {
+        let faces = self
+            .brushes
+            .get(index as usize)
+            .map_or_else(Vec::new, |brush| {
+                let planes =
+                    &self.planes[brush.first as usize..(brush.first + brush.count) as usize];
+                brush::faces(planes, brush.min, brush.max)
+            });
+        faces.into_iter().flat_map(|face| {
+            let corners = |pair: &[[f32; 3]]| [face[0], pair[0], pair[1]];
+            (face.windows(2).skip(1).map(corners)).collect::<Vec<_>>()
+        })
     }
 
     /// The bounds of every brush, or `None` for an empty level.

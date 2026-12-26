@@ -410,7 +410,7 @@ fn sabers(hilts: BTreeMap<String, Arc<JaHilt>>) -> Sabers {
 }
 
 /// The sabers `arm` draws with, with no JA hilt in KOTOR's place.
-pub(super) fn plain_sabers() -> Sabers {
+pub(crate) fn plain_sabers() -> Sabers {
     sabers(BTreeMap::new())
 }
 

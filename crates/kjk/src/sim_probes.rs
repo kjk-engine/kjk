@@ -45,6 +45,10 @@ const GROUPS: &[Group] = &[
     ("scene hold", kjk_game::scene_hold_probes),
     ("legacy blend", game_render::legacy_blend_probes),
     ("entity culling", game_render::entity_cull_probes),
+    ("body levels", game_render::body_levels::probes),
+    ("weapon levels", game_render::weapon_levels::probes),
+    ("masks", kjk_game::mask_fit::probes),
+    ("dressed bodies", kjk_game::remade::probes::probes),
     ("first pose", game_render::first_pose_probes),
     ("tonemapping", kjk_game::rolloff::probes),
     ("gpu load check", kjk_game::load_check_probes),
@@ -240,13 +244,19 @@ const GROUPS: &[Group] = &[
     ("commands", commands::probes::probes),
     ("script rolls", console::probes::probes),
     #[cfg(feature = "combat-action")]
-    ("block reticle view", game_action_hud::block_reticle_view::probes),
+    (
+        "block reticle view",
+        game_action_hud::block_reticle_view::probes,
+    ),
     ("equip numbers", kjk_game::character::probes),
     (
         "target block point",
         kjk_game::target_view::menu_node_probes,
     ),
-    ("interaction stepping", kjk_game::target_view::stepping_probes),
+    (
+        "interaction stepping",
+        kjk_game::target_view::stepping_probes,
+    ),
     #[cfg(feature = "combat-action")]
     ("hitmarkers", game_action_hud::hitmarker_view::probes),
     ("perfect block feedback", kjk_game::blade_fx::probes),

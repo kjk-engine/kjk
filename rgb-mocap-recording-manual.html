@@ -1,0 +1,784 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>RGB MoCap Recording Manual — Steps 1–4</title>
+<style>
+  *, *::before, *::after { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    font-family: var(--font-sans, system-ui, -apple-system, sans-serif);
+    color: var(--foreground);
+    font-size: 13px;
+    line-height: 1.4;
+  }
+
+  .manual {
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+    width: 100%;
+  }
+
+  /* Section card */
+  .step {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: var(--radius, 10px);
+    padding: 10px 12px;
+  }
+
+  .step-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 8px;
+  }
+
+  .step-num {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: 24px;
+    border-radius: 999px;
+    background: var(--primary);
+    color: var(--primary-foreground, #fff);
+    font-family: var(--font-mono, ui-monospace, monospace);
+    font-size: 12px;
+    font-weight: 700;
+    flex-shrink: 0;
+  }
+
+  .step-title {
+    margin: 0;
+    font-size: 14px;
+    font-weight: 700;
+    letter-spacing: -0.01em;
+    color: var(--foreground);
+  }
+
+  .step-sub {
+    margin-left: auto;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--muted-foreground);
+    white-space: nowrap;
+  }
+
+  /* Step 1: Hardware comparison */
+  .hw-grid {
+    display: grid;
+    grid-template-columns: 1.15fr 0.85fr;
+    gap: 10px;
+  }
+
+  .hw-box {
+    border: 1px solid var(--border);
+    border-radius: calc(var(--radius, 10px) - 2px);
+    padding: 10px 12px;
+    background: var(--secondary);
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .hw-box.good {
+    border-color: var(--success, #16a34a);
+    background: color-mix(in srgb, var(--success, #16a34a) 8%, var(--card));
+  }
+  .hw-box.good .chip {
+    font-size: 9.2px;
+    padding: 2px 4.5px;
+  }
+
+  .hw-box.skip {
+    border-color: color-mix(in srgb, var(--destructive, #dc2626) 45%, var(--border));
+    background: color-mix(in srgb, var(--destructive, #dc2626) 5%, var(--card));
+    opacity: 0.92;
+  }
+
+  .hw-top {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    font-weight: 700;
+    font-size: 12.5px;
+  }
+
+  .badge {
+    display: inline-block;
+    font-family: var(--font-mono, ui-monospace, monospace);
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    padding: 2px 6px;
+    border-radius: 999px;
+    text-transform: uppercase;
+  }
+  .badge-ok { background: var(--success, #16a34a); color: #fff; }
+  .badge-no { background: var(--destructive, #dc2626); color: #fff; }
+
+  .hw-specs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+    margin-top: 2px;
+  }
+
+  .chip {
+    font-size: 9.7px;
+    font-weight: 600;
+    padding: 2px 5.5px;
+    border-radius: 5px;
+    border: 1px solid var(--border);
+    background: var(--card);
+    color: var(--foreground);
+    white-space: nowrap;
+  }
+
+  .hw-note {
+    margin: 0;
+    font-size: 11.5px;
+    color: var(--muted-foreground);
+    line-height: 1.35;
+  }
+
+  /* Illustration frames */
+  .illus-wrap {
+    position: relative;
+    border-radius: calc(var(--radius, 10px) - 2px);
+    overflow: hidden;
+    border: 1px solid var(--border);
+    background: #f4f5f7;
+    line-height: 0;
+  }
+  .illus-wrap img {
+    display: block;
+    width: 100%;
+    height: auto;
+  }
+
+  /* Callout pills overlaid on light #f4f5f7 illustrations */
+  .pin {
+    position: absolute;
+    background: rgba(255, 255, 255, 0.94);
+    color: #18202c;
+    border: 1px solid #94a3b8;
+    border-radius: 5px;
+    padding: 2px 6px;
+    font-size: 9.5px;
+    font-weight: 700;
+    line-height: 1.25;
+    box-shadow: 0 1px 3px rgba(15, 23, 42, 0.14);
+    white-space: nowrap;
+    pointer-events: none;
+  }
+  .pin-blue {
+    background: rgba(239, 246, 255, 0.95);
+    border-color: #3b82f6;
+    color: #1e40af;
+  }
+
+  /* Step 2: Mount layout */
+  .mount-grid {
+    display: grid;
+    grid-template-columns: 1.32fr 0.68fr;
+    gap: 12px;
+    align-items: stretch;
+  }
+
+  .checklist {
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    gap: 7px;
+  }
+
+  .chk-item {
+    display: flex;
+    gap: 8px;
+    align-items: flex-start;
+    padding: 7px 9px;
+    border-radius: 7px;
+    background: var(--secondary);
+    border: 1px solid var(--border);
+    font-size: 11.5px;
+    line-height: 1.32;
+  }
+  .chk-dot {
+    width: 17px;
+    height: 17px;
+    border-radius: 999px;
+    background: var(--accent-surface, var(--card));
+    border: 1px solid var(--accent, var(--border));
+    color: var(--foreground);
+    font-family: var(--font-mono, ui-monospace, monospace);
+    font-size: 10px;
+    font-weight: 700;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    margin-top: 1px;
+  }
+  .chk-item strong { color: var(--foreground); }
+  .chk-item span { color: var(--muted-foreground); }
+
+  /* Step 3: iPhone UI + Table */
+  .cam-grid {
+    display: grid;
+    grid-template-columns: 222px 1fr;
+    gap: 12px;
+    align-items: stretch;
+  }
+
+  .cam-svg-box {
+    border: 1px solid var(--border);
+    border-radius: calc(var(--radius, 10px) - 2px);
+    background: var(--secondary);
+    padding: 8px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .settings-tbl {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 11.2px;
+  }
+  .settings-tbl th {
+    text-align: left;
+    font-size: 10px;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--muted-foreground);
+    border-bottom: 1px solid var(--border);
+    padding: 3px 6px 5px 0;
+    font-weight: 700;
+  }
+  .settings-tbl td {
+    padding: 6px 6px 6px 0;
+    border-bottom: 1px solid color-mix(in srgb, var(--border) 65%, transparent);
+    vertical-align: top;
+    line-height: 1.3;
+  }
+  .settings-tbl tr:last-child td { border-bottom: none; padding-bottom: 1px; }
+  .settings-tbl td.k { font-weight: 700; color: var(--foreground); white-space: nowrap; }
+  .settings-tbl td.v { font-family: var(--font-mono, ui-monospace, monospace); font-size: 10.2px; font-weight: 700; color: var(--foreground); }
+  .settings-tbl td.w { color: var(--muted-foreground); }
+
+  .pill-off {
+    display: inline-block;
+    background: color-mix(in srgb, var(--destructive, #dc2626) 15%, var(--card));
+    color: var(--destructive, #dc2626);
+    border: 1px solid color-mix(in srgb, var(--destructive, #dc2626) 40%, transparent);
+    padding: 0 4px;
+    border-radius: 4px;
+    font-size: 9.5px;
+    font-weight: 700;
+  }
+  .pill-on {
+    display: inline-block;
+    background: color-mix(in srgb, var(--success, #16a34a) 16%, var(--card));
+    color: var(--success, #16a34a);
+    border: 1px solid color-mix(in srgb, var(--success, #16a34a) 40%, transparent);
+    padding: 0 4px;
+    border-radius: 4px;
+    font-size: 9.5px;
+    font-weight: 700;
+  }
+
+  /* Step 4A: Room compare */
+  .room-wrap {
+    width: 100%;
+    background: #f6f7f8;
+  }
+  .room-wrap img {
+    display: block;
+    width: 100%;
+    height: auto;
+  }
+  .room-tab-label {
+    position: absolute;
+    top: 7.4%;
+    font-size: 10.2px;
+    font-weight: 800;
+    letter-spacing: 0.03em;
+    text-transform: uppercase;
+    line-height: 1;
+    pointer-events: none;
+  }
+  .room-tab-good { left: 4.9%; color: #166534; }
+  .room-tab-bad { left: 53.0%; color: #991b1b; }
+
+  .room-legend {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+    margin-top: 7px;
+  }
+  .leg-col {
+    border-radius: 7px;
+    padding: 7px 9px;
+    font-size: 11px;
+    line-height: 1.35;
+    border: 1px solid var(--border);
+  }
+  .leg-good {
+    background: color-mix(in srgb, var(--success, #16a34a) 7%, var(--card));
+    border-color: color-mix(in srgb, var(--success, #16a34a) 45%, var(--border));
+  }
+  .leg-bad {
+    background: color-mix(in srgb, var(--destructive, #dc2626) 6%, var(--card));
+    border-color: color-mix(in srgb, var(--destructive, #dc2626) 40%, var(--border));
+  }
+  .leg-col ul {
+    margin: 0;
+    padding-left: 15px;
+  }
+  .leg-col li { margin-bottom: 2px; }
+  .leg-col li:last-child { margin-bottom: 0; }
+
+  /* Step 4B: Angle & Framing SVGs */
+  .diag-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+    margin-top: 10px;
+  }
+  .diag-box {
+    border: 1px solid var(--border);
+    border-radius: calc(var(--radius, 10px) - 2px);
+    background: var(--secondary);
+    padding: 9px 10px 8px;
+  }
+  .diag-title {
+    font-size: 11.5px;
+    font-weight: 700;
+    margin: 0 0 6px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }
+  .diag-tag {
+    font-family: var(--font-mono, ui-monospace, monospace);
+    font-size: 9.5px;
+    font-weight: 700;
+    color: var(--muted-foreground);
+  }
+
+  /* Step 4C: Take strip */
+  .take-wrap {
+    margin-top: 8px;
+  }
+  .take-illus {
+    background: #f6f7f8;
+  }
+  .take-illus img {
+    max-height: 292px;
+    width: 100%;
+    object-fit: contain;
+    margin: 0 auto;
+  }
+  .take-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    margin-bottom: 5px;
+  }
+  .take-head strong { font-size: 12px; }
+  .take-head span { font-size: 10.5px; color: var(--muted-foreground); }
+
+  .timeline-bar {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 4px;
+    margin-top: 6px;
+  }
+  .tl-seg {
+    border-radius: 6px;
+    padding: 5px 6px;
+    text-align: center;
+    border: 1px solid var(--border);
+    background: var(--secondary);
+    font-size: 10.2px;
+    line-height: 1.25;
+  }
+  .tl-seg .t-time {
+    display: block;
+    font-family: var(--font-mono, ui-monospace, monospace);
+    font-size: 9.5px;
+    font-weight: 700;
+    color: var(--muted-foreground);
+    margin-bottom: 1px;
+  }
+  .tl-seg.active {
+    background: color-mix(in srgb, var(--info, #2563eb) 10%, var(--card));
+    border-color: color-mix(in srgb, var(--info, #2563eb) 45%, var(--border));
+  }
+  .tl-seg.hold {
+    background: color-mix(in srgb, var(--success, #16a34a) 9%, var(--card));
+    border-color: color-mix(in srgb, var(--success, #16a34a) 40%, var(--border));
+  }
+
+  .tl-footer {
+    margin-top: 7px;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    align-items: center;
+    font-size: 10.5px;
+    color: var(--muted-foreground);
+  }
+  .tl-footer strong { color: var(--foreground); }
+  .rule-pill {
+    padding: 2px 7px;
+    border-radius: 999px;
+    background: var(--secondary);
+    border: 1px solid var(--border);
+    color: var(--foreground);
+    font-size: 10px;
+    font-weight: 600;
+  }
+
+  @media (max-width: 560px) {
+    .hw-grid, .mount-grid, .cam-grid, .room-legend, .diag-grid {
+      grid-template-columns: 1fr;
+    }
+    .step-sub { display: none; }
+  }
+</style>
+</head>
+<body>
+<div class="manual">
+
+  <!-- STEP 1: HARDWARE STRATEGY -->
+  <section class="step">
+    <div class="step-head">
+      <span class="step-num">1</span>
+      <h2 class="step-title">Hardware Strategy: Single iPhone + Desktop GPU</h2>
+      <span class="step-sub">Skip dual-phone / MAMMA</span>
+    </div>
+    <div class="hw-grid">
+      <div class="hw-box good">
+        <div class="hw-top">
+          <span class="badge badge-ok">Use</span>
+          <span>Later iPhone + RTX 4070 Ti SUPER</span>
+        </div>
+        <p class="hw-note">One clean iPhone clip solved with <strong>FlowHMR</strong> beats dual-phone MAMMA in a home room—sharper consistency and far faster solves.</p>
+        <div class="hw-specs">
+          <span class="chip">16 GB VRAM</span>
+          <span class="chip">FlowHMR full quality</span>
+          <span class="chip">Finger refinement ON</span>
+          <span class="chip">Low Memory OFF</span>
+        </div>
+      </div>
+      <div class="hw-box skip">
+        <div class="hw-top">
+          <span class="badge badge-no">Skip</span>
+          <span>Android Phone / Dual-Cam MAMMA</span>
+        </div>
+        <p class="hw-note">Avoid mismatched lenses, different frame rates, small-room calibration errors, and ~30-minute multi-cam solves.</p>
+        <div class="hw-specs">
+          <span class="chip">~30 min solves</span>
+          <span class="chip">Sync drift risk</span>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- STEP 2: NO-TRIPOD MOUNT -->
+  <section class="step">
+    <div class="step-head">
+      <span class="step-num">2</span>
+      <h2 class="step-title">No-Tripod Rock-Solid Mounting</h2>
+      <span class="step-sub">Zero movement during take</span>
+    </div>
+    <div class="mount-grid">
+      <div class="illus-wrap">
+        <img src="assets/mocap_mount.jpg" alt="DIY book-stack iPhone mount at waist-to-chest height with level horizon line">
+        <span class="pin" style="left: 4%; top: 13%;">Wedge upright</span>
+        <span class="pin" style="left: 3%; top: 53%;">Folded cloth pad</span>
+        <span class="pin pin-blue" style="left: 34%; top: 19%;">Level horizon · 1.0–1.2 m</span>
+        <span class="pin" style="right: 3%; top: 75%;">Flat floor</span>
+      </div>
+      <div class="checklist">
+        <div class="chk-item">
+          <span class="chk-dot">A</span>
+          <div><strong>Stack &amp; wedge:</strong> <span>Heavy books on a table/counter until lens is <strong>waist-to-chest height (~1.0–1.2 m)</strong>. Wedge upright between two books/mug on a cloth or rubber band.</span></div>
+        </div>
+        <div class="chk-item">
+          <span class="chk-dot">B</span>
+          <div><strong>Keep it level:</strong> <span>Parallel to the floor—no steep tilt up/down. Gives <strong>Flat ground</strong> a clean floor plane for foot locks.</span></div>
+        </div>
+        <div class="chk-item">
+          <span class="chk-dot">C</span>
+          <div><strong>Hands-free start:</strong> <span>Use the <strong>3s/10s timer</strong> or <strong>“Hey Siri, start recording”</strong> (or trim the walk-to-phone ends).</span></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- STEP 3: IPHONE CAMERA SETTINGS -->
+  <section class="step">
+    <div class="step-head">
+      <span class="step-num">3</span>
+      <h2 class="step-title">iPhone Camera Settings — What to Click</h2>
+      <span class="step-sub">Set once before filming</span>
+    </div>
+    <div class="cam-grid">
+      <div class="cam-svg-box">
+        <svg viewBox="0 0 206 232" width="100%" aria-label="Annotated iPhone camera controls and settings toggles" style="display:block; max-width:206px;">
+          <!-- Phone frame -->
+          <rect x="6" y="4" width="194" height="224" rx="20" fill="#181c23" stroke="currentColor" stroke-opacity="0.28" stroke-width="1.5"/>
+          <rect x="74" y="10" width="58" height="10" rx="5" fill="#090b0e"/>
+
+          <!-- Top status bar: 1080p 60 -->
+          <rect x="132" y="25" width="56" height="17" rx="8.5" fill="#2b313c" stroke="#22c55e" stroke-width="1.1"/>
+          <text x="160" y="37" text-anchor="middle" fill="#86efac" font-size="8.5" font-weight="700" font-family="ui-monospace, monospace">1080 · 60</text>
+          <text x="19" y="36" fill="#cbd5e1" font-size="8" font-weight="700" font-family="system-ui, sans-serif">VIDEO</text>
+
+          <!-- Viewfinder -->
+          <rect x="14" y="46" width="178" height="90" rx="8" fill="#242b35" stroke="#3b4554" stroke-width="1"/>
+          <!-- Grid lines -->
+          <line x1="73" y1="46" x2="73" y2="136" stroke="#ffffff" stroke-opacity="0.08" stroke-width="0.8"/>
+          <line x1="133" y1="46" x2="133" y2="136" stroke="#ffffff" stroke-opacity="0.08" stroke-width="0.8"/>
+          <line x1="14" y1="76" x2="192" y2="76" stroke="#ffffff" stroke-opacity="0.08" stroke-width="0.8"/>
+          <line x1="14" y1="106" x2="192" y2="106" stroke="#ffffff" stroke-opacity="0.08" stroke-width="0.8"/>
+
+          <!-- Tiny silhouette in viewfinder -->
+          <circle cx="103" cy="69" r="6" fill="#94a3b8"/>
+          <path d="M95 79 L111 79 L113 102 L108 102 L106 123 L100 123 L98 102 L93 102 Z" fill="#64748b"/>
+
+          <!-- AE/AF LOCK box -->
+          <rect x="65" y="51" width="76" height="14" rx="4" fill="#f59e0b"/>
+          <text x="103" y="61" text-anchor="middle" fill="#1c1917" font-size="7.8" font-weight="800" font-family="system-ui, sans-serif">AE/AF LOCK</text>
+          <rect x="82" y="67" width="42" height="42" rx="2" fill="none" stroke="#f59e0b" stroke-width="1.2" stroke-dasharray="4 2"/>
+          <text x="103" y="130" text-anchor="middle" fill="#fcd34d" font-size="7.2" font-weight="600" font-family="system-ui, sans-serif">tap &amp; hold subject</text>
+
+          <!-- Lens picker: 0.5x OFF, 1x ON, 2x -->
+          <rect x="55" y="142" width="96" height="22" rx="11" fill="#0f1318"/>
+          <text x="74" y="156" text-anchor="middle" fill="#ef4444" font-size="8.2" font-weight="700" font-family="ui-monospace, monospace">0.5</text>
+          <line x1="65" y1="159" x2="83" y2="147" stroke="#ef4444" stroke-width="1.4"/>
+          <circle cx="103" cy="153" r="9.5" fill="#facc15"/>
+          <text x="103" y="156" text-anchor="middle" fill="#111827" font-size="8.5" font-weight="800" font-family="ui-monospace, monospace">1×</text>
+          <text x="132" y="156" text-anchor="middle" fill="#64748b" font-size="8.2" font-weight="700" font-family="ui-monospace, monospace">2</text>
+
+          <!-- Settings toggles block -->
+          <rect x="14" y="170" width="178" height="50" rx="8" fill="#101318" stroke="#334155" stroke-width="0.9"/>
+          <text x="22" y="182" fill="#94a3b8" font-size="7.2" font-weight="700" font-family="system-ui, sans-serif">TURN OFF IN SETTINGS → CAMERA</text>
+
+          <!-- Row 1 toggles -->
+          <text x="22" y="196" fill="#e2e8f0" font-size="7.6" font-weight="600" font-family="system-ui, sans-serif">HDR Video</text>
+          <rect x="74" y="188" width="22" height="11" rx="5.5" fill="#334155"/>
+          <circle cx="80" cy="193.5" r="4" fill="#cbd5e1"/>
+
+          <text x="106" y="196" fill="#e2e8f0" font-size="7.6" font-weight="600" font-family="system-ui, sans-serif">Cinematic</text>
+          <rect x="160" y="188" width="22" height="11" rx="5.5" fill="#334155"/>
+          <circle cx="166" cy="193.5" r="4" fill="#cbd5e1"/>
+
+          <!-- Row 2 toggles -->
+          <text x="22" y="212" fill="#e2e8f0" font-size="7.6" font-weight="600" font-family="system-ui, sans-serif">Action Mode</text>
+          <rect x="74" y="204" width="22" height="11" rx="5.5" fill="#334155"/>
+          <circle cx="80" cy="209.5" r="4" fill="#cbd5e1"/>
+
+          <text x="106" y="212" fill="#e2e8f0" font-size="7.6" font-weight="600" font-family="system-ui, sans-serif">Auto FPS</text>
+          <rect x="160" y="204" width="22" height="11" rx="5.5" fill="#334155"/>
+          <circle cx="166" cy="209.5" r="4" fill="#cbd5e1"/>
+        </svg>
+      </div>
+      <div>
+        <table class="settings-tbl">
+          <thead>
+            <tr>
+              <th>Setting</th>
+              <th>Value</th>
+              <th>Why</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td class="k">Lens</td>
+              <td class="v"><span class="pill-on">1×</span> main <span class="pill-off">no 0.5×</span></td>
+              <td class="w">Ultrawide barrel distortion warps leg lengths and breaks flat-ground foot contact.</td>
+            </tr>
+            <tr>
+              <td class="k">Res / FPS</td>
+              <td class="v">1080p @ 60 fps</td>
+              <td class="w">Freezes fast hands &amp; exact foot-plant frames; 4K adds decode overhead without helping pose.</td>
+            </tr>
+            <tr>
+              <td class="k">Exposure</td>
+              <td class="v">AE/AF LOCK</td>
+              <td class="w">Tap &amp; hold before recording to stop exposure pumping or focus hunting across the room.</td>
+            </tr>
+            <tr>
+              <td class="k">Turn OFF</td>
+              <td class="v"><span class="pill-off">OFF</span> HDR · Cinematic · Action · Auto-FPS</td>
+              <td class="w">Keeps locked SDR 60 fps timing; stabilization crops/warps frame and tricks <code>Static camera</code>.</td>
+            </tr>
+            <tr>
+              <td class="k">Orientation</td>
+              <td class="v">Landscape / Portrait</td>
+              <td class="w"><strong>Landscape</strong> for walk/combat (lateral room); <strong>Portrait</strong> for stationary idle/dialogue (more finger pixels).</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- STEP 4: ROOM, ANGLE, FRAMING & TAKE SEQUENCE -->
+  <section class="step">
+    <div class="step-head">
+      <span class="step-num">4</span>
+      <h2 class="step-title">Room, Lighting, Angle, Framing &amp; Clean Takes</h2>
+      <span class="step-sub">Biggest quality lever</span>
+    </div>
+
+    <!-- 4A: Good vs Bad room illustration -->
+    <div class="illus-wrap room-wrap">
+      <img src="assets/mocap_room_compare.jpg" alt="Side-by-side comparison of good bright uncluttered mocap room versus bad backlit cluttered mirrored room">
+      <span class="room-tab-label room-tab-good">✓ Do — Good Setup</span>
+      <span class="room-tab-label room-tab-bad">✕ Avoid — Bad Setup</span>
+    </div>
+
+    <div class="room-legend">
+      <div class="leg-col leg-good">
+        <ul>
+          <li><strong>Side/front even light</strong> → faster shutter, less hand blur.</li>
+          <li><strong>Fitted, contrasting clothes</strong> + bare wrists/hands.</li>
+          <li><strong>Clear floor &amp; plain wall</strong> — feet 100% visible.</li>
+        </ul>
+      </div>
+      <div class="leg-col leg-bad">
+        <ul>
+          <li><strong>Window behind you</strong> → backlit silhouette confuses L/R limbs.</li>
+          <li><strong>Baggy hoodie / pants</strong> → hides elbows, knees &amp; hips.</li>
+          <li><strong>Chair / mirror / active TV</strong> → blocks feet or duplicates person.</li>
+        </ul>
+      </div>
+    </div>
+
+    <!-- 4B: Angle + Safety Margin SVGs -->
+    <div class="diag-grid">
+      <div class="diag-box">
+        <p class="diag-title">
+          <span>Top-Down Angle (Depth &amp; Combat)</span>
+          <span class="diag-tag">20°–35° 3/4 VIEW</span>
+        </p>
+        <svg viewBox="0 0 280 124" width="100%" aria-label="Top-down diagram showing 20 to 35 degree three-quarter angle relative to camera">
+          <!-- Optimal 20-35° wedges -->
+          <path d="M140 105 L95 14 A102 102 0 0 1 118 6 Z" fill="#16a34a" fill-opacity="0.22" stroke="#16a34a" stroke-opacity="0.55" stroke-width="1"/>
+          <path d="M140 105 L162 6 A102 102 0 0 1 185 14 Z" fill="#16a34a" fill-opacity="0.22" stroke="#16a34a" stroke-opacity="0.55" stroke-width="1"/>
+
+          <!-- 0° dead-on dashed warning -->
+          <line x1="140" y1="105" x2="140" y2="12" stroke="currentColor" stroke-opacity="0.32" stroke-width="1" stroke-dasharray="3 3"/>
+          <text x="140" y="9" text-anchor="middle" fill="currentColor" fill-opacity="0.55" font-size="8" font-weight="600" font-family="ui-monospace, monospace">0° dead-on</text>
+
+          <!-- 90° profile warning lines -->
+          <line x1="140" y1="105" x2="35" y2="105" stroke="#dc2626" stroke-opacity="0.45" stroke-width="1" stroke-dasharray="3 3"/>
+          <line x1="140" y1="105" x2="245" y2="105" stroke="#dc2626" stroke-opacity="0.45" stroke-width="1" stroke-dasharray="3 3"/>
+          <text x="27" y="99" text-anchor="middle" fill="#dc2626" font-size="7.5" font-weight="700" font-family="ui-monospace, monospace">90°</text>
+          <text x="253" y="99" text-anchor="middle" fill="#dc2626" font-size="7.5" font-weight="700" font-family="ui-monospace, monospace">90°</text>
+          <text x="58" y="95" text-anchor="middle" fill="currentColor" fill-opacity="0.55" font-size="7.5" font-family="system-ui, sans-serif">flat profile</text>
+
+          <!-- Label optimal wedge -->
+          <text x="196" y="25" fill="#16a34a" font-size="8.5" font-weight="800" font-family="ui-monospace, monospace">BEST 20–35°</text>
+          <text x="196" y="35" fill="currentColor" fill-opacity="0.65" font-size="7.5" font-family="system-ui, sans-serif">best depth &amp;</text>
+          <text x="196" y="44" fill="currentColor" fill-opacity="0.65" font-size="7.5" font-family="system-ui, sans-serif">less occlusion</text>
+
+          <!-- Person marker inside optimal right angle -->
+          <g transform="translate(158, 52) rotate(-26)">
+            <ellipse cx="0" cy="0" rx="13" ry="6" fill="#2563eb" fill-opacity="0.25" stroke="#2563eb" stroke-width="1.4"/>
+            <circle cx="0" cy="0" r="4" fill="#2563eb"/>
+            <line x1="0" y1="6" x2="0" y2="16" stroke="#2563eb" stroke-width="1.5" stroke-linecap="round"/>
+            <polygon points="-3,13 3,13 0,18" fill="#2563eb"/>
+          </g>
+
+          <!-- Camera icon at bottom -->
+          <rect x="122" y="102" width="36" height="14" rx="3" fill="currentColor" fill-opacity="0.88"/>
+          <circle cx="140" cy="109" r="3.5" fill="#facc15"/>
+          <text x="140" y="123" text-anchor="middle" fill="currentColor" fill-opacity="0.7" font-size="7.5" font-weight="700" font-family="ui-monospace, monospace">iPHONE (LEVEL)</text>
+        </svg>
+      </div>
+
+      <div class="diag-box">
+        <p class="diag-title">
+          <span>Full-Body Framing Margin</span>
+          <span class="diag-tag">15% SAFE EDGE</span>
+        </p>
+        <svg viewBox="0 0 280 124" width="100%" aria-label="Camera viewfinder diagram showing 15 percent safety margin around head, raised hands, and feet">
+          <!-- Outer 16:9 frame -->
+          <rect x="18" y="6" width="244" height="112" rx="6" fill="currentColor" fill-opacity="0.06" stroke="currentColor" stroke-opacity="0.45" stroke-width="1.4"/>
+          <!-- Margin shade (safe box) -->
+          <rect x="44" y="21" width="192" height="82" rx="3" fill="#16a34a" fill-opacity="0.09" stroke="#16a34a" stroke-width="1.3" stroke-dasharray="4 3"/>
+
+          <!-- Dimension labels for 15% margin -->
+          <text x="140" y="16" text-anchor="middle" fill="#16a34a" font-size="7.8" font-weight="700" font-family="ui-monospace, monospace">15% headroom (arms raised)</text>
+          <text x="140" y="114" text-anchor="middle" fill="#16a34a" font-size="7.8" font-weight="700" font-family="ui-monospace, monospace">never clip feet at bottom edge</text>
+          <text x="31" y="64" text-anchor="middle" fill="#16a34a" font-size="7" font-weight="700" font-family="ui-monospace, monospace" transform="rotate(-90 31 64)">15%</text>
+          <text x="249" y="64" text-anchor="middle" fill="#16a34a" font-size="7" font-weight="700" font-family="ui-monospace, monospace" transform="rotate(90 249 64)">15%</text>
+
+          <!-- Silhouette with raised arms inside safe box -->
+          <g fill="#2563eb" fill-opacity="0.72">
+            <circle cx="140" cy="40" r="6"/>
+            <path d="M132 49 L148 49 L147 73 L133 73 Z"/>
+            <!-- Raised arms -->
+            <path d="M132 51 L110 34 L113 30 L134 46 Z"/>
+            <path d="M148 51 L170 34 L167 30 L146 46 Z"/>
+            <!-- Legs -->
+            <path d="M133 73 L127 98 L133 99 L139 76 Z"/>
+            <path d="M147 73 L153 98 L147 99 L141 76 Z"/>
+          </g>
+          <!-- Floor line -->
+          <line x1="56" y1="99" x2="224" y2="99" stroke="currentColor" stroke-opacity="0.4" stroke-width="1"/>
+        </svg>
+      </div>
+    </div>
+
+    <!-- 4C: Clean Take Sequence -->
+    <div class="take-wrap">
+      <div class="take-head">
+        <strong>Clean Take Discipline</strong>
+        <span>5–20 sec per clip · 1 continuous shot · zero hard cuts</span>
+      </div>
+      <div class="illus-wrap take-illus">
+        <img src="assets/mocap_take_strip.jpg" alt="Four-panel sequence showing neutral A-pose hold, stepping forward in 3/4 view, clear open-hand action, and end A-pose hold">
+      </div>
+      <div class="timeline-bar">
+        <div class="tl-seg hold">
+          <span class="t-time">0–2 s</span>
+          <strong>Neutral hold</strong><br>A-pose / T-pose
+        </div>
+        <div class="tl-seg active">
+          <span class="t-time">STEP IN</span>
+          <strong>3/4 stance</strong><br>Clear silhouette
+        </div>
+        <div class="tl-seg active">
+          <span class="t-time">ACTION</span>
+          <strong>Move clearly</strong><br>Hands separated
+        </div>
+        <div class="tl-seg hold">
+          <span class="t-time">LAST 1 s</span>
+          <strong>End pause</strong><br>Return to neutral
+        </div>
+      </div>
+      <div class="tl-footer">
+        <span class="rule-pill">Trim walk-to/from-phone ends first</span>
+        <span class="rule-pill">5–20 s total length</span>
+        <span class="rule-pill">One continuous shot</span>
+        <span>→ Next: drop clip into <strong>RGB MoCap</strong> &amp; run <strong>FlowHMR</strong>.</span>
+      </div>
+    </div>
+
+  </section>
+
+</div>
+</body>
+</html>

@@ -39,6 +39,9 @@ KJK_SKIN_ONCE=on kjk …                # a compute pass skins each character wi
 KJK_EXTRACT_GATES=off kjk …           # every one of Bevy's extract systems runs on every frame, even with nothing to copy (see "Three switches change how kjk runs")
 KJK_DANGLY=off kjk …                  # no danglymesh sways: hair, flaps and hoods stay at rest, to weigh the sway's cost in a bench (`game::dangly`)
 KJK_LOOSE=off kjk …                   # no robe and cape solver: robe skirts and capes play their clips' keys as before, to weigh the solver's cost in a bench (`game::loose_parts`)
+KJK_BODY_LEVEL=1 kjk play …           # dressed hero bodies show this detail level (0 to 2) at every distance, to compare the levels in pictures (`game_render::body_levels`)
+KJK_WEAPON_LEVEL=1 kjk play …         # remade weapons show this detail level (0 to 2) at every distance, to compare the levels in pictures; the perf server can change it while the game runs (`game_render::weapon_levels`)
+KJK_SOFT_BODY=off kjk play …          # the chest and the buttocks of dressed hero bodies do not swing (`game_render::soft_movement`)
 KJK_LOOSE_TUNE=damping=12,cape.bend=5e-4 kjk …  # the robes' and capes' default values changed for the run, for tuning: reach, max_distance, stretch, bend, drive, damping, inertia, radius, hang and link, for robes and capes, or for one kind with robe. or cape. before the name (`asset_ja::loose::physics::tune`)
 KJK_LOOSE_TRACE=t.jsonl kjk play …    # the robe and cape solver writes one JSON line per body per frame, and one per substep from KJK_LOOSE_TRACE_FROM to KJK_LOOSE_TRACE_TO seconds of game time; the log lists each model's points (`game::loose_parts`)
 KJK_LOOSE_RECORD=r.rec kjk play …     # the robe and cape solver writes the animated skeleton it reads, one binary frame per body per frame, for `loose-replay` (`loose_wear::record`)
@@ -72,10 +75,14 @@ KJK_HILT_SWAY=off kjk …               # a holstered lightsaber stays at its re
 KJK_SABER_BLADE=sprites kjk …         # lightsaber blades are drawn as JA draws them, camera-facing glow sprites and a core quad, instead of two round tubes, to compare (`game_render::saber_capsule`)
 KJK_HEAD_LOOK=off kjk …               # heads look at no one: no conversation look nor glance, to compare (`KJK_AUDIT_OFF=head_look` too; `game::head_look`)
 KJK_FOOT_PLANT=off kjk …              # a humanoid's feet are not planted on the floor under them, to compare (`collision` plants them on the sim's collision alone, not the rooms' drawn floor; `KJK_AUDIT_OFF=feet` also leaves them out; `game::foot_plant`)
+KJK_SETTLE=off kjk …                  # the new bodies play the clips as they are: nothing keeps their feet on the floor or closes their hands round a weapon, to compare (`feet` keeps only the feet's part, `hands` only the hands' part; `game::settled`)
+KJK_SETTLE_TIMES=1 kjk …              # logs what each part of that correction costs
 KJK_REPLAY_STAGE=arena@302nar kjk sim replay run.kjkr   # replays a recording made on an arena stage in the level that stage makes. The module alone does not make the stage's level
 KJK_REPLAY_HOSTILE=GandThug,TranThug kjk sim replay …   # with KJK_REPLAY_STAGE, the creatures that `--hostile` turned against the player when the recording was made, separated by commas
 KJK_REPLAY_TIMES=times.txt kjk sim replay run.kjkr      # also writes each tick's number and the microseconds since the tick before it, one tick a line. A tick after a checkpoint also counts the time to hash the checkpoint
 kjk movie import k1 01a               # a movie made ours by ffmpeg, in the store
+kjk anim retarget jog.glb --out <mod>  # clips for Unreal's, Mixamo's or a motion capture skeleton become KOTOR clips (`--help` lists the choices)
+kjk anim audit --bodies <mod>         # measures every clip of the installed games on the new bodies in that mod, without a window (docs/BODY-MOTION-PLAN.md)
 kjk installs --json                   # one JSON line: each game's folder (found, refused or missing) and whether ffmpeg is there, for the launcher; no window
 kjk installs --json --check k1 <dir>  # the same for one folder a player picked; nothing is written
 kjk view k1 c_bantha --headless --cmds 'screenshot; quit'   # a model

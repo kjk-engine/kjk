@@ -574,6 +574,7 @@ pub fn probes() -> Vec<(&'static str, Result<String, String>)> {
         affected_by_fog: false,
         refusals: Vec::new(),
         folded: Vec::new(),
+        face: None,
     };
     let quarter = [
         0.0,

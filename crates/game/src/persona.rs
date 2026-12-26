@@ -293,6 +293,7 @@ pub fn wear(
         )
     };
     Some(crate::play::Wear {
+        asked: crate::remade::Asked::of(&look),
         body: look.body,
         head: look.head?,
         head_texture: look.head_texture,

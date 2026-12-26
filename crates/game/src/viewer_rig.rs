@@ -38,7 +38,7 @@ pub const COMBO: &str =
 
 /// The JA body whose `*r_hand` bolt holds the hilt (every `_humanoid`
 /// model shares the skeleton).
-const JA_BODY: &str = "models/players/kyle/model.glm";
+pub(crate) const JA_BODY: &str = "models/players/kyle/model.glm";
 
 pub struct Options<'a> {
     /// The game whose files the body and head are read from.
@@ -320,6 +320,7 @@ fn load_with(
                     off_bolt: None,
                     hold,
                     ja_sole: sole_height(&glm),
+                    ..asset_ja::rig::Options::default()
                 },
             );
             let (clip, ja_from) = if options.probe == "c" {
@@ -1000,6 +1001,7 @@ fn floor() -> (ModelIr, asset_odyssey::texture::TextureIr) {
         affected_by_fog: false,
         refusals: Vec::new(),
         folded: Vec::new(),
+        face: None,
     };
     // Two 1 m checks per texture repeat (the quad's UVs run half a unit a
     // metre).

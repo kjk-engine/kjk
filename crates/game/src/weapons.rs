@@ -97,6 +97,8 @@ use vfs::resolver::Resolver;
 use crate::hilt_stow::swing::{self, Swing};
 use crate::hilt_stow::{HiltStowShape, HipMount};
 use crate::scene::LiveBlades;
+use crate::settled::{InHand, InHands, Shape};
+use crate::stow_fit::{ClothesMount, Follow, Rests, StandOff};
 use crate::viewer::{self, BladeSpec, Placed, SaberColor};
 use crate::viewer_ja::{self, Files};
 
@@ -128,6 +130,11 @@ pub struct Held {
     /// A lightsaber hilt's shape, for hanging it from the belt
     /// (`hilt_stow`).
     pub stow: Option<HiltStowShape>,
+    /// The outermost points of the model, for laying it against the clothes
+    /// of a dressed body (`stow_fit`).
+    pub outline: Arc<[Vec3]>,
+    /// Its triangles, for the hands that close round it (`settled`).
+    pub shape: Arc<Shape>,
 }
 
 /// Where a blade leaves its hilt and which way it runs, in the hilt's space
@@ -155,6 +162,10 @@ pub struct Armed {
     pub lay: [Transform; 2],
     /// A lightsaber hilt's shape (`Held::stow`).
     pub stow: Option<HiltStowShape>,
+    /// The outermost points of the model (`Held::outline`).
+    pub outline: Arc<[Vec3]>,
+    /// Its triangles (`Held::shape`). `None` where no hand closes round it.
+    pub shape: Option<Arc<Shape>>,
 }
 
 /// Where the hand holds a weapon whose blades leave it at `ends`, in its
@@ -198,6 +209,8 @@ impl Held {
             power: self.power.as_ref().map(|clips| clips.bind(nodes)),
             lay: self.lay,
             stow: self.stow,
+            outline: Arc::clone(&self.outline),
+            shape: Some(self.shape.clone()),
         }
     }
 }
@@ -463,7 +476,7 @@ impl GunShape {
         GunShape::hook(model).is_some()
     }
 
-    pub(crate) fn of(model: &ModelIr) -> Option<GunShape> {
+    pub fn of(model: &ModelIr) -> Option<GunShape> {
         let hooked = GunShape::hook(model);
         // Its triangles in its own space.
         let triangles: Vec<[Vec3; 3]> = model
@@ -1778,6 +1791,8 @@ pub fn arm(
             power: PowerClips::of(&placed.ir),
             lay: [Transform::IDENTITY; 2],
             stow: None,
+            outline: Arc::default(),
+            shape: Arc::default(),
         };
         if let Some((hilt, specs)) = kotor_blades(placed.ir.clone()) {
             let (specs, sides): (Vec<BladeSpec>, Vec<BladeSpec>) =
@@ -1812,6 +1827,8 @@ pub fn arm(
                     });
                 }
                 held.lay = back_lay(&placed.ir, held.gun.as_ref());
+                held.outline = outline(&placed.ir);
+                held.shape = Shape::of(&placed.ir);
                 return Some(held);
             }
             // A JA hilt the settings name in its place (`Sabers::hilts`),
@@ -1905,8 +1922,60 @@ pub fn arm(
             }
         }
         held.lay = back_lay(&placed.ir, held.gun.as_ref());
+        held.outline = outline(&placed.ir);
+        held.shape = Shape::of(&placed.ir);
         Some(held)
     })
+}
+
+/// The outermost points of the weapon model `ir` (`Held::outline`). The long
+/// blades of KOTOR have corners at their ends only, so points along the edges
+/// count too.
+fn outline(ir: &ModelIr) -> Arc<[Vec3]> {
+    let mut points = Vec::new();
+    for mesh in &ir.meshes {
+        let mesh = in_model(ir, mesh);
+        let at = |corner: u32| mesh.positions.get(corner as usize).copied();
+        points.extend(mesh.positions.iter().copied().map(Vec3::from_array));
+        for &[a, b, c] in mesh.indices.as_chunks::<3>().0 {
+            for (from, to) in [(a, b), (b, c), (c, a)] {
+                let (Some(from), Some(to)) = (at(from), at(to)) else {
+                    continue;
+                };
+                points.extend(crate::stow_fit::along(from.into(), to.into()));
+            }
+        }
+    }
+    crate::stow_fit::outline(points.into_iter()).into()
+}
+
+/// The radius of the rod that stands for a weapon without a blade of light
+/// (`rod`), in metres.
+pub(crate) const ROD: f32 = 0.02;
+
+/// The ends of a rod through a sword, a staff or another weapon without a blade
+/// of light, from the outermost points of its model (`Held::outline`). Loose
+/// cloth keeps off the rod. A sword reaches from its grip in one direction, and
+/// a staff reaches from its middle in both. None for a model without points.
+pub(crate) fn rod(outline: &[Vec3]) -> Option<[Vec3; 2]> {
+    /// The points this near to an end of the weapon say where that end is, in
+    /// metres.
+    const TIP: f32 = 0.03;
+    let low = outline.iter().copied().reduce(Vec3::min)?;
+    let high = outline.iter().copied().reduce(Vec3::max)?;
+    let axis = (high - low).max_position();
+    // The round ends of the rod reach as far as the weapon.
+    let inside = ROD.min((high[axis] - low[axis]) / 2.0);
+    let end = |at: f32, inward: f32| {
+        let tip = outline
+            .iter()
+            .filter(|point| (point[axis] - at).abs() <= TIP);
+        let count = tip.clone().count().max(1) as f32;
+        let mut end = tip.sum::<Vec3>() / count;
+        end[axis] = at + inward;
+        end
+    };
+    Some([end(low[axis], inside), end(high[axis], -inside)])
 }
 
 /// Whether each of `sheet`'s two hands holds a lightsaber, for `arm`. A
@@ -2067,6 +2136,13 @@ pub struct Hands {
     /// carries its weapons and has hips and legs (`hilt_stow`). Without
     /// it a hilt is carried at its fixed place (`Stow::Hip`).
     pub hip: Option<HipMount>,
+    /// The clothes that the other weapons not in hand lie on. Only a dressed
+    /// body that carries its weapons has them.
+    pub rests: Option<&'static Rests>,
+    /// The back of such a body, for the weapons that follow it.
+    pub back: Option<ClothesMount>,
+    /// The clothes on its right and its left hip, for the hilts on the belt.
+    pub beside: [Option<ClothesMount>; 2],
 }
 
 /// Where a KOTOR body carries a weapon not in hand: a lightsaber clipped
@@ -2100,7 +2176,7 @@ impl Stow {
     }
 
     /// The body nodes its place (`place`) is measured from (right, left).
-    fn nodes(self) -> [&'static str; 2] {
+    pub(crate) fn nodes(self) -> [&'static str; 2] {
         match self {
             Stow::Hip => [hooks::PELVIS, hooks::PELVIS],
             Stow::Thigh => ["rthigh_g", "lthigh_g"],
@@ -2160,6 +2236,23 @@ impl Stow {
             ),
             scale: place.scale,
         }
+    }
+}
+
+impl Stow {
+    /// How far the clothes of a dressed body (`crate::remade`) move the place
+    /// on `side` out, under its node. Zero for any other body.
+    fn lift(self, body: &ModelIr, side: usize) -> Vec3 {
+        let Some(dressed) = crate::remade::of(&body.name) else {
+            return Vec3::ZERO;
+        };
+        let out = [Vec3::X, Vec3::NEG_X][side];
+        let (slots, out) = match self {
+            Stow::Hip => (["belt_right", "belt_left"], out),
+            Stow::Thigh => (["thigh_right", "thigh_left"], out),
+            Stow::Back | Stow::Staff => (["back", "back"], Vec3::NEG_Y),
+        };
+        out * dressed.lift(slots[side])
     }
 }
 
@@ -2249,8 +2342,8 @@ fn back_lay(model: &ModelIr, gun: Option<&GunShape>) -> [Transform; 2] {
 /// Where `body` carries a `stow`ed weapon (right, left): its node and the
 /// weapon's place under it, the left the right's mirrored across the
 /// body's x; hung from the node it lies on (`Stow::lies_on`) where the
-/// body has it, at the same place in the rest pose. None on JA's own
-/// model.
+/// body has it, at the same place in the rest pose. The clothes of a dressed
+/// body move the place out (`Stow::lift`). None on JA's own model.
 pub fn stow_nodes(body: &ModelIr, ja: bool, stow: Stow) -> [Option<(usize, Transform)>; 2] {
     if ja {
         return [None, None];
@@ -2260,7 +2353,8 @@ pub fn stow_nodes(body: &ModelIr, ja: bool, stow: Stow) -> [Option<(usize, Trans
     let rest = |node: usize| crate::scene::to_mat4(&body.nodes[node].world);
     std::array::from_fn(|side| {
         let node = body.node_index(names[side])?;
-        let place = stow.placed(side);
+        let mut place = stow.placed(side);
+        place.translation += stow.lift(body, side);
         Some(match lies_on {
             Some(on) => (
                 on,
@@ -2354,16 +2448,33 @@ struct Wield {
     /// How it lies when carried on the back, on the right side and on the
     /// left (`back_lay`).
     lay: [Transform; 2],
+    /// The outermost points of the model (`Held::outline`).
+    outline: Arc<[Vec3]>,
+    /// For a weapon without a blade of light, the ends of the rod that stands
+    /// for it (`rod`).
+    rod: Option<[Vec3; 2]>,
+    /// For a weapon on the back of a dressed body, how it follows the clothes
+    /// under it.
+    follow: Option<Follow>,
     /// A lightsaber hilt's shape (`Held::stow`).
     stow: Option<HiltStowShape>,
     /// For a hilt carried on the belt, where it hangs from its loop
     /// (`Hands::hip`).
     hip: Option<HipMount>,
+    /// For a hilt on the belt of a dressed body, how it stands off the clothes.
+    stand_off: Option<StandOff>,
+    /// The clothes on that side, until `stand_off` is made of them. It needs
+    /// the hilt's fit, which a thread works out (`fit::ready`).
+    beside: Option<ClothesMount>,
     /// Its swing on the belt loop while it hangs there (`hilt_stow::swing`).
     swing: Option<Swing>,
     /// It was just put on the belt from the hand: its swing starts by
     /// settling against the leg.
     settle: bool,
+    /// Its triangles (`Armed::shape`).
+    shape: Option<Arc<Shape>>,
+    /// A hand had it as last drawn, at its own size.
+    grasped: bool,
 }
 
 impl Wield {
@@ -2641,6 +2752,41 @@ impl Wielded {
         out
     }
 
+    /// The node that each weapon hangs on now, held or stowed, with the ends
+    /// and the radius of a capsule around the weapon in the space of that node.
+    /// A lit blade has a capsule of its own. Loose cloth keeps off them
+    /// (`loose_parts`).
+    pub fn weapon_capsules(&self) -> Vec<(Entity, [Vec3; 2], f32)> {
+        /// The length and the radius of a lit blade, in metres.
+        const BLADE: (f32, f32) = (1.0, 0.02);
+        let mut out = Vec::new();
+        for wield in self.slots.iter().flatten().filter(|wield| !wield.away) {
+            let (node, local) = match wield.hung {
+                Hung::Hand => None,
+                Hung::Belt => wield.belt,
+                Hung::Rest => wield.rest,
+            }
+            .unwrap_or((wield.hand, wield.local));
+            let mut add = |[a, b]: [Vec3; 2], radius: f32| {
+                let ends = [local.transform_point(a), local.transform_point(b)];
+                out.push((node, ends, radius));
+            };
+            if let Some(gun) = &wield.gun {
+                add([gun.butt, gun.muzzle], 0.03);
+            } else if let Some(rod) = wield.rod {
+                add(rod, ROD);
+            } else {
+                add([Vec3::Z * -0.12, Vec3::Z * 0.12], 0.022);
+                if self.drawn.lit > 0 && wield.hung == Hung::Hand {
+                    for (origin, along) in &wield.ends {
+                        add([*origin, *origin + *along * BLADE.0], BLADE.1);
+                    }
+                }
+            }
+        }
+        out
+    }
+
     /// Rebinds any held/stowed weapon anchor referencing `old` onto `new`
     /// (e.g. a severed `+`-side hand sibling entity), returning `true` if any
     /// slot was updated.
@@ -2710,17 +2856,28 @@ impl Wielded {
                 Some(Stow::Staff) => Transform::from_rotation(lay.rotation),
                 _ => Transform::IDENTITY,
             };
-            let belt = stow
-                .and_then(|stow| stows(stow)[usize::from(slot == 1)])
-                .map(|(node, place)| (node, place * lay * Transform::from_translation(-middle)));
-            let holster =
-                hands.holsters[usize::from(slot == 1)].filter(|_| stow == Some(Stow::Thigh));
-            let rest = hands.held[1]
-                .filter(|_| !dual && !pair && !hybrid && slot == 1)
-                .map(|(node, place)| (node, place * Transform::from_translation(-middle)));
+            let at = usize::from(slot == 1);
+            // A dressed body carries it on the outside of its clothes.
+            let laid = |place: Transform| match (hands.rests, stow) {
+                (Some(rests), Some(stow)) => rests.laid(stow, at, place, &armed.outline),
+                _ => place,
+            };
+            let belt = stow.and_then(|stow| stows(stow)[at]).map(|(node, place)| {
+                let place = place * lay * Transform::from_translation(-middle);
+                (node, laid(place))
+            });
+            let follow = (hands.back.zip(belt))
+                .filter(|_| matches!(stow, Some(Stow::Back | Stow::Staff)))
+                .and_then(|(back, (_, place))| Follow::new(back, place, &armed.outline));
             let hip = hands
                 .hip
                 .filter(|_| stow == Some(Stow::Hip) && armed.stow.is_some() && belt.is_some());
+            let holster = hands.holsters[at]
+                .filter(|_| stow == Some(Stow::Thigh))
+                .map(|(node, place)| (node, laid(place)));
+            let rest = hands.held[1]
+                .filter(|_| !dual && !pair && !hybrid && slot == 1)
+                .map(|(node, place)| (node, place * Transform::from_translation(-middle)));
             // Its fit is begun now, so that it is most often done before the
             // hilt is first drawn.
             if let (Some(hip), Some(shape)) = (hip, &armed.stow) {
@@ -2743,10 +2900,17 @@ impl Wielded {
                 rest,
                 hung: Hung::Hand,
                 lay: armed.lay,
+                rod: rod(&armed.outline).filter(|_| armed.stow.is_none()),
+                outline: armed.outline,
+                follow,
                 stow: armed.stow,
                 hip,
+                beside: hands.beside[at].filter(|_| hip.is_some()),
+                stand_off: None,
                 swing: None,
                 settle: false,
+                shape: armed.shape,
+                grasped: false,
             })
         });
         Wielded {
@@ -2844,6 +3008,8 @@ impl Wielded {
                 power: wield.power,
                 lay: wield.lay,
                 stow: wield.stow,
+                outline: wield.outline,
+                shape: wield.shape,
             })
         });
         let [right_kept, left_kept] = self.unhung;
@@ -2970,6 +3136,29 @@ impl Wielded {
             .collect()
     }
 
+    /// What the left hand and the right hand hold, as last drawn.
+    pub fn in_hands(&self) -> InHands {
+        let mut hands = InHands::default();
+        for (slot, wield) in self.slots.iter().enumerate() {
+            let Some(wield) = wield.as_ref().filter(|wield| wield.grasped) else {
+                continue;
+            };
+            let two = self.hold.dual || self.hold.pair || self.hold.hybrid;
+            let resting = wield.hung == Hung::Rest;
+            let local = match wield.rest {
+                Some((_, place)) if resting => place,
+                _ => wield.local,
+            };
+            hands[usize::from(!(resting || two && slot == 1))] =
+                wield.shape.clone().map(|shape| InHand {
+                    shape,
+                    local,
+                    gun: matches!(self.kit.hands[slot], sim::combat::saber::Held::Blaster(_)),
+                });
+        }
+        hands
+    }
+
     /// Shows the weapons out, lights their blades and flies a saber away
     /// from the hand, at `at`.
     pub fn draw(&mut self, at: &Moment, transforms: &mut Query<&mut Transform>, props: &mut Props) {
@@ -3052,6 +3241,7 @@ impl Wielded {
                 }
                 _ => 1.0,
             };
+            wield.grasped = shown && scale == 1.0;
             let thrown = saber.thrown.filter(|_| slot == right);
             let flying = thrown.is_some_and(|thrown| thrown.flight.flies());
             let place = thrown.zip(at.thrown_at);
@@ -3067,6 +3257,7 @@ impl Wielded {
                         hang(props.commands, wield.root, root, None);
                     }
                     wield.away = true;
+                    wield.grasped = false;
                     wield.hung = hung;
                     let turn = away_turn(&thrown, at.origin, at.ms);
                     if let Ok(mut transform) = transforms.get_mut(wield.root) {
@@ -3168,7 +3359,9 @@ impl Wielded {
     /// (`hilt_stow::swing`), or at its resting pose
     /// (`hilt_stow::hang::rest_pose`) when `sways` is false. `globals`
     /// give the pelvis's place in the world as last drawn, and
-    /// `world_down` the way down in the world.
+    /// `world_down` the way down in the world. A weapon on the back of a
+    /// dressed body is laid on the clothes as they are now (`Follow`), and a
+    /// hilt on its belt moves out where the clothes reach it (`StandOff`).
     pub fn hang_hilts(
         &mut self,
         (ms, sways): (f64, bool),
@@ -3178,6 +3371,20 @@ impl Wielded {
     ) {
         for (slot, wield) in self.slots.iter_mut().enumerate() {
             let Some(wield) = wield else { continue };
+            if let Some(follow) = &wield.follow {
+                let carried = wield.hung == Hung::Belt && !wield.away;
+                let local = |node: Entity, _| transforms.get(node).ok().copied();
+                if carried && let Some(place) = follow.place(local) {
+                    if let Some((_, belt)) = &mut wield.belt {
+                        *belt = place;
+                    }
+                    if let Ok(mut transform) = transforms.get_mut(wield.root) {
+                        (transform.translation, transform.rotation) =
+                            (place.translation, place.rotation);
+                    }
+                }
+                continue;
+            }
             let (Some(shape), Some(hip)) = (wield.stow, wield.hip) else {
                 continue;
             };
@@ -3218,8 +3425,23 @@ impl Wielded {
                     pose
                 }
             };
+            if let Some(clothes) = wield.beside.take() {
+                wield.stand_off = Some(StandOff::new(clothes, hip.rig, &shape, side));
+            }
+            let pose = match &wield.stand_off {
+                Some(clothes) => {
+                    clothes.clear(&shape, pose, |node, _| transforms.get(node).ok().copied())
+                }
+                None => pose,
+            };
+            let place = pose.transform(&shape, hip.rig);
+            // Loose cloth keeps off the hilt where it hangs now
+            // (`weapon_capsules`).
+            if let Some((_, belt)) = &mut wield.belt {
+                *belt = place;
+            }
             if let Ok(mut transform) = transforms.get_mut(wield.root) {
-                *transform = pose.transform(&shape, hip.rig);
+                *transform = place;
             }
         }
     }
@@ -3353,6 +3575,10 @@ pub fn view_probes() -> sim::probe::Checks {
         thrown_saber_returning_to_belt_stays_on_pelvis(),
     ));
     checks.push((
+        "loose cloth keeps off both ends of a staff",
+        cloth_keeps_off_a_staff(),
+    ));
+    checks.push((
         "a saber with no model goes dark and gives its blade back",
         lost_saber_goes_dark_and_gives_its_blade_back(),
     ));
@@ -3456,7 +3682,7 @@ fn emitter_mouth_probe() -> Result<String, String> {
 
 /// A made-up node of a probe's model, without children.
 #[cfg(feature = "probes")]
-fn probe_node(
+pub(crate) fn probe_node(
     name: &str,
     position: [f32; 3],
     mesh: Option<fmt_odyssey::mdl::Mesh>,
@@ -3480,7 +3706,7 @@ fn probe_node(
 /// A made-up mesh of `texture` with a blade box 0.8 long running up from
 /// its node, a saber mesh when `saber`, and no self-illumination.
 #[cfg(feature = "probes")]
-fn probe_mesh(texture: &str, saber: bool) -> fmt_odyssey::mdl::Mesh {
+pub(crate) fn probe_mesh(texture: &str, saber: bool) -> fmt_odyssey::mdl::Mesh {
     fmt_odyssey::mdl::Mesh {
         bounds: [-0.01, -0.01, 0.0, 0.01, 0.01, 0.8],
         textures: [texture.into(), "".into(), "".into(), "".into()],
@@ -3509,7 +3735,7 @@ fn probe_mesh(texture: &str, saber: bool) -> fmt_odyssey::mdl::Mesh {
 
 /// A probe's model of `root`, named as it.
 #[cfg(feature = "probes")]
-fn probe_model(root: fmt_odyssey::mdl::Node) -> fmt_odyssey::mdl::Model {
+pub(crate) fn probe_model(root: fmt_odyssey::mdl::Node) -> fmt_odyssey::mdl::Model {
     fmt_odyssey::mdl::Model {
         name: root.name.clone(),
         classification: 0,
@@ -3849,6 +4075,58 @@ fn back_lays() -> Result<String, String> {
     )
 }
 
+/// Loose cloth keeps off a rod in each weapon (`Wielded::weapon_capsules`). The
+/// rod of a staff that is held at its middle reaches to both of its ends. The rod
+/// of a sword goes from its pommel to its tip. A blade that leaves a trail when it
+/// is swung changes nothing about that.
+#[cfg(feature = "probes")]
+fn cloth_keeps_off_a_staff() -> Result<String, String> {
+    use bevy::ecs::system::SystemState;
+
+    let mut world = World::new();
+    let [root, hand] = [(); 2].map(|()| world.spawn(Transform::IDENTITY).id());
+    let mut state = SystemState::<Commands>::new(&mut world);
+    let sheet = Sheet::dev_jedi();
+    let hands = Hands {
+        held: [Some((hand, Transform::IDENTITY)), None],
+        ..Hands::default()
+    };
+    let mut rod_of = |low: f32, high: f32, blades: Vec<usize>| -> Result<[f32; 2], String> {
+        let points = (0..=100).flat_map(|step| {
+            let along = low + (high - low) * step as f32 / 100.0;
+            [-0.01, 0.01].map(|side| Vec3::new(side, 0.0, along))
+        });
+        let armed = Armed {
+            root,
+            name: "weapon".into(),
+            follows: blades.clone(),
+            ends: blades.iter().map(|_| (Vec3::ZERO, Vec3::Z)).collect(),
+            blades,
+            gun: None,
+            power: None,
+            lay: [Transform::IDENTITY; 2],
+            stow: None,
+            outline: points.collect(),
+            shape: None,
+        };
+        let commands = &mut state.get_mut(&mut world).map_err(|why| why.to_string())?;
+        let wielded = Wielded::new(&sheet, [Some(armed), None], &hands, commands);
+        match wielded.weapon_capsules().as_slice() {
+            [(_, [a, b], radius)] => Ok([a.z - radius, b.z + radius]),
+            other => Err(format!("{} rods in one weapon", other.len())),
+        }
+    };
+    let staff = rod_of(-0.9, 0.9, Vec::new())?;
+    let sword = rod_of(-0.14, 0.85, Vec::new())?;
+    let trail = rod_of(-0.14, 0.85, vec![0])?;
+    let near =
+        |got: [f32; 2], want: [f32; 2]| (0..2).all(|end| (got[end] - want[end]).abs() < 1e-3);
+    sim::probe::check(
+        near(staff, [-0.9, 0.9]) && near(sword, [-0.14, 0.85]) && near(trail, [-0.14, 0.85]),
+        format!("staff {staff:?}, sword {sword:?}, sword with a trail {trail:?}"),
+    )
+}
+
 /// Every colour crystal of `upcrystals.2da`, K1's and TSL's: each
 /// lightsaber template it makes (short, long, double) draws its blades in
 /// the colour of its hilt's blade texture, with KOTOR's hilt and with a JA
@@ -3944,8 +4222,10 @@ fn crystal_blades_in(
             let ja = Arc::new(JaHilt {
                 sab: "probe".into(),
                 ir: ModelIr {
+                    id: 0,
                     meshes: Vec::new(),
                     folded: Vec::new(),
+                    face: None,
                     refusals: Vec::new(),
                     ..ir.clone()
                 },
@@ -4350,6 +4630,8 @@ impl ProbeHilt {
             power: None,
             lay: [Transform::IDENTITY; 2],
             stow: None,
+            outline: Arc::default(),
+            shape: None,
         };
         let mut queries = HiltQueries::new(&mut world);
         let wielded = {

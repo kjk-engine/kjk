@@ -571,7 +571,9 @@ fn texels(texture: &TextureIr, side: usize) -> Option<(usize, usize, Vec<[f32; 3
         Encoding::Rgba8 => (data.len() >= width * height * 4).then(|| data.clone())?,
         Encoding::Rgba16Float => asset_odyssey::lightmap::decode_rgba16f(data, width, height)?,
         Encoding::Bc1 | Encoding::Bc1Holes => dxt::decode(data, width, height, false)?,
-        Encoding::Bc3 => dxt::decode(data, width, height, true)?,
+        Encoding::Bc3 | Encoding::Bc5 | Encoding::Bc7 => {
+            asset_odyssey::texture::level_rgba(texture.encoding, data, width, height)?
+        }
     };
     let texels: Vec<[f32; 3]> = (rgba.as_chunks::<4>().0.iter())
         .take(width * height)
@@ -2786,6 +2788,8 @@ pub fn grid_key(loaded: &LoadedScene, game_key: &str, inputs: &LightInputs) -> s
             Encoding::Bc1Holes => 2,
             Encoding::Bc3 => 3,
             Encoding::Rgba16Float => 4,
+            Encoding::Bc5 => 5,
+            Encoding::Bc7 => 6,
         };
         h.update(&[enc]);
         h.update(&(tex.mips.len() as u64).to_le_bytes());

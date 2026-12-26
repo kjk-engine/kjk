@@ -190,6 +190,7 @@ pub fn model(glm: &Glm, gla: &Gla, skin: &BTreeMap<String, String>) -> ModelIr {
         affected_by_fog: false,
         refusals,
         folded: Vec::new(),
+        face: None,
     }
 }
 

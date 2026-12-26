@@ -1,0 +1,16 @@
+{
+  "name": "male_hat01",
+  "label": "Fedora",
+  "gender": "male",
+  "layer": "outer",
+  "slot": "head",
+  "source": "mpfb_user_data/clothes/fedora01/fedora01.mhclo",
+  "author": "Data Collection AB, Joel Palmius, Jonas Hauquier (MakeHuman)",
+  "licence": "CC0",
+  "tints": [
+    "felt"
+  ],
+  "chest_fit": "natural",
+  "refine": false,
+  "room": 0.006
+}

@@ -1,0 +1,47 @@
+{
+  "description": "Sample custom MakeHuman character recipe demonstrating macro sliders, fine .target.gz facial/body morphs (with automatic symmetric l-/r- expansion), and appearance overrides.",
+  "replace_defaults": true,
+  "characters": [
+    {
+      "prefix": "mpfbf",
+      "is_female": true,
+      "head_stem": "p_bastilah",
+      "body_stem": "p_bastilaba",
+      "body_tex_slot": "p_bastilaba01",
+      "macro": {
+        "gender": 0.0,
+        "age": 0.38,
+        "muscle": 0.56,
+        "weight": 0.40,
+        "proportions": 0.58,
+        "height": 0.55,
+        "cupsize": 0.45,
+        "firmness": 0.72,
+        "race": {
+          "caucasian": 0.45,
+          "asian": 0.45,
+          "african": 0.10
+        }
+      },
+      "targets": {
+        "nose/nose-width1-decr": 0.25,
+        "nose/nose-point-up": 0.20,
+        "cheek/cheek-bones-incr": 0.45,
+        "mouth/mouth-scale-horiz-incr": 0.18,
+        "chin/chin-prominent-incr": 0.22,
+        "eyes/eye-scale-incr": 0.15
+      },
+      "appearance": {
+        "skin": "skins/young_asian_female/young_asian_female.mhmat",
+        "eye_color": "green",
+        "hair": "hair/bob01/bob01.mhclo",
+        "eyebrows": "eyebrows/mindfront_eyebrows_04/mindfront_eyebrows_04.mhclo",
+        "eyelashes": "eyelashes/eyelashes02/eyelashes02.mhclo",
+        "skin_warmth": 1.04,
+        "skin_sss": 0.64,
+        "skin_oil_strength": 0.42,
+        "skin_micro_strength": 0.13
+      }
+    }
+  ]
+}

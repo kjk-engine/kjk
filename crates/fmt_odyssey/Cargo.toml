@@ -7,6 +7,9 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+# Decodes BC7 blocks for graphics cards that cannot read them, and for the
+# tools that look at a texture's pixels. It is pure Rust with no dependencies.
+bcdec_rs = "0.2.1"
 # The vanilla save reader (`save`). The Nintendo Switch versions compress
 # each file of a save with zlib.
 miniz_oxide.workspace = true

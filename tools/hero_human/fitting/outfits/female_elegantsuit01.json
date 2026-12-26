@@ -1,0 +1,15 @@
+{
+  "name": "female_elegantsuit01",
+  "label": "Blouse and skirt",
+  "gender": "female",
+  "layer": "middle",
+  "slot": "whole body",
+  "source": "mpfb_user_data/clothes/female_elegantsuit01/female_elegantsuit01.mhclo",
+  "author": "Data Collection AB, Joel Palmius, Jonas Hauquier (MakeHuman)",
+  "licence": "CC0",
+  "tints": [
+    "blouse",
+    "skirt"
+  ],
+  "chest_fit": "supported"
+}

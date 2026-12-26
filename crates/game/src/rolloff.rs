@@ -52,8 +52,9 @@ use crate::passes::LinearLegacyBlend;
 use crate::pipelines::Compiled;
 use crate::prepasses::{DeclarePrepassNeeds, DepthCoverage, Need, PrepassNeeds};
 use crate::render_options::{
-    CONTACT_SHADOWS_BIT, ENHANCED_BIT, LINEAR_MAIN_BIT, MODERN_WATER_BIT, PBR_BIT, RT_DIRECT_BIT,
-    RT_GI_BIT, RT_REFLECTIONS_BIT, SOFT_PARTICLES_BIT, SSR_BIT,
+    CHAR_DEBUG_MASK, CHAR_DEBUG_SHIFT, CHAR_SELF_SHADOW_BIT, CONTACT_SHADOWS_BIT, CharacterLookDev,
+    ENHANCED_BIT, LINEAR_MAIN_BIT, MODERN_WATER_BIT, PBR_BIT, RT_DIRECT_BIT, RT_GI_BIT,
+    RT_REFLECTIONS_BIT, SOFT_PARTICLES_BIT, SSR_BIT, STUDIO_IBL_BIT,
 };
 use crate::scene::AreaFogColor;
 use crate::ui_composite::{
@@ -240,6 +241,7 @@ impl Plugin for RollOffPlugin {
         crate::tone::load(app);
         load_internal_asset!(app, SHADER, "rolloff.wesl", crate::shader_checks::wesl);
         app.init_resource::<LightingMode>()
+            .init_resource::<CharacterLookDev>()
             .add_plugins((
                 ExtractComponentPlugin::<RollOff>::default(),
                 ExtractComponentPlugin::<DecodeBeforeBloom>::default(),
@@ -333,6 +335,7 @@ fn mark(
     visual: Option<Res<crate::visual_settings::VisualSettings>>,
     queries: Option<Res<crate::render_options::RayQueries>>,
     primary: crate::scene::PrimaryScene,
+    lookdev: Option<Res<CharacterLookDev>>,
     mut cameras: Query<MarkedCamera, SceneCamera>,
     mut needs: ResMut<PrepassNeeds>,
     mut commands: Commands,
@@ -343,7 +346,8 @@ fn mark(
     let rt_needs = traced
         && (rt_direct_active_for(*lighting, baked, traced, visual.rt_direct) || visual.rt_gi);
     let overdraw = crate::render_options::overdraw_debug() != 0;
-    let bloom_wanted = !overdraw && visual.bloom_strength > 0.0;
+    let studio_ibl = lookdev.as_ref().is_some_and(|l| l.studio_ibl);
+    let bloom_wanted = !overdraw && !studio_ibl && visual.bloom_strength > 0.0;
     let linear_upscaler = temporal.is_some_and(|t| {
         matches!(
             t.used,
@@ -452,6 +456,7 @@ fn tell_shader(
     visual: Option<Res<crate::visual_settings::VisualSettings>>,
     queries: Option<Res<crate::render_options::RayQueries>>,
     primary: crate::scene::PrimaryScene,
+    lookdev: Option<Res<CharacterLookDev>>,
     cameras: Query<&Msaa, SceneCamera>,
     area: Option<ResMut<AreaLights>>,
     mut buffers: ResMut<Assets<ShaderBuffer>>,
@@ -501,7 +506,34 @@ fn tell_shader(
         } else {
             0
         };
-        ENHANCED_BIT | linear | pbr | cs | water | ssr | soft | rt_direct | rt_gi | rt_refl
+        let shades_itself = lookdev.as_ref().is_some_and(|l| l.self_shadow);
+        crate::render_options::set_char_self_shadow(shades_itself);
+        let self_shadow = if shades_itself {
+            CHAR_SELF_SHADOW_BIT
+        } else {
+            0
+        };
+        let studio_ibl = if lookdev.as_ref().is_some_and(|l| l.studio_ibl) {
+            STUDIO_IBL_BIT
+        } else {
+            0
+        };
+        let char_debug = lookdev
+            .as_ref()
+            .map_or(0, |l| (l.debug_mode & CHAR_DEBUG_MASK) << CHAR_DEBUG_SHIFT);
+        ENHANCED_BIT
+            | linear
+            | pbr
+            | cs
+            | water
+            | ssr
+            | soft
+            | rt_direct
+            | rt_gi
+            | rt_refl
+            | self_shadow
+            | studio_ibl
+            | char_debug
     } else {
         0
     };

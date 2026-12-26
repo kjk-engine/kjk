@@ -122,8 +122,14 @@ fn install_hook(mut cache: ResMut<PipelineCache>) {
 /// Whether `descriptor` draws in the main opaque pass of a view that has the
 /// normal target, as Bevy queued it with one colour target.
 pub fn takes_target(descriptor: &RenderPipelineDescriptor) -> bool {
+    // Bevy's `StandardMaterial`, which the debug drawings use, puts `pbr_`
+    // before the label.
+    let label = descriptor
+        .label
+        .as_deref()
+        .map(|label| label.strip_prefix("pbr_").unwrap_or(label));
     let opaque = matches!(
-        descriptor.label.as_deref(),
+        label,
         Some("opaque_mesh_pipeline" | "alpha_to_coverage_mesh_pipeline")
     );
     let normal_prepass = (descriptor.vertex.shader_defs.iter())

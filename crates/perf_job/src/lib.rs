@@ -205,6 +205,7 @@ pub const LIVE_SETTINGS: &[&str] = &[
     "KJK_RT_REFLECTIONS",
     "KJK_OVERLAY_KEY",
     "KJK_AA",
+    "KJK_WEAPON_LEVEL",
 ];
 
 impl Job {

@@ -56,7 +56,7 @@ use kjk_game::lights::{
     GpuLight, LIGHT_COMBAT, LIGHT_DYNAMIC_ALL, LIGHT_SOURCE_ROOM_ANIMATED, TILE_COLS, TILE_COUNT,
     TILE_ROWS, animated_lamp_kind,
 };
-use kjk_game::material_maps::{MapParams, MaterialMaps};
+use kjk_game::material_maps::{MapParams, MaterialMaps, SurfaceKind};
 #[cfg(feature = "probes")]
 use kjk_game::render_options::{
     CONTACT_SHADOWS_BIT, ENHANCED_BIT, LINEAR_MAIN_BIT, MODERN_WATER_BIT, PBR_BIT, RT_DIRECT_BIT,
@@ -284,6 +284,7 @@ pub(crate) const SHADER: Handle<Shader> = crate::shaders::ODYSSEY.handle();
 const PREPASS_SHADER: Handle<Shader> = crate::shaders::ODYSSEY_PREPASS.handle();
 const DANGLY_SHADER: Handle<Shader> = crate::shaders::DANGLY.handle();
 const CLOTH_SHADER: Handle<Shader> = crate::shaders::CLOTH.handle();
+const SKIN_SHADER: Handle<Shader> = crate::shaders::SKIN.handle();
 /// A motion proxy's vertex stage outside the prepass: every vertex off the
 /// screen, so it draws nothing there (`motion_proxy`).
 const NOWHERE_SHADER: Handle<Shader> = crate::shaders::NOWHERE.handle();
@@ -477,6 +478,7 @@ impl Plugin for OdysseyMaterialPlugin {
         crate::shaders::ODYSSEY_PREPASS.load(app);
         crate::shaders::DANGLY.load(app);
         crate::shaders::CLOTH.load(app);
+        crate::shaders::SKIN.load(app);
         crate::shaders::NOWHERE.load(app);
         crate::shaders::NOWHERE_FRAGMENT.load(app);
         let _ = app
@@ -507,6 +509,13 @@ impl Plugin for OdysseyMaterialPlugin {
             .world_mut()
             .resource_mut::<Assets<ShaderBuffer>>()
             .insert(
+                &kjk_game::face_rig::wrinkles::FACE_WRINKLES,
+                kjk_game::face_rig::wrinkles::smooth_faces(),
+            );
+        let _ = app
+            .world_mut()
+            .resource_mut::<Assets<ShaderBuffer>>()
+            .insert(
                 &NO_PARTICLES,
                 kjk_game::shader_data::buffer_of(&[GpuParticle::default()]),
             );
@@ -520,6 +529,14 @@ impl Plugin for OdysseyMaterialPlugin {
         let _ = app.world_mut().resource_mut::<Assets<Image>>().insert(
             &kjk_game::water_spectrum::WATER_SPECTRUM,
             kjk_game::water_spectrum::load_or_build_ocean_spectrum_image(),
+        );
+        let _ = app.world_mut().resource_mut::<Assets<Image>>().insert(
+            &kjk_game::skin_micro::SKIN_MICRO,
+            kjk_game::skin_micro::load_or_build_skin_micro_image(),
+        );
+        let _ = app.world_mut().resource_mut::<Assets<Image>>().insert(
+            &kjk_game::fine_surface::FINE_SURFACE,
+            kjk_game::fine_surface::load_or_build(),
         );
         let _ = app.world_mut().resource_mut::<Assets<Image>>().insert(
             &kjk_game::water_sdf::WATER_FOAM,
@@ -687,7 +704,9 @@ pub struct OdysseyParams {
     /// lighting. It is 1 on everything but the effects that glow, such as
     /// a lightsaber's blade (`OdysseyMaterial::glowing`). y: how strongly
     /// a bump map bends the light. z: 1 when the particles' vertex colours
-    /// hold the room's light (`OdysseyMaterial::room_lit`), else 0.
+    /// hold the room's light (`OdysseyMaterial::room_lit`), else 0. w: 1 on
+    /// a sliced body's lining and on beams without a soft fade, and
+    /// `COVERAGE_KEPT` on hair whose texture keeps its coverage, else 0.
     pub glow: Vec4,
     /// In a look-dev build, the material's soft switches (`SOFT_SWITCHES`)
     /// as bits, which a wide variant tests (`lookdev::wide`). Written when
@@ -894,9 +913,15 @@ pub struct OdysseyBound {
     lookdev_texture_3: Handle<Image>,
 }
 
-/// What a material with a glow map, a height map or a paint coat binds
-/// besides `OdysseyBound` (`OdysseyMaterial::maps`). Its bindings are in
-/// the layout of such a material alone (`extended`).
+/// `OdysseyParams::glow`'s w on hair whose texture's smaller levels cover as
+/// much as its first (`MaterialMaps::keeps_coverage`). `hair_alpha` in
+/// `odyssey_hair_cut.wesl` reads it.
+pub const COVERAGE_KEPT: f32 = -1.0;
+
+/// What a material with a glow map, a height map, a paint coat or a surface
+/// kind of its own (`material_maps::SurfaceKind`) binds besides
+/// `OdysseyBound` (`OdysseyMaterial::maps`). Its bindings are in the layout
+/// of such a material alone (`extended`).
 #[derive(AsBindGroup)]
 pub struct MapsBound {
     #[uniform(32)]
@@ -907,6 +932,14 @@ pub struct MapsBound {
     height: Option<Handle<Image>>,
     #[texture(35)]
     height_aux: Option<Handle<Image>>,
+    #[texture(42)]
+    skin_detail: Handle<Image>,
+    #[texture(46)]
+    wrinkles: Option<Handle<Image>>,
+    #[storage(44, read_only)]
+    face_wrinkles: Handle<ShaderBuffer>,
+    #[texture(45, dimension = "2d_array")]
+    fine: Handle<Image>,
 }
 
 /// What a material of an area whose look file sets its fog or its rain
@@ -984,17 +1017,18 @@ fn extended(
 }
 
 /// `MapsBound`'s bindings, read by the fragment stage alone.
-fn maps_entries() -> [BindGroupLayoutEntry; 4] {
-    let texture = |binding| BindGroupLayoutEntry {
+fn maps_entries() -> [BindGroupLayoutEntry; 8] {
+    let picture = |binding, view_dimension| BindGroupLayoutEntry {
         binding,
         visibility: ShaderStages::FRAGMENT,
         ty: BindingType::Texture {
             sample_type: TextureSampleType::Float { filterable: true },
-            view_dimension: TextureViewDimension::D2,
+            view_dimension,
             multisampled: false,
         },
         count: None,
     };
+    let texture = |binding| picture(binding, TextureViewDimension::D2);
     [
         BindGroupLayoutEntry {
             binding: 32,
@@ -1009,6 +1043,19 @@ fn maps_entries() -> [BindGroupLayoutEntry; 4] {
         texture(33),
         texture(34),
         texture(35),
+        texture(42),
+        texture(46),
+        BindGroupLayoutEntry {
+            binding: 44,
+            visibility: ShaderStages::FRAGMENT,
+            ty: BindingType::Buffer {
+                ty: BufferBindingType::Storage { read_only: true },
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        },
+        picture(45, TextureViewDimension::D2Array),
     ]
 }
 
@@ -1139,9 +1186,14 @@ impl OdysseyMaterial {
         .into_iter()
         .flatten()
         .chain(maps.into_iter().flat_map(|maps| {
-            [&maps.emissive, &maps.height, &maps.height_aux]
-                .into_iter()
-                .flatten()
+            [
+                &maps.emissive,
+                &maps.height,
+                &maps.height_aux,
+                &maps.wrinkles,
+            ]
+            .into_iter()
+            .flatten()
         }))
         .any(|image| ids.contains(&image.id()))
     }
@@ -1199,6 +1251,10 @@ impl OdysseyMaterial {
             emissive: maps.emissive.clone(),
             height: maps.height.clone(),
             height_aux: maps.height_aux.clone(),
+            skin_detail: kjk_game::skin_micro::SKIN_MICRO,
+            wrinkles: maps.wrinkles.clone(),
+            face_wrinkles: kjk_game::face_rig::wrinkles::FACE_WRINKLES,
+            fine: kjk_game::fine_surface::FINE_SURFACE,
         })
     }
 
@@ -1590,13 +1646,21 @@ impl OdysseyMaterial {
         self
     }
 
-    /// Attaches a glow map, a height map or a paint coat
+    /// Attaches a glow map, a height map, a paint coat or a surface kind
     /// (`material_maps::MaterialMaps`). A material given none of them stays
     /// as it was.
     pub fn maps(mut self, maps: Option<MaterialMaps>) -> OdysseyMaterial {
         self.maps = maps
-            .filter(|maps| maps.emissive.is_some() || maps.height.is_some() || maps.coat)
+            .filter(|maps| {
+                maps.emissive.is_some()
+                    || maps.height.is_some()
+                    || maps.coat
+                    || maps.kind != SurfaceKind::Plain
+            })
             .map(Box::new);
+        if (self.maps.as_ref()).is_some_and(|m| m.keeps_coverage && m.kind == SurfaceKind::Hair) {
+            self.params.glow.w = COVERAGE_KEPT;
+        }
         self
     }
 
@@ -1885,7 +1949,8 @@ impl OdysseyMaterial {
     /// Marks this bare material as a procedural planar wound cross-section cap
     /// (`WOUND_CAP` in `odyssey.wesl`): `age_s` is elapsed seconds since cut
     /// (`< 0.0` for cold blade cuts), `kind` in `0=SaberFlesh, 1=SaberMetal,
-    /// 2=BladeFlesh, 3=BladeMetal`, `noise_lut` is the shared 256×256 dual-channel
+    /// 2=BladeFlesh, 3=BladeMetal, 4=SaberGarment, 5=BladeGarment`. A garment's
+    /// vertex alpha is 1 where it is metal and 0 where it is cloth. `noise_lut` is the shared 256×256 dual-channel
     /// 3D smooth noise LUT bound to `base_texture`.
     pub fn wound_cap(
         mut self,
@@ -1995,6 +2060,22 @@ impl OdysseyMaterial {
         self.params.flags & UNLIT != 0 && self.params.flags & (SHADOWED | PROBED | EVEN_LIGHT) == 0
     }
 
+    /// What the surface is made of. A particle is an ordinary surface.
+    pub fn kind(&self) -> SurfaceKind {
+        (self.maps.as_ref())
+            .filter(|_| self.particles.id() == NO_PARTICLES.id())
+            .map_or(SurfaceKind::Plain, |maps| maps.kind)
+    }
+
+    /// Whether it is living skin, which light goes into
+    /// (`MaterialLook::is_flesh`).
+    fn is_flesh(&self) -> bool {
+        self.kind() == SurfaceKind::Plain
+            && self.particles.id() == NO_PARTICLES.id()
+            && (self.maps.as_ref())
+                .is_some_and(|maps| maps.params.glow.z > 0.0 || maps.params.glow.w > 0.0)
+    }
+
     /// The fields of this material that affect render pipeline specialization.
     pub(crate) fn warmup_spec(&self) -> WarmupSpec {
         let particles = self.particles.id() != NO_PARTICLES.id();
@@ -2048,6 +2129,8 @@ impl OdysseyMaterial {
             weather: self.weather.is_some(),
             wet: self.weather.as_deref().is_some_and(WeatherParams::wets),
             slot_tint: self.slot_tint,
+            kind: self.kind(),
+            flesh: self.is_flesh(),
             room: !particles && flag(ROOM),
             unlit: !particles && flag(UNLIT),
         }
@@ -2151,13 +2234,22 @@ impl OdysseyMaterial {
             || spec.height_map
             || spec.packed_height
             || spec.paint_coat
+            || spec.kind != SurfaceKind::Plain
+            || spec.flesh
         {
+            let mut params = MapParams::default();
+            if spec.flesh {
+                params.glow.z = 1.0;
+            }
             mat.maps = Some(Box::new(MaterialMaps {
-                params: MapParams::default(),
+                params,
                 emissive: spec.emissive_map.then(Handle::default),
                 height: (spec.height_map || spec.packed_height).then(Handle::default),
                 height_aux: spec.packed_height.then(Handle::default),
+                wrinkles: None,
                 coat: spec.paint_coat,
+                kind: spec.kind,
+                keeps_coverage: false,
             }));
         }
         if spec.weather {
@@ -2176,9 +2268,15 @@ impl OdysseyMaterial {
     /// mask and whose texture has alpha at all. Its shadow tile is cut by
     /// the alpha too (`shadow_tiles`).
     pub fn alpha_is_coverage(&self) -> bool {
-        self.surface == Surface::OpaqueAlpha
+        (self.surface == Surface::OpaqueAlpha || self.is_cut_hair())
             && self.base.is_some()
             && self.params.flags & (OPAQUE_TEXTURE | ENVMAP | SPHERE_ENVMAP) == 0
+    }
+
+    /// Whether it is hair on cards (`SurfaceKind::Hair`) that its texture
+    /// cuts out.
+    pub fn is_cut_hair(&self) -> bool {
+        self.surface == Surface::Cutout && self.kind() == SurfaceKind::Hair
     }
 
     /// Whether a motion proxy stands for a mesh drawn with it: a blended
@@ -3642,6 +3740,10 @@ pub(crate) struct WarmupSpec {
     pub wet: bool,
     /// The material is tinted through its animated slot (`SLOT_TINT`).
     pub slot_tint: bool,
+    /// What the surface is made of (`SurfaceKind::def`).
+    pub kind: SurfaceKind,
+    /// The material is living skin (`OdysseyMaterial::is_flesh`).
+    pub flesh: bool,
     /// The material is a room's opaque surface (`ROOM`). It is always off
     /// for particles, because no pipeline of theirs reads the flag.
     pub room: bool,
@@ -3697,6 +3799,9 @@ impl WarmupSpec {
             paint_coat: false,
             weather: false,
             wet: false,
+            // Both are read from the maps (`OdysseyMaterial::kind`).
+            kind: SurfaceKind::Plain,
+            flesh: false,
             ..self
         }
     }
@@ -3736,7 +3841,9 @@ pub struct OdysseyKey {
     /// Phase 6 ReSTIR DI (`rt_direct`) is actively shading rooms (`kjk_game::render_options::rt_direct_in_shaders`).
     rt_direct: bool,
     /// Full-res RT shadow rays run in the pre-main compute pass (`shadow_rays.wesl`)
-    /// so opaque pipelines compile without `enable wgpu_ray_query;`.
+    /// so opaque pipelines compile without `enable wgpu_ray_query;`. Skin, eyes
+    /// and hair trace their own rays, because light reaches past the edge of
+    /// their lit side and that pass leaves out the lights behind a surface.
     compute_shadows: bool,
     /// Unlit static opaque room surface (`ROOM | UNLIT`), compiling out dynamic character lighting.
     room_unlit: bool,
@@ -3789,6 +3896,10 @@ pub struct OdysseyKey {
     /// Its tint is multiplied by its `ANIMATED` slot's colour
     /// (`OdysseyMaterial::slot_tint`, `SLOT_TINT`).
     slot_tint: bool,
+    /// What the surface is made of. An eye, the wet line, hair and a garment
+    /// with a fine surface each have a switch of their own
+    /// (`SurfaceKind::def`), so no other surface holds any of their code.
+    kind: SurfaceKind,
 }
 
 impl OdysseyKey {
@@ -3857,7 +3968,9 @@ impl OdysseyKey {
                 && !particles
                 && depth_write
                 && surface_blend.is_none()
-                && !material.on_top,
+                && !material.on_top
+                && matches!(material.kind(), SurfaceKind::Plain | SurfaceKind::Fine)
+                && !material.is_flesh(),
             room_unlit: material.params.flags & (ROOM | UNLIT) == (ROOM | UNLIT)
                 && !particles
                 && depth_write
@@ -3903,6 +4016,7 @@ impl OdysseyKey {
             weather: material.weather.is_some(),
             wet: enhanced && !particles && material.weather.as_deref().is_some_and(|w| w.wets()),
             slot_tint: material.slot_tint,
+            kind: material.kind(),
         }
     }
 
@@ -4063,6 +4177,8 @@ pub fn blend(surface: Surface) -> Option<BlendState> {
     }
 }
 
+/// Gives a mesh that moves in the vertex shader the shader for it. The answer
+/// is whether that shader reads the material. Skin (`skin.wesl`) does not.
 fn swayed(
     descriptor: &mut RenderPipelineDescriptor,
     layout: &MeshVertexBufferLayoutRef,
@@ -4071,6 +4187,9 @@ fn swayed(
         descriptor.vertex.shader = DANGLY_SHADER;
     } else if kjk_game::dangly::cloth_attribute(descriptor, layout)? {
         descriptor.vertex.shader = CLOTH_SHADER;
+    } else if kjk_game::skin_slopes::attributes(descriptor, layout)? {
+        descriptor.vertex.shader = SKIN_SHADER;
+        return Ok(false);
     } else {
         return Ok(false);
     }
@@ -4319,6 +4438,11 @@ impl Material for OdysseyMaterial {
                 if key.near_cut {
                     fragment.shader_defs.push("NEAR_CUT".into());
                 }
+                // Hair leaves out the same pixels here as in its main pass
+                // (`odyssey_hair_cut.wesl`). An eye and the wet line are cut nowhere.
+                if key.kind == SurfaceKind::Hair {
+                    fragment.shader_defs.extend(key.kind.def().map(Into::into));
+                }
                 if write_surface_id {
                     fragment.shader_defs.push("COMPUTE_SHADOW_RAYS".into());
                     fragment.targets[2] =
@@ -4468,6 +4592,7 @@ impl Material for OdysseyMaterial {
             if key.height_map {
                 fragment.shader_defs.push("HAS_HEIGHT_MAP".into());
             }
+            fragment.shader_defs.extend(key.kind.def().map(Into::into));
             if key.alpha_test {
                 fragment.shader_defs.push("ALPHA_TEST".into());
             }
@@ -4555,9 +4680,22 @@ impl Material for OdysseyMaterial {
             canonicalize_shader_defs(&mut fragment.shader_defs);
         }
         if let Some(depth) = descriptor.depth_stencil.as_mut() {
-            depth.depth_write_enabled = Some(key.depth_write && !key.on_top);
+            // Many cards of hair lie over one another. The prepass has written the
+            // nearest one's depth, cut the same way. The GPU can skip the cards
+            // behind it before it lights them only where this pass, which cuts
+            // hair too, writes no depth.
+            let drawn_before = key.kind == SurfaceKind::Hair
+                && mesh_key.contains(bevy::pbr::MeshPipelineKey::DEPTH_PREPASS);
+            depth.depth_write_enabled = Some(key.depth_write && !key.on_top && !drawn_before);
             if key.on_top {
                 depth.depth_compare = Some(CompareFunction::Always);
+            }
+            // The wet line lies a tenth of a millimetre over the eye. Some
+            // steps nearer to the camera keep the eye from showing through
+            // it at a distance (the depth is reversed, so nearer is more).
+            if key.kind == SurfaceKind::WetLine {
+                depth.bias.constant = 16;
+                depth.bias.slope_scale = 1.0;
             }
         }
         Ok(())

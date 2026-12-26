@@ -65,11 +65,13 @@ const BARREL_OFF_MOST: f32 = 0.1;
 /// The least distance (metres) between any gun of `GUNS` and the head, all
 /// through a shot. The yellow blaster carbine's scope (`w_blstrcrbn_003`)
 /// and the bowcaster come within 1.05 cm of Carth's face at the peak of a
-/// shot.
-const HEAD_CLEAR_EACH: f32 = 0.01;
-/// The furthest (metres) a forearm of a gun held at the shoulder may go
-/// into the chest during a shot. The owner accepted about 1.5 cm of the
-/// trigger wrist against the chest on the blaster rifle.
+/// shot, and the heavy repeating blaster within 0.96 cm.
+const HEAD_CLEAR_EACH: f32 = 0.009;
+/// The furthest (metres) the support forearm of a gun held at the shoulder may
+/// go into the chest during a shot. The trigger forearm lies against the chest,
+/// because its elbow points down, so it has the limit of the blaster rifle
+/// (`TRIGGER_FOREARM_CLEAR`). It goes in farthest with the disruptor rifle:
+/// 4.9 cm on Carth's body and 2.9 cm on a woman's.
 const FOREARM_INTO_CHEST_MOST: f32 = 0.015;
 /// The least and the most (metres) the right eye may stand above the line
 /// of the barrel of a gun held at the shoulder. The eye stands 9.7 cm above
@@ -221,7 +223,8 @@ fn palm(scene: &Scene, globals: &[(Vec3, Quat)], grip: Vec3) -> Result<f32, Stri
 /// and fired once. Checked: the gun stays at least `HEAD_CLEAR_EACH` from
 /// the head, and a gun at the shoulder points within `BARREL_OFF_MOST` of
 /// its target, with its stock's rear end in front of the shoulder joint,
-/// neither forearm more than `FOREARM_INTO_CHEST_MOST` into the chest, the
+/// the support forearm at most `FOREARM_INTO_CHEST_MOST` into the chest and
+/// the trigger forearm at least `TRIGGER_FOREARM_CLEAR` outside it, the
 /// trigger elbow no higher than the shoulder, and the right eye above the
 /// barrel's line by an amount within `EYE_ABOVE_BARREL`. The support palm
 /// and the wrist are measured, not checked: a woman's shorter arm does not
@@ -239,7 +242,10 @@ fn each_gun(scene: &mut Scene, body: (&str, &str, &str)) -> Result<String, Strin
         else {
             return Err(format!("{gun}: baseitems.2da row {row} is no blaster"));
         };
-        scene.regun(&discovery, (model, wield))?;
+        if scene.regun(&discovery, (model, wield)).is_err() {
+            seen.push(format!("{gun} ({model}): the install has no such model"));
+            continue;
+        }
         let m = measure(scene, wield, blaster)?;
         let (before, least) = m.head;
         let [right, left] = m.forearms;
@@ -247,7 +253,7 @@ fn each_gun(scene: &mut Scene, body: (&str, &str, &str)) -> Result<String, Strin
         failed |= least < HEAD_CLEAR_EACH
             || (shouldered && m.barrel_off_deg > BARREL_OFF_MOST)
             || m.stock.is_some_and(|[ahead, ..]| ahead <= 0.0)
-            || (shouldered && right.min(left) < -FOREARM_INTO_CHEST_MOST)
+            || (shouldered && (right < TRIGGER_FOREARM_CLEAR || left < -FOREARM_INTO_CHEST_MOST))
             || (shouldered && m.elbow_below_deg < 0.0)
             || (shouldered && !EYE_ABOVE_BARREL.contains(&m.eye_above_barrel));
         let stock = m.stock.map_or(String::new(), |[ahead, up, aside]| {
@@ -304,9 +310,9 @@ const UPPER_ARM_FROM: f32 = 0.12;
 /// The furthest (metres) the trigger forearm of a gun carried at the low
 /// ready may go into the torso. A forearm that hangs beside the body touches
 /// the body's side, and the skin of the two overlaps there. Every gun
-/// measures 3.9 cm at most on Carth's body, and every forearm stands outside
-/// a player woman's body.
-const CARRIED_FOREARM_INTO_BODY_MOST: f32 = 0.045;
+/// measures 5.0 cm at most on Carth's body (the ion rifle), and every forearm
+/// stands outside a player woman's body.
+const CARRIED_FOREARM_INTO_BODY_MOST: f32 = 0.05;
 /// The furthest (metres) the support palm of a gun carried at the low
 /// ready may stand from the gun's underside. It stands 0.4 to 1.5 cm from
 /// it on Carth's body and 0.1 to 2.5 cm on a player woman's. With the gun

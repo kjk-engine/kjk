@@ -17,12 +17,13 @@ use crate::state::EditorState;
 pub(crate) struct Stage<'w, 's> {
     pub(crate) cameras: Query<'w, 's, (&'static Camera, &'static GlobalTransform), With<FlyCamera>>,
     pub(crate) character: Option<ResMut<'w, CharacterState>>,
-    commands: Commands<'w, 's>,
+    pub(crate) commands: Commands<'w, 's>,
     lighting: Option<ResMut<'w, LightingMode>>,
-    scenes: Option<ResMut<'w, ActiveScenes>>,
-    models: Query<'w, 's, (Entity, &'static SceneModel)>,
-    transforms: Query<'w, 's, &'static mut Transform>,
+    pub(crate) scenes: Option<ResMut<'w, ActiveScenes>>,
+    pub(crate) models: Query<'w, 's, (Entity, &'static SceneModel)>,
+    pub(crate) transforms: Query<'w, 's, &'static mut Transform>,
     images: ResMut<'w, Assets<Image>>,
+    pub(crate) films: Option<ResMut<'w, crate::film::Films>>,
 }
 
 impl Stage<'_, '_> {
@@ -53,9 +54,17 @@ impl Stage<'_, '_> {
         )
     }
 
-    /// Whether Studio still has to read files or the character again.
+    /// Whether the clothes of the character still have to move, so that the
+    /// next command has to wait for the end of the frame.
+    pub(crate) fn cloth_waits(&self) -> bool {
+        (self.character.as_deref()).is_some_and(|cs| cs.creator.cloth_waits())
+    }
+
+    /// Whether Studio still has to read files or the character again, or to
+    /// move the character's clothes.
     pub(crate) fn reloads(&self, state: &EditorState) -> bool {
         state.manual_reload_requested
+            || self.cloth_waits()
             || (self.character.as_deref()).is_some_and(|cs| cs.pending_reload.is_some())
     }
 }

@@ -590,5 +590,81 @@ Only `kjk-studio character` has these commands.
 - `physics impulse spin|hop|shake` (view): Moves the character once, so that the cloth swings.
 - `debug off|wireframe|bones|dangly|capsules` (view): Shows the wireframe, the bones, the cloth or the collision capsules. `off` hides them.
 - `debug channel albedo|normal|roughness|metalness|cavity|coat` (view): Shows one channel of the picture.
+- `camera fov <degrees>` (view): Sets how wide the camera sees, from 12 to 90 degrees.
+- `light_set <name>` (view): Picks a set of lights.
+- `light_set load <file...>` (view): Reads sets of lights from a file.
+- `lod high|med|low|auto` (view): Picks the detail level of the character.
+- `character lod high|med|low|auto` (view): Does the same as `lod`.
+- `repro` (reads): Answers one line that describes the character, the camera and the light.
+- `repro copy` (reads): Does the same as `repro`.
+- `repro apply <line...>` (view): Shows what a line of `repro` describes.
+- `shot triptych [<picture...>]` (view): Takes a picture of the character from 3 angles. It takes a file of the link folder that ends in .png and a size, both optional.
+- `film <job>` (view): Makes a film from a job, which is a JSON file of the link folder. The commands of the job cannot write files.
+- `clip reel [<which>]` (view): Plays a row of animations. It takes `action`, `move`, `saber`, `emote`, `next`, `prev` or `stop`.
+- `face control|emotion <name> [<amount...>]` (view): Moves one control of the face or shows an emotion, with a strength from 0 to 1 and a time in seconds.
+- `face clear|run` (view): Lets go of the face, or lets its clock run again.
+- `face look <where...>` (view): Turns the eyes to `viewer`, to a point or to nothing with `off`. A last number says how much of the way the head turns.
+- `face step <seconds>` (view): Stops the clock of the face and moves it on by hand.
+- `face take <file>` (view): Plays a performance, which is a JSON file of the link folder. `off` stops it.
+- `face life on|off` (view): Turns the small movements of a living face on or off.
+- `face blink|saccades|lids <amount>` (view): Changes how strong a small movement of the face is.
+- `face list|status|help` (reads): Answers the names of the controls and emotions, what the face does, or the forms of the command.
+- `debug diffuse|specular|skin_mask|roughness|cavity|tangent_rejected|final_normal|clay|shadows` (view): Shows one part of the shading.
+- `debug self_shadow|studio_ibl on|off` (view): Turns the shadows of the character on itself or the light of the studio around it on or off.
+- `char controls` (reads): Writes the settings of the older character builder to char_controls.json.
+- `char preset <name>` (edit): Picks a preset of the older character builder.
+- `char set <setting> <value>` (edit): Changes a setting of the older character builder.
+- `char mhr <file>` (edit): Picks the file with the body shapes for `char export`.
+- `char equip <kind> [<hair>]` (edit): Picks a robe, armor or nothing for `char export`.
+- `char export <folder> [<file>]` (disk): Writes the character of the older builder as a mod into a folder.
+- `mpfb status` (reads): Answers the state of the body builder.
+- `mpfb set|target|skin|style <name> <value>` (edit): Changes a value of the body, its skin or its style.
+- `mpfb underwear athletic|none [<color>]` (edit): Changes the underwear.
+- `mpfb chest_fit natural|supported|compressed` (edit): Changes how the clothes hold the chest.
+- `mpfb physics <how> [<values...>]` (view): Changes how the soft parts of the body move.
+- `mpfb apply|bake` (disk): Builds the body with Blender and writes it into the mod. `bake` also makes the detail levels.
+- `mpfb reset` (edit): Puts the body back to its first state.
+- `mpfb save <file>` (disk): Writes the values of the body to a file.
+- `mpfb load <file>` (edit): Reads the values of the body from a file.
+- `character sliders [face|body]` (reads): Lists the sliders with their values.
+- `character slider <id>` (reads): Answers the value of a slider.
+- `character slider <id> <value>` (edit): Moves a slider.
+- `character beyond on|off` (view): Lets the sliders go beyond natural values, or not.
+- `character reset <what...>` (edit): Resets `all`, `shape`, `look`, `skin`, `face`, `body` or a group of sliders.
+- `character shape <face> <weight>` (edit): Mixes a finished face into the character.
+- `character region <region> <face> <weight>` (edit): Mixes a finished face into one region.
+- `character region <region> reset` (edit): Lets a region follow the whole face again.
+- `character preset <id>` (edit): Picks a finished character.
+- `character random <seed> [<how...>]` (edit): Makes a random face or body. It takes a strength and `face` or `body`.
+- `character lock <group...> on|off` (view): Keeps a group of sliders as it is when a random character is made.
+- `character hair|beard <style>` (edit): Picks a style of hair or beard. `none` takes it away.
+- `character eye|brow|lash <picture>` (edit): Picks a picture for the eyes, the brows or the lashes.
+- `character underwear charcoal|navy|burgundy|olive|sand` (edit): Picks the colour of the underwear.
+- `character fit supported|natural|compressed` (edit): Changes how the underwear holds the chest.
+- `character color <part> <color...>` (edit): Paints a part with a colour name or 3 numbers.
+- `character key <part> <key> <values...>` (edit): Changes a material key of a part. `reset` takes the change away.
+- `character tone <color...>` (edit): Changes the tone of the skin with a colour name or 3 numbers.
+- `character pores <depth>` (edit): Changes how deep the pores are, from 0 to 1.5.
+- `character layer <name> <amount> [<color...>]` (edit): Changes a layer of the skin, such as freckles. `off` takes it away.
+- `character base <skin>` (edit): Picks a finished skin, or `plain`.
+- `character undo|redo|new` (edit): Takes back the last change, makes it again, or starts a new character.
+- `character gender female|male` (edit): Shows the woman or the man.
+- `character save <id> [<name...>]` (disk): Writes the character to a file of the open mod.
+- `character load <character...>` (edit): Reads a character of the open mod by its id, or a file.
+- `character list|looks|times|clothes` (reads): Lists the saved characters, the styles, how long the last changes took, or the clothes.
+- `character clothes check` (view): Measures whether the body shows through the clothes.
+- `character bake <id> [<names...>]` (disk): Writes the models and textures of the character into the open mod.
+- `character viseme <shape>` (view): Holds the mouth in a shape from 0 to 15. `off` lets go of it.
+- `character camera face|eyes|mouth|profile|bust|full` (view): Moves the camera to a part of the character.
+- `character wear <clothes>` (edit): Puts clothes on the character.
+- `character undress [<clothes>]` (edit): Takes off the clothes or the hat.
+- `character hat <hat>` (edit): Puts a hat on the character. `none` takes it off.
+- `character equip <slot> <model>` (edit): Puts a model into a slot. `none` takes it out.
+- `character tint <clothes> <part> <color...>` (edit): Paints a part of the clothes. `reset` takes the paint away.
+- `character outfit <outfit>` (edit): Puts on a full outfit. `none` takes it off.
+- `character outfit random <seed>` (edit): Puts on a random outfit.
+- `character soft <how...>` (view): Changes how the soft parts of the body move.
+- `character cloth <how...>` (view): Turns the loose cloth `on` or `off`, or takes `live`, `freeze`, `reset`, `step`, `guide` or `status`.
+- `character panel face|body|skin|hair|style|clothes|expression` (view): Opens a part of the creator window.
 
 <!-- end of commands -->

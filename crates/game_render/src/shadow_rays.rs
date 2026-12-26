@@ -764,7 +764,10 @@ fn pass(
     res: Option<ResMut<ShadowRaysResources>>,
     structures: Option<Res<RayStructures>>,
     rt_gi: Option<Res<RtGiResources>>,
-    shader_buffers: Res<RenderAssets<GpuShaderBuffer>>,
+    (shader_buffers, tile_jobs): (
+        Res<RenderAssets<GpuShaderBuffer>>,
+        Option<Res<crate::shadow_tiles::TileJobs>>,
+    ),
     view_uniforms: Res<ViewUniforms>,
     frame: Res<FrameCount>,
     compiled: Res<kjk_game::pipelines::Compiled>,
@@ -874,7 +877,12 @@ fn pass(
     write_words(
         &mut params,
         &mut at,
-        [depth_size.width, depth_size.height, 0, 0],
+        [
+            depth_size.width,
+            depth_size.height,
+            tile_jobs.map_or(0, |jobs| jobs.haired()),
+            0,
+        ],
     );
     write_words(
         &mut params,

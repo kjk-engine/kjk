@@ -93,6 +93,7 @@ use vfs::Game;
 use vfs::resolver::Resolver;
 
 use crate::area_data::AreaData;
+use crate::arrival::{Cargo, Coming, Room};
 use crate::left_scenes::Left;
 use crate::lifecycle::Installer;
 use crate::model_spawn::{Batch, ModelsParam, RenderHub, SpawnModels};
@@ -316,6 +317,8 @@ struct Ready {
     arms: Arms,
     blades: Vec<BladeSpec>,
     textures: BTreeMap<String, TextureIr>,
+    /// What goes to the graphics card before the frame that shows it.
+    cargo: Cargo,
     notes: Vec<String>,
     ms: f64,
 }
@@ -349,7 +352,7 @@ struct Loading {
     template: String,
     tick: u64,
     since: Instant,
-    task: Task<Result<Ready, String>>,
+    coming: Coming<Ready>,
 }
 
 /// What is made in play for one scene.
@@ -375,7 +378,7 @@ pub struct InScene {
     /// snapshot, the bodies loading (with their guise), and those the scene
     /// has by character and guise (`None`: not drawn; not tried again).
     worn: BTreeMap<SimId, Guise>,
-    guises_loading: BTreeMap<SimId, (Guise, Task<Result<Ready, String>>)>,
+    guises_loading: BTreeMap<SimId, (Guise, Coming<Ready>)>,
     guises: BTreeMap<(SimId, Guise), Option<Guised>>,
     /// For `play_view`, since its last frame.
     pub arrived: Vec<Arrival>,
@@ -569,7 +572,7 @@ impl Made {
                 .as_ref()
                 .map_err(Clone::clone)?;
             let mut models = Vec::new();
-            let view = {
+            let mut view = {
                 let mut load = module.load.lock().map_err(|_| "a module's load lock")?;
                 let noted = load.noted();
                 place(&mut load, (resolver, installer.game), &mut models)?
@@ -596,7 +599,22 @@ impl Made {
                     .iter()
                     .map(|texture| format!("{name}: no texture {texture}")),
             );
+            let clips = &view.clips;
+            view.clips.matched = crate::clips_ahead::Matched::of(
+                (&models, view.body),
+                &clips.acted,
+                &[
+                    &clips.pause,
+                    &clips.walk,
+                    &clips.run,
+                    &clips.die,
+                    &clips.dead,
+                    &clips.getup,
+                ],
+                &view.head_rigid,
+            );
             Ok(Ready {
+                cargo: Cargo::packed(&models, &textures),
                 models,
                 view,
                 arms,
@@ -838,32 +856,7 @@ impl Made {
         }
         spawner.animate();
         drop(spawner);
-        let fx_keep: std::collections::HashSet<String> = scene
-            .own_fx
-            .iter()
-            .flat_map(|own| crate::model_fx::texture_names((&own.fx, &own.chunks)))
-            .cloned()
-            .collect();
-        for (name, mut texture) in prop.textures {
-            let keep = fx_keep.contains(name.as_str());
-            if !keep {
-                crate::viewer::strip_texture_pixels(&mut texture);
-            }
-            // N7: If an area mesh previously inserted and stripped this texture
-            // name, replace the stripped entry when a runtime prop emitter
-            // needs its live pixels.
-            match scene.textures.entry(name) {
-                std::collections::btree_map::Entry::Vacant(slot) => {
-                    slot.insert(texture);
-                }
-                std::collections::btree_map::Entry::Occupied(mut slot)
-                    if keep && slot.get().mips.is_empty() && slot.get().faces.is_empty() =>
-                {
-                    slot.insert(texture);
-                }
-                std::collections::btree_map::Entry::Occupied(_) => {}
-            }
-        }
+        crate::arrival::keep_drawn(scene, prop.textures);
         (roots[0], first..scene.models.len())
     }
 
@@ -1066,27 +1059,30 @@ fn track_with(
                 template: template.to_string(),
                 tick: snapshot.tick,
                 since: Instant::now(),
-                task,
+                coming: Coming::new(task),
             };
             made.here.loading.insert(index, loading);
         }
     }
     // Those read spawn once the scene has its root.
     let root = roots.iter().next();
-    let done: Vec<(u32, Entity)> = made
-        .here
-        .loading
-        .iter()
-        .filter(|(_, loading)| loading.task.is_finished())
-        .filter_map(|(&index, _)| Some((index, root?)))
-        .collect();
-    for (index, root) in done {
+    let mut room = Room::default();
+    let mut done = Vec::new();
+    if let Some(root) = root {
+        for (&index, loading) in &mut made.here.loading {
+            let read = loading.coming.poll(|ready| {
+                let stores = models.stores();
+                (ready.cargo).hand(&ready.textures, &scene.images, stores, &mut room)
+            });
+            if let Some(read) = read {
+                done.push((index, root, read));
+            }
+        }
+    }
+    for (index, root, read) in done {
         let (Some(loading), Some(&(entity, _))) =
             (made.here.loading.remove(&index), present_at(&index))
         else {
-            continue;
-        };
-        let Some(read) = block_on(poll_once(loading.task)) else {
             continue;
         };
         let started = Instant::now();
@@ -1163,7 +1159,7 @@ fn track_with(
             made,
             (snapshot, &objects, level, &hidden),
             (scene, root, hold),
-            (&mut lives, &mut *models, &mut commands),
+            (&mut lives, &mut *models, &mut commands, &mut room),
         );
     }
     made.load_stealth_texture(level);
@@ -1254,6 +1250,7 @@ fn spawned(
         arms,
         blades,
         textures,
+        mut cargo,
         ..
     } = ready;
     // Its indices from among its own models to the scene's.
@@ -1275,8 +1272,10 @@ fn spawned(
     let added = &scene.models[first..];
     let batch = Batch {
         bakes: true,
+        arrived: cargo.is_ahead(),
         ..Batch::default()
     };
+    cargo.unpack(&scene.images);
     let mut spawner = spawning.spawner((&textures, Some(&scene.images)), scene.area_light(), batch);
     let (mut roots, mut nodes) = (Vec::new(), Vec::new());
     for (n, placed) in added.iter().enumerate() {
@@ -1295,31 +1294,9 @@ fn spawned(
     let body = roots[view.body - first];
     spawner.animate();
     drop(spawner);
-    let fx_keep: std::collections::HashSet<String> = scene
-        .own_fx
-        .iter()
-        .flat_map(|own| crate::model_fx::texture_names((&own.fx, &own.chunks)))
-        .cloned()
-        .collect();
-    for (name, mut texture) in textures {
-        let keep = fx_keep.contains(name.as_str());
-        if !keep {
-            crate::viewer::strip_texture_pixels(&mut texture);
-        }
-        // N7: Replace a previously stripped entry if a runtime creature's
-        // emitter/effect now needs its live pixels.
-        match scene.textures.entry(name) {
-            std::collections::btree_map::Entry::Vacant(slot) => {
-                slot.insert(texture);
-            }
-            std::collections::btree_map::Entry::Occupied(mut slot)
-                if keep && slot.get().mips.is_empty() && slot.get().faces.is_empty() =>
-            {
-                slot.insert(texture);
-            }
-            std::collections::btree_map::Entry::Occupied(_) => {}
-        }
-    }
+    cargo.repack(&scene.images);
+    crate::arrival::keep_drawn(scene, textures);
+    crate::arrival::let_go(cargo);
     (view, arms, body, first..scene.models.len())
 }
 
@@ -1516,7 +1493,12 @@ fn track_disguises(
         crate::headgear::Hidden,
     ),
     (scene, root, hold): (&mut LoadedScene, Entity, Hold),
-    (lives, models, commands): (&mut LiveBlades, &mut dyn SpawnModels, &mut Commands),
+    (lives, models, commands, room): (
+        &mut LiveBlades,
+        &mut dyn SpawnModels,
+        &mut Commands,
+        &mut Room,
+    ),
 ) {
     // The alignment each creature's own body was dressed for.
     let views = &scene.creature_views;
@@ -1580,21 +1562,22 @@ fn track_disguises(
             && !made.here.guises_loading.contains_key(&id)
         {
             let task = made.load_guise(guise.clone(), level);
-            made.here.guises_loading.insert(id, (guise.clone(), task));
+            let coming = Coming::new(task);
+            made.here.guises_loading.insert(id, (guise.clone(), coming));
         }
     }
-    let done: Vec<SimId> = made
-        .here
-        .guises_loading
-        .iter()
-        .filter(|(_, (_, task))| task.is_finished())
-        .map(|(&id, _)| id)
-        .collect();
-    for id in done {
-        let Some((guise, task)) = made.here.guises_loading.remove(&id) else {
-            continue;
-        };
-        let Some(read) = block_on(poll_once(task)) else {
+    let mut done = Vec::new();
+    for (&id, (_, coming)) in &mut made.here.guises_loading {
+        let read = coming.poll(|ready| {
+            let stores = models.stores();
+            (ready.cargo).hand(&ready.textures, &scene.images, stores, room)
+        });
+        if let Some(read) = read {
+            done.push((id, read));
+        }
+    }
+    for (id, read) in done {
+        let Some((guise, _)) = made.here.guises_loading.remove(&id) else {
             continue;
         };
         let (guised, drawn) = match read {

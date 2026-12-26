@@ -19,6 +19,7 @@ use std::sync::Arc;
 
 use asset_odyssey::model::ModelIr;
 use bevy::prelude::*;
+use bevy::tasks::ComputeTaskPool;
 use collision::{Contents, UNIT};
 use ragdoll::{Frame, Group, Material, Muscles, Side, SlicePlane, Solid, Template};
 use sim::combat::fighter::{Location, Outcome};
@@ -38,6 +39,9 @@ const GATHER: [f32; 3] = [5.0, 6.0, 3.0];
 /// A falling island takes in the faces around it again once its root has
 /// moved this far (metres) from where they were last taken in.
 const REGATHER: f32 = 2.5;
+/// How many brushes of the level one thread works out the faces of. The first
+/// body that falls in a place needs those of several hundred brushes.
+const BRUSHES_ALONE: usize = 64;
 /// A death animation of unknown length is taken to last this long (ms).
 const DEATH_MS: f64 = 1500.0;
 /// A joint this close to its part's node (metres) is at it.
@@ -506,6 +510,55 @@ pub fn part_subtree_mask(template: &Template, root_part: usize, severable: &[boo
     mask
 }
 
+/// Maps every skeleton node `0..rest.len()` to whether it belongs to the
+/// allowed subtree of a scoped (`part_mask`) limb/head cut.
+pub fn classify_scoped_nodes(doll: &Doll, part_mask: &[bool]) -> Vec<bool> {
+    let n = doll.rest.len();
+    let mut part_by_node: Vec<Option<usize>> = vec![None; n];
+    for (pi, part) in doll.template.parts.iter().enumerate() {
+        if part.node < n {
+            part_by_node[part.node] = Some(pi);
+        }
+    }
+    for rider in &doll.template.riders {
+        if rider.node < n && part_by_node[rider.node].is_none() {
+            part_by_node[rider.node] = Some(rider.part);
+        }
+    }
+    let mut in_scope: Vec<bool> = (0..n)
+        .map(|node| {
+            let mut cur = Some(node);
+            while let Some(ni) = cur {
+                if let Some(pi) = part_by_node[ni] {
+                    return part_mask.get(pi).copied().unwrap_or(false);
+                }
+                cur = doll.rest[ni].0;
+            }
+            false
+        })
+        .collect();
+    // For integrated-head models (Type A: `torsoupr_g` -> `neck_g` -> `head_g`),
+    // include intermediate non-part neck bones directly above a scoped `Head`
+    // part so neck-level decapitations slice cleanly without pinching. Note
+    // that `ragdoll::slice::node_drivers` still places `neck_g` on `Side::Neg` (inherited
+    // from `chest`), so neck vertices above the cut plane are rebound onto
+    // `head_g` by `filter_skin_for_side`, while sibling children of `neck_g`
+    // (e.g. hood/hair bones) stay out of scope.
+    for (pi, part) in doll.template.parts.iter().enumerate() {
+        if part_mask.get(pi).copied().unwrap_or(false) && part.group == Group::Head {
+            let mut cur = doll.rest.get(part.node).and_then(|r| r.0);
+            while let Some(ni) = cur {
+                if part_by_node[ni].is_some() {
+                    break;
+                }
+                in_scope[ni] = true;
+                cur = doll.rest[ni].0;
+            }
+        }
+    }
+    in_scope
+}
+
 /// World-space proximal joint anchor, distal bone axis, bone length, and
 /// conservative cross-sectional radius of `part` at `place`.
 pub fn blade_part_frame(part: &ragdoll::Part, place: Frame) -> Option<(Vec3, Vec3, f32, f32)> {
@@ -940,7 +993,7 @@ pub fn model_space(rest: &Rest, mut local: impl FnMut(usize, Frame, Frame) -> Fr
 
 /// Where each part of `template` is when the body's root is at `root` and
 /// its nodes at `pose` (model space).
-fn parts_at(template: &Template, root: Frame, pose: &[Frame]) -> Vec<Frame> {
+pub(crate) fn parts_at(template: &Template, root: Frame, pose: &[Frame]) -> Vec<Frame> {
     template
         .parts
         .iter()
@@ -1011,6 +1064,31 @@ pub(crate) fn fitted(
     fit: impl FnOnce(&ragdoll::Skeleton) -> Result<Template, String>,
 ) -> Result<Template, String> {
     loose_wear::skin::fitted(ir, rest, fit)
+}
+
+/// The doll `fit` makes of body model `ir` (rest pose `rest`).
+fn doll_of(
+    ir: &ModelIr,
+    rest: &Rest,
+    fit: impl FnOnce(&ragdoll::Skeleton) -> Result<Template, String>,
+) -> Option<Arc<Doll>> {
+    match fitted(ir, rest, fit) {
+        Ok(template) => Some(Arc::new(Doll {
+            template: Arc::new(template),
+            rest: Arc::from(rest),
+        })),
+        Err(why) => {
+            warn!("{}: no ragdoll ({why})", ir.name);
+            None
+        }
+    }
+}
+
+/// The doll of the humanoid body `ir`, by KOTOR's humanoid plan.
+pub(crate) fn humanoid_doll(ir: &ModelIr, rest: &Rest) -> Option<Arc<Doll>> {
+    doll_of(ir, rest, |skeleton| {
+        Template::fit(&ragdoll::humanoid::PLAN, skeleton)
+    })
 }
 
 /// Body model `ir`'s nodes and the vertices of its skin, in its rest pose
@@ -1190,8 +1268,9 @@ impl Ragdolls {
 
     /// A humanoid body's doll, by KOTOR's humanoid plan, fitted once per model.
     pub fn humanoid(&mut self, rig: &BodyRig) -> Option<Arc<Doll>> {
-        self.doll(rig.model(), &rig.rest, "humanoid", |skeleton| {
-            Template::fit(&ragdoll::humanoid::PLAN, skeleton)
+        let ir = rig.model();
+        self.doll(ir, "humanoid", || {
+            crate::body_ahead::doll(ir).or_else(|| humanoid_doll(ir, &rig.rest))
         })
     }
 
@@ -1202,30 +1281,20 @@ impl Ragdolls {
             Material::Flesh => "flesh",
             Material::Metal => "metal",
         };
-        self.doll(ir, &rest, kind, |skeleton| {
-            Template::auto(skeleton, material)
+        self.doll(ir, kind, || {
+            doll_of(ir, &rest, |skeleton| Template::auto(skeleton, material))
         })
     }
 
     fn doll(
         &mut self,
         ir: &ModelIr,
-        rest: &Rest,
         kind: &'static str,
-        fit: impl FnOnce(&ragdoll::Skeleton) -> Result<Template, String>,
+        fit: impl FnOnce() -> Option<Arc<Doll>>,
     ) -> Option<Arc<Doll>> {
         self.dolls
             .entry((ir.name.to_ascii_lowercase(), kind))
-            .or_insert_with(|| match fitted(ir, rest, fit) {
-                Ok(template) => Some(Arc::new(Doll {
-                    template: Arc::new(template),
-                    rest: Arc::from(rest),
-                })),
-                Err(why) => {
-                    warn!("{}: no ragdoll ({why})", ir.name);
-                    None
-                }
-            })
+            .or_insert_with(fit)
             .clone()
     }
 
@@ -1251,11 +1320,30 @@ impl Ragdolls {
         let across = Vec3::new(reach, reach, 0.0);
         let min = at - across - Vec3::Z * GATHER[1];
         let max = at + across + Vec3::Z * GATHER[2];
-        let faces = built.faces_in(
+        // The faces of a brush are worked out anew each time, so the brushes
+        // that the ragdolls know are left out.
+        let mut brushes = built.brushes_in(
             (min.to_array(), max.to_array()),
             Contents::SOLID | Contents::SHAPE,
             doors.as_deref(),
         );
+        brushes.retain(|brush| !self.world.has_faces(*brush));
+        let faces_of = &|brushes: &[u32]| -> Vec<(u32, [[f32; 3]; 3])> {
+            (brushes.iter())
+                .flat_map(|&brush| built.faces_of(brush).map(move |face| (brush, face)))
+                .collect()
+        };
+        let pool = ComputeTaskPool::try_get().filter(|_| brushes.len() > BRUSHES_ALONE);
+        let faces = match pool {
+            Some(pool) => pool
+                .scope(|scope| {
+                    for some in brushes.chunks(BRUSHES_ALONE) {
+                        scope.spawn(async move { faces_of(some) });
+                    }
+                })
+                .concat(),
+            None => faces_of(&brushes),
+        };
         self.world.add_faces(
             faces
                 .into_iter()

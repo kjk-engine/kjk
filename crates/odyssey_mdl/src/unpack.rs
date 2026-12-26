@@ -134,6 +134,7 @@ pub fn unpack_model(
             animated: node.animated,
             position: node.position,
             orientation: node.orientation,
+            override_transform: false,
             light,
         });
 
@@ -450,6 +451,7 @@ pub fn unpack_model(
             game,
             anim_scale: model.animation_scale,
         },
+        lod: None,
         nodes: sidecar_nodes,
         meshes: sidecar_meshes,
         blades: Vec::new(),

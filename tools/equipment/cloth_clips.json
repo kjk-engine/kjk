@@ -1,0 +1,8 @@
+{
+  "about": "The clips that cloth-check plays for every garment with moving cloth: pause1, in which a character stands, and the 20 clips of clips.json. A name with ja: comes from Jedi Academy, the others from KOTOR.",
+  "clips": [
+    "pause1", "walk", "run", "sitdown", "kneel", "diveroll", "castout1", "c2a1", "f2a4", "g8a1", "die",
+    "ja:BOTH_ROLL_F", "ja:BOTH_FLIP_F", "ja:BOTH_BUTTERFLY_LEFT", "ja:BOTH_A7_KICK_F", "ja:BOTH_A7_KICK_S",
+    "ja:BOTH_A3_T__B_", "ja:BOTH_JUMPFLIPSLASHDOWN1", "ja:BOTH_FORCEPUSH", "ja:BOTH_KNOCKDOWN1", "ja:BOTH_FALLDEATH1LAND"
+  ]
+}

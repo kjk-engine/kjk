@@ -54,6 +54,7 @@ impl std::fmt::Display for SidecarError {
 #[derive(Debug, Clone)]
 pub struct Sidecar {
     pub model: ModelMeta,
+    pub lod: Option<LodMeta>,
     pub nodes: Vec<NodeMeta>,
     pub meshes: Vec<MeshMeta>,
     pub blades: Vec<BladeMeta>,
@@ -64,6 +65,19 @@ pub struct Sidecar {
     pub textures: Vec<TextureMeta>,
 }
 
+/// Optional `[lod]` overrides controlling `kjk mdl pack --lods`.
+#[derive(Debug, Clone, Default)]
+pub struct LodMeta {
+    pub lod1_ratio: Option<f32>,
+    pub lod2_ratio: Option<f32>,
+    pub lod1_name: Option<String>,
+    pub lod2_name: Option<String>,
+    pub head_mode: Option<bool>,
+    pub lod2_keep_dangly: Option<bool>,
+    /// More bones whose vertices LOD simplification never removes, beside the face's own
+    /// (`mesh_ops::FACIAL_LOCK_BONES`).
+    pub lock_bones: Vec<String>,
+}
 /// One blade of a lightsaber's hilt (`[[blades]]`). A blade has no mesh in
 /// the `.glb`. kjk draws it from its place, its direction, its length and
 /// its texture.
@@ -118,6 +132,10 @@ pub struct NodeMeta {
     pub position: [f32; 3],
     /// KOTOR `(w, x, y, z)`.
     pub orientation: [f32; 4],
+    /// When `true`, `--preserve-skeleton` applies this node's GLB/sidecar transform instead of
+    /// inheriting the reference skeleton transform verbatim (while still preserving `animated`,
+    /// hooks, lights, and reference animations).
+    pub override_transform: bool,
     pub light: Option<LightMeta>,
 }
 
@@ -310,6 +328,33 @@ impl Sidecar {
         let _ = writeln!(s, "game = {}", quote(game_str(self.model.game)));
         let _ = writeln!(s, "anim_scale = {}", fmt_f32(self.model.anim_scale));
 
+        if let Some(lod) = &self.lod {
+            let _ = writeln!(s);
+            let _ = writeln!(s, "[lod]");
+            if let Some(r) = lod.lod1_ratio {
+                let _ = writeln!(s, "lod1_ratio = {}", fmt_f32(r));
+            }
+            if let Some(r) = lod.lod2_ratio {
+                let _ = writeln!(s, "lod2_ratio = {}", fmt_f32(r));
+            }
+            if let Some(n) = &lod.lod1_name {
+                let _ = writeln!(s, "lod1_name = {}", quote(n));
+            }
+            if let Some(n) = &lod.lod2_name {
+                let _ = writeln!(s, "lod2_name = {}", quote(n));
+            }
+            if let Some(h) = lod.head_mode {
+                let _ = writeln!(s, "head_mode = {h}");
+            }
+            if let Some(k) = lod.lod2_keep_dangly {
+                let _ = writeln!(s, "lod2_keep_dangly = {k}");
+            }
+            if !lod.lock_bones.is_empty() {
+                let names: Vec<String> = lod.lock_bones.iter().map(|name| quote(name)).collect();
+                let _ = writeln!(s, "lock_bones = [{}]", names.join(", "));
+            }
+        }
+
         for mesh in &self.meshes {
             let _ = writeln!(s);
             let _ = writeln!(s, "[[meshes]]");
@@ -414,6 +459,9 @@ impl Sidecar {
             }
             let _ = writeln!(s, "number = {}", node.number);
             let _ = writeln!(s, "animated = {}", node.animated);
+            if node.override_transform {
+                let _ = writeln!(s, "override_transform = true");
+            }
             let _ = writeln!(s, "position = {}", fmt_arr(node.position));
             let _ = writeln!(s, "orientation = {}", fmt_arr(node.orientation));
             if let Some(l) = &node.light {
@@ -557,6 +605,7 @@ impl Sidecar {
                 game,
                 anim_scale: 1.0,
             },
+            lod: None,
             nodes: Vec::new(),
             meshes: Vec::new(),
             blades: Vec::new(),
@@ -598,8 +647,11 @@ impl Sidecar {
             anim_scale,
         };
 
+        let lod = (doc.get("lod").and_then(Item::as_table)).map(parse_lod_table);
+
         Ok(Sidecar {
             model,
+            lod,
             nodes: tables(doc, "nodes", MAX_NODES, |tbl, _| parse_node_table(tbl))?,
             meshes: tables(doc, "meshes", MAX_NODES, |tbl, _| parse_mesh_table(tbl))?,
             blades: tables(doc, "blades", MAX_BLADES, parse_blade_table)?,
@@ -610,6 +662,21 @@ impl Sidecar {
                 parse_texture_table(tbl)
             })?,
         })
+    }
+}
+
+fn parse_lod_table(tbl: &Table) -> LodMeta {
+    let names = tbl.get("lock_bones").and_then(Item::as_array);
+    LodMeta {
+        lod1_ratio: opt_f32(tbl, "lod1_ratio"),
+        lod2_ratio: opt_f32(tbl, "lod2_ratio"),
+        lod1_name: opt_str(tbl, "lod1_name").filter(|s| !s.is_empty()),
+        lod2_name: opt_str(tbl, "lod2_name").filter(|s| !s.is_empty()),
+        head_mode: opt_bool(tbl, "head_mode"),
+        lod2_keep_dangly: opt_bool(tbl, "lod2_keep_dangly"),
+        lock_bones: (names.iter().flat_map(|names| names.iter()))
+            .filter_map(|name| Some(name.as_str()?.to_string()))
+            .collect(),
     }
 }
 
@@ -695,6 +762,18 @@ const KEYS: &[(&str, &[&str])] = &[
         ],
     ),
     (
+        "lod",
+        &[
+            "lod1_ratio",
+            "lod2_ratio",
+            "lod1_name",
+            "lod2_name",
+            "head_mode",
+            "lod2_keep_dangly",
+            "lock_bones",
+        ],
+    ),
+    (
         "meshes",
         &[
             "node",
@@ -750,6 +829,7 @@ const KEYS: &[(&str, &[&str])] = &[
             "parent",
             "number",
             "animated",
+            "override_transform",
             "position",
             "orientation",
             "light",
@@ -797,7 +877,7 @@ fn check_keys(doc: &Document<&str>) -> Result<(), SidecarError> {
                 ));
             }
         };
-        let one_only = table == "model";
+        let one_only = matches!(table, "model" | "lod");
         if one_only != matches!(item, Item::Table(_)) {
             let (open, close) = if one_only { ("[", "]") } else { ("[[", "]]") };
             let why = format!("write the table as {open}{table}{close}");
@@ -1096,6 +1176,7 @@ fn parse_node_table(tbl: &Table) -> Result<NodeMeta, String> {
     let animated = opt_bool(tbl, "animated").unwrap_or(true);
     let position = opt_f32_arr(tbl, "position")?.unwrap_or([0.0, 0.0, 0.0]);
     let orientation = opt_f32_arr(tbl, "orientation")?.unwrap_or([1.0, 0.0, 0.0, 0.0]);
+    let override_transform = opt_bool(tbl, "override_transform").unwrap_or(false);
     let light = match tbl.get("light") {
         Some(Item::Value(Value::InlineTable(it))) => Some(LightMeta {
             flare_radius: inline_f32(it, "flare_radius").unwrap_or(0.0),
@@ -1119,6 +1200,7 @@ fn parse_node_table(tbl: &Table) -> Result<NodeMeta, String> {
         animated,
         position,
         orientation,
+        override_transform,
         light,
     })
 }

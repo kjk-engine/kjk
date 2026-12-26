@@ -1,0 +1,15 @@
+{
+  "name": "male_casualsuit02",
+  "label": "Casual shirt and trousers",
+  "gender": "male",
+  "layer": "middle",
+  "slot": "whole body",
+  "source": "mpfb_user_data/clothes/male_casualsuit02/male_casualsuit02.mhclo",
+  "author": "Data Collection AB, Joel Palmius, Jonas Hauquier (MakeHuman)",
+  "licence": "CC0",
+  "tints": [
+    "shirt",
+    "trousers"
+  ],
+  "chest_fit": "natural"
+}
