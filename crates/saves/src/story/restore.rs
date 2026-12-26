@@ -395,6 +395,33 @@ impl Restore<'_> {
     fn globals(&mut self) {
         let (story, state) = (self.story, &mut self.state);
         state.numbers = story.globals.numbers.clone();
+        // TSL declares `G_PC_LEVEL` and `G_PC_Align_Val` for enemy scaling,
+        // companion influence and `k_align_movie`; K1 declares neither.
+        // `SimWorld::create` seeds both on a new game, so backfill any
+        // missing one from seat 0's character rather than leaving it unset
+        // (which scripts read as 0, treating a neutral Exile as full dark
+        // side and firing the Visas/Nihilus scene immediately in Peragus).
+        if let Some(pc) = story
+            .party
+            .iter()
+            .find(|character| character.seat == Some(0))
+        {
+            let declared = |name: &str| {
+                self.level.module().is_some_and(|module| {
+                    module.globals.get(&name.to_ascii_lowercase())
+                        == Some(&sim::module::Global::Number)
+                })
+            };
+            let backfill = [
+                ("G_PC_LEVEL", pc.level, pc.level > 0),
+                (sim::script::influence::PC_ALIGNMENT, pc.alignment, true),
+            ];
+            for (name, value, known) in backfill {
+                if known && declared(name) && sim::script::global(&state.numbers, name).is_none() {
+                    sim::script::set_global(&mut state.numbers, name, i32::from(value));
+                }
+            }
+        }
         state.booleans = story.globals.booleans.clone();
         state.strings = story.globals.strings.clone();
         state.places = story.globals.places.clone();

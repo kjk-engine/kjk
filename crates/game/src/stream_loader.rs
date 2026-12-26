@@ -172,6 +172,7 @@ pub struct SceneInputs {
     pub module: String,
     pub enhanced_lightmaps: bool,
     pub classic_lighting: bool,
+    pub rt_fitted_wanted: bool,
     pub chosen_lighting: Option<crate::light_mode::Mode>,
     pub bake_override: Option<PathBuf>,
     pub level_data_ptr: usize,
@@ -189,6 +190,7 @@ impl SceneInputs {
             module: module.to_ascii_lowercase(),
             enhanced_lightmaps: crate::lighting_bakes::next_area(),
             classic_lighting: crate::light_mode::classic(),
+            rt_fitted_wanted: crate::light_mode::rt_fitted_wanted(false),
             chosen_lighting: crate::light_mode::chosen(),
             bake_override: installer.bake_folder().map(PathBuf::from),
             level_data_ptr: installer.level_data_identity(),
@@ -292,6 +294,17 @@ pub(crate) fn check_fault(phase: FaultPhase, cancel: &AtomicBool) -> bool {
             cancel.load(Ordering::Acquire)
         }
         None => cancel.load(Ordering::Acquire),
+    }
+}
+
+/// Extracts a human-readable message from a `catch_unwind` panic payload.
+fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
+    if let Some(s) = payload.downcast_ref::<&str>() {
+        (*s).to_string()
+    } else if let Some(s) = payload.downcast_ref::<String>() {
+        s.clone()
+    } else {
+        "unknown panic payload".to_string()
     }
 }
 
@@ -751,6 +764,7 @@ impl StreamLoader {
         self.cancel_background_for_foreground(&key);
 
         let bg_panicked = Arc::clone(&self.bg_panicked);
+        let key_for_log = key.clone();
         std::thread::Builder::new()
             .name(format!("kjk-p0-{}", key.thread_label()))
             .spawn(move || {
@@ -772,8 +786,14 @@ impl StreamLoader {
                 let res = catch_unwind(AssertUnwindSafe(move || {
                     work(warm, budget);
                 }));
-                if res.is_err() {
+                if let Err(payload) = res {
                     bg_panicked.fetch_add(1, Ordering::Relaxed);
+                    bevy::log::error!(
+                        target: "stream",
+                        key = %key_for_log,
+                        panic = %panic_message(payload.as_ref()),
+                        "foreground load thread panicked"
+                    );
                 }
             })
             .expect("failed to spawn P0 foreground load thread");
@@ -1132,11 +1152,18 @@ fn bg_worker_loop(
             )
         })) {
             Ok(outcome) => outcome,
-            Err(_) => {
+            Err(payload) => {
+                let message = panic_message(payload.as_ref());
                 bg_panicked.fetch_add(1, Ordering::Relaxed);
+                bevy::log::error!(
+                    target: "stream",
+                    key = %key,
+                    panic = %message,
+                    "background stream worker panicked"
+                );
                 WarmOutcome::Failed {
                     key: key.clone(),
-                    error: "background stream worker panicked".into(),
+                    error: format!("background stream worker panicked: {message}"),
                 }
             }
         };
