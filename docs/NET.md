@@ -803,6 +803,27 @@ A server that starts again calls `Handoffs::recover` first. Then it keeps the se
 players in its last save, and after them the seats that `Handoffs::arrived` lists. These are
 the players whose ship came after the save.
 
+### Where the other servers are
+
+Each universe can be in a process of its own. `universe_host::directory` tells the processes
+where the others are. `Service` is the directory, a small service that all processes reach
+over TCP. `Member` is a thread in each process that rents a universe from it.
+
+- **Lease.** A process rents a universe for 5 seconds and renews that every second. When it
+  stops, another process that waits for the universe gets it.
+- **Addresses.** The answer has the address of each universe, to which its players connect.
+  The process gives them to `UniverseHost::set_addresses`.
+- **Clock.** The answer also has the tick that the whole server has come to. The process
+  gives it to `UniverseHost::follow`, and the host is then up to 2% faster or slower until it
+  has the same tick. A universe cannot take in a ship that left at a later tick than its own.
+- **Without the directory.** A process that cannot reach the directory goes on with what it
+  heard last. `Database::claim` makes sure that only one process writes a universe, so the
+  directory does not have to. A directory that starts again learns everything from the
+  processes within a second.
+- **Secret.** The directory and the processes share a secret. Each message has a checksum
+  that needs the secret, so nobody else can send players to a wrong address. The messages are
+  not encrypted.
+
 A player who is in the same process as the server cannot go to another server. So this is
 only for servers without a player of their own.
 
