@@ -887,7 +887,9 @@ flat!(put PartFacts {
 flat!(put SeatFacts {
     seat,
     occupant,
-    state
+    state,
+    crew_skill,
+    unused
 });
 flat!(put ShipFacts {
     system,

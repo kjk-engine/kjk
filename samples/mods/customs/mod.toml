@@ -36,18 +36,21 @@ every_ms = 1000
 # A ship of the patrol has this component while it deals with a ship that has smuggled goods. It
 # holds the number of that ship, what the patrol does and until when.
 [components.case]
+on = ["craft"]
 size = 16
 sync = "authority_only"
 
 # A ship that was searched has this component. It holds the time until which the patrol leaves the
 # ship alone. While one ship of the patrol deals with it, the others leave it alone too.
 [components.cleared]
+on = ["craft"]
 size = 8
 sync = "authority_only"
 
 # The ship that the patrol deals with has this component. It says what the patrol wants, until when
 # and how high the fine is. Each player's game gets it, so the display of the mod can show it.
 [components.notice]
+on = ["craft"]
 size = 16
 sync = "all_peers"
 

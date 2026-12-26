@@ -404,6 +404,7 @@ impl SimWorld {
         let mut mod_components =
             crate::components::ModComponentTables::new(hooks.components.clone());
         mod_components.set_lifetimes(&hooks.component_lifetimes);
+        mod_components.set_kinds(&hooks.component_kinds);
         mod_components
             .replace_from_snapshot(&snapshot.mod_components, &snapshot.authority_components);
         let needs_full_prune = !mod_components.is_empty();
@@ -542,6 +543,7 @@ impl SimWorld {
         let locked_odyssey = odyssey_only.then(|| hooks.lock_odyssey_modes()).flatten();
         let descriptors = hooks.components.clone();
         let lifetimes = hooks.component_lifetimes.clone();
+        let kinds = hooks.component_kinds.clone();
         let kv_specs = hooks.kv_specs.clone();
         let table_specs = hooks.table_specs.clone();
         let mod_settings_defaults = hooks.mod_settings.clone();
@@ -568,6 +570,7 @@ impl SimWorld {
                 .resource_mut::<crate::components::ModComponentTables>();
             tables.set_descriptors(descriptors);
             tables.set_lifetimes(&lifetimes);
+            tables.set_kinds(&kinds);
         }
         let mut kv = self.world.resource_mut::<crate::kv::ModKvStore>();
         kv.set_specs(kv_specs);
@@ -579,7 +582,15 @@ impl SimWorld {
     /// any step.
     pub fn set_combat_modes(&mut self, registry: &combat_api::CombatModeRegistry) {
         let odyssey_only = self.world.resource::<Static>().0.odyssey_only();
-        let (sim_modes, locked_odyssey, descriptors, lifetimes, mod_settings_defaults, mod_ids) = {
+        let (
+            sim_modes,
+            locked_odyssey,
+            descriptors,
+            lifetimes,
+            kinds,
+            mod_settings_defaults,
+            mod_ids,
+        ) = {
             let mut hooks = self.world.resource_mut::<crate::hooks::Hooks>();
             hooks.merge_combat_modes(registry);
             let locked_odyssey = odyssey_only.then(|| hooks.lock_odyssey_modes()).flatten();
@@ -588,6 +599,7 @@ impl SimWorld {
                 locked_odyssey,
                 hooks.components.clone(),
                 hooks.component_lifetimes.clone(),
+                hooks.component_kinds.clone(),
                 hooks.mod_settings.clone(),
                 hooks.mod_ids.clone(),
             )
@@ -612,6 +624,7 @@ impl SimWorld {
                 .resource_mut::<crate::components::ModComponentTables>();
             tables.set_descriptors(descriptors);
             tables.set_lifetimes(&lifetimes);
+            tables.set_kinds(&kinds);
         }
     }
 
@@ -972,6 +985,7 @@ impl SimWorld {
             }
             let descriptors = hooks.components.clone();
             let lifetimes = hooks.component_lifetimes.clone();
+            let kinds = hooks.component_kinds.clone();
             let kv_specs = hooks.kv_specs.clone();
             let table_specs = hooks.table_specs.clone();
             let mut mod_settings = sim_v7::ModSettings::from_defaults(&hooks.mod_settings);
@@ -985,12 +999,13 @@ impl SimWorld {
                     .resource_mut::<crate::components::ModComponentTables>();
                 tables.set_descriptors(descriptors);
                 tables.set_lifetimes(&lifetimes);
+                tables.set_kinds(&kinds);
             }
             let mut kv = self.world.resource_mut::<crate::kv::ModKvStore>();
             kv.set_specs(kv_specs);
             kv.set_table_specs(table_specs);
         } else if !same_combat_modes {
-            let (descriptors, lifetimes, mod_settings_defaults, mod_ids) = {
+            let (descriptors, lifetimes, kinds, mod_settings_defaults, mod_ids) = {
                 let mut hooks = self.world.resource_mut::<crate::hooks::Hooks>();
                 hooks.merge_combat_modes(level.combat_modes());
                 if level.odyssey_only() {
@@ -999,6 +1014,7 @@ impl SimWorld {
                 (
                     hooks.components.clone(),
                     hooks.component_lifetimes.clone(),
+                    hooks.component_kinds.clone(),
                     hooks.mod_settings.clone(),
                     hooks.mod_ids.clone(),
                 )
@@ -1014,6 +1030,7 @@ impl SimWorld {
                     .resource_mut::<crate::components::ModComponentTables>();
                 tables.set_descriptors(descriptors);
                 tables.set_lifetimes(&lifetimes);
+                tables.set_kinds(&kinds);
             }
         }
         self.world
@@ -2104,6 +2121,7 @@ fn mod_events(world: &mut World) {
         hear_events(world);
     }
     super::mod_prices::quote_prices(world);
+    super::mod_campaign::hand_out(world);
     let requests = &world.resource::<super::mod_campaign::ModRequests>().0;
     if !requests.is_empty() || super::mod_campaign::has_late(world) {
         super::mod_campaign::settle(world);

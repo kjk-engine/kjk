@@ -124,6 +124,7 @@ pub(crate) fn build_hardened_engine(
     });
 
     register_deterministic_math(&mut engine);
+    crate::binary::register(&mut engine);
     register_cold_cx_api(&mut engine, caps);
     engine
 }
@@ -241,8 +242,19 @@ fn register_cold_cx_api(engine: &mut Engine, caps: ScriptCaps) {
     }
     engine.register_fn("rng_u32", bridge::host_rng_u32);
     if caps.interop {
-        engine.register_fn("emit_event", bridge::host_emit_event);
+        engine.register_fn("emit_event", |topic: &str, payload: Dynamic| {
+            bridge::host_emit_event(topic, payload, [None, None])
+        });
+        engine.register_fn(
+            "emit_event",
+            |topic: &str, payload: Dynamic, first: Dynamic, second: Dynamic| {
+                let actors = [bridge::actor(&first)?, bridge::actor(&second)?];
+                bridge::host_emit_event(topic, payload, actors)
+            },
+        );
         engine.register_fn("emit_notice", bridge::host_emit_notice);
+        engine.register_fn("permanent_id", bridge::host_permanent_id);
+        engine.register_fn("entity_of", bridge::host_entity_of);
         engine.register_fn("service_has", bridge::host_service_has);
         engine.register_fn("service_call", bridge::host_service_call);
     }

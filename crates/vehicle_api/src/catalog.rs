@@ -170,9 +170,13 @@ impl SeatDef {
         self.commands
     }
 
-    /// Whether a crew member without a body works in the seat while nobody sits there.
-    pub fn has_crew(&self) -> bool {
-        self.record.crew.is_some() || self.record.crew_skill.is_some()
+    /// How good the crew member without a body is who works in the seat while nobody sits
+    /// there. `state` is the same seat of a vehicle in the game. `None` when there is no such
+    /// crew member.
+    pub fn crew(&self, state: &SeatState) -> Option<u8> {
+        let of_record = self.record.crew_skill;
+        let own = state.crew_skill.or(of_record);
+        own.or_else(|| self.record.crew.is_some().then_some(0))
     }
 
     /// Whether nobody can enter the seat. The simulation does not know yet who

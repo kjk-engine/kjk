@@ -445,6 +445,12 @@ impl ColdCxBackend for WorldColdBackend<'_> {
                 desc.size
             ));
         }
+        if !self.components.takes(table_idx, entity) {
+            return Err(format!(
+                "the component {} of the mod {} is not for an entity like {}",
+                desc.component_id, desc.mod_id, entity.0
+            ));
+        }
         let previous = self.components.get(table_idx, entity).map(<[u8]>::to_vec);
         self.components.set(table_idx, entity, bytes);
         Ok(previous)

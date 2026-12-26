@@ -232,3 +232,12 @@ void LaunchShip(object oShip);
 
 // The ship stops charging its drive, or it ends its fast flight. A jump that has begun goes on.
 void StopShipJourney(object oShip);
+
+// Says how good the crew member without a body in a seat of oVehicle is, from 0 to 255. Such a
+// crew member works while nobody sits there. The skill counts like Dexterity modifier and
+// Awareness for one who fires guns, and like Repair for one who repairs. A seat without such a
+// crew member gets one. -1 stands for what the record of the seat says.
+void SetCrewSkill(object oVehicle, string sSeat, int nSkill);
+
+// How good the crew member without a body in a seat is. It is -1 when the seat has none.
+int GetCrewSkill(object oVehicle, string sSeat);

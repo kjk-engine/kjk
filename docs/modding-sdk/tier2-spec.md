@@ -102,14 +102,15 @@ A script contains any of these functions. Each one gets one argument, `ctx`, wit
 | `on_item_use(ctx)` | Somebody uses an item. | `item`, `user`, `target` |
 | `on_dialog_action(ctx)` | A line of a conversation runs a script. | `tag` (the script's name in lower case letters), `speaker` |
 | `on_dialog_cond(ctx)` | A conversation asks a condition of `[scripts].conditions`. | `tag`, `speaker` |
-| `on_event(ctx)` | Something happens that the mod listens to. | `topic`, `payload`, `data`, `actors`, `emitter_mod_index`, `wave`, `sequence`, `tick` |
+| `on_event(ctx)` | Something happens that the mod listens to. | `topic`, `payload`, `binary`, `data`, `actors`, `emitter_mod_index`, `wave`, `sequence`, `tick` |
 | `on_save_upgrade(from, to)` | A save of an older version of the mod is loaded. | |
 
 The numbers `victim`, `killer`, `actor`, `user`, `target` and `speaker` name a character or a
 thing. They stay the same in one game. The number 4294967295 means that there is none, for
 example when a creature dies without a killer.
 
-In `on_event`, `payload` is the text of the event. `data` has the facts of an event of the game
+In `on_event`, `payload` is the text of the event. `binary` has the same payload as a `binary`
+value, for a mod that sends numbers instead of a text (section "Binary values"). `data` has the facts of an event of the game
 itself, for example `ctx.data.tag`, and is missing for the events of other mods. `actors` has two
 entries, and an entry is `()` when there is no character or thing. `emitter_mod_index` is
 4294967295 for the game itself. `wave` tells in which round of the tick the event is handled, and
@@ -128,7 +129,7 @@ error. The next event calls the function again.
 | Function | Result |
 |---|---|
 | `kv_get(key)` | The value of `key`, or `()` when the mod keeps no such value. |
-| `kv_set(key, value)` | Keeps `value`. It can be `true` or `false`, a whole number, a number with a fraction, or a text. |
+| `kv_set(key, value)` | Keeps `value`. It can be `true` or `false`, a whole number, a number with a fraction, a text, or a `binary` value. |
 | `kv_remove(key)` | Forgets the value, and tells whether it was there. |
 | `kv_get_synced(key)`, `kv_set_synced(key, value)`, `kv_remove_synced(key)` | The same for values that every player's game knows. A mod's own screens can show them. |
 | `kv_read_exported(mod, key)`, `kv_read_exported_synced(mod, key)` | A value of another mod, which has to export it. |
@@ -140,24 +141,62 @@ The two kinds of values are separate. `kv_get("a")` does not find what
 
 | Function | Result |
 |---|---|
-| `emit_event(topic, text)` | Sends an event to every mod that listens to `topic`. The text has at most 512 bytes. |
-| `emit_notice(tag, text)` | Tells every player's game something. The view code of the same mod receives it. |
+| `emit_event(topic, payload)` | Sends an event to every mod that listens to `topic`. The payload is a text or a `binary` value, with at most 512 bytes. |
+| `emit_event(topic, payload, first, second)` | The same, and names two characters or things that the event is about. `()` stands for nobody. |
+| `permanent_id(who)` | The permanent number of a character, a ship or a thing. Nothing else ever gets the same one, so it is right for logs and tables. `campaign.md` describes it. |
+| `entity_of(number)` | Whose permanent number it is, or `()`. |
+| `emit_notice(tag, payload)` | Tells every player's game something. The view code of the same mod receives the payload, which is a text or a `binary` value. |
 | `service_has(interface)` | Whether a mod of the profile answers questions to `interface`. |
-| `service_call(interface, method, text)` | Asks that mod, and gives its answer as a text. If the mod cannot answer, the whole call of the script fails. |
+| `service_call(interface, method, request)` | Asks that mod. When the request is a text, the answer is a text. When the request is a `binary` value, the answer is one too. If the mod cannot answer, the whole call of the script fails. |
+
+### Binary values
+
+A WebAssembly module often keeps several numbers side by side in one value, such as a price and
+a date in one row of a table. A text cannot hold every byte, so a script reads and writes such
+values with the type `binary`. It has at most 4,096 bytes. The lowest byte of each number comes
+first, as in the memory of a module. `at` is the place of a byte, and the first byte has the
+place 0.
+
+| Function | Result |
+|---|---|
+| `binary()` | An empty value. |
+| `binary(length)` | A value with `length` bytes that are all 0. |
+| `binary([1, 2, 255])`, `binary("text")` | A value with these bytes. |
+| `value.len` | How many bytes it has. |
+| `value[at]`, `value[at] = 7` | One byte, from 0 to 255. |
+| `value.push(byte)` | Adds one byte at the end. |
+| `value.push_u16(number)`, `push_u32`, `push_i32`, `push_i64`, `push_f32` | Adds a number with 2, 4, 4, 8 or 4 bytes at the end. |
+| `value.read_u16(at)`, `read_u32`, `read_i32`, `read_i64`, `read_f32` | The number that begins at the place `at`. |
+| `value.append(more)` | Adds a text or another `binary` value at the end. |
+| `value.slice(at, length)` | A part of it as a new value. |
+| `value.to_text()`, `value.to_array()` | The bytes as a text, or as a list of numbers. The call of the script fails when the bytes are no text. |
+
+A script pays one operation for each 16 bytes that it creates or copies. This script changes the
+second number of a row that a module also uses:
+
+```rust
+let row = table_get_binary("prices", "taris");
+let sold = row.read_u32(4);
+let changed = row.slice(0, 4);
+changed.push_u32(sold + 1);
+table_set("prices", "taris", changed);
+```
 
 ### Tables
 
 A table has many rows and is a part of the save. The mod declares it in `mod.toml`
-(`campaign.md`, "Tables"). In a script a value is always a text, and a key is a whole number or a
-text, as the table declares it.
+(`campaign.md`, "Tables"). In a script a value is a text or a `binary` value, and a key is a whole number or
+a text, as the table declares it.
 
 | Function | Result |
 |---|---|
 | `table_get(table, key)` | The value of the row, or `()` when there is no such row. |
-| `table_set(table, key, value)` | Sets the row. The call of the script fails when the table is full or the value is too long. |
+| `table_get_binary(table, key)` | The same value as a `binary` value. |
+| `table_set(table, key, value)` | Sets the row to a text or to a `binary` value. The call of the script fails when the table is full or the value is too long. |
 | `table_remove(table, key)` | Removes the row, and tells whether it was there. |
 | `table_len(table)` | How many rows the table has. |
 | `table_scan(table, start, most)` | At most `most` rows from the key `start` on, in the order of the keys. Each row is a map with `key` and `value`. A scan reads at most 512 rows. |
+| `table_scan_binary(table, start, most)` | The same rows, and each `value` is a `binary` value. |
 
 ### Characters, stores and money
 
@@ -247,6 +286,7 @@ The next functions ask for a change. When the change is not possible, the mod re
 | `remove_craft(craft)` | A vehicle or an object that this mod created disappears. |
 | `seat_character(who, craft, seat)` | A character takes a seat. With `""` it takes the first free one. |
 | `unseat_character(who)` | A character gets up from its seat. |
+| `set_crew_skill(craft, seat, skill)` | The crew member without a body in the seat has this skill, from 0 to 255. -1 stands for what the record of the seat says. |
 | `dock_craft(craft)`, `undock_craft(craft)` | A ship docks at the port within its reach, or leaves its port. |
 | `start_travel(craft, how)`, `start_travel(craft, how, place)` | A ship goes on a journey. |
 
@@ -267,6 +307,13 @@ which is at most an hour. `key` is a text that the script chooses. A new change 
 | `attack` | It attacks the vehicle `target` and nobody else. |
 | `hold` | It goes to the place, stays there and attacks nobody. Without a place it stays where it is. |
 | `go` | It goes to the place, and attacks the enemies that it finds on its way. |
+
+A crew member without a body works in a seat while nobody sits there. The skill of a crew member
+who fires guns counts like points of Dexterity modifier and Awareness of a companion. The skill of
+one who repairs counts like ranks in Repair. A seat without such a crew member gets one from
+`set_crew_skill`, when it has guns that the pilot does not fire or the channel `repair`. In
+`read_craft_seats`, `has_crew` tells whether a seat has such a crew member, and `crew_skill` is
+the skill.
 
 The mod hears `vehicle.arrived` when the vehicle is within 100 m of the place.
 
@@ -472,7 +519,8 @@ example `kjk.store@1` (`docs/WASM.md`, "Values, events and services"). No mod ca
 script must name each engine interface it calls under `[requires].interfaces`:
 
 - `kjk.store@1` for `table_*` functions (and `kv_*`, which `[capabilities].kv = true` also grants).
-- `kjk.interop@1` for `emit_event`, `emit_notice`, `service_has` and `service_call`.
+- `kjk.interop@1` for `emit_event`, `emit_notice`, `permanent_id`, `entity_of`, `service_has` and
+  `service_call`.
 - `kjk.economy@1` for purses, inventories, store stock, base costs and `request_trade`.
 - `kjk.world@1` for campaign clock, location, object lookup, journal, globals and encounters.
 - `kjk.vehicle@1` for reading, creating, ordering, refitting, seating and docking vehicles.

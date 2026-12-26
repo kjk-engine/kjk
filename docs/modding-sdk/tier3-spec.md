@@ -501,7 +501,8 @@ A module with `kjk.vehicle@1` can also read every vehicle and ask for changes. I
   switch parts on and off, and put other parts in.
 - It can create vehicles near a character or another vehicle, and remove them again. The vehicles
   can have AI pilots, and the mod can tell these what to do.
-- It can put characters into seats and let them out.
+- It can put characters into seats and let them out. It can also say how good the crew members
+  without a body are who work in the empty seats.
 - It can create objects in open space, such as cargo capsules and mines. This needs `kjk.space@1` as
   well.
 - It can let a ship dock, leave a port, fly to another planet, jump to another star system, land
@@ -706,7 +707,8 @@ limits of a call, and let a function run no more often than it has to. The conso
 
 A Tier-3 mod can store custom state of characters, objects and vehicles in `[components.<id>]` tables
 (requiring `capabilities.components = true`), with either `size = 1..=64` or
-`max = 1..=512` and `sync = "all_peers"` or `"authority_only"`.
+`max = 1..=512` and `sync = "all_peers"` or `"authority_only"`. `on = ["craft"]` keeps a component
+to vehicles and ships. The other kinds are `character` and `object`. `docs/MODS.md` has the limits.
 
 - `mod_abi` provides `damage_comp`, `push_damage_comp_write`, and little-endian
   helpers (`read_u32_le`, `write_u32_le`, `read_i32_le`, `write_i32_le`,

@@ -6,6 +6,7 @@ pub mod baked;
 pub mod battle;
 pub mod boarding;
 pub mod choices;
+pub mod components;
 pub mod crew;
 #[cfg(feature = "mods")]
 mod crowd;
@@ -45,6 +46,7 @@ pub mod places;
 pub mod plans;
 pub mod pods;
 pub mod providers;
+pub mod purses;
 pub mod raid;
 pub mod ramps;
 pub mod regions;

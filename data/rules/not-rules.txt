@@ -1483,8 +1483,10 @@ crates/sim_core/src/id.rs SCRIPT_SENTINEL_BASE  # start of reserved NWScript sen
 crates/sim_core/src/id.rs SPELL_EVENT_BIT  # high bit tagging synthetic spell event handles
 crates/sim_core/src/id.rs SYNTHETIC_PROBE_BASE  # start of reserved SimId band for synthetic probe entities
 crates/sim_core/src/id.rs SYNTHETIC_PROBE_MAX  # end of reserved SimId band for synthetic probe entities
+crates/sim_core/src/hooks.rs ALL  # the list of the kinds of entities, and the set of all of them
 crates/sim_core/src/id_counter.rs ALL  # the list of the kinds of ids
 crates/sim_core/src/id_counter.rs ID_BLOCK # how many ids a cell leases at once
+crates/sim_core/src/id_counter.rs OF_ENTITIES  # the first permanent number that follows from the number of a character or a thing
 crates/sim_core/src/id_counter.rs ORDER_RANGE  # how many numbers for deferred commands each cell has for itself
 crates/sim_core/src/id_counter.rs SPANS  # how many runs of ids a counter has at most
 crates/sim_core/src/universe.rs CALLERS_GROUP  # saved number, reserved for a rule that no universe has yet

@@ -9,7 +9,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use rhai::{Array, Dynamic, EvalAltResult, Map, Position};
 use sim_core::cold_cx::{ColdCx, KvSync, KvValue, canon_f32};
 use sim_core::sim_v7::{SimSettingValue, SimV7Host, ValidatedSimCmd};
+use sim_core::{SimId, UniverseId};
 
+use crate::binary::Binary;
 use crate::limits::{CALL_OPS_BUDGET, TIER2_OP_FUEL_WEIGHT};
 use crate::module::ScriptCaps;
 
@@ -21,6 +23,15 @@ pub struct ScriptRpcOutcome {
     /// UTF-8 or canonical response text.
     pub payload: String,
     /// WASM fuel consumed by the callee (charged back to the script's op counter).
+    pub fuel_consumed: u64,
+}
+
+/// What a service answered to a script, as bytes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BinaryRpcOutcome {
+    /// Like [`ScriptRpcOutcome::status`].
+    pub status: i32,
+    pub payload: Vec<u8>,
     pub fuel_consumed: u64,
 }
 
@@ -47,6 +58,30 @@ pub trait ScriptRpcBridge {
         _cx: &mut ColdCx<'_>,
     ) -> ScriptRpcOutcome {
         self.service_call(interface, method, req_payload, fuel_budget)
+    }
+
+    /// `service_call_in` with bytes instead of texts.
+    fn service_call_binary(
+        &self,
+        interface: &str,
+        method: &str,
+        request: &[u8],
+        fuel_budget: u64,
+        cx: &mut ColdCx<'_>,
+    ) -> BinaryRpcOutcome {
+        let Ok(request) = std::str::from_utf8(request) else {
+            return BinaryRpcOutcome {
+                status: mod_abi::wasm::RPC_ERR_INVALID_BUFFER,
+                payload: Vec::new(),
+                fuel_consumed: 0,
+            };
+        };
+        let outcome = self.service_call_in(interface, method, request, fuel_budget, cx);
+        BinaryRpcOutcome {
+            status: outcome.status,
+            payload: outcome.payload.into_bytes(),
+            fuel_consumed: outcome.fuel_consumed,
+        }
     }
 }
 
@@ -194,7 +229,7 @@ pub fn kv_to_dynamic(v: &KvValue) -> Dynamic {
         KvValue::Int(i) => Dynamic::from(*i),
         KvValue::Float(bits) => Dynamic::from(f32::from_bits(*bits)),
         KvValue::Str(s) => Dynamic::from(s.clone()),
-        KvValue::Bytes(b) => Dynamic::from(String::from_utf8_lossy(b).into_owned()),
+        KvValue::Bytes(b) => Binary::new(b.clone()).map_or(Dynamic::UNIT, Dynamic::from),
     }
 }
 
@@ -209,11 +244,14 @@ pub fn dynamic_to_kv(v: Dynamic) -> Result<KvValue, Box<EvalAltResult>> {
     if let Ok(f) = v.as_float() {
         return Ok(KvValue::Float(canon_f32(f)));
     }
+    if let Some(bytes) = v.read_lock::<Binary>() {
+        return Ok(KvValue::Bytes(bytes.as_slice().to_vec()));
+    }
     if let Ok(s) = v.into_immutable_string() {
         return Ok(KvValue::Str(s.to_string()));
     }
     Err(rhai_err(
-        "kv_set only accepts bool, int (i64), float (f32), or string",
+        "kv_set only accepts bool, int (i64), float (f32), string, or binary",
     ))
 }
 
@@ -288,24 +326,64 @@ pub(crate) fn host_rng_u32() -> Result<i64, Box<EvalAltResult>> {
     Ok(i64::from(val))
 }
 
-pub(crate) fn host_emit_event(topic: &str, payload: &str) -> Result<(), Box<EvalAltResult>> {
+/// The bytes of an event, a notice or a request: a text or a `binary`.
+fn payload_of(payload: &Dynamic, fn_name: &str) -> Result<Vec<u8>, Box<EvalAltResult>> {
+    Binary::read(payload, <[u8]>::to_vec)
+        .ok_or_else(|| rhai_err(format!("`{fn_name}` sends a text or a `binary`")))
+}
+
+/// A character or a thing that an event is about, or `()` for nobody.
+pub(crate) fn actor(who: &Dynamic) -> Result<Option<SimId>, Box<EvalAltResult>> {
+    if who.is_unit() {
+        return Ok(None);
+    }
+    let id = who.as_int().map_err(|_| {
+        rhai_err("an actor of an event is the number of a character or a thing, or ()")
+    })?;
+    u32_arg(id, "an actor").map(|id| Some(SimId(id)))
+}
+
+pub(crate) fn host_emit_event(
+    topic: &str,
+    payload: Dynamic,
+    actors: [Option<SimId>; 2],
+) -> Result<(), Box<EvalAltResult>> {
     require_cap(
         |caps| caps.interop,
         "emit_event",
         mod_abi::interop::INTEROP_CAPABILITY,
     )?;
-    with_cx_mut(|cx| cx.emit_event(topic.to_string(), payload.as_bytes().to_vec()))?
-        .map_err(rhai_err)
+    let payload = payload_of(&payload, "emit_event")?;
+    with_cx_mut(|cx| {
+        let moment = cx.moment();
+        cx.emit_event_in(moment.tick, moment.cell, actors, topic.to_string(), payload)
+    })?
+    .map_err(rhai_err)
 }
 
-pub(crate) fn host_emit_notice(tag: i64, payload: &str) -> Result<(), Box<EvalAltResult>> {
+pub(crate) fn host_emit_notice(tag: i64, payload: Dynamic) -> Result<(), Box<EvalAltResult>> {
     require_cap(
         |caps| caps.interop,
         "emit_notice",
         mod_abi::interop::INTEROP_CAPABILITY,
     )?;
     let tag_u16 = u16::try_from(tag).map_err(|_| rhai_err("notice tag must fit in u16"))?;
-    with_cx_mut(|cx| cx.emit_notice(None, tag_u16, payload.as_bytes().to_vec()))?.map_err(rhai_err)
+    let payload = payload_of(&payload, "emit_notice")?;
+    with_cx_mut(|cx| cx.emit_notice(None, tag_u16, payload))?.map_err(rhai_err)
+}
+
+/// The permanent number of a character or of a thing, or `()` when nothing can have `id`.
+pub(crate) fn host_permanent_id(id: i64) -> Dynamic {
+    let id = u32::try_from(id).ok();
+    let permanent = id.map(|id| UniverseId::of(SimId(id)));
+    let permanent = permanent.filter(|permanent| permanent.entity().is_some());
+    permanent.map_or(Dynamic::UNIT, |permanent| Dynamic::from(permanent.0 as i64))
+}
+
+/// Whose permanent number it is, or `()`.
+pub(crate) fn host_entity_of(permanent: i64) -> Dynamic {
+    let entity = UniverseId(permanent as u64).entity();
+    entity.map_or(Dynamic::UNIT, |SimId(id)| Dynamic::from(i64::from(id)))
 }
 
 pub(crate) fn host_service_has(interface: &str) -> Result<bool, Box<EvalAltResult>> {
@@ -327,16 +405,32 @@ pub(crate) fn host_service_has(interface: &str) -> Result<bool, Box<EvalAltResul
     })
 }
 
+/// Asks a service. The answer is a text when the request is one, and otherwise a `binary`.
 pub(crate) fn host_service_call(
     interface: &str,
     method: &str,
-    req_payload: &str,
-) -> Result<String, Box<EvalAltResult>> {
+    request: Dynamic,
+) -> Result<Dynamic, Box<EvalAltResult>> {
+    let is_text = request.is_string();
+    let request = payload_of(&request, "service_call")?;
     require_cap(
         |caps| caps.interop,
         "service_call",
         mod_abi::interop::INTEROP_CAPABILITY,
     )?;
+    let answer = ask_service(interface, method, &request)?;
+    if !is_text {
+        return Binary::paid(&answer).map(Dynamic::from);
+    }
+    let answer = String::from_utf8(answer);
+    (answer.map(Dynamic::from)).map_err(|_| rhai_err("the answer of the service is no text"))
+}
+
+fn ask_service(
+    interface: &str,
+    method: &str,
+    request: &[u8],
+) -> Result<Vec<u8>, Box<EvalAltResult>> {
     ACTIVE.with(|slot| {
         let borrow = slot.borrow();
         let active = borrow
@@ -357,7 +451,7 @@ pub(crate) fn host_service_call(
         // SAFETY: `BridgeGuard` guarantees that `rpc` and `cx` are live and that nothing else
         // uses `cx` during this call.
         let (rpc, cx) = unsafe { (&*rpc, &mut *active.cx) };
-        let outcome = rpc.service_call_in(interface, method, req_payload, fuel_budget, cx);
+        let outcome = rpc.service_call_binary(interface, method, request, fuel_budget, cx);
         let charged_ops = outcome
             .fuel_consumed
             .saturating_add(TIER2_OP_FUEL_WEIGHT - 1)

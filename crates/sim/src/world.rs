@@ -58,6 +58,7 @@ pub mod cheats;
     reason = "checks and traces set up their own cases on one machine"
 )]
 pub mod cheats_probes;
+mod component_kinds;
 pub mod containers;
 #[cfg(feature = "probes")]
 pub mod coop_items;
@@ -1642,6 +1643,7 @@ impl SimWorld {
             .resource::<crate::components::ModComponentTables>()
             .is_empty();
         self.world.resource_mut::<DespawnedIds>().track = tracked;
+        component_kinds::before_step(&mut self.world);
         self.schedule.run(&mut self.world);
         // Drop component rows for despawned entities at the end of every step
         // (rather than inside `snapshot()`) so `advance_only` and `step` keep
@@ -1685,6 +1687,7 @@ impl SimWorld {
                 despawned.clear();
             }
             self.world.resource_mut::<DespawnedIds>().ids = despawned;
+            component_kinds::after_step(&mut self.world);
         }
         // Authority-only: drain discrete mod notices emitted during this tick's
         // hooks through `ModNoticeSink` (enforcing per-mod and per-seat byte caps)

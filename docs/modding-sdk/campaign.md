@@ -35,7 +35,7 @@ The mod has to list these topics under `[events.subscribe]` to hear the answers.
 
 `change` is `stock`, `time`, `quest`, `encounter`, `despawn` or `vehicle`. For `vehicle` the fact
 `request` says what the mod wanted. It is `stat`, `hull`, `part`, `switch`, `refit`, `pilot`,
-`order`, `create`, `remove`, `seat`, `unseat`, `dock`, `undock` or `travel`, and the event names the
+`order`, `create`, `remove`, `seat`, `unseat`, `crew_skill`, `dock`, `undock` or `travel`, and the event names the
 vehicle or the character. `reason` is one of these words.
 
 | Word | Meaning |
@@ -106,11 +106,12 @@ are there again when the mod comes back. `kjk save inspect` lists the tables of 
 
 ## Owners
 
-A mod names an owner in one of four ways.
+A mod names an owner in one of these ways.
 
 | Owner | In a script | In a module |
 |---|---|---|
 | A character, a store or a chest | its number | `Owner::Holder(number)` |
+| The same by its permanent number | `"character:" + permanent_id(who)` | `Owner::Character(permanent_id)` |
 | The party | `"party"` | `Owner::PARTY` |
 | Another group of characters | `"group:2"` | `Owner::Group(2)` |
 | A faction or a guild | `"faction:exchange"` | `Owner::Faction(name_number("exchange"))` |
@@ -124,6 +125,32 @@ Only characters, stores, chests and the party can have items.
 A character of the party stands for the right purse. The credits belong to the party, or to the
 character of each player when the project says so (see "The rules of a project"). A mod that
 names the character of the buyer works in both kinds of games.
+
+### Permanent numbers
+
+The number of a character counts in one running world. `permanent_id(who)` gives a second number,
+which the character keeps for good. No other character, ship or thing ever gets the same one, and
+this is also so on a server that runs several worlds next to each other. Use it when a mod
+writes something down that is read much later, such as a log, a list of members or a debt. Both
+functions belong to `kjk.interop@1`.
+
+| In a script | In a module | What it does |
+|---|---|---|
+| `permanent_id(who)` | `interop::permanent_id(who)` | Gives the permanent number of a character, a ship or a thing. |
+| `entity_of(number)` | `interop::entity_of(number)` | Gives the number that belongs to a permanent one. It does not say whether the character is here. A script gets `()` when the number belongs to no character, ship or thing. |
+
+A trade can name an owner by the permanent number. When the character is in this area, or belongs
+to the party, the trade works as with the usual number. Otherwise only money can go to the
+character or come from them. That money waits in a purse of its own. As soon as the character is
+in an area that runs, the money goes into the character's usual purse.
+
+```rhai
+// Pays the hunter who took the job, wherever they are now.
+request_trade(7, ctx.actors[0], [#{ to: "character:" + job.hunter, credits: 500 }]);
+```
+
+The money waits in the world in which the mod paid it. A character who left for another world of
+the same server gets it when they come back.
 
 ## Trades
 

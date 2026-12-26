@@ -11,7 +11,7 @@ use script_ncs::vm::{ObjectId, Value};
 use sim_core::craft::{
     Camp, ContactFacts, CraftFacts, CraftRequest, Crafts, Exact, Journey, MOST_NEW_CRAFTS,
     MOST_NEW_OBJECTS, NewCraft, NewObject, PartFacts, PilotOrder, SeatFacts, ShipFacts, Stat,
-    craft_state, order, part_state,
+    craft_state, order, part_state, seat_state,
 };
 use sim_core::hooks::NO_ID;
 use sim_core::{CraftPos, InternId, SimId};
@@ -220,6 +220,13 @@ fn read(engine: &mut Engine, name: &str, caller: ObjectId, args: &[Value]) -> Op
             let seat = seats.find(|own| own.seat == seat);
             thing(seat.map_or(NO_ID, |seat| seat.occupant))
         }
+        "GetCrewSkill" => {
+            let seat = id(text(args, 1)).0;
+            let mut seats = vehicles.seats(craft).iter();
+            let seat = seats.find(|own| own.seat == seat);
+            let crew = seat.filter(|seat| seat.state & seat_state::CREW != 0);
+            Value::Int(crew.map_or(-1, |seat| seat.crew_skill as i32))
+        }
         "GetVehiclePart" => named(part().map_or(0, |part| part.part)),
         "GetVehiclePartIntegrity" => {
             let integrity = part().map_or(0, |part| part.integrity);
@@ -348,6 +355,7 @@ fn change(
             engine.queue(caller, Action::LeaveSeat);
             return Some(Ok(()));
         }
+        "SetCrewSkill" => CraftRequest::crew_skill(craft, hardpoint, i64::from(int(args, 2))),
         "RequestDock" => Ok(CraftRequest::Dock { craft }),
         "RequestUndock" => Ok(CraftRequest::Undock { craft }),
         "JumpToSystem" => to().and_then(|place| travel(Journey::Jump(place))),

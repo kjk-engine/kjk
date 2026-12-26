@@ -18,7 +18,7 @@ use sim_core::systems::{
     self, Cadence, Called, Cursor, MOST_FUEL_OF_CALL, System, SystemHook, SystemTally, Work,
 };
 use sim_core::tables::{KeyKind, RowSize, TableSpec, Tables};
-use sim_core::{CellId, SimId, SimRng};
+use sim_core::{CellId, SimId, SimRng, UniverseId};
 
 use super::SimWorld;
 use crate::action::Action;
@@ -42,6 +42,7 @@ pub fn probes() -> Checks {
         ("a project approves trades", approved_trades()),
         ("a database that answers late", late_answers()),
         ("one purse and six purses", purses()),
+        ("owners by their permanent numbers", permanent_owners()),
         ("prices of mods", prices()),
         ("events of items and shops", item_events()),
         ("creatures and quests of mods", encounters()),
@@ -1221,6 +1222,67 @@ fn purses() -> Result<String, String> {
         format!(
             "one purse: {shared:?}. Six purses: {own:?}, and {refused} times somebody had too little. Medpacs {medpacs:?}. With one purse again the party has {} credits.",
             together.0
+        ),
+    )
+}
+
+/// A trade names characters by their permanent numbers. Money for somebody who is not here
+/// waits, and a save keeps it.
+fn permanent_owners() -> Result<String, String> {
+    let session = SessionRules {
+        own_credits: true,
+        ..SessionRules::default()
+    };
+    let mut game = Game::new(2, session)?;
+    let (me, other) = (game.players[0], game.players[1]);
+    let of = |who: SimId| Some(Owner::Character(UniverseId::of(who)));
+    let away = of(SimId(77_777));
+    // The number of a part of a ship.
+    let part = Some(Owner::Character(UniverseId(5)));
+    let all = [
+        vec![money(None, of(other), 30)],
+        vec![items(None, of(other), "gem", 2)],
+        vec![money(of(me), away, 70)],
+        vec![money(away, of(other), 20)],
+        vec![money(away, of(other), 60)],
+        vec![items(None, away, "gem", 1)],
+        vec![money(None, part, 10)],
+    ];
+    let mut seen = Vec::new();
+    for (number, legs) in (0..).zip(all) {
+        let trade = Trade {
+            number,
+            actor: me,
+            legs,
+        };
+        game.desk.ask(Request::Trade(trade));
+        game.steps(2);
+        let heard = game.desk.heard();
+        seen.push(outcome(&heard, number).unwrap_or("nothing".to_string()));
+    }
+    let of_party = game.count(PARTY, "gem");
+    game.reload()?;
+    game.steps(10);
+    let waits = game.money(Owner::Character(UniverseId::of(SimId(77_777))));
+    let own = [me, other].map(|who| game.money(Owner::Holder(who)));
+    let numbers = [SimId(0), me, SimId(u32::MAX)].map(|id| UniverseId::of(id).entity());
+    let wanted = [
+        "yes",
+        "yes",
+        "yes",
+        "yes",
+        refusals::MONEY,
+        refusals::HOLDER,
+        refusals::HOLDER,
+    ];
+    check(
+        seen == wanted
+            && of_party == 2
+            && (own, waits) == ([1_000 - 70, 30 + 20], 50)
+            && numbers == [Some(SimId(0)), Some(me), None],
+        format!(
+            "the answers were {}. The players have {own:?} credits, and {waits} wait for somebody who is not here",
+            seen.join(", ")
         ),
     )
 }

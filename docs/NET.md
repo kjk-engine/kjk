@@ -732,14 +732,18 @@ is in `docs/superpowers/plans/2026-12-25-space-vehicles-handover.md`.
 
 - **Numbers.** The universes of a server share one set of numbers for characters, items,
   effects, ships and parts. Each universe gives out only its own share (`IdShare`). A ship
-  therefore keeps its number, and nothing in the other universe has the same one. A server
+  therefore keeps its number, and nothing in the other universe has the same one. The
+  permanent number of a character or a ship (`UniverseId::of`) follows from this number. A
+  log should have the permanent one (`DeferredModEvent::permanent_ids`). A server
   can have at most 1,024 universes. `Universe::join_server` gives a universe its share, and
   `Universe::of_server` makes a new universe without players.
 - **Leaving.** `Universe::hand_off` takes the ship, its inside, its crew and its shots out
-  of the old universe. The things, the experience and the looks of the crew go along. What
-  belongs to the whole party stays, such as its credits and its journal. A ship cannot go
-  while it is docked, while it prepares a journey or flies within a star system, or while
-  somebody aboard talks, trades, wrestles or plays a companion.
+  of the old universe. The things, the experience and the looks of the crew go along. When
+  each player has credits of their own, those go along too, and so does money of mods that
+  belongs to somebody aboard. What belongs to the whole party stays, such as its credits and
+  its journal. A ship cannot go while it is docked, while it prepares a journey or flies
+  within a star system. It cannot go either while somebody aboard talks, trades, wrestles or
+  plays a companion, or while a trade of a mod with somebody aboard waits for an answer.
 - **Arriving.** `Universe::take_in` brings the ship into a cell of the new universe. The
   host chooses the place, the seats of the players and the number of the ship's inside. The
   ship keeps its speed. When something is wrong, the universe says why and does not change.
@@ -885,11 +889,11 @@ and `a universe that another process takes` of `kjk net probes` check it with pl
 
 ## Mod component bandwidth and limits
 
-Synced mod components (`sync = "all_peers"`) are XOR-diffed per snapshot frame in `Parts::mod_components`. To keep co-op traffic within the game's framing and bandwidth budgets, profile mount (`session::mod_hooks::resolve_components`) and `kjk mod check` enforce three hard caps:
+Synced mod components (`sync = "all_peers"`) are XOR-diffed per snapshot frame in `Parts::mod_components`. To keep co-op traffic within the game's framing and bandwidth budgets, profile mount (`session::mod_hooks::resolve_components`) and `kjk mod check` enforce three hard caps. They count for each kind of entity separately. The kinds are characters, crafts and objects, and `on` in `[components.<id>]` says which of them a component is for:
 
-- At most **32 bytes per character** of `all_peers` components for any single mod (`MAX_MOD_ALL_PEERS_BYTES_PER_ENTITY`).
-- At most **96 bytes per character** of `all_peers` components across all mods in a profile (`MAX_TOTAL_ALL_PEERS_BYTES_PER_ENTITY`).
-- At most **512 bytes per character** of `authority_only` components across a profile (`MAX_AUTHORITY_ONLY_BYTES_PER_ENTITY`).
+- At most **32 bytes per entity** of `all_peers` components for any single mod (`MAX_MOD_ALL_PEERS_BYTES_PER_ENTITY`).
+- At most **96 bytes per entity** of `all_peers` components across all mods in a profile (`MAX_TOTAL_ALL_PEERS_BYTES_PER_ENTITY`).
+- At most **4,096 bytes per entity** of `authority_only` components across all mods in a profile (`MAX_AUTHORITY_ONLY_BYTES_PER_ENTITY`). Each mod can count on 512 of them. A mod that declares more gets a warning from `kjk mod check`, and the error of a profile that needs too much names only the mods above 512 bytes.
 
 At runtime, the host emits a rate-limited `ServerEvent::ModComponentBudget` warning (at occurrences 1, 10, 100, ...) whenever a single mod's changed component sections exceed 1,024 bytes on a snapshot frame (`MOD_COMPONENT_FRAME_WARN_BYTES`). `kjk net bandwidth` reports each mod's component sections under its own `mod component: <mod_id>` group.
 

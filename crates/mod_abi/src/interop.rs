@@ -53,6 +53,10 @@ pub const IMPORT_SERVICE_CALL: &str = "service_call";
 pub const IMPORT_EMIT_EVENT: &str = "emit_event";
 /// `emit_notice(seat, tag, payload, payload_len) -> 0`
 pub const IMPORT_EMIT_NOTICE: &str = "emit_notice";
+/// `permanent_id(id, out) -> 0`
+pub const IMPORT_PERMANENT_ID: &str = "permanent_id";
+/// `entity_of(permanent_id, out) -> 0`
+pub const IMPORT_ENTITY_OF: &str = "entity_of";
 
 /// The scope of a value that only the host knows.
 pub const SCOPE_HOST: u32 = 0;
@@ -519,6 +523,32 @@ pub mod interop {
             second: u32,
         ) -> i32;
         fn emit_notice(seat: u32, tag: u32, payload: *const u8, payload_len: u32) -> i32;
+        #[link_name = "permanent_id"]
+        fn read_permanent_id(id: u32, out: *mut u64) -> i32;
+        #[link_name = "entity_of"]
+        fn read_entity_of(permanent: u64, out: *mut u32) -> i32;
+    }
+
+    /// The permanent number of a character, a ship or another thing in an area. Nothing else
+    /// ever gets it, on any server of the same world. Use it in a log and in tables.
+    pub fn permanent_id(id: u32) -> Result<u64, i32> {
+        let mut permanent = 0;
+        // SAFETY: the host defines the import with this signature and writes 8 bytes.
+        let status = unsafe { read_permanent_id(id, &mut permanent) };
+        if status < 0 {
+            Err(status)
+        } else {
+            Ok(permanent)
+        }
+    }
+
+    /// Whose permanent number this is. The character or the thing can be somewhere else, or
+    /// it can be gone.
+    pub fn entity_of(permanent: u64) -> Result<u32, i32> {
+        let mut id = NO_ID;
+        // SAFETY: the host defines the import with this signature and writes 4 bytes.
+        let status = unsafe { read_entity_of(permanent, &mut id) };
+        if status < 0 { Err(status) } else { Ok(id) }
     }
 
     /// Whether a mod of the profile answers questions to `interface`, such as

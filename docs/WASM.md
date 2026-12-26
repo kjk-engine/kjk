@@ -352,6 +352,8 @@ mod's section `[kv]` (`docs/modding-sdk/tier2-spec.md`).
 | `has_service(interface)` | Whether a mod of the profile answers questions to `interface`. | 800 |
 | `call(interface, method, request, out)` | Asks that mod. Question and answer have at most 4,096 bytes each. | 9,000, and what the other mod uses |
 | `send(topic, payload, actors)` | Sends an event. | 3,000 |
+| `permanent_id(id)` | Gives the permanent number of a character, a ship or a thing. Nothing else ever gets the same one, so it is right for logs and tables. | 800 |
+| `entity_of(permanent_id)` | Gives the number that belongs to a permanent one. | 800 |
 | `notify(seat, tag, payload)` | Tells one player's game something, or all of them. | 3,000 |
 
 Only the host runs these functions. They work in `kjk_on_event`,
@@ -613,7 +615,7 @@ hook they answer `SIM_ERR_UNAVAILABLE`.
 | `list(after, out)` | The numbers of the vehicles, from the lowest one above `after` on. | 800, and 50 for each vehicle |
 | `read(craft)` | The place, the speed, the hull, the shields, the sensors and the state of a vehicle, as `CraftFacts` (120 bytes). | 2,400 |
 | `parts(craft, first, out)` | Its parts, as `PartFacts` (40 bytes each). | 800, and 50 for each part |
-| `seats(craft, first, out)` | Its seats and who sits there, as `SeatFacts` (16 bytes each). | 800, and 50 for each seat |
+| `seats(craft, first, out)` | Its seats and who sits there, as `SeatFacts` (24 bytes each). The last number is the skill of a crew member without a body. | 800, and 50 for each seat |
 | `contacts(craft, first, out)` | What its sensors have found, as `ContactFacts` (56 bytes each). | 800, and 300 for each contact |
 
 A mod pays for all parts, seats and contacts that the vehicle has, also when `out` has room for only
@@ -651,6 +653,7 @@ read, but not in a service. In an action that runs while the game is paused they
 | `create(new)` | A new vehicle appears near a vehicle or a character. |
 | `remove(craft)` | A vehicle or an object that this mod created disappears. |
 | `seat(who, craft, seat)`, `unseat(who)` | A character takes a seat, wherever in the area it is, or gets up. |
+| `set_crew_skill(craft, seat, skill)` | The crew member without a body in the seat has this skill, from 0 to 255. -1 stands for what the record of the seat says. A seat without such a crew member gets one when it has guns that the pilot does not fire, or the channel `repair`. |
 | `dock(craft)`, `undock(craft)` | A ship docks at the port that is within its reach, or leaves its port. |
 
 `kjk.space@1` is the import module `kjk_space_v1`. Its functions are in `mod_abi::space::space`.

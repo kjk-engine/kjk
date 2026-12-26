@@ -78,6 +78,9 @@ pub struct Hooks {
     /// Where the rows of these components store places, by `(mod_index,
     /// local_index)`. A component without an entry does not say.
     pub component_places: std::collections::BTreeMap<(u32, u16), ComponentPlaces>,
+    /// The entities that a component can belong to, by the same keys. A component without an
+    /// entry can belong to every entity.
+    pub component_kinds: std::collections::BTreeMap<(u32, u16), EntityKinds>,
     /// Authority-to-`all_peers` staggered mirror rules run in `Stage::ModMirror` (PR 4.2).
     pub mirrors: Vec<ComponentMirrorRule>,
     /// Bit slices of `Command::extra` allocated to each mod's `held` inputs.
@@ -264,6 +267,7 @@ impl Hooks {
                 self.components.retain(|c| c.mod_index != stale);
                 self.component_lifetimes.retain(|&(idx, _), _| idx != stale);
                 self.component_places.retain(|&(idx, _), _| idx != stale);
+                self.component_kinds.retain(|&(idx, _), _| idx != stale);
                 self.pause_actions
                     .retain(|&(idx, _)| u32::from(idx) != stale);
                 self.action_channels

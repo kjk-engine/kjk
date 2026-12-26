@@ -123,9 +123,19 @@ impl<'a> Reader<'a> {
         facts.is_some_and(|facts| facts.kind == ObjectKind::Store)
     }
 
+    /// The same owner by its number in this game, when it is here.
+    fn present(&self, owner: Owner) -> Owner {
+        let Owner::Character(permanent) = owner else {
+            return owner;
+        };
+        let who = permanent.entity();
+        let who = who.filter(|who| self.row(*who).is_some() || self.is_party(*who));
+        who.map_or(owner, Owner::Holder)
+    }
+
     /// The purse that an owner spends money from.
     fn purse(&self, purse: PurseId) -> PurseId {
-        let owner = match purse.owner {
+        let owner = match self.present(purse.owner) {
             Owner::Holder(who) => self.purse_of(who),
             owner => owner,
         };
@@ -140,12 +150,13 @@ impl<'a> Reader<'a> {
         if !self.is_character(trade.actor) {
             return Err(refusals::ACTOR);
         }
-        let real = |owner: Owner, is_money: bool| match owner {
+        let real = |owner: Owner, is_money: bool| match self.present(owner) {
             Owner::Holder(who) if self.is_party(who) => Ok(match is_money {
                 true => self.purse_of(who),
                 false => Owner::Group(0),
             }),
             Owner::Holder(who) if self.row(who).is_none() => Err(refusals::HOLDER),
+            Owner::Character(who) if who.entity().is_none() => Err(refusals::HOLDER),
             owner if is_money || holder_of(owner).is_some() => Ok(owner),
             _ => Err(refusals::HOLDER),
         };
@@ -231,7 +242,7 @@ impl Campaign for Reader<'_> {
     }
 
     fn items(&self, owner: Owner) -> Vec<Stack> {
-        let owner = match owner {
+        let owner = match self.present(owner) {
             Owner::Holder(who) if self.is_party(who) => Owner::Group(0),
             owner => owner,
         };
@@ -516,6 +527,45 @@ pub(crate) fn ask_for_scripts(world: &mut World, request: CraftRequest) {
 /// Whether a universe shares the campaign of this world with other cells.
 pub(crate) fn is_cell(world: &World) -> bool {
     world.resource::<sim_world::NextId>().shared_end.is_some()
+}
+
+/// Gives the characters who are here the money that waited for them.
+pub(crate) fn hand_out(world: &mut World) {
+    let mods = &world.resource::<Scripts>().state.mods;
+    let waiting: Vec<_> = mods.waiting().collect();
+    if waiting.is_empty() {
+        return;
+    }
+    // The components are known as soon as the world has done a tick.
+    let Some(mut everybody) = world.try_query_filtered::<&Id, Allow<Away>>() else {
+        return;
+    };
+    let is_waited_for = |id: &SimId| waiting.iter().any(|(_, who, _)| who == id);
+    let here: BTreeSet<SimId> = (everybody.iter(world).map(|id| id.0))
+        .filter(is_waited_for)
+        .collect();
+    if here.is_empty() {
+        return;
+    }
+    let reader = Reader::new(vec![&*world]);
+    let come = waiting.into_iter().filter(|(_, who, _)| here.contains(who));
+    let come = come.map(|(from, who, amount)| {
+        let to = PurseId {
+            owner: reader.purse_of(who),
+            ..from
+        };
+        (from, to, amount)
+    });
+    let come: Vec<_> = come.collect();
+    let state = &mut world.resource_mut::<Scripts>().state;
+    for (from, to, amount) in come {
+        let given = state.add_money(to, amount);
+        state.mods.money.remove(&from);
+        // The rest waits for room in the purse.
+        if given < amount {
+            state.mods.add(from, amount - given);
+        }
+    }
 }
 
 /// Whether a trade waited longer for its answer than the project allows.

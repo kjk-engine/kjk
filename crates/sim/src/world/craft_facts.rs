@@ -739,10 +739,11 @@ impl<'a> CraftRow<'a> {
         };
         (vehicle.seats.iter().zip(&seats.0).enumerate())
             .map(|(nth, (seat, state))| {
+                let crew = (seat.crew(state)).filter(|_| vehicle.has_gunner(nth) || seat.repairs());
                 let states = [
                     (seat.steers(), seat_state::STEERS),
                     (state.player != Presence::Never, seat_state::PLAYER),
-                    (seat.has_crew() && vehicle.has_gunner(nth), seat_state::CREW),
+                    (crew.is_some(), seat_state::CREW),
                 ];
                 SeatFacts {
                     seat: InternId::of(&seat.name).0,
@@ -751,6 +752,8 @@ impl<'a> CraftRow<'a> {
                         .iter()
                         .filter(|(is, _)| *is)
                         .fold(0, |bits, (_, bit)| bits | bit),
+                    crew_skill: crew.map_or(0, u32::from),
+                    unused: 0,
                 }
             })
             .collect()
@@ -872,6 +875,7 @@ pub(super) fn change(
         CraftRequest::Unseat { who } => craft_seats::alight(world, who),
         CraftRequest::Dock { craft } => craft_docks::dock(world, craft),
         CraftRequest::Undock { craft } => craft_docks::undock(world, craft),
+        CraftRequest::CrewSkill { craft, seat, skill } => train(world, craft, seat, skill),
         _ => change_systems(world, mod_id, about, request),
     })
 }
@@ -1009,6 +1013,29 @@ fn hire(world: &mut World, craft: SimId, pilot: InternId, camp: Camp) -> Result<
         None => new,
     };
     world.entity_mut(entity).insert(new);
+    Ok(())
+}
+
+/// Says how good the crew member without a body in the seat is. A seat without one gets one when
+/// there is work for them.
+fn train(
+    world: &mut World,
+    craft: SimId,
+    seat: InternId,
+    skill: Option<u8>,
+) -> Result<(), Refusal> {
+    let level = world.resource::<Static>().0.clone();
+    let mut crafts = world.query::<(&Id, &CraftBody, &mut Seats)>();
+    let (_, body, mut seats) = (crafts.iter_mut(world))
+        .find(|(id, ..)| id.0 == craft)
+        .ok_or(refusals::SEAT)?;
+    let vehicle = level.vehicles().vehicle(body.class);
+    let vehicle = vehicle.ok_or(refusals::VEHICLE)?;
+    let nth = (vehicle.seats.iter())
+        .position(|own| InternId::of(&own.name) == seat)
+        .filter(|nth| vehicle.seats[*nth].repairs() || vehicle.has_gunner(*nth))
+        .ok_or(refusals::SEAT)?;
+    seats.0.get_mut(nth).ok_or(refusals::SEAT)?.crew_skill = skill;
     Ok(())
 }
 

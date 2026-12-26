@@ -5,6 +5,7 @@
 //! of numbers to each cell ([`CampaignIdAllocator`]), so that two cells never
 //! give out the same number, whichever of them steps first.
 
+use crate::id::SimId;
 use crate::id_space;
 use crate::wire::{ByteReader, DecodeError, Writer};
 
@@ -22,6 +23,10 @@ pub const MAX_SHARES: u16 = 1_024;
 
 /// How many permanent numbers each universe of a server has for itself.
 const THING_RANGE: u64 = 1 << 48;
+
+/// From here on a permanent number is that of something with a [`SimId`]. Numbers that a
+/// universe gives out ([`CampaignIdAllocator::name_thing`]) are below.
+const OF_ENTITIES: u64 = 1 << 62;
 
 /// What a counter numbers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -124,7 +129,7 @@ impl IdShare {
     const fn things(self) -> [u64; 2] {
         let first = self.nth as u64 * THING_RANGE;
         match self.is_whole() {
-            true => [1, u64::MAX],
+            true => [1, OF_ENTITIES],
             false => [first + 1, first + THING_RANGE],
         }
     }
@@ -402,6 +407,21 @@ impl UniverseId {
 
     pub const fn is_some(self) -> bool {
         self.0 != 0
+    }
+
+    /// The permanent number of a character, a ship or another thing in an area. A universe
+    /// gives each [`SimId`] out only once, the universes of a server share them out among
+    /// themselves ([`IdShare`]), and a save and a handoff keep them. So the permanent number
+    /// follows from it, and nothing has to be stored for it.
+    pub const fn of(id: SimId) -> Self {
+        Self(OF_ENTITIES | id.0 as u64)
+    }
+
+    /// Whose permanent number this is. `None` when it is that of something without a
+    /// [`SimId`], such as a part of a ship.
+    pub fn entity(self) -> Option<SimId> {
+        let id = u32::try_from(self.0.checked_sub(OF_ENTITIES)?).ok()?;
+        (id < IdKind::Entity.limit()).then_some(SimId(id))
     }
 }
 

@@ -1185,6 +1185,7 @@ fn check_single_mod(
             Err(err) => return check_error(display_path, "mod", format, &err),
         };
     warnings.extend(files.ui_warnings.iter().cloned());
+    warnings.extend(session::mod_hooks::component_warnings(&manifest));
     if let Err(err) = inputs_checked(&mods, &spell_labels, &unseen) {
         return check_error(display_path, "mod", format, &err);
     }

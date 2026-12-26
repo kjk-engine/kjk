@@ -11,6 +11,7 @@ use sim_core::cold_cx::{ColdCx, DeferredModEvent, SaveUpgradeHook, canon_f32};
 use sim_core::events::{ENGINE, EventHook, topic_matches};
 use sim_core::sim_v7::SimV7Host;
 
+use crate::binary::Binary;
 use crate::bridge::{BridgeGuard, ScriptRecordTable, ScriptRpcBridge};
 use crate::engine::{EngineCounters, build_hardened_engine};
 use crate::limits::{
@@ -231,13 +232,19 @@ fn missing_capability_error(fn_name: &str, caps: ScriptCaps) -> Option<String> {
                 mod_abi::interop::STORE_CAPABILITY
             ))
         }
-        "table_get" | "table_set" | "table_remove" | "table_len" | "table_scan" if !caps.tables => {
+        "table_get" | "table_get_binary" | "table_set" | "table_remove" | "table_len"
+        | "table_scan" | "table_scan_binary"
+            if !caps.tables =>
+        {
             Some(format!(
                 "function `{fn_name}` requires capability `{}` in `[requires].interfaces` of `mod.toml`",
                 mod_abi::interop::STORE_CAPABILITY
             ))
         }
-        "emit_event" | "emit_notice" | "service_has" | "service_call" if !caps.interop => {
+        "emit_event" | "emit_notice" | "permanent_id" | "entity_of" | "service_has"
+        | "service_call"
+            if !caps.interop =>
+        {
             Some(format!(
                 "function `{fn_name}` requires capability `{}` in `[requires].interfaces` of `mod.toml`",
                 mod_abi::interop::INTEROP_CAPABILITY
@@ -288,6 +295,7 @@ fn missing_capability_error(fn_name: &str, caps: ScriptCaps) -> Option<String> {
         | "remove_craft"
         | "seat_character"
         | "unseat_character"
+        | "set_crew_skill"
         | "dock_craft"
         | "undock_craft"
             if !caps.vehicle =>
@@ -760,6 +768,8 @@ impl ScriptModule {
             .map(|&b| Dynamic::from(i64::from(b)))
             .collect();
         ctx.insert("payload_bytes".into(), Dynamic::from(payload_bytes));
+        let binary = Binary::new(event.payload.clone()).unwrap_or(Binary::default());
+        ctx.insert("binary".into(), Dynamic::from(binary));
         match std::str::from_utf8(&event.payload) {
             Ok(valid) => {
                 ctx.insert("payload".into(), Dynamic::from(valid.to_owned()));
@@ -909,6 +919,9 @@ pub fn canonical_dynamic_string(val: &Dynamic) -> String {
     }
     if let Some(s) = val.read_lock::<rhai::ImmutableString>() {
         return format!("s:{:?}", s.as_str());
+    }
+    if let Some(bytes) = val.read_lock::<Binary>() {
+        return format!("b:{:?}", bytes.as_slice());
     }
     if let Some(arr) = val.read_lock::<rhai::Array>() {
         let parts: Vec<String> = arr.iter().map(canonical_dynamic_string).collect();

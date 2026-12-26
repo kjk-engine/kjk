@@ -170,6 +170,9 @@ pub enum Owner {
     Faction(u64),
     /// One character, or a thing that can hold something, such as a store or a chest.
     Holder(u32),
+    /// The same by its permanent number (`interop::permanent_id`). Money for a character who
+    /// is somewhere else waits until the character comes.
+    Character(u64),
 }
 
 /// The kind that stands for nobody in a part of a trade.
@@ -185,6 +188,7 @@ impl Owner {
             Owner::Group(group) => (1, group as u64),
             Owner::Faction(name) => (2, name),
             Owner::Holder(id) => (3, id as u64),
+            Owner::Character(permanent) => (4, permanent),
         }
     }
 
@@ -194,6 +198,7 @@ impl Owner {
             1 => Owner::Group(u32::try_from(which).ok()?),
             2 => Owner::Faction(which),
             3 => Owner::Holder(u32::try_from(which).ok()?),
+            4 => Owner::Character(which),
             _ => return None,
         })
     }

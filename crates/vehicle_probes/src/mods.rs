@@ -846,6 +846,7 @@ fn orders(scratch: &Scratch, modules: &Modules) -> Result<(bool, String), String
     let wanted = [
         "vehicle.created 42 courier",
         "space.object.created mechanic 43 cargo_capsule",
+        "change.refused crew_skill seat",
         "change.refused dock range",
         "change.refused undock not_now",
         "change.refused unseat room",
@@ -857,7 +858,7 @@ fn orders(scratch: &Scratch, modules: &Modules) -> Result<(bool, String), String
     let mut wanted = wanted.map(String::from).to_vec();
     wanted.sort();
     Ok((
-        wrong.is_empty() && said == wanted && row[2..] == [18, 0] && faults == 0,
+        wrong.is_empty() && said == wanted && row[2..] == [19, 0] && faults == 0,
         format!(
             "the host took {} requests and {} wrong ones. {}. {}",
             row[2],
@@ -900,6 +901,7 @@ fn wrong(own) {
     try { order_craft(own, "go"); } catch { failed += 1; }
     try { set_craft_part(own, "engine_left", 2000); } catch { failed += 1; }
     try { set_craft_pilot(own, PILOT, "pirates"); } catch { failed += 1; }
+    try { set_crew_skill(own, "pilot", 256); } catch { failed += 1; }
     try { start_travel(own, "jump"); } catch { failed += 1; }
     try { start_travel(own, "swim"); } catch { failed += 1; }
     try { create_object(#{ object: CAPSULE }); } catch { failed += 1; }
@@ -921,6 +923,7 @@ fn on_event(ctx) {
             start_travel(own, "cruise");
             start_travel(own, "cruise", "kjk.space:body/dantooine");
             unseat_character(ctx.actors[1]);
+            set_crew_skill(own, "pilot", 9);
             create_object(#{
                 object: CAPSULE, near: own, key: 6, y: -200, vel_x: 2, vel_z: 0.5,
                 turn_deg: 45, stays_ms: 60000,
@@ -1017,6 +1020,7 @@ fn escorts(scratch: &Scratch, _: &Modules) -> Result<(bool, String), String> {
     said.sort();
     let mut wanted = [
         "vehicle.created 5 courier",
+        "change.refused crew_skill seat",
         "change.refused dock range",
         "change.refused undock not_now",
         "change.refused unseat room",
@@ -1032,7 +1036,7 @@ fn escorts(scratch: &Scratch, _: &Modules) -> Result<(bool, String), String> {
     Ok((
         is_right
             && said == wanted
-            && wrong == ["escort.wrong 13"]
+            && wrong == ["escort.wrong 14"]
             && capsule == ["escort.capsule cargo_capsule 6 true 2.5"]
             && left == 0
             && there == [format!("escort.there 1700 {parts} true")]

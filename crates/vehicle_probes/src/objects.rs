@@ -28,7 +28,7 @@ use crate::orders::{
 use crate::sensors::{known_of, moved};
 use crate::{COURIER, Drive, TICKS_A_SECOND, ahead, checked, ground, holding};
 
-const CAPSULE: &str = "probe.objects:object/capsule";
+pub(crate) const CAPSULE: &str = "probe.objects:object/capsule";
 const MINE: &str = "probe.objects:object/mine";
 const BUOY: &str = "probe.objects:object/buoy";
 const BEACON: &str = "probe.objects:object/beacon";

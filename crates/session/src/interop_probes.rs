@@ -550,11 +550,102 @@ fn functions(scratch: &Scratch, modules: &Modules) -> Result<(bool, String), Str
     let heard = run.value("teller", "heard").cloned();
     let fault = run.costs_of("relay-a")?.events.last_fault;
     Ok((
-        good == 16
+        good == 18
             && row == Some(vec![9, 0, 0, 0])
             && heard == Some(KvValue::Str("relay.done".into())),
         format!(
-            "{good} of 16 uses of the functions gave what they should. The component of the player is {row:?}. The other mod heard {heard:?}. The last fault is {fault:?}."
+            "{good} of 18 uses of the functions gave what they should. The component of the player is {row:?}. The other mod heard {heard:?}. The last fault is {fault:?}."
+        ),
+    ))
+}
+
+/// A script that keeps bytes that are no text in a value, in a table, in an event and in a
+/// question to a service.
+const PACKER: &str = r#"
+fn packed() {
+    let data = binary();
+    data.push(255);
+    data.push_u16(65535);
+    data.push_i32(-2);
+    data.push_i64(-3);
+    data.push_f32(0.5);
+    data.append("end");
+    data
+}
+
+fn refused(name) {
+    try { Fn(name).call(); } catch { return 1; }
+    0
+}
+
+fn too_long() { binary(4097) }
+fn no_byte() { let data = binary(1); data[0] = 256; }
+fn no_place() { binary(2).read_u32(0) }
+fn long_event() { emit_event("packer.long", binary(513)); }
+
+fn on_event(ctx) {
+    if ctx.topic == "packer.sent" {
+        kv_set("heard", ctx.binary);
+        kv_set("is_same", ctx.binary == packed());
+        kv_set("actors", `${ctx.actors[0]} ${ctx.actors[1]}`);
+        kv_set("back", entity_of(permanent_id(ctx.actors[0])) == ctx.actors[0]);
+        return;
+    }
+    let data = packed();
+    kv_set("raw", data);
+    let raw = kv_get("raw");
+    kv_set("read", `${raw.len} ${raw[0]} ${raw.read_u16(1)} ${raw.read_i32(3)} ${raw.read_i64(7)} ${raw.read_f32(15)} ${raw.slice(19, 3).to_text()}`);
+    table_set("rows", "one", data);
+    kv_set("row", table_get_binary("rows", "one") == data);
+    kv_set("scan", table_scan_binary("rows", "", 5)[0].value == data);
+    let answer = service_call("probe.a@1", "pass_on", binary("probe.b@1"));
+    kv_set("answer", answer);
+    let answer = service_call("probe.a@1", "pass_on", "probe.b@1");
+    kv_set("text", answer);
+    kv_set("refused", refused("too_long") + refused("no_byte") + refused("no_place") + refused("long_event"));
+    emit_event("packer.sent", data, ctx.actors[0], ());
+}
+"#;
+
+fn binaries(scratch: &Scratch, modules: &Modules) -> Result<(bool, String), String> {
+    let mut roots = relays(scratch, &modules.relay, 2)?;
+    let manifest = "[requires]\ninterfaces = [\"kjk.interop@1\", \"kjk.store@1\"]\n[tables.rows]\nkey = \"str32\"\nvalue = \"var:64\"\nmax_rows = 4\n[scripts]\nentry = \"main.rhai\"\ntopics = [\"probe.*\", \"packer.*\"]\n";
+    roots.push(scratch.script("packer", manifest, PACKER)?);
+    let mut run = Run::new(&roots)?;
+    let player = run.player;
+    run.tell(ENGINE, "probe.pack", b"", [Some(player), None]);
+    run.reload()?;
+    run.step();
+    let mut bytes = vec![255, 255, 255];
+    bytes.extend((-2_i32).to_le_bytes());
+    bytes.extend((-3_i64).to_le_bytes());
+    bytes.extend(0.5_f32.to_le_bytes());
+    bytes.extend(b"end");
+    let bytes = KvValue::Bytes(bytes);
+    let text = |text: &str| KvValue::Str(text.to_string());
+    let wanted = [
+        ("raw", bytes.clone()),
+        ("read", text("22 255 65535 -2 -3 0.5 end")),
+        ("row", KvValue::Bool(true)),
+        ("scan", KvValue::Bool(true)),
+        ("answer", KvValue::Bytes(b">end".to_vec())),
+        ("text", text(">end")),
+        ("refused", KvValue::Int(4)),
+        ("heard", bytes),
+        ("is_same", KvValue::Bool(true)),
+        ("actors", text(&format!("{} ", player.0))),
+        ("back", KvValue::Bool(true)),
+    ];
+    let wrong = wanted.iter().filter_map(|(key, value)| {
+        let is = run.value("packer", key);
+        (is != Some(value)).then(|| format!("{key} is {is:?}"))
+    });
+    let wrong: Vec<String> = wrong.collect();
+    let fault = run.costs_of("packer")?.events.last_fault;
+    Ok((
+        wrong.is_empty(),
+        format!(
+            "22 bytes that are no text came back from a value, a table, an event and a save. A service answered bytes to bytes and a text to a text. Wrong: {wrong:?}. The last fault is {fault:?}"
         ),
     ))
 }
@@ -873,6 +964,9 @@ pub fn probes(modules: &Modules) -> Checks {
     run("constants of a script", &constants);
     run("the functions of a module", &|scratch| {
         functions(scratch, modules)
+    });
+    run("bytes that a script keeps and sends", &|scratch| {
+        binaries(scratch, modules)
     });
     run("a failed call is undone", &|scratch| {
         undone(scratch, modules)
